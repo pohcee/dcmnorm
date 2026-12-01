@@ -38,3 +38,7 @@ __pycache__/
 /bindings/java/natives/target/
 /bindings/java/target/
 /bindings/python/LICENSE
+/bindings/wasm/pkg/
+/bindings/wasm/node_modules/
+/bindings/wasm/package-lock.json
+/bindings/wasm/LICENSE

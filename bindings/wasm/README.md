@@ -1,0 +1,120 @@
+# dcmnorm-wasm
+
+WebAssembly bindings for `dcmnorm`, built with [wasm-bindgen](https://rustwasm.github.io/wasm-bindgen/) for browsers, bundlers (Vite/Webpack/esbuild), and Node.js. Runs 100% in-memory on `Uint8Array` buffers using pure-Rust DICOM transfer syntax codecs and ICC color management (`moxcms`) — with **no** bulky native libraries (no FFmpeg, Kakadu, OpenJPEG C, or LittleCMS C).
+
+- **Live interactive demo:** [https://pohcee.github.io/dcmnorm/](https://pohcee.github.io/dcmnorm/)
+- **npm package:** `npm install dcmnorm-wasm`
+
+## Supported Transfer Syntax Codecs
+
+The WASM build enables every pure-Rust codec in `dcmnorm`:
+
+| Codec / Transfer Syntax | Decode | Encode | Backend |
+| --- | :---: | :---: | --- |
+| Native Uncompressed (Implicit/Explicit VR LE & BE) | Yes | Yes | `dcmnorm-encoding` |
+| Deflated Explicit VR Little Endian (`1.2.840.10008.1.2.1.99`) | Yes | Yes | `flate2` (`miniz_oxide`) |
+| Encapsulated Uncompressed (`1.2.840.10008.1.2.1.98`) | Yes | Yes | `dcmnorm-transcode` |
+| JPEG Baseline (`1.2.840.10008.1.2.4.50`) | Yes | Yes | `dcmnorm-jpeg` / `jpeg-encoder` |
+| JPEG Extended & JPEG Lossless / SV1 (`1.2.840.10008.1.2.4.51`, `.57`, `.70`) | Yes | No | `dcmnorm-jpeg` |
+| JPEG-LS Lossless & Near-Lossless (`1.2.840.10008.1.2.4.80`, `.81`) | Yes | Yes | pure-Rust `dcmnorm-jpegls` |
+| RLE Lossless (`1.2.840.10008.1.2.5`) | Yes | No | `dcmnorm-transcode` |
+| JPEG 2000 & HTJ2K (`1.2.840.10008.1.2.4.90`, `.91`, `.92`, `.93`, `.201`, `.202`, `.203`) | Yes | No | pure-Rust `openjp2` 0.7 |
+| JPEG-XL (`1.2.840.10008.1.2.4.110` encode/decode; `.111`, `.112` decode) | Yes | Lossless | `jxl-oxide` / `zune-jpegxl` |
+| ICC Color Profiles (`(0028,2000)`) | Yes | — | pure-Rust `moxcms` |
+| MPEG2 / H.264 / HEVC (FFmpeg) | No | No | Excluded from WASM |
+
+Call `listTransferSyntaxes()` at runtime to inspect the exact capability matrix of the loaded module.
+
+## Quick Start
+
+### Install from npm (Bundlers / TypeScript / Node.js)
+
+```bash
+npm install dcmnorm-wasm
+```
+
+```ts
+import init, {
+  checkDicom,
+  readTags,
+  readJson,
+  editTags,
+  transcode,
+  renderFrame,
+} from "dcmnorm-wasm";
+
+await init();
+
+if (!checkDicom(bytes)) throw new Error("Not a valid DICOM file");
+
+const tags = JSON.parse(readTags(bytes, ["StudyInstanceUID", "PatientName"]));
+const anonymized = editTags(bytes, {
+  set: { PatientName: "ANONYMIZED", PatientID: "0000" },
+  removePrivateTags: true,
+});
+const jpegls = transcode(anonymized, "1.2.840.10008.1.2.4.80");
+const png = renderFrame(jpegls, { format: "png", scaleMaxSize: 512 });
+```
+
+### Browser (zero-build ES module)
+
+```html
+<script type="module">
+  import init, { checkDicom, readJson, renderFrame } from "./pkg/dcmnorm_wasm.js";
+
+  await init();
+
+  const bytes = new Uint8Array(await (await fetch("./sample.dcm")).arrayBuffer());
+  if (!checkDicom(bytes)) throw new Error("Not a valid DICOM file");
+
+  const metadata = JSON.parse(readJson(bytes));
+  const frame = renderFrame(bytes, { format: "png", scaleMaxSize: 512 });
+
+  const blob = new Blob([frame.data], { type: frame.mimeType });
+  document.querySelector("img").src = URL.createObjectURL(blob);
+</script>
+```
+
+### Node.js (ESM)
+
+```js
+import fs from "node:fs";
+import init, { readJson, renderFrame } from "dcmnorm-wasm";
+
+const wasmBytes = fs.readFileSync(
+  new URL("./node_modules/dcmnorm-wasm/pkg/dcmnorm_wasm_bg.wasm", import.meta.url),
+);
+await init({ module_or_path: wasmBytes });
+
+const dcm = new Uint8Array(fs.readFileSync("sample.dcm"));
+console.log(JSON.parse(readJson(dcm)).Modality);
+const frame = renderFrame(dcm, { format: "jpeg", jpegQuality: 90 });
+fs.writeFileSync("out.jpg", frame.data);
+```
+
+## API Reference
+
+All functions operate synchronously on in-memory `Uint8Array` buffers after `await init()` completes. Full TypeScript definitions are emitted in `pkg/dcmnorm_wasm.d.ts`:
+
+- `checkDicom(bytes: Uint8Array): boolean`
+- `readTags(bytes: Uint8Array, tags: string[]): string`
+- `readJson(bytes: Uint8Array, options?: ReadJsonOptions): string`
+- `writeJson(json: string, options?: WriteJsonOptions): Uint8Array`
+- `editTags(bytes: Uint8Array, options?: EditTagsOptions): Uint8Array`
+- `transcode(bytes: Uint8Array, transferSyntaxUid: string): Uint8Array`
+- `renderFrame(bytes: Uint8Array, options?: RenderFrameOptions): RenderedFrame`
+- `listTransferSyntaxes(): TransferSyntaxSupport[]`
+- `version(): string`
+
+## Local Build, Test & Demo
+
+```sh
+cd bindings/wasm
+npm run build        # host release build -> pkg/ (requires wasm32 target + matching wasm-bindgen-cli)
+npm run build:debug  # faster debug build -> pkg/
+npm run build:docker # reproducible release build inside node:22-slim + binaryen wasm-opt -Os
+npm test             # runs test/smoke.mjs against ../../test/files
+npm run demo         # serves repo root on http://localhost:8080
+```
+
+Open `http://localhost:8080/bindings/wasm/demo/` to use the interactive demo locally.

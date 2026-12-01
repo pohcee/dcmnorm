@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>dcmnorm WASM — Client-Side DICOM Toolkit & Demo</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">D</span>
+        <div>
+          <h1>dcmnorm <span class="badge badge-accent">WASM</span></h1>
+          <p class="subtitle">Pure-Rust DICOM parsing, rendering, editing &amp; transcoding — 100% in your browser</p>
+        </div>
+      </div>
+      <div class="status-pills">
+        <span id="wasm-status" class="pill pill-loading">Loading WASM…</span>
+        <span id="codec-summary" class="pill pill-muted">Codecs: —</span>
+        <span class="pill pill-safe" title="All processing runs locally in WebAssembly. No bytes are ever uploaded.">Local-Only · Zero Uploads</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Input / File Dropzone -->
+    <section class="card dropzone-card">
+      <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop a DICOM file here or click to select">
+        <input id="file-input" type="file" hidden />
+        <div class="dropzone-content">
+          <div class="dropzone-title">Drop a DICOM file here, or <span class="link-like">browse your computer</span></div>
+          <div class="dropzone-hint">Supports uncompressed, Deflated, JPEG Baseline/Extended/Lossless, JPEG-LS (pure-Rust), RLE, JPEG 2000 / HTJ2K (pure-Rust openjp2), JPEG-XL, and ICC profiles (moxcms)</div>
+        </div>
+      </div>
+
+      <div class="samples-row">
+        <span class="samples-label">Try a built-in sample:</span>
+        <button class="btn btn-sm btn-ghost sample-btn" data-sample="ct.dcm">CT (88 KB)</button>
+        <button class="btn btn-sm btn-ghost sample-btn" data-sample="mr.dcm">MR (514 KB)</button>
+        <button class="btn btn-sm btn-ghost sample-btn" data-sample="us.dcm">Ultrasound (757 KB)</button>
+        <button class="btn btn-sm btn-ghost sample-btn" data-sample="wsi_ybr.dcm">WSI JPEG 2000 (600 KB)</button>
+        <button class="btn btn-sm btn-ghost sample-btn" data-sample="sr.dcm">Structured Report (1 KB)</button>
+      </div>
+
+      <div id="file-banner" class="file-banner hidden">
+        <div class="file-banner-main">
+          <strong id="file-name">—</strong>
+          <span id="file-valid-badge" class="badge">—</span>
+          <span id="file-timing" class="muted"></span>
+        </div>
+        <dl class="meta-strip">
+          <div><dt>Size</dt><dd id="meta-size">—</dd></div>
+          <div><dt>Modality</dt><dd id="meta-modality">—</dd></div>
+          <div><dt>Dimensions</dt><dd id="meta-dims">—</dd></div>
+          <div><dt>Frames</dt><dd id="meta-frames">—</dd></div>
+          <div><dt>Transfer Syntax</dt><dd id="meta-ts">—</dd></div>
+        </dl>
+      </div>
+
+      <div id="global-error" class="alert alert-error hidden" role="alert"></div>
+    </section>
+
+    <!-- Navigation Tabs -->
+    <nav class="tabs" role="tablist" aria-label="dcmnorm WASM tools">
+      <button class="tab active" role="tab" aria-selected="true" data-tab="render">Render Image</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="json">Inspect JSON &amp; Tags</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="edit">Edit / Anonymize</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="transcode">Transcode</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="codecs">Transfer Syntaxes</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="usage">How to Use</button>
+    </nav>
+
+    <!-- Tab 1: Render -->
+    <section id="tab-render" class="card tab-panel active" role="tabpanel">
+      <div class="split-layout">
+        <div class="controls-col">
+          <h2>Render Frame</h2>
+          <div class="form-grid">
+            <label>
+              <span>Output Format</span>
+              <select id="render-format">
+                <option value="png" selected>PNG</option>
+                <option value="jpeg">JPEG</option>
+              </select>
+            </label>
+            <label>
+              <span>JPEG Quality</span>
+              <input id="render-quality" type="number" min="1" max="100" value="90" />
+            </label>
+            <label>
+              <span>Scale Max Size (px)</span>
+              <input id="render-max-size" type="number" min="16" max="4096" placeholder="Original" />
+            </label>
+            <label>
+              <span>Frame Index <small id="frame-count-hint" class="muted">(0)</small></span>
+              <input id="render-frame-index" type="number" min="0" value="0" />
+            </label>
+            <label>
+              <span>Window Center</span>
+              <input id="render-wc" type="number" step="any" placeholder="Auto (DICOM)" />
+            </label>
+            <label>
+              <span>Window Width</span>
+              <input id="render-ww" type="number" step="any" placeholder="Auto (DICOM)" />
+            </label>
+          </div>
+
+          <div class="checkbox-group">
+            <label class="checkbox"><input id="render-modality-lut" type="checkbox" checked /> Apply Modality LUT</label>
+            <label class="checkbox"><input id="render-voi-lut" type="checkbox" checked /> Apply VOI LUT / Windowing</label>
+            <label class="checkbox"><input id="render-icc" type="checkbox" checked /> Apply ICC Profile (pure-Rust moxcms)</label>
+            <label class="checkbox"><input id="render-pad" type="checkbox" /> Pad to square (with Scale Max Size)</label>
+          </div>
+
+          <div class="btn-row">
+            <button id="btn-render" class="btn btn-primary" disabled>Render Frame</button>
+            <button id="btn-render-reset" class="btn btn-ghost" type="button">Reset Options</button>
+            <button id="btn-render-download" class="btn btn-secondary" disabled>Download Image</button>
+          </div>
+
+          <p id="render-stats" class="muted small-note"></p>
+        </div>
+
+        <div class="preview-col">
+          <div id="render-placeholder" class="preview-placeholder">
+            Load a DICOM file with pixel data to render it here.
+          </div>
+          <img id="render-preview" class="preview-img hidden" alt="Rendered DICOM frame" />
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 2: Inspect JSON & Tags -->
+    <section id="tab-json" class="card tab-panel" role="tabpanel">
+      <div class="toolbar">
+        <h2>Inspect DICOM JSON &amp; Filtered Tags</h2>
+        <div class="btn-row">
+          <button id="btn-json-copy" class="btn btn-sm btn-ghost" disabled>Copy JSON</button>
+          <button id="btn-json-to-dicom" class="btn btn-sm btn-secondary" disabled title="Round-trip the JSON below back into a Part 10 DICOM file via writeJson()">Re-encode JSON → DICOM</button>
+        </div>
+      </div>
+
+      <div class="form-row-inline">
+        <label>
+          <span>Mode</span>
+          <select id="json-mode">
+            <option value="full" selected>Full Dataset (readJson)</option>
+            <option value="filter">Filtered Tags (readTags)</option>
+          </select>
+        </label>
+        <label id="json-format-wrap">
+          <span>Format</span>
+          <select id="json-format">
+            <option value="flat" selected>Flat</option>
+            <option value="standard">Standard (PS3.18)</option>
+          </select>
+        </label>
+        <label id="json-keys-wrap">
+          <span>Key Style</span>
+          <select id="json-keys">
+            <option value="name" selected>Keyword Name</option>
+            <option value="hex">Hex Tag</option>
+          </select>
+        </label>
+        <label id="json-bulk-wrap">
+          <span>Bulk Data</span>
+          <select id="json-bulk">
+            <option value="uri" selected>URI (?offset=&amp;length=)</option>
+            <option value="inline">Inline Base64</option>
+          </select>
+        </label>
+        <label id="json-filter-wrap" class="hidden grow">
+          <span>Tags (comma-separated keywords or hex, e.g. StudyInstanceUID, Modality, (0010,0010))</span>
+          <input id="json-filter-tags" type="text" value="PatientName, PatientID, Modality, StudyInstanceUID, SOPInstanceUID" />
+        </label>
+        <button id="btn-json-run" class="btn btn-primary" disabled>Run</button>
+      </div>
+
+      <p id="json-stats" class="muted small-note"></p>
+      <pre id="json-output" class="code-output">Load a DICOM file to inspect its dataset as JSON.</pre>
+    </section>
+
+    <!-- Tab 3: Edit / Anonymize -->
+    <section id="tab-edit" class="card tab-panel" role="tabpanel">
+      <h2>Edit &amp; Anonymize Tags</h2>
+      <p class="muted">Calls <code>editTags(bytes, { set, remove, removePrivateTags })</code> entirely in memory.</p>
+
+      <div class="form-grid-2">
+        <label>
+          <span>Set Tags (one <code>KEY=VALUE</code> per line)</span>
+          <textarea id="edit-set" rows="5" spellcheck="false">PatientName=ANONYMIZED^WASM
+PatientID=ANON-0001
+InstitutionName=Browser Demo</textarea>
+        </label>
+        <label>
+          <span>Remove Tags (one keyword or <code>(gggg,eeee)</code> per line)</span>
+          <textarea id="edit-remove" rows="5" spellcheck="false" placeholder="AccessionNumber&#10;ReferringPhysicianName"></textarea>
+        </label>
+      </div>
+
+      <div class="checkbox-group">
+        <label class="checkbox"><input id="edit-remove-private" type="checkbox" checked /> Remove all odd-group private tags (<code>removePrivateTags: true</code>)</label>
+      </div>
+
+      <div class="btn-row">
+        <button id="btn-edit-apply" class="btn btn-primary" disabled>Apply Edits</button>
+        <button id="btn-edit-load" class="btn btn-ghost" disabled>Load Edited File Into Demo</button>
+        <button id="btn-edit-download" class="btn btn-secondary" disabled>Download Edited .dcm</button>
+      </div>
+
+      <p id="edit-stats" class="muted small-note"></p>
+      <pre id="edit-output" class="code-output hidden"></pre>
+    </section>
+
+    <!-- Tab 4: Transcode -->
+    <section id="tab-transcode" class="card tab-panel" role="tabpanel">
+      <h2>Transcode Transfer Syntax</h2>
+      <p class="muted">Calls <code>transcode(bytes, targetTransferSyntaxUid)</code> using the pure-Rust codecs bundled in this WASM build.</p>
+
+      <div class="form-row-inline">
+        <label class="grow">
+          <span>Target Transfer Syntax</span>
+          <select id="transcode-target"></select>
+        </label>
+        <button id="btn-transcode" class="btn btn-primary" disabled>Transcode</button>
+        <button id="btn-transcode-download" class="btn btn-secondary" disabled>Download Transcoded .dcm</button>
+      </div>
+
+      <div id="transcode-result" class="alert alert-info hidden"></div>
+    </section>
+
+    <!-- Tab 5: Transfer Syntaxes -->
+    <section id="tab-codecs" class="card tab-panel" role="tabpanel">
+      <div class="toolbar">
+        <div>
+          <h2>Supported Transfer Syntaxes</h2>
+          <p class="muted">Populated live from <code>listTransferSyntaxes()</code> in this WASM binary (no FFmpeg or Kakadu).</p>
+        </div>
+        <div class="form-row-inline compact">
+          <input id="codec-search" type="search" placeholder="Filter by UID or name…" />
+          <label class="checkbox"><input id="codec-pixel-only" type="checkbox" /> Pixel-capable only</label>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>UID</th>
+              <th>Name</th>
+              <th>Encapsulated</th>
+              <th>Dataset R/W</th>
+              <th>Pixel Decode</th>
+              <th>Pixel Encode</th>
+            </tr>
+          </thead>
+          <tbody id="codec-table-body">
+            <tr><td colspan="6" class="muted">Loading…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Tab 6: Usage & Instructions -->
+    <section id="tab-usage" class="card tab-panel" role="tabpanel">
+      <h2>Using <code>dcmnorm-wasm</code></h2>
+      <p>
+        The WASM build compiles <code>dcmnorm</code> to <code>wasm32-unknown-unknown</code> using
+        <code>wasm-bindgen --target web</code>, bundling pure-Rust transfer syntax codecs (Uncompressed,
+        Deflated, JPEG Baseline/Extended/Lossless, JPEG-LS (<code>dcmnorm-jpegls</code>), RLE Lossless, JPEG 2000 / HTJ2K decode via <code>openjp2</code>,
+        JPEG-XL via <code>jxl-oxide</code>/<code>zune-jpegxl</code>) and pure-Rust ICC color profile transforms
+        (<code>moxcms</code>) without FFmpeg or other bulky native libraries.
+      </p>
+
+      <h3>1. Browser (Zero-Build ES Module)</h3>
+      <pre class="code-output"><code>&lt;script type="module"&gt;
+  import init, {
+    checkDicom,
+    readJson,
+    renderFrame,
+    transcode,
+    listTransferSyntaxes,
+  } from "./pkg/dcmnorm_wasm.js";
+
+  // Loads dcmnorm_wasm_bg.wasm automatically relative to dcmnorm_wasm.js
+  await init();
+
+  const bytes = new Uint8Array(await (await fetch("./sample.dcm")).arrayBuffer());
+  if (!checkDicom(bytes)) throw new Error("Not a valid DICOM file");
+
+  // 1. Inspect metadata (flat JSON, keyword names, compact URI bulkData by default)
+  const dataset = JSON.parse(readJson(bytes));
+  console.log(dataset.Modality, dataset.TransferSyntaxUID);
+
+  // 2. Render frame 0 to PNG
+  const frame = renderFrame(bytes, { format: "png", scaleMaxSize: 512 });
+  const url = URL.createObjectURL(new Blob([frame.data], { type: frame.mimeType }));
+  document.querySelector("img").src = url;
+
+  // 3. Transcode to Explicit VR Little Endian
+  const explicitLe = transcode(bytes, "1.2.840.10008.1.2.1");
+&lt;/script&gt;</code></pre>
+
+      <h3>2. Bundlers (Vite, Webpack, Rollup, TypeScript)</h3>
+      <pre class="code-output"><code>import init, { readTags, editTags, writeJson } from "dcmnorm-wasm";
+
+await init();
+
+// Fast filtered tag read (stops parsing after the highest requested tag)
+const tags = JSON.parse(readTags(bytes, ["StudyInstanceUID", "PatientName"]));
+
+// Edit / anonymize tags and strip odd-group private tags
+const cleaned = editTags(bytes, {
+  set: { PatientName: "ANONYMIZED", PatientID: "0000" },
+  remove: ["AccessionNumber"],
+  removePrivateTags: true,
+});
+
+// Round-trip JSON back to Part 10 DICOM (pass original bytes to resolve BulkDataURI)
+const roundTripped = writeJson(jsonString, {
+  format: "flat",
+  bulkDataSource: bytes,
+});</code></pre>
+
+      <h3>3. Node.js (ESM)</h3>
+      <pre class="code-output"><code>import fs from "node:fs";
+import init, { renderFrame } from "dcmnorm-wasm";
+
+const wasmBytes = fs.readFileSync(
+  new URL("./pkg/dcmnorm_wasm_bg.wasm", import.meta.url)
+);
+await init({ module_or_path: wasmBytes });
+
+const dcm = new Uint8Array(fs.readFileSync("input.dcm"));
+const frame = renderFrame(dcm, { format: "jpeg", jpegQuality: 90 });
+fs.writeFileSync("output.jpg", frame.data);</code></pre>
+
+      <h3>4. Building From Source &amp; Serving This Demo Locally</h3>
+      <pre class="code-output"><code># Install wasm32 target &amp; matching wasm-bindgen-cli (or use npm run build:docker)
+rustup target add wasm32-unknown-unknown
+cd bindings/wasm
+npm run build        # or: npm run build:docker
+npm test             # runs Node smoke test against test/files/
+
+# Serve the repo root and open http://localhost:8080/bindings/wasm/demo/
+npm run demo</code></pre>
+
+      <h3>5. Release Artifacts</h3>
+      <p>
+        Each release builds the optimized <code>pkg/</code> bundle (<code>dcmnorm_wasm.js</code>,
+        <code>dcmnorm_wasm.d.ts</code>, <code>dcmnorm_wasm_bg.wasm</code>), attaches
+        <code>dcmnorm-wasm-&lt;tag&gt;.tar.gz</code> (and rolling <code>dcmnorm-wasm.tar.gz</code>)
+        to GitHub Releases, and deploys this demo site to GitHub Pages.
+      </p>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <p>Powered by <strong>dcmnorm</strong> (Rust + WebAssembly) · Pure-Rust codecs &amp; <code>moxcms</code> ICC profiles · No server required</p>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

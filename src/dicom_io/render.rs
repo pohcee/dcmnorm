@@ -11,7 +11,8 @@ use dcmnorm_transcode::TransferSyntaxRegistry;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::{ColorType, GrayImage, ImageEncoder, RgbImage};
-use lcms2::{Intent, PixelFormat, Profile, Transform};
+use moxcms::{ColorProfile, Layout, RenderingIntent, TransformOptions};
+#[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 
 use super::io::{
@@ -347,30 +348,37 @@ pub fn render_all_dicom_frames(
 
     let rendered = render_all_frames(working.as_ref(), &metadata, options)?;
     let _post_scope = perf::scope("render.render_all_postprocess_parallel");
+    let process_frame = |(frame_index, mut frame)| {
+        if let Some(index) = selected_overlay {
+            composite_overlay(
+                &mut frame,
+                working.as_ref(),
+                &metadata,
+                frame_index,
+                frame_index,
+                &overlays[index],
+                options.overlay_color,
+            )?;
+        }
+        let mut resized = maybe_resize_frame(frame, options);
+        draw_bounding_boxes(&mut resized, options);
+        let final_frame = maybe_pad_frame(resized, options);
+        let mut encoded = encode_rendered_frame(&final_frame, output_format, options.jpeg_quality)?;
+        encoded.overlays = overlays.clone();
+        encoded.selected_overlay_index = selected_overlay;
+        Ok(encoded)
+    };
+    #[cfg(not(target_arch = "wasm32"))]
     let results = rendered
         .into_par_iter()
         .enumerate()
-        .map(|(frame_index, mut frame)| {
-            if let Some(index) = selected_overlay {
-                composite_overlay(
-                    &mut frame,
-                    working.as_ref(),
-                    &metadata,
-                    frame_index,
-                    frame_index,
-                    &overlays[index],
-                    options.overlay_color,
-                )?;
-            }
-            let mut resized = maybe_resize_frame(frame, options);
-            draw_bounding_boxes(&mut resized, options);
-            let final_frame = maybe_pad_frame(resized, options);
-            let mut encoded =
-                encode_rendered_frame(&final_frame, output_format, options.jpeg_quality)?;
-            encoded.overlays = overlays.clone();
-            encoded.selected_overlay_index = selected_overlay;
-            Ok(encoded)
-        })
+        .map(process_frame)
+        .collect::<Vec<_>>();
+    #[cfg(target_arch = "wasm32")]
+    let results = rendered
+        .into_iter()
+        .enumerate()
+        .map(process_frame)
         .collect::<Vec<_>>();
 
     results.into_iter().collect()
@@ -389,42 +397,51 @@ pub fn render_all_dicom_video_frames(
     let selected_overlay = resolve_selected_overlay(options, &overlays);
     let rendered = render_all_frames(working.as_ref(), &metadata, options)?;
     let _post_scope = perf::scope("render.render_all_video_postprocess_parallel");
+    let process_frame = |(frame_index, mut frame)| {
+        if let Some(index) = selected_overlay {
+            composite_overlay(
+                &mut frame,
+                working.as_ref(),
+                &metadata,
+                frame_index,
+                frame_index,
+                &overlays[index],
+                options.overlay_color,
+            )?;
+        }
+        let mut resized = maybe_resize_frame(frame, options);
+        draw_bounding_boxes(&mut resized, options);
+        let final_frame = maybe_pad_frame(resized, options);
+        // These frames are piped straight to ffmpeg and discarded (see write_dicom_video) -
+        // overlay metadata isn't consumed downstream, only the composited pixels matter here.
+        Ok(RenderFrameOutput {
+            width: final_frame.width,
+            height: final_frame.height,
+            samples_per_pixel: final_frame.samples_per_pixel,
+            bits_allocated: 8,
+            format: RenderOutputFormat::Raw,
+            bytes: final_frame.bytes,
+            overlays: Vec::new(),
+            selected_overlay_index: None,
+        })
+    };
+    #[cfg(not(target_arch = "wasm32"))]
     let results = rendered
         .into_par_iter()
         .enumerate()
-        .map(|(frame_index, mut frame)| {
-            if let Some(index) = selected_overlay {
-                composite_overlay(
-                    &mut frame,
-                    working.as_ref(),
-                    &metadata,
-                    frame_index,
-                    frame_index,
-                    &overlays[index],
-                    options.overlay_color,
-                )?;
-            }
-            let mut resized = maybe_resize_frame(frame, options);
-            draw_bounding_boxes(&mut resized, options);
-            let final_frame = maybe_pad_frame(resized, options);
-            // These frames are piped straight to ffmpeg and discarded (see write_dicom_video) -
-            // overlay metadata isn't consumed downstream, only the composited pixels matter here.
-            Ok(RenderFrameOutput {
-                width: final_frame.width,
-                height: final_frame.height,
-                samples_per_pixel: final_frame.samples_per_pixel,
-                bits_allocated: 8,
-                format: RenderOutputFormat::Raw,
-                bytes: final_frame.bytes,
-                overlays: Vec::new(),
-                selected_overlay_index: None,
-            })
-        })
+        .map(process_frame)
+        .collect::<Vec<Result<RenderFrameOutput, RenderError>>>();
+    #[cfg(target_arch = "wasm32")]
+    let results = rendered
+        .into_iter()
+        .enumerate()
+        .map(process_frame)
         .collect::<Vec<Result<RenderFrameOutput, RenderError>>>();
 
     results.into_iter().collect()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn mpeg4_muxer_name(output_path: &std::path::Path) -> &'static str {
     match output_path
         .extension()
@@ -437,10 +454,12 @@ fn mpeg4_muxer_name(output_path: &std::path::Path) -> &'static str {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn mpeg4_video_filter() -> &'static str {
     "pad=width=ceil(iw/2)*2:height=ceil(ih/2)*2"
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn mpeg4_input_pixel_format(samples_per_pixel: u16) -> Result<&'static str, RenderError> {
     match samples_per_pixel {
         1 => Ok("gray"),
@@ -455,6 +474,7 @@ fn mpeg4_input_pixel_format(samples_per_pixel: u16) -> Result<&'static str, Rend
 /// ends in `.mov`) video file at `output_path`, via a piped `ffmpeg` subprocess (requires `ffmpeg`
 /// on `PATH`) - mirrors the dcmnorm CLI's `--render-fps` output path. `options.frame_index` is
 /// ignored; every frame is rendered.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn write_dicom_video(
     object: &DefaultDicomObject,
     output_path: &std::path::Path,
@@ -685,13 +705,19 @@ fn render_all_frames(
     options: &RenderPipelineOptions,
 ) -> Result<Vec<RenderedFramePixels>, RenderError> {
     let _scope = perf::scope("render.render_all_frames");
+    let render_one = |frame_index| {
+        let mut frame_options = options.clone();
+        frame_options.frame_index = frame_index;
+        render_single_frame(object, metadata, &frame_options)
+    };
+    #[cfg(not(target_arch = "wasm32"))]
     let results = (0..metadata.number_of_frames)
         .into_par_iter()
-        .map(|frame_index| {
-            let mut frame_options = options.clone();
-            frame_options.frame_index = frame_index;
-            render_single_frame(object, metadata, &frame_options)
-        })
+        .map(render_one)
+        .collect::<Vec<_>>();
+    #[cfg(target_arch = "wasm32")]
+    let results = (0..metadata.number_of_frames)
+        .map(render_one)
         .collect::<Vec<_>>();
 
     results.into_iter().collect()
@@ -913,23 +939,24 @@ fn apply_embedded_icc_profile(object: &DefaultDicomObject, rgb_bytes: &mut [u8])
         return;
     };
 
-    let Ok(input_profile) = Profile::new_icc(&icc_profile_bytes) else {
+    let Ok(input_profile) = ColorProfile::new_from_slice(&icc_profile_bytes) else {
         return;
     };
 
-    let output_profile = Profile::new_srgb();
+    let output_profile = ColorProfile::new_srgb();
 
-    let Ok(transform) = Transform::new(
-        &input_profile,
-        PixelFormat::RGB_8,
+    let Ok(transform) = input_profile.create_in_place_transform_8bit(
+        Layout::Rgb,
         &output_profile,
-        PixelFormat::RGB_8,
-        Intent::Perceptual,
+        TransformOptions {
+            rendering_intent: RenderingIntent::Perceptual,
+            ..Default::default()
+        },
     ) else {
         return;
     };
 
-    transform.transform_in_place(rgb_bytes);
+    let _ = transform.transform(rgb_bytes);
 }
 
 fn read_icc_profile_bytes(object: &DefaultDicomObject) -> Option<Vec<u8>> {
@@ -2702,6 +2729,35 @@ mod tests {
     }
 
     #[test]
+    fn applies_embedded_icc_profile_to_srgb() {
+        use super::apply_embedded_icc_profile;
+        use moxcms::ColorProfile;
+
+        let p3_bytes = ColorProfile::new_display_p3()
+            .encode()
+            .expect("Display P3 profile should encode");
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("test")
+            .join("files")
+            .join("dx.dcm");
+        let mut object = read_dicom_file(&fixture).expect("fixture should be readable");
+        object.put(DataElement::new(
+            tags::ICC_PROFILE,
+            VR::OB,
+            PrimitiveValue::from(p3_bytes),
+        ));
+
+        let mut pixels = vec![0u8, 200, 0, 128, 128, 128];
+        let original = pixels.clone();
+        apply_embedded_icc_profile(&object, &mut pixels);
+
+        assert_ne!(&pixels[0..3], &original[0..3]);
+        assert!((pixels[3] as i16 - 128).abs() <= 2);
+        assert!((pixels[4] as i16 - 128).abs() <= 2);
+        assert!((pixels[5] as i16 - 128).abs() <= 2);
+    }
+
+    #[test]
     fn normalize_decoded_attributes_keeps_ybr_ict_without_mct() {
         let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("test")
@@ -3587,6 +3643,49 @@ fn try_decode_single_frame_object(
             "render single-frame path defers JPEG2000 to transcode path for Kakadu decode",
         );
         return Ok(None);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    if is_jpeg2000_transfer_syntax(source_uid) {
+        let components = jpeg2000_component_mismatch(object, frame_index);
+        let precision = jpeg2000_precision_mismatch(object, frame_index);
+        let corrected_object;
+        let (decode_object, decode_frame_index): (&DefaultDicomObject, usize) =
+            if components.is_some() || precision.is_some() {
+                let mut corrected = single_frame_encapsulated_object(object, frame_index)
+                    .map(|corrected| (corrected, 0))
+                    .unwrap_or_else(|| (object.clone(), frame_index));
+                if let Some(actual_components) = components {
+                    apply_jpeg2000_component_correction(&mut corrected.0, actual_components);
+                }
+                if let Some(precision) = precision {
+                    apply_jpeg2000_precision_correction(&mut corrected.0, precision).map_err(
+                        |message| {
+                            RenderError::Transcode(super::types::TranscodeError::DecodePixelData {
+                                uid: source_uid.to_owned(),
+                                name: "JPEG 2000".to_owned(),
+                                message,
+                            })
+                        },
+                    )?;
+                }
+                corrected_object = corrected.0;
+                (&corrected_object, corrected.1)
+            } else {
+                (object, frame_index)
+            };
+
+        let decoded = super::openjp2_wasm::decode_jpeg2000_frame(decode_object, decode_frame_index)
+            .map_err(|message| {
+                RenderError::Transcode(super::types::TranscodeError::DecodePixelData {
+                    uid: source_ts.uid().to_owned(),
+                    name: source_ts.name().to_owned(),
+                    message,
+                })
+            })?;
+        let jpeg2000_uses_mct = jpeg2000_frame_uses_mct(object, frame_index);
+        return build_decoded_frame_object(decode_object, decoded, source_uid, jpeg2000_uses_mct)
+            .map(Some);
     }
 
     let Codec::EncapsulatedPixelData(Some(reader), _) = source_ts.codec() else {
