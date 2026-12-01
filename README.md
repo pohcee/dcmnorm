@@ -3,22 +3,25 @@
 # dcmnorm
 
 Fast, open-source DICOM toolkit in Rust: parse, render, transcode, reformat, and network.
-Ships as a CLI, a Rust library, and Node.js/Python/Java bindings.
+Ships as a CLI, a Rust library, and Node.js/Python/Java/WebAssembly bindings.
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/pohcee/dcmnorm)](https://github.com/pohcee/dcmnorm/releases/latest)
 [![PyPI](https://img.shields.io/pypi/v/dcmnorm?label=pypi)](https://pypi.org/project/dcmnorm/)
 [![npm](https://img.shields.io/npm/v/dcmnorm?label=npm)](https://www.npmjs.com/package/dcmnorm)
+[![npm wasm](https://img.shields.io/npm/v/dcmnorm-wasm?label=wasm)](https://www.npmjs.com/package/dcmnorm-wasm)
 [![crates.io](https://img.shields.io/crates/v/dcmnorm?label=crates.io)](https://crates.io/crates/dcmnorm)
 [![Maven Central](https://img.shields.io/maven-central/v/com.pohcee/dcmnorm?label=maven%20central)](https://central.sonatype.com/artifact/com.pohcee/dcmnorm)
 [![Live demo](https://img.shields.io/badge/live%20demo-try%20it-brightgreen)](https://dcmnorm-test-website-spzcbrdjlq-uc.a.run.app)
+[![WASM demo](https://img.shields.io/badge/wasm%20demo-in--browser-blue)](https://pohcee.github.io/dcmnorm/)
 
 <!-- TODO: add a hero image, e.g. a rendered WSI tile next to an MPR reformat:
 <p align="center"><img src="docs/images/hero.png" alt="dcmnorm renders: WSI tile and coronal MPR" width="800"></p>
 -->
 
-**🔗 Live demo:** try the Node bindings in your [browser](https://dcmnorm-test-website-spzcbrdjlq-uc.a.run.app) — upload a `.dcm` file (or pick a bundled
-sample) and see its JSON metadata, a JPEG of every frame, and per-step timings.
+**🔗 Live demos:**
+- **Node.js (server):** try the native bindings in your [browser](https://dcmnorm-test-website-spzcbrdjlq-uc.a.run.app) — upload a `.dcm` file (or pick a bundled sample) and see its JSON metadata, a JPEG of every frame, and per-step timings.
+- **WebAssembly (100% client-side):** try `dcmnorm-wasm` on [GitHub Pages](https://pohcee.github.io/dcmnorm/) — parse, render, edit/anonymize, and transcode DICOM files directly in your browser with pure-Rust codecs and zero uploads.
 
 ## Install
 
@@ -27,6 +30,7 @@ sample) and see its JSON metadata, a JPEG of every frame, and per-step timings.
 | CLIs (`dcmnorm`, `dcmtalk`) | `uv tool install dcmnorm` or `pipx install dcmnorm`; `curl -sSL pohcee.com/dcmnorm \| sh` (Linux, macOS); [release archives and `.deb`](https://github.com/pohcee/dcmnorm/releases/latest); `cargo install dcmnorm-cli dcmtalk` (builds from source) |
 | Python | `pip install dcmnorm` (CPython 3.9+ for `import dcmnorm`; the wheel also carries the CLIs) |
 | Node.js | `npm install dcmnorm` (Node 18+) |
+| WebAssembly | `npm install dcmnorm-wasm` (browsers, Vite/Webpack/esbuild, Node 18+; pure-Rust codecs, no FFmpeg) |
 | Java | `com.pohcee:dcmnorm` plus `com.pohcee:dcmnorm-natives` for your platform (Java 11+), below |
 | Rust | `cargo add dcmnorm` ([crates.io](https://crates.io/crates/dcmnorm)) |
 
@@ -103,6 +107,17 @@ const { width, height, channels, pixels } = await renderPixels("scan.dcm", 0);
 await transcodeTo("scan.dcm", TransferSyntax.ExplicitVRLittleEndian, "out.dcm");
 ```
 
+WebAssembly (browser / bundler / Node ESM):
+
+```js
+import init, { readTags, renderFrame, transcode } from "dcmnorm-wasm";
+
+await init();
+const tags = JSON.parse(readTags(bytes, ["StudyInstanceUID", "Modality"]));
+const png = renderFrame(bytes, { format: "png", scaleMaxSize: 512 });
+const explicitLe = transcode(bytes, "1.2.840.10008.1.2.1");
+```
+
 Java:
 
 ```java
@@ -151,6 +166,8 @@ common workflow to its dcm4che idiom.
   - [`bindings/node/examples/test-website`](bindings/node/examples/test-website/): the source for the live demo above — also runnable locally, in Docker, or deployed to your own Cloud Run project
 - [`bindings/python`](bindings/python/): Python bindings (`import dcmnorm`, in the `dcmnorm` PyPI package) that call the library in-process via PyO3 — see that package's own README for its API
 - [`bindings/java`](bindings/java/): Java bindings (`com.pohcee:dcmnorm` + `com.pohcee:dcmnorm-natives` on Maven Central; `dcmnorm-java` / `dcmnorm-java-natives` up to 0.13.x, now relocated) that call the library in-process via the [jni](https://docs.rs/jni) crate — see that package's own README for its API
+- [`bindings/wasm`](bindings/wasm/): WebAssembly bindings (`npm i dcmnorm-wasm`) compiled with `wasm-bindgen --target web` using pure-Rust transfer syntax codecs (Uncompressed, Deflated, JPEG, JPEG-LS, RLE, JPEG 2000/HTJ2K via `openjp2`, JPEG-XL) and pure-Rust ICC profiles (`moxcms`) with no FFmpeg
+  - [`bindings/wasm/demo`](bindings/wasm/demo/): zero-build static interactive demo site deployed automatically to [GitHub Pages](https://pohcee.github.io/dcmnorm/) on release tags
 
 ## Documentation
 
@@ -160,8 +177,9 @@ common workflow to its dcm4che idiom.
   histograms, editing, rendering, texture export, MPR and volume export, overlays, batch mode,
   transcoding, video, JPEG 2000 codec selection, DICOMDIR, registration
 - [dcmtalk CLI](docs/dcmtalk.md): C-ECHO, C-STORE, C-FIND, C-MOVE and a storage SCP
-- Bindings: [Node.js](bindings/node/README.md), [Python](bindings/python/README.md),
-  [Java](bindings/java/README.md) and the [Java guide for dcm4che users](bindings/java/GUIDE.md)
+- Bindings: [Node.js](bindings/node/README.md), [WebAssembly](bindings/wasm/README.md),
+  [Python](bindings/python/README.md), [Java](bindings/java/README.md) and the
+  [Java guide for dcm4che users](bindings/java/GUIDE.md)
 - [Benchmarks](docs/benchmarks.md): dcmnorm vs dcmtk and dcm4che
 - [Building and testing](docs/building.md): workspace layout, prerequisites, Kakadu FFI
 - [Releasing](docs/releasing.md) and [packaging](packaging/README.md)

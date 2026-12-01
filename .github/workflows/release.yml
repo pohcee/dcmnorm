@@ -102,6 +102,15 @@ jobs:
           node prepare-npm.js --placeholder
           git diff --exit-code index.js
 
+      - name: WASM npm package metadata
+        run: |
+          set -euo pipefail
+          node -e '
+            const pkg = require("./bindings/wasm/package.json");
+            if (pkg.name !== "dcmnorm-wasm") throw new Error("unexpected name: " + pkg.name);
+            if (!pkg.main || !pkg.types) throw new Error("missing main/types");
+          '
+
       - name: Set up Java
         uses: actions/setup-java@v6
         with:
@@ -645,12 +654,130 @@ jobs:
           path: bindings/java/natives/target/dcmnorm-natives-*-${{ matrix.classifier }}.jar
           if-no-files-found: error
 
+  build-wasm:
+    name: WebAssembly (dcmnorm-wasm & demo site)
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain (wasm32)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Install binaryen (wasm-opt) and matching wasm-bindgen-cli
+        shell: bash
+        run: |
+          set -euo pipefail
+          BINARYEN_VER="123"
+          curl -fsSL \
+            "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VER}/binaryen-version_${BINARYEN_VER}-x86_64-linux.tar.gz" \
+            | sudo tar -xz --strip-components=2 -C /usr/local/bin "binaryen-version_${BINARYEN_VER}/bin/wasm-opt"
+          wasm-opt --version
+
+          WASM_BINDGEN_VERSION="$(
+            awk '
+              /^name = "wasm-bindgen"$/ { found = 1; next }
+              found && /^version = / { gsub(/"/, "", $3); print $3; exit }
+            ' Cargo.lock
+          )"
+
+          if curl -fsSL \
+            "https://github.com/rustwasm/wasm-bindgen/releases/download/${WASM_BINDGEN_VERSION}/wasm-bindgen-${WASM_BINDGEN_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+            | sudo tar -xz --strip-components=1 -C /usr/local/bin "wasm-bindgen-${WASM_BINDGEN_VERSION}-x86_64-unknown-linux-musl/wasm-bindgen"; then
+            echo "Installed prebuilt wasm-bindgen ${WASM_BINDGEN_VERSION}"
+          else
+            cargo install --locked wasm-bindgen-cli --version "${WASM_BINDGEN_VERSION}"
+          fi
+
+      - name: Build WASM bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./bindings/wasm/build.sh
+
+      - name: Smoke test WASM bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          node bindings/wasm/test/smoke.mjs
+
+      - name: Package WASM release archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            TAG="dev-${GITHUB_SHA::7}"
+          fi
+
+          mkdir -p dist-wasm/dcmnorm-wasm wasm-dist
+          cp -r bindings/wasm/pkg dist-wasm/dcmnorm-wasm/
+          cp bindings/wasm/package.json dist-wasm/dcmnorm-wasm/
+          cp bindings/wasm/README.md dist-wasm/dcmnorm-wasm/
+          cp LICENSE dist-wasm/dcmnorm-wasm/
+
+          ARCHIVE="dcmnorm-wasm-${TAG}.tar.gz"
+          CHECKSUM="${ARCHIVE}.sha256"
+          LATEST_ARCHIVE="dcmnorm-wasm.tar.gz"
+          LATEST_CHECKSUM="${LATEST_ARCHIVE}.sha256"
+
+          tar -C dist-wasm -czf "wasm-dist/${ARCHIVE}" dcmnorm-wasm
+          (cd wasm-dist && sha256sum "${ARCHIVE}" > "${CHECKSUM}")
+          cp "wasm-dist/${ARCHIVE}" "wasm-dist/${LATEST_ARCHIVE}"
+          (cd wasm-dist && sha256sum "${LATEST_ARCHIVE}" > "${LATEST_CHECKSUM}")
+
+      - name: Upload WASM npm package artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: wasm-pkg
+          path: bindings/wasm/pkg/**
+          if-no-files-found: error
+
+      - name: Upload WASM release archive artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: wasm-dist
+          path: wasm-dist/*
+          if-no-files-found: error
+
+      - name: Stage static demo site for GitHub Pages
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p _site/pkg _site/samples
+          cp -r bindings/wasm/demo/. _site/
+          cp -r bindings/wasm/pkg/. _site/pkg/
+          for sample in ct.dcm mr.dcm us.dcm wsi_ybr.dcm sr.dcm; do
+            if [[ -f "test/files/${sample}" ]]; then
+              cp "test/files/${sample}" _site/samples/
+            fi
+          done
+          touch _site/.nojekyll
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
   # --- Publish ----------------------------------------------------------------------------------
 
   github-release:
     name: Publish GitHub release
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [test, packages, crates, cli, build-node, build-python, build-java]
+    needs: [test, packages, crates, cli, build-node, build-python, build-java, build-wasm]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -665,6 +792,12 @@ jobs:
           pattern: dist-*
           path: dist
           merge-multiple: true
+
+      - name: Download WASM release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: wasm-dist
+          path: dist
 
       - name: Download binding artifacts
         # The Node addons, the abi3 wheels and the Java natives jars, for downloads outside the
@@ -752,7 +885,7 @@ jobs:
   npm:
     name: Publish to npm
     if: startsWith(github.ref, 'refs/tags/') && vars.NPM_PUBLISH == 'true'
-    needs: [test, packages, crates, cli, build-node, build-python, build-java]
+    needs: [test, packages, crates, cli, build-node, build-python, build-java, build-wasm]
     runs-on: ubuntu-24.04
     environment:
       name: npm
@@ -780,6 +913,12 @@ jobs:
           pattern: node-*
           path: bindings/node/artifacts
           merge-multiple: true
+
+      - name: Download the WASM package
+        uses: actions/download-artifact@v8
+        with:
+          name: wasm-pkg
+          path: bindings/wasm/pkg
 
       - name: Lay out and check the packages
         working-directory: bindings/node
@@ -810,6 +949,23 @@ jobs:
             case "$version" in *-*) tag=next ;; esac
             (cd "$dir" && npm publish --provenance --access public --tag "$tag")
           done < publish-order.txt
+
+      - name: Publish dcmnorm-wasm
+        working-directory: bindings/wasm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          cp ../../LICENSE ./LICENSE
+          name=$(node -p "require('./package.json').name")
+          version=$(node -p "require('./package.json').version")
+          if npm view "$name@$version" version > /dev/null 2>&1; then
+            echo "$name@$version is already published"
+            exit 0
+          fi
+          tag=latest
+          case "$version" in *-*) tag=next ;; esac
+          npm publish --provenance --access public --tag "$tag"
 
   maven:
     name: Publish to Maven Central
@@ -944,3 +1100,22 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           scripts/update-plugin-branch.sh "$GITHUB_SHA" --push
+
+  deploy-wasm-demo:
+    name: Deploy WASM demo site to GitHub Pages
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    needs: [build-wasm]
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

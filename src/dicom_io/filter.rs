@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io::{self, Cursor, ErrorKind};
 use std::path::Path;
 
 use dcmnorm_core::dictionary::DataDictionary;
@@ -87,6 +87,32 @@ pub fn read_dcmnorm_object_for_filter(
             Ok(bytes) => read_dicom_bytes(&bytes).map_err(|_| error),
             Err(_) => Err(error),
         })
+}
+
+/// Reads only as much of `bytes` as is needed to cover every requested tag,
+/// stopping right after the highest one. Falls back to a full read if the
+/// fast path fails (e.g. a preambleless/raw dataset).
+pub fn read_dcmnorm_bytes_for_filter(
+    bytes: &[u8],
+    requests: &[FilterRequest],
+) -> Result<DefaultDicomObject, ReadError> {
+    let Some(max_tag) = requests
+        .iter()
+        .map(|request| request.tag)
+        .max_by_key(|tag| ((tag.group() as u32) << 16) | tag.element() as u32)
+    else {
+        return read_dicom_bytes(bytes);
+    };
+
+    let Some(stop_tag) = next_tag(max_tag) else {
+        return read_dicom_bytes(bytes);
+    };
+
+    OpenFileOptions::new()
+        .read_preamble(ReadPreamble::Always)
+        .read_until(stop_tag)
+        .from_reader(Cursor::new(bytes))
+        .or_else(|_| read_dicom_bytes(bytes))
 }
 
 /// Strips every element from `object` that isn't among `requests`.

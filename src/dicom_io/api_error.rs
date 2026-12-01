@@ -5,6 +5,7 @@
 
 use std::fmt;
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::dimse::DimseError;
 use super::types::{DicomJsonError, ReadError, RenderError, TranscodeError, WriteError};
 
@@ -229,6 +230,7 @@ impl From<RenderError> for ApiError {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl From<DimseError> for ApiError {
     fn from(error: DimseError) -> Self {
         Self::new(ApiErrorKind::Dimse, error.to_string())

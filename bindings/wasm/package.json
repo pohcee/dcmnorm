@@ -1,0 +1,54 @@
+{
+  "name": "dcmnorm-wasm",
+  "version": "0.20.1",
+  "description": "WebAssembly bindings for dcmnorm: pure-Rust DICOM parsing, editing, transcoding, and rendering in the browser and Node.js",
+  "license": "Apache-2.0",
+  "author": "Jason Klotzer",
+  "homepage": "https://pohcee.github.io/dcmnorm/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pohcee/dcmnorm.git",
+    "directory": "bindings/wasm"
+  },
+  "bugs": {
+    "url": "https://github.com/pohcee/dcmnorm/issues"
+  },
+  "keywords": [
+    "dicom",
+    "wasm",
+    "webassembly",
+    "medical-imaging",
+    "jpeg2000",
+    "jpeg-ls",
+    "jpeg-xl",
+    "transcode"
+  ],
+  "type": "module",
+  "main": "./pkg/dcmnorm_wasm.js",
+  "module": "./pkg/dcmnorm_wasm.js",
+  "types": "./pkg/dcmnorm_wasm.d.ts",
+  "exports": {
+    ".": {
+      "types": "./pkg/dcmnorm_wasm.d.ts",
+      "default": "./pkg/dcmnorm_wasm.js"
+    }
+  },
+  "files": [
+    "pkg/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">= 18"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "./build.sh",
+    "build:debug": "./build.sh --debug",
+    "build:docker": "./build-in-docker.sh",
+    "test": "node test/smoke.mjs",
+    "demo": "python3 -m http.server 8080 --directory ../.."
+  }
+}

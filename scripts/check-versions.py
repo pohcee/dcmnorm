@@ -54,6 +54,7 @@ VERSION = r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?"  # SemVer, as in Cargo.toml and p
 PYPI_VERSION = r"\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?"  # the PyPI form the skill installs
 NODE_PACKAGE_JSON = REPO_ROOT / "bindings" / "node" / "package.json"
 NODE_INDEX_JS = REPO_ROOT / "bindings" / "node" / "index.js"
+WASM_PACKAGE_JSON = REPO_ROOT / "bindings" / "wasm" / "package.json"
 PYPROJECT = REPO_ROOT / "bindings" / "python" / "pyproject.toml"
 JAVA_DIR = REPO_ROOT / "bindings" / "java"
 # Each POM with the number of versions it pins: its own project version, and for a relocation POM
@@ -159,6 +160,8 @@ def binding_pins() -> list:
     if not found_index:
         sys.exit(f"no platform package version check found in {NODE_INDEX_JS}")
     pins.extend((NODE_INDEX_JS, found, "semver") for found in sorted(found_index))
+    wasm = json.loads(WASM_PACKAGE_JSON.read_text(encoding="utf-8"))
+    pins.append((WASM_PACKAGE_JSON, wasm["version"], "semver"))
     match = PYPROJECT_VERSION.search(PYPROJECT.read_text(encoding="utf-8"))
     if not match:
         sys.exit(f"no [project] version in {PYPROJECT}")
@@ -181,6 +184,9 @@ def set_binding_versions(version: str) -> None:
     for pattern in INDEX_JS_PATTERNS:
         text = pattern.sub(rf"\g<1>{version}\g<3>", text)
     NODE_INDEX_JS.write_text(text, encoding="utf-8")
+    wasm = json.loads(WASM_PACKAGE_JSON.read_text(encoding="utf-8"))
+    wasm["version"] = version
+    WASM_PACKAGE_JSON.write_text(json.dumps(wasm, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     text = PYPROJECT.read_text(encoding="utf-8")
     PYPROJECT.write_text(PYPROJECT_VERSION.sub(rf"\g<1>{pypi_version(version)}\g<3>", text, count=1), encoding="utf-8")
     for pom, count in POMS:
