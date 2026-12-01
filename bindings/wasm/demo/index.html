@@ -31,7 +31,7 @@
         <input id="file-input" type="file" hidden />
         <div class="dropzone-content">
           <div class="dropzone-title">Drop a DICOM file here, or <span class="link-like">browse your computer</span></div>
-          <div class="dropzone-hint">Supports uncompressed, Deflated, JPEG Baseline/Extended/Lossless, JPEG-LS (pure-Rust), RLE, JPEG 2000 / HTJ2K (pure-Rust openjp2), JPEG-XL, and ICC profiles (moxcms)</div>
+          <div class="dropzone-hint">Supports uncompressed, Deflated, JPEG Baseline/Extended/Lossless, JPEG-LS (pure-Rust), RLE, JPEG 2000 / HTJ2K (pure-Rust j2k), JPEG-XL, and ICC profiles (moxcms)</div>
         </div>
       </div>
 
@@ -269,7 +269,7 @@ InstitutionName=Browser Demo</textarea>
       <p>
         The WASM build compiles <code>dcmnorm</code> to <code>wasm32-unknown-unknown</code> using
         <code>wasm-bindgen --target web</code>, bundling pure-Rust transfer syntax codecs (Uncompressed,
-        Deflated, JPEG Baseline/Extended/Lossless, JPEG-LS (<code>dcmnorm-jpegls</code>), RLE Lossless, JPEG 2000 / HTJ2K decode via <code>openjp2</code>,
+        Deflated, JPEG Baseline/Extended/Lossless, JPEG-LS (<code>dcmnorm-jpegls</code>), RLE Lossless, JPEG 2000 / HTJ2K via <code>j2k</code>,
         JPEG-XL via <code>jxl-oxide</code>/<code>zune-jpegxl</code>) and pure-Rust ICC color profile transforms
         (<code>moxcms</code>) without FFmpeg or other bulky native libraries.
       </p>
