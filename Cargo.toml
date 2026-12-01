@@ -90,7 +90,7 @@ dcmnorm-object = { path = "crates/dcmnorm-object", version = "=0.21.0" }
 dcmnorm-transcode = { path = "crates/dcmnorm-transcode", version = "=0.21.0", default-features = false, features = ["native", "deflate"] }
 dcmnorm-jpegls = { path = "crates/dcmnorm-jpegls", version = "=0.21.0", optional = true }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-moxcms = { version = "0.8", features = ["in_place"] }
+moxcms = { git = "https://github.com/jpambrun/moxcms", branch = "fix/mab-matrix-clamp", features = ["in_place"] }
 serde_json = "1.0"
 # The ffmpeg-codec feature adds ffmpeg-next's "build" feature, which compiles FFmpeg from source
 # (via ffmpeg-sys-next's build.rs: shallow git clone +

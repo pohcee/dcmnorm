@@ -11,7 +11,7 @@ use dcmnorm_transcode::TransferSyntaxRegistry;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::{ColorType, GrayImage, ImageEncoder, RgbImage};
-use moxcms::{ColorProfile, Layout, RenderingIntent, TransformOptions};
+use moxcms::{ColorProfile, Layout, ParsingOptions, RenderingIntent, TransformOptions};
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 
@@ -939,7 +939,13 @@ fn apply_embedded_icc_profile(object: &DefaultDicomObject, rgb_bytes: &mut [u8])
         return;
     };
 
-    let Ok(input_profile) = ColorProfile::new_from_slice(&icc_profile_bytes) else {
+    let Ok(input_profile) = ColorProfile::new_from_slice_with_options(
+        &icc_profile_bytes,
+        ParsingOptions {
+            max_profile_size: 32 * 1024 * 1024,
+            ..Default::default()
+        },
+    ) else {
         return;
     };
 
