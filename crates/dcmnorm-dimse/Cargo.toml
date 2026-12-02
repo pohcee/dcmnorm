@@ -14,5 +14,5 @@ name = "dcmnorm_dimse"
 path = "src/lib.rs"
 
 [dependencies]
-dcmnorm-encoding = { path = "../dcmnorm-encoding", version = "=0.22.1" }
-dcmnorm-transcode = { path = "../dcmnorm-transcode", version = "=0.22.1", default-features = false }
+dcmnorm-encoding = { path = "../dcmnorm-encoding", version = "=0.22.2" }
+dcmnorm-transcode = { path = "../dcmnorm-transcode", version = "=0.22.2", default-features = false }

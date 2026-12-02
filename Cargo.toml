@@ -41,7 +41,7 @@ resolver = "2"
 # internal dependency's `version = "=<v>"` (an exact pin, as the internal crates' APIs follow
 # dcmnorm's needs rather than SemVer of their own). packaging/README.md, "crates.io".
 [workspace.package]
-version = "0.22.1"
+version = "0.22.2"
 repository = "https://github.com/pohcee/dcmnorm"
 homepage = "https://github.com/pohcee/dcmnorm"
 
@@ -85,13 +85,13 @@ needless_range_loop = "allow"
 
 [dependencies]
 base64 = "0.22"
-dcmnorm-core = { path = "crates/dcmnorm-core", version = "=0.22.1" }
-dcmnorm-dictionary = { path = "crates/dcmnorm-dictionary", version = "=0.22.1" }
-dcmnorm-encoding = { path = "crates/dcmnorm-encoding", version = "=0.22.1" }
-dcmnorm-object = { path = "crates/dcmnorm-object", version = "=0.22.1" }
-dcmnorm-transcode = { path = "crates/dcmnorm-transcode", version = "=0.22.1", default-features = false, features = ["native", "deflate", "jpeg2000"] }
-dcmnorm-jpeg2000 = { path = "crates/dcmnorm-jpeg2000", version = "=0.22.1" }
-dcmnorm-jpegls = { path = "crates/dcmnorm-jpegls", version = "=0.22.1", optional = true }
+dcmnorm-core = { path = "crates/dcmnorm-core", version = "=0.22.2" }
+dcmnorm-dictionary = { path = "crates/dcmnorm-dictionary", version = "=0.22.2" }
+dcmnorm-encoding = { path = "crates/dcmnorm-encoding", version = "=0.22.2" }
+dcmnorm-object = { path = "crates/dcmnorm-object", version = "=0.22.2" }
+dcmnorm-transcode = { path = "crates/dcmnorm-transcode", version = "=0.22.2", default-features = false, features = ["native", "deflate", "jpeg2000"] }
+dcmnorm-jpeg2000 = { path = "crates/dcmnorm-jpeg2000", version = "=0.22.2" }
+dcmnorm-jpegls = { path = "crates/dcmnorm-jpegls", version = "=0.22.2", optional = true }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 moxcms = { version = "0.9", features = ["in_place"] }
 serde_json = "1.0"
@@ -117,7 +117,7 @@ zune-core = { version = "0.5", optional = true }
 flate2 = "1.0"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-dcmnorm-dimse = { path = "crates/dcmnorm-dimse", version = "=0.22.1" }
+dcmnorm-dimse = { path = "crates/dcmnorm-dimse", version = "=0.22.2" }
 rayon = "1.10"
 uuid = { version = "1", features = ["v4"] }
 
