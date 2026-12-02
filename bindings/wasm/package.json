@@ -1,6 +1,6 @@
 {
   "name": "dcmnorm-wasm",
-  "version": "0.21.0",
+  "version": "0.22.0",
   "description": "WebAssembly bindings for dcmnorm: pure-Rust DICOM parsing, editing, transcoding, and rendering in the browser and Node.js",
   "license": "Apache-2.0",
   "author": "Jason Klotzer",
