@@ -41,7 +41,6 @@ mod tests;
 #[cfg(not(target_arch = "wasm32"))]
 mod texture_export;
 mod types;
-#[cfg(not(target_arch = "wasm32"))]
 mod volume;
 #[cfg(not(target_arch = "wasm32"))]
 mod volume_export;
@@ -137,9 +136,11 @@ pub use types::{
     RenderError, TranscodeError, TransferSyntaxSupport, WithMetaError, WriteError,
 };
 #[cfg(not(target_arch = "wasm32"))]
+pub use volume::build_volume;
 pub use volume::{
-    build_volume, canonical_view_basis, reformat_plane, reformat_plane_values, resample_volume,
-    rotate_basis, Interpolation, PlaneParams, SlabProjection, Volume, VolumeError,
+    build_volume_from_bytes, build_volume_from_objects, can_build_volume_from_object,
+    canonical_view_basis, reformat_plane, reformat_plane_pixels, reformat_plane_values,
+    resample_volume, rotate_basis, Interpolation, PlaneParams, SlabProjection, Volume, VolumeError,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use volume_export::{generate_uid, write_nifti, write_nrrd, VolumeExportError, VolumeGeometry};

@@ -10,17 +10,23 @@
 
 use std::error::Error;
 use std::fmt;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
 use dcmnorm_core::Tag;
 use dcmnorm_dictionary::tags;
 use dcmnorm_object::DefaultDicomObject;
+#[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 
+use super::io::read_dicom_bytes;
+#[cfg(not(target_arch = "wasm32"))]
 use super::io::{read_dicom_file, read_dicom_file_deferring_bulk_data};
+#[cfg(not(target_arch = "wasm32"))]
+use super::render::RenderMetadata;
 use super::render::{
     apply_voi_window, decode_frame_grayscale_values, encode_rendered_frame,
-    ensure_native_render_object, RenderMetadata, RenderedFramePixels,
+    ensure_native_render_object, RenderedFramePixels,
 };
 pub use super::render::{RenderFrameOutput, RenderOutputFormat};
 use super::types::{ReadError, RenderError};
@@ -394,6 +400,7 @@ fn read_multi_f64(
     Ok(values)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_orientation(object: &DefaultDicomObject) -> Result<(Vec3, Vec3), VolumeError> {
     let values = read_multi_f64(
         object,
@@ -408,6 +415,7 @@ fn read_orientation(object: &DefaultDicomObject) -> Result<(Vec3, Vec3), VolumeE
     Ok((row_vector, col_vector))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_position(object: &DefaultDicomObject) -> Result<Vec3, VolumeError> {
     let values = read_multi_f64(object, tags::IMAGE_POSITION_PATIENT, "ImagePositionPatient")?;
     if values.len() < 3 {
@@ -421,6 +429,7 @@ fn read_position(object: &DefaultDicomObject) -> Result<Vec3, VolumeError> {
 /// COLUMNS (the step along `row_vector`). This row/column-vs-vector pairing is the single most
 /// common source of MPR aspect-ratio bugs, so it's spelled out at every call site rather than
 /// left implicit.
+#[cfg(not(target_arch = "wasm32"))]
 fn read_pixel_spacing(object: &DefaultDicomObject) -> Result<(f64, f64), VolumeError> {
     let values = read_multi_f64(object, tags::PIXEL_SPACING, "PixelSpacing")?;
     if values.len() < 2 {
@@ -429,6 +438,7 @@ fn read_pixel_spacing(object: &DefaultDicomObject) -> Result<(f64, f64), VolumeE
     Ok((values[0], values[1]))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct SourceSlice {
     row_vector: Vec3,
     col_vector: Vec3,
@@ -450,6 +460,7 @@ fn read_optional_str(object: &DefaultDicomObject, tag: Tag) -> Option<String> {
 
 /// Reads and decodes one slice: its geometry plus its modality-LUT-applied values, narrowed to
 /// `f32` right away so the wider decode buffer lives only as long as this call.
+#[cfg(not(target_arch = "wasm32"))]
 fn read_source_slice(path: &Path) -> Result<(SourceSlice, Vec<f32>), VolumeError> {
     let object = read_dicom_file(path)?;
     if is_multi_frame(&object) {
@@ -492,6 +503,7 @@ fn read_source_slice(path: &Path) -> Result<(SourceSlice, Vec<f32>), VolumeError
 
 /// Reorders `samples`' planes in place so that plane `k` holds what was plane `order[k]`, with one
 /// plane of scratch space (cycle-following permutation).
+#[cfg(not(target_arch = "wasm32"))]
 fn permute_planes_in_place(samples: &mut [f32], plane_len: usize, order: &[usize]) {
     let mut placed = vec![false; order.len()];
     let mut scratch = vec![0f32; plane_len];
@@ -532,6 +544,7 @@ fn permute_planes_in_place(samples: &mut [f32], plane_len: usize, order: &[usize
 /// Memory: every slice is decoded straight into its plane of one preallocated `f32` buffer (in
 /// file order), then the planes are sorted in place, so the peak is the volume itself plus one
 /// in-flight slice decode per worker thread - not a decoded copy of every slice next to it.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn build_volume<P: AsRef<Path> + Sync>(file_paths: &[P]) -> Result<Volume, VolumeError> {
     if file_paths.is_empty() {
         return Err(VolumeError::Empty);
@@ -546,6 +559,7 @@ pub fn build_volume<P: AsRef<Path> + Sync>(file_paths: &[P]) -> Result<Volume, V
 }
 
 /// The classic path: one slice per file (CT/MR/PT Image Storage and friends).
+#[cfg(not(target_arch = "wasm32"))]
 fn build_volume_from_single_frame_files<P: AsRef<Path> + Sync>(
     file_paths: &[P],
 ) -> Result<Volume, VolumeError> {
@@ -668,6 +682,7 @@ fn build_volume_from_single_frame_files<P: AsRef<Path> + Sync>(
 
 /// Whether `object` holds more than one frame or Enhanced-style functional groups (Enhanced
 /// CT/MR/PET, Legacy Converted Enhanced, a multi-frame secondary capture, ...).
+#[cfg(not(target_arch = "wasm32"))]
 fn is_multi_frame(object: &DefaultDicomObject) -> bool {
     let frames = object
         .get(tags::NUMBER_OF_FRAMES)
@@ -745,13 +760,53 @@ fn frame_geometry(
     if orientation.len() < 6 {
         return Err(VolumeError::MissingGeometry("ImageOrientationPatient"));
     }
+    let row_vector = normalize3([orientation[0], orientation[1], orientation[2]]);
+    let col_vector = normalize3([orientation[3], orientation[4], orientation[5]]);
+
     let position = match from_group(tags::PLANE_POSITION_SEQUENCE, tags::IMAGE_POSITION_PATIENT) {
-        Some(values) => values,
-        None => read_multi_f64(object, tags::IMAGE_POSITION_PATIENT, "ImagePositionPatient")?,
+        Some(values) => {
+            if values.len() < 3 {
+                return Err(VolumeError::MissingGeometry("ImagePositionPatient"));
+            }
+            [values[0], values[1], values[2]]
+        }
+        None => {
+            let base_values =
+                read_multi_f64(object, tags::IMAGE_POSITION_PATIENT, "ImagePositionPatient")?;
+            if base_values.len() < 3 {
+                return Err(VolumeError::MissingGeometry("ImagePositionPatient"));
+            }
+            let base = [base_values[0], base_values[1], base_values[2]];
+            if number_of_frames(object) > 1 {
+                let normal = normalize3(cross3(row_vector, col_vector));
+                if let Ok(offsets) = read_multi_f64(
+                    object,
+                    tags::GRID_FRAME_OFFSET_VECTOR,
+                    "GridFrameOffsetVector",
+                ) {
+                    if let Some(&offset_mm) = offsets.get(frame_index) {
+                        add3(base, scale3(normal, offset_mm))
+                    } else {
+                        base
+                    }
+                } else if let Ok(spacings) =
+                    read_multi_f64(object, tags::SPACING_BETWEEN_SLICES, "SpacingBetweenSlices")
+                {
+                    if let Some(&spacing_mm) =
+                        spacings.first().filter(|v| v.is_finite() && **v != 0.0)
+                    {
+                        add3(base, scale3(normal, spacing_mm * frame_index as f64))
+                    } else {
+                        base
+                    }
+                } else {
+                    base
+                }
+            } else {
+                base
+            }
+        }
     };
-    if position.len() < 3 {
-        return Err(VolumeError::MissingGeometry("ImagePositionPatient"));
-    }
     let spacing = match from_group(tags::PIXEL_MEASURES_SEQUENCE, tags::PIXEL_SPACING) {
         Some(values) => values,
         None => read_multi_f64(object, tags::PIXEL_SPACING, "PixelSpacing")?,
@@ -759,13 +814,7 @@ fn frame_geometry(
     if spacing.len() < 2 {
         return Err(VolumeError::MissingGeometry("PixelSpacing"));
     }
-    Ok((
-        normalize3([orientation[0], orientation[1], orientation[2]]),
-        normalize3([orientation[3], orientation[4], orientation[5]]),
-        [position[0], position[1], position[2]],
-        spacing[0],
-        spacing[1],
-    ))
+    Ok((row_vector, col_vector, position, spacing[0], spacing[1]))
 }
 
 struct FrameSource {
@@ -788,11 +837,10 @@ struct FileHeader {
     study_instance_uid: Option<String>,
 }
 
-fn read_file_header(path: &Path, file: usize) -> Result<FileHeader, VolumeError> {
-    let object = match read_dicom_file_deferring_bulk_data(path)? {
-        Some((object, _)) => object,
-        None => read_dicom_file(path)?,
-    };
+fn extract_file_header(
+    object: &DefaultDicomObject,
+    file: usize,
+) -> Result<FileHeader, VolumeError> {
     let rows = object
         .get(tags::ROWS)
         .and_then(|element| element.uint16().ok())
@@ -802,9 +850,9 @@ fn read_file_header(path: &Path, file: usize) -> Result<FileHeader, VolumeError>
         .and_then(|element| element.uint16().ok())
         .ok_or(VolumeError::MissingGeometry("Columns"))?;
     let mut frames = Vec::new();
-    for frame in 0..number_of_frames(&object) {
+    for frame in 0..number_of_frames(object) {
         let (row_vector, col_vector, position, row_spacing_mm, col_spacing_mm) =
-            frame_geometry(&object, frame)?;
+            frame_geometry(object, frame)?;
         frames.push(FrameSource {
             file,
             frame,
@@ -819,11 +867,247 @@ fn read_file_header(path: &Path, file: usize) -> Result<FileHeader, VolumeError>
         frames,
         rows,
         cols,
-        modality: read_optional_str(&object, tags::MODALITY),
-        frame_of_reference_uid: read_optional_str(&object, tags::FRAME_OF_REFERENCE_UID),
-        series_instance_uid: read_optional_str(&object, tags::SERIES_INSTANCE_UID),
-        study_instance_uid: read_optional_str(&object, tags::STUDY_INSTANCE_UID),
+        modality: read_optional_str(object, tags::MODALITY),
+        frame_of_reference_uid: read_optional_str(object, tags::FRAME_OF_REFERENCE_UID),
+        series_instance_uid: read_optional_str(object, tags::SERIES_INSTANCE_UID),
+        study_instance_uid: read_optional_str(object, tags::STUDY_INSTANCE_UID),
     })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_file_header(path: &Path, file: usize) -> Result<FileHeader, VolumeError> {
+    let object = match read_dicom_file_deferring_bulk_data(path)? {
+        Some((object, _)) => object,
+        None => read_dicom_file(path)?,
+    };
+    extract_file_header(&object, file)
+}
+
+struct VolumePlan<'a> {
+    rows: u16,
+    cols: u16,
+    row_vector: Vec3,
+    col_vector: Vec3,
+    slice_normal: Vec3,
+    frames: Vec<&'a FrameSource>,
+    kept: Vec<usize>,
+    slice_zs: Vec<f64>,
+}
+
+fn plan_volume_from_headers(headers: &[FileHeader]) -> Result<VolumePlan<'_>, VolumeError> {
+    if headers.is_empty() {
+        return Err(VolumeError::Empty);
+    }
+    let (rows, cols) = (headers[0].rows, headers[0].cols);
+    if headers
+        .iter()
+        .any(|header| header.rows != rows || header.cols != cols)
+    {
+        return Err(VolumeError::InconsistentDimensions);
+    }
+    let frames: Vec<&FrameSource> = headers
+        .iter()
+        .flat_map(|header| header.frames.iter())
+        .collect();
+    if frames.len() < 2 {
+        return Err(VolumeError::TooFewSlices {
+            found: frames.len(),
+            required: 2,
+        });
+    }
+    let row_vector = frames[0].row_vector;
+    let col_vector = frames[0].col_vector;
+    if frames.iter().any(|frame| {
+        !vectors_close(frame.row_vector, row_vector, ORIENTATION_EPSILON)
+            || !vectors_close(frame.col_vector, col_vector, ORIENTATION_EPSILON)
+    }) {
+        return Err(VolumeError::InconsistentGeometry(
+            "ImageOrientationPatient differs between frames (non-parallel or multi-orientation stack)".to_owned(),
+        ));
+    }
+    let slice_normal = normalize3(cross3(row_vector, col_vector));
+
+    let mut order: Vec<usize> = (0..frames.len()).collect();
+    order.sort_by(|&a, &b| {
+        dot3(frames[a].position, slice_normal)
+            .partial_cmp(&dot3(frames[b].position, slice_normal))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.cmp(&b))
+    });
+    let mut kept: Vec<usize> = Vec::with_capacity(order.len());
+    for index in order {
+        if let Some(&last) = kept.last() {
+            if norm3(sub3(frames[index].position, frames[last].position)) < 1e-3 {
+                continue;
+            }
+        }
+        kept.push(index);
+    }
+    if kept.len() < 2 {
+        return Err(VolumeError::InconsistentGeometry(
+            "all frames project to the same spatial position along the stack normal".to_owned(),
+        ));
+    }
+    let slice_zs: Vec<f64> = kept
+        .iter()
+        .map(|&index| dot3(frames[index].position, slice_normal))
+        .collect();
+    if (slice_zs[slice_zs.len() - 1] - slice_zs[0]).abs() < 1e-3 {
+        return Err(VolumeError::InconsistentGeometry(
+            "all frames project to the same spatial position along the stack normal".to_owned(),
+        ));
+    }
+
+    Ok(VolumePlan {
+        rows,
+        cols,
+        row_vector,
+        col_vector,
+        slice_normal,
+        frames,
+        kept,
+        slice_zs,
+    })
+}
+
+/// Cheap metadata-only check: returns `true` if `object` is a monochrome multi-frame DICOM object
+/// with consistent 3D slice geometry spanning at least two distinct spatial positions (so
+/// [`build_volume_from_objects`] can assemble an MPR volume from it). Does not decode pixels.
+pub fn can_build_volume_from_object(object: &DefaultDicomObject) -> bool {
+    if number_of_frames(object) < 2 {
+        return false;
+    }
+    let photometric = read_optional_str(object, tags::PHOTOMETRIC_INTERPRETATION);
+    if !matches!(photometric.as_deref(), Some("MONOCHROME1" | "MONOCHROME2")) {
+        return false;
+    }
+    let Ok(header) = extract_file_header(object, 0) else {
+        return false;
+    };
+    plan_volume_from_headers(&[header]).is_ok()
+}
+
+/// Assembles a [`Volume`] directly from already-parsed in-memory DICOM objects (either a single
+/// volumetric multi-frame object or a stack of single-frame/multi-frame objects). Works on both
+/// native and `wasm32` targets.
+pub fn build_volume_from_objects(objects: &[&DefaultDicomObject]) -> Result<Volume, VolumeError> {
+    if objects.is_empty() {
+        return Err(VolumeError::Empty);
+    }
+    let headers: Vec<FileHeader> = objects
+        .iter()
+        .enumerate()
+        .map(|(file, object)| extract_file_header(object, file))
+        .collect::<Result<_, _>>()?;
+    let plan = plan_volume_from_headers(&headers)?;
+
+    let plane_len = plan.rows as usize * plan.cols as usize;
+    let mut samples = vec![0f32; plane_len * plan.kept.len()];
+    {
+        let mut per_file: Vec<Vec<(usize, &mut [f32])>> =
+            (0..headers.len()).map(|_| Vec::new()).collect();
+        for (plane, &index) in samples.chunks_mut(plane_len).zip(plan.kept.iter()) {
+            per_file[plan.frames[index].file].push((plan.frames[index].frame, plane));
+        }
+
+        let decode_file =
+            |(file, planes): (usize, Vec<(usize, &mut [f32])>)| -> Result<(), VolumeError> {
+                let object = if planes.len() > 1 {
+                    ensure_native_render_object(objects[file])?
+                } else {
+                    std::borrow::Cow::Borrowed(objects[file])
+                };
+                let object = object.as_ref();
+                let decode_frame =
+                    |(frame, plane): (usize, &mut [f32])| -> Result<(), VolumeError> {
+                        let (metadata, values) = decode_frame_grayscale_values(object, frame)?;
+                        if !matches!(
+                            metadata.photometric_interpretation.as_str(),
+                            "MONOCHROME1" | "MONOCHROME2"
+                        ) {
+                            return Err(VolumeError::UnsupportedPhotometricInterpretation(
+                                metadata.photometric_interpretation.clone(),
+                            ));
+                        }
+                        if values.len() != plane.len() {
+                            return Err(VolumeError::InconsistentDimensions);
+                        }
+                        for (destination, value) in plane.iter_mut().zip(values) {
+                            *destination = value as f32;
+                        }
+                        Ok(())
+                    };
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    planes.into_par_iter().try_for_each(decode_frame)
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    planes.into_iter().try_for_each(decode_frame)
+                }
+            };
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            per_file
+                .into_par_iter()
+                .enumerate()
+                .filter(|(_, planes)| !planes.is_empty())
+                .try_for_each(decode_file)?;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            per_file
+                .into_iter()
+                .enumerate()
+                .filter(|(_, planes)| !planes.is_empty())
+                .try_for_each(decode_file)?;
+        }
+    }
+
+    let first = plan.frames[plan.kept[0]];
+    let header = &headers[first.file];
+    let positions: Vec<Vec3> = plan
+        .kept
+        .iter()
+        .map(|&index| plan.frames[index].position)
+        .collect();
+    let mut volume = Volume {
+        samples,
+        rows: u32::from(plan.rows),
+        cols: u32::from(plan.cols),
+        num_slices: plan.kept.len() as u32,
+        origin: first.position,
+        row_vector: plan.row_vector,
+        col_vector: plan.col_vector,
+        slice_normal: plan.slice_normal,
+        col_spacing_mm: first.col_spacing_mm,
+        row_spacing_mm: first.row_spacing_mm,
+        slice_zs: plan.slice_zs,
+        modality: header.modality.clone(),
+        frame_of_reference_uid: header.frame_of_reference_uid.clone(),
+        series_instance_uid: header.series_instance_uid.clone(),
+        study_instance_uid: header.study_instance_uid.clone(),
+        gantry_tilt_deg: 0.0,
+        desheared: false,
+    };
+    deshear_if_needed(&mut volume, &positions)?;
+    Ok(volume)
+}
+
+/// Assembles a [`Volume`] directly from in-memory DICOM byte slices (either a single volumetric
+/// multi-frame object or a stack of single-frame/multi-frame DICOM files). Works on both native
+/// and `wasm32` targets.
+pub fn build_volume_from_bytes(files: &[&[u8]]) -> Result<Volume, VolumeError> {
+    if files.is_empty() {
+        return Err(VolumeError::Empty);
+    }
+    let objects: Vec<DefaultDicomObject> = files
+        .iter()
+        .map(|bytes| read_dicom_bytes(bytes))
+        .collect::<Result<_, _>>()?;
+    let refs: Vec<&DefaultDicomObject> = objects.iter().collect();
+    build_volume_from_objects(&refs)
 }
 
 /// The per-frame path: any mix of single-frame and multi-frame files (an Enhanced CT/MR/PET
@@ -834,6 +1118,7 @@ fn read_file_header(path: &Path, file: usize) -> Result<FileHeader, VolumeError>
 /// own Pixel Value Transformation (rescale) applies. Frames that repeat a position already taken
 /// (further temporal positions, echoes or stacks of a 4D object) are skipped: the volume holds
 /// the first frame, in file and frame order, at each position.
+#[cfg(not(target_arch = "wasm32"))]
 fn build_volume_from_frames<P: AsRef<Path> + Sync>(
     file_paths: &[P],
 ) -> Result<Volume, VolumeError> {
@@ -1058,38 +1343,44 @@ fn deshear_if_needed(volume: &mut Volume, positions: &[Vec3]) -> Result<(), Volu
     let new_plane = new_cols * new_rows;
     let mut desheared = vec![background; new_plane * n];
     let source = &volume.samples;
+    let deshear_slice = |(k, plane): (usize, &mut [f32])| {
+        let (du, dv) = offsets[k];
+        let src = &source[k * old_plane..(k + 1) * old_plane];
+        for r in 0..new_rows {
+            // Source pixel of grid pixel (r, c) in slice k: grid point + start - slice offset.
+            let row_f = r as f64 + start_v - dv;
+            if row_f < -0.5 || row_f > old_rows as f64 - 0.5 {
+                continue;
+            }
+            let row_f = row_f.clamp(0.0, (old_rows - 1) as f64);
+            let r0 = row_f.floor() as usize;
+            let r1 = (r0 + 1).min(old_rows - 1);
+            let tr = (row_f - r0 as f64) as f32;
+            for c in 0..new_cols {
+                let col_f = c as f64 + start_u - du;
+                if col_f < -0.5 || col_f > old_cols as f64 - 0.5 {
+                    continue;
+                }
+                let col_f = col_f.clamp(0.0, (old_cols - 1) as f64);
+                let c0 = col_f.floor() as usize;
+                let c1 = (c0 + 1).min(old_cols - 1);
+                let tc = (col_f - c0 as f64) as f32;
+                let top = src[r0 * old_cols + c0] * (1.0 - tc) + src[r0 * old_cols + c1] * tc;
+                let bottom = src[r1 * old_cols + c0] * (1.0 - tc) + src[r1 * old_cols + c1] * tc;
+                plane[r * new_cols + c] = top * (1.0 - tr) + bottom * tr;
+            }
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
     desheared
         .par_chunks_mut(new_plane)
         .enumerate()
-        .for_each(|(k, plane)| {
-            let (du, dv) = offsets[k];
-            let src = &source[k * old_plane..(k + 1) * old_plane];
-            for r in 0..new_rows {
-                // Source pixel of grid pixel (r, c) in slice k: grid point + start - slice offset.
-                let row_f = r as f64 + start_v - dv;
-                if row_f < -0.5 || row_f > old_rows as f64 - 0.5 {
-                    continue;
-                }
-                let row_f = row_f.clamp(0.0, (old_rows - 1) as f64);
-                let r0 = row_f.floor() as usize;
-                let r1 = (r0 + 1).min(old_rows - 1);
-                let tr = (row_f - r0 as f64) as f32;
-                for c in 0..new_cols {
-                    let col_f = c as f64 + start_u - du;
-                    if col_f < -0.5 || col_f > old_cols as f64 - 0.5 {
-                        continue;
-                    }
-                    let col_f = col_f.clamp(0.0, (old_cols - 1) as f64);
-                    let c0 = col_f.floor() as usize;
-                    let c1 = (c0 + 1).min(old_cols - 1);
-                    let tc = (col_f - c0 as f64) as f32;
-                    let top = src[r0 * old_cols + c0] * (1.0 - tc) + src[r0 * old_cols + c1] * tc;
-                    let bottom =
-                        src[r1 * old_cols + c0] * (1.0 - tc) + src[r1 * old_cols + c1] * tc;
-                    plane[r * new_cols + c] = top * (1.0 - tr) + bottom * tr;
-                }
-            }
-        });
+        .for_each(deshear_slice);
+    #[cfg(target_arch = "wasm32")]
+    desheared
+        .chunks_mut(new_plane)
+        .enumerate()
+        .for_each(deshear_slice);
 
     volume.origin = add3(
         add3(
@@ -1338,6 +1629,22 @@ pub fn reformat_plane_values(
         .collect())
 }
 
+/// Resamples one plane (or thick slab) through `volume` and applies VOI windowing, returning
+/// 8-bit grayscale pixels (`params.output_width * params.output_height` bytes) with no PNG/JPEG
+/// encoding overhead.
+pub fn reformat_plane_pixels(
+    volume: &Volume,
+    params: &PlaneParams,
+) -> Result<Vec<u8>, VolumeError> {
+    let values = reformat_plane_values(volume, params)?;
+    let filled: Vec<f64> = values.into_iter().map(|value| value as f64).collect();
+    Ok(apply_voi_window(
+        &filled,
+        params.window_center,
+        params.window_width,
+    ))
+}
+
 /// Resamples one plane (or, with `params.slab_thickness_mm > 0.0`, a thick slab projected down
 /// to one plane) through `volume` and encodes it exactly like a normal 2D render
 /// (`encode_rendered_frame`), so callers (the Node bindings, the CLI) get back the same
@@ -1348,10 +1655,7 @@ pub fn reformat_plane(
     output_format: RenderOutputFormat,
     jpeg_quality: u8,
 ) -> Result<RenderFrameOutput, VolumeError> {
-    let values = reformat_plane_values(volume, params)?;
-    let filled: Vec<f64> = values.into_iter().map(|value| value as f64).collect();
-
-    let rendered = apply_voi_window(&filled, params.window_center, params.window_width);
+    let rendered = reformat_plane_pixels(volume, params)?;
     let frame = RenderedFramePixels {
         width: params.output_width as u16,
         height: params.output_height as u16,
@@ -1424,23 +1728,27 @@ pub fn resample_volume(
 
     let plane = target_cols as usize * target_rows as usize;
     let mut out = vec![0f32; plane * target_slices as usize];
+    let resample_slice = |(target_slice, out_plane): (usize, &mut [f32])| {
+        let slice_f = slice_coordinate(target_slice as u32);
+        for target_row in 0..target_rows {
+            let row_f = axis_coordinate(target_row, target_rows, row_step, volume.rows);
+            for target_col in 0..target_cols {
+                let col_f = axis_coordinate(target_col, target_cols, col_step, volume.cols);
+                let value = match interpolation {
+                    Interpolation::Nearest => sample_nearest(volume, row_f, col_f, slice_f),
+                    Interpolation::Trilinear => sample_trilinear(volume, row_f, col_f, slice_f),
+                };
+                out_plane[target_row as usize * target_cols as usize + target_col as usize] =
+                    value as f32;
+            }
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
     out.par_chunks_mut(plane)
         .enumerate()
-        .for_each(|(target_slice, out_plane)| {
-            let slice_f = slice_coordinate(target_slice as u32);
-            for target_row in 0..target_rows {
-                let row_f = axis_coordinate(target_row, target_rows, row_step, volume.rows);
-                for target_col in 0..target_cols {
-                    let col_f = axis_coordinate(target_col, target_cols, col_step, volume.cols);
-                    let value = match interpolation {
-                        Interpolation::Nearest => sample_nearest(volume, row_f, col_f, slice_f),
-                        Interpolation::Trilinear => sample_trilinear(volume, row_f, col_f, slice_f),
-                    };
-                    out_plane[target_row as usize * target_cols as usize + target_col as usize] =
-                        value as f32;
-                }
-            }
-        });
+        .for_each(resample_slice);
+    #[cfg(target_arch = "wasm32")]
+    out.chunks_mut(plane).enumerate().for_each(resample_slice);
     out
 }
 

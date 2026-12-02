@@ -92,8 +92,8 @@ docker run --rm -v "$SCRIPT_DIR/../..":/repo -w /repo/bindings/node \
     esac
     test -f "$ADDON"
     SYMS="$(objdump -T "$ADDON")"
-    MAX_GLIBC="$(echo "$SYMS" | grep -oE "GLIBC_[0-9.]+" | sed s/GLIBC_// | sort -Vu | tail -1)"
-    MAX_GLIBCXX="$(echo "$SYMS" | grep -oE "GLIBCXX_[0-9.]+" | sed s/GLIBCXX_// | sort -Vu | tail -1)"
+    MAX_GLIBC="$(echo "$SYMS" | grep -oE "GLIBC_[0-9.]+" | sed s/GLIBC_// | sort -Vu | tail -1 || true)"
+    MAX_GLIBCXX="$(echo "$SYMS" | grep -oE "GLIBCXX_[0-9.]+" | sed s/GLIBCXX_// | sort -Vu | tail -1 || true)"
     echo "symbol floor: GLIBC_${MAX_GLIBC:-none} GLIBCXX_${MAX_GLIBCXX:-none}"
     if [ -n "$MAX_GLIBC" ] && [ "$(printf "%s\n%s\n" "$MAX_GLIBC" 2.31 | sort -V | tail -1)" != "2.31" ]; then
       echo "ERROR: addon needs GLIBC_$MAX_GLIBC (> 2.31)" >&2; exit 1

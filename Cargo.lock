@@ -532,6 +532,9 @@ name = "dcmnorm-wasm"
 version = "0.22.0"
 dependencies = [
  "dcmnorm",
+ "dcmnorm-core",
+ "dcmnorm-dictionary",
+ "dcmnorm-object",
  "js-sys",
  "serde",
  "serde-wasm-bindgen",

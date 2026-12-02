@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>dcmnorm WASM — Client-Side DICOM Toolkit & Demo</title>
+  <title>dcmnorm WASM — Client-Side DICOM Toolkit &amp; Demo</title>
   <link rel="icon" type="image/png" href="./favicon.png" />
   <link rel="stylesheet" href="./style.css" />
 </head>
@@ -11,10 +11,10 @@
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true">D</span>
+        <img class="brand-icon" src="./favicon.png" alt="dcmnorm" width="40" height="40" />
         <div>
           <h1>dcmnorm <span class="badge badge-accent">WASM</span></h1>
-          <p class="subtitle">Pure-Rust DICOM parsing, rendering, editing &amp; transcoding — 100% in your browser</p>
+          <p class="subtitle">Pure-Rust DICOM parsing, 2D/Cine/WSI/MPR rendering, editing &amp; transcoding — 100% in your browser</p>
         </div>
       </div>
       <div class="status-pills">
@@ -28,27 +28,29 @@
   <main class="container">
     <!-- Input / File Dropzone -->
     <section class="card dropzone-card">
-      <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop a DICOM file here or click to select">
-        <input id="file-input" type="file" hidden />
+      <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop one or more DICOM files here or click to select">
+        <input id="file-input" type="file" multiple hidden />
         <div class="dropzone-content">
-          <div class="dropzone-title">Drop a DICOM file here, or <span class="link-like">browse your computer</span></div>
-          <div class="dropzone-hint">Supports uncompressed, Deflated, JPEG Baseline/Extended/Lossless, JPEG-LS (pure-Rust), RLE, JPEG 2000 / HTJ2K (pure-Rust j2k), JPEG-XL, and ICC profiles (moxcms)</div>
+          <div class="dropzone-title">Drop a DICOM file (or a multi-file CT/MR slice stack) here, or <span class="link-like">browse your computer</span></div>
+          <div class="dropzone-hint">Auto-detects Single Frame, Cine playback (FPS), WSI full-slide multi-frame tiling, and 3D Volumetric MPR (Axial / Sagittal / Coronal) · Pure-Rust codecs (JPEG, JPEG-LS, JPEG 2000/HTJ2K via <code>j2k</code>, JPEG-XL, RLE) &amp; ICC (<code>moxcms</code>)</div>
         </div>
       </div>
 
       <div class="samples-row">
         <span class="samples-label">Try a built-in sample:</span>
-        <button class="btn btn-sm btn-ghost sample-btn" data-sample="ct.dcm">CT (88 KB)</button>
-        <button class="btn btn-sm btn-ghost sample-btn" data-sample="mr.dcm">MR (514 KB)</button>
-        <button class="btn btn-sm btn-ghost sample-btn" data-sample="us.dcm">Ultrasound (757 KB)</button>
-        <button class="btn btn-sm btn-ghost sample-btn" data-sample="wsi_ybr.dcm">WSI JPEG 2000 (600 KB)</button>
-        <button class="btn btn-sm btn-ghost sample-btn" data-sample="sr.dcm">Structured Report (1 KB)</button>
+        <button class="btn btn-sm btn-ghost sample-btn" data-sample="ct.dcm">CT (Single)</button>
+        <button class="btn btn-sm btn-ghost sample-btn" data-sample="mr.dcm">MR (Single)</button>
+        <button class="btn btn-sm btn-ghost sample-btn" data-sample="cine_demo.dcm">Cine Loop (24f · 15 fps)</button>
+        <button class="btn btn-sm btn-ghost sample-btn" data-sample="wsi_ybr.dcm">WSI Slide (104 tiles · J2K)</button>
+        <button class="btn btn-sm btn-ghost sample-btn" data-sample="mpr_volume_demo.dcm">3D Volume MPR (64×64×48)</button>
+        <button class="btn btn-sm btn-ghost sample-btn" data-sample="sr.dcm">Structured Report</button>
       </div>
 
       <div id="file-banner" class="file-banner hidden">
         <div class="file-banner-main">
           <strong id="file-name">—</strong>
           <span id="file-valid-badge" class="badge">—</span>
+          <span id="file-renderer-badge" class="badge badge-accent hidden">—</span>
           <span id="file-timing" class="muted"></span>
         </div>
         <dl class="meta-strip">
@@ -73,63 +75,262 @@
       <button class="tab" role="tab" aria-selected="false" data-tab="usage">How to Use</button>
     </nav>
 
-    <!-- Tab 1: Render -->
+    <!-- Tab 1: Render (Adaptive: Single Frame / Cine Player / WSI Full Slide / 3D MPR) -->
     <section id="tab-render" class="card tab-panel active" role="tabpanel">
-      <div class="split-layout">
-        <div class="controls-col">
-          <h2>Render Frame</h2>
-          <div class="form-grid">
-            <label>
-              <span>Output Format</span>
-              <select id="render-format">
-                <option value="png" selected>PNG</option>
-                <option value="jpeg">JPEG</option>
+      <div class="renderer-bar">
+        <div class="renderer-modes" role="group" aria-label="Renderer mode">
+          <button class="mode-btn active" data-mode="single" id="mode-btn-single">Single Frame</button>
+          <button class="mode-btn" data-mode="cine" id="mode-btn-cine" disabled>Cine Player <span class="mode-meta" id="mode-meta-cine"></span></button>
+          <button class="mode-btn" data-mode="wsi" id="mode-btn-wsi" disabled>WSI Full Slide <span class="mode-meta" id="mode-meta-wsi"></span></button>
+          <button class="mode-btn" data-mode="mpr" id="mode-btn-mpr" disabled>MPR (Axial / Sagittal / Coronal) <span class="mode-meta" id="mode-meta-mpr"></span></button>
+        </div>
+        <span id="renderer-hint" class="muted small-note-inline"></span>
+      </div>
+
+      <!-- Renderer 1: Single Frame -->
+      <div id="renderer-single" class="renderer-panel">
+        <div class="split-layout">
+          <div class="controls-col">
+            <h2>Single Frame Renderer</h2>
+            <div class="form-grid">
+              <label>
+                <span>Output Format</span>
+                <select id="render-format">
+                  <option value="png" selected>PNG</option>
+                  <option value="jpeg">JPEG</option>
+                </select>
+              </label>
+              <label>
+                <span>JPEG Quality</span>
+                <input id="render-quality" type="number" min="1" max="100" value="90" />
+              </label>
+              <label>
+                <span>Scale Max Size (px)</span>
+                <input id="render-max-size" type="number" min="16" max="4096" placeholder="Original" />
+              </label>
+              <label>
+                <span>Frame Index <small id="frame-count-hint" class="muted">(0)</small></span>
+                <input id="render-frame-index" type="number" min="0" value="0" />
+              </label>
+              <label>
+                <span>Window Center</span>
+                <input id="render-wc" type="number" step="any" placeholder="Auto (DICOM)" />
+              </label>
+              <label>
+                <span>Window Width</span>
+                <input id="render-ww" type="number" step="any" placeholder="Auto (DICOM)" />
+              </label>
+            </div>
+
+            <div class="checkbox-group">
+              <label class="checkbox"><input id="render-modality-lut" type="checkbox" checked /> Apply Modality LUT</label>
+              <label class="checkbox"><input id="render-voi-lut" type="checkbox" checked /> Apply VOI LUT / Windowing</label>
+              <label class="checkbox"><input id="render-icc" type="checkbox" checked /> Apply ICC Profile (pure-Rust moxcms)</label>
+              <label class="checkbox"><input id="render-pad" type="checkbox" /> Pad to square (with Scale Max Size)</label>
+            </div>
+
+            <div class="btn-row">
+              <button id="btn-render" class="btn btn-primary" disabled>Render Frame</button>
+              <button id="btn-render-reset" class="btn btn-ghost" type="button">Reset Options</button>
+              <button id="btn-render-download" class="btn btn-secondary" disabled>Download Image</button>
+            </div>
+
+            <p id="render-stats" class="muted small-note"></p>
+          </div>
+
+          <div class="preview-col">
+            <div id="render-placeholder" class="preview-placeholder">
+              Load a DICOM file with pixel data to render it here.
+            </div>
+            <img id="render-preview" class="preview-img hidden" alt="Rendered DICOM frame" />
+          </div>
+        </div>
+      </div>
+
+      <!-- Renderer 2: Cine Multiframe Player -->
+      <div id="renderer-cine" class="renderer-panel hidden">
+        <div class="toolbar">
+          <div>
+            <h2>Cine Multiframe Player</h2>
+            <p id="cine-subtitle" class="muted small-note-inline">In-memory RGBA frame decoding with cached looped playback.</p>
+          </div>
+          <div class="btn-row">
+            <button id="btn-cine-download" class="btn btn-sm btn-secondary">Download Frame PNG</button>
+          </div>
+        </div>
+
+        <div class="cine-stage">
+          <div class="viewport-hud hud-tl" id="cine-hud-frame">Frame 1 / 1</div>
+          <div class="viewport-hud hud-tr" id="cine-hud-time">00:00.0 / 00:00.0</div>
+          <canvas id="cine-canvas" class="cine-canvas"></canvas>
+        </div>
+
+        <div class="cine-transport">
+          <div class="btn-row">
+            <button id="btn-cine-play" class="btn btn-primary">▶ Play</button>
+            <button id="btn-cine-prev" class="btn btn-sm btn-secondary" title="Previous frame (←)">⏮</button>
+            <button id="btn-cine-next" class="btn btn-sm btn-secondary" title="Next frame (→)">⏭</button>
+          </div>
+
+          <input id="cine-scrubber" class="range-grow" type="range" min="0" max="0" value="0" aria-label="Cine frame scrubber" />
+
+          <div class="form-row-inline compact">
+            <label class="inline-label">
+              <span>FPS</span>
+              <input id="cine-fps" type="number" min="1" max="120" step="0.5" value="15" class="input-xs" />
+            </label>
+            <label class="inline-label">
+              <span>Speed</span>
+              <select id="cine-speed" class="input-xs">
+                <option value="0.25">0.25×</option>
+                <option value="0.5">0.5×</option>
+                <option value="1" selected>1×</option>
+                <option value="1.5">1.5×</option>
+                <option value="2">2×</option>
               </select>
             </label>
-            <label>
-              <span>JPEG Quality</span>
-              <input id="render-quality" type="number" min="1" max="100" value="90" />
-            </label>
-            <label>
-              <span>Scale Max Size (px)</span>
-              <input id="render-max-size" type="number" min="16" max="4096" placeholder="Original" />
-            </label>
-            <label>
-              <span>Frame Index <small id="frame-count-hint" class="muted">(0)</small></span>
-              <input id="render-frame-index" type="number" min="0" value="0" />
-            </label>
-            <label>
+            <label class="checkbox"><input id="cine-loop" type="checkbox" checked /> Loop</label>
+          </div>
+        </div>
+
+        <div class="cine-options">
+          <div class="form-row-inline compact">
+            <label class="inline-label">
               <span>Window Center</span>
-              <input id="render-wc" type="number" step="any" placeholder="Auto (DICOM)" />
+              <input id="cine-wc" type="number" step="any" placeholder="Auto" class="input-sm" />
             </label>
-            <label>
+            <label class="inline-label">
               <span>Window Width</span>
-              <input id="render-ww" type="number" step="any" placeholder="Auto (DICOM)" />
+              <input id="cine-ww" type="number" step="any" placeholder="Auto" class="input-sm" />
             </label>
+            <label class="checkbox"><input id="cine-modality-lut" type="checkbox" checked /> Modality LUT</label>
+            <label class="checkbox"><input id="cine-voi-lut" type="checkbox" checked /> VOI LUT</label>
+            <label class="checkbox"><input id="cine-icc" type="checkbox" checked /> ICC (moxcms)</label>
+            <button id="btn-cine-apply" class="btn btn-sm btn-ghost">Apply</button>
           </div>
+          <span id="cine-stats" class="muted small-note-inline"></span>
+        </div>
+      </div>
 
-          <div class="checkbox-group">
-            <label class="checkbox"><input id="render-modality-lut" type="checkbox" checked /> Apply Modality LUT</label>
-            <label class="checkbox"><input id="render-voi-lut" type="checkbox" checked /> Apply VOI LUT / Windowing</label>
-            <label class="checkbox"><input id="render-icc" type="checkbox" checked /> Apply ICC Profile (pure-Rust moxcms)</label>
-            <label class="checkbox"><input id="render-pad" type="checkbox" /> Pad to square (with Scale Max Size)</label>
+      <!-- Renderer 3: WSI Full-Slide Tiled Multiframe Viewer -->
+      <div id="renderer-wsi" class="renderer-panel hidden">
+        <div class="toolbar">
+          <div>
+            <h2>Whole Slide Image (WSI) Full-Slide Renderer</h2>
+            <p id="wsi-subtitle" class="muted small-note-inline">Renders and composites all WSI frames into their spatial tile matrix.</p>
           </div>
-
           <div class="btn-row">
-            <button id="btn-render" class="btn btn-primary" disabled>Render Frame</button>
-            <button id="btn-render-reset" class="btn btn-ghost" type="button">Reset Options</button>
-            <button id="btn-render-download" class="btn btn-secondary" disabled>Download Image</button>
+            <button id="btn-wsi-zoom-out" class="btn btn-sm btn-secondary" title="Zoom out">−</button>
+            <button id="btn-wsi-fit" class="btn btn-sm btn-secondary">Fit</button>
+            <button id="btn-wsi-100" class="btn btn-sm btn-secondary">100%</button>
+            <button id="btn-wsi-zoom-in" class="btn btn-sm btn-secondary" title="Zoom in">+</button>
+            <button id="btn-wsi-download" class="btn btn-sm btn-primary" disabled>Download Stitched PNG</button>
           </div>
-
-          <p id="render-stats" class="muted small-note"></p>
         </div>
 
-        <div class="preview-col">
-          <div id="render-placeholder" class="preview-placeholder">
-            Load a DICOM file with pixel data to render it here.
-          </div>
-          <img id="render-preview" class="preview-img hidden" alt="Rendered DICOM frame" />
+        <div class="form-row-inline compact wsi-toolbar">
+          <label class="checkbox"><input id="wsi-grid" type="checkbox" /> Show Tile Grid &amp; Frame Indices</label>
+          <label class="checkbox"><input id="wsi-icc" type="checkbox" checked /> Apply ICC Profile (moxcms)</label>
+          <span id="wsi-zoom-readout" class="pill pill-muted">100%</span>
+          <span id="wsi-progress-text" class="muted small-note-inline"></span>
         </div>
+
+        <div class="progress-track hidden" id="wsi-progress-wrap">
+          <div class="progress-fill" id="wsi-progress-fill" style="width: 0%"></div>
+        </div>
+
+        <div id="wsi-stage" class="wsi-stage" title="Drag to pan, scroll wheel to zoom">
+          <canvas id="wsi-canvas" class="wsi-canvas"></canvas>
+          <canvas id="wsi-grid-canvas" class="wsi-grid-canvas hidden"></canvas>
+        </div>
+      </div>
+
+      <!-- Renderer 4: Volumetric 3D MPR (Axial, Sagittal, Coronal) -->
+      <div id="renderer-mpr" class="renderer-panel hidden">
+        <div class="toolbar">
+          <div>
+            <h2>Volumetric Multiplanar Reformation (MPR)</h2>
+            <p id="mpr-subtitle" class="muted small-note-inline">Axial, Sagittal, and Coronal orthogonal planes reformatted in WebAssembly via <code>dcmnorm</code>.</p>
+          </div>
+          <div class="btn-row">
+            <button id="btn-mpr-reset" class="btn btn-sm btn-ghost">Reset Views</button>
+          </div>
+        </div>
+
+        <div class="mpr-controls form-row-inline compact">
+          <label class="inline-label">
+            <span>Window Center</span>
+            <input id="mpr-wc" type="number" step="any" placeholder="Auto" class="input-sm" />
+          </label>
+          <label class="inline-label">
+            <span>Window Width</span>
+            <input id="mpr-ww" type="number" step="any" placeholder="Auto" class="input-sm" />
+          </label>
+          <label class="inline-label">
+            <span>Slab (mm)</span>
+            <input id="mpr-slab-thickness" type="number" min="0" max="200" step="1" value="0" class="input-xs" />
+          </label>
+          <label class="inline-label">
+            <span>Projection</span>
+            <select id="mpr-slab-proj" class="input-sm">
+              <option value="mip" selected>MIP</option>
+              <option value="minip">MinIP</option>
+              <option value="average">Average</option>
+            </select>
+          </label>
+          <label class="inline-label">
+            <span>Interp</span>
+            <select id="mpr-interp" class="input-sm">
+              <option value="trilinear" selected>Trilinear</option>
+              <option value="nearest">Nearest</option>
+            </select>
+          </label>
+          <label class="checkbox"><input id="mpr-crosshairs" type="checkbox" checked /> Linked Crosshairs</label>
+          <button id="btn-mpr-apply" class="btn btn-sm btn-primary">Apply</button>
+        </div>
+
+        <div class="mpr-grid">
+          <div class="mpr-pane mpr-pane-axial" data-view="axial">
+            <div class="mpr-pane-header">
+              <span class="mpr-title mpr-title-axial">AXIAL</span>
+              <span class="mpr-readout" id="mpr-readout-axial">—</span>
+              <button class="btn btn-xs btn-ghost mpr-dl-btn" data-view="axial" title="Download Axial PNG">PNG</button>
+            </div>
+            <div class="mpr-canvas-wrap" data-view="axial">
+              <canvas id="mpr-canvas-axial" class="mpr-canvas"></canvas>
+              <canvas id="mpr-overlay-axial" class="mpr-overlay"></canvas>
+            </div>
+            <input id="mpr-slider-axial" class="mpr-slider" type="range" min="0" max="0" value="0" aria-label="Axial slice" />
+          </div>
+
+          <div class="mpr-pane mpr-pane-sagittal" data-view="sagittal">
+            <div class="mpr-pane-header">
+              <span class="mpr-title mpr-title-sagittal">SAGITTAL</span>
+              <span class="mpr-readout" id="mpr-readout-sagittal">—</span>
+              <button class="btn btn-xs btn-ghost mpr-dl-btn" data-view="sagittal" title="Download Sagittal PNG">PNG</button>
+            </div>
+            <div class="mpr-canvas-wrap" data-view="sagittal">
+              <canvas id="mpr-canvas-sagittal" class="mpr-canvas"></canvas>
+              <canvas id="mpr-overlay-sagittal" class="mpr-overlay"></canvas>
+            </div>
+            <input id="mpr-slider-sagittal" class="mpr-slider" type="range" min="0" max="0" value="0" aria-label="Sagittal slice" />
+          </div>
+
+          <div class="mpr-pane mpr-pane-coronal" data-view="coronal">
+            <div class="mpr-pane-header">
+              <span class="mpr-title mpr-title-coronal">CORONAL</span>
+              <span class="mpr-readout" id="mpr-readout-coronal">—</span>
+              <button class="btn btn-xs btn-ghost mpr-dl-btn" data-view="coronal" title="Download Coronal PNG">PNG</button>
+            </div>
+            <div class="mpr-canvas-wrap" data-view="coronal">
+              <canvas id="mpr-canvas-coronal" class="mpr-canvas"></canvas>
+              <canvas id="mpr-overlay-coronal" class="mpr-overlay"></canvas>
+            </div>
+            <input id="mpr-slider-coronal" class="mpr-slider" type="range" min="0" max="0" value="0" aria-label="Coronal slice" />
+          </div>
+        </div>
+
+        <p id="mpr-stats" class="muted small-note"></p>
       </div>
     </section>
 
@@ -271,41 +472,38 @@ InstitutionName=Browser Demo</textarea>
         The WASM build compiles <code>dcmnorm</code> to <code>wasm32-unknown-unknown</code> using
         <code>wasm-bindgen --target web</code>, bundling pure-Rust transfer syntax codecs (Uncompressed,
         Deflated, JPEG Baseline/Extended/Lossless, JPEG-LS (<code>dcmnorm-jpegls</code>), RLE Lossless, JPEG 2000 / HTJ2K via <code>j2k</code>,
-        JPEG-XL via <code>jxl-oxide</code>/<code>zune-jpegxl</code>) and pure-Rust ICC color profile transforms
-        (<code>moxcms</code>) without FFmpeg or other bulky native libraries.
+        JPEG-XL via <code>jxl-oxide</code>/<code>zune-jpegxl</code>), pure-Rust ICC color profile transforms
+        (<code>moxcms</code>), and 3D Multiplanar Reformation (MPR) without FFmpeg or other bulky native libraries.
       </p>
 
-      <h3>1. Browser (Zero-Build ES Module)</h3>
+      <h3>1. Browser: Single Frame, Cine, WSI &amp; 3D MPR</h3>
       <pre class="code-output"><code>&lt;script type="module"&gt;
-  import init, {
-    checkDicom,
-    readJson,
-    renderFrame,
-    transcode,
-    listTransferSyntaxes,
-  } from "./pkg/dcmnorm_wasm.js";
+  import init, { DicomInstance, buildVolumeFromFiles } from "dcmnorm-wasm";
 
-  // Loads dcmnorm_wasm_bg.wasm automatically relative to dcmnorm_wasm.js
   await init();
 
   const bytes = new Uint8Array(await (await fetch("./sample.dcm")).arrayBuffer());
-  if (!checkDicom(bytes)) throw new Error("Not a valid DICOM file");
+  const instance = new DicomInstance(bytes);
+  const meta = instance.metadata();
+  // meta.recommendedRenderer: 'single' | 'cine' | 'wsi' | 'mpr' | 'none'
 
-  // 1. Inspect metadata (flat JSON, keyword names, compact URI bulkData by default)
-  const dataset = JSON.parse(readJson(bytes));
-  console.log(dataset.Modality, dataset.TransferSyntaxUID);
+  // Fast canvas RGBA rendering (zero PNG/JPEG overhead for Cine &amp; WSI tiles)
+  const rgba = instance.renderFrameRgba({ frameIndex: 0 });
+  ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba.data), rgba.width, rgba.height), 0, 0);
 
-  // 2. Render frame 0 to PNG
-  const frame = renderFrame(bytes, { format: "png", scaleMaxSize: 512 });
-  const url = URL.createObjectURL(new Blob([frame.data], { type: frame.mimeType }));
-  document.querySelector("img").src = url;
-
-  // 3. Transcode to Explicit VR Little Endian
-  const explicitLe = transcode(bytes, "1.2.840.10008.1.2.1");
+  // 3D Volumetric MPR (Axial, Sagittal, Coronal)
+  if (meta.canBuildVolume) {
+    const vol = instance.buildVolume();
+    const axial = vol.reformatPlaneRgba("axial", { depthMm: 0 });
+    const sagittal = vol.reformatPlaneRgba("sagittal", { depthMm: 0 });
+    const coronal = vol.reformatPlaneRgba("coronal", { depthMm: 0 });
+    vol.free();
+  }
+  instance.free();
 &lt;/script&gt;</code></pre>
 
       <h3>2. Bundlers (Vite, Webpack, Rollup, TypeScript)</h3>
-      <pre class="code-output"><code>import init, { readTags, editTags, writeJson } from "dcmnorm-wasm";
+      <pre class="code-output"><code>import init, { readTags, editTags, transcode, writeJson } from "dcmnorm-wasm";
 
 await init();
 
@@ -319,18 +517,15 @@ const cleaned = editTags(bytes, {
   removePrivateTags: true,
 });
 
-// Round-trip JSON back to Part 10 DICOM (pass original bytes to resolve BulkDataURI)
-const roundTripped = writeJson(jsonString, {
-  format: "flat",
-  bulkDataSource: bytes,
-});</code></pre>
+// Transcode to HTJ2K Lossless (.201) or Explicit VR LE (.1.2.1)
+const htj2k = transcode(cleaned, "1.2.840.10008.1.2.4.201");</code></pre>
 
       <h3>3. Node.js (ESM)</h3>
       <pre class="code-output"><code>import fs from "node:fs";
 import init, { renderFrame } from "dcmnorm-wasm";
 
 const wasmBytes = fs.readFileSync(
-  new URL("./pkg/dcmnorm_wasm_bg.wasm", import.meta.url)
+  new URL("./node_modules/dcmnorm-wasm/pkg/dcmnorm_wasm_bg.wasm", import.meta.url)
 );
 await init({ module_or_path: wasmBytes });
 
@@ -347,19 +542,11 @@ npm test             # runs Node smoke test against test/files/
 
 # Serve the repo root and open http://localhost:8080/bindings/wasm/demo/
 npm run demo</code></pre>
-
-      <h3>5. Release Artifacts</h3>
-      <p>
-        Each release builds the optimized <code>pkg/</code> bundle (<code>dcmnorm_wasm.js</code>,
-        <code>dcmnorm_wasm.d.ts</code>, <code>dcmnorm_wasm_bg.wasm</code>), attaches
-        <code>dcmnorm-wasm-&lt;tag&gt;.tar.gz</code> (and rolling <code>dcmnorm-wasm.tar.gz</code>)
-        to GitHub Releases, and deploys this demo site to GitHub Pages.
-      </p>
     </section>
   </main>
 
   <footer class="footer">
-    <p>Powered by <strong>dcmnorm</strong> (Rust + WebAssembly) · Pure-Rust codecs &amp; <code>moxcms</code> ICC profiles · No server required</p>
+    <p>Powered by <strong>dcmnorm</strong> (Rust + WebAssembly) · Pure-Rust codecs, <code>moxcms</code> ICC profiles &amp; 3D MPR · No server required</p>
   </footer>
 
   <script type="module" src="./app.js"></script>

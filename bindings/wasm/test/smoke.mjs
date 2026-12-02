@@ -4,6 +4,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import init, {
+  DicomInstance,
+  buildVolumeFromFiles,
   checkDicom,
   editTags,
   listTransferSyntaxes,
@@ -17,10 +19,15 @@ import init, {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const fixturesDir = path.join(__dirname, "..", "..", "..", "test", "files");
+const demoSamplesDir = path.join(__dirname, "..", "demo", "samples");
 const wasmPath = path.join(__dirname, "..", "pkg", "dcmnorm_wasm_bg.wasm");
 
 function readFixture(name) {
   return new Uint8Array(fs.readFileSync(path.join(fixturesDir, name)));
+}
+
+function readDemoSample(name) {
+  return new Uint8Array(fs.readFileSync(path.join(demoSamplesDir, name)));
 }
 
 async function main() {
@@ -174,7 +181,58 @@ async function main() {
     assert.strictEqual(checkDicom(j2kTranscoded), true, `${j2kName} should transcode to Explicit VR LE`);
   }
 
-  // 9. Error handling: invalid tag keyword throws a JS Error cleanly
+  // 9. DicomInstance: Cine detection + RGBA rendering, WSI layout + tile rendering, and 3D Volumetric MPR
+  const cineBytes = readDemoSample("cine_demo.dcm");
+  const cineInst = new DicomInstance(cineBytes);
+  const cineMeta = cineInst.metadata();
+  assert.strictEqual(cineMeta.recommendedRenderer, "cine", "cine_demo.dcm should recommend 'cine'");
+  assert.strictEqual(cineMeta.numberOfFrames, 24);
+  assert.ok(cineMeta.frameRateFps && Math.abs(cineMeta.frameRateFps - 15) < 0.1, "expected ~15 fps");
+  const cineFrame0 = cineInst.renderFrameRgba({ frameIndex: 0 });
+  const cineFrame12 = cineInst.renderFrameRgba({ frameIndex: 12 });
+  assert.strictEqual(cineFrame0.data.length, cineFrame0.width * cineFrame0.height * 4);
+  assert.strictEqual(cineFrame12.data.length, cineFrame12.width * cineFrame12.height * 4);
+  cineInst.free();
+
+  const wsiInst = new DicomInstance(readFixture("wsi_ybr.dcm"));
+  const wsiMeta = wsiInst.metadata();
+  assert.strictEqual(wsiMeta.recommendedRenderer, "wsi", "wsi_ybr.dcm should recommend 'wsi'");
+  assert.strictEqual(wsiMeta.isWsi, true);
+  assert.strictEqual(wsiMeta.wsiLayout.tiles.length, 104);
+  assert.strictEqual(wsiMeta.wsiLayout.totalWidth, 3120);
+  assert.strictEqual(wsiMeta.wsiLayout.totalHeight, 1951);
+  const wsiTile0 = wsiInst.renderFrameRgba({ frameIndex: 0 });
+  const wsiTileLast = wsiInst.renderFrameRgba({ frameIndex: 103 });
+  assert.strictEqual(wsiTile0.data.length, 256 * 256 * 4);
+  assert.strictEqual(wsiTileLast.data.length, 256 * 256 * 4);
+  wsiInst.free();
+
+  const mprBytes = readDemoSample("mpr_volume_demo.dcm");
+  const mprInst = new DicomInstance(mprBytes);
+  const mprMeta = mprInst.metadata();
+  assert.strictEqual(mprMeta.recommendedRenderer, "mpr", "mpr_volume_demo.dcm should recommend 'mpr'");
+  assert.strictEqual(mprMeta.canBuildVolume, true);
+  const vol = mprInst.buildVolume();
+  const volInfo = vol.info();
+  assert.strictEqual(volInfo.cols, 64);
+  assert.strictEqual(volInfo.rows, 64);
+  assert.strictEqual(volInfo.numSlices, 48);
+  for (const view of ["axial", "sagittal", "coronal"]) {
+    const pInfo = vol.planeInfo(view, 256);
+    assert.ok(pInfo.width > 0 && pInfo.height > 0 && pInfo.sliceCount > 1, `${view} planeInfo invalid`);
+    const rgba = vol.reformatPlaneRgba(view, { depthMm: 0, maxDim: 256 });
+    assert.strictEqual(rgba.data.length, rgba.width * rgba.height * 4);
+    const png = vol.reformatPlane(view, { format: "png", depthMm: 0, maxDim: 128 });
+    assert.deepStrictEqual(Array.from(png.data.slice(0, 4)), [0x89, 0x50, 0x4e, 0x47]);
+  }
+  vol.free();
+  mprInst.free();
+
+  const volFromArr = buildVolumeFromFiles([mprBytes]);
+  assert.strictEqual(volFromArr.info().numSlices, 48);
+  volFromArr.free();
+
+  // 10. Error handling: invalid tag keyword throws a JS Error cleanly
   assert.throws(
     () => readTags(usBytes, ["NotARealKeyword"]),
     /invalid --filter key/,

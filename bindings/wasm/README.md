@@ -103,6 +103,16 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
 - `editTags(bytes: Uint8Array, options?: EditTagsOptions): Uint8Array`
 - `transcode(bytes: Uint8Array, transferSyntaxUid: string): Uint8Array`
 - `renderFrame(bytes: Uint8Array, options?: RenderFrameOptions): RenderedFrame`
+- `new DicomInstance(bytes: Uint8Array)` — parses once for fast repeated multi-frame rendering:
+  - `metadata(): InstanceMetadata` (detects Cine FPS / `FrameTimeVector`, WSI tile layout, and volumetric MPR eligibility)
+  - `renderFrameRgba(options?: RenderFrameOptions): RenderedRgba` (8-bit RGBA pixels directly for `<canvas>` Cine playback and WSI tiling)
+  - `renderFrame(options?: RenderFrameOptions): RenderedFrame`
+  - `buildVolume(): MprVolume`
+- `buildVolumeFromFiles(files: Uint8Array[]): MprVolume` — builds a 3D MPR volume from a volumetric multi-frame file or a multi-file slice series:
+  - `info(): VolumeInfo`
+  - `planeInfo(view: 'axial' | 'sagittal' | 'coronal', maxDim?: number): MprPlaneInfo`
+  - `reformatPlaneRgba(view, options?: MprReformatOptions): RenderedRgba`
+  - `reformatPlane(view, options?: MprReformatOptions): RenderedFrame`
 - `listTransferSyntaxes(): TransferSyntaxSupport[]`
 - `version(): string`
 

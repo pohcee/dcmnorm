@@ -1,17 +1,25 @@
 use std::collections::HashMap;
 
 use dcmnorm::dicom_io::{
-    apply_filter_to_object, check_dicom_bytes, list_transfer_syntax_support,
-    parse_attribute_override, parse_filter_requests, parse_tag_key, read_dcmnorm_bytes_for_filter,
-    read_dicom_bytes, read_dicom_json_with_options, remove_attribute, remove_private_tags_inplace,
-    render_dicom_frame as dcm_render_dicom_frame, set_attribute, transcode_dicom_bytes,
-    write_dicom_bytes, write_dicom_json_with_options, BoundingBox, BoxLength,
-    DicomJsonBulkDataMode, DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions,
-    DicomJsonWriteOptions, RenderOutputFormat, RenderPipelineOptions,
+    apply_filter_to_object, build_volume_from_bytes, build_volume_from_objects,
+    can_build_volume_from_object, canonical_view_basis, check_dicom_bytes,
+    list_transfer_syntax_support, parse_attribute_override, parse_filter_requests, parse_tag_key,
+    read_dcmnorm_bytes_for_filter, read_dicom_bytes, read_dicom_json_with_options,
+    reformat_plane as dcm_reformat_plane, reformat_plane_pixels, remove_attribute,
+    remove_private_tags_inplace, render_dicom_frame as dcm_render_dicom_frame,
+    render_dicom_frame_pixels, set_attribute, transcode_dicom_bytes, write_dicom_bytes,
+    write_dicom_json_with_options, BoundingBox, BoxLength, DicomJsonBulkDataMode, DicomJsonFormat,
+    DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions, Interpolation, PlaneParams,
+    RenderOutputFormat, RenderPipelineOptions, SlabProjection, Volume,
 };
-use js_sys::{Object, Reflect, Uint8Array};
+use dcmnorm_core::Tag;
+use dcmnorm_dictionary::tags;
+use dcmnorm_object::DefaultDicomObject;
+use js_sys::{Array, Object, Reflect, Uint8Array};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
+
+const VL_WHOLE_SLIDE_MICROSCOPY_SOP_CLASS_UID: &str = "1.2.840.10008.5.1.4.1.1.77.1.6";
 
 #[wasm_bindgen(typescript_custom_section)]
 const TS_TYPES: &'static str = r#"
@@ -87,6 +95,98 @@ export interface RenderedFrame {
   data: Uint8Array;
 }
 
+export interface RenderedRgba {
+  width: number;
+  height: number;
+  samplesPerPixel: number;
+  /** Tightly packed 8-bit RGBA pixels (length = width * height * 4), ready for Canvas ImageData. */
+  data: Uint8Array;
+}
+
+export interface WsiTilePosition {
+  frameIndex: number;
+  colPx: number;
+  rowPx: number;
+}
+
+export interface WsiLayout {
+  totalWidth: number;
+  totalHeight: number;
+  tileWidth: number;
+  tileHeight: number;
+  tileCols: number;
+  tileRows: number;
+  organizationType: string;
+  tiles: WsiTilePosition[];
+}
+
+export interface InstanceMetadata {
+  modality?: string;
+  sopClassUid?: string;
+  transferSyntaxUid?: string;
+  rows: number;
+  columns: number;
+  numberOfFrames: number;
+  frameRateFps?: number;
+  frameRateSource?: string;
+  frameTimesMs?: number[];
+  isWsi: boolean;
+  wsiLayout?: WsiLayout;
+  canBuildVolume: boolean;
+  recommendedRenderer: 'none' | 'single' | 'cine' | 'wsi' | 'mpr';
+}
+
+export interface VolumeInfo {
+  rows: number;
+  cols: number;
+  numSlices: number;
+  rowSpacingMm: number;
+  colSpacingMm: number;
+  sliceSpacingMm: number;
+  minSpacingMm: number;
+  center: [number, number, number];
+  modality?: string;
+  gantryTiltDeg: number;
+  desheared: boolean;
+}
+
+export interface MprPlaneInfo {
+  view: 'axial' | 'sagittal' | 'coronal';
+  width: number;
+  height: number;
+  spacingMm: number;
+  extentWidthMm: number;
+  extentHeightMm: number;
+  minDepthMm: number;
+  maxDepthMm: number;
+  stepMm: number;
+  sliceCount: number;
+  rowDir: [number, number, number];
+  colDir: [number, number, number];
+  normal: [number, number, number];
+  origin: [number, number, number];
+}
+
+export interface MprReformatOptions {
+  /** 'jpeg' (default), 'png', or 'raw' (only for reformatPlane). */
+  format?: 'jpeg' | 'png' | 'raw';
+  jpegQuality?: number;
+  /** Offset along the plane normal in mm relative to origin (default 0). */
+  depthMm?: number;
+  /** Override 3D center point in patient LPS mm (defaults to volume center). */
+  origin?: [number, number, number];
+  /** Cap the largest output dimension while preserving isotropic aspect ratio (default 512). */
+  maxDim?: number;
+  spacingMm?: number;
+  outputWidth?: number;
+  outputHeight?: number;
+  windowCenter?: number;
+  windowWidth?: number;
+  interpolation?: 'trilinear' | 'nearest';
+  slabThicknessMm?: number;
+  slabProjection?: 'mip' | 'minip' | 'average';
+}
+
 export interface TransferSyntaxSupport {
   uid: string;
   name: string;
@@ -114,6 +214,21 @@ extern "C" {
 
     #[wasm_bindgen(typescript_type = "RenderedFrame")]
     pub type JsRenderedFrame;
+
+    #[wasm_bindgen(typescript_type = "RenderedRgba")]
+    pub type JsRenderedRgba;
+
+    #[wasm_bindgen(typescript_type = "InstanceMetadata")]
+    pub type JsInstanceMetadata;
+
+    #[wasm_bindgen(typescript_type = "VolumeInfo")]
+    pub type JsVolumeInfo;
+
+    #[wasm_bindgen(typescript_type = "MprPlaneInfo")]
+    pub type JsMprPlaneInfo;
+
+    #[wasm_bindgen(typescript_type = "MprReformatOptions | undefined")]
+    pub type JsMprReformatOptions;
 
     #[wasm_bindgen(typescript_type = "TransferSyntaxSupport[]")]
     pub type JsTransferSyntaxList;
@@ -251,6 +366,73 @@ struct RenderFrameOptionsInput {
     bounding_box_color: Option<[u8; 3]>,
 }
 
+impl RenderFrameOptionsInput {
+    fn into_pipeline_options(self) -> Result<(Option<String>, RenderPipelineOptions), JsError> {
+        let format = self.format;
+        let mut pipeline_options = RenderPipelineOptions::default();
+        if let Some(frame_index) = self.frame_index {
+            pipeline_options.frame_index = frame_index as usize;
+        }
+        if let Some(apply) = self.apply_modality_lut {
+            pipeline_options.apply_modality_lut = apply;
+        }
+        if let Some(apply) = self.apply_voi_lut {
+            pipeline_options.apply_voi_lut = apply;
+        }
+        if let Some(apply) = self.apply_icc_profile {
+            pipeline_options.apply_icc_profile = apply;
+        }
+        pipeline_options.window_center = self.window_center;
+        pipeline_options.window_width = self.window_width;
+        if let Some(quality) = self.jpeg_quality {
+            pipeline_options.jpeg_quality = quality;
+        }
+        pipeline_options.output_width = self.output_width;
+        pipeline_options.output_height = self.output_height;
+        pipeline_options.scale_max_size = self.scale_max_size;
+        if let Some(pad) = self.pad {
+            pipeline_options.pad = pad;
+        }
+        if let Some(color) = self.pad_color {
+            pipeline_options.pad_color = color;
+        }
+        if let Some(color) = self.bounding_box_color {
+            pipeline_options.bounding_box_color = color;
+        }
+        if let Some(boxes) = self.bounding_boxes {
+            let mut parsed_boxes = Vec::with_capacity(boxes.len());
+            for b in boxes {
+                parsed_boxes.push(BoundingBox {
+                    x: b.x,
+                    y: b.y,
+                    width: b.width.into_box_length()?,
+                    height: b.height.into_box_length()?,
+                });
+            }
+            pipeline_options.bounding_boxes = parsed_boxes;
+        }
+        Ok((format, pipeline_options))
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MprReformatOptionsInput {
+    format: Option<String>,
+    jpeg_quality: Option<u8>,
+    depth_mm: Option<f64>,
+    origin: Option<[f64; 3]>,
+    max_dim: Option<u32>,
+    spacing_mm: Option<f64>,
+    output_width: Option<u32>,
+    output_height: Option<u32>,
+    window_center: Option<f64>,
+    window_width: Option<f64>,
+    interpolation: Option<String>,
+    slab_thickness_mm: Option<f64>,
+    slab_projection: Option<String>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TransferSyntaxSupportJs {
@@ -261,6 +443,737 @@ struct TransferSyntaxSupportJs {
     can_write_dataset: bool,
     can_decode_pixel_data: bool,
     can_encode_pixel_data: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WsiTilePositionJs {
+    frame_index: u32,
+    col_px: u32,
+    row_px: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WsiLayoutJs {
+    total_width: u32,
+    total_height: u32,
+    tile_width: u32,
+    tile_height: u32,
+    tile_cols: u32,
+    tile_rows: u32,
+    organization_type: String,
+    tiles: Vec<WsiTilePositionJs>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InstanceMetadataJs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    modality: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sop_class_uid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transfer_syntax_uid: Option<String>,
+    rows: u32,
+    columns: u32,
+    number_of_frames: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frame_rate_fps: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frame_rate_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frame_times_ms: Option<Vec<f64>>,
+    is_wsi: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wsi_layout: Option<WsiLayoutJs>,
+    can_build_volume: bool,
+    recommended_renderer: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VolumeInfoJs {
+    rows: u32,
+    cols: u32,
+    num_slices: u32,
+    row_spacing_mm: f64,
+    col_spacing_mm: f64,
+    slice_spacing_mm: f64,
+    min_spacing_mm: f64,
+    center: [f64; 3],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    modality: Option<String>,
+    gantry_tilt_deg: f64,
+    desheared: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MprPlaneInfoJs {
+    view: String,
+    width: u32,
+    height: u32,
+    spacing_mm: f64,
+    extent_width_mm: f64,
+    extent_height_mm: f64,
+    min_depth_mm: f64,
+    max_depth_mm: f64,
+    step_mm: f64,
+    slice_count: u32,
+    row_dir: [f64; 3],
+    col_dir: [f64; 3],
+    normal: [f64; 3],
+    origin: [f64; 3],
+}
+
+fn build_rendered_frame_js(
+    rendered: dcmnorm::dicom_io::RenderFrameOutput,
+    mime_type: &str,
+) -> Result<JsRenderedFrame, JsError> {
+    let result = Object::new();
+    Reflect::set(
+        &result,
+        &JsValue::from_str("mimeType"),
+        &JsValue::from_str(mime_type),
+    )
+    .map_err(|_| JsError::new("failed to set mimeType"))?;
+    Reflect::set(
+        &result,
+        &JsValue::from_str("width"),
+        &JsValue::from_f64(f64::from(rendered.width)),
+    )
+    .map_err(|_| JsError::new("failed to set width"))?;
+    Reflect::set(
+        &result,
+        &JsValue::from_str("height"),
+        &JsValue::from_f64(f64::from(rendered.height)),
+    )
+    .map_err(|_| JsError::new("failed to set height"))?;
+    Reflect::set(
+        &result,
+        &JsValue::from_str("samplesPerPixel"),
+        &JsValue::from_f64(f64::from(rendered.samples_per_pixel)),
+    )
+    .map_err(|_| JsError::new("failed to set samplesPerPixel"))?;
+    Reflect::set(
+        &result,
+        &JsValue::from_str("bitsAllocated"),
+        &JsValue::from_f64(f64::from(rendered.bits_allocated)),
+    )
+    .map_err(|_| JsError::new("failed to set bitsAllocated"))?;
+    Reflect::set(
+        &result,
+        &JsValue::from_str("data"),
+        &Uint8Array::from(rendered.bytes.as_slice()),
+    )
+    .map_err(|_| JsError::new("failed to set data"))?;
+
+    Ok(JsValue::from(result).unchecked_into())
+}
+
+fn build_rendered_rgba_js(
+    width: u32,
+    height: u32,
+    samples_per_pixel: u16,
+    rgba: &[u8],
+) -> Result<JsRenderedRgba, JsError> {
+    let result = Object::new();
+    Reflect::set(
+        &result,
+        &JsValue::from_str("width"),
+        &JsValue::from_f64(f64::from(width)),
+    )
+    .map_err(|_| JsError::new("failed to set width"))?;
+    Reflect::set(
+        &result,
+        &JsValue::from_str("height"),
+        &JsValue::from_f64(f64::from(height)),
+    )
+    .map_err(|_| JsError::new("failed to set height"))?;
+    Reflect::set(
+        &result,
+        &JsValue::from_str("samplesPerPixel"),
+        &JsValue::from_f64(f64::from(samples_per_pixel)),
+    )
+    .map_err(|_| JsError::new("failed to set samplesPerPixel"))?;
+    Reflect::set(&result, &JsValue::from_str("data"), &Uint8Array::from(rgba))
+        .map_err(|_| JsError::new("failed to set data"))?;
+
+    Ok(JsValue::from(result).unchecked_into())
+}
+
+fn expand_to_rgba(pixels: &[u8], samples_per_pixel: u16) -> Result<Vec<u8>, JsError> {
+    match samples_per_pixel {
+        1 => {
+            let mut rgba = Vec::with_capacity(pixels.len() * 4);
+            for &g in pixels {
+                rgba.extend_from_slice(&[g, g, g, 255]);
+            }
+            Ok(rgba)
+        }
+        3 => {
+            let mut rgba = Vec::with_capacity((pixels.len() / 3) * 4);
+            for &[r, g, b] in pixels.as_chunks::<3>().0 {
+                rgba.extend_from_slice(&[r, g, b, 255]);
+            }
+            Ok(rgba)
+        }
+        4 => Ok(pixels.to_vec()),
+        other => Err(JsError::new(&format!(
+            "unsupported rendered samples_per_pixel: {other}"
+        ))),
+    }
+}
+
+fn read_str_tag(object: &DefaultDicomObject, tag: Tag) -> Option<String> {
+    let raw = object.get(tag)?.to_str().ok()?;
+    let trimmed = raw.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn read_u32_tag(object: &DefaultDicomObject, tag: Tag) -> Option<u32> {
+    let el = object.get(tag)?;
+    el.uint32()
+        .ok()
+        .or_else(|| el.uint16().ok().map(u32::from))
+        .or_else(|| el.to_str().ok().and_then(|s| s.trim().parse::<u32>().ok()))
+}
+
+fn read_f64_tag(object: &DefaultDicomObject, tag: Tag) -> Option<f64> {
+    let el = object.get(tag)?;
+    el.to_float64().ok().or_else(|| {
+        el.to_str().ok().and_then(|s| {
+            s.split('\\')
+                .next()
+                .and_then(|p| p.trim().parse::<f64>().ok())
+        })
+    })
+}
+
+fn read_f64_vec_tag(object: &DefaultDicomObject, tag: Tag) -> Option<Vec<f64>> {
+    let text = object.get(tag)?.to_str().ok()?;
+    let values: Vec<f64> = text
+        .split('\\')
+        .filter_map(|p| p.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .collect();
+    (!values.is_empty()).then_some(values)
+}
+
+fn detect_frame_rate(
+    object: &DefaultDicomObject,
+) -> (Option<f64>, Option<String>, Option<Vec<f64>>) {
+    let frame_times = read_f64_vec_tag(object, tags::FRAME_TIME_VECTOR);
+
+    if let Some(fps) = read_f64_tag(object, tags::RECOMMENDED_DISPLAY_FRAME_RATE_IN_FLOAT)
+        .filter(|v| v.is_finite() && *v > 0.0)
+    {
+        return (
+            Some(fps),
+            Some("RecommendedDisplayFrameRateInFloat".to_owned()),
+            frame_times,
+        );
+    }
+    if let Some(fps) = read_f64_tag(object, tags::RECOMMENDED_DISPLAY_FRAME_RATE)
+        .filter(|v| v.is_finite() && *v > 0.0)
+    {
+        return (
+            Some(fps),
+            Some("RecommendedDisplayFrameRate".to_owned()),
+            frame_times,
+        );
+    }
+    if let Some(fps) = read_f64_tag(object, tags::CINE_RATE).filter(|v| v.is_finite() && *v > 0.0) {
+        return (Some(fps), Some("CineRate".to_owned()), frame_times);
+    }
+    if let Some(ms) = read_f64_tag(object, tags::FRAME_TIME).filter(|v| v.is_finite() && *v > 0.0) {
+        return (Some(1000.0 / ms), Some("FrameTime".to_owned()), frame_times);
+    }
+    if let Some(ref times) = frame_times {
+        let mean_ms = times.iter().sum::<f64>() / times.len() as f64;
+        if mean_ms > 0.0 {
+            return (
+                Some(1000.0 / mean_ms),
+                Some("FrameTimeVector".to_owned()),
+                frame_times,
+            );
+        }
+    }
+    (None, None, None)
+}
+
+fn detect_wsi_layout(
+    object: &DefaultDicomObject,
+    tile_width: u32,
+    tile_height: u32,
+    num_frames: u32,
+) -> Option<WsiLayoutJs> {
+    if tile_width == 0 || tile_height == 0 || num_frames == 0 {
+        return None;
+    }
+    let sop = read_str_tag(object, tags::SOP_CLASS_UID);
+    let total_w = read_u32_tag(object, tags::TOTAL_PIXEL_MATRIX_COLUMNS);
+    let total_h = read_u32_tag(object, tags::TOTAL_PIXEL_MATRIX_ROWS);
+    let is_wsi_sop = sop.as_deref() == Some(VL_WHOLE_SLIDE_MICROSCOPY_SOP_CLASS_UID);
+
+    if !is_wsi_sop && (total_w.is_none() || total_h.is_none()) {
+        return None;
+    }
+
+    let org_type = read_str_tag(object, tags::DIMENSION_ORGANIZATION_TYPE)
+        .unwrap_or_else(|| "TILED_FULL".to_owned());
+
+    // Try explicit per-frame PlanePositionSlideSequence coordinates first (TILED_SPARSE or
+    // explicit PerFrameFunctionalGroupsSequence).
+    let mut explicit_tiles: Vec<WsiTilePositionJs> = Vec::new();
+    if let Some(items) = object
+        .get(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)
+        .and_then(|e| e.value().items())
+    {
+        for (idx, item) in items.iter().enumerate() {
+            let Some(slide) = item
+                .get(tags::PLANE_POSITION_SLIDE_SEQUENCE)
+                .and_then(|e| e.value().items())
+                .and_then(|s| s.first())
+            else {
+                continue;
+            };
+            let col_1 = slide
+                .get(tags::COLUMN_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX)
+                .and_then(|e| {
+                    e.int32()
+                        .ok()
+                        .or_else(|| e.to_str().ok().and_then(|s| s.trim().parse().ok()))
+                });
+            let row_1 = slide
+                .get(tags::ROW_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX)
+                .and_then(|e| {
+                    e.int32()
+                        .ok()
+                        .or_else(|| e.to_str().ok().and_then(|s| s.trim().parse().ok()))
+                });
+            if let (Some(c1), Some(r1)) = (col_1, row_1) {
+                explicit_tiles.push(WsiTilePositionJs {
+                    frame_index: idx as u32,
+                    col_px: c1.saturating_sub(1).max(0) as u32,
+                    row_px: r1.saturating_sub(1).max(0) as u32,
+                });
+            }
+        }
+    }
+
+    if !explicit_tiles.is_empty() {
+        let inferred_w = explicit_tiles
+            .iter()
+            .map(|t| t.col_px + tile_width)
+            .max()
+            .unwrap_or(tile_width);
+        let inferred_h = explicit_tiles
+            .iter()
+            .map(|t| t.row_px + tile_height)
+            .max()
+            .unwrap_or(tile_height);
+        let final_w = total_w.unwrap_or(inferred_w).max(tile_width);
+        let final_h = total_h.unwrap_or(inferred_h).max(tile_height);
+        let tile_cols = final_w.div_ceil(tile_width).max(1);
+        let tile_rows = final_h.div_ceil(tile_height).max(1);
+        return Some(WsiLayoutJs {
+            total_width: final_w,
+            total_height: final_h,
+            tile_width,
+            tile_height,
+            tile_cols,
+            tile_rows,
+            organization_type: org_type,
+            tiles: explicit_tiles,
+        });
+    }
+
+    // TILED_FULL implicit row-major tile ordering (DICOM PS3.3 C.7.6.17.3).
+    let final_w = total_w.unwrap_or(tile_width * num_frames);
+    let final_h = total_h.unwrap_or(tile_height);
+    let tile_cols = final_w.div_ceil(tile_width).max(1);
+    let tile_rows = final_h.div_ceil(tile_height).max(1);
+    let tiles = (0..num_frames)
+        .map(|i| WsiTilePositionJs {
+            frame_index: i,
+            col_px: (i % tile_cols) * tile_width,
+            row_px: (i / tile_cols) * tile_height,
+        })
+        .collect();
+
+    Some(WsiLayoutJs {
+        total_width: final_w,
+        total_height: final_h,
+        tile_width,
+        tile_height,
+        tile_cols,
+        tile_rows,
+        organization_type: org_type,
+        tiles,
+    })
+}
+
+fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn normalize3(a: [f64; 3]) -> [f64; 3] {
+    let len = dot3(a, a).sqrt().max(1e-9);
+    [a[0] / len, a[1] / len, a[2] / len]
+}
+
+fn compute_plane_info(
+    volume: &Volume,
+    view: &str,
+    max_dim: Option<u32>,
+) -> Result<MprPlaneInfoJs, JsError> {
+    let (row_dir, col_dir) = canonical_view_basis(view, volume).map_err(to_js_err)?;
+    let normal = normalize3(cross3(row_dir, col_dir));
+    let origin = volume.center();
+
+    let last_col = volume.cols.saturating_sub(1) as f64 * volume.col_spacing_mm;
+    let last_row = volume.rows.saturating_sub(1) as f64 * volume.row_spacing_mm;
+    let z_first = volume.slice_zs.first().copied().unwrap_or(0.0);
+    let z_last = volume.slice_zs.last().copied().unwrap_or(0.0);
+
+    let mut min_u = f64::INFINITY;
+    let mut max_u = f64::NEG_INFINITY;
+    let mut min_v = f64::INFINITY;
+    let mut max_v = f64::NEG_INFINITY;
+    let mut min_d = f64::INFINITY;
+    let mut max_d = f64::NEG_INFINITY;
+
+    for &c in &[0.0, last_col] {
+        for &r in &[0.0, last_row] {
+            for &z in &[z_first, z_last] {
+                let along = z - z_first;
+                let world = [
+                    volume.origin[0]
+                        + volume.row_vector[0] * c
+                        + volume.col_vector[0] * r
+                        + volume.slice_normal[0] * along,
+                    volume.origin[1]
+                        + volume.row_vector[1] * c
+                        + volume.col_vector[1] * r
+                        + volume.slice_normal[1] * along,
+                    volume.origin[2]
+                        + volume.row_vector[2] * c
+                        + volume.col_vector[2] * r
+                        + volume.slice_normal[2] * along,
+                ];
+                let rel = [
+                    world[0] - origin[0],
+                    world[1] - origin[1],
+                    world[2] - origin[2],
+                ];
+                let u = dot3(rel, row_dir);
+                let v = dot3(rel, col_dir);
+                let d = dot3(rel, normal);
+                min_u = min_u.min(u);
+                max_u = max_u.max(u);
+                min_v = min_v.min(v);
+                max_v = max_v.max(v);
+                min_d = min_d.min(d);
+                max_d = max_d.max(d);
+            }
+        }
+    }
+
+    let base_spacing = volume.min_spacing_mm().max(1e-4);
+    let extent_w = (max_u - min_u + base_spacing).max(base_spacing);
+    let extent_h = (max_v - min_v + base_spacing).max(base_spacing);
+
+    let mut spacing_mm = base_spacing;
+    let mut width = (extent_w / spacing_mm).ceil().max(1.0) as u32;
+    let mut height = (extent_h / spacing_mm).ceil().max(1.0) as u32;
+
+    if let Some(cap) = max_dim.filter(|&c| c > 0) {
+        let max_side = width.max(height);
+        if max_side > cap {
+            let scale = f64::from(max_side) / f64::from(cap);
+            spacing_mm *= scale;
+            width = (extent_w / spacing_mm).round().clamp(1.0, f64::from(cap)) as u32;
+            height = (extent_h / spacing_mm).round().clamp(1.0, f64::from(cap)) as u32;
+        }
+    }
+
+    let step_mm = base_spacing;
+    let depth_span = (max_d - min_d).abs();
+    let slice_count = ((depth_span / step_mm).round() as u32)
+        .saturating_add(1)
+        .max(1);
+
+    Ok(MprPlaneInfoJs {
+        view: view.to_owned(),
+        width,
+        height,
+        spacing_mm,
+        extent_width_mm: extent_w,
+        extent_height_mm: extent_h,
+        min_depth_mm: min_d,
+        max_depth_mm: max_d,
+        step_mm,
+        slice_count,
+        row_dir,
+        col_dir,
+        normal,
+        origin,
+    })
+}
+
+fn build_plane_params(
+    volume: &Volume,
+    view: &str,
+    opts: &MprReformatOptionsInput,
+) -> Result<PlaneParams, JsError> {
+    let info = compute_plane_info(volume, view, Some(opts.max_dim.unwrap_or(512)))?;
+    let base_origin = opts.origin.unwrap_or(info.origin);
+    let depth_mm = opts.depth_mm.unwrap_or(0.0);
+    let origin = [
+        base_origin[0] + info.normal[0] * depth_mm,
+        base_origin[1] + info.normal[1] * depth_mm,
+        base_origin[2] + info.normal[2] * depth_mm,
+    ];
+    let interpolation = match opts.interpolation.as_deref() {
+        None | Some("trilinear") => Interpolation::Trilinear,
+        Some("nearest") => Interpolation::Nearest,
+        Some(other) => {
+            return Err(JsError::new(&format!(
+                "invalid interpolation '{other}'; expected 'trilinear' or 'nearest'"
+            )))
+        }
+    };
+    let slab_projection = match opts.slab_projection.as_deref() {
+        None | Some("mip") => SlabProjection::MaximumIntensity,
+        Some("minip") => SlabProjection::MinimumIntensity,
+        Some("average") => SlabProjection::Average,
+        Some(other) => {
+            return Err(JsError::new(&format!(
+                "invalid slabProjection '{other}'; expected 'mip', 'minip', or 'average'"
+            )))
+        }
+    };
+
+    Ok(PlaneParams {
+        origin,
+        row_dir: info.row_dir,
+        col_dir: info.col_dir,
+        output_width: opts.output_width.unwrap_or(info.width),
+        output_height: opts.output_height.unwrap_or(info.height),
+        spacing_mm: opts.spacing_mm.unwrap_or(info.spacing_mm),
+        window_center: opts.window_center,
+        window_width: opts.window_width,
+        interpolation,
+        slab_thickness_mm: opts.slab_thickness_mm.unwrap_or(0.0),
+        slab_projection,
+    })
+}
+
+/// Parsed in-memory DICOM instance handle for fast repeated multi-frame rendering (Cine playback,
+/// WSI full-slide stitching) and 3D MPR volume construction without re-parsing bytes on every call.
+#[wasm_bindgen]
+pub struct DicomInstance {
+    object: DefaultDicomObject,
+}
+
+#[wasm_bindgen]
+impl DicomInstance {
+    /// Parses a DICOM byte buffer once into an in-memory instance handle.
+    #[wasm_bindgen(constructor)]
+    pub fn new(bytes: &[u8]) -> Result<DicomInstance, JsError> {
+        let object = read_dicom_bytes(bytes).map_err(to_js_err)?;
+        Ok(Self { object })
+    }
+
+    /// Returns structured multi-frame, cine timing, WSI tile layout, and volumetric MPR capability
+    /// metadata for this instance without decoding pixel data.
+    #[wasm_bindgen(js_name = metadata)]
+    pub fn metadata(&self) -> Result<JsInstanceMetadata, JsError> {
+        let rows = read_u32_tag(&self.object, tags::ROWS).unwrap_or(0);
+        let columns = read_u32_tag(&self.object, tags::COLUMNS).unwrap_or(0);
+        let has_pixels = rows > 0 && columns > 0;
+        let number_of_frames = if has_pixels {
+            read_u32_tag(&self.object, tags::NUMBER_OF_FRAMES)
+                .unwrap_or(1)
+                .max(1)
+        } else {
+            0
+        };
+        let modality = read_str_tag(&self.object, tags::MODALITY);
+        let sop_class_uid = read_str_tag(&self.object, tags::SOP_CLASS_UID);
+        let transfer_syntax_uid = Some(self.object.meta().transfer_syntax().to_owned());
+
+        let (frame_rate_fps, frame_rate_source, frame_times_ms) = detect_frame_rate(&self.object);
+        let wsi_layout = detect_wsi_layout(&self.object, columns, rows, number_of_frames);
+        let is_wsi = wsi_layout.is_some();
+        let can_build_volume = has_pixels && !is_wsi && can_build_volume_from_object(&self.object);
+
+        let recommended_renderer = if !has_pixels {
+            "none"
+        } else if is_wsi && number_of_frames > 1 {
+            "wsi"
+        } else if can_build_volume {
+            "mpr"
+        } else if number_of_frames > 1 && frame_rate_fps.is_some() {
+            "cine"
+        } else {
+            "single"
+        };
+
+        let meta = InstanceMetadataJs {
+            modality,
+            sop_class_uid,
+            transfer_syntax_uid,
+            rows,
+            columns,
+            number_of_frames,
+            frame_rate_fps,
+            frame_rate_source,
+            frame_times_ms,
+            is_wsi,
+            wsi_layout,
+            can_build_volume,
+            recommended_renderer,
+        };
+        let value = serde_wasm_bindgen::to_value(&meta).map_err(to_js_err)?;
+        Ok(value.unchecked_into())
+    }
+
+    /// Renders a single frame directly to tightly packed 8-bit RGBA pixels (`width * height * 4`),
+    /// avoiding PNG/JPEG encoding overhead for fast canvas playback and WSI tile compositing.
+    #[wasm_bindgen(js_name = renderFrameRgba)]
+    pub fn render_frame_rgba(
+        &self,
+        options: Option<JsRenderFrameOptions>,
+    ) -> Result<JsRenderedRgba, JsError> {
+        let opts: RenderFrameOptionsInput = parse_optional(options.map(JsValue::from))?;
+        let (_, pipeline_options) = opts.into_pipeline_options()?;
+        let rendered =
+            render_dicom_frame_pixels(&self.object, &pipeline_options).map_err(to_js_err)?;
+        let rgba = expand_to_rgba(&rendered.bytes, rendered.samples_per_pixel)?;
+        build_rendered_rgba_js(
+            u32::from(rendered.width),
+            u32::from(rendered.height),
+            rendered.samples_per_pixel,
+            &rgba,
+        )
+    }
+
+    /// Renders a single frame to JPEG, PNG, or raw pixel bytes using the already-parsed instance.
+    #[wasm_bindgen(js_name = renderFrame)]
+    pub fn render_frame(
+        &self,
+        options: Option<JsRenderFrameOptions>,
+    ) -> Result<JsRenderedFrame, JsError> {
+        let opts: RenderFrameOptionsInput = parse_optional(options.map(JsValue::from))?;
+        let (format_str, pipeline_options) = opts.into_pipeline_options()?;
+        let (format, mime_type) = parse_render_output_format(format_str.as_deref())?;
+        let rendered =
+            dcm_render_dicom_frame(&self.object, format, &pipeline_options).map_err(to_js_err)?;
+        build_rendered_frame_js(rendered, mime_type)
+    }
+
+    /// Builds a 3D volumetric MPR handle from this multi-frame DICOM instance.
+    #[wasm_bindgen(js_name = buildVolume)]
+    pub fn build_volume(&self) -> Result<MprVolume, JsError> {
+        let volume = build_volume_from_objects(&[&self.object]).map_err(to_js_err)?;
+        Ok(MprVolume { volume })
+    }
+}
+
+/// Assembled 3D voxel volume in WASM memory for interactive Axial, Sagittal, and Coronal MPR.
+#[wasm_bindgen]
+pub struct MprVolume {
+    volume: Volume,
+}
+
+#[wasm_bindgen]
+impl MprVolume {
+    /// Returns physical geometry and dimensions of this 3D volume.
+    #[wasm_bindgen(js_name = info)]
+    pub fn info(&self) -> Result<JsVolumeInfo, JsError> {
+        let info = VolumeInfoJs {
+            rows: self.volume.rows,
+            cols: self.volume.cols,
+            num_slices: self.volume.num_slices,
+            row_spacing_mm: self.volume.row_spacing_mm,
+            col_spacing_mm: self.volume.col_spacing_mm,
+            slice_spacing_mm: self.volume.nominal_slice_spacing_mm(),
+            min_spacing_mm: self.volume.min_spacing_mm(),
+            center: self.volume.center(),
+            modality: self.volume.modality.clone(),
+            gantry_tilt_deg: self.volume.gantry_tilt_deg,
+            desheared: self.volume.desheared,
+        };
+        let value = serde_wasm_bindgen::to_value(&info).map_err(to_js_err)?;
+        Ok(value.unchecked_into())
+    }
+
+    /// Returns isotropic plane dimensions, basis vectors, and depth range (in mm) for `'axial'`,
+    /// `'sagittal'`, or `'coronal'`.
+    #[wasm_bindgen(js_name = planeInfo)]
+    pub fn plane_info(&self, view: &str, max_dim: Option<u32>) -> Result<JsMprPlaneInfo, JsError> {
+        let info = compute_plane_info(&self.volume, view, max_dim)?;
+        let value = serde_wasm_bindgen::to_value(&info).map_err(to_js_err)?;
+        Ok(value.unchecked_into())
+    }
+
+    /// Reformats an `'axial'`, `'sagittal'`, or `'coronal'` plane directly to 8-bit RGBA pixels
+    /// for interactive canvas rendering.
+    #[wasm_bindgen(js_name = reformatPlaneRgba)]
+    pub fn reformat_plane_rgba(
+        &self,
+        view: &str,
+        options: Option<JsMprReformatOptions>,
+    ) -> Result<JsRenderedRgba, JsError> {
+        let opts: MprReformatOptionsInput = parse_optional(options.map(JsValue::from))?;
+        let params = build_plane_params(&self.volume, view, &opts)?;
+        let pixels = reformat_plane_pixels(&self.volume, &params).map_err(to_js_err)?;
+        let rgba = expand_to_rgba(&pixels, 1)?;
+        build_rendered_rgba_js(params.output_width, params.output_height, 1, &rgba)
+    }
+
+    /// Reformats an `'axial'`, `'sagittal'`, or `'coronal'` plane to PNG, JPEG, or raw bytes.
+    #[wasm_bindgen(js_name = reformatPlane)]
+    pub fn reformat_plane(
+        &self,
+        view: &str,
+        options: Option<JsMprReformatOptions>,
+    ) -> Result<JsRenderedFrame, JsError> {
+        let opts: MprReformatOptionsInput = parse_optional(options.map(JsValue::from))?;
+        let (format, mime_type) = parse_render_output_format(opts.format.as_deref())?;
+        let quality = opts.jpeg_quality.unwrap_or(90);
+        let params = build_plane_params(&self.volume, view, &opts)?;
+        let rendered =
+            dcm_reformat_plane(&self.volume, &params, format, quality).map_err(to_js_err)?;
+        build_rendered_frame_js(rendered, mime_type)
+    }
+}
+
+/// Builds a 3D [`MprVolume`] from an array of one or more DICOM `Uint8Array` buffers (either a
+/// single volumetric multi-frame file or a multi-file CT/MR/PT slice series).
+#[wasm_bindgen(js_name = buildVolumeFromFiles)]
+pub fn build_volume_from_files(files: Array) -> Result<MprVolume, JsError> {
+    let mut buffers: Vec<Vec<u8>> = Vec::with_capacity(files.length() as usize);
+    for item in files.iter() {
+        let arr = item
+            .dyn_into::<Uint8Array>()
+            .map_err(|_| JsError::new("buildVolumeFromFiles expects an array of Uint8Array"))?;
+        buffers.push(arr.to_vec());
+    }
+    let slices: Vec<&[u8]> = buffers.iter().map(Vec::as_slice).collect();
+    let volume = build_volume_from_bytes(&slices).map_err(to_js_err)?;
+    Ok(MprVolume { volume })
 }
 
 /// Returns the `dcmnorm-wasm` package version.
@@ -280,8 +1193,8 @@ pub fn check_dicom(bytes: &[u8]) -> bool {
 /// highest requested tag has been parsed. Mirrors `dcmnorm --filter ... --format
 /// flat --keys hex`. Returns a JSON string keyed by bare hex tag (`"0020000D"`).
 #[wasm_bindgen(js_name = readTags)]
-pub fn read_tags(bytes: &[u8], tags: Vec<String>) -> Result<String, JsError> {
-    let requests = parse_filter_requests(&tags).map_err(to_js_err)?;
+pub fn read_tags(bytes: &[u8], tags_input: Vec<String>) -> Result<String, JsError> {
+    let requests = parse_filter_requests(&tags_input).map_err(to_js_err)?;
     let mut object = read_dcmnorm_bytes_for_filter(bytes, &requests).map_err(to_js_err)?;
     apply_filter_to_object(&mut object, &requests);
     write_dicom_json_with_options(
@@ -413,93 +1326,12 @@ pub fn render_frame(
     options: Option<JsRenderFrameOptions>,
 ) -> Result<JsRenderedFrame, JsError> {
     let opts: RenderFrameOptionsInput = parse_optional(options.map(JsValue::from))?;
-    let (format, mime_type) = parse_render_output_format(opts.format.as_deref())?;
-
-    let mut pipeline_options = RenderPipelineOptions::default();
-    if let Some(frame_index) = opts.frame_index {
-        pipeline_options.frame_index = frame_index as usize;
-    }
-    if let Some(apply) = opts.apply_modality_lut {
-        pipeline_options.apply_modality_lut = apply;
-    }
-    if let Some(apply) = opts.apply_voi_lut {
-        pipeline_options.apply_voi_lut = apply;
-    }
-    if let Some(apply) = opts.apply_icc_profile {
-        pipeline_options.apply_icc_profile = apply;
-    }
-    pipeline_options.window_center = opts.window_center;
-    pipeline_options.window_width = opts.window_width;
-    if let Some(quality) = opts.jpeg_quality {
-        pipeline_options.jpeg_quality = quality;
-    }
-    pipeline_options.output_width = opts.output_width;
-    pipeline_options.output_height = opts.output_height;
-    pipeline_options.scale_max_size = opts.scale_max_size;
-    if let Some(pad) = opts.pad {
-        pipeline_options.pad = pad;
-    }
-    if let Some(color) = opts.pad_color {
-        pipeline_options.pad_color = color;
-    }
-    if let Some(color) = opts.bounding_box_color {
-        pipeline_options.bounding_box_color = color;
-    }
-    if let Some(boxes) = opts.bounding_boxes {
-        let mut parsed_boxes = Vec::with_capacity(boxes.len());
-        for b in boxes {
-            parsed_boxes.push(BoundingBox {
-                x: b.x,
-                y: b.y,
-                width: b.width.into_box_length()?,
-                height: b.height.into_box_length()?,
-            });
-        }
-        pipeline_options.bounding_boxes = parsed_boxes;
-    }
+    let (format_str, pipeline_options) = opts.into_pipeline_options()?;
+    let (format, mime_type) = parse_render_output_format(format_str.as_deref())?;
 
     let object = read_dicom_bytes(bytes).map_err(to_js_err)?;
     let rendered = dcm_render_dicom_frame(&object, format, &pipeline_options).map_err(to_js_err)?;
-
-    let result = Object::new();
-    Reflect::set(
-        &result,
-        &JsValue::from_str("mimeType"),
-        &JsValue::from_str(mime_type),
-    )
-    .map_err(|_| JsError::new("failed to set mimeType"))?;
-    Reflect::set(
-        &result,
-        &JsValue::from_str("width"),
-        &JsValue::from_f64(f64::from(rendered.width)),
-    )
-    .map_err(|_| JsError::new("failed to set width"))?;
-    Reflect::set(
-        &result,
-        &JsValue::from_str("height"),
-        &JsValue::from_f64(f64::from(rendered.height)),
-    )
-    .map_err(|_| JsError::new("failed to set height"))?;
-    Reflect::set(
-        &result,
-        &JsValue::from_str("samplesPerPixel"),
-        &JsValue::from_f64(f64::from(rendered.samples_per_pixel)),
-    )
-    .map_err(|_| JsError::new("failed to set samplesPerPixel"))?;
-    Reflect::set(
-        &result,
-        &JsValue::from_str("bitsAllocated"),
-        &JsValue::from_f64(f64::from(rendered.bits_allocated)),
-    )
-    .map_err(|_| JsError::new("failed to set bitsAllocated"))?;
-    Reflect::set(
-        &result,
-        &JsValue::from_str("data"),
-        &Uint8Array::from(rendered.bytes.as_slice()),
-    )
-    .map_err(|_| JsError::new("failed to set data"))?;
-
-    Ok(JsValue::from(result).unchecked_into())
+    build_rendered_frame_js(rendered, mime_type)
 }
 
 /// Lists all DICOM transfer syntaxes registered in this WASM build along with
