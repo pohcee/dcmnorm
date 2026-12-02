@@ -1104,7 +1104,8 @@ pub fn build_volume_from_bytes(files: &[&[u8]]) -> Result<Volume, VolumeError> {
     }
     let objects: Vec<DefaultDicomObject> = files
         .iter()
-        .map(|bytes| read_dicom_bytes(bytes))
+        .copied()
+        .map(read_dicom_bytes)
         .collect::<Result<_, _>>()?;
     let refs: Vec<&DefaultDicomObject> = objects.iter().collect();
     build_volume_from_objects(&refs)
