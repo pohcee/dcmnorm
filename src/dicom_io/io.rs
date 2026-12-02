@@ -22,16 +22,12 @@ use dcmnorm_transcode::TransferSyntaxRegistry;
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 
-#[cfg(not(target_arch = "wasm32"))]
 use super::jpeg2000_openjpeg;
 use super::jpeg_ls;
 use super::jpeg_xl;
 use super::kakadu;
 use super::mpeg;
-#[cfg(target_arch = "wasm32")]
-use super::openjp2_wasm::{self, codestream as j2k_codestream};
 use super::types::{DicomIoError, ReadError, TranscodeError, TransferSyntaxSupport, WriteError};
-#[cfg(not(target_arch = "wasm32"))]
 use dcmnorm_jpeg2000::codestream as j2k_codestream;
 
 pub const JPEG2000_DEBUG_ENV_FLAG: &str = "DCMNORM_JPEG2000_DEBUG";
@@ -123,19 +119,12 @@ pub fn video_engine_name_for(uid: &str) -> Option<&'static str> {
 /// One-line summary of the JPEG 2000 codec setup, for diagnostics: classic backend, the OpenHTJ2K
 /// CPU variant in use, and the per-call thread count.
 pub fn jpeg2000_codec_summary() -> String {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        format!(
-            "classic={} htj2k=openhtj2k({}) threads={}",
-            jpeg2000_backend_name(),
-            dcmnorm_jpeg2000::htj2k::variant_name(),
-            dcmnorm_jpeg2000::threads::configured_threads()
-        )
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        "classic=openjp2(wasm) htj2k=openjp2(wasm) threads=1".to_owned()
-    }
+    format!(
+        "classic={} htj2k=openhtj2k({}) threads={}",
+        jpeg2000_backend_name(),
+        dcmnorm_jpeg2000::htj2k::variant_name(),
+        dcmnorm_jpeg2000::threads::configured_threads()
+    )
 }
 
 pub fn detect_jpeg2000_backend_from_search_path(search_path: &str) -> Jpeg2000Backend {
@@ -1322,7 +1311,7 @@ fn can_decode_pixel_data<D, R, W>(
 ) -> bool {
     let uid = ts.uid();
     matches!(ts.codec(), Codec::EncapsulatedPixelData(Some(_), _))
-        || ((kakadu_enabled || cfg!(target_arch = "wasm32")) && is_jpeg2000_transfer_syntax(uid))
+        || (kakadu_enabled && is_jpeg2000_transfer_syntax(uid))
         || ((cfg!(feature = "ffmpeg-codec-linked") || ffmpeg_enabled)
             && is_mpeg_transfer_syntax(uid))
         || (cfg!(feature = "jpeg-ls-codec") && is_jpeg_ls_transfer_syntax(uid))
@@ -1336,16 +1325,13 @@ fn can_encode_pixel_data<D, R, W>(
 ) -> bool {
     let uid = ts.uid();
     if is_htj2k_transfer_syntax(uid) {
-        return cfg!(not(target_arch = "wasm32")) && is_htj2k_encode_transfer_syntax(uid);
+        return is_htj2k_encode_transfer_syntax(uid);
     }
     if is_jpeg2000_transfer_syntax(uid) {
-        // Only classic JPEG2000 (.90/.91) can be encoded, and only via the OpenJPEG backend -
-        // see `encode_jpeg2000_pixel_data`'s doc comment for why Kakadu and Part 2
-        // multi-component (.92/.93) aren't included.
-        return cfg!(all(
-            not(target_arch = "wasm32"),
-            feature = "jpeg2000-openjpeg-encode"
-        )) && is_classic_jpeg2000_encode_transfer_syntax(uid);
+        // Only classic JPEG2000 (.90/.91) can be encoded - see `encode_jpeg2000_pixel_data`'s
+        // doc comment for why Kakadu and Part 2 multi-component (.92/.93) aren't included.
+        return cfg!(feature = "jpeg2000-openjpeg-encode")
+            && is_classic_jpeg2000_encode_transfer_syntax(uid);
     }
 
     matches!(ts.codec(), Codec::EncapsulatedPixelData(_, Some(_)))
@@ -1377,7 +1363,6 @@ fn kakadu_ffi_available_from_backend(backend: &Jpeg2000Backend) -> bool {
 /// doc comment. `.92`/`.93` (Part 2 multi-component) aren't handled here at all: Part 2
 /// multi-component encode was never implemented on either backend. HTJ2K is
 /// [`encode_htj2k_pixel_data`].
-#[cfg(not(target_arch = "wasm32"))]
 fn encode_jpeg2000_pixel_data(
     object: &DefaultDicomObject,
     target_uid: &str,
@@ -1462,7 +1447,6 @@ fn encode_jpeg2000_pixel_data(
     Ok(fragments)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn encode_jpeg2000_frame(
     frame_bytes: &[u8],
@@ -1550,7 +1534,6 @@ pub(super) fn set_planar_configuration_interleaved(object: &mut DefaultDicomObje
 /// but doesn't require lossy compression - and never applies a colour transform, so RGB stays RGB
 /// and PhotometricInterpretation doesn't change. Multi-component frames are deinterleaved into
 /// planes; signed samples are sign-extended from BitsStored.
-#[cfg(not(target_arch = "wasm32"))]
 fn encode_htj2k_pixel_data(object: &DefaultDicomObject) -> Result<Vec<Vec<u8>>, String> {
     let pixel_data = object
         .element(tags::PIXEL_DATA)
@@ -1639,7 +1622,6 @@ fn encode_htj2k_pixel_data(object: &DefaultDicomObject) -> Result<Vec<Vec<u8>>, 
     Ok(fragments)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn encode_htj2k_frame(
     frame: &[u8],
@@ -1880,29 +1862,6 @@ fn decode_pixel_data(
             "Kakadu decode not attempted because kakadu-ffi feature is disabled"
         };
         jpeg2000_debug_log(reason);
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    if is_jpeg2000_transfer_syntax(source_ts.uid()) {
-        match openjp2_wasm::decode_jpeg2000_all_frames(object) {
-            Ok(decoded) => {
-                replace_with_native_pixel_data(object, decoded)?;
-                normalize_decoded_pixel_data_attributes(object, source_ts.uid(), jpeg2000_uses_mct);
-                object.meta_mut().set_transfer_syntax(
-                    TransferSyntaxRegistry
-                        .get(uids::EXPLICIT_VR_LITTLE_ENDIAN)
-                        .expect("explicit VR little endian transfer syntax must exist"),
-                );
-                return Ok(());
-            }
-            Err(error) => {
-                return Err(TranscodeError::DecodePixelData {
-                    uid: source_ts.uid().to_owned(),
-                    name: source_ts.name().to_owned(),
-                    message: error,
-                });
-            }
-        }
     }
 
     // Try MPEG decoding
@@ -2155,15 +2114,6 @@ fn encode_pixel_data(
     target_ts: &dcmnorm_encoding::TransferSyntax,
 ) -> Result<(), TranscodeError> {
     let _scope = perf::scope("transcode.encode_pixel_data");
-    #[cfg(target_arch = "wasm32")]
-    if is_jpeg2000_transfer_syntax(target_ts.uid()) {
-        return Err(TranscodeError::UnsupportedTargetTransferSyntax {
-            uid: target_ts.uid().to_owned(),
-            name: target_ts.name().to_owned(),
-            reason: "JPEG 2000 / HTJ2K encoding is not supported in the WASM build".to_owned(),
-        });
-    }
-    #[cfg(not(target_arch = "wasm32"))]
     if is_htj2k_encode_transfer_syntax(target_ts.uid()) {
         match encode_htj2k_pixel_data(object) {
             Ok(fragments) => {
@@ -2813,10 +2763,6 @@ mod tests {
             ("ds0_ht_10_b11.j2k", 64, 64, 3, 0x3dcd_ad4d_ac4e_848e),
         ] {
             let codestream = std::fs::read(dir.join(file)).unwrap();
-            assert!(
-                dcmnorm_jpeg2000::openjpeg::decode(&codestream).is_err(),
-                "{file}: OpenJPEG unexpectedly decoded this - pick a fixture that still exercises the gap"
-            );
             let object = htj2k_test_object(
                 "1.2.840.10008.1.2.4.201",
                 rows,

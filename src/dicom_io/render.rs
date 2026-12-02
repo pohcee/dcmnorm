@@ -3651,49 +3651,6 @@ fn try_decode_single_frame_object(
         return Ok(None);
     }
 
-    #[cfg(target_arch = "wasm32")]
-    if is_jpeg2000_transfer_syntax(source_uid) {
-        let components = jpeg2000_component_mismatch(object, frame_index);
-        let precision = jpeg2000_precision_mismatch(object, frame_index);
-        let corrected_object;
-        let (decode_object, decode_frame_index): (&DefaultDicomObject, usize) =
-            if components.is_some() || precision.is_some() {
-                let mut corrected = single_frame_encapsulated_object(object, frame_index)
-                    .map(|corrected| (corrected, 0))
-                    .unwrap_or_else(|| (object.clone(), frame_index));
-                if let Some(actual_components) = components {
-                    apply_jpeg2000_component_correction(&mut corrected.0, actual_components);
-                }
-                if let Some(precision) = precision {
-                    apply_jpeg2000_precision_correction(&mut corrected.0, precision).map_err(
-                        |message| {
-                            RenderError::Transcode(super::types::TranscodeError::DecodePixelData {
-                                uid: source_uid.to_owned(),
-                                name: "JPEG 2000".to_owned(),
-                                message,
-                            })
-                        },
-                    )?;
-                }
-                corrected_object = corrected.0;
-                (&corrected_object, corrected.1)
-            } else {
-                (object, frame_index)
-            };
-
-        let decoded = super::openjp2_wasm::decode_jpeg2000_frame(decode_object, decode_frame_index)
-            .map_err(|message| {
-                RenderError::Transcode(super::types::TranscodeError::DecodePixelData {
-                    uid: source_ts.uid().to_owned(),
-                    name: source_ts.name().to_owned(),
-                    message,
-                })
-            })?;
-        let jpeg2000_uses_mct = jpeg2000_frame_uses_mct(object, frame_index);
-        return build_decoded_frame_object(decode_object, decoded, source_uid, jpeg2000_uses_mct)
-            .map(Some);
-    }
-
     let Codec::EncapsulatedPixelData(Some(reader), _) = source_ts.codec() else {
         return Ok(None);
     };

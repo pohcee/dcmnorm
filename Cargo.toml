@@ -64,7 +64,9 @@ ffmpeg-codec-linked = ["dep:ffmpeg-next", "ffmpeg-next/static"]
 jpeg-ls-codec = ["dep:dcmnorm-jpegls"]
 jpeg-xl-codec = ["dep:jxl-oxide", "dep:zune-jpegxl", "dep:zune-core"]
 jpeg-xl-threads = ["zune-jpegxl?/threads"]
-jpeg2000-openjpeg-encode = ["dep:openjpeg-sys"]
+# Retained as a feature flag for downstream compatibility; classic JPEG 2000 encoding is now
+# built into pure-Rust `dcmnorm-jpeg2000` (backed by `j2k`) with no C dependency.
+jpeg2000-openjpeg-encode = []
 
 [lints.clippy]
 # Lints left off for this crate on purpose (everything else clippy warns about is fixed):
@@ -87,7 +89,8 @@ dcmnorm-core = { path = "crates/dcmnorm-core", version = "=0.21.0" }
 dcmnorm-dictionary = { path = "crates/dcmnorm-dictionary", version = "=0.21.0" }
 dcmnorm-encoding = { path = "crates/dcmnorm-encoding", version = "=0.21.0" }
 dcmnorm-object = { path = "crates/dcmnorm-object", version = "=0.21.0" }
-dcmnorm-transcode = { path = "crates/dcmnorm-transcode", version = "=0.21.0", default-features = false, features = ["native", "deflate"] }
+dcmnorm-transcode = { path = "crates/dcmnorm-transcode", version = "=0.21.0", default-features = false, features = ["native", "deflate", "jpeg2000"] }
+dcmnorm-jpeg2000 = { path = "crates/dcmnorm-jpeg2000", version = "=0.21.0" }
 dcmnorm-jpegls = { path = "crates/dcmnorm-jpegls", version = "=0.21.0", optional = true }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 moxcms = { git = "https://github.com/jpambrun/moxcms", branch = "fix/mab-matrix-clamp", features = ["in_place"] }
@@ -111,18 +114,12 @@ jxl-oxide = { version = "0.10", optional = true }
 # so the feature adds no C/C++ toolchain requirement (#3). jxl-oxide above decodes.
 zune-jpegxl = { version = "0.5.2", optional = true, default-features = false, features = ["std"] }
 zune-core = { version = "0.5", optional = true }
-openjpeg-sys = { version = "1.0.12", optional = true, default-features = false }
 flate2 = "1.0"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-dcmnorm-transcode = { path = "crates/dcmnorm-transcode", version = "=0.21.0", default-features = false, features = ["jpeg2000"] }
 dcmnorm-dimse = { path = "crates/dcmnorm-dimse", version = "=0.21.0" }
-dcmnorm-jpeg2000 = { path = "crates/dcmnorm-jpeg2000", version = "=0.21.0" }
 rayon = "1.10"
 uuid = { version = "1", features = ["v4"] }
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-openjp2 = { version = "0.7", default-features = false }
 
 [profile.wasm-release]
 inherits = "release"

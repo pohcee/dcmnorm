@@ -45,10 +45,13 @@ async function main() {
   // Pure-Rust JPEG-LS (decode + encode via dcmnorm-jpegls!)
   assert.strictEqual(byUid.get("1.2.840.10008.1.2.4.80")?.canDecodePixelData, true);
   assert.strictEqual(byUid.get("1.2.840.10008.1.2.4.80")?.canEncodePixelData, true);
-  // Pure-Rust JPEG 2000 & HTJ2K (decode via openjp2 0.7)
+  // Pure-Rust JPEG 2000 & HTJ2K (decode + encode via j2k / dcmnorm-jpeg2000)
   assert.strictEqual(byUid.get("1.2.840.10008.1.2.4.90")?.canDecodePixelData, true);
+  assert.strictEqual(byUid.get("1.2.840.10008.1.2.4.90")?.canEncodePixelData, true);
   assert.strictEqual(byUid.get("1.2.840.10008.1.2.4.91")?.canDecodePixelData, true);
+  assert.strictEqual(byUid.get("1.2.840.10008.1.2.4.91")?.canEncodePixelData, true);
   assert.strictEqual(byUid.get("1.2.840.10008.1.2.4.201")?.canDecodePixelData, true);
+  assert.strictEqual(byUid.get("1.2.840.10008.1.2.4.201")?.canEncodePixelData, true);
   // RLE Lossless (decode)
   assert.strictEqual(byUid.get("1.2.840.10008.1.2.5")?.canDecodePixelData, true);
   // Pure-Rust JPEG-XL (decode + lossless encode)
@@ -135,7 +138,7 @@ async function main() {
   const jxlPng = renderFrame(transcodedJxl, { format: "png", scaleMaxSize: 128 });
   assert.deepStrictEqual(Array.from(jxlPng.data.slice(0, 4)), [0x89, 0x50, 0x4e, 0x47]);
 
-  // 8. renderFrame across fixtures including JPEG 2000 WSI (pure-Rust openjp2 0.7 in WASM!)
+  // 8. renderFrame across fixtures including JPEG 2000 WSI (pure-Rust j2k in WASM!)
   const dxBytes = readFixture("dx.dcm");
   const dxPng = renderFrame(dxBytes, { format: "png", scaleMaxSize: 256 });
   assert.strictEqual(dxPng.mimeType, "image/png");

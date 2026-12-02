@@ -12,15 +12,12 @@ mod filter;
 mod flat_json;
 mod histogram;
 mod io;
-#[cfg(not(target_arch = "wasm32"))]
 mod jpeg2000_openjpeg;
 mod jpeg_ls;
 mod jpeg_xl;
 mod json;
 mod kakadu;
 mod mpeg;
-#[cfg(target_arch = "wasm32")]
-mod openjp2_wasm;
 #[cfg(not(target_arch = "wasm32"))]
 mod registration;
 #[cfg(all(test, not(target_arch = "wasm32")))]
