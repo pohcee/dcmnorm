@@ -757,6 +757,7 @@ enum ProbeParseError {
 struct ProbeTransferSyntax {
     explicit_vr: bool,
     little_endian: bool,
+    deflated: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -776,12 +777,19 @@ fn probe_dicom_bytes_for_sop_class_uid(source: &[u8], eof: bool) -> DicomProbeSt
 
 fn probe_part10_for_sop_class_uid(source: &[u8], eof: bool) -> DicomProbeStatus {
     let mut position = 132;
+    let mut meta_end: Option<usize> = None;
     let mut transfer_syntax = ProbeTransferSyntax {
         explicit_vr: true,
         little_endian: true,
+        deflated: false,
     };
 
     while position + 8 <= source.len() {
+        if let Some(end) = meta_end {
+            if position >= end {
+                break;
+            }
+        }
         let header = match parse_probe_element_header(source, position, true, true) {
             Ok(header) => header,
             Err(ProbeParseError::NeedMore) => return DicomProbeStatus::NeedMore,
@@ -800,12 +808,56 @@ fn probe_part10_for_sop_class_uid(source: &[u8], eof: bool) -> DicomProbeStatus 
             return DicomProbeStatus::NeedMore;
         }
 
-        if header.tag == tags::TRANSFER_SYNTAX_UID {
+        if header.tag == tags::FILE_META_INFORMATION_GROUP_LENGTH && value_length == 4 {
+            if let Ok(group_len) = read_probe_u32(source, value_offset, true) {
+                meta_end = Some(
+                    value_offset
+                        .saturating_add(4)
+                        .saturating_add(group_len as usize),
+                );
+            }
+        } else if header.tag == tags::TRANSFER_SYNTAX_UID {
             let uid = decode_probe_text(&source[value_offset..value_offset + value_length]);
             transfer_syntax = probe_transfer_syntax_from_uid(uid.as_str());
         }
 
         position = value_offset + value_length;
+    }
+
+    if transfer_syntax.deflated {
+        if position >= source.len() {
+            return if eof {
+                DicomProbeStatus::Invalid
+            } else {
+                DicomProbeStatus::NeedMore
+            };
+        }
+        // Deflated Explicit VR Little Endian (1.2.840.10008.1.2.1.99) raw-deflate compresses the
+        // entire dataset after group 0002. Inflate a prefix to inspect SOPClassUID (0008,0016).
+        const MAX_INFLATED_PROBE_BYTES: usize = 64 * 1024;
+        let mut decoder = flate2::read::DeflateDecoder::new(&source[position..]);
+        let mut inflated = Vec::new();
+        let mut buf = [0u8; 4096];
+        let mut stream_eof = false;
+        while inflated.len() < MAX_INFLATED_PROBE_BYTES {
+            let to_read = buf.len().min(MAX_INFLATED_PROBE_BYTES - inflated.len());
+            match decoder.read(&mut buf[..to_read]) {
+                Ok(0) => {
+                    stream_eof = true;
+                    break;
+                }
+                Ok(n) => inflated.extend_from_slice(&buf[..n]),
+                Err(_) => break,
+            }
+        }
+        if inflated.is_empty() {
+            return if eof {
+                DicomProbeStatus::Invalid
+            } else {
+                DicomProbeStatus::NeedMore
+            };
+        }
+        return probe_dataset_for_sop_class_uid(&inflated, 0, true, true, eof && stream_eof);
     }
 
     probe_dataset_for_sop_class_uid(
@@ -823,14 +875,17 @@ fn probe_dataset_without_meta_for_sop_class_uid(source: &[u8], eof: bool) -> Dic
         ProbeTransferSyntax {
             explicit_vr: false,
             little_endian: true,
+            deflated: false,
         },
         ProbeTransferSyntax {
             explicit_vr: true,
             little_endian: true,
+            deflated: false,
         },
         ProbeTransferSyntax {
             explicit_vr: true,
             little_endian: false,
+            deflated: false,
         },
     ];
 
@@ -1080,15 +1135,23 @@ fn probe_transfer_syntax_from_uid(uid: &str) -> ProbeTransferSyntax {
         uids::IMPLICIT_VR_LITTLE_ENDIAN => ProbeTransferSyntax {
             explicit_vr: false,
             little_endian: true,
+            deflated: false,
         },
         "1.2.840.10008.1.2.2" => ProbeTransferSyntax {
             explicit_vr: true,
             little_endian: false,
+            deflated: false,
+        },
+        uids::DEFLATED_EXPLICIT_VR_LITTLE_ENDIAN => ProbeTransferSyntax {
+            explicit_vr: true,
+            little_endian: true,
+            deflated: true,
         },
         _ => ProbeTransferSyntax {
             // Most transfer syntaxes use explicit VR little endian.
             explicit_vr: true,
             little_endian: true,
+            deflated: false,
         },
     }
 }

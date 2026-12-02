@@ -515,6 +515,15 @@ fn probes_dicom_file_with_part10_header() {
 }
 
 #[test]
+fn probes_deflated_dicom_file() {
+    let is_valid = probe_dicom_file_for_sop_class_uid(fixture_path("deflated.dcm")).unwrap();
+    assert!(is_valid);
+    assert!(super::check_dicom_bytes(include_bytes!(
+        "../../test/files/deflated.dcm"
+    )));
+}
+
+#[test]
 fn probes_dicom_file_without_part10_header() {
     let is_valid = probe_dicom_file_for_sop_class_uid(repo_root_path("nometa.dcm")).unwrap();
     assert!(is_valid);

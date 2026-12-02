@@ -182,11 +182,16 @@ async function main() {
   }
 
   // 9. DicomInstance: Cine detection + RGBA rendering, WSI layout + tile rendering, and 3D Volumetric MPR
+  const deflatedBytes = readFixture("deflated.dcm");
+  assert.strictEqual(checkDicom(deflatedBytes), true, "checkDicom should accept Deflated Explicit VR LE");
+
   const cineBytes = readDemoSample("cine_demo.dcm");
+  assert.strictEqual(checkDicom(cineBytes), true, "checkDicom should accept cine_demo.dcm");
   const cineInst = new DicomInstance(cineBytes);
   const cineMeta = cineInst.metadata();
   assert.strictEqual(cineMeta.recommendedRenderer, "cine", "cine_demo.dcm should recommend 'cine'");
-  assert.strictEqual(cineMeta.numberOfFrames, 24);
+  assert.strictEqual(cineMeta.modality, "US");
+  assert.strictEqual(cineMeta.numberOfFrames, 38);
   assert.ok(cineMeta.frameRateFps && Math.abs(cineMeta.frameRateFps - 15) < 0.1, "expected ~15 fps");
   const cineFrame0 = cineInst.renderFrameRgba({ frameIndex: 0 });
   const cineFrame12 = cineInst.renderFrameRgba({ frameIndex: 12 });
@@ -208,15 +213,17 @@ async function main() {
   wsiInst.free();
 
   const mprBytes = readDemoSample("mpr_volume_demo.dcm");
+  assert.strictEqual(checkDicom(mprBytes), true, "checkDicom should accept mpr_volume_demo.dcm");
   const mprInst = new DicomInstance(mprBytes);
   const mprMeta = mprInst.metadata();
   assert.strictEqual(mprMeta.recommendedRenderer, "mpr", "mpr_volume_demo.dcm should recommend 'mpr'");
+  assert.strictEqual(mprMeta.modality, "CT");
   assert.strictEqual(mprMeta.canBuildVolume, true);
   const vol = mprInst.buildVolume();
   const volInfo = vol.info();
-  assert.strictEqual(volInfo.cols, 64);
-  assert.strictEqual(volInfo.rows, 64);
-  assert.strictEqual(volInfo.numSlices, 48);
+  assert.strictEqual(volInfo.cols, 128);
+  assert.strictEqual(volInfo.rows, 128);
+  assert.strictEqual(volInfo.numSlices, 64);
   for (const view of ["axial", "sagittal", "coronal"]) {
     const pInfo = vol.planeInfo(view, 256);
     assert.ok(pInfo.width > 0 && pInfo.height > 0 && pInfo.sliceCount > 1, `${view} planeInfo invalid`);
@@ -229,7 +236,7 @@ async function main() {
   mprInst.free();
 
   const volFromArr = buildVolumeFromFiles([mprBytes]);
-  assert.strictEqual(volFromArr.info().numSlices, 48);
+  assert.strictEqual(volFromArr.info().numSlices, 64);
   volFromArr.free();
 
   // 10. Error handling: invalid tag keyword throws a JS Error cleanly
