@@ -14,7 +14,7 @@
         <img class="brand-icon" src="./favicon.png" alt="dcmnorm" width="40" height="40" />
         <div>
           <h1>dcmnorm <span class="badge badge-accent">WASM</span></h1>
-          <p class="subtitle">Pure-Rust DICOM parsing, 2D/Cine/WSI/MPR rendering, editing &amp; transcoding — 100% in your browser</p>
+          <p class="subtitle">Pure-Rust DICOM parsing, 2D/Cine/WSI/MPR rendering, editing &amp; transcoding</p>
         </div>
       </div>
       <div class="status-pills">
@@ -40,9 +40,9 @@
         <span class="samples-label">Try a built-in sample:</span>
         <button class="btn btn-sm btn-ghost sample-btn" data-sample="ct.dcm">CT (Single)</button>
         <button class="btn btn-sm btn-ghost sample-btn" data-sample="mr.dcm">MR (Single)</button>
-        <button class="btn btn-sm btn-ghost sample-btn" data-sample="cine_demo.dcm">Ultrasound Cine (38f · 15 fps)</button>
+        <button class="btn btn-sm btn-ghost sample-btn" data-sample="cine_demo.dcm">Ultrasound Cine (360×360 · 48f)</button>
         <button class="btn btn-sm btn-ghost sample-btn" data-sample="wsi_ybr.dcm">WSI Slide (104 tiles · J2K)</button>
-        <button class="btn btn-sm btn-ghost sample-btn" data-sample="mpr_volume_demo.dcm">Enhanced CT MPR (128×128×64)</button>
+        <button class="btn btn-sm btn-ghost sample-btn" data-sample="mpr_volume_demo.dcm">Enhanced CT MPR (512×512×64)</button>
         <button class="btn btn-sm btn-ghost sample-btn" data-sample="sr.dcm">Structured Report</button>
       </div>
 
@@ -129,10 +129,10 @@
               <label class="checkbox"><input id="render-pad" type="checkbox" /> Pad to square (with Scale Max Size)</label>
             </div>
 
-            <div class="btn-row">
+            <div class="controls-actions">
               <button id="btn-render" class="btn btn-primary" disabled>Render Frame</button>
-              <button id="btn-render-reset" class="btn btn-ghost" type="button">Reset Options</button>
-              <button id="btn-render-download" class="btn btn-secondary" disabled>Download Image</button>
+              <button id="btn-render-download" class="btn btn-secondary" disabled>Download</button>
+              <button id="btn-render-reset" class="btn btn-ghost" type="button">Reset</button>
             </div>
 
             <p id="render-stats" class="muted small-note"></p>
@@ -257,36 +257,45 @@
           </div>
         </div>
 
-        <div class="mpr-controls form-row-inline compact">
-          <label class="inline-label">
-            <span>Window Center</span>
-            <input id="mpr-wc" type="number" step="any" placeholder="Auto" class="input-sm" />
-          </label>
-          <label class="inline-label">
-            <span>Window Width</span>
-            <input id="mpr-ww" type="number" step="any" placeholder="Auto" class="input-sm" />
-          </label>
-          <label class="inline-label">
-            <span>Slab (mm)</span>
-            <input id="mpr-slab-thickness" type="number" min="0" max="200" step="1" value="0" class="input-xs" />
-          </label>
-          <label class="inline-label">
-            <span>Projection</span>
-            <select id="mpr-slab-proj" class="input-sm">
-              <option value="mip" selected>MIP</option>
-              <option value="minip">MinIP</option>
-              <option value="average">Average</option>
-            </select>
-          </label>
-          <label class="inline-label">
-            <span>Interp</span>
-            <select id="mpr-interp" class="input-sm">
-              <option value="trilinear" selected>Trilinear</option>
-              <option value="nearest">Nearest</option>
-            </select>
-          </label>
-          <label class="checkbox"><input id="mpr-crosshairs" type="checkbox" checked /> Linked Crosshairs</label>
-          <button id="btn-mpr-apply" class="btn btn-sm btn-primary">Apply</button>
+        <div class="mpr-controls">
+          <div class="form-row-inline compact">
+            <label class="inline-label">
+              <span>Window Center</span>
+              <input id="mpr-wc" type="number" step="any" placeholder="Auto" class="input-sm" />
+            </label>
+            <label class="inline-label">
+              <span>Window Width</span>
+              <input id="mpr-ww" type="number" step="any" placeholder="Auto" class="input-sm" />
+            </label>
+            <label class="inline-label">
+              <span>Slab (mm)</span>
+              <input id="mpr-slab-thickness" type="number" min="0" max="200" step="1" value="0" class="input-xs" />
+            </label>
+            <label class="inline-label">
+              <span>Projection</span>
+              <select id="mpr-slab-proj" class="input-sm">
+                <option value="mip" selected>MIP</option>
+                <option value="minip">MinIP</option>
+                <option value="average">Average</option>
+              </select>
+            </label>
+            <label class="inline-label">
+              <span>Interp</span>
+              <select id="mpr-interp" class="input-sm">
+                <option value="trilinear" selected>Trilinear</option>
+                <option value="nearest">Nearest</option>
+              </select>
+            </label>
+            <label class="checkbox"><input id="mpr-crosshairs" type="checkbox" checked /> Linked Crosshairs</label>
+            <button id="btn-mpr-apply" class="btn btn-sm btn-primary">Apply</button>
+          </div>
+          <div class="mpr-presets" role="group" aria-label="CT Window presets">
+            <span class="mpr-presets-label">CT Window Presets:</span>
+            <button type="button" class="btn btn-xs btn-ghost mpr-preset-btn active" data-wc="" data-ww="">Auto (DICOM)</button>
+            <button type="button" class="btn btn-xs btn-ghost mpr-preset-btn" data-wc="40" data-ww="400">Soft Tissue (40/400)</button>
+            <button type="button" class="btn btn-xs btn-ghost mpr-preset-btn" data-wc="-600" data-ww="1500">Lung (-600/1500)</button>
+            <button type="button" class="btn btn-xs btn-ghost mpr-preset-btn" data-wc="400" data-ww="1800">Bone (400/1800)</button>
+          </div>
         </div>
 
         <div class="mpr-grid">

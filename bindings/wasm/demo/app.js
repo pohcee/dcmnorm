@@ -3,6 +3,7 @@
 
 const MPR_VIEWS = ["axial", "sagittal", "coronal"];
 const MPR_COLORS = { axial: "#60a5fa", sagittal: "#4ade80", coronal: "#fbbf24" };
+const MPR_MAX_DIM = 512;
 
 const state = {
   wasm: null,
@@ -57,6 +58,7 @@ const state = {
     depthsMm: { axial: 0, sagittal: 0, coronal: 0 },
     crosshairWorld: null, // [x, y, z] in patient LPS mm
     draggingView: null,
+    buildGen: 0,
   },
 };
 
@@ -218,6 +220,7 @@ function cleanupLoadedResources() {
   state.wsi.renderGen += 1;
   state.wsi.rendered = false;
 
+  state.mpr.buildGen += 1;
   if (state.mpr.volume) {
     try {
       state.mpr.volume.free();
@@ -870,7 +873,7 @@ function renderWsiFullSlide() {
 function getMprReformatOpts(view) {
   const opts = {
     depthMm: state.mpr.depthsMm[view] || 0,
-    maxDim: 384,
+    maxDim: MPR_MAX_DIM,
     interpolation: $("mpr-interp").value,
     slabThicknessMm: Math.max(0, Number($("mpr-slab-thickness").value) || 0),
     slabProjection: $("mpr-slab-proj").value,
@@ -882,6 +885,15 @@ function getMprReformatOpts(view) {
     opts.windowWidth = Number(ww);
   }
   return opts;
+}
+
+function updateActiveMprPresetButtons() {
+  const wc = $("mpr-wc").value.trim();
+  const ww = $("mpr-ww").value.trim();
+  for (const btn of document.querySelectorAll(".mpr-preset-btn")) {
+    const match = (btn.dataset.wc || "") === wc && (btn.dataset.ww || "") === ww;
+    btn.classList.toggle("active", match);
+  }
 }
 
 function drawMprCrosshair(view) {
@@ -1021,29 +1033,17 @@ function syncCrosshairFromPlaneEvent(view, clientX, clientY) {
   }
 }
 
-function ensureAndRenderMpr() {
-  if (!state.mpr.volume) {
-    if (!state.instance || !state.meta?.canBuildVolume) return;
-    try {
-      const t0 = performance.now();
-      state.mpr.volume = state.instance.buildVolume();
-      const buildMs = performance.now() - t0;
-      state.mpr.info = state.mpr.volume.info();
-      $("mpr-stats").textContent = `Built 3D volume in ${buildMs.toFixed(1)} ms`;
-    } catch (err) {
-      showError(`Failed to build 3D MPR volume: ${err?.message || err}`);
-      return;
-    }
-  }
-
+function finishMprSetup(buildMs = null) {
   const info = state.mpr.info;
+  if (!state.mpr.volume || !info) return;
+
   const tiltNote = info.desheared ? ` · desheared (${info.gantryTiltDeg.toFixed(1)}° tilt)` : "";
   $("mpr-subtitle").textContent =
     `${info.cols}×${info.rows}×${info.numSlices} voxels · ${info.colSpacingMm.toFixed(2)}×${info.rowSpacingMm.toFixed(2)}×${info.sliceSpacingMm.toFixed(2)} mm${tiltNote}`;
 
   state.mpr.crosshairWorld = [...info.center];
   for (const view of MPR_VIEWS) {
-    const pInfo = state.mpr.volume.planeInfo(view, 384);
+    const pInfo = state.mpr.volume.planeInfo(view, MPR_MAX_DIM);
     state.mpr.planes[view] = pInfo;
     state.mpr.depthsMm[view] = 0;
     const slider = $(`mpr-slider-${view}`);
@@ -1053,7 +1053,42 @@ function ensureAndRenderMpr() {
   }
 
   updateRendererModeButtons();
+  updateActiveMprPresetButtons();
   renderAllMprPlanes();
+  if (buildMs !== null) {
+    $("mpr-stats").textContent =
+      `Built ${info.cols}×${info.rows}×${info.numSlices} volume in ${buildMs.toFixed(0)} ms · ${$("mpr-stats").textContent}`;
+  }
+}
+
+function ensureAndRenderMpr() {
+  if (state.mpr.volume) {
+    finishMprSetup();
+    return;
+  }
+  if (!state.instance || !state.meta?.canBuildVolume) return;
+
+  const gen = ++state.mpr.buildGen;
+  const dimsHint =
+    state.meta.columns && state.meta.rows && state.meta.numberOfFrames
+      ? `${state.meta.columns}×${state.meta.rows}×${state.meta.numberOfFrames}`
+      : "3D";
+  $("mpr-subtitle").textContent = `Decoding & assembling ${dimsHint} volume in WebAssembly…`;
+  $("mpr-stats").textContent = "Building 3D volume…";
+
+  // Yield one animation frame so loading text paints before synchronous WASM volume decode.
+  requestAnimationFrame(() => {
+    if (state.mpr.buildGen !== gen || !state.instance) return;
+    try {
+      const t0 = performance.now();
+      state.mpr.volume = state.instance.buildVolume();
+      const buildMs = performance.now() - t0;
+      state.mpr.info = state.mpr.volume.info();
+      finishMprSetup(buildMs);
+    } catch (err) {
+      showError(`Failed to build 3D MPR volume: ${err?.message || err}`);
+    }
+  });
 }
 
 // =============================================================================
@@ -1178,9 +1213,16 @@ function bindEvents() {
   const dropzone = $("dropzone");
   const fileInput = $("file-input");
 
+  const setActiveSampleButton = (sampleName) => {
+    for (const b of document.querySelectorAll(".sample-btn")) {
+      b.classList.toggle("active", Boolean(sampleName && b.dataset.sample === sampleName));
+    }
+  };
+
   const handleFileList = async (fileList) => {
     const files = Array.from(fileList || []);
     if (files.length === 0) return;
+    setActiveSampleButton(null);
     if (files.length === 1) {
       const bytes = new Uint8Array(await files[0].arrayBuffer());
       setFileLoaded(files[0].name, bytes);
@@ -1215,11 +1257,19 @@ function bindEvents() {
     btn.addEventListener("click", async () => {
       const sample = btn.dataset.sample;
       showError(null);
+      setActiveSampleButton(sample);
+      const origLabel = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "Loading…";
       try {
         const bytes = await fetchSample(sample);
         setFileLoaded(sample, bytes);
       } catch (err) {
+        setActiveSampleButton(null);
         showError(err?.message || String(err));
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origLabel;
       }
     });
   }
@@ -1388,7 +1438,18 @@ function bindEvents() {
   wsiStage.addEventListener("pointercancel", endWsiDrag);
 
   // Volumetric MPR events
-  $("btn-mpr-apply").addEventListener("click", renderAllMprPlanes);
+  $("btn-mpr-apply").addEventListener("click", () => {
+    updateActiveMprPresetButtons();
+    renderAllMprPlanes();
+  });
+  for (const btn of document.querySelectorAll(".mpr-preset-btn")) {
+    btn.addEventListener("click", () => {
+      $("mpr-wc").value = btn.dataset.wc || "";
+      $("mpr-ww").value = btn.dataset.ww || "";
+      updateActiveMprPresetButtons();
+      renderAllMprPlanes();
+    });
+  }
   $("mpr-crosshairs").addEventListener("change", () => {
     for (const view of MPR_VIEWS) drawMprCrosshair(view);
   });
@@ -1398,6 +1459,7 @@ function bindEvents() {
     $("mpr-slab-thickness").value = "0";
     $("mpr-slab-proj").value = "mip";
     $("mpr-interp").value = "trilinear";
+    updateActiveMprPresetButtons();
     if (state.mpr.info) {
       state.mpr.crosshairWorld = [...state.mpr.info.center];
     }
