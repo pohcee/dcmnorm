@@ -361,7 +361,7 @@ dependencies = [
  "flate2",
  "image",
  "jxl-oxide",
- "moxcms",
+ "moxcms 0.9.2",
  "openjph-core",
  "rayon",
  "serde_json",
@@ -843,7 +843,7 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
- "moxcms",
+ "moxcms 0.8.1",
  "num-traits",
  "png",
  "zune-core",
@@ -897,7 +897,7 @@ dependencies = [
  "j2k-core",
  "j2k-native",
  "j2k-types",
- "moxcms",
+ "moxcms 0.8.1",
  "rayon",
  "thiserror 2.0.21",
 ]
@@ -1252,6 +1252,15 @@ name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
+dependencies = [
+ "num-traits",
+ "pxfm",
+]
+
+[[package]]
+name = "moxcms"
+version = "0.9.2"
+source = "git+https://github.com/jpambrun/moxcms?branch=fix/mab-matrix-clamp#3fa5151b65f187e98c09fa7b1ccad3ca97e00541"
 dependencies = [
  "num-traits",
  "pxfm",

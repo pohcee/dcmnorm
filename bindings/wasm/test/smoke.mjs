@@ -138,6 +138,15 @@ async function main() {
   const jxlPng = renderFrame(transcodedJxl, { format: "png", scaleMaxSize: 128 });
   assert.deepStrictEqual(Array.from(jxlPng.data.slice(0, 4)), [0x89, 0x50, 0x4e, 0x47]);
 
+  // Pure-Rust JPEG 2000 Lossless (.90) and HTJ2K Lossless (.201) encode + decode round-trips via j2k
+  for (const tsUid of ["1.2.840.10008.1.2.4.90", "1.2.840.10008.1.2.4.201"]) {
+    const transcodedJ2k = transcode(transcodedLe, tsUid);
+    assert.strictEqual(checkDicom(transcodedJ2k), true, `transcode to ${tsUid} should be valid DICOM`);
+    assert.strictEqual(JSON.parse(readJson(transcodedJ2k)).TransferSyntaxUID, tsUid);
+    const rendered = renderFrame(transcodedJ2k, { format: "png", scaleMaxSize: 128 });
+    assert.deepStrictEqual(Array.from(rendered.data.slice(0, 4)), [0x89, 0x50, 0x4e, 0x47]);
+  }
+
   // 8. renderFrame across fixtures including JPEG 2000 WSI (pure-Rust j2k in WASM!)
   const dxBytes = readFixture("dx.dcm");
   const dxPng = renderFrame(dxBytes, { format: "png", scaleMaxSize: 256 });

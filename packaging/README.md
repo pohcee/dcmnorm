@@ -1,17 +1,18 @@
 # Packaging
 
 How the release artifacts are built and published: the `dcmnorm` and `dcmtalk` CLIs (archives,
-`.deb`, PyPI), the Rust crates (crates.io) and the three bindings (npm, PyPI, Maven Central). The
+`.deb`, PyPI), the Rust crates (crates.io), the bindings (npm `dcmnorm` + `dcmnorm-wasm`, PyPI,
+Maven Central), and the GitHub Pages WebAssembly demo site. The
 [Build and release workflow](../.github/workflows/release.yml) runs all of it.
 
 | Event | What runs |
 |---|---|
 | pull request, push to `main` | tests, version pins, binding package metadata (`packages` job), the crates.io packages (`crates` job), every CLI build + smoke test. Nothing is published. |
-| `v*.*.*` tag | all of the above plus the binding builds (FFmpeg from source, slow), then the GitHub release, crates.io, PyPI, npm, Maven Central and the `claude-plugin` branch |
-| manual run (`workflow_dispatch`) | everything a tag runs; publishing only when the ref is a tag |
+| `v*.*.*` tag | all of the above plus the native + WASM binding builds, then the GitHub release, crates.io, PyPI, npm (`dcmnorm` + `dcmnorm-wasm`), Maven Central, GitHub Pages WASM demo, and the `claude-plugin` branch |
+| manual run (`workflow_dispatch`) | everything a tag runs; publishing only when the ref is a tag (GitHub Pages demo also deploys on `main`) |
 
 Every publishing job needs `test`, `packages`, `crates`, every `cli` build and every `build-node`,
-`build-python` and `build-java` build to pass. Each registry is switched on by a repository
+`build-python`, `build-java` (and `build-wasm` for GitHub release & npm) build to pass. Each registry is switched on by a repository
 variable once its one-time setup below is done; until then a tag publishes everything else.
 
 ## CLI builds
@@ -80,7 +81,7 @@ the repository; the builds' outputs are `.gitignore`d.
 - `pypi-README.md` is the PyPI project description (both wheels).
 - `make-brand-images.py` draws the dcmnorm icon and everything made from it: the plugin's listing icon
   (`plugin/.claude-plugin/icon.png`), the same icon for the README and PyPI (`docs/images/dcmnorm-icon.png`),
-  the Node test website's favicon and
+  the WASM demo site's favicon (`bindings/wasm/demo/favicon.png`), and
   `docs/images/social-preview.png`, which is uploaded by hand as the repository's GitHub social preview
   (Settings > General > Social preview). Edit the drawing there, not the PNGs.
 - `../.github/actions/ffmpeg-vcpkg` installs the pinned, static, LGPL-only vcpkg FFmpeg for the
@@ -96,7 +97,7 @@ x86_64 build.
 
 | Crate | What it is |
 |---|---|
-| `dcmnorm` | the library (default features: JPEG-LS, JPEG XL, OpenJPEG encode; `ffmpeg-codec` / `ffmpeg-codec-linked` link FFmpeg in) |
+| `dcmnorm` | the library (default features: pure-Rust JPEG-LS, JPEG XL, JPEG 2000/HTJ2K via `j2k`, ICC via `moxcms`; `ffmpeg-codec` / `ffmpeg-codec-linked` link FFmpeg in) |
 | `dcmnorm-cli` | the `dcmnorm` binary: `cargo install dcmnorm-cli` |
 | `dcmtalk` | the `dcmtalk` binary: `cargo install dcmtalk` |
 | `dcmnorm-core`, `-dictionary`, `-encoding`, `-parser`, `-object`, `-transcode`, `-jpeg`, `-jpeg2000`, `-jpegls`, `-dimse` | the crates `dcmnorm` is built from (the dicom-rs, jpeg-decoder and pure_jpegls forks keep their MIT OR Apache-2.0 licence and authors) |
@@ -106,9 +107,8 @@ each other exactly (`version = "=<v>"` next to each path dependency, which crate
 a release publishes all of them and a `dcmnorm` version only ever builds against the internal
 crates it was released with; their APIs are dcmnorm's internals, not stable interfaces of their
 own. The bindings and `dcmnorm-codegen` have `publish = false`. Each crate's `include` list keeps
-the test data, bindings and docs out of the package (the largest, `dcmnorm` and
-`dcmnorm-jpeg2000` with its vendored OpenHTJ2K, are about 440 kB compressed). Building any of
-them needs a C/C++ toolchain, as a checkout does; nothing is prebuilt. `cargo publish`
+the test data, bindings and docs out of the package (the largest, `dcmnorm`, is about 440 kB
+compressed). `cargo publish`
 orders the crates by dependency and verifies each before uploading it; a version already on
 crates.io is skipped.
 
@@ -131,7 +131,7 @@ CPython 3.9+. The binaries in both wheels are the same files (the CLI build's). 
 `0.8.0rc1` (only `alpha`, `beta` and `rc` identifiers are allowed). The old separate
 `dcmnorm-python` distribution is retired (it was never published).
 
-### npm: `dcmnorm` + `@dcmnorm/<platform>`
+### npm: `dcmnorm`, `@dcmnorm/<platform>`, and `dcmnorm-wasm`
 
 | Package | Contents | Size (packed) |
 |---|---|---|
@@ -141,11 +141,14 @@ CPython 3.9+. The binaries in both wheels are the same files (the CLI build's). 
 | `@dcmnorm/darwin-arm64` (darwin, arm64) | `dcmnorm-node.darwin-arm64.node`, ... | |
 | `@dcmnorm/darwin-x64` (darwin, x64) | `dcmnorm-node.darwin-x64.node`, ... | |
 | `@dcmnorm/win32-x64-msvc` (win32, x64) | `dcmnorm-node.win32-x64-msvc.node`, ... | |
+| `dcmnorm-wasm` | `pkg/{dcmnorm_wasm.js,dcmnorm_wasm.d.ts,dcmnorm_wasm_bg.wasm}`, README, LICENSE | ~2.0 MB |
 
 `npm i dcmnorm` downloads only the platform package that matches. The platform packages are
-published first, then `dcmnorm`; a version already on npm is skipped (so a re-run finishes a
+published first, then `dcmnorm`, then `dcmnorm-wasm`; a version already on npm is skipped (so a re-run finishes a
 partial publish); prerelease versions get the `next` dist-tag. `bindings/node/prepare-npm.js`
-generates and checks the layout (see `bindings/node/README.md`, "Packaging").
+generates and checks the layout (see `bindings/node/README.md`, "Packaging"). `dcmnorm-wasm` is
+built in `build-wasm` (`wasm-bindgen --target web` + `wasm-opt -Os`, no FFmpeg) and its static demo
+site (`bindings/wasm/demo/`) is deployed to GitHub Pages (`deploy-wasm-demo`).
 
 ### Maven Central: `com.pohcee:dcmnorm` + `com.pohcee:dcmnorm-natives`
 
@@ -254,13 +257,13 @@ are claimed once by hand first:
 
 1. Create the free npm organization `dcmnorm` (npmjs.com > Add organization), which owns the
    `@dcmnorm` scope. Use an npm account with two-factor authentication.
-2. Claim the six names by publishing a placeholder version of each from your machine, e.g.
+2. Claim the seven names by publishing a placeholder version of each from your machine, e.g.
    `0.0.0` of a package.json with only `name`, `version`, `description`, `license` and
    `repository` (`npm publish --access public`; mark it `npm deprecate <name>@0.0.0
-   "placeholder"` afterwards if you like): `dcmnorm`, `@dcmnorm/linux-x64-gnu`,
+   "placeholder"` afterwards if you like): `dcmnorm`, `dcmnorm-wasm`, `@dcmnorm/linux-x64-gnu`,
    `@dcmnorm/linux-arm64-gnu`, `@dcmnorm/darwin-arm64`, `@dcmnorm/darwin-x64`,
    `@dcmnorm/win32-x64-msvc`.
-3. For each of the six, on npmjs.com > the package > Settings > Trusted publishing, add GitHub
+3. For each of the seven, on npmjs.com > the package > Settings > Trusted publishing, add GitHub
    Actions: organization or user `pohcee`, repository `dcmnorm`, workflow `release.yml`,
    environment `npm`. Then, under Publishing access, choose "Require two-factor authentication
    and disallow tokens" so only the workflow can publish.

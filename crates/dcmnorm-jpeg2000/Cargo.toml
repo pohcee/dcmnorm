@@ -11,7 +11,7 @@ keywords = ["jpeg2000", "htj2k", "dicom", "codec"]
 include = ["/src/**", "/README.md"]
 
 [dependencies]
-j2k = { git = "https://github.com/frames-sg/j2k", rev = "703620579329a7a2e2d516d38627b112c25b2142" }
+j2k = "0.14"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rayon = "1.10"

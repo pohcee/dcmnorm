@@ -7,7 +7,7 @@ writes, relative to the repository root:
 
     plugin/.claude-plugin/icon.png                        1024 px  the Claude plugin's listing icon
     docs/images/dcmnorm-icon.png                          1024 px  the same icon for everything else (README, PyPI)
-    bindings/node/examples/test-website/public/favicon.png  128 px  the test website's favicon
+    bindings/wasm/demo/favicon.png                         128 px  the WASM demo site's favicon
     docs/images/social-preview.png                        1280x640 GitHub social preview (upload it by hand:
                                                                     Settings > General > Social preview)
 
@@ -98,7 +98,7 @@ def main() -> None:
     outputs = {
         ROOT / "plugin/.claude-plugin/icon.png": draw_icon(1024),
         ROOT / "docs/images/dcmnorm-icon.png": draw_icon(1024),
-        ROOT / "bindings/node/examples/test-website/public/favicon.png": draw_icon(128),
+        ROOT / "bindings/wasm/demo/favicon.png": draw_icon(128),
         ROOT / "docs/images/social-preview.png": draw_social_preview(),
     }
     for path, image in outputs.items():

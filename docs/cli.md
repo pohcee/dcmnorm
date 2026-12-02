@@ -144,9 +144,9 @@ JSON to DICOM defaults to:
 ### Runtime environment variables
 
 - `DCMNORM_PERF` — enables scoped performance timing logs to stderr. Truthy values: `1`, `true`, `yes`, `on`.
-- `DCMNORM_JPEG2000_CODEC` — classic JPEG 2000 decoder preference: `auto`, `openjpeg`, or `kakadu`. The CLI always sets this from `--jpeg2000-codec` (default `auto`). HTJ2K always uses OpenHTJ2K regardless.
-- `DCMNORM_JPEG2000_THREADS` — threads per JPEG 2000 decode/encode call (OpenJPEG and OpenHTJ2K). Default: min(available CPUs, 8). See [JPEG 2000 codec selection](#jpeg-2000-codec-selection).
-- `DCMNORM_HTJ2K_SIMD` — set to `base` to force the portable (non-AVX2) OpenHTJ2K build on an x86-64-v3 CPU. Diagnostic use only.
+- `DCMNORM_JPEG2000_CODEC` — classic JPEG 2000 decoder preference: `auto`, `openjpeg` (pure-Rust `j2k`, kept under the `openjpeg` flag name for CLI compatibility), or `kakadu`. The CLI always sets this from `--jpeg2000-codec` (default `auto`). HTJ2K always uses pure-Rust `j2k` regardless.
+- `DCMNORM_JPEG2000_THREADS` — threads per JPEG 2000 / HTJ2K decode/encode call. Default: min(available CPUs, 8). See [JPEG 2000 codec selection](#jpeg-2000-codec-selection).
+- `DCMNORM_HTJ2K_SIMD` — historical diagnostic variable retained for compatibility (no-op with pure-Rust `j2k`).
 - `DCMNORM_JPEG2000_DEBUG` — enables JPEG 2000 debug logging when truthy. `--verbose` sets this to `1`.
 - `LD_LIBRARY_PATH` — used to discover Kakadu shared libraries (`libkdu*.so`) at runtime.
 
@@ -742,8 +742,8 @@ is available without extra native imaging libraries:
 - JPEG baseline decode/encode
 - JPEG extended and JPEG lossless decode-only
 - JPEG-LS lossless and near-lossless decode/encode (`dcmnorm-jpegls`, pure Rust)
-- JPEG 2000 decode, plus encode to `.90`/`.91` (OpenJPEG)
-- High-Throughput JPEG 2000 (HTJ2K) decode for `.201`-`.203`, plus lossless encode to `.201`/`.203` (OpenHTJ2K)
+- JPEG 2000 decode, plus encode to `.90`/`.91` (pure-Rust `j2k`)
+- High-Throughput JPEG 2000 (HTJ2K) decode for `.201`-`.203`, plus lossless encode to `.201`/`.203` (pure-Rust `j2k`)
 - JPEG XL decode for `.110`-`.112` (jxl-oxide), plus lossless encode to `.110` (zune-jpegxl,
   pure Rust; unsigned 8/16-bit samples, 1 or 3 samples per pixel, at least 2x2 pixels)
 - RLE lossless decode-only
@@ -776,25 +776,24 @@ need libx264 / libx265, which the `ffmpeg` command usually has).
 
 | Transfer syntaxes | Decode | Encode |
 |---|---|---|
-| Classic JPEG 2000 (`.90`-`.93`) | OpenJPEG (or Kakadu, see below) | OpenJPEG (`.90` lossless, `.91` lossy 10:1) |
-| HTJ2K (`.201`-`.203`) | OpenHTJ2K, with OpenJPEG as an automatic fallback | OpenHTJ2K, lossless (`.201`, `.203`); `.202` is decode-only |
+| Classic JPEG 2000 (`.90`-`.93`) | Pure-Rust `j2k` (or Kakadu, see below) | Pure-Rust `j2k` (`.90` lossless, `.91` lossy 10:1) |
+| HTJ2K (`.201`-`.203`) | Pure-Rust `j2k` | Pure-Rust `j2k`, lossless (`.201`, `.203`); `.202` is decode-only |
 
-Both libraries are linked statically through the `crates/dcmnorm-jpeg2000` crate, which vendors
-OpenHTJ2K. Unlike OpenJPEG, OpenHTJ2K decodes HTJ2K that uses multiple quality layers. On
-x86-64 Linux it is compiled twice, portable and AVX2 (`x86-64-v3`), and the faster variant is
-picked at runtime from the CPU's features. `--verbose` prints the variant in use:
-`classic=openjpeg htj2k=openhtj2k(x86-64-v3) threads=8`.
+Both classic Part 1 and HTJ2K Part 15 run through the pure-Rust `crates/dcmnorm-jpeg2000` crate
+(backed by [`j2k`](https://github.com/frames-sg/j2k)) on both native and WebAssembly targets — no
+C/C++ codec libraries are required. `--verbose` prints the variant in use:
+`classic=j2k htj2k=j2k-rust threads=8`.
 
 A single large image is decoded and encoded across several threads.
 `DCMNORM_JPEG2000_THREADS` sets the per-call thread count; the default is min(CPUs, 8). Frames
-of a multi-frame object that are already decoded in parallel use one OpenJPEG thread each.
+of a multi-frame object that are already decoded in parallel use one thread each.
 
 Kakadu is an optional override for **classic** JPEG 2000 only.
 - It requires the `kakadu-ffi` build feature (see [Kakadu FFI](building.md#kakadu-ffi-jpeg-2000)).
   Kakadu use is FFI-only (Rust → C++ interop), not CLI-based.
 - At runtime `dcmnorm` looks for its libraries (`libkdu*.so`) on `LD_LIBRARY_PATH`.
-- `--jpeg2000-codec` / `DCMNORM_JPEG2000_CODEC` select between `auto`, `openjpeg` and `kakadu`
-  for classic codestreams.
+- `--jpeg2000-codec` / `DCMNORM_JPEG2000_CODEC` select between `auto`, `openjpeg` (pure-Rust `j2k`),
+  and `kakadu` for classic codestreams.
 - HTJ2K never goes to Kakadu: the licensed Kakadu 7.8 predates HTJ2K and can hang on it.
 
 The evaluation behind these choices covers OpenJPEG, OpenHTJ2K, OpenJPH, Grok, Kakadu and several

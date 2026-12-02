@@ -12,16 +12,13 @@ Ships as a CLI, a Rust library, and Node.js/Python/Java/WebAssembly bindings.
 [![npm wasm](https://img.shields.io/npm/v/dcmnorm-wasm?label=wasm)](https://www.npmjs.com/package/dcmnorm-wasm)
 [![crates.io](https://img.shields.io/crates/v/dcmnorm?label=crates.io)](https://crates.io/crates/dcmnorm)
 [![Maven Central](https://img.shields.io/maven-central/v/com.pohcee/dcmnorm?label=maven%20central)](https://central.sonatype.com/artifact/com.pohcee/dcmnorm)
-[![Live demo](https://img.shields.io/badge/live%20demo-try%20it-brightgreen)](https://dcmnorm-test-website-spzcbrdjlq-uc.a.run.app)
-[![WASM demo](https://img.shields.io/badge/wasm%20demo-in--browser-blue)](https://pohcee.github.io/dcmnorm/)
+[![Live demo](https://img.shields.io/badge/live%20demo-in--browser%20WASM-brightgreen)](https://pohcee.github.io/dcmnorm/)
 
 <!-- TODO: add a hero image, e.g. a rendered WSI tile next to an MPR reformat:
 <p align="center"><img src="docs/images/hero.png" alt="dcmnorm renders: WSI tile and coronal MPR" width="800"></p>
 -->
 
-**🔗 Live demos:**
-- **Node.js (server):** try the native bindings in your [browser](https://dcmnorm-test-website-spzcbrdjlq-uc.a.run.app) — upload a `.dcm` file (or pick a bundled sample) and see its JSON metadata, a JPEG of every frame, and per-step timings.
-- **WebAssembly (100% client-side):** try `dcmnorm-wasm` on [GitHub Pages](https://pohcee.github.io/dcmnorm/) — parse, render, edit/anonymize, and transcode DICOM files directly in your browser with pure-Rust codecs and zero uploads.
+**🔗 Live demo:** try `dcmnorm-wasm` directly in your [browser](https://pohcee.github.io/dcmnorm/) — parse, render, edit/anonymize, and transcode DICOM files 100% client-side with pure-Rust codecs and zero uploads.
 
 ## Install
 
@@ -153,7 +150,7 @@ common workflow to its dcm4che idiom.
 - **Fast:** faster than dcmtk and dcm4che in every parse, render, and transcode benchmark; DICOM → JSON takes ~3 ms whether the file is 90 KB or 29 MB ([benchmarks](docs/benchmarks.md#benchmarks))
 - **Broad:** renders most DICOM imaging SOP classes, including WSI, with modality/VOI LUTs, windowing, and overlays; cine → MP4; MPR reformats (gantry tilt, Enhanced multi-frame); NIfTI/NRRD volume export; rigid CT/MR/PT registration and DICOM Spatial Registration objects
 - **Networked:** `dcmtalk` covers C-ECHO/C-STORE/C-FIND/C-MOVE plus a storage SCP, with no dcmtk dependency
-- **Embeddable:** in-process Node.js, Python, and Java bindings, plus a Rust library crate
+- **Embeddable:** in-process Node.js, Python, Java, and WebAssembly bindings, plus a Rust library crate
 - **Agent-ready:** ships with a skill for popular AI coding assistants
 - **Powers [dcm2bq](https://github.com/GoogleCloudPlatform/dcm2bq):** an open-source DICOM-to-BigQuery project under GoogleCloudPlatform
 
@@ -163,10 +160,9 @@ common workflow to its dcm4che idiom.
 - [`exec/dcmnorm`](exec/dcmnorm/): a CLI for converting between DICOM, transcoded DICOM, JSON, and rendered images/raw frames, and for writing a DICOMDIR
 - [`exec/dcmtalk`](exec/dcmtalk/): a DIMSE network CLI (C-ECHO/C-STORE/C-FIND/C-MOVE SCU plus a storage SCP), covering the same ground as [dcmtk](https://dcmtk.org/)'s `echoscu`/`storescu`/`findscu`/`movescu`/`storescp`
 - [`bindings/node`](bindings/node/): Node.js bindings (`npm i dcmnorm`) that call the library in-process via napi-rs — see that package's own README for its API
-  - [`bindings/node/examples/test-website`](bindings/node/examples/test-website/): the source for the live demo above — also runnable locally, in Docker, or deployed to your own Cloud Run project
 - [`bindings/python`](bindings/python/): Python bindings (`import dcmnorm`, in the `dcmnorm` PyPI package) that call the library in-process via PyO3 — see that package's own README for its API
 - [`bindings/java`](bindings/java/): Java bindings (`com.pohcee:dcmnorm` + `com.pohcee:dcmnorm-natives` on Maven Central; `dcmnorm-java` / `dcmnorm-java-natives` up to 0.13.x, now relocated) that call the library in-process via the [jni](https://docs.rs/jni) crate — see that package's own README for its API
-- [`bindings/wasm`](bindings/wasm/): WebAssembly bindings (`npm i dcmnorm-wasm`) compiled with `wasm-bindgen --target web` using pure-Rust transfer syntax codecs (Uncompressed, Deflated, JPEG, JPEG-LS, RLE, JPEG 2000/HTJ2K via `openjp2`, JPEG-XL) and pure-Rust ICC profiles (`moxcms`) with no FFmpeg
+- [`bindings/wasm`](bindings/wasm/): WebAssembly bindings (`npm i dcmnorm-wasm`) compiled with `wasm-bindgen --target web` using pure-Rust transfer syntax codecs (Uncompressed, Deflated, JPEG, JPEG-LS, RLE, JPEG 2000/HTJ2K via `j2k`, JPEG-XL) and pure-Rust ICC profiles (`moxcms`) with no FFmpeg
   - [`bindings/wasm/demo`](bindings/wasm/demo/): zero-build static interactive demo site deployed automatically to [GitHub Pages](https://pohcee.github.io/dcmnorm/) on release tags
 
 ## Documentation
@@ -209,7 +205,3 @@ Thanks to both projects and their maintainers.
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
-
-Bundled third-party code keeps its own license: OpenHTJ2K
-(`crates/dcmnorm-jpeg2000/vendor/openhtj2k`) is BSD-3-Clause, see its
-[LICENSE](crates/dcmnorm-jpeg2000/vendor/openhtj2k/LICENSE).

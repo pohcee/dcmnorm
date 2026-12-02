@@ -10,12 +10,13 @@
 │   ├── dcmnorm/       # dcmnorm-cli package (the `dcmnorm` binary)
 │   └── dcmtalk/       # dcmtalk package (the `dcmtalk` binary)
 ├── crates/            # in-house library crates (DICOM core/object/encoding/transcode/...,
-│                      # dcmnorm-jpeg2000: OpenJPEG + vendored OpenHTJ2K)
+│                      # dcmnorm-jpeg2000: pure-Rust j2k, dcmnorm-jpegls: pure-Rust JPEG-LS)
 ├── docs/              # design notes and evaluations
 ├── bindings/
 │   ├── node/          # napi-rs bindings (npm: dcmnorm, @dcmnorm/<platform>)
 │   ├── python/        # PyO3 bindings (PyPI: dcmnorm, with the CLIs)
-│   └── java/          # jni bindings (Maven: com.pohcee:dcmnorm + -natives)
+│   ├── java/          # jni bindings (Maven: com.pohcee:dcmnorm + -natives)
+│   └── wasm/          # wasm-bindgen bindings (npm: dcmnorm-wasm) + GitHub Pages demo site
 ├── scripts/           # install / release helper scripts
 └── test/
     └── files/         # sample DICOM fixtures used by docs and tests
@@ -25,27 +26,23 @@
 
 ### Prerequisites
 
-The default build (the library and both CLIs) needs only a C/C++ toolchain. On Debian
-or Ubuntu:
-
-- `build-essential`
-- `pkg-config`
+The default build (the library and both CLIs) uses pure-Rust codecs (including JPEG-LS via
+`dcmnorm-jpegls`, JPEG 2000 / HTJ2K via `j2k`, JPEG XL via `jxl-oxide`/`zune-jpegxl`, and ICC
+color management via `moxcms`), so only Rust and a standard linker toolchain are needed (`build-essential`
+on Debian/Ubuntu).
 
 FFmpeg is not built or linked by default; see [Video transfer syntaxes](cli.md#video-transfer-syntaxes).
-The bindings (`bindings/node`, `bindings/python`, `bindings/java`) and any build with
+The native bindings (`bindings/node`, `bindings/python`, `bindings/java`) and any build with
 `--features ffmpeg-codec` compile FFmpeg from source and link it in, which also needs `clang`,
-`libclang-dev`, `nasm` and `git`, and takes much longer.
-
-The vendored OpenHTJ2K (`crates/dcmnorm-jpeg2000`) needs a C++17 compiler, plus `ar` and
-`objcopy` for its dual-variant x86-64 build. All three come with `build-essential`. Without
-`objcopy`, the build falls back to a single portable variant and prints a cargo warning.
+`libclang-dev`, `nasm`, `pkg-config`, and `git`, and takes much longer. The WebAssembly binding
+(`bindings/wasm`) excludes FFmpeg and builds cleanly to `wasm32-unknown-unknown` with pure Rust.
 
 Example install command:
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y build-essential pkg-config
-# only for the bindings or --features ffmpeg-codec:
+# only for the native bindings or --features ffmpeg-codec:
 sudo apt-get install -y clang libclang-dev nasm git
 ```
 
@@ -82,8 +79,8 @@ cargo build -p dcmnorm-cli -p dcmtalk --release
 
 ### Kakadu FFI (JPEG 2000)
 
-By default, classic JPEG 2000 decoding uses the bundled OpenJPEG path (HTJ2K always uses the
-bundled OpenHTJ2K). To enable the optional Kakadu FFI bridge for classic JPEG 2000 instead:
+By default, both classic JPEG 2000 and HTJ2K use pure-Rust `j2k` (`crates/dcmnorm-jpeg2000`). To
+enable the optional Kakadu FFI bridge for classic JPEG 2000 instead:
 
 ```bash
 cargo build --workspace --features kakadu-ffi
