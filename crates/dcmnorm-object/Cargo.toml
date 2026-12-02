@@ -15,10 +15,10 @@ name = "dcmnorm_object"
 path = "src/lib.rs"
 
 [dependencies]
-dcmnorm-core = { path = "../dcmnorm-core", version = "=0.22.2" }
-dcmnorm-dictionary = { path = "../dcmnorm-dictionary", version = "=0.22.2" }
-dcmnorm-encoding = { path = "../dcmnorm-encoding", version = "=0.22.2" }
-dcmnorm-parser = { path = "../dcmnorm-parser", version = "=0.22.2" }
-dcmnorm-transcode = { path = "../dcmnorm-transcode", version = "=0.22.2", default-features = false }
+dcmnorm-core = { path = "../dcmnorm-core", version = "=0.22.3" }
+dcmnorm-dictionary = { path = "../dcmnorm-dictionary", version = "=0.22.3" }
+dcmnorm-encoding = { path = "../dcmnorm-encoding", version = "=0.22.3" }
+dcmnorm-parser = { path = "../dcmnorm-parser", version = "=0.22.3" }
+dcmnorm-transcode = { path = "../dcmnorm-transcode", version = "=0.22.3", default-features = false }
 smallvec = "1.6.1"
 snafu = "0.8"
