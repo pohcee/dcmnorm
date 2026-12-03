@@ -4,7 +4,7 @@ name: Build and release
 #
 #   pull_request, push to main   test, check the package metadata, build every CLI artifact
 #                                (nothing is published; the bindings are not built; a push to
-#                                main skips the macOS CLI builds, see the macos job)
+#                                main skips the macOS arm64 CLI build, see the macos job)
 #   push of a v*.*.* tag         the same plus the binding builds, then publish: GitHub release,
 #                                crates.io (`dcmnorm`, `dcmnorm-cli`, `dcmtalk` and the
 #                                `dcmnorm-*` library crates), PyPI (`dcmnorm` wheels), npm
@@ -197,7 +197,7 @@ jobs:
 
   cli:
     name: CLI (${{ matrix.platform }})
-    # Linux and Windows. The macOS builds are the `macos` job below.
+    # Linux, Windows and macOS x86_64. macOS arm64 is the `macos` job below.
     strategy:
       fail-fast: false
       matrix:
@@ -210,12 +210,17 @@ jobs:
           - platform: linux-aarch64
             os: ubuntu-24.04-arm
             bin_dir: target/manylinux_2_28-aarch64/release
+          - platform: macos-x86_64
+            os: macos-15-intel
+            bin_dir: target/release
+            macos_target: "10.15"
           - platform: windows-x86_64
             os: windows-2025
             bin_dir: target/release
     runs-on: ${{ matrix.os }}
     env:
       CARGO_PROFILE_RELEASE_STRIP: symbols
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_target }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -288,17 +293,20 @@ jobs:
 
   macos:
     name: CLI (${{ matrix.platform }})
-    # Everything that builds on macOS, one job per architecture: the CLI, and on tags and by hand
-    # also the Node, Python and Java bindings, one after another on the same runner. It keeps the
-    # CLI's check name, which the main branch ruleset requires.
+    # Everything that builds on macOS arm64: the CLI, and on tags and by hand also the Node, Python
+    # and Java bindings, one after another on the same runner. It keeps the CLI's check name, which
+    # the main branch ruleset requires.
     #
-    # The account gets only a few macOS runners at a time, and GitHub has had too few macOS arm64
-    # runners: a job left waiting about 15 minutes is cancelled ("The job was not acquired by
-    # Runner of type hosted"). With a job per build a release needed eight macOS runners and lost
-    # one often enough that v0.21.0 to v0.22.3 never published; now it needs two. For the same
-    # reason this doesn't run on pushes to main: release-tag.sh pushes the release commit to main
-    # and the tag together, and whatever reaches main has already built on macOS in its pull
-    # request, or is a release commit that the tag run builds.
+    # GitHub has had too few macOS arm64 runners: a job left waiting about 15 minutes is cancelled
+    # ("The job was not acquired by Runner of type hosted"). With a job per build a release needed
+    # four arm64 runners and lost one often enough that v0.21.0 to v0.22.3 never published; now it
+    # needs one. For the same reason this doesn't run on pushes to main: release-tag.sh pushes the
+    # release commit to main and the tag together, and whatever reaches main has already built on
+    # macOS in its pull request, or is a release commit that the tag run builds.
+    #
+    # macOS x86_64 (macos-15-intel) has had runners to spare, and its builds are slow (Node and
+    # Python take ~15 minutes each), so it stays one job per build in `cli` and the build-* jobs:
+    # combined, it took ~50 minutes and set the length of every release (v0.22.4).
     if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     strategy:
       fail-fast: false
@@ -310,12 +318,6 @@ jobs:
             node_platform: darwin-arm64
             rust_target: aarch64-apple-darwin
             java_classifier: osx-aarch_64
-          - platform: macos-x86_64
-            os: macos-15-intel
-            macos_target: "10.15"
-            node_platform: darwin-x64
-            rust_target: x86_64-apple-darwin
-            java_classifier: osx-x86_64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     env:
@@ -491,7 +493,7 @@ jobs:
   #
   # Linux builds run in containers with an old glibc on a runner of the same architecture: the
   # Node addon in node:22-bullseye-slim (glibc 2.31), the Python and Java ones in manylinux_2_28.
-  # The macOS builds are in the `macos` job above. They use packaging/macos-link.py as the linker (ffmpeg-sys-next emits GNU-only link
+  # The macOS arm64 builds are in the `macos` job above. macOS builds use packaging/macos-link.py as the linker (ffmpeg-sys-next emits GNU-only link
   # flags there) and every Linux/macOS build compiles FFmpeg through packaging/portable-cc (drops
   # the -march=native ffmpeg-sys-next configures, so the result runs on any CPU of its
   # architecture). Each build checks that no FFmpeg shared library is linked and loads the result
@@ -508,11 +510,19 @@ jobs:
             os: ubuntu-24.04
           - platform: linux-arm64-gnu
             os: ubuntu-24.04-arm
+          - platform: darwin-x64
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            macos_target: "10.15"
           - platform: win32-x64-msvc
             os: windows-latest
             target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
+    env:
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_target }}
+      CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER: ${{ github.workspace }}/packaging/macos-link.py
+      CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER: ${{ github.workspace }}/packaging/macos-link.py
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -539,6 +549,13 @@ jobs:
         with:
           node-version: 22
 
+      - name: Install FFmpeg build tools (macOS)
+        # git and make come with the runner; nasm is FFmpeg's x86 assembler (not used on arm64).
+        if: runner.os == 'macOS'
+        run: |
+          brew install nasm
+          echo "$GITHUB_WORKSPACE/packaging/portable-cc" >> "$GITHUB_PATH"
+
       - name: FFmpeg (vcpkg)
         if: runner.os == 'Windows'
         uses: ./.github/actions/ffmpeg-vcpkg
@@ -548,6 +565,16 @@ jobs:
         working-directory: bindings/node
         # No package-lock.json is committed for bindings/node, so `npm ci` can't be used.
         run: npm install --no-audit --no-fund
+
+      - name: Build addon (macOS)
+        if: runner.os == 'macOS'
+        working-directory: bindings/node
+        run: |
+          npx napi build --platform --release --target ${{ matrix.target }}
+          node prepare-npm.js --fix-loader
+          if otool -L dcmnorm-node.${{ matrix.platform }}.node | grep -E 'lib(av|sw|postproc)'; then
+            echo "addon links FFmpeg dynamically" >&2; exit 1
+          fi
 
       - name: Build addon (Windows)
         if: runner.os == 'Windows'
@@ -589,12 +616,18 @@ jobs:
             os: ubuntu-24.04
           - platform: linux-aarch64
             os: ubuntu-24.04-arm
+          - platform: macos-x86_64
+            os: macos-15-intel
+            macos_target: "10.15"
           - platform: windows-x86_64
             os: windows-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
       CARGO_PROFILE_RELEASE_STRIP: symbols
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_target }}
+      CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER: ${{ github.workspace }}/packaging/macos-link.py
+      CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER: ${{ github.workspace }}/packaging/macos-link.py
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -628,9 +661,26 @@ jobs:
         with:
           key: python-${{ matrix.platform }}
 
+      - name: Install FFmpeg build tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install nasm
+          echo "$GITHUB_WORKSPACE/packaging/portable-cc" >> "$GITHUB_PATH"
+
       - name: FFmpeg (vcpkg)
         if: runner.os == 'Windows'
         uses: ./.github/actions/ffmpeg-vcpkg
+
+      - name: Build wheel (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          pip install "maturin>=1.8,<2.0"
+          maturin build --release --locked -m bindings/python/Cargo.toml --out bindings/python/dist
+          python -m zipfile -e bindings/python/dist/*.whl /tmp/wheel
+          if otool -L /tmp/wheel/dcmnorm/*.so | grep -E 'lib(av|sw|postproc)'; then
+            echo "extension links FFmpeg dynamically" >&2; exit 1
+          fi
 
       - name: Build wheel (Windows)
         if: runner.os == 'Windows'
@@ -673,6 +723,10 @@ jobs:
           - classifier: linux-aarch_64
             os: ubuntu-24.04-arm
             cli: linux-aarch64
+          - classifier: osx-x86_64
+            os: macos-15-intel
+            macos_target: "10.15"
+            library: libdcmnorm_java.dylib
           - classifier: windows-x86_64
             os: windows-latest
             library: dcmnorm_java.dll
@@ -680,6 +734,9 @@ jobs:
     timeout-minutes: 120
     env:
       CARGO_PROFILE_RELEASE_STRIP: symbols
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_target }}
+      CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER: ${{ github.workspace }}/packaging/macos-link.py
+      CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER: ${{ github.workspace }}/packaging/macos-link.py
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -709,9 +766,25 @@ jobs:
         with:
           key: java-${{ matrix.classifier }}
 
+      - name: Install FFmpeg build tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install nasm
+          echo "$GITHUB_WORKSPACE/packaging/portable-cc" >> "$GITHUB_PATH"
+
       - name: FFmpeg (vcpkg)
         if: runner.os == 'Windows'
         uses: ./.github/actions/ffmpeg-vcpkg
+
+      - name: Build library (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p dcmnorm-java
+          if otool -L target/release/${{ matrix.library }} | grep -E 'lib(av|sw|postproc)'; then
+            echo "library links FFmpeg dynamically" >&2; exit 1
+          fi
+          python bindings/java/stage-native.py ${{ matrix.classifier }} target/release/${{ matrix.library }}
 
       - name: Build library (Windows)
         if: runner.os == 'Windows'
