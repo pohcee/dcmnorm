@@ -11,9 +11,23 @@
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
-        <img class="brand-icon" src="./favicon.png" alt="dcmnorm" width="40" height="40" />
+        <a class="brand-home" href="https://github.com/pohcee/dcmnorm" target="_blank" rel="noopener noreferrer" title="dcmnorm on GitHub">
+          <img class="brand-icon" src="./favicon.png" alt="dcmnorm" width="40" height="40" />
+        </a>
         <div>
-          <h1>dcmnorm <span class="badge badge-accent">WASM</span></h1>
+          <div class="brand-title-row">
+            <h1><a class="brand-link" href="https://github.com/pohcee/dcmnorm" target="_blank" rel="noopener noreferrer">dcmnorm</a> <span class="badge badge-accent">WASM</span></h1>
+            <nav class="brand-links" aria-label="Project links">
+              <a class="pill pill-link" href="https://github.com/pohcee/dcmnorm" target="_blank" rel="noopener noreferrer" title="View source code on GitHub">
+                <svg class="pill-icon" viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+                GitHub
+              </a>
+              <a class="pill pill-link" href="https://www.npmjs.com/package/dcmnorm-wasm" target="_blank" rel="noopener noreferrer" title="View dcmnorm-wasm package on npm">
+                <svg class="pill-icon" viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M0 5v6h4.5v1.5h3V11H16V5H0zm4.5 5H3V7.5H2V10H1V6h3.5v4zm4-4v4H7V7.5H6V11H5V6h3.5zm6.5 4h-1V7.5h-1V10h-1V7.5h-1V10h-1V6h5v4z"/></svg>
+                npm
+              </a>
+            </nav>
+          </div>
           <p class="subtitle">Pure-Rust DICOM parsing, 2D/Cine/WSI/MPR rendering, editing &amp; transcoding</p>
         </div>
       </div>
@@ -476,14 +490,24 @@ InstitutionName=Browser Demo</textarea>
 
     <!-- Tab 6: Usage & Instructions -->
     <section id="tab-usage" class="card tab-panel" role="tabpanel">
-      <h2>Using <code>dcmnorm-wasm</code></h2>
+      <div class="toolbar">
+        <h2>Using <code>dcmnorm-wasm</code></h2>
+        <div class="resource-links">
+          <a class="btn btn-sm btn-secondary" href="https://github.com/pohcee/dcmnorm" target="_blank" rel="noopener noreferrer">GitHub: pohcee/dcmnorm ↗</a>
+          <a class="btn btn-sm btn-secondary" href="https://www.npmjs.com/package/dcmnorm-wasm" target="_blank" rel="noopener noreferrer">npm: dcmnorm-wasm ↗</a>
+          <a class="btn btn-sm btn-ghost" href="https://github.com/pohcee/dcmnorm/tree/main/bindings/wasm" target="_blank" rel="noopener noreferrer">WASM &amp; Demo Source ↗</a>
+        </div>
+      </div>
       <p>
-        The WASM build compiles <code>dcmnorm</code> to <code>wasm32-unknown-unknown</code> using
+        The WASM build compiles <a class="ext-link" href="https://github.com/pohcee/dcmnorm" target="_blank" rel="noopener noreferrer"><code>dcmnorm</code></a> to <code>wasm32-unknown-unknown</code> using
         <code>wasm-bindgen --target web</code>, bundling pure-Rust transfer syntax codecs (Uncompressed,
         Deflated, JPEG Baseline/Extended/Lossless, JPEG-LS (<code>dcmnorm-jpegls</code>), RLE Lossless, JPEG 2000 / HTJ2K via <code>j2k</code>,
         JPEG-XL via <code>jxl-oxide</code>/<code>zune-jpegxl</code>), pure-Rust ICC color profile transforms
         (<code>moxcms</code>), and 3D Multiplanar Reformation (MPR) without FFmpeg or other bulky native libraries.
       </p>
+
+      <h3>Install from npm</h3>
+      <pre class="code-output"><code>npm install dcmnorm-wasm</code></pre>
 
       <h3>1. Browser: Single Frame, Cine, WSI &amp; 3D MPR</h3>
       <pre class="code-output"><code>&lt;script type="module"&gt;
@@ -543,7 +567,10 @@ const frame = renderFrame(dcm, { format: "jpeg", jpegQuality: 90 });
 fs.writeFileSync("output.jpg", frame.data);</code></pre>
 
       <h3>4. Building From Source &amp; Serving This Demo Locally</h3>
-      <pre class="code-output"><code># Install wasm32 target &amp; matching wasm-bindgen-cli (or use npm run build:docker)
+      <pre class="code-output"><code>git clone https://github.com/pohcee/dcmnorm.git
+cd dcmnorm
+
+# Install wasm32 target &amp; matching wasm-bindgen-cli (or use npm run build:docker)
 rustup target add wasm32-unknown-unknown
 cd bindings/wasm
 npm run build        # or: npm run build:docker
@@ -555,7 +582,17 @@ npm run demo</code></pre>
   </main>
 
   <footer class="footer">
-    <p>Powered by <strong>dcmnorm</strong> (Rust + WebAssembly) · Pure-Rust codecs, <code>moxcms</code> ICC profiles &amp; 3D MPR · No server required</p>
+    <p>
+      Powered by <a class="ext-link" href="https://github.com/pohcee/dcmnorm" target="_blank" rel="noopener noreferrer"><strong>dcmnorm</strong></a> (Rust + WebAssembly)
+      · Pure-Rust codecs, <code>moxcms</code> ICC profiles &amp; 3D MPR · No server required
+    </p>
+    <p class="footer-links">
+      <a class="ext-link" href="https://github.com/pohcee/dcmnorm" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
+      <span aria-hidden="true">·</span>
+      <a class="ext-link" href="https://www.npmjs.com/package/dcmnorm-wasm" target="_blank" rel="noopener noreferrer">npm (dcmnorm-wasm)</a>
+      <span aria-hidden="true">·</span>
+      <a class="ext-link" href="https://github.com/pohcee/dcmnorm/tree/main/bindings/wasm/demo" target="_blank" rel="noopener noreferrer">Demo Source Code</a>
+    </p>
   </footer>
 
   <script type="module" src="./app.js"></script>

@@ -77,6 +77,19 @@ code {
   flex-shrink: 0;
 }
 
+.brand-home {
+  display: inline-flex;
+  flex-shrink: 0;
+  border-radius: 10px;
+}
+
+.brand-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
 .brand h1 {
   margin: 0;
   font-size: 1.25rem;
@@ -85,10 +98,25 @@ code {
   gap: 0.5rem;
 }
 
+.brand-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.brand-link:hover {
+  color: var(--accent);
+}
+
+.brand-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
 .subtitle {
-  margin: 0.15rem 0 0;
+  margin: 0.2rem 0 0;
   color: var(--muted);
-  font-size: 0.88rem;
+  font-size: 0.86rem;
 }
 
 .status-pills {
@@ -100,11 +128,31 @@ code {
 .pill, .badge {
   display: inline-flex;
   align-items: center;
+  gap: 0.35rem;
   font-size: 0.78rem;
   font-weight: 600;
   padding: 0.25rem 0.65rem;
   border-radius: 999px;
   border: 1px solid var(--border);
+}
+
+.pill-link {
+  background: var(--surface-alt);
+  color: var(--text);
+  text-decoration: none;
+  padding: 0.18rem 0.58rem;
+  font-size: 0.76rem;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.pill-link:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: rgba(59, 130, 246, 0.1);
+}
+
+.pill-icon {
+  flex-shrink: 0;
 }
 
 .badge-accent {
@@ -639,12 +687,45 @@ textarea {
   display: none !important;
 }
 
+.resource-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+a.btn {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+.ext-link {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.ext-link:hover {
+  text-decoration: underline;
+}
+
 .footer {
   text-align: center;
   padding: 1.25rem;
   color: var(--muted);
   font-size: 0.82rem;
   border-top: 1px solid var(--border);
+}
+
+.footer p {
+  margin: 0;
+}
+
+.footer-links {
+  margin-top: 0.4rem !important;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
 }
 
 /* --- Multi-renderer mode switcher & specialized viewports --- */
