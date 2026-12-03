@@ -3,7 +3,8 @@ name: Build and release
 # One workflow for everything that builds, tests and publishes dcmnorm.
 #
 #   pull_request, push to main   test, check the package metadata, build every CLI artifact
-#                                (nothing is published; the bindings are not built)
+#                                (nothing is published; the bindings are not built; a push to
+#                                main skips the macOS CLI builds, see cli-macos)
 #   push of a v*.*.* tag         the same plus the binding builds, then publish: GitHub release,
 #                                crates.io (`dcmnorm`, `dcmnorm-cli`, `dcmtalk` and the
 #                                `dcmnorm-*` library crates), PyPI (`dcmnorm` wheels), npm
@@ -196,6 +197,7 @@ jobs:
 
   cli:
     name: CLI (${{ matrix.platform }})
+    # Linux and Windows. The macOS builds are the cli-macos job below, which shares these steps.
     strategy:
       fail-fast: false
       matrix:
@@ -208,22 +210,13 @@ jobs:
           - platform: linux-aarch64
             os: ubuntu-24.04-arm
             bin_dir: target/manylinux_2_28-aarch64/release
-          - platform: macos-aarch64
-            os: macos-15
-            bin_dir: target/release
-            macos_target: "11.0"
-          - platform: macos-x86_64
-            os: macos-15-intel
-            bin_dir: target/release
-            macos_target: "10.15"
           - platform: windows-x86_64
             os: windows-2025
             bin_dir: target/release
     runs-on: ${{ matrix.os }}
     env:
       CARGO_PROFILE_RELEASE_STRIP: symbols
-      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_target }}
-    steps:
+    steps: &cli-steps
       - name: Checkout repository
         uses: actions/checkout@v7
 
@@ -292,6 +285,35 @@ jobs:
           name: dist-${{ matrix.platform }}
           path: dist/
           if-no-files-found: error
+
+  cli-macos:
+    name: CLI (${{ matrix.platform }})
+    # Same build as `cli`, on macOS: on pull requests, tags and by hand, but not on pushes to main.
+    # The account gets only a few macOS runners at a time, and a macOS job left waiting for one
+    # for about 15 minutes is cancelled ("The job was not acquired by Runner of type hosted").
+    # release-tag.sh pushes the release commit to main and the tag together, so a main run and a
+    # tag run used to start within seconds of each other and compete for those runners; the tag
+    # run lost a macOS job, and every publish job was skipped (v0.21.0 to v0.22.3). Whatever
+    # reaches main has already built on macOS in its pull request, or is a release commit that
+    # the tag run builds.
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-aarch64
+            os: macos-15
+            bin_dir: target/release
+            macos_target: "11.0"
+          - platform: macos-x86_64
+            os: macos-15-intel
+            bin_dir: target/release
+            macos_target: "10.15"
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_target }}
+    steps: *cli-steps
 
   # --- Bindings -----------------------------------------------------------------------------
   # Built only on release tags and by hand (FFmpeg compiled from source is slow), for the platforms of the CLI matrix, with
@@ -420,7 +442,7 @@ jobs:
     name: Python (${{ matrix.platform }})
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     # The abi3 wheel carries the CLI binaries from this platform's CLI build, byte for byte.
-    needs: [cli]
+    needs: [cli, cli-macos]
     strategy:
       fail-fast: false
       matrix:
@@ -528,7 +550,7 @@ jobs:
     name: Java (${{ matrix.classifier }})
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     # The Linux smoke test drives this platform's dcmtalk as the DIMSE peer.
-    needs: [cli]
+    needs: [cli, cli-macos]
     strategy:
       fail-fast: false
       matrix:
@@ -784,7 +806,7 @@ jobs:
   github-release:
     name: Publish GitHub release
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [test, packages, crates, cli, build-node, build-python, build-java, build-wasm]
+    needs: [test, packages, crates, cli, cli-macos, build-node, build-python, build-java, build-wasm]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -849,7 +871,7 @@ jobs:
   pypi:
     name: Publish to PyPI
     if: startsWith(github.ref, 'refs/tags/') && vars.PYPI_PUBLISH == 'true'
-    needs: [test, packages, crates, cli, build-node, build-python, build-java]
+    needs: [test, packages, crates, cli, cli-macos, build-node, build-python, build-java]
     runs-on: ubuntu-24.04
     environment:
       name: pypi
@@ -892,7 +914,7 @@ jobs:
   npm:
     name: Publish to npm
     if: startsWith(github.ref, 'refs/tags/') && vars.NPM_PUBLISH == 'true'
-    needs: [test, packages, crates, cli, build-node, build-python, build-java, build-wasm]
+    needs: [test, packages, crates, cli, cli-macos, build-node, build-python, build-java, build-wasm]
     runs-on: ubuntu-24.04
     environment:
       name: npm
@@ -977,7 +999,7 @@ jobs:
   maven:
     name: Publish to Maven Central
     if: startsWith(github.ref, 'refs/tags/') && vars.MAVEN_PUBLISH == 'true'
-    needs: [test, packages, crates, cli, build-node, build-python, build-java]
+    needs: [test, packages, crates, cli, cli-macos, build-node, build-python, build-java]
     runs-on: ubuntu-24.04
     environment:
       name: maven-central
@@ -1043,7 +1065,7 @@ jobs:
   crates-io:
     name: Publish to crates.io
     if: startsWith(github.ref, 'refs/tags/') && vars.CRATES_PUBLISH == 'true'
-    needs: [test, packages, crates, cli, build-node, build-python, build-java]
+    needs: [test, packages, crates, cli, cli-macos, build-node, build-python, build-java]
     runs-on: ubuntu-24.04
     environment:
       name: crates-io
@@ -1091,7 +1113,7 @@ jobs:
     # release-tag.sh just set; see scripts/update-plugin-branch.sh. The skill installs that
     # version from PyPI, so this waits for everything PyPI publishing waits for.
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [test, packages, crates, cli, build-node, build-python, build-java]
+    needs: [test, packages, crates, cli, cli-macos, build-node, build-python, build-java]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
