@@ -7,12 +7,12 @@ Maven Central), and the GitHub Pages WebAssembly demo site. The
 
 | Event | What runs |
 |---|---|
-| pull request, push to `main` | tests, version pins, binding package metadata (`packages` job), the crates.io packages (`crates` job), every CLI build + smoke test. Nothing is published. |
+| pull request, push to `main` | tests, version pins, binding package metadata (`packages` job), the crates.io packages (`crates` job), every CLI build + smoke test (a push to `main` skips the macOS ones; see "macOS runners"). Nothing is published. |
 | `v*.*.*` tag | all of the above plus the native + WASM binding builds, then the GitHub release, crates.io, PyPI, npm (`dcmnorm` + `dcmnorm-wasm`), Maven Central, GitHub Pages WASM demo, and the `claude-plugin` branch |
 | manual run (`workflow_dispatch`) | everything a tag runs; publishing only when the ref is a tag (GitHub Pages demo also deploys on `main`) |
 
-Every publishing job needs `test`, `packages`, `crates`, every `cli` build and every `build-node`,
-`build-python`, `build-java` (and `build-wasm` for GitHub release & npm) build to pass. Each registry is switched on by a repository
+Every publishing job needs `test`, `packages`, `crates`, every `cli` and `macos` build and every
+`build-node`, `build-python`, `build-java` (and `build-wasm` for GitHub release & npm) build to pass. Each registry is switched on by a repository
 variable once its one-time setup below is done; until then a tag publishes everything else.
 
 ## CLI builds
@@ -21,8 +21,8 @@ variable once its one-time setup below is done; until then a tag publishes every
 |---|---|---|---|
 | `linux-x86_64` | `ubuntu-24.04` | `build-linux.sh` (manylinux_2_28 container) | `.tar.gz`, `.deb`, CLI wheel `manylinux_2_28_x86_64` |
 | `linux-aarch64` | `ubuntu-24.04-arm` | `build-linux.sh` (manylinux_2_28 container) | `.tar.gz`, `.deb`, CLI wheel `manylinux_2_28_aarch64` |
-| `macos-aarch64` | `macos-15` | `cargo build`, deployment target 11.0 | `.tar.gz`, CLI wheel `macosx_11_0_arm64` |
-| `macos-x86_64` | `macos-15-intel` | `cargo build`, deployment target 10.15 | `.tar.gz`, CLI wheel `macosx_10_15_x86_64` |
+| `macos-aarch64` | `macos-15` (`macos` job) | `cargo build`, deployment target 11.0 | `.tar.gz`, CLI wheel `macosx_11_0_arm64` |
+| `macos-x86_64` | `macos-15-intel` (`macos` job) | `cargo build`, deployment target 10.15 | `.tar.gz`, CLI wheel `macosx_10_15_x86_64` |
 | `windows-x86_64` | `windows-2025` | `cargo build` (MSVC) | `.zip`, CLI wheel `win_amd64` |
 
 The CLI build needs only a C/C++ toolchain: FFmpeg is not built or linked, and the
@@ -38,7 +38,7 @@ static FFmpeg in place of the FFmpeg source build). A codec that fails to build 
 | Platform | Node (`build-node`) | Python (`build-python`) | Java (`build-java`) |
 |---|---|---|---|
 | Linux x86_64 / aarch64 (`ubuntu-24.04` / `-arm`) | `bindings/node/build-in-docker.sh`, node:22-bullseye-slim, glibc 2.31 | `bindings/python/build-in-docker.sh`, manylinux_2_28 | `bindings/java/build-in-docker.sh`, manylinux_2_28 |
-| macOS arm64 / x86_64 (`macos-15` / `-intel`) | `napi build` | `maturin build` | `cargo build -p dcmnorm-java` |
+| macOS arm64 / x86_64 (`macos-15` / `-intel`, all three in the `macos` job) | `napi build` | `maturin build` | `cargo build -p dcmnorm-java` |
 | Windows x64 (`windows-latest`) | `napi build`, vcpkg FFmpeg | `maturin build`, vcpkg FFmpeg | `cargo build`, vcpkg FFmpeg |
 
 Each build checks that no FFmpeg shared library is linked (`objdump`/manylinux policy, `otool -L`,
@@ -46,6 +46,23 @@ Each build checks that no FFmpeg shared library is linked (`objdump`/manylinux p
 Linux), Python `smoke_test.py`, Java `check-natives.sh` (`LoadCheck`, plus `Smoke` on Linux). Each
 does a parse and an MPEG-2 round trip, which fails without FFmpeg. Nothing native is committed to
 the repository; the builds' outputs are `.gitignore`d.
+
+## macOS runners
+
+GitHub has had too few macOS arm64 runners, and a job left waiting about 15 minutes for one is
+cancelled with "The job was not acquired by Runner of type hosted even after multiple attempts".
+One cancelled build skips every publishing job: that is why v0.21.0 to v0.22.3 were tagged but
+never published. So the workflow asks for as few macOS runners as it can:
+
+- One `macos` job per architecture builds the CLI and then, on tags and manual runs, the Node,
+  Python and Java bindings one after another on the same runner: two macOS runners per release,
+  not eight. The job keeps the name `CLI (macos-*)`, which the `main` branch ruleset requires.
+- It doesn't run on pushes to `main`. `release-tag.sh` pushes the release commit and the tag
+  together, and a `main` run would compete with the tag run for runners.
+
+If a release still loses a macOS job this way, open that tag's run in the Actions tab and choose
+**Re-run failed jobs**. That reruns the cancelled job and the publishing jobs waiting on it, on the
+same commit; don't cut a new tag for it.
 
 ## Files
 

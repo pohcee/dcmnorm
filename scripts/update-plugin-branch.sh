@@ -4,7 +4,7 @@
 #   scripts/update-plugin-branch.sh [<commit>] [--push]
 #
 # The Claude plugin directory installs a plugin by downloading one ref of its repository and caps the
-# archive's size; this repository (committed binding binaries, test files) is far over it. So the
+# archive's size; this repository (about 60 MB, mostly DICOM test files) is over it. So the
 # directory tracks the `claude-plugin` branch, whose tree is only plugin/ at its root. Each update is
 # one new commit whose tree is <commit>:plugin, on top of the branch's previous tip, so the branch
 # only moves forward. Nothing is checked out or changed in the working tree.
