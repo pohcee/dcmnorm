@@ -4,7 +4,7 @@ name: Build and release
 #
 #   pull_request, push to main   test, check the package metadata, build every CLI artifact
 #                                (nothing is published; the bindings are not built; a push to
-#                                main skips the macOS CLI builds, see cli-macos)
+#                                main skips the macOS CLI builds, see the macos job)
 #   push of a v*.*.* tag         the same plus the binding builds, then publish: GitHub release,
 #                                crates.io (`dcmnorm`, `dcmnorm-cli`, `dcmtalk` and the
 #                                `dcmnorm-*` library crates), PyPI (`dcmnorm` wheels), npm
@@ -197,7 +197,7 @@ jobs:
 
   cli:
     name: CLI (${{ matrix.platform }})
-    # Linux and Windows. The macOS builds are the cli-macos job below, which shares these steps.
+    # Linux and Windows. The macOS builds are the `macos` job below.
     strategy:
       fail-fast: false
       matrix:
@@ -216,7 +216,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       CARGO_PROFILE_RELEASE_STRIP: symbols
-    steps: &cli-steps
+    steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
@@ -286,16 +286,19 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  cli-macos:
+  macos:
     name: CLI (${{ matrix.platform }})
-    # Same build as `cli`, on macOS: on pull requests, tags and by hand, but not on pushes to main.
-    # The account gets only a few macOS runners at a time, and a macOS job left waiting for one
-    # for about 15 minutes is cancelled ("The job was not acquired by Runner of type hosted").
-    # release-tag.sh pushes the release commit to main and the tag together, so a main run and a
-    # tag run used to start within seconds of each other and compete for those runners; the tag
-    # run lost a macOS job, and every publish job was skipped (v0.21.0 to v0.22.3). Whatever
-    # reaches main has already built on macOS in its pull request, or is a release commit that
-    # the tag run builds.
+    # Everything that builds on macOS, one job per architecture: the CLI, and on tags and by hand
+    # also the Node, Python and Java bindings, one after another on the same runner. It keeps the
+    # CLI's check name, which the main branch ruleset requires.
+    #
+    # The account gets only a few macOS runners at a time, and GitHub has had too few macOS arm64
+    # runners: a job left waiting about 15 minutes is cancelled ("The job was not acquired by
+    # Runner of type hosted"). With a job per build a release needed eight macOS runners and lost
+    # one often enough that v0.21.0 to v0.22.3 never published; now it needs two. For the same
+    # reason this doesn't run on pushes to main: release-tag.sh pushes the release commit to main
+    # and the tag together, and whatever reaches main has already built on macOS in its pull
+    # request, or is a release commit that the tag run builds.
     if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     strategy:
       fail-fast: false
@@ -303,17 +306,181 @@ jobs:
         include:
           - platform: macos-aarch64
             os: macos-15
-            bin_dir: target/release
             macos_target: "11.0"
+            node_platform: darwin-arm64
+            rust_target: aarch64-apple-darwin
+            java_classifier: osx-aarch_64
           - platform: macos-x86_64
             os: macos-15-intel
-            bin_dir: target/release
             macos_target: "10.15"
+            node_platform: darwin-x64
+            rust_target: x86_64-apple-darwin
+            java_classifier: osx-x86_64
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
     env:
-      CARGO_PROFILE_RELEASE_STRIP: symbols
       MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_target }}
-    steps: *cli-steps
+      BUILD_BINDINGS: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-${{ matrix.platform }}
+
+      # --- CLI (what the `cli` job does on the other platforms) ---
+
+      - name: Build CLI
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+        run: cargo build --release --locked -p dcmnorm-cli -p dcmtalk
+
+      - name: Package archives and CLI wheel
+        run: python packaging/package.py --platform ${{ matrix.platform }} --bin-dir target/release --out-dir dist
+
+      - name: Smoke test the CLI wheel
+        run: python packaging/smoke_test.py dist/*.whl
+
+      - name: Upload CLI artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.platform }}
+          path: dist/
+          if-no-files-found: error
+
+      # --- Bindings (tags and by hand; see the Bindings comment below) ---
+
+      - name: Install FFmpeg build tools
+        # After the CLI build, which doesn't go through portable-cc. git and make come with the
+        # runner; nasm is FFmpeg's x86 assembler (not used on arm64).
+        if: env.BUILD_BINDINGS == 'true'
+        run: |
+          brew install nasm
+          echo "$GITHUB_WORKSPACE/packaging/portable-cc" >> "$GITHUB_PATH"
+          # The bindings link through packaging/macos-link.py; the CLI above doesn't.
+          echo "CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=$GITHUB_WORKSPACE/packaging/macos-link.py" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER=$GITHUB_WORKSPACE/packaging/macos-link.py" >> "$GITHUB_ENV"
+
+      - name: Set up Node
+        if: env.BUILD_BINDINGS == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Node - install npm dependencies
+        if: env.BUILD_BINDINGS == 'true'
+        working-directory: bindings/node
+        # No package-lock.json is committed for bindings/node, so `npm ci` can't be used.
+        run: npm install --no-audit --no-fund
+
+      - name: Node - build addon
+        if: env.BUILD_BINDINGS == 'true'
+        working-directory: bindings/node
+        run: |
+          npx napi build --platform --release --target ${{ matrix.rust_target }}
+          node prepare-npm.js --fix-loader
+          if otool -L dcmnorm-node.${{ matrix.node_platform }}.node | grep -E 'lib(av|sw|postproc)'; then
+            echo "addon links FFmpeg dynamically" >&2; exit 1
+          fi
+
+      - name: Node - load check
+        if: env.BUILD_BINDINGS == 'true'
+        working-directory: bindings/node
+        # Parses a DICOM fixture and round-trips us.dcm through MPEG-2 (FFmpeg) and back.
+        run: node load-check.js
+
+      - name: Node - upload artifact
+        if: env.BUILD_BINDINGS == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: node-${{ matrix.node_platform }}
+          path: bindings/node/dcmnorm-node.${{ matrix.node_platform }}.node
+          if-no-files-found: error
+
+      - name: Python - stage the CLI binaries
+        # The abi3 wheel carries the CLI binaries from the CLI build above, byte for byte.
+        if: env.BUILD_BINDINGS == 'true'
+        run: python packaging/stage_cli.py dist/*.whl
+
+      - name: Python - build wheel
+        if: env.BUILD_BINDINGS == 'true'
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+        run: |
+          set -euo pipefail
+          pip install "maturin>=1.8,<2.0"
+          maturin build --release --locked -m bindings/python/Cargo.toml --out bindings/python/dist
+          python -m zipfile -e bindings/python/dist/*.whl "$RUNNER_TEMP/wheel"
+          if otool -L "$RUNNER_TEMP"/wheel/dcmnorm/*.so | grep -E 'lib(av|sw|postproc)'; then
+            echo "extension links FFmpeg dynamically" >&2; exit 1
+          fi
+
+      - name: Python - smoke test the wheel
+        # Installs it into a fresh venv: both CLIs on PATH, `import dcmnorm` with an in-process
+        # MPEG-2 round trip, and the CLI binaries identical to the CLI-only wheel's.
+        if: env.BUILD_BINDINGS == 'true'
+        run: python packaging/smoke_test.py bindings/python/dist/*.whl --same-cli-as dist/*.whl
+
+      - name: Python - upload artifact
+        if: env.BUILD_BINDINGS == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: wheel-${{ matrix.platform }}
+          path: bindings/python/dist/*.whl
+          if-no-files-found: error
+
+      - name: Set up Java
+        if: env.BUILD_BINDINGS == 'true'
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Java - build library
+        if: env.BUILD_BINDINGS == 'true'
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p dcmnorm-java
+          if otool -L target/release/libdcmnorm_java.dylib | grep -E 'lib(av|sw|postproc)'; then
+            echo "library links FFmpeg dynamically" >&2; exit 1
+          fi
+          python bindings/java/stage-native.py ${{ matrix.java_classifier }} target/release/libdcmnorm_java.dylib
+
+      - name: Java - package and check the jars
+        if: env.BUILD_BINDINGS == 'true'
+        run: bindings/java/check-natives.sh ${{ matrix.java_classifier }}
+
+      - name: Java - upload staged library
+        # What the maven job packages into this classifier's natives jar.
+        if: env.BUILD_BINDINGS == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: java-natives-${{ matrix.java_classifier }}
+          path: bindings/java/natives/target/natives/${{ matrix.java_classifier }}/
+          if-no-files-found: error
+
+      - name: Java - upload natives jar
+        # For the GitHub release.
+        if: env.BUILD_BINDINGS == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: java-natives-jar-${{ matrix.java_classifier }}
+          path: bindings/java/natives/target/dcmnorm-natives-*-${{ matrix.java_classifier }}.jar
+          if-no-files-found: error
 
   # --- Bindings -----------------------------------------------------------------------------
   # Built only on release tags and by hand (FFmpeg compiled from source is slow), for the platforms of the CLI matrix, with
@@ -324,7 +491,7 @@ jobs:
   #
   # Linux builds run in containers with an old glibc on a runner of the same architecture: the
   # Node addon in node:22-bullseye-slim (glibc 2.31), the Python and Java ones in manylinux_2_28.
-  # macOS builds use packaging/macos-link.py as the linker (ffmpeg-sys-next emits GNU-only link
+  # The macOS builds are in the `macos` job above. They use packaging/macos-link.py as the linker (ffmpeg-sys-next emits GNU-only link
   # flags there) and every Linux/macOS build compiles FFmpeg through packaging/portable-cc (drops
   # the -march=native ffmpeg-sys-next configures, so the result runs on any CPU of its
   # architecture). Each build checks that no FFmpeg shared library is linked and loads the result
@@ -341,23 +508,11 @@ jobs:
             os: ubuntu-24.04
           - platform: linux-arm64-gnu
             os: ubuntu-24.04-arm
-          - platform: darwin-arm64
-            os: macos-15
-            target: aarch64-apple-darwin
-            macos_target: "11.0"
-          - platform: darwin-x64
-            os: macos-15-intel
-            target: x86_64-apple-darwin
-            macos_target: "10.15"
           - platform: win32-x64-msvc
             os: windows-latest
             target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
-    env:
-      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_target }}
-      CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER: ${{ github.workspace }}/packaging/macos-link.py
-      CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER: ${{ github.workspace }}/packaging/macos-link.py
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -384,13 +539,6 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install FFmpeg build tools (macOS)
-        # git and make come with the runner; nasm is FFmpeg's x86 assembler (not used on arm64).
-        if: runner.os == 'macOS'
-        run: |
-          brew install nasm
-          echo "$GITHUB_WORKSPACE/packaging/portable-cc" >> "$GITHUB_PATH"
-
       - name: FFmpeg (vcpkg)
         if: runner.os == 'Windows'
         uses: ./.github/actions/ffmpeg-vcpkg
@@ -400,16 +548,6 @@ jobs:
         working-directory: bindings/node
         # No package-lock.json is committed for bindings/node, so `npm ci` can't be used.
         run: npm install --no-audit --no-fund
-
-      - name: Build addon (macOS)
-        if: runner.os == 'macOS'
-        working-directory: bindings/node
-        run: |
-          npx napi build --platform --release --target ${{ matrix.target }}
-          node prepare-npm.js --fix-loader
-          if otool -L dcmnorm-node.${{ matrix.platform }}.node | grep -E 'lib(av|sw|postproc)'; then
-            echo "addon links FFmpeg dynamically" >&2; exit 1
-          fi
 
       - name: Build addon (Windows)
         if: runner.os == 'Windows'
@@ -442,7 +580,7 @@ jobs:
     name: Python (${{ matrix.platform }})
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     # The abi3 wheel carries the CLI binaries from this platform's CLI build, byte for byte.
-    needs: [cli, cli-macos]
+    needs: [cli]
     strategy:
       fail-fast: false
       matrix:
@@ -451,21 +589,12 @@ jobs:
             os: ubuntu-24.04
           - platform: linux-aarch64
             os: ubuntu-24.04-arm
-          - platform: macos-aarch64
-            os: macos-15
-            macos_target: "11.0"
-          - platform: macos-x86_64
-            os: macos-15-intel
-            macos_target: "10.15"
           - platform: windows-x86_64
             os: windows-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
       CARGO_PROFILE_RELEASE_STRIP: symbols
-      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_target }}
-      CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER: ${{ github.workspace }}/packaging/macos-link.py
-      CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER: ${{ github.workspace }}/packaging/macos-link.py
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -499,26 +628,9 @@ jobs:
         with:
           key: python-${{ matrix.platform }}
 
-      - name: Install FFmpeg build tools (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install nasm
-          echo "$GITHUB_WORKSPACE/packaging/portable-cc" >> "$GITHUB_PATH"
-
       - name: FFmpeg (vcpkg)
         if: runner.os == 'Windows'
         uses: ./.github/actions/ffmpeg-vcpkg
-
-      - name: Build wheel (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          set -euo pipefail
-          pip install "maturin>=1.8,<2.0"
-          maturin build --release --locked -m bindings/python/Cargo.toml --out bindings/python/dist
-          python -m zipfile -e bindings/python/dist/*.whl /tmp/wheel
-          if otool -L /tmp/wheel/dcmnorm/*.so | grep -E 'lib(av|sw|postproc)'; then
-            echo "extension links FFmpeg dynamically" >&2; exit 1
-          fi
 
       - name: Build wheel (Windows)
         if: runner.os == 'Windows'
@@ -550,7 +662,7 @@ jobs:
     name: Java (${{ matrix.classifier }})
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     # The Linux smoke test drives this platform's dcmtalk as the DIMSE peer.
-    needs: [cli, cli-macos]
+    needs: [cli]
     strategy:
       fail-fast: false
       matrix:
@@ -561,14 +673,6 @@ jobs:
           - classifier: linux-aarch_64
             os: ubuntu-24.04-arm
             cli: linux-aarch64
-          - classifier: osx-aarch_64
-            os: macos-15
-            macos_target: "11.0"
-            library: libdcmnorm_java.dylib
-          - classifier: osx-x86_64
-            os: macos-15-intel
-            macos_target: "10.15"
-            library: libdcmnorm_java.dylib
           - classifier: windows-x86_64
             os: windows-latest
             library: dcmnorm_java.dll
@@ -576,9 +680,6 @@ jobs:
     timeout-minutes: 120
     env:
       CARGO_PROFILE_RELEASE_STRIP: symbols
-      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_target }}
-      CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER: ${{ github.workspace }}/packaging/macos-link.py
-      CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER: ${{ github.workspace }}/packaging/macos-link.py
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -608,25 +709,9 @@ jobs:
         with:
           key: java-${{ matrix.classifier }}
 
-      - name: Install FFmpeg build tools (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install nasm
-          echo "$GITHUB_WORKSPACE/packaging/portable-cc" >> "$GITHUB_PATH"
-
       - name: FFmpeg (vcpkg)
         if: runner.os == 'Windows'
         uses: ./.github/actions/ffmpeg-vcpkg
-
-      - name: Build library (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          set -euo pipefail
-          cargo build --release --locked -p dcmnorm-java
-          if otool -L target/release/${{ matrix.library }} | grep -E 'lib(av|sw|postproc)'; then
-            echo "library links FFmpeg dynamically" >&2; exit 1
-          fi
-          python bindings/java/stage-native.py ${{ matrix.classifier }} target/release/${{ matrix.library }}
 
       - name: Build library (Windows)
         if: runner.os == 'Windows'
@@ -806,7 +891,7 @@ jobs:
   github-release:
     name: Publish GitHub release
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [test, packages, crates, cli, cli-macos, build-node, build-python, build-java, build-wasm]
+    needs: [test, packages, crates, cli, macos, build-node, build-python, build-java, build-wasm]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -871,7 +956,7 @@ jobs:
   pypi:
     name: Publish to PyPI
     if: startsWith(github.ref, 'refs/tags/') && vars.PYPI_PUBLISH == 'true'
-    needs: [test, packages, crates, cli, cli-macos, build-node, build-python, build-java]
+    needs: [test, packages, crates, cli, macos, build-node, build-python, build-java]
     runs-on: ubuntu-24.04
     environment:
       name: pypi
@@ -914,7 +999,7 @@ jobs:
   npm:
     name: Publish to npm
     if: startsWith(github.ref, 'refs/tags/') && vars.NPM_PUBLISH == 'true'
-    needs: [test, packages, crates, cli, cli-macos, build-node, build-python, build-java, build-wasm]
+    needs: [test, packages, crates, cli, macos, build-node, build-python, build-java, build-wasm]
     runs-on: ubuntu-24.04
     environment:
       name: npm
@@ -999,7 +1084,7 @@ jobs:
   maven:
     name: Publish to Maven Central
     if: startsWith(github.ref, 'refs/tags/') && vars.MAVEN_PUBLISH == 'true'
-    needs: [test, packages, crates, cli, cli-macos, build-node, build-python, build-java]
+    needs: [test, packages, crates, cli, macos, build-node, build-python, build-java]
     runs-on: ubuntu-24.04
     environment:
       name: maven-central
@@ -1065,7 +1150,7 @@ jobs:
   crates-io:
     name: Publish to crates.io
     if: startsWith(github.ref, 'refs/tags/') && vars.CRATES_PUBLISH == 'true'
-    needs: [test, packages, crates, cli, cli-macos, build-node, build-python, build-java]
+    needs: [test, packages, crates, cli, macos, build-node, build-python, build-java]
     runs-on: ubuntu-24.04
     environment:
       name: crates-io
@@ -1113,7 +1198,7 @@ jobs:
     # release-tag.sh just set; see scripts/update-plugin-branch.sh. The skill installs that
     # version from PyPI, so this waits for everything PyPI publishing waits for.
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [test, packages, crates, cli, cli-macos, build-node, build-python, build-java]
+    needs: [test, packages, crates, cli, macos, build-node, build-python, build-java]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
