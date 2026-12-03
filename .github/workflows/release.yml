@@ -765,6 +765,13 @@ jobs:
               cp "test/files/${sample}" _site/samples/
             fi
           done
+          # Stamp commit SHA onto CSS/JS query params so CDN/browser caches never pair
+          # a newly deployed index.html with stale style.css or app.js.
+          SHORT_SHA="${GITHUB_SHA::8}"
+          sed -i -E \
+            -e "s|(href=\"\./style\.css)(\?v=[^\"]*)?(\")|\1?v=${SHORT_SHA}\3|g" \
+            -e "s|(src=\"\./app\.js)(\?v=[^\"]*)?(\")|\1?v=${SHORT_SHA}\3|g" \
+            _site/index.html
           touch _site/.nojekyll
 
       - name: Upload GitHub Pages artifact

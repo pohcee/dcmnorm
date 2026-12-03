@@ -7,6 +7,8 @@
   --muted: #8b949e;
   --accent: #3b82f6;
   --accent-hover: #2563eb;
+  --link: #7cc4fa;
+  --link-hover: #bae6fd;
   --success: #22c55e;
   --danger: #ef4444;
   --warn: #f59e0b;
@@ -25,6 +27,8 @@
     --muted: #59636e;
     --accent: #2563eb;
     --accent-hover: #1d4ed8;
+    --link: #1d4ed8;
+    --link-hover: #1e40af;
   }
 }
 
@@ -38,6 +42,17 @@ body {
   background: var(--bg);
   color: var(--text);
   line-height: 1.5;
+}
+
+a,
+a:visited {
+  color: var(--link);
+  text-decoration: none;
+}
+
+a:hover {
+  color: var(--link-hover);
+  text-decoration: underline;
 }
 
 code {
@@ -98,13 +113,15 @@ code {
   gap: 0.5rem;
 }
 
-.brand-link {
-  color: inherit;
+.brand-link,
+.brand-link:visited {
+  color: var(--text);
   text-decoration: none;
 }
 
 .brand-link:hover {
-  color: var(--accent);
+  color: var(--link-hover);
+  text-decoration: none;
 }
 
 .brand-links {
@@ -136,19 +153,21 @@ code {
   border: 1px solid var(--border);
 }
 
-.pill-link {
+.pill-link,
+.pill-link:visited {
   background: var(--surface-alt);
   color: var(--text);
   text-decoration: none;
-  padding: 0.18rem 0.58rem;
+  padding: 0.18rem 0.6rem;
   font-size: 0.76rem;
   transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
 }
 
 .pill-link:hover {
-  border-color: var(--accent);
-  color: var(--accent);
-  background: rgba(59, 130, 246, 0.1);
+  border-color: var(--link);
+  color: var(--link-hover);
+  background: rgba(124, 196, 250, 0.12);
+  text-decoration: none;
 }
 
 .pill-icon {
@@ -220,7 +239,7 @@ code {
 }
 
 .link-like {
-  color: var(--accent);
+  color: var(--link);
   text-decoration: underline;
 }
 
@@ -693,18 +712,27 @@ textarea {
   gap: 0.45rem;
 }
 
-a.btn {
+a.btn,
+a.btn:visited {
   display: inline-flex;
   align-items: center;
+  color: var(--text);
   text-decoration: none;
 }
 
-.ext-link {
-  color: var(--accent);
+a.btn:hover {
+  color: var(--link-hover);
+  text-decoration: none;
+}
+
+.ext-link,
+.ext-link:visited {
+  color: var(--link);
   text-decoration: none;
 }
 
 .ext-link:hover {
+  color: var(--link-hover);
   text-decoration: underline;
 }
 
@@ -721,11 +749,24 @@ a.btn {
 }
 
 .footer-links {
-  margin-top: 0.4rem !important;
+  margin-top: 0.45rem !important;
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 0.5rem;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.footer .ext-link,
+.footer .ext-link:visited {
+  color: var(--text);
+  opacity: 0.88;
+}
+
+.footer .ext-link:hover {
+  color: var(--link-hover);
+  opacity: 1;
+  text-decoration: underline;
 }
 
 /* --- Multi-renderer mode switcher & specialized viewports --- */
