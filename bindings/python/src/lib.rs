@@ -9,6 +9,7 @@ use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
+// Volume rendering (render_volume / render_volume_pixels), kept in its own import list.
 use ::dcmnorm::dicom_io::{
     apply_filter_to_object, build_volume as dcm_build_volume, dicom_file_to_json,
     echo_scu as dcm_echo_scu, find_scu as dcm_find_scu, move_scu as dcm_move_scu,
@@ -33,6 +34,11 @@ use ::dcmnorm::dicom_io::{
     SlabProjection as DcmSlabProjection, StoreScuOptions as DcmStoreScuOptions,
     TextureCompression as DcmTextureCompression, TextureMeta as DcmTextureMeta,
     Volume as DcmVolume,
+};
+use ::dcmnorm::dicom_io::{
+    render_volume as dcm_render_volume, render_volume_pixels as dcm_render_volume_pixels,
+    resolve_volume_render_params as dcm_resolve_volume_render_params,
+    VolumeRenderOptions as DcmVolumeRenderOptions,
 };
 
 create_exception!(dcmnorm, DcmnormError, PyException);
@@ -1554,6 +1560,245 @@ impl DicomVolumeHandle {
 
         Ok(texture_export_result(py, &packed.meta, packed.payload))
     }
+
+    /// Volume-renders this volume (3D ray casting) and encodes it like a normal 2D render (same
+    /// `RenderedFrame` shape as `reformat()`). `mode` is `"composite"` (default: color direct
+    /// volume rendering through a transfer function - a `preset` or a custom
+    /// `transfer_function` `"VALUE:R,G,B,A;..."` - composited over `background`), `"mip"`,
+    /// `"minip"` or `"average"` (grayscale whole-volume projections, windowed by
+    /// `window_center`/`window_width`). `view` is where the viewer stands (`"anterior"` by
+    /// default: patient's right on the image left, head up); `rotation_deg` adds
+    /// `[yaw, pitch, roll]` and `orbit_deg` a turntable angle. Every argument is optional - the
+    /// default frames the whole volume at native resolution. `format` is `"jpeg"` (default),
+    /// `"png"` or `"raw"`.
+    #[pyo3(signature = (
+        mode=None, view=None, rotation_deg=None, orbit_deg=None, center=None, spacing_mm=None,
+        zoom=None, output_width=None, output_height=None, max_dim=None, step_mm=None, preset=None,
+        transfer_function=None, shading=None, perspective_fov_deg=None, crop_voxels=None,
+        crop_mm=None, window_center=None, window_width=None, background=None, interpolation=None,
+        format=None, jpeg_quality=None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn render_volume(
+        &self,
+        py: Python<'_>,
+        mode: Option<String>,
+        view: Option<String>,
+        rotation_deg: Option<Vec<f64>>,
+        orbit_deg: Option<f64>,
+        center: Option<Vec<f64>>,
+        spacing_mm: Option<f64>,
+        zoom: Option<f64>,
+        output_width: Option<u32>,
+        output_height: Option<u32>,
+        max_dim: Option<u32>,
+        step_mm: Option<f64>,
+        preset: Option<String>,
+        transfer_function: Option<String>,
+        shading: Option<bool>,
+        perspective_fov_deg: Option<f64>,
+        crop_voxels: Option<Vec<f64>>,
+        crop_mm: Option<Vec<f64>>,
+        window_center: Option<f64>,
+        window_width: Option<f64>,
+        background: Option<String>,
+        interpolation: Option<String>,
+        format: Option<String>,
+        jpeg_quality: Option<u32>,
+    ) -> PyResult<RenderedFrame> {
+        let (render_format, mime_type) = match format.as_deref() {
+            Some("raw") => (DcmRenderOutputFormat::Raw, "application/octet-stream"),
+            other => parse_render_output_format(other)?,
+        };
+        let options = volume_render_options(
+            mode,
+            view,
+            rotation_deg,
+            orbit_deg,
+            center,
+            spacing_mm,
+            zoom,
+            output_width,
+            output_height,
+            max_dim,
+            step_mm,
+            preset,
+            transfer_function,
+            shading,
+            perspective_fov_deg,
+            crop_voxels,
+            crop_mm,
+            window_center,
+            window_width,
+            background,
+            interpolation,
+        )?;
+        let jpeg_quality = jpeg_quality.unwrap_or(90).min(100) as u8;
+        let volume = self.volume.clone();
+        let rendered = py.allow_threads(|| {
+            guarded(|| {
+                let params =
+                    dcm_resolve_volume_render_params(&volume, &options).map_err(to_py_err)?;
+                dcm_render_volume(&volume, &params, render_format, jpeg_quality).map_err(to_py_err)
+            })
+        })?;
+        Ok(RenderedFrame {
+            mime_type: mime_type.to_owned(),
+            width: u32::from(rendered.width),
+            height: u32::from(rendered.height),
+            data: PyBytes::new(py, &rendered.bytes).unbind(),
+            overlays: Vec::new(),
+            selected_overlay_index: None,
+        })
+    }
+
+    /// Like `render_volume()` but returns unencoded 8-bit pixels: grayscale
+    /// (`samples_per_pixel` 1) for the projections, straight-alpha RGBA (`samples_per_pixel` 4,
+    /// transparent where rays miss) for `"composite"` - e.g. for `numpy.frombuffer`.
+    #[pyo3(signature = (
+        mode=None, view=None, rotation_deg=None, orbit_deg=None, center=None, spacing_mm=None,
+        zoom=None, output_width=None, output_height=None, max_dim=None, step_mm=None, preset=None,
+        transfer_function=None, shading=None, perspective_fov_deg=None, crop_voxels=None,
+        crop_mm=None, window_center=None, window_width=None, interpolation=None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn render_volume_pixels(
+        &self,
+        py: Python<'_>,
+        mode: Option<String>,
+        view: Option<String>,
+        rotation_deg: Option<Vec<f64>>,
+        orbit_deg: Option<f64>,
+        center: Option<Vec<f64>>,
+        spacing_mm: Option<f64>,
+        zoom: Option<f64>,
+        output_width: Option<u32>,
+        output_height: Option<u32>,
+        max_dim: Option<u32>,
+        step_mm: Option<f64>,
+        preset: Option<String>,
+        transfer_function: Option<String>,
+        shading: Option<bool>,
+        perspective_fov_deg: Option<f64>,
+        crop_voxels: Option<Vec<f64>>,
+        crop_mm: Option<Vec<f64>>,
+        window_center: Option<f64>,
+        window_width: Option<f64>,
+        interpolation: Option<String>,
+    ) -> PyResult<RenderedVolumePixels> {
+        let options = volume_render_options(
+            mode,
+            view,
+            rotation_deg,
+            orbit_deg,
+            center,
+            spacing_mm,
+            zoom,
+            output_width,
+            output_height,
+            max_dim,
+            step_mm,
+            preset,
+            transfer_function,
+            shading,
+            perspective_fov_deg,
+            crop_voxels,
+            crop_mm,
+            window_center,
+            window_width,
+            None,
+            interpolation,
+        )?;
+        let volume = self.volume.clone();
+        let rendered = py.allow_threads(|| {
+            guarded(|| {
+                let params =
+                    dcm_resolve_volume_render_params(&volume, &options).map_err(to_py_err)?;
+                dcm_render_volume_pixels(&volume, &params).map_err(to_py_err)
+            })
+        })?;
+        Ok(RenderedVolumePixels {
+            width: rendered.width,
+            height: rendered.height,
+            samples_per_pixel: u32::from(rendered.samples_per_pixel),
+            data: PyBytes::new(py, &rendered.pixels).unbind(),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Volume rendering (3D): DicomVolumeHandle.render_volume / render_volume_pixels
+// ---------------------------------------------------------------------------------------------
+//
+// Arguments map one-to-one onto dcmnorm's shared `VolumeRenderOptions`, so defaults and
+// validation are identical to the CLI's `--vr` flags and every other binding.
+
+/// Unencoded volume rendering pixels (see `DicomVolumeHandle.render_volume_pixels`).
+#[pyclass(get_all)]
+struct RenderedVolumePixels {
+    width: u32,
+    height: u32,
+    /// 1 (grayscale, the projection modes) or 4 (straight-alpha RGBA, composite).
+    samples_per_pixel: u32,
+    data: Py<PyBytes>,
+}
+
+fn fixed_array<const N: usize>(values: Option<Vec<f64>>, name: &str) -> PyResult<Option<[f64; N]>> {
+    values
+        .map(|values| {
+            <[f64; N]>::try_from(values.as_slice())
+                .map_err(|_| DcmnormError::new_err(format!("{name} must have exactly {N} numbers")))
+        })
+        .transpose()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn volume_render_options(
+    mode: Option<String>,
+    view: Option<String>,
+    rotation_deg: Option<Vec<f64>>,
+    orbit_deg: Option<f64>,
+    center: Option<Vec<f64>>,
+    spacing_mm: Option<f64>,
+    zoom: Option<f64>,
+    output_width: Option<u32>,
+    output_height: Option<u32>,
+    max_dim: Option<u32>,
+    step_mm: Option<f64>,
+    preset: Option<String>,
+    transfer_function: Option<String>,
+    shading: Option<bool>,
+    perspective_fov_deg: Option<f64>,
+    crop_voxels: Option<Vec<f64>>,
+    crop_mm: Option<Vec<f64>>,
+    window_center: Option<f64>,
+    window_width: Option<f64>,
+    background: Option<String>,
+    interpolation: Option<String>,
+) -> PyResult<DcmVolumeRenderOptions> {
+    Ok(DcmVolumeRenderOptions {
+        mode,
+        view,
+        rotation_deg: fixed_array(rotation_deg, "rotation_deg")?,
+        orbit_deg,
+        center: fixed_array(center, "center")?,
+        spacing_mm,
+        zoom,
+        output_width,
+        output_height,
+        max_dim,
+        step_mm,
+        preset,
+        transfer_function,
+        shading,
+        perspective_fov_deg,
+        crop_voxels: fixed_array(crop_voxels, "crop_voxels")?,
+        crop_mm: fixed_array(crop_mm, "crop_mm")?,
+        window_center,
+        window_width,
+        background: background.as_deref().map(parse_render_color).transpose()?,
+        interpolation,
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1977,6 +2222,7 @@ fn dcmnorm(module: &Bound<'_, PyModule>) -> PyResult<()> {
 
     module.add_function(wrap_pyfunction!(build_volume, module)?)?;
     module.add_class::<DicomVolumeHandle>()?;
+    module.add_class::<RenderedVolumePixels>()?;
 
     module.add_function(wrap_pyfunction!(export_frame_texture, module)?)?;
     module.add_function(wrap_pyfunction!(export_frame_stack_texture, module)?)?;
