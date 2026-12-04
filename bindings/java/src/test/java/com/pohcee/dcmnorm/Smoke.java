@@ -352,6 +352,33 @@ public final class Smoke {
             check(reformatted.getWidth() == 64 && reformatted.getHeight() == 64, "reformat output should be 64x64");
             check(reformatted.getData().length > 0, "reformat should produce non-empty bytes");
 
+            // Volume rendering (3D ray casting).
+            RenderedFrame vrMip = volume.renderVolume(new VolumeRenderOptions().mode("mip").view("inferior")
+                .format("png").maxDim(128));
+            check("image/png".equals(vrMip.getMimeType()), "renderVolume should report image/png");
+            check(vrMip.getWidth() <= 128 && vrMip.getHeight() <= 128, "maxDim should cap the output");
+            RenderedFrame vrComposite = volume.renderVolume(new VolumeRenderOptions().preset("ct-bone").view("axial")
+                .maxDim(64).background("#102030").format("raw"));
+            check(vrComposite.getData().length == vrComposite.getWidth() * vrComposite.getHeight() * 3,
+                "composite raw output should be RGB");
+            check(vrComposite.getData()[0] == 0x10 && vrComposite.getData()[1] == 0x20 && vrComposite.getData()[2] == 0x30,
+                "composite corner should be the background color");
+            RenderedVolumePixels vrPixels = volume.renderVolumePixels(new VolumeRenderOptions().view("axial")
+                .transferFunction("-1000:0,0,0,0;200:0,0,0,0;400:255,255,255,1").shading(false).rotationDeg(0, 0, 0)
+                .maxDim(64));
+            check(vrPixels.getSamplesPerPixel() == 4, "composite pixels should be RGBA");
+            check(vrPixels.getPixels().length == vrPixels.getWidth() * vrPixels.getHeight() * 4, "RGBA length");
+            check(vrPixels.toBufferedImage().getWidth() == vrPixels.getWidth(), "toBufferedImage width");
+            RenderedVolumePixels vrGray = volume.renderVolumePixels(new VolumeRenderOptions().mode("average")
+                .windowCenter(40).windowWidth(400).maxDim(32));
+            check(vrGray.getSamplesPerPixel() == 1, "average pixels should be grayscale");
+            try {
+                volume.renderVolume(new VolumeRenderOptions().mode("mip").preset("ct-bone"));
+                throw new AssertionError("a preset with mip should raise");
+            } catch (DcmnormException error) {
+                check(error.getMessage().contains("only applies to composite"), "unexpected error message: " + error.getMessage());
+            }
+
             TextureExportResult stack = Dcmnorm.exportFrameStackTexture(List.of(new FrameStackSource(ctFixture, List.of(0))),
                 new TextureExportOptions().compression("none"));
             check("framestack".equals(stack.getContentKind()), "contentKind should be framestack");

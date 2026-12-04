@@ -673,6 +673,11 @@ public final class Dcmnorm {
 
     static native TextureExportResult nativeVolumeExportTexture(long handle, String optionsJson) throws DcmnormException;
 
+    static native RenderedFrame nativeVolumeRenderVolume(long handle, String optionsJson) throws DcmnormException;
+
+    static native RenderedVolumePixels nativeVolumeRenderVolumePixels(long handle, String optionsJson)
+        throws DcmnormException;
+
     private static native TextureExportResult nativeExportFrameTexture(String filePath, String optionsJson)
         throws DcmnormException;
 
