@@ -12,6 +12,10 @@ use dcmnorm::dicom_io::{
     DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions, Interpolation, PlaneParams,
     RenderOutputFormat, RenderPipelineOptions, SlabProjection, Volume,
 };
+use dcmnorm::dicom_io::{
+    describe_wsi, plane_params_for_region, render_wsi, Region, WsiLevelInfo, WsiRenderOptions,
+    WsiRenderOutput, DEFAULT_WSI_MAX_OUTPUT_PIXELS,
+};
 use dcmnorm_core::Tag;
 use dcmnorm_dictionary::tags;
 use dcmnorm_object::DefaultDicomObject;
@@ -65,11 +69,27 @@ export interface BoundingBoxOption {
   height: number | string;
 }
 
+/**
+ * A rectangle in source pixels. Applied after rendering and before output scaling, bounding boxes
+ * and padding. A region partly outside the image is clamped to it; an empty or fully outside one
+ * throws.
+ */
+export interface RegionOption {
+  /** Left edge (0-based column; may be negative). */
+  x: number;
+  /** Top edge (0-based row; may be negative). */
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface RenderFrameOptions {
   /** 'jpeg' (default), 'png', or 'raw'. */
   format?: 'jpeg' | 'png' | 'raw';
   /** Zero-based frame index for multi-frame instances (default 0). */
   frameIndex?: number;
+  /** Render only this rectangle of the frame (source pixels), before outputWidth/scaleMaxSize. */
+  region?: RegionOption;
   outputWidth?: number;
   outputHeight?: number;
   scaleMaxSize?: number;
@@ -185,6 +205,75 @@ export interface MprReformatOptions {
   interpolation?: 'trilinear' | 'nearest';
   slabThicknessMm?: number;
   slabProjection?: 'mip' | 'minip' | 'average';
+  /**
+   * Reformat only this sub-rectangle of the plane's outputWidth x outputHeight grid (same
+   * spacing and orientation; only the region's pixels are sampled).
+   */
+  region?: RegionOption;
+}
+
+/** One pyramid level of a VL Whole Slide Microscopy image (describeWsi / renderWsi). */
+export interface WsiLevel {
+  /** 0 = base (largest) level. */
+  index: number;
+  /** Position of this instance in the files array. */
+  inputIndex: number;
+  totalColumns: number;
+  totalRows: number;
+  tileColumns: number;
+  tileRows: number;
+  numberOfFrames: number;
+  dimensionOrganization: 'TILED_FULL' | 'TILED_SPARSE';
+  focalPlanes: number;
+  opticalPaths: number;
+  samplesPerPixel: number;
+  photometricInterpretation: string;
+  transferSyntaxUid: string;
+  imageType: string[];
+  sopInstanceUid?: string;
+  seriesInstanceUid?: string;
+  /** [row spacing, column spacing] in mm. */
+  pixelSpacingMm?: [number, number];
+  /** Base columns / this level's columns. */
+  downsample: number;
+}
+
+export interface RenderWsiOptions {
+  /** 'jpeg' (default), 'png', or 'raw' (8-bit stitched pixels). */
+  format?: 'jpeg' | 'png' | 'raw';
+  jpegQuality?: number;
+  /** Region in BASE level total pixel matrix pixels (default: the whole slide). */
+  region?: RegionOption;
+  outputWidth?: number;
+  outputHeight?: number;
+  scaleMaxSize?: number;
+  pad?: boolean;
+  padColor?: [number, number, number];
+  /** Fill for positions no tile covers (TILED_SPARSE). Default [255, 255, 255]. */
+  backgroundColor?: [number, number, number];
+  /** Force a pyramid level (WsiLevel.index) instead of choosing one from the output size. */
+  level?: number;
+  /** Zero-based focal plane (default 0). */
+  focalPlane?: number;
+  /** Zero-based optical path, in OpticalPathSequence order (default 0). */
+  opticalPath?: number;
+  /** Refuse outputs over this many pixels (default 100,000,000). */
+  maxOutputPixels?: number;
+  /** Monochrome slides only; default is the full BitsStored range. */
+  windowCenter?: number;
+  windowWidth?: number;
+  applyIccProfile?: boolean;
+}
+
+export interface RenderedWsi extends RenderedFrame {
+  /** The pyramid level the pixels came from. */
+  level: WsiLevel;
+  /** Rendered region in base level pixels, after clamping. */
+  region: RegionOption;
+  /** The same region in the chosen level's pixels. */
+  levelRegion: RegionOption;
+  /** Number of tiles (frames) decoded. */
+  tilesDecoded: number;
 }
 
 export interface TransferSyntaxSupport {
@@ -232,6 +321,15 @@ extern "C" {
 
     #[wasm_bindgen(typescript_type = "TransferSyntaxSupport[]")]
     pub type JsTransferSyntaxList;
+
+    #[wasm_bindgen(typescript_type = "RenderWsiOptions | undefined")]
+    pub type JsRenderWsiOptions;
+
+    #[wasm_bindgen(typescript_type = "RenderedWsi")]
+    pub type JsRenderedWsi;
+
+    #[wasm_bindgen(typescript_type = "WsiLevel[]")]
+    pub type JsWsiLevelList;
 }
 
 fn to_js_err(err: impl std::fmt::Display) -> JsError {
@@ -346,11 +444,38 @@ struct BoundingBoxInput {
     height: BoxLengthInput,
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RegionInput {
+    x: i64,
+    y: i64,
+    width: u32,
+    height: u32,
+}
+
+impl From<RegionInput> for Region {
+    fn from(value: RegionInput) -> Self {
+        Region::new(value.x, value.y, value.width, value.height)
+    }
+}
+
+impl From<Region> for RegionInput {
+    fn from(value: Region) -> Self {
+        RegionInput {
+            x: value.x,
+            y: value.y,
+            width: value.width,
+            height: value.height,
+        }
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RenderFrameOptionsInput {
     format: Option<String>,
     frame_index: Option<u32>,
+    region: Option<RegionInput>,
     output_width: Option<u32>,
     output_height: Option<u32>,
     scale_max_size: Option<u32>,
@@ -373,6 +498,7 @@ impl RenderFrameOptionsInput {
         if let Some(frame_index) = self.frame_index {
             pipeline_options.frame_index = frame_index as usize;
         }
+        pipeline_options.region = self.region.map(Region::from);
         if let Some(apply) = self.apply_modality_lut {
             pipeline_options.apply_modality_lut = apply;
         }
@@ -431,6 +557,165 @@ struct MprReformatOptionsInput {
     interpolation: Option<String>,
     slab_thickness_mm: Option<f64>,
     slab_projection: Option<String>,
+    region: Option<RegionInput>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenderWsiOptionsInput {
+    format: Option<String>,
+    jpeg_quality: Option<u8>,
+    region: Option<RegionInput>,
+    output_width: Option<u32>,
+    output_height: Option<u32>,
+    scale_max_size: Option<u32>,
+    pad: Option<bool>,
+    pad_color: Option<[u8; 3]>,
+    background_color: Option<[u8; 3]>,
+    level: Option<u32>,
+    focal_plane: Option<u32>,
+    optical_path: Option<u32>,
+    max_output_pixels: Option<f64>,
+    window_center: Option<f64>,
+    window_width: Option<f64>,
+    apply_icc_profile: Option<bool>,
+}
+
+impl RenderWsiOptionsInput {
+    fn into_wsi_options(self) -> (Option<String>, WsiRenderOptions) {
+        let mut render = RenderPipelineOptions {
+            region: self.region.map(Region::from),
+            output_width: self.output_width,
+            output_height: self.output_height,
+            scale_max_size: self.scale_max_size,
+            window_center: self.window_center,
+            window_width: self.window_width,
+            show_overlays: false,
+            ..Default::default()
+        };
+        if let Some(quality) = self.jpeg_quality {
+            render.jpeg_quality = quality;
+        }
+        if let Some(pad) = self.pad {
+            render.pad = pad;
+        }
+        if let Some(color) = self.pad_color {
+            render.pad_color = color;
+        }
+        if let Some(apply) = self.apply_icc_profile {
+            render.apply_icc_profile = apply;
+        }
+        let options = WsiRenderOptions {
+            render,
+            background_color: self.background_color.unwrap_or([255, 255, 255]),
+            level: self.level.map(|value| value as usize),
+            focal_plane_index: self.focal_plane.unwrap_or(0) as usize,
+            optical_path_index: self.optical_path.unwrap_or(0) as usize,
+            max_output_pixels: self
+                .max_output_pixels
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .map(|value| value as u64)
+                .unwrap_or(DEFAULT_WSI_MAX_OUTPUT_PIXELS),
+        };
+        (self.format, options)
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WsiLevelJs {
+    index: usize,
+    input_index: usize,
+    total_columns: u32,
+    total_rows: u32,
+    tile_columns: u32,
+    tile_rows: u32,
+    number_of_frames: usize,
+    dimension_organization: &'static str,
+    focal_planes: usize,
+    optical_paths: usize,
+    samples_per_pixel: u16,
+    photometric_interpretation: String,
+    transfer_syntax_uid: String,
+    image_type: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sop_instance_uid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    series_instance_uid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pixel_spacing_mm: Option<[f64; 2]>,
+    downsample: f64,
+}
+
+impl From<WsiLevelInfo> for WsiLevelJs {
+    fn from(level: WsiLevelInfo) -> Self {
+        WsiLevelJs {
+            index: level.index,
+            input_index: level.input_index,
+            total_columns: level.total_columns,
+            total_rows: level.total_rows,
+            tile_columns: level.tile_columns,
+            tile_rows: level.tile_rows,
+            number_of_frames: level.number_of_frames,
+            dimension_organization: level.dimension_organization.as_str(),
+            focal_planes: level.focal_planes,
+            optical_paths: level.optical_paths,
+            samples_per_pixel: level.samples_per_pixel,
+            photometric_interpretation: level.photometric_interpretation,
+            transfer_syntax_uid: level.transfer_syntax_uid,
+            image_type: level.image_type,
+            sop_instance_uid: level.sop_instance_uid,
+            series_instance_uid: level.series_instance_uid,
+            pixel_spacing_mm: level.pixel_spacing_mm,
+            downsample: level.downsample,
+        }
+    }
+}
+
+fn parse_wsi_files(files: &Array) -> Result<Vec<DefaultDicomObject>, JsError> {
+    let mut objects = Vec::with_capacity(files.length() as usize);
+    for item in files.iter() {
+        let arr = item
+            .dyn_into::<Uint8Array>()
+            .map_err(|_| JsError::new("expected an array of Uint8Array"))?;
+        objects.push(read_dicom_bytes(arr.to_vec()).map_err(to_js_err)?);
+    }
+    Ok(objects)
+}
+
+fn render_wsi_js(
+    objects: &[&DefaultDicomObject],
+    options: Option<JsRenderWsiOptions>,
+) -> Result<JsRenderedWsi, JsError> {
+    let opts: RenderWsiOptionsInput = parse_optional(options.map(JsValue::from))?;
+    let (format_str, wsi_options) = opts.into_wsi_options();
+    let (format, mime_type) = parse_render_output_format(format_str.as_deref())?;
+    let WsiRenderOutput {
+        frame,
+        level,
+        region,
+        level_region,
+        tiles_decoded,
+    } = render_wsi(objects, format, &wsi_options).map_err(to_js_err)?;
+    let result: JsValue = build_rendered_frame_js(frame, mime_type)?.into();
+    let set = |key: &str, value: JsValue| {
+        Reflect::set(&result, &JsValue::from_str(key), &value)
+            .map_err(|_| JsError::new(&format!("failed to set {key}")))
+    };
+    set(
+        "level",
+        serde_wasm_bindgen::to_value(&WsiLevelJs::from(level)).map_err(to_js_err)?,
+    )?;
+    set(
+        "region",
+        serde_wasm_bindgen::to_value(&RegionInput::from(region)).map_err(to_js_err)?,
+    )?;
+    set(
+        "levelRegion",
+        serde_wasm_bindgen::to_value(&RegionInput::from(level_region)).map_err(to_js_err)?,
+    )?;
+    set("tilesDecoded", JsValue::from_f64(tiles_decoded as f64))?;
+    Ok(result.unchecked_into())
 }
 
 #[derive(Serialize)]
@@ -964,7 +1249,7 @@ fn build_plane_params(
         }
     };
 
-    Ok(PlaneParams {
+    let params = PlaneParams {
         origin,
         row_dir: info.row_dir,
         col_dir: info.col_dir,
@@ -976,7 +1261,11 @@ fn build_plane_params(
         interpolation,
         slab_thickness_mm: opts.slab_thickness_mm.unwrap_or(0.0),
         slab_projection,
-    })
+    };
+    match opts.region {
+        Some(region) => plane_params_for_region(&params, &region.into()).map_err(to_js_err),
+        None => Ok(params),
+    }
 }
 
 /// Parsed in-memory DICOM instance handle for fast repeated multi-frame rendering (Cine playback,
@@ -1083,6 +1372,17 @@ impl DicomInstance {
         build_rendered_frame_js(rendered, mime_type)
     }
 
+    /// Stitches this VL Whole Slide Microscopy instance (one pyramid level) into one image: the
+    /// requested region of the total pixel matrix (default: the whole slide), optionally
+    /// downsampled. Only the tiles that intersect the region are decoded. See `renderWsi`.
+    #[wasm_bindgen(js_name = renderWsi)]
+    pub fn render_wsi(
+        &self,
+        options: Option<JsRenderWsiOptions>,
+    ) -> Result<JsRenderedWsi, JsError> {
+        render_wsi_js(&[&self.object], options)
+    }
+
     /// Builds a 3D volumetric MPR handle from this multi-frame DICOM instance.
     #[wasm_bindgen(js_name = buildVolume)]
     pub fn build_volume(&self) -> Result<MprVolume, JsError> {
@@ -1174,6 +1474,36 @@ pub fn build_volume_from_files(files: Array) -> Result<MprVolume, JsError> {
     let slices: Vec<&[u8]> = buffers.iter().map(Vec::as_slice).collect();
     let volume = build_volume_from_bytes(&slices).map_err(to_js_err)?;
     Ok(MprVolume { volume })
+}
+
+/// Describes the pyramid formed by one or more VL Whole Slide Microscopy instances (one
+/// `Uint8Array` per level of the same series), base level first.
+#[wasm_bindgen(js_name = describeWsi)]
+pub fn describe_wsi_files(files: Array) -> Result<JsWsiLevelList, JsError> {
+    let objects = parse_wsi_files(&files)?;
+    let refs: Vec<&DefaultDicomObject> = objects.iter().collect();
+    let levels: Vec<WsiLevelJs> = describe_wsi(&refs)
+        .map_err(to_js_err)?
+        .into_iter()
+        .map(WsiLevelJs::from)
+        .collect();
+    let value = serde_wasm_bindgen::to_value(&levels).map_err(to_js_err)?;
+    Ok(value.unchecked_into())
+}
+
+/// Stitches a VL Whole Slide Microscopy image into one JPEG/PNG/raw image: `files` are the
+/// pyramid levels (one or more `Uint8Array`s of the same series). The region (base level pixels,
+/// default the whole slide) renders from the coarsest level that still has the requested output
+/// resolution; only intersecting tiles are decoded. TILED_FULL and TILED_SPARSE are supported;
+/// missing sparse tiles are filled with `backgroundColor`.
+#[wasm_bindgen(js_name = renderWsi)]
+pub fn render_wsi_files(
+    files: Array,
+    options: Option<JsRenderWsiOptions>,
+) -> Result<JsRenderedWsi, JsError> {
+    let objects = parse_wsi_files(&files)?;
+    let refs: Vec<&DefaultDicomObject> = objects.iter().collect();
+    render_wsi_js(&refs, options)
 }
 
 /// Returns the `dcmnorm-wasm` package version.
