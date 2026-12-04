@@ -14,6 +14,7 @@ public final class RenderFrameOptions {
     private Boolean showOverlays;
     private Integer overlayIndex;
     private String overlayColor;
+    private Region region;
 
     /** {@code "jpeg"} (default) or {@code "png"}. */
     public RenderFrameOptions format(String format) {
@@ -75,10 +76,22 @@ public final class RenderFrameOptions {
         return this;
     }
 
+    /** Render only this rectangle of the frame (source pixels), before output scaling - matches the CLI's {@code --region}. See {@link Region}. */
+    public RenderFrameOptions region(Region region) {
+        this.region = region;
+        return this;
+    }
+
+    /** Same as {@code region(new Region(x, y, width, height))}. */
+    public RenderFrameOptions region(long x, long y, int width, int height) {
+        return region(new Region(x, y, width, height));
+    }
+
     String toJson() {
         return Json.object().put("format", format).put("outputWidth", outputWidth).put("outputHeight", outputHeight)
             .put("windowCenter", windowCenter).put("windowWidth", windowWidth).put("frameIndex", frameIndex)
             .put("jpegQuality", jpegQuality).put("showOverlays", showOverlays).put("overlayIndex", overlayIndex)
-            .put("overlayColor", overlayColor).build();
+            .put("overlayColor", overlayColor)
+            .putRawJson("region", region == null ? null : region.toJson()).build();
     }
 }

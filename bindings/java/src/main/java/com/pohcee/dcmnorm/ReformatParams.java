@@ -17,6 +17,7 @@ public final class ReformatParams {
     private String interpolation;
     private Double slabThicknessMm;
     private String slabProjection;
+    private Region region;
 
     /**
      * @param origin world-space (mm) point at the CENTER of the output image, {@code [x, y, z]}
@@ -88,11 +89,23 @@ public final class ReformatParams {
         return this;
     }
 
+    /** Reformat only this sub-rectangle of the {@code outputWidth x outputHeight} plane grid: the result is the region's size and pixel (i, j) samples the same point as pixel (x + i, y + j) of the full plane. Without an explicit window the automatic contrast is computed over the region alone. See {@link Region}. */
+    public ReformatParams region(Region region) {
+        this.region = region;
+        return this;
+    }
+
+    /** Same as {@code region(new Region(x, y, width, height))}. */
+    public ReformatParams region(long x, long y, int width, int height) {
+        return region(new Region(x, y, width, height));
+    }
+
     String toJson() {
         return Json.object().putDoubles("origin", origin).putDoubles("rowDir", rowDir).putDoubles("colDir", colDir)
             .put("outputWidth", outputWidth).put("outputHeight", outputHeight).put("spacingMm", spacingMm)
             .put("windowCenter", windowCenter).put("windowWidth", windowWidth).put("format", format)
             .put("jpegQuality", jpegQuality).put("interpolation", interpolation)
-            .put("slabThicknessMm", slabThicknessMm).put("slabProjection", slabProjection).build();
+            .put("slabThicknessMm", slabThicknessMm).put("slabProjection", slabProjection)
+            .putRawJson("region", region == null ? null : region.toJson()).build();
     }
 }

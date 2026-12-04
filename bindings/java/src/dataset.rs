@@ -877,6 +877,7 @@ struct RenderParamsIn {
     show_overlays: Option<bool>,
     overlay_index: Option<u32>,
     overlay_color: Option<String>,
+    region: Option<crate::RegionIn>,
 }
 
 /// `Dcmnorm.renderPixels` / `renderImage`: one frame's 8-bit display pixels, as a
@@ -933,6 +934,7 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeRenderPixels<'local
             show_overlays: options.show_overlays.unwrap_or(true),
             overlay_index: options.overlay_index.map(|index| index as usize),
             overlay_color,
+            region: options.region.map(dcmnorm::dicom_io::Region::from),
             ..Default::default()
         };
         let mut rendered = render_source_frame(source.source(), &pipeline)?;

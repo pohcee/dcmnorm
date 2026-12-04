@@ -28,6 +28,7 @@ public final class RenderParams {
     private Boolean overlays;
     private Integer overlayIndex;
     private String overlayColor;
+    private Region region;
 
     public static RenderParams defaults() {
         return new RenderParams();
@@ -96,10 +97,22 @@ public final class RenderParams {
         return this;
     }
 
+    /** Render only this rectangle of the frame (source pixels), before {@link #outputSize}. See {@link Region}. */
+    public RenderParams region(Region region) {
+        this.region = region;
+        return this;
+    }
+
+    /** Same as {@code region(new Region(x, y, width, height))}. */
+    public RenderParams region(long x, long y, int width, int height) {
+        return region(new Region(x, y, width, height));
+    }
+
     String toJson() {
         return Json.object().put("windowCenter", windowCenter).put("windowWidth", windowWidth).put("voiLut", voiLut)
             .put("modalityLut", modalityLut).put("iccProfile", iccProfile).put("outputWidth", outputWidth)
             .put("outputHeight", outputHeight).put("showOverlays", overlays).put("overlayIndex", overlayIndex)
-            .put("overlayColor", overlayColor).build();
+            .put("overlayColor", overlayColor)
+            .putRawJson("region", region == null ? null : region.toJson()).build();
     }
 }
