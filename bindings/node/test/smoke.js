@@ -243,6 +243,43 @@ const tagsJson = await binding.readTags(fixture, ["StudyInstanceUID", "SOPInstan
     [512, 512, sliceCount],
   );
 
+  // --- Volume rendering (DicomVolumeHandle.renderVolume / renderVolumePixels) -----------------
+  const vrMip = await volumeHandle.renderVolume({ mode: "mip", view: "inferior", format: "png", maxDim: 128 });
+  assert.strictEqual(vrMip.mimeType, "image/png");
+  assert.deepStrictEqual(Array.from(vrMip.data.subarray(0, 4)), [0x89, 0x50, 0x4e, 0x47]);
+  assert.ok(vrMip.width <= 128 && vrMip.height <= 128);
+  const vrComposite = await volumeHandle.renderVolume({
+    preset: "ct-bone",
+    view: "axial",
+    maxDim: 64,
+    background: "#102030",
+    format: "raw",
+  });
+  assert.strictEqual(vrComposite.data.length, vrComposite.width * vrComposite.height * 3, "composite raw output is RGB over the background");
+  assert.deepStrictEqual(Array.from(vrComposite.data.subarray(0, 3)), [0x10, 0x20, 0x30]);
+  const vrPixels = await volumeHandle.renderVolumePixels({
+    view: "axial",
+    transferFunction: "-1000:0,0,0,0;200:0,0,0,0;400:255,255,255,1",
+    shading: false,
+    maxDim: 64,
+  });
+  assert.strictEqual(vrPixels.samplesPerPixel, 4);
+  assert.strictEqual(vrPixels.data.length, vrPixels.width * vrPixels.height * 4);
+  let opaque = 0;
+  for (let index = 3; index < vrPixels.data.length; index += 4) if (vrPixels.data[index] === 255) opaque += 1;
+  assert.ok(opaque > 0, "bone seen through the stack should be opaque somewhere");
+  const vrGray = await volumeHandle.renderVolumePixels({ mode: "average", windowCenter: 40, windowWidth: 400, maxDim: 32 });
+  assert.strictEqual(vrGray.samplesPerPixel, 1);
+  assert.strictEqual(vrGray.data.length, vrGray.width * vrGray.height);
+  for (const [options, message] of [
+    [{ mode: "mip", preset: "ct-bone" }, "only applies to composite"],
+    [{ transferFunction: "100:1,2,3" }, "invalid transfer function point"],
+    [{ rotationDeg: [1, 2] }, "rotationDeg must have exactly 3 numbers"],
+    [{ view: "sideways" }, "unknown volume render view"],
+  ]) {
+    await assert.rejects(volumeHandle.renderVolume(options), (error) => error.message.includes(message));
+  }
+
   let compressionRejected = false;
   try {
     await volumeHandle.exportTexture({ compression: "bogus" });

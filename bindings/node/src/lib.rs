@@ -42,6 +42,12 @@ use dcmnorm::dicom_io::{
     TextureCompression as DcmTextureCompression, TextureMeta as DcmTextureMeta,
     TranslationOptions as DcmTranslationOptions, Volume as DcmVolume,
 };
+// Volume rendering (renderVolume / renderVolumePixels), kept in its own import list.
+use dcmnorm::dicom_io::{
+    render_volume as dcm_render_volume, render_volume_pixels as dcm_render_volume_pixels,
+    resolve_volume_render_params as dcm_resolve_volume_render_params,
+    VolumeRenderOptions as DcmVolumeRenderOptions,
+};
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 
 mod dataset;
@@ -2150,6 +2156,221 @@ impl DicomVolumeHandle {
             volume: self.volume()?,
             options: options.unwrap_or_default(),
         }))
+    }
+
+    /// Volume-renders this volume (3D ray casting) and encodes it like a normal 2D render (same
+    /// `RenderedFrame` shape as `reformat()`): `'composite'` (default) is color direct volume
+    /// rendering through a transfer function, composited over `background`; `'mip'`, `'minip'`
+    /// and `'average'` are grayscale whole-volume projections. Every option is optional - the
+    /// default is an anterior view framing the whole volume at native resolution.
+    #[napi]
+    pub fn render_volume(
+        &self,
+        options: Option<VolumeRenderOptions>,
+    ) -> Result<AsyncTask<RenderVolumeTask>> {
+        Ok(AsyncTask::new(RenderVolumeTask {
+            volume: self.volume()?,
+            options: options.unwrap_or_default(),
+        }))
+    }
+
+    /// Like `renderVolume()` but resolves with unencoded 8-bit pixels: grayscale
+    /// (`samplesPerPixel` 1) for the projections, straight-alpha RGBA (`samplesPerPixel` 4,
+    /// transparent where rays miss) for `'composite'`. `format`/`jpegQuality` are ignored.
+    #[napi]
+    pub fn render_volume_pixels(
+        &self,
+        options: Option<VolumeRenderOptions>,
+    ) -> Result<AsyncTask<RenderVolumePixelsTask>> {
+        Ok(AsyncTask::new(RenderVolumePixelsTask {
+            volume: self.volume()?,
+            options: options.unwrap_or_default(),
+        }))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Volume rendering (3D): DicomVolumeHandle.renderVolume / renderVolumePixels
+// ---------------------------------------------------------------------------------------------
+//
+// Options map one-to-one onto dcmnorm's shared `VolumeRenderOptions`, so defaults and
+// validation are identical to the CLI's `--vr` flags and every other binding.
+
+#[napi(object)]
+#[derive(Default)]
+pub struct VolumeRenderOptions {
+    /// 'composite' (default, color DVR through a transfer function), 'mip', 'minip' or 'average'.
+    pub mode: Option<String>,
+    /// Where the viewer stands: 'anterior' (default; patient's right on the image left, head
+    /// up), 'posterior', 'left', 'right', 'superior' or 'inferior' ('coronal', 'sagittal' and
+    /// 'axial' are aliases, as in MPR).
+    pub view: Option<String>,
+    /// Extra `[yaw, pitch, roll]` degrees about the patient Z/X/Y axes, applied to `view`.
+    pub rotation_deg: Option<Vec<f64>>,
+    /// Turntable angle: orbits the camera about the screen-vertical axis, degrees.
+    pub orbit_deg: Option<f64>,
+    /// Camera target `[x, y, z]`, patient LPS mm (defaults to the crop box's center, else the
+    /// volume's center).
+    pub center: Option<Vec<f64>>,
+    /// Output pixel size in mm (default: the volume's smallest voxel spacing).
+    pub spacing_mm: Option<f64>,
+    /// Magnification: divides the pixel size, keeps the output size (default 1).
+    pub zoom: Option<f64>,
+    /// Output size (default: large enough to frame the whole, possibly cropped, volume).
+    pub output_width: Option<u32>,
+    pub output_height: Option<u32>,
+    /// Caps the longer default output side (ignored when a size or spacing is given).
+    pub max_dim: Option<u32>,
+    /// Sample distance along each ray, mm (default half the smallest voxel spacing).
+    pub step_mm: Option<f64>,
+    /// Composite only: 'ct-bone', 'ct-soft-tissue', 'ct-lung', 'ct-angio' or 'mr-default'
+    /// (default ct-bone for CT, mr-default otherwise).
+    pub preset: Option<String>,
+    /// Composite only: custom transfer function `'VALUE:R,G,B,A;...'` - VALUE in modality units
+    /// (HU for CT) or a percentage of the value range (`'40%'`), R,G,B 0-255, A opacity 0-1 per mm.
+    pub transfer_function: Option<String>,
+    /// Composite only: gradient (headlight) shading (default true).
+    pub shading: Option<bool>,
+    /// Perspective camera vertical field of view, degrees (default orthographic).
+    pub perspective_fov_deg: Option<f64>,
+    /// Voxel-index clip box `[colMin, colMax, rowMin, rowMax, sliceMin, sliceMax]` (inclusive).
+    pub crop_voxels: Option<Vec<f64>>,
+    /// Patient LPS mm clip box `[xMin, xMax, yMin, yMax, zMin, zMax]`.
+    pub crop_mm: Option<Vec<f64>>,
+    /// mip/minip/average only.
+    pub window_center: Option<f64>,
+    pub window_width: Option<f64>,
+    /// Composite only: background color for encoded output, `"#RRGGBB"` or `"R,G,B"` (default
+    /// black).
+    pub background: Option<String>,
+    /// 'trilinear' (default) or 'nearest'.
+    pub interpolation: Option<String>,
+    /// 'jpeg' (default), 'png' or 'raw' (`renderVolume` only).
+    pub format: Option<String>,
+    pub jpeg_quality: Option<u32>,
+}
+
+fn fixed_array<const N: usize>(
+    values: &Option<Vec<f64>>,
+    field_name: &str,
+) -> Result<Option<[f64; N]>> {
+    match values {
+        None => Ok(None),
+        Some(values) => {
+            let array: [f64; N] = values.as_slice().try_into().map_err(|_| {
+                Error::from_reason(format!("{field_name} must have exactly {N} numbers"))
+            })?;
+            Ok(Some(array))
+        }
+    }
+}
+
+impl VolumeRenderOptions {
+    fn to_library(&self) -> Result<DcmVolumeRenderOptions> {
+        Ok(DcmVolumeRenderOptions {
+            mode: self.mode.clone(),
+            view: self.view.clone(),
+            rotation_deg: fixed_array(&self.rotation_deg, "rotationDeg")?,
+            orbit_deg: self.orbit_deg,
+            center: fixed_array(&self.center, "center")?,
+            spacing_mm: self.spacing_mm,
+            zoom: self.zoom,
+            output_width: self.output_width,
+            output_height: self.output_height,
+            max_dim: self.max_dim,
+            step_mm: self.step_mm,
+            preset: self.preset.clone(),
+            transfer_function: self.transfer_function.clone(),
+            shading: self.shading,
+            perspective_fov_deg: self.perspective_fov_deg,
+            crop_voxels: fixed_array(&self.crop_voxels, "cropVoxels")?,
+            crop_mm: fixed_array(&self.crop_mm, "cropMm")?,
+            window_center: self.window_center,
+            window_width: self.window_width,
+            background: self
+                .background
+                .as_deref()
+                .map(parse_render_color)
+                .transpose()?,
+            interpolation: self.interpolation.clone(),
+        })
+    }
+}
+
+pub struct RenderVolumeTask {
+    volume: Arc<DcmVolume>,
+    options: VolumeRenderOptions,
+}
+
+impl Task for RenderVolumeTask {
+    type Output = RenderedFrame;
+    type JsValue = RenderedFrame;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            let (format, mime_type) = match self.options.format.as_deref() {
+                Some("raw") => (DcmRenderOutputFormat::Raw, "application/octet-stream"),
+                other => parse_render_output_format(other)?,
+            };
+            let params =
+                dcm_resolve_volume_render_params(&self.volume, &self.options.to_library()?)
+                    .map_err(to_napi_err)?;
+            let jpeg_quality = self.options.jpeg_quality.unwrap_or(90).min(100) as u8;
+            let rendered = dcm_render_volume(&self.volume, &params, format, jpeg_quality)
+                .map_err(to_napi_err)?;
+            Ok(RenderedFrame {
+                mime_type: mime_type.to_owned(),
+                width: u32::from(rendered.width),
+                height: u32::from(rendered.height),
+                data: rendered.bytes.into(),
+                overlays: Vec::new(),
+                selected_overlay_index: None,
+                passthrough: false,
+            })
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+/// Unencoded volume rendering pixels (see `DicomVolumeHandle.renderVolumePixels`).
+#[napi(object)]
+pub struct RenderedVolumePixels {
+    pub width: u32,
+    pub height: u32,
+    /// 1 (grayscale, the projection modes) or 4 (straight-alpha RGBA, composite).
+    pub samples_per_pixel: u32,
+    pub data: Buffer,
+}
+
+pub struct RenderVolumePixelsTask {
+    volume: Arc<DcmVolume>,
+    options: VolumeRenderOptions,
+}
+
+impl Task for RenderVolumePixelsTask {
+    type Output = RenderedVolumePixels;
+    type JsValue = RenderedVolumePixels;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            let params =
+                dcm_resolve_volume_render_params(&self.volume, &self.options.to_library()?)
+                    .map_err(to_napi_err)?;
+            let rendered = dcm_render_volume_pixels(&self.volume, &params).map_err(to_napi_err)?;
+            Ok(RenderedVolumePixels {
+                width: rendered.width,
+                height: rendered.height,
+                samples_per_pixel: u32::from(rendered.samples_per_pixel),
+                data: rendered.pixels.into(),
+            })
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
     }
 }
 
