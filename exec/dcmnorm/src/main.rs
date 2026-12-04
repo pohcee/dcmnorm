@@ -7,20 +7,21 @@ use clap::{ArgAction, CommandFactory, FromArgMatches, Parser, ValueEnum};
 use dcmnorm::dicom_io::{
     apply_filter_to_object, build_volume, canonical_view_basis, check_dicom_logic,
     collect_dicomdir_entries, compute_frame_histogram, compute_instance_histograms, generate_uid,
-    jpeg2000_codec_summary, jpeg2000_engine_name_for, kakadu_ffi_enabled,
-    list_transfer_syntax_support, pack_dicom_frame_texture, pack_volume_texture,
-    parse_attribute_override, parse_filter_requests, probe_dicom_file_for_sop_class_uid,
-    read_dcmnorm_object_for_filter, read_dicom_bytes, read_dicom_file,
-    read_dicom_file_deferring_bulk_data, read_dicom_file_for_frame, read_dicom_json_with_options,
-    redact_dicom_pixels_to_transfer_syntax, reformat_plane, reformat_plane_values,
-    remove_attribute_path, render_all_dicom_frames, render_dicom_frame, rotate_basis,
-    set_attribute, set_attribute_path, transcode_dcmnorm_object_owned, transcode_dicom_file,
-    write_dicom_file, write_dicom_json_with_options, write_dicom_video, write_dicomdir,
-    write_nifti, write_nrrd, write_reformatted_dicom_slice, BoundingBox, BoxLength,
-    ConsistencyReport, DicomJsonBulkDataMode, DicomJsonFormat, DicomJsonKeyStyle,
-    DicomJsonReadOptions, DicomJsonWriteOptions, DicomdirOptions, HistogramOptions, Interpolation,
-    PackedTexture, PlaneParams, RenderOutputFormat, RenderPipelineOptions, Severity,
-    SlabProjection, SliceGeometry, TextureCompression, Volume, VolumeGeometry,
+    is_whole_slide_file, is_whole_slide_object, jpeg2000_codec_summary, jpeg2000_engine_name_for,
+    kakadu_ffi_enabled, list_transfer_syntax_support, pack_dicom_frame_texture,
+    pack_volume_texture, parse_attribute_override, parse_filter_requests, plane_params_for_region,
+    probe_dicom_file_for_sop_class_uid, read_dcmnorm_object_for_filter, read_dicom_bytes,
+    read_dicom_file, read_dicom_file_deferring_bulk_data, read_dicom_file_for_frame,
+    read_dicom_json_with_options, redact_dicom_pixels_to_transfer_syntax, reformat_plane,
+    reformat_plane_values, remove_attribute_path, render_all_dicom_frames, render_dicom_frame,
+    render_wsi, render_wsi_files, rotate_basis, set_attribute, set_attribute_path,
+    transcode_dcmnorm_object_owned, transcode_dicom_file, write_dicom_file,
+    write_dicom_json_with_options, write_dicom_video, write_dicomdir, write_nifti, write_nrrd,
+    write_reformatted_dicom_slice, BoundingBox, BoxLength, ConsistencyReport,
+    DicomJsonBulkDataMode, DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions,
+    DicomJsonWriteOptions, DicomdirOptions, HistogramOptions, Interpolation, PackedTexture,
+    PlaneParams, Region, RenderOutputFormat, RenderPipelineOptions, Severity, SlabProjection,
+    SliceGeometry, TextureCompression, Volume, VolumeGeometry, WsiRenderOptions, WsiRenderOutput,
     JPEG2000_CODEC_ENV_FLAG, JPEG2000_DEBUG_ENV_FLAG,
 };
 use dcmnorm::perf;
@@ -255,6 +256,16 @@ struct Cli {
 
     #[arg(
         long,
+        value_name = "X,Y,W,H",
+        allow_hyphen_values = true,
+        help = "Render only this rectangle of the image, in source pixels: X,Y top-left, W x H size. Applied before --output-width/--output-height/--scale-max-size/--pad (so --region ... --scale-max-size 512 scales the ROI to fit 512px) and --redact-box. Works with --render-frame, --render-all-frames, MPEG4 output and --mpr (a sub-rectangle of the reformatted plane's --output-width x --output-height grid). For a whole slide image (WSI), X,Y,W,H are base-level total pixel matrix coordinates. A region partly outside the image is clamped to it; one entirely outside is an error",
+        help_heading = "Rendering",
+        display_order = 31
+    )]
+    region: Option<String>,
+
+    #[arg(
+        long,
         action = ArgAction::SetTrue,
         help = "Export all frames with OUTPUT expanded to STEM_NNNNNN.EXT",
         help_heading = "Rendering",
@@ -482,6 +493,60 @@ struct Cli {
         display_order = 60
     )]
     texture_max_dim: Option<u32>,
+
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        help = "Treat every INPUT as one pyramid level of the same VL Whole Slide Microscopy image (same series) and render one stitched OUTPUT from the level that best matches the requested output size: all but the last path are INPUTs, the last is OUTPUT (or OUTPUT alone with -I). A single WSI file is stitched automatically without this flag",
+        help_heading = "Whole Slide Imaging (WSI)",
+        display_order = 55
+    )]
+    wsi: bool,
+
+    #[arg(
+        long,
+        value_name = "N",
+        help = "Render this pyramid level (0 = base/largest) instead of choosing one from the output size",
+        help_heading = "Whole Slide Imaging (WSI)",
+        display_order = 56
+    )]
+    wsi_level: Option<usize>,
+
+    #[arg(
+        long,
+        value_name = "N",
+        help = "Zero-based focal plane to render (default 0)",
+        help_heading = "Whole Slide Imaging (WSI)",
+        display_order = 57
+    )]
+    wsi_focal_plane: Option<usize>,
+
+    #[arg(
+        long,
+        value_name = "N",
+        help = "Zero-based optical path to render, in OpticalPathSequence order (default 0)",
+        help_heading = "Whole Slide Imaging (WSI)",
+        display_order = 58
+    )]
+    wsi_optical_path: Option<usize>,
+
+    #[arg(
+        long,
+        value_name = "COLOR",
+        help = "Fill for TILED_SPARSE positions no tile covers, as R,G,B or #RRGGBB. Defaults to 255,255,255 (white)",
+        help_heading = "Whole Slide Imaging (WSI)",
+        display_order = 59
+    )]
+    wsi_background: Option<String>,
+
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        help = "Render a WSI's frames (tiles) individually, like any multi-frame image, instead of stitching the slide",
+        help_heading = "Whole Slide Imaging (WSI)",
+        display_order = 60
+    )]
+    no_wsi_stitch: bool,
 
     #[arg(
         long,
@@ -1258,6 +1323,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .into());
     }
 
+    if cli.wsi && cli.mpr_requested() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "--wsi can't be combined with --mpr",
+        )
+        .into());
+    }
+
     if cli.mpr_projection.is_some() && cli.mpr_thickness.is_none() {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
@@ -1300,6 +1373,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             })?;
             return run_mpr(&cli, &inputs, output_path);
         }
+        if cli.wsi {
+            let output_path = cli.paths.first().ok_or_else(|| {
+                io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "--wsi requires an output path, e.g. ls slide/*.dcm | dcmnorm -I --wsi out.png",
+                )
+            })?;
+            return run_wsi(&cli, &inputs, output_path);
+        }
         return run_batch(&cli, &inputs);
     }
 
@@ -1318,6 +1400,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         let (inputs, output_path) = cli.paths.split_at(cli.paths.len() - 1);
         return run_mpr(&cli, inputs, &output_path[0]);
+    }
+
+    if cli.wsi {
+        if cli.paths.len() < 2 {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "--wsi requires one or more pyramid level files and an output path, e.g. dcmnorm --wsi slide/*.dcm out.png",
+            )
+            .into());
+        }
+        let (inputs, output_path) = cli.paths.split_at(cli.paths.len() - 1);
+        return run_wsi(&cli, inputs, &output_path[0]);
     }
 
     if cli.paths.len() >= 3 {
@@ -1753,14 +1847,16 @@ fn process_one(cli: &Cli, input_path: &Path) -> Result<(), Box<dyn std::error::E
         // Rendering one frame of a native multi-frame object only needs that frame's bytes (see
         // read_dicom_file_for_frame), the way dcmtk's dcmj2pnm reads it. Anything the shortcut
         // doesn't cover - or any error from it - falls back to the full read below.
-        let single_frame =
-            if direction == Direction::DicomToRender && renders_single_frame_as_read(cli) {
-                read_dicom_file_for_frame(input_path, cli.render_frame)
-                    .ok()
-                    .flatten()
-            } else {
-                None
-            };
+        let single_frame = if direction == Direction::DicomToRender
+            && renders_single_frame_as_read(cli)
+            && !(wsi_stitch_wanted(cli) && is_whole_slide_file(input_path))
+        {
+            read_dicom_file_for_frame(input_path, cli.render_frame)
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
         let object = match single_frame {
             Some(object) => object,
             None => {
@@ -2383,6 +2479,7 @@ fn run_dicom_to_render_with_object(
             ("--output-height", cli.output_height.is_some()),
             ("--scale-max-size", cli.scale_max_size.is_some()),
             ("--redact-box", !cli.redact_box.is_empty()),
+            ("--region", cli.region.is_some()),
         ] {
             if present {
                 return Err(io::Error::new(
@@ -2439,6 +2536,94 @@ fn run_dicom_to_render_with_object(
             cli.overlay_index
         ),
     );
+    let options = render_options_from_cli(cli)?;
+
+    if wsi_stitch_wanted(cli)
+        && matches!(
+            format,
+            RenderFormat::Png | RenderFormat::Jpeg | RenderFormat::Raw
+        )
+        && is_whole_slide_object(&object)
+    {
+        let rendered = {
+            let _render_scope = perf::scope("cli.dicom_to_render.render_wsi");
+            render_wsi(
+                &[&object],
+                to_render_output_format(format),
+                &wsi_options_from_cli(cli, options)?,
+            )?
+        };
+        return write_wsi_output(cli, output_path, rendered);
+    }
+    reject_wsi_only_flags(cli)?;
+
+    if format == RenderFormat::Mpeg4 {
+        if cli.render_frame != 0 {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "MPEG4 rendering always uses all frames; --render-frame must be 0",
+            )
+            .into());
+        }
+
+        let fps = cli
+            .render_fps
+            .or_else(|| default_render_fps_from_dicom(&object))
+            .unwrap_or(24.0);
+
+        verbose_log(cli, format!("Using MPEG4 frame rate: {fps}"));
+        {
+            let _mpeg_scope = perf::scope("cli.dicom_to_render.write_mpeg4");
+            write_dicom_video(&object, output_path, &options, fps)?;
+        }
+        return Ok(());
+    }
+
+    if cli.render_fps.is_some() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "--render-fps is only valid for MPEG4 output",
+        )
+        .into());
+    }
+
+    let has_scale = cli.scale_max_size.is_some();
+    let has_output = cli.output_width.is_some() || cli.output_height.is_some();
+    if has_scale && has_output {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "--scale-max-size cannot be combined with --output-width/--output-height",
+        )
+        .into());
+    }
+
+    if cli.render_all_frames {
+        let rendered = {
+            let _render_scope = perf::scope("cli.dicom_to_render.render_all_frames");
+            render_all_dicom_frames(&object, to_render_output_format(format), &options)?
+        };
+        verbose_log(cli, format!("Rendered {} frame(s)", rendered.len()));
+        write_multi_frame_outputs(output_path, format, rendered)?;
+        return Ok(());
+    }
+
+    let rendered = {
+        let _render_scope = perf::scope("cli.dicom_to_render.render_single_frame");
+        render_dicom_frame(&object, to_render_output_format(format), &options)?
+    };
+    verbose_log(
+        cli,
+        format!(
+            "Rendered frame to {}x{} {}-sample output",
+            rendered.width, rendered.height, rendered.samples_per_pixel
+        ),
+    );
+    fs::write(output_path, rendered.bytes)?;
+    Ok(())
+}
+
+/// The `RenderPipelineOptions` the CLI's rendering flags describe, validated.
+fn render_options_from_cli(cli: &Cli) -> Result<RenderPipelineOptions, Box<dyn std::error::Error>> {
     let bounding_boxes = cli
         .redact_box
         .iter()
@@ -2539,71 +2724,155 @@ fn run_dicom_to_render_with_object(
         show_overlays: !cli.no_overlays,
         overlay_index: cli.overlay_index,
         overlay_color,
+        region: parse_region_flag(cli)?,
     };
+    Ok(options)
+}
 
-    if format == RenderFormat::Mpeg4 {
-        if cli.render_frame != 0 {
+/// `--region X,Y,W,H`, parsed.
+fn parse_region_flag(cli: &Cli) -> Result<Option<Region>, io::Error> {
+    cli.region
+        .as_deref()
+        .map(|text| {
+            text.parse::<Region>().map_err(|error| {
+                io::Error::new(ErrorKind::InvalidInput, format!("--region: {error}"))
+            })
+        })
+        .transpose()
+}
+
+/// Whether a whole slide image should be stitched rather than rendered tile by tile: the
+/// default for a single-image output, unless --no-wsi-stitch, --render-frame N (N > 0) or
+/// --render-all-frames asks for individual frames.
+fn wsi_stitch_wanted(cli: &Cli) -> bool {
+    cli.wsi || (!cli.no_wsi_stitch && cli.render_frame == 0 && !cli.render_all_frames)
+}
+
+/// The --wsi-* flags only mean something when a slide is stitched.
+fn reject_wsi_only_flags(cli: &Cli) -> Result<(), io::Error> {
+    for (flag, present) in [
+        ("--wsi-level", cli.wsi_level.is_some()),
+        ("--wsi-focal-plane", cli.wsi_focal_plane.is_some()),
+        ("--wsi-optical-path", cli.wsi_optical_path.is_some()),
+        ("--wsi-background", cli.wsi_background.is_some()),
+    ] {
+        if present {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
-                "MPEG4 rendering always uses all frames; --render-frame must be 0",
-            )
-            .into());
+                format!("{flag} is only valid when stitching a whole slide image (VL Whole Slide Microscopy input rendered to PNG/JPEG/raw)"),
+            ));
         }
-
-        let fps = cli
-            .render_fps
-            .or_else(|| default_render_fps_from_dicom(&object))
-            .unwrap_or(24.0);
-
-        verbose_log(cli, format!("Using MPEG4 frame rate: {fps}"));
-        {
-            let _mpeg_scope = perf::scope("cli.dicom_to_render.write_mpeg4");
-            write_dicom_video(&object, output_path, &options, fps)?;
-        }
-        return Ok(());
     }
+    Ok(())
+}
 
-    if cli.render_fps.is_some() {
+fn wsi_options_from_cli(
+    cli: &Cli,
+    render: RenderPipelineOptions,
+) -> Result<WsiRenderOptions, io::Error> {
+    if cli.no_wsi_stitch && cli.wsi {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
-            "--render-fps is only valid for MPEG4 output",
-        )
-        .into());
+            "--no-wsi-stitch can't be combined with --wsi",
+        ));
     }
+    let background_color = cli
+        .wsi_background
+        .as_deref()
+        .map(parse_redact_color)
+        .transpose()?
+        .unwrap_or([255, 255, 255]);
+    Ok(WsiRenderOptions {
+        render,
+        background_color,
+        level: cli.wsi_level,
+        focal_plane_index: cli.wsi_focal_plane.unwrap_or(0),
+        optical_path_index: cli.wsi_optical_path.unwrap_or(0),
+        ..Default::default()
+    })
+}
 
-    let has_scale = cli.scale_max_size.is_some();
-    let has_output = cli.output_width.is_some() || cli.output_height.is_some();
-    if has_scale && has_output {
-        return Err(io::Error::new(
-            ErrorKind::InvalidInput,
-            "--scale-max-size cannot be combined with --output-width/--output-height",
-        )
-        .into());
-    }
-
-    if cli.render_all_frames {
-        let rendered = {
-            let _render_scope = perf::scope("cli.dicom_to_render.render_all_frames");
-            render_all_dicom_frames(&object, to_render_output_format(format), &options)?
-        };
-        verbose_log(cli, format!("Rendered {} frame(s)", rendered.len()));
-        write_multi_frame_outputs(output_path, format, rendered)?;
-        return Ok(());
-    }
-
-    let rendered = {
-        let _render_scope = perf::scope("cli.dicom_to_render.render_single_frame");
-        render_dicom_frame(&object, to_render_output_format(format), &options)?
-    };
+fn write_wsi_output(
+    cli: &Cli,
+    output_path: &Path,
+    rendered: WsiRenderOutput,
+) -> Result<(), Box<dyn std::error::Error>> {
     verbose_log(
         cli,
         format!(
-            "Rendered frame to {}x{} {}-sample output",
-            rendered.width, rendered.height, rendered.samples_per_pixel
+            "Stitched WSI level {} ({}x{}, downsample {:.3}, {}) region {},{},{}x{} (level region {},{},{}x{}) from {} tile(s) to {}x{} output",
+            rendered.level.index,
+            rendered.level.total_columns,
+            rendered.level.total_rows,
+            rendered.level.downsample,
+            rendered.level.dimension_organization.as_str(),
+            rendered.region.x,
+            rendered.region.y,
+            rendered.region.width,
+            rendered.region.height,
+            rendered.level_region.x,
+            rendered.level_region.y,
+            rendered.level_region.width,
+            rendered.level_region.height,
+            rendered.tiles_decoded,
+            rendered.frame.width,
+            rendered.frame.height
         ),
     );
-    fs::write(output_path, rendered.bytes)?;
+    fs::write(output_path, rendered.frame.bytes)?;
     Ok(())
+}
+
+/// `--wsi` entry point: `inputs` are the levels of one slide's pyramid; renders the stitched
+/// region from the best-matching level (reading only that level's file in full).
+fn run_wsi(
+    cli: &Cli,
+    inputs: &[PathBuf],
+    output_path: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _scope = perf::scope("cli.run_wsi");
+    for (flag, present) in [
+        ("--filter", !cli.filter.is_empty()),
+        ("--transfer-syntax", cli.transfer_syntax.is_some()),
+        ("--set", !cli.set.is_empty()),
+        ("--remove", !cli.remove.is_empty()),
+        ("--render-all-frames", cli.render_all_frames),
+        ("--render-fps", cli.render_fps.is_some()),
+        ("--no-wsi-stitch", cli.no_wsi_stitch),
+    ] {
+        if present {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("{flag} is not valid with --wsi"),
+            )
+            .into());
+        }
+    }
+    if inputs.is_empty() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "--wsi requires at least one whole slide image file as input",
+        )
+        .into());
+    }
+    let format = resolve_render_format(cli, output_path)?;
+    if !matches!(
+        format,
+        RenderFormat::Png | RenderFormat::Jpeg | RenderFormat::Raw
+    ) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "--wsi output must be PNG, JPEG or raw",
+        )
+        .into());
+    }
+    let options = wsi_options_from_cli(cli, render_options_from_cli(cli)?)?;
+    verbose_log(
+        cli,
+        format!("Stitching WSI from {} pyramid level file(s)", inputs.len()),
+    );
+    let rendered = render_wsi_files(inputs, to_render_output_format(format), &options)?;
+    write_wsi_output(cli, output_path, rendered)
 }
 
 /// `--mpr` entry point: builds one volume from `inputs`, resolves the requested cut plane
@@ -2783,6 +3052,7 @@ fn run_mpr(
             ("--mpr-projection", cli.mpr_projection.is_some()),
             ("--output-width", cli.output_width.is_some()),
             ("--output-height", cli.output_height.is_some()),
+            ("--region", cli.region.is_some()),
         ] {
             if present {
                 return Err(io::Error::new(
@@ -2829,6 +3099,31 @@ fn run_mpr(
         )
         .into());
     }
+
+    // --region picks a sub-rectangle of that output_width x output_height plane grid: move the
+    // plane center onto the region's center and shrink the grid to it, so only the region's
+    // pixels are sampled (same spacing/orientation; depth offsets stay along the normal).
+    let (base_origin, output_width, output_height) = match parse_region_flag(cli)? {
+        Some(region) => {
+            let full = PlaneParams {
+                origin: base_origin,
+                row_dir,
+                col_dir,
+                output_width,
+                output_height,
+                spacing_mm,
+                window_center: cli.window_center,
+                window_width: cli.window_width,
+                interpolation: Interpolation::Trilinear,
+                slab_thickness_mm,
+                slab_projection,
+            };
+            let cropped = plane_params_for_region(&full, &region)
+                .map_err(|error| io::Error::new(ErrorKind::InvalidInput, error.to_string()))?;
+            (cropped.origin, cropped.output_width, cropped.output_height)
+        }
+        None => (base_origin, output_width, output_height),
+    };
 
     verbose_log(
         cli,
@@ -4143,6 +4438,7 @@ mod tests {
             set: Vec::new(),
             remove: Vec::new(),
             render_frame: 0,
+            region: None,
             no_modality_lut: false,
             no_voi_lut: false,
             no_icc_profile: false,
@@ -4171,6 +4467,12 @@ mod tests {
             mpr_thickness: None,
             mpr_projection: None,
             texture_max_dim: None,
+            wsi: false,
+            wsi_level: None,
+            wsi_focal_plane: None,
+            wsi_optical_path: None,
+            wsi_background: None,
+            no_wsi_stitch: false,
             texture_compression: None,
             histogram: false,
             histogram_bins: 256,
@@ -5558,5 +5860,164 @@ mod tests {
             .to_string();
         assert!(error.contains("File ID"), "{error}");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn wsi_fixture(name: &str) -> PathBuf {
+        fixture_path("wsi_synth").join(name)
+    }
+
+    fn png_size(path: &Path) -> (u32, u32) {
+        let image = image::open(path).unwrap();
+        (image.width(), image.height())
+    }
+
+    #[test]
+    fn parses_region_and_wsi_flags() {
+        let matches = Cli::command()
+            .try_get_matches_from([
+                "dcmnorm",
+                "--region",
+                "-10,20,300,200",
+                "--wsi",
+                "--wsi-level",
+                "1",
+                "--wsi-focal-plane",
+                "2",
+                "--wsi-optical-path",
+                "0",
+                "--wsi-background",
+                "#102030",
+                "l0.dcm",
+                "l1.dcm",
+                "out.png",
+            ])
+            .unwrap();
+        let cli = Cli::from_arg_matches(&matches).unwrap().finalize();
+        assert_eq!(cli.region.as_deref(), Some("-10,20,300,200"));
+        assert!(cli.wsi);
+        assert_eq!(cli.wsi_level, Some(1));
+        assert_eq!(cli.wsi_focal_plane, Some(2));
+        assert_eq!(cli.wsi_optical_path, Some(0));
+        assert_eq!(cli.wsi_background.as_deref(), Some("#102030"));
+        assert_eq!(
+            super::parse_region_flag(&cli).unwrap(),
+            Some(super::Region::new(-10, 20, 300, 200))
+        );
+    }
+
+    #[test]
+    fn render_region_crops_before_scaling() {
+        let object = read_dicom_file(fixture_path("mr.dcm")).unwrap();
+        let mut cli = base_cli();
+        let output_path = temp_output_path("region-scale").with_extension("png");
+        cli.output = Some(output_path.clone());
+        cli.region = Some("100,200,200,100".to_string());
+        cli.scale_max_size = Some(400);
+        run_dicom_to_render_with_object(&cli, object).unwrap();
+        assert_eq!(png_size(&output_path), (400, 200));
+        fs::remove_file(&output_path).ok();
+
+        let object = read_dicom_file(fixture_path("mr.dcm")).unwrap();
+        let mut cli = base_cli();
+        cli.output = Some(output_path.clone());
+        cli.region = Some("600,0,10,10".to_string());
+        let error = run_dicom_to_render_with_object(&cli, object)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("outside"), "{error}");
+
+        let mut cli = base_cli();
+        cli.region = Some("1,2,3".to_string());
+        assert!(super::parse_region_flag(&cli).is_err());
+    }
+
+    #[test]
+    fn render_stitches_a_single_whole_slide_file_unless_asked_for_tiles() {
+        let mut cli = base_cli();
+        let output_path = temp_output_path("wsi-stitch").with_extension("png");
+        cli.output = Some(output_path.clone());
+        let object = read_dicom_file(wsi_fixture("sparse_native.dcm")).unwrap();
+        run_dicom_to_render_with_object(&cli, object).unwrap();
+        assert_eq!(png_size(&output_path), (520, 330));
+        let stitched = image::open(&output_path).unwrap().to_rgb8();
+        // Tile (1, 1) is missing: background white by default, or --wsi-background.
+        assert_eq!(stitched.get_pixel(200, 200).0, [255, 255, 255]);
+        assert_eq!(stitched.get_pixel(10, 20).0, [10, 20, 3]);
+
+        cli.wsi_background = Some("1,2,3".to_string());
+        cli.region = Some("128,128,10,10".to_string());
+        let object = read_dicom_file(wsi_fixture("sparse_native.dcm")).unwrap();
+        run_dicom_to_render_with_object(&cli, object).unwrap();
+        let roi = image::open(&output_path).unwrap().to_rgb8();
+        assert_eq!(roi.dimensions(), (10, 10));
+        assert_eq!(roi.get_pixel(0, 0).0, [1, 2, 3]);
+
+        let mut tiles = base_cli();
+        tiles.output = Some(output_path.clone());
+        tiles.no_wsi_stitch = true;
+        let object = read_dicom_file(wsi_fixture("sparse_native.dcm")).unwrap();
+        run_dicom_to_render_with_object(&tiles, object).unwrap();
+        assert_eq!(png_size(&output_path), (128, 128));
+
+        // --wsi-* flags are rejected for non-WSI input.
+        let mut wrong = base_cli();
+        wrong.output = Some(output_path.clone());
+        wrong.wsi_level = Some(1);
+        let object = read_dicom_file(fixture_path("mr.dcm")).unwrap();
+        assert!(run_dicom_to_render_with_object(&wrong, object).is_err());
+        fs::remove_file(&output_path).ok();
+    }
+
+    #[test]
+    fn run_wsi_picks_the_pyramid_level_for_the_output_size() {
+        let inputs = vec![
+            wsi_fixture("pyramid_l1_jpeg.dcm"),
+            wsi_fixture("pyramid_l2_native.dcm"),
+            wsi_fixture("pyramid_l0_jpeg.dcm"),
+        ];
+        let mut cli = base_cli();
+        cli.wsi = true;
+        cli.region = Some("800,600,200,150".to_string());
+        cli.output_width = Some(100);
+        let output_path = temp_output_path("wsi-pyramid").with_extension("png");
+        super::run_wsi(&cli, &inputs, &output_path).unwrap();
+        assert_eq!(png_size(&output_path), (100, 75));
+        // The green marker (base 900..964 x 680..740) at ~(50..82, 40..70).
+        let image = image::open(&output_path).unwrap().to_rgb8();
+        let [r, g, b] = image.get_pixel(66, 55).0;
+        assert!(r < 30 && g > 170 && b < 30, "{:?}", [r, g, b]);
+
+        cli.render_all_frames = true;
+        assert!(super::run_wsi(&cli, &inputs, &output_path).is_err());
+        fs::remove_file(&output_path).ok();
+    }
+
+    #[test]
+    fn run_mpr_region_renders_a_sub_rectangle_of_the_plane() {
+        let paths = write_synthetic_ct_series_with_varying_intercept_for_cli(4, 1.0);
+        let mut cli = base_cli();
+        cli.mpr = Some("axial".to_string());
+        cli.output_type = Some(OutputType::Raw);
+        cli.window_center = Some(500.0);
+        cli.window_width = Some(4000.0);
+        let full_output = temp_output_path("mpr-region-full").with_extension("raw");
+        run_mpr(&cli, &paths, &full_output).unwrap();
+        let full = fs::read(&full_output).unwrap();
+        assert_eq!(full.len(), 512 * 512);
+
+        cli.region = Some("100,50,64,32".to_string());
+        let region_output = temp_output_path("mpr-region-roi").with_extension("raw");
+        run_mpr(&cli, &paths, &region_output).unwrap();
+        let roi = fs::read(&region_output).unwrap();
+        assert_eq!(roi.len(), 64 * 32);
+        for row in 0..32usize {
+            for col in 0..64usize {
+                let expected = full[(row + 50) * 512 + col + 100];
+                assert!(roi[row * 64 + col].abs_diff(expected) <= 1, "({col},{row})");
+            }
+        }
+        for path in paths.iter().chain([&full_output, &region_output]) {
+            fs::remove_file(path).ok();
+        }
     }
 }
