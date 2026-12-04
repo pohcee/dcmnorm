@@ -228,6 +228,13 @@ export declare function datasetWrite(document: Buffer, sourcePath?: string | und
  * One file of the File-set for `writeDicomdir`: its File ID plus its header, either as DICOM
  * JSON (`json`) or a file to read it from (`path`; pixel data isn't loaded).
  */
+/**
+ * Describes the pyramid formed by whole slide image files (reading headers only): the levels,
+ * base first, with their total pixel matrix and tile sizes, organization, focal planes and
+ * optical paths. LABEL/OVERVIEW images among several inputs are skipped.
+ */
+export declare function describeWsi(filePaths: Array<string>): Promise<unknown>
+
 export interface DicomdirEntry {
   /**
    * File ID components, e.g. `["DICOM", "ST000001", "SE000001", "IM000001"]`: 1-8
@@ -594,6 +601,7 @@ export interface NativeRenderParams {
   showOverlays?: boolean
   overlayIndex?: number
   overlayColor?: string
+  region?: RenderRegion
 }
 
 /** What a `dataset*` call resolves to: `error`, or one of the payloads. */
@@ -680,6 +688,11 @@ export interface ReformatPlaneOptions {
    * intensity projection), 'minip' (minimum intensity projection), or 'average'.
    */
   slabProjection?: string
+  /**
+   * Reformat only this rectangle of the `outputWidth` x `outputHeight` plane grid (same
+   * spacing and orientation; the result is the region's size). Clamped to the grid.
+   */
+  region?: RenderRegion
 }
 
 /**
@@ -876,8 +889,14 @@ export interface RenderFrameOptions {
    * transparently to the ordinary render when any condition isn't met - `RenderedFrame.
    * passthrough` tells the caller which path was actually taken. Defaults to `false`
    * (unset/omitted callers get byte-for-byte identical behavior to before this option existed).
+   * Ignored when `region` is set.
    */
   passthrough?: boolean
+  /**
+   * Render only this rectangle of the frame (source pixels), before `outputWidth`/
+   * `outputHeight` scaling. Clamped to the frame; an empty or fully outside region rejects.
+   */
+  region?: RenderRegion
 }
 
 /**
@@ -893,6 +912,70 @@ export interface RenderMovieOptions {
   windowWidth?: number
   /** Defaults to 24 (matching the CLI's default when the DICOM file itself specifies no frame rate). */
   fps?: number
+  /** Render only this rectangle of every frame (source pixels), before scaling. */
+  region?: RenderRegion
+}
+
+/**
+ * A rectangle in source pixel coordinates (`x`/`y` top-left, may be negative; `width`/`height`
+ * positive). Mirrors `dcmnorm::dicom_io::Region`.
+ */
+export interface RenderRegion {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface RenderedWsi {
+  mimeType: string
+  width: number
+  height: number
+  data: Buffer
+  /** The pyramid level the pixels came from. */
+  level: WsiLevel
+  /** The rendered region in base level pixels (after clamping). */
+  region: RenderRegion
+  /** The same region in the chosen level's pixels. */
+  levelRegion: RenderRegion
+  tilesDecoded: number
+}
+
+/**
+ * Stitches a VL Whole Slide Microscopy image (TILED_FULL or TILED_SPARSE) into one JPEG/PNG:
+ * the whole slide or `options.region` (base level pixels), optionally downsampled. Pass every
+ * pyramid level file of the slide (same series, any order) to render from the level that best
+ * matches the requested output size - only that file is read in full, and only the tiles
+ * intersecting the region are decoded. Mirrors `dcmnorm --wsi --region ... level*.dcm out.jpg`.
+ */
+export declare function renderWsi(filePaths: Array<string>, options?: RenderWsiOptions | undefined | null): Promise<unknown>
+
+export interface RenderWsiOptions {
+  /** 'jpeg' (default) or 'png'. */
+  format?: string
+  jpegQuality?: number
+  /**
+   * Region of the slide in BASE level pixels; defaults to the whole slide. Clamped to the
+   * total pixel matrix; an empty or fully outside region rejects.
+   */
+  region?: RenderRegion
+  outputWidth?: number
+  outputHeight?: number
+  /** Scale so the longer side is this many pixels (not with outputWidth/outputHeight). */
+  scaleMaxSize?: number
+  /** Fill for positions no tile covers, as `"#RRGGBB"` or `"R,G,B"`. Defaults to white. */
+  backgroundColor?: string
+  /** Force a pyramid level (`WsiLevel.index`) instead of picking it from the output size. */
+  level?: number
+  /** 0-based focal plane. Defaults to 0. */
+  focalPlane?: number
+  /** 0-based optical path, in OpticalPathSequence order. Defaults to 0. */
+  opticalPath?: number
+  /** Refuse outputs over this many pixels. Defaults to 100 million. */
+  maxOutputPixels?: number
+  /** Monochrome slides only: an explicit window (default: the full BitsStored range). */
+  windowCenter?: number
+  windowWidth?: number
 }
 
 /**
@@ -1085,6 +1168,33 @@ export interface TranslationEstimate {
 
 /** The dictionary VR of a tag, or null. */
 export declare function vrOf(tag: number): string | null
+
+/** One pyramid level of a whole slide image. Mirrors `dcmnorm::dicom_io::WsiLevelInfo`. */
+export interface WsiLevel {
+  /** 0 is the base (largest) level. */
+  index: number
+  /** Position of this file in the `filePaths` given. */
+  inputIndex: number
+  totalColumns: number
+  totalRows: number
+  tileColumns: number
+  tileRows: number
+  numberOfFrames: number
+  /** 'TILED_FULL' or 'TILED_SPARSE'. */
+  dimensionOrganization: string
+  focalPlanes: number
+  opticalPaths: number
+  samplesPerPixel: number
+  photometricInterpretation: string
+  transferSyntaxUid: string
+  imageType: Array<string>
+  sopInstanceUid?: string
+  seriesInstanceUid?: string
+  /** `[row spacing, column spacing]` in mm, when the file has PixelMeasures. */
+  pixelSpacingMm?: Array<number>
+  /** Base level columns / this level's columns. */
+  downsample: number
+}
 
 /**
  * Writes a DICOMDIR (Media Storage Directory, Explicit VR Little Endian) for a File-set:

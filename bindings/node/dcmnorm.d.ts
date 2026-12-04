@@ -157,6 +157,8 @@ export interface RenderParams {
   showOverlays?: boolean;
   overlayIndex?: number;
   overlayColor?: string;
+  /** Render only this rectangle of the frame (source pixels), before outputWidth/outputHeight. */
+  region?: { x: number; y: number; width: number; height: number };
 }
 
 export interface RenderedPixels {

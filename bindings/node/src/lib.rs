@@ -10,20 +10,22 @@ use napi_derive::napi;
 use dcmnorm::dicom_io::{
     apply_filter_to_object, build_spatial_registration as dcm_build_spatial_registration,
     build_volume as dcm_build_volume, compute_frame_histogram as dcm_compute_frame_histogram,
-    compute_instance_histograms as dcm_compute_instance_histograms, dicom_file_to_json,
-    echo_scu as dcm_echo_scu, estimate_translation as dcm_estimate_translation,
-    find_scu as dcm_find_scu, move_scu as dcm_move_scu,
-    pack_dicom_frame_stack_texture as dcm_pack_dicom_frame_stack_texture,
+    compute_instance_histograms as dcm_compute_instance_histograms,
+    describe_wsi_files as dcm_describe_wsi_files, dicom_file_to_json, echo_scu as dcm_echo_scu,
+    estimate_translation as dcm_estimate_translation, find_scu as dcm_find_scu,
+    move_scu as dcm_move_scu, pack_dicom_frame_stack_texture as dcm_pack_dicom_frame_stack_texture,
     pack_dicom_frame_texture as dcm_pack_dicom_frame_texture,
     pack_dicom_rgb_frame_stack_texture as dcm_pack_dicom_rgb_frame_stack_texture,
     pack_dicom_rgb_frame_texture as dcm_pack_dicom_rgb_frame_texture,
     pack_volume_texture as dcm_pack_volume_texture, parse_attribute_override,
-    parse_filter_requests, parse_tag_key, probe_dicom_file_for_sop_class_uid,
-    read_dcmnorm_object_for_filter, read_dicom_file, read_dicom_file_for_frame,
-    read_dicom_json_with_options, read_spatial_registration as dcm_read_spatial_registration,
+    parse_filter_requests, parse_tag_key, plane_params_for_region as dcm_plane_params_for_region,
+    probe_dicom_file_for_sop_class_uid, read_dcmnorm_object_for_filter, read_dicom_file,
+    read_dicom_file_for_frame, read_dicom_json_with_options,
+    read_spatial_registration as dcm_read_spatial_registration,
     reformat_plane as dcm_reformat_plane, register_rigid as dcm_register_rigid, remove_attribute,
-    remove_private_tags_inplace, render_dicom_frame as dcm_render_dicom_frame, set_attribute,
-    start_scp as dcm_start_scp, store_scu as dcm_store_scu, transcode_dicom_file,
+    remove_private_tags_inplace, render_dicom_frame as dcm_render_dicom_frame,
+    render_wsi_files as dcm_render_wsi_files, set_attribute, start_scp as dcm_start_scp,
+    store_scu as dcm_store_scu, transcode_dicom_file,
     try_extract_passthrough_jpeg_frame as dcm_try_extract_passthrough_jpeg_frame,
     write_dicom_bytes as dcm_write_dicom_bytes, write_dicom_file, write_dicom_json_with_options,
     write_dicom_video as dcm_write_dicom_video, write_dicomdir as dcm_write_dicomdir,
@@ -35,12 +37,13 @@ use dcmnorm::dicom_io::{
     Initialization as DcmInitialization, Interpolation as DcmInterpolation,
     MaskMode as DcmMaskMode, MetricChoice as DcmMetricChoice, MoveScuOptions as DcmMoveScuOptions,
     OverlaySummary as DcmOverlaySummary, PlaneParams as DcmPlaneParams,
-    QueryRetrieveLevel as DcmQueryRetrieveLevel, RegistrationOptions as DcmRegistrationOptions,
-    RenderOutputFormat as DcmRenderOutputFormat, RenderPipelineOptions as DcmRenderPipelineOptions,
-    ScpHandlers as DcmScpHandlers, ScpOptions as DcmScpOptions,
-    SlabProjection as DcmSlabProjection, StoreScuOptions as DcmStoreScuOptions,
-    TextureCompression as DcmTextureCompression, TextureMeta as DcmTextureMeta,
-    TranslationOptions as DcmTranslationOptions, Volume as DcmVolume,
+    QueryRetrieveLevel as DcmQueryRetrieveLevel, Region as DcmRegion,
+    RegistrationOptions as DcmRegistrationOptions, RenderOutputFormat as DcmRenderOutputFormat,
+    RenderPipelineOptions as DcmRenderPipelineOptions, ScpHandlers as DcmScpHandlers,
+    ScpOptions as DcmScpOptions, SlabProjection as DcmSlabProjection,
+    StoreScuOptions as DcmStoreScuOptions, TextureCompression as DcmTextureCompression,
+    TextureMeta as DcmTextureMeta, TranslationOptions as DcmTranslationOptions,
+    Volume as DcmVolume, WsiLevelInfo as DcmWsiLevelInfo, WsiRenderOptions as DcmWsiRenderOptions,
 };
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 
@@ -1415,7 +1418,39 @@ pub struct RenderFrameOptions {
     /// transparently to the ordinary render when any condition isn't met - `RenderedFrame.
     /// passthrough` tells the caller which path was actually taken. Defaults to `false`
     /// (unset/omitted callers get byte-for-byte identical behavior to before this option existed).
+    /// Ignored when `region` is set.
     pub passthrough: Option<bool>,
+    /// Render only this rectangle of the frame (source pixels), before `outputWidth`/
+    /// `outputHeight` scaling. Clamped to the frame; an empty or fully outside region rejects.
+    pub region: Option<RenderRegion>,
+}
+
+/// A rectangle in source pixel coordinates (`x`/`y` top-left, may be negative; `width`/`height`
+/// positive). Mirrors `dcmnorm::dicom_io::Region`.
+#[napi(object)]
+#[derive(Clone, Copy, Debug)]
+pub struct RenderRegion {
+    pub x: i64,
+    pub y: i64,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl From<RenderRegion> for DcmRegion {
+    fn from(value: RenderRegion) -> Self {
+        DcmRegion::new(value.x, value.y, value.width, value.height)
+    }
+}
+
+impl From<DcmRegion> for RenderRegion {
+    fn from(value: DcmRegion) -> Self {
+        RenderRegion {
+            x: value.x,
+            y: value.y,
+            width: value.width,
+            height: value.height,
+        }
+    }
 }
 
 /// Mirrors `dcmnorm::dicom_io::OverlaySummary` for the JS side.
@@ -1544,7 +1579,7 @@ impl Task for RenderFrameTask {
             let frame_index = self.options.frame_index.unwrap_or(0) as usize;
             let object = read_dicom_file_for_single_frame(&self.file_path, frame_index)?;
 
-            if self.options.passthrough.unwrap_or(false) {
+            if self.options.passthrough.unwrap_or(false) && self.options.region.is_none() {
                 if let Some(frame) = dcm_try_extract_passthrough_jpeg_frame(&object, frame_index)
                     .map_err(to_napi_err)?
                 {
@@ -1576,6 +1611,7 @@ impl Task for RenderFrameTask {
                 show_overlays,
                 overlay_index,
                 overlay_color,
+                region: self.options.region.map(DcmRegion::from),
                 ..Default::default()
             };
             let rendered =
@@ -1623,6 +1659,8 @@ pub struct RenderMovieOptions {
     pub window_width: Option<f64>,
     /// Defaults to 24 (matching the CLI's default when the DICOM file itself specifies no frame rate).
     pub fps: Option<f64>,
+    /// Render only this rectangle of every frame (source pixels), before scaling.
+    pub region: Option<RenderRegion>,
 }
 
 #[napi(object)]
@@ -1648,6 +1686,7 @@ impl Task for RenderMovieTask {
                 window_width: self.options.window_width,
                 output_width: self.options.output_width,
                 output_height: self.options.output_height,
+                region: self.options.region.map(DcmRegion::from),
                 ..Default::default()
             };
             let fps = self.options.fps.unwrap_or(24.0);
@@ -1684,6 +1723,215 @@ pub fn render_movie(
     AsyncTask::new(RenderMovieTask {
         file_path: PathBuf::from(file_path),
         options: options.unwrap_or_default(),
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Whole slide images (VL Whole Slide Microscopy): describeWsi / renderWsi
+// ---------------------------------------------------------------------------------------------
+
+/// One pyramid level of a whole slide image. Mirrors `dcmnorm::dicom_io::WsiLevelInfo`.
+#[napi(object)]
+pub struct WsiLevel {
+    /// 0 is the base (largest) level.
+    pub index: u32,
+    /// Position of this file in the `filePaths` given.
+    pub input_index: u32,
+    pub total_columns: u32,
+    pub total_rows: u32,
+    pub tile_columns: u32,
+    pub tile_rows: u32,
+    pub number_of_frames: u32,
+    /// 'TILED_FULL' or 'TILED_SPARSE'.
+    pub dimension_organization: String,
+    pub focal_planes: u32,
+    pub optical_paths: u32,
+    pub samples_per_pixel: u32,
+    pub photometric_interpretation: String,
+    pub transfer_syntax_uid: String,
+    pub image_type: Vec<String>,
+    pub sop_instance_uid: Option<String>,
+    pub series_instance_uid: Option<String>,
+    /// `[row spacing, column spacing]` in mm, when the file has PixelMeasures.
+    pub pixel_spacing_mm: Option<Vec<f64>>,
+    /// Base level columns / this level's columns.
+    pub downsample: f64,
+}
+
+impl From<DcmWsiLevelInfo> for WsiLevel {
+    fn from(value: DcmWsiLevelInfo) -> Self {
+        WsiLevel {
+            index: value.index as u32,
+            input_index: value.input_index as u32,
+            total_columns: value.total_columns,
+            total_rows: value.total_rows,
+            tile_columns: value.tile_columns,
+            tile_rows: value.tile_rows,
+            number_of_frames: value.number_of_frames as u32,
+            dimension_organization: value.dimension_organization.as_str().to_owned(),
+            focal_planes: value.focal_planes as u32,
+            optical_paths: value.optical_paths as u32,
+            samples_per_pixel: u32::from(value.samples_per_pixel),
+            photometric_interpretation: value.photometric_interpretation,
+            transfer_syntax_uid: value.transfer_syntax_uid,
+            image_type: value.image_type,
+            sop_instance_uid: value.sop_instance_uid,
+            series_instance_uid: value.series_instance_uid,
+            pixel_spacing_mm: value.pixel_spacing_mm.map(|spacing| spacing.to_vec()),
+            downsample: value.downsample,
+        }
+    }
+}
+
+#[napi(object)]
+#[derive(Default)]
+pub struct RenderWsiOptions {
+    /// 'jpeg' (default) or 'png'.
+    pub format: Option<String>,
+    pub jpeg_quality: Option<u32>,
+    /// Region of the slide in BASE level pixels; defaults to the whole slide. Clamped to the
+    /// total pixel matrix; an empty or fully outside region rejects.
+    pub region: Option<RenderRegion>,
+    pub output_width: Option<u32>,
+    pub output_height: Option<u32>,
+    /// Scale so the longer side is this many pixels (not with outputWidth/outputHeight).
+    pub scale_max_size: Option<u32>,
+    /// Fill for positions no tile covers, as `"#RRGGBB"` or `"R,G,B"`. Defaults to white.
+    pub background_color: Option<String>,
+    /// Force a pyramid level (`WsiLevel.index`) instead of picking it from the output size.
+    pub level: Option<u32>,
+    /// 0-based focal plane. Defaults to 0.
+    pub focal_plane: Option<u32>,
+    /// 0-based optical path, in OpticalPathSequence order. Defaults to 0.
+    pub optical_path: Option<u32>,
+    /// Refuse outputs over this many pixels. Defaults to 100 million.
+    pub max_output_pixels: Option<f64>,
+    /// Monochrome slides only: an explicit window (default: the full BitsStored range).
+    pub window_center: Option<f64>,
+    pub window_width: Option<f64>,
+}
+
+#[napi(object)]
+pub struct RenderedWsi {
+    pub mime_type: String,
+    pub width: u32,
+    pub height: u32,
+    pub data: Buffer,
+    /// The pyramid level the pixels came from.
+    pub level: WsiLevel,
+    /// The rendered region in base level pixels (after clamping).
+    pub region: RenderRegion,
+    /// The same region in the chosen level's pixels.
+    pub level_region: RenderRegion,
+    pub tiles_decoded: u32,
+}
+
+pub struct RenderWsiTask {
+    file_paths: Vec<PathBuf>,
+    options: RenderWsiOptions,
+}
+
+impl Task for RenderWsiTask {
+    type Output = RenderedWsi;
+    type JsValue = RenderedWsi;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            let (format, mime_type) = parse_render_output_format(self.options.format.as_deref())?;
+            let background_color = self
+                .options
+                .background_color
+                .as_deref()
+                .map(parse_render_color)
+                .transpose()?
+                .unwrap_or([255, 255, 255]);
+            let options = DcmWsiRenderOptions {
+                render: DcmRenderPipelineOptions {
+                    region: self.options.region.map(DcmRegion::from),
+                    output_width: self.options.output_width,
+                    output_height: self.options.output_height,
+                    scale_max_size: self.options.scale_max_size,
+                    window_center: self.options.window_center,
+                    window_width: self.options.window_width,
+                    jpeg_quality: self.options.jpeg_quality.unwrap_or(90) as u8,
+                    ..Default::default()
+                },
+                background_color,
+                level: self.options.level.map(|level| level as usize),
+                focal_plane_index: self.options.focal_plane.unwrap_or(0) as usize,
+                optical_path_index: self.options.optical_path.unwrap_or(0) as usize,
+                max_output_pixels: self
+                    .options
+                    .max_output_pixels
+                    .map(|value| value.max(0.0) as u64)
+                    .unwrap_or(dcmnorm::dicom_io::DEFAULT_WSI_MAX_OUTPUT_PIXELS),
+            };
+            let rendered =
+                dcm_render_wsi_files(&self.file_paths, format, &options).map_err(to_napi_err)?;
+            Ok(RenderedWsi {
+                mime_type: mime_type.to_owned(),
+                width: u32::from(rendered.frame.width),
+                height: u32::from(rendered.frame.height),
+                data: rendered.frame.bytes.into(),
+                level: rendered.level.into(),
+                region: rendered.region.into(),
+                level_region: rendered.level_region.into(),
+                tiles_decoded: rendered.tiles_decoded as u32,
+            })
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+/// Stitches a VL Whole Slide Microscopy image (TILED_FULL or TILED_SPARSE) into one JPEG/PNG:
+/// the whole slide or `options.region` (base level pixels), optionally downsampled. Pass every
+/// pyramid level file of the slide (same series, any order) to render from the level that best
+/// matches the requested output size - only that file is read in full, and only the tiles
+/// intersecting the region are decoded. Mirrors `dcmnorm --wsi --region ... level*.dcm out.jpg`.
+#[napi]
+pub fn render_wsi(
+    file_paths: Vec<String>,
+    options: Option<RenderWsiOptions>,
+) -> AsyncTask<RenderWsiTask> {
+    AsyncTask::new(RenderWsiTask {
+        file_paths: file_paths.into_iter().map(PathBuf::from).collect(),
+        options: options.unwrap_or_default(),
+    })
+}
+
+pub struct DescribeWsiTask {
+    file_paths: Vec<PathBuf>,
+}
+
+impl Task for DescribeWsiTask {
+    type Output = Vec<WsiLevel>;
+    type JsValue = Vec<WsiLevel>;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            Ok(dcm_describe_wsi_files(&self.file_paths)
+                .map_err(to_napi_err)?
+                .into_iter()
+                .map(WsiLevel::from)
+                .collect())
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+/// Describes the pyramid formed by whole slide image files (reading headers only): the levels,
+/// base first, with their total pixel matrix and tile sizes, organization, focal planes and
+/// optical paths. LABEL/OVERVIEW images among several inputs are skipped.
+#[napi]
+pub fn describe_wsi(file_paths: Vec<String>) -> AsyncTask<DescribeWsiTask> {
+    AsyncTask::new(DescribeWsiTask {
+        file_paths: file_paths.into_iter().map(PathBuf::from).collect(),
     })
 }
 
@@ -1872,6 +2120,9 @@ pub struct ReformatPlaneOptions {
     /// How the slab's samples combine when `slabThicknessMm > 0`: 'mip' (default, maximum
     /// intensity projection), 'minip' (minimum intensity projection), or 'average'.
     pub slab_projection: Option<String>,
+    /// Reformat only this rectangle of the `outputWidth` x `outputHeight` plane grid (same
+    /// spacing and orientation; the result is the region's size). Clamped to the grid.
+    pub region: Option<RenderRegion>,
 }
 
 fn parse_vec3(values: &[f64], field_name: &'static str) -> Result<[f64; 3]> {
@@ -1928,6 +2179,12 @@ impl Task for ReformatPlaneTask {
                 interpolation: parse_interpolation(self.options.interpolation.as_deref())?,
                 slab_thickness_mm: self.options.slab_thickness_mm.unwrap_or(0.0),
                 slab_projection: parse_slab_projection(self.options.slab_projection.as_deref())?,
+            };
+            let params = match self.options.region {
+                Some(region) => {
+                    dcm_plane_params_for_region(&params, &region.into()).map_err(to_napi_err)?
+                }
+                None => params,
             };
             let jpeg_quality = self.options.jpeg_quality.unwrap_or(90) as u8;
             let rendered = dcm_reformat_plane(&self.volume, &params, format, jpeg_quality)
