@@ -211,6 +211,10 @@ pub enum RenderError {
     Transcode(TranscodeError),
     ImageEncoding(image::ImageError),
     Video(String),
+    /// A region of interest that is empty, malformed, or entirely outside the image.
+    InvalidRegion(String),
+    /// A VL Whole Slide Microscopy image (or pyramid) that can't be stitched as given.
+    WholeSlide(String),
 }
 
 impl fmt::Display for RenderError {
@@ -253,6 +257,8 @@ impl fmt::Display for RenderError {
             Self::Transcode(error) => write!(formatter, "failed to transcode DICOM data for rendering: {error}"),
             Self::ImageEncoding(error) => write!(formatter, "failed to encode rendered image: {error}"),
             Self::Video(message) => write!(formatter, "failed to render video: {message}"),
+            Self::InvalidRegion(message) => write!(formatter, "invalid region: {message}"),
+            Self::WholeSlide(message) => write!(formatter, "whole slide image: {message}"),
         }
     }
 }
@@ -271,7 +277,9 @@ impl Error for RenderError {
             | Self::InvalidPixelDataLength { .. }
             | Self::InvalidWindow(_)
             | Self::InvalidOverlayIndex { .. }
-            | Self::Video(_) => None,
+            | Self::Video(_)
+            | Self::InvalidRegion(_)
+            | Self::WholeSlide(_) => None,
         }
     }
 }

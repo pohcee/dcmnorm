@@ -22,6 +22,7 @@ use super::io::{
     jpeg2000_precision_mismatch, kakadu_ffi_enabled, normalize_transfer_syntax_uid,
     transcode_dcmnorm_object, JPEG2000_DEBUG_ENV_FLAG,
 };
+use super::region::{crop_raw_output, crop_rendered_frame};
 use super::types::RenderError;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -111,6 +112,11 @@ pub struct RenderPipelineOptions {
     pub overlay_index: Option<usize>,
     /// Fill color for composited overlay pixels as `[R, G, B]`. Defaults to `[0, 255, 0]` (green).
     pub overlay_color: [u8; 3],
+    /// Render only this rectangle of the frame (source pixel coordinates). Applied after the
+    /// frame is rendered (and any overlay composited) and BEFORE output scaling, redaction boxes
+    /// and padding. A region partly outside the frame is clamped to it; an empty or fully
+    /// outside region is an error. See [`super::region`] for the full semantics.
+    pub region: Option<super::region::Region>,
 }
 
 impl Default for RenderPipelineOptions {
@@ -133,6 +139,7 @@ impl Default for RenderPipelineOptions {
             show_overlays: true,
             overlay_index: None,
             overlay_color: [0, 255, 0],
+            region: None,
         }
     }
 }
@@ -239,16 +246,19 @@ fn render_dicom_frames_impl(
         if output_format == RenderOutputFormat::Raw && !rendered_pixels {
             let _raw_scope = perf::scope("render.raw_frame_extract");
             let bytes = get_frame_bytes(&frame_object, &metadata, 0)?;
-            return Ok(vec![RenderFrameOutput {
-                width: metadata.cols,
-                height: metadata.rows,
-                samples_per_pixel: metadata.samples_per_pixel,
-                bits_allocated: metadata.bits_allocated,
-                format: RenderOutputFormat::Raw,
-                bytes,
-                overlays,
-                selected_overlay_index: None,
-            }]);
+            return Ok(vec![crop_raw_output(
+                RenderFrameOutput {
+                    width: metadata.cols,
+                    height: metadata.rows,
+                    samples_per_pixel: metadata.samples_per_pixel,
+                    bits_allocated: metadata.bits_allocated,
+                    format: RenderOutputFormat::Raw,
+                    bytes,
+                    overlays,
+                    selected_overlay_index: None,
+                },
+                options.region.as_ref(),
+            )?]);
         }
 
         let selected_overlay = resolve_selected_overlay(options, &overlays);
@@ -264,6 +274,7 @@ fn render_dicom_frames_impl(
                 options.overlay_color,
             )?;
         }
+        let frame = crop_rendered_frame(frame, options.region.as_ref())?;
         let mut frame = maybe_resize_frame(frame, &frame_options);
         draw_bounding_boxes(&mut frame, &frame_options);
         let frame = maybe_pad_frame(frame, &frame_options);
@@ -281,16 +292,19 @@ fn render_dicom_frames_impl(
     if output_format == RenderOutputFormat::Raw && !rendered_pixels {
         let _raw_scope = perf::scope("render.raw_frame_extract");
         let bytes = get_frame_bytes(working.as_ref(), &metadata, options.frame_index)?;
-        return Ok(vec![RenderFrameOutput {
-            width: metadata.cols,
-            height: metadata.rows,
-            samples_per_pixel: metadata.samples_per_pixel,
-            bits_allocated: metadata.bits_allocated,
-            format: RenderOutputFormat::Raw,
-            bytes,
-            overlays,
-            selected_overlay_index: None,
-        }]);
+        return Ok(vec![crop_raw_output(
+            RenderFrameOutput {
+                width: metadata.cols,
+                height: metadata.rows,
+                samples_per_pixel: metadata.samples_per_pixel,
+                bits_allocated: metadata.bits_allocated,
+                format: RenderOutputFormat::Raw,
+                bytes,
+                overlays,
+                selected_overlay_index: None,
+            },
+            options.region.as_ref(),
+        )?]);
     }
 
     let selected_overlay = resolve_selected_overlay(options, &overlays);
@@ -306,6 +320,7 @@ fn render_dicom_frames_impl(
             options.overlay_color,
         )?;
     }
+    let frame = crop_rendered_frame(frame, options.region.as_ref())?;
     let mut frame = maybe_resize_frame(frame, options);
     draw_bounding_boxes(&mut frame, options);
     let frame = maybe_pad_frame(frame, options);
@@ -332,16 +347,19 @@ pub fn render_all_dicom_frames(
         let mut frames = Vec::with_capacity(metadata.number_of_frames);
         for frame_index in 0..metadata.number_of_frames {
             let bytes = get_frame_bytes(working.as_ref(), &metadata, frame_index)?;
-            frames.push(RenderFrameOutput {
-                width: metadata.cols,
-                height: metadata.rows,
-                samples_per_pixel: metadata.samples_per_pixel,
-                bits_allocated: metadata.bits_allocated,
-                format: RenderOutputFormat::Raw,
-                bytes,
-                overlays: overlays.clone(),
-                selected_overlay_index: None,
-            });
+            frames.push(crop_raw_output(
+                RenderFrameOutput {
+                    width: metadata.cols,
+                    height: metadata.rows,
+                    samples_per_pixel: metadata.samples_per_pixel,
+                    bits_allocated: metadata.bits_allocated,
+                    format: RenderOutputFormat::Raw,
+                    bytes,
+                    overlays: overlays.clone(),
+                    selected_overlay_index: None,
+                },
+                options.region.as_ref(),
+            )?);
         }
         return Ok(frames);
     }
@@ -360,6 +378,7 @@ pub fn render_all_dicom_frames(
                 options.overlay_color,
             )?;
         }
+        let frame = crop_rendered_frame(frame, options.region.as_ref())?;
         let mut resized = maybe_resize_frame(frame, options);
         draw_bounding_boxes(&mut resized, options);
         let final_frame = maybe_pad_frame(resized, options);
@@ -409,6 +428,7 @@ pub fn render_all_dicom_video_frames(
                 options.overlay_color,
             )?;
         }
+        let frame = crop_rendered_frame(frame, options.region.as_ref())?;
         let mut resized = maybe_resize_frame(frame, options);
         draw_bounding_boxes(&mut resized, options);
         let final_frame = maybe_pad_frame(resized, options);
@@ -882,7 +902,7 @@ fn resolve_axis_length(length: &BoxLength, extent: u32) -> u32 {
     }
 }
 
-fn rgb_to_luma(color: [u8; 3]) -> u8 {
+pub(crate) fn rgb_to_luma(color: [u8; 3]) -> u8 {
     (0.2126 * f64::from(color[0]) + 0.7152 * f64::from(color[1]) + 0.0722 * f64::from(color[2]))
         .round()
         .clamp(0.0, 255.0) as u8
@@ -2292,7 +2312,10 @@ fn color_type(samples_per_pixel: u16) -> ColorType {
     }
 }
 
-fn draw_bounding_boxes(frame: &mut RenderedFramePixels, options: &RenderPipelineOptions) {
+pub(crate) fn draw_bounding_boxes(
+    frame: &mut RenderedFramePixels,
+    options: &RenderPipelineOptions,
+) {
     if options.bounding_boxes.is_empty() {
         return;
     }
@@ -3249,7 +3272,7 @@ mod tests {
     }
 }
 
-fn maybe_resize_frame(
+pub(crate) fn maybe_resize_frame(
     frame: RenderedFramePixels,
     options: &RenderPipelineOptions,
 ) -> RenderedFramePixels {
@@ -3289,7 +3312,7 @@ fn maybe_resize_frame(
     }
 }
 
-fn maybe_pad_frame(
+pub(crate) fn maybe_pad_frame(
     frame: RenderedFramePixels,
     options: &RenderPipelineOptions,
 ) -> RenderedFramePixels {
@@ -3368,7 +3391,7 @@ fn compute_output_dimensions(
     }
 }
 
-fn scale_to_max_dimension(width: u32, height: u32, max_dimension: u32) -> (u32, u32) {
+pub(crate) fn scale_to_max_dimension(width: u32, height: u32, max_dimension: u32) -> (u32, u32) {
     if width == 0 || height == 0 {
         return (width.max(1), height.max(1));
     }
@@ -3383,7 +3406,7 @@ fn scale_to_max_dimension(width: u32, height: u32, max_dimension: u32) -> (u32, 
     (scaled_width.max(1), scaled_height.max(1))
 }
 
-fn scale_by_ratio(to_scale: u32, reference: u32, new_reference: u32) -> u32 {
+pub(crate) fn scale_by_ratio(to_scale: u32, reference: u32, new_reference: u32) -> u32 {
     if reference == 0 {
         return to_scale;
     }

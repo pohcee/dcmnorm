@@ -225,6 +225,9 @@ impl From<RenderError> for ApiError {
             RenderError::MissingImageAttribute(_) => {
                 Self::new(ApiErrorKind::InvalidDicom, error.to_string())
             }
+            RenderError::InvalidRegion(_) => {
+                Self::new(ApiErrorKind::InvalidArgument, error.to_string())
+            }
             other => Self::new(ApiErrorKind::Render, other.to_string()),
         }
     }
