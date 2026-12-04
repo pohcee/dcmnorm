@@ -43,6 +43,7 @@ The operation is **inferred from the file extensions** of INPUT and OUTPUT:
 | `.dcm` | `.png` / `.jpg` / `.raw` | Render a frame to an image |
 | `.dcm` | `.mp4` / `.mov` | Render frames to MPEG4 video |
 | `.dcm` (+ `--mpr`) | `.png` / `.dcm` / `.nii(.gz)` / `.nrrd` | Multiplanar reformation — see [MPR](#multiplanar-reformation-mpr) below |
+| `.dcm` (+ `--vr`) | `.png` / `.jpg` / `.mp4` | 3D volume rendering (MIP/MinIP/average/color DVR) — see [Volume rendering](#volume-rendering-3d) below |
 | `.dcm` | `.gputex` | Lossless GPU texture export — see [GPU texture export](#gpu-texture-export-gputex) below |
 
 When extensions are missing or misleading, override detection with `--input-type dicom|json` and `--output-type dicom|json|raw|png|jpeg|mpeg4|texture`.
@@ -178,6 +179,27 @@ dcmnorm --output-width 256 file.dcm out.png                # height auto from as
 dcmnorm --pad --pad-color '#000000' file.dcm square.png    # pad to square canvas
 ```
 
+`--region X,Y,W,H` renders only that rectangle (source pixels), cropped before scaling/padding; it
+works with `--render-frame`, `--render-all-frames`, `.mp4` output and `--mpr` (a sub-rectangle of
+the plane grid). Partly-outside regions are clamped; fully-outside ones are an error:
+
+```bash
+dcmnorm --region 100,200,200,100 --scale-max-size 512 mr.dcm roi.png   # ROI scaled to fit 512px
+```
+
+Whole slide images (VL Whole Slide Microscopy, `.77.1.6`) are stitched from their tiles
+automatically when rendered (`TILED_FULL` and `TILED_SPARSE`; missing tiles filled with
+`--wsi-background`, default white). `--region` is in total pixel matrix (base level) coordinates
+and only the intersecting tiles are decoded. Give every pyramid level of one slide with `--wsi`
+(last path = OUTPUT) to render from the level matching the output size; `--wsi-level N`,
+`--wsi-focal-plane N`, `--wsi-optical-path N` select explicitly; `--no-wsi-stitch` renders tiles
+instead. Outputs over 100 megapixels are refused - downsample with `--scale-max-size`:
+
+```bash
+dcmnorm slide.dcm thumb.jpg --scale-max-size 1024                    # one level, whole slide
+dcmnorm --wsi slide/*.dcm roi.png --region 30000,12000,4096,4096 --output-width 1024
+```
+
 `--no-voi-lut` / `--no-modality-lut` / `--no-icc-profile` disable those pipeline stages when raw-er values are wanted.
 
 Burn redaction boxes over the pixels (e.g. to mask burned-in PHI). Coordinates are in output pixels; negative X/Y anchor from right/bottom; W/H accept pixels or `%`; repeatable:
@@ -207,6 +229,27 @@ dcmnorm --mpr coronal --mpr-depth all --mpr-spacing 1 series_dir/*.dcm coronal.n
 ```
 
 MPR mode is incompatible with `--filter`/`--transfer-syntax`/`--set`/`--remove`/`--render-all-frames`/`--render-fps`/`--scale-max-size`, and errors clearly (rather than silently mis-rendering) on an inconsistent/gantry-tilted stack.
+
+## Volume rendering (3D)
+
+`--vr` builds the same volume as `--mpr` (same INPUT.../OUTPUT convention, `-I` works, one Enhanced multi-frame file is a whole volume) and ray-casts all of it into one image:
+
+```bash
+dcmnorm --vr mip series_dir/*.dcm mip.png                       # maximum intensity projection
+dcmnorm --vr minip series_dir/*.dcm minip.png                   # minimum intensity (airways)
+dcmnorm --vr average series_dir/*.dcm drr.png                   # ray average, DRR-like
+dcmnorm --vr composite series_dir/*.dcm bone.png                # color DVR (ct-bone preset for CT)
+dcmnorm --vr composite --vr-preset ct-angio --vr-view left --vr-rotate 0,0,15 series_dir/*.dcm angio.png
+dcmnorm --vr composite --vr-turntable 72 series_dir/*.dcm spin.mp4   # needs ffmpeg; or spin.png -> spin_000001.png...
+```
+
+- `--vr-view anterior|posterior|left|right|superior|inferior` — where the viewer stands (default `anterior`: patient's right on the image left, head up); `--vr-rotate YAW,PITCH,ROLL` rotates from there (same convention as `--mpr`); `--vr-perspective DEG` for a perspective camera.
+- Framing: `--vr-center X,Y,Z`, `--vr-spacing MM`, `--vr-zoom F`, `--output-width/--output-height` (default size frames the whole volume); `--vr-step MM` (default half the smallest voxel spacing).
+- Clip with `--vr-crop C0:C1,R0:R1,S0:S1` (voxel indices) or `--vr-crop-mm X0:X1,Y0:Y1,Z0:Z1` (patient mm).
+- `mip`/`minip`/`average` honor `--window-center/--window-width` (use `--window-center=-600` form for negative values).
+- `composite` only: `--vr-preset ct-bone|ct-soft-tissue|ct-lung|ct-angio|mr-default`, or a custom `--vr-tf 'VALUE:R,G,B,A;...'` (VALUE in HU or `NN%` of the value range, RGB 0-255, A = opacity per mm 0-1; quote it), `--vr-shading on|off`, `--vr-background R,G,B`.
+
+`--vr` with `--mpr`, `--vr-*` without `--vr`, or a preset/transfer function with a non-composite mode are errors.
 
 ## GPU texture export (`.gputex`)
 

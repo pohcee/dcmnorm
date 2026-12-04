@@ -52,6 +52,7 @@ public final class Smoke {
         testCore();
         DatasetTest.run(fixtures);
         testRendering();
+        testRegionAndWsi();
         Path tempDir = Files.createTempDirectory("dcmnorm-java-smoke-");
         testMpr(tempDir);
         testDicomdir(tempDir);
@@ -281,6 +282,59 @@ public final class Smoke {
 
     // -------------------------------------------------------------------------------------------
 
+    private static void testRegionAndWsi() throws Exception {
+        String mr = fixtures.resolve("mr.dcm").toString();
+        RenderedFrame roi = Dcmnorm.renderFrame(mr, new RenderFrameOptions().format("png").region(100, 200, 200, 100)
+            .outputWidth(400));
+        check(roi.getWidth() == 400 && roi.getHeight() == 200, "region + outputWidth should give 400x200, got "
+            + roi.getWidth() + "x" + roi.getHeight());
+        RenderedPixels roiPixels = Dcmnorm.renderPixels(fixtures.resolve("mr.dcm"), 0,
+            new RenderParams().region(Region.of(-10, 500, 50, 50)));
+        check(roiPixels.getWidth() == 40 && roiPixels.getHeight() == 12, "a region hanging off the image is clamped");
+        try {
+            Dcmnorm.renderFrame(mr, new RenderFrameOptions().region(600, 0, 10, 10));
+            throw new AssertionError("a region outside the image should raise");
+        } catch (DcmnormException error) {
+            check(error.getMessage().contains("outside"), "unexpected error message: " + error.getMessage());
+        }
+
+        Path wsiDir = fixtures.resolve("wsi_synth");
+        String sparse = wsiDir.resolve("sparse_native.dcm").toString();
+        List<WsiLevel> sparseLevels = Dcmnorm.describeWsi(List.of(sparse));
+        check(sparseLevels.size() == 1, "one level");
+        check(sparseLevels.get(0).getTotalColumns() == 520 && sparseLevels.get(0).getTotalRows() == 330,
+            "sparse_native.dcm is 520x330");
+        check("TILED_SPARSE".equals(sparseLevels.get(0).getDimensionOrganization()), "TILED_SPARSE");
+
+        RenderedWsi stitched = Dcmnorm.renderWsi(List.of(sparse), new RenderWsiOptions().format("png"));
+        check(stitched.getWidth() == 520 && stitched.getHeight() == 330, "whole sparse slide is 520x330");
+        java.awt.image.BufferedImage image = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(stitched.getData()));
+        check((image.getRGB(200, 200) & 0xFFFFFF) == 0xFFFFFF, "missing tile (1,1) renders white");
+        check((image.getRGB(10, 20) & 0xFFFFFF) == ((10 << 16) | (20 << 8) | 3), "pixel (10,20) is position-coded");
+
+        RenderedWsi background = Dcmnorm.renderWsi(List.of(sparse), new RenderWsiOptions().format("png")
+            .region(128, 128, 10, 10).backgroundColor("#010203"));
+        java.awt.image.BufferedImage bg = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(background.getData()));
+        check(bg.getWidth() == 10 && (bg.getRGB(0, 0) & 0xFFFFFF) == 0x010203, "backgroundColor fills missing tiles");
+
+        List<String> pyramid = List.of(wsiDir.resolve("pyramid_l2_native.dcm").toString(),
+            wsiDir.resolve("pyramid_l0_jpeg.dcm").toString(), wsiDir.resolve("pyramid_l1_jpeg.dcm").toString());
+        List<WsiLevel> levels = Dcmnorm.describeWsi(pyramid);
+        check(levels.size() == 3 && levels.get(0).getTotalColumns() == 1000 && levels.get(2).getDownsample() == 4.0,
+            "pyramid levels sorted base first");
+        RenderedWsi thumbnail = Dcmnorm.renderWsi(pyramid, new RenderWsiOptions().scaleMaxSize(300));
+        check(thumbnail.getLevel().getIndex() == 1, "scaleMaxSize 300 picks level 1, got " + thumbnail.getLevel().getIndex());
+        check(thumbnail.getWidth() == 300 && thumbnail.getHeight() == 225, "300x225 thumbnail");
+        check("image/jpeg".equals(thumbnail.getMimeType()), "JPEG by default");
+        RenderedWsi roiWsi = Dcmnorm.renderWsi(pyramid, new RenderWsiOptions().region(800, 600, 200, 150).outputWidth(50));
+        check(roiWsi.getLevel().getIndex() == 2, "a 4x downsampled region picks level 2");
+        check(roiWsi.getLevelRegion().equals(Region.of(200, 150, 50, 38)), "level region " + roiWsi.getLevelRegion());
+
+        System.out.println("region/wsi: OK");
+    }
+
+    // -------------------------------------------------------------------------------------------
+
     private static void testMpr(Path tempDir) throws Exception {
         String ctFixture = fixtures.resolve("ct.dcm").toString();
 
@@ -351,6 +405,38 @@ public final class Smoke {
             check("image/png".equals(reformatted.getMimeType()), "reformat should report image/png");
             check(reformatted.getWidth() == 64 && reformatted.getHeight() == 64, "reformat output should be 64x64");
             check(reformatted.getData().length > 0, "reformat should produce non-empty bytes");
+
+            RenderedFrame reformattedRegion = volume.reformat(new ReformatParams(volume.getCenter(), rowDir, colDir, 64, 64,
+                volume.getMinSpacingMm()).format("png").region(8, 16, 40, 20));
+            check(reformattedRegion.getWidth() == 40 && reformattedRegion.getHeight() == 20,
+                "a reformat region should give a 40x20 output");
+
+            // Volume rendering (3D ray casting).
+            RenderedFrame vrMip = volume.renderVolume(new VolumeRenderOptions().mode("mip").view("inferior")
+                .format("png").maxDim(128));
+            check("image/png".equals(vrMip.getMimeType()), "renderVolume should report image/png");
+            check(vrMip.getWidth() <= 128 && vrMip.getHeight() <= 128, "maxDim should cap the output");
+            RenderedFrame vrComposite = volume.renderVolume(new VolumeRenderOptions().preset("ct-bone").view("axial")
+                .maxDim(64).background("#102030").format("raw"));
+            check(vrComposite.getData().length == vrComposite.getWidth() * vrComposite.getHeight() * 3,
+                "composite raw output should be RGB");
+            check(vrComposite.getData()[0] == 0x10 && vrComposite.getData()[1] == 0x20 && vrComposite.getData()[2] == 0x30,
+                "composite corner should be the background color");
+            RenderedVolumePixels vrPixels = volume.renderVolumePixels(new VolumeRenderOptions().view("axial")
+                .transferFunction("-1000:0,0,0,0;200:0,0,0,0;400:255,255,255,1").shading(false).rotationDeg(0, 0, 0)
+                .maxDim(64));
+            check(vrPixels.getSamplesPerPixel() == 4, "composite pixels should be RGBA");
+            check(vrPixels.getPixels().length == vrPixels.getWidth() * vrPixels.getHeight() * 4, "RGBA length");
+            check(vrPixels.toBufferedImage().getWidth() == vrPixels.getWidth(), "toBufferedImage width");
+            RenderedVolumePixels vrGray = volume.renderVolumePixels(new VolumeRenderOptions().mode("average")
+                .windowCenter(40).windowWidth(400).maxDim(32));
+            check(vrGray.getSamplesPerPixel() == 1, "average pixels should be grayscale");
+            try {
+                volume.renderVolume(new VolumeRenderOptions().mode("mip").preset("ct-bone"));
+                throw new AssertionError("a preset with mip should raise");
+            } catch (DcmnormException error) {
+                check(error.getMessage().contains("only applies to composite"), "unexpected error message: " + error.getMessage());
+            }
 
             TextureExportResult stack = Dcmnorm.exportFrameStackTexture(List.of(new FrameStackSource(ctFixture, List.of(0))),
                 new TextureExportOptions().compression("none"));

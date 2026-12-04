@@ -91,6 +91,20 @@ export declare class DicomVolumeHandle {
    * WebGL2 shader.
    */
   exportTexture(options?: ExportVolumeTextureOptions | undefined | null): Promise<unknown>
+  /**
+   * Volume-renders this volume (3D ray casting) and encodes it like a normal 2D render (same
+   * `RenderedFrame` shape as `reformat()`): `'composite'` (default) is color direct volume
+   * rendering through a transfer function, composited over `background`; `'mip'`, `'minip'`
+   * and `'average'` are grayscale whole-volume projections. Every option is optional - the
+   * default is an anterior view framing the whole volume at native resolution.
+   */
+  renderVolume(options?: VolumeRenderOptions | undefined | null): Promise<unknown>
+  /**
+   * Like `renderVolume()` but resolves with unencoded 8-bit pixels: grayscale
+   * (`samplesPerPixel` 1) for the projections, straight-alpha RGBA (`samplesPerPixel` 4,
+   * transparent where rays miss) for `'composite'`. `format`/`jpegQuality` are ignored.
+   */
+  renderVolumePixels(options?: VolumeRenderOptions | undefined | null): Promise<unknown>
 }
 
 export declare class EchoScuHandle {
@@ -228,6 +242,13 @@ export declare function datasetWrite(document: Buffer, sourcePath?: string | und
  * One file of the File-set for `writeDicomdir`: its File ID plus its header, either as DICOM
  * JSON (`json`) or a file to read it from (`path`; pixel data isn't loaded).
  */
+/**
+ * Describes the pyramid formed by whole slide image files (reading headers only): the levels,
+ * base first, with their total pixel matrix and tile sizes, organization, focal planes and
+ * optical paths. LABEL/OVERVIEW images among several inputs are skipped.
+ */
+export declare function describeWsi(filePaths: Array<string>): Promise<unknown>
+
 export interface DicomdirEntry {
   /**
    * File ID components, e.g. `["DICOM", "ST000001", "SE000001", "IM000001"]`: 1-8
@@ -594,6 +615,7 @@ export interface NativeRenderParams {
   showOverlays?: boolean
   overlayIndex?: number
   overlayColor?: string
+  region?: RenderRegion
 }
 
 /** What a `dataset*` call resolves to: `error`, or one of the payloads. */
@@ -680,6 +702,11 @@ export interface ReformatPlaneOptions {
    * intensity projection), 'minip' (minimum intensity projection), or 'average'.
    */
   slabProjection?: string
+  /**
+   * Reformat only this rectangle of the `outputWidth` x `outputHeight` plane grid (same
+   * spacing and orientation; the result is the region's size). Clamped to the grid.
+   */
+  region?: RenderRegion
 }
 
 /**
@@ -841,6 +868,15 @@ export interface RenderedMovie {
   data: Buffer
 }
 
+/** Unencoded volume rendering pixels (see `DicomVolumeHandle.renderVolumePixels`). */
+export interface RenderedVolumePixels {
+  width: number
+  height: number
+  /** 1 (grayscale, the projection modes) or 4 (straight-alpha RGBA, composite). */
+  samplesPerPixel: number
+  data: Buffer
+}
+
 /**
  * Renders a single frame of a DICOM file to JPEG or PNG. Mirrors `dcmnorm --output-width ...
  * --output-height ... --window-center ... --window-width ... --render-frame ... file.dcm out.jpg`.
@@ -876,8 +912,14 @@ export interface RenderFrameOptions {
    * transparently to the ordinary render when any condition isn't met - `RenderedFrame.
    * passthrough` tells the caller which path was actually taken. Defaults to `false`
    * (unset/omitted callers get byte-for-byte identical behavior to before this option existed).
+   * Ignored when `region` is set.
    */
   passthrough?: boolean
+  /**
+   * Render only this rectangle of the frame (source pixels), before `outputWidth`/
+   * `outputHeight` scaling. Clamped to the frame; an empty or fully outside region rejects.
+   */
+  region?: RenderRegion
 }
 
 /**
@@ -893,6 +935,70 @@ export interface RenderMovieOptions {
   windowWidth?: number
   /** Defaults to 24 (matching the CLI's default when the DICOM file itself specifies no frame rate). */
   fps?: number
+  /** Render only this rectangle of every frame (source pixels), before scaling. */
+  region?: RenderRegion
+}
+
+/**
+ * A rectangle in source pixel coordinates (`x`/`y` top-left, may be negative; `width`/`height`
+ * positive). Mirrors `dcmnorm::dicom_io::Region`.
+ */
+export interface RenderRegion {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface RenderedWsi {
+  mimeType: string
+  width: number
+  height: number
+  data: Buffer
+  /** The pyramid level the pixels came from. */
+  level: WsiLevel
+  /** The rendered region in base level pixels (after clamping). */
+  region: RenderRegion
+  /** The same region in the chosen level's pixels. */
+  levelRegion: RenderRegion
+  tilesDecoded: number
+}
+
+/**
+ * Stitches a VL Whole Slide Microscopy image (TILED_FULL or TILED_SPARSE) into one JPEG/PNG:
+ * the whole slide or `options.region` (base level pixels), optionally downsampled. Pass every
+ * pyramid level file of the slide (same series, any order) to render from the level that best
+ * matches the requested output size - only that file is read in full, and only the tiles
+ * intersecting the region are decoded. Mirrors `dcmnorm --wsi --region ... level*.dcm out.jpg`.
+ */
+export declare function renderWsi(filePaths: Array<string>, options?: RenderWsiOptions | undefined | null): Promise<unknown>
+
+export interface RenderWsiOptions {
+  /** 'jpeg' (default) or 'png'. */
+  format?: string
+  jpegQuality?: number
+  /**
+   * Region of the slide in BASE level pixels; defaults to the whole slide. Clamped to the
+   * total pixel matrix; an empty or fully outside region rejects.
+   */
+  region?: RenderRegion
+  outputWidth?: number
+  outputHeight?: number
+  /** Scale so the longer side is this many pixels (not with outputWidth/outputHeight). */
+  scaleMaxSize?: number
+  /** Fill for positions no tile covers, as `"#RRGGBB"` or `"R,G,B"`. Defaults to white. */
+  backgroundColor?: string
+  /** Force a pyramid level (`WsiLevel.index`) instead of picking it from the output size. */
+  level?: number
+  /** 0-based focal plane. Defaults to 0. */
+  focalPlane?: number
+  /** 0-based optical path, in OpticalPathSequence order. Defaults to 0. */
+  opticalPath?: number
+  /** Refuse outputs over this many pixels. Defaults to 100 million. */
+  maxOutputPixels?: number
+  /** Monochrome slides only: an explicit window (default: the full BitsStored range). */
+  windowCenter?: number
+  windowWidth?: number
 }
 
 /**
@@ -1085,6 +1191,95 @@ export interface TranslationEstimate {
 
 /** The dictionary VR of a tag, or null. */
 export declare function vrOf(tag: number): string | null
+
+/** One pyramid level of a whole slide image. Mirrors `dcmnorm::dicom_io::WsiLevelInfo`. */
+export interface WsiLevel {
+  /** 0 is the base (largest) level. */
+  index: number
+  /** Position of this file in the `filePaths` given. */
+  inputIndex: number
+  totalColumns: number
+  totalRows: number
+  tileColumns: number
+  tileRows: number
+  numberOfFrames: number
+  /** 'TILED_FULL' or 'TILED_SPARSE'. */
+  dimensionOrganization: string
+  focalPlanes: number
+  opticalPaths: number
+  samplesPerPixel: number
+  photometricInterpretation: string
+  transferSyntaxUid: string
+  imageType: Array<string>
+  sopInstanceUid?: string
+  seriesInstanceUid?: string
+  /** `[row spacing, column spacing]` in mm, when the file has PixelMeasures. */
+  pixelSpacingMm?: Array<number>
+  /** Base level columns / this level's columns. */
+  downsample: number
+}
+
+export interface VolumeRenderOptions {
+  /** 'composite' (default, color DVR through a transfer function), 'mip', 'minip' or 'average'. */
+  mode?: string
+  /**
+   * Where the viewer stands: 'anterior' (default; patient's right on the image left, head
+   * up), 'posterior', 'left', 'right', 'superior' or 'inferior' ('coronal', 'sagittal' and
+   * 'axial' are aliases, as in MPR).
+   */
+  view?: string
+  /** Extra `[yaw, pitch, roll]` degrees about the patient Z/X/Y axes, applied to `view`. */
+  rotationDeg?: Array<number>
+  /** Turntable angle: orbits the camera about the screen-vertical axis, degrees. */
+  orbitDeg?: number
+  /**
+   * Camera target `[x, y, z]`, patient LPS mm (defaults to the crop box's center, else the
+   * volume's center).
+   */
+  center?: Array<number>
+  /** Output pixel size in mm (default: the volume's smallest voxel spacing). */
+  spacingMm?: number
+  /** Magnification: divides the pixel size, keeps the output size (default 1). */
+  zoom?: number
+  /** Output size (default: large enough to frame the whole, possibly cropped, volume). */
+  outputWidth?: number
+  outputHeight?: number
+  /** Caps the longer default output side (ignored when a size or spacing is given). */
+  maxDim?: number
+  /** Sample distance along each ray, mm (default half the smallest voxel spacing). */
+  stepMm?: number
+  /**
+   * Composite only: 'ct-bone', 'ct-soft-tissue', 'ct-lung', 'ct-angio' or 'mr-default'
+   * (default ct-bone for CT, mr-default otherwise).
+   */
+  preset?: string
+  /**
+   * Composite only: custom transfer function `'VALUE:R,G,B,A;...'` - VALUE in modality units
+   * (HU for CT) or a percentage of the value range (`'40%'`), R,G,B 0-255, A opacity 0-1 per mm.
+   */
+  transferFunction?: string
+  /** Composite only: gradient (headlight) shading (default true). */
+  shading?: boolean
+  /** Perspective camera vertical field of view, degrees (default orthographic). */
+  perspectiveFovDeg?: number
+  /** Voxel-index clip box `[colMin, colMax, rowMin, rowMax, sliceMin, sliceMax]` (inclusive). */
+  cropVoxels?: Array<number>
+  /** Patient LPS mm clip box `[xMin, xMax, yMin, yMax, zMin, zMax]`. */
+  cropMm?: Array<number>
+  /** mip/minip/average only. */
+  windowCenter?: number
+  windowWidth?: number
+  /**
+   * Composite only: background color for encoded output, `"#RRGGBB"` or `"R,G,B"` (default
+   * black).
+   */
+  background?: string
+  /** 'trilinear' (default) or 'nearest'. */
+  interpolation?: string
+  /** 'jpeg' (default), 'png' or 'raw' (`renderVolume` only). */
+  format?: string
+  jpegQuality?: number
+}
 
 /**
  * Writes a DICOMDIR (Media Storage Directory, Explicit VR Little Endian) for a File-set:

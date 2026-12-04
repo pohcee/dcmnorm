@@ -36,6 +36,8 @@ flags (shell globs work as usual, since the shell expands them before `dcmnorm` 
   e.g. `dcmnorm *.dcm --set SOPClassUID=... --overwrite`
 - 2+ paths with `--mpr`: every path but the last is an `[INPUT]` slice combined into one volume,
   the last is `[OUTPUT]` - see [Render a Multiplanar Reformation (MPR)](#render-a-multiplanar-reformation-mpr)
+- 2+ paths with `--vr`: the same split as `--mpr` - see
+  [Render a 3D volume rendering (`--vr`)](#render-a-3d-volume-rendering---vr)
 
 General:
 
@@ -85,6 +87,7 @@ DICOM transcoding:
 Rendering:
 
 - `--render-frame <N>`
+- `--region <X,Y,W,H>`
 - `--render-all-frames`
 - `--render-fps <FPS>`
 - `--no-modality-lut`
@@ -112,6 +115,33 @@ MPR (Multiplanar Reformation):
 - `--mpr-spacing <MM>`
 - `--mpr-thickness <MM>`
 - `--mpr-projection <mip|minip|average>`
+
+Whole Slide Imaging (WSI):
+
+- `--wsi`
+- `--wsi-level <N>`
+- `--wsi-focal-plane <N>`
+- `--wsi-optical-path <N>`
+- `--wsi-background <R,G,B|#RRGGBB>`
+- `--no-wsi-stitch`
+
+Volume Rendering (3D):
+
+- `--vr <mip|minip|average|composite>`
+- `--vr-view <anterior|posterior|left|right|superior|inferior>`
+- `--vr-rotate <YAW,PITCH,ROLL>`
+- `--vr-center <X,Y,Z>`
+- `--vr-spacing <MM>`
+- `--vr-zoom <FACTOR>`
+- `--vr-step <MM>`
+- `--vr-preset <ct-bone|ct-soft-tissue|ct-lung|ct-angio|mr-default>`
+- `--vr-tf <VALUE:R,G,B,A;...>`
+- `--vr-shading <on|off>`
+- `--vr-perspective <DEGREES>`
+- `--vr-crop <C0:C1,R0:R1,S0:S1>`
+- `--vr-crop-mm <X0:X1,Y0:Y1,Z0:Z1>`
+- `--vr-background <R,G,B|#RRGGBB>`
+- `--vr-turntable <N>`
 
 Texture Export:
 
@@ -416,6 +446,67 @@ Photometric interpretations supported by rendering:
 
 Both planar configurations are supported for RGB rendering (`PlanarConfiguration` 0 and 1).
 
+### Render a region of interest with `--region`
+
+`--region X,Y,W,H` renders only that rectangle of the image, in source pixels (`X,Y` is the
+top-left corner, `W x H` the size). The crop happens after the frame is rendered (LUTs, color
+conversion, ICC profile, overlay) and *before* `--output-width`/`--output-height`/
+`--scale-max-size`/`--pad` and `--redact-box`, so "this ROI, scaled to fit 512 px" is:
+
+```bash
+dcmnorm test/files/mr.dcm roi.png --region 100,200,200,100 --scale-max-size 512   # 512x256
+```
+
+It applies to whichever frame `--render-frame` selects, to every frame with
+`--render-all-frames` and MPEG4 output (each frame cropped the same), to raw output (stored
+pixel bytes are cropped too), and to `--mpr` (see below). A region that hangs partly off the
+image is clamped to the part that overlaps it (the output is then smaller than requested); an
+empty region, or one entirely outside the image, is an error. `--region` is not valid with texture
+(`.gputex`) output.
+
+### Whole slide images (WSI)
+
+A VL Whole Slide Microscopy Image (SOP class `1.2.840.10008.5.1.4.1.1.77.1.6`) stores one
+pyramid level of a slide as tiles: each frame is a tile of the `TotalPixelMatrixColumns` x
+`TotalPixelMatrixRows` total pixel matrix. Rendering such a file to PNG/JPEG/raw stitches the
+tiles into the slide (or the `--region` of it, in total pixel matrix coordinates) instead of
+rendering frame 0:
+
+```bash
+dcmnorm slide.dcm whole.jpg --scale-max-size 2048            # whole slide, downsampled
+dcmnorm slide.dcm roi.png --region 40000,22000,2048,2048     # full-resolution region
+```
+
+- `DimensionOrganizationType` `TILED_FULL` places tiles by frame order (column fastest, then
+  row, then focal plane, then optical path); `TILED_SPARSE` reads each frame's
+  `PlanePositionSlideSequence` column/row position. Positions without a tile are filled with
+  `--wsi-background` (default white); overlapping tiles are allowed. Edge tiles that extend past
+  the matrix are clipped.
+- Only the tiles that intersect the region are decoded. A large downsample is box-averaged while
+  stitching, so the full-resolution region is never held in memory; outputs over 100 megapixels
+  (or 65535 px per side) are refused with an error that suggests `--scale-max-size`.
+- `--wsi-focal-plane N` / `--wsi-optical-path N` pick the plane / path (default 0).
+  Monochrome slides use `--window-center`/`--window-width` if given, otherwise the full
+  BitsStored range for every tile (not each tile's own automatic window).
+- `--no-wsi-stitch`, `--render-frame N` (N > 0) or `--render-all-frames` render individual tiles
+  like any multi-frame image.
+
+To render from a pyramid, pass every level of the slide (the instances of one series) with
+`--wsi`: all paths but the last are INPUTs, the last is OUTPUT (or pipe the inputs with `-I`).
+`--region` stays in base (largest) level pixels; the coarsest level that still has the requested
+output resolution is chosen (only that file is read in full) and the region is mapped onto it by
+the ratio of the levels' total pixel matrix sizes. `--wsi-level N` forces a level (0 = base).
+LABEL and OVERVIEW images in the input are ignored.
+
+```bash
+dcmnorm --wsi slide/*.dcm thumb.png --scale-max-size 1024
+dcmnorm --wsi slide/*.dcm roi.jpg --region 30000,12000,8000,6000 --output-width 1000 --verbose
+ls slide/*.dcm | dcmnorm -I --wsi overview.png --scale-max-size 512
+```
+
+`--verbose` reports the chosen level, the region in base and level pixels and the number of
+tiles decoded.
+
 ### Export a GPU texture (`.gputex`)
 
 `--output-type texture` (or a `.gputex` output extension) packs a frame or volume as a lossless,
@@ -531,6 +622,16 @@ with normal rendering) size the output image, defaulting to the volume's own row
 `--window-center`/`--window-width` apply VOI windowing exactly as they do for a normal 2D render
 (for `.png`/`.jpg`/`.dcm` output - see below, VOI windowing never applies to `.nii`/`.nii.gz`/
 `.nrrd`, which always carry true rescaled values).
+
+`--region X,Y,W,H` reformats only that sub-rectangle of the `--output-width` x `--output-height`
+plane grid: the plane center moves onto the region and the grid shrinks to it (same spacing and
+orientation), so only the region's pixels are sampled, and it works for every MPR output kind
+(images, DICOM series, NIfTI/NRRD). Without an explicit `--window-center`/`--window-width`, the
+automatic window is computed over the region alone.
+
+```bash
+dcmnorm --mpr coronal --region 128,96,256,192 series_dir/*.dcm coronal-roi.png
+```
 
 `--mpr-origin`/`--mpr-depth`/`--mpr-spacing`/`--mpr-thickness`/`--mpr-projection` all require
 `--mpr` itself (they carry no "which plane" information on their own, so using them without it is
@@ -674,6 +775,108 @@ DCMNORM_PERF=1 dcmnorm test/files/mr.dcm out.jpg --output-width 920 --output-hei
 # or with an explicit render format for a file without a recognized extension
 DCMNORM_PERF=1 dcmnorm test/files/mr.dcm output.img --output-type jpeg --output-width 920 --output-height 758
 ```
+
+### Render a 3D volume rendering (`--vr`)
+
+`--vr` builds the same 3D volume `--mpr` does (positional slice files with the last path as
+OUTPUT, or `-I`/`--stdin-paths`; one Enhanced CT/MR/PET multi-frame file is a whole volume; gantry
+tilt is desheared) and ray-casts the WHOLE volume into one image instead of cutting a plane. It runs
+on the CPU (all cores), in patient millimeters, so anisotropic voxels and oblique acquisitions
+render undistorted.
+
+```bash
+dcmnorm --vr mip series_dir/*.dcm mip.png                      # maximum intensity projection
+dcmnorm --vr composite series_dir/*.dcm bone.png               # color DVR, ct-bone preset for CT
+find series_dir -name "*.dcm" | dcmnorm -I --vr minip airways.png
+```
+
+Modes:
+
+- `mip` / `minip` - maximum / minimum intensity along each ray (vessels and bone / airways).
+- `average` - the mean along each ray, a ray-sum or DRR-like radiograph.
+- `composite` (alias `dvr`) - front-to-back alpha compositing through a color + opacity transfer
+  function, with gradient shading (a Blinn-Phong headlight; `--vr-shading off` disables it) and
+  early ray termination.
+
+`mip`/`minip`/`average` write grayscale and honor `--window-center`/`--window-width` (on the
+modality values - HU for CT - like a 2D render; without them the output spans the rendered
+range, as MPR does). `composite` writes RGB composited over `--vr-background` (default black);
+window flags are an error with it.
+
+Camera: `--vr-view` names where the viewer stands - `anterior` (default: the patient's right on the
+image left, head up, the coronal convention), `posterior`, `left`, `right` (head up), `superior`
+(from above the head, anterior up) or `inferior` (from below the feet, anterior up, patient's right
+on the image left - the axial convention). `coronal`, `sagittal` and `axial` are accepted as aliases
+(`axial` uses the volume's own acquisition basis, like `--mpr axial`). `--vr-rotate YAW,PITCH,ROLL`
+then rotates the camera by degrees about the patient Z/X/Y axes (the `--mpr YAW,PITCH,ROLL`
+convention). Projection is orthographic; `--vr-perspective DEGREES` switches to a perspective camera
+with that vertical field of view.
+
+Framing: the image is centered on `--vr-center X,Y,Z` (patient mm; default the crop box's center,
+else the volume's) and by default is just large enough to show the whole (cropped) volume from that
+camera, at `--vr-spacing MM` per pixel (default the volume's smallest voxel spacing).
+`--output-width`/`--output-height` set the size explicitly, and `--vr-zoom FACTOR` magnifies (it
+divides the pixel size and keeps the image size). `--vr-step MM` is the sample distance along each
+ray (default half the smallest voxel spacing; larger is faster and coarser).
+
+Clipping: `--vr-crop C0:C1,R0:R1,S0:S1` keeps an inclusive range of voxel columns, rows and slices
+(slices in spatial order); `--vr-crop-mm X0:X1,Y0:Y1,Z0:Z1` keeps an axis-aligned box in patient
+(LPS) millimeters. Both can be combined.
+
+```bash
+dcmnorm --vr composite --vr-view left --vr-rotate 0,0,20 series_dir/*.dcm left.png
+dcmnorm --vr mip --vr-crop-mm=-80:80,-200:200,-50:150 --window-center 300 --window-width 700 \
+        series_dir/*.dcm chest-mip.png
+```
+
+#### Transfer functions
+
+`composite` maps each sample's modality value through a transfer function: color and opacity
+control points with linear interpolation between them (the end points hold beyond the range).
+Pick a built-in preset with `--vr-preset`, or give your own with `--vr-tf` (not both):
+
+| Preset | Shows |
+|---|---|
+| `ct-bone` | Bone ivory to white; soft tissue transparent. The default for CT. |
+| `ct-soft-tissue` | Faint skin and fat, muscle and organs red-brown, bone white. |
+| `ct-lung` | Lung parenchyma pale pink; air and soft tissue transparent, bone faint. |
+| `ct-angio` | Contrast-filled vessels red, bone white. |
+| `mr-default` | Relative to the volume's value range (works for MR, PT, anything). The default for non-CT. |
+
+`--vr-tf` takes the same `VALUE:R,G,B,A;VALUE:R,G,B,A;...` form every binding's
+`transferFunction` option takes: `VALUE` in modality units (HU for CT) or a percentage of the
+volume's own value range (`40%`), `R,G,B` 0-255, and `A` an opacity 0-1 **per millimeter** of ray
+travel (so changing `--vr-step` changes quality, not brightness). Quote it - `;` is a shell
+separator:
+
+```bash
+dcmnorm --vr composite --vr-tf '-1000:0,0,0,0;150:0,0,0,0;300:220,60,50,0.5;1200:255,255,255,0.9' \
+        series_dir/*.dcm custom.png
+dcmnorm --vr composite --vr-tf '0%:0,0,0,0;30%:0,0,0,0;60%:255,200,150,0.4;100%:255,255,255,0.8' \
+        mr_series/*.dcm mr.png
+```
+
+#### Turntables
+
+`--vr-turntable N` renders N frames orbiting a full turn about the screen-vertical axis, starting
+from the chosen view: numbered `.png`/`.jpg` files (`out_000001.png`, ...), concatenated `.raw`
+frames, or one `.mp4`/`.mov` movie (piped through the `ffmpeg` command; `--render-fps` sets the
+rate, default 24):
+
+```bash
+dcmnorm --vr composite --vr-turntable 72 --render-fps 24 series_dir/*.dcm spin.mp4
+```
+
+`--vr` cannot be combined with `--mpr`; every other `--vr-*` flag requires `--vr`, and `--vr-preset`
+/`--vr-tf`/`--vr-shading`/`--vr-background` require `composite`. Like MPR it is incompatible with
+`--filter`/`--transfer-syntax`/`--set`/`--remove`/`--render-all-frames`/`--scale-max-size` and the
+texture flags. The library API is `dicom_io::resolve_volume_render_params` +
+`render_volume`/`render_volume_pixels`/`render_volume_values`, the same options the bindings expose
+as `renderVolume`/`render_volume`.
+
+Rough speed (22-core desktop, 512x512x200 CT, 512x512 output): MIP ~0.15 s, composite (ct-bone)
+~0.1 s, composite (ct-soft-tissue) ~0.6 s, average ~0.6 s; single-threaded (and in the
+WebAssembly build) roughly 5-10x longer.
 
 ### Batch mode with `-I` / `--stdin-paths` or a file list
 

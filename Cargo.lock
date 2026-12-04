@@ -380,6 +380,7 @@ dependencies = [
  "dcmnorm-dictionary",
  "dcmnorm-object",
  "flate2",
+ "image",
  "serde_json",
  "sha2",
 ]

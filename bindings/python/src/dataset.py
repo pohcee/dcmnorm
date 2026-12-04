@@ -625,7 +625,9 @@ def render_pixels(source, frame_index=0, **params):
     """Render frame ``frame_index`` to 8-bit pixels (:class:`RenderedPixels`), no image encoding.
 
     Params: ``window_center``/``window_width``, ``voi_lut``, ``modality_lut``, ``icc_profile``,
-    ``output_width``, ``output_height``, ``show_overlays``, ``overlay_index``, ``overlay_color``.
+    ``output_width``, ``output_height``, ``show_overlays``, ``overlay_index``, ``overlay_color``,
+    ``region`` (``(x, y, width, height)`` in source pixels, cropped before scaling; clamped to the
+    frame, raises when empty or entirely outside).
     """
     width, height, channels, data, overlays, selected = _native._dataset_render(source, frame_index, params)
     return RenderedPixels(width, height, channels, data, overlays, selected)

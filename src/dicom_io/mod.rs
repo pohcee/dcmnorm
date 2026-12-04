@@ -18,6 +18,9 @@ mod jpeg_xl;
 mod json;
 mod kakadu;
 mod mpeg;
+mod region;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod region_tests;
 #[cfg(not(target_arch = "wasm32"))]
 mod registration;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -46,6 +49,10 @@ mod volume;
 mod volume_export;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod volume_geometry_tests;
+mod volume_render;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod volume_render_tests;
+mod wsi;
 
 pub use api_error::{catch_api_panic, ApiError, ApiErrorKind};
 pub use consistency::{check_dicom_logic, ConsistencyFinding, ConsistencyReport, Severity};
@@ -96,6 +103,7 @@ pub use json::{
     write_dicom_json_full, write_dicom_json_full_with_source, write_dicom_json_with_options,
     write_dicom_json_with_source,
 };
+pub use region::{plane_params_for_region, Region};
 #[cfg(not(target_arch = "wasm32"))]
 pub use registration::{
     estimate_translation, euler_deg, mat_inverse, mat_mul, register_rigid, rigid_about,
@@ -144,6 +152,18 @@ pub use volume::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use volume_export::{generate_uid, write_nifti, write_nrrd, VolumeExportError, VolumeGeometry};
+pub use volume_render::{
+    orbit_basis, parse_on_off, render_volume, render_volume_pixels, render_volume_values,
+    resolve_volume_render_params, volume_render_preset_names, volume_render_view_basis,
+    TransferFunction, TransferFunctionPoint, VolumeRenderError, VolumeRenderMode,
+    VolumeRenderOptions, VolumeRenderParams, VolumeRenderPixels, VOLUME_RENDER_PRESETS,
+};
+pub use wsi::{
+    describe_wsi, is_whole_slide_object, render_wsi, WsiDimensionOrganization, WsiLevelInfo,
+    WsiRenderOptions, WsiRenderOutput, DEFAULT_WSI_MAX_OUTPUT_PIXELS,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use wsi::{describe_wsi_files, is_whole_slide_file, render_wsi_files};
 pub mod dicom_edit;
 pub use dicom_edit::{
     parse_attribute_override, parse_tag_key, parse_tag_path, remove_attribute,

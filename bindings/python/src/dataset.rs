@@ -498,6 +498,7 @@ fn dataset_render<'py>(
         show_overlays: flag("show_overlays")?.unwrap_or(true),
         overlay_index: get("overlay_index").map(|v| v.extract()).transpose()?,
         overlay_color,
+        region: crate::parse_region(get("region").map(|v| v.extract()).transpose()?)?,
         ..Default::default()
     };
     let rendered: RenderFrameOutput = with_source(py, source_from(source)?, |source| {

@@ -9,6 +9,7 @@ use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
+// Volume rendering (render_volume / render_volume_pixels), kept in its own import list.
 use ::dcmnorm::dicom_io::{
     apply_filter_to_object, build_volume as dcm_build_volume, dicom_file_to_json,
     echo_scu as dcm_echo_scu, find_scu as dcm_find_scu, move_scu as dcm_move_scu,
@@ -33,6 +34,14 @@ use ::dcmnorm::dicom_io::{
     SlabProjection as DcmSlabProjection, StoreScuOptions as DcmStoreScuOptions,
     TextureCompression as DcmTextureCompression, TextureMeta as DcmTextureMeta,
     Volume as DcmVolume,
+};
+use ::dcmnorm::dicom_io::{
+    describe_wsi_files as dcm_describe_wsi_files,
+    plane_params_for_region as dcm_plane_params_for_region, render_volume as dcm_render_volume,
+    render_volume_pixels as dcm_render_volume_pixels, render_wsi_files as dcm_render_wsi_files,
+    resolve_volume_render_params as dcm_resolve_volume_render_params, Region as DcmRegion,
+    VolumeRenderOptions as DcmVolumeRenderOptions, WsiLevelInfo as DcmWsiLevelInfo,
+    WsiRenderOptions as DcmWsiRenderOptions, DEFAULT_WSI_MAX_OUTPUT_PIXELS,
 };
 
 create_exception!(dcmnorm, DcmnormError, PyException);
@@ -190,6 +199,37 @@ fn parse_texture_compression(value: Option<&str>) -> PyResult<DcmTextureCompress
             "invalid compression '{other}'; expected 'gzip' or 'none'"
         ))),
     }
+}
+
+/// `region=(x, y, width, height)` (any 4-int sequence) -> `Region`. `x`/`y` may be negative; a
+/// region partly outside the image is clamped, an empty or fully outside one raises.
+pub(crate) fn parse_region(value: Option<Vec<i64>>) -> PyResult<Option<DcmRegion>> {
+    let Some(values) = value else {
+        return Ok(None);
+    };
+    let [x, y, width, height] = values.as_slice() else {
+        return Err(DcmnormError::new_err(
+            "region must be a sequence of 4 integers (x, y, width, height)",
+        ));
+    };
+    let size = |value: i64, name: &str| {
+        u32::try_from(value)
+            .ok()
+            .filter(|value| *value > 0)
+            .ok_or_else(|| {
+                DcmnormError::new_err(format!("region {name} must be a positive integer"))
+            })
+    };
+    Ok(Some(DcmRegion::new(
+        *x,
+        *y,
+        size(*width, "width")?,
+        size(*height, "height")?,
+    )))
+}
+
+fn region_tuple(region: DcmRegion) -> (i64, i64, u32, u32) {
+    (region.x, region.y, region.width, region.height)
 }
 
 fn parse_vec3(values: Vec<f64>, field_name: &'static str) -> PyResult<[f64; 3]> {
@@ -1282,11 +1322,14 @@ struct RenderedFrame {
 /// `show_overlays=False` disables overlay rendering, and `overlay_color` (`"R,G,B"` or
 /// `"#RRGGBB"`, default green) sets the fill color. `overlays` in the result always lists every
 /// overlay present on the instance (even when none was rendered); `selected_overlay_index` says
-/// which one (if any) is actually in `data`.
+/// which one (if any) is actually in `data`. `region=(x, y, width, height)` renders only that
+/// rectangle of the frame (source pixels), before `output_width`/`output_height` scaling; a
+/// region partly outside the frame is clamped, one entirely outside raises.
 #[pyfunction]
 #[pyo3(signature = (
     file_path, format=None, output_width=None, output_height=None, window_center=None, window_width=None,
     frame_index=None, jpeg_quality=None, show_overlays=None, overlay_index=None, overlay_color=None,
+    region=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn render_frame(
@@ -1302,10 +1345,12 @@ fn render_frame(
     show_overlays: Option<bool>,
     overlay_index: Option<u32>,
     overlay_color: Option<String>,
+    region: Option<Vec<i64>>,
 ) -> PyResult<RenderedFrame> {
     let (render_format, mime_type) = parse_render_output_format(format.as_deref())?;
     let (show_overlays, overlay_index_usize, overlay_color) =
         overlay_pipeline_fields(show_overlays, overlay_index, overlay_color.as_deref())?;
+    let region = parse_region(region)?;
 
     let rendered = py.allow_threads(|| {
         guarded(|| {
@@ -1320,6 +1365,7 @@ fn render_frame(
                 show_overlays,
                 overlay_index: overlay_index_usize,
                 overlay_color,
+                region,
                 ..Default::default()
             };
             dcm_render_dicom_frame(&object, render_format, &pipeline_options).map_err(to_py_err)
@@ -1348,9 +1394,11 @@ struct RenderedMovie {
 
 /// Renders every frame of a multi-frame DICOM file to an MP4 (via a piped `ffmpeg` subprocess -
 /// requires `ffmpeg` on `PATH`). Mirrors `dcmnorm --render-fps ... --output-width ... file.dcm
-/// out.mp4`. Does not currently support the overlay options `render_frame` does.
+/// out.mp4`. Does not currently support the overlay options `render_frame` does. `region` crops
+/// every frame (see `render_frame`).
 #[pyfunction]
-#[pyo3(signature = (file_path, output_width=None, output_height=None, window_center=None, window_width=None, fps=None))]
+#[pyo3(signature = (file_path, output_width=None, output_height=None, window_center=None, window_width=None, fps=None, region=None))]
+#[allow(clippy::too_many_arguments)]
 fn render_movie(
     py: Python<'_>,
     file_path: String,
@@ -1359,7 +1407,9 @@ fn render_movie(
     window_center: Option<f64>,
     window_width: Option<f64>,
     fps: Option<f64>,
+    region: Option<Vec<i64>>,
 ) -> PyResult<RenderedMovie> {
+    let region = parse_region(region)?;
     let bytes = py.allow_threads(|| {
         guarded(|| {
             let object = read_dicom_file(&PathBuf::from(&file_path)).map_err(to_py_err)?;
@@ -1368,6 +1418,7 @@ fn render_movie(
                 window_width,
                 output_width,
                 output_height,
+                region,
                 ..Default::default()
             };
             let fps = fps.unwrap_or(24.0);
@@ -1387,6 +1438,164 @@ fn render_movie(
     Ok(RenderedMovie {
         mime_type: "video/mp4".to_owned(),
         data: PyBytes::new(py, &bytes).unbind(),
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Whole slide images (VL Whole Slide Microscopy): describe_wsi / render_wsi
+// ---------------------------------------------------------------------------------------------
+
+/// One pyramid level (one WSI instance), described from its header. Mirrors
+/// `dcmnorm::dicom_io::WsiLevelInfo`.
+#[pyclass(get_all)]
+#[derive(Clone)]
+struct WsiLevel {
+    /// 0 is the base (largest) level.
+    index: usize,
+    /// Position of this file in the `file_paths` given.
+    input_index: usize,
+    total_columns: u32,
+    total_rows: u32,
+    tile_columns: u32,
+    tile_rows: u32,
+    number_of_frames: usize,
+    /// `"TILED_FULL"` or `"TILED_SPARSE"`.
+    dimension_organization: String,
+    focal_planes: usize,
+    optical_paths: usize,
+    samples_per_pixel: u16,
+    photometric_interpretation: String,
+    transfer_syntax_uid: String,
+    image_type: Vec<String>,
+    sop_instance_uid: Option<String>,
+    series_instance_uid: Option<String>,
+    /// `(row spacing, column spacing)` in mm, when the shared functional groups carry it.
+    pixel_spacing_mm: Option<(f64, f64)>,
+    /// Base level columns / this level's columns.
+    downsample: f64,
+}
+
+impl From<DcmWsiLevelInfo> for WsiLevel {
+    fn from(value: DcmWsiLevelInfo) -> Self {
+        WsiLevel {
+            index: value.index,
+            input_index: value.input_index,
+            total_columns: value.total_columns,
+            total_rows: value.total_rows,
+            tile_columns: value.tile_columns,
+            tile_rows: value.tile_rows,
+            number_of_frames: value.number_of_frames,
+            dimension_organization: value.dimension_organization.as_str().to_owned(),
+            focal_planes: value.focal_planes,
+            optical_paths: value.optical_paths,
+            samples_per_pixel: value.samples_per_pixel,
+            photometric_interpretation: value.photometric_interpretation,
+            transfer_syntax_uid: value.transfer_syntax_uid,
+            image_type: value.image_type,
+            sop_instance_uid: value.sop_instance_uid,
+            series_instance_uid: value.series_instance_uid,
+            pixel_spacing_mm: value.pixel_spacing_mm.map(|[row, column]| (row, column)),
+            downsample: value.downsample,
+        }
+    }
+}
+
+#[pyclass(get_all)]
+struct RenderedWsi {
+    mime_type: String,
+    width: u32,
+    height: u32,
+    data: Py<PyBytes>,
+    /// The pyramid level the pixels came from.
+    level: WsiLevel,
+    /// The rendered region in base level pixels, after clamping: `(x, y, width, height)`.
+    region: (i64, i64, u32, u32),
+    /// The same region in the chosen level's pixels.
+    level_region: (i64, i64, u32, u32),
+    /// How many tiles (frames) were decoded.
+    tiles_decoded: usize,
+}
+
+/// Describes the pyramid formed by `file_paths` (one VL Whole Slide Microscopy file per level,
+/// one series; only headers are read): levels sorted base (largest) first. LABEL/OVERVIEW
+/// images among several inputs are skipped.
+#[pyfunction]
+fn describe_wsi(py: Python<'_>, file_paths: Vec<String>) -> PyResult<Vec<WsiLevel>> {
+    let paths: Vec<PathBuf> = file_paths.into_iter().map(PathBuf::from).collect();
+    let levels =
+        py.allow_threads(|| guarded(|| dcm_describe_wsi_files(&paths).map_err(to_py_err)))?;
+    Ok(levels.into_iter().map(WsiLevel::from).collect())
+}
+
+/// Stitches the tiles of a whole slide image into one JPEG/PNG: the whole slide, or
+/// `region=(x, y, width, height)` in BASE level pixels (clamped to the slide). `file_paths` are
+/// the pyramid levels of one slide (one file works too); the coarsest level that still covers
+/// the requested output resolution (`output_width`/`output_height`/`scale_max_size`) is used,
+/// unless `level` (0 = base) forces one, and only that file is read in full - and only the
+/// tiles intersecting the region are decoded. TILED_FULL and TILED_SPARSE are supported;
+/// positions no tile covers are `background_color` (`"R,G,B"`/`"#RRGGBB"`, default white).
+/// `focal_plane`/`optical_path` select among several (0-based). Outputs over
+/// `max_output_pixels` (default 100 megapixels) raise. Mirrors `dcmnorm --wsi ... --region ...`.
+#[pyfunction]
+#[pyo3(signature = (
+    file_paths, format=None, jpeg_quality=None, region=None, output_width=None, output_height=None,
+    scale_max_size=None, background_color=None, level=None, focal_plane=None, optical_path=None,
+    max_output_pixels=None, window_center=None, window_width=None,
+))]
+#[allow(clippy::too_many_arguments)]
+fn render_wsi(
+    py: Python<'_>,
+    file_paths: Vec<String>,
+    format: Option<String>,
+    jpeg_quality: Option<u32>,
+    region: Option<Vec<i64>>,
+    output_width: Option<u32>,
+    output_height: Option<u32>,
+    scale_max_size: Option<u32>,
+    background_color: Option<String>,
+    level: Option<usize>,
+    focal_plane: Option<usize>,
+    optical_path: Option<usize>,
+    max_output_pixels: Option<u64>,
+    window_center: Option<f64>,
+    window_width: Option<f64>,
+) -> PyResult<RenderedWsi> {
+    let (render_format, mime_type) = parse_render_output_format(format.as_deref())?;
+    let background_color = background_color
+        .as_deref()
+        .map(parse_render_color)
+        .transpose()?
+        .unwrap_or([255, 255, 255]);
+    let options = DcmWsiRenderOptions {
+        render: DcmRenderPipelineOptions {
+            region: parse_region(region)?,
+            output_width,
+            output_height,
+            scale_max_size,
+            window_center,
+            window_width,
+            jpeg_quality: jpeg_quality.unwrap_or(90) as u8,
+            ..Default::default()
+        },
+        background_color,
+        level,
+        focal_plane_index: focal_plane.unwrap_or(0),
+        optical_path_index: optical_path.unwrap_or(0),
+        max_output_pixels: max_output_pixels.unwrap_or(DEFAULT_WSI_MAX_OUTPUT_PIXELS),
+    };
+    let paths: Vec<PathBuf> = file_paths.into_iter().map(PathBuf::from).collect();
+    let rendered = py.allow_threads(|| {
+        guarded(|| dcm_render_wsi_files(&paths, render_format, &options).map_err(to_py_err))
+    })?;
+    Ok(RenderedWsi {
+        mime_type: mime_type.to_owned(),
+        width: u32::from(rendered.frame.width),
+        height: u32::from(rendered.frame.height),
+        data: PyBytes::new(py, &rendered.frame.bytes).unbind(),
+        level: WsiLevel::from(rendered.level),
+        region: region_tuple(rendered.region),
+        level_region: region_tuple(rendered.level_region),
+        tiles_decoded: rendered.tiles_decoded,
     })
 }
 
@@ -1467,11 +1676,13 @@ impl DicomVolumeHandle {
     /// image-display code path unchanged. `interpolation` defaults to `"trilinear"`; use
     /// `"nearest"` (faster) for a live-drag preview frame. `slab_thickness_mm` (default 0, an
     /// infinitely-thin plane) turns on a thick-slab reformat centered on `origin`, combined per
-    /// `slab_projection` (default `"mip"`).
+    /// `slab_projection` (default `"mip"`). `region=(x, y, width, height)` reformats only that
+    /// sub-rectangle of the `output_width` x `output_height` plane (clamped to it); the result is
+    /// `width` x `height`.
     #[pyo3(signature = (
         origin, row_dir, col_dir, output_width, output_height, spacing_mm,
         window_center=None, window_width=None, format=None, jpeg_quality=None,
-        interpolation=None, slab_thickness_mm=None, slab_projection=None,
+        interpolation=None, slab_thickness_mm=None, slab_projection=None, region=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn reformat(
@@ -1490,8 +1701,10 @@ impl DicomVolumeHandle {
         interpolation: Option<String>,
         slab_thickness_mm: Option<f64>,
         slab_projection: Option<String>,
+        region: Option<Vec<i64>>,
     ) -> PyResult<RenderedFrame> {
         let (render_format, mime_type) = parse_render_output_format(format.as_deref())?;
+        let region = parse_region(region)?;
         let params = DcmPlaneParams {
             origin: parse_vec3(origin, "origin")?,
             row_dir: parse_vec3(row_dir, "row_dir")?,
@@ -1504,6 +1717,12 @@ impl DicomVolumeHandle {
             interpolation: parse_interpolation(interpolation.as_deref())?,
             slab_thickness_mm: slab_thickness_mm.unwrap_or(0.0),
             slab_projection: parse_slab_projection(slab_projection.as_deref())?,
+        };
+        // `region` is a sub-rectangle of the output_width x output_height plane grid: only its
+        // pixels are sampled (same spacing/orientation, moved center).
+        let params = match region {
+            Some(region) => dcm_plane_params_for_region(&params, &region).map_err(to_py_err)?,
+            None => params,
         };
         let jpeg_quality = jpeg_quality.unwrap_or(90) as u8;
         let volume = self.volume.clone();
@@ -1554,6 +1773,245 @@ impl DicomVolumeHandle {
 
         Ok(texture_export_result(py, &packed.meta, packed.payload))
     }
+
+    /// Volume-renders this volume (3D ray casting) and encodes it like a normal 2D render (same
+    /// `RenderedFrame` shape as `reformat()`). `mode` is `"composite"` (default: color direct
+    /// volume rendering through a transfer function - a `preset` or a custom
+    /// `transfer_function` `"VALUE:R,G,B,A;..."` - composited over `background`), `"mip"`,
+    /// `"minip"` or `"average"` (grayscale whole-volume projections, windowed by
+    /// `window_center`/`window_width`). `view` is where the viewer stands (`"anterior"` by
+    /// default: patient's right on the image left, head up); `rotation_deg` adds
+    /// `[yaw, pitch, roll]` and `orbit_deg` a turntable angle. Every argument is optional - the
+    /// default frames the whole volume at native resolution. `format` is `"jpeg"` (default),
+    /// `"png"` or `"raw"`.
+    #[pyo3(signature = (
+        mode=None, view=None, rotation_deg=None, orbit_deg=None, center=None, spacing_mm=None,
+        zoom=None, output_width=None, output_height=None, max_dim=None, step_mm=None, preset=None,
+        transfer_function=None, shading=None, perspective_fov_deg=None, crop_voxels=None,
+        crop_mm=None, window_center=None, window_width=None, background=None, interpolation=None,
+        format=None, jpeg_quality=None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn render_volume(
+        &self,
+        py: Python<'_>,
+        mode: Option<String>,
+        view: Option<String>,
+        rotation_deg: Option<Vec<f64>>,
+        orbit_deg: Option<f64>,
+        center: Option<Vec<f64>>,
+        spacing_mm: Option<f64>,
+        zoom: Option<f64>,
+        output_width: Option<u32>,
+        output_height: Option<u32>,
+        max_dim: Option<u32>,
+        step_mm: Option<f64>,
+        preset: Option<String>,
+        transfer_function: Option<String>,
+        shading: Option<bool>,
+        perspective_fov_deg: Option<f64>,
+        crop_voxels: Option<Vec<f64>>,
+        crop_mm: Option<Vec<f64>>,
+        window_center: Option<f64>,
+        window_width: Option<f64>,
+        background: Option<String>,
+        interpolation: Option<String>,
+        format: Option<String>,
+        jpeg_quality: Option<u32>,
+    ) -> PyResult<RenderedFrame> {
+        let (render_format, mime_type) = match format.as_deref() {
+            Some("raw") => (DcmRenderOutputFormat::Raw, "application/octet-stream"),
+            other => parse_render_output_format(other)?,
+        };
+        let options = volume_render_options(
+            mode,
+            view,
+            rotation_deg,
+            orbit_deg,
+            center,
+            spacing_mm,
+            zoom,
+            output_width,
+            output_height,
+            max_dim,
+            step_mm,
+            preset,
+            transfer_function,
+            shading,
+            perspective_fov_deg,
+            crop_voxels,
+            crop_mm,
+            window_center,
+            window_width,
+            background,
+            interpolation,
+        )?;
+        let jpeg_quality = jpeg_quality.unwrap_or(90).min(100) as u8;
+        let volume = self.volume.clone();
+        let rendered = py.allow_threads(|| {
+            guarded(|| {
+                let params =
+                    dcm_resolve_volume_render_params(&volume, &options).map_err(to_py_err)?;
+                dcm_render_volume(&volume, &params, render_format, jpeg_quality).map_err(to_py_err)
+            })
+        })?;
+        Ok(RenderedFrame {
+            mime_type: mime_type.to_owned(),
+            width: u32::from(rendered.width),
+            height: u32::from(rendered.height),
+            data: PyBytes::new(py, &rendered.bytes).unbind(),
+            overlays: Vec::new(),
+            selected_overlay_index: None,
+        })
+    }
+
+    /// Like `render_volume()` but returns unencoded 8-bit pixels: grayscale
+    /// (`samples_per_pixel` 1) for the projections, straight-alpha RGBA (`samples_per_pixel` 4,
+    /// transparent where rays miss) for `"composite"` - e.g. for `numpy.frombuffer`.
+    #[pyo3(signature = (
+        mode=None, view=None, rotation_deg=None, orbit_deg=None, center=None, spacing_mm=None,
+        zoom=None, output_width=None, output_height=None, max_dim=None, step_mm=None, preset=None,
+        transfer_function=None, shading=None, perspective_fov_deg=None, crop_voxels=None,
+        crop_mm=None, window_center=None, window_width=None, interpolation=None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn render_volume_pixels(
+        &self,
+        py: Python<'_>,
+        mode: Option<String>,
+        view: Option<String>,
+        rotation_deg: Option<Vec<f64>>,
+        orbit_deg: Option<f64>,
+        center: Option<Vec<f64>>,
+        spacing_mm: Option<f64>,
+        zoom: Option<f64>,
+        output_width: Option<u32>,
+        output_height: Option<u32>,
+        max_dim: Option<u32>,
+        step_mm: Option<f64>,
+        preset: Option<String>,
+        transfer_function: Option<String>,
+        shading: Option<bool>,
+        perspective_fov_deg: Option<f64>,
+        crop_voxels: Option<Vec<f64>>,
+        crop_mm: Option<Vec<f64>>,
+        window_center: Option<f64>,
+        window_width: Option<f64>,
+        interpolation: Option<String>,
+    ) -> PyResult<RenderedVolumePixels> {
+        let options = volume_render_options(
+            mode,
+            view,
+            rotation_deg,
+            orbit_deg,
+            center,
+            spacing_mm,
+            zoom,
+            output_width,
+            output_height,
+            max_dim,
+            step_mm,
+            preset,
+            transfer_function,
+            shading,
+            perspective_fov_deg,
+            crop_voxels,
+            crop_mm,
+            window_center,
+            window_width,
+            None,
+            interpolation,
+        )?;
+        let volume = self.volume.clone();
+        let rendered = py.allow_threads(|| {
+            guarded(|| {
+                let params =
+                    dcm_resolve_volume_render_params(&volume, &options).map_err(to_py_err)?;
+                dcm_render_volume_pixels(&volume, &params).map_err(to_py_err)
+            })
+        })?;
+        Ok(RenderedVolumePixels {
+            width: rendered.width,
+            height: rendered.height,
+            samples_per_pixel: u32::from(rendered.samples_per_pixel),
+            data: PyBytes::new(py, &rendered.pixels).unbind(),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Volume rendering (3D): DicomVolumeHandle.render_volume / render_volume_pixels
+// ---------------------------------------------------------------------------------------------
+//
+// Arguments map one-to-one onto dcmnorm's shared `VolumeRenderOptions`, so defaults and
+// validation are identical to the CLI's `--vr` flags and every other binding.
+
+/// Unencoded volume rendering pixels (see `DicomVolumeHandle.render_volume_pixels`).
+#[pyclass(get_all)]
+struct RenderedVolumePixels {
+    width: u32,
+    height: u32,
+    /// 1 (grayscale, the projection modes) or 4 (straight-alpha RGBA, composite).
+    samples_per_pixel: u32,
+    data: Py<PyBytes>,
+}
+
+fn fixed_array<const N: usize>(values: Option<Vec<f64>>, name: &str) -> PyResult<Option<[f64; N]>> {
+    values
+        .map(|values| {
+            <[f64; N]>::try_from(values.as_slice())
+                .map_err(|_| DcmnormError::new_err(format!("{name} must have exactly {N} numbers")))
+        })
+        .transpose()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn volume_render_options(
+    mode: Option<String>,
+    view: Option<String>,
+    rotation_deg: Option<Vec<f64>>,
+    orbit_deg: Option<f64>,
+    center: Option<Vec<f64>>,
+    spacing_mm: Option<f64>,
+    zoom: Option<f64>,
+    output_width: Option<u32>,
+    output_height: Option<u32>,
+    max_dim: Option<u32>,
+    step_mm: Option<f64>,
+    preset: Option<String>,
+    transfer_function: Option<String>,
+    shading: Option<bool>,
+    perspective_fov_deg: Option<f64>,
+    crop_voxels: Option<Vec<f64>>,
+    crop_mm: Option<Vec<f64>>,
+    window_center: Option<f64>,
+    window_width: Option<f64>,
+    background: Option<String>,
+    interpolation: Option<String>,
+) -> PyResult<DcmVolumeRenderOptions> {
+    Ok(DcmVolumeRenderOptions {
+        mode,
+        view,
+        rotation_deg: fixed_array(rotation_deg, "rotation_deg")?,
+        orbit_deg,
+        center: fixed_array(center, "center")?,
+        spacing_mm,
+        zoom,
+        output_width,
+        output_height,
+        max_dim,
+        step_mm,
+        preset,
+        transfer_function,
+        shading,
+        perspective_fov_deg,
+        crop_voxels: fixed_array(crop_voxels, "crop_voxels")?,
+        crop_mm: fixed_array(crop_mm, "crop_mm")?,
+        window_center,
+        window_width,
+        background: background.as_deref().map(parse_render_color).transpose()?,
+        interpolation,
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1975,8 +2433,14 @@ fn dcmnorm(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<RenderedMovie>()?;
     module.add_class::<OverlaySummary>()?;
 
+    module.add_function(wrap_pyfunction!(describe_wsi, module)?)?;
+    module.add_function(wrap_pyfunction!(render_wsi, module)?)?;
+    module.add_class::<WsiLevel>()?;
+    module.add_class::<RenderedWsi>()?;
+
     module.add_function(wrap_pyfunction!(build_volume, module)?)?;
     module.add_class::<DicomVolumeHandle>()?;
+    module.add_class::<RenderedVolumePixels>()?;
 
     module.add_function(wrap_pyfunction!(export_frame_texture, module)?)?;
     module.add_function(wrap_pyfunction!(export_frame_stack_texture, module)?)?;

@@ -176,6 +176,46 @@ const tagsJson = await binding.readTags(fixture, ["StudyInstanceUID", "SOPInstan
   assert.strictEqual(wsiFrame.height, 240, "wsi.dcm (JPEG Baseline) should decode to 240x240");
   assert.ok(wsiFrame.data.length > 0, "JPEG-decoded frame should produce non-empty PNG bytes");
 
+  // --- Regions and whole slide stitching (renderFrame/renderMovie region, renderWsi, describeWsi)
+  const roi = await binding.renderFrame(fixture, { format: "png", region: { x: 10, y: 20, width: 100, height: 50 } });
+  assert.deepStrictEqual([roi.width, roi.height], [100, 50], "region should crop the frame");
+  const roiScaled = await binding.renderFrame(fixture, {
+    format: "png",
+    region: { x: -20, y: 0, width: 120, height: 50 },
+    outputWidth: 200,
+  });
+  assert.deepStrictEqual([roiScaled.width, roiScaled.height], [200, 100], "region is clamped, then scaled");
+  await assert.rejects(
+    binding.renderFrame(fixture, { region: { x: 5000, y: 0, width: 10, height: 10 } }),
+    /outside/,
+    "a region entirely outside the frame should reject",
+  );
+  const roiPixels = await require("../dcmnorm.js").renderPixels(fixture, 0, { region: { x: 1, y: 2, width: 3, height: 4 } });
+  assert.deepStrictEqual([roiPixels.width, roiPixels.height], [3, 4], "renderPixels honors region");
+
+  const wsiSynth = (name) => path.join(__dirname, "..", "..", "..", "test", "files", "wsi_synth", name);
+  const pyramid = ["pyramid_l2_native.dcm", "pyramid_l0_jpeg.dcm", "pyramid_l1_jpeg.dcm"].map(wsiSynth);
+  const levels = await binding.describeWsi(pyramid);
+  assert.deepStrictEqual(
+    levels.map((level) => [level.totalColumns, level.totalRows, level.inputIndex]),
+    [[1000, 750, 1], [500, 375, 2], [250, 188, 0]],
+    "describeWsi should list the pyramid base first",
+  );
+  assert.strictEqual(levels[0].dimensionOrganization, "TILED_FULL");
+  const slide = await binding.renderWsi(pyramid, { format: "png", scaleMaxSize: 300 });
+  assert.deepStrictEqual([slide.width, slide.height, slide.level.index], [300, 225, 1], "300px picks level 1");
+  assert.strictEqual(slide.mimeType, "image/png");
+  const slideRoi = await binding.renderWsi(pyramid, {
+    format: "png",
+    region: { x: 800, y: 600, width: 400, height: 400 },
+    outputWidth: 50,
+  });
+  assert.deepStrictEqual(slideRoi.region, { x: 800, y: 600, width: 200, height: 150 }, "region clamped to the slide");
+  assert.strictEqual(slideRoi.level.index, 2);
+  const sparse = await binding.renderWsi([wsiSynth("sparse_native.dcm")], { format: "png" });
+  assert.deepStrictEqual([sparse.width, sparse.height, sparse.tilesDecoded], [520, 330, 13], "sparse slide stitched whole");
+  await assert.rejects(binding.renderWsi([wsiSynth("full_mono_2planes.dcm")], { focalPlane: 2 }), /focal plane/);
+
   // --- MPR volume + GPU texture export (buildVolume / DicomVolumeHandle.exportTexture /
   // exportFrameTexture) --------------------------------------------------------------------
   //
@@ -198,6 +238,17 @@ const tagsJson = await binding.readTags(fixture, ["StudyInstanceUID", "SOPInstan
   const volumeHandle = await binding.buildVolume(slicePaths);
   assert.strictEqual(volumeHandle.rows, 512, "ct.dcm fixture should be 512 rows");
   assert.strictEqual(volumeHandle.cols, 512, "ct.dcm fixture should be 512 cols");
+  const reformatRoi = await volumeHandle.reformat({
+    origin: [-151.493508 + 128, -36.6564417 + 128, 1116.5],
+    rowDir: [1, 0, 0],
+    colDir: [0, 1, 0],
+    outputWidth: 256,
+    outputHeight: 256,
+    spacingMm: 1,
+    format: "png",
+    region: { x: 200, y: 10, width: 100, height: 30 },
+  });
+  assert.deepStrictEqual([reformatRoi.width, reformatRoi.height], [56, 30], "reformat region is clamped to the plane grid");
   assert.strictEqual(volumeHandle.numSlices, sliceCount);
 
   const volumeTexture = await volumeHandle.exportTexture({ compression: "gzip", windowCenter: 40, windowWidth: 400 });
@@ -242,6 +293,43 @@ const tagsJson = await binding.readTags(fixture, ["StudyInstanceUID", "SOPInstan
     [downsampledVolumeTexture.nativeWidth, downsampledVolumeTexture.nativeHeight, downsampledVolumeTexture.nativeDepth],
     [512, 512, sliceCount],
   );
+
+  // --- Volume rendering (DicomVolumeHandle.renderVolume / renderVolumePixels) -----------------
+  const vrMip = await volumeHandle.renderVolume({ mode: "mip", view: "inferior", format: "png", maxDim: 128 });
+  assert.strictEqual(vrMip.mimeType, "image/png");
+  assert.deepStrictEqual(Array.from(vrMip.data.subarray(0, 4)), [0x89, 0x50, 0x4e, 0x47]);
+  assert.ok(vrMip.width <= 128 && vrMip.height <= 128);
+  const vrComposite = await volumeHandle.renderVolume({
+    preset: "ct-bone",
+    view: "axial",
+    maxDim: 64,
+    background: "#102030",
+    format: "raw",
+  });
+  assert.strictEqual(vrComposite.data.length, vrComposite.width * vrComposite.height * 3, "composite raw output is RGB over the background");
+  assert.deepStrictEqual(Array.from(vrComposite.data.subarray(0, 3)), [0x10, 0x20, 0x30]);
+  const vrPixels = await volumeHandle.renderVolumePixels({
+    view: "axial",
+    transferFunction: "-1000:0,0,0,0;200:0,0,0,0;400:255,255,255,1",
+    shading: false,
+    maxDim: 64,
+  });
+  assert.strictEqual(vrPixels.samplesPerPixel, 4);
+  assert.strictEqual(vrPixels.data.length, vrPixels.width * vrPixels.height * 4);
+  let opaque = 0;
+  for (let index = 3; index < vrPixels.data.length; index += 4) if (vrPixels.data[index] === 255) opaque += 1;
+  assert.ok(opaque > 0, "bone seen through the stack should be opaque somewhere");
+  const vrGray = await volumeHandle.renderVolumePixels({ mode: "average", windowCenter: 40, windowWidth: 400, maxDim: 32 });
+  assert.strictEqual(vrGray.samplesPerPixel, 1);
+  assert.strictEqual(vrGray.data.length, vrGray.width * vrGray.height);
+  for (const [options, message] of [
+    [{ mode: "mip", preset: "ct-bone" }, "only applies to composite"],
+    [{ transferFunction: "100:1,2,3" }, "invalid transfer function point"],
+    [{ rotationDeg: [1, 2] }, "rotationDeg must have exactly 3 numbers"],
+    [{ view: "sideways" }, "unknown volume render view"],
+  ]) {
+    await assert.rejects(volumeHandle.renderVolume(options), (error) => error.message.includes(message));
+  }
 
   let compressionRejected = false;
   try {

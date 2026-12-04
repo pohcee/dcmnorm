@@ -378,6 +378,7 @@ pub struct NativeRenderParams {
     pub show_overlays: Option<bool>,
     pub overlay_index: Option<u32>,
     pub overlay_color: Option<String>,
+    pub region: Option<crate::RenderRegion>,
 }
 
 /// Internal (see `dcmnorm.js` `renderPixels`): one frame's 8-bit display pixels.
@@ -404,6 +405,7 @@ pub fn dataset_render_pixels(
         show_overlays: params.show_overlays.unwrap_or(true),
         overlay_index: params.overlay_index.map(|index| index as usize),
         overlay_color,
+        region: params.region.map(Into::into),
         ..Default::default()
     };
     let source = SourceArg::new(path, bytes);

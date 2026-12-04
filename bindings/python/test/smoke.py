@@ -18,6 +18,12 @@ OVERLAY_EMBEDDED_FIXTURE = os.path.join(FIXTURES, "overlay_embedded.dcm")
 CT_FIXTURE = os.path.join(FIXTURES, "ct.dcm")
 MR_FIXTURE = os.path.join(FIXTURES, "mr.dcm")
 WSI_FIXTURE = os.path.join(FIXTURES, "wsi.dcm")
+WSI_SYNTH = os.path.join(FIXTURES, "wsi_synth")
+WSI_SPARSE = os.path.join(WSI_SYNTH, "sparse_native.dcm")
+WSI_PYRAMID = [
+    os.path.join(WSI_SYNTH, name)
+    for name in ("pyramid_l2_native.dcm", "pyramid_l0_jpeg.dcm", "pyramid_l1_jpeg.dcm")
+]
 
 # The wheel must run on the oldest glibc among its consumers' runtime images -
 # python:3.12-slim-bookworm, GLIBC 2.36 - same baseline the Node bindings pin to (node:22-slim,
@@ -261,6 +267,48 @@ def main():
         check(wsi_frame.height == 240, "wsi.dcm (JPEG Baseline) should decode to 240x240")
         check(len(wsi_frame.data) > 0, "JPEG-decoded frame should produce non-empty PNG bytes")
 
+        # --- Region of interest --------------------------------------------------------------
+        roi = dcmnorm.render_frame(MR_FIXTURE, format="png", region=(100, 200, 200, 100), output_width=400)
+        check((roi.width, roi.height) == (400, 200), f"region + output_width: {roi.width}x{roi.height}")
+        clamped = dcmnorm.render_frame(MR_FIXTURE, format="png", region=[-30, 480, 100, 100])
+        check((clamped.width, clamped.height) == (70, 32), "a region partly outside should be clamped")
+        for bad_region in [(600, 0, 10, 10), (0, 0, 0, 5), (1, 2, 3)]:
+            try:
+                dcmnorm.render_frame(MR_FIXTURE, region=bad_region)
+                raise AssertionError(f"region {bad_region} should raise")
+            except dcmnorm.DcmnormError as error:
+                check("region" in str(error), f"unexpected error message: {error}")
+        pixels = dcmnorm.render_pixels(MR_FIXTURE, region=(10, 20, 30, 40))
+        check((pixels.width, pixels.height) == (30, 40), "render_pixels should honor region")
+
+        # --- Whole slide images --------------------------------------------------------------
+        levels = dcmnorm.describe_wsi(WSI_PYRAMID)
+        check(
+            [(level.total_columns, level.total_rows, level.input_index) for level in levels]
+            == [(1000, 750, 1), (500, 375, 2), (250, 188, 0)],
+            "describe_wsi should sort the pyramid base first",
+        )
+        check(levels[0].dimension_organization == "TILED_FULL")
+        check(levels[1].image_type[3] == "RESAMPLED" and levels[2].downsample == 4.0)
+
+        stitched = dcmnorm.render_wsi([WSI_SPARSE], format="png")
+        check((stitched.width, stitched.height) == (520, 330), "TILED_SPARSE slide should stitch to its matrix")
+        check(stitched.level.dimension_organization == "TILED_SPARSE" and stitched.tiles_decoded == 13)
+        missing = dcmnorm.render_wsi([WSI_SPARSE], format="png", region=(128, 128, 10, 10))
+        check(missing.tiles_decoded == 0, "the region inside a missing tile should decode nothing")
+        check(missing.region == (128, 128, 10, 10))
+
+        thumb = dcmnorm.render_wsi(WSI_PYRAMID, format="jpeg", scale_max_size=300)
+        check(thumb.mime_type == "image/jpeg" and (thumb.width, thumb.height) == (300, 225))
+        check(thumb.level.index == 1, f"scale_max_size=300 should pick level 1, got {thumb.level.index}")
+        roi = dcmnorm.render_wsi(WSI_PYRAMID, format="png", region=(800, 600, 200, 150), output_width=50)
+        check(roi.level.index == 2 and roi.level_region == (200, 150, 50, 38))
+        try:
+            dcmnorm.render_wsi([WSI_SPARSE], max_output_pixels=1000)
+            raise AssertionError("an output over max_output_pixels should raise")
+        except dcmnorm.DcmnormError as error:
+            check("over the limit" in str(error), f"unexpected error message: {error}")
+
         # --- MPR volume + GPU texture export -------------------------------------------------
         slice_count = 4
         slice_paths = []
@@ -341,6 +389,51 @@ def main():
         check(reformatted.mime_type == "image/png")
         check(reformatted.width == 64 and reformatted.height == 64)
         check(len(reformatted.data) > 0)
+        reformatted_roi = volume.reformat(
+            origin=volume.center,
+            row_dir=row_dir,
+            col_dir=col_dir,
+            output_width=64,
+            output_height=64,
+            spacing_mm=volume.min_spacing_mm,
+            format="png",
+            region=(8, 16, 32, 24),
+        )
+        check((reformatted_roi.width, reformatted_roi.height) == (32, 24), "reformat region should set the size")
+
+        # --- Volume rendering (3D) ---------------------------------------------------------------
+        vr_mip = volume.render_volume(mode="mip", view="inferior", format="png", max_dim=128)
+        check(vr_mip.mime_type == "image/png")
+        check(vr_mip.data[:4] == b"\x89PNG")
+        check(vr_mip.width <= 128 and vr_mip.height <= 128)
+        vr_composite = volume.render_volume(
+            preset="ct-bone", view="axial", max_dim=64, background="#102030", format="raw"
+        )
+        check(len(vr_composite.data) == vr_composite.width * vr_composite.height * 3)
+        check(vr_composite.data[:3] == bytes([0x10, 0x20, 0x30]))
+        vr_pixels = volume.render_volume_pixels(
+            view="axial",
+            transfer_function="-1000:0,0,0,0;200:0,0,0,0;400:255,255,255,1",
+            shading=False,
+            rotation_deg=[0, 0, 0],
+            max_dim=64,
+        )
+        check(vr_pixels.samples_per_pixel == 4)
+        check(len(vr_pixels.data) == vr_pixels.width * vr_pixels.height * 4)
+        check(any(alpha == 255 for alpha in vr_pixels.data[3::4]))
+        vr_gray = volume.render_volume_pixels(mode="average", window_center=40, window_width=400, max_dim=32)
+        check(vr_gray.samples_per_pixel == 1)
+        check(len(vr_gray.data) == vr_gray.width * vr_gray.height)
+        for kwargs, message in [
+            ({"mode": "mip", "preset": "ct-bone"}, "only applies to composite"),
+            ({"transfer_function": "100:1,2,3"}, "invalid transfer function point"),
+            ({"rotation_deg": [1, 2]}, "rotation_deg must have exactly 3 numbers"),
+        ]:
+            try:
+                volume.render_volume(**kwargs)
+                raise AssertionError(f"render_volume({kwargs}) should raise")
+            except dcmnorm.DcmnormError as error:
+                check(message in str(error), f"unexpected error message: {error}")
 
         # --- Frame-stack texture -----------------------------------------------------------
         stack = dcmnorm.export_frame_stack_texture(
