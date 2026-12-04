@@ -37,9 +37,10 @@ Done:
 
 Left (owner steps):
 
-1. Approve or replace the listing icon, `plugin/.claude-plugin/icon.png` (1024 px, drawn by
-   `packaging/make-brand-images.py`): it is fixed at the first save or submission in the developer portal.
-   `claude plugin validate --profile directory --strict plugin` passes with it.
+1. The listing icon is uploaded in the developer portal (`docs/images/dcmnorm-icon.png`, drawn by
+   `packaging/make-brand-images.py`). `plugin/` must hold no images or fonts: from v0.22.4 the directory
+   policy refuses a version with images it can't check (`AUTO_REFUSED`), so the bundled
+   `.claude-plugin/icon.png` was removed.
 2. PyPI Trusted Publishing: the GitHub side is done (environment `pypi`, `v*` tags only; variable
    `PYPI_PUBLISH=true`); the pending publisher on PyPI is left (`packaging/README.md`, step 1). Then a release tag
    (`./scripts/release-tag.sh minor`).

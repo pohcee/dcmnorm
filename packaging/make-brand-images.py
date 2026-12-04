@@ -5,18 +5,16 @@
 
 writes, relative to the repository root:
 
-    plugin/.claude-plugin/icon.png                        1024 px  the Claude plugin's listing icon
-    docs/images/dcmnorm-icon.png                          1024 px  the same icon for everything else (README, PyPI)
+    docs/images/dcmnorm-icon.png                          1024 px  the icon (README, PyPI, plugin listing)
     bindings/wasm/demo/favicon.png                         128 px  the WASM demo site's favicon
     docs/images/social-preview.png                        1280x640 GitHub social preview (upload it by hand:
                                                                     Settings > General > Social preview)
 
 The icon: a CT gantry ring around a stack of three image slices (isometric squares), the front
 slice showing a pixel grid, on a deep blue rounded tile. Change the drawing here, not the PNGs.
-The plugin keeps its own copy because the Claude directory installs plugin/ alone; links from
-anywhere else use docs/images/dcmnorm-icon.png, so they don't depend on the plugin's layout.
-The plugin icon is the directory's listing icon: the directory took it when the plugin was first
-submitted, and redrawing it only changes the copy in the repository.
+plugin/ holds no images: the Claude directory refuses plugin versions with images or fonts it
+can't check. The directory's listing icon is uploaded in the developer portal (from
+docs/images/dcmnorm-icon.png), so redrawing it here doesn't change the listing.
 """
 
 import sys
@@ -96,7 +94,6 @@ def main() -> None:
     if len(sys.argv) > 1:
         sys.exit(__doc__)
     outputs = {
-        ROOT / "plugin/.claude-plugin/icon.png": draw_icon(1024),
         ROOT / "docs/images/dcmnorm-icon.png": draw_icon(1024),
         ROOT / "bindings/wasm/demo/favicon.png": draw_icon(128),
         ROOT / "docs/images/social-preview.png": draw_social_preview(),

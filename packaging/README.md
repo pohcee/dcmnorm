@@ -99,8 +99,9 @@ same commit; don't cut a new tag for it.
   (the `crates-io` job); `--dry-run` packages and builds every one of them from its `.crate` file instead
   (the `crates` job). Needs a clean, committed tree.
 - `pypi-README.md` is the PyPI project description (both wheels).
-- `make-brand-images.py` draws the dcmnorm icon and everything made from it: the plugin's listing icon
-  (`plugin/.claude-plugin/icon.png`), the same icon for the README and PyPI (`docs/images/dcmnorm-icon.png`),
+- `make-brand-images.py` draws the dcmnorm icon and everything made from it: the icon for the README, PyPI and the
+  plugin's directory listing (`docs/images/dcmnorm-icon.png`, uploaded by hand in the developer portal;
+  `plugin/` holds no images, which the directory refuses),
   the WASM demo site's favicon (`bindings/wasm/demo/favicon.png`), and
   `docs/images/social-preview.png`, which is uploaded by hand as the repository's GitHub social preview
   (Settings > General > Social preview). Edit the drawing there, not the PNGs.
