@@ -532,6 +532,40 @@ public final class Dcmnorm {
     }
 
     // -----------------------------------------------------------------------------------------
+    // Whole slide images: describeWsi / renderWsi
+    // -----------------------------------------------------------------------------------------
+
+    /**
+     * Describes the pyramid formed by VL Whole Slide Microscopy files (one per level, same
+     * series), reading only each file's header: the levels, base (largest) first. LABEL and
+     * OVERVIEW images among several inputs are skipped.
+     */
+    public static List<WsiLevel> describeWsi(List<String> filePaths) throws DcmnormException {
+        List<Object> raw = Json.asList(Json.parse(nativeDescribeWsi(Json.encodeStringArray(filePaths))));
+        List<WsiLevel> levels = new ArrayList<>(raw.size());
+        for (Object level : raw) {
+            levels.add(new WsiLevel(Json.asMap(level)));
+        }
+        return Collections.unmodifiableList(levels);
+    }
+
+    public static RenderedWsi renderWsi(List<String> filePaths) throws DcmnormException {
+        return renderWsi(filePaths, new RenderWsiOptions());
+    }
+
+    /**
+     * Stitches a region (default: the whole slide) of a VL Whole Slide Microscopy image into one
+     * JPEG/PNG. {@code filePaths} are the slide's pyramid levels (one file is fine): the coarsest
+     * level that still covers the requested output size renders, and only that file is read in
+     * full; only the tiles intersecting the region are decoded. TILED_FULL and TILED_SPARSE
+     * (missing tiles filled with {@link RenderWsiOptions#backgroundColor}) are supported. Mirrors
+     * {@code dcmnorm --wsi level*.dcm --region X,Y,W,H --scale-max-size N out.png}.
+     */
+    public static RenderedWsi renderWsi(List<String> filePaths, RenderWsiOptions options) throws DcmnormException {
+        return nativeRenderWsi(Json.encodeStringArray(filePaths), options.toJson());
+    }
+
+    // -----------------------------------------------------------------------------------------
     // MPR (Multiplanar Reformation): buildVolume
     // -----------------------------------------------------------------------------------------
 
@@ -654,6 +688,10 @@ public final class Dcmnorm {
     private static native RenderedMovie nativeRenderMovie(String filePath, String optionsJson) throws DcmnormException;
 
     private static native long nativeBuildVolume(String filePathsJson) throws DcmnormException;
+
+    private static native String nativeDescribeWsi(String filePathsJson) throws DcmnormException;
+
+    private static native RenderedWsi nativeRenderWsi(String filePathsJson, String optionsJson) throws DcmnormException;
 
     static native void nativeFreeVolume(long handle);
 

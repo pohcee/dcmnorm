@@ -178,6 +178,27 @@ dcmnorm --output-width 256 file.dcm out.png                # height auto from as
 dcmnorm --pad --pad-color '#000000' file.dcm square.png    # pad to square canvas
 ```
 
+`--region X,Y,W,H` renders only that rectangle (source pixels), cropped before scaling/padding; it
+works with `--render-frame`, `--render-all-frames`, `.mp4` output and `--mpr` (a sub-rectangle of
+the plane grid). Partly-outside regions are clamped; fully-outside ones are an error:
+
+```bash
+dcmnorm --region 100,200,200,100 --scale-max-size 512 mr.dcm roi.png   # ROI scaled to fit 512px
+```
+
+Whole slide images (VL Whole Slide Microscopy, `.77.1.6`) are stitched from their tiles
+automatically when rendered (`TILED_FULL` and `TILED_SPARSE`; missing tiles filled with
+`--wsi-background`, default white). `--region` is in total pixel matrix (base level) coordinates
+and only the intersecting tiles are decoded. Give every pyramid level of one slide with `--wsi`
+(last path = OUTPUT) to render from the level matching the output size; `--wsi-level N`,
+`--wsi-focal-plane N`, `--wsi-optical-path N` select explicitly; `--no-wsi-stitch` renders tiles
+instead. Outputs over 100 megapixels are refused - downsample with `--scale-max-size`:
+
+```bash
+dcmnorm slide.dcm thumb.jpg --scale-max-size 1024                    # one level, whole slide
+dcmnorm --wsi slide/*.dcm roi.png --region 30000,12000,4096,4096 --output-width 1024
+```
+
 `--no-voi-lut` / `--no-modality-lut` / `--no-icc-profile` disable those pipeline stages when raw-er values are wanted.
 
 Burn redaction boxes over the pixels (e.g. to mask burned-in PHI). Coordinates are in output pixels; negative X/Y anchor from right/bottom; W/H accept pixels or `%`; repeatable:

@@ -85,6 +85,7 @@ DICOM transcoding:
 Rendering:
 
 - `--render-frame <N>`
+- `--region <X,Y,W,H>`
 - `--render-all-frames`
 - `--render-fps <FPS>`
 - `--no-modality-lut`
@@ -112,6 +113,15 @@ MPR (Multiplanar Reformation):
 - `--mpr-spacing <MM>`
 - `--mpr-thickness <MM>`
 - `--mpr-projection <mip|minip|average>`
+
+Whole Slide Imaging (WSI):
+
+- `--wsi`
+- `--wsi-level <N>`
+- `--wsi-focal-plane <N>`
+- `--wsi-optical-path <N>`
+- `--wsi-background <R,G,B|#RRGGBB>`
+- `--no-wsi-stitch`
 
 Texture Export:
 
@@ -416,6 +426,67 @@ Photometric interpretations supported by rendering:
 
 Both planar configurations are supported for RGB rendering (`PlanarConfiguration` 0 and 1).
 
+### Render a region of interest with `--region`
+
+`--region X,Y,W,H` renders only that rectangle of the image, in source pixels (`X,Y` is the
+top-left corner, `W x H` the size). The crop happens after the frame is rendered (LUTs, color
+conversion, ICC profile, overlay) and *before* `--output-width`/`--output-height`/
+`--scale-max-size`/`--pad` and `--redact-box`, so "this ROI, scaled to fit 512 px" is:
+
+```bash
+dcmnorm test/files/mr.dcm roi.png --region 100,200,200,100 --scale-max-size 512   # 512x256
+```
+
+It applies to whichever frame `--render-frame` selects, to every frame with
+`--render-all-frames` and MPEG4 output (each frame cropped the same), to raw output (stored
+pixel bytes are cropped too), and to `--mpr` (see below). A region that hangs partly off the
+image is clamped to the part that overlaps it (the output is then smaller than requested); an
+empty region, or one entirely outside the image, is an error. `--region` is not valid with texture
+(`.gputex`) output.
+
+### Whole slide images (WSI)
+
+A VL Whole Slide Microscopy Image (SOP class `1.2.840.10008.5.1.4.1.1.77.1.6`) stores one
+pyramid level of a slide as tiles: each frame is a tile of the `TotalPixelMatrixColumns` x
+`TotalPixelMatrixRows` total pixel matrix. Rendering such a file to PNG/JPEG/raw stitches the
+tiles into the slide (or the `--region` of it, in total pixel matrix coordinates) instead of
+rendering frame 0:
+
+```bash
+dcmnorm slide.dcm whole.jpg --scale-max-size 2048            # whole slide, downsampled
+dcmnorm slide.dcm roi.png --region 40000,22000,2048,2048     # full-resolution region
+```
+
+- `DimensionOrganizationType` `TILED_FULL` places tiles by frame order (column fastest, then
+  row, then focal plane, then optical path); `TILED_SPARSE` reads each frame's
+  `PlanePositionSlideSequence` column/row position. Positions without a tile are filled with
+  `--wsi-background` (default white); overlapping tiles are allowed. Edge tiles that extend past
+  the matrix are clipped.
+- Only the tiles that intersect the region are decoded. A large downsample is box-averaged while
+  stitching, so the full-resolution region is never held in memory; outputs over 100 megapixels
+  (or 65535 px per side) are refused with an error that suggests `--scale-max-size`.
+- `--wsi-focal-plane N` / `--wsi-optical-path N` pick the plane / path (default 0).
+  Monochrome slides use `--window-center`/`--window-width` if given, otherwise the full
+  BitsStored range for every tile (not each tile's own automatic window).
+- `--no-wsi-stitch`, `--render-frame N` (N > 0) or `--render-all-frames` render individual tiles
+  like any multi-frame image.
+
+To render from a pyramid, pass every level of the slide (the instances of one series) with
+`--wsi`: all paths but the last are INPUTs, the last is OUTPUT (or pipe the inputs with `-I`).
+`--region` stays in base (largest) level pixels; the coarsest level that still has the requested
+output resolution is chosen (only that file is read in full) and the region is mapped onto it by
+the ratio of the levels' total pixel matrix sizes. `--wsi-level N` forces a level (0 = base).
+LABEL and OVERVIEW images in the input are ignored.
+
+```bash
+dcmnorm --wsi slide/*.dcm thumb.png --scale-max-size 1024
+dcmnorm --wsi slide/*.dcm roi.jpg --region 30000,12000,8000,6000 --output-width 1000 --verbose
+ls slide/*.dcm | dcmnorm -I --wsi overview.png --scale-max-size 512
+```
+
+`--verbose` reports the chosen level, the region in base and level pixels and the number of
+tiles decoded.
+
 ### Export a GPU texture (`.gputex`)
 
 `--output-type texture` (or a `.gputex` output extension) packs a frame or volume as a lossless,
@@ -531,6 +602,16 @@ with normal rendering) size the output image, defaulting to the volume's own row
 `--window-center`/`--window-width` apply VOI windowing exactly as they do for a normal 2D render
 (for `.png`/`.jpg`/`.dcm` output - see below, VOI windowing never applies to `.nii`/`.nii.gz`/
 `.nrrd`, which always carry true rescaled values).
+
+`--region X,Y,W,H` reformats only that sub-rectangle of the `--output-width` x `--output-height`
+plane grid: the plane center moves onto the region and the grid shrinks to it (same spacing and
+orientation), so only the region's pixels are sampled, and it works for every MPR output kind
+(images, DICOM series, NIfTI/NRRD). Without an explicit `--window-center`/`--window-width`, the
+automatic window is computed over the region alone.
+
+```bash
+dcmnorm --mpr coronal --region 128,96,256,192 series_dir/*.dcm coronal-roi.png
+```
 
 `--mpr-origin`/`--mpr-depth`/`--mpr-spacing`/`--mpr-thickness`/`--mpr-projection` all require
 `--mpr` itself (they carry no "which plane" information on their own, so using them without it is

@@ -156,7 +156,7 @@ project, rather than inventing a third Python-specific dataset representation.
 
 ### Rendering
 
-- `render_frame(file_path, format="jpeg"|"png"=None, output_width=None, output_height=None, window_center=None, window_width=None, frame_index=None, jpeg_quality=None, show_overlays: bool=None, overlay_index=None, overlay_color=None) -> RenderedFrame`
+- `render_frame(file_path, format="jpeg"|"png"=None, output_width=None, output_height=None, window_center=None, window_width=None, frame_index=None, jpeg_quality=None, show_overlays: bool=None, overlay_index=None, overlay_color=None, region=None) -> RenderedFrame`
   - renders a single frame to JPEG or PNG. If the instance has one or more DICOM overlay planes
   (group `60xx`), the first available overlay composites onto the image by default;
   `overlay_index` selects a different one (0-based, by `OverlaySummary.index`, matching the CLI's
@@ -167,9 +167,50 @@ project, rather than inventing a third Python-specific dataset representation.
   any) is actually in `data`. `RenderedFrame` is `{mime_type, width, height, data: bytes,
   overlays: list[OverlaySummary], selected_overlay_index}`; `OverlaySummary` is `{index, group,
   rows, columns, overlay_type, label}`.
-- `render_movie(file_path, output_width=None, output_height=None, window_center=None, window_width=None, fps=None) -> RenderedMovie`
+  - `region=(x, y, width, height)` renders only that rectangle of the frame, in source pixels
+  (`x`/`y` may be negative). It is cropped after rendering and before `output_width`/
+  `output_height` scaling, so `region=(...)` plus `output_width=512` is "this ROI at 512px wide".
+  A region partly outside the frame is clamped to it; an empty one or one entirely outside raises
+  `DcmnormError`. Same as the CLI's `--region X,Y,W,H`.
+- `render_movie(file_path, output_width=None, output_height=None, window_center=None, window_width=None, fps=None, region=None) -> RenderedMovie`
   - renders every frame of a multiframe instance to an MP4 (requires `ffmpeg` on `PATH`). Returns
   `{mime_type, data: bytes}`. Does not currently support the overlay options `render_frame` does.
+  `region` crops every frame, as for `render_frame`.
+
+### Whole slide images (WSI)
+
+VL Whole Slide Microscopy images (SOP class `1.2.840.10008.5.1.4.1.1.77.1.6`) store a slide as
+tiles (frames) of a `TotalPixelMatrixColumns` x `TotalPixelMatrixRows` image, usually as a pyramid
+of instances at decreasing resolution in one series. These stitch the tiles back together.
+
+- `describe_wsi(file_paths: list[str]) -> list[WsiLevel]` - the pyramid formed by `file_paths`
+  (one file per level; only headers are read), sorted base (largest) level first. `WsiLevel` is
+  `{index, input_index, total_columns, total_rows, tile_columns, tile_rows, number_of_frames,
+  dimension_organization ("TILED_FULL"|"TILED_SPARSE"), focal_planes, optical_paths,
+  samples_per_pixel, photometric_interpretation, transfer_syntax_uid, image_type: list[str],
+  sop_instance_uid, series_instance_uid, pixel_spacing_mm: (row, column) | None, downsample}`.
+  LABEL/OVERVIEW images among several inputs are skipped; the inputs must share one series.
+- `render_wsi(file_paths, format="jpeg"|"png"=None, jpeg_quality=None, region=None, output_width=None, output_height=None, scale_max_size=None, background_color=None, level=None, focal_plane=None, optical_path=None, max_output_pixels=None, window_center=None, window_width=None) -> RenderedWsi`
+  - stitches the whole slide, or `region=(x, y, width, height)` in BASE level pixels (clamped to
+  the slide; raises when entirely outside). The coarsest level that still covers the requested
+  output resolution (`output_width`/`output_height`/`scale_max_size`) is used - `level` (0 = base)
+  forces one - and only that file is read in full; only the tiles intersecting the region are
+  decoded. TILED_FULL (positions implied by frame order, including focal planes and optical
+  paths) and TILED_SPARSE (per-frame positions) are supported; partial edge tiles are clipped and
+  positions no tile covers are `background_color` (`"R,G,B"`/`"#RRGGBB"`, default white).
+  `focal_plane`/`optical_path` pick among several (0-based). `max_output_pixels` (default 100
+  megapixels) guards against absurd outputs - ask for a region or a downsampled size instead.
+  `window_center`/`window_width` apply to monochrome slides. Returns `RenderedWsi`:
+  `{mime_type, width, height, data: bytes, level: WsiLevel, region: (x, y, w, h),
+  level_region: (x, y, w, h), tiles_decoded}` (`region` in base level pixels after clamping,
+  `level_region` the same area in the chosen level's pixels). Same as the CLI's
+  `dcmnorm --wsi level0.dcm level1.dcm ... --region X,Y,W,H --scale-max-size N out.png`.
+
+  ```python
+  levels = dcmnorm.describe_wsi(slide_files)
+  thumb = dcmnorm.render_wsi(slide_files, format="png", scale_max_size=1024)
+  roi = dcmnorm.render_wsi(slide_files, region=(40000, 22000, 4096, 4096), output_width=1024)
+  ```
 
 ### MPR (Multiplanar Reformation)
 
@@ -185,13 +226,15 @@ project, rather than inventing a third Python-specific dataset representation.
     volume's own acquisition-native orientation - a reasonable seed for an "axial" reformat),
     `center` (`[x,y,z]` LPS mm, the volume's physical center), `min_spacing_mm` (its smallest
     voxel dimension, a reasonable default output spacing)
-  - `.reformat(origin, row_dir, col_dir, output_width, output_height, spacing_mm, window_center=None, window_width=None, format=None, jpeg_quality=None, interpolation="trilinear"|"nearest"=None, slab_thickness_mm=None, slab_projection="mip"|"minip"|"average"=None) -> RenderedFrame`
+  - `.reformat(origin, row_dir, col_dir, output_width, output_height, spacing_mm, window_center=None, window_width=None, format=None, jpeg_quality=None, interpolation="trilinear"|"nearest"=None, slab_thickness_mm=None, slab_projection="mip"|"minip"|"average"=None, region=None) -> RenderedFrame`
     - resamples one plane through the volume and encodes it exactly like `render_frame`'s output
     shape, so callers reuse their existing image-display code path. `origin`/`row_dir`/`col_dir`
     are 3-element lists of mm/unit-vector components. `interpolation` defaults to `"trilinear"`;
     use `"nearest"` (faster) for a live-drag preview frame. `slab_thickness_mm` (default 0, an
     infinitely-thin plane) turns on a thick-slab reformat centered on `origin`, combined per
-    `slab_projection` (default `"mip"`).
+    `slab_projection` (default `"mip"`). `region=(x, y, width, height)` reformats only that
+    sub-rectangle of the `output_width` x `output_height` plane grid (clamped to it; same spacing
+    and orientation, only the region's pixels are sampled) - the result is `width` x `height`.
   - `.export_texture(...) -> TextureExportResult` - see [Texture export](#texture-export) below.
 
 ### Texture export

@@ -83,7 +83,7 @@ const { width, height, channels, pixels } = await renderPixels("in.dcm", 0, { wi
 - `renderPixels(source, frame, params)`: 8-bit pixels without image encoding, `pixels` a
   Buffer of `width * height * channels` (1 gray, 3 RGB). Params: `windowCenter`/`windowWidth`,
   `voiLut`, `modalityLut`, `iccProfile`, `outputWidth`, `outputHeight`, `showOverlays`,
-  `overlayIndex`, `overlayColor`. The pipeline is the one described in
+  `overlayIndex`, `overlayColor`, `region` (`{ x, y, width, height }`, see `renderFrame`). The pipeline is the one described in
   [the Java guide](../java/GUIDE.md#3-frame-rendering).
 - `transcodeTo(source, uid, path?)`, `transferSyntaxSupport()`, `keywordOf` / `vrOf` /
   `tagForKeyword`, `sopClassName(uid)`.
@@ -127,7 +127,7 @@ const { width, height, channels, pixels } = await renderPixels("in.dcm", 0, { wi
   Number), with `source` naming the attribute a value was copied from, if any. Rejects a bad File
   ID or File-set ID (at most 16 of `A-Z 0-9 _`), a Patient ID shared by two patients, a study
   under two patients, a series in two studies, and duplicate files or SOP Instance UIDs.
-- `renderFrame(filePath, options?: { format?: 'jpeg'|'png', outputWidth?, outputHeight?, windowCenter?, windowWidth?, frameIndex?, jpegQuality?, showOverlays?: boolean, overlayIndex?: number, overlayColor?: string }): Promise<{ mimeType, width, height, data: Buffer, overlays: OverlaySummary[], selectedOverlayIndex?: number }>`
+- `renderFrame(filePath, options?: { format?: 'jpeg'|'png', outputWidth?, outputHeight?, windowCenter?, windowWidth?, frameIndex?, jpegQuality?, showOverlays?: boolean, overlayIndex?: number, overlayColor?: string, region?: { x, y, width, height } }): Promise<{ mimeType, width, height, data: Buffer, overlays: OverlaySummary[], selectedOverlayIndex?: number }>`
   — renders a single frame to JPEG or PNG. If the instance has one or more DICOM overlay planes
   (group `60xx`), the first available overlay composites onto the image by default; `overlayIndex`
   selects a different one (0-based, by `OverlaySummary.index`, matching the CLI's
@@ -136,9 +136,29 @@ const { width, height, channels, pixels } = await renderPixels("in.dcm", 0, { wi
   overlay present on the instance (even when none was rendered), so a caller can offer overlay
   selection without a separate metadata call; `selectedOverlayIndex` says which one (if any) is
   actually in `data`. `OverlaySummary` is `{ index, group, rows, columns, overlayType?, label? }`.
-- `renderMovie(filePath, options?: { outputWidth?, outputHeight?, windowCenter?, windowWidth?, fps? }): Promise<{ mimeType, data: Buffer }>`
-  — renders every frame of a multiframe instance to an MP4 (requires `ffmpeg` on `PATH`). Does not
-  currently support the overlay options `renderFrame` does.
+  `region` renders only that rectangle of the frame (source pixels; `x`/`y` top-left), cropped
+  after rendering and overlay compositing and *before* `outputWidth`/`outputHeight` scaling, so
+  `{ region, outputWidth: 512 }` is "this ROI, 512 px wide". A region partly outside the frame is
+  clamped to it; an empty or fully outside one rejects. Same as the CLI's `--region`.
+- `renderMovie(filePath, options?: { outputWidth?, outputHeight?, windowCenter?, windowWidth?, fps?, region? }): Promise<{ mimeType, data: Buffer }>`
+  — renders every frame of a multiframe instance to an MP4 (requires `ffmpeg` on `PATH`), each
+  cropped to `region` when given. Does not currently support the overlay options `renderFrame` does.
+- `renderWsi(filePaths: string[], options?: RenderWsiOptions): Promise<RenderedWsi>` — stitches a
+  VL Whole Slide Microscopy image (`TILED_FULL` or `TILED_SPARSE`) into one JPEG/PNG: the whole
+  slide or `region` (in **base level** pixels), optionally downsampled with `outputWidth` /
+  `outputHeight` / `scaleMaxSize`. Pass every pyramid level file of the slide (same series, any
+  order): the coarsest level that still has the requested output resolution is used (or force one
+  with `level`), only that file is read in full, and only the tiles intersecting the region are
+  decoded. Options: `format`, `jpegQuality`, `region`, `outputWidth`, `outputHeight`,
+  `scaleMaxSize`, `backgroundColor` (fill for missing sparse tiles, default white), `level`,
+  `focalPlane`, `opticalPath`, `maxOutputPixels` (default 100 million; larger outputs reject),
+  `windowCenter`/`windowWidth` (monochrome slides). `RenderedWsi` is `{ mimeType, width, height,
+  data, level: WsiLevel, region, levelRegion, tilesDecoded }`. Mirrors the CLI's `--wsi`.
+- `describeWsi(filePaths: string[]): Promise<WsiLevel[]>` — the pyramid those files form, base
+  level first, from their headers alone: `{ index, inputIndex, totalColumns, totalRows,
+  tileColumns, tileRows, numberOfFrames, dimensionOrganization, focalPlanes, opticalPaths,
+  samplesPerPixel, photometricInterpretation, transferSyntaxUid, imageType, sopInstanceUid?,
+  seriesInstanceUid?, pixelSpacingMm?, downsample }`.
 - `computeHistogram(filePath, options?: { binCount?, frameIndex?, minValue?, maxValue? }): Promise<FrameHistogram[]>`
   — computes a pixel-value histogram per frame, over the same modality-LUT-applied grayscale
   values `renderFrame` decodes from (so e.g. a CT frame's bins are in Hounsfield units). Mirrors
@@ -182,7 +202,9 @@ const { width, height, channels, pixels } = await renderPixels("in.dcm", 0, { wi
     image-display code path. `options`: `{ origin: number[3], rowDir: number[3], colDir: number[3],
     outputWidth, outputHeight, spacingMm, windowCenter?, windowWidth?, format?: 'jpeg'|'png',
     jpegQuality?, interpolation?: 'trilinear'|'nearest', slabThicknessMm?, slabProjection?:
-    'mip'|'minip'|'average' }`. `interpolation` defaults to `'trilinear'`; use `'nearest'` (faster)
+    'mip'|'minip'|'average', region?: { x, y, width, height } }`. `region` reformats only that
+    sub-rectangle of the `outputWidth` x `outputHeight` plane grid (same spacing and orientation;
+    the result is the region's size, and only its pixels are sampled). `interpolation` defaults to `'trilinear'`; use `'nearest'` (faster)
     for a live-drag preview frame. `slabThicknessMm` (default 0, an infinitely-thin plane) turns on
     a thick-slab reformat centered on `origin`, combined per `slabProjection` (default `'mip'`).
   - `exportTexture(options?): Promise<TextureExportResult>` — see

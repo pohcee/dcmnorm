@@ -102,17 +102,27 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
 - `writeJson(json: string, options?: WriteJsonOptions): Uint8Array`
 - `editTags(bytes: Uint8Array, options?: EditTagsOptions): Uint8Array`
 - `transcode(bytes: Uint8Array, transferSyntaxUid: string): Uint8Array`
-- `renderFrame(bytes: Uint8Array, options?: RenderFrameOptions): RenderedFrame`
+- `renderFrame(bytes: Uint8Array, options?: RenderFrameOptions): RenderedFrame` — `options.region: {x, y, width, height}` renders only that rectangle of the frame (source pixels), applied before `outputWidth`/`outputHeight`/`scaleMaxSize`, bounding boxes and padding (so `{ region, scaleMaxSize: 512 }` scales the ROI to fit 512px). A region partly outside the image is clamped to it; an empty or fully outside one throws.
+- `describeWsi(files: Uint8Array[]): WsiLevel[]` — the pyramid formed by one or more VL Whole Slide Microscopy instances of the same series (one buffer per level), base level first: total pixel matrix and tile size, `TILED_FULL`/`TILED_SPARSE`, focal planes, optical paths, downsample, ...
+- `renderWsi(files: Uint8Array[], options?: RenderWsiOptions): RenderedWsi` — stitches the slide's tiles into one JPEG/PNG/raw image. `region` is in base level pixels (default: the whole slide); the level is chosen as the coarsest one that still has the requested `outputWidth`/`outputHeight`/`scaleMaxSize` resolution (or forced with `level`), and only tiles intersecting the region are decoded. Missing `TILED_SPARSE` tiles are filled with `backgroundColor` (default white); `focalPlane`/`opticalPath` select the plane; outputs over `maxOutputPixels` (default 100 megapixels) throw. The result adds `level`, `region`, `levelRegion` and `tilesDecoded` to the usual `RenderedFrame` fields.
+
+  ```js
+  const levels = [l0Bytes, l1Bytes, l2Bytes];
+  const roi = renderWsi(levels, { format: "png", region: { x: 600, y: 450, width: 400, height: 300 }, scaleMaxSize: 200 });
+  console.log(roi.level.index, roi.width, roi.height);
+  ```
 - `new DicomInstance(bytes: Uint8Array)` — parses once for fast repeated multi-frame rendering:
   - `metadata(): InstanceMetadata` (detects Cine FPS / `FrameTimeVector`, WSI tile layout, and volumetric MPR eligibility)
   - `renderFrameRgba(options?: RenderFrameOptions): RenderedRgba` (8-bit RGBA pixels directly for `<canvas>` Cine playback and WSI tiling)
   - `renderFrame(options?: RenderFrameOptions): RenderedFrame`
+  - `renderWsi(options?: RenderWsiOptions): RenderedWsi` (stitch this one WSI instance, as `renderWsi` above)
   - `buildVolume(): MprVolume`
 - `buildVolumeFromFiles(files: Uint8Array[]): MprVolume` — builds a 3D MPR volume from a volumetric multi-frame file or a multi-file slice series:
   - `info(): VolumeInfo`
   - `planeInfo(view: 'axial' | 'sagittal' | 'coronal', maxDim?: number): MprPlaneInfo`
   - `reformatPlaneRgba(view, options?: MprReformatOptions): RenderedRgba`
   - `reformatPlane(view, options?: MprReformatOptions): RenderedFrame`
+  - `MprReformatOptions.region: {x, y, width, height}` reformats only that sub-rectangle of the plane's output grid
 - `listTransferSyntaxes(): TransferSyntaxSupport[]`
 - `version(): string`
 

@@ -47,6 +47,11 @@ use dcmnorm::dicom_io::{
     SlabProjection as DcmSlabProjection, StoreScuOptions as DcmStoreScuOptions,
     TextureCompression as DcmTextureCompression, Volume as DcmVolume,
 };
+use dcmnorm::dicom_io::{
+    describe_wsi_files as dcm_describe_wsi_files, plane_params_for_region,
+    render_wsi_files as dcm_render_wsi_files, Region as DcmRegion, WsiLevelInfo as DcmWsiLevelInfo,
+    WsiRenderOptions as DcmWsiRenderOptions, DEFAULT_WSI_MAX_OUTPUT_PIXELS,
+};
 
 const EXCEPTION_CLASS: &str = "com/pohcee/dcmnorm/DcmnormException";
 
@@ -209,6 +214,54 @@ fn overlay_pipeline_fields(
         overlay_index.map(|value| value as usize),
         color,
     ))
+}
+
+/// A region of interest as it crosses the JNI boundary - `Region.toJson()` on the Java side.
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RegionIn {
+    x: i64,
+    y: i64,
+    width: u32,
+    height: u32,
+}
+
+impl From<RegionIn> for DcmRegion {
+    fn from(value: RegionIn) -> Self {
+        DcmRegion::new(value.x, value.y, value.width, value.height)
+    }
+}
+
+fn region_json(region: &DcmRegion) -> serde_json::Value {
+    serde_json::json!({
+        "x": region.x,
+        "y": region.y,
+        "width": region.width,
+        "height": region.height,
+    })
+}
+
+fn wsi_level_json(level: &DcmWsiLevelInfo) -> serde_json::Value {
+    serde_json::json!({
+        "index": level.index,
+        "inputIndex": level.input_index,
+        "totalColumns": level.total_columns,
+        "totalRows": level.total_rows,
+        "tileColumns": level.tile_columns,
+        "tileRows": level.tile_rows,
+        "numberOfFrames": level.number_of_frames,
+        "dimensionOrganization": level.dimension_organization.as_str(),
+        "focalPlanes": level.focal_planes,
+        "opticalPaths": level.optical_paths,
+        "samplesPerPixel": level.samples_per_pixel,
+        "photometricInterpretation": level.photometric_interpretation,
+        "transferSyntaxUid": level.transfer_syntax_uid,
+        "imageType": level.image_type,
+        "sopInstanceUid": level.sop_instance_uid,
+        "seriesInstanceUid": level.series_instance_uid,
+        "pixelSpacingMm": level.pixel_spacing_mm,
+        "downsample": level.downsample,
+    })
 }
 
 fn parse_interpolation(value: Option<&str>) -> Result<DcmInterpolation, String> {
@@ -1198,6 +1251,7 @@ struct RenderFrameOptionsIn {
     show_overlays: Option<bool>,
     overlay_index: Option<u32>,
     overlay_color: Option<String>,
+    region: Option<RegionIn>,
 }
 
 /// Renders a single frame of a DICOM file to JPEG or PNG. Mirrors `dcmnorm --output-width ...
@@ -1245,6 +1299,7 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeRenderFrame<'local>
             show_overlays,
             overlay_index,
             overlay_color,
+            region: options.region.map(DcmRegion::from),
             ..Default::default()
         };
         let frame_index = pipeline_options.frame_index;
@@ -1279,6 +1334,7 @@ struct RenderMovieOptionsIn {
     window_center: Option<f64>,
     window_width: Option<f64>,
     fps: Option<f64>,
+    region: Option<RegionIn>,
 }
 
 /// Renders every frame of a multi-frame DICOM file to an MP4 (via a piped `ffmpeg` subprocess -
@@ -1309,6 +1365,7 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeRenderMovie<'local>
             window_width: options.window_width,
             output_width: options.output_width,
             output_height: options.output_height,
+            region: options.region.map(DcmRegion::from),
             ..Default::default()
         };
         let fps = options.fps.unwrap_or(24.0);
@@ -1497,6 +1554,7 @@ struct ReformatParamsIn {
     interpolation: Option<String>,
     slab_thickness_mm: Option<f64>,
     slab_projection: Option<String>,
+    region: Option<RegionIn>,
 }
 
 /// Resamples one plane through this volume and encodes it exactly like a normal 2D render (the
@@ -1534,6 +1592,13 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeVolumeReformat<'loc
             interpolation: parse_interpolation(params.interpolation.as_deref())?,
             slab_thickness_mm: params.slab_thickness_mm.unwrap_or(0.0),
             slab_projection: parse_slab_projection(params.slab_projection.as_deref())?,
+        };
+        // A region reformats only that sub-rectangle of the output grid (same spacing and
+        // orientation, plane center moved onto the region's center).
+        let plane_params = match params.region {
+            Some(region) => plane_params_for_region(&plane_params, &DcmRegion::from(region))
+                .map_err(|error| error.to_string())?,
+            None => plane_params,
         };
         let jpeg_quality = params.jpeg_quality.unwrap_or(90) as u8;
 
@@ -1740,4 +1805,163 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeExportFrameStackTex
         },
         Err(message) => throw(&mut env, message),
     }
+}
+
+// -------------------------------------------------------------------------------------------
+// Whole slide images: Dcmnorm.describeWsi / Dcmnorm.renderWsi
+// -------------------------------------------------------------------------------------------
+
+/// Describes the pyramid formed by the given VL Whole Slide Microscopy files (one per level),
+/// reading only each file's header. Returns a JSON array of level objects, base level first.
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeDescribeWsi<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    file_paths_json: JString<'local>,
+) -> jstring {
+    let file_paths_json = match get_string(&mut env, &file_paths_json) {
+        Ok(value) => value,
+        Err(message) => return throw(&mut env, message),
+    };
+
+    let result = catch_api_panic(|| {
+        let paths: Vec<String> = serde_json::from_str(&file_paths_json)
+            .map_err(|error| ApiError::invalid_argument(format!("invalid file paths: {error}")))?;
+        let levels = dcm_describe_wsi_files(&paths)?;
+        Ok(serde_json::Value::Array(levels.iter().map(wsi_level_json).collect()).to_string())
+    });
+
+    match result {
+        Ok(json) => match env.new_string(json) {
+            Ok(value) => value.into_raw(),
+            Err(error) => throw(&mut env, error.to_string()),
+        },
+        Err(error) => throw_api_error(&mut env, &error),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct RenderWsiOptionsIn {
+    format: Option<String>,
+    jpeg_quality: Option<u32>,
+    region: Option<RegionIn>,
+    output_width: Option<u32>,
+    output_height: Option<u32>,
+    scale_max_size: Option<u32>,
+    background_color: Option<String>,
+    level: Option<u32>,
+    focal_plane: Option<u32>,
+    optical_path: Option<u32>,
+    max_output_pixels: Option<u64>,
+    window_center: Option<f64>,
+    window_width: Option<f64>,
+}
+
+/// Stitches a region (default: the whole slide) of a VL Whole Slide Microscopy image into one
+/// JPEG/PNG, choosing among the given pyramid level files the one that best matches the output
+/// size and reading only that one in full. Returns a `RenderedWsi` built by its
+/// `(String, byte[])` constructor.
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeRenderWsi<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    file_paths_json: JString<'local>,
+    options_json: JString<'local>,
+) -> jobject {
+    let file_paths_json = match get_string(&mut env, &file_paths_json) {
+        Ok(value) => value,
+        Err(message) => return throw(&mut env, message),
+    };
+    let options_json = match get_string(&mut env, &options_json) {
+        Ok(value) => value,
+        Err(message) => return throw(&mut env, message),
+    };
+
+    let result = catch_api_panic(|| {
+        let paths: Vec<String> = serde_json::from_str(&file_paths_json)
+            .map_err(|error| ApiError::invalid_argument(format!("invalid file paths: {error}")))?;
+        let options: RenderWsiOptionsIn =
+            parse_json(&options_json).map_err(ApiError::invalid_argument)?;
+        let (render_format, mime_type) = parse_render_output_format(options.format.as_deref())
+            .map_err(ApiError::invalid_argument)?;
+        let background_color = options
+            .background_color
+            .as_deref()
+            .map(parse_render_color)
+            .transpose()
+            .map_err(ApiError::invalid_argument)?
+            .unwrap_or([255, 255, 255]);
+        let wsi_options = DcmWsiRenderOptions {
+            render: DcmRenderPipelineOptions {
+                region: options.region.map(DcmRegion::from),
+                output_width: options.output_width,
+                output_height: options.output_height,
+                scale_max_size: options.scale_max_size,
+                window_center: options.window_center,
+                window_width: options.window_width,
+                jpeg_quality: options.jpeg_quality.unwrap_or(90) as u8,
+                ..Default::default()
+            },
+            background_color,
+            level: options.level.map(|value| value as usize),
+            focal_plane_index: options.focal_plane.unwrap_or(0) as usize,
+            optical_path_index: options.optical_path.unwrap_or(0) as usize,
+            max_output_pixels: options
+                .max_output_pixels
+                .unwrap_or(DEFAULT_WSI_MAX_OUTPUT_PIXELS),
+        };
+        let rendered = dcm_render_wsi_files(&paths, render_format, &wsi_options)?;
+        let metadata_json = serde_json::json!({
+            "mimeType": mime_type,
+            "width": rendered.frame.width,
+            "height": rendered.frame.height,
+            "level": wsi_level_json(&rendered.level),
+            "region": region_json(&rendered.region),
+            "levelRegion": region_json(&rendered.level_region),
+            "tilesDecoded": rendered.tiles_decoded,
+        })
+        .to_string();
+        Ok((metadata_json, rendered.frame.bytes))
+    });
+
+    match result {
+        Ok((metadata_json, bytes)) => match new_object_from_json_and_bytes(
+            &mut env,
+            "com/pohcee/dcmnorm/RenderedWsi",
+            &metadata_json,
+            &bytes,
+        ) {
+            Ok(object) => object,
+            Err(message) => throw(&mut env, message),
+        },
+        Err(error) => throw_api_error(&mut env, &error),
+    }
+}
+
+/// Constructs `class_name` through its `(String, byte[])` constructor - the same shape
+/// `new_rendered_frame` uses for `RenderedFrame`.
+fn new_object_from_json_and_bytes(
+    env: &mut JNIEnv,
+    class_name: &str,
+    metadata_json: &str,
+    data: &[u8],
+) -> Result<jobject, String> {
+    let class = env
+        .find_class(class_name)
+        .map_err(|error| error.to_string())?;
+    let jmeta = env
+        .new_string(metadata_json)
+        .map_err(|error| error.to_string())?;
+    let jdata = env
+        .byte_array_from_slice(data)
+        .map_err(|error| error.to_string())?;
+    let object = env
+        .new_object(
+            class,
+            "(Ljava/lang/String;[B)V",
+            &[JValue::Object(&jmeta), JValue::Object(&jdata)],
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(object.into_raw())
 }

@@ -10,8 +10,10 @@ import init, {
   editTags,
   listTransferSyntaxes,
   readJson,
+  describeWsi,
   readTags,
   renderFrame,
+  renderWsi,
   transcode,
   version,
   writeJson,
@@ -242,6 +244,49 @@ async function main() {
   const volFromArr = buildVolumeFromFiles([mprBytes]);
   assert.strictEqual(volFromArr.info().numSlices, 64);
   volFromArr.free();
+
+  // 9b. Regions: crop before scaling, on frames and MPR planes
+  const usRegion = renderFrame(usBytes, { format: "raw", region: { x: 10, y: 20, width: 100, height: 50 } });
+  assert.strictEqual(usRegion.width, 100);
+  assert.strictEqual(usRegion.height, 50);
+  const dxRegion = renderFrame(dxBytes, { format: "png", region: { x: 0, y: 0, width: 400, height: 200 }, scaleMaxSize: 100 });
+  assert.strictEqual(dxRegion.width, 100);
+  assert.strictEqual(dxRegion.height, 50);
+  assert.throws(() => renderFrame(usBytes, { region: { x: 5000, y: 0, width: 10, height: 10 } }), /outside/);
+  const mprRegionVol = buildVolumeFromFiles([mprBytes]);
+  const mprRoi = mprRegionVol.reformatPlaneRgba("axial", { maxDim: 256, region: { x: 10, y: 20, width: 64, height: 32 } });
+  assert.strictEqual(mprRoi.width, 64);
+  assert.strictEqual(mprRoi.height, 32);
+  mprRegionVol.free();
+
+  // 9c. Whole slide images: stitching TILED_SPARSE / TILED_FULL and pyramid level selection
+  const wsiSynth = (name) => readFixture(path.join("wsi_synth", name));
+  const sparseBytes = wsiSynth("sparse_native.dcm");
+  const sparseLevels = describeWsi([sparseBytes]);
+  assert.strictEqual(sparseLevels.length, 1);
+  assert.strictEqual(sparseLevels[0].dimensionOrganization, "TILED_SPARSE");
+  assert.strictEqual(sparseLevels[0].totalColumns, 520);
+  const sparse = renderWsi([sparseBytes], { format: "raw" });
+  assert.strictEqual(sparse.width, 520);
+  assert.strictEqual(sparse.height, 330);
+  assert.strictEqual(sparse.tilesDecoded, 13);
+  const px = (frame, x, y) => Array.from(frame.data.slice((y * frame.width + x) * 3, (y * frame.width + x) * 3 + 3));
+  assert.deepStrictEqual(px(sparse, 200, 200), [255, 255, 255], "missing tile (1,1) is background");
+  assert.deepStrictEqual(px(sparse, 10, 20), [10, 20, 3], "position-coded pixel (10,20)");
+  const pyramid = ["pyramid_l2_native.dcm", "pyramid_l0_jpeg.dcm", "pyramid_l1_jpeg.dcm"].map(wsiSynth);
+  assert.deepStrictEqual(describeWsi(pyramid).map((l) => l.totalColumns), [1000, 500, 250]);
+  const thumb = renderWsi(pyramid, { format: "png", scaleMaxSize: 300 });
+  assert.strictEqual(thumb.level.index, 1);
+  assert.strictEqual(thumb.width, 300);
+  assert.strictEqual(thumb.height, 225);
+  assert.deepStrictEqual(Array.from(thumb.data.slice(0, 4)), [0x89, 0x50, 0x4e, 0x47]);
+  const roi = renderWsi(pyramid, { format: "jpeg", region: { x: 600, y: 450, width: 400, height: 300 }, scaleMaxSize: 200 });
+  assert.deepStrictEqual(roi.region, { x: 600, y: 450, width: 400, height: 300 });
+  assert.strictEqual(roi.level.index, 1);
+  const sparseInst = new DicomInstance(sparseBytes);
+  const sparseRoi = sparseInst.renderWsi({ format: "raw", region: { x: 128, y: 128, width: 4, height: 4 }, backgroundColor: [1, 2, 3] });
+  assert.deepStrictEqual(px(sparseRoi, 0, 0), [1, 2, 3]);
+  sparseInst.free();
 
   // 10. Error handling: invalid tag keyword throws a JS Error cleanly
   assert.throws(

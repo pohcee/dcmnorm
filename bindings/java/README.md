@@ -204,6 +204,34 @@ options, not results" below for why only the options side of this binding leans 
 - `Dcmnorm.renderMovie(filePath[, RenderMovieOptions]) -> RenderedMovie` - renders every frame of
   a multiframe instance to an MP4 (requires `ffmpeg` on `PATH`). Does not currently support the
   overlay options `renderFrame` does.
+- **Region of interest**: `RenderFrameOptions`, `RenderMovieOptions`, `RenderParams` (for
+  `renderImage`/`renderPixels`) and `ReformatParams` all take `region(x, y, width, height)` (or
+  `region(Region)`): render only that rectangle, in source pixels, cropped after rendering and
+  BEFORE output scaling - so `.region(100, 200, 200, 100).outputWidth(400)` scales just the ROI to
+  400px. A region partly outside the image is clamped to it; an empty one, or one entirely
+  outside, raises. Matches the CLI's `--region`.
+
+### Whole slide images (WSI)
+
+- `Dcmnorm.describeWsi(List<String> filePaths) -> List<WsiLevel>` - describes the pyramid formed
+  by VL Whole Slide Microscopy files (one per level, one series), reading only each file's
+  header; base (largest) level first. `WsiLevel` has `getIndex()`, `getInputIndex()`,
+  `getTotalColumns()`/`getTotalRows()` (the total pixel matrix), `getTileColumns()`/
+  `getTileRows()`, `getNumberOfFrames()`, `getDimensionOrganization()` (`"TILED_FULL"` or
+  `"TILED_SPARSE"`), `getFocalPlanes()`, `getOpticalPaths()`, `getSamplesPerPixel()`,
+  `getPhotometricInterpretation()`, `getTransferSyntaxUid()`, `getImageType()`,
+  `getSopInstanceUid()`, `getSeriesInstanceUid()`, `getPixelSpacingMm()` and `getDownsample()`.
+- `Dcmnorm.renderWsi(List<String> filePaths[, RenderWsiOptions]) -> RenderedWsi` - stitches a
+  region (default: the whole slide) of the total pixel matrix into one JPEG/PNG, decoding only
+  the tiles that intersect it. Given several pyramid levels, the coarsest level that still covers
+  the requested output size renders, and only that file is read in full. `RenderWsiOptions`:
+  `format`, `jpegQuality`, `region` (in BASE level pixels, whichever level renders), `outputWidth`/
+  `outputHeight`/`scaleMaxSize`, `backgroundColor` (fill for TILED_SPARSE positions with no tile,
+  default white), `level` (force a level), `focalPlane`, `opticalPath`, `maxOutputPixels` (default
+  100,000,000 - larger outputs raise) and, for monochrome slides, `windowCenter`/`windowWidth`.
+  `RenderedWsi` adds `getLevel()`, `getRegion()` (clamped, base level pixels), `getLevelRegion()`
+  and `getTilesDecoded()` to the usual `getMimeType()`/`getWidth()`/`getHeight()`/`getData()`.
+  Mirrors `dcmnorm --wsi level*.dcm --region X,Y,W,H --scale-max-size N out.png`.
 
 ### MPR (Multiplanar Reformation)
 
@@ -229,7 +257,9 @@ options, not results" below for why only the options side of this binding leans 
     its fluent setters cover the rest. `interpolation` defaults to `"trilinear"`; use `"nearest"`
     (faster) for a live-drag preview frame. `slabThicknessMm` (default 0, an infinitely-thin
     plane) turns on a thick-slab reformat centered on `origin`, combined per `slabProjection`
-    (default `"mip"`).
+    (default `"mip"`). `region(x, y, width, height)` reformats only that sub-rectangle of the
+    `outputWidth x outputHeight` grid (same spacing and orientation; only those pixels are
+    sampled).
   - `exportTexture([TextureExportOptions]) -> TextureExportResult` - see
     [Texture export](#texture-export) below.
 

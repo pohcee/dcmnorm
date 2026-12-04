@@ -487,7 +487,8 @@ function toBuffer(dataset, options = {}) {
  * `{ width, height, channels, pixels, overlays, selectedOverlayIndex }`, `pixels` a Buffer of
  * `width * height * channels` bytes (1 channel gray, 3 RGB interleaved), rows top to bottom.
  * Params: `windowCenter`/`windowWidth`, `voiLut`, `modalityLut`, `iccProfile`, `outputWidth`,
- * `outputHeight`, `showOverlays`, `overlayIndex`, `overlayColor`.
+ * `outputHeight`, `showOverlays`, `overlayIndex`, `overlayColor`, `region` ({x, y, width,
+ * height} in source pixels, cropped before scaling).
  */
 async function renderPixels(source, frameIndex = 0, params = {}) {
   const [path, bytes] = await sourceArgs(source);

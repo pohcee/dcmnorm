@@ -202,8 +202,14 @@ Presentation LUT Shape is INVERSE or, without one, for MONOCHROME1 (taken from t
 there is no override). Color: palette color, YBR and RGB become RGB, and an embedded ICC profile
 is applied (`iccProfile(false)` skips it). Then the first overlay plane (group 60xx) is
 composited, if there is one (`overlays(false)`, `overlayIndex(i)`, `overlayColor("#RRGGBB")`),
-and the image scaled (`outputSize(w, h)`, `outputWidth(w)`, `outputHeight(h)`). Output is always
+and the image cropped to `region(x, y, width, height)` if given (source pixels, clamped to the
+image) and scaled (`outputSize(w, h)`, `outputWidth(w)`, `outputHeight(h)`). Output is always
 8 bits per sample.
+
+Whole slide images (VL Whole Slide Microscopy, one tile per frame) are stitched with
+`Dcmnorm.renderWsi(levelFiles, new RenderWsiOptions().region(x, y, w, h).scaleMaxSize(1024))`:
+it picks the pyramid level matching the output size and decodes only the tiles the region
+touches - see the README's "Whole slide images" section.
 
 Pixel aspect ratio is not corrected: for non-square pixels (`ds.pixelAspectRatio() != 1`),
 scale the output height by `1 / ratio` (`outputSize`).

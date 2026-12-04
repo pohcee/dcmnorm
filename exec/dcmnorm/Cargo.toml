@@ -44,3 +44,4 @@ sha2 = "0.10"
 
 [dev-dependencies]
 flate2 = "1.0"
+image = { version = "0.25", default-features = false, features = ["png"] }
