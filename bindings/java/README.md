@@ -262,6 +262,21 @@ options, not results" below for why only the options side of this binding leans 
     sampled).
   - `exportTexture([TextureExportOptions]) -> TextureExportResult` - see
     [Texture export](#texture-export) below.
+  - `renderVolume([VolumeRenderOptions]) -> RenderedFrame` - 3D volume rendering (CPU ray
+    casting, all cores) of the whole volume, the same options as the CLI's `--vr` flags and every
+    other binding, as `VolumeRenderOptions` fluent setters (all optional): `mode` (`"composite"`
+    default, `"mip"`, `"minip"`, `"average"`), `view` (`"anterior"` default, `"posterior"`,
+    `"left"`, `"right"`, `"superior"`, `"inferior"`), `rotationDeg(yaw, pitch, roll)`, `orbitDeg`,
+    `center(x, y, z)`, `spacingMm`, `zoom`, `outputSize(w, h)`, `maxDim`, `stepMm`, `preset`
+    (`"ct-bone"`, `"ct-soft-tissue"`, `"ct-lung"`, `"ct-angio"`, `"mr-default"`),
+    `transferFunction("VALUE:R,G,B,A;...")` (VALUE in modality units or `"40%"` of the value range,
+    A an opacity per mm), `shading`, `perspectiveFovDeg`, `cropVoxels(double[6])`,
+    `cropMm(double[6])`, `windowCenter`/`windowWidth` (projections only), `background("#RRGGBB")`
+    (composite only), `interpolation`, `format` (`"jpeg"`/`"png"`/`"raw"`), `jpegQuality`. See the
+    [CLI docs](../../docs/cli.md#render-a-3d-volume-rendering---vr).
+  - `renderVolumePixels(VolumeRenderOptions) -> RenderedVolumePixels` - the same rendering
+    unencoded: `getWidth()`, `getHeight()`, `getSamplesPerPixel()` (1 gray, or 4 for composite's
+    straight-alpha RGBA), `getPixels()`, and `toBufferedImage()`.
 
 ### Texture export
 

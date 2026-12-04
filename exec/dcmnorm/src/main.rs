@@ -24,6 +24,11 @@ use dcmnorm::dicom_io::{
     SliceGeometry, TextureCompression, Volume, VolumeGeometry, WsiRenderOptions, WsiRenderOutput,
     JPEG2000_CODEC_ENV_FLAG, JPEG2000_DEBUG_ENV_FLAG,
 };
+// Volume rendering (--vr), kept in its own import list.
+use dcmnorm::dicom_io::{
+    orbit_basis, parse_on_off, render_volume, resolve_volume_render_params, VolumeRenderError,
+    VolumeRenderOptions, VolumeRenderParams,
+};
 use dcmnorm::perf;
 use dcmnorm::remove_private_tags_inplace;
 use dcmnorm_core::dictionary::{DataDictionary, DataDictionaryEntry};
@@ -487,6 +492,145 @@ struct Cli {
 
     #[arg(
         long,
+        value_name = "mip|minip|average|composite",
+        help = "Render a 3D volume rendering (ray casting) instead of a plane: combine multiple DICOM slice files (positional args, or piped via -I/--stdin-paths; one Enhanced multi-frame file also works) into one volume, the last path is OUTPUT (.png/.jpg/.raw, or .mp4/.mov with --vr-turntable). mip/minip/average project the whole volume to grayscale (--window-center/--window-width apply); composite (alias dvr) is color direct volume rendering through a transfer function (--vr-preset or --vr-tf). Not combinable with --mpr",
+        help_heading = "Volume Rendering (3D)",
+        display_order = 62
+    )]
+    vr: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "VIEW",
+        help = "Camera view, named for where the viewer stands: anterior (default; patient's right on the image left, head up), posterior, left, right, superior or inferior (MPR's coronal/sagittal/axial are accepted as aliases)",
+        help_heading = "Volume Rendering (3D)",
+        display_order = 63
+    )]
+    vr_view: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "YAW,PITCH,ROLL",
+        allow_hyphen_values = true,
+        help = "Rotate the camera from --vr-view by YAW,PITCH,ROLL degrees about the patient's Z/X/Y axes (the same convention as --mpr YAW,PITCH,ROLL)",
+        help_heading = "Volume Rendering (3D)",
+        display_order = 64
+    )]
+    vr_rotate: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "X,Y,Z",
+        allow_hyphen_values = true,
+        help = "Camera target (image center), in patient/LPS millimeters. Defaults to the crop box's center, else the volume's center",
+        help_heading = "Volume Rendering (3D)",
+        display_order = 65
+    )]
+    vr_center: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "MM",
+        help = "Output pixel size in mm. Defaults to the volume's smallest voxel spacing; the default output size (without --output-width/--output-height) covers the whole volume from this camera",
+        help_heading = "Volume Rendering (3D)",
+        display_order = 66
+    )]
+    vr_spacing: Option<f64>,
+
+    #[arg(
+        long,
+        value_name = "FACTOR",
+        help = "Magnify by FACTOR (divides the pixel size, keeps the output size). Default 1",
+        help_heading = "Volume Rendering (3D)",
+        display_order = 67
+    )]
+    vr_zoom: Option<f64>,
+
+    #[arg(
+        long,
+        value_name = "MM",
+        help = "Distance between samples along each ray, mm. Defaults to half the volume's smallest voxel spacing; larger is faster and coarser",
+        help_heading = "Volume Rendering (3D)",
+        display_order = 68
+    )]
+    vr_step: Option<f64>,
+
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "Built-in transfer function for --vr composite: ct-bone, ct-soft-tissue, ct-lung, ct-angio or mr-default. Defaults to ct-bone for CT, mr-default (relative to the value range) otherwise",
+        help_heading = "Volume Rendering (3D)",
+        display_order = 69
+    )]
+    vr_preset: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "VALUE:R,G,B,A;...",
+        allow_hyphen_values = true,
+        help = "Custom transfer function for --vr composite: control points VALUE:R,G,B,A separated by ';' - VALUE in modality units (HU for CT) or a percentage of the volume's value range (e.g. 40%), R,G,B 0-255, A opacity 0-1 per mm. E.g. '-1000:0,0,0,0;200:0,0,0,0;400:230,200,160,0.6;1500:255,255,255,0.9'",
+        help_heading = "Volume Rendering (3D)",
+        display_order = 70
+    )]
+    vr_tf: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "on|off",
+        help = "Gradient (Blinn-Phong headlight) shading for --vr composite. Default on",
+        help_heading = "Volume Rendering (3D)",
+        display_order = 71
+    )]
+    vr_shading: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "DEGREES",
+        help = "Use a perspective camera with this vertical field of view (0-180, exclusive) instead of the default orthographic projection",
+        help_heading = "Volume Rendering (3D)",
+        display_order = 72
+    )]
+    vr_perspective: Option<f64>,
+
+    #[arg(
+        long,
+        value_name = "C0:C1,R0:R1,S0:S1",
+        help = "Clip to a box of voxel indices (inclusive column, row and slice ranges, slices in spatial order)",
+        help_heading = "Volume Rendering (3D)",
+        display_order = 73
+    )]
+    vr_crop: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "X0:X1,Y0:Y1,Z0:Z1",
+        allow_hyphen_values = true,
+        help = "Clip to an axis-aligned box in patient/LPS millimeters",
+        help_heading = "Volume Rendering (3D)",
+        display_order = 74
+    )]
+    vr_crop_mm: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "COLOR",
+        help = "Background for --vr composite as R,G,B (0-255 each) or #RRGGBB hex. Defaults to 0,0,0 (black)",
+        help_heading = "Volume Rendering (3D)",
+        display_order = 75
+    )]
+    vr_background: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "N",
+        help = "Render a turntable of N frames orbiting 360 degrees about the screen-vertical axis: numbered .png/.jpg files (out_000001.png, ...), concatenated .raw, or one .mp4/.mov movie (needs ffmpeg; --render-fps sets the rate, default 24)",
+        help_heading = "Volume Rendering (3D)",
+        display_order = 76
+    )]
+    vr_turntable: Option<u32>,
+
+    #[arg(
+        long,
         value_name = "N",
         help = "Cap the longest axis of a texture-format (.gputex / --output-type texture) export at N samples, proportionally downsampling if the source exceeds it. Defaults to no cap (full native resolution)",
         help_heading = "Texture Export",
@@ -700,6 +844,35 @@ impl Cli {
     /// rather than silently ignoring them.
     fn mpr_requested(&self) -> bool {
         self.mpr.is_some()
+    }
+
+    /// Whether volume rendering (`--vr`) is in effect - the sole trigger, like `--mpr`; the other
+    /// `--vr-*` flags only refine it (run() rejects them without it).
+    fn vr_requested(&self) -> bool {
+        self.vr.is_some()
+    }
+
+    /// The `--vr-*` refinement flags that are present, by name.
+    fn vr_refinement_flags(&self) -> Vec<&'static str> {
+        [
+            ("--vr-view", self.vr_view.is_some()),
+            ("--vr-rotate", self.vr_rotate.is_some()),
+            ("--vr-center", self.vr_center.is_some()),
+            ("--vr-spacing", self.vr_spacing.is_some()),
+            ("--vr-zoom", self.vr_zoom.is_some()),
+            ("--vr-step", self.vr_step.is_some()),
+            ("--vr-preset", self.vr_preset.is_some()),
+            ("--vr-tf", self.vr_tf.is_some()),
+            ("--vr-shading", self.vr_shading.is_some()),
+            ("--vr-perspective", self.vr_perspective.is_some()),
+            ("--vr-crop", self.vr_crop.is_some()),
+            ("--vr-crop-mm", self.vr_crop_mm.is_some()),
+            ("--vr-background", self.vr_background.is_some()),
+            ("--vr-turntable", self.vr_turntable.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(flag, present)| present.then_some(flag))
+        .collect()
     }
 }
 
@@ -966,9 +1139,14 @@ fn validate_register_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> 
         }
         return Ok(());
     }
-    if cli.mpr_requested() || cli.histogram || cli.check_dicom || cli.check_dicom_logic {
+    if cli.mpr_requested()
+        || cli.vr_requested()
+        || cli.histogram
+        || cli.check_dicom
+        || cli.check_dicom_logic
+    {
         return invalid(
-            "--register can't be combined with --mpr, --histogram, --check-dicom or --check-dicom-logic",
+            "--register can't be combined with --mpr, --vr, --histogram, --check-dicom or --check-dicom-logic",
         );
     }
     if cli.stdin_paths {
@@ -1309,6 +1487,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return run_histogram(&cli);
     }
 
+    validate_vr_flags(&cli)?;
+
     if !cli.mpr_requested()
         && (cli.mpr_origin.is_some()
             || cli.mpr_depth.is_some()
@@ -1364,6 +1544,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .into());
         }
         let inputs = read_stdin_paths()?;
+        if cli.vr_requested() {
+            let output_path = cli.paths.first().ok_or_else(|| {
+                io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "--vr requires an output path, e.g. find series_dir -name '*.dcm' | dcmnorm -I --vr mip out.png",
+                )
+            })?;
+            return run_vr(&cli, &inputs, output_path);
+        }
         if cli.mpr_requested() {
             let output_path = cli.paths.first().ok_or_else(|| {
                 io::Error::new(
@@ -1390,6 +1579,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // --mpr treats all but the last as INPUTs and the last as the combined OUTPUT (requires 2+);
     // otherwise, 3+ paths batch-process each independently (no shared output, same as -I without
     // --mpr); 0-2 paths keep the exact original single-file input/[output] behavior.
+    if cli.vr_requested() {
+        if cli.paths.len() < 2 {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "--vr requires slice files (or one multi-frame file) and an output path, e.g. dcmnorm --vr mip series_dir/*.dcm out.png",
+            )
+            .into());
+        }
+        let (inputs, output_path) = cli.paths.split_at(cli.paths.len() - 1);
+        return run_vr(&cli, inputs, &output_path[0]);
+    }
+
     if cli.mpr_requested() {
         if cli.paths.len() < 2 {
             return Err(io::Error::new(
@@ -3310,6 +3511,360 @@ fn run_mpr(
     Ok(())
 }
 
+/// `--vr` is its own multi-input mode: it can't be combined with `--mpr`, and the `--vr-*`
+/// refinement flags mean nothing without it (rejected rather than silently ignored, as the
+/// `--mpr-*` flags are without `--mpr`).
+fn validate_vr_flags(cli: &Cli) -> Result<(), io::Error> {
+    if cli.vr_requested() && cli.mpr_requested() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "--vr and --mpr can't be combined - choose a volume rendering or a reformatted plane",
+        ));
+    }
+    if !cli.vr_requested() {
+        let flags = cli.vr_refinement_flags();
+        if !flags.is_empty() {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                format!(
+                    "{} {} --vr <mip|minip|average|composite>",
+                    flags.join("/"),
+                    if flags.len() == 1 {
+                        "requires"
+                    } else {
+                        "require"
+                    }
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Parses a `--vr-crop`/`--vr-crop-mm` value, `A0:A1,B0:B1,C0:C1`, into `[a0, a1, b0, b1, c0, c1]`.
+fn parse_crop_box(value: &str, flag_name: &str) -> Result<[f64; 6], io::Error> {
+    let error = || {
+        io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("invalid {flag_name} value '{value}': expected MIN:MAX,MIN:MAX,MIN:MAX"),
+        )
+    };
+    let axes: Vec<&str> = value.split(',').collect();
+    if axes.len() != 3 {
+        return Err(error());
+    }
+    let mut out = [0.0; 6];
+    for (axis, range) in axes.iter().enumerate() {
+        let (low, high) = range.split_once(':').ok_or_else(error)?;
+        out[axis * 2] = low.trim().parse().map_err(|_| error())?;
+        out[axis * 2 + 1] = high.trim().parse().map_err(|_| error())?;
+    }
+    Ok(out)
+}
+
+/// Maps the CLI's `--vr*` flags (plus `--window-center`/`--window-width` and
+/// `--output-width`/`--output-height`) onto the library's shared `VolumeRenderOptions`, so the
+/// CLI validates exactly like the bindings do.
+fn vr_options_from_cli(cli: &Cli) -> Result<VolumeRenderOptions, Box<dyn std::error::Error>> {
+    let rotation_deg = match cli.vr_rotate.as_deref() {
+        Some(value) => {
+            let (yaw, pitch, roll) = parse_triplet(value, "--vr-rotate")?;
+            Some([yaw, pitch, roll])
+        }
+        None => None,
+    };
+    let center = match cli.vr_center.as_deref() {
+        Some(value) => {
+            let (x, y, z) = parse_triplet(value, "--vr-center")?;
+            Some([x, y, z])
+        }
+        None => None,
+    };
+    let shading = match cli.vr_shading.as_deref() {
+        Some(value) => Some(parse_on_off(value).ok_or_else(|| {
+            io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("invalid --vr-shading value '{value}': expected on or off"),
+            )
+        })?),
+        None => None,
+    };
+    Ok(VolumeRenderOptions {
+        mode: cli.vr.clone(),
+        view: cli.vr_view.clone(),
+        rotation_deg,
+        orbit_deg: None,
+        center,
+        spacing_mm: cli.vr_spacing,
+        zoom: cli.vr_zoom,
+        output_width: cli.output_width,
+        output_height: cli.output_height,
+        max_dim: None,
+        step_mm: cli.vr_step,
+        preset: cli.vr_preset.clone(),
+        transfer_function: cli.vr_tf.clone(),
+        shading,
+        perspective_fov_deg: cli.vr_perspective,
+        crop_voxels: cli
+            .vr_crop
+            .as_deref()
+            .map(|value| parse_crop_box(value, "--vr-crop"))
+            .transpose()?,
+        crop_mm: cli
+            .vr_crop_mm
+            .as_deref()
+            .map(|value| parse_crop_box(value, "--vr-crop-mm"))
+            .transpose()?,
+        window_center: cli.window_center,
+        window_width: cli.window_width,
+        background: cli
+            .vr_background
+            .as_deref()
+            .map(parse_redact_color)
+            .transpose()?,
+        interpolation: None,
+    })
+}
+
+/// `--vr` entry point: builds one volume from `inputs` (exactly like `--mpr`), resolves the
+/// camera and rendering options, and writes one rendering - or, with `--vr-turntable N`, N frames
+/// orbiting the volume as numbered images, concatenated raw frames, or one movie.
+fn run_vr(
+    cli: &Cli,
+    inputs: &[PathBuf],
+    output_path: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _scope = perf::scope("cli.run_vr");
+    if inputs.is_empty() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "--vr requires at least one DICOM file as input",
+        )
+        .into());
+    }
+    for (flag, present) in [
+        ("--filter", !cli.filter.is_empty()),
+        ("--transfer-syntax", cli.transfer_syntax.is_some()),
+        ("--set", !cli.set.is_empty()),
+        ("--remove", !cli.remove.is_empty()),
+        ("--render-all-frames", cli.render_all_frames),
+        ("--scale-max-size", cli.scale_max_size.is_some()),
+        ("--texture-max-dim", cli.texture_max_dim.is_some()),
+        ("--texture-compression", cli.texture_compression.is_some()),
+    ] {
+        if present {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("{flag} is not valid with --vr"),
+            )
+            .into());
+        }
+    }
+
+    let format = resolve_render_format(cli, output_path)?;
+    let turntable_frames = cli.vr_turntable.unwrap_or(0);
+    if cli.vr_turntable == Some(0) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "--vr-turntable needs at least 1 frame",
+        )
+        .into());
+    }
+    match format {
+        RenderFormat::Texture => {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "--vr output must be .png, .jpg, .raw (or .mp4/.mov with --vr-turntable), not a texture",
+            )
+            .into())
+        }
+        RenderFormat::Mpeg4 if turntable_frames == 0 => {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "--vr movie output (.mp4/.mov) requires --vr-turntable N",
+            )
+            .into())
+        }
+        _ => {}
+    }
+    if cli.render_fps.is_some() && format != RenderFormat::Mpeg4 {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "--render-fps with --vr only applies to a .mp4/.mov --vr-turntable movie",
+        )
+        .into());
+    }
+    let options = vr_options_from_cli(cli)?;
+
+    verbose_log(
+        cli,
+        format!("Building volume from {} file(s)", inputs.len()),
+    );
+    let volume = build_volume(inputs)
+        .map_err(|error| io::Error::new(ErrorKind::InvalidInput, error.to_string()))?;
+    verbose_log(
+        cli,
+        format!(
+            "Volume: {}x{}x{} voxels, row spacing {:.4}mm, col spacing {:.4}mm, ~{:.4}mm min spacing",
+            volume.cols,
+            volume.rows,
+            volume.num_slices,
+            volume.row_spacing_mm,
+            volume.col_spacing_mm,
+            volume.min_spacing_mm()
+        ),
+    );
+    let invalid_input =
+        |error: VolumeRenderError| io::Error::new(ErrorKind::InvalidInput, error.to_string());
+    let params = resolve_volume_render_params(&volume, &options).map_err(invalid_input)?;
+    verbose_log(
+        cli,
+        format!(
+            "Volume rendering ({}): {}x{} px at {:.4}mm, step {:.4}mm, row_dir={:?} col_dir={:?}, center={:?}{}",
+            params.mode.name(),
+            params.output_width,
+            params.output_height,
+            params.spacing_mm,
+            params.step_mm,
+            params.row_dir,
+            params.col_dir,
+            params.center,
+            params
+                .transfer_function
+                .as_ref()
+                .map(|tf| format!(", transfer function {}", tf.to_spec_string()))
+                .unwrap_or_default()
+        ),
+    );
+
+    let output_format = to_render_output_format(format);
+    if turntable_frames == 0 {
+        let started = std::time::Instant::now();
+        let rendered = render_volume(&volume, &params, output_format, cli.jpeg_quality)
+            .map_err(invalid_input)?;
+        verbose_log(
+            cli,
+            format!(
+                "Rendered in {:.1} ms",
+                started.elapsed().as_secs_f64() * 1000.0
+            ),
+        );
+        fs::write(output_path, rendered.bytes)?;
+        return Ok(());
+    }
+
+    let raw_frames = format == RenderFormat::Mpeg4;
+    let mut frames = Vec::with_capacity(turntable_frames as usize);
+    let started = std::time::Instant::now();
+    for index in 0..turntable_frames {
+        let (row_dir, col_dir) = orbit_basis(
+            params.row_dir,
+            params.col_dir,
+            360.0 * f64::from(index) / f64::from(turntable_frames),
+        );
+        let frame_params = VolumeRenderParams {
+            row_dir,
+            col_dir,
+            ..params.clone()
+        };
+        frames.push(
+            render_volume(
+                &volume,
+                &frame_params,
+                if raw_frames {
+                    RenderOutputFormat::Raw
+                } else {
+                    output_format
+                },
+                cli.jpeg_quality,
+            )
+            .map_err(invalid_input)?,
+        );
+    }
+    verbose_log(
+        cli,
+        format!(
+            "Rendered {turntable_frames} turntable frame(s) in {:.1} ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        ),
+    );
+    if raw_frames {
+        write_frames_as_movie(output_path, &frames, cli.render_fps.unwrap_or(24.0))
+    } else {
+        write_multi_frame_outputs(output_path, format, frames)
+    }
+}
+
+/// Pipes already-rendered raw frames (all the same size, 1 or 3 samples per pixel) through the
+/// `ffmpeg` command into an H.264 MP4 (or QuickTime for `.mov`) - the same encoder settings
+/// `write_dicom_video` uses for `--render-fps`.
+fn write_frames_as_movie(
+    output_path: &Path,
+    frames: &[dcmnorm::dicom_io::RenderFrameOutput],
+    fps: f64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::process::{Command, Stdio};
+    if !(fps > 0.0) || !fps.is_finite() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "--render-fps must be greater than zero",
+        )
+        .into());
+    }
+    let first = frames
+        .first()
+        .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "no frames rendered"))?;
+    let pixel_format = if first.samples_per_pixel == 1 {
+        "gray"
+    } else {
+        "rgb24"
+    };
+    let muxer = match output_path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("mov") => "mov",
+        _ => "mp4",
+    };
+    let mut child = Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-framerate"])
+        .arg(format!("{fps}"))
+        .args(["-f", "rawvideo", "-pixel_format", pixel_format, "-video_size"])
+        .arg(format!("{}x{}", first.width, first.height))
+        .args(["-i", "-", "-vf", "pad=width=ceil(iw/2)*2:height=ceil(ih/2)*2"])
+        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-f", muxer])
+        .arg(output_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .map_err(|error| {
+            if error.kind() == ErrorKind::NotFound {
+                io::Error::new(
+                    ErrorKind::NotFound,
+                    "ffmpeg executable not found in PATH (required for --vr-turntable movie output)",
+                )
+            } else {
+                io::Error::new(error.kind(), format!("failed to execute ffmpeg: {error}"))
+            }
+        })?;
+    {
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("failed to open ffmpeg stdin"))?;
+        for frame in frames {
+            stdin.write_all(&frame.bytes)?;
+        }
+    }
+    let status = child.wait()?;
+    if !status.success() {
+        return Err(io::Error::other(format!("ffmpeg failed with exit status {status}")).into());
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum VolumeFormat {
     Nifti,
@@ -4387,6 +4942,7 @@ mod tests {
         validate_check_dicom_logic_flags, Cli, DepthSpec, Direction, FileKind, MprOutputKind,
         OutputType, RenderFormat, TextureCompressionArg, VolumeFormat,
     };
+    use super::{parse_crop_box, run_vr, validate_vr_flags, vr_options_from_cli};
     use super::{register_output_is_json, validate_register_flags, RegisterMetric};
     use clap::{CommandFactory, FromArgMatches, Parser};
     use dcmnorm::dicom_io::{next_tag, read_dicom_file, write_dicom_file};
@@ -4466,6 +5022,21 @@ mod tests {
             mpr_spacing: None,
             mpr_thickness: None,
             mpr_projection: None,
+            vr: None,
+            vr_view: None,
+            vr_rotate: None,
+            vr_center: None,
+            vr_spacing: None,
+            vr_zoom: None,
+            vr_step: None,
+            vr_preset: None,
+            vr_tf: None,
+            vr_shading: None,
+            vr_perspective: None,
+            vr_crop: None,
+            vr_crop_mm: None,
+            vr_background: None,
+            vr_turntable: None,
             texture_max_dim: None,
             wsi: false,
             wsi_level: None,
@@ -4871,6 +5442,148 @@ mod tests {
         assert!(metadata.len() > 0);
 
         fs::remove_file(&output_path).ok();
+        for path in &paths {
+            fs::remove_file(path).ok();
+        }
+    }
+
+    #[test]
+    fn parses_vr_flags() {
+        let matches = Cli::command()
+            .try_get_matches_from([
+                "dcmnorm",
+                "--vr",
+                "composite",
+                "--vr-view",
+                "left",
+                "--vr-rotate",
+                "-10,20,0",
+                "--vr-preset",
+                "ct-bone",
+                "--vr-shading",
+                "off",
+                "--vr-crop-mm",
+                "-100:100,-50:50,0:200",
+                "--vr-turntable",
+                "36",
+                "a.dcm",
+                "b.dcm",
+                "out.png",
+            ])
+            .unwrap();
+        let cli = Cli::from_arg_matches(&matches).unwrap().finalize();
+        assert!(cli.vr_requested());
+        assert_eq!(cli.vr.as_deref(), Some("composite"));
+        assert_eq!(cli.vr_rotate.as_deref(), Some("-10,20,0"));
+        assert_eq!(cli.vr_turntable, Some(36));
+        let options = vr_options_from_cli(&cli).unwrap();
+        assert_eq!(options.view.as_deref(), Some("left"));
+        assert_eq!(options.rotation_deg, Some([-10.0, 20.0, 0.0]));
+        assert_eq!(options.shading, Some(false));
+        assert_eq!(
+            options.crop_mm,
+            Some([-100.0, 100.0, -50.0, 50.0, 0.0, 200.0])
+        );
+    }
+
+    #[test]
+    fn validate_vr_flags_rejects_conflicts() {
+        let mut cli = base_cli();
+        cli.vr = Some("mip".to_string());
+        cli.mpr = Some("axial".to_string());
+        assert!(validate_vr_flags(&cli)
+            .unwrap_err()
+            .to_string()
+            .contains("can't be combined"));
+
+        let mut cli = base_cli();
+        cli.vr_preset = Some("ct-bone".to_string());
+        cli.vr_step = Some(1.0);
+        let error = validate_vr_flags(&cli).unwrap_err().to_string();
+        assert!(
+            error.contains("--vr-step/--vr-preset require --vr"),
+            "{error}"
+        );
+
+        let mut cli = base_cli();
+        cli.vr = Some("mip".to_string());
+        assert!(validate_vr_flags(&cli).is_ok());
+
+        assert!(parse_crop_box("1:2,3:4", "--vr-crop").is_err());
+        assert!(parse_crop_box("1:2,3:x,5:6", "--vr-crop").is_err());
+        let mut cli = base_cli();
+        cli.vr = Some("composite".to_string());
+        cli.vr_shading = Some("maybe".to_string());
+        assert!(vr_options_from_cli(&cli).is_err());
+    }
+
+    #[test]
+    fn run_vr_renders_each_mode_and_validates_outputs() {
+        let paths = write_synthetic_ct_series_for_cli(6, 1.0);
+        for (mode, extension) in [
+            ("mip", "png"),
+            ("minip", "jpg"),
+            ("average", "png"),
+            ("composite", "png"),
+        ] {
+            let output_path = temp_output_path(&format!("vr-{mode}")).with_extension(extension);
+            let mut cli = base_cli();
+            cli.vr = Some(mode.to_string());
+            cli.vr_view = Some("inferior".to_string());
+            cli.output_width = Some(64);
+            cli.output_height = Some(48);
+            run_vr(&cli, &paths, &output_path).unwrap();
+            let bytes = fs::read(&output_path).unwrap();
+            if extension == "png" {
+                let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+                let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+                assert_eq!((width, height), (64, 48), "{mode}");
+            } else {
+                assert_eq!(&bytes[..2], &[0xFF, 0xD8], "{mode}");
+            }
+            fs::remove_file(&output_path).ok();
+        }
+
+        // A turntable writes numbered frames.
+        let output_path = temp_output_path("vr-turntable").with_extension("png");
+        let mut cli = base_cli();
+        cli.vr = Some("mip".to_string());
+        cli.vr_turntable = Some(3);
+        cli.output_width = Some(32);
+        cli.output_height = Some(32);
+        run_vr(&cli, &paths, &output_path).unwrap();
+        for frame in 1..=3 {
+            let path = frame_output_path(&output_path, frame).unwrap();
+            assert!(fs::metadata(&path).unwrap().len() > 0);
+            fs::remove_file(path).ok();
+        }
+
+        // Invalid combinations fail before any rendering.
+        let mut cli = base_cli();
+        cli.vr = Some("mip".to_string());
+        let movie = temp_output_path("vr-movie").with_extension("mp4");
+        let error = run_vr(&cli, &paths, &movie).unwrap_err().to_string();
+        assert!(error.contains("requires --vr-turntable"), "{error}");
+        cli.vr_preset = Some("ct-bone".to_string());
+        let png = temp_output_path("vr-bad").with_extension("png");
+        let error = run_vr(&cli, &paths, &png).unwrap_err().to_string();
+        assert!(error.contains("only applies to composite"), "{error}");
+        let mut cli = base_cli();
+        cli.vr = Some("composite".to_string());
+        cli.vr_tf = Some("100:1,2,3".to_string());
+        let error = run_vr(&cli, &paths, &png).unwrap_err().to_string();
+        assert!(error.contains("invalid transfer function point"), "{error}");
+        let mut cli = base_cli();
+        cli.vr = Some("mip".to_string());
+        let error = run_vr(
+            &cli,
+            &paths,
+            &temp_output_path("vr-nii").with_extension("nii"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("extension"), "{error}");
+
         for path in &paths {
             fs::remove_file(path).ok();
         }

@@ -209,6 +209,25 @@ const { width, height, channels, pixels } = await renderPixels("in.dcm", 0, { wi
     a thick-slab reformat centered on `origin`, combined per `slabProjection` (default `'mip'`).
   - `exportTexture(options?): Promise<TextureExportResult>` — see
     [Texture export](#texture-export) below.
+  - `renderVolume(options?): Promise<RenderedFrame>` — 3D volume rendering (CPU ray casting, all
+    cores) of the whole volume, encoded like `reformat()`. `options` (all optional; the same set as
+    the CLI's `--vr` flags and every other binding): `{ mode?: 'composite'|'mip'|'minip'|'average',
+    view?: 'anterior'|'posterior'|'left'|'right'|'superior'|'inferior', rotationDeg?: [yaw, pitch,
+    roll], orbitDeg?, center?: number[3], spacingMm?, zoom?, outputWidth?, outputHeight?, maxDim?,
+    stepMm?, preset?: 'ct-bone'|'ct-soft-tissue'|'ct-lung'|'ct-angio'|'mr-default',
+    transferFunction?: 'VALUE:R,G,B,A;...', shading?, perspectiveFovDeg?, cropVoxels?: number[6],
+    cropMm?: number[6], windowCenter?, windowWidth?, background?: '#RRGGBB'|'R,G,B',
+    interpolation?, format?: 'jpeg'|'png'|'raw', jpegQuality? }`. `mode` defaults to `'composite'`
+    (color, through a transfer function - a `preset`, default `ct-bone` for CT and `mr-default`
+    otherwise, or a custom `transferFunction` whose VALUE is in modality units or `'40%'` of the
+    value range and whose A is opacity per mm), composited over `background`. `mip`/`minip`/
+    `average` are grayscale and take `windowCenter`/`windowWidth`. `view` is where the viewer stands
+    (`'anterior'`: patient's right on the image left, head up); `orbitDeg` spins a turntable. The
+    default output frames the whole (cropped) volume at its smallest voxel spacing. See
+    [docs/cli.md](../../docs/cli.md#render-a-3d-volume-rendering---vr) for details.
+  - `renderVolumePixels(options?): Promise<RenderedVolumePixels>` — the same rendering unencoded:
+    `{ width, height, samplesPerPixel, data }`, gray (1) for the projections or straight-alpha RGBA
+    (4, transparent where rays miss) for composite.
 
 ### Registration
 

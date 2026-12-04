@@ -13,8 +13,9 @@ use dcmnorm::dicom_io::{
     RenderOutputFormat, RenderPipelineOptions, SlabProjection, Volume,
 };
 use dcmnorm::dicom_io::{
-    describe_wsi, plane_params_for_region, render_wsi, Region, WsiLevelInfo, WsiRenderOptions,
-    WsiRenderOutput, DEFAULT_WSI_MAX_OUTPUT_PIXELS,
+    describe_wsi, plane_params_for_region, render_volume as dcm_render_volume,
+    render_volume_pixels, render_wsi, resolve_volume_render_params, Region, VolumeRenderOptions,
+    WsiLevelInfo, WsiRenderOptions, WsiRenderOutput, DEFAULT_WSI_MAX_OUTPUT_PIXELS,
 };
 use dcmnorm_core::Tag;
 use dcmnorm_dictionary::tags;
@@ -276,6 +277,49 @@ export interface RenderedWsi extends RenderedFrame {
   tilesDecoded: number;
 }
 
+export interface VolumeRenderOptions {
+  /** 'jpeg' (default), 'png', or 'raw' (only for renderVolume). */
+  format?: 'jpeg' | 'png' | 'raw';
+  jpegQuality?: number;
+  /** 'composite' (default, color DVR through a transfer function), 'mip', 'minip', or 'average'. */
+  mode?: 'composite' | 'mip' | 'minip' | 'average';
+  /** Where the viewer stands (default 'anterior': patient's right on the image left, head up). */
+  view?: 'anterior' | 'posterior' | 'left' | 'right' | 'superior' | 'inferior' | 'coronal' | 'sagittal' | 'axial';
+  /** Extra [yaw, pitch, roll] degrees about the patient Z/X/Y axes, applied to `view`. */
+  rotationDeg?: [number, number, number];
+  /** Turntable angle: orbits the camera about the screen-vertical axis (degrees). */
+  orbitDeg?: number;
+  /** Camera target in patient LPS mm (defaults to the crop box's center, else the volume center). */
+  center?: [number, number, number];
+  /** Cap the larger default output dimension (default 512). */
+  maxDim?: number;
+  spacingMm?: number;
+  /** Magnification: divides the pixel spacing, keeps the output size (default 1). */
+  zoom?: number;
+  outputWidth?: number;
+  outputHeight?: number;
+  /** Sample distance along each ray in mm (default half the smallest voxel spacing). */
+  stepMm?: number;
+  /** Composite only: 'ct-bone', 'ct-soft-tissue', 'ct-lung', 'ct-angio', or 'mr-default'. */
+  preset?: string;
+  /** Composite only: custom transfer function 'VALUE:R,G,B,A;...' (VALUE may be a percentage like '40%'). */
+  transferFunction?: string;
+  /** Composite only: gradient (headlight) shading (default true). */
+  shading?: boolean;
+  /** Perspective camera vertical field of view in degrees (default orthographic). */
+  perspectiveFovDeg?: number;
+  /** Voxel-index clip box: [colMin, colMax, rowMin, rowMax, sliceMin, sliceMax] (inclusive). */
+  cropVoxels?: [number, number, number, number, number, number];
+  /** Patient LPS mm clip box: [xMin, xMax, yMin, yMax, zMin, zMax]. */
+  cropMm?: [number, number, number, number, number, number];
+  /** mip/minip/average only. */
+  windowCenter?: number;
+  windowWidth?: number;
+  /** Composite only: background [r, g, b] for encoded output (default black). */
+  background?: [number, number, number];
+  interpolation?: 'trilinear' | 'nearest';
+}
+
 export interface TransferSyntaxSupport {
   uid: string;
   name: string;
@@ -318,6 +362,9 @@ extern "C" {
 
     #[wasm_bindgen(typescript_type = "MprReformatOptions | undefined")]
     pub type JsMprReformatOptions;
+
+    #[wasm_bindgen(typescript_type = "VolumeRenderOptions | undefined")]
+    pub type JsVolumeRenderOptions;
 
     #[wasm_bindgen(typescript_type = "TransferSyntaxSupport[]")]
     pub type JsTransferSyntaxList;
@@ -716,6 +763,64 @@ fn render_wsi_js(
     )?;
     set("tilesDecoded", JsValue::from_f64(tiles_decoded as f64))?;
     Ok(result.unchecked_into())
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VolumeRenderOptionsInput {
+    format: Option<String>,
+    jpeg_quality: Option<u8>,
+    mode: Option<String>,
+    view: Option<String>,
+    rotation_deg: Option<[f64; 3]>,
+    orbit_deg: Option<f64>,
+    center: Option<[f64; 3]>,
+    max_dim: Option<u32>,
+    spacing_mm: Option<f64>,
+    zoom: Option<f64>,
+    output_width: Option<u32>,
+    output_height: Option<u32>,
+    step_mm: Option<f64>,
+    preset: Option<String>,
+    transfer_function: Option<String>,
+    shading: Option<bool>,
+    perspective_fov_deg: Option<f64>,
+    crop_voxels: Option<[f64; 6]>,
+    crop_mm: Option<[f64; 6]>,
+    window_center: Option<f64>,
+    window_width: Option<f64>,
+    background: Option<[u8; 3]>,
+    interpolation: Option<String>,
+}
+
+impl VolumeRenderOptionsInput {
+    /// The library's shared options (one validation path for the CLI and every binding).
+    /// `maxDim` defaults to 512, as for `reformatPlane`.
+    fn to_library(&self) -> VolumeRenderOptions {
+        VolumeRenderOptions {
+            mode: self.mode.clone(),
+            view: self.view.clone(),
+            rotation_deg: self.rotation_deg,
+            orbit_deg: self.orbit_deg,
+            center: self.center,
+            spacing_mm: self.spacing_mm,
+            zoom: self.zoom,
+            output_width: self.output_width,
+            output_height: self.output_height,
+            max_dim: Some(self.max_dim.unwrap_or(512)),
+            step_mm: self.step_mm,
+            preset: self.preset.clone(),
+            transfer_function: self.transfer_function.clone(),
+            shading: self.shading,
+            perspective_fov_deg: self.perspective_fov_deg,
+            crop_voxels: self.crop_voxels,
+            crop_mm: self.crop_mm,
+            window_center: self.window_center,
+            window_width: self.window_width,
+            background: self.background,
+            interpolation: self.interpolation.clone(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -1456,6 +1561,44 @@ impl MprVolume {
         let params = build_plane_params(&self.volume, view, &opts)?;
         let rendered =
             dcm_reformat_plane(&self.volume, &params, format, quality).map_err(to_js_err)?;
+        build_rendered_frame_js(rendered, mime_type)
+    }
+
+    /// Volume-renders this volume (3D ray casting: `'composite'` color DVR through a transfer
+    /// function, or `'mip'`/`'minip'`/`'average'` projections) directly to 8-bit RGBA pixels for
+    /// interactive canvas rendering. Composite pixels carry the accumulated opacity in alpha
+    /// (transparent where rays miss), so the page background shows through.
+    #[wasm_bindgen(js_name = renderVolumeRgba)]
+    pub fn render_volume_rgba(
+        &self,
+        options: Option<JsVolumeRenderOptions>,
+    ) -> Result<JsRenderedRgba, JsError> {
+        let opts: VolumeRenderOptionsInput = parse_optional(options.map(JsValue::from))?;
+        let params =
+            resolve_volume_render_params(&self.volume, &opts.to_library()).map_err(to_js_err)?;
+        let rendered = render_volume_pixels(&self.volume, &params).map_err(to_js_err)?;
+        build_rendered_rgba_js(
+            rendered.width,
+            rendered.height,
+            rendered.samples_per_pixel,
+            &rendered.to_rgba(),
+        )
+    }
+
+    /// Volume-renders this volume to PNG, JPEG, or raw bytes (grayscale for the projections, RGB
+    /// composited over `background` for `'composite'`).
+    #[wasm_bindgen(js_name = renderVolume)]
+    pub fn render_volume(
+        &self,
+        options: Option<JsVolumeRenderOptions>,
+    ) -> Result<JsRenderedFrame, JsError> {
+        let opts: VolumeRenderOptionsInput = parse_optional(options.map(JsValue::from))?;
+        let (format, mime_type) = parse_render_output_format(opts.format.as_deref())?;
+        let quality = opts.jpeg_quality.unwrap_or(90);
+        let params =
+            resolve_volume_render_params(&self.volume, &opts.to_library()).map_err(to_js_err)?;
+        let rendered =
+            dcm_render_volume(&self.volume, &params, format, quality).map_err(to_js_err)?;
         build_rendered_frame_js(rendered, mime_type)
     }
 }

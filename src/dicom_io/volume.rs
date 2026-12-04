@@ -1401,7 +1401,7 @@ fn deshear_if_needed(volume: &mut Volume, positions: &[Vec3]) -> Result<(), Volu
 /// `None` if `z` is more than one slice spacing beyond either end of the stack (treated as
 /// outside the volume rather than clamped/repeated, so a plane that partly leaves the acquired
 /// volume renders a clean background instead of a smeared repeat of the edge slice).
-fn fractional_slice_index(slice_zs: &[f64], z: f64) -> Option<f64> {
+pub(super) fn fractional_slice_index(slice_zs: &[f64], z: f64) -> Option<f64> {
     let n = slice_zs.len();
     let nominal_spacing = if n > 1 {
         ((slice_zs[n - 1] - slice_zs[0]) / (n - 1) as f64)

@@ -91,6 +91,20 @@ export declare class DicomVolumeHandle {
    * WebGL2 shader.
    */
   exportTexture(options?: ExportVolumeTextureOptions | undefined | null): Promise<unknown>
+  /**
+   * Volume-renders this volume (3D ray casting) and encodes it like a normal 2D render (same
+   * `RenderedFrame` shape as `reformat()`): `'composite'` (default) is color direct volume
+   * rendering through a transfer function, composited over `background`; `'mip'`, `'minip'`
+   * and `'average'` are grayscale whole-volume projections. Every option is optional - the
+   * default is an anterior view framing the whole volume at native resolution.
+   */
+  renderVolume(options?: VolumeRenderOptions | undefined | null): Promise<unknown>
+  /**
+   * Like `renderVolume()` but resolves with unencoded 8-bit pixels: grayscale
+   * (`samplesPerPixel` 1) for the projections, straight-alpha RGBA (`samplesPerPixel` 4,
+   * transparent where rays miss) for `'composite'`. `format`/`jpegQuality` are ignored.
+   */
+  renderVolumePixels(options?: VolumeRenderOptions | undefined | null): Promise<unknown>
 }
 
 export declare class EchoScuHandle {
@@ -854,6 +868,15 @@ export interface RenderedMovie {
   data: Buffer
 }
 
+/** Unencoded volume rendering pixels (see `DicomVolumeHandle.renderVolumePixels`). */
+export interface RenderedVolumePixels {
+  width: number
+  height: number
+  /** 1 (grayscale, the projection modes) or 4 (straight-alpha RGBA, composite). */
+  samplesPerPixel: number
+  data: Buffer
+}
+
 /**
  * Renders a single frame of a DICOM file to JPEG or PNG. Mirrors `dcmnorm --output-width ...
  * --output-height ... --window-center ... --window-width ... --render-frame ... file.dcm out.jpg`.
@@ -1194,6 +1217,68 @@ export interface WsiLevel {
   pixelSpacingMm?: Array<number>
   /** Base level columns / this level's columns. */
   downsample: number
+}
+
+export interface VolumeRenderOptions {
+  /** 'composite' (default, color DVR through a transfer function), 'mip', 'minip' or 'average'. */
+  mode?: string
+  /**
+   * Where the viewer stands: 'anterior' (default; patient's right on the image left, head
+   * up), 'posterior', 'left', 'right', 'superior' or 'inferior' ('coronal', 'sagittal' and
+   * 'axial' are aliases, as in MPR).
+   */
+  view?: string
+  /** Extra `[yaw, pitch, roll]` degrees about the patient Z/X/Y axes, applied to `view`. */
+  rotationDeg?: Array<number>
+  /** Turntable angle: orbits the camera about the screen-vertical axis, degrees. */
+  orbitDeg?: number
+  /**
+   * Camera target `[x, y, z]`, patient LPS mm (defaults to the crop box's center, else the
+   * volume's center).
+   */
+  center?: Array<number>
+  /** Output pixel size in mm (default: the volume's smallest voxel spacing). */
+  spacingMm?: number
+  /** Magnification: divides the pixel size, keeps the output size (default 1). */
+  zoom?: number
+  /** Output size (default: large enough to frame the whole, possibly cropped, volume). */
+  outputWidth?: number
+  outputHeight?: number
+  /** Caps the longer default output side (ignored when a size or spacing is given). */
+  maxDim?: number
+  /** Sample distance along each ray, mm (default half the smallest voxel spacing). */
+  stepMm?: number
+  /**
+   * Composite only: 'ct-bone', 'ct-soft-tissue', 'ct-lung', 'ct-angio' or 'mr-default'
+   * (default ct-bone for CT, mr-default otherwise).
+   */
+  preset?: string
+  /**
+   * Composite only: custom transfer function `'VALUE:R,G,B,A;...'` - VALUE in modality units
+   * (HU for CT) or a percentage of the value range (`'40%'`), R,G,B 0-255, A opacity 0-1 per mm.
+   */
+  transferFunction?: string
+  /** Composite only: gradient (headlight) shading (default true). */
+  shading?: boolean
+  /** Perspective camera vertical field of view, degrees (default orthographic). */
+  perspectiveFovDeg?: number
+  /** Voxel-index clip box `[colMin, colMax, rowMin, rowMax, sliceMin, sliceMax]` (inclusive). */
+  cropVoxels?: Array<number>
+  /** Patient LPS mm clip box `[xMin, xMax, yMin, yMax, zMin, zMax]`. */
+  cropMm?: Array<number>
+  /** mip/minip/average only. */
+  windowCenter?: number
+  windowWidth?: number
+  /**
+   * Composite only: background color for encoded output, `"#RRGGBB"` or `"R,G,B"` (default
+   * black).
+   */
+  background?: string
+  /** 'trilinear' (default) or 'nearest'. */
+  interpolation?: string
+  /** 'jpeg' (default), 'png' or 'raw' (`renderVolume` only). */
+  format?: string
+  jpegQuality?: number
 }
 
 /**

@@ -53,6 +53,13 @@ use dcmnorm::dicom_io::{
     WsiRenderOptions as DcmWsiRenderOptions, DEFAULT_WSI_MAX_OUTPUT_PIXELS,
 };
 
+// Volume rendering (renderVolume / renderVolumePixels), kept in its own import list.
+use dcmnorm::dicom_io::{
+    render_volume as dcm_render_volume, render_volume_pixels as dcm_render_volume_pixels,
+    resolve_volume_render_params as dcm_resolve_volume_render_params,
+    VolumeRenderOptions as DcmVolumeRenderOptions,
+};
+
 const EXCEPTION_CLASS: &str = "com/pohcee/dcmnorm/DcmnormException";
 
 mod dataset;
@@ -1620,6 +1627,173 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeVolumeReformat<'loc
             Ok(object) => object,
             Err(message) => throw(&mut env, message),
         },
+        Err(message) => throw(&mut env, message),
+    }
+}
+
+// -------------------------------------------------------------------------------------------
+// Volume rendering (3D): DicomVolumeHandle.renderVolume / renderVolumePixels
+// -------------------------------------------------------------------------------------------
+//
+// `VolumeRenderOptions.toJson()` maps one-to-one onto dcmnorm's shared `VolumeRenderOptions`,
+// so defaults and validation are identical to the CLI's `--vr` flags and every other binding.
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct VolumeRenderOptionsIn {
+    mode: Option<String>,
+    view: Option<String>,
+    rotation_deg: Option<[f64; 3]>,
+    orbit_deg: Option<f64>,
+    center: Option<[f64; 3]>,
+    spacing_mm: Option<f64>,
+    zoom: Option<f64>,
+    output_width: Option<u32>,
+    output_height: Option<u32>,
+    max_dim: Option<u32>,
+    step_mm: Option<f64>,
+    preset: Option<String>,
+    transfer_function: Option<String>,
+    shading: Option<bool>,
+    perspective_fov_deg: Option<f64>,
+    crop_voxels: Option<[f64; 6]>,
+    crop_mm: Option<[f64; 6]>,
+    window_center: Option<f64>,
+    window_width: Option<f64>,
+    background: Option<String>,
+    interpolation: Option<String>,
+    format: Option<String>,
+    jpeg_quality: Option<u32>,
+}
+
+impl VolumeRenderOptionsIn {
+    fn to_library(&self) -> Result<DcmVolumeRenderOptions, String> {
+        Ok(DcmVolumeRenderOptions {
+            mode: self.mode.clone(),
+            view: self.view.clone(),
+            rotation_deg: self.rotation_deg,
+            orbit_deg: self.orbit_deg,
+            center: self.center,
+            spacing_mm: self.spacing_mm,
+            zoom: self.zoom,
+            output_width: self.output_width,
+            output_height: self.output_height,
+            max_dim: self.max_dim,
+            step_mm: self.step_mm,
+            preset: self.preset.clone(),
+            transfer_function: self.transfer_function.clone(),
+            shading: self.shading,
+            perspective_fov_deg: self.perspective_fov_deg,
+            crop_voxels: self.crop_voxels,
+            crop_mm: self.crop_mm,
+            window_center: self.window_center,
+            window_width: self.window_width,
+            background: self
+                .background
+                .as_deref()
+                .map(parse_render_color)
+                .transpose()?,
+            interpolation: self.interpolation.clone(),
+        })
+    }
+}
+
+/// Volume-renders this volume (3D ray casting) and encodes it like a normal 2D render (the same
+/// `RenderedFrame` shape `reformat` returns) - see `VolumeRenderOptions`'s own doc.
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeVolumeRenderVolume<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    options_json: JString<'local>,
+) -> jobject {
+    let options_json = match get_string(&mut env, &options_json) {
+        Ok(value) => value,
+        Err(message) => return throw(&mut env, message),
+    };
+    let volume = unsafe { volume_from_handle(handle) };
+
+    let result = guarded(|| {
+        let options: VolumeRenderOptionsIn = parse_json(&options_json)?;
+        let (render_format, mime_type) = match options.format.as_deref() {
+            Some("raw") => (DcmRenderOutputFormat::Raw, "application/octet-stream"),
+            other => parse_render_output_format(other)?,
+        };
+        let params = dcm_resolve_volume_render_params(&volume, &options.to_library()?)
+            .map_err(|error| error.to_string())?;
+        let jpeg_quality = options.jpeg_quality.unwrap_or(90).min(100) as u8;
+        let rendered = dcm_render_volume(&volume, &params, render_format, jpeg_quality)
+            .map_err(|error| error.to_string())?;
+        let metadata_json = serde_json::json!({
+            "mimeType": mime_type,
+            "width": rendered.width,
+            "height": rendered.height,
+            "overlays": [],
+            "selectedOverlayIndex": null,
+        })
+        .to_string();
+        Ok((metadata_json, rendered.bytes))
+    });
+
+    match result {
+        Ok((metadata_json, bytes)) => match new_rendered_frame(&mut env, &metadata_json, &bytes) {
+            Ok(object) => object,
+            Err(message) => throw(&mut env, message),
+        },
+        Err(message) => throw(&mut env, message),
+    }
+}
+
+/// Like `nativeVolumeRenderVolume` but returns unencoded 8-bit pixels as a
+/// `com.pohcee.dcmnorm.RenderedVolumePixels` (grayscale for the projections, straight-alpha RGBA
+/// for composite).
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeVolumeRenderVolumePixels<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    options_json: JString<'local>,
+) -> jobject {
+    let options_json = match get_string(&mut env, &options_json) {
+        Ok(value) => value,
+        Err(message) => return throw(&mut env, message),
+    };
+    let volume = unsafe { volume_from_handle(handle) };
+
+    let result = guarded(|| {
+        let options: VolumeRenderOptionsIn = parse_json(&options_json)?;
+        let params = dcm_resolve_volume_render_params(&volume, &options.to_library()?)
+            .map_err(|error| error.to_string())?;
+        dcm_render_volume_pixels(&volume, &params).map_err(|error| error.to_string())
+    });
+
+    let rendered = match result {
+        Ok(rendered) => rendered,
+        Err(message) => return throw(&mut env, message),
+    };
+    let construct = |env: &mut JNIEnv<'local>| -> Result<jobject, String> {
+        let class = env
+            .find_class("com/pohcee/dcmnorm/RenderedVolumePixels")
+            .map_err(|error| error.to_string())?;
+        let jdata = env
+            .byte_array_from_slice(&rendered.pixels)
+            .map_err(|error| error.to_string())?;
+        let object = env
+            .new_object(
+                class,
+                "(III[B)V",
+                &[
+                    JValue::Int(rendered.width as jint),
+                    JValue::Int(rendered.height as jint),
+                    JValue::Int(jint::from(rendered.samples_per_pixel)),
+                    JValue::Object(&jdata),
+                ],
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(object.into_raw())
+    };
+    match construct(&mut env) {
+        Ok(object) => object,
         Err(message) => throw(&mut env, message),
     }
 }

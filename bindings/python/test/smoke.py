@@ -401,6 +401,40 @@ def main():
         )
         check((reformatted_roi.width, reformatted_roi.height) == (32, 24), "reformat region should set the size")
 
+        # --- Volume rendering (3D) ---------------------------------------------------------------
+        vr_mip = volume.render_volume(mode="mip", view="inferior", format="png", max_dim=128)
+        check(vr_mip.mime_type == "image/png")
+        check(vr_mip.data[:4] == b"\x89PNG")
+        check(vr_mip.width <= 128 and vr_mip.height <= 128)
+        vr_composite = volume.render_volume(
+            preset="ct-bone", view="axial", max_dim=64, background="#102030", format="raw"
+        )
+        check(len(vr_composite.data) == vr_composite.width * vr_composite.height * 3)
+        check(vr_composite.data[:3] == bytes([0x10, 0x20, 0x30]))
+        vr_pixels = volume.render_volume_pixels(
+            view="axial",
+            transfer_function="-1000:0,0,0,0;200:0,0,0,0;400:255,255,255,1",
+            shading=False,
+            rotation_deg=[0, 0, 0],
+            max_dim=64,
+        )
+        check(vr_pixels.samples_per_pixel == 4)
+        check(len(vr_pixels.data) == vr_pixels.width * vr_pixels.height * 4)
+        check(any(alpha == 255 for alpha in vr_pixels.data[3::4]))
+        vr_gray = volume.render_volume_pixels(mode="average", window_center=40, window_width=400, max_dim=32)
+        check(vr_gray.samples_per_pixel == 1)
+        check(len(vr_gray.data) == vr_gray.width * vr_gray.height)
+        for kwargs, message in [
+            ({"mode": "mip", "preset": "ct-bone"}, "only applies to composite"),
+            ({"transfer_function": "100:1,2,3"}, "invalid transfer function point"),
+            ({"rotation_deg": [1, 2]}, "rotation_deg must have exactly 3 numbers"),
+        ]:
+            try:
+                volume.render_volume(**kwargs)
+                raise AssertionError(f"render_volume({kwargs}) should raise")
+            except dcmnorm.DcmnormError as error:
+                check(message in str(error), f"unexpected error message: {error}")
+
         # --- Frame-stack texture -----------------------------------------------------------
         stack = dcmnorm.export_frame_stack_texture(
             [dcmnorm.FrameStackSource(file_path=CT_FIXTURE, frame_indices=[0])],

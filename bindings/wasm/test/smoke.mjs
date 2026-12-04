@@ -238,6 +238,27 @@ async function main() {
     const png = vol.reformatPlane(view, { format: "png", depthMm: 0, maxDim: 256 });
     assert.deepStrictEqual(Array.from(png.data.slice(0, 4)), [0x89, 0x50, 0x4e, 0x47]);
   }
+
+  // Volume rendering (3D ray casting) on the same volume.
+  const vrPng = vol.renderVolume({ mode: "mip", format: "png", maxDim: 128 });
+  assert.deepStrictEqual(Array.from(vrPng.data.slice(0, 4)), [0x89, 0x50, 0x4e, 0x47]);
+  assert.ok(vrPng.width <= 128 && vrPng.height <= 128);
+  const vrRgba = vol.renderVolumeRgba({ preset: "ct-bone", rotationDeg: [30, 0, 0], maxDim: 96 });
+  assert.strictEqual(vrRgba.data.length, vrRgba.width * vrRgba.height * 4);
+  let vrOpaque = 0;
+  for (let index = 3; index < vrRgba.data.length; index += 4) if (vrRgba.data[index] > 200) vrOpaque += 1;
+  assert.ok(vrOpaque > 0, "the bone preset should render opaque bone");
+  const vrRaw = vol.renderVolume({
+    view: "left",
+    transferFunction: "-1000:0,0,0,0;150:0,0,0,0;400:255,240,220,0.8",
+    shading: false,
+    background: [0, 0, 64],
+    format: "raw",
+    maxDim: 64,
+  });
+  assert.strictEqual(vrRaw.data.length, vrRaw.width * vrRaw.height * 3);
+  assert.throws(() => vol.renderVolume({ mode: "mip", preset: "ct-bone" }), /only applies to composite/);
+  assert.throws(() => vol.renderVolume({ transferFunction: "100:1,2,3" }), /invalid transfer function point/);
   vol.free();
   mprInst.free();
 

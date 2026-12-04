@@ -14,7 +14,8 @@ package com.pohcee.dcmnorm;
  * this class deliberately does not use one. Every method after {@link #close()} throws {@link
  * IllegalStateException}. {@link #close()} itself is idempotent.
  *
- * <p>Thread-safe for concurrent reads ({@link #reformat}/{@link #exportTexture} calls) once
+ * <p>Thread-safe for concurrent reads ({@link #reformat}/{@link #exportTexture}/{@link
+ * #renderVolume} calls) once
  * built - the underlying volume is immutable - but {@link #close()} must not race a concurrent
  * call to another method on the same handle.
  */
@@ -77,6 +78,26 @@ public final class DicomVolumeHandle implements AutoCloseable {
      * doc. */
     public TextureExportResult exportTexture(TextureExportOptions options) throws DcmnormException {
         return Dcmnorm.nativeVolumeExportTexture(checkOpen(), options.toJson());
+    }
+
+    /** Volume-renders this volume with every default (a composite, anterior view of the whole
+     * volume) - see {@link VolumeRenderOptions}'s own doc. */
+    public RenderedFrame renderVolume() throws DcmnormException {
+        return renderVolume(new VolumeRenderOptions());
+    }
+
+    /** Volume-renders this volume (3D ray casting) and encodes it like a normal 2D render (the
+     * same {@link RenderedFrame} shape {@link #reformat} returns) - see {@link
+     * VolumeRenderOptions}'s own doc. */
+    public RenderedFrame renderVolume(VolumeRenderOptions options) throws DcmnormException {
+        return Dcmnorm.nativeVolumeRenderVolume(checkOpen(), options.toJson());
+    }
+
+    /** Like {@link #renderVolume(VolumeRenderOptions)} but returns unencoded 8-bit pixels:
+     * grayscale for the projections, straight-alpha RGBA for composite. {@code format} and
+     * {@code jpegQuality} are ignored. */
+    public RenderedVolumePixels renderVolumePixels(VolumeRenderOptions options) throws DcmnormException {
+        return Dcmnorm.nativeVolumeRenderVolumePixels(checkOpen(), options.toJson());
     }
 
     @Override

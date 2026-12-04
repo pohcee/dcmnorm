@@ -49,6 +49,9 @@ mod volume;
 mod volume_export;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod volume_geometry_tests;
+mod volume_render;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod volume_render_tests;
 mod wsi;
 
 pub use api_error::{catch_api_panic, ApiError, ApiErrorKind};
@@ -149,6 +152,12 @@ pub use volume::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use volume_export::{generate_uid, write_nifti, write_nrrd, VolumeExportError, VolumeGeometry};
+pub use volume_render::{
+    orbit_basis, parse_on_off, render_volume, render_volume_pixels, render_volume_values,
+    resolve_volume_render_params, volume_render_preset_names, volume_render_view_basis,
+    TransferFunction, TransferFunctionPoint, VolumeRenderError, VolumeRenderMode,
+    VolumeRenderOptions, VolumeRenderParams, VolumeRenderPixels, VOLUME_RENDER_PRESETS,
+};
 pub use wsi::{
     describe_wsi, is_whole_slide_object, render_wsi, WsiDimensionOrganization, WsiLevelInfo,
     WsiRenderOptions, WsiRenderOutput, DEFAULT_WSI_MAX_OUTPUT_PIXELS,
