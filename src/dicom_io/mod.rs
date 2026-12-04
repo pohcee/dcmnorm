@@ -46,6 +46,9 @@ mod volume;
 mod volume_export;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod volume_geometry_tests;
+mod volume_render;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod volume_render_tests;
 
 pub use api_error::{catch_api_panic, ApiError, ApiErrorKind};
 pub use consistency::{check_dicom_logic, ConsistencyFinding, ConsistencyReport, Severity};
@@ -144,6 +147,12 @@ pub use volume::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use volume_export::{generate_uid, write_nifti, write_nrrd, VolumeExportError, VolumeGeometry};
+pub use volume_render::{
+    orbit_basis, parse_on_off, render_volume, render_volume_pixels, render_volume_values,
+    resolve_volume_render_params, volume_render_preset_names, volume_render_view_basis,
+    TransferFunction, TransferFunctionPoint, VolumeRenderError, VolumeRenderMode,
+    VolumeRenderOptions, VolumeRenderParams, VolumeRenderPixels, VOLUME_RENDER_PRESETS,
+};
 pub mod dicom_edit;
 pub use dicom_edit::{
     parse_attribute_override, parse_tag_key, parse_tag_path, remove_attribute,
