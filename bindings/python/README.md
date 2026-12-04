@@ -193,6 +193,23 @@ project, rather than inventing a third Python-specific dataset representation.
     infinitely-thin plane) turns on a thick-slab reformat centered on `origin`, combined per
     `slab_projection` (default `"mip"`).
   - `.export_texture(...) -> TextureExportResult` - see [Texture export](#texture-export) below.
+  - `.render_volume(mode=None, view=None, rotation_deg=None, orbit_deg=None, center=None, spacing_mm=None, zoom=None, output_width=None, output_height=None, max_dim=None, step_mm=None, preset=None, transfer_function=None, shading=None, perspective_fov_deg=None, crop_voxels=None, crop_mm=None, window_center=None, window_width=None, background=None, interpolation=None, format=None, jpeg_quality=None) -> RenderedFrame`
+    - 3D volume rendering (CPU ray casting, all cores, GIL released) of the whole volume - the
+    same options as the CLI's `--vr` flags and every other binding. `mode` is `"composite"`
+    (default: color through a transfer function - a `preset` of `"ct-bone"` (default for CT),
+    `"ct-soft-tissue"`, `"ct-lung"`, `"ct-angio"` or `"mr-default"` (default otherwise), or a custom
+    `transfer_function="VALUE:R,G,B,A;..."` with VALUE in modality units or `"40%"` of the value
+    range and A an opacity per mm - with optional `shading`, over `background` `"#RRGGBB"`/`"R,G,B"`),
+    or the grayscale `"mip"`/`"minip"`/`"average"` (which take `window_center`/`window_width`).
+    `view` is where the viewer stands (`"anterior"` default, `"posterior"`, `"left"`, `"right"`,
+    `"superior"`, `"inferior"`); `rotation_deg=(yaw, pitch, roll)` and `orbit_deg` turn the camera;
+    `perspective_fov_deg` switches to perspective. `crop_voxels`/`crop_mm` are 6-element
+    `[min0, max0, min1, max1, min2, max2]` clip boxes (voxel col/row/slice, or LPS mm). The default
+    output frames the whole (cropped) volume at its smallest voxel spacing (`max_dim` caps it,
+    `zoom` magnifies). See the [CLI docs](../../docs/cli.md#render-a-3d-volume-rendering---vr).
+  - `.render_volume_pixels(...same, without background/format/jpeg_quality) -> RenderedVolumePixels`
+    - the same rendering unencoded: `width`, `height`, `samples_per_pixel` (1 gray, or 4 for
+    composite's straight-alpha RGBA, transparent where rays miss) and `data` (bytes).
 
 ### Texture export
 

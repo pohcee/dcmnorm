@@ -113,6 +113,17 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   - `planeInfo(view: 'axial' | 'sagittal' | 'coronal', maxDim?: number): MprPlaneInfo`
   - `reformatPlaneRgba(view, options?: MprReformatOptions): RenderedRgba`
   - `reformatPlane(view, options?: MprReformatOptions): RenderedFrame`
+  - `renderVolumeRgba(options?: VolumeRenderOptions): RenderedRgba` — 3D volume rendering (CPU ray
+    casting, single-threaded in WebAssembly) of the whole volume as RGBA for a `<canvas>`: `mode`
+    (`'composite'` default, `'mip'`, `'minip'`, `'average'`), `view` (`'anterior'` default,
+    `'posterior'`, `'left'`, `'right'`, `'superior'`, `'inferior'`), `rotationDeg`, `orbitDeg`,
+    `preset` (`'ct-bone'`, `'ct-soft-tissue'`, `'ct-lung'`, `'ct-angio'`, `'mr-default'`),
+    `transferFunction` (`'VALUE:R,G,B,A;...'`), `shading`, `cropVoxels`/`cropMm`, window, framing
+    and `maxDim` (default 512) - the same options as the CLI's `--vr` and every other binding
+    (see [docs/cli.md](../../docs/cli.md#render-a-3d-volume-rendering---vr)). Composite is
+    straight-alpha, transparent where rays miss; projections are opaque gray.
+  - `renderVolume(options?: VolumeRenderOptions): RenderedFrame` — the same, encoded
+    (`format: 'jpeg' | 'png' | 'raw'`; composite over `background`).
 - `listTransferSyntaxes(): TransferSyntaxSupport[]`
 - `version(): string`
 
