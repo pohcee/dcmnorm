@@ -24,7 +24,7 @@ Ships as a CLI, a Rust library, and Node.js/Python/Java/WebAssembly bindings.
 
 | | |
 |---|---|
-| CLIs (`dcmnorm`, `dcmtalk`) | `uv tool install dcmnorm` or `pipx install dcmnorm`; `curl -sSL pohcee.com/dcmnorm \| sh` (Linux, macOS); [release archives and `.deb`](https://github.com/pohcee/dcmnorm/releases/latest); `cargo install dcmnorm-cli dcmtalk` (builds from source) |
+| CLIs (`dcmnorm`, `dcmtalk`) | `uv tool install dcmnorm` or `pipx install dcmnorm`; [`.deb` for Debian/Ubuntu](docs/install.md#debian--ubuntu-deb); [install script](docs/install.md#pre-built-release-binaries) (Linux, macOS); [release archives](https://github.com/pohcee/dcmnorm/releases/latest); `cargo install dcmnorm-cli dcmtalk` (builds from source) |
 | Python | `pip install dcmnorm` (CPython 3.9+ for `import dcmnorm`; the wheel also carries the CLIs) |
 | Node.js | `npm install dcmnorm` (Node 18+) |
 | WebAssembly | `npm install dcmnorm-wasm` (browsers, Vite/Webpack/esbuild, Node 18+; pure-Rust codecs, no FFmpeg) |

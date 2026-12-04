@@ -15,6 +15,20 @@ This installs the native `dcmnorm` and `dcmtalk` binaries for your platform; the
 in Python. On CPython 3.9+ the same package also provides `import dcmnorm`, the in-process
 binding (see [bindings/python](../bindings/python/)).
 
+### Debian / Ubuntu (`.deb`)
+
+On Ubuntu 22.04+ or Debian 12+ (x86_64 or aarch64), install the latest release's package with `apt`, which also pulls in
+its runtime dependencies (`ffmpeg`, `ca-certificates`):
+
+```bash
+curl -fLO "https://github.com/pohcee/dcmnorm/releases/latest/download/dcmnorm-linux-$(uname -m).deb"
+sudo apt install "./dcmnorm-linux-$(uname -m).deb"
+```
+
+To upgrade, run the same two commands again; `sudo apt remove dcmnorm` uninstalls it. For a specific version,
+download `dcmnorm-v<version>-linux-<arch>.deb` from that version's
+[release page](https://github.com/pohcee/dcmnorm/releases).
+
 ### Agent plugin (Claude, Gemini CLI, Antigravity)
 
 The [`plugin/`](../plugin/) directory is one plugin with the dcmnorm skill, with a manifest for each of
@@ -109,10 +123,13 @@ To install the latest published release binary from GitHub (or a specific versio
 ./scripts/install-release.sh
 ```
 
-Or, generally:
+Or, without a checkout (Linux, macOS):
 
 ```bash
-curl -sSL pohcee.com/dcmnorm | sh
+curl -fsSL https://raw.githubusercontent.com/pohcee/dcmnorm/main/scripts/install-release.sh | sh
+# a specific version, or a .deb on Debian/Ubuntu:
+curl -fsSL https://raw.githubusercontent.com/pohcee/dcmnorm/main/scripts/install-release.sh | sh -s -- 0.22.5
+curl -fsSL https://raw.githubusercontent.com/pohcee/dcmnorm/main/scripts/install-release.sh | sh -s -- --deb
 ```
 
 This script also installs the `dcmnorm` skill (downloaded from this repo's
