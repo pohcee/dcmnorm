@@ -837,7 +837,7 @@ fn renders_an_enhanced_multi_frame_object() {
     let stack = sphere_stack("MR");
     let order: Vec<usize> = (0..stack.positions.len()).rev().collect();
     let path = write_synthetic_enhanced(&stack, &order, ball(at, 5.0));
-    let volume = build_volume(&[path.clone()]).unwrap();
+    let volume = build_volume(std::slice::from_ref(&path)).unwrap();
     std::fs::remove_dir_all(path.parent().unwrap()).ok();
     assert_sphere_projects(&volume, &options("mip"), at, "enhanced anterior");
     let superior = VolumeRenderOptions {

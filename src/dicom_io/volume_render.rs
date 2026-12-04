@@ -1177,47 +1177,84 @@ fn clip_slab(
     Some(())
 }
 
+/// How many whole steps along `step` (from `position`, whose clamped cell is `base`) it takes to
+/// leave `base`'s block - at least 1. Only valid for a uniform (non-LUT) slice axis.
+#[inline(always)]
+fn steps_to_leave_block(base: [usize; 3], position: [f32; 3], step: [f32; 3]) -> usize {
+    let mut steps = f32::INFINITY;
+    for axis in 0..3 {
+        let d = step[axis];
+        let block_start = ((base[axis] >> BLOCK_SHIFT) << BLOCK_SHIFT) as f32;
+        let to_exit = if d > 1e-9 {
+            (block_start + BLOCK as f32 - position[axis]) / d
+        } else if d < -1e-9 {
+            // The cell's base drops below `block_start` once the position does.
+            (position[axis] - block_start) / -d + 1e-4
+        } else {
+            continue;
+        };
+        steps = steps.min(to_exit);
+    }
+    if steps.is_finite() && steps > 1.0 {
+        steps.ceil() as usize
+    } else {
+        1
+    }
+}
+
 fn cast_projection(caster: &Caster<'_>, blocks: &BlockGrid, ray: &Ray) -> Option<f32> {
     let geometry = &caster.geometry;
     let nearest = caster.params.interpolation == Interpolation::Nearest;
-    let [mut x, mut y, mut z] = ray.start;
+    let can_jump = geometry.z_lut.is_none();
+    let [x0, y0, z0] = ray.start;
     let [dx, dy, dz] = ray.step;
     let mode = caster.params.mode;
     let mut best = match mode {
         VolumeRenderMode::MinimumIntensity => f32::INFINITY,
         _ => f32::NEG_INFINITY,
     };
-    let mut sum = 0.0f64;
-    let mut count = 0usize;
-    for _ in 0..ray.count {
-        let (base, frac) = geometry.cell(x, y, z);
-        x += dx;
-        y += dy;
-        z += dz;
-        count += 1;
-        match mode {
-            VolumeRenderMode::MaximumIntensity => {
-                if blocks.max[blocks.index(base)] <= best {
-                    continue;
-                }
-                best = best.max(geometry.sample_cell(base, frac, nearest));
-            }
-            VolumeRenderMode::MinimumIntensity => {
-                if blocks.min[blocks.index(base)] >= best {
-                    continue;
-                }
-                best = best.min(geometry.sample_cell(base, frac, nearest));
-            }
-            _ => sum += f64::from(geometry.sample_cell(base, frac, nearest)),
-        }
-    }
-    if count == 0 {
+    if ray.count == 0 {
         return None;
     }
-    Some(match mode {
-        VolumeRenderMode::Average => (sum / count as f64) as f32,
-        _ => best,
-    })
+    if mode == VolumeRenderMode::Average {
+        let mut sum = 0.0f64;
+        for i in 0..ray.count {
+            let t = i as f32;
+            let (base, frac) = geometry.cell(x0 + dx * t, y0 + dy * t, z0 + dz * t);
+            sum += f64::from(geometry.sample_cell(base, frac, nearest));
+        }
+        return Some((sum / ray.count as f64) as f32);
+    }
+    let maximum = mode == VolumeRenderMode::MaximumIntensity;
+    let mut i = 0usize;
+    while i < ray.count {
+        let t = i as f32;
+        let position = [x0 + dx * t, y0 + dy * t, z0 + dz * t];
+        let (base, frac) = geometry.cell(position[0], position[1], position[2]);
+        let block = blocks.index(base);
+        // A block whose range cannot beat the running extreme is skipped whole.
+        let skip = if maximum {
+            blocks.max[block] <= best
+        } else {
+            blocks.min[block] >= best
+        };
+        if skip {
+            i += if can_jump {
+                steps_to_leave_block(base, position, ray.step)
+            } else {
+                1
+            };
+            continue;
+        }
+        let value = geometry.sample_cell(base, frac, nearest);
+        best = if maximum {
+            best.max(value)
+        } else {
+            best.min(value)
+        };
+        i += 1;
+    }
+    Some(best)
 }
 
 const AMBIENT: f32 = 0.25;
@@ -1237,19 +1274,25 @@ fn cast_composite(
     let nearest = caster.params.interpolation == Interpolation::Nearest;
     let shading = caster.params.shading;
     let light = scale3(ray.direction, -1.0);
-    let [mut x, mut y, mut z] = ray.start;
+    let can_jump = geometry.z_lut.is_none();
+    let [x0, y0, z0] = ray.start;
     let [dx, dy, dz] = ray.step;
     let mut color = [0.0f32; 3];
     let mut alpha = 0.0f32;
-    for _ in 0..ray.count {
-        let (sx, sy, sz) = (x, y, z);
-        x += dx;
-        y += dy;
-        z += dz;
+    let mut i = 0usize;
+    while i < ray.count {
+        let t = i as f32;
+        let (sx, sy, sz) = (x0 + dx * t, y0 + dy * t, z0 + dz * t);
         let (base, frac) = geometry.cell(sx, sy, sz);
         if transparent_blocks[blocks.index(base)] {
+            i += if can_jump {
+                steps_to_leave_block(base, [sx, sy, sz], ray.step)
+            } else {
+                1
+            };
             continue;
         }
+        i += 1;
         let value = geometry.sample_cell(base, frac, nearest);
         let [r, g, b, a] = lut.lookup(value);
         if a <= 0.0 {
