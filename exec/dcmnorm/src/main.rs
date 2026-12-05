@@ -4361,6 +4361,14 @@ fn parse_redact_color(s: &str) -> Result<[u8; 3], io::Error> {
                 format!("invalid --redact-color value '{s}'; hex color must be #RRGGBB"),
             ));
         }
+        // Six ASCII hex digits before slicing: a multi-byte character would otherwise make the
+        // byte ranges below split it (a panic), and from_str_radix alone accepts a '+' sign.
+        if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("invalid --redact-color value '{s}'; not a valid hex color"),
+            ));
+        }
         let r = u8::from_str_radix(&hex[0..2], 16).map_err(|_| {
             io::Error::new(
                 ErrorKind::InvalidInput,
@@ -6900,6 +6908,29 @@ mod tests {
         }
         for path in &paths {
             fs::remove_file(path).ok();
+        }
+    }
+
+    #[test]
+    fn parse_redact_color_rejects_non_ascii_and_signed_hex_without_panicking() {
+        assert_eq!(
+            super::parse_redact_color("#1A2b3C").unwrap(),
+            [0x1a, 0x2b, 0x3c]
+        );
+        assert_eq!(super::parse_redact_color("10,20,30").unwrap(), [10, 20, 30]);
+        // Six bytes but not six ASCII hex digits: 'é' is two bytes, so byte slicing would split
+        // it; '+' is accepted by from_str_radix.
+        for bad in [
+            "#1\u{e9}000",
+            "#\u{e9}\u{e9}\u{e9}",
+            "#+f+f+f",
+            "#12345g",
+            "#12345",
+            "#1234567",
+        ] {
+            let error = super::parse_redact_color(bad).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{bad}");
+            assert!(error.to_string().contains("hex color"), "{bad}: {error}");
         }
     }
 }

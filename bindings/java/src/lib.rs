@@ -185,6 +185,11 @@ fn parse_render_color(value: &str) -> Result<[u8; 3], String> {
                 "invalid color '{value}'; hex color must be #RRGGBB"
             ));
         }
+        // Six ASCII hex digits before slicing: a multi-byte character would otherwise make the
+        // byte ranges below split it (a panic), and from_str_radix alone accepts a '+' sign.
+        if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(format!("invalid color '{value}'; not a valid hex color"));
+        }
         let channel = |range: std::ops::Range<usize>| {
             u8::from_str_radix(&hex[range], 16)
                 .map_err(|_| format!("invalid color '{value}'; not a valid hex color"))
