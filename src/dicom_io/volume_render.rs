@@ -558,6 +558,118 @@ pub fn resolve_volume_render_params(
     volume: &Volume,
     options: &VolumeRenderOptions,
 ) -> Result<VolumeRenderParams, VolumeRenderError> {
+    resolve_params(volume, options, false)
+}
+
+/// Like [`resolve_volume_render_params`], for a turntable: the default output size (and, under
+/// `max_dim`, spacing) fits the (cropped) volume at EVERY angle of an orbit about the
+/// screen-vertical axis, not just the starting view, so one framing serves every frame. Render
+/// frame `i` of `n` with the basis `orbit_basis(params.row_dir, params.col_dir, 360 * i / n)`.
+/// An explicit output size, spacing or zoom is kept as given.
+pub fn resolve_turntable_volume_render_params(
+    volume: &Volume,
+    options: &VolumeRenderOptions,
+) -> Result<VolumeRenderParams, VolumeRenderError> {
+    resolve_params(volume, options, true)
+}
+
+/// One framing point (a corner of the cropped volume) in camera coordinates around the render
+/// center: `u` along image right, `v` along image down, `depth` along the view direction
+/// (negative = toward the camera). For a turntable, `u` and `depth` change with the angle but
+/// `radius = hypot(u, depth)` (the distance from the orbit axis) does not.
+struct FramingPoint {
+    u: f64,
+    v: f64,
+    depth: f64,
+    radius: f64,
+}
+
+/// Default framing: the half-extents of the image (mm at the center plane) that show every
+/// framing point, for an orthographic or perspective camera, from one view or over a full orbit.
+struct Framing {
+    points: Vec<FramingPoint>,
+    /// `tan(fov / 2)` for a perspective camera.
+    perspective_tan: Option<f64>,
+    orbit: bool,
+}
+
+impl Framing {
+    /// The point's nearest depth: as given, or over an orbit the nearest it ever comes.
+    fn near_depth(&self, point: &FramingPoint) -> f64 {
+        if self.orbit {
+            -point.radius
+        } else {
+            point.depth
+        }
+    }
+
+    fn orthographic_half_u(&self) -> f64 {
+        self.points
+            .iter()
+            .map(|point| {
+                if self.orbit {
+                    point.radius
+                } else {
+                    point.u.abs()
+                }
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// The default half-height: for a perspective camera, the smallest one whose camera (at
+    /// `half_height / tan`) sees every point within the vertical field of view - and stays
+    /// outside the volume.
+    fn half_v(&self) -> f64 {
+        let orthographic = self.points.iter().map(|p| p.v.abs()).fold(0.0, f64::max);
+        let Some(tan) = self.perspective_tan else {
+            return orthographic;
+        };
+        // |v| / (distance + near_depth) <= tan  <=>  distance >= |v| / tan - near_depth.
+        let mut distance: f64 = 0.0;
+        let mut nearest: f64 = 0.0;
+        let mut extent: f64 = 0.0;
+        for point in &self.points {
+            let near = self.near_depth(point);
+            distance = distance.max(point.v.abs() / tan - near);
+            nearest = nearest.max(-near);
+            extent = extent.max(point.radius).max(point.v.abs());
+        }
+        // Keep the camera clear of the nearest point even where the volume is flat.
+        distance = distance.max(nearest + extent * 0.01 + 1e-3);
+        distance * tan
+    }
+
+    /// The half-width for an image `half_height` mm tall at the center plane; for a perspective
+    /// camera that fixes the camera distance. `None` when that camera would sit inside (or too
+    /// close to) the volume.
+    fn half_u(&self, half_height: f64) -> Option<f64> {
+        let Some(tan) = self.perspective_tan else {
+            return Some(self.orthographic_half_u());
+        };
+        let distance = half_height / tan;
+        let mut half: f64 = 0.0;
+        for point in &self.points {
+            if distance + self.near_depth(point) <= 1e-6 * distance.max(1.0) {
+                return None;
+            }
+            let projected = if self.orbit {
+                // The widest the point ever looks over the orbit: the tangent from the eye to
+                // the circle it travels, projected onto the center plane.
+                point.radius * distance / (distance * distance - point.radius * point.radius).sqrt()
+            } else {
+                point.u.abs() * distance / (distance + point.depth)
+            };
+            half = half.max(projected);
+        }
+        Some(half)
+    }
+}
+
+fn resolve_params(
+    volume: &Volume,
+    options: &VolumeRenderOptions,
+    orbit_framing: bool,
+) -> Result<VolumeRenderParams, VolumeRenderError> {
     let mode = VolumeRenderMode::parse(options.mode.as_deref().unwrap_or("composite"))?;
     let composite = mode == VolumeRenderMode::Composite;
 
@@ -656,14 +768,36 @@ pub fn resolve_volume_render_params(
         None => volume.center(),
     };
 
-    // Half-extents of the (cropped) volume around `center`, projected on the image axes.
-    let mut half_u: f64 = 0.0;
-    let mut half_v: f64 = 0.0;
-    for corner in &corners {
-        let rel = sub3(*corner, center);
-        half_u = half_u.max(dot3(rel, row_dir).abs());
-        half_v = half_v.max(dot3(rel, col_dir).abs());
+    if let Some(fov) = options.perspective_fov_deg {
+        if !(fov > 0.0 && fov < 180.0) {
+            return Err(invalid(
+                "the perspective field of view must be between 0 and 180 degrees (exclusive)",
+            ));
+        }
     }
+
+    // The (cropped) volume's corners around `center`, in camera coordinates.
+    let view_dir = normalize3(cross3(row_dir, col_dir));
+    let framing = Framing {
+        points: corners
+            .iter()
+            .map(|corner| {
+                let rel = sub3(*corner, center);
+                let (u, depth) = (dot3(rel, row_dir), dot3(rel, view_dir));
+                FramingPoint {
+                    u,
+                    v: dot3(rel, col_dir),
+                    depth,
+                    radius: u.hypot(depth),
+                }
+            })
+            .collect(),
+        perspective_tan: options
+            .perspective_fov_deg
+            .map(|fov| (fov.to_radians() / 2.0).tan()),
+        orbit: orbit_framing,
+    };
+    let half_v = framing.half_v();
 
     let base_spacing = volume.min_spacing_mm().max(1e-4);
     if let Some(spacing) = options.spacing_mm {
@@ -678,15 +812,24 @@ pub fn resolve_volume_render_params(
 
     let mut spacing_mm = options.spacing_mm.unwrap_or(base_spacing);
     let fit = |spacing: f64, half: f64| ((2.0 * half / spacing).ceil() as u32).saturating_add(1);
-    let mut width = fit(spacing_mm, half_u);
+    // The default width follows the actual image height, which (for a perspective camera) sets
+    // the camera distance. A camera an explicit height puts inside the volume (a fly-through)
+    // has no finite fit, so the width falls back to the orthographic extent.
+    let half_u = |height: u32, spacing: f64| {
+        let height = options.output_height.unwrap_or(height);
+        framing
+            .half_u(f64::from(height) * spacing / 2.0)
+            .unwrap_or_else(|| framing.orthographic_half_u())
+    };
     let mut height = fit(spacing_mm, half_v);
+    let mut width = fit(spacing_mm, half_u(height, spacing_mm));
     if options.spacing_mm.is_none() {
         if let Some(cap) = options.max_dim.filter(|&cap| cap > 0) {
             let longest = width.max(height);
             if longest > cap {
                 spacing_mm *= f64::from(longest) / f64::from(cap);
-                width = fit(spacing_mm, half_u).min(cap);
                 height = fit(spacing_mm, half_v).min(cap);
+                width = fit(spacing_mm, half_u(height, spacing_mm)).min(cap);
             }
         }
     }
@@ -700,14 +843,6 @@ pub fn resolve_volume_render_params(
         return Err(invalid("the sample step must be greater than zero"));
     }
     validate_sample_budget(&geometry, box_low, box_high, step_mm)?;
-
-    if let Some(fov) = options.perspective_fov_deg {
-        if !(fov > 0.0 && fov < 180.0) {
-            return Err(invalid(
-                "the perspective field of view must be between 0 and 180 degrees (exclusive)",
-            ));
-        }
-    }
 
     Ok(VolumeRenderParams {
         mode,
