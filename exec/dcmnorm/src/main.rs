@@ -3105,6 +3105,15 @@ fn run_mpr(
         ("--render-all-frames", cli.render_all_frames),
         ("--render-fps", cli.render_fps.is_some()),
         ("--scale-max-size", cli.scale_max_size.is_some()),
+        // Reformatted output never runs the 2D render pipeline, so these would be dropped
+        // silently - for redaction, writing the plane unredacted.
+        ("--redact-box", !cli.redact_box.is_empty()),
+        ("--redact-color", cli.redact_color.is_some()),
+        ("--pad", cli.pad),
+        ("--pad-color", cli.pad_color.is_some()),
+        ("--no-overlays", cli.no_overlays),
+        ("--overlay-index", cli.overlay_index.is_some()),
+        ("--overlay-color", cli.overlay_color.is_some()),
     ] {
         if present {
             return Err(io::Error::new(
@@ -3651,6 +3660,26 @@ fn run_vr(
         ("--scale-max-size", cli.scale_max_size.is_some()),
         ("--texture-max-dim", cli.texture_max_dim.is_some()),
         ("--texture-compression", cli.texture_compression.is_some()),
+        // The 2D render pipeline's options never reach a volume rendering. Redaction above all
+        // must not be dropped silently: the output would be written unredacted.
+        ("--redact-box", !cli.redact_box.is_empty()),
+        ("--redact-color", cli.redact_color.is_some()),
+        ("--pad", cli.pad),
+        ("--pad-color", cli.pad_color.is_some()),
+        ("--no-overlays", cli.no_overlays),
+        ("--overlay-index", cli.overlay_index.is_some()),
+        ("--overlay-color", cli.overlay_color.is_some()),
+        ("--region", cli.region.is_some()),
+        ("--render-frame", cli.render_frame != 0),
+        ("--no-modality-lut", cli.no_modality_lut),
+        ("--no-voi-lut", cli.no_voi_lut),
+        ("--no-icc-profile", cli.no_icc_profile),
+        ("--wsi", cli.wsi),
+        ("--wsi-level", cli.wsi_level.is_some()),
+        ("--wsi-focal-plane", cli.wsi_focal_plane.is_some()),
+        ("--wsi-optical-path", cli.wsi_optical_path.is_some()),
+        ("--wsi-background", cli.wsi_background.is_some()),
+        ("--no-wsi-stitch", cli.no_wsi_stitch),
     ] {
         if present {
             return Err(io::Error::new(
@@ -6730,6 +6759,81 @@ mod tests {
             }
         }
         for path in paths.iter().chain([&full_output, &region_output]) {
+            fs::remove_file(path).ok();
+        }
+    }
+
+    #[test]
+    fn run_vr_and_run_mpr_reject_render_only_flags_instead_of_ignoring_them() {
+        // Volume rendering and MPR never run the 2D render pipeline, so redaction, padding,
+        // overlays (and, for --vr, --region and the per-frame/LUT/WSI flags) would be dropped
+        // silently - and an unredacted image written. Every one must fail before rendering.
+        let paths = write_synthetic_ct_series_for_cli(4, 1.0);
+        let vr_cases: Vec<(&str, Box<dyn Fn(&mut Cli)>)> = vec![
+            (
+                "--redact-box",
+                Box::new(|c: &mut Cli| c.redact_box = vec!["0,0,10,10".into()]),
+            ),
+            (
+                "--redact-color",
+                Box::new(|c: &mut Cli| c.redact_color = Some("#ff0000".into())),
+            ),
+            ("--pad", Box::new(|c: &mut Cli| c.pad = true)),
+            (
+                "--pad-color",
+                Box::new(|c: &mut Cli| c.pad_color = Some("#ff0000".into())),
+            ),
+            (
+                "--no-overlays",
+                Box::new(|c: &mut Cli| c.no_overlays = true),
+            ),
+            (
+                "--overlay-index",
+                Box::new(|c: &mut Cli| c.overlay_index = Some(0)),
+            ),
+            (
+                "--overlay-color",
+                Box::new(|c: &mut Cli| c.overlay_color = Some("#ff0000".into())),
+            ),
+            (
+                "--region",
+                Box::new(|c: &mut Cli| c.region = Some("0,0,8,8".into())),
+            ),
+            ("--render-frame", Box::new(|c: &mut Cli| c.render_frame = 1)),
+            ("--wsi-level", Box::new(|c: &mut Cli| c.wsi_level = Some(0))),
+            (
+                "--no-modality-lut",
+                Box::new(|c: &mut Cli| c.no_modality_lut = true),
+            ),
+            ("--no-voi-lut", Box::new(|c: &mut Cli| c.no_voi_lut = true)),
+            (
+                "--no-icc-profile",
+                Box::new(|c: &mut Cli| c.no_icc_profile = true),
+            ),
+        ];
+        for (flag, set) in &vr_cases {
+            let output_path = temp_output_path("vr-reject").with_extension("png");
+            let mut cli = base_cli();
+            cli.vr = Some("mip".to_string());
+            set(&mut cli);
+            let error = run_vr(&cli, &paths, &output_path)
+                .expect_err(flag)
+                .to_string();
+            assert!(error.contains("not valid with --vr"), "{flag}: {error}");
+            assert!(!output_path.exists(), "{flag}: wrote output");
+        }
+        for (flag, set) in vr_cases.iter().take(7) {
+            let output_path = temp_output_path("mpr-reject").with_extension("png");
+            let mut cli = base_cli();
+            cli.mpr = Some("axial".to_string());
+            set(&mut cli);
+            let error = run_mpr(&cli, &paths, &output_path)
+                .expect_err(flag)
+                .to_string();
+            assert!(error.contains("not valid with --mpr"), "{flag}: {error}");
+            assert!(!output_path.exists(), "{flag}: wrote output");
+        }
+        for path in &paths {
             fs::remove_file(path).ok();
         }
     }
