@@ -962,30 +962,42 @@ fn apply_embedded_icc_profile(object: &DefaultDicomObject, rgb_bytes: &mut [u8])
         return;
     };
 
-    let Ok(input_profile) = ColorProfile::new_from_slice_with_options(
-        &icc_profile_bytes,
-        ParsingOptions {
-            max_profile_size: 32 * 1024 * 1024,
-            ..Default::default()
-        },
-    ) else {
-        return;
-    };
-
-    let output_profile = ColorProfile::new_srgb();
-
-    let Ok(transform) = input_profile.create_in_place_transform_8bit(
-        Layout::Rgb,
-        &output_profile,
-        TransformOptions {
-            rendering_intent: RenderingIntent::Perceptual,
-            ..Default::default()
-        },
-    ) else {
+    let Some(transform) = icc_profile_to_srgb_transform(&icc_profile_bytes) else {
         return;
     };
 
     let _ = transform.transform(rgb_bytes);
+}
+
+pub(crate) type IccTransform =
+    std::sync::Arc<dyn moxcms::InPlaceTransformExecutor<u8> + Send + Sync>;
+
+/// An in-place 8-bit RGB transform from an ICC profile to sRGB (perceptual intent), or `None`
+/// when the profile can't be parsed or transformed - the same rules as the embedded top-level
+/// profile. Shared with `super::wsi`, whose profile lives in the OpticalPathSequence item and
+/// is built once per stitched image rather than per tile.
+pub(crate) fn icc_profile_to_srgb_transform(icc_profile_bytes: &[u8]) -> Option<IccTransform> {
+    let input_profile = ColorProfile::new_from_slice_with_options(
+        icc_profile_bytes,
+        ParsingOptions {
+            max_profile_size: 32 * 1024 * 1024,
+            ..Default::default()
+        },
+    )
+    .ok()?;
+
+    let output_profile = ColorProfile::new_srgb();
+
+    input_profile
+        .create_in_place_transform_8bit(
+            Layout::Rgb,
+            &output_profile,
+            TransformOptions {
+                rendering_intent: RenderingIntent::Perceptual,
+                ..Default::default()
+            },
+        )
+        .ok()
 }
 
 fn read_icc_profile_bytes(object: &DefaultDicomObject) -> Option<Vec<u8>> {

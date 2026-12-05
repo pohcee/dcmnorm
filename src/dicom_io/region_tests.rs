@@ -925,3 +925,54 @@ fn wsi_huge_mostly_background_bins_do_not_overflow_the_box_average() {
         );
     }
 }
+
+#[test]
+fn wsi_applies_the_optical_path_icc_profile_and_falls_back_to_top_level() {
+    use dcmnorm_core::{DataElement, PrimitiveValue, VR};
+    use dcmnorm_dictionary::tags;
+    let p3 = moxcms::ColorProfile::new_display_p3().encode().unwrap();
+    let icc = || DataElement::new(tags::ICC_PROFILE, VR::OB, PrimitiveValue::from(p3.clone()));
+    let options = |apply_icc_profile| WsiRenderOptions {
+        render: RenderPipelineOptions {
+            region: Some(Region::new(100, 20, 200, 90)),
+            apply_icc_profile,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let plain = read_dicom_file(synth("sparse_native.dcm")).unwrap();
+    let reference = wsi_raw(&[&plain], &options(true)).frame;
+    // The profile applied to the stitched pixels, as render.rs applies it to a single frame.
+    let mut expected = reference.bytes.clone();
+    super::render::icc_profile_to_srgb_transform(&p3)
+        .unwrap()
+        .transform(&mut expected)
+        .unwrap();
+    assert_ne!(expected, reference.bytes);
+
+    // WSI keeps ICCProfile in the OpticalPathSequence item, not at the top level.
+    let mut in_path = read_dicom_file(synth("sparse_native.dcm")).unwrap();
+    in_path
+        .get_mut(tags::OPTICAL_PATH_SEQUENCE)
+        .and_then(|element| element.items_mut())
+        .unwrap()[0]
+        .put(icc());
+    assert!(in_path.get(tags::ICC_PROFILE).is_none());
+    assert!(
+        wsi_raw(&[&in_path], &options(true)).frame.bytes == expected,
+        "the optical path's ICC profile was not applied"
+    );
+    assert!(
+        wsi_raw(&[&in_path], &options(false)).frame.bytes == reference.bytes,
+        "apply_icc_profile = false still applied a profile"
+    );
+
+    // No optical path profile: a top-level one is still used.
+    let mut top_level = read_dicom_file(synth("sparse_native.dcm")).unwrap();
+    top_level.put(icc());
+    assert!(
+        wsi_raw(&[&top_level], &options(true)).frame.bytes == expected,
+        "the top-level ICC profile was not applied"
+    );
+}

@@ -29,10 +29,10 @@ use rayon::prelude::*;
 
 use super::region::Region;
 use super::render::{
-    draw_bounding_boxes, encode_rendered_frame, maybe_pad_frame, maybe_resize_frame,
-    render_dicom_frame, render_dicom_frame_pixels, resolve_grayscale_invert, rgb_to_luma,
-    scale_by_ratio, scale_to_max_dimension, RenderFrameOutput, RenderOutputFormat,
-    RenderPipelineOptions, RenderedFramePixels,
+    draw_bounding_boxes, encode_rendered_frame, icc_profile_to_srgb_transform, maybe_pad_frame,
+    maybe_resize_frame, render_dicom_frame, render_dicom_frame_pixels, resolve_grayscale_invert,
+    rgb_to_luma, scale_by_ratio, scale_to_max_dimension, IccTransform, RenderFrameOutput,
+    RenderOutputFormat, RenderPipelineOptions, RenderedFramePixels,
 };
 use super::types::RenderError;
 
@@ -710,6 +710,43 @@ impl MonochromeMapping {
     }
 }
 
+/// ICC color conversion for color tiles. A WSI keeps its ICCProfile in each
+/// OpticalPathSequence item rather than at the top level, so the selected optical path's
+/// profile is used when it has one (converted once for every tile); otherwise the frame
+/// renderer applies a top-level ICCProfile as for any other image.
+struct TileIcc {
+    /// Let the frame renderer apply a top-level ICCProfile.
+    frame_profile: bool,
+    /// The selected optical path's profile (None when absent or unusable).
+    path_transform: Option<IccTransform>,
+}
+
+impl TileIcc {
+    fn new(object: &DefaultDicomObject, options: &WsiRenderOptions) -> Self {
+        if !options.render.apply_icc_profile {
+            return Self {
+                frame_profile: false,
+                path_transform: None,
+            };
+        }
+        let path_profile = items(object, tags::OPTICAL_PATH_SEQUENCE)
+            .get(options.optical_path_index)
+            .and_then(|item| item.get(tags::ICC_PROFILE))
+            .and_then(|element| element.to_bytes().ok())
+            .filter(|bytes| !bytes.is_empty());
+        match path_profile {
+            Some(bytes) => Self {
+                frame_profile: false,
+                path_transform: icc_profile_to_srgb_transform(&bytes),
+            },
+            None => Self {
+                frame_profile: true,
+                path_transform: None,
+            },
+        }
+    }
+}
+
 struct DecodedTile {
     column: i64,
     row: i64,
@@ -725,16 +762,21 @@ fn decode_tile(
     column: i64,
     row: i64,
     mono: Option<&MonochromeMapping>,
-    options: &WsiRenderOptions,
+    icc: &TileIcc,
 ) -> Result<DecodedTile, RenderError> {
     let tile_options = RenderPipelineOptions {
         frame_index,
-        apply_icc_profile: options.render.apply_icc_profile,
+        apply_icc_profile: icc.frame_profile,
         show_overlays: false,
         ..Default::default()
     };
     let Some(mapping) = mono else {
-        let frame = render_dicom_frame_pixels(object, &tile_options)?;
+        let mut frame = render_dicom_frame_pixels(object, &tile_options)?;
+        if let Some(transform) = &icc.path_transform {
+            if frame.samples_per_pixel == 3 && frame.bytes.len().is_multiple_of(3) {
+                let _ = transform.transform(&mut frame.bytes);
+            }
+        }
         return Ok(DecodedTile {
             column,
             row,
@@ -960,8 +1002,9 @@ fn render_planned(
             }
         });
 
+    let icc = TileIcc::new(object, options);
     let decode = |&(frame_index, column, row): &(usize, i64, i64)| {
-        decode_tile(object, frame_index, column, row, mono.as_ref(), options)
+        decode_tile(object, frame_index, column, row, mono.as_ref(), &icc)
     };
     // Tiles are folded into the canvas as they decode, in frame order (so an overlapping later
     // frame still wins at decimation 1), and the canvas takes its sample count from the first
