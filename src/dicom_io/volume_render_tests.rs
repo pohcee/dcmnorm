@@ -896,3 +896,43 @@ fn renders_the_real_ct_fixture_stacked_into_a_series() {
         );
     }
 }
+
+#[test]
+fn an_explicit_window_maps_projections_strictly() {
+    // MIP of a ball: values 0 (background) up to 1000 (the ball).
+    let volume = Grid::axial(32, 32, 32, [1.0, 1.0, 1.0]).build("CT", ball([0.0, 0.0, 0.0], 6.0));
+    let render = |mode: &str, center: Option<f64>, width: Option<f64>| {
+        let opts = VolumeRenderOptions {
+            window_center: center,
+            window_width: width,
+            ..options(mode)
+        };
+        let params = resolve_volume_render_params(&volume, &opts).unwrap();
+        render_volume_pixels(&volume, &params).unwrap().pixels
+    };
+    for mode in ["mip", "minip", "average"] {
+        // A window entirely above the data is black everywhere, not re-normalized.
+        assert!(
+            render(mode, Some(5000.0), Some(20.0))
+                .iter()
+                .all(|&byte| byte == 0),
+            "{mode}"
+        );
+        // Entirely below: white everywhere.
+        assert!(
+            render(mode, Some(-5000.0), Some(20.0))
+                .iter()
+                .all(|&byte| byte == 255),
+            "{mode}"
+        );
+    }
+    // A narrow window touching only the ball's brightest samples still maps strictly: the
+    // background stays black and the ball's core white.
+    let narrow = render("mip", Some(990.0), Some(20.0));
+    assert_eq!(narrow[0], 0);
+    assert_eq!(narrow.iter().max(), Some(&255));
+    // Unset: the projection's own range.
+    let auto = render("mip", None, None);
+    assert_eq!(auto.iter().min(), Some(&0));
+    assert_eq!(auto.iter().max(), Some(&255));
+}

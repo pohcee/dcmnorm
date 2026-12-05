@@ -23,7 +23,7 @@ use std::fmt;
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 
-use super::render::{apply_voi_window, encode_rendered_frame, RenderedFramePixels};
+use super::render::{apply_explicit_window, encode_rendered_frame, RenderedFramePixels};
 pub use super::render::{RenderFrameOutput, RenderOutputFormat};
 use super::types::RenderError;
 use super::volume::{
@@ -472,8 +472,9 @@ pub struct VolumeRenderParams {
     pub transfer_function: Option<TransferFunction>,
     /// Gradient (Blinn-Phong headlight) shading in composite mode.
     pub shading: bool,
-    /// VOI window for the grayscale modes (MIP/MinIP/average); without it the output spans the
-    /// rendered values' own range, as MPR does.
+    /// VOI window for the grayscale modes (MIP/MinIP/average), applied exactly as given (values
+    /// below it are black, above it white); without it the output spans the rendered values' own
+    /// range, as MPR does.
     pub window_center: Option<f64>,
     pub window_width: Option<f64>,
     /// Clip box in voxel indices, inclusive: `[col_min, col_max, row_min, row_max, slice_min,
@@ -1471,7 +1472,7 @@ pub fn render_volume_pixels(
             width: params.output_width,
             height: params.output_height,
             samples_per_pixel: 1,
-            pixels: apply_voi_window(&filled, params.window_center, params.window_width),
+            pixels: apply_explicit_window(&filled, params.window_center, params.window_width),
         });
     }
 

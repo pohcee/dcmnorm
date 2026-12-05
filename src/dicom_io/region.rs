@@ -204,7 +204,8 @@ fn crop_interleaved(bytes: &[u8], width: usize, stride: usize, region: &Region) 
 ///
 /// One difference from cropping a full render: when no window is given, the automatic min/max
 /// normalization (and the out-of-volume background value) is computed over the region alone.
-/// Pass an explicit window for identical contrast.
+/// Pass an explicit window for identical contrast: MPR applies a given window exactly, with no
+/// fallback to normalization (only out-of-volume background pixels can still differ).
 pub fn plane_params_for_region(
     params: &PlaneParams,
     region: &Region,
