@@ -4545,6 +4545,7 @@ fn validate_no_render_or_redaction_flags(cli: &Cli) -> Result<(), Box<dyn std::e
         || cli.no_overlays
         || cli.overlay_index.is_some()
         || cli.overlay_color.is_some()
+        || cli.region.is_some()
     {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
@@ -4687,6 +4688,7 @@ fn validate_non_dicom_to_dicom_render_flags(cli: &Cli) -> Result<(), Box<dyn std
         || cli.no_overlays
         || cli.overlay_index.is_some()
         || cli.overlay_color.is_some()
+        || cli.region.is_some()
     {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
@@ -6642,6 +6644,36 @@ mod tests {
         let mut cli = base_cli();
         cli.region = Some("1,2,3".to_string());
         assert!(super::parse_region_flag(&cli).is_err());
+    }
+
+    #[test]
+    fn region_is_rejected_for_json_and_dicom_output() {
+        let input_path = fixture_path("mr.dcm");
+        let json_path = temp_output_path("region-json").with_extension("json");
+        let dicom_path = temp_output_path("region-dicom").with_extension("dcm");
+
+        let mut cli = base_cli();
+        cli.region = Some("0,0,10,10".to_string());
+        cli.output = Some(json_path.clone());
+        let object = read_dicom_file(&input_path).unwrap();
+        let error = run_dicom_to_json_with_object(&cli, Path::new(&input_path), None, object)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("render options are only valid"), "{error}");
+        assert!(!json_path.exists());
+
+        cli.output = Some(dicom_path.clone());
+        let object = read_dicom_file(&input_path).unwrap();
+        let error = super::run_dicom_to_dicom_with_object(&cli, Path::new(&input_path), object)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("render options are only valid"), "{error}");
+        assert!(!dicom_path.exists());
+
+        let error = super::validate_no_render_or_redaction_flags(&cli).unwrap_err();
+        assert!(error.to_string().contains("render options are only valid"));
+        let error = super::validate_non_dicom_to_dicom_render_flags(&cli).unwrap_err();
+        assert!(error.to_string().contains("render options are only valid"));
     }
 
     #[test]
