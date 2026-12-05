@@ -131,6 +131,16 @@ pub(crate) fn crop_rendered_frame(
     if clamped.covers(u64::from(frame.width), u64::from(frame.height)) {
         return Ok(frame);
     }
+    let expected = usize::from(frame.width)
+        .checked_mul(usize::from(frame.height))
+        .and_then(|pixels| pixels.checked_mul(usize::from(frame.samples_per_pixel)))
+        .unwrap_or(usize::MAX);
+    if frame.bytes.len() < expected {
+        return Err(RenderError::InvalidPixelDataLength {
+            expected,
+            actual: frame.bytes.len(),
+        });
+    }
     let bytes = crop_interleaved(
         &frame.bytes,
         usize::from(frame.width),
@@ -146,10 +156,13 @@ pub(crate) fn crop_rendered_frame(
 }
 
 /// Crops `Raw` (stored pixel data) output: whole bytes per sample only, so BitsAllocated 1 is
-/// rejected.
+/// rejected. `planar` is true when the bytes are color-by-plane (PlanarConfiguration 1 with
+/// more than one sample per pixel); each plane is then cropped on its own and the output keeps
+/// the planar layout.
 pub(crate) fn crop_raw_output(
     mut output: RenderFrameOutput,
     region: Option<&Region>,
+    planar: bool,
 ) -> Result<RenderFrameOutput, RenderError> {
     let Some(region) = region else {
         return Ok(output);
@@ -173,12 +186,29 @@ pub(crate) fn crop_raw_output(
             actual: output.bytes.len(),
         });
     }
-    output.bytes = crop_interleaved(
-        &output.bytes,
-        usize::from(output.width),
-        bytes_per_pixel,
-        &clamped,
-    );
+    let samples = usize::from(output.samples_per_pixel);
+    output.bytes = if planar && samples > 1 {
+        let bytes_per_sample = usize::from(output.bits_allocated / 8);
+        let plane_len = expected / samples;
+        let mut out =
+            Vec::with_capacity(clamped.width as usize * clamped.height as usize * bytes_per_pixel);
+        for plane in output.bytes[..expected].chunks_exact(plane_len) {
+            out.extend(crop_interleaved(
+                plane,
+                usize::from(output.width),
+                bytes_per_sample,
+                &clamped,
+            ));
+        }
+        out
+    } else {
+        crop_interleaved(
+            &output.bytes,
+            usize::from(output.width),
+            bytes_per_pixel,
+            &clamped,
+        )
+    };
     output.width = clamped.width as u16;
     output.height = clamped.height as u16;
     Ok(output)
@@ -204,7 +234,8 @@ fn crop_interleaved(bytes: &[u8], width: usize, stride: usize, region: &Region) 
 ///
 /// One difference from cropping a full render: when no window is given, the automatic min/max
 /// normalization (and the out-of-volume background value) is computed over the region alone.
-/// Pass an explicit window for identical contrast.
+/// Pass an explicit window for identical contrast: MPR applies a given window exactly, with no
+/// fallback to normalization (only out-of-volume background pixels can still differ).
 pub fn plane_params_for_region(
     params: &PlaneParams,
     region: &Region,

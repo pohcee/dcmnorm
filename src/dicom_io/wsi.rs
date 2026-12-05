@@ -29,10 +29,10 @@ use rayon::prelude::*;
 
 use super::region::Region;
 use super::render::{
-    draw_bounding_boxes, encode_rendered_frame, maybe_pad_frame, maybe_resize_frame,
-    render_dicom_frame, render_dicom_frame_pixels, resolve_grayscale_invert, rgb_to_luma,
-    scale_by_ratio, scale_to_max_dimension, RenderFrameOutput, RenderOutputFormat,
-    RenderPipelineOptions, RenderedFramePixels,
+    draw_bounding_boxes, encode_rendered_frame, icc_profile_to_srgb_transform, maybe_pad_frame,
+    maybe_resize_frame, render_dicom_frame, render_dicom_frame_pixels, resolve_grayscale_invert,
+    rgb_to_luma, scale_by_ratio, scale_to_max_dimension, IccTransform, RenderFrameOutput,
+    RenderOutputFormat, RenderPipelineOptions, RenderedFramePixels,
 };
 use super::types::RenderError;
 
@@ -710,6 +710,43 @@ impl MonochromeMapping {
     }
 }
 
+/// ICC color conversion for color tiles. A WSI keeps its ICCProfile in each
+/// OpticalPathSequence item rather than at the top level, so the selected optical path's
+/// profile is used when it has one (converted once for every tile); otherwise the frame
+/// renderer applies a top-level ICCProfile as for any other image.
+struct TileIcc {
+    /// Let the frame renderer apply a top-level ICCProfile.
+    frame_profile: bool,
+    /// The selected optical path's profile (None when absent or unusable).
+    path_transform: Option<IccTransform>,
+}
+
+impl TileIcc {
+    fn new(object: &DefaultDicomObject, options: &WsiRenderOptions) -> Self {
+        if !options.render.apply_icc_profile {
+            return Self {
+                frame_profile: false,
+                path_transform: None,
+            };
+        }
+        let path_profile = items(object, tags::OPTICAL_PATH_SEQUENCE)
+            .get(options.optical_path_index)
+            .and_then(|item| item.get(tags::ICC_PROFILE))
+            .and_then(|element| element.to_bytes().ok())
+            .filter(|bytes| !bytes.is_empty());
+        match path_profile {
+            Some(bytes) => Self {
+                frame_profile: false,
+                path_transform: icc_profile_to_srgb_transform(&bytes),
+            },
+            None => Self {
+                frame_profile: true,
+                path_transform: None,
+            },
+        }
+    }
+}
+
 struct DecodedTile {
     column: i64,
     row: i64,
@@ -725,16 +762,21 @@ fn decode_tile(
     column: i64,
     row: i64,
     mono: Option<&MonochromeMapping>,
-    options: &WsiRenderOptions,
+    icc: &TileIcc,
 ) -> Result<DecodedTile, RenderError> {
     let tile_options = RenderPipelineOptions {
         frame_index,
-        apply_icc_profile: options.render.apply_icc_profile,
+        apply_icc_profile: icc.frame_profile,
         show_overlays: false,
         ..Default::default()
     };
     let Some(mapping) = mono else {
-        let frame = render_dicom_frame_pixels(object, &tile_options)?;
+        let mut frame = render_dicom_frame_pixels(object, &tile_options)?;
+        if let Some(transform) = &icc.path_transform {
+            if frame.samples_per_pixel == 3 && frame.bytes.len().is_multiple_of(3) {
+                let _ = transform.transform(&mut frame.bytes);
+            }
+        }
         return Ok(DecodedTile {
             column,
             row,
@@ -799,8 +841,8 @@ struct Canvas {
     /// k == 1: final pixels, background-filled, tiles copied in (later tiles win).
     direct: Vec<u8>,
     /// k > 1: per-sample sums and per-pixel contribution counts.
-    sums: Vec<u32>,
-    counts: Vec<u32>,
+    sums: Vec<u64>,
+    counts: Vec<u64>,
 }
 
 impl Canvas {
@@ -820,7 +862,7 @@ impl Canvas {
             }
             (direct, Vec::new(), Vec::new())
         } else {
-            (Vec::new(), vec![0u32; pixels * samples], vec![0u32; pixels])
+            (Vec::new(), vec![0u64; pixels * samples], vec![0u64; pixels])
         };
         Self {
             region,
@@ -872,7 +914,7 @@ impl Canvas {
                 let pixel = dy * self.width as usize + dx;
                 let src = src_row + (gx - tile.column) as usize * samples;
                 for sample in 0..samples {
-                    self.sums[pixel * samples + sample] += u32::from(tile.bytes[src + sample]);
+                    self.sums[pixel * samples + sample] += u64::from(tile.bytes[src + sample]);
                 }
                 self.counts[pixel] += 1;
             }
@@ -887,19 +929,21 @@ impl Canvas {
             let k = self.k;
             let mut bytes =
                 Vec::with_capacity(self.width as usize * self.height as usize * samples);
+            // A bin covers up to k x k source pixels (k is a u32, so that is up to ~2^64), so
+            // the background term and rounding are done in u128.
             for dy in 0..self.height {
                 let rows = k.min(self.region.height - dy * k);
                 for dx in 0..self.width {
                     let columns = k.min(self.region.width - dx * k);
-                    let expected = rows * columns;
-                    let pixel = (dy * self.width + dx) as usize;
-                    let count = self.counts[pixel];
+                    let expected = u128::from(rows) * u128::from(columns);
+                    let pixel = dy as usize * self.width as usize + dx as usize;
+                    let count = u128::from(self.counts[pixel]);
                     // Uncovered source pixels count as background.
                     let missing = expected.saturating_sub(count);
                     let total = count.max(expected).max(1);
                     for sample in 0..samples {
-                        let sum = self.sums[pixel * samples + sample]
-                            + missing * u32::from(self.background[sample]);
+                        let sum = u128::from(self.sums[pixel * samples + sample])
+                            + missing * u128::from(self.background[sample]);
                         bytes.push(((sum + total / 2) / total) as u8);
                     }
                 }
@@ -958,31 +1002,55 @@ fn render_planned(
             }
         });
 
+    let icc = TileIcc::new(object, options);
     let decode = |&(frame_index, column, row): &(usize, i64, i64)| {
-        decode_tile(object, frame_index, column, row, mono.as_ref(), options)
+        decode_tile(object, frame_index, column, row, mono.as_ref(), &icc)
     };
-    #[cfg(not(target_arch = "wasm32"))]
-    let decoded: Vec<Result<DecodedTile, RenderError>> = wanted.par_iter().map(decode).collect();
-    #[cfg(target_arch = "wasm32")]
-    let decoded: Vec<Result<DecodedTile, RenderError>> = wanted.iter().map(decode).collect();
-
-    let samples = if mono.is_some() {
-        1
-    } else {
-        decoded
-            .iter()
-            .find_map(|tile| tile.as_ref().ok().map(|tile| tile.samples_per_pixel))
-            .unwrap_or(level.samples_per_pixel.max(1))
-    } as usize;
-    let mut canvas = Canvas::new(region, plan.decimation, samples, options.background_color);
-    let tiles_decoded = decoded.len();
-    for tile in decoded {
+    // Tiles are folded into the canvas as they decode, in frame order (so an overlapping later
+    // frame still wins at decimation 1), and the canvas takes its sample count from the first
+    // tile. Only one batch of decoded tiles is alive at a time, so peak memory is the canvas
+    // plus a batch, not every decoded tile of the region.
+    let mut canvas: Option<Canvas> = None;
+    let mut fold = |tile: Result<DecodedTile, RenderError>| -> Result<(), RenderError> {
         let tile = tile?;
-        if usize::from(tile.samples_per_pixel) != samples {
+        let canvas = canvas.get_or_insert_with(|| {
+            let samples = if mono.is_some() {
+                1
+            } else {
+                usize::from(tile.samples_per_pixel)
+            };
+            Canvas::new(region, plan.decimation, samples, options.background_color)
+        });
+        if usize::from(tile.samples_per_pixel) != canvas.samples {
             return Err(wsi_error("tiles decode to different sample counts"));
         }
         canvas.add(&tile, matrix_w, matrix_h);
+        Ok(())
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let batch = rayon::current_num_threads().max(1) * 4;
+        for chunk in wanted.chunks(batch) {
+            let decoded: Vec<Result<DecodedTile, RenderError>> =
+                chunk.par_iter().map(decode).collect();
+            for tile in decoded {
+                fold(tile)?;
+            }
+        }
     }
+    #[cfg(target_arch = "wasm32")]
+    for position in &wanted {
+        fold(decode(position))?;
+    }
+    let tiles_decoded = wanted.len();
+    let canvas = canvas.unwrap_or_else(|| {
+        let samples = if mono.is_some() {
+            1
+        } else {
+            usize::from(level.samples_per_pixel.max(1))
+        };
+        Canvas::new(region, plan.decimation, samples, options.background_color)
+    });
     let stitched = canvas.finish();
 
     let resize_options = RenderPipelineOptions {

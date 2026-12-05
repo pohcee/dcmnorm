@@ -20,9 +20,9 @@ use super::volume::{build_volume, Volume};
 use super::volume_export::generate_uid;
 use super::volume_render::{
     orbit_basis, render_volume, render_volume_pixels, render_volume_values,
-    resolve_volume_render_params, volume_render_preset_names, volume_render_view_basis,
-    TransferFunction, VolumeRenderError, VolumeRenderMode, VolumeRenderOptions, VolumeRenderParams,
-    VOLUME_RENDER_PRESETS,
+    resolve_turntable_volume_render_params, resolve_volume_render_params,
+    volume_render_preset_names, volume_render_view_basis, TransferFunction, VolumeRenderError,
+    VolumeRenderMode, VolumeRenderOptions, VolumeRenderParams, VOLUME_RENDER_PRESETS,
 };
 
 fn dot(a: Vec3, b: Vec3) -> f64 {
@@ -393,12 +393,14 @@ fn perspective_magnifies_what_is_nearer_the_camera() {
     let perspective = resolve_volume_render_params(&volume, &opts).unwrap();
     let values = render_volume_values(&volume, &perspective).unwrap();
     let perspective_x = bright_centroid(&values, perspective.output_width as usize).0;
+    // Each image's own center (perspective framing is wider: it fits the near face).
+    let ortho_center = ortho.output_width as f64 / 2.0;
     let center = perspective.output_width as f64 / 2.0;
     // The sphere is 20 mm in front of the center plane (anterior = toward an anterior camera), so
     // perspective pushes it further from the image center than the orthographic projection does.
     assert!(
-        (center - perspective_x) > (center - ortho_x) + 1.0,
-        "ortho x {ortho_x:.2}, perspective x {perspective_x:.2}, center {center}"
+        (center - perspective_x) > (ortho_center - ortho_x) + 1.0,
+        "ortho x {ortho_x:.2} (center {ortho_center}), perspective x {perspective_x:.2}, center {center}"
     );
 }
 
@@ -895,4 +897,326 @@ fn renders_the_real_ct_fixture_stacked_into_a_series() {
             distinct.len()
         );
     }
+}
+
+#[test]
+fn an_explicit_window_maps_projections_strictly() {
+    // MIP of a ball: values 0 (background) up to 1000 (the ball).
+    let volume = Grid::axial(32, 32, 32, [1.0, 1.0, 1.0]).build("CT", ball([0.0, 0.0, 0.0], 6.0));
+    let render = |mode: &str, center: Option<f64>, width: Option<f64>| {
+        let opts = VolumeRenderOptions {
+            window_center: center,
+            window_width: width,
+            ..options(mode)
+        };
+        let params = resolve_volume_render_params(&volume, &opts).unwrap();
+        render_volume_pixels(&volume, &params).unwrap().pixels
+    };
+    for mode in ["mip", "minip", "average"] {
+        // A window entirely above the data is black everywhere, not re-normalized.
+        assert!(
+            render(mode, Some(5000.0), Some(20.0))
+                .iter()
+                .all(|&byte| byte == 0),
+            "{mode}"
+        );
+        // Entirely below: white everywhere.
+        assert!(
+            render(mode, Some(-5000.0), Some(20.0))
+                .iter()
+                .all(|&byte| byte == 255),
+            "{mode}"
+        );
+    }
+    // A narrow window touching only the ball's brightest samples still maps strictly: the
+    // background stays black and the ball's core white.
+    let narrow = render("mip", Some(990.0), Some(20.0));
+    assert_eq!(narrow[0], 0);
+    assert_eq!(narrow.iter().max(), Some(&255));
+    // Unset: the projection's own range.
+    let auto = render("mip", None, None);
+    assert_eq!(auto.iter().min(), Some(&0));
+    assert_eq!(auto.iter().max(), Some(&255));
+}
+
+#[test]
+fn a_voxel_crop_outside_the_volume_is_rejected() {
+    // 16 columns x 4 rows x 8 slices, every voxel bright.
+    let volume = Grid::axial(16, 4, 8, [1.0, 1.0, 1.0]).build("CT", |_| 1000.0);
+    let empty = VolumeRenderOptions {
+        crop_voxels: Some([0.0, 15.0, 5.0, 6.0, 0.0, 7.0]),
+        ..options("mip")
+    };
+    let error = resolve_volume_render_params(&volume, &empty).unwrap_err();
+    assert!(
+        matches!(error, VolumeRenderError::InvalidOptions(_)) && error.to_string().contains("crop"),
+        "{error}"
+    );
+    // Caller-built parameters with the same crop are rejected at render time too.
+    let mut params = resolve_volume_render_params(&volume, &options("mip")).unwrap();
+    params.crop_voxels = Some([0.0, 15.0, 5.0, 6.0, 0.0, 7.0]);
+    assert!(render_volume_values(&volume, &params).is_err());
+    assert!(render_volume_pixels(&volume, &params).is_err());
+    params.mode = VolumeRenderMode::Composite;
+    params.transfer_function = Some(TransferFunction::parse("0:255,255,255,1").unwrap());
+    assert!(render_volume_pixels(&volume, &params).is_err());
+
+    // A crop that only partly overlaps renders its intersection.
+    let partial = VolumeRenderOptions {
+        crop_voxels: Some([-4.0, 3.0, 2.0, 10.0, 0.0, 7.0]),
+        ..options("mip")
+    };
+    let params = resolve_volume_render_params(&volume, &partial).unwrap();
+    let values = render_volume_values(&volume, &params).unwrap();
+    assert!(values.iter().any(|&value| value > 999.0));
+}
+
+/// A three-slice stack at z = `zs` (mm from the first slice) whose middle slice alone is
+/// bright; returns it with the world z of each slice.
+fn middle_slice_stack(zs: [f64; 3]) -> (Volume, [f64; 3]) {
+    let mut grid = Grid::axial(8, 8, 3, [1.0, 1.0, 1.0]);
+    grid.slice_zs = zs.to_vec();
+    let half = zs[2] / 2.0;
+    let world = zs.map(|z| z - half);
+    let volume = grid.build("CT", move |p| {
+        if (p[2] - world[1]).abs() < 1e-6 {
+            1000.0
+        } else {
+            0.0
+        }
+    });
+    assert!(volume.has_irregular_spacing());
+    (volume, world)
+}
+
+#[test]
+fn closely_spaced_irregular_slices_are_sampled_at_their_exact_positions() {
+    let (volume, world) = middle_slice_stack([0.0, 1.0, 100.0]);
+    // Looking from the side with the image center exactly on the middle slice (1 mm above the
+    // first, 99 mm below the last): nearest sampling must read that slice.
+    let at = |z: f64| {
+        let opts = VolumeRenderOptions {
+            view: Some("left".into()),
+            center: Some([0.0, 0.0, z]),
+            spacing_mm: Some(0.1),
+            output_width: Some(8),
+            output_height: Some(8),
+            interpolation: Some("nearest".into()),
+            ..options("mip")
+        };
+        let params = resolve_volume_render_params(&volume, &opts).unwrap();
+        render_volume_values(&volume, &params).unwrap()[4 * 8 + 4]
+    };
+    assert_eq!(at(world[1]), 1000.0);
+    // Nearest switches slices halfway between their real positions: 0.5 mm and 50.5 mm.
+    assert_eq!(at(world[1] - 0.6), 0.0);
+    assert_eq!(at(world[1] + 0.4), 1000.0);
+    assert_eq!(at(world[1] + 60.0), 0.0);
+}
+
+#[test]
+fn a_slice_crop_on_an_irregular_stack_uses_real_slice_positions() {
+    let (volume, world) = middle_slice_stack([0.0, 1.0, 10.0]);
+    let opts = VolumeRenderOptions {
+        crop_voxels: Some([0.0, 7.0, 0.0, 7.0, 1.0, 1.0]),
+        step_mm: Some(0.25),
+        ..options("mip")
+    };
+    let params = resolve_volume_render_params(&volume, &opts).unwrap();
+    // Slice 1's footprint runs halfway to each neighbor: 0.5 mm .. 5.5 mm above the first.
+    let expected_center = world[0] + 3.0;
+    assert!(
+        (params.center[2] - expected_center).abs() < 1e-6,
+        "{:?} vs {expected_center}",
+        params.center
+    );
+    let max = render_volume_values(&volume, &params)
+        .unwrap()
+        .into_iter()
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(max > 990.0, "{max}");
+}
+
+#[test]
+fn sample_steps_and_output_sizes_beyond_the_work_budget_are_rejected() {
+    let volume = Grid::axial(16, 16, 16, [1.0, 1.0, 1.0]).build("CT", |_| 0.0);
+    // A tiny positive step would overflow the per-ray sample count.
+    let tiny = VolumeRenderOptions {
+        step_mm: Some(1e-20),
+        ..options("average")
+    };
+    let error = resolve_volume_render_params(&volume, &tiny).unwrap_err();
+    assert!(error.to_string().contains("sample step"), "{error}");
+    let mut params = resolve_volume_render_params(&volume, &options("average")).unwrap();
+    params.step_mm = 1e-20;
+    assert!(render_volume_values(&volume, &params).is_err());
+    // A fine but sane step still renders.
+    params.step_mm = 0.01;
+    assert!(render_volume_values(&volume, &params).is_ok());
+
+    // An output far above the pixel budget fails cleanly instead of allocating gigabytes.
+    let huge = VolumeRenderOptions {
+        output_width: Some(32768),
+        output_height: Some(32768),
+        ..options("composite")
+    };
+    let error = resolve_volume_render_params(&volume, &huge).unwrap_err();
+    assert!(error.to_string().contains("pixels"), "{error}");
+    let mut params = resolve_volume_render_params(&volume, &options("composite")).unwrap();
+    params.output_width = 32768;
+    params.output_height = 32768;
+    assert!(render_volume_pixels(&volume, &params).is_err());
+    params.mode = VolumeRenderMode::MaximumIntensity;
+    assert!(render_volume_values(&volume, &params).is_err());
+}
+
+/// Where `params`' camera (orthographic or perspective) puts world point `p`, in pixels.
+fn projected_pixel(params: &VolumeRenderParams, p: Vec3) -> (f64, f64) {
+    let row = normalize(params.row_dir);
+    let col = normalize(params.col_dir);
+    let view = normalize(cross(row, col));
+    let rel = sub(p, params.center);
+    let magnification = match params.perspective_fov_deg {
+        None => 1.0,
+        Some(fov) => {
+            let distance = params.output_height as f64 * params.spacing_mm
+                / 2.0
+                / (fov.to_radians() / 2.0).tan();
+            let depth = distance + dot(rel, view);
+            assert!(depth > 0.0, "point behind the camera");
+            distance / depth
+        }
+    };
+    (
+        params.output_width as f64 / 2.0 + dot(rel, row) * magnification / params.spacing_mm,
+        params.output_height as f64 / 2.0 + dot(rel, col) * magnification / params.spacing_mm,
+    )
+}
+
+/// The world corners of `volume`'s voxel footprint.
+fn footprint_corners(volume: &Volume) -> Vec<Vec3> {
+    let mut corners = Vec::new();
+    let slices = volume.slice_zs.len();
+    let slice_spacing = volume.slice_zs[slices - 1] / (slices - 1) as f64;
+    for x in [-0.5, volume.cols as f64 - 0.5] {
+        for y in [-0.5, volume.rows as f64 - 0.5] {
+            for z in [-0.5, slices as f64 - 0.5] {
+                corners.push(add(
+                    add(
+                        add(
+                            volume.origin,
+                            scale(volume.row_vector, x * volume.col_spacing_mm),
+                        ),
+                        scale(volume.col_vector, y * volume.row_spacing_mm),
+                    ),
+                    scale(volume.slice_normal, z * slice_spacing),
+                ));
+            }
+        }
+    }
+    corners
+}
+
+/// Asserts every footprint corner lands inside the image (pixel `i` samples offset
+/// `i - size / 2`, so the image spans `-0.5 ..= size - 0.5`), and - checking the camera model
+/// against the renderer - that a composite rendering with an everywhere-opaque transfer function
+/// is opaque at the center and transparent along the top row and left column.
+fn assert_fully_framed(volume: &Volume, params: &VolumeRenderParams, label: &str) {
+    for corner in footprint_corners(volume) {
+        let (x, y) = projected_pixel(params, corner);
+        let slack = 1e-9;
+        assert!(
+            x >= -0.5 - slack
+                && y >= -0.5 - slack
+                && x <= params.output_width as f64 - 0.5 + slack
+                && y <= params.output_height as f64 - 0.5 + slack,
+            "{label}: corner {corner:?} projects to ({x:.1}, {y:.1}) outside {}x{}",
+            params.output_width,
+            params.output_height
+        );
+    }
+    let composite = VolumeRenderParams {
+        mode: VolumeRenderMode::Composite,
+        transfer_function: Some(TransferFunction::parse("0:255,255,255,1").unwrap()),
+        shading: false,
+        ..params.clone()
+    };
+    let rgba = render_volume_pixels(volume, &composite).unwrap().pixels;
+    let (width, height) = (params.output_width as usize, params.output_height as usize);
+    let alpha = |x: usize, y: usize| rgba[(y * width + x) * 4 + 3];
+    assert!(alpha(width / 2, height / 2) > 200, "{label}: center empty");
+    for x in 0..width {
+        assert_eq!(alpha(x, 0), 0, "{label}: top row clipped at x={x}");
+    }
+    for y in 0..height {
+        assert_eq!(alpha(0, y), 0, "{label}: left column clipped at y={y}");
+    }
+}
+
+#[test]
+fn perspective_default_framing_fits_the_near_face() {
+    let volume = Grid::axial(32, 32, 32, [1.0, 1.0, 1.0]).build("CT", |_| 1000.0);
+    for fov in [20.0, 40.0, 90.0] {
+        for view in ["anterior", "left", "superior"] {
+            let opts = VolumeRenderOptions {
+                perspective_fov_deg: Some(fov),
+                view: Some(view.into()),
+                ..options("mip")
+            };
+            let params = resolve_volume_render_params(&volume, &opts).unwrap();
+            assert_fully_framed(&volume, &params, &format!("fov {fov} {view}"));
+        }
+    }
+    // Orthographic framing is unchanged: exactly the footprint plus one pixel.
+    let params = resolve_volume_render_params(&volume, &options("mip")).unwrap();
+    assert_eq!((params.output_width, params.output_height), (33, 33));
+    assert_fully_framed(&volume, &params, "orthographic");
+
+    // An explicit output height can put the camera inside the volume (a fly-through); the
+    // default width then falls back to the orthographic extent instead of failing.
+    let inside = VolumeRenderOptions {
+        perspective_fov_deg: Some(40.0),
+        output_height: Some(8),
+        ..options("mip")
+    };
+    let params = resolve_volume_render_params(&volume, &inside).unwrap();
+    assert_eq!((params.output_width, params.output_height), (33, 8));
+    assert!(render_volume_values(&volume, &params).is_ok());
+}
+
+#[test]
+fn turntable_framing_fits_every_orbit_angle() {
+    // Long front-to-back (96 mm along y), narrow side to side (16 mm along x).
+    let volume = Grid::axial(16, 96, 24, [1.0, 1.0, 1.0]).build("CT", |_| 1000.0);
+    for fov in [None, Some(30.0)] {
+        let opts = VolumeRenderOptions {
+            perspective_fov_deg: fov,
+            ..options("mip")
+        };
+        // A single anterior frame fits the narrow side only ...
+        let single = resolve_volume_render_params(&volume, &opts).unwrap();
+        let params = resolve_turntable_volume_render_params(&volume, &opts).unwrap();
+        assert!(params.output_width > single.output_width + 50);
+        // ... the turntable framing fits every frame, including the 90 degree side view.
+        for degrees in [0.0, 45.0, 90.0, 135.0, 180.0, 270.0] {
+            let (row_dir, col_dir) = orbit_basis(params.row_dir, params.col_dir, degrees);
+            let frame = VolumeRenderParams {
+                row_dir,
+                col_dir,
+                ..params.clone()
+            };
+            assert_fully_framed(&volume, &frame, &format!("{fov:?} at {degrees} degrees"));
+        }
+    }
+    // Explicit size, spacing and zoom are kept as given.
+    let opts = VolumeRenderOptions {
+        output_width: Some(40),
+        output_height: Some(30),
+        spacing_mm: Some(2.0),
+        zoom: Some(2.0),
+        ..options("mip")
+    };
+    let params = resolve_turntable_volume_render_params(&volume, &opts).unwrap();
+    assert_eq!((params.output_width, params.output_height), (40, 30));
+    assert!((params.spacing_mm - 1.0).abs() < 1e-12);
 }

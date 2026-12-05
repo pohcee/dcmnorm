@@ -207,6 +207,75 @@ fn region_crops_raw_stored_pixel_output() {
 }
 
 #[test]
+fn region_crops_planar_raw_output_plane_by_plane() {
+    // rgb_planar.dcm and rgb_interleaved.dcm hold the same 256x120 RGB image; Raw output is the
+    // stored bytes, so it keeps each file's own layout (R plane, G plane, B plane vs RGBRGB...).
+    let planar = read_dicom_file(fixture("rgb_planar.dcm")).unwrap();
+    let interleaved = read_dicom_file(fixture("rgb_interleaved.dcm")).unwrap();
+    let region = Region::new(17, 9, 40, 30);
+    let options = with_region(region);
+    let planar_crop = render_dicom_frame(&planar, RenderOutputFormat::Raw, &options).unwrap();
+    let interleaved_crop =
+        render_dicom_frame(&interleaved, RenderOutputFormat::Raw, &options).unwrap();
+    assert_eq!((planar_crop.width, planar_crop.height), (40, 30));
+    assert_eq!(planar_crop.bytes.len(), 40 * 30 * 3);
+    let plane = 40 * 30;
+    for pixel in 0..plane {
+        for sample in 0..3 {
+            assert_eq!(
+                planar_crop.bytes[sample * plane + pixel],
+                interleaved_crop.bytes[pixel * 3 + sample],
+                "pixel {pixel} sample {sample}"
+            );
+        }
+    }
+    // And the planar crop is the matching sub-rectangle of each full plane.
+    let full = render_dicom_frame(&planar, RenderOutputFormat::Raw, &Default::default()).unwrap();
+    let full_plane = 256 * 120;
+    let mut expected = Vec::new();
+    for sample in 0..3 {
+        for row in 9..39usize {
+            let start = sample * full_plane + row * 256 + 17;
+            expected.extend_from_slice(&full.bytes[start..start + 40]);
+        }
+    }
+    assert_eq!(planar_crop.bytes, expected);
+}
+
+#[test]
+fn region_crop_rejects_a_rendered_buffer_shorter_than_its_dimensions() {
+    use super::region::crop_rendered_frame;
+    use super::render::RenderedFramePixels;
+    // 3x1 RGB needs 9 bytes; only 6 are present.
+    let frame = RenderedFramePixels {
+        width: 3,
+        height: 1,
+        samples_per_pixel: 3,
+        bytes: vec![0; 6],
+    };
+    let error = crop_rendered_frame(frame, Some(&Region::new(2, 0, 1, 1))).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            RenderError::InvalidPixelDataLength {
+                expected: 9,
+                actual: 6
+            }
+        ),
+        "{error}"
+    );
+    // A consistent buffer still crops.
+    let frame = RenderedFramePixels {
+        width: 3,
+        height: 1,
+        samples_per_pixel: 3,
+        bytes: (0..9).collect(),
+    };
+    let cropped = crop_rendered_frame(frame, Some(&Region::new(2, 0, 1, 1))).unwrap();
+    assert_eq!(cropped.bytes, vec![6, 7, 8]);
+}
+
+#[test]
 fn region_applies_to_one_frame_of_a_multi_frame_image_and_to_every_frame() {
     // wsi.dcm: 96 JPEG Baseline frames of 240x240.
     let object = read_dicom_file(fixture("wsi.dcm")).unwrap();
@@ -787,4 +856,123 @@ fn wsi_rejects_mixed_series_and_bad_level() {
     )
     .unwrap_err();
     assert!(error.to_string().contains("level 3"), "{error}");
+}
+
+/// sparse_native.dcm with its TotalPixelMatrix enlarged to `size` x `size`: the same 13 tiles
+/// in the top-left corner of a mostly empty (background) slide.
+fn enlarged_sparse_slide(size: u32) -> dcmnorm_object::DefaultDicomObject {
+    use dcmnorm_core::{DataElement, PrimitiveValue, VR};
+    use dcmnorm_dictionary::tags;
+    let mut object = read_dicom_file(synth("sparse_native.dcm")).unwrap();
+    for tag in [
+        tags::TOTAL_PIXEL_MATRIX_COLUMNS,
+        tags::TOTAL_PIXEL_MATRIX_ROWS,
+    ] {
+        object.put(DataElement::new(tag, VR::UL, PrimitiveValue::from(size)));
+    }
+    object
+}
+
+#[test]
+fn wsi_huge_mostly_background_bins_do_not_overflow_the_box_average() {
+    // A 20000x20000 slide downsampled to 4x4 averages 5000x5000 = 25M source pixels into each
+    // output pixel: 25M x 255 is far past u32::MAX.
+    let object = enlarged_sparse_slide(20_000);
+    let output = wsi_raw(
+        &[&object],
+        &WsiRenderOptions {
+            render: RenderPipelineOptions {
+                output_width: Some(4),
+                output_height: Some(4),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    assert_eq!((output.frame.width, output.frame.height), (4, 4));
+    assert_eq!(output.frame.samples_per_pixel, 3);
+    // Every bin but the top-left holds only background.
+    for y in 0..4 {
+        for x in 0..4 {
+            if (x, y) != (0, 0) {
+                assert_eq!(pixel(&output.frame, x, y), [255, 255, 255], "bin ({x},{y})");
+            }
+        }
+    }
+    // The top-left bin: the 640x384 tile grid at full resolution, background elsewhere.
+    let corner = wsi_raw(
+        &[&object],
+        &WsiRenderOptions {
+            render: with_region(Region::new(0, 0, 640, 384)),
+            ..Default::default()
+        },
+    );
+    assert_eq!((corner.frame.width, corner.frame.height), (640, 384));
+    let bin = 5000u64 * 5000;
+    let covered = 640u64 * 384;
+    for channel in 0..3 {
+        let sum: u64 = corner.frame.bytes[channel..]
+            .iter()
+            .step_by(3)
+            .map(|&value| u64::from(value))
+            .sum::<u64>()
+            + (bin - covered) * 255;
+        let expected = ((sum + bin / 2) / bin) as u8;
+        let actual = pixel(&output.frame, 0, 0)[channel];
+        assert!(
+            actual.abs_diff(expected) <= 1,
+            "channel {channel}: {actual} vs {expected}"
+        );
+    }
+}
+
+#[test]
+fn wsi_applies_the_optical_path_icc_profile_and_falls_back_to_top_level() {
+    use dcmnorm_core::{DataElement, PrimitiveValue, VR};
+    use dcmnorm_dictionary::tags;
+    let p3 = moxcms::ColorProfile::new_display_p3().encode().unwrap();
+    let icc = || DataElement::new(tags::ICC_PROFILE, VR::OB, PrimitiveValue::from(p3.clone()));
+    let options = |apply_icc_profile| WsiRenderOptions {
+        render: RenderPipelineOptions {
+            region: Some(Region::new(100, 20, 200, 90)),
+            apply_icc_profile,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let plain = read_dicom_file(synth("sparse_native.dcm")).unwrap();
+    let reference = wsi_raw(&[&plain], &options(true)).frame;
+    // The profile applied to the stitched pixels, as render.rs applies it to a single frame.
+    let mut expected = reference.bytes.clone();
+    super::render::icc_profile_to_srgb_transform(&p3)
+        .unwrap()
+        .transform(&mut expected)
+        .unwrap();
+    assert_ne!(expected, reference.bytes);
+
+    // WSI keeps ICCProfile in the OpticalPathSequence item, not at the top level.
+    let mut in_path = read_dicom_file(synth("sparse_native.dcm")).unwrap();
+    in_path
+        .get_mut(tags::OPTICAL_PATH_SEQUENCE)
+        .and_then(|element| element.items_mut())
+        .unwrap()[0]
+        .put(icc());
+    assert!(in_path.get(tags::ICC_PROFILE).is_none());
+    assert!(
+        wsi_raw(&[&in_path], &options(true)).frame.bytes == expected,
+        "the optical path's ICC profile was not applied"
+    );
+    assert!(
+        wsi_raw(&[&in_path], &options(false)).frame.bytes == reference.bytes,
+        "apply_icc_profile = false still applied a profile"
+    );
+
+    // No optical path profile: a top-level one is still used.
+    let mut top_level = read_dicom_file(synth("sparse_native.dcm")).unwrap();
+    top_level.put(icc());
+    assert!(
+        wsi_raw(&[&top_level], &options(true)).frame.bytes == expected,
+        "the top-level ICC profile was not applied"
+    );
 }

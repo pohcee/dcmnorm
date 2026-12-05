@@ -4,7 +4,7 @@
 //! Reuses `super::render`'s existing per-frame pixel-decode pipeline
 //! (`decode_frame_grayscale_values`, which already handles decompression across transfer syntaxes
 //! and modality LUT application) for every source slice, and its VOI-windowing/encode pipeline
-//! (`apply_voi_window`, `encode_rendered_frame`) for the reformatted output - so a volume's voxels
+//! (`apply_explicit_window`, `encode_rendered_frame`) for the reformatted output - so a volume's voxels
 //! and a reformatted plane's rendering are never a second, drifting implementation of what 2D
 //! rendering already does.
 
@@ -25,7 +25,7 @@ use super::io::{read_dicom_file, read_dicom_file_deferring_bulk_data};
 #[cfg(not(target_arch = "wasm32"))]
 use super::render::RenderMetadata;
 use super::render::{
-    apply_voi_window, decode_frame_grayscale_values, encode_rendered_frame,
+    apply_explicit_window, decode_frame_grayscale_values, encode_rendered_frame,
     ensure_native_render_object, RenderedFramePixels,
 };
 pub use super::render::{RenderFrameOutput, RenderOutputFormat};
@@ -1639,7 +1639,7 @@ pub fn reformat_plane_pixels(
 ) -> Result<Vec<u8>, VolumeError> {
     let values = reformat_plane_values(volume, params)?;
     let filled: Vec<f64> = values.into_iter().map(|value| value as f64).collect();
-    Ok(apply_voi_window(
+    Ok(apply_explicit_window(
         &filled,
         params.window_center,
         params.window_width,
@@ -1967,6 +1967,64 @@ mod tests {
             center_byte > back_byte,
             "windowed byte at the higher-valued voxel should also be higher (center={center_byte}, back={back_byte})"
         );
+    }
+
+    #[test]
+    fn reformat_plane_pixels_maps_an_explicit_window_strictly() {
+        let volume = axis_aligned_test_volume();
+        // Axial slice 1 holds 16..=31 and pixel (col, row) of this 4x4 plane samples voxel
+        // (col, row, 1) exactly.
+        let full = PlaneParams {
+            origin: [2.0, 2.0, 1.0],
+            row_dir: [1.0, 0.0, 0.0],
+            col_dir: [0.0, 1.0, 0.0],
+            output_width: 4,
+            output_height: 4,
+            spacing_mm: 1.0,
+            window_center: Some(20.0),
+            window_width: Some(8.0),
+            interpolation: Interpolation::Nearest,
+            slab_thickness_mm: 0.0,
+            slab_projection: SlabProjection::MaximumIntensity,
+        };
+        let full_pixels = reformat_plane_pixels(&volume, &full).unwrap();
+        // A region whose values all lie above the window must stay white, exactly like the same
+        // crop of the full plane - not be re-normalized over its own range.
+        let region = super::super::region::Region::new(2, 3, 2, 1);
+        let sub = super::super::region::plane_params_for_region(&full, &region).unwrap();
+        let sub_pixels = reformat_plane_pixels(&volume, &sub).unwrap();
+        assert_eq!(sub_pixels, full_pixels[3 * 4 + 2..3 * 4 + 4].to_vec());
+        assert_eq!(sub_pixels, vec![255, 255]);
+
+        // A window entirely above the data renders black; entirely below, white.
+        let above = PlaneParams {
+            window_center: Some(1000.0),
+            window_width: Some(20.0),
+            ..full.clone()
+        };
+        assert!(reformat_plane_pixels(&volume, &above)
+            .unwrap()
+            .iter()
+            .all(|&byte| byte == 0));
+        let below = PlaneParams {
+            window_center: Some(-1000.0),
+            window_width: Some(20.0),
+            ..full.clone()
+        };
+        assert!(reformat_plane_pixels(&volume, &below)
+            .unwrap()
+            .iter()
+            .all(|&byte| byte == 255));
+
+        // Without a window the plane still spans its own range.
+        let auto = PlaneParams {
+            window_center: None,
+            window_width: None,
+            ..full
+        };
+        let auto_pixels = reformat_plane_pixels(&volume, &auto).unwrap();
+        assert_eq!(auto_pixels.iter().min(), Some(&0));
+        assert_eq!(auto_pixels.iter().max(), Some(&255));
     }
 
     #[test]

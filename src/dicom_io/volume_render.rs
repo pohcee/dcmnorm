@@ -23,12 +23,10 @@ use std::fmt;
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 
-use super::render::{apply_voi_window, encode_rendered_frame, RenderedFramePixels};
+use super::render::{apply_explicit_window, encode_rendered_frame, RenderedFramePixels};
 pub use super::render::{RenderFrameOutput, RenderOutputFormat};
 use super::types::RenderError;
-use super::volume::{
-    canonical_view_basis, fractional_slice_index, rotate_basis, Interpolation, Volume,
-};
+use super::volume::{canonical_view_basis, rotate_basis, Interpolation, Volume};
 
 type Vec3 = [f64; 3];
 
@@ -472,8 +470,9 @@ pub struct VolumeRenderParams {
     pub transfer_function: Option<TransferFunction>,
     /// Gradient (Blinn-Phong headlight) shading in composite mode.
     pub shading: bool,
-    /// VOI window for the grayscale modes (MIP/MinIP/average); without it the output spans the
-    /// rendered values' own range, as MPR does.
+    /// VOI window for the grayscale modes (MIP/MinIP/average), applied exactly as given (values
+    /// below it are black, above it white); without it the output spans the rendered values' own
+    /// range, as MPR does.
     pub window_center: Option<f64>,
     pub window_width: Option<f64>,
     /// Clip box in voxel indices, inclusive: `[col_min, col_max, row_min, row_max, slice_min,
@@ -559,6 +558,118 @@ pub fn resolve_volume_render_params(
     volume: &Volume,
     options: &VolumeRenderOptions,
 ) -> Result<VolumeRenderParams, VolumeRenderError> {
+    resolve_params(volume, options, false)
+}
+
+/// Like [`resolve_volume_render_params`], for a turntable: the default output size (and, under
+/// `max_dim`, spacing) fits the (cropped) volume at EVERY angle of an orbit about the
+/// screen-vertical axis, not just the starting view, so one framing serves every frame. Render
+/// frame `i` of `n` with the basis `orbit_basis(params.row_dir, params.col_dir, 360 * i / n)`.
+/// An explicit output size, spacing or zoom is kept as given.
+pub fn resolve_turntable_volume_render_params(
+    volume: &Volume,
+    options: &VolumeRenderOptions,
+) -> Result<VolumeRenderParams, VolumeRenderError> {
+    resolve_params(volume, options, true)
+}
+
+/// One framing point (a corner of the cropped volume) in camera coordinates around the render
+/// center: `u` along image right, `v` along image down, `depth` along the view direction
+/// (negative = toward the camera). For a turntable, `u` and `depth` change with the angle but
+/// `radius = hypot(u, depth)` (the distance from the orbit axis) does not.
+struct FramingPoint {
+    u: f64,
+    v: f64,
+    depth: f64,
+    radius: f64,
+}
+
+/// Default framing: the half-extents of the image (mm at the center plane) that show every
+/// framing point, for an orthographic or perspective camera, from one view or over a full orbit.
+struct Framing {
+    points: Vec<FramingPoint>,
+    /// `tan(fov / 2)` for a perspective camera.
+    perspective_tan: Option<f64>,
+    orbit: bool,
+}
+
+impl Framing {
+    /// The point's nearest depth: as given, or over an orbit the nearest it ever comes.
+    fn near_depth(&self, point: &FramingPoint) -> f64 {
+        if self.orbit {
+            -point.radius
+        } else {
+            point.depth
+        }
+    }
+
+    fn orthographic_half_u(&self) -> f64 {
+        self.points
+            .iter()
+            .map(|point| {
+                if self.orbit {
+                    point.radius
+                } else {
+                    point.u.abs()
+                }
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// The default half-height: for a perspective camera, the smallest one whose camera (at
+    /// `half_height / tan`) sees every point within the vertical field of view - and stays
+    /// outside the volume.
+    fn half_v(&self) -> f64 {
+        let orthographic = self.points.iter().map(|p| p.v.abs()).fold(0.0, f64::max);
+        let Some(tan) = self.perspective_tan else {
+            return orthographic;
+        };
+        // |v| / (distance + near_depth) <= tan  <=>  distance >= |v| / tan - near_depth.
+        let mut distance: f64 = 0.0;
+        let mut nearest: f64 = 0.0;
+        let mut extent: f64 = 0.0;
+        for point in &self.points {
+            let near = self.near_depth(point);
+            distance = distance.max(point.v.abs() / tan - near);
+            nearest = nearest.max(-near);
+            extent = extent.max(point.radius).max(point.v.abs());
+        }
+        // Keep the camera clear of the nearest point even where the volume is flat.
+        distance = distance.max(nearest + extent * 0.01 + 1e-3);
+        distance * tan
+    }
+
+    /// The half-width for an image `half_height` mm tall at the center plane; for a perspective
+    /// camera that fixes the camera distance. `None` when that camera would sit inside (or too
+    /// close to) the volume.
+    fn half_u(&self, half_height: f64) -> Option<f64> {
+        let Some(tan) = self.perspective_tan else {
+            return Some(self.orthographic_half_u());
+        };
+        let distance = half_height / tan;
+        let mut half: f64 = 0.0;
+        for point in &self.points {
+            if distance + self.near_depth(point) <= 1e-6 * distance.max(1.0) {
+                return None;
+            }
+            let projected = if self.orbit {
+                // The widest the point ever looks over the orbit: the tangent from the eye to
+                // the circle it travels, projected onto the center plane.
+                point.radius * distance / (distance * distance - point.radius * point.radius).sqrt()
+            } else {
+                point.u.abs() * distance / (distance + point.depth)
+            };
+            half = half.max(projected);
+        }
+        Some(half)
+    }
+}
+
+fn resolve_params(
+    volume: &Volume,
+    options: &VolumeRenderOptions,
+    orbit_framing: bool,
+) -> Result<VolumeRenderParams, VolumeRenderError> {
     let mode = VolumeRenderMode::parse(options.mode.as_deref().unwrap_or("composite"))?;
     let composite = mode == VolumeRenderMode::Composite;
 
@@ -637,7 +748,7 @@ pub fn resolve_volume_render_params(
     }
 
     let geometry = Geometry::new(volume);
-    let (box_low, box_high) = geometry.clip_box(options.crop_voxels.as_ref());
+    let (box_low, box_high) = geometry.clip_box(options.crop_voxels.as_ref())?;
     let corners = geometry.box_corners_world(box_low, box_high, options.crop_mm.as_ref());
 
     let center = match options.center {
@@ -657,14 +768,36 @@ pub fn resolve_volume_render_params(
         None => volume.center(),
     };
 
-    // Half-extents of the (cropped) volume around `center`, projected on the image axes.
-    let mut half_u: f64 = 0.0;
-    let mut half_v: f64 = 0.0;
-    for corner in &corners {
-        let rel = sub3(*corner, center);
-        half_u = half_u.max(dot3(rel, row_dir).abs());
-        half_v = half_v.max(dot3(rel, col_dir).abs());
+    if let Some(fov) = options.perspective_fov_deg {
+        if !(fov > 0.0 && fov < 180.0) {
+            return Err(invalid(
+                "the perspective field of view must be between 0 and 180 degrees (exclusive)",
+            ));
+        }
     }
+
+    // The (cropped) volume's corners around `center`, in camera coordinates.
+    let view_dir = normalize3(cross3(row_dir, col_dir));
+    let framing = Framing {
+        points: corners
+            .iter()
+            .map(|corner| {
+                let rel = sub3(*corner, center);
+                let (u, depth) = (dot3(rel, row_dir), dot3(rel, view_dir));
+                FramingPoint {
+                    u,
+                    v: dot3(rel, col_dir),
+                    depth,
+                    radius: u.hypot(depth),
+                }
+            })
+            .collect(),
+        perspective_tan: options
+            .perspective_fov_deg
+            .map(|fov| (fov.to_radians() / 2.0).tan()),
+        orbit: orbit_framing,
+    };
+    let half_v = framing.half_v();
 
     let base_spacing = volume.min_spacing_mm().max(1e-4);
     if let Some(spacing) = options.spacing_mm {
@@ -679,15 +812,24 @@ pub fn resolve_volume_render_params(
 
     let mut spacing_mm = options.spacing_mm.unwrap_or(base_spacing);
     let fit = |spacing: f64, half: f64| ((2.0 * half / spacing).ceil() as u32).saturating_add(1);
-    let mut width = fit(spacing_mm, half_u);
+    // The default width follows the actual image height, which (for a perspective camera) sets
+    // the camera distance. A camera an explicit height puts inside the volume (a fly-through)
+    // has no finite fit, so the width falls back to the orthographic extent.
+    let half_u = |height: u32, spacing: f64| {
+        let height = options.output_height.unwrap_or(height);
+        framing
+            .half_u(f64::from(height) * spacing / 2.0)
+            .unwrap_or_else(|| framing.orthographic_half_u())
+    };
     let mut height = fit(spacing_mm, half_v);
+    let mut width = fit(spacing_mm, half_u(height, spacing_mm));
     if options.spacing_mm.is_none() {
         if let Some(cap) = options.max_dim.filter(|&cap| cap > 0) {
             let longest = width.max(height);
             if longest > cap {
                 spacing_mm *= f64::from(longest) / f64::from(cap);
-                width = fit(spacing_mm, half_u).min(cap);
                 height = fit(spacing_mm, half_v).min(cap);
+                width = fit(spacing_mm, half_u(height, spacing_mm)).min(cap);
             }
         }
     }
@@ -700,14 +842,7 @@ pub fn resolve_volume_render_params(
     if !(step_mm > 0.0) || !step_mm.is_finite() {
         return Err(invalid("the sample step must be greater than zero"));
     }
-
-    if let Some(fov) = options.perspective_fov_deg {
-        if !(fov > 0.0 && fov < 180.0) {
-            return Err(invalid(
-                "the perspective field of view must be between 0 and 180 degrees (exclusive)",
-            ));
-        }
-    }
+    validate_sample_budget(&geometry, box_low, box_high, step_mm)?;
 
     Ok(VolumeRenderParams {
         mode,
@@ -730,9 +865,53 @@ pub fn resolve_volume_render_params(
     })
 }
 
+/// The most output pixels one volume rendering may have (100 MP, the same budget as
+/// [`super::wsi::DEFAULT_WSI_MAX_OUTPUT_PIXELS`]): a composite needs 4 bytes per pixel for its
+/// RGBA buffer, a projection ~13 (raw `f32` values, an `f64` copy to window and the 8-bit
+/// result), so this keeps a render under ~1.3 GB and every length within `usize` on wasm32.
+pub const MAX_VOLUME_RENDER_OUTPUT_PIXELS: u64 = 100_000_000;
+
+/// The most samples a single ray may take (2^18 = 262,144): 128 times what the default step
+/// needs to cross a 1024-voxel-diagonal volume. A smaller `step_mm` is rejected rather than
+/// overflowing the sample count or stalling an average projection.
+pub const MAX_VOLUME_RENDER_SAMPLES_PER_RAY: u64 = 1 << 18;
+
 fn validate_output_dimensions(width: u32, height: u32) -> Result<(), VolumeRenderError> {
     if width == 0 || height == 0 || width > u16::MAX as u32 || height > u16::MAX as u32 {
         return Err(VolumeRenderError::InvalidOutputDimensions);
+    }
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > MAX_VOLUME_RENDER_OUTPUT_PIXELS {
+        return Err(invalid(format!(
+            "a {width}x{height} volume rendering ({pixels} pixels) exceeds the {MAX_VOLUME_RENDER_OUTPUT_PIXELS}-pixel output limit"
+        )));
+    }
+    Ok(())
+}
+
+/// Rejects a sample step that would give some ray more than
+/// [`MAX_VOLUME_RENDER_SAMPLES_PER_RAY`] samples through the clip box (`low..high`, uniform voxel
+/// coordinates). The box's summed edge lengths bound any straight path through it.
+fn validate_sample_budget(
+    geometry: &Geometry<'_>,
+    low: Vec3,
+    high: Vec3,
+    step_mm: f64,
+) -> Result<(), VolumeRenderError> {
+    let spacings = [
+        geometry.col_spacing,
+        geometry.row_spacing,
+        geometry.slice_spacing,
+    ];
+    let longest_path_mm: f64 = (0..3)
+        .map(|axis| (high[axis] - low[axis]).max(0.0) * spacings[axis])
+        .sum();
+    let samples = longest_path_mm / step_mm + 1.0;
+    if !(samples <= MAX_VOLUME_RENDER_SAMPLES_PER_RAY as f64) {
+        return Err(invalid(format!(
+            "the sample step {step_mm} mm is too small for this volume: rays up to {longest_path_mm:.1} mm long would take more than {MAX_VOLUME_RENDER_SAMPLES_PER_RAY} samples (use a step of at least {:.4} mm)",
+            longest_path_mm / (MAX_VOLUME_RENDER_SAMPLES_PER_RAY - 1) as f64
+        )));
     }
     Ok(())
 }
@@ -755,12 +934,78 @@ struct Geometry<'a> {
     row_spacing: f64,
     /// Nominal slice spacing (uniform-index units), mm.
     slice_spacing: f64,
-    /// For an irregularly spaced stack: maps a uniform slice coordinate (in steps of
-    /// `1 / Z_LUT_SUBDIVISIONS`) to the real fractional slice index.
-    z_lut: Option<Vec<f32>>,
+    /// For an irregularly spaced stack: the real slice positions, mapping a uniform slice
+    /// coordinate to the exact real fractional slice index.
+    irregular: Option<SlicePositions>,
 }
 
-const Z_LUT_SUBDIVISIONS: usize = 8;
+/// Exact uniform-coordinate -> real-slice-index lookup for an irregularly spaced stack. `zs` holds
+/// every slice's position in uniform-index units (`(z - z0) / nominal_spacing`), and
+/// `interval_at[c]` the last slice at or below uniform coordinate `c / SLICE_CELLS_PER_UNIT`, so a
+/// lookup starts at the right interval and only steps over the (few) slices sharing one cell:
+/// every real slice position is a breakpoint, however close its neighbors are.
+struct SlicePositions {
+    zs: Vec<f32>,
+    interval_at: Vec<u32>,
+}
+
+const SLICE_CELLS_PER_UNIT: usize = 8;
+
+impl SlicePositions {
+    fn new(slice_zs: &[f64], nominal_spacing: f64) -> Self {
+        let first = slice_zs[0];
+        let zs: Vec<f32> = slice_zs
+            .iter()
+            .map(|&z| ((z - first) / nominal_spacing) as f32)
+            .collect();
+        let last_interval = zs.len().saturating_sub(2);
+        let cells = (f64::from(zs[zs.len() - 1]).max(0.0) * SLICE_CELLS_PER_UNIT as f64).ceil()
+            as usize
+            + 1;
+        let mut interval_at = Vec::with_capacity(cells);
+        let mut k = 0usize;
+        for cell in 0..cells {
+            let u = cell as f32 / SLICE_CELLS_PER_UNIT as f32;
+            while k < last_interval && zs[k + 1] <= u {
+                k += 1;
+            }
+            interval_at.push(k as u32);
+        }
+        Self { zs, interval_at }
+    }
+
+    /// Real fractional slice index at uniform slice coordinate `u` (linear within each real
+    /// interval, extrapolated past the ends - callers clamp).
+    #[inline(always)]
+    fn real_index(&self, u: f32) -> f32 {
+        let zs = &self.zs;
+        let last_interval = zs.len() - 2;
+        let cell =
+            ((u.max(0.0) * SLICE_CELLS_PER_UNIT as f32) as usize).min(self.interval_at.len() - 1);
+        let mut k = self.interval_at[cell] as usize;
+        while k < last_interval && zs[k + 1] <= u {
+            k += 1;
+        }
+        let gap = (zs[k + 1] - zs[k]).max(1e-6);
+        k as f32 + (u - zs[k]) / gap
+    }
+
+    /// Uniform slice coordinate of real fractional slice index `r` (the inverse of
+    /// [`Self::real_index`]; nominal spacing beyond the ends).
+    fn uniform_coordinate(&self, r: f64) -> f64 {
+        let zs = &self.zs;
+        let last = zs.len() - 1;
+        if r <= 0.0 {
+            return f64::from(zs[0]) + r;
+        }
+        if r >= last as f64 {
+            return f64::from(zs[last]) + (r - last as f64);
+        }
+        let k = (r.floor() as usize).min(last - 1);
+        let t = r - k as f64;
+        f64::from(zs[k]) + (f64::from(zs[k + 1]) - f64::from(zs[k])) * t
+    }
+}
 const BLOCK_SHIFT: usize = 3;
 const BLOCK: usize = 1 << BLOCK_SHIFT;
 
@@ -769,23 +1014,8 @@ impl<'a> Geometry<'a> {
         let slices = volume.num_slices.max(1) as usize;
         let nominal = volume.nominal_slice_spacing_mm();
         let slice_spacing = if nominal > 0.0 { nominal } else { 1.0 };
-        let z_lut = if volume.has_irregular_spacing() {
-            let entries = (slices - 1) * Z_LUT_SUBDIVISIONS + 1;
-            let first = volume.slice_zs[0];
-            Some(
-                (0..entries)
-                    .map(|index| {
-                        let uniform = index as f64 / Z_LUT_SUBDIVISIONS as f64;
-                        let z = first + uniform * slice_spacing;
-                        fractional_slice_index(&volume.slice_zs, z)
-                            .unwrap_or(uniform)
-                            .clamp(0.0, (slices - 1) as f64) as f32
-                    })
-                    .collect(),
-            )
-        } else {
-            None
-        };
+        let irregular = (volume.has_irregular_spacing() && slices >= 3)
+            .then(|| SlicePositions::new(&volume.slice_zs, slice_spacing));
         Self {
             samples: &volume.samples,
             cols: volume.cols.max(1) as usize,
@@ -798,7 +1028,7 @@ impl<'a> Geometry<'a> {
             col_spacing: volume.col_spacing_mm,
             row_spacing: volume.row_spacing_mm,
             slice_spacing,
-            z_lut,
+            irregular,
         }
     }
 
@@ -835,8 +1065,10 @@ impl<'a> Geometry<'a> {
     }
 
     /// The renderable box in (uniform) voxel-index space: every voxel's footprint (half a voxel
-    /// beyond the outer voxel centers), tightened by the voxel crop box.
-    fn clip_box(&self, crop: Option<&[f64; 6]>) -> (Vec3, Vec3) {
+    /// beyond the outer voxel centers), tightened by the voxel crop box. A crop box that misses
+    /// the volume on any axis is an error (it would otherwise leave reversed bounds that render
+    /// clamped edge voxels); one that partly overlaps keeps the intersection.
+    fn clip_box(&self, crop: Option<&[f64; 6]>) -> Result<(Vec3, Vec3), VolumeRenderError> {
         let mut low: Vec3 = [-0.5; 3];
         let mut high = [
             self.cols as f64 - 0.5,
@@ -845,11 +1077,34 @@ impl<'a> Geometry<'a> {
         ];
         if let Some(crop) = crop {
             for axis in 0..3 {
-                low[axis] = low[axis].max(crop[axis * 2] - 0.5);
-                high[axis] = high[axis].min(crop[axis * 2 + 1] + 0.5);
+                let (mut crop_low, mut crop_high) =
+                    (crop[axis * 2] - 0.5, crop[axis * 2 + 1] + 0.5);
+                if axis == 2 {
+                    // The crop's slice range is in real slice indices; the box is in uniform
+                    // coordinates, which only coincide on a uniformly spaced stack.
+                    if let Some(positions) = &self.irregular {
+                        crop_low = positions.uniform_coordinate(crop_low);
+                        crop_high = positions.uniform_coordinate(crop_high);
+                    }
+                }
+                low[axis] = low[axis].max(crop_low);
+                high[axis] = high[axis].min(crop_high);
+                if !(low[axis] < high[axis]) {
+                    let (name, size) = match axis {
+                        0 => ("column", self.cols),
+                        1 => ("row", self.rows),
+                        _ => ("slice", self.slices),
+                    };
+                    return Err(invalid(format!(
+                        "the voxel crop box's {name} range {}..{} does not overlap the volume's {size} {name}s (0..{})",
+                        crop[axis * 2],
+                        crop[axis * 2 + 1],
+                        size.saturating_sub(1)
+                    )));
+                }
             }
         }
-        (low, high)
+        Ok((low, high))
     }
 
     /// World corners of the index box, clamped into the millimeter crop box when given (used for
@@ -881,15 +1136,9 @@ impl<'a> Geometry<'a> {
     /// Maps a uniform slice coordinate to the real fractional slice index.
     #[inline(always)]
     fn real_slice(&self, z: f32) -> f32 {
-        match &self.z_lut {
+        match &self.irregular {
             None => z,
-            Some(lut) => {
-                let position = (z * Z_LUT_SUBDIVISIONS as f32).max(0.0);
-                let index = (position as usize).min(lut.len() - 1);
-                let next = (index + 1).min(lut.len() - 1);
-                let t = position - index as f32;
-                lut[index] + (lut[next] - lut[index]) * t
-            }
+            Some(positions) => positions.real_index(z),
         }
     }
 
@@ -1057,9 +1306,10 @@ struct Caster<'a> {
 }
 
 impl<'a> Caster<'a> {
-    fn new(volume: &'a Volume, params: &'a VolumeRenderParams) -> Self {
+    fn new(volume: &'a Volume, params: &'a VolumeRenderParams) -> Result<Self, VolumeRenderError> {
         let geometry = Geometry::new(volume);
-        let (box_low, box_high) = geometry.clip_box(params.crop_voxels.as_ref());
+        let (box_low, box_high) = geometry.clip_box(params.crop_voxels.as_ref())?;
+        validate_sample_budget(&geometry, box_low, box_high, params.step_mm)?;
         let row_dir = normalize3(params.row_dir);
         // Re-orthogonalize col against row so a slightly skewed caller basis still works.
         let col_dir = normalize3(sub3(
@@ -1072,7 +1322,7 @@ impl<'a> Caster<'a> {
             let distance = half_height / (fov.to_radians() / 2.0).tan();
             sub3(params.center, scale3(view_dir, distance))
         });
-        Self {
+        Ok(Self {
             geometry,
             params,
             box_low,
@@ -1081,7 +1331,7 @@ impl<'a> Caster<'a> {
             row_dir,
             col_dir,
             eye,
-        }
+        })
     }
 
     fn ray(&self, px: usize, py: usize) -> Option<Ray> {
@@ -1136,7 +1386,11 @@ impl<'a> Caster<'a> {
         if first > t_exit {
             return None;
         }
-        let count = ((t_exit - first) / step_mm).floor() as usize + 1;
+        // `validate_sample_budget` already bounds this; the `min` keeps the cast exact regardless.
+        let count = ((t_exit - first) / step_mm)
+            .floor()
+            .min(MAX_VOLUME_RENDER_SAMPLES_PER_RAY as f64) as usize
+            + 1;
         let start = add3(index_origin, scale3(index_direction, first));
         let step = scale3(index_direction, step_mm);
         Some(Ray {
@@ -1205,7 +1459,7 @@ fn steps_to_leave_block(base: [usize; 3], position: [f32; 3], step: [f32; 3]) ->
 fn cast_projection(caster: &Caster<'_>, blocks: &BlockGrid, ray: &Ray) -> Option<f32> {
     let geometry = &caster.geometry;
     let nearest = caster.params.interpolation == Interpolation::Nearest;
-    let can_jump = geometry.z_lut.is_none();
+    let can_jump = geometry.irregular.is_none();
     let [x0, y0, z0] = ray.start;
     let [dx, dy, dz] = ray.step;
     let mode = caster.params.mode;
@@ -1274,7 +1528,7 @@ fn cast_composite(
     let nearest = caster.params.interpolation == Interpolation::Nearest;
     let shading = caster.params.shading;
     let light = scale3(ray.direction, -1.0);
-    let can_jump = geometry.z_lut.is_none();
+    let can_jump = geometry.irregular.is_none();
     let [x0, y0, z0] = ray.start;
     let [dx, dy, dz] = ray.step;
     let mut color = [0.0f32; 3];
@@ -1381,7 +1635,7 @@ pub fn render_volume_values(
             "composite volume rendering produces colors, not values; use render_volume_pixels",
         ));
     }
-    let caster = Caster::new(volume, params);
+    let caster = Caster::new(volume, params)?;
     let blocks = BlockGrid::new(&caster.geometry);
     let values: Vec<f32> = for_each_pixel(
         params.output_width as usize,
@@ -1471,7 +1725,7 @@ pub fn render_volume_pixels(
             width: params.output_width,
             height: params.output_height,
             samples_per_pixel: 1,
-            pixels: apply_voi_window(&filled, params.window_center, params.window_width),
+            pixels: apply_explicit_window(&filled, params.window_center, params.window_width),
         });
     }
 
@@ -1479,7 +1733,7 @@ pub fn render_volume_pixels(
         .transfer_function
         .clone()
         .unwrap_or_else(|| TransferFunction::default_for_modality(volume.modality.as_deref()));
-    let caster = Caster::new(volume, params);
+    let caster = Caster::new(volume, params)?;
     let blocks = BlockGrid::new(&caster.geometry);
     let (data_min, data_max) = blocks.value_range();
     let lut = TransferLut::new(

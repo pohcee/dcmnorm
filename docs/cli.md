@@ -619,9 +619,10 @@ dcmnorm --mpr coronal --mpr-thickness 20 --mpr-projection mip series_dir/*.dcm c
 reformat is never distorted even when slice spacing differs from in-plane pixel spacing); it
 defaults to the volume's own smallest voxel dimension. `--output-width`/`--output-height` (shared
 with normal rendering) size the output image, defaulting to the volume's own row/column count.
-`--window-center`/`--window-width` apply VOI windowing exactly as they do for a normal 2D render
-(for `.png`/`.jpg`/`.dcm` output - see below, VOI windowing never applies to `.nii`/`.nii.gz`/
-`.nrrd`, which always carry true rescaled values).
+`--window-center`/`--window-width` apply VOI windowing (for `.png`/`.jpg`/`.dcm` output - see below, VOI windowing never applies to `.nii`/`.nii.gz`/
+`.nrrd`, which always carry true rescaled values). The window is applied exactly as given - values
+below it are black, above it white - without the fallback to min/max normalization a 2D render uses
+when a file's own window barely overlaps its pixels; the same holds for `--vr` projections.
 
 `--region X,Y,W,H` reformats only that sub-rectangle of the `--output-width` x `--output-height`
 plane grid: the plane center moves onto the region and the grid shrinks to it (same spacing and
@@ -637,7 +638,9 @@ dcmnorm --mpr coronal --region 128,96,256,192 series_dir/*.dcm coronal-roi.png
 `--mpr` itself (they carry no "which plane" information on their own, so using them without it is
 a clear error rather than a silently-ignored flag); `--mpr-projection` additionally requires a
 positive `--mpr-thickness`. MPR mode is incompatible with `--filter`/`--transfer-syntax`/`--set`/
-`--remove`/`--render-all-frames`/`--render-fps`/`--scale-max-size`, and fails with a clear error
+`--remove`/`--render-all-frames`/`--render-fps`/`--scale-max-size` and the 2D-only
+`--redact-box`/`--redact-color` (a reformat would be written unredacted), `--pad`/`--pad-color` and
+overlay flags, and fails with a clear error
 (rather than a silently wrong reformat) if the given files don't share a consistent
 `ImageOrientationPatient` - e.g. an accidentally mixed set of series. A gantry-tilted stack
 (parallel slices whose origins drift within the slice plane) is fine: it is desheared onto an
@@ -861,7 +864,9 @@ dcmnorm --vr composite --vr-tf '0%:0,0,0,0;30%:0,0,0,0;60%:255,200,150,0.4;100%:
 `--vr-turntable N` renders N frames orbiting a full turn about the screen-vertical axis, starting
 from the chosen view: numbered `.png`/`.jpg` files (`out_000001.png`, ...), concatenated `.raw`
 frames, or one `.mp4`/`.mov` movie (piped through the `ffmpeg` command; `--render-fps` sets the
-rate, default 24):
+rate, default 24). Unless `--output-width`/`--output-height`/`--vr-spacing` are given, every frame
+shares one default framing that fits the volume at every angle of the orbit, so a long or wide
+volume is not clipped as it turns:
 
 ```bash
 dcmnorm --vr composite --vr-turntable 72 --render-fps 24 series_dir/*.dcm spin.mp4
@@ -870,7 +875,10 @@ dcmnorm --vr composite --vr-turntable 72 --render-fps 24 series_dir/*.dcm spin.m
 `--vr` cannot be combined with `--mpr`; every other `--vr-*` flag requires `--vr`, and `--vr-preset`
 /`--vr-tf`/`--vr-shading`/`--vr-background` require `composite`. Like MPR it is incompatible with
 `--filter`/`--transfer-syntax`/`--set`/`--remove`/`--render-all-frames`/`--scale-max-size` and the
-texture flags. The library API is `dicom_io::resolve_volume_render_params` +
+texture flags, and it rejects the 2D render options it would otherwise ignore - `--redact-box`/
+`--redact-color` (the output would be unredacted), `--pad`/`--pad-color`, the overlay flags,
+`--region`, `--render-frame`, `--no-modality-lut`/`--no-voi-lut`/`--no-icc-profile` and the `--wsi*`
+flags. The library API is `dicom_io::resolve_volume_render_params` +
 `render_volume`/`render_volume_pixels`/`render_volume_values`, the same options the bindings expose
 as `renderVolume`/`render_volume`.
 
