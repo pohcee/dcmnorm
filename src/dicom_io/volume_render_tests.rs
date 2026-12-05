@@ -968,3 +968,69 @@ fn a_voxel_crop_outside_the_volume_is_rejected() {
     let values = render_volume_values(&volume, &params).unwrap();
     assert!(values.iter().any(|&value| value > 999.0));
 }
+
+/// A three-slice stack at z = `zs` (mm from the first slice) whose middle slice alone is
+/// bright; returns it with the world z of each slice.
+fn middle_slice_stack(zs: [f64; 3]) -> (Volume, [f64; 3]) {
+    let mut grid = Grid::axial(8, 8, 3, [1.0, 1.0, 1.0]);
+    grid.slice_zs = zs.to_vec();
+    let half = zs[2] / 2.0;
+    let world = zs.map(|z| z - half);
+    let volume = grid.build("CT", move |p| {
+        if (p[2] - world[1]).abs() < 1e-6 {
+            1000.0
+        } else {
+            0.0
+        }
+    });
+    assert!(volume.has_irregular_spacing());
+    (volume, world)
+}
+
+#[test]
+fn closely_spaced_irregular_slices_are_sampled_at_their_exact_positions() {
+    let (volume, world) = middle_slice_stack([0.0, 1.0, 100.0]);
+    // Looking from the side with the image center exactly on the middle slice (1 mm above the
+    // first, 99 mm below the last): nearest sampling must read that slice.
+    let at = |z: f64| {
+        let opts = VolumeRenderOptions {
+            view: Some("left".into()),
+            center: Some([0.0, 0.0, z]),
+            spacing_mm: Some(0.1),
+            output_width: Some(8),
+            output_height: Some(8),
+            interpolation: Some("nearest".into()),
+            ..options("mip")
+        };
+        let params = resolve_volume_render_params(&volume, &opts).unwrap();
+        render_volume_values(&volume, &params).unwrap()[4 * 8 + 4]
+    };
+    assert_eq!(at(world[1]), 1000.0);
+    // Nearest switches slices halfway between their real positions: 0.5 mm and 50.5 mm.
+    assert_eq!(at(world[1] - 0.6), 0.0);
+    assert_eq!(at(world[1] + 0.4), 1000.0);
+    assert_eq!(at(world[1] + 60.0), 0.0);
+}
+
+#[test]
+fn a_slice_crop_on_an_irregular_stack_uses_real_slice_positions() {
+    let (volume, world) = middle_slice_stack([0.0, 1.0, 10.0]);
+    let opts = VolumeRenderOptions {
+        crop_voxels: Some([0.0, 7.0, 0.0, 7.0, 1.0, 1.0]),
+        step_mm: Some(0.25),
+        ..options("mip")
+    };
+    let params = resolve_volume_render_params(&volume, &opts).unwrap();
+    // Slice 1's footprint runs halfway to each neighbor: 0.5 mm .. 5.5 mm above the first.
+    let expected_center = world[0] + 3.0;
+    assert!(
+        (params.center[2] - expected_center).abs() < 1e-6,
+        "{:?} vs {expected_center}",
+        params.center
+    );
+    let max = render_volume_values(&volume, &params)
+        .unwrap()
+        .into_iter()
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(max > 990.0, "{max}");
+}

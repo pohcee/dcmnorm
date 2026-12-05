@@ -26,9 +26,7 @@ use rayon::prelude::*;
 use super::render::{apply_explicit_window, encode_rendered_frame, RenderedFramePixels};
 pub use super::render::{RenderFrameOutput, RenderOutputFormat};
 use super::types::RenderError;
-use super::volume::{
-    canonical_view_basis, fractional_slice_index, rotate_basis, Interpolation, Volume,
-};
+use super::volume::{canonical_view_basis, rotate_basis, Interpolation, Volume};
 
 type Vec3 = [f64; 3];
 
@@ -756,12 +754,78 @@ struct Geometry<'a> {
     row_spacing: f64,
     /// Nominal slice spacing (uniform-index units), mm.
     slice_spacing: f64,
-    /// For an irregularly spaced stack: maps a uniform slice coordinate (in steps of
-    /// `1 / Z_LUT_SUBDIVISIONS`) to the real fractional slice index.
-    z_lut: Option<Vec<f32>>,
+    /// For an irregularly spaced stack: the real slice positions, mapping a uniform slice
+    /// coordinate to the exact real fractional slice index.
+    irregular: Option<SlicePositions>,
 }
 
-const Z_LUT_SUBDIVISIONS: usize = 8;
+/// Exact uniform-coordinate -> real-slice-index lookup for an irregularly spaced stack. `zs` holds
+/// every slice's position in uniform-index units (`(z - z0) / nominal_spacing`), and
+/// `interval_at[c]` the last slice at or below uniform coordinate `c / SLICE_CELLS_PER_UNIT`, so a
+/// lookup starts at the right interval and only steps over the (few) slices sharing one cell:
+/// every real slice position is a breakpoint, however close its neighbors are.
+struct SlicePositions {
+    zs: Vec<f32>,
+    interval_at: Vec<u32>,
+}
+
+const SLICE_CELLS_PER_UNIT: usize = 8;
+
+impl SlicePositions {
+    fn new(slice_zs: &[f64], nominal_spacing: f64) -> Self {
+        let first = slice_zs[0];
+        let zs: Vec<f32> = slice_zs
+            .iter()
+            .map(|&z| ((z - first) / nominal_spacing) as f32)
+            .collect();
+        let last_interval = zs.len().saturating_sub(2);
+        let cells = (f64::from(zs[zs.len() - 1]).max(0.0) * SLICE_CELLS_PER_UNIT as f64).ceil()
+            as usize
+            + 1;
+        let mut interval_at = Vec::with_capacity(cells);
+        let mut k = 0usize;
+        for cell in 0..cells {
+            let u = cell as f32 / SLICE_CELLS_PER_UNIT as f32;
+            while k < last_interval && zs[k + 1] <= u {
+                k += 1;
+            }
+            interval_at.push(k as u32);
+        }
+        Self { zs, interval_at }
+    }
+
+    /// Real fractional slice index at uniform slice coordinate `u` (linear within each real
+    /// interval, extrapolated past the ends - callers clamp).
+    #[inline(always)]
+    fn real_index(&self, u: f32) -> f32 {
+        let zs = &self.zs;
+        let last_interval = zs.len() - 2;
+        let cell =
+            ((u.max(0.0) * SLICE_CELLS_PER_UNIT as f32) as usize).min(self.interval_at.len() - 1);
+        let mut k = self.interval_at[cell] as usize;
+        while k < last_interval && zs[k + 1] <= u {
+            k += 1;
+        }
+        let gap = (zs[k + 1] - zs[k]).max(1e-6);
+        k as f32 + (u - zs[k]) / gap
+    }
+
+    /// Uniform slice coordinate of real fractional slice index `r` (the inverse of
+    /// [`Self::real_index`]; nominal spacing beyond the ends).
+    fn uniform_coordinate(&self, r: f64) -> f64 {
+        let zs = &self.zs;
+        let last = zs.len() - 1;
+        if r <= 0.0 {
+            return f64::from(zs[0]) + r;
+        }
+        if r >= last as f64 {
+            return f64::from(zs[last]) + (r - last as f64);
+        }
+        let k = (r.floor() as usize).min(last - 1);
+        let t = r - k as f64;
+        f64::from(zs[k]) + (f64::from(zs[k + 1]) - f64::from(zs[k])) * t
+    }
+}
 const BLOCK_SHIFT: usize = 3;
 const BLOCK: usize = 1 << BLOCK_SHIFT;
 
@@ -770,23 +834,8 @@ impl<'a> Geometry<'a> {
         let slices = volume.num_slices.max(1) as usize;
         let nominal = volume.nominal_slice_spacing_mm();
         let slice_spacing = if nominal > 0.0 { nominal } else { 1.0 };
-        let z_lut = if volume.has_irregular_spacing() {
-            let entries = (slices - 1) * Z_LUT_SUBDIVISIONS + 1;
-            let first = volume.slice_zs[0];
-            Some(
-                (0..entries)
-                    .map(|index| {
-                        let uniform = index as f64 / Z_LUT_SUBDIVISIONS as f64;
-                        let z = first + uniform * slice_spacing;
-                        fractional_slice_index(&volume.slice_zs, z)
-                            .unwrap_or(uniform)
-                            .clamp(0.0, (slices - 1) as f64) as f32
-                    })
-                    .collect(),
-            )
-        } else {
-            None
-        };
+        let irregular = (volume.has_irregular_spacing() && slices >= 3)
+            .then(|| SlicePositions::new(&volume.slice_zs, slice_spacing));
         Self {
             samples: &volume.samples,
             cols: volume.cols.max(1) as usize,
@@ -799,7 +848,7 @@ impl<'a> Geometry<'a> {
             col_spacing: volume.col_spacing_mm,
             row_spacing: volume.row_spacing_mm,
             slice_spacing,
-            z_lut,
+            irregular,
         }
     }
 
@@ -848,8 +897,18 @@ impl<'a> Geometry<'a> {
         ];
         if let Some(crop) = crop {
             for axis in 0..3 {
-                low[axis] = low[axis].max(crop[axis * 2] - 0.5);
-                high[axis] = high[axis].min(crop[axis * 2 + 1] + 0.5);
+                let (mut crop_low, mut crop_high) =
+                    (crop[axis * 2] - 0.5, crop[axis * 2 + 1] + 0.5);
+                if axis == 2 {
+                    // The crop's slice range is in real slice indices; the box is in uniform
+                    // coordinates, which only coincide on a uniformly spaced stack.
+                    if let Some(positions) = &self.irregular {
+                        crop_low = positions.uniform_coordinate(crop_low);
+                        crop_high = positions.uniform_coordinate(crop_high);
+                    }
+                }
+                low[axis] = low[axis].max(crop_low);
+                high[axis] = high[axis].min(crop_high);
                 if !(low[axis] < high[axis]) {
                     let (name, size) = match axis {
                         0 => ("column", self.cols),
@@ -897,15 +956,9 @@ impl<'a> Geometry<'a> {
     /// Maps a uniform slice coordinate to the real fractional slice index.
     #[inline(always)]
     fn real_slice(&self, z: f32) -> f32 {
-        match &self.z_lut {
+        match &self.irregular {
             None => z,
-            Some(lut) => {
-                let position = (z * Z_LUT_SUBDIVISIONS as f32).max(0.0);
-                let index = (position as usize).min(lut.len() - 1);
-                let next = (index + 1).min(lut.len() - 1);
-                let t = position - index as f32;
-                lut[index] + (lut[next] - lut[index]) * t
-            }
+            Some(positions) => positions.real_index(z),
         }
     }
 
@@ -1221,7 +1274,7 @@ fn steps_to_leave_block(base: [usize; 3], position: [f32; 3], step: [f32; 3]) ->
 fn cast_projection(caster: &Caster<'_>, blocks: &BlockGrid, ray: &Ray) -> Option<f32> {
     let geometry = &caster.geometry;
     let nearest = caster.params.interpolation == Interpolation::Nearest;
-    let can_jump = geometry.z_lut.is_none();
+    let can_jump = geometry.irregular.is_none();
     let [x0, y0, z0] = ray.start;
     let [dx, dy, dz] = ray.step;
     let mode = caster.params.mode;
@@ -1290,7 +1343,7 @@ fn cast_composite(
     let nearest = caster.params.interpolation == Interpolation::Nearest;
     let shading = caster.params.shading;
     let light = scale3(ray.direction, -1.0);
-    let can_jump = geometry.z_lut.is_none();
+    let can_jump = geometry.irregular.is_none();
     let [x0, y0, z0] = ray.start;
     let [dx, dy, dz] = ray.step;
     let mut color = [0.0f32; 3];
