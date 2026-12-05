@@ -6785,7 +6785,8 @@ mod tests {
         // overlays (and, for --vr, --region and the per-frame/LUT/WSI flags) would be dropped
         // silently - and an unredacted image written. Every one must fail before rendering.
         let paths = write_synthetic_ct_series_for_cli(4, 1.0);
-        let vr_cases: Vec<(&str, Box<dyn Fn(&mut Cli)>)> = vec![
+        type SetFlag = Box<dyn Fn(&mut Cli)>;
+        let vr_cases: Vec<(&str, SetFlag)> = vec![
             (
                 "--redact-box",
                 Box::new(|c: &mut Cli| c.redact_box = vec!["0,0,10,10".into()]),
