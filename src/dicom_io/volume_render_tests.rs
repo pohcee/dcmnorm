@@ -936,3 +936,35 @@ fn an_explicit_window_maps_projections_strictly() {
     assert_eq!(auto.iter().min(), Some(&0));
     assert_eq!(auto.iter().max(), Some(&255));
 }
+
+#[test]
+fn a_voxel_crop_outside_the_volume_is_rejected() {
+    // 16 columns x 4 rows x 8 slices, every voxel bright.
+    let volume = Grid::axial(16, 4, 8, [1.0, 1.0, 1.0]).build("CT", |_| 1000.0);
+    let empty = VolumeRenderOptions {
+        crop_voxels: Some([0.0, 15.0, 5.0, 6.0, 0.0, 7.0]),
+        ..options("mip")
+    };
+    let error = resolve_volume_render_params(&volume, &empty).unwrap_err();
+    assert!(
+        matches!(error, VolumeRenderError::InvalidOptions(_)) && error.to_string().contains("crop"),
+        "{error}"
+    );
+    // Caller-built parameters with the same crop are rejected at render time too.
+    let mut params = resolve_volume_render_params(&volume, &options("mip")).unwrap();
+    params.crop_voxels = Some([0.0, 15.0, 5.0, 6.0, 0.0, 7.0]);
+    assert!(render_volume_values(&volume, &params).is_err());
+    assert!(render_volume_pixels(&volume, &params).is_err());
+    params.mode = VolumeRenderMode::Composite;
+    params.transfer_function = Some(TransferFunction::parse("0:255,255,255,1").unwrap());
+    assert!(render_volume_pixels(&volume, &params).is_err());
+
+    // A crop that only partly overlaps renders its intersection.
+    let partial = VolumeRenderOptions {
+        crop_voxels: Some([-4.0, 3.0, 2.0, 10.0, 0.0, 7.0]),
+        ..options("mip")
+    };
+    let params = resolve_volume_render_params(&volume, &partial).unwrap();
+    let values = render_volume_values(&volume, &params).unwrap();
+    assert!(values.iter().any(|&value| value > 999.0));
+}

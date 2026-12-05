@@ -638,7 +638,7 @@ pub fn resolve_volume_render_params(
     }
 
     let geometry = Geometry::new(volume);
-    let (box_low, box_high) = geometry.clip_box(options.crop_voxels.as_ref());
+    let (box_low, box_high) = geometry.clip_box(options.crop_voxels.as_ref())?;
     let corners = geometry.box_corners_world(box_low, box_high, options.crop_mm.as_ref());
 
     let center = match options.center {
@@ -836,8 +836,10 @@ impl<'a> Geometry<'a> {
     }
 
     /// The renderable box in (uniform) voxel-index space: every voxel's footprint (half a voxel
-    /// beyond the outer voxel centers), tightened by the voxel crop box.
-    fn clip_box(&self, crop: Option<&[f64; 6]>) -> (Vec3, Vec3) {
+    /// beyond the outer voxel centers), tightened by the voxel crop box. A crop box that misses
+    /// the volume on any axis is an error (it would otherwise leave reversed bounds that render
+    /// clamped edge voxels); one that partly overlaps keeps the intersection.
+    fn clip_box(&self, crop: Option<&[f64; 6]>) -> Result<(Vec3, Vec3), VolumeRenderError> {
         let mut low: Vec3 = [-0.5; 3];
         let mut high = [
             self.cols as f64 - 0.5,
@@ -848,9 +850,22 @@ impl<'a> Geometry<'a> {
             for axis in 0..3 {
                 low[axis] = low[axis].max(crop[axis * 2] - 0.5);
                 high[axis] = high[axis].min(crop[axis * 2 + 1] + 0.5);
+                if !(low[axis] < high[axis]) {
+                    let (name, size) = match axis {
+                        0 => ("column", self.cols),
+                        1 => ("row", self.rows),
+                        _ => ("slice", self.slices),
+                    };
+                    return Err(invalid(format!(
+                        "the voxel crop box's {name} range {}..{} does not overlap the volume's {size} {name}s (0..{})",
+                        crop[axis * 2],
+                        crop[axis * 2 + 1],
+                        size.saturating_sub(1)
+                    )));
+                }
             }
         }
-        (low, high)
+        Ok((low, high))
     }
 
     /// World corners of the index box, clamped into the millimeter crop box when given (used for
@@ -1058,9 +1073,9 @@ struct Caster<'a> {
 }
 
 impl<'a> Caster<'a> {
-    fn new(volume: &'a Volume, params: &'a VolumeRenderParams) -> Self {
+    fn new(volume: &'a Volume, params: &'a VolumeRenderParams) -> Result<Self, VolumeRenderError> {
         let geometry = Geometry::new(volume);
-        let (box_low, box_high) = geometry.clip_box(params.crop_voxels.as_ref());
+        let (box_low, box_high) = geometry.clip_box(params.crop_voxels.as_ref())?;
         let row_dir = normalize3(params.row_dir);
         // Re-orthogonalize col against row so a slightly skewed caller basis still works.
         let col_dir = normalize3(sub3(
@@ -1073,7 +1088,7 @@ impl<'a> Caster<'a> {
             let distance = half_height / (fov.to_radians() / 2.0).tan();
             sub3(params.center, scale3(view_dir, distance))
         });
-        Self {
+        Ok(Self {
             geometry,
             params,
             box_low,
@@ -1082,7 +1097,7 @@ impl<'a> Caster<'a> {
             row_dir,
             col_dir,
             eye,
-        }
+        })
     }
 
     fn ray(&self, px: usize, py: usize) -> Option<Ray> {
@@ -1382,7 +1397,7 @@ pub fn render_volume_values(
             "composite volume rendering produces colors, not values; use render_volume_pixels",
         ));
     }
-    let caster = Caster::new(volume, params);
+    let caster = Caster::new(volume, params)?;
     let blocks = BlockGrid::new(&caster.geometry);
     let values: Vec<f32> = for_each_pixel(
         params.output_width as usize,
@@ -1480,7 +1495,7 @@ pub fn render_volume_pixels(
         .transfer_function
         .clone()
         .unwrap_or_else(|| TransferFunction::default_for_modality(volume.modality.as_deref()));
-    let caster = Caster::new(volume, params);
+    let caster = Caster::new(volume, params)?;
     let blocks = BlockGrid::new(&caster.geometry);
     let (data_min, data_max) = blocks.value_range();
     let lut = TransferLut::new(
