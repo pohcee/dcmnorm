@@ -207,6 +207,75 @@ fn region_crops_raw_stored_pixel_output() {
 }
 
 #[test]
+fn region_crops_planar_raw_output_plane_by_plane() {
+    // rgb_planar.dcm and rgb_interleaved.dcm hold the same 256x120 RGB image; Raw output is the
+    // stored bytes, so it keeps each file's own layout (R plane, G plane, B plane vs RGBRGB...).
+    let planar = read_dicom_file(fixture("rgb_planar.dcm")).unwrap();
+    let interleaved = read_dicom_file(fixture("rgb_interleaved.dcm")).unwrap();
+    let region = Region::new(17, 9, 40, 30);
+    let options = with_region(region);
+    let planar_crop = render_dicom_frame(&planar, RenderOutputFormat::Raw, &options).unwrap();
+    let interleaved_crop =
+        render_dicom_frame(&interleaved, RenderOutputFormat::Raw, &options).unwrap();
+    assert_eq!((planar_crop.width, planar_crop.height), (40, 30));
+    assert_eq!(planar_crop.bytes.len(), 40 * 30 * 3);
+    let plane = 40 * 30;
+    for pixel in 0..plane {
+        for sample in 0..3 {
+            assert_eq!(
+                planar_crop.bytes[sample * plane + pixel],
+                interleaved_crop.bytes[pixel * 3 + sample],
+                "pixel {pixel} sample {sample}"
+            );
+        }
+    }
+    // And the planar crop is the matching sub-rectangle of each full plane.
+    let full = render_dicom_frame(&planar, RenderOutputFormat::Raw, &Default::default()).unwrap();
+    let full_plane = 256 * 120;
+    let mut expected = Vec::new();
+    for sample in 0..3 {
+        for row in 9..39usize {
+            let start = sample * full_plane + row * 256 + 17;
+            expected.extend_from_slice(&full.bytes[start..start + 40]);
+        }
+    }
+    assert_eq!(planar_crop.bytes, expected);
+}
+
+#[test]
+fn region_crop_rejects_a_rendered_buffer_shorter_than_its_dimensions() {
+    use super::region::crop_rendered_frame;
+    use super::render::RenderedFramePixels;
+    // 3x1 RGB needs 9 bytes; only 6 are present.
+    let frame = RenderedFramePixels {
+        width: 3,
+        height: 1,
+        samples_per_pixel: 3,
+        bytes: vec![0; 6],
+    };
+    let error = crop_rendered_frame(frame, Some(&Region::new(2, 0, 1, 1))).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            RenderError::InvalidPixelDataLength {
+                expected: 9,
+                actual: 6
+            }
+        ),
+        "{error}"
+    );
+    // A consistent buffer still crops.
+    let frame = RenderedFramePixels {
+        width: 3,
+        height: 1,
+        samples_per_pixel: 3,
+        bytes: (0..9).collect(),
+    };
+    let cropped = crop_rendered_frame(frame, Some(&Region::new(2, 0, 1, 1))).unwrap();
+    assert_eq!(cropped.bytes, vec![6, 7, 8]);
+}
+
+#[test]
 fn region_applies_to_one_frame_of_a_multi_frame_image_and_to_every_frame() {
     // wsi.dcm: 96 JPEG Baseline frames of 240x240.
     let object = read_dicom_file(fixture("wsi.dcm")).unwrap();

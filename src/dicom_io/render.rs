@@ -258,6 +258,7 @@ fn render_dicom_frames_impl(
                     selected_overlay_index: None,
                 },
                 options.region.as_ref(),
+                metadata.planar_configuration == 1,
             )?]);
         }
 
@@ -304,6 +305,7 @@ fn render_dicom_frames_impl(
                 selected_overlay_index: None,
             },
             options.region.as_ref(),
+            metadata.planar_configuration == 1,
         )?]);
     }
 
@@ -359,6 +361,7 @@ pub fn render_all_dicom_frames(
                     selected_overlay_index: None,
                 },
                 options.region.as_ref(),
+                metadata.planar_configuration == 1,
             )?);
         }
         return Ok(frames);
