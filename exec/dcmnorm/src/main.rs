@@ -26,8 +26,8 @@ use dcmnorm::dicom_io::{
 };
 // Volume rendering (--vr), kept in its own import list.
 use dcmnorm::dicom_io::{
-    orbit_basis, parse_on_off, render_volume, resolve_volume_render_params, VolumeRenderError,
-    VolumeRenderOptions, VolumeRenderParams,
+    orbit_basis, parse_on_off, render_volume, resolve_turntable_volume_render_params,
+    resolve_volume_render_params, VolumeRenderError, VolumeRenderOptions, VolumeRenderParams,
 };
 use dcmnorm::perf;
 use dcmnorm::remove_private_tags_inplace;
@@ -3105,6 +3105,15 @@ fn run_mpr(
         ("--render-all-frames", cli.render_all_frames),
         ("--render-fps", cli.render_fps.is_some()),
         ("--scale-max-size", cli.scale_max_size.is_some()),
+        // Reformatted output never runs the 2D render pipeline, so these would be dropped
+        // silently - for redaction, writing the plane unredacted.
+        ("--redact-box", !cli.redact_box.is_empty()),
+        ("--redact-color", cli.redact_color.is_some()),
+        ("--pad", cli.pad),
+        ("--pad-color", cli.pad_color.is_some()),
+        ("--no-overlays", cli.no_overlays),
+        ("--overlay-index", cli.overlay_index.is_some()),
+        ("--overlay-color", cli.overlay_color.is_some()),
     ] {
         if present {
             return Err(io::Error::new(
@@ -3651,6 +3660,26 @@ fn run_vr(
         ("--scale-max-size", cli.scale_max_size.is_some()),
         ("--texture-max-dim", cli.texture_max_dim.is_some()),
         ("--texture-compression", cli.texture_compression.is_some()),
+        // The 2D render pipeline's options never reach a volume rendering. Redaction above all
+        // must not be dropped silently: the output would be written unredacted.
+        ("--redact-box", !cli.redact_box.is_empty()),
+        ("--redact-color", cli.redact_color.is_some()),
+        ("--pad", cli.pad),
+        ("--pad-color", cli.pad_color.is_some()),
+        ("--no-overlays", cli.no_overlays),
+        ("--overlay-index", cli.overlay_index.is_some()),
+        ("--overlay-color", cli.overlay_color.is_some()),
+        ("--region", cli.region.is_some()),
+        ("--render-frame", cli.render_frame != 0),
+        ("--no-modality-lut", cli.no_modality_lut),
+        ("--no-voi-lut", cli.no_voi_lut),
+        ("--no-icc-profile", cli.no_icc_profile),
+        ("--wsi", cli.wsi),
+        ("--wsi-level", cli.wsi_level.is_some()),
+        ("--wsi-focal-plane", cli.wsi_focal_plane.is_some()),
+        ("--wsi-optical-path", cli.wsi_optical_path.is_some()),
+        ("--wsi-background", cli.wsi_background.is_some()),
+        ("--no-wsi-stitch", cli.no_wsi_stitch),
     ] {
         if present {
             return Err(io::Error::new(
@@ -3716,7 +3745,15 @@ fn run_vr(
     );
     let invalid_input =
         |error: VolumeRenderError| io::Error::new(ErrorKind::InvalidInput, error.to_string());
-    let params = resolve_volume_render_params(&volume, &options).map_err(invalid_input)?;
+    // A turntable's default framing fits the volume at every orbit angle, and is reused for
+    // every frame (explicit --output-width/--output-height, --vr-spacing and --vr-zoom stay as
+    // given).
+    let params = if turntable_frames > 0 {
+        resolve_turntable_volume_render_params(&volume, &options)
+    } else {
+        resolve_volume_render_params(&volume, &options)
+    }
+    .map_err(invalid_input)?;
     verbose_log(
         cli,
         format!(
@@ -4322,6 +4359,14 @@ fn parse_redact_color(s: &str) -> Result<[u8; 3], io::Error> {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
                 format!("invalid --redact-color value '{s}'; hex color must be #RRGGBB"),
+            ));
+        }
+        // Six ASCII hex digits before slicing: a multi-byte character would otherwise make the
+        // byte ranges below split it (a panic), and from_str_radix alone accepts a '+' sign.
+        if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("invalid --redact-color value '{s}'; not a valid hex color"),
             ));
         }
         let r = u8::from_str_radix(&hex[0..2], 16).map_err(|_| {
@@ -6763,6 +6808,162 @@ mod tests {
         }
         for path in paths.iter().chain([&full_output, &region_output]) {
             fs::remove_file(path).ok();
+        }
+    }
+
+    #[test]
+    fn run_vr_and_run_mpr_reject_render_only_flags_instead_of_ignoring_them() {
+        // Volume rendering and MPR never run the 2D render pipeline, so redaction, padding,
+        // overlays (and, for --vr, --region and the per-frame/LUT/WSI flags) would be dropped
+        // silently - and an unredacted image written. Every one must fail before rendering.
+        let paths = write_synthetic_ct_series_for_cli(4, 1.0);
+        type SetFlag = Box<dyn Fn(&mut Cli)>;
+        let vr_cases: Vec<(&str, SetFlag)> = vec![
+            (
+                "--redact-box",
+                Box::new(|c: &mut Cli| c.redact_box = vec!["0,0,10,10".into()]),
+            ),
+            (
+                "--redact-color",
+                Box::new(|c: &mut Cli| c.redact_color = Some("#ff0000".into())),
+            ),
+            ("--pad", Box::new(|c: &mut Cli| c.pad = true)),
+            (
+                "--pad-color",
+                Box::new(|c: &mut Cli| c.pad_color = Some("#ff0000".into())),
+            ),
+            (
+                "--no-overlays",
+                Box::new(|c: &mut Cli| c.no_overlays = true),
+            ),
+            (
+                "--overlay-index",
+                Box::new(|c: &mut Cli| c.overlay_index = Some(0)),
+            ),
+            (
+                "--overlay-color",
+                Box::new(|c: &mut Cli| c.overlay_color = Some("#ff0000".into())),
+            ),
+            (
+                "--region",
+                Box::new(|c: &mut Cli| c.region = Some("0,0,8,8".into())),
+            ),
+            ("--render-frame", Box::new(|c: &mut Cli| c.render_frame = 1)),
+            ("--wsi-level", Box::new(|c: &mut Cli| c.wsi_level = Some(0))),
+            (
+                "--no-modality-lut",
+                Box::new(|c: &mut Cli| c.no_modality_lut = true),
+            ),
+            ("--no-voi-lut", Box::new(|c: &mut Cli| c.no_voi_lut = true)),
+            (
+                "--no-icc-profile",
+                Box::new(|c: &mut Cli| c.no_icc_profile = true),
+            ),
+        ];
+        for (flag, set) in &vr_cases {
+            let output_path = temp_output_path("vr-reject").with_extension("png");
+            let mut cli = base_cli();
+            cli.vr = Some("mip".to_string());
+            set(&mut cli);
+            let error = run_vr(&cli, &paths, &output_path)
+                .expect_err(flag)
+                .to_string();
+            assert!(error.contains("not valid with --vr"), "{flag}: {error}");
+            assert!(!output_path.exists(), "{flag}: wrote output");
+        }
+        for (flag, set) in vr_cases.iter().take(7) {
+            let output_path = temp_output_path("mpr-reject").with_extension("png");
+            let mut cli = base_cli();
+            cli.mpr = Some("axial".to_string());
+            set(&mut cli);
+            let error = run_mpr(&cli, &paths, &output_path)
+                .expect_err(flag)
+                .to_string();
+            assert!(error.contains("not valid with --mpr"), "{flag}: {error}");
+            assert!(!output_path.exists(), "{flag}: wrote output");
+        }
+        for path in &paths {
+            fs::remove_file(path).ok();
+        }
+    }
+
+    #[test]
+    fn run_vr_turntable_default_framing_fits_the_side_view() {
+        // 512 x 512 pixels at 1.0 mm (rows, along y) x 0.1 mm (columns, along x): 512 mm deep
+        // front to back but only 51.2 mm wide, so the anterior view is narrow and the 90 degree
+        // side view long.
+        let paths = write_synthetic_ct_series_for_cli(6, 1.0);
+        for path in &paths {
+            let mut object = read_dicom_file(path).unwrap();
+            object.put(DataElement::new(
+                tags::PIXEL_SPACING,
+                VR::DS,
+                PrimitiveValue::from("1.0\\0.1"),
+            ));
+            write_dicom_file(&mut object, path).unwrap();
+        }
+        let output_path = temp_output_path("vr-turntable-framing").with_extension("png");
+        let mut cli = base_cli();
+        cli.vr = Some("composite".to_string());
+        // Opaque white wherever there is volume; misses stay the black background.
+        cli.vr_tf = Some("-5000:255,255,255,1".to_string());
+        cli.vr_shading = Some("off".to_string());
+        cli.vr_spacing = Some(2.0);
+        cli.vr_step = Some(2.0);
+        cli.vr_turntable = Some(4);
+        run_vr(&cli, &paths, &output_path).unwrap();
+        let frames: Vec<_> = (1..=4)
+            .map(|frame| {
+                let path = frame_output_path(&output_path, frame).unwrap();
+                let image = image::open(&path).unwrap().to_rgb8();
+                fs::remove_file(path).ok();
+                image
+            })
+            .collect();
+        // One framing for every frame, wide enough for the side view.
+        assert!(frames
+            .iter()
+            .all(|frame| frame.dimensions() == frames[0].dimensions()));
+        let side = &frames[1];
+        let (width, height) = side.dimensions();
+        assert!(width >= 256, "{width}");
+        let middle = height / 2;
+        let lit = (0..width)
+            .filter(|&x| side.get_pixel(x, middle).0[0] > 128)
+            .count();
+        assert!(lit >= 250, "side view shows only {lit} of ~256 columns");
+        for y in 0..height {
+            assert_eq!(
+                side.get_pixel(0, y).0,
+                [0, 0, 0],
+                "clipped at the left edge"
+            );
+        }
+        for path in &paths {
+            fs::remove_file(path).ok();
+        }
+    }
+
+    #[test]
+    fn parse_redact_color_rejects_non_ascii_and_signed_hex_without_panicking() {
+        assert_eq!(
+            super::parse_redact_color("#1A2b3C").unwrap(),
+            [0x1a, 0x2b, 0x3c]
+        );
+        assert_eq!(super::parse_redact_color("10,20,30").unwrap(), [10, 20, 30]);
+        // Six bytes but not six ASCII hex digits: 'é' is two bytes, so byte slicing would split
+        // it; '+' is accepted by from_str_radix.
+        for bad in [
+            "#1\u{e9}000",
+            "#\u{e9}\u{e9}\u{e9}",
+            "#+f+f+f",
+            "#12345g",
+            "#12345",
+            "#1234567",
+        ] {
+            let error = super::parse_redact_color(bad).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{bad}");
+            assert!(error.to_string().contains("hex color"), "{bad}: {error}");
         }
     }
 }

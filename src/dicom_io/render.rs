@@ -2220,8 +2220,10 @@ fn apply_voi_lut(values: &[f64], lut: &Lut) -> Vec<u8> {
         .collect()
 }
 
-// pub(crate): also used by dicom_io::volume to window a reformatted plane's interpolated values.
-pub(crate) fn apply_voi_window(values: &[f64], center: Option<f64>, width: Option<f64>) -> Vec<u8> {
+/// Windows a 2D frame's values with a window that may come from the file itself: a window that
+/// barely overlaps the data falls back to min/max normalization. MPR and volume rendering, whose
+/// windows only ever come from the caller, use [`apply_explicit_window`] instead.
+fn apply_voi_window(values: &[f64], center: Option<f64>, width: Option<f64>) -> Vec<u8> {
     let (Some(center), Some(width)) = (center, width) else {
         return normalize_to_u8(values);
     };
@@ -2233,8 +2235,6 @@ pub(crate) fn apply_voi_window(values: &[f64], center: Option<f64>, width: Optio
     let min_value = values.iter().copied().fold(f64::INFINITY, f64::min);
     let max_value = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
 
-    let mut rendered = Vec::with_capacity(values.len());
-    let denominator = (width - 1.0).max(1.0);
     let lower = center - 0.5 - (width - 1.0) / 2.0;
     let upper = center - 0.5 + (width - 1.0) / 2.0;
 
@@ -2260,6 +2260,32 @@ pub(crate) fn apply_voi_window(values: &[f64], center: Option<f64>, width: Optio
         return normalize_to_u8(values);
     }
 
+    map_window_strict(values, center, width)
+}
+
+/// Like [`apply_voi_window`], but a window the caller gave explicitly (an MPR reformat's or a
+/// volume projection's `window_center`/`window_width`) is applied exactly as given - values below
+/// it map to 0 and above it to 255 - with none of the fallbacks `apply_voi_window` uses to rescue
+/// a bad window read from a file. Without a window the values span their own min..max range, as
+/// before. This keeps a region of a plane identical to the same crop of the full plane, and a
+/// window above every projected value black.
+pub(crate) fn apply_explicit_window(
+    values: &[f64],
+    center: Option<f64>,
+    width: Option<f64>,
+) -> Vec<u8> {
+    match (center, width) {
+        (Some(center), Some(width)) => map_window_strict(values, center, width),
+        _ => normalize_to_u8(values),
+    }
+}
+
+/// The linear VOI window function (DICOM PS3.3 C.11.2.1.2.1), mapped to 8 bits.
+fn map_window_strict(values: &[f64], center: f64, width: f64) -> Vec<u8> {
+    let mut rendered = Vec::with_capacity(values.len());
+    let denominator = (width - 1.0).max(1.0);
+    let lower = center - 0.5 - (width - 1.0) / 2.0;
+    let upper = center - 0.5 + (width - 1.0) / 2.0;
     for value in values {
         let mapped = if *value <= lower {
             0.0
