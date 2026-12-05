@@ -26,8 +26,8 @@ use dcmnorm::dicom_io::{
 };
 // Volume rendering (--vr), kept in its own import list.
 use dcmnorm::dicom_io::{
-    orbit_basis, parse_on_off, render_volume, resolve_volume_render_params, VolumeRenderError,
-    VolumeRenderOptions, VolumeRenderParams,
+    orbit_basis, parse_on_off, render_volume, resolve_turntable_volume_render_params,
+    resolve_volume_render_params, VolumeRenderError, VolumeRenderOptions, VolumeRenderParams,
 };
 use dcmnorm::perf;
 use dcmnorm::remove_private_tags_inplace;
@@ -3745,7 +3745,15 @@ fn run_vr(
     );
     let invalid_input =
         |error: VolumeRenderError| io::Error::new(ErrorKind::InvalidInput, error.to_string());
-    let params = resolve_volume_render_params(&volume, &options).map_err(invalid_input)?;
+    // A turntable's default framing fits the volume at every orbit angle, and is reused for
+    // every frame (explicit --output-width/--output-height, --vr-spacing and --vr-zoom stay as
+    // given).
+    let params = if turntable_frames > 0 {
+        resolve_turntable_volume_render_params(&volume, &options)
+    } else {
+        resolve_volume_render_params(&volume, &options)
+    }
+    .map_err(invalid_input)?;
     verbose_log(
         cli,
         format!(
@@ -6832,6 +6840,63 @@ mod tests {
                 .to_string();
             assert!(error.contains("not valid with --mpr"), "{flag}: {error}");
             assert!(!output_path.exists(), "{flag}: wrote output");
+        }
+        for path in &paths {
+            fs::remove_file(path).ok();
+        }
+    }
+
+    #[test]
+    fn run_vr_turntable_default_framing_fits_the_side_view() {
+        // 512 x 512 pixels at 1.0 mm (rows, along y) x 0.1 mm (columns, along x): 512 mm deep
+        // front to back but only 51.2 mm wide, so the anterior view is narrow and the 90 degree
+        // side view long.
+        let paths = write_synthetic_ct_series_for_cli(6, 1.0);
+        for path in &paths {
+            let mut object = read_dicom_file(path).unwrap();
+            object.put(DataElement::new(
+                tags::PIXEL_SPACING,
+                VR::DS,
+                PrimitiveValue::from("1.0\\0.1"),
+            ));
+            write_dicom_file(&mut object, path).unwrap();
+        }
+        let output_path = temp_output_path("vr-turntable-framing").with_extension("png");
+        let mut cli = base_cli();
+        cli.vr = Some("composite".to_string());
+        // Opaque white wherever there is volume; misses stay the black background.
+        cli.vr_tf = Some("-5000:255,255,255,1".to_string());
+        cli.vr_shading = Some("off".to_string());
+        cli.vr_spacing = Some(2.0);
+        cli.vr_step = Some(2.0);
+        cli.vr_turntable = Some(4);
+        run_vr(&cli, &paths, &output_path).unwrap();
+        let frames: Vec<_> = (1..=4)
+            .map(|frame| {
+                let path = frame_output_path(&output_path, frame).unwrap();
+                let image = image::open(&path).unwrap().to_rgb8();
+                fs::remove_file(path).ok();
+                image
+            })
+            .collect();
+        // One framing for every frame, wide enough for the side view.
+        assert!(frames
+            .iter()
+            .all(|frame| frame.dimensions() == frames[0].dimensions()));
+        let side = &frames[1];
+        let (width, height) = side.dimensions();
+        assert!(width >= 256, "{width}");
+        let middle = height / 2;
+        let lit = (0..width)
+            .filter(|&x| side.get_pixel(x, middle).0[0] > 128)
+            .count();
+        assert!(lit >= 250, "side view shows only {lit} of ~256 columns");
+        for y in 0..height {
+            assert_eq!(
+                side.get_pixel(0, y).0,
+                [0, 0, 0],
+                "clipped at the left edge"
+            );
         }
         for path in &paths {
             fs::remove_file(path).ok();
