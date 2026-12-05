@@ -799,8 +799,8 @@ struct Canvas {
     /// k == 1: final pixels, background-filled, tiles copied in (later tiles win).
     direct: Vec<u8>,
     /// k > 1: per-sample sums and per-pixel contribution counts.
-    sums: Vec<u32>,
-    counts: Vec<u32>,
+    sums: Vec<u64>,
+    counts: Vec<u64>,
 }
 
 impl Canvas {
@@ -820,7 +820,7 @@ impl Canvas {
             }
             (direct, Vec::new(), Vec::new())
         } else {
-            (Vec::new(), vec![0u32; pixels * samples], vec![0u32; pixels])
+            (Vec::new(), vec![0u64; pixels * samples], vec![0u64; pixels])
         };
         Self {
             region,
@@ -872,7 +872,7 @@ impl Canvas {
                 let pixel = dy * self.width as usize + dx;
                 let src = src_row + (gx - tile.column) as usize * samples;
                 for sample in 0..samples {
-                    self.sums[pixel * samples + sample] += u32::from(tile.bytes[src + sample]);
+                    self.sums[pixel * samples + sample] += u64::from(tile.bytes[src + sample]);
                 }
                 self.counts[pixel] += 1;
             }
@@ -887,19 +887,21 @@ impl Canvas {
             let k = self.k;
             let mut bytes =
                 Vec::with_capacity(self.width as usize * self.height as usize * samples);
+            // A bin covers up to k x k source pixels (k is a u32, so that is up to ~2^64), so
+            // the background term and rounding are done in u128.
             for dy in 0..self.height {
                 let rows = k.min(self.region.height - dy * k);
                 for dx in 0..self.width {
                     let columns = k.min(self.region.width - dx * k);
-                    let expected = rows * columns;
-                    let pixel = (dy * self.width + dx) as usize;
-                    let count = self.counts[pixel];
+                    let expected = u128::from(rows) * u128::from(columns);
+                    let pixel = dy as usize * self.width as usize + dx as usize;
+                    let count = u128::from(self.counts[pixel]);
                     // Uncovered source pixels count as background.
                     let missing = expected.saturating_sub(count);
                     let total = count.max(expected).max(1);
                     for sample in 0..samples {
-                        let sum = self.sums[pixel * samples + sample]
-                            + missing * u32::from(self.background[sample]);
+                        let sum = u128::from(self.sums[pixel * samples + sample])
+                            + missing * u128::from(self.background[sample]);
                         bytes.push(((sum + total / 2) / total) as u8);
                     }
                 }

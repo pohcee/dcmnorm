@@ -857,3 +857,71 @@ fn wsi_rejects_mixed_series_and_bad_level() {
     .unwrap_err();
     assert!(error.to_string().contains("level 3"), "{error}");
 }
+
+/// sparse_native.dcm with its TotalPixelMatrix enlarged to `size` x `size`: the same 13 tiles
+/// in the top-left corner of a mostly empty (background) slide.
+fn enlarged_sparse_slide(size: u32) -> dcmnorm_object::DefaultDicomObject {
+    use dcmnorm_core::{DataElement, PrimitiveValue, VR};
+    use dcmnorm_dictionary::tags;
+    let mut object = read_dicom_file(synth("sparse_native.dcm")).unwrap();
+    for tag in [
+        tags::TOTAL_PIXEL_MATRIX_COLUMNS,
+        tags::TOTAL_PIXEL_MATRIX_ROWS,
+    ] {
+        object.put(DataElement::new(tag, VR::UL, PrimitiveValue::from(size)));
+    }
+    object
+}
+
+#[test]
+fn wsi_huge_mostly_background_bins_do_not_overflow_the_box_average() {
+    // A 20000x20000 slide downsampled to 4x4 averages 5000x5000 = 25M source pixels into each
+    // output pixel: 25M x 255 is far past u32::MAX.
+    let object = enlarged_sparse_slide(20_000);
+    let output = wsi_raw(
+        &[&object],
+        &WsiRenderOptions {
+            render: RenderPipelineOptions {
+                output_width: Some(4),
+                output_height: Some(4),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    assert_eq!((output.frame.width, output.frame.height), (4, 4));
+    assert_eq!(output.frame.samples_per_pixel, 3);
+    // Every bin but the top-left holds only background.
+    for y in 0..4 {
+        for x in 0..4 {
+            if (x, y) != (0, 0) {
+                assert_eq!(pixel(&output.frame, x, y), [255, 255, 255], "bin ({x},{y})");
+            }
+        }
+    }
+    // The top-left bin: the 640x384 tile grid at full resolution, background elsewhere.
+    let corner = wsi_raw(
+        &[&object],
+        &WsiRenderOptions {
+            render: with_region(Region::new(0, 0, 640, 384)),
+            ..Default::default()
+        },
+    );
+    assert_eq!((corner.frame.width, corner.frame.height), (640, 384));
+    let bin = 5000u64 * 5000;
+    let covered = 640u64 * 384;
+    for channel in 0..3 {
+        let sum: u64 = corner.frame.bytes[channel..]
+            .iter()
+            .step_by(3)
+            .map(|&value| u64::from(value))
+            .sum::<u64>()
+            + (bin - covered) * 255;
+        let expected = ((sum + bin / 2) / bin) as u8;
+        let actual = pixel(&output.frame, 0, 0)[channel];
+        assert!(
+            actual.abs_diff(expected) <= 1,
+            "channel {channel}: {actual} vs {expected}"
+        );
+    }
+}
