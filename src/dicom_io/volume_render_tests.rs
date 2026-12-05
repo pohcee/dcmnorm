@@ -1034,3 +1034,36 @@ fn a_slice_crop_on_an_irregular_stack_uses_real_slice_positions() {
         .fold(f32::NEG_INFINITY, f32::max);
     assert!(max > 990.0, "{max}");
 }
+
+#[test]
+fn sample_steps_and_output_sizes_beyond_the_work_budget_are_rejected() {
+    let volume = Grid::axial(16, 16, 16, [1.0, 1.0, 1.0]).build("CT", |_| 0.0);
+    // A tiny positive step would overflow the per-ray sample count.
+    let tiny = VolumeRenderOptions {
+        step_mm: Some(1e-20),
+        ..options("average")
+    };
+    let error = resolve_volume_render_params(&volume, &tiny).unwrap_err();
+    assert!(error.to_string().contains("sample step"), "{error}");
+    let mut params = resolve_volume_render_params(&volume, &options("average")).unwrap();
+    params.step_mm = 1e-20;
+    assert!(render_volume_values(&volume, &params).is_err());
+    // A fine but sane step still renders.
+    params.step_mm = 0.01;
+    assert!(render_volume_values(&volume, &params).is_ok());
+
+    // An output far above the pixel budget fails cleanly instead of allocating gigabytes.
+    let huge = VolumeRenderOptions {
+        output_width: Some(32768),
+        output_height: Some(32768),
+        ..options("composite")
+    };
+    let error = resolve_volume_render_params(&volume, &huge).unwrap_err();
+    assert!(error.to_string().contains("pixels"), "{error}");
+    let mut params = resolve_volume_render_params(&volume, &options("composite")).unwrap();
+    params.output_width = 32768;
+    params.output_height = 32768;
+    assert!(render_volume_pixels(&volume, &params).is_err());
+    params.mode = VolumeRenderMode::MaximumIntensity;
+    assert!(render_volume_values(&volume, &params).is_err());
+}

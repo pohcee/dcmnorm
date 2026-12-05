@@ -156,7 +156,8 @@ pub use volume_render::{
     orbit_basis, parse_on_off, render_volume, render_volume_pixels, render_volume_values,
     resolve_volume_render_params, volume_render_preset_names, volume_render_view_basis,
     TransferFunction, TransferFunctionPoint, VolumeRenderError, VolumeRenderMode,
-    VolumeRenderOptions, VolumeRenderParams, VolumeRenderPixels, VOLUME_RENDER_PRESETS,
+    VolumeRenderOptions, VolumeRenderParams, VolumeRenderPixels, MAX_VOLUME_RENDER_OUTPUT_PIXELS,
+    MAX_VOLUME_RENDER_SAMPLES_PER_RAY, VOLUME_RENDER_PRESETS,
 };
 pub use wsi::{
     describe_wsi, is_whole_slide_object, render_wsi, WsiDimensionOrganization, WsiLevelInfo,

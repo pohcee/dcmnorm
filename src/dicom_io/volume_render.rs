@@ -699,6 +699,7 @@ pub fn resolve_volume_render_params(
     if !(step_mm > 0.0) || !step_mm.is_finite() {
         return Err(invalid("the sample step must be greater than zero"));
     }
+    validate_sample_budget(&geometry, box_low, box_high, step_mm)?;
 
     if let Some(fov) = options.perspective_fov_deg {
         if !(fov > 0.0 && fov < 180.0) {
@@ -729,9 +730,53 @@ pub fn resolve_volume_render_params(
     })
 }
 
+/// The most output pixels one volume rendering may have (100 MP, the same budget as
+/// [`super::wsi::DEFAULT_WSI_MAX_OUTPUT_PIXELS`]): a composite needs 4 bytes per pixel for its
+/// RGBA buffer, a projection ~13 (raw `f32` values, an `f64` copy to window and the 8-bit
+/// result), so this keeps a render under ~1.3 GB and every length within `usize` on wasm32.
+pub const MAX_VOLUME_RENDER_OUTPUT_PIXELS: u64 = 100_000_000;
+
+/// The most samples a single ray may take (2^18 = 262,144): 128 times what the default step
+/// needs to cross a 1024-voxel-diagonal volume. A smaller `step_mm` is rejected rather than
+/// overflowing the sample count or stalling an average projection.
+pub const MAX_VOLUME_RENDER_SAMPLES_PER_RAY: u64 = 1 << 18;
+
 fn validate_output_dimensions(width: u32, height: u32) -> Result<(), VolumeRenderError> {
     if width == 0 || height == 0 || width > u16::MAX as u32 || height > u16::MAX as u32 {
         return Err(VolumeRenderError::InvalidOutputDimensions);
+    }
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > MAX_VOLUME_RENDER_OUTPUT_PIXELS {
+        return Err(invalid(format!(
+            "a {width}x{height} volume rendering ({pixels} pixels) exceeds the {MAX_VOLUME_RENDER_OUTPUT_PIXELS}-pixel output limit"
+        )));
+    }
+    Ok(())
+}
+
+/// Rejects a sample step that would give some ray more than
+/// [`MAX_VOLUME_RENDER_SAMPLES_PER_RAY`] samples through the clip box (`low..high`, uniform voxel
+/// coordinates). The box's summed edge lengths bound any straight path through it.
+fn validate_sample_budget(
+    geometry: &Geometry<'_>,
+    low: Vec3,
+    high: Vec3,
+    step_mm: f64,
+) -> Result<(), VolumeRenderError> {
+    let spacings = [
+        geometry.col_spacing,
+        geometry.row_spacing,
+        geometry.slice_spacing,
+    ];
+    let longest_path_mm: f64 = (0..3)
+        .map(|axis| (high[axis] - low[axis]).max(0.0) * spacings[axis])
+        .sum();
+    let samples = longest_path_mm / step_mm + 1.0;
+    if !(samples <= MAX_VOLUME_RENDER_SAMPLES_PER_RAY as f64) {
+        return Err(invalid(format!(
+            "the sample step {step_mm} mm is too small for this volume: rays up to {longest_path_mm:.1} mm long would take more than {MAX_VOLUME_RENDER_SAMPLES_PER_RAY} samples (use a step of at least {:.4} mm)",
+            longest_path_mm / (MAX_VOLUME_RENDER_SAMPLES_PER_RAY - 1) as f64
+        )));
     }
     Ok(())
 }
@@ -1129,6 +1174,7 @@ impl<'a> Caster<'a> {
     fn new(volume: &'a Volume, params: &'a VolumeRenderParams) -> Result<Self, VolumeRenderError> {
         let geometry = Geometry::new(volume);
         let (box_low, box_high) = geometry.clip_box(params.crop_voxels.as_ref())?;
+        validate_sample_budget(&geometry, box_low, box_high, params.step_mm)?;
         let row_dir = normalize3(params.row_dir);
         // Re-orthogonalize col against row so a slightly skewed caller basis still works.
         let col_dir = normalize3(sub3(
@@ -1205,7 +1251,11 @@ impl<'a> Caster<'a> {
         if first > t_exit {
             return None;
         }
-        let count = ((t_exit - first) / step_mm).floor() as usize + 1;
+        // `validate_sample_budget` already bounds this; the `min` keeps the cast exact regardless.
+        let count = ((t_exit - first) / step_mm)
+            .floor()
+            .min(MAX_VOLUME_RENDER_SAMPLES_PER_RAY as f64) as usize
+            + 1;
         let start = add3(index_origin, scale3(index_direction, first));
         let step = scale3(index_direction, step_mm);
         Some(Ray {
