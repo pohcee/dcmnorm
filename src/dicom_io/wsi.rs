@@ -963,28 +963,51 @@ fn render_planned(
     let decode = |&(frame_index, column, row): &(usize, i64, i64)| {
         decode_tile(object, frame_index, column, row, mono.as_ref(), options)
     };
-    #[cfg(not(target_arch = "wasm32"))]
-    let decoded: Vec<Result<DecodedTile, RenderError>> = wanted.par_iter().map(decode).collect();
-    #[cfg(target_arch = "wasm32")]
-    let decoded: Vec<Result<DecodedTile, RenderError>> = wanted.iter().map(decode).collect();
-
-    let samples = if mono.is_some() {
-        1
-    } else {
-        decoded
-            .iter()
-            .find_map(|tile| tile.as_ref().ok().map(|tile| tile.samples_per_pixel))
-            .unwrap_or(level.samples_per_pixel.max(1))
-    } as usize;
-    let mut canvas = Canvas::new(region, plan.decimation, samples, options.background_color);
-    let tiles_decoded = decoded.len();
-    for tile in decoded {
+    // Tiles are folded into the canvas as they decode, in frame order (so an overlapping later
+    // frame still wins at decimation 1), and the canvas takes its sample count from the first
+    // tile. Only one batch of decoded tiles is alive at a time, so peak memory is the canvas
+    // plus a batch, not every decoded tile of the region.
+    let mut canvas: Option<Canvas> = None;
+    let mut fold = |tile: Result<DecodedTile, RenderError>| -> Result<(), RenderError> {
         let tile = tile?;
-        if usize::from(tile.samples_per_pixel) != samples {
+        let canvas = canvas.get_or_insert_with(|| {
+            let samples = if mono.is_some() {
+                1
+            } else {
+                usize::from(tile.samples_per_pixel)
+            };
+            Canvas::new(region, plan.decimation, samples, options.background_color)
+        });
+        if usize::from(tile.samples_per_pixel) != canvas.samples {
             return Err(wsi_error("tiles decode to different sample counts"));
         }
         canvas.add(&tile, matrix_w, matrix_h);
+        Ok(())
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let batch = rayon::current_num_threads().max(1) * 4;
+        for chunk in wanted.chunks(batch) {
+            let decoded: Vec<Result<DecodedTile, RenderError>> =
+                chunk.par_iter().map(decode).collect();
+            for tile in decoded {
+                fold(tile)?;
+            }
+        }
     }
+    #[cfg(target_arch = "wasm32")]
+    for position in &wanted {
+        fold(decode(position))?;
+    }
+    let tiles_decoded = wanted.len();
+    let canvas = canvas.unwrap_or_else(|| {
+        let samples = if mono.is_some() {
+            1
+        } else {
+            usize::from(level.samples_per_pixel.max(1))
+        };
+        Canvas::new(region, plan.decimation, samples, options.background_color)
+    });
     let stitched = canvas.finish();
 
     let resize_options = RenderPipelineOptions {
