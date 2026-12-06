@@ -1363,7 +1363,7 @@ fn line_minimize(
     step: f64,
     tolerance: f64,
 ) -> Result<(f64, f64), Stop> {
-    const GOLD: f64 = 1.618_033_988_749_895;
+    const GOLD: f64 = std::f64::consts::GOLDEN_RATIO;
     const MAX_EXPANSIONS: usize = 12;
     // Bracket a < b < c (in t) with f(b) below both ends.
     let (mut a, mut fa) = (0.0, f0);

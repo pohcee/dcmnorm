@@ -44,6 +44,16 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Maven Central rate-limits shared runner IPs (HTTP 429), which failed the v0.23.0 and v0.23.1
+  # release runs. Retry 429/503 longer than the resolver's default (3 tries, 5 s apart); both
+  # property spellings, for Maven Resolver 1.x and 2.x. Maven 3.9+ reads MAVEN_ARGS.
+  MAVEN_ARGS: >-
+    -Daether.connector.http.retryHandler.count=8
+    -Daether.connector.http.retryHandler.interval=15000
+    -Daether.connector.http.retryHandler.intervalMax=120000
+    -Daether.transport.http.retryHandler.count=8
+    -Daether.transport.http.retryHandler.interval=15000
+    -Daether.transport.http.retryHandler.intervalMax=120000
 
 jobs:
   test:
@@ -117,8 +127,15 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-          cache: maven
-          cache-dependency-path: 'bindings/java/**/pom.xml'
+
+      - name: Cache the Maven repository
+        # Keyed on the POMs, but every release bumps their version, so fall back to the newest
+        # earlier cache instead of downloading every plugin from Central again.
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ hashFiles('bindings/java/**/pom.xml') }}
+          restore-keys: maven-${{ runner.os }}-
 
       - name: Maven artifacts (no natives, unsigned)
         # The API jar with its sources and javadoc jars, as Central gets them, and the natives POM.
@@ -1176,6 +1193,15 @@ jobs:
           server-password: MAVEN_CENTRAL_PASSWORD
           gpg-private-key: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
           gpg-passphrase: MAVEN_GPG_PASSPHRASE
+
+      - name: Cache the Maven repository
+        # Keyed on the POMs, but every release bumps their version, so fall back to the newest
+        # earlier cache instead of downloading every plugin from Central again.
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ hashFiles('bindings/java/**/pom.xml') }}
+          restore-keys: maven-${{ runner.os }}-
 
       - name: Download the native libraries
         uses: actions/download-artifact@v8

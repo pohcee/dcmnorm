@@ -1330,7 +1330,8 @@ struct RenderedFrame {
 /// `"#RRGGBB"`, default green) sets the fill color. `overlays` in the result always lists every
 /// overlay present on the instance (even when none was rendered); `selected_overlay_index` says
 /// which one (if any) is actually in `data`. `region=(x, y, width, height)` renders only that
-/// rectangle of the frame (source pixels), before `output_width`/`output_height` scaling; a
+/// rectangle of the frame (source pixels), before `output_width`/`output_height` scaling (one of
+/// them alone keeps the clamped region's aspect ratio); a
 /// region partly outside the frame is clamped, one entirely outside raises.
 #[pyfunction]
 #[pyo3(signature = (

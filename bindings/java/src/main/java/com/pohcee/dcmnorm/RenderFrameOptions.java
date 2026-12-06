@@ -23,12 +23,16 @@ public final class RenderFrameOptions {
     }
 
     /** Explicit output width in pixels. Combined with {@link #outputHeight}, the image is
-     * scaled to the exact dimensions; alone, the height is computed from the aspect ratio. */
+     * scaled to the exact dimensions; alone, the height is computed from the aspect ratio of
+     * the {@link #region} (after clamping to the frame) when one is set, else of the frame. */
     public RenderFrameOptions outputWidth(int outputWidth) {
         this.outputWidth = outputWidth;
         return this;
     }
 
+    /** Explicit output height in pixels. Combined with {@link #outputWidth}, the image is
+     * scaled to the exact dimensions; alone, the width is computed from the aspect ratio of
+     * the {@link #region} (after clamping to the frame) when one is set, else of the frame. */
     public RenderFrameOptions outputHeight(int outputHeight) {
         this.outputHeight = outputHeight;
         return this;
