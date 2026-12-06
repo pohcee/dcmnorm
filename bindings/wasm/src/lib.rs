@@ -720,7 +720,9 @@ impl From<WsiLevelInfo> for WsiLevelJs {
 }
 
 fn parse_wsi_files(files: &Array) -> Result<Vec<DefaultDicomObject>, JsError> {
-    let mut objects = Vec::with_capacity(files.length() as usize);
+    // Grown as entries validate: a sparse JS array (`new Array(2 ** 32 - 1)`) reports a huge
+    // length with no elements, so reserving from it could exhaust wasm memory.
+    let mut objects = Vec::new();
     for item in files.iter() {
         let arr = item
             .dyn_into::<Uint8Array>()
@@ -1607,7 +1609,8 @@ impl MprVolume {
 /// single volumetric multi-frame file or a multi-file CT/MR/PT slice series).
 #[wasm_bindgen(js_name = buildVolumeFromFiles)]
 pub fn build_volume_from_files(files: Array) -> Result<MprVolume, JsError> {
-    let mut buffers: Vec<Vec<u8>> = Vec::with_capacity(files.length() as usize);
+    // Grown as entries validate, not reserved from the (possibly sparse) array's length.
+    let mut buffers: Vec<Vec<u8>> = Vec::new();
     for item in files.iter() {
         let arr = item
             .dyn_into::<Uint8Array>()
