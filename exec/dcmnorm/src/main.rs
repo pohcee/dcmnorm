@@ -3114,6 +3114,18 @@ fn run_mpr(
         ("--no-overlays", cli.no_overlays),
         ("--overlay-index", cli.overlay_index.is_some()),
         ("--overlay-color", cli.overlay_color.is_some()),
+        // The volume is built with its Modality LUT always applied and windowed only by
+        // --window-center/--window-width; a reformatted plane has no frame index, VOI LUT,
+        // ICC profile or slide pyramid to select.
+        ("--render-frame", cli.render_frame != 0),
+        ("--no-modality-lut", cli.no_modality_lut),
+        ("--no-voi-lut", cli.no_voi_lut),
+        ("--no-icc-profile", cli.no_icc_profile),
+        ("--wsi-level", cli.wsi_level.is_some()),
+        ("--wsi-focal-plane", cli.wsi_focal_plane.is_some()),
+        ("--wsi-optical-path", cli.wsi_optical_path.is_some()),
+        ("--wsi-background", cli.wsi_background.is_some()),
+        ("--no-wsi-stitch", cli.no_wsi_stitch),
     ] {
         if present {
             return Err(io::Error::new(
@@ -6814,7 +6826,7 @@ mod tests {
     #[test]
     fn run_vr_and_run_mpr_reject_render_only_flags_instead_of_ignoring_them() {
         // Volume rendering and MPR never run the 2D render pipeline, so redaction, padding,
-        // overlays (and, for --vr, --region and the per-frame/LUT/WSI flags) would be dropped
+        // overlays, the per-frame/LUT/ICC/WSI flags (and, for --vr, --region) would be dropped
         // silently - and an unredacted image written. Every one must fail before rendering.
         let paths = write_synthetic_ct_series_for_cli(4, 1.0);
         type SetFlag = Box<dyn Fn(&mut Cli)>;
@@ -6851,6 +6863,22 @@ mod tests {
             ("--render-frame", Box::new(|c: &mut Cli| c.render_frame = 1)),
             ("--wsi-level", Box::new(|c: &mut Cli| c.wsi_level = Some(0))),
             (
+                "--wsi-focal-plane",
+                Box::new(|c: &mut Cli| c.wsi_focal_plane = Some(0)),
+            ),
+            (
+                "--wsi-optical-path",
+                Box::new(|c: &mut Cli| c.wsi_optical_path = Some(0)),
+            ),
+            (
+                "--wsi-background",
+                Box::new(|c: &mut Cli| c.wsi_background = Some("#000000".into())),
+            ),
+            (
+                "--no-wsi-stitch",
+                Box::new(|c: &mut Cli| c.no_wsi_stitch = true),
+            ),
+            (
                 "--no-modality-lut",
                 Box::new(|c: &mut Cli| c.no_modality_lut = true),
             ),
@@ -6871,7 +6899,9 @@ mod tests {
             assert!(error.contains("not valid with --vr"), "{flag}: {error}");
             assert!(!output_path.exists(), "{flag}: wrote output");
         }
-        for (flag, set) in vr_cases.iter().take(7) {
+        // --mpr does use --region (a sub-rectangle of the reformatted plane); everything else
+        // above is ignored by the reformat path.
+        for (flag, set) in vr_cases.iter().filter(|(flag, _)| *flag != "--region") {
             let output_path = temp_output_path("mpr-reject").with_extension("png");
             let mut cli = base_cli();
             cli.mpr = Some("axial".to_string());
