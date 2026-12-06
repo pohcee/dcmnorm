@@ -7,6 +7,10 @@ import init, {
   DicomInstance,
   buildVolumeFromFiles,
   checkDicom,
+  datasetRead,
+  datasetToJson,
+  datasetWrite,
+  datasetWriteHeader,
   editTags,
   listTransferSyntaxes,
   readJson,
@@ -315,6 +319,136 @@ async function main() {
     /invalid --filter key/,
     "invalid filter key should throw a descriptive Error",
   );
+
+  // 11. Typed dataset API: random-access (callback) sources, header-only writes and splicing
+  {
+    const callbackSource = (bytes, stats = { calls: 0, bytes: 0 }) => ({
+      size: bytes.length,
+      read(offset, length) {
+        stats.calls += 1;
+        stats.bytes += length;
+        return bytes.subarray(offset, offset + length);
+      },
+    });
+    for (const name of ["mr_small.dcm", "rtdose.dcm", "explicit_vr_be.dcm", "mr_rle.dcm", "ct.dcm", "us2.dcm", "sr.dcm", "deflated.dcm"]) {
+      const bytes = readFixture(name);
+      for (const options of [{ untilPixelData: true }, {}, { loadBulkData: true }]) {
+        assert.deepStrictEqual(datasetRead(callbackSource(bytes), options), datasetRead(bytes, options), `${name} ${JSON.stringify(options)}`);
+      }
+    }
+    const mrBytes = readFixture("mr_small.dcm");
+    const mrStats = { calls: 0, bytes: 0 };
+    const mrDoc = datasetRead(callbackSource(mrBytes, mrStats), { untilPixelData: true });
+    assert.strictEqual(mrDoc.transferSyntaxUid, "1.2.840.10008.1.2.1");
+    assert.strictEqual(mrDoc.pixelDataElementOffset, 1488);
+    assert.ok(mrStats.calls <= 3, `a small header is a couple of reads (${mrStats.calls})`);
+    const pixelElement = mrDoc.dataset.at(-1);
+    assert.deepStrictEqual(
+      { tag: pixelElement.tag, type: pixelElement.type, offset: pixelElement.value.offset, length: pixelElement.value.length },
+      { tag: 0x7fe00010, type: "bulkData", offset: 1500, length: 8192 },
+    );
+    const patientName = mrDoc.dataset.find((e) => e.tag === 0x00100010);
+    assert.deepStrictEqual(patientName, { tag: 0x00100010, vr: "PN", type: "strings", value: ["CompressedSamples^MR1"] });
+    assert.strictEqual(datasetRead(readFixture("deflated.dcm"), { untilPixelData: true }).pixelDataElementOffset, null);
+
+    // edit the header (PatientName, a new OtherPatientIDsSequence and an OriginalAttributesSequence
+    // with a nested ModifiedAttributesSequence, given without `type`) and splice the original
+    // PixelData back on
+    const setElement = (doc, element) => {
+      doc.dataset = doc.dataset.filter((e) => e.tag !== element.tag).concat([element]);
+    };
+    const edited = structuredClone(mrDoc);
+    setElement(edited, { tag: 0x00100010, vr: "PN", value: "Edited^Name" });
+    setElement(edited, {
+      tag: 0x00101002,
+      vr: "SQ",
+      value: [[{ tag: 0x00100020, vr: "LO", value: "OLD-ID" }, { tag: 0x00100021, vr: "LO", value: "ISSUER-A" }]],
+    });
+    setElement(edited, {
+      tag: 0x04000561,
+      vr: "SQ",
+      value: [[
+        { tag: 0x04000550, vr: "SQ", value: [[{ tag: 0x00100010, vr: "PN", value: ["CompressedSamples^MR1"] }]] },
+        { tag: 0x04000563, vr: "LO", value: "header editor" },
+        { tag: 0x04000565, vr: "CS", value: "COERCE" },
+      ]],
+    });
+    const header = datasetWriteHeader(edited);
+    assert.deepStrictEqual(Array.from(header.subarray(128, 132)), [0x44, 0x49, 0x43, 0x4d]);
+    assert.ok(header.subarray(0, 128).every((b) => b === 0), "zero preamble");
+    assert.strictEqual(datasetWriteHeader(edited, { zeroPreamble: false }).length, header.length - 128);
+    const spliced = new Uint8Array(header.length + mrBytes.length - edited.pixelDataElementOffset);
+    spliced.set(header);
+    spliced.set(mrBytes.subarray(edited.pixelDataElementOffset), header.length);
+    const splicedDoc = datasetRead(spliced, { loadBulkData: true });
+    const get = (elements, tag) => elements.find((e) => e.tag === tag);
+    assert.deepStrictEqual(get(splicedDoc.dataset, 0x00100010).value, ["Edited^Name"]);
+    assert.deepStrictEqual(get(get(splicedDoc.dataset, 0x00101002).value[0], 0x00100021).value, ["ISSUER-A"]);
+    const originalAttributes = get(splicedDoc.dataset, 0x04000561).value[0];
+    assert.deepStrictEqual(get(get(originalAttributes, 0x04000550).value[0], 0x00100010).value, ["CompressedSamples^MR1"]);
+    assert.deepStrictEqual(get(splicedDoc.dataset, 0x7fe00010).value, mrBytes.subarray(1500, 1500 + 8192), "PixelData unchanged");
+    // the full write of the same edits reads back the same (the splice also keeps what follows
+    // PixelData in the source: here DataSetTrailingPadding, which an until-PixelData document
+    // doesn't hold)
+    const fullWrite = datasetWrite(edited, { bulkDataSource: callbackSource(mrBytes) });
+    assert.deepStrictEqual(
+      datasetRead(fullWrite, { loadBulkData: true }).dataset,
+      splicedDoc.dataset.filter((e) => e.tag <= 0x7fe00010),
+    );
+    assert.deepStrictEqual(splicedDoc.dataset.at(-1).tag, 0xfffcfffc);
+    assert.deepStrictEqual(fullWrite, datasetWrite(edited, { bulkDataSource: mrBytes }));
+    assert.deepStrictEqual(fullWrite.subarray(0, header.length), header, "the header is the full write's prefix");
+    assert.throws(() => datasetWrite(mrDoc), (e) => e.kind === "InvalidArgument", "references need a bulkDataSource");
+
+    // a 2 GiB+ multi-frame file, never in memory: reading its header touches only the header
+    const bigDoc = structuredClone(mrDoc);
+    const rows = 1024, columns = 1024, frames = 1100; // 2,306,867,200 bytes of 16-bit pixels
+    setElement(bigDoc, { tag: 0x00280010, vr: "US", value: rows });
+    setElement(bigDoc, { tag: 0x00280011, vr: "US", value: columns });
+    setElement(bigDoc, { tag: 0x00280008, vr: "IS", value: String(frames) });
+    const bigHeader = datasetWriteHeader(bigDoc);
+    const pixelLength = rows * columns * 2 * frames;
+    const pixelHeader = new Uint8Array(12);
+    pixelHeader.set([0xe0, 0x7f, 0x10, 0x00, 0x4f, 0x57, 0, 0]);
+    new DataView(pixelHeader.buffer).setUint32(8, pixelLength, true);
+    const prefix = new Uint8Array(bigHeader.length + 12);
+    prefix.set(bigHeader);
+    prefix.set(pixelHeader, bigHeader.length);
+    const bigStats = { calls: 0, bytes: 0, furthest: 0 };
+    const virtualFile = {
+      size: prefix.length + pixelLength,
+      read(offset, length) {
+        bigStats.calls += 1;
+        bigStats.bytes += length;
+        bigStats.furthest = Math.max(bigStats.furthest, offset + length);
+        const out = new Uint8Array(Math.min(length, this.size - offset));
+        if (offset < prefix.length) out.set(prefix.subarray(offset, offset + out.length));
+        return out;
+      },
+    };
+    assert.ok(virtualFile.size > 2 ** 31);
+    const bigRead = datasetRead(virtualFile, { untilPixelData: true });
+    assert.strictEqual(bigRead.pixelDataElementOffset, bigHeader.length);
+    assert.deepStrictEqual(get(bigRead.dataset, 0x7fe00010).value, { tag: 0x7fe00010, vr: "OW", offset: prefix.length, length: pixelLength });
+    assert.ok(bigStats.bytes <= 128 * 1024 && bigStats.furthest <= 128 * 1024, `read ${bigStats.bytes} bytes up to ${bigStats.furthest}`);
+
+    // errors from the callback, and bad arguments, are clean JS errors
+    const failing = { size: mrBytes.length, read() { throw new Error("disk on fire"); } };
+    assert.throws(() => datasetRead(failing), (e) => e.kind === "Io" && /disk on fire/.test(e.message));
+    const asyncRead = { size: mrBytes.length, read: async () => mrBytes };
+    assert.throws(() => datasetRead(asyncRead), /synchronously/);
+    assert.throws(() => datasetRead({ size: 10 }), (e) => e.kind === "InvalidArgument");
+    assert.throws(() => datasetWriteHeader({ dataset: [{ tag: 0x00100010, vr: "XX", value: "a" }] }), /unknown VR/);
+
+    // DICOM JSON of a document, BulkDataURIs from a callback
+    const json = JSON.parse(
+      datasetToJson(mrDoc, { bulkDataUriBuilder: (ref) => `bulk/${ref.tag.toString(16)}/${ref.offset}/${ref.length}` }),
+    );
+    assert.strictEqual(json["7FE00010"].BulkDataURI, "bulk/7fe00010/1500/8192");
+    assert.strictEqual(json["00100010"].Value[0].Alphabetic, "CompressedSamples^MR1");
+    const inline = JSON.parse(datasetToJson(mrDoc, { bulkData: "inline", bulkDataSource: callbackSource(mrBytes) }));
+    assert.ok(typeof inline["7FE00010"].InlineBinary === "string");
+  }
 
   console.log(
     `dcmnorm-wasm smoke test passed (v${version()}, ${syntaxes.length} transfer syntaxes, wasm ${(wasmBytes.length / 1024 / 1024).toFixed(2)} MiB)`,
