@@ -303,7 +303,7 @@ impl PixelDataWriter for JpegAdapter {
             1 => ColorType::Luma,
             3 => ColorType::Rgb,
             _ => {
-                whatever!("Unsupported samples per pixel: {}", samples_per_pixel)
+                whatever!("Unsupported samples per pixel: {}", samples_per_pixel);
             }
         };
 
@@ -416,7 +416,7 @@ fn narrow_8bit(frame_data: &[u8], bits_stored: u16) -> EncodeResult<Cow<'_, [u8]
             Ok(Cow::Owned(v))
         }
         b => {
-            whatever!("Unsupported Bits Stored {}", b)
+            whatever!("Unsupported Bits Stored {}", b);
         }
     }
 }
