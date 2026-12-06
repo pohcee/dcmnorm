@@ -851,6 +851,7 @@ module.exports.datasetRenderPixels = nativeBinding.datasetRenderPixels
 module.exports.datasetSourceToJson = nativeBinding.datasetSourceToJson
 module.exports.datasetTranscode = nativeBinding.datasetTranscode
 module.exports.datasetWrite = nativeBinding.datasetWrite
+module.exports.datasetWriteHeader = nativeBinding.datasetWriteHeader
 module.exports.describeWsi = nativeBinding.describeWsi
 module.exports.echoScu = nativeBinding.echoScu
 module.exports.editTags = nativeBinding.editTags

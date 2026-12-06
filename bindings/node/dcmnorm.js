@@ -80,7 +80,7 @@ async function sourceArgs(source) {
 
 const KIND_NAMES = ["empty", "strings", "ints", "doubles", "tags", "bytes", "bulkData", "fragments", "sequence"];
 
-function decodeDocument(buffer, source) {
+function decodeDocument(buffer, source, pixelDataElementOffset = null) {
   let pos = 0;
   const u8 = () => buffer[pos++];
   const u32 = () => {
@@ -143,7 +143,7 @@ function decodeDocument(buffer, source) {
   const transferSyntaxUid = str();
   const meta = tree();
   const dataset = tree();
-  return new DicomDataset(dataset, { fileMeta: new DicomDataset(meta), transferSyntaxUid: transferSyntaxUid || null, source });
+  return new DicomDataset(dataset, { fileMeta: new DicomDataset(meta), transferSyntaxUid: transferSyntaxUid || null, source, pixelDataElementOffset });
 }
 
 function encodeDocument(dataset) {
@@ -229,10 +229,16 @@ class PersonName {
  * `sequence` (DicomDataset items) or `empty`.
  */
 class DicomDataset {
-  constructor(elements = new Map(), { fileMeta = null, transferSyntaxUid = null, source = null } = {}) {
+  constructor(elements = new Map(), { fileMeta = null, transferSyntaxUid = null, source = null, pixelDataElementOffset = null } = {}) {
     this._elements = new Map([...elements.entries()].sort((a, b) => (a[0] >>> 0) - (b[0] >>> 0)));
     this._fileMeta = fileMeta;
     this.transferSyntaxUid = transferSyntaxUid;
+    /**
+     * Where the top-level PixelData element starts in the source this data set was read from
+     * (PixelData left there), or null: `writeHeader(dataset)` + `source[offset..]` is the edited
+     * file.
+     */
+    this.pixelDataElementOffset = pixelDataElementOffset;
     this._source = source;
     Object.freeze(this);
   }
@@ -351,6 +357,7 @@ class DicomDatasetBuilder {
     this._elements = new Map(from._elements);
     this._fileMeta = from._fileMeta;
     this._transferSyntaxUid = from.transferSyntaxUid;
+    this._pixelDataElementOffset = from.pixelDataElementOffset;
     this._source = from._source;
   }
 
@@ -401,7 +408,12 @@ class DicomDatasetBuilder {
   remove(tag) { this._elements.delete(tag); return this; }
   removePrivateTags() { for (const tag of [...this._elements.keys()]) if ((tag >>> 16) & 1) this._elements.delete(tag); return this; }
   build() {
-    return new DicomDataset(this._elements, { fileMeta: this._fileMeta, transferSyntaxUid: this._transferSyntaxUid, source: this._source });
+    return new DicomDataset(this._elements, {
+      fileMeta: this._fileMeta,
+      transferSyntaxUid: this._transferSyntaxUid,
+      source: this._source,
+      pixelDataElementOffset: this._pixelDataElementOffset,
+    });
   }
 }
 
@@ -417,7 +429,7 @@ class DicomDatasetBuilder {
 async function read(source, options = {}) {
   const [path, bytes] = await sourceArgs(source);
   const result = unwrap(await native.datasetRead(path, bytes, !!options.untilPixelData, !!options.loadBulkData));
-  return decodeDocument(result.data, path !== null ? { path } : { bytes });
+  return decodeDocument(result.data, path !== null ? { path } : { bytes }, result.pixelDataElementOffset ?? null);
 }
 
 const PLACEHOLDER = /"dcmnorm-bulk:([0-9A-F]{8}):([A-Z]{2}):(\d+):(-?\d+)"/g;
@@ -477,6 +489,25 @@ async function write(dataset, outputPath = null, options = {}) {
   return outputPath === null ? result.data : undefined;
 }
 
+/**
+ * The header of a DicomDataset as Part 10 bytes: preamble (zeros; `zeroPreamble: false` leaves it
+ * out), DICM, File Meta Information created for it, and every element before PixelData, in its
+ * own transfer syntax. With `dataset.pixelDataElementOffset` from `read(source, { untilPixelData:
+ * true })`, `writeHeader(dataset)` followed by the source's bytes from that offset is the edited
+ * file, its PixelData (and anything after it) unchanged. Bulk data references before PixelData
+ * are read from the data set's source (or `options.bulkDataSource`).
+ */
+async function writeHeader(dataset, options = {}) {
+  let s = dataset._source || {};
+  if (options.bulkDataSource !== undefined) {
+    s = typeof options.bulkDataSource === "string" ? { path: options.bulkDataSource } : { bytes: Buffer.from(options.bulkDataSource) };
+  }
+  const result = unwrap(
+    await native.datasetWriteHeader(encodeDocument(dataset), s.path ?? null, s.bytes ?? null, options.zeroPreamble !== false),
+  );
+  return result.data;
+}
+
 /** `write(dataset, null, options)`: the file's bytes. */
 function toBuffer(dataset, options = {}) {
   return write(dataset, null, options);
@@ -519,6 +550,7 @@ module.exports = {
   read,
   toDicomJson,
   write,
+  writeHeader,
   toBuffer,
   renderPixels,
   transcodeTo,

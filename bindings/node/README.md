@@ -45,7 +45,7 @@ calls below (#6). A source is a path, a `Buffer`/`Uint8Array`, or a readable str
 into a Buffer first: the native reader needs the bytes).
 
 ```js
-const { read, toDicomJson, write, renderPixels, Tag, VR, TransferSyntax } = require("dcmnorm");
+const { read, toDicomJson, write, writeHeader, renderPixels, Tag, VR, TransferSyntax } = require("dcmnorm");
 
 const ds = await read("in.dcm", { untilPixelData: true });   // DicomDataset, no native handles
 ds.getString(Tag.StudyInstanceUID);
@@ -63,6 +63,11 @@ const edited = (await read("in.dcm")).toBuilder().set(Tag.PatientName, VR.PN, "D
 await write(edited, "out.dcm", { transferSyntax: TransferSyntax.ExplicitVRLittleEndian });
 
 const { width, height, channels, pixels } = await renderPixels("in.dcm", 0, { windowCenter: 40, windowWidth: 400 });
+
+// edit the header of a file of any size; its PixelData is copied through, never parsed
+const header = await read("big.dcm", { untilPixelData: true });
+const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO, "NEW-ID").build());
+// out = newHeader + bytes of big.dcm from header.pixelDataElementOffset on
 ```
 
 - `read(source, { untilPixelData, loadBulkData })`: `untilPixelData` stops at the PixelData
@@ -80,6 +85,15 @@ const { width, height, channels, pixels } = await renderPixels("in.dcm", 0, { wi
   `remove`, `removePrivateTags`, `build()`. `write(dataset, path | null, { transferSyntax,
   bulkDataSource })` / `toBuffer`: File Meta Information is created; references (PixelData) are
   read natively from the source, not passed through JS.
+- `writeHeader(dataset, { zeroPreamble, bulkDataSource })`: only the header, as Part 10 bytes:
+  the preamble (zeros; `zeroPreamble: false` leaves it out), `DICM`, File Meta Information
+  (group length recomputed, Media Storage SOP Class/Instance UIDs from the data set) and every
+  element before PixelData, in the data set's own transfer syntax. `dataset.pixelDataElementOffset`
+  (from `read`, when PixelData was left in the source; null for a deflated or File-Meta-less
+  source) is where the source's PixelData element starts: `writeHeader(dataset)` followed by the
+  source's bytes from that offset is a valid file with the edited header and the original
+  PixelData (and anything after it) byte for byte. Edit sequences with `setSequence` /
+  `editSequenceItem` (e.g. OtherPatientIDsSequence, OriginalAttributesSequence).
 - `renderPixels(source, frame, params)`: 8-bit pixels without image encoding, `pixels` a
   Buffer of `width * height * channels` (1 gray, 3 RGB). Params: `windowCenter`/`windowWidth`,
   `voiLut`, `modalityLut`, `iccProfile`, `outputWidth`, `outputHeight`, `showOverlays`,

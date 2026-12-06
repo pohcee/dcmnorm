@@ -239,9 +239,12 @@ export declare function datasetTranscode(path: string | undefined | null, bytes:
 export declare function datasetWrite(document: Buffer, sourcePath?: string | undefined | null, sourceBytes?: Buffer | undefined | null, outputPath?: string | undefined | null, transferSyntaxUid?: string | undefined | null): Promise<unknown>
 
 /**
- * One file of the File-set for `writeDicomdir`: its File ID plus its header, either as DICOM
- * JSON (`json`) or a file to read it from (`path`; pixel data isn't loaded).
+ * Internal (see `dcmnorm.js` `writeHeader`): the header of an encoded data set (File Meta
+ * Information and every element before PixelData) as Part 10 bytes, bulk data before PixelData
+ * from its source path/bytes.
  */
+export declare function datasetWriteHeader(document: Buffer, sourcePath: string | undefined | null, sourceBytes: Buffer | undefined | null, zeroPreamble: boolean): Promise<unknown>
+
 /**
  * Describes the pyramid formed by whole slide image files (reading headers only): the levels,
  * base first, with their total pixel matrix and tile sizes, organization, focal planes and
@@ -249,6 +252,10 @@ export declare function datasetWrite(document: Buffer, sourcePath?: string | und
  */
 export declare function describeWsi(filePaths: Array<string>): Promise<unknown>
 
+/**
+ * One file of the File-set for `writeDicomdir`: its File ID plus its header, either as DICOM
+ * JSON (`json`) or a file to read it from (`path`; pixel data isn't loaded).
+ */
 export interface DicomdirEntry {
   /**
    * File ID components, e.g. `["DICOM", "ST000001", "SE000001", "IM000001"]`: 1-8
@@ -624,6 +631,11 @@ export interface NativeResult {
   data?: Buffer
   text?: string
   rendered?: NativeRendered
+  /**
+   * `datasetRead`: where the top-level PixelData element starts in the source (see
+   * `DatasetDocument::pixel_data_element_offset`), or null.
+   */
+  pixelDataElementOffset?: number
 }
 
 /** Mirrors `dcmnorm::dicom_io::OverlaySummary` for the JS side. */
@@ -877,6 +889,20 @@ export interface RenderedVolumePixels {
   data: Buffer
 }
 
+export interface RenderedWsi {
+  mimeType: string
+  width: number
+  height: number
+  data: Buffer
+  /** The pyramid level the pixels came from. */
+  level: WsiLevel
+  /** The rendered region in base level pixels (after clamping). */
+  region: RenderRegion
+  /** The same region in the chosen level's pixels. */
+  levelRegion: RenderRegion
+  tilesDecoded: number
+}
+
 /**
  * Renders a single frame of a DICOM file to JPEG or PNG. Mirrors `dcmnorm --output-width ...
  * --output-height ... --window-center ... --window-width ... --render-frame ... file.dcm out.jpg`.
@@ -888,14 +914,14 @@ export interface RenderFrameOptions {
   format?: string
   /**
    * Output width in pixels. With `outputHeight`, scale to exactly that size; alone, the height
-   * follows the aspect ratio of `region` (after clamping to the frame) when one is set, else of the
-   * frame.
+   * follows the aspect ratio of `region` (after clamping to the frame) when one is set, else of
+   * the frame.
    */
   outputWidth?: number
   /**
    * Output height in pixels. With `outputWidth`, scale to exactly that size; alone, the width
-   * follows the aspect ratio of `region` (after clamping to the frame) when one is set, else of the
-   * frame.
+   * follows the aspect ratio of `region` (after clamping to the frame) when one is set, else of
+   * the frame.
    */
   outputHeight?: number
   windowCenter?: number
@@ -941,14 +967,14 @@ export declare function renderMovie(filePath: string, options?: RenderMovieOptio
 export interface RenderMovieOptions {
   /**
    * Output width in pixels. With `outputHeight`, scale to exactly that size; alone, the height
-   * follows the aspect ratio of `region` (after clamping to the frame) when one is set, else of the
-   * frame.
+   * follows the aspect ratio of `region` (after clamping to the frame) when one is set, else of
+   * the frame.
    */
   outputWidth?: number
   /**
    * Output height in pixels. With `outputWidth`, scale to exactly that size; alone, the width
-   * follows the aspect ratio of `region` (after clamping to the frame) when one is set, else of the
-   * frame.
+   * follows the aspect ratio of `region` (after clamping to the frame) when one is set, else of
+   * the frame.
    */
   outputHeight?: number
   windowCenter?: number
@@ -968,20 +994,6 @@ export interface RenderRegion {
   y: number
   width: number
   height: number
-}
-
-export interface RenderedWsi {
-  mimeType: string
-  width: number
-  height: number
-  data: Buffer
-  /** The pyramid level the pixels came from. */
-  level: WsiLevel
-  /** The rendered region in base level pixels (after clamping). */
-  region: RenderRegion
-  /** The same region in the chosen level's pixels. */
-  levelRegion: RenderRegion
-  tilesDecoded: number
 }
 
 /**
@@ -1004,14 +1016,14 @@ export interface RenderWsiOptions {
   region?: RenderRegion
   /**
    * Output width in pixels. With `outputHeight`, scale to exactly that size; alone, the height
-   * follows the aspect ratio of `region` (after clamping to the slide) when one is set, else of the
-   * whole slide.
+   * follows the aspect ratio of `region` (after clamping to the slide) when one is set, else of
+   * the whole slide.
    */
   outputWidth?: number
   /**
    * Output height in pixels. With `outputWidth`, scale to exactly that size; alone, the width
-   * follows the aspect ratio of `region` (after clamping to the slide) when one is set, else of the
-   * whole slide.
+   * follows the aspect ratio of `region` (after clamping to the slide) when one is set, else of
+   * the whole slide.
    */
   outputHeight?: number
   /** Scale so the longer side is this many pixels (not with outputWidth/outputHeight). */
@@ -1219,36 +1231,6 @@ export interface TranslationEstimate {
   minOverlapMm: number
 }
 
-/** The dictionary VR of a tag, or null. */
-export declare function vrOf(tag: number): string | null
-
-/** One pyramid level of a whole slide image. Mirrors `dcmnorm::dicom_io::WsiLevelInfo`. */
-export interface WsiLevel {
-  /** 0 is the base (largest) level. */
-  index: number
-  /** Position of this file in the `filePaths` given. */
-  inputIndex: number
-  totalColumns: number
-  totalRows: number
-  tileColumns: number
-  tileRows: number
-  numberOfFrames: number
-  /** 'TILED_FULL' or 'TILED_SPARSE'. */
-  dimensionOrganization: string
-  focalPlanes: number
-  opticalPaths: number
-  samplesPerPixel: number
-  photometricInterpretation: string
-  transferSyntaxUid: string
-  imageType: Array<string>
-  sopInstanceUid?: string
-  seriesInstanceUid?: string
-  /** `[row spacing, column spacing]` in mm, when the file has PixelMeasures. */
-  pixelSpacingMm?: Array<number>
-  /** Base level columns / this level's columns. */
-  downsample: number
-}
-
 export interface VolumeRenderOptions {
   /** 'composite' (default, color DVR through a transfer function), 'mip', 'minip' or 'average'. */
   mode?: string
@@ -1310,6 +1292,9 @@ export interface VolumeRenderOptions {
   format?: string
   jpegQuality?: number
 }
+
+/** The dictionary VR of a tag, or null. */
+export declare function vrOf(tag: number): string | null
 
 /**
  * Writes a DICOMDIR (Media Storage Directory, Explicit VR Little Endian) for a File-set:
@@ -1390,4 +1375,31 @@ export interface WrittenSpatialRegistration {
   seriesInstanceUid: string
   /** The Part 10 file's bytes, when no `outputPath` was given. */
   data?: Buffer
+}
+
+/** One pyramid level of a whole slide image. Mirrors `dcmnorm::dicom_io::WsiLevelInfo`. */
+export interface WsiLevel {
+  /** 0 is the base (largest) level. */
+  index: number
+  /** Position of this file in the `filePaths` given. */
+  inputIndex: number
+  totalColumns: number
+  totalRows: number
+  tileColumns: number
+  tileRows: number
+  numberOfFrames: number
+  /** 'TILED_FULL' or 'TILED_SPARSE'. */
+  dimensionOrganization: string
+  focalPlanes: number
+  opticalPaths: number
+  samplesPerPixel: number
+  photometricInterpretation: string
+  transferSyntaxUid: string
+  imageType: Array<string>
+  sopInstanceUid?: string
+  seriesInstanceUid?: string
+  /** `[row spacing, column spacing]` in mm, when the file has PixelMeasures. */
+  pixelSpacingMm?: Array<number>
+  /** Base level columns / this level's columns. */
+  downsample: number
 }
