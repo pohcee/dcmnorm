@@ -397,11 +397,54 @@ pub(crate) enum BulkRefHandling<'a, 'r, 's> {
 pub(crate) struct BulkReader<'r, 's> {
     source: &'r BulkSource<'s>,
     file: Option<std::io::BufReader<std::fs::File>>,
+    length: Option<u64>,
 }
 
 impl<'r, 's> BulkReader<'r, 's> {
     pub(crate) fn new(source: &'r BulkSource<'s>) -> Self {
-        Self { source, file: None }
+        Self {
+            source,
+            file: None,
+            length: None,
+        }
+    }
+
+    fn open_file(&mut self, path: &std::path::Path) -> Result<(), ApiError> {
+        if self.file.is_none() {
+            let file = std::fs::File::open(path).map_err(|error| {
+                ApiError::io(format!(
+                    "opening bulk data source {}: {error}",
+                    path.display()
+                ))
+            })?;
+            self.file = Some(std::io::BufReader::new(file));
+        }
+        Ok(())
+    }
+
+    /// The source's length in bytes (`None` without a source).
+    fn source_length(&mut self) -> Result<Option<u64>, ApiError> {
+        if let Some(length) = self.length {
+            return Ok(Some(length));
+        }
+        let length = match self.source {
+            BulkSource::None => return Ok(None),
+            BulkSource::Bytes(bytes) => bytes.len() as u64,
+            BulkSource::Path(path) => {
+                self.open_file(path)?;
+                let file = self.file.as_ref().expect("opened above");
+                file.get_ref()
+                    .metadata()
+                    .map_err(|error| ApiError::io(error.to_string()))?
+                    .len()
+            }
+            BulkSource::Seekable(reader) => reader
+                .borrow_mut()
+                .seek(SeekFrom::End(0))
+                .map_err(|error| ApiError::io(format!("seeking the bulk data source: {error}")))?,
+        };
+        self.length = Some(length);
+        Ok(Some(length))
     }
 
     fn read_at(&mut self, offset: u64, buffer: &mut [u8]) -> Result<(), ApiError> {
@@ -423,11 +466,7 @@ impl<'r, 's> BulkReader<'r, 's> {
                 Ok(())
             }
             BulkSource::Path(path) => {
-                if self.file.is_none() {
-                    let file = std::fs::File::open(path)
-                        .map_err(|error| ApiError::io(format!("opening bulk data source {}: {error}", path.display())))?;
-                    self.file = Some(std::io::BufReader::new(file));
-                }
+                self.open_file(path)?;
                 let file = self.file.as_mut().expect("opened above");
                 file.seek(SeekFrom::Start(offset))
                     .and_then(|_| file.read_exact(buffer))
@@ -444,6 +483,20 @@ impl<'r, 's> BulkReader<'r, 's> {
     }
 
     fn read_range(&mut self, offset: u64, length: u64) -> Result<Vec<u8>, ApiError> {
+        // a reference past the source's end is refused before its length is allocated
+        if let Some(source_length) = self.source_length()? {
+            if offset
+                .checked_add(length)
+                .is_none_or(|end| end > source_length)
+            {
+                return Err(ApiError::invalid_argument(format!(
+                    "bulk data reference {offset}+{length} is outside the source ({source_length} bytes)"
+                )));
+            }
+        } else {
+            // no source: the error read_at gives, without allocating first
+            self.read_at(offset, &mut [])?;
+        }
         let length = usize::try_from(length)
             .map_err(|_| ApiError::invalid_argument("bulk data too large"))?;
         let mut buffer = vec![0u8; length];

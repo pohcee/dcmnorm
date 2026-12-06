@@ -890,3 +890,93 @@ fn dicom_json_keeps_number_text_and_character_set() {
         );
     }
 }
+
+/// A truncated Part 10 source read through a random-access reader is an error, not a read of
+/// the whole source; only File-Meta-less and deflated sources are read in full.
+#[test]
+fn a_truncated_random_access_source_is_an_error_not_a_full_read() {
+    let bytes = std::fs::read(files_dir().join("mr_small.dcm")).unwrap();
+    // the PixelData element header is complete, its 8192-byte value runs past the end
+    let truncated = &bytes[..1600];
+    for options in ALL_OPTIONS {
+        let mut counting = CountingReader {
+            inner: Cursor::new(truncated),
+            bytes_read: 0,
+            furthest: 0,
+        };
+        let error = read_dataset_document(DicomSource::Seekable(&mut counting), options)
+            .expect_err("truncated");
+        assert_eq!(
+            error.kind,
+            super::api_error::ApiErrorKind::InvalidDicom,
+            "{options:?}"
+        );
+        let mut cursor = Cursor::new(truncated);
+        let json = super::dataset_api::source_to_dicom_json(
+            DicomSource::Seekable(&mut cursor),
+            &Default::default(),
+        );
+        assert!(json.is_err());
+    }
+    // the documented full reads still work through the same source kind
+    for name in ["deflated.dcm", "nometa_explicit_le.dcm"] {
+        let bytes = std::fs::read(files_dir().join(name)).unwrap();
+        let mut cursor = Cursor::new(&bytes[..]);
+        let document = read_dataset_document(DicomSource::Seekable(&mut cursor), UNTIL).unwrap();
+        assert_eq!(document, read_bytes(&bytes, UNTIL), "{name}");
+    }
+}
+
+#[test]
+fn write_header_keeps_the_source_transfer_syntax() {
+    let bytes = std::fs::read(files_dir().join("mr_small.dcm")).unwrap();
+    let mut document = read_bytes(&bytes, UNTIL);
+    document.transfer_syntax_uid = "1.2.840.10008.1.2".to_owned();
+    let error = write_header(&document, &BulkSource::None, &Default::default()).unwrap_err();
+    assert_eq!(error.kind, super::api_error::ApiErrorKind::InvalidArgument);
+    assert!(
+        error.message.contains("1.2.840.10008.1.2.1"),
+        "{}",
+        error.message
+    );
+    // the whole document can still be written in another transfer syntax
+    let mut out = Vec::new();
+    write_document(
+        &document,
+        &BulkSource::Bytes(&bytes),
+        &Default::default(),
+        &mut out,
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_bulk_reference_outside_its_source_is_refused_before_allocating() {
+    let bytes = std::fs::read(files_dir().join("mr_small.dcm")).unwrap();
+    let mut document = read_bytes(&bytes, UNTIL);
+    // 1 TiB: allocating it first would abort the test
+    document.dataset.insert(TreeElement {
+        tag: 0x0009_1010,
+        vr: VR::OB,
+        value: TreeValue::BulkRef(super::dataset_tree::BulkDataRef {
+            offset: 0,
+            length: Some(1 << 40),
+        }),
+    });
+    let mut cursor = Cursor::new(&bytes[..]);
+    for source in [
+        BulkSource::Bytes(&bytes),
+        BulkSource::Path(&files_dir().join("mr_small.dcm")),
+        BulkSource::seekable(&mut cursor),
+    ] {
+        let error = write_header(&document, &source, &Default::default()).unwrap_err();
+        assert_eq!(error.kind, super::api_error::ApiErrorKind::InvalidArgument);
+        assert!(
+            error.message.contains("outside the source"),
+            "{}",
+            error.message
+        );
+    }
+    let error = write_header(&document, &BulkSource::None, &Default::default()).unwrap_err();
+    assert_eq!(error.kind, super::api_error::ApiErrorKind::InvalidArgument);
+}

@@ -68,7 +68,11 @@ pub enum DicomSource<'a> {
     /// A random-access reader (a file handle, a `Cursor`, an adapter over a host's own
     /// random-access reads), read from its start with seeks, as `Path` is: values left in the
     /// source are never read, and with `until_pixel_data` nothing past the PixelData header is
-    /// read, whatever the source's size. Its length is found by seeking to its end.
+    /// read, whatever the source's size (the parser stops there; a buffering reader may have
+    /// read a little ahead). Its length is found by seeking to its end. Only a data set without
+    /// File Meta Information or a deflated one is read in full (the fallback every source has);
+    /// any other Part 10 source that can't be read this way (truncated, malformed) is an error,
+    /// never a full read.
     Seekable(&'a mut dyn ReadSeek),
 }
 
@@ -278,6 +282,45 @@ fn deferring_read_seekable(
         )?)
 }
 
+/// After a random-access source's deferring read gave nothing (`failure` its error, if it had
+/// one): its whole content, but only where reading it in full is the documented way to read it -
+/// a data set without File Meta Information, or a deflated one. Any other Part 10 source (one
+/// that is truncated, or malformed past its File Meta Information) is an error rather than a
+/// full read, so a damaged multi-gigabyte source is never buffered whole. An I/O failure of the
+/// source itself is returned as it is.
+fn seekable_fallback(
+    reader: &mut dyn ReadSeek,
+    failure: Option<ApiError>,
+) -> Result<Vec<u8>, ApiError> {
+    if let Some(error) = &failure {
+        if error.kind == ApiErrorKind::Io {
+            return Err(failure.expect("checked above"));
+        }
+    }
+    reader
+        .seek(SeekFrom::Start(0))
+        .map_err(|error| ApiError::io(format!("seeking the DICOM source: {error}")))?;
+    let read_in_full = match FileMetaTable::read_from(std::io::BufReader::new(&mut *reader)) {
+        Ok(None) => true,
+        Ok(Some(meta)) => meta.transfer_syntax_ts().is_some_and(|ts| {
+            matches!(
+                ts.codec(),
+                dcmnorm_encoding::transfer_syntax::Codec::Dataset(_)
+            )
+        }),
+        Err(_) => false,
+    };
+    if read_in_full {
+        return read_seekable_all(reader);
+    }
+    Err(failure.unwrap_or_else(|| {
+        ApiError::new(
+            ApiErrorKind::InvalidDicom,
+            "the DICOM source ends inside a value it declares (truncated data)",
+        )
+    }))
+}
+
 /// The whole of a random-access source, from its start.
 fn read_seekable_all(reader: &mut dyn ReadSeek) -> Result<Vec<u8>, ApiError> {
     reader
@@ -439,10 +482,12 @@ pub fn read_dataset_document(
                     &deferred,
                     Some(&mut |offset| tag_in_seekable(&mut *reader, offset)),
                 )),
-                // the source itself failed: reading it again in full would fail the same way
-                Err(error) if error.kind == ApiErrorKind::Io => Err(error),
-                Ok(None) | Err(_) => Ok(complete_document(
-                    &super::io::read_dicom_bytes(&read_seekable_all(reader)?)?,
+                Ok(None) => Ok(complete_document(
+                    &super::io::read_dicom_bytes(&seekable_fallback(reader, None)?)?,
+                    stop,
+                )),
+                Err(error) => Ok(complete_document(
+                    &super::io::read_dicom_bytes(&seekable_fallback(reader, Some(error))?)?,
                     stop,
                 )),
             }
@@ -632,8 +677,8 @@ pub fn source_to_dicom_json(
                 Ok(Some((mut object, deferred))) => {
                     write_json(&mut object, Some(&deferred), None, options)
                 }
-                Err(error) if error.kind == ApiErrorKind::Io => Err(error),
-                _ => complete(&read_seekable_all(reader)?),
+                Ok(None) => complete(&seekable_fallback(reader, None)?),
+                Err(error) => complete(&seekable_fallback(reader, Some(error))?),
             }
         }
     }
@@ -821,8 +866,14 @@ impl Default for WriteHeaderOptions {
 /// whatever came after it, byte for byte. Its header bytes are the bytes [`write_document`]
 /// writes before PixelData for the same document.
 ///
-/// A deflated transfer syntax can't be spliced (its data set is one compressed stream), so it
-/// is an argument error.
+/// The header is written in the document's own transfer syntax, which must be the source's:
+/// the spliced PixelData element is the source's bytes, encoded in the source's transfer syntax
+/// (VR form and byte order). A document whose `transfer_syntax_uid` differs from the Transfer
+/// Syntax UID in its File Meta Information (the source's, as read) is an argument error; to
+/// change the transfer syntax, write the whole document with [`write_document`]. A document
+/// built without File Meta Information isn't checked: keeping the transfer syntax is the
+/// caller's part then. A deflated transfer syntax can't be spliced (its data set is one
+/// compressed stream), so it is an argument error too.
 pub fn write_header(
     document: &DatasetDocument,
     bulk_source: &BulkSource<'_>,
@@ -845,6 +896,16 @@ pub fn write_header(
             "a header-only write needs a transfer syntax whose data set isn't compressed as a \
              whole; {source_uid} is (write the whole document instead)"
         )));
+    }
+    if let Some(read_uid) = first_string(&document.file_meta, tags::TRANSFER_SYNTAX_UID) {
+        let read_uid = read_uid.trim_end_matches(['\0', ' ']);
+        if !read_uid.is_empty() && read_uid != source_uid {
+            return Err(ApiError::invalid_argument(format!(
+                "a header-only write keeps the source's transfer syntax ({read_uid}), as the \
+                 spliced PixelData is encoded in it; the document asks for {source_uid} (write \
+                 the whole document to change it)"
+            )));
+        }
     }
     let pixel_data = tag_u32(tags::PIXEL_DATA);
     let header = DatasetDocument {
