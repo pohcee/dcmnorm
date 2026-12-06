@@ -886,7 +886,17 @@ export declare function renderFrame(filePath: string, options?: RenderFrameOptio
 export interface RenderFrameOptions {
   /** 'jpeg' (default) or 'png'. */
   format?: string
+  /**
+   * Output width in pixels. With `outputHeight`, scale to exactly that size; alone, the height
+   * follows the aspect ratio of `region` (after clamping to the frame) when one is set, else of the
+   * frame.
+   */
   outputWidth?: number
+  /**
+   * Output height in pixels. With `outputWidth`, scale to exactly that size; alone, the width
+   * follows the aspect ratio of `region` (after clamping to the frame) when one is set, else of the
+   * frame.
+   */
   outputHeight?: number
   windowCenter?: number
   windowWidth?: number
@@ -929,7 +939,17 @@ export interface RenderFrameOptions {
 export declare function renderMovie(filePath: string, options?: RenderMovieOptions | undefined | null): Promise<unknown>
 
 export interface RenderMovieOptions {
+  /**
+   * Output width in pixels. With `outputHeight`, scale to exactly that size; alone, the height
+   * follows the aspect ratio of `region` (after clamping to the frame) when one is set, else of the
+   * frame.
+   */
   outputWidth?: number
+  /**
+   * Output height in pixels. With `outputWidth`, scale to exactly that size; alone, the width
+   * follows the aspect ratio of `region` (after clamping to the frame) when one is set, else of the
+   * frame.
+   */
   outputHeight?: number
   windowCenter?: number
   windowWidth?: number
@@ -982,7 +1002,17 @@ export interface RenderWsiOptions {
    * total pixel matrix; an empty or fully outside region rejects.
    */
   region?: RenderRegion
+  /**
+   * Output width in pixels. With `outputHeight`, scale to exactly that size; alone, the height
+   * follows the aspect ratio of `region` (after clamping to the slide) when one is set, else of the
+   * whole slide.
+   */
   outputWidth?: number
+  /**
+   * Output height in pixels. With `outputWidth`, scale to exactly that size; alone, the width
+   * follows the aspect ratio of `region` (after clamping to the slide) when one is set, else of the
+   * whole slide.
+   */
   outputHeight?: number
   /** Scale so the longer side is this many pixels (not with outputWidth/outputHeight). */
   scaleMaxSize?: number

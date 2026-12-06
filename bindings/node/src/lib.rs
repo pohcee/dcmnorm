@@ -1403,7 +1403,13 @@ fn unique_temp_path(extension: &str) -> PathBuf {
 pub struct RenderFrameOptions {
     /// 'jpeg' (default) or 'png'.
     pub format: Option<String>,
+    /// Output width in pixels. With `outputHeight`, scale to exactly that size; alone, the height
+    /// follows the aspect ratio of `region` (after clamping to the frame) when one is set, else of
+    /// the frame.
     pub output_width: Option<u32>,
+    /// Output height in pixels. With `outputWidth`, scale to exactly that size; alone, the width
+    /// follows the aspect ratio of `region` (after clamping to the frame) when one is set, else of
+    /// the frame.
     pub output_height: Option<u32>,
     pub window_center: Option<f64>,
     pub window_width: Option<f64>,
@@ -1666,7 +1672,13 @@ pub fn render_frame(
 #[napi(object)]
 #[derive(Default)]
 pub struct RenderMovieOptions {
+    /// Output width in pixels. With `outputHeight`, scale to exactly that size; alone, the height
+    /// follows the aspect ratio of `region` (after clamping to the frame) when one is set, else of
+    /// the frame.
     pub output_width: Option<u32>,
+    /// Output height in pixels. With `outputWidth`, scale to exactly that size; alone, the width
+    /// follows the aspect ratio of `region` (after clamping to the frame) when one is set, else of
+    /// the frame.
     pub output_height: Option<u32>,
     pub window_center: Option<f64>,
     pub window_width: Option<f64>,
@@ -1805,7 +1817,13 @@ pub struct RenderWsiOptions {
     /// Region of the slide in BASE level pixels; defaults to the whole slide. Clamped to the
     /// total pixel matrix; an empty or fully outside region rejects.
     pub region: Option<RenderRegion>,
+    /// Output width in pixels. With `outputHeight`, scale to exactly that size; alone, the height
+    /// follows the aspect ratio of `region` (after clamping to the slide) when one is set, else of
+    /// the whole slide.
     pub output_width: Option<u32>,
+    /// Output height in pixels. With `outputWidth`, scale to exactly that size; alone, the width
+    /// follows the aspect ratio of `region` (after clamping to the slide) when one is set, else of
+    /// the whole slide.
     pub output_height: Option<u32>,
     /// Scale so the longer side is this many pixels (not with outputWidth/outputHeight).
     pub scale_max_size: Option<u32>,

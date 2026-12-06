@@ -9,7 +9,10 @@
 //! - `TILED_SPARSE`: each frame's position is its per-frame `PlanePositionSlideSequence`
 //!   `ColumnPositionInTotalImagePixelMatrix`/`RowPositionInTotalImagePixelMatrix` (1-based).
 //!   Focal planes are the distinct `ZOffsetInSlideCoordinateSystem` values (ascending); optical
-//!   paths are matched through `OpticalPathIdentificationSequence`. Positions with no tile are
+//!   paths are matched through `OpticalPathIdentificationSequence`: with one optical path every
+//!   frame belongs to it, with more a frame is used only when its identifier (per-frame, else
+//!   shared) exactly matches the selected path's, and a frame with no identifier is an error
+//!   (it can't be assigned to a path). Positions with no tile are
 //!   filled with `background_color`; overlapping tiles are allowed (with no downsampling the
 //!   later frame wins, when downsampling their samples are averaged).
 //!
@@ -102,8 +105,8 @@ pub struct WsiRenderOptions {
     pub focal_plane_index: usize,
     /// 0-based optical path to render, in `OpticalPathSequence` order.
     pub optical_path_index: usize,
-    /// Refuse outputs larger than this many pixels (width x height). Defaults to
-    /// [`DEFAULT_WSI_MAX_OUTPUT_PIXELS`].
+    /// Refuse outputs larger than this many pixels (width x height, after `pad`'s square
+    /// padding). Defaults to [`DEFAULT_WSI_MAX_OUTPUT_PIXELS`].
     pub max_output_pixels: u64,
 }
 
@@ -358,7 +361,12 @@ fn level_info(
         .ok_or_else(|| wsi_error(format!("{name} has no Columns")))? as u32;
     let tile_rows =
         uint(object, tags::ROWS).ok_or_else(|| wsi_error(format!("{name} has no Rows")))? as u32;
-    let number_of_frames = uint(object, tags::NUMBER_OF_FRAMES).unwrap_or(1) as usize;
+    let number_of_frames = usize::try_from(uint(object, tags::NUMBER_OF_FRAMES).unwrap_or(1))
+        .map_err(|_| {
+            wsi_error(format!(
+                "{name} has more frames than this platform can index"
+            ))
+        })?;
     // A single-frame image without the tiled attributes is its own (one tile) total matrix.
     let total_columns = uint(object, tags::TOTAL_PIXEL_MATRIX_COLUMNS)
         .map(|value| value as u32)
@@ -468,7 +476,8 @@ struct RenderPlan {
     base_region: Region,
     level_region: Region,
     output: (u32, u32),
-    decimation: u32,
+    /// Source pixels per canvas pixel across and down (see [`Canvas`]).
+    decimation: (u32, u32),
 }
 
 /// `compute_output_dimensions` for u32 sizes.
@@ -549,32 +558,51 @@ fn plan_render(
     let level_region = Region::new(left, top, (right - left) as u32, (bottom - top) as u32);
 
     let output = target.unwrap_or((level_region.width, level_region.height));
-    let pixels = u64::from(output.0) * u64::from(output.1);
-    if output.0 > u32::from(u16::MAX)
-        || output.1 > u32::from(u16::MAX)
+    // Square padding (`pad` with `scale_max_size`) enlarges the final image past `output`, so
+    // the limit applies to the padded size.
+    let final_size = match options.render.scale_max_size {
+        Some(max_dim) if options.render.pad => {
+            let side = max_dim.max(output.0).max(output.1);
+            (side, side)
+        }
+        _ => output,
+    };
+    let pixels = u64::from(final_size.0) * u64::from(final_size.1);
+    if final_size.0 > u32::from(u16::MAX)
+        || final_size.1 > u32::from(u16::MAX)
         || pixels > options.max_output_pixels
     {
+        let padded = if final_size == output {
+            String::new()
+        } else {
+            format!(" ({}x{} before padding)", output.0, output.1)
+        };
         return Err(wsi_error(format!(
-            "the stitched output would be {}x{} pixels, over the limit ({} pixels, 65535 per side); \
+            "the stitched output would be {}x{} pixels{padded}, over the limit ({} pixels, 65535 per side); \
              request a smaller region or a downsampled output (output_width/output_height/scale_max_size)",
-            output.0, output.1, options.max_output_pixels
+            final_size.0, final_size.1, options.max_output_pixels
         )));
     }
 
-    // Box-average k x k source pixels into each canvas pixel while stitching, so a large
+    // Box-average kx x ky source pixels into each canvas pixel while stitching, so a large
     // downsample never materializes the full-resolution region; the final resize to the exact
-    // output size then works on a canvas at most ~2x the output per side.
-    let mut decimation = if target.is_some() {
-        (level_region.width / output.0)
-            .min(level_region.height / output.1)
-            .max(1)
-    } else {
-        1
-    };
+    // output size then works on a canvas under 2x the output per side. Each axis gets its own
+    // factor: one shared factor taken from the less-reduced axis would let an extreme aspect
+    // ratio request (say 50000x50000 -> 50000x1) stitch the full region before resizing. So the
+    // canvas is bounded by the output (itself within `max_output_pixels`), not by the region.
     let max_side = u32::from(u16::MAX);
-    decimation = decimation
-        .max(level_region.width.div_ceil(max_side))
-        .max(level_region.height.div_ceil(max_side));
+    let axis = |region_side: u32, output_side: u32| {
+        let k = if target.is_some() {
+            (region_side / output_side).max(1)
+        } else {
+            1
+        };
+        k.max(region_side.div_ceil(max_side))
+    };
+    let decimation = (
+        axis(level_region.width, output.0),
+        axis(level_region.height, output.1),
+    );
 
     Ok(RenderPlan {
         level: level.clone(),
@@ -585,13 +613,21 @@ fn plan_render(
     })
 }
 
-/// Tile positions (frame index, 0-based column, 0-based row) for the chosen focal plane and
-/// optical path.
+/// Positions (frame index, 0-based column, 0-based row) of the tiles of the chosen focal plane
+/// and optical path that intersect `region` (level pixels, within the matrix), in frame order.
 fn tile_positions(
     object: &DefaultDicomObject,
     level: &WsiLevelInfo,
     options: &WsiRenderOptions,
+    region: Region,
 ) -> Result<Vec<(usize, i64, i64)>, RenderError> {
+    let tile_w = i64::from(level.tile_columns);
+    let tile_h = i64::from(level.tile_rows);
+    let right = region.right().min(i64::from(level.total_columns));
+    let bottom = region.bottom().min(i64::from(level.total_rows));
+    let intersects = |column: i64, row: i64| {
+        column < right && column + tile_w > region.x && row < bottom && row + tile_h > region.y
+    };
     if options.focal_plane_index >= level.focal_planes {
         return Err(wsi_error(format!(
             "focal plane {} is out of range; the level has {} focal plane(s)",
@@ -606,12 +642,17 @@ fn tile_positions(
     }
     match level.dimension_organization {
         WsiDimensionOrganization::TiledFull => {
-            let tiles_x = level.total_columns.div_ceil(level.tile_columns) as usize;
-            let tiles_y = level.total_rows.div_ceil(level.tile_rows) as usize;
-            let plane = options.optical_path_index * level.focal_planes + options.focal_plane_index;
-            let first = plane * tiles_x * tiles_y;
-            let last = first + tiles_x * tiles_y;
-            if last > level.number_of_frames {
+            let tiles_x = u64::from(level.total_columns.div_ceil(level.tile_columns));
+            let tiles_y = u64::from(level.total_rows.div_ceil(level.tile_rows));
+            let overflow = || wsi_error("TILED_FULL frame offsets overflow");
+            let per_plane = tiles_x.checked_mul(tiles_y).ok_or_else(overflow)?;
+            let plane = (options.optical_path_index as u64)
+                .checked_mul(level.focal_planes as u64)
+                .and_then(|value| value.checked_add(options.focal_plane_index as u64))
+                .ok_or_else(overflow)?;
+            let first = plane.checked_mul(per_plane).ok_or_else(overflow)?;
+            let last = first.checked_add(per_plane).ok_or_else(overflow)?;
+            if last > level.number_of_frames as u64 {
                 return Err(wsi_error(format!(
                     "TILED_FULL level {}x{} with {}x{} tiles needs {} frames for focal plane {} / optical path {}, but NumberOfFrames is {}",
                     level.total_columns,
@@ -624,13 +665,21 @@ fn tile_positions(
                     level.number_of_frames
                 )));
             }
-            let mut positions = Vec::with_capacity(tiles_x * tiles_y);
-            for ty in 0..tiles_y {
-                for tx in 0..tiles_x {
+            // Only the tile index ranges the region touches (the region is inside the matrix,
+            // so x, y >= 0), row by row: ascending frame order, as the frames are stored. Every
+            // frame index is below `last` <= NumberOfFrames (a usize), so it fits a usize.
+            if right <= region.x || bottom <= region.y {
+                return Ok(Vec::new());
+            }
+            let tx_range = (region.x / tile_w) as u64..(right as u64).div_ceil(tile_w as u64);
+            let ty_range = (region.y / tile_h) as u64..(bottom as u64).div_ceil(tile_h as u64);
+            let mut positions = Vec::new();
+            for ty in ty_range {
+                for tx in tx_range.clone() {
                     positions.push((
-                        first + ty * tiles_x + tx,
-                        (tx as u64 * u64::from(level.tile_columns)) as i64,
-                        (ty as u64 * u64::from(level.tile_rows)) as i64,
+                        (first + ty * tiles_x + tx) as usize,
+                        (tx * u64::from(level.tile_columns)) as i64,
+                        (ty * u64::from(level.tile_rows)) as i64,
                     ));
                 }
             }
@@ -647,25 +696,46 @@ fn tile_positions(
             }
             let planes = sorted_focal_planes(object);
             let plane_key = planes[options.focal_plane_index];
+            // With one optical path every frame belongs to it, identified or not. With more, a
+            // frame is the selected path's only on an exact identifier match; a frame naming no
+            // path can't be assigned to one, so the slide is rejected rather than that tile
+            // being drawn into every path.
             let path_ids = optical_path_identifiers(object);
-            let wanted_path = path_ids.get(options.optical_path_index).cloned();
-            let mut positions = Vec::with_capacity(level.number_of_frames);
+            let wanted_path = if level.optical_paths > 1 || path_ids.len() > 1 {
+                let wanted = path_ids
+                    .get(options.optical_path_index)
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| {
+                        wsi_error(format!(
+                            "optical path {} has no OpticalPathSequence item with an OpticalPathIdentifier",
+                            options.optical_path_index
+                        ))
+                    })?;
+                Some(wanted.as_str())
+            } else {
+                None
+            };
+            let mut positions = Vec::new();
             for (frame_index, item) in per_frame.iter().take(level.number_of_frames).enumerate() {
                 let (column, row, z) = sparse_position(item).ok_or_else(|| {
                     wsi_error(format!(
                         "TILED_SPARSE frame {frame_index} has no PlanePositionSlideSequence column/row position"
                     ))
                 })?;
-                if z_key(z) != plane_key {
-                    continue;
-                }
-                if let (Some(wanted), Some(actual)) = (
-                    wanted_path.as_deref(),
-                    frame_optical_path(object, frame_index),
-                ) {
-                    if path_ids.len() > 1 && actual != wanted {
+                if let Some(wanted) = wanted_path {
+                    let actual = frame_optical_path(object, frame_index).ok_or_else(|| {
+                        wsi_error(format!(
+                            "TILED_SPARSE frame {frame_index} has no OpticalPathIdentificationSequence identifier, \
+                             so it can't be assigned to one of the slide's {} optical paths",
+                            level.optical_paths.max(path_ids.len())
+                        ))
+                    })?;
+                    if actual != wanted {
                         continue;
                     }
+                }
+                if z_key(z) != plane_key || !intersects(column, row) {
+                    continue;
                 }
                 positions.push((frame_index, column, row));
             }
@@ -830,32 +900,33 @@ fn decode_tile(
     })
 }
 
-/// Stitching target: the level region at 1/`k` resolution.
+/// Stitching target: the level region at 1/`kx` resolution across and 1/`ky` down.
 struct Canvas {
     region: Region,
-    k: u32,
+    kx: u32,
+    ky: u32,
     width: u32,
     height: u32,
     samples: usize,
     background: [u8; 3],
-    /// k == 1: final pixels, background-filled, tiles copied in (later tiles win).
+    /// kx == ky == 1: final pixels, background-filled, tiles copied in (later tiles win).
     direct: Vec<u8>,
-    /// k > 1: per-sample sums and per-pixel contribution counts.
+    /// Otherwise: per-sample sums and per-pixel contribution counts.
     sums: Vec<u64>,
     counts: Vec<u64>,
 }
 
 impl Canvas {
-    fn new(region: Region, k: u32, samples: usize, background: [u8; 3]) -> Self {
-        let width = region.width.div_ceil(k);
-        let height = region.height.div_ceil(k);
+    fn new(region: Region, (kx, ky): (u32, u32), samples: usize, background: [u8; 3]) -> Self {
+        let width = region.width.div_ceil(kx);
+        let height = region.height.div_ceil(ky);
         let pixels = width as usize * height as usize;
         let background = if samples == 1 {
             [rgb_to_luma(background); 3]
         } else {
             background
         };
-        let (direct, sums, counts) = if k == 1 {
+        let (direct, sums, counts) = if kx == 1 && ky == 1 {
             let mut direct = Vec::with_capacity(pixels * samples);
             for _ in 0..pixels {
                 direct.extend_from_slice(&background[..samples]);
@@ -866,7 +937,8 @@ impl Canvas {
         };
         Self {
             region,
-            k,
+            kx,
+            ky,
             width,
             height,
             samples,
@@ -893,7 +965,7 @@ impl Canvas {
         }
         let samples = self.samples;
         let tile_stride = tile.width as usize * samples;
-        if self.k == 1 {
+        if self.kx == 1 && self.ky == 1 {
             let row_len = (x1 - x0) as usize * samples;
             for gy in y0..y1 {
                 let src =
@@ -905,12 +977,13 @@ impl Canvas {
             }
             return;
         }
-        let k = i64::from(self.k);
+        let kx = i64::from(self.kx);
+        let ky = i64::from(self.ky);
         for gy in y0..y1 {
-            let dy = ((gy - self.region.y) / k) as usize;
+            let dy = ((gy - self.region.y) / ky) as usize;
             let src_row = (gy - tile.row) as usize * tile_stride;
             for gx in x0..x1 {
-                let dx = ((gx - self.region.x) / k) as usize;
+                let dx = ((gx - self.region.x) / kx) as usize;
                 let pixel = dy * self.width as usize + dx;
                 let src = src_row + (gx - tile.column) as usize * samples;
                 for sample in 0..samples {
@@ -923,18 +996,18 @@ impl Canvas {
 
     fn finish(self) -> RenderedFramePixels {
         let samples = self.samples;
-        let bytes = if self.k == 1 {
+        let bytes = if self.kx == 1 && self.ky == 1 {
             self.direct
         } else {
-            let k = self.k;
+            let (kx, ky) = (self.kx, self.ky);
             let mut bytes =
                 Vec::with_capacity(self.width as usize * self.height as usize * samples);
-            // A bin covers up to k x k source pixels (k is a u32, so that is up to ~2^64), so
+            // A bin covers up to kx x ky source pixels (each a u32, so that is up to ~2^64), so
             // the background term and rounding are done in u128.
             for dy in 0..self.height {
-                let rows = k.min(self.region.height - dy * k);
+                let rows = ky.min(self.region.height - dy * ky);
                 for dx in 0..self.width {
-                    let columns = k.min(self.region.width - dx * k);
+                    let columns = kx.min(self.region.width - dx * kx);
                     let expected = u128::from(rows) * u128::from(columns);
                     let pixel = dy as usize * self.width as usize + dx as usize;
                     let count = u128::from(self.counts[pixel]);
@@ -966,41 +1039,41 @@ fn render_planned(
     options: &WsiRenderOptions,
 ) -> Result<WsiRenderOutput, RenderError> {
     let level = &plan.level;
-    let positions = tile_positions(object, level, options)?;
     let region = plan.level_region;
+    let monochrome = level.photometric_interpretation.starts_with("MONOCHROME");
+    // Checked up front, from the header: with no tile in the region nothing decodes to say
+    // otherwise, and the background fill only has 1 (monochrome) or 3 (color) samples.
+    // PALETTE COLOR (1 sample) decodes to RGB.
+    let supported = if monochrome {
+        level.samples_per_pixel == 1
+    } else {
+        matches!(level.samples_per_pixel, 1 | 3)
+    };
+    if !supported {
+        return Err(wsi_error(format!(
+            "SamplesPerPixel {} is not supported for a {} whole slide image",
+            level.samples_per_pixel, level.photometric_interpretation
+        )));
+    }
+    let wanted = tile_positions(object, level, options, region)?;
     let matrix_w = i64::from(level.total_columns);
     let matrix_h = i64::from(level.total_rows);
-    let tile_w = i64::from(level.tile_columns);
-    let tile_h = i64::from(level.tile_rows);
-    let wanted: Vec<(usize, i64, i64)> = positions
-        .into_iter()
-        .filter(|&(_, column, row)| {
-            column < region.right().min(matrix_w)
-                && column + tile_w > region.x
-                && row < region.bottom().min(matrix_h)
-                && row + tile_h > region.y
-        })
-        .collect();
 
-    let mono = level
-        .photometric_interpretation
-        .starts_with("MONOCHROME")
-        .then(|| {
-            let bits_stored = uint(object, tags::BITS_STORED)
-                .or_else(|| uint(object, tags::BITS_ALLOCATED))
-                .unwrap_or(8) as u32;
-            let (center, width) = match (options.render.window_center, options.render.window_width)
-            {
-                (Some(center), Some(width)) => (Some(center), Some(width)),
-                _ => super::render::resolve_default_window(object, 0),
-            };
-            MonochromeMapping {
-                center,
-                width,
-                bits_stored,
-                invert: resolve_grayscale_invert(object, &level.photometric_interpretation),
-            }
-        });
+    let mono = monochrome.then(|| {
+        let bits_stored = uint(object, tags::BITS_STORED)
+            .or_else(|| uint(object, tags::BITS_ALLOCATED))
+            .unwrap_or(8) as u32;
+        let (center, width) = match (options.render.window_center, options.render.window_width) {
+            (Some(center), Some(width)) => (Some(center), Some(width)),
+            _ => super::render::resolve_default_window(object, 0),
+        };
+        MonochromeMapping {
+            center,
+            width,
+            bits_stored,
+            invert: resolve_grayscale_invert(object, &level.photometric_interpretation),
+        }
+    });
 
     let icc = TileIcc::new(object, options);
     let decode = |&(frame_index, column, row): &(usize, i64, i64)| {
@@ -1044,11 +1117,7 @@ fn render_planned(
     }
     let tiles_decoded = wanted.len();
     let canvas = canvas.unwrap_or_else(|| {
-        let samples = if mono.is_some() {
-            1
-        } else {
-            usize::from(level.samples_per_pixel.max(1))
-        };
+        let samples = if mono.is_some() { 1 } else { 3 };
         Canvas::new(region, plan.decimation, samples, options.background_color)
     });
     let stitched = canvas.finish();

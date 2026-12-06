@@ -91,7 +91,17 @@ export interface RenderFrameOptions {
   frameIndex?: number;
   /** Render only this rectangle of the frame (source pixels), before outputWidth/scaleMaxSize. */
   region?: RegionOption;
+  /**
+   * Output width in pixels. With `outputHeight`, scale to exactly that size; alone, the height
+   * follows the aspect ratio of `region` (after clamping to the frame) when one is set, else of the
+   * frame.
+   */
   outputWidth?: number;
+  /**
+   * Output height in pixels. With `outputWidth`, scale to exactly that size; alone, the width
+   * follows the aspect ratio of `region` (after clamping to the frame) when one is set, else of the
+   * frame.
+   */
   outputHeight?: number;
   scaleMaxSize?: number;
   windowCenter?: number;
@@ -245,7 +255,17 @@ export interface RenderWsiOptions {
   jpegQuality?: number;
   /** Region in BASE level total pixel matrix pixels (default: the whole slide). */
   region?: RegionOption;
+  /**
+   * Output width in pixels. With `outputHeight`, scale to exactly that size; alone, the height
+   * follows the aspect ratio of `region` (after clamping to the slide) when one is set, else of the
+   * whole slide.
+   */
   outputWidth?: number;
+  /**
+   * Output height in pixels. With `outputWidth`, scale to exactly that size; alone, the width
+   * follows the aspect ratio of `region` (after clamping to the slide) when one is set, else of the
+   * whole slide.
+   */
   outputHeight?: number;
   scaleMaxSize?: number;
   pad?: boolean;
@@ -720,7 +740,9 @@ impl From<WsiLevelInfo> for WsiLevelJs {
 }
 
 fn parse_wsi_files(files: &Array) -> Result<Vec<DefaultDicomObject>, JsError> {
-    let mut objects = Vec::with_capacity(files.length() as usize);
+    // Grown as entries validate: a sparse JS array (`new Array(2 ** 32 - 1)`) reports a huge
+    // length with no elements, so reserving from it could exhaust wasm memory.
+    let mut objects = Vec::new();
     for item in files.iter() {
         let arr = item
             .dyn_into::<Uint8Array>()
@@ -1607,7 +1629,8 @@ impl MprVolume {
 /// single volumetric multi-frame file or a multi-file CT/MR/PT slice series).
 #[wasm_bindgen(js_name = buildVolumeFromFiles)]
 pub fn build_volume_from_files(files: Array) -> Result<MprVolume, JsError> {
-    let mut buffers: Vec<Vec<u8>> = Vec::with_capacity(files.length() as usize);
+    // Grown as entries validate, not reserved from the (possibly sparse) array's length.
+    let mut buffers: Vec<Vec<u8>> = Vec::new();
     for item in files.iter() {
         let arr = item
             .dyn_into::<Uint8Array>()
