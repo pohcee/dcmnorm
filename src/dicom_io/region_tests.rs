@@ -976,3 +976,252 @@ fn wsi_applies_the_optical_path_icc_profile_and_falls_back_to_top_level() {
         "the top-level ICC profile was not applied"
     );
 }
+
+#[test]
+fn wsi_anisotropic_downsample_box_averages_each_axis_separately() {
+    // 520x330 -> 520x11: no decimation across, 30 rows per output pixel down. The intermediate
+    // canvas must follow each axis's own ratio (here exactly the output), not the smaller one
+    // (which would stitch the whole region at full resolution first).
+    let object = read_dicom_file(synth("sparse_native.dcm")).unwrap();
+    let output = wsi_raw(
+        &[&object],
+        &WsiRenderOptions {
+            render: RenderPipelineOptions {
+                output_width: Some(520),
+                output_height: Some(11),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    assert_eq!((output.frame.width, output.frame.height), (520, 11));
+    let column_mean = |x: u32, by: u32| {
+        let mut sums = [0u32; 3];
+        for y in by * 30..by * 30 + 30 {
+            let value = if sparse_missing(x, y) {
+                [255, 255, 255]
+            } else {
+                sparse_expected(x, y)
+            };
+            for channel in 0..3 {
+                sums[channel] += u32::from(value[channel]);
+            }
+        }
+        sums.map(|sum| ((sum + 15) / 30) as u8)
+    };
+    // Rows below 150 and columns outside 192..320 avoid the duplicated (overlapping) tile.
+    for (x, by) in [
+        (0, 0),
+        (100, 2),
+        (140, 5),
+        (200, 6),
+        (333, 8),
+        (519, 10),
+        (450, 0),
+    ] {
+        assert_eq!(
+            pixel(&output.frame, x, by),
+            column_mean(x, by),
+            "pixel ({x},{by})"
+        );
+    }
+
+    // An extreme aspect ratio of a huge, mostly empty slide stitches into a canvas the size of
+    // the output (50000x1), not 50000x50000.
+    let huge = enlarged_sparse_slide(50_000);
+    let strip = wsi_raw(
+        &[&huge],
+        &WsiRenderOptions {
+            render: RenderPipelineOptions {
+                output_width: Some(50_000),
+                output_height: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    assert_eq!((strip.frame.width, strip.frame.height), (50_000, 1));
+    assert_eq!(pixel(&strip.frame, 49_999, 0), [255, 255, 255]);
+}
+
+#[test]
+fn wsi_tiled_full_crop_of_a_huge_declared_grid_enumerates_only_its_tiles() {
+    use dcmnorm_core::{DataElement, PrimitiveValue, VR};
+    use dcmnorm_dictionary::tags;
+    let reference = read_dicom_file(synth("pyramid_l2_native.dcm")).unwrap();
+    let expected = wsi_raw(
+        &[&reference],
+        &WsiRenderOptions {
+            render: with_region(Region::new(10, 20, 100, 90)),
+            ..Default::default()
+        },
+    );
+    // A 4e9 x 4e9 matrix of 128px tiles declares ~1e15 frames; enumerating (or reserving) the
+    // whole grid before the region filter would exhaust memory. The region touches tile 0 only.
+    let mut object = read_dicom_file(synth("pyramid_l2_native.dcm")).unwrap();
+    let side = 4_000_000_000u32;
+    for tag in [
+        tags::TOTAL_PIXEL_MATRIX_COLUMNS,
+        tags::TOTAL_PIXEL_MATRIX_ROWS,
+    ] {
+        object.put(DataElement::new(tag, VR::UL, PrimitiveValue::from(side)));
+    }
+    let tiles = u64::from(side.div_ceil(128));
+    object.put(DataElement::new(
+        tags::NUMBER_OF_FRAMES,
+        VR::IS,
+        PrimitiveValue::from((tiles * tiles).to_string()),
+    ));
+    let output = wsi_raw(
+        &[&object],
+        &WsiRenderOptions {
+            render: with_region(Region::new(10, 20, 100, 90)),
+            ..Default::default()
+        },
+    );
+    assert_eq!(output.tiles_decoded, 1);
+    assert_eq!(output.frame.bytes, expected.frame.bytes);
+}
+
+#[test]
+fn wsi_tiled_full_region_keeps_frame_order_and_decodes_only_intersecting_tiles() {
+    let object = read_dicom_file(synth("full_mono_2planes.dcm")).unwrap();
+    // 64px tiles, 5x4 per plane: x 100..200 touches tile columns 1..=3, y 70..130 rows 1..=2.
+    let options = |focal_plane_index| WsiRenderOptions {
+        render: with_region(Region::new(100, 70, 100, 60)),
+        focal_plane_index,
+        ..Default::default()
+    };
+    for plane in 0..2 {
+        let output = wsi_raw(&[&object], &options(plane));
+        assert_eq!(output.tiles_decoded, 6, "plane {plane}");
+        for (x, y) in [(0u32, 0u32), (27, 13), (99, 59), (50, 30)] {
+            let value = ((100 + x) + 3 * (70 + y)) % 251;
+            let value = if plane == 0 { value } else { 255 - value };
+            assert_eq!(
+                pixel(&output.frame, x, y),
+                [value as u8],
+                "plane {plane} ({x},{y})"
+            );
+        }
+    }
+}
+
+#[test]
+fn wsi_output_size_cap_includes_square_padding() {
+    let object = read_dicom_file(synth("sparse_native.dcm")).unwrap();
+    // 520x330 -> 100x63 (6300 pixels) fits 8000, but padding it to 100x100 doesn't.
+    let options = |pad| WsiRenderOptions {
+        max_output_pixels: 8_000,
+        render: RenderPipelineOptions {
+            scale_max_size: Some(100),
+            pad,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let unpadded = wsi_raw(&[&object], &options(false));
+    assert_eq!((unpadded.frame.width, unpadded.frame.height), (100, 63));
+    let error = render_wsi(&[&object], RenderOutputFormat::Raw, &options(true)).unwrap_err();
+    assert!(error.to_string().contains("100x100"), "{error}");
+    assert!(error.to_string().contains("over the limit"), "{error}");
+}
+
+#[test]
+fn wsi_rejects_an_unsupported_samples_per_pixel_even_when_no_tile_intersects() {
+    use dcmnorm_core::{DataElement, PrimitiveValue, VR};
+    use dcmnorm_dictionary::tags;
+    let mut object = read_dicom_file(synth("sparse_native.dcm")).unwrap();
+    object.put(DataElement::new(
+        tags::SAMPLES_PER_PIXEL,
+        VR::US,
+        PrimitiveValue::from(4u16),
+    ));
+    // Inside the missing tile (1, 1): no tile is decoded, so only the header says 4 samples.
+    let error = render_wsi(
+        &[&object],
+        RenderOutputFormat::Raw,
+        &WsiRenderOptions {
+            render: with_region(Region::new(140, 140, 50, 50)),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("SamplesPerPixel 4"), "{error}");
+}
+
+/// sparse_native.dcm with a second optical path ("2") declared.
+fn two_path_sparse_slide() -> dcmnorm_object::DefaultDicomObject {
+    use dcmnorm_core::{DataElement, PrimitiveValue, VR};
+    use dcmnorm_dictionary::tags;
+    let mut object = read_dicom_file(synth("sparse_native.dcm")).unwrap();
+    let paths = object
+        .get_mut(tags::OPTICAL_PATH_SEQUENCE)
+        .and_then(|element| element.items_mut())
+        .unwrap();
+    let mut second = paths[0].clone();
+    second.put(DataElement::new(
+        tags::OPTICAL_PATH_IDENTIFIER,
+        VR::SH,
+        PrimitiveValue::from("2"),
+    ));
+    paths.push(second);
+    object.put(DataElement::new(
+        tags::NUMBER_OF_OPTICAL_PATHS,
+        VR::UL,
+        PrimitiveValue::from(2u32),
+    ));
+    object
+}
+
+#[test]
+fn wsi_multi_optical_path_sparse_slides_match_frames_by_identifier_only() {
+    use dcmnorm_dictionary::tags;
+    let single = read_dicom_file(synth("sparse_native.dcm")).unwrap();
+    let reference = wsi_raw(&[&single], &WsiRenderOptions::default());
+    let path = |object: &dcmnorm_object::DefaultDicomObject, optical_path_index| {
+        render_wsi(
+            &[object],
+            RenderOutputFormat::Raw,
+            &WsiRenderOptions {
+                optical_path_index,
+                ..Default::default()
+            },
+        )
+    };
+
+    // Every frame names path "1" (shared functional group): path 0 has every tile, path 1 none.
+    let object = two_path_sparse_slide();
+    let first = path(&object, 0).unwrap();
+    assert_eq!(first.tiles_decoded, 13);
+    assert_eq!(first.frame.bytes, reference.frame.bytes);
+    let second = path(&object, 1).unwrap();
+    assert_eq!(second.tiles_decoded, 0);
+    assert!(second.frame.bytes.iter().all(|&value| value == 255));
+
+    // Frames with no identifier can't be assigned to either path: an error, not every tile in
+    // every path.
+    let mut unidentified = two_path_sparse_slide();
+    unidentified
+        .get_mut(tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE)
+        .and_then(|element| element.items_mut())
+        .unwrap()[0]
+        .remove_element(tags::OPTICAL_PATH_IDENTIFICATION_SEQUENCE);
+    for index in 0..2 {
+        let error = path(&unidentified, index).unwrap_err().to_string();
+        assert!(
+            error.contains("OpticalPathIdentificationSequence"),
+            "{error}"
+        );
+    }
+
+    // One optical path: frames without an identifier still belong to it.
+    let mut single_unidentified = read_dicom_file(synth("sparse_native.dcm")).unwrap();
+    single_unidentified
+        .get_mut(tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE)
+        .and_then(|element| element.items_mut())
+        .unwrap()[0]
+        .remove_element(tags::OPTICAL_PATH_IDENTIFICATION_SEQUENCE);
+    let output = path(&single_unidentified, 0).unwrap();
+    assert_eq!(output.frame.bytes, reference.frame.bytes);
+}
