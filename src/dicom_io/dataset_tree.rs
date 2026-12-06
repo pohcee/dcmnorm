@@ -91,6 +91,14 @@ pub struct DatasetDocument {
     pub transfer_syntax_uid: String,
     pub file_meta: DatasetTree,
     pub dataset: DatasetTree,
+    /// Where the top-level PixelData **element** (its tag, not its value) starts in the source
+    /// the document was read from, when the read left PixelData there (a Part 10 source read with
+    /// `until_pixel_data`, or without `load_bulk_data`). With it, a header-only rewrite can be
+    /// spliced onto the source: `write_header(document) ++ source[offset..]` (see
+    /// [`super::dataset_api::write_header`]). `None` when the source can't be spliced this way:
+    /// no PixelData, PixelData read into memory, a deflated data set, or a data set without File
+    /// Meta Information (read in full). Not part of the binary form ([`encode_document`]).
+    pub pixel_data_element_offset: Option<u64>,
 }
 
 impl DatasetTree {
@@ -99,6 +107,38 @@ impl DatasetTree {
             .binary_search_by_key(&tag, |element| element.tag)
             .ok()
             .map(|index| &self.elements[index])
+    }
+
+    /// The element with `tag`, to change its value in place.
+    pub fn get_mut(&mut self, tag: u32) -> Option<&mut TreeElement> {
+        self.elements
+            .binary_search_by_key(&tag, |element| element.tag)
+            .ok()
+            .map(|index| &mut self.elements[index])
+    }
+
+    /// Add `element`, or replace the element with its tag, keeping the elements in tag order.
+    /// A sequence is set the same way: `TreeElement { tag, vr: VR::SQ, value:
+    /// TreeValue::Sequence(items) }`, each item a [`DatasetTree`] of its own.
+    pub fn insert(&mut self, element: TreeElement) -> Option<TreeElement> {
+        match self
+            .elements
+            .binary_search_by_key(&element.tag, |existing| existing.tag)
+        {
+            Ok(index) => Some(std::mem::replace(&mut self.elements[index], element)),
+            Err(index) => {
+                self.elements.insert(index, element);
+                None
+            }
+        }
+    }
+
+    /// Remove the element with `tag`, returning it.
+    pub fn remove(&mut self, tag: u32) -> Option<TreeElement> {
+        self.elements
+            .binary_search_by_key(&tag, |element| element.tag)
+            .ok()
+            .map(|index| self.elements.remove(index))
     }
 
     fn sort(&mut self) {
@@ -169,6 +209,7 @@ pub fn file_object_to_document(
         transfer_syntax_uid: trim_uid(object.meta().transfer_syntax()).to_owned(),
         file_meta: meta_to_tree(object.meta()),
         dataset: object_to_tree(object, deferred),
+        pixel_data_element_offset: None,
     }
 }
 
@@ -314,19 +355,36 @@ fn primitive_to_tree(vr: VR, primitive: &PrimitiveValue) -> TreeValue {
 // tree -> object
 // -------------------------------------------------------------------------------------------
 
+/// A random-access source: anything that reads and seeks (a file, a `Cursor`, an adapter over a
+/// host's own random-access reads).
+pub trait ReadSeek: Read + Seek {}
+
+impl<T: Read + Seek + ?Sized> ReadSeek for T {}
+
 /// Where a [`TreeValue::BulkRef`] is read from when a tree is turned back into an object: the
-/// source the tree was read from (its file or bytes), or nothing (then a reference is an error).
+/// source the tree was read from (its file, bytes or random-access reader), or nothing (then a
+/// reference is an error).
 pub enum BulkSource<'a> {
     None,
     Path(&'a std::path::Path),
     Bytes(&'a [u8]),
+    /// A random-access reader over the source, read with seeks to each referenced range (see
+    /// [`BulkSource::seekable`]).
+    Seekable(std::cell::RefCell<&'a mut dyn ReadSeek>),
+}
+
+impl<'a> BulkSource<'a> {
+    /// A [`BulkSource::Seekable`] over `reader`.
+    pub fn seekable(reader: &'a mut dyn ReadSeek) -> Self {
+        Self::Seekable(std::cell::RefCell::new(reader))
+    }
 }
 
 /// How [`tree_to_object`] treats a [`TreeValue::BulkRef`].
-pub(crate) enum BulkRefHandling<'a, 's> {
+pub(crate) enum BulkRefHandling<'a, 'r, 's> {
     /// Read each from the source, decoded with the source transfer syntax's byte order.
     Resolve {
-        source: &'a mut BulkReader<'s>,
+        source: &'a mut BulkReader<'r, 's>,
         big_endian: bool,
         encapsulated: bool,
     },
@@ -336,13 +394,13 @@ pub(crate) enum BulkRefHandling<'a, 's> {
 }
 
 /// Reads byte ranges out of a [`BulkSource`] (a file is opened once, on first use).
-pub(crate) struct BulkReader<'a> {
-    source: &'a BulkSource<'a>,
+pub(crate) struct BulkReader<'r, 's> {
+    source: &'r BulkSource<'s>,
     file: Option<std::io::BufReader<std::fs::File>>,
 }
 
-impl<'a> BulkReader<'a> {
-    pub(crate) fn new(source: &'a BulkSource<'a>) -> Self {
+impl<'r, 's> BulkReader<'r, 's> {
+    pub(crate) fn new(source: &'r BulkSource<'s>) -> Self {
         Self { source, file: None }
     }
 
@@ -373,6 +431,13 @@ impl<'a> BulkReader<'a> {
                 let file = self.file.as_mut().expect("opened above");
                 file.seek(SeekFrom::Start(offset))
                     .and_then(|_| file.read_exact(buffer))
+                    .map_err(|error| ApiError::io(format!("reading bulk data at offset {offset}: {error}")))
+            }
+            BulkSource::Seekable(reader) => {
+                let mut reader = reader.borrow_mut();
+                reader
+                    .seek(SeekFrom::Start(offset))
+                    .and_then(|_| reader.read_exact(buffer))
                     .map_err(|error| ApiError::io(format!("reading bulk data at offset {offset}: {error}")))
             }
         }
@@ -440,7 +505,7 @@ impl<'a> BulkReader<'a> {
 /// only PixelData can be encapsulated.
 pub(crate) fn tree_to_object(
     tree: &DatasetTree,
-    handling: &mut BulkRefHandling<'_, '_>,
+    handling: &mut BulkRefHandling<'_, '_, '_>,
     top_level: bool,
 ) -> Result<(InMemDicomObject, DeferredValues), ApiError> {
     let mut elements = Vec::with_capacity(tree.elements.len());
@@ -979,5 +1044,6 @@ pub fn decode_document(bytes: &[u8]) -> Result<DatasetDocument, ApiError> {
         transfer_syntax_uid,
         file_meta,
         dataset,
+        pixel_data_element_offset: None,
     })
 }

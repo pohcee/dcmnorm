@@ -1,8 +1,9 @@
 //! The operations behind the bindings' typed dataset API (#6), shared so that the JNI, napi and
-//! PyO3 layers only convert arguments and results: reading a source (a file, bytes or a
-//! forward-only stream) into a [`DatasetDocument`], writing DICOM JSON from a source or a
-//! document, writing a document back to DICOM, rendering one frame to raw pixels, and
-//! dictionary lookups. Every function reports an [`ApiError`].
+//! PyO3 layers only convert arguments and results: reading a source (a file, bytes, a
+//! random-access reader or a forward-only stream) into a [`DatasetDocument`], writing DICOM JSON
+//! from a source or a document, writing a document back to DICOM (whole, or only its header for
+//! splicing onto the source's pixel data: [`write_header`]), rendering one frame to raw pixels,
+//! and dictionary lookups. Every function reports an [`ApiError`].
 //!
 //! The root README's Rust sample, run here against a fixture:
 //!
@@ -47,7 +48,7 @@ use serde_json::Value as JsonValue;
 use super::api_error::{ApiError, ApiErrorKind};
 use super::dataset_tree::{
     file_object_to_document, tag_from_u32, tag_u32, tree_to_object, BulkReader, BulkRefHandling,
-    BulkSource, DatasetDocument, DatasetTree,
+    BulkSource, DatasetDocument, DatasetTree, ReadSeek,
 };
 use super::render::{render_dicom_frame_pixels, RenderFrameOutput, RenderPipelineOptions};
 use super::types::{
@@ -64,6 +65,11 @@ pub enum DicomSource<'a> {
     /// Skipped values are read and discarded; with `until_pixel_data` nothing past the
     /// PixelData header is read at all.
     Reader(&'a mut dyn Read),
+    /// A random-access reader (a file handle, a `Cursor`, an adapter over a host's own
+    /// random-access reads), read from its start with seeks, as `Path` is: values left in the
+    /// source are never read, and with `until_pixel_data` nothing past the PixelData header is
+    /// read, whatever the source's size. Its length is found by seeking to its end.
+    Seekable(&'a mut dyn ReadSeek),
 }
 
 /// How [`read_dataset_document`] reads.
@@ -246,8 +252,128 @@ fn deferring_read_bytes(
         )?)
 }
 
+fn source_length(reader: &mut dyn ReadSeek) -> Result<u64, ApiError> {
+    let length = reader
+        .seek(SeekFrom::End(0))
+        .and_then(|length| reader.seek(SeekFrom::Start(0)).map(|_| length))
+        .map_err(|error| ApiError::io(format!("seeking the DICOM source: {error}")))?;
+    Ok(length)
+}
+
+fn deferring_read_seekable(
+    reader: &mut dyn ReadSeek,
+    defer: &dyn Fn(&dcmnorm_core::header::DataElementHeader) -> bool,
+    defer_pixel_sequences: bool,
+    stop_at_pixel_data: bool,
+) -> Result<Deferred, ApiError> {
+    let length = source_length(reader)?;
+    Ok(OpenFileOptions::new()
+        .read_preamble(ReadPreamble::Always)
+        .from_reader_deferring(
+            std::io::BufReader::new(reader),
+            Some(length),
+            defer,
+            defer_pixel_sequences,
+            stop_at_pixel_data,
+        )?)
+}
+
+/// The whole of a random-access source, from its start.
+fn read_seekable_all(reader: &mut dyn ReadSeek) -> Result<Vec<u8>, ApiError> {
+    reader
+        .seek(SeekFrom::Start(0))
+        .map_err(|error| ApiError::io(format!("seeking the DICOM source: {error}")))?;
+    read_all(reader, Vec::new())
+}
+
 fn never_defer(_: &dcmnorm_core::header::DataElementHeader) -> bool {
     false
+}
+
+/// VRs whose explicit-VR element header is the 12-byte long form (2 reserved bytes and a 32-bit
+/// length) rather than the 8-byte short form.
+fn has_long_explicit_header(vr: VR) -> bool {
+    matches!(
+        vr,
+        VR::OB
+            | VR::OD
+            | VR::OF
+            | VR::OL
+            | VR::OV
+            | VR::OW
+            | VR::SQ
+            | VR::SV
+            | VR::UC
+            | VR::UN
+            | VR::UR
+            | VR::UT
+            | VR::UV
+    )
+}
+
+/// Where the top-level PixelData element starts in the source a deferring read left its value
+/// in: the value's offset minus the element header's length (8 bytes in implicit VR; 12 in
+/// explicit VR for OB/OW and the other long-form VRs, encapsulated pixel data included). With
+/// `read_tag` (the 4 bytes at an offset of the source), the tag found there is checked, and a
+/// mismatch gives `None` rather than a wrong offset.
+fn locate_pixel_data_element(
+    object: &DefaultDicomObject,
+    deferred: &DeferredValues,
+    read_tag: Option<&mut dyn FnMut(u64) -> Option<[u8; 4]>>,
+) -> Option<u64> {
+    let location = deferred.value(tags::PIXEL_DATA)?;
+    let ts = TransferSyntaxRegistry.get(
+        object
+            .meta()
+            .transfer_syntax()
+            .trim_end_matches(['\0', ' ']),
+    )?;
+    if matches!(
+        ts.codec(),
+        dcmnorm_encoding::transfer_syntax::Codec::Dataset(_)
+    ) {
+        return None;
+    }
+    let vr = object.get(tags::PIXEL_DATA)?.vr();
+    let header_length = if ts.explicit_vr() && has_long_explicit_header(vr) {
+        12
+    } else {
+        8
+    };
+    let offset = location.offset.checked_sub(header_length)?;
+    if let Some(read_tag) = read_tag {
+        let expected = if ts.endianness() == dcmnorm_encoding::transfer_syntax::Endianness::Big {
+            [0x7F, 0xE0, 0x00, 0x10]
+        } else {
+            [0xE0, 0x7F, 0x10, 0x00]
+        };
+        if read_tag(offset)? != expected {
+            return None;
+        }
+    }
+    Some(offset)
+}
+
+fn deferred_document(
+    object: &DefaultDicomObject,
+    deferred: &DeferredValues,
+    read_tag: Option<&mut dyn FnMut(u64) -> Option<[u8; 4]>>,
+) -> DatasetDocument {
+    let mut document = file_object_to_document(object, Some(deferred));
+    document.pixel_data_element_offset = locate_pixel_data_element(object, deferred, read_tag);
+    document
+}
+
+fn tag_in_bytes(bytes: &[u8], offset: u64) -> Option<[u8; 4]> {
+    let start = usize::try_from(offset).ok()?;
+    bytes.get(start..start.checked_add(4)?)?.try_into().ok()
+}
+
+fn tag_in_seekable(reader: &mut dyn ReadSeek, offset: u64) -> Option<[u8; 4]> {
+    let mut tag = [0u8; 4];
+    reader.seek(SeekFrom::Start(offset)).ok()?;
+    reader.read_exact(&mut tag).ok()?;
+    Some(tag)
 }
 
 // -------------------------------------------------------------------------------------------
@@ -259,6 +385,11 @@ fn never_defer(_: &dcmnorm_core::header::DataElementHeader) -> bool {
 /// as references; a data set without File Meta Information, or a deflated one, is read in full
 /// instead, with its bulk values in memory (and, with `until_pixel_data`, PixelData and what
 /// follows it left out).
+///
+/// When PixelData is left in a Part 10 source, the document's
+/// [`DatasetDocument::pixel_data_element_offset`] says where its element starts there (checked
+/// against the tag at that offset for a file, bytes or a random-access source), for
+/// [`write_header`]'s splice.
 pub fn read_dataset_document(
     source: DicomSource<'_>,
     options: DatasetReadOptions,
@@ -274,10 +405,11 @@ pub fn read_dataset_document(
 
     let deferred_or_full =
         |deferred: Result<Deferred, ApiError>,
+         read_tag: &mut dyn FnMut(u64) -> Option<[u8; 4]>,
          full: &dyn Fn() -> Result<DefaultDicomObject, ApiError>| {
             match deferred {
                 Ok(Some((object, deferred))) => {
-                    Ok(file_object_to_document(&object, Some(&deferred)))
+                    Ok(deferred_document(&object, &deferred, Some(read_tag)))
                 }
                 Ok(None) | Err(_) => {
                     let object = full()?;
@@ -289,16 +421,36 @@ pub fn read_dataset_document(
     match source {
         DicomSource::Path(path) => deferred_or_full(
             deferring_read_file(path, defer, defer_pixel_sequences, stop),
+            &mut |offset| {
+                let mut file = std::fs::File::open(path).ok()?;
+                tag_in_seekable(&mut file, offset)
+            },
             &|| Ok(super::io::read_dicom_file(path)?),
         ),
         DicomSource::Bytes(bytes) => deferred_or_full(
             deferring_read_bytes(bytes, defer, defer_pixel_sequences, stop),
+            &mut |offset| tag_in_bytes(bytes, offset),
             &|| Ok(super::io::read_dicom_bytes(bytes)?),
         ),
+        DicomSource::Seekable(reader) => {
+            match deferring_read_seekable(&mut *reader, defer, defer_pixel_sequences, stop) {
+                Ok(Some((object, deferred))) => Ok(deferred_document(
+                    &object,
+                    &deferred,
+                    Some(&mut |offset| tag_in_seekable(&mut *reader, offset)),
+                )),
+                // the source itself failed: reading it again in full would fail the same way
+                Err(error) if error.kind == ApiErrorKind::Io => Err(error),
+                Ok(None) | Err(_) => Ok(complete_document(
+                    &super::io::read_dicom_bytes(&read_seekable_all(reader)?)?,
+                    stop,
+                )),
+            }
+        }
         DicomSource::Reader(reader) => {
             match read_stream_deferring(reader, defer, defer_pixel_sequences, stop)? {
                 StreamRead::Deferred(object, deferred) => {
-                    Ok(file_object_to_document(&object, Some(&deferred)))
+                    Ok(deferred_document(&object, &deferred, None))
                 }
                 StreamRead::Complete(bytes) => Ok(complete_document(
                     &super::io::read_dicom_bytes(&bytes)?,
@@ -440,6 +592,9 @@ pub fn source_to_dicom_json(
             DicomSource::Reader(reader) => {
                 super::io::read_dicom_bytes(read_all(reader, Vec::new())?)?
             }
+            DicomSource::Seekable(reader) => {
+                super::io::read_dicom_bytes(read_seekable_all(reader)?)?
+            }
         };
         return write_json(&mut object, None, None, options);
     }
@@ -472,6 +627,15 @@ pub fn source_to_dicom_json(
             }
             StreamRead::Complete(bytes) => complete(&bytes),
         },
+        DicomSource::Seekable(reader) => {
+            match deferring_read_seekable(&mut *reader, &defer, true, false) {
+                Ok(Some((mut object, deferred))) => {
+                    write_json(&mut object, Some(&deferred), None, options)
+                }
+                Err(error) if error.kind == ApiErrorKind::Io => Err(error),
+                _ => complete(&read_seekable_all(reader)?),
+            }
+        }
     }
 }
 
@@ -625,6 +789,87 @@ pub fn write_document_to_path(
     out.flush().map_err(|error| ApiError::io(error.to_string()))
 }
 
+/// How [`write_header`] writes.
+#[derive(Clone, Copy, Debug)]
+pub struct WriteHeaderOptions {
+    /// Start with the 128-byte preamble, all zeros, before `DICM` (default). Off, the output
+    /// starts at `DICM` (for a sink that adds a preamble of its own).
+    pub zero_preamble: bool,
+}
+
+impl Default for WriteHeaderOptions {
+    fn default() -> Self {
+        Self {
+            zero_preamble: true,
+        }
+    }
+}
+
+/// The header of `document` as Part 10 bytes, for editing the header of a file of any size
+/// without touching its pixel data: the preamble, `DICM`, File Meta Information created for the
+/// document as [`write_document`] creates it (group length recomputed, Media Storage SOP
+/// Class/Instance UIDs equal to the data set's SOP Class/Instance UIDs) and every top-level
+/// element whose tag is below PixelData `(7FE0,0010)`, in the document's own transfer syntax
+/// and byte order. PixelData and everything after it are left out. Bulk data references before
+/// PixelData are read from `bulk_source` (a document read with `until_pixel_data` and
+/// `load_bulk_data` has none).
+///
+/// The splice contract: for a document read from `source` with
+/// [`DatasetDocument::pixel_data_element_offset`] `Some(offset)`,
+/// `write_header(document) ++ source[offset..]` is a valid Part 10 file whose data set is the
+/// (edited) document's elements before PixelData followed by the source's PixelData and
+/// whatever came after it, byte for byte. Its header bytes are the bytes [`write_document`]
+/// writes before PixelData for the same document.
+///
+/// A deflated transfer syntax can't be spliced (its data set is one compressed stream), so it
+/// is an argument error.
+pub fn write_header(
+    document: &DatasetDocument,
+    bulk_source: &BulkSource<'_>,
+    options: &WriteHeaderOptions,
+) -> Result<Vec<u8>, ApiError> {
+    let source_uid = effective_transfer_syntax(document);
+    let source_ts = TransferSyntaxRegistry.get(source_uid).ok_or_else(|| {
+        let mut error = ApiError::new(
+            ApiErrorKind::UnsupportedTransferSyntax,
+            format!("unknown transfer syntax {source_uid}"),
+        );
+        error.source_transfer_syntax_uid = Some(source_uid.to_owned());
+        error
+    })?;
+    if matches!(
+        source_ts.codec(),
+        dcmnorm_encoding::transfer_syntax::Codec::Dataset(_)
+    ) {
+        return Err(ApiError::invalid_argument(format!(
+            "a header-only write needs a transfer syntax whose data set isn't compressed as a \
+             whole; {source_uid} is (write the whole document instead)"
+        )));
+    }
+    let pixel_data = tag_u32(tags::PIXEL_DATA);
+    let header = DatasetDocument {
+        transfer_syntax_uid: document.transfer_syntax_uid.clone(),
+        file_meta: document.file_meta.clone(),
+        dataset: DatasetTree {
+            elements: document
+                .dataset
+                .elements
+                .iter()
+                .filter(|element| element.tag < pixel_data)
+                .cloned()
+                .collect(),
+        },
+        pixel_data_element_offset: None,
+    };
+    let object = document_object(&header, bulk_source)?;
+    let mut out = Vec::with_capacity(4096);
+    object.write_all(&mut out)?;
+    if !options.zero_preamble {
+        out.drain(..128);
+    }
+    Ok(out)
+}
+
 /// Transcode `source` to `target_transfer_syntax_uid`, with the error classified and naming both
 /// transfer syntaxes.
 pub fn transcode_source(
@@ -690,6 +935,7 @@ fn read_full(source: DicomSource<'_>) -> Result<DefaultDicomObject, ApiError> {
         DicomSource::Path(path) => super::io::read_dicom_file(path)?,
         DicomSource::Bytes(bytes) => super::io::read_dicom_bytes(bytes)?,
         DicomSource::Reader(reader) => super::io::read_dicom_bytes(read_all(reader, Vec::new())?)?,
+        DicomSource::Seekable(reader) => super::io::read_dicom_bytes(read_seekable_all(reader)?)?,
     })
 }
 
@@ -999,7 +1245,9 @@ mod tests {
                     until_pixel_data: false,
                 },
             ] {
-                let document = read_path(name, options);
+                let mut document = read_path(name, options);
+                // the PixelData element offset is not part of the binary form
+                document.pixel_data_element_offset = None;
                 assert_eq!(
                     decode_document(&encode_document(&document)).unwrap(),
                     document,
