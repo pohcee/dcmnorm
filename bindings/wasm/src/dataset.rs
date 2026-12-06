@@ -5,7 +5,8 @@
 //! `{ size, read(offset, length) }` whose `read` returns the bytes synchronously: in a browser
 //! worker, `FileReaderSync` over `Blob.slice()` (or an OPFS sync access handle). It is read through
 //! [`JsRandomAccess`], a `Read + Seek` adapter that asks for 64 KiB at a time, so reading a large
-//! file's header until PixelData costs a handful of calls and never copies the pixel data.
+//! file's header until PixelData costs a handful of calls. Parsing stops at the PixelData header;
+//! the callback may be asked for up to one 64 KiB chunk past it (read-ahead), never more.
 
 use std::cell::RefCell;
 use std::io::{Read, Seek, SeekFrom};
@@ -27,7 +28,8 @@ const CHUNK: usize = 64 * 1024;
 #[wasm_bindgen(typescript_custom_section)]
 const DATASET_TS_TYPES: &'static str = r#"
 /**
- * A random-access source read synchronously: `read(offset, length)` returns up to `length` bytes
+ * A random-access source read synchronously, 64 KiB at a time (reads stop at most one chunk past
+ * where parsing stops): `read(offset, length)` returns up to `length` bytes
  * starting at `offset` (fewer only at the end). In a worker: `{ size: file.size, read: (o, n) =>
  * new Uint8Array(new FileReaderSync().readAsArrayBuffer(file.slice(o, o + n))) }`.
  */
@@ -48,7 +50,8 @@ export interface DatasetBulkDataRef {
 
 /**
  * One element, as the Node binding's DicomDataset iterates them. `type` says how `value` is held:
- * 'empty' (null), 'strings' (string[], text VRs), 'ints' (number[]), 'doubles' (number[]),
+ * 'empty' (null), 'strings' (string[], text VRs), 'ints' ((number | bigint)[]: a number when exact, a bigint beyond
+ * Number.MAX_SAFE_INTEGER, as SV/UV/UL... values can be; both are accepted back), 'doubles' (number[]),
  * 'tags' (number[]), 'bytes' (Uint8Array, little-endian), 'bulkData' (DatasetBulkDataRef),
  * 'fragments' ({ offsetTable: number[], fragments: Uint8Array[] }), 'sequence' (one
  * DatasetElement[] per item). When writing, `type` may be left out: it follows from the VR and
@@ -58,7 +61,7 @@ export interface DatasetElement {
   tag: number;
   vr: string;
   type?: 'empty' | 'strings' | 'ints' | 'doubles' | 'tags' | 'bytes' | 'bulkData' | 'fragments' | 'sequence';
-  value: null | string | number | string[] | number[] | Uint8Array | DatasetBulkDataRef
+  value: null | string | number | bigint | string[] | Array<number | bigint> | Uint8Array | DatasetBulkDataRef
     | { offsetTable: number[]; fragments: Uint8Array[] } | DatasetElement[][];
 }
 
@@ -78,7 +81,12 @@ export interface DatasetDocument {
 }
 
 export interface DatasetReadOptions {
-  /** Stop at the PixelData header: PixelData is a bulkData reference, nothing after it is read. */
+  /**
+   * Stop at the PixelData header: PixelData is a bulkData reference and nothing after it is
+   * parsed. A RandomAccessSource is asked for 64 KiB at a time, so its `read` may be asked for up
+   * to one chunk beyond the PixelData header (bounded read-ahead), never for the pixel data as a
+   * whole.
+   */
   untilPixelData?: boolean;
   /** Read bulk values (binary values over 32 bytes, PixelData) instead of referencing them. */
   loadBulkData?: boolean;
@@ -300,12 +308,10 @@ impl SourceInput {
         if !value.is_object() {
             return Err(usage());
         }
-        let read = Reflect::get(value, &"read".into())
-            .ok()
+        let read = get(value, "read")?
             .and_then(|read| read.dyn_into::<Function>().ok())
             .ok_or_else(usage)?;
-        let size = Reflect::get(value, &"size".into())
-            .ok()
+        let size = get(value, "size")?
             .and_then(|size| size.as_f64())
             .ok_or_else(usage)?;
         if !(size.is_finite()
@@ -347,7 +353,7 @@ fn optional_bulk_source(
     options: &JsValue,
     failure: &Failure,
 ) -> Result<Option<SourceInput>, JsValue> {
-    match get(options, "bulkDataSource") {
+    match get(options, "bulkDataSource")? {
         Some(value) => SourceInput::parse(&value, failure, "bulkDataSource").map(Some),
         None => Ok(None),
     }
@@ -357,18 +363,18 @@ fn optional_bulk_source(
 // Options
 // -------------------------------------------------------------------------------------------
 
-/// `options[key]`, unless options or the member is undefined/null.
-fn get(options: &JsValue, key: &str) -> Option<JsValue> {
-    if options.is_undefined() || options.is_null() {
-        return None;
+/// `object[key]`: `None` when the object isn't an object or the member is absent, undefined or
+/// null. An exception thrown by a getter is the caller's error, never taken for "absent".
+fn get(object: &JsValue, key: &str) -> Result<Option<JsValue>, JsValue> {
+    if !object.is_object() && !object.is_function() {
+        return Ok(None);
     }
-    Reflect::get(options, &key.into())
-        .ok()
-        .filter(|value| !value.is_undefined() && !value.is_null())
+    let value = Reflect::get(object, &key.into())?;
+    Ok((!value.is_undefined() && !value.is_null()).then_some(value))
 }
 
 fn get_bool(options: &JsValue, key: &str, default: bool) -> Result<bool, JsValue> {
-    match get(options, key) {
+    match get(options, key)? {
         None => Ok(default),
         Some(value) => value
             .as_bool()
@@ -377,7 +383,7 @@ fn get_bool(options: &JsValue, key: &str, default: bool) -> Result<bool, JsValue
 }
 
 fn get_string(options: &JsValue, key: &str) -> Result<Option<String>, JsValue> {
-    match get(options, key) {
+    match get(options, key)? {
         None => Ok(None),
         Some(value) => value
             .as_string()
@@ -387,7 +393,7 @@ fn get_string(options: &JsValue, key: &str) -> Result<Option<String>, JsValue> {
 }
 
 fn get_tags(options: &JsValue, key: &str) -> Result<Vec<u32>, JsValue> {
-    match get(options, key) {
+    match get(options, key)? {
         None => Ok(Vec::new()),
         Some(value) => {
             let array = value
@@ -436,7 +442,14 @@ fn element_to_js(element: &TreeElement) -> JsValue {
             "strings",
             values.iter().map(JsValue::from).collect::<Array>().into(),
         ),
-        TreeValue::Ints(values) => ("ints", numbers(values.iter().map(|v| *v as f64))),
+        TreeValue::Ints(values) => (
+            "ints",
+            values
+                .iter()
+                .map(|v| int_to_js(element.vr, *v))
+                .collect::<Array>()
+                .into(),
+        ),
         TreeValue::Doubles(values) => ("doubles", numbers(values.iter().copied())),
         TreeValue::Tags(values) => ("tags", numbers(values.iter().map(|v| f64::from(*v)))),
         TreeValue::Bytes(bytes) => ("bytes", bytes_js(bytes)),
@@ -521,13 +534,13 @@ fn js_to_document(value: &JsValue) -> Result<DatasetDocument, JsValue> {
             "a document is { transferSyntaxUid, dataset, fileMeta? } as datasetRead returns it",
         ));
     }
-    let transfer_syntax_uid = match get(value, "transferSyntaxUid") {
+    let transfer_syntax_uid = match get(value, "transferSyntaxUid")? {
         None => String::new(),
         Some(uid) => uid
             .as_string()
             .ok_or_else(|| argument_error("document.transferSyntaxUid must be a string"))?,
     };
-    let tree = |key: &str| match get(value, key) {
+    let tree = |key: &str| match get(value, key)? {
         None => Ok(DatasetTree::default()),
         Some(elements) => js_to_tree(&elements, key, 0),
     };
@@ -565,11 +578,11 @@ fn js_to_element(value: &JsValue, path: &str, depth: usize) -> Result<TreeElemen
         )));
     }
     let tag = to_u32(
-        &get(value, "tag").unwrap_or(JsValue::UNDEFINED),
+        &get(value, "tag")?.unwrap_or(JsValue::UNDEFINED),
         &format!("{path}.tag"),
     )?;
     let path = format!("{path} ({})", hex8(tag));
-    let vr_text = get(value, "vr")
+    let vr_text = get(value, "vr")?
         .and_then(|vr| vr.as_string())
         .ok_or_else(|| {
             argument_error(format!("{path}.vr must be a VR string ('PN', 'SQ', ...)"))
@@ -577,12 +590,12 @@ fn js_to_element(value: &JsValue, path: &str, depth: usize) -> Result<TreeElemen
     let vr: VR = vr_text
         .parse()
         .map_err(|_| argument_error(format!("{path}: unknown VR '{vr_text}'")))?;
-    let raw = get(value, "value");
-    let kind = match get(value, "type") {
+    let raw = get(value, "value")?;
+    let kind = match get(value, "type")? {
         Some(kind) => kind
             .as_string()
             .ok_or_else(|| argument_error(format!("{path}.type must be a string")))?,
-        None => infer_kind(vr, raw.as_ref()).to_owned(),
+        None => infer_kind(vr, raw.as_ref())?.to_owned(),
     };
     let raw = raw.unwrap_or(JsValue::NULL);
     let list = |raw: &JsValue| -> Vec<JsValue> {
@@ -603,6 +616,11 @@ fn js_to_element(value: &JsValue, path: &str, depth: usize) -> Result<TreeElemen
                 .map(|item| {
                     item.as_string()
                         .or_else(|| item.as_f64().map(|v| v.to_string()))
+                        .or_else(|| {
+                            item.dyn_ref::<js_sys::BigInt>()
+                                .and_then(|v| v.to_string(10).ok())
+                                .map(String::from)
+                        })
                         .or_else(|| item.is_null().then(String::new))
                         .ok_or_else(|| argument_error(format!("{path}: {item:?} is not text")))
                 })
@@ -611,13 +629,7 @@ fn js_to_element(value: &JsValue, path: &str, depth: usize) -> Result<TreeElemen
         "ints" => TreeValue::Ints(
             list(&raw)
                 .iter()
-                .map(|item| {
-                    let v = number(item)?;
-                    if v.fract() != 0.0 || !v.is_finite() {
-                        return Err(argument_error(format!("{path}: {v} is not an integer")));
-                    }
-                    Ok(v as i64)
-                })
+                .map(|item| int_from_js(vr, item, &path))
                 .collect::<Result<_, _>>()?,
         ),
         "doubles" => TreeValue::Doubles(list(&raw).iter().map(number).collect::<Result<_, _>>()?),
@@ -633,25 +645,27 @@ fn js_to_element(value: &JsValue, path: &str, depth: usize) -> Result<TreeElemen
             })?)
         }
         "bulkData" => {
-            let offset = get(&raw, "offset")
+            let offset = get(&raw, "offset")?
                 .and_then(|v| v.as_f64())
                 .filter(|v| *v >= 0.0 && v.fract() == 0.0)
                 .ok_or_else(|| argument_error(format!("{path}: bulkData needs an offset")))?;
-            let length = get(&raw, "length").and_then(|v| v.as_f64()).unwrap_or(-1.0);
+            let length = get(&raw, "length")?
+                .and_then(|v| v.as_f64())
+                .unwrap_or(-1.0);
             TreeValue::BulkRef(BulkDataRef {
                 offset: offset as u64,
                 length: (length >= 0.0).then_some(length as u64),
             })
         }
         "fragments" => {
-            let offset_table = match get(&raw, "offsetTable") {
+            let offset_table = match get(&raw, "offsetTable")? {
                 Some(table) => list(&table)
                     .iter()
                     .map(|v| to_u32(v, &path))
                     .collect::<Result<_, _>>()?,
                 None => Vec::new(),
             };
-            let fragments = list(&get(&raw, "fragments").unwrap_or(Array::new().into()))
+            let fragments = list(&get(&raw, "fragments")?.unwrap_or(Array::new().into()))
                 .iter()
                 .map(|fragment| {
                     js_bytes(fragment).ok_or_else(|| {
@@ -698,32 +712,72 @@ fn js_bytes(value: &JsValue) -> Option<Vec<u8>> {
 }
 
 /// The value type of an element given without one, from its VR and value.
-fn infer_kind(vr: VR, value: Option<&JsValue>) -> &'static str {
+fn infer_kind(vr: VR, value: Option<&JsValue>) -> Result<&'static str, JsValue> {
     let Some(value) = value else {
-        return "empty";
+        return Ok("empty");
     };
     if value.dyn_ref::<Array>().is_some_and(|a| a.length() == 0) {
-        return "empty";
+        return Ok("empty");
     }
     if vr == VR::SQ {
-        return "sequence";
+        return Ok("sequence");
     }
     if value.dyn_ref::<Uint8Array>().is_some() || value.is_instance_of::<ArrayBuffer>() {
-        return "bytes";
+        return Ok("bytes");
     }
     if value.is_object() && value.dyn_ref::<Array>().is_none() {
-        return if get(value, "fragments").is_some() {
+        return Ok(if get(value, "fragments")?.is_some() {
             "fragments"
         } else {
             "bulkData"
-        };
+        });
     }
-    match vr {
+    Ok(match vr {
         VR::FL | VR::FD => "doubles",
         VR::AT => "tags",
         VR::SS | VR::US | VR::SL | VR::UL | VR::SV | VR::UV => "ints",
         _ => "strings",
+    })
+}
+
+/// `Number.MAX_SAFE_INTEGER`: integers up to this are exact as JS numbers.
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
+/// One integer value as JS: a number when it is exact as one, else a `bigint`. UV values are
+/// unsigned 64-bit (the tree holds them as `i64` bit patterns).
+fn int_to_js(vr: VR, value: i64) -> JsValue {
+    if vr == VR::UV {
+        let value = value as u64;
+        if value <= MAX_SAFE_INTEGER {
+            JsValue::from_f64(value as f64)
+        } else {
+            js_sys::BigInt::from(value).into()
+        }
+    } else if value.unsigned_abs() <= MAX_SAFE_INTEGER {
+        JsValue::from_f64(value as f64)
+    } else {
+        js_sys::BigInt::from(value).into()
     }
+}
+
+/// One integer value from JS: a whole number, or a `bigint` (exact; up to 2^64 - 1 for UV).
+fn int_from_js(vr: VR, item: &JsValue, path: &str) -> Result<i64, JsValue> {
+    if item.is_bigint() {
+        let exact = if vr == VR::UV {
+            u64::try_from(item.clone()).map(|v| v as i64).ok()
+        } else {
+            i64::try_from(item.clone()).ok()
+        };
+        return exact
+            .ok_or_else(|| argument_error(format!("{path}: {item:?} is out of range for {vr}")));
+    }
+    let v = item
+        .as_f64()
+        .ok_or_else(|| argument_error(format!("{path}: {item:?} is not a number")))?;
+    if v.fract() != 0.0 || !v.is_finite() {
+        return Err(argument_error(format!("{path}: {v} is not an integer")));
+    }
+    Ok(v as i64)
 }
 
 // -------------------------------------------------------------------------------------------
@@ -732,7 +786,10 @@ fn infer_kind(vr: VR, value: Option<&JsValue>) -> &'static str {
 
 /// Reads a DICOM source into a document (see the `DatasetDocument` type). `source` is a
 /// `Uint8Array` or a random-access `{ size, read(offset, length) }` read synchronously; with
-/// `untilPixelData` only the bytes up to the PixelData header are read from it.
+/// `untilPixelData` parsing stops at the PixelData header (the source's `read` may be asked for
+/// up to one 64 KiB chunk past it). A data set without File Meta Information, or a deflated one,
+/// is read in full; any other Part 10 source that can't be read until PixelData (truncated,
+/// malformed) is an error rather than a full read.
 #[wasm_bindgen(js_name = datasetRead)]
 pub fn dataset_read(
     source: JsDatasetSource,
@@ -830,7 +887,7 @@ pub fn dataset_to_json(
     let include_tags = get_tags(&options, "includeTags")?;
     let exclude_tags = get_tags(&options, "excludeTags")?;
     let base = get_string(&options, "bulkDataUriBase")?;
-    let builder_fn = match get(&options, "bulkDataUriBuilder") {
+    let builder_fn = match get(&options, "bulkDataUriBuilder")? {
         None => None,
         Some(value) => Some(
             value

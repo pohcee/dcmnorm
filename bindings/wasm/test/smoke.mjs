@@ -440,6 +440,34 @@ async function main() {
     assert.throws(() => datasetRead({ size: 10 }), (e) => e.kind === "InvalidArgument");
     assert.throws(() => datasetWriteHeader({ dataset: [{ tag: 0x00100010, vr: "XX", value: "a" }] }), /unknown VR/);
 
+    // a getter that throws is the call's error, not a missing option
+    const throwingOptions = { get untilPixelData() { throw new Error("getter failed"); } };
+    assert.throws(() => datasetRead(mrBytes, throwingOptions), /getter failed/);
+
+    // 64-bit integers beyond 2^53 come back as bigint and round-trip exactly
+    const bigInts = structuredClone(mrDoc);
+    const uv = 2n ** 63n + 5n;
+    const sv = -(2n ** 60n) - 3n;
+    setElement(bigInts, { tag: 0x00091011, vr: "UV", value: [uv, 7] });
+    setElement(bigInts, { tag: 0x00091012, vr: "SV", value: [sv] });
+    setElement(bigInts, { tag: 0x00091010, vr: "LO", value: "PRIVATE TEST" });
+    const bigBack = datasetRead(datasetWriteHeader(bigInts));
+    assert.deepStrictEqual(get(bigBack.dataset, 0x00091011).value, [uv, 7]);
+    assert.deepStrictEqual(get(bigBack.dataset, 0x00091012).value, [sv]);
+    assert.deepStrictEqual(datasetRead(datasetWriteHeader(bigBack)).dataset, bigBack.dataset);
+
+    // the header must stay in the source's transfer syntax
+    const otherSyntax = structuredClone(mrDoc);
+    otherSyntax.transferSyntaxUid = "1.2.840.10008.1.2";
+    assert.throws(() => datasetWriteHeader(otherSyntax), (e) => e.kind === "InvalidArgument" && /transfer syntax/.test(e.message));
+    // a reference past the source's end is refused (before anything that size is allocated)
+    const outOfRange = structuredClone(mrDoc);
+    setElement(outOfRange, { tag: 0x00091010, vr: "OB", type: "bulkData", value: { offset: 0, length: 2 ** 40 } });
+    assert.throws(() => datasetWriteHeader(outOfRange, { bulkDataSource: callbackSource(mrBytes) }), /outside the source/);
+    // a truncated Part 10 source is an error, not a read of the whole source
+    const truncatedStats = { calls: 0, bytes: 0 };
+    assert.throws(() => datasetRead(callbackSource(mrBytes.subarray(0, 1600), truncatedStats), { untilPixelData: true }), (e) => e.kind === "InvalidDicom");
+
     // DICOM JSON of a document, BulkDataURIs from a callback
     const json = JSON.parse(
       datasetToJson(mrDoc, { bulkDataUriBuilder: (ref) => `bulk/${ref.tag.toString(16)}/${ref.offset}/${ref.length}` }),
