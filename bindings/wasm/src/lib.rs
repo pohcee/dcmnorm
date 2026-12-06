@@ -91,7 +91,17 @@ export interface RenderFrameOptions {
   frameIndex?: number;
   /** Render only this rectangle of the frame (source pixels), before outputWidth/scaleMaxSize. */
   region?: RegionOption;
+  /**
+   * Output width in pixels. With `outputHeight`, scale to exactly that size; alone, the height
+   * follows the aspect ratio of `region` (after clamping to the frame) when one is set, else of the
+   * frame.
+   */
   outputWidth?: number;
+  /**
+   * Output height in pixels. With `outputWidth`, scale to exactly that size; alone, the width
+   * follows the aspect ratio of `region` (after clamping to the frame) when one is set, else of the
+   * frame.
+   */
   outputHeight?: number;
   scaleMaxSize?: number;
   windowCenter?: number;
@@ -245,7 +255,17 @@ export interface RenderWsiOptions {
   jpegQuality?: number;
   /** Region in BASE level total pixel matrix pixels (default: the whole slide). */
   region?: RegionOption;
+  /**
+   * Output width in pixels. With `outputHeight`, scale to exactly that size; alone, the height
+   * follows the aspect ratio of `region` (after clamping to the slide) when one is set, else of the
+   * whole slide.
+   */
   outputWidth?: number;
+  /**
+   * Output height in pixels. With `outputWidth`, scale to exactly that size; alone, the width
+   * follows the aspect ratio of `region` (after clamping to the slide) when one is set, else of the
+   * whole slide.
+   */
   outputHeight?: number;
   scaleMaxSize?: number;
   pad?: boolean;

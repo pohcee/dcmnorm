@@ -67,13 +67,15 @@ public final class RenderParams {
         return this;
     }
 
-    /** Scale to this width, height from the aspect ratio of the stored image. */
+    /** Scale to this width, height from the aspect ratio of the {@link #region} (after clamping
+     * to the frame) when one is set, else of the stored image. */
     public RenderParams outputWidth(int width) {
         this.outputWidth = width;
         return this;
     }
 
-    /** Scale to this height, width from the aspect ratio of the stored image. */
+    /** Scale to this height, width from the aspect ratio of the {@link #region} (after clamping
+     * to the frame) when one is set, else of the stored image. */
     public RenderParams outputHeight(int height) {
         this.outputHeight = height;
         return this;

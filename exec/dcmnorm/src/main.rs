@@ -344,7 +344,7 @@ struct Cli {
     #[arg(
         long,
         value_name = "PIXELS",
-        help = "Output width; if height is set, scale exactly; else preserve aspect ratio",
+        help = "Output width; if height is set, scale exactly; else preserve the aspect ratio of the image, or of --region (after clamping) when given",
         help_heading = "Rendering",
         display_order = 40
     )]
@@ -353,7 +353,7 @@ struct Cli {
     #[arg(
         long,
         value_name = "PIXELS",
-        help = "Output height; if width is set, scale exactly; else preserve aspect ratio",
+        help = "Output height; if width is set, scale exactly; else preserve the aspect ratio of the image, or of --region (after clamping) when given",
         help_heading = "Rendering",
         display_order = 41
     )]

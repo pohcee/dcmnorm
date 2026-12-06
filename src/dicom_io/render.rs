@@ -86,10 +86,12 @@ pub struct RenderPipelineOptions {
     pub window_width: Option<f64>,
     pub jpeg_quality: u8,
     /// Explicit output width in pixels. When combined with `output_height`, the image is scaled
-    /// to the exact dimensions. When used alone, the height is computed from the aspect ratio.
+    /// to the exact dimensions. When used alone, the height is computed from the aspect ratio
+    /// of `region` (after clamping to the frame) when one is set, else of the frame.
     pub output_width: Option<u32>,
     /// Explicit output height in pixels. When combined with `output_width`, the image is scaled
-    /// to the exact dimensions. When used alone, the width is computed from the aspect ratio.
+    /// to the exact dimensions. When used alone, the width is computed from the aspect ratio of
+    /// `region` (after clamping to the frame) when one is set, else of the frame.
     pub output_height: Option<u32>,
     /// Scale output while preserving aspect ratio so the longer side equals this value.
     pub scale_max_size: Option<u32>,
