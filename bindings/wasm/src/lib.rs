@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+mod dataset;
+
 use dcmnorm::dicom_io::{
     apply_filter_to_object, build_volume_from_bytes, build_volume_from_objects,
     can_build_volume_from_object, canonical_view_basis, check_dicom_bytes,

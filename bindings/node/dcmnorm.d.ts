@@ -77,6 +77,12 @@ export declare class DicomDataset implements Iterable<DicomElement> {
   readonly size: number;
   readonly transferSyntaxUid: string | null;
   readonly transferSyntax: TransferSyntaxInfo | null;
+  /**
+   * Where the top-level PixelData element (its tag) starts in the source the data set was read
+   * from, when PixelData was left there; null when the source can't be spliced (deflated, no
+   * File Meta Information, no PixelData, or PixelData loaded). See writeHeader.
+   */
+  readonly pixelDataElementOffset: number | null;
   readonly fileMeta: DicomDataset;
   readonly numberOfFrames: number;
   /** FrameTime (ms), or null. */
@@ -146,6 +152,13 @@ export interface WriteDatasetOptions {
   bulkDataSource?: string | Uint8Array;
 }
 
+export interface WriteHeaderOptions {
+  /** Start with the 128-byte zero preamble (default true); false: start at "DICM". */
+  zeroPreamble?: boolean;
+  /** Where bulk data references before PixelData are read from, instead of its own source. */
+  bulkDataSource?: string | Uint8Array;
+}
+
 export interface RenderParams {
   windowCenter?: number;
   windowWidth?: number;
@@ -177,6 +190,12 @@ export declare function toDicomJson(source: DicomSource | DicomDataset, options?
 export declare function write(dataset: DicomDataset, outputPath: string, options?: WriteDatasetOptions): Promise<void>;
 export declare function write(dataset: DicomDataset, outputPath: null, options?: WriteDatasetOptions): Promise<Buffer>;
 export declare function toBuffer(dataset: DicomDataset, options?: WriteDatasetOptions): Promise<Buffer>;
+/**
+ * Preamble + DICM + File Meta Information + every element before PixelData. Contract:
+ * `writeHeader(dataset)` followed by `source[dataset.pixelDataElementOffset..]` is a valid file:
+ * the edited header with the source's PixelData (and anything after it) unchanged.
+ */
+export declare function writeHeader(dataset: DicomDataset, options?: WriteHeaderOptions): Promise<Buffer>;
 export declare function renderPixels(source: DicomSource, frameIndex?: number, params?: RenderParams): Promise<RenderedPixels>;
 export declare function transcodeTo(source: DicomSource, transferSyntaxUid: string, outputPath: string): Promise<void>;
 export declare function transcodeTo(source: DicomSource, transferSyntaxUid: string, outputPath?: null): Promise<Buffer>;

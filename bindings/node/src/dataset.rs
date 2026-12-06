@@ -19,9 +19,10 @@ use dcmnorm::dicom_io::{
     catch_api_panic, decode_document, dictionary_vr, document_to_dicom_json, encode_document,
     keyword_for_tag, list_transfer_syntax_support, read_dataset_document, render_source_frame,
     source_to_dicom_json, tag_for_keyword, transcode_source, transcode_source_to_path,
-    write_dicom_bytes, write_document, write_document_to_path, ApiError, BulkDataUriBuilder,
-    BulkDataUriRequest, BulkSource, DatasetReadOptions, DicomJsonBulkDataMode,
+    write_dicom_bytes, write_document, write_document_to_path, write_header, ApiError,
+    BulkDataUriBuilder, BulkDataUriRequest, BulkSource, DatasetReadOptions, DicomJsonBulkDataMode,
     DicomJsonExportOptions, DicomSource, RenderPipelineOptions, WriteDocumentOptions,
+    WriteHeaderOptions,
 };
 
 #[napi(object)]
@@ -60,6 +61,9 @@ pub struct NativeResult {
     pub data: Option<Buffer>,
     pub text: Option<String>,
     pub rendered: Option<NativeRendered>,
+    /// `datasetRead`: where the top-level PixelData element starts in the source (see
+    /// `DatasetDocument::pixel_data_element_offset`), or null.
+    pub pixel_data_element_offset: Option<i64>,
 }
 
 fn native_error(error: ApiError) -> NativeError {
@@ -75,6 +79,8 @@ fn native_error(error: ApiError) -> NativeError {
 pub enum Payload {
     None,
     Data(Vec<u8>),
+    /// A document in the binary form, and its PixelData element offset.
+    Document(Vec<u8>, Option<u64>),
     Text(String),
     Rendered(dcmnorm::dicom_io::RenderFrameOutput),
 }
@@ -132,11 +138,16 @@ impl Task for DatasetTask {
             data: None,
             text: None,
             rendered: None,
+            pixel_data_element_offset: None,
         };
         match output {
             Err(error) => result.error = Some(native_error(error)),
             Ok(Payload::None) => {}
             Ok(Payload::Data(data)) => result.data = Some(data.into()),
+            Ok(Payload::Document(data, offset)) => {
+                result.data = Some(data.into());
+                result.pixel_data_element_offset = offset.map(|offset| offset as i64);
+            }
             Ok(Payload::Text(text)) => result.text = Some(text),
             Ok(Payload::Rendered(rendered)) => {
                 result.rendered = Some(NativeRendered {
@@ -188,10 +199,11 @@ pub fn dataset_read(
             until_pixel_data,
             load_bulk_data,
         };
-        Ok(Payload::Data(encode_document(&read_dataset_document(
-            source.source()?,
-            options,
-        )?)))
+        let document = read_dataset_document(source.source()?, options)?;
+        Ok(Payload::Document(
+            encode_document(&document),
+            document.pixel_data_element_offset,
+        ))
     })
 }
 
@@ -338,6 +350,28 @@ pub fn dataset_write(
                 Ok(Payload::Data(out))
             }
         }
+    })
+}
+
+/// Internal (see `dcmnorm.js` `writeHeader`): the header of an encoded data set (File Meta
+/// Information and every element before PixelData) as Part 10 bytes, bulk data before PixelData
+/// from its source path/bytes.
+#[napi]
+pub fn dataset_write_header(
+    document: Buffer,
+    source_path: Option<String>,
+    source_bytes: Option<Buffer>,
+    zero_preamble: bool,
+) -> AsyncTask<DatasetTask> {
+    let document = document.to_vec();
+    let source = SourceArg::new(source_path, source_bytes);
+    task(move || {
+        let document = decode_document(&document)?;
+        Ok(Payload::Data(write_header(
+            &document,
+            &source.bulk_source(),
+            &WriteHeaderOptions { zero_preamble },
+        )?))
     })
 }
 

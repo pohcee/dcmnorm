@@ -136,6 +136,109 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
     (`format: 'jpeg' | 'png' | 'raw'`; composite over `background`).
 - `listTransferSyntaxes(): TransferSyntaxSupport[]`
 - `version(): string`
+- The typed dataset API (as the Node binding's, with plain objects): `datasetRead`,
+  `datasetWrite`, `datasetWriteHeader`, `datasetToJson`. See below.
+
+## Typed dataset API
+
+```ts
+datasetRead(source: DatasetSource, options?: { untilPixelData?: boolean; loadBulkData?: boolean }): DatasetDocument
+datasetWrite(document: DatasetDocument, options?: { bulkDataSource?: DatasetSource; transferSyntax?: string }): Uint8Array
+datasetWriteHeader(document: DatasetDocument, options?: { bulkDataSource?: DatasetSource; zeroPreamble?: boolean }): Uint8Array
+datasetToJson(document: DatasetDocument, options?: DatasetToJsonOptions): string
+```
+
+- A `DatasetSource` is a `Uint8Array` / `ArrayBuffer`, or a random-access object
+  `{ size: number, read(offset: number, length: number): Uint8Array }` whose `read` returns the
+  bytes **synchronously** (up to `length`, fewer only at the end). It is read in 64 KiB chunks
+  with seeks, so values left in the source are never read and `untilPixelData` reads only the
+  header, whatever the file's size: parsing stops at the PixelData header, and `read` may be
+  asked for at most one 64 KiB chunk past it (read-ahead). An exception thrown by `read` (or by
+  an option's getter) becomes the call's error.
+- Two kinds of source are always read in full, into wasm memory: a data set without File Meta
+  Information (no preamble and `DICM`) and a deflated one (`1.2.840.10008.1.2.1.99`), whose data
+  set is one compressed stream. Any other Part 10 source that can't be read until PixelData
+  (truncated, malformed) is an error, never a full read.
+- A `DatasetDocument` is `{ transferSyntaxUid, pixelDataElementOffset, fileMeta, dataset }`;
+  `fileMeta` and `dataset` are arrays of elements `{ tag, vr, type, value }` in tag order, the
+  shapes the Node binding's `DicomDataset` iterates: `type` is `'empty'` (`null`), `'strings'`,
+  `'ints'`, `'doubles'`, `'tags'`, `'bytes'` (`Uint8Array`), `'bulkData'` (`{ offset, length }`
+  in the source; `length` -1 for encapsulated pixel data whose end wasn't read), `'fragments'`
+  or `'sequence'` (an array of items, each an array of elements). `'ints'` values are numbers, or
+  `bigint`s beyond `Number.MAX_SAFE_INTEGER` (SV, UV, ...), so they round-trip exactly; a write
+  accepts either. Edit a document as plain data
+  (add, replace or remove elements, sequences included); when writing, `type` can be left out
+  (it follows from the VR and the value, and a single string or number is one value).
+- `pixelDataElementOffset` is where the top-level PixelData element (its tag) starts in the
+  source when the read left PixelData there; `null` when the source can't be spliced: a deflated
+  data set, no File Meta Information, no PixelData, or PixelData loaded.
+- `datasetWrite` writes a Part 10 file: File Meta Information created for the document, bulk data
+  references read from `bulkDataSource`, transcoded with `transferSyntax`.
+- `datasetWriteHeader` writes only the header: the 128-byte zero preamble (`zeroPreamble: false`
+  leaves it out), `DICM`, File Meta Information (group length recomputed; Media Storage SOP
+  Class/Instance UIDs equal to the data set's SOP Class/Instance UIDs) and every top-level
+  element before PixelData, in the document's own transfer syntax and byte order, which must be
+  the source's: a document whose `transferSyntaxUid` differs from the Transfer Syntax UID in its
+  `fileMeta` (as read) is refused with an `InvalidArgument` error, since the spliced PixelData is
+  encoded in the source's transfer syntax. To change the transfer syntax, write the whole file
+  with `datasetWrite`. Bulk data references before PixelData are read from `bulkDataSource`;
+  one that runs past the source's end is an `InvalidArgument` error.
+- **The splice contract:** for a document read with `untilPixelData` from `source`, keeping its
+  original `transferSyntaxUid`, `datasetWriteHeader(document)` followed by `source[pixelDataElementOffset..]` is a valid Part 10
+  file: the edited header, then the source's PixelData and anything after it, byte for byte. Its
+  header bytes are exactly what `datasetWrite` writes before PixelData for the same document.
+- `datasetToJson` gives PS3.18 Annex F JSON: `includeTags`, `excludeTags`, `bulkData`
+  (`'uri'` default, or `'inline'` read from `bulkDataSource`), `bulkDataUriBase`,
+  `bulkDataUriBuilder(ref) => string`, `includeFileMeta`, `keywordAndVM`.
+- Errors are `Error`s with `kind` (`'InvalidDicom'`, `'InvalidArgument'`, `'Io'`, ...), as the
+  Node binding's.
+
+### Large files: read and edit the header only
+
+A file far larger than wasm memory (a multi-gigabyte multi-frame image) can have its header
+edited in the browser without its pixel data ever being copied: read the header through a
+`FileReaderSync` source in a worker, write the new header, and let a `Blob` put the new header
+in front of the untouched rest of the file.
+
+This holds for a Part 10 file (preamble, `DICM`, File Meta Information) in any transfer syntax
+but deflated. A file without File Meta Information, or a deflated one, takes the full-read
+fallback: `datasetRead` reads all of it into wasm memory before it returns (and its
+`pixelDataElementOffset` is `null`), so check the first 132 bytes (`DICM` at offset 128) and
+the Transfer Syntax UID first if the file may be too large for that. Keep the document's
+`transferSyntaxUid` as read: the header must be in the source's transfer syntax.
+
+```js
+// worker.js (FileReaderSync is only available in workers)
+import init, { datasetRead, datasetWriteHeader } from "dcmnorm-wasm";
+
+self.onmessage = async ({ data: file }) => {   // a File from <input type="file">
+  await init();
+  const reader = new FileReaderSync();
+  const source = {
+    size: file.size,
+    read: (offset, length) => new Uint8Array(reader.readAsArrayBuffer(file.slice(offset, offset + length))),
+  };
+  const doc = datasetRead(source, { untilPixelData: true });   // reads the header only
+  if (doc.pixelDataElementOffset === null) throw new Error("this file can't be spliced");
+
+  const set = (element) => {
+    doc.dataset = doc.dataset.filter((e) => e.tag !== element.tag).concat([element]);
+  };
+  set({ tag: 0x00100010, vr: "PN", value: "Doe^Jane" });                  // PatientName
+  set({ tag: 0x00101002, vr: "SQ", value: [[                              // OtherPatientIDsSequence
+    { tag: 0x00100020, vr: "LO", value: "OLD-ID" },
+    { tag: 0x00100021, vr: "LO", value: "ISSUER" },
+  ]] });
+
+  const header = datasetWriteHeader(doc, { bulkDataSource: source });
+  const edited = new Blob([header, file.slice(doc.pixelDataElementOffset)], { type: "application/dicom" });
+  self.postMessage(edited);   // download it, upload it, or write it to OPFS
+};
+```
+
+The same works over an OPFS `FileSystemSyncAccessHandle` (`read: (o, n) => { const b = new
+Uint8Array(n); handle.read(b, { at: o }); return b; }`) or, in Node, a file descriptor and
+`fs.readSync`.
 
 ## Local Build, Test & Demo
 

@@ -94,7 +94,9 @@ dcmnorm-jpeg2000 = { path = "crates/dcmnorm-jpeg2000", version = "=0.23.2" }
 dcmnorm-jpegls = { path = "crates/dcmnorm-jpegls", version = "=0.23.2", optional = true }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 moxcms = { version = "0.9", features = ["in_place"] }
-serde_json = "1.0"
+# float_roundtrip: parse JSON numbers to the exact f64 they were written from (FD values
+# round-trip through DICOM JSON bit for bit; the default parser can be off by one ulp).
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
 # The ffmpeg-codec feature adds ffmpeg-next's "build" feature, which compiles FFmpeg from source
 # (via ffmpeg-sys-next's build.rs: shallow git clone +
 # ./configure + make) and statically links it, instead of dynamically linking whatever FFmpeg

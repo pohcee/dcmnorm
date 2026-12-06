@@ -179,6 +179,46 @@ async function main() {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 
+  // header-only write spliced onto the source's PixelData (sequence edits included)
+  {
+    const source = fs.readFileSync(fixture("mr_small.dcm"));
+    const until = await d.read(source, { untilPixelData: true });
+    assert.strictEqual(until.pixelDataElementOffset, 1488);
+    assert.strictEqual(source.readUInt32LE(1488), 0x00107fe0);
+    assert.strictEqual((await d.read(source, { loadBulkData: true })).pixelDataElementOffset, null);
+    const unedited = await d.writeHeader(until);
+    const full = await d.toBuffer(await d.read(source));
+    assert.ok(full.subarray(0, unedited.length).equals(unedited), "the header is the full write's prefix");
+    assert.strictEqual((await d.writeHeader(until, { zeroPreamble: false })).subarray(0, 4).toString("latin1"), "DICM");
+
+    const otherIds = d.DicomDataset.empty().toBuilder().set(Tag.PatientID, VR.LO, "OLD-ID").set(Tag.IssuerOfPatientID, VR.LO, "ISSUER-A").build();
+    const modified = d.DicomDataset.empty().toBuilder().set(Tag.PatientName, VR.PN, until.getString(Tag.PatientName)).build();
+    const original = d.DicomDataset.empty().toBuilder()
+      .setSequence(Tag.ModifiedAttributesSequence, [modified])
+      .set(Tag.ModifyingSystem, VR.LO, "header editor")
+      .set(Tag.ReasonForTheAttributeModification, VR.CS, "COERCE")
+      .build();
+    const edited = until.toBuilder()
+      .set(Tag.PatientName, VR.PN, "Edited^Name")
+      .setSequence(Tag.OtherPatientIDsSequence, [otherIds])
+      .setSequence(Tag.OriginalAttributesSequence, [original])
+      .build();
+    assert.strictEqual(edited.pixelDataElementOffset, until.pixelDataElementOffset, "kept by the builder");
+    const header = await d.writeHeader(edited);
+    const spliced = Buffer.concat([header, source.subarray(edited.pixelDataElementOffset)]);
+    const back = await d.read(spliced, { loadBulkData: true });
+    assert.strictEqual(back.getString(Tag.PatientName), "Edited^Name");
+    assert.strictEqual(back.getNestedDataset(Tag.OtherPatientIDsSequence).getString(Tag.IssuerOfPatientID), "ISSUER-A");
+    assert.strictEqual(
+      back.getNestedDataset(Tag.OriginalAttributesSequence).getNestedDataset(Tag.ModifiedAttributesSequence).getString(Tag.PatientName),
+      "CompressedSamples^MR1",
+    );
+    assert.ok(back.getBytes(Tag.PixelData).equals(source.subarray(1500, 1500 + 8192)), "PixelData unchanged");
+    const deflated = await d.read(fixture("deflated.dcm"), { untilPixelData: true });
+    assert.strictEqual(deflated.pixelDataElementOffset, null);
+    await assert.rejects(d.writeHeader(deflated), (error) => error instanceof d.DcmnormError && error.kind === "InvalidArgument");
+  }
+
   console.log("dataset tests passed");
 }
 
