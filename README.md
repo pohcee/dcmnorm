@@ -142,6 +142,13 @@ let mut out = transcode_source(DicomSource::Path(scan), "1.2.840.10008.1.2.1")?;
 write_dicom_file(&mut out, "out.dcm")?;
 ```
 
+To edit the header of a file of any size without touching its pixel data, read it with
+`until_pixel_data` (from a path, or any `Read + Seek` source with `DicomSource::Seekable`), edit
+the document, and write `write_header(&document, ...)` followed by the source's bytes from
+`document.pixel_data_element_offset` (Node `writeHeader`, WebAssembly `datasetWriteHeader`,
+which also reads a browser `File` through a synchronous callback source; see
+[its README](bindings/wasm/README.md#large-files-read-and-edit-the-header-only)).
+
 Each binding's README has its full API; for Java, [the guide](bindings/java/GUIDE.md) maps each
 common workflow to its dcm4che idiom.
 
