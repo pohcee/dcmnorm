@@ -149,7 +149,8 @@ struct StorescpArgs {
     #[arg(long = "ae-title", short = 'a', default_value = DEFAULT_AE_TITLE)]
     ae_title: String,
 
-    /// Directory to write received instances under (as S_<StudyInstanceUID>/<Modality>_<SOPInstanceUID>.dcm)
+    /// Directory to write received instances under (as S_<StudyInstanceUID>/<Modality>_<SOPInstanceUID>.dcm;
+    /// characters that aren't file-name safe become `_`, a changed UID gets a short hash suffix)
     #[arg(long = "cache-path", default_value = ".")]
     cache_path: PathBuf,
 
