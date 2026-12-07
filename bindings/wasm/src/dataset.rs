@@ -146,7 +146,7 @@ extern "C" {
 
 /// A JS `Error` with the core error's `kind` (and transfer syntaxes), like the Node binding's
 /// `DcmnormError`.
-fn api_error(error: ApiError) -> JsValue {
+pub(crate) fn api_error(error: ApiError) -> JsValue {
     let js = js_sys::Error::new(&error.message);
     js.set_name("DcmnormError");
     let _ = Reflect::set(&js, &"kind".into(), &error.kind.name().into());
@@ -159,7 +159,7 @@ fn api_error(error: ApiError) -> JsValue {
     js.into()
 }
 
-fn argument_error(message: impl Into<String>) -> JsValue {
+pub(crate) fn argument_error(message: impl Into<String>) -> JsValue {
     api_error(ApiError::invalid_argument(message))
 }
 
@@ -173,9 +173,9 @@ fn js_error_message(error: &JsValue) -> String {
 
 /// The first failure of a JS callback during a call: reported as the call's error, whatever the
 /// library made of the I/O error it caused.
-type Failure = Rc<RefCell<Option<String>>>;
+pub(crate) type Failure = Rc<RefCell<Option<String>>>;
 
-fn finish<T>(result: Result<T, ApiError>, failure: &Failure) -> Result<T, JsValue> {
+pub(crate) fn finish<T>(result: Result<T, ApiError>, failure: &Failure) -> Result<T, JsValue> {
     if let Some(message) = failure.borrow_mut().take() {
         return Err(api_error(ApiError::io(message)));
     }
@@ -187,7 +187,7 @@ fn finish<T>(result: Result<T, ApiError>, failure: &Failure) -> Result<T, JsValu
 // -------------------------------------------------------------------------------------------
 
 /// `Read + Seek` over a JS `{ size, read(offset, length) }`, reading [`CHUNK`]s.
-struct JsRandomAccess {
+pub(crate) struct JsRandomAccess {
     target: JsValue,
     read: Function,
     size: u64,
@@ -287,13 +287,16 @@ impl Seek for JsRandomAccess {
     }
 }
 
-enum SourceInput {
+pub(crate) trait ReadSeek: Read + Seek {}
+impl<T: Read + Seek> ReadSeek for T {}
+
+pub(crate) enum SourceInput {
     Bytes(Vec<u8>),
     Random(JsRandomAccess),
 }
 
 impl SourceInput {
-    fn parse(value: &JsValue, failure: &Failure, what: &str) -> Result<Self, JsValue> {
+    pub(crate) fn parse(value: &JsValue, failure: &Failure, what: &str) -> Result<Self, JsValue> {
         if let Some(array) = value.dyn_ref::<Uint8Array>() {
             return Ok(Self::Bytes(array.to_vec()));
         }
@@ -334,6 +337,28 @@ impl SourceInput {
         }))
     }
 
+    /// The source as one `Read + Seek` (a `Cursor` over the bytes, or the random-access adapter).
+    pub(crate) fn reader(&mut self) -> Box<dyn ReadSeek + '_> {
+        match self {
+            Self::Bytes(bytes) => Box::new(std::io::Cursor::new(bytes.as_slice())),
+            Self::Random(reader) => Box::new(reader),
+        }
+    }
+
+    /// The whole source in memory: the bytes as given, or every byte of a random-access source.
+    pub(crate) fn into_bytes(self) -> std::io::Result<Vec<u8>> {
+        match self {
+            Self::Bytes(bytes) => Ok(bytes),
+            Self::Random(mut reader) => {
+                let size = usize::try_from(reader.size).map_err(std::io::Error::other)?;
+                let mut bytes = vec![0u8; size];
+                reader.seek(SeekFrom::Start(0))?;
+                reader.read_exact(&mut bytes)?;
+                Ok(bytes)
+            }
+        }
+    }
+
     fn source(&mut self) -> DicomSource<'_> {
         match self {
             Self::Bytes(bytes) => DicomSource::Bytes(bytes),
@@ -365,7 +390,7 @@ fn optional_bulk_source(
 
 /// `object[key]`: `None` when the object isn't an object or the member is absent, undefined or
 /// null. An exception thrown by a getter is the caller's error, never taken for "absent".
-fn get(object: &JsValue, key: &str) -> Result<Option<JsValue>, JsValue> {
+pub(crate) fn get(object: &JsValue, key: &str) -> Result<Option<JsValue>, JsValue> {
     if !object.is_object() && !object.is_function() {
         return Ok(None);
     }
@@ -382,7 +407,7 @@ fn get_bool(options: &JsValue, key: &str, default: bool) -> Result<bool, JsValue
     }
 }
 
-fn get_string(options: &JsValue, key: &str) -> Result<Option<String>, JsValue> {
+pub(crate) fn get_string(options: &JsValue, key: &str) -> Result<Option<String>, JsValue> {
     match get(options, key)? {
         None => Ok(None),
         Some(value) => value

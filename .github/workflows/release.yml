@@ -851,6 +851,61 @@ jobs:
           path: bindings/java/natives/target/dcmnorm-natives-*-${{ matrix.classifier }}.jar
           if-no-files-found: error
 
+  wasm-parity:
+    name: WebAssembly texture parity with the Node binding
+    # On every pull request too: the wasm texture exports must return the Node binding's bytes.
+    # Both are built without FFmpeg (the wasm build's codec set), so this stays cheap.
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain (wasm32)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm-parity
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Install matching wasm-bindgen-cli
+        shell: bash
+        run: |
+          set -euo pipefail
+          WASM_BINDGEN_VERSION="$(
+            awk '
+              /^name = "wasm-bindgen"$/ { found = 1; next }
+              found && /^version = / { gsub(/"/, "", $3); print $3; exit }
+            ' Cargo.lock
+          )"
+          if curl -fsSL \
+            "https://github.com/rustwasm/wasm-bindgen/releases/download/${WASM_BINDGEN_VERSION}/wasm-bindgen-${WASM_BINDGEN_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+            | sudo tar -xz --strip-components=1 -C /usr/local/bin "wasm-bindgen-${WASM_BINDGEN_VERSION}-x86_64-unknown-linux-musl/wasm-bindgen"; then
+            echo "Installed prebuilt wasm-bindgen ${WASM_BINDGEN_VERSION}"
+          else
+            cargo install --locked wasm-bindgen-cli --version "${WASM_BINDGEN_VERSION}"
+          fi
+
+      - name: Build WASM bundle
+        run: ./bindings/wasm/build.sh --no-opt
+
+      - name: Build the Node addon without FFmpeg
+        run: >-
+          cargo build --release --locked -p dcmnorm-node --no-default-features
+          --features jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode
+
+      - name: Smoke and texture parity tests
+        run: |
+          node bindings/wasm/test/smoke.mjs
+          node bindings/wasm/test/texture-parity.mjs
+
   build-wasm:
     name: WebAssembly (dcmnorm-wasm & demo site)
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
@@ -981,7 +1036,7 @@ jobs:
   github-release:
     name: Publish GitHub release
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [test, packages, crates, cli, macos, build-node, build-python, build-java, build-wasm]
+    needs: [test, packages, crates, cli, macos, build-node, build-python, build-java, build-wasm, wasm-parity]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -1089,7 +1144,7 @@ jobs:
   npm:
     name: Publish to npm
     if: startsWith(github.ref, 'refs/tags/') && vars.NPM_PUBLISH == 'true'
-    needs: [test, packages, crates, cli, macos, build-node, build-python, build-java, build-wasm]
+    needs: [test, packages, crates, cli, macos, build-node, build-python, build-java, build-wasm, wasm-parity]
     runs-on: ubuntu-24.04
     environment:
       name: npm

@@ -248,8 +248,19 @@ impl OpenFileOptions {
             source,
             context: "opening file",
         })?;
+        self.from_reader_until_pixel_data(BufReader::new(file))
+    }
+
+    /// [`Self::open_file_until_pixel_data`] over any Part 10 source positioned at its preamble
+    /// (or at "DICM", per [`Self::read_preamble`]): the returned location's `offset` counts from
+    /// where `source` started. Nothing past the PixelData value header is consumed from `source`
+    /// itself, but a buffering wrapper around it may have read ahead.
+    pub fn from_reader_until_pixel_data(
+        self,
+        source: impl Read,
+    ) -> Result<Option<(DefaultDicomObject, PixelDataValueLocation)>, ReadError> {
         let mut source = CountingReader {
-            inner: BufReader::new(file),
+            inner: source,
             count: 0,
         };
         let mut meta = self.read_meta(&mut source)?;

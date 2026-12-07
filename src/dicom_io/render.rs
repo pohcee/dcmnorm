@@ -1603,14 +1603,41 @@ pub fn read_dicom_file_for_frame(
     path: impl AsRef<std::path::Path>,
     frame_index: usize,
 ) -> Result<Option<DefaultDicomObject>, super::types::ReadError> {
-    use super::types::ReadError;
-    use std::io::{Read, Seek, SeekFrom};
-
     let _scope = perf::scope("render.read_dicom_file_for_frame");
-    let path = path.as_ref();
+    let mut file =
+        std::fs::File::open(path.as_ref()).map_err(|source| super::types::ReadError::Io {
+            source,
+            context: "opening file",
+        })?;
+    read_dicom_reader_for_frame(&mut file, frame_index)
+}
+
+/// [`read_dicom_file_for_frame`] over any seekable Part 10 source positioned at its preamble: a
+/// `File`, a `Cursor` over bytes, or a random-access source behind a `Read + Seek` adapter (a
+/// browser `Blob`). Reads the header up to PixelData, then seeks to and reads only
+/// `frame_index`'s bytes - nothing else of the pixel data. Same result, same `Ok(None)` cases.
+pub fn read_dicom_reader_for_frame<R: std::io::Read + std::io::Seek + ?Sized>(
+    source: &mut R,
+    frame_index: usize,
+) -> Result<Option<DefaultDicomObject>, super::types::ReadError> {
+    use super::types::ReadError;
+    use std::io::SeekFrom;
+
+    let io_error = |source, context| ReadError::Io { source, context };
+    let base = source
+        .stream_position()
+        .map_err(|e| io_error(e, "reading source position"))?;
+    let source_len = source
+        .seek(SeekFrom::End(0))
+        .map_err(|e| io_error(e, "reading source length"))?
+        .saturating_sub(base);
+    source
+        .seek(SeekFrom::Start(base))
+        .map_err(|e| io_error(e, "seeking to source start"))?;
+
     let Some((mut object, location)) = dcmnorm_object::OpenFileOptions::new()
         .read_preamble(dcmnorm_object::ReadPreamble::Always)
-        .open_file_until_pixel_data(path)?
+        .from_reader_until_pixel_data(std::io::BufReader::new(&mut *source))?
     else {
         return Ok(None);
     };
@@ -1631,17 +1658,12 @@ pub fn read_dicom_file_for_frame(
         return Ok(None);
     }
 
-    let io_error = |source, context| ReadError::Io { source, context };
-    let mut file = std::fs::File::open(path).map_err(|e| io_error(e, "opening file"))?;
-    let file_len = file
-        .metadata()
-        .map_err(|e| io_error(e, "reading file metadata"))?
-        .len();
-    if location.offset + u64::from(location.length) > file_len {
+    if location.offset + u64::from(location.length) > source_len {
         // A full read would fail on the truncated value - let it, so the error is the same.
         return Ok(None);
     }
-    file.seek(SeekFrom::Start(location.offset + start as u64))
+    source
+        .seek(SeekFrom::Start(base + location.offset + start as u64))
         .map_err(|e| io_error(e, "seeking to frame"))?;
 
     // Same value shapes the parser produces for a full read: OB/UN -> U8 of `length` bytes,
@@ -1649,7 +1671,8 @@ pub fn read_dicom_file_for_frame(
     let value = match location.vr {
         VR::OB | VR::UN => {
             let mut bytes = vec![0u8; length];
-            file.read_exact(&mut bytes[start..end])
+            source
+                .read_exact(&mut bytes[start..end])
                 .map_err(|e| io_error(e, "reading frame"))?;
             PrimitiveValue::U8(bytes.into())
         }
@@ -1657,7 +1680,8 @@ pub fn read_dicom_file_for_frame(
             let big_endian = normalize_transfer_syntax_uid(object.meta().transfer_syntax())
                 == "1.2.840.10008.1.2.2";
             let mut frame = vec![0u8; frame_len];
-            file.read_exact(&mut frame)
+            source
+                .read_exact(&mut frame)
                 .map_err(|e| io_error(e, "reading frame"))?;
             let mut words = vec![0u16; length / 2];
             for (word, pair) in words[start / 2..end / 2]

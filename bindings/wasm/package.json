@@ -49,6 +49,7 @@
     "build:debug": "./build.sh --debug",
     "build:docker": "./build-in-docker.sh",
     "test": "node test/smoke.mjs",
+    "test:parity": "node test/texture-parity.mjs",
     "demo": "python3 -m http.server 8080 --directory ../.."
   }
 }
