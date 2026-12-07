@@ -56,7 +56,9 @@ General:
 
 DICOMDIR (a command of its own, see [Write a DICOMDIR](#write-a-dicomdir)):
 
-- `dcmnorm dicomdir <ROOT> [--file-set-id <ID>] [-o <PATH>] [--json]`
+- `dcmnorm dicomdir <ROOT> [--file-set-id <ID>] [-o <PATH>] [--json] [--sop-instance-uid <UID>] [--creation-date <YYYYMMDD>]`
+- `dcmnorm dicomdir --from-json <MANIFEST> [ROOT] [-o <PATH>] [...]`
+- `dcmnorm dicomdir --assign-ids <SOURCE>... [--id-root <PATH>] [--patient-folders <auto|always|never>]`
 
 Registration (see [Register two volumes](#register-two-volumes)):
 
@@ -1034,6 +1036,8 @@ with PATIENT, STUDY and SERIES records and one record per file below them, like 
 ```bash
 dcmnorm dicomdir /media/disc --file-set-id DISC_0001           # writes /media/disc/DICOMDIR
 dcmnorm dicomdir /media/disc -o /tmp/DICOMDIR --json           # elsewhere; the report as JSON
+dcmnorm dicomdir --assign-ids ./incoming > manifest.json       # File IDs for files named anyhow
+dcmnorm dicomdir --from-json manifest.json -o DICOMDIR         # the DICOMDIR from a manifest
 ```
 
 - Every file under `ROOT` that starts with the `DICM` prefix is a member of the File-set; other
@@ -1054,10 +1058,44 @@ dcmnorm dicomdir /media/disc -o /tmp/DICOMDIR --json           # elsewhere; the 
   patient/study/series, and listed in the output. A Patient ID shared by two differently named
   patients, a study under two patients, a series in two studies, or a SOP Instance in two files
   is an error.
+- Offsets (Offset of the First/Last Directory Record of the Root Directory Entity, of the Next
+  Directory Record, of the Referenced Lower-Level Directory Entity) are the byte position of the
+  record's item tag counted from the start of the file, preamble included (PS3.3 F.3.2.2). Records
+  are written depth first, each a defined-length item.
+- `--sop-instance-uid` and `--creation-date` (the date written for a Type 1 date no instance can
+  supply; default today) make the output byte-identical from run to run.
+
+**Laying out media.** `--assign-ids SOURCE...` reads the header of every DICOM file in the
+SOURCE files and folders (sorted by path) and prints a File ID for each, as a manifest:
+
+```json
+{ "entries": [ { "fileId": ["DICOM", "ST000001", "SE000001", "IM000001"], "path": "incoming/ct-1.dcm" }, ... ] }
+```
+
+File IDs are `<root>/[PAnnnnnn/]STnnnnnn/SEnnnnnn/IMnnnnnn` (`--id-root`, default `DICOM`), numbered
+from 1 in the order each patient, study, series and instance is first met: deterministic,
+collision-free and valid ISO 9660 level 1 names. Studies are numbered per patient folder; the
+patient level (`PAnnnnnn`) is there only when the files belong to more than one patient
+(`--patient-folders auto`, the default; or `always` / `never`, where studies are numbered across
+the File-set). Patients are told apart as the DICOMDIR is: by Patient ID, else name and birth date.
+A SOP Instance in two files, a study under two patients or a series in two studies is an error.
+Copy each file to its File ID under a root, then run `dcmnorm dicomdir ROOT`.
+
+**From a manifest.** `--from-json MANIFEST` takes the entries from a JSON file instead of scanning
+ROOT: an object `{ "fileSetId": "...", "entries": [...] }` or just the entries array. Each entry has
+a `fileId` (an array, or a string with `/` or `\` separators) and its header from one of:
+`"path"` (a DICOM file, relative to the manifest's folder), `"json"` (its DICOM JSON as an object
+or a string, `"format": "flat"` (default) or `"standard"`), or neither, to read `ROOT/<fileId>`.
+`"transferSyntaxUid"` overrides the file's transfer syntax (say, for files that will be transcoded
+when they are copied). The DICOMDIR goes to `-o`, or `ROOT/DICOMDIR`; `--file-set-id` wins over the
+manifest's `fileSetId`. The manifest `--assign-ids` prints is a valid input.
 
 The bindings do the same in-process from a list of entries, each a File ID plus the file's header
 as DICOM JSON or a path to read it from: Node's `writeDicomdir(entries, outputPath, options)`
-(`{ fileId, json }` / `{ fileId, path }`, see `bindings/node/README.md`), Python's
+(`{ fileId, json }` / `{ fileId, path }`, see `bindings/node/README.md`), with `buildDicomdir`
+(the DICOMDIR as a Buffer) and `assignFileIds` (the `--assign-ids` layout); the wasm build's
+`buildDicomdir` / `assignFileIds` (entries carry the file's bytes or its JSON, see
+`bindings/wasm/README.md`); Python's
 `write_dicomdir(entries, output_path, file_set_id=..., sop_instance_uid=...)`
 (`DicomdirEntry(file_id, json=...)` / `path=...`, or dicts; see `bindings/python/README.md`) and
 Java's `Dcmnorm.writeDicomdir(entries, outputPath, options)` (`DicomdirEntry.fromJson` /

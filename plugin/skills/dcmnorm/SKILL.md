@@ -263,6 +263,19 @@ dcmnorm --mpr axial series_dir/*.dcm volume.gputex --texture-compression none  #
 
 `--texture-max-dim <N>` caps the longest axis (proportional downsample), for both a single-frame export and a `--mpr` volume export. A frame-stack variant (independent frames packed as a texture array, e.g. a cine loop's frames or one file per series instance, no resampling/physical geometry) exists only via each binding's own `exportFrameStackTexture`/`export_frame_stack_texture` (Node, Python, Java) — no CLI flag for it yet.
 
+## DICOM media (DICOMDIR)
+
+To put studies on a CD/DVD/USB stick that other viewers can open, files need PS3.10 File IDs (folders and names of 1-8 characters `A-Z 0-9 _`, no extension) and a `DICOMDIR` at the root:
+
+```bash
+dcmnorm dicomdir --assign-ids ./incoming > manifest.json      # a File ID per file: DICOM/ST000001/SE000001/IM000001, ...
+# copy each "path" to <root>/<fileId joined by "/">, then:
+dcmnorm dicomdir ./disc --file-set-id DISC1                    # scans ./disc, writes ./disc/DICOMDIR
+dcmnorm dicomdir --from-json manifest.json -o DICOMDIR         # or straight from the manifest
+```
+
+Records are PATIENT > STUDY > SERIES > IMAGE (SR DOCUMENT, KEY OBJECT DOC, PRESENTATION, ENCAP DOC, ... by SOP Class). Type 1 keys the files lack (Study ID, Series Number, ...) are synthesized and listed; a Patient ID shared by two patients or a study under two patients is refused. Add `--json` for a machine-readable report.
+
 ## Tips
 
 - After creating or editing a file, verify with `dcmnorm --check-dicom out.dcm` and spot-check tags with `--filter`.
