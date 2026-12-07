@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 mod dataset;
+mod dicomdir;
 mod texture;
 
 use dcmnorm::dicom_io::{

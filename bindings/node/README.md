@@ -127,7 +127,7 @@ const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO,
   — set/remove attributes; writes back in place unless `outputPath` is given.
 - `transcode(filePath, outputPath, transferSyntaxUid): Promise<void>`.
 - `checkDicom(filePath): Promise<boolean>`.
-- `writeDicomdir(entries: { fileId: string[], json?: string, format?: 'flat'|'standard', path?: string, transferSyntaxUid?: string }[], outputPath, options?: { fileSetId?, sopInstanceUid? }): Promise<{ records, recordTypes: { recordType, count }[], synthesized: { recordType, entity, attribute, value, source? }[], warnings: string[] }>`
+- `writeDicomdir(entries: { fileId: string[], json?: string, format?: 'flat'|'standard', path?: string, transferSyntaxUid?: string }[], outputPath, options?: { fileSetId?, sopInstanceUid?, creationDate? }): Promise<{ records, recordTypes: { recordType, count }[], synthesized: { recordType, entity, attribute, value, source? }[], warnings: string[] }>`
   — writes a DICOMDIR (Media Storage Directory, Explicit VR Little Endian) for a File-set, the
   in-process form of `dcmnorm dicomdir ROOT`. Each entry is one file of the File-set: its File ID
   components (1-8 of 1-8 characters from `A-Z 0-9 _`, PS3.10 8.2) and its header, either as the
@@ -141,6 +141,23 @@ const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO,
   Number), with `source` naming the attribute a value was copied from, if any. Rejects a bad File
   ID or File-set ID (at most 16 of `A-Z 0-9 _`), a Patient ID shared by two patients, a study
   under two patients, a series in two studies, and duplicate files or SOP Instance UIDs.
+  `options.creationDate` (YYYYMMDD) is the date written for a Type 1 date no instance supplies
+  (default today); with `sopInstanceUid` it makes the output byte-identical from run to run.
+- `buildDicomdir(entries, options?): Promise<{ data: Buffer, records, recordTypes, synthesized, warnings }>`
+  — `writeDicomdir` in memory: the same entries, options and result, plus the DICOMDIR file as
+  `data` instead of writing it, for a caller that assembles the media somewhere else (an ISO
+  image, a ZIP, an object store).
+- `assignFileIds(instances: { patientKey?, studyInstanceUid?, seriesInstanceUid?, sopInstanceUid?, json?, format?, path? }[], options?: { root?: string[], patientFolders?: 'auto'|'always'|'never' }): string[][]`
+  — File IDs to lay out a File-set with, one per instance in input order:
+  `<root>/[PAnnnnnn/]STnnnnnn/SEnnnnnn/IMnnnnnn` (root default `["DICOM"]`), numbered from 1 in
+  the order each patient, study, series and instance first appears, so the same input always
+  gives the same IDs (sort it first to choose the order). The UIDs come from the header (`json`
+  or `path`) or the explicit fields, which win; the patient key defaults to the DICOMDIR writer's
+  rule (Patient ID, else name and birth date). The patient level is there only for several
+  patients unless `patientFolders` says `'always'`/`'never'` (studies then numbered across the
+  File-set). Throws on a SOP Instance UID given twice, a study under two patients, a series in
+  two studies or missing UIDs. Synchronous (headers given by `path` are read on the calling
+  thread). `dcmnorm dicomdir --assign-ids` is the CLI form.
 - `renderFrame(filePath, options?: { format?: 'jpeg'|'png', outputWidth?, outputHeight?, windowCenter?, windowWidth?, frameIndex?, jpegQuality?, showOverlays?: boolean, overlayIndex?: number, overlayColor?: string, region?: { x, y, width, height } }): Promise<{ mimeType, width, height, data: Buffer, overlays: OverlaySummary[], selectedOverlayIndex?: number }>`
   — renders a single frame to JPEG or PNG. If the instance has one or more DICOM overlay planes
   (group `60xx`), the first available overlay composites onto the image by default; `overlayIndex`

@@ -32,6 +32,14 @@
 //! measured once with zero offsets, the offsets are computed from the measured item sizes, and
 //! the records are encoded again with the real values (the second encoding must be the same
 //! size, which is checked).
+//!
+//! Laying out media: [`assign_file_ids`] gives each instance a File ID,
+//! `<root>/[PAnnnnnn/]STnnnnnn/SEnnnnnn/IMnnnnnn`, numbered in first-seen order (deterministic,
+//! collision-free, valid ISO 9660 level 1 names), for a caller that copies files onto media and
+//! then indexes them with [`build_dicomdir`].
+//!
+//! The module builds for wasm32 too; there, with no clock or random source in std,
+//! [`DicomdirOptions::sop_instance_uid`] and [`DicomdirOptions::creation_date`] must be given.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -49,6 +57,7 @@ use serde_json::Value as JsonValue;
 use super::flat_json::read_flat_json_value;
 use super::standard_json::read_standard_json_value;
 use super::types::{DicomJsonError, DicomJsonFormat, ReadError, WriteError};
+#[cfg(not(target_arch = "wasm32"))]
 use super::volume_export::generate_uid;
 
 /// SOP Class UID of the DICOMDIR itself: Media Storage Directory Storage (PS3.4 Annex I).
@@ -198,6 +207,15 @@ impl DicomdirEntry {
         Ok(Self::from_file_object(file_id, &object))
     }
 
+    /// An entry from the referenced file's bytes (a complete Part 10 file in memory).
+    pub fn from_bytes(file_id: Vec<String>, bytes: &[u8]) -> Result<Self, DicomdirError> {
+        let object = super::io::read_dicom_bytes(bytes).map_err(|source| DicomdirError::Read {
+            path: file_id.join("\\"),
+            source,
+        })?;
+        Ok(Self::from_file_object(file_id, &object))
+    }
+
     /// An entry from the referenced file's DICOM JSON (dcmnorm's flat format or PS3.18 Annex F
     /// standard JSON, as produced by `dcmnorm file.dcm` / `--format standard`). Elements given
     /// only as a `BulkDataURI` are dropped (a directory record never needs them, and the URI
@@ -236,6 +254,10 @@ pub struct DicomdirOptions {
     /// SOP Instance UID of the DICOMDIR (Media Storage SOP Instance UID). Generated (`2.25.`
     /// UUID) when `None`; set it for reproducible output.
     pub sop_instance_uid: Option<String>,
+    /// The date (`YYYYMMDD`) written for a Type 1 date key nothing in the instances can supply
+    /// (a Study Date with no Series/Acquisition/Content Date either; reported as synthesized).
+    /// Today's local date when `None`; set it for reproducible output.
+    pub creation_date: Option<String>,
 }
 
 /// A value the writer had to make up for a Type 1 key the instances didn't carry (IHE RAD TF-2
@@ -318,6 +340,9 @@ pub enum DicomdirError {
     Io(std::io::Error),
     /// The file tree handed to [`collect_dicomdir_entries`] has a problem (not a directory, ...).
     Tree(String),
+    /// An argument can't be used: an instance without the UIDs [`assign_file_ids`] needs, a
+    /// level with more files than its numbering allows, a malformed creation date, ...
+    InvalidInput(String),
 }
 
 impl fmt::Display for DicomdirError {
@@ -358,6 +383,7 @@ impl fmt::Display for DicomdirError {
             Self::Write(e) => write!(f, "failed to write DICOMDIR: {e}"),
             Self::Io(e) => write!(f, "failed to write DICOMDIR: {e}"),
             Self::Tree(message) => f.write_str(message),
+            Self::InvalidInput(message) => f.write_str(message),
         }
     }
 }
@@ -489,6 +515,35 @@ pub fn directory_record_type_for_sop_class(
     }
 }
 
+/// Today's local date as `YYYYMMDD` (the default [`DicomdirOptions::creation_date`]).
+#[cfg(not(target_arch = "wasm32"))]
+fn today() -> Result<String, DicomdirError> {
+    Ok(dcmnorm_core::chrono::Local::now()
+        .format("%Y%m%d")
+        .to_string())
+}
+
+/// wasm32-unknown-unknown has no clock std can read: the caller passes the date.
+#[cfg(target_arch = "wasm32")]
+fn today() -> Result<String, DicomdirError> {
+    Err(DicomdirError::InvalidInput(
+        "DicomdirOptions::creation_date is required on wasm32 (no clock)".into(),
+    ))
+}
+
+fn validate_creation_date(date: &str) -> Result<(), DicomdirError> {
+    let ok = date.len() == 8
+        && date.bytes().all(|b| b.is_ascii_digit())
+        && dcmnorm_core::chrono::NaiveDate::parse_from_str(date, "%Y%m%d").is_ok();
+    if ok {
+        Ok(())
+    } else {
+        Err(DicomdirError::InvalidInput(format!(
+            "creation date {date:?} is not a YYYYMMDD date"
+        )))
+    }
+}
+
 /// Build a DICOMDIR in memory. Returns the complete Part 10 file bytes and a report.
 pub fn build_dicomdir(
     entries: &[DicomdirEntry],
@@ -500,7 +555,14 @@ pub fn build_dicomdir(
         return Err(DicomdirError::NoEntries);
     }
     let mut report = DicomdirReport::default();
-    let tree = build_tree(entries, &mut report)?;
+    let today = match options.creation_date.as_deref().map(str::trim) {
+        Some(date) => {
+            validate_creation_date(date)?;
+            date.to_owned()
+        }
+        None => today()?,
+    };
+    let tree = build_tree(entries, &mut report, &today)?;
     let bytes = encode_dicomdir(&tree, &file_set_id, options.sop_instance_uid.as_deref())?;
     report.record_count = tree.records.len();
     for record in &tree.records {
@@ -573,6 +635,291 @@ pub fn collect_dicomdir_entries(
         entries.push(DicomdirEntry::from_file(file_id, &path)?);
     }
     Ok((entries, skipped))
+}
+
+// ---------------------------------------------------------------------------------------------
+// File ID assignment
+// ---------------------------------------------------------------------------------------------
+
+/// Largest number a `PA`/`ST`/`SE`/`IM` File ID component can carry: two letters and six digits
+/// fill the 8 characters PS3.10 8.2 allows.
+pub const MAX_FILE_ID_NUMBER: usize = 999_999;
+
+/// One instance to lay out on media, identified by what [`assign_file_ids`] groups it by.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileIdInstance {
+    /// Which patient the instance belongs to: instances with the same key share a patient
+    /// folder. Any string; [`FileIdInstance::from_dataset`] uses the DICOMDIR writer's own rule
+    /// (Patient ID, else name and birth date, else the study alone).
+    pub patient_key: String,
+    /// Study Instance UID. Empty, with an empty Series Instance UID too, for an instance that
+    /// belongs to no study (a Hanging Protocol, a Color Palette, ...): it is placed directly in
+    /// the root folder.
+    pub study_instance_uid: String,
+    /// Series Instance UID.
+    pub series_instance_uid: String,
+    /// SOP Instance UID (required; each instance gets one File ID).
+    pub sop_instance_uid: String,
+}
+
+impl FileIdInstance {
+    /// The identifying UIDs and patient key of a data set. The patient key follows the
+    /// DICOMDIR writer: the Patient ID when there is one, else the patient's name and birth
+    /// date, else the study alone (nothing says two studies without either are one patient).
+    pub fn from_dataset(dataset: &InMemDicomObject) -> Self {
+        let study_instance_uid = get_str(dataset, STUDY_INSTANCE_UID).unwrap_or_default();
+        let patient_key = match get_str(dataset, PATIENT_ID) {
+            Some(id) => format!("ID:{id}"),
+            None => {
+                let name = normalize_name(&get_str(dataset, PATIENT_NAME).unwrap_or_default());
+                if name.is_empty() {
+                    format!("STUDY:{study_instance_uid}")
+                } else {
+                    let birth = get_str(dataset, PATIENT_BIRTH_DATE).unwrap_or_default();
+                    format!("NAME:{name}|{birth}")
+                }
+            }
+        };
+        FileIdInstance {
+            patient_key,
+            study_instance_uid,
+            series_instance_uid: get_str(dataset, SERIES_INSTANCE_UID).unwrap_or_default(),
+            sop_instance_uid: get_str(dataset, SOP_INSTANCE_UID).unwrap_or_default(),
+        }
+    }
+
+    /// [`FileIdInstance::from_dataset`] of an entry's data set, with the entry's SOP Instance
+    /// UID override when it has one.
+    pub fn from_entry(entry: &DicomdirEntry) -> Self {
+        let mut instance = Self::from_dataset(&entry.dataset);
+        if let Some(uid) = entry
+            .sop_instance_uid
+            .as_deref()
+            .map(trim_value)
+            .filter(|s| !s.is_empty())
+        {
+            instance.sop_instance_uid = uid.to_owned();
+        }
+        instance
+    }
+}
+
+/// Whether [`assign_file_ids`] puts a patient folder level (`PA000001`, ...) above the studies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PatientFolders {
+    /// Only when the instances belong to more than one patient.
+    #[default]
+    Auto,
+    Always,
+    /// Never: studies are numbered across the whole File-set.
+    Never,
+}
+
+/// The folder layout [`assign_file_ids`] produces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileIdLayout {
+    /// Leading File ID components every file sits under. Default `["DICOM"]` (IHE PDI: no
+    /// DICOM files in the root); may be empty.
+    pub root: Vec<String>,
+    pub patient_folders: PatientFolders,
+}
+
+impl Default for FileIdLayout {
+    fn default() -> Self {
+        FileIdLayout {
+            root: vec!["DICOM".to_owned()],
+            patient_folders: PatientFolders::Auto,
+        }
+    }
+}
+
+/// Assign every instance a File ID that is valid on any PS3.11 media (ISO 9660 level 1 names
+/// too): `<root>/[PAnnnnnn/]STnnnnnn/SEnnnnnn/IMnnnnnn`, numbered from 1 in the order each
+/// patient, study, series and instance first appears in `instances` (so the same input always
+/// gives the same IDs, and sorting the input first sorts the folders). Studies are numbered per
+/// patient folder (across the File-set without patient folders), series per study, instances
+/// per series; an instance of no study is `<root>/IMnnnnnn`.
+///
+/// Returns one File ID per instance, in input order. Refuses a duplicate SOP Instance UID, a
+/// study under two patient keys, a series in two studies, an empty SOP Instance UID, a Study
+/// UID without a Series UID (or the reverse), more than [`MAX_FILE_ID_NUMBER`] entries in one
+/// folder, and a root that would break the File ID rules.
+pub fn assign_file_ids(
+    instances: &[FileIdInstance],
+    layout: &FileIdLayout,
+) -> Result<Vec<Vec<String>>, DicomdirError> {
+    struct Folder {
+        number: usize,
+        children: usize,
+    }
+    fn next(counter: &mut usize, what: &str) -> Result<usize, DicomdirError> {
+        *counter += 1;
+        if *counter > MAX_FILE_ID_NUMBER {
+            return Err(DicomdirError::InvalidInput(format!(
+                "more than {MAX_FILE_ID_NUMBER} {what} in one folder: a File ID component holds at most 6 digits after its 2-letter prefix"
+            )));
+        }
+        Ok(*counter)
+    }
+    let label = |i: usize, instance: &FileIdInstance| {
+        if instance.sop_instance_uid.is_empty() {
+            format!("instance {}", i + 1)
+        } else {
+            format!("instance {} ({})", i + 1, instance.sop_instance_uid)
+        }
+    };
+
+    let root: Vec<String> = layout.root.iter().map(|c| c.trim().to_owned()).collect();
+    if !root.is_empty() {
+        validate_file_id(&root)?;
+    }
+    let trimmed = |s: &str| trim_value(s).to_owned();
+    let instances: Vec<FileIdInstance> = instances
+        .iter()
+        .map(|i| FileIdInstance {
+            patient_key: i.patient_key.clone(),
+            study_instance_uid: trimmed(&i.study_instance_uid),
+            series_instance_uid: trimmed(&i.series_instance_uid),
+            sop_instance_uid: trimmed(&i.sop_instance_uid),
+        })
+        .collect();
+
+    let mut patient_keys: Vec<&str> = Vec::new();
+    for (i, instance) in instances.iter().enumerate() {
+        if instance.sop_instance_uid.is_empty() {
+            return Err(DicomdirError::InvalidInput(format!(
+                "{}: no SOP Instance UID",
+                label(i, instance)
+            )));
+        }
+        if instance.study_instance_uid.is_empty() != instance.series_instance_uid.is_empty() {
+            return Err(DicomdirError::InvalidInput(format!(
+                "{}: a Study Instance UID and a Series Instance UID are both needed (or neither, for an instance of no study)",
+                label(i, instance)
+            )));
+        }
+        if !instance.study_instance_uid.is_empty()
+            && !patient_keys.contains(&instance.patient_key.as_str())
+        {
+            patient_keys.push(&instance.patient_key);
+        }
+    }
+    let patient_folders = match layout.patient_folders {
+        PatientFolders::Always => true,
+        PatientFolders::Never => false,
+        PatientFolders::Auto => patient_keys.len() > 1,
+    };
+
+    let mut patients: HashMap<&str, Folder> = HashMap::new();
+    let mut patient_count = 0usize;
+    let mut global_studies = 0usize;
+    let mut studies: HashMap<&str, (&str, Folder)> = HashMap::new();
+    let mut series: HashMap<&str, (&str, Folder)> = HashMap::new();
+    let mut root_level = 0usize;
+    let mut sop_seen: HashMap<&str, usize> = HashMap::new();
+    let mut out: Vec<Vec<String>> = Vec::with_capacity(instances.len());
+
+    for (i, instance) in instances.iter().enumerate() {
+        let mut file_id = root.clone();
+        if instance.study_instance_uid.is_empty() {
+            let n = next(&mut root_level, "instances of no study")?;
+            file_id.push(format!("IM{n:06}"));
+        } else {
+            let study_uid = instance.study_instance_uid.as_str();
+            let series_uid = instance.series_instance_uid.as_str();
+            let patient_key = instance.patient_key.as_str();
+            if !patients.contains_key(patient_key) {
+                let number = if patient_folders {
+                    next(&mut patient_count, "patients")?
+                } else {
+                    0
+                };
+                patients.insert(
+                    patient_key,
+                    Folder {
+                        number,
+                        children: 0,
+                    },
+                );
+            }
+            if !studies.contains_key(study_uid) {
+                let number = if patient_folders {
+                    let patient = patients.get_mut(patient_key).expect("inserted above");
+                    next(&mut patient.children, "studies")?
+                } else {
+                    next(&mut global_studies, "studies")?
+                };
+                studies.insert(
+                    study_uid,
+                    (
+                        patient_key,
+                        Folder {
+                            number,
+                            children: 0,
+                        },
+                    ),
+                );
+            }
+            let (study_patient, _) = &studies[study_uid];
+            if *study_patient != patient_key {
+                return Err(DicomdirError::StudyConflict {
+                    study_instance_uid: study_uid.to_owned(),
+                });
+            }
+            if !series.contains_key(series_uid) {
+                let study = &mut studies.get_mut(study_uid).expect("inserted above").1;
+                let number = next(&mut study.children, "series")?;
+                series.insert(
+                    series_uid,
+                    (
+                        study_uid,
+                        Folder {
+                            number,
+                            children: 0,
+                        },
+                    ),
+                );
+            }
+            let (series_study, _) = &series[series_uid];
+            if *series_study != study_uid {
+                return Err(DicomdirError::SeriesConflict {
+                    series_instance_uid: series_uid.to_owned(),
+                });
+            }
+            if patient_folders {
+                file_id.push(format!("PA{:06}", patients[patient_key].number));
+            }
+            file_id.push(format!("ST{:06}", studies[study_uid].1.number));
+            file_id.push(format!("SE{:06}", series[series_uid].1.number));
+            let series_folder = &mut series.get_mut(series_uid).expect("inserted above").1;
+            let n = next(&mut series_folder.children, "instances")?;
+            file_id.push(format!("IM{n:06}"));
+        }
+        if let Some(&previous) = sop_seen.get(instance.sop_instance_uid.as_str()) {
+            return Err(DicomdirError::DuplicateSopInstance {
+                sop_instance_uid: instance.sop_instance_uid.clone(),
+                file_ids: (out[previous].join("\\"), file_id.join("\\")),
+            });
+        }
+        sop_seen.insert(&instance.sop_instance_uid, i);
+        validate_file_id(&file_id)?;
+        out.push(file_id);
+    }
+    Ok(out)
+}
+
+/// [`assign_file_ids`] over entries' data sets ([`FileIdInstance::from_entry`]), setting each
+/// entry's `file_id`.
+pub fn assign_entry_file_ids(
+    entries: &mut [DicomdirEntry],
+    layout: &FileIdLayout,
+) -> Result<(), DicomdirError> {
+    let instances: Vec<FileIdInstance> = entries.iter().map(FileIdInstance::from_entry).collect();
+    let file_ids = assign_file_ids(&instances, layout)?;
+    for (entry, file_id) in entries.iter_mut().zip(file_ids) {
+        entry.file_id = file_id;
+    }
+    Ok(())
 }
 
 fn has_dicm_prefix(path: &Path) -> bool {
@@ -976,9 +1323,11 @@ const PRESENTATION_KEYS: &[Key] = &[
         "ReferencedSeriesSequence",
         IfPresent,
     ),
-    INSTANCE_NUMBER_KEY_IF_PRESENT,
-    key(0x0070, 0x0080, VR::CS, "ContentLabel", IfPresent),
-    key(0x0070, 0x0081, VR::LO, "ContentDescription", IfPresent),
+    // Content Identification Macro (PS3.3 Table 10-12, with the Content Creator Macro): Instance
+    // Number and Content Label Type 1, Content Description and Content Creator's Name Type 2.
+    INSTANCE_NUMBER_KEY,
+    key(0x0070, 0x0080, VR::CS, "ContentLabel", One),
+    key(0x0070, 0x0081, VR::LO, "ContentDescription", Two),
     key_or(
         0x0070,
         0x0082,
@@ -993,11 +1342,9 @@ const PRESENTATION_KEYS: &[Key] = &[
         "PresentationCreationTime",
         CONTENT_TIME_FALLBACKS,
     ),
-    key(0x0070, 0x0084, VR::PN, "ContentCreatorName", IfPresent),
+    key(0x0070, 0x0084, VR::PN, "ContentCreatorName", Two),
     key(0x0070, 0x0402, VR::SQ, "BlendingSequence", IfPresent),
 ];
-const INSTANCE_NUMBER_KEY_IF_PRESENT: Key =
-    key(0x0020, 0x0013, VR::IS, "InstanceNumber", IfPresent);
 
 const WAVEFORM_KEYS: &[Key] = &[CONTENT_DATE_KEY, CONTENT_TIME_KEY, INSTANCE_NUMBER_KEY];
 
@@ -1267,6 +1614,7 @@ struct PatientGroup {
 fn build_tree(
     entries: &[DicomdirEntry],
     report: &mut DicomdirReport,
+    today: &str,
 ) -> Result<Tree, DicomdirError> {
     // 1. Check every entry's identity: File ID, UIDs, record type; no duplicates.
     let mut resolved = Vec::with_capacity(entries.len());
@@ -1453,7 +1801,14 @@ fn build_tree(
             .flat_map(|s| s.instances.iter())
             .map(|&i| &resolved[i])
             .collect();
-        let mut keys = entity_keys(PATIENT_KEYS, &instances, "PATIENT", report, &patient.name);
+        let mut keys = entity_keys(
+            PATIENT_KEYS,
+            &instances,
+            "PATIENT",
+            report,
+            &patient.name,
+            today,
+        );
         if patient.patient_id.is_none() {
             let id = loop {
                 synthetic_patients += 1;
@@ -1491,7 +1846,7 @@ fn build_tree(
                 .flat_map(|s| s.instances.iter())
                 .map(|&i| &resolved[i])
                 .collect();
-            let mut keys = entity_keys(STUDY_KEYS, &instances, "STUDY", report, &study.uid);
+            let mut keys = entity_keys(STUDY_KEYS, &instances, "STUDY", report, &study.uid, today);
             if get_str(&keys, STUDY_ID).is_none() {
                 let id = loop {
                     synthetic_studies += 1;
@@ -1532,7 +1887,14 @@ fn build_tree(
             for series in &study.series {
                 let instances: Vec<&Resolved> =
                     series.instances.iter().map(|&i| &resolved[i]).collect();
-                let mut keys = entity_keys(SERIES_KEYS, &instances, "SERIES", report, &series.uid);
+                let mut keys = entity_keys(
+                    SERIES_KEYS,
+                    &instances,
+                    "SERIES",
+                    report,
+                    &series.uid,
+                    today,
+                );
                 if get_str(&keys, MODALITY).is_none() {
                     synthesize(
                         &mut keys,
@@ -1567,7 +1929,7 @@ fn build_tree(
                 let mut next_instance_number =
                     max_number(instances.iter().copied(), INSTANCE_NUMBER) + 1;
                 for item in &instances {
-                    let mut keys = leaf_record(item, report);
+                    let mut keys = leaf_record(item, report, today);
                     let needs_number = leaf_keys(item.record_type)
                         .iter()
                         .any(|k| k.tag == INSTANCE_NUMBER && k.kind == One);
@@ -1598,7 +1960,7 @@ fn build_tree(
 
     for &index in &root_level {
         let item = &resolved[index];
-        let mut keys = leaf_record(item, report);
+        let mut keys = leaf_record(item, report, today);
         add_character_set(&mut keys);
         let record = tree.push(Record {
             record_type: item.record_type,
@@ -1628,6 +1990,7 @@ fn entity_keys(
     record_type: &str,
     report: &mut DicomdirReport,
     entity: &str,
+    today: &str,
 ) -> InMemDicomObject {
     let mut out = InMemDicomObject::new_empty();
     for key in keys {
@@ -1660,7 +2023,7 @@ fn entity_keys(
                         value,
                         Some(from),
                     );
-                } else if let Some(value) = last_resort_value(key) {
+                } else if let Some(value) = last_resort_value(key, today) {
                     synthesize(&mut out, report, record_type, entity, key, value, None);
                 }
             }
@@ -1671,13 +2034,9 @@ fn entity_keys(
 
 /// A value for a Type 1 date or time key nothing in the instance can supply: the date the
 /// DICOMDIR is made, or midnight. Other Type 1 keys have no sensible stand-in.
-fn last_resort_value(key: &Key) -> Option<String> {
+fn last_resort_value(key: &Key, today: &str) -> Option<String> {
     match (key.tag, key.vr) {
-        (_, VR::DA) if key.tag == STUDY_DATE || !key.fallbacks.is_empty() => Some(
-            dcmnorm_core::chrono::Local::now()
-                .format("%Y%m%d")
-                .to_string(),
-        ),
+        (_, VR::DA) if key.tag == STUDY_DATE || !key.fallbacks.is_empty() => Some(today.to_owned()),
         (_, VR::TM) if key.tag == STUDY_TIME || !key.fallbacks.is_empty() => {
             Some("000000".to_owned())
         }
@@ -1686,7 +2045,7 @@ fn last_resort_value(key: &Key) -> Option<String> {
 }
 
 /// Keys of an instance-level (or root-level) record, including the referenced-file elements.
-fn leaf_record(item: &Resolved, report: &mut DicomdirReport) -> InMemDicomObject {
+fn leaf_record(item: &Resolved, report: &mut DicomdirReport, today: &str) -> InMemDicomObject {
     let ds = &item.entry.dataset;
     let mut out = InMemDicomObject::new_empty();
     for key in leaf_keys(item.record_type) {
@@ -1718,7 +2077,7 @@ fn leaf_record(item: &Resolved, report: &mut DicomdirReport) -> InMemDicomObject
                         value,
                         Some(from),
                     );
-                } else if let Some(value) = last_resort_value(key) {
+                } else if let Some(value) = last_resort_value(key, today) {
                     synthesize(
                         &mut out,
                         report,
@@ -1980,9 +2339,17 @@ fn encode_dicomdir(
         .get(uids::EXPLICIT_VR_LITTLE_ENDIAN)
         .expect("Explicit VR Little Endian must be registered");
 
-    let instance_uid = sop_instance_uid
-        .map(str::to_owned)
-        .unwrap_or_else(generate_uid);
+    let instance_uid = match sop_instance_uid.map(trim_value).filter(|s| !s.is_empty()) {
+        Some(uid) => uid.to_owned(),
+        #[cfg(not(target_arch = "wasm32"))]
+        None => generate_uid(),
+        #[cfg(target_arch = "wasm32")]
+        None => {
+            return Err(DicomdirError::InvalidInput(
+                "a DICOMDIR SOP Instance UID is required on wasm32 (no random source)".into(),
+            ))
+        }
+    };
     let meta = FileMetaTableBuilder::new()
         .information_version([0x00, 0x01])
         .media_storage_sop_class_uid(MEDIA_STORAGE_DIRECTORY_STORAGE)
@@ -2517,6 +2884,7 @@ mod tests {
         DicomdirOptions {
             file_set_id: "TESTSET".into(),
             sop_instance_uid: Some("2.25.1".into()),
+            creation_date: None,
         }
     }
 
@@ -2942,6 +3310,7 @@ mod tests {
                     "1.2.840.10008.5.1.4.1.1.11.1",
                     "1.9.3",
                     &[
+                        (0x0070, 0x0080, VR::CS, "GSPS"),
                         (0x0070, 0x0082, VR::DA, "20240101"),
                         (0x0070, 0x0083, VR::TM, "1200"),
                     ],
@@ -2997,6 +3366,7 @@ mod tests {
                     "1.2.840.10008.5.1.4.1.1.9.100.1",
                     "1.9.11",
                     &[
+                        (0x0070, 0x0080, VR::CS, "GSPS"),
                         (0x0070, 0x0082, VR::DA, "20240101"),
                         (0x0070, 0x0083, VR::TM, "1200"),
                     ],
@@ -3053,6 +3423,24 @@ mod tests {
         assert!(
             doc.elements.contains_key(&(0x0042, 0x0010)),
             "Type 2 Document Title present"
+        );
+        // PRESENTATION: the Content Identification Macro (PS3.3 Table 10-12) keys
+        let pr = raw
+            .records
+            .iter()
+            .find(|r| r.record_type() == "PRESENTATION")
+            .unwrap();
+        assert_eq!(pr.text(0x0070, 0x0080).unwrap(), "GSPS");
+        assert_eq!(pr.text(0x0020, 0x0013).unwrap(), "1");
+        assert_eq!(
+            pr.text(0x0070, 0x0081).unwrap(),
+            "",
+            "Type 2 Content Description"
+        );
+        assert_eq!(
+            pr.text(0x0070, 0x0084).unwrap(),
+            "",
+            "Type 2 Content Creator's Name"
         );
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
         assert_eq!(walk(&raw).len(), raw.records.len());
@@ -3224,7 +3612,7 @@ mod tests {
 
         let bad_set = DicomdirOptions {
             file_set_id: "bad id".into(),
-            sop_instance_uid: None,
+            ..Default::default()
         };
         assert!(matches!(
             build_dicomdir(&[e("A", one)], &bad_set),
@@ -3297,5 +3685,295 @@ mod tests {
             .filter(|r| r.elements.contains_key(&(0x0004, 0x1500)))
             .count();
         assert_eq!(leaves, entries.len(), "every file referenced");
+    }
+
+    // ---- File ID assignment ----------------------------------------------------------------------
+
+    fn inst(patient: &str, study: &str, series: &str, sop: &str) -> FileIdInstance {
+        FileIdInstance {
+            patient_key: patient.into(),
+            study_instance_uid: study.into(),
+            series_instance_uid: series.into(),
+            sop_instance_uid: sop.into(),
+        }
+    }
+
+    fn joined(ids: &[Vec<String>]) -> Vec<String> {
+        ids.iter().map(|id| id.join("/")).collect()
+    }
+
+    #[test]
+    fn assigns_file_ids_in_first_seen_order() {
+        let instances = vec![
+            inst("A", "1.1", "1.1.1", "1.1.1.1"),
+            inst("A", "1.1", "1.1.2", "1.1.2.1"),
+            inst("A", "1.1", "1.1.1", "1.1.1.2"),
+            inst("B", "2.1", "2.1.1", "2.1.1.1"),
+            inst("A", "1.2", "1.2.1", "1.2.1.1"),
+            inst("", "", "", "9.9"), // no study: root level
+        ];
+        let ids = assign_file_ids(&instances, &FileIdLayout::default()).unwrap();
+        assert_eq!(
+            joined(&ids),
+            [
+                "DICOM/PA000001/ST000001/SE000001/IM000001",
+                "DICOM/PA000001/ST000001/SE000002/IM000001",
+                "DICOM/PA000001/ST000001/SE000001/IM000002",
+                "DICOM/PA000002/ST000001/SE000001/IM000001",
+                "DICOM/PA000001/ST000002/SE000001/IM000001",
+                "DICOM/IM000001",
+            ]
+        );
+        // deterministic
+        assert_eq!(
+            assign_file_ids(&instances, &FileIdLayout::default()).unwrap(),
+            ids
+        );
+        // no patient level: studies numbered across the File-set, so they never collide
+        let flat = FileIdLayout {
+            root: vec![],
+            patient_folders: PatientFolders::Never,
+        };
+        assert_eq!(
+            joined(&assign_file_ids(&instances, &flat).unwrap()),
+            [
+                "ST000001/SE000001/IM000001",
+                "ST000001/SE000002/IM000001",
+                "ST000001/SE000001/IM000002",
+                "ST000002/SE000001/IM000001",
+                "ST000003/SE000001/IM000001",
+                "IM000001",
+            ]
+        );
+        // one patient: no patient level unless asked for
+        let one: Vec<_> = instances[..3].to_vec();
+        assert_eq!(
+            assign_file_ids(&one, &FileIdLayout::default()).unwrap()[0].join("/"),
+            "DICOM/ST000001/SE000001/IM000001"
+        );
+        let always = FileIdLayout {
+            patient_folders: PatientFolders::Always,
+            ..Default::default()
+        };
+        assert_eq!(
+            assign_file_ids(&one, &always).unwrap()[0].join("/"),
+            "DICOM/PA000001/ST000001/SE000001/IM000001"
+        );
+        // every File ID is distinct and valid
+        let unique: HashSet<_> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len());
+        for id in &ids {
+            validate_file_id(id).unwrap();
+        }
+    }
+
+    #[test]
+    fn assign_file_ids_refuses_collisions_and_bad_input() {
+        let layout = FileIdLayout::default();
+        // the same SOP Instance twice would be two files for one instance
+        match assign_file_ids(
+            &[
+                inst("A", "1.1", "1.1.1", "1.1.1.1"),
+                inst("A", "1.1", "1.1.1", " 1.1.1.1 "),
+            ],
+            &layout,
+        ) {
+            Err(DicomdirError::DuplicateSopInstance {
+                sop_instance_uid,
+                file_ids,
+            }) => {
+                assert_eq!(sop_instance_uid, "1.1.1.1");
+                assert_eq!(
+                    file_ids,
+                    (
+                        "DICOM\\ST000001\\SE000001\\IM000001".to_owned(),
+                        "DICOM\\ST000001\\SE000001\\IM000002".to_owned()
+                    )
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            assign_file_ids(
+                &[
+                    inst("A", "1.1", "1.1.1", "1"),
+                    inst("B", "1.1", "1.1.2", "2")
+                ],
+                &layout
+            ),
+            Err(DicomdirError::StudyConflict { .. })
+        ));
+        assert!(matches!(
+            assign_file_ids(
+                &[
+                    inst("A", "1.1", "1.1.1", "1"),
+                    inst("A", "1.2", "1.1.1", "2")
+                ],
+                &layout
+            ),
+            Err(DicomdirError::SeriesConflict { .. })
+        ));
+        assert!(matches!(
+            assign_file_ids(&[inst("A", "1.1", "1.1.1", "")], &layout),
+            Err(DicomdirError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            assign_file_ids(&[inst("A", "1.1", "", "1")], &layout),
+            Err(DicomdirError::InvalidInput(_))
+        ));
+        // a root that breaks the File ID rules, or leaves no room for the levels below it
+        for root in [
+            vec!["dicom".to_owned()],
+            vec!["TOOLONGNAME".to_owned()],
+            vec!["A".to_owned(); 5],
+        ] {
+            let layout = FileIdLayout {
+                root,
+                patient_folders: PatientFolders::Always,
+            };
+            assert!(matches!(
+                assign_file_ids(&[inst("A", "1.1", "1.1.1", "1")], &layout),
+                Err(DicomdirError::InvalidFileId { .. })
+            ));
+        }
+        assert_eq!(
+            assign_file_ids(&[], &layout).unwrap(),
+            Vec::<Vec<String>>::new()
+        );
+    }
+
+    #[test]
+    fn file_id_instance_follows_the_writers_patient_rule() {
+        let with_id = image("P1", "1.2.1", "1.2.1.1", "1.2.1.1.1", "1");
+        let a = FileIdInstance::from_dataset(&with_id);
+        assert_eq!(a.patient_key, "ID:P1");
+        assert_eq!(
+            (
+                a.study_instance_uid.as_str(),
+                a.series_instance_uid.as_str(),
+                a.sop_instance_uid.as_str()
+            ),
+            ("1.2.1", "1.2.1.1", "1.2.1.1.1")
+        );
+        let mut no_id = with_id.clone();
+        no_id.remove_element(PATIENT_ID);
+        assert_eq!(
+            FileIdInstance::from_dataset(&no_id).patient_key,
+            "NAME:DOE^JANE|"
+        );
+        no_id.remove_element(PATIENT_NAME);
+        assert_eq!(
+            FileIdInstance::from_dataset(&no_id).patient_key,
+            "STUDY:1.2.1"
+        );
+    }
+
+    #[test]
+    fn assigned_file_ids_build_a_dicomdir() {
+        // Two patients, three studies, an SR and a PDF beside the images, assigned File IDs,
+        // then written: every record reachable by offset, every file referenced once.
+        let mut sr = image("P2", "1.3.1", "1.3.1.9", "1.3.1.9.1", "1");
+        sr.put(DataElement::new(
+            SOP_CLASS_UID,
+            VR::UI,
+            PrimitiveValue::from("1.2.840.10008.5.1.4.1.1.88.11".to_owned()),
+        ));
+        let mut pdf = image("P1", "1.2.2", "1.2.2.8", "1.2.2.8.1", "1");
+        pdf.put(DataElement::new(
+            SOP_CLASS_UID,
+            VR::UI,
+            PrimitiveValue::from("1.2.840.10008.5.1.4.1.1.104.1".to_owned()),
+        ));
+        pdf.put(DataElement::new(
+            Tag(0x0042, 0x0012),
+            VR::LO,
+            PrimitiveValue::from("application/pdf".to_owned()),
+        ));
+        let datasets = vec![
+            image("P1", "1.2.1", "1.2.1.1", "1.2.1.1.1", "1"),
+            image("P1", "1.2.1", "1.2.1.1", "1.2.1.1.2", "2"),
+            image("P1", "1.2.2", "1.2.2.1", "1.2.2.1.1", "1"),
+            pdf,
+            image("P2", "1.3.1", "1.3.1.1", "1.3.1.1.1", "1"),
+            sr,
+        ];
+        let mut entries: Vec<DicomdirEntry> = datasets.into_iter().map(|d| entry("X", d)).collect();
+        assign_entry_file_ids(&mut entries, &FileIdLayout::default()).unwrap();
+        assert_eq!(
+            entries[3].file_id.join("/"),
+            "DICOM/PA000001/ST000002/SE000002/IM000001"
+        );
+        let (bytes, report) = build_dicomdir(
+            &entries,
+            &DicomdirOptions {
+                creation_date: Some("20260102".into()),
+                ..options()
+            },
+        )
+        .unwrap();
+        let raw = parse_raw(&bytes);
+        assert_eq!(walk(&raw).len(), raw.records.len());
+        let referenced: HashSet<String> = raw
+            .records
+            .iter()
+            .filter_map(|r| r.text(0x0004, 0x1500))
+            .collect();
+        let expected: HashSet<String> = entries.iter().map(|e| e.file_id.join("\\")).collect();
+        assert_eq!(referenced, expected);
+        let types: Vec<&str> = report
+            .record_types
+            .iter()
+            .map(|(t, _)| t.as_str())
+            .collect();
+        assert!(types.contains(&"SR DOCUMENT") && types.contains(&"ENCAP DOC"));
+    }
+
+    #[test]
+    fn creation_date_is_used_for_dates_nothing_supplies_and_is_validated() {
+        let mut d = image("P1", "1.2.1", "1.2.1.1", "1.2.1.1.1", "1");
+        d.remove_element(STUDY_DATE);
+        let entries = vec![entry("IM1", d)];
+        let opts = DicomdirOptions {
+            creation_date: Some("20260102".into()),
+            ..options()
+        };
+        let (bytes, report) = build_dicomdir(&entries, &opts).unwrap();
+        let raw = parse_raw(&bytes);
+        let study = raw
+            .records
+            .iter()
+            .find(|r| r.record_type() == "STUDY")
+            .unwrap();
+        assert_eq!(study.text(0x0008, 0x0020).unwrap(), "20260102");
+        assert!(report
+            .synthesized
+            .iter()
+            .any(|s| s.attribute == "StudyDate" && s.value == "20260102" && s.source.is_none()));
+        // same input, same options: the same bytes
+        assert_eq!(build_dicomdir(&entries, &opts).unwrap().0, bytes);
+        for bad in ["2026-01-02", "20261302", "2026010"] {
+            let opts = DicomdirOptions {
+                creation_date: Some(bad.into()),
+                ..options()
+            };
+            assert!(matches!(
+                build_dicomdir(&entries, &opts),
+                Err(DicomdirError::InvalidInput(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn entry_from_bytes_matches_entry_from_file() {
+        let path = fixture("ct.dcm");
+        let bytes = std::fs::read(&path).unwrap();
+        let a = DicomdirEntry::from_bytes(vec!["IM1".into()], &bytes).unwrap();
+        let b = DicomdirEntry::from_file(vec!["IM1".into()], &path).unwrap();
+        assert_eq!(a.transfer_syntax_uid, b.transfer_syntax_uid);
+        assert_eq!(a.sop_instance_uid, b.sop_instance_uid);
+        assert_eq!(
+            build_dicomdir(&[a], &options()).unwrap().0,
+            build_dicomdir(&[b], &options()).unwrap().0
+        );
     }
 }

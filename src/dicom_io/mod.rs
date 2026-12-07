@@ -6,7 +6,6 @@ pub mod dataset_api;
 #[cfg(test)]
 mod dataset_conformance_tests;
 pub mod dataset_tree;
-#[cfg(not(target_arch = "wasm32"))]
 mod dicomdir;
 #[cfg(not(target_arch = "wasm32"))]
 mod dimse;
@@ -68,12 +67,12 @@ pub use dataset_tree::{
     decode_document, encode_document, BulkDataRef, BulkSource, DatasetDocument, DatasetTree,
     ReadSeek, TreeElement, TreeValue,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub use dicomdir::{
-    build_dicomdir, collect_dicomdir_entries, directory_record_type_for_sop_class,
-    file_id_from_relative_path, validate_file_id, validate_file_set_id, write_dicomdir,
-    DicomdirEntry, DicomdirError, DicomdirOptions, DicomdirReport, DicomdirSynthesized,
-    MEDIA_STORAGE_DIRECTORY_STORAGE,
+    assign_entry_file_ids, assign_file_ids, build_dicomdir, collect_dicomdir_entries,
+    directory_record_type_for_sop_class, file_id_from_relative_path, validate_file_id,
+    validate_file_set_id, write_dicomdir, DicomdirEntry, DicomdirError, DicomdirOptions,
+    DicomdirReport, DicomdirSynthesized, FileIdInstance, FileIdLayout, PatientFolders,
+    MAX_FILE_ID_NUMBER, MEDIA_STORAGE_DIRECTORY_STORAGE,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use dimse::{

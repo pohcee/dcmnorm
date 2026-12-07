@@ -10,8 +10,10 @@ One GitHub Actions workflow, [`.github/workflows/release.yml`](../.github/workfl
   and builds every CLI artifact for every platform (archives, `.deb` packages, CLI wheels, each
   smoke-tested), but publishes nothing. The bindings themselves (FFmpeg compiled from source) are
   built only for a tag or a manual run; the WebAssembly bundle and a Node addon without FFmpeg
-  are built on every run too, to check that the wasm texture exports return the Node binding's
-  bytes (`bindings/wasm/test/texture-parity.mjs`).
+  are built on every run too, to check that the wasm texture exports and DICOMDIR writer return
+  the Node binding's bytes (`bindings/wasm/test/texture-parity.mjs`,
+  `bindings/wasm/test/dicomdir-parity.mjs`), and that pydicom and dcmtk read the DICOMDIR it
+  writes as intended (`bindings/node/test/dicomdir.js` with `test/dicomdir/oracle.py`).
 - **On a pushed `v*.*.*` tag**, it also builds the native bindings for the same five platforms plus
   the WebAssembly bundle (`dcmnorm-wasm`), and after the tests and every build pass, publishes:
     - a GitHub release with, for each of `dcmnorm` and `dcmtalk` and each platform

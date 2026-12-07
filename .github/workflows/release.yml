@@ -853,8 +853,9 @@ jobs:
 
   wasm-parity:
     name: WebAssembly texture parity with the Node binding
-    # On every pull request too: the wasm texture exports must return the Node binding's bytes.
-    # Both are built without FFmpeg (the wasm build's codec set), so this stays cheap.
+    # On every pull request too: the wasm texture exports and DICOMDIR writer must return the Node
+    # binding's bytes. Both are built without FFmpeg (the wasm build's codec set), so this stays
+    # cheap. The DICOMDIR is also read back with readers that aren't dcmnorm's (pydicom, dcmtk).
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -905,6 +906,20 @@ jobs:
         run: |
           node bindings/wasm/test/smoke.mjs
           node bindings/wasm/test/texture-parity.mjs
+
+      - name: Install the independent DICOMDIR readers (pydicom, dcmtk)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dcmtk
+          python3 -m venv /tmp/dicomdir-oracle
+          /tmp/dicomdir-oracle/bin/pip install --quiet pydicom
+          echo "/tmp/dicomdir-oracle/bin" >> "$GITHUB_PATH"
+
+      - name: DICOMDIR tests (wasm == Node; pydicom FileSet, offset walk and dcmdump oracle)
+        run: |
+          cp target/release/libdcmnorm_node.so bindings/node/dcmnorm-node.linux-x64-gnu.node
+          node bindings/wasm/test/dicomdir-parity.mjs
+          DCMNORM_DICOMDIR_ORACLE=1 node bindings/node/test/dicomdir.js
 
   build-wasm:
     name: WebAssembly (dcmnorm-wasm & demo site)
