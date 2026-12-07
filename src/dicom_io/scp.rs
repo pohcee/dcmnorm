@@ -728,6 +728,24 @@ impl Drop for ScpTempFile {
 
 /// Longest a sanitized path component may be before the collision hash is appended.
 const SCP_PATH_COMPONENT_MAX_LEN: usize = 128;
+/// Longest the Modality part of a stored file name may be, so the whole name
+/// (`<modality>_<sop>_<hash>.dcm`, at most 64 + 1 + 128 + 9 + 4 = 206 bytes) fits the usual
+/// 255-byte file-name limit.
+const SCP_MODALITY_NAME_MAX_LEN: usize = 64;
+
+/// The file name of a stored instance from its received Modality and the already sanitized SOP
+/// Instance UID: a missing or empty Modality is `UN`, a long one is cut to
+/// [`SCP_MODALITY_NAME_MAX_LEN`].
+fn scp_instance_file_name(modality: &str, sop_name: &str) -> String {
+    let mut modality_name = scp_safe_path_component(modality, false);
+    if modality_name.is_empty() {
+        modality_name = "UN".to_owned();
+    }
+    // ASCII only by now, so cutting by bytes is cutting by characters; a cut can't leave "..":
+    // the component has no dot runs and is followed by '_'.
+    modality_name.truncate(SCP_MODALITY_NAME_MAX_LEN);
+    format!("{modality_name}_{sop_name}.dcm")
+}
 
 /// 32-bit FNV-1a, used only to give a sanitized UID a short, stable disambiguating suffix.
 fn fnv1a_32(bytes: &[u8]) -> u32 {
@@ -953,16 +971,13 @@ fn receive_and_store_dataset(
         ));
     }
     let study_name = scp_safe_path_component(&study_instance_uid, true);
-    let mut modality_name = scp_safe_path_component(&modality, false);
-    if modality_name.is_empty() {
-        modality_name = "UN".to_owned();
-    }
+    let file_name = scp_instance_file_name(&modality, &sop_name);
 
     let study_dir = cache_path.join(format!("S_{study_name}"));
-    let file_path = study_dir.join(format!("{modality_name}_{sop_name}.dcm"));
+    let file_path = study_dir.join(&file_name);
     if sop_name != affected_sop_instance_uid
         || study_name != study_instance_uid
-        || modality_name != modality
+        || file_name != format!("{modality}_{affected_sop_instance_uid}.dcm")
     {
         log_event(logger, || {
             format!(
@@ -1353,7 +1368,7 @@ fn handle_move(
 
 #[cfg(test)]
 mod path_component_tests {
-    use super::{scp_safe_path_component, SCP_PATH_COMPONENT_MAX_LEN};
+    use super::{scp_instance_file_name, scp_safe_path_component, SCP_PATH_COMPONENT_MAX_LEN};
 
     fn is_safe(name: &str) -> bool {
         !name.is_empty()
@@ -1440,6 +1455,17 @@ mod path_component_tests {
             scp_safe_path_component(&long_modality, false).len(),
             SCP_PATH_COMPONENT_MAX_LEN
         );
+    }
+
+    #[test]
+    fn the_longest_file_and_directory_names_fit_255_bytes() {
+        let sop = scp_safe_path_component(&("1.".repeat(400) + "9"), true);
+        let file = scp_instance_file_name(&"M".repeat(500), &sop);
+        assert!(file.len() <= 255, "{} bytes", file.len());
+        assert!(file.starts_with(&format!("{}_", "M".repeat(64))));
+        let study = format!("S_{}", scp_safe_path_component(&"x/".repeat(400), true));
+        assert!(study.len() <= 255, "{} bytes", study.len());
+        assert_eq!(scp_instance_file_name(" ", "1.2"), "UN_1.2.dcm");
     }
 
     #[test]
