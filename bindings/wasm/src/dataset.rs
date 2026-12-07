@@ -24,6 +24,8 @@ use wasm_bindgen::prelude::*;
 
 /// How much [`JsRandomAccess`] asks its source for at a time.
 const CHUNK: usize = 64 * 1024;
+/// The most a large read asks its source for in one call.
+const MAX_READ: usize = 16 * 1024 * 1024;
 
 #[wasm_bindgen(typescript_custom_section)]
 const DATASET_TS_TYPES: &'static str = r#"
@@ -203,7 +205,10 @@ impl JsRandomAccess {
         std::io::Error::other(message)
     }
 
-    fn fetch(&self, offset: u64, length: usize) -> std::io::Result<Vec<u8>> {
+    /// Asks the source for `out.len()` bytes at `offset` and copies what it returns straight into
+    /// `out` (no temporary in wasm memory); returns how many bytes that was (at least one).
+    fn fetch_into(&self, offset: u64, out: &mut [u8]) -> std::io::Result<usize> {
+        let length = out.len();
         let value = self
             .read
             .call2(
@@ -228,8 +233,6 @@ impl JsRandomAccess {
             )));
         };
         let count = (array.length() as usize).min(length);
-        let mut bytes = vec![0u8; count];
-        array.subarray(0, count as u32).copy_to(&mut bytes);
         if count == 0 {
             return Err(self.fail(format!(
                 "source.read({offset}, {length}) returned no bytes before the end of the source \
@@ -237,7 +240,8 @@ impl JsRandomAccess {
                 self.size
             )));
         }
-        Ok(bytes)
+        array.subarray(0, count as u32).copy_to(&mut out[..count]);
+        Ok(count)
     }
 }
 
@@ -250,15 +254,19 @@ impl Read for JsRandomAccess {
         let cache_end = self.cache_start + self.cache.len() as u64;
         if self.position < self.cache_start || self.position >= cache_end {
             if buffer.len() >= CHUNK {
-                // a large read (a bulk value): straight through, not cached
-                let wanted = (buffer.len() as u64).min(remaining) as usize;
-                let bytes = self.fetch(self.position, wanted)?;
-                buffer[..bytes.len()].copy_from_slice(&bytes);
-                self.position += bytes.len() as u64;
-                return Ok(bytes.len());
+                // a large read (a bulk value): straight into `buffer`, not cached, at most
+                // MAX_READ per call so the source's own temporary stays bounded
+                let wanted = (buffer.len() as u64).min(remaining).min(MAX_READ as u64) as usize;
+                let count = self.fetch_into(self.position, &mut buffer[..wanted])?;
+                self.position += count as u64;
+                return Ok(count);
             }
             let wanted = (CHUNK as u64).min(remaining) as usize;
-            self.cache = self.fetch(self.position, wanted)?;
+            let mut cache = std::mem::take(&mut self.cache);
+            cache.resize(wanted, 0);
+            let count = self.fetch_into(self.position, &mut cache)?;
+            cache.truncate(count);
+            self.cache = cache;
             self.cache_start = self.position;
         }
         let start = (self.position - self.cache_start) as usize;

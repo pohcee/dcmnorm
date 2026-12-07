@@ -451,6 +451,18 @@ async function main() {
   assert.throws(() => exportVolumeTexture(["nope"]), /Uint8Array/);
   assert.throws(() => exportFrameTexture(randomAccess(mr.bytes), { frameIndex: -1 }), /frameIndex/);
 
+  // a source that has to be read whole but can't fit in wasm memory is an error, not an abort
+  const huge = { size: 5 * 2 ** 30, read: (offset, length) => new Uint8Array(length) };
+  const tooLarge = (error) => error.kind === "Io" && /too large to read whole/.test(error.message);
+  assert.throws(() => exportFrameTexture(huge), tooLarge);
+  assert.throws(() => exportFrameStackTexture([{ source: huge }]), tooLarge);
+  assert.throws(() => exportVolumeTexture([huge, huge]), tooLarge);
+  // and a large whole read (us2.dcm, ~29 MB: two 16 MiB source reads) still works
+  const us2Whole = { calls: 0, bytes: 0 };
+  const us2Stack = exportFrameStackTexture([{ source: randomAccess(us2.bytes, us2Whole), frameIndices: [7] }], { compression: "none" });
+  assert.deepStrictEqual(us2Stack.payload, exportFrameStackTexture([{ source: us2.bytes, frameIndices: [7] }], { compression: "none" }).payload);
+  assert.ok(us2Whole.calls >= 2, `us2 whole read in bounded calls (${us2Whole.calls})`);
+
   // ------------------------------------------------------------------ a random-access source reads one frame
   // us2.dcm: 227 native frames, ~29 MB; one frame is ~130 KB.
   const us2Stats = { calls: 0, bytes: 0 };
