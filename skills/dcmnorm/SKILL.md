@@ -9,14 +9,14 @@ description: Read, inspect, edit, anonymize, convert, transcode, and render DICO
 
 ## Setup
 
-This skill is written for **dcmnorm 0.25.0**. Before the first `dcmnorm` or `dcmtalk` command in a session, run `dcmnorm --version` (it prints e.g. `dcmnorm 0.7.2-<build id>`).
+This skill is written for **dcmnorm 0.26.0**. Before the first `dcmnorm` or `dcmtalk` command in a session, run `dcmnorm --version` (it prints e.g. `dcmnorm 0.7.2-<build id>`).
 
-- **Found, version 0.25.0 or newer:** go ahead.
+- **Found, version 0.26.0 or newer:** go ahead.
 - **Not found, or older:** tell the user you're installing the dcmnorm command-line tools (native binaries from PyPI, nothing runs in Python), then install the pinned version with the first of these that's available:
   ```bash
-  uv tool install --force dcmnorm==0.25.0
-  pipx install --force dcmnorm==0.25.0
-  python3 -m pip install dcmnorm==0.25.0
+  uv tool install --force dcmnorm==0.26.0
+  pipx install --force dcmnorm==0.26.0
+  python3 -m pip install dcmnorm==0.26.0
   ```
   If pip refuses with `externally-managed-environment`: on the user's own machine, install uv or pipx instead; in a disposable sandbox, add `--user --break-system-packages`.
   This installs both `dcmnorm` and `dcmtalk`. Run `dcmnorm --version` again; if the command still isn't found, the installer's scripts directory isn't on `PATH` (uv/pipx print it; for pip it's `python3 -m site --user-base` plus `/bin`), so call the binary by its full path.
@@ -262,6 +262,19 @@ dcmnorm --mpr axial series_dir/*.dcm volume.gputex --texture-compression none  #
 ```
 
 `--texture-max-dim <N>` caps the longest axis (proportional downsample), for both a single-frame export and a `--mpr` volume export. A frame-stack variant (independent frames packed as a texture array, e.g. a cine loop's frames or one file per series instance, no resampling/physical geometry) exists only via each binding's own `exportFrameStackTexture`/`export_frame_stack_texture` (Node, Python, Java) — no CLI flag for it yet.
+
+## DICOM media (DICOMDIR)
+
+To put studies on a CD/DVD/USB stick that other viewers can open, files need PS3.10 File IDs (folders and names of 1-8 characters `A-Z 0-9 _`, no extension) and a `DICOMDIR` at the root:
+
+```bash
+dcmnorm dicomdir --assign-ids ./incoming > manifest.json      # a File ID per file: DICOM/ST000001/SE000001/IM000001, ...
+# copy each "path" to <root>/<fileId joined by "/">, then:
+dcmnorm dicomdir ./disc --file-set-id DISC1                    # scans ./disc, writes ./disc/DICOMDIR
+dcmnorm dicomdir --from-json manifest.json -o DICOMDIR         # or straight from the manifest
+```
+
+Records are PATIENT > STUDY > SERIES > IMAGE (SR DOCUMENT, KEY OBJECT DOC, PRESENTATION, ENCAP DOC, ... by SOP Class). Type 1 keys the files lack (Study ID, Series Number, ...) are synthesized and listed; a Patient ID shared by two patients or a study under two patients is refused. Add `--json` for a machine-readable report.
 
 ## Tips
 
