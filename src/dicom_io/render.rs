@@ -1571,15 +1571,23 @@ fn frame_layout(metadata: &RenderMetadata) -> Result<(usize, usize), RenderError
         metadata.samples_per_pixel
     };
 
+    // In u64, then checked into usize: 65535 x 65535 x 3 samples overflow a 32-bit usize (wasm32).
     let samples_per_frame =
-        usize::from(metadata.rows) * usize::from(metadata.cols) * usize::from(samples_per_pixel);
+        u64::from(metadata.rows) * u64::from(metadata.cols) * u64::from(samples_per_pixel);
     let frame_len = match metadata.bits_allocated {
         1 => samples_per_frame.div_ceil(8),
         8 => samples_per_frame,
         16 => samples_per_frame * 2,
         other => return Err(RenderError::UnsupportedBitsAllocated(other)),
     };
-    Ok((samples_per_frame, frame_len))
+    let too_large = || RenderError::InvalidPixelDataLength {
+        expected: usize::MAX,
+        actual: 0,
+    };
+    Ok((
+        usize::try_from(samples_per_frame).map_err(|_| too_large())?,
+        usize::try_from(frame_len).map_err(|_| too_large())?,
+    ))
 }
 
 /// Read `path` for rendering just frame `frame_index`, without reading any other frame's pixel
@@ -1651,8 +1659,12 @@ pub fn read_dicom_reader_for_frame<R: std::io::Read + std::io::Seek + ?Sized>(
     let Ok((_, frame_len)) = frame_layout(&metadata) else {
         return Ok(None);
     };
-    let start = frame_index * frame_len;
-    let end = start + frame_len;
+    let Some((start, end)) = frame_index
+        .checked_mul(frame_len)
+        .and_then(|start| Some((start, start.checked_add(frame_len)?)))
+    else {
+        return Ok(None);
+    };
     let length = location.length as usize;
     if end > length {
         return Ok(None);
@@ -1670,7 +1682,9 @@ pub fn read_dicom_reader_for_frame<R: std::io::Read + std::io::Seek + ?Sized>(
     // OW -> U16 of `length / 2` words decoded with the transfer syntax's byte order.
     let value = match location.vr {
         VR::OB | VR::UN => {
-            let mut bytes = vec![0u8; length];
+            let Some(mut bytes) = zeroed_vec::<u8>(length) else {
+                return Ok(None);
+            };
             source
                 .read_exact(&mut bytes[start..end])
                 .map_err(|e| io_error(e, "reading frame"))?;
@@ -1683,7 +1697,9 @@ pub fn read_dicom_reader_for_frame<R: std::io::Read + std::io::Seek + ?Sized>(
             source
                 .read_exact(&mut frame)
                 .map_err(|e| io_error(e, "reading frame"))?;
-            let mut words = vec![0u16; length / 2];
+            let Some(mut words) = zeroed_vec::<u16>(length / 2) else {
+                return Ok(None);
+            };
             for (word, pair) in words[start / 2..end / 2]
                 .iter_mut()
                 .zip(frame.chunks_exact(2))
@@ -1703,6 +1719,31 @@ pub fn read_dicom_reader_for_frame<R: std::io::Read + std::io::Seek + ?Sized>(
     Ok(Some(object))
 }
 
+/// Integers whose all-zero bit pattern is a valid value (what `zeroed_vec` hands out).
+trait ZeroIsValid: Copy {}
+impl ZeroIsValid for u8 {}
+impl ZeroIsValid for u16 {}
+
+/// `vec![0; len]` - a zeroed allocation the OS maps lazily, so untouched frames cost no memory -
+/// or `None` when the allocation fails (a multi-gigabyte PixelData in wasm32's 4 GiB address
+/// space) instead of aborting; the caller then falls back to the full read and its error.
+fn zeroed_vec<T: ZeroIsValid>(len: usize) -> Option<Vec<T>> {
+    let layout = std::alloc::Layout::array::<T>(len).ok()?;
+    if layout.size() == 0 {
+        return Some(Vec::new());
+    }
+    // SAFETY: `layout` has a non-zero size; all-zero bytes are a valid `T` (`ZeroIsValid`); the
+    // pointer comes from the global allocator with exactly the layout of a `Vec<T>` whose
+    // capacity is `len`, and all `len` elements are initialized (zeroed).
+    unsafe {
+        let ptr = std::alloc::alloc_zeroed(layout).cast::<T>();
+        if ptr.is_null() {
+            return None;
+        }
+        Some(Vec::from_raw_parts(ptr, len, len))
+    }
+}
+
 fn get_frame_bytes(
     object: &DefaultDicomObject,
     metadata: &RenderMetadata,
@@ -1714,8 +1755,14 @@ fn get_frame_bytes(
         .map_err(|_| RenderError::MissingImageAttribute("PixelData"))?;
 
     let (samples_per_frame, frame_len) = frame_layout(metadata)?;
-    let start = frame_index * frame_len;
-    let expected = (frame_index + 1) * frame_len;
+    let expected = frame_index
+        .checked_add(1)
+        .and_then(|frames| frames.checked_mul(frame_len))
+        .ok_or(RenderError::InvalidFrameIndex {
+            requested: frame_index,
+            number_of_frames: metadata.number_of_frames,
+        })?;
+    let start = expected - frame_len;
 
     match (metadata.bits_allocated, pixel_data.value()) {
         (1 | 8, Value::Primitive(PrimitiveValue::U8(values))) => {

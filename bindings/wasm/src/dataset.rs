@@ -350,8 +350,17 @@ impl SourceInput {
         match self {
             Self::Bytes(bytes) => Ok(bytes),
             Self::Random(mut reader) => {
-                let size = usize::try_from(reader.size).map_err(std::io::Error::other)?;
-                let mut bytes = vec![0u8; size];
+                // A declared size wasm can't hold is an error, not an allocation failure abort.
+                let too_large = || {
+                    std::io::Error::other(format!(
+                        "the source ({} bytes) is too large to read whole into memory",
+                        reader.size
+                    ))
+                };
+                let size = usize::try_from(reader.size).map_err(|_| too_large())?;
+                let mut bytes = Vec::new();
+                bytes.try_reserve_exact(size).map_err(|_| too_large())?;
+                bytes.resize(size, 0);
                 reader.seek(SeekFrom::Start(0))?;
                 reader.read_exact(&mut bytes)?;
                 Ok(bytes)
