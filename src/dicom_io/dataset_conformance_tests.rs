@@ -732,16 +732,6 @@ fn json_round_trip(
     super::io::write_dicom_bytes(&mut back).map_err(|e| e.to_string())
 }
 
-/// Files the flat format can't take back (its reader infers each value's kind from the
-/// dictionary): a malformed sequence, LUT data whose dictionary VR is US/SS-or-OW, and a
-/// SpecificCharacterSet stored as UN. The deflated file is the deflated rule below.
-const FLAT_JSON_UNREADABLE: [&str; 4] = [
-    "bad_sequence.dcm",
-    "modality_lut_sequence.dcm",
-    "voi_lut_sequence.dcm",
-    "vr_un.dcm",
-];
-
 #[test]
 fn dicom_json_round_trips_every_file() {
     for (format, bulk_data_mode) in [
@@ -763,17 +753,10 @@ fn dicom_json_round_trips_every_file() {
                     // Rule (deflated): the JSON reader resolves bulk data from the source's
                     // bytes, which a deflated data set doesn't hold uncompressed.
                     let deflated = read_bytes(&bytes, UNTIL).transfer_syntax_uid == DEFLATED;
-                    assert!(
-                        deflated || (flat && FLAT_JSON_UNREADABLE.contains(&name.as_str())),
-                        "{label}: {error}"
-                    );
+                    assert!(deflated, "{label}: {error}");
                     continue;
                 }
             };
-            assert!(
-                !(flat && FLAT_JSON_UNREADABLE.contains(&name.as_str())),
-                "{label} reads back now: update FLAT_JSON_UNREADABLE"
-            );
             let mut original = read_bytes(&bytes, LOAD);
             let back = read_bytes(&written, LOAD);
             assert_eq!(
@@ -828,6 +811,7 @@ fn dicom_json_round_trips_every_file() {
                     "overlay.dcm",
                     "overlay_multi.dcm",
                     "us2.dcm",
+                    "voi_lut_sequence.dcm",
                     "wsi_synth/full_mono_2planes.dcm",
                     "wsi_synth/pyramid_l2_native.dcm",
                     "wsi_synth/sparse_native.dcm",

@@ -1,4 +1,4 @@
-use dcmnorm_core::dictionary::{DataDictionary, DataDictionaryEntry};
+use dcmnorm_core::dictionary::{DataDictionary, DataDictionaryEntry, VirtualVr};
 use dcmnorm_core::header::EmptyObject;
 use dcmnorm_core::value::Value as DicomValue;
 use dcmnorm_core::{DataElement, Length, PrimitiveValue, Tag, VR};
@@ -78,10 +78,7 @@ pub(super) fn read_flat_json_value(
         let tag = StandardDataDictionary
             .parse_tag(keyword)
             .ok_or_else(|| DicomJsonError::UnknownAttribute(keyword.clone()))?;
-        let default_vr = StandardDataDictionary
-            .by_tag(tag)
-            .map(|entry| entry.vr().relaxed())
-            .unwrap_or(VR::UN);
+        let default_vr = flat_vr_from_value(tag, json_value);
 
         if tag == dcmnorm_dictionary::tags::FILE_META_INFORMATION_GROUP_LENGTH {
             continue;
@@ -106,6 +103,51 @@ pub(super) fn read_flat_json_value(
 
     let dataset = InMemDicomObject::from_element_iter(dataset_elements);
     Ok(dataset.with_meta(meta_builder.transfer_syntax(transfer_syntax_uid))?)
+}
+
+/// The VR of an element the writer did not wrap with its VR (flat JSON carries none): the
+/// dictionary VR of its tag, resolved by the shape of the value where that is ambiguous.
+///
+/// - A bulk value (InlineBinary/BulkDataURI) of a tag whose dictionary VR is not binary was
+///   written from a UN element (e.g. a sequence or text the source stored as UN): UN.
+/// - US-or-SS (e.g. LUTDescriptor): SS when a value is negative, US otherwise.
+/// - US-or-OW (LUTData): OW for a bulk value; numbers as US-or-SS above.
+/// - Otherwise the dictionary VR (OB-or-OW, e.g. PixelData: OW); UN for an unknown tag.
+fn flat_vr_from_value(tag: Tag, json: &JsonValue) -> VR {
+    let bulk = matches!(json, JsonValue::Object(object)
+        if object.contains_key("InlineBinary") || object.contains_key("BulkDataURI"));
+    let Some(entry) = StandardDataDictionary.by_tag(tag) else {
+        return VR::UN;
+    };
+    match entry.vr() {
+        VirtualVr::Lt if bulk => VR::OW,
+        VirtualVr::Xs | VirtualVr::Lt if !bulk => {
+            if has_negative_number(json) {
+                VR::SS
+            } else {
+                VR::US
+            }
+        }
+        virtual_vr => {
+            let vr = virtual_vr.relaxed();
+            if bulk && !primitive_is_bulk(vr) {
+                VR::UN
+            } else {
+                vr
+            }
+        }
+    }
+}
+
+/// Whether a flat numeric value (a number, a backslash-separated string or an array of either)
+/// holds a negative number.
+fn has_negative_number(json: &JsonValue) -> bool {
+    match json {
+        JsonValue::Number(number) => number.as_f64().is_some_and(|value| value < 0.0),
+        JsonValue::String(text) => text.split('\\').any(|part| part.trim().starts_with('-')),
+        JsonValue::Array(items) => items.iter().any(has_negative_number),
+        _ => false,
+    }
 }
 
 fn flat_element_to_json<I, P>(
@@ -464,10 +506,7 @@ fn read_flat_dataset_object(
         let tag = StandardDataDictionary
             .parse_tag(keyword)
             .ok_or_else(|| DicomJsonError::UnknownAttribute(keyword.clone()))?;
-        let default_vr = StandardDataDictionary
-            .by_tag(tag)
-            .map(|entry| entry.vr().relaxed())
-            .unwrap_or(VR::UN);
+        let default_vr = flat_vr_from_value(tag, json_value);
         let (vr, value) = flat_json_element_to_dicom_parts(
             keyword,
             tag,
@@ -510,5 +549,72 @@ impl FlatJsonItem for InMemDicomObject {
 impl FlatJsonItem for EmptyObject {
     fn to_flat_json(&self, _options: DicomJsonWriteOptions<'_>) -> JsonMap<String, JsonValue> {
         JsonMap::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcmnorm_core::{Tag, VR};
+    use dcmnorm_dictionary::tags;
+    use serde_json::json;
+
+    use super::read_flat_json_value;
+
+    fn vr_of(json: serde_json::Value, tag: Tag) -> VR {
+        let object = read_flat_json_value(&json, None).unwrap();
+        object.element(tag).unwrap().vr()
+    }
+
+    /// The flat format carries no VR: where the dictionary allows more than one, or the value
+    /// can't be of the dictionary VR, the reader resolves it from the value's shape.
+    #[test]
+    fn reads_the_vr_from_the_shape_of_the_value() {
+        // US or SS: SS only when a value is negative (a non-negative SS comes back US, the
+        // same bytes)
+        let descriptor = |value| json!({ "LUTDescriptor": value });
+        assert_eq!(
+            vr_of(descriptor(json!("4096\\-2048\\16")), tags::LUT_DESCRIPTOR),
+            VR::SS
+        );
+        assert_eq!(
+            vr_of(descriptor(json!([4096, -2048, 16])), tags::LUT_DESCRIPTOR),
+            VR::SS
+        );
+        assert_eq!(
+            vr_of(descriptor(json!("256\\0\\16")), tags::LUT_DESCRIPTOR),
+            VR::US
+        );
+        // US or OW: numbers are US (or SS), a bulk value OW
+        assert_eq!(
+            vr_of(json!({ "LUTData": "0\\16\\32" }), tags::LUT_DATA),
+            VR::US
+        );
+        assert_eq!(vr_of(json!({ "LUTData": -5 }), tags::LUT_DATA), VR::SS);
+        assert_eq!(
+            vr_of(
+                json!({ "LUTData": { "InlineBinary": "AAABAA==" } }),
+                tags::LUT_DATA
+            ),
+            VR::OW
+        );
+        // a bulk value of a tag whose dictionary VR is not binary was a UN element
+        let un = vr_of(
+            json!({ "SpecificCharacterSet": { "InlineBinary": "SVNPX0lSIDEwMA==" } }),
+            tags::SPECIFIC_CHARACTER_SET,
+        );
+        assert_eq!(un, VR::UN);
+        let sequence_as_un = json!({ "CTDIPhantomTypeCodeSequence": { "InlineBinary": "AAAA" } });
+        assert_eq!(
+            vr_of(sequence_as_un, tags::CTDI_PHANTOM_TYPE_CODE_SEQUENCE),
+            VR::UN
+        );
+        // binary dictionary VRs are unchanged (OB or OW: OW)
+        assert_eq!(
+            vr_of(
+                json!({ "PixelData": { "InlineBinary": "AAAAAA==" } }),
+                tags::PIXEL_DATA
+            ),
+            VR::OW
+        );
     }
 }

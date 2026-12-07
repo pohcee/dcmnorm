@@ -171,6 +171,19 @@ JSON to DICOM defaults to:
 - flattened JSON input
 - optional `--bulk-data-source` when resolving `BulkDataURI`
 
+Flattened JSON carries no VR (except for private tags, written as `{"vr": ..., "Value": ...}`),
+so reading it back gives each element the dictionary VR of its tag, resolved by the shape of the
+value where that is ambiguous:
+
+- a bulk value (`InlineBinary` / `BulkDataURI`) of a tag whose dictionary VR is not binary was a
+  `UN` element (e.g. a sequence or text stored as `UN`) and comes back as `UN`
+- `US` or `SS` (e.g. `LUTDescriptor`): `SS` when a value is negative, `US` otherwise
+- `US` or `OW` (`LUTData`): `OW` for a bulk value, numbers as `US` / `SS` above
+- `OB` or `OW` (e.g. `PixelData`): `OW`
+
+The bytes written are the same; only the VR can differ from the source (`OB` PixelData comes back
+`OW`, a non-negative `SS` comes back `US`). Use `--format standard` to keep every VR.
+
 ### Runtime environment variables
 
 - `DCMNORM_PERF` — enables scoped performance timing logs to stderr. Truthy values: `1`, `true`, `yes`, `on`.
