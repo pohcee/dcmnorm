@@ -38,7 +38,11 @@ simd = ["jpeg-encoder?/simd"]
 byteordered = "0.6"
 dcmnorm-core = { path = "../dcmnorm-core", version = "=0.24.1" }
 dcmnorm-encoding = { path = "../dcmnorm-encoding", version = "=0.24.1" }
-dcmnorm-jpeg = { path = "../dcmnorm-jpeg", version = "=0.24.1", optional = true }
+# platform_independent: decode with the scalar IDCT and color conversion on every target. The
+# SSSE3/NEON paths round differently by a count here and there, so the same JPEG decoded to
+# different pixels on x86_64, aarch64 and WebAssembly; with it, every build (CLI, Node, Python,
+# Java, wasm) decodes a JPEG to the same bytes. Measured end-to-end cost: none above noise.
+dcmnorm-jpeg = { path = "../dcmnorm-jpeg", version = "=0.24.1", optional = true, features = ["platform_independent"] }
 dcmnorm-jpeg2000 = { path = "../dcmnorm-jpeg2000", version = "=0.24.1", optional = true }
 flate2 = { version = "1.0.28", optional = true }
 jpeg-encoder = { version = "0.6", optional = true }
