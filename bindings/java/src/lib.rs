@@ -857,6 +857,7 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeWriteDicomdir<'loca
             &DcmDicomdirOptions {
                 file_set_id: options.file_set_id.unwrap_or_default(),
                 sop_instance_uid: options.sop_instance_uid,
+                creation_date: None,
             },
         )
         .map_err(|error| error.to_string())?;

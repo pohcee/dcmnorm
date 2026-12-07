@@ -632,6 +632,7 @@ fn write_dicomdir(
     let options = DcmDicomdirOptions {
         file_set_id: file_set_id.unwrap_or_default(),
         sop_instance_uid,
+        creation_date: None,
     };
     let report = py.allow_threads(|| {
         guarded(|| {
