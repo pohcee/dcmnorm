@@ -140,6 +140,7 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   `datasetWrite`, `datasetWriteHeader`, `datasetToJson`. See below.
 - GPU texture export (as the Node binding's): `exportFrameTexture`, `exportFrameTextureRgb`,
   `exportFrameStackTexture`, `exportFrameStackTextureRgb`, `exportVolumeTexture`. See below.
+- DICOMDIR (as the Node binding's): `buildDicomdir`, `assignFileIds`. See below.
 
 ## GPU texture export
 
@@ -173,6 +174,32 @@ is none), `invert`, the per-layer windows of a frame stack, ...) and the bytes a
   read in full.
 - `exportVolumeTexture` builds the volume as `buildVolumeFromFiles` does and packs its native
   voxel lattice (`targetMaxDim` caps the longest axis, trilinear).
+
+## DICOMDIR
+
+```ts
+assignFileIds(instances: { data?: Uint8Array | ArrayBuffer; json?: string | object; format?: 'flat' | 'standard'; patientKey?: string; studyInstanceUid?: string; seriesInstanceUid?: string; sopInstanceUid?: string }[], options?: { root?: string[]; patientFolders?: 'auto' | 'always' | 'never' }): string[][]
+buildDicomdir(entries: { fileId: string[]; data?: Uint8Array | ArrayBuffer; json?: string | object; format?: 'flat' | 'standard'; transferSyntaxUid?: string }[], options?: { fileSetId?: string; sopInstanceUid?: string; creationDate?: string }): { data: Uint8Array; records: number; recordTypes: { recordType: string; count: number }[]; synthesized: { recordType: string; entity: string; attribute: string; value: string; source?: string }[]; warnings: string[] }
+```
+
+Lay out patient media (a CD/DVD image, a USB tree, a ZIP) in the browser: `assignFileIds` gives
+each instance its File ID, `<root>/[PAnnnnnn/]STnnnnnn/SEnnnnnn/IMnnnnnn` (default root `DICOM`,
+a patient level only for several patients), numbered in the order each patient, study, series and
+instance first appears, from its bytes, its DICOM JSON or explicit UIDs; `buildDicomdir` returns
+the DICOMDIR that indexes them (Basic Directory IOD, Explicit VR Little Endian; PATIENT > STUDY >
+SERIES > IMAGE / SR DOCUMENT / KEY OBJECT DOC / PRESENTATION / ENCAP DOC / ...). Both are the
+Node binding's functions over in-memory input: the same File IDs, and given the same
+`sopInstanceUid` and `creationDate`, the same bytes (`test/dicomdir-parity.mjs` checks it). By
+default the DICOMDIR's SOP Instance UID is a new `2.25.` UID from `crypto.getRandomValues` and
+`creationDate` (written only for a Type 1 date no instance has, and reported in `synthesized`) is
+today. The rules, the synthesized keys and the refusals are those of `dcmnorm dicomdir`
+([docs/cli.md](../../docs/cli.md#write-a-dicomdir)).
+
+```js
+const ids = assignFileIds(files.map((data) => ({ data })));
+const { data: dicomdir } = buildDicomdir(files.map((data, i) => ({ fileId: ids[i], data })), { fileSetId: "DISC1" });
+// write each file at ids[i].join("/") and `dicomdir` at the root as DICOMDIR
+```
 
 ## Typed dataset API
 
@@ -283,7 +310,7 @@ npm run build        # host release build -> pkg/ (requires wasm32 target + matc
 npm run build:debug  # faster debug build -> pkg/
 npm run build:docker # reproducible release build inside node:22-slim + binaryen wasm-opt -Os
 npm test             # runs test/smoke.mjs against ../../test/files
-npm run test:parity  # texture export == the Node binding's (needs the Node addon, see the test's header)
+npm run test:parity  # texture export and DICOMDIR == the Node binding's (needs the Node addon, see the tests' headers)
 npm run demo         # serves repo root on http://localhost:8080
 ```
 
