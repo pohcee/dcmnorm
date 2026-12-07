@@ -197,6 +197,42 @@ export declare class StoreScuHandle {
  * silently mis-rendering) fewer than 2 slices, mismatched Rows/Columns, or a non-parallel
  * stack.
  */
+/**
+ * Assigns File IDs for a File-set: `<root>/[PAnnnnnn/]STnnnnnn/SEnnnnnn/IMnnnnnn`, numbered in
+ * the order each patient/study/series/instance first appears (sort the input first to choose
+ * the order). One File ID per instance, in input order; every one valid on any PS3.11 media.
+ * Throws on a duplicate SOP Instance UID, a study under two patients, a series in two studies
+ * or missing UIDs. Synchronous: it only reads headers given by `path`.
+ */
+export declare function assignFileIds(instances: Array<FileIdInstanceInput>, options?: AssignFileIdsOptions | undefined | null): Array<Array<string>>
+
+export interface AssignFileIdsOptions {
+  /** Leading File ID components. Default ["DICOM"]; [] for none. */
+  root?: Array<string>
+  /**
+   * 'auto' (default: a PAnnnnnn level only when there are several patients), 'always' or
+   * 'never' (studies numbered across the File-set).
+   */
+  patientFolders?: string
+}
+
+/**
+ * `writeDicomdir` in memory: the same DICOMDIR, returned as `data` (a Buffer) instead of written
+ * to a path, for a caller that assembles the media elsewhere (an image, an archive, a bucket).
+ */
+export declare function buildDicomdir(entries: Array<DicomdirEntry>, options?: WriteDicomdirOptions | undefined | null): Promise<unknown>
+
+export interface BuildDicomdirResult {
+  /** The DICOMDIR file: preamble, File Meta Information and the Basic Directory data set. */
+  data: Buffer
+  /** Total Directory Records written. */
+  records: number
+  /** Records per Directory Record Type, in first-seen order. */
+  recordTypes: Array<DicomdirRecordCount>
+  synthesized: Array<DicomdirSynthesized>
+  warnings: Array<string>
+}
+
 export declare function buildVolume(filePaths: Array<string>): Promise<unknown>
 
 /**
@@ -449,6 +485,28 @@ export interface ExportVolumeTextureOptions {
  * event - association open/close, and each C-FIND-RQ/RSP (query values are not logged, only the
  * tag keys queried, since the Identifier commonly carries PHI).
  */
+/**
+ * One instance for `assignFileIds`: its UIDs, or its header (`json` / `path`) to read them from.
+ * Explicit fields win over the header's.
+ */
+export interface FileIdInstanceInput {
+  /**
+   * Instances with the same key share a patient folder. Default (with a header): the Patient
+   * ID, else name + birth date, else the study alone, the DICOMDIR writer's own rule.
+   */
+  patientKey?: string
+  /** Empty (with an empty series) for an instance of no study: placed in the root folder. */
+  studyInstanceUid?: string
+  seriesInstanceUid?: string
+  sopInstanceUid?: string
+  /** The instance's DICOM JSON, as for `writeDicomdir`. */
+  json?: string
+  /** 'flat' (default) or 'standard', for `json`. */
+  format?: string
+  /** A DICOM file to read the header from. */
+  path?: string
+}
+
 export declare function findScu(destination: string, query: Record<string, string>, options?: FindScuOptions | undefined | null, onLog?: (((err: Error | null, arg: string) => any)) | undefined | null): Promise<unknown>
 
 export interface FindScuOptions {
@@ -1313,6 +1371,11 @@ export interface WriteDicomdirOptions {
   fileSetId?: string
   /** SOP Instance UID of the DICOMDIR itself. Generated when not given. */
   sopInstanceUid?: string
+  /**
+   * YYYYMMDD written for a Type 1 date no instance can supply (reported in `synthesized`).
+   * Today when not given; set it (with `sopInstanceUid`) for byte-identical output.
+   */
+  creationDate?: string
 }
 
 export interface WriteDicomdirResult {

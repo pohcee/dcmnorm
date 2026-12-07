@@ -8,8 +8,10 @@ use napi::bindgen_prelude::*;
 use napi_derive::napi;
 
 use dcmnorm::dicom_io::{
-    apply_filter_to_object, build_spatial_registration as dcm_build_spatial_registration,
-    build_volume as dcm_build_volume, compute_frame_histogram as dcm_compute_frame_histogram,
+    apply_filter_to_object, assign_file_ids as dcm_assign_file_ids,
+    build_dicomdir as dcm_build_dicomdir,
+    build_spatial_registration as dcm_build_spatial_registration, build_volume as dcm_build_volume,
+    compute_frame_histogram as dcm_compute_frame_histogram,
     compute_instance_histograms as dcm_compute_instance_histograms,
     describe_wsi_files as dcm_describe_wsi_files, dicom_file_to_json, echo_scu as dcm_echo_scu,
     estimate_translation as dcm_estimate_translation, find_scu as dcm_find_scu,
@@ -33,17 +35,19 @@ use dcmnorm::dicom_io::{
     DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions, DicomScp,
     DicomdirEntry as DcmDicomdirEntry, DicomdirOptions as DcmDicomdirOptions,
     DicomdirReport as DcmDicomdirReport, DimseLogger, EchoScuOptions as DcmEchoScuOptions,
+    FileIdInstance as DcmFileIdInstance, FileIdLayout as DcmFileIdLayout,
     FindScuOptions as DcmFindScuOptions, HistogramOptions as DcmHistogramOptions,
     Initialization as DcmInitialization, Interpolation as DcmInterpolation,
     MaskMode as DcmMaskMode, MetricChoice as DcmMetricChoice, MoveScuOptions as DcmMoveScuOptions,
-    OverlaySummary as DcmOverlaySummary, PlaneParams as DcmPlaneParams,
-    QueryRetrieveLevel as DcmQueryRetrieveLevel, Region as DcmRegion,
-    RegistrationOptions as DcmRegistrationOptions, RenderOutputFormat as DcmRenderOutputFormat,
-    RenderPipelineOptions as DcmRenderPipelineOptions, ScpHandlers as DcmScpHandlers,
-    ScpOptions as DcmScpOptions, SlabProjection as DcmSlabProjection,
-    StoreScuOptions as DcmStoreScuOptions, TextureCompression as DcmTextureCompression,
-    TextureMeta as DcmTextureMeta, TranslationOptions as DcmTranslationOptions,
-    Volume as DcmVolume, WsiLevelInfo as DcmWsiLevelInfo, WsiRenderOptions as DcmWsiRenderOptions,
+    OverlaySummary as DcmOverlaySummary, PatientFolders as DcmPatientFolders,
+    PlaneParams as DcmPlaneParams, QueryRetrieveLevel as DcmQueryRetrieveLevel,
+    Region as DcmRegion, RegistrationOptions as DcmRegistrationOptions,
+    RenderOutputFormat as DcmRenderOutputFormat, RenderPipelineOptions as DcmRenderPipelineOptions,
+    ScpHandlers as DcmScpHandlers, ScpOptions as DcmScpOptions,
+    SlabProjection as DcmSlabProjection, StoreScuOptions as DcmStoreScuOptions,
+    TextureCompression as DcmTextureCompression, TextureMeta as DcmTextureMeta,
+    TranslationOptions as DcmTranslationOptions, Volume as DcmVolume,
+    WsiLevelInfo as DcmWsiLevelInfo, WsiRenderOptions as DcmWsiRenderOptions,
 };
 // Volume rendering (renderVolume / renderVolumePixels), kept in its own import list.
 use dcmnorm::dicom_io::{
@@ -491,6 +495,19 @@ pub struct WriteDicomdirOptions {
     pub file_set_id: Option<String>,
     /// SOP Instance UID of the DICOMDIR itself. Generated when not given.
     pub sop_instance_uid: Option<String>,
+    /// YYYYMMDD written for a Type 1 date no instance can supply (reported in `synthesized`).
+    /// Today when not given; set it (with `sopInstanceUid`) for byte-identical output.
+    pub creation_date: Option<String>,
+}
+
+impl WriteDicomdirOptions {
+    fn into_core(self) -> DcmDicomdirOptions {
+        DcmDicomdirOptions {
+            file_set_id: self.file_set_id.unwrap_or_default(),
+            sop_instance_uid: self.sop_instance_uid,
+            creation_date: self.creation_date,
+        }
+    }
 }
 
 /// A value `writeDicomdir` made up (or copied from another attribute) for a Type 1 key the
@@ -537,47 +554,53 @@ impl Task for WriteDicomdirTask {
 
     fn compute(&mut self) -> Result<Self::Output> {
         guarded(|| {
-            let mut entries = Vec::with_capacity(self.entries.len());
-            for entry in &self.entries {
-                let file_id = entry.file_id.clone();
-                let built = match (&entry.json, &entry.path) {
-                    (Some(json), None) => {
-                        let format = parse_json_format(entry.format.as_deref())?;
-                        DcmDicomdirEntry::from_json(
-                            file_id,
-                            json,
-                            format,
-                            entry.transfer_syntax_uid.as_deref(),
-                        )
-                        .map_err(to_napi_err)?
-                    }
-                    (None, Some(path)) => {
-                        let mut built =
-                            DcmDicomdirEntry::from_file(file_id, path).map_err(to_napi_err)?;
-                        if let Some(ts) = entry
-                            .transfer_syntax_uid
-                            .as_deref()
-                            .filter(|ts| !ts.is_empty())
-                        {
-                            built.transfer_syntax_uid = ts.to_owned();
-                        }
-                        built
-                    }
-                    _ => {
-                        return Err(Error::from_reason(format!(
-                            "DICOMDIR entry {}: give exactly one of json and path",
-                            entry.file_id.join("\\")
-                        )))
-                    }
-                };
-                entries.push(built);
-            }
+            let entries = core_dicomdir_entries(&self.entries)?;
             dcm_write_dicomdir(&entries, &self.output_path, &self.options).map_err(to_napi_err)
         })
     }
 
     fn resolve(&mut self, _env: Env, report: Self::Output) -> Result<Self::JsValue> {
-        Ok(WriteDicomdirResult {
+        Ok(WriteDicomdirResult::from(report))
+    }
+}
+
+/// The core entries for `writeDicomdir` / `buildDicomdir` / `assignFileIds`'s inputs.
+fn core_dicomdir_entry(entry: &DicomdirEntry) -> Result<DcmDicomdirEntry> {
+    let file_id = entry.file_id.clone();
+    let built = match (&entry.json, &entry.path) {
+        (Some(json), None) => {
+            let format = parse_json_format(entry.format.as_deref())?;
+            DcmDicomdirEntry::from_json(file_id, json, format, entry.transfer_syntax_uid.as_deref())
+                .map_err(to_napi_err)?
+        }
+        (None, Some(path)) => {
+            let mut built = DcmDicomdirEntry::from_file(file_id, path).map_err(to_napi_err)?;
+            if let Some(ts) = entry
+                .transfer_syntax_uid
+                .as_deref()
+                .filter(|ts| !ts.is_empty())
+            {
+                built.transfer_syntax_uid = ts.to_owned();
+            }
+            built
+        }
+        _ => {
+            return Err(Error::from_reason(format!(
+                "DICOMDIR entry {}: give exactly one of json and path",
+                entry.file_id.join("\\")
+            )))
+        }
+    };
+    Ok(built)
+}
+
+fn core_dicomdir_entries(entries: &[DicomdirEntry]) -> Result<Vec<DcmDicomdirEntry>> {
+    entries.iter().map(core_dicomdir_entry).collect()
+}
+
+impl From<DcmDicomdirReport> for WriteDicomdirResult {
+    fn from(report: DcmDicomdirReport) -> Self {
+        WriteDicomdirResult {
             records: report.record_count as u32,
             record_types: report
                 .record_types
@@ -599,7 +622,7 @@ impl Task for WriteDicomdirTask {
                 })
                 .collect(),
             warnings: report.warnings,
-        })
+        }
     }
 }
 
@@ -620,10 +643,148 @@ pub fn write_dicomdir(
     AsyncTask::new(WriteDicomdirTask {
         entries,
         output_path: PathBuf::from(output_path),
-        options: DcmDicomdirOptions {
-            file_set_id: options.file_set_id.unwrap_or_default(),
-            sop_instance_uid: options.sop_instance_uid,
-        },
+        options: options.into_core(),
+    })
+}
+
+#[napi(object)]
+pub struct BuildDicomdirResult {
+    /// The DICOMDIR file: preamble, File Meta Information and the Basic Directory data set.
+    pub data: Buffer,
+    /// Total Directory Records written.
+    pub records: u32,
+    /// Records per Directory Record Type, in first-seen order.
+    pub record_types: Vec<DicomdirRecordCount>,
+    pub synthesized: Vec<DicomdirSynthesized>,
+    pub warnings: Vec<String>,
+}
+
+pub struct BuildDicomdirTask {
+    entries: Vec<DicomdirEntry>,
+    options: DcmDicomdirOptions,
+}
+
+impl Task for BuildDicomdirTask {
+    type Output = (Vec<u8>, DcmDicomdirReport);
+    type JsValue = BuildDicomdirResult;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            let entries = core_dicomdir_entries(&self.entries)?;
+            dcm_build_dicomdir(&entries, &self.options).map_err(to_napi_err)
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        let (data, report) = output;
+        let report = WriteDicomdirResult::from(report);
+        Ok(BuildDicomdirResult {
+            data: data.into(),
+            records: report.records,
+            record_types: report.record_types,
+            synthesized: report.synthesized,
+            warnings: report.warnings,
+        })
+    }
+}
+
+/// `writeDicomdir` in memory: the same DICOMDIR, returned as `data` (a Buffer) instead of written
+/// to a path, for a caller that assembles the media elsewhere (an image, an archive, a bucket).
+#[napi]
+pub fn build_dicomdir(
+    entries: Vec<DicomdirEntry>,
+    options: Option<WriteDicomdirOptions>,
+) -> AsyncTask<BuildDicomdirTask> {
+    AsyncTask::new(BuildDicomdirTask {
+        entries,
+        options: options.unwrap_or_default().into_core(),
+    })
+}
+
+/// One instance for `assignFileIds`: its UIDs, or its header (`json` / `path`) to read them from.
+/// Explicit fields win over the header's.
+#[napi(object)]
+pub struct FileIdInstanceInput {
+    /// Instances with the same key share a patient folder. Default (with a header): the Patient
+    /// ID, else name + birth date, else the study alone, the DICOMDIR writer's own rule.
+    pub patient_key: Option<String>,
+    /// Empty (with an empty series) for an instance of no study: placed in the root folder.
+    pub study_instance_uid: Option<String>,
+    pub series_instance_uid: Option<String>,
+    pub sop_instance_uid: Option<String>,
+    /// The instance's DICOM JSON, as for `writeDicomdir`.
+    pub json: Option<String>,
+    /// 'flat' (default) or 'standard', for `json`.
+    pub format: Option<String>,
+    /// A DICOM file to read the header from.
+    pub path: Option<String>,
+}
+
+#[napi(object)]
+#[derive(Default)]
+pub struct AssignFileIdsOptions {
+    /// Leading File ID components. Default ["DICOM"]; [] for none.
+    pub root: Option<Vec<String>>,
+    /// 'auto' (default: a PAnnnnnn level only when there are several patients), 'always' or
+    /// 'never' (studies numbered across the File-set).
+    pub patient_folders: Option<String>,
+}
+
+/// Assigns File IDs for a File-set: `<root>/[PAnnnnnn/]STnnnnnn/SEnnnnnn/IMnnnnnn`, numbered in
+/// the order each patient/study/series/instance first appears (sort the input first to choose
+/// the order). One File ID per instance, in input order; every one valid on any PS3.11 media.
+/// Throws on a duplicate SOP Instance UID, a study under two patients, a series in two studies
+/// or missing UIDs. Synchronous: it only reads headers given by `path`.
+#[napi]
+pub fn assign_file_ids(
+    instances: Vec<FileIdInstanceInput>,
+    options: Option<AssignFileIdsOptions>,
+) -> Result<Vec<Vec<String>>> {
+    guarded(|| {
+        let options = options.unwrap_or_default();
+        let patient_folders = match options.patient_folders.as_deref() {
+            None | Some("auto") => DcmPatientFolders::Auto,
+            Some("always") => DcmPatientFolders::Always,
+            Some("never") => DcmPatientFolders::Never,
+            Some(other) => {
+                return Err(Error::from_reason(format!(
+                    "patientFolders must be 'auto', 'always' or 'never', not {other:?}"
+                )))
+            }
+        };
+        let layout = DcmFileIdLayout {
+            root: options.root.unwrap_or_else(|| vec!["DICOM".to_owned()]),
+            patient_folders,
+        };
+        let mut core = Vec::with_capacity(instances.len());
+        for input in &instances {
+            let mut instance = if input.json.is_some() || input.path.is_some() {
+                let entry = core_dicomdir_entry(&DicomdirEntry {
+                    file_id: vec!["X".to_owned()],
+                    json: input.json.clone(),
+                    format: input.format.clone(),
+                    path: input.path.clone(),
+                    transfer_syntax_uid: None,
+                })?;
+                DcmFileIdInstance::from_entry(&entry)
+            } else {
+                DcmFileIdInstance::default()
+            };
+            if let Some(v) = &input.patient_key {
+                instance.patient_key = v.clone();
+            }
+            if let Some(v) = &input.study_instance_uid {
+                instance.study_instance_uid = v.clone();
+            }
+            if let Some(v) = &input.series_instance_uid {
+                instance.series_instance_uid = v.clone();
+            }
+            if let Some(v) = &input.sop_instance_uid {
+                instance.sop_instance_uid = v.clone();
+            }
+            core.push(instance);
+        }
+        dcm_assign_file_ids(&core, &layout).map_err(to_napi_err)
     })
 }
 

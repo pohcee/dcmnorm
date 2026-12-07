@@ -81,6 +81,7 @@ docker run --rm -v "$SCRIPT_DIR/../..":/repo -w /repo/bindings/node \
     # load-check.js also round-trips a file through MPEG-2, which fails without FFmpeg linked in.
     node test/smoke.js
     node test/registration.js
+    node test/dicomdir.js
     node load-check.js
 
     # Hard glibc floor check: fail if the addon references any GLIBC_ symbol version above 2.31
