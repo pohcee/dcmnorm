@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{ArgAction, CommandFactory, FromArgMatches, Parser, ValueEnum};
 use dcmnorm::dicom_io::{
-    apply_filter_to_object, build_volume, canonical_view_basis, check_dicom_logic,
+    apply_filter_to_object, assign_file_ids, build_volume, canonical_view_basis, check_dicom_logic,
     collect_dicomdir_entries, compute_frame_histogram, compute_instance_histograms, generate_uid,
     is_whole_slide_file, is_whole_slide_object, jpeg2000_codec_summary, jpeg2000_engine_name_for,
     kakadu_ffi_enabled, list_transfer_syntax_support, pack_dicom_frame_texture,
@@ -19,9 +19,10 @@ use dcmnorm::dicom_io::{
     write_dicom_json_with_options, write_dicom_video, write_dicomdir, write_nifti, write_nrrd,
     write_reformatted_dicom_slice, BoundingBox, BoxLength, ConsistencyReport,
     DicomJsonBulkDataMode, DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions,
-    DicomJsonWriteOptions, DicomdirOptions, HistogramOptions, Interpolation, PackedTexture,
-    PlaneParams, Region, RenderOutputFormat, RenderPipelineOptions, Severity, SlabProjection,
-    SliceGeometry, TextureCompression, Volume, VolumeGeometry, WsiRenderOptions, WsiRenderOutput,
+    DicomJsonWriteOptions, DicomdirEntry, DicomdirOptions, FileIdInstance, FileIdLayout,
+    HistogramOptions, Interpolation, PackedTexture, PatientFolders, PlaneParams, Region,
+    RenderOutputFormat, RenderPipelineOptions, Severity, SlabProjection, SliceGeometry,
+    TextureCompression, Volume, VolumeGeometry, WsiRenderOptions, WsiRenderOutput,
     JPEG2000_CODEC_ENV_FLAG, JPEG2000_DEBUG_ENV_FLAG,
 };
 // Volume rendering (--vr), kept in its own import list.
@@ -966,19 +967,68 @@ const NEGATIVE_ZERO_ANCHOR: i32 = i32::MIN;
 #[command(name = "dcmnorm dicomdir", bin_name = "dcmnorm dicomdir")]
 #[command(about = "Write a DICOMDIR for a File-set (Media Storage Directory, PS3.3 Annex F)")]
 #[command(
-    long_about = "Scans ROOT for DICOM files (anything with the DICM prefix; other files such as README.TXT are skipped), reads each header (pixel data is not loaded) and writes a DICOMDIR with PATIENT > STUDY > SERIES > instance records at ROOT/DICOMDIR. Every DICOM file's path below ROOT is its File ID, so it must follow PS3.10: at most 8 directory levels, each name 1-8 characters of A-Z, 0-9 and _ (no lower case, no extension). Type 1 keys the instances lack (Patient ID, Study ID, Study Date/Time, Modality, Series Number, Instance Number) are synthesized as IHE PDI asks, and listed."
+    long_about = "Scans ROOT for DICOM files (anything with the DICM prefix; other files such as README.TXT are skipped), reads each header (pixel data is not loaded) and writes a DICOMDIR with PATIENT > STUDY > SERIES > instance records at ROOT/DICOMDIR. Every DICOM file's path below ROOT is its File ID, so it must follow PS3.10: at most 8 directory levels, each name 1-8 characters of A-Z, 0-9 and _ (no lower case, no extension). Type 1 keys the instances lack (Patient ID, Study ID, Study Date/Time, Modality, Series Number, Instance Number) are synthesized as IHE PDI asks, and listed.\n\nWith --from-json MANIFEST the File-set's files are listed in a JSON manifest instead of scanned: {\"fileSetId\": \"...\", \"entries\": [{\"fileId\": [\"DICOM\", \"ST000001\", \"SE000001\", \"IM000001\"], \"path\": \"source.dcm\"}, ...]} (or just the entries array). An entry's header comes from \"path\" (relative to the manifest's folder), or \"json\" (its DICOM JSON, an object or a string; \"format\": \"flat\" or \"standard\"), or, with neither, from ROOT/<fileId>. \"fileId\" may also be a string with / or \\ separators; \"transferSyntaxUid\" overrides the file's.\n\nWith --assign-ids SOURCE... nothing is written: every DICOM file found in the SOURCE files and folders (sorted by path) is given a File ID, <root>/[PAnnnnnn/]STnnnnnn/SEnnnnnn/IMnnnnnn, numbered in that order, and the result is printed as a manifest for --from-json ({\"entries\": [{\"fileId\": [...], \"path\": ...}]}, sorted by File ID). Copy each file to its File ID under a root, then run dcmnorm dicomdir ROOT (or --from-json with the manifest)."
 )]
 struct DicomdirCli {
-    #[arg(value_name = "ROOT", help = "Root directory of the File-set")]
-    root: PathBuf,
+    #[arg(
+        value_name = "ROOT",
+        help = "Root directory of the File-set",
+        required_unless_present_any = ["from_json", "assign_ids"]
+    )]
+    root: Option<PathBuf>,
+
+    #[arg(
+        long,
+        value_name = "MANIFEST",
+        conflicts_with = "assign_ids",
+        help = "Read the File-set's entries from a JSON manifest instead of scanning ROOT"
+    )]
+    from_json: Option<PathBuf>,
+
+    #[arg(
+        long,
+        value_name = "SOURCE",
+        num_args = 1..,
+        help = "Print File IDs for the DICOM files under SOURCE (files or folders) as a manifest; writes nothing"
+    )]
+    assign_ids: Vec<PathBuf>,
+
+    #[arg(
+        long,
+        value_name = "PATH",
+        default_value = "DICOM",
+        help = "With --assign-ids: the folder(s) every File ID starts with, / separated (\"\" for none)"
+    )]
+    id_root: String,
+
+    #[arg(
+        long,
+        value_enum,
+        default_value = "auto",
+        help = "With --assign-ids: a patient folder level PAnnnnnn above the studies (auto: when there are several patients)"
+    )]
+    patient_folders: PatientFoldersArg,
+
+    #[arg(
+        long,
+        value_name = "UID",
+        help = "SOP Instance UID of the DICOMDIR (default: a new 2.25 UID); for reproducible output"
+    )]
+    sop_instance_uid: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "YYYYMMDD",
+        help = "Date written for a Type 1 date no instance can supply (default: today); for reproducible output"
+    )]
+    creation_date: Option<String>,
 
     #[arg(
         long,
         value_name = "ID",
-        default_value = "",
-        help = "File-set ID (0004,1130): up to 16 characters of A-Z, 0-9 and _"
+        help = "File-set ID (0004,1130): up to 16 characters of A-Z, 0-9 and _ (default: the manifest's fileSetId, else empty)"
     )]
-    file_set_id: String,
+    file_set_id: Option<String>,
 
     #[arg(
         short = 'o',
@@ -990,6 +1040,23 @@ struct DicomdirCli {
 
     #[arg(long, help = "Print the report as JSON instead of text")]
     json: bool,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+enum PatientFoldersArg {
+    Auto,
+    Always,
+    Never,
+}
+
+impl From<PatientFoldersArg> for PatientFolders {
+    fn from(value: PatientFoldersArg) -> Self {
+        match value {
+            PatientFoldersArg::Auto => PatientFolders::Auto,
+            PatientFoldersArg::Always => PatientFolders::Always,
+            PatientFoldersArg::Never => PatientFolders::Never,
+        }
+    }
 }
 
 /// The pre-0.18 `dcmnorm register FIXED MOVING [--reg PATH]` form, kept as a deprecated alias of
@@ -1329,17 +1396,38 @@ fn run_dicomdir_command(
     args: impl IntoIterator<Item = std::ffi::OsString>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let cli = DicomdirCli::parse_from(args);
-    let (entries, skipped) = collect_dicomdir_entries(&cli.root)?;
-    let output = cli
-        .output
-        .clone()
-        .unwrap_or_else(|| cli.root.join("DICOMDIR"));
+    if !cli.assign_ids.is_empty() {
+        let manifest = dicomdir_assign_ids_manifest(&cli)?;
+        println!("{}", serde_json::to_string_pretty(&manifest)?);
+        return Ok(());
+    }
+    let (entries, skipped, manifest_file_set_id) = match &cli.from_json {
+        Some(manifest) => {
+            let (entries, file_set_id) = read_dicomdir_manifest(manifest, cli.root.as_deref())?;
+            (entries, Vec::new(), file_set_id)
+        }
+        None => {
+            let root = cli.root.as_deref().expect("clap requires ROOT");
+            let (entries, skipped) = collect_dicomdir_entries(root)?;
+            (entries, skipped, None)
+        }
+    };
+    let output = match (&cli.output, &cli.root) {
+        (Some(output), _) => output.clone(),
+        (None, Some(root)) => root.join("DICOMDIR"),
+        (None, None) => return Err("--from-json without ROOT needs -o/--output".into()),
+    };
     let report = write_dicomdir(
         &entries,
         &output,
         &DicomdirOptions {
-            file_set_id: cli.file_set_id.clone(),
-            sop_instance_uid: None,
+            file_set_id: cli
+                .file_set_id
+                .clone()
+                .or(manifest_file_set_id)
+                .unwrap_or_default(),
+            sop_instance_uid: cli.sop_instance_uid.clone(),
+            creation_date: cli.creation_date.clone(),
         },
     )?;
 
@@ -1402,6 +1490,189 @@ fn run_dicomdir_command(
         eprintln!("skipped (not a DICOM file of the File-set): {path}");
     }
     Ok(())
+}
+
+/// Every regular file under `sources` (files as given, folders walked), sorted by path.
+fn walk_files(sources: &[PathBuf]) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+    let mut files = Vec::new();
+    let mut stack: Vec<PathBuf> = Vec::new();
+    for source in sources {
+        if source.is_dir() {
+            stack.push(source.clone());
+        } else if source.is_file() {
+            files.push(source.clone());
+        } else {
+            return Err(format!("{}: no such file or folder", source.display()).into());
+        }
+    }
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.is_file() {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
+fn has_dicm_prefix(path: &Path) -> bool {
+    let mut head = [0u8; 132];
+    fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .map(|_| &head[128..132] == b"DICM")
+        .unwrap_or(false)
+}
+
+/// `dcmnorm dicomdir --assign-ids SOURCE...`: the File IDs `assign_file_ids` gives the DICOM
+/// files under SOURCE, as a `--from-json` manifest sorted by File ID.
+fn dicomdir_assign_ids_manifest(
+    cli: &DicomdirCli,
+) -> Result<JsonValue, Box<dyn std::error::Error>> {
+    let mut paths = Vec::new();
+    let mut instances = Vec::new();
+    let mut skipped = Vec::new();
+    for path in walk_files(&cli.assign_ids)? {
+        if path.file_name().is_some_and(|n| n == "DICOMDIR") || !has_dicm_prefix(&path) {
+            skipped.push(path.display().to_string());
+            continue;
+        }
+        // Only the header matters: the File ID of `path` is decided by its UIDs.
+        let entry = DicomdirEntry::from_file(vec!["X".into()], &path)?;
+        instances.push(FileIdInstance::from_entry(&entry));
+        paths.push(path);
+    }
+    if instances.is_empty() {
+        return Err("--assign-ids: no DICOM files found".into());
+    }
+    let layout = FileIdLayout {
+        root: cli
+            .id_root
+            .split(['/', '\\'])
+            .filter(|c| !c.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        patient_folders: cli.patient_folders.into(),
+    };
+    let file_ids = assign_file_ids(&instances, &layout)?;
+    let mut pairs: Vec<(Vec<String>, PathBuf)> = file_ids.into_iter().zip(paths).collect();
+    pairs.sort();
+    let entries: Vec<JsonValue> = pairs
+        .into_iter()
+        .map(|(file_id, path)| {
+            serde_json::json!({ "fileId": file_id, "path": path.display().to_string() })
+        })
+        .collect();
+    for path in &skipped {
+        eprintln!("skipped (not a DICOM file): {path}");
+    }
+    Ok(serde_json::json!({ "entries": entries }))
+}
+
+/// Read a `--from-json` manifest: its entries and its File-set ID. Relative `path`s are taken
+/// from the manifest's folder; an entry with neither `path` nor `json` is read from
+/// `root/<File ID>`.
+fn read_dicomdir_manifest(
+    manifest: &Path,
+    root: Option<&Path>,
+) -> Result<(Vec<DicomdirEntry>, Option<String>), Box<dyn std::error::Error>> {
+    let text = fs::read_to_string(manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
+    let value: JsonValue =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", manifest.display()))?;
+    let (items, file_set_id) = match &value {
+        JsonValue::Array(items) => (items.clone(), None),
+        JsonValue::Object(object) => {
+            let items = object
+                .get("entries")
+                .and_then(JsonValue::as_array)
+                .ok_or("the manifest needs an \"entries\" array")?
+                .clone();
+            let file_set_id = match object.get("fileSetId") {
+                None | Some(JsonValue::Null) => None,
+                Some(JsonValue::String(id)) => Some(id.clone()),
+                Some(_) => return Err("\"fileSetId\" must be a string".into()),
+            };
+            (items, file_set_id)
+        }
+        _ => return Err("the manifest must be an object or an array of entries".into()),
+    };
+    let base = manifest.parent().unwrap_or(Path::new("."));
+    let mut entries = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let where_ = || format!("manifest entry {}", index + 1);
+        let object = item
+            .as_object()
+            .ok_or_else(|| format!("{}: not an object", where_()))?;
+        let file_id: Vec<String> = match object.get("fileId") {
+            Some(JsonValue::String(id)) => id
+                .split(['/', '\\'])
+                .filter(|c| !c.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            Some(JsonValue::Array(parts)) => parts
+                .iter()
+                .map(|p| {
+                    p.as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| format!("{}: fileId components must be strings", where_()))
+                })
+                .collect::<Result<_, _>>()?,
+            _ => return Err(format!("{}: needs a \"fileId\"", where_()).into()),
+        };
+        let transfer_syntax = object
+            .get("transferSyntaxUid")
+            .and_then(JsonValue::as_str)
+            .filter(|ts| !ts.trim().is_empty());
+        let mut entry = match (object.get("path"), object.get("json")) {
+            (Some(_), Some(_)) => {
+                return Err(format!("{}: give \"path\" or \"json\", not both", where_()).into())
+            }
+            (Some(path), None) => {
+                let path = path
+                    .as_str()
+                    .ok_or_else(|| format!("{}: \"path\" must be a string", where_()))?;
+                DicomdirEntry::from_file(file_id, base.join(path))?
+            }
+            (None, Some(json)) => {
+                let format = match object.get("format").and_then(JsonValue::as_str) {
+                    None | Some("flat") => DicomJsonFormat::Flat,
+                    Some("standard") => DicomJsonFormat::Standard,
+                    Some(other) => {
+                        return Err(format!(
+                            "{}: format {other:?} is not flat or standard",
+                            where_()
+                        )
+                        .into())
+                    }
+                };
+                let json = match json {
+                    JsonValue::String(text) => text.clone(),
+                    other => other.to_string(),
+                };
+                DicomdirEntry::from_json(file_id, &json, format, transfer_syntax)?
+            }
+            (None, None) => {
+                let root = root.ok_or_else(|| {
+                    format!(
+                        "{}: no \"path\" or \"json\", and no ROOT to find {} in",
+                        where_(),
+                        file_id.join("/")
+                    )
+                })?;
+                let path = file_id.iter().fold(root.to_path_buf(), |p, c| p.join(c));
+                DicomdirEntry::from_file(file_id, path)?
+            }
+        };
+        if let Some(ts) = transfer_syntax {
+            entry.transfer_syntax_uid = ts.trim().to_owned();
+        }
+        entries.push(entry);
+    }
+    Ok((entries, file_set_id))
 }
 
 fn main() {
@@ -6573,6 +6844,167 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("cannot be combined with an explicit output path"));
+    }
+
+    #[test]
+    fn dicomdir_assign_ids_and_manifest_match_a_scanned_tree() {
+        let base = std::env::temp_dir().join(format!(
+            "dcmnorm-dicomdir-manifest-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let src = base.join("src");
+        fs::create_dir_all(src.join("nested")).unwrap();
+        fs::copy(fixture_path("mr.dcm"), src.join("b-mr.dcm")).unwrap();
+        fs::copy(fixture_path("ct.dcm"), src.join("nested").join("a ct.dcm")).unwrap();
+        fs::copy(fixture_path("pdf.dcm"), src.join("c.pdf.dcm")).unwrap();
+        fs::write(src.join("notes.txt"), "not DICOM").unwrap();
+        let os =
+            |args: &[&str]| -> Vec<std::ffi::OsString> { args.iter().map(|a| a.into()).collect() };
+        let src_arg = src.to_str().unwrap();
+
+        // --assign-ids: valid File IDs under DICOM/, sorted, paths as found
+        let cli = super::DicomdirCli::parse_from(os(&["dicomdir", "--assign-ids", src_arg]));
+        let manifest = super::dicomdir_assign_ids_manifest(&cli).unwrap();
+        let entries = manifest["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 3, "{manifest}");
+        let ids: Vec<Vec<String>> = entries
+            .iter()
+            .map(|e| serde_json::from_value(e["fileId"].clone()).unwrap())
+            .collect();
+        let mut sorted = ids.clone();
+        sorted.sort();
+        assert_eq!(ids, sorted);
+        for id in &ids {
+            assert_eq!(id[0], "DICOM");
+            dcmnorm::dicom_io::validate_file_id(id).unwrap();
+        }
+        let manifest_path = base.join("manifest.json");
+        fs::write(&manifest_path, manifest.to_string()).unwrap();
+
+        // lay the files out at their File IDs and scan that tree
+        let root = base.join("root");
+        for entry in entries {
+            let mut dest = root.clone();
+            for c in entry["fileId"].as_array().unwrap() {
+                dest.push(c.as_str().unwrap());
+            }
+            fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            fs::copy(entry["path"].as_str().unwrap(), &dest).unwrap();
+        }
+        let fixed = [
+            "--sop-instance-uid",
+            "2.25.5",
+            "--creation-date",
+            "20260101",
+        ];
+        let mut scan = os(&["dicomdir", root.to_str().unwrap(), "--file-set-id", "SET1"]);
+        scan.extend(os(&fixed));
+        super::run_dicomdir_command(scan).unwrap();
+
+        // the manifest form writes the same bytes
+        let out = base.join("DICOMDIR");
+        let mut from_manifest = os(&[
+            "dicomdir",
+            "--from-json",
+            manifest_path.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--file-set-id",
+            "SET1",
+        ]);
+        from_manifest.extend(os(&fixed));
+        super::run_dicomdir_command(from_manifest).unwrap();
+        assert_eq!(
+            fs::read(&out).unwrap(),
+            fs::read(root.join("DICOMDIR")).unwrap()
+        );
+
+        // entries from ROOT (no path, no json), a string File ID, JSON headers, fileSetId
+        let dx_json = dcmnorm::dicom_io::dicom_file_to_json(
+            fixture_path("dx.dcm"),
+            dcmnorm::dicom_io::DicomJsonWriteOptions::default(),
+        )
+        .unwrap();
+        let first = entries[0]["fileId"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c.as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join("/");
+        let manifest2 = serde_json::json!({
+            "fileSetId": "FROM_MANIFEST",
+            "entries": [
+                { "fileId": first },
+                { "fileId": ["OTHER", "IM1"], "json": serde_json::from_str::<serde_json::Value>(&dx_json).unwrap() },
+            ]
+        });
+        let manifest2_path = base.join("manifest2.json");
+        fs::write(&manifest2_path, manifest2.to_string()).unwrap();
+        let out2 = base.join("DICOMDIR2");
+        super::run_dicomdir_command(os(&[
+            "dicomdir",
+            "--from-json",
+            manifest2_path.to_str().unwrap(),
+            root.to_str().unwrap(),
+            "-o",
+            out2.to_str().unwrap(),
+        ]))
+        .unwrap();
+        let dicomdir = read_dicom_file(&out2).unwrap();
+        assert_eq!(
+            dicomdir
+                .get(Tag(0x0004, 0x1130))
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .trim(),
+            "FROM_MANIFEST"
+        );
+        let file_ids: Vec<String> = dicomdir
+            .get(Tag(0x0004, 0x1220))
+            .unwrap()
+            .items()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r.get(Tag(0x0004, 0x1500)))
+            .map(|e| e.to_str().unwrap().trim().to_owned())
+            .collect();
+        assert_eq!(
+            file_ids,
+            [first.replace('/', "\\"), "OTHER\\IM1".to_owned()]
+        );
+
+        // a bad File ID in a manifest is refused
+        let bad = base.join("bad.json");
+        fs::write(
+            &bad,
+            serde_json::json!([{ "fileId": ["dicom", "im1"], "path": "src/b-mr.dcm" }]).to_string(),
+        )
+        .unwrap();
+        let error = super::run_dicomdir_command(os(&[
+            "dicomdir",
+            "--from-json",
+            bad.to_str().unwrap(),
+            "-o",
+            base.join("X").to_str().unwrap(),
+        ]))
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("File ID"), "{error}");
+        // --from-json without ROOT or -o has nowhere to write
+        let error = super::run_dicomdir_command(os(&[
+            "dicomdir",
+            "--from-json",
+            manifest_path.to_str().unwrap(),
+        ]))
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("--output"), "{error}");
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
