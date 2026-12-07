@@ -138,6 +138,41 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
 - `version(): string`
 - The typed dataset API (as the Node binding's, with plain objects): `datasetRead`,
   `datasetWrite`, `datasetWriteHeader`, `datasetToJson`. See below.
+- GPU texture export (as the Node binding's): `exportFrameTexture`, `exportFrameTextureRgb`,
+  `exportFrameStackTexture`, `exportFrameStackTextureRgb`, `exportVolumeTexture`. See below.
+
+## GPU texture export
+
+```ts
+exportFrameTexture(source: DatasetSource, options?: { frameIndex?: number; targetMaxDim?: number; windowCenter?: number; windowWidth?: number; compression?: 'gzip' | 'none' }): TextureExportResult
+exportFrameTextureRgb(source: DatasetSource, options?: { frameIndex?: number; targetMaxDim?: number; compression?: 'gzip' | 'none' }): TextureExportResult
+exportFrameStackTexture(sources: { source: DatasetSource; frameIndices?: number[] }[], options?: { windowCenter?: number; windowWidth?: number; compression?: 'gzip' | 'none' }): TextureExportResult
+exportFrameStackTextureRgb(sources: { source: DatasetSource; frameIndices?: number[] }[], options?: { compression?: 'gzip' | 'none' }): TextureExportResult
+exportVolumeTexture(files: DatasetSource[], options?: { targetMaxDim?: number; windowCenter?: number; windowWidth?: number; compression?: 'gzip' | 'none' }): TextureExportResult
+```
+
+The same textures the Node binding's `exportFrameTexture`, `exportFrameTextureRgb`,
+`exportFrameStackTexture`, `exportFrameStackTextureRgb` and `DicomVolume.exportTexture` return,
+byte for byte (`test/texture-parity.mjs` checks it), so a page that decodes in wasm shows exactly
+what a server using the Node binding would send it: the raw, never windowed modality values
+(rescale, modality LUT and per-frame functional groups applied) as little-endian `int16`/`uint16`
+samples, or interleaved `rgb8` for color (RGB, YBR, PALETTE COLOR). `TextureExportResult` has
+the Node binding's fields (`contentKind`, `sampleFormat`, `width`, `height`, `depth`,
+`rescaleSlope`/`rescaleIntercept`, geometry, `defaultWindowCenter`/`Width` (absent when there
+is none), `invert`, the per-layer windows of a frame stack, ...) and the bytes as `payload` (also
+`data`, the same `Uint8Array`), gzip-compressed unless `compression: 'none'`.
+
+- `exportFrameTexture` / `exportFrameTextureRgb` take a `DatasetSource`. From a random-access
+  source, a native (uncompressed, not deflated) multi-frame file is read only for its header and
+  the one frame: a frame of a multi-gigabyte file costs its own bytes (the rest of PixelData is
+  reserved as untouched, zero-filled wasm memory, so the file must still fit in wasm's 4 GiB
+  address space). Any other file (encapsulated, deflated, no File Meta Information) is read in
+  full.
+- `exportFrameStackTexture` / `exportFrameStackTextureRgb` pack the given frames of one or more
+  sources (`frameIndices` default `[0]`) as layers of one texture array, in order; each source is
+  read in full.
+- `exportVolumeTexture` builds the volume as `buildVolumeFromFiles` does and packs its native
+  voxel lattice (`targetMaxDim` caps the longest axis, trilinear).
 
 ## Typed dataset API
 
@@ -248,6 +283,7 @@ npm run build        # host release build -> pkg/ (requires wasm32 target + matc
 npm run build:debug  # faster debug build -> pkg/
 npm run build:docker # reproducible release build inside node:22-slim + binaryen wasm-opt -Os
 npm test             # runs test/smoke.mjs against ../../test/files
+npm run test:parity  # texture export == the Node binding's (needs the Node addon, see the test's header)
 npm run demo         # serves repo root on http://localhost:8080
 ```
 

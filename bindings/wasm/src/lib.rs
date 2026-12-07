@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 mod dataset;
+mod texture;
 
 use dcmnorm::dicom_io::{
     apply_filter_to_object, build_volume_from_bytes, build_volume_from_objects,

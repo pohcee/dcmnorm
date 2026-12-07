@@ -307,9 +307,9 @@ use super::{
     read_dicom_bytes, read_dicom_file, read_dicom_file_deferring_bulk_data,
     read_dicom_file_for_frame, read_dicom_json, read_dicom_json_full,
     read_dicom_json_full_with_source, read_dicom_json_with_options, read_dicom_json_with_source,
-    redact_dicom_pixels_to_transfer_syntax, reformat_plane, remove_attribute,
-    render_all_dicom_video_frames, render_dicom_frame, set_attribute, start_scp, store_scu,
-    transcode_dcmnorm_object, transcode_dicom_bytes, write_dataset_as_dicom_file,
+    read_dicom_reader_for_frame, redact_dicom_pixels_to_transfer_syntax, reformat_plane,
+    remove_attribute, render_all_dicom_video_frames, render_dicom_frame, set_attribute, start_scp,
+    store_scu, transcode_dcmnorm_object, transcode_dicom_bytes, write_dataset_as_dicom_file,
     write_dicom_bytes, write_dicom_file, write_dicom_json, write_dicom_json_full,
     write_dicom_json_full_with_source, write_dicom_json_with_options, write_dicom_json_with_source,
     BoundingBox, BoxLength, CancelMode, CancelSignal, ContentKind, DicomJsonBulkDataMode,
@@ -4936,6 +4936,74 @@ fn read_dicom_file_for_frame_renders_identically_to_full_read_for_native_multi_f
         assert_single_frame_read_matches_full_read(&us2, frame_index);
     }
     assert_single_frame_read_matches_full_read(&fixture_path("mr.dcm"), 0);
+}
+
+/// `Read + Seek` over bytes that counts how many bytes were read through it.
+struct CountingCursor {
+    inner: std::io::Cursor<Vec<u8>>,
+    bytes_read: usize,
+}
+
+impl std::io::Read for CountingCursor {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        self.bytes_read += read;
+        Ok(read)
+    }
+}
+
+impl std::io::Seek for CountingCursor {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(to)
+    }
+}
+
+#[test]
+fn read_dicom_reader_for_frame_matches_the_file_read_and_reads_only_one_frame() {
+    use std::io::Seek;
+    let path = fixture_path("us2.dcm");
+    let bytes = fs::read(&path).unwrap();
+    // A prefix before the source's start position: offsets count from where the reader started.
+    let mut prefixed = vec![0xAAu8; 7];
+    prefixed.extend_from_slice(&bytes);
+    let options_for = |frame_index| RenderPipelineOptions {
+        frame_index,
+        ..Default::default()
+    };
+    for frame_index in [0, 113, 226] {
+        let mut source = CountingCursor {
+            inner: std::io::Cursor::new(prefixed.clone()),
+            bytes_read: 0,
+        };
+        source.seek(std::io::SeekFrom::Start(7)).unwrap();
+        let from_reader = read_dicom_reader_for_frame(&mut source, frame_index)
+            .unwrap()
+            .expect("native multi-frame takes the single-frame path");
+        let from_file = read_dicom_file_for_frame(&path, frame_index)
+            .unwrap()
+            .unwrap();
+        let options = options_for(frame_index);
+        assert_eq!(
+            render_dicom_frame(&from_reader, RenderOutputFormat::Raw, &options)
+                .unwrap()
+                .bytes,
+            render_dicom_frame(&from_file, RenderOutputFormat::Raw, &options)
+                .unwrap()
+                .bytes,
+            "frame {frame_index}"
+        );
+        // Header + one frame (~130 KB) + the header parser's buffer, not the 29 MB file.
+        assert!(
+            source.bytes_read < 256 * 1024,
+            "frame {frame_index}: read {} of {} bytes",
+            source.bytes_read,
+            bytes.len()
+        );
+    }
+    let mut cursor = std::io::Cursor::new(fs::read(fixture_path("ct.dcm")).unwrap());
+    assert!(read_dicom_reader_for_frame(&mut cursor, 0)
+        .unwrap()
+        .is_none());
 }
 
 #[test]

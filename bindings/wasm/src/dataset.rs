@@ -24,6 +24,8 @@ use wasm_bindgen::prelude::*;
 
 /// How much [`JsRandomAccess`] asks its source for at a time.
 const CHUNK: usize = 64 * 1024;
+/// The most a large read asks its source for in one call.
+const MAX_READ: usize = 16 * 1024 * 1024;
 
 #[wasm_bindgen(typescript_custom_section)]
 const DATASET_TS_TYPES: &'static str = r#"
@@ -146,7 +148,7 @@ extern "C" {
 
 /// A JS `Error` with the core error's `kind` (and transfer syntaxes), like the Node binding's
 /// `DcmnormError`.
-fn api_error(error: ApiError) -> JsValue {
+pub(crate) fn api_error(error: ApiError) -> JsValue {
     let js = js_sys::Error::new(&error.message);
     js.set_name("DcmnormError");
     let _ = Reflect::set(&js, &"kind".into(), &error.kind.name().into());
@@ -159,7 +161,7 @@ fn api_error(error: ApiError) -> JsValue {
     js.into()
 }
 
-fn argument_error(message: impl Into<String>) -> JsValue {
+pub(crate) fn argument_error(message: impl Into<String>) -> JsValue {
     api_error(ApiError::invalid_argument(message))
 }
 
@@ -173,9 +175,9 @@ fn js_error_message(error: &JsValue) -> String {
 
 /// The first failure of a JS callback during a call: reported as the call's error, whatever the
 /// library made of the I/O error it caused.
-type Failure = Rc<RefCell<Option<String>>>;
+pub(crate) type Failure = Rc<RefCell<Option<String>>>;
 
-fn finish<T>(result: Result<T, ApiError>, failure: &Failure) -> Result<T, JsValue> {
+pub(crate) fn finish<T>(result: Result<T, ApiError>, failure: &Failure) -> Result<T, JsValue> {
     if let Some(message) = failure.borrow_mut().take() {
         return Err(api_error(ApiError::io(message)));
     }
@@ -187,7 +189,7 @@ fn finish<T>(result: Result<T, ApiError>, failure: &Failure) -> Result<T, JsValu
 // -------------------------------------------------------------------------------------------
 
 /// `Read + Seek` over a JS `{ size, read(offset, length) }`, reading [`CHUNK`]s.
-struct JsRandomAccess {
+pub(crate) struct JsRandomAccess {
     target: JsValue,
     read: Function,
     size: u64,
@@ -203,7 +205,10 @@ impl JsRandomAccess {
         std::io::Error::other(message)
     }
 
-    fn fetch(&self, offset: u64, length: usize) -> std::io::Result<Vec<u8>> {
+    /// Asks the source for `out.len()` bytes at `offset` and copies what it returns straight into
+    /// `out` (no temporary in wasm memory); returns how many bytes that was (at least one).
+    fn fetch_into(&self, offset: u64, out: &mut [u8]) -> std::io::Result<usize> {
+        let length = out.len();
         let value = self
             .read
             .call2(
@@ -228,8 +233,6 @@ impl JsRandomAccess {
             )));
         };
         let count = (array.length() as usize).min(length);
-        let mut bytes = vec![0u8; count];
-        array.subarray(0, count as u32).copy_to(&mut bytes);
         if count == 0 {
             return Err(self.fail(format!(
                 "source.read({offset}, {length}) returned no bytes before the end of the source \
@@ -237,7 +240,8 @@ impl JsRandomAccess {
                 self.size
             )));
         }
-        Ok(bytes)
+        array.subarray(0, count as u32).copy_to(&mut out[..count]);
+        Ok(count)
     }
 }
 
@@ -250,15 +254,19 @@ impl Read for JsRandomAccess {
         let cache_end = self.cache_start + self.cache.len() as u64;
         if self.position < self.cache_start || self.position >= cache_end {
             if buffer.len() >= CHUNK {
-                // a large read (a bulk value): straight through, not cached
-                let wanted = (buffer.len() as u64).min(remaining) as usize;
-                let bytes = self.fetch(self.position, wanted)?;
-                buffer[..bytes.len()].copy_from_slice(&bytes);
-                self.position += bytes.len() as u64;
-                return Ok(bytes.len());
+                // a large read (a bulk value): straight into `buffer`, not cached, at most
+                // MAX_READ per call so the source's own temporary stays bounded
+                let wanted = (buffer.len() as u64).min(remaining).min(MAX_READ as u64) as usize;
+                let count = self.fetch_into(self.position, &mut buffer[..wanted])?;
+                self.position += count as u64;
+                return Ok(count);
             }
             let wanted = (CHUNK as u64).min(remaining) as usize;
-            self.cache = self.fetch(self.position, wanted)?;
+            let mut cache = std::mem::take(&mut self.cache);
+            cache.resize(wanted, 0);
+            let count = self.fetch_into(self.position, &mut cache)?;
+            cache.truncate(count);
+            self.cache = cache;
             self.cache_start = self.position;
         }
         let start = (self.position - self.cache_start) as usize;
@@ -287,13 +295,16 @@ impl Seek for JsRandomAccess {
     }
 }
 
-enum SourceInput {
+pub(crate) trait ReadSeek: Read + Seek {}
+impl<T: Read + Seek> ReadSeek for T {}
+
+pub(crate) enum SourceInput {
     Bytes(Vec<u8>),
     Random(JsRandomAccess),
 }
 
 impl SourceInput {
-    fn parse(value: &JsValue, failure: &Failure, what: &str) -> Result<Self, JsValue> {
+    pub(crate) fn parse(value: &JsValue, failure: &Failure, what: &str) -> Result<Self, JsValue> {
         if let Some(array) = value.dyn_ref::<Uint8Array>() {
             return Ok(Self::Bytes(array.to_vec()));
         }
@@ -334,6 +345,37 @@ impl SourceInput {
         }))
     }
 
+    /// The source as one `Read + Seek` (a `Cursor` over the bytes, or the random-access adapter).
+    pub(crate) fn reader(&mut self) -> Box<dyn ReadSeek + '_> {
+        match self {
+            Self::Bytes(bytes) => Box::new(std::io::Cursor::new(bytes.as_slice())),
+            Self::Random(reader) => Box::new(reader),
+        }
+    }
+
+    /// The whole source in memory: the bytes as given, or every byte of a random-access source.
+    pub(crate) fn into_bytes(self) -> std::io::Result<Vec<u8>> {
+        match self {
+            Self::Bytes(bytes) => Ok(bytes),
+            Self::Random(mut reader) => {
+                // A declared size wasm can't hold is an error, not an allocation failure abort.
+                let too_large = || {
+                    std::io::Error::other(format!(
+                        "the source ({} bytes) is too large to read whole into memory",
+                        reader.size
+                    ))
+                };
+                let size = usize::try_from(reader.size).map_err(|_| too_large())?;
+                let mut bytes = Vec::new();
+                bytes.try_reserve_exact(size).map_err(|_| too_large())?;
+                bytes.resize(size, 0);
+                reader.seek(SeekFrom::Start(0))?;
+                reader.read_exact(&mut bytes)?;
+                Ok(bytes)
+            }
+        }
+    }
+
     fn source(&mut self) -> DicomSource<'_> {
         match self {
             Self::Bytes(bytes) => DicomSource::Bytes(bytes),
@@ -365,7 +407,7 @@ fn optional_bulk_source(
 
 /// `object[key]`: `None` when the object isn't an object or the member is absent, undefined or
 /// null. An exception thrown by a getter is the caller's error, never taken for "absent".
-fn get(object: &JsValue, key: &str) -> Result<Option<JsValue>, JsValue> {
+pub(crate) fn get(object: &JsValue, key: &str) -> Result<Option<JsValue>, JsValue> {
     if !object.is_object() && !object.is_function() {
         return Ok(None);
     }
@@ -382,7 +424,7 @@ fn get_bool(options: &JsValue, key: &str, default: bool) -> Result<bool, JsValue
     }
 }
 
-fn get_string(options: &JsValue, key: &str) -> Result<Option<String>, JsValue> {
+pub(crate) fn get_string(options: &JsValue, key: &str) -> Result<Option<String>, JsValue> {
     match get(options, key)? {
         None => Ok(None),
         Some(value) => value

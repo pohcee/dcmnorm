@@ -43,7 +43,6 @@ mod streaming_transcode;
 mod test_support;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
-#[cfg(not(target_arch = "wasm32"))]
 mod texture_export;
 mod types;
 mod volume;
@@ -117,11 +116,11 @@ pub use registration::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use render::write_dicom_video;
 pub use render::{
-    read_dicom_file_for_frame, redact_dicom_pixels_to_transfer_syntax, render_all_dicom_frames,
-    render_all_dicom_video_frames, render_dicom_frame, render_dicom_frame_pixels,
-    render_dicom_frames, render_dicom_to_recompressed_object, try_extract_passthrough_jpeg_frame,
-    BoundingBox, BoxLength, OverlaySummary, RenderFrameOutput, RenderOutputFormat,
-    RenderPipelineOptions,
+    read_dicom_file_for_frame, read_dicom_reader_for_frame, redact_dicom_pixels_to_transfer_syntax,
+    render_all_dicom_frames, render_all_dicom_video_frames, render_dicom_frame,
+    render_dicom_frame_pixels, render_dicom_frames, render_dicom_to_recompressed_object,
+    try_extract_passthrough_jpeg_frame, BoundingBox, BoxLength, OverlaySummary, RenderFrameOutput,
+    RenderOutputFormat, RenderPipelineOptions,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use scp::{start_scp, DicomScp, ScpError, ScpHandlers, ScpOptions};
@@ -133,7 +132,6 @@ pub use spatial_registration::{
     read_spatial_registration, validate_spatial_registration, SpatialRegistrationError,
     DEFORMABLE_SPATIAL_REGISTRATION_SOP_CLASS_UID, SPATIAL_REGISTRATION_SOP_CLASS_UID,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub use texture_export::{
     pack_dicom_frame_stack_texture, pack_dicom_frame_texture, pack_dicom_rgb_frame_stack_texture,
     pack_dicom_rgb_frame_texture, pack_frame_stack_texture, pack_frame_texture,

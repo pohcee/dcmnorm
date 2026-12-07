@@ -1571,15 +1571,23 @@ fn frame_layout(metadata: &RenderMetadata) -> Result<(usize, usize), RenderError
         metadata.samples_per_pixel
     };
 
+    // In u64, then checked into usize: 65535 x 65535 x 3 samples overflow a 32-bit usize (wasm32).
     let samples_per_frame =
-        usize::from(metadata.rows) * usize::from(metadata.cols) * usize::from(samples_per_pixel);
+        u64::from(metadata.rows) * u64::from(metadata.cols) * u64::from(samples_per_pixel);
     let frame_len = match metadata.bits_allocated {
         1 => samples_per_frame.div_ceil(8),
         8 => samples_per_frame,
         16 => samples_per_frame * 2,
         other => return Err(RenderError::UnsupportedBitsAllocated(other)),
     };
-    Ok((samples_per_frame, frame_len))
+    let too_large = || RenderError::InvalidPixelDataLength {
+        expected: usize::MAX,
+        actual: 0,
+    };
+    Ok((
+        usize::try_from(samples_per_frame).map_err(|_| too_large())?,
+        usize::try_from(frame_len).map_err(|_| too_large())?,
+    ))
 }
 
 /// Read `path` for rendering just frame `frame_index`, without reading any other frame's pixel
@@ -1603,14 +1611,41 @@ pub fn read_dicom_file_for_frame(
     path: impl AsRef<std::path::Path>,
     frame_index: usize,
 ) -> Result<Option<DefaultDicomObject>, super::types::ReadError> {
-    use super::types::ReadError;
-    use std::io::{Read, Seek, SeekFrom};
-
     let _scope = perf::scope("render.read_dicom_file_for_frame");
-    let path = path.as_ref();
+    let mut file =
+        std::fs::File::open(path.as_ref()).map_err(|source| super::types::ReadError::Io {
+            source,
+            context: "opening file",
+        })?;
+    read_dicom_reader_for_frame(&mut file, frame_index)
+}
+
+/// [`read_dicom_file_for_frame`] over any seekable Part 10 source positioned at its preamble: a
+/// `File`, a `Cursor` over bytes, or a random-access source behind a `Read + Seek` adapter (a
+/// browser `Blob`). Reads the header up to PixelData, then seeks to and reads only
+/// `frame_index`'s bytes - nothing else of the pixel data. Same result, same `Ok(None)` cases.
+pub fn read_dicom_reader_for_frame<R: std::io::Read + std::io::Seek + ?Sized>(
+    source: &mut R,
+    frame_index: usize,
+) -> Result<Option<DefaultDicomObject>, super::types::ReadError> {
+    use super::types::ReadError;
+    use std::io::SeekFrom;
+
+    let io_error = |source, context| ReadError::Io { source, context };
+    let base = source
+        .stream_position()
+        .map_err(|e| io_error(e, "reading source position"))?;
+    let source_len = source
+        .seek(SeekFrom::End(0))
+        .map_err(|e| io_error(e, "reading source length"))?
+        .saturating_sub(base);
+    source
+        .seek(SeekFrom::Start(base))
+        .map_err(|e| io_error(e, "seeking to source start"))?;
+
     let Some((mut object, location)) = dcmnorm_object::OpenFileOptions::new()
         .read_preamble(dcmnorm_object::ReadPreamble::Always)
-        .open_file_until_pixel_data(path)?
+        .from_reader_until_pixel_data(std::io::BufReader::new(&mut *source))?
     else {
         return Ok(None);
     };
@@ -1624,32 +1659,34 @@ pub fn read_dicom_file_for_frame(
     let Ok((_, frame_len)) = frame_layout(&metadata) else {
         return Ok(None);
     };
-    let start = frame_index * frame_len;
-    let end = start + frame_len;
+    let Some((start, end)) = frame_index
+        .checked_mul(frame_len)
+        .and_then(|start| Some((start, start.checked_add(frame_len)?)))
+    else {
+        return Ok(None);
+    };
     let length = location.length as usize;
     if end > length {
         return Ok(None);
     }
 
-    let io_error = |source, context| ReadError::Io { source, context };
-    let mut file = std::fs::File::open(path).map_err(|e| io_error(e, "opening file"))?;
-    let file_len = file
-        .metadata()
-        .map_err(|e| io_error(e, "reading file metadata"))?
-        .len();
-    if location.offset + u64::from(location.length) > file_len {
+    if location.offset + u64::from(location.length) > source_len {
         // A full read would fail on the truncated value - let it, so the error is the same.
         return Ok(None);
     }
-    file.seek(SeekFrom::Start(location.offset + start as u64))
+    source
+        .seek(SeekFrom::Start(base + location.offset + start as u64))
         .map_err(|e| io_error(e, "seeking to frame"))?;
 
     // Same value shapes the parser produces for a full read: OB/UN -> U8 of `length` bytes,
     // OW -> U16 of `length / 2` words decoded with the transfer syntax's byte order.
     let value = match location.vr {
         VR::OB | VR::UN => {
-            let mut bytes = vec![0u8; length];
-            file.read_exact(&mut bytes[start..end])
+            let Some(mut bytes) = zeroed_vec::<u8>(length) else {
+                return Ok(None);
+            };
+            source
+                .read_exact(&mut bytes[start..end])
                 .map_err(|e| io_error(e, "reading frame"))?;
             PrimitiveValue::U8(bytes.into())
         }
@@ -1657,9 +1694,12 @@ pub fn read_dicom_file_for_frame(
             let big_endian = normalize_transfer_syntax_uid(object.meta().transfer_syntax())
                 == "1.2.840.10008.1.2.2";
             let mut frame = vec![0u8; frame_len];
-            file.read_exact(&mut frame)
+            source
+                .read_exact(&mut frame)
                 .map_err(|e| io_error(e, "reading frame"))?;
-            let mut words = vec![0u16; length / 2];
+            let Some(mut words) = zeroed_vec::<u16>(length / 2) else {
+                return Ok(None);
+            };
             for (word, pair) in words[start / 2..end / 2]
                 .iter_mut()
                 .zip(frame.chunks_exact(2))
@@ -1679,6 +1719,31 @@ pub fn read_dicom_file_for_frame(
     Ok(Some(object))
 }
 
+/// Integers whose all-zero bit pattern is a valid value (what `zeroed_vec` hands out).
+trait ZeroIsValid: Copy {}
+impl ZeroIsValid for u8 {}
+impl ZeroIsValid for u16 {}
+
+/// `vec![0; len]` - a zeroed allocation the OS maps lazily, so untouched frames cost no memory -
+/// or `None` when the allocation fails (a multi-gigabyte PixelData in wasm32's 4 GiB address
+/// space) instead of aborting; the caller then falls back to the full read and its error.
+fn zeroed_vec<T: ZeroIsValid>(len: usize) -> Option<Vec<T>> {
+    let layout = std::alloc::Layout::array::<T>(len).ok()?;
+    if layout.size() == 0 {
+        return Some(Vec::new());
+    }
+    // SAFETY: `layout` has a non-zero size; all-zero bytes are a valid `T` (`ZeroIsValid`); the
+    // pointer comes from the global allocator with exactly the layout of a `Vec<T>` whose
+    // capacity is `len`, and all `len` elements are initialized (zeroed).
+    unsafe {
+        let ptr = std::alloc::alloc_zeroed(layout).cast::<T>();
+        if ptr.is_null() {
+            return None;
+        }
+        Some(Vec::from_raw_parts(ptr, len, len))
+    }
+}
+
 fn get_frame_bytes(
     object: &DefaultDicomObject,
     metadata: &RenderMetadata,
@@ -1690,8 +1755,14 @@ fn get_frame_bytes(
         .map_err(|_| RenderError::MissingImageAttribute("PixelData"))?;
 
     let (samples_per_frame, frame_len) = frame_layout(metadata)?;
-    let start = frame_index * frame_len;
-    let expected = (frame_index + 1) * frame_len;
+    let expected = frame_index
+        .checked_add(1)
+        .and_then(|frames| frames.checked_mul(frame_len))
+        .ok_or(RenderError::InvalidFrameIndex {
+            requested: frame_index,
+            number_of_frames: metadata.number_of_frames,
+        })?;
+    let start = expected - frame_len;
 
     match (metadata.bits_allocated, pixel_data.value()) {
         (1 | 8, Value::Primitive(PrimitiveValue::U8(values))) => {

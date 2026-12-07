@@ -17,6 +17,7 @@ use std::io::{self, Write};
 
 use flate2::write::GzEncoder;
 use flate2::Compression;
+#[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 use serde_json::json;
 
@@ -300,32 +301,44 @@ fn sample_stats(raw: &[f32]) -> SampleStats {
 
 /// `sample_stats` over several buffers taken as one (the frames of a stack), without
 /// concatenating them first.
+#[allow(clippy::let_and_return)] // one `let` per target
 fn sample_stats_parts(parts: &[&[f32]]) -> SampleStats {
     let identity = || SampleStats {
         min: f64::INFINITY,
         max: f64::NEG_INFINITY,
         all_integral: true,
     };
-    parts
+    let chunk_stats = |chunk: &[f32]| {
+        let mut stats = identity();
+        for &sample in chunk {
+            let value = sample as f64;
+            stats.min = stats.min.min(value);
+            stats.max = stats.max.max(value);
+            if stats.all_integral && (value - value.round()).abs() > 1e-4 {
+                stats.all_integral = false;
+            }
+        }
+        stats
+    };
+    let combine = |a: SampleStats, b: SampleStats| SampleStats {
+        min: a.min.min(b.min),
+        max: a.max.max(b.max),
+        all_integral: a.all_integral && b.all_integral,
+    };
+    // min/max/and are exact and order-independent, so the serial wasm pass gives the same result.
+    #[cfg(not(target_arch = "wasm32"))]
+    let stats = parts
         .par_iter()
         .flat_map(|part| part.par_chunks(PAR_CHUNK_SAMPLES))
-        .map(|chunk| {
-            let mut stats = identity();
-            for &sample in chunk {
-                let value = sample as f64;
-                stats.min = stats.min.min(value);
-                stats.max = stats.max.max(value);
-                if stats.all_integral && (value - value.round()).abs() > 1e-4 {
-                    stats.all_integral = false;
-                }
-            }
-            stats
-        })
-        .reduce(identity, |a, b| SampleStats {
-            min: a.min.min(b.min),
-            max: a.max.max(b.max),
-            all_integral: a.all_integral && b.all_integral,
-        })
+        .map(chunk_stats)
+        .reduce(identity, combine);
+    #[cfg(target_arch = "wasm32")]
+    let stats = parts
+        .iter()
+        .flat_map(|part| part.chunks(PAR_CHUNK_SAMPLES))
+        .map(chunk_stats)
+        .fold(identity(), combine);
+    stats
 }
 
 /// Encodes every sample of `parts` (in order) to 2 little-endian bytes, in parallel chunks, into
@@ -337,13 +350,19 @@ fn encode_u16_le_parts(parts: &[&[f32]], encode: impl Fn(f32) -> [u8; 2] + Sync)
     for part in parts {
         let (out, tail) = rest.split_at_mut(part.len() * 2);
         rest = tail;
+        let encode_chunk = |(out, samples): (&mut [u8], &[f32])| {
+            for (dst, &sample) in out.chunks_exact_mut(2).zip(samples) {
+                dst.copy_from_slice(&encode(sample));
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
         out.par_chunks_mut(PAR_CHUNK_SAMPLES * 2)
             .zip(part.par_chunks(PAR_CHUNK_SAMPLES))
-            .for_each(|(out, samples)| {
-                for (dst, &sample) in out.chunks_exact_mut(2).zip(samples) {
-                    dst.copy_from_slice(&encode(sample));
-                }
-            });
+            .for_each(encode_chunk);
+        #[cfg(target_arch = "wasm32")]
+        out.chunks_mut(PAR_CHUNK_SAMPLES * 2)
+            .zip(part.chunks(PAR_CHUNK_SAMPLES))
+            .for_each(encode_chunk);
     }
     bytes
 }
