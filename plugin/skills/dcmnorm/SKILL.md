@@ -302,7 +302,7 @@ dcmtalk movescu pacs.example.com:11112 MY_STORE_AE 1.2.840.113619.2.55.3.6046881
 
 Retrieve one series (`--level SERIES --series-uid <UID>`) or specific instances (`--level IMAGE --series-uid <UID> --sop-uid <UID> [--sop-uid <UID> ...]`) of that study instead of the whole thing.
 
-Run a temporary receiver to capture what a peer sends (a storescp), e.g. to inspect what a modality/PACS is actually transmitting — instances land under `--cache-path` as `S_<StudyInstanceUID>/<Modality>_<SOPInstanceUID>.dcm`, ready for `dcmnorm` to inspect:
+Run a temporary receiver to capture what a peer sends (a storescp), e.g. to inspect what a modality/PACS is actually transmitting — instances land under `--cache-path` as `S_<StudyInstanceUID>/<Modality>_<SOPInstanceUID>.dcm` (unsafe characters in those values become `_`, a changed UID gets a short hash suffix; the file itself is stored as received), ready for `dcmnorm` to inspect:
 
 ```bash
 dcmtalk storescp 11112 --ae-title MY_STORE_AE --cache-path ./received --verbose

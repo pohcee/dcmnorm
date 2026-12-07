@@ -2338,7 +2338,8 @@ impl DicomServerHandle {
 /// Starts a DICOM SCP (association acceptor) on `port` (0 picks an ephemeral port - see the
 /// returned handle's `local_port`), answering C-ECHO, C-STORE, C-FIND, and C-MOVE. C-ECHO and
 /// C-STORE are handled entirely natively (C-STORE writes each received instance under
-/// `cache_path` as `S_<StudyInstanceUID>/<Modality>_<SOPInstanceUID>.dcm`); C-FIND, C-MOVE, and
+/// `cache_path` as `S_<StudyInstanceUID>/<Modality>_<SOPInstanceUID>.dcm`, characters that aren't
+/// file-name safe replaced by `_` and a changed UID suffixed with a short hash); C-FIND, C-MOVE, and
 /// "association complete" (fired once per association that stored at least one instance) are
 /// delegated to the given Python callables:
 ///

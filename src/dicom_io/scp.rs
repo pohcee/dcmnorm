@@ -69,8 +69,9 @@ pub trait ScpHandlers: Send + Sync {
     fn on_move(&self, study_instance_uid: &str, move_destination_ae: &str) -> Result<bool, String>;
 
     /// Called once per association, when it ends (cleanly or otherwise), if any C-STORE
-    /// happened during it - maps each StudyInstanceUID to the on-disk paths of every instance
-    /// stored for it during this association.
+    /// happened during it - maps each StudyInstanceUID (as received, not the possibly sanitized
+    /// directory name) to the on-disk paths of every instance stored for it during this
+    /// association.
     fn on_association_complete(&self, stored_instances_by_study: &HashMap<String, Vec<String>>);
 }
 
@@ -183,7 +184,12 @@ impl DicomScp {
 /// Starts listening on `port` (0 binds an ephemeral port - see [`DicomScp::local_port`]),
 /// accepting DICOM associations and dispatching C-ECHO/C-STORE/C-FIND/C-MOVE requests.
 /// C-STORE'd instances are written under `cache_path` as
-/// `S_<StudyInstanceUID>/<Modality>_<SOPInstanceUID>.dcm`. Accepts every proposed presentation
+/// `S_<StudyInstanceUID>/<Modality>_<SOPInstanceUID>.dcm` (a missing or empty Modality is `UN`).
+/// The data set is always stored as received; only the name is made file-name safe: characters
+/// outside `[A-Za-z0-9._-]` become `_`, runs of `..` become `_`, each part is cut to 128
+/// characters, and a UID that had to be changed gets `_<8 hex digits>` (FNV-1a of the original)
+/// appended so different UIDs can't share a name (e.g. Modality `CT\PT` -> `CT_PT`, SOP Instance
+/// UID `1.2..3` -> `1.2_3_<hash>`). Accepts every proposed presentation
 /// context regardless of abstract syntax (`ServerAssociationOptions::promiscuous`), matching a
 /// permissive "accept anything a real sender proposes" SCP rather than a curated allow-list; a
 /// C-FIND whose SOP class is not in [`ScpOptions::find_sop_classes`] is refused per message
@@ -720,27 +726,79 @@ impl Drop for ScpTempFile {
     }
 }
 
-fn validate_scp_path_component<'a>(
-    value: &'a str,
-    label: &str,
-    allow_empty: bool,
-) -> Result<&'a str, String> {
-    if value.is_empty() {
-        if allow_empty {
-            return Ok(value);
+/// Longest a sanitized path component may be before the collision hash is appended.
+const SCP_PATH_COMPONENT_MAX_LEN: usize = 128;
+/// Longest the Modality part of a stored file name may be, so the whole name
+/// (`<modality>_<sop>_<hash>.dcm`, at most 64 + 1 + 128 + 9 + 4 = 206 bytes) fits the usual
+/// 255-byte file-name limit.
+const SCP_MODALITY_NAME_MAX_LEN: usize = 64;
+
+/// The file name of a stored instance from its received Modality and the already sanitized SOP
+/// Instance UID: a missing or empty Modality is `UN`, a long one is cut to
+/// [`SCP_MODALITY_NAME_MAX_LEN`].
+fn scp_instance_file_name(modality: &str, sop_name: &str) -> String {
+    let mut modality_name = scp_safe_path_component(modality, false);
+    if modality_name.is_empty() {
+        modality_name = "UN".to_owned();
+    }
+    // ASCII only by now, so cutting by bytes is cutting by characters; a cut can't leave "..":
+    // the component has no dot runs and is followed by '_'.
+    modality_name.truncate(SCP_MODALITY_NAME_MAX_LEN);
+    format!("{modality_name}_{sop_name}.dcm")
+}
+
+/// 32-bit FNV-1a, used only to give a sanitized UID a short, stable disambiguating suffix.
+fn fnv1a_32(bytes: &[u8]) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for &b in bytes {
+        hash ^= u32::from(b);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
+}
+
+/// Turns a received value (Modality, StudyInstanceUID, SOPInstanceUID) into a file-name safe
+/// path component. Only the name is affected: the stored data set keeps the value as received.
+///
+/// Leading/trailing whitespace and NUL padding are trimmed; every character outside
+/// `[A-Za-z0-9._-]` becomes `_`; every run of two or more dots becomes `_` (so the result can
+/// never be `.`, `..` or contain `..`); a lone `.` becomes `_`; the result is cut to
+/// [`SCP_PATH_COMPONENT_MAX_LEN`] characters. When `hash_if_changed` is set and any of that
+/// changed the (trimmed) value, `_` plus the first 8 hex digits of its FNV-1a hash are appended,
+/// so two UIDs that differ only in unsafe characters cannot share a name. An empty (after
+/// trimming) value yields an empty string; the caller decides what that means.
+pub(super) fn scp_safe_path_component(value: &str, hash_if_changed: bool) -> String {
+    let trimmed = value.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+    let mut out = String::with_capacity(trimmed.len().min(SCP_PATH_COMPONENT_MAX_LEN + 9));
+    let mut dots = 0usize;
+    let flush_dots = |out: &mut String, dots: usize| match dots {
+        0 => {}
+        1 => out.push('.'),
+        _ => out.push('_'),
+    };
+    for c in trimmed.chars() {
+        if c == '.' {
+            dots += 1;
+            continue;
         }
-        return Err(format!("empty {label} in received C-STORE dataset"));
+        flush_dots(&mut out, dots);
+        dots = 0;
+        out.push(if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+            c
+        } else {
+            '_'
+        });
     }
-    if value == "."
-        || value == ".."
-        || value.contains("..")
-        || !value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-    {
-        return Err(format!("unsafe {label} for filesystem path: {value:?}"));
+    flush_dots(&mut out, dots);
+    if out == "." {
+        out = "_".to_owned();
     }
-    Ok(value)
+    // Every character is ASCII by now, so truncating by bytes is truncating by characters.
+    out.truncate(SCP_PATH_COMPONENT_MAX_LEN);
+    if hash_if_changed && out != trimmed {
+        out.push_str(&format!("_{:08x}", fnv1a_32(trimmed.as_bytes())));
+    }
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -903,15 +961,31 @@ fn receive_and_store_dataset(
         )
     });
 
-    validate_scp_path_component(&study_instance_uid, "StudyInstanceUID", true)
-        .map_err(StoreReceiveError::Processing)?;
-    validate_scp_path_component(affected_sop_instance_uid, "AffectedSOPInstanceUID", false)
-        .map_err(StoreReceiveError::Processing)?;
-    validate_scp_path_component(&modality, "Modality", false)
-        .map_err(StoreReceiveError::Processing)?;
+    // The values only shape the file name; the data set was written as received. A value that
+    // isn't file-name safe (multi-valued `CT\PT`, `SR DOC`, `1.2..3`, ...) is mapped to a safe
+    // name instead of refusing the instance (see `scp_safe_path_component`).
+    let sop_name = scp_safe_path_component(affected_sop_instance_uid, true);
+    if sop_name.is_empty() {
+        return Err(StoreReceiveError::Processing(
+            "empty AffectedSOPInstanceUID in C-STORE-RQ".to_owned(),
+        ));
+    }
+    let study_name = scp_safe_path_component(&study_instance_uid, true);
+    let file_name = scp_instance_file_name(&modality, &sop_name);
 
-    let study_dir = cache_path.join(format!("S_{study_instance_uid}"));
-    let file_path = study_dir.join(format!("{modality}_{affected_sop_instance_uid}.dcm"));
+    let study_dir = cache_path.join(format!("S_{study_name}"));
+    let file_path = study_dir.join(&file_name);
+    if sop_name != affected_sop_instance_uid
+        || study_name != study_instance_uid
+        || file_name != format!("{modality}_{affected_sop_instance_uid}.dcm")
+    {
+        log_event(logger, || {
+            format!(
+                "SOP instance {affected_sop_instance_uid}: Modality/UID not file-name safe, storing as {}",
+                file_path.display()
+            )
+        });
+    }
     if study_dir.parent() != Some(cache_path) || file_path.parent() != Some(study_dir.as_path()) {
         return Err(StoreReceiveError::Processing(
             "resolved storage path escapes cache directory".to_owned(),
@@ -1290,4 +1364,119 @@ fn handle_move(
         DataElement::new(tags::STATUS, VR::US, dicom_value!(U16, [status])),
     ]);
     send_command(association, pc_id, &response)
+}
+
+#[cfg(test)]
+mod path_component_tests {
+    use super::{scp_instance_file_name, scp_safe_path_component, SCP_PATH_COMPONENT_MAX_LEN};
+
+    fn is_safe(name: &str) -> bool {
+        !name.is_empty()
+            && name != "."
+            && name != ".."
+            && !name.contains("..")
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    }
+
+    #[test]
+    fn safe_values_are_unchanged() {
+        for v in ["CT", "MR", "1.2.840.10008.5.1.4.1.1.2", "a-b_c.1"] {
+            assert_eq!(scp_safe_path_component(v, true), v);
+            assert_eq!(scp_safe_path_component(v, false), v);
+        }
+        // Padding is trimmed without counting as a change.
+        assert_eq!(scp_safe_path_component(" 1.2.3\0", true), "1.2.3");
+        assert_eq!(scp_safe_path_component("CT ", false), "CT");
+    }
+
+    #[test]
+    fn modality_values_are_mapped_without_hash() {
+        assert_eq!(scp_safe_path_component("CT\\PT", false), "CT_PT");
+        assert_eq!(scp_safe_path_component("SR DOC", false), "SR_DOC");
+        assert_eq!(scp_safe_path_component("CR/DX", false), "CR_DX");
+        assert_eq!(scp_safe_path_component("../x", false), "__x");
+        assert_eq!(scp_safe_path_component("..", false), "_");
+        assert_eq!(scp_safe_path_component(".", false), "_");
+        assert_eq!(scp_safe_path_component("...", false), "_");
+        assert_eq!(scp_safe_path_component("ÜS", false), "_S");
+        // Empty (or blank) is left to the caller, which uses UN for Modality.
+        assert_eq!(scp_safe_path_component("", false), "");
+        assert_eq!(scp_safe_path_component("  ", false), "");
+    }
+
+    #[test]
+    fn changed_uids_get_a_stable_hash_suffix() {
+        let a = scp_safe_path_component("1.2..3", true);
+        assert!(a.starts_with("1.2_3_"), "{a}");
+        assert_eq!(a.len(), "1.2_3_".len() + 8);
+        assert!(a["1.2_3_".len()..].chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(a, scp_safe_path_component("1.2..3", true));
+        assert!(is_safe(&a));
+
+        let t = scp_safe_path_component("../x", true);
+        assert!(t.starts_with("__x_") && is_safe(&t), "{t}");
+
+        let u = scp_safe_path_component("1.2.3.\u{e9}", true);
+        assert!(u.starts_with("1.2.3._") && is_safe(&u), "{u}");
+    }
+
+    #[test]
+    fn uids_differing_only_in_unsafe_characters_do_not_collide() {
+        let names = [
+            scp_safe_path_component("1.2/3", true),
+            scp_safe_path_component("1.2\\3", true),
+            scp_safe_path_component("1.2 3", true),
+            scp_safe_path_component("1.2_3", true),
+            scp_safe_path_component("1.2..3", true),
+            scp_safe_path_component("1.2...3", true),
+        ];
+        for (i, a) in names.iter().enumerate() {
+            assert!(is_safe(a), "{a}");
+            for b in &names[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn long_values_are_bounded() {
+        let long_uid = "1.".repeat(200) + "9";
+        let name = scp_safe_path_component(&long_uid, true);
+        assert_eq!(name.len(), SCP_PATH_COMPONENT_MAX_LEN + 9);
+        assert!(is_safe(&name), "{name}");
+        // Two long UIDs sharing the kept prefix still get different names.
+        let other = "1.".repeat(200) + "8";
+        assert_ne!(name, scp_safe_path_component(&other, true));
+
+        let long_modality = "X".repeat(500);
+        assert_eq!(
+            scp_safe_path_component(&long_modality, false).len(),
+            SCP_PATH_COMPONENT_MAX_LEN
+        );
+    }
+
+    #[test]
+    fn the_longest_file_and_directory_names_fit_255_bytes() {
+        let sop = scp_safe_path_component(&("1.".repeat(400) + "9"), true);
+        let file = scp_instance_file_name(&"M".repeat(500), &sop);
+        assert!(file.len() <= 255, "{} bytes", file.len());
+        assert!(file.starts_with(&format!("{}_", "M".repeat(64))));
+        let study = format!("S_{}", scp_safe_path_component(&"x/".repeat(400), true));
+        assert!(study.len() <= 255, "{} bytes", study.len());
+        assert_eq!(scp_instance_file_name(" ", "1.2"), "UN_1.2.dcm");
+    }
+
+    #[test]
+    fn truncation_never_leaves_a_double_dot() {
+        // A cut right after a kept '.' followed by the hash's '_' cannot form "..".
+        let v = format!(
+            "{}.{}",
+            "1".repeat(SCP_PATH_COMPONENT_MAX_LEN - 1),
+            "2".repeat(10)
+        );
+        let name = scp_safe_path_component(&v, true);
+        assert!(is_safe(&name), "{name}");
+    }
 }

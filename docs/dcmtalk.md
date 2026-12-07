@@ -66,7 +66,10 @@ dcmtalk movescu somepacs.example.com:11112 MY_STORE_AE 1.2.840.113619.2.55.3.604
 ### storescp: receive files
 
 Listens for inbound associations and writes C-STORE'd instances under `--cache-path` as
-`S_<StudyInstanceUID>/<Modality>_<SOPInstanceUID>.dcm`. C-FIND/C-MOVE requests are answered
+`S_<StudyInstanceUID>/<Modality>_<SOPInstanceUID>.dcm`. The instance is always stored as
+received; only the name is made file-name safe: characters outside `[A-Za-z0-9._-]` become `_`,
+`..` becomes `_`, an empty Modality is `UN`, and a UID that had to be changed gets `_<8 hex>` (a
+hash of the original) appended, e.g. Modality `CT\PT` -> `CT_PT`. C-FIND/C-MOVE requests are answered
 "unable to process" — this is a receive-only SCP, not a full PACS:
 
 ```bash

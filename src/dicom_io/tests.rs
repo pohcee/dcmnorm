@@ -299,6 +299,7 @@ use dcmnorm_object::InMemDicomObject;
 use serde_json::Value as JsonValue;
 
 use super::dimse::build_move_identifier;
+use super::scp::scp_safe_path_component;
 use super::{
     build_volume, detect_jpeg2000_backend_from_search_path, dicom_file_to_json, echo_scu, find_scu,
     kakadu_ffi_enabled, list_transfer_syntax_support, move_scu, pack_dicom_frame_stack_texture,
@@ -9673,7 +9674,8 @@ fn scp_rejects_invalid_storage_ts_at_startup_and_blocks_path_traversal() {
         "unknown storage_transfer_syntax should fail start_scp"
     );
 
-    // Path traversal attempt in Modality must be rejected with 0xC000 and write nothing outside cache_dir.
+    // A path traversal attempt in Modality is stored under a sanitized name inside cache_dir
+    // (never outside it), with the data set unchanged.
     let scp = start_scp(
         0,
         cache_dir.clone(),
@@ -9718,8 +9720,133 @@ fn scp_rejects_invalid_storage_ts_at_startup_and_blocks_path_traversal() {
     )
     .unwrap();
     assert_eq!(results.len(), 1);
-    assert_eq!(results[0].status, 0xC000);
+    assert_eq!(results[0].status, 0x0000);
     assert!(!dir.join(format!("evil_{sop_uid}.dcm")).exists());
+    let stored = cache_dir
+        .join("S_1.2.826.0.1.3680043.8.498.20002")
+        .join(format!("____evil_{sop_uid}.dcm"));
+    assert!(stored.exists(), "expected {}", stored.display());
+    let stored_obj = read_dicom_file(&stored).unwrap();
+    assert_eq!(
+        stored_obj
+            .element(tags::MODALITY)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "../../evil"
+    );
+
+    scp.stop();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn scp_stores_instances_whose_modality_and_uids_are_not_file_name_safe() {
+    let dir = unique_dimse_temp_dir("scp-unsafe-names");
+    let cache_dir = dir.join("cache");
+    fs::create_dir_all(&cache_dir).unwrap();
+    let scp = start_scp(
+        0,
+        cache_dir.clone(),
+        empty_test_scp_handlers(),
+        ScpOptions {
+            ae_title: "NAMES-SCP".to_owned(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let dest = format!("127.0.0.1:{}", scp.local_port());
+
+    // (SOP Instance UID, Study Instance UID, Modality) as a sender might really send them.
+    let cases = [
+        (
+            "1.2.826.0.1.3680043.8.498.20004..1",
+            "1.2.826.0.1.3680043.8.498.20004",
+            "CT\\PT",
+        ),
+        (
+            "1.2.826.0.1.3680043.8.498.20004.2",
+            "1.2.826.0.1.3680043.8.498.20004/x",
+            "SR DOC",
+        ),
+        (
+            "1.2.826.0.1.3680043.8.498.20004.3",
+            "1.2.826.0.1.3680043.8.498.20004",
+            "",
+        ),
+    ];
+    let mut files = Vec::new();
+    for (i, (sop, study, modality)) in cases.iter().enumerate() {
+        let (mut obj, _) = synthetic_multiframe_u16_dimse_object(sop, study, VR::OB, 8, 8, 1);
+        obj.put(DataElement::new(
+            tags::MODALITY,
+            VR::CS,
+            PrimitiveValue::from((*modality).to_owned()),
+        ));
+        let path = dir.join(format!("in{i}.dcm"));
+        write_dicom_file(&mut obj, &path).unwrap();
+        files.push(path);
+    }
+
+    let results = store_scu(
+        &dest,
+        &files,
+        StoreScuOptions {
+            calling_ae_title: "NAMES-SCU".to_owned(),
+            called_ae_title: Some("NAMES-SCP".to_owned()),
+            max_pdu_length: 16384,
+            never_transcode: true,
+            timeout: None,
+            on_log: None,
+            cancel: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(results.len(), cases.len());
+    for r in &results {
+        assert_eq!(r.status, 0x0000, "{r:?}");
+    }
+
+    let study_dir = cache_dir.join("S_1.2.826.0.1.3680043.8.498.20004");
+    let sop0 = scp_safe_path_component("1.2.826.0.1.3680043.8.498.20004..1", true);
+    assert!(sop0.starts_with("1.2.826.0.1.3680043.8.498.20004_1_"));
+    let expected = [
+        (study_dir.join(format!("CT_PT_{sop0}.dcm")), 0usize),
+        (
+            cache_dir
+                .join(format!(
+                    "S_{}",
+                    scp_safe_path_component("1.2.826.0.1.3680043.8.498.20004/x", true)
+                ))
+                .join("SR_DOC_1.2.826.0.1.3680043.8.498.20004.2.dcm"),
+            1,
+        ),
+        (
+            study_dir.join("UN_1.2.826.0.1.3680043.8.498.20004.3.dcm"),
+            2,
+        ),
+    ];
+    for (path, case) in &expected {
+        assert!(path.exists(), "expected {}", path.display());
+        assert_eq!(
+            path.parent().unwrap().parent().unwrap(),
+            cache_dir.as_path()
+        );
+        // The data set is stored exactly as sent: values unchanged.
+        let obj = read_dicom_file(path).unwrap();
+        let (sop, study, modality) = cases[*case];
+        let get = |tag| {
+            obj.element(tag)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .trim_end_matches(['\0', ' '])
+                .to_owned()
+        };
+        assert_eq!(get(tags::SOP_INSTANCE_UID), sop);
+        assert_eq!(get(tags::STUDY_INSTANCE_UID), study);
+        assert_eq!(get(tags::MODALITY), modality);
+    }
 
     scp.stop();
     let _ = fs::remove_dir_all(&dir);
