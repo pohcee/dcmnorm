@@ -895,9 +895,11 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "j2k"
-version = "0.14.0"
-source = "git+https://github.com/frames-sg/j2k?rev=703620579329a7a2e2d516d38627b112c25b2142#703620579329a7a2e2d516d38627b112c25b2142"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7fd6823c81101998d5d22c8b9032050a36394bba9f5a57711a7511ffcfa22690"
 dependencies = [
+ "bytemuck",
  "j2k-core",
  "j2k-native",
  "j2k-types",
@@ -908,16 +910,18 @@ dependencies = [
 
 [[package]]
 name = "j2k-codec-math"
-version = "0.14.0"
-source = "git+https://github.com/frames-sg/j2k?rev=703620579329a7a2e2d516d38627b112c25b2142#703620579329a7a2e2d516d38627b112c25b2142"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "36edb466964327dd7b6a881ae7994b20ee61725e3a53c40442d69a4b1b6d1e4a"
 dependencies = [
  "j2k-types",
 ]
 
 [[package]]
 name = "j2k-core"
-version = "0.14.0"
-source = "git+https://github.com/frames-sg/j2k?rev=703620579329a7a2e2d516d38627b112c25b2142#703620579329a7a2e2d516d38627b112c25b2142"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aeabb607a3f7d5addeb4962ad03341db9c3a2b9714d22e48874a28fb8d7e57b5"
 dependencies = [
  "libc",
  "thiserror 2.0.21",
@@ -926,8 +930,9 @@ dependencies = [
 
 [[package]]
 name = "j2k-native"
-version = "0.14.0"
-source = "git+https://github.com/frames-sg/j2k?rev=703620579329a7a2e2d516d38627b112c25b2142#703620579329a7a2e2d516d38627b112c25b2142"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d23bb5194ac84ec02422820fe929aedb44ce98e44a16fcfd6b722db29e2ece4c"
 dependencies = [
  "bytemuck",
  "fearless_simd",
@@ -940,13 +945,15 @@ dependencies = [
 
 [[package]]
 name = "j2k-profile"
-version = "0.14.0"
-source = "git+https://github.com/frames-sg/j2k?rev=703620579329a7a2e2d516d38627b112c25b2142#703620579329a7a2e2d516d38627b112c25b2142"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63c53b14c571b23ae00f40a1e8aba3922ade5ffc136c585c4462f7b2baddaa41"
 
 [[package]]
 name = "j2k-types"
-version = "0.14.0"
-source = "git+https://github.com/frames-sg/j2k?rev=703620579329a7a2e2d516d38627b112c25b2142#703620579329a7a2e2d516d38627b112c25b2142"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75b49d7aa2b189e6a6a721dd745ae1e527f0d7b249a65534b64d378ec04d92ed"
 
 [[package]]
 name = "jni"
@@ -1264,7 +1271,7 @@ dependencies = [
 [[package]]
 name = "moxcms"
 version = "0.9.2"
-source = "git+https://github.com/jpambrun/moxcms?branch=fix/mab-matrix-clamp#3fa5151b65f187e98c09fa7b1ccad3ca97e00541"
+source = "git+https://github.com/awxkee/moxcms?rev=f52679355b33f4c6c2e0c65c2881b51f521e68d2#f52679355b33f4c6c2e0c65c2881b51f521e68d2"
 dependencies = [
  "num-traits",
  "pxfm",
