@@ -361,7 +361,7 @@ dependencies = [
  "flate2",
  "image",
  "jxl-oxide",
- "moxcms 0.9.2",
+ "moxcms 0.9.3",
  "openjph-core",
  "rayon",
  "serde_json",
@@ -895,9 +895,11 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "j2k"
-version = "0.14.0"
-source = "git+https://github.com/frames-sg/j2k?rev=703620579329a7a2e2d516d38627b112c25b2142#703620579329a7a2e2d516d38627b112c25b2142"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7fd6823c81101998d5d22c8b9032050a36394bba9f5a57711a7511ffcfa22690"
 dependencies = [
+ "bytemuck",
  "j2k-core",
  "j2k-native",
  "j2k-types",
@@ -908,16 +910,18 @@ dependencies = [
 
 [[package]]
 name = "j2k-codec-math"
-version = "0.14.0"
-source = "git+https://github.com/frames-sg/j2k?rev=703620579329a7a2e2d516d38627b112c25b2142#703620579329a7a2e2d516d38627b112c25b2142"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "36edb466964327dd7b6a881ae7994b20ee61725e3a53c40442d69a4b1b6d1e4a"
 dependencies = [
  "j2k-types",
 ]
 
 [[package]]
 name = "j2k-core"
-version = "0.14.0"
-source = "git+https://github.com/frames-sg/j2k?rev=703620579329a7a2e2d516d38627b112c25b2142#703620579329a7a2e2d516d38627b112c25b2142"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aeabb607a3f7d5addeb4962ad03341db9c3a2b9714d22e48874a28fb8d7e57b5"
 dependencies = [
  "libc",
  "thiserror 2.0.21",
@@ -926,8 +930,9 @@ dependencies = [
 
 [[package]]
 name = "j2k-native"
-version = "0.14.0"
-source = "git+https://github.com/frames-sg/j2k?rev=703620579329a7a2e2d516d38627b112c25b2142#703620579329a7a2e2d516d38627b112c25b2142"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d23bb5194ac84ec02422820fe929aedb44ce98e44a16fcfd6b722db29e2ece4c"
 dependencies = [
  "bytemuck",
  "fearless_simd",
@@ -940,13 +945,15 @@ dependencies = [
 
 [[package]]
 name = "j2k-profile"
-version = "0.14.0"
-source = "git+https://github.com/frames-sg/j2k?rev=703620579329a7a2e2d516d38627b112c25b2142#703620579329a7a2e2d516d38627b112c25b2142"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63c53b14c571b23ae00f40a1e8aba3922ade5ffc136c585c4462f7b2baddaa41"
 
 [[package]]
 name = "j2k-types"
-version = "0.14.0"
-source = "git+https://github.com/frames-sg/j2k?rev=703620579329a7a2e2d516d38627b112c25b2142#703620579329a7a2e2d516d38627b112c25b2142"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75b49d7aa2b189e6a6a721dd745ae1e527f0d7b249a65534b64d378ec04d92ed"
 
 [[package]]
 name = "jni"
@@ -1258,16 +1265,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
 dependencies = [
  "num-traits",
- "pxfm",
+ "pxfm 0.1.30",
 ]
 
 [[package]]
 name = "moxcms"
-version = "0.9.2"
-source = "git+https://github.com/jpambrun/moxcms?branch=fix/mab-matrix-clamp#3fa5151b65f187e98c09fa7b1ccad3ca97e00541"
+version = "0.9.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f3bde630df94effd8757e7c27b9d9871141a5f79f1b39727c7ace2e47c5a0bf"
 dependencies = [
  "num-traits",
- "pxfm",
+ "pxfm 0.2.1",
 ]
 
 [[package]]
@@ -1429,6 +1437,12 @@ name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
+
+[[package]]
+name = "pxfm"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5688da11ccf90d77535f99e6ea6db13c1c8930cfd0f48a28e00127750724006d"
 
 [[package]]
 name = "pyo3"

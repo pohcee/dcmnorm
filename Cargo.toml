@@ -93,7 +93,7 @@ dcmnorm-transcode = { path = "crates/dcmnorm-transcode", version = "=0.26.0", de
 dcmnorm-jpeg2000 = { path = "crates/dcmnorm-jpeg2000", version = "=0.26.0" }
 dcmnorm-jpegls = { path = "crates/dcmnorm-jpegls", version = "=0.26.0", optional = true }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-moxcms = { version = "0.9", features = ["in_place"] }
+moxcms = "0.9.3"
 # float_roundtrip: parse JSON numbers to the exact f64 they were written from (FD values
 # round-trip through DICOM JSON bit for bit; the default parser can be off by one ulp).
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
@@ -148,12 +148,3 @@ cc = "1.2"
 # interval bug that caused periodic banding on mammography lossless JPEG - common in Hologic
 # C-View/tomosynthesis DICOM) and has since been fully absorbed as crates/dcmnorm-jpeg - see
 # that crate's README. No crates.io jpeg-decoder dependency or patch remains.
-
-# Temporary patches until upstream publishes crates.io releases containing our merged/submitted fixes:
-# - moxcms 0.9.2: awxkee/moxcms#226 (PCS Lab clamping for v4 mAB profiles)
-# - j2k 0.14.0: frames-sg/j2k#347..#352 (high-contrast reversible 5/3 exponent bump + decode/encode speedups)
-# Keeping version requirements in [dependencies] lets crates.io packaging succeed while workspace
-# builds (CLI, Node, Python, Java, WASM) pick up the patched revisions.
-[patch.crates-io]
-moxcms = { git = "https://github.com/jpambrun/moxcms", branch = "fix/mab-matrix-clamp" }
-j2k = { git = "https://github.com/frames-sg/j2k", rev = "703620579329a7a2e2d516d38627b112c25b2142" }

@@ -616,20 +616,30 @@ fn wsi_tiles_are_identical_to_their_frames_in_a_real_slide() {
         )
         .unwrap()
     };
-    let region = |x, y, w, h| WsiRenderOptions {
-        render: with_region(Region::new(x, y, w, h)),
+    let region = |x, y, w, h, apply_icc_profile| WsiRenderOptions {
+        render: RenderPipelineOptions {
+            apply_icc_profile,
+            ..with_region(Region::new(x, y, w, h))
+        },
         ..Default::default()
     };
-    // Tile (1, 2) = frame 2 * 16 + 1.
-    let stitched = wsi_raw(&[&object], &region(240, 480, 240, 240));
+    // Tile (1, 2) = frame 2 * 16 + 1. With ICC disabled on the stitcher, tiles match raw frame
+    // renders byte for byte; with ICC enabled, the OpticalPathSequence Lab LUT profile applies.
+    let stitched = wsi_raw(&[&object], &region(240, 480, 240, 240, false));
     assert_eq!(stitched.tiles_decoded, 1);
     assert_eq!(stitched.frame.bytes, frame_pixels(33).bytes);
+    let color_managed = wsi_raw(&[&object], &region(240, 480, 240, 240, true));
+    assert_eq!(color_managed.tiles_decoded, 1);
+    assert_ne!(
+        color_managed.frame.bytes, stitched.frame.bytes,
+        "wsi.dcm OpticalPathSequence Lab LUT ICC profile should be applied"
+    );
     // The partial last column of row 0 (frame 15): only its first 10 columns are in the slide.
-    let edge = wsi_raw(&[&object], &region(3600, 0, 50, 240));
+    let edge = wsi_raw(&[&object], &region(3600, 0, 50, 240, false));
     assert_eq!((edge.frame.width, edge.frame.height), (10, 240));
     assert_eq!(edge.frame.bytes, crop(&frame_pixels(15), 0, 0, 10, 240));
     // A region straddling four tiles matches the four frames' corners.
-    let quad = wsi_raw(&[&object], &region(230, 230, 20, 20));
+    let quad = wsi_raw(&[&object], &region(230, 230, 20, 20, false));
     assert_eq!(quad.tiles_decoded, 4);
     assert_eq!(pixel(&quad.frame, 0, 0), pixel(&frame_pixels(0), 230, 230));
     assert_eq!(pixel(&quad.frame, 19, 0), pixel(&frame_pixels(1), 9, 230));

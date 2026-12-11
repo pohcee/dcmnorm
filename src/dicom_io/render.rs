@@ -971,8 +971,22 @@ fn apply_embedded_icc_profile(object: &DefaultDicomObject, rgb_bytes: &mut [u8])
     let _ = transform.transform(rgb_bytes);
 }
 
-pub(crate) type IccTransform =
-    std::sync::Arc<dyn moxcms::InPlaceTransformExecutor<u8> + Send + Sync>;
+pub(crate) struct IccTransform(std::sync::Arc<moxcms::Transform8BitExecutor>);
+
+impl IccTransform {
+    pub(crate) fn transform(&self, rgb_bytes: &mut [u8]) -> Result<(), moxcms::CmsError> {
+        // Transform in fixed chunks so LUT and Lab PCS profiles (which moxcms does not
+        // support via `create_in_place_transform_8bit`) work without allocating a
+        // full-frame copy.
+        let mut scratch = [0u8; 4096 * 3];
+        for chunk in rgb_bytes.chunks_mut(scratch.len()) {
+            let dst = &mut scratch[..chunk.len()];
+            self.0.transform(chunk, dst)?;
+            chunk.copy_from_slice(dst);
+        }
+        Ok(())
+    }
+}
 
 /// An in-place 8-bit RGB transform from an ICC profile to sRGB (perceptual intent), or `None`
 /// when the profile can't be parsed or transformed - the same rules as the embedded top-level
@@ -991,15 +1005,17 @@ pub(crate) fn icc_profile_to_srgb_transform(icc_profile_bytes: &[u8]) -> Option<
     let output_profile = ColorProfile::new_srgb();
 
     input_profile
-        .create_in_place_transform_8bit(
+        .create_transform_8bit(
             Layout::Rgb,
             &output_profile,
+            Layout::Rgb,
             TransformOptions {
                 rendering_intent: RenderingIntent::Perceptual,
                 ..Default::default()
             },
         )
         .ok()
+        .map(IccTransform)
 }
 
 fn read_icc_profile_bytes(object: &DefaultDicomObject) -> Option<Vec<u8>> {
@@ -2898,6 +2914,80 @@ mod tests {
         assert!((pixels[3] as i16 - 128).abs() <= 2);
         assert!((pixels[4] as i16 - 128).abs() <= 2);
         assert!((pixels[5] as i16 - 128).abs() <= 2);
+    }
+
+    #[test]
+    fn applies_embedded_v4_mab_lab_icc_profile_with_clamped_pcs() {
+        use super::apply_embedded_icc_profile;
+        use moxcms::{
+            ColorProfile, DataColorSpace, LutMultidimensionalType, LutWarehouse, Matrix3d,
+            ProfileClass, ToneReprCurve, Vector3d,
+        };
+
+        let identity = || {
+            vec![
+                ToneReprCurve::Lut(vec![0, 65535]),
+                ToneReprCurve::Lut(vec![0, 65535]),
+                ToneReprCurve::Lut(vec![0, 65535]),
+            ]
+        };
+        let mab = LutMultidimensionalType {
+            num_input_channels: 3,
+            num_output_channels: 3,
+            grid_points: [0; 16],
+            clut: None,
+            a_curves: vec![],
+            m_curves: identity(),
+            b_curves: identity(),
+            // Maps (0.542, 0.013, 0.791) -> (0.013, 1.396, -0.024).
+            matrix: Matrix3d {
+                v: [
+                    [0.0, 1.0, 0.0],
+                    [1.690308, -1.690308, 0.0],
+                    [0.0, 0.676102, -0.676102],
+                ],
+            },
+            bias: Vector3d {
+                v: [0.0, 0.501999, 0.501999],
+            },
+        };
+
+        let mut src = ColorProfile::new_srgb();
+        src.profile_class = ProfileClass::InputDevice;
+        src.color_space = DataColorSpace::Rgb;
+        src.pcs = DataColorSpace::Lab;
+        src.lut_a_to_b_perceptual = Some(LutWarehouse::Multidimensional(mab));
+        src.red_colorant = Default::default();
+        src.green_colorant = Default::default();
+        src.blue_colorant = Default::default();
+        src.red_trc = None;
+        src.green_trc = None;
+        src.blue_trc = None;
+        src.cicp = None;
+
+        let icc_bytes = src.encode().expect("v4 mAB Lab profile should encode");
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("test")
+            .join("files")
+            .join("dx.dcm");
+        let mut object = read_dicom_file(&fixture).expect("fixture should be readable");
+        object.put(DataElement::new(
+            tags::ICC_PROFILE,
+            VR::OB,
+            PrimitiveValue::from(icc_bytes),
+        ));
+
+        let mut pixels = vec![138u8, 3, 202];
+        apply_embedded_icc_profile(&object, &mut pixels);
+
+        assert!(
+            pixels[0] <= 10,
+            "expected near-zero red from clamped Lab PCS, got {pixels:?}"
+        );
+        assert!(
+            (185..=215).contains(&pixels[2]),
+            "expected blue near 200, got {pixels:?}"
+        );
     }
 
     #[test]
