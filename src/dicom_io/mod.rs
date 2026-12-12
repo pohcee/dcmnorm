@@ -130,7 +130,7 @@ pub use render::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use scp::{
     find_outcome_from_json, find_request_json, start_scp, DicomScp, FindJsonNaming, FindOutcome,
-    FindRequest, ScpError, ScpHandlers, ScpOptions,
+    FindRequest, FindRequestEnded, ScpError, ScpHandlers, ScpOptions,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use secondary_capture::{write_reformatted_dicom_slice, SecondaryCaptureError, SliceGeometry};

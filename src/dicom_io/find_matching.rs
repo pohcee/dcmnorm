@@ -180,9 +180,15 @@ fn validate_object(query: &InMemDicomObject, prefix: &str) -> Result<(), FindMat
         if value.is_empty() || value == "*" {
             continue;
         }
+        let half_of_combined_range = DATE_TIME_PAIRS.iter().any(|(date_tag, time_tag)| {
+            *time_tag == tag
+                && value.contains('-')
+                && key_text(query, *date_tag).is_some_and(|date| date.contains('-'))
+        });
         let checked = match element.vr() {
             VR::DA => date_range(&value).map(drop),
-            VR::TM => time_range(&value).map(drop),
+            VR::TM if half_of_combined_range => time_range(&value).map(drop),
+            VR::TM => standalone_time_range(&value).map(drop),
             VR::DT => datetime_range(&value).map(drop),
             _ => Ok(()),
         };
@@ -249,7 +255,7 @@ fn object_matches(
         // is no point in time at all.
         let candidate_date = candidate_text(candidate, *date_tag)
             .map(|value| normalize_date(&value))
-            .filter(|value| is_candidate_date(value));
+            .filter(|value| is_calendar_date(value));
         let candidate_time = candidate_text(candidate, *time_tag)
             .map(|value| normalize_time(&value))
             .filter(|value| is_candidate_time(value));
@@ -376,12 +382,13 @@ fn value_matches(
     match vr {
         VR::DA => {
             let range = date_range(key)?;
-            Ok(candidates
-                .iter()
-                .any(|value| !value.is_empty() && range.contains(&normalize_date(value))))
+            Ok(candidates.iter().any(|value| {
+                let value = normalize_date(value);
+                is_calendar_date(&value) && range.contains(&value)
+            }))
         }
         VR::TM => {
-            let range = time_range(key)?;
+            let range = standalone_time_range(key)?;
             Ok(candidates.iter().any(|value| {
                 let value = normalize_time(value);
                 is_candidate_time(&value) && range.contains_time(&value)
@@ -391,8 +398,7 @@ fn value_matches(
             let range = datetime_range(key)?;
             Ok(candidates.iter().any(|value| {
                 let value = normalize_datetime(value);
-                check_digits(&value, "date-time", &[4, 6, 8, 10, 12, 14]).is_ok()
-                    && range.contains_time(&value)
+                is_valid_datetime(&value) && range.contains_time(&value)
             }))
         }
         VR::UI => {
@@ -550,14 +556,54 @@ fn is_calendar_date(date: &str) -> bool {
     (1..=days).contains(&day)
 }
 
-/// A candidate DA value that can be compared (`YYYYMMDD` digits).
-fn is_candidate_date(date: &str) -> bool {
-    date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit())
-}
-
 /// A candidate TM value that can be compared (`HH`, `HHMM` or `HHMMSS`, optionally `.F...`).
 fn is_candidate_time(time: &str) -> bool {
-    check_digits(time, "time", &[2, 4, 6]).is_ok()
+    check_digits(time, "time", &[2, 4, 6]).is_ok() && is_clock_time(time)
+}
+
+/// Whether a (normalized, digit-checked) `HH[MM[SS[.F...]]]` names a time of day: hours to 23, minutes to 59,
+/// seconds to 60 (a leap second).
+fn is_clock_time(time: &str) -> bool {
+    let digits = time.split('.').next().unwrap_or("");
+    let part = |at: usize| {
+        digits
+            .get(at..at + 2)
+            .map(|p| p.parse::<u32>().unwrap_or(u32::MAX))
+    };
+    part(0).is_none_or(|hours| hours <= 23)
+        && part(2).is_none_or(|minutes| minutes <= 59)
+        && part(4).is_none_or(|seconds| seconds <= 60)
+}
+
+/// Whether a (normalized, offset removed) `YYYY[MM[DD[HH[MM[SS[.F...]]]]]]` DT value is digit-only and names a
+/// real point in time, as far as it goes.
+fn is_valid_datetime(value: &str) -> bool {
+    if check_digits(value, "date-time", &[4, 6, 8, 10, 12, 14]).is_err() {
+        return false;
+    }
+    let digits = value.split('.').next().unwrap_or("");
+    if digits.len() >= 6 {
+        let month = digits[4..6].parse::<u32>().unwrap_or(0);
+        if !(1..=12).contains(&month) {
+            return false;
+        }
+    }
+    if digits.len() >= 8 && !is_calendar_date(&digits[..8]) {
+        return false;
+    }
+    digits.len() <= 8 || is_clock_time(&value[8..])
+}
+
+/// A reversed standalone range (end before start), compared on the shorter side's length like
+/// [`TextRange::contains_time`], so `10-1015` is not reversed and `1000-0900` is.
+fn is_reversed(range: &TextRange) -> bool {
+    match (&range.low, &range.high) {
+        (Some(low), Some(high)) => {
+            let n = low.len().min(high.len());
+            low.as_bytes()[..n] > high.as_bytes()[..n]
+        }
+        _ => false,
+    }
 }
 
 /// An inclusive range on comparable strings; `None` bounds are open.
@@ -644,6 +690,9 @@ fn time_range(key: &str) -> Result<TextRange, String> {
             .map(|value| {
                 let value = normalize_time(value);
                 check_digits(&value, "time (HHMMSS.FFFFFF)", &[2, 4, 6])?;
+                if !is_clock_time(&value) {
+                    return Err(format!("{value:?} is not a valid time of day"));
+                }
                 Ok(value)
             })
             .transpose()
@@ -654,23 +703,51 @@ fn time_range(key: &str) -> Result<TextRange, String> {
     })
 }
 
+/// [`time_range`] for a TM key that is not half of a combined date-time range: its own bounds must be in order.
+/// (In a combined range only the full timestamps are ordered, so an overnight `2200-0600` stays valid there.)
+fn standalone_time_range(key: &str) -> Result<TextRange, String> {
+    let range = time_range(key)?;
+    if is_reversed(&range) {
+        return Err(format!("{key:?} is a reversed range (end before start)"));
+    }
+    Ok(range)
+}
+
+const DT_OFFSET_UNSUPPORTED: &str =
+    "UTC offsets are not supported in date-time keys; give the date-time without one";
+
 fn datetime_range(key: &str) -> Result<TextRange, String> {
-    // A DT range is split on the '-' between two values; an offset like -0500 would be
-    // ambiguous, so offsets are not supported in keys (they are ignored on candidates).
+    // A DT range is split on the '-' between two values, so a `-ZZXX` offset can't be told apart from a range's
+    // end: offsets are refused in keys, never dropped or read as a bound (they are ignored on candidates).
+    if key.contains('+') {
+        return Err(format!("{key:?}: {DT_OFFSET_UNSUPPORTED}"));
+    }
     let (low, high) = split_range(key)?;
     let bound = |value: Option<&str>| -> Result<Option<String>, String> {
         value
             .map(|value| {
-                let value = normalize_datetime(value);
-                check_digits(&value, "date-time", &[4, 6, 8, 10, 12, 14])?;
-                Ok(value)
+                check_digits(value, "date-time", &[4, 6, 8, 10, 12, 14])?;
+                if !is_valid_datetime(value) {
+                    return Err(format!("{value:?} is not a valid date-time"));
+                }
+                Ok(value.to_owned())
             })
             .transpose()
     };
-    Ok(TextRange {
+    let range = TextRange {
         low: bound(low)?,
         high: bound(high)?,
-    })
+    };
+    if is_reversed(&range) {
+        // `20261114090000-0500` reads as a range ending in the year 0500.
+        let looks_like_offset = matches!((&range.low, &range.high), (Some(low), Some(high)) if high.len() == 4 && low.len() > 4);
+        return Err(if looks_like_offset {
+            format!("{key:?}: {DT_OFFSET_UNSUPPORTED}")
+        } else {
+            format!("{key:?} is a reversed range (end before start)")
+        });
+    }
+    Ok(range)
 }
 
 /// C.2.2.2.5.1: `D1-D2` with `T1-T2` is the range from D1T1 to D2T2 (an open end stays open; a
@@ -769,7 +846,8 @@ pub fn prune_to_requested_keys(
 /// When the Identifier has a ScheduledProcedureStepSequence key (a Modality Worklist query), a
 /// candidate with several Scheduled Procedure Steps is matched step by step: each matching step
 /// is its own response, carrying that one step, since PS3.4 K.6 allows exactly one item in a
-/// worklist response's ScheduledProcedureStepSequence.
+/// worklist response's ScheduledProcedureStepSequence. A candidate with no Scheduled Procedure Step answers no
+/// such query.
 pub fn find_matches(
     identifier: &InMemDicomObject,
     candidates: &[InMemDicomObject],
@@ -781,10 +859,15 @@ pub fn find_matches(
         .is_some();
     let mut matches = Vec::new();
     for candidate in candidates {
-        let steps = candidate
+        let candidate_steps = candidate
             .get(tags::SCHEDULED_PROCEDURE_STEP_SEQUENCE)
-            .and_then(|element| element.items())
-            .filter(|items| split_steps && items.len() > 1);
+            .and_then(|element| element.items());
+        // A worklist response carries the one step it is for, so a record with no step answers nothing (a
+        // universal step key would otherwise pass it with an empty sequence).
+        if split_steps && candidate_steps.is_none_or(|items| items.is_empty()) {
+            continue;
+        }
+        let steps = candidate_steps.filter(|items| split_steps && items.len() > 1);
         let Some(steps) = steps else {
             if object_matches(identifier, candidate, options, "")? {
                 matches.push(prune_to_requested_keys(identifier, candidate));
@@ -1606,6 +1689,112 @@ mod tests {
         );
         // An overnight range stays valid.
         assert!(matches(&both("20261113-20261114", "2200-1000"), &ct()));
+    }
+
+    #[test]
+    fn a_malformed_candidate_date_never_matches_a_range() {
+        let from = query(
+            &[],
+            Some(&[(
+                tags::SCHEDULED_PROCEDURE_STEP_START_DATE,
+                VR::DA,
+                "20261101-",
+            )]),
+        );
+        let on = |date| worklist_item("DOE^JANE", "P1", "CT", "CT1", date, "093000");
+        assert!(matches(&from, &on("20261130")));
+        assert!(!matches(&from, &on("20261131")), "no 31 November");
+        assert!(!matches(&from, &on("2026113")), "too short");
+    }
+
+    #[test]
+    fn invalid_times_and_date_times_are_errors_even_with_no_candidates() {
+        let time = |value| {
+            query(
+                &[],
+                Some(&[(tags::SCHEDULED_PROCEDURE_STEP_START_TIME, VR::TM, value)]),
+            )
+        };
+        for bad in ["250000", "0960", "093061", "1000-0900", "24"] {
+            let error = find_matches(&time(bad), &[], &FindMatchOptions::default()).unwrap_err();
+            assert_eq!(
+                error.key, "ScheduledProcedureStepSequence>ScheduledProcedureStepStartTime",
+                "{bad}"
+            );
+        }
+        for good in ["235960", "0900-1000", "10-1015", "-0900", "0930-"] {
+            assert!(
+                find_matches(&time(good), &[], &FindMatchOptions::default()).is_ok(),
+                "{good}"
+            );
+        }
+        // A candidate time that is no time of day never matches.
+        let late = worklist_item("DOE^JANE", "P1", "CT", "CT1", "20261114", "250000");
+        assert!(!matches(&time("0000-2359"), &late));
+
+        let datetime = |value| query(&[(Tag(0x0040, 0xA120), VR::DT, value)], None);
+        for bad in [
+            "20260230",
+            "202613",
+            "20261114250000",
+            "20261115-20261114",
+            "20261114090000+0500",
+            "20261114090000-0500",
+        ] {
+            let error =
+                find_matches(&datetime(bad), &[], &FindMatchOptions::default()).unwrap_err();
+            assert_eq!(error.key, "DateTime", "{bad}");
+        }
+        let offset = find_matches(
+            &datetime("20261114090000-0500"),
+            &[],
+            &FindMatchOptions::default(),
+        )
+        .unwrap_err();
+        assert!(offset.message.contains("UTC offsets"), "{}", offset.message);
+        for good in [
+            "2026",
+            "20261114-20261115",
+            "202611140900-",
+            "-20261114093000.5",
+        ] {
+            assert!(
+                find_matches(&datetime(good), &[], &FindMatchOptions::default()).is_ok(),
+                "{good}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_worklist_record_with_no_scheduled_step_answers_no_worklist_query() {
+        let identifier = query(
+            &[(tags::PATIENT_ID, VR::LO, "")],
+            Some(&[(tags::SCHEDULED_PROCEDURE_STEP_ID, VR::SH, "")]),
+        );
+        let mut empty_steps = ct();
+        empty_steps.put(sps(vec![]));
+        let mut no_steps = ct();
+        no_steps.remove_element(tags::SCHEDULED_PROCEDURE_STEP_SEQUENCE);
+        let found = find_matches(
+            &identifier,
+            &[empty_steps.clone(), no_steps, ct()],
+            &FindMatchOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(found.len(), 1, "only the record with a step");
+        let steps = found[0]
+            .get(tags::SCHEDULED_PROCEDURE_STEP_SEQUENCE)
+            .and_then(|element| element.items())
+            .unwrap();
+        assert_eq!(steps.len(), 1);
+        // A query without the step sequence still finds the record.
+        let by_patient = query(&[(tags::PATIENT_ID, VR::LO, "P1")], None);
+        assert_eq!(
+            find_matches(&by_patient, &[empty_steps], &FindMatchOptions::default())
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]

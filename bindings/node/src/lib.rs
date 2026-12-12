@@ -41,18 +41,19 @@ use dcmnorm::dicom_io::{
     FileIdInstance as DcmFileIdInstance, FileIdLayout as DcmFileIdLayout,
     FindInformationModel as DcmFindInformationModel, FindJsonNaming as DcmFindJsonNaming,
     FindMatchOptions as DcmFindMatchOptions, FindOutcome as DcmFindOutcome,
-    FindRequest as DcmFindRequest, FindScuOptions as DcmFindScuOptions,
-    HistogramOptions as DcmHistogramOptions, Initialization as DcmInitialization,
-    Interpolation as DcmInterpolation, MaskMode as DcmMaskMode, MetricChoice as DcmMetricChoice,
-    MoveScuOptions as DcmMoveScuOptions, OverlaySummary as DcmOverlaySummary,
-    PatientFolders as DcmPatientFolders, PlaneParams as DcmPlaneParams,
-    QueryRetrieveLevel as DcmQueryRetrieveLevel, Region as DcmRegion,
-    RegistrationOptions as DcmRegistrationOptions, RenderOutputFormat as DcmRenderOutputFormat,
-    RenderPipelineOptions as DcmRenderPipelineOptions, ScpHandlers as DcmScpHandlers,
-    ScpOptions as DcmScpOptions, SlabProjection as DcmSlabProjection,
-    StoreScuOptions as DcmStoreScuOptions, TextureCompression as DcmTextureCompression,
-    TextureMeta as DcmTextureMeta, TranslationOptions as DcmTranslationOptions,
-    Volume as DcmVolume, WsiLevelInfo as DcmWsiLevelInfo, WsiRenderOptions as DcmWsiRenderOptions,
+    FindRequest as DcmFindRequest, FindRequestEnded as DcmFindRequestEnded,
+    FindScuOptions as DcmFindScuOptions, HistogramOptions as DcmHistogramOptions,
+    Initialization as DcmInitialization, Interpolation as DcmInterpolation,
+    MaskMode as DcmMaskMode, MetricChoice as DcmMetricChoice, MoveScuOptions as DcmMoveScuOptions,
+    OverlaySummary as DcmOverlaySummary, PatientFolders as DcmPatientFolders,
+    PlaneParams as DcmPlaneParams, QueryRetrieveLevel as DcmQueryRetrieveLevel,
+    Region as DcmRegion, RegistrationOptions as DcmRegistrationOptions,
+    RenderOutputFormat as DcmRenderOutputFormat, RenderPipelineOptions as DcmRenderPipelineOptions,
+    ScpHandlers as DcmScpHandlers, ScpOptions as DcmScpOptions,
+    SlabProjection as DcmSlabProjection, StoreScuOptions as DcmStoreScuOptions,
+    TextureCompression as DcmTextureCompression, TextureMeta as DcmTextureMeta,
+    TranslationOptions as DcmTranslationOptions, Volume as DcmVolume,
+    WsiLevelInfo as DcmWsiLevelInfo, WsiRenderOptions as DcmWsiRenderOptions,
 };
 // Volume rendering (renderVolume / renderVolumePixels), kept in its own import list.
 use dcmnorm::dicom_io::{
@@ -4054,6 +4055,37 @@ fn call_json_callback(
         .unwrap_or_else(|_| Err("DIMSE server callback was dropped before responding".to_owned()))
 }
 
+/// As [`call_json_callback`], but stops waiting once `ended` is set (the C-FIND was cancelled or given up on), even
+/// if the callback's Promise never settles, so a pending Promise can't keep this native thread blocked. A result
+/// that arrives after that is dropped with the receiver.
+fn call_json_callback_until(
+    callback: &JsonCallback,
+    payload: String,
+    ended: &DcmFindRequestEnded,
+) -> std::result::Result<String, String> {
+    let (tx, mut rx) = futures::channel::oneshot::channel();
+    let tx = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
+    callback.call_with_return_value(
+        Ok(payload),
+        ThreadsafeFunctionCallMode::NonBlocking,
+        move |result, _env| {
+            bridge_promise_result(result, tx);
+            Ok(())
+        },
+    );
+    loop {
+        match rx.try_recv() {
+            Ok(Some(result)) => return result,
+            Ok(None) => {}
+            Err(_) => return Err("DIMSE server callback was dropped before responding".to_owned()),
+        }
+        if ended.is_ended() {
+            return Err("the C-FIND ended before the callback answered".to_owned());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// As [`call_json_callback`], for the two-plain-string-argument callback (`onMove`).
 fn call_two_string_callback(
     callback: &TwoStringCallback,
@@ -4111,7 +4143,7 @@ impl DcmScpHandlers for NapiScpHandlers {
             .as_ref()
             .ok_or_else(|| "no onFindDataset callback was given".to_owned())?;
         let request_json = dcm_find_request_json(request, DcmFindJsonNaming::CamelCase)?;
-        let response = call_json_callback(callback, request_json)?;
+        let response = call_json_callback_until(callback, request_json, request.ended)?;
         dcm_find_outcome_from_json(&response, "onFindDataset")
     }
 

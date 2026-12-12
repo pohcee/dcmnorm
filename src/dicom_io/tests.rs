@@ -4145,6 +4145,48 @@ fn find_scu_dataset_deadline_covers_an_unanswered_release() {
     assert_eq!(scp_handle.join().unwrap(), "release");
 }
 
+/// The deadline bounds the release as a whole, not each read: a peer that trickles its A-RELEASE-RP
+/// a byte at a time, each byte well within the read timeout, still can't take the call past it.
+#[test]
+fn find_scu_dataset_deadline_covers_a_trickled_release_reply() {
+    let (scp_handle, addr) = spawn_worklist_scp_answering_then(|association| {
+        use std::io::Write;
+        // A-RELEASE-RP: type 0x06, reserved, length 4, 4 reserved bytes.
+        let reply = [0x06u8, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00];
+        for byte in reply {
+            if association.inner_stream().write_all(&[byte]).is_err() {
+                return;
+            }
+            let _ = association.inner_stream().flush();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    });
+    let started = std::time::Instant::now();
+    let result = super::find_scu_dataset(
+        &addr.to_string(),
+        &worklist_patient_query(),
+        super::FindInformationModel::ModalityWorklist,
+        FindScuOptions {
+            calling_ae_title: "TEST-SCU".to_owned(),
+            called_ae_title: Some("MOCK-SCP".to_owned()),
+            max_pdu_length: 16384,
+            timeout: Some(std::time::Duration::from_millis(800)),
+            on_log: None,
+            cancel: None,
+        },
+    );
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(result, Err(DimseError::AbsoluteTimeout)),
+        "{result:?} after {elapsed:?}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_millis(1500),
+        "took {elapsed:?}; the reply takes about 2 s to trickle in"
+    );
+    scp_handle.join().unwrap();
+}
+
 /// A peer that answers the release in time, or closes the connection instead of answering it
 /// before the deadline, leaves a completed query successful.
 #[test]
@@ -10691,6 +10733,8 @@ struct WorklistHandlers {
     study_calls: std::sync::Mutex<usize>,
     fail: Option<(u16, String)>,
     gate: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// Set when a gated call saw its request end (cancelled or timed out) while it waited.
+    saw_ended: std::sync::atomic::AtomicBool,
 }
 
 impl WorklistHandlers {
@@ -10701,6 +10745,7 @@ impl WorklistHandlers {
             study_calls: std::sync::Mutex::new(0),
             fail: None,
             gate: std::sync::Mutex::new(None),
+            saw_ended: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -10725,8 +10770,20 @@ impl ScpHandlers for WorklistHandlers {
             request.identifier.clone(),
         ));
         if let Some(gate) = self.gate.lock().unwrap().take() {
-            // A test that never opens the gate drops its sender; the handler then just returns.
-            let _ = gate.recv_timeout(std::time::Duration::from_secs(10));
+            // Waits for the gate to open (or its sender to go), or for the request to end without this answer.
+            let give_up = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                gate.recv_timeout(std::time::Duration::from_millis(20))
+            {
+                if request.ended.is_ended() {
+                    self.saw_ended
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    break;
+                }
+                if std::time::Instant::now() >= give_up {
+                    break;
+                }
+            }
         }
         if let Some((status, comment)) = &self.fail {
             return Ok(super::FindOutcome::Failed {
@@ -11075,7 +11132,8 @@ fn scp_dataset_find_c_cancel_ends_it_with_fe00_and_the_association_stays_usable(
     wait_for(|| (!handlers.requests.lock().unwrap().is_empty()).then_some(()));
     send_raw_cancel(&mut association, pc, 5);
     std::thread::sleep(std::time::Duration::from_millis(100));
-    release_handler.send(()).unwrap();
+    // The handler may already have stopped waiting (it is told the request ended).
+    let _ = release_handler.send(());
     let (matches, final_response) = receive_raw_find_responses(&mut association);
     assert!(matches.is_empty(), "{matches:?}");
     assert_eq!(response_status(&final_response), 0xFE00);
@@ -11272,9 +11330,17 @@ fn scp_dataset_find_c_cancel_is_answered_while_the_handler_is_still_running() {
         started.elapsed()
     );
 
-    // Now let the first call answer (two matches, which must be discarded), then query again: exactly this
-    // query's responses arrive.
-    release_handler.send(()).unwrap();
+    // The handler is told its request ended, so it can stop waiting on its own.
+    wait_for(|| {
+        handlers
+            .saw_ended
+            .load(std::sync::atomic::Ordering::Acquire)
+            .then_some(())
+    });
+
+    // Whatever the first call answered (two matches) is discarded; query again: exactly this query's
+    // responses arrive.
+    let _ = release_handler.send(());
     std::thread::sleep(std::time::Duration::from_millis(200));
     send_raw_find(&mut association, pc, mwl, 6, &worklist_query("CT", ""));
     let mut count = 0;
@@ -11347,4 +11413,18 @@ fn scp_dataset_find_handler_that_never_answers_times_out_with_c000() {
     );
     scp.stop();
     fs::remove_dir_all(&cache_dir).ok();
+}
+
+/// A zero-length bulk attribute (`{"vr":"OB"}`, what the writer emits) is an ordinary empty return key.
+#[test]
+fn find_matches_json_accepts_a_zero_length_bulk_return_key() {
+    let matches = super::find_matches_json(
+        r#"{"00100020":{"vr":"LO"},"00420011":{"vr":"OB"}}"#,
+        &[r#"{"00100020":{"vr":"LO","Value":["P1"]}}"#.to_owned()],
+        &super::FindMatchOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(matches.len(), 1);
+    let found = super::dataset_from_standard_json(&matches[0]).unwrap();
+    assert!(found.get(Tag(0x0042, 0x0011)).is_some(), "{}", matches[0]);
 }

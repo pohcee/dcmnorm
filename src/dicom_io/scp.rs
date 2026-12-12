@@ -88,6 +88,24 @@ pub trait ScpHandlers: Send + Sync {
     fn on_association_complete(&self, stored_instances_by_study: &HashMap<String, Vec<String>>);
 }
 
+/// Tells a [`ScpHandlers::on_find_dataset`] call that its C-FIND has ended without waiting for it: the requestor
+/// cancelled it, or the SCP gave up on the handler after the idle timeout, or the association went away. Whatever
+/// the handler answers after that is discarded, so a handler that waits on something else (a Promise, a network
+/// call) can stop waiting.
+#[derive(Debug, Clone, Default)]
+pub struct FindRequestEnded(Arc<std::sync::atomic::AtomicBool>);
+
+impl FindRequestEnded {
+    /// Whether the C-FIND has ended without the handler's answer.
+    pub fn is_ended(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn mark(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
 /// What [`ScpHandlers::on_find_dataset`] is given for one C-FIND-RQ.
 #[derive(Debug)]
 pub struct FindRequest<'a> {
@@ -101,6 +119,8 @@ pub struct FindRequest<'a> {
     pub peer: &'a str,
     /// The whole Identifier as received: matching keys with values, return keys empty, sequences included.
     pub identifier: &'a InMemDicomObject,
+    /// Set once the C-FIND has ended without waiting for this call's answer (see [`FindRequestEnded`]).
+    pub ended: &'a FindRequestEnded,
 }
 
 /// How [`ScpHandlers::on_find_dataset`] answers a C-FIND.
@@ -1362,12 +1382,14 @@ fn handle_find(
         .any(|sop_class| sop_class == &affected_sop_class_uid)
     {
         let calling_ae_title = association.peer_ae_title().trim().to_owned();
+        let ended = FindRequestEnded::default();
         let request = FindRequest {
             sop_class_uid: &affected_sop_class_uid,
             calling_ae_title: &calling_ae_title,
             called_ae_title: &options.ae_title,
             peer,
             identifier: &identifier,
+            ended: &ended,
         };
         return handle_find_dataset(
             association,
@@ -1509,8 +1531,74 @@ fn handle_find(
 /// How long [`wait_for_find_dataset`] waits between checks for a C-CANCEL-RQ.
 const HANDLER_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
+/// At most this many [`ScpHandlers::on_find_dataset`] calls run at once in the process. A call keeps its slot until
+/// the handler actually returns, also after the request was cancelled or timed out, so a handler that blocks can't
+/// pile up threads (a requestor could otherwise cancel and repeat a C-FIND against it indefinitely). A C-FIND that
+/// finds every slot taken is answered 0xA700 (out of resources) without calling the handler.
+const MAX_FIND_DATASET_WORKERS: usize = 64;
+
+static FIND_DATASET_WORKERS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// One of a fixed number of worker slots (see [`MAX_FIND_DATASET_WORKERS`]), given back when dropped.
+struct WorkerSlot(&'static std::sync::atomic::AtomicUsize);
+
+impl WorkerSlot {
+    fn acquire(running: &'static std::sync::atomic::AtomicUsize, max: usize) -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        running
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < max).then_some(count + 1)
+            })
+            .ok()
+            .map(|_| Self(running))
+    }
+}
+
+impl Drop for WorkerSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+#[cfg(test)]
+mod worker_slot_tests {
+    use super::WorkerSlot;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn slots_are_bounded_and_given_back_when_dropped() {
+        static RUNNING: AtomicUsize = AtomicUsize::new(0);
+        let first = WorkerSlot::acquire(&RUNNING, 2).expect("first slot");
+        let second = WorkerSlot::acquire(&RUNNING, 2).expect("second slot");
+        assert!(
+            WorkerSlot::acquire(&RUNNING, 2).is_none(),
+            "a third is refused"
+        );
+        drop(first);
+        let third = WorkerSlot::acquire(&RUNNING, 2).expect("a dropped slot is given back");
+        drop(second);
+        drop(third);
+        assert_eq!(RUNNING.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn a_slot_moved_into_a_panicking_thread_is_given_back() {
+        static RUNNING: AtomicUsize = AtomicUsize::new(0);
+        let slot = WorkerSlot::acquire(&RUNNING, 1).expect("slot");
+        let worker = std::thread::spawn(move || {
+            let _slot = slot;
+            panic!("handler panicked");
+        });
+        assert!(worker.join().is_err());
+        assert_eq!(RUNNING.load(Ordering::Acquire), 0);
+    }
+}
+
 enum HandlerWait {
     Answered(Result<FindOutcome, String>),
+    /// Every [`MAX_FIND_DATASET_WORKERS`] slot is held by a handler that hasn't returned yet.
+    Busy,
     /// A C-CANCEL-RQ for this request arrived first (it has been consumed).
     Cancelled,
     /// The handler took longer than the association's idle timeout.
@@ -1531,6 +1619,9 @@ fn wait_for_find_dataset(
     deferred: &mut Option<Incoming>,
     logger: Option<&dyn DimseLogger>,
 ) -> Result<HandlerWait, ()> {
+    let Some(slot) = WorkerSlot::acquire(&FIND_DATASET_WORKERS, MAX_FIND_DATASET_WORKERS) else {
+        return Ok(HandlerWait::Busy);
+    };
     let (tx, rx) = std::sync::mpsc::channel();
     let worker_handlers = Arc::clone(handlers);
     let sop_class_uid = request.sop_class_uid.to_owned();
@@ -1538,6 +1629,7 @@ fn wait_for_find_dataset(
     let called_ae_title = request.called_ae_title.to_owned();
     let peer = request.peer.to_owned();
     let identifier = request.identifier.clone();
+    let ended = request.ended.clone();
     let spawned = std::thread::Builder::new()
         .name("dicom-scp-find".to_owned())
         .spawn(move || {
@@ -1547,18 +1639,35 @@ fn wait_for_find_dataset(
                 called_ae_title: &called_ae_title,
                 peer: &peer,
                 identifier: &identifier,
+                ended: &ended,
             };
-            let _ = tx.send(worker_handlers.on_find_dataset(&request));
+            let answer = worker_handlers.on_find_dataset(&request);
+            // Given back once the handler has returned, not when the request ended.
+            drop(slot);
+            let _ = tx.send(answer);
         });
     if spawned.is_err() {
         return Ok(HandlerWait::Answered(Err(
             "could not start the on_find_dataset thread".to_owned(),
         )));
     }
+    // Every way out but the handler's own answer ends the request without it.
+    struct MarkEndedUnlessAnswered<'a>(&'a FindRequestEnded, bool);
+    impl Drop for MarkEndedUnlessAnswered<'_> {
+        fn drop(&mut self) {
+            if !self.1 {
+                self.0.mark();
+            }
+        }
+    }
+    let mut ended_guard = MarkEndedUnlessAnswered(request.ended, false);
     let started = std::time::Instant::now();
     loop {
         match rx.recv_timeout(HANDLER_POLL_INTERVAL) {
-            Ok(answer) => return Ok(HandlerWait::Answered(answer)),
+            Ok(answer) => {
+                ended_guard.1 = true;
+                return Ok(HandlerWait::Answered(answer));
+            }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 return Ok(HandlerWait::Answered(Err(
                     "on_find_dataset panicked".to_owned()
@@ -1620,6 +1729,17 @@ fn handle_find_dataset(
             Ok(FindOutcome::Matches {
                 matches: Vec::new(),
                 pending_status: 0xFF00,
+            })
+        }
+        HandlerWait::Busy => {
+            log_event(logger, || {
+                format!(
+                    "C-FIND refused: {MAX_FIND_DATASET_WORKERS} on_find_dataset calls are still running"
+                )
+            });
+            Ok(FindOutcome::Failed {
+                status: 0xA700,
+                error_comment: Some("too many C-FIND requests are in progress".to_owned()),
             })
         }
         HandlerWait::TimedOut => {

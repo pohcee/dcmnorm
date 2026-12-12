@@ -168,7 +168,61 @@ async function main() {
     server.close();
     fs.rmSync(cache, { recursive: true, force: true });
   }
+  await hangingCallbacksFreeTheirWorkers();
   console.log("worklist: ok");
+}
+
+// An onFindDataset Promise that never settles: the SCP gives up after its idle timeout (0xC000) and the native worker
+// stops waiting for the Promise, so it does not keep one of the SCP's limited callback workers (64) busy. With more
+// hanging queries than workers at once, the extra ones are refused 0xA700 rather than piling up threads; once those
+// time out, a new query gets a worker again.
+async function hangingCallbacksFreeTheirWorkers() {
+  const cache = fs.mkdtempSync(path.join(os.tmpdir(), "dcmnorm-node-mwl-hang-"));
+  let calls = 0;
+  const server = dcmnorm.startDicomServer(
+    0,
+    cache,
+    "WL-SCP",
+    null,
+    1500,
+    async () => "[]",
+    async () => "false",
+    async () => "",
+    null,
+    async () => {
+      calls += 1;
+      return new Promise(() => {});
+    },
+  );
+  // startFindScu runs each query on its own thread (findScu shares libuv's small pool), so all 70 are in flight at once.
+  const ask = () =>
+    dcmnorm
+      .startFindScu(`127.0.0.1:${server.localPort}`, {}, {
+        callingAeTitle: "HANG",
+        informationModel: "worklist",
+        identifierJson: JSON.stringify(query("CT", "")),
+        timeoutMs: 10000,
+      })
+      .result()
+      .then(
+        () => "success",
+        (error) => (/0xA700/.test(error.message) ? "A700" : /0xC000/.test(error.message) ? "C000" : error.message),
+      );
+  try {
+    const first = await Promise.all(Array.from({ length: 70 }, ask));
+    const timedOut = first.filter((r) => r === "C000").length;
+    const refused = first.filter((r) => r === "A700").length;
+    assert.equal(timedOut + refused, 70, JSON.stringify(first));
+    assert.equal(timedOut, 64, `at most 64 callbacks run at once: ${JSON.stringify(first)}`);
+    assert.equal(calls, 64);
+    // The 64 Promises are still pending, but their workers have stopped waiting for them.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(await ask(), "C000", "a new query gets a worker once the hanging ones were given up on");
+    assert.equal(calls, 65);
+  } finally {
+    server.close();
+    fs.rmSync(cache, { recursive: true, force: true });
+  }
 }
 
 main().catch((error) => {

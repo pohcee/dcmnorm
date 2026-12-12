@@ -1614,10 +1614,37 @@ fn release_within_deadline(
         let _ = assoc.abort();
         return Err(DimseError::Io(error));
     }
-    match assoc.release() {
-        Ok(()) => {
+    // The socket timeouts bound each read, not the release as a whole (a peer can trickle its A-RELEASE-RP a byte
+    // at a time), so a watchdog shuts the socket down at the deadline; the release then fails and is reported as
+    // timed out.
+    let (stop_watchdog, watchdog_stop) = std::sync::mpsc::channel::<()>();
+    let watchdog = stream.try_clone().ok().and_then(|socket| {
+        std::thread::Builder::new()
+            .name("dimse-release-deadline".to_owned())
+            .spawn(move || {
+                if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                    watchdog_stop.recv_timeout(remaining)
+                {
+                    let _ = socket.shutdown(std::net::Shutdown::Both);
+                }
+            })
+            .ok()
+    });
+    let released = assoc.release();
+    drop(stop_watchdog);
+    if let Some(watchdog) = watchdog {
+        let _ = watchdog.join();
+    }
+    match released {
+        Ok(()) if Instant::now() <= deadline => {
             log_event(logger, on_success);
             Ok(())
+        }
+        Ok(()) => {
+            log_event(logger, || {
+                "association release acknowledged only after the deadline".to_owned()
+            });
+            Err(DimseError::AbsoluteTimeout)
         }
         Err(error) if Instant::now() >= deadline => {
             log_event(logger, || {
