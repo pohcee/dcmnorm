@@ -1,6 +1,6 @@
 """Writes the synthetic tomosynthesis series into BENCH_DATA/tomo/ (default viewer/bench/data/tomo/):
-tomo_raw.dcm (Explicit VR LE) plus transcodes to JPEG 2000 lossless, JPEG-LS lossless and RLE via
-`dcmnorm --transfer-syntax`.  Needs numpy and pydicom; dcmnorm must be on PATH."""
+tomo_raw.dcm (Explicit VR LE) plus transcodes to HTJ2K lossless, JPEG 2000 lossless and JPEG-LS lossless via
+`dcmnorm --transfer-syntax`, and RLE via pydicom.  Needs numpy and pydicom; dcmnorm must be on PATH."""
 import os, subprocess, sys
 import numpy as np
 from pydicom.dataset import Dataset, FileDataset, FileMetaDataset
@@ -24,5 +24,8 @@ ds.Rows,ds.Columns,ds.NumberOfFrames=H,W,N; ds.SamplesPerPixel=1; ds.Photometric
 ds.BitsAllocated=16; ds.BitsStored=12; ds.HighBit=11; ds.PixelRepresentation=0; ds.PixelData=px.tobytes()
 ds.is_little_endian=True; ds.is_implicit_VR=False; ds.save_as(out, write_like_original=False)
 
-for name,ts in (("tomo_j2k.dcm","1.2.840.10008.1.2.4.90"),("tomo_jls.dcm","1.2.840.10008.1.2.4.80"),("tomo_rle.dcm","1.2.840.10008.1.2.5")):
+for name,ts in (("tomo_htj2k.dcm","1.2.840.10008.1.2.4.201"),("tomo_j2k.dcm","1.2.840.10008.1.2.4.90"),("tomo_jls.dcm","1.2.840.10008.1.2.4.80")):
     subprocess.run(["dcmnorm","--transfer-syntax",ts,out,os.path.join(tdir,name)],check=True)
+# dcmnorm has no RLE encoder: pydicom's (pure Python, several minutes).
+from pydicom.uid import RLELossless
+ds.compress(RLELossless,encoding_plugin="pydicom"); ds.save_as(os.path.join(tdir,"tomo_rle.dcm"),write_like_original=False)

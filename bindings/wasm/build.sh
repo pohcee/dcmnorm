@@ -81,8 +81,10 @@ if [[ "$OPTIMIZE" -eq 1 ]]; then
   if command -v wasm-opt >/dev/null 2>&1; then
     WASM_OPT_VER="$(wasm-opt --version | awk '{print $3}')"
     if [[ "$WASM_OPT_VER" =~ ^[0-9]+$ ]] && (( WASM_OPT_VER >= 117 )); then
-      echo "Optimizing WASM binary with wasm-opt v${WASM_OPT_VER} -Os..."
-      wasm-opt -Os \
+      # -O3, not -Os: with the codec crates at opt-level 3 (Cargo.toml), -O3 measured fastest within
+      # the size budget (viewer/bench/results/2026-12-12-phase3-codec.json).
+      echo "Optimizing WASM binary with wasm-opt v${WASM_OPT_VER} -O3..."
+      wasm-opt -O3 \
         --enable-bulk-memory \
         --enable-nontrapping-float-to-int \
         --enable-reference-types \

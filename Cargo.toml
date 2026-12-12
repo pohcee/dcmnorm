@@ -129,6 +129,42 @@ opt-level = "s"
 lto = "thin"
 codegen-units = 1
 
+# The codecs and the dcmnorm frame path at opt-level 3, the rest of the wasm at "s"
+# (viewer/bench/results/2026-12-12-phase3-codec.json: HTJ2K + JPEG-LS frame decode fastest of the
+# measured variants within 115% of the baseline's gzipped size).
+[profile.wasm-release.package.j2k]
+opt-level = 3
+
+[profile.wasm-release.package."j2k-native"]
+opt-level = 3
+
+[profile.wasm-release.package."j2k-core"]
+opt-level = 3
+
+[profile.wasm-release.package."j2k-codec-math"]
+opt-level = 3
+
+[profile.wasm-release.package."j2k-types"]
+opt-level = 3
+
+[profile.wasm-release.package."j2k-profile"]
+opt-level = 3
+
+[profile.wasm-release.package."dcmnorm-jpeg2000"]
+opt-level = 3
+
+[profile.wasm-release.package."dcmnorm-jpegls"]
+opt-level = 3
+
+[profile.wasm-release.package."dcmnorm-jpeg"]
+opt-level = 3
+
+[profile.wasm-release.package."dcmnorm-transcode"]
+opt-level = 3
+
+[profile.wasm-release.package.dcmnorm]
+opt-level = 3
+
 [dev-dependencies]
 openjph-core = "0.1.0"
 

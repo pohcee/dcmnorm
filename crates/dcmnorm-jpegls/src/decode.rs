@@ -1247,17 +1247,15 @@ fn decode_regular_qs<const LOSSLESS: bool, const POW2: bool>(
     let mut px = predict_med(ra, rb, rc) + sign * e.c;
     px = clamp(px, 0, max_val);
 
-    let (mut err_q, from_lut) = match br.read_regular_error(k, limit, qbpp) {
+    let mut err_q = match br.read_regular_error(k, limit, qbpp) {
         Ok(v) => v,
         Err(err) => return Err(scan_error(err, base_offset + br.pos())),
     };
     if LOSSLESS && k == 0 && 2 * e.b <= -e.n {
         err_q ^= -1;
     }
-    if !from_lut || range < 128 {
-        if let Err(err) = run_mode::check_errval(err_q, range) {
-            return Err(scan_error(err, base_offset + br.pos()));
-        }
+    if let Err(err) = run_mode::check_errval(err_q, range) {
+        return Err(scan_error(err, base_offset + br.pos()));
     }
     if LOSSLESS {
         e.update_lossless(err_q, reset);

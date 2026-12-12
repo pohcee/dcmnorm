@@ -20,7 +20,7 @@ output, default `bench/out`; both gitignored). Optional `BENCH_LOG` overrides th
 Data: `bench/fetch-slides.sh` downloads three OpenSlide whole-slide images (3DHISTECH-1, 3DHISTECH-2,
 CMU-1-JP2K-RCT-v2; several GB, sha256-verified) into `$BENCH_DATA/slides/<name>/`.
 `python3 bench/make_tomo.py` writes a synthetic 60-frame tomosynthesis series into `$BENCH_DATA/tomo/`
-and transcodes it with `dcmnorm --transfer-syntax` (needs numpy, pydicom, `dcmnorm` on PATH).
+and transcodes it with `dcmnorm --transfer-syntax` (RLE with pydicom; needs numpy, pydicom, `dcmnorm` on PATH).
 
 ## Running
 
@@ -29,6 +29,16 @@ node bench/run.mjs out.json path/to/a.dcm path/to/b.dcm ...   # full run
 node bench/run.mjs --smoke                                    # quick sanity check
 node bench/followup.mjs out.json path/to/slide.dcm ...        # follow-up experiments
 ```
+
+Single-frame decode in Node (`indexFrames`, then `FrameDecoder.decodeInto` on frames 1-5 after a
+warm-up), one JSON line per file; `--dump` writes each file's frame-0 codestream instead:
+
+```sh
+node bench/frame-node.mjs app/vendor/dcmnorm-wasm $BENCH_DATA/tomo/tomo_*.dcm
+node bench/frame-node.mjs --dump out/ app/vendor/dcmnorm-wasm $BENCH_DATA/tomo/tomo_jls.dcm
+```
+
+`results/2026-12-12-phase3-codec.json` records the wasm optimisation-level comparison made with it.
 
 `--smoke` uses only `test/files/wsi.dcm` and `test/files/ct.dcm`, skips cache eviction and OPFS, and
 exits non-zero unless every stage returns finite numbers. It writes `$BENCH_OUT/smoke.json`.
