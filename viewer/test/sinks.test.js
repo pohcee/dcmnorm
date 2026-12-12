@@ -107,6 +107,27 @@ test("one write throwing", async () => {
   assert.deepEqual(r.stored, ["1.2.7", "1.2.9"]);
   assert.equal(r.failed.length, 1);
   assert.equal(r.failed[0].sopInstanceUid, "1.2.8");
+  assert.deepEqual(Object.keys(h.tree()).sort(), ["dcmnorm-viewer/1.2.3/1.2.7.dcm", "dcmnorm-viewer/1.2.3/1.2.9.dcm"], "no empty file left behind");
+  h.failWrite.clear();
+  assert.deepEqual((await new S.DirectorySink(h).store([obj("1.2.8")])).stored, ["1.2.8"], "a retry works");
+});
+
+test("an existing zero-byte file is replaceable, a non-empty one is not", async () => {
+  const h = fake.fakeDirectory();
+  const dir = await (await h.getDirectoryHandle("dcmnorm-viewer", { create: true })).getDirectoryHandle(SER, { create: true });
+  await dir.getFileHandle("1.2.9.dcm", { create: true });
+  const r = await new S.DirectorySink(h).store([obj("1.2.9", [5])]);
+  assert.deepEqual(r.stored, ["1.2.9"]);
+  assert.deepEqual([...h.tree()["dcmnorm-viewer/1.2.3/1.2.9.dcm"]], [5]);
+});
+
+test("a zero-byte file that cannot be written is removed again", async () => {
+  const h = fake.fakeDirectory({ failWrite: ["1.2.9.dcm"] });
+  const dir = await (await h.getDirectoryHandle("dcmnorm-viewer", { create: true })).getDirectoryHandle(SER, { create: true });
+  await dir.getFileHandle("1.2.9.dcm", { create: true });
+  const r = await new S.DirectorySink(h).store([obj("1.2.9")]);
+  assert.match(r.failed[0].error, /write failed/);
+  assert.deepEqual(h.tree(), {});
 });
 
 function fakeDoc() {
@@ -191,6 +212,49 @@ test("localDrafts", async () => {
   await d.saveDraft("../x", { a: 1 });
   assert.equal(st.m.size, 0);
   assert.equal(await d.loadDraft("../x"), null);
+});
+
+test("sinks construct and store when localStorage access throws; drafts report DV_DRAFTS_UNAVAILABLE", async () => {
+  const had = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, get() { throw new Error("SecurityError"); } });
+  try {
+    const dir = new S.DirectorySink(fake.fakeDirectory());
+    const dl = new S.DownloadSink({ doc: fakeDoc() });
+    assert.deepEqual((await dir.store([obj("1.2.9")])).stored, ["1.2.9"]);
+    assert.deepEqual((await dl.store([obj("1.2.9")])).stored, ["1.2.9"]);
+    await assert.rejects(dir.saveDraft("1.2", { a: 1 }), (e) => e.code === "DV_DRAFTS_UNAVAILABLE");
+    assert.equal(await dir.loadDraft("1.2"), null);
+  } finally {
+    if (had) Object.defineProperty(globalThis, "localStorage", had);
+    else delete globalThis.localStorage;
+  }
+});
+
+test("draft storage errors are classified", async () => {
+  const quota = Object.assign(new Error("full"), { name: "QuotaExceededError" });
+  const bad = { getItem() { throw new Error("SecurityError"); }, setItem() { throw quota; }, removeItem() { throw new Error("SecurityError"); } };
+  const d = S.localDrafts(bad);
+  await assert.rejects(d.saveDraft("1.2", { a: 1 }), (e) => e.code === "DV_DRAFT_QUOTA");
+  await assert.rejects(d.saveDraft("1.2", null), (e) => e.code === "DV_DRAFTS_UNAVAILABLE");
+  assert.equal(await d.loadDraft("1.2"), null);
+  const d2 = S.localDrafts({ ...bad, setItem() { throw new Error("SecurityError"); } });
+  await assert.rejects(d2.saveDraft("1.2", { a: 1 }), (e) => e.code === "DV_DRAFTS_UNAVAILABLE");
+});
+
+test("DownloadSink fails a duplicate path in one batch with exists", async () => {
+  const doc = fakeDoc();
+  const origC = URL.createObjectURL;
+  URL.createObjectURL = () => "blob:fake";
+  const origR = URL.revokeObjectURL;
+  URL.revokeObjectURL = () => {};
+  try {
+    const r = await new S.DownloadSink({ doc }).store([obj("1.2.7"), obj("1.2.7", [9]), obj("1.2.8")]);
+    assert.deepEqual(r.stored, ["1.2.7", "1.2.8"]);
+    assert.deepEqual(r.failed, [{ sopInstanceUid: "1.2.7", error: "exists" }]);
+  } finally {
+    URL.createObjectURL = origC;
+    URL.revokeObjectURL = origR;
+  }
 });
 
 test("defaultSinkFor", () => {

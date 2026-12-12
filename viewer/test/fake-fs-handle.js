@@ -9,7 +9,11 @@ class FakeFile {
     this.kind = "file";
     this.name = name;
     this.root = root;
-    this.bytes = null;
+    this.bytes = new Uint8Array(0); // like the real thing: creating a file makes an empty one at once
+  }
+
+  async getFile() {
+    return { size: this.bytes.length, arrayBuffer: async () => this.bytes.buffer };
   }
 
   async createWritable() {
@@ -56,12 +60,16 @@ class FakeDir {
     return c;
   }
 
+  async removeEntry(name) {
+    if (!this.children.delete(name)) throw notFound(name);
+  }
+
   /** {"a/b/c.dcm": Uint8Array}: every written file under this directory. */
   tree(prefix = "") {
     const out = {};
     for (const [n, c] of this.children) {
       if (c instanceof FakeDir) Object.assign(out, c.tree(`${prefix}${n}/`));
-      else if (c.bytes) out[prefix + n] = c.bytes;
+      else out[prefix + n] = c.bytes;
     }
     return out;
   }

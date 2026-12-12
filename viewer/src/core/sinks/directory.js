@@ -68,24 +68,29 @@ export class DirectorySink {
       try {
         let dir = this.handle;
         for (const part of p.dir) dir = await dir.getDirectoryHandle(part, { create: true });
-        let exists = true;
+        // A zero-byte file is not a DICOM (a failed earlier write leaves one): it is replaceable, not "exists".
         try {
-          await dir.getFileHandle(p.name);
+          const f = await (await dir.getFileHandle(p.name)).getFile();
+          if (f.size > 0) {
+            fail("exists");
+            continue;
+          }
         } catch (e) {
           if (!notFound(e)) throw e;
-          exists = false;
-        }
-        if (exists) {
-          fail("exists");
-          continue;
         }
         const file = await dir.getFileHandle(p.name, { create: true });
-        const w = await file.createWritable();
         try {
-          await w.write(obj.bytes);
-          await w.close();
+          const w = await file.createWritable();
+          try {
+            await w.write(obj.bytes);
+            await w.close();
+          } catch (e) {
+            if (typeof w.abort === "function") await w.abort().catch(() => {});
+            throw e;
+          }
         } catch (e) {
-          if (typeof w.abort === "function") await w.abort().catch(() => {});
+          // This call created the file (or found it empty): drop the empty file so a retry can write it.
+          await dir.removeEntry(p.name).catch(() => {});
           throw e;
         }
         stored.push(sop);

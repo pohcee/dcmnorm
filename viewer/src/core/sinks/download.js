@@ -44,10 +44,15 @@ export class DownloadSink {
   async store(objects, { signal } = {}) {
     const failed = [];
     const ok = [];
+    const seen = new Set();
     for (const obj of Array.from(objects || [])) {
       const p = checkedObjectPath(obj || {});
       if (p.error) failed.push({ sopInstanceUid: obj && obj.sopInstanceUid, error: p.error });
-      else ok.push({ obj, p });
+      else if (seen.has(p.path)) failed.push({ sopInstanceUid: obj.sopInstanceUid, error: "exists" });
+      else {
+        seen.add(p.path);
+        ok.push({ obj, p });
+      }
     }
     const all = () => {
       for (const { obj } of ok) failed.push({ sopInstanceUid: obj.sopInstanceUid, error: "aborted" });
