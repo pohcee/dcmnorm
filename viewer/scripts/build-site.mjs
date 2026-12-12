@@ -7,7 +7,9 @@
 //   dist/site/app-<hash>/{app,src}/ the page's closure (scripts/closure.mjs), keeping the repo's relative layout (code
 //                                   computes some URLs from its own file), so a new build is a new folder
 //
-// <hash> is the content hash of the closure (paths and bytes): the same sources give the same tree, byte for byte.
+// <hash> is the content hash (paths and bytes) of the closure, the page, the manifest, the sw.js template and this
+// script itself: a change to any input of the build (the page's markup included, though it is not in the closure) is a
+// new hash, so a new sw.js, so the browser installs a new worker. The same sources give the same tree, byte for byte.
 // Ported from SafeBridge's scripts/build-local-viewer.mjs at b7e3ed3dd339 (see PORTED_FROM.md), without its
 // generated-page note checks.
 import { createHash } from "node:crypto";
@@ -19,14 +21,19 @@ import { collectAppFiles, resolveRef } from "./closure.mjs";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PAGE = "app/index.html";
 const MANIFEST = "app/manifest.webmanifest";
+const SW = "app/sw.js";
+const SELF = fileURLToPath(import.meta.url);
 
 // -> { hash, files }: files are the site-relative paths of the copied closure ("app-<hash>/app/...", "app-<hash>/src/...").
-export function buildSite({ out = join(ROOT, "dist", "site") } = {}) {
-  const closure = collectAppFiles(ROOT, PAGE);
+// root: the viewer folder to build from (tests build a modified copy).
+export function buildSite({ root = ROOT, out = join(root, "dist", "site") } = {}) {
+  const closure = collectAppFiles(root, PAGE);
   const h = createHash("sha256");
-  for (const f of closure) {
-    h.update(f + "\0");
-    h.update(readFileSync(join(ROOT, f)));
+  const inputs = [...closure.map((f) => [f, join(root, f)]), ...[PAGE, MANIFEST, SW].map((f) => [`build:${f}`, join(root, f)])];
+  inputs.push(["build:scripts/build-site.mjs", SELF]);
+  for (const [name, file] of inputs) {
+    h.update(name + "\0");
+    h.update(readFileSync(file));
     h.update("\0");
   }
   const hash = h.digest("hex").slice(0, 12);
@@ -36,12 +43,12 @@ export function buildSite({ out = join(ROOT, "dist", "site") } = {}) {
   rmSync(out, { recursive: true, force: true });
   for (const f of closure) {
     mkdirSync(dirname(join(out, dir, f)), { recursive: true });
-    copyFileSync(join(ROOT, f), join(out, dir, f));
+    copyFileSync(join(root, f), join(out, dir, f));
   }
 
   // The page: every local src/href that names a closure file moves into app-<hash>/; the manifest link stays (the
   // manifest is at the site root). A reference to a file outside the closure is a build error.
-  const html = readFileSync(join(ROOT, PAGE), "utf8")
+  const html = readFileSync(join(root, PAGE), "utf8")
     .replace(/(<!--[\s\S]*?-->)|(\s(?:src|href)=")([^"]+)(")/g, (all, comment, pre, ref, post) => {
       if (comment) return comment;
       const r = resolveRef(PAGE, ref);
@@ -54,13 +61,13 @@ export function buildSite({ out = join(ROOT, "dist", "site") } = {}) {
   if (!html.includes('content="sw.js"')) throw new Error(`build-site: ${PAGE} has no empty <meta name="dv-service-worker">`);
   writeFileSync(join(out, "index.html"), html);
 
-  const manifest = JSON.parse(readFileSync(join(ROOT, MANIFEST), "utf8"));
+  const manifest = JSON.parse(readFileSync(join(root, MANIFEST), "utf8"));
   for (const icon of manifest.icons || []) icon.src = `${dir}/${resolveRef(MANIFEST, icon.src)}`;
   writeFileSync(join(out, "manifest.webmanifest"), JSON.stringify(manifest, null, 2) + "\n");
 
   const files = closure.map((f) => `${dir}/${f}`);
   const precache = ["index.html", "manifest.webmanifest", ...files];
-  const sw = readFileSync(join(ROOT, "app", "sw.js"), "utf8");
+  const sw = readFileSync(join(root, SW), "utf8");
   if (!sw.includes("/* __DV_PRECACHE__ */") || !sw.includes("__DV_BUILD__")) throw new Error("build-site: app/sw.js lost its placeholders");
   writeFileSync(
     join(out, "sw.js"),

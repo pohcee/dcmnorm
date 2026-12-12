@@ -61,3 +61,36 @@ test("no absolute URLs", async () => {
     fs.rmSync(out, { recursive: true, force: true });
   }
 });
+
+// The page, the manifest and the sw.js template are not in the closure, but a change to any of them is a new build:
+// otherwise the old service worker keeps serving the old page (cache-first) and never updates.
+test("a change to only index.html, the manifest or the sw.js template changes the build", async () => {
+  const { buildSite } = await import("../scripts/build-site.mjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dv-root-"));
+  const outs = [];
+  const buildAt = () => {
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), "dv-site-"));
+    outs.push(out);
+    const r = buildSite({ root, out });
+    return { hash: r.hash, sw: fs.readFileSync(path.join(out, "sw.js"), "utf8") };
+  };
+  try {
+    for (const d of ["app", "src"]) fs.cpSync(path.join(__dirname, "..", d), path.join(root, d), { recursive: true });
+    const base = buildAt();
+    const seen = new Set([base.hash]);
+    for (const [file, edit] of [
+      ["app/index.html", (s) => s.replace("</body>", "<!-- changed -->\n</body>")],
+      ["app/manifest.webmanifest", (s) => s.replace('"name"', '"description": "changed", "name"')],
+      ["app/sw.js", (s) => s + "\n// changed\n"],
+    ]) {
+      const p = path.join(root, file);
+      fs.writeFileSync(p, edit(fs.readFileSync(p, "utf8")));
+      const next = buildAt();
+      assert.ok(!seen.has(next.hash), `${file} changed the build hash`);
+      assert.notEqual(next.sw, base.sw, `${file} changed sw.js`);
+      seen.add(next.hash);
+    }
+  } finally {
+    for (const d of [root, ...outs]) fs.rmSync(d, { recursive: true, force: true });
+  }
+});
