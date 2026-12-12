@@ -1,6 +1,41 @@
 dcmnorm-viewer
 Copyright Jason Klotzer
-Licensed under the Apache License, Version 2.0. See ../LICENSE.
+Licensed under the Apache License, Version 2.0. See LICENSE (in this package).
 
-app/vendor/dcmnorm-wasm/ contains a build of dcmnorm-wasm (https://github.com/pohcee/dcmnorm),
-also Apache-2.0, copied from bindings/wasm/pkg/ by `npm run sync-wasm`.
+This package ships the following third-party components, unmodified, under app/vendor/. Each one's licence text is
+the file(s) named below, shipped beside it.
+
+dcmnorm-wasm, the same version as this package (https://github.com/pohcee/dcmnorm)
+  Path:    app/vendor/dcmnorm-wasm/
+  Licence: Apache-2.0 -- app/vendor/dcmnorm-wasm/LICENSE
+  A build of bindings/wasm/pkg/ from the same repository, copied in by `npm run sync-wasm`.
+
+jQuery 2.1.3 (https://jquery.com/)
+  Path:    app/vendor/jquery-2.1.3/
+  Licence: MIT -- app/vendor/jquery-2.1.3/MIT-LICENSE.txt
+  Copyright jQuery Foundation and other contributors.
+
+Bootstrap 3.3.6 (https://getbootstrap.com/), CSS, JS and the Glyphicons Halflings font it bundles
+  Path:    app/vendor/bootstrap-3.3.6/
+  Licence: MIT -- app/vendor/bootstrap-3.3.6/LICENSE
+  Copyright (c) 2011-2015 Twitter, Inc.
+
+Font Awesome Free 5.0.6 (https://fontawesome.com/), CSS and web fonts
+  Path:    app/vendor/fontawesome-free-5.0.6/
+  Licence: icons CC BY 4.0, fonts SIL OFL 1.1, code MIT -- app/vendor/fontawesome-free-5.0.6/LICENSE.txt
+  Copyright Fonticons, Inc.
+
+pdf.js 5.7.284 (https://mozilla.github.io/pdf.js/), the prebuilt distribution
+  Path:    app/vendor/pdfjs-5.7.284/
+  Licence: Apache-2.0 -- app/vendor/pdfjs-5.7.284/LICENSE
+  Copyright Mozilla Foundation. The distribution bundles further components, each with its own licence file:
+    iccs/ (ICC profile)                     CC0 1.0         app/vendor/pdfjs-5.7.284/iccs/LICENSE
+    standard_fonts/ Foxit fonts             BSD-3-Clause    app/vendor/pdfjs-5.7.284/standard_fonts/LICENSE_FOXIT
+    standard_fonts/ Liberation fonts        SIL OFL 1.1     app/vendor/pdfjs-5.7.284/standard_fonts/LICENSE_LIBERATION
+    wasm/jbig2 (PDFium JBIG2 decoder)       BSD-3-Clause + Apache-2.0 app/vendor/pdfjs-5.7.284/wasm/LICENSE_JBIG2
+                                            Apache-2.0      app/vendor/pdfjs-5.7.284/wasm/LICENSE_PDFJS_JBIG2
+    wasm/openjpeg (OpenJPEG decoder)        BSD-2-Clause    app/vendor/pdfjs-5.7.284/wasm/LICENSE_OPENJPEG
+                                            BSD-2-Clause    app/vendor/pdfjs-5.7.284/wasm/LICENSE_PDFJS_OPENJPEG
+    wasm/qcms (colour management)           MIT             app/vendor/pdfjs-5.7.284/wasm/LICENSE_QCMS
+                                            BSD-2-Clause    app/vendor/pdfjs-5.7.284/wasm/LICENSE_PDFJS_QCMS
+    wasm/quickjs-eval (QuickJS, Fabrice Bellard and Charlie Gordon)  MIT; pdf.js ships no separate licence file for it.
