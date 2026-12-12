@@ -219,3 +219,57 @@ test("reloadStudyMetadata with an added instance updates that series in place", 
     globalThis.document = prev;
   }
 });
+
+// A saved GSPS adds a PR series that sorts AHEAD of the CT series under the active presentation state.
+test("a new PR series sorting first: panes' active presentation state and fused overlay follow their series", async () => {
+  const { ViewportGrid } = require("../src/viewer/viewport-grid.js");
+  const pr = (uid, number, sops) => ({
+    SeriesInstanceUID: uid, SeriesNumber: number, SeriesDescription: `PR${number}`, Modality: "PR",
+    instances: sops.map((sop) => ({ SOPInstanceUID: sop, SOPClassUID: "1.2.840.10008.5.1.4.1.1.11.1", InstanceNumber: 1 })),
+  });
+  const ct = (uid, number, sops) => ({
+    SeriesInstanceUID: uid, SeriesNumber: number, SeriesDescription: `CT${number}`, Modality: "CT",
+    instances: sops.map((sop) => ({ SOPInstanceUID: sop, SOPClassUID: "1.2.840.10008.5.1.4.1.1.2", Rows: 8, Columns: 8, InstanceNumber: 1 })),
+  });
+  const ctA = ct("1.2.3.1", 1, ["1.2.3.1.1"]);
+  const ctB = ct("1.2.3.2", 2, ["1.2.3.2.1"]);
+  const old = pr("1.2.3.8", 8, ["1.2.3.8.1"]);
+  const fresh = pr("1.2.3.7", 7, ["1.2.3.7.1"]); // image rank < PR rank, PR 7 < PR 8: sorts ahead of `old` only
+  let n = 0;
+  const metas = [studyMeta(ctA, ctB, old), studyMeta(ctA, ctB, fresh, old)];
+  const source = { wsReady: true, wsRequest: async () => ({ metadata: metas[Math.min(n++, 1)] }), can: () => false };
+  const events = [];
+  const prev = globalThis.document;
+  globalThis.document = { dispatchEvent: (e) => events.push(e) };
+  globalThis.$ = () => ({ length: 0 });
+  try {
+    const store = new StudyStore(source, { headless: true });
+    const entry = await store.getOrLoadStudy("1.2.3");
+    assert.deepEqual(entry.seriesList.map((s) => s.seriesInstanceUID), ["1.2.3.1", "1.2.3.2", "1.2.3.8"]);
+    const [seriesA, , oldPr] = entry.seriesList;
+    const overlay = { seriesInfo: entry.seriesList[1] };
+    const controller = {
+      studyEntry: entry, selectedSeries: seriesA, seriesIndex: 0,
+      activePresentationStateSeriesIndex: 2, // the PR series now at index 2
+      _fusion: { overlay },
+    };
+    const grid = { controllers: [controller], _recomputeStudyVisibility() {}, _updateThumbnailHighlights() {} };
+    await store.reloadStudyMetadata("1.2.3");
+    assert.deepEqual(entry.seriesList.map((s) => s.seriesInstanceUID), ["1.2.3.1", "1.2.3.2", "1.2.3.7", "1.2.3.8"]);
+    const { seriesRemap } = events[0].detail;
+    ViewportGrid.prototype.reindexStudySeries.call(grid, "1.2.3", seriesRemap);
+    assert.equal(controller.activePresentationStateSeriesIndex, 3, "still the old PR series");
+    assert.equal(entry.seriesList[controller.activePresentationStateSeriesIndex], oldPr);
+    assert.equal(controller.seriesIndex, 0);
+    assert.equal(entry.seriesList[1], overlay.seriesInfo, "the fused overlay's series is still in the list, same object");
+    // a state whose series is gone is cleared
+    controller.activePresentationStateSeriesIndex = 9;
+    ViewportGrid.prototype.reindexStudySeries.call(grid, "1.2.3", seriesRemap);
+    assert.equal(controller.activePresentationStateSeriesIndex, null);
+    // without the remap it would have named the new, different PR series
+    assert.equal(entry.seriesList[2].seriesInstanceUID, "1.2.3.7");
+  } finally {
+    globalThis.document = prev;
+    delete globalThis.$;
+  }
+});

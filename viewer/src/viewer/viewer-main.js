@@ -44,7 +44,7 @@ const unreadableByStudy = new Map();
 // A saved object joined a study (StudyStore.reloadStudyMetadata): that study's thumbnails only.
 document.addEventListener("dv:study-metadata-changed", (event) => {
   if (!event.detail) return;
-  if (viewportGrid) viewportGrid.reindexStudySeries(event.detail.studyInstanceUID);
+  if (viewportGrid) viewportGrid.reindexStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
   if (seriesPanel) seriesPanel.refreshStudy(event.detail.studyInstanceUID);
 });
 

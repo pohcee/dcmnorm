@@ -1063,11 +1063,20 @@ class ViewportGrid {
 
   // A study's series list was rebuilt (StudyStore.reloadStudyMetadata keeps each unchanged series' object): the panes of
   // that study follow their series to its new position, then the store's selection and the thumbnail highlights follow.
-  reindexStudySeries(studyUid) {
+  // seriesRemap: the store's old index -> new index (-1: gone). A pane's series and a fused overlay are held as objects
+  // (still valid: the store keeps each unchanged series' object); only the active presentation state's series is an index.
+  reindexStudySeries(studyUid, seriesRemap = null) {
     this.controllers.forEach((controller) => {
-      if (!controller.studyEntry || controller.studyEntry.studyInstanceUID !== studyUid || !controller.selectedSeries) return;
-      const index = controller.studyEntry.seriesList.indexOf(controller.selectedSeries);
-      if (index >= 0) controller.seriesIndex = index;
+      if (!controller.studyEntry || controller.studyEntry.studyInstanceUID !== studyUid) return;
+      if (controller.selectedSeries) {
+        const index = controller.studyEntry.seriesList.indexOf(controller.selectedSeries);
+        if (index >= 0) controller.seriesIndex = index;
+      }
+      const ps = controller.activePresentationStateSeriesIndex;
+      if (Number.isInteger(ps) && ps >= 0 && Array.isArray(seriesRemap)) {
+        const moved = seriesRemap[ps];
+        controller.activePresentationStateSeriesIndex = Number.isInteger(moved) && moved >= 0 ? moved : null;
+      }
     });
     this._recomputeStudyVisibility();
     this._updateThumbnailHighlights();
@@ -1269,3 +1278,6 @@ class ViewportGrid {
     for (const surface of this.surfaces.values()) surface.controllers = [];
   }
 }
+
+// Node (test/add-objects.test.js); a no-op in the browser, where ViewportGrid is a plain global.
+if (typeof module !== "undefined" && module.exports) module.exports = { ViewportGrid };
