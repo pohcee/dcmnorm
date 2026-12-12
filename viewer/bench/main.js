@@ -1,4 +1,4 @@
-// Throwaway benchmark page: worker pool + WebGL2 upload paths. Driven by run.mjs (Playwright).
+// Benchmark page: worker pool + WebGL2 upload paths. Driven by run.mjs / followup.mjs (Playwright).
 const POOL = 8;
 let seq = 0;
 const pending = new Map();

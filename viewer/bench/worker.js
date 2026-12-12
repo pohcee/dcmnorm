@@ -1,4 +1,4 @@
-// Throwaway benchmark worker: index / read / decode stages for large DICOM (WSI tiles, tomo frames).
+// Benchmark worker: index / read / decode stages for large DICOM (WSI tiles, tomo frames).
 import init, * as W from "./wasm/dcmnorm_wasm.js";
 
 const ready = init({ module_or_path: new URL("./wasm/dcmnorm_wasm_bg.wasm", import.meta.url) });

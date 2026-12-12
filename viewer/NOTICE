@@ -1,0 +1,6 @@
+dcmnorm-viewer
+Copyright Jason Klotzer
+Licensed under the Apache License, Version 2.0. See ../LICENSE.
+
+app/vendor/dcmnorm-wasm/ contains a build of dcmnorm-wasm (https://github.com/pohcee/dcmnorm),
+also Apache-2.0, copied from bindings/wasm/pkg/ by `npm run sync-wasm`.

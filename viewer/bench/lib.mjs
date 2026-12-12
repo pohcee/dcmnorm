@@ -1,0 +1,59 @@
+// Shared plumbing for the benchmark runners: paths from the environment, a static server for
+// bench/ (plus the vendored wasm at /wasm/), cache eviction, and the in-page call helper.
+import { createServer } from "node:http";
+import { readFileSync } from "node:fs";
+import { join, extname, dirname, normalize } from "node:path";
+import { fileURLToPath } from "node:url";
+import { execFileSync } from "node:child_process";
+
+export const HERE = dirname(fileURLToPath(import.meta.url));
+export const VIEWER = join(HERE, "..");
+export const REPO = join(VIEWER, "..");
+export const DATA = process.env.BENCH_DATA || join(HERE, "data");
+export const OUT = process.env.BENCH_OUT || join(HERE, "out");
+export const WASM_DIR = join(VIEWER, "app", "vendor", "dcmnorm-wasm");
+export const GPU_ARGS = ["--use-angle=gl", "--enable-gpu", "--ignore-gpu-blocklist"];
+
+const MIME = { ".js": "text/javascript", ".mjs": "text/javascript", ".html": "text/html", ".wasm": "application/wasm" };
+
+export function serve() {
+  const server = createServer((req, res) => {
+    try {
+      const url = decodeURIComponent(new URL(req.url, "http://x").pathname);
+      const wasm = url.startsWith("/wasm/");
+      const base = wasm ? WASM_DIR : HERE;
+      const p = normalize(join(base, wasm ? url.slice(6) : url));
+      if (!p.startsWith(base)) throw new Error("outside root");
+      const body = readFileSync(p);
+      res.writeHead(200, { "content-type": MIME[extname(p)] || "application/octet-stream" });
+      res.end(body);
+    } catch { res.writeHead(404); res.end(); }
+  }).listen(0);
+  return { server, port: server.address().port };
+}
+
+// Drop files' pages from the OS page cache (no root needed): the next read is cold.
+export function evict(files) {
+  if (!files.length) return;
+  execFileSync("python3", ["-I", "-c", "import os,sys\nfor p in sys.argv[1:]:\n  fd=os.open(p,os.O_RDONLY); os.posix_fadvise(fd,0,0,os.POSIX_FADV_DONTNEED); os.close(fd)", ...files]);
+}
+
+// Calls window.bench[fn](...args) in the page, failing after `timeoutMs`.
+export const caller = (page, timeoutMs = 180000, onStart = () => {}) => (fn, ...args) => {
+  onStart(fn, args);
+  return Promise.race([
+    page.evaluate(([fn, args]) => window.bench[fn](...args), [fn, args]),
+    new Promise((_, rej) => setTimeout(() => rej(new Error("timeout " + fn)), timeoutMs)),
+  ]);
+};
+
+// True when every number in the value is finite and no `error` key appears.
+export function allFinite(v, path = "") {
+  const bad = [];
+  (function walk(x, p) {
+    if (typeof x === "number") { if (!Number.isFinite(x)) bad.push(p); }
+    else if (Array.isArray(x)) x.forEach((e, i) => walk(e, `${p}[${i}]`));
+    else if (x && typeof x === "object") for (const [k, e] of Object.entries(x)) { if (k === "error") bad.push(`${p}.${k}`); walk(e, `${p}.${k}`); }
+  })(v, path);
+  return bad;
+}
