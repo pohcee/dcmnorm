@@ -15,9 +15,7 @@ use std::io::{BufReader, Read, Seek, SeekFrom};
 use dcmnorm_core::Tag;
 use dcmnorm_dictionary::tags;
 use dcmnorm_encoding::transfer_syntax::{Endianness, TransferSyntaxIndex};
-use dcmnorm_object::{
-    DefaultDicomObject, DeferredValueLocation, FileMetaTable, OpenFileOptions, ReadPreamble,
-};
+use dcmnorm_object::{DefaultDicomObject, FileMetaTable, OpenFileOptions, ReadPreamble};
 use dcmnorm_transcode::TransferSyntaxRegistry;
 
 use super::render::{resolve_default_window, resolve_grayscale_invert, resolve_rescale};
@@ -119,9 +117,20 @@ fn io_error(source: std::io::Error, context: &'static str) -> ReadError {
     ReadError::Io { source, context }
 }
 
-/// Index every frame of the Part 10 `source` (read from its start). A source with no File Meta,
-/// or a deflated one, is an error: callers read those whole. Pixel Data itself is never read,
-/// only item headers (and, for the scan, each fragment's first 8 bytes).
+/// Index every frame of the Part 10 `source` (read from its start). Pixel Data itself is never
+/// read, only item headers (and, for the scan, each fragment's first 8 bytes).
+///
+/// Errors (callers read those sources whole, or report them):
+/// - no File Meta, or a deflated transfer syntax;
+/// - a NumberOfFrames the Pixel Data value can't hold (`ReadError::Io` of kind `InvalidData`):
+///   native frames whose bits overflow or exceed the value's length, or more encapsulated
+///   frames than 8-byte item headers fit in the value. This bounds every per-frame allocation
+///   by the source's size.
+///
+/// Encapsulated Pixel Data with a defined length (non-conformant, but seen) is walked only to
+/// the value's end, never into the elements after it. The scan keeps at most
+/// `max(64 * frames, 65536)` fragments for grouping; past that it only counts them and reports
+/// `fragments_ambiguous`, so its memory doesn't grow with a file of tiny fragments.
 pub fn index_frames<R: Read + Seek + ?Sized>(
     source: &mut R,
     options: &IndexFramesOptions,
@@ -183,7 +192,7 @@ pub fn index_frames<R: Read + Seek + ?Sized>(
             })?;
 
     // The header, plus the Pixel Data tag to confirm the offset, in one read.
-    let mut header = read_at(source, 0, pixel_data_offset as usize + 4)?;
+    let mut header = read_at(source, size, 0, pixel_data_offset as usize + 4)?;
     let expected_tag: [u8; 4] = if big_endian {
         [0x7F, 0xE0, 0x00, 0x10]
     } else {
@@ -200,13 +209,21 @@ pub fn index_frames<R: Read + Seek + ?Sized>(
 
     let pixel = pixel_facts(&object, uid, encapsulated);
     let frames = pixel.number_of_frames.max(1) as usize;
+    let defined_end = location
+        .defined_length()
+        .map(|length| value_offset.saturating_add(length));
+    let limit = defined_end.map_or(size, |end| end.min(size));
+    let value_length = location
+        .defined_length()
+        .unwrap_or(size.saturating_sub(value_offset));
+    check_frames(&pixel, frames, value_offset, value_length)?;
     let values = (pixel.samples_per_pixel == 1).then(|| frame_values(&object, &pixel, frames));
 
     let mut index = FrameIndex {
         pixel: None,
         pixel_data_offset: Some(pixel_data_offset),
         value_offset,
-        value_length: 0,
+        value_length,
         complete: false,
         method: None,
         spans: None,
@@ -217,92 +234,172 @@ pub fn index_frames<R: Read + Seek + ?Sized>(
     };
 
     if encapsulated {
+        let extent = Extent {
+            value_offset,
+            limit,
+            defined_end,
+            keep: frames.saturating_mul(64).max(65_536),
+        };
         let eot = extended_offset_table(&object, frames);
-        index_encapsulated(source, eot, size, frames, options, &mut index)?;
+        index_encapsulated(source, eot, extent, frames, options, &mut index)?;
     } else {
-        index_native(size, location, &pixel, frames, &mut index);
+        index_native(
+            size,
+            location.defined_length().is_some(),
+            &pixel,
+            frames,
+            &mut index,
+        );
     }
     index.pixel = Some(pixel);
     Ok(index)
 }
 
+/// Rejects a NumberOfFrames (with the pixel layout) that needs more bytes than the Pixel Data
+/// value can hold, before anything is allocated per frame: native data needs every frame's
+/// bits within the value (or what the source holds of it, when its length is undefined);
+/// encapsulated data needs at least one 8-byte item header per frame within the value.
+fn check_frames(
+    pixel: &PixelFacts,
+    frames: usize,
+    value_offset: u64,
+    value_length: u64,
+) -> Result<(), ReadError> {
+    let invalid = |message: String| {
+        io_error(
+            std::io::Error::new(std::io::ErrorKind::InvalidData, message),
+            "checking NumberOfFrames against Pixel Data",
+        )
+    };
+    let frames = frames as u64;
+    if pixel.encapsulated {
+        if frames > value_length / 8 {
+            return Err(invalid(format!(
+                "NumberOfFrames {frames} needs more than the {value_length} bytes of encapsulated \
+                 Pixel Data at offset {value_offset}"
+            )));
+        }
+        return Ok(());
+    }
+    let bits = native_frame_bits(pixel)
+        .filter(|&bits| bits > 0)
+        .ok_or_else(|| {
+            invalid("native Pixel Data with an empty or overflowing frame size".into())
+        })?;
+    let fits = frames
+        .checked_mul(bits)
+        .is_some_and(|needed| needed <= value_length.saturating_mul(8));
+    if !fits {
+        return Err(invalid(format!(
+            "NumberOfFrames {frames} of {bits} bits each needs more than the {value_length} bytes \
+             of Pixel Data"
+        )));
+    }
+    Ok(())
+}
+
+/// Bits per native frame: Rows x Columns x samples x BitsAllocated (YBR_FULL_422 stores two
+/// samples per pixel whatever SamplesPerPixel says, as render.rs `frame_layout` has it).
+fn native_frame_bits(pixel: &PixelFacts) -> Option<u64> {
+    let samples = if pixel.photometric_interpretation == "YBR_FULL_422" {
+        2
+    } else {
+        u64::from(pixel.samples_per_pixel)
+    };
+    u64::from(pixel.rows)
+        .checked_mul(u64::from(pixel.columns))?
+        .checked_mul(samples)?
+        .checked_mul(u64::from(pixel.bits_allocated))
+}
+
+/// Native spans. `check_frames` has bounded `frames * frame_len` by the value length.
 fn index_native(
     size: u64,
-    location: DeferredValueLocation,
+    defined: bool,
     pixel: &PixelFacts,
     frames: usize,
     index: &mut FrameIndex,
 ) {
     let value_offset = index.value_offset;
     index.method = Some(FrameIndexMethod::Native);
-    index.value_length = location
-        .defined_length()
-        .unwrap_or(size.saturating_sub(value_offset));
-    // YBR_FULL_422 stores two samples per pixel whatever SamplesPerPixel says (render.rs
-    // frame_layout).
-    let samples = if pixel.photometric_interpretation == "YBR_FULL_422" {
-        2
-    } else {
-        u64::from(pixel.samples_per_pixel)
-    };
-    let frame_len = u64::from(pixel.rows)
-        * u64::from(pixel.columns)
-        * samples
-        * u64::from(pixel.bits_allocated)
-        / 8;
-    let needed = frames as u64 * frame_len;
-    index.complete = location.defined_length().is_some()
-        && value_offset + index.value_length <= size
-        && index.value_length >= needed;
+    index.complete = defined && value_offset.saturating_add(index.value_length) <= size;
     if pixel.bits_allocated == 1 {
         index.unsupported = Some("bitpacked");
         return;
     }
+    let frame_len = native_frame_bits(pixel).unwrap_or(0) / 8;
     index.spans = Some(
         (0..frames as u64)
-            .map(|i| (value_offset + i * frame_len, frame_len))
+            .map(|i| {
+                (
+                    value_offset.saturating_add(i.saturating_mul(frame_len)),
+                    frame_len,
+                )
+            })
             .collect(),
     );
+}
+
+/// Where an encapsulated value's items may be walked: up to `limit` (the source's end, or the
+/// value's end when its length is defined), finishing at the delimiter or at `defined_end`.
+#[derive(Clone, Copy)]
+struct Extent {
+    value_offset: u64,
+    limit: u64,
+    defined_end: Option<u64>,
+    /// Fragments the scan stores before giving up on grouping them (it still counts the rest).
+    keep: usize,
+}
+
+impl Extent {
+    /// Native-style value length: the defined one, else through the delimiter, else to the limit.
+    fn value_length(&self, end: Option<u64>) -> u64 {
+        match (self.defined_end, end) {
+            (Some(defined_end), _) => defined_end - self.value_offset,
+            (None, Some(delimiter)) => delimiter + 8 - self.value_offset,
+            (None, None) => self.limit.saturating_sub(self.value_offset),
+        }
+    }
 }
 
 fn index_encapsulated<R: Read + Seek + ?Sized>(
     source: &mut R,
     eot: Option<(Vec<u64>, Vec<u64>)>,
-    size: u64,
+    extent: Extent,
     frames: usize,
     options: &IndexFramesOptions,
     index: &mut FrameIndex,
 ) -> Result<(), ReadError> {
-    let value_offset = index.value_offset;
+    let value_offset = extent.value_offset;
+    index.method = Some(FrameIndexMethod::Scan);
+    index.value_length = extent.value_length(None);
     if options.use_offset_tables {
-        if let Some(found) = offset_table_spans(source, size, frames, value_offset, eot)? {
-            apply_tables(index, found, value_offset, size);
+        if let Some(found) = offset_table_spans(source, extent, frames, eot)? {
+            apply_tables(index, found, extent);
             return Ok(());
         }
     }
 
-    let mut walker = Walker::new(source, size, options.window.max(16));
-    let bot = walker.item_at(value_offset)?;
-    let first_item = match bot {
+    let mut walker = Walker::new(source, extent, options.window.max(16));
+    let first_item = match walker.item_at(value_offset)? {
         Some((ITEM, len)) if len != u32::MAX => value_offset + 8 + u64::from(len),
+        // No BOT item: nothing to index.
         _ => {
-            // No BOT item: nothing to index.
-            index.method = Some(FrameIndexMethod::Scan);
-            index.value_length = size.saturating_sub(value_offset);
             index.unsupported = Some("fragments_ambiguous");
             return Ok(());
         }
     };
-    let walk = walker.walk(first_item, true)?;
-    index.method = Some(FrameIndexMethod::Scan);
-    index.fragments = walk.fragments.len() as u32;
-    index.complete = walk.delimiter.is_some();
-    index.value_length = match walk.delimiter {
-        Some(delimiter) => delimiter + 8 - value_offset,
-        None => size.saturating_sub(value_offset),
-    };
+    let walk = walker.walk(first_item, true, extent.keep)?;
+    index.fragments = u32::try_from(walk.count).unwrap_or(u32::MAX);
+    index.complete = walk.end.is_some();
+    index.value_length = extent.value_length(walk.end);
 
     let fragments = &walk.fragments;
+    if walk.count > fragments.len() as u64 || fragments.is_empty() {
+        // Too many fragments to keep in memory for grouping (or none at all).
+        index.unsupported = Some("fragments_ambiguous");
+        return Ok(());
+    }
     let groups: Vec<usize> = if fragments.len() == frames {
         (0..frames).collect()
     } else if frames == 1 {
@@ -312,7 +409,7 @@ fn index_encapsulated<R: Read + Seek + ?Sized>(
             .filter(|&i| i == 0 || starts_frame(&fragments[i].head))
             .collect()
     };
-    if groups.len() != frames || fragments.is_empty() {
+    if groups.len() != frames {
         index.unsupported = Some("fragments_ambiguous");
         return Ok(());
     }
@@ -322,7 +419,7 @@ fn index_encapsulated<R: Read + Seek + ?Sized>(
         .map(|(g, &first)| {
             let last = groups.get(g + 1).map_or(fragments.len(), |&next| next) - 1;
             let start = fragments[first].offset;
-            let end = (fragments[last].offset + 8 + u64::from(fragments[last].length)).min(size);
+            let end = fragments[last].end().min(extent.limit);
             (start, end - start)
         })
         .collect();
@@ -344,13 +441,13 @@ struct TableSpans {
     tail: Walk,
 }
 
-fn apply_tables(index: &mut FrameIndex, found: TableSpans, value_offset: u64, size: u64) {
+fn apply_tables(index: &mut FrameIndex, found: TableSpans, extent: Extent) {
     let TableSpans {
         method,
         starts,
         tail,
     } = found;
-    let last_end = tail_end(&tail, size);
+    let last_end = tail_end(&tail, extent.limit);
     let spans = starts
         .iter()
         .enumerate()
@@ -361,32 +458,27 @@ fn apply_tables(index: &mut FrameIndex, found: TableSpans, value_offset: u64, si
         .collect();
     index.method = Some(method);
     index.spans = Some(spans);
-    index.fragments = (starts.len() - 1 + tail.fragments.len()) as u32;
-    index.complete = tail.delimiter.is_some();
-    index.value_length = match tail.delimiter {
-        Some(delimiter) => delimiter + 8 - value_offset,
-        None => size.saturating_sub(value_offset),
-    };
+    index.fragments = u32::try_from(starts.len() as u64 - 1 + tail.count).unwrap_or(u32::MAX);
+    index.complete = tail.end.is_some();
+    index.value_length = extent.value_length(tail.end);
 }
 
-/// Where the last frame ends: the delimiter, else (truncated) the end of what was walked.
-fn tail_end(tail: &Walk, size: u64) -> u64 {
-    tail.delimiter.unwrap_or_else(|| {
-        tail.fragments
-            .last()
-            .map_or(size, |f| (f.offset + 8 + u64::from(f.length)).min(size))
-    })
+/// Where the last frame ends: the delimiter (or defined end), else (truncated) the end of what
+/// was walked.
+fn tail_end(tail: &Walk, limit: u64) -> u64 {
+    tail.end
+        .unwrap_or_else(|| tail.last_end.map_or(limit, |end| end.min(limit)))
 }
 
 /// Frame starts from the EOT, else the BOT; `None` when neither validates.
 fn offset_table_spans<R: Read + Seek + ?Sized>(
     source: &mut R,
-    size: u64,
+    extent: Extent,
     frames: usize,
-    value_offset: u64,
     eot: Option<(Vec<u64>, Vec<u64>)>,
 ) -> Result<Option<TableSpans>, ReadError> {
-    let bot_header = read_at(source, value_offset, 8)?;
+    let value_offset = extent.value_offset;
+    let bot_header = read_at(source, extent.limit, value_offset, 8)?;
     let Some((ITEM, bot_len)) = parse_item_header(&bot_header) else {
         return Ok(None);
     };
@@ -401,8 +493,8 @@ fn offset_table_spans<R: Read + Seek + ?Sized>(
             .map(|&offset| first_item.checked_add(offset))
             .collect();
         if let Some(starts) = starts {
-            if let Some(tail) = validate_starts(source, size, &starts)? {
-                let last_end = tail_end(&tail, size);
+            if let Some(tail) = validate_starts(source, extent, &starts)? {
+                let last_end = tail_end(&tail, extent.limit);
                 let fits = (0..frames).all(|i| {
                     let end = starts.get(i + 1).copied().unwrap_or(last_end);
                     end >= starts[i] + 8 && lengths[i] <= end - starts[i] - 8
@@ -418,10 +510,10 @@ fn offset_table_spans<R: Read + Seek + ?Sized>(
         }
     }
 
-    if bot_len as usize != frames * 4 {
+    if u64::from(bot_len) != frames as u64 * 4 {
         return Ok(None);
     }
-    let table = read_at(source, value_offset + 8, bot_len as usize)?;
+    let table = read_at(source, extent.limit, value_offset + 8, bot_len as usize)?;
     if table.len() != bot_len as usize {
         return Ok(None);
     }
@@ -432,12 +524,12 @@ fn offset_table_spans<R: Read + Seek + ?Sized>(
     if bot[0] != 0 || bot.windows(2).any(|w| w[1] <= w[0]) {
         return Ok(None);
     }
-    if first_item + bot[frames - 1] >= size {
+    if first_item + bot[frames - 1] >= extent.limit {
         return Ok(None);
     }
     let starts: Vec<u64> = bot.iter().map(|&offset| first_item + offset).collect();
     Ok(
-        validate_starts(source, size, &starts)?.map(|tail| TableSpans {
+        validate_starts(source, extent, &starts)?.map(|tail| TableSpans {
             method: FrameIndexMethod::Bot,
             starts,
             tail,
@@ -462,74 +554,87 @@ fn extended_offset_table(
     ))
 }
 
-/// Strictly increasing starts inside the source, item tags at the first, middle and last, and a
+/// Strictly increasing starts inside the value, item tags at the first, middle and last, and a
 /// walk of the last frame's items that ends at the delimiter (or the end of a truncated source).
 /// `None` when any check fails.
 fn validate_starts<R: Read + Seek + ?Sized>(
     source: &mut R,
-    size: u64,
+    extent: Extent,
     starts: &[u64],
 ) -> Result<Option<Walk>, ReadError> {
     let n = starts.len();
-    if n == 0 || starts.windows(2).any(|w| w[1] <= w[0]) || starts[n - 1] >= size {
+    if n == 0 || starts.windows(2).any(|w| w[1] <= w[0]) || starts[n - 1] >= extent.limit {
         return Ok(None);
     }
     for i in [0, n / 2, n - 1] {
-        let bytes = read_at(source, starts[i], 8)?;
+        let bytes = read_at(source, extent.limit, starts[i], 8)?;
         if !matches!(parse_item_header(&bytes), Some((ITEM, _))) {
             return Ok(None);
         }
     }
-    let mut walker = Walker::new(source, size, SMALL_REFILL);
-    let tail = walker.walk(starts[n - 1], false)?;
+    let mut walker = Walker::new(source, extent, SMALL_REFILL);
+    let tail = walker.walk(starts[n - 1], false, 0)?;
     if tail.malformed {
         return Ok(None);
     }
     Ok(Some(tail))
 }
 
+/// 16 bytes per fragment kept for grouping.
 struct Fragment {
     offset: u64,
     length: u32,
     head: [u8; 8],
 }
 
+impl Fragment {
+    fn end(&self) -> u64 {
+        self.offset + 8 + u64::from(self.length)
+    }
+}
+
 struct Walk {
+    /// The first `keep` fragments.
     fragments: Vec<Fragment>,
-    /// Offset of the sequence delimiter item, when reached.
-    delimiter: Option<u64>,
+    /// Every fragment walked.
+    count: u64,
+    /// The end of the last fragment walked.
+    last_end: Option<u64>,
+    /// Offset of the sequence delimiter item (or the defined-length value's end), when reached.
+    end: Option<u64>,
     /// Stopped at something that is neither an item nor the delimiter (not the source's end).
     malformed: bool,
 }
 
-/// Windowed reads over the source: a refill reads `window` bytes at the position asked for, or
-/// [`SMALL_REFILL`] bytes right after a fragment longer than the window was skipped.
+/// Windowed reads over an encapsulated value: a refill reads `window` bytes at the position
+/// asked for, or [`SMALL_REFILL`] bytes right after a fragment longer than the window was
+/// skipped. Never reads past `extent.limit`.
 struct Walker<'a, R: ?Sized> {
     source: &'a mut R,
-    size: u64,
+    extent: Extent,
     window: usize,
     buf: Vec<u8>,
     buf_start: u64,
 }
 
 impl<'a, R: Read + Seek + ?Sized> Walker<'a, R> {
-    fn new(source: &'a mut R, size: u64, window: usize) -> Self {
+    fn new(source: &'a mut R, extent: Extent, window: usize) -> Self {
         Self {
             source,
-            size,
+            extent,
             window,
             buf: Vec::new(),
             buf_start: 0,
         }
     }
 
-    /// Up to `len` bytes at `pos` (fewer only at the end of the source).
+    /// Up to `len` bytes at `pos` (fewer only at the limit).
     fn bytes_at(&mut self, pos: u64, len: usize, refill: usize) -> Result<&[u8], ReadError> {
-        let available = self.size.saturating_sub(pos).min(len as u64) as usize;
+        let limit = self.extent.limit;
+        let available = limit.saturating_sub(pos).min(len as u64) as usize;
         let buf_end = self.buf_start + self.buf.len() as u64;
         if pos < self.buf_start || pos + available as u64 > buf_end {
-            let want = self.size.saturating_sub(pos).min(refill.max(len) as u64) as usize;
-            self.buf = read_at(self.source, pos, want)?;
+            self.buf = read_at(self.source, limit, pos, refill.max(len))?;
             self.buf_start = pos;
         }
         let start = (pos - self.buf_start) as usize;
@@ -542,51 +647,60 @@ impl<'a, R: Read + Seek + ?Sized> Walker<'a, R> {
         Ok(parse_item_header(self.bytes_at(pos, 8, window)?))
     }
 
-    /// Walk item headers from `pos` to the sequence delimiter, recording each fragment (and,
-    /// with `heads`, its first 8 value bytes).
-    fn walk(&mut self, mut pos: u64, heads: bool) -> Result<Walk, ReadError> {
-        let mut fragments = Vec::new();
+    /// Walk item headers from `pos` to the sequence delimiter (or the defined end), counting
+    /// every fragment and keeping the first `keep` (with, when `heads`, their first 8 value
+    /// bytes).
+    fn walk(&mut self, mut pos: u64, heads: bool, keep: usize) -> Result<Walk, ReadError> {
+        let mut walk = Walk {
+            fragments: Vec::new(),
+            count: 0,
+            last_end: None,
+            end: None,
+            malformed: false,
+        };
         let mut refill = self.window;
         let want = if heads { 16 } else { 8 };
+        let Extent {
+            limit, defined_end, ..
+        } = self.extent;
         loop {
+            if defined_end == Some(pos) {
+                walk.end = Some(pos);
+                return Ok(walk);
+            }
             let bytes = self.bytes_at(pos, want, refill)?;
             let Some((tag, length)) = parse_item_header(bytes) else {
-                // The source ends inside an item header.
-                return Ok(Walk {
-                    fragments,
-                    delimiter: None,
-                    malformed: bytes.len() >= 8,
-                });
+                // The source ends inside an item header (or the defined value doesn't end on
+                // an item boundary).
+                walk.malformed = bytes.len() >= 8;
+                return Ok(walk);
             };
-            if tag == SEQUENCE_DELIMITER {
-                return Ok(Walk {
-                    fragments,
-                    delimiter: Some(pos),
-                    malformed: false,
-                });
+            if tag == SEQUENCE_DELIMITER && defined_end.is_none() {
+                walk.end = Some(pos);
+                return Ok(walk);
             }
             if tag != ITEM || length == u32::MAX {
-                return Ok(Walk {
-                    fragments,
-                    delimiter: None,
-                    malformed: true,
-                });
+                walk.malformed = true;
+                return Ok(walk);
             }
-            let mut head = [0u8; 8];
-            let value = &bytes[8..];
-            head[..value.len()].copy_from_slice(value);
-            fragments.push(Fragment {
+            let fragment = Fragment {
                 offset: pos,
                 length,
-                head,
-            });
-            let next = pos + 8 + u64::from(length);
-            if next > self.size {
-                return Ok(Walk {
-                    fragments,
-                    delimiter: None,
-                    malformed: false,
-                });
+                head: {
+                    let mut head = [0u8; 8];
+                    let value = &bytes[8..];
+                    head[..value.len()].copy_from_slice(value);
+                    head
+                },
+            };
+            let next = fragment.end();
+            walk.count += 1;
+            walk.last_end = Some(next);
+            if walk.fragments.len() < keep {
+                walk.fragments.push(fragment);
+            }
+            if next > limit {
+                return Ok(walk);
             }
             refill = if length as usize > self.window {
                 SMALL_REFILL
@@ -607,12 +721,15 @@ fn parse_item_header(bytes: &[u8]) -> Option<(Tag, u32)> {
     Some((Tag(group, element), length))
 }
 
-/// Up to `len` bytes at `pos`: fewer only when the source ends first.
+/// Up to `len` bytes at `pos`: fewer only when `limit` (the end of the source or of the value)
+/// comes first. Allocates no more than what lies before `limit`.
 fn read_at<R: Read + Seek + ?Sized>(
     source: &mut R,
+    limit: u64,
     pos: u64,
     len: usize,
 ) -> Result<Vec<u8>, ReadError> {
+    let len = limit.saturating_sub(pos).min(len as u64) as usize;
     source
         .seek(SeekFrom::Start(pos))
         .map_err(|e| io_error(e, "seeking in Pixel Data"))?;
@@ -687,10 +804,10 @@ fn pixel_facts(object: &DefaultDicomObject, uid: String, encapsulated: bool) -> 
 
 fn frame_values(object: &DefaultDicomObject, pixel: &PixelFacts, frames: usize) -> FrameValues {
     let mut values = FrameValues {
-        slope: Vec::with_capacity(frames),
-        intercept: Vec::with_capacity(frames),
-        window_center: Vec::with_capacity(frames),
-        window_width: Vec::with_capacity(frames),
+        slope: Vec::new(),
+        intercept: Vec::new(),
+        window_center: Vec::new(),
+        window_width: Vec::new(),
         invert: resolve_grayscale_invert(object, &pixel.photometric_interpretation),
     };
     for frame in 0..frames {

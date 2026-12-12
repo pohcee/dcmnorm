@@ -453,6 +453,19 @@ fn pixel_header_part10(
     bits_allocated: u16,
     frames: usize,
 ) -> Vec<u8> {
+    let object = pixel_header_object(transfer_syntax, rows, cols, bits_allocated, frames);
+    let mut bytes = Vec::new();
+    object.write_all(&mut bytes).unwrap();
+    bytes
+}
+
+fn pixel_header_object(
+    transfer_syntax: &str,
+    rows: u16,
+    cols: u16,
+    bits_allocated: u16,
+    frames: usize,
+) -> DefaultDicomObject {
     let sop_instance_uid = generate_uid();
     let meta = FileMetaTableBuilder::new()
         .media_storage_sop_class_uid(uids::SECONDARY_CAPTURE_IMAGE_STORAGE)
@@ -502,9 +515,7 @@ fn pixel_header_part10(
         us(bits_allocated - 1),
     ));
     object.put(DataElement::new(tags::PIXEL_REPRESENTATION, VR::US, us(0)));
-    let mut bytes = Vec::new();
-    object.write_all(&mut bytes).unwrap();
-    bytes
+    object
 }
 
 fn push_item(bytes: &mut Vec<u8>, group: u16, element: u16, value: &[u8]) {
@@ -573,22 +584,66 @@ pub(crate) fn encapsulated_part10(frames: &[Vec<Vec<u8>>], bot: BotMode, eot: bo
 /// An Explicit VR Little Endian Part 10 object with `frames` native frames of `rows` x `cols`
 /// at `bits_allocated` (1 packs eight pixels per byte), all zero.
 pub(crate) fn native_part10(rows: u16, cols: u16, bits_allocated: u16, frames: usize) -> Vec<u8> {
-    let mut bytes = pixel_header_part10(
+    native_part10_ts(
         uids::EXPLICIT_VR_LITTLE_ENDIAN,
         rows,
         cols,
         bits_allocated,
         frames,
-    );
+    )
+}
+
+/// Explicit VR Big Endian: retired (its dictionary constant is deprecated), still readable.
+pub(crate) const EXPLICIT_VR_BIG_ENDIAN: &str = "1.2.840.10008.1.2.2";
+
+/// [`native_part10`] in `transfer_syntax`: Explicit or Implicit VR Little Endian, or Explicit
+/// VR Big Endian.
+pub(crate) fn native_part10_ts(
+    transfer_syntax: &str,
+    rows: u16,
+    cols: u16,
+    bits_allocated: u16,
+    frames: usize,
+) -> Vec<u8> {
+    let mut bytes = pixel_header_part10(transfer_syntax, rows, cols, bits_allocated, frames);
     let bits = rows as usize * cols as usize * bits_allocated as usize * frames;
     let mut value = vec![0u8; bits.div_ceil(8)];
     if value.len() % 2 == 1 {
         value.push(0);
     }
-    bytes.extend_from_slice(&[0xE0, 0x7F, 0x10, 0x00]);
-    bytes.extend_from_slice(if bits_allocated > 8 { b"OW" } else { b"OB" });
-    bytes.extend_from_slice(&[0, 0]);
-    bytes.extend_from_slice(&(value.len() as u32).to_le_bytes());
+    let length = value.len() as u32;
+    let vr: &[u8; 2] = if bits_allocated > 8 { b"OW" } else { b"OB" };
+    match transfer_syntax {
+        uids::IMPLICIT_VR_LITTLE_ENDIAN => {
+            bytes.extend_from_slice(&[0xE0, 0x7F, 0x10, 0x00]);
+            bytes.extend_from_slice(&length.to_le_bytes());
+        }
+        EXPLICIT_VR_BIG_ENDIAN => {
+            bytes.extend_from_slice(&[0x7F, 0xE0, 0x00, 0x10]);
+            bytes.extend_from_slice(vr);
+            bytes.extend_from_slice(&[0, 0]);
+            bytes.extend_from_slice(&length.to_be_bytes());
+        }
+        _ => {
+            bytes.extend_from_slice(&[0xE0, 0x7F, 0x10, 0x00]);
+            bytes.extend_from_slice(vr);
+            bytes.extend_from_slice(&[0, 0]);
+            bytes.extend_from_slice(&length.to_le_bytes());
+        }
+    }
     bytes.extend_from_slice(&value);
+    bytes
+}
+
+/// A Deflated Explicit VR Little Endian Part 10 object with one 8x8 8-bit frame.
+pub(crate) fn deflated_part10() -> Vec<u8> {
+    let mut object = pixel_header_object(uids::DEFLATED_EXPLICIT_VR_LITTLE_ENDIAN, 8, 8, 8, 1);
+    object.put(DataElement::new(
+        tags::PIXEL_DATA,
+        VR::OB,
+        PrimitiveValue::U8(vec![0u8; 64].into()),
+    ));
+    let mut bytes = Vec::new();
+    object.write_all(&mut bytes).unwrap();
     bytes
 }

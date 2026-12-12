@@ -348,3 +348,215 @@ fn no_pixel_data_and_no_meta() {
     )
     .is_err());
 }
+
+// ---- Fix round 1: hostile counts, scan memory, defined-length values, transfer syntaxes ----
+
+/// `bytes` with its header (everything before Pixel Data) re-written after `edit`.
+fn with_header(
+    bytes: &[u8],
+    edit: impl FnOnce(&mut dcmnorm_object::DefaultDicomObject),
+) -> Vec<u8> {
+    let pdo = index_default(bytes).pixel_data_offset.unwrap() as usize;
+    let mut object = dcmnorm_object::OpenFileOptions::new()
+        .read_preamble(dcmnorm_object::ReadPreamble::Always)
+        .from_reader(&bytes[..pdo])
+        .unwrap();
+    edit(&mut object);
+    let mut out = Vec::new();
+    object.write_all(&mut out).unwrap();
+    out.extend_from_slice(&bytes[pdo..]);
+    out
+}
+
+fn put_us(object: &mut dcmnorm_object::DefaultDicomObject, tag: dcmnorm_core::Tag, value: u16) {
+    object.put(dcmnorm_core::DataElement::new(
+        tag,
+        dcmnorm_core::VR::US,
+        dcmnorm_core::PrimitiveValue::U16(vec![value].into()),
+    ));
+}
+
+fn set_number_of_frames(object: &mut dcmnorm_object::DefaultDicomObject, frames: &str) {
+    object.put(dcmnorm_core::DataElement::new(
+        dcmnorm_dictionary::tags::NUMBER_OF_FRAMES,
+        dcmnorm_core::VR::IS,
+        dcmnorm_core::PrimitiveValue::Strs(vec![frames.to_owned()].into()),
+    ));
+}
+
+fn assert_invalid_data(result: Result<FrameIndex, super::types::ReadError>) {
+    match result {
+        Err(super::types::ReadError::Io { source, .. }) => {
+            assert_eq!(source.kind(), std::io::ErrorKind::InvalidData, "{source}")
+        }
+        other => panic!("expected an InvalidData error, got {other:?}"),
+    }
+}
+
+#[test]
+fn huge_number_of_frames_is_an_error() {
+    for bytes in [
+        native_part10(20, 24, 16, 3),
+        encapsulated_part10(&jpeg_frames(3, 1), BotMode::Correct, false),
+        encapsulated_part10(&jpeg_frames(3, 1), BotMode::Empty, false),
+    ] {
+        let hostile = with_header(&bytes, |object| set_number_of_frames(object, "4000000000"));
+        assert_invalid_data(index_frames(
+            &mut Cursor::new(&hostile),
+            &IndexFramesOptions::default(),
+        ));
+    }
+}
+
+#[test]
+fn hostile_rows_columns_is_an_error() {
+    let bytes = native_part10(20, 24, 16, 3);
+    // 65535^2 x 16 bits x 3 frames: far past the value.
+    let big = with_header(&bytes, |object| {
+        put_us(object, dcmnorm_dictionary::tags::ROWS, 65535);
+        put_us(object, dcmnorm_dictionary::tags::COLUMNS, 65535);
+    });
+    assert_invalid_data(index_frames(
+        &mut Cursor::new(&big),
+        &IndexFramesOptions::default(),
+    ));
+    // 65535^4 bits per frame fits u64; x 3 frames overflows it.
+    let overflow = with_header(&bytes, |object| {
+        for tag in [
+            dcmnorm_dictionary::tags::ROWS,
+            dcmnorm_dictionary::tags::COLUMNS,
+            dcmnorm_dictionary::tags::SAMPLES_PER_PIXEL,
+            dcmnorm_dictionary::tags::BITS_ALLOCATED,
+        ] {
+            put_us(object, tag, 65535);
+        }
+    });
+    assert_invalid_data(index_frames(
+        &mut Cursor::new(&overflow),
+        &IndexFramesOptions::default(),
+    ));
+}
+
+#[test]
+fn scan_caps_stored_fragments() {
+    // 70,000 fragments for 3 frames: past max(3 x 64, 65536). Each frame's first fragment is
+    // SOI-led, so without the cap the marker grouping would find exactly 3 frames.
+    let soi = vec![0xFF, 0xD8];
+    let mut first = vec![soi.clone()];
+    first.extend(std::iter::repeat_n(Vec::new(), 69_997));
+    let frames = vec![first, vec![soi.clone()], vec![soi]];
+    let bytes = encapsulated_part10(&frames, BotMode::Empty, false);
+    let index = index_default(&bytes);
+    assert_eq!(index.method, Some(FrameIndexMethod::Scan));
+    assert_eq!(index.fragments, 70_000);
+    assert!(index.complete);
+    assert_eq!(index.spans, None);
+    assert_eq!(index.unsupported, Some("fragments_ambiguous"));
+}
+
+/// `bytes` (from `encapsulated_part10`) with a defined-length Pixel Data value (no delimiter)
+/// followed by a Data Set Trailing Padding element; returns the bytes and the value length.
+fn defined_length_encapsulated(bytes: &[u8]) -> (Vec<u8>, u64) {
+    let pdo = index_default(bytes).pixel_data_offset.unwrap() as usize;
+    let value = &bytes[pdo + 12..bytes.len() - 8];
+    let mut out = bytes[..pdo + 8].to_vec();
+    out.extend_from_slice(&(value.len() as u32).to_le_bytes());
+    out.extend_from_slice(value);
+    out.extend_from_slice(&[0xFC, 0xFF, 0xFC, 0xFF, b'O', b'B', 0, 0, 16, 0, 0, 0]);
+    out.extend_from_slice(&[0u8; 16]);
+    (out, value.len() as u64)
+}
+
+#[test]
+fn defined_length_encapsulated_stops_at_value_end() {
+    let frames = jpeg_frames(3, 2);
+    for (bot, use_offset_tables, method) in [
+        (BotMode::Correct, true, FrameIndexMethod::Bot),
+        (BotMode::Correct, false, FrameIndexMethod::Scan),
+        (BotMode::Empty, true, FrameIndexMethod::Scan),
+    ] {
+        let original = encapsulated_part10(&frames, bot, false);
+        let expected = index_default(&original).spans.unwrap();
+        let (bytes, value_length) = defined_length_encapsulated(&original);
+        let options = IndexFramesOptions {
+            use_offset_tables,
+            ..IndexFramesOptions::default()
+        };
+        let index = index(&bytes, &options);
+        assert_eq!(index.method, Some(method), "{bot:?} {use_offset_tables}");
+        assert!(index.complete, "{bot:?} {use_offset_tables}");
+        assert_eq!(index.value_length, value_length);
+        assert_eq!(index.spans, Some(expected));
+        if method == FrameIndexMethod::Scan {
+            assert_eq!(index.fragments, 6);
+        }
+    }
+}
+
+#[test]
+fn implicit_vr_native() {
+    let bytes = super::test_support::native_part10_ts(
+        dcmnorm_dictionary::uids::IMPLICIT_VR_LITTLE_ENDIAN,
+        20,
+        24,
+        16,
+        3,
+    );
+    let index = index_default(&bytes);
+    let pdo = index.pixel_data_offset.unwrap();
+    assert_eq!(index.value_offset, pdo + 8);
+    assert_eq!(
+        &bytes[pdo as usize..pdo as usize + 4],
+        &[0xE0, 0x7F, 0x10, 0x00]
+    );
+    assert_eq!(index.header, &bytes[..pdo as usize]);
+    assert_eq!(index.spans.as_ref().unwrap()[2], (pdo + 8 + 1920, 960));
+    assert!(index.complete);
+}
+
+#[test]
+fn explicit_vr_big_endian_native() {
+    let bytes = super::test_support::native_part10_ts(
+        super::test_support::EXPLICIT_VR_BIG_ENDIAN,
+        20,
+        24,
+        16,
+        3,
+    );
+    let index = index_default(&bytes);
+    let pdo = index.pixel_data_offset.unwrap();
+    assert_eq!(index.value_offset, pdo + 12);
+    assert_eq!(
+        &bytes[pdo as usize..pdo as usize + 4],
+        &[0x7F, 0xE0, 0x00, 0x10]
+    );
+    assert_eq!(index.value_length, 2880);
+    assert_eq!(index.spans.as_ref().unwrap().len(), 3);
+    assert!(index.complete);
+}
+
+#[test]
+fn deflated_is_unsupported_transfer_syntax() {
+    let bytes = super::test_support::deflated_part10();
+    match index_frames(&mut Cursor::new(&bytes), &IndexFramesOptions::default()) {
+        Err(super::types::ReadError::UnsupportedTransferSyntax { uid }) => {
+            assert_eq!(
+                uid,
+                dcmnorm_dictionary::uids::DEFLATED_EXPLICIT_VR_LITTLE_ENDIAN
+            )
+        }
+        other => panic!("expected UnsupportedTransferSyntax, got {other:?}"),
+    }
+}
+
+#[test]
+fn eot_length_too_long_falls_back_to_bot() {
+    let mut bytes = encapsulated_part10(&jpeg_frames(3, 1), BotMode::Correct, true);
+    assert_eq!(index_default(&bytes).method, Some(FrameIndexMethod::Eot));
+    let marker = [0xE0, 0x7F, 0x02, 0x00, b'O', b'V'];
+    let at = bytes.windows(6).position(|w| w == marker).unwrap() + 12;
+    bytes[at..at + 8].copy_from_slice(&10_000u64.to_le_bytes());
+    let index = index_default(&bytes);
+    assert_eq!(index.method, Some(FrameIndexMethod::Bot));
+    check_encapsulated_spans(&bytes, &index, 3);
+}
