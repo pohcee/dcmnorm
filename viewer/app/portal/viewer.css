@@ -1,0 +1,2888 @@
+body {
+  background: var(--bg-darker);
+  color: var(--text-light);
+  min-height: 100vh;
+  padding-top: 70px;
+  padding-bottom: 30px;
+}
+
+/* Chrome-less viewer: a reading station's primary viewer window (#700, SBReadingStation.isChromeless)
+   gets .embedded-viewer plus .station-viewer: its worklist, logout and org live in the main window,
+   so the portal navbar is hidden and the patient-info/tools bar is its top row (#706: no banner;
+   the secondary screens mirror that row). Toggled by js/viewer/viewer-chrome.js at the top of <body>,
+   before first paint. Only layout changes with these classes; the reading bar, report panel and
+   status bar stay. */
+body.embedded-viewer {
+  padding-top: 0;
+}
+
+body.embedded-viewer nav.navbar {
+  display: none;
+}
+
+#rb-account {
+  display: none;
+}
+
+body.reading-chromeless #rb-account {
+  display: inline-block;
+}
+
+.viewer-shell {
+  display: grid;
+  grid-template-columns: 180px 1fr;
+  grid-template-rows: auto 1fr;
+  gap: 0;
+  height: calc(100vh - 100px);
+  padding: 0;
+}
+
+/* Only the 70px navbar goes away in chrome-less mode - `.viewer-statusbar` (the "connected"/WS
+   status bar) is still shown, still `position: fixed; bottom: 0; height: 30px` (see its own
+   rule below), and `body`'s own 30px padding-bottom above still exists to reserve room for
+   it. Without this override the shell kept reserving the full 100px anyway (a dead strip at
+   the bottom); overriding it to 0 outright (an earlier attempt at this fix) instead ran the
+   viewport a full 30px too far, right under the fixed statusbar. */
+body.embedded-viewer .viewer-shell {
+  height: calc(100vh - 30px);
+}
+
+.viewer-card {
+  background: var(--card-bg);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+}
+
+.viewer-card-series {
+  grid-row: 2;
+  grid-column: 1;
+}
+
+/* Series | Findings (#1014, js/viewer/findings-panel.js): the toolbar's segmented control across the column. */
+.sidebar-tabs {
+  display: flex;
+  margin: 6px 8px 2px;
+}
+
+.sidebar-tabs .btn {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 3px 4px;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar-tabs .btn.active {
+  background: rgba(0, 123, 255, 0.25);
+  color: #fff;
+  box-shadow: none;
+}
+
+.sidebar-tab-count {
+  color: var(--text-muted);
+}
+
+.sidebar-tabs .btn.active .sidebar-tab-count {
+  color: inherit;
+}
+
+.sidebar-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sidebar-pane[hidden] {
+  display: none;
+}
+
+.sidebar-pane > .card-body {
+  flex: 1 1 auto;
+}
+
+.findings-panel {
+  overflow-y: auto;
+}
+
+/* HL7 report panel (js/viewer/report-panel.js): a third column while open, an overlay when narrow. */
+.viewer-card-report {
+  display: none;
+  grid-row: 2;
+  grid-column: 3;
+  border-left: 1px solid var(--border-color);
+}
+
+.viewer-shell.report-open {
+  grid-template-columns: 180px 1fr minmax(280px, 26vw);
+}
+
+.viewer-shell.report-open .viewer-card-report {
+  display: flex;
+}
+
+.report-panel-body {
+  overflow: auto;
+  padding: 10px;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* The built-in report editor in this column (#492 R1-07, js/viewer/viewer-reporting.js): a wider column, the
+   editor (css/report-editor.css, loaded only then) fills it and scrolls itself. */
+.viewer-shell.report-editor-on.report-open {
+  grid-template-columns: 180px 1fr minmax(340px, 34vw);
+}
+
+.viewer-shell.report-editor-on .viewer-card-report > .card-header {
+  display: none;
+}
+
+.report-panel-body.report-editor-host {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.report-panel-body.report-editor-host > .sbre {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* Save to study and its status line (#881, js/viewer/study-workspace.js). */
+#btn-save-study .badge {
+  margin-left: 4px;
+  font-size: 10px;
+  padding: 1px 5px;
+}
+
+#btn-save-study .badge:empty {
+  display: none;
+}
+
+.study-save-status {
+  flex: 0 0 auto;
+  padding: 4px 8px;
+  font-size: 12px;
+  color: var(--text-muted, #999);
+}
+
+.study-save-status[hidden] {
+  display: none;
+}
+
+.study-save-status .sss-text[data-kind="error"] {
+  color: #e57373;
+}
+
+.study-save-status .sss-text[data-kind="warn"] {
+  color: #ffb547;
+}
+
+.study-save-status .sss-text[data-kind="ok"] {
+  color: #7ad27a;
+}
+
+.study-save-status .sss-note {
+  font-size: 11px;
+}
+
+#btn-report-toggle .badge {
+  margin-left: 4px;
+}
+
+.viewer-card-viewport {
+  grid-row: 2;
+  grid-column: 2;
+  /* Anchor for #viewer-tool-settings, which floats over the grid instead of sitting in
+     flow above it (see that rule) - opening it must never resize this card. */
+  position: relative;
+}
+
+.viewer-card .card-header {
+  padding: 8px 10px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.viewer-toolbar-actions {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+/* Pushed to the right edge of .viewer-toolbar-actions (via margin-left:auto) - the least
+   frequently reached-for actions (inspect/export), separate from the tool cluster on the
+   left, which is ordered most-to-least likely to be used: Scroll, Window/Level, Zoom, Pan,
+   Transform, Overlay. */
+.viewer-toolbar-actions-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.viewer-toolbar-actions .btn.active {
+  background: rgba(0, 123, 255, 0.25);
+  border-color: var(--primary-color);
+  color: #fff;
+}
+
+/* Icon-only toolbar (redesign, 2026-08): every button keeps its text as a `title` tooltip and
+   as a .btn-label span for a11y/consistency, but the label itself never renders - this is
+   what gets ~15 text+icon buttons down to a row that doesn't wrap or overflow at normal widths.
+   Scoped to the toolbar rather than a global .btn rule so dropdown-menu items (which DO
+   still show text, e.g. Transform's "Rotate 90 Clockwise") are unaffected. */
+.patient-info-toolbar .btn .btn-label {
+  display: none;
+}
+
+/* Reading-room sizes (#1345): one set of sizes for every control on the row (tools, reading actions, Layout,
+   Protocol, More tools) - 36 px targets, 16 px icons, 14 px text, instead of Bootstrap's btn-sm (30 px, 12 px
+   icons and text), which clinicians found too small on reading-room monitors. ToolbarOverflow.ROW_HEIGHT /
+   PANEL_WIDTH follow these, and test/ui toolbar-layout.spec.js's MAX_ROW_HEIGHT the row they make. */
+.patient-info-bar {
+  --tb-h: 36px;
+  --tb-icon: 16px;
+  --tb-font: 14px;
+}
+
+.patient-info-bar .btn-sm {
+  min-height: var(--tb-h);
+  padding: 7px 7px;
+  font-size: var(--tb-font);
+  line-height: 20px;
+}
+
+.patient-info-bar .btn-sm .glyphicon {
+  font-size: var(--tb-icon);
+  top: 3px;
+}
+
+.patient-info-bar .btn-sm .caret {
+  margin-left: 2px;
+  border-top-width: 5px;
+  border-left-width: 5px;
+  border-right-width: 5px;
+}
+
+.patient-info-bar .btn-sm .measure-icon {
+  width: 18px;
+  height: 18px;
+}
+
+.patient-info-bar .btn-sm .badge {
+  font-size: 12px;
+}
+
+/* The toolbar's own menus (Transform, Overlay, Info, Layout, Protocol, a reader's account): menu text at the
+   row's size, each item a comfortable target. */
+.patient-info-bar .dropdown-menu {
+  font-size: 15px;
+  min-width: 200px;
+  padding: 6px 0;
+}
+
+.patient-info-bar .dropdown-menu > li > a {
+  padding: 7px 20px;
+}
+
+.patient-info-bar .dropdown-menu .glyphicon {
+  margin-right: 4px;
+}
+
+/* Scroll/Window-Level/Zoom/Pan (+ Rotate, MPR's replacement for Scroll) are a single
+   mutually-exclusive "active tool" selection already (viewerToolMode) - this wrapper makes
+   that a visually joined segmented control instead of four separate bordered buttons, which
+   both reads as "pick one" and removes three sets of redundant gaps/corners. overflow:hidden
+   + the container's own border-radius round off whichever button ends up visually first/last
+   regardless of which are hidden (Scroll vs Rotate, Window/Level group's availability, etc.) -
+   simpler and more robust than trying to track :first-child/:last-child through show()/hide(). */
+.tool-segmented {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  overflow: hidden;
+  flex: 0 0 auto;
+}
+
+.tool-segmented .btn-group {
+  display: inline-flex;
+}
+
+.tool-segmented .btn {
+  border-radius: 0;
+  border: none;
+  border-right: 1px solid var(--border-color);
+  margin: 0;
+}
+
+/* Inside the group's own 1 px border: the group, not each button, is the row's height. */
+.patient-info-bar .tool-segmented .btn-sm {
+  min-height: calc(var(--tb-h) - 2px);
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+.tool-segmented>.btn:last-child,
+.tool-segmented>.btn-group:last-child>.btn:last-child {
+  border-right: none;
+}
+
+.tool-panel-toggle {
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+/* A tool's chevron is a narrower target beside its tool, a smaller glyph than the tool's own icon. */
+.patient-info-bar .btn-sm.tool-panel-toggle {
+  padding-left: 5px;
+  padding-right: 5px;
+}
+
+.patient-info-bar .btn-sm.tool-panel-toggle .glyphicon {
+  font-size: 12px;
+  top: 1px;
+}
+
+.tool-panel-toggle .glyphicon {
+  transition: transform 120ms ease;
+}
+
+.tool-panel-toggle.active .glyphicon {
+  transform: rotate(180deg);
+}
+
+.multiframe-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.multiframe-fps-input {
+  width: 70px;
+  height: 36px;
+  padding: 4px 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-darker);
+  color: var(--text-light);
+  font-size: 14px;
+}
+
+.multiframe-frame-label {
+  font-size: 13px;
+  color: var(--text-muted);
+  min-width: 90px;
+  text-align: right;
+}
+
+/* Floats over the top of #viewport-grid (its containing block is
+   .viewer-card-viewport's position:relative) instead of sitting in flow above it. It used to
+   be a normal-flow row, so opening it grew .viewer-card-viewport and shrank the grid beneath
+   it via flex - which silently changed the image's on-screen zoom while you were mid-adjustment.
+   Now it's an overlay: position/z-index/shadow are the only things that changed here, the
+   show/hide mechanics (.visible, updateToolSettingsVisibility) are untouched. */
+.viewer-tool-settings {
+  border-bottom: 1px solid var(--border-color);
+  background: var(--navbar-bg);
+  display: none;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 20;
+  padding: 8px 10px;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.viewer-tool-settings.visible {
+  display: flex;
+}
+
+.viewer-tool-panel {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 240px;
+  color: var(--text-light);
+  font-size: 14px;
+}
+
+.viewer-tool-panel label {
+  margin: 0;
+  white-space: nowrap;
+}
+
+/* The MPR panel's two alternatives (#1073): the slab controls on a plane, the preset and shading in 3D. Their
+   children stay items of the panel's own flex row. */
+#mpr-slab-section,
+#vr-section {
+  display: contents;
+}
+
+#mpr-tool-panel .vr-shading-label {
+  padding-left: 20px;
+}
+
+/* 3D pane mode (#1075, js/viewer/volume-panel.js): standard views, the crop box (a cut from each patient side; the
+   far-side slider runs right to left so each thumb starts at its own end of the axis) and the MPR clip plane. */
+/* In 3D the panel wraps: the views, crop and clip rows go below the preset row, full width. */
+#mpr-tool-panel { flex-wrap: wrap; }
+#vr-pane-controls {
+  display: grid;
+  grid-template-columns: max-content minmax(220px, 420px) max-content minmax(0, max-content);
+  justify-content: start;
+  gap: 6px 12px;
+  align-items: center;
+  flex: 0 0 100%;
+}
+#vr-pane-controls .vr-crop-row {
+  display: grid;
+  grid-template-columns: 1.4em minmax(0, 1fr) minmax(0, 1fr) 1.4em;
+  gap: 4px;
+  align-items: center;
+}
+#vr-pane-controls .vr-crop-letter {
+  font-weight: 600;
+  text-align: center;
+  color: var(--text-muted);
+}
+#vr-pane-controls input[type="range"] { max-width: none; }
+#vr-pane-controls input[type="range"][data-vr-side="high"] { direction: rtl; }
+#vr-pane-controls .vr-crop-actions,
+#vr-pane-controls .vr-clip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+}
+#vr-pane-controls .checkbox-inline { margin: 0; padding-left: 20px; }
+
+/* One MPR / 3D control (#1073): the button shows the cube while its pane is in 3D. */
+#btn-tool-mpr .mpr-icon-3d { display: none; }
+#btn-tool-mpr.mpr-3d .mpr-icon-3d { display: inline-block; }
+#btn-tool-mpr.mpr-3d .mpr-icon-plane { display: none; }
+
+.viewer-tool-panel input[type="range"] {
+  width: 100%;
+  max-width: 260px;
+}
+
+.viewer-tool-help {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+/* The settings panels' buttons (presets, native resolution, MPR planes, measuring tools), the row's text size. */
+.viewer-tool-settings .btn-xs {
+  padding: 4px 10px;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.viewer-tool-settings .viewer-tool-muted {
+  font-size: 13px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.viewer-tool-settings .dropdown-menu {
+  font-size: 14px;
+}
+
+.viewer-tool-settings .dropdown-menu > li > a {
+  padding: 6px 20px;
+}
+
+.multiframe-fps-label {
+  font-size: 14px;
+}
+
+/* Link (issue #369) settings panel - deliberately NOT part of .viewer-tool-settings, which is
+   per-pane state (updateToolSettingsVisibility) - Link is grid-wide, toggled independently by
+   ViewportGrid itself (see _wireGlobalToolbar's #btn-tool-link-toggle handler). Floats below
+   #patient-info-bar (its position:relative anchor) instead of sitting in flow - that row is
+   grid-row auto, so an in-flow panel here used to grow it and push the whole card row down. */
+.link-tool-settings {
+  border: 1px solid var(--border-color);
+  border-top: none;
+  border-radius: 0 0 6px 6px;
+  background: var(--navbar-bg);
+  display: none;
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 20;
+  padding: 10px 12px;
+  gap: 16px;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 260px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.link-tool-groups {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-basis: 100%;
+}
+
+.link-tool-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: normal;
+  color: var(--text-light);
+  white-space: nowrap;
+}
+
+.viewer-card .card-body {
+  padding: 8px;
+  overflow: auto;
+  min-height: 0;
+}
+
+/* Reading bar (#385, #947): part of the patient-info bar's one row, only shown when js/viewer/reading-bar.js is
+   active (reading worklist enabled), which sets body.rb-inline. No box of its own (display: contents): its state and
+   actions are flex items of #patient-info-bar, in the order identity, reading state, tools, reading actions. */
+.reading-bar { display: none; }
+body.rb-inline .reading-bar, body.rb-inline .reading-bar .rb-row { display: contents; }
+body.rb-inline .patient-info-meta { order: 1; }
+body.rb-inline .patient-info-toolbar { order: 3; }
+.reading-bar .rb-title { display: none; }
+.reading-bar .rb-info { order: 2; display: flex; flex-wrap: nowrap; align-items: center; gap: 4px 8px; flex: 0 0 auto; white-space: nowrap; }
+.reading-bar .rb-info:empty { display: none; }
+.reading-bar .rb-actions { order: 4; display: flex; flex-wrap: nowrap; gap: 4px; flex: 0 0 auto; }
+.reading-bar .rb-badge { padding: 2px 8px; border-radius: 10px; font-size: 13px; font-weight: 600; background: var(--border-color); color: #fff; }
+.reading-bar .rb-prio-0 { background: #c0392b; }
+.reading-bar .rb-prio-1 { background: #d9822b; }
+.reading-bar .rb-sla-warn { background: #b8860b; }
+.reading-bar .rb-sla-late { background: #c0392b; }
+/* Someone else holds the claim: never compacted away. */
+.reading-bar .rb-claim-other { background: #c0392b; display: inline-block; max-width: 170px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.reading-bar .rb-state, .reading-bar .rb-pos, .reading-bar .rb-presence { color: var(--text-muted); }
+/* Prelim, Release, Skip, Hold, Notes: the icon on the row, the words in the title, aria-label and the More tools menu. */
+.reading-bar .rb-icon { padding-left: 7px; padding-right: 7px; }
+.reading-bar .rb-icon .rb-label { display: none; }
+.reading-bar .rb-btn[disabled] { opacity: 0.4; }
+/* The bar's messages float below the row, as #link-tool-panel does, in the width of the Studies column: the image
+   area never moves and nothing covers an image. The column makes room for them (--rb-notice-h, set by
+   ReadingBar.render), so its list is not covered either. The buttons and links in them act as usual. */
+.reading-bar .rb-notices {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  width: 180px;
+  z-index: 21;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px;
+}
+.reading-bar .rb-notices:empty { display: none; }
+.viewer-card-series { padding-top: var(--rb-notice-h, 0px); }
+.reading-bar .rb-notice { padding: 4px 8px; border-radius: 3px; border: 1px solid #3f7fbf; background: #17324d; color: #fff; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45); }
+.reading-bar .rb-notice-warn { background: #7a4a12; border-color: #f0ad4e; }
+.reading-bar .rb-notice-danger { background: #7f2318; border-color: #e74c3c; }
+.reading-bar .rb-notice-success { background: #1c5a2b; border-color: #28a745; }
+.reading-bar .rb-notice a { color: #fff; text-decoration: underline; }
+.reading-bar .rb-notice .btn { margin-top: 4px; }
+.rb-quick-row .btn { margin: 0 4px 4px 0; }
+
+/* One row (#947): js/viewer/toolbar-overflow.js moves what does not fit into More tools. data-tb-wrap is its answer
+   to a bar too narrow for that: the patient details take their own row. */
+.patient-info-bar {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px 12px;
+  background: var(--card-bg);
+  border: 1px solid var(--border-color);
+  padding: 5px 12px;
+  font-size: 14px;
+  /* Anchor for #link-tool-panel, which floats below this bar instead of sitting in flow. */
+  position: relative;
+}
+
+.patient-info-bar[data-tb-wrap] {
+  flex-wrap: wrap;
+}
+
+.patient-info-bar[data-tb-wrap] > .patient-info-meta {
+  flex: 1 1 100%;
+}
+
+/* ToolbarOverflow, while it measures: natural widths, the name does not shrink yet. */
+.patient-info-bar[data-tb-measure] > .patient-info-meta {
+  flex: 0 0 auto;
+}
+
+.patient-info-bar[data-tb-measure] > .patient-info-meta > [data-meta="name"] {
+  flex: 0 0 auto;
+}
+
+/* Patient identity (left) - see renderStudyMeta for why per-study fields aren't shown here anymore. */
+.patient-info-meta {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px 12px;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* Only the name gives way, before the core tools leave (ToolbarOverflow.NAME_MIN); ID and DOB never do. */
+.patient-info-meta > .meta-item {
+  flex: 0 0 auto;
+}
+
+.patient-info-meta > [data-meta="name"] {
+  flex: 0 1 auto;
+  min-width: 120px;
+}
+
+.patient-info-bar [data-meta="name"] .meta-value {
+  font-weight: 600;
+}
+
+/* The name needs no caption, and it costs a toolbar button's width. */
+.patient-info-bar [data-meta="name"] .meta-label {
+  display: none;
+}
+
+/* The full viewport toolbar, folded into this same row instead of its own header row inside
+   the viewport card - pushed to the far right. What does not fit goes into More tools. */
+.patient-info-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  flex: 0 0 auto;
+  margin-left: auto;
+  justify-content: flex-end;
+}
+
+/* More tools (#947, js/viewer/toolbar-overflow.js): a moved control stays where it is in the DOM, hidden while the
+   menu is closed and positioned over the panel by its data-tb-slot while open; its position's containing block is
+   #patient-info-bar. Hiding only what ToolbarOverflow marked, which never includes a control hidden anyway. */
+#toolbar-more[hidden],
+#toolbar-more-panel[hidden] {
+  display: none;
+}
+
+#toolbar-more-panel {
+  position: absolute;
+  top: 100%;
+  right: var(--tb-more-right, 0px);
+  width: 290px;
+  height: calc(var(--tb-more-rows, 1) * 44px + 10px);
+  z-index: 22;
+  background: var(--navbar-bg);
+  border: 1px solid var(--border-color);
+  border-top: none;
+  border-radius: 0 0 6px 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.patient-info-bar:not([data-tb-more-open]) [data-tb-over],
+.patient-info-bar [data-tb-hide] {
+  display: none !important;
+}
+
+.patient-info-bar[data-tb-more-open] [data-tb-over] {
+  position: absolute;
+  z-index: 23;
+  right: calc(var(--tb-more-right, 0px) + 8px);
+  width: 274px;
+  margin: 0;
+  display: flex !important;
+  align-items: center;
+  gap: 6px;
+}
+
+/* A dropdown opened in the menu lies over the rows below it. */
+.patient-info-bar[data-tb-more-open] [data-tb-over].open {
+  z-index: 24;
+}
+
+/* In the menu a control says what it is. */
+.patient-info-bar [data-tb-over] .btn-label,
+.patient-info-bar [data-tb-over] .rb-label {
+  display: inline;
+}
+
+.patient-info-bar [data-tb-over].btn,
+.patient-info-bar [data-tb-over] > .btn:not(.tool-panel-toggle) {
+  flex: 1 1 auto;
+  text-align: left;
+}
+
+.patient-info-bar [data-tb-over] .btn,
+.patient-info-bar [data-tb-over].btn {
+  border: 1px solid var(--border-color);
+  border-radius: 3px;
+}
+
+.patient-info-bar [data-tb-over] > .dropdown-menu {
+  top: 100%;
+}
+
+#btn-nav-group[data-tb-over] > .btn {
+  flex: 1 1 0;
+  text-align: center;
+}
+
+.patient-info-bar [data-tb-over].tool-segmented {
+  overflow: visible;
+  border: none;
+}
+
+/* The whole tool group does not fit a menu row with its words. */
+#btn-tool-mode-group[data-tb-over] .btn-label {
+  display: none;
+}
+
+#multiframe-controls[data-tb-over] .multiframe-fps-input {
+  width: 50px;
+}
+
+/* Narrower than a 1280 screen (a station section, a laptop): 13 px text and tighter sides on the row, so the core tools (Scroll,
+   Window/Level, Zoom, Layout, Protocol) still stay on it beside the reading actions. */
+@media (max-width: 1279px) {
+  #patient-info-bar {
+    font-size: 13px;
+    gap: 4px 10px;
+  }
+
+  .reading-bar .rb-badge {
+    font-size: 12px;
+  }
+
+  .patient-info-bar .btn-sm,
+  .reading-bar .rb-icon {
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+
+  .patient-info-bar .btn-sm.tool-panel-toggle {
+    padding-left: 4px;
+    padding-right: 4px;
+  }
+}
+
+/* A phone is not a reading-room monitor: the core tools that never leave the row must still come close to fitting. */
+@media (max-width: 700px) {
+  #patient-info-bar {
+    --tb-h: 32px;
+    --tb-icon: 14px;
+    --tb-font: 13px;
+    font-size: 13px;
+    padding: 4px 8px;
+  }
+
+  .patient-info-bar .btn-sm {
+    padding: 5px 7px;
+  }
+}
+
+/* Layout acts on the whole grid, not the active pane like everything to its left - a thin
+   rule keeps that distinction legible now that every button is icon-only. */
+#btn-layout-select {
+  padding-left: 8px;
+  border-left: 1px solid var(--border-color);
+}
+
+/* The Protocol menu (#370): as many protocols as an org keeps must still fit on screen. */
+#protocol-select-menu {
+  max-height: 70vh;
+  overflow-y: auto;
+}
+
+#protocol-select-menu .hp-menu-check {
+  margin-right: 6px;
+  font-size: 11px;
+}
+
+.hp-manage-row .hp-manage-actions {
+  margin-top: 4px;
+}
+
+.hp-manage-row .hp-manage-auto {
+  margin: 0 8px 0 0;
+  font-weight: normal;
+}
+
+.patient-info-bar .meta-item {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.patient-info-bar .meta-label {
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Receiving / retrieving / incomplete (#713): see renderStudyCompleteness. */
+.patient-info-bar .study-completeness { align-items: center; color: var(--text-muted); }
+.patient-info-bar .study-completeness .meta-value { color: inherit; }
+.patient-info-bar .study-completeness.sb-sync-incomplete { color: #f0ad4e; }
+
+/* Study notes (#890, #1015, js/viewer/study-notes.js): amber until the thread of the displayed study was opened;
+   muted "Notes" with no count when the study has none (a click adds the first). */
+.patient-info-bar .study-notes { align-items: center; }
+.study-notes-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border: 1px solid var(--border-color);
+  border-radius: 3px;
+  background: none;
+  color: var(--text-light);
+}
+.patient-info-bar .study-notes-btn .meta-value { color: inherit; }
+.study-notes-btn.study-notes-empty {
+  border-color: transparent;
+  color: var(--text-muted);
+}
+.study-notes-btn.study-notes-empty:hover,
+.study-notes-btn.study-notes-empty:focus-visible {
+  border-color: var(--border-color);
+  color: var(--text-light);
+}
+.study-notes-btn.study-notes-unread {
+  background: #f0ad4e;
+  border-color: #f0ad4e;
+  color: #1c1c1c;
+  font-weight: 600;
+  animation: study-notes-pulse 1.2s ease-in-out 5;
+}
+@keyframes study-notes-pulse {
+  50% { box-shadow: 0 0 0 4px rgba(240, 173, 78, 0.45); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .study-notes-btn.study-notes-unread { animation: none; }
+}
+.sn-notes-list { max-height: 55vh; overflow-y: auto; }
+.sn-note { margin-bottom: 12px; }
+.sn-note-source { font-size: 11px; font-style: italic; }
+.sn-note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.patient-info-bar .meta-value {
+  color: var(--text-light);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.thumb-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 4px;
+}
+
+.studies-accordion {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+/* Overrides Bootstrap's own .panel-group .panel (border-radius: 4px) and .panel-heading
+   (border-top-*-radius: 3px) - both outrank a plain .study-panel/.panel-heading selector on
+   specificity alone, so the compound selectors here are load-bearing, not just style. Flush
+   edges to match the other chrome sections (.viewer-shell/.viewer-card/.patient-info-bar). */
+.studies-accordion .study-panel {
+  margin-bottom: 0;
+  border-radius: 0;
+}
+
+.study-panel .panel-heading {
+  padding: 0;
+  border-radius: 0;
+}
+
+/* Shared reset for both click targets - the header block (desc+meta) and the slim
+   expand/collapse strip below the (collapsible) thumbnail body. Both point at the same
+   collapse target, so Bootstrap keeps their .collapsed state and aria-expanded in sync
+   automatically - clicking either one toggles the same panel. */
+.study-panel-header-link,
+.study-panel-toggle-row {
+  display: block;
+  text-decoration: none;
+  outline: none;
+}
+
+.study-panel-header-link:hover,
+.study-panel-header-link:focus,
+.study-panel-toggle-row:hover,
+.study-panel-toggle-row:focus {
+  text-decoration: none;
+}
+
+.study-panel-header-link:focus-visible,
+.study-panel-toggle-row:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: -2px;
+}
+
+.study-panel-header-link {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  font-size: 13px;
+}
+
+.study-panel-desc {
+  color: var(--text-light);
+  font-weight: 600;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  word-break: break-word;
+}
+
+.study-panel-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.study-panel-date {
+  white-space: nowrap;
+}
+
+.study-panel-modality {
+  flex-shrink: 0;
+}
+
+/* Right-aligned, lining up in a column under the overall #study-count badge. */
+.study-panel-modality {
+  margin-left: auto;
+}
+
+/* The expand/collapse control, on its own slim row below the (collapsible) thumbnail body -
+   not competing for space with the description/date/badges above, so those can use the full
+   row width and right-align cleanly. */
+.study-panel-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 0;
+  color: var(--text-muted);
+  border-top: 1px solid var(--border-color);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.study-panel-toggle-row:hover {
+  background-color: var(--card-bg);
+  color: var(--text-light);
+}
+
+.study-panel-toggle-row .glyphicon {
+  font-size: 11px;
+  transition: transform 120ms ease;
+}
+
+.study-panel-toggle-row:not(.collapsed) .glyphicon {
+  transform: rotate(180deg);
+}
+
+.study-panel .panel-body {
+  padding: 4px;
+}
+
+.cache-progress-study-group {
+  border-top: 1px solid var(--border-color);
+  padding-top: 8px;
+  margin-top: 8px;
+}
+
+.cache-progress-study-group:first-child {
+  border-top: none;
+  padding-top: 0;
+  margin-top: 0;
+}
+
+.cache-progress-study-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-light);
+  margin-bottom: 6px;
+}
+
+.thumb-item {
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--navbar-bg);
+  color: var(--text-light);
+  padding: 8px;
+  cursor: pointer;
+  min-height: 108px;
+}
+
+.thumb-item.active {
+  border-color: var(--primary-color);
+  box-shadow: 0 0 0 2px rgba(0, 123, 255, 0.25);
+}
+
+.thumb-item .line-small {
+  font-size: 11px;
+  line-height: 1.1;
+  color: var(--text-muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.thumb-item .thumb-title {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 13px;
+  line-height: 1.2;
+}
+
+.series-thumb-media {
+  height: 92px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  margin-bottom: 6px;
+  background: var(--bg-darker);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  position: relative;
+}
+
+.series-thumb-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.series-thumb-icon {
+  font-size: 30px;
+  color: var(--text-muted);
+}
+
+.thumb-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 4px;
+  pointer-events: none;
+  background: linear-gradient(135deg, rgba(0, 0, 0, 0.3) 0%, transparent 60%);
+  z-index: 2;
+}
+
+.thumb-badge {
+  background: rgba(0, 0, 0, 0.65);
+  border-radius: 3px;
+  padding: 2px 4px;
+  font-size: 9px;
+  font-weight: 600;
+  color: #e5ebf6;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.thumb-modality {
+  background: rgba(44, 91, 149, 0.8);
+  border-color: rgba(95, 168, 255, 0.4);
+}
+
+.thumb-multiframe-icon {
+  background: rgba(100, 50, 150, 0.8);
+  border-color: rgba(168, 95, 255, 0.4);
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  padding: 0;
+}
+
+.thumb-icons-group {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.thumb-pdf-icon {
+  background: rgba(180, 80, 80, 0.8);
+  border-color: rgba(255, 120, 120, 0.4);
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  padding: 0;
+}
+
+.thumb-kos-icon {
+  background: rgba(180, 150, 40, 0.8);
+  border-color: rgba(255, 210, 90, 0.4);
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  padding: 0;
+}
+
+.thumb-pr-icon {
+  background: rgba(45, 140, 130, 0.8);
+  border-color: rgba(95, 220, 200, 0.4);
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  padding: 0;
+}
+
+/* A DICOM Spatial Registration series (#1358): its matrices line up the studies when Link is on. */
+.thumb-reg-icon {
+  background: rgba(60, 110, 190, 0.8);
+  border-color: rgba(140, 190, 255, 0.4);
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  padding: 0;
+}
+
+/* One part of a split DICOM series (#667, splitIntoVirtualSeries in study-store.js). */
+.thumb-virtual-icon {
+  background: rgba(70, 90, 110, 0.85);
+  border-color: rgba(170, 190, 210, 0.4);
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  padding: 0;
+}
+
+.thumb-bottom-info {
+  position: absolute;
+  bottom: 4px;
+  left: 4px;
+  right: 4px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.thumb-instance-count {
+  background: rgba(0, 0, 0, 0.65);
+  border-radius: 3px;
+  padding: 2px 4px;
+  font-size: 9px;
+  font-weight: 600;
+  color: #c8d9fa;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.viewport-grid {
+  display: grid;
+  /* Thin, near-invisible gap - just enough to tell two adjacent panes apart. Radiology
+     viewers give pixels to the image, not to chrome between viewports. */
+  gap: 2px;
+  flex: 1;
+  min-height: 0;
+  background: var(--border-color);
+}
+
+.viewport-grid-1x1 {
+  grid-template-columns: 1fr;
+  grid-template-rows: 1fr;
+}
+
+.viewport-grid-1x2 {
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr;
+}
+
+.viewport-grid-1x3 {
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: 1fr;
+}
+
+.viewport-grid-1x4 {
+  grid-template-columns: repeat(4, 1fr);
+  grid-template-rows: 1fr;
+}
+
+.viewport-grid-2x2 {
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+}
+
+/* A mammogram on one window (#1030): the prior's four views above the current's. */
+.viewport-grid-2x4 {
+  grid-template-columns: repeat(4, 1fr);
+  grid-template-rows: 1fr 1fr;
+}
+
+.viewport-grid-3x3 {
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(3, 1fr);
+}
+
+/* Back-to-back panes (#1030, ViewportGrid.paneJoins): two images aligned towards each other (the chest walls of
+   a right and a left view) meet without the gutter - each pane reaches 1px into the 2px gap on the joined side.
+   Every other gap, and so every other layout, is unchanged; the active ring (::after, inset 0) moves with the
+   pane's edge and stays visible. A maximized pane has no neighbours. */
+.viewport-grid > .viewport-pane.pane-join-right { margin-right: -1px; }
+.viewport-grid > .viewport-pane.pane-join-left { margin-left: -1px; }
+.viewport-grid > .viewport-pane.pane-join-bottom { margin-bottom: -1px; }
+.viewport-grid > .viewport-pane.pane-join-top { margin-top: -1px; }
+.viewport-grid.viewport-grid-maximized > .viewport-pane { margin: 0; }
+
+/* One pane maximized (#1002, ViewportGrid.toggleMaximize): it fills its surface's grid; the other
+   panes are only hidden, so they keep their content. Two classes, so it beats every layout class. */
+.viewport-grid.viewport-grid-maximized {
+  grid-template-columns: 1fr;
+  grid-template-rows: 1fr;
+}
+
+.viewport-grid.viewport-grid-maximized > .viewport-pane:not(.viewport-pane-maximized) {
+  display: none;
+}
+
+/* Fusion and colour maps (#368, js/viewer/fusion.js): the slim colour bar on the pane's right edge (a button: it
+   opens the fusion menu, #1395), the drop zone while a thumbnail is dragged over it, and a refusal toast. The
+   layer's controls are the HUD fusion line's menu (.hud-fusion below), nothing else covers the image. */
+/* Height includes its labels; centred on the right edge, but never higher than just under the MPR orientation cube
+   (top 34px + 84px), so a 2x2 / 3x3 MPR pane keeps both. */
+.fusion-colorbar {
+  --fusion-bar-h: clamp(60px, 24%, 110px);
+  position: absolute;
+  right: 22px;
+  top: max(50%, calc(124px + var(--fusion-bar-h) / 2));
+  transform: translateY(-50%);
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  height: var(--fusion-bar-h);
+  padding: 0;
+  border: 0;
+  background: none;
+  pointer-events: auto;
+  color: #fff;
+  font: inherit;
+  font-size: 9px;
+  line-height: 1.1;
+  text-shadow: 0 0 2px #000, 0 0 3px #000;
+  cursor: pointer;
+}
+.fusion-colorbar[hidden] { display: none; }
+.fusion-colorbar-ramp { flex: 1 1 auto; min-height: 20px; width: 6px; border: 1px solid rgba(255, 255, 255, 0.55); border-radius: 1px; }
+.fusion-colorbar-unit { color: #c9d1d9; }
+.fusion-colorbar.dim { opacity: 0.45; }
+.fusion-colorbar:hover .fusion-colorbar-ramp,
+.fusion-colorbar:focus-visible .fusion-colorbar-ramp { border-color: #fff; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.5); }
+.fusion-colorbar:hover .fusion-colorbar-unit,
+.fusion-colorbar:focus-visible .fusion-colorbar-unit { text-decoration: underline; }
+.fusion-drop-zone {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  height: 33%;
+  z-index: 8;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed rgba(240, 180, 41, 0.8);
+  border-radius: 6px;
+  background: rgba(240, 180, 41, 0.12);
+  color: #f0b429;
+  font-weight: 700;
+  font-size: 13px;
+}
+.fusion-drop-zone.visible { display: flex; }
+.fusion-drop-zone.over { background: rgba(240, 180, 41, 0.3); color: #fff; }
+/* #1468: the dragged series can't fuse on this pane (fusion.js PaneFusion.dropRefusal): muted red, no drop. */
+.fusion-drop-zone.refused { border-color: rgba(214, 96, 96, 0.75); background: rgba(214, 96, 96, 0.12); color: #e08a8a; padding: 0 12px; text-align: center; }
+.fusion-toast {
+  position: absolute;
+  left: 50%;
+  top: 40%;
+  transform: translateX(-50%);
+  z-index: 9;
+  max-width: 80%;
+  padding: 8px 12px;
+  background: rgba(13, 17, 23, 0.92);
+  border: 1px solid #f0b429;
+  border-radius: 4px;
+  color: #fff;
+  font-size: 12px;
+  display: none;
+}
+.fusion-toast.visible { display: block; }
+
+/* Right-click menu of a pane (#1002, js/viewer/viewport-context-menu.js): the toolbar dropdowns'
+   colours. Here, not in a stylesheet of its own, so a secondary screen gets it with the rest. */
+.vp-ctx-menu {
+  position: fixed;
+  z-index: 2050;
+  min-width: 210px;
+  padding: 4px 0;
+  background: var(--card-bg, #21262d);
+  border: 1px solid var(--border-color, #30363d);
+  border-radius: 4px;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.5);
+  color: var(--text-light, #e6edf3);
+  font-size: 13px;
+  user-select: none;
+}
+
+.vp-ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px 4px 8px;
+  cursor: default;
+  white-space: nowrap;
+  outline: none;
+}
+
+.vp-ctx-item:focus,
+.vp-ctx-item.vp-ctx-open {
+  background: var(--primary-color, #007bff);
+  color: #fff;
+}
+
+.vp-ctx-item[aria-disabled="true"] {
+  color: var(--text-muted, #8b949e);
+  opacity: 0.6;
+}
+
+.vp-ctx-mark {
+  flex: 0 0 16px;
+  text-align: center;
+  font-size: 12px;
+}
+
+.vp-ctx-label {
+  flex: 1 1 auto;
+}
+
+.vp-ctx-key {
+  flex: 0 0 auto;
+  margin-left: 16px;
+  font-size: 11px;
+  color: var(--text-muted, #8b949e);
+}
+
+.vp-ctx-item:focus .vp-ctx-key,
+.vp-ctx-item.vp-ctx-open .vp-ctx-key {
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.vp-ctx-sep {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--border-color, #30363d);
+}
+
+/* A narrow pane wraps its placeholder message rather than running it into the next pane. */
+.viewport-grid-1x3 .viewer-placeholder,
+.viewport-grid-1x4 .viewer-placeholder,
+.viewport-grid-2x4 .viewer-placeholder,
+.viewport-grid-3x3 .viewer-placeholder {
+  width: 100%;
+  white-space: normal;
+}
+
+.viewport-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  cursor: pointer;
+  /* No border/radius/padding of its own - the grid's 2px gap (colored by the grid's own
+     background, above) is the only separation between panes, so the image gets every
+     remaining pixel. The active pane is called out with a ring drawn by ::after instead
+     of a border or box-shadow. .viewport-area (the pane's only child) is itself
+     position:relative for its own HUD/overlay children, which per CSS stacking rules
+     paints above a plain border/box-shadow/outline on this element regardless of paint
+     order tricks - only a later positioned sibling (this generated ::after, appended
+     after .viewport-area in the render tree) reliably paints on top of it. */
+}
+
+.viewport-pane::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  outline: 1px solid transparent;
+  outline-offset: -1px;
+  transition: outline-color 80ms linear;
+}
+
+.viewport-pane.active::after {
+  outline-color: var(--primary-color);
+}
+
+.thumb-item.selected {
+  box-shadow: 0 0 0 2px rgba(0, 123, 255, 0.6), 0 0 0 4px rgba(0, 123, 255, 0.15);
+}
+
+.viewport-area {
+  position: relative;
+  /* Pure black, not the app's dark-navy theme color - this is the radiology-reading-room
+     convention (a fixed neutral background regardless of image content) rather than
+     something sampled per-image, since a background that shifted with each image would
+     bias perceived contrast and flicker during cine/scroll. */
+  background: #000;
+  overflow: hidden;
+  touch-action: none;
+  flex: 1;
+  min-height: 0;
+}
+
+/* Per-tool cursor - data-tool-cursor is kept in sync with the pane's own viewerToolMode by
+   ViewportController.setViewerToolMode(), independent of which pane is currently active, so
+   each pane's cursor always reflects its own tool even when the shared toolbar is driving a
+   different pane. "browse"/unset intentionally falls back to the default cursor below. */
+.viewport-area[data-tool-cursor="scroll"] { cursor: ns-resize; }
+.viewport-area[data-tool-cursor="zoom"] { cursor: zoom-in; }
+.viewport-area[data-tool-cursor="pan"] { cursor: grab; }
+.viewport-area[data-tool-cursor="window"] { cursor: crosshair; }
+.viewport-area[data-tool-cursor="mpr-rotate"] { cursor: all-scroll; }
+.viewport-area[data-tool-cursor="crosshair"] { cursor: crosshair; }
+.viewport-area[data-tool-cursor^="measure-"] { cursor: crosshair; }
+.viewport-area[data-tool-cursor="measure-text"] { cursor: text; }
+
+.viewport-hud {
+  position: absolute;
+  z-index: 6;
+  pointer-events: none;
+  font-size: 11px;
+  line-height: 1.35;
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9), 0 0 4px rgba(0, 0, 0, 0.9);
+  max-width: 80%;
+}
+
+.viewport-hud-top-left {
+  top: 4px;
+  left: 6px;
+}
+
+/* Scrim background for the corner HUD text so it stays legible over bright content (PDF
+   pages, SR reports, or an image whose aspect ratio exactly fills the viewport with no
+   letterboxing) - text-shadow alone isn't enough contrast against those. Gated on
+   .has-content (toggled in viewport-controller.js) so an empty corner doesn't show a stray
+   box when there's nothing to display. */
+.viewport-hud-top-left.has-content,
+.viewport-hud-bottom-left.has-content,
+.viewport-hud-bottom-right.has-content {
+  background: rgba(0, 0, 0, 0.55);
+  padding: 3px 6px;
+  border-radius: 4px;
+}
+
+.viewport-hud .hud-title {
+  font-weight: 600;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.viewport-hud .hud-subtitle {
+  color: #cfd8e6;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Clickable HUD values (#1375): the image line, W/L and zoom readouts, the link chip and the registration line
+   are buttons inside the pointer-events:none HUD that opt back in - the same affordance as the registration line
+   (underline on hover/focus, pointer, a tooltip, a menu on click). Only the text itself takes the pointer, so a
+   drag anywhere else on the image is the tool's. Empty = not there (nothing to show, nothing to tab to). */
+.viewport-hud .hud-value {
+  pointer-events: auto;
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  text-shadow: inherit;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.viewport-hud .hud-value:empty {
+  display: none;
+}
+
+.viewport-hud .hud-value.hud-subtitle {
+  color: #cfd8e6;
+}
+
+.viewport-hud .hud-value:hover,
+.viewport-hud .hud-value:focus-visible,
+.viewport-hud .hud-link:hover .hud-link-text,
+.viewport-hud .hud-link:focus-visible .hud-link-text {
+  text-decoration: underline;
+}
+
+.viewport-hud .hud-nav-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.viewport-hud .hud-nav-row .hud-subtitle {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* The pane's link group (#1375): a letter in the group's colour, or "Not linked" dimmed. */
+:root {
+  --link-group-A: #e6edf3;
+  --link-group-B: #ffb38a;
+  --link-group-C: #c3a6ff;
+}
+
+.viewport-hud .hud-link {
+  pointer-events: auto;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 4px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.35);
+  font: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.3;
+  text-shadow: inherit;
+  cursor: pointer;
+}
+
+.viewport-hud .hud-link .glyphicon { font-size: 9px; top: 0; }
+.viewport-hud .hud-link.hidden { display: none; }
+.viewport-hud .hud-link[data-group="A"] { color: var(--link-group-A); }
+.viewport-hud .hud-link[data-group="B"] { color: var(--link-group-B); }
+.viewport-hud .hud-link[data-group="C"] { color: var(--link-group-C); }
+.viewport-hud .hud-link[data-group="none"] { color: #8b949e; font-weight: 400; border-style: dashed; }
+
+/* A pane showing another study than the one opened (a prior), #679 - same amber as a warn notice. */
+.viewport-hud .hud-prior {
+  color: #ffb547;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+/* Registration state of the pane (#1358): how this frame is registered to the current study. A button inside the
+   pointer-events:none HUD, so it opts back in; the tone colours it. */
+.viewport-hud .hud-registration {
+  pointer-events: auto;
+  display: block;
+  max-width: 100%;
+  margin-top: 2px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: #9fd7ff;
+  font: inherit;
+  text-align: left;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.viewport-hud .hud-registration.hidden {
+  display: none;
+}
+
+.viewport-hud .hud-registration:hover,
+.viewport-hud .hud-registration:focus-visible {
+  text-decoration: underline;
+}
+
+.viewport-hud .hud-registration[data-tone="ok"] { color: #8ce99a; }
+.viewport-hud .hud-registration[data-tone="warn"] { color: #ffb547; }
+.viewport-hud .hud-registration[data-tone="edit"] { color: #ffd54a; font-weight: 600; }
+/* An interaction (adjust, a rigid preview) or a pane to align (#1374): the line says what to do, so it wraps rather
+   than losing its keys to the ellipsis. */
+.viewport-hud .hud-registration[data-tone="edit"],
+.viewport-hud .hud-registration[data-tone="warn"] { white-space: normal; }
+
+/* The pane's fusion line (#1395, fusion.js fsnHudLine): under the registration line, the same affordance. The key
+   part ("Fused: PT · 60%", or the state hiding the overlay) never truncates; the details after it do. */
+.viewport-hud .hud-fusion {
+  pointer-events: auto;
+  display: flex;
+  max-width: 100%;
+  margin-top: 2px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: #cfd8e6;
+  font: inherit;
+  text-align: left;
+  text-shadow: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.viewport-hud .hud-fusion.hidden { display: none; }
+.viewport-hud .hud-fusion .hud-fusion-key { flex: 0 0 auto; }
+.viewport-hud .hud-fusion .hud-fusion-rest { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; opacity: 0.85; }
+.viewport-hud .hud-fusion:hover .hud-fusion-key,
+.viewport-hud .hud-fusion:focus-visible .hud-fusion-key { text-decoration: underline; }
+.viewport-hud .hud-fusion[data-tone="warn"] { color: #ffb547; }
+.viewport-hud .hud-fusion[data-tone="muted"] { color: #8b949e; }
+.viewport-hud .hud-fusion[data-tone="info"] { color: #9fd7ff; }
+
+/* What a display rule could not do for this image (#1030: "orientation unknown", "uncalibrated", ...). */
+.viewport-hud .hud-display-note {
+  color: #cfd8e6;
+  font-style: italic;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.viewport-hud-top-right {
+  top: 4px;
+  right: 6px;
+}
+
+/* .viewport-hud itself is pointer-events:none so it never blocks pan/zoom/window-level drag
+   on the image underneath it - the reset button opts back in so it stays clickable. */
+.viewport-hud-top-right .btn-reset-view {
+  pointer-events: auto;
+  cursor: pointer;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.viewport-hud-top-right .btn-reset-view:hover {
+  background: rgba(0, 0, 0, 0.8);
+  border-color: rgba(255, 255, 255, 0.65);
+}
+
+/* Radiologist-facing lossy/lossless + render-pipeline indicator (see js/utils.js's
+   classifyDisplayQuality) - deliberately terse, with details only in the native
+   title-attribute tooltip on hover. pointer-events:auto (unlike the pointer-events: none
+   .viewport-hud it lives in) so that tooltip actually triggers. Block-level, so it stacks
+   above .btn-reset-view in this same top-right corner without needing its own flex container
+   - the two never fight for space since the reset button hides in MPR mode and this only
+   cares about an active image being displayed either way. Fixed width + centered text
+   (classifyDisplayQuality only ever returns one of a handful of short fixed strings, sized to
+   the longest of them here) rather than the previous content-sized auto-width - this corner
+   is right-anchored, so a width that changed with every status update (e.g. on every slice
+   during a scroll, as quality/resolution state shifts) visibly resized/flickered the badge. */
+.hud-quality {
+  pointer-events: auto;
+  display: block;
+  width: 90px;
+  box-sizing: border-box;
+  text-align: center;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  padding: 2px 5px;
+  margin-bottom: 4px;
+  border-radius: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: default;
+}
+
+.hud-quality-lossless {
+  background: rgba(30, 140, 60, 0.9);
+  color: #fff;
+}
+
+.hud-quality-lossy {
+  background: rgba(191, 90, 0, 0.9);
+  color: #fff;
+}
+
+/* Pixel/voxel value probe (issue #365) - follows the cursor rather than living in one of the
+   four corner HUD slots (all already occupied - see the per-pane HUD comment in
+   viewport-controller.js). `position: fixed` since ViewportController._updatePixelProbe sets
+   left/top directly from the mousemove event's clientX/clientY (viewport-relative already,
+   and unaffected by this pane's own pan/zoom/rotate CSS transform since that transform is
+   applied to .viewer-image/.viewer-gpu-canvas, not to any ancestor of this element). Offset up
+   and to the right of the actual cursor tip so the readout isn't hidden under the pointer. */
+.viewport-probe-value {
+  position: fixed;
+  z-index: 7;
+  pointer-events: none;
+  transform: translate(14px, -22px);
+  background: rgba(0, 0, 0, 0.75);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 3px;
+  white-space: nowrap;
+}
+
+/* Sits just below the (circular, 24px) reset-view button in the same top-right corner - only
+   ever visible while this pane is in MPR mode, when the reset button and the toolbar's own
+   zoom/pan/scroll affordances are hidden anyway, so the two never fight for space. Not nested
+   under .viewport-hud (which is pointer-events:none) since the whole point is that it's
+   draggable - see OrientationCube's own mouse handlers. */
+.viewport-orientation-cube {
+  position: absolute;
+  z-index: 6;
+  top: 34px;
+  right: 6px;
+  width: 84px;
+  height: 84px;
+  cursor: grab;
+  /* No background/border card - the widget floats directly over the image. Legibility over
+     bright image content is handled by the canvas's own shadowColor/shadowBlur on each draw
+     call (see OrientationCube) instead of a CSS filter - a CSS drop-shadow filter on a
+     canvas that's repainted every rotation frame is a known source of compositing/GPU
+     artifacts in some browsers, which is exactly what this looked like. */
+}
+
+.viewport-orientation-cube:active {
+  cursor: grabbing;
+}
+
+/* Keep the top-left title/subtitle and bottom-left W/L readout from colliding with the
+   horizontally-centered top/bottom orientation markers in a narrow (1x2/2x2) pane. */
+.viewport-hud-top-left,
+.viewport-hud-bottom-left {
+  max-width: 42%;
+}
+
+.viewport-hud-bottom-left {
+  bottom: 4px;
+  left: 6px;
+}
+
+.viewport-hud-bottom-right {
+  bottom: 4px;
+  right: 6px;
+  max-width: 42%;
+  text-align: right;
+}
+
+.viewport-hud-orientation {
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.02em;
+}
+
+.viewport-hud-orientation-top {
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.viewport-hud-orientation-bottom {
+  bottom: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.viewport-hud-orientation-left {
+  left: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.viewport-hud-orientation-right {
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.viewer-image {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: none;
+  transform-origin: center center;
+  transition: transform 90ms linear, filter 90ms linear;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+/* GPU volume/texture rendering path (see js/viewer/gpu-volume-renderer.js) - a sibling
+   surface to .viewer-image, not a replacement: shown instead of it only for a pane that's
+   both GPU-eligible (js/utils.js's probeGpuTextureCapabilities) and actually driving the
+   WebGL2 path (wired in mpr-controller.js), toggled the same way .viewer-pdf/.viewer-sr
+   already are in setViewerImageSource. */
+.viewer-gpu-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  display: none;
+  user-select: none;
+}
+
+.viewer-pr-annotations {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  display: none;
+  transform-origin: center center;
+  transition: transform 90ms linear;
+  pointer-events: none;
+  overflow: visible;
+}
+
+/* Cross-pane crosshair/reference-line overlay (issue #369, see pane-link-controller.js +
+   pane-link-geometry.js) - always present (never display:none, unlike .viewer-pr-annotations)
+   so its getScreenCTM()-based coordinate math always works; it simply has no children drawn
+   into it when Link/Crosshair is off or nothing to show. Carries the same CSS transform as
+   .viewer-image (see applyViewerImageState) so its viewBox-space coordinates land in the
+   right on-screen spot regardless of this pane's own pan/zoom/rotate/flip. */
+.viewport-crosshair-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  transform-origin: center center;
+  transition: transform 90ms linear;
+  pointer-events: none;
+  overflow: visible;
+}
+
+/* Measurements (#364, js/viewer/measurements.js): drawn in the pane's own CSS pixels (never CSS-transformed -
+   ViewportController re-projects them on every view change, so text stays upright); colours are attributes set
+   from SBMeasurements.STYLE, shared with the snapshot canvas. Below the HUD (z-index 6). */
+.viewer-measurements {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+  z-index: 5;
+}
+
+.viewer-measurements .measure-label {
+  font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.viewer-measure-text-input {
+  position: absolute;
+  z-index: 7;
+  width: 180px;
+  padding: 2px 6px;
+  font-size: 12px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.85);
+  border: 1px solid #ffb347;
+  border-radius: 3px;
+  transform: translateY(-50%);
+}
+
+#measure-tool-panel {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.measure-tool-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.measure-tool-grid .btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+}
+
+.measure-tool-grid .btn span {
+  flex: 1;
+}
+
+.measure-tool-grid kbd,
+.measure-help kbd {
+  font-size: 12px;
+  padding: 0 4px;
+}
+
+.measure-tool-grid .btn.active {
+  background: rgba(0, 123, 255, 0.25);
+  border-color: var(--primary-color);
+  color: #fff;
+}
+
+.measure-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  max-height: 160px;
+  overflow-y: auto;
+  font-size: 14px;
+}
+
+.measure-list-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.measure-list-row.selected .measure-list-item {
+  background: rgba(255, 224, 102, 0.15);
+}
+
+.measure-list-item {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px;
+  background: none;
+  border: none;
+  color: inherit;
+  text-align: left;
+  border-radius: 3px;
+}
+
+.measure-list-text {
+  font-variant-numeric: tabular-nums;
+}
+
+.measure-list-delete {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  font-size: 16px;
+  line-height: 1;
+  padding: 0 6px;
+}
+
+.measure-list-delete:hover,
+.measure-list-delete:focus {
+  color: #ff6b6b;
+}
+
+.measure-list-empty {
+  color: var(--text-muted);
+  padding: 3px 0;
+}
+
+.measure-panel-actions {
+  margin-top: 6px;
+}
+
+.measure-help {
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.measure-tool-icon {
+  display: inline-flex;
+  vertical-align: middle;
+}
+
+.crosshair-line {
+  stroke-width: 1.5;
+  stroke-dasharray: 6 4;
+  vector-effect: non-scaling-stroke;
+}
+
+.crosshair-marker {
+  fill: none;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+/* The crosshair point (#1109): four arms around an open center; faded and dashed when the
+   point lies off this pane's displayed slice (its depth is another pane's). */
+.crosshair-point line {
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.crosshair-point.off-plane {
+  opacity: 0.45;
+}
+
+.crosshair-point.off-plane line {
+  stroke-dasharray: 3 3;
+}
+
+/* Distinguishes which OTHER pane each reference line/marker came from in a 3+ pane layout -
+   colorIndex is the source pane's own grid index (PaneLinkController.refreshOverlays). The
+   same color tags that pane (#1109): a bar along its top edge while it takes part in linking
+   (.pane-link-tagged, ViewportController.setPaneLinkColor), so a line or marker can be
+   traced to its pane. */
+:root {
+  --pane-link-0: #ffd54a;
+  --pane-link-1: #4ac6ff;
+  --pane-link-2: #7cff8a;
+  --pane-link-3: #ff7ce0;
+}
+
+.pane-link-color-0 { stroke: var(--pane-link-0); }
+.pane-link-color-1 { stroke: var(--pane-link-1); }
+.pane-link-color-2 { stroke: var(--pane-link-2); }
+.pane-link-color-3 { stroke: var(--pane-link-3); }
+
+.viewport-pane.pane-link-tag-0 { --pane-link-tag: var(--pane-link-0); }
+.viewport-pane.pane-link-tag-1 { --pane-link-tag: var(--pane-link-1); }
+.viewport-pane.pane-link-tag-2 { --pane-link-tag: var(--pane-link-2); }
+.viewport-pane.pane-link-tag-3 { --pane-link-tag: var(--pane-link-3); }
+
+.viewport-pane.pane-link-tagged::after {
+  box-shadow: inset 0 3px 0 0 var(--pane-link-tag);
+}
+
+.pr-annotation-text {
+  font-size: 11px;
+  font-family: monospace;
+  paint-order: stroke;
+  stroke: rgba(0, 0, 0, 0.85);
+  stroke-width: 2px;
+  stroke-linejoin: round;
+}
+
+.pr-annotation-line {
+  fill: none;
+  stroke-width: 1.5px;
+  vector-effect: non-scaling-stroke;
+}
+
+.viewer-placeholder {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  color: var(--text-muted);
+  font-size: 16px;
+  text-align: center;
+  padding: 20px;
+  white-space: nowrap;
+}
+
+/* Shown only for the span of MprController.activate()'s own initial reformat request - the
+   one most likely to trigger a cold server-side volume build - so the user doesn't rotate/
+   scroll/adjust window-level against a volume that doesn't exist yet. See mpr-controller.js's
+   activate()/buildingVolume. */
+.viewer-mpr-building {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 7;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  color: #fff;
+  pointer-events: none;
+}
+
+.viewer-mpr-building-spinner {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.25);
+  border-top-color: #fff;
+  animation: viewer-mpr-building-spin 0.8s linear infinite;
+}
+
+.viewer-mpr-building-label {
+  font-size: 14px;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+
+@keyframes viewer-mpr-building-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.viewer-pdf {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  display: none;
+  overflow-x: hidden;
+  overflow-y: auto;
+  /* The scrollbar's width is taken before the pages are laid out, so they never get a horizontal scrollbar. */
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  background: #3c3f43;
+  padding: 8px 0;
+  box-sizing: border-box;
+  user-select: none;
+}
+
+.viewer-pdf-page {
+  margin: 0 auto 8px;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+
+.viewer-pdf-page canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.viewer-pdf.viewer-pdf-failed {
+  color: #ddd;
+  padding: 24px;
+  text-align: center;
+}
+
+.viewer-sr {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: none;
+  overflow: auto;
+  background: var(--card-bg);
+  color: var(--text-light);
+  padding: 16px 20px 24px;
+}
+
+.viewer-kos-caption {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  max-height: 32%;
+  overflow: auto;
+  background: rgba(13, 17, 23, 0.82);
+  color: var(--text-light);
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border-color);
+  z-index: 5;
+}
+
+.viewer-kos-caption .kos-caption-title {
+  font-weight: 600;
+  margin-bottom: 3px;
+}
+
+.viewer-kos-caption .kos-caption-item {
+  margin-bottom: 2px;
+}
+
+.viewer-kos-caption .kos-caption-label {
+  color: var(--text-muted);
+}
+
+.sr-report-title {
+  font-size: 16px;
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+
+.sr-report-meta {
+  color: var(--text-muted);
+  font-size: 12px;
+  margin-bottom: 14px;
+}
+
+.sr-node {
+  padding: 3px 0 3px 12px;
+  border-left: 1px solid var(--border-color);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.sr-node-container>.sr-node-title {
+  font-weight: 600;
+  margin-top: 8px;
+  color: var(--text-light);
+}
+
+.sr-node-container>.sr-node-children {
+  margin-top: 2px;
+}
+
+.sr-node-label {
+  color: var(--text-muted);
+}
+
+.sr-node-value {
+  color: var(--text-light);
+  white-space: pre-wrap;
+}
+
+.sr-node-empty {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+a.sr-image-link {
+  color: #7fb3ff;
+  text-decoration: underline dotted;
+  cursor: pointer;
+}
+
+.sr-empty {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.mono {
+  font-family: Menlo, Consolas, monospace;
+}
+
+.wheel-hint {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+/* Reading station bar (#679, #691, js/viewer/surface-manager.js): secondary screens that are not
+   showing (blocked pop-up, failed to load; #706: a closed one closes the set) with "Open screens",
+   or a station that does not resolve in this window. Prominent, just below the navbar, over the
+   top of the viewer. */
+.surface-bar {
+  position: fixed;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1036;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 8px 12px;
+  border-radius: 4px;
+  border: 1px solid #f0ad4e;
+  background: #6b4510;
+  color: #fff;
+  font-size: 14px;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.5);
+}
+
+.surface-bar .glyphicon-warning-sign {
+  color: #f0ad4e;
+}
+
+.surface-bar-text {
+  flex: 1 1 280px;
+}
+
+.surface-bar .close {
+  color: #fff;
+  opacity: 0.8;
+  text-shadow: none;
+  margin-left: 4px;
+}
+
+/* No navbar in a station window (#700): just below the patient-info/tools row. */
+body.station-viewer .surface-bar {
+  top: 42px;
+}
+
+.surface-bar-help {
+  flex: 1 1 100%;
+  font-size: 12px;
+  opacity: 0.9;
+}
+
+.viewer-statusbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1035;
+  height: 30px;
+  padding: 0 10px;
+  background: var(--navbar-bg);
+  border-top: 1px solid var(--border-color);
+  color: var(--text-light);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.viewer-statusbar .status-left,
+.viewer-statusbar .status-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.viewer-statusbar .status-left {
+  flex: 0 0 auto;
+}
+
+.viewer-statusbar .status-right {
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  overflow: visible;
+  white-space: nowrap;
+}
+
+.viewer-statusbar .status-text {
+  max-width: min(44vw, 520px);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.viewer-statusbar .label {
+  font-size: 11px;
+}
+
+.viewer-statusbar .label[hidden] {
+  display: none;
+}
+
+.cache-progress-shell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  margin-left: 4px;
+}
+
+.cache-progress-trigger {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid var(--border-color);
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  color: var(--text-light);
+  outline: none;
+}
+
+.cache-progress-trigger:focus-visible {
+  box-shadow: 0 0 0 2px rgba(120, 170, 255, 0.55);
+}
+
+.cache-progress-ring {
+  --progress-deg: 0deg;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: conic-gradient(#63d47e var(--progress-deg), #27426f var(--progress-deg));
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cache-progress-ring::after {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--navbar-bg);
+  border: 1px solid var(--border-color);
+}
+
+.cache-progress-details {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  width: min(72vw, 760px);
+  max-height: min(58vh, 420px);
+  overflow: auto;
+  background: var(--card-bg);
+  border: 1px solid var(--border-color);
+  box-shadow: 0 10px 22px rgba(0, 0, 0, 0.45);
+  border-radius: 6px;
+  padding: 10px;
+  display: none;
+  color: var(--text-light);
+  white-space: normal;
+  z-index: 1042;
+}
+
+.cache-progress-shell:hover .cache-progress-details,
+.cache-progress-shell.open .cache-progress-details {
+  display: block;
+}
+
+.cache-progress-summary {
+  font-size: 11px;
+  margin-bottom: 8px;
+  color: var(--text-muted);
+}
+
+/* Small stacked-bar timing breakdown (Init -> Retrieval -> Decompress -> Parse -> Image),
+   rendered inline at the top of each study's own block in the per-series cache table - see
+   StudyStore._renderCacheProgressDetails/_buildTimingHtmlForEntry. */
+.cache-progress-timing-bar {
+  display: flex;
+  height: 14px;
+  border-radius: 3px;
+  overflow: hidden;
+  border: 1px solid var(--border-color);
+  background: var(--bg-dark);
+}
+
+.cache-progress-timing-segment {
+  height: 100%;
+  min-width: 2px;
+}
+
+.cache-progress-timing-segment.seg-retrieve {
+  background: #3a7cc4;
+}
+
+.cache-progress-timing-segment.seg-decompress {
+  background: #d99f2f;
+}
+
+.cache-progress-timing-segment.seg-parse {
+  background: #2f9f54;
+}
+
+.cache-progress-timing-segment.seg-init {
+  background: #6b6f76;
+}
+
+.cache-progress-timing-segment.seg-image {
+  background: #b23a9c;
+}
+
+.cache-progress-timing-legend {
+  margin-top: 4px;
+  margin-bottom: 8px;
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.cache-progress-timing-legend span::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  display: inline-block;
+  margin-right: 5px;
+  vertical-align: middle;
+}
+
+.cache-progress-timing-legend .leg-retrieve::before {
+  background: #3a7cc4;
+}
+
+.cache-progress-timing-legend .leg-decompress::before {
+  background: #d99f2f;
+}
+
+.cache-progress-timing-legend .leg-parse::before {
+  background: #2f9f54;
+}
+
+.cache-progress-timing-legend .leg-init::before {
+  background: #6b6f76;
+}
+
+.cache-progress-timing-legend .leg-image::before {
+  background: #b23a9c;
+}
+
+.cache-progress-table {
+  display: grid;
+  gap: 8px;
+}
+
+.cache-progress-row {
+  display: grid;
+  grid-template-columns: minmax(150px, 220px) 1fr;
+  gap: 8px;
+  align-items: start;
+}
+
+.cache-progress-series-label {
+  color: var(--text-light);
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.cache-progress-series-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16px, 1fr));
+  gap: 4px;
+  min-width: 220px;
+}
+
+.cache-cell {
+  position: relative;
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-dark);
+}
+
+/* Lossless (GPU-texture) upgrade indicator - layered on top of whichever lossy-JPEG status
+   color the cell already has (see study-store.js's _renderCacheProgressDetails), not a
+   replacement for it. A small corner dot in a color distinct from the pending/inflight/
+   partial/cached/failed palette below, so it reads as an orthogonal "also lossless" marker. */
+.cache-cell.lossless::after {
+  content: "";
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #7c5cff;
+  border: 1px solid var(--bg-dark);
+}
+
+.cache-cell-thumb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  color: var(--text-light);
+  font-weight: 600;
+}
+
+.cache-cell.pending {
+  background: var(--card-bg);
+}
+
+.cache-cell.inflight {
+  background: #d99f2f;
+  border-color: #f5bf57;
+}
+
+.cache-cell.partial {
+  background: #3a7cc4;
+  border-color: #63a1e7;
+}
+
+.cache-cell.cached {
+  background: #2f9f54;
+  border-color: #66d98e;
+}
+
+.cache-cell.failed {
+  background: #9f3946;
+  border-color: #ce6874;
+}
+
+.cache-cell.not-cacheable {
+  background: #4c4f5f;
+  border-color: #6a7085;
+}
+
+.cache-progress-legend {
+  margin-top: 8px;
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.cache-progress-legend span::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  display: inline-block;
+  margin-right: 5px;
+  vertical-align: middle;
+}
+
+.cache-progress-legend .legend-pending::before {
+  background: #243a58;
+}
+
+.cache-progress-legend .legend-inflight::before {
+  background: #d99f2f;
+}
+
+.cache-progress-legend .legend-partial::before {
+  background: #3a7cc4;
+}
+
+.cache-progress-legend .legend-cached::before {
+  background: #2f9f54;
+}
+
+.cache-progress-legend .legend-failed::before {
+  background: #9f3946;
+}
+
+.cache-progress-legend .legend-not-cacheable::before {
+  background: #4c4f5f;
+}
+
+.cache-progress-legend .legend-lossless::before {
+  background: #7c5cff;
+  border-radius: 50%;
+}
+
+#instance-metadata-modal .modal-dialog {
+  width: min(92vw, 1100px);
+}
+
+#instance-metadata-modal .modal-content {
+  background: var(--card-bg);
+  color: var(--text-light);
+  border: 1px solid var(--border-color);
+}
+
+#instance-metadata-modal .modal-header,
+#instance-metadata-modal .modal-footer {
+  border-color: var(--border-color);
+}
+
+#instance-metadata-json {
+  max-height: 68vh;
+  overflow: auto;
+  background: var(--bg-darker);
+  color: var(--text-light);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  margin: 0;
+  white-space: pre;
+  word-break: normal;
+}
+
+#histogram-modal .modal-dialog {
+  width: min(92vw, 720px);
+}
+
+#histogram-modal .modal-content {
+  background: var(--card-bg);
+  color: var(--text-light);
+  border: 1px solid var(--border-color);
+}
+
+#histogram-modal .modal-header,
+#histogram-modal .modal-footer {
+  border-color: var(--border-color);
+}
+
+.histogram-controls {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--text-light);
+}
+
+.histogram-controls label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-weight: normal;
+  white-space: nowrap;
+}
+
+.histogram-frame-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#histogram-frame-input {
+  width: 60px;
+  height: 28px;
+  padding: 4px 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-darker);
+  color: var(--text-light);
+  font-size: 12px;
+}
+
+#histogram-frame-total {
+  color: var(--text-muted);
+}
+
+.histogram-bin-select {
+  height: 28px;
+  background: var(--bg-darker);
+  color: var(--text-light);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.histogram-canvas-wrap {
+  position: relative;
+}
+
+#histogram-canvas {
+  width: 100%;
+  height: 220px;
+  background: var(--bg-darker);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  display: block;
+  cursor: crosshair;
+}
+
+.histogram-tooltip {
+  position: absolute;
+  transform: translate(-50%, calc(-100% - 8px));
+  pointer-events: none;
+  background: var(--card-bg);
+  color: var(--text-light);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  padding: 4px 8px;
+  font-size: 11px;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  z-index: 1;
+}
+
+.histogram-stats {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+@media (max-width: 900px) {
+  .viewer-shell {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 35vh 1fr;
+  }
+
+  .viewer-card-series {
+    grid-row: 2;
+    grid-column: 1;
+  }
+
+  .viewer-card-viewport {
+    grid-row: 3;
+    grid-column: 1;
+  }
+
+  /* Narrow screens: the report slides over the viewports instead of taking a column. */
+  .viewer-shell.report-open,
+  .viewer-shell.report-editor-on.report-open {
+    grid-template-columns: 1fr;
+  }
+
+  .viewer-shell.report-open .viewer-card-report {
+    position: fixed;
+    z-index: 1500;
+    top: 60px;
+    right: 0;
+    bottom: 30px;
+    width: min(94vw, 480px);
+    background: var(--card-bg);
+    box-shadow: -4px 0 12px rgba(0, 0, 0, .5);
+  }
+
+  .cache-progress-details {
+    right: -6px;
+    width: min(92vw, 680px);
+  }
+
+  .cache-progress-row {
+    grid-template-columns: 1fr;
+  }
+}

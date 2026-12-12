@@ -1,0 +1,576 @@
+/**
+ * Key images (#371, docs/diagnostic-reporting.md 11.4 and section 22; #881): radiologists and technologists mark images (or
+ * single frames of a multi-frame image) of the study; they join the user's working set (js/viewer/study-workspace.js, autosaved,
+ * restored on any workstation) and reach the study as a DICOM Key Object Selection (KOS) with Save to study or a sign.
+ *
+ *   - Mark: the star on the pane's HUD (top right, on an image), the K key (active pane, current image/frame), or
+ *     right-click a series thumbnail -> "Add to key images" (that series' first image). Marking again unmarks.
+ *   - Key images section (#1014): #key-images-strip in the sidebar's Findings tab (js/viewer/findings-panel.js owns the tab,
+ *     this module the section) lists them as a 2-column grid; click a tile to show it (same view as when it was marked), x to
+ *     remove it, the header's ... menu to clear them. A tile in the study carries a tick, one not stored yet a dot. A tile
+ *     shows the pane's capture taken when it was marked; restored ones (reload, other workstation) show their series'
+ *     thumbnail from the series panel until opened (then captured), else a placeholder. Removing a stored one takes it out
+ *     of the study's newest note at the next save (a superseding KOS); the older KOS stays in the archive, hidden.
+ *     Every redraw dispatches "sb:findings-changed" on document (the tab's count).
+ *   - Note title (#886): one title for the whole note, Of Interest unless the reader picks another CID 7010 title in the
+ *     header's chip (shown while there is a key image). It autosaves with the working set; the next save writes a superseding KOS.
+ *   - Needs the `study.key_images` permission (hasPerm); independent of built-in reporting.
+ *
+ * Global `KeyImages` (classic script, needs utils.js hasPerm and view-state.js SBViewState in the browser):
+ *   KeyImages.init({config, studyUid, grid, studyStore}) -> boolean (false: no permission, nothing shown)
+ *   KeyImages.toggleActive() -> boolean          the K hotkey: (un)marks the active pane's image/frame
+ *   KeyImages.list(studyUid?) -> ref[]           the marked ones as SBR-1 references (report-adapter.js listKeyImages)
+ *   KeyImages.items() / setItems(list) / addItems(list) / setStored({"sop:frame": kosSop})   study-workspace.js
+ *   KeyImages.title() / setTitle({value, scheme, meaning} | null)   study-workspace.js (null until it has answered: no dropdown)
+ *   KeyImages.on(cb) -> unsubscribe              cb("add" | "remove", ref)
+ * Pure helpers (node tests): createItemStore({onChange?}), refKey, shortLabel, noteTitle, KOS_TITLES.
+ */
+(function (root, factory) {
+  if (typeof module === "object" && module.exports) module.exports = factory();
+  else root.KeyImages = factory();
+})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+  "use strict";
+
+  const MAX_ITEMS = 200;
+
+  // CID 7010 (the subset 11.4 offers); kept in step with shared-server reporting/kos-create.js KOS_TITLES
+  // (api-server's reporting-workspace.test.js compares them).
+  const KOS_TITLES = Object.freeze([
+    { value: "113000", meaning: "Of Interest" },
+    { value: "113002", meaning: "For Referring Provider" },
+    { value: "113003", meaning: "For Surgery" },
+    { value: "113004", meaning: "For Teaching" },
+    { value: "113005", meaning: "For Conference" },
+    { value: "113006", meaning: "For Therapy" },
+    { value: "113007", meaning: "For Patient" },
+    { value: "113008", meaning: "For Peer Review" },
+    { value: "113009", meaning: "For Research" },
+    { value: "113010", meaning: "Quality Issue" },
+    { value: "113013", meaning: "Best In Set" },
+    { value: "113020", meaning: "For Report Attachment" },
+  ]);
+
+  // A title code -> the {value, scheme, meaning} the working set keeps, or null when it is not one of KOS_TITLES.
+  function noteTitle(value) {
+    const t = KOS_TITLES.find((x) => x.value === value);
+    return t ? { value: t.value, scheme: "DCM", meaning: t.meaning } : null;
+  }
+
+  // sop + frame (1-based, 0 = the whole single-frame image): one key image.
+  function refKey(ref) {
+    return ref && ref.sop ? `${ref.sop}:${Number.isInteger(ref.frame) ? ref.frame : 0}` : "";
+  }
+
+  // What is kept of a reference: what the KOS needs plus what re-opens it (the view) and labels it.
+  function slimRef(ref) {
+    const out = { id: ref.id, kind: ref.kind, study: ref.study, series: ref.series, sop: ref.sop };
+    if (Number.isInteger(ref.frame)) out.frame = ref.frame;
+    if (ref.sopClass) out.sopClass = ref.sopClass;
+    if (ref.seriesNumber != null) out.seriesNumber = ref.seriesNumber;
+    if (ref.instanceNumber != null) out.instanceNumber = ref.instanceNumber;
+    if (ref.view) out.view = ref.view;
+    if (ref.label) out.label = ref.label;
+    return out;
+  }
+
+  /** The marked images of the study, in marking order. Persisted by the working set, not here. */
+  function createItemStore() {
+    let items = [];
+    return {
+      items: () => items.slice(),
+      count: () => items.length,
+      has: (ref) => !!refKey(ref) && items.some((r) => refKey(r) === refKey(ref)),
+      /** Adds `ref` (an image reference with sop + series), or removes it when already there. -> true when added. */
+      toggle(ref) {
+        const k = refKey(ref);
+        if (!k || !ref.series) return false;
+        const i = items.findIndex((r) => refKey(r) === k);
+        if (i >= 0) {
+          items.splice(i, 1);
+          return false;
+        }
+        if (items.length >= MAX_ITEMS) throw new Error(`At most ${MAX_ITEMS} key images`);
+        items.push(slimRef(ref));
+        return true;
+      },
+      remove(k) {
+        items = items.filter((r) => refKey(r) !== k);
+      },
+      clear() {
+        items = [];
+      },
+      /** The list as the working set has it (a bad entry is dropped, at most MAX_ITEMS). */
+      set(list) {
+        items = (Array.isArray(list) ? list : []).filter((r) => r && typeof r.sop === "string" && typeof r.series === "string").slice(0, MAX_ITEMS).map(slimRef);
+      },
+    };
+  }
+
+  // "S3 #12 f7": series number, instance number, frame - the tile label without a picture.
+  function shortLabel(ref) {
+    const parts = [];
+    if (ref.seriesNumber != null) parts.push(`S${ref.seriesNumber}`);
+    if (ref.instanceNumber != null) parts.push(`#${ref.instanceNumber}`);
+    if (Number.isInteger(ref.frame)) parts.push(`f${ref.frame}`);
+    return parts.join(" ") || "Image";
+  }
+
+  const api = { MAX_ITEMS, KOS_TITLES, refKey, createItemStore, shortLabel, noteTitle };
+
+  if (typeof window === "undefined" || typeof document === "undefined") return api;
+
+  // ---------------------------------------------------------------- browser UI
+  let ctx = null; // { studyUid, grid, studyStore, store, thumbs: Map<key, dataUrl>, stored: {key: kosSop}, title, listeners }
+
+  const status = (text) => {
+    if (typeof setStatusText === "function") setStatusText(text); // eslint-disable-line no-undef
+  };
+  const esc = (s) =>
+    String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  // The Key images section of the sidebar's Findings tab (#1014, js/viewer/findings-panel.js), the HUD star and the menus.
+  const STYLE = `
+    .key-images-strip { flex: 0 0 auto; padding: 6px 8px 8px; font-size: 12px; }
+    .key-images-strip[hidden] { display: none; }
+    .kis-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+    .kis-head .kis-title { font-weight: 600; flex: 1 1 auto; white-space: nowrap; }
+    .kis-head .kis-title .glyphicon { color: #ffb547; }
+    .kis-more-btn { border: 0; background: none; color: var(--text-muted, #999); padding: 0 4px; font-size: 14px; line-height: 1; border-radius: 3px; }
+    .kis-more-btn:hover, .kis-more-btn:focus { color: #fff; background: rgba(255,255,255,.08); outline: none; }
+    .kis-more-btn[hidden] { display: none; }
+    .kis-note { flex: 1 0 100%; display: flex; min-width: 0; }
+    .kis-note[hidden] { display: none; }
+    .kis-note select { max-width: 100%; height: 20px; padding: 0 2px 0 6px; font-size: 11px; color: #ddd; background: rgba(255,255,255,.06);
+      border: 1px solid var(--border-color, #444); border-radius: 10px; cursor: pointer; }
+    .kis-note select:hover, .kis-note select:focus { border-color: #ffb547; outline: none; }
+    .kis-note select option { background: #222; color: #eee; }
+    .kis-hint { color: var(--text-muted, #999); margin-top: 6px; line-height: 1.4; }
+    .kis-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 6px 0 0; }
+    .kis-tile { position: relative; min-width: 0; cursor: pointer; color: #ddd; border-radius: 3px; outline: none; }
+    .kis-pic { position: relative; aspect-ratio: 1 / 1; border: 1px solid var(--border-color, #444); border-radius: 3px;
+      background: #000 center / contain no-repeat; display: flex; align-items: center; justify-content: center; }
+    .kis-pic .kis-placeholder { color: #666; font-size: 20px; }
+    .kis-tile:hover .kis-pic, .kis-tile:focus .kis-pic { border-color: #ffb547; }
+    .kis-label { display: block; font-size: 11px; line-height: 1.3; margin-top: 2px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      color: var(--text-muted, #aaa); font-variant-numeric: tabular-nums; }
+    .kis-mark { position: absolute; top: 2px; left: 3px; font-size: 11px; line-height: 1; text-shadow: 0 0 2px #000; }
+    .kis-tile.is-stored .kis-mark { color: #7ad27a; }
+    .kis-tile:not(.is-stored) .kis-mark { top: 5px; left: 5px; width: 7px; height: 7px; border-radius: 50%; background: #ffb547; box-shadow: 0 0 0 1px rgba(0,0,0,.6); }
+    .kis-remove { position: absolute; top: 2px; right: 2px; border: 0; border-radius: 3px; background: rgba(0,0,0,.75); color: #fff; font-size: 12px; line-height: 1;
+      padding: 1px 4px; cursor: pointer; opacity: 0; }
+    .kis-tile:hover .kis-remove, .kis-tile:focus-within .kis-remove { opacity: 1; }
+    .kis-remove:hover, .kis-remove:focus { color: #ff6b6b; opacity: 1; }
+    .hud-key { pointer-events: auto; cursor: pointer; display: block; margin: 0 0 4px auto; width: 24px; height: 24px; border-radius: 50%;
+      border: 1px solid rgba(255,255,255,.35); background: rgba(0,0,0,.55); color: #fff; padding: 0; font-size: 12px; }
+    .hud-key:hover { background: rgba(0,0,0,.8); border-color: rgba(255,255,255,.65); }
+    .hud-key.is-key { color: #ffb547; border-color: #ffb547; }
+    .kis-menu { position: fixed; z-index: 2000; background: #222; border: 1px solid #555; border-radius: 3px; padding: 2px 0; min-width: 170px; }
+    .kis-menu button { display: block; width: 100%; text-align: left; background: none; border: 0; color: #eee; padding: 5px 12px; font-size: 12px; }
+    .kis-menu button:hover, .kis-menu button:focus { background: #3a3a3a; outline: none; }
+  `;
+  function ensureStyle(doc) {
+    if (!doc || doc.getElementById("key-images-style")) return;
+    const el = doc.createElement("style");
+    el.id = "key-images-style";
+    el.textContent = STYLE;
+    (doc.head || doc.documentElement).appendChild(el);
+  }
+
+  // The key-image reference for what pane `c` shows, or null (nothing, a document, an MPR plane, another study).
+  function paneRef(c) {
+    if (!ctx || !c || !c.studyEntry || c.studyEntry.studyInstanceUID !== ctx.studyUid) return null;
+    if (typeof c.isImageSelectionActive !== "function" || !c.isImageSelectionActive()) return null;
+    if (c.mprController && c.mprController.active) return null;
+    const ref = c.getActiveReference({ layout: ctx.grid.layout || "1x1" });
+    return ref && ref.sop && ref.series ? ref : null;
+  }
+
+  // Cheap form of paneRef for the star poll: {sop, frame?} of what the pane shows, without serialising its view.
+  function paneKeyRef(c) {
+    if (!ctx || !c || !c.studyEntry || c.studyEntry.studyInstanceUID !== ctx.studyUid) return null;
+    if (typeof c.isImageSelectionActive !== "function" || !c.isImageSelectionActive()) return null;
+    if (c.mprController && c.mprController.active) return null;
+    const inst = c.getSelectedImageInstance();
+    if (!inst || !inst.sopInstanceUID) return null;
+    const frames = typeof c.getSelectedImageFrameCount === "function" ? c.getSelectedImageFrameCount() : 1;
+    return frames > 1 ? { sop: inst.sopInstanceUID, frame: (c.selectedFrameIndex || 0) + 1 } : { sop: inst.sopInstanceUID };
+  }
+
+  function thumbFromPane(c, key) {
+    if (typeof c.captureSnapshot !== "function") return;
+    Promise.resolve(c.captureSnapshot({ maxDim: 112 }))
+      .then((shot) => {
+        if (!shot || !shot.blob) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (!ctx) return;
+          ctx.thumbs.set(key, reader.result);
+          renderStrip();
+        };
+        reader.readAsDataURL(shot.blob);
+      })
+      .catch(() => {});
+  }
+
+  function notify(event, ref) {
+    for (const cb of Array.from(ctx.listeners)) {
+      try {
+        cb(event, ref);
+      } catch (err) {
+        console.error(err);
+      }
+    }
+    if (typeof SBStudyWorkspace !== "undefined") SBStudyWorkspace.changed(); // eslint-disable-line no-undef
+  }
+
+  function removeItems(keys) {
+    const removed = ctx.store.items().filter((r) => keys.includes(refKey(r)));
+    for (const k of keys) {
+      ctx.store.remove(k);
+      ctx.thumbs.delete(k);
+    }
+    renderStrip();
+    refreshStars();
+    for (const r of removed) notify("remove", r);
+  }
+
+  function toggleRef(ref, { thumbFrom, thumbUrl } = {}) {
+    let added;
+    try {
+      added = ctx.store.toggle(ref);
+    } catch (err) {
+      status(err.message);
+      return false;
+    }
+    const key = refKey(ref);
+    if (added) {
+      if (thumbUrl) ctx.thumbs.set(key, thumbUrl);
+      else if (thumbFrom) thumbFromPane(thumbFrom, key);
+      status(`Key image added (${ctx.store.count()})`);
+    } else {
+      ctx.thumbs.delete(key);
+      status(`Key image removed (${ctx.store.count()})`);
+    }
+    renderStrip();
+    refreshStars();
+    notify(added ? "add" : "remove", ref);
+    return true;
+  }
+
+  function toggleController(c) {
+    if (!ctx) return false;
+    const ref = paneRef(c);
+    if (!ref) {
+      status(c && c.mprController && c.mprController.active ? "Key images mark an image, not an MPR plane" : "No image of this study to mark in this pane");
+      return false;
+    }
+    return toggleRef(ref, { thumbFrom: c });
+  }
+
+  function toggleActive() {
+    if (!ctx) return false;
+    return toggleController(ctx.grid.activeController);
+  }
+
+  // The star on every pane's HUD (top right, above the reset button); filled when what the pane shows is marked.
+  function refreshStars() {
+    if (!ctx) return;
+    for (const c of ctx.grid.controllers || []) {
+      if (!c || !c.$root || !c.$root.length) continue;
+      let $star = c.$root.find(".hud-key");
+      if (!$star.length) {
+        const doc = c.$root[0].ownerDocument;
+        ensureStyle(doc);
+        $star = $('<button type="button" class="hud-key" aria-pressed="false"><span class="glyphicon glyphicon-star-empty"></span></button>');
+        $star.on("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          toggleController(c);
+        });
+        // Not a pan/zoom/W-L drag start on the image.
+        $star.on("mousedown pointerdown", (event) => event.stopPropagation());
+        c.$root.find(".viewport-hud-top-right").prepend($star);
+      }
+      const ref = paneKeyRef(c);
+      const marked = !!ref && ctx.store.has(ref);
+      const shown = !!ref;
+      if ($star[0].dataset.state !== `${shown}:${marked}`) {
+        $star[0].dataset.state = `${shown}:${marked}`;
+        $star.toggle(shown).toggleClass("is-key", marked).attr("aria-pressed", String(marked));
+        $star.attr("title", marked ? "Remove from key images (K)" : "Add to key images (K)");
+        $star.find(".glyphicon").toggleClass("glyphicon-star", marked).toggleClass("glyphicon-star-empty", !marked);
+      }
+    }
+  }
+
+  // A picture for a key image: the pane's capture when it was marked here, else the series panel's thumbnail of its series
+  // (after a reload or on another workstation; the capture replaces it once the image is opened), else none (a placeholder).
+  function seriesThumbUrl(ref) {
+    const entry = ctx.studyStore.getEntry(ctx.studyUid);
+    const list = (entry && entry.seriesList) || [];
+    let index = list.findIndex((s) => (s.instances || []).some((i) => i.sopInstanceUID === ref.sop));
+    if (index < 0) index = list.findIndex((s) => s.seriesInstanceUID === ref.series);
+    if (index < 0) return null;
+    const sel = `#studies-accordion .thumb-item[data-study-uid="${ctx.studyUid.replace(/["\\]/g, "")}"][data-index="${index}"] .series-thumb-media img`;
+    const img = document.querySelector(sel);
+    const src = img && img.getAttribute("src");
+    return src || null;
+  }
+  function thumbFor(ref) {
+    return ctx.thumbs.get(refKey(ref)) || seriesThumbUrl(ref);
+  }
+  const picStyle = (url) => `background-image:url('${String(url).replace(/['\\]/g, (c) => `\\${c}`)}')`;
+
+  // Tiles drawn before their series' thumbnail had loaded: filled in by the star poll once it has.
+  function fillMissingThumbs() {
+    if (!ctx || !ctx.missingThumbs) return;
+    let missing = 0;
+    for (const tile of document.querySelectorAll("#key-images-strip .kis-tile.no-pic")) {
+      const ref = ctx.store.items().find((r) => refKey(r) === tile.getAttribute("data-key"));
+      const url = ref && thumbFor(ref);
+      if (!url) {
+        missing += 1;
+        continue;
+      }
+      const pic = tile.querySelector(".kis-pic");
+      pic.setAttribute("style", picStyle(url));
+      const ph = pic.querySelector(".kis-placeholder");
+      if (ph) ph.remove();
+      tile.classList.remove("no-pic");
+    }
+    ctx.missingThumbs = missing;
+  }
+
+  function closeMenu() {
+    $(".kis-menu").remove();
+  }
+
+  function renderStrip() {
+    if (!ctx) return;
+    const $strip = $("#key-images-strip");
+    if (!$strip.length) return;
+    const items = ctx.store.items();
+    $strip.prop("hidden", false);
+    // The tiles are redrawn on every change; the header with the title dropdown stays put, so an autosave's answer cannot
+    // close it under the reader.
+    if (!$strip.children(".kis-head").length) {
+      const options = KOS_TITLES.map((t) => `<option value="${esc(t.value)}">${esc(t.meaning)}</option>`).join("");
+      $strip.html(`<div class="kis-head">
+          <span class="kis-title"><span class="glyphicon glyphicon-star" aria-hidden="true"></span> Key images (<span class="kis-count">0</span>)</span>
+          <button type="button" class="kis-more-btn" aria-haspopup="menu" aria-label="Key image actions" title="Key image actions">&#8943;</button>
+          <span class="kis-note" title="The title of your key image note. A note already in the study changes at the next Save to study or sign.">
+            <select id="key-images-title" aria-label="Note title">${options}</select>
+          </span>
+        </div>
+        <div class="kis-body"></div>`);
+    }
+    $strip.find(".kis-count").text(String(items.length));
+    $strip.find(".kis-more-btn").prop("hidden", !items.length);
+    const $note = $strip.find(".kis-note");
+    $note.prop("hidden", !items.length || !ctx.title);
+    if (ctx.title) $note.find("select").val(ctx.title.value);
+    let missing = 0;
+    const tiles = items
+      .map((r, i) => {
+        const k = refKey(r);
+        const thumb = thumbFor(r);
+        if (!thumb) missing += 1;
+        const label = shortLabel(r);
+        const stored = !!ctx.stored[k];
+        return `<div class="kis-tile${stored ? " is-stored" : ""}${thumb ? "" : " no-pic"}" role="button" tabindex="0" data-key="${esc(k)}" data-index="${i}"
+          title="${esc(`Show ${r.label || label}${stored ? " (in the study)" : " (not in the study yet)"}`)}">
+          <div class="kis-pic" ${thumb ? `style="${esc(picStyle(thumb))}"` : ""}>
+            ${thumb ? "" : '<span class="glyphicon glyphicon-picture kis-placeholder" aria-hidden="true"></span>'}
+            <span class="kis-mark" aria-hidden="true">${stored ? "&#10003;" : ""}</span>
+          </div>
+          <span class="kis-label">${esc(label)}</span>
+          <button type="button" class="kis-remove" data-key="${esc(k)}" aria-label="Remove ${esc(label)}" title="Remove">&times;</button>
+        </div>`;
+      })
+      .join("");
+    ctx.missingThumbs = missing;
+    $strip.children(".kis-body").html(items.length
+      ? `<div class="kis-tiles">${tiles}</div>`
+      : `<div class="kis-hint">Press K or <span class="glyphicon glyphicon-star-empty" aria-label="the star"></span> on an image to mark a key image.</div>`);
+    // The Findings tab's count (findings-panel.js).
+    try {
+      document.dispatchEvent(new CustomEvent("sb:findings-changed"));
+    } catch (err) {
+      /* no CustomEvent */
+    }
+  }
+
+  // The header's ... menu: Clear.
+  function openMoreMenu(button) {
+    closeMenu();
+    const r = button.getBoundingClientRect();
+    const $menu = $('<div class="kis-menu" role="menu"><button type="button" role="menuitem" class="kis-clear">Clear key images</button></div>');
+    $menu.css({ left: `${Math.max(4, r.right - 170)}px`, top: `${r.bottom + 2}px` });
+    $menu.find(".kis-clear").on("click", () => {
+      closeMenu();
+      if (ctx) removeItems(ctx.store.items().map(refKey));
+    });
+    $("body").append($menu);
+    $menu.find("button").trigger("focus");
+  }
+
+  function openItem(key) {
+    const ref = ctx.store.items().find((r) => refKey(r) === key);
+    const c = ctx.grid.activeController;
+    if (!ref || !c) return;
+    const show = async () => {
+      if (!c.studyEntry || c.studyEntry.studyInstanceUID !== ctx.studyUid) {
+        const entry = await ctx.studyStore.getOrLoadStudy(ctx.studyUid);
+        const index = (entry.seriesList || []).findIndex((s) => (s.instances || []).some((i) => i.sopInstanceUID === ref.sop));
+        await ctx.grid.activateSeriesInPane(ctx.grid.activeIndex, ctx.studyUid, Math.max(0, index));
+      }
+      const shown = await c.applyViewState(ref);
+      // Restored without its own picture (a reload, another workstation): take it now from the pane.
+      if (shown && ctx && !ctx.thumbs.has(key)) thumbFromPane(c, key);
+      return shown;
+    };
+    show().catch((err) => status((err && err.message) || "Could not show the key image"));
+  }
+
+  // ---- thumbnail right-click: a two-item menu for that series' first image (frame 1 of a multi-frame image).
+  function thumbnailRef(studyUid, seriesIndex) {
+    const entry = ctx.studyStore.getEntry(studyUid);
+    const series = entry && entry.seriesList && entry.seriesList[seriesIndex];
+    const image = series && (series.instances || []).find((i) => i.kind === "image");
+    if (!image) return null;
+    const frames = Math.floor(Number(Array.isArray(image.numberOfFrames) ? image.numberOfFrames[0] : image.numberOfFrames)) || 1;
+    return SBViewState.buildReference({
+      studyUid, seriesUid: image.seriesInstanceUID || series.seriesInstanceUID, sopUid: image.sopInstanceUID, sopClass: image.sopClassUID,
+      frameIndex: 0, frameCount: frames, seriesNumber: series.seriesNumber, instanceNumber: image.InstanceNumber,
+    });
+  }
+  function onThumbContextMenu(event) {
+    if (!ctx) return;
+    const item = event.currentTarget;
+    const studyUid = item.getAttribute("data-study-uid");
+    if (studyUid !== ctx.studyUid) return; // key images belong to the opened study; priors keep the browser menu
+    const ref = thumbnailRef(studyUid, Number(item.getAttribute("data-index")));
+    if (!ref) return;
+    event.preventDefault();
+    closeMenu();
+    const marked = ctx.store.has(ref);
+    const $menu = $(`<div class="kis-menu" role="menu"><button type="button" role="menuitem">${marked ? "Remove from key images" : "Add to key images"}</button></div>`);
+    $menu.css({ left: `${event.clientX}px`, top: `${event.clientY}px` });
+    $menu.find("button").on("click", () => {
+      closeMenu();
+      const img = item.querySelector(".series-thumb-media img");
+      toggleRef(ref, { thumbUrl: img ? img.src : null });
+    });
+    $("body").append($menu);
+    $menu.find("button").trigger("focus");
+  }
+
+  function list(studyUid) {
+    if (!ctx || (studyUid && studyUid !== ctx.studyUid)) return [];
+    return ctx.store.items().map((r, i) => ({ ...r, label: ctx.stored[refKey(r)] ? `Key image ${i + 1}` : `Key image (not in the study yet) ${i + 1}` }));
+  }
+
+  function init({ config, studyUid, grid, studyStore } = {}) {
+    if (ctx || !studyUid || !grid || !studyStore) return !!ctx;
+    const allowed = typeof hasPerm === "function" && hasPerm("study.key_images", config); // eslint-disable-line no-undef
+    if (!allowed) return false;
+    ctx = { studyUid, grid, studyStore, store: createItemStore(), thumbs: new Map(), stored: {}, title: null, listeners: new Set(), missingThumbs: 0 };
+    ensureStyle(document);
+    const $strip = $("#key-images-strip");
+    $strip.addClass("key-images-strip");
+    $strip.on("click", ".kis-more-btn", (event) => {
+      event.stopPropagation(); // not the document's close-the-menu click
+      if ($(".kis-menu .kis-clear").length) closeMenu();
+      else openMoreMenu(event.currentTarget);
+    });
+    $strip.on("click", ".kis-remove", (event) => {
+      event.stopPropagation();
+      removeItems([event.currentTarget.getAttribute("data-key")]);
+    });
+    // The title is a second step, not a mode: picked with the mouse, the focus goes back so that the arrow keys and hotkeys drive
+    // the images again and cannot change the title by accident. From the keyboard it stays, to go on through the list.
+    let pickedByPointer = false;
+    $strip.on("mousedown", ".kis-note select", () => {
+      pickedByPointer = true;
+    });
+    $strip.on("keydown", ".kis-note select", () => {
+      pickedByPointer = false;
+    });
+    $strip.on("change", ".kis-note select", (event) => {
+      const title = noteTitle(event.currentTarget.value);
+      if (!title) return;
+      ctx.title = title;
+      status(`Key image note title: ${title.meaning}`);
+      if (typeof SBStudyWorkspace !== "undefined") SBStudyWorkspace.changed(); // eslint-disable-line no-undef
+      if (pickedByPointer) event.currentTarget.blur();
+    });
+    $strip.on("click", ".kis-tile", (event) => openItem(event.currentTarget.getAttribute("data-key")));
+    $strip.on("keydown", ".kis-tile", (event) => {
+      if (event.target.closest(".kis-remove")) return; // the x button's own Enter
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        openItem(event.currentTarget.getAttribute("data-key"));
+      }
+    });
+    $(document).on("contextmenu", "#studies-accordion .thumb-item", onThumbContextMenu);
+    $(document).on("click keydown", (event) => {
+      if (event.type === "keydown" && event.key !== "Escape") return;
+      if (!$(event.target).closest(".kis-menu").length) closeMenu();
+    });
+    // Pane changes (layout, series, active pane) re-draw the stars at once; image/frame steps are caught by a light
+    // poll (they do not all notify the grid), which only touches the DOM when a star's state changes.
+    const previous = grid.onPanesChanged;
+    grid.onPanesChanged = function onPanesChangedWithKeyImages() {
+      if (previous) previous.apply(this, arguments);
+      refreshStars();
+    };
+    ctx.timer = window.setInterval(() => {
+      refreshStars();
+      fillMissingThumbs();
+    }, 300);
+    renderStrip();
+    refreshStars();
+    return true;
+  }
+
+  return Object.assign(api, {
+    init,
+    toggleActive,
+    list,
+    items: () => (ctx ? ctx.store.items() : []),
+    setItems(list) {
+      if (!ctx) return;
+      ctx.store.set(list);
+      renderStrip();
+      refreshStars();
+    },
+    addItems(list) {
+      if (!ctx) return;
+      ctx.store.set([...ctx.store.items(), ...(list || []).filter((r) => !ctx.store.has(r))]);
+      renderStrip();
+      refreshStars();
+      if (typeof SBStudyWorkspace !== "undefined") SBStudyWorkspace.changed(); // eslint-disable-line no-undef
+    },
+    title: () => (ctx ? ctx.title : null),
+    setTitle(title) {
+      if (!ctx) return;
+      ctx.title = (title && noteTitle(title.value)) || null;
+      renderStrip();
+    },
+    setStored(map) {
+      if (!ctx) return;
+      ctx.stored = map || {};
+      renderStrip();
+    },
+    on(cb) {
+      if (!ctx) return () => {};
+      ctx.listeners.add(cb);
+      return () => ctx.listeners.delete(cb);
+    },
+    isActive: () => !!ctx,
+    _resetForTests() {
+      if (ctx && ctx.timer) window.clearInterval(ctx.timer);
+      ctx = null;
+    },
+  });
+});

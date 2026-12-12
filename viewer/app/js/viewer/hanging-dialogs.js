@@ -1,0 +1,227 @@
+/**
+ * Hanging protocol dialogs in the viewer (#370, docs/hanging-protocols.md section 4): "Save current layout as my protocol"
+ * and "Manage my protocols". Bootstrap 3 modals like js/viewer/reading-bar.js; never alert/confirm/prompt. Every name goes
+ * in as text. Asks in the dialog before a delete. Keys typed here stay here (the viewer's single-key shortcuts are on the
+ * document).
+ *
+ * Global `SBHangingDialogs` (classic script); module.exports for the pure helpers (test/hanging-protocol-client.test.js):
+ *   openSave({ store, controller, canOrg, setStatus }) | openManage({ store })
+ *   splitWords(text), defaultName(study, layout)
+ */
+(function (root, factory) {
+  if (typeof module === "object" && module.exports) module.exports = factory();
+  else root.SBHangingDialogs = factory();
+})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+  "use strict";
+
+  // "ct, Mr ,, " -> ["ct", "Mr"], once each.
+  function splitWords(text) {
+    const seen = [];
+    String(text == null ? "" : text).split(",").map((word) => word.trim()).forEach((word) => {
+      if (word && !seen.includes(word)) seen.push(word);
+    });
+    return seen;
+  }
+
+  // Modality and layout only: no patient data and no study description in a name.
+  function defaultName(study, layout) {
+    const modalities = ((study && study.modalities) || []).filter((m) => !["SR", "KO", "PR", "SC", "OT", "DOC"].includes(m));
+    return [modalities.join("/"), layout].filter(Boolean).join(" ") || "My protocol";
+  }
+
+  // eslint-disable-next-line no-undef -- buildProtocolFromPanes is hanging-protocol.js's plain global
+  const protocolFrom = (screen, form) => {
+    const protocol = buildProtocolFromPanes({
+      name: form.name,
+      study: screen.study,
+      panes: screen.panes,
+      layout: screen.layout,
+      link: screen.link,
+      scope: form.scope,
+      screens: screen.screens,
+    });
+    screen.samesAsStack.forEach(([index, stack]) => { protocol.panes[index] = { study: "current", sameAsPane: stack }; });
+    protocol.auto = form.auto;
+    protocol.match = { modalities: form.modalities, bodyParts: form.bodyParts, descriptions: form.descriptions };
+    return protocol;
+  };
+
+  function modal(id, title, footer) {
+    $(`#${id}`).remove();
+    const $m = $(`<div class="modal fade" tabindex="-1" role="dialog" id="${id}"><div class="modal-dialog"><div class="modal-content">
+      <div class="modal-header"><button type="button" class="close" data-dismiss="modal" aria-label="Close">&times;</button><h4 class="modal-title"></h4></div>
+      <div class="modal-body"></div><div class="modal-footer">${footer}</div></div></div></div>`);
+    $m.find(".modal-title").text(title);
+    $("body").append($m);
+    $m.on("hidden.bs.modal", () => $m.remove());
+    $m.on("keydown", (event) => event.stopPropagation());
+    return $m;
+  }
+
+  const textField = (id, label, value, hint) => $("<div class='form-group'></div>")
+    .append($("<label></label>").attr("for", id).text(label))
+    .append($("<input type='text' class='form-control input-sm' autocomplete='off'>").attr("id", id).val(value))
+    .append(hint ? $("<p class='help-block'></p>").text(hint) : null);
+
+  function openSave({ store, controller, canOrg, setStatus }) {
+    const screen = controller.screenForSave();
+    if (!screen.panes.length) {
+      if (setStatus) setStatus("No series on screen to save");
+      return;
+    }
+    const proposed = buildProtocolFromPanes({ name: "x", study: screen.study, panes: screen.panes, layout: screen.layout, screens: screen.screens }); // eslint-disable-line no-undef
+    // Every window with panes is one screen of the protocol (docs/hanging-screens.md section 9).
+    const screens = screen.screens || null;
+    const $m = modal("hp-save-modal", "Save current layout as my protocol",
+      `<button type="button" class="btn btn-default" data-dismiss="modal">Cancel</button> <button type="button" class="btn btn-primary hp-save-ok">Save</button>`);
+    const $body = $m.find(".modal-body");
+    if (screens) $body.append($("<p class='help-block hp-save-screens'></p>").text(`Saves the panes of all ${screens.length} screens, each with its own layout.`));
+    $body.append(textField("hp-save-name", "Name", defaultName(screen.study, screens ? screens.map((s) => s.layout).join(" + ") : screen.layout)));
+    $body.append($("<div class='hp-name-error text-danger' role='alert' hidden></div>"));
+    $body.append($("<p class='help-block'></p>").text("Applies to studies that fit everything below. Separate several values with commas; an empty field fits any study."));
+    $body.append(textField("hp-save-modalities", "Modalities", (proposed.match.modalities || []).join(", ")));
+    $body.append(textField("hp-save-bodyparts", "Body parts", (proposed.match.bodyParts || []).join(", ")));
+    $body.append(textField("hp-save-descriptions", "Words in the study description", ""));
+    $body.append($("<div class='checkbox'></div>").append($("<label></label>")
+      .append("<input type='checkbox' id='hp-save-auto' checked> ")
+      .append(document.createTextNode("Apply automatically on open"))));
+    if (canOrg) {
+      $body.append($("<div class='form-group'></div>")
+        .append("<label for='hp-save-scope'>Scope</label>")
+        .append("<select id='hp-save-scope' class='form-control input-sm'><option value='personal'>Only me</option><option value='org'>Organization</option></select>"));
+    }
+    const $error = $("<div class='hp-save-error alert alert-danger' role='alert' hidden></div>");
+    $body.append($error);
+
+    $m.find(".hp-save-ok").on("click", () => {
+      const $ok = $m.find(".hp-save-ok").prop("disabled", true);
+      const $nameError = $body.find(".hp-name-error");
+      $nameError.prop("hidden", true).text("");
+      $error.prop("hidden", true).text("");
+      const protocol = protocolFrom(screen, {
+        name: $body.find("#hp-save-name").val(),
+        scope: canOrg ? $body.find("#hp-save-scope").val() : "personal",
+        auto: $body.find("#hp-save-auto").prop("checked"),
+        modalities: splitWords($body.find("#hp-save-modalities").val()),
+        bodyParts: splitWords($body.find("#hp-save-bodyparts").val()),
+        descriptions: splitWords($body.find("#hp-save-descriptions").val()),
+      });
+      store.save(protocol).then((saved) => {
+        controller.markSaved(saved);
+        if (setStatus) setStatus(`Saved protocol: ${saved.name}`);
+        $m.modal("hide");
+      }).catch((error) => {
+        const message = SBHangingProtocols.errorMessage(error); // eslint-disable-line no-undef
+        if (error.code === "name_taken") $nameError.text(message).prop("hidden", false);
+        else $error.text(message).prop("hidden", false);
+        $ok.prop("disabled", false);
+      });
+    });
+    $m.on("shown.bs.modal", () => $body.find("#hp-save-name").trigger("focus").trigger("select"));
+    $m.modal("show");
+  }
+
+  function openManage({ store }) {
+    const $m = modal("hp-manage-modal", "Manage my protocols", `<button type="button" class="btn btn-default" data-dismiss="modal">Close</button>`);
+    const $body = $m.find(".modal-body");
+    const $error = $("<div class='hp-manage-error alert alert-danger' role='alert' hidden></div>");
+    const $list = $("<ul class='list-group hp-manage-list'></ul>");
+    const $help = $("<p class='text-muted small hp-manage-help'></p>")
+      .text("When two of your protocols fit a study equally well, the higher one in this list is used. A protocol with more matching rules still comes first, wherever it is.");
+    $body.append($help, $error, $list);
+    const fail = (error) => $error.text(SBHangingProtocols.errorMessage(error)).prop("hidden", false); // eslint-disable-line no-undef
+
+    const draw = () => {
+      // In the store's (the server's) order: the order that breaks ties (#1088).
+      const mine = store.list().filter((p) => p.scope === "personal");
+      $list.empty();
+      if (!mine.length) $list.append($("<li class='list-group-item hp-manage-empty'></li>").text("You have no protocols yet. Use Save current layout as my protocol."));
+      mine.forEach((protocol, i) => $list.append(row(protocol, i, mine)));
+    };
+
+    // Up/down (#1088): the whole personal list in its new order, one request. focusClass: the button to focus after.
+    const move = (mine, i, by, focusClass) => {
+      const ids = mine.map((p) => p.id);
+      [ids[i], ids[i + by]] = [ids[i + by], ids[i]];
+      $error.prop("hidden", true);
+      const refocus = () => {
+        const $row = $list.find(`[data-protocol-id="${ids[i + by]}"]`);
+        const $button = $row.find(`.${focusClass}`);
+        ($button.is(":disabled") ? $row.find(".hp-manage-up, .hp-manage-down").not(":disabled") : $button).first().trigger("focus");
+      };
+      store.reorder("personal", ids).then(() => {
+        draw();
+        refocus();
+      }).catch((error) => {
+        fail(error);
+        draw();
+      });
+    };
+
+    const row = (protocol, i, mine) => {
+      const $row = $("<li class='list-group-item hp-manage-row'></li>").attr("data-protocol-id", protocol.id);
+      const match = protocol.match || {};
+      const detail = [...(match.modalities || []), ...(match.bodyParts || []), ...(match.descriptions || [])].join(", ") || "Any study";
+      const $name = $("<div class='hp-manage-name'></div>").text(protocol.name);
+      const $detail = $("<small class='text-muted'></small>").text(`${detail}, layout ${protocol.layout}`);
+      const $auto = $("<label class='hp-manage-auto'></label>")
+        .append($("<input type='checkbox'>").prop("checked", protocol.auto !== false))
+        .append(document.createTextNode(" Automatic"));
+      const $rename = $("<button type='button' class='btn btn-default btn-xs hp-manage-rename'>Rename</button>");
+      const $delete = $("<button type='button' class='btn btn-default btn-xs hp-manage-delete'>Delete</button>");
+      const $up = $("<button type='button' class='btn btn-default btn-xs hp-manage-up'><i class='fas fa-arrow-up' aria-hidden='true'></i></button>")
+        .attr({ "aria-label": `Move ${protocol.name} up`, title: "Move up" }).prop("disabled", i === 0);
+      const $down = $("<button type='button' class='btn btn-default btn-xs hp-manage-down'><i class='fas fa-arrow-down' aria-hidden='true'></i></button>")
+        .attr({ "aria-label": `Move ${protocol.name} down`, title: "Move down" }).prop("disabled", i === mine.length - 1);
+      const $actions = $("<div class='hp-manage-actions'></div>").append($up, " ", $down, " ", $auto, " ", $rename, " ", $delete);
+      $row.append($name, $detail, $actions);
+      $up.on("click", () => move(mine, i, -1, "hp-manage-up"));
+      $down.on("click", () => move(mine, i, 1, "hp-manage-down"));
+
+      $auto.find("input").on("change", (event) => {
+        $error.prop("hidden", true);
+        store.update(protocol.id, { version: protocol.version, auto: event.currentTarget.checked }).then(draw).catch((error) => {
+          fail(error);
+          draw();
+        });
+      });
+
+      $rename.on("click", () => {
+        const $input = $("<input type='text' class='form-control input-sm hp-manage-name-input' autocomplete='off'>").val(protocol.name).attr("aria-label", "New name");
+        const $save = $("<button type='button' class='btn btn-primary btn-xs hp-manage-rename-ok'>Save</button>");
+        const $cancel = $("<button type='button' class='btn btn-default btn-xs'>Cancel</button>");
+        $name.empty().append($input);
+        $actions.empty().append($save, " ", $cancel);
+        $input.trigger("focus").trigger("select");
+        $cancel.on("click", draw);
+        const commit = () => {
+          $error.prop("hidden", true);
+          store.update(protocol.id, { version: protocol.version, name: $input.val() }).then(draw).catch(fail);
+        };
+        $save.on("click", commit);
+        $input.on("keydown", (event) => { if (event.key === "Enter") commit(); });
+      });
+
+      $delete.on("click", () => {
+        const $yes = $("<button type='button' class='btn btn-danger btn-xs hp-manage-delete-ok'>Delete</button>");
+        const $no = $("<button type='button' class='btn btn-default btn-xs'>Keep it</button>");
+        $actions.empty().append($("<span></span>").text("Delete this protocol? This cannot be undone. "), $no, " ", $yes);
+        $no.on("click", draw);
+        $yes.on("click", () => {
+          $error.prop("hidden", true);
+          store.remove(protocol.id).then(() => {
+            draw();
+          }).catch(fail);
+        });
+      });
+      return $row;
+    };
+
+    draw();
+    // Not just what this page loaded: another window may have changed them.
+    store.refresh().then((list) => { if (list) draw(); });
+    $m.modal("show");
+  }
+
+  return { openSave, openManage, splitWords, defaultName };
+});

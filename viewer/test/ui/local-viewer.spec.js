@@ -1,0 +1,321 @@
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { test, expect } = require("./fixtures");
+
+// The local viewer (#1513, docs/local-viewer.md section 4): src/web/sb-website/local/index.html opens studies from files on
+// this computer with dcmnorm-wasm (WasmSource), with no sign-in, no API, no render-server and no network. The page is
+// served by the harness's static origin like every other page; the API and render-server of the run are never used.
+// The files are synthetic (src/web/sb-website/test/local-fixtures.mjs makeViewerFixtures): patient SYN-A (study A1: CTs, a
+// multi-frame MR, an RGB US, an MPEG-2 video, a PDF and a 12-slice CT phantom; prior study A2) and patient SYN-B, a
+// DICOMDIR listing only some files, viewer program files and a truncated file.
+//
+// The GPU tier (textures) and MPR come from the vendored dcmnorm-wasm's texture export (pohcee/dcmnorm#87, >= 0.25.0).
+//
+// No console errors allowed (fixtures.js), and no request may leave the static origin.
+
+const TEST_DIR = path.resolve(__dirname, "..");
+const WEB = () => process.env.DV_UITEST_WEB;
+const STUDY_A1 = "1.2.826.0.1.3680043.10.1512.1";
+const STUDY_A2 = "1.2.826.0.1.3680043.10.1512.2";
+
+let tmp;
+const folder = (name) => path.join(tmp, name);
+
+test.beforeAll(async () => {
+  const F = await import(path.join(TEST_DIR, "fixtures.mjs"));
+  const wasm = await F.loadWasm();
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sb-local-viewer-"));
+  const write = (name, files) => {
+    for (const f of files) {
+      const out = path.join(tmp, name, f.path);
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.writeFileSync(out, f.bytes);
+    }
+  };
+  write("both", F.makeViewerFixtures(wasm));
+  write("alpha", F.makeViewerFixtures(wasm, { patient: "A" }));
+});
+
+test.afterAll(() => {
+  if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+// Every request of the context (pages and their workers).
+async function openLocal(page, context) {
+  const requests = [];
+  context.on("request", (r) => requests.push(r.url()));
+  page.on("request", (r) => requests.push(r.url()));
+  page.on("worker", (w) => requests.push(w.url()));
+  await page.goto(`${WEB()}/local/index.html`);
+  return requests;
+}
+
+// Every request the viewer makes of its WasmSource (#1535), logged as `window.__sbSourceRequests` ({action, priority}):
+// the module registers globalThis.SBWasmStudySource once, and its class's wsRequest is wrapped as it does.
+async function logSourceRequests(page) {
+  await page.addInitScript(() => {
+    window.__sbSourceRequests = [];
+    let registered;
+    Object.defineProperty(globalThis, "SBWasmStudySource", {
+      configurable: true,
+      get: () => registered,
+      set: (value) => {
+        registered = value;
+        const proto = value && value.WasmStudySource && value.WasmStudySource.prototype;
+        if (!proto || proto.__sbLogged) return;
+        const wsRequest = proto.wsRequest;
+        proto.wsRequest = function (action, payload, opts) {
+          window.__sbSourceRequests.push({ action, priority: (payload && payload.priority) || null });
+          return wsRequest.call(this, action, payload, opts);
+        };
+        proto.__sbLogged = true;
+      },
+    });
+  });
+}
+
+// Nothing but the static origin (and the page's own blob:/data: URLs).
+function expectOnlySelf(requests) {
+  const origin = new URL(WEB()).origin;
+  const outside = requests.filter((u) => !/^(blob|data):/.test(u) && new URL(u).origin !== origin);
+  expect(outside, "requests that left the static origin").toEqual([]);
+  expect(requests.filter((u) => /:8888\/|:8890\/|\/api\/v1\/|\/render\/v1\//.test(u)), "API / render-server requests").toEqual([]);
+}
+
+test.describe("local viewer", () => {
+  test("start screen: the copy, the pickers and Not for diagnostic use; nothing loads from elsewhere", async ({ page, context }) => {
+    const requests = await openLocal(page, context);
+    await expect(page.locator("#local-start h1")).toHaveText("Open a study");
+    await expect(page.locator("#local-start")).toContainText("DICOM files, folders and patient discs open right here in your browser.");
+    await expect(page.locator("#local-btn-folder")).toHaveText(/Open folder or disc\.\.\./);
+    await expect(page.locator("#local-btn-files")).toHaveText(/Open files\.\.\./);
+    await expect(page.locator("#local-drop")).toHaveText("Or drop files here");
+    await expect(page.locator("#local-topbar-notice")).toHaveText("Not for diagnostic use");
+    await expect(page.locator("#local-topbar-notice")).toBeVisible();
+    await expect(page.getByText("Not for diagnostic use")).toHaveCount(1); // the top bar's only (#1555)
+    await expect(page.locator("#local-input-files")).toHaveAttribute("accept", ".dcm,.zip,.tgz,.tar,.gz,application/dicom");
+    // Help (#1519): the help site's page, in a new tab (never fetched by this page).
+    await expect(page.locator("#local-help-link")).toBeVisible();
+    await expect(page.locator("#local-help-link")).toHaveAttribute("href", "https://safebridge.io/help/index.html#/viewer/open-local-files");
+    await expect(page.locator("#local-help-link")).toHaveAttribute("target", "_blank");
+    // No portal navigation, no sign-in.
+    await expect(page.locator("#nav-studies-link")).toHaveCount(0);
+    await expect(page.locator("#perform-logout")).toHaveCount(0);
+    expect(await page.evaluate(() => window.SB_MODE)).toBe("local");
+    // The server hosts throw in local mode, so a missed call fails loudly.
+    expect(await page.evaluate(() => { try { getApiHost(); return "no throw"; } catch (e) { return e.message; } })).toMatch(/not available in the local viewer/);
+    expect(await page.evaluate(() => { try { getRenderWsHost(); return "no throw"; } catch (e) { return e.message; } })).toMatch(/not available in the local viewer/);
+    // Memory-only caches: no OPFS / IndexedDB pool.
+    expect(await page.evaluate(() => [opfsCache, opfsVolumeCache, opfsThumbnailCache].every((c) => c.memoryOnly === true))).toBe(true);
+    if (process.env.SB_UITEST_LOCAL_SHOTS) await page.screenshot({ path: path.join(process.env.SB_UITEST_LOCAL_SHOTS, "local-start.png") });
+    expectOnlySelf(requests);
+  });
+
+  test("two patients bring up the chooser; the chosen one opens with its prior, the other patient never shows", async ({ page, context }) => {
+    const requests = await openLocal(page, context);
+    await page.locator("#local-input-folder").setInputFiles(folder("both"));
+    const chooser = page.locator("#local-patient-chooser");
+    await expect(chooser).toBeVisible({ timeout: 30000 });
+    const patients = chooser.locator(".local-patient");
+    await expect(patients).toHaveCount(2);
+    await expect(patients.nth(0)).toContainText("SYNTHETIC, ALPHA");
+    await expect(patients.nth(0)).toContainText("ID SYN-A");
+    await expect(patients.nth(0)).toContainText("2 studies");
+    await expect(patients.nth(1)).toContainText("SYNTHETIC, BRAVO");
+    // What was not read is said on the chooser (the truncated file, the viewer program files).
+    await expect(page.locator("#local-start-message")).toContainText("1 file could not be read (cut short)");
+    await expect(page.locator("#local-start-message")).toContainText("viewer program files");
+    if (process.env.SB_UITEST_LOCAL_SHOTS) await page.screenshot({ path: path.join(process.env.SB_UITEST_LOCAL_SHOTS, "local-patient-chooser.png") });
+
+    await patients.nth(0).click();
+    await expect(page.locator("#local-start")).toBeHidden();
+    await expect(page.locator("#patient-info-meta")).toContainText("SYNTHETIC^ALPHA");
+    // Both of the patient's studies in the accordion (current + prior), never the other patient's.
+    await expect(page.locator(`.thumb-item[data-study-uid="${STUDY_A1}"]`).first()).toBeVisible({ timeout: 30000 });
+    await expect(page.locator("#studies-accordion")).toContainText(/2025/);
+    await expect(page.locator("#studies-accordion")).not.toContainText("CT HEAD SYNTHETIC");
+    await expect(page.locator("#local-files-status")).toHaveText("1 file unreadable");
+    expectOnlySelf(requests);
+  });
+
+  test("one patient opens directly: thumbnails, the first series renders, the PDF shows, MPR on the CT; server features absent", async ({ page, context, consoleErrors }) => {
+    // The MPEG-2 instance has no decoder in the browser: its thumbnail says so (LOCAL_UNSUPPORTED_VIDEO), the rest opens.
+    consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|video \(1\.2\.840\.10008\.1\.2\.4\.100\)/);
+    const requests = await openLocal(page, context);
+    await page.locator("#local-input-folder").setInputFiles(folder("alpha"));
+    await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
+    await expect(page.locator("#local-btn-open")).toBeVisible();
+    await expect(page.locator("#patient-info-meta")).toContainText("SYN-A");
+    await expect(page.locator("#ws-status")).toHaveText("Local files");
+
+    // Thumbnails: the current study's series, each a loaded image (the video and the PDF have their own).
+    const phantomThumb = page.locator(`.thumb-item[data-study-uid="${STUDY_A1}"]`, { has: page.locator(".thumb-title", { hasText: /^Series 6$/ }) });
+    await expect(phantomThumb).toBeVisible({ timeout: 30000 });
+    await expect.poll(() => phantomThumb.locator(".series-thumb-media img").evaluate((el) => el.complete && el.naturalWidth > 0), { timeout: 30000 }).toBe(true);
+
+    // The first pane renders an image.
+    await expect(page.locator(".hud-quality").first()).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+
+    // The CT phantom in pane 1: rendered on the GPU tier (dcmnorm-wasm's texture export).
+    await phantomThumb.click();
+    await expect(page.locator(".viewport-hud .hud-title").first()).toHaveText("Series 6");
+    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
+    if (process.env.SB_UITEST_LOCAL_SHOTS) await page.screenshot({ path: path.join(process.env.SB_UITEST_LOCAL_SHOTS, "local-ct.png") });
+    // MPR on the CT: the volume is built from local files (studies.mprVolumeTexture in the WasmSource).
+    await expect(page.locator("#btn-tool-mpr-toggle")).toBeVisible();
+    await page.evaluate(() => viewportGrid.controllers[0].setMprView("coronal"));
+    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].mprController.active), { timeout: 30000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => !viewportGrid.controllers[0].mprController.buildingVolume), { timeout: 60000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].mprController.gpuMode), { timeout: 30000 }).toBeTruthy();
+    if (process.env.SB_UITEST_LOCAL_SHOTS) await page.screenshot({ path: path.join(process.env.SB_UITEST_LOCAL_SHOTS, "local-ct-mpr.png") });
+    await page.evaluate(() => viewportGrid.controllers[0].setMprView("stack"));
+
+    // The PDF instance: drawn by pdf.js in the pane.
+    const pdfThumb = page.locator(`.thumb-item[data-study-uid="${STUDY_A1}"]`, { has: page.locator(".thumb-title", { hasText: /^Series 5$/ }) });
+    await pdfThumb.click();
+    await expect(page.locator(".viewer-pdf .viewer-pdf-page canvas").first()).toBeVisible({ timeout: 30000 });
+
+    // Server-only features are absent: reading bar, notes, reporting, Save Movie, registration.
+    await expect(page.locator("#reading-bar")).toBeEmpty();
+    await expect(page.locator("#study-notes")).toHaveCount(0);
+    await expect(page.locator(".viewer-shell")).not.toHaveClass(/report-open|report-editor-on/);
+    await expect(page.locator("#report-panel")).toBeHidden();
+    expect(await page.evaluate(() => [studySource.kind, studySource.can("movie"), studySource.can("register"), studySource.can("server")])).toEqual(["wasm", false, false, false]);
+    await expect(page.locator("#btn-save-movie")).toBeHidden();
+    await expect(page.locator(".hud-registration:visible")).toHaveCount(0);
+    expectOnlySelf(requests);
+  });
+  // #1535: the files are local, so the panes draw what is stored - each image from its texture (GPU tier) at once, never a
+  // lossy studies.render first and no lossy prefetch; the HUD never says lossy for lossless data. Thumbnails stay small
+  // renders (priority "thumbnail").
+  test("the CT is drawn from what is stored: no lossy render or prefetch for the panes, the HUD lossless throughout", async ({ page, context, consoleErrors }) => {
+    consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|video \(1\.2\.840\.10008\.1\.2\.4\.100\)/);
+    await logSourceRequests(page);
+    const requests = await openLocal(page, context);
+    await page.locator("#local-input-folder").setInputFiles(folder("alpha"));
+    await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
+    expect(await page.evaluate(() => studySource.can("textureFirst"))).toBe(true);
+    const pane = page.locator("#viewport-grid .viewport-pane").first();
+    const phantomThumb = page.locator(`.thumb-item[data-study-uid="${STUDY_A1}"]`, { has: page.locator(".thumb-title", { hasText: /^Series 6$/ }) });
+    await expect(phantomThumb).toBeVisible({ timeout: 30000 });
+    // The first series (a CT) opened by itself: lossless from its first paint.
+    await expect(pane.locator(".hud-quality")).toHaveText(/^LOSSLESS$/, { timeout: 30000 });
+
+    // Every text the pane's quality badge shows from the phantom's click on.
+    await page.evaluate(() => {
+      const badge = document.querySelector("#viewport-grid .viewport-pane .hud-quality");
+      window.__sbHudTexts = [];
+      new MutationObserver(() => window.__sbHudTexts.push(badge.textContent)).observe(badge, { childList: true, characterData: true, subtree: true });
+    });
+    await phantomThumb.click();
+    await expect(page.locator(".viewport-hud .hud-title").first()).toHaveText("Series 6");
+    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
+    const box = await pane.locator(".viewport-area").boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    for (let n = 0; n < 14; n++) await page.mouse.wheel(0, 120);
+    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].selectedSeriesImageIndex), { timeout: 30000 }).toBe(11);
+    for (let n = 0; n < 6; n++) await page.mouse.wheel(0, -120);
+    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].selectedSeriesImageIndex), { timeout: 30000 }).toBe(5);
+    await expect(pane.locator(".hud-quality")).toHaveText(/^LOSSLESS$/);
+    await expect(pane.locator(".viewer-image")).toBeHidden();
+
+    const hud = await page.evaluate(() => window.__sbHudTexts.filter(Boolean));
+    expect(hud.length).toBeGreaterThan(0);
+    expect(hud.filter((text) => /lossy/i.test(text)), "lossy HUD states").toEqual([]);
+    const log = await page.evaluate(() => window.__sbSourceRequests);
+    // The panes' textures came from the source (the request log works) ...
+    expect(log.some((r) => r.action === "studies.imageTexture" || r.action === "studies.mprVolumeTexture")).toBe(true);
+    // ... and not one lossy render: no pane render (interactive) and no lossy prefetch, over the open and the scrolling.
+    const renders = log.filter((r) => r.action === "studies.render");
+    expect(renders.filter((r) => r.priority !== "thumbnail"), "pane / prefetch renders").toEqual([]);
+    expectOnlySelf(requests);
+  });
+
+  // Review Focus 1-4 (docs/superpowers/plans/2026-12-06-local-viewer-app.md, #1518) in one pass over the whole flow:
+  // a disc whose DICOMDIR lists some files (and one that is gone) plus viewer program files, two patients, a video
+  // series and a truncated file. Every DICOM file is still found, the video says so in plain words while the rest
+  // opens, and from the first page load to the last 3D frame not one request leaves the static origin.
+  test("full flow: chooser, every file found past the DICOMDIR, video in plain words, scroll, W/L, MPR, 3D, PDF; no request off the origin", async ({ page, context, consoleErrors }) => {
+    test.setTimeout(180000);
+    consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|video \(1\.2\.840\.10008\.1\.2\.4\.100\)/);
+    const requests = await openLocal(page, context);
+    await page.locator("#local-input-folder").setInputFiles(folder("both"));
+    const patients = page.locator("#local-patient-chooser .local-patient");
+    await expect(patients).toHaveCount(2, { timeout: 30000 });
+    await patients.nth(0).click();
+    await expect(page.locator("#local-start")).toBeHidden();
+
+    // Focus 1: the DICOMDIR lists only series 1 and 2 of A1 (and a file that is not there); every other series, the
+    // prior's included, is found by reading the headers. The viewer program files and README are skipped silently.
+    const thumb = (n) => page.locator(`.thumb-item[data-study-uid="${STUDY_A1}"]`, { has: page.locator(".thumb-title", { hasText: new RegExp(`^Series ${n}$`) }) });
+    for (const n of [1, 2, 3, 4, 5, 6]) await expect(thumb(n), `series ${n}`).toBeVisible({ timeout: 30000 });
+    await expect(thumb(1).locator(".thumb-instance-count")).toHaveText("3");
+    await expect(thumb(6).locator(".thumb-instance-count")).toHaveText("12");
+    await expect(page.locator("#studies-accordion")).toContainText("CT CHEST PRIOR SYNTHETIC");
+    await expect(page.locator("#local-files-status")).toHaveText("1 file unreadable");
+    await expect(page.locator("#local-files-status")).toHaveAttribute("title", /B1S1\/I3/);
+
+    // Focus 3: the MPEG-2 series can't be decoded in the browser: a plain sentence in its pane and the status bar
+    // (not the SOP UID and transfer syntax), and the next series opens as usual in the same pane.
+    await thumb(4).click();
+    const pane = page.locator("#viewport-grid .viewport-pane").first();
+    await expect(pane.locator(".viewer-placeholder")).toHaveText("This series is a video, which the SafeBridge Viewer can't play. The rest of the study is shown.", { timeout: 30000 });
+    await expect(pane.locator(".viewer-placeholder")).toBeVisible();
+    await expect(page.locator("#status-text")).toHaveText(/^This series is a video/);
+
+    // The CT phantom: on the GPU tier, then scrolled through the whole stack with the wheel.
+    await thumb(6).click();
+    await expect(pane.locator(".viewer-placeholder")).toBeHidden({ timeout: 30000 });
+    await expect(page.locator(".viewport-hud .hud-title").first()).toHaveText("Series 6");
+    await expect(page.locator("#status-text")).not.toHaveText(/This series is a video/);
+    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
+    const box = await pane.locator(".viewport-area").boundingBox();
+    const cx = box.x + box.width / 2;
+    const cy = box.y + box.height / 2;
+    await page.mouse.move(cx, cy);
+    for (let n = 0; n < 14; n++) await page.mouse.wheel(0, 120);
+    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].selectedSeriesImageIndex), { timeout: 30000 }).toBe(11);
+    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
+
+    // Window/level by dragging.
+    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].isWindowLevelToolAvailable())).toBe(true);
+    await page.keyboard.press("w");
+    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].viewerToolMode)).toBe("window");
+    const wlBefore = await page.evaluate(() => [viewportGrid.controllers[0].currentWindowCenter, viewportGrid.controllers[0].currentWindowWidth]);
+    await page.mouse.move(cx, cy);
+    await page.mouse.down();
+    await page.mouse.move(cx + 120, cy - 60, { steps: 6 });
+    await page.mouse.up();
+    expect(await page.evaluate(() => [viewportGrid.controllers[0].currentWindowCenter, viewportGrid.controllers[0].currentWindowWidth])).not.toEqual(wlBefore);
+
+    // MPR from the toolbar, then 3D (volume rendering) in the same pane.
+    await page.locator("#btn-tool-mpr-toggle").click();
+    await expect(page.locator("#mpr-tool-panel")).toBeVisible();
+    await page.locator("#mpr-tool-panel button", { hasText: /^Coronal$/ }).click();
+    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].mprController.active), { timeout: 30000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => !viewportGrid.controllers[0].mprController.buildingVolume), { timeout: 60000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].mprController.gpuMode), { timeout: 30000 }).toBeTruthy();
+    await page.locator("#btn-mpr-3d").click();
+    await expect(pane.locator(".hud-subtitle")).toHaveText(/^3D · /, { timeout: 90000 });
+    await expect(pane.locator(".viewer-mpr-building")).toBeHidden({ timeout: 90000 });
+    await expect.poll(() => page.evaluate(() => {
+      const r = viewportGrid.controllers[0].mprController.gpuRenderer;
+      return r && r._lastDraw ? r._lastDraw.method : null;
+    }), { timeout: 30000 }).toBe("drawVolume");
+    if (process.env.SB_UITEST_LOCAL_SHOTS) await page.screenshot({ path: path.join(process.env.SB_UITEST_LOCAL_SHOTS, "local-ct-3d.png") });
+    await page.evaluate(() => viewportGrid.controllers[0].setMprView("stack"));
+
+    // The PDF.
+    await thumb(5).click();
+    await expect(page.locator(".viewer-pdf .viewer-pdf-page canvas").first()).toBeVisible({ timeout: 30000 });
+
+    // Focus 2: only the chosen patient, ever.
+    await expect(page.locator("#studies-accordion")).not.toContainText("CT HEAD SYNTHETIC");
+    await expect(page.locator("#patient-info-meta")).toContainText("SYN-A");
+
+    // Focus 4: every request of the whole flow, workers included, stayed on the static origin.
+    expect(requests.length).toBeGreaterThan(0);
+    expectOnlySelf(requests);
+  });
+});

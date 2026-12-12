@@ -1,0 +1,367 @@
+// Synthetic DICOM for the local viewer's tests (#1512): no real person, written with dcmnorm-wasm's datasetWrite.
+//
+//   makeLocalFixtures(wasm) -> [{path, bytes, kind, sop?, study?, series?, patient?}]
+//     patient SYN-A "SYNTHETIC^ALPHA"
+//       study A1 (2026-11-01): series 1: 3 CT, signed, rescale -1024, WindowCenter/Width 40/400 (32x32)
+//                              series 2: one multi-frame MR, 3 frames (unsigned, 24x20)
+//                              series 3: one RGB US (explicit VR LE, 16x16)
+//                              series 4: one MPEG-2 video instance (encapsulated, never decoded)
+//                              series 5: one encapsulated PDF
+//       study A2 (2025-11-01): series 1: 2 CT
+//     patient SYN-B "SYNTHETIC^BRAVO"
+//       study B1 (2026-10-01): series 1: 2 CT, plus a third CT cut short in its Pixel Data (truncated)
+//     DICOMDIR listing only study A1's series 1 and 2 (half the DICOM files) and a file that isn't there;
+//     AUTORUN.INF, VIEWER.EXE, README.TXT next to it.
+
+export const STUDY_A1 = "1.2.826.0.1.3680043.10.1512.1";
+export const STUDY_A2 = "1.2.826.0.1.3680043.10.1512.2";
+export const STUDY_B1 = "1.2.826.0.1.3680043.10.1512.3";
+export const MPEG2 = "1.2.840.10008.1.2.4.100";
+export const PDF = new TextEncoder().encode("%PDF-1.4\n% synthetic\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n");
+
+const el = (tag, vr, value) => ({ tag, vr, value });
+const doc = (dataset, transferSyntaxUid = "1.2.840.10008.1.2.1") => ({ transferSyntaxUid, pixelDataElementOffset: null, fileMeta: [], dataset: dataset.sort((a, b) => a.tag - b.tag) });
+
+const ALPHA = { patientId: "SYN-A", patientName: "SYNTHETIC^ALPHA" };
+const BRAVO = { patientId: "SYN-B", patientName: "SYNTHETIC^BRAVO" };
+
+function common({ study, series, sop, sopClass, modality, number, seriesNumber, patientId, patientName, date, description }) {
+  return [
+    el(0x00080016, "UI", sopClass),
+    el(0x00080018, "UI", sop),
+    el(0x00080020, "DA", date),
+    el(0x00080030, "TM", "101500"),
+    el(0x00080050, "SH", "ACC-LOCAL"),
+    el(0x00080060, "CS", modality),
+    el(0x00081030, "LO", description),
+    el(0x0008103e, "LO", `Series ${seriesNumber}`),
+    el(0x00100010, "PN", patientName),
+    el(0x00100020, "LO", patientId),
+    el(0x00100030, "DA", "19700101"),
+    el(0x00100040, "CS", "O"),
+    el(0x0020000d, "UI", study),
+    el(0x0020000e, "UI", series),
+    el(0x00200011, "IS", String(seriesNumber)),
+    el(0x00200013, "IS", String(number)),
+  ];
+}
+
+function ctPixels(rows, cols, seed) {
+  const px = new Int16Array(rows * cols);
+  for (let i = 0; i < px.length; i += 1) px[i] = ((i * 37 + seed * 101) % 2400) - 200;
+  return new Uint8Array(px.buffer);
+}
+
+function ct(opts) {
+  const rows = opts.size || 32;
+  const cols = opts.size || 32;
+  return doc([
+    ...common({ sopClass: "1.2.840.10008.5.1.4.1.1.2", modality: "CT", description: "CT CHEST SYNTHETIC", ...opts }),
+    el(0x00180050, "DS", "2.5"),
+    el(0x00200032, "DS", ["-40", "-40", String(opts.number * 2.5)]),
+    el(0x00200037, "DS", ["1", "0", "0", "0", "1", "0"]),
+    el(0x00280002, "US", 1),
+    el(0x00280004, "CS", "MONOCHROME2"),
+    el(0x00280010, "US", rows),
+    el(0x00280011, "US", cols),
+    el(0x00280030, "DS", ["2.5", "2.5"]),
+    el(0x00280100, "US", 16),
+    el(0x00280101, "US", 16),
+    el(0x00280102, "US", 15),
+    el(0x00280103, "US", 1),
+    el(0x00281050, "DS", "40"),
+    el(0x00281051, "DS", "400"),
+    el(0x00281052, "DS", "-1024"),
+    el(0x00281053, "DS", "1"),
+    el(0x7fe00010, "OW", (opts.pixels || ctPixels)(rows, cols, opts.seed || opts.number)),
+  ]);
+}
+
+function mrMultiframe(opts) {
+  const rows = 20;
+  const cols = 24;
+  const frames = 3;
+  const px = new Uint16Array(rows * cols * frames);
+  for (let i = 0; i < px.length; i += 1) px[i] = (i * 13) % 3000;
+  return doc([
+    ...common({ sopClass: "1.2.840.10008.5.1.4.1.1.4", modality: "MR", description: "CT CHEST SYNTHETIC", ...opts }),
+    el(0x00280002, "US", 1),
+    el(0x00280004, "CS", "MONOCHROME2"),
+    el(0x00280008, "IS", String(frames)),
+    el(0x00280010, "US", rows),
+    el(0x00280011, "US", cols),
+    el(0x00280100, "US", 16),
+    el(0x00280101, "US", 12),
+    el(0x00280102, "US", 11),
+    el(0x00280103, "US", 0),
+    el(0x7fe00010, "OW", new Uint8Array(px.buffer)),
+  ]);
+}
+
+function usRgb(opts) {
+  const px = new Uint8Array(16 * 16 * 3).map((_, i) => (i * 7) % 251);
+  return doc([
+    ...common({ sopClass: "1.2.840.10008.5.1.4.1.1.6.1", modality: "US", description: "CT CHEST SYNTHETIC", ...opts }),
+    el(0x00280002, "US", 3),
+    el(0x00280004, "CS", "RGB"),
+    el(0x00280006, "US", 0),
+    el(0x00280010, "US", 16),
+    el(0x00280011, "US", 16),
+    el(0x00280100, "US", 8),
+    el(0x00280101, "US", 8),
+    el(0x00280102, "US", 7),
+    el(0x00280103, "US", 0),
+    el(0x7fe00010, "OB", px),
+  ]);
+}
+
+function video(opts) {
+  return doc(
+    [
+      ...common({ sopClass: "1.2.840.10008.5.1.4.1.1.77.1.4.1", modality: "XC", description: "CT CHEST SYNTHETIC", ...opts }),
+      el(0x00280002, "US", 3),
+      el(0x00280004, "CS", "YBR_PARTIAL_420"),
+      el(0x00280006, "US", 0),
+      el(0x00280008, "IS", "2"),
+      el(0x00280010, "US", 16),
+      el(0x00280011, "US", 16),
+      el(0x00280100, "US", 8),
+      el(0x00280101, "US", 8),
+      el(0x00280102, "US", 7),
+      el(0x00280103, "US", 0),
+      el(0x7fe00010, "OB", { offsetTable: [], fragments: [new Uint8Array([0, 0, 1, 0xb3, 1, 2, 3, 4])] }),
+    ],
+    MPEG2
+  );
+}
+
+function pdf(opts) {
+  return doc([
+    ...common({ sopClass: "1.2.840.10008.5.1.4.1.1.104.1", modality: "DOC", description: "CT CHEST SYNTHETIC", ...opts }),
+    el(0x00280301, "CS", "NO"),
+    el(0x00420010, "ST", "Synthetic report"),
+    el(0x00420011, "OB", opts.pdfBytes || PDF),
+    el(0x00420012, "LO", "application/pdf"),
+  ]);
+}
+
+export function makeLocalFixtures(wasm) {
+  const out = [];
+  const add = (path, document, meta) => out.push({ path, bytes: wasm.datasetWrite(document, {}), kind: "dicom", ...meta });
+  const a1 = (n) => `${STUDY_A1}.${n}`;
+  const A1 = { ...ALPHA, study: STUDY_A1, date: "20261101", description: "CT CHEST SYNTHETIC" };
+  for (let i = 1; i <= 3; i += 1) {
+    add(`DISC/DICOM/A1S1/I${i}`, ct({ ...A1, series: a1(1), sop: `${a1(1)}.${i}`, number: i, seriesNumber: 1 }), { sop: `${a1(1)}.${i}`, study: STUDY_A1, series: a1(1), patient: "A" });
+  }
+  add("DISC/DICOM/A1S2/I1", mrMultiframe({ ...A1, series: a1(2), sop: `${a1(2)}.1`, number: 1, seriesNumber: 2 }), { sop: `${a1(2)}.1`, study: STUDY_A1, series: a1(2), patient: "A" });
+  add("DISC/DICOM/A1S3/I1", usRgb({ ...A1, series: a1(3), sop: `${a1(3)}.1`, number: 1, seriesNumber: 3 }), { sop: `${a1(3)}.1`, study: STUDY_A1, series: a1(3), patient: "A" });
+  add("DISC/DICOM/A1S4/I1", video({ ...A1, series: a1(4), sop: `${a1(4)}.1`, number: 1, seriesNumber: 4 }), { sop: `${a1(4)}.1`, study: STUDY_A1, series: a1(4), patient: "A", video: true });
+  add("DISC/DICOM/A1S5/I1", pdf({ ...A1, series: a1(5), sop: `${a1(5)}.1`, number: 1, seriesNumber: 5 }), { sop: `${a1(5)}.1`, study: STUDY_A1, series: a1(5), patient: "A", pdf: true });
+
+  const a2 = `${STUDY_A2}.1`;
+  const A2 = { ...ALPHA, study: STUDY_A2, date: "20251101", description: "CT CHEST PRIOR SYNTHETIC" };
+  for (let i = 1; i <= 2; i += 1) add(`DISC/DICOM/A2S1/I${i}`, ct({ ...A2, series: a2, sop: `${a2}.${i}`, number: i, seriesNumber: 1 }), { sop: `${a2}.${i}`, study: STUDY_A2, series: a2, patient: "A" });
+
+  const b1 = `${STUDY_B1}.1`;
+  const B1 = { ...BRAVO, study: STUDY_B1, date: "20261001", description: "CT HEAD SYNTHETIC" };
+  for (let i = 1; i <= 2; i += 1) add(`DISC/DICOM/B1S1/I${i}`, ct({ ...B1, series: b1, sop: `${b1}.${i}`, number: i, seriesNumber: 1 }), { sop: `${b1}.${i}`, study: STUDY_B1, series: b1, patient: "B" });
+  const whole = wasm.datasetWrite(ct({ ...B1, series: b1, sop: `${b1}.3`, number: 3, seriesNumber: 1 }), {});
+  out.push({ path: "DISC/DICOM/B1S1/I3", bytes: whole.slice(0, whole.length - 600), kind: "truncated", sop: `${b1}.3`, study: STUDY_B1 });
+
+  const record = (parts) => [el(0x00041430, "CS", "IMAGE"), el(0x00041500, "CS", parts)];
+  const dicomdir = doc([
+    el(0x00041130, "CS", "SYNTHETIC"),
+    el(0x00041220, "SQ", [
+      record(["DICOM", "A1S1", "I1"]),
+      record(["DICOM", "A1S1", "I2"]),
+      record(["DICOM", "A1S1", "I3"]),
+      record(["DICOM", "A1S2", "I1"]),
+      record(["DICOM", "GONE", "I9"]),
+    ]),
+    el(0x00080016, "UI", "1.2.840.10008.1.3.10"),
+    el(0x00080018, "UI", `${STUDY_A1}.999`),
+  ]);
+  out.push({ path: "DISC/DICOMDIR", bytes: wasm.datasetWrite(dicomdir, {}), kind: "dicomdir" });
+  const text = (s) => new TextEncoder().encode(s);
+  out.push({ path: "DISC/AUTORUN.INF", bytes: text("[autorun]\nopen=VIEWER.EXE\n"), kind: "viewer" });
+  const exe = new Uint8Array(512);
+  exe.set(text("MZ synthetic viewer stub"));
+  out.push({ path: "DISC/VIEWER.EXE", bytes: exe, kind: "viewer" });
+  out.push({ path: "DISC/README.TXT", bytes: text("Synthetic test disc.\n"), kind: "other" });
+  return out;
+}
+
+// A one-page PDF with a line of text (pdf.js draws it), built with a correct xref table.
+export function onePagePdf(text = "SYNTHETIC REPORT") {
+  const content = `BT /F1 24 Tf 40 100 Td (${text}) Tj ET`;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  let body = "%PDF-1.4\n";
+  const offsets = [];
+  objects.forEach((o, i) => {
+    offsets.push(body.length);
+    body += `${i + 1} 0 obj\n${o}\nendobj\n`;
+  });
+  const xref = body.length;
+  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const at of offsets) body += `${String(at).padStart(10, "0")} 00000 n \n`;
+  body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return new TextEncoder().encode(body);
+}
+
+// A round phantom for the viewer's UI tests: air outside, water body, a bright rod whose radius changes with the slice
+// (so MPR shows something), stored values = HU + 1024 (rescale -1024).
+function phantomPixels(rows, cols, slice) {
+  const px = new Int16Array(rows * cols);
+  const cx = (cols - 1) / 2;
+  const cy = (rows - 1) / 2;
+  for (let y = 0; y < rows; y += 1) {
+    for (let x = 0; x < cols; x += 1) {
+      const r = Math.hypot(x - cx, y - cy);
+      let hu = -1000;
+      if (r < cols * 0.42) hu = 40;
+      if (Math.hypot(x - cx - cols * 0.12, y - cy) < 3 + (slice % 6)) hu = 900;
+      px[y * cols + x] = hu + 1024;
+    }
+  }
+  return new Uint8Array(px.buffer);
+}
+
+/**
+ * The local viewer's UI test set (#1513): makeLocalFixtures' disc (two patients, DICOMDIR, viewer files, a truncated file,
+ * video, a PDF, here with a real page) plus, in patient SYN-A's study A1, a 12-slice 64x64 CT phantom (series 6, MPR-eligible).
+ * `patient`: "A" or "B" keeps one patient's files (and the non-DICOM ones).
+ */
+export function makeViewerFixtures(wasm, { patient } = {}) {
+  const out = makeLocalFixtures(wasm);
+  const series = `${STUDY_A1}.6`;
+  const A1 = { ...ALPHA, study: STUDY_A1, date: "20261101", description: "CT CHEST SYNTHETIC" };
+  // The PDF instance with a real page (makeLocalFixtures' is only a header).
+  const pdfAt = out.findIndex((f) => f.pdf);
+  const pdfSop = out[pdfAt].sop;
+  out[pdfAt] = { ...out[pdfAt], bytes: wasm.datasetWrite(pdf({ ...A1, series: `${STUDY_A1}.5`, sop: pdfSop, number: 1, seriesNumber: 5, pdfBytes: onePagePdf() }), {}) };
+  for (let i = 1; i <= 12; i += 1) {
+    const sop = `${series}.${i}`;
+    const dataset = ct({ ...A1, series, sop, number: i, seriesNumber: 6, size: 64, seed: i, pixels: (r, c) => phantomPixels(r, c, i) });
+    out.push({ path: `DISC/DICOM/A1S6/I${String(i).padStart(2, "0")}`, bytes: wasm.datasetWrite(dataset, {}), kind: "dicom", sop, study: STUDY_A1, series, patient: "A", phantom: true });
+  }
+  return patient ? out.filter((f) => !f.patient || f.patient === patient || (f.kind !== "dicom" && f.kind !== "truncated")) : out;
+}
+
+/**
+ * A patient disc's DICOM part (#1515), laid out as #121 writes it (docs/patient-disc.md D6): patient SYN-A's DICOM files of
+ * makeViewerFixtures (both studies: CTs, MR, US, the MPEG-2 video as received, the PDF, the CT phantom) at
+ * `DICOM/ST000001/SE000001/IM000001` (counters in study, series, instance order) and a DICOMDIR listing every one of them
+ * (Referenced File IDs, a listing only: no record offsets). Paths are relative to the disc's root.
+ */
+export function makeDiscFixtures(wasm) {
+  const dicom = makeViewerFixtures(wasm, { patient: "A" }).filter((f) => f.kind === "dicom");
+  const studies = [...new Set(dicom.map((f) => f.study))];
+  const out = [];
+  const records = [];
+  const pad = (n) => String(n).padStart(6, "0");
+  studies.forEach((study, s) => {
+    const series = [...new Set(dicom.filter((f) => f.study === study).map((f) => f.series))];
+    series.forEach((uid, e) => {
+      dicom.filter((f) => f.series === uid).forEach((f, i) => {
+        const parts = ["DICOM", `ST${pad(s + 1)}`, `SE${pad(e + 1)}`, `IM${pad(i + 1)}`];
+        out.push({ ...f, path: parts.join("/") });
+        records.push([el(0x00041430, "CS", "IMAGE"), el(0x00041500, "CS", parts)]);
+      });
+    });
+  });
+  const dicomdir = doc([
+    el(0x00041130, "CS", "SBTESTDISC"),
+    el(0x00041220, "SQ", records),
+    el(0x00080016, "UI", "1.2.840.10008.1.3.10"),
+    el(0x00080018, "UI", `${STUDY_A1}.998`),
+  ]);
+  out.push({ path: "DICOMDIR", bytes: wasm.datasetWrite(dicomdir, {}), kind: "dicomdir" });
+  return out;
+}
+
+/** A File that keeps its bytes, so the Node env reads it synchronously (the worker uses FileReaderSync). */
+export class MemFile extends File {
+  constructor(bytes, path) {
+    super([bytes], path.split("/").pop());
+    this.bytes = bytes;
+    Object.defineProperty(this, "webkitRelativePath", { value: path });
+  }
+
+  slice(start = 0, end = this.bytes.length) {
+    return new MemBlob(this.bytes.subarray(start, end));
+  }
+}
+
+export class MemBlob extends Blob {
+  constructor(bytes) {
+    super([bytes]);
+    this.bytes = bytes;
+  }
+
+  slice(start = 0, end = this.bytes.length) {
+    return new MemBlob(this.bytes.subarray(start, end));
+  }
+}
+
+/** The index pass's archive spool for the Node tests: entries as MemBlobs. */
+export function memSpool() {
+  return {
+    writer: async () => {
+      const parts = [];
+      return {
+        write: (b) => parts.push(Uint8Array.from(b)),
+        close: async () => {
+          const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+          let at = 0;
+          for (const p of parts) out.set(p, (at += p.length) - p.length);
+          return new MemBlob(out);
+        },
+        abort: async () => {},
+      };
+    },
+  };
+}
+
+/** The decode env over MemFile/MemBlob bytes (the worker's is FileReaderSync over the Blob). */
+export function memEnv(wasm) {
+  const bytesOf = (blob) => {
+    if (!blob || !(blob.bytes instanceof Uint8Array)) throw new Error("test env reads MemFile/MemBlob only");
+    return blob.bytes;
+  };
+  return {
+    wasm,
+    syncSource: (blob) => {
+      const bytes = bytesOf(blob);
+      return { size: bytes.length, read: (offset, length) => bytes.subarray(offset, Math.min(bytes.length, offset + length)) };
+    },
+    readWhole: (blob) => bytesOf(blob),
+  };
+}
+
+/**
+ * The vendored dcmnorm-wasm directory (absolute): the one the decode worker loads, from its DCMNORM_WASM_MODULE, so a
+ * bump names the version in decode-worker.js only.
+ */
+export async function vendoredWasmDir() {
+  const path = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const workerUrl = new URL("../app/js/viewer/local/decode-worker.js", import.meta.url);
+  const { DCMNORM_WASM_MODULE } = await import(workerUrl.href);
+  return path.dirname(fileURLToPath(new URL(DCMNORM_WASM_MODULE, workerUrl)));
+}
+
+/** Loads the vendored dcmnorm-wasm (vendoredWasmDir) for a test, with initSync. */
+export async function loadWasm() {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const dir = await vendoredWasmDir();
+  const wasm = await import(path.join(dir, "dcmnorm_wasm.js"));
+  wasm.initSync({ module: fs.readFileSync(path.join(dir, "dcmnorm_wasm_bg.wasm")) });
+  return wasm;
+}

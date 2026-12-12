@@ -1,0 +1,800 @@
+<!DOCTYPE html>
+<!-- GENERATED from portal/viewer.html by scripts/build-local-entry.mjs (#1513): do not edit, regenerate. -->
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none'" />
+  <script src="local-mode.js"></script>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <!-- deploy.sh fills in the release version on upload (viewer-metrics client_version, js/asset-version.js #1045);
+       empty in git. -->
+  <meta name="sb-version" content="" />
+  <script src="../js/asset-version.js"></script>
+  <title>SafeBridge Viewer</title>
+  <!-- The installed app (#1514): its manifest, and the service worker scripts/build-local-viewer.mjs names here in the
+       built copy (js/viewer/local/local-shell.js registers it; empty in git, so this page registers none). -->
+  <link rel="manifest" href="manifest.webmanifest" />
+  <meta name="sb-service-worker" content="" />
+
+  <link rel="icon" href="../favicon.svg?v=8" type="image/svg+xml" />
+  <link rel="stylesheet" href="vendor/bootstrap-3.3.6/css/bootstrap.min.css"
+    integrity="sha256-7s5uDGW3AHqw6xtJmNNtr+OBRJUlgkNJEo78P4b0yRw=" crossorigin="anonymous" />
+  <link rel="stylesheet" href="vendor/fontawesome-free-5.0.6/css/all.css" />
+  <link rel="stylesheet" href="../portal/portal.css" />
+  <link rel="stylesheet" href="../css/brand.css" />
+  <!-- The viewer's own styles, and below its scripts: no inline <style> or <script> (#1513), so local/index.html (the
+       local viewer, generated from this page by scripts/build-local-entry.mjs) runs them under a CSP without
+       'unsafe-inline'. -->
+  <link rel="stylesheet" href="../portal/viewer.css" />
+  <link rel="stylesheet" href="local.css" />
+  <!-- In <head> (no dependencies at load): js/viewer/viewer-chrome.js at the top of <body> asks it whether this is a
+       reading station window (#700) before the navbar is painted. -->
+  <script src="../js/reading-station.js"></script>
+</head>
+
+<body class="local-viewer">
+  <!-- Must run before the <nav> below is painted: a plain synchronous script as the very first thing in <body>. -->
+  <script src="../js/viewer/viewer-chrome.js"></script>
+  <nav role="navigation" class="navbar navbar-default navbar-fixed-top">
+    <div class="container-fluid local-topbar">
+      <a href="./" class="navbar-brand" title="SafeBridge Viewer"><span class="sb-logo" style="--sb-logo-size: 22px"><svg class="sb-logo-mark" viewBox="0 0 512 512" aria-hidden="true"><path d="M466.5 83.7l-192-80a48.15 48.15 0 0 0-36.9 0l-192 80C27.7 91.1 16 108.6 16 128c0 198.5 114.5 335.7 221.5 380.3 11.8 4.9 25.1 4.9 36.9 0C360.1 472.6 496 349.3 496 128c0-19.4-11.7-36.9-29.5-44.3zM256.1 446.3l-.1-381 175.9 73.3c-3.3 151.4-82.1 261.1-175.8 307.7z"/></svg><span class="sb-logo-word">Safe<b>Bridge</b></span><span class="sb-logo-suffix">Viewer</span></span></a>
+      <span class="local-topbar-mode">local files</span>
+      <span class="local-not-diagnostic" id="local-topbar-notice">Not for diagnostic use</span>
+      <a href="https://safebridge.io/help/index.html#/viewer/open-local-files" target="_blank" rel="noopener noreferrer" class="local-topbar-help" id="local-help-link" title="How this viewer works (opens safebridge.io)"><span class="glyphicon glyphicon-question-sign"></span> Help</a>
+      <button type="button" class="btn btn-default btn-sm" id="local-btn-open" hidden title="Close these files and open others">
+        <span class="glyphicon glyphicon-folder-open"></span> Open...
+      </button>
+    </div>
+  </nav>
+
+  <!-- The start screen (js/viewer/local/local-shell.js): the viewer's area while no study is open. -->
+  <div id="local-start" class="local-start">
+    <div class="local-start-card">
+      <h1>Open a study</h1>
+      <p class="local-start-lead">DICOM files, folders and patient discs open right here in your browser.</p>
+      <div id="local-start-choose">
+        <div class="local-start-actions">
+          <button type="button" class="btn btn-primary btn-lg" id="local-btn-folder"><span class="glyphicon glyphicon-folder-open"></span> Open folder or disc...</button>
+          <button type="button" class="btn btn-default btn-lg" id="local-btn-files"><span class="glyphicon glyphicon-file"></span> Open files...</button>
+        </div>
+        <div id="local-drop" class="local-drop">Or drop files here</div>
+        <input type="file" id="local-input-folder" webkitdirectory multiple hidden aria-label="Folder" />
+        <input type="file" id="local-input-files" multiple hidden aria-label="Files" accept=".dcm,.zip,.tgz,.tar,application/dicom" />
+      </div>
+      <div id="local-start-progress" class="local-start-progress" hidden>
+        <span class="glyphicon glyphicon-hourglass"></span> <span id="local-start-progress-text">Reading the files...</span>
+      </div>
+      <div id="local-patient-chooser" class="local-patient-chooser" hidden>
+        <h2>These files hold more than one patient. Choose one:</h2>
+        <div id="local-patient-list" class="local-patient-list"></div>
+      </div>
+      <div id="local-start-message" class="local-start-message" role="status" hidden></div>
+      <p class="local-start-footer"><span class="glyphicon glyphicon-lock"></span> Nothing is uploaded. The files are read in this browser and nothing of them is kept after you close the page.</p>
+    </div>
+  </div>
+
+  <!-- user profile modal -->
+  <div class="modal fade" id="userProfileModal" role="dialog">
+    <div class="modal-dialog">
+      <div class="modal-content">
+        <div class="modal-header">
+          <button type="button" class="close" data-dismiss="modal">&times;</button>
+          <h3 class="modal-title">
+            <span class="glyphicon glyphicon-briefcase"></span>
+            <strong>Profile</strong>
+          </h3>
+        </div>
+        <div class="modal-body">
+          <p><strong>Username:</strong> <span id="profileModalUsername">Unknown</span></p>
+          <p><strong>Organization:</strong> <span id="profileModalOrg">Unknown</span></p>
+          <p><strong>Email:</strong> <span id="profileModalEmail">&mdash;</span></p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-default" data-dismiss="modal">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="viewer-shell">
+    <div id="patient-info-bar" class="patient-info-bar">
+      <div id="patient-info-meta" class="patient-info-meta"></div>
+      <!-- Reading bar (#385, #947): filled by js/viewer/reading-bar.js; its parts are items of this row, see .reading-bar. -->
+      <div id="reading-bar" class="reading-bar"></div>
+      <div class="patient-info-toolbar">
+        <div class="viewer-toolbar-actions" id="viewer-toolbar-actions" style="display:none;">
+          <!-- Explicit per-level stepping for the active pane: Series (a different series
+               entirely), Instance (the next whole DICOM object - real image, or PDF/SR/KOS/PR
+               document), Frame (within the current instance only, no cascading). Complements
+               Page Up/Down, ↑/↓, Left/Right, Shift+↑/↓ and mouse-wheel/drag scroll (which DOES
+               cascade frame → instance for a smooth continuous browse) - see
+               ViewportController.navigateSeries/navigateInstance/stepImageSelection. -->
+          <div class="btn-group" id="btn-nav-group">
+            <button class="btn btn-default btn-sm" id="btn-nav-series-prev" title="Previous series (Shift+↑)">
+              <span class="glyphicon glyphicon-fast-backward"></span>
+            </button>
+            <button class="btn btn-default btn-sm" id="btn-nav-instance-prev" title="Previous instance (←)">
+              <span class="glyphicon glyphicon-backward"></span>
+            </button>
+            <button class="btn btn-default btn-sm" id="btn-nav-frame-prev" title="Previous frame">
+              <span class="glyphicon glyphicon-chevron-left"></span>
+            </button>
+            <button class="btn btn-default btn-sm" id="btn-nav-frame-next" title="Next frame">
+              <span class="glyphicon glyphicon-chevron-right"></span>
+            </button>
+            <button class="btn btn-default btn-sm" id="btn-nav-instance-next" title="Next instance (→)">
+              <span class="glyphicon glyphicon-forward"></span>
+            </button>
+            <button class="btn btn-default btn-sm" id="btn-nav-series-next" title="Next series (Shift+↓)">
+              <span class="glyphicon glyphicon-fast-forward"></span>
+            </button>
+          </div>
+          <!-- Scroll/Window-Level/Zoom/Pan (+ Rotate, MPR's stand-in for Scroll) are a single
+               mutually-exclusive tool selection (viewerToolMode) - grouped into one segmented
+               control instead of four separate buttons; see .tool-segmented above. -->
+          <div class="tool-segmented" id="btn-tool-mode-group">
+            <button class="btn btn-default btn-sm" id="btn-tool-scroll"
+              title="Scroll (S; Page Up/Down or ↑/↓ always scroll) — mouse wheel scrolls through the series">
+              <span class="glyphicon glyphicon-resize-vertical"></span>
+              <span class="btn-label">Scroll</span>
+            </button>
+            <button class="btn btn-default btn-sm" id="btn-tool-mpr-rotate" style="display:none;"
+              title="Rotate — drag rotates the MPR plane, mouse wheel scrolls through depth">
+              <span class="glyphicon glyphicon-refresh"></span>
+              <span class="btn-label">Rotate</span>
+            </button>
+            <div class="btn-group" id="btn-tool-window-group">
+              <button class="btn btn-default btn-sm" id="btn-tool-window"
+                title="Window/Level (W) — drag the image to adjust window and level">
+                <span class="glyphicon glyphicon-adjust"></span>
+                <span class="btn-label">Window/Level</span>
+              </button>
+              <button class="btn btn-default btn-sm tool-panel-toggle" id="btn-tool-window-toggle"
+                title="Window/Level presets and adjustments">
+                <span class="glyphicon glyphicon-chevron-down"></span>
+              </button>
+            </div>
+            <div class="btn-group" id="btn-tool-zoom-group">
+              <button class="btn btn-default btn-sm" id="btn-tool-zoom" title="Zoom (Z) — mouse wheel zooms the image">
+                <span class="glyphicon glyphicon-zoom-in"></span>
+                <span class="btn-label">Zoom</span>
+              </button>
+              <button class="btn btn-default btn-sm tool-panel-toggle" id="btn-tool-zoom-toggle"
+                title="Zoom presets and controls">
+                <span class="glyphicon glyphicon-chevron-down"></span>
+              </button>
+            </div>
+            <button class="btn btn-default btn-sm" id="btn-tool-pan" title="Pan (P) — drag the image to pan">
+              <span class="glyphicon glyphicon-move"></span>
+              <span class="btn-label">Pan</span>
+            </button>
+            <!-- Measure (#364): the last-used measuring tool; the chevron opens the tool list and this image's
+                 measurements (#measure-tool-panel). Keys M G O E X F Q T pick a tool directly. -->
+            <div class="btn-group" id="btn-tool-measure-group" style="display:none;">
+              <button class="btn btn-default btn-sm" id="btn-tool-measure"
+                title="Measure: Length (M) — draw on the image; Delete removes the selected one">
+                <span class="measure-tool-icon"><svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 14 14 2M1 11.5 4.5 15M11.5 1 15 4.5"/></svg></span>
+                <span class="btn-label">Measure</span>
+              </button>
+              <button class="btn btn-default btn-sm tool-panel-toggle" id="btn-tool-measure-toggle"
+                title="Measuring tools and the measurements on this image">
+                <span class="glyphicon glyphicon-chevron-down"></span>
+              </button>
+            </div>
+          </div>
+          <div id="multiframe-controls" class="multiframe-controls" style="display:none;">
+            <button class="btn btn-default btn-sm" id="btn-multiframe-play" title="Play">
+              <span class="glyphicon glyphicon-play"></span>
+              <span id="btn-multiframe-play-label">Play</span>
+            </button>
+            <span class="mono multiframe-fps-label">FPS</span>
+            <input type="number" id="multiframe-fps" class="multiframe-fps-input mono" min="1" max="120" step="1"
+              value="15" title="Frames per second" />
+            <span id="multiframe-frame-label" class="multiframe-frame-label mono">Frame 1/1</span>
+          </div>
+          <div class="btn-group" id="btn-transform-select">
+            <button type="button" class="btn btn-default btn-sm dropdown-toggle" data-toggle="dropdown"
+              title="Transform — rotate or flip the displayed image">
+              <span class="glyphicon glyphicon-repeat"></span>
+              <span class="btn-label">Transform</span> <span class="caret"></span>
+            </button>
+            <ul class="dropdown-menu" role="menu" id="transform-select-menu">
+              <li><a href="#" id="btn-transform-rotate-cw">Rotate 90° Clockwise</a></li>
+              <li><a href="#" id="btn-transform-rotate-ccw">Rotate 90° Counterclockwise</a></li>
+              <li><a href="#" id="btn-transform-rotate-180">Rotate 180°</a></li>
+              <li role="separator" class="divider"></li>
+              <li><a href="#" id="btn-transform-flip-h">Flip Horizontal (Mirror)</a></li>
+              <li><a href="#" id="btn-transform-flip-v">Flip Vertical</a></li>
+              <li role="separator" class="divider"></li>
+              <li><a href="#" id="btn-transform-reset">Reset Transform</a></li>
+            </ul>
+          </div>
+          <div class="btn-group" id="btn-mpr-select" style="display:none;">
+            <button class="btn btn-default btn-sm" id="btn-tool-mpr"
+              title="MPR / 3D — view this CT/MR/PT series as a freely rotatable volume: planes (MPR) or 3D volume rendering (V). Click again to exit">
+              <span class="glyphicon glyphicon-globe mpr-icon-plane"></span>
+              <svg class="measure-icon mpr-icon-3d" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M8 1.8 13.5 4.9v6.2L8 14.2 2.5 11.1V4.9z"/><path d="M2.5 4.9 8 8l5.5-3.1M8 8v6.2"/></svg>
+              <span class="btn-label">MPR</span>
+            </button>
+            <button class="btn btn-default btn-sm tool-panel-toggle" id="btn-tool-mpr-toggle"
+              title="MPR / 3D view: Axial, Coronal, Sagittal or 3D, slab or 3D preset">
+              <span class="glyphicon glyphicon-chevron-down"></span>
+            </button>
+          </div>
+          <div class="btn-group" id="btn-tool-crosshair-group" style="display:none;">
+            <button class="btn btn-default btn-sm" id="btn-tool-crosshair"
+              title="Crosshair (C) — click a point in this pane to jump every linked pane to the same anatomic position">
+              <span class="glyphicon glyphicon-screenshot"></span>
+              <span class="btn-label">Crosshair</span>
+            </button>
+          </div>
+          <div class="btn-group" id="btn-link-select">
+            <button class="btn btn-default btn-sm" id="btn-tool-link"
+              title="Link — sync every visible pane: crosshair/reference lines and synced scroll/window-level/zoom-pan, including current-vs-prior comparisons">
+              <span class="glyphicon glyphicon-link"></span>
+              <span class="btn-label">Link</span>
+            </button>
+            <button class="btn btn-default btn-sm tool-panel-toggle" id="btn-tool-link-toggle"
+              title="Choose what stays linked">
+              <span class="glyphicon glyphicon-chevron-down"></span>
+            </button>
+          </div>
+          <div class="btn-group" id="btn-overlay-select" style="display:none;">
+            <button type="button" class="btn btn-default btn-sm dropdown-toggle" data-toggle="dropdown"
+              title="Overlay">
+              <span class="glyphicon glyphicon-adjust"></span>
+              <span class="btn-label">Overlay</span> <span class="caret"></span>
+            </button>
+            <ul class="dropdown-menu dropdown-menu-right" role="menu" id="overlay-select-menu"></ul>
+          </div>
+          <div class="viewer-toolbar-actions-right">
+            <!-- Metadata + Histogram merged into one Info menu (toolbar redesign, 2026-08) - both
+                 are "inspect, don't modify" actions on the current image, used less often than
+                 the pointer tools, so one icon's worth of toolbar space covers both. -->
+            <div class="btn-group" id="btn-info-select">
+              <button type="button" class="btn btn-default btn-sm dropdown-toggle" data-toggle="dropdown"
+                title="Info — metadata &amp; histogram">
+                <span class="glyphicon glyphicon-info-sign"></span>
+                <span class="btn-label">Info</span> <span class="caret"></span>
+              </button>
+              <ul class="dropdown-menu dropdown-menu-right" role="menu">
+                <li><a href="#" id="btn-show-metadata"><span class="glyphicon glyphicon-info-sign"></span> Metadata</a></li>
+                <li><a href="#" id="btn-tool-histogram"><span class="glyphicon glyphicon-stats"></span> Histogram</a></li>
+              </ul>
+            </div>
+            <!-- HL7 report panel (js/viewer/report-panel.js): shown only when the study has reports / HL7 reports are on. -->
+            <button class="btn btn-default btn-sm" id="btn-report-toggle" title="Report" style="display:none;">
+              <span class="glyphicon glyphicon-file"></span>
+              <span class="btn-label">Report</span><span class="badge" id="btn-report-badge"></span>
+            </button>
+            <!-- Save to study (#881, js/viewer/study-workspace.js): measurements and key images into the study as DICOM objects.
+                 For whoever has no report header on screen (reporting off, a technologist); same action as the header's. -->
+            <button class="btn btn-default btn-sm" id="btn-save-study" title="Save to study" style="display:none;">
+              <span class="glyphicon glyphicon-cloud-upload"></span>
+              <span class="btn-label">Save to study</span><span class="badge"></span>
+            </button>
+            <button class="btn btn-default btn-sm" id="btn-save-image" title="Save Image">
+              <span class="glyphicon glyphicon-download-alt"></span>
+              <span class="btn-label">Save Image</span>
+            </button>
+            <!-- Not wrapped in .btn-label like its neighbors: this text also carries live
+                 "Generating..." progress while a movie export is running (downloadCurrentMovie),
+                 so it stays visible rather than being hidden for icon-only consistency. -->
+            <button class="btn btn-default btn-sm" id="btn-save-movie" title="Save Movie" style="display:none;">
+              <span class="glyphicon glyphicon-film"></span>
+              <span id="btn-save-movie-label">Save Movie</span>
+            </button>
+          </div>
+        </div>
+        <div class="btn-group" id="btn-layout-select">
+          <button type="button" class="btn btn-default btn-sm dropdown-toggle" data-toggle="dropdown"
+            title="Change the number of viewports shown at once">
+            <span class="glyphicon glyphicon-th-large"></span>
+            <span class="btn-label">Layout</span> <span class="caret"></span>
+          </button>
+          <ul class="dropdown-menu dropdown-menu-right" role="menu" id="layout-select-menu">
+            <li><a href="#" data-layout="1x1">1 x 1</a></li>
+            <li><a href="#" data-layout="1x2">1 x 2</a></li>
+            <li><a href="#" data-layout="1x3">1 x 3</a></li>
+            <li><a href="#" data-layout="1x4">1 x 4</a></li>
+            <li><a href="#" data-layout="2x2">2 x 2</a></li>
+            <li><a href="#" data-layout="2x4">2 x 4</a></li>
+            <li><a href="#" data-layout="3x3">3 x 3</a></li>
+          </ul>
+        </div>
+        <!-- Hanging protocols (#370, js/viewer/hanging-controller.js fills the menu). -->
+        <div class="btn-group" id="btn-protocol-select">
+          <button type="button" class="btn btn-default btn-sm dropdown-toggle" data-toggle="dropdown"
+            title="Choose a hanging protocol">
+            <span class="glyphicon glyphicon-modal-window"></span>
+            <span class="btn-label">Protocol</span> <span class="caret"></span>
+          </button>
+          <ul class="dropdown-menu dropdown-menu-right" role="menu" id="protocol-select-menu"></ul>
+        </div>
+        <!-- More tools (#947, js/viewer/toolbar-overflow.js): what does not fit on the row. data-tb-local: each window its
+             own (ToolbarMirror does not sync it). -->
+        <div class="btn-group" id="toolbar-more" data-tb-local hidden>
+          <button type="button" class="btn btn-default btn-sm" id="btn-toolbar-more" title="More tools" aria-label="More tools"
+            aria-haspopup="true" aria-expanded="false" aria-controls="toolbar-more-panel">
+            <span class="glyphicon glyphicon-option-horizontal"></span>
+          </button>
+        </div>
+        <!-- Reading session without the navbar (#954): what the reader needs from it. -->
+        <div class="btn-group" id="rb-account">
+          <button type="button" class="btn btn-default btn-sm dropdown-toggle" data-toggle="dropdown" title="Studies, help and logout" aria-label="Studies, help and logout">
+            <span class="glyphicon glyphicon-user"></span> <span class="caret"></span>
+          </button>
+          <ul class="dropdown-menu dropdown-menu-right" role="menu">
+            <li><a href="index.html" role="menuitem">Studies</a></li>
+            <li><a href="https://safebridge.io/help/index.html#/viewer/open-local-files" target="_blank" rel="noopener noreferrer" role="menuitem">Help</a></li>
+            <li><a href="#" role="menuitem" id="rb-account-logout">Logout</a></li>
+          </ul>
+        </div>
+      </div>
+      <div id="toolbar-more-panel" data-tb-local hidden></div>
+      <div class="link-tool-settings" id="link-tool-panel">
+        <label class="link-tool-checkbox"><input type="checkbox" id="link-crosshair-checkbox" checked /> Crosshair</label>
+        <label class="link-tool-checkbox"><input type="checkbox" id="link-scroll-checkbox" checked /> Scroll</label>
+        <label class="link-tool-checkbox"><input type="checkbox" id="link-windowlevel-checkbox" checked /> Window/Level</label>
+        <label class="link-tool-checkbox"><input type="checkbox" id="link-zoompan-checkbox" checked /> Zoom/Pan</label>
+        <label class="link-tool-checkbox" title="Link a prior by its raw scanner coordinates instead of registering it to the current study (#1358)"><input type="checkbox" id="link-scanner-checkbox" /> Use scanner coordinates</label>
+        <!-- Which panes link with which (#1375): every pane in one group, or one group per plane. A single pane's group is
+             its HUD link chip (or L). -->
+        <div class="link-tool-groups" role="group" aria-label="Link groups">
+          <span class="viewer-tool-muted">Panes:</span>
+          <button type="button" class="btn btn-default btn-xs" id="btn-link-groups-all"
+            title="Link every pane together (one link group)">Link all</button>
+          <button type="button" class="btn btn-default btn-xs" id="btn-link-groups-plane"
+            title="One link group per plane: the axial panes link with each other, the sagittal ones with each other, ...">By plane</button>
+        </div>
+        <!-- The active pane's own group (#1396): the same as its HUD chip's menu and L. -->
+        <div class="link-tool-groups" id="link-pane-groups" role="group" aria-label="Active pane's link group">
+          <span class="viewer-tool-muted">Active pane:</span>
+          <button type="button" class="btn btn-default btn-xs" data-link-pane-group="A" aria-pressed="false" title="Link group A">A</button>
+          <button type="button" class="btn btn-default btn-xs" data-link-pane-group="B" aria-pressed="false" title="Link group B">B</button>
+          <button type="button" class="btn btn-default btn-xs" data-link-pane-group="C" aria-pressed="false" title="Link group C">C</button>
+          <button type="button" class="btn btn-default btn-xs" data-link-pane-group="none" aria-pressed="false" title="Not linked: this pane scrolls, windows and zooms on its own">Not linked</button>
+        </div>
+      </div>
+    </div>
+
+    <section class="viewer-card viewer-card-series">
+      <!-- Series | Findings (#1014, js/viewer/findings-panel.js): the tab is remembered per browser. -->
+      <div class="sidebar-tabs tool-segmented" id="sidebar-tabs" role="tablist" aria-label="Sidebar">
+        <button type="button" class="btn btn-default btn-sm active" role="tab" id="sidebar-tab-series" data-sidebar-tab="series"
+          aria-selected="true" aria-controls="sidebar-pane-series">Series</button>
+        <button type="button" class="btn btn-default btn-sm" role="tab" id="sidebar-tab-findings" data-sidebar-tab="findings"
+          aria-selected="false" aria-controls="sidebar-pane-findings" tabindex="-1"
+          title="Key images and measurements of this study">Findings <span class="sidebar-tab-count">(0)</span></button>
+      </div>
+      <div class="sidebar-pane" id="sidebar-pane-series" role="tabpanel" aria-labelledby="sidebar-tab-series">
+        <div class="card-header">
+          <strong>Studies</strong>
+          <span id="study-count" class="label label-default">0</span>
+        </div>
+        <div class="card-body">
+          <div id="studies-accordion" class="panel-group studies-accordion" role="tablist"></div>
+        </div>
+      </div>
+      <div class="sidebar-pane findings-panel" id="sidebar-pane-findings" role="tabpanel" aria-labelledby="sidebar-tab-findings" hidden>
+        <!-- Key images (#371, js/viewer/key-images.js; shown only with study.key_images). -->
+        <div id="key-images-strip" class="findings-section" hidden></div>
+        <!-- Every measurement of the study, by series (js/viewer/findings-panel.js). -->
+        <div id="findings-measurements" class="findings-section"></div>
+      </div>
+      <!-- The working set's one status line (#881), here while no report editor shows it. -->
+      <div id="study-save-status" class="study-save-status" role="status" aria-live="polite" hidden><span class="sss-text"></span><div class="sss-note"></div></div>
+    </section>
+
+    <section class="viewer-card viewer-card-viewport">
+      <div class="viewer-tool-settings" id="viewer-tool-settings">
+        <div class="viewer-tool-panel" id="zoom-tool-panel" style="flex-direction:column;align-items:stretch;gap:6px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label for="viewer-zoom-range" style="white-space:nowrap;">Zoom</label>
+            <input type="range" id="viewer-zoom-range" min="25" max="300" value="100" />
+            <span class="mono" id="viewer-zoom-value">100%</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="viewer-tool-muted">Native resolution:</span>
+            <div class="btn-group" role="group">
+              <button type="button" class="btn btn-default btn-xs" id="btn-zoom-native-050"
+                title="Display at 50% of native resolution (1 image pixel = 0.5 screen pixels)">0.5x</button>
+              <button type="button" class="btn btn-default btn-xs" id="btn-zoom-native-100"
+                title="Display at native resolution (1 image pixel = 1 screen pixel)">1x</button>
+              <button type="button" class="btn btn-default btn-xs" id="btn-zoom-native-200"
+                title="Display at 200% of native resolution (1 image pixel = 2 screen pixels)">2x</button>
+            </div>
+            <!-- #1030: from the image's pixel spacing and this screen's calibration (ViewportController.setTrueSize). -->
+            <button type="button" class="btn btn-default btn-xs" id="btn-zoom-true-size" disabled
+              title="Display at true size (1 mm of the image = 1 mm on this screen)">True size</button>
+            <!-- #1396: as the zoom readout's menu and the pane menu have them. -->
+            <button type="button" class="btn btn-default btn-xs" id="btn-zoom-fit" title="Fit the image to the pane">Fit</button>
+            <button type="button" class="btn btn-default btn-xs" id="btn-zoom-reset" title="Reset zoom, pan, rotation and window/level">Reset view</button>
+            <span class="mono viewer-tool-muted" id="viewer-zoom-displayed-size"
+              title="Current displayed image size in screen pixels">N/A</span>
+          </div>
+        </div>
+        <div class="viewer-tool-panel" id="windowlevel-tool-panel">
+          <label>Window/Level (VOI Pixel Values)</label>
+          <div class="btn-group" id="btn-windowlevel-preset-select" style="display:none;margin-bottom:8px;">
+            <button type="button" class="btn btn-default btn-xs dropdown-toggle" data-toggle="dropdown">
+              <span class="glyphicon glyphicon-th-list"></span>
+              Preset <span class="caret"></span>
+            </button>
+            <ul class="dropdown-menu" role="menu" id="windowlevel-preset-menu"></ul>
+          </div>
+          <div style="margin-top:4px;">
+            <label for="viewer-window-range">Window Width:</label>
+            <input type="range" id="viewer-window-range" min="1" max="4000" value="400" />
+            <span class="mono" id="viewer-window-value">N/A</span>
+          </div>
+          <div style="margin-top:4px;">
+            <label for="viewer-level-range">Window Center:</label>
+            <input type="range" id="viewer-level-range" min="-2000" max="2000" value="0" />
+            <span class="mono" id="viewer-level-value">N/A</span>
+          </div>
+          <div style="margin-top:8px;">
+            <label for="viewer-invert-toggle">
+              <input type="checkbox" id="viewer-invert-toggle" />
+              Invert
+            </label>
+          </div>
+        </div>
+        <div class="viewer-tool-panel" id="measure-tool-panel">
+          <label id="measure-tools-label">Measure &amp; annotate</label>
+          <div class="measure-tool-grid" role="group" aria-labelledby="measure-tools-label">
+            <button type="button" class="btn btn-default btn-xs" data-measure-tool="length" aria-pressed="false"
+              title="Length (M)"><svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 14 14 2M1 11.5 4.5 15M11.5 1 15 4.5"/></svg>
+              <span>Length</span> <kbd>M</kbd></button>
+            <button type="button" class="btn btn-default btn-xs" data-measure-tool="angle" aria-pressed="false"
+              title="Angle (G)"><svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3 3 13h11"/><path d="M7 13a4 4 0 0 0-1.2-2.9"/></svg>
+              <span>Angle</span> <kbd>G</kbd></button>
+            <button type="button" class="btn btn-default btn-xs" data-measure-tool="cobb" aria-pressed="false"
+              title="Cobb angle (O)"><svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 4.5 14.5 7M1.5 13 14.5 9.5"/></svg>
+              <span>Cobb angle</span> <kbd>O</kbd></button>
+            <button type="button" class="btn btn-default btn-xs" data-measure-tool="ellipse" aria-pressed="false"
+              title="Ellipse ROI (E)"><svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="8" cy="8" rx="6.5" ry="4.5"/></svg>
+              <span>Ellipse ROI</span> <kbd>E</kbd></button>
+            <button type="button" class="btn btn-default btn-xs" data-measure-tool="rect" aria-pressed="false"
+              title="Rectangle ROI (X)"><svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3.5" width="12" height="9"/></svg>
+              <span>Rectangle ROI</span> <kbd>X</kbd></button>
+            <button type="button" class="btn btn-default btn-xs" data-measure-tool="freehand" aria-pressed="false"
+              title="Freehand ROI (F)"><svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9c-1-4 3-6 6-5s5 3 3 6-5 4-7 3-1.5-2-2-4z"/></svg>
+              <span>Freehand ROI</span> <kbd>F</kbd></button>
+            <button type="button" class="btn btn-default btn-xs" data-measure-tool="arrow" aria-pressed="false"
+              title="Arrow (Q)"><svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 13.5 3 3M3 3h5M3 3v5"/></svg>
+              <span>Arrow</span> <kbd>Q</kbd></button>
+            <button type="button" class="btn btn-default btn-xs" data-measure-tool="text" aria-pressed="false"
+              title="Text (T)"><svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h10M8 3v10M6 13h4"/></svg>
+              <span>Text</span> <kbd>T</kbd></button>
+          </div>
+          <label id="measure-list-label" style="margin-top:10px;">On this image</label>
+          <ul class="measure-list" id="measure-list" aria-labelledby="measure-list-label"></ul>
+          <div class="measure-panel-actions">
+            <button type="button" class="btn btn-default btn-xs" id="measure-delete-all" disabled>Delete all on this image</button>
+            <button type="button" class="btn btn-link btn-xs" id="measure-show-all" title="Every measurement of this study in the Findings tab">Show all in study</button>
+          </div>
+          <div class="measure-help">Drag (or click point by point) to draw. Drag a shape to move it, a handle to change it.
+            <kbd>Delete</kbd> removes the selected one, <kbd>Esc</kbd> cancels. Values without pixel spacing are in pixels.</div>
+        </div>
+        <div class="viewer-tool-panel" id="mpr-tool-panel">
+          <label>MPR View</label>
+          <div class="btn-group" role="group" style="margin-top:4px;">
+            <button type="button" class="btn btn-default btn-xs" id="btn-mpr-axial" data-mpr-view="axial">Axial</button>
+            <button type="button" class="btn btn-default btn-xs" id="btn-mpr-coronal" data-mpr-view="coronal">Coronal</button>
+            <button type="button" class="btn btn-default btn-xs" id="btn-mpr-sagittal" data-mpr-view="sagittal">Sagittal</button>
+            <button type="button" class="btn btn-default btn-xs" id="btn-mpr-3d" data-mpr-view="3d" style="display:none;" title="Volume rendering (V)">3D</button>
+          </div>
+          <div id="vr-section" style="display:none;">
+            <label for="vr-preset-select">3D Preset</label>
+            <select id="vr-preset-select" class="form-control input-sm" style="width:auto;"></select>
+            <label class="checkbox-inline vr-shading-label">
+              <input type="checkbox" id="vr-shading-toggle" checked /> Shading
+            </label>
+            <button type="button" class="btn btn-default btn-xs" id="btn-vr-reset-camera" title="Front view, fitted, the preset's window">Reset camera</button>
+            <span class="viewer-tool-help">Drag rotates, the wheel zooms, Pan moves; Window/Level slides the preset. Measure on an MPR plane.</span>
+            <div id="vr-pane-controls">
+              <label>View from</label>
+              <div class="btn-group" role="group" aria-label="View the volume from">
+                <button type="button" class="btn btn-default btn-xs" data-vr-camera="anterior" title="From the front (anterior)">A</button>
+                <button type="button" class="btn btn-default btn-xs" data-vr-camera="posterior" title="From the back (posterior)">P</button>
+                <button type="button" class="btn btn-default btn-xs" data-vr-camera="left" title="From the patient's left">L</button>
+                <button type="button" class="btn btn-default btn-xs" data-vr-camera="right" title="From the patient's right">R</button>
+                <button type="button" class="btn btn-default btn-xs" data-vr-camera="superior" title="From above the head (superior)">S</button>
+                <button type="button" class="btn btn-default btn-xs" data-vr-camera="inferior" title="From the feet (inferior)">I</button>
+              </div>
+              <label>Clip</label>
+              <div class="vr-clip-row">
+                <label class="checkbox-inline" title="Cut the volume at the plane of the MPR view of this series you moved last">
+                  <input type="checkbox" id="vr-clip-toggle" /> At the MPR plane
+                </label>
+                <label class="checkbox-inline" title="Keep the other half of the volume">
+                  <input type="checkbox" id="vr-clip-flip" disabled /> Flip side
+                </label>
+                <span class="viewer-tool-muted" id="vr-clip-hint"></span>
+              </div>
+              <label>Crop</label>
+              <div class="vr-crop" id="vr-crop">
+                <div class="vr-crop-row" data-vr-axis="rl">
+                  <span class="vr-crop-letter" title="Right">R</span>
+                  <input type="range" min="0" max="98" step="1" value="0" data-vr-axis="rl" data-vr-side="low" aria-label="Crop from the right" />
+                  <input type="range" min="0" max="98" step="1" value="0" data-vr-axis="rl" data-vr-side="high" aria-label="Crop from the left" />
+                  <span class="vr-crop-letter" title="Left">L</span>
+                </div>
+                <div class="vr-crop-row" data-vr-axis="ap">
+                  <span class="vr-crop-letter" title="Anterior">A</span>
+                  <input type="range" min="0" max="98" step="1" value="0" data-vr-axis="ap" data-vr-side="low" aria-label="Crop from the front" />
+                  <input type="range" min="0" max="98" step="1" value="0" data-vr-axis="ap" data-vr-side="high" aria-label="Crop from the back" />
+                  <span class="vr-crop-letter" title="Posterior">P</span>
+                </div>
+                <div class="vr-crop-row" data-vr-axis="is">
+                  <span class="vr-crop-letter" title="Inferior">I</span>
+                  <input type="range" min="0" max="98" step="1" value="0" data-vr-axis="is" data-vr-side="low" aria-label="Crop from the feet" />
+                  <input type="range" min="0" max="98" step="1" value="0" data-vr-axis="is" data-vr-side="high" aria-label="Crop from the head" />
+                  <span class="vr-crop-letter" title="Superior">S</span>
+                </div>
+              </div>
+              <div class="vr-crop-actions">
+                <button type="button" class="btn btn-default btn-xs" id="vr-crop-reset" disabled>Reset crop</button>
+              </div>
+            </div>
+          </div>
+          <div id="mpr-slab-section">
+          <label style="margin-top:10px;">MPR Slab (Thick Reformat)</label>
+          <div style="margin-top:4px;">
+            <label for="mpr-thickness-range">Thickness:</label>
+            <input type="range" id="mpr-thickness-range" min="0" max="50" step="1" value="0" />
+            <span class="mono" id="mpr-thickness-value">0mm</span>
+          </div>
+          <div style="margin-top:8px;display:flex;align-items:center;gap:8px;">
+            <label for="mpr-projection-select" style="white-space:nowrap;">Projection:</label>
+            <select id="mpr-projection-select" class="form-control input-sm" style="width:auto;" disabled>
+              <option value="mip">Max Intensity (MIP)</option>
+              <option value="minip">Min Intensity (MinIP)</option>
+              <option value="average">Average</option>
+            </select>
+          </div>
+          <div style="margin-top:8px;">
+            <button type="button" class="btn btn-default btn-xs" id="btn-mpr-reset-plane"
+              title="Back to the standard view: rotation and depth undone">Reset plane</button>
+          </div>
+          </div>
+        </div>
+      </div>
+      <div id="viewport-grid" class="viewport-grid"></div>
+    </section>
+
+    <section class="viewer-card viewer-card-report" id="report-panel">
+      <div class="card-header">
+        <strong>Report</strong>
+        <button type="button" class="close" id="report-panel-close" aria-label="Close report">&times;</button>
+      </div>
+      <div class="card-body report-panel-body" id="report-panel-body"></div>
+    </section>
+  </div>
+
+  <template id="viewport-pane-template">
+    <div class="viewport-pane">
+      <div class="viewport-area">
+        <div class="viewport-hud viewport-hud-top-left">
+          <div class="hud-title"></div>
+          <!-- The image line and the pane's link group chip (#1375): each a button that opens its own menu
+               (ViewportGrid._createController, ViewportContextMenu "navigation" / "link"). -->
+          <div class="hud-nav-row">
+            <button type="button" class="hud-subtitle hud-value" data-hud-menu="navigation"
+              title="Image: scroll tool, first/last image, cine, MPR / 3D and this pane's link group"></button>
+            <button type="button" class="hud-link hidden" data-hud-menu="link" data-group="none" aria-label="Link group"><span
+              class="glyphicon glyphicon-link" aria-hidden="true"></span><span class="hud-link-text"></span></button>
+          </div>
+          <div class="hud-prior hidden"></div>
+          <div class="hud-display-note hidden"></div>
+          <!-- Registration of this pane's frame to the current study (#1358, registration-controller.js hudFor); a click opens its menu. -->
+          <button type="button" class="hud-registration hidden" aria-label="Registration"></button>
+          <!-- Fusion / colour map of this pane (#1395, fusion.js fsnHudLine); a click opens its menu (ViewportContextMenu "fusion"). -->
+          <button type="button" class="hud-fusion hidden" data-hud-menu="fusion" aria-label="Fusion"><span
+            class="hud-fusion-key"></span><span class="hud-fusion-rest"></span></button>
+        </div>
+        <div class="viewport-hud viewport-hud-top-right">
+          <div class="hud-quality" style="display:none;"></div>
+          <button type="button" class="btn-reset-view" title="Reset zoom, pan, and window/level to defaults"
+            style="display:none;">
+            <span class="glyphicon glyphicon-refresh"></span>
+          </button>
+        </div>
+        <!-- W/L and zoom readouts (#1375): buttons that open the pane's W/L and zoom menus. -->
+        <div class="viewport-hud viewport-hud-bottom-left"><button type="button" class="hud-windowlevel hud-value"
+            data-hud-menu="windowLevel" title="Window/level: W/L tool, presets, invert and linked W/L"></button></div>
+        <div class="viewport-hud viewport-hud-bottom-right"><button type="button" class="hud-zoom hud-value"
+            data-hud-menu="zoom" title="Zoom: zoom tool, fit, native resolution and linked zoom/pan"></button></div>
+        <div class="viewport-hud viewport-hud-orientation viewport-hud-orientation-top hud-orientation-top"></div>
+        <div class="viewport-hud viewport-hud-orientation viewport-hud-orientation-bottom hud-orientation-bottom"></div>
+        <div class="viewport-hud viewport-hud-orientation viewport-hud-orientation-left hud-orientation-left"></div>
+        <div class="viewport-hud viewport-hud-orientation viewport-hud-orientation-right hud-orientation-right"></div>
+        <img class="viewer-image" alt="DICOM render" />
+        <canvas class="viewer-gpu-canvas"></canvas>
+        <svg class="viewer-pr-annotations" preserveAspectRatio="xMidYMid meet"></svg>
+        <svg class="viewport-crosshair-overlay" preserveAspectRatio="xMidYMid meet"></svg>
+        <!-- Measurements and annotations (#364, js/viewer/measurements.js): pane pixels, re-projected on every view change. -->
+        <svg class="viewer-measurements" role="group" aria-label="Measurements"></svg>
+        <div class="viewer-measure-live sr-only" aria-live="polite"></div>
+        <!-- Encapsulated PDF pages, drawn by js/viewer/pdf-document.js (pdf.js) so the pane keeps its mouse events. -->
+        <div class="viewer-pdf" role="document" aria-label="DICOM PDF"></div>
+        <div class="viewer-sr"></div>
+        <div class="viewer-placeholder">Select an instance to render.</div>
+        <div class="viewer-kos-caption" style="display:none;"></div>
+        <canvas class="viewport-orientation-cube" width="84" height="84"
+          title="Patient orientation - drag to rotate the MPR plane" style="display:none;"></canvas>
+        <div class="viewer-mpr-building" style="display:none;">
+          <span class="viewer-mpr-building-spinner"></span>
+          <span class="viewer-mpr-building-label">Building MPR volume&hellip;</span>
+        </div>
+        <div class="viewport-probe-value" style="display:none;"></div>
+      </div>
+    </div>
+  </template>
+
+  <script src="vendor/jquery-2.1.3/jquery.min.js"
+    integrity="sha256-IFHWFEbU2/+wNycDECKgjIRSirRNIDp2acEB5fvdVRU=" crossorigin="anonymous"></script>
+  <script src="vendor/bootstrap-3.3.6/js/bootstrap.min.js"
+    integrity="sha256-KXn5puMvxCw+dAYznun+drMdG1IFl3agK0p/pqT9KAo=" crossorigin="anonymous"></script>
+  <script src="../js/html-escape.js"></script>
+  <script src="../js/utils.js"></script>
+  <script src="../js/cache-manager.js" defer></script>
+  <script src="../js/viewer/render-bulk-http.js"></script>
+  <script src="../js/viewer/render-socket.js"></script>
+  <script src="../js/viewer/study-source.js"></script>
+  <script src="../js/viewer/gpu-volume-renderer.js"></script>
+  <script src="../js/viewer/gpu-fusion.js"></script>
+  <script src="../js/dicomweb.js"></script>
+  <script src="../js/source-sync.js"></script>
+  <script src="../js/viewer/study-store.js"></script>
+  <script src="../js/viewer/series-panel.js"></script>
+  <script src="../js/viewer/orientation-cube.js"></script>
+  <script src="../js/viewer/transfer-functions.js"></script>
+  <script src="../js/viewer/volume-view.js"></script>
+  <script src="../js/viewer/volume-panel.js"></script>
+  <script src="../js/viewer/colormaps.js"></script>
+  <script src="../js/viewer/suv.js"></script>
+  <script src="../js/viewer/mpr-controller.js"></script>
+  <script src="../js/viewer/frame-registry.js"></script>
+  <script src="../js/viewer/pane-link-geometry.js"></script>
+  <script src="../js/viewer/registration-controller.js"></script>
+  <script src="../js/viewer/pane-link-controller.js"></script>
+  <script src="../js/viewer/pixel-probe.js"></script>
+  <script src="../js/viewer/fusion.js"></script>
+  <script src="../js/viewer/histogram-panel.js"></script>
+  <script src="../js/viewer/view-state.js"></script>
+  <script src="../js/viewer/measurements.js"></script>
+  <script src="../js/viewer/display-geometry.js"></script>
+  <script src="../js/viewer/measurement-save.js"></script>
+  <script src="../js/viewer/pdf-document.js"></script>
+  <script src="../js/viewer/viewport-controller.js"></script>
+  <script src="../js/viewer/viewport-grid.js"></script>
+  <script src="../js/viewer/viewport-context-menu.js"></script>
+  <script src="../js/viewer/report-adapter.js"></script>
+  <script src="../js/viewer/key-images.js"></script>
+  <script src="../js/viewer/findings-panel.js"></script>
+  <script src="../js/viewer/study-workspace.js"></script>
+  <script src="../js/viewer/viewer-metrics.js"></script>
+  <script src="../js/viewer/hanging-protocol.js"></script>
+  <script src="../js/viewer/hanging-protocol-client.js"></script>
+  <script src="../js/viewer/hanging-dialogs.js"></script>
+  <script src="../js/study-warmer.js"></script>
+  <script src="../js/viewer/toolbar-overflow.js"></script>
+  <script src="../js/viewer/toolbar-mirror.js"></script>
+  <script src="../js/viewer/surface-manager.js"></script>
+  <script src="../js/viewer/hanging-controller.js"></script>
+  <script src="../js/reading.js"></script>
+  <script src="../js/viewer/study-notes.js"></script>
+  <script src="../js/viewer/reading-bar.js"></script>
+  <script src="../js/report-view.js"></script>
+  <script src="../js/reporting/critical-ui.js"></script>
+  <script src="../js/viewer/report-panel.js"></script>
+  <!-- The built-in report editor (#492 R1-07): this script only; it loads the editor's own scripts and stylesheet when
+       the org uses built-in reporting and the user may see or write reports. -->
+  <script src="../js/viewer/viewer-reporting.js"></script>
+
+  <!-- Local mode (#1513): the WasmSource (an ES module: its decode workers are module workers; registers
+       globalThis.SBWasmStudySource, which SBStudySource.wasm uses) and the shell that opens the files. -->
+  <script type="module" src="../js/viewer/local/wasm-source.js"></script>
+  <script src="../js/viewer/local/local-shell.js"></script>
+  <script src="../js/viewer/viewer-main.js"></script>
+
+  <div class="modal fade" id="instance-metadata-modal" tabindex="-1" role="dialog"
+    aria-labelledby="instance-metadata-title">
+    <div class="modal-dialog" role="document">
+      <div class="modal-content">
+        <div class="modal-header">
+          <button type="button" class="close" data-dismiss="modal" aria-label="Close">
+            <span aria-hidden="true">&times;</span>
+          </button>
+          <h4 class="modal-title" id="instance-metadata-title">Selected Instance Metadata</h4>
+        </div>
+        <div class="modal-body">
+          <pre id="instance-metadata-json" class="mono"></pre>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-default" id="btn-copy-instance-metadata">
+            <span class="glyphicon glyphicon-copy"></span> Copy JSON
+          </button>
+          <button type="button" class="btn btn-default" data-dismiss="modal">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal fade" id="histogram-modal" tabindex="-1" role="dialog" aria-labelledby="histogram-title">
+    <div class="modal-dialog" role="document">
+      <div class="modal-content">
+        <div class="modal-header">
+          <button type="button" class="close" data-dismiss="modal" aria-label="Close">
+            <span aria-hidden="true">&times;</span>
+          </button>
+          <h4 class="modal-title" id="histogram-title">Pixel Value Histogram</h4>
+        </div>
+        <div class="modal-body">
+          <div class="histogram-controls">
+            <div id="histogram-frame-row" class="histogram-frame-row">
+              <label for="histogram-frame-input">Frame</label>
+              <input type="number" id="histogram-frame-input" class="mono" min="0" value="0" />
+              <span id="histogram-frame-total" class="mono"></span>
+            </div>
+            <label>
+              Bins
+              <select id="histogram-bin-select" class="histogram-bin-select">
+                <option value="32">32</option>
+                <option value="64">64</option>
+                <option value="128">128</option>
+                <option value="256" selected>256</option>
+              </select>
+            </label>
+            <label class="histogram-log-toggle-label">
+              <input type="checkbox" id="histogram-log-toggle" checked />
+              Log scale
+            </label>
+          </div>
+          <div class="histogram-canvas-wrap">
+            <canvas id="histogram-canvas" width="640" height="220"></canvas>
+            <div id="histogram-tooltip" class="mono histogram-tooltip" style="display:none;"></div>
+          </div>
+          <div id="histogram-stats" class="mono histogram-stats"></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-default" data-dismiss="modal">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="viewer-statusbar">
+    <div class="status-left">
+      <span id="ws-status" class="label label-warning">disconnected</span>
+      <span id="unreadable-status" class="label label-danger" hidden></span>
+      <span id="local-files-status" class="label label-warning" hidden></span>
+    </div>
+    <div class="status-right">
+      <span class="status-text" id="status-text"></span>
+      <div class="cache-progress-shell" id="cache-progress-shell">
+        <button type="button" class="cache-progress-trigger" id="cache-progress-trigger"
+          aria-label="Show cache progress details">
+          <span class="cache-progress-ring" id="cache-progress-ring"></span>
+        </button>
+        <div class="cache-progress-details" id="cache-progress-details">
+          <div class="cache-progress-summary" id="cache-progress-summary">0% cached</div>
+          <div class="cache-progress-table" id="cache-progress-table"></div>
+          <div class="cache-progress-legend">
+            <span class="legend-pending">Pending</span>
+            <span class="legend-inflight">In flight</span>
+            <span class="legend-partial">Partial</span>
+            <span class="legend-cached">Cached</span>
+            <span class="legend-failed">Failed</span>
+            <span class="legend-not-cacheable">N/A</span>
+            <span class="legend-lossless">Lossless</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+

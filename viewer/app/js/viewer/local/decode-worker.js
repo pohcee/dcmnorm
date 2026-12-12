@@ -1,0 +1,289 @@
+// The local viewer's decode worker (#1512, docs/local-viewer.md section 2 "Worker pool"): a module worker with its own
+// dcmnorm-wasm, started by wasm-source.js through decode-pool.js. It runs dcmnorm over local files and nothing else: which
+// instance, which tier, which window and every size check are decided on the page (wasm-source.js, with viewer-core's rules),
+// so this file holds no rendering rule. Pixels come from dcmnorm's texture export only (no JS texture packing).
+//
+// Protocol (decode-pool.js): {op: "init", wasmModuleUrl?, wasmModule?} first (no answer; a failure fails every later job), then
+// {id, op, ...} -> {id, ok, result | error: {code, message}}. A file is {id, blob, size, frames}.
+//   header        {items: [{id, path, blob}], maxInMemoryBytes}       -> file-index.js readFileHeader results
+//   frameTexture  {file, frameIndex, color, targetMaxDim?, window, compression} -> {texture, dataBytes}
+//   stackTexture  {sources: [{file, frameIndices?}], color, window, compression} -> {texture, dataBytes}
+//   volumeTexture {files, targetMaxDim?, window, compression}          -> {texture, dataBytes}
+//   render        {file, options}                                      -> {mimeType, width, height, dataBytes}
+//   histogram     {file, frameIndices, color, binCount, minValue?, maxValue?} -> {histograms}
+//
+// createDecodeHandler is also what the Node tests run in-process (createInProcessWorker), over the same code.
+
+import { readFileHeader } from "./file-index.js";
+
+// The one place the worker's dcmnorm-wasm is named: a bump is this line (or `wasmModuleUrl` in the init message).
+export const DCMNORM_WASM_MODULE = "../../../vendor/dcmnorm-wasm/dcmnorm_wasm.js";
+
+// dcmnorm's RGB decode refusing a frame that isn't colour (render-server study-service.js GRAYSCALE_IN_COLOR_PATH_RE).
+export const GRAYSCALE_IN_COLOR_PATH_RE = /unsupported SamplesPerPixel value for rendering: 1\b/;
+// dcmnorm's volume errors that are for good (render-server study-service.js PERMANENT_VOLUME_ERROR_RE): VOLUME_UNSUPPORTED.
+const PERMANENT_VOLUME_ERROR_RE = /^(no files given to build a volume|not enough slices to build a volume|missing or unparseable .* MPR requires full slice geometry|inconsistent slice geometry|slices in this series do not all share the same Rows\/Columns|unsupported PhotometricInterpretation for volume building)/i;
+
+// A multi-frame file's bytes stay in its worker (the pool sends its jobs to one worker) for the next frame's export.
+const FILE_CACHE_MAX_BYTES = 512 * 1024 * 1024;
+const FILE_CACHE_FILE_MAX_BYTES = 256 * 1024 * 1024;
+
+function coded(code, message) {
+  const error = new Error(message);
+  error.code = code;
+  return error;
+}
+
+/** The texture export's result as render-server's toTextureResponsePayload shapes it: {texture (TextureMeta), dataBytes}. */
+export function toTextureResponse(exported) {
+  const { payload, data, ...texture } = exported;
+  return { texture, dataBytes: payload || data };
+}
+
+// render-server's dcmnorm histogram (histogram.rs histogram_from_values), over the values one frame's lossless texture
+// export holds: modality values for grayscale, 0-255 per channel for colour.
+function histogramFromValues(frameIndex, channel, values, { binCount, minValue, maxValue }) {
+  const bins = Math.max(1, Math.floor(binCount) || 256);
+  const n = values.length;
+  let min = Infinity;
+  let max = -Infinity;
+  let sum = 0;
+  for (let i = 0; i < n; i += 1) {
+    const v = values[i];
+    if (v < min) min = v;
+    if (v > max) max = v;
+    sum += v;
+  }
+  if (n === 0) min = max = 0;
+  const mean = n === 0 ? 0 : sum / n;
+  let sq = 0;
+  for (let i = 0; i < n; i += 1) sq += (values[i] - mean) ** 2;
+  const rangeMin = minValue ?? min;
+  let rangeMax = maxValue ?? max;
+  if (rangeMax <= rangeMin) rangeMax = rangeMin + 1;
+  const binWidth = (rangeMax - rangeMin) / bins;
+  const counts = new Array(bins).fill(0);
+  for (let i = 0; i < n; i += 1) counts[Math.min(bins - 1, Math.max(0, Math.trunc((values[i] - rangeMin) / binWidth)))] += 1;
+  return { frameIndex, channel, binCount: bins, rangeMin, rangeMax, binWidth, counts, pixelCount: n, minValue: min, maxValue: max, mean, stdDev: n === 0 ? 0 : Math.sqrt(sq / n) };
+}
+
+function textureValues(exported) {
+  const bytes = exported.payload || exported.data;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const count = bytes.byteLength / 2;
+  const out = new Float64Array(count);
+  const signed = exported.sampleFormat === "int16";
+  const slope = exported.rescaleSlope;
+  const intercept = exported.rescaleIntercept;
+  for (let i = 0; i < count; i += 1) out[i] = (signed ? view.getInt16(i * 2, true) : view.getUint16(i * 2, true)) * slope + intercept;
+  return out;
+}
+
+/**
+ * The worker's logic. env: {wasm (loaded dcmnorm-wasm), syncSource(blob) -> {size, read}, readWhole(blob) -> Uint8Array}.
+ * Returns {handle(op, msg) -> Promise<{result, transfer?}>, cachedBytes}.
+ */
+export function createDecodeHandler(env) {
+  const { wasm } = env;
+  const cache = new Map(); // file id -> bytes (multi-frame files), oldest first
+  let cachedBytes = 0;
+
+  function wholeBytes(file) {
+    const hit = cache.get(file.id);
+    if (hit) {
+      cache.delete(file.id);
+      cache.set(file.id, hit);
+      return hit;
+    }
+    const bytes = env.readWhole(file.blob);
+    if ((file.frames || 1) > 1 && bytes.length <= FILE_CACHE_FILE_MAX_BYTES) {
+      cache.set(file.id, bytes);
+      cachedBytes += bytes.length;
+      for (const [id, old] of cache) {
+        if (cachedBytes <= FILE_CACHE_MAX_BYTES) break;
+        cache.delete(id);
+        cachedBytes -= old.length;
+      }
+    }
+    return bytes;
+  }
+
+  // exportFrameTexture takes a random-access source (only the header and the frame are read): a file's bytes when this
+  // worker holds them, else its source.
+  const frameSource = (file) => cache.get(file.id) || ((file.frames || 1) > 1 && file.size <= FILE_CACHE_FILE_MAX_BYTES ? wholeBytes(file) : env.syncSource(file.blob));
+
+  function exportFrame(file, { frameIndex, color, targetMaxDim, window, compression }) {
+    const source = frameSource(file);
+    const gray = () => wasm.exportFrameTexture(source, { frameIndex, ...(targetMaxDim != null ? { targetMaxDim } : {}), compression, ...window });
+    if (!color) return gray();
+    try {
+      return wasm.exportFrameTextureRgb(source, { frameIndex, ...(targetMaxDim != null ? { targetMaxDim } : {}), compression });
+    } catch (error) {
+      // Header says colour, the pixels decode as one grayscale sample: shown as the grayscale image it is.
+      if (!GRAYSCALE_IN_COLOR_PATH_RE.test(String((error && error.message) || ""))) throw error;
+      return gray();
+    }
+  }
+
+  const transferOf = (bytes) => (bytes && bytes.buffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? [bytes.buffer] : []);
+  const textureResult = (exported) => {
+    const result = toTextureResponse(exported);
+    return { result, transfer: transferOf(result.dataBytes) };
+  };
+
+  const ops = {
+    header(msg) {
+      return { result: (msg.items || []).map((item) => readFileHeader(item, env, { maxInMemoryBytes: msg.maxInMemoryBytes })) };
+    },
+    frameTexture(msg) {
+      return textureResult(exportFrame(msg.file, msg));
+    },
+    stackTexture(msg) {
+      const sources = msg.sources.map((s) => ({ source: wholeBytes(s.file), ...(s.frameIndices ? { frameIndices: s.frameIndices } : {}) }));
+      try {
+        return textureResult(
+          msg.color
+            ? wasm.exportFrameStackTextureRgb(sources, { compression: msg.compression })
+            : wasm.exportFrameStackTexture(sources, { compression: msg.compression, ...msg.window })
+        );
+      } catch (error) {
+        if (msg.color && GRAYSCALE_IN_COLOR_PATH_RE.test(String((error && error.message) || ""))) {
+          throw coded("FRAME_STACK_MIXED", `Frame stack classified as color has a frame that decodes as grayscale (${error.message}) - cannot build a shared RGB frame-stack texture`);
+        }
+        throw error;
+      }
+    },
+    volumeTexture(msg) {
+      const files = msg.files.map((file) => env.readWhole(file.blob));
+      const startedAt = Date.now();
+      try {
+        const exported = wasm.exportVolumeTexture(files, { ...(msg.targetMaxDim != null ? { targetMaxDim: msg.targetMaxDim } : {}), compression: msg.compression, ...msg.window });
+        const out = textureResult(exported);
+        out.result.volumeBuildMs = Date.now() - startedAt;
+        return out;
+      } catch (error) {
+        if (error && !error.code && PERMANENT_VOLUME_ERROR_RE.test(String(error.message || ""))) error.code = "VOLUME_UNSUPPORTED";
+        throw error;
+      }
+    },
+    render(msg) {
+      const rendered = wasm.renderFrame(env.readWhole(msg.file.blob), msg.options);
+      return { result: { mimeType: rendered.mimeType, width: rendered.width, height: rendered.height, dataBytes: rendered.data }, transfer: transferOf(rendered.data) };
+    },
+    histogram(msg) {
+      const histograms = [];
+      for (const frameIndex of msg.frameIndices) {
+        const exported = exportFrame(msg.file, { frameIndex, color: msg.color, window: {}, compression: "none" });
+        if (exported.sampleFormat === "rgb8") {
+          const bytes = exported.payload || exported.data;
+          const channels = [new Float64Array(bytes.length / 3), new Float64Array(bytes.length / 3), new Float64Array(bytes.length / 3)];
+          for (let i = 0, p = 0; i + 2 < bytes.length; i += 3, p += 1) {
+            channels[0][p] = bytes[i];
+            channels[1][p] = bytes[i + 1];
+            channels[2][p] = bytes[i + 2];
+          }
+          // Colour channels bin over their full 0-255 domain unless a range is asked for (histogram.rs rgb_channel_histograms).
+          const range = { binCount: msg.binCount, minValue: msg.minValue ?? 0, maxValue: msg.maxValue ?? 255 };
+          ["red", "green", "blue"].forEach((name, c) => histograms.push(histogramFromValues(frameIndex, name, channels[c], range)));
+        } else {
+          histograms.push(histogramFromValues(frameIndex, null, textureValues(exported), msg));
+        }
+      }
+      return { result: { histograms } };
+    },
+  };
+
+  return {
+    get cachedBytes() {
+      return cachedBytes;
+    },
+    async handle(op, msg) {
+      const fn = ops[op];
+      if (!fn) throw coded("LOCAL_UNSUPPORTED_ACTION", `decode worker: unknown op ${op}`);
+      return fn(msg);
+    },
+  };
+}
+
+/** A worker in this thread over a handler (the tests; same protocol as the module worker). */
+export function createInProcessWorker(handler) {
+  const listeners = { message: [], error: [] };
+  let closed = false;
+  return {
+    postMessage(msg) {
+      setTimeout(async () => {
+        if (closed) return;
+        let data;
+        try {
+          const out = await handler.handle(msg.op, msg);
+          data = { id: msg.id, ok: true, result: out.result };
+        } catch (error) {
+          data = { id: msg.id, ok: false, error: { code: (error && error.code) || null, message: String((error && error.message) || error) } };
+        }
+        if (!closed) listeners.message.forEach((fn) => fn({ data }));
+      }, 0);
+    },
+    addEventListener(type, fn) {
+      if (listeners[type]) listeners[type].push(fn);
+    },
+    terminate() {
+      closed = true;
+    },
+  };
+}
+
+// ---- the module worker ----------------------------------------------------------------------------------------------
+
+/** A random-access source over a Blob (FileReaderSync, so workers only); also the patient disc's worker (disc-worker.js). */
+export function blobSource(blob) {
+  const reader = new FileReaderSync();
+  // 256 KiB blocks: a header is read in a few hundred small calls (the import engine's cachedSource rule).
+  let start = -1;
+  let block = null;
+  const size = blob.size;
+  const readAt = (offset, length) => new Uint8Array(reader.readAsArrayBuffer(blob.slice(offset, offset + length)));
+  return {
+    size,
+    read(offset, length) {
+      if (offset >= size || length <= 0) return new Uint8Array(0);
+      const n = Math.min(length, size - offset);
+      if (block && offset >= start && offset + n <= start + block.length) return block.subarray(offset - start, offset - start + n);
+      if (n > 256 * 1024) return readAt(offset, n);
+      block = readAt(offset, Math.min(256 * 1024, size - offset));
+      start = offset;
+      return block.subarray(0, n);
+    },
+  };
+}
+
+const inWorker = typeof WorkerGlobalScope !== "undefined" && typeof self !== "undefined" && self instanceof WorkerGlobalScope; // eslint-disable-line no-undef
+// The patient disc's classic blob worker (disc-worker.js, #1515) bundles this file for createDecodeHandler and runs its own
+// message loop: its bundle sets self.SB_DISC_WORKER first, so this module worker's loop is not started there.
+if (inWorker && !self.SB_DISC_WORKER) {
+  let ready = null;
+  const post = (data, transfer) => self.postMessage(data, transfer || []);
+  self.addEventListener("message", async (event) => {
+    const msg = event.data || {};
+    if (msg.op === "init") {
+      ready = (async () => {
+        const wasm = await import(new URL(msg.wasmModuleUrl || DCMNORM_WASM_MODULE, import.meta.url).href);
+        if (msg.wasmModule) wasm.initSync({ module: msg.wasmModule });
+        else await wasm.default();
+        return createDecodeHandler({
+          wasm,
+          syncSource: blobSource,
+          readWhole: (blob) => new Uint8Array(new FileReaderSync().readAsArrayBuffer(blob)),
+        });
+      })();
+      return;
+    }
+    try {
+      if (!ready) throw coded("LOCAL_WORKER_FAILED", "decode worker not initialised");
+      const handler = await ready;
+      const out = await handler.handle(msg.op, msg);
+      post({ id: msg.id, ok: true, result: out.result }, out.transfer);
+    } catch (error) {
+      post({ id: msg.id, ok: false, error: { code: (error && error.code) || null, message: String((error && error.message) || error) } });
+    }
+  });
+}

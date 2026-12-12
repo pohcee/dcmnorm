@@ -1,0 +1,5903 @@
+/**
+ * ViewportController - one instance per visible pane in the multi-viewport grid
+ * (portal/viewer.html). Owns everything that used to be single-viewport globals:
+ * selected series/image/frame, zoom/pan/rotation/window-level state, Presentation
+ * State resolution, multiframe playback, and the render pipeline (image/PDF/SR/
+ * KOS/PR). Clones its DOM from the <template id="viewport-pane-template"> in
+ * viewer.html and scopes per-pane lookups through this.$root instead of global
+ * ids, since several instances share the same markup shape at once.
+ *
+ * Toolbar chrome (buttons/sliders/menus) is NOT per-pane - there is exactly one
+ * toolbar/tool-settings row shared by the whole grid (see viewer.html), matching
+ * how radiology workstations keep per-viewport chrome to a minimal corner HUD and
+ * drive everything else from a single global control surface acting on whichever
+ * pane is "active" (this.isActivePane, set by ViewportGrid.setActive). Every
+ * method that paints that shared toolbar checks isActivePane first and no-ops
+ * otherwise - state (viewerToolMode, viewerImageState, windowLevelPresets, ...)
+ * always updates regardless, so a background pane keeps rendering correctly and
+ * repaints the toolbar faithfully the moment it becomes active (see paintToolbar).
+ * Per-pane identity (series description, image/frame position) is shown via a
+ * small always-on corner HUD (this.$root's .hud-title/.hud-subtitle) instead.
+ *
+ * Public surface consumed by ViewportGrid: loadStudySeries(studyEntry, seriesIndex),
+ * setActive(bool) (also repaints the shared toolbar when becoming active),
+ * getViewportSize(), showSelectedInstanceMetadata(), destroy(), plus the toolbar
+ * action methods (setViewerToolMode, rotateViewerImage, etc.) that ViewportGrid's
+ * shared toolbar wiring dispatches to on whichever controller is currently
+ * viewportGrid.activeController. A Presentation State is just another series
+ * thumbnail (like KOS) rather than a separate selector - selecting one into a
+ * pane's normal series-selection path (_selectSeriesIndex) is what activates it;
+ * see resolvePresentationStateForSeries (study-store.js) and renderFirstSeriesPr.
+ */
+
+// ---- Pure helpers (no DOM, no instance state) ----
+
+function vcParseBackslashNumbers(value) {
+  if (value == null) return [];
+  return String(value)
+    .split("\\")
+    .map((token) => Number(token.trim()))
+    .filter((number) => Number.isFinite(number));
+}
+
+function vcParseBackslashStrings(value) {
+  if (value == null) return [];
+  return String(value).split("\\");
+}
+
+// Whether `metadata` (a per-instance DICOM JSON dataset, as returned by studies.metadata) has
+// any burned-in DICOM overlay plane (group 6000-601E, even groups only per PS3.3 C.9.2 - checked
+// via each group's own OverlayRows tag, xx10, as a cheap presence proxy for the whole group)
+// - dcmnorm's texture-export path (studies.imageTexture) is a raw grayscale decode with no
+// overlay compositing, unlike studies.render, so an instance with an overlay plane must stay on
+// the server-side render path regardless of GPU eligibility (see renderCurrentSeriesImage) -
+// otherwise a burned-in annotation/measurement would silently vanish in GPU mode.
+//
+// The dictionary only assigns a public KEYWORD to the repeating group family's base entry, group
+// 6000 - dcmnorm's JSON writer names that group's own tags "OverlayRows" etc. (plain keyword,
+// like any other standard tag), and only falls back to a hex-tag key ("60020010") for additional
+// overlay groups (6002-601E) beyond the first, which have no keyword of their own. A hex-only
+// scan (as this used to be) never matches the common single-overlay case at all - group 6000's
+// own field is never hex-keyed - so this checks the keyword first, then hex for 6002+.
+function vcHasOverlayPlane(metadata) {
+  if (!metadata) return false;
+  if (metadata.OverlayRows != null) return true;
+  for (let group = 0x6002; group <= 0x601e; group += 2) {
+    const key = group.toString(16).padStart(4, "0").toUpperCase() + "0010";
+    if (metadata[key] != null) return true;
+  }
+  return false;
+}
+
+// Whether `metadata` describes a color instance (true RGB/YBR variants, or PALETTE COLOR) as
+// opposed to grayscale. On its own this says nothing about GPU-texture eligibility - dcmnorm's
+// texture-export path now has a full color decode (RGB/YBR + PALETTE COLOR, see
+// dicom_io::render::decode_frame_texture_rgb_values), so most color images DO reach the GPU tier;
+// see vcColorPassthroughEligible below for the one color case that's excluded from it instead.
+// Window/level is the one thing that stays exclusively grayscale (isWindowLevelToolAvailable
+// checks this directly) - color has no window/level concept regardless of source lossy/lossless
+// status.
+function vcIsColorImage(metadata) {
+  if (!metadata) return false;
+  const samplesPerPixel = Number(metadata.SamplesPerPixel);
+  if (Number.isFinite(samplesPerPixel) && samplesPerPixel > 1) return true;
+  const photometric = String(metadata.PhotometricInterpretation || "").toUpperCase();
+  return photometric === "PALETTE COLOR";
+}
+
+// A color instance eligible for the server's byte-for-byte JPEG-Baseline passthrough (see
+// study-service.js's renderInstance) doesn't need - and gains nothing from - the GPU texture
+// pipeline: passthrough is strictly cheaper (zero decode) for that one case, and it's already a
+// one-shot DONE state, not a "pending upgrade." Every OTHER color instance - lossless, or
+// lossy-but-not-passthrough-eligible (JPEG Extended, JPEG2000 lossy, MPEG/H.264/HEVC video, ...) -
+// benefits from the SAME decode-once/texture-cache mechanism grayscale already gets for any
+// transfer syntax; it just needs the color-aware decode/texture packing dcmnorm now has (see
+// pack_dicom_rgb_frame_texture and friends). The GPU-path badge already labels a lossy-source
+// texture correctly via sourceIsLossy, independent of anything the texture response itself
+// reports (see classifyDisplayQuality), so serving one is exactly as honest as doing so for
+// grayscale today. Overlay presence is excluded separately by the existing vcHasOverlayPlane
+// check at every call site below, so it isn't duplicated here.
+function vcColorPassthroughEligible(metadata) {
+  return vcIsColorImage(metadata)
+    && String((metadata && metadata.TransferSyntaxUID) || "").trim() === JPEG_BASELINE_TRANSFER_SYNTAX_UID;
+}
+
+function vcGetWindowLevelPresets(instanceMetadata) {
+  if (!instanceMetadata) return [];
+  const centers = vcParseBackslashNumbers(instanceMetadata.WindowCenter);
+  const widths = vcParseBackslashNumbers(instanceMetadata.WindowWidth);
+  const explanations = vcParseBackslashStrings(instanceMetadata.WindowCenterWidthExplanation);
+  const count = Math.min(centers.length, widths.length);
+  const presets = [];
+  for (let i = 0; i < count; i++) {
+    const label = (explanations[i] || "").trim();
+    presets.push({
+      center: centers[i],
+      width: widths[i],
+      label: label || `WW ${Math.round(widths[i])} / WL ${Math.round(centers[i])}`,
+    });
+  }
+  // The modality's standard windows after the image's own (#1375): the image's keep their 1-9 keys, a standard one the
+  // image already carries is not listed twice. CT only: its values are Hounsfield units on every scanner; MR/PT/XA
+  // values have no common scale to preset.
+  (VC_MODALITY_WINDOW_PRESETS[String(instanceMetadata.Modality || "").toUpperCase()] || []).forEach((preset) => {
+    if (presets.some((p) => Math.abs(p.center - preset.center) < 0.5 && Math.abs(p.width - preset.width) < 0.5)) return;
+    presets.push({ ...preset, standard: true });
+  });
+  return presets;
+}
+
+const VC_MODALITY_WINDOW_PRESETS = Object.freeze({
+  CT: Object.freeze([
+    { label: "Soft tissue", center: 40, width: 400 },
+    { label: "Lung", center: -600, width: 1500 },
+    { label: "Bone", center: 480, width: 2500 },
+    { label: "Brain", center: 40, width: 80 },
+    { label: "Mediastinum", center: 50, width: 350 },
+    { label: "Liver", center: 60, width: 160 },
+  ]),
+});
+
+// Window/Level drag/slider bounds for an instance, derived from the physical value range its
+// stored pixels can actually take (BitsStored/PixelRepresentation through RescaleSlope/Intercept)
+// instead of fixed CT-sized limits - a 16-bit unsigned DX/MG reads WL ~28000 / WW ~56000, which
+// the old hardcoded [-2000, 2000] / [1, 4000] clamps snapped to all-white on the first drag tick.
+// The CT-sized limits stay as a floor so nothing gets narrower than before; centers may sit up to
+// one full span outside the data so a window can still be pushed all the way to one end.
+// windowLevelPresetActiveIndex sentinels besides 0..n-1 (windowLevelPresets): -1 = each image's
+// own default (tags, else server min/max), -2 = a custom manual window, -3 = Auto (computed from
+// the displayed pixels' histogram, per image - see GpuVolumeRenderer.computeAutoWindow).
+const VC_WINDOW_LEVEL_DEFAULT_INDEX = -1;
+const VC_WINDOW_LEVEL_AUTO_INDEX = -3;
+// The image line's tooltip on a stack (portal/viewer.html has the same; an MPR / 3D pane sets its own, #1396).
+const VC_IMAGE_LINE_TITLE = "Image: scroll tool, first/last image, cine, MPR / 3D and this pane's link group";
+
+const VC_DEFAULT_WINDOW_LEVEL_BOUNDS = { centerMin: -2000, centerMax: 2000, widthMax: 4000 };
+
+function vcGetWindowLevelBounds(instanceMetadata) {
+  const bitsStored = instanceMetadata ? vcParseBackslashNumbers(instanceMetadata.BitsStored)[0] : undefined;
+  if (!Number.isFinite(bitsStored) || bitsStored < 1 || bitsStored > 32) return { ...VC_DEFAULT_WINDOW_LEVEL_BOUNDS };
+  const signed = vcParseBackslashNumbers(instanceMetadata.PixelRepresentation)[0] === 1;
+  const slope = vcParseBackslashNumbers(instanceMetadata.RescaleSlope)[0] || 1;
+  const intercept = vcParseBackslashNumbers(instanceMetadata.RescaleIntercept)[0] || 0;
+  const storedMin = signed ? -(2 ** (bitsStored - 1)) : 0;
+  const storedMax = signed ? 2 ** (bitsStored - 1) - 1 : 2 ** bitsStored - 1;
+  const physicalA = storedMin * slope + intercept;
+  const physicalB = storedMax * slope + intercept;
+  const low = Math.min(physicalA, physicalB);
+  const high = Math.max(physicalA, physicalB);
+  const span = Math.max(high - low, 1);
+  return {
+    centerMin: Math.min(VC_DEFAULT_WINDOW_LEVEL_BOUNDS.centerMin, low - span),
+    centerMax: Math.max(VC_DEFAULT_WINDOW_LEVEL_BOUNDS.centerMax, high + span),
+    widthMax: Math.max(VC_DEFAULT_WINDOW_LEVEL_BOUNDS.widthMax, span * 2),
+  };
+}
+
+// --- Orientation markers (HUD edge labels) ---
+// DICOM patient space is LPS: +X = toward patient Left, +Y = toward patient Posterior,
+// +Z = toward patient Head (Superior). A direction cosine vector's dominant component(s) map to
+// a compound label (e.g. "R", or "RA" for an oblique direction with two significant components),
+// ordered most-to-least dominant so oblique series - not just axis-aligned axial/sagittal/coronal
+// - get a meaningful marker instead of just the single nearest cardinal direction.
+function vcOrientationLabelForVector(vector) {
+  const [x, y, z] = vector;
+  const axes = [
+    { abs: Math.abs(x), label: x < 0 ? "R" : "L" },
+    { abs: Math.abs(y), label: y < 0 ? "A" : "P" },
+    { abs: Math.abs(z), label: z < 0 ? "F" : "H" },
+  ];
+  return axes
+    .filter((axis) => axis.abs > 0.05)
+    .sort((a, b) => b.abs - a.abs)
+    .map((axis) => axis.label)
+    .join("");
+}
+
+// Derives the four edge labels (what direction you're looking toward at the top/right/bottom/
+// left of the DISPLAYED image) from an instance's ImageOrientationPatient (row + column direction
+// cosines) plus the pane's own rotation/flip transform, so a manually rotated/flipped view - or
+// an obliquely-prescribed series - still shows correct markers rather than only the four values a
+// naive un-transformed axis-aligned lookup would produce. Returns null when the instance carries
+// no ImageOrientationPatient (common for CR/DX/secondary-capture, not just CT/MR).
+function vcComputeOrientationLabels(imageOrientationPatient, rotationDeg, flipH, flipV) {
+  const values = splitDicomMultiValue(imageOrientationPatient);
+  if (values.length < 6) return null;
+  const rowVector = values.slice(0, 3); // direction of increasing column index (moving right)
+  const colVector = values.slice(3, 6); // direction of increasing row index (moving down)
+  const negate = (v) => v.map((n) => -n);
+
+  let top = vcOrientationLabelForVector(negate(colVector));
+  let right = vcOrientationLabelForVector(rowVector);
+  let bottom = vcOrientationLabelForVector(colVector);
+  let left = vcOrientationLabelForVector(negate(rowVector));
+
+  // Flip is visually innermost (applied to the image before rotation - see
+  // applyViewerImageState's transform string), so swap left/right and top/bottom first.
+  if (flipH) { const t = left; left = right; right = t; }
+  if (flipV) { const t = top; top = bottom; bottom = t; }
+
+  const steps = (((Math.round(rotationDeg / 90) * 90) % 360) + 360) % 360 / 90;
+  for (let i = 0; i < steps; i++) {
+    const next = { top: left, right: top, bottom: right, left: bottom };
+    top = next.top; right = next.right; bottom = next.bottom; left = next.left;
+  }
+
+  return { top, right, bottom, left };
+}
+
+// Converts a PR's pixel-space DisplayedAreaSelectionSequence crop into the same
+// {zoom, panX, panY} baseline the manual zoom/pan tools already use, so a PR-driven crop is
+// just a different starting point for the exact same transform pipeline. Returns null if
+// there's no crop or it's effectively the full image.
+function vcComputeCropZoomPan(crop, columns, rows, boxWidth, boxHeight) {
+  if (!crop || !(columns > 0) || !(rows > 0) || !(boxWidth > 0) || !(boxHeight > 0)) return null;
+  const left = crop.left - 1;
+  const top = crop.top - 1;
+  const cropWidth = crop.right - left;
+  const cropHeight = crop.bottom - top;
+  if (!(cropWidth > 0) || !(cropHeight > 0)) return null;
+
+  const coverageFraction = (cropWidth * cropHeight) / (columns * rows);
+  if (coverageFraction > 0.98) return null;
+
+  const scaleFull = Math.min(boxWidth / columns, boxHeight / rows);
+  const scaleCrop = Math.min(boxWidth / cropWidth, boxHeight / cropHeight);
+  const zoom = Math.max(0.1, Math.min(8, scaleCrop / scaleFull));
+
+  const cropCenterX = left + cropWidth / 2;
+  const cropCenterY = top + cropHeight / 2;
+  return {
+    zoom,
+    panX: -scaleCrop * (cropCenterX - columns / 2),
+    panY: -scaleCrop * (cropCenterY - rows / 2),
+  };
+}
+
+// --- Display rules (#1030, docs/hanging-screens.md section 7) - the geometry is js/viewer/display-geometry.js's ---
+
+const VC_OPPOSITE_DIRECTION = Object.freeze({ A: "P", P: "A", R: "L", L: "R", H: "F", F: "H" });
+
+// A pane's `display` rule as the controller keeps it: {orient?, align?, size?} (a copy), or null for nothing usable.
+function vcNormalizeDisplayRule(rule) {
+  if (!rule || typeof rule !== "object" || Array.isArray(rule)) return null;
+  const out = {};
+  if (rule.orient != null) out.orient = Array.isArray(rule.orient) ? rule.orient.slice() : rule.orient;
+  if (rule.align != null) out.align = Array.isArray(rule.align) ? rule.align.slice() : [rule.align];
+  if (rule.size === "fit" || rule.size === "group" || rule.size === "true") out.size = rule.size;
+  return Object.keys(out).length ? out : null;
+}
+
+// [toRight, toBottom] main letters of a direction pair ("P\\L", ["P", "L"]) or null - the rule's own `orient`.
+function vcDirectionPair(raw) {
+  const parts = Array.isArray(raw) ? (raw.length === 1 ? String(raw[0]).split("\\") : raw) : String(raw == null ? "" : raw).split("\\");
+  if (parts.length !== 2) return null;
+  const letters = parts.map((p) => String(p == null ? "" : p).trim().toUpperCase().charAt(0));
+  return letters.every((l) => VC_OPPOSITE_DIRECTION[l]) ? letters : null;
+}
+
+// The screen sides ("left" | "right" | "top" | "bottom") a rule's `align` directions end up on: the rule's `orient`
+// says which patient direction points right and down, so this needs no image.
+function vcDisplayAlignedSides(rule) {
+  const orient = rule && rule.orient ? vcDirectionPair(rule.orient) : null;
+  if (!orient || !rule.align) return [];
+  const sides = [];
+  for (const raw of rule.align) {
+    const d = String(raw == null ? "" : raw).trim().toUpperCase().charAt(0);
+    const side = d === orient[0] ? "right" : d === VC_OPPOSITE_DIRECTION[orient[0]] ? "left"
+      : d === orient[1] ? "bottom" : d === VC_OPPOSITE_DIRECTION[orient[1]] ? "top" : null;
+    if (side && !sides.includes(side)) sides.push(side);
+  }
+  return sides;
+}
+
+// Which side of the STORED raster (the server render is never flipped or rotated: that is CSS) holds the image edge
+// in the rule's first align direction - the tissue box's alignEdge. Null without orientation or align.
+function vcRasterAlignEdge(metadata, frameIndex, rule) {
+  if (typeof SBDisplayGeometry === "undefined" || !rule || !rule.align || !rule.align.length) return null;
+  const stored = SBDisplayGeometry.patientOrientation(metadata, frameIndex, rule.orient);
+  const d = String(rule.align[0] == null ? "" : rule.align[0]).trim().toUpperCase().charAt(0);
+  if (!stored || !VC_OPPOSITE_DIRECTION[d]) return null;
+  if (d === stored[0]) return "right";
+  if (d === VC_OPPOSITE_DIRECTION[stored[0]]) return "left";
+  if (d === stored[1]) return "bottom";
+  if (d === VC_OPPOSITE_DIRECTION[stored[1]]) return "top";
+  return null;
+}
+
+// A screen vector through a view's flip then rotation (applyViewerImageState's order) - a PR crop's pan is computed
+// for the unoriented image, so an oriented pane turns it the same way as the image.
+function vcOrientVector([x, y], { rotation = 0, flipH = false, flipV = false }) {
+  const fx = flipH ? -x : x;
+  const fy = flipV ? -y : y;
+  const rad = (Number(rotation) * Math.PI) / 180;
+  const cos = Math.round(Math.cos(rad));
+  const sin = Math.round(Math.sin(rad));
+  return [fx * cos - fy * sin, fx * sin + fy * cos];
+}
+
+// The breast (tissue) bounding box of an image in image pixels, from a server render (`{blob}` or `{url}`, a blob:
+// URL of this realm): drawn into a canvas of at most 256 px, SBDisplayGeometry.tissueBoundingBox, scaled to
+// columns x rows. Never throws: any failure is null (the whole image is used).
+async function vcComputeTissueBox(source, columns, rows, alignEdge) {
+  try {
+    if (typeof SBDisplayGeometry === "undefined" || typeof createImageBitmap !== "function") return null;
+    const blob = source.blob || (await (await fetch(source.url)).blob());
+    const bitmap = await createImageBitmap(blob);
+    const scale = Math.min(1, 256 / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    let canvas;
+    if (typeof OffscreenCanvas !== "undefined") {
+      canvas = new OffscreenCanvas(width, height);
+    } else {
+      canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+    }
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    if (typeof bitmap.close === "function") bitmap.close();
+    const box = SBDisplayGeometry.tissueBoundingBox(ctx.getImageData(0, 0, width, height), { alignEdge });
+    return box ? SBDisplayGeometry.scaleBox(box, width, height, columns, rows) : null;
+  } catch (error) {
+    console.warn("[viewer] tissue box", error && error.message ? error.message : error);
+    return null;
+  }
+}
+
+const VC_SVG_NS = "http://www.w3.org/2000/svg";
+
+// --- DICOM Structured Report (SR) pure rendering helpers ---
+
+function vcGetSrCodeMeaning(codeSequence) {
+  if (Array.isArray(codeSequence) && codeSequence[0]) {
+    return codeSequence[0].CodeMeaning || codeSequence[0].CodeValue || null;
+  }
+  return null;
+}
+
+function vcGetSrConceptLabel(node) {
+  return node ? vcGetSrCodeMeaning(node.ConceptNameCodeSequence) : null;
+}
+
+function vcFormatSrDateTime(value) {
+  const str = String(value == null ? "" : value).trim();
+  const match = str.match(/^(\d{4})(\d{2})(\d{2})(\d{2})?(\d{2})?(\d{2})?/);
+  if (!match) return str || null;
+  const [, y, mo, d, h, mi, s] = match;
+  let out = `${y}-${mo}-${d}`;
+  if (h != null) out += ` ${h}:${mi || "00"}:${s || "00"}`;
+  return out;
+}
+
+function vcFormatSrDate(value) {
+  const str = String(value == null ? "" : value).trim();
+  const match = str.match(/^(\d{4})(\d{2})(\d{2})$/);
+  if (!match) return str || null;
+  return `${match[1]}-${match[2]}-${match[3]}`;
+}
+
+function vcFormatSrNodeValue(node) {
+  switch (node.ValueType) {
+    case "TEXT":
+      return node.TextValue != null ? String(node.TextValue) : null;
+    case "CODE":
+      return vcGetSrCodeMeaning(node.ConceptCodeSequence);
+    case "NUM": {
+      const measured = Array.isArray(node.MeasuredValueSequence) ? node.MeasuredValueSequence[0] : null;
+      if (!measured || measured.NumericValue == null) return null;
+      const unit = vcGetSrCodeMeaning(measured.MeasurementUnitsCodeSequence);
+      return unit ? `${measured.NumericValue} ${unit}` : String(measured.NumericValue);
+    }
+    case "DATETIME":
+      return vcFormatSrDateTime(node.DateTime);
+    case "DATE":
+      return vcFormatSrDate(node.Date);
+    case "TIME":
+      return node.Time != null ? String(node.Time) : null;
+    case "UIDREF":
+      return node.UID != null ? String(node.UID) : null;
+    case "PNAME": {
+      const pn = node.PersonName;
+      if (pn == null) return null;
+      return typeof pn === "string" ? pn : (pn.Alphabetic || JSON.stringify(pn));
+    }
+    case "IMAGE": {
+      const ref = Array.isArray(node.ReferencedSOPSequence) ? node.ReferencedSOPSequence[0] : null;
+      return ref ? (ref.ReferencedSOPInstanceUID || null) : null;
+    }
+    default:
+      return null;
+  }
+}
+
+function vcRenderSrNodeHtml(node, depth) {
+  if (!node || typeof node !== "object") return "";
+  const label = vcGetSrConceptLabel(node);
+  const children = Array.isArray(node.ContentSequence) ? node.ContentSequence : [];
+  const childrenHtml = children.map((child) => vcRenderSrNodeHtml(child, depth + 1)).join("");
+
+  if (node.ValueType === "CONTAINER") {
+    return `
+      <div class="sr-node sr-node-container">
+        <div class="sr-node-title">${escapeHtml(label || "Section")}</div>
+        <div class="sr-node-children">${childrenHtml}</div>
+      </div>
+    `;
+  }
+
+  const value = vcFormatSrNodeValue(node);
+  let valueHtml = value != null
+    ? escapeHtml(value)
+    : `<span class="sr-node-empty">&mdash;</span>`;
+
+  if (node.ValueType === "IMAGE" && value) {
+    valueHtml = `<a href="#" class="sr-image-link" data-sop-instance-uid="${escapeHtml(value)}">${escapeHtml(value)}</a>`;
+  }
+
+  return `
+    <div class="sr-node sr-node-leaf">
+      ${label ? `<span class="sr-node-label">${escapeHtml(label)}:</span> ` : ""}<span class="sr-node-value">${valueHtml}</span>
+      ${childrenHtml ? `<div class="sr-node-children">${childrenHtml}</div>` : ""}
+    </div>
+  `;
+}
+
+function vcRenderSrDocument(instance) {
+  const title = vcGetSrConceptLabel(instance) || "Structured Report";
+  const metaParts = [];
+  if (instance.CompletionFlag) metaParts.push(`Completion: ${instance.CompletionFlag}`);
+  if (instance.VerificationFlag) metaParts.push(`Verification: ${instance.VerificationFlag}`);
+  if (instance.ContentDate) metaParts.push(`Content Date: ${vcFormatSrDate(instance.ContentDate)}`);
+  if (instance.AccessionNumber) metaParts.push(`Accession: ${instance.AccessionNumber}`);
+
+  const rootChildren = Array.isArray(instance.ContentSequence) ? instance.ContentSequence : [];
+  const bodyHtml = rootChildren.map((child) => vcRenderSrNodeHtml(child, 0)).join("")
+    || "<div class='sr-empty'>No structured content available.</div>";
+
+  return `
+    <div class="sr-report">
+      <div class="sr-report-title">${escapeHtml(title)}</div>
+      ${metaParts.length ? `<div class="sr-report-meta">${escapeHtml(metaParts.join(" · "))}</div>` : ""}
+      <div class="sr-report-body">${bodyHtml}</div>
+    </div>
+  `;
+}
+
+// --- Key Object Selection (KOS) pure reference-collection helpers ---
+// (image-reference collection itself - collectSrImageReferences - now lives in study-store.js,
+// shared with series-panel.js's KOS thumbnail resolution)
+
+function vcCollectSrTextItems(nodes, out) {
+  if (!Array.isArray(nodes)) return;
+  for (const node of nodes) {
+    if (!node || typeof node !== "object") continue;
+    if (node.ValueType === "TEXT" && node.TextValue) {
+      out.push({ label: vcGetSrConceptLabel(node), value: String(node.TextValue) });
+    }
+    if (Array.isArray(node.ContentSequence)) {
+      vcCollectSrTextItems(node.ContentSequence, out);
+    }
+  }
+}
+
+// Debounce for the settle-triggered background GPU upgrade (see _scheduleGpuUpgrade) - a rapid
+// continuous scroll never fires a single upgrade attempt until navigation actually stops, so the
+// fast server-side path (below) is the only thing paying a cost per scroll tick. Mirrors
+// mpr-controller.js's own MPR_IDLE_SETTLE_MS in spirit, kept separate since the two paths' costs
+// differ (a single-frame texture fetch vs. a whole-volume one).
+const GPU_UPGRADE_SETTLE_MS = 400;
+
+// Texture-first (#866): a freshly opened series whose lossless texture render-server already holds
+// (studies.metadata's heldTextures) is drawn from it, skipping the lossy JPEG first paint - but only
+// a texture small enough to arrive about as fast as that JPEG would, and if it hasn't landed after
+// TEXTURE_FIRST_WAIT_MS the JPEG paints after all while the texture keeps coming. Server-warm first
+// image was 1.0 s p50 against 0.6 s local-warm.
+const TEXTURE_FIRST_MAX_BYTES = 24 * 1024 * 1024;
+const TEXTURE_FIRST_WAIT_MS = 1200;
+
+// Vertical pixels of click-drag movement, in Scroll tool mode, that equal one wheel "tick" -
+// see ViewportController._wireEvents' "scroll" dragState handling. Tuned to feel similar to a
+// single mouse-wheel notch rather than 1:1 with pixels, which would blow through an entire
+// stack on a short drag.
+const SCROLL_DRAG_PIXELS_PER_STEP = 15;
+
+// ---- ViewportController ----
+
+class ViewportController {
+  constructor({ index, studyStore, source, template, container, onSelectionChanged, onActivate, onInteraction, paneLink }) {
+    this.index = index;
+    this.studyStore = studyStore;
+    // The StudySource (study-source.js, #1511) every render-server request of this pane goes through.
+    this.source = source;
+    this.onSelectionChanged = onSelectionChanged || (() => {});
+    this.onActivate = onActivate || (() => {});
+    // Cross-pane linking (issue #369, see pane-link-controller.js) - fired via
+    // _notifyLinkInteraction() at this pane's own natural "the user just changed something"
+    // points. _applyingLinkedUpdate is set around every applyLinked*() call (PaneLinkController's
+    // own _guardApply) so applying a linked update to THIS pane never itself re-broadcasts.
+    this.onInteraction = onInteraction || (() => {});
+    this._applyingLinkedUpdate = false;
+    // The grid-wide PaneLinkController instance (shared reference, not owned here) - the
+    // Crosshair tool reads its own .enabled to decide whether clicking would actually DO
+    // anything (see _updateCrosshairToolButton); everything else about linking is driven the
+    // other way, via onInteraction above.
+    this.paneLink = paneLink || null;
+
+    // Whether this pane is the one the single shared toolbar currently drives - set by
+    // ViewportGrid via setActive(). Every method that paints the shared toolbar checks this
+    // first; internal state (below) always stays correct regardless, so switching which pane
+    // is active repaints the toolbar faithfully via paintToolbar().
+    this.isActivePane = false;
+
+    // Whether the reader put this pane's series here (a drop or a thumbnail click, set by
+    // ViewportGrid.activateSeriesInPane as soon as they ask), as opposed to a hanging protocol (#370).
+    this.userAssigned = false;
+    // The message of a pane reserved by showReserved(), else null.
+    this._reservedMessage = null;
+
+    this.studyEntry = null;
+    this.seriesIndex = -1;
+    this.selectedSeries = null;
+    this.selectedSeriesImageIndex = 0;
+    this.selectedFrameIndex = 0;
+    this.viewerToolMode = "browse";
+    this.viewerImageState = {
+      zoom: 1, panX: 0, panY: 0, window: 1, level: 0.5,
+      rotation: 0, flipH: false, flipV: false, invert: false,
+    };
+    // Display rule of a hanging protocol pane (#1030, docs/hanging-screens.md section 7; see "Display rules" below):
+    // the rule in force for this pane's series, or null. _pendingDisplayRule is what setDisplayRule() left for the
+    // next series selection (undefined: none). displayOverridden: the reader has zoomed/panned/rotated/flipped this
+    // pane since the rule was applied, so it is not re-applied until the next series or a Reset.
+    this.displayRule = null;
+    this._pendingDisplayRule = undefined;
+    this.displayOverridden = false;
+    // CSS px per mm of the grid's `size: "group"` members (ViewportGrid._refreshDisplay), or null.
+    this.displayGroupScale = null;
+    // The view the rule last produced ({zoom, panX, panY, rotation, flipH, flipV}) and its notes, the image
+    // (`sop:frame`) and pane size (`WxH`) it was computed for.
+    this._displayView = null;
+    this._displayNotes = [];
+    this._displayImageKey = null;
+    this._displaySizeKey = null;
+    // Set by applyPresentationStateVisualsForCurrentImage when it has just written a PR crop's (unoriented) pan.
+    this._cropJustApplied = false;
+    // Grid hooks (ViewportGrid._createController): the shared tissue-box cache (`sop:frame` -> box | null; undefined
+    // while computing), the screen calibration of this pane's surface (mm per CSS px or null), and "my display
+    // input changed" (the group scale and the back-to-back joins are recomputed).
+    this.displayTissueBoxes = null;
+    this.getScreenCalibration = null;
+    this.onDisplayChanged = null;
+    this.currentRenderedImageSrc = "";
+    this.currentRenderedMimeType = "";
+    this.dragState = null;
+    // rAF-throttle guard for the hover pixel/voxel probe (issue #365) - see _wireEvents' own
+    // mousemove-probe handler.
+    this._probeRafPending = false;
+    this.currentWindowCenter = null;
+    this.currentWindowWidth = null;
+    this.overlayIndexOverride = undefined;
+    this.overlayOverrideSopInstanceUID = null;
+    this.latestOverlays = [];
+    this._lastSelectedOverlayIndex = null;
+    this.windowLevelPresets = [];
+    this.windowLevelPresetActiveIndex = 0;
+    this.windowLevelPresetSopInstanceUID = null;
+    this.windowLevelPanelOpen = false;
+    this.zoomPanelOpen = false;
+    this.mprPanelOpen = false;
+    this.zoomBounds = { min: 0.25, max: 3 };
+    this.seriesWindowLevelOverride = null;
+    this.seriesWindowLevelOverrideSeriesUid = null;
+    // Auto W/L mode (see selectWindowLevelPreset): sticky across images/series in this pane until
+    // the user picks a preset/Default or drags W/L. Windows are computed per image (a series can
+    // mix value ranges), cached by `${sopInstanceUID}:${frameIndex}`.
+    this.autoWindowLevelActive = false;
+    this._autoWindowCache = new Map();
+    this.selectedPresentationStateSopUid = null;
+    this.activePresentationStatePlan = null;
+    // Which seriesList index the active plan was built for - _selectSeriesIndex clears the plan
+    // when navigating to any other index (see its own top-of-function guard), so a stale plan
+    // never gets applied to the wrong series' images.
+    this.activePresentationStateSeriesIndex = null;
+    this.activePresentationStateLabel = null;
+    this.activePresentationStateWarmedSeriesIds = []; // seriesList ids (one per split part)
+    this.pendingPresentationStateCropApply = false;
+    // The displayed-area crop last applied as the zoom/pan baseline (as "l,t,r,b"), so scrolling
+    // within a presentation group re-applies only when the next image's own crop differs.
+    this.appliedPresentationStateCropKey = null;
+    // Which "container" instance (a PDF/SR/KOS/PR document - see _containerInstanceKindAndList)
+    // within the current series is active, for series whose Instance level isn't just "the Nth
+    // real image" - those already have their own index (selectedSeriesImageIndex). Reset to 0
+    // whenever _selectSeriesIndex switches series.
+    this.activeContainerInstanceIndex = 0;
+    this.playbackTimer = null;
+    this.playbackRenderInFlight = false;
+    this.playbackFps = 15;
+    this._resizeTimer = null;
+    this._resizeObserver = null;
+    // `${sopInstanceUID}:${frameIndex}` of whatever's currently uploaded into
+    // mprController.gpuRenderer's 2D frame texture, or null - lets
+    // _renderCurrentSeriesImageViaGpu tell "window/level changed on the same image" (redraw only,
+    // no network) apart from "a different image is now selected" (needs a fresh texture fetch).
+    this._gpuFrameTextureKey = null;
+    // "instance:<sopUID>" or "series:<seriesUID>" of whatever's currently uploaded into
+    // mprController.gpuRenderer's stack texture array, or null - same "redraw vs. re-fetch"
+    // distinction _gpuFrameTextureKey makes, for the frame-stack tier (see
+    // _performFrameStackUpgrade/_resolveStackLayerIfResident).
+    this._stackTextureKey = null;
+    // Set true by clearViewport() (the one reliable "a genuinely new series was just selected"
+    // hook) - consumed by the first successful server-side render landing in
+    // renderCurrentSeriesImage to fire the background GPU upgrade IMMEDIATELY instead of on the
+    // usual settle timer. The settle debounce exists to damp rapid SCROLLING; it has no reason
+    // to also delay the very first paint of a series the user just chose to open, especially now
+    // that a whole-series volume/stack upgrade benefits every image in it equally (see
+    // isCurrentSeriesSelection), not just whichever one happened to be selected when it fired.
+    this._freshSeriesSelection = false;
+    // A texture-first load (#866, _renderTextureFirst) still in flight after its wait ran out:
+    // {key: "<sop>:<frame>", promise -> drawn}. The lossy render's upgrade waits for it.
+    this._textureFirstAttempt = null;
+    // stackKey of a frame-stack fetch/upload CURRENTLY in flight, or null - see
+    // _performFrameStackUpgrade's own comment on why this is a separate guard from
+    // _stackTextureKey (which only reflects "already landed", not "already being fetched").
+    this._stackUpgradeInFlightKey = null;
+    // "server" or "client" (or null, nothing rendered yet) - the `mode` of the most recent
+    // classifyDisplayQuality call (js/utils.js), tracked here (not re-derived) so
+    // isWindowLevelToolAvailable() can gate on it without a display-text string match - see that
+    // method's own doc for why server mode disables Window/Level. Kept in sync by
+    // updateQualityHud, the one place every quality-badge update already funnels through.
+    this._currentDisplayMode = null;
+    this._eventNamespace = `.vp${index}-${Math.random().toString(36).slice(2)}`;
+    // The pane's own document/window (#679): its container may live in another same-origin window
+    // (a secondary-screen surface sharing this realm). Whatever depends on where the pane is shown
+    // - drag listeners, rAF, ResizeObserver, timers, computed style, devicePixelRatio, new nodes -
+    // comes from there: events, frames and resizes happen in that window, and its timers are not
+    // throttled when only this page is hidden. Plain document/window for a pane on this page.
+    this.doc = container.ownerDocument || document;
+    this.win = this.doc.defaultView || window;
+
+    const fragment = template.content.cloneNode(true);
+    this.$root = $(fragment).find(".viewport-pane");
+    $(container).append(this.$root);
+    this._defaultPlaceholderText = this.$root.find(".viewer-placeholder").text();
+
+    // MPR (Multiplanar Reformation): plane state/interaction lives in its own composed class
+    // (mpr-controller.js) rather than folded into this already-large one - see that file's own
+    // header comment. The orientation-cube widget is purely visual/interactive and only ever
+    // relevant while mprController.active, but is created unconditionally here (hidden by
+    // default) like every other per-pane HUD element.
+    this.mprController = new MprController(this);
+    this.orientationCube = new OrientationCube(this.$root.find(".viewport-orientation-cube")[0]);
+    this.orientationCube.onDragRotate = (deltaX, deltaY) => this.mprController.handleDragMove(deltaX, deltaY);
+
+    // Measurements and annotations (#364, js/viewer/measurements.js): an SVG overlay in pane pixels, records in
+    // the StudyStore. Optional so a page without measurements.js still works.
+    this.measurePanelOpen = false;
+    this.measureOverlay = typeof SBMeasurements !== "undefined" ? new SBMeasurements.MeasurementOverlay(this) : null;
+
+    this._wireEvents();
+    this._resizeObserver = new this.win.ResizeObserver((entries) => {
+      // A pane hidden behind a maximized one (#1002) has no size: nothing to render until it shows again,
+      // which is another resize.
+      const rect = entries && entries[0] && entries[0].contentRect;
+      if (rect && (rect.width === 0 || rect.height === 0)) return;
+      if (this._isPdfShown()) this._pdfView.relayout();
+      this.scheduleViewportRender();
+      this._renderMeasurements();
+    });
+    this._resizeObserver.observe(this.$root.find(".viewport-area")[0]);
+
+    this.clearViewport({ resetImageCache: false });
+  }
+
+  // ---- Public surface (used by ViewportGrid) ----
+
+  setActive(isActive) {
+    this.$root.toggleClass("active", !!isActive);
+    this.isActivePane = !!isActive;
+    if (this.isActivePane) this.paintToolbar();
+  }
+
+  // Full repaint of the single shared toolbar/tool-settings row from this pane's current
+  // internal state - called by setActive() when this pane becomes active, so switching which
+  // pane the toolbar drives always shows that pane's real tool mode/zoom/W-L/overlays, not
+  // whatever the previous pane last left behind.
+  paintToolbar() {
+    if (!this.isActivePane) return;
+    this._syncToolbarForToolMode();
+    this.updateWindowLevelPresetToolbar();
+    this.updateOverlayToolbar(this.latestOverlays, this._lastSelectedOverlayIndex);
+    this.updateViewerToolControls();
+    this.updateNavToolbar();
+  }
+
+  // Enables/disables the shared toolbar's Series/Instance/Frame stepper buttons (#btn-nav-group
+  // in viewer.html) to reflect whether there's actually somewhere to go at each level for the
+  // CURRENT selection - e.g. "next Instance" stays disabled on a series with only one image, or
+  // "next Series" on the last series in the study. Unlike most of the rest of the toolbar (which
+  // shows/hides by content kind), these buttons are always relevant enough to stay visible and
+  // just gray out - mirrors navigateSeries/navigateInstance/navigateSelectedImageFrames's own
+  // bounds checks exactly, so a button is enabled if and only if clicking it would actually move.
+  updateNavToolbar() {
+    if (!this.isActivePane) return;
+
+    const seriesCount = this.studyEntry ? this.studyEntry.seriesList.length : 0;
+    $("#btn-nav-series-prev").prop("disabled", this.seriesIndex <= 0);
+    $("#btn-nav-series-next").prop("disabled", this.seriesIndex < 0 || this.seriesIndex >= seriesCount - 1);
+
+    // Mirrors navigateInstance's own routing: a plain image series pages through real images,
+    // everything else (including a KOS/PR pseudo-series, even while its resolved images are what
+    // this pane is currently showing) pages through _containerInstanceKindAndList's instances.
+    const isReferencePseudoSeries = !!(this.selectedSeries && (this.selectedSeries.isKosReference || this.selectedSeries.isPresentationStateReference));
+    let instanceIndex = -1;
+    let instanceCount = 0;
+    if (this.isImageSelectionActive() && !isReferencePseudoSeries) {
+      instanceCount = getSeriesImageInstances(this.selectedSeries).length;
+      instanceIndex = this.selectedSeriesImageIndex;
+    } else {
+      const info = this._containerInstanceKindAndList();
+      if (info) {
+        instanceCount = info.instances.length;
+        instanceIndex = this.activeContainerInstanceIndex;
+      }
+    }
+    $("#btn-nav-instance-prev").prop("disabled", instanceIndex <= 0);
+    $("#btn-nav-instance-next").prop("disabled", instanceIndex < 0 || instanceIndex >= instanceCount - 1);
+
+    const frameCount = this.getSelectedImageFrameCount();
+    $("#btn-nav-frame-prev").prop("disabled", frameCount <= 1 || this.selectedFrameIndex <= 0);
+    $("#btn-nav-frame-next").prop("disabled", frameCount <= 1 || this.selectedFrameIndex >= frameCount - 1);
+  }
+
+  getViewportSize() {
+    const node = this.$root.find(".viewport-area")[0];
+    const rect = node.getBoundingClientRect();
+    return {
+      width: Math.max(Math.floor(rect.width), 256),
+      height: Math.max(Math.floor(rect.height), 256),
+    };
+  }
+
+  // Points this pane at a (possibly different) study and shows one of its series. The
+  // StudyEntry itself is owned by StudyStore and shared with the series accordion / other
+  // panes - nothing here re-fetches or rebuilds series data.
+  async loadStudySeries(studyEntry, seriesIndex) {
+    this.clearReserved();
+    if (this._loadFailureShown) {
+      this._loadFailureShown = false;
+      this.$root.find(".viewer-placeholder").text(this._defaultPlaceholderText);
+      if (typeof setStatusText === "function" && $("#status-text").text() === this._loadFailureMessage) setStatusText("");
+    }
+    this.studyEntry = studyEntry;
+    this.selectedPresentationStateSopUid = null;
+    this.activePresentationStatePlan = null;
+    this.activePresentationStateSeriesIndex = null;
+    this.activePresentationStateLabel = null;
+    await this._selectSeriesIndex(seriesIndex);
+  }
+
+  // Holds this pane for a series still to come (#370: a hanging protocol's prior, "Looking for prior..."): no series,
+  // the message in the pane's placeholder. Whatever the pane showed is gone, and it no longer counts as the reader's.
+  // Any loadStudySeries ends it. Work still in flight for a previous series sees it is no longer selected and stops.
+  showReserved(message) {
+    if (this.destroyed) return;
+    const hadSeries = !!this.studyEntry;
+    if (this._fusion) this._fusion.onBaseSeriesChanged(); // #368
+    this.studyEntry = null;
+    this.seriesIndex = -1;
+    this.selectedSeries = null;
+    this.selectedSeriesImageIndex = 0;
+    this.selectedFrameIndex = 0;
+    this.activeContainerInstanceIndex = 0;
+    this.selectedPresentationStateSopUid = null;
+    this.activePresentationStatePlan = null;
+    this.activePresentationStateSeriesIndex = null;
+    this.activePresentationStateLabel = null;
+    this._pendingDisplayRule = undefined;
+    this._setDisplayRuleNow(null);
+    this.clearViewport({ resetImageCache: false });
+    this.userAssigned = false;
+    this._reservedMessage = String(message == null ? "" : message);
+    this.$root.find(".viewer-placeholder").text(this._reservedMessage).show();
+    if (hadSeries) this.onSelectionChanged();
+  }
+
+  clearReserved() {
+    if (this._reservedMessage == null) return;
+    this._reservedMessage = null;
+    this.$root.find(".viewer-placeholder").text(this._defaultPlaceholderText);
+  }
+
+  // A series this pane could not show (the local viewer's video or over-size file, #1518): a plain message in the pane's
+  // placeholder, until the next series loads here.
+  showLoadFailure(message) {
+    if (this.destroyed) return;
+    this._loadFailureShown = true;
+    this._loadFailureMessage = String(message == null ? "" : message);
+    this.$root.find(".viewer-placeholder").text(this._loadFailureMessage).show();
+  }
+
+  get isReserved() {
+    return this._reservedMessage != null;
+  }
+
+  get reservedMessage() {
+    return this._reservedMessage;
+  }
+
+  destroy() {
+    // Async render work still in flight for this pane (a GPU upload, #706) checks this and stops quietly.
+    this.destroyed = true;
+    if (this._resizeObserver) this._resizeObserver.disconnect();
+    if (this._gpuUpgradeTimer) {
+      this.win.clearTimeout(this._gpuUpgradeTimer);
+      this._gpuUpgradeTimer = null;
+    }
+    this.stopMultiframePlayback();
+    if (this._pdfView) this._pdfView.close();
+    if (this._fusion) this._fusion.destroy(); // #368: the overlay volume's renderer
+    // Releases this pane's GPU textures (its holds on the window's shared ones, #434) and, with one
+    // context per pane (?gpuShared=0), the WebGL2 context - browsers cap the number of live contexts
+    // a page may hold, so it is freed deterministically on pane teardown, not by garbage collection.
+    if (this.mprController) this.mprController.disposeGpuRenderer();
+    if (this.measureOverlay) this.measureOverlay.destroy();
+    $(this.win).off(this._eventNamespace);
+    if (this.orientationCube) this.orientationCube.destroy();
+    this.$root.remove();
+  }
+
+  // ---- Per-pane HUD (corner/edge overlay identifying what this pane is showing) ----
+  // Unlike the shared toolbar, every HUD element is per-pane and always kept up to date
+  // regardless of isActivePane - it's what makes a specific viewport identifiable when several
+  // are on screen at once, not shared chrome that only makes sense for "the" active pane.
+
+  _setHud(title, subtitle) {
+    this.$root.find(".hud-title").text(title || "");
+    this._setImageLineMenu(null);
+    this.$root.find(".hud-subtitle").text(subtitle || "");
+    this.$root.find(".viewport-hud-top-left").toggleClass("has-content", !!(title || subtitle));
+  }
+
+  // Radiologist-facing lossy/lossless indicator (top-right corner, alongside the reset-view
+  // button) - see js/utils.js's classifyDisplayQuality for how `status` is derived. `null` hides
+  // it (non-image content - PDF/SR/placeholder - or a pane with nothing selected yet).
+  // paintSource ("server" | "memory" | "opfs"; GPU paints leave it unset) is only for viewer
+  // metrics - where the image just painted came from.
+  updateQualityHud(status, { paintSource } = {}) {
+    this._reportPaintToMetrics(status, paintSource);
+    const el = this.$root.find(".hud-quality");
+    const nextMode = status ? status.mode : null;
+    const modeChanged = nextMode !== this._currentDisplayMode;
+    this._currentDisplayMode = nextMode;
+    if (!status) {
+      el.hide();
+    } else {
+      el.text(status.text)
+        .attr("title", status.title || "")
+        .removeClass("hud-quality-lossless hud-quality-lossy")
+        .addClass(status.className)
+        .show();
+    }
+    // Window/Level availability depends on display mode (see isWindowLevelToolAvailable) - a
+    // silent background GPU upgrade landing (server -> client) must re-enable the button without
+    // waiting for the next full render's own toolbar sync, since a background upgrade's own
+    // finishRenderUi is a deliberate no-op (see _performGpuUpgrade's doc on why).
+    if (modeChanged) this._syncToolbarForToolMode();
+    // Every GPU-tier landing (fast path or background upgrade) passes through here - the point
+    // where Auto W/L first has raw pixels to compute from for the image now on screen.
+    if (status && status.mode === "client") this._maybeApplyAutoWindowLevel();
+    // A paint (or a GPU upgrade landing) is when another image's measurements show, and when ROI statistics
+    // become computable from the now-resident texture.
+    this._renderMeasurements();
+  }
+
+  _renderMeasurements() {
+    if (this.measureOverlay) this.measureOverlay.render();
+  }
+
+  _autoWindowCacheKey(selected) {
+    return `${selected.sopInstanceUID}:${this.selectedFrameIndex}`;
+  }
+
+  // Computes (once per image) and applies the Auto window for whatever GPU texture is on screen.
+  // Deferred a microtask so it never re-enters the render call that is reporting the landing;
+  // the re-render finds the cached window and so does not loop.
+  _maybeApplyAutoWindowLevel() {
+    if (!this.autoWindowLevelActive || this.mprController.active) return;
+    const selected = this.getSelectedImageInstance();
+    if (!selected || this._autoWindowCache.has(this._autoWindowCacheKey(selected))) return;
+    const source = this._resolveGpuProbeSource();
+    const autoWindow = source ? source.renderer.computeAutoWindow(source) : null;
+    if (!autoWindow) return;
+    this._autoWindowCache.set(this._autoWindowCacheKey(selected), autoWindow);
+    Promise.resolve().then(() => {
+      if (!this.autoWindowLevelActive) return;
+      this.renderCurrentSeriesImage().catch((error) => {
+        console.error(error);
+        setStatusText(error.message || "Auto Window/Level failed");
+      });
+    });
+  }
+
+  // Window/Level and zoom-factor readouts (bottom-left/bottom-right corners).
+  _updateHudReadouts(nativeInfo) {
+    // 3D (#1073): the zoom is the camera's, so the readout always comes from it.
+    if (nativeInfo == null && this._isVolumeRendering()) nativeInfo = this.getNativeZoomInfo();
+    const hasImage = this.isImageSelectionActive();
+    if (hasImage) {
+      const zoomPercent = Math.round(this.zoomToNativePercent(this.viewerImageState.zoom, nativeInfo));
+      this.$root.find(".hud-zoom").text(`${zoomPercent}%`);
+    } else {
+      this.$root.find(".hud-zoom").text("");
+    }
+    this.$root.find(".viewport-hud-bottom-right").toggleClass("has-content", hasImage);
+
+    const hasWindowLevel = this.currentWindowCenter != null && this.currentWindowWidth != null;
+    if (hasWindowLevel) {
+      this.$root.find(".hud-windowlevel").text(`WL ${Math.round(this.currentWindowCenter)} / WW ${Math.round(this.currentWindowWidth)}`);
+    } else {
+      this.$root.find(".hud-windowlevel").text("");
+    }
+    this.$root.find(".viewport-hud-bottom-left").toggleClass("has-content", hasWindowLevel);
+  }
+
+  // Orientation markers (top/right/bottom/left edges) derived from the selected instance's
+  // ImageOrientationPatient plus this pane's own rotation/flip - see vcComputeOrientationLabels.
+  _updateOrientationHud() {
+    let labels;
+    if (this.mprController && this.mprController.active) {
+      labels = this.mprController.getOrientationLabels();
+    } else {
+      const instanceMetadata = this.getSelectedInstanceMetadata();
+      const iop = instanceMetadata && instanceMetadata.ImageOrientationPatient;
+      labels = iop
+        ? vcComputeOrientationLabels(iop, this.viewerImageState.rotation, this.viewerImageState.flipH, this.viewerImageState.flipV)
+        : null;
+    }
+    this.$root.find(".hud-orientation-top").text(labels ? labels.top : "");
+    this.$root.find(".hud-orientation-right").text(labels ? labels.right : "");
+    this.$root.find(".hud-orientation-bottom").text(labels ? labels.bottom : "");
+    this.$root.find(".hud-orientation-left").text(labels ? labels.left : "");
+  }
+
+  // MPR-mode replacement for the top-left HUD subtitle: "Image 1/140" (renderCurrentSeriesImage's
+  // own subtitle, left over from before MPR was activated - see that method's own _setHud call)
+  // has no meaning once reformatting is continuous rather than frame-indexed, and was never
+  // updated while scrolling/rotating - a stale, misleading readout. Shows the current view name
+  // and where the plane sits within the volume along its own normal instead - see
+  // MprController.getDepthPosition. Called from every MPR interaction that moves or reorients the
+  // plane (setView/rotate/handleWheel), not just once at activation.
+  //
+  // #1396: the line also says the pane's MPR / 3D settings (slab + projection; 3D preset, shading, crop, clip) and opens
+  // their menu (ViewportContextMenu.mprHudLine / "mpr").
+  _updateMprDepthHud() {
+    if (!this.mprController || !this.mprController.active) return;
+    let line = null;
+    if (typeof ViewportContextMenu !== "undefined") {
+      line = ViewportContextMenu.mprHudLine(ViewportContextMenu.readMpr(this));
+    } else {
+      const viewLabel = { axial: "Axial", coronal: "Coronal", sagittal: "Sagittal", oblique: "Oblique", "3d": "3D" }[this.mprController.currentView] || "";
+      line = { text: viewLabel, title: "" };
+    }
+    const subtitle = line ? line.text : "";
+    this.$root.find(".hud-title").text(this.selectedSeries ? getSeriesDisplayLabel(this.selectedSeries) : "");
+    this._setImageLineMenu(line);
+    this.$root.find(".hud-subtitle").text(subtitle);
+    this.$root.find(".viewport-hud-top-left").toggleClass("has-content", !!(subtitle || this.selectedSeries));
+    // A new plane: measurements drawn on another plane hide, those on this one show.
+    this._renderMeasurements();
+  }
+
+  // The image line's menu: an MPR / 3D pane's settings ({ title } from mprHudLine), else the stack's navigation.
+  _setImageLineMenu(mprLine) {
+    const $line = this.$root.find(".hud-subtitle");
+    const menu = mprLine ? "mpr" : "navigation";
+    if ($line.attr("data-hud-menu") === menu && (!mprLine || $line.attr("title") === mprLine.title)) return;
+    $line.attr("data-hud-menu", menu);
+    $line.attr("title", mprLine ? mprLine.title : VC_IMAGE_LINE_TITLE);
+  }
+
+  // ---- Pixel/voxel value probe (issue #365) ----
+  // GPU-texture-tier only: the server-rendered JPEG/PNG fallback tier (studies.render,
+  // ctx.drawImage) ships no raw pixel data to the client at all, so there is nothing to probe
+  // there - hovering over a pane still on that tier simply shows no readout. Mirrors, in the same
+  // volume > stack > frame priority order, the exact same three "is a GPU texture already resident
+  // for what's on screen right now" checks renderCurrentSeriesImage's own fast paths use (see
+  // lines ~2230-2333) - kept independent (not shared code) since those checks are entangled with
+  // the surrounding render/upload flow in ways that would make a shared helper more confusing than
+  // three short re-checks here.
+  _resolveGpuProbeSource() {
+    const renderer = this.mprController && this.mprController.gpuRenderer;
+    if (!renderer) return null;
+    if (this.mprController.active) {
+      // A 3D pixel is a whole ray, not a voxel: no probe (#1073).
+      if (this._isVolumeRendering()) return null;
+      if (!renderer.volumeTexture || !renderer.volumeMeta) return null;
+      return { kind: "volume", renderer, meta: renderer.volumeMeta };
+    }
+    const selected = this.getSelectedImageInstance();
+    if (!selected) return null;
+    const seriesInfo = this._resolveGpuTierSeriesInfo(selected);
+    const stackLayer = this._resolveStackLayerIfResident(selected, this.selectedFrameIndex, seriesInfo);
+    if (stackLayer != null && renderer.stackTexture) {
+      return { kind: "stack", renderer, meta: renderer.stackMeta, layer: stackLayer };
+    }
+    const frameKey = `${selected.sopInstanceUID}:${this.selectedFrameIndex}`;
+    if (this._gpuFrameTextureKey === frameKey && renderer.frameTexture) {
+      return { kind: "frame", renderer, meta: renderer.frameMeta };
+    }
+    // The 2D slice drawn from the series' resident volume (drawInstanceAsPlaneFromVolume): the volume (#368).
+    const last = renderer._lastDraw;
+    if (this.mprController.isResidentVolumeFor(seriesInfo) && renderer.volumeTexture && renderer.volumeMeta && last && last.method === "drawPlane") {
+      return { kind: "volume", renderer, meta: renderer.volumeMeta };
+    }
+    return null;
+  }
+
+  _updatePixelProbe(clientX, clientY) {
+    if (!this.isImageSelectionActive()) {
+      this._hidePixelProbe();
+      return;
+    }
+    const selected = this.getSelectedImageInstance();
+    const metadata = selected && this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
+    const modality = (selected && selected.modality) || (metadata && metadata.Modality) || "";
+    const baseText = pxpProbeAtScreenPoint(this, clientX, clientY, modality, metadata);
+    // A fused overlay's value too (#368): "40 HU · PT SUVbw 3.21".
+    const overlayText = this._fusion ? this._fusion.probeSuffix(clientX, clientY) : "";
+    const text = baseText == null && !overlayText ? null : `${baseText == null ? "" : baseText}${baseText == null ? overlayText.slice(3) : overlayText}`;
+    const el = this.$root.find(".viewport-probe-value");
+    if (text == null) {
+      el.hide();
+      return;
+    }
+    el.text(text).css({ left: `${clientX}px`, top: `${clientY}px` }).show();
+  }
+
+  _hidePixelProbe() {
+    this.$root.find(".viewport-probe-value").hide();
+  }
+
+  // ---- Viewport clearing / state reset ----
+
+  clearViewport(opts = {}) {
+    const resetImageCache = !!opts.resetImageCache;
+    // A plane's basis is specific to the series it was built from - switching series (thumbnail
+    // click/drag, related-study selection, ...) always routes through here, so this is the one
+    // place that needs to guarantee MPR mode doesn't survive a series switch. Deliberately NOT
+    // mprController.deactivate() - that also kicks off a renderCurrentSeriesImage() for the OLD
+    // series/image, which is wasted work (a new one is about to be loaded) and could race with
+    // it; this replicates deactivate()'s other cleanup instead (see its own comments for why
+    // each piece matters).
+    if (this.mprController && this.mprController.active) {
+      this.mprController.active = false;
+      this.mprController._clearSettleTimer();
+      if (this.orientationCube) this.orientationCube.hide();
+      this.viewerToolMode = "scroll";
+      this.$root.find(".viewport-area").attr("data-tool-cursor", "scroll");
+      if (this.mprController._lastBlobUrl) {
+        URL.revokeObjectURL(this.mprController._lastBlobUrl);
+        this.mprController._lastBlobUrl = null;
+      }
+    }
+    this.stopMultiframePlayback();
+    this.currentRenderedImageSrc = "";
+    this.currentRenderedMimeType = "";
+    this._gpuFrameTextureKey = null;
+    this._stackTextureKey = null;
+    this._freshSeriesSelection = true;
+    this.$root.find(".viewer-image").hide();
+    this.$root.find(".viewer-gpu-canvas").hide();
+    this._hidePdfDocument();
+    this.$root.find(".viewer-sr").hide().empty();
+    this.$root.find(".viewer-kos-caption").hide().empty();
+    this.$root.find(".viewer-placeholder").show();
+    this.$root.find(".viewer-image").css({ transform: "none", filter: "none" });
+    this._setHud("", "");
+    this.updateQualityHud(null);
+    this._hidePixelProbe();
+    this.currentWindowCenter = null;
+    this.currentWindowWidth = null;
+    this.clearPresentationStateAnnotations();
+    this.setCrosshairOverlay([], null);
+    this.overlayIndexOverride = undefined;
+    this.overlayOverrideSopInstanceUID = null;
+    this.updateOverlayToolbar([], null);
+    this.windowLevelPresets = [];
+    this.windowLevelPresetActiveIndex = 0;
+    this.windowLevelPresetSopInstanceUID = null;
+    this.seriesWindowLevelOverride = null;
+    this.seriesWindowLevelOverrideSeriesUid = null;
+    this._autoWindowCache.clear();
+    this.updateWindowLevelPresetToolbar();
+    if (resetImageCache) {
+      this.studyStore.seriesImageCache = {};
+    }
+    this.setViewerToolMode("browse");
+    this.resetViewerImageState();
+  }
+
+  getDefaultFrameRateForInstance(instanceInfo) {
+    const recommended = parseDicomNumeric(instanceInfo && instanceInfo.recommendedDisplayFrameRate);
+    if (Number.isFinite(recommended) && recommended > 0) {
+      return Math.max(1, Math.min(120, recommended));
+    }
+    const cineRate = parseDicomNumeric(instanceInfo && instanceInfo.cineRate);
+    if (Number.isFinite(cineRate) && cineRate > 0) {
+      return Math.max(1, Math.min(120, cineRate));
+    }
+    const frameTimeMs = parseDicomNumeric(instanceInfo && instanceInfo.frameTime);
+    if (Number.isFinite(frameTimeMs) && frameTimeMs > 0) {
+      const fpsFromFrameTime = 1000 / frameTimeMs;
+      if (Number.isFinite(fpsFromFrameTime) && fpsFromFrameTime > 0) {
+        return Math.max(1, Math.min(120, fpsFromFrameTime));
+      }
+    }
+    return 15;
+  }
+
+  getSelectedImageInstance() {
+    if (!this.selectedSeries) return null;
+    const images = getSeriesImageInstances(this.selectedSeries);
+    if (this.selectedSeriesImageIndex < 0 || this.selectedSeriesImageIndex >= images.length) return null;
+    return images[this.selectedSeriesImageIndex] || null;
+  }
+
+  getSelectedImageFrameCount() {
+    return getFrameCountForInstance(this.getSelectedImageInstance());
+  }
+
+  applyDefaultFrameRateForSelection() {
+    const selected = this.getSelectedImageInstance();
+    this.playbackFps = this.getDefaultFrameRateForInstance(selected);
+    if (this.isActivePane) $("#multiframe-fps").val(String(Math.round(this.playbackFps)));
+  }
+
+  // Whether this pane's StudySource can do `capability` (#1511): one without can() (a test's fake) can do everything.
+  sourceCan(capability) {
+    const source = this.source;
+    return !source || typeof source.can !== "function" || source.can(capability);
+  }
+
+  // The source holds the study's files (#1535, `textureFirst`: the local viewer's WasmSource): draw the stored image
+  // from its texture first and only, no lossy render before it. Never assumed: a source without can() says no.
+  drawsStoredImageDirectly() {
+    return studySourceDrawsStoredImage(this.source);
+  }
+
+  updateMultiframeControls() {
+    if (!this.isActivePane) return;
+    const selected = this.getSelectedImageInstance();
+    const frameCount = getFrameCountForInstance(selected);
+    const isMultiframe = frameCount > 1;
+    $("#multiframe-controls").toggle(isMultiframe);
+    $("#btn-save-movie").toggle(isMultiframe && this.sourceCan("movie"));
+    $("#multiframe-frame-label").text(`Frame ${Math.min(this.selectedFrameIndex + 1, frameCount)}/${frameCount}`);
+    $("#btn-multiframe-play").toggleClass("active", !!this.playbackTimer);
+    $("#btn-multiframe-play .glyphicon")
+      .toggleClass("glyphicon-play", !this.playbackTimer)
+      .toggleClass("glyphicon-stop", !!this.playbackTimer);
+    $("#btn-multiframe-play").attr("title", this.playbackTimer ? "Stop" : "Play");
+    $("#btn-multiframe-play-label").text(this.playbackTimer ? "Stop" : "Play");
+    $("#multiframe-fps").val(String(Math.round(this.playbackFps || 15)));
+    $("#btn-multiframe-play").prop("disabled", !isMultiframe);
+    $("#multiframe-fps").prop("disabled", !isMultiframe);
+    $("#btn-save-movie").prop("disabled", !isMultiframe);
+  }
+
+  stopMultiframePlayback() {
+    if (this.playbackTimer) {
+      this.win.clearInterval(this.playbackTimer);
+      this.playbackTimer = null;
+    }
+    this.playbackRenderInFlight = false;
+    this.updateMultiframeControls();
+  }
+
+  // Cine playback's own trigger for the frame-stack background upgrade (see
+  // _performFrameStackUpgrade) - fired immediately when playback STARTS, unlike the settle-timer
+  // trigger (_scheduleGpuUpgrade) that ordinary discrete stack-scrolling uses: the playback
+  // interval never goes idle, so a settle timer would simply never fire for it. Until the stack
+  // lands, each tick keeps working exactly as today (startMultiframePlayback's own interval
+  // calls renderCurrentSeriesImage() per tick, JPEG-cache-backed) - no separate per-tick draw
+  // path is needed here, since that SAME renderCurrentSeriesImage() call already picks up a
+  // newly-resident stack automatically via its own "already-warm" fast path once this lands.
+  _triggerImmediateFrameStackUpgrade() {
+    const selected = this.getSelectedImageInstance();
+    if (!selected) return;
+    if (this._stackTextureKey === `instance:${selected.sopInstanceUID}`) return; // already resident/in flight
+    const instanceMetadata = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
+    const eligible = resolveGpuRenderMode() && !vcHasOverlayPlane(instanceMetadata) && !vcColorPassthroughEligible(instanceMetadata);
+    if (!eligible) return;
+    const sourceTransferSyntaxUid = instanceMetadata && instanceMetadata.TransferSyntaxUID;
+    this._performFrameStackUpgrade({
+      kind: "instance",
+      selected,
+      requestFrameIndex: this.selectedFrameIndex,
+      effectiveWindowCenter: this.currentWindowCenter,
+      effectiveWindowWidth: this.currentWindowWidth,
+      sourceTransferSyntaxUid,
+    }).catch((error) => {
+      console.warn("[viewer] cine frame-stack upgrade failed, staying on per-tick server render", error);
+    });
+  }
+
+  startMultiframePlayback() {
+    const frameCount = this.getSelectedImageFrameCount();
+    if (frameCount <= 1) {
+      this.stopMultiframePlayback();
+      return;
+    }
+    this.stopMultiframePlayback();
+    this._triggerImmediateFrameStackUpgrade();
+    const intervalMs = Math.max(16, Math.round(1000 / Math.max(1, this.playbackFps || 15)));
+    this.playbackTimer = this.win.setInterval(() => {
+      if (this.playbackRenderInFlight) return;
+      this.playbackRenderInFlight = true;
+      this.selectedFrameIndex = (this.selectedFrameIndex + 1) % frameCount;
+      this.renderCurrentSeriesImage()
+        .catch((error) => {
+          console.error(error);
+          this.stopMultiframePlayback();
+          setStatusText(error.message || "Multiframe playback failed");
+        })
+        .finally(() => {
+          this.playbackRenderInFlight = false;
+        });
+    }, intervalMs);
+    this.updateMultiframeControls();
+  }
+
+  toggleMultiframePlayback() {
+    if (this.playbackTimer) {
+      this.stopMultiframePlayback();
+    } else {
+      this.startMultiframePlayback();
+    }
+  }
+
+  isImageSelectionActive() {
+    return !!this.selectedSeries && getSeriesImageInstances(this.selectedSeries).length > 0;
+  }
+
+  // Scroll is only useful when there's actually more than one instance or frame to move between,
+  // including for non-displayable series (GSPS, SR, KOS, ...) that have multiple instances.
+  isScrollToolAvailable() {
+    if (!this.selectedSeries) return false;
+    if (this.isImageSelectionActive()) {
+      if (getSeriesImageInstances(this.selectedSeries).length > 1) return true;
+      return this.getSelectedImageFrameCount() > 1;
+    }
+    if (getSeriesPdfInstances(this.selectedSeries).length > 0) return false;
+    if (getSeriesSrInstances(this.selectedSeries).length > 1) return true;
+    return getSeriesOtherInstances(this.selectedSeries).length > 1;
+  }
+
+  // Cheap gate for showing the MPR toolbar button - see MprController.isSeriesEligible for what
+  // it actually checks. The authoritative per-instance geometry check runs once, in
+  // activateMpr(), not on every toolbar repaint.
+  isMprAvailable() {
+    return MprController.isMprAvailable(this.selectedSeries, (series, sop) => this.findInstanceMetadataBySop(series, sop));
+  }
+
+  // Window/Level only means something for grayscale pixel data - a true-color (RGB/YBR) or
+  // PALETTE COLOR instance has no single windowable channel (see vcIsColorImage), so the tool is
+  // hidden/unavailable for it rather than left showing a control with nothing meaningful to do.
+  // Deliberately resolves the selected instance/metadata the same way the GPU-eligibility check
+  // above does (getSelectedImageInstance() + findInstanceMetadataBySop), NOT via
+  // getSelectedInstanceMetadata() - that one indexes this.selectedSeries.instances (the
+  // series' full, unfiltered instance list) by selectedSeriesImageIndex, which is actually an
+  // index into the FILTERED image-only list (see getSelectedImageInstance) and only happens to
+  // agree with it when a series has no non-image instances interleaved among its images.
+  isWindowLevelToolAvailable() {
+    const selected = this.getSelectedImageInstance();
+    if (!selected) return false;
+    if (vcIsColorImage(this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID))) return false;
+    // Server-side ("mode: server", see classifyDisplayQuality) Window/Level means a full
+    // studies.render round trip per drag tick - too slow to be interactive. The tool stays
+    // disabled until the background GPU upgrade lands and W/L becomes a local shader-uniform
+    // redraw instead (see renderCurrentSeriesImage's single-frame/stack/volume tiers) -
+    // _currentDisplayMode is kept in sync by updateQualityHud, which also re-syncs the toolbar
+    // the moment that upgrade lands so this doesn't wait for the next full render.
+    return this._currentDisplayMode !== "server";
+  }
+
+  // See vcGetWindowLevelBounds. Widened to include the current window so an image whose own
+  // tags already sit outside the computed range (or has no BitsStored) never snaps on first drag.
+  getWindowLevelBounds() {
+    const selected = this.getSelectedImageInstance();
+    const metadata = selected ? this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID) : null;
+    const bounds = vcGetWindowLevelBounds(metadata);
+    if (this.currentWindowCenter != null) {
+      bounds.centerMin = Math.min(bounds.centerMin, this.currentWindowCenter);
+      bounds.centerMax = Math.max(bounds.centerMax, this.currentWindowCenter);
+    }
+    if (this.currentWindowWidth != null) bounds.widthMax = Math.max(bounds.widthMax, this.currentWindowWidth);
+    return bounds;
+  }
+
+  // "Turn this tool off" fallback for whenever a tool stops applying out from under the current
+  // selection (MPR deactivating, a color image making Window/Level unavailable, ...) - MPR's own
+  // default (Rotate) while MPR is active, since Scroll (series navigation) doesn't apply to a
+  // reformatted plane. Mirrored by viewport-grid.js's own defaultToolMode for toolbar clicks.
+  getDefaultToolMode() {
+    return this.mprController.active ? "mpr-rotate" : "scroll";
+  }
+
+  // Cross-pane linking (issue #369) - the Crosshair tool needs a resolvable patient-space plane
+  // (see pane-link-geometry.js's plgResolvePaneBasis) to have anywhere meaningful to project a
+  // click into; unavailable for PDF/SR/KOS panes or an instance missing ImageOrientationPatient/
+  // ImagePositionPatient (some CR/DX/secondary-capture).
+  isCrosshairToolAvailable() {
+    return !!plgResolvePaneBasis(this);
+  }
+
+  // Two independent reasons Crosshair might not work right now - the pane's own content (no
+  // resolvable orientation - PDF/SR/KOS, or an image missing ImageOrientationPatient/
+  // ImagePositionPatient) or Link being off (clicking would silently do nothing -
+  // PaneLinkController.handlePaneInteraction no-ops entirely while !enabled). Same convention as
+  // every other tool within an image-capable toolbar mode (see showFullImageToolbar's own doc):
+  // the button stays visible and is disabled, with a tooltip naming whichever reason applies,
+  // rather than disappearing outright - disappearing would bury the one thing that actually
+  // explains why it doesn't work behind a button the user can no longer see at all.
+  _updateCrosshairToolButton() {
+    if (!this.isActivePane) return;
+    const contentSupportsCrosshair = this.isCrosshairToolAvailable();
+    const linkOn = !!(this.paneLink && this.paneLink.enabled);
+    // A pane out of the link (#1375) has no one to send a crosshair point to.
+    const linked = linkOn && (typeof this.paneLink.isPaneLinked !== "function" || this.paneLink.isPaneLinked(this));
+    $("#btn-tool-crosshair-group").show();
+    $("#btn-tool-crosshair")
+      .prop("disabled", !contentSupportsCrosshair || !linked)
+      .attr("title", !contentSupportsCrosshair
+        ? "Crosshair isn't available for this content"
+        : linked
+          ? "Click or drag to place the crosshair: linked panes with the same frame of reference jump to and mark the same point"
+          : linkOn ? "This pane is not linked: put it in a link group to use the crosshair tool" : "Turn on Link to use the crosshair tool");
+  }
+
+  // Single funnel every user- or link-driven interaction worth broadcasting to other linked
+  // panes passes through - see PaneLinkController.handlePaneInteraction for what happens next.
+  // No-ops while this pane is itself the TARGET of an incoming linked update (_applyingLinkedUpdate),
+  // so applying one linked update never cascades into another broadcast.
+  _notifyLinkInteraction(kind, detail) {
+    if (this._applyingLinkedUpdate) return;
+    this.onInteraction(this, kind, detail);
+  }
+
+  // ---- Cross-pane linked updates (applied TO this pane by PaneLinkController) ----
+
+  // Linked "scroll": moves this pane to whatever slice/depth in ITS OWN series/plane corresponds
+  // to `patientPoint` (already in this pane's frame of reference: PaneLinkController applied the
+  // registration, #1358) - an MPR-active pane just tracks depth (setDepthFromPatientPoint keeps its
+  // own in-plane framing/orientation untouched); a plain 2D series jumps to the nearest instance,
+  // or frame of an enhanced multi-frame object (#1363), by anatomic position. A point outside the
+  // series' range by more than one slice leaves the pane where it is and says so in the HUD
+  // (`linkOutOfRange`), rather than pinning it to the end slice.
+  applyLinkedScrollPosition(patientPoint) {
+    if (this.mprController && this.mprController.active) {
+      const moved = this.mprController.setDepthFromPatientPoint(patientPoint);
+      this._setLinkOutOfRange(moved === false);
+      return;
+    }
+    if (!this.isImageSelectionActive()) return;
+    const nearest = plgNearestInstanceByPosition(this, patientPoint);
+    if (!nearest) return;
+    this._setLinkOutOfRange(!!nearest.outside);
+    if (nearest.outside) return;
+    if (nearest.imageIndex === this.selectedSeriesImageIndex && (nearest.frameIndex || 0) === (this.selectedFrameIndex || 0)) return;
+    this.selectedSeriesImageIndex = nearest.imageIndex;
+    this.selectedFrameIndex = nearest.frameIndex || 0;
+    this.renderCurrentSeriesImage().catch((error) => {
+      console.error(error);
+      setStatusText(error.message || "Linked navigation failed");
+    });
+  }
+
+  _setLinkOutOfRange(outside) {
+    if (this._linkOutOfRange === outside) return;
+    this._linkOutOfRange = outside;
+    if (this.paneLink && this.paneLink.registration) this.paneLink.registration.renderHud(this);
+  }
+
+  // The pane's registration line in the HUD (#1358, PaneRegistration.hudFor): `{ text, title, tone }`
+  // or null to hide it. Clicking it opens the registration menu.
+  setRegistrationHud(state) {
+    if (!this.$root) return;
+    const $el = this.$root.find(".hud-registration");
+    if (!$el.length) return;
+    const text = state ? state.text : "";
+    if ($el.text() !== text) $el.text(text);
+    $el.attr("title", state ? state.title || "" : "");
+    $el.attr("data-tone", state ? state.tone || "" : "");
+    $el.toggleClass("hidden", !state);
+  }
+
+  // The pane's link group chip in the HUD (#1375, PaneLinkController.hudLinkFor): `{ text, group, title }` or null to
+  // hide it. Clicking it opens the pane's link menu.
+  setLinkGroupHud(state) {
+    if (!this.$root) return;
+    // Called on every linked interaction: write only when it changed.
+    const key = state ? `${state.group}|${state.text}|${state.title}` : "";
+    if (key === this._linkHudKey) return;
+    this._linkHudKey = key;
+    const $el = this.$root.find(".hud-link");
+    if (!$el.length) return;
+    const text = state ? state.text : "";
+    $el.find(".hud-link-text").text(text);
+    $el.attr("title", state ? state.title || "" : "");
+    $el.attr("aria-label", state ? (state.group ? `Link group ${state.group}` : "Not linked") : "Link group");
+    $el.attr("data-group", state && state.group ? state.group : "none");
+    $el.toggleClass("hidden", !state);
+  }
+
+  // Linked "zoom/pan": copies the raw zoom value (same numeric zoom, matching how Window/Level
+  // linking copies raw center/width - see PaneLinkController's own doc), then recenters this
+  // pane's pan so `patientPoint` (whatever anatomic point was centered in the SOURCE pane) ends
+  // up centered here too, via plgComputeRecenterPan - computed AFTER the zoom change, so the
+  // recenter math reflects this pane's own new zoom level. `patientPoint` is null whenever the
+  // SOURCE pane had no resolvable patient-space geometry (plain CR/DX/secondary-capture, ...) -
+  // the zoom value still syncs in that case, just without any recentering.
+  // { pxPerMm } (#1030): the source's physical scale (CSS px per mm), sent when it has a group/true display rule;
+  // a pane with one too takes that scale instead of the fit multiple, so linked panes stay the same size, and keeps
+  // its alignment (_setPhysicalScale). Recentering never moves an aligned pane off its aligned axis.
+  applyLinkedZoomPan(zoom, patientPoint, { pxPerMm = null } = {}) {
+    if (pxPerMm > 0 && this.displayPhysicalScale() != null) {
+      this._setPhysicalScale(pxPerMm);
+    } else if (Number.isFinite(zoom)) {
+      this.noteReaderView();
+      this.viewerImageState.zoom = Math.max(this.zoomBounds.min, Math.min(this.zoomBounds.max, zoom));
+      this.applyViewerImageState();
+    }
+    if (!patientPoint) return;
+    const recenter = plgComputeRecenterPan(this, patientPoint);
+    if (!recenter) return;
+    const sides = this.getDisplayAlignedSides();
+    this.noteReaderView();
+    if (!sides.includes("left") && !sides.includes("right")) this.viewerImageState.panX = recenter.panX;
+    if (!sides.includes("top") && !sides.includes("bottom")) this.viewerImageState.panY = recenter.panY;
+    this.applyViewerImageState();
+  }
+
+  // Fallback "position" for linked scroll when THIS pane has no resolvable patient-space
+  // geometry to report a real anatomic point from (see PaneLinkController._broadcastPosition) -
+  // null if there's nothing to scroll (no image selection, or only one image/depth position).
+  // Also the position between panes without a shared frame of reference (#1109: tomo slabs of
+  // different views compared side by side). A series of one multi-frame object (an enhanced
+  // breast tomosynthesis) is a stack of its frames.
+  getStackPositionFraction() {
+    if (this.mprController && this.mprController.active) {
+      const depth = this.mprController.getDepthPosition();
+      return depth ? depth.percent / 100 : null;
+    }
+    if (!this.isImageSelectionActive()) return null;
+    const images = getSeriesImageInstances(this.selectedSeries);
+    if (images.length === 1) {
+      const frameCount = getFrameCountForInstance(images[0]);
+      return frameCount > 1 ? this.selectedFrameIndex / (frameCount - 1) : null;
+    }
+    if (images.length <= 1) return null;
+    return this.selectedSeriesImageIndex / (images.length - 1);
+  }
+
+  // Linked "scroll" fallback counterpart to applyLinkedScrollPosition - applied when the SOURCE
+  // pane had no resolvable geometry (see PaneLinkController._broadcastPosition), so there's no
+  // real anatomic point to target, only a [0,1] fraction of ITS OWN stack/depth extent. Maps
+  // that same fraction onto THIS pane's own stack (by image index) or MPR depth range - not
+  // anatomically precise, but keeps Link doing something reasonable for series with no 3D
+  // coordinate system at all (plain CR/DX/secondary-capture, ...) instead of nothing.
+  applyLinkedScrollFraction(fraction) {
+    if (!Number.isFinite(fraction)) return;
+    if (this.mprController && this.mprController.active) {
+      this.mprController.setDepthFromFraction(fraction);
+      return;
+    }
+    if (!this.isImageSelectionActive()) return;
+    const images = getSeriesImageInstances(this.selectedSeries);
+    if (images.length === 1) {
+      const frameCount = getFrameCountForInstance(images[0]);
+      const frameIndex = Math.round(Math.max(0, Math.min(1, fraction)) * (frameCount - 1));
+      if (frameCount <= 1 || frameIndex === this.selectedFrameIndex) return;
+      this.selectedFrameIndex = frameIndex;
+      this.renderCurrentSeriesImage().catch((error) => {
+        console.error(error);
+        setStatusText(error.message || "Linked navigation failed");
+      });
+      this.paintToolbar();
+      return;
+    }
+    if (images.length <= 1) return;
+    const targetIndex = Math.round(fraction * (images.length - 1));
+    if (targetIndex === this.selectedSeriesImageIndex) return;
+    this.selectedSeriesImageIndex = targetIndex;
+    this.selectedFrameIndex = 0;
+    this.renderCurrentSeriesImage().catch((error) => {
+      console.error(error);
+      setStatusText(error.message || "Linked navigation failed");
+    });
+  }
+
+  // Draws this pane's live crosshair/reference-line overlay - `items` (from
+  // PaneLinkController.refreshOverlays) is a list of `{type:"line",x1,y1,x2,y2}` or
+  // `{type:"point",px,py}` entries, one per OTHER comparable linked pane, plus the group's
+  // `{type:"crosshair",px,py,onPlane}` point (#1109), already in THIS pane's own pixel/viewBox
+  // space (see plgComputeReferenceGeometryForTarget / plgCrosshairMarkerForTarget). `basis`
+  // (needed to (re)sync the overlay's viewBox to what this pane is currently showing) is
+  // null/omitted only when clearing.
+  setCrosshairOverlay(items, basis) {
+    const svg = this.$root.find(".viewport-crosshair-overlay")[0];
+    if (!svg) return;
+    if (basis) plgSyncOverlayViewBox(this, basis);
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    (items || []).forEach((item) => {
+      const colorClass = `pane-link-color-${(item.colorIndex || 0) % 4}`;
+      if (item.type === "line") {
+        const line = this.doc.createElementNS(VC_SVG_NS, "line");
+        line.setAttribute("x1", item.x1);
+        line.setAttribute("y1", item.y1);
+        line.setAttribute("x2", item.x2);
+        line.setAttribute("y2", item.y2);
+        line.setAttribute("class", `crosshair-line ${colorClass}`);
+        svg.appendChild(line);
+      } else if (item.type === "point" && basis) {
+        const circle = this.doc.createElementNS(VC_SVG_NS, "circle");
+        circle.setAttribute("cx", item.px);
+        circle.setAttribute("cy", item.py);
+        circle.setAttribute("r", Math.max(1, basis.width * 0.012));
+        circle.setAttribute("class", `crosshair-marker ${colorClass}`);
+        svg.appendChild(circle);
+      } else if (item.type === "crosshair" && basis) {
+        // Four arms around an open center, so the point itself stays visible.
+        const arm = Math.max(4, basis.width * 0.035);
+        const gap = Math.max(1, basis.width * 0.008);
+        const group = this.doc.createElementNS(VC_SVG_NS, "g");
+        group.setAttribute("class", `crosshair-point ${colorClass}${item.onPlane === false ? " off-plane" : ""}`);
+        [[-1, 0], [1, 0], [0, -1], [0, 1]].forEach(([dx, dy]) => {
+          const line = this.doc.createElementNS(VC_SVG_NS, "line");
+          line.setAttribute("x1", item.px + dx * gap);
+          line.setAttribute("y1", item.py + dy * gap);
+          line.setAttribute("x2", item.px + dx * (gap + arm));
+          line.setAttribute("y2", item.py + dy * (gap + arm));
+          group.appendChild(line);
+        });
+        svg.appendChild(group);
+      }
+    });
+  }
+
+  // The pane's link color tag (#1109): a bar along its top edge in the color its reference
+  // lines and crosshair marker take in the other panes; null while it takes part in no linking.
+  setPaneLinkColor(colorIndex) {
+    const tagged = Number.isInteger(colorIndex) && colorIndex >= 0;
+    const next = tagged ? colorIndex % 4 : null;
+    if (this._paneLinkColor === next) return;
+    this._paneLinkColor = next;
+    for (let i = 0; i < 4; i++) this.$root.toggleClass(`pane-link-tag-${i}`, next === i);
+    this.$root.toggleClass("pane-link-tagged", tagged);
+  }
+
+  async activateMpr(view) {
+    const activated = await this.mprController.activate(view);
+    if (!activated) return;
+    this.paintToolbar();
+  }
+
+  // Whether this pane shows 3D (#1073): MPR's "3d" view.
+  _isVolumeRendering() {
+    const mpr = this.mprController;
+    return !!(mpr && typeof mpr.isVolumeRendering === "function" && mpr.isVolumeRendering());
+  }
+
+  // 3D (#1073) needs an MPR-eligible series and the GPU tier.
+  isVolumeRenderingAvailable() {
+    return this.isMprAvailable() && typeof MprController !== "undefined" && MprController.isVolumeRenderingAvailable();
+  }
+
+  // The 3D toolbar button: into 3D (from 2D or an MPR plane), or out of it back to the series.
+  async toggleVolumeRendering() {
+    const mpr = this.mprController;
+    if (mpr.isVolumeRendering()) return this.exitMpr();
+    if (!this.isVolumeRenderingAvailable()) return undefined;
+    if (mpr.active) {
+      const entering = mpr.setView("3d");
+      this.paintToolbar();
+      return entering;
+    }
+    return this.activateMpr("3d");
+  }
+
+  exitMpr() {
+    if (!this.mprController.active) return;
+    this.mprController.deactivate();
+    this.paintToolbar();
+  }
+
+  // ---- MPR / 3D settings (#1396) ----
+  // One method per setting, called alike by the toolbar's MPR / 3D panel (ViewportGrid, volume-panel.js), the pane
+  // menu's MPR / 3D submenu and the image line's menu (ViewportContextMenu.perform): each changes the MprController,
+  // then repaints the toolbar panel (the active pane's) and this pane's image line. docs/workstation-architecture.md
+  // "Three surfaces".
+
+  _afterMprSetting() {
+    this._updateMprToolControls();
+    this._updateMprDepthHud();
+  }
+
+  // "axial" | "coronal" | "sagittal" | "3d": that view of the MPR pane, or into MPR in it from the stack.
+  setMprView(view) {
+    const mpr = this.mprController;
+    if (view === "3d") {
+      if (mpr.active) return mpr.setView("3d");
+      return this.isVolumeRenderingAvailable() ? this.activateMpr("3d") : undefined;
+    }
+    if (!["axial", "coronal", "sagittal"].includes(view)) return undefined;
+    if (mpr.active) return mpr.setView(view);
+    return this.isMprAvailable() ? this.activateMpr(view) : undefined;
+  }
+
+  setMprSlabThickness(mm) {
+    if (!this.mprController.active || this._isVolumeRendering()) return;
+    this.mprController.setSlabThickness(mm);
+    this._afterMprSetting();
+  }
+
+  setMprSlabProjection(projection) {
+    if (!this.mprController.active || this._isVolumeRendering()) return;
+    this.mprController.setSlabProjection(projection);
+    this._afterMprSetting();
+  }
+
+  // The plane back to its standard view (rotation, Match plane and depth undone).
+  resetMprPlane() {
+    if (!this.mprController.active || this._isVolumeRendering()) return;
+    this.mprController.resetPlane();
+    this._afterMprSetting();
+  }
+
+  setVolumePreset(id) {
+    if (!this._isVolumeRendering()) return;
+    this.mprController.setVolumePreset(id);
+    this._afterMprSetting();
+  }
+
+  setVolumeShading(enabled) {
+    if (!this._isVolumeRendering()) return;
+    this.mprController.setVolumeShading(enabled);
+    this._afterMprSetting();
+  }
+
+  setVolumeCameraSide(side) {
+    if (!this._isVolumeRendering()) return;
+    this.mprController.setVolumeCameraSide(side);
+    this._afterMprSetting();
+  }
+
+  // patientAxis "rl" | "ap" | "is", side "low" | "high", cut 0..1 (the crop sliders, toolbar only).
+  setVolumeCrop(patientAxis, side, cut, options) {
+    if (!this._isVolumeRendering()) return;
+    this.mprController.setVolumeCrop(patientAxis, side, cut, options);
+    this._afterMprSetting();
+  }
+
+  resetVolumeCrop() {
+    if (!this._isVolumeRendering()) return;
+    this.mprController.resetVolumeCrop();
+    this._afterMprSetting();
+  }
+
+  // { follow, flip }: clip at the MPR plane, keep the other half.
+  setVolumeClip(options) {
+    if (!this._isVolumeRendering()) return;
+    this.mprController.setVolumeClip(options);
+    this._afterMprSetting();
+  }
+
+  // The toolbar's MPR / 3D panel, open (where the crop sliders are).
+  openMprPanel() {
+    if (!this.mprController.active) return;
+    this.mprPanelOpen = true;
+    this.updateToolSettingsVisibility();
+    this._updateMprToolControls();
+  }
+
+  // Looks up the full (unfiltered) DICOM JSON for an instance by SOP, optionally scoped to a
+  // series. Series-scoped by default, but callers that only know the SOPInstanceUID (e.g. a Key
+  // Object Selection reference into another series) can omit seriesInstanceUID.
+  findInstanceMetadataBySop(seriesInstanceUID, sopInstanceUID) {
+    if (!this.studyEntry) return null;
+    return findInstanceMetadataInStudy(this.studyEntry.metadata, seriesInstanceUID, sopInstanceUID);
+  }
+
+  // The DICOM JSON of what the pane shows: for an image series the selected IMAGE (selectedSeriesImageIndex indexes
+  // the image-only list, getSelectedImageInstance, also for a KOS/PR reference series), else the series' instance at
+  // that index (an SR/PDF/... document). Indexing selectedSeries.instances for an image series gave another
+  // instance's attributes (zoom readout, orientation markers, display rules) whenever non-image instances sat among
+  // its images.
+  getSelectedInstanceMetadata() {
+    if (!this.selectedSeries) return null;
+    if (this.isImageSelectionActive()) {
+      const image = this.getSelectedImageInstance();
+      return image ? this.findInstanceMetadataBySop(image.seriesInstanceUID, image.sopInstanceUID) : null;
+    }
+    const activeInstance = this.selectedSeries.instances && this.selectedSeries.instances[this.selectedSeriesImageIndex];
+    if (!activeInstance) return null;
+    return this.findInstanceMetadataBySop(activeInstance.seriesInstanceUID, activeInstance.sopInstanceUID);
+  }
+
+  resetViewerImageState() {
+    this.viewerImageState = {
+      zoom: 1, panX: 0, panY: 0, window: 1, level: 0.5,
+      rotation: 0, flipH: false, flipV: false, invert: false,
+    };
+    this.updateViewerToolControls();
+    this.applyViewerImageState();
+  }
+
+  rotateViewerImage(degrees) {
+    this.noteReaderView();
+    this.viewerImageState.rotation = ((this.viewerImageState.rotation + degrees) % 360 + 360) % 360;
+    this.applyViewerImageState();
+  }
+
+  flipViewerImageHorizontal() {
+    this.noteReaderView();
+    this.viewerImageState.flipH = !this.viewerImageState.flipH;
+    this.applyViewerImageState();
+  }
+
+  flipViewerImageVertical() {
+    this.noteReaderView();
+    this.viewerImageState.flipV = !this.viewerImageState.flipV;
+    this.applyViewerImageState();
+  }
+
+  // With a display rule (#1030) "reset" means back to the hanging: the rule's orientation, and with it its alignment
+  // and size (they depend on the orientation), not an unflipped image.
+  resetViewerTransform() {
+    this.displayOverridden = false;
+    if (this.displayRule && this._applyDisplayRule({ force: true })) return;
+    this.viewerImageState.rotation = 0;
+    this.viewerImageState.flipH = false;
+    this.viewerImageState.flipV = false;
+    this.applyViewerImageState();
+  }
+
+  toggleViewerImageInvert() {
+    this.viewerImageState.invert = !this.viewerImageState.invert;
+    this.applyViewerImageState();
+  }
+
+  // The CSS scale factor at which the current image already fills the viewport (object-fit:
+  // contain's own scale-to-fit, before viewerImageState.zoom is applied on top) plus its native
+  // pixel dimensions. Returns null when there's no selected image or its Rows/Columns aren't
+  // available yet.
+  getNativeZoomInfo() {
+    // MPR's reformatted plane is always requested at exactly the viewport's own pixel size (see
+    // MprController._requestReformat), which is NOT what "native resolution" should mean for the
+    // zoom% readout - that needs to match 2D's own meaning (the ORIGINAL acquisition's pixel
+    // resolution) so the same percentage means the same thing, and so filling the viewport reads
+    // as a comparable-in-spirit percentage in both modes rather than a constant "100%" that
+    // conveys nothing once the reformat itself already fits the viewport by default. See
+    // MprController.getNativeResolutionEquivalent, which derives the equivalent pixel count for
+    // the CURRENT view's own physical extent (exactly the acquisition's Rows/Columns for axial;
+    // the analogous figure for coronal/sagittal/oblique).
+    if (this.mprController && this.mprController.active) {
+      const nativeInfo = this.mprController.getNativeResolutionEquivalent();
+      const box = this.getViewportSize();
+      if (!nativeInfo || !(box.width > 0) || !(box.height > 0)) return null;
+      const fitScale = Math.min(box.width / nativeInfo.nativeColumns, box.height / nativeInfo.nativeRows);
+      if (!(fitScale > 0)) return null;
+      return { nativeColumns: nativeInfo.nativeColumns, nativeRows: nativeInfo.nativeRows, fitScale };
+    }
+
+    const instanceMetadata = this.getSelectedInstanceMetadata();
+    const nativeColumns = instanceMetadata ? Number(instanceMetadata.Columns) : NaN;
+    const nativeRows = instanceMetadata ? Number(instanceMetadata.Rows) : NaN;
+    if (!(nativeColumns > 0) || !(nativeRows > 0)) return null;
+    const box = this.getViewportSize();
+    if (!(box.width > 0) || !(box.height > 0)) return null;
+    const fitScale = Math.min(box.width / nativeColumns, box.height / nativeRows);
+    if (!(fitScale > 0)) return null;
+    return { nativeColumns, nativeRows, fitScale };
+  }
+
+  zoomForNativeMultiple(multiple, nativeInfo) {
+    const info = nativeInfo || this.getNativeZoomInfo();
+    if (!info) return null;
+    return multiple / info.fitScale;
+  }
+
+  zoomToNativePercent(zoom, nativeInfo) {
+    const fitScale = nativeInfo ? nativeInfo.fitScale : 1;
+    return zoom * fitScale * 100;
+  }
+
+  nativePercentToZoom(percent, nativeInfo) {
+    const fitScale = nativeInfo ? nativeInfo.fitScale : 1;
+    return (percent / 100) / fitScale;
+  }
+
+  // Fit the image to the pane (zoom 1, centred), from the HUD zoom menu (#1375); a display rule's size (#1030) is
+  // the hanging's fit, so it is re-applied instead. Links like any other zoom change.
+  fitToPane() {
+    if (!this.isImageSelectionActive() || this._isVolumeRendering()) return;
+    this.noteReaderView();
+    this.viewerImageState.zoom = 1;
+    this.viewerImageState.panX = 0;
+    this.viewerImageState.panY = 0;
+    this.displayOverridden = false;
+    if (!this._applyDisplayRule({ force: true })) this.applyViewerImageState();
+    this._notifyLinkInteraction("zoompan");
+  }
+
+  setZoomToNativeMultiple(multiple) {
+    const zoom = this.zoomForNativeMultiple(multiple);
+    if (zoom == null) return;
+    this.noteReaderView();
+    this.viewerImageState.zoom = zoom;
+    if (multiple <= 1) {
+      this.viewerImageState.panX = 0;
+      this.viewerImageState.panY = 0;
+    }
+    this.applyViewerImageState();
+    // Links like any other zoom change (#1375: the HUD zoom menu's presets; true size already did).
+    this._notifyLinkInteraction("zoompan");
+  }
+
+  updateZoomBoundsForCurrentImage(nativeInfo) {
+    if (nativeInfo) {
+      const native1x = 1 / nativeInfo.fitScale;
+      this.zoomBounds.min = Math.min(0.25, native1x * 0.5 * 0.95);
+      this.zoomBounds.max = Math.max(3, native1x * 2 * 1.05);
+    } else {
+      this.zoomBounds.min = 0.25;
+      this.zoomBounds.max = 3;
+    }
+    if (!this.isActivePane) return;
+    $("#viewer-zoom-range").attr("min", Math.round(this.zoomToNativePercent(this.zoomBounds.min, nativeInfo)));
+    $("#viewer-zoom-range").attr("max", Math.round(this.zoomToNativePercent(this.zoomBounds.max, nativeInfo)));
+  }
+
+  updateViewerToolControls() {
+    const nativeInfo = this.getNativeZoomInfo();
+    this.updateZoomBoundsForCurrentImage(nativeInfo);
+    this.updateResetViewButton();
+    this._updateHudReadouts(nativeInfo);
+    this._updateOrientationHud();
+    if (!this.isActivePane) return;
+
+    const zoomPercent = Math.round(this.zoomToNativePercent(this.viewerImageState.zoom, nativeInfo));
+    $("#viewer-zoom-range").val(zoomPercent);
+    $("#viewer-zoom-value").text(`${zoomPercent}%`);
+
+    if (nativeInfo) {
+      const displayedWidth = Math.round(nativeInfo.nativeColumns * nativeInfo.fitScale * this.viewerImageState.zoom);
+      const displayedHeight = Math.round(nativeInfo.nativeRows * nativeInfo.fitScale * this.viewerImageState.zoom);
+      $("#viewer-zoom-displayed-size").text(`${displayedWidth} × ${displayedHeight} px`);
+      const isNearMultiple = (multiple) => Math.abs(this.viewerImageState.zoom - this.zoomForNativeMultiple(multiple, nativeInfo)) < 0.005;
+      $("#btn-zoom-native-050").toggleClass("active", isNearMultiple(0.5));
+      $("#btn-zoom-native-100").toggleClass("active", isNearMultiple(1));
+      $("#btn-zoom-native-200").toggleClass("active", isNearMultiple(2));
+    } else {
+      $("#viewer-zoom-displayed-size").text("N/A");
+      $("#btn-zoom-native-050, #btn-zoom-native-100, #btn-zoom-native-200").removeClass("active");
+    }
+    // True size (#1030): only for an image with a physical size; says when the screen is not calibrated.
+    const trueSizeAvailable = this.canShowTrueSize();
+    const pxPerMm = trueSizeAvailable ? this.cssPxPerMm() : null;
+    const truePxPerMm = this._trueSizePxPerMm();
+    $("#btn-zoom-true-size")
+      .prop("disabled", !trueSizeAvailable)
+      .toggleClass("active", pxPerMm != null && Math.abs(pxPerMm - truePxPerMm) < truePxPerMm * 0.005)
+      .attr("title", !trueSizeAvailable
+        ? "True size needs an image with a pixel spacing"
+        : this._screenMmPerCssPx()
+          ? "Display at true size (1 mm of the image = 1 mm on this screen)"
+          : "Display at true size - this screen is not calibrated (96 dpi assumed; Reading station setup > Calibrate size)");
+
+    if (this.currentWindowCenter != null && this.currentWindowWidth != null) {
+      const bounds = this.getWindowLevelBounds();
+      $("#viewer-window-range").attr("max", Math.ceil(bounds.widthMax)).val(this.currentWindowWidth);
+      $("#viewer-level-range").attr({ min: Math.floor(bounds.centerMin), max: Math.ceil(bounds.centerMax) });
+      $("#viewer-window-value").text(`${Math.round(this.currentWindowWidth)}`);
+      $("#viewer-level-range").val(this.currentWindowCenter);
+      $("#viewer-level-value").text(`${Math.round(this.currentWindowCenter)}`);
+    } else {
+      $("#viewer-window-range").val(100);
+      $("#viewer-window-value").text("N/A");
+      $("#viewer-level-range").val(50);
+      $("#viewer-level-value").text("N/A");
+    }
+
+    $("#viewer-invert-toggle").prop("checked", this.viewerImageState.invert);
+  }
+
+  // True once zoom, pan, or window/level has drifted from the plain default view - with a display rule (#1030), from
+  // the view the rule gave (what Reset goes back to).
+  isViewNonDefault() {
+    const base = (this.displayRule && this._displayView) || { zoom: 1, panX: 0, panY: 0, rotation: 0, flipH: false, flipV: false };
+    const state = this.viewerImageState;
+    const zoomIsDefault = Math.abs(state.zoom - base.zoom) < 0.005;
+    const panIsDefault = Math.abs(state.panX - base.panX) < 0.5 && Math.abs(state.panY - base.panY) < 0.5;
+    const windowLevelIsDefault = !this.seriesWindowLevelOverride;
+    const transformIsDefault = state.rotation === base.rotation && !!state.flipH === !!base.flipH && !!state.flipV === !!base.flipV
+      && !state.invert;
+    return !(zoomIsDefault && panIsDefault && windowLevelIsDefault && transformIsDefault);
+  }
+
+  // Unlike the rest of the shared toolbar, the Reset View affordance lives per-pane (a small
+  // icon in the HUD's top-right corner - see viewer.html) rather than in the single toolbar row,
+  // since it's cheap to show/hide correctly per pane and doesn't need "which pane is active" to
+  // make sense - so this always updates, not gated on isActivePane.
+  updateResetViewButton() {
+    if (this._paneWindowGone()) return;
+    this.$root.find(".btn-reset-view").toggle(this.isImageSelectionActive() && this.isViewNonDefault());
+  }
+
+  // Resets this pane's zoom/pan/rotation/flip/invert and any manual Window/Level override back
+  // to defaults - the HUD's per-pane Reset icon calls this directly (not routed through the
+  // active-pane toolbar dispatch, since it's a control on a specific viewport, not shared chrome).
+  // A pane with a display rule (#1030) resets to the hanging (the rule's orientation, alignment and size), which is
+  // what a reader expects of Reset in a hung mammogram, not to an unflipped, centred image.
+  resetView() {
+    if (this._isVolumeRendering()) {
+      this.mprController.resetVolumeView();
+      return;
+    }
+    this.viewerImageState.zoom = 1;
+    this.viewerImageState.panX = 0;
+    this.viewerImageState.panY = 0;
+    this.viewerImageState.rotation = 0;
+    this.viewerImageState.flipH = false;
+    this.viewerImageState.flipV = false;
+    this.viewerImageState.invert = false;
+    this.displayOverridden = false;
+    if (!this._applyDisplayRule({ force: true })) this.applyViewerImageState();
+    if (this.seriesWindowLevelOverride || this.autoWindowLevelActive) this.selectWindowLevelPreset(VC_WINDOW_LEVEL_DEFAULT_INDEX);
+  }
+
+  applyViewerImageState() {
+    const flipXScale = this.viewerImageState.flipH ? -1 : 1;
+    const flipYScale = this.viewerImageState.flipV ? -1 : 1;
+    const transform = `translate(${this.viewerImageState.panX}px, ${this.viewerImageState.panY}px) `
+      + `scale(${this.viewerImageState.zoom}) rotate(${this.viewerImageState.rotation}deg) scale(${flipXScale}, ${flipYScale})`;
+    const filter = this.viewerImageState.invert ? "invert(1)" : "none";
+    this.$root.find(".viewer-image").css({ transform, filter });
+    // The GPU canvas (js/viewer/gpu-volume-renderer.js's 2D frame path) is drawn once at a fixed
+    // fit-to-viewport scale (see _gpuFrameFitZoom) with no zoom/pan/rotation baked into the
+    // shader itself - pan/zoom/rotate/flip/invert are plain CSS on the canvas element, exactly
+    // like .viewer-image, rather than a second interactive shader-uniform-driven implementation.
+    // Window/level is the one thing that stays shader-side (see
+    // ViewportController._renderCurrentSeriesImageViaGpu) since CSS has no equivalent.
+    this.$root.find(".viewer-gpu-canvas").css({ transform, filter });
+    this.$root.find(".viewer-pr-annotations").css({ transform });
+    // Cross-pane crosshair/reference-line overlay (issue #369) - carries the SAME transform so
+    // pane-link-geometry.js's getScreenCTM-based coordinate conversions correctly account for
+    // this pane's own pan/zoom/rotate/flip, exactly like .viewer-pr-annotations already does.
+    this.$root.find(".viewport-crosshair-overlay").css({ transform });
+    this.updateViewerToolControls();
+    // Measurements are drawn in pane pixels (upright text), so they are re-projected rather than CSS-transformed.
+    this._renderMeasurements();
+  }
+
+  // ---- Display rules (#1030, docs/hanging-screens.md section 7) ----
+  // A hanging protocol pane's `display` ({orient, align, size}) becomes this pane's flip/rotation/zoom/pan through
+  // SBDisplayGeometry.computeView over the shown image's DICOM attributes, written into viewerImageState, so both
+  // render tiers (the <img> and the GPU canvas share applyViewerImageState's transform; a GPU upgrade landing only
+  // re-applies it), the PR overlay and the measurement projection follow. Applied when the series' first image
+  // shows, again when the instance/frame or the pane size changes (each image may need its own orientation; the group
+  // scale stays the grid's), and when the grid's group scale or the screen calibration changes; never once the reader
+  // has zoomed, panned, rotated or flipped this pane (displayOverridden) until the next series. Reset re-applies it.
+  // A PR's displayed area (crop) wins over align/size; orient still applies.
+
+  // The rule for the NEXT series this pane loads: ViewportGrid.activateSeriesInPane calls it just before
+  // loadStudySeries ({display} of its options; null clears). Any other series change (thumbnail, drop, Shift+arrow,
+  // a layout's auto-fill) shows the series without a rule.
+  setDisplayRule(rule) {
+    this._pendingDisplayRule = vcNormalizeDisplayRule(rule);
+  }
+
+  // The same, for the series already shown (e.g. a protocol re-hung over the same series): applied at once.
+  applyDisplayRule(rule) {
+    this._pendingDisplayRule = undefined;
+    this._setDisplayRuleNow(vcNormalizeDisplayRule(rule));
+    if (!this._applyDisplayRule({ force: true })) this.applyViewerImageState();
+  }
+
+  _setDisplayRuleNow(rule) {
+    const had = !!this.displayRule;
+    this.displayRule = rule || null;
+    this.displayOverridden = false;
+    this._displayView = null;
+    this._displayImageKey = null;
+    this._displaySizeKey = null;
+    this._cropJustApplied = false;
+    this._setDisplayNotes([]);
+    if (had || this.displayRule) this._notifyDisplayChanged();
+  }
+
+  // Every reader zoom/pan/rotate/flip (and a linked one from another pane) calls this: the rule's view is theirs now.
+  noteReaderView() {
+    if (this.displayRule) this.displayOverridden = true;
+  }
+
+  _notifyDisplayChanged() {
+    if (typeof this.onDisplayChanged === "function") this.onDisplayChanged(this);
+  }
+
+  // The pane's real CSS size (getViewportSize clamps to 256 for render requests; the CSS transform works on this).
+  _paneCssSize() {
+    const node = this.$root && this.$root.find(".viewport-area")[0];
+    const rect = node && node.getBoundingClientRect ? node.getBoundingClientRect() : null;
+    if (!rect || !(rect.width > 0) || !(rect.height > 0)) return null;
+    return { width: rect.width, height: rect.height };
+  }
+
+  _screenMmPerCssPx() {
+    const value = typeof this.getScreenCalibration === "function" ? Number(this.getScreenCalibration()) : NaN;
+    return value > 0 ? value : null;
+  }
+
+  // The shown image: {selected, metadata, frameIndex, imageKey}, or null (no image, MPR, metadata not loaded).
+  _displayImage() {
+    if (this.mprController && this.mprController.active) return null;
+    if (!this.isImageSelectionActive()) return null;
+    const selected = this.getSelectedImageInstance();
+    const metadata = selected && this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
+    if (!metadata) return null;
+    const frameIndex = this.selectedFrameIndex || 0;
+    return { selected, metadata, frameIndex, imageKey: `${selected.sopInstanceUID}:${frameIndex}` };
+  }
+
+  _tissueBoxFor(imageKey) {
+    return (this.displayTissueBoxes && this.displayTissueBoxes.get(imageKey)) || null;
+  }
+
+  // What the grid's group coordinator reads (ViewportGrid._refreshDisplay): this pane's
+  // {metadata, frameIndex, pane, rule, tissueBox} for SBDisplayGeometry.groupScale, or null unless it has a
+  // `size: "group"` rule and shows an image.
+  getDisplayGroupInput() {
+    if (!this.displayRule || this.displayRule.size !== "group" || typeof SBDisplayGeometry === "undefined") return null;
+    const shown = this._displayImage();
+    const pane = shown && this._paneCssSize();
+    if (!pane) return null;
+    return { metadata: shown.metadata, frameIndex: shown.frameIndex, pane, rule: this.displayRule, tissueBox: this._tissueBoxFor(shown.imageKey) };
+  }
+
+  // The grid's group scale (CSS px per mm, or null): re-applies a `size: "group"` rule when it changed.
+  setDisplayGroupScale(scale) {
+    const next = scale > 0 ? scale : null;
+    const same = next === this.displayGroupScale || (next && this.displayGroupScale && Math.abs(next - this.displayGroupScale) < next * 1e-6);
+    this.displayGroupScale = next;
+    if (same || !this.displayRule || this.displayRule.size !== "group") return;
+    this._applyDisplayRule({ force: true });
+  }
+
+  // The surface's screen calibration changed (ViewportGrid.setSurfaceCalibration).
+  onScreenCalibrationChanged() {
+    if (this.displayRule && this.displayRule.size === "true") this._applyDisplayRule({ force: true });
+    else this.updateViewerToolControls();
+  }
+
+  // The view the rule gives for the shown image in this pane, or null.
+  _computeDisplayView(shown, pane) {
+    const rule = this.displayRule;
+    if (!rule || !shown || !pane || typeof SBDisplayGeometry === "undefined") return null;
+    const tissueBox = this._tissueBoxFor(shown.imageKey);
+    let groupScale = null;
+    if (rule.size === "group") {
+      // Until the grid has a scale (it recomputes on the next frame), the pane's own: no "fit, then resize" jump
+      // for a pane that turns out to be the group's limiting one.
+      groupScale = this.displayGroupScale
+        || SBDisplayGeometry.groupScale([{ metadata: shown.metadata, frameIndex: shown.frameIndex, pane, rule, tissueBox }]);
+    }
+    return SBDisplayGeometry.computeView({
+      metadata: shown.metadata,
+      frameIndex: shown.frameIndex,
+      pane,
+      rule,
+      groupScale,
+      mmPerCssPx: this._screenMmPerCssPx(),
+      tissueBox,
+    });
+  }
+
+  // Applies the rule to the image now shown, when it has something new to say (another image, another pane size,
+  // force) and the reader has not taken the view over. Returns whether it wrote the view.
+  _applyDisplayRule({ force = false } = {}) {
+    const cropJustApplied = this._cropJustApplied;
+    this._cropJustApplied = false;
+    if (!this.displayRule) return false;
+    const shown = this._displayImage();
+    const pane = shown && this._paneCssSize();
+    if (!pane) return false;
+    const sizeKey = `${Math.round(pane.width)}x${Math.round(pane.height)}`;
+    const inputChanged = shown.imageKey !== this._displayImageKey || sizeKey !== this._displaySizeKey;
+    this._displayImageKey = shown.imageKey;
+    this._displaySizeKey = sizeKey;
+    if (inputChanged) {
+      this._maybeComputeTissueBox(shown);
+      this._notifyDisplayChanged();
+    }
+    if (this.displayOverridden || !(force || inputChanged || cropJustApplied)) return false;
+    const view = this._computeDisplayView(shown, pane);
+    if (!view) return false;
+    const state = this.viewerImageState;
+    state.rotation = view.rotation;
+    state.flipH = view.flipH;
+    state.flipV = view.flipV;
+    if (this.appliedPresentationStateCropKey) {
+      // The crop's zoom/pan stand; its pan was written for the unoriented image, so it turns with the image once.
+      if (cropJustApplied) [state.panX, state.panY] = vcOrientVector([state.panX, state.panY], view);
+    } else {
+      state.zoom = view.zoom;
+      state.panX = view.panX;
+      state.panY = view.panY;
+    }
+    this._displayView = { zoom: state.zoom, panX: state.panX, panY: state.panY, rotation: state.rotation, flipH: state.flipH, flipV: state.flipV };
+    this._setDisplayNotes(view.notes);
+    this.applyViewerImageState();
+    return true;
+  }
+
+  // Short notes from computeView ("orientation unknown", "uncalibrated", "no physical size", ...) under the HUD's
+  // series lines - only while a rule is in force.
+  _setDisplayNotes(notes) {
+    this._displayNotes = Array.isArray(notes) ? notes.filter((n) => n && n !== "no group scale") : [];
+    if (!this.$root) return;
+    const text = this.displayRule ? this._displayNotes.join(" · ") : "";
+    const $note = this.$root.find(".hud-display-note");
+    if ($note.text() !== text) $note.text(text);
+    $note.toggleClass("hidden", !text);
+  }
+
+  // The screen sides this pane's image is aligned to (back-to-back joins, linked pan): from the rule alone, so the
+  // grid can join panes before their first image lands, unless the shown image's orientation turned out unknown
+  // (then it was not reoriented, so nothing is aligned).
+  getDisplayAlignedSides() {
+    if (!this.displayRule || this._displayNotes.includes("orientation unknown")) return [];
+    return vcDisplayAlignedSides(this.displayRule);
+  }
+
+  // A server render of the shown image for the tissue box: the memory cache (any window: the box is a threshold
+  // above the background), else this render's OPFS copy. Null when there is none yet (a GPU-only paint): the next
+  // server paint of the image tries again.
+  async _serverRenderForTissueBox(selected, frameIndex) {
+    const prefix = `${selected.sopInstanceUID}:f${frameIndex}`;
+    const cache = (this.studyStore && this.studyStore.seriesImageCache) || {};
+    const key = cache[prefix] ? prefix : Object.keys(cache).find((k) => k === prefix || k.startsWith(`${prefix}:`));
+    if (key && cache[key] && cache[key].imageSrc) return { url: cache[key].imageSrc };
+    if (typeof opfsCache === "undefined" || !opfsCache || typeof opfsCache.get !== "function") return null;
+    const cached = await opfsCache.get(selected.studyInstanceUID, selected.seriesInstanceUID, selected.sopInstanceUID, frameIndex);
+    if (!cached || !(cached.dataBytes instanceof Uint8Array) || !cached.dataBytes.length) return null;
+    return { blob: new Blob([cached.dataBytes], { type: cached.mimeType || "image/jpeg" }) };
+  }
+
+  // Once per image (`sop:frame`, the grid's shared cache) for a `size: "group"` member: async, never blocks the
+  // paint, never throws; a failure caches null (the whole image). Re-applies and tells the grid when it lands.
+  _maybeComputeTissueBox(shown) {
+    const rule = this.displayRule;
+    const boxes = this.displayTissueBoxes;
+    // Not per cine frame: the next paint after playback stops measures the frame it stopped on.
+    if (!rule || rule.size !== "group" || !boxes || boxes.has(shown.imageKey) || this.playbackTimer) return;
+    const columns = Number(shown.metadata.Columns);
+    const rows = Number(shown.metadata.Rows);
+    if (!(columns > 0) || !(rows > 0)) return;
+    boxes.set(shown.imageKey, undefined); // computing
+    const alignEdge = vcRasterAlignEdge(shown.metadata, shown.frameIndex, rule);
+    Promise.resolve()
+      .then(() => this._serverRenderForTissueBox(shown.selected, shown.frameIndex))
+      .then((source) => {
+        if (!source) {
+          boxes.delete(shown.imageKey); // no server render yet: retried at the next paint of this image
+          return undefined;
+        }
+        return vcComputeTissueBox(source, columns, rows, alignEdge).then((box) => {
+          boxes.set(shown.imageKey, box || null);
+          return box;
+        });
+      })
+      .catch(() => {
+        boxes.set(shown.imageKey, null);
+        return null;
+      })
+      .then((box) => {
+        if (!box || this.destroyed || this._displayImageKey !== shown.imageKey) return;
+        this._applyDisplayRule({ force: true });
+        this._notifyDisplayChanged();
+      });
+  }
+
+  // ---- Physical scale: True size (Zoom panel) and linked zoom between physically sized panes (#1030) ----
+
+  // mm per image pixel of the shown image (geometric mean, SBDisplayGeometry.physicalSize), or null.
+  _shownMmPerImagePx() {
+    if (typeof SBDisplayGeometry === "undefined") return null;
+    const shown = this._displayImage();
+    const phys = shown && SBDisplayGeometry.physicalSize(shown.metadata, shown.frameIndex);
+    return phys ? Math.sqrt(phys.mmPerPxRow * phys.mmPerPxCol) : null;
+  }
+
+  // The CSS fit scale of the shown image in this pane (object-fit: contain), or null.
+  _shownFitScale() {
+    const shown = this._displayImage();
+    const pane = shown && this._paneCssSize();
+    const columns = shown ? Number(shown.metadata.Columns) : NaN;
+    const rows = shown ? Number(shown.metadata.Rows) : NaN;
+    if (!pane || !(columns > 0) || !(rows > 0)) return null;
+    return Math.min(pane.width / columns, pane.height / rows);
+  }
+
+  // CSS px per mm the pane shows the image at now, or null without a physical size.
+  cssPxPerMm() {
+    const mm = this._shownMmPerImagePx();
+    const fit = mm && this._shownFitScale();
+    return fit ? (this.viewerImageState.zoom * fit) / mm : null;
+  }
+
+  // The physical scale linked zoom carries: only for a pane whose rule sizes physically (group / true).
+  displayPhysicalScale() {
+    const rule = this.displayRule;
+    if (!rule || (rule.size !== "group" && rule.size !== "true")) return null;
+    return this.cssPxPerMm();
+  }
+
+  // True size needs a physical size; the screen's calibration is optional (96 dpi and an "uncalibrated" note).
+  canShowTrueSize() {
+    return this._shownMmPerImagePx() != null;
+  }
+
+  _trueSizePxPerMm() {
+    const mmPerCssPx = this._screenMmPerCssPx() || (typeof SBDisplayGeometry !== "undefined" ? SBDisplayGeometry.NOMINAL_MM_PER_CSS_PX : 25.4 / 96);
+    return 1 / mmPerCssPx;
+  }
+
+  // Zoom panel "True size": the reader's zoom (the rule's view is theirs from here), keeping orientation and alignment.
+  setTrueSize() {
+    if (!this.canShowTrueSize()) return;
+    this._setPhysicalScale(this._trueSizePxPerMm());
+    this._notifyLinkInteraction("zoompan");
+  }
+
+  // Zooms to `pxPerMm` CSS px per mm. When the pane still shows the rule's orientation, computeView places it (the
+  // aligned edge stays on its pane edge, the fit box centred on the other axis); otherwise only the zoom changes,
+  // about the pane centre.
+  _setPhysicalScale(pxPerMm) {
+    const mm = this._shownMmPerImagePx();
+    const fit = mm && this._shownFitScale();
+    if (!fit || !(pxPerMm > 0)) return;
+    const state = this.viewerImageState;
+    this.noteReaderView();
+    const shown = this._displayImage();
+    const pane = this._paneCssSize();
+    const ruleView = this._displayView;
+    const sameOrientation = ruleView && state.rotation === ruleView.rotation && !!state.flipH === !!ruleView.flipH && !!state.flipV === !!ruleView.flipV;
+    if (this.displayRule && sameOrientation && typeof SBDisplayGeometry !== "undefined") {
+      const view = SBDisplayGeometry.computeView({
+        metadata: shown.metadata,
+        frameIndex: shown.frameIndex,
+        pane,
+        rule: { ...this.displayRule, size: "true" },
+        mmPerCssPx: 1 / pxPerMm,
+        tissueBox: this._tissueBoxFor(shown.imageKey),
+      });
+      state.zoom = view.zoom;
+      state.panX = view.panX;
+      state.panY = view.panY;
+    } else {
+      const zoom = (pxPerMm * mm) / fit;
+      const ratio = state.zoom > 0 ? zoom / state.zoom : 1;
+      state.zoom = zoom;
+      state.panX *= ratio;
+      state.panY *= ratio;
+    }
+    this.applyViewerImageState();
+  }
+
+  // Shows/hides the settings row and its two independent child panels. Each panel is visible
+  // only when its tool is BOTH the active tool AND explicitly expanded via
+  // zoomPanelOpen/windowLevelPanelOpen.
+  updateToolSettingsVisibility() {
+    if (!this.isActivePane) return;
+    const showZoom = this.viewerToolMode === "zoom" && this.zoomPanelOpen;
+    const showWindowLevel = this.viewerToolMode === "window" && this.windowLevelPanelOpen;
+    const showMpr = this.mprController.active && this.mprPanelOpen;
+    const showMeasure = this.isMeasureToolMode() && this.measurePanelOpen;
+    $("#zoom-tool-panel").toggle(showZoom);
+    $("#windowlevel-tool-panel").toggle(showWindowLevel);
+    $("#mpr-tool-panel").toggle(showMpr);
+    $("#measure-tool-panel").toggle(showMeasure);
+    $("#viewer-tool-settings").toggleClass("visible", showZoom || showWindowLevel || showMpr || showMeasure);
+    $("#btn-tool-zoom-toggle").toggleClass("active", showZoom);
+    $("#btn-tool-window-toggle").toggleClass("active", showWindowLevel);
+    $("#btn-tool-mpr-toggle").toggleClass("active", showMpr);
+    $("#btn-tool-measure-toggle").toggleClass("active", showMeasure);
+    if (showMeasure) this._renderMeasurements();
+  }
+
+  // Syncs #mpr-thickness-range/#mpr-projection-select from mprController's current state - called
+  // whenever the MPR toolbar (re)paints (showMprToolbar()) so the panel never drifts from the
+  // actual plane params being sent to the server.
+  _updateMprToolControls() {
+    if (!this.isActivePane) return;
+    const mpr = this.mprController;
+    // 3D (#1073): the panel's view row gains 3D, the slab section gives way to the preset and shading.
+    const volume = this._isVolumeRendering();
+    $("#mpr-slab-section").toggle(!volume);
+    $("#vr-section").toggle(volume);
+    $("#btn-mpr-3d").toggle(this.isVolumeRenderingAvailable());
+    if (volume) {
+      const select = $("#vr-preset-select");
+      const presets = mpr.getVolumePresets();
+      const signature = presets.map((p) => p.id).join(",");
+      if (select.attr("data-presets") !== signature) {
+        select.empty();
+        for (const preset of presets) select.append($("<option>").val(preset.id).text(preset.label));
+        select.attr("data-presets", signature);
+      }
+      select.val(mpr.vrPreset ? mpr.vrPreset.id : "");
+      const composite = !!(mpr.vrPreset && mpr.vrPreset.mode === "composite");
+      $("#vr-shading-toggle").prop("checked", composite && mpr.vrShading).prop("disabled", !composite);
+      if (typeof paintVolumePanel === "function") paintVolumePanel(mpr); // #1075: views, crop, clip
+    }
+    $("#mpr-thickness-range").val(mpr.slabThicknessMm);
+    $("#mpr-thickness-value").text(`${Math.round(mpr.slabThicknessMm)}mm`);
+    $("#mpr-projection-select").val(mpr.slabProjection).prop("disabled", mpr.slabThicknessMm <= 0);
+  }
+
+  setViewerToolMode(mode) {
+    this.viewerToolMode = mode;
+    // Drives the per-mode cursor (see the [data-tool-cursor] rules next to .viewport-area in
+    // viewer.html) - set unconditionally, unlike the toolbar DOM writes below, since each pane
+    // keeps its own tool mode independent of which pane is currently "active" (see isActivePane)
+    // and its cursor should reflect that regardless.
+    this.$root.find(".viewport-area").attr("data-tool-cursor", mode);
+    if (mode !== "zoom") {
+      this.zoomPanelOpen = false;
+    }
+    if (mode !== "window") {
+      this.windowLevelPanelOpen = false;
+    }
+    if (!this.mprController.active) {
+      this.mprPanelOpen = false;
+    }
+    if (!this.isMeasureToolMode()) {
+      this.measurePanelOpen = false;
+    }
+    if (this.measureOverlay) this.measureOverlay.abortEdit();
+    if (!this.isImageSelectionActive()) {
+      this.stopMultiframePlayback();
+    }
+    this._syncToolbarForToolMode();
+  }
+
+  // ---- Measurements (#364) ----
+
+  isMeasureToolMode() {
+    return typeof this.viewerToolMode === "string" && this.viewerToolMode.startsWith("measure-");
+  }
+
+  // Measuring needs an image (2D) or an MPR plane, and the toolkit loaded.
+  isMeasureToolAvailable() {
+    // Not in 3D (#1073): a rendered pixel has no single position to measure from; measure on an MPR plane.
+    if (this._isVolumeRendering()) return false;
+    return !!this.measureOverlay && (this.isImageSelectionActive() || !!(this.mprController && this.mprController.active));
+  }
+
+  // Selects measuring tool `type` (SBMeasurements.TOOLS); selecting the active one again goes back to the default tool.
+  toggleMeasureTool(type) {
+    if (!this.isMeasureToolAvailable() || !SBMeasurements.TOOLS[type]) return;
+    const mode = `measure-${type}`;
+    this.measureOverlay.lastTool = type;
+    this.setViewerToolMode(this.viewerToolMode === mode ? this.getDefaultToolMode() : mode);
+    this._renderMeasurements();
+  }
+
+  // Repaints the shared toolbar's tool-mode buttons/visibility from current state - the guarded
+  // DOM-writing half of setViewerToolMode, factored out so paintToolbar() can call it too when
+  // this pane becomes active without re-deriving mode/flags.
+  _syncToolbarForToolMode() {
+    if (!this.isActivePane) return;
+    if (this.mprController.active) {
+      this.showMprToolbar();
+      $("#btn-tool-mpr-rotate").toggleClass("active", this.viewerToolMode === "mpr-rotate");
+      $("#btn-tool-zoom").toggleClass("active", this.viewerToolMode === "zoom");
+      $("#btn-tool-pan").toggleClass("active", this.viewerToolMode === "pan");
+      $("#btn-tool-window").toggleClass("active", this.viewerToolMode === "window");
+      $("#btn-tool-crosshair").toggleClass("active", this.viewerToolMode === "crosshair");
+      $("#btn-tool-measure").toggleClass("active", this.isMeasureToolMode());
+      this.updateToolSettingsVisibility();
+      this._renderMeasurements();
+      return;
+    }
+    const isImageMode = this.isImageSelectionActive();
+    if (!isImageMode) {
+      this.updateToolSettingsVisibility();
+      // Always shown (toolbar-position stability - see showMetadataOnlyToolbar's own doc);
+      // Scroll itself is disabled, not the row hidden, when there's nothing to scroll through
+      // (a single PDF/SR/KOS/PR/other instance).
+      this.showMetadataOnlyToolbar();
+      $("#btn-tool-scroll").toggleClass("active", this.viewerToolMode === "scroll");
+      return;
+    }
+
+    this.showFullImageToolbar();
+    $("#viewer-toolbar-actions").show();
+    this.updateToolSettingsVisibility();
+    $("#btn-tool-scroll").toggleClass("active", this.viewerToolMode === "scroll");
+    $("#btn-tool-zoom").toggleClass("active", this.viewerToolMode === "zoom");
+    $("#btn-tool-pan").toggleClass("active", this.viewerToolMode === "pan");
+    $("#btn-tool-window").toggleClass("active", this.viewerToolMode === "window");
+    $("#btn-tool-crosshair").toggleClass("active", this.viewerToolMode === "crosshair");
+    $("#btn-tool-measure").toggleClass("active", this.isMeasureToolMode());
+    this._renderMeasurements();
+    this.updateMultiframeControls();
+  }
+
+  // Every image this pane paints passes through updateQualityHud (server JPEG via
+  // setViewerImageSource, every GPU tier directly) - the one place viewer metrics learn "an image
+  // is on screen now, at this quality". Swallows its own errors.
+  _reportPaintToMetrics(status, paintSource) {
+    if (!status || typeof viewerMetrics === "undefined" || !viewerMetrics || !this.studyEntry) return;
+    try {
+      const seriesList = this.studyEntry.seriesList || [];
+      // By id, not UID: a KOS/PR wrapper copies its own entry's id, and parts of a split series
+      // share a UID but not an id.
+      const selectedId = this.selectedSeries && this.selectedSeries.id;
+      const seriesIndex = seriesList.findIndex((s) => s === this.selectedSeries || (selectedId && s.id === selectedId));
+      viewerMetrics.onPaint({
+        studyUid: this.studyEntry.studyInstanceUID,
+        seriesInfo: seriesIndex >= 0 ? seriesList[seriesIndex] : this.selectedSeries,
+        seriesIndex,
+        status,
+        paintSource,
+        isActivePane: !!this.isActivePane,
+      });
+    } catch (error) {
+      console.warn("[viewer] metrics paint report failed", error);
+    }
+  }
+
+  setViewerImageSource(imageSrc, mimeType, { sourceTransferSyntaxUid, passthrough, paintSource } = {}) {
+    this.currentRenderedImageSrc = imageSrc;
+    this.currentRenderedMimeType = mimeType || "image/jpeg";
+    this.$root.find(".viewer-image").attr("src", imageSrc).show();
+    this.$root.find(".viewer-gpu-canvas").hide();
+    this._hidePdfDocument();
+    this.$root.find(".viewer-sr").hide();
+    this.$root.find(".viewer-placeholder").hide();
+    this.applyViewerImageState();
+    // A group member whose image first painted without a server render (GPU from cache) gets its tissue box now.
+    if (this.displayRule && this.displayRule.size === "group") {
+      const shown = this._displayImage();
+      if (shown) this._maybeComputeTissueBox(shown);
+    }
+    // The ONLY caller of this method is a server-side-rendered JPEG (2D memory/OPFS cache hits,
+    // a fresh studies.render, or MPR's fallback _requestReformat) - every one of those is an
+    // 8-bit windowed JPEG by construction UNLESS sourceIsLossy short-circuits that below (a
+    // lossy-source image, e.g. a JPEG-Baseline color passthrough, never gets any "better" no
+    // matter which pipeline rendered it - see js/utils.js's classifyDisplayQuality, which checks
+    // sourceIsLossy before its own mode==="server" branch for exactly this reason). The GPU paths
+    // set their own status directly (see mpr-controller.js's _applyGpuVolumeTexture and this
+    // file's own _renderCurrentSeriesImageViaGpu).
+    this.updateQualityHud(classifyDisplayQuality({
+      mode: "server",
+      sourceTransferSyntaxUid,
+      sourceIsLossy: isLossyTransferSyntax(sourceTransferSyntaxUid),
+      passthrough: !!passthrough,
+    }), { paintSource });
+  }
+
+  // Returns the pane's <canvas class="viewer-gpu-canvas"> DOM node WITHOUT touching any
+  // surface's visibility - the inert counterpart to showGpuCanvas() below, for callers (GPU
+  // renderer construction, texture upload) that need the element to bind a WebGL2 context to
+  // but must NOT reveal it until its content is actually correct. Deliberately kept separate:
+  // this canvas used to become visible as an early side effect of just getting a renderer
+  // reference (mpr-controller.js's ensureGpuRenderer), which meant it popped into view showing
+  // whatever stale/blank content was left in its buffer from a previous draw for the entire
+  // fetch+decode+upload duration of every background upgrade - a visible blip on every
+  // lossy->lossless swap. Draw first, reveal after - see showGpuCanvas's own doc.
+  // Whether this pane's document has lost its window (a closed secondary screen): nothing can be shown there any more.
+  _paneWindowGone() {
+    const el = this.$root && this.$root[0];
+    const doc = el && el.ownerDocument;
+    return !doc || !doc.defaultView;
+  }
+
+  // A load that failed because nobody is waiting for it any more: the pane's window closed, or the page is being left and
+  // the render socket failed what was in flight (RenderSocket PAGE_UNLOADING, #1217).
+  _loadAbandoned(error) {
+    return this._paneWindowGone() || !!(error && error.code === "PAGE_UNLOADING");
+  }
+
+  getGpuCanvasElement() {
+    return this.$root.find(".viewer-gpu-canvas")[0];
+  }
+
+  // GPU volume/texture rendering path (see js/viewer/gpu-volume-renderer.js, wired in from
+  // mpr-controller.js) - the counterpart to setViewerImageSource for a pane driving WebGL2
+  // rather than displaying a server-rendered <img>. Callers must draw into the canvas (via
+  // getGpuCanvasElement() + a GpuVolumeRenderer) BEFORE calling this - it only flips which
+  // surface is visible, it never draws anything itself, so calling it early just reveals
+  // whatever was already there (see getGpuCanvasElement's own doc for why that's exactly the
+  // blip this split exists to avoid). Returns the raw <canvas> element, matching this method's
+  // previous contract, for calls sites that still want it.
+  showGpuCanvas() {
+    // A render that finished after its pane's window closed (a secondary screen closed or re-laid out mid-render):
+    // jQuery's show/hide read computed styles through the document's window, which is gone.
+    if (this._paneWindowGone()) return null;
+    this.$root.find(".viewer-image").hide();
+    this._hidePdfDocument();
+    this.$root.find(".viewer-sr").hide();
+    this.$root.find(".viewer-placeholder").hide();
+    return this.$root.find(".viewer-gpu-canvas").show()[0];
+  }
+
+  // Tool AVAILABILITY within a toolbar mode (can this pane's current content actually use this
+  // tool right now) is expressed by disabling the button, never by hiding it - so a button's
+  // position never shifts as the user scrolls/steps between different instances that happen to
+  // support different tools (e.g. a color image vs. a grayscale one, back to back in the same
+  // series). Only a genuine toolbar-MODE change (this content type doesn't have this control AT
+  // ALL - Transform/MPR/Save-Movie for a PDF, say) hides a button outright; see
+  // showFullImageToolbar/showMprToolbar for the modes those actually exist in.
+  showMetadataOnlyToolbar() {
+    if (!this.isActivePane) return;
+    $("#viewer-toolbar-actions").show();
+    $("#btn-show-metadata").show();
+    $("#btn-tool-histogram").hide();
+    $("#multiframe-controls").hide();
+    $("#btn-tool-scroll").prop("disabled", !this.isScrollToolAvailable());
+    $("#btn-tool-mpr-rotate").hide();
+    $("#btn-tool-zoom-group").hide();
+    $("#btn-tool-pan").hide();
+    $("#btn-transform-select").hide();
+    $("#btn-mpr-select").hide();
+    $("#btn-tool-mpr").removeClass("active mpr-3d");
+    $("#btn-tool-window-group").hide();
+    $("#btn-tool-crosshair-group").hide();
+    $("#btn-tool-measure-group").hide();
+    $("#btn-save-image").hide();
+    $("#btn-save-movie").hide();
+  }
+
+  showFullImageToolbar() {
+    if (!this.isActivePane) return;
+    $("#btn-show-metadata").show();
+    $("#btn-tool-histogram").show();
+    $("#btn-tool-scroll").prop("disabled", !this.isScrollToolAvailable());
+    $("#btn-tool-mpr-rotate").hide();
+    $("#btn-tool-zoom-group").show();
+    $("#btn-tool-pan").show();
+    $("#btn-transform-select").show();
+    $("#btn-mpr-select").toggle(this.isMprAvailable());
+    $("#btn-tool-mpr").removeClass("active mpr-3d");
+    $("#btn-tool-mpr .btn-label").text("MPR");
+    $("#btn-tool-window-group").show();
+    $("#btn-tool-window, #btn-tool-window-toggle").prop("disabled", !this.isWindowLevelToolAvailable());
+    this._updateCrosshairToolButton();
+    $("#btn-tool-measure-group").toggle(!!this.measureOverlay);
+    $("#btn-save-image").show();
+    $("#btn-save-movie").toggle(this.sourceCan("movie"));
+  }
+
+  // While MPR is active, Scroll/Transform don't apply (hidden rather than shown-but-inert) -
+  // Zoom/Pan/Window/Level all still work exactly as they do in 2D (they operate on
+  // viewerImageState/the displayed <img>, agnostic to whether its source is a normal render or
+  // an MPR reformat), and a new Rotate mode (the MPR-specific "drag rotates the plane, wheel
+  // scrolls depth" interaction - see ViewportController._wireEvents) joins them as a peer,
+  // exclusively selectable the same way Scroll/Zoom/Pan/Window already are in 2D. The MPR button
+  // itself stays visible and active throughout - clicking it again is how the user exits MPR
+  // entirely (see ViewportGrid's #btn-tool-mpr handler).
+  showMprToolbar() {
+    if (!this.isActivePane) return;
+    $("#viewer-toolbar-actions").show();
+    $("#btn-show-metadata").show();
+    $("#btn-tool-histogram").hide();
+    $("#btn-tool-scroll").hide();
+    $("#btn-tool-mpr-rotate").show();
+    $("#btn-tool-zoom-group").show();
+    $("#btn-tool-pan").show();
+    $("#btn-transform-select").hide();
+    $("#btn-mpr-select").show();
+    const volume = this._isVolumeRendering();
+    // One MPR / 3D control (#1073): lit in both, the cube and "3D" while in 3D; clicking it goes back to the series.
+    $("#btn-tool-mpr").addClass("active").toggleClass("mpr-3d", volume);
+    $("#btn-tool-mpr .btn-label").text(volume ? "3D" : "MPR");
+    $("#btn-tool-window-group").show();
+    $("#btn-tool-window, #btn-tool-window-toggle").prop("disabled", !this.isWindowLevelToolAvailable());
+    this._updateCrosshairToolButton();
+    if (volume) $("#btn-tool-crosshair-group").hide();
+    $("#btn-tool-measure-group").toggle(!!this.measureOverlay && !volume);
+    $("#btn-save-image").show();
+    $("#btn-save-movie").hide();
+    $("#multiframe-controls").hide();
+    this._updateMprToolControls();
+    this.updateToolSettingsVisibility();
+  }
+
+  showSelectedInstanceMetadata() {
+    const instance = this.getSelectedInstanceMetadata();
+    if (!instance) {
+      $("#instance-metadata-title").text("Selected Instance Metadata");
+      $("#instance-metadata-json").text("No selected instance metadata available.");
+      $("#instance-metadata-modal").modal("show");
+      return;
+    }
+
+    const seriesLabel = this.selectedSeries ? getSeriesDisplayLabel(this.selectedSeries) : "Series";
+    const sopUid = String(instance.SOPInstanceUID || "").trim();
+    const modalInstance = { ...instance };
+    delete modalInstance.filePath;
+    $("#instance-metadata-title").text(`${seriesLabel} · ${sopUid}`.trim());
+    $("#instance-metadata-json").text(JSON.stringify(modalInstance, null, 2));
+    $("#instance-metadata-modal").modal("show");
+  }
+
+
+
+  // Rasterizes the (already-transformed-in-CSS) annotation overlay into a standalone bitmap of
+  // the given size, for compositing into a Save Image export.
+  rasterizeAnnotationsSvg(svgEl, widthPx, heightPx) {
+    return new Promise((resolve, reject) => {
+      const clone = svgEl.cloneNode(true);
+      clone.setAttribute("width", widthPx);
+      clone.setAttribute("height", heightPx);
+      clone.setAttribute("overflow", "visible");
+      clone.style.transform = "none";
+      const style = this.doc.createElementNS(VC_SVG_NS, "style");
+      style.textContent = `
+        .pr-annotation-text { font-family: monospace; paint-order: stroke; stroke: rgba(0, 0, 0, 0.85); stroke-width: 2px; stroke-linejoin: round; }
+        .pr-annotation-line { fill: none; stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+      `;
+      clone.insertBefore(style, clone.firstChild);
+      const svgMarkup = new XMLSerializer().serializeToString(clone);
+      const url = URL.createObjectURL(new Blob([svgMarkup], { type: "image/svg+xml;charset=utf-8" }));
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        resolve(img);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error("Failed to rasterize annotation overlay"));
+      };
+      img.src = url;
+    });
+  }
+
+  // The GPU render path (MPR and 2D texture) draws into .viewer-gpu-canvas instead of setting
+  // .viewer-image's src - pick whichever of the two is actually visible, and read its own
+  // "natural" pixel dimensions the same way for either (an HTMLCanvasElement is just as valid a
+  // drawImage() source as an <img>, so the compositing code below needs no other changes).
+  _getActiveViewportImageSource() {
+    const imgEl = this.$root.find(".viewer-image")[0];
+    if (imgEl && this.win.getComputedStyle(imgEl).display !== "none" && imgEl.naturalWidth && imgEl.naturalHeight) {
+      return { el: imgEl, naturalWidth: imgEl.naturalWidth, naturalHeight: imgEl.naturalHeight };
+    }
+    const canvasEl = this.$root.find(".viewer-gpu-canvas")[0];
+    if (canvasEl && this.win.getComputedStyle(canvasEl).display !== "none" && canvasEl.width && canvasEl.height) {
+      return { el: canvasEl, naturalWidth: canvasEl.width, naturalHeight: canvasEl.height };
+    }
+    return null;
+  }
+
+  // What the pane shows, composited into one PNG: the image (img or GPU canvas) with this pane's
+  // zoom/pan/rotation/flip/invert, plus the Presentation State graphics (.viewer-pr-annotations).
+  // Nothing else in .viewport-area is drawn: the HUD text (series description, image/frame
+  // position, W/L and zoom readouts, orientation letters, the "PRIOR <date>" label, the quality
+  // badge), the cross-pane crosshair overlay, the hover probe, the orientation cube, the KOS
+  // caption - none of it is image content, and the snapshot a report embeds (#492 10.3) must not
+  // carry text the report's own header already states. Save Image and captureSnapshot() share it.
+  // `scale` multiplies the pane's CSS size (1 = Save Image's long-standing output).
+  async composeViewportImageBlob({ scale = 1 } = {}) {
+    const composed = await this._composeViewportCanvas({ scale });
+    if (!composed) return null;
+    return new Promise((resolve) => composed.canvas.toBlob(resolve, "image/png"));
+  }
+
+  async _composeViewportCanvas({ scale = 1 } = {}) {
+    // A 3D pane mid-drag shows a half-resolution frame: Save Image and report snapshots take the full one (#1075).
+    if (this._isVolumeRendering()) this.mprController.settleVolume();
+    const source = this._getActiveViewportImageSource();
+    if (!source) return null;
+    const imgEl = source.el;
+    // The GPU canvas's buffer doesn't survive a composite (see GpuVolumeRenderer.redrawLast). Nothing to
+    // repeat: no image at all, which callers handle, rather than a black or wrong one.
+    if (imgEl.tagName === "CANVAS") {
+      const renderer = this.mprController && this.mprController.gpuRenderer;
+      if (!renderer || !renderer.redrawLast()) return null;
+    }
+
+    const container = this.$root.find(".viewport-area")[0];
+    const rect = container.getBoundingClientRect();
+    const canvasWidth = Math.max(1, Math.round(rect.width));
+    const canvasHeight = Math.max(1, Math.round(rect.height));
+    const pixelScale = scale > 0 && Number.isFinite(scale) ? scale : 1;
+
+    // Offscreen compositing canvas, deliberately in this (the owner) page's document: it is never
+    // attached, drawImage() takes the pane's same-origin img/canvas from any window, and toBlob()
+    // then completes here even if the pane's window closes meanwhile.
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(canvasWidth * pixelScale));
+    canvas.height = Math.max(1, Math.round(canvasHeight * pixelScale));
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = this.win.getComputedStyle(container).backgroundColor || "#000";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    // Everything below is laid out in CSS pixels, exactly as on screen.
+    ctx.scale(canvas.width / canvasWidth, canvas.height / canvasHeight);
+
+    const containScale = Math.min(canvasWidth / source.naturalWidth, canvasHeight / source.naturalHeight);
+    const fitWidth = source.naturalWidth * containScale;
+    const fitHeight = source.naturalHeight * containScale;
+
+    const { zoom, panX, panY, rotation, flipH, flipV } = this.viewerImageState;
+    const finalWidth = fitWidth * zoom;
+    const finalHeight = fitHeight * zoom;
+
+    ctx.save();
+    ctx.translate(canvasWidth / 2 + panX, canvasHeight / 2 + panY);
+    ctx.scale(zoom, zoom);
+    ctx.rotate((rotation * Math.PI) / 180);
+    ctx.scale(flipH ? -1 : 1, flipV ? -1 : 1);
+    ctx.filter = this.viewerImageState.invert ? "invert(1)" : "none";
+    ctx.drawImage(imgEl, -fitWidth / 2, -fitHeight / 2, fitWidth, fitHeight);
+    ctx.filter = "none";
+
+    const annotationsSvg = this.$root.find(".viewer-pr-annotations")[0];
+    if (annotationsSvg && annotationsSvg.childElementCount > 0 && this.win.getComputedStyle(annotationsSvg).display !== "none") {
+      try {
+        const annotationsImg = await this.rasterizeAnnotationsSvg(annotationsSvg, Math.round(finalWidth * pixelScale), Math.round(finalHeight * pixelScale));
+        ctx.drawImage(annotationsImg, -fitWidth / 2, -fitHeight / 2, fitWidth, fitHeight);
+      } catch (error) {
+        console.error(error);
+      }
+    }
+    ctx.restore();
+
+    // Measurements and annotations (#364) - drawn in pane pixels exactly as on screen (shapes and their values;
+    // never selection handles or a half-drawn shape). Still no HUD text.
+    if (this.measureOverlay) {
+      try {
+        this.measureOverlay.drawToCanvas(ctx);
+      } catch (error) {
+        console.error(error);
+      }
+    }
+
+    return { canvas, width: canvas.width, height: canvas.height };
+  }
+
+  // ---- Report smart references (#492, docs/diagnostic-reporting.md 10.2/10.3; R1-08 #813) ----
+  // getViewState() / applyViewState(ref) / getActiveReference() / captureSnapshot() are what the
+  // report adapter (report-adapter.js) builds references from and opens them with. Pure
+  // serialisation lives in view-state.js (SBViewState); nothing here runs unless reporting calls it.
+
+  // The real (non-pseudo) seriesList entry holding `inst`, for its SeriesNumber.
+  _seriesEntryForInstance(inst) {
+    if (!this.studyEntry || !inst) return null;
+    const index = findSeriesIndexForInstance(this.studyEntry.seriesList, inst.seriesInstanceUID, inst.sopInstanceUID);
+    return index >= 0 ? this.studyEntry.seriesList[index] : null;
+  }
+
+  // The pane's view (10.2), or null when it shows nothing. `layout` is the grid's (the pane does
+  // not know it); the adapter passes it.
+  getViewState({ layout } = {}) {
+    if (!this.studyEntry || !this.selectedSeries) return null;
+    const mprActive = !!(this.mprController && this.mprController.active);
+    const nativeInfo = this.getNativeZoomInfo();
+    const window = this.currentWindowCenter != null && this.currentWindowWidth != null
+      ? { center: Number(this.currentWindowCenter), width: Number(this.currentWindowWidth) }
+      : null;
+    const prActive = !mprActive && !!(this.activePresentationStatePlan && this.selectedSeries.isPresentationStateReference);
+    let mpr = null;
+    // A 3D pane (#1075) is plane "3d": its camera as the plane, its preset / shading / crop / clip as `vr`.
+    if (mprActive) {
+      const m = this.mprController;
+      const home = this._seriesEntryForInstance(this.getSelectedImageInstance()) || this.selectedSeries;
+      mpr = {
+        plane: m.currentView, rowDir: m.rowDir, colDir: m.colDir, origin: m.origin,
+        slabMm: m.slabThicknessMm, projection: m.slabProjection, seriesUid: home && home.seriesInstanceUID,
+        vr: this._isVolumeRendering() ? m.getVolumeState() : undefined,
+      };
+    }
+    return SBViewState.serializeView({
+      imageState: this.viewerImageState,
+      fitScale: nativeInfo ? nativeInfo.fitScale : 1,
+      window,
+      presentationState: prActive ? this.selectedPresentationStateSopUid : null,
+      layout,
+      mpr,
+    });
+  }
+
+  // A smart reference (10.2) to what this pane shows now, with its view and no snapshot; null when
+  // the pane is empty. An image -> "instance" (or "frame" for a multi-frame instance, 1-based); an
+  // MPR plane -> "series" with view.mpr; a PDF/SR document -> "instance"; a KOS document ->
+  // "kos" (a KOS's referenced images, once shown, are referenced as the images themselves).
+  getActiveReference({ id, label, layout } = {}) {
+    if (!this.studyEntry || !this.selectedSeries) return null;
+    const view = this.getViewState({ layout });
+    const studyUid = this.studyEntry.studyInstanceUID;
+    if (this.isImageSelectionActive()) {
+      const inst = this.getSelectedImageInstance();
+      if (!inst) return null;
+      const home = this._seriesEntryForInstance(inst);
+      const seriesNumber = home ? home.seriesNumber : this.selectedSeries.seriesNumber;
+      if (this.mprController && this.mprController.active) {
+        return SBViewState.buildReference({ kind: "series", id, label, studyUid, seriesUid: inst.seriesInstanceUID, seriesNumber, view });
+      }
+      return SBViewState.buildReference({
+        id, label, studyUid, seriesUid: inst.seriesInstanceUID, sopUid: inst.sopInstanceUID, sopClass: inst.sopClassUID,
+        frameIndex: this.selectedFrameIndex, frameCount: getFrameCountForInstance(inst),
+        seriesNumber, instanceNumber: inst.InstanceNumber, view,
+      });
+    }
+    const info = this._containerInstanceKindAndList();
+    const inst = info && info.instances[Math.max(0, Math.min(this.activeContainerInstanceIndex, info.instances.length - 1))];
+    const seriesNumber = this.selectedSeries.seriesNumber;
+    if (!inst || !inst.sopInstanceUID || info.kind === "pr") {
+      return SBViewState.buildReference({ kind: "series", id, label, studyUid, seriesUid: this.selectedSeries.seriesInstanceUID, seriesNumber, view });
+    }
+    return SBViewState.buildReference({
+      kind: info.kind === "kos" ? "kos" : "instance", id, label, studyUid, seriesUid: inst.seriesInstanceUID || this.selectedSeries.seriesInstanceUID,
+      sopUid: inst.sopInstanceUID, sopClass: inst.sopClassUID, seriesNumber, instanceNumber: inst.InstanceNumber, view,
+    });
+  }
+
+  // PNG of exactly what the pane shows (composeViewportImageBlob: image + PR graphics, no HUD) at
+  // the pane's device pixels, capped at maxDim on the long side (10.3). -> {blob, width, height},
+  // or null for a pane without an image (PDF, SR, empty).
+  async captureSnapshot({ maxDim = 2048 } = {}) {
+    if (!this._getActiveViewportImageSource()) return null;
+    const rect = this.$root.find(".viewport-area")[0].getBoundingClientRect();
+    const scale = SBViewState.snapshotScale(Math.round(rect.width), Math.round(rect.height), this.win.devicePixelRatio, maxDim);
+    const composed = await this._composeViewportCanvas({ scale });
+    if (!composed) return null;
+    const blob = await new Promise((resolve) => composed.canvas.toBlob(resolve, "image/png"));
+    return blob ? { blob, width: composed.width, height: composed.height } : null;
+  }
+
+  // Index into seriesList of the PR series holding `prSop`, and which displayable group it is in.
+  _locatePresentationState(prSop) {
+    const seriesList = this.studyEntry ? this.studyEntry.seriesList : [];
+    for (let index = 0; index < seriesList.length; index++) {
+      if (!getSeriesPrInstances(seriesList[index]).some((inst) => inst.sopInstanceUID === prSop)) continue;
+      const groups = getDisplayablePresentationStateInstances(seriesList[index], this.studyEntry);
+      const displayableIndex = groups.findIndex((g) => g.sopInstanceUID === prSop
+        || (g.prMetadataList || []).some((md) => md && md.SOPInstanceUID === prSop));
+      if (displayableIndex >= 0) return { index, displayableIndex };
+    }
+    return null;
+  }
+
+  // Shows `ref` (10.2) in this pane, which must already hold ref.study (the adapter loads a prior
+  // into the pane first): series (or the PR group of view.presentationState), instance, frame,
+  // then the MPR plane, window and zoom/pan/rotation/flip/invert. Resolves true once rendered,
+  // false when the reference is not in this study. Never broadcasts to linked panes.
+  async applyViewState(ref) {
+    if (!ref || !this.studyEntry) return false;
+    if (ref.study && ref.study !== this.studyEntry.studyInstanceUID) return false;
+    const target = SBViewState.deserializeView(ref.view, {});
+    const seriesList = this.studyEntry.seriesList;
+    this._applyingLinkedUpdate = true;
+    try {
+      let seriesIndex = -1;
+      let prLocation = null;
+      if (target.presentationState && !target.mpr) prLocation = this._locatePresentationState(target.presentationState);
+      if (prLocation) {
+        seriesIndex = prLocation.index;
+        // Before the selection, so _selectSeriesIndex keeps this group instead of the series' first.
+        this._activatePresentationStateForSeriesIndex(seriesIndex, { displayableIndex: prLocation.displayableIndex });
+      } else if (ref.sop) {
+        const located = this.findSeriesAndImageIndexForSop(ref.sop);
+        seriesIndex = located ? located.seriesIndex : findSeriesIndexForInstance(seriesList, ref.series, ref.sop);
+        if (seriesIndex < 0 || !(seriesList[seriesIndex].instances || []).some((inst) => inst.sopInstanceUID === ref.sop)) {
+          seriesIndex = seriesList.findIndex((s) => (s.instances || []).some((inst) => inst.sopInstanceUID === ref.sop));
+        }
+      } else if (ref.series || (target.mpr && target.mpr.seriesUid)) {
+        const uid = ref.series || target.mpr.seriesUid;
+        seriesIndex = seriesList.findIndex((s) => s.seriesInstanceUID === uid && getSeriesImageInstances(s).length > 0);
+        if (seriesIndex < 0) seriesIndex = findSeriesIndexForInstance(seriesList, uid, null);
+      }
+      if (seriesIndex < 0) {
+        setStatusText("Referenced image was not found in this study.");
+        return false;
+      }
+      await this._selectSeriesIndex(seriesIndex);
+      // _selectSeriesIndex starts every series at its first document; the PR group shown is prLocation's.
+      if (prLocation) {
+        this.activeContainerInstanceIndex = prLocation.displayableIndex;
+        this.updateNavToolbar();
+      }
+
+      // Instance and frame within what the series (or PR group) now shows.
+      if (ref.sop) {
+        const images = getSeriesImageInstances(this.selectedSeries);
+        const imageIndex = images.findIndex((inst) => inst.sopInstanceUID === ref.sop);
+        if (imageIndex >= 0) {
+          const frameCount = getFrameCountForInstance(images[imageIndex]);
+          const frameIndex = Number.isInteger(ref.frame) ? Math.max(0, Math.min(frameCount - 1, ref.frame - 1)) : 0;
+          if (imageIndex !== this.selectedSeriesImageIndex || frameIndex !== this.selectedFrameIndex) {
+            this.selectedSeriesImageIndex = imageIndex;
+            this.selectedFrameIndex = frameIndex;
+            this.applyDefaultFrameRateForSelection();
+            await this.renderCurrentSeriesImage();
+          }
+        } else if (!this.isImageSelectionActive()) {
+          const info = this._containerInstanceKindAndList();
+          const docIndex = info ? info.instances.findIndex((inst) => inst.sopInstanceUID === ref.sop) : -1;
+          if (docIndex > 0 && info.kind !== "pr") {
+            this.activeContainerInstanceIndex = docIndex;
+            const render = { pdf: () => this.renderFirstSeriesPdf(), sr: () => this.renderFirstSeriesSr(), kos: () => this.renderFirstSeriesKos() }[info.kind];
+            if (render) await render();
+          }
+        }
+      }
+
+      if (target.mpr && target.mpr.plane === "3d" && this.isVolumeRenderingAvailable()) {
+        // A 3D view (#1075): into 3D, then its preset, shading, crop, clip and camera; the saved window last.
+        const m = this.mprController;
+        if (!m.isVolumeRendering()) await this.toggleVolumeRendering();
+        if (m.isVolumeRendering() && !m.buildingVolume) {
+          m.applyVolumeState({ ...(target.mpr.vr || {}), rowDir: target.mpr.rowDir, colDir: target.mpr.colDir, origin: target.mpr.origin });
+          if (target.window) m.setWindowLevel(target.window.center, target.window.width);
+          m.settleVolume();
+          this.paintToolbar();
+        }
+      } else if (target.mpr && target.mpr.plane !== "3d" && this.isMprAvailable()) {
+        await this.activateMpr(target.mpr.plane === "oblique" ? "axial" : target.mpr.plane);
+        const m = this.mprController;
+        if (m.active) {
+          m.currentView = target.mpr.plane;
+          if (target.mpr.rowDir && target.mpr.colDir) {
+            m.rowDir = target.mpr.rowDir;
+            m.colDir = target.mpr.colDir;
+          }
+          if (target.mpr.origin) m.origin = target.mpr.origin;
+          m.slabThicknessMm = target.mpr.slabMm;
+          m.slabProjection = target.mpr.projection;
+          if (target.window) {
+            m.windowCenter = target.window.center;
+            m.windowWidth = target.window.width;
+            this.currentWindowCenter = target.window.center;
+            this.currentWindowWidth = target.window.width;
+          }
+          m.spacingMm = m._computeFitSpacingMm(m.rowDir, m.colDir) || m.spacingMm;
+          if (this.orientationCube) this.orientationCube.render(m.rowDir, m.colDir, m._orientationCubeDepthFraction());
+          this._updateOrientationHud();
+          this._updateMprDepthHud();
+          if (m.gpuMode) m._drawGpuPlane();
+          else await m._requestReformat({ interpolation: "trilinear", settled: true });
+        }
+      } else if (target.window && this.isImageSelectionActive()) {
+        const shown = this.currentWindowCenter != null && this.currentWindowWidth != null
+          ? { center: Number(this.currentWindowCenter), width: Number(this.currentWindowWidth) }
+          : null;
+        if (SBViewState.windowDiffers(target.window, shown)) await this.updateWindowLevel(target.window.center, target.window.width);
+      }
+
+      // Last, against the pane's fit scale for what is now shown (pan is stored in image pixels).
+      const nativeInfo = this.getNativeZoomInfo();
+      const restored = SBViewState.deserializeView(ref.view, { fitScale: nativeInfo ? nativeInfo.fitScale : 1 }).imageState;
+      this.viewerImageState = { ...this.viewerImageState, ...restored };
+      this.noteReaderView();
+      this.applyViewerImageState();
+      this.paintToolbar();
+      return true;
+    } finally {
+      this._applyingLinkedUpdate = false;
+    }
+  }
+
+  async downloadCurrentImage() {
+    // currentRenderedImageSrc is only ever set by the <img>-based (server-side) render path -
+    // the GPU path (MPR and 2D texture) never touches it, so gating on it alone silently no-ops
+    // Save Image whenever GPU mode is active. _getActiveViewportImageSource() checks both.
+    if (!this.currentRenderedImageSrc && !this._getActiveViewportImageSource()) return;
+    const button = $("#btn-save-image");
+    button.prop("disabled", true);
+    try {
+      const blob = await this.composeViewportImageBlob();
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `${(this.selectedSeries && this.selectedSeries.seriesDescription) || "viewer-image"}.png`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      console.error(error);
+      setStatusText(error.message || "Image export failed");
+    } finally {
+      button.prop("disabled", false);
+    }
+  }
+
+  async downloadCurrentMovie() {
+    const selected = this.getSelectedImageInstance();
+    const frameCount = getFrameCountForInstance(selected);
+    if (!selected || frameCount <= 1 || !this.sourceCan("movie")) {
+      return;
+    }
+
+    const button = $("#btn-save-movie");
+    const label = $("#btn-save-movie-label");
+    button.prop("disabled", true);
+    label.text("Generating...");
+
+    try {
+      const viewport = this.getViewportSize();
+      const payload = {
+        studyInstanceUID: selected.studyInstanceUID,
+        seriesInstanceUID: selected.seriesInstanceUID,
+        sopInstanceUID: selected.sopInstanceUID,
+        viewportWidth: viewport.width,
+        viewportHeight: viewport.height,
+        fps: this.playbackFps,
+      };
+      if (this.currentWindowCenter != null && this.currentWindowWidth != null) {
+        payload.windowCenter = this.currentWindowCenter;
+        payload.windowWidth = this.currentWindowWidth;
+      }
+
+      const response = await this.source.wsRequest("studies.movie", payload);
+      const bytes = response.dataBytes;
+      if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
+        throw new Error("Movie payload was not returned as binary data");
+      }
+      const blob = new Blob([bytes], { type: response.mimeType || "video/mp4" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      const seriesLabel = (this.selectedSeries && this.selectedSeries.seriesDescription) || `series-${this.seriesIndex + 1}`;
+      anchor.href = url;
+      anchor.download = `${seriesLabel}-cine.mp4`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      console.error(error);
+      setStatusText(error.message || "Movie export failed");
+    } finally {
+      label.text("Save Movie");
+      this.updateMultiframeControls();
+    }
+  }
+
+  zoomViewerImage(delta) {
+    this.noteReaderView();
+    this.viewerImageState.zoom = Math.max(this.zoomBounds.min, Math.min(this.zoomBounds.max, this.viewerImageState.zoom + delta));
+    this.applyViewerImageState();
+    this._notifyLinkInteraction("zoompan");
+  }
+
+  // The selected image's own seriesInstanceUID (not selectedSeries.seriesInstanceUID), since a
+  // Key Object Selection's "series" is a reference container whose images actually live in
+  // other series.
+  getActiveSeriesInstanceUIDForOverride() {
+    if (!this.selectedSeries) return null;
+    const images = getSeriesImageInstances(this.selectedSeries);
+    if (images.length === 0) return null;
+    const activeImageIndex = Math.max(0, Math.min(this.selectedSeriesImageIndex, images.length - 1));
+    return images[activeImageIndex].seriesInstanceUID;
+  }
+
+  // The seriesList entry `id` holding the selected image - this.selectedSeries itself for a
+  // normal series, the referenced image's own entry (the right part, if its series is split) for
+  // a KOS/PR wrapper. What a W/L change re-warms (refresh/prefetchSeriesForWindowLevelChange).
+  // The override itself stays keyed by UID (seriesWindowLevelOverrideSeriesUid): it is cleared
+  // whenever the pane selects another seriesList entry (clearViewport), so it can never reach a
+  // sibling part, and within a KOS/PR wrapper the UID scope is the long-standing behaviour.
+  getActiveSeriesIdForOverride() {
+    if (!this.selectedSeries || !this.studyEntry) return null;
+    const images = getSeriesImageInstances(this.selectedSeries);
+    if (images.length === 0) return null;
+    const active = images[Math.max(0, Math.min(this.selectedSeriesImageIndex, images.length - 1))];
+    const index = findSeriesIndexForInstance(this.studyEntry.seriesList, active.seriesInstanceUID, active.sopInstanceUID);
+    return index >= 0 ? this.studyEntry.seriesList[index].id : null;
+  }
+
+  updateWindowLevel(newWindowCenter, newWindowWidth) {
+    if (newWindowCenter == null || newWindowWidth == null) return;
+    this.autoWindowLevelActive = false;
+    this._notifyLinkInteraction("window");
+    if (this.mprController && this.mprController.active) {
+      this.mprController.setWindowLevel(newWindowCenter, newWindowWidth);
+      return;
+    }
+    const activeSeriesInstanceUID = this.getActiveSeriesInstanceUIDForOverride();
+    if (!activeSeriesInstanceUID) return;
+
+    this.seriesWindowLevelOverride = { center: newWindowCenter, width: newWindowWidth };
+    this.seriesWindowLevelOverrideSeriesUid = activeSeriesInstanceUID;
+    this.windowLevelPresetActiveIndex = this.findMatchingPresetIndex(newWindowCenter, newWindowWidth);
+    this.updateWindowLevelPresetToolbar();
+
+    const activeSeriesId = this.getActiveSeriesIdForOverride();
+    if (activeSeriesId) {
+      this.studyStore.refreshCacheStateForWindowLevelChange(activeSeriesId, newWindowCenter, newWindowWidth);
+      this.studyStore.prefetchSeriesForWindowLevelChange(this.studyEntry, activeSeriesId, newWindowCenter, newWindowWidth);
+    }
+
+    // Returned (settles once the re-render has landed) for applyViewState; other callers ignore it.
+    return this.renderCurrentSeriesImage(newWindowCenter, newWindowWidth).catch((error) => {
+      console.error(error);
+      setStatusText(error.message || "Window/Level adjustment failed");
+    });
+  }
+
+  // Finds a preset in the current windowLevelPresets list matching the given values, so the
+  // dropdown's checkmark reflects it. Returns -2 ("custom", no entry highlighted) when nothing
+  // matches.
+  findMatchingPresetIndex(center, width) {
+    const EPSILON = 0.5;
+    const index = this.windowLevelPresets.findIndex(
+      (preset) => Math.abs(preset.center - center) < EPSILON && Math.abs(preset.width - width) < EPSILON
+    );
+    return index >= 0 ? index : -2;
+  }
+
+  selectWindowLevelPreset(index) {
+    if (index === VC_WINDOW_LEVEL_DEFAULT_INDEX || index === VC_WINDOW_LEVEL_AUTO_INDEX) {
+      const auto = index === VC_WINDOW_LEVEL_AUTO_INDEX;
+      this.autoWindowLevelActive = auto;
+      if (auto && this.mprController && this.mprController.active) {
+        // MPR has no per-image render pass to hook - compute once over the resident volume.
+        const source = this._resolveGpuProbeSource();
+        const autoWindow = source ? source.renderer.computeAutoWindow(source) : null;
+        this.windowLevelPresetActiveIndex = index;
+        this.updateWindowLevelPresetToolbar();
+        if (autoWindow) this.mprController.setWindowLevel(autoWindow.windowCenter, autoWindow.windowWidth);
+        return;
+      }
+      const activeSeriesId = this.getActiveSeriesIdForOverride();
+      this.seriesWindowLevelOverride = null;
+      this.seriesWindowLevelOverrideSeriesUid = null;
+      if (auto) {
+        // Recompute from scratch - picking Auto again is how a user asks for a fresh window.
+        this._autoWindowCache.clear();
+        if (!this._resolveGpuProbeSource()) setStatusText("Auto Window/Level applies once the full-quality image has loaded");
+      }
+      this.windowLevelPresetActiveIndex = index;
+      this.updateWindowLevelPresetToolbar();
+      if (activeSeriesId) {
+        this.studyStore.refreshCacheStateForWindowLevelChange(activeSeriesId, null, null);
+        this.studyStore.prefetchSeriesForWindowLevelChange(this.studyEntry, activeSeriesId, null, null);
+      }
+      this.renderCurrentSeriesImage().catch((error) => {
+        console.error(error);
+        setStatusText(error.message || "Window/Level selection failed");
+      });
+      return;
+    }
+    const preset = this.windowLevelPresets[index];
+    if (!preset) return;
+    this.updateWindowLevel(preset.center, preset.width);
+  }
+
+  // Populates/shows the "Preset" dropdown from the currently selected instance's Window/Level
+  // presets. Hidden entirely when the instance has fewer than two.
+  updateWindowLevelPresetToolbar() {
+    if (!this.isActivePane) return;
+    const menu = $("#windowlevel-preset-menu");
+    menu.empty();
+
+    // Shown for every grayscale image, even with no stored presets - Default and Auto always
+    // apply. Color images have no Window/Level at all (see isWindowLevelToolAvailable).
+    const selected = this.getSelectedImageInstance();
+    const metadata = selected ? this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID) : null;
+    if (!selected || vcIsColorImage(metadata)) {
+      $("#btn-windowlevel-preset-select").hide();
+      return;
+    }
+
+    // Default (index -1) is bound to the 0 key, Auto to A, indices 0-8 to 1-9 (see ViewportGrid's
+    // _wireKeyboardShortcuts, issue #366) - shown here as a plain "(n)" suffix so the dropdown
+    // itself documents the hotkey rather than requiring a separate help screen.
+    const addItem = (index, label) => {
+      const isActive = index === this.windowLevelPresetActiveIndex;
+      const hotkeyDigit = index === VC_WINDOW_LEVEL_DEFAULT_INDEX ? "0"
+        : index === VC_WINDOW_LEVEL_AUTO_INDEX ? "A"
+        : (index >= 0 && index <= 8 ? String(index + 1) : null);
+      const item = $("<li></li>");
+      const link = $("<a href='#'></a>")
+        .append(`<span class="glyphicon glyphicon-ok" style="visibility:${isActive ? "visible" : "hidden"};"></span> `)
+        .append(document.createTextNode(hotkeyDigit ? `${label} (${hotkeyDigit})` : label))
+        .on("click", (event) => {
+          event.preventDefault();
+          this.selectWindowLevelPreset(index);
+        });
+      item.append(link);
+      menu.append(item);
+    };
+
+    addItem(VC_WINDOW_LEVEL_DEFAULT_INDEX, "Default");
+    addItem(VC_WINDOW_LEVEL_AUTO_INDEX, "Auto");
+    this.windowLevelPresets.forEach((preset, index) => addItem(index, preset.label));
+
+    $("#btn-windowlevel-preset-select").show();
+  }
+
+  // Populates/shows the toolbar "Overlay" dropdown from the overlay list a render response
+  // reported for the currently displayed image. Hidden entirely when the instance has no
+  // overlays. latestOverlays/_lastSelectedOverlayIndex track this pane's own overlay state
+  // unconditionally (so re-activating this pane later repaints it correctly via paintToolbar);
+  // only the actual DOM write is gated on being the active pane.
+  updateOverlayToolbar(overlays, selectedOverlayIndex) {
+    this.latestOverlays = Array.isArray(overlays) ? overlays : [];
+    this._lastSelectedOverlayIndex = selectedOverlayIndex;
+    if (!this.isActivePane) return;
+
+    const menu = $("#overlay-select-menu");
+    menu.empty();
+
+    if (this.latestOverlays.length === 0) {
+      $("#btn-overlay-select").hide();
+      return;
+    }
+
+    const activeIndex = selectedOverlayIndex == null ? -1 : selectedOverlayIndex;
+
+    const addItem = (index, label) => {
+      const isActive = index === activeIndex;
+      const item = $("<li></li>");
+      const link = $("<a href='#'></a>")
+        .append(`<span class="glyphicon glyphicon-ok" style="visibility:${isActive ? "visible" : "hidden"};"></span> `)
+        .append(document.createTextNode(label))
+        .on("click", (event) => {
+          event.preventDefault();
+          this.overlayIndexOverride = index;
+          this.renderCurrentSeriesImage().catch((error) => {
+            console.error(error);
+            setStatusText(error.message || "Overlay selection failed");
+          });
+        });
+      item.append(link);
+      menu.append(item);
+    };
+
+    addItem(-1, "No Overlay");
+    this.latestOverlays.forEach((overlay) => {
+      addItem(overlay.index, overlay.label || `Overlay ${overlay.index + 1}`);
+    });
+
+    $("#btn-overlay-select").show();
+  }
+
+  isCurrentImageSelection(seriesInstanceUID, sopInstanceUID, frameIndex) {
+    const active = this.getSelectedImageInstance();
+    if (!active) return false;
+    if (String(active.seriesInstanceUID || "") !== String(seriesInstanceUID || "")) return false;
+    if (String(active.sopInstanceUID || "") !== String(sopInstanceUID || "")) return false;
+    return Number(this.selectedFrameIndex) === Number(frameIndex);
+  }
+
+  // Same series+instance check as isCurrentImageSelection, but ignoring frame index - for
+  // staleness checks where ANY frame within the still-selected instance benefits from the same
+  // already-fetched asset (the frame-stack tier's "instance"/cine kind). Requiring the EXACT
+  // original frame index to still match, like isCurrentImageSelection does, would wrongly
+  // discard a perfectly good, already-fetched stack just because the user scrolled to a
+  // different frame of the SAME instance (or cine kept playing) while it was in flight.
+  isCurrentImageInstanceSelection(seriesInstanceUID, sopInstanceUID) {
+    const active = this.getSelectedImageInstance();
+    if (!active) return false;
+    if (String(active.seriesInstanceUID || "") !== String(seriesInstanceUID || "")) return false;
+    return String(active.sopInstanceUID || "") === String(sopInstanceUID || "");
+  }
+
+  // Loosest of the three - is the given series still selected at all, regardless of which
+  // image/frame within it. For staleness checks where the whole SERIES benefits from the same
+  // already-fetched asset (a real MPR volume, or the frame-stack tier's "series" kind) -
+  // requiring one SPECIFIC image to still be selected would wrongly discard an already-fetched
+  // volume/stack (and, worse, skip caching it at all - see _loadGpuVolume/_performFrameStackUpgrade)
+  // just because the user scrolled to a different image in the same still-relevant series.
+  // Checks against the CURRENTLY SELECTED IMAGE's own real seriesInstanceUID, not
+  // this.selectedSeries.seriesInstanceUID directly - identical for a normal series (the selected
+  // image's series IS this.selectedSeries), but for a Presentation State/KOS reference-list
+  // pseudo-series (see _resolveGpuTierSeriesInfo's own doc) this.selectedSeries.seriesInstanceUID
+  // is the PR/KOS SOP's own (unrelated) series, so comparing against it would always report
+  // "stale" and wrongly abandon (and fail to cache) an otherwise still-relevant volume/stack
+  // upgrade for the real series being viewed through the wrapper.
+  isCurrentSeriesSelection(seriesInstanceUID) {
+    const active = this.getSelectedImageInstance();
+    return !!active && String(active.seriesInstanceUID || "") === String(seriesInstanceUID || "");
+  }
+
+  // Narrows isCurrentSeriesSelection to one seriesList entry: for a part of a split series (see
+  // splitIntoVirtualSeries) the selected image must be one of that part's own instances, since a
+  // sibling part shares the UID but not the frame stack. Always true for an unsplit series.
+  _isActiveImageInSeriesEntry(seriesInfo) {
+    if (!seriesInfo || !seriesInfo.virtual) return true;
+    const active = this.getSelectedImageInstance();
+    return !!active && (seriesInfo.instances || []).some((inst) => inst.sopInstanceUID === active.sopInstanceUID);
+  }
+
+  // Shared subtitle labeling for a "resolved references" pseudo-series (KOS or Presentation
+  // State) vs. a normal series - with a "N/M" suffix when the series has more than one KOS
+  // document or PR presentation group, so it's clear at a glance which one (of how many) is
+  // currently active, matching the "Instance N/M" convention renderFirstSeriesSr/Pdf/
+  // MetadataOnly already use.
+  getSeriesSubtitleKindLabel() {
+    if (!this.selectedSeries || (!this.selectedSeries.isKosReference && !this.selectedSeries.isPresentationStateReference)) return null;
+    const info = this._containerInstanceKindAndList();
+    const suffix = info && info.instances.length > 1 ? ` ${this.activeContainerInstanceIndex + 1}/${info.instances.length}` : "";
+    return this.selectedSeries.isKosReference ? `Key Object Selection${suffix}` : `Presentation State${suffix}`;
+  }
+
+  getSeriesSubtitleImageLabel() {
+    return this.selectedSeries && this.selectedSeries.isKosReference ? "Key Image" : "Image";
+  }
+
+  // A pane torn down while a render was in flight (layout change, a reading-station window closing, #706)
+  // ends quietly: no render for a destroyed pane, and a GPU renderer disposed mid-upload (rendererDisposed)
+  // is not an error for any of the callers that log a failed render.
+  async renderCurrentSeriesImage(overrideWindowCenter, overrideWindowWidth) {
+    if (this.destroyed) return;
+    try {
+      return await this._renderCurrentSeriesImage(overrideWindowCenter, overrideWindowWidth);
+    } catch (error) {
+      // !selectedSeries: the pane was reserved (showReserved) while this render was in flight.
+      if (this.destroyed || !this.selectedSeries || (error && error.rendererDisposed)) return;
+      // The local viewer's WasmSource refuses a video or an over-size file with a coded error (#1512): the pane and the
+      // status bar get a plain sentence instead of the technical message (#1518). The cloud viewer's errors are unchanged.
+      const plain = ViewportController.localLoadFailureText(error);
+      if (plain) {
+        this.showLoadFailure(plain);
+        const replaced = new Error(plain);
+        replaced.code = error.code;
+        replaced.localLoadFailure = true;
+        replaced.cause = error;
+        throw replaced;
+      }
+      throw error;
+    }
+  }
+
+  static localLoadFailureText(error) {
+    const code = error && error.code;
+    if (code === "LOCAL_UNSUPPORTED_VIDEO") return "This series is a video, which the SafeBridge Viewer can't play. The rest of the study is shown.";
+    if (code === "LOCAL_FILE_TOO_LARGE") return "This series is too large to open in the browser. The rest of the study is shown.";
+    return null;
+  }
+
+  async _renderCurrentSeriesImage(overrideWindowCenter, overrideWindowWidth) {
+    if (!this.selectedSeries) return;
+    // Measures this call's own start-to-paint time (cache hit or cold WS round trip alike),
+    // reported unconditionally in finishRenderUi() below as the study's most recent Image timing
+    // - see StudyStore.recordImageRenderTiming. Every render updates it (initial view, scroll,
+    // window/level drag), same spirit as the per-instance lastRenderMs/lastWaitMs tooltip.
+    const imageRenderStartedAt = performance.now();
+    const images = getSeriesImageInstances(this.selectedSeries);
+    if (images.length === 0) {
+      return;
+    }
+    if (this.selectedSeriesImageIndex < 0 || this.selectedSeriesImageIndex >= images.length) {
+      this.selectedSeriesImageIndex = 0;
+    }
+
+    const selected = images[this.selectedSeriesImageIndex];
+    const frameCount = getFrameCountForInstance(selected);
+    if (this.selectedFrameIndex < 0 || this.selectedFrameIndex >= frameCount) {
+      this.selectedFrameIndex = 0;
+    }
+    // Keep the lossy-prefetch window centered on where the user is (#421), at most every 150 ms.
+    const nowMs = performance.now();
+    if (this.studyEntry && (!this._lastWindowSlideAt || nowMs - this._lastWindowSlideAt > 150)) {
+      this._lastWindowSlideAt = nowMs;
+      // The active pane only: the window follows the study's lead pane (ViewportGrid._recomputeStudyVisibility), and
+      // another pane rendering last must not take the prefetch focus from it (#947).
+      if (this.isActivePane) this.studyStore.slidePrefetchWindow(this.studyEntry.studyInstanceUID, this.seriesIndex, this.selectedSeriesImageIndex, this.selectedFrameIndex);
+    }
+
+    if (this.overlayOverrideSopInstanceUID !== selected.sopInstanceUID) {
+      this.overlayIndexOverride = undefined;
+      this.overlayOverrideSopInstanceUID = selected.sopInstanceUID;
+    }
+
+    if (this.windowLevelPresetSopInstanceUID !== selected.sopInstanceUID) {
+      this.windowLevelPresetSopInstanceUID = selected.sopInstanceUID;
+      const instanceMetadata = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
+      this.windowLevelPresets = vcGetWindowLevelPresets(instanceMetadata);
+      if (this.autoWindowLevelActive) {
+        this.windowLevelPresetActiveIndex = VC_WINDOW_LEVEL_AUTO_INDEX;
+      } else if (this.seriesWindowLevelOverride && this.seriesWindowLevelOverrideSeriesUid === selected.seriesInstanceUID) {
+        this.windowLevelPresetActiveIndex = this.findMatchingPresetIndex(this.seriesWindowLevelOverride.center, this.seriesWindowLevelOverride.width);
+      } else {
+        this.windowLevelPresetActiveIndex = this.windowLevelPresets.length > 0 ? 0 : -1;
+      }
+      this.updateWindowLevelPresetToolbar();
+    }
+
+    let effectiveWindowCenter = overrideWindowCenter;
+    let effectiveWindowWidth = overrideWindowWidth;
+    if (
+      effectiveWindowCenter == null &&
+      effectiveWindowWidth == null &&
+      this.seriesWindowLevelOverride &&
+      this.seriesWindowLevelOverrideSeriesUid === selected.seriesInstanceUID
+    ) {
+      effectiveWindowCenter = this.seriesWindowLevelOverride.center;
+      effectiveWindowWidth = this.seriesWindowLevelOverride.width;
+    }
+
+    if (effectiveWindowCenter == null && effectiveWindowWidth == null && this.autoWindowLevelActive) {
+      const autoWindow = this._autoWindowCache.get(this._autoWindowCacheKey(selected));
+      if (autoWindow) {
+        effectiveWindowCenter = autoWindow.windowCenter;
+        effectiveWindowWidth = autoWindow.windowWidth;
+      }
+    }
+
+    if (effectiveWindowCenter == null && effectiveWindowWidth == null && this.activePresentationStatePlan) {
+      const planEntry = this.activePresentationStatePlan.perImage.get(selected.sopInstanceUID);
+      if (planEntry && planEntry.windowCenter != null && planEntry.windowWidth != null) {
+        effectiveWindowCenter = planEntry.windowCenter;
+        effectiveWindowWidth = planEntry.windowWidth;
+      }
+    }
+
+    const requestFrameIndex = this.selectedFrameIndex;
+    const cacheKey = getFrameCacheKey(selected.sopInstanceUID, this.selectedFrameIndex, effectiveWindowCenter, effectiveWindowWidth);
+    const hasWindowOverride = effectiveWindowCenter != null && effectiveWindowWidth != null;
+    const hasOverlayOverride = this.overlayIndexOverride !== undefined;
+    const canUseMemoryCache = !hasOverlayOverride;
+    const canUseOpfsCache = !hasWindowOverride && !hasOverlayOverride;
+
+    const finishRenderUi = () => {
+      const seriesLabel = getSeriesDisplayLabel(this.selectedSeries);
+      const subtitleParts = [
+        this.getSeriesSubtitleKindLabel() || `Series ${this.selectedSeries.seriesNumber || this.seriesIndex + 1}`,
+        `${this.getSeriesSubtitleImageLabel()} ${this.selectedSeriesImageIndex + 1}/${images.length}`,
+      ];
+      if (frameCount > 1) {
+        subtitleParts.push(`Frame ${this.selectedFrameIndex + 1}/${frameCount}`);
+      }
+      this._setHud(seriesLabel, subtitleParts.join(" · "));
+      if (this.viewerToolMode === "browse") {
+        this.setViewerToolMode("scroll");
+      } else if (this.viewerToolMode === "window" && !this.isWindowLevelToolAvailable()) {
+        // Landed on a color image (e.g. scrolled from a grayscale image into a color one within
+        // the same series) while Window/Level was active - that tool no longer applies, so fall
+        // back the same way exiting MPR/losing any other tool's applicability would.
+        this.setViewerToolMode(this.getDefaultToolMode());
+      }
+      // Unconditional, not just on the mode-transition branches above: a series can mix color
+      // and grayscale instances (or - for a single multiframe instance - simply wasn't
+      // re-evaluated since the series was first selected), so the Window/Level button's
+      // availability can change on every image/frame navigation even while viewerToolMode itself
+      // stays "scroll"/"zoom"/"pan" the whole time. setViewerToolMode() above already repaints
+      // this when it fires; this covers every OTHER case.
+      this._syncToolbarForToolMode();
+      this.updateMultiframeControls();
+      this.updateViewerToolControls();
+      this.studyStore.recordImageRenderTiming(this.studyEntry.studyInstanceUID, Math.round(performance.now() - imageRenderStartedAt));
+    };
+
+    // Auto-progressive (see decision #9's redefinition): server-side render is always the fast,
+    // immediate baseline below - the GPU texture path (studies.imageTexture, or a resident
+    // volume for a volumetric series) is a BACKGROUND upgrade scheduled after a successful server
+    // render lands (see _scheduleGpuUpgrade, called from each of the three server-side landing
+    // points below), never an upfront choice. Two per-instance safety exceptions always stay on
+    // the server-side path regardless of GPU eligibility: an instance carrying a burned-in DICOM
+    // overlay plane (the texture pipeline has no overlay compositing, see vcHasOverlayPlane) and
+    // a color instance eligible for the server's own byte-for-byte JPEG-Baseline passthrough
+    // instead (strictly cheaper than a GPU texture for that one case - see
+    // vcColorPassthroughEligible's own doc). Every OTHER color instance IS GPU-eligible.
+    const instanceMetadataForGpuCheck = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
+    const gpuUpgradeEligible =
+      resolveGpuRenderMode() &&
+      !hasOverlayOverride &&
+      !vcHasOverlayPlane(instanceMetadataForGpuCheck) &&
+      !vcColorPassthroughEligible(instanceMetadataForGpuCheck);
+    const sourceTransferSyntaxUid = instanceMetadataForGpuCheck && instanceMetadataForGpuCheck.TransferSyntaxUID;
+
+    // ?render=client: QA escape hatch - skip the server-first paint entirely and go straight to
+    // the GPU path, same as this whole function used to unconditionally do, and the same meaning
+    // MprController.activate() now gives the same override.
+    if (gpuUpgradeEligible && getGpuRenderModeOverride() === true) {
+      return this._renderCurrentSeriesImageViaGpu({
+        selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, finishRenderUi,
+        sourceTransferSyntaxUid,
+      });
+    }
+
+    // Already-warm fast path: if this series' volume is already resident in this pane's GPU
+    // renderer (a previous background upgrade landed - from plain 2D browsing OR a real MPR
+    // activation earlier this session; getOrBuildVolume's server-side resident cache means
+    // either path warms the other), redraw this instance's own native slice through it directly
+    // - zero network, the same scroll fluidity MPR itself has, without waiting on another texture
+    // fetch per slice.
+    // Real home series, not this.selectedSeries directly - see _resolveGpuTierSeriesInfo's own
+    // doc (a Presentation State/KOS reference-list pseudo-series' own seriesInstanceUID is never
+    // the real series a resident volume was actually uploaded under).
+    const residentCheckSeriesInfo = this._resolveGpuTierSeriesInfo(selected);
+    if (gpuUpgradeEligible && this.mprController.isResidentVolumeFor(residentCheckSeriesInfo)) {
+      const applied = this.mprController.drawInstanceAsPlaneFromVolume(
+        residentCheckSeriesInfo, selected.sopInstanceUID, effectiveWindowCenter, effectiveWindowWidth,
+      );
+      if (applied) {
+        this.showGpuCanvas();
+        this.applyViewerImageState();
+        this.applyPresentationStateVisualsForCurrentImage(selected);
+        this.currentWindowCenter = applied.windowCenter;
+        this.currentWindowWidth = applied.windowWidth;
+        this.updateOverlayToolbar([], null);
+        this.updateQualityHud(classifyDisplayQuality({
+          mode: "client",
+          lossless: applied.lossless,
+          downsampled: applied.downsampled,
+          sourceIsLossy: isLossyTransferSyntax(sourceTransferSyntaxUid),
+          sourceTransferSyntaxUid,
+        }));
+        finishRenderUi();
+        return;
+      }
+    }
+
+    // Same already-warm idea, for the frame-stack tier (see _performFrameStackUpgrade): a
+    // non-MPR-eligible multi-image series or a multiframe instance whose stack already landed
+    // from a previous background upgrade redraws the resident texture array directly - zero
+    // network per slice/frame, matching the volume fast path above.
+    if (gpuUpgradeEligible) {
+      // Real home series, not this.selectedSeries directly - see _resolveGpuTierSeriesInfo's own
+      // doc. Harmless to recompute even for the "instance" stack kind (unused in that branch).
+      const stackSeriesInfo = this._resolveGpuTierSeriesInfo(selected);
+      let stackLayer = this._resolveStackLayerIfResident(selected, requestFrameIndex, stackSeriesInfo);
+      const renderer = this.mprController.gpuRenderer;
+      if (stackLayer != null) {
+        // The rest of a stack still uploading follows the reader's scroll (#1019).
+        renderer.prioritizeStackLayer(stackLayer);
+      } else if (renderer && renderer.stackTexture) {
+        // This stack is current but still uploading and this layer isn't in yet (#1019): it goes
+        // up next and is drawn as soon as it lands (a few ms) - sooner than any lossy render, and
+        // on a hot open the lossy frames were purged when the stack was first cached anyway.
+        // A slab stack's layer (#865) may still be on the network: its slab is asked for next, the
+        // lossy frame paints meanwhile, and the settle upgrade draws the layer once it lands.
+        const pendingLayer = this._resolveStackLayer(selected, requestFrameIndex, stackSeriesInfo);
+        if (pendingLayer != null && typeof renderer.isStackLayerLocal === "function" && !renderer.isStackLayerLocal(pendingLayer)) {
+          renderer.prioritizeStackLayer(pendingLayer);
+        } else if (pendingLayer != null && (await renderer.whenStackLayerUploaded(pendingLayer))) {
+          if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) return;
+          stackLayer = this._resolveStackLayerIfResident(selected, requestFrameIndex, stackSeriesInfo);
+        }
+      }
+      if (stackLayer != null && renderer && renderer.stackTexture) {
+        const stackMeta = renderer.stackMeta;
+        const layerDefaults = renderer.stackLayerDefaults(stackLayer);
+        const windowCenter = effectiveWindowCenter != null ? effectiveWindowCenter : layerDefaults.windowCenter;
+        const windowWidth = effectiveWindowWidth != null ? effectiveWindowWidth : layerDefaults.windowWidth;
+        renderer.resize();
+        renderer.drawStackFrame({ layer: stackLayer, zoom: this._gpuFrameFitZoom(renderer, stackMeta), windowCenter, windowWidth });
+        this.showGpuCanvas();
+        this.applyViewerImageState();
+        this.applyPresentationStateVisualsForCurrentImage(selected);
+        this.currentWindowCenter = windowCenter != null ? windowCenter : null;
+        this.currentWindowWidth = windowWidth != null ? windowWidth : null;
+        this.updateOverlayToolbar([], null);
+        this.updateQualityHud(classifyDisplayQuality({
+          mode: "client",
+          lossless: stackMeta.lossless,
+          downsampled: stackMeta.downsampled,
+          sourceIsLossy: isLossyTransferSyntax(sourceTransferSyntaxUid),
+          sourceTransferSyntaxUid,
+        }));
+        finishRenderUi();
+        return;
+      }
+    }
+
+    // Same already-warm idea, for the single-frame tier: if THIS exact instance/frame's texture
+    // is already uploaded to this pane's renderer (from an earlier lossless upgrade), a
+    // window/level-only change needs nothing more than a local redraw with new shader uniforms -
+    // the uploaded texture is unwindowed raw data, entirely unaffected by W/L (see
+    // gpu-volume-renderer.js's own class doc). Unlike the volume/stack tiers above, the
+    // single-frame tier has no separate "is the whole series' shared asset resident" concept to
+    // check (every distinct image is its own independent texture) - but a pure W/L change never
+    // changes WHICH image/frame is needed, only how it's drawn, so comparing frameKey directly
+    // is exactly the right (and cheapest - no OPFS read, just a string compare) check. Without
+    // this, EVERY window/level drag against an already-upgraded single image fell all the way
+    // through to the lossy path below (nothing else re-checks _gpuFrameTextureKey until the
+    // settle-debounced upgrade fires ~400ms later) - a lossy-then-lossless flash on every single
+    // W/L adjustment, even though the texture that redraw needs was already sitting right there.
+    //
+    // Deliberately inlined here (mirroring the volume/stack blocks above) rather than routed
+    // through _renderCurrentSeriesImageViaGpu: that function prefers this.currentWindowCenter/
+    // Width over its effectiveWindowCenter/Width parameters, which is correct for ITS caller (a
+    // settle-DELAYED background upgrade, where the closure's effectiveWindowCenter can be up to
+    // ~400ms stale and this.currentWindowCenter reflects whatever's landed more recently) but
+    // wrong here: this check runs SYNCHRONOUSLY, within the SAME renderCurrentSeriesImage call
+    // that just computed effectiveWindowCenter/Width fresh - at this point
+    // this.currentWindowCenter/Width still holds the PREVIOUS render's values, not this one's.
+    if (gpuUpgradeEligible) {
+      const frameKey = `${selected.sopInstanceUID}:${requestFrameIndex}`;
+      const renderer = this.mprController.gpuRenderer;
+      if (this._gpuFrameTextureKey === frameKey && renderer && renderer.frameTexture) {
+        const frameMeta = renderer.frameMeta;
+        const windowCenter = effectiveWindowCenter != null ? effectiveWindowCenter : frameMeta.defaultWindowCenter;
+        const windowWidth = effectiveWindowWidth != null ? effectiveWindowWidth : frameMeta.defaultWindowWidth;
+        renderer.resize();
+        renderer.drawFrame({ zoom: this._gpuFrameFitZoom(renderer, frameMeta), windowCenter, windowWidth });
+        this.showGpuCanvas();
+        this.applyViewerImageState();
+        this.applyPresentationStateVisualsForCurrentImage(selected);
+        this.currentWindowCenter = windowCenter != null ? windowCenter : null;
+        this.currentWindowWidth = windowWidth != null ? windowWidth : null;
+        this.updateOverlayToolbar([], null);
+        this.updateQualityHud(classifyDisplayQuality({
+          mode: "client",
+          lossless: frameMeta.lossless,
+          downsampled: frameMeta.downsampled,
+          sourceIsLossy: isLossyTransferSyntax(sourceTransferSyntaxUid),
+          sourceTransferSyntaxUid,
+        }));
+        finishRenderUi();
+        return;
+      }
+    }
+
+    // Neither of the above matched (nothing uploaded to THIS pane's own GPU renderer yet for
+    // this selection) - but the lossless asset might already be sitting in OPFS cache (warmed
+    // by the background lossless-prefetch queue, or an earlier visit to this series this
+    // session - see study-store.js's enqueueSeriesForLosslessPrefetch). Only worth checking on
+    // the very FIRST render of a freshly-opened series (_freshSeriesSelection, the same flag
+    // _dispatchGpuUpgrade consumes below): every subsequent render of the SAME series either
+    // already hit one of the "already uploaded" fast paths above, or is a genuinely new fetch
+    // the settle-debounced upgrade further down will handle - checking OPFS on EVERY scroll
+    // tick would reintroduce exactly the per-tick overhead Phase 2's server-first design exists
+    // to avoid. cacheOnly means this never blocks on a network round trip - a genuine cache miss
+    // falls through exactly as before, leaving _freshSeriesSelection untouched for
+    // _dispatchGpuUpgrade to consume normally.
+    //
+    // That "only the series' first image" reasoning holds for the volume/stack tiers (ONE shared
+    // asset for the whole series - once resident, the "already uploaded" fast paths above cover
+    // every OTHER image for free) but not for the single-frame tier: each image's lossless
+    // texture is independent, so a freshly-scrolled-to single-frame image was NEVER covered by
+    // those fast paths and, without a check here, always painted lossy first even when its own
+    // texture was already sitting in OPFS - background-prefetched, cached from an earlier visit,
+    // or (see study-store.js's losslessUnavailableKeys) queued as a per-image fallback for a
+    // multi-image series whose shared stack can never be built (mismatched Rows/Columns - common
+    // for DX/CR). So the single-frame case gets its own check below, on EVERY render, not just
+    // the series' first - deliberately NOT extended to the volume/multiframe-instance-stack tiers
+    // (a CT series or cine loop can have hundreds of images/frames, exactly the rapid-scroll case
+    // the per-tick-overhead concern above is about); a multi-image DX/CR-style series is small
+    // enough that an extra local cache check per scroll tick doesn't reintroduce that cost, and
+    // never flashing lossy over data already in hand is worth it.
+    if (gpuUpgradeEligible && this._freshSeriesSelection) {
+      const handledFromCache = await this._performGpuUpgrade(
+        selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid, { cacheOnly: true }
+      );
+      if (handledFromCache) {
+        this._freshSeriesSelection = false;
+        finishRenderUi();
+        return;
+      }
+      // Not in the browser, but render-server holds it (#866): fetch it now instead of a lossy JPEG
+      // first. Any failure, or a texture still coming after the wait, paints the JPEG below as before.
+      if (this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex) && this._serverHeldTextureFor(selected, requestFrameIndex)) {
+        const drawn = await this._renderTextureFirst(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid);
+        if (drawn) {
+          this._freshSeriesSelection = false;
+          finishRenderUi();
+          return;
+        }
+        if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) return;
+      }
+    }
+    if (
+      gpuUpgradeEligible &&
+      !this._freshSeriesSelection &&
+      getFrameCountForInstance(selected) <= 1 &&
+      !(residentCheckSeriesInfo && MprController.isSeriesEligible(residentCheckSeriesInfo))
+    ) {
+      const handledFromCache = await this._performGpuUpgrade(
+        selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid, { cacheOnly: true }
+      );
+      if (handledFromCache) {
+        finishRenderUi();
+        return;
+      }
+    }
+
+    // The source holds the files themselves (#1535, the local viewer's WasmSource: `textureFirst`): the stored image is
+    // drawn from its texture as the first and only paint - no lossy render first, no upgrade after. The render action
+    // below is only the fallback where the texture can't be drawn (it failed), and then no GPU upgrade follows it.
+    let storedImageFailed = false;
+    if (gpuUpgradeEligible && this.drawsStoredImageDirectly()) {
+      const outcome = await this._renderStoredImage(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid);
+      if (outcome === true) {
+        if (!this.destroyed) finishRenderUi();
+        return;
+      }
+      // Superseded by a newer selection (its own render draws it), or a series texture still landing draws it.
+      if (outcome === null) return;
+      storedImageFailed = true;
+    }
+
+    if (canUseMemoryCache && this.studyStore.seriesImageCache[cacheKey]) {
+      const cached = this.studyStore.seriesImageCache[cacheKey];
+      // An entry the prefetch (or an earlier paint) read from OPFS is a browser-cache image, like the OPFS path below (#868).
+      this.setViewerImageSource(cached.imageSrc, cached.mimeType, { sourceTransferSyntaxUid, passthrough: cached.passthrough, paintSource: cached.origin === "opfs" ? "opfs" : "memory" });
+      this.applyPresentationStateVisualsForCurrentImage(selected);
+      this.currentWindowCenter = cached.windowCenter;
+      this.currentWindowWidth = cached.windowWidth;
+      this.updateOverlayToolbar(cached.overlays, cached.selectedOverlayIndex);
+      finishRenderUi();
+      if (gpuUpgradeEligible && !storedImageFailed) this._dispatchGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid);
+      return;
+    }
+
+    if (canUseOpfsCache) {
+      this.studyStore.setInstanceFrameInFlight(selected, requestFrameIndex, true);
+      const cachedFrame = await opfsCache.get(
+        selected.studyInstanceUID,
+        selected.seriesInstanceUID,
+        selected.sopInstanceUID,
+        requestFrameIndex
+      );
+      if (cachedFrame) {
+        if (!(cachedFrame.dataBytes instanceof Uint8Array) || cachedFrame.dataBytes.length === 0) {
+          this.studyStore.setInstanceFrameInFlight(selected, requestFrameIndex, false);
+          throw new Error("Cached frame payload is missing binary data");
+        }
+        this.studyStore.markInstanceFrameCached(selected, requestFrameIndex);
+        const imageSrc = URL.createObjectURL(new Blob([cachedFrame.dataBytes], { type: cachedFrame.mimeType }));
+        this.studyStore.seriesImageCache[cacheKey] = {
+          origin: "opfs",
+          imageSrc,
+          mimeType: cachedFrame.mimeType,
+          windowCenter: cachedFrame.windowCenter,
+          windowWidth: cachedFrame.windowWidth,
+          overlays: cachedFrame.overlays,
+          selectedOverlayIndex: cachedFrame.selectedOverlayIndex,
+          passthrough: cachedFrame.passthrough,
+        };
+        if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) {
+          return;
+        }
+        this.setViewerImageSource(imageSrc, cachedFrame.mimeType, { sourceTransferSyntaxUid, passthrough: cachedFrame.passthrough, paintSource: "opfs" });
+        this.applyPresentationStateVisualsForCurrentImage(selected);
+        this.currentWindowCenter = cachedFrame.windowCenter;
+        this.currentWindowWidth = cachedFrame.windowWidth;
+        this.updateOverlayToolbar(cachedFrame.overlays, cachedFrame.selectedOverlayIndex);
+        finishRenderUi();
+        if (gpuUpgradeEligible && !storedImageFailed) this._dispatchGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid);
+        return;
+      }
+    }
+
+    const viewport = this.getViewportSize();
+
+    const renderPayload = {
+      studyInstanceUID: selected.studyInstanceUID,
+      seriesInstanceUID: selected.seriesInstanceUID,
+      sopInstanceUID: selected.sopInstanceUID,
+      frameIndex: this.selectedFrameIndex,
+      viewportWidth: viewport.width,
+      viewportHeight: viewport.height,
+      format: "jpeg",
+    };
+
+    if (hasWindowOverride) {
+      renderPayload.windowCenter = effectiveWindowCenter;
+      renderPayload.windowWidth = effectiveWindowWidth;
+    }
+
+    if (this.overlayIndexOverride === -1) {
+      renderPayload.showOverlays = false;
+    } else if (this.overlayIndexOverride != null) {
+      renderPayload.overlayIndex = this.overlayIndexOverride;
+    }
+
+    if (canUseMemoryCache) {
+      this.studyStore.setInstanceFrameInFlight(selected, requestFrameIndex, true);
+    }
+
+    // Interactive: the server's work scheduler runs it ahead of prefetch and texture builds. A pane
+    // only ever needs its newest frame, so a previous one still waiting in the server's queue is
+    // cancelled - scrolling quickly then costs one render per settled position, not one per tick.
+    renderPayload.priority = "interactive";
+    const renderKey = `${selected.sopInstanceUID}:${requestFrameIndex}`;
+    if (this._queuedRender && this._queuedRender.key !== renderKey) {
+      this.source.cancel([this._queuedRender.requestId]);
+    }
+    let response;
+    try {
+      const pendingRender = this.source.wsRequest("studies.render", renderPayload);
+      this._queuedRender = { key: renderKey, requestId: pendingRender.requestId };
+      response = await pendingRender;
+    } catch (error) {
+      if (canUseMemoryCache) {
+        this.studyStore.setInstanceFrameInFlight(selected, requestFrameIndex, false);
+      }
+      // Superseded by a newer frame in this pane (see above) - not a failure, nothing to show.
+      if (error && error.code === "CANCELLED") return;
+      if (canUseMemoryCache) {
+        this.studyStore.markInstanceFrameFailed(selected, requestFrameIndex);
+      }
+      throw error;
+    } finally {
+      if (this._queuedRender && this._queuedRender.key === renderKey) this._queuedRender = null;
+    }
+
+    if (!(response.dataBytes instanceof Uint8Array) || response.dataBytes.length === 0) {
+      if (canUseMemoryCache) {
+        this.studyStore.markInstanceFrameFailed(selected, requestFrameIndex);
+      }
+      throw new Error("Render response did not include binary frame data");
+    }
+    const imageSrc = URL.createObjectURL(new Blob([response.dataBytes], { type: response.mimeType }));
+
+    this.currentWindowCenter = response.windowCenter || null;
+    this.currentWindowWidth = response.windowWidth || null;
+
+    if (canUseMemoryCache) {
+      this.studyStore.markInstanceFrameCached(selected, requestFrameIndex);
+      this.studyStore.seriesImageCache[cacheKey] = {
+        imageSrc: imageSrc,
+        mimeType: response.mimeType,
+        windowCenter: this.currentWindowCenter,
+        windowWidth: this.currentWindowWidth,
+        overlays: response.overlays,
+        selectedOverlayIndex: response.selectedOverlayIndex,
+        passthrough: response.passthrough,
+      };
+    }
+
+    // Persist without holding up the paint (#419) - the frame is already in the memory cache above.
+    if (canUseOpfsCache) {
+      opfsCache.set(
+        selected.studyInstanceUID,
+        selected.seriesInstanceUID,
+        selected.sopInstanceUID,
+        requestFrameIndex,
+        response
+      ).catch((error) => console.warn("[viewer] OPFS frame cache write failed", error));
+    }
+
+    if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) {
+      return;
+    }
+
+    this.setViewerImageSource(imageSrc, response.mimeType, { sourceTransferSyntaxUid, passthrough: response.passthrough, paintSource: "server" });
+    this.applyPresentationStateVisualsForCurrentImage(selected);
+    this.updateOverlayToolbar(response.overlays, response.selectedOverlayIndex);
+    finishRenderUi();
+    if (gpuUpgradeEligible && !storedImageFailed) this._dispatchGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid);
+  }
+
+  // Consumes _freshSeriesSelection (see clearViewport's own doc and this field's own comment in
+  // the constructor) - the very first successful server-side render of a newly-opened series
+  // fires its background GPU upgrade IMMEDIATELY, not on the usual settle timer, since there's
+  // no rapid-scroll gesture to damp yet and a whole-series volume/stack upgrade is valuable
+  // regardless of which image within it happened to be the first one shown. Every subsequent
+  // render in the SAME series (scrolling, W/L drags) goes back through the normal debounced
+  // path. Called from each of the three server-side landing points in renderCurrentSeriesImage.
+  _dispatchGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid) {
+    // The texture-first load for this image is still coming (#866): it is the upgrade; another
+    // only if it didn't draw.
+    const textureFirst = this._textureFirstAttempt;
+    this._textureFirstAttempt = null;
+    if (textureFirst && this._freshSeriesSelection && textureFirst.key === `${selected.sopInstanceUID}:${requestFrameIndex}`) {
+      this._freshSeriesSelection = false;
+      textureFirst.promise.then((drawn) => {
+        if (!drawn) this._scheduleGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid);
+      });
+      return;
+    }
+    if (this._freshSeriesSelection) {
+      this._freshSeriesSelection = false;
+      this._performGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid).catch((error) => {
+        if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) return;
+        console.warn("[viewer] immediate GPU upgrade failed, staying on server-side render", error);
+      });
+      return;
+    }
+    this._scheduleGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid);
+  }
+
+  // Debounced trigger for the background GPU upgrade (see GPU_UPGRADE_SETTLE_MS) - called from
+  // _dispatchGpuUpgrade for every render after a series' first. Clears any upgrade still pending
+  // for a PREVIOUS selection before scheduling this one, so a rapid continuous scroll never fires
+  // more than the ONE upgrade attempt for whatever the user actually settles on - every
+  // intermediate slice flown past during the scroll itself never triggers anything beyond the
+  // already-fast server render above.
+  _scheduleGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid) {
+    if (this._gpuUpgradeTimer) {
+      this.win.clearTimeout(this._gpuUpgradeTimer);
+      this._gpuUpgradeTimer = null;
+    }
+    this._gpuUpgradeTimer = this.win.setTimeout(() => {
+      this._gpuUpgradeTimer = null;
+      this._performGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid).catch((error) => {
+        if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) return;
+        console.warn("[viewer] background GPU upgrade failed, staying on server-side render", error);
+      });
+    }, GPU_UPGRADE_SETTLE_MS);
+  }
+
+  // Fires once the settle timer above elapses without being superseded. Decides the tier (real
+  // MPR-eligible volume > frame-stack for a multiframe instance or non-MPR-eligible multi-image
+  // series > today's existing single-frame texture, in that priority order - see the frame-stack
+  // plan's own "Eligibility/priority" section) and applies it silently, the same "landed, no
+  // visible interruption" contract MPR's own activate()/_loadGpuVolume upgrade has.
+  // isCurrentImageSelection is re-checked before touching anything and again after every async
+  // step, so a selection that changed while this was in flight is discarded, not applied.
+  //
+  // cacheOnly (default false): when true, never falls back to a network fetch - each tier
+  // returns immediately on a local-cache miss instead. Used by renderCurrentSeriesImage's own
+  // early "is the lossless asset already available locally" attempt (see
+  // renderCurrentSeriesImage's cache-only early-render block (the `gpuUpgradeEligible && this._freshSeriesSelection` check)) so a series/instance already warmed by the background
+  // lossless-prefetch queue (or a previous visit this session) renders straight to lossless,
+  // with no visible lossy-then-lossless flash - never blocking on a network round trip to find
+  // out. Returns a boolean ONLY meaningful when cacheOnly is true (true = drew from cache, false
+  // = nothing local to draw, caller should fall through to the lossy path); ignored by every
+  // other (silent, network-fetch-eligible) caller of this method.
+  // The texture render-server holds (#866, StudyStore.serverHeldTexture) for the tier
+  // _performGpuUpgrade would use for this image - volume, the instance's or the series' stack, or
+  // the image's own - or null: not held, too large to beat a JPEG (TEXTURE_FIRST_MAX_BYTES), or an
+  // older server. Reads the same eligibility state as _performGpuUpgrade without changing any.
+  _serverHeldTextureFor(selected, requestFrameIndex) {
+    const entry = this.studyEntry;
+    if (!entry || !entry.heldTextures || entry.heldTextures.size === 0) return null;
+    const store = this.studyStore;
+    const seriesInfo = this._resolveGpuTierSeriesInfo(selected);
+    let descriptor;
+    if (seriesInfo && MprController.isSeriesEligible(seriesInfo)) {
+      // The pane asks with its max3DTextureSize as targetMaxDim; render-server caps it at 4096.
+      const max3d = Number(probeGpuTextureCapabilities().max3DTextureSize);
+      if (!(max3d > 0)) return null;
+      descriptor = { kind: "volume", seriesInstanceUID: seriesInfo.seriesInstanceUID, maxDim: Math.round(Math.min(max3d, 4096)) };
+    } else {
+      const images = seriesInfo ? getSeriesImageInstances(seriesInfo) : [];
+      const instanceStackKey = this._gpuStackCacheKey("instance", selected, seriesInfo);
+      const seriesStackKey = seriesInfo ? this._gpuStackCacheKey("series", selected, seriesInfo) : null;
+      if (getFrameCountForInstance(selected) > 1 && !store.losslessUnavailableKeys.has(instanceStackKey)) {
+        descriptor = { kind: "stack", sopInstanceUID: selected.sopInstanceUID };
+      } else if (images.length > 1 && seriesInfo.stackEligible !== false && !store.losslessUnavailableKeys.has(seriesStackKey)) {
+        descriptor = {
+          kind: "stack", seriesInstanceUID: seriesInfo.seriesInstanceUID, sopCount: images.length,
+          firstSopInstanceUID: images[0].sopInstanceUID, lastSopInstanceUID: images[images.length - 1].sopInstanceUID,
+        };
+      } else {
+        descriptor = { kind: "image", sopInstanceUID: selected.sopInstanceUID, frameIndex: requestFrameIndex };
+      }
+    }
+    const held = store.serverHeldTexture(entry, descriptor);
+    if (!held || (held.bytes != null && held.bytes > TEXTURE_FIRST_MAX_BYTES)) return null;
+    return held;
+  }
+
+  // Texture-first load (#866): the ordinary network upgrade, awaited as the first paint for up to
+  // TEXTURE_FIRST_WAIT_MS. True once it drew; false when it failed, bailed or is still coming (then
+  // _textureFirstAttempt keeps it, and the lossy render's _dispatchGpuUpgrade defers to it).
+  async _renderTextureFirst(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid) {
+    const attempt = this._performGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid)
+      .then((drawn) => drawn === true)
+      .catch((error) => {
+        if (this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) {
+          console.warn("[viewer] texture-first load failed, painting the server render", error);
+        }
+        return false;
+      });
+    let timer = null;
+    const outcome = await Promise.race([attempt, new Promise((resolve) => { timer = this.win.setTimeout(() => resolve(null), TEXTURE_FIRST_WAIT_MS); })]);
+    this.win.clearTimeout(timer);
+    if (outcome === null) this._textureFirstAttempt = { key: `${selected.sopInstanceUID}:${requestFrameIndex}`, promise: attempt };
+    return outcome === true;
+  }
+
+  // The stored image drawn directly (#1535, a `textureFirst` source: the local viewer). The first render of a series
+  // starts its shared texture (volume, or the instance's / series' frame stack) in the background, as the cloud
+  // viewer's upgrade does; that draws the image current when it lands, and every later image is drawn from it by the
+  // resident fast paths above. Until then each image is drawn from its own texture, decoded from the local file - the
+  // same pixels, lossless where the file is - so nothing waits for the whole series. The pane keeps what it shows
+  // (the placeholder, or the previous image) until the texture is drawn.
+  // -> true: drawn; null: superseded (a newer selection's render draws); false: the texture failed (render instead).
+  async _renderStoredImage(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid) {
+    const stillCurrent = () => this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex);
+    if (this._freshSeriesSelection) {
+      this._freshSeriesSelection = false;
+      if (this._hasSeriesTexture(selected)) {
+        this._performGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid).catch((error) => {
+          if (!this.destroyed && this.isCurrentSeriesSelection(selected.seriesInstanceUID)) {
+            console.warn("[viewer] the series texture did not load, drawing each image from its own", error);
+          }
+        });
+      }
+    }
+    // This render's window, not the previous image's (_renderCurrentSeriesImageViaGpu prefers currentWindow*, which a
+    // lossy render would have set first): the one asked for, else the texture's default - as the resident paths draw.
+    this.currentWindowCenter = effectiveWindowCenter != null ? effectiveWindowCenter : null;
+    this.currentWindowWidth = effectiveWindowWidth != null ? effectiveWindowWidth : null;
+    try {
+      const drawn = await this._renderCurrentSeriesImageViaGpu({
+        selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, finishRenderUi: () => {}, sourceTransferSyntaxUid,
+      });
+      // false only when the selection moved on meanwhile.
+      return drawn ? true : null;
+    } catch (error) {
+      if (this.destroyed || (error && error.rendererDisposed)) throw error;
+      if (!stillCurrent()) return null;
+      console.warn("[viewer] the stored image's texture did not load, rendering it instead", error);
+      return false;
+    }
+  }
+
+  // Whether _performGpuUpgrade would load one texture for more than this image (a volume or a frame stack).
+  _hasSeriesTexture(selected) {
+    const seriesInfo = this._resolveGpuTierSeriesInfo(selected);
+    if (!seriesInfo) return false;
+    if (MprController.isSeriesEligible(seriesInfo)) return true;
+    if (getFrameCountForInstance(selected) > 1) return true;
+    return getSeriesImageInstances(seriesInfo).length > 1 && seriesInfo.stackEligible !== false;
+  }
+
+  // Resolves the REAL home series `selected` belongs to - identical to `this.selectedSeries` for
+  // a normal series selection (literally the same reference, since _selectSeriesIndex sets
+  // this.selectedSeries = studyEntry.seriesList[index]), but for a Presentation State or Key
+  // Object Selection reference-list pseudo-series (renderFirstSeriesPr/renderFirstSeriesKos - a
+  // synthetic wrapper substituting its own `instances` with resolved cross-reference images,
+  // `isPresentationStateReference`/`isKosReference`) `this.selectedSeries.seriesInstanceUID` is
+  // the PR/KOS SOP's OWN series - never any referenced image's actual home series, and the
+  // wrapper's `instances` can even span multiple different real series. GPU-tier eligibility and
+  // cache-key decisions need the REAL series identity: using the wrapper's own (fake, for this
+  // purpose) identity computes a cache key nothing was ever cached under, guaranteeing a miss -
+  // and a full lossy-then-lossless reload - even when the real series' volume/stack texture is
+  // already cached from ordinary browsing of the exact same images.
+  // By SOP as well as UID: with a split series (splitIntoVirtualSeries) several entries share a
+  // UID, and the one actually holding the image is the one whose stack/eligibility applies.
+  _resolveGpuTierSeriesInfo(selected) {
+    if (!selected || !this.studyEntry) return null;
+    const seriesList = this.studyEntry.seriesList || [];
+    const index = findSeriesIndexForInstance(seriesList, selected.seriesInstanceUID, selected.sopInstanceUID);
+    return index >= 0 ? seriesList[index] : null;
+  }
+
+  // Volume tier of _performGpuUpgrade (an MPR-eligible series): the series' shared resident volume,
+  // drawn as the current instance's plane. Server errors (incl. VOLUME_UNSUPPORTED) propagate to
+  // the caller, which falls back to the frame-stack tier.
+  async _performVolumeUpgrade(seriesInfo, effectiveWindowCenter, effectiveWindowWidth, cacheOnly) {
+    // Same resident-volume mechanism (and server-side cache) MPR's own activate() uses -
+    // opening a series here first and later entering real MPR (or vice versa) never double-
+    // builds. gpuCaps must be set before _loadGpuVolume can fetch - normally seeded by
+    // activate(), which never ran for this pane if the user hasn't entered MPR this session.
+    this.mprController.gpuCaps = probeGpuTextureCapabilities();
+    const volumeMeta = await this.mprController._loadGpuVolume(seriesInfo, {
+      // Series-scoped, not image/frame-scoped: every image in an MPR-eligible series shares
+      // the SAME resident volume, so scrolling to a different image within it (while this
+      // fetch/upload is in flight) must not abandon the upgrade - see
+      // isCurrentSeriesSelection's own doc for what an over-narrow check here used to cost
+      // (both the draw AND the OPFS caching of an already-fetched, still-useful volume).
+      isStillRelevant: () => this.isCurrentSeriesSelection(seriesInfo.seriesInstanceUID),
+      // Draws whatever instance/window is CURRENT at the moment the upload actually lands, not
+      // whatever was selected when the upgrade was first scheduled - the user may well have
+      // scrolled further (within the same settle-debounced attempt) or adjusted W/L while this
+      // was in flight.
+      draw: () => {
+        // The pane went into MPR or 3D while this was in flight: the volume is theirs now and they draw it (#1073: a
+        // 2D slice drawn here landed over the first 3D frame).
+        if (this.mprController.active) return;
+        const currentSelected = this.getSelectedImageInstance();
+        if (!currentSelected) return;
+        const windowCenter = this.currentWindowCenter != null ? this.currentWindowCenter : effectiveWindowCenter;
+        const windowWidth = this.currentWindowWidth != null ? this.currentWindowWidth : effectiveWindowWidth;
+        const applied = this.mprController.drawInstanceAsPlaneFromVolume(seriesInfo, currentSelected.sopInstanceUID, windowCenter, windowWidth);
+        if (!applied) return;
+        this.showGpuCanvas();
+        this.applyViewerImageState();
+        this.applyPresentationStateVisualsForCurrentImage(currentSelected);
+        this.currentWindowCenter = applied.windowCenter;
+        this.currentWindowWidth = applied.windowWidth;
+        this.updateOverlayToolbar([], null);
+        // Badge already updated by _applyGpuVolumeTexture itself (checks the whole series for
+        // a lossy source transfer syntax, same as MPR) - no need to duplicate here.
+      },
+      cacheOnly,
+    });
+    return !!volumeMeta;
+  }
+
+  async _performGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid, { cacheOnly = false } = {}) {
+    if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) return false;
+    const seriesInfo = this._resolveGpuTierSeriesInfo(selected);
+
+    // Volume tier. A VOLUME_UNSUPPORTED rejection (slice geometry the metadata check didn't catch)
+    // marks the series non-volumetric and falls through to the frame-stack tier below in the same
+    // attempt, instead of leaving the pane lossy.
+    let volumeRejected = false;
+    if (seriesInfo && MprController.isSeriesEligible(seriesInfo)) {
+      try {
+        return await this._performVolumeUpgrade(seriesInfo, effectiveWindowCenter, effectiveWindowWidth, cacheOnly);
+      } catch (error) {
+        if (!error || error.code !== "VOLUME_UNSUPPORTED") throw error;
+        this.studyStore.markVolumeUnsupported(this.studyEntry, seriesInfo, (this.studyEntry.seriesList || []).indexOf(seriesInfo));
+        volumeRejected = true;
+      }
+    }
+    // The MPR button's availability just changed (isSeriesEligible is now false for this series).
+    if (volumeRejected && this.isActivePane) this.paintToolbar();
+
+    // Frame-stack tier: not MPR-eligible, but still worth uploading once as a texture array
+    // instead of paying a fetch+decode+upload per slice/frame. A multiframe instance's OWN
+    // frames (cine/tomosynthesis) take priority over the series-wide stack when both apply -
+    // that's the axis the user is actually scrubbing when frameCount > 1 (see
+    // _performFrameStackUpgrade's own doc for why "instance" vs "series" produce different
+    // stacks and layer orderings).
+    const frameCount = getFrameCountForInstance(selected);
+    if (frameCount > 1) {
+      // Same permanent-failure handling as the "series" kind just below (GPU_VOLUME_TOO_LARGE -
+      // see study-service.js's MAX_FRAME_STACK_BYTES - instead of that kind's own
+      // FRAME_DIMENSION_MISMATCH, since a single instance's own frames are always geometrically
+      // uniform): losslessUnavailableKeys (shared with the background lossless-prefetch queue,
+      // see study-store.js's _enqueuePerFrameLosslessFallbackForInstance) records it once, so
+      // every later attempt for this instance skips straight to the single-frame tier below
+      // instead of re-paying a network round trip guaranteed to fail the same way again.
+      const instanceStackCacheKey = this._gpuStackCacheKey("instance", selected, seriesInfo);
+      // Over the server's stack limit by its metadata (#1019): recorded unavailable without asking.
+      if (this.studyEntry) this.studyStore.markInstanceStackUnavailableIfOversized(this.studyEntry, selected);
+      if (!this.studyStore.losslessUnavailableKeys.has(instanceStackCacheKey)) {
+        try {
+          const stackHandled = await this._performFrameStackUpgrade({
+            kind: "instance", selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid, cacheOnly,
+          });
+          // Same "cacheOnly miss isn't a hard miss" reasoning as the "series" kind below - a
+          // cacheOnly MISS here only means the STACK isn't in OPFS yet, not that THIS frame's own
+          // individual texture isn't either (e.g. already landed via the per-frame fallback below
+          // while the stack itself was still being confirmed unavailable) - worth falling through
+          // to check rather than reporting a hard miss and sending the caller to the lossy path.
+          if (stackHandled || !cacheOnly) return stackHandled;
+        } catch (error) {
+          if (!error || error.code !== "GPU_VOLUME_TOO_LARGE") throw error;
+          this.studyStore.losslessUnavailableKeys.add(instanceStackCacheKey);
+          // Falls through to the single-frame tier below (per-frame, since requestFrameIndex
+          // already identifies which frame of this instance is current) instead of staying stuck
+          // on the server-side JPEG path for every frame of this instance forever.
+        }
+      }
+    }
+    const seriesImages = seriesInfo ? getSeriesImageInstances(seriesInfo) : [];
+    // Over this workstation's limit by metadata, which may have dropped since the series was built
+    // (a GPU out-of-memory, #1019): stackEligible = false without asking.
+    if (seriesInfo && this.studyEntry && this.studyStore.markSeriesStackUnavailableIfOversized(this.studyEntry, seriesInfo)) {
+      this.studyStore.markSeriesStackUnavailable(this.studyEntry, seriesInfo, (this.studyEntry.seriesList || []).indexOf(seriesInfo));
+    }
+    // stackEligible === false: the series can never be one texture array (study-store.js's
+    // isFrameStackEligible, or an earlier permanent server refusal) - straight to single frames.
+    if (seriesInfo && seriesImages.length > 1 && seriesInfo.stackEligible !== false) {
+      // A multi-image series (unlike a real MPR volume's slices) isn't guaranteed geometrically
+      // consistent - two DX/CR exposures with different collimation/crop in one series is common
+      // and legitimately has mismatched Rows/Columns, which a shared texture array can never
+      // cover (see study-service.js's exportFrameStackTexture doc). That's permanent, not
+      // transient - losslessUnavailableKeys (shared with the background lossless-prefetch queue,
+      // see study-store.js) records it the first time any pane/queue discovers it, so every
+      // later attempt (this pane on the next image, another pane, the next settle tick) skips
+      // straight to the single-frame tier below instead of re-paying a network round trip that's
+      // going to fail the exact same way again.
+      const stackCacheKey = this._gpuStackCacheKey("series", selected, seriesInfo);
+      if (!this.studyStore.losslessUnavailableKeys.has(stackCacheKey)) {
+        try {
+          const stackHandled = await this._performFrameStackUpgrade({
+            kind: "series", selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid, cacheOnly,
+          });
+          // A network attempt (cacheOnly false) that didn't throw either succeeded (true) or hit
+          // one of _performFrameStackUpgrade's own rare "selection moved on" bails (false) - both
+          // are its final word, same as before this fallback existed. A cacheOnly MISS (false) is
+          // different: it only means the STACK isn't in OPFS yet, not that THIS image's own
+          // single-frame texture isn't either (e.g. queued individually by
+          // _enqueuePerImageLosslessFallback while the stack itself is still being confirmed
+          // unavailable) - worth falling through to check, rather than reporting a hard miss and
+          // sending the caller to the lossy path over data that might already be sitting locally.
+          if (stackHandled || !cacheOnly) return stackHandled;
+        } catch (error) {
+          // GPU_VOLUME_TOO_LARGE too (#1019): a tomosynthesis series of 70-100 full-field slices
+          // is over the server's stack ceiling for good, the same as the instance branch above.
+          if (!error || !(STACK_UNSUPPORTED_CODES.has(error.code) || error.code === "GPU_VOLUME_TOO_LARGE")) throw error;
+          this.studyStore.losslessUnavailableKeys.add(stackCacheKey);
+          // stackEligible = false (later renders skip this branch) and the background queue
+          // fetches every image's own texture, nearest this one first.
+          this.studyStore.markSeriesStackUnavailable(this.studyEntry, seriesInfo, (this.studyEntry.seriesList || []).indexOf(seriesInfo));
+          // Falls through to the single-frame tier below instead of staying stuck server-side.
+        }
+      }
+    }
+
+    // Non-volumetric, non-stackable (a genuinely single image, OR a stack-eligible series whose
+    // shared texture permanently failed above): today's existing single-frame texture path, just
+    // triggered after settle instead of upfront. finishRenderUi is deliberately a no-op - this is
+    // a silent quality upgrade, not a new render event (re-recording timing here would misreport
+    // a fast server paint as having taken as long as the background upgrade did) - the cacheOnly
+    // caller supplies its own finishRenderUi instead (see renderCurrentSeriesImage's cache-only
+    // early-render block (the `gpuUpgradeEligible && this._freshSeriesSelection` check)).
+    return this._renderCurrentSeriesImageViaGpu({
+      selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth,
+      finishRenderUi: () => {},
+      sourceTransferSyntaxUid,
+      cacheOnly,
+    });
+  }
+
+  // If a frame-stack matching the CURRENT selection is already uploaded (this._stackTextureKey),
+  // returns which texture-array layer to draw for it - `null` means "no matching stack resident,
+  // fall through to memory/OPFS/server-render." Two distinct stack shapes, matching
+  // _performFrameStackUpgrade's own "instance" vs "series" kinds: a multiframe instance's stack
+  // is keyed and laid out by its OWN frame index; a series-wide stack is keyed by series and laid
+  // out by the same display order getSeriesImageInstances always returns (matching study-store.js's
+  // instanceOrderValue sort, which is also what the server was told to pack in - see
+  // study-service.js's exportFrameStackTexture doc for why layer order is the client's
+  // responsibility, not something re-derived independently on each side).
+  // Since #1019 a stack becomes current before its layers are uploaded: a layer counts as resident
+  // only once the renderer has it (isStackLayerUploaded). _resolveStackLayer is the same mapping
+  // without that check, for a caller that waits for the layer (whenStackLayerUploaded).
+  _resolveStackLayerIfResident(selected, requestFrameIndex, seriesInfo) {
+    const layer = this._resolveStackLayer(selected, requestFrameIndex, seriesInfo);
+    if (layer == null) return null;
+    const renderer = this.mprController && this.mprController.gpuRenderer;
+    return renderer && renderer.isStackLayerUploaded(layer) ? layer : null;
+  }
+
+  _resolveStackLayer(selected, requestFrameIndex, seriesInfo) {
+    if (!this._stackTextureKey) return null;
+    const frameCount = getFrameCountForInstance(selected);
+    if (frameCount > 1) {
+      return this._stackTextureKey === `instance:${selected.sopInstanceUID}` ? requestFrameIndex : null;
+    }
+    if (seriesInfo && this._stackTextureKey === `series:${seriesInfo.id}`) {
+      const images = getSeriesImageInstances(seriesInfo);
+      const layer = images.findIndex((image) => image.sopInstanceUID === selected.sopInstanceUID);
+      return layer >= 0 ? layer : null;
+    }
+    return null;
+  }
+
+  // Client-side OPFS cache key for a frame stack - same opfsVolumeCache instance the volume/
+  // single-frame tiers already use (see _gpuFrameCacheKey/mpr-controller.js's own
+  // _gpuVolumeCacheKey), a distinct string shape ("/stack" suffix) so there's no collision risk.
+  _gpuStackCacheKey(kind, selected, seriesInfo) {
+    if (kind === "instance") {
+      return getGpuStackCacheKey("instance", selected.studyInstanceUID, selected.seriesInstanceUID, selected.sopInstanceUID);
+    }
+    return getGpuStackCacheKey("series", selected.studyInstanceUID, seriesInfo.id, null);
+  }
+
+  // -> { meta, dataBytes } or, for an uncompressed entry (#1079), { meta, file }: the renderer reads its layers by byte
+  // range, the one on screen first, instead of this reading the whole 300-800 MB stack before anything shows. A gzip
+  // entry (written before stacks were stored decoded) is read whole and decoded as before.
+  async _getCachedGpuStackTexture(cacheKey, kind, selected, seriesInfo) {
+    if (typeof opfsVolumeCache === "undefined") return null;
+    try {
+      if (opfsVolumeCache.getEntryFile && typeof gpuStackTextureRangeReadable === "function") {
+        const entry = await opfsVolumeCache.getEntryFile(cacheKey);
+        if (!entry) return null;
+        if (gpuStackTextureRangeReadable(entry.meta, entry.file.size)) return { meta: entry.meta, file: entry.file };
+        return { meta: entry.meta, dataBytes: new Uint8Array(await entry.file.arrayBuffer()) };
+      }
+      return opfsVolumeCache.getEntry ? await opfsVolumeCache.getEntry(cacheKey) : null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  // Passed as dedupedGpuFetch's own cacheFn (see study-store.js's doc on why the cache write
+  // lives INSIDE that deduped unit, not as a separate fire-and-forget step here).
+  _cacheGpuStackTexture(cacheKey, response) {
+    if (typeof opfsVolumeCache === "undefined" || !opfsVolumeCache.setEntry) return Promise.resolve();
+    return opfsVolumeCache.setEntry(cacheKey, response.dataBytes, response.texture);
+  }
+
+  // Overwrites the cached entry's COMPRESSED bytes with its DECODED form once uploadStackTexture's
+  // onDecoded callback confirms real decode work happened - see mpr-controller.js's
+  // _cacheDecodedGpuVolumeTexture for the full reasoning (same fix, same cost, applied to the
+  // frame-stack tier). Fire-and-forget; a failure just means the next revisit decodes from the
+  // original compressed bytes again.
+  // Deferred to an idle main thread (#1019, _whenMainThreadIdle); the renderer calls this only
+  // once the stack's upload is complete.
+  _cacheDecodedGpuStackTexture(cacheKey, originalMeta, samples, effectiveIntercept) {
+    if (typeof opfsVolumeCache === "undefined" || !opfsVolumeCache.setEntry) return;
+    const decodedMeta = { ...originalMeta, compression: "none", sampleFormat: "uint16", rescaleIntercept: effectiveIntercept };
+    const bytes = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
+    this._whenMainThreadIdle(() => {
+      opfsVolumeCache.setEntry(cacheKey, bytes, decodedMeta, { overwrite: true }).catch((error) => {
+        console.warn("[viewport] failed to cache decoded stack texture", error);
+      });
+    });
+  }
+
+  // Starts a stack upload into this pane's renderer (#1019: chunked, resident layer by layer, see
+  // GpuVolumeRenderer.uploadStackTexture), the layer on screen first. Resolves true as soon as the
+  // stack is current (no layer in yet: _stackTextureKey is set then, and each layer counts once
+  // uploaded), false when it was cancelled before that. The rest of the upload runs on; its end
+  // marks the stack built and purges the lossy frames it supersedes, as a finished upload always did.
+  // A slab stack (#865, source.slabs) uploads the same way; one held as a window never finishes (it
+  // follows the pane until it leaves the stack), so it is never marked built and keeps its lossy frames.
+  _startPaneStackUpload(renderer, kind, selected, seriesInfo, stackKey, cacheKey, source, stillRelevant) {
+    this._stackTextureKey = null;
+    return new Promise((resolve, reject) => {
+      let resident = false;
+      renderer.uploadStackTextureAuto(source.meta, source.slabs || source.file || source.dataBytes, {
+        // Shared with the window's other panes once complete (#434; a slab stack held as a window never completes).
+        textureKey: cacheKey,
+        firstLayer: this._currentStackLayer(kind, seriesInfo),
+        isStillRelevant: stillRelevant,
+        onDecoded: (samples, effectiveIntercept) => this._cacheDecodedGpuStackTexture(cacheKey, source.meta, samples, effectiveIntercept),
+        onResident: () => {
+          resident = true;
+          this._stackTextureKey = stackKey;
+          resolve(true);
+        },
+      }).then(() => {
+        if (this._stackTextureKey !== stackKey) return;
+        // "instance": already 1:1 with one cell, mark it directly. "series": every image shares
+        // ONE texture array - the series-level stack cell reflects that once, not per-image (see
+        // stackState's own doc in study-store.js).
+        if (kind === "instance") {
+          this.studyStore.markInstanceLosslessCached(selected);
+          purgeLossyFramesForInstance(selected);
+        } else {
+          this.studyStore.setSeriesStackBuilt(seriesInfo, null);
+          purgeLossyFramesForSeries(seriesInfo);
+        }
+      }, (error) => {
+        // The renderer dropped the stack: nothing of it is resident any more.
+        if (resident && this._stackTextureKey === stackKey) this._stackTextureKey = null;
+        // The cached file could not be read part way (#1079: evicted or rewritten under the ranged reads): drop the
+        // entry, so the next render fetches the stack again instead of failing on the same file.
+        if (error && error.cacheReadFailed && typeof opfsVolumeCache !== "undefined" && opfsVolumeCache.deleteEntry) {
+          opfsVolumeCache.deleteEntry(cacheKey).catch(() => {});
+        }
+        // The GPU ran out of memory (#1019): later stacks this size go per-image without trying.
+        // Before the stack was current the caller's GPU_VOLUME_TOO_LARGE fallback takes it from
+        // the rejection; after, this marks it the same way for the next render.
+        if (error && error.gpuOutOfMemory) {
+          lowerGpuMaxStackBytes(error.stackBytes);
+          // A slab stack (#865) is planned again with the lower limit (a smaller window), unless its window was one slab.
+          const replannable = source.slabs && source.slabs.slots && source.slabs.slots > source.slabs.slabFrames;
+          if (resident && !replannable) this._markStackUnavailableAfterOutOfMemory(kind, selected, seriesInfo);
+        }
+        // A slab refused for good or one that doesn't fit the stack (#865): per frame / per image from now on.
+        if (resident && source.slabs && error && typeof SLAB_STACK_PERMANENT_CODES !== "undefined" && (SLAB_STACK_PERMANENT_CODES.has(error.code) || STACK_UNSUPPORTED_CODES.has(error.code))) {
+          this._markSlabStackUnavailable(kind, selected, seriesInfo);
+        }
+        const quiet = !!(error && (error.uploadCancelled || error.rendererDisposed));
+        if (!resident) {
+          if (error && error.uploadCancelled) resolve(false);
+          else reject(error);
+        } else if (!quiet) {
+          console.warn("[viewer] frame-stack upload failed part way, staying on the other tiers", error);
+        }
+      });
+    });
+  }
+
+  // A slab stack (#865) for the pane's renderer: its first slab - the one of the layer on screen -
+  // fetched (or read from the browser cache) first, the rest asked for by the renderer's slab reader
+  // as the upload needs them. -> {meta (that slab's texture meta, depth the whole stack's), slabs},
+  // or null with cacheOnly when that slab isn't cached. A slab refused for good is the same
+  // GPU_VOLUME_TOO_LARGE the whole stack's refusal was, so the callers' per-frame / per-image
+  // fallback takes over.
+  async _openSlabStackSource(kind, selected, seriesInfo, plan, cacheOnly) {
+    const instanceInfo = kind === "instance" ? selected : null;
+    const fetchSlab = (index, options) => this.studyStore.fetchStackSlab(this.studyEntry, kind, instanceInfo, seriesInfo, plan, index, options);
+    const firstIndex = Math.min(plan.slabCount - 1, Math.floor(this._currentStackLayer(kind, seriesInfo) / plan.slabFrames));
+    let first;
+    try {
+      first = await fetchSlab(firstIndex, { cacheOnly });
+    } catch (error) {
+      if (!error || !(SLAB_STACK_PERMANENT_CODES.has(error.code) || STACK_UNSUPPORTED_CODES.has(error.code))) throw error;
+      this._markSlabStackUnavailable(kind, selected, seriesInfo);
+      const refused = new Error(`frame stack slab refused: ${error.message}`);
+      refused.code = "GPU_VOLUME_TOO_LARGE";
+      refused.cause = error;
+      throw refused;
+    }
+    if (!first) return null;
+    let primed = { index: firstIndex, response: first };
+    const slabs = {
+      isSlabStackSource: true,
+      depth: plan.totalFrames,
+      slabFrames: plan.slabFrames,
+      slots: plan.residency === "window" ? plan.slots : null,
+      fetchSlab: (index) => {
+        if (primed && primed.index === index) {
+          const response = primed.response;
+          primed = null;
+          return Promise.resolve(response);
+        }
+        return fetchSlab(index);
+      },
+    };
+    return { meta: { ...first.texture, depth: plan.totalFrames, frameStart: stackSlabRange(plan, firstIndex).start }, slabs };
+  }
+
+  _markSlabStackUnavailable(kind, selected, seriesInfo) {
+    if (!this.studyEntry) return;
+    const seriesIndex = (this.studyEntry.seriesList || []).indexOf(seriesInfo);
+    const imageIndex = seriesInfo ? getSeriesImageInstances(seriesInfo).findIndex((image) => image.sopInstanceUID === selected.sopInstanceUID) : 0;
+    this.studyStore._markSlabStackUnavailable(this.studyEntry, kind, kind === "instance" ? selected : null, seriesInfo, seriesIndex, Math.max(0, imageIndex));
+  }
+
+  // What _performGpuUpgrade's GPU_VOLUME_TOO_LARGE branches do, for a stack that ran out of GPU
+  // memory part way through its upload (#1019): never this stack again, its images / frames per
+  // texture (queued, nearest first).
+  _markStackUnavailableAfterOutOfMemory(kind, selected, seriesInfo) {
+    if (!this.studyEntry) return;
+    if (kind === "instance") {
+      this.studyStore.losslessUnavailableKeys.add(this._gpuStackCacheKey("instance", selected, seriesInfo));
+      const seriesIndex = (this.studyEntry.seriesList || []).indexOf(seriesInfo);
+      const imageIndex = seriesInfo ? getSeriesImageInstances(seriesInfo).findIndex((image) => image.sopInstanceUID === selected.sopInstanceUID) : 0;
+      this.studyStore._enqueuePerFrameLosslessFallbackForInstance(this.studyEntry, seriesInfo, seriesIndex, Math.max(0, imageIndex), selected);
+    } else if (seriesInfo) {
+      this.studyStore.markSeriesStackUnavailable(this.studyEntry, seriesInfo, (this.studyEntry.seriesList || []).indexOf(seriesInfo));
+    }
+  }
+
+  // The stack layer the pane shows now: the frame for an instance stack, the image's display-order
+  // index for a series stack (the order the stack was packed in, see _resolveStackLayerIfResident).
+  _currentStackLayer(kind, seriesInfo) {
+    if (kind === "instance") return this.selectedFrameIndex || 0;
+    const current = this.getSelectedImageInstance();
+    if (!current || !seriesInfo) return 0;
+    const layer = getSeriesImageInstances(seriesInfo).findIndex((image) => image.sopInstanceUID === current.sopInstanceUID);
+    return layer >= 0 ? layer : 0;
+  }
+
+  // Runs a decoded-texture OPFS write-back once the main thread is idle (#1019): writing a
+  // several-hundred-MB stack in the same flow as its upload was part of the stall at the lossy ->
+  // lossless swap. The timeout keeps a busy pane from postponing it forever.
+  _whenMainThreadIdle(fn) {
+    const win = this.win || window;
+    if (typeof win.requestIdleCallback === "function") win.requestIdleCallback(() => fn(), { timeout: 5000 });
+    else win.setTimeout(fn, 500);
+  }
+
+  // studies.imageStackTexture's two payload shapes (see study-service.js's exportFrameStackTexture
+  // doc): `sopInstanceUID` alone for a multiframe instance's own frames, `sopInstanceUIDs` (plural,
+  // an ordered array) for a non-MPR-eligible multi-image series - the server infers which case
+  // from which field is present, so this is the one place that decision is made client-side.
+  _fetchGpuStackTexture(kind, selected, seriesInfo) {
+    if (kind === "instance") {
+      return this.source.wsRequest("studies.imageStackTexture", {
+        studyInstanceUID: selected.studyInstanceUID,
+        sopInstanceUID: selected.sopInstanceUID,
+        maxStackBytes: gpuMaxStackBytes(),
+      });
+    }
+    const images = getSeriesImageInstances(seriesInfo);
+    return this.source.wsRequest("studies.imageStackTexture", {
+      studyInstanceUID: selected.studyInstanceUID,
+      seriesInstanceUID: seriesInfo.seriesInstanceUID,
+      sopInstanceUIDs: images.map((image) => image.sopInstanceUID),
+      // This workstation's limit (#1019, study-store.js's gpuMaxStackBytes).
+      maxStackBytes: gpuMaxStackBytes(),
+    });
+  }
+
+  /**
+   * Frame-stack tier of the background GPU upgrade (see _performGpuUpgrade) - covers a
+   * non-MPR-eligible multi-image series or a multiframe instance's own frames, packed once as a
+   * texture array (see gpu-volume-renderer.js's uploadStackTexture/drawStackFrame). `kind` is
+   * "instance" (stack = this ONE instance's frames, keyed/laid out by frame index - the cine/
+   * tomosynthesis case) or "series" (stack = every image in the series, in display order).
+   * Mirrors _renderCurrentSeriesImageViaGpu's own cache-then-fetch shape. On rejection (most
+   * notably GPU_VOLUME_TOO_LARGE - the stack exceeded the server's size ceiling, see
+   * study-service.js's own doc) this simply throws, same as any other background-upgrade
+   * failure - the caller (_scheduleGpuUpgrade's own .catch, or startMultiframePlayback's own
+   * trigger below) already treats that as "silently stay on today's proven server-side path,"
+   * never a user-visible error.
+   */
+  // Returns true once it actually draws, false whenever it bails for any reason (stale
+  // selection, or - with cacheOnly - no local cache hit to draw from). Callers that only care
+  // about the silent-upgrade side effect (the usual settle/immediate triggers) can ignore the
+  // return value; renderCurrentSeriesImage's own early cache-only attempt (the
+  // `gpuUpgradeEligible && this._freshSeriesSelection` block, right after the "already uploaded
+  // to this pane" fast paths) uses it to decide whether to fall through to the lossy path.
+  async _performFrameStackUpgrade({ kind, selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid, cacheOnly }) {
+    // Real home series, not the wrapper - see _resolveGpuTierSeriesInfo's own doc (same reasoning
+    // as _performGpuUpgrade's identical fix, needed independently here since this method reads
+    // its own seriesInfo rather than receiving _performGpuUpgrade's).
+    const seriesInfo = this._resolveGpuTierSeriesInfo(selected);
+    // By id: each part of a split series is its own stack (see splitIntoVirtualSeries).
+    const stackKey = kind === "instance" ? `instance:${selected.sopInstanceUID}` : `series:${seriesInfo.id}`;
+    const renderer = this.mprController.ensureGpuRenderer();
+    let stackMeta = renderer.stackMeta;
+
+    // Scoped to what the fetched stack actually COVERS (the whole series for "series", the
+    // whole instance's frames for "instance"), not the one specific image/frame that happened
+    // to trigger it - see isCurrentSeriesSelection/isCurrentImageInstanceSelection's own doc. A
+    // narrower per-frame check here would wrongly abandon (and fail to even cache) an
+    // already-fetched stack just because the user scrolled within the SAME still-relevant
+    // series/instance while it was in flight.
+    const stillRelevant = () => kind === "instance"
+      ? this.isCurrentImageInstanceSelection(selected.seriesInstanceUID, selected.sopInstanceUID)
+      : this.isCurrentSeriesSelection(seriesInfo.seriesInstanceUID) && this._isActiveImageInSeriesEntry(seriesInfo);
+
+    if (this._stackTextureKey !== stackKey) {
+      // _stackTextureKey alone only reflects "already landed" - without this, a second trigger
+      // for the SAME stackKey (e.g. a stray settle re-fire, or the immediate cine trigger racing
+      // a settle-triggered one) arriving while an earlier fetch/upload for it is still in flight
+      // would see the same "not yet landed" state and kick off its own redundant fetch. Doubly
+      // wasteful here specifically, since a frame stack's payload can be large (see the plan's
+      // own size-ceiling discussion) - confirmed via E2E testing to happen in practice, not just
+      // theoretical (a large multi-image stack's fetch legitimately took over a settle-window's
+      // worth of time to land). A cacheOnly caller arriving while a REAL upgrade is already in
+      // flight for the same key just reports "not available yet" (false) rather than waiting.
+      if (this._stackUpgradeInFlightKey === stackKey) return false;
+      // Held from the OPFS check until the stack is current (then _stackTextureKey covers it): the
+      // upload no longer finishes in one go (#1019), and a second trigger for the same stack must
+      // not start a second upload that cancels this one.
+      this._stackUpgradeInFlightKey = stackKey;
+      try {
+        const cacheKey = this._gpuStackCacheKey(kind, selected, seriesInfo);
+        // A stack another pane of this window finished uploading (#434): current at once, every layer in, no read.
+        if (renderer.adoptSharedStack(cacheKey)) {
+          this._stackTextureKey = stackKey;
+        } else {
+          const cached = await this._getCachedGpuStackTexture(cacheKey, kind, selected, seriesInfo);
+          if (!stillRelevant()) return false;
+          let source = cached ? { meta: cached.meta, dataBytes: cached.dataBytes, file: cached.file } : null;
+          // Asked for in slabs (#865, StudyStore.frameStackSlabPlan) unless the whole stack is cached already.
+          const slabPlan = !source && this.studyEntry ? this.studyStore.frameStackSlabPlan(this.studyEntry, kind, kind === "instance" ? selected : null, seriesInfo) : null;
+          if (slabPlan) {
+            source = await this._openSlabStackSource(kind, selected, seriesInfo, slabPlan, cacheOnly);
+            if (!source || !stillRelevant()) return false;
+          }
+          if (!source) {
+            // cacheOnly: never a network fetch, a miss is simply "not available locally".
+            if (cacheOnly) return false;
+            // Deduped against StudyStore's own background lossless-prefetch queue possibly
+            // fetching this SAME stack concurrently - see study-store.js's dedupedGpuFetch for
+            // why the cache write is passed in here rather than called separately afterward.
+            const fullResponse = await this.studyStore.dedupedGpuFetch(
+              cacheKey,
+              // Decoded before it is cached and uploaded (#1079, study-store.js decodeGpuStackTextureResponse).
+              () => this._fetchGpuStackTexture(kind, selected, seriesInfo).then((response) => (typeof decodeGpuStackTextureResponse === "function" ? decodeGpuStackTextureResponse(response) : response)),
+              (response) => this._cacheGpuStackTexture(cacheKey, response),
+            );
+            if (!stillRelevant()) return false;
+            source = { meta: fullResponse.texture, dataBytes: fullResponse.dataBytes };
+          }
+          try {
+            if (!(await this._startPaneStackUpload(renderer, kind, selected, seriesInfo, stackKey, cacheKey, source, stillRelevant))) return false;
+          } catch (error) {
+            // A slab window the GPU couldn't allocate (#865): the page's limit is lower now, so the next
+            // attempt plans a smaller window - unless it was already down to one slab.
+            if (source.slabs && error && error.gpuOutOfMemory && source.slabs.slots && source.slabs.slots > source.slabs.slabFrames) return false;
+            throw error;
+          }
+        }
+      } finally {
+        if (this._stackUpgradeInFlightKey === stackKey) this._stackUpgradeInFlightKey = null;
+      }
+    }
+
+    // Draws whatever instance/frame/window is CURRENT, not whatever was selected when this upgrade
+    // was first scheduled - the user may well have scrolled further (within the same
+    // still-relevant series/instance) or adjusted W/L while this was in flight (same discipline
+    // mpr-controller.js's own volume-tier draw callback uses). A stack still uploading (#1019) is
+    // waited on for that one layer, which goes up next: the first paint of a cached stack follows
+    // its displayed layer, not the whole stack.
+    let currentSelected = this.getSelectedImageInstance();
+    if (!currentSelected || !stillRelevant()) return false;
+    const pendingLayer = this._resolveStackLayer(currentSelected, this.selectedFrameIndex, seriesInfo);
+    if (pendingLayer == null || !(await renderer.whenStackLayerUploaded(pendingLayer))) return false;
+    currentSelected = this.getSelectedImageInstance();
+    if (!currentSelected || !stillRelevant() || this._stackTextureKey !== stackKey) return false;
+    // Moved on to a layer not uploaded yet: that render waits for its own layer.
+    const layer = this._resolveStackLayerIfResident(currentSelected, this.selectedFrameIndex, seriesInfo);
+    if (layer == null) return false;
+    stackMeta = renderer.stackMeta;
+
+    const windowCenter = this.currentWindowCenter != null ? this.currentWindowCenter : effectiveWindowCenter;
+    const windowWidth = this.currentWindowWidth != null ? this.currentWindowWidth : effectiveWindowWidth;
+    renderer.resize();
+    renderer.drawStackFrame({ layer, zoom: this._gpuFrameFitZoom(renderer, stackMeta), windowCenter, windowWidth });
+    this.showGpuCanvas();
+    this.applyViewerImageState();
+    this.applyPresentationStateVisualsForCurrentImage(currentSelected);
+    this.currentWindowCenter = windowCenter != null ? windowCenter : null;
+    this.currentWindowWidth = windowWidth != null ? windowWidth : null;
+    this.updateOverlayToolbar([], null);
+    this.updateQualityHud(classifyDisplayQuality({
+      mode: "client",
+      lossless: stackMeta.lossless,
+      downsampled: stackMeta.downsampled,
+      sourceIsLossy: isLossyTransferSyntax(sourceTransferSyntaxUid),
+      sourceTransferSyntaxUid,
+    }));
+    return true;
+  }
+
+  // Pure network fetch, no side effects - see mpr-controller.js's _fetchGpuVolumeTexture for why
+  // this stays separate from applying the result (lets a caller check staleness in between).
+  // Client-side OPFS cache key for a frame's full-resolution GPU texture - a separate
+  // IndexedDB/OPFS instance (opfsVolumeCache, js/cache-manager.js) from the existing frame-JPEG
+  // cache (opfsCache) used by the server-side render path above, so this string format
+  // resembling getFrameCacheKey's is not a collision risk. Caches only the full-resolution pass,
+  // same reasoning as mpr-controller.js's _gpuVolumeCacheKey.
+  _gpuFrameCacheKey(selected, requestFrameIndex) {
+    return getGpuFrameCacheKey(selected.studyInstanceUID, selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex);
+  }
+
+  async _getCachedGpuFrameTexture(cacheKey, selected, requestFrameIndex) {
+    if (typeof opfsVolumeCache !== "undefined" && opfsVolumeCache.getEntry) {
+      try {
+        return await opfsVolumeCache.getEntry(cacheKey);
+      } catch (error) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  // Passed as dedupedGpuFetch's own cacheFn (see study-store.js's doc on why the cache write
+  // lives INSIDE that deduped unit, not as a separate fire-and-forget step here).
+  _cacheGpuFrameTexture(cacheKey, response) {
+    if (typeof opfsVolumeCache === "undefined" || !opfsVolumeCache.setEntry) return Promise.resolve();
+    return opfsVolumeCache.setEntry(cacheKey, response.dataBytes, response.texture);
+  }
+
+  // Same decoded-form overwrite as _cacheDecodedGpuStackTexture, for the single-frame tier - see
+  // mpr-controller.js's _cacheDecodedGpuVolumeTexture for the full reasoning.
+  _cacheDecodedGpuFrameTexture(cacheKey, originalMeta, samples, effectiveIntercept) {
+    if (typeof opfsVolumeCache === "undefined" || !opfsVolumeCache.setEntry) return;
+    const decodedMeta = { ...originalMeta, compression: "none", sampleFormat: "uint16", rescaleIntercept: effectiveIntercept };
+    const bytes = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
+    // Idle too (#1019): a tomosynthesis series on the per-image tier decodes one ~9 MB slice per scroll step.
+    this._whenMainThreadIdle(() => {
+      opfsVolumeCache.setEntry(cacheKey, bytes, decodedMeta, { overwrite: true }).catch((error) => {
+        console.warn("[viewport] failed to cache decoded frame texture", error);
+      });
+    });
+  }
+
+  _fetchGpuFrameTexture(selected, requestFrameIndex, targetMaxDim) {
+    const payload = {
+      studyInstanceUID: selected.studyInstanceUID,
+      seriesInstanceUID: selected.seriesInstanceUID,
+      sopInstanceUID: selected.sopInstanceUID,
+      frameIndex: requestFrameIndex,
+      ...(targetMaxDim != null ? { targetMaxDim } : {}),
+    };
+    return this.source.wsRequest("studies.imageTexture", payload);
+  }
+
+  // GPU counterpart to the studies.render branch above - fetches a lossless texture instead of a
+  // lossy JPEG, but ONLY when `_gpuFrameTextureKey` doesn't already match this exact instance/
+  // frame. That single check is what makes a window/level drag on an already-displayed image
+  // free (updateWindowLevel routes back through renderCurrentSeriesImage on every drag step,
+  // exactly like the server-side path always has) - it redraws the resident texture with new
+  // shader uniforms instead of re-fetching, the same win MPR's window/level dragging already
+  // gets from _redrawOrRequest. Called either as a blocking ?render=client load, or as the
+  // "landed" state of the settle-triggered background upgrade (see _performGpuUpgrade) - either
+  // way this is the single-frame tier's own final step, analogous to mpr-controller.js's
+  // _applyGpuVolumeTexture for the volume tier.
+  // Returns true once it actually draws, false whenever it bails for any reason (stale
+  // selection, or - with cacheOnly - no local cache hit) - see _performFrameStackUpgrade's own
+  // doc on why the return value exists (renderCurrentSeriesImage's own early cache-only attempt,
+  // renderCurrentSeriesImage's cache-only early-render block (the `gpuUpgradeEligible && this._freshSeriesSelection` check), uses it to decide whether to fall through to the lossy path).
+  async _renderCurrentSeriesImageViaGpu({ selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, finishRenderUi, sourceTransferSyntaxUid, cacheOnly }) {
+    const renderer = this.mprController.ensureGpuRenderer();
+    const frameKey = `${selected.sopInstanceUID}:${requestFrameIndex}`;
+    let frameMeta = renderer.frameMeta;
+
+    if (this._gpuFrameTextureKey !== frameKey) {
+      const cacheKey = this._gpuFrameCacheKey(selected, requestFrameIndex);
+      // The same frame in another pane of this window (#434): taken as it is, no read, decode or upload.
+      const adopted = await renderer.adoptSharedTexture("frame", cacheKey);
+      const cached = adopted ? null : await this._getCachedGpuFrameTexture(cacheKey, selected, requestFrameIndex);
+      if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) {
+        return false;
+      }
+
+      if (adopted) {
+        frameMeta = adopted;
+        this._gpuFrameTextureKey = frameKey;
+      } else if (cached) {
+        frameMeta = await renderer.uploadFrameTextureAuto(cached.meta, cached.dataBytes, {
+          textureKey: cacheKey,
+          onDecoded: (samples, effectiveIntercept) => this._cacheDecodedGpuFrameTexture(cacheKey, cached.meta, samples, effectiveIntercept),
+        });
+        this._gpuFrameTextureKey = frameKey;
+      } else {
+        if (cacheOnly) return false;
+        // Deduped against StudyStore's own background lossless-prefetch queue possibly
+        // fetching this SAME frame concurrently - see study-store.js's dedupedGpuFetch for why
+        // the cache write is passed in here rather than called separately afterward.
+        const fullResponse = await this.studyStore.dedupedGpuFetch(
+          cacheKey,
+          () => this._fetchGpuFrameTexture(selected, requestFrameIndex),
+          (response) => this._cacheGpuFrameTexture(cacheKey, response),
+        );
+        if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) {
+          return false;
+        }
+        frameMeta = await renderer.uploadFrameTextureAuto(fullResponse.texture, fullResponse.dataBytes, {
+          textureKey: cacheKey,
+          onDecoded: (samples, effectiveIntercept) => this._cacheDecodedGpuFrameTexture(cacheKey, fullResponse.texture, samples, effectiveIntercept),
+        });
+        this._gpuFrameTextureKey = frameKey;
+      }
+      // uploadFrameTexture itself is async (gzip decompress + GPU upload) - one more check after
+      // it resolves, same as every other async step above, so a selection that moved on DURING
+      // the upload doesn't get this (now stale) frame drawn into it.
+      if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) {
+        return false;
+      }
+      // markInstanceFrameLosslessCached (not markInstanceLosslessCached directly) - this tier
+      // fetches one frame at a time, so for a multiframe instance reached via the per-frame
+      // fallback (see _performGpuUpgrade's "instance" branch, on a GPU_VOLUME_TOO_LARGE stack
+      // rejection) this frame alone landing doesn't mean every frame is covered yet; see that
+      // method's own doc. A genuinely single-frame instance keeps the same one-shot behavior.
+      this.studyStore.markInstanceFrameLosslessCached(selected, requestFrameIndex);
+    }
+
+    // Uses whatever window/level is CURRENT at the moment this actually lands, not whatever was
+    // in effect when the upgrade was scheduled - same discipline every other tier's landing
+    // point uses (see _performGpuUpgrade's volume branch / _performFrameStackUpgrade). Every
+    // server-side landing point in renderCurrentSeriesImage already sets currentWindowCenter/
+    // Width before scheduling this, so it reflects the CURRENT effective W/L even when this
+    // itself is stale-scheduled data.
+    const windowCenter = this.currentWindowCenter != null ? this.currentWindowCenter
+      : (effectiveWindowCenter != null ? effectiveWindowCenter : frameMeta.defaultWindowCenter);
+    const windowWidth = this.currentWindowWidth != null ? this.currentWindowWidth
+      : (effectiveWindowWidth != null ? effectiveWindowWidth : frameMeta.defaultWindowWidth);
+    renderer.resize();
+    renderer.drawFrame({ zoom: this._gpuFrameFitZoom(renderer, frameMeta), windowCenter, windowWidth });
+    // Draw first, reveal after - see ViewportController.getGpuCanvasElement's own doc for why
+    // this order (not ensureGpuRenderer showing the canvas up front) is what avoids a visible
+    // blip of stale/blank content on this swap.
+    // Gone meanwhile: nothing to show, and nothing for the caller to fall back to.
+    if (this.destroyed || !this.showGpuCanvas()) return true;
+    this.applyViewerImageState();
+    // Missing here until now: every other completion path (memory-cache hit, OPFS-cache hit,
+    // fresh studies.render) calls this so a GSPS presentation state's crop and burned-in
+    // annotations actually show up. It draws into .viewer-pr-annotations (an SVG overlay that
+    // applyViewerImageState already keeps transform-synced with EITHER the <img> or this GPU
+    // canvas - see its own comment) and can adjust viewerImageState's zoom/pan for crop, so it
+    // works unchanged against the GPU path; it just needed to actually be called here.
+    this.applyPresentationStateVisualsForCurrentImage(selected);
+
+    this.currentWindowCenter = windowCenter != null ? windowCenter : null;
+    this.currentWindowWidth = windowWidth != null ? windowWidth : null;
+    // The texture pipeline has no overlay compositing (see vcHasOverlayPlane's own guard at the
+    // call site) - always "no overlay" here, never stale data from a previous JPEG render.
+    this.updateOverlayToolbar([], null);
+    this.updateQualityHud(classifyDisplayQuality({
+      mode: "client",
+      lossless: frameMeta.lossless,
+      downsampled: frameMeta.downsampled,
+      sourceIsLossy: isLossyTransferSyntax(sourceTransferSyntaxUid),
+      sourceTransferSyntaxUid,
+    }));
+    finishRenderUi();
+    return true;
+  }
+
+  // Fixed fit-to-viewport scale for the GPU frame shader itself (drawFrame's own `zoom` uniform)
+  // - pan/zoom/rotate/flip beyond this baseline are plain CSS on the canvas element (see
+  // applyViewerImageState), not re-issued shader draws, so this only ever needs recomputing here,
+  // not on every interaction.
+  _gpuFrameFitZoom(renderer, frameMeta) {
+    if (!(frameMeta.width > 0) || !(frameMeta.height > 0)) return 1;
+    return Math.min(renderer.canvas.width / frameMeta.width, renderer.canvas.height / frameMeta.height);
+  }
+
+  // An encapsulated PDF is drawn by the viewer (js/viewer/pdf-document.js, pdf.js) into .viewer-pdf, a scrolling box
+  // in the pane: double-click (maximize/restore), the right-click menu and the wheel stay the pane's, which the
+  // browser's PDF viewer in an iframe never allowed. Resolves once the pages are laid out; a failure is shown in the box.
+  async _showPdfDocument(bytes) {
+    const box = this.$root.find(".viewer-pdf");
+    if (!this._pdfView) {
+      this._pdfView = new SBPdfDocument.PdfView({ container: box[0], doc: this.doc, win: this.win });
+    }
+    box.removeClass("viewer-pdf-failed").show();
+    try {
+      await this._pdfView.open(bytes);
+    } catch (error) {
+      box.addClass("viewer-pdf-failed").text("This PDF can't be shown" + (error && error.message ? `: ${error.message}` : "."));
+      throw error;
+    }
+  }
+
+  _hidePdfDocument() {
+    this._pdfRequest = null;
+    if (this._pdfView) this._pdfView.close();
+    this.$root.find(".viewer-pdf").hide();
+  }
+
+  _isPdfShown() {
+    const box = this.$root.find(".viewer-pdf")[0];
+    return !!(box && box.style.display !== "none" && this._pdfView && this._pdfView.pageCount() > 0);
+  }
+
+  async renderFirstSeriesPdf() {
+    const seriesInfo = this._originalSeriesInfo();
+    if (!seriesInfo) return;
+    const pdfInstances = getSeriesPdfInstances(seriesInfo);
+    if (pdfInstances.length === 0) {
+      return;
+    }
+    const pdfIndex = Math.min(Math.max(this.activeContainerInstanceIndex, 0), pdfInstances.length - 1);
+    this.activeContainerInstanceIndex = pdfIndex;
+    const selected = pdfInstances[pdfIndex];
+    // Another render (an image, an SR, the next PDF) hides the PDF box and clears this: a late answer for this PDF
+    // must not cover what the pane shows by then.
+    const request = {};
+    this._pdfRequest = request;
+    let cachedPdf = null;
+    if (typeof opfsCache !== 'undefined' && opfsCache.get) {
+      this.studyStore.setInstanceFrameInFlight(selected, StudyStore.PDF_CACHE_FRAME_INDEX, true);
+      cachedPdf = await opfsCache.get(
+        selected.studyInstanceUID,
+        selected.seriesInstanceUID,
+        selected.sopInstanceUID,
+        StudyStore.PDF_CACHE_FRAME_INDEX
+      );
+    }
+    let response = null;
+    if (cachedPdf && cachedPdf.dataBytes instanceof Uint8Array && cachedPdf.dataBytes.length > 0) {
+      this.studyStore.markInstanceFrameCached(selected, StudyStore.PDF_CACHE_FRAME_INDEX);
+      response = {
+        dataBytes: cachedPdf.dataBytes,
+        mimeType: cachedPdf.mimeType || "application/pdf"
+      };
+    } else {
+      try {
+        response = await this.source.wsRequest("studies.pdf", {
+          studyInstanceUID: selected.studyInstanceUID,
+          seriesInstanceUID: selected.seriesInstanceUID,
+          sopInstanceUID: selected.sopInstanceUID,
+        });
+      } catch (error) {
+        this.studyStore.markInstanceFrameFailed(selected, StudyStore.PDF_CACHE_FRAME_INDEX);
+        throw error;
+      }
+      if (typeof opfsCache !== 'undefined' && opfsCache.set) {
+        await opfsCache.set(
+          selected.studyInstanceUID,
+          selected.seriesInstanceUID,
+          selected.sopInstanceUID,
+          StudyStore.PDF_CACHE_FRAME_INDEX,
+          response
+        );
+      }
+      this.studyStore.markInstanceFrameCached(selected, StudyStore.PDF_CACHE_FRAME_INDEX);
+    }
+
+    const bytes = response.dataBytes;
+    if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
+      this.studyStore.markInstanceFrameFailed(selected, StudyStore.PDF_CACHE_FRAME_INDEX);
+      throw new Error("PDF payload is missing binary data");
+    }
+    if (this._pdfRequest !== request) return;
+    this.$root.find(".viewer-image").hide();
+    this.$root.find(".viewer-sr").hide().empty();
+    this.$root.find(".viewer-placeholder").hide();
+    const pdfSeriesLabel = getSeriesDisplayLabel(seriesInfo);
+    const pdfSubtitle = pdfInstances.length > 1 ? `PDF ${pdfIndex + 1}/${pdfInstances.length}` : "PDF";
+    this._setHud(pdfSeriesLabel, pdfSubtitle);
+    this.stopMultiframePlayback();
+    this.showMetadataOnlyToolbar();
+    if (this.isActivePane) $("#viewer-tool-settings").removeClass("visible");
+    await this._showPdfDocument(bytes);
+  }
+
+  // --- DICOM Structured Report (SR) rendering ---
+  // SR content arrives inline in the study metadata (ContentSequence tree), so no server
+  // round-trip is needed to display it.
+
+  findSeriesAndImageIndexForSop(sopInstanceUID) {
+    const target = String(sopInstanceUID || "").trim();
+    if (!target) return null;
+    const seriesList = this.studyEntry ? this.studyEntry.seriesList : [];
+    for (let seriesIndex = 0; seriesIndex < seriesList.length; seriesIndex++) {
+      const images = getSeriesImageInstances(seriesList[seriesIndex]);
+      const imageIndex = images.findIndex((inst) => String(inst.sopInstanceUID || "").trim() === target);
+      if (imageIndex >= 0) {
+        return { seriesIndex, imageIndex };
+      }
+    }
+    return null;
+  }
+
+  resolveImageInstanceForSop(sopInstanceUID) {
+    const location = this.findSeriesAndImageIndexForSop(sopInstanceUID);
+    if (!location) return null;
+    const images = getSeriesImageInstances(this.studyEntry.seriesList[location.seriesIndex]);
+    return images[location.imageIndex] || null;
+  }
+
+  navigateToSopInstance(sopInstanceUID) {
+    const location = this.findSeriesAndImageIndexForSop(sopInstanceUID);
+    if (!location) {
+      setStatusText("Referenced image was not found in this study.");
+      return;
+    }
+    this._selectSeriesIndex(location.seriesIndex)
+      .then(() => {
+        this.selectedSeriesImageIndex = location.imageIndex;
+        this.selectedFrameIndex = 0;
+        this.applyDefaultFrameRateForSelection();
+        return this.renderCurrentSeriesImage();
+      })
+      .catch((error) => {
+        console.error(error);
+        setStatusText(error.message || "Failed to open referenced image");
+      });
+  }
+
+  async renderFirstSeriesSr() {
+    const seriesInfo = this._originalSeriesInfo();
+    if (!seriesInfo) return;
+    const srInstances = getSeriesSrInstances(seriesInfo);
+    if (srInstances.length === 0) {
+      return;
+    }
+    const srIndex = Math.min(Math.max(this.activeContainerInstanceIndex, 0), srInstances.length - 1);
+    this.activeContainerInstanceIndex = srIndex;
+    const selected = srInstances[srIndex];
+
+    this.stopMultiframePlayback();
+    this.$root.find(".viewer-image").hide();
+    this._hidePdfDocument();
+    this.$root.find(".viewer-placeholder").hide();
+
+    const instanceMetadata = findInstanceMetadataInStudy(this.studyEntry.metadata, seriesInfo.seriesInstanceUID, selected.sopInstanceUID);
+    if (!instanceMetadata) {
+      this.$root.find(".viewer-sr").hide().empty();
+      this.$root.find(".viewer-placeholder").text("Structured Report content unavailable.").show();
+    } else {
+      this.$root.find(".viewer-sr").html(vcRenderSrDocument(instanceMetadata)).show();
+    }
+
+    const label = getSeriesDisplayLabel(seriesInfo);
+    const subtitleParts = ["Structured Report"];
+    if (srInstances.length > 1) {
+      subtitleParts.push(`Instance ${srIndex + 1}/${srInstances.length}`);
+    }
+    this._setHud(label, subtitleParts.join(" · "));
+    if (this.isActivePane) $("#viewer-tool-settings").removeClass("visible");
+    if (this.viewerToolMode === "browse" && srInstances.length > 1) {
+      this.setViewerToolMode("scroll");
+    } else {
+      this.showMetadataOnlyToolbar();
+    }
+  }
+
+  // --- Presentation State (GSPS/PR) resolution + rendering ---
+  // A PR object has no pixel data of its own; it's a set of instructions (window/level,
+  // displayed-area crop, graphic annotations) to apply on top of image(s) it references
+  // elsewhere in the study. Selected the same way as any other series (its own thumbnail in the
+  // series panel - see series-panel.js), it resolves to whichever image(s) it references and
+  // applies its per-image instructions during normal rendering, exactly like a KOS's references.
+
+  clearPresentationStateAnnotations() {
+    const svg = this.$root.find(".viewer-pr-annotations")[0];
+    if (!svg) return;
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    $(svg).hide();
+  }
+
+  // Draws one PR's per-image annotations (already resolved by study-store.js's buildPresentationStatePlan)
+  // into .viewer-pr-annotations. The SVG's viewBox is set to the image's own pixel dimensions
+  // with preserveAspectRatio="xMidYMid meet", mirroring .viewer-image's object-fit:contain, so
+  // DICOM pixel coordinates map onto the rendered image with no manual scaling math.
+  renderPresentationStateAnnotations(annotations, columns, rows) {
+    const svg = this.$root.find(".viewer-pr-annotations")[0];
+    if (!svg) return;
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+
+    if (!annotations || annotations.length === 0 || !(columns > 0) || !(rows > 0)) {
+      $(svg).hide();
+      return;
+    }
+
+    svg.setAttribute("viewBox", `0 0 ${columns} ${rows}`);
+    const fontSize = Math.max(10, columns * 0.022);
+
+    annotations.forEach((annotation) => {
+      if (annotation.type === "text") {
+        const justification = String(annotation.justification || "LEFT").toUpperCase();
+        const x = justification === "CENTER"
+          ? (annotation.x0 + annotation.x1) / 2
+          : justification === "RIGHT" ? annotation.x1 : annotation.x0;
+        const anchor = justification === "CENTER" ? "middle" : justification === "RIGHT" ? "end" : "start";
+        const text = this.doc.createElementNS(VC_SVG_NS, "text");
+        text.setAttribute("x", x);
+        text.setAttribute("y", annotation.y1);
+        text.setAttribute("text-anchor", anchor);
+        text.setAttribute("font-size", fontSize);
+        text.setAttribute("fill", annotation.color);
+        text.setAttribute("class", "pr-annotation-text");
+        text.textContent = annotation.text;
+        svg.appendChild(text);
+      } else if (annotation.type === "polyline" && annotation.points.length >= 2) {
+        const poly = this.doc.createElementNS(VC_SVG_NS, "polyline");
+        poly.setAttribute("points", annotation.points.map((p) => `${p[0]},${p[1]}`).join(" "));
+        poly.setAttribute("stroke", annotation.color);
+        poly.setAttribute("class", "pr-annotation-line");
+        svg.appendChild(poly);
+      }
+    });
+
+    $(svg).show();
+  }
+
+  // Called after every render of the current image to draw that image's Presentation State
+  // annotations, if any, and apply its displayed-area crop as the new zoom/pan baseline - once
+  // per PR activation, and again whenever scrolling reaches an image whose own crop differs (a
+  // presentation group of per-image GSPS can give every image its own displayed area; an image
+  // sharing the previous crop keeps the reader's zoom/pan).
+  // Every render landing (server JPEG, cache hits, each GPU tier) passes through here, so this is also where a
+  // pane's display rule (#1030) is applied to the image now shown: after the crop, which wins over align/size.
+  applyPresentationStateVisualsForCurrentImage(selectedInstance) {
+    this._applyPresentationStateVisuals(selectedInstance);
+    this._applyDisplayRule();
+  }
+
+  _applyPresentationStateVisuals(selectedInstance) {
+    if (!this.activePresentationStatePlan || !selectedInstance) {
+      this.pendingPresentationStateCropApply = false;
+      this.appliedPresentationStateCropKey = null;
+      this.clearPresentationStateAnnotations();
+      return;
+    }
+
+    const planEntry = this.activePresentationStatePlan.perImage.get(selectedInstance.sopInstanceUID);
+    const instanceMetadata = this.findInstanceMetadataBySop(selectedInstance.seriesInstanceUID, selectedInstance.sopInstanceUID);
+    const columns = instanceMetadata ? Number(instanceMetadata.Columns) : NaN;
+    const rows = instanceMetadata ? Number(instanceMetadata.Rows) : NaN;
+
+    this.renderPresentationStateAnnotations(planEntry ? planEntry.annotations : [], columns, rows);
+
+    const crop = planEntry && planEntry.crop;
+    const cropKey = crop ? `${crop.left},${crop.top},${crop.right},${crop.bottom}` : null;
+    if (this.pendingPresentationStateCropApply || (cropKey && cropKey !== this.appliedPresentationStateCropKey)) {
+      this.pendingPresentationStateCropApply = false;
+      if (crop) {
+        this.appliedPresentationStateCropKey = cropKey;
+        const box = this.getViewportSize();
+        const cropTransform = vcComputeCropZoomPan(crop, columns, rows, box.width, box.height);
+        if (cropTransform) {
+          this.viewerImageState.zoom = cropTransform.zoom;
+          this.viewerImageState.panX = cropTransform.panX;
+          this.viewerImageState.panY = cropTransform.panY;
+          this._cropJustApplied = true;
+          this.applyViewerImageState();
+        }
+      }
+    }
+  }
+
+  // --- Key Object Selection (KOS) rendering ---
+  // A KOS document doesn't have pixel data of its own — it's a pointer to one or more images
+  // elsewhere in the study (plus optional descriptive text). So instead of a dedicated content
+  // view like SR gets, we resolve its references to real image instances and swap them in as
+  // the "series" being browsed, reusing the normal image viewport/toolbar/navigation.
+
+  renderKosCaption(title, textItems) {
+    const host = this.$root.find(".viewer-kos-caption");
+    if (!title && (!textItems || textItems.length === 0)) {
+      host.hide().empty();
+      return;
+    }
+    const parts = [];
+    if (title) parts.push(`<div class="kos-caption-title">${escapeHtml(title)}</div>`);
+    (textItems || []).forEach((item) => {
+      const label = item.label ? `<span class="kos-caption-label">${escapeHtml(item.label)}:</span> ` : "";
+      parts.push(`<div class="kos-caption-item">${label}${escapeHtml(item.value)}</div>`);
+    });
+    host.html(parts.join("")).show();
+  }
+
+  async renderFirstSeriesKos() {
+    const kosSeriesInfo = this._originalSeriesInfo();
+    if (!kosSeriesInfo) return;
+    const kosInstances = getSeriesKosInstances(kosSeriesInfo);
+    if (kosInstances.length === 0) return;
+
+    const kosIndex = Math.min(Math.max(this.activeContainerInstanceIndex, 0), kosInstances.length - 1);
+    this.activeContainerInstanceIndex = kosIndex;
+    const selected = kosInstances[kosIndex];
+    const instanceSuffix = kosInstances.length > 1 ? ` ${kosIndex + 1}/${kosInstances.length}` : "";
+
+    const kosMetadata = findInstanceMetadataInStudy(this.studyEntry.metadata, kosSeriesInfo.seriesInstanceUID, selected.sopInstanceUID);
+
+    const referencedRefs = [];
+    if (kosMetadata) {
+      collectSrImageReferences(kosMetadata.ContentSequence, referencedRefs);
+    }
+    const seenKeys = new Set();
+    const resolvedImages = [];
+    referencedRefs.forEach((ref) => {
+      const image = this.resolveImageInstanceForSop(ref.sopInstanceUID);
+      if (!image) return;
+      const key = `${image.sopInstanceUID}:f${ref.frameIndex}`;
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
+      resolvedImages.push({ ...image, initialFrameIndex: ref.frameIndex });
+    });
+
+    const captionItems = [];
+    if (kosMetadata) {
+      vcCollectSrTextItems(kosMetadata.ContentSequence, captionItems);
+    }
+    const title = kosMetadata ? vcGetSrConceptLabel(kosMetadata) : null;
+    this.renderKosCaption(title, captionItems);
+
+    this.stopMultiframePlayback();
+    this._hidePdfDocument();
+    this.$root.find(".viewer-sr").hide().empty();
+
+    if (resolvedImages.length === 0) {
+      this.$root.find(".viewer-image").hide();
+      this.$root.find(".viewer-placeholder")
+        .text("Key Object Selection references image(s) not available in this study.")
+        .show();
+      const label = getSeriesDisplayLabel(kosSeriesInfo);
+      this._setHud(label, `Key Object Selection${instanceSuffix}`);
+      if (this.isActivePane) $("#viewer-tool-settings").removeClass("visible");
+      this.showMetadataOnlyToolbar();
+      return;
+    }
+
+    this.selectedSeries = {
+      ...kosSeriesInfo,
+      instances: resolvedImages,
+      isKosReference: true,
+    };
+    this.selectedSeriesImageIndex = 0;
+    this.selectedFrameIndex = Math.max(0, resolvedImages[0].initialFrameIndex || 0);
+    this.applyDefaultFrameRateForSelection();
+    await this.renderCurrentSeriesImage();
+  }
+
+  // Mirrors renderFirstSeriesKos: a PR has no pixel data of its own and its
+  // ReferencedSeriesSequence can span more than one real series, so instead of picking one
+  // "owning" series to jump to, we resolve every referenced image and substitute them as the
+  // browsable instance list, exactly like a KOS's references. _selectSeriesIndex's own prCount
+  // branch already called _activatePresentationStateForSeriesIndex (which set
+  // activePresentationStatePlan/activePresentationStateLabel) before dispatching here, so that
+  // (not selectedSeries.instances, which is still just the raw PR objects at this point) is the
+  // authoritative source of which images the active presentation group (one PR, or several saved
+  // together - their merged plan) actually references.
+  async renderFirstSeriesPr() {
+    const prSeriesInfo = this._originalSeriesInfo();
+    if (!prSeriesInfo) return;
+    if (!this.activePresentationStatePlan) {
+      this.renderFirstSeriesMetadataOnly();
+      return;
+    }
+
+    const displayLabel = this.activePresentationStateLabel || getSeriesDisplayLabel(prSeriesInfo);
+
+    const seenSops = new Set();
+    const resolvedImages = [];
+    this.activePresentationStatePlan.referencedSopSet.forEach((sop) => {
+      if (seenSops.has(sop)) return;
+      const image = this.resolveImageInstanceForSop(sop);
+      if (!image) return;
+      seenSops.add(sop);
+      resolvedImages.push(image);
+    });
+    resolvedImages.sort((a, b) => instanceOrderValue(a, 0) - instanceOrderValue(b, 0));
+
+    this.stopMultiframePlayback();
+    this._hidePdfDocument();
+    this.$root.find(".viewer-sr").hide().empty();
+    this.$root.find(".viewer-kos-caption").hide().empty();
+
+    if (resolvedImages.length === 0) {
+      this.$root.find(".viewer-image").hide();
+      this.$root.find(".viewer-placeholder")
+        .text("Presentation State references image(s) not available in this study.")
+        .show();
+      this._setHud(displayLabel, "Presentation State");
+      if (this.isActivePane) $("#viewer-tool-settings").removeClass("visible");
+      this.showMetadataOnlyToolbar();
+      return;
+    }
+
+    this.selectedSeries = {
+      ...prSeriesInfo,
+      seriesDescription: displayLabel,
+      // displayLabel is already the full name - no part suffix on top of it (getSeriesDisplayLabel).
+      virtual: null,
+      instances: resolvedImages,
+      isPresentationStateReference: true,
+    };
+    this.selectedSeriesImageIndex = 0;
+    this.selectedFrameIndex = 0;
+    this.applyDefaultFrameRateForSelection();
+    await this.renderCurrentSeriesImage();
+  }
+
+  renderFirstSeriesMetadataOnly() {
+    const seriesInfo = this._originalSeriesInfo();
+    if (!seriesInfo) return;
+    const otherInstances = getSeriesOtherInstances(seriesInfo);
+    if (otherInstances.length === 0) {
+      return;
+    }
+    const otherIndex = Math.min(Math.max(this.activeContainerInstanceIndex, 0), otherInstances.length - 1);
+    this.activeContainerInstanceIndex = otherIndex;
+
+    this.stopMultiframePlayback();
+    this.$root.find(".viewer-image").hide();
+    this._hidePdfDocument();
+    this.$root.find(".viewer-sr").hide().empty();
+    this.$root.find(".viewer-placeholder")
+      .text("Metadata-only DICOM instance selected. Use Metadata to inspect details.")
+      .show();
+
+    const label = getSeriesDisplayLabel(seriesInfo);
+    const subtitleParts = ["Metadata-only instance"];
+    if (otherInstances.length > 1) {
+      subtitleParts.push(`Instance ${otherIndex + 1}/${otherInstances.length}`);
+    }
+    this._setHud(label, subtitleParts.join(" · "));
+    if (this.isActivePane) $("#viewer-tool-settings").removeClass("visible");
+    if (this.viewerToolMode === "browse" && otherInstances.length > 1) {
+      this.setViewerToolMode("scroll");
+    } else {
+      this.showMetadataOnlyToolbar();
+    }
+  }
+
+  // The series' ORIGINAL (as StudyStore built it) seriesList entry - unlike this.selectedSeries,
+  // never substituted with resolved referenced images (see renderFirstSeriesKos/Pr) or otherwise
+  // mutated. The stable source of "how many PDF/SR/KOS/PR/other instances does this series
+  // actually have" that container-instance navigation and each renderFirstSeriesX needs, so
+  // re-rendering after a step sees the real series, not whatever a previous step substituted in.
+  _originalSeriesInfo() {
+    if (!this.studyEntry || this.seriesIndex < 0) return null;
+    return this.studyEntry.seriesList[this.seriesIndex] || null;
+  }
+
+  // Which "container" kind (pdf/sr/kos/pr/other) the current series pages through at the
+  // Instance level, and its full instance list - matches the exact priority _selectSeriesIndex's
+  // own dispatch uses, so this always agrees with what's actually on screen. null for a plain
+  // image series (getSeriesImageInstances/navigateSeriesImages already covers Instance for
+  // those) or one with nothing to page between at this level.
+  _containerInstanceKindAndList() {
+    const seriesInfo = this._originalSeriesInfo();
+    if (!seriesInfo || getSeriesImageInstances(seriesInfo).length > 0) return null;
+    const pdfInstances = getSeriesPdfInstances(seriesInfo);
+    if (pdfInstances.length > 0) return { kind: "pdf", instances: pdfInstances };
+    const srInstances = getSeriesSrInstances(seriesInfo);
+    if (srInstances.length > 0) return { kind: "sr", instances: srInstances };
+    const kosInstances = getSeriesKosInstances(seriesInfo);
+    if (kosInstances.length > 0) return { kind: "kos", instances: kosInstances };
+    // One entry per presentation group that actually resolves to something (see
+    // getDisplayablePresentationStateInstances' own doc) - not raw getSeriesPrInstances - so
+    // "N/M" and prev/next count groups (a session of per-image GSPS is one stack, #735) and never
+    // try to land on a non-displayable "meta" PR.
+    // Deliberately computed last (real work: a full plan build per candidate), only once pdf/sr/
+    // kos have already ruled themselves out - matches _selectSeriesIndex's own dispatch priority.
+    const prInstances = getDisplayablePresentationStateInstances(seriesInfo, this.studyEntry);
+    if (prInstances.length > 0) return { kind: "pr", instances: prInstances };
+    const otherInstances = getSeriesOtherInstances(seriesInfo);
+    if (otherInstances.length > 0) return { kind: "other", instances: otherInstances };
+    return null;
+  }
+
+  // delta's sign also picks which end of the newly-selected image's frame range to land on -
+  // continuing a downward scroll that just ran out of frames in the previous (multiframe)
+  // instance should land on frame 0 of the next one, and continuing an upward scroll should
+  // land on the LAST frame of the previous one, so drag/wheel scroll flows continuously across
+  // an instance boundary instead of visibly snapping back to frame 1. Single-frame instances
+  // (frameCount 1) land on frame 0 either way, matching prior behavior. Returns whether it
+  // actually moved, so stepImageSelection can fall through to navigateContainerInstances once
+  // this (and navigateSelectedImageFrames) are both exhausted.
+  navigateSeriesImages(delta) {
+    if (!this.selectedSeries) return false;
+    const images = getSeriesImageInstances(this.selectedSeries);
+    if (images.length <= 1) return false;
+    const newIndex = this.selectedSeriesImageIndex + delta;
+    if (newIndex < 0 || newIndex >= images.length) return false;
+    this.stopMultiframePlayback();
+    this.selectedSeriesImageIndex = newIndex;
+    this.selectedFrameIndex = delta < 0 ? Math.max(0, getFrameCountForInstance(images[newIndex]) - 1) : 0;
+    this.applyDefaultFrameRateForSelection();
+    this.renderCurrentSeriesImage().catch((error) => {
+      console.error(error);
+      setStatusText(error.message || "Image navigation failed");
+    });
+    this.paintToolbar();
+    return true;
+  }
+
+  // Returns false (not just at frameCount<=1, but also at either end of the frame range) so a
+  // caller stepping through a series - see stepImageSelection() - can fall through to
+  // navigateSeriesImages() and keep moving into the next/previous instance, instead of scroll
+  // input getting swallowed and stuck at the boundary once a series has multiple multiframe
+  // instances.
+  navigateSelectedImageFrames(delta) {
+    const frameCount = this.getSelectedImageFrameCount();
+    if (frameCount <= 1) return false;
+    const newIndex = this.selectedFrameIndex + delta;
+    if (newIndex < 0 || newIndex >= frameCount) return false;
+    this.selectedFrameIndex = newIndex;
+    this.renderCurrentSeriesImage().catch((error) => {
+      console.error(error);
+      setStatusText(error.message || "Frame navigation failed");
+    });
+    this.paintToolbar();
+    return true;
+  }
+
+  // Steps between whole "container" instances (separate PDF/SR/KOS DICOM objects, or PR
+  // presentation groups, within the current series) - the level above a frame or a KOS/PR's own
+  // resolved referenced image. For PR specifically has to rebuild the whole (merged) application
+  // plan (window/crop/annotations) for whichever group it lands on, same as the initial
+  // activation. info.instances is already getDisplayablePresentationStateInstances' list (see
+  // _containerInstanceKindAndList), so any in-bounds index here is guaranteed to actually
+  // resolve - no more skip-scanning needed, and no more risk of a "can't get there from here" dead end (a non-displayable PR used to be
+  // able to occupy a real slot in the sequence: reachable by landing ON it via the initial skip-
+  // forward activation, but not reachable by stepping BACK to it, since a backward scan starting
+  // there had nowhere further back to skip to). Returns whether it actually moved.
+  navigateContainerInstances(delta) {
+    const info = this._containerInstanceKindAndList();
+    if (!info || info.instances.length <= 1) return false;
+
+    if (info.kind === "pr") {
+      const newIndex = this.activeContainerInstanceIndex + delta;
+      if (newIndex < 0 || newIndex >= info.instances.length) return false;
+      if (!this._activatePresentationStateForSeriesIndex(this.seriesIndex, { displayableIndex: newIndex })) {
+        return false;
+      }
+      this.stopMultiframePlayback();
+      this.renderFirstSeriesPr().catch((error) => {
+        console.error(error);
+        setStatusText(error.message || "Presentation State load failed");
+      });
+      this.paintToolbar();
+      return true;
+    }
+
+    const newIndex = this.activeContainerInstanceIndex + delta;
+    if (newIndex < 0 || newIndex >= info.instances.length) return false;
+    this.activeContainerInstanceIndex = newIndex;
+    this.stopMultiframePlayback();
+    const render = { pdf: () => this.renderFirstSeriesPdf(), sr: () => this.renderFirstSeriesSr(), kos: () => this.renderFirstSeriesKos() }[info.kind]
+      || (() => this.renderFirstSeriesMetadataOnly());
+    Promise.resolve(render()).catch((error) => {
+      console.error(error);
+      setStatusText(error.message || "Instance navigation failed");
+    });
+    this.paintToolbar();
+    return true;
+  }
+
+  // Toolbar/shortcut "next/previous Instance": jumps directly to the next/previous instance,
+  // skipping the rest of the current one's frames/referenced-images - unlike scroll
+  // (stepImageSelection), which treats frame+referenced-image+instance as one continuous
+  // sequence. For a plain image series this is the next real image; for a KOS/PR series - even
+  // while its resolved images are what's actually on screen, hence the explicit
+  // isKosReference/isPresentationStateReference check rather than just isImageSelectionActive()
+  // - it's the next KOS/PR document, not the next referenced image within the current one; for
+  // everything else (PDF/SR/other) it's the same navigateContainerInstances used by scroll.
+  navigateInstance(delta) {
+    if (!this.selectedSeries) return;
+    const isReferencePseudoSeries = this.selectedSeries.isKosReference || this.selectedSeries.isPresentationStateReference;
+    if (this.isImageSelectionActive() && !isReferencePseudoSeries) {
+      if (this.navigateSeriesImages(delta)) this._notifyLinkInteraction("scroll");
+      return;
+    }
+    this.navigateContainerInstances(delta);
+  }
+
+  // Toolbar/shortcut "next/previous Series": switches this pane to the next/previous series in
+  // the current study's seriesList order (the same order the series panel accordion shows) - a
+  // deliberate, explicit action, unlike scroll/Instance stepping, so it never fires as a side
+  // effect of scrolling or stepping past the end of a series' own content.
+  navigateSeries(delta) {
+    if (!this.studyEntry || this.seriesIndex < 0) return;
+    const newIndex = this.seriesIndex + delta;
+    if (newIndex < 0 || newIndex >= this.studyEntry.seriesList.length) return;
+    this._selectSeriesIndex(newIndex).catch((error) => {
+      console.error(error);
+      setStatusText(error.message || "Series navigation failed");
+    });
+  }
+
+  // Single-step frame/referenced-image/container-instance navigation, shared by wheel scroll and
+  // click-drag scroll (see _wireEvents) so both gestures move through exactly the same sequence
+  // one step at a time. direction is +1 (forward/down) or -1 (backward/up). Deliberately does
+  // NOT cross a series boundary - see navigateSeries's own doc for why that stays a separate,
+  // explicit action. Returns whether the step was actually handled, so callers can decide
+  // whether to preventDefault/consume the gesture.
+  // First or last image of the series (the frames of a single multi-frame image), from the HUD image menu and
+  // Home/End (#1375). Links like a scroll. -> whether it moved.
+  goToImageEdge(edge) {
+    if (!this.isImageSelectionActive() || (this.mprController && this.mprController.active)) return false;
+    const images = getSeriesImageInstances(this.selectedSeries);
+    const last = edge === "last";
+    const imageIndex = last ? images.length - 1 : 0;
+    const frameIndex = last ? Math.max(0, getFrameCountForInstance(images[imageIndex]) - 1) : 0;
+    if (imageIndex === this.selectedSeriesImageIndex && frameIndex === (this.selectedFrameIndex || 0)) return false;
+    this.stopMultiframePlayback();
+    this.selectedSeriesImageIndex = imageIndex;
+    this.selectedFrameIndex = frameIndex;
+    this.applyDefaultFrameRateForSelection();
+    this.renderCurrentSeriesImage().catch((error) => {
+      console.error(error);
+      setStatusText(error.message || "Image navigation failed");
+    });
+    this.paintToolbar();
+    this._notifyLinkInteraction("scroll");
+    return true;
+  }
+
+  stepImageSelection(direction) {
+    if (!this.selectedSeries) return false;
+    if (this.isImageSelectionActive()) {
+      if (this.navigateSelectedImageFrames(direction)) {
+        // A stack of frames (an enhanced tomosynthesis) links like a stack of images (#1109).
+        if (getSeriesImageInstances(this.selectedSeries).length === 1) this._notifyLinkInteraction("scroll");
+        return true;
+      }
+      if (this.navigateSeriesImages(direction)) {
+        this._notifyLinkInteraction("scroll");
+        return true;
+      }
+      // Frame + referenced-image navigation within the current container instance are both
+      // exhausted - for a KOS/PR series with more than one document, carry the scroll through
+      // into the next/previous one rather than dead-ending at its edge (this session's design
+      // decision: "wheel carries through"). A plain image series has no container instances to
+      // page into (_containerInstanceKindAndList returns null for those), so this is a no-op
+      // there, same as always.
+      if (this.navigateContainerInstances(direction)) {
+        this._notifyLinkInteraction("scroll");
+        return true;
+      }
+      return false;
+    }
+    return this.navigateContainerInstances(direction);
+  }
+
+  // Internal series-selection dispatch (by index into this.studyEntry.seriesList). Used both by
+  // the public loadStudySeries() and by internal navigation (Presentation State activation,
+  // SR/KOS image-reference jumps).
+  async _selectSeriesIndex(index) {
+    const seriesList = this.studyEntry ? this.studyEntry.seriesList : [];
+    if (index < 0 || index >= seriesList.length) return Promise.resolve();
+    // A pane of a window that just closed (its surface is removed on the next poll): nothing can show there.
+    if (this._paneWindowGone()) return Promise.resolve();
+
+    if (this.selectedPresentationStateSopUid && this.activePresentationStateSeriesIndex !== index) {
+      this._clearActivePresentationStateInternal();
+    }
+
+    this.seriesIndex = index;
+    if (this._fusion && this.selectedSeries !== seriesList[index]) this._fusion.onBaseSeriesChanged(); // #368
+    this.selectedSeries = seriesList[index];
+    this.selectedSeriesImageIndex = 0;
+    this.selectedFrameIndex = 0;
+    this.activeContainerInstanceIndex = 0;
+    this.applyDefaultFrameRateForSelection();
+    // A hanging protocol's rule only for the series it was set for (setDisplayRule just before this load); any
+    // other series change is the reader's and shows the series plain.
+    const pendingRule = this._pendingDisplayRule;
+    this._pendingDisplayRule = undefined;
+    this._setDisplayRuleNow(pendingRule === undefined ? null : pendingRule);
+
+    this.clearViewport({ resetImageCache: false });
+    if (this.isImageSelectionActive()) {
+      this.setViewerToolMode("scroll");
+    }
+
+    const imageCount = getSeriesImageInstances(this.selectedSeries).length;
+    const pdfCount = getSeriesPdfInstances(this.selectedSeries).length;
+    const srCount = getSeriesSrInstances(this.selectedSeries).length;
+    const kosCount = getSeriesKosInstances(this.selectedSeries).length;
+    const prCount = getSeriesPrInstances(this.selectedSeries).length;
+    let renderPromise = Promise.resolve();
+    if (imageCount > 0) {
+      renderPromise = this.renderCurrentSeriesImage().catch((error) => {
+        if (this._loadAbandoned(error)) return; // its window closed, or the page is being left: nothing to report there
+        // A local file the viewer can't show (#1518) is said in the pane and the status bar: not a fault of the page.
+        if (error && error.localLoadFailure) console.warn("[viewer]", error.message, error.cause && error.cause.message);
+        else console.error(error);
+        setStatusText(error.message || "Render failed");
+      });
+    } else if (pdfCount > 0) {
+      renderPromise = this.renderFirstSeriesPdf().catch((error) => {
+        if (this._loadAbandoned(error)) return; // its window closed, or the page is being left: nothing to report there
+        console.error(error);
+        setStatusText(error.message || "PDF load failed");
+      });
+    } else if (srCount > 0) {
+      renderPromise = Promise.resolve().then(() => this.renderFirstSeriesSr()).catch((error) => {
+        if (this._loadAbandoned(error)) return; // its window closed, or the page is being left: nothing to report there
+        console.error(error);
+        setStatusText(error.message || "Structured Report load failed");
+      });
+    } else if (kosCount > 0) {
+      renderPromise = this.renderFirstSeriesKos().catch((error) => {
+        if (this._loadAbandoned(error)) return; // its window closed, or the page is being left: nothing to report there
+        console.error(error);
+        setStatusText(error.message || "Key Object Selection load failed");
+      });
+    } else if (prCount > 0) {
+      // A PR thumbnail is just another series thumbnail (see series-panel.js) - clicking/
+      // dragging it in only gives us an index, not a specific PR sopInstanceUID the way the old
+      // dropdown did, so resolve+activate the series' own first displayable PR here rather than
+      // requiring some earlier call to have already set activePresentationStatePlan. The
+      // top-of-function guard above already cleared any plan left over from a DIFFERENT series,
+      // so a plan still present here is already known to belong to this one.
+      if (!this.activePresentationStatePlan) {
+        this._activatePresentationStateForSeriesIndex(index);
+      }
+      renderPromise = this.renderFirstSeriesPr().catch((error) => {
+        if (this._loadAbandoned(error)) return; // its window closed, or the page is being left: nothing to report there
+        console.error(error);
+        setStatusText(error.message || "Presentation State load failed");
+      });
+    } else {
+      renderPromise = Promise.resolve().then(() => {
+        this.renderFirstSeriesMetadataOnly();
+      });
+    }
+
+    this.onSelectionChanged();
+    this.paintToolbar();
+    return renderPromise;
+  }
+
+  // Same reconciliation the old public clearActivePresentationState() did, minus the final
+  // render call - callers decide when/whether to re-render (_selectSeriesIndex's own top-of-
+  // function guard, the only remaining caller, is about to render whatever series is being
+  // navigated to anyway).
+  _clearActivePresentationStateInternal() {
+    if (!this.selectedPresentationStateSopUid && !this.activePresentationStatePlan) return;
+    this.activePresentationStateWarmedSeriesIds.forEach((seriesId) => {
+      this.studyStore.refreshCacheStateForWindowLevelChange(seriesId, null, null);
+    });
+    this.activePresentationStateWarmedSeriesIds = [];
+    this.selectedPresentationStateSopUid = null;
+    this.activePresentationStatePlan = null;
+    this.activePresentationStateSeriesIndex = null;
+    this.activePresentationStateLabel = null;
+    this.pendingPresentationStateCropApply = false;
+    this.appliedPresentationStateCropKey = null;
+    this.clearPresentationStateAnnotations();
+    this.viewerImageState.zoom = 1;
+    this.viewerImageState.panX = 0;
+    this.viewerImageState.panY = 0;
+    this.applyViewerImageState();
+  }
+
+  // Resolves seriesList[index]'s displayableIndex-th reachable presentation group (0 - the
+  // default - is "the first one", the initial-activation case: a PR series' thumbnail in
+  // series-panel.js only ever gives us an index, like any other series, not a specific PR
+  // sopInstanceUID) and sets it active: builds the full plan (window/crop/annotations, merged
+  // over every PR of the group - see mergePresentationStatePlans), a
+  // display label derived from whichever real series it actually modifies, and warms that
+  // series' cache at the PR's own window - all the same bookkeeping the old dropdown-driven
+  // applyPresentationState did, plus tracking activeContainerInstanceIndex/N-of-M so
+  // navigateContainerInstances knows where to resume stepping from. Called both by
+  // _selectSeriesIndex's own prCount branch (before it dispatches to renderFirstSeriesPr) and by
+  // navigateContainerInstances itself (to move to a different group). Returns whether a
+  // displayable PR was actually found and activated - false leaves the plan untouched (still
+  // whatever it was before this call).
+  _activatePresentationStateForSeriesIndex(index, { displayableIndex = 0 } = {}) {
+    const seriesInfo = this.studyEntry.seriesList[index];
+    const resolved = resolvePresentationStateForSeries(seriesInfo, this.studyEntry, displayableIndex);
+    if (!resolved) return false;
+
+    this.selectedPresentationStateSopUid = resolved.sopInstanceUID;
+    this.activePresentationStatePlan = resolved.plan;
+    this.activePresentationStateSeriesIndex = index;
+    this.activePresentationStateLabel = resolved.label;
+    this.activeContainerInstanceIndex = resolved.containerIndex;
+    this.pendingPresentationStateCropApply = true;
+    this.appliedPresentationStateCropKey = null;
+
+    this.activePresentationStateWarmedSeriesIds = resolved.contributingSeriesIds;
+    this.activePresentationStateWarmedSeriesIds.forEach((seriesId) => {
+      this.studyStore.refreshCacheStateForWindowLevelChange(seriesId, resolved.plan.seriesWindowCenter, resolved.plan.seriesWindowWidth);
+      this.studyStore.prefetchSeriesForWindowLevelChange(this.studyEntry, seriesId, resolved.plan.seriesWindowCenter, resolved.plan.seriesWindowWidth);
+    });
+    return true;
+  }
+
+  scheduleViewportRender() {
+    if (!this.selectedSeries || getSeriesImageInstances(this.selectedSeries).length === 0) return;
+    if (this._resizeTimer) this.win.clearTimeout(this._resizeTimer);
+    this._resizeTimer = this.win.setTimeout(() => {
+      this._resizeTimer = null;
+      // MPR's own reformatted plane isn't tracked by the 2D render pipeline at all - routing a
+      // resize (e.g. the settings-panel chevron opening/closing, which changes #viewport-grid's
+      // own height) through the plain renderCurrentSeriesImage() below would silently overwrite
+      // the current MPR view with a normal 2D render of the selected instance instead.
+      if (this.mprController && this.mprController.active) {
+        this.mprController.handleResize();
+        return;
+      }
+      this.renderCurrentSeriesImage().catch((error) => {
+        console.error(error);
+        setStatusText(error.message || "Render failed");
+      });
+    }, 150);
+  }
+
+  // ---- Per-pane DOM event wiring, scoped to this.$root. Shared toolbar buttons/sliders are
+  // wired once, globally, by ViewportGrid - not here. ----
+
+  _wireEvents() {
+    const root = this.$root;
+    const ns = this._eventNamespace;
+
+    root.on(`mousedown${ns}`, () => this.onActivate(this.index));
+
+    root.find(".viewer-sr").on("click", "a.sr-image-link", (event) => {
+      event.preventDefault();
+      this.navigateToSopInstance($(event.currentTarget).attr("data-sop-instance-uid"));
+    });
+
+    root.find(".btn-reset-view").on("click", (event) => {
+      event.stopPropagation();
+      this.resetView();
+    });
+
+    const viewportArea = root.find(".viewport-area");
+
+    viewportArea.on("wheel", (event) => {
+      if (!this.selectedSeries) return;
+      // Over a PDF the wheel scrolls its pages (the box's own scrolling); ←/→ and the steppers go to the next PDF.
+      if (event.target && event.target.closest && event.target.closest(".viewer-pdf")) return;
+      const deltaY = event.originalEvent && event.originalEvent.deltaY ? event.originalEvent.deltaY : 0;
+      if (this.mprController.active) {
+        // MPR claims wheel for its own depth-scroll only while "Rotate" (the default sub-mode)
+        // is selected - Zoom falls through to the same zoomViewerImage() 2D already uses (it
+        // operates on viewerImageState/the displayed <img>, agnostic to what's showing), and any
+        // other sub-mode (Pan, Window) simply leaves wheel unclaimed rather than doing something
+        // unrelated like navigating series images, which doesn't make sense for a reformatted
+        // plane.
+        if (this._isVolumeRendering()) {
+          // 3D (#1073): the wheel zooms the camera in Rotate and Zoom.
+          if (this.viewerToolMode === "mpr-rotate" || this.viewerToolMode === "zoom") {
+            event.preventDefault();
+            this.mprController.handleWheel(deltaY);
+          }
+          return;
+        }
+        if (this.viewerToolMode === "mpr-rotate" || this.isMeasureToolMode()) {
+          event.preventDefault();
+          this.mprController.handleWheel(deltaY);
+          this._notifyLinkInteraction("mpr-scroll");
+        } else if (this.viewerToolMode === "zoom") {
+          event.preventDefault();
+          this.zoomViewerImage(deltaY > 0 ? -0.05 : 0.05);
+        }
+        return;
+      }
+      if (this.viewerToolMode === "zoom") {
+        event.preventDefault();
+        this.zoomViewerImage(deltaY > 0 ? -0.05 : 0.05);
+        return;
+      }
+      if (this.stepImageSelection(deltaY > 0 ? 1 : -1)) {
+        event.preventDefault();
+      }
+    });
+
+    viewportArea.on("mousedown", (event) => {
+      // Only the left button uses a tool: the right one opens the pane's menu (#1002), the middle one is the browser's.
+      // The pane still becomes active for any button (root mousedown above).
+      if (event.button !== 0) return;
+      // A PDF's pages take no tool: a drag there must not step through the series' documents.
+      if (event.target && event.target.closest && event.target.closest(".viewer-pdf")) return;
+      // A measuring tool (#364) takes the press: draw, select, move or edit (js/viewer/measurements.js).
+      if (this.measureOverlay && this.measureOverlay.onMouseDown(event.originalEvent || event)) return;
+      // Crosshair (issue #369, movable since #1109): the press places the shared crosshair point
+      // and renavigates every comparable linked pane to it; dragging moves it (mousemove below,
+      // one update per animation frame).
+      if (this.viewerToolMode === "crosshair") {
+        if (!this.isCrosshairToolAvailable()) return;
+        const point = plgScreenPointToPatient(this, event.clientX, event.clientY);
+        if (point) this._notifyLinkInteraction("crosshair-click", { point });
+        this.dragState = { mode: "crosshair", startX: event.clientX, startY: event.clientY, pending: null };
+        event.preventDefault();
+        return;
+      }
+      if (this.mprController.active) {
+        if (this.viewerToolMode === "mpr-rotate") {
+          this.dragState = { mode: "mpr", startX: event.clientX, startY: event.clientY };
+          event.preventDefault();
+          return;
+        }
+        // 3D (#1073): Pan and Zoom move the camera (the CSS pan/zoom of a plane would stretch the rendered pixels).
+        if (this._isVolumeRendering() && (this.viewerToolMode === "pan" || this.viewerToolMode === "zoom")) {
+          this.dragState = { mode: this.viewerToolMode === "pan" ? "vr-pan" : "vr-zoom", startX: event.clientX, startY: event.clientY };
+          event.preventDefault();
+          return;
+        }
+        // Zoom/Pan/Window fall through to the exact same drag handling 2D uses below (they're
+        // display-source-agnostic); any other sub-mode leaves drag unclaimed.
+        if (!["zoom", "pan", "window"].includes(this.viewerToolMode)) return;
+      } else if (this.viewerToolMode === "scroll") {
+        if (!this.isScrollToolAvailable()) return;
+        this.dragState = { mode: "scroll", startX: event.clientX, startY: event.clientY, accumulatedY: 0 };
+        event.preventDefault();
+        return;
+      } else if (!this.isImageSelectionActive() || this.viewerToolMode === "browse") {
+        return;
+      }
+      // A fused overlay's window (#368): its W/L layer selected, or Shift with the base selected.
+      if (this.viewerToolMode === "window" && this._fusion && this._fusion.beginWindowDrag(event)) {
+        this.dragState = { mode: "fusion-window", startX: event.clientX, startY: event.clientY };
+        event.preventDefault();
+        return;
+      }
+      this.dragState = {
+        mode: this.viewerToolMode,
+        startX: event.clientX,
+        startY: event.clientY,
+        zoom: this.viewerImageState.zoom,
+        panX: this.viewerImageState.panX,
+        panY: this.viewerImageState.panY,
+        windowCenter: this.currentWindowCenter,
+        windowWidth: this.currentWindowWidth,
+        windowLevelScale: this.viewerToolMode === "window"
+          ? { bounds: this.getWindowLevelBounds(), unitsPerPixel: Math.max(1, (this.currentWindowWidth || 0) / 400) }
+          : null,
+      };
+      event.preventDefault();
+    });
+
+    // On the pane's own window (not the global one): a drag's moves and its release outside the
+    // pane are only delivered to the window the drag started in (#679).
+    $(this.win).on(`mousemove${ns}`, (event) => {
+      if (!this.dragState) return;
+      // Self-heals a mouseup swallowed by an iframe (e.g. releasing over a PDF pane) or one
+      // that happened outside the window - without this, dragState never clears and every
+      // subsequent mousemove anywhere on the page keeps re-rendering the image.
+      if (event.buttons === 0) {
+        this.dragState = null;
+        return;
+      }
+      const deltaX = event.clientX - this.dragState.startX;
+      const deltaY = event.clientY - this.dragState.startY;
+
+      if (this.dragState.mode === "crosshair") {
+        // rAF-throttled: each move renavigates and redraws every linked pane.
+        const drag = this.dragState;
+        drag.pending = { clientX: event.clientX, clientY: event.clientY };
+        if (drag.rafPending) return;
+        drag.rafPending = true;
+        this.win.requestAnimationFrame(() => {
+          drag.rafPending = false;
+          if (this.dragState !== drag || !drag.pending) return;
+          const point = plgScreenPointToPatient(this, drag.pending.clientX, drag.pending.clientY);
+          drag.pending = null;
+          if (point) this._notifyLinkInteraction("crosshair-click", { point });
+        });
+      } else if (this.dragState.mode === "mpr") {
+        // Unlike pan/zoom/window (which recompute from a fixed drag-start snapshot each move),
+        // MPR rotation is applied incrementally - handleDragMove() rotates the CURRENT plane
+        // basis by this move's own delta, so startX/startY must track the last move, not the
+        // drag's origin.
+        this.dragState.startX = event.clientX;
+        this.dragState.startY = event.clientY;
+        this.mprController.handleDragMove(deltaX, deltaY);
+      } else if (this.dragState.mode === "vr-pan" || this.dragState.mode === "vr-zoom") {
+        // Incremental, like MPR rotation.
+        this.dragState.startX = event.clientX;
+        this.dragState.startY = event.clientY;
+        if (this.dragState.mode === "vr-pan") this.mprController.panVolume(deltaX, deltaY);
+        else this.mprController.zoomVolumeBy(Math.exp(-deltaY / 200));
+      } else if (this.dragState.mode === "scroll") {
+        // Same incremental-since-last-move tracking as MPR rotation above (not a fixed-origin
+        // recompute like pan/zoom/window), so a drag that overshoots a step boundary carries its
+        // leftover pixels into the next move rather than losing them.
+        this.dragState.startX = event.clientX;
+        this.dragState.startY = event.clientY;
+        this.dragState.accumulatedY += deltaY;
+        while (Math.abs(this.dragState.accumulatedY) >= SCROLL_DRAG_PIXELS_PER_STEP) {
+          const direction = this.dragState.accumulatedY > 0 ? 1 : -1;
+          if (!this.stepImageSelection(direction)) {
+            this.dragState.accumulatedY = 0;
+            break;
+          }
+          this.dragState.accumulatedY -= direction * SCROLL_DRAG_PIXELS_PER_STEP;
+        }
+      } else if (this.dragState.mode === "pan") {
+        this.noteReaderView();
+        this.viewerImageState.panX = this.dragState.panX + deltaX;
+        this.viewerImageState.panY = this.dragState.panY + deltaY;
+        this.applyViewerImageState();
+        this._notifyLinkInteraction("zoompan");
+      } else if (this.dragState.mode === "fusion-window") {
+        if (this._fusion) this._fusion.windowDrag(deltaX, deltaY);
+      } else if (this.dragState.mode === "window" && this.dragState.windowCenter != null && this.dragState.windowWidth != null) {
+        // 1 unit/pixel at a typical CT soft-tissue width (WW 400) and finer, scaling up for wider
+        // windows - otherwise a 16-bit DX at WW ~56000 needs a ~50000px drag to visibly change.
+        const { bounds, unitsPerPixel } = this.dragState.windowLevelScale;
+        const newWindowWidth = Math.max(1, Math.min(bounds.widthMax, this.dragState.windowWidth + deltaX * unitsPerPixel));
+        const newWindowCenter = Math.max(bounds.centerMin, Math.min(bounds.centerMax, this.dragState.windowCenter - deltaY * unitsPerPixel));
+        this.updateWindowLevel(newWindowCenter, newWindowWidth);
+      } else if (this.dragState.mode === "zoom") {
+        this.noteReaderView();
+        this.viewerImageState.zoom = Math.max(this.zoomBounds.min, Math.min(this.zoomBounds.max, this.dragState.zoom + deltaY / 400));
+        this.applyViewerImageState();
+        this._notifyLinkInteraction("zoompan");
+      }
+    });
+
+    $(this.win).on(`mouseup${ns}`, () => {
+      // A crosshair drag's last move may still wait for its animation frame: place it now.
+      const drag = this.dragState;
+      this.dragState = null;
+      // 3D (#1073): the full-quality frame right on release.
+      if (drag && this._isVolumeRendering()) this.mprController.settleVolume();
+      if (drag && drag.mode === "crosshair" && drag.pending) {
+        const point = plgScreenPointToPatient(this, drag.pending.clientX, drag.pending.clientY);
+        if (point) this._notifyLinkInteraction("crosshair-click", { point });
+      }
+    });
+
+    // ---- Pixel/voxel value probe (issue #365: hover shows HU, at the cursor) ----
+    // Deliberately separate from the drag-tracking mousemove above: bound on viewportArea (not
+    // $(window)), and a passive readout rather than a tool - it runs for every tool mode, skipping
+    // only while an actual drag is in progress (see below). rAF-throttled because each update does
+    // a GPU readback (gpu-volume-renderer.js's readFrameValue/readStackValue/readVolumeValue,
+    // a pipeline sync point) and mousemove can fire far more often than the display refreshes.
+    let pendingProbePoint = null;
+    viewportArea.on("mousemove", (event) => {
+      // Not "no tool claims hover" - a drag already means a GPU redraw is in flight every move
+      // (pan/zoom/W-L/MPR-rotate), and stacking a readback stall on top of that would just add
+      // jank to the drag itself, for a readout the user isn't looking at while dragging anyway.
+      if (this.dragState) return;
+      pendingProbePoint = { clientX: event.clientX, clientY: event.clientY };
+      if (this._probeRafPending) return;
+      this._probeRafPending = true;
+      this.win.requestAnimationFrame(() => {
+        this._probeRafPending = false;
+        if (pendingProbePoint) this._updatePixelProbe(pendingProbePoint.clientX, pendingProbePoint.clientY);
+      });
+    });
+    viewportArea.on("mouseleave", () => {
+      pendingProbePoint = null;
+      this._hidePixelProbe();
+    });
+  }
+}
+
+// Copies the full JSON currently shown in the instance-metadata modal (populated by
+// ViewportController.showSelectedInstanceMetadata) to the clipboard, with brief button-label
+// feedback rather than a toast since the modal is already the user's focus.
+function copyInstanceMetadataJson() {
+  const text = $("#instance-metadata-json").text();
+  const $btn = $("#btn-copy-instance-metadata");
+  const flash = (label) => {
+    const original = $btn.html();
+    $btn.html(label);
+    setTimeout(() => $btn.html(original), 1200);
+  };
+
+  const onCopied = () => flash('<span class="glyphicon glyphicon-ok"></span> Copied');
+  const onFailed = () => flash('<span class="glyphicon glyphicon-remove"></span> Copy failed');
+
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(onCopied, onFailed);
+    return;
+  }
+
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  try {
+    document.execCommand("copy") ? onCopied() : onFailed();
+  } catch (error) {
+    onFailed();
+  }
+  document.body.removeChild(textarea);
+}

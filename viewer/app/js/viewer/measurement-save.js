@@ -1,0 +1,371 @@
+/**
+ * Measurements as working copies and as GSPS (#364 part 2, plan task R3-02; #881; docs/diagnostic-reporting.md 10.2, 11.3,
+ * section 22). No save button: every change joins the user's working set (js/viewer/study-workspace.js, autosaved, restored on
+ * any workstation), and Save to study or a sign writes them as one Grayscale Softcopy Presentation State per image series
+ * through an edge. MPR records stay working copies (a GSPS cannot point at a reformatted plane); they are in report references.
+ *
+ *   - record.gsps: the GSPS SOP Instance UID the record is stored in, set from the server's answer (report references point
+ *     at it, measurement.gsps); an edit clears it and the record is unsaved again.
+ *   - Stored measurements of the study: "SB Measurements" presentation states the viewer's metadata lists (ContentLabel
+ *     SB_MEASURE, private (0099,2010) JSON), the newest per user and image series, superseded ones left out
+ *     (study-store.js supersededSopUids). Another user's are shown read-only (record.readOnly, record.owner); the user's own
+ *     come from the working set, so a delete is not brought back; own objects the working set does not know (saved before there
+ *     were working sets) are adopted once. The PR thumbnail itself shows the graphics through the regular presentation state
+ *     renderer; in that view the overlay hides the records it already shows.
+ *
+ * Global `SBMeasurementSave` (classic script, after measurements.js; utils.js hasPerm in the browser):
+ *   SBMeasurementSave.init({studyUid, grid, studyStore}) | workspaceRecords() | applyRecords(list) | applyStored({id: sop})
+ *   | hydrate({me, knownSops, keepOwn, onAdopt})
+ * Pure helpers (node tests, test/measurement-save.test.js): imageFacts, toRequestMeasurement, toWorkspaceRecord,
+ * recordFromWorkspace, recordsFromMetadata.
+ */
+(function (root, factory) {
+  if (typeof module === "object" && module.exports) module.exports = factory(require("./measurements"), require("./study-store").supersededSopUids);
+  else root.SBMeasurementSave = factory(root.SBMeasurements, root.supersededSopUids);
+})(typeof globalThis !== "undefined" ? globalThis : this, function (Measurements, supersededSopUids) {
+  "use strict";
+
+  const CONTENT_LABEL = "SB_MEASURE";
+  const JSON_TAG = "00992010";
+  const MAX_VIEW_JSON = 4000; // reporting/workspace.js refuses a larger stored view; it only reopens the view
+
+  const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+  function firstNumber(raw) {
+    if (raw == null) return null;
+    const v = Array.isArray(raw) ? raw[0] : typeof raw === "string" ? raw.split("\\")[0] : raw;
+    const n = typeof v === "number" ? v : v === undefined || v === null || String(v).trim() === "" ? NaN : Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+  const firstString = (raw) => String(Array.isArray(raw) ? raw[0] || "" : raw == null ? "" : raw).split("\\")[0].trim();
+  const int = (v) => {
+    const n = firstNumber(v);
+    return n !== null && Number.isInteger(n) ? n : undefined;
+  };
+  const r3 = (v) => Math.round(v * 1000) / 1000;
+
+  // What the GSPS needs about the measured image (the api has no per-instance pixel metadata): size, photometric, rescale,
+  // and the window the record was drawn with (else the image's own default window).
+  function imageFacts(md, record) {
+    const m = isObj(md) ? md : {};
+    const out = {};
+    const rows = int(m.Rows);
+    const columns = int(m.Columns);
+    if (rows) out.rows = rows;
+    if (columns) out.columns = columns;
+    const photometric = firstString(m.PhotometricInterpretation).toUpperCase();
+    if (/^[A-Z0-9_ ]{1,16}$/.test(photometric)) out.photometric = photometric;
+    const slope = firstNumber(m.RescaleSlope);
+    const intercept = firstNumber(m.RescaleIntercept);
+    if (slope !== null && intercept !== null) {
+      out.rescaleSlope = slope;
+      out.rescaleIntercept = intercept;
+      const type = firstString(m.RescaleType);
+      if (type && type.length <= 16) out.rescaleType = type;
+    }
+    const vw = record && record.view && isObj(record.view.window) ? record.view.window : null;
+    let center = vw ? firstNumber(vw.center) : null;
+    let width = vw ? firstNumber(vw.width) : null;
+    if (center === null || !(width > 0)) {
+      center = firstNumber(m.WindowCenter);
+      width = firstNumber(m.WindowWidth);
+    }
+    if (center !== null && width > 0) out.window = { center: r3(center), width: r3(width) };
+    return out;
+  }
+
+  // One store record -> the request's measurement (reporting/annotations.js), or null for an MPR record.
+  function toRequestMeasurement(record, md) {
+    if (!record || record.space === "patient" || !record.sopUid || !record.seriesUid) return null;
+    const out = { id: record.id, type: record.type, series: record.seriesUid, sop: record.sopUid };
+    if (record.sopClass) out.sopClass = record.sopClass;
+    const frameCount = int(record.frameCount);
+    const frameIndex = int(record.frameIndex) || 0;
+    if ((frameCount && frameCount > 1) || frameIndex > 0) out.frame = frameIndex + 1;
+    if (frameCount && frameCount >= 1) out.frameCount = frameCount;
+    out.points = (record.points || []).map((p) => [r3(p[0]), r3(p[1])]);
+    if (record.type !== "text" && record.type !== "arrow" && Measurements) {
+      const label = Measurements.describe(record).short;
+      if (label) out.label = label.slice(0, 128);
+    }
+    if (record.text) out.text = String(record.text).slice(0, 256);
+    const cal = record.cal;
+    if (cal && cal.colMm > 0 && cal.rowMm > 0) {
+      out.cal = { calibrated: !!cal.calibrated, colMm: cal.colMm, rowMm: cal.rowMm };
+      if (cal.source) out.cal.source = String(cal.source).slice(0, 64);
+      if (cal.detector) out.cal.detector = true;
+    }
+    const inst = int(record.instanceNumber);
+    if (inst !== undefined) out.instanceNumber = inst;
+    const ser = int(record.seriesNumber);
+    if (ser !== undefined) out.seriesNumber = ser;
+    if (record.modality) out.modality = String(record.modality).slice(0, 16);
+    out.image = imageFacts(md, record);
+    return out;
+  }
+
+  // One store record -> what the working set keeps (reporting/workspace.js): the GSPS request's fields plus what restores it.
+  function toWorkspaceRecord(record, md) {
+    if (!record) return null;
+    if (record.space === "patient") {
+      const out = { id: record.id, type: record.type, space: "patient", points: (record.points || []).map((p) => [p[0], p[1], p[2]]), plane: record.plane || undefined };
+      if (record.seriesUid) out.series = record.seriesUid;
+      if (record.text) out.text = String(record.text).slice(0, 256);
+      const ser = int(record.seriesNumber);
+      if (ser !== undefined) out.seriesNumber = ser;
+      if (record.modality) out.modality = String(record.modality).slice(0, 16);
+      if (record.view && JSON.stringify(record.view).length <= MAX_VIEW_JSON) out.view = record.view;
+      if (record.createdAt) out.createdAt = record.createdAt;
+      return out;
+    }
+    const out = toRequestMeasurement(record, md);
+    if (!out) return null;
+    // Before the study's metadata is in, a restored record still has the facts it was saved with.
+    if (!out.image || !out.image.rows || !out.image.columns) out.image = record.imageFacts || undefined;
+    if (!out.image) delete out.image;
+    if (record.view && JSON.stringify(record.view).length <= MAX_VIEW_JSON) out.view = record.view;
+    if (record.createdAt) out.createdAt = record.createdAt;
+    return out;
+  }
+
+  const blankDerived = () => ({ stats: null, statsState: null, statsSig: null, geom: 1 });
+
+  // What a stored measurement (the GSPS JSON or the working set) gives the store. gsps: the object it is in, if any.
+  function imageRecord(m, studyUid, { gsps, metadataFor } = {}) {
+    const frameIndex = Number.isInteger(m.frame) && m.frame >= 1 ? m.frame - 1 : 0;
+    const record = {
+      id: m.id,
+      type: m.type,
+      studyUid,
+      seriesUid: m.series,
+      seriesNumber: m.seriesNumber,
+      modality: m.modality || "",
+      space: "image",
+      points: m.points.map((p) => [Number(p[0]), Number(p[1])]),
+      text: m.text || "",
+      view: m.view || null,
+      ...blankDerived(),
+      sopUid: m.sop,
+      sopClass: m.sopClass,
+      frameIndex,
+      frameCount: m.frameCount || 1,
+      instanceNumber: m.instanceNumber,
+      gsps: gsps || null,
+    };
+    if (m.createdAt) record.createdAt = m.createdAt;
+    record.cal = isObj(m.cal) && m.cal.colMm > 0 && m.cal.rowMm > 0
+      ? { calibrated: !!m.cal.calibrated, colMm: m.cal.colMm, rowMm: m.cal.rowMm, source: m.cal.source || "saved", ...(m.cal.detector ? { detector: true } : {}) }
+      : Measurements.resolveCalibration(metadataFor ? metadataFor(m.sop) : null, { frameIndex, points: record.points });
+    return record;
+  }
+
+  // A working-set entry -> a store record, or null for what this viewer has no tool for.
+  function recordFromWorkspace(m, studyUid, { metadataFor } = {}) {
+    if (!isObj(m) || !Measurements || !Measurements.TOOLS[m.type] || !Array.isArray(m.points)) return null;
+    if (m.space !== "patient") return { ...imageRecord(m, studyUid, { metadataFor }), ...(isObj(m.image) ? { imageFacts: m.image } : {}) };
+    return {
+      id: m.id,
+      type: m.type,
+      studyUid,
+      seriesUid: m.series,
+      seriesNumber: m.seriesNumber,
+      modality: m.modality || "",
+      space: "patient",
+      points: m.points.map((p) => [Number(p[0]), Number(p[1]), Number(p[2])]),
+      plane: m.plane,
+      text: m.text || "",
+      view: m.view || null,
+      ...blankDerived(),
+      ...(m.createdAt ? { createdAt: m.createdAt } : {}),
+    };
+  }
+
+  function parseStored(inst) {
+    if (!isObj(inst) || firstString(inst.ContentLabel) !== CONTENT_LABEL) return null;
+    const el = inst[JSON_TAG];
+    const raw = isObj(el) ? el.Value : el;
+    const text = Array.isArray(raw) ? raw[0] : raw;
+    if (typeof text !== "string") return null;
+    try {
+      const json = JSON.parse(text);
+      return json && json.v === 1 && Array.isArray(json.measurements) && typeof json.series === "string" ? json : null;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  /**
+   * The study metadata ({series: [{instances: [...]}]}) -> store records from the newest save of each user on each image series
+   * (superseded objects left out). record.owner is the user who saved it. metadataFor(sop) gives an image's metadata
+   * (calibration when the record did not keep it).
+   */
+  function recordsFromMetadata(metadata, studyUid, { metadataFor } = {}) {
+    const hidden = supersededSopUids ? supersededSopUids(metadata) : new Set();
+    const saves = []; // {key, saveId, savedAt, sop, owner, json, order}
+    let order = 0;
+    for (const series of (metadata && metadata.series) || []) {
+      for (const inst of series.instances || []) {
+        const json = parseStored(inst);
+        const sop = firstString(inst && inst.SOPInstanceUID);
+        if (!json || hidden.has(sop)) continue;
+        const owner = String(json.by || "").toLowerCase();
+        saves.push({ key: `${owner}|${json.series}`, saveId: json.saveId, savedAt: String(json.savedAt || ""), sop, owner, json, order: order++ });
+      }
+    }
+    const latest = new Map(); // owner|series -> {saveId, savedAt, order}
+    for (const s of saves) {
+      const cur = latest.get(s.key);
+      if (!cur || s.savedAt > cur.savedAt || (s.savedAt === cur.savedAt && s.order > cur.order)) latest.set(s.key, s);
+    }
+    const out = [];
+    const seen = new Set();
+    for (const s of saves) {
+      const win = latest.get(s.key);
+      if (!win || win.saveId !== s.saveId) continue;
+      for (const m of s.json.measurements) {
+        if (!isObj(m) || seen.has(m.id) || !Measurements || !Measurements.TOOLS[m.type] || !Array.isArray(m.points)) continue;
+        seen.add(m.id);
+        out.push({ ...imageRecord(m, studyUid, { gsps: s.sop, metadataFor }), owner: s.owner });
+      }
+    }
+    return out;
+  }
+
+  // ---- browser ----------------------------------------------------------------------------------------------------
+
+  let ctx = null;
+
+  function sopIndex(metadata) {
+    const index = new Map();
+    for (const series of (metadata && metadata.series) || []) {
+      for (const inst of series.instances || []) if (inst && inst.SOPInstanceUID) index.set(firstString(inst.SOPInstanceUID), inst);
+    }
+    return index;
+  }
+
+  function entryMetadata() {
+    const entry = ctx && ctx.studyStore && typeof ctx.studyStore.getEntry === "function" ? ctx.studyStore.getEntry(ctx.studyUid) : null;
+    return entry && entry.metadata ? entry.metadata : null;
+  }
+
+  function store() {
+    return ctx && typeof ctx.studyStore.getMeasurementStore === "function" ? ctx.studyStore.getMeasurementStore() : null;
+  }
+
+  function repaint() {
+    const grid = ctx && ctx.grid;
+    for (const c of (grid && grid.controllers) || []) {
+      if (c && typeof c._renderMeasurements === "function") c._renderMeasurements();
+    }
+  }
+
+  const ownRecords = () => {
+    const s = store();
+    return s ? s.list({ studyUid: ctx.studyUid }).filter((r) => !r.readOnly) : [];
+  };
+
+  function workspaceRecords() {
+    const index = sopIndex(entryMetadata());
+    const out = [];
+    for (const r of ownRecords()) {
+      const w = toWorkspaceRecord(r, r.sopUid ? index.get(r.sopUid) : null);
+      if (w) out.push(w);
+    }
+    return out;
+  }
+
+  // The working set's list replaces this user's records (restore, merge, a discard after a final sign); no change event.
+  function applyRecords(list) {
+    const s = store();
+    if (!s) return;
+    const index = sopIndex(entryMetadata());
+    const wanted = new Set((list || []).map((m) => m && m.id));
+    for (const r of ownRecords()) if (!wanted.has(r.id)) s.remove(r.id, { silent: true });
+    for (const m of list || []) {
+      if (s.get(m.id)) continue;
+      const record = recordFromWorkspace(m, ctx.studyUid, { metadataFor: (sop) => index.get(sop) || null });
+      if (record) s.add(record);
+    }
+    repaint();
+  }
+
+  // The server's answer: which record is in which GSPS (an edited or deleted one is in none).
+  function applyStored(map) {
+    const s = store();
+    if (!s) return;
+    for (const r of ownRecords()) {
+      const sop = (map && map[r.id]) || null;
+      if ((r.gsps || null) !== sop) s.update(r.id, { gsps: sop }, { silent: true });
+    }
+    repaint();
+  }
+
+  // The stored measurements of this study once the viewer's own load of it is done. opts: me (lowercase user), knownSops (what
+  // the working set knows), keepOwn (this user has a working set), onAdopt([{series, sop, ids}]).
+  function hydrate(opts = {}, tries = 0) {
+    if (!ctx) return;
+    const entry = ctx.studyStore.getEntry(ctx.studyUid);
+    if (!entry || !entry.loadPromise) {
+      if (tries < 30) ctx.hydrateTimer = window.setTimeout(() => hydrate(opts, tries + 1), 1000);
+      return;
+    }
+    Promise.resolve(entry.loadPromise)
+      .then((loaded) => {
+        const s = store();
+        if (!ctx || !s) return;
+        const metadata = (loaded && loaded.metadata) || entry.metadata;
+        const index = sopIndex(metadata);
+        const records = recordsFromMetadata(metadata, ctx.studyUid, { metadataFor: (sop) => index.get(sop) || null });
+        const me = String(opts.me || "").toLowerCase();
+        const known = new Set(opts.knownSops || []);
+        const adopt = new Map(); // sop -> {series, sop, ids}
+        let added = 0;
+        for (const r of records) {
+          if (s.get(r.id)) continue;
+          const own = !!me && r.owner === me;
+          if (own && known.has(r.gsps)) continue; // the working set decides: it may have been deleted
+          if (own && opts.keepOwn) {
+            if (!adopt.has(r.gsps)) adopt.set(r.gsps, { series: r.seriesUid, sop: r.gsps, ids: [] });
+            adopt.get(r.gsps).ids.push(r.id);
+          }
+          ctx.restoring = true;
+          s.add(own ? r : { ...r, readOnly: true });
+          ctx.restoring = false;
+          added++;
+        }
+        if (added) repaint();
+        if (adopt.size && opts.onAdopt) opts.onAdopt([...adopt.values()]);
+      })
+      .catch(() => {});
+  }
+
+  function init({ studyUid, grid, studyStore } = {}) {
+    if (ctx || !studyUid || !studyStore || !Measurements) return !!ctx;
+    ctx = { studyUid, grid, studyStore, restoring: false };
+    const s = store();
+    if (s) {
+      s.on((event, record) => {
+        if (!ctx || ctx.restoring || !record || record.readOnly || record.studyUid !== ctx.studyUid) return;
+        // An edit makes a stored record unsaved again (its GSPS no longer shows it as it is).
+        if (event === "update" && record.gsps) record.gsps = null;
+        if (typeof SBStudyWorkspace !== "undefined") SBStudyWorkspace.changed(); // eslint-disable-line no-undef
+      });
+    }
+    return true;
+  }
+
+  return {
+    CONTENT_LABEL,
+    JSON_TAG,
+    imageFacts,
+    toRequestMeasurement,
+    toWorkspaceRecord,
+    recordFromWorkspace,
+    recordsFromMetadata,
+    init,
+    workspaceRecords,
+    applyRecords,
+    applyStored,
+    hydrate,
+    isActive: () => !!ctx,
+  };
+});
