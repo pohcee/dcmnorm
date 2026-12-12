@@ -39,7 +39,16 @@ SafeBridge's server-only modules were deleted: `js/viewer/` `render-socket.js`, 
 `study-workspace.js`, `study-notes.js`, `reading-bar.js`, `viewer-metrics.js`, `report-adapter.js`, `report-panel.js`,
 `viewer-reporting.js`; `js/` `reading.js`, `reading-station.js`, `report-view.js`, `reporting/`, `study-warmer.js`,
 `source-sync.js`, `dicomweb.js`, `asset-version.js`. `utils.js` keeps the viewer's helpers only, `cache-manager.js` its
-memory backend only. The StudySource contract stays (`DVStudySource.register(kind, factory)` / `create(kind, opts)`), with
+memory backend only.
+
+**Multi-window is deferred (Task 3 ruling).** Deleting `reading-station.js` removed the station object (`DVReadingStation`:
+screens, window placement, opening and adopting surfaces) that `surface-manager.js` and `toolbar-mirror.js` need, so the
+viewer has no multi-window reading. Nothing that worked before stopped working: in SafeBridge's local page multi-window was
+already unreachable (no station setup page, no `viewer-surface.html`). `surface-manager.js` and `toolbar-mirror.js` are
+kept unchanged and their wiring in `viewer-main.js` is gated on a host-provided `window.DVReadingStation`. Restoring a
+generic station (ported back from `reading-station.js` or written anew) is for a later-phase plan.
+
+The StudySource contract stays (`DVStudySource.register(kind, factory)` / `create(kind, opts)`), with
 its capability-gated remote paths; `test/fake-remote-source.js` exercises them. When porting a SafeBridge change, skip
 what lands in the deleted files.
 

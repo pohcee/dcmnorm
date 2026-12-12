@@ -100,3 +100,16 @@ test("no tracker numbers in comments", () => {
   }
   assert.deepEqual(bad, []);
 });
+
+// The Help link goes to the docs on GitHub (the Pages site stages only the viewer, under /viewer/, not docs/): the
+// repository's URL from ../Cargo.toml, and a file that exists in this checkout.
+test("the default help URL is a docs file of this repository on GitHub", () => {
+  const cargo = fs.readFileSync(path.join(root, "..", "Cargo.toml"), "utf8");
+  const repo = /^repository = "([^"]+)"/m.exec(cargo)[1];
+  const prefix = `${repo}/blob/main/`;
+  assert.ok(Branding.helpUrl.startsWith(prefix), Branding.helpUrl);
+  const file = Branding.helpUrl.slice(prefix.length);
+  assert.ok(fs.statSync(path.join(root, "..", file)).isFile(), `${file} exists`);
+  const html = fs.readFileSync(path.join(root, "app/index.html"), "utf8");
+  assert.ok(html.includes(`href="${Branding.helpUrl}" data-dv-brand="help"`), "the page's markup has the same link");
+});

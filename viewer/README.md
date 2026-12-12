@@ -28,9 +28,10 @@ DOM-free ES modules (read-seam providers, the index pass, the decode pool and wo
 
 The page starts `DcmnormViewer.start()` on its own (the open screen). A host page that wants to start it itself sets
 `data-dv-autostart="false"` on `<html>` or `<body>` (or `window.DV_AUTOSTART = false`) and calls
-`DcmnormViewer.start({ provider, sink, plugins, branding })`: with a provider (spec section 5.1, e.g.
-`new DVProviders.FileListProvider(files)`) the study opens without the pick screen. The returned session's `close()` tears
-it down.
+`DcmnormViewer.start({ provider | source, sink, plugins, branding })`: with a provider (spec section 5.1, e.g.
+`new DVProviders.FileListProvider(files)`) or a host's own StudySource the study opens without the pick screen. The
+returned session's `close()` tears it down. The full host API, error codes and current limits are in
+[docs/viewer.md](../docs/viewer.md).
 
 See [bench/README.md](bench/README.md) for the benchmark harness (`npm run bench`).
 
