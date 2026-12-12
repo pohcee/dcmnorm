@@ -22,3 +22,10 @@ test("vendored wasm matches workspace", () => {
   const v = fs.readFileSync(path.join(root, "app/vendor/dcmnorm-wasm/VERSION"), "utf8").trim();
   assert.equal(v, workspaceVersion());
 });
+
+test("vendored wasm binary reports the VERSION it was stamped with", async () => {
+  const dir = path.join(root, "app/vendor/dcmnorm-wasm");
+  const glue = await import(require("node:url").pathToFileURL(path.join(dir, "dcmnorm_wasm.js")).href);
+  glue.initSync({ module: fs.readFileSync(path.join(dir, "dcmnorm_wasm_bg.wasm")) });
+  assert.equal(glue.version(), fs.readFileSync(path.join(dir, "VERSION"), "utf8").trim());
+});

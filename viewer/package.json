@@ -6,7 +6,7 @@
   "type": "commonjs",
   "scripts": {
     "sync-wasm": "node scripts/sync-wasm.mjs",
-    "test": "node --test",
+    "test": "node --test test/*.test.js",
     "test:ui": "playwright test",
     "bench": "node bench/run.mjs"
   },
