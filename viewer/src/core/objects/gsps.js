@@ -1,0 +1,361 @@
+// Measurement Grayscale Softcopy Presentation States: the viewer's own 2D measurements as GSPS objects any viewer draws, with
+// the records themselves kept in the private block so this viewer re-opens them as editable measurements
+// (src/viewer/measurement-save.js recordsFromMetadata).
+//
+//   planMeasurementGsps({facts, metadata, saveId, plan, by, user, now?}) -> {objects, skipped: [{id, reason}]}
+//   buildMeasurementGsps({...}) -> one object: {kind: "gsps", dataset, sopInstanceUid, seriesInstanceUid, imageSeriesUid}
+//
+// plan is the save plan (SeriesPlan): {[imageSeriesUid]: {measurements: RequestMeasurement[], supersedesSops: string[],
+// emptyImages: EmptyImage[]}} with EmptyImage = {sop, sopClass, image} (image: measurement-save.js imageFacts) and
+// RequestMeasurement = measurement-save.js toRequestMeasurement's output. One GSPS per image series per save, split further
+// only when the series' images need different Modality LUTs or presentation LUT shapes ("presentation groups"). A plan
+// entry with no measurements but earlier objects to supersede becomes a tombstone: it references `emptyImages` (a GSPS
+// must reference images), has no graphic layer, an empty record list and a marker with `empty: true`.
+//
+// Every measurement is drawn on its own image (and frame) in PIXEL units (PS3.3 C.10.5: sub-pixel, (0,0) the top-left
+// corner of the top-left pixel, (Columns,Rows) the bottom-right corner of the last; the viewer's 2D record points use the
+// same convention, so they are written as they are) on the graphic layer "DV MEASUREMENTS": length/angle/arrow/rect/
+// freehand as POLYLINE (closed shapes repeat the first point), ellipse as ELLIPSE (major axis end points first), Cobb as
+// two POLYLINEs, plus a TEXT object with the value next to the shape; text annotations are TEXT only. The displayed area
+// is the whole image in 1-based pixel indices (C.10.4: 1\1 to Columns\Rows). Colour images (no grayscale pipeline) and
+// MPR measurements (no source image) get no GSPS: `skipped`.
+import {
+  SOP_CLASS, SERIES, el, empty, seq, baseDataset, privateRecords, privateMarker, sopRefItem, lo, pn, cs, isUid,
+  randomUid, seriesUidFor, nextInstanceNumber,
+} from "./common.js";
+
+export const MEASUREMENT_LAYER = "DV MEASUREMENTS";
+export const MEASUREMENT_LABEL = "DV_MEASURE";
+const LAYER_DESCRIPTION = "Measurements";
+const RECORDS_VERSION = 1;
+const POINTS_BY_TYPE = Object.freeze({ length: 2, angle: 3, cobb: 4, ellipse: 2, rect: 2, arrow: 2, text: 1 });
+
+const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v)) ? Number(v) : null);
+const fl = (v) => Math.round(v * 1000) / 1000;
+const flat = (pts) => pts.reduce((out, p) => out.concat([fl(p[0]), fl(p[1])]), []);
+
+function bboxOf(pts) {
+  const xs = pts.map((p) => p[0]);
+  const ys = pts.map((p) => p[1]);
+  return { minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys) };
+}
+
+/** The shapes a measurement draws, in image pixels: [{type: "POLYLINE" | "ELLIPSE", points, closed?}]. */
+export function measurementShapes(m) {
+  const p = m.points;
+  switch (m.type) {
+    case "length":
+    case "angle":
+      return [{ type: "POLYLINE", points: p.slice(0, m.type === "length" ? 2 : 3) }];
+    case "cobb":
+      return [{ type: "POLYLINE", points: p.slice(0, 2) }, { type: "POLYLINE", points: p.slice(2, 4) }];
+    case "rect": {
+      const b = bboxOf(p.slice(0, 2));
+      const corners = [[b.minX, b.minY], [b.maxX, b.minY], [b.maxX, b.maxY], [b.minX, b.maxY]];
+      return [{ type: "POLYLINE", points: [...corners, corners[0]], closed: true }];
+    }
+    case "ellipse": {
+      // DICOM ELLIPSE: the major axis end points, then the minor axis end points.
+      const b = bboxOf(p.slice(0, 2));
+      const cx = (b.minX + b.maxX) / 2;
+      const cy = (b.minY + b.maxY) / 2;
+      const h = [[b.minX, cy], [b.maxX, cy]];
+      const v = [[cx, b.minY], [cx, b.maxY]];
+      return [{ type: "ELLIPSE", points: b.maxX - b.minX >= b.maxY - b.minY ? [...h, ...v] : [...v, ...h], closed: true }];
+    }
+    case "freehand":
+      return [{ type: "POLYLINE", points: [...p, p[0]], closed: true }];
+    case "arrow": {
+      // Point 0 is the tip (measurements.js). The head: two strokes back from the tip, a quarter of the shaft long.
+      const [tip, tail] = p;
+      const d = Math.hypot(tail[0] - tip[0], tail[1] - tip[1]);
+      const out = [{ type: "POLYLINE", points: [tip, tail] }];
+      if (d > 1e-6) {
+        const ux = (tail[0] - tip[0]) / d;
+        const uy = (tail[1] - tip[1]) / d;
+        const len = Math.max(2, Math.min(d * 0.25, 40));
+        const wid = len * 0.45;
+        out.push({ type: "POLYLINE", points: [[tip[0] + ux * len - uy * wid, tip[1] + uy * len + ux * wid], tip, [tip[0] + ux * len + uy * wid, tip[1] + uy * len - ux * wid]] });
+      }
+      return out;
+    }
+    default:
+      return [];
+  }
+}
+
+/**
+ * Where the value text goes: right of the shape (left when it would leave the image), sized to the image so it reads at
+ * fit-to-window on any viewer. Text annotations sit at their point. PIXEL units; the box is kept inside the image.
+ */
+export function textBox(m, label, image) {
+  const C = image.columns;
+  const R = image.rows;
+  const h = Math.max(8, Math.round(Math.max(C, R) * 0.03));
+  const w = Math.min(C, Math.max(h, Math.ceil(label.length * h * 0.6)));
+  const pts = m.type === "text" ? [m.points[0]] : m.type === "arrow" ? [m.points[1]] : m.points;
+  const b = bboxOf(pts);
+  let x = m.type === "text" ? b.minX : b.maxX + h * 0.5;
+  if (m.type !== "text" && x + w > C) x = b.minX - h * 0.5 - w;
+  let y = m.type === "text" ? b.minY - h / 2 : b.minY;
+  x = Math.max(0, Math.min(x, C - w));
+  y = Math.max(0, Math.min(y, R - h));
+  return { tlhc: [fl(x), fl(y)], brhc: [fl(x + w), fl(y + h)] };
+}
+
+function graphicObject(shape) {
+  const o = {
+    "00700005": el("CS", "PIXEL"), // GraphicAnnotationUnits
+    "00700020": el("US", 2), // GraphicDimensions
+    "00700021": el("US", shape.points.length), // NumberOfGraphicPoints
+    "00700022": el("FL", ...flat(shape.points)), // GraphicData: column\row pairs
+    "00700023": el("CS", shape.type), // GraphicType
+  };
+  if (shape.closed) o["00700024"] = el("CS", "N"); // GraphicFilled (1C: closed shapes)
+  return o;
+}
+
+function textObject(text, box) {
+  return {
+    "00700003": el("CS", "PIXEL"), // BoundingBoxAnnotationUnits
+    "00700006": el("ST", String(text).slice(0, 1024)), // UnformattedTextValue
+    "00700010": el("FL", ...box.tlhc), // BoundingBoxTopLeftHandCorner
+    "00700011": el("FL", ...box.brhc), // BoundingBoxBottomRightHandCorner
+    "00700012": el("CS", "LEFT"), // BoundingBoxTextHorizontalJustification
+  };
+}
+
+// The text a measurement shows on other viewers: its value label, or an annotation's own text.
+function measurementText(m) {
+  if (m.type === "text" || m.type === "arrow") return String(m.text || "").trim();
+  return String(m.label || "").trim();
+}
+
+const rescaleKey = (image) => {
+  const slope = num(image.rescaleSlope);
+  const intercept = num(image.rescaleIntercept);
+  const mono1 = String(image.photometric || "") === "MONOCHROME1";
+  return `${slope === null || intercept === null ? "-" : `${slope}/${intercept}`}|${mono1 ? 1 : 2}`;
+};
+
+function rescaleOf(image, modality) {
+  if (!isObj(image)) return null;
+  const slope = num(image.rescaleSlope);
+  const intercept = num(image.rescaleIntercept);
+  if (slope === null || intercept === null) return null;
+  return { slope, intercept, type: lo(image.rescaleType) || (modality === "CT" ? "HU" : "US") };
+}
+
+/**
+ * Why a measurement gets no GSPS, or null when it can have one: "mpr" | "sop_class_unknown" | "image_size_unknown" |
+ * "colour_image" | "not_drawable".
+ * @param {object} m a request measurement: {id, type, series, sop, sopClass, frame?, points, image}
+ */
+export function measurementGspsSkip(m) {
+  if (!isObj(m) || !isUid(m.sop) || !isUid(m.series)) return "mpr";
+  if (!isUid(m.sopClass)) return "sop_class_unknown";
+  const image = m.image;
+  if (!isObj(image) || !(num(image.rows) > 0) || !(num(image.columns) > 0)) return "image_size_unknown";
+  if (image.photometric && !/^MONOCHROME[12]$/.test(String(image.photometric))) return "colour_image";
+  if (!Array.isArray(m.points) || !m.points.every((p) => Array.isArray(p) && num(p[0]) !== null && num(p[1]) !== null)) return "not_drawable";
+  const need = POINTS_BY_TYPE[m.type];
+  if (need ? m.points.length < need : m.points.length < 3) return "not_drawable";
+  if (m.type === "text" && !measurementText(m)) return "not_drawable";
+  return null;
+}
+
+/** What the private JSON keeps of a measurement (the viewer's record, minus derived values and the image facts). */
+export function storedRecord(m) {
+  const out = { id: m.id, type: m.type, series: m.series, sop: m.sop, sopClass: m.sopClass, points: m.points };
+  for (const k of ["frame", "frameCount", "instanceNumber", "seriesNumber", "modality", "label", "text", "cal"]) {
+    if (m[k] !== undefined && m[k] !== null && m[k] !== "") out[k] = m[k];
+  }
+  return out;
+}
+
+function factsModality(facts) {
+  const v = facts && (facts.modality || (facts.values && facts.values["00080060"]));
+  return cs(v || "");
+}
+
+/**
+ * One GSPS for the measurements of one image series (one presentation group of it) in one save, or a tombstone
+ * (`measurements: []`, `emptyImages` given).
+ * @param {{facts, saveId: string, imageSeriesUid: string, seriesInstanceUid: string, measurements: object[],
+ *          emptyImages?: object[], instanceNumber: number, now: Date, by?: string, user?: string, marker: object}} args
+ *   measurements: drawable (measurementGspsSkip null), all in `imageSeriesUid`, sharing their rescale/photometric.
+ *   marker: {user, set, supersedes, savedAt, empty?} (common.js privateMarker).
+ */
+export function buildMeasurementGsps({ facts, saveId, imageSeriesUid, seriesInstanceUid, measurements, emptyImages, instanceNumber = 1, now, by, user, marker }) {
+  const hasEmpty = Array.isArray(emptyImages) && emptyImages.length > 0;
+  if (!Array.isArray(measurements) || (!measurements.length && !hasEmpty)) throw new Error("buildMeasurementGsps: no measurements");
+  const when = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+  const sopInstanceUid = randomUid();
+  const ds = baseDataset({ facts, sopClass: SOP_CLASS.GSPS, sopInstanceUid, seriesInstanceUid, series: SERIES.measurements, instanceNumber, now: when });
+
+  // Presentation State Identification
+  ds["00700080"] = el("CS", MEASUREMENT_LABEL); // ContentLabel
+  ds["00700081"] = el("LO", lo(`Measurements (${measurements.length})`)); // ContentDescription
+  ds["00700082"] = el("DA", ds["00080012"].Value[0]); // PresentationCreationDate
+  ds["00700083"] = el("TM", ds["00080013"].Value[0]);
+  ds["00700084"] = pn(by) ? el("PN", pn(by)) : empty("PN"); // ContentCreatorName
+  if (pn(by)) ds["00081070"] = el("PN", pn(by)); // OperatorsName
+
+  // Images (first-seen facts per SOP) and the frames each one is annotated on.
+  const images = new Map(); // sop -> {sopClass, image, frames: Set}
+  for (const i of measurements.length ? [] : emptyImages) images.set(i.sop, { sopClass: i.sopClass, image: i.image, frames: new Set() });
+  for (const m of measurements) {
+    if (!images.has(m.sop)) images.set(m.sop, { sopClass: m.sopClass, image: m.image, frames: new Set() });
+    if (Number.isInteger(m.frame) && m.frame >= 1) images.get(m.sop).frames.add(m.frame);
+  }
+  const imageRef = (sop, frames) => sopRefItem({ sopClass: images.get(sop).sopClass, sop, frames: frames || [] });
+
+  // Presentation State Relationship
+  ds["00081115"] = seq({ "0020000E": el("UI", imageSeriesUid), "00081140": seq(...[...images].map(([sop, i]) => imageRef(sop, [...i.frames]))) });
+
+  // Displayed Area: the whole image (1-based pixel indices, C.10.4), one item per image size.
+  const bySize = new Map();
+  for (const [sop, i] of images) {
+    const key = `${num(i.image.columns)}x${num(i.image.rows)}`;
+    if (!bySize.has(key)) bySize.set(key, { columns: num(i.image.columns), rows: num(i.image.rows), sops: [] });
+    bySize.get(key).sops.push(sop);
+  }
+  ds["0070005A"] = seq(
+    ...[...bySize.values()].map((g) => ({
+      "00081140": seq(...g.sops.map((sop) => imageRef(sop))),
+      "00700052": el("SL", 1, 1), // DisplayedAreaTopLeftHandCorner
+      "00700053": el("SL", g.columns, g.rows), // DisplayedAreaBottomRightHandCorner
+      "00700100": el("CS", "SCALE TO FIT"), // PresentationSizeMode
+      "00700102": el("IS", 1, 1), // PresentationPixelAspectRatio
+    })),
+  );
+
+  // Modality LUT (the group shares it), Softcopy VOI LUT per window.
+  const first = measurements.length ? measurements[0] : null;
+  const firstImage = first ? first.image : emptyImages[0].image;
+  const rescale = rescaleOf(firstImage, factsModality(facts) || cs((first && first.modality) || ""));
+  if (rescale) {
+    ds["00281052"] = el("DS", rescale.intercept);
+    ds["00281053"] = el("DS", rescale.slope);
+    ds["00281054"] = el("LO", rescale.type);
+  }
+  const byWindow = new Map();
+  for (const [sop, i] of images) {
+    const w = isObj(i.image.window) ? i.image.window : null;
+    if (!w || num(w.center) === null || !(num(w.width) > 0)) continue;
+    const key = `${num(w.center)}/${num(w.width)}`;
+    if (!byWindow.has(key)) byWindow.set(key, { center: num(w.center), width: num(w.width), sops: [] });
+    byWindow.get(key).sops.push(sop);
+  }
+  if (byWindow.size) {
+    ds["00283110"] = seq(
+      ...[...byWindow.values()].map((g) => ({
+        "00081140": seq(...g.sops.map((sop) => imageRef(sop))),
+        "00281050": el("DS", g.center),
+        "00281051": el("DS", Math.max(1, g.width)),
+      })),
+    );
+  }
+
+  // Graphic Layer + Graphic Annotation: one annotation item per image (and frame).
+  if (measurements.length) {
+    ds["00700060"] = seq({
+      "00700002": el("CS", MEASUREMENT_LAYER),
+      "00700062": el("IS", 1), // GraphicLayerOrder
+      "00700066": el("US", 65535), // GraphicLayerRecommendedDisplayGrayscaleValue
+      "00700401": el("US", 65535, 32768, 52428), // GraphicLayerRecommendedDisplayCIELabValue: a light orange
+      "00700068": el("LO", LAYER_DESCRIPTION),
+    });
+    const perImage = new Map(); // "sop|frame" -> {sop, frame, graphics[], texts[]}
+    for (const m of measurements) {
+      const key = `${m.sop}|${m.frame || 0}`;
+      if (!perImage.has(key)) perImage.set(key, { sop: m.sop, frame: m.frame || null, graphics: [], texts: [] });
+      const entry = perImage.get(key);
+      for (const shape of measurementShapes(m)) entry.graphics.push(graphicObject(shape));
+      const text = measurementText(m);
+      if (text) entry.texts.push(textObject(text, textBox(m, text, { columns: num(m.image.columns), rows: num(m.image.rows) })));
+    }
+    ds["00700001"] = seq(
+      ...[...perImage.values()].map((e) => {
+        const it = { "00081140": seq(imageRef(e.sop, e.frame ? [e.frame] : [])), "00700002": el("CS", MEASUREMENT_LAYER) };
+        if (e.texts.length) it["00700008"] = seq(...e.texts);
+        if (e.graphics.length) it["00700009"] = seq(...e.graphics);
+        return it;
+      }),
+    );
+  }
+
+  // Softcopy Presentation LUT
+  ds["20500020"] = el("CS", String(firstImage.photometric || "") === "MONOCHROME1" ? "INVERSE" : "IDENTITY");
+
+  // The records, so the viewer can edit them again. `by` is the user key: the reader's owner (measurement-save.js).
+  privateRecords(ds, {
+    v: RECORDS_VERSION,
+    saveId,
+    savedAt: when.toISOString(),
+    by: String(user || by || ""),
+    series: imageSeriesUid,
+    measurements: measurements.map(storedRecord),
+  });
+  if (marker) privateMarker(ds, marker);
+  return { kind: "gsps", dataset: ds, sopInstanceUid, seriesInstanceUid, imageSeriesUid };
+}
+
+const usableImage = (i) => isObj(i) && isUid(i.sop) && isUid(i.sopClass) && isObj(i.image) && num(i.image.rows) > 0 && num(i.image.columns) > 0;
+
+/**
+ * Every GSPS one save writes: per image series of `plan` (in its order), then per presentation group, in first-seen order.
+ * All objects of a save share one SeriesInstanceUID: the study's existing measurement series, else a new one.
+ * @returns {{objects: Array<{kind: "gsps", dataset, sopInstanceUid, seriesInstanceUid, imageSeriesUid}>,
+ *            skipped: Array<{id: string, reason: string}>}}
+ */
+export function planMeasurementGsps({ facts, metadata, saveId, plan, by, user, now }) {
+  const when = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+  const savedAt = when.toISOString();
+  const skipped = [];
+  const objects = [];
+  let seriesInstanceUid = null;
+  let instanceStart = 1;
+  const target = () => {
+    if (!seriesInstanceUid) {
+      seriesInstanceUid = seriesUidFor(metadata, "measurements") || randomUid();
+      instanceStart = nextInstanceNumber(metadata, seriesInstanceUid);
+    }
+    return seriesInstanceUid;
+  };
+  for (const [imageSeriesUid, entry] of Object.entries(isObj(plan) ? plan : {})) {
+    const supersedes = (entry && Array.isArray(entry.supersedesSops) ? entry.supersedesSops : []).filter((s) => typeof s === "string" && s);
+    const marker = { user, set: `gsps:${imageSeriesUid}`, supersedes, savedAt };
+    const common = { facts, saveId, imageSeriesUid, now: when, by, user };
+    const groups = new Map(); // rescaleKey -> measurements[]
+    const list = entry && Array.isArray(entry.measurements) ? entry.measurements : [];
+    for (const m of list) {
+      const reason = measurementGspsSkip(m);
+      if (reason) {
+        skipped.push({ id: m && m.id, reason });
+        continue;
+      }
+      const key = rescaleKey(m.image);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(m);
+    }
+    if (groups.size) {
+      for (const measurements of groups.values()) {
+        const s = target();
+        objects.push(buildMeasurementGsps({ ...common, seriesInstanceUid: s, measurements, instanceNumber: instanceStart + objects.length, marker }));
+      }
+    } else if (!list.length && supersedes.length) {
+      // Nothing is left on the series: a tombstone over the images of what it replaces.
+      const emptyImages = (entry && Array.isArray(entry.emptyImages) ? entry.emptyImages : []).filter(usableImage);
+      if (!emptyImages.length) {
+        skipped.push({ id: imageSeriesUid, reason: "image_size_unknown" });
+        continue;
+      }
+      const s = target();
+      objects.push(buildMeasurementGsps({ ...common, seriesInstanceUid: s, measurements: [], emptyImages, instanceNumber: instanceStart + objects.length, marker: { ...marker, empty: true } }));
+    }
+  }
+  return { objects, skipped };
+}
+
