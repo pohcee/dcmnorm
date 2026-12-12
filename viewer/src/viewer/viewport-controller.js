@@ -147,6 +147,8 @@ const VC_MODALITY_WINDOW_PRESETS = Object.freeze({
 // windowLevelPresetActiveIndex sentinels besides 0..n-1 (windowLevelPresets): -1 = each image's
 // own default (tags, else server min/max), -2 = a custom manual window, -3 = Auto (computed from
 // the displayed pixels' histogram, per image - see GpuVolumeRenderer.computeAutoWindow).
+// The longest side Save as DICOM captures (Rows and Columns are US).
+const SC_MAX_SIDE = 65535;
 const VC_WINDOW_LEVEL_DEFAULT_INDEX = -1;
 const VC_WINDOW_LEVEL_AUTO_INDEX = -3;
 // The image line's tooltip on a stack (portal/viewer.html has the same; an MPR / 3D pane sets its own).
@@ -2860,7 +2862,10 @@ class ViewportController {
   // an MPR or 3D view, which is no stored image). null for a pane without an image.
   async captureRgb() {
     if (!this._getActiveViewportImageSource()) return null;
-    const composed = await this._composeViewportCanvas({ scale: 1 });
+    // Like captureSnapshot: at the device pixels, but neither side over 65535 (the Rows/Columns VR).
+    const rect = this.$root.find(".viewport-area")[0].getBoundingClientRect();
+    const scale = DVViewState.snapshotScale(Math.round(rect.width), Math.round(rect.height), this.win.devicePixelRatio, SC_MAX_SIDE);
+    const composed = await this._composeViewportCanvas({ scale });
     if (!composed) return null;
     const { width, height } = composed;
     const rgba = composed.canvas.getContext("2d").getImageData(0, 0, width, height).data;

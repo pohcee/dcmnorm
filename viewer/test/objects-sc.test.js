@@ -76,16 +76,6 @@ async function store(s, objects) {
   return out;
 }
 
-function build(s, extra = {}) {
-  const sop = SOP();
-  return K.buildKos({
-    facts: factsOf(s), metadata: s.md, title: TEACHING, by: "Ana", user: "ana", supersedes: [], now: NOW,
-    references: [{ sop: sop.ct1 }, { sop: sop.ct2 }, { sop: sop.mr, frame: 3 }],
-    ...extra,
-  });
-}
-
-
 const one = (v) => [].concat(v)[0];
 const items = (v) => (v && Array.isArray(v) ? v : v ? [v] : []);
 const RAMP = Uint8Array.from({ length: 18 }, (_, i) => i * 10);
@@ -96,6 +86,13 @@ function build(s, extra = {}) {
     source: { sop: SOP().ct1, series: SER().ct }, ...extra,
   });
 }
+
+const inst = (s, sop) => s.md.series.flatMap((x) => x.instances).find((i) => i.SOPInstanceUID === sop);
+const withInstance = (s, sop, extra) => ({ ...s.md, series: s.md.series.map((x) => ({ ...x, instances: x.instances.map((i) => (i.SOPInstanceUID === sop ? { ...i, ...extra } : i)) })) });
+const lossyOf = (sc) => {
+  const j = JSON.parse(wasm.readJson(E.encodeObject(sc).bytes));
+  return { flag: one(j.LossyImageCompression), ratio: j.LossyImageCompressionRatio === undefined ? undefined : String(one(j.LossyImageCompressionRatio)).split("\\").map(Number), method: j.LossyImageCompressionMethod === undefined ? undefined : one(j.LossyImageCompressionMethod) };
+};
 
 test("a 3x2 ramp encodes as a single-frame RGB Secondary Capture and is added to the study", async () => {
   const s = await open();
@@ -125,9 +122,7 @@ test("a 3x2 ramp encodes as a single-frame RGB Secondary Capture and is added to
   const marker = C.markerOf(j);
   assert.deepEqual([marker.user, marker.set, marker.supersedes], ["ana", "sc", []]);
 
-  const out = await s.source.addObjects([enc]);
-  assert.equal(out.failed.length, 0);
-  s.md = await s.metadata();
+  await store(s, [sc]);
   const again = build(s);
   assert.equal(again.seriesInstanceUid, sc.seriesInstanceUid, "one Saved Images series");
   assert.equal(again.dataset["00200013"].Value[0], 2);
@@ -136,7 +131,6 @@ test("a 3x2 ramp encodes as a single-frame RGB Secondary Capture and is added to
 
 test("a frame is referenced only for a multi-frame image", async () => {
   const s = await open();
-  const multi = new Map(s.bySop);
   const md = { ...s.md, series: s.md.series.map((x) => ({ ...x, instances: x.instances.map((i) => (i.SOPInstanceUID === SOP().ct2 ? { ...i, NumberOfFrames: 4 } : i)) })) };
   const j = (sc) => JSON.parse(wasm.readJson(E.encodeObject(sc).bytes));
   const ref = (sc) => items(j(sc).SourceImageSequence)[0];
@@ -144,7 +138,6 @@ test("a frame is referenced only for a multi-frame image", async () => {
   assert.equal(ref(build(s, { metadata: md, source: { sop: SOP().ct1, frame: 3 } })).ReferencedFrameNumber, undefined);
   assert.equal(j(build(s, { source: { sop: "1.2.3.not.here" } })).SourceImageSequence, undefined);
   assert.equal(j(build(s, { source: undefined })).SourceImageSequence, undefined);
-  assert.ok(multi.size > 0);
   s.source.close();
 });
 
@@ -156,4 +149,29 @@ test("sizes of 0 or over 65535 and a wrong pixel count throw", async () => {
   assert.throws(() => build(s, { rgb: new Uint8Array(17) }), /bytes/);
   assert.throws(() => build(s, { facts: { studyUid: "", values: {} } }), /StudyInstanceUID/);
   s.source.close();
+});
+
+test("Lossy Image Compression follows the shown image (PS3.3 C.7.6.1.1.5)", async () => {
+  const s = await open();
+  const ct1 = SOP().ct1;
+  const ct2 = SOP().ct2;
+  assert.equal(inst(s, ct1).LossyImageCompression, undefined, "the fixture CT is not marked lossy");
+  assert.deepEqual(lossyOf(build(s)), { flag: "00", ratio: undefined, method: undefined }, "a lossless source");
+  assert.equal(lossyOf(build(s, { source: undefined })).flag, "00", "no source image (MPR, 3D)");
+  const jpeg = withInstance(s, ct1, { TransferSyntaxUID: "1.2.840.10008.1.2.4.50" });
+  assert.equal(lossyOf(build(s, { metadata: jpeg })).flag, "01", "a lossy transfer syntax");
+  assert.equal(lossyOf(build(s, { metadata: withInstance(s, ct1, { TransferSyntaxUID: "1.2.840.10008.1.2.4.90" }) })).flag, "00", "lossless JPEG 2000");
+  const marked = withInstance(s, ct1, { LossyImageCompression: "01", LossyImageCompressionRatio: ["10.5", 20], LossyImageCompressionMethod: ["ISO_10918_1"] });
+  assert.deepEqual(lossyOf(build(s, { metadata: marked })), { flag: "01", ratio: [10.5, 20], method: "ISO_10918_1" }, "flag, ratio and method copied");
+  const other = lossyOf(build(s, { metadata: marked, source: { sop: ct2 } }));
+  assert.equal(other.flag, "00", "another image of the study");
+  s.source.close();
+});
+
+test("the capture scale never takes a side over 65535", () => {
+  const V = require("../src/viewer/view-state.js");
+  const sides = (w, h, dpr) => [w, h].map((n) => Math.round(n * V.snapshotScale(w, h, dpr, 65535)));
+  assert.deepEqual(sides(800, 600, 2), [1600, 1200]);
+  assert.ok(Math.max(...sides(40000, 100, 3)) <= 65535);
+  assert.ok(Math.max(...sides(70000, 10, 1)) <= 65535);
 });

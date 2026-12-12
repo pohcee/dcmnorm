@@ -363,6 +363,19 @@ test.describe("write path: save image as DICOM", () => {
     await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
     await expect(page.locator("#btn-save-image")).toBeVisible();
     await expect(dicomButton(page)).toBeHidden();
+    // A narrow toolbar: the hidden button takes no slot in the More menu.
+    await page.setViewportSize({ width: 700, height: 800 });
+    await expect(page.locator("#btn-save-image-dicom[data-tb-over]")).toHaveCount(0);
+  });
+
+  test("a narrow toolbar moves the button into the More menu when the sink has sc", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await page.setViewportSize({ width: 700, height: 800 });
+    await startOnOpfs(page, FOLDER);
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await expect(dicomButton(page)).toHaveAttribute("data-tb-over", "");
+    await page.locator("#btn-toolbar-more").click();
+    await expect(dicomButton(page)).toBeVisible();
   });
 });
 
@@ -414,6 +427,22 @@ test.describe("write path: DownloadSink", () => {
     await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
     await page.keyboard.press("k");
   };
+
+  test("Save as DICOM through the DownloadSink downloads the one object and shows the note", async ({ page, consoleErrors }) => {
+    consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|video \(1\.2\.840\.10008\.1\.2\.4\.100\)/);
+    await page.addInitScript(() => window.localStorage.setItem("dv-identity-name", "Ana"));
+    await openPicked(page, sourceFiles());
+    expect(await page.evaluate(() => DcmnormViewer.sink().kind)).toBe("download");
+    await expect(page.locator("#btn-save-image-dicom")).toBeVisible();
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    const downloading = page.waitForEvent("download");
+    await page.locator("#btn-save-image-dicom").click();
+    // One object is a plain .dcm named by its SOP Instance UID (several would be a zip).
+    expect((await downloading).suggestedFilename()).toMatch(/^[0-9.]+\.dcm$/);
+    await expect(page.locator("#status-text")).toContainText("Downloaded 1 object");
+    await expect(page.locator("#dv-save-note")).toContainText("Downloaded");
+    await expect(page.locator(".thumb-item", { hasText: "Saved Images" })).toHaveCount(1);
+  });
 
   test("files picked without a folder save as a download and re-open together", async ({ page, consoleErrors }) => {
     consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|video \(1\.2\.840\.10008\.1\.2\.4\.100\)/);

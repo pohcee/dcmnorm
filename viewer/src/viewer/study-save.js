@@ -1005,6 +1005,11 @@
     return { stored: res.stored, failed: res.failed, skipped: [] };
   }
 
+  function can(capability) {
+    const caps = ctx && ctx.sink && ctx.sink.capabilities;
+    return !!(caps && typeof caps.has === "function" && caps.has(capability));
+  }
+
   async function downloadInstead() {
     const c = ctx;
     const Download = downloadSinkClass();
@@ -1098,6 +1103,9 @@
       if (image) {
         image.setAttribute("aria-disabled", st.saving ? "true" : "false");
         image.classList.toggle("disabled", st.saving);
+        // Shown with Save Image when the sink can store it: the toolbar may have painted before this session was active.
+        const png = get("btn-save-image");
+        image.style.display = !(png && png.style.display !== "none" && can("sc")) ? "none" : "";
       }
       button.title = st.saving ? "Saving..." : total ? `Save ${plural(total, "change")} to the study` : "Save your work to the study";
       setHidden(downloadItem, !st.downloadFallback);
@@ -1253,7 +1261,7 @@
     save,
     storeObjects,
     saveImage,
-    can: (capability) => !!(ctx && ctx.sink && ctx.sink.capabilities && typeof ctx.sink.capabilities.has === "function" && ctx.sink.capabilities.has(capability)),
+    can,
     downloadInstead,
     changeName,
     register,

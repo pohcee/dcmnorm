@@ -176,11 +176,14 @@
       });
     }
 
+    // Listed only when the session's sink can store a Secondary Capture (state.canSaveDicom); disabled while the button is hidden.
     const info = [
       { type: "item", id: "metadata", label: "Metadata", key: "", icon: "info-sign", checkable: false, checked: false, disabled: !usable(control("metadata")), action: { click: CONTROLS.metadata.selector } },
       { type: "item", id: "save-image", label: "Save image", key: "", icon: "download-alt", checkable: false, checked: false, disabled: !usable(control("saveImage")), action: { click: CONTROLS.saveImage.selector } },
-      { type: "item", id: "save-image-dicom", label: "Save as DICOM", key: "", icon: "floppy-disk", checkable: false, checked: false, disabled: !usable(control("saveImageDicom")), action: { click: CONTROLS.saveImageDicom.selector } },
     ];
+    if (s.canSaveDicom) {
+      info.push({ type: "item", id: "save-image-dicom", label: "Save as DICOM", key: "", icon: "floppy-disk", checkable: false, checked: false, disabled: !usable(control("saveImageDicom")), action: { click: CONTROLS.saveImageDicom.selector } });
+    }
 
     return joinGroups([tools, view, extra, layout, info]);
   }
@@ -629,6 +632,7 @@
       vrAvailable: typeof controller.isVolumeRenderingAvailable === "function" && controller.isVolumeRenderingAvailable(),
       vrActive: !!(controller.mprController && typeof controller.mprController.isVolumeRendering === "function" && controller.mprController.isVolumeRendering()),
       keyImage,
+      canSaveDicom: typeof root.DVStudySave !== "undefined" && root.DVStudySave.isActive() && root.DVStudySave.can("sc"),
       paneCount: surface ? surface.controllers.length : 1,
       maximized: !!(surface && surface.maximized === controller),
     };
