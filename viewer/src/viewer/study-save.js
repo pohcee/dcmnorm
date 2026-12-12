@@ -9,17 +9,22 @@
  *   init({studyUid, studyStore, grid, source, sink, identity?, setStatus?, deps?}) -> boolean   false without a sink
  *   ready() -> Promise       the draft restored and the first hydration started (tests wait for it)
  *   state() -> {dirty: {measurements: number, keyImages: boolean, report: boolean}, unsavable, saving,
- *               lastError: {kind, error} | null, downloadFallback, status}
+ *               lastError: {kind, error} | null, downloadFallback, downloaded, status}
  *     dirty.measurements: the savable-unsaved changes plus the records that can't be saved (the badge number).
+ *     downloaded: objects were downloaded (a DownloadSink, or Download instead), so they are not in the study's folder:
+ *     the draft is kept, flagged `downloaded: true`, and cleared once a later session finds them part of the study.
  *   save({only?: [part names]}) -> Promise<{stored, failed, skipped, cancelled?}>   never rejects
  *     A call while a save runs shares it, then runs once more only if a part still has savable dirt (records that can't
  *     be saved never make it run again). The order: DVIdentity.ensure (a cancelled name prompt stores nothing and leaves
  *     the draft as it is: {cancelled: true}) -> DVObjects.initObjects() once -> each selected part's build -> encode ->
- *     sink.store(objects, {supersedes: every marker's supersedes}) -> each part's onStored (only what was stored counts:
+ *     sink.store(objects, {supersedes: the union of every object's marker supersedes in this call; a sink acting on it
+ *     must apply it only to the objects it actually stored}) -> each part's onStored (only what was stored counts:
  *     a failed object leaves its records unsaved, and as the markers live inside the objects it supersedes nothing) ->
  *     source.addObjects(stored) when the source can, then studyStore.reloadStudyMetadata -> the status line -> the
- *     draft: cleared when nothing is left (savable or not; a DV_DRAFTS_UNAVAILABLE there is silent), else rewritten with
- *     the parts still dirty.
+ *     draft: cleared when nothing is left (savable or not; a DV_DRAFTS_UNAVAILABLE there is silent) and nothing was
+ *     downloaded, else rewritten with the parts still dirty (every part, after a download). The identity, once ensure()
+ *     gives it (or a later hydration finds it), claims the read-only records of that user's own stored GSPS before
+ *     anything is planned: hydrated before the user was known, they must not read as deleted.
  *   storeObjects(objects, {supersedes}) -> Promise<{stored, failed}>   one-off builder outputs (SC, REG): encoded, stored,
  *     added to the source and the metadata reloaded, like a save.
  *   downloadInstead() -> Promise<{stored, failed}>   the last failed objects again, through a new DVSinks.DownloadSink;
@@ -155,6 +160,16 @@
     }
   }
 
+  // The user is `key` from now on. When that is news, the read-only records hydrated as someone else's that are this
+  // user's become editable (no change event, gsps kept), and their GSPS are known: before anything is planned.
+  function becomeUser(c, key) {
+    if (!key || key === c.me) return;
+    c.me = key;
+    const MS = measurementSave();
+    if (!MS || typeof MS.claimOwn !== "function") return;
+    for (const sop of MS.claimOwn(key)) c.knownSops.add(sop);
+  }
+
   function objectsReady(c) {
     if (!c.objectsReady) {
       c.objectsReady = Promise.resolve()
@@ -217,7 +232,16 @@
       const index = MS.sopIndex(metadata);
       const metadataFor = (sop) => index.get(sop) || null;
       const latest = metadata && user ? O.latestOwn(metadata, user, "gsps:") : [];
-      return MS.planSeriesSave(MS.ownRecords(), MS.storedOwnFrom(latest, { metadataFor }), { metadataFor, skip: O.measurementGspsSkip });
+      const storedOwn = MS.storedOwnFrom(latest, { metadataFor });
+      // A record of the user's own stored GSPS that is still read-only in the store (hydrated before the user was known)
+      // is the user's: it counts as present, so it is never dropped from a supersede nor taken for a delete.
+      const own = MS.ownRecords();
+      const ownIds = new Set(own.map((r) => String(r.id)));
+      const storedIds = new Set(storedOwn.flatMap((o) => o.ids));
+      const misattributed = (typeof MS.studyRecords === "function" ? MS.studyRecords() : [])
+        .filter((r) => r.readOnly && storedIds.has(String(r.id)) && !ownIds.has(String(r.id)))
+        .map((r) => ({ ...r, readOnly: false }));
+      return MS.planSeriesSave([...own, ...misattributed], storedOwn, { metadataFor, skip: O.measurementGspsSkip });
     }
     return {
       name: "measurements",
@@ -327,7 +351,7 @@
     let any = false;
     for (const p of parts.values()) {
       const d = dirtyOf(p);
-      if (!d.savable && !d.unsavable) continue;
+      if (!d.savable && !d.unsavable && !c.downloaded) continue;
       try {
         out[p.name] = p.draft();
         any = true;
@@ -336,7 +360,7 @@
       }
     }
     try {
-      await c.sink.saveDraft(c.studyUid, any ? { v: 1, parts: out } : null);
+      await c.sink.saveDraft(c.studyUid, any || c.downloaded ? { v: 1, parts: out, ...(c.downloaded ? { downloaded: true } : {}) } : null);
       if (c.lastError && c.lastError.kind === "draft") c.lastError = null;
     } catch (error) {
       draftProblem(c, error, !any);
@@ -365,9 +389,15 @@
     }
   }
 
-  function hydrate(c, first) {
+  async function hydrate(c, first) {
     const MS = measurementSave();
     if (!MS || typeof MS.hydrate !== "function" || ctx !== c) return;
+    if (!first) {
+      // An identity that resolved late (a host's, or a name given since): claim before hydrating.
+      const key = await currentUserKey(c);
+      if (ctx !== c) return;
+      becomeUser(c, key);
+    }
     const keepOwn = first ? !!c.draft : true;
     MS.hydrate({ me: c.me, knownSops: first && !c.draft ? [] : [...c.knownSops], keepOwn });
     // What is stored now is known from here on (hydrate took its copy of the list above).
@@ -377,6 +407,16 @@
         if (ctx !== c) return;
         const metadata = (loaded && loaded.metadata) || currentMetadata();
         for (const sop of ownStoredSops(metadata, c.me)) c.knownSops.add(sop);
+        // A draft kept after a download (an earlier session): once the downloaded files are part of the study, nothing is
+        // left to keep. Not in the session that downloaded them: there they were only added to this page's source.
+        if (c.downloaded && !c.downloadedHere && ![...parts.values()].some((p) => {
+          const d = dirtyOf(p);
+          return d.savable || d.unsavable;
+        })) {
+          c.downloaded = false;
+          return finishDraft(c);
+        }
+        return undefined;
       })
       .catch(() => {});
   }
@@ -392,6 +432,7 @@
     }
     if (ctx !== c) return;
     c.draft = isObj(draft) && draft.v === 1 && isObj(draft.parts) ? draft : null;
+    c.downloaded = !!(c.draft && c.draft.downloaded);
     if (c.draft) {
       c.restoring = true;
       try {
@@ -400,11 +441,11 @@
         c.restoring = false;
       }
     }
-    c.me = await currentUserKey(c);
+    becomeUser(c, await currentUserKey(c));
     const metadata = await whenLoaded(c);
     if (ctx !== c || !metadata) return;
     c.started = true;
-    hydrate(c, true);
+    await hydrate(c, true);
   }
 
   // ---- storing ----
@@ -512,6 +553,8 @@
 
   async function finishDraft(c) {
     if (!canDraft(c)) return;
+    // Downloaded objects are not in the study's folder: the draft stays (flagged) until they are.
+    if (c.downloaded) return writeDraft();
     let left = false;
     for (const p of parts.values()) {
       const d = dirtyOf(p);
@@ -552,7 +595,7 @@
       return emptyResult();
     }
     if (ctx !== c) return emptyResult();
-    c.me = who.key;
+    becomeUser(c, who.key);
 
     let metadata;
     try {
@@ -592,6 +635,8 @@
     const supersedes = supersedesOf(encoded);
     const res = encoded.length ? await storeThrough(c.sink, encoded, supersedes) : { stored: [], failed: [] };
     failed.push(...res.failed);
+    if (ctx !== c) return { stored: res.stored, failed, skipped }; // closed meanwhile: nothing more to tell
+    if (res.stored.length && c.sink.kind === "download") c.downloaded = c.downloadedHere = true;
     tellParts(handlers, res.stored, failed);
     const storedSet = new Set(res.stored);
     const storedObjects = encoded.filter((o) => storedSet.has(o.sopInstanceUid));
@@ -618,11 +663,17 @@
     if (!c) return Promise.resolve(emptyResult());
     const only = Array.isArray(opts.only) ? opts.only.slice() : null;
     if (c.running) {
+      // The follow-up covers every waiting request: all parts if any asked for all, else the union of their parts.
       if (!c.follow) {
+        c.followOnly = only;
         c.follow = c.running.then((first) => {
+          const want = c.followOnly;
           c.follow = null;
-          return ctx === c && hasSavable(only) ? save({ only }) : first;
+          c.followOnly = null;
+          return ctx === c && hasSavable(want) ? save({ only: want }) : first;
         });
+      } else if (c.followOnly) {
+        c.followOnly = only ? [...new Set([...c.followOnly, ...only])] : null;
       }
       return c.follow;
     }
@@ -659,6 +710,8 @@
     const sup = Array.isArray(supersedes) ? supersedes.slice() : supersedesOf(encoded);
     const res = encoded.length ? await storeThrough(c.sink, encoded, sup) : { stored: [], failed: [] };
     failed.push(...res.failed);
+    if (ctx !== c) return { stored: res.stored, failed };
+    if (res.stored.length && c.sink.kind === "download") c.downloaded = c.downloadedHere = true;
     const storedSet = new Set(res.stored);
     const storedObjects = encoded.filter((o) => storedSet.has(o.sopInstanceUid));
     const note = storedObjects.length ? await joinStudy(c, storedObjects) : "";
@@ -675,6 +728,8 @@
     const { objects, supersedes, handlers } = c.lastFailed;
     const sink = new Download({ doc: root.document });
     const res = await storeThrough(sink, objects, supersedes);
+    if (ctx !== c) return res;
+    if (res.stored.length) c.downloaded = c.downloadedHere = true;
     tellParts(handlers, res.stored, res.failed);
     const storedSet = new Set(res.stored);
     const storedObjects = objects.filter((o) => storedSet.has(o.sopInstanceUid));
@@ -718,6 +773,9 @@
       lastFailed: null,
       downloadFallback: false,
       unavailableShown: false,
+      downloaded: false,
+      downloadedHere: false,
+      followOnly: null,
       status: "",
       offs: [],
     };
@@ -734,7 +792,7 @@
       const c = ctx;
       const onChanged = (event) => {
         if (ctx !== c || !c.started || !event || !event.detail || event.detail.studyInstanceUID !== c.studyUid) return;
-        hydrate(c, false);
+        hydrate(c, false).catch(() => {});
       };
       doc.addEventListener("dv:study-metadata-changed", onChanged);
       ctx.offs.push(() => doc.removeEventListener("dv:study-metadata-changed", onChanged));
@@ -762,6 +820,7 @@
       saving: !!(c && c.saving),
       lastError: c ? c.lastError : null,
       downloadFallback: !!(c && c.downloadFallback),
+      downloaded: !!(c && c.downloaded),
       status: c ? c.status : "",
     };
   }

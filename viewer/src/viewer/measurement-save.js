@@ -16,8 +16,8 @@
  *     renderer; in that view the overlay hides the records it already shows.
  *
  * Global `DVMeasurementSave` (classic script, after measurements.js; utils.js hasPerm in the browser):
- *   DVMeasurementSave.init({studyUid, grid, studyStore}) | ownRecords | workspaceRecords | applyRecords(list)
- *   | applyStored({id: sop}) | hydrate({me, knownSops, keepOwn, onAdopt})
+ *   DVMeasurementSave.init({studyUid, grid, studyStore}) | ownRecords | studyRecords | claimOwn(me) | workspaceRecords
+ *   | applyRecords(list) | applyStored({id: sop}) | hydrate({me, knownSops, keepOwn, onAdopt})
  * The save itself is src/viewer/study-save.js (DVStudySave): it plans with planSeriesSave, builds the GSPS, stores them
  * through the sink and calls applyStored / hydrate.
  * Pure helpers (node tests, test/objects-gsps.test.js, test/study-save.test.js): imageFacts, toRequestMeasurement,
@@ -392,6 +392,30 @@
     return s ? s.list({ studyUid: ctx.studyUid }).filter((r) => !r.readOnly) : [];
   };
 
+  // Every record of the open study in the store, read-only ones (another user's, or not yet known as this user's) too.
+  const studyRecords = () => {
+    const s = store();
+    return s ? s.list({ studyUid: ctx.studyUid }) : [];
+  };
+
+  // The user became known (`me`, lower-case): read-only records hydrated as another user's that are `me`'s become editable
+  // again, silently (no change event: nothing changed but whose they are), their gsps kept. -> the GSPS SOPs they are in.
+  function claimOwn(me) {
+    const s = store();
+    const who = String(me || "").toLowerCase();
+    if (!s || !who) return [];
+    const sops = new Set();
+    let claimed = 0;
+    for (const r of s.list({ studyUid: ctx.studyUid })) {
+      if (!r.readOnly || String(r.owner || "").toLowerCase() !== who) continue;
+      s.update(r.id, { readOnly: false }, { silent: true });
+      if (r.gsps) sops.add(r.gsps);
+      claimed++;
+    }
+    if (claimed) repaint();
+    return [...sops];
+  }
+
   function workspaceRecords() {
     const index = sopIndex(entryMetadata());
     const out = [];
@@ -496,6 +520,8 @@
     sopIndex,
     init,
     ownRecords: () => (ctx ? ownRecords() : []),
+    studyRecords: () => (ctx ? studyRecords() : []),
+    claimOwn,
     workspaceRecords,
     applyRecords,
     applyStored,

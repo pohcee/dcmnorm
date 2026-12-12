@@ -567,3 +567,169 @@ test("init without a sink does nothing", () => {
   const { SS } = fresh();
   assert.equal(SS.init({ studyUid: F.STUDY_A1, studyStore: {}, sink: null }), false);
 });
+
+// ---- fix round 1 ----------------------------------------------------------------------------------------------------
+
+// The user's GSPS stored by "Bob" in an earlier session, and a viewer opened over the study with it in.
+async function bobSaved() {
+  const v1 = await viewer({ identity: { current: () => ({ name: "Bob" }) } });
+  v1.add({ id: "x", sop: SOP().ct1, series: SER().ct });
+  await v1.SS.save();
+  const objects = v1.sink.calls[0].objects;
+  v1.close();
+  return objects;
+}
+
+test("identity unknown at open: a save elsewhere neither supersedes nor tombstones the old GSPS; its records become editable", async () => {
+  const ser = SER();
+  const sop = SOP();
+  const bob = await bobSaved();
+  const identityApi = { ensure: async () => ({ name: "Bob", key: "bob" }) };
+  const v = await viewer({ identity: { current: () => null }, identityApi });
+  await v.source.addObjects(bob);
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.equal(v.record("x").readOnly, true, "not known as Bob's yet");
+  v.add({ id: "n", sop: sop.mr, series: ser.mr });
+  await v.SS.save();
+  const objs = v.sink.calls[0].objects;
+  assert.equal(objs.length, 1);
+  assert.equal(markerOfObj(objs[0]).set, `gsps:${ser.mr}`);
+  assert.deepEqual(markerOfObj(objs[0]).supersedes, []);
+  assert.ok(!markerOfObj(objs[0]).empty);
+  await tick(20);
+  assert.deepEqual(v.MS.recordsFromMetadata(v.entry.metadata, F.STUDY_A1).map((r) => r.id).sort(), ["n", "x"]);
+  assert.equal(v.record("x").readOnly, false, "claimed: editable");
+  assert.equal(v.record("x").gsps, bob[0].sopInstanceUid);
+  assert.equal(v.SS.state().dirty.measurements, 0);
+  // Editable for real: an edit re-saves the CT series over the old object.
+  v.store.update("x", { points: [[2, 2], [6, 6]] });
+  await v.SS.save();
+  assert.deepEqual(markerOfObj(v.sink.calls[1].objects[0]).supersedes, [bob[0].sopInstanceUid]);
+  assert.deepEqual(recordsOfObj(v.sink.calls[1].objects[0]).measurements.map((m) => m.id), ["x"]);
+  v.close();
+});
+
+test("a stored own record still read-only in the store never reads as deleted (no claim)", async () => {
+  const ser = SER();
+  const sop = SOP();
+  const bob = await bobSaved();
+  const identityApi = { ensure: async () => ({ name: "Bob", key: "bob" }) };
+  // Without the claim (a stand-in that claims nothing), the plan alone must keep the CT GSPS.
+  const v = await viewer({ identity: { current: () => null }, identityApi });
+  v.SS.close();
+  const SS = v.SS;
+  const status = [];
+  SS.init({
+    studyUid: F.STUDY_A1, studyStore: v.studyStore, grid: { controllers: [] }, source: v.source, sink: v.sink,
+    identity: { current: () => null }, setStatus: (t) => status.push(t),
+    deps: { objects: DVObjects, measurementSave: { ...v.MS, claimOwn: () => [] }, identityApi, hooks: Hooks, doc: v.doc, debounceMs: 5 },
+  });
+  await SS.ready();
+  await v.source.addObjects(bob);
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  v.add({ id: "n", sop: sop.mr, series: ser.mr });
+  await SS.save();
+  const objs = v.sink.calls[0].objects;
+  assert.deepEqual(objs.map((o) => markerOfObj(o).set), [`gsps:${ser.mr}`]);
+  assert.equal(SS.state().dirty.measurements, 0);
+  assert.equal(v.record("x").readOnly, true, "nothing was claimed");
+  SS.close();
+  v.source.close();
+});
+
+test("a download keeps the draft, flagged downloaded; reopened without the files it is still dirty, with them it clears", async () => {
+  const ser = SER();
+  const sop = SOP();
+  const v1 = await viewer({ sink: fakeSink({ kind: "download" }) });
+  v1.add({ id: "a", sop: sop.ct1, series: ser.ct });
+  await v1.SS.save();
+  assert.ok(v1.record("a").gsps);
+  assert.equal(v1.SS.state().downloaded, true);
+  assert.equal(v1.SS.state().dirty.measurements, 0);
+  const draft = v1.sink.draft;
+  assert.equal(draft.downloaded, true);
+  assert.deepEqual(draft.parts.measurements.records.map((r) => r.id), ["a"]);
+  // Later changes in that session keep the flag; the reload of this session does not clear it.
+  await v1.studyStore.reloadStudyMetadata();
+  await tick(20);
+  await v1.SS.flushDraft();
+  assert.equal(v1.sink.draft.downloaded, true);
+  const files = v1.sink.calls[0].objects;
+  v1.close();
+
+  // Reopened without the files: the work is back and unsaved.
+  const v2 = await viewer({ sink: fakeSink({ draft: JSON.parse(JSON.stringify(draft)) }) });
+  await tick(20);
+  assert.ok(v2.record("a"));
+  assert.equal(v2.SS.state().dirty.measurements, 1);
+  assert.equal(v2.SS.state().downloaded, true);
+  assert.equal(v2.sink.drafts.length, 0, "the draft is not touched");
+  v2.close();
+
+  // Reopened with the files next to the study: nothing is left, the draft clears.
+  const v3 = await viewer({ sink: fakeSink({ draft: JSON.parse(JSON.stringify(draft)) }) });
+  await v3.source.addObjects(files);
+  await v3.studyStore.reloadStudyMetadata();
+  await tick(30);
+  assert.equal(v3.SS.state().dirty.measurements, 0);
+  assert.equal(v3.SS.state().downloaded, false);
+  assert.equal(v3.sink.draft, null);
+  v3.close();
+});
+
+test("Download instead keeps the draft, flagged downloaded", async () => {
+  const v = await viewer({ sink: fakeSink({ fail: () => "permission" }) });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  await v.SS.save();
+  await v.SS.downloadInstead();
+  assert.equal(v.SS.state().downloaded, true);
+  assert.equal(v.sink.draft.downloaded, true);
+  assert.deepEqual(v.sink.draft.parts.measurements.records.map((r) => r.id), ["a"]);
+  v.close();
+});
+
+test("close() during a save: the parts and the study are not touched afterwards", async () => {
+  const v = await viewer();
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  let open;
+  v.sink.gate = new Promise((r) => (open = r));
+  const run = v.SS.save();
+  await tick(20);
+  v.SS.close();
+  open();
+  const out = await run;
+  assert.equal(out.stored.length, 1);
+  assert.equal(v.studyStore.reloads, 0);
+  assert.equal(v.record("a").gsps, null);
+  v.source.close();
+});
+
+test("the follow-up save covers every waiting request's parts", async () => {
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const identityApi = { ensure: async () => { await gate; return { name: "Ana", key: "ana" }; } };
+  const v = await viewer({ identityApi });
+  const built = [];
+  for (const name of ["p1", "p2", "p3"]) {
+    let done = false;
+    v.SS.register({
+      name,
+      dirty: () => ({ savable: done ? 0 : 1 }),
+      build: () => {
+        built.push(name);
+        done = true;
+        return { objects: [], skipped: [] };
+      },
+      draft: () => null,
+      restore: () => {},
+    });
+  }
+  const runs = [v.SS.save({ only: ["p1"] }), v.SS.save({ only: ["p2"] }), v.SS.save({ only: ["p3"] })];
+  await tick(10);
+  release();
+  await Promise.all(runs);
+  assert.deepEqual(built, ["p1", "p2", "p3"]);
+  v.close();
+});

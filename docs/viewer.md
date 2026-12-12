@@ -86,6 +86,15 @@ await session.close();  // closes the open screen and the viewer (decode workers
   `DVHangingProtocols.createStore()`.
 - `registrationStore` replaces the in-memory registration store. It also turns on "Save registration to study".
 
+**Sinks.** A host's own `sink` implements `store(objects, {signal?, supersedes?}) -> Promise<{stored: [sop], failed:
+[{sopInstanceUid, error}]}>` (it never rejects), and optionally `saveDraft(studyUid, draft | null)` / `loadDraft(studyUid)`,
+`kind` (`"directory"`, `"download"` or the host's own) and `capabilities` (a set such as `gsps`, `kos`, `draft`).
+- `supersedes` is the union of the supersede lists in the markers of every object in that one call. A sink that acts on it
+  (hides or retires the old objects) must apply it only for the objects it actually stored: a failed object supersedes
+  nothing.
+- A `kind` of `"download"` tells the viewer the objects are not next to the study: it keeps the draft until a later session
+  finds them part of the study.
+
 **Other calls.**
 - `DcmnormViewer.session` is the running session, or `null`.
 - Only one session runs at a time. `start()` while one is running rejects, so `close()` it first.
