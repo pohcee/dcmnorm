@@ -60,7 +60,7 @@ const session = await DcmnormViewer.start({
   // or
   source,        // a StudySource instance, or { kind, options } for a kind registered with DVStudySource.register
   studyUid,      // with a source: the study to open (default: the newest of source.studies())
-  sink,          // the write seam's StudySink (kept for the write path; DcmnormViewer.sink())
+  sink,          // the write seam's StudySink (DcmnormViewer.sink()): an object is yours, null is none; left out, an opened provider gets DVSinks.defaultSinkFor(provider) (folder writes, else downloads) and a host source gets none
   plugins,       // { protocolStore?, registrationStore?, reporting?, identity? }
   branding,      // { name?, logoUrl?, helpUrl?, notice? }
 });

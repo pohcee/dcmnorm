@@ -602,6 +602,7 @@
   <script src="../src/viewer/measurements.js"></script>
   <script src="../src/viewer/display-geometry.js"></script>
   <script src="../src/viewer/hooks.js"></script>
+  <script src="../src/viewer/identity.js"></script>
   <script src="../src/viewer/measurement-save.js"></script>
   <script src="../src/viewer/pdf-document.js"></script>
   <script src="../src/viewer/viewport-controller.js"></script>
@@ -628,6 +629,24 @@
   <script src="../src/viewer/open-shell.js"></script>
   <script src="../src/viewer/viewer-main.js"></script>
   <script src="../src/start.js"></script>
+
+  <div class="modal" id="dv-identity-modal" tabindex="-1" role="dialog" aria-labelledby="dv-identity-title">
+    <div class="modal-dialog modal-sm" role="document">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h4 class="modal-title" id="dv-identity-title">Who is saving?</h4>
+        </div>
+        <div class="modal-body">
+          <input type="text" class="form-control" id="dv-identity-name" maxlength="64" autocomplete="name"
+            placeholder="Your name" aria-label="Your name">
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-default" id="dv-identity-cancel">Cancel</button>
+          <button type="button" class="btn btn-primary" id="dv-identity-save">Save</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <div class="modal fade" id="instance-metadata-modal" tabindex="-1" role="dialog"
     aria-labelledby="instance-metadata-title">

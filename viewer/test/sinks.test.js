@@ -263,3 +263,18 @@ test("defaultSinkFor", () => {
   assert.equal(S.defaultSinkFor({ directoryHandle: fake.fakeDirectory() }, { document: fakeDoc() }).kind, "download");
   assert.equal(S.defaultSinkFor({}, win).kind, "download");
 });
+
+test("failure cleanup does not remove a file that became non-empty concurrently", async () => {
+  const h = fake.fakeDirectory({ failWrite: ["1.2.9.dcm"] });
+  const dir = await (await h.getDirectoryHandle("dcmnorm-viewer", { create: true })).getDirectoryHandle(SER, { create: true });
+  const real = dir.getFileHandle.bind(dir);
+  // Between the existence lookup (NotFound) and our write, another writer creates and fills the file.
+  dir.getFileHandle = async (name, opts) => {
+    const f = await real(name, opts);
+    if (opts && opts.create) f.bytes = new Uint8Array([9, 9]);
+    return f;
+  };
+  const r = await new S.DirectorySink(h).store([obj("1.2.9")]);
+  assert.match(r.failed[0].error, /write failed/);
+  assert.deepEqual([...h.tree()["dcmnorm-viewer/1.2.3/1.2.9.dcm"]], [9, 9]);
+});

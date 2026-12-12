@@ -12,7 +12,11 @@
 //               chooser, else the study opened is `studyUid`. provider and source together, a source that is neither
 //               shape, or an unregistered kind reject start() with a TypeError.
 //     studyUid  with a source: the study to open (default: the newest of source.studies(), if it has that method).
-//     sink      the write seam's StudySink (spec section 5.3), kept for the write path (DcmnormViewer.sink()).
+//     sink      the write seam's StudySink (spec section 5.3), DcmnormViewer.sink(): an object is the host's own, null is
+//               none. Left out: with an opened provider (the pickers or a host provider) DVSinks.defaultSinkFor(provider) (a
+//               DirectorySink over the opened folder when the browser can write files, else a DownloadSink), chosen once
+//               the study is open; with a host source, none. DcmnormViewer.identity() is plugins.identity, else the local
+//               one (DVIdentity.local).
 //     plugins   { protocolStore?, registrationStore?, reporting?, identity? } (spec section 5.4): the viewer's can()
 //               gating (viewer-main.js studySourceCan) is true for a plugin the host gave.
 //               protocolStore replaces the localStorage protocol store: the methods of DVHangingProtocols.createStore()
@@ -143,7 +147,12 @@
         return Promise.resolve();
       },
     };
-    current = { session: session, plugins: Object.assign({}, opts.plugins || {}), sink: opts.sink || null };
+    var plugins = Object.assign({}, opts.plugins || {});
+    // sink: an object is the host's own; null is none; undefined is DVSinks.defaultSinkFor(the provider opened), chosen once
+    // the study is open (a host's source has none).
+    var hostSink = opts.sink && typeof opts.sink === "object" ? opts.sink : null;
+    var identity = plugins.identity || (root.DVIdentity ? root.DVIdentity.local(root.localStorage) : null);
+    current = { session: session, plugins: plugins, sink: hostSink, identity: identity };
 
     var missing = missingFeatures(root);
     if (missing.length) {
@@ -172,6 +181,9 @@
       if (closed) {
         if (typeof got.source.close === "function") got.source.close();
         throw abortError();
+      }
+      if (opts.sink === undefined && got.provider && root.DVSinks && current && current.session === session) {
+        current.sink = root.DVSinks.defaultSinkFor(got.provider, root);
       }
       teardown = root.startViewer(got.source, got.studyUid);
       return { studyUid: got.studyUid };
@@ -207,6 +219,9 @@
     },
     sink: function () {
       return current ? current.sink : null;
+    },
+    identity: function () {
+      return current ? current.identity : null;
     },
     missingFeatures: missingFeatures,
   };

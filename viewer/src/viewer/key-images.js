@@ -215,7 +215,7 @@
 
   // The save hook (src/viewer/hooks.js): a no-op until a sink is wired.
   function keyImagesChanged() {
-    if (typeof DVHooks !== "undefined" && typeof DVHooks.onKeyImagesChanged === "function") DVHooks.onKeyImagesChanged(ctx ? ctx.store.items() : []); // eslint-disable-line no-undef
+    if (typeof DVHooks !== "undefined" && typeof DVHooks.call === "function") DVHooks.call("onKeyImagesChanged", ctx ? ctx.store.items() : []); // eslint-disable-line no-undef
   }
 
   function notify(event, ref) {

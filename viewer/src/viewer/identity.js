@@ -1,0 +1,137 @@
+// Who the user is, for what the viewer writes (spec section 5.4 "identity"): a plugin { current() } returning
+// { name, id? } | null, or a Promise of that. Without a host's plugin the viewer keeps a name in localStorage.
+//   DVIdentity.local(storage)              -> { current(), set(name), clear() }, key "dv-identity-name"
+//   DVIdentity.ensure(identity, { doc })   -> Promise<{ name, id?, key }>: the current identity, else #dv-identity-modal asks
+//                                             for a name (trimmed, at most 64 characters; Save and Cancel); Cancel rejects
+//                                             with an AbortError. key = (id || name).toLowerCase(): the `by` / marker `user`.
+//   DVIdentity.forSession()                -> the host's identity plugin when DcmnormViewer.can("identity"), else the local one
+// Plain global (classic script, after hooks.js); module.exports under node for tests.
+(function (root) {
+  "use strict";
+
+  var STORAGE_KEY = "dv-identity-name";
+  var MAX_NAME = 64;
+
+  function clean(name) {
+    return String(name == null ? "" : name).trim().slice(0, MAX_NAME).trim();
+  }
+
+  function local(storage) {
+    function read() {
+      try {
+        return storage ? storage.getItem(STORAGE_KEY) : null;
+      } catch (e) {
+        return null;
+      }
+    }
+    return {
+      current: function () {
+        var name = clean(read());
+        return name ? { name: name } : null;
+      },
+      set: function (name) {
+        var value = clean(name);
+        if (!value) return;
+        try {
+          if (storage) storage.setItem(STORAGE_KEY, value);
+        } catch (e) {
+          /* storage full or blocked: the name lasts for this call only */
+        }
+      },
+      clear: function () {
+        try {
+          if (storage) storage.removeItem(STORAGE_KEY);
+        } catch (e) {
+          /* nothing to clear */
+        }
+      },
+    };
+  }
+
+  function withKey(who) {
+    var out = { name: String(who.name), key: String(who.id || who.name).toLowerCase() };
+    if (who.id) out.id = who.id;
+    return out;
+  }
+
+  function abortError() {
+    var error = new Error("no name was given");
+    error.name = "AbortError";
+    return error;
+  }
+
+  // The modal is Bootstrap's when jQuery has it, else shown by style.
+  function setShown(modal, shown) {
+    var $ = root && root.jQuery;
+    if ($ && $.fn && typeof $.fn.modal === "function") {
+      $(modal).modal(shown ? "show" : "hide");
+      return;
+    }
+    modal.style.display = shown ? "block" : "none";
+  }
+
+  function ask(doc) {
+    var modal = doc && doc.getElementById("dv-identity-modal");
+    var input = doc && doc.getElementById("dv-identity-name");
+    var save = doc && doc.getElementById("dv-identity-save");
+    var cancel = doc && doc.getElementById("dv-identity-cancel");
+    if (!modal || !input || !save || !cancel) return Promise.reject(new Error("the page has no #dv-identity-modal"));
+    return new Promise(function (resolve, reject) {
+      function done() {
+        save.removeEventListener("click", onSave);
+        cancel.removeEventListener("click", onCancel);
+        input.removeEventListener("keydown", onKey);
+        setShown(modal, false);
+      }
+      function onSave() {
+        var name = clean(input.value);
+        if (!name) return;
+        done();
+        resolve({ name: name });
+      }
+      function onCancel() {
+        done();
+        reject(abortError());
+      }
+      function onKey(event) {
+        if (event && event.key === "Enter") onSave();
+      }
+      save.addEventListener("click", onSave);
+      cancel.addEventListener("click", onCancel);
+      input.addEventListener("keydown", onKey);
+      input.value = "";
+      setShown(modal, true);
+      if (typeof input.focus === "function") input.focus();
+    });
+  }
+
+  function ensure(identity, options) {
+    var doc = (options && options.doc) || (root && root.document);
+    return Promise.resolve()
+      .then(function () {
+        return identity && typeof identity.current === "function" ? identity.current() : null;
+      })
+      .then(function (who) {
+        if (who && who.name) return withKey(who);
+        return ask(doc).then(function (given) {
+          if (identity && typeof identity.set === "function") identity.set(given.name);
+          return withKey(given);
+        });
+      });
+  }
+
+  var shared = null;
+  function forSession() {
+    var viewer = root && root.DcmnormViewer;
+    if (viewer && typeof viewer.identity === "function") {
+      var plugged = viewer.identity();
+      if (plugged) return plugged;
+    }
+    if (!shared) shared = local(root && root.localStorage);
+    return shared;
+  }
+
+  var api = { STORAGE_KEY: STORAGE_KEY, local: local, ensure: ensure, forSession: forSession };
+  if (root) root.DVIdentity = api;
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+})(typeof window !== "undefined" ? window : null);

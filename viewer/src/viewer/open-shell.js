@@ -3,7 +3,7 @@
 // the source it resolves with.
 //
 //   DVLocalShell.open({ setStatus, provider? | source?, studyUid?, onOpenAgain? })
-//       -> { opened: Promise<{ source, studyUid }>, close() }
+//       -> { opened: Promise<{ source, studyUid, provider }>, close() }   (provider: null for a host's source)
 //     source: DVStudySource.wasm over a StudyFileProvider (spec section 5.1, src/core/providers/, a module script the page
 //     loads first), with its patient chosen; studyUid: that patient's newest study (the others are its priors).
 //     provider: read it at once, without the pick screen (a host's own files); else the pickers below make one. A
@@ -384,6 +384,8 @@
     var disc = discContent(root.DV_DISC_CONTENT);
     var discWhere = disc ? discLocation(root.location && root.location.href) : null;
 
+    // The StudyFileProvider the study is read from (null for a host's source), for `opened`.
+    var openedProvider = null;
     var openedPromise = new Promise(function (resolve, reject) {
       rejectOpened = reject;
       function opened(source, ready, patient) {
@@ -414,7 +416,7 @@
         current = null; // the caller's now
         settled = true;
         setStatus("");
-        resolve({ source: source, studyUid: studyUid });
+        resolve({ source: source, studyUid: studyUid, provider: openedProvider });
       }
 
       function choosePatient(source, ready) {
@@ -492,7 +494,13 @@
         setStatus(reading);
         var source;
         try {
-          source = input.source ? hostSource(input.source) : DVStudySource.wasm({ provider: providerOf(input) });
+          if (input.source) {
+            source = hostSource(input.source);
+            openedProvider = null;
+          } else {
+            openedProvider = providerOf(input);
+            source = DVStudySource.wasm({ provider: openedProvider });
+          }
         } catch (error) {
           fail(error);
           return;

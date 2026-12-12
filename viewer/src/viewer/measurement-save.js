@@ -348,7 +348,7 @@
         // An edit makes a stored record unsaved again (its GSPS no longer shows it as it is).
         if (event === "update" && record.gsps) record.gsps = null;
         // The save hook (src/viewer/hooks.js): a no-op until a sink is wired.
-        if (typeof DVHooks !== "undefined" && typeof DVHooks.onMeasurementsChanged === "function") DVHooks.onMeasurementsChanged(workspaceRecords()); // eslint-disable-line no-undef
+        if (typeof DVHooks !== "undefined" && typeof DVHooks.call === "function") DVHooks.call("onMeasurementsChanged", workspaceRecords()); // eslint-disable-line no-undef
       });
     }
     return true;
