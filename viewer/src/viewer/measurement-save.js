@@ -45,8 +45,40 @@
   };
   const r3 = (v) => Math.round(v * 1000) / 1000;
 
+  // A two-number DICOM value ([a, b] or "a\\b") -> [a, b] when both are positive, else null.
+  function positivePair(raw) {
+    const list = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split("\\") : [];
+    const a = firstNumber(list[0]);
+    const b = firstNumber(list[1]);
+    return a > 0 && b > 0 ? [a, b] : null;
+  }
+  const seqItems = (v) => (Array.isArray(v) ? v : isObj(v) ? [v] : []);
+  const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+
+  // The image's pixel aspect (vertical\horizontal pixel size) as reduced integers, or null when square or unknown: from the
+  // image's own attributes (PixelSpacing, the functional groups' PixelMeasures, ImagerPixelSpacing, then PixelAspectRatio),
+  // never from a user calibration. A GSPS's PresentationPixelAspectRatio must carry it (SCALE TO FIT applies that ratio).
+  function pixelAspectOf(m, record) {
+    let pair = positivePair(m.PixelSpacing);
+    if (!pair) {
+      const frame = int(record && record.frameIndex) || 0;
+      for (const group of [seqItems(m.PerFrameFunctionalGroupsSequence)[frame], seqItems(m.SharedFunctionalGroupsSequence)[0]]) {
+        const measures = group && seqItems(group.PixelMeasuresSequence)[0];
+        pair = measures ? positivePair(measures.PixelSpacing) : null;
+        if (pair) break;
+      }
+    }
+    pair = pair || positivePair(m.ImagerPixelSpacing) || positivePair(m.PixelAspectRatio);
+    if (!pair) return null;
+    const a = Math.round(pair[0] * 1000);
+    const b = Math.round(pair[1] * 1000);
+    if (!(a > 0) || !(b > 0) || a === b) return null;
+    const g = gcd(a, b);
+    return [a / g, b / g];
+  }
+
   // What the GSPS needs about the measured image (the api has no per-instance pixel metadata): size, photometric, rescale,
-  // and the window the record was drawn with (else the image's own default window).
+  // pixel aspect, and the window the record was drawn with (else the image's own default window).
   function imageFacts(md, record) {
     const m = isObj(md) ? md : {};
     const out = {};
@@ -64,6 +96,8 @@
       const type = firstString(m.RescaleType);
       if (type && type.length <= 16) out.rescaleType = type;
     }
+    const aspect = pixelAspectOf(m, record);
+    if (aspect) out.pixelAspect = aspect;
     const vw = record && record.view && isObj(record.view.window) ? record.view.window : null;
     let center = vw ? firstNumber(vw.center) : null;
     let width = vw ? firstNumber(vw.width) : null;

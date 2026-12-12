@@ -253,3 +253,117 @@ test("measurementShapes: closed shapes repeat the first point, ellipse lists its
   const free = G.measurementShapes({ type: "freehand", points: [[0, 0], [4, 0], [4, 4]] })[0];
   assert.deepEqual(free.points.at(-1), [0, 0]);
 });
+
+// ---- fix round 1 ----
+
+test("imageFacts: pixel aspect from the image's own spacing, reduced; none when square, unknown or only calibrated", () => {
+  const base = { Rows: 10, Columns: 20 };
+  assert.deepEqual(MS.imageFacts({ ...base, PixelSpacing: [0.5, 0.25] }).pixelAspect, [2, 1]);
+  assert.deepEqual(MS.imageFacts({ ...base, PixelSpacing: "0.3\\0.2" }).pixelAspect, [3, 2]);
+  assert.equal(MS.imageFacts({ ...base, PixelSpacing: [0.7, 0.7] }).pixelAspect, undefined);
+  assert.deepEqual(MS.imageFacts({ ...base, PixelAspectRatio: "4\\3" }).pixelAspect, [4, 3]);
+  assert.deepEqual(MS.imageFacts({ ...base, ImagerPixelSpacing: [0.2, 0.1], PixelAspectRatio: "1\\1" }).pixelAspect, [2, 1]);
+  const shared = { SharedFunctionalGroupsSequence: [{ PixelMeasuresSequence: [{ PixelSpacing: [1.5, 1] }] }] };
+  assert.deepEqual(MS.imageFacts({ ...base, ...shared }).pixelAspect, [3, 2]);
+  assert.equal(MS.imageFacts(base, { cal: { calibrated: true, colMm: 0.1, rowMm: 0.3 } }).pixelAspect, undefined);
+});
+
+test("PresentationPixelAspectRatio: the image's aspect, one displayed-area item per aspect", async () => {
+  const s = await open();
+  const ser = SER();
+  const sop = SOP();
+  const wide = rec(s, { id: "w", type: "length", sop: sop.ct1, series: ser.ct, points: [[1, 1], [9, 9]] });
+  wide.image.pixelAspect = MS.imageFacts({ ...s.bySop.get(sop.ct1), PixelSpacing: [0.5, 0.25] }).pixelAspect;
+  const square = rec(s, { id: "q", type: "length", sop: sop.ct2, series: ser.ct, points: [[1, 1], [9, 9]] });
+  const { objects } = G.planMeasurementGsps({ facts: factsOf(s), metadata: s.md, saveId: "save-a", plan: { [ser.ct]: entry([wide, square]) }, by: "Ana", user: "ana", now: NOW });
+  assert.equal(objects.length, 1);
+  const j = JSON.parse(wasm.readJson(E.encodeObject(objects[0]).bytes));
+  const areas = items(j.DisplayedAreaSelectionSequence);
+  assert.equal(areas.length, 2);
+  const bySop = new Map(areas.map((a) => [[].concat(items(a.ReferencedImageSequence)[0].ReferencedSOPInstanceUID)[0], nums(a.PresentationPixelAspectRatio)]));
+  assert.deepEqual(bySop.get(sop.ct1), [2, 1]);
+  assert.deepEqual(bySop.get(sop.ct2), [1, 1]);
+  s.source.close();
+});
+
+test("ST text: disallowed controls dropped, clipped by code point", async () => {
+  assert.equal(C.st("a\u0001b\tc\nd\re\u000cf\u001b\u0085"), "a b\tc\nd\re\u000cf  ");
+  const astral = "\u{1D11E}";
+  assert.equal(C.st("a".repeat(1023) + astral + "zz"), "a".repeat(1023) + astral);
+  assert.doesNotMatch(C.st("a".repeat(1022) + astral.repeat(3)), /[\ud800-\udbff]$/);
+  const s = await open();
+  const ser = SER();
+  const t = rec(s, { id: "t", type: "text", sop: SOP().ct1, series: ser.ct, points: [[4, 4]], text: "x\u0001y" });
+  const { objects } = G.planMeasurementGsps({ facts: factsOf(s), metadata: s.md, saveId: "save-b", plan: { [ser.ct]: entry([t]) }, by: "Ana", user: "ana", now: NOW });
+  const text = objects[0].dataset["00700001"].Value[0]["00700008"].Value[0]["00700006"].Value[0];
+  assert.equal(text, "x y");
+  s.source.close();
+});
+
+test("a measurement under another series' plan entry is skipped: series_mismatch", async () => {
+  const s = await open();
+  const ser = SER();
+  const m = rec(s, { id: "mm", type: "length", sop: SOP().mr, series: ser.mr, points: [[1, 1], [9, 9]] });
+  const out = G.planMeasurementGsps({ facts: factsOf(s), metadata: s.md, saveId: "save-c", plan: { [ser.ct]: entry([m]) }, by: "Ana", user: "ana", now: NOW });
+  assert.equal(out.objects.length, 0);
+  assert.deepEqual(out.skipped, [{ id: "mm", reason: "series_mismatch" }]);
+  s.source.close();
+});
+
+test("RescaleType default follows each measurement's modality before the study facts' (mixed CT/PT)", async () => {
+  const s = await open();
+  const ser = SER();
+  const ct = rec(s, { id: "c", type: "length", sop: SOP().ct1, series: ser.ct, points: [[1, 1], [9, 9]] });
+  const pt = rec(s, { id: "p", type: "length", sop: SOP().mr, series: ser.mr, points: [[1, 1], [9, 9]] });
+  pt.modality = "PT";
+  pt.image = { ...pt.image, rescaleSlope: 2, rescaleIntercept: 0 };
+  delete pt.image.rescaleType;
+  delete ct.image.rescaleType;
+  const plan = { [ser.ct]: entry([ct]), [ser.mr]: entry([pt]) };
+  const type = (o) => o.dataset["00281054"].Value[0];
+  for (const modality of ["CT", "PT"]) {
+    const { objects } = G.planMeasurementGsps({ facts: { ...factsOf(s), modality }, metadata: s.md, saveId: "save-d", plan, by: "Ana", user: "ana", now: NOW });
+    assert.deepEqual(objects.map(type), ["HU", "US"], `facts modality ${modality}`);
+  }
+  // Without a measurement modality the facts decide.
+  delete ct.modality;
+  const { objects } = G.planMeasurementGsps({ facts: { ...factsOf(s), modality: "CT" }, metadata: s.md, saveId: "save-e", plan: { [ser.ct]: entry([ct]) }, by: "Ana", user: "ana", now: NOW });
+  assert.equal(type(objects[0]), "HU");
+  s.source.close();
+});
+
+test("one owner string: no user key -> the display name is both marker user and record by", async () => {
+  const s = await open();
+  const ser = SER();
+  const m = rec(s, { id: "o", type: "length", sop: SOP().ct1, series: ser.ct, points: [[1, 1], [9, 9]] });
+  const { objects } = G.planMeasurementGsps({ facts: factsOf(s), metadata: s.md, saveId: "save-f", plan: { [ser.ct]: entry([m]) }, by: "Ana" });
+  const ds = objects[0].dataset;
+  assert.equal(JSON.parse(ds[C.PRIVATE.markerTag].Value[0]).user, "Ana");
+  assert.equal(JSON.parse(ds[C.PRIVATE.recordsTag].Value[0]).by, "Ana");
+  await store(s, objects);
+  assert.equal(MS.recordsFromMetadata(s.md, F.STUDY_A1)[0].owner, "ana");
+  const none = G.planMeasurementGsps({ facts: factsOf(s), metadata: s.md, saveId: "save-g", plan: { [ser.ct]: entry([m]) } }).objects[0].dataset;
+  assert.equal(JSON.parse(none[C.PRIVATE.markerTag].Value[0]).user, "");
+  assert.equal(JSON.parse(none[C.PRIVATE.recordsTag].Value[0]).by, "");
+  s.source.close();
+});
+
+test("presentation groups: one series split in two objects (same set and saveId), read back as one save", async () => {
+  const s = await open();
+  const ser = SER();
+  const a = rec(s, { id: "g1", type: "length", sop: SOP().ct1, series: ser.ct, points: [[1, 1], [9, 9]] });
+  const b = rec(s, { id: "g2", type: "length", sop: SOP().ct2, series: ser.ct, points: [[2, 2], [8, 8]] });
+  b.image = { ...b.image, rescaleIntercept: 0 };
+  const { objects } = G.planMeasurementGsps({ facts: factsOf(s), metadata: s.md, saveId: "save-h", plan: { [ser.ct]: entry([a, b]) }, by: "Ana", user: "ana", now: NOW });
+  assert.equal(objects.length, 2);
+  const markers = objects.map((o) => JSON.parse(o.dataset[C.PRIVATE.markerTag].Value[0]));
+  const records = objects.map((o) => JSON.parse(o.dataset[C.PRIVATE.recordsTag].Value[0]));
+  assert.deepEqual(markers.map((x) => x.set), [`gsps:${ser.ct}`, `gsps:${ser.ct}`]);
+  assert.deepEqual(records.map((x) => x.saveId), ["save-h", "save-h"]);
+  assert.deepEqual(objects.map((o) => o.dataset["00281052"].Value[0]), [a.image.rescaleIntercept, 0]);
+  await store(s, objects);
+  const back = MS.recordsFromMetadata(s.md, F.STUDY_A1);
+  assert.deepEqual(back.map((r) => r.id).sort(), ["g1", "g2"]);
+  assert.deepEqual(new Set(back.map((r) => r.gsps)), new Set(objects.map((o) => o.sopInstanceUid)));
+  s.source.close();
+});

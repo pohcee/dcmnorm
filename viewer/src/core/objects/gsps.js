@@ -18,10 +18,11 @@
 // freehand as POLYLINE (closed shapes repeat the first point), ellipse as ELLIPSE (major axis end points first), Cobb as
 // two POLYLINEs, plus a TEXT object with the value next to the shape; text annotations are TEXT only. The displayed area
 // is the whole image in 1-based pixel indices (C.10.4: 1\1 to Columns\Rows). Colour images (no grayscale pipeline) and
-// MPR measurements (no source image) get no GSPS: `skipped`.
+// MPR measurements (no source image) get no GSPS: `skipped`, as is a measurement filed under
+// another series' plan entry ("series_mismatch").
 import {
   SOP_CLASS, SERIES, el, empty, seq, baseDataset, privateRecords, privateMarker, sopRefItem, lo, pn, cs, isUid,
-  randomUid, seriesUidFor, nextInstanceNumber,
+  randomUid, seriesUidFor, nextInstanceNumber, st,
 } from "./common.js";
 
 export const MEASUREMENT_LAYER = "DV MEASUREMENTS";
@@ -119,7 +120,7 @@ function graphicObject(shape) {
 function textObject(text, box) {
   return {
     "00700003": el("CS", "PIXEL"), // BoundingBoxAnnotationUnits
-    "00700006": el("ST", String(text).slice(0, 1024)), // UnformattedTextValue
+    "00700006": el("ST", st(text)), // UnformattedTextValue
     "00700010": el("FL", ...box.tlhc), // BoundingBoxTopLeftHandCorner
     "00700011": el("FL", ...box.brhc), // BoundingBoxBottomRightHandCorner
     "00700012": el("CS", "LEFT"), // BoundingBoxTextHorizontalJustification
@@ -131,6 +132,13 @@ function measurementText(m) {
   if (m.type === "text" || m.type === "arrow") return String(m.text || "").trim();
   return String(m.label || "").trim();
 }
+
+// PresentationPixelAspectRatio (vertical\\horizontal): the image's own aspect (measurement-save.js imageFacts), 1\\1 when
+// square or unknown. With SCALE TO FIT a viewer applies this ratio, not the image's, so it must be the image's.
+const aspectOf = (image) => {
+  const a = isObj(image) && Array.isArray(image.pixelAspect) ? image.pixelAspect : null;
+  return a && a.length === 2 && a.every((n) => Number.isInteger(n) && n > 0) ? [a[0], a[1]] : [1, 1];
+};
 
 const rescaleKey = (image) => {
   const slope = num(image.rescaleSlope);
@@ -214,11 +222,12 @@ export function buildMeasurementGsps({ facts, saveId, imageSeriesUid, seriesInst
   // Presentation State Relationship
   ds["00081115"] = seq({ "0020000E": el("UI", imageSeriesUid), "00081140": seq(...[...images].map(([sop, i]) => imageRef(sop, [...i.frames]))) });
 
-  // Displayed Area: the whole image (1-based pixel indices, C.10.4), one item per image size.
+  // Displayed Area: the whole image (1-based pixel indices, C.10.4), one item per image size and pixel aspect.
   const bySize = new Map();
   for (const [sop, i] of images) {
-    const key = `${num(i.image.columns)}x${num(i.image.rows)}`;
-    if (!bySize.has(key)) bySize.set(key, { columns: num(i.image.columns), rows: num(i.image.rows), sops: [] });
+    const aspect = aspectOf(i.image);
+    const key = `${num(i.image.columns)}x${num(i.image.rows)}|${aspect.join("/")}`;
+    if (!bySize.has(key)) bySize.set(key, { columns: num(i.image.columns), rows: num(i.image.rows), aspect, sops: [] });
     bySize.get(key).sops.push(sop);
   }
   ds["0070005A"] = seq(
@@ -227,14 +236,14 @@ export function buildMeasurementGsps({ facts, saveId, imageSeriesUid, seriesInst
       "00700052": el("SL", 1, 1), // DisplayedAreaTopLeftHandCorner
       "00700053": el("SL", g.columns, g.rows), // DisplayedAreaBottomRightHandCorner
       "00700100": el("CS", "SCALE TO FIT"), // PresentationSizeMode
-      "00700102": el("IS", 1, 1), // PresentationPixelAspectRatio
+      "00700102": el("IS", ...g.aspect), // PresentationPixelAspectRatio
     })),
   );
 
   // Modality LUT (the group shares it), Softcopy VOI LUT per window.
   const first = measurements.length ? measurements[0] : null;
   const firstImage = first ? first.image : emptyImages[0].image;
-  const rescale = rescaleOf(firstImage, factsModality(facts) || cs((first && first.modality) || ""));
+  const rescale = rescaleOf(firstImage, cs((first && first.modality) || "") || factsModality(facts));
   if (rescale) {
     ds["00281052"] = el("DS", rescale.intercept);
     ds["00281053"] = el("DS", rescale.slope);
@@ -289,18 +298,22 @@ export function buildMeasurementGsps({ facts, saveId, imageSeriesUid, seriesInst
   // Softcopy Presentation LUT
   ds["20500020"] = el("CS", String(firstImage.photometric || "") === "MONOCHROME1" ? "INVERSE" : "IDENTITY");
 
-  // The records, so the viewer can edit them again. `by` is the user key: the reader's owner (measurement-save.js).
+  // The records, so the viewer can edit them again. `by` is the user key: the reader's owner (measurement-save.js), the
+  // same string as the marker's user.
   privateRecords(ds, {
     v: RECORDS_VERSION,
     saveId,
     savedAt: when.toISOString(),
-    by: String(user || by || ""),
+    by: ownerOf(user, by),
     series: imageSeriesUid,
     measurements: measurements.map(storedRecord),
   });
   if (marker) privateMarker(ds, marker);
   return { kind: "gsps", dataset: ds, sopInstanceUid, seriesInstanceUid, imageSeriesUid };
 }
+
+// The one owner string of a save: the user key, else the display name.
+const ownerOf = (user, by) => String(user || by || "");
 
 const usableImage = (i) => isObj(i) && isUid(i.sop) && isUid(i.sopClass) && isObj(i.image) && num(i.image.rows) > 0 && num(i.image.columns) > 0;
 
@@ -326,12 +339,13 @@ export function planMeasurementGsps({ facts, metadata, saveId, plan, by, user, n
   };
   for (const [imageSeriesUid, entry] of Object.entries(isObj(plan) ? plan : {})) {
     const supersedes = (entry && Array.isArray(entry.supersedesSops) ? entry.supersedesSops : []).filter((s) => typeof s === "string" && s);
-    const marker = { user, set: `gsps:${imageSeriesUid}`, supersedes, savedAt };
+    const marker = { user: ownerOf(user, by), set: `gsps:${imageSeriesUid}`, supersedes, savedAt };
     const common = { facts, saveId, imageSeriesUid, now: when, by, user };
     const groups = new Map(); // rescaleKey -> measurements[]
     const list = entry && Array.isArray(entry.measurements) ? entry.measurements : [];
     for (const m of list) {
-      const reason = measurementGspsSkip(m);
+      // A measurement filed under another series' entry would be drawn into the wrong series' object.
+      const reason = measurementGspsSkip(m) || (m.series !== imageSeriesUid ? "series_mismatch" : null);
       if (reason) {
         skipped.push({ id: m && m.id, reason });
         continue;
