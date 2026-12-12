@@ -1,0 +1,132 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+
+globalThis.DVPrivateTags = require("../src/viewer/private-tags.js");
+globalThis.supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
+
+let C, E, P, wasm;
+test.before(async () => {
+  const F = await import("./fixtures.mjs");
+  wasm = await F.loadWasm();
+  C = await import("../src/core/objects/common.js");
+  E = await import("../src/core/objects/encode.js");
+  P = await import("../src/core/sinks/path.js");
+  await E.initObjects(wasm);
+});
+
+test("randomUid", () => {
+  const seen = new Set();
+  for (let i = 0; i < 1000; i += 1) {
+    const u = C.randomUid();
+    assert.match(u, /^2\.25\.(0|[1-9]\d*)$/);
+    assert.ok(u.length <= 64);
+    seen.add(u);
+  }
+  assert.equal(seen.size, 1000);
+});
+
+test("VR helpers", () => {
+  assert.equal(C.lo("a\\b\u0001c"), "a/b c");
+  assert.equal(C.cs("de-rived"), "DE_RIVED");
+  assert.equal(C.pn("x=y"), "x-y");
+  assert.equal(C.ut("a\nb"), "a\nb");
+});
+
+test("safeUidSegment and objectPath", () => {
+  assert.equal(P.safeUidSegment("1.2.840.10008"), "1.2.840.10008");
+  for (const bad of ["..", ".", "", "1.2/3", "..\\x", "1.2\u00003", "1a.2", " 1.2", "1".repeat(65), null, 5]) {
+    assert.equal(P.safeUidSegment(bad), null, JSON.stringify(bad));
+  }
+  assert.deepEqual(P.objectPath({ seriesUid: "1.2", sopInstanceUid: "3.4" }), { dir: ["dcmnorm-viewer", "1.2"], name: "3.4.dcm", path: "dcmnorm-viewer/1.2/3.4.dcm" });
+  assert.deepEqual(P.objectPath({ seriesUid: "..", sopInstanceUid: "3.4" }), { error: "unsafe UID: series" });
+  assert.deepEqual(P.objectPath({ seriesUid: "1.2", sopInstanceUid: "a/b" }), { error: "unsafe UID: sop" });
+});
+
+test("constants", () => {
+  assert.equal(C.SOP_CLASS.REG, "1.2.840.10008.5.1.4.1.1.66.1");
+  assert.equal(C.SERIES.reg.number, 9908);
+  assert.equal(C.SERIES.measurements.modality, "PR");
+  assert.equal(C.PRIVATE.markerTag, "00992011");
+});
+
+test("baseDataset round-trips through encodeObject", () => {
+  const facts = C.studyFacts({ PatientName: "Müller^Jörg", PatientID: "P1", StudyInstanceUID: "1.2.3", StudyDescription: "Thorax \\ CT" });
+  const sop = C.randomUid();
+  const series = C.randomUid();
+  const ds = C.baseDataset({ facts, sopClass: C.SOP_CLASS.KOS, sopInstanceUid: sop, seriesInstanceUid: series, series: C.SERIES.kos, instanceNumber: 1, now: new Date("2026-12-12T01:02:03Z") });
+  C.privateRecords(ds, { v: 1, x: "山田" });
+  C.privateMarker(ds, { user: "u", set: "kos", supersedes: [], savedAt: "2026-12-12T00:00:00Z" });
+  const obj = E.encodeObject({ kind: "kos", dataset: ds, sopInstanceUid: sop, seriesInstanceUid: series });
+  assert.equal(obj.studyUid, "1.2.3");
+  assert.equal(obj.seriesUid, series);
+  assert.equal(obj.suggestedPath, `dcmnorm-viewer/${series}/${sop}.dcm`);
+  const j = JSON.parse(wasm.readJson(obj.bytes));
+  assert.equal(j.PatientName.Alphabetic ?? j.PatientName, "Müller^Jörg");
+  assert.equal(j.StudyDescription, "Thorax / CT");
+  assert.equal([].concat(j.SpecificCharacterSet)[0], "ISO_IR 192");
+  assert.deepEqual(JSON.parse(globalThis.DVPrivateTags.privateText(j, 0x10)), { v: 1, x: "山田" });
+  assert.equal(globalThis.DVPrivateTags.findPrivateBlock(j, 0x99, globalThis.DVPrivateTags.CREATORS), 0x20);
+  assert.equal(C.markerOf(j).user, "u");
+  assert.equal(C.recordsOf(j).x, "山田");
+});
+
+test("encodeObject with bulk, and unsafe UID", () => {
+  const facts = C.studyFacts({ PatientID: "P1", StudyInstanceUID: "1.2.3" });
+  const sop = C.randomUid();
+  const series = C.randomUid();
+  const ds = C.baseDataset({ facts, sopClass: C.SOP_CLASS.SECONDARY_CAPTURE, sopInstanceUid: sop, seriesInstanceUid: series, series: C.SERIES.sc, instanceNumber: 1, now: new Date() });
+  ds["7FE00010"] = { vr: "OB", BulkDataURI: "x" };
+  const bulk = new Uint8Array([1, 2, 3, 4, 5, 6, 7]);
+  const obj = E.encodeObject({ kind: "sc", dataset: ds, sopInstanceUid: sop, seriesInstanceUid: series, bulk });
+  const tail = Array.from(obj.bytes.slice(-8));
+  assert.deepEqual(tail, [1, 2, 3, 4, 5, 6, 7, 0]);
+  const bad = E.encodeObject({ kind: "sc", dataset: ds, sopInstanceUid: "../x", seriesInstanceUid: series, bulk });
+  assert.equal(bad.suggestedPath, "");
+});
+
+// hand-written metadata
+const marker = (user, set, savedAt, extra = {}) => ({ vr: "UT", Value: JSON.stringify({ v: 1, user, set, supersedes: [], savedAt, ...extra }) });
+const inst = (sop, n, mk) => ({ SOPInstanceUID: sop, InstanceNumber: n, "00990020": { vr: "LO", Value: "DCMNORM VIEWER" }, ...(mk ? { "00992011": mk } : {}) });
+const meta = (...series) => ({ series: series.map(([uid, instances]) => ({ SeriesInstanceUID: uid, instances })) });
+
+test("latestOwn picks the newest own object per set", () => {
+  const m = meta(["S", [
+    inst("a", 1, marker("ana", "kos", "2026-12-12T10:00:00Z")),
+    inst("b", 2, marker("ana", "kos", "2026-12-12T12:00:00Z")),
+    inst("c", 3, marker("ana", "kos", "2026-12-12T11:00:00Z")),
+    inst("d", 4, marker("bob", "kos", "2026-12-12T13:00:00Z")),
+  ]]);
+  const r = C.latestOwn(m, "ANA", "kos");
+  assert.equal(r.length, 1);
+  assert.equal(r[0].sop, "b");
+  assert.equal(r[0].series, "S");
+  assert.equal(r[0].set, "kos");
+  assert.equal(C.latestOwn(m, "zed", "kos").length, 0);
+});
+
+test("latestOwn ties go to the higher InstanceNumber; sets are separate", () => {
+  const m = meta(["S", [
+    inst("a", 1, marker("ana", "gsps:X", "2026-12-12T10:00:00Z")),
+    inst("b", 5, marker("ana", "gsps:X", "2026-12-12T10:00:00Z")),
+    inst("c", 2, marker("ana", "gsps:Y", "2026-12-12T09:00:00Z")),
+  ]]);
+  const r = C.latestOwn(m, "ana", "gsps:");
+  assert.deepEqual(r.map((x) => x.sop).sort(), ["b", "c"]);
+});
+
+test("latestOwn leaves out tombstones and superseded objects", () => {
+  const tomb = meta(["S", [inst("a", 1, marker("ana", "kos", "2026-12-12T10:00:00Z")), inst("b", 2, marker("ana", "kos", "2026-12-12T11:00:00Z", { empty: true, supersedes: ["a"] }))]]);
+  assert.deepEqual(C.latestOwn(tomb, "ana", "kos"), []);
+  const sup = meta(["S", [inst("a", 1, marker("ana", "kos", "2026-12-12T12:00:00Z")), inst("b", 2, marker("ana", "kos", "2026-12-12T11:00:00Z", { supersedes: ["a"] }))]]);
+  assert.deepEqual(C.latestOwn(sup, "ana", "kos"), []);
+});
+
+test("seriesUidFor and nextInstanceNumber", () => {
+  const m = meta(["S", [inst("a", 3, marker("ana", "gsps:X", "2026-12-12T10:00:00Z"))]], ["T", [{ SOPInstanceUID: "z", InstanceNumber: 9 }]]);
+  assert.equal(C.seriesUidFor(m, "measurements"), "S");
+  assert.equal(C.seriesUidFor(m, "gsps"), "S");
+  assert.equal(C.seriesUidFor(m, "kos"), null);
+  assert.equal(C.nextInstanceNumber(m, "S"), 4);
+  assert.equal(C.nextInstanceNumber(m, "nope"), 1);
+});
