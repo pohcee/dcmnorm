@@ -24,8 +24,8 @@
 //   readable() threw, or reading failed; `cause` is the error); the page shows the message, the pickers stay hidden, and
 //   the session stays current until close(). Without a provider, a failed pick only shows the message and the pickers
 //   again: `opened` waits for a pick that opens.
-//   `supported` is false when this browser can't run the viewer (no WebGL 2, Worker or WebAssembly: feature detection,
-//   never a UA check), in which case the start screen says so and nothing is started.
+//   `supported` is false when this browser can't run the viewer (no WebGL 2, module workers or WebAssembly: feature
+//   detection, never a UA check), in which case the start screen says so and nothing is started.
 //   One session at a time: start() while one runs rejects; close() it first.
 //   DcmnormViewer.session: the running session, or null. DcmnormViewer.can(name) / plugins() / sink(): the running
 //   session's plugins and sink.
@@ -41,11 +41,35 @@
   var PLUGINS = ["protocolStore", "registrationStore", "reporting", "identity"];
   var current = null; // { session, plugins, sink }
 
+  // Whether this browser's Worker takes { type: "module" } (the decode workers are module workers). The standard probe:
+  // a browser that knows the option reads `type` from the options while constructing; one without module workers never
+  // does (it would start a classic worker that fails at its first import). The probe worker is an empty blob: (the CSP's
+  // worker-src allows blob:), terminated at once.
+  function moduleWorkers(win) {
+    var supported = false;
+    var url = null;
+    try {
+      url = win.URL.createObjectURL(new win.Blob([""], { type: "text/javascript" }));
+      var probe = new win.Worker(url, {
+        get type() {
+          supported = true;
+          return "module";
+        },
+      });
+      probe.terminate();
+    } catch (error) {
+      /* a Worker that can't be made here at all: `supported` says whether it read the option */
+    }
+    if (url) win.URL.revokeObjectURL(url);
+    return supported;
+  }
+
   // What this browser lacks of what the viewer needs: [] when it has everything.
   function missingFeatures(win) {
     var missing = [];
     if (!win || typeof win.WebGL2RenderingContext === "undefined") missing.push("WebGL 2");
     if (!win || typeof win.Worker === "undefined") missing.push("Web Workers");
+    else if (!moduleWorkers(win)) missing.push("module workers");
     if (!win || typeof win.WebAssembly === "undefined") missing.push("WebAssembly");
     return missing;
   }

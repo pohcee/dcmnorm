@@ -392,6 +392,24 @@ test.describe("local viewer", () => {
     expectOnlySelf(requests);
   });
 
+  // A browser with Worker but without module workers (Firefox < 114, Safari < 15) reads no `type` from the options and
+  // would start the decode workers as classic scripts that fail at their first import: it is told so up front instead.
+  test("unsupported browser: no module workers", async ({ page, context }) => {
+    await page.addInitScript(() => {
+      const Native = window.Worker;
+      // A classic-only Worker: the options' `type` is never read.
+      window.Worker = function Worker(url) {
+        return new Native(url);
+      };
+    });
+    const requests = await openLocal(page, context);
+    await expect(page.locator("#local-start-unsupported")).toBeVisible();
+    await expect(page.locator("#local-start-unsupported")).toContainText("module workers");
+    await expect(page.locator("#local-start-choose")).toBeHidden();
+    expect(await page.evaluate(() => window.DcmnormViewer.session && window.DcmnormViewer.session.supported)).toBe(false);
+    expectOnlySelf(requests);
+  });
+
   // Open... after a study is open starts over: the session is closed first (its decode pool terminated), so the next
   // folder's study list is all there is and no worker of the first open is left (window.__dvDecodePool.liveWorkers).
   test("second open resets", async ({ page, context, consoleErrors }) => {
