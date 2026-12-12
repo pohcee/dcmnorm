@@ -1,9 +1,9 @@
-// The viewer page's bootstrap and wiring (was the inline script of SafeBridge's portal/viewer.html; #1513 moved it here so
+// The viewer page's bootstrap and wiring (an external script, so
 // the page runs under a CSP without 'unsafe-inline'). A plain classic script: its top-level functions and `let`s are the
 // page globals they were inline.
 //
 // One entry point: startViewer(source). The local shell (js/viewer/local/local-shell.js) opens the user's files into a
-// WasmSource, says which study to open, and calls it. A host (SafeBridge) can call it with its own StudySource
+// WasmSource, says which study to open, and calls it. A host can call it with its own StudySource
 // (SBStudySource.create("remote", ...), study-source.js) after setting the study with openStudyUid. The client config is
 // VIEWER_CLIENT_CONFIG (view only) unless the host sets its own; the priors are the source's other studies of the open
 // patient (source.studies()); the caches are memory only (js/cache-manager.js). What a source cannot do is off by its

@@ -26,7 +26,7 @@ test("a missing file the page names throws", async () => {
   }
 });
 
-// Task 3 (docs/superpowers/specs/2026-12-11-browser-viewer-design.md section 10): SafeBridge's server modules are gone,
+// Task 3 (docs/superpowers/specs/2026-12-11-browser-viewer-design.md section 10): the host's server modules are gone,
 // and nothing the page loads (or any other file of the app) names one of them.
 const DELETED = [
   "render-socket.js", "render-bulk-http.js", "study-workspace.js", "study-notes.js", "reading-bar.js", "viewer-metrics.js",

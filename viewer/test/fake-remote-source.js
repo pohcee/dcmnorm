@@ -1,5 +1,5 @@
 "use strict";
-// A StudySource that stands in for a host's remote one (SafeBridge's RemoteStudySource, which it registers with
+// A StudySource that stands in for a host's remote one (a host's remote StudySource, which it registers with
 // SBStudySource.register("remote", factory) from its own repo). It has a remote source's capabilities and never
 // `textureFirst`, so the viewer takes the capability-gated remote paths with it. test/seam.test.js drives two of them:
 // lossy-first (a pane asks studies.render before studies.imageTexture) and MPR painted by studies.mprReformat (with

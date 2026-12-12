@@ -3359,7 +3359,7 @@ class ViewportController {
 
   static localLoadFailureText(error) {
     const code = error && error.code;
-    if (code === "LOCAL_UNSUPPORTED_VIDEO") return "This series is a video, which the SafeBridge Viewer can't play. The rest of the study is shown.";
+    if (code === "LOCAL_UNSUPPORTED_VIDEO") return "This series is a video, which the dcmnorm Viewer can't play. The rest of the study is shown.";
     if (code === "LOCAL_FILE_TOO_LARGE") return "This series is too large to open in the browser. The rest of the study is shown.";
     return null;
   }

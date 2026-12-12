@@ -56,7 +56,7 @@
 const FR_AUTO_MIN_CONFIDENCE = 0.3;
 const FR_SOURCE_LABELS = Object.freeze({ "dicom-reg": "DICOM REG", manual: "manual", rigid: "rigid", captured: "captured", auto: "auto" });
 
-// Where stored registrations are kept: this page's memory (SafeBridge's /viewer/registrations API client is not part of
+// Where stored registrations are kept: this page's memory (a host's registrations API client is not part of
 // this viewer). It answers as that API did, so the reader's actions read the same: list, save (PUT: one record per frame
 // pair, its id and version), remove, and store (a REG object into the study: no archive here, so 404). Never rejects:
 // {status, body}. A host passes its own (new PaneRegistration(link, { api })).

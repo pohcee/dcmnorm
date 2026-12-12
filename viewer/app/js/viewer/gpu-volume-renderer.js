@@ -11,7 +11,7 @@
  * separate from the render target).
  *
  * Texture format notes (see dicom_io::texture_export's own doc, and
- * docs/rendering-pipeline-contract.md at the safebridge repo root, for the full wire contract):
+ * the host's rendering pipeline contract, for the full wire contract):
  *  - Frame and stack samples (2D, DX/CR/MG/DBT) are uploaded as an unsigned R16UI texture, exact,
  *    regardless of whether the source payload was `int16` or `uint16` - an int16 payload is
  *    rebiased by +32768 client-side (with a matching -32768*slope adjustment folded into the

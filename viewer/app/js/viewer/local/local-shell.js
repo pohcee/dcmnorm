@@ -21,7 +21,7 @@
 //
 // The patient disc (#121, owner's request 2026-12-07): a disc built by render-server carries VIEWER/DISC.JS, which sets
 // window.SB_DISC_CONTENT = {v: 1, discId, fileSetId, volumeId, studies: [{key, date, description, modalities}]}. With it
-// the start screen says what the disc holds and which drive to choose ("Choose drive D: (SafeBridge images)", the drive
+// the start screen says what the disc holds and which drive to choose ("Choose drive D: (dcmnorm images)", the drive
 // from the page's own file:// address), and a chosen folder that isn't this disc is refused before anything is read:
 // its DICOMDIR's File-set ID (or its VIEWER/DISC.JS's discId) must be this disc's. A folder with neither (a sub-folder
 // such as DICOM/) is read, then kept only if a study in it is one of this disc's (`key` = SHA-256 of its Study Instance
@@ -92,7 +92,7 @@
   // ---- the patient disc: is the chosen folder this disc? ---------------------------------------------------------------
 
   // AUTORUN.INF's label (scripts/build-disc-viewer.mjs, local/disc/AUTORUN.INF): what Windows Explorer names the drive.
-  var DISC_LABEL = "SafeBridge images";
+  var DISC_LABEL = "dcmnorm images";
 
   // window.SB_DISC_CONTENT if it is one, else null.
   function discContent(value) {
@@ -102,7 +102,7 @@
   }
 
   // Where this page is: {drive: "D:"} on Windows (file:///D:/VIEWER/VIEWER.HTM), else {folder: <the disc's mount folder>}
-  // (file:///Volumes/SAFEBRIDGE/VIEWER/VIEWER.HTM -> "SAFEBRIDGE"); {} when it can't tell.
+  // (file:///Volumes/DCMNORM/VIEWER/VIEWER.HTM -> "DCMNORM"); {} when it can't tell.
   function discLocation(href) {
     var m = /^file:\/\/\/([A-Za-z]):[\/]/.exec(String(href || ""));
     if (m) return { drive: m[1].toUpperCase() + ":" };
@@ -116,7 +116,7 @@
     return {};
   }
 
-  // "Choose drive D: (SafeBridge images)" / "Choose the disc SAFEBRIDGE".
+  // "Choose drive D: (dcmnorm images)" / "Choose the disc DCMNORM".
   function discPrompt(content, where) {
     if (where && where.drive) return "Choose drive " + where.drive + " (" + DISC_LABEL + ")";
     return "Choose the disc " + ((where && where.folder) || (content && content.volumeId) || DISC_LABEL);
@@ -320,7 +320,7 @@
     if (!src || !nav || !nav.serviceWorker || typeof nav.serviceWorker.register !== "function") return null;
     return nav.serviceWorker.register(new URL(src, doc.baseURI).href, { scope: "./" }).catch(function (err) {
       // Offline use is lost, the viewer still works: not an error of the page.
-      if (root.console) root.console.warn("SafeBridge Viewer: the offline copy could not be installed:", err && err.message ? err.message : err);
+      if (root.console) root.console.warn("dcmnorm Viewer: the offline copy could not be installed:", err && err.message ? err.message : err);
       return null;
     });
   }

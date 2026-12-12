@@ -1,6 +1,6 @@
 // The viewer's shared helpers (plain globals, classic script; loaded after js/html-escape.js, which has the escape helpers
-// escapeHtml / escapeAttr). Ported from SafeBridge's portal utils.js with only what the viewer calls kept: the query
-// parameters, the GPU-path decision and display-quality helpers, and the permission check. SafeBridge's session, API,
+// escapeHtml / escapeAttr). Only what the viewer calls: the query
+// parameters, the GPU-path decision and display-quality helpers, and the permission check. A host's session, API,
 // render-server, portal-state and form helpers are not part of this viewer.
 
 // The page's query parameters (?coldstart, ?render=client|server, ...): name -> decoded value (undefined for a bare name).

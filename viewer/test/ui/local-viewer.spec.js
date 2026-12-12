@@ -92,12 +92,15 @@ test.describe("local viewer", () => {
     await expect(page.locator("#local-btn-files")).toHaveText(/Open files\.\.\./);
     await expect(page.locator("#local-drop")).toHaveText("Or drop files here");
     await expect(page.locator("#local-topbar-notice")).toHaveText("Not for diagnostic use");
+    await expect(page).toHaveTitle("dcmnorm Viewer");
+    await expect(page.locator('[data-dv-brand="logo"]')).toBeVisible();
+    expect(await page.locator('[data-dv-brand="logo"]').evaluate((img) => img.complete && img.naturalWidth > 0)).toBe(true);
     await expect(page.locator("#local-topbar-notice")).toBeVisible();
     await expect(page.getByText("Not for diagnostic use")).toHaveCount(1); // the top bar's only (#1555)
     await expect(page.locator("#local-input-files")).toHaveAttribute("accept", ".dcm,.zip,.tgz,.tar,.gz,application/dicom");
     // Help (#1519): the help site's page, in a new tab (never fetched by this page).
     await expect(page.locator("#local-help-link")).toBeVisible();
-    await expect(page.locator("#local-help-link")).toHaveAttribute("href", "https://safebridge.io/help/index.html#/viewer/open-local-files");
+    await expect(page.locator("#local-help-link")).toHaveAttribute("href", "https://github.com/pohcee/dcmnorm/blob/main/docs/viewer.md");
     await expect(page.locator("#local-help-link")).toHaveAttribute("target", "_blank");
     // No portal navigation, no sign-in.
     await expect(page.locator("#nav-studies-link")).toHaveCount(0);
@@ -107,7 +110,7 @@ test.describe("local viewer", () => {
     expect(await page.evaluate(() => ["getApiHost", "getRenderWsHost", "request", "RenderSocket"].filter((name) => name in window))).toEqual([]);
     // Memory-only caches: no OPFS / IndexedDB pool.
     expect(await page.evaluate(() => [opfsCache, opfsVolumeCache, opfsThumbnailCache].every((c) => c.memoryOnly === true))).toBe(true);
-    if (process.env.SB_UITEST_LOCAL_SHOTS) await page.screenshot({ path: path.join(process.env.SB_UITEST_LOCAL_SHOTS, "local-start.png") });
+    if (process.env.DV_UITEST_LOCAL_SHOTS) await page.screenshot({ path: path.join(process.env.DV_UITEST_LOCAL_SHOTS, "local-start.png") });
     expectOnlySelf(requests);
   });
 
@@ -125,7 +128,7 @@ test.describe("local viewer", () => {
     // What was not read is said on the chooser (the truncated file, the viewer program files).
     await expect(page.locator("#local-start-message")).toContainText("1 file could not be read (cut short)");
     await expect(page.locator("#local-start-message")).toContainText("viewer program files");
-    if (process.env.SB_UITEST_LOCAL_SHOTS) await page.screenshot({ path: path.join(process.env.SB_UITEST_LOCAL_SHOTS, "local-patient-chooser.png") });
+    if (process.env.DV_UITEST_LOCAL_SHOTS) await page.screenshot({ path: path.join(process.env.DV_UITEST_LOCAL_SHOTS, "local-patient-chooser.png") });
 
     await patients.nth(0).click();
     await expect(page.locator("#local-start")).toBeHidden();
@@ -160,14 +163,14 @@ test.describe("local viewer", () => {
     await phantomThumb.click();
     await expect(page.locator(".viewport-hud .hud-title").first()).toHaveText("Series 6");
     await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
-    if (process.env.SB_UITEST_LOCAL_SHOTS) await page.screenshot({ path: path.join(process.env.SB_UITEST_LOCAL_SHOTS, "local-ct.png") });
+    if (process.env.DV_UITEST_LOCAL_SHOTS) await page.screenshot({ path: path.join(process.env.DV_UITEST_LOCAL_SHOTS, "local-ct.png") });
     // MPR on the CT: the volume is built from local files (studies.mprVolumeTexture in the WasmSource).
     await expect(page.locator("#btn-tool-mpr-toggle")).toBeVisible();
     await page.evaluate(() => viewportGrid.controllers[0].setMprView("coronal"));
     await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].mprController.active), { timeout: 30000 }).toBe(true);
     await expect.poll(() => page.evaluate(() => !viewportGrid.controllers[0].mprController.buildingVolume), { timeout: 60000 }).toBe(true);
     await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].mprController.gpuMode), { timeout: 30000 }).toBeTruthy();
-    if (process.env.SB_UITEST_LOCAL_SHOTS) await page.screenshot({ path: path.join(process.env.SB_UITEST_LOCAL_SHOTS, "local-ct-mpr.png") });
+    if (process.env.DV_UITEST_LOCAL_SHOTS) await page.screenshot({ path: path.join(process.env.DV_UITEST_LOCAL_SHOTS, "local-ct-mpr.png") });
     await page.evaluate(() => viewportGrid.controllers[0].setMprView("stack"));
 
     // The PDF instance: drawn by pdf.js in the pane.
@@ -259,7 +262,7 @@ test.describe("local viewer", () => {
     // (not the SOP UID and transfer syntax), and the next series opens as usual in the same pane.
     await thumb(4).click();
     const pane = page.locator("#viewport-grid .viewport-pane").first();
-    await expect(pane.locator(".viewer-placeholder")).toHaveText("This series is a video, which the SafeBridge Viewer can't play. The rest of the study is shown.", { timeout: 30000 });
+    await expect(pane.locator(".viewer-placeholder")).toHaveText("This series is a video, which the dcmnorm Viewer can't play. The rest of the study is shown.", { timeout: 30000 });
     await expect(pane.locator(".viewer-placeholder")).toBeVisible();
     await expect(page.locator("#status-text")).toHaveText(/^This series is a video/);
 
@@ -302,7 +305,7 @@ test.describe("local viewer", () => {
       const r = viewportGrid.controllers[0].mprController.gpuRenderer;
       return r && r._lastDraw ? r._lastDraw.method : null;
     }), { timeout: 30000 }).toBe("drawVolume");
-    if (process.env.SB_UITEST_LOCAL_SHOTS) await page.screenshot({ path: path.join(process.env.SB_UITEST_LOCAL_SHOTS, "local-ct-3d.png") });
+    if (process.env.DV_UITEST_LOCAL_SHOTS) await page.screenshot({ path: path.join(process.env.DV_UITEST_LOCAL_SHOTS, "local-ct-3d.png") });
     await page.evaluate(() => viewportGrid.controllers[0].setMprView("stack"));
 
     // The PDF.
@@ -318,7 +321,7 @@ test.describe("local viewer", () => {
     expectOnlySelf(requests);
   });
 
-  // Task 3 (the port's section 10): SafeBridge's server modules are gone, and so is their UI. The toolbar that is left
+  // Task 3 (the port's section 10): the host's server modules are gone, and so is their UI. The toolbar that is left
   // works: each of its visible, enabled buttons, clicked once with a study open, logs no console error (fixtures.js).
   test("no server-only UI", async ({ page, context, consoleErrors }) => {
     test.setTimeout(120000);

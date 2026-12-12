@@ -110,7 +110,7 @@ body.embedded-viewer .viewer-shell {
   overflow-y: auto;
 }
 
-/* HL7 report panel (SafeBridge's; not part of this viewer): a third column while open, an overlay when narrow. */
+/* HL7 report panel (not part of this viewer): a third column while open, an overlay when narrow. */
 .viewer-card-report {
   display: none;
   grid-row: 2;
@@ -133,7 +133,7 @@ body.embedded-viewer .viewer-shell {
   min-height: 0;
 }
 
-/* The built-in report editor in this column (#492 R1-07, SafeBridge's; not part of this viewer): a wider column, the
+/* The built-in report editor in this column (not part of this viewer): a wider column, the
    editor (css/report-editor.css, loaded only then) fills it and scrolls itself. */
 .viewer-shell.report-editor-on.report-open {
   grid-template-columns: 180px 1fr minmax(340px, 34vw);
@@ -154,7 +154,7 @@ body.embedded-viewer .viewer-shell {
   min-height: 0;
 }
 
-/* Save to study and its status line (#881, SafeBridge's working set; not part of this viewer). */
+/* Save to study and its status line (working set; not part of this viewer). */
 #btn-save-study .badge {
   margin-left: 4px;
   font-size: 10px;
@@ -563,7 +563,7 @@ body.embedded-viewer .viewer-shell {
   min-height: 0;
 }
 
-/* Reading bar (#385, #947): part of the patient-info bar's one row, only shown when SafeBridge's reading bar is
+/* Reading bar: part of the patient-info bar's one row, only shown when a host's reading bar is
    active (reading worklist enabled), which sets body.rb-inline. No box of its own (display: contents): its state and
    actions are flex items of #patient-info-bar, in the order identity, reading state, tools, reading actions. */
 .reading-bar { display: none; }
@@ -853,7 +853,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
 .patient-info-bar .study-completeness .meta-value { color: inherit; }
 .patient-info-bar .study-completeness.sb-sync-incomplete { color: #f0ad4e; }
 
-/* Study notes (#890, #1015, SafeBridge's; not part of this viewer): amber until the thread of the displayed study was opened;
+/* Study notes (not part of this viewer): amber until the thread of the displayed study was opened;
    muted "Notes" with no count when the study has none (a click adds the first). */
 .patient-info-bar .study-notes { align-items: center; }
 .study-notes-btn {

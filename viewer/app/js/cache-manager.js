@@ -1,7 +1,7 @@
 /**
  * The viewer's caches of image data (frames, textures, thumbnails): memory only (docs/local-viewer.md: the viewer persists no
- * study data; no OPFS, IndexedDB or service-worker copy). Ported from SafeBridge's cache-manager.js with only its memory
- * backend kept (its OPFS pools, cross-page cache coordination and browser-cache settings were for the cloud viewer).
+ * study data; no OPFS, IndexedDB or service-worker copy).
+ * Only the backend is kept (its OPFS pools, cross-page cache coordination and browser-cache settings were for the cloud viewer).
  *
  * Three pools, plain globals the viewer reads (study-store.js, viewport-controller.js, mpr-controller.js, fusion.js):
  *   opfsCache           lossy renders (frames)

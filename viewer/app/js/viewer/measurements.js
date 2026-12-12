@@ -28,7 +28,7 @@
  *
  * Report references (toReference): length/angle/Cobb -> kind "measurement", ROIs -> kind "roi", with
  *   measurement: {type: "length"|"angle"|"ellipse"|"rect"|"freehand", valueMm | value, unit, points, stats?, gsps?}
- * exactly the SBR-1 shape SafeBridge's report model validates (stats.unit "HU" for CT; gsps: the SOP Instance UID of
+ * exactly the SBR-1 shape a report model validates (stats.unit "HU" for CT; gsps: the SOP Instance UID of
  * the GSPS the record is stored in, js/viewer/measurement-save.js, cleared when it is edited). Arrows and text are
  * annotations only.
  *

@@ -514,7 +514,7 @@ function workspaceMarkerOf(inst) {
 
 // metadata -> Set of SOP Instance UIDs the viewer leaves out of the series list and thumbnails.
 function supersededSopUids(metadata) {
-  const owners = new Map(); // sop -> lower-case owner of a recognised SafeBridge object
+  const owners = new Map(); // sop -> lower-case owner of a recognised workspace object
   const marked = []; // {sop, marker}
   for (const series of (metadata && metadata.series) || []) {
     for (const inst of (series && series.instances) || []) {
@@ -892,7 +892,7 @@ function isDisplayablePresentationState(prMetadata) {
 // Standard DICOM graphic types that are literally an ordered list of points (safe to render as
 // an SVG polyline with no further interpretation). ELLIPSE (4 points: the major axis end points, then
 // the minor axis end points, PS3.3 C.10.5.1.2) is turned into a closed polygon by prEllipsePolygon -
-// SafeBridge's own measurement GSPS (#364 R3-02) write ellipse ROIs that way. CIRCLE/POINT are not
+// Measurement GSPS from other tools write ellipse ROIs that way. CIRCLE/POINT are not
 // handled: we've never seen them in the field, and getting the math wrong would draw misleading
 // shapes over a diagnostic image.
 const PR_LITERAL_POINT_GRAPHIC_TYPES = new Set(["POLYLINE", "INTERPOLATED"]);

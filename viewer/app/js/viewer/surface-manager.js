@@ -39,7 +39,7 @@
  *    window management" / "Reading station setup" - never a silent single window.
  *  - One console.info line per start with the decision (no PHI), so a report can be diagnosed.
  *  - The report window (#811, docs/multi-monitor-viewer.md "Report window (#492)"): a station with a `report`
- *    section gets the window `sb-report` (SafeBridge's report window page), opened
+ *    section gets the window `sb-report` (a host's report window page), opened
  *    (SBReadingStation.openReportWindow), re-adopted by name, blanked on pagehide, polled and closed with the
  *    secondary windows by the same rules. On adoption it gets the patient line and the owner study
  *    (setOwnerStudy), then shows; its own watchdog blanks it when this page shows another study. The editor is

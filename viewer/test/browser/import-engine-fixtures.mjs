@@ -20,7 +20,7 @@ export const EDITS_PREFIX = {
       {
         "04000550": { vr: "SQ", Value: [{ "00100020": { vr: "LO", Value: ["SYN-001"] }, "00100021": { vr: "LO" }, "00080050": { vr: "SH", Value: ["ACC1"] } }] },
         "04000562": { vr: "DT", Value: ["20261206120000"] },
-        "04000563": { vr: "LO", Value: ["SAFEBRIDGE"] },
+        "04000563": { vr: "LO", Value: ["SAFEBRIDGE"] }, // compat: SafeBridge (the creator an old object carries)
         "04000564": { vr: "LO", Value: ["OUTSIDE"] },
         "04000565": { vr: "CS", Value: ["COERCE"] },
       },

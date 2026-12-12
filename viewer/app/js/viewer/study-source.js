@@ -6,7 +6,7 @@
  * `controller.source` / `grid.source`.
  *
  * Kinds: a source is made by a factory registered for its kind. "wasm" is built in (SBStudySource.wasm,
- * js/viewer/local/wasm-source.js: local files). A host registers its own, e.g. SafeBridge's remote source from its repo:
+ * js/viewer/local/wasm-source.js: local files). A host registers its own, e.g. a remote source from its own repo:
  *   SBStudySource.register(kind, factory)   factory(opts) -> a StudySource; a later register of the same kind replaces it
  *   SBStudySource.create(kind, opts)        -> factory(opts); throws for a kind nobody registered
  *   SBStudySource.kinds()                   -> the registered kinds
@@ -73,7 +73,7 @@ function createWasmStudySource(opts) {
   return impl.createWasmSource(opts);
 }
 
-// kind -> factory(opts). "wasm" is built in; a host registers its own (SafeBridge: "remote").
+// kind -> factory(opts). "wasm" is built in; a host registers its own (e.g. "remote").
 const sbSourceFactories = new Map([["wasm", createWasmStudySource]]);
 
 function registerStudySource(kind, factory) {

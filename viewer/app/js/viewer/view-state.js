@@ -3,7 +3,7 @@
  * Pure: no DOM, no viewer globals. ViewportController.getViewState()/applyViewState() and the report adapter
  * (a report adapter) call these; the node tests exercise them directly.
  *
- * `view` (exactly the SBR-1 shape SafeBridge's report model validates):
+ * `view` (exactly the SBR-1 shape a report model validates):
  *   { window: {center, width} | null, zoom, pan: [x, y], rotation: 0|90|180|270, flipH, flipV, invert,
  *     presentationState: "<GSPS SOP UID>" | null, layout: "<cols>x<rows>",
  *     mpr: {plane, basis: [row, col, normal], origin: [x, y, z], slabMm, projection, seriesUid, vr?} | null }

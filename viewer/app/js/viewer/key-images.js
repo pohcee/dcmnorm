@@ -34,7 +34,7 @@
 
   const MAX_ITEMS = 200;
 
-  // CID 7010 (the subset 11.4 offers); kept in step with SafeBridge's shared-server KOS_TITLES (kos-create.js)
+  // CID 7010 (the subset 11.4 offers); the titles a Key Object Selection can carry
   // (api-server's reporting-workspace.test.js compares them).
   const KOS_TITLES = Object.freeze([
     { value: "113000", meaning: "Of Interest" },

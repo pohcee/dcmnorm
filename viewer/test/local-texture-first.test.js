@@ -122,7 +122,7 @@ async function loadPane({ kind = "textureFirst", mprEligible = true, overlay = f
 test("sources: only the WasmSource-style source draws stored images directly; remote and can()-less sources never", () => {
   assert.deepStrictEqual([...SB_LOCAL_ONLY_CAPABILITIES], ["textureFirst"]);
   assert.ok(!SB_SOURCE_CAPABILITIES.includes("textureFirst"));
-  // A host's remote source (test/fake-remote-source.js stands in for SafeBridge's, registered as "remote").
+  // A host's remote source (test/fake-remote-source.js stands in for it, registered as "remote").
   const remote = new FakeRemoteSource({ wsRequest() {}, on() {}, onRequestComplete() {}, cancel() {} });
   assert.strictEqual(remote.can("textureFirst"), false);
   assert.strictEqual(ss.studySourceDrawsStoredImage(remote), false);

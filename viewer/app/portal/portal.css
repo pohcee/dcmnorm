@@ -681,7 +681,7 @@ body.has-trial-banner {
   }
 }
 
-/* Report view (SafeBridge's report view; not part of this viewer), HL7 and SafeBridge reports. */
+/* Report view (not part of this viewer), HL7 and generated reports. */
 .rv-root { color: var(--text-light); }
 .rv-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
 .rv-meta { color: var(--text-muted); font-size: 12px; }
@@ -697,7 +697,7 @@ body.has-trial-banner {
 a.rd-report-open { text-decoration: none; }
 .viewer-card-report .rv-text, .viewer-card-report .rv-frame { max-height: none; height: calc(100vh - 260px); }
 .viewer-card-report .rv-text { height: auto; max-height: calc(100vh - 260px); }
-/* SafeBridge-authored reports (#492 R1-09): the canonical form read-only, reference chips, figures, stored-in-study badges. */
+/* Authored reports: the canonical form read-only, reference chips, figures, stored-in-study badges. */
 .rv-origin { font-weight: 400; }
 .rv-cosign { margin: -4px 0 8px; }
 .rv-stored { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; font-size: 12px; }
@@ -735,7 +735,7 @@ a.rd-report-open { text-decoration: none; }
 .rv-lightbox-bar { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
 .viewer-card-report .rv-doc { max-height: calc(100vh - 300px); }
 .viewer-card-report .rv-fig-half { width: 100%; }
-/* Viewer Report panel tabs (SafeBridge's report panel; not part of this viewer) and the Priors list. */
+/* Viewer Report panel tabs (not part of this viewer) and the Priors list. */
 .rp-tabs { margin-bottom: 8px; }
 .rp-tabs > li > a { padding: 4px 10px; font-size: 12px; }
 .rv-priors { margin: 0; }

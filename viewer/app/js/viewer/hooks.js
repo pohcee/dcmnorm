@@ -1,5 +1,5 @@
 // The viewer's save hooks (Task 3 of the dcmnorm Viewer port): where the viewer hands what the user made to whoever keeps it.
-// Each is a no-op until a host (SafeBridge, from its own repo) or a later phase (Phase 5: the object sinks) replaces it:
+// Each is a no-op until a host or a later phase (Phase 5: the object sinks) replaces it:
 //   SBHooks.onMeasurementsChanged(records)   js/viewer/measurement-save.js: the user's own measurements of the open study,
 //                                            as working-set records (SBMeasurementSave.workspaceRecords()), on every change
 //   SBHooks.onKeyImagesChanged(list)         js/viewer/key-images.js: the marked key images (KeyImages.items()), on every change
