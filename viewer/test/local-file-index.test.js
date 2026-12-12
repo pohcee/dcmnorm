@@ -1,7 +1,7 @@
 // Local viewer index pass (js/viewer/local/file-index.js): what a folder, a file list or an archive of local files
 // holds, by patient > study > series, from every file's own header (a DICOMDIR is only a listing). Synthetic files from
 // test/fixtures.mjs, the vendored dcmnorm-wasm loaded with initSync.
-// Run: node --test src/web/sb-website/test/local-file-index.test.js
+// Run: cd viewer && node --test test/local-file-index.test.js
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");

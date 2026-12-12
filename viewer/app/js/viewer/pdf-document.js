@@ -1,5 +1,5 @@
 /*
- * SBPdfDocument - an encapsulated PDF drawn by the viewer itself with pdf.js (vendored in js/vendor/pdfjs-<version>/,
+ * DVPdfDocument - an encapsulated PDF drawn by the viewer itself with pdf.js (vendored in js/vendor/pdfjs-<version>/,
  * Apache-2.0), page by page onto canvases in the pane's own scrolling box.
  *
  * Why not the browser's PDF viewer in an iframe (what the pane used before): that viewer takes every mouse event over
@@ -14,7 +14,7 @@
  * loads it. Fonts go into the pane's document (ownerDocument), which matters for a pane on a secondary screen
  * (viewer-surface.html): a FontFace added to the main window's document is not usable by a canvas in another window.
  *
- * Usage: const view = new SBPdfDocument.PdfView({ container, doc, win }); await view.open(bytes); view.relayout;
+ * Usage: const view = new DVPdfDocument.PdfView({ container, doc, win }); await view.open(bytes); view.relayout;
  * view.close - and open again for the next PDF. Pure helpers (pageCssSize, renderScale) are exported for tests.
  */
 (function (root) {
@@ -35,16 +35,16 @@
 
   var libraryPromise = null;
   // The patient disc viewer runs from file://, where an ES module can't be imported: its bundle sets
-  // root.SB_PDFJS_LOADER (js/viewer/local/disc-entry.js), which loads its classic-script copy of pdf.js with the worker in
+  // root.DV_PDFJS_LOADER (js/viewer/local/disc-entry.js), which loads its classic-script copy of pdf.js with the worker in
   // a blob worker, and resolves with the library. pdf.js then has no URL for its standard fonts, wasm or ICC profiles
   // (a PDF that needs them draws with the browser's fallbacks).
   // Where pdf.js finds its own files: none with the disc's loader (its files aren't on the disc).
   function assetBase() {
-    return typeof root.SB_PDFJS_LOADER === "function" ? null : BASE_URL;
+    return typeof root.DV_PDFJS_LOADER === "function" ? null : BASE_URL;
   }
 
   function loadLibrary() {
-    var loader = typeof root.SB_PDFJS_LOADER === "function" ? root.SB_PDFJS_LOADER : null;
+    var loader = typeof root.DV_PDFJS_LOADER === "function" ? root.DV_PDFJS_LOADER : null;
     if (!loader && !BASE_URL) return Promise.reject(new Error("pdf.js location unknown"));
     if (!libraryPromise) {
       libraryPromise = (loader ? Promise.resolve().then(loader) : import(BASE_URL + "pdf.min.js").then(function (lib) {
@@ -257,6 +257,6 @@
     MAX_CANVAS_PIXELS: MAX_CANVAS_PIXELS,
     PDFJS_VERSION: PDFJS_VERSION,
   };
-  root.SBPdfDocument = api;
+  root.DVPdfDocument = api;
   if (typeof module === "object" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);

@@ -1,33 +1,34 @@
 /**
  * Measurements as working copies and as GSPS (part 2, plan task R3-02; docs/diagnostic-reporting.md 10.2, 11.3,
  * section 22). No save button: every change of the user's own records is handed to the save hook,
- * SBHooks.onMeasurementsChanged(records) (js/viewer/hooks.js; a no-op until a host or a later phase wires a sink), as the
+ * DVHooks.onMeasurementsChanged(records) (js/viewer/hooks.js; a no-op until a host or a later phase wires a sink), as the
  * working-set records workspaceRecords returns. Stored as one Grayscale Softcopy Presentation State per image series by
  * whatever sink saves them. MPR records stay working copies (a GSPS cannot point at a reformatted plane).
  *
  *   - record.gsps: the GSPS SOP Instance UID the record is stored in, set from the server's answer (report references point
  *     at it, measurement.gsps); an edit clears it and the record is unsaved again.
- *   - Stored measurements of the study: "SB Measurements" presentation states the viewer's metadata lists (ContentLabel
- *     SB_MEASURE, private (0099,2010) JSON), the newest per user and image series, superseded ones left out
+ *   - Stored measurements of the study: measurement presentation states the viewer's metadata lists (ContentLabel
+ *     DV_MEASURE, or SB_MEASURE from the product this descends from (compat: SafeBridge); the record JSON is the creator's private element
+ *     (0099,xx10), found through js/viewer/private-tags.js), the newest per user and image series, superseded ones left out
  *     (study-store.js supersededSopUids). Another user's are shown read-only (record.readOnly, record.owner); the user's own
  *     come from the working set, so a delete is not brought back; own objects the working set does not know (saved before there
  *     were working sets) are adopted once. The PR thumbnail itself shows the graphics through the regular presentation state
  *     renderer; in that view the overlay hides the records it already shows.
  *
- * Global `SBMeasurementSave` (classic script, after measurements.js; utils.js hasPerm in the browser):
- *   SBMeasurementSave.init({studyUid, grid, studyStore}) | workspaceRecords | applyRecords(list) | applyStored({id: sop})
+ * Global `DVMeasurementSave` (classic script, after measurements.js; utils.js hasPerm in the browser):
+ *   DVMeasurementSave.init({studyUid, grid, studyStore}) | workspaceRecords | applyRecords(list) | applyStored({id: sop})
  *   | hydrate({me, knownSops, keepOwn, onAdopt})
  * Pure helpers (node tests, test/measurement-save.test.js): imageFacts, toRequestMeasurement, toWorkspaceRecord,
  * recordFromWorkspace, recordsFromMetadata.
  */
 (function (root, factory) {
-  if (typeof module === "object" && module.exports) module.exports = factory(require("./measurements"), require("./study-store").supersededSopUids);
-  else root.SBMeasurementSave = factory(root.SBMeasurements, root.supersededSopUids);
-})(typeof globalThis !== "undefined" ? globalThis : this, function (Measurements, supersededSopUids) {
+  if (typeof module === "object" && module.exports) module.exports = factory(require("./measurements"), require("./study-store").supersededSopUids, require("./private-tags"));
+  else root.DVMeasurementSave = factory(root.DVMeasurements, root.supersededSopUids, root.DVPrivateTags);
+})(typeof globalThis !== "undefined" ? globalThis : this, function (Measurements, supersededSopUids, PrivateTags) {
   "use strict";
 
-  const CONTENT_LABEL = "SB_MEASURE";
-  const JSON_TAG = "00992010";
+  const CONTENT_LABEL = "DV_MEASURE";
+  const CONTENT_LABELS = [CONTENT_LABEL, "SB_MEASURE"]; // the labels read; compat: SafeBridge
   const MAX_VIEW_JSON = 4000; // a larger stored view is refused by the working set's server; it only reopens the view
 
   const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
@@ -181,10 +182,8 @@
   }
 
   function parseStored(inst) {
-    if (!isObj(inst) || firstString(inst.ContentLabel) !== CONTENT_LABEL) return null;
-    const el = inst[JSON_TAG];
-    const raw = isObj(el) ? el.Value : el;
-    const text = Array.isArray(raw) ? raw[0] : raw;
+    if (!isObj(inst) || !CONTENT_LABELS.includes(firstString(inst.ContentLabel))) return null;
+    const text = PrivateTags.privateText(inst, PrivateTags.ELEMENT_RECORDS);
     if (typeof text !== "string") return null;
     try {
       const json = JSON.parse(text);
@@ -349,7 +348,7 @@
         // An edit makes a stored record unsaved again (its GSPS no longer shows it as it is).
         if (event === "update" && record.gsps) record.gsps = null;
         // The save hook (js/viewer/hooks.js): a no-op until a sink is wired.
-        if (typeof SBHooks !== "undefined" && typeof SBHooks.onMeasurementsChanged === "function") SBHooks.onMeasurementsChanged(workspaceRecords()); // eslint-disable-line no-undef
+        if (typeof DVHooks !== "undefined" && typeof DVHooks.onMeasurementsChanged === "function") DVHooks.onMeasurementsChanged(workspaceRecords()); // eslint-disable-line no-undef
       });
     }
     return true;
@@ -357,7 +356,7 @@
 
   return {
     CONTENT_LABEL,
-    JSON_TAG,
+    CONTENT_LABELS,
     imageFacts,
     toRequestMeasurement,
     toWorkspaceRecord,

@@ -32,12 +32,12 @@
  * the GSPS the record is stored in, js/viewer/measurement-save.js, cleared when it is edited). Arrows and text are
  * annotations only.
  *
- * UMD: `SBMeasurements` in the browser (load after view-state.js), CommonJS under node (pure parts are unit tested
+ * UMD: `DVMeasurements` in the browser (load after view-state.js), CommonJS under node (pure parts are unit tested
  * in test/measurements.test.js; the overlay class needs a DOM and a ViewportController).
  */
 (function (root, factory) {
   if (typeof module === "object" && module.exports) module.exports = factory(require("./view-state"), root);
-  else root.SBMeasurements = factory(root.SBViewState, root);
+  else root.DVMeasurements = factory(root.DVViewState, root);
 })(typeof globalThis !== "undefined" ? globalThis : this, function (ViewState, root) {
   "use strict";
 
@@ -1084,7 +1084,7 @@
       if (!store || !ctx) return [];
       if (ctx.mode === "2d") {
         const list = store.forImage(ctx.studyUid, ctx.sopUid, ctx.frameIndex);
-        // A presentation state shown in the pane (e.g. the "SB Measurements" GSPS a save wrote, R3-02) draws the saved
+        // A presentation state shown in the pane (e.g. the measurement GSPS a save wrote) draws the saved
         // records itself: only the ones changed since are drawn here.
         const pr = !!(this.c.selectedSeries && this.c.selectedSeries.isPresentationStateReference);
         return pr ? list.filter((r) => !r.gsps) : list;

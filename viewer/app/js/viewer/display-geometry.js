@@ -9,7 +9,7 @@
  *   rotation  - 0 | 90 | 180 | 270 degrees, clockwise on screen (CSS rotate, y down);
  *   flipH/V   - mirror before rotating.
  *
- * Transform (the same math as SBMeasurements.makeProjection, which follows applyViewerImageState's
+ * Transform (the same math as DVMeasurements.makeProjection, which follows applyViewerImageState's
  * `translate(pan) scale(zoom) rotate(rotation) scale(fx, fy)` about the pane centre over object-fit: contain):
  *   lx = (x - W/2) * fit * fx,  ly = (y - H/2) * fit * fy
  *   sx = paneW/2 + panX + zoom * (lx cos - ly sin),  sy = paneH/2 + panY + zoom * (lx sin + ly cos)
@@ -20,23 +20,23 @@
  * written flipH + flipV, rotation 0); the four transposing cases are rotation 90 or 270 alone, else rotation 90 with
  * one flip.
  *
- * Physical size (7.3/7.4): SBMeasurements.resolveCalibration, so the measurement tool and the sizing agree (PixelSpacing
+ * Physical size (7.3/7.4): DVMeasurements.resolveCalibration, so the measurement tool and the sizing agree (PixelSpacing
  * first, then ImagerPixelSpacing / EstimatedRadiographicMagnificationFactor, then ImagerPixelSpacing at the detector).
  * The CSS transform is a uniform scale, so anisotropic pixels are sized by their geometric mean spacing.
  *
  * Tissue box (7.3): tissueBoundingBox reads a small ImageData-like {width, height, data: RGBA} (the first server render
  * drawn into a canvas of at most 256 px); scaleBox turns the result into image pixels.
  *
- * UMD: `SBDisplayGeometry` in the browser (load after measurements.js), CommonJS under node
+ * UMD: `DVDisplayGeometry` in the browser (load after measurements.js), CommonJS under node
  * (test/display-geometry.test.js). Pure: no DOM.
  */
 (function (root, factory) {
   if (typeof module === "object" && module.exports) module.exports = factory(require("./measurements"));
-  else root.SBDisplayGeometry = factory(null, root);
+  else root.DVDisplayGeometry = factory(null, root);
 })(typeof globalThis !== "undefined" ? globalThis : this, function (MeasurementsModule, root) {
   "use strict";
 
-  const Measurements = () => MeasurementsModule || (root && root.SBMeasurements) || null;
+  const Measurements = () => MeasurementsModule || (root && root.DVMeasurements) || null;
 
   // ---- helpers ------------------------------------------------------------------------------------------------------
 

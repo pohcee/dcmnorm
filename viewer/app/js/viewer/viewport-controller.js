@@ -294,8 +294,8 @@ function vcDisplayAlignedSides(rule) {
 // Which side of the STORED raster (the server render is never flipped or rotated: that is CSS) holds the image edge
 // in the rule's first align direction - the tissue box's alignEdge. Null without orientation or align.
 function vcRasterAlignEdge(metadata, frameIndex, rule) {
-  if (typeof SBDisplayGeometry === "undefined" || !rule || !rule.align || !rule.align.length) return null;
-  const stored = SBDisplayGeometry.patientOrientation(metadata, frameIndex, rule.orient);
+  if (typeof DVDisplayGeometry === "undefined" || !rule || !rule.align || !rule.align.length) return null;
+  const stored = DVDisplayGeometry.patientOrientation(metadata, frameIndex, rule.orient);
   const d = String(rule.align[0] == null ? "" : rule.align[0]).trim().toUpperCase().charAt(0);
   if (!stored || !VC_OPPOSITE_DIRECTION[d]) return null;
   if (d === stored[0]) return "right";
@@ -317,11 +317,11 @@ function vcOrientVector([x, y], { rotation = 0, flipH = false, flipV = false }) 
 }
 
 // The breast (tissue) bounding box of an image in image pixels, from a server render (`{blob}` or `{url}`, a blob:
-// URL of this realm): drawn into a canvas of at most 256 px, SBDisplayGeometry.tissueBoundingBox, scaled to
+// URL of this realm): drawn into a canvas of at most 256 px, DVDisplayGeometry.tissueBoundingBox, scaled to
 // columns x rows. Never throws: any failure is null (the whole image is used).
 async function vcComputeTissueBox(source, columns, rows, alignEdge) {
   try {
-    if (typeof SBDisplayGeometry === "undefined" || typeof createImageBitmap !== "function") return null;
+    if (typeof DVDisplayGeometry === "undefined" || typeof createImageBitmap !== "function") return null;
     const blob = source.blob || (await (await fetch(source.url)).blob());
     const bitmap = await createImageBitmap(blob);
     const scale = Math.min(1, 256 / Math.max(bitmap.width, bitmap.height));
@@ -338,8 +338,8 @@ async function vcComputeTissueBox(source, columns, rows, alignEdge) {
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     ctx.drawImage(bitmap, 0, 0, width, height);
     if (typeof bitmap.close === "function") bitmap.close();
-    const box = SBDisplayGeometry.tissueBoundingBox(ctx.getImageData(0, 0, width, height), { alignEdge });
-    return box ? SBDisplayGeometry.scaleBox(box, width, height, columns, rows) : null;
+    const box = DVDisplayGeometry.tissueBoundingBox(ctx.getImageData(0, 0, width, height), { alignEdge });
+    return box ? DVDisplayGeometry.scaleBox(box, width, height, columns, rows) : null;
   } catch (error) {
     console.warn("[viewer] tissue box", error && error.message ? error.message : error);
     return null;
@@ -675,7 +675,7 @@ class ViewportController {
     // Measurements and annotations (js/viewer/measurements.js): an SVG overlay in pane pixels, records in
     // the StudyStore. Optional so a page without measurements.js still works.
     this.measurePanelOpen = false;
-    this.measureOverlay = typeof SBMeasurements !== "undefined" ? new SBMeasurements.MeasurementOverlay(this) : null;
+    this.measureOverlay = typeof DVMeasurements !== "undefined" ? new DVMeasurements.MeasurementOverlay(this) : null;
 
     this._wireEvents();
     this._resizeObserver = new this.win.ResizeObserver((entries) => {
@@ -784,7 +784,7 @@ class ViewportController {
   showReserved(message) {
     if (this.destroyed) return;
     const hadSeries = !!this.studyEntry;
-    if (this._fusion) this._fusion.onBaseSeriesChanged(); //
+    if (this._fusion) this._fusion.onBaseSeriesChanged();
     this.studyEntry = null;
     this.seriesIndex = -1;
     this.selectedSeries = null;
@@ -1984,7 +1984,7 @@ class ViewportController {
 
   // ---- Display rules (docs/hanging-screens.md section 7) ----
   // A hanging protocol pane's `display` ({orient, align, size}) becomes this pane's flip/rotation/zoom/pan through
-  // SBDisplayGeometry.computeView over the shown image's DICOM attributes, written into viewerImageState, so both
+  // DVDisplayGeometry.computeView over the shown image's DICOM attributes, written into viewerImageState, so both
   // render tiers (the <img> and the GPU canvas share applyViewerImageState's transform; a GPU upgrade landing only
   // re-applies it), the PR overlay and the measurement projection follow. Applied when the series' first image
   // shows, again when the instance/frame or the pane size changes (each image may need its own orientation; the group
@@ -2056,10 +2056,10 @@ class ViewportController {
   }
 
   // What the grid's group coordinator reads (ViewportGrid._refreshDisplay): this pane's
-  // {metadata, frameIndex, pane, rule, tissueBox} for SBDisplayGeometry.groupScale, or null unless it has a
+  // {metadata, frameIndex, pane, rule, tissueBox} for DVDisplayGeometry.groupScale, or null unless it has a
   // `size: "group"` rule and shows an image.
   getDisplayGroupInput() {
-    if (!this.displayRule || this.displayRule.size !== "group" || typeof SBDisplayGeometry === "undefined") return null;
+    if (!this.displayRule || this.displayRule.size !== "group" || typeof DVDisplayGeometry === "undefined") return null;
     const shown = this._displayImage();
     const pane = shown && this._paneCssSize();
     if (!pane) return null;
@@ -2084,16 +2084,16 @@ class ViewportController {
   // The view the rule gives for the shown image in this pane, or null.
   _computeDisplayView(shown, pane) {
     const rule = this.displayRule;
-    if (!rule || !shown || !pane || typeof SBDisplayGeometry === "undefined") return null;
+    if (!rule || !shown || !pane || typeof DVDisplayGeometry === "undefined") return null;
     const tissueBox = this._tissueBoxFor(shown.imageKey);
     let groupScale = null;
     if (rule.size === "group") {
       // Until the grid has a scale (it recomputes on the next frame), the pane's own: no "fit, then resize" jump
       // for a pane that turns out to be the group's limiting one.
       groupScale = this.displayGroupScale
-        || SBDisplayGeometry.groupScale([{ metadata: shown.metadata, frameIndex: shown.frameIndex, pane, rule, tissueBox }]);
+        || DVDisplayGeometry.groupScale([{ metadata: shown.metadata, frameIndex: shown.frameIndex, pane, rule, tissueBox }]);
     }
-    return SBDisplayGeometry.computeView({
+    return DVDisplayGeometry.computeView({
       metadata: shown.metadata,
       frameIndex: shown.frameIndex,
       pane,
@@ -2212,11 +2212,11 @@ class ViewportController {
 
   // ---- Physical scale: True size (Zoom panel) and linked zoom between physically sized panes ----
 
-  // mm per image pixel of the shown image (geometric mean, SBDisplayGeometry.physicalSize), or null.
+  // mm per image pixel of the shown image (geometric mean, DVDisplayGeometry.physicalSize), or null.
   _shownMmPerImagePx() {
-    if (typeof SBDisplayGeometry === "undefined") return null;
+    if (typeof DVDisplayGeometry === "undefined") return null;
     const shown = this._displayImage();
-    const phys = shown && SBDisplayGeometry.physicalSize(shown.metadata, shown.frameIndex);
+    const phys = shown && DVDisplayGeometry.physicalSize(shown.metadata, shown.frameIndex);
     return phys ? Math.sqrt(phys.mmPerPxRow * phys.mmPerPxCol) : null;
   }
 
@@ -2250,7 +2250,7 @@ class ViewportController {
   }
 
   _trueSizePxPerMm() {
-    const mmPerCssPx = this._screenMmPerCssPx() || (typeof SBDisplayGeometry !== "undefined" ? SBDisplayGeometry.NOMINAL_MM_PER_CSS_PX : 25.4 / 96);
+    const mmPerCssPx = this._screenMmPerCssPx() || (typeof DVDisplayGeometry !== "undefined" ? DVDisplayGeometry.NOMINAL_MM_PER_CSS_PX : 25.4 / 96);
     return 1 / mmPerCssPx;
   }
 
@@ -2274,8 +2274,8 @@ class ViewportController {
     const pane = this._paneCssSize();
     const ruleView = this._displayView;
     const sameOrientation = ruleView && state.rotation === ruleView.rotation && !!state.flipH === !!ruleView.flipH && !!state.flipV === !!ruleView.flipV;
-    if (this.displayRule && sameOrientation && typeof SBDisplayGeometry !== "undefined") {
-      const view = SBDisplayGeometry.computeView({
+    if (this.displayRule && sameOrientation && typeof DVDisplayGeometry !== "undefined") {
+      const view = DVDisplayGeometry.computeView({
         metadata: shown.metadata,
         frameIndex: shown.frameIndex,
         pane,
@@ -2386,9 +2386,9 @@ class ViewportController {
     return !!this.measureOverlay && (this.isImageSelectionActive() || !!(this.mprController && this.mprController.active));
   }
 
-  // Selects measuring tool `type` (SBMeasurements.TOOLS); selecting the active one again goes back to the default tool.
+  // Selects measuring tool `type` (DVMeasurements.TOOLS); selecting the active one again goes back to the default tool.
   toggleMeasureTool(type) {
-    if (!this.isMeasureToolAvailable() || !SBMeasurements.TOOLS[type]) return;
+    if (!this.isMeasureToolAvailable() || !DVMeasurements.TOOLS[type]) return;
     const mode = `measure-${type}`;
     this.measureOverlay.lastTool = type;
     this.setViewerToolMode(this.viewerToolMode === mode ? this.getDefaultToolMode() : mode);
@@ -2772,7 +2772,7 @@ class ViewportController {
   // ---- Report smart references (docs/diagnostic-reporting.md 10.2/10.3; R1-08) ----
   // getViewState() / applyViewState(ref) / getActiveReference() / captureSnapshot() are what the
   // report adapter builds references from and opens them with. Pure
-  // serialisation lives in view-state.js (SBViewState); nothing here runs unless reporting calls it.
+  // serialisation lives in view-state.js (DVViewState); nothing here runs unless reporting calls it.
 
   // The real (non-pseudo) seriesList entry holding `inst`, for its SeriesNumber.
   _seriesEntryForInstance(inst) {
@@ -2802,7 +2802,7 @@ class ViewportController {
         vr: this._isVolumeRendering() ? m.getVolumeState() : undefined,
       };
     }
-    return SBViewState.serializeView({
+    return DVViewState.serializeView({
       imageState: this.viewerImageState,
       fitScale: nativeInfo ? nativeInfo.fitScale : 1,
       window,
@@ -2826,9 +2826,9 @@ class ViewportController {
       const home = this._seriesEntryForInstance(inst);
       const seriesNumber = home ? home.seriesNumber : this.selectedSeries.seriesNumber;
       if (this.mprController && this.mprController.active) {
-        return SBViewState.buildReference({ kind: "series", id, label, studyUid, seriesUid: inst.seriesInstanceUID, seriesNumber, view });
+        return DVViewState.buildReference({ kind: "series", id, label, studyUid, seriesUid: inst.seriesInstanceUID, seriesNumber, view });
       }
-      return SBViewState.buildReference({
+      return DVViewState.buildReference({
         id, label, studyUid, seriesUid: inst.seriesInstanceUID, sopUid: inst.sopInstanceUID, sopClass: inst.sopClassUID,
         frameIndex: this.selectedFrameIndex, frameCount: getFrameCountForInstance(inst),
         seriesNumber, instanceNumber: inst.InstanceNumber, view,
@@ -2838,9 +2838,9 @@ class ViewportController {
     const inst = info && info.instances[Math.max(0, Math.min(this.activeContainerInstanceIndex, info.instances.length - 1))];
     const seriesNumber = this.selectedSeries.seriesNumber;
     if (!inst || !inst.sopInstanceUID || info.kind === "pr") {
-      return SBViewState.buildReference({ kind: "series", id, label, studyUid, seriesUid: this.selectedSeries.seriesInstanceUID, seriesNumber, view });
+      return DVViewState.buildReference({ kind: "series", id, label, studyUid, seriesUid: this.selectedSeries.seriesInstanceUID, seriesNumber, view });
     }
-    return SBViewState.buildReference({
+    return DVViewState.buildReference({
       kind: info.kind === "kos" ? "kos" : "instance", id, label, studyUid, seriesUid: inst.seriesInstanceUID || this.selectedSeries.seriesInstanceUID,
       sopUid: inst.sopInstanceUID, sopClass: inst.sopClassUID, seriesNumber, instanceNumber: inst.InstanceNumber, view,
     });
@@ -2852,7 +2852,7 @@ class ViewportController {
   async captureSnapshot({ maxDim = 2048 } = {}) {
     if (!this._getActiveViewportImageSource()) return null;
     const rect = this.$root.find(".viewport-area")[0].getBoundingClientRect();
-    const scale = SBViewState.snapshotScale(Math.round(rect.width), Math.round(rect.height), this.win.devicePixelRatio, maxDim);
+    const scale = DVViewState.snapshotScale(Math.round(rect.width), Math.round(rect.height), this.win.devicePixelRatio, maxDim);
     const composed = await this._composeViewportCanvas({ scale });
     if (!composed) return null;
     const blob = await new Promise((resolve) => composed.canvas.toBlob(resolve, "image/png"));
@@ -2879,7 +2879,7 @@ class ViewportController {
   async applyViewState(ref) {
     if (!ref || !this.studyEntry) return false;
     if (ref.study && ref.study !== this.studyEntry.studyInstanceUID) return false;
-    const target = SBViewState.deserializeView(ref.view, {});
+    const target = DVViewState.deserializeView(ref.view, {});
     const seriesList = this.studyEntry.seriesList;
     this._applyingLinkedUpdate = true;
     try {
@@ -2975,12 +2975,12 @@ class ViewportController {
         const shown = this.currentWindowCenter != null && this.currentWindowWidth != null
           ? { center: Number(this.currentWindowCenter), width: Number(this.currentWindowWidth) }
           : null;
-        if (SBViewState.windowDiffers(target.window, shown)) await this.updateWindowLevel(target.window.center, target.window.width);
+        if (DVViewState.windowDiffers(target.window, shown)) await this.updateWindowLevel(target.window.center, target.window.width);
       }
 
       // Last, against the pane's fit scale for what is now shown (pan is stored in image pixels).
       const nativeInfo = this.getNativeZoomInfo();
-      const restored = SBViewState.deserializeView(ref.view, { fitScale: nativeInfo ? nativeInfo.fitScale : 1 }).imageState;
+      const restored = DVViewState.deserializeView(ref.view, { fitScale: nativeInfo ? nativeInfo.fitScale : 1 }).imageState;
       this.viewerImageState = { ...this.viewerImageState, ...restored };
       this.noteReaderView();
       this.applyViewerImageState();
@@ -4229,7 +4229,7 @@ class ViewportController {
   // instanceOrderValue sort, which is also what the server was told to pack in - see
   // study-service.js's exportFrameStackTexture doc for why layer order is the client's
   // responsibility, not something re-derived independently on each side).
-  // Since a stack becomes current before its layers are uploaded: a layer counts as resident
+  // A stack becomes current before its layers are uploaded: a layer counts as resident
   // only once the renderer has it (isStackLayerUploaded). _resolveStackLayer is the same mapping
   // without that check, for a caller that waits for the layer (whenStackLayerUploaded).
   _resolveStackLayerIfResident(selected, requestFrameIndex, seriesInfo) {
@@ -4791,7 +4791,7 @@ class ViewportController {
   async _showPdfDocument(bytes) {
     const box = this.$root.find(".viewer-pdf");
     if (!this._pdfView) {
-      this._pdfView = new SBPdfDocument.PdfView({ container: box[0], doc: this.doc, win: this.win });
+      this._pdfView = new DVPdfDocument.PdfView({ container: box[0], doc: this.doc, win: this.win });
     }
     box.removeClass("viewer-pdf-failed").show();
     try {
@@ -5473,7 +5473,7 @@ class ViewportController {
     }
 
     this.seriesIndex = index;
-    if (this._fusion && this.selectedSeries !== seriesList[index]) this._fusion.onBaseSeriesChanged(); //
+    if (this._fusion && this.selectedSeries !== seriesList[index]) this._fusion.onBaseSeriesChanged();
     this.selectedSeries = seriesList[index];
     this.selectedSeriesImageIndex = 0;
     this.selectedFrameIndex = 0;

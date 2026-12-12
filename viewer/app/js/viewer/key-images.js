@@ -1,7 +1,7 @@
 /**
  * Key images (docs/diagnostic-reporting.md 11.4 and section 22): radiologists and technologists mark images (or
  * single frames of a multi-frame image) of the study; every change hands the list to the save hook,
- * SBHooks.onKeyImagesChanged(list) (js/viewer/hooks.js; a no-op until a host or a later phase wires a sink), which may store
+ * DVHooks.onKeyImagesChanged(list) (js/viewer/hooks.js; a no-op until a host or a later phase wires a sink), which may store
  * them in the study as a DICOM Key Object Selection (KOS).
  *
  *   - Mark: the star on the pane's HUD (top right, on an image), the K key (active pane, current image/frame), or
@@ -17,7 +17,7 @@
  *     header's chip (shown while there is a key image). It autosaves with the working set; the next save writes a superseding KOS.
  *   - Needs the `study.key_images` permission (hasPerm); independent of built-in reporting.
  *
- * Global `KeyImages` (classic script, needs utils.js hasPerm and view-state.js SBViewState in the browser):
+ * Global `KeyImages` (classic script, needs utils.js hasPerm and view-state.js DVViewState in the browser):
  *   KeyImages.init({config, studyUid, grid, studyStore}) -> boolean (false: no permission, nothing shown)
  *   KeyImages.toggleActive -> boolean          the K hotkey: (un)marks the active pane's image/frame
  *   KeyImages.list(studyUid?) -> ref[]           the marked ones as SBR-1 references
@@ -215,7 +215,7 @@
 
   // The save hook (js/viewer/hooks.js): a no-op until a sink is wired.
   function keyImagesChanged() {
-    if (typeof SBHooks !== "undefined" && typeof SBHooks.onKeyImagesChanged === "function") SBHooks.onKeyImagesChanged(ctx ? ctx.store.items() : []); // eslint-disable-line no-undef
+    if (typeof DVHooks !== "undefined" && typeof DVHooks.onKeyImagesChanged === "function") DVHooks.onKeyImagesChanged(ctx ? ctx.store.items() : []); // eslint-disable-line no-undef
   }
 
   function notify(event, ref) {
@@ -445,7 +445,7 @@
     const image = series && (series.instances || []).find((i) => i.kind === "image");
     if (!image) return null;
     const frames = Math.floor(Number(Array.isArray(image.numberOfFrames) ? image.numberOfFrames[0] : image.numberOfFrames)) || 1;
-    return SBViewState.buildReference({
+    return DVViewState.buildReference({
       studyUid, seriesUid: image.seriesInstanceUID || series.seriesInstanceUID, sopUid: image.sopInstanceUID, sopClass: image.sopClassUID,
       frameIndex: 0, frameCount: frames, seriesNumber: series.seriesNumber, instanceNumber: image.InstanceNumber,
     });

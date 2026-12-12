@@ -21,9 +21,9 @@
 //
 // Memory only: decoded textures live in an LRU (texture-lru.js); nothing is written to OPFS, IndexedDB or a cache.
 // A volume too large for one wasm heap (maxVolumeBytes of f32 voxels, default 1 GiB) is VOLUME_UNSUPPORTED, as render-server
-// does over SB_VOLUME_MAX_MB: the viewer then uses its frame-stack / per-image tiers.
+// does over DV_VOLUME_MAX_MB: the viewer then uses its frame-stack / per-image tiers.
 //
-// Loaded as a module script; registers globalThis.SBWasmStudySource, which SBStudySource.wasm(opts) (study-source.js) uses.
+// Loaded as a module script; registers globalThis.DVWasmStudySource, which DVStudySource.wasm(opts) (study-source.js) uses.
 
 import viewerCore from "../../vendor/viewer-core/index.js";
 import { indexFiles, summarize, studySummary, DEFAULT_MAX_IN_MEMORY_BYTES } from "./file-index.js";
@@ -33,7 +33,7 @@ import { createTextureLru } from "./texture-lru.js";
 const VC = viewerCore;
 
 // textureFirst: the files are here, so the viewer draws each stored image from its texture first and only (no
-// lossy render before it, no lossy prefetch); a remote source never has it (study-source.js SB_LOCAL_ONLY_CAPABILITIES).
+// lossy render before it, no lossy prefetch); a remote source never has it (study-source.js DV_LOCAL_ONLY_CAPABILITIES).
 export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "textureFirst"]);
 
 // The interactive actions (render-server's RenderSocket.INTERACTIVE_ACTIONS).
@@ -58,7 +58,7 @@ export const VIDEO_TRANSFER_SYNTAXES = Object.freeze(
   ])
 );
 
-// What the ready frame says about slabs (render-server's defaults, SB_STACK_SLAB_MB / SB_STACK_SLAB_MIN_MB).
+// What the ready frame says about slabs (render-server's defaults, DV_STACK_SLAB_MB / DV_STACK_SLAB_MIN_MB).
 const STACK_SLAB_MIN_STACK_BYTES = 256 * 1024 * 1024;
 const DEFAULT_MAX_VOLUME_BYTES = 1024 ** 3;
 
@@ -641,4 +641,4 @@ export function createWasmSource(opts) {
   return new WasmStudySource(opts);
 }
 
-if (typeof globalThis !== "undefined") globalThis.SBWasmStudySource = Object.freeze({ createWasmSource, WasmStudySource, LOCAL_CAPABILITIES, VIDEO_TRANSFER_SYNTAXES });
+if (typeof globalThis !== "undefined") globalThis.DVWasmStudySource = Object.freeze({ createWasmSource, WasmStudySource, LOCAL_CAPABILITIES, VIDEO_TRANSFER_SYNTAXES });

@@ -53,14 +53,14 @@ const A1 = (n) => `${"1.2.826.0.1.3680043.10.1512.1"}.${n}`;
 
 // ---- the source's surface -----------------------------------------------------------------------------------------
 
-test("SBStudySource.wasm: kind 'wasm', the local capabilities, neutral transport members, ready on index", async () => {
-  const { SBStudySource } = require("../app/js/viewer/study-source.js");
-  globalThis.SBWasmStudySource = W;
-  const source = SBStudySource.wasm({ files: files.map((f) => new F.MemFile(f.bytes, f.path)), createWorker: inProcessWorker() });
+test("DVStudySource.wasm: kind 'wasm', the local capabilities, neutral transport members, ready on index", async () => {
+  const { DVStudySource } = require("../app/js/viewer/study-source.js");
+  globalThis.DVWasmStudySource = W;
+  const source = DVStudySource.wasm({ files: files.map((f) => new F.MemFile(f.bytes, f.path)), createWorker: inProcessWorker() });
   assert.equal(source.kind, "wasm");
   for (const cap of ["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "textureFirst"]) assert.equal(source.can(cap), true, cap);
   for (const cap of ["mprReformat", "movie", "register", "warm", "server", "nonsense"]) assert.equal(source.can(cap), false, cap);
-  assert.equal(SBStudySource.can(source, "server"), false);
+  assert.equal(DVStudySource.can(source, "server"), false);
   assert.equal(source.wsReady, true);
   assert.equal(source.getAveragePingLatencyMs(), null);
   assert.deepEqual(source.pingLatencySamplesMs, []);
@@ -84,7 +84,7 @@ test("SBStudySource.wasm: kind 'wasm', the local capabilities, neutral transport
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(late, 1);
   source.close();
-  delete globalThis.SBWasmStudySource;
+  delete globalThis.DVWasmStudySource;
 });
 
 test("two patients: nothing answers until one is chosen; then only that patient's studies, the others are its priors", async () => {

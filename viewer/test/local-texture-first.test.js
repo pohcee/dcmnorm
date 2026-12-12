@@ -1,5 +1,5 @@
 "use strict";
-// Run: node --test src/web/sb-website/test/*.test.js   a source holding the study's files (the local viewer's
+// Run: cd viewer && node --test test/local-texture-first.test.js   a source holding the study's files (the local viewer's
 // WasmSource, capability `textureFirst`) has each stored image drawn from its texture as the first and only paint - no
 // lossy studies.render first, no settle upgrade after, no lossy prefetch; the render action only where the texture
 // can't be drawn. Any other source (the cloud's) keeps the lossy-first strategy unchanged.
@@ -9,7 +9,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const ss = require("../app/js/viewer/study-store.js");
-const { SB_SOURCE_CAPABILITIES, SB_LOCAL_ONLY_CAPABILITIES } = require("../app/js/viewer/study-source.js");
+const { DV_SOURCE_CAPABILITIES, DV_LOCAL_ONLY_CAPABILITIES } = require("../app/js/viewer/study-source.js");
 const { FakeRemoteSource } = require("./fake-remote-source.js");
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -23,7 +23,7 @@ const ctImage = (sop, n, extra = {}) => ({
 // (no can(): a test's fake socket). Every request is logged.
 function makeSource(kind, { renderFails = false } = {}) {
   const requests = [];
-  const caps = kind === "textureFirst" ? ["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "textureFirst"] : SB_SOURCE_CAPABILITIES;
+  const caps = kind === "textureFirst" ? ["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "textureFirst"] : DV_SOURCE_CAPABILITIES;
   let n = 0;
   const source = {
     wsReady: true,
@@ -50,6 +50,7 @@ async function loadPane({ kind = "textureFirst", mprEligible = true, overlay = f
   store.source = src.source;
   const timers = [];
   const context = vm.createContext({
+    DVPrivateTags: require("../app/js/viewer/private-tags.js"),
     console, setTimeout, clearTimeout, setImmediate, performance, Blob, Uint8Array,
     URL: { createObjectURL: () => "blob:frame", revokeObjectURL() {} },
     MprController: { isSeriesEligible: () => mprEligible },
@@ -120,8 +121,8 @@ async function loadPane({ kind = "textureFirst", mprEligible = true, overlay = f
 }
 
 test("sources: only the WasmSource-style source draws stored images directly; remote and can()-less sources never", () => {
-  assert.deepStrictEqual([...SB_LOCAL_ONLY_CAPABILITIES], ["textureFirst"]);
-  assert.ok(!SB_SOURCE_CAPABILITIES.includes("textureFirst"));
+  assert.deepStrictEqual([...DV_LOCAL_ONLY_CAPABILITIES], ["textureFirst"]);
+  assert.ok(!DV_SOURCE_CAPABILITIES.includes("textureFirst"));
   // A host's remote source (test/fake-remote-source.js stands in for it, registered as "remote").
   const remote = new FakeRemoteSource({ wsRequest() {}, on() {}, onRequestComplete() {}, cancel() {} });
   assert.strictEqual(remote.can("textureFirst"), false);

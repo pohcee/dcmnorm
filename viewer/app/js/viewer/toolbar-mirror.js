@@ -35,7 +35,7 @@
  * (test/toolbar-mirror.test.js); they only use children/parentElement/tagName/getAttribute.
  */
 class ToolbarMirror {
-  // Owner element id -> the surface slot it is cloned into (sbSurface.toolbar / sbSurface.tools).
+  // Owner element id -> the surface slot it is cloned into (dvSurface.toolbar / dvSurface.tools).
   static ROOTS = [
     { id: "patient-info-bar", slot: "toolbar" },
     { id: "viewer-tool-settings", slot: "tools" },
@@ -141,7 +141,7 @@ class ToolbarMirror {
       host.innerHTML = "";
       const clone = this.doc.importNode(owner, true);
       this._stripExcluded(clone);
-      clone.setAttribute("data-sb-mirror", "");
+      clone.setAttribute("data-dv-mirror", "");
       host.appendChild(clone);
       clone.addEventListener("click", this._onClick);
       clone.addEventListener("input", this._onInput);
@@ -268,7 +268,7 @@ class ToolbarMirror {
     }
     for (const attr of Array.from(clone.attributes)) {
       if (seen.has(attr.name) || ToolbarMirror.isLocalAttribute(attr.name)) continue;
-      if (attr.name === "data-sb-mirror" && isRoot) continue;
+      if (attr.name === "data-dv-mirror" && isRoot) continue;
       if (attr.name === "class") {
         // The owner has no class attribute at all: keep only a local "open".
         const merged = ToolbarMirror.mergeClass("", clone.classList.contains("open"));
@@ -371,8 +371,8 @@ class ToolbarMirror {
   // Any click outside a dropdown toggle closes the open menus (Bootstrap's own rule, which is not loaded here).
   _closeMenusOutside(event) {
     const t = event.target;
-    if (t && t.closest && t.closest('[data-sb-mirror] [data-toggle="dropdown"]')) return;
-    if (t && t.closest && t.closest("[data-sb-mirror] .dropdown-menu")) return; // the item's own click closes it
+    if (t && t.closest && t.closest('[data-dv-mirror] [data-toggle="dropdown"]')) return;
+    if (t && t.closest && t.closest("[data-dv-mirror] .dropdown-menu")) return; // the item's own click closes it
     this._closeMenus();
   }
 }

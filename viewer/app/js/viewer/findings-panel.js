@@ -12,19 +12,19 @@
  * The tab's label counts both: "Findings (n)". The chosen tab is remembered per browser (localStorage, best effort). The
  * Measure panel's "Show all in study" (#measure-show-all) opens the tab at the measurements.
  *
- * Global `SBFindingsPanel` (classic script, after measurements.js, view-state.js and key-images.js):
- *   SBFindingsPanel.init({config, studyUid, grid, studyStore}) -> boolean
- *   SBFindingsPanel.showTab("series" | "findings") / currentTab / showMeasurements
+ * Global `DVFindingsPanel` (classic script, after measurements.js, view-state.js and key-images.js):
+ *   DVFindingsPanel.init({config, studyUid, grid, studyStore}) -> boolean
+ *   DVFindingsPanel.showTab("series" | "findings") / currentTab / showMeasurements
  * Pure helpers (node tests): imageLabel(record), seriesHeading(info), groupMeasurements(records, seriesInfo), findingsCount,
  *   normalizeTab, TAB_KEY.
  */
 (function (root, factory) {
   if (typeof module === "object" && module.exports) module.exports = factory();
-  else root.SBFindingsPanel = factory();
+  else root.DVFindingsPanel = factory();
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
-  const TAB_KEY = "sb-viewer-sidebar-tab";
+  const TAB_KEY = "dv-viewer-sidebar-tab";
   const TABS = ["series", "findings"];
   const normalizeTab = (v) => (TABS.includes(v) ? v : "series");
 
@@ -104,7 +104,7 @@
   let ctx = null; // { studyUid, grid, studyStore, sig, timer }
   let tab = "series";
 
-  const M = () => (typeof SBMeasurements !== "undefined" ? SBMeasurements : null); // eslint-disable-line no-undef
+  const M = () => (typeof DVMeasurements !== "undefined" ? DVMeasurements : null); // eslint-disable-line no-undef
   const KI = () => (typeof KeyImages !== "undefined" && KeyImages.isActive && KeyImages.isActive() ? KeyImages : null); // eslint-disable-line no-undef
   const VR = () => (typeof ViewerReporting !== "undefined" ? ViewerReporting : null); // eslint-disable-line no-undef
   const status = (text) => {
@@ -278,7 +278,7 @@
       if (index < 0) index = list.findIndex((x) => x.seriesInstanceUID === r.seriesUid);
       await ctx.grid.activateSeriesInPane(ctx.grid.activeIndex, r.studyUid, Math.max(0, index));
     }
-    const ref = SBViewState.buildReference({ // eslint-disable-line no-undef
+    const ref = DVViewState.buildReference({ // eslint-disable-line no-undef
       studyUid: r.studyUid,
       seriesUid: r.seriesUid,
       sopUid: r.space === "patient" ? undefined : r.sopUid,

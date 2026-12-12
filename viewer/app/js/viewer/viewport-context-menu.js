@@ -596,7 +596,7 @@
     const doc = ownerDoc || root.document;
     const controls = {};
     Object.keys(CONTROLS).forEach((id) => { controls[id] = readControl(doc, CONTROLS[id]); });
-    const M = root.SBMeasurements;
+    const M = root.DVMeasurements;
     const mode = typeof controller.viewerToolMode === "string" && controller.viewerToolMode.startsWith("measure-") ? controller.viewerToolMode.slice(8) : null;
     let keyImage = null;
     if (typeof root.KeyImages !== "undefined" && root.KeyImages.isActive()) {

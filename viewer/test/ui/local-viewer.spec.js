@@ -25,7 +25,7 @@ const folder = (name) => path.join(tmp, name);
 test.beforeAll(async () => {
   const F = await import(path.join(TEST_DIR, "fixtures.mjs"));
   const wasm = await F.loadWasm();
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sb-local-viewer-"));
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dv-local-viewer-"));
   const write = (name, files) => {
     for (const f of files) {
       const out = path.join(tmp, name, f.path);
@@ -51,25 +51,25 @@ async function openLocal(page, context) {
   return requests;
 }
 
-// Every request the viewer makes of its WasmSource, logged as `window.__sbSourceRequests` ({action, priority}):
-// the module registers globalThis.SBWasmStudySource once, and its class's wsRequest is wrapped as it does.
+// Every request the viewer makes of its WasmSource, logged as `window.__dvSourceRequests` ({action, priority}):
+// the module registers globalThis.DVWasmStudySource once, and its class's wsRequest is wrapped as it does.
 async function logSourceRequests(page) {
   await page.addInitScript(() => {
-    window.__sbSourceRequests = [];
+    window.__dvSourceRequests = [];
     let registered;
-    Object.defineProperty(globalThis, "SBWasmStudySource", {
+    Object.defineProperty(globalThis, "DVWasmStudySource", {
       configurable: true,
       get: () => registered,
       set: (value) => {
         registered = value;
         const proto = value && value.WasmStudySource && value.WasmStudySource.prototype;
-        if (!proto || proto.__sbLogged) return;
+        if (!proto || proto.__dvLogged) return;
         const wsRequest = proto.wsRequest;
         proto.wsRequest = function (action, payload, opts) {
-          window.__sbSourceRequests.push({ action, priority: (payload && payload.priority) || null });
+          window.__dvSourceRequests.push({ action, priority: (payload && payload.priority) || null });
           return wsRequest.call(this, action, payload, opts);
         };
-        proto.__sbLogged = true;
+        proto.__dvLogged = true;
       },
     });
   });
@@ -105,7 +105,7 @@ test.describe("local viewer", () => {
     // No portal navigation, no sign-in.
     await expect(page.locator("#nav-studies-link")).toHaveCount(0);
     await expect(page.locator("#perform-logout")).toHaveCount(0);
-    expect(await page.evaluate(() => window.SB_MODE)).toBe("local");
+    expect(await page.evaluate(() => window.DV_MODE)).toBe("local");
     // No server code at all: no API or render-server host, no request helper, no render socket.
     expect(await page.evaluate(() => ["getApiHost", "getRenderWsHost", "request", "RenderSocket"].filter((name) => name in window))).toEqual([]);
     // Memory-only caches: no OPFS / IndexedDB pool.
@@ -139,6 +139,20 @@ test.describe("local viewer", () => {
     await expect(page.locator("#studies-accordion")).not.toContainText("CT HEAD SYNTHETIC");
     await expect(page.locator("#local-files-status")).toHaveText("1 file unreadable");
     expectOnlySelf(requests);
+  });
+
+  test("a protocol an earlier build kept under the old localStorage prefix is listed in the protocol menu", async ({ page, context, consoleErrors }) => {
+    consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|video \(1\.2\.840\.10008\.1\.2\.4\.100\)/);
+    const protocol = { id: "p-old", name: "Carried over", scope: "personal", enabled: true, auto: false, match: {}, layout: "1x1", link: false, panes: [{}], version: 1, order: null };
+    await page.addInitScript((text) => {
+      if (!localStorage.getItem("dv-migrated-v1")) localStorage.setItem("sb-hanging-protocols:local", text); // compat: SafeBridge
+    }, JSON.stringify([protocol]));
+    await openLocal(page, context);
+    await page.locator("#local-input-folder").setInputFiles(folder("alpha"));
+    await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
+    await page.locator("#btn-protocol-select .dropdown-toggle").click();
+    await expect(page.locator("#protocol-select-menu")).toContainText("Carried over");
+    expect(await page.evaluate(() => [localStorage.getItem("dv-migrated-v1"), JSON.parse(localStorage.getItem("dv-hanging-protocols:local")).map((p) => p.name)])).toEqual(["1", ["Carried over"]]);
   });
 
   test("one patient opens directly: thumbnails, the first series renders, the PDF shows, MPR on the CT; server features absent", async ({ page, context, consoleErrors }) => {
@@ -207,8 +221,8 @@ test.describe("local viewer", () => {
     // Every text the pane's quality badge shows from the phantom's click on.
     await page.evaluate(() => {
       const badge = document.querySelector("#viewport-grid .viewport-pane .hud-quality");
-      window.__sbHudTexts = [];
-      new MutationObserver(() => window.__sbHudTexts.push(badge.textContent)).observe(badge, { childList: true, characterData: true, subtree: true });
+      window.__dvHudTexts = [];
+      new MutationObserver(() => window.__dvHudTexts.push(badge.textContent)).observe(badge, { childList: true, characterData: true, subtree: true });
     });
     await phantomThumb.click();
     await expect(page.locator(".viewport-hud .hud-title").first()).toHaveText("Series 6");
@@ -222,10 +236,10 @@ test.describe("local viewer", () => {
     await expect(pane.locator(".hud-quality")).toHaveText(/^LOSSLESS$/);
     await expect(pane.locator(".viewer-image")).toBeHidden();
 
-    const hud = await page.evaluate(() => window.__sbHudTexts.filter(Boolean));
+    const hud = await page.evaluate(() => window.__dvHudTexts.filter(Boolean));
     expect(hud.length).toBeGreaterThan(0);
     expect(hud.filter((text) => /lossy/i.test(text)), "lossy HUD states").toEqual([]);
-    const log = await page.evaluate(() => window.__sbSourceRequests);
+    const log = await page.evaluate(() => window.__dvSourceRequests);
     // The panes' textures came from the source (the request log works) ...
     expect(log.some((r) => r.action === "studies.imageTexture" || r.action === "studies.mprVolumeTexture")).toBe(true);
     // ... and not one lossy render: no pane render (interactive) and no lossy prefetch, over the open and the scrolling.
@@ -331,7 +345,7 @@ test.describe("local viewer", () => {
     for (const gone of ["#reading-bar", "#report-panel", "#rb-account", "#rb-account-logout", "#userProfileModal", "#btn-report-toggle", "#btn-save-study"]) {
       await expect(page.locator(gone), gone).toHaveCount(0);
     }
-    expect(await page.evaluate(() => ["SBReading", "SBReadingStation", "ReadingBar", "ReportPanel", "ViewerReporting", "SBStudyNotes", "SBStudyWorkspace", "ViewerMetrics", "SBViewerWarm", "SBSourceSync", "SBAssetVersion"].filter((name) => name in window))).toEqual([]);
+    expect(await page.evaluate(() => ["DVReading", "DVReadingStation", "ReadingBar", "ReportPanel", "ViewerReporting", "DVStudyNotes", "DVStudyWorkspace", "ViewerMetrics", "DVViewerWarm", "DVSourceSync", "DVAssetVersion"].filter((name) => name in window))).toEqual([]);
 
     await page.locator("#local-input-folder").setInputFiles(folder("alpha"));
     await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });

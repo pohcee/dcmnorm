@@ -1,6 +1,6 @@
 "use strict";
 // A StudySource that stands in for a host's remote one (a host's remote StudySource, which it registers with
-// SBStudySource.register("remote", factory) from its own repo). It has a remote source's capabilities and never
+// DVStudySource.register("remote", factory) from its own repo). It has a remote source's capabilities and never
 // `textureFirst`, so the viewer takes the capability-gated remote paths with it. test/seam.test.js drives two of them:
 // lossy-first (a pane asks studies.render before studies.imageTexture) and MPR painted by studies.mprReformat (with
 // mprVolumeTexture left out). `movie` is answered here but no test drives Save Movie. `warm` is a host-provided capability
@@ -12,7 +12,7 @@
 // REMOTE_UNSUPPORTED_ACTION). Every action asked is recorded in `asked` ({action, payload}), in order.
 //
 //   new FakeRemoteSource(inner, { without?: string[] })   without: capabilities to leave out (e.g. "mprVolumeTexture")
-//   createFakeRemoteSource({ inner, without })            the same, shaped as an SBStudySource factory
+//   createFakeRemoteSource({ inner, without })            the same, shaped as an DVStudySource factory
 
 const REMOTE_CAPABILITIES = Object.freeze([
   "metadata",

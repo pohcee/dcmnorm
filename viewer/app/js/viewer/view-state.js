@@ -15,11 +15,11 @@
  *   pan   - displayed-image pixels (the pane's CSS pan divided by the fit scale), so it scales with the pane;
  *   basis/origin - patient LPS millimetres (MprController's rowDir/colDir/origin), normal = row x col.
  *
- * Classic script (global `SBViewState`) in the browser, CommonJS under node.
+ * Classic script (global `DVViewState`) in the browser, CommonJS under node.
  */
 (function (root, factory) {
   if (typeof module === "object" && module.exports) module.exports = factory();
-  else root.SBViewState = factory();
+  else root.DVViewState = factory();
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 

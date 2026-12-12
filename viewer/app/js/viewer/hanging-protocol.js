@@ -227,7 +227,7 @@ function hpIsStack(series) {
   return !!(series && series.parallelStack) && HP_STACK_MODALITIES.has(hpText(series.modality).toUpperCase());
 }
 
-// The rule. -> a NEW array of indexes into seriesList: diagnostic first (CT/MR/PT parallel stacks by image count,
+// Ranks a study's series: -> a NEW array of indexes into seriesList: diagnostic first (CT/MR/PT parallel stacks by image count,
 // largest first; then the other diagnostic series in list order), then the rest in list order. Every index appears, so
 // index 0 of the result is openable whenever the list is not empty, even when nothing in the study is diagnostic.
 function rankDiagnosticSeries(seriesList) {
@@ -754,8 +754,8 @@ function hpEffectivePanes(protocol, paneCount, priorsLast) {
 //   - Nothing at all hung although the study has series (only a KOS, say): the first pane opens its first ranked series.
 //
 // Options:
-//   priorsLast: true moves prior and pending assignments to the end of the array, after empty ones (the reading station
-//     before filled the primary window from the front and secondary screens from the back). fitToStation places
+//   priorsLast: true moves prior and pending assignments to the end of the array, after empty ones (a reading station
+//     filled the primary window from the front and secondary screens from the back before it laid panes out by screen). fitToStation places
 //     panes by screen instead; kept for compatibility.
 //   activeSeriesIndex: the series a pane marked `active` shows (Compare to prior); without it, that pane ranks as usual.
 function planHanging({ protocol, current, prior, paneCount, priorsLast = false, activeSeriesIndex = null }) {

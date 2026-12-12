@@ -4,7 +4,7 @@
 //
 // One entry point: startViewer(source). The local shell (js/viewer/local/local-shell.js) opens the user's files into a
 // WasmSource, says which study to open, and calls it. A host can call it with its own StudySource
-// (SBStudySource.create("remote", ...), study-source.js) after setting the study with openStudyUid. The client config is
+// (DVStudySource.create("remote", ...), study-source.js) after setting the study with openStudyUid. The client config is
 // VIEWER_CLIENT_CONFIG (view only) unless the host sets its own; the priors are the source's other studies of the open
 // patient (source.studies()); the caches are memory only (js/cache-manager.js). What a source cannot do is off by its
 // capabilities.
@@ -229,10 +229,10 @@ function sourceRelatedStudies(source) {
   }));
 }
 
-// A reading station host (window.SBReadingStation: not part of this viewer): SurfaceManager.decide for this
+// A reading station host (window.DVReadingStation: not part of this viewer): SurfaceManager.decide for this
 // window, or null (no station, not the primary window, or it took longer than 2 s).
 function viewerStationDecision() {
-  const station = window.SBReadingStation;
+  const station = window.DVReadingStation;
   if (typeof SurfaceManager === "undefined" || !station || window.name !== station.PRIMARY_WINDOW) return Promise.resolve(null);
   return Promise.race([
     SurfaceManager.decide(station, window).catch(() => null),
@@ -242,7 +242,7 @@ function viewerStationDecision() {
 
 // Panes on the reading station's secondary screens (js/viewer/surface-manager.js): only with a station host.
 function startSurfaces(entry, related, decision) {
-  if (typeof SurfaceManager === "undefined" || !window.SBReadingStation) return;
+  if (typeof SurfaceManager === "undefined" || !window.DVReadingStation) return;
   try {
     surfaceManager = new SurfaceManager({
       grid: viewportGrid,
@@ -291,7 +291,7 @@ $(document).ready(function () {
   showLocalSourceStatus();
   // The shell opens files into a WasmSource and resolves once a study is chosen; the viewer is built only then (it reads
   // through that source).
-  SBLocalShell.start({ setStatus: setStatusText })
+  DVLocalShell.start({ setStatus: setStatusText })
     .then(({ source, studyUid }) => {
       openStudyUid = studyUid;
       startViewer(source);
@@ -312,13 +312,13 @@ function initStudyTools() {
   }
   // The sidebar's Findings tab: key images (above) and every measurement of the study.
   try {
-    if (window.SBFindingsPanel) SBFindingsPanel.init({ config: clientConfig, studyUid: getStudyUid(), grid: viewportGrid, studyStore });
+    if (window.DVFindingsPanel) DVFindingsPanel.init({ config: clientConfig, studyUid: getStudyUid(), grid: viewportGrid, studyStore });
   } catch (error) {
     console.error("Error initializing the findings panel:", error);
   }
   // Measurements as working copies: every change goes to the save hook (js/viewer/hooks.js).
   try {
-    if (window.SBMeasurementSave && clientConfig) SBMeasurementSave.init({ studyUid: getStudyUid(), grid: viewportGrid, studyStore });
+    if (window.DVMeasurementSave && clientConfig) DVMeasurementSave.init({ studyUid: getStudyUid(), grid: viewportGrid, studyStore });
   } catch (error) {
     console.error("Error initializing the measurement save hook:", error);
   }
@@ -356,7 +356,7 @@ function startViewer(source) {
     seriesPanel,
   });
   // Built-in protocols + the user's own in localStorage.
-  const hangingStore = SBHangingProtocols.createStore();
+  const hangingStore = DVHangingProtocols.createStore();
   hangingController = new HangingController({
     grid: viewportGrid,
     studyStore,
@@ -364,8 +364,8 @@ function startViewer(source) {
     setStatus: setStatusText,
     getSurfaceManager: () => surfaceManager,
     $menu: $("#protocol-select-menu"),
-    onSave: () => SBHangingDialogs.openSave({ store: hangingStore, controller: hangingController, canOrg: hasPerm("viewer.protocols_org", clientConfig), setStatus: setStatusText }),
-    onManage: () => SBHangingDialogs.openManage({ store: hangingStore }),
+    onSave: () => DVHangingDialogs.openSave({ store: hangingStore, controller: hangingController, canOrg: hasPerm("viewer.protocols_org", clientConfig), setStatus: setStatusText }),
+    onManage: () => DVHangingDialogs.openManage({ store: hangingStore }),
   });
   initStudyTools();
 

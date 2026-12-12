@@ -1,10 +1,10 @@
 // The installed local viewer's service worker (docs/local-viewer.md section 5). A TEMPLATE: scripts/build-local-viewer.mjs
 // writes dist/local-viewer/sw.js from it with BUILD (the app files' content hash) and PRECACHE (exactly the build's own
 // files, relative to this script) filled in. The page registers it only when the build has set
-// <meta name="sb-service-worker"> (js/viewer/local/local-shell.js), so this template is never registered.
+// <meta name="dv-service-worker"> (js/viewer/local/local-shell.js), so this template is never registered.
 //
-//   install   precache every file of the build (bypassing the HTTP cache) into the cache "sb-local-viewer-<BUILD>"
-//   activate  delete every other "sb-local-viewer-*" cache (older builds), take control of the open page
+//   install   precache every file of the build (bypassing the HTTP cache) into the cache "dv-local-viewer-<BUILD>"
+//   activate  delete every other "dv-local-viewer-*" cache (older builds), take control of the open page
 //   fetch     a GET of a precached URL (a navigation to the app's root or index.html is index.html): from the cache, else
 //             the network. Anything else goes to the network untouched and is never stored: no study data, no other
 //             origin, nothing the app did not ship.
@@ -13,10 +13,10 @@
 // it applies on the next launch with a network connection.
 "use strict";
 
-const BUILD = "__SB_BUILD__";
-const PRECACHE = [/* __SB_PRECACHE__ */];
+const BUILD = "__DV_BUILD__";
+const PRECACHE = [/* __DV_PRECACHE__ */];
 
-const PREFIX = "sb-local-viewer-";
+const PREFIX = "dv-local-viewer-";
 const CACHE = PREFIX + BUILD;
 const URLS = PRECACHE.map((p) => new URL(p, self.location.href).href);
 const KNOWN = new Set(URLS);

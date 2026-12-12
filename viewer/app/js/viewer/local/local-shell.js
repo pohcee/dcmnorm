@@ -1,9 +1,9 @@
 // The local viewer's shell (docs/local-viewer.md section 4): the start screen, the pickers and drop zone, the patient
-// chooser and the summary of what was not read. local/index.html only (window.SB_MODE === "local"); viewer-main.js calls
-// SBLocalShell.start() and builds the viewer over the source it resolves with.
+// chooser and the summary of what was not read. local/index.html only (window.DV_MODE === "local"); viewer-main.js calls
+// DVLocalShell.start() and builds the viewer over the source it resolves with.
 //
-//   SBLocalShell.start({ setStatus }) -> Promise<{ source, studyUid }>
-//     source: SBStudySource.wasm over the files the user opened (js/viewer/local/wasm-source.js, a module script the page
+//   DVLocalShell.start({ setStatus }) -> Promise<{ source, studyUid }>
+//     source: DVStudySource.wasm over the files the user opened (js/viewer/local/wasm-source.js, a module script the page
 //     loads first), with its patient chosen; studyUid: that patient's newest study (the others are its priors).
 //
 // Opening: "Open folder or disc..." (showDirectoryPicker where present, else <input webkitdirectory>), "Open files..."
@@ -17,10 +17,10 @@
 // The installed app (docs/local-viewer.md section 5): files the operating system opens with it (the manifest's
 // file_handlers: .dcm, .zip) arrive through window.launchQueue and open exactly like "Open files...". The service worker
 // (local/sw.js, built by scripts/build-local-viewer.mjs) is registered when the page names it in
-// <meta name="sb-service-worker" content="sw.js">: only the built app does; local/index.html in git leaves it empty.
+// <meta name="dv-service-worker" content="sw.js">: only the built app does; local/index.html in git leaves it empty.
 //
 // The patient disc (owner's request 2026-12-07): a disc built by render-server carries VIEWER/DISC.JS, which sets
-// window.SB_DISC_CONTENT = {v: 1, discId, fileSetId, volumeId, studies: [{key, date, description, modalities}]}. With it
+// window.DV_DISC_CONTENT = {v: 1, discId, fileSetId, volumeId, studies: [{key, date, description, modalities}]}. With it
 // the start screen says what the disc holds and which drive to choose ("Choose drive D: (dcmnorm images)", the drive
 // from the page's own file:// address), and a chosen folder that isn't this disc is refused before anything is read:
 // its DICOMDIR's File-set ID (or its VIEWER/DISC.JS's discId) must be this disc's. A folder with neither (a sub-folder
@@ -72,9 +72,9 @@
       out.push(plural(unreadable.length, "file") + " could not be read (" + Object.keys(why).join(", ") + ")");
     }
     var by = (ready && ready.skipped && ready.skipped.byKind) || {};
-    // The patient disc viewer (window.SB_DISC) is picked with the disc it is on: its own files (INDEX.HTM, VIEWER/,
+    // The patient disc viewer (window.DV_DISC) is picked with the disc it is on: its own files (INDEX.HTM, VIEWER/,
     // README.TXT) are always there and not worth a word.
-    var own = root.SB_DISC ? { viewer: true, other: true } : {};
+    var own = root.DV_DISC ? { viewer: true, other: true } : {};
     var parts = Object.keys(by).filter(function (k) { return by[k] > 0 && k !== "dicomdir" && !own[k]; }).map(function (k) { return by[k] + " " + (SKIPPED[k] ? SKIPPED[k][by[k] === 1 ? 0 : 1] : k); });
     if (parts.length) out.push("not DICOM, skipped: " + parts.join(", "));
     var conflict = ((ready && ready.warnings) || []).filter(function (w) { return w.code === "study_patient_conflict"; })[0];
@@ -94,7 +94,7 @@
   // AUTORUN.INF's label (scripts/build-disc-viewer.mjs, local/disc/AUTORUN.INF): what Windows Explorer names the drive.
   var DISC_LABEL = "dcmnorm images";
 
-  // window.SB_DISC_CONTENT if it is one, else null.
+  // window.DV_DISC_CONTENT if it is one, else null.
   function discContent(value) {
     if (!value || typeof value !== "object" || value.v !== 1) return null;
     if (typeof value.discId !== "string" || typeof value.fileSetId !== "string" || !Array.isArray(value.studies)) return null;
@@ -156,7 +156,7 @@
   }
 
   function discIdOfScript(text) {
-    var m = /window\.SB_DISC_CONTENT = (\{[^\r\n]*\});/.exec(String(text || ""));
+    var m = /window\.DV_DISC_CONTENT = (\{[^\r\n]*\});/.exec(String(text || ""));
     if (!m) return null;
     try {
       var c = discContent(JSON.parse(m[1]));
@@ -312,10 +312,10 @@
     return true;
   }
 
-  // Registers the built app's service worker (the <meta name="sb-service-worker"> the build fills in), scoped to the
+  // Registers the built app's service worker (the <meta name="dv-service-worker"> the build fills in), scoped to the
   // page's folder. null when the page names none or the browser has no service workers.
   function registerServiceWorker(doc, nav) {
-    var meta = doc && doc.querySelector('meta[name="sb-service-worker"]');
+    var meta = doc && doc.querySelector('meta[name="dv-service-worker"]');
     var src = meta && meta.getAttribute("content");
     if (!src || !nav || !nav.serviceWorker || typeof nav.serviceWorker.register !== "function") return null;
     return nav.serviceWorker.register(new URL(src, doc.baseURI).href, { scope: "./" }).catch(function (err) {
@@ -331,7 +331,7 @@
     var busy = false;
     var current = null;
     // The patient disc this page is on (VIEWER/DISC.JS), and where it is.
-    var disc = discContent(root.SB_DISC_CONTENT);
+    var disc = discContent(root.DV_DISC_CONTENT);
     var discWhere = disc ? discLocation(root.location && root.location.href) : null;
 
     return new Promise(function (resolve) {
@@ -432,7 +432,7 @@
         try {
           var sourceOpts = { files: input.files };
           if (input.paths) sourceOpts.paths = input.paths;
-          source = SBStudySource.wasm(sourceOpts);
+          source = DVStudySource.wasm(sourceOpts);
         } catch (error) {
           fail(error);
           return;
@@ -493,7 +493,7 @@
       $id("local-btn-folder").addEventListener("click", function () {
         if (typeof root.showDirectoryPicker === "function" && !directoryPickerRefused) {
           // A disc's own id: the picker reopens where the last disc was chosen (Chromium keeps one place per id).
-          root.showDirectoryPicker({ id: disc ? "sb-disc" : "sb-local-viewer", mode: "read" }).then(function (handle) {
+          root.showDirectoryPicker({ id: disc ? "dv-disc" : "dv-local-viewer", mode: "read" }).then(function (handle) {
             begin({ files: handle });
           }, function (err) {
             if (err && err.name === "AbortError") return; // closed the picker
@@ -512,7 +512,7 @@
       $id("local-btn-files").addEventListener("click", function () {
         if (typeof root.showOpenFilePicker === "function") {
           root.showOpenFilePicker({
-            id: "sb-local-viewer",
+            id: "dv-local-viewer",
             multiple: true,
             excludeAcceptAllOption: false,
             types: [{ description: "DICOM files and archives", accept: { "application/dicom": [".dcm"], "application/zip": [".zip"], "application/gzip": [".tgz", ".gz"], "application/x-tar": [".tar"] } }],
@@ -624,6 +624,6 @@
     registerServiceWorker: registerServiceWorker,
     disc: { DISC_LABEL: DISC_LABEL, content: discContent, location: discLocation, prompt: discPrompt, holds: discHolds, readFileSetId: readFileSetId, discIdOfScript: discIdOfScript, checkChoice: checkDiscChoice, checkStudies: checkDiscStudies, studyKey: studyKey },
   };
-  root.SBLocalShell = api;
+  root.DVLocalShell = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);

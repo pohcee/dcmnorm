@@ -5,13 +5,14 @@
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none'" />
   <script src="local-mode.js"></script>
+  <script src="../js/viewer/storage-migrate.js"></script>
   <script src="../js/viewer/branding.js"></script>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>dcmnorm Viewer</title>
   <!-- The installed app: its manifest, and the service worker a build names here (js/viewer/local/local-shell.js registers
        it; empty in git, so this page registers none). -->
   <link rel="manifest" href="manifest.webmanifest" />
-  <meta name="sb-service-worker" content="" />
+  <meta name="dv-service-worker" content="" />
 
   <link rel="icon" href="../img/dv-mark.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="vendor/bootstrap-3.3.6/css/bootstrap.min.css"
@@ -576,6 +577,7 @@
   <script src="../js/html-escape.js"></script>
   <script src="../js/utils.js"></script>
   <script src="../js/cache-manager.js" defer></script>
+  <script src="../js/viewer/private-tags.js"></script>
   <script src="../js/viewer/study-source.js"></script>
   <script src="../js/viewer/gpu-volume-renderer.js"></script>
   <script src="../js/viewer/gpu-fusion.js"></script>
@@ -615,7 +617,7 @@
   <script src="../js/viewer/hanging-controller.js"></script>
 
   <!-- Local mode: the WasmSource (an ES module: its decode workers are module workers; registers
-       globalThis.SBWasmStudySource, which SBStudySource.wasm uses) and the shell that opens the files. -->
+       globalThis.DVWasmStudySource, which DVStudySource.wasm uses) and the shell that opens the files. -->
   <script type="module" src="../js/viewer/local/wasm-source.js"></script>
   <script src="../js/viewer/local/local-shell.js"></script>
   <script src="../js/viewer/viewer-main.js"></script>

@@ -254,7 +254,7 @@ export function makeViewerFixtures(wasm, { patient } = {}) {
 }
 
 /**
- * A patient disc's DICOM part, laid out as writes it (docs/patient-disc.md D6): patient SYN-A's DICOM files of
+ * A patient disc's DICOM part, laid out as a disc writer lays it out (docs/patient-disc.md D6): patient SYN-A's DICOM files of
  * makeViewerFixtures (both studies: CTs, MR, US, the MPEG-2 video as received, the PDF, the CT phantom) at
  * `DICOM/ST000001/SE000001/IM000001` (counters in study, series, instance order) and a DICOMDIR listing every one of them
  * (Referenced File IDs, a listing only: no record offsets). Paths are relative to the disc's root.
@@ -276,7 +276,7 @@ export function makeDiscFixtures(wasm) {
     });
   });
   const dicomdir = doc([
-    el(0x00041130, "CS", "SBTESTDISC"),
+    el(0x00041130, "CS", "DVTESTDISC"),
     el(0x00041220, "SQ", records),
     el(0x00080016, "UI", "1.2.840.10008.1.3.10"),
     el(0x00080018, "UI", `${STUDY_A1}.998`),

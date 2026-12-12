@@ -6,7 +6,7 @@ body {
   padding-bottom: 30px;
 }
 
-/* Chrome-less viewer: a reading station's primary viewer window (SBReadingStation.isChromeless)
+/* Chrome-less viewer: a reading station's primary viewer window (DVReadingStation.isChromeless)
    gets .embedded-viewer plus .station-viewer: its worklist, logout and org live in the main window,
    so the portal navbar is hidden and the patient-info/tools bar is its top row (no banner;
    the secondary screens mirror that row). Toggled by js/viewer/viewer-chrome.js at the top of <body>,
@@ -851,7 +851,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
 /* Receiving / retrieving / incomplete: see renderStudyCompleteness. */
 .patient-info-bar .study-completeness { align-items: center; color: var(--text-muted); }
 .patient-info-bar .study-completeness .meta-value { color: inherit; }
-.patient-info-bar .study-completeness.sb-sync-incomplete { color: #f0ad4e; }
+.patient-info-bar .study-completeness.dv-sync-incomplete { color: #f0ad4e; }
 
 /* Study notes (not part of this viewer): amber until the thread of the displayed study was opened;
    muted "Notes" with no count when the study has none (a click adds the first). */
@@ -1930,7 +1930,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
 
 /* Measurements (js/viewer/measurements.js): drawn in the pane's own CSS pixels (never CSS-transformed -
    ViewportController re-projects them on every view change, so text stays upright); colours are attributes set
-   from SBMeasurements.STYLE, shared with the snapshot canvas. Below the HUD (z-index 6). */
+   from DVMeasurements.STYLE, shared with the snapshot canvas. Below the HUD (z-index 6). */
 .viewer-measurements {
   position: absolute;
   top: 0;

@@ -1,7 +1,7 @@
 "use strict";
 // The StudySource seam (docs/superpowers/specs/2026-12-11-browser-viewer-design.md sections 5.1 and 13): the viewer keeps
 // the source contract and its capability-gated remote paths, so a host can register a remote source
-// (SBStudySource.register("remote", factory)) from its own repo. test/fake-remote-source.js is such a source, over the
+// (DVStudySource.register("remote", factory)) from its own repo. test/fake-remote-source.js is such a source, over the
 // local files' WasmStudySource: with it (no `textureFirst`) a pane renders first and fetches the lossless texture after,
 // and MPR is painted by studies.mprReformat; with the WasmSource itself, the texture comes first and no render.
 const test = require("node:test");
@@ -10,7 +10,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const ss = require("../app/js/viewer/study-store.js");
-const { SBStudySource } = require("../app/js/viewer/study-source.js");
+const { DVStudySource } = require("../app/js/viewer/study-source.js");
 const { FakeRemoteSource, createFakeRemoteSource, REMOTE_CAPABILITIES } = require("./fake-remote-source.js");
 
 const LOCAL = path.join(__dirname, "../app/js/viewer/local");
@@ -24,7 +24,7 @@ test.before(async () => {
   Worker = await import(path.join(LOCAL, "decode-worker.js"));
   wasm = await F.loadWasm();
   files = F.makeViewerFixtures(wasm, { patient: "A" });
-  globalThis.SBWasmStudySource = W;
+  globalThis.DVWasmStudySource = W;
 });
 
 async function openWasm() {
@@ -58,6 +58,7 @@ async function loadPane(source, { seriesNumber, mpr = false }) {
   const seriesIndex = entry.seriesList.findIndex((s) => String(s.seriesNumber) === String(seriesNumber));
   assert.ok(seriesIndex >= 0, `series ${seriesNumber}`);
   const context = vm.createContext({
+    DVPrivateTags: require("../app/js/viewer/private-tags.js"),
     console, setTimeout, clearTimeout, setImmediate, performance, Blob, Uint8Array, Float32Array,
     URL: { createObjectURL: () => "blob:frame", revokeObjectURL() {} },
     resolveGpuRenderMode: () => true,
@@ -144,25 +145,25 @@ async function settle(asked, until) {
 }
 
 test("StudySource.register / create: a host registers a source kind; wasm is built in; an unknown kind throws", async () => {
-  assert.equal(typeof SBStudySource.register, "function");
-  assert.equal(typeof SBStudySource.create, "function");
-  assert.throws(() => SBStudySource.create("nonesuch", {}), /no StudySource registered for "nonesuch"/);
-  assert.throws(() => SBStudySource.register("", () => ({})), /kind/);
-  assert.throws(() => SBStudySource.register("x", null), /factory/);
-  assert.equal(SBStudySource.remote, undefined, "no built-in remote source: a host registers one");
-  assert.equal(SBStudySource.RemoteStudySource, undefined);
+  assert.equal(typeof DVStudySource.register, "function");
+  assert.equal(typeof DVStudySource.create, "function");
+  assert.throws(() => DVStudySource.create("nonesuch", {}), /no StudySource registered for "nonesuch"/);
+  assert.throws(() => DVStudySource.register("", () => ({})), /kind/);
+  assert.throws(() => DVStudySource.register("x", null), /factory/);
+  assert.equal(DVStudySource.remote, undefined, "no built-in remote source: a host registers one");
+  assert.equal(DVStudySource.RemoteStudySource, undefined);
 
-  SBStudySource.register("remote", createFakeRemoteSource);
+  DVStudySource.register("remote", createFakeRemoteSource);
   const inner = await openWasm();
-  const remote = SBStudySource.create("remote", { inner });
+  const remote = DVStudySource.create("remote", { inner });
   assert.ok(remote instanceof FakeRemoteSource);
   assert.equal(remote.kind, "remote");
   assert.deepEqual([...remote.capabilities], [...REMOTE_CAPABILITIES]);
   assert.equal(remote.can("textureFirst"), false);
   assert.equal(ss.studySourceDrawsStoredImage(remote), false);
-  for (const capability of remote.capabilities) assert.ok(SBStudySource.CAPABILITIES.includes(capability), capability);
+  for (const capability of remote.capabilities) assert.ok(DVStudySource.CAPABILITIES.includes(capability), capability);
 
-  const local = SBStudySource.create("wasm", { files: [], createWorker: () => Worker.createInProcessWorker(Worker.createDecodeHandler(F.memEnv(wasm))) });
+  const local = DVStudySource.create("wasm", { files: [], createWorker: () => Worker.createInProcessWorker(Worker.createDecodeHandler(F.memEnv(wasm))) });
   assert.equal(local.kind, "wasm");
   local.close();
   inner.close();
@@ -218,11 +219,11 @@ test("remote-capable source drives gated paths", async (t) => {
   });
 });
 
-// The save hooks (js/viewer/hooks.js): measurement-save.js and key-images.js hand every change to SBHooks, no-ops by
+// The save hooks (js/viewer/hooks.js): measurement-save.js and key-images.js hand every change to DVHooks, no-ops by
 // default, which a host or a later phase replaces.
-test("save hooks: SBHooks.onMeasurementsChanged gets the user's records on every change; both hooks are no-ops by default", () => {
+test("save hooks: DVHooks.onMeasurementsChanged gets the user's records on every change; both hooks are no-ops by default", () => {
   const hooks = require("../app/js/viewer/hooks.js");
-  assert.equal(globalThis.SBHooks, hooks);
+  assert.equal(globalThis.DVHooks, hooks);
   assert.equal(typeof hooks.onMeasurementsChanged, "function");
   assert.equal(typeof hooks.onKeyImagesChanged, "function");
   assert.equal(hooks.onMeasurementsChanged([]), undefined);

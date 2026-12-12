@@ -1,11 +1,11 @@
 /**
  * SurfaceManager (docs/multi-monitor-viewer.md "One viewer across several windows") - owned by
- * portal/viewer.html. When this viewer is the reading station's primary window (sb-viewer-primary), it
+ * portal/viewer.html. When this viewer is the reading station's primary window (dv-viewer-primary), it
  * opens (or re-adopts, by name) one secondary window per secondary screen (portal/viewer-surface.html,
  * a "surface") and renders panes into it through the same ViewportGrid, StudyStore and RenderSocket:
  * one study across all windows, nothing to synchronise.
  *
- *  - Adoption: SBReadingStation.openSurface(n) -> wait for the page's window.sbSurface -> copy this
+ *  - Adoption: DVReadingStation.openSurface(n) -> wait for the page's window.dvSurface -> copy this
  *    page's pane styles into it (pane CSS is inline in viewer.html) -> grid.attachDocument (keyboard),
  *    source.watchActivity (idle timer) -> grid.addSurface with that screen's layout -> fill.
  *  - What a surface shows (docs/hanging-screens.md section 4): the viewer's hanging plan for it
@@ -23,9 +23,9 @@
  *    for every later thumbnail click/drop onto a surface pane), every surface shows the patient details
  *    (the mirrored toolbar row), and on pagehide every surface is blanked and its panes destroyed. The
  *    surface page also blanks itself (its own watchdog) when this page shows another study
- *    (window.sbViewerOwner), and closes itself when this window is closed.
+ *    (window.dvViewerOwner), and closes itself when this window is closed.
  *  - Closing: a surface the user closed closes the whole set - _poll sees `closed` and calls
- *    onStationClose (viewer.html: closeAll, the sb-station broadcast, then this window). closeAll also
+ *    onStationClose (viewer.html: closeAll, the dv-station broadcast, then this window). closeAll also
  *    runs when the main window ends the session. Surface windows are not closed between studies:
  *    the next viewer page (Read next, another study from the worklist) re-adopts them by name without a
  *    popup, and openSurface moves each back into its section; after a full close the next study opens
@@ -39,11 +39,11 @@
  *    window management" / "Reading station setup" - never a silent single window.
  *  - One console.info line per start with the decision (no PHI), so a report can be diagnosed.
  *  - The report window (docs/multi-monitor-viewer.md "Report window"): a station with a `report`
- *    section gets the window `sb-report` (a host's report window page), opened
- *    (SBReadingStation.openReportWindow), re-adopted by name, blanked on pagehide, polled and closed with the
+ *    section gets the window `dv-report` (a host's report window page), opened
+ *    (DVReadingStation.openReportWindow), re-adopted by name, blanked on pagehide, polled and closed with the
  *    secondary windows by the same rules. On adoption it gets the patient line and the owner study
  *    (setOwnerStudy), then shows; its own watchdog blanks it when this page shows another study. The editor is
- *    the page's (R1-07): reportWindow is the ready window's sbReportWindow (mountEditor(opts)) or null, and
+ *    the page's (R1-07): reportWindow is the ready window's dvReportWindow (mountEditor(opts)) or null, and
  *    onReportWindow(api) is called each time it becomes ready (first open, re-adoption, a reload). No station or
  *    no report section: reportWindow stays null and nothing else changes. `reporting: false` never opens it.
  *
@@ -118,7 +118,7 @@ class SurfaceManager {
     return null;
   }
 
-  // Whether and how this window uses the reading station. station: SBReadingStation; win: this window.
+  // Whether and how this window uses the reading station. station: DVReadingStation; win: this window.
   //   -> { primaryWindow, reason: "not-primary"|"unsupported"|"denied"|"no-permission"|"not-set-up"|"ok",
   //        resolved (a resolve() result or null), screens (live screen count), fingerprint (of the live
   //        screens, when they could be read) }
@@ -190,7 +190,7 @@ class SurfaceManager {
     this.grid = grid;
     this.studyStore = studyStore;
     this.source = source;
-    this.station = station || (typeof window !== "undefined" ? window.SBReadingStation : null);
+    this.station = station || (typeof window !== "undefined" ? window.DVReadingStation : null);
     this.win = win || window;
     this.doc = this.win.document;
     // n -> { n, entry (resolved station entry), id, window, api, doc, state, mirror }
@@ -375,7 +375,7 @@ class SurfaceManager {
     this.plan = null;
     this.grid.surfaceStudyGuard = null;
     try {
-      this.win.sbViewerOwner = null;
+      this.win.dvViewerOwner = null;
     } catch (error) {
       /* best effort */
     }
@@ -385,10 +385,10 @@ class SurfaceManager {
 
   // The surfaces' watchdog reads this: it must name the study this page is showing right now.
   // surfaceWindows(): the open secondary windows, for the main window to bring the whole set to the front
-  // when it opens the next study (SBReadingStation.focusStationWindows).
+  // when it opens the next study (DVReadingStation.focusStationWindows).
   _publishOwner() {
     const self = this;
-    this.win.sbViewerOwner = {
+    this.win.dvViewerOwner = {
       studyUid: this.currentEntry.studyInstanceUID,
       get surfaces() {
         return Array.from(self.surfaces.values()).map((s) => ({ n: s.n, state: s.state, layout: s.hungLayout || null }));
@@ -436,8 +436,8 @@ class SurfaceManager {
   }
 
   // The surface page may still be loading (a new window navigating from about:blank) - wait, bounded.
-  // key: the page's API global (sbSurface; sbReportWindow for the report window).
-  _waitForSurface(w, key = "sbSurface") {
+  // key: the page's API global (dvSurface; dvReportWindow for the report window).
+  _waitForSurface(w, key = "dvSurface") {
     const startedAt = Date.now();
     return new Promise((resolve) => {
       const tick = () => {
@@ -687,7 +687,7 @@ class SurfaceManager {
 
   // Brings a re-adopted surface to the front, then this window, so the whole set is visible after the next
   // study loads. Best effort: Chrome may ignore focus without a user gesture; the main window's open
-  // path (SBReadingStation.focusStationWindows, within the click) is the one that must work.
+  // path (DVReadingStation.focusStationWindows, within the click) is the one that must work.
   _focusSet(surface) {
     try {
       if (surface.window && !surface.window.closed) surface.window.focus();
@@ -706,8 +706,8 @@ class SurfaceManager {
     const nodes = Array.from(this.doc.querySelectorAll(linksOnly ? "link[rel=stylesheet]" : "style, link[rel=stylesheet]"));
     const signature = `${nodes.length}:${nodes.reduce((n, node) => n + (node.tagName === "LINK" ? node.href.length : node.textContent.length), 0)}`;
     const root = doc.documentElement;
-    if (root.getAttribute("data-sb-owner-styles") === signature) return;
-    doc.querySelectorAll("[data-sb-owner-style]").forEach((node) => node.remove());
+    if (root.getAttribute("data-dv-owner-styles") === signature) return;
+    doc.querySelectorAll("[data-dv-owner-style]").forEach((node) => node.remove());
     const anchor = doc.getElementById(anchorId);
     const linked = new Set(Array.from(doc.querySelectorAll("link[rel=stylesheet]")).map((l) => l.href));
     nodes.forEach((node) => {
@@ -721,11 +721,11 @@ class SurfaceManager {
         copy = doc.createElement("style");
         copy.textContent = node.textContent;
       }
-      copy.setAttribute("data-sb-owner-style", "");
+      copy.setAttribute("data-dv-owner-style", "");
       if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(copy, anchor);
       else doc.head.appendChild(copy);
     });
-    root.setAttribute("data-sb-owner-styles", signature);
+    root.setAttribute("data-dv-owner-styles", signature);
   }
 
   _release(surface) {
@@ -810,7 +810,7 @@ class SurfaceManager {
 
   // ---- report window ----
 
-  // The report window's sbReportWindow ({ host, mountEditor(opts), unmountEditor, setOwnerStudy, blank, unblank,
+  // The report window's dvReportWindow ({ host, mountEditor(opts), unmountEditor, setOwnerStudy, blank, unblank,
   // adopt, studyUid, editor, version }) once it shows this page's study, else null (no report section, blocked,
   // still opening, closed, or this page stopped).
   reportWindow() {
@@ -847,7 +847,7 @@ class SurfaceManager {
     if (!report) return;
     report.state = "opening";
     report.window = w;
-    const api = await this._waitForSurface(w, "sbReportWindow");
+    const api = await this._waitForSurface(w, "dvReportWindow");
     if (this._stopped || this.report !== report || report.window !== w || report.state !== "opening") return;
     if (!api) {
       report.state = "failed";
@@ -901,7 +901,7 @@ class SurfaceManager {
   }
 
   // A viewer window of the set was closed: close them all (viewer.html's onStationClose also closes this
-  // window and broadcasts on sb-station); without a handler, at least the surfaces.
+  // window and broadcasts on dv-station); without a handler, at least the surfaces.
   _closeStation(reason) {
     if (this.onStationClose) {
       try {
@@ -937,7 +937,7 @@ class SurfaceManager {
   }
 
   // Close every surface window this page holds, then stop: the main window ends the session (logout,
-  // org switch), or a window of the set was closed. The surfaces also hear the sb-station broadcast.
+  // org switch), or a window of the set was closed. The surfaces also hear the dv-station broadcast.
   closeAll() {
     const windows = [...Array.from(this.surfaces.values()).map((s) => s.window), this.report && this.report.window].filter(Boolean);
     this.stop();

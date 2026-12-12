@@ -35,7 +35,7 @@
  * a plain "2d" context. Textures sit in the shared GpuTextureRegistry keyed like their OPFS entries,
  * so the same series in two panes (MPR quad, a mirrored layout) is uploaded once. A browser keeps
  * about 16 live contexts per process: one per pane capped a reading station at 14 panes (9 + 9 lost
- * the 2 oldest). `?gpuShared=0` / localStorage `sb-gpu-shared` = "0" goes back to one context per pane
+ * the 2 oldest). `?gpuShared=0` / localStorage `dv-gpu-shared` = "0" goes back to one context per pane
  * bound to the pane's canvas (the code paths below with no `_shared`), as does a shared context that
  * fails to start.
  */
@@ -1446,7 +1446,7 @@ class GpuVolumeRenderer {
   /**
    * Repeats the last draw, for a caller about to read this canvas: with preserveDrawingBuffer:false
    * the buffer is cleared after each composite, so it must be read in the same task as a draw.
-   * Replaying the draw itself means a reader needs no knowledge of which tier the pane is on (* and the plain-2D volume path were both black because a caller's own list of tiers missed them).
+   * Replaying the draw itself means a reader needs no knowledge of which tier the pane is on (the plain-2D volume path was black because a caller's own list of tiers missed it).
    * Returns false when the texture of that draw has since been replaced (a stale upload landing with
    * no draw after it): a repeat would paint a different image than the pane shows, so don't.
    */
@@ -2006,10 +2006,10 @@ function gpuVolumeConversionPlan(meta, effectiveIntercept) {
 // What each kind of texture slot is drawn with (a replaced texture forgets that draw, see redrawLast).
 const GPU_DRAW_METHOD_BY_KIND = Object.freeze({ volume: "drawPlane", frame: "drawFrame", stack: "drawStackFrame" });
 
-// Debug counters, `window.sbGpuContextStats`: contexts this module created (shared = one per window, perPane = the
+// Debug counters, `window.dvGpuContextStats`: contexts this module created (shared = one per window, perPane = the
 // kill switch's), per-pane contexts released, shared-context losses/restores, copies into pane canvases.
 const GPU_CONTEXT_STATS = { created: 0, shared: 0, perPane: 0, released: 0, lost: 0, restored: 0, presents: 0 };
-if (typeof window !== "undefined") window.sbGpuContextStats = GPU_CONTEXT_STATS;
+if (typeof window !== "undefined") window.dvGpuContextStats = GPU_CONTEXT_STATS;
 
 function gpuCountContext(kind) {
   GPU_CONTEXT_STATS.created++;
@@ -2103,9 +2103,9 @@ function gpuBuildPrograms(gl) {
   };
 }
 
-// The kill switch: `?gpuShared=0` (this page), else localStorage `sb-gpu-shared` = "0" (this browser), gives every
+// The kill switch: `?gpuShared=0` (this page), else localStorage `dv-gpu-shared` = "0" (this browser), gives every
 // pane its own context again, as before . "1" / anything else / unset = shared. Read once per page.
-const GPU_SHARED_STORAGE_KEY = "sb-gpu-shared";
+const GPU_SHARED_STORAGE_KEY = "dv-gpu-shared";
 let gpuSharedSwitchMemo = null;
 
 function gpuParseSharedSwitch(value) {

@@ -258,8 +258,8 @@ export function blobSource(blob) {
 
 const inWorker = typeof WorkerGlobalScope !== "undefined" && typeof self !== "undefined" && self instanceof WorkerGlobalScope; // eslint-disable-line no-undef
 // The patient disc's classic blob worker (disc-worker.js) bundles this file for createDecodeHandler and runs its own
-// message loop: its bundle sets self.SB_DISC_WORKER first, so this module worker's loop is not started there.
-if (inWorker && !self.SB_DISC_WORKER) {
+// message loop: its bundle sets self.DV_DISC_WORKER first, so this module worker's loop is not started there.
+if (inWorker && !self.DV_DISC_WORKER) {
   let ready = null;
   const post = (data, transfer) => self.postMessage(data, transfer || []);
   self.addEventListener("message", async (event) => {

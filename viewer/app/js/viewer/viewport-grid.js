@@ -622,7 +622,7 @@ class ViewportGrid {
         if (done) event.preventDefault();
         return;
       }
-      const measureTool = typeof SBMeasurements !== "undefined" && !event.shiftKey ? SBMeasurements.TOOL_KEYS[event.key.toLowerCase()] : null;
+      const measureTool = typeof DVMeasurements !== "undefined" && !event.shiftKey ? DVMeasurements.TOOL_KEYS[event.key.toLowerCase()] : null;
       if (measureTool) {
         dispatch((c) => c.toggleMeasureTool(measureTool));
         event.preventDefault();
@@ -1182,13 +1182,13 @@ class ViewportGrid {
   }
 
   // The group scale: the largest CSS px per mm at which every `size: "group"` pane's fit box fits its own pane
-  // (SBDisplayGeometry.groupScale; panes on another screen measure in that window's CSS px), given to every member,
+  // (DVDisplayGeometry.groupScale; panes on another screen measure in that window's CSS px), given to every member,
   // which re-applies its rule with it. Then the back-to-back joins.
   _refreshDisplay() {
     if (this._destroyed) return;
     const members = this.controllers.filter((c) => !c.destroyed && c.displayRule && c.displayRule.size === "group");
     const inputs = members.map((c) => (typeof c.getDisplayGroupInput === "function" ? c.getDisplayGroupInput() : null)).filter(Boolean);
-    const scale = inputs.length && typeof SBDisplayGeometry !== "undefined" ? SBDisplayGeometry.groupScale(inputs) : null;
+    const scale = inputs.length && typeof DVDisplayGeometry !== "undefined" ? DVDisplayGeometry.groupScale(inputs) : null;
     members.forEach((c) => {
       if (typeof c.setDisplayGroupScale === "function") c.setDisplayGroupScale(scale);
     });

@@ -138,7 +138,7 @@ const STACK_UNSUPPORTED_CODES = new Set(["FRAME_DIMENSION_MISMATCH", "FRAME_STAC
 // decides it from metadata and never asks.
 const FRAME_STACK_DEFAULT_BYTES = 768 * 1024 * 1024;
 const FRAME_STACK_CEILING_BYTES = 2 * 1024 * 1024 * 1024;
-const GPU_MAX_STACK_OVERRIDE_KEY = "sb-gpu-max-stack-mb";
+const GPU_MAX_STACK_OVERRIDE_KEY = "dv-gpu-max-stack-mb";
 
 // The GPU class from WebGL's (unmasked) renderer string. "software": SwiftShader, llvmpipe and
 // friends - no real GPU. "integrated": Intel (U)HD / Iris / "Intel(R) Graphics" (but not Arc) and
@@ -168,7 +168,7 @@ let gpuMaxStackBytesCache = null;
 
 // This workstation's frame stack limit, sent as maxStackBytes with every studies.imageStackTexture
 // and used for the metadata check (frameStackExceedsLimit): the ceiling on a discrete-class GPU,
-// the default otherwise. localStorage `sb-gpu-max-stack-mb` (a positive number of MiB) overrides it
+// the default otherwise. localStorage `dv-gpu-max-stack-mb` (a positive number of MiB) overrides it
 // for support. Decided once per page; lowerGpuMaxStackBytes lowers it after a GPU out-of-memory.
 function gpuMaxStackBytes() {
   if (gpuMaxStackBytesCache != null) return gpuMaxStackBytesCache;
@@ -231,7 +231,7 @@ function instanceFrameStackExceedsLimit(raw, frameCount) {
 // (getGpuStackSlabCacheKey). A server that doesn't offer slabs: as before.
 let stackSlabSource = null;
 
-// The render socket's slab offer, null when it makes none (an older render-server, SB_STACK_SLABS=0).
+// The render socket's slab offer, null when it makes none (an older render-server, DV_STACK_SLABS=0).
 function stackSlabSettings() {
   const socket = stackSlabSource;
   const slabBytes = Number(socket && socket.stackSlabBytes) || 0;
@@ -488,17 +488,18 @@ function describeRemainderPart(instances) {
 }
 
 // ---- Superseded viewer results (docs/diagnostic-reporting.md section 22, docs/dicomweb.md)
-// A key image note or measurement GSPS written from a user's working set carries (0099,2011) JSON {v: 1, user, set,
+// A key image note or measurement GSPS written from a user's working set carries JSON in the creator's element (0099,xx11) {v: 1, user, set,
 // supersedes: [SOP UIDs], empty?}. The newest of a set is what counts: objects it supersedes stay in the archive but are not
 // shown, and neither is an empty one (a tombstone: everything was removed). Only that user's own objects can be superseded:
-// a target must be marked with the same user (or be a "SB_MEASURE" GSPS of that user from before the marker); a KOS of
+// a target must be marked with the same user (or be a measurement GSPS of that user from before the marker); a KOS of
 // another user or another system is never hidden, whatever a marker lists.
-const WORKSPACE_MARKER_TAG = "00992011";
+const MEASURE_LABELS = ["DV_MEASURE", "SB_MEASURE"]; // compat: SafeBridge
+// The private-tags.js global in the page; under node the module (a vm test context supplies the global).
+const _privateTags = typeof DVPrivateTags !== "undefined" ? DVPrivateTags : typeof require === "function" ? require("./private-tags.js") : null;
 
-function privateJson(inst, tag) {
-  const el = inst ? inst[tag] : null;
-  const raw = el && typeof el === "object" && !Array.isArray(el) ? el.Value : el;
-  const text = Array.isArray(raw) ? raw[0] : raw;
+// The JSON in element `element` of the viewer's private block (its creator is looked up, not assumed to be in a slot).
+function privateJson(inst, element) {
+  const text = _privateTags.privateText(inst, element);
   if (typeof text !== "string") return null;
   try {
     return JSON.parse(text);
@@ -508,7 +509,7 @@ function privateJson(inst, tag) {
 }
 
 function workspaceMarkerOf(inst) {
-  const m = privateJson(inst, WORKSPACE_MARKER_TAG);
+  const m = privateJson(inst, _privateTags.ELEMENT_MARKER);
   return m && m.v === 1 && Array.isArray(m.supersedes) ? m : null;
 }
 
@@ -524,8 +525,8 @@ function supersededSopUids(metadata) {
       if (marker) {
         owners.set(sop, String(marker.user || "").toLowerCase());
         marked.push({ sop, marker });
-      } else if (String(Array.isArray(inst.ContentLabel) ? inst.ContentLabel[0] : inst.ContentLabel || "").trim() === "SB_MEASURE") {
-        const stored = privateJson(inst, "00992010");
+      } else if (MEASURE_LABELS.includes(String(Array.isArray(inst.ContentLabel) ? inst.ContentLabel[0] : inst.ContentLabel || "").trim())) {
+        const stored = privateJson(inst, _privateTags.ELEMENT_RECORDS);
         if (stored && stored.by) owners.set(sop, String(stored.by).toLowerCase());
       }
     }
@@ -740,7 +741,7 @@ function buildSeriesList(metadata) {
   });
   (metadata.series || []).forEach((series, sIndex) => {
     const shown = (series.instances || []).filter((inst) => !!inst.SOPInstanceUID && !superseded.has(inst.SOPInstanceUID));
-    // Every object of the series superseded (the "SB Key Images" or "SB Measurements" series after a delete): no thumbnail.
+    // Every object of the series superseded (the key image or measurement series after a delete): no thumbnail.
     if (!shown.length && (series.instances || []).length) return;
     const instances = shown
       .map((inst, iIndex) => {
@@ -1245,7 +1246,7 @@ function resolveThumbnailReferenceForSeries(seriesInfo, entry) {
 // A global in the browser (series-panel.js and viewport-controller.js use it); delegates to the portal's one
 // helper (js/html-escape.js) when the page loaded it, else (node tests) the same escaping inline.
 function escapeHtml(value) {
-  if (typeof SBHtml !== "undefined" && SBHtml && typeof SBHtml.escapeHtml === "function") return SBHtml.escapeHtml(value);
+  if (typeof DVHtml !== "undefined" && DVHtml && typeof DVHtml.escapeHtml === "function") return DVHtml.escapeHtml(value);
   return String(value == null ? "" : value)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -1737,7 +1738,7 @@ class StudyStore {
   // study as GSPS and loads them back. null without measurements.js.
   getMeasurementStore() {
     if (this._measurementStore === undefined) {
-      const lib = typeof SBMeasurements !== "undefined" ? SBMeasurements : null; // eslint-disable-line no-undef
+      const lib = typeof DVMeasurements !== "undefined" ? DVMeasurements : null; // eslint-disable-line no-undef
       this._measurementStore = lib ? new lib.MeasurementStore() : null;
     }
     return this._measurementStore;
@@ -1788,7 +1789,7 @@ class StudyStore {
     entry.loadPromise = this.source.wsRequest("studies.metadata", { studyInstanceUID, ...(coldStart ? { coldStart: true } : {}), ...(this.priorityClass ? { priority: this.priorityClass } : {}) })
       .then(async (response) => {
         // Storage v2: a replaced instance keeps its SOP UID, so outdated pixels go before any are read.
-        if (response.studyVersion && typeof sbBrowserCache !== "undefined") await sbBrowserCache.applyStudyVersion(studyInstanceUID, response.studyVersion);
+        if (response.studyVersion && typeof dvBrowserCache !== "undefined") await dvBrowserCache.applyStudyVersion(studyInstanceUID, response.studyVersion);
         return response;
       })
       .then((response) => {

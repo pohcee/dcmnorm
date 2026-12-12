@@ -10,7 +10,7 @@
  *   3. the automatic estimate: render-server `studies.register` mode "estimate" (dcmnorm's translation
  *      estimate, CT/MR/PT and cross-modality: z from 1D profiles along the patient axis, x/y from body centroids), used
  *      when its confidence is at least FR_AUTO_MIN_CONFIDENCE;
- *      Since the server checks the estimate with a rigid registration from several starts and returns that instead
+ *      The server checks the estimate with a rigid registration from several starts and returns that instead
  *      (type "rigid", rotation included) when it is good, or fair and consistent: on public CT/PT/MR pairs with partial
  *      overlap or different FOV truncation the estimate alone was 150-200 mm wrong.
  *   4. capture on link: the two panes' current slice centres taken as the same anatomy - the fallback when the

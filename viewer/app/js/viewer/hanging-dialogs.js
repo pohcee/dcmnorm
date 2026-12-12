@@ -4,13 +4,13 @@
  * in as text. Asks in the dialog before a delete. Keys typed here stay here (the viewer's single-key shortcuts are on the
  * document).
  *
- * Global `SBHangingDialogs` (classic script); module.exports for the pure helpers (test/hanging-protocol-client.test.js):
+ * Global `DVHangingDialogs` (classic script); module.exports for the pure helpers (test/hanging-protocol-client.test.js):
  *   openSave({ store, controller, canOrg, setStatus }) | openManage({ store })
  *   splitWords(text), defaultName(study, layout)
  */
 (function (root, factory) {
   if (typeof module === "object" && module.exports) module.exports = factory();
-  else root.SBHangingDialogs = factory();
+  else root.DVHangingDialogs = factory();
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
@@ -111,7 +111,7 @@
         if (setStatus) setStatus(`Saved protocol: ${saved.name}`);
         $m.modal("hide");
       }).catch((error) => {
-        const message = SBHangingProtocols.errorMessage(error); // eslint-disable-line no-undef
+        const message = DVHangingProtocols.errorMessage(error); // eslint-disable-line no-undef
         if (error.code === "name_taken") $nameError.text(message).prop("hidden", false);
         else $error.text(message).prop("hidden", false);
         $ok.prop("disabled", false);
@@ -129,7 +129,7 @@
     const $help = $("<p class='text-muted small hp-manage-help'></p>")
       .text("When two of your protocols fit a study equally well, the higher one in this list is used. A protocol with more matching rules still comes first, wherever it is.");
     $body.append($help, $error, $list);
-    const fail = (error) => $error.text(SBHangingProtocols.errorMessage(error)).prop("hidden", false); // eslint-disable-line no-undef
+    const fail = (error) => $error.text(DVHangingProtocols.errorMessage(error)).prop("hidden", false); // eslint-disable-line no-undef
 
     const draw = () => {
       // In the store's (the server's) order: the order that breaks ties.

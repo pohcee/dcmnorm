@@ -37,7 +37,7 @@ class HangingController {
     return key(a) === key(b);
   }
 
-  // store: SBHangingProtocols.createStore(); getSurfaceManager() -> the page's SurfaceManager or null, which exists later
+  // store: DVHangingProtocols.createStore(); getSurfaceManager() -> the page's SurfaceManager or null, which exists later
   // than this; setStatus(text): the status bar.
   constructor({ grid, studyStore, store, setStatus, getSurfaceManager, $menu, onSave, onManage }) {
     this.grid = grid;

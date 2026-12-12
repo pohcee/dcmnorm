@@ -5,7 +5,7 @@
  * protocols; ids "local-..."). No request at all: Organisation protocols and an API client are not part of this
  * viewer. The built-ins come from hanging-protocol.js. Blocked or full storage keeps the list for this page only.
  *
- * Global `SBHangingProtocols` (classic script); module.exports for node tests.
+ * Global `DVHangingProtocols` (classic script); module.exports for node tests.
  *   createStore({ storage? }) -> { load, refresh, list, save, update, remove, reorder, on }
  *   load / refresh resolve the list and never reject.
  *   reorder(scope, ids): the whole group's ids in their new order; resolves the new list.
@@ -13,11 +13,11 @@
  */
 (function (root, factory) {
   if (typeof module === "object" && module.exports) module.exports = factory();
-  else root.SBHangingProtocols = factory();
+  else root.DVHangingProtocols = factory();
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
-  const CACHE_PREFIX = "sb-hanging-protocols:";
+  const CACHE_PREFIX = "dv-hanging-protocols:";
 
   // What a stored list may hold: anything else (an older format, a damaged entry) is dropped, not shown.
   function cleanList(value) {

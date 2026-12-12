@@ -1463,7 +1463,7 @@ class MprController {
   // pressure a second context per pane would add in a multi-pane layout. Deliberately does NOT
   // reveal the canvas (see ViewportController.getGpuCanvasElement's own doc) - callers draw into
   // it first, then explicitly show it once painted (_drawGpuPlane does this for the MPR path).
-  // Since the renderer draws through its window's one shared context (gpu-volume-renderer.js GpuSharedContext)
+  // The renderer draws through its window's one shared context (gpu-volume-renderer.js GpuSharedContext)
   // and the pane's canvas only receives the result; `?gpuShared=0` gives it its own context again.
   ensureGpuRenderer() {
     const canvas = this.controller.getGpuCanvasElement();
