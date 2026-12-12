@@ -138,9 +138,9 @@ bindings/wasm/demo/             becomes the Playground (section 9)
 interface FileEntry { id: string; path: string; size: number; lastModified: number }
 // What a worker needs to read a file synchronously. All variants are structured-cloneable.
 type WorkerReadable =
-  | { kind: "file"; file: File }                          // FileReaderSync
+  | { kind: "file"; file: File | Blob }                   // FileReaderSync; also archive entries (Blob slices)
   | { kind: "opfs"; handle: FileSystemFileHandle }        // createSyncAccessHandle({mode:"read-only"})
-  | { kind: "bytes"; bytes: Uint8Array };                 // small or in-memory (archive entries)
+  | { kind: "bytes"; bytes: Uint8Array };                 // small, in-memory (a host's; cloned into every decode job)
 interface StudyFileProvider {
   kind: string;                                           // "files" | "directory" | "opfs" | "zip" | host-defined
   list(signal?: AbortSignal): AsyncIterable<FileEntry>;
@@ -150,6 +150,8 @@ interface StudyFileProvider {
 }
 ```
 - The worker turns a `WorkerReadable` into dcmnorm's `{size, read(offset, length)}`.
+- Archive entries (`.zip`, `.tgz`) are `{kind: "file"}` readables over Blob slices: a stored zip entry is a slice of the
+  archive File, a compressed one a Blob of its spooled bytes. They are not `bytes`.
 - The study index (patient > study > series > instance, flat metadata, frame index) is built once per provider and cached.
 - `WasmStudySource` keeps the viewer-facing action contract from `study-source.js`, so the ported UI is untouched. Its
   RenderSocket leftovers move to an optional `stats` object, local textures are no longer gzipped, and the single `server`
@@ -189,6 +191,9 @@ interface StudySink {
   - Folders opened through `showDirectoryPicker` ask `requestPermission({mode: "readwrite"})` on first save.
   - Writes go to `<study folder>/dcmnorm-viewer/<SeriesUID>/<SOPInstanceUID>.dcm`, and each new file is added to the
     index straight away, so the viewer shows it immediately and on reopen.
+  - The UIDs come from study metadata, so they are untrusted. DirectorySink sanitises them, and any other
+    metadata-derived name, before using them as path segments: a UID segment may hold only `[0-9.]` (and is not `.` or
+    `..`), and anything else is rejected (that object fails to store), never rewritten.
 - **DownloadSink (Firefox, Safari, or files picked without a folder):** downloads the `.dcm` files, or a zip when
   there are several. Reopening the study together with them shows them.
 - Objects are built in the browser (section 6), so a sink only stores bytes. SafeBridge's sink can post bytes (new
@@ -347,8 +352,12 @@ SafeBridge adopting the package is follow-on work in the SafeBridge repo.
     `DV*`, and nothing outside `DV*` and `DcmnormViewer` is public.
   - SafeBridge consumes it from npm, and its own pinned `dcmnorm-wasm` copy is dropped when it adopts.
 - **Saved-object compatibility:** the measurement record JSON keeps SafeBridge's schema and the same private element slots
-  (`(0099,xx10)` records, `(0099,xx11)` supersede record), so today's SafeBridge reads them. The writer uses creator
-  `DCMNORM VIEWER` and ContentLabel `DV_MEASURE`, and readers accept both those and SafeBridge's.
+  (`(0099,xx10)` records, `(0099,xx11)` supersede record). The writer uses creator `DCMNORM VIEWER` and ContentLabel
+  `DV_MEASURE`, and the viewer's readers accept both those and SafeBridge's.
+  - Today's SafeBridge does **not** read DV-written GSPS: its reader (`measurement-save.js` at `b7e3ed3dd339`) accepts
+    only ContentLabel `SB_MEASURE`, whatever the slots.
+  - Phase 5 adds `DV_MEASURE` (and creator `DCMNORM VIEWER`) acceptance to SafeBridge's reader, as part of porting
+    back. Until SafeBridge carries that change, objects the viewer writes are visible to the viewer only.
 - **Performance gates:** the section 3 targets are checked with `viewer/bench/` on the reference laptop, using the OpenSlide
   slides (downloaded and verified by a script) and the synthetic tomo generator. CI runs correctness and a small-fixture
   bench smoke test, not the multi-GB runs.
