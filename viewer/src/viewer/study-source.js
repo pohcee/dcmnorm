@@ -6,7 +6,8 @@
  * `controller.source` / `grid.source`.
  *
  * Kinds: a source is made by a factory registered for its kind. "wasm" is built in (DVStudySource.wasm,
- * src/core/decode/wasm-source.js: local files). A host registers its own, e.g. a remote source from its own repo:
+ * src/core/decode/wasm-source.js: local files). A host registers its own, e.g. a remote source from its own repo, and
+ * opens it with DcmnormViewer.start({ source: { kind, options } }) (src/start.js):
  *   DVStudySource.register(kind, factory)   factory(opts) -> a StudySource; a later register of the same kind replaces it
  *   DVStudySource.create(kind, opts)        -> factory(opts); throws for a kind nobody registered
  *   DVStudySource.kinds                   -> the registered kinds

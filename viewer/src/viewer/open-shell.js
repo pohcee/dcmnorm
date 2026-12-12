@@ -2,12 +2,17 @@
 // chooser and the summary of what was not read. DcmnormViewer.start (src/start.js) opens it and builds the viewer over
 // the source it resolves with.
 //
-//   DVLocalShell.open({ setStatus, provider?, onOpenAgain? }) -> { opened: Promise<{ source, studyUid }>, close() }
+//   DVLocalShell.open({ setStatus, provider? | source?, studyUid?, onOpenAgain? })
+//       -> { opened: Promise<{ source, studyUid }>, close() }
 //     source: DVStudySource.wasm over a StudyFileProvider (spec section 5.1, src/core/providers/, a module script the page
 //     loads first), with its patient chosen; studyUid: that patient's newest study (the others are its priors).
 //     provider: read it at once, without the pick screen (a host's own files); else the pickers below make one. A
 //     provider that can't be opened rejects `opened` (code "DV_NO_STUDIES" | "DV_PROVIDER_FAILED", cause); a failed pick
 //     only shows its message and the pickers again.
+//     source: a host's own StudySource, read at once like a provider (an instance, or { kind, options } made by
+//     DVStudySource.create): its optional `ready` is waited for (a rejection: DV_PROVIDER_FAILED); a `ready` with
+//     { patients } goes through the patient chooser like the WasmSource's; else the study opened is studyUid (default:
+//     the newest of source.studies(); none: DV_NO_STUDIES). src/start.js checks its shape first.
 //     onOpenAgain: what the top bar's "Open..." does once a study is open (default: reload the page).
 //     close(): removes every listener the shell added and closes a source it is still reading; `opened` then rejects
 //     with an AbortError if it had not resolved. The source it resolved with belongs to the caller.
@@ -342,6 +347,16 @@
     return P.providerFor(input.files, input.paths ? { paths: input.paths } : {});
   }
 
+  function closeSource(source) {
+    if (source && typeof source.close === "function") source.close();
+  }
+
+  // A host's source option: the instance, or the one DVStudySource.create makes of { kind, options }.
+  function hostSource(spec) {
+    if (spec && typeof spec.wsRequest === "function") return spec;
+    return DVStudySource.create(spec.kind, spec.options);
+  }
+
   function abortError() {
     var error = new Error("the open screen was closed");
     error.name = "AbortError";
@@ -350,6 +365,8 @@
 
   function open(options) {
     var opts = options || {};
+    // The host gave what to open (a provider or a source): no pick screen, and a failure rejects `opened`.
+    var hosted = !!(opts.provider || opts.source);
     var setStatus = typeof opts.setStatus === "function" ? opts.setStatus : function () {};
     var busy = false;
     var current = null;
@@ -371,9 +388,13 @@
       rejectOpened = reject;
       function opened(source, ready, patient) {
         if (closed) return;
-        var studies = source.studies();
-        if (!studies.length) {
-          var none = "No study of this patient could be opened.";
+        var studyUid = (opts.source && opts.studyUid) || "";
+        if (!studyUid && typeof source.studies === "function") {
+          var studies = source.studies();
+          studyUid = studies.length ? studies[0].studyUid : "";
+        }
+        if (!studyUid) {
+          var none = patient ? "No study of this patient could be opened." : "The source has no study to open.";
           setMessage(none, "error");
           hostFailed("DV_NO_STUDIES", null, none);
           return;
@@ -393,7 +414,7 @@
         current = null; // the caller's now
         settled = true;
         setStatus("");
-        resolve({ source: source, studyUid: studies[0].studyUid });
+        resolve({ source: source, studyUid: studyUid });
       }
 
       function choosePatient(source, ready) {
@@ -438,7 +459,7 @@
       }
 
       function notThisDisc(source) {
-        if (source) source.close();
+        closeSource(source);
         current = null;
         busy = false;
         show("local-start-progress", false);
@@ -466,25 +487,29 @@
         show("local-start-choose", false);
         show("local-start-progress", true);
         var progress = $id("local-start-progress-text");
-        progress.textContent = "Reading the files...";
-        setStatus("Reading the files...");
+        var reading = input.source ? "Opening the study..." : "Reading the files...";
+        progress.textContent = reading;
+        setStatus(reading);
         var source;
         try {
-          source = DVStudySource.wasm({ provider: providerOf(input) });
+          source = input.source ? hostSource(input.source) : DVStudySource.wasm({ provider: providerOf(input) });
         } catch (error) {
           fail(error);
           return;
         }
         current = source;
-        source.on("progress", function (p) {
+        if (typeof source.on === "function") source.on("progress", function (p) {
           if (!p) return;
           if (p.phase === "index" && p.total) progress.textContent = "Reading the files... " + Math.round((100 * (p.done || 0)) / p.total) + "%";
           else if (p.files) progress.textContent = "Looking at the files... " + plural(p.files, "file");
         });
-        source.ready.then(function (ready) {
+        var whenReady = source.ready && typeof source.ready.then === "function" ? source.ready : Promise.resolve(null);
+        whenReady.then(function (ready) {
           if (closed) return;
+          // A host's source with no patient list of its own: its study is the one asked for.
+          if (input.source && !(ready && Array.isArray(ready.patients))) return opened(source, ready, null);
           if (!ready.patients.length) {
-            source.close();
+            closeSource(source);
             current = null;
             var summary = summaryText(ready);
             fail(null, "No DICOM studies were found there." + (summary ? " " + summary.charAt(0).toUpperCase() + summary.slice(1) : ""), "DV_NO_STUDIES");
@@ -500,7 +525,7 @@
             else notThisDisc(source);
           });
         }, function (error) {
-          source.close();
+          closeSource(source);
           current = null;
           if (!closed) fail(error);
         });
@@ -509,7 +534,7 @@
       // A host's provider (opts.provider) that can't be opened: `opened` rejects with a coded Error (code
       // "DV_NO_STUDIES" or "DV_PROVIDER_FAILED", cause: the error), so the host is told; the page keeps the message.
       function hostFailed(code, error, text) {
-        if (!opts.provider || settled || closed) return;
+        if (!hosted || settled || closed) return;
         settled = true;
         var failure = new Error(text || errorText(error), error ? { cause: error } : undefined);
         failure.code = code;
@@ -520,9 +545,9 @@
       // path: the message, and `opened` rejects (hostFailed).
       function fail(error, text, code) {
         busy = false;
-        var message = text || "The files could not be read: " + errorText(error);
+        var message = text || (opts.source ? "The study could not be opened: " : "The files could not be read: ") + errorText(error);
         show("local-start-progress", false);
-        show("local-start-choose", !opts.provider);
+        show("local-start-choose", !hosted);
         setMessage(message, "error");
         setStatus("Ready");
         hostFailed(code || "DV_PROVIDER_FAILED", error, message);
@@ -627,14 +652,14 @@
       var onOpenAgain = typeof opts.onOpenAgain === "function" ? opts.onOpenAgain : function () { root.location.reload(); };
       listen($id("local-btn-open"), "click", function () { onOpenAgain(); });
       listen(root, "pagehide", function () {
-        if (current) current.close();
+        closeSource(current);
       });
 
       show("local-start", true);
-      if (opts.provider) {
-        // A host's own files: read at once, no pick screen.
+      if (hosted) {
+        // A host's own files or source: read at once, no pick screen.
         show("local-start-choose", false);
-        read({ provider: opts.provider }, false);
+        read(opts.source ? { source: opts.source } : { provider: opts.provider }, false);
         return;
       }
       show("local-start-choose", true);
@@ -680,7 +705,7 @@
         closed = true;
         listeners.forEach(function (l) { l[0].removeEventListener(l[1], l[2]); });
         listeners.length = 0;
-        if (current) current.close();
+        closeSource(current);
         current = null;
         if (!settled && rejectOpened) rejectOpened(abortError());
       },

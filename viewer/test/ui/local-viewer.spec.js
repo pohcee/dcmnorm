@@ -519,4 +519,86 @@ test.describe("local viewer", () => {
     await page.evaluate(() => window.DcmnormViewer.session.close());
     expectOnlySelf(requests);
   });
+
+  // A host's own StudySource (spec section 13: a host plugs its own remote source back in): registered as a kind
+  // and started with start({ source: { kind, options }, studyUid }). test/fake-remote-source.js stands in for it (over a
+  // WasmSource of the host's files). It goes through the same session: the host's protocolStore plugin is the one the
+  // viewer uses, branding applies, close() tears it down.
+  async function loadFakeRemote(page) {
+    const code = fs.readFileSync(path.join(TEST_DIR, "fake-remote-source.js"), "utf8");
+    // An init script (not a page <script>): the page's CSP allows no inline script, and this is the test's, not the page's.
+    await page.addInitScript({
+      content: `(function () { const module = { exports: {} }; ${code}\n;window.__FakeRemote = module.exports; })();`,
+    });
+    await page.addInitScript(() => {
+      window.__registerFakeRemote = (readyOutcome) => {
+        window.DVStudySource.register("remote", (opts) => {
+          const inner = window.DVStudySource.wasm({ provider: opts.provider });
+          const source = new window.__FakeRemote.FakeRemoteSource(inner, {});
+          source.ready = readyOutcome === "reject" ? Promise.reject(new Error("the remote study is gone")) : inner.ready.then(() => undefined);
+          source.close = () => inner.close();
+          window.__remoteSource = source;
+          return source;
+        });
+      };
+    });
+  }
+
+  test("a host starts the viewer on its own StudySource kind, with its protocolStore, and closes it", async ({ page, context, consoleErrors }) => {
+    consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|video \(1\.2\.840\.10008\.1\.2\.4\.100\)/);
+    await loadFakeRemote(page);
+    const requests = await hostStart(page, context, "alpha");
+    await page.evaluate(async (studyUid) => {
+      window.__registerFakeRemote("resolve");
+      const files = Array.from(document.getElementById("host-input").files);
+      const local = window.DVHangingProtocols.createStore({ storage: null });
+      window.__protocolLoads = 0;
+      const protocolStore = Object.assign({}, local, { load: (...a) => { window.__protocolLoads++; return local.load(...a); } });
+      window.__hostSession = await window.DcmnormViewer.start({
+        source: { kind: "remote", options: { provider: new window.DVProviders.FileListProvider(files) } },
+        studyUid,
+        plugins: { protocolStore },
+        branding: { name: "Remote Host" },
+      });
+    }, STUDY_A1);
+    expect(await page.evaluate(() => window.__hostSession.opened)).toEqual({ studyUid: STUDY_A1 });
+    await expect(page.locator(`.thumb-item[data-study-uid="${STUDY_A1}"]`).first()).toBeVisible({ timeout: 30000 });
+    await expect(page).toHaveTitle("Remote Host");
+    await expect(page.locator("#local-start")).toBeHidden();
+    expect(await page.evaluate(() => window.DcmnormViewer.can("protocolStore"))).toBe(true);
+    await expect.poll(() => page.evaluate(() => window.__protocolLoads)).toBeGreaterThan(0);
+    // The viewer reads through the host's source: a remote one has no textureFirst, so a pane asks a render first.
+    await expect.poll(() => page.evaluate(() => window.__remoteSource.actions().includes("studies.render"))).toBe(true);
+    expect(await page.evaluate(async () => {
+      await window.__hostSession.close();
+      return [window.__dvDecodePool.liveWorkers, window.DcmnormViewer.session];
+    })).toEqual([0, null]);
+    expectOnlySelf(requests);
+  });
+
+  test("a host's StudySource whose ready rejects: opened rejects with DV_PROVIDER_FAILED; provider with source is a TypeError", async ({ page, context }) => {
+    await loadFakeRemote(page);
+    const requests = await hostStart(page, context, "alpha");
+    const got = await page.evaluate(async (studyUid) => {
+      window.__registerFakeRemote("reject");
+      const files = Array.from(document.getElementById("host-input").files);
+      const provider = new window.DVProviders.FileListProvider(files);
+      const both = await window.DcmnormViewer.start({ provider, source: { kind: "remote", options: { provider } } }).then(
+        () => "started",
+        (e) => e.name,
+      );
+      const unknown = await window.DcmnormViewer.start({ source: { kind: "nobody" } }).then(() => "started", (e) => e.name);
+      const session = await window.DcmnormViewer.start({ source: { kind: "remote", options: { provider } }, studyUid });
+      const outcome = await session.opened.then(() => ({ ok: true }), (e) => ({ ok: false, code: e.code, cause: e.cause && e.cause.message }));
+      return { both, unknown, outcome };
+    }, STUDY_A1);
+    expect(got).toEqual({ both: "TypeError", unknown: "TypeError", outcome: { ok: false, code: "DV_PROVIDER_FAILED", cause: "the remote study is gone" } });
+    await expect(page.locator("#local-start-message")).toContainText("the remote study is gone");
+    await expect(page.locator("#local-start-choose")).toBeHidden();
+    expect(await page.evaluate(async () => {
+      await window.DcmnormViewer.session.close();
+      return [window.DcmnormViewer.session, window.__dvDecodePool ? window.__dvDecodePool.liveWorkers : 0];
+    })).toEqual([null, 0]);
+    expectOnlySelf(requests);
+  });
 });

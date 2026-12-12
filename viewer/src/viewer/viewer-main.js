@@ -4,7 +4,9 @@
 //
 // One entry point: startViewer(source, studyUid) -> teardown(). DcmnormViewer.start (src/start.js) opens the user's files
 // (or a host's provider) through the open shell (src/viewer/open-shell.js) into a WasmSource and calls it with the
-// study to open. A host can call it with its own StudySource (DVStudySource.create("remote", ...), study-source.js).
+// study to open. A host opens its own StudySource through the same session: DcmnormViewer.start({ source }) (a
+// StudySource, or { kind, options } of a kind it registered with DVStudySource.register, study-source.js), so its plugins,
+// sink and branding apply; it does not call startViewer itself.
 // The client config is VIEWER_CLIENT_CONFIG (view only) unless the host sets its own; the priors are the source's other
 // studies of the open patient (source.studies()); the caches are memory only (src/viewer/lib/cache-manager.js). What a
 // source cannot do is off by its capabilities.

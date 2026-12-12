@@ -1,9 +1,17 @@
 // DcmnormViewer: the one call that starts the viewer on a page (app/index.html, or a host's page with the same markup and
 // scripts). A classic script, loaded after viewer-main.js; Node tests load it through the module.exports guard.
 //
-//   DcmnormViewer.start({ provider?, sink?, plugins?, branding? }) -> Promise<{ close(): Promise<void>, opened, supported }>
+//   DcmnormViewer.start({ provider? | source?, studyUid?, sink?, plugins?, branding? })
+//       -> Promise<{ close(): Promise<void>, opened, supported }>
 //     provider  a StudyFileProvider (spec section 5.1, src/core/providers/): opened at once, without the pick screen.
-//               Without one the open screen is shown (pickers, drop, launch queue).
+//               Without a provider or a source the open screen is shown (pickers, drop, launch queue).
+//     source    a host's own StudySource (src/viewer/study-source.js), opened at once like a provider: an instance (it has
+//               wsRequest), or { kind, options } made by DVStudySource.create(kind, options) for a kind the host
+//               registered (DVStudySource.register). Its optional `ready` promise is waited for (a rejection is
+//               DV_PROVIDER_FAILED); a `ready` that resolves to { patients } (the WasmSource's) goes through the patient
+//               chooser, else the study opened is `studyUid`. provider and source together, a source that is neither
+//               shape, or an unregistered kind reject start() with a TypeError.
+//     studyUid  with a source: the study to open (default: the newest of source.studies(), if it has that method).
 //     sink      the write seam's StudySink (spec section 5.3), kept for the write path (DcmnormViewer.sink()).
 //     plugins   { protocolStore?, registrationStore?, reporting?, identity? } (spec section 5.4): the viewer's can()
 //               gating (viewer-main.js studySourceCan) is true for a plugin the host gave; protocolStore replaces the
@@ -11,7 +19,7 @@
 //     branding  a Partial<Branding> (src/viewer/branding.js) applied to the page.
 //   The session: close() closes the open screen (its listeners) and the viewer over the opened source (its decode pool
 //   terminated, its listeners removed); `opened` resolves with { studyUid } once a study is open, and rejects with an
-//   AbortError if the session is closed first. With a provider, `opened` also rejects when it can't be opened, with an
+//   AbortError if the session is closed first. With a provider or a source, `opened` also rejects when it can't be opened, with an
 //   Error whose `code` is "DV_NO_STUDIES" (no study in it could be opened) or "DV_PROVIDER_FAILED" (its list() or
 //   readable() threw, or reading failed; `cause` is the error); the page shows the message, the pickers stay hidden, and
 //   the session stays current until close(). Without a provider, a failed pick only shows the message and the pickers
@@ -24,7 +32,7 @@
 //
 // Autostart: the page starts DcmnormViewer.start() on its own once the DOM is ready, unless it is told not to:
 // data-dv-autostart="false" on <html> or <body>, or window.DV_AUTOSTART = false set before then. A host that embeds the
-// viewer sets one of those and calls start({ provider }) itself.
+// viewer sets one of those and calls start({ provider }) or start({ source }) itself.
 //
 // "Open..." in the top bar, once a study is open, closes the session and reloads the page (the open screen again).
 (function (root) {
@@ -40,6 +48,17 @@
     if (!win || typeof win.Worker === "undefined") missing.push("Web Workers");
     if (!win || typeof win.WebAssembly === "undefined") missing.push("WebAssembly");
     return missing;
+  }
+
+  // Why `source` (start's option) is not a StudySource or a { kind, options } of a registered kind; "" when it is fine.
+  function sourceProblem(source) {
+    if (source && typeof source === "object" && typeof source.wsRequest === "function") return "";
+    if (!source || typeof source !== "object" || typeof source.kind !== "string") {
+      return "source must be a StudySource (with wsRequest) or { kind, options }";
+    }
+    var registry = root && root.DVStudySource;
+    if (!registry || registry.kinds().indexOf(source.kind) < 0) return 'no StudySource kind "' + source.kind + '" is registered (DVStudySource.register)';
+    return "";
   }
 
   function unsupportedText(missing) {
@@ -73,6 +92,11 @@
   function start(options) {
     var opts = options || {};
     if (current) return Promise.reject(new Error("DcmnormViewer is already started: close() the running session first"));
+    if (opts.provider && opts.source) return Promise.reject(new TypeError("DcmnormViewer.start takes a provider or a source, not both"));
+    if (opts.source) {
+      var bad = sourceProblem(opts.source);
+      if (bad) return Promise.reject(new TypeError("DcmnormViewer.start: " + bad));
+    }
     var doc = root.document;
     if (opts.branding && root.DVBranding) root.DVBranding.applyBranding(doc, opts.branding);
 
@@ -111,13 +135,15 @@
     shell = root.DVLocalShell.open({
       setStatus: setStatus,
       provider: opts.provider,
+      source: opts.source,
+      studyUid: opts.studyUid,
       onOpenAgain: function () {
         session.close().then(function () { root.location.reload(); });
       },
     });
     session.opened = shell.opened.then(function (got) {
       if (closed) {
-        got.source.close();
+        if (typeof got.source.close === "function") got.source.close();
         throw abortError();
       }
       teardown = root.startViewer(got.source, got.studyUid);
