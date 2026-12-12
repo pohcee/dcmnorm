@@ -333,10 +333,12 @@ export function memSpool() {
 
 /**
  * The decode env over WorkerReadables of MemFile/MemBlob bytes, or "bytes" readables (the worker's is toSyncSource:
- * FileReaderSync over the File).
+ * FileReaderSync over the File). A `{kind: "test-virtual", source}` readable (virtualNative, virtualEncapsulated) is read
+ * through its own `{size, read}` only: a whole read of it throws.
  */
 export function memEnv(wasm) {
   const bytesOf = (readable) => {
+    if (readable && readable.kind === "test-virtual") throw new Error("whole read of a virtual file");
     if (readable && readable.kind === "bytes") return readable.bytes;
     const blob = readable && readable.kind === "file" ? readable.file : null;
     if (!blob || !(blob.bytes instanceof Uint8Array)) throw new Error("test env reads MemFile/MemBlob/bytes readables only");
@@ -345,6 +347,7 @@ export function memEnv(wasm) {
   return {
     wasm,
     syncSource: (readable) => {
+      if (readable && readable.kind === "test-virtual") return readable.source;
       const bytes = bytesOf(readable);
       return { size: bytes.length, read: (offset, length) => bytes.subarray(offset, Math.min(bytes.length, offset + length)) };
     },
@@ -460,6 +463,53 @@ export function virtualEncapsulated({ fragments, fragmentBytes, frames }) {
         fill(new Uint8Array([0xff, 0xd8]), at + 8);
       }
       fill(tail, total - 8);
+      return out;
+    },
+  };
+}
+
+/**
+ * A `{size, read(offset, length)}` source that synthesizes, on demand, a Part 10 file (explicit VR little endian, grey,
+ * `rows` x `cols`, `bitsAllocated` 8 or 16, NumberOfFrames `frames`, synthetic UIDs and patient) whose native Pixel Data is
+ * zeros, without allocating the whole file (Task 5: a file far past the whole-read bound). `.prefix` is the bytes before
+ * Pixel Data's value.
+ */
+export function virtualNative({ frames, rows, cols, bitsAllocated }) {
+  const ts = "1.2.840.10008.1.2.1";
+  const uid = "1.2.826.0.1.3680043.10.1512.9";
+  const meta = concat([explicit(2, 2, "UI", text("1.2.840.10008.5.1.4.1.1.7", "\0")), explicit(2, 3, "UI", text(`${uid}.1.1`, "\0")), explicit(2, 16, "UI", text(ts, "\0"))]);
+  const metaGroup = concat([explicit(2, 0, "UL", new Uint8Array(new Uint32Array([meta.length]).buffer)), meta]);
+  const dataset = concat([
+    explicit(0x8, 0x16, "UI", text("1.2.840.10008.5.1.4.1.1.7", "\0")),
+    explicit(0x8, 0x18, "UI", text(`${uid}.1.1`, "\0")),
+    explicit(0x8, 0x60, "CS", text("OT")),
+    explicit(0x10, 0x10, "PN", text("SYNTHETIC^VIRTUAL")),
+    explicit(0x10, 0x20, "LO", text("SYN-V")),
+    explicit(0x20, 0xd, "UI", text(uid, "\0")),
+    explicit(0x20, 0xe, "UI", text(`${uid}.1`, "\0")),
+    explicit(0x28, 0x2, "US", us(1)),
+    explicit(0x28, 0x4, "CS", text("MONOCHROME2")),
+    explicit(0x28, 0x8, "IS", text(String(frames))),
+    explicit(0x28, 0x10, "US", us(rows)),
+    explicit(0x28, 0x11, "US", us(cols)),
+    explicit(0x28, 0x100, "US", us(bitsAllocated)),
+    explicit(0x28, 0x101, "US", us(bitsAllocated)),
+    explicit(0x28, 0x102, "US", us(bitsAllocated - 1)),
+    explicit(0x28, 0x103, "US", us(0)),
+  ]);
+  const length = frames * rows * cols * (bitsAllocated / 8);
+  const pixelHeader = new Uint8Array(12);
+  pixelHeader.set([0xe0, 0x7f, 0x10, 0x00, 0x4f, bitsAllocated > 8 ? 0x57 : 0x42]);
+  new DataView(pixelHeader.buffer).setUint32(8, length, true);
+  const prefix = concat([new Uint8Array(128), text("DICM"), metaGroup, dataset, pixelHeader]);
+  const total = prefix.length + length;
+  return {
+    prefix,
+    size: total,
+    read(offset, length) {
+      const end = Math.min(total, offset + length);
+      const out = new Uint8Array(Math.max(0, end - offset));
+      if (offset < prefix.length) out.set(prefix.subarray(offset, Math.min(prefix.length, end)));
       return out;
     },
   };

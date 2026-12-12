@@ -214,6 +214,62 @@ export function headerFacts(doc) {
   };
 }
 
+// One value of dcmnorm's flat readJson metadata as flat() reads it from a document: several values joined by a backslash
+// (readJson's own string form), a PN's groups by "=".
+function flatJson(value) {
+  if (value === null || value === undefined) return "";
+  const values = Array.isArray(value) ? value : typeof value === "object" ? [value] : String(value).split("\\");
+  const one = (v) => {
+    if (v === null || v === undefined) return "";
+    if (typeof v === "object") return [v.Alphabetic, v.Ideographic, v.Phonetic].map((g) => (g == null ? "" : String(g))).join("=").replace(/=+$/, "");
+    return String(v);
+  };
+  return values.map((v) => one(v).replace(/\0+$/, "").trim()).join("\\").trim();
+}
+
+// str()'s first value, from flat readJson metadata.
+function firstJson(value) {
+  if (value === null || value === undefined) return "";
+  let v = Array.isArray(value) ? value[0] : typeof value === "object" ? value : String(value).split("\\")[0];
+  if (v === undefined || v === null) return "";
+  if (typeof v === "object") v = v.Alphabetic !== undefined ? v.Alphabetic : "";
+  return String(v).replace(/\0+$/, "").trim();
+}
+
+/**
+ * What headerFacts(doc) returns, from dcmnorm's flat readJson metadata (keyword keys) of the same file: the local viewer's
+ * header pass parses the header once (readJson), not twice. `spliceable`: the metadata has Pixel Data.
+ */
+export function factsFromMetadata(metadata) {
+  const m = metadata || {};
+  const ts = firstJson(m.TransferSyntaxUID) || IMPLICIT_LE;
+  const frames = Number.parseInt(firstJson(m.NumberOfFrames), 10);
+  return {
+    study: firstJson(m.StudyInstanceUID),
+    series: firstJson(m.SeriesInstanceUID),
+    sop: firstJson(m.SOPInstanceUID),
+    sopClass: firstJson(m.SOPClassUID),
+    modality: firstJson(m.Modality),
+    patientId: flatJson(m.PatientID),
+    patientName: flatJson(m.PatientName),
+    birthDate: flatJson(m.PatientBirthDate),
+    sex: flatJson(m.PatientSex),
+    issuer: flatJson(m.IssuerOfPatientID),
+    accession: flatJson(m.AccessionNumber),
+    institution: flatJson(m.InstitutionName),
+    studyDate: firstJson(m.StudyDate),
+    studyTime: firstJson(m.StudyTime),
+    studyDescription: firstJson(m.StudyDescription),
+    seriesNumber: firstJson(m.SeriesNumber),
+    seriesDescription: firstJson(m.SeriesDescription),
+    instanceNumber: firstJson(m.InstanceNumber),
+    ts,
+    frames: Number.isSafeInteger(frames) && frames > 0 ? frames : 1,
+    lossy: LOSSY_TS.has(ts) || firstJson(m.LossyImageCompression) === "01",
+    spliceable: m.PixelData !== undefined && m.PixelData !== null,
+  };
+}
+
 // ---- edits -------------------------------------------------------------------------------------------------------
 
 const base64ToBytes = (b64) => {

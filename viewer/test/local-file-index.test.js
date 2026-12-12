@@ -88,3 +88,92 @@ test("index: a study UID reused by another patient (bad export) never puts that 
   assert.ok(!a1.instances.some((i) => i.path === "DISC/DICOM/CLASH/I1"));
   assert.deepEqual(index.warnings.find((w) => w.code === "study_patient_conflict"), { code: "study_patient_conflict", count: 1 });
 });
+
+// ---- the frame index in the header pass (phase 3) -----------------------------------------------------------------
+
+const HTJ2K = "1.2.840.10008.1.2.4.201";
+const bytesSource = (bytes) => ({ size: bytes.length, read: (offset, length) => bytes.subarray(offset, Math.min(bytes.length, offset + length)) });
+
+test("factsFromMetadata equals headerFacts", async () => {
+  const D = await import(path.join(__dirname, "../src/core/import/dicom.js"));
+  const all = [...files.filter((f) => f.kind === "dicom"), { path: "HT", bytes: F.transcodedMultiframe(wasm, HTJ2K) }];
+  // Values headerFacts flattens: a multi-valued ID, a PN with ideographic groups, an issuer, an institution.
+  all.push({ path: "EDITED", bytes: wasm.editTags(files[0].bytes, { set: { PatientName: "A^B=YAMADA^TARO=ya^ta", PatientID: "X1\\X2 ", IssuerOfPatientID: "ISS", InstitutionName: "INST\\B", StudyDate: "" } }) });
+  for (const f of all) {
+    const doc = D.readHeader(bytesSource(f.bytes), wasm);
+    assert.deepEqual(D.factsFromMetadata(JSON.parse(wasm.readJson(f.bytes))), D.headerFacts(doc), f.path);
+  }
+});
+
+test("truncated encapsulated file is listed unreadable", async () => {
+  const ht = F.transcodedMultiframe(wasm, HTJ2K);
+  const spans = wasm.indexFrames(bytesSource(ht), {}).spans;
+  // 10 bytes into the last fragment's value (a span starts at its item header).
+  const cut = ht.slice(0, spans[spans.length - 2] + 8 + 10);
+  const index = await X.indexFiles([new F.MemFile(cut, "CUT/HT")], { readHeaders: inProcess });
+  assert.deepEqual(index.unreadable, [{ path: "CUT/HT", reason: "truncated" }]);
+});
+
+test("the header pass carries a frame index", async () => {
+  const mr = files.find((f) => f.path === "DISC/DICOM/A1S2/I1");
+  const result = X.readFileHeader({ id: "0", path: mr.path, readable: { kind: "bytes", bytes: mr.bytes } }, env);
+  assert.equal(result.kind, "dicom");
+  assert.equal(result.frameIndexFrom, "scan");
+  assert.equal(result.frameIndex.spans.length, 6, "3 spans");
+  assert.equal(result.frameIndex.method, "native");
+  assert.equal(result.frameIndex.wasmVersion, wasm.version());
+  assert.ok(!("header" in result.frameIndex), "header bytes are never part of the cacheable index");
+  // A file read whole (no Pixel Data) has none.
+  const pdf = files.find((f) => f.pdf);
+  const none = X.readFileHeader({ id: "1", path: pdf.path, readable: { kind: "bytes", bytes: pdf.bytes } }, env);
+  assert.equal(none.kind, "dicom");
+  assert.equal(none.frameIndex, null);
+  assert.equal(none.frameIndexFrom, null);
+});
+
+test("indexFiles attaches frameIndex for any readHeaders", async () => {
+  const index = await X.indexFiles(asFiles(files), { readHeaders: inProcess });
+  const instances = [...index.studies.values()].flatMap((s) => s.instances);
+  const images = instances.filter((i) => i.metadata.PixelData);
+  assert.equal(images.length, instances.length - 1, "every instance but the PDF");
+  for (const i of images) assert.ok(i.frameIndex && i.frameIndex.pixelDataOffset > 0, i.path);
+  assert.equal(instances.find((i) => !i.metadata.PixelData).frameIndex, null);
+  const mr = instances.find((i) => i.path === "DISC/DICOM/A1S2/I1");
+  assert.equal(mr.frameIndex.spans.length, 6);
+  for (const i of instances) {
+    assert.equal(typeof i.size, "number");
+    assert.ok(i.sop && i.series, "sop and series as before");
+  }
+});
+
+test("no ceiling on opening", async () => {
+  const source = F.virtualNative({ frames: 3072, rows: 1024, cols: 1024, bitsAllocated: 8 });
+  assert.equal(source.size > 3 * 1024 ** 3, true, "3 GiB");
+  let wholeReads = 0;
+  const virtualEnv = F.memEnv(wasm);
+  const readWhole = virtualEnv.readWhole;
+  virtualEnv.readWhole = (readable) => {
+    wholeReads += 1;
+    return readWhole(readable);
+  };
+  const provider = {
+    kind: "test",
+    async *list() {
+      yield { id: "big", path: "BIG/I1", size: source.size, lastModified: 1765500000000 };
+    },
+    readable: () => ({ kind: "test-virtual", source }),
+  };
+  const index = await X.indexFiles(provider, { readHeaders: async (items) => items.map((item) => X.readFileHeader(item, virtualEnv)) });
+  assert.deepEqual(index.unreadable, []);
+  const [study] = [...index.studies.values()];
+  const [instance] = study.instances;
+  assert.equal(instance.size, source.size);
+  assert.equal(instance.frames, 3072);
+  assert.equal(instance.frameIndex.spans.length, 2 * 3072);
+  assert.equal(wholeReads, 0, "readWhole never called");
+  // What is still read whole keeps its bound: no File Meta, deflated, no Pixel Data.
+  assert.equal(X.WHOLE_READ_MAX_BYTES, 1024 ** 3);
+  const pdf = files.find((f) => f.pdf);
+  const big = X.readFileHeader({ id: "p", path: pdf.path, readable: { kind: "bytes", bytes: pdf.bytes } }, env, { wholeReadMaxBytes: 100 });
+  assert.deepEqual([big.kind, big.reason], ["unreadable", "too_big"]);
+});

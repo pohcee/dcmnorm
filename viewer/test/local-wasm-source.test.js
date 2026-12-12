@@ -352,3 +352,99 @@ test("decode worker: one configurable dcmnorm-wasm module path, the vendored cop
   for (const f of ["dcmnorm_wasm.js", "dcmnorm_wasm_bg.wasm", "VERSION"]) assert.ok(fs.existsSync(path.join(dir, f)), f);
   assert.equal(typeof wasm.exportFrameTexture, "function", "the vendored copy has the texture export");
 });
+
+// ---- the frame-index cache (phase 3) --------------------------------------------------------------------------------
+
+const cacheFiles = () => files.filter((f) => f.kind === "dicom" && !f.video);
+const IMAGE_COUNT = 9; // every cacheFiles() file but the PDF
+
+async function openCached(memFiles, frameIndexCache) {
+  const source = W.createWasmSource({ files: memFiles, workers: 2, createWorker: inProcessWorker(), frameIndexCache });
+  await source.ready;
+  return source;
+}
+
+const metadataOf = (source) => [...source._index.studies.values()].flatMap((s) => s.instances.map((i) => [i.path, i.metadata]));
+
+test("second open hits the cache", async () => {
+  const C = await import(path.join(__dirname, "../src/core/index/frame-index-cache.js"));
+  const backend = C.memoryBackend();
+  const cache = C.createFrameIndexCache({ backend });
+  const memFiles = cacheFiles().map((f) => new F.MemFile(f.bytes, f.path));
+  const first = await openCached(memFiles, cache);
+  assert.deepEqual(first.stats.frameIndex, { cached: 0, scanned: IMAGE_COUNT });
+  assert.equal((await backend.keys()).length, IMAGE_COUNT);
+  const second = await openCached(memFiles, cache);
+  assert.deepEqual(second.stats.frameIndex, { cached: IMAGE_COUNT, scanned: 0 });
+  assert.deepEqual(metadataOf(second), metadataOf(first), "identical metadata");
+  const frameIndexes = (source) => [...source._index.studies.values()].flatMap((s) => s.instances.map((i) => i.frameIndex));
+  assert.deepEqual(frameIndexes(second), frameIndexes(first));
+  // Privacy: a stored record is offsets and pixel layout only; nothing about the patient, the study or the path.
+  const keys = await backend.keys();
+  for (const key of keys) {
+    assert.match(key, /^[0-9a-f]{64}$/);
+    const record = await backend.get(key);
+    assert.deepEqual(Object.keys(record).sort(), ["usedAt", "value"]);
+    assert.deepEqual(Object.keys(record.value).sort(), ["complete", "fragments", "method", "pixel", "pixelDataOffset", "spans", "unsupported", "valueLength", "valueOffset", "values", "version", "wasmVersion"]);
+    const text = JSON.stringify(record, (k, v) => (ArrayBuffer.isView(v) ? Array.from(v) : v));
+    for (const phi of ["SYNTHETIC", "SYN-A", "SYN-B", "ACC-LOCAL", "19700101", "1.2.826.0.1.3680043.10.1512", "DISC", "CT CHEST"]) assert.ok(!text.includes(phi), `${phi} in a stored record`);
+  }
+  first.close();
+  second.close();
+});
+
+test("stale cache entry is re-indexed", async () => {
+  const C = await import(path.join(__dirname, "../src/core/index/frame-index-cache.js"));
+  const backend = C.memoryBackend();
+  const cache = C.createFrameIndexCache({ backend });
+  const memFiles = cacheFiles().map((f) => new F.MemFile(f.bytes, f.path));
+  (await openCached(memFiles, cache)).close();
+  const mr = memFiles.find((f) => f.webkitRelativePath === "DISC/DICOM/A1S2/I1");
+  const key = await C.frameIndexKey({ path: mr.webkitRelativePath, size: mr.size, lastModified: mr.lastModified }, wasm.version());
+  const good = await cache.get(key);
+  await cache.put(key, { ...good, pixelDataOffset: good.pixelDataOffset + 2 });
+  const source = await openCached(memFiles, cache);
+  assert.deepEqual(source.stats.frameIndex, { cached: IMAGE_COUNT - 1, scanned: 1 });
+  assert.equal((await cache.get(key)).pixelDataOffset, good.pixelDataOffset, "the cache entry is replaced");
+  const instance = source._index.studies.get(F.STUDY_A1).instances.find((i) => i.path === "DISC/DICOM/A1S2/I1");
+  assert.equal(instance.frameIndex.pixelDataOffset, good.pixelDataOffset);
+  source.close();
+});
+
+test("header op honours useOffsetTables false", async () => {
+  const handler = Worker.createDecodeHandler(F.memEnv(wasm));
+  const ht = F.transcodedMultiframe(wasm, "1.2.840.10008.1.2.4.201");
+  const items = [{ id: "0", path: "HT", readable: { kind: "bytes", bytes: ht } }];
+  const [withTables] = (await handler.handle("header", { items })).result;
+  assert.equal(withTables.frameIndex.method, "bot", "the transcode carries a Basic Offset Table");
+  const [scanned] = (await handler.handle("header", { items, useOffsetTables: false, window: 4096 })).result;
+  assert.equal(scanned.frameIndex.method, "scan");
+  assert.deepEqual(Array.from(scanned.frameIndex.spans), Array.from(withTables.frameIndex.spans));
+  // A cached index whose Pixel Data tag is where it says is used as it is; one that is not is scanned again.
+  const cachedIndex = withTables.frameIndex;
+  const [hit] = (await handler.handle("header", { items: [{ ...items[0], cachedIndex }] })).result;
+  assert.equal(hit.frameIndexFrom, "cache");
+  assert.deepEqual(hit.metadata, withTables.metadata);
+  const [miss] = (await handler.handle("header", { items: [{ ...items[0], cachedIndex: { ...cachedIndex, pixelDataOffset: cachedIndex.pixelDataOffset - 2 } }] })).result;
+  assert.equal(miss.frameIndexFrom, "scan");
+  // wholeReadMaxBytes bounds the whole-file reads (maxInMemoryBytes is its alias; wholeReadMaxBytes wins).
+  const pdf = files.find((f) => f.pdf);
+  const pdfItems = [{ id: "1", path: pdf.path, readable: { kind: "bytes", bytes: pdf.bytes } }];
+  assert.equal((await handler.handle("header", { items: pdfItems, wholeReadMaxBytes: 100 })).result[0].reason, "too_big");
+  assert.equal((await handler.handle("header", { items: pdfItems, maxInMemoryBytes: 100 })).result[0].reason, "too_big");
+  assert.equal((await handler.handle("header", { items: pdfItems, maxInMemoryBytes: 100, wholeReadMaxBytes: 1e6 })).result[0].kind, "dicom");
+});
+
+test("wholeReadMaxBytes: maxInMemoryBytes stays an alias of it", async () => {
+  const source = open({ maxInMemoryBytes: 1234 });
+  assert.equal(source.wholeReadMaxBytes, 1234);
+  source.maxInMemoryBytes = 99;
+  assert.equal(source.wholeReadMaxBytes, 99);
+  const both = open({ maxInMemoryBytes: 1234, wholeReadMaxBytes: 5678 });
+  assert.equal(both.maxInMemoryBytes, 5678);
+  await Promise.all([source.ready, both.ready]);
+  const plain = open();
+  assert.equal(plain.wholeReadMaxBytes, 1024 ** 3);
+  await plain.ready;
+  for (const s of [source, both, plain]) s.close();
+});

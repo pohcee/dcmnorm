@@ -2,7 +2,7 @@
 // chooser and the summary of what was not read. DcmnormViewer.start (src/start.js) opens it and builds the viewer over
 // the source it resolves with.
 //
-//   DVLocalShell.open({ setStatus, provider? | source?, studyUid?, onOpenAgain? })
+//   DVLocalShell.open({ setStatus, provider? | source?, studyUid?, onOpenAgain?, frameIndexCache? })
 //       -> { opened: Promise<{ source, studyUid }>, close() }
 //     source: DVStudySource.wasm over a StudyFileProvider (spec section 5.1, src/core/providers/, a module script the page
 //     loads first), with its patient chosen; studyUid: that patient's newest study (the others are its priors).
@@ -14,6 +14,7 @@
 //     { patients } goes through the patient chooser like the WasmSource's; else the study opened is studyUid (default:
 //     the newest of source.studies(); none: DV_NO_STUDIES). src/start.js checks its shape first.
 //     onOpenAgain: what the top bar's "Open..." does once a study is open (default: reload the page).
+//     frameIndexCache: passed to DVStudySource.wasm (a FrameIndexCache, or false: no frame-index cache).
 //     close(): removes every listener the shell added and closes a source it is still reading; `opened` then rejects
 //     with an AbortError if it had not resolved. The source it resolved with belongs to the caller.
 //   DVLocalShell.start(opts) -> open(opts).opened
@@ -22,7 +23,8 @@
 // (showOpenFilePicker where present, else <input type=file multiple>: DICOM files, or one .zip / .tgz / .tar), or a drop of
 // files or a folder (DataTransferItem.getAsFileSystemHandle in Chromium, webkitGetAsEntry elsewhere). Each becomes a
 // provider (DVProviders.providerFor: DirectoryProvider, ZipProvider or FileListProvider). Nothing is uploaded: the files
-// are read in this page's workers, and nothing of them is stored.
+// are read in this page's workers, and nothing of them is stored but each file's frame index (byte offsets and pixel
+// layout, keyed by a hash: src/core/index/frame-index-cache.js).
 //
 // The start screen fills the viewer's area while no study is open (there is no image to cover). Once a study is open, the
 // top bar's "Open..." starts over (src/start.js: the session is closed, then the page reloads: the opened files and
@@ -351,6 +353,12 @@
     if (source && typeof source.close === "function") source.close();
   }
 
+  // The WasmSource's options from the host's: frameIndexCache (a FrameIndexCache, or false) when given.
+  function wasmOptions(opts, base) {
+    if (opts.frameIndexCache !== undefined) base.frameIndexCache = opts.frameIndexCache;
+    return base;
+  }
+
   // A host's source option: the instance, or the one DVStudySource.create makes of { kind, options }.
   function hostSource(spec) {
     if (spec && typeof spec.wsRequest === "function") return spec;
@@ -492,7 +500,7 @@
         setStatus(reading);
         var source;
         try {
-          source = input.source ? hostSource(input.source) : DVStudySource.wasm({ provider: providerOf(input) });
+          source = input.source ? hostSource(input.source) : DVStudySource.wasm(wasmOptions(opts, { provider: providerOf(input) }));
         } catch (error) {
           fail(error);
           return;

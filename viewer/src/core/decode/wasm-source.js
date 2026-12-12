@@ -14,19 +14,22 @@
 // export (no JS texture packing). Texture payloads are gzip (TextureMeta.compression), as render-server sends them.
 //
 // Local errors (error.code): LOCAL_UNSUPPORTED_VIDEO (an MPEG-2/4 or HEVC instance: no decode in the browser),
-// LOCAL_FILE_TOO_LARGE (a file over maxInMemoryBytes, default 1 GiB, for an action that reads it whole; a single-frame
+// LOCAL_FILE_TOO_LARGE (a file over wholeReadMaxBytes, default 1 GiB, for an action that reads it whole; a single-frame
 // texture reads only the header and the frame), LOCAL_PATIENT_NOT_SELECTED / LOCAL_STUDY_NOT_FOUND / LOCAL_PATIENT_NOT_FOUND,
 // LOCAL_UNSUPPORTED_ACTION; and render-server's own (GPU_VOLUME_TOO_LARGE, STACK_SLAB_INVALID, VOLUME_UNSUPPORTED,
 // FRAME_DIMENSION_MISMATCH, FRAME_STACK_MIXED, COLOR_PASSTHROUGH_ELIGIBLE, CANCELLED).
 //
-// Memory only: decoded textures live in an LRU (texture-lru.js); nothing is written to OPFS, IndexedDB or a cache.
+// Decoded textures live in memory only, in an LRU (texture-lru.js). The one thing stored across visits is each file's frame
+// index (frame-index-cache.js, IndexedDB: byte offsets and pixel layout, keyed by a hash; never header bytes or metadata),
+// looked up and filled around the header pass (_readHeaders); `frameIndexCache: false` turns it off.
 // A volume too large for one wasm heap (maxVolumeBytes of f32 voxels, default 1 GiB) is VOLUME_UNSUPPORTED, as render-server
 // does over DV_VOLUME_MAX_MB: the viewer then uses its frame-stack / per-image tiers.
 //
 // Loaded as a module script; registers globalThis.DVWasmStudySource, which DVStudySource.wasm(opts) (study-source.js) uses.
 
 import viewerCore from "../viewer-core/index.js";
-import { indexFiles, summarize, studySummary, DEFAULT_MAX_IN_MEMORY_BYTES } from "../index/file-index.js";
+import { indexFiles, summarize, studySummary, wholeReadLimit } from "../index/file-index.js";
+import { createFrameIndexCache, frameIndexKey, isCacheable } from "../index/frame-index-cache.js";
 import { createDecodePool } from "./decode-pool.js";
 import { createTextureLru } from "./texture-lru.js";
 import { readRange } from "../providers/worker-readable.js";
@@ -140,8 +143,10 @@ export class WasmStudySource {
   /**
    * opts: provider (a StudyFileProvider, spec section 5.1: src/core/providers/), or files (File[] with webkitRelativePath |
    * FileSystemDirectoryHandle | one .zip/.tar/.tgz File, wrapped by providerFor) with paths? (a dropped folder's paths);
-   * signal? (aborts the listing); workers?, maxInMemoryBytes? (1 GiB), maxVolumeBytes? (1 GiB of f32 voxels), textureCacheBytes?,
-   * compression? ("gzip"), createWorker? (tests), wasmModuleUrl? / wasmModule? (the worker's dcmnorm-wasm).
+   * signal? (aborts the listing); workers?, wholeReadMaxBytes? (1 GiB; maxInMemoryBytes is its alias, wholeReadMaxBytes wins),
+   * maxVolumeBytes? (1 GiB of f32 voxels), textureCacheBytes?, compression? ("gzip"), createWorker? (tests), wasmModuleUrl? /
+   * wasmModule? (the worker's dcmnorm-wasm), frameIndexCache? (a FrameIndexCache, or false; default createFrameIndexCache()
+   * where IndexedDB exists, else false).
    */
   constructor(opts = {}) {
     this.kind = "wasm";
@@ -153,8 +158,10 @@ export class WasmStudySource {
     this.pingLatencySamplesMs = [];
     this.stackSlabBytes = VC.DEFAULT_STACK_SLAB_TARGET_BYTES;
     this.stackSlabMinBytes = STACK_SLAB_MIN_STACK_BYTES;
-    this.stats = { decodes: 0 };
-    this.maxInMemoryBytes = Number(opts.maxInMemoryBytes) > 0 ? Number(opts.maxInMemoryBytes) : DEFAULT_MAX_IN_MEMORY_BYTES;
+    this.stats = { decodes: 0, frameIndex: { cached: 0, scanned: 0 } };
+    this.wholeReadMaxBytes = wholeReadLimit(opts);
+    this._frameIndexCache = opts.frameIndexCache === false ? null : opts.frameIndexCache || (typeof indexedDB !== "undefined" ? createFrameIndexCache() : null);
+    this._wasmVersion = null;
     this.maxVolumeBytes = Number(opts.maxVolumeBytes) > 0 ? Number(opts.maxVolumeBytes) : DEFAULT_MAX_VOLUME_BYTES;
     this.compression = opts.compression === "none" ? "none" : "gzip";
     this._listeners = new Map();
@@ -183,13 +190,58 @@ export class WasmStudySource {
     );
   }
 
+  /** The whole-read bound; `maxInMemoryBytes` is its alias. */
+  get maxInMemoryBytes() {
+    return this.wholeReadMaxBytes;
+  }
+
+  set maxInMemoryBytes(value) {
+    this.wholeReadMaxBytes = value;
+  }
+
+  // The frame-index cache key of each item (null: not cached), over the workers' dcmnorm-wasm version.
+  async _frameIndexKeys(items) {
+    if (!this._wasmVersion) this._wasmVersion = this._pool.run("version", {}, { priority: "interactive" }).then((r) => r.wasmVersion);
+    let version;
+    try {
+      version = await this._wasmVersion;
+    } catch {
+      this._wasmVersion = null;
+      return items.map(() => null);
+    }
+    return Promise.all(items.map((item) => frameIndexKey(item, version).catch(() => null)));
+  }
+
+  /**
+   * The header op over `items` (indexFiles' readHeaders), with the frame-index cache around it: each item's cached index is
+   * sent (the worker checks it), and each complete scanned index is stored. opts: {useOffsetTables?, ignoreCache?} (re-index:
+   * no cached index is sent, and the entry is replaced).
+   */
+  async _readHeaders(items, opts = {}) {
+    const cache = this._frameIndexCache;
+    const keys = cache ? await this._frameIndexKeys(items) : items.map(() => null);
+    const sent = cache && !opts.ignoreCache ? await Promise.all(items.map(async (item, i) => {
+      const cachedIndex = keys[i] ? await cache.get(keys[i]) : null;
+      return cachedIndex ? { ...item, cachedIndex } : item;
+    })) : items;
+    const chunks = [];
+    for (let i = 0; i < sent.length; i += 32) chunks.push(sent.slice(i, i + 32));
+    const msg = { wholeReadMaxBytes: this.wholeReadMaxBytes, ...(opts.useOffsetTables === false ? { useOffsetTables: false } : {}), ...(opts.ignoreCache ? { ignoreCache: true } : {}) };
+    const results = (await Promise.all(chunks.map((chunk) => this._pool.run("header", { ...msg, items: chunk }, { priority: "interactive" })))).flat();
+    const counts = this.stats.frameIndex;
+    await Promise.all(results.map(async (r, i) => {
+      if (r.frameIndexFrom === "cache") counts.cached += 1;
+      if (r.frameIndexFrom !== "scan") return;
+      counts.scanned += 1;
+      if (!keys[i]) return;
+      if (isCacheable(r.frameIndex)) await cache.put(keys[i], r.frameIndex);
+      else if (opts.ignoreCache || sent[i].cachedIndex) await cache.delete(keys[i]);
+    }));
+    return results;
+  }
+
   async _build(opts) {
-    const readHeaders = async (items) => {
-      const chunks = [];
-      for (let i = 0; i < items.length; i += 32) chunks.push(items.slice(i, i + 32));
-      const results = await Promise.all(chunks.map((chunk) => this._pool.run("header", { items: chunk, maxInMemoryBytes: this.maxInMemoryBytes }, { priority: "interactive" })));
-      return results.flat();
-    };
+    const readHeaders = (items) => this._readHeaders(items);
     this._index = await indexFiles(opts.provider || opts.files, { readHeaders, paths: opts.paths, signal: this._abort.signal, progress: (event) => this._emit("progress", event) });
     if (this._index.patients.length === 1) this._patient = this._index.patients[0];
     return summarize(this._index);

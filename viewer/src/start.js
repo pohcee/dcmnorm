@@ -1,7 +1,7 @@
 // DcmnormViewer: the one call that starts the viewer on a page (app/index.html, or a host's page with the same markup and
 // scripts). A classic script, loaded after viewer-main.js; Node tests load it through the module.exports guard.
 //
-//   DcmnormViewer.start({ provider? | source?, studyUid?, sink?, plugins?, branding? })
+//   DcmnormViewer.start({ provider? | source?, studyUid?, sink?, plugins?, branding?, frameIndexCache? })
 //       -> Promise<{ close(): Promise<void>, opened, supported }>
 //     provider  a StudyFileProvider (spec section 5.1, src/core/providers/): opened at once, without the pick screen.
 //               Without a provider or a source the open screen is shown (pickers, drop, launch queue).
@@ -20,6 +20,8 @@
 //               registrationStore replaces the page's memory registration store and offers "Save registration to
 //               study": list, save, remove, store, each resolving { status, body } (registration-controller.js).
 //     branding  a Partial<Branding> (src/viewer/branding.js) applied to the page.
+//     frameIndexCache  passed to DVStudySource.wasm: a FrameIndexCache (src/core/index/frame-index-cache.js), or false
+//               (no frame-index cache); default: the IndexedDB one.
 //   The session: close() closes the open screen (its listeners) and the viewer over the opened source (its decode pool
 //   terminated, its listeners removed); `opened` resolves with { studyUid } once a study is open, and rejects with an
 //   AbortError if the session is closed first. With a provider or a source, `opened` also rejects when it can't be opened, with an
@@ -30,6 +32,8 @@
 //   `supported` is false when this browser can't run the viewer (no WebGL 2, module workers or WebAssembly: feature
 //   detection, never a UA check), in which case the start screen says so and nothing is started.
 //   One session at a time: start() while one runs rejects; close() it first.
+//   DcmnormViewer.clearFrameIndexCache() -> Promise<void>: forgets every stored frame index (the IndexedDB cache, and
+//   the running session's own frameIndexCache).
 //   DcmnormViewer.session: the running session, or null. DcmnormViewer.can(name) / plugins() / sink(): the running
 //   session's plugins and sink.
 //
@@ -143,7 +147,7 @@
         return Promise.resolve();
       },
     };
-    current = { session: session, plugins: Object.assign({}, opts.plugins || {}), sink: opts.sink || null };
+    current = { session: session, plugins: Object.assign({}, opts.plugins || {}), sink: opts.sink || null, frameIndexCache: opts.frameIndexCache || null };
 
     var missing = missingFeatures(root);
     if (missing.length) {
@@ -164,6 +168,7 @@
       provider: opts.provider,
       source: opts.source,
       studyUid: opts.studyUid,
+      frameIndexCache: opts.frameIndexCache,
       onOpenAgain: function () {
         session.close().then(function () { root.location.reload(); });
       },
@@ -184,6 +189,17 @@
       setStatus((error && error.message) || "Failed to open the files");
     });
     return Promise.resolve(session);
+  }
+
+  // Clears the stored frame indexes: the default IndexedDB cache, and the running session's own frameIndexCache if the host
+  // gave one. Never rejects.
+  function clearFrameIndexCache() {
+    var jobs = [];
+    var cache = current && current.frameIndexCache;
+    if (cache && typeof cache.clear === "function") jobs.push(cache.clear());
+    var fic = root && root.DVFrameIndexCache;
+    if (fic) jobs.push(fic.clearDefaultFrameIndexCache());
+    return Promise.all(jobs).then(function () {}, function () {});
   }
 
   function autostartDisabled(win) {
@@ -209,6 +225,7 @@
       return current ? current.sink : null;
     },
     missingFeatures: missingFeatures,
+    clearFrameIndexCache: clearFrameIndexCache,
   };
 
   if (root && root.document) {

@@ -19,10 +19,14 @@ import * as D from "../import/dicom.js";
 import * as S from "../import/sources.js";
 import { metaTransferSyntax, normPath, MEDIA_STORAGE_DIRECTORY } from "../import/scan.js";
 import { providerFor, memorySpool } from "../providers/index.js";
+import { toCachedFrameIndex } from "./frame-index-cache.js";
 
 export { memorySpool };
 
-export const DEFAULT_MAX_IN_MEMORY_BYTES = 1024 ** 3;
+// The bound on a whole-file read: what is still read whole (no File Meta, deflated, no Pixel Data) and is larger is
+// listed unreadable ("too_big"). A Part 10 file with Pixel Data is never read whole here, whatever its size: its header
+// and frame index come from indexFrames (bounded reads).
+export const WHOLE_READ_MAX_BYTES = 1024 ** 3;
 const META_PEEK_BYTES = 4096;
 const PIXEL_DATA = 0x7fe00010;
 const MAX_INLINE_PIXEL_DATA_CHARS = 1024;
@@ -30,19 +34,13 @@ const MAX_INLINE_PIXEL_DATA_CHARS = 1024;
 const SMALL_PIXEL_DATA_BYTES = 1024;
 // dcmnorm's messages for a source that ends inside a value (a RandomAccessSource; a Uint8Array).
 const TRUNCATED_RE = /truncated|could not read \d+ value bytes|unexpected end|end of (file|stream)/i;
+const BIG_ENDIAN_TS = "1.2.840.10008.1.2.2";
 
 const toBytes = (value) => (value instanceof Uint8Array ? value : new Uint8Array(value));
 
 /** The patient a study belongs to: PatientID + PatientName + IssuerOfPatientID (all three, as read). */
 export function patientKeyOf(facts) {
   return JSON.stringify([facts.patientId || "", facts.patientName || "", facts.issuer || ""]);
-}
-
-// Whether the encapsulated value at `offset` ends with its Sequence Delimitation Item inside the file (not cut short).
-function encapsulatedComplete(source, offset) {
-  const length = D.encapsulatedLength(source, offset);
-  const tail = toBytes(source.read(offset + length, 8));
-  return tail.length === 8 && tail[0] === 0xfe && tail[1] === 0xff && tail[2] === 0xdd && tail[3] === 0xe0 ? length : -1;
 }
 
 function dicomdirResult(base, item, source, wasm) {
@@ -55,16 +53,109 @@ function dicomdirResult(base, item, source, wasm) {
   }
 }
 
+const FACT_KEYS = ["study", "series", "sop", "sopClass", "modality", "patientId", "patientName", "issuer", "birthDate", "studyDate", "studyTime", "studyDescription", "frames", "ts"];
+
+// A cached index still describes the file when the Pixel Data tag is where it says. Size and mtime are in the cache key;
+// this catches an encapsulated file rewritten in place with both kept. A native file's Pixel Data never moves for the same
+// header, so for native files stale-cache detection is size + mtime only (accepted).
+function cachedIndexHolds(cached, source) {
+  const at = cached && cached.pixelDataOffset;
+  if (!Number.isSafeInteger(at) || at < 0 || !cached.complete || !cached.spans) return false;
+  try {
+    const tag = toBytes(source.read(at, 4));
+    const want = cached.pixel && cached.pixel.transferSyntaxUid === BIG_ENDIAN_TS ? [0x7f, 0xe0, 0x00, 0x10] : [0xe0, 0x7f, 0x10, 0x00];
+    return tag.length === 4 && want.every((b, i) => tag[i] === b);
+  } catch {
+    return false;
+  }
+}
+
+// A Part 10, non-deflated file: indexFrames (or a cached index), then readJson of the header bytes only. null: the file
+// has no Pixel Data, and is read whole by the caller.
+function indexedHeader(item, env, source, size, base, opts) {
+  const unreadable = (reason) => ({ ...base, kind: "unreadable", reason });
+  let index;
+  let from;
+  if (item.cachedIndex && cachedIndexHolds(item.cachedIndex, source)) {
+    index = item.cachedIndex;
+    from = "cache";
+  } else {
+    try {
+      const options = { useOffsetTables: opts.useOffsetTables !== false };
+      if (opts.window != null) options.window = opts.window;
+      index = env.wasm.indexFrames(source, options);
+    } catch (error) {
+      if (error && error.code === "DV_FRAME_ARGUMENT") throw error;
+      if (error && error.code === "DV_FRAMES_IO") return unreadable("unreadable");
+      if (error && error.code === "DV_FRAMES_IMPOSSIBLE") return unreadable("unparseable");
+      return unreadable(TRUNCATED_RE.test(String((error && error.message) || error)) ? "truncated" : "unparseable");
+    }
+    from = "scan";
+  }
+  if (!(index.pixelDataOffset >= 0)) return null;
+  // Pixel Data cut short: the file is listed, not opened (its frames could never decode).
+  if (!index.complete) return unreadable("truncated");
+
+  const encapsulated = index.pixel ? index.pixel.encapsulated : index.method !== "native";
+  // readJson's own reference: an encapsulated value without its Sequence Delimitation Item.
+  const pixelRef = { offset: index.valueOffset, length: encapsulated ? Math.max(0, index.valueLength - 8) : index.valueLength };
+  let metadata;
+  try {
+    if (pixelRef.length <= SMALL_PIXEL_DATA_BYTES && size <= opts.wholeReadMaxBytes) {
+      // Tiny Pixel Data comes inline in readJson: the (small) file is read whole, as readJson reads it.
+      metadata = JSON.parse(env.wasm.readJson(toBytes(env.readWhole(item.readable))));
+    } else {
+      // The header bytes alone read as the whole file does, without Pixel Data: added as readJson's own reference.
+      const header = from === "scan" ? index.header : toBytes(source.read(0, index.pixelDataOffset));
+      metadata = JSON.parse(env.wasm.readJson(header));
+      metadata.PixelData = { BulkDataURI: `?offset=${pixelRef.offset}&length=${pixelRef.length}` };
+    }
+  } catch {
+    return unreadable("unparseable");
+  }
+  const facts = D.factsFromMetadata(metadata);
+  if (facts.sopClass === MEDIA_STORAGE_DIRECTORY) return dicomdirResult(base, item, source, env.wasm);
+  if (!facts.study || !facts.series || !facts.sop) return unreadable("missing_uids");
+  return {
+    ...base,
+    kind: "dicom",
+    size,
+    facts: pick(facts, FACT_KEYS),
+    metadata,
+    frameIndex: from === "cache" ? index : toCachedFrameIndex(index, env.wasm.version()),
+    frameIndexFrom: from,
+  };
+}
+
+function pick(object, keys) {
+  const out = {};
+  for (const key of keys) out[key] = object[key];
+  return out;
+}
+
+/** The whole-read bound of a header/frame op's options: wholeReadMaxBytes, or its alias maxInMemoryBytes (default 1 GiB). */
+export function wholeReadLimit(opts = {}) {
+  for (const value of [opts.wholeReadMaxBytes, opts.maxInMemoryBytes]) if (Number(value) > 0) return Number(value);
+  return WHOLE_READ_MAX_BYTES;
+}
+
 /**
- * One file's header (item: {id, path, readable: WorkerReadable}): `{id, path, kind, ...}`, kind
- *   "dicom"      {size, facts, metadata}   metadata: dcmnorm's flat readJson of the file (header read only; Pixel Data as the
- *                                           BulkDataURI readJson gives it)
+ * One file's header (item: {id, path, readable: WorkerReadable, size?, lastModified?, cachedIndex?}): `{id, path, kind, ...}`,
+ * kind
+ *   "dicom"      {size, facts, metadata, frameIndex, frameIndexFrom}
+ *                  metadata: dcmnorm's flat readJson of the file (header read only; Pixel Data as the BulkDataURI readJson
+ *                  gives it). frameIndex: a CachedFrameIndex (frame-index-cache.js: indexFrames' result without its header
+ *                  bytes) for a Part 10 file with Pixel Data, else null; frameIndexFrom "cache" (item.cachedIndex, its
+ *                  Pixel Data tag checked) | "scan" | null.
  *   "dicomdir"   {listed: [normalized paths]}
  *   "skipped"    {skip: kind}               not DICOM (sources.js kindOf)
  *   "unreadable" {reason}                   truncated | unparseable | too_big | missing_uids | unreadable
  * env: {wasm (loaded dcmnorm-wasm), syncSource(readable) -> {size, read(offset, length)}, readWhole(readable) -> Uint8Array}.
+ * opts: {wholeReadMaxBytes (maxInMemoryBytes: its alias; default WHOLE_READ_MAX_BYTES), window?, useOffsetTables? (true)}.
+ * Only a file with no File Meta, a deflated one or one without Pixel Data is read whole (bounded by wholeReadMaxBytes).
  */
-export function readFileHeader(item, env, { maxInMemoryBytes = DEFAULT_MAX_IN_MEMORY_BYTES } = {}) {
+export function readFileHeader(item, env, opts = {}) {
+  const wholeReadMaxBytes = wholeReadLimit(opts);
   const { id, path, readable } = item;
   const base = { id, path };
   const unreadable = (reason) => ({ ...base, kind: "unreadable", reason });
@@ -81,9 +172,14 @@ export function readFileHeader(item, env, { maxInMemoryBytes = DEFAULT_MAX_IN_ME
   if (S.isDicomdirName(path)) return dicomdirResult(base, item, source, env.wasm);
   const sniffed = D.sniff(head);
   if (!sniffed) return { ...base, kind: "skipped", skip: S.kindOf(path) };
-  // dcmnorm reads a deflated file, or one without File Meta, in full.
   const deflated = sniffed === "part10" && metaTransferSyntax(head) === D.DEFLATED;
-  if ((sniffed === "raw" || deflated) && size > maxInMemoryBytes) return unreadable("too_big");
+  if (sniffed === "part10" && !deflated) {
+    const indexed = indexedHeader(item, env, source, size, base, { ...opts, wholeReadMaxBytes });
+    if (indexed) return indexed;
+  }
+
+  // Read whole: no File Meta or deflated (dcmnorm reads those in full), or no Pixel Data (a PDF, an SR).
+  if (size > wholeReadMaxBytes) return unreadable("too_big");
   let doc;
   try {
     doc = D.readHeader(source, env.wasm);
@@ -94,47 +190,20 @@ export function readFileHeader(item, env, { maxInMemoryBytes = DEFAULT_MAX_IN_ME
   const facts = D.headerFacts(doc);
   if (facts.sopClass === MEDIA_STORAGE_DIRECTORY) return dicomdirResult(base, item, source, env.wasm);
   if (!facts.study || !facts.series || !facts.sop) return unreadable("missing_uids");
-
-  // Pixel Data cut short: the file is listed, not opened (its texture could never decode).
   const pixel = D.element(doc.dataset, PIXEL_DATA);
-  let pixelRef = null;
-  if (pixel && pixel.value && typeof pixel.value === "object" && Number.isFinite(pixel.value.offset)) {
-    const { offset, length } = pixel.value;
-    if (length >= 0) {
-      if (offset + length > size) return unreadable("truncated");
-      pixelRef = { offset, length };
-    } else {
-      const complete = encapsulatedComplete(source, offset);
-      if (complete < 0) return unreadable("truncated");
-      pixelRef = { offset, length: complete };
-    }
+  if (pixel && pixel.value && typeof pixel.value === "object" && Number.isFinite(pixel.value.offset) && pixel.value.length >= 0 && pixel.value.offset + pixel.value.length > size) {
+    return unreadable("truncated");
   }
-
   let metadata;
   try {
-    if (doc.pixelDataElementOffset !== null && doc.pixelDataElementOffset !== undefined && !(pixelRef && pixelRef.length <= SMALL_PIXEL_DATA_BYTES)) {
-      // The header bytes alone read as the whole file does, without Pixel Data: added as readJson's own reference.
-      metadata = JSON.parse(env.wasm.readJson(toBytes(source.read(0, doc.pixelDataElementOffset))));
-      if (pixelRef) metadata.PixelData = { BulkDataURI: `?offset=${pixelRef.offset}&length=${pixelRef.length}` };
-    } else {
-      // No Pixel Data (a PDF, an SR), deflated, or no File Meta: read whole.
-      if (size > maxInMemoryBytes) return unreadable("too_big");
-      metadata = JSON.parse(env.wasm.readJson(toBytes(env.readWhole(readable))));
-      // A deflated file's Pixel Data comes inline: not kept in the metadata (the viewer never reads it).
-      const inline = metadata.PixelData && metadata.PixelData.InlineBinary;
-      if (typeof inline === "string" && inline.length > MAX_INLINE_PIXEL_DATA_CHARS) delete metadata.PixelData;
-    }
-  } catch {
-    return unreadable("unparseable");
+    metadata = JSON.parse(env.wasm.readJson(toBytes(env.readWhole(readable))));
+  } catch (error) {
+    return unreadable(TRUNCATED_RE.test(String((error && error.message) || error)) ? "truncated" : "unparseable");
   }
-  const { study, series, sop, sopClass, modality, patientId, patientName, issuer, birthDate, studyDate, studyTime, studyDescription, frames, ts } = facts;
-  return {
-    ...base,
-    kind: "dicom",
-    size,
-    facts: { study, series, sop, sopClass, modality, patientId, patientName, issuer, birthDate, studyDate, studyTime, studyDescription, frames, ts },
-    metadata,
-  };
+  // A deflated file's Pixel Data comes inline: not kept in the metadata (the viewer never reads it).
+  const inline = metadata.PixelData && metadata.PixelData.InlineBinary;
+  if (typeof inline === "string" && inline.length > MAX_INLINE_PIXEL_DATA_CHARS) delete metadata.PixelData;
+  return { ...base, kind: "dicom", size, facts: pick(facts, FACT_KEYS), metadata, frameIndex: null, frameIndexFrom: null };
 }
 
 function counter() {
@@ -157,7 +226,7 @@ function counter() {
  *   signal       AbortSignal, passed to provider.list
  *   progress(event)
  * Returns {patients: [{patientKey, name, id, issuer, birthDate, studies: [studyUid]}], studies: Map(studyUid -> {studyUid,
- * patientKey, facts, modalities, instances: [{id, path, readable, size, sop, series, frames, ts, metadata}]}), files:
+ * patientKey, facts, modalities, instances: [{id, path, readable, size, sop, series, frames, ts, metadata, frameIndex}]}), files:
  * Map(id -> readable), unreadable: [{path, reason}], skipped: {byKind}, warnings: [{code, count}], dicomdir: null |
  * {listed, missing, unlisted}}.
  */
@@ -173,7 +242,7 @@ export async function indexFiles(input, opts = {}) {
     if (listed % 200 === 0) progress({ phase: "list", files: listed });
     try {
       const readable = await provider.readable(entry.id);
-      items.push({ id: String(items.length), path: entry.path, readable });
+      items.push({ id: String(items.length), path: entry.path, readable, size: entry.size, lastModified: entry.lastModified });
     } catch {
       warn.add("unreadable");
     }
@@ -238,7 +307,7 @@ export async function indexFiles(input, opts = {}) {
       patient.studies.push(f.study);
     }
     if (f.modality && !study.modalities.has(f.modality)) study.modalities.add(f.modality);
-    study.instances.push({ id: r.id, path: r.path, readable: files.get(r.id), size: r.size, sop: f.sop, series: f.series, frames: f.frames, ts: f.ts, metadata: r.metadata });
+    study.instances.push({ id: r.id, path: r.path, readable: files.get(r.id), size: r.size, sop: f.sop, series: f.series, frames: f.frames, ts: f.ts, metadata: r.metadata, frameIndex: r.frameIndex || null });
   }
 
   const byDate = (a, b) => (studies.get(b).facts.studyDate || "").localeCompare(studies.get(a).facts.studyDate || "") || (a < b ? -1 : 1);

@@ -6,7 +6,10 @@
 // Protocol (decode-pool.js): {op: "init", wasmModuleUrl?, wasmModule?} first (no answer; a failure fails every later job), then
 // {id, op, ...} -> {id, ok, result | error: {code, message}}. A file is {id, readable, size, frames}, `readable` a
 // WorkerReadable (spec section 5.1, src/core/providers/worker-readable.js).
-//   header        {items: [{id, path, readable}], maxInMemoryBytes}   -> file-index.js readFileHeader results
+//   header        {items: [{id, path, readable, size, lastModified, cachedIndex?}], window?, useOffsetTables? (true),
+//                 ignoreCache?, wholeReadMaxBytes? (maxInMemoryBytes: its alias; wholeReadMaxBytes wins)}
+//                                                                      -> file-index.js readFileHeader results (with frameIndex)
+//   version       {}                                                   -> {wasmVersion} (the frame-index cache's key)
 //   frameTexture  {file, frameIndex, color, targetMaxDim?, window, compression} -> {texture, dataBytes}
 //   stackTexture  {sources: [{file, frameIndices?}], color, window, compression} -> {texture, dataBytes}
 //   volumeTexture {files, targetMaxDim?, window, compression}          -> {texture, dataBytes}
@@ -15,7 +18,7 @@
 //
 // createDecodeHandler is also what the Node tests run in-process (createInProcessWorker), over the same code.
 
-import { readFileHeader } from "../index/file-index.js";
+import { readFileHeader, wholeReadLimit } from "../index/file-index.js";
 import { toSyncSource, readAll, openReadable, closeReadable } from "../providers/worker-readable.js";
 
 // The one place the worker's dcmnorm-wasm is named: a bump is this line (or `wasmModuleUrl` in the init message).
@@ -136,7 +139,12 @@ export function createDecodeHandler(env) {
 
   const ops = {
     header(msg) {
-      return { result: (msg.items || []).map((item) => readFileHeader(item, env, { maxInMemoryBytes: msg.maxInMemoryBytes })) };
+      const opts = { wholeReadMaxBytes: wholeReadLimit(msg), window: msg.window, useOffsetTables: msg.useOffsetTables !== false };
+      // ignoreCache: the page sent no cachedIndex (and replaces its cache entry with this scan).
+      return { result: (msg.items || []).map((item) => readFileHeader(msg.ignoreCache ? { ...item, cachedIndex: undefined } : item, env, opts)) };
+    },
+    version() {
+      return { result: { wasmVersion: wasm.version() } };
     },
     frameTexture(msg) {
       return textureResult(exportFrame(msg.file, msg));
