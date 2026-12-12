@@ -3,10 +3,10 @@ const os = require("node:os");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
 
-// The local viewer (docs/local-viewer.md section 4): app/index.html opens studies from files on
+// The local viewer (docs/viewer.md): app/index.html opens studies from files on
 // this computer with dcmnorm-wasm (WasmSource), with no sign-in, no API, no render-server and no network. The page is
 // served by the harness's static origin like every other page; the API and render-server of the run are never used.
-// The files are synthetic (src/web/sb-website/test/local-fixtures.mjs makeViewerFixtures): patient SYN-A (study A1: CTs, a
+// The files are synthetic (test/fixtures.mjs makeViewerFixtures): patient SYN-A (study A1: CTs, a
 // multi-frame MR, an RGB US, an MPEG-2 video, a PDF and a 12-slice CT phantom; prior study A2) and patient SYN-B, a
 // DICOMDIR listing only some files, viewer program files and a truncated file.
 //

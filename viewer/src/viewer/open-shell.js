@@ -1,4 +1,4 @@
-// The viewer's open shell (docs/local-viewer.md section 4): the start screen, the pickers and drop zone, the patient
+// The viewer's open shell (docs/viewer.md): the start screen, the pickers and drop zone, the patient
 // chooser and the summary of what was not read. DcmnormViewer.start (src/start.js) opens it and builds the viewer over
 // the source it resolves with.
 //
@@ -28,9 +28,9 @@
 // top bar's "Open..." starts over (src/start.js: the session is closed, then the page reloads: the opened files and
 // everything decoded from them are dropped).
 //
-// The installed app (docs/local-viewer.md section 5): files the operating system opens with it (the manifest's
+// The installed app (docs/viewer.md): files the operating system opens with it (the manifest's
 // file_handlers: .dcm, .zip) arrive through window.launchQueue and open exactly like "Open files...". The service worker
-// (app/sw.js, built by scripts/build-local-viewer.mjs) is registered when the page names it in
+// (app/sw.js, built by scripts/build-site.mjs) is registered when the page names it in
 // <meta name="dv-service-worker" content="sw.js">: only the built app does; app/index.html in git leaves it empty.
 //
 // The patient disc (owner's request 2026-12-07): a disc built by render-server carries VIEWER/DISC.JS, which sets

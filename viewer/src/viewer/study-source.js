@@ -1,7 +1,8 @@
 /**
- * StudySource (docs/local-viewer.md section 1 "The source seam") - the one object the viewer reads a study
- * through. Every caller in the browser viewer (StudyStore, ViewportGrid and its ViewportControllers, MprController,
- * PaneFusion, the histogram panel, PaneRegistration, SurfaceManager) holds a source, never a transport. viewer-main.js's
+ * StudySource (the viewer spec, docs/superpowers/specs/2026-12-11-browser-viewer-design.md section 5.1) - the one
+ * object the viewer reads a study through. Every caller in the browser viewer (StudyStore, ViewportGrid and its
+ * ViewportControllers, MprController, PaneFusion, the histogram panel, PaneRegistration, SurfaceManager) holds a source,
+ * never a transport. viewer-main.js's
  * startViewer(source) takes it once and injects it into each constructor as `source`; modules reach it as `this.source` /
  * `controller.source` / `grid.source`.
  *
