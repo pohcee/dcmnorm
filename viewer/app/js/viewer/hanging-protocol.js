@@ -3,7 +3,7 @@
  * docs/hanging-protocols.md, sections 2-4; screens, fitToStation and display rules: docs/hanging-screens.md (#1030).
  *
  * Pure: no DOM, no globals read, nothing kept between calls. A script in the browser (plain globals, like
- * study-store.js; loaded before js/study-warmer.js) and a module in node (test/hanging-protocol.test.js).
+ * study-store.js) and a module in node (test/hanging-protocol.test.js).
  *
  * Series are StudyStore seriesList entries (buildSeriesEntry, js/viewer/study-store.js). The tags this
  * module reads are the entry's raw fields (bodyPart, imageType, protocolName, laterality, viewPosition,

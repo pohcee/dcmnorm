@@ -513,7 +513,7 @@ class ViewportGrid {
     // study. Ctrl/Cmd chords, so they cannot collide with the plain tool/preset keys below. Not
     // while typing in a field (a note's textarea) - the modal-open check lives in ReadingBar.
     // Also from inside the report editor's text (#492 R1-07): Ctrl/Cmd+Enter there signs, as the bar's buttons do.
-    // Then the report editor's own viewer hotkeys (#492 R1-07, js/viewer/viewer-reporting.js; only with the built-in
+    // Then the report editor's own viewer hotkeys (#492 R1-07, a host's global ViewerReporting; only with the built-in
     // editor on): F9 dictation on/off, F7 insert a reference to the active pane, Ctrl/Cmd+Shift+I insert an image of
     // it, R go to the report. Those not while typing anywhere: the editor handles the same keys itself while focused.
     // Nor anywhere in the report's text area (`.sbre-doc`: a reference chip, a figure's tools), where a key is the

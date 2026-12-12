@@ -1516,7 +1516,7 @@ function findInstanceMetadataInStudy(studyMetadata, seriesInstanceUID, sopInstan
 
 // Report smart references (#492 R1-08): every image a Key Object Selection in `entry` points at,
 // in KOS then content order, deduplicated by sop+frame - what the report editor offers as key
-// images. Plain descriptors (report-adapter.js turns them into SBR-1 references):
+// images. Plain descriptors (a report adapter turns them into SBR-1 references):
 // { studyUid, seriesUid, sopUid, sopClass, frameIndex (0-based), frameCount, seriesNumber,
 //   instanceNumber, kosSop, title }. A referenced image not in this study is skipped.
 function collectKeyImageReferences(entry) {
@@ -1587,10 +1587,8 @@ class StudyStore {
   static LOSSLESS_IDLE_POLL_MS = 500;
   static PDF_CACHE_FRAME_INDEX = 0;
   static THUMBNAIL_CACHE_FRAME_INDEX = -1;
-  static BUCKET_PAGE_SIZE = 50;
-  static BUCKET_MAX_PAGES = 10;
 
-  // options (all for the study warmer, js/study-warmer.js, #680 - the viewer passes none):
+  // options (all for a study warmer, #680 - the viewer passes none; the node tests use headless):
   // - headless: no panes and nothing kept in memory. Task runners write OPFS only (no blob URLs,
   //   no seriesImageCache/thumbnailCache growth), and runQueue/runLosslessQueue never start on
   //   their own - the warmer drives the queues with drainHeadless(), one task at a time per lane,
@@ -1693,7 +1691,7 @@ class StudyStore {
       });
     }
 
-    // Optional ViewerMetrics (viewer-metrics.js), set by viewer.html - told about metadata loads,
+    // Optional session metrics (a host's ViewerMetrics), set by the host page - told about metadata loads,
     // per-series cache-state changes and image render times. Never affects behavior.
     this.metrics = null;
   }
@@ -1720,58 +1718,6 @@ class StudyStore {
   _notifyMetricsForInstanceInfo(instanceInfo) {
     const state = instanceInfo ? this.getCacheStateForInstance(instanceInfo) : null;
     if (state) this._notifyMetricsSeriesChanged(instanceInfo.studyInstanceUID, state.seriesIndex);
-  }
-
-  // ---- Related-study search (REST, independent of the render websocket) ----
-
-  // QIDO-RS (GET /dicomweb/studies, js/dicomweb.js): PatientID and PatientBirthDate must both match
-  // exactly. The server ignores an attribute the tenant does not index (answering with a Warning
-  // header request() does not expose), which would widen the match to other patients - so rows are
-  // re-checked here against the values they carry, and a row without them is dropped.
-  async searchRelatedStudies(patientId, patientBirthDate) {
-    if (!patientId || !patientBirthDate) return [];
-    const dob = String(patientBirthDate).replace(/\D/g, "");
-    if (dob.length !== 8) return [];
-    const pid = String(patientId).trim();
-
-    let allResults = [];
-    for (let page = 0; page < StudyStore.BUCKET_MAX_PAGES; page++) {
-      const { params } = buildQidoParams({
-        filter: { T00100020: pid, T00100030: dob },
-        sort: { T00080020: -1 },
-        // exact, not "contains": a PatientID that is a substring of another is a different patient
-        indexed: [{ tag: "T00100020", type: "distinct" }, { tag: "T00100030", type: "date" }],
-        limit: StudyStore.BUCKET_PAGE_SIZE,
-        offset: page * StudyStore.BUCKET_PAGE_SIZE,
-      });
-      // Not through request(), which alert()s on a 500 or no network (#937): a failed search only means no prior is
-      // shown, and the caller handles the rejection.
-      const { rows: results } = await qidoSearchStudyPage(params);
-      allResults = allResults.concat(results);
-      if (results.length < StudyStore.BUCKET_PAGE_SIZE) break;
-    }
-
-    const mapped = allResults
-      .filter(
-        (row) =>
-          String(row.T00100020 || "").toUpperCase() === pid.toUpperCase() &&
-          String(row.T00100030 || "").replace(/\D/g, "").startsWith(dob)
-      )
-      .map((row) => ({
-        studyInstanceUID: row.T0020000D,
-        studyDate: row.T00080020 || "",
-        studyTime: row.T00080030 || "",
-        studyDescription: row.T00081030 || "",
-        modalities: Array.isArray(row.T00080060) ? row.T00080060 : (row.T00080060 ? [row.T00080060] : []),
-        accessionNumber: row.T00080050 || "",
-        seriesCount: row._series || 0,
-        instanceCount: row._instances || 0,
-      }));
-
-    // QIDO sorts newest first by StudyDate only; add StudyTime (both plain DICOM-format strings, so
-    // string compare is chronological).
-    mapped.sort((a, b) => `${b.studyDate}${b.studyTime}`.localeCompare(`${a.studyDate}${a.studyTime}`));
-    return mapped;
   }
 
   // ---- Per-study full metadata (lazy, shared/deduped across callers) ----
@@ -1859,7 +1805,7 @@ class StudyStore {
         // when the study was already extracted on disk.
         entry.retrieveMs = response.retrieveMs ?? null;
         entry.decompressMs = response.decompressMs ?? null;
-        // Viewer session metrics only (viewer-metrics.js): server-side parse tail of a cold load
+        // Viewer session metrics only (a host's ViewerMetrics): server-side parse tail of a cold load
         // and the study's archive size.
         entry.metadataRequestedAt = metadataRequestedAt;
         entry.fromCache = !!response.fromCache;
@@ -2521,8 +2467,8 @@ class StudyStore {
     return true;
   }
 
-  // One lossy frame task - shared by enqueueSeriesForPrefetch and the study warmer
-  // (js/study-warmer.js), which picks individual frames itself.
+  // One lossy frame task - shared by enqueueSeriesForPrefetch and a study warmer, which picks
+  // individual frames itself.
   _pushImageTask(entry, instanceInfo, seriesIndex, imageIndex, frameIndex, windowCenter = null, windowWidth = null) {
     const cacheKey = getFrameCacheKey(instanceInfo.sopInstanceUID, frameIndex, windowCenter, windowWidth);
     if (this.seriesImageCache[cacheKey]) return;

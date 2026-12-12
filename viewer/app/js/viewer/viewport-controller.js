@@ -2771,7 +2771,7 @@ class ViewportController {
 
   // ---- Report smart references (#492, docs/diagnostic-reporting.md 10.2/10.3; R1-08 #813) ----
   // getViewState() / applyViewState(ref) / getActiveReference() / captureSnapshot() are what the
-  // report adapter (report-adapter.js) builds references from and opens them with. Pure
+  // report adapter builds references from and opens them with. Pure
   // serialisation lives in view-state.js (SBViewState); nothing here runs unless reporting calls it.
 
   // The real (non-pseudo) seriesList entry holding `inst`, for its SeriesNumber.

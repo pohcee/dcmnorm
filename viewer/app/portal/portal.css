@@ -681,7 +681,7 @@ body.has-trial-banner {
   }
 }
 
-/* Report view (js/report-view.js), HL7 and SafeBridge reports: worklist dialog, viewer panel, patient page. */
+/* Report view (SafeBridge's report view; not part of this viewer), HL7 and SafeBridge reports. */
 .rv-root { color: var(--text-light); }
 .rv-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
 .rv-meta { color: var(--text-muted); font-size: 12px; }
@@ -735,7 +735,7 @@ a.rd-report-open { text-decoration: none; }
 .rv-lightbox-bar { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
 .viewer-card-report .rv-doc { max-height: calc(100vh - 300px); }
 .viewer-card-report .rv-fig-half { width: 100%; }
-/* Viewer Report panel tabs (js/viewer/report-panel.js) and the Priors list. */
+/* Viewer Report panel tabs (SafeBridge's report panel; not part of this viewer) and the Priors list. */
 .rp-tabs { margin-bottom: 8px; }
 .rp-tabs > li > a { padding: 4px 10px; font-size: 12px; }
 .rv-priors { margin: 0; }

@@ -401,7 +401,8 @@ class MprController {
     return true;
   }
 
-  // viewer_sessions (#1076, viewer-metrics.js onVolumeRender): the time from the switch to 3D to its first frame
+  // A host's session metrics (#1076; a page global `viewerMetrics` with onVolumeRender, none in this viewer): the time from
+  // the switch to 3D to its first frame
   // (`source` resident | cache | downsampled | full) and to its first full-resolution frame (`full`).
   _reportVolumeFrame(source, full) {
     const timing = this._vrTiming;
@@ -966,7 +967,9 @@ class MprController {
 
     this.gpuCaps = probeGpuTextureCapabilities();
     const renderModeOverride = getGpuRenderModeOverride();
-    const gpuEligible = resolveGpuRenderMode();
+    // The GPU volume (studies.mprVolumeTexture) only where the study source has it (#1511): without it, the server-tier
+    // reformat (studies.mprReformat) is the only MPR, as with ?render=server.
+    const gpuEligible = resolveGpuRenderMode() && (typeof controller.sourceCan !== "function" || controller.sourceCan("mprVolumeTexture"));
 
     // If this pane's GPU renderer already has THIS series' volume resident (an earlier
     // activation this session, or a plain-2D background upgrade that landed before the user

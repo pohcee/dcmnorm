@@ -5,8 +5,8 @@
  *
  * Where a transform between two frames of reference comes from, strongest first (FR_SOURCE_RANK):
  *   1. a DICOM Spatial Registration object in one of the open studies (read from the study metadata, #1368);
- *   2. a stored registration for the frame pair (GET /viewer/registrations, shared by every reader of the tenant, with
- *      who made it and how, #1362): a manual adjustment, an accepted rigid result, an explicit capture;
+ *   2. a stored registration for the frame pair (this.api: this page's memory, frCreateMemoryRegistrationStore, or a
+ *      host's store, with who made it and how, #1362): a manual adjustment, an accepted rigid result, an explicit capture;
  *   3. the automatic estimate (#1361): render-server `studies.register` mode "estimate" (dcmnorm's translation
  *      estimate, CT/MR/PT and cross-modality: z from 1D profiles along the patient axis, x/y from body centroids), used
  *      when its confidence is at least FR_AUTO_MIN_CONFIDENCE;
@@ -40,8 +40,8 @@
  *   match-plane MPR on this pane through the reference pane's plane mapped into this frame (#1367): the same oblique
  *               anatomy, rotation included.
  *   reset       Forget the stored registration for this pair (DELETE) and register automatically again.
- *   save        Save registration to study (#1369): a DICOM REG object written into the current study through the edge
- *               (POST /viewer/registrations/:id/store), only ever on this explicit action.
+ *   save        Save registration to study (#1369): a DICOM REG object written into the current study by the store
+ *               (this.api.store; none in this page's memory store), only ever on this explicit action.
  *   scanner     Use scanner coordinates: raw patient coordinates across studies (the pre-#1358 identity), grid-wide.
  *
  * A pane in 3D (#1073) shows no plane (plgResolvePaneBasis is null): it has no registration line and no menu, and an
@@ -56,37 +56,35 @@
 const FR_AUTO_MIN_CONFIDENCE = 0.3;
 const FR_SOURCE_LABELS = Object.freeze({ "dicom-reg": "DICOM REG", manual: "manual", rigid: "rigid", captured: "captured", auto: "auto" });
 
-// The /viewer/registrations API (api-server viewer-registration-routes.js). Never rejects on transport: {status, body};
-// status 0 = not reached. Its own fetch wrapper, like hanging-protocol-client.js: a 401 or 500 here must not log the
-// session out or alert().
-function frCreateRegistrationApi(options = {}) {
-  /* eslint-disable no-undef */
-  const fetchFn = options.fetchFn || ((...args) => fetch(...args));
-  const apiHost = options.apiHost || (() => (typeof getApiHost === "function" ? getApiHost() : ""));
-  const getToken = options.getToken || (() => (typeof getStoredBearerToken === "function" ? getStoredBearerToken() : null));
-  /* eslint-enable no-undef */
-  function call(method, suffix, data) {
-    return Promise.resolve().then(() => {
-      const headers = {};
-      const token = getToken();
-      if (token) headers.Authorization = `Bearer ${token}`;
-      const init = { method, headers, cache: "no-store" };
-      if (data !== undefined) {
-        headers["Content-Type"] = "application/json";
-        init.body = JSON.stringify(data);
-      }
-      return fetchFn(`${apiHost()}/viewer/registrations${suffix || ""}`, init);
-    }).then((res) => res.text().then((text) => {
-      let body = null;
-      try { body = text ? JSON.parse(text) : null; } catch (error) { body = null; }
-      return { status: res.status, body };
-    })).catch(() => ({ status: 0, body: null }));
-  }
+// Where stored registrations are kept: this page's memory (SafeBridge's /viewer/registrations API client is not part of
+// this viewer). It answers as that API did, so the reader's actions read the same: list, save (PUT: one record per frame
+// pair, its id and version), remove, and store (a REG object into the study: no archive here, so 404). Never rejects:
+// {status, body}. A host passes its own (new PaneRegistration(link, { api })).
+function frCreateMemoryRegistrationStore() {
+  const records = new Map(); // "moving|fixed" -> record
+  let nextId = 1;
+  const keyOf = (record) => `${record.moving && record.moving.forUid}|${record.fixed && record.fixed.forUid}`;
   return {
-    list: (studyUids) => call("GET", `?${studyUids.map((u) => `study=${encodeURIComponent(u)}`).join("&")}`),
-    save: (record) => call("PUT", "", record),
-    remove: (id) => call("DELETE", `/${encodeURIComponent(id)}`),
-    store: (id, body) => call("POST", `/${encodeURIComponent(id)}/store`, body),
+    list: (studyUids) => {
+      const wanted = new Set(studyUids || []);
+      const registrations = [...records.values()].filter((r) => wanted.has(r.fixed.studyUid) || wanted.has(r.moving.studyUid));
+      return Promise.resolve({ status: 200, body: { registrations } });
+    },
+    save: (record) => {
+      const key = keyOf(record);
+      const previous = records.get(key);
+      if (previous && Number.isInteger(record.version) && record.version !== previous.version) {
+        return Promise.resolve({ status: 409, body: { registration: previous } });
+      }
+      const saved = { ...record, id: previous ? previous.id : `local-reg-${nextId++}`, version: previous ? previous.version + 1 : 1 };
+      records.set(key, saved);
+      return Promise.resolve({ status: 200, body: saved });
+    },
+    remove: (id) => {
+      for (const [key, record] of records) if (record.id === id) records.delete(key);
+      return Promise.resolve({ status: 204, body: null });
+    },
+    store: () => Promise.resolve({ status: 404, body: null }),
   };
 }
 
@@ -124,7 +122,7 @@ class PaneRegistration {
   constructor(link, { api, request, setStatus } = {}) {
     this.link = link;
     this.registry = link.registry;
-    this.api = api || frCreateRegistrationApi();
+    this.api = api || frCreateMemoryRegistrationStore();
     this._request = request || null;
     this.setStatus = setStatus || ((text) => { if (typeof setStatusText === "function") setStatusText(text); }); // eslint-disable-line no-undef
     this.status = new Map(); // pairKey -> { state: "pending" | "done" | "failed" | "resetting", kind, note }
@@ -872,5 +870,5 @@ function frCleanQuality(quality) {
 }
 
 if (typeof module === "object" && module.exports) {
-  module.exports = { PaneRegistration, frCreateRegistrationApi, frCleanQuality, frShiftAt, frDescribeTransform, FR_AUTO_MIN_CONFIDENCE };
+  module.exports = { PaneRegistration, frCreateMemoryRegistrationStore, frCleanQuality, frShiftAt, frDescribeTransform, FR_AUTO_MIN_CONFIDENCE };
 }

@@ -7,10 +7,6 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none'" />
   <script src="local-mode.js"></script>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <!-- deploy.sh fills in the release version on upload (viewer-metrics client_version, js/asset-version.js #1045);
-       empty in git. -->
-  <meta name="sb-version" content="" />
-  <script src="../js/asset-version.js"></script>
   <title>SafeBridge Viewer</title>
   <!-- The installed app (#1514): its manifest, and the service worker scripts/build-local-viewer.mjs names here in the
        built copy (js/viewer/local/local-shell.js registers it; empty in git, so this page registers none). -->
@@ -28,9 +24,6 @@
        'unsafe-inline'. -->
   <link rel="stylesheet" href="../portal/viewer.css" />
   <link rel="stylesheet" href="local.css" />
-  <!-- In <head> (no dependencies at load): js/viewer/viewer-chrome.js at the top of <body> asks it whether this is a
-       reading station window (#700) before the navbar is painted. -->
-  <script src="../js/reading-station.js"></script>
 </head>
 
 <body class="local-viewer">
@@ -74,34 +67,9 @@
     </div>
   </div>
 
-  <!-- user profile modal -->
-  <div class="modal fade" id="userProfileModal" role="dialog">
-    <div class="modal-dialog">
-      <div class="modal-content">
-        <div class="modal-header">
-          <button type="button" class="close" data-dismiss="modal">&times;</button>
-          <h3 class="modal-title">
-            <span class="glyphicon glyphicon-briefcase"></span>
-            <strong>Profile</strong>
-          </h3>
-        </div>
-        <div class="modal-body">
-          <p><strong>Username:</strong> <span id="profileModalUsername">Unknown</span></p>
-          <p><strong>Organization:</strong> <span id="profileModalOrg">Unknown</span></p>
-          <p><strong>Email:</strong> <span id="profileModalEmail">&mdash;</span></p>
-        </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-default" data-dismiss="modal">Close</button>
-        </div>
-      </div>
-    </div>
-  </div>
-
   <div class="viewer-shell">
     <div id="patient-info-bar" class="patient-info-bar">
       <div id="patient-info-meta" class="patient-info-meta"></div>
-      <!-- Reading bar (#385, #947): filled by js/viewer/reading-bar.js; its parts are items of this row, see .reading-bar. -->
-      <div id="reading-bar" class="reading-bar"></div>
       <div class="patient-info-toolbar">
         <div class="viewer-toolbar-actions" id="viewer-toolbar-actions" style="display:none;">
           <!-- Explicit per-level stepping for the active pane: Series (a different series
@@ -263,17 +231,6 @@
                 <li><a href="#" id="btn-tool-histogram"><span class="glyphicon glyphicon-stats"></span> Histogram</a></li>
               </ul>
             </div>
-            <!-- HL7 report panel (js/viewer/report-panel.js): shown only when the study has reports / HL7 reports are on. -->
-            <button class="btn btn-default btn-sm" id="btn-report-toggle" title="Report" style="display:none;">
-              <span class="glyphicon glyphicon-file"></span>
-              <span class="btn-label">Report</span><span class="badge" id="btn-report-badge"></span>
-            </button>
-            <!-- Save to study (#881, js/viewer/study-workspace.js): measurements and key images into the study as DICOM objects.
-                 For whoever has no report header on screen (reporting off, a technologist); same action as the header's. -->
-            <button class="btn btn-default btn-sm" id="btn-save-study" title="Save to study" style="display:none;">
-              <span class="glyphicon glyphicon-cloud-upload"></span>
-              <span class="btn-label">Save to study</span><span class="badge"></span>
-            </button>
             <button class="btn btn-default btn-sm" id="btn-save-image" title="Save Image">
               <span class="glyphicon glyphicon-download-alt"></span>
               <span class="btn-label">Save Image</span>
@@ -319,17 +276,6 @@
             aria-haspopup="true" aria-expanded="false" aria-controls="toolbar-more-panel">
             <span class="glyphicon glyphicon-option-horizontal"></span>
           </button>
-        </div>
-        <!-- Reading session without the navbar (#954): what the reader needs from it. -->
-        <div class="btn-group" id="rb-account">
-          <button type="button" class="btn btn-default btn-sm dropdown-toggle" data-toggle="dropdown" title="Studies, help and logout" aria-label="Studies, help and logout">
-            <span class="glyphicon glyphicon-user"></span> <span class="caret"></span>
-          </button>
-          <ul class="dropdown-menu dropdown-menu-right" role="menu">
-            <li><a href="index.html" role="menuitem">Studies</a></li>
-            <li><a href="https://safebridge.io/help/index.html#/viewer/open-local-files" target="_blank" rel="noopener noreferrer" role="menuitem">Help</a></li>
-            <li><a href="#" role="menuitem" id="rb-account-logout">Logout</a></li>
-          </ul>
         </div>
       </div>
       <div id="toolbar-more-panel" data-tb-local hidden></div>
@@ -383,8 +329,6 @@
         <!-- Every measurement of the study, by series (js/viewer/findings-panel.js). -->
         <div id="findings-measurements" class="findings-section"></div>
       </div>
-      <!-- The working set's one status line (#881), here while no report editor shows it. -->
-      <div id="study-save-status" class="study-save-status" role="status" aria-live="polite" hidden><span class="sss-text"></span><div class="sss-note"></div></div>
     </section>
 
     <section class="viewer-card viewer-card-viewport">
@@ -564,14 +508,6 @@
       </div>
       <div id="viewport-grid" class="viewport-grid"></div>
     </section>
-
-    <section class="viewer-card viewer-card-report" id="report-panel">
-      <div class="card-header">
-        <strong>Report</strong>
-        <button type="button" class="close" id="report-panel-close" aria-label="Close report">&times;</button>
-      </div>
-      <div class="card-body report-panel-body" id="report-panel-body"></div>
-    </section>
   </div>
 
   <template id="viewport-pane-template">
@@ -641,13 +577,9 @@
   <script src="../js/html-escape.js"></script>
   <script src="../js/utils.js"></script>
   <script src="../js/cache-manager.js" defer></script>
-  <script src="../js/viewer/render-bulk-http.js"></script>
-  <script src="../js/viewer/render-socket.js"></script>
   <script src="../js/viewer/study-source.js"></script>
   <script src="../js/viewer/gpu-volume-renderer.js"></script>
   <script src="../js/viewer/gpu-fusion.js"></script>
-  <script src="../js/dicomweb.js"></script>
-  <script src="../js/source-sync.js"></script>
   <script src="../js/viewer/study-store.js"></script>
   <script src="../js/viewer/series-panel.js"></script>
   <script src="../js/viewer/orientation-cube.js"></script>
@@ -667,33 +599,21 @@
   <script src="../js/viewer/view-state.js"></script>
   <script src="../js/viewer/measurements.js"></script>
   <script src="../js/viewer/display-geometry.js"></script>
+  <script src="../js/viewer/hooks.js"></script>
   <script src="../js/viewer/measurement-save.js"></script>
   <script src="../js/viewer/pdf-document.js"></script>
   <script src="../js/viewer/viewport-controller.js"></script>
   <script src="../js/viewer/viewport-grid.js"></script>
   <script src="../js/viewer/viewport-context-menu.js"></script>
-  <script src="../js/viewer/report-adapter.js"></script>
   <script src="../js/viewer/key-images.js"></script>
   <script src="../js/viewer/findings-panel.js"></script>
-  <script src="../js/viewer/study-workspace.js"></script>
-  <script src="../js/viewer/viewer-metrics.js"></script>
   <script src="../js/viewer/hanging-protocol.js"></script>
   <script src="../js/viewer/hanging-protocol-client.js"></script>
   <script src="../js/viewer/hanging-dialogs.js"></script>
-  <script src="../js/study-warmer.js"></script>
   <script src="../js/viewer/toolbar-overflow.js"></script>
   <script src="../js/viewer/toolbar-mirror.js"></script>
   <script src="../js/viewer/surface-manager.js"></script>
   <script src="../js/viewer/hanging-controller.js"></script>
-  <script src="../js/reading.js"></script>
-  <script src="../js/viewer/study-notes.js"></script>
-  <script src="../js/viewer/reading-bar.js"></script>
-  <script src="../js/report-view.js"></script>
-  <script src="../js/reporting/critical-ui.js"></script>
-  <script src="../js/viewer/report-panel.js"></script>
-  <!-- The built-in report editor (#492 R1-07): this script only; it loads the editor's own scripts and stylesheet when
-       the org uses built-in reporting and the user may see or write reports. -->
-  <script src="../js/viewer/viewer-reporting.js"></script>
 
   <!-- Local mode (#1513): the WasmSource (an ES module: its decode workers are module workers; registers
        globalThis.SBWasmStudySource, which SBStudySource.wasm uses) and the shell that opens the files. -->

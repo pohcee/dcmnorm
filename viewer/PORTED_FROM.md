@@ -33,6 +33,16 @@ module-path regex. `test/browser/import-engine-fixtures.mjs` is copied for the `
 `test/ui/fixtures.js` replace SafeBridge's harness (static server on a free port as `DV_UITEST_WEB`; a test fails on any
 console error or any request outside that origin).
 
+## Removed after import (Task 3)
+
+SafeBridge's server-only modules were deleted: `js/viewer/` `render-socket.js`, `render-bulk-http.js`,
+`study-workspace.js`, `study-notes.js`, `reading-bar.js`, `viewer-metrics.js`, `report-adapter.js`, `report-panel.js`,
+`viewer-reporting.js`; `js/` `reading.js`, `reading-station.js`, `report-view.js`, `reporting/`, `study-warmer.js`,
+`source-sync.js`, `dicomweb.js`, `asset-version.js`. `utils.js` keeps the viewer's helpers only, `cache-manager.js` its
+memory backend only. The StudySource contract stays (`SBStudySource.register(kind, factory)` / `create(kind, opts)`), with
+its capability-gated remote paths; `test/fake-remote-source.js` exercises them. When porting a SafeBridge change, skip
+what lands in the deleted files.
+
 ## Keeping up with SafeBridge
 
 SafeBridge's viewer keeps being developed. Changes made there before it switches over are ported across by hand: diff the

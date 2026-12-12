@@ -1,8 +1,9 @@
 /**
  * Measurements as working copies and as GSPS (#364 part 2, plan task R3-02; #881; docs/diagnostic-reporting.md 10.2, 11.3,
- * section 22). No save button: every change joins the user's working set (js/viewer/study-workspace.js, autosaved, restored on
- * any workstation), and Save to study or a sign writes them as one Grayscale Softcopy Presentation State per image series
- * through an edge. MPR records stay working copies (a GSPS cannot point at a reformatted plane); they are in report references.
+ * section 22). No save button: every change of the user's own records is handed to the save hook,
+ * SBHooks.onMeasurementsChanged(records) (js/viewer/hooks.js; a no-op until a host or a later phase wires a sink), as the
+ * working-set records workspaceRecords() returns. Stored as one Grayscale Softcopy Presentation State per image series by
+ * whatever sink saves them. MPR records stay working copies (a GSPS cannot point at a reformatted plane).
  *
  *   - record.gsps: the GSPS SOP Instance UID the record is stored in, set from the server's answer (report references point
  *     at it, measurement.gsps); an edit clears it and the record is unsaved again.
@@ -27,7 +28,7 @@
 
   const CONTENT_LABEL = "SB_MEASURE";
   const JSON_TAG = "00992010";
-  const MAX_VIEW_JSON = 4000; // reporting/workspace.js refuses a larger stored view; it only reopens the view
+  const MAX_VIEW_JSON = 4000; // a larger stored view is refused by the working set's server; it only reopens the view
 
   const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
   function firstNumber(raw) {
@@ -73,7 +74,7 @@
     return out;
   }
 
-  // One store record -> the request's measurement (reporting/annotations.js), or null for an MPR record.
+  // One store record -> the request's measurement (the GSPS annotations request), or null for an MPR record.
   function toRequestMeasurement(record, md) {
     if (!record || record.space === "patient" || !record.sopUid || !record.seriesUid) return null;
     const out = { id: record.id, type: record.type, series: record.seriesUid, sop: record.sopUid };
@@ -103,7 +104,7 @@
     return out;
   }
 
-  // One store record -> what the working set keeps (reporting/workspace.js): the GSPS request's fields plus what restores it.
+  // One store record -> what the working set keeps (the save hook's record): the GSPS request's fields plus what restores it.
   function toWorkspaceRecord(record, md) {
     if (!record) return null;
     if (record.space === "patient") {
@@ -347,7 +348,8 @@
         if (!ctx || ctx.restoring || !record || record.readOnly || record.studyUid !== ctx.studyUid) return;
         // An edit makes a stored record unsaved again (its GSPS no longer shows it as it is).
         if (event === "update" && record.gsps) record.gsps = null;
-        if (typeof SBStudyWorkspace !== "undefined") SBStudyWorkspace.changed(); // eslint-disable-line no-undef
+        // The save hook (js/viewer/hooks.js): a no-op until a sink is wired.
+        if (typeof SBHooks !== "undefined" && typeof SBHooks.onMeasurementsChanged === "function") SBHooks.onMeasurementsChanged(workspaceRecords()); // eslint-disable-line no-undef
       });
     }
     return true;

@@ -103,9 +103,8 @@ test.describe("local viewer", () => {
     await expect(page.locator("#nav-studies-link")).toHaveCount(0);
     await expect(page.locator("#perform-logout")).toHaveCount(0);
     expect(await page.evaluate(() => window.SB_MODE)).toBe("local");
-    // The server hosts throw in local mode, so a missed call fails loudly.
-    expect(await page.evaluate(() => { try { getApiHost(); return "no throw"; } catch (e) { return e.message; } })).toMatch(/not available in the local viewer/);
-    expect(await page.evaluate(() => { try { getRenderWsHost(); return "no throw"; } catch (e) { return e.message; } })).toMatch(/not available in the local viewer/);
+    // No server code at all: no API or render-server host, no request helper, no render socket.
+    expect(await page.evaluate(() => ["getApiHost", "getRenderWsHost", "request", "RenderSocket"].filter((name) => name in window))).toEqual([]);
     // Memory-only caches: no OPFS / IndexedDB pool.
     expect(await page.evaluate(() => [opfsCache, opfsVolumeCache, opfsThumbnailCache].every((c) => c.memoryOnly === true))).toBe(true);
     if (process.env.SB_UITEST_LOCAL_SHOTS) await page.screenshot({ path: path.join(process.env.SB_UITEST_LOCAL_SHOTS, "local-start.png") });
@@ -177,10 +176,10 @@ test.describe("local viewer", () => {
     await expect(page.locator(".viewer-pdf .viewer-pdf-page canvas").first()).toBeVisible({ timeout: 30000 });
 
     // Server-only features are absent: reading bar, notes, reporting, Save Movie, registration.
-    await expect(page.locator("#reading-bar")).toBeEmpty();
+    await expect(page.locator("#reading-bar")).toHaveCount(0);
     await expect(page.locator("#study-notes")).toHaveCount(0);
     await expect(page.locator(".viewer-shell")).not.toHaveClass(/report-open|report-editor-on/);
-    await expect(page.locator("#report-panel")).toBeHidden();
+    await expect(page.locator("#report-panel")).toHaveCount(0);
     expect(await page.evaluate(() => [studySource.kind, studySource.can("movie"), studySource.can("register"), studySource.can("server")])).toEqual(["wasm", false, false, false]);
     await expect(page.locator("#btn-save-movie")).toBeHidden();
     await expect(page.locator(".hud-registration:visible")).toHaveCount(0);
@@ -316,6 +315,49 @@ test.describe("local viewer", () => {
 
     // Focus 4: every request of the whole flow, workers included, stayed on the static origin.
     expect(requests.length).toBeGreaterThan(0);
+    expectOnlySelf(requests);
+  });
+
+  // Task 3 (the port's section 10): SafeBridge's server modules are gone, and so is their UI. The toolbar that is left
+  // works: each of its visible, enabled buttons, clicked once with a study open, logs no console error (fixtures.js).
+  test("no server-only UI", async ({ page, context, consoleErrors }) => {
+    test.setTimeout(120000);
+    // The fixture's MPEG-2 series has no decoder in the browser: a series step that lands on it reports that (as above).
+    consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|video \(1\.2\.840\.10008\.1\.2\.4\.100\)|This series is a video, which/);
+    const requests = await openLocal(page, context);
+    for (const gone of ["#reading-bar", "#report-panel", "#rb-account", "#rb-account-logout", "#userProfileModal", "#btn-report-toggle", "#btn-save-study"]) {
+      await expect(page.locator(gone), gone).toHaveCount(0);
+    }
+    expect(await page.evaluate(() => ["SBReading", "SBReadingStation", "ReadingBar", "ReportPanel", "ViewerReporting", "SBStudyNotes", "SBStudyWorkspace", "ViewerMetrics", "SBViewerWarm", "SBSourceSync", "SBAssetVersion"].filter((name) => name in window))).toEqual([]);
+
+    await page.locator("#local-input-folder").setInputFiles(folder("alpha"));
+    await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
+    const phantomThumb = page.locator(`.thumb-item[data-study-uid="${STUDY_A1}"]`, { has: page.locator(".thumb-title", { hasText: /^Series 6$/ }) });
+    await expect(phantomThumb).toBeVisible({ timeout: 30000 });
+    await phantomThumb.click();
+    await expect(page.locator(".viewport-hud .hud-title").first()).toHaveText("Series 6");
+    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
+
+    // Skipped: Save Image / Save Movie download a file.
+    const skip = new Set(["btn-save-image", "btn-save-movie"]);
+    const handles = await page.locator("#patient-info-bar .patient-info-toolbar button").elementHandles();
+    expect(handles.length).toBeGreaterThan(10);
+    // The series/instance/frame steps last: they move the pane off the CT (to the video, the PDF), where MPR and W/L hide.
+    const withIds = await Promise.all(handles.map(async (handle) => ({ handle, id: await handle.getAttribute("id") })));
+    const ordered = [...withIds.filter((b) => !/^btn-nav-/.test(b.id || "")), ...withIds.filter((b) => /^btn-nav-/.test(b.id || ""))];
+    const clicked = [];
+    for (const { handle: button, id } of ordered) {
+      if (id && skip.has(id)) continue;
+      if (!(await button.isVisible()) || !(await button.isEnabled())) continue;
+      await button.click({ timeout: 5000 });
+      clicked.push(id || (await button.getAttribute("title")) || "?");
+      // Let the click's work run, then close any menu it opened.
+      await page.waitForTimeout(150);
+      await page.evaluate(() => document.querySelectorAll(".btn-group.open, .dropdown.open").forEach((el) => el.classList.remove("open")));
+    }
+    expect(clicked.length, `clicked: ${clicked.join(", ")}`).toBeGreaterThan(10);
+    // MPR may still be building from its button: let it settle before the console is checked.
+    await expect.poll(() => page.evaluate(() => viewportGrid.controllers.every((c) => !c.mprController || !c.mprController.buildingVolume)), { timeout: 60000 }).toBe(true);
     expectOnlySelf(requests);
   });
 });

@@ -1,6 +1,6 @@
 /**
  * Hanging protocol dialogs in the viewer (#370, docs/hanging-protocols.md section 4): "Save current layout as my protocol"
- * and "Manage my protocols". Bootstrap 3 modals like js/viewer/reading-bar.js; never alert/confirm/prompt. Every name goes
+ * and "Manage my protocols". Bootstrap 3 modals; never alert/confirm/prompt. Every name goes
  * in as text. Asks in the dialog before a delete. Keys typed here stay here (the viewer's single-key shortcuts are on the
  * document).
  *

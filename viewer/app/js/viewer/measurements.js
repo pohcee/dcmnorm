@@ -5,7 +5,7 @@
  * Every pane has one untransformed SVG overlay (.viewer-measurements) drawn in the pane's CSS pixels; shapes are
  * stored in image space and projected through the pane's zoom/pan/rotation/flip on every repaint, so they follow the
  * image and their text stays upright. Records live in the StudyStore (getMeasurementStore()) while the study is open,
- * per image and frame (2D) or per MPR plane (patient millimetres); the working set (measurement-save.js, study-workspace.js,
+ * per image and frame (2D) or per MPR plane (patient millimetres); the working set (measurement-save.js and its save hook,
  * #881) autosaves them and Save to study or a sign writes the 2D ones into the study as GSPS (MPR ones stay working copies and in
  * report references). A record of another user (readOnly, from a stored GSPS) is shown but cannot be edited or deleted.
  *
@@ -28,7 +28,7 @@
  *
  * Report references (toReference): length/angle/Cobb -> kind "measurement", ROIs -> kind "roi", with
  *   measurement: {type: "length"|"angle"|"ellipse"|"rect"|"freehand", valueMm | value, unit, points, stats?, gsps?}
- * exactly the SBR-1 shape shared-server/reporting/model.js validates (stats.unit "HU" for CT; gsps: the SOP Instance UID of
+ * exactly the SBR-1 shape SafeBridge's report model validates (stats.unit "HU" for CT; gsps: the SOP Instance UID of
  * the GSPS the record is stored in, js/viewer/measurement-save.js, cleared when it is edited). Arrows and text are
  * annotations only.
  *
@@ -540,7 +540,7 @@
   }
 
   // Records for every study open in this viewer, in creation order. Listeners get (event, record):
-  // "add" | "update" | "remove". The working set (measurement-save.js, study-workspace.js) keeps this user's; other users'
+  // "add" | "update" | "remove". The working set (measurement-save.js and its save hook) keeps this user's; other users'
   // come back from the study's stored GSPS, read-only.
   class MeasurementStore {
     constructor() {

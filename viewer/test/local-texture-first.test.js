@@ -9,7 +9,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const ss = require("../app/js/viewer/study-store.js");
-const { SBStudySource, SB_SOURCE_CAPABILITIES, SB_LOCAL_ONLY_CAPABILITIES } = require("../app/js/viewer/study-source.js");
+const { SB_SOURCE_CAPABILITIES, SB_LOCAL_ONLY_CAPABILITIES } = require("../app/js/viewer/study-source.js");
+const { FakeRemoteSource } = require("./fake-remote-source.js");
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const CT = "1.2.840.10008.5.1.4.1.1.2";
@@ -18,7 +19,7 @@ const ctImage = (sop, n, extra = {}) => ({
   TransferSyntaxUID: "1.2.840.10008.1.2.1", ...extra,
 });
 
-// A source: `textureFirst` (the WasmSource's), `remote` (every remote capability, as SBStudySource.remote), or `bare`
+// A source: `textureFirst` (the WasmSource's), `remote` (every remote capability, as a host's remote source), or `bare`
 // (no can(): a test's fake socket). Every request is logged.
 function makeSource(kind, { renderFails = false } = {}) {
   const requests = [];
@@ -121,7 +122,8 @@ async function loadPane({ kind = "textureFirst", mprEligible = true, overlay = f
 test("sources: only the WasmSource-style source draws stored images directly; remote and can()-less sources never", () => {
   assert.deepStrictEqual([...SB_LOCAL_ONLY_CAPABILITIES], ["textureFirst"]);
   assert.ok(!SB_SOURCE_CAPABILITIES.includes("textureFirst"));
-  const remote = SBStudySource.remote({ wsRequest() {}, on() {}, onRequestComplete() {}, cancel() {} });
+  // A host's remote source (test/fake-remote-source.js stands in for SafeBridge's, registered as "remote").
+  const remote = new FakeRemoteSource({ wsRequest() {}, on() {}, onRequestComplete() {}, cancel() {} });
   assert.strictEqual(remote.can("textureFirst"), false);
   assert.strictEqual(ss.studySourceDrawsStoredImage(remote), false);
   assert.strictEqual(ss.studySourceDrawsStoredImage({ wsRequest() {} }), false);

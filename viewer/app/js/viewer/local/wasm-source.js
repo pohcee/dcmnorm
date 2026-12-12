@@ -36,7 +36,7 @@ const VC = viewerCore;
 // lossy render before it, no lossy prefetch); a remote source never has it (study-source.js SB_LOCAL_ONLY_CAPABILITIES).
 export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "textureFirst"]);
 
-// RenderSocket.INTERACTIVE_ACTIONS (used when render-socket.js isn't loaded).
+// The interactive actions (render-server's RenderSocket.INTERACTIVE_ACTIONS).
 const INTERACTIVE_ACTIONS = Object.freeze(["studies.render", "studies.pdf", "studies.histogram", "studies.mprReformat"]);
 // render-server studies-handler.js DEFAULT_PRIORITY.
 const DEFAULT_PRIORITY = Object.freeze({
@@ -131,9 +131,6 @@ function moduleWorkerFactory(opts) {
 
 export class WasmStudySource {
   static isInteractiveRequest(action, payload) {
-    if (typeof globalThis.RenderSocket === "function" && typeof globalThis.RenderSocket.isInteractiveRequest === "function") {
-      return globalThis.RenderSocket.isInteractiveRequest(action, payload);
-    }
     if (!INTERACTIVE_ACTIONS.includes(action)) return false;
     const priority = payload && typeof payload === "object" ? payload.priority : undefined;
     return priority == null || priority === "interactive";

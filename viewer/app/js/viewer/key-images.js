@@ -1,7 +1,8 @@
 /**
  * Key images (#371, docs/diagnostic-reporting.md 11.4 and section 22; #881): radiologists and technologists mark images (or
- * single frames of a multi-frame image) of the study; they join the user's working set (js/viewer/study-workspace.js, autosaved,
- * restored on any workstation) and reach the study as a DICOM Key Object Selection (KOS) with Save to study or a sign.
+ * single frames of a multi-frame image) of the study; every change hands the list to the save hook,
+ * SBHooks.onKeyImagesChanged(list) (js/viewer/hooks.js; a no-op until a host or a later phase wires a sink), which may store
+ * them in the study as a DICOM Key Object Selection (KOS).
  *
  *   - Mark: the star on the pane's HUD (top right, on an image), the K key (active pane, current image/frame), or
  *     right-click a series thumbnail -> "Add to key images" (that series' first image). Marking again unmarks.
@@ -19,9 +20,9 @@
  * Global `KeyImages` (classic script, needs utils.js hasPerm and view-state.js SBViewState in the browser):
  *   KeyImages.init({config, studyUid, grid, studyStore}) -> boolean (false: no permission, nothing shown)
  *   KeyImages.toggleActive() -> boolean          the K hotkey: (un)marks the active pane's image/frame
- *   KeyImages.list(studyUid?) -> ref[]           the marked ones as SBR-1 references (report-adapter.js listKeyImages)
- *   KeyImages.items() / setItems(list) / addItems(list) / setStored({"sop:frame": kosSop})   study-workspace.js
- *   KeyImages.title() / setTitle({value, scheme, meaning} | null)   study-workspace.js (null until it has answered: no dropdown)
+ *   KeyImages.list(studyUid?) -> ref[]           the marked ones as SBR-1 references
+ *   KeyImages.items() / setItems(list) / addItems(list) / setStored({"sop:frame": kosSop})   for a save sink
+ *   KeyImages.title() / setTitle({value, scheme, meaning} | null)   for a save sink (null until it has answered: no dropdown)
  *   KeyImages.on(cb) -> unsubscribe              cb("add" | "remove", ref)
  * Pure helpers (node tests): createItemStore({onChange?}), refKey, shortLabel, noteTitle, KOS_TITLES.
  */
@@ -33,7 +34,7 @@
 
   const MAX_ITEMS = 200;
 
-  // CID 7010 (the subset 11.4 offers); kept in step with shared-server reporting/kos-create.js KOS_TITLES
+  // CID 7010 (the subset 11.4 offers); kept in step with SafeBridge's shared-server KOS_TITLES (kos-create.js)
   // (api-server's reporting-workspace.test.js compares them).
   const KOS_TITLES = Object.freeze([
     { value: "113000", meaning: "Of Interest" },
@@ -212,6 +213,11 @@
       .catch(() => {});
   }
 
+  // The save hook (js/viewer/hooks.js): a no-op until a sink is wired.
+  function keyImagesChanged() {
+    if (typeof SBHooks !== "undefined" && typeof SBHooks.onKeyImagesChanged === "function") SBHooks.onKeyImagesChanged(ctx ? ctx.store.items() : []); // eslint-disable-line no-undef
+  }
+
   function notify(event, ref) {
     for (const cb of Array.from(ctx.listeners)) {
       try {
@@ -220,7 +226,7 @@
         console.error(err);
       }
     }
-    if (typeof SBStudyWorkspace !== "undefined") SBStudyWorkspace.changed(); // eslint-disable-line no-undef
+    keyImagesChanged();
   }
 
   function removeItems(keys) {
@@ -501,7 +507,7 @@
       if (!title) return;
       ctx.title = title;
       status(`Key image note title: ${title.meaning}`);
-      if (typeof SBStudyWorkspace !== "undefined") SBStudyWorkspace.changed(); // eslint-disable-line no-undef
+      keyImagesChanged();
       if (pickedByPointer) event.currentTarget.blur();
     });
     $strip.on("click", ".kis-tile", (event) => openItem(event.currentTarget.getAttribute("data-key")));
@@ -549,7 +555,7 @@
       ctx.store.set([...ctx.store.items(), ...(list || []).filter((r) => !ctx.store.has(r))]);
       renderStrip();
       refreshStars();
-      if (typeof SBStudyWorkspace !== "undefined") SBStudyWorkspace.changed(); // eslint-disable-line no-undef
+      keyImagesChanged();
     },
     title: () => (ctx ? ctx.title : null),
     setTitle(title) {
