@@ -1,10 +1,10 @@
 {
  "date": "2026-12-12",
- "machine": "reference laptop (22 threads, Linux), Node 22.23.5; Chromium = Playwright chromium-1248 headless",
+ "machine": "reference laptop (22 threads, Linux), Node 22.23.5; Chromium = Playwright chromium-1248 headless. The machine was shared: 1-minute load average 4-20 during the first session (14:38-15:15 Central) and 12-17 during fix round 1 (see fixRound1.load).",
  "data": "bench/make_tomo.py series: 60 frames 3328x2457, 12 bits stored (8.18 MP); tomo_rle.dcm made with pydicom's RLE encoder (dcmnorm has none)",
  "tool": "node bench/frame-node.mjs <wasm dir> tomo_*.dcm (decodeInto, frames 1-5 after a warm-up on frame 0)",
  "wasmOpt": "binaryen 123.0.0 (npm, scratch install), same flags as build.sh; every build below ran through it",
- "sizeRule": "gzipped .wasm (gzip -9) <= 115% of the baseline's",
+ "sizeRule": "gzipped .wasm <= 115% of the baseline's. Sizes in sizeRule decisions (wasmGzipBytes under variants/baseline/chosen top level, gzipVsBaseline) are Python gzip.compress(level 9). The node[] lines' own wasmGzipBytes come from frame-node.mjs (Node zlib.gzipSync level 9, ~15 KB larger); ratios agree to 0.1%.",
  "baseline": {
   "config": "opt-level s (whole wasm), wasm-opt -Os (build.sh at 163e1a4)",
   "wasmBytes": 6540194,
@@ -1264,7 +1264,8 @@
   "baselineSameSession": {
    "tomo_htj2k.dcm": 179.1,
    "tomo_jls.dcm": 212.6
-  }
+  },
+  "supersededBy": "fixRound1.chosen (LUT kept for samples of at most 8 bits)"
  },
  "jpegls": {
   "profiler": "node --cpu-prof on wasm-bindgen output without wasm-opt (names kept); perf record is unavailable here (kernel.perf_event_paranoid = 4)",
@@ -1306,7 +1307,7 @@
    },
    "inputs": "frame 0 codestreams: tomo_jls.dcm, and test/files dx.dcm / ct.dcm transcoded to JPEG-LS by dcmnorm"
   },
-  "change": "read_regular_error: no 8-bit Golomb LUT (codes of 8 bits or fewer); every code takes the leading-zeros path; check_errval always runs. Output bit-identical (decode checksum unchanged; jpegls and frame_decoder tests pass).",
+  "change": "read_regular_error: no 8-bit Golomb LUT (codes of 8 bits or fewer); every code takes the leading-zeros path; check_errval always runs. Output bit-identical (decode checksum unchanged; jpegls and frame_decoder tests pass). Superseded in fix round 1: the LUT is kept for samples of at most 8 bits (fixRound1.jpeglsLut).",
   "stoppedBecause": "decode_scan_t87_with stays ~75% of samples: everything per pixel is inlined into it, so it is one function by construction. Reaching 120 ms needs ~1.7x on a sequential Golomb decode already at ~21 ns/pixel natively; not a hot-loop tweak.",
   "wasm": "Node, 10 interleaved repeats, same session: b-O3 (with LUT) 211.6 ms, chosen (without) 199.9 ms",
   "topFunctions": {
@@ -1328,7 +1329,432 @@
  },
  "gate": {
   "target": "<= 120 ms per 8 MP 12-bit frame (spec 13)",
-  "htj2k": "Chromium ~111-115 ms: met; Node ~124-127 ms: just over",
-  "jpegls": "~188-200 ms: missed (recorded; ledger ruling: does not block the phase)"
+  "htj2k": "Chromium median of 5 runs 116.5 ms (runs 108.4-128.4): met at the median; Node 134.6 ms under load 12-17 (120-127 ms in quieter runs): over",
+  "jpegls": "Chromium 194.4 ms, Node 203.8 ms: missed (recorded; ledger ruling: does not block the phase)"
+ },
+ "fixRound1": {
+  "load": [
+   "node-repeats start  15:27:43 up 23:53,  1 user,  load average: 16.66, 8.42, 9.12",
+   "node-repeats end  15:29:00 up 23:54,  1 user,  load average: 14.45, 10.63, 9.90",
+   "node-full start  15:29:00 up 23:54,  1 user,  load average: 14.45, 10.63, 9.90",
+   "node-full end  15:29:18 up 23:54,  1 user,  load average: 11.92, 10.26, 9.79",
+   "chromium start  15:29:18 up 23:54,  1 user,  load average: 11.92, 10.26, 9.79",
+   "chromium end  15:32:12 up 23:57,  1 user,  load average: 15.66, 11.36, 10.16",
+   "8-bit JPEG-LS native comparison: 15:22:10 up 23:47,  1 user,  load average: 7.03, 9.27, 10.14 / 15:24:10 up 23:49,  1 user,  load average: 3.65, 7.23, 9.29"
+  ],
+  "jpeglsLut": {
+   "question": "does removing the regular-mode LUT regress 8-bit content?",
+   "method": "native cargo test --release decode_timing binaries: before = 163e1a4 decoder, nolut = d0547fc, hybrid = LUT only when qbpp <= 8; 15 interleaved rounds (order alternated), each round's value the median of 10 decodes; table = median of the 15",
+   "inputs": "frame 0 of test/files sc.dcm (1024x1024 8-bit grey), us2.dcm (360x360 8-bit grey), us.dcm (600x430 8-bit RGB), wsi.dcm (240x240 8-bit RGB), dx.dcm (12-bit), tomo_jls (12-bit), transcoded to JPEG-LS by dcmnorm",
+   "medianMs": {
+    "sc": {
+     "before": 13.952,
+     "nolut": 14.418,
+     "hybrid": 13.773
+    },
+    "us2": {
+     "before": 0.576,
+     "nolut": 0.595,
+     "hybrid": 0.587
+    },
+    "us": {
+     "before": 2.986,
+     "nolut": 3.123,
+     "hybrid": 2.981
+    },
+    "wsi": {
+     "before": 0.978,
+     "nolut": 0.776,
+     "hybrid": 1.06
+    },
+    "dx": {
+     "before": 75.768,
+     "nolut": 68.321,
+     "hybrid": 68.786
+    },
+    "tomo_jls": {
+     "before": 163.102,
+     "nolut": 167.139,
+     "hybrid": 169.526
+    }
+   },
+   "rangeMs": {
+    "sc": {
+     "before": [
+      12.984,
+      16.064
+     ],
+     "nolut": [
+      13.707,
+      16.25
+     ],
+     "hybrid": [
+      13.248,
+      19.755
+     ]
+    },
+    "us2": {
+     "before": [
+      0.314,
+      0.827
+     ],
+     "nolut": [
+      0.34,
+      0.755
+     ],
+     "hybrid": [
+      0.507,
+      0.771
+     ]
+    },
+    "us": {
+     "before": [
+      2.794,
+      3.668
+     ],
+     "nolut": [
+      2.87,
+      3.676
+     ],
+     "hybrid": [
+      2.845,
+      3.494
+     ]
+    },
+    "wsi": {
+     "before": [
+      0.575,
+      1.208
+     ],
+     "nolut": [
+      0.574,
+      1.208
+     ],
+     "hybrid": [
+      0.703,
+      1.473
+     ]
+    },
+    "dx": {
+     "before": [
+      72.054,
+      79.584
+     ],
+     "nolut": [
+      64.132,
+      75.856
+     ],
+     "hybrid": [
+      65.125,
+      81.387
+     ]
+    },
+    "tomo_jls": {
+     "before": [
+      160.195,
+      194.577
+     ],
+     "nolut": [
+      155.924,
+      180.627
+     ],
+     "hybrid": [
+      159.357,
+      185.519
+     ]
+    }
+   },
+   "reading": "nolut: sc +3.3%, us +4.6% (an earlier 15-round session: +2.1%, -1.1%), so a small 8-bit regression beyond noise for the 1 MP grey frame; us2/wsi are sub-ms and noise. hybrid: 8-bit at the before level (sc -1.3%, us -0.2%), dx -9.2% like nolut. Shipped: hybrid."
+  },
+  "chosen": {
+   "config": "b-O3 plus read_regular_error using the LUT only for samples of at most 8 bits",
+   "wasmBytes": 7082410,
+   "wasmGzipBytes": 2567281,
+   "gzipVsBaseline": 1.0912,
+   "nodeRepeats": {
+    "note": "10 interleaved repeats with the baseline, mean of 5 frames each; median",
+    "baseline": {
+     "tomo_htj2k.dcm": 186.6,
+     "tomo_jls.dcm": 217.5
+    },
+    "chosen": {
+     "tomo_htj2k.dcm": 134.6,
+     "tomo_jls.dcm": 203.8
+    },
+    "raw": {
+     "baseline": {
+      "tomo_htj2k.dcm": [
+       345.6,
+       793.1,
+       178.4,
+       197.3,
+       184.1,
+       177.6,
+       189,
+       183.2,
+       179.4,
+       218.8
+      ],
+      "tomo_jls.dcm": [
+       852,
+       456.2,
+       224.4,
+       206.6,
+       207.5,
+       208.6,
+       233.6,
+       210.6,
+       205.6,
+       225.2
+      ]
+     },
+     "chosen": {
+      "tomo_htj2k.dcm": [
+       601.8,
+       132.6,
+       134.9,
+       133.6,
+       130.1,
+       136.8,
+       138.8,
+       134.2,
+       130.9,
+       139.4
+      ],
+      "tomo_jls.dcm": [
+       925.1,
+       188.5,
+       206.5,
+       190.7,
+       204,
+       214.3,
+       193.1,
+       192,
+       204.7,
+       203.6
+      ]
+     }
+    }
+   },
+   "nodeFull": {
+    "baseline": [
+     {
+      "file": "tomo_raw.dcm",
+      "ts": "1.2.840.10008.1.2.1",
+      "indexMs": 5.1,
+      "decodeMs": {
+       "mean": 13.4,
+       "p50": 13.3,
+       "p95": 13.9
+      },
+      "wasmBytes": 6540194,
+      "wasmGzipBytes": 2368306
+     },
+     {
+      "file": "tomo_htj2k.dcm",
+      "ts": "1.2.840.10008.1.2.4.201",
+      "indexMs": 4.2,
+      "decodeMs": {
+       "mean": 184.2,
+       "p50": 187.4,
+       "p95": 196
+      },
+      "wasmBytes": 6540194,
+      "wasmGzipBytes": 2368306
+     },
+     {
+      "file": "tomo_jls.dcm",
+      "ts": "1.2.840.10008.1.2.4.80",
+      "indexMs": 0.3,
+      "decodeMs": {
+       "mean": 205.3,
+       "p50": 205.2,
+       "p95": 206.9
+      },
+      "wasmBytes": 6540194,
+      "wasmGzipBytes": 2368306
+     },
+     {
+      "file": "tomo_j2k.dcm",
+      "ts": "1.2.840.10008.1.2.4.90",
+      "indexMs": 0.4,
+      "decodeMs": {
+       "mean": 977.5,
+       "p50": 979.9,
+       "p95": 983.5
+      },
+      "wasmBytes": 6540194,
+      "wasmGzipBytes": 2368306
+     },
+     {
+      "file": "tomo_rle.dcm",
+      "ts": "1.2.840.10008.1.2.5",
+      "indexMs": 0.4,
+      "decodeMs": {
+       "mean": 62.6,
+       "p50": 61.5,
+       "p95": 65.4
+      },
+      "wasmBytes": 6540194,
+      "wasmGzipBytes": 2368306
+     }
+    ],
+    "chosen": [
+     {
+      "file": "tomo_raw.dcm",
+      "ts": "1.2.840.10008.1.2.1",
+      "indexMs": 6.4,
+      "decodeMs": {
+       "mean": 6.1,
+       "p50": 6,
+       "p95": 6.7
+      },
+      "wasmBytes": 7082410,
+      "wasmGzipBytes": 2583913
+     },
+     {
+      "file": "tomo_htj2k.dcm",
+      "ts": "1.2.840.10008.1.2.4.201",
+      "indexMs": 3.8,
+      "decodeMs": {
+       "mean": 123.2,
+       "p50": 120.5,
+       "p95": 135.2
+      },
+      "wasmBytes": 7082410,
+      "wasmGzipBytes": 2583913
+     },
+     {
+      "file": "tomo_jls.dcm",
+      "ts": "1.2.840.10008.1.2.4.80",
+      "indexMs": 0.3,
+      "decodeMs": {
+       "mean": 192.4,
+       "p50": 190.3,
+       "p95": 204.1
+      },
+      "wasmBytes": 7082410,
+      "wasmGzipBytes": 2583913
+     },
+     {
+      "file": "tomo_j2k.dcm",
+      "ts": "1.2.840.10008.1.2.4.90",
+      "indexMs": 0.4,
+      "decodeMs": {
+       "mean": 930.9,
+       "p50": 926.9,
+       "p95": 948.8
+      },
+      "wasmBytes": 7082410,
+      "wasmGzipBytes": 2583913
+     },
+     {
+      "file": "tomo_rle.dcm",
+      "ts": "1.2.840.10008.1.2.5",
+      "indexMs": 0.5,
+      "decodeMs": {
+       "mean": 36.6,
+       "p50": 36.4,
+       "p95": 37.7
+      },
+      "wasmBytes": 7082410,
+      "wasmGzipBytes": 2583913
+     }
+    ]
+   },
+   "chromium": {
+    "note": "5 runs, alternating baseline/chosen; each run's p50 of 5 frames; median of the 5 runs",
+    "baseline": {
+     "tomo_raw.dcm": 13,
+     "tomo_htj2k.dcm": 186.8,
+     "tomo_jls.dcm": 206.9,
+     "tomo_j2k.dcm": 1020.7,
+     "tomo_rle.dcm": 62.8
+    },
+    "chosen": {
+     "tomo_raw.dcm": 6.4,
+     "tomo_htj2k.dcm": 116.5,
+     "tomo_jls.dcm": 194.4,
+     "tomo_j2k.dcm": 974.6,
+     "tomo_rle.dcm": 35.6
+    },
+    "raw": {
+     "baseline": {
+      "tomo_raw.dcm": [
+       13,
+       14,
+       12.3,
+       12.2,
+       56.9
+      ],
+      "tomo_htj2k.dcm": [
+       189.4,
+       185.8,
+       181.7,
+       186.8,
+       321.1
+      ],
+      "tomo_jls.dcm": [
+       210,
+       206.1,
+       206.1,
+       219.7,
+       206.9
+      ],
+      "tomo_j2k.dcm": [
+       976.7,
+       1599.3,
+       1020.7,
+       1050,
+       973.5
+      ],
+      "tomo_rle.dcm": [
+       54.1,
+       71.6,
+       75.7,
+       62.8,
+       57.5
+      ]
+     },
+     "chosen": {
+      "tomo_raw.dcm": [
+       6.5,
+       5.7,
+       7.5,
+       6.4,
+       5.7
+      ],
+      "tomo_htj2k.dcm": [
+       119.8,
+       108.4,
+       128.4,
+       108.7,
+       116.5
+      ],
+      "tomo_jls.dcm": [
+       204.6,
+       196.6,
+       189,
+       191.3,
+       194.4
+      ],
+      "tomo_j2k.dcm": [
+       936.1,
+       898.1,
+       974.6,
+       1011.1,
+       983.7
+      ],
+      "tomo_rle.dcm": [
+       35.3,
+       35.6,
+       35.4,
+       159.7,
+       37.3
+      ]
+     }
+    }
+   }
+  }
  }
 }

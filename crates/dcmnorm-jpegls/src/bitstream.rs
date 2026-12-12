@@ -19,6 +19,48 @@ fn find_next_ff(data: &[u8], from: usize) -> usize {
     }
 }
 
+/// Compile-time 8-bit Golomb-Rice decode lookup table for regular mode (`k in 0..8`, 4 KiB).
+///
+/// Stores the **already-unmapped** signed error value `err` (assuming `correction == 0`;
+/// when `k == 0`, the caller XORs with `correction`) so LUT hits skip `unmap_error` and
+/// `check_errval` (for `range >= 128`, since `|err| <= 64`).
+#[derive(Clone, Copy)]
+struct RegularGolombEntry {
+    len: u8,
+    err: i8,
+}
+
+const fn build_regular_golomb_lut() -> [[RegularGolombEntry; 256]; 8] {
+    let mut table = [[RegularGolombEntry { len: 0, err: 0 }; 256]; 8];
+    let mut k = 0usize;
+    while k < 8 {
+        let mut byte = 0usize;
+        while byte < 256 {
+            let b = byte as u8;
+            let zeros = b.leading_zeros() as usize;
+            let total = zeros + 1 + k;
+            if zeros < 8 && total <= 8 {
+                let rem = if k > 0 {
+                    (byte >> (8 - total)) & ((1 << k) - 1)
+                } else {
+                    0
+                };
+                let mapped = ((zeros << k) | rem) as i32;
+                let err = (mapped >> 1) ^ -(mapped & 1);
+                table[k][byte] = RegularGolombEntry {
+                    len: total as u8,
+                    err: err as i8,
+                };
+            }
+            byte += 1;
+        }
+        k += 1;
+    }
+    table
+}
+
+static REGULAR_GOLOMB_LUT: [[RegularGolombEntry; 256]; 8] = build_regular_golomb_lut();
+
 // ---------------------------------------------------------------------------
 // BitReader
 // ---------------------------------------------------------------------------
@@ -189,22 +231,35 @@ impl<'a> BitReader<'a> {
     /// Read and unmap a regular-mode length-limited Golomb-Rice error (T.87 A.5.3 + A.5.2).
     ///
     /// Returns the unmapped signed error with `correction == 0` (the caller XORs with
-    /// `correction` when `k == 0 && LOSSLESS`). No lookup table: an 8-bit LUT (codes of at
-    /// most 8 bits) was measured slower on 12-bit radiographs, where most codes are longer and
-    /// the hit/miss branch mispredicts (viewer/bench/results/2026-12-12-phase3-codec.json).
+    /// `correction` when `k == 0 && LOSSLESS`), and whether it came from the 8-bit LUT. In
+    /// regular mode `escape >= 17 >= 8` always, so any 8-bit LUT hit is guaranteed non-escaped
+    /// and has `|err| <= 64`.
+    ///
+    /// The LUT is used only for samples of at most 8 bits (`qbpp <= 8`). Measured natively
+    /// (viewer/bench/results/2026-12-12-phase3-codec.json, `jpegls`): without it 8-bit grey and
+    /// RGB decode about 3-5% slower, while a 12-bit radiograph (dx.dcm) decodes about 10% faster
+    /// with it off, its longer codes making the hit/miss branch mispredict.
     #[inline(always)]
     pub fn read_regular_error(
         &mut self,
         k: i32,
         glimit: i32,
         qbpp: i32,
-    ) -> Result<i32, CodecError> {
+    ) -> Result<(i32, bool), CodecError> {
         if self.n_bits < 32 {
             self.refill();
         }
+        if qbpp <= 8 && (k as u32) < 8 {
+            let entry = REGULAR_GOLOMB_LUT[k as usize][(self.bits >> 56) as usize];
+            if (entry.len as u32).wrapping_sub(1) < (self.n_bits as u32) {
+                self.bits <<= entry.len;
+                self.n_bits -= i32::from(entry.len);
+                return Ok((i32::from(entry.err), true));
+            }
+        }
         let mapped = self.read_limited_golomb_no_lut(k, glimit - qbpp - 1, qbpp)?;
         let m = mapped as i32;
-        Ok((m >> 1) ^ -(m & 1))
+        Ok(((m >> 1) ^ -(m & 1), false))
     }
 
     /// Read a length-limited Golomb-Rice code (T.87 A.5.3).

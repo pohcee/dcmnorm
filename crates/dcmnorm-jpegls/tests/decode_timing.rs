@@ -31,7 +31,7 @@ fn jpegls_decode_timing() {
     }
     times.sort_by(f64::total_cmp);
     println!(
-        "jpegls_decode_timing {path}: median {:.1} ms, min {:.1} ms (checksum {checksum:x})",
+        "jpegls_decode_timing {path}: median {:.3} ms, min {:.3} ms (checksum {checksum:x})",
         times[times.len() / 2],
         times[0]
     );

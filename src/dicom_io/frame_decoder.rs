@@ -198,7 +198,9 @@ pub fn frame_decoder_support(facts: &PixelFacts) -> Result<(), &'static str> {
             }
             // YBR_FULL_422 only from codecs that hand back RGB: RLE, and JPEG 2000 without the
             // MCT (unknown until decoding), keep the subsampled YBR, which has no interleaved
-            // three-sample form here. The legacy route takes those.
+            // three-sample form here. The legacy route takes those, including YBR_FULL_422-labelled
+            // J2K/HTJ2K that does use the MCT (the decoder would hand back RGB): an unusual
+            // combination that only loses the fast path, not correctness.
             let uid = normalize_transfer_syntax_uid(&facts.transfer_syntax_uid);
             let ybr_422_kept =
                 uid == dcmnorm_dictionary::uids::RLE_LOSSLESS || is_jpeg2000_transfer_syntax(uid);

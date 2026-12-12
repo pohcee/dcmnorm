@@ -28,7 +28,7 @@ dedicated RHEL `manylinux.cmake` toolchain file for Linux wheels).
 
 ### Performance & memory optimizations (~2.1×–2.6× faster than upstream)
 - **Buffered `BitWriter` + single-word Golomb packing** (`src/bitstream.rs`): buffers output in a 4 KiB stack array instead of issuing a `dyn Write` call per byte, and packs unary zeros + stop bit + remainder in a single `u64` shift/OR.
-- **Left-justified `u64` `BitReader` with `next_ff` fast refill + pre-unmapped 8-bit Golomb-Rice LUT** (`src/bitstream.rs`): pre-scans the next `0xFF` byte so normal refills pull 4–7 bytes with zero bit-stuffing checks, and decodes ~85–95% of regular samples directly into signed unmapped errors in a single 4 KiB L1 LUT lookup + shift (skipping `unmap_error` and redundant range checks).
+- **Left-justified `u64` `BitReader` with `next_ff` fast refill + pre-unmapped 8-bit Golomb-Rice LUT** (`src/bitstream.rs`): pre-scans the next `0xFF` byte so normal refills pull 4–7 bytes with zero bit-stuffing checks. For samples of at most 8 bits, regular-mode codes of 8 bits or fewer decode straight to signed unmapped errors in a single 4 KiB L1 LUT lookup + shift (skipping `unmap_error` and redundant range checks). Wider samples skip the LUT: their codes are mostly longer, so its hit/miss branch mispredicts (a 12-bit radiograph decodes ~10% faster without it; 8-bit grey/RGB ~3–5% slower without it).
 - **Zero-allocation `ContextModel` (`[CtxEntry; 367]` + inline `[i8; 1024]` gradient LUT + branchless `compute_k` / `split_qs`)** (`src/context.rs`): replaces 4 separate heap `Vec<i32>` allocations with a single stack/inline context table, eliminates clamps for 8-bit gradients, unifies run-mode detection (`qs == 0`) with context computation, and computes Golomb parameter `k` via `leading_zeros()`.
 - **Compact `u16` / `[u16; 3]` line buffers + branchless MED predictor + `const LOSSLESS`/`POW2` specialization** (`src/decode.rs`, `src/encode.rs`, `src/predictor.rs`): halves line-buffer cache footprint (`2 × (W + 2) × 2 B` = 8 KiB for `W = 2048` grayscale), replaces unpredictable modulo wrap branches with `& max_val` for power-of-2 ranges, and keeps error formatting in `#[cold]` helpers.
 
@@ -38,7 +38,7 @@ dedicated RHEL `manylinux.cmake` toolchain file for Linux wheels).
 
 ## Memory Profile
 
-- **Internal codec working memory:** `ContextModel` (~7 KiB inline, zero heap allocations), static 4 KiB `REGULAR_GOLOMB_LUT` in `.rodata`, `BitWriter` 4 KiB stack buffer, and per-mode `u16` row buffers:
+- **Internal codec working memory:** `ContextModel` (~7 KiB inline, zero heap allocations), static 4 KiB `REGULAR_GOLOMB_LUT` in `.rodata` (used for samples of at most 8 bits), `BitWriter` 4 KiB stack buffer, and per-mode `u16` row buffers:
   - **`ILV = 0` (grayscale or planar):** 2 rows (`2 × (W + 2) × 2 B`) on decode (~8 KiB at `W = 2048`); +1 source row (~12 KiB at `W = 2048`) on encode.
   - **`ILV = 1` / `ILV = 2` (3-component interleaved):** 6 component rows (`6 × (W + 2) × 2 B`) on decode (~24 KiB at `W = 2048`); +3 source rows (~36 KiB at `W = 2048`) on encode.
 - **Decode peak heap (`decode_to_bytes`):** measured at **1.00×–1.01×** of the output frame size across the benchmark workloads below (**+1–8 KiB** working buffers above the single returned `Vec<u8>` — matching CharLS, with no intermediate full-frame `Vec<u16>`).
@@ -47,6 +47,8 @@ dedicated RHEL `manylinux.cmake` toolchain file for Linux wheels).
 ## Benchmark vs C++ CharLS (`charls` 0.4.2 / CharLS 2.4.5)
 
 Apples-to-apples `--release` benchmark on Linux x86_64 comparing `dcmnorm_jpegls::{encode_bytes, decode_to_bytes}` directly against `charls::CharLS::{encode, decode}` on identical `&[u8]` / `Vec<u8>` DICOM buffers (median latency across 9–25 iterations after 3 warmups; cross-checked 100% bit-exact in both directions `charls <-> dcmnorm-jpegls`):
+
+These figures predate restricting the regular-mode LUT to samples of at most 8 bits (2026-12) and were not re-measured: the `charls` comparison harness is not in this repository. Against the earlier decoder, the change measured 8-bit grey/RGB unchanged and a 12-bit 2.5 MP radiograph ~10% faster (`viewer/bench/results/2026-12-12-phase3-codec.json`, `jpegls`).
 
 | Workload | `charls` enc | `pure_jpegls` enc | `dcmnorm-jpegls` enc | vs C++ | `charls` dec | `pure_jpegls` dec | `dcmnorm-jpegls` dec | vs C++ | Decode peak heap |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
