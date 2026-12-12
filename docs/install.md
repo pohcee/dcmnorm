@@ -17,16 +17,19 @@ binding (see [bindings/python](../bindings/python/)).
 
 ### Debian / Ubuntu (`.deb`)
 
-On Ubuntu 22.04+ or Debian 12+ (x86_64 or aarch64), install the latest release's package with `apt`, which also pulls in
-its runtime dependencies (`ffmpeg`, `ca-certificates`):
+On Ubuntu 22.04+ or Debian 12+ (x86_64 or aarch64), install the latest release's packages with `apt`, which also pulls in
+their runtime dependencies (`ffmpeg`, `ca-certificates`). `dcmnorm` and `dcmtalk` are separate packages; install
+both, or just the one you need:
 
 ```bash
-curl -fLO "https://github.com/pohcee/dcmnorm/releases/latest/download/dcmnorm-linux-$(uname -m).deb"
-sudo apt install "./dcmnorm-linux-$(uname -m).deb"
+for BIN in dcmnorm dcmtalk; do
+  curl -fLO "https://github.com/pohcee/dcmnorm/releases/latest/download/${BIN}-linux-$(uname -m).deb"
+done
+sudo apt install "./dcmnorm-linux-$(uname -m).deb" "./dcmtalk-linux-$(uname -m).deb"
 ```
 
-To upgrade, run the same two commands again; `sudo apt remove dcmnorm` uninstalls it. For a specific version,
-download `dcmnorm-v<version>-linux-<arch>.deb` from that version's
+To upgrade, run the same commands again; `sudo apt remove dcmnorm dcmtalk` uninstalls them. For a specific version,
+download `dcmnorm-v<version>-linux-<arch>.deb` and `dcmtalk-v<version>-linux-<arch>.deb` from that version's
 [release page](https://github.com/pohcee/dcmnorm/releases).
 
 ### Agent plugin (Claude, Gemini CLI, Antigravity)
@@ -75,6 +78,7 @@ Or from a checkout:
 
 ```bash
 cargo install --path exec/dcmnorm
+cargo install --path exec/dcmtalk
 ```
 
 To install every CLI under `exec/` with one command, use the helper script instead:
@@ -117,7 +121,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ### Pre-built release binaries
 
-To install the latest published release binary from GitHub (or a specific version):
+To install the latest published `dcmnorm` and `dcmtalk` release binaries from GitHub (or a specific version):
 
 ```bash
 ./scripts/install-release.sh
@@ -137,7 +141,7 @@ This script also installs the `dcmnorm` skill (downloaded from this repo's
 machine — same `DCMNORM_SKIP_SKILL`/`CLAUDE_SKILLS_DIR`/`GEMINI_SKILLS_DIR`/`CODEX_SKILLS_DIR`
 overrides as above.
 
-On Debian/Ubuntu (`linux-x86_64` or `linux-aarch64`), pass `--deb` to install a downloaded `.deb` package via
+On Debian/Ubuntu (`linux-x86_64` or `linux-aarch64`), pass `--deb` to install the downloaded `.deb` packages via
 `apt install` instead of copying binaries into `INSTALL_DIR` — this resolves runtime dependencies
 (`ffmpeg`, `ca-certificates`) automatically and needs root (the script `sudo`s automatically if not
 already running as root):
