@@ -1,0 +1,143 @@
+# Pre-flight conflict scan: viewer phase 5 (write path) plan
+
+Scanned: plan 2026-12-12-viewer-phase5-write-path.md against the spec (5.3, 5.4, 6, 7, 11, 13) and worktree
+viewer/phase5 (read-only; one probe script in the scratchpad only). Method: read the plan whole, grep every named
+existing symbol in viewer/src, viewer/test, viewer/app, src/dicom_io, bindings/wasm; ran vendored wasm `writeJson`
+probes (standard format, BulkDataURI + bulkDataSource, file-meta tags in the dataset, ISO_IR 192).
+
+Probe results that support the plan: `writeJson(..., {format:"standard", bulkDataSource})` with a `7FE00010` OB
+BulkDataURI of 7 bytes writes (padded to 8); OW with 7 bytes throws `invalid bulk data length` (so SC/PDF must stay OB);
+`00020001/2/3/10` inside the dataset are accepted; private `0099,0020` creator + `0099,2010` UT round-trip; non-ASCII
+text WITHOUT `00080005 ISO_IR 192` throws "Could not write element value" (baseDataset must always set it; it does).
+
+## A. Pair table (shared file or interface)
+
+| # | Tasks | Producer -> consumer (exact names) | Verdict |
+|---|---|---|---|
+| 1 | T1 -> T2 | `encodeObject` -> StoredObject `{kind, sopInstanceUid, studyUid, seriesUid, bytes, suggestedPath}`; `objectPath(obj)` reads `seriesUid`, `sopInstanceUid` | agrees. `objectPath` recomputes the path and ignores `suggestedPath` (two sources of the same string; see F18) |
+| 2 | T1 -> T4 | `baseDataset` + `privateMarker` used by add-objects test | agrees |
+| 3 | T1 -> T5 | `studyFacts`, `seriesUidFor(metadata,"measurements")`, `nextInstanceNumber`, `privateRecords`, `privateMarker({user,set,supersedes,savedAt,empty?})`, `pn`, `randomUid` | agrees. `planMeasurementGsps` returns both `seriesInstanceUid` and `seriesUid` on each object; other builders return only `seriesInstanceUid` (F17) |
+| 4 | T1 -> T6 | `DVObjects.initObjects/encodeObject/studyFacts` | gap: nobody is assigned to call `initObjects()` in the page (main-thread wasm init) (F9) |
+| 5 | T1 -> T7/T9/T11/T12/T13 | `seriesUidFor(metadata, kind)`, markers `{set:"kos"|"sc"|"sr"|"pdf"|"reg:<m>|<f>"}`; SERIES numbers 9902-9908 | agrees (reg=9908 in T1, T11 passes `seriesNumber: 9908`; Rust default is 9902 = SR, so the explicit pass is required and is there) |
+| 6 | T2 -> T3 | `defaultSinkFor(provider, win)`; `DcmnormViewer.sink()` returns sink with `kind` | agrees; but host `source` (provider null) falls to DownloadSink (F4) |
+| 7 | T2 -> T6 | `sink.store(objects,{supersedes})`, `saveDraft/loadDraft`; `DownloadSink({doc,drafts})` for "Download instead" | gap: T2 never says DirectorySink/DownloadSink expose `saveDraft/loadDraft` (only that the ctor takes `drafts`); `DV_DRAFT_TOO_LARGE` rejection handling not specified in T6 (F10) |
+| 8 | T2 <-> spec 5.3 | `capabilities: ReadonlySet<kind|"draft">` (spec) vs `{gsps,kos,reg,sr,sc,pdf,draft}` (T2) and `sink has "kos"` (T7/T9/T11/T12) | ambiguous: brace-list is a Set or an object? (F11). Also spec kind list has no `gsps`... it does ("gsps"); fine |
+| 9 | T2 -> T8 | zip name `dcmnorm-viewer-<yyyymmdd-hhmmss>.zip`, entries = safe paths | agrees |
+| 10 | T2 Open-risk -> T2 body | OPFS handle without `requestPermission`/`queryPermission` treated as granted (Open risks) | the rule is NOT in T2's text or tests, but T6/T8 Playwright rely on OPFS handles (F7) |
+| 11 | T3 -> T6 | `DVIdentity.ensure(identity,{doc}) -> {name,id?,key}`, `DVIdentity.forSession()`, `DcmnormViewer.identity()` | agrees |
+| 12 | T3 <-> existing hooks.js / key-images.js:218 / measurement-save.js:351 | `DVHooks.call(name,...)` try/catch; T6 "every hook change debounces into saveDraft" | CONFLICT (F3): hooks are single-slot functions called directly; T3 does not list the two callers; "a throwing host hook doesn't stop the next one" has no "next one"; T6 and a host both want the slot |
+| 13 | T3 -> T7/T9/T11/T12 | sink capability gating | agrees modulo row 8 |
+| 14 | T4 -> T6 | `source.addObjects(StoredObject[]) -> {added}`, `can("addObjects")`, `studyStore.reloadStudyMetadata(studyUid)`, event `dv:study-metadata-changed {studyInstanceUID}` | names agree |
+| 15 | T4 <-> file-index.js / wasm-source.js | "public `indexFiles(new FileListProvider(files), {readHeaders})`, no other internals" | CONFLICT with real code (F1): `readHeaders` is a closure local to `_build`; a second `indexFiles` run yields ids "0","1",... that collide with the open index; `sops` dedupe set is per-run; `files.get(i.path)` keyed by path |
+| 16 | T4 -> T6/T7 | viewer-main handler re-runs `DVMeasurementSave.hydrate` / KeyImages hydrate "(added in Tasks 6 and 7)" | T4 ships untested viewer-main code that references later tasks (F13) |
+| 17 | T4 <-> `entry.loadPromise` | `hydrate` reads `loaded.metadata`; `loadPromise` resolves to `entry` and reload updates `entry` in place | OK (checked: `.then(() => entry)`), no stale-metadata bug |
+| 18 | T5 -> T6 | `planMeasurementGsps({supersedesBySeries:{[series]:{sops, emptyImages:[{sop,sopClass,image}]}}})` vs `planSeriesSave -> {[series]:{records, supersedes, emptyImages}}` | NAME MISMATCH `sops` vs `supersedes`, `records` vs `measurements`; `emptyImages` item shape not defined on the T6 side (F6) |
+| 19 | T5 -> T6 | `skipped: {id, reason}` reasons `colour_image`,`mpr`,`sop_class_unknown` -> status line | agrees (Review Focus 2 also lists "size"; T5 has no `size` reason test) |
+| 20 | T5 <-> SafeBridge gsps.js | "port lines 300-584"; real file: `measurementShapes` 317, `buildMeasurementGsps` 435, `planMeasurementGsps` 560-584, exports at 584 | exists; SafeBridge signature is `{study, saveId, measurements, now, by, marker, instanceStart}`; plan's "differences are exactly these" omits `study->facts`, `marker->computed`, `instanceStart->nextInstanceNumber` (cosmetic) |
+| 21 | T6 <-> T7 | `register(part={name,dirty,build(ctx)->{objects,skipped,onStored},draft,restore})`; `ctx={facts,metadata,user,by,now,saveId}`; `buildKos({facts,metadata,title,references,extraSeries,by,user,supersedes,now})`; `KeyImages.setStored({"sop:frame":kosSop})` | agrees (setStored exists in key-images.js) |
+| 22 | T6 <-> T7 | `DVStudySave.latestOwn(metadata,user,setPrefix)` vs `KeyImages.fromMetadata(metadata,user)` vs `seriesUidFor` vs study-store `workspaceMarkerOf` | duplicated marker scan x4 (F8) |
+| 23 | T7 <-> viewer-main | `clientConfig.Permissions` gains `study.key_images` | real code: `VIEWER_CLIENT_CONFIG = Object.freeze({Permissions: Object.freeze(["study.view"])})` at module load; sink is only known after `shell.opened`; plan does not say how the frozen constant is replaced (F14) |
+| 24 | T6 <-> T7 | init order: `KeyImages.init` (initStudyTools) runs before `DVStudySave.init` restores drafts; `fromMetadata` needs loaded metadata | order/async not specified (F14) |
+| 25 | T6 <-> T9/T11/T12 | `storeObjects(objects,{supersedes})`, `saveImage(controller)`, `storeRegistration(record, instances)`, `report` part | agrees, except T12 "Save report calls DVStudySave.save() for the report part" but `save()` saves every dirty part (F12) |
+| 26 | T9 <-> existing UI | `#btn-save-image` becomes a split button | real code references it from viewport-grid.js:351 (click), toolbar-overflow.js:28, viewport-controller.js:2561/2581/2613/2999 (show/hide), viewport-context-menu.js:55, test/ui/local-viewer.spec.js:360; plan lists only controller, index.html, context-menu (F15) |
+| 27 | T9 -> T6 | `captureRgb() -> {rgb,width,height,ref}` -> `buildSecondaryCapture({rgb,width,height,source:ref})` | agrees; `_composeViewportCanvas({scale})` exists (viewport-controller.js:2700) |
+| 28 | T10 -> T11 | wasm `writeSpatialRegistration(specJson, copyFrom?) -> {json, dataset, sopInstanceUid, seriesInstanceUid, data}`; Rust spec keys `sopInstanceUid, seriesInstanceUid, seriesNumber, contentCreatorName, manufacturer, patient, study, registrationType` | spec keys all exist in spatial_registration.rs (lines 1054-1238). `json` field is never defined; T11 uses only `dataset`, `data` is unused by T11 (F16) |
+| 29 | T10 <-> spec 7.5 | spec: `writeSpatialRegistration(spec, sourceJson)`; plan: `(specJson, copyFrom?: Uint8Array)`; Rust doc comment already says "documented on the Node binding's writeSpatialRegistration" | signature differs from spec text; plan is the better one (matches Rust `copy_from: Option<&DefaultDicomObject>`) but the spec is binding: record a ruling (F19) |
+| 30 | T10 <-> mod.rs | plan: un-gate `mod spatial_registration` + `pub use`, keep `build_spatial_registration` non-wasm, move `SystemTime`/`volume_export::generate_uid` imports under cfg | real code: whole module + `pub use` + `volume_export` are `cfg(not(wasm32))`; `generate_uid` used only at lines 1056/1060, `now_date_time` only at 1082 (single use), so the plan is feasible. Real crate has NO native `#[cfg(test)]` in bindings/wasm yet (first one); `cargo test -p dcmnorm-wasm registration` is unverified (F20) |
+| 31 | T11 <-> registration-controller.js | plan: `frCreateMemoryRegistrationStore({storeReg?})`, `store()` via `storeReg(record, {...})`; `canStoreToStudy` also true with sink `reg` | real code: `store: (id, {version, fixedInstances, movingInstances})` takes the record ID (line 749), memory store has `records` map keyed by pair; `new PaneRegistration(this)` is built in pane-link-controller.js:62 with no api, so injection needs a change there (not listed) (F5) |
+| 32 | T11 <-> frame-registry/registration-controller | "REG edges skip `supersededSopUids`" | `frParseSpatialRegistration` is at frame-registry.js:280, caller at registration-controller.js:263: location exists. Side effect not addressed: after save the edge becomes `dicom-reg` (rank 60) and the menu disables Save and Reset for `dicom-reg` edges (F5) |
+| 33 | T12 <-> findings-panel.js | `TABS` gains `"report"` | real: `TABS = ["series","findings"]` is static, used by normalizeTab, arrow-key nav, and `getElementById("sidebar-tab-"+t)`; the tab is hidden without sink `sr`, so a static entry breaks navigation/persisted tab (F12) |
+| 34 | T12 <-> closure.test.js | new file `viewer/src/viewer/report-panel.js` | HARD CONFLICT: closure.test.js `DELETED` contains `"report-panel.js"` and the test fails on any file under src/ or app/ with that name or any file mentioning it (F2) |
+| 35 | T12 -> T13 | `#dv-report-pdf` created in T12, wired in T13; `renderReportPdf({facts, report, measurements, by, savedAt, branding})`; branding has `name`, `notice` (branding.js:12-15) | agrees |
+| 36 | T12 SR display | "SR renders in a pane" | viewport-controller.js:5271 has an SR path; fidelity risk already in Open risks; acceptable |
+| 37 | T13 -> T6 | PDF added by the `report` part (study-save.js); `buildEncapsulatedPdf` bulk=pdf, marker `set:"pdf"` | agrees; OB used for EncapsulatedDocument (probe: odd length OK) |
+| 38 | T14 <-> closure.test.js / branding.test.js | adds closure assertions incl. `report-panel.js`; branding walk covers app/src/test only | `report-panel.js` assertion contradicts existing DELETED list (F2); branding regex only catches `safebridge|sb-logo|view.safebridge`, so the Global Constraint "no SB_ / sb- names" is only partly enforced; `SB_MEASURE` already appears under a `compat: SafeBridge` line (fine) |
+| 39 | T14 cleanups | remove `.reading-bar` CSS and ToolbarMirror `"reading-bar"` id | test/ui/local-viewer.spec.js:197,346 assert `#reading-bar`, `#report-panel` count 0 (still true; ids differ from `#dv-report-*`); closure DELETED has `reading-bar.js` (unrelated name). Needs no spec change but T14 does not list the spec in Files |
+| 40 | all tasks "Every task ends green: ... test:ui" | T5 Step 4 and T10 Step 4 run `npm test` only; T10 needs rebuilt pkg before `sync-wasm` | internal inconsistency vs Global Constraints (F21) |
+
+## B. One row per task: self-consistency
+
+| Task | Self-check | Verdict |
+|---|---|---|
+| T1 | files created/modified vs steps: creates common/encode/index, edits index.html, test file. Interfaces vs tests: `findPrivateBlock` 0x20, `DVPrivateTags.privateText(json,0x10)` consistent with private-tags.js (`ELEMENT_RECORDS=0x10`). `initObjects` has no caller. Script tag for objects/index.js listed. | one gap (F9) |
+| T2 | tests cover safeUidSegment, unsafe series UID, exists, permission denied, one write throws, download (1 file / zip via ZipProvider), drafts, defaultSinkFor. Missing: an unsafe SOP UID case (only series tested), `requestPermission` absent (F7), `saveDraft/loadDraft` on the sinks. `test/fake-fs-handle.js` is not named `*.test.js` so `node --test test/*.test.js` will not run it as a test (good). | gaps F7, F10 |
+| T3 | title says "real plugin gating" but no step/test changes gating beyond `identity`; modal markup listed in index.html but NOT the `<script src=identity.js>` tag; hooks change lists only hooks.js | F3, F14b, F22 |
+| T4 | test only in node; viewer-main change untested; "merge into open patient's study" under-specified (ids, dedupe, `studySummary`/`studies()` counts) | F1, F13 |
+| T5 | tests specified match code specified (round trip, skips, tombstone, reuse). Step 4 lacks `test:ui` | F21 |
+| T6 | biggest task (controller, drafts, hooks, UI, CSS, 4 Playwright specs, 5 node tests). Review Focus 4 says "message says which kind failed; page offers Download instead; Test in Task 6": tests cover `lastError.kind` but NO test for the Download-instead button or permission-denied. Saved-state logic: skipped records stay dirty forever, yet "run once more if something is still dirty" and "saveDraft(uid,null) when nothing dirty" both key off dirty (F6). Script tag for study-save.js not listed in index.html changes. | F6, F14b, F23 |
+| T7 | tests match code; `fromMetadata` "newest" undefined (by what field); duplicates marker scan | F8 |
+| T8 | explicit "may already be green": a test-only task, acceptable but weak as a gate; "open the fixture files plus the zip's extracted files" needs an unzip step in Playwright that is not specified (ZipProvider can list a zip, so reopen with the zip itself is simpler) | F24 |
+| T9 | consistent; split-button side effects (F15) | F15 |
+| T10 | consistent; `WrittenRegistration.json` undefined; wasm crate native test unverified | F16, F20 |
+| T11 | consistent with T10; wiring files missing (F5) | F5 |
+| T12 | consistent; TABS static (F12), `save()` for one part (F12), report-panel.js name clash (F2) | F2, F12 |
+| T13 | consistent; PDF spec test depends on pdf.js render in Playwright (existing capability) | ok |
+| T14 | docs/viewer.md has "View only" (line 129) and "nothing about the study is stored" (line 5) so the edits target real text. Step 1 "FAIL if anything is missing" is a test that will likely pass at once | F2, F25 |
+
+## C. Contradictions with Global Constraints / spec
+
+- Spec 5.3 StudySink `capabilities: ReadonlySet`: plan writes an object-like brace list (F11).
+- Spec 7.5 `writeSpatialRegistration(spec, sourceJson)` vs plan `(specJson, copyFrom?: Uint8Array)` (F19).
+- Spec 6 "small vendored PDF writer"; Global Constraint "no new third-party code is vendored: own writer". Compatible in effect (own code), differs in wording; Decision 11 states it. No action beyond a note.
+- Spec 5.3 "each new file is added to the index straight away": T4 satisfies, subject to F1.
+- Spec 5.3 UID rule `[0-9.]` not `.`/`..`: plan adds `{1,64}`; consistent and stricter (a segment like `...` or `1.2.` is still accepted; harmless on POSIX/OPFS, trailing dots are trimmed on Windows file systems. Low risk, noted in F26).
+- Spec 13 slots `(0099,xx10/11)`: plan writes creator at `(0099,0020)`; verified SafeBridge's `00990020`/`00992011` in dicom-common.js, so the reader patch claim holds.
+- Spec 5.4 "registrationStore default: REG files through the sink": plan does this through `frCreateMemoryRegistrationStore({storeReg})`, consistent, but wiring incomplete (F5).
+- Spec 5.4 identity "default a name set in Settings": plan uses the Save menu item (Decision 5 says so); acceptable.
+- Global Constraint "plugin the host didn't give hides its UI. `sink: null` hides every save action" vs T3 change `sink: undefined` => default sink: for a host `source` (no provider) the Save button now appears with DownloadSink without the host asking (F4).
+
+## D. Defect-class items the plan mandates
+
+1. T8 "may already be green; record that in the commit": a test that can pass before any code is written (acceptable, but note).
+2. T14 Step 1 test passes immediately.
+3. T6 `DV_DRAFT_TOO_LARGE` rejection: if the caller swallows it the user loses drafts silently. Plan does not say it is surfaced.
+4. T6 "run once more if still dirty" with permanently unsavable records (infinite loop / repeated store of nothing).
+5. Four copies of marker-scan logic (F8).
+6. T11 re-encodes the REG: Rust encodes Part 10 (`data`), JS parses `dataset` JSON, adds the marker, `writeJson` encodes again; `data` and `json` are dead outputs in the product path.
+7. T3's hook try/catch must not become `catch {}`: plan does log via `console.error` (test says so). OK.
+
+## E. Spot-check of existing names (misses in bold)
+
+Exist: `LOCAL_CAPABILITIES`, `_loaded`, `indexFiles`, `FileListProvider`, `DVProviders`, `DirectoryProvider.directoryHandle`, `initDicom`, `wasm` re-export, `readJson/writeJson` options, `DVPrivateTags` (CREATORS, findPrivateBlock, privateText), `supersededSopUids` (study-store.js:517), `recordsFromMetadata`, `hydrate`, `applyStored`, `toRequestMeasurement`, `KeyImages.setStored/setItems`, `getMeasurementStore`, `_composeViewportCanvas`, `canStoreToStudy`, `frCreateMemoryRegistrationStore`, `frParseSpatialRegistration`, `TABS`, `initStudyTools`, `startViewer`, `DVHooks`, `Branding.name/notice`, `makeLocalFixtures`, `loadWasm`, `MemFile`, Rust `build_spatial_registration`, `read_spatial_registration`, `validate_spatial_registration`, `format_ds`, `is_spatial_registration_sop_class`, `SpatialRegistrationError::InvalidSpec`, `now_date_time`, `generate_uid`, `read_dicom_bytes` (takes `impl AsRef<[u8]>`), crate `dcmnorm-wasm`, profile `wasm-release`, `js-sys` dep, `RenderedFrame` custom TS section, `bindings/wasm/test/smoke.mjs`, README export list.
+
+Misses / stale: **`ownRecords`** (new in T6, fine: not present), **`reloadStudyMetadata`** (new, fine), **`KeyImages.fromMetadata`** (new, fine). Real misses: none of the named existing symbols is absent. Mismatches: `PaneRegistration` store call is `store(id, {...})` not `storeReg(record, ...)`; hooks are single-slot; `readHeaders` is not a public input.
+Also: `ownRecords()` may duplicate existing `workspaceRecords()` (measurement-save.js:266) in intent.
+
+## F. Cross-phase overlap with phase 3
+
+Under `viewer/src/core/decode/`: ONLY `wasm-source.js` (T4): `LOCAL_CAPABILITIES` (line 38), new `addObjects`, `_loaded.delete`, and (per F1) hoisting `readHeaders` out of `_build` (lines 186-193) plus an index-merge helper. No edits to decode-pool.js, decode-worker.js, texture-lru.js.
+Adjacent (phase 3 likely rewrites): `viewer/src/core/index/file-index.js` (plan says untouched; F1 shows a merge needs its id/dedupe behaviour), `viewer/src/core/import/dicom.js` (T1 `encode.js` imports `initDicom`/`wasm`; stable surface, phase 3 may move wasm init).
+Under `bindings/wasm/src/`: `lib.rs` (add `mod registration;` + `pub use`; shared hot spot with phase 3's `indexFrames`/`FrameDecoder`/`describeWsiHeaders`/`iccLut3d` exports and TS custom section), new `registration.rs`. Also `bindings/wasm/test/smoke.mjs`, `bindings/wasm/README.md` export list. `viewer/app/vendor/dcmnorm-wasm/` is gitignored (not a merge conflict; both branches must rebuild + `sync-wasm`).
+Rust core: `src/dicom_io/spatial_registration.rs`, `mod.rs`, `spatial_registration_tests.rs` (phase 3 unlikely to touch).
+
+## G. Findings with rulings
+
+F1. T4 `addObjects` cannot use only public `indexFiles` (row 15). `readHeaders` is a closure in `_build`; a second index's file ids ("0","1",..) collide with the open index's; per-run `sops` set misses duplicates. Ruling: in T4, explicitly (a) hoist `readHeaders` into a `this._readHeaders` method in wasm-source.js, (b) prefix the new run's item ids (or re-id on merge) before pushing to `study.instances`, (c) skip SOPs already in the study, (d) add a test: added object plus existing instance both decode (id collision) and a re-add is a no-op. Note phase-3 rebase point. Cost if wrong: a saved object silently shadows or reads the wrong file (corrupt display); one task re-opened.
+F2. T12/T14 `report-panel.js` is on closure.test.js `DELETED` list and the test fails on the file name. Ruling: rename the module to `report-tab.js` (global `DVReportTab`), or amend DELETED in T12 with a comment; prefer rename (the DELETED entry is a guard for the server module of that name). Update T12 Files, T14 closure list, Interfaces (`DVReportPanel`). Cost if wrong: T12 red at Step 4 and every later task.
+F3. Hooks (rows 12, T3/T6). Ruling: replace the single-slot design by `DVHooks.add(name, fn) -> off` plus `DVHooks.call(name, ...args)` running every registered function in try/catch (`console.error` once each); keep `DVHooks.onMeasurementsChanged = fn` working (a host-assigned function is registered as one listener, via a setter) so the existing seam.test.js stays valid; T3 Files must list key-images.js:218 and measurement-save.js:351 switching to `DVHooks.call`; T6 uses `DVHooks.add`. Cost if wrong: study-save silently overwrites the host's hook (or the host overwrites ours) and drafts never save.
+F4. `sink: undefined => default` also for a host `source`. Ruling: default sink only when the shell opened a provider; for a host `source` with no `sink`, `sink()` is null (hides Save and key images), matching today's "no sink" behaviour and the "host-provider specs unchanged" claim. Add a seam test. Cost if wrong: SafeBridge-style hosts get an unwanted Download Save button and key-image permission.
+F5. T11 wiring. Ruling: add to Files `pane-link-controller.js` (or PaneRegistration ctor reading `DcmnormViewer.sink()`); define the memory-store `store(id, {version, fixedInstances, movingInstances})` signature as the real one (storeReg receives the record looked up by id); decide the post-save UX: after the REG file loads, the edge becomes `dicom-reg` and Save/Reset are disabled for it: state that this is intended (a later edit saves a new REG that supersedes) or exempt own, non-superseded REG edges. Add a test for status copy by sink kind. Cost if wrong: Save registration button silently never appears (memory store used), or user cannot re-edit after save.
+F6. T5/T6 interface names and dirty semantics. Ruling: (a) unify: `planSeriesSave` returns `{[series]: {measurements, supersedesSops, emptyImages}}` and T5 consumes exactly that (`supersedesBySeries[series] = {sops, emptyImages}` mapping done in one place, spelled in both Interfaces blocks; define `emptyImages` item shape once); (b) track "unsavable" ids separately: `dirty.measurements` counts savable-and-unsaved plus unsavable (badge), but the "run again" decision and "clear draft" use only savable dirt; skipped records keep the draft. Add a test: save with only a skipped record calls `store` zero times and does not loop. Cost if wrong: infinite re-save loop or the badge/draft never clears.
+F7. OPFS/permission fallback. Ruling: move the Open-risk rule into T2 text and tests: absent `queryPermission`/`requestPermission` => granted; add fake-handle case. Cost if wrong: T6/T8 Playwright (OPFS) fail with `permission`.
+F8. Four marker scanners. Ruling: one `markerOf(instance)` + `latestOwn`-style scan in core `objects/common.js` (reads via DVPrivateTags logic copied or injected), used by `seriesUidFor`, `latestOwn`, `KeyImages.fromMetadata`; define "newest" = marker `savedAt`, tie by InstanceNumber. Keep study-store `workspaceMarkerOf` as is (existing). Cost if wrong: divergent series/own-object choices; review finding.
+F9. `initObjects()` has no caller. Ruling: `encodeObject` is async-safe: `DVStudySave.save()`/`storeObjects` awaits `DVObjects.initObjects()` once (document it in T6). Cost: first save throws "wasm not initialised".
+F10. Drafts. Ruling: T2 states `saveDraft/loadDraft` exist on both sinks and delegate to `localDrafts`; T6 surfaces `DV_DRAFT_TOO_LARGE` in the status line (not swallowed) and keeps the in-memory state. Add a test.
+F11. `capabilities`. Ruling: ReadonlySet (spec) with `.has("kos")`; fix T2 text and tests (`sink.capabilities.has`). Cost if wrong: host sinks written to the spec fail every gate.
+F12. T12 specifics. Ruling: (a) `TABS` computed at init: add "report" only when the panel initialised; normalizeTab falls back to "series"; (b) `DVStudySave.save({only: ["report"]})` (or `savePart("report")`) so "Save report" does not also store measurements/key images unasked, or state it saves everything dirty and rename the button copy. Cost: surprise writes, broken arrow-key nav.
+F13. T4 viewer-main handler references Tasks 6/7 hydration. Ruling: T4 only re-renders the series panel and dispatches the event; the hydrate hooks land in T6/T7 (their Files lists). Add a Playwright-free unit for `reloadStudyMetadata` event + in-place update. Cost: dead/untested code in T4.
+F14. Key images permission and init order. Ruling: build `clientConfig` in `startViewer` as `{...VIEWER_CLIENT_CONFIG, Permissions: [...base, ...(sink has kos ? ["study.key_images"] : [])]}` (the frozen constant stays); `DVStudySave.init` runs after `KeyImages.init` and restores key images from `fromMetadata` once `entry.loadPromise` resolves. F14b: list the `<script>` tags in index.html for identity.js (T3), study-save.js (T6, after key-images.js), report-tab.js (T12), in dependency order.
+F15. T9 split button. Ruling: keep `#btn-save-image` as the PNG button unchanged and add a sibling `#btn-save-image-dicom` (second button) instead of a split button; list viewport-grid.js, toolbar-overflow.js and local-viewer.spec.js:360 skip set if a split is kept. Cost: broken show/hide and overflow behaviour for Save Image.
+F16. T10 outputs. Ruling: return `{dataset, sopInstanceUid, seriesInstanceUid}` only (drop `json`, and `data` unless the smoke test needs it; the smoke test can call `readJson` on `dataset` re-written). Cost: dead API surface in a published wasm package.
+F17. Object-shape naming: pick `seriesInstanceUid` for builder outputs everywhere and drop the duplicate `seriesUid` on GSPS; `StoredObject.seriesUid` (spec) stays in encode.js only.
+F18. `objectPath` vs `suggestedPath`: derive `suggestedPath` from `objectPath` in encode.js (one function) or have the sink verify equality. Low cost.
+F19. Spec 7.5 signature drift. Ruling: keep the plan's `(specJson, copyFrom?: Uint8Array)` and record the deviation in PORTED_FROM/docs (spec's `sourceJson` was a sketch; the Rust function takes a DICOM object). Cost if wrong: only naming.
+F20. Wasm crate has no native tests today. Ruling: T10 Step 1 first run the existing crate's `cargo test -p dcmnorm-wasm --no-run` to confirm it links natively; if not, move the `_impl` tests to `src/dicom_io/spatial_registration_tests.rs` and keep the wasm file a thin wrapper. Cost: Step 2 failing for the wrong reason.
+F21. "Every task ends green" vs T5 (`npm test` only) and T10 (no `test:ui`). Ruling: add `npm run test:ui` to T5 and T10 Step 4 or relax the Global Constraint for Rust/object-only tasks; T11 must run `bindings/wasm/build.sh` first (vendor is gitignored).
+F22. T3 title "real plugin gating": nothing implements it beyond identity and sink. Ruling: retitle ("default sink, identity plugin, hooks isolated") or add the gating test it promises (report tab hidden when `reporting` given, REG store when `registrationStore` given).
+F23. T6 size: 4 Playwright specs plus 5 node tests plus 3 UI surfaces in one task. Ruling: split T6 into 6a (controller + node tests, no UI) and 6b (button, menu, Playwright); the plan's later tasks then depend on 6a. Cost if wrong: a single large, hard-to-review commit; no correctness cost.
+F24. T8 unzip: reopen with the zip itself through `FileListProvider` (an archive among picked files is opened one level) instead of "extracted files"; avoids an unzip helper in Playwright.
+F25. T14 closure test passes at once: fine as a guard, but state it as a regression test, not a "failing test" step.
+F26. UID segment rule: also reject a segment that starts or ends with `.` or is all dots? Spec says only `.`/`..`; ruling: keep to spec (cost of deviating: a conformance test of the spec). Note for docs only.
+F27. T6 spec depends on `studyStore` being a global (classic-script `let`): reachable via `page.evaluate` global scope, fine; no action.
+
+Counts: pair-table rows 40; per-task rows 14; findings F1-F26 (26, of which F1-F8, F14, F15 are likely-blocking).
