@@ -1387,7 +1387,7 @@ fn render_rgb_frame(
     })
 }
 
-fn ybr_to_rgb(y: u8, cb: u8, cr: u8) -> (u8, u8, u8) {
+pub(crate) fn ybr_to_rgb(y: u8, cb: u8, cr: u8) -> (u8, u8, u8) {
     let y = y as f32;
     let cb = cb as f32 - 128.0;
     let cr = cr as f32 - 128.0;
@@ -1403,7 +1403,7 @@ fn ybr_to_rgb(y: u8, cb: u8, cr: u8) -> (u8, u8, u8) {
     )
 }
 
-fn maybe_repair_zeroed_lower_half_chroma(
+pub(crate) fn maybe_repair_zeroed_lower_half_chroma(
     interleaved: &mut [u8],
     width: usize,
     height: usize,
@@ -1461,7 +1461,7 @@ fn zero_chroma_ratio(interleaved: &[u8], width: usize, y_start: usize, y_end: us
     }
 }
 
-fn ybr_rct_to_rgb(y: u8, cb: u8, cr: u8) -> (u8, u8, u8) {
+pub(crate) fn ybr_rct_to_rgb(y: u8, cb: u8, cr: u8) -> (u8, u8, u8) {
     let y = i32::from(y);
     let cb = i32::from(cb) - 128;
     let cr = i32::from(cr) - 128;

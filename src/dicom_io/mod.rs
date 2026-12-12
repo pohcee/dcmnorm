@@ -11,6 +11,9 @@ mod dicomdir;
 mod dimse;
 mod filter;
 mod flat_json;
+mod frame_decoder;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod frame_decoder_tests;
 mod frame_index;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod frame_index_tests;
@@ -86,6 +89,9 @@ pub use dimse::{
 pub use filter::{
     apply_filter_to_object, next_tag, parse_filter_requests, read_dcmnorm_bytes_for_filter,
     read_dcmnorm_object_for_filter, FilterRequest,
+};
+pub use frame_decoder::{
+    frame_decoder_support, single_frame_part10, FrameDecodeError, FrameDecoder, FrameSampleFormat,
 };
 pub use frame_index::{
     index_frames, FrameIndex, FrameIndexMethod, FrameValues, IndexFramesOptions, PixelFacts,
