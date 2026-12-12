@@ -14,8 +14,11 @@
 //     studyUid  with a source: the study to open (default: the newest of source.studies(), if it has that method).
 //     sink      the write seam's StudySink (spec section 5.3), kept for the write path (DcmnormViewer.sink()).
 //     plugins   { protocolStore?, registrationStore?, reporting?, identity? } (spec section 5.4): the viewer's can()
-//               gating (viewer-main.js studySourceCan) is true for a plugin the host gave; protocolStore replaces the
-//               localStorage protocol store.
+//               gating (viewer-main.js studySourceCan) is true for a plugin the host gave.
+//               protocolStore replaces the localStorage protocol store: the methods of DVHangingProtocols.createStore()
+//               (hanging-protocol-client.js): load, refresh, list, save, update, remove, reorder, on.
+//               registrationStore replaces the page's memory registration store and offers "Save registration to
+//               study": list, save, remove, store, each resolving { status, body } (registration-controller.js).
 //     branding  a Partial<Branding> (src/viewer/branding.js) applied to the page.
 //   The session: close() closes the open screen (its listeners) and the viewer over the opened source (its decode pool
 //   terminated, its listeners removed); `opened` resolves with { studyUid } once a study is open, and rejects with an

@@ -41,7 +41,9 @@
  *               anatomy, rotation included.
  *   reset       Forget the stored registration for this pair (DELETE) and register automatically again.
  *   save        Save registration to study: a DICOM REG object written into the current study by the store
- *               (this.api.store; none in this page's memory store), only ever on this explicit action.
+ *               (this.api.store), only ever on this explicit action. Offered only with a store that can write one: a
+ *               host's registrationStore plugin (DcmnormViewer.start({ plugins })) or an api passed here; the page's
+ *               memory store can't (its store() is a 404), so the public page doesn't show the action.
  *   scanner     Use scanner coordinates: raw patient coordinates across studies (the pre-identity), grid-wide.
  *
  * A pane in 3D shows no plane (plgResolvePaneBasis is null): it has no registration line and no menu, and an
@@ -59,7 +61,8 @@ const FR_SOURCE_LABELS = Object.freeze({ "dicom-reg": "DICOM REG", manual: "manu
 // Where stored registrations are kept: this page's memory (a host's registrations API client is not part of
 // this viewer). It answers as that API did, so the reader's actions read the same: list, save (PUT: one record per frame
 // pair, its id and version), remove, and store (a REG object into the study: no archive here, so 404). Never rejects:
-// {status, body}. A host passes its own (new PaneRegistration(link, { api })).
+// {status, body}. A host gives its own with the same methods: the registrationStore plugin (DcmnormViewer.start({ plugins:
+// { registrationStore } })), or new PaneRegistration(link, { api }).
 function frCreateMemoryRegistrationStore() {
   const records = new Map(); // "moving|fixed" -> record
   let nextId = 1;
@@ -118,11 +121,21 @@ function frRigidLabel(result) {
   return (result && result.qualityLabel) || "poor";
 }
 
+// The host's registrationStore plugin (src/start.js), or null.
+function frHostRegistrationStore() {
+  const viewer = typeof window !== "undefined" ? window.DcmnormViewer : undefined; // eslint-disable-line no-undef
+  if (!viewer || typeof viewer.can !== "function" || !viewer.can("registrationStore")) return null;
+  return viewer.plugins().registrationStore || null;
+}
+
 class PaneRegistration {
   constructor(link, { api, request, setStatus } = {}) {
     this.link = link;
     this.registry = link.registry;
-    this.api = api || frCreateMemoryRegistrationStore();
+    const plugin = frHostRegistrationStore();
+    this.api = api || plugin || frCreateMemoryRegistrationStore();
+    // Whether the store can write a REG object into the study (a host's): "Save registration to study" is offered.
+    this.canStoreToStudy = !!(api || plugin);
     this._request = request || null;
     this.setStatus = setStatus || ((text) => { if (typeof setStatusText === "function") setStatusText(text); }); // eslint-disable-line no-undef
     this.status = new Map(); // pairKey -> { state: "pending" | "done" | "failed" | "resetting", kind, note }
@@ -432,7 +445,7 @@ class PaneRegistration {
     }
     items.push({ id: "match-plane", label: "Match plane (MPR)", disabled: !pair || !found || !(typeof MprController === "undefined" || MprController.isMprAvailable(controller.selectedSeries, (series, sop) => controller.findInstanceMetadataBySop(series, sop))) });
     items.push({ id: "reset", label: "Reset registration", disabled: !edge || edge.source === "dicom-reg" });
-    items.push({ id: "save", label: "Save registration to study", disabled: !edge || edge.source === "dicom-reg" || edge.provisional || unconfirmed });
+    if (this.canStoreToStudy) items.push({ id: "save", label: "Save registration to study", disabled: !edge || edge.source === "dicom-reg" || edge.provisional || unconfirmed });
     items.push({ separator: true });
     items.push({ id: "scanner", label: "Use scanner coordinates", checkable: true, checked: !!this.registry.useScannerCoordinates, disabled: false });
     return { items };
