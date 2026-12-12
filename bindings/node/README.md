@@ -228,7 +228,8 @@ const server = dcmnorm.startDicomServer(104, cacheDir, "MY-SCP", null, null,
 ```
 
 `findScu(destination, {}, { informationModel: "worklist", identifierJson })` queries a worklist
-(nested keys go in `identifierJson`) and resolves each item as standard DICOM JSON.
+(nested keys go in `identifierJson`) and resolves each item as standard DICOM JSON. Its
+`timeoutMs` bounds the whole exchange, association release included.
 
 ### MPR (Multiplanar Reformation)
 

@@ -57,6 +57,7 @@ public final class Smoke {
         testMpr(tempDir);
         testDicomdir(tempDir);
         testDimse(tempDir);
+        testFindMatches();
 
         System.out.println("smoke test passed");
     }
@@ -498,6 +499,27 @@ public final class Smoke {
                 // asserting a specific peer behavior dcmtalk storescp was never meant to provide.
             }
 
+            // A Modality Worklist query goes out under the worklist SOP class with its whole
+            // Identifier; storescp doesn't provide that SOP class, so it is refused (0x0122)
+            // rather than answered as a Study Root query.
+            String worklistQuery = "{\"00100010\":{\"vr\":\"PN\"},\"00400100\":{\"vr\":\"SQ\",\"Value\":"
+                + "[{\"00080060\":{\"vr\":\"CS\",\"Value\":[\"CT\"]}}]}}";
+            try {
+                Dcmnorm.findScu(destination, Map.of(),
+                    new FindScuOptions().informationModel("worklist").identifierJson(worklistQuery).timeoutMs(10000));
+                throw new AssertionError("a worklist query against storescp should be refused");
+            } catch (DcmnormException expected) {
+                check(expected.getMessage().contains("0x0122"),
+                    "a worklist query should be refused as an unsupported SOP class, got: " + expected.getMessage());
+            }
+            try {
+                Dcmnorm.findScu(destination, Map.of(), new FindScuOptions().informationModel("worklist"));
+                throw new AssertionError("a worklist query without identifierJson should raise");
+            } catch (DcmnormException expected) {
+                check(expected.getMessage().contains("identifierJson"),
+                    "the error should name identifierJson, got: " + expected.getMessage());
+            }
+
             // A connection a peer actively refuses (nothing listening) should raise, not hang or
             // silently report success - exercises the association-failure error path without
             // needing a second server.
@@ -514,6 +536,43 @@ public final class Smoke {
         }
 
         System.out.println("dimse: OK");
+    }
+
+    private static void testFindMatches() throws Exception {
+        List<String> candidates = List.of(
+            worklistItem("DOE^JANE", "P1", "CT", "20261114"),
+            worklistItem("ROE^RICHARD", "P22", "MR", "20261114"),
+            worklistItem("POE^EMILE", "P333", "CT", "20261120"));
+        String query = "{\"00100010\":{\"vr\":\"PN\"},\"00400100\":{\"vr\":\"SQ\",\"Value\":[{"
+            + "\"00080060\":{\"vr\":\"CS\",\"Value\":[\"CT\"]},"
+            + "\"00400002\":{\"vr\":\"DA\",\"Value\":[\"20261114-20261115\"]}}]}}";
+        List<String> matches = Dcmnorm.findMatches(query, candidates);
+        check(matches.size() == 1, "one CT item on those days, got " + matches);
+        Map<String, Object> match = Json.asMap(Json.parse(matches.get(0)));
+        check(match.containsKey("00100010") && match.containsKey("00400100"), "asked-for keys come back: " + match);
+        check(!match.containsKey("00100020"), "keys not asked for are pruned: " + match);
+
+        String byName = "{\"00100010\":{\"vr\":\"PN\",\"Value\":[{\"Alphabetic\":\"doe^jane\"}]}}";
+        check(Dcmnorm.findMatches(byName, candidates).size() == 1, "person names match case-insensitively by default");
+        check(Dcmnorm.findMatches(byName, candidates, false, false).isEmpty(), "and literally when asked");
+
+        String badDate = query.replace("20261114-20261115", "2026-11-14");
+        try {
+            Dcmnorm.findMatches(badDate, candidates);
+            throw new AssertionError("an invalid date should raise");
+        } catch (DcmnormException expected) {
+            check(expected.getMessage().contains("ScheduledProcedureStepStartDate"),
+                "the error should name the key, got: " + expected.getMessage());
+        }
+
+        System.out.println("findMatches: OK");
+    }
+
+    private static String worklistItem(String name, String patientId, String modality, String date) {
+        return "{\"00100010\":{\"vr\":\"PN\",\"Value\":[{\"Alphabetic\":\"" + name + "\"}]},"
+            + "\"00100020\":{\"vr\":\"LO\",\"Value\":[\"" + patientId + "\"]},"
+            + "\"00400100\":{\"vr\":\"SQ\",\"Value\":[{\"00080060\":{\"vr\":\"CS\",\"Value\":[\"" + modality + "\"]},"
+            + "\"00400002\":{\"vr\":\"DA\",\"Value\":[\"" + date + "\"]}}]}}";
     }
 
     private static int findUnusedPort() throws IOException {

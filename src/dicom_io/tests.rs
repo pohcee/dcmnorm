@@ -4053,6 +4053,136 @@ fn find_scu_dataset_cancel_releases_or_aborts_as_requested() {
     }
 }
 
+/// Answers one worklist C-FIND with a final success (no matches), then does `after_release_rq`
+/// with the requestor's A-RELEASE-RQ still unanswered. Returns what the requestor sent after the
+/// final response.
+fn spawn_worklist_scp_answering_then(
+    after_release_rq: impl FnOnce(&mut dcmnorm_dimse::ServerAssociation<std::net::TcpStream>)
+        + Send
+        + 'static,
+) -> (std::thread::JoinHandle<&'static str>, std::net::SocketAddr) {
+    let abstract_syntax = uids::MODALITY_WORKLIST_INFORMATION_MODEL_FIND;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let scp = dcmnorm_dimse::association::server::ServerAssociationOptions::new()
+        .ae_title("MOCK-SCP")
+        .with_abstract_syntax(abstract_syntax);
+    let handle = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut association = scp.establish(stream).unwrap();
+        let (pc_id, request, _identifier) = dimse_recv_command_with_data(&mut association);
+        let message_id = dimse_message_id(&request);
+        let final_command = InMemDicomObject::command_from_element_iter([
+            DataElement::new(
+                tags::AFFECTED_SOP_CLASS_UID,
+                VR::UI,
+                dicom_value!(Str, abstract_syntax),
+            ),
+            DataElement::new(tags::COMMAND_FIELD, VR::US, dicom_value!(U16, [0x8020])),
+            DataElement::new(
+                tags::MESSAGE_ID_BEING_RESPONDED_TO,
+                VR::US,
+                dicom_value!(U16, [message_id]),
+            ),
+            DataElement::new(
+                tags::COMMAND_DATA_SET_TYPE,
+                VR::US,
+                dicom_value!(U16, [0x0101]),
+            ),
+            DataElement::new(tags::STATUS, VR::US, dicom_value!(U16, [0x0000])),
+        ]);
+        dimse_send_command(&mut association, pc_id, &final_command);
+        match association.receive() {
+            Ok(dcmnorm_dimse::pdu::Pdu::ReleaseRQ) => {
+                after_release_rq(&mut association);
+                "release"
+            }
+            Ok(dcmnorm_dimse::pdu::Pdu::AbortRQ { .. }) => "abort",
+            Ok(_) => "other",
+            Err(_) => "closed",
+        }
+    });
+    (handle, addr)
+}
+
+fn worklist_patient_query() -> InMemDicomObject {
+    let mut identifier = InMemDicomObject::new_empty();
+    identifier.put_str(tags::PATIENT_ID, VR::LO, "P1");
+    identifier
+}
+
+/// The query's absolute timeout covers the association release too: a peer that sends its final
+/// C-FIND-RSP and then never answers A-RELEASE-RQ can't hold the call past the deadline, and the
+/// query is reported as timed out rather than successful.
+#[test]
+fn find_scu_dataset_deadline_covers_an_unanswered_release() {
+    let (scp_handle, addr) = spawn_worklist_scp_answering_then(|_association| {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+    });
+    let started = std::time::Instant::now();
+    let result = super::find_scu_dataset(
+        &addr.to_string(),
+        &worklist_patient_query(),
+        super::FindInformationModel::ModalityWorklist,
+        FindScuOptions {
+            calling_ae_title: "TEST-SCU".to_owned(),
+            called_ae_title: Some("MOCK-SCP".to_owned()),
+            max_pdu_length: 16384,
+            timeout: Some(std::time::Duration::from_millis(800)),
+            on_log: None,
+            cancel: None,
+        },
+    );
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(result, Err(DimseError::AbsoluteTimeout)),
+        "{result:?}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_millis(2000),
+        "took {elapsed:?}, past the 800 ms deadline"
+    );
+    assert_eq!(scp_handle.join().unwrap(), "release");
+}
+
+/// A peer that answers the release in time, or closes the connection instead of answering it
+/// before the deadline, leaves a completed query successful.
+#[test]
+fn find_scu_dataset_keeps_its_result_when_the_release_ends_before_the_deadline() {
+    for acknowledge in [true, false] {
+        let (scp_handle, addr) = spawn_worklist_scp_answering_then(move |association| {
+            if acknowledge {
+                association
+                    .send(&dcmnorm_dimse::pdu::Pdu::ReleaseRP)
+                    .unwrap();
+            } else {
+                let _ = association
+                    .inner_stream()
+                    .shutdown(std::net::Shutdown::Both);
+            }
+        });
+        let result = super::find_scu_dataset(
+            &addr.to_string(),
+            &worklist_patient_query(),
+            super::FindInformationModel::ModalityWorklist,
+            FindScuOptions {
+                calling_ae_title: "TEST-SCU".to_owned(),
+                called_ae_title: Some("MOCK-SCP".to_owned()),
+                max_pdu_length: 16384,
+                timeout: Some(std::time::Duration::from_secs(5)),
+                on_log: None,
+                cancel: None,
+            },
+        );
+        assert_eq!(
+            result.unwrap_or_else(|e| panic!("acknowledge={acknowledge}: {e}")),
+            Vec::<String>::new(),
+            "acknowledge={acknowledge}"
+        );
+        assert_eq!(scp_handle.join().unwrap(), "release");
+    }
+}
+
 /// `store_scu` gained an absolute `timeout` (it had none at all before) alongside the same
 /// `poll_bounded` mechanism as `move_scu`/`find_scu` - a peer that accepts the association but
 /// never responds to the C-STORE-RQ must not be able to hang the call indefinitely.

@@ -27,8 +27,9 @@ use jni::{JNIEnv, JavaVM};
 use serde::Deserialize;
 
 use dcmnorm::dicom_io::{
-    apply_filter_to_object, build_volume as dcm_build_volume, dicom_file_to_json,
-    echo_scu as dcm_echo_scu, find_scu as dcm_find_scu, move_scu as dcm_move_scu,
+    apply_filter_to_object, build_volume as dcm_build_volume, dataset_from_standard_json,
+    dicom_file_to_json, echo_scu as dcm_echo_scu, find_matches_json as dcm_find_matches_json,
+    find_scu as dcm_find_scu, find_scu_dataset as dcm_find_scu_dataset, move_scu as dcm_move_scu,
     pack_dicom_frame_stack_texture as dcm_pack_dicom_frame_stack_texture,
     pack_dicom_frame_texture as dcm_pack_dicom_frame_texture,
     pack_volume_texture as dcm_pack_volume_texture, parse_attribute_override,
@@ -40,7 +41,8 @@ use dcmnorm::dicom_io::{
     write_dicomdir as dcm_write_dicomdir, CancelMode as DcmCancelMode, DicomJsonBulkDataMode,
     DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions,
     DicomdirEntry as DcmDicomdirEntry, DicomdirOptions as DcmDicomdirOptions, DimseLogger,
-    EchoScuOptions as DcmEchoScuOptions, FindScuOptions as DcmFindScuOptions,
+    EchoScuOptions as DcmEchoScuOptions, FindInformationModel as DcmFindInformationModel,
+    FindMatchOptions as DcmFindMatchOptions, FindScuOptions as DcmFindScuOptions,
     Interpolation as DcmInterpolation, MoveScuOptions as DcmMoveScuOptions,
     PlaneParams as DcmPlaneParams, QueryRetrieveLevel as DcmQueryRetrieveLevel,
     RenderOutputFormat as DcmRenderOutputFormat, RenderPipelineOptions as DcmRenderPipelineOptions,
@@ -1048,14 +1050,42 @@ struct FindScuOptionsIn {
     called_ae_title: Option<String>,
     max_pdu_length: Option<u32>,
     timeout_ms: Option<u32>,
+    information_model: Option<String>,
+    identifier_json: Option<String>,
 }
 
-/// Performs a C-FIND (Study Root Query/Retrieve) against `destination` ("host:port").
+/// The Identifier and information model of a dataset C-FIND (`identifierJson`, or an
+/// `informationModel` other than `"study"`), or `None` for a Study Root key/value query.
+fn dataset_find_target(
+    options: &FindScuOptionsIn,
+) -> Result<Option<(dcmnorm_object::InMemDicomObject, DcmFindInformationModel)>, ApiError> {
+    let model = match options.information_model.as_deref() {
+        Some(name) => name
+            .parse::<DcmFindInformationModel>()
+            .map_err(|error| ApiError::invalid_argument(error.to_string()))?,
+        None => DcmFindInformationModel::StudyRoot,
+    };
+    if options.identifier_json.is_none() && model == DcmFindInformationModel::StudyRoot {
+        return Ok(None);
+    }
+    let identifier_json = options.identifier_json.as_deref().ok_or_else(|| {
+        ApiError::invalid_argument(
+            "findScu: an informationModel other than \"study\" needs identifierJson".to_owned(),
+        )
+    })?;
+    let identifier = dataset_from_standard_json(identifier_json)
+        .map_err(|error| ApiError::invalid_argument(format!("findScu: identifierJson: {error}")))?;
+    Ok(Some((identifier, model)))
+}
+
+/// Performs a C-FIND against `destination` ("host:port"). By default a Study Root query:
 /// `query_json` is a JSON object of `{tagKeyOrKeyword: value}`: an empty string value is a
 /// universal-match "return key" (mirrors findscu's bare `-k TAG`), non-empty constrains the match
 /// (mirrors `-k TAG=value`); `QueryRetrieveLevel` defaults to `"STUDY"` if not given. Returns a
 /// JSON array of flat/hex-keyed DICOM JSON strings, one per match (parse each Java-side, same
-/// shape as `readJson(path, new ReadJsonOptions().format("flat").keyStyle("hex"))`).
+/// shape as `readJson(path, new ReadJsonOptions().format("flat").keyStyle("hex"))`). With
+/// `identifierJson` or an `informationModel` other than `"study"` it sends that whole Identifier
+/// instead, and each match is standard DICOM JSON.
 #[no_mangle]
 pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeFindScu<'local>(
     mut env: JNIEnv<'local>,
@@ -1087,25 +1117,88 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeFindScu<'local>(
             .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
         let options: FindScuOptionsIn =
             parse_json(&options_json).map_err(ApiError::invalid_argument)?;
+        let target = dataset_find_target(&options)?;
+        let scu_options = DcmFindScuOptions {
+            calling_ae_title: options
+                .calling_ae_title
+                .unwrap_or_else(|| "DCMNORM".to_owned()),
+            called_ae_title: options.called_ae_title,
+            max_pdu_length: options.max_pdu_length.unwrap_or(16384),
+            timeout: options
+                .timeout_ms
+                .map(|ms| Duration::from_millis(ms as u64)),
+            on_log: logger,
+            cancel: None,
+        };
 
-        let matches = dcm_find_scu(
-            &destination,
-            &query,
-            DcmFindScuOptions {
-                calling_ae_title: options
-                    .calling_ae_title
-                    .unwrap_or_else(|| "DCMNORM".to_owned()),
-                called_ae_title: options.called_ae_title,
-                max_pdu_length: options.max_pdu_length.unwrap_or(16384),
-                timeout: options
-                    .timeout_ms
-                    .map(|ms| Duration::from_millis(ms as u64)),
-                on_log: logger,
-                cancel: None,
-            },
-        )
+        let matches = match target {
+            Some((identifier, model)) => {
+                dcm_find_scu_dataset(&destination, &identifier, model, scu_options)
+            }
+            None => dcm_find_scu(&destination, &query, scu_options),
+        }
         .map_err(ApiError::from)?;
 
+        serde_json::to_string(&matches)
+            .map_err(|error| ApiError::invalid_argument(error.to_string()))
+    });
+
+    match result {
+        Ok(json) => match env.new_string(json) {
+            Ok(value) => value.into_raw(),
+            Err(error) => throw(&mut env, error.to_string()),
+        },
+        Err(error) => throw_api_error(&mut env, &error),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct FindMatchesOptionsIn {
+    case_insensitive_person_names: Option<bool>,
+    case_insensitive_text: Option<bool>,
+}
+
+/// C-FIND matching for an SCP that keeps its own records (PS3.4 C.2.2.2): `candidates_json` is a
+/// JSON array of standard DICOM JSON strings; returns a JSON array of those that match
+/// `identifier_json`, each pruned to the keys the Identifier asked for.
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeFindMatches<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    identifier_json: JString<'local>,
+    candidates_json: JString<'local>,
+    options_json: JString<'local>,
+) -> jstring {
+    let identifier_json = match get_string(&mut env, &identifier_json) {
+        Ok(value) => value,
+        Err(message) => return throw(&mut env, message),
+    };
+    let candidates_json = match get_string(&mut env, &candidates_json) {
+        Ok(value) => value,
+        Err(message) => return throw(&mut env, message),
+    };
+    let options_json = match get_string(&mut env, &options_json) {
+        Ok(value) => value,
+        Err(message) => return throw(&mut env, message),
+    };
+
+    let result = catch_api_panic(|| {
+        let candidates: Vec<String> = serde_json::from_str(&candidates_json)
+            .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+        let options: FindMatchesOptionsIn =
+            parse_json(&options_json).map_err(ApiError::invalid_argument)?;
+        let defaults = DcmFindMatchOptions::default();
+        let options = DcmFindMatchOptions {
+            case_insensitive_person_names: options
+                .case_insensitive_person_names
+                .unwrap_or(defaults.case_insensitive_person_names),
+            case_insensitive_text: options
+                .case_insensitive_text
+                .unwrap_or(defaults.case_insensitive_text),
+        };
+        let matches = dcm_find_matches_json(&identifier_json, &candidates, &options)
+            .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
         serde_json::to_string(&matches)
             .map_err(|error| ApiError::invalid_argument(error.to_string()))
     });

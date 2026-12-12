@@ -11,8 +11,11 @@ use pyo3::types::{PyBytes, PyDict};
 
 // Volume rendering (render_volume / render_volume_pixels), kept in its own import list.
 use ::dcmnorm::dicom_io::{
-    apply_filter_to_object, build_volume as dcm_build_volume, dicom_file_to_json,
-    echo_scu as dcm_echo_scu, find_scu as dcm_find_scu, move_scu as dcm_move_scu,
+    apply_filter_to_object, build_volume as dcm_build_volume, dataset_from_standard_json,
+    dicom_file_to_json, echo_scu as dcm_echo_scu, find_matches_json as dcm_find_matches_json,
+    find_outcome_from_json as dcm_find_outcome_from_json,
+    find_request_json as dcm_find_request_json, find_scu as dcm_find_scu,
+    find_scu_dataset as dcm_find_scu_dataset, move_scu as dcm_move_scu,
     pack_dicom_frame_stack_texture as dcm_pack_dicom_frame_stack_texture,
     pack_dicom_frame_texture as dcm_pack_dicom_frame_texture,
     pack_volume_texture as dcm_pack_volume_texture, parse_attribute_override,
@@ -26,14 +29,16 @@ use ::dcmnorm::dicom_io::{
     DicomJsonBulkDataMode, DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions,
     DicomJsonWriteOptions, DicomScp, DicomdirEntry as DcmDicomdirEntry,
     DicomdirOptions as DcmDicomdirOptions, DimseLogger, EchoScuOptions as DcmEchoScuOptions,
-    FindScuOptions as DcmFindScuOptions, Interpolation as DcmInterpolation,
-    MoveScuOptions as DcmMoveScuOptions, OverlaySummary as DcmOverlaySummary,
-    PlaneParams as DcmPlaneParams, QueryRetrieveLevel as DcmQueryRetrieveLevel,
-    RenderOutputFormat as DcmRenderOutputFormat, RenderPipelineOptions as DcmRenderPipelineOptions,
-    ScpHandlers as DcmScpHandlers, ScpOptions as DcmScpOptions,
-    SlabProjection as DcmSlabProjection, StoreScuOptions as DcmStoreScuOptions,
-    TextureCompression as DcmTextureCompression, TextureMeta as DcmTextureMeta,
-    Volume as DcmVolume,
+    FindInformationModel as DcmFindInformationModel, FindJsonNaming as DcmFindJsonNaming,
+    FindMatchOptions as DcmFindMatchOptions, FindOutcome as DcmFindOutcome,
+    FindRequest as DcmFindRequest, FindScuOptions as DcmFindScuOptions,
+    Interpolation as DcmInterpolation, MoveScuOptions as DcmMoveScuOptions,
+    OverlaySummary as DcmOverlaySummary, PlaneParams as DcmPlaneParams,
+    QueryRetrieveLevel as DcmQueryRetrieveLevel, RenderOutputFormat as DcmRenderOutputFormat,
+    RenderPipelineOptions as DcmRenderPipelineOptions, ScpHandlers as DcmScpHandlers,
+    ScpOptions as DcmScpOptions, SlabProjection as DcmSlabProjection,
+    StoreScuOptions as DcmStoreScuOptions, TextureCompression as DcmTextureCompression,
+    TextureMeta as DcmTextureMeta, Volume as DcmVolume,
 };
 use ::dcmnorm::dicom_io::{
     describe_wsi_files as dcm_describe_wsi_files,
@@ -1027,7 +1032,8 @@ struct FindScuHandle {
 
 #[pymethods]
 impl FindScuHandle {
-    /// The eventual matched Identifiers (flat/hex-keyed DICOM JSON, one per match), without
+    /// The eventual matched Identifiers (one DICOM JSON string per match: flat/hex-keyed for a
+    /// Study Root query, standard DICOM JSON for a dataset C-FIND), without
     /// requesting cancellation.
     fn result(&self, py: Python<'_>) -> PyResult<Vec<String>> {
         wait_scu(py, &self.state, None)
@@ -1050,16 +1056,58 @@ impl FindScuHandle {
     }
 }
 
-/// Performs a C-FIND (Study Root Query/Retrieve) against `destination` ("host:port"). `query`
-/// values: empty string is a universal-match "return key" (mirrors findscu's bare `-k TAG`),
-/// non-empty constrains the match (mirrors `-k TAG=value`); `QueryRetrieveLevel` defaults to
-/// `"STUDY"` if not given. Returns one flat/hex-keyed DICOM JSON string per match (parse
-/// Python-side, same shape as `read_json(format="flat", key_style="hex")`). `on_log`, if given,
-/// is called (synchronously) with a debug line for each notable DIMSE event - association
-/// open/close, and each C-FIND-RQ/RSP (query values are not logged, only the tag keys queried,
-/// since the Identifier commonly carries PHI).
+/// The Identifier and information model of a dataset C-FIND (`identifier_json`, or an
+/// `information_model` other than `"study"`), or `None` for a Study Root key/value query.
+fn dataset_find_target(
+    information_model: Option<&str>,
+    identifier_json: Option<&str>,
+) -> PyResult<Option<(dcmnorm_object::InMemDicomObject, DcmFindInformationModel)>> {
+    let model = match information_model {
+        Some(name) => name.parse::<DcmFindInformationModel>().map_err(to_py_err)?,
+        None => DcmFindInformationModel::StudyRoot,
+    };
+    if identifier_json.is_none() && model == DcmFindInformationModel::StudyRoot {
+        return Ok(None);
+    }
+    let identifier_json = identifier_json.ok_or_else(|| {
+        to_py_err("find_scu: an information_model other than \"study\" needs identifier_json")
+    })?;
+    let identifier = dataset_from_standard_json(identifier_json)
+        .map_err(|e| to_py_err(format!("find_scu: identifier_json: {e}")))?;
+    Ok(Some((identifier, model)))
+}
+
+/// Runs the key/value Study Root query, or the dataset C-FIND `target` names.
+fn run_find_scu(
+    destination: &str,
+    query: &HashMap<String, String>,
+    target: Option<(dcmnorm_object::InMemDicomObject, DcmFindInformationModel)>,
+    options: DcmFindScuOptions,
+) -> std::result::Result<Vec<String>, ::dcmnorm::dicom_io::DimseError> {
+    match target {
+        Some((identifier, model)) => dcm_find_scu_dataset(destination, &identifier, model, options),
+        None => dcm_find_scu(destination, query, options),
+    }
+}
+
+/// Performs a C-FIND against `destination` ("host:port"). By default this is a Study Root
+/// Query/Retrieve query built from `query`: an empty string value is a universal-match "return
+/// key" (mirrors findscu's bare `-k TAG`), a non-empty one constrains the match (mirrors
+/// `-k TAG=value`); `QueryRetrieveLevel` defaults to `"STUDY"` if not given. Returns one
+/// flat/hex-keyed DICOM JSON string per match (parse Python-side, same shape as
+/// `read_json(format="flat", key_style="hex")`).
+///
+/// `information_model` - `"study"` (default), `"patient"` or `"worklist"` (Modality Worklist) -
+/// and `identifier_json`, the whole Identifier as standard DICOM JSON (PS3.18 F.2, hex keys,
+/// sequences included), make it a dataset C-FIND instead: `query` is ignored, anything but
+/// `"study"` needs `identifier_json`, and each match comes back as standard (not flat) DICOM JSON.
+///
+/// `on_log`, if given, is called (synchronously) with a debug line for each notable DIMSE event -
+/// association open/close, and each C-FIND-RQ/RSP (query values are not logged, only the tag keys
+/// queried, since the Identifier commonly carries PHI). `timeout_ms` bounds the whole exchange,
+/// association release included.
 #[pyfunction]
-#[pyo3(signature = (destination, query, calling_ae_title=None, called_ae_title=None, max_pdu_length=None, timeout_ms=None, on_log=None))]
+#[pyo3(signature = (destination, query, calling_ae_title=None, called_ae_title=None, max_pdu_length=None, timeout_ms=None, on_log=None, information_model=None, identifier_json=None))]
 #[allow(clippy::too_many_arguments)]
 fn find_scu(
     py: Python<'_>,
@@ -1070,12 +1118,16 @@ fn find_scu(
     max_pdu_length: Option<u32>,
     timeout_ms: Option<u32>,
     on_log: Option<Py<PyAny>>,
+    information_model: Option<String>,
+    identifier_json: Option<String>,
 ) -> PyResult<Vec<String>> {
+    let target = dataset_find_target(information_model.as_deref(), identifier_json.as_deref())?;
     py.allow_threads(|| {
         guarded(|| {
-            dcm_find_scu(
+            run_find_scu(
                 &destination,
                 &query,
+                target,
                 DcmFindScuOptions {
                     calling_ae_title: calling_ae_title.unwrap_or_else(|| "DCMNORM".to_owned()),
                     called_ae_title,
@@ -1093,7 +1145,7 @@ fn find_scu(
 /// Same as `find_scu`, but returns immediately with a handle instead of blocking until the
 /// C-FIND completes - lets a caller `abort()`/`release()` it early. See `FindScuHandle`.
 #[pyfunction]
-#[pyo3(signature = (destination, query, calling_ae_title=None, called_ae_title=None, max_pdu_length=None, timeout_ms=None, on_log=None))]
+#[pyo3(signature = (destination, query, calling_ae_title=None, called_ae_title=None, max_pdu_length=None, timeout_ms=None, on_log=None, information_model=None, identifier_json=None))]
 #[allow(clippy::too_many_arguments)]
 fn start_find_scu(
     destination: String,
@@ -1103,7 +1155,10 @@ fn start_find_scu(
     max_pdu_length: Option<u32>,
     timeout_ms: Option<u32>,
     on_log: Option<Py<PyAny>>,
-) -> FindScuHandle {
+    information_model: Option<String>,
+    identifier_json: Option<String>,
+) -> PyResult<FindScuHandle> {
+    let target = dataset_find_target(information_model.as_deref(), identifier_json.as_deref())?;
     let cancel = CancelSignal::new();
     let cancel_for_call = cancel.clone();
     let calling_ae_title = calling_ae_title.unwrap_or_else(|| "DCMNORM".to_owned());
@@ -1112,9 +1167,10 @@ fn start_find_scu(
     let logger = dimse_logger(on_log);
 
     let state = ScuCallState::spawn(move || {
-        dcm_find_scu(
+        run_find_scu(
             &destination,
             &query,
+            target,
             DcmFindScuOptions {
                 calling_ae_title,
                 called_ae_title,
@@ -1127,7 +1183,38 @@ fn start_find_scu(
         .map_err(|error| error.to_string())
     });
 
-    FindScuHandle { cancel, state }
+    Ok(FindScuHandle { cancel, state })
+}
+
+/// C-FIND matching for an SCP that keeps its own records (PS3.4 C.2.2.2): returns each of
+/// `candidates` that matches `identifier_json`, pruned to the keys the Identifier asked for, as
+/// standard DICOM JSON (hex keys). Handles single values, UID lists, `*`/`?` wildcards, date/time
+/// ranges (a DA and TM key pair is one date-time range), and sequence matching. The Identifier and
+/// each candidate are standard DICOM JSON strings. PN keys match case-insensitively unless
+/// `case_insensitive_person_names=False`; other text keys only with `case_insensitive_text=True`.
+/// Raises `DcmnormError` on JSON that isn't DICOM JSON, or on an invalid key (the message names
+/// it, e.g. `ScheduledProcedureStepSequence>ScheduledProcedureStepStartDate`) - answer that
+/// `0xA900`.
+#[pyfunction]
+#[pyo3(signature = (identifier_json, candidates, case_insensitive_person_names=None, case_insensitive_text=None))]
+fn find_matches(
+    py: Python<'_>,
+    identifier_json: String,
+    candidates: Vec<String>,
+    case_insensitive_person_names: Option<bool>,
+    case_insensitive_text: Option<bool>,
+) -> PyResult<Vec<String>> {
+    let defaults = DcmFindMatchOptions::default();
+    let options = DcmFindMatchOptions {
+        case_insensitive_person_names: case_insensitive_person_names
+            .unwrap_or(defaults.case_insensitive_person_names),
+        case_insensitive_text: case_insensitive_text.unwrap_or(defaults.case_insensitive_text),
+    };
+    py.allow_threads(|| {
+        guarded(|| {
+            dcm_find_matches_json(&identifier_json, &candidates, &options).map_err(to_py_err)
+        })
+    })
 }
 
 #[pyclass(get_all)]
@@ -2269,6 +2356,7 @@ struct PyScpHandlers {
     on_find: Py<PyAny>,
     on_move: Py<PyAny>,
     on_association_complete: Py<PyAny>,
+    on_find_dataset: Option<Py<PyAny>>,
 }
 
 impl DcmScpHandlers for PyScpHandlers {
@@ -2285,6 +2373,25 @@ impl DcmScpHandlers for PyScpHandlers {
                 .extract::<Vec<HashMap<String, String>>>(py)
                 .map_err(|error| error.to_string())
         })
+    }
+
+    fn on_find_dataset(
+        &self,
+        request: &DcmFindRequest<'_>,
+    ) -> std::result::Result<DcmFindOutcome, String> {
+        let callback = self
+            .on_find_dataset
+            .as_ref()
+            .ok_or_else(|| "no on_find_dataset callback was given".to_owned())?;
+        let request_json = dcm_find_request_json(request, DcmFindJsonNaming::SnakeCase)?;
+        let response = Python::with_gil(|py| -> PyResult<String> {
+            let json = py.import("json")?;
+            let request = json.call_method1("loads", (request_json,))?;
+            let result = callback.call1(py, (request,))?;
+            json.call_method1("dumps", (result,))?.extract::<String>()
+        })
+        .map_err(|error| format!("on_find_dataset: {error}"))?;
+        dcm_find_outcome_from_json(&response, "on_find_dataset")
     }
 
     fn on_move(
@@ -2360,12 +2467,24 @@ impl DicomServerHandle {
 /// and release/abort - the SCP-side counterpart of `on_log` on `echo_scu`/`store_scu`/
 /// `find_scu`/`move_scu`.
 ///
+/// `on_find_dataset(request: dict) -> dict`, if given, answers C-FIND for the SOP classes in
+/// `dataset_find_sop_classes` (default: Modality Worklist, `1.2.840.10008.5.1.4.31`) with whole
+/// datasets, sequences included. `request` has `sop_class_uid`, `calling_ae_title`,
+/// `called_ae_title`, `peer` and `identifier`, the request's Identifier as standard DICOM JSON
+/// (hex keys). It must return `{"status": 0, "matches": [...]}` (each match a standard DICOM JSON
+/// dict, already matched and pruned - `find_matches` does both; an optional `"pending_status":
+/// 0xFF01` when some optional keys weren't supported) or `{"status": 0xC000, "error_comment":
+/// "..."}` for a failure status. An exception, or a return value that isn't that shape, answers
+/// 0xC000. Other C-FINDs still go to `on_find`.
+///
 /// Accepts every proposed presentation context regardless of abstract syntax - this is a
-/// permissive "accept anything a real sender proposes" SCP, not a curated allow-list.
+/// permissive "accept anything a real sender proposes" SCP, not a curated allow-list. A
+/// C-CANCEL-RQ during a C-FIND stops the matches and answers 0xFE00.
 #[pyfunction]
 #[pyo3(signature = (
     port, cache_path, ae_title, on_find, on_move, on_association_complete,
     max_pdu_length=None, idle_timeout_ms=None, on_log=None,
+    on_find_dataset=None, dataset_find_sop_classes=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn start_dicom_server(
@@ -2379,11 +2498,19 @@ fn start_dicom_server(
     max_pdu_length: Option<u32>,
     idle_timeout_ms: Option<u32>,
     on_log: Option<Py<PyAny>>,
+    on_find_dataset: Option<Py<PyAny>>,
+    dataset_find_sop_classes: Option<Vec<String>>,
 ) -> PyResult<DicomServerHandle> {
+    let dataset_find_sop_classes = match (&on_find_dataset, dataset_find_sop_classes) {
+        (None, _) => Vec::new(),
+        (Some(_), Some(classes)) => classes,
+        (Some(_), None) => vec![MODALITY_WORKLIST_FIND.to_owned()],
+    };
     let handlers: Arc<dyn DcmScpHandlers> = Arc::new(PyScpHandlers {
         on_find,
         on_move,
         on_association_complete,
+        on_find_dataset,
     });
     let options = DcmScpOptions {
         ae_title,
@@ -2392,6 +2519,7 @@ fn start_dicom_server(
         max_pdu_length: max_pdu_length.unwrap_or(262_144),
         idle_timeout: Duration::from_millis(u64::from(idle_timeout_ms.unwrap_or(300_000))),
         on_log: dimse_logger_arc(on_log),
+        dataset_find_sop_classes,
         ..Default::default()
     };
 
@@ -2405,6 +2533,9 @@ fn start_dicom_server(
         local_port,
     })
 }
+
+/// Modality Worklist Information Model - FIND.
+const MODALITY_WORKLIST_FIND: &str = "1.2.840.10008.5.1.4.31";
 
 #[pymodule]
 fn dcmnorm(module: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -2429,6 +2560,7 @@ fn dcmnorm(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(start_store_scu, module)?)?;
     module.add_function(wrap_pyfunction!(find_scu, module)?)?;
     module.add_function(wrap_pyfunction!(start_find_scu, module)?)?;
+    module.add_function(wrap_pyfunction!(find_matches, module)?)?;
     module.add_function(wrap_pyfunction!(move_scu, module)?)?;
     module.add_class::<EchoScuHandle>()?;
     module.add_class::<StoreScuHandle>()?;

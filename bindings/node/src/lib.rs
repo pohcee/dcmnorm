@@ -13,9 +13,10 @@ use dcmnorm::dicom_io::{
     build_spatial_registration as dcm_build_spatial_registration, build_volume as dcm_build_volume,
     compute_frame_histogram as dcm_compute_frame_histogram,
     compute_instance_histograms as dcm_compute_instance_histograms, dataset_from_standard_json,
-    dataset_to_standard_json, describe_wsi_files as dcm_describe_wsi_files, dicom_file_to_json,
-    echo_scu as dcm_echo_scu, estimate_translation as dcm_estimate_translation,
-    find_matches_json as dcm_find_matches_json, find_scu as dcm_find_scu,
+    describe_wsi_files as dcm_describe_wsi_files, dicom_file_to_json, echo_scu as dcm_echo_scu,
+    estimate_translation as dcm_estimate_translation, find_matches_json as dcm_find_matches_json,
+    find_outcome_from_json as dcm_find_outcome_from_json,
+    find_request_json as dcm_find_request_json, find_scu as dcm_find_scu,
     find_scu_dataset as dcm_find_scu_dataset, move_scu as dcm_move_scu,
     pack_dicom_frame_stack_texture as dcm_pack_dicom_frame_stack_texture,
     pack_dicom_frame_texture as dcm_pack_dicom_frame_texture,
@@ -38,20 +39,20 @@ use dcmnorm::dicom_io::{
     DicomdirEntry as DcmDicomdirEntry, DicomdirOptions as DcmDicomdirOptions,
     DicomdirReport as DcmDicomdirReport, DimseLogger, EchoScuOptions as DcmEchoScuOptions,
     FileIdInstance as DcmFileIdInstance, FileIdLayout as DcmFileIdLayout,
-    FindInformationModel as DcmFindInformationModel, FindMatchOptions as DcmFindMatchOptions,
-    FindOutcome as DcmFindOutcome, FindRequest as DcmFindRequest,
-    FindScuOptions as DcmFindScuOptions, HistogramOptions as DcmHistogramOptions,
-    Initialization as DcmInitialization, Interpolation as DcmInterpolation,
-    MaskMode as DcmMaskMode, MetricChoice as DcmMetricChoice, MoveScuOptions as DcmMoveScuOptions,
-    OverlaySummary as DcmOverlaySummary, PatientFolders as DcmPatientFolders,
-    PlaneParams as DcmPlaneParams, QueryRetrieveLevel as DcmQueryRetrieveLevel,
-    Region as DcmRegion, RegistrationOptions as DcmRegistrationOptions,
-    RenderOutputFormat as DcmRenderOutputFormat, RenderPipelineOptions as DcmRenderPipelineOptions,
-    ScpHandlers as DcmScpHandlers, ScpOptions as DcmScpOptions,
-    SlabProjection as DcmSlabProjection, StoreScuOptions as DcmStoreScuOptions,
-    TextureCompression as DcmTextureCompression, TextureMeta as DcmTextureMeta,
-    TranslationOptions as DcmTranslationOptions, Volume as DcmVolume,
-    WsiLevelInfo as DcmWsiLevelInfo, WsiRenderOptions as DcmWsiRenderOptions,
+    FindInformationModel as DcmFindInformationModel, FindJsonNaming as DcmFindJsonNaming,
+    FindMatchOptions as DcmFindMatchOptions, FindOutcome as DcmFindOutcome,
+    FindRequest as DcmFindRequest, FindScuOptions as DcmFindScuOptions,
+    HistogramOptions as DcmHistogramOptions, Initialization as DcmInitialization,
+    Interpolation as DcmInterpolation, MaskMode as DcmMaskMode, MetricChoice as DcmMetricChoice,
+    MoveScuOptions as DcmMoveScuOptions, OverlaySummary as DcmOverlaySummary,
+    PatientFolders as DcmPatientFolders, PlaneParams as DcmPlaneParams,
+    QueryRetrieveLevel as DcmQueryRetrieveLevel, Region as DcmRegion,
+    RegistrationOptions as DcmRegistrationOptions, RenderOutputFormat as DcmRenderOutputFormat,
+    RenderPipelineOptions as DcmRenderPipelineOptions, ScpHandlers as DcmScpHandlers,
+    ScpOptions as DcmScpOptions, SlabProjection as DcmSlabProjection,
+    StoreScuOptions as DcmStoreScuOptions, TextureCompression as DcmTextureCompression,
+    TextureMeta as DcmTextureMeta, TranslationOptions as DcmTranslationOptions,
+    Volume as DcmVolume, WsiLevelInfo as DcmWsiLevelInfo, WsiRenderOptions as DcmWsiRenderOptions,
 };
 // Volume rendering (renderVolume / renderVolumePixels), kept in its own import list.
 use dcmnorm::dicom_io::{
@@ -4079,74 +4080,6 @@ struct NapiScpHandlers {
     on_find_dataset: Option<JsonCallback>,
 }
 
-/// The `requestJson` handed to `onFindDataset`.
-fn find_request_json(request: &DcmFindRequest<'_>) -> std::result::Result<String, String> {
-    let identifier = dataset_to_standard_json(request.identifier)?;
-    let identifier: serde_json::Value =
-        serde_json::from_str(&identifier).map_err(|e| e.to_string())?;
-    serde_json::to_string(&serde_json::json!({
-        "sopClassUid": request.sop_class_uid,
-        "callingAeTitle": request.calling_ae_title,
-        "calledAeTitle": request.called_ae_title,
-        "peer": request.peer,
-        "identifier": identifier,
-    }))
-    .map_err(|e| e.to_string())
-}
-
-/// Parses an `onFindDataset` resolution into a [`DcmFindOutcome`].
-fn find_outcome_from_json(response: &str) -> std::result::Result<DcmFindOutcome, String> {
-    let outcome: serde_json::Value = serde_json::from_str(response)
-        .map_err(|e| format!("onFindDataset must resolve to a JSON object string: {e}"))?;
-    let outcome = outcome
-        .as_object()
-        .ok_or_else(|| "onFindDataset must resolve to a JSON object string".to_owned())?;
-    let status_field = |name: &str| -> std::result::Result<Option<u16>, String> {
-        match outcome.get(name) {
-            None | Some(serde_json::Value::Null) => Ok(None),
-            Some(value) => value
-                .as_u64()
-                .and_then(|v| u16::try_from(v).ok())
-                .map(Some)
-                .ok_or_else(|| format!("onFindDataset: {name} must be a 16-bit status number")),
-        }
-    };
-    // Both are required: a bare `{}` must not read as a successful empty result.
-    let status = status_field("status")?
-        .ok_or_else(|| "onFindDataset: the result must have a numeric status".to_owned())?;
-    if status != 0 {
-        return Ok(DcmFindOutcome::Failed {
-            status,
-            error_comment: outcome
-                .get("errorComment")
-                .and_then(|v| v.as_str())
-                .map(str::to_owned),
-        });
-    }
-    let pending_status = status_field("pendingStatus")?;
-    let matches = match outcome.get("matches") {
-        None | Some(serde_json::Value::Null) => {
-            return Err(
-                "onFindDataset: a status 0 result must have a matches array (empty for none)"
-                    .to_owned(),
-            )
-        }
-        Some(serde_json::Value::Array(items)) => items
-            .iter()
-            .enumerate()
-            .map(|(index, item)| {
-                dataset_from_standard_json(&item.to_string())
-                    .map_err(|e| format!("onFindDataset match {index}: {e}"))
-            })
-            .collect::<std::result::Result<Vec<_>, _>>()?,
-        Some(_) => return Err("onFindDataset: matches must be an array".to_owned()),
-    };
-    Ok(DcmFindOutcome::Matches {
-        matches,
-        pending_status: pending_status.unwrap_or(0xFF00),
-    })
-}
-
 impl DcmScpHandlers for NapiScpHandlers {
     fn on_find(
         &self,
@@ -4177,8 +4110,9 @@ impl DcmScpHandlers for NapiScpHandlers {
             .on_find_dataset
             .as_ref()
             .ok_or_else(|| "no onFindDataset callback was given".to_owned())?;
-        let response = call_json_callback(callback, find_request_json(request)?)?;
-        find_outcome_from_json(&response)
+        let request_json = dcm_find_request_json(request, DcmFindJsonNaming::CamelCase)?;
+        let response = call_json_callback(callback, request_json)?;
+        dcm_find_outcome_from_json(&response, "onFindDataset")
     }
 
     fn on_move(

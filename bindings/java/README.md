@@ -338,7 +338,16 @@ association open/close, each request/response, release/abort). `destination` is 
   constrains the match (mirrors `-k TAG=value`); `QueryRetrieveLevel` defaults to `"STUDY"` if
   not given. Returns one flat/hex-keyed DICOM JSON string per match (parse each with your own
   JSON library), same shape as `readJson(path, new
-  ReadJsonOptions().format("flat").keyStyle("hex"))`.
+  ReadJsonOptions().format("flat").keyStyle("hex"))`. `timeoutMs` bounds the whole exchange,
+  association release included. `new FindScuOptions().informationModel("worklist")
+  .identifierJson(json)` (or `"patient"`/`"study"`) sends the whole Identifier as standard DICOM
+  JSON (hex keys, sequences included) instead: `query` is ignored and each match comes back as
+  standard DICOM JSON. Anything but `"study"` needs `identifierJson`.
+- `Dcmnorm.findMatches(identifierJson, List<String> candidates[, caseInsensitivePersonNames,
+  caseInsensitiveText]) -> List<String>` - C-FIND matching (PS3.4 C.2.2.2) over records kept as
+  standard DICOM JSON: returns each candidate that matches, pruned to the keys the Identifier
+  asked for. PN keys match case-insensitively by default, other text keys only when asked.
+  Throws `DcmnormException` on an invalid key (the message names it).
 - `Dcmnorm.moveScu(destination, moveDestinationAe, studyInstanceUid[, MoveScuOptions]) ->
   MoveScuResult` - asks `destination` to push `studyInstanceUid` to `moveDestinationAe` (an AE
   title `destination` already knows how to reach, not a socket address), blocking until the

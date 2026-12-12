@@ -1394,11 +1394,12 @@ pub fn find_scu_dataset(
 }
 
 /// Tears down a C-FIND the caller cancelled, per the requested `mode`: `Release` sends A-RELEASE-RQ
-/// and waits for A-RELEASE-RP within the read timeout `poll_bounded` last set (at most one tick,
-/// and never past the deadline), as `move_scu` does; `Abort` sends A-ABORT. Either way the query's
+/// and waits for A-RELEASE-RP for at most the time left before the deadline (see
+/// `release_within_deadline`); `Abort` sends A-ABORT. Either way the query's
 /// result is the `Cancelled` error, never a (partial) success.
 fn end_cancelled_find(
     assoc: ClientAssociation<TcpStream>,
+    deadline: Option<Instant>,
     logger: Option<&dyn DimseLogger>,
     mode: CancelMode,
 ) -> DimseError {
@@ -1407,7 +1408,9 @@ fn end_cancelled_find(
             log_event(logger, || {
                 "cancelled by caller - releasing association".to_owned()
             });
-            release_and_log(assoc, logger, || {
+            // The query's result is `Cancelled` whatever the release does; the deadline only
+            // bounds how long the teardown may take.
+            let _ = release_within_deadline(assoc, deadline, logger, || {
                 "association released after cancellation".to_owned()
             });
         }
@@ -1493,7 +1496,7 @@ fn run_find(
         let response = match poll_bounded(&mut assoc, deadline, None, cancel, receive_command) {
             Ok(response) => response,
             Err(DimseError::Cancelled(mode)) => {
-                return Err(end_cancelled_find(assoc, logger, mode))
+                return Err(end_cancelled_find(assoc, deadline, logger, mode))
             }
             Err(error) => {
                 log_event(logger, || {
@@ -1534,7 +1537,7 @@ fn run_find(
         let bytes = match poll_bounded(&mut assoc, deadline, None, cancel, read_pdata_to_end) {
             Ok(bytes) => bytes,
             Err(DimseError::Cancelled(mode)) => {
-                return Err(end_cancelled_find(assoc, logger, mode))
+                return Err(end_cancelled_find(assoc, deadline, logger, mode))
             }
             Err(error) => {
                 log_event(logger, || {
@@ -1566,10 +1569,76 @@ fn run_find(
         matches.push(json);
     }
 
-    release_and_log(assoc, logger, || {
-        format!("association released ({} match(es))", matches.len())
-    });
+    let count = matches.len();
+    release_within_deadline(assoc, deadline, logger, || {
+        format!("association released ({count} match(es))")
+    })?;
     Ok(matches)
+}
+
+/// Releases a C-FIND association within what is left of the query's absolute `deadline`: the
+/// A-RELEASE-RQ write and the A-RELEASE-RP read each get the remaining time as their socket
+/// timeout, so a peer that never answers the release can't hold the call past its deadline. With
+/// no deadline this is `release_and_log`. A peer that acknowledges in time, or that closes or
+/// misbehaves before the deadline, leaves the query's result as it was (logged, as
+/// `release_and_log` does). A release still unacknowledged when the deadline passes is
+/// `AbsoluteTimeout`, the same result as a query that ran out of time before its final response,
+/// since the caller asked for the whole exchange to finish by then.
+fn release_within_deadline(
+    assoc: ClientAssociation<TcpStream>,
+    deadline: Option<Instant>,
+    logger: Option<&dyn DimseLogger>,
+    on_success: impl FnOnce() -> String,
+) -> Result<(), DimseError> {
+    let Some(deadline) = deadline else {
+        release_and_log(assoc, logger, on_success);
+        return Ok(());
+    };
+    let mut assoc = assoc;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        log_event(logger, || {
+            "aborting association: no time left before the deadline to release it".to_owned()
+        });
+        let _ = assoc.abort();
+        return Err(DimseError::AbsoluteTimeout);
+    }
+    let stream = assoc.inner_stream();
+    let timeouts = stream
+        .set_read_timeout(Some(remaining))
+        .and_then(|()| stream.set_write_timeout(Some(remaining)));
+    if let Err(error) = timeouts {
+        log_event(logger, || {
+            format!("aborting association after error: {error}")
+        });
+        let _ = assoc.abort();
+        return Err(DimseError::Io(error));
+    }
+    match assoc.release() {
+        Ok(()) => {
+            log_event(logger, on_success);
+            Ok(())
+        }
+        Err(error) if Instant::now() >= deadline => {
+            log_event(logger, || {
+                format!(
+                    "association release not acknowledged before the deadline: {}",
+                    DimseError::from(error)
+                )
+            });
+            Err(DimseError::AbsoluteTimeout)
+        }
+        Err(error) => {
+            log_event(logger, || {
+                format!(
+                    "association release failed (peer did not send a clean A-RELEASE-RP), but the \
+                     operation's own result was already determined and is not affected by this: {}",
+                    DimseError::from(error)
+                )
+            });
+            Ok(())
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

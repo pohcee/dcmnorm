@@ -312,13 +312,24 @@ event - association open/close, each request/response, release/abort). `destinat
   non-zero status is just data in the result (the peer rejected that instance), not a raised
   error. `never_transcode=True` means only each file's own transfer syntax is proposed.
 - `start_store_scu(...) -> StoreScuHandle` - same shape as `start_echo_scu`, for `store_scu`.
-- `find_scu(destination, query: dict[str,str], calling_ae_title=None, called_ae_title=None, max_pdu_length=None, timeout_ms=None, on_log=None) -> list[str]`
+- `find_scu(destination, query: dict[str,str], calling_ae_title=None, called_ae_title=None, max_pdu_length=None, timeout_ms=None, on_log=None, information_model=None, identifier_json=None) -> list[str]`
   - performs a C-FIND (Study Root Query/Retrieve), blocking until it completes. `query` values: an
   empty string is a universal-match "return key" (mirrors findscu's bare `-k TAG`), non-empty
   constrains the match (mirrors `-k TAG=value`); `QueryRetrieveLevel` defaults to `"STUDY"` if not
   given. Returns one flat/hex-keyed DICOM JSON string per match (`json.loads()` it, same shape as
-  `read_json(format="flat", key_style="hex")`).
+  `read_json(format="flat", key_style="hex")`). `timeout_ms` bounds the whole exchange,
+  association release included.
+  - `information_model="worklist"` (or `"patient"`, or `"study"`) with `identifier_json`, the
+  whole Identifier as standard DICOM JSON (hex keys, sequences included), sends a dataset C-FIND
+  instead: `query` is ignored and each match comes back as standard DICOM JSON, sequences
+  included. Anything but `"study"` needs `identifier_json`.
 - `start_find_scu(...) -> FindScuHandle` - same shape as `start_echo_scu`, for `find_scu`.
+- `find_matches(identifier_json, candidates: list[str], case_insensitive_person_names=None, case_insensitive_text=None) -> list[str]`
+  - C-FIND matching for an SCP that keeps its own records (PS3.4 C.2.2.2): returns each candidate
+  that matches the Identifier, pruned to the keys it asked for, as standard DICOM JSON. Handles
+  single values, UID lists, `*`/`?` wildcards, date/time ranges and sequence matching. PN keys
+  match case-insensitively by default; other text keys only with `case_insensitive_text=True`.
+  Raises `DcmnormError` on an invalid key (the message names it) - answer that `0xA900`.
 - `move_scu(destination, move_destination_ae, study_instance_uid, calling_ae_title=None, called_ae_title=None, max_pdu_length=None, timeout_ms=None, watch_path=None, stale_data_timeout_ms=None, on_log=None, query_retrieve_level=None, series_instance_uid=None, sop_instance_uids=None) -> MoveScuHandle`
   - asks `destination` to push `study_instance_uid` to `move_destination_ae` (an AE title
   `destination` already knows how to reach, not a socket address). Unlike the other three, this
@@ -339,7 +350,7 @@ long-running `move` can't starve an unrelated concurrent `abort()`/`release()`; 
 
 ### DICOM SCP (server)
 
-- `start_dicom_server(port, cache_path, ae_title, on_find, on_move, on_association_complete, max_pdu_length=None, idle_timeout_ms=None, on_log=None) -> DicomServerHandle`
+- `start_dicom_server(port, cache_path, ae_title, on_find, on_move, on_association_complete, max_pdu_length=None, idle_timeout_ms=None, on_log=None, on_find_dataset=None, dataset_find_sop_classes=None) -> DicomServerHandle`
   - starts a DICOM SCP (association acceptor) on `port` (`0` picks an ephemeral port - see the
   returned handle's `local_port`), answering C-ECHO, C-STORE, C-FIND, and C-MOVE. C-ECHO and
   C-STORE are handled entirely natively (C-STORE writes each received instance under `cache_path`
@@ -361,6 +372,20 @@ long-running `move` can't starve an unrelated concurrent `abort()`/`release()`; 
   - `on_association_complete(stored_instances_by_study: dict[str, list[str]])` - maps each
     StudyInstanceUID to the on-disk paths of every instance C-STORE'd for it during that
     association. Return value is ignored.
+  - `on_find_dataset(request: dict) -> dict` (optional) - answers C-FIND for the SOP classes in
+    `dataset_find_sop_classes` (default: Modality Worklist only) with whole datasets, sequences
+    included. `request` has `sop_class_uid`, `calling_ae_title`, `called_ae_title`, `peer` and
+    `identifier` (standard DICOM JSON). Return `{"status": 0, "matches": [...]}` (each match a
+    standard DICOM JSON dict, already matched and pruned - `find_matches` does both) or
+    `{"status": 0xC000, "error_comment": "..."}`. An exception or any other shape answers 0xC000.
+    Other C-FINDs still go to `on_find`.
+
+    ```python
+    def on_find_dataset(request):
+        items = load_worklist_items_for(request["calling_ae_title"])  # standard DICOM JSON strings
+        matches = dcmnorm.find_matches(json.dumps(request["identifier"]), items)
+        return {"status": 0, "matches": [json.loads(m) for m in matches]}
+    ```
 
   Unlike the Node bindings (whose JS callbacks are inherently async and need a
   `ThreadsafeFunction`/Promise/oneshot-channel bridge - see that crate's own comment on

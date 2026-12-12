@@ -122,6 +122,98 @@ pub enum FindOutcome {
     },
 }
 
+/// Key names for [`find_request_json`]: the bindings hand the request to their callback with their own
+/// language's conventions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindJsonNaming {
+    /// `sopClassUid`, `callingAeTitle`, `calledAeTitle`, `pendingStatus`, `errorComment` (Node, Java).
+    CamelCase,
+    /// `sop_class_uid`, `calling_ae_title`, `called_ae_title`, `pending_status`, `error_comment` (Python).
+    SnakeCase,
+}
+
+/// A [`FindRequest`] as a JSON object for a binding's callback: the SOP class, both AE titles, the peer and
+/// `identifier`, the request's Identifier as standard DICOM JSON (hex keys, sequences included).
+pub fn find_request_json(
+    request: &FindRequest<'_>,
+    naming: FindJsonNaming,
+) -> Result<String, String> {
+    let identifier = super::find_matching::dataset_to_standard_json(request.identifier)?;
+    let identifier: serde_json::Value =
+        serde_json::from_str(&identifier).map_err(|e| e.to_string())?;
+    let (sop_class, calling, called) = match naming {
+        FindJsonNaming::CamelCase => ("sopClassUid", "callingAeTitle", "calledAeTitle"),
+        FindJsonNaming::SnakeCase => ("sop_class_uid", "calling_ae_title", "called_ae_title"),
+    };
+    let mut object = serde_json::Map::new();
+    object.insert(sop_class.to_owned(), request.sop_class_uid.into());
+    object.insert(calling.to_owned(), request.calling_ae_title.into());
+    object.insert(called.to_owned(), request.called_ae_title.into());
+    object.insert("peer".to_owned(), request.peer.into());
+    object.insert("identifier".to_owned(), identifier);
+    serde_json::to_string(&serde_json::Value::Object(object)).map_err(|e| e.to_string())
+}
+
+/// Parses a binding callback's answer to a dataset C-FIND into a [`FindOutcome`]:
+/// `{"status":0,"matches":[...],"pendingStatus"?:65281}` (each match standard DICOM JSON, already matched and
+/// pruned) or `{"status":49152,"errorComment"?:"..."}` for a failure status; Python's `pending_status` and
+/// `error_comment` are read too. `status` and, for status 0, `matches` are required, so an empty object is an
+/// error and never a successful empty answer. Error messages start with `callback_name`.
+pub fn find_outcome_from_json(response: &str, callback_name: &str) -> Result<FindOutcome, String> {
+    let outcome: serde_json::Value = serde_json::from_str(response)
+        .map_err(|e| format!("{callback_name} must resolve to a JSON object string: {e}"))?;
+    let outcome = outcome
+        .as_object()
+        .ok_or_else(|| format!("{callback_name} must resolve to a JSON object string"))?;
+    let field = |camel: &str, snake: &str| {
+        outcome
+            .get(camel)
+            .filter(|value| !value.is_null())
+            .or_else(|| outcome.get(snake).filter(|value| !value.is_null()))
+    };
+    let status_field = |camel: &str, snake: &str| -> Result<Option<u16>, String> {
+        match field(camel, snake) {
+            None => Ok(None),
+            Some(value) => value
+                .as_u64()
+                .and_then(|v| u16::try_from(v).ok())
+                .map(Some)
+                .ok_or_else(|| format!("{callback_name}: {camel} must be a 16-bit status number")),
+        }
+    };
+    let status = status_field("status", "status")?
+        .ok_or_else(|| format!("{callback_name}: the result must have a numeric status"))?;
+    if status != 0 {
+        return Ok(FindOutcome::Failed {
+            status,
+            error_comment: field("errorComment", "error_comment")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned),
+        });
+    }
+    let pending_status = status_field("pendingStatus", "pending_status")?;
+    let matches = match field("matches", "matches") {
+        None => {
+            return Err(format!(
+                "{callback_name}: a status 0 result must have a matches array (empty for none)"
+            ))
+        }
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                super::find_matching::dataset_from_standard_json(&item.to_string())
+                    .map_err(|e| format!("{callback_name} match {index}: {e}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return Err(format!("{callback_name}: matches must be an array")),
+    };
+    Ok(FindOutcome::Matches {
+        matches,
+        pending_status: pending_status.unwrap_or(0xFF00),
+    })
+}
+
 impl FindOutcome {
     /// Matches sent with 0xFF00.
     pub fn matches(matches: Vec<InMemDicomObject>) -> Self {
