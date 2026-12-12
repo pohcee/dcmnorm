@@ -1,0 +1,40 @@
+96a58c7 ce6da54 docs(viewer): design for the browser-side dcmnorm Viewer, with benchmark harness and results
+42bef46 d4c21b7 docs(viewer): implementation plan for phases 1-2 (scaffold and port)
+65f7997 c66e893 feat(viewer): scaffold dcmnorm-viewer package, wasm sync and benchmark harness
+4ca7e26 7921846 fix(viewer): sync-wasm reads the version from the built wasm, not a manifest
+4670f17 f31dbc8 feat(viewer): import SafeBridge local viewer at b7e3ed3dd339 with its tests
+4bd2fa3 bd74f9c refactor(viewer): drop SafeBridge server modules; keep StudySource seam and capability-gated paths
+82a7b7b 06472d2 docs(viewer): say what the fake remote source drives; warm has no viewer consumer
+3803e64 b65e92d feat(viewer): dcmnorm Viewer branding
+8adc17d 395cda1 chore(viewer): drop ported tracker numbers from comments
+e654a2b c6a1d25 refactor(viewer): DV namespace, storage migration, creator-based private tags
+53d0110 8c152fa refactor(viewer): spec layout (app/ page, src/ code), storage-v2 reduced to cleanDicom
+ee3790a 298b6b7 feat(viewer): read-seam providers (files, directory, zip) and WorkerReadable
+e9676f8 d4c116b feat(viewer): DcmnormViewer.start; second open resets; unsupported-browser screen
+872e0b9 b075354 fix(viewer): a host's provider that can't be opened rejects session.opened
+82dfc16 921b4a1 ci(viewer): site build, PWA, CI job and Pages staging under /viewer/
+195e2ed fe58dc4 fix(viewer): bench timeout timer cleared, CI built-site UI run, stale sw.js comment
+accb271 9fcf7a1 fix(viewer): site build hash covers the page, manifest, sw.js template and build script
+07b6ecc 356ad4a fix(viewer): NOTICE lists every vendored component and licence; package ships LICENSE
+57424fd 726cb8e feat(viewer): DcmnormViewer.start({source}) opens a host's own StudySource in the session
+174e9f3 cce2822 fix(viewer): unsupported-browser screen also covers a Worker without module workers
+a5eb0f7 3d6fff3 fix(viewer): Save registration to study only with a host's registrationStore
+5eb3fa9 20e9560 docs(viewer spec): SafeBridge reads only SB_MEASURE; DirectorySink sanitises UIDs; archive entries are file Blobs
+6b52438 461cd0b docs(viewer): docs/viewer.md (the Help link's target); multi-window deferral in PORTED_FROM
+b6bcda4 3845f71 chore(viewer): stale doc references in files this fix touched (docs/local-viewer.md, build-local-viewer, sb-website)
+4d4ab0b 0124d7b docs(viewer): a host's source is closed with the session
+00f72aa 3550a63 docs(plans): viewer phase 6 (Playground) plan
+6970bdc 4a9587f docs(plans): viewer phase 5 (write path) plan
+c8420b1 15bc7f9 docs(plans): viewer phase 3 (wasm frame APIs) plan
+eeeed49 04fbfdb docs(plans): phase 3 plan amended per pre-flight scan
+8bb37fb 9dbe71c docs(plans): viewer phase 4 (WSI view) plan
+fede301 dc5064e feat(dicom_io): index_frames - per-frame spans from EOT, BOT or a windowed fragment scan
+c547d98 8c80293 fix(dicom_io): index_frames bounds frame counts, scan memory and defined-length values
+a7e3dd3 b33bea8 fix(dicom_io): index_frames caps frames at 2^22 and reports ImpossibleNumberOfFrames
+79de885 b1ad42d feat(dicom_io): FrameDecoder - one span straight to stored u16/i16 or RGBA8
+163e1a4 6e950be feat(wasm): indexFrames, FrameDecoder, singleFrameObject
+8eb5f81 979c999 fix(dicom_io,wasm): Task 2/3 review follow-ups for FrameDecoder and the frame exports
+d0547fc 0035e8f perf(wasm): codec crates at opt-level 3; JPEG-LS decode hot loops
+409ed6e 4a86525 fix(jpegls,wasm): keep the Golomb LUT for samples of at most 8 bits; fuller bench evidence
+74775a4 a62bf2d feat(viewer): frame index in the header pass, IndexedDB frame-index cache, no size ceiling on open
+d889d9e def0a19 fix(viewer): batched, salted frame-index cache off the open path; cached indexes checked against the header
