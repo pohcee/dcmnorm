@@ -313,11 +313,11 @@ use super::{
     write_dicom_bytes, write_dicom_file, write_dicom_json, write_dicom_json_full,
     write_dicom_json_full_with_source, write_dicom_json_with_options, write_dicom_json_with_source,
     BoundingBox, BoxLength, CancelMode, CancelSignal, ContentKind, DicomJsonBulkDataMode,
-    DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions, DimseError,
-    DimseLogger, EchoScuOptions, FindScuOptions, Interpolation, Jpeg2000Backend, MoveScuOptions,
-    PlaneParams, QueryRetrieveLevel, RenderError, RenderOutputFormat, RenderPipelineOptions,
-    ScpHandlers, ScpOptions, SlabProjection, StoreScuOptions, TextureCompression,
-    TextureExportError, VolumeError,
+    DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions, DicomScp,
+    DimseError, DimseLogger, EchoScuOptions, FindScuOptions, Interpolation, Jpeg2000Backend,
+    MoveScuOptions, PlaneParams, QueryRetrieveLevel, RenderError, RenderOutputFormat,
+    RenderPipelineOptions, ScpHandlers, ScpOptions, SlabProjection, StoreScuOptions,
+    TextureCompression, TextureExportError, VolumeError,
 };
 
 #[test]
@@ -10481,4 +10481,425 @@ fn store_scu_cancel_terminates_large_streaming_send() {
 
     let _ = server_thread.join();
     let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------------------------
+// SCP dataset C-FIND (ScpOptions::dataset_find_sop_classes / ScpHandlers::on_find_dataset), the
+// Modality Worklist SCU (find_scu_dataset) and provider-side matching (find_matching).
+// ---------------------------------------------------------------------------------------------
+
+/// A worklist provider: answers on_find_dataset with `find_matches` over its items, records each request; `fail`
+/// answers every request with that status instead; `gate` holds the first answer until the test signals.
+struct WorklistHandlers {
+    items: Vec<InMemDicomObject>,
+    requests: std::sync::Mutex<Vec<(String, String, String, InMemDicomObject)>>,
+    study_calls: std::sync::Mutex<usize>,
+    fail: Option<(u16, String)>,
+    gate: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl WorklistHandlers {
+    fn new(items: Vec<InMemDicomObject>) -> Self {
+        Self {
+            items,
+            requests: std::sync::Mutex::new(Vec::new()),
+            study_calls: std::sync::Mutex::new(0),
+            fail: None,
+            gate: std::sync::Mutex::new(None),
+        }
+    }
+}
+
+impl ScpHandlers for WorklistHandlers {
+    fn on_find(
+        &self,
+        _filter: &std::collections::HashMap<String, String>,
+    ) -> Result<Vec<std::collections::HashMap<String, String>>, String> {
+        *self.study_calls.lock().unwrap() += 1;
+        Ok(vec![study_match("9.9.9")])
+    }
+
+    fn on_find_dataset(
+        &self,
+        request: &super::FindRequest<'_>,
+    ) -> Result<super::FindOutcome, String> {
+        self.requests.lock().unwrap().push((
+            request.sop_class_uid.to_owned(),
+            request.calling_ae_title.to_owned(),
+            request.called_ae_title.to_owned(),
+            request.identifier.clone(),
+        ));
+        if let Some(gate) = self.gate.lock().unwrap().take() {
+            gate.recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+        }
+        if let Some((status, comment)) = &self.fail {
+            return Ok(super::FindOutcome::Failed {
+                status: *status,
+                error_comment: Some(comment.clone()),
+            });
+        }
+        match super::find_matches(
+            request.identifier,
+            &self.items,
+            &super::FindMatchOptions::default(),
+        ) {
+            Ok(matches) => Ok(super::FindOutcome::matches(matches)),
+            Err(error) => Ok(super::FindOutcome::Failed {
+                status: 0xA900,
+                error_comment: Some(error.to_string()),
+            }),
+        }
+    }
+
+    fn on_move(
+        &self,
+        _study_instance_uid: &str,
+        _move_destination_ae: &str,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    fn on_association_complete(
+        &self,
+        _stored_instances_by_study: &std::collections::HashMap<String, Vec<String>>,
+    ) {
+    }
+}
+
+fn worklist_entry(
+    name: &str,
+    patient_id: &str,
+    modality: &str,
+    station: &str,
+    date: &str,
+) -> InMemDicomObject {
+    let mut code = InMemDicomObject::new_empty();
+    code.put_str(tags::CODE_VALUE, VR::SH, "CTHEAD");
+    code.put_str(tags::CODING_SCHEME_DESIGNATOR, VR::SH, "L");
+    code.put_str(tags::CODE_MEANING, VR::LO, "CT head without contrast");
+    let mut step = InMemDicomObject::new_empty();
+    step.put_str(tags::MODALITY, VR::CS, modality);
+    step.put_str(tags::SCHEDULED_STATION_AE_TITLE, VR::AE, station);
+    step.put_str(tags::SCHEDULED_PROCEDURE_STEP_START_DATE, VR::DA, date);
+    step.put_str(tags::SCHEDULED_PROCEDURE_STEP_START_TIME, VR::TM, "093000");
+    step.put_str(tags::SCHEDULED_PROCEDURE_STEP_ID, VR::SH, "SPS-1");
+    step.put(DataElement::new(
+        tags::SCHEDULED_PROTOCOL_CODE_SEQUENCE,
+        VR::SQ,
+        dcmnorm_core::value::DataSetSequence::from(vec![code]),
+    ));
+    let mut item = InMemDicomObject::new_empty();
+    item.put_str(tags::SPECIFIC_CHARACTER_SET, VR::CS, "ISO_IR 192");
+    item.put_str(tags::PATIENT_NAME, VR::PN, name);
+    item.put_str(tags::PATIENT_ID, VR::LO, patient_id);
+    item.put_str(tags::ACCESSION_NUMBER, VR::SH, format!("ACC-{patient_id}"));
+    item.put_str(
+        tags::STUDY_INSTANCE_UID,
+        VR::UI,
+        format!("1.2.826.0.1.3680043.10.1.{}", patient_id.len()),
+    );
+    item.put(DataElement::new(
+        tags::SCHEDULED_PROCEDURE_STEP_SEQUENCE,
+        VR::SQ,
+        dcmnorm_core::value::DataSetSequence::from(vec![step]),
+    ));
+    item
+}
+
+fn worklist_query(modality: &str, date: &str) -> InMemDicomObject {
+    let mut step = InMemDicomObject::new_empty();
+    step.put_str(tags::MODALITY, VR::CS, modality);
+    step.put_str(tags::SCHEDULED_PROCEDURE_STEP_START_DATE, VR::DA, date);
+    step.put_str(tags::SCHEDULED_STATION_AE_TITLE, VR::AE, "");
+    step.put(DataElement::new(
+        tags::SCHEDULED_PROTOCOL_CODE_SEQUENCE,
+        VR::SQ,
+        dcmnorm_core::value::DataSetSequence::from(Vec::<InMemDicomObject>::new()),
+    ));
+    let mut identifier = InMemDicomObject::new_empty();
+    identifier.put_str(tags::PATIENT_NAME, VR::PN, "");
+    identifier.put_str(tags::PATIENT_ID, VR::LO, "");
+    identifier.put_str(tags::PATIENT_SEX, VR::CS, "");
+    identifier.put(DataElement::new(
+        tags::SCHEDULED_PROCEDURE_STEP_SEQUENCE,
+        VR::SQ,
+        dcmnorm_core::value::DataSetSequence::from(vec![step]),
+    ));
+    identifier
+}
+
+fn worklist_scp(
+    handlers: std::sync::Arc<WorklistHandlers>,
+    logger: std::sync::Arc<MockLogger>,
+) -> (DicomScp, PathBuf) {
+    let cache_dir = std::env::temp_dir().join(format!(
+        "dcmnorm-scp-worklist-test-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&cache_dir).unwrap();
+    let scp = start_scp(
+        0,
+        cache_dir.clone(),
+        handlers,
+        ScpOptions {
+            ae_title: "WL-SCP".to_owned(),
+            on_log: Some(logger),
+            dataset_find_sop_classes: vec![
+                uids::MODALITY_WORKLIST_INFORMATION_MODEL_FIND.to_owned()
+            ],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    (scp, cache_dir)
+}
+
+fn worklist_scu_options(calling_ae: &str) -> FindScuOptions {
+    FindScuOptions {
+        calling_ae_title: calling_ae.to_owned(),
+        called_ae_title: Some("WL-SCP".to_owned()),
+        max_pdu_length: 16384,
+        timeout: Some(std::time::Duration::from_secs(10)),
+        on_log: None,
+        cancel: None,
+    }
+}
+
+#[test]
+fn scp_dataset_find_routes_a_worklist_query_with_its_sequences_and_answers_full_items() {
+    let handlers = std::sync::Arc::new(WorklistHandlers::new(vec![
+        worklist_entry("DOE^JANE", "P1", "CT", "CT1", "20261114"),
+        worklist_entry("ROE^RICHARD", "P22", "MR", "MR1", "20261114"),
+        worklist_entry("POE^ÉMILE", "P333", "CT", "CT2", "20261116"),
+    ]));
+    let logger = std::sync::Arc::new(MockLogger {
+        lines: std::sync::Mutex::new(Vec::new()),
+    });
+    let (scp, cache_dir) = worklist_scp(handlers.clone(), logger.clone());
+    let destination = format!("127.0.0.1:{}", scp.local_port());
+
+    let matches = super::find_scu_dataset(
+        &destination,
+        &worklist_query("CT", "20261114-20261115"),
+        super::FindInformationModel::ModalityWorklist,
+        worklist_scu_options("CT-ROOM-1"),
+    )
+    .unwrap();
+    assert_eq!(matches.len(), 1, "{matches:?}");
+    let item: JsonValue = serde_json::from_str(&matches[0]).unwrap();
+    assert_eq!(item["00100010"]["Value"][0]["Alphabetic"], "DOE^JANE");
+    assert_eq!(item["00100020"]["Value"][0], "P1");
+    // Asked for and absent from the item: returned empty (type 2).
+    assert_eq!(item["00100040"]["vr"], "CS");
+    assert!(item["00100040"].get("Value").is_none());
+    // Not asked for: not returned.
+    assert!(item.get("00080050").is_none(), "{item}");
+    let step = &item["00400100"]["Value"][0];
+    assert_eq!(step["00080060"]["Value"][0], "CT");
+    assert_eq!(step["00400001"]["Value"][0], "CT1");
+    // A nested sequence asked for with no items comes back whole.
+    assert_eq!(
+        step["00400008"]["Value"][0]["00080100"]["Value"][0],
+        "CTHEAD"
+    );
+    assert!(
+        step.get("00400009").is_none(),
+        "ScheduledProcedureStepID was not asked for"
+    );
+
+    // The handler saw the SOP class, both AE titles and the nested keys.
+    {
+        let requests = handlers.requests.lock().unwrap();
+        let (sop_class, calling, called, identifier) = &requests[0];
+        assert_eq!(sop_class, uids::MODALITY_WORKLIST_INFORMATION_MODEL_FIND);
+        assert_eq!(calling, "CT-ROOM-1");
+        assert_eq!(called, "WL-SCP");
+        let step = &identifier
+            .get(tags::SCHEDULED_PROCEDURE_STEP_SEQUENCE)
+            .unwrap()
+            .items()
+            .unwrap()[0];
+        assert_eq!(step.get(tags::MODALITY).unwrap().to_str().unwrap(), "CT");
+    }
+
+    // Non-ASCII names go out (the item declares ISO_IR 192).
+    let matches = super::find_scu_dataset(
+        &destination,
+        &worklist_query("CT", "20261116"),
+        super::FindInformationModel::ModalityWorklist,
+        worklist_scu_options("CT-ROOM-2"),
+    )
+    .unwrap();
+    let item: JsonValue = serde_json::from_str(&matches[0]).unwrap();
+    assert_eq!(item["00100010"]["Value"][0]["Alphabetic"], "POE^ÉMILE");
+
+    // Study Root still goes to the study handler.
+    let studies = find_scu(
+        &destination,
+        &std::collections::HashMap::from([("PatientID".to_owned(), "X".to_owned())]),
+        worklist_scu_options("TEST-SCU"),
+    )
+    .unwrap();
+    assert_eq!(studies.len(), 1);
+    assert_eq!(*handlers.study_calls.lock().unwrap(), 1);
+    assert_eq!(handlers.requests.lock().unwrap().len(), 2);
+
+    let lines = wait_for(|| {
+        let lines = logger.lines.lock().unwrap().clone();
+        (lines
+            .iter()
+            .filter(|line| line.contains("released"))
+            .count()
+            >= 3)
+            .then_some(lines)
+    });
+    let query_line = lines
+        .iter()
+        .find(|line| {
+            line.starts_with("received C-FIND-RQ (message id 1); query key(s): [PatientName")
+        })
+        .unwrap_or_else(|| panic!("{lines:#?}"));
+    assert!(
+        query_line.contains("ScheduledProcedureStepSequence>Modality")
+            && query_line.contains(uids::MODALITY_WORKLIST_INFORMATION_MODEL_FIND)
+            && query_line.contains("calling AE \"CT-ROOM-1\""),
+        "{query_line}"
+    );
+    assert!(
+        !query_line.contains("2026"),
+        "values must not be logged: {query_line}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "sending C-FIND-RSP: 1 match(es), final status=0x0000"),
+        "{lines:#?}"
+    );
+    scp.stop();
+    fs::remove_dir_all(&cache_dir).ok();
+}
+
+#[test]
+fn scp_dataset_find_failure_status_and_error_comment_reach_the_requestor() {
+    let mut handlers = WorklistHandlers::new(Vec::new());
+    handlers.fail = Some((0xC000, "Modality Worklist is not enabled on this edge, and this text is longer than sixty-four characters".to_owned()));
+    let handlers = std::sync::Arc::new(handlers);
+    let logger = std::sync::Arc::new(MockLogger {
+        lines: std::sync::Mutex::new(Vec::new()),
+    });
+    let (scp, cache_dir) = worklist_scp(handlers.clone(), logger);
+    let implicit = uids::IMPLICIT_VR_LITTLE_ENDIAN.to_owned();
+    let mwl = uids::MODALITY_WORKLIST_INFORMATION_MODEL_FIND;
+    let mut association = dcmnorm_dimse::association::client::ClientAssociationOptions::new()
+        .calling_ae_title("MODALITY")
+        .called_ae_title("WL-SCP")
+        .with_presentation_context(mwl, vec![implicit.clone()])
+        .read_timeout(std::time::Duration::from_secs(10))
+        .establish_with(&format!("127.0.0.1:{}", scp.local_port()))
+        .unwrap();
+    let pc = context_id(&association, mwl);
+    send_raw_find(&mut association, pc, mwl, 3, &worklist_query("CT", ""));
+    let (matches, final_response) = receive_raw_find_responses(&mut association);
+    assert!(matches.is_empty());
+    assert_eq!(response_status(&final_response), 0xC000);
+    let comment = final_response
+        .element(tags::ERROR_COMMENT)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert!(
+        comment.starts_with("Modality Worklist is not enabled") && comment.chars().count() <= 64,
+        "{comment:?}"
+    );
+
+    // The SCU reports a failed worklist query as an error.
+    let error = super::find_scu_dataset(
+        &format!("127.0.0.1:{}", scp.local_port()),
+        &worklist_query("CT", ""),
+        super::FindInformationModel::ModalityWorklist,
+        worklist_scu_options("MODALITY"),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("0xC000"), "{error}");
+    association.release().unwrap();
+    scp.stop();
+    fs::remove_dir_all(&cache_dir).ok();
+}
+
+#[test]
+fn scp_dataset_find_invalid_key_is_a900_from_the_matcher() {
+    let handlers = std::sync::Arc::new(WorklistHandlers::new(vec![worklist_entry(
+        "DOE^JANE", "P1", "CT", "CT1", "20261114",
+    )]));
+    let logger = std::sync::Arc::new(MockLogger {
+        lines: std::sync::Mutex::new(Vec::new()),
+    });
+    let (scp, cache_dir) = worklist_scp(handlers, logger);
+    let error = super::find_scu_dataset(
+        &format!("127.0.0.1:{}", scp.local_port()),
+        &worklist_query("CT", "2026-11-14"),
+        super::FindInformationModel::ModalityWorklist,
+        worklist_scu_options("MODALITY"),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("0xA900"), "{error}");
+    scp.stop();
+    fs::remove_dir_all(&cache_dir).ok();
+}
+
+#[test]
+fn scp_dataset_find_c_cancel_ends_it_with_fe00_and_the_association_stays_usable() {
+    let mut handlers = WorklistHandlers::new(vec![
+        worklist_entry("A^A", "P1", "CT", "CT1", "20261114"),
+        worklist_entry("B^B", "P2", "CT", "CT1", "20261114"),
+    ]);
+    let (release_handler, gate) = std::sync::mpsc::channel();
+    handlers.gate = std::sync::Mutex::new(Some(gate));
+    let handlers = std::sync::Arc::new(handlers);
+    let logger = std::sync::Arc::new(MockLogger {
+        lines: std::sync::Mutex::new(Vec::new()),
+    });
+    let (scp, cache_dir) = worklist_scp(handlers.clone(), logger);
+    let implicit = uids::IMPLICIT_VR_LITTLE_ENDIAN.to_owned();
+    let mwl = uids::MODALITY_WORKLIST_INFORMATION_MODEL_FIND;
+    let mut association = dcmnorm_dimse::association::client::ClientAssociationOptions::new()
+        .calling_ae_title("MODALITY")
+        .called_ae_title("WL-SCP")
+        .with_presentation_context(mwl, vec![implicit.clone()])
+        .read_timeout(std::time::Duration::from_secs(10))
+        .establish_with(&format!("127.0.0.1:{}", scp.local_port()))
+        .unwrap();
+    let pc = context_id(&association, mwl);
+    send_raw_find(&mut association, pc, mwl, 5, &worklist_query("CT", ""));
+    wait_for(|| (!handlers.requests.lock().unwrap().is_empty()).then_some(()));
+    send_raw_cancel(&mut association, pc, 5);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    release_handler.send(()).unwrap();
+    let (matches, final_response) = receive_raw_find_responses(&mut association);
+    assert!(matches.is_empty(), "{matches:?}");
+    assert_eq!(response_status(&final_response), 0xFE00);
+
+    // The same association answers the next query in full.
+    send_raw_find(&mut association, pc, mwl, 6, &worklist_query("CT", ""));
+    let mut count = 0;
+    loop {
+        let response = receive_raw_command(&mut association);
+        let status = response_status(&response);
+        if status != 0xFF00 && status != 0xFF01 {
+            assert_eq!(status, 0x0000);
+            break;
+        }
+        association.receive_data_set().unwrap();
+        count += 1;
+    }
+    assert_eq!(count, 2);
+    association.release().unwrap();
+    scp.stop();
+    fs::remove_dir_all(&cache_dir).ok();
 }

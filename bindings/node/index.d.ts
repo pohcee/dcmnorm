@@ -484,6 +484,11 @@ export interface ExportVolumeTextureOptions {
  * called (synchronously, no return value expected) with a debug line for each notable DIMSE
  * event - association open/close, and each C-FIND-RQ/RSP (query values are not logged, only the
  * tag keys queried, since the Identifier commonly carries PHI).
+ *
+ * With `options.informationModel: "worklist"` (or `"patient"`) and `options.identifierJson` (the whole
+ * Identifier as standard DICOM JSON, sequences included - e.g. a Scheduled Procedure Step Sequence item with
+ * Modality and ScheduledProcedureStepStartDate), `query` is ignored and each match resolves as standard DICOM
+ * JSON with hex keys, nested sequences intact.
  */
 /**
  * One instance for `assignFileIds`: its UIDs, or its header (`json` / `path`) to read them from.
@@ -507,6 +512,23 @@ export interface FileIdInstanceInput {
   path?: string
 }
 
+/**
+ * C-FIND matching for an SCP that keeps its own records (PS3.4 C.2.2.2): returns each candidate that
+ * matches `identifierJson`, pruned to the keys the Identifier asked for, as standard DICOM JSON (hex
+ * keys). Handles single values, UID lists, `*`/`?` wildcards, date/time ranges (a DA and TM key pair is
+ * one date-time range), and sequence matching. Both the Identifier and the candidates are standard DICOM
+ * JSON. Throws on JSON that isn't DICOM JSON, or on an invalid key (the message names it, e.g.
+ * `ScheduledProcedureStepSequence>ScheduledProcedureStepStartDate`) - answer that `0xA900`.
+ */
+export declare function findMatches(identifierJson: string, candidatesJson: Array<string>, options?: FindMatchesOptions | undefined | null): Array<string>
+
+export interface FindMatchesOptions {
+  /** PN keys match case-insensitively (default true). */
+  caseInsensitivePersonNames?: boolean
+  /** Other text keys (LO, SH, LT, ST, UT, UC) match case-insensitively too (default false). */
+  caseInsensitiveText?: boolean
+}
+
 export declare function findScu(destination: string, query: Record<string, string>, options?: FindScuOptions | undefined | null, onLog?: (((err: Error | null, arg: string) => any)) | undefined | null): Promise<unknown>
 
 export interface FindScuOptions {
@@ -514,6 +536,16 @@ export interface FindScuOptions {
   calledAeTitle?: string
   maxPduLength?: number
   timeoutMs?: number
+  /**
+   * `"study"` (default), `"patient"` or `"worklist"` (Modality Worklist). Anything but `"study"`, or an
+   * `identifierJson`, sends `identifierJson` as the whole Identifier and resolves standard DICOM JSON.
+   */
+  informationModel?: string
+  /**
+   * The whole Identifier as standard DICOM JSON (PS3.18 F.2, hex keys), sequences included. When given,
+   * `query` is ignored and each match resolves as standard (not flat) DICOM JSON.
+   */
+  identifierJson?: string
 }
 
 /** Mirrors `dcmnorm::dicom_io::FrameHistogram` for the JS side. */
@@ -1112,9 +1144,9 @@ export interface RenderWsiOptions {
  *
  * - `onFind(filterJson)` - `filterJson` has whichever of StudyInstanceUID/StudyDate/
  *   PatientName/PatientID keys the request's Identifier actually had values for, plus
- *   `AffectedSOPClassUID` (Study Root or Patient Root Query/Retrieve FIND; any other C-FIND,
- *   e.g. Modality Worklist, is answered 0x0122 "SOP class not supported" without calling
- *   `onFind`). Must resolve
+ *   `AffectedSOPClassUID` (Study Root or Patient Root Query/Retrieve FIND; a C-FIND for a SOP
+ *   class in `datasetFindSopClasses` goes to `onFindDataset` instead, and any other C-FIND is
+ *   answered 0x0122 "SOP class not supported" without calling `onFind`). Must resolve
  *   to a JSON array of matched-study objects (whichever of StudyInstanceUID/AccessionNumber/
  *   PatientID/PatientName/PatientBirthDate/StudyDate/StudyTime/StudyDescription/
  *   ModalitiesInStudy/NumberOfStudyRelatedSeries/NumberOfStudyRelatedInstances each has).
@@ -1129,11 +1161,19 @@ export interface RenderWsiOptions {
  * each request/response, and release/abort - the SCP-side counterpart of `onLog` on
  * `echoScu`/`storeScu`/`findScu`/`moveScu`.
  *
+ * `onFindDataset(requestJson)`, if given, answers C-FIND for the SOP classes in `datasetFindSopClasses`
+ * (default: Modality Worklist, `1.2.840.10008.5.1.4.31`) with whole datasets, sequences included.
+ * `requestJson` is `{"sopClassUid","callingAeTitle","calledAeTitle","peer","identifier"}`, `identifier`
+ * being the request's Identifier as standard DICOM JSON (hex keys). It must resolve to a JSON string:
+ * `{"status":0,"matches":[...],"pendingStatus"?:65281}` (each match standard DICOM JSON, already matched
+ * and pruned - `findMatches` does both) or `{"status":49152,"errorComment":"..."}` for a failure status.
+ * A rejection, or a resolution that isn't that shape, answers 0xC000.
+ *
  * Accepts every proposed presentation context regardless of abstract syntax - this is a
  * permissive "accept anything a real sender proposes" SCP, not a curated allow-list. A
  * C-CANCEL-RQ during a C-FIND stops the matches and answers 0xFE00.
  */
-export declare function startDicomServer(port: number, cachePath: string, aeTitle: string, maxPduLength: number | undefined | null, idleTimeoutMs: number | undefined | null, onFind: JsonCallback, onMove: TwoStringCallback, onAssociationComplete: JsonCallback, onLog?: (((err: Error | null, arg: string) => any)) | undefined | null): DicomServerHandle
+export declare function startDicomServer(port: number, cachePath: string, aeTitle: string, maxPduLength: number | undefined | null, idleTimeoutMs: number | undefined | null, onFind: JsonCallback, onMove: TwoStringCallback, onAssociationComplete: JsonCallback, onLog?: (((err: Error | null, arg: string) => any)) | undefined | null, onFindDataset?: JsonCallback | undefined | null, datasetFindSopClasses?: Array<string> | undefined | null): DicomServerHandle
 
 /**
  * Same as `echoScu`, but returns immediately with a handle instead of blocking until the
