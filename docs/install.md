@@ -22,15 +22,24 @@ their runtime dependencies (`ffmpeg`, `ca-certificates`). `dcmnorm` and `dcmtalk
 both, or just the one you need:
 
 ```bash
-for BIN in dcmnorm dcmtalk; do
-  curl -fLO "https://github.com/pohcee/dcmnorm/releases/latest/download/${BIN}-linux-$(uname -m).deb"
-done
-sudo apt install "./dcmnorm-linux-$(uname -m).deb" "./dcmtalk-linux-$(uname -m).deb"
+URL=https://github.com/pohcee/dcmnorm/releases/latest/download
+ARCH="$(uname -m)"
+curl -fLO "$URL/dcmnorm-linux-$ARCH.deb" &&
+  curl -fLO "$URL/dcmtalk-linux-$ARCH.deb" &&
+  sudo apt install "./dcmnorm-linux-$ARCH.deb" "./dcmtalk-linux-$ARCH.deb"
 ```
 
 To upgrade, run the same commands again; `sudo apt remove dcmnorm dcmtalk` uninstalls them. For a specific version,
-download `dcmnorm-v<version>-linux-<arch>.deb` and `dcmtalk-v<version>-linux-<arch>.deb` from that version's
-[release page](https://github.com/pohcee/dcmnorm/releases).
+use that version's versioned files (also on its [release page](https://github.com/pohcee/dcmnorm/releases)):
+
+```bash
+VERSION=0.26.0
+URL="https://github.com/pohcee/dcmnorm/releases/download/v$VERSION"
+ARCH="$(uname -m)"
+curl -fLO "$URL/dcmnorm-v$VERSION-linux-$ARCH.deb" &&
+  curl -fLO "$URL/dcmtalk-v$VERSION-linux-$ARCH.deb" &&
+  sudo apt install "./dcmnorm-v$VERSION-linux-$ARCH.deb" "./dcmtalk-v$VERSION-linux-$ARCH.deb"
+```
 
 ### Agent plugin (Claude, Gemini CLI, Antigravity)
 
