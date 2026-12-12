@@ -196,8 +196,14 @@ pub fn frame_decoder_support(facts: &PixelFacts) -> Result<(), &'static str> {
             if facts.bits_allocated != 8 {
                 return Err("bits_allocated");
             }
+            // YBR_FULL_422 only from codecs that hand back RGB: RLE, and JPEG 2000 without the
+            // MCT (unknown until decoding), keep the subsampled YBR, which has no interleaved
+            // three-sample form here. The legacy route takes those.
+            let uid = normalize_transfer_syntax_uid(&facts.transfer_syntax_uid);
+            let ybr_422_kept =
+                uid == dcmnorm_dictionary::uids::RLE_LOSSLESS || is_jpeg2000_transfer_syntax(uid);
             let supported = matches!(photometric, "RGB" | "YBR_FULL" | "YBR_RCT" | "YBR_ICT")
-                || (photometric == "YBR_FULL_422" && facts.encapsulated);
+                || (photometric == "YBR_FULL_422" && facts.encapsulated && !ybr_422_kept);
             if !supported || facts.planar_configuration > 1 {
                 return Err("photometric");
             }

@@ -71,6 +71,13 @@ test("indexFrames: header equals the source prefix; no Pixel Data; error codes",
   const broken = { size: 1000, read() { throw new Error("boom"); } };
   assert.throws(() => wasm.indexFrames(broken), (e) => e.code === "DV_FRAMES_IO" && /boom/.test(e.message));
   assert.throws(() => wasm.indexFrames(bytes, { window: -1 }), (e) => e.code === "DV_FRAME_ARGUMENT");
+  // "1 to 16 MiB", both ends inclusive.
+  assert.equal(wasm.indexFrames(bytes, { window: 1 }).method, index.method);
+  assert.equal(wasm.indexFrames(bytes, { window: 16 * MIB }).method, index.method);
+  assert.throws(
+    () => wasm.indexFrames(bytes, { window: 16 * MIB + 1 }),
+    (e) => e.code === "DV_FRAME_ARGUMENT" && /1 to 16 MiB/.test(e.message),
+  );
 });
 
 // The wasm build has no RLE encoder, so RLE is checked on the repo's one-frame RLE file.

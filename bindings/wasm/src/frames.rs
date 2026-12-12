@@ -205,6 +205,10 @@ fn index_error(error: &ReadError, failure: &Failure) -> JsValue {
     coded(code, &error.to_string())
 }
 
+/// Offsets and lengths cross as f64 (`u64 as f64`). That is exact: every one is at most the
+/// source size plus a u32 declared length, and the source size is at most 2^53 - 1
+/// (`Number.MAX_SAFE_INTEGER`, validated in `SourceInput::parse`; byte arrays are far smaller).
+/// A source within 2^32 of that limit is hypothetical.
 fn index_to_js(index: FrameIndex) -> Result<JsValue, JsValue> {
     let object = Object::new();
     set(&object, "version", 1);
@@ -283,7 +287,7 @@ pub fn index_frames_js(
     if let Some(window) = get(&options, "window")? {
         let value = window
             .as_f64()
-            .filter(|w| w.is_finite() && w.fract() == 0.0 && *w >= 1.0 && *w <= 1.6e7)
+            .filter(|w| w.is_finite() && w.fract() == 0.0 && *w >= 1.0 && *w <= 16_777_216.0)
             .ok_or_else(|| {
                 coded(
                     "DV_FRAME_ARGUMENT",
@@ -398,6 +402,9 @@ impl JsFrameDecoder {
     }
 
     /// Decodes one frame's `span` (as `indexFrames` gives it, read from the source) into `out`.
+    /// Samples are little-endian. For `int16`, view the result as
+    /// `new Int16Array(out.buffer, out.byteOffset, out.length / 2)`: keep `out.byteOffset` even
+    /// (a fresh `Uint8Array(frameBytes)` is), or that view throws.
     #[wasm_bindgen(js_name = decodeInto)]
     pub fn decode_into(&mut self, span: &[u8], out: &mut [u8]) -> Result<(), JsValue> {
         self.inner
