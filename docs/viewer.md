@@ -73,7 +73,8 @@ await session.close();  // closes the open screen and the viewer (decode workers
   `ZipProvider(file)`, or `DVProviders.providerFor(...)`. A host can write its own, with `list()` and `readable(id)`;
   see `viewer/src/core/providers/`.
 - `source`: replaces the built-in local-files source with the host's own, for example a remote one. Its optional
-  `ready` promise is awaited.
+  `ready` promise is awaited. Once passed to `start()` the source belongs to the session: `close()` (or a failed open) calls
+  the source's own `close()`, so pass a fresh source to each `start()` rather than reusing one across sessions.
 - Neither: the open screen is shown, with the pickers, drag and drop, and files launched with the installed app.
 
 **Plugins.**
