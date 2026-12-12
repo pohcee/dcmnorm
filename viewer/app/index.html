@@ -35,6 +35,19 @@
       <span class="local-topbar-mode">local files</span>
       <span class="local-not-diagnostic" id="local-topbar-notice" data-dv-brand="notice">Not for diagnostic use</span>
       <a href="https://github.com/pohcee/dcmnorm/blob/main/docs/viewer.md" data-dv-brand="help" target="_blank" rel="noopener noreferrer" class="local-topbar-help" id="local-help-link" title="How this viewer works (opens the dcmnorm docs)"><span class="glyphicon glyphicon-question-sign"></span> Help</a>
+      <!-- Save (src/viewer/study-save.js shows it once a study opens with a sink; DcmnormViewer.sink() null keeps it hidden). -->
+      <span id="dv-save-note" class="dv-save-note" hidden></span>
+      <div class="btn-group dv-save-group" id="dv-save-group" hidden>
+        <button type="button" class="btn btn-default btn-sm" id="dv-btn-save" title="Save your work to the study">
+          <span class="glyphicon glyphicon-floppy-disk"></span> Save <span class="badge" id="dv-save-badge"></span>
+        </button>
+        <button type="button" class="btn btn-default btn-sm dropdown-toggle" data-toggle="dropdown" id="dv-save-toggle"
+          aria-label="Save options" title="Save options"><span class="caret"></span></button>
+        <ul class="dropdown-menu dropdown-menu-right" role="menu" id="dv-save-menu">
+          <li><a href="#" id="dv-save-name">Set your name&hellip;</a></li>
+          <li><a href="#" id="dv-save-download" hidden>Download instead</a></li>
+        </ul>
+      </div>
       <button type="button" class="btn btn-default btn-sm" id="local-btn-open" hidden title="Close these files and open others">
         <span class="glyphicon glyphicon-folder-open"></span> Open...
       </button>

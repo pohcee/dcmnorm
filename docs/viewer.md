@@ -95,6 +95,12 @@ await session.close();  // closes the open screen and the viewer (decode workers
 - A `kind` of `"download"` tells the viewer the objects are not next to the study: it keeps the draft until a later session
   finds them part of the study.
 
+**Save button.** With a sink, the top bar shows Save with a count of unsaved changes. Its menu shows who is saving ("Saving as
+Ana · Change…", asked in the name dialog; hidden for a host `identity` plugin without `set()`) and, after a refused save to a
+folder, "Download instead". Changing the name makes the previous user's saved records read-only, so they are never saved
+again under the new name. After a download the bar says to add the files to the study folder. With `sink: null`, or a host
+`source` without a `sink`, the button is not shown.
+
 **Other calls.**
 - `DcmnormViewer.session` is the running session, or `null`.
 - Only one session runs at a time. `start()` while one is running rejects, so `close()` it first.

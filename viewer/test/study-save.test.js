@@ -733,3 +733,91 @@ test("the follow-up save covers every waiting request's parts", async () => {
   assert.deepEqual(built, ["p1", "p2", "p3"]);
   v.close();
 });
+
+// ---- task 6b: carried items ------------------------------------------------------------------------------------------
+
+test("changing the name releases the previous user's records to read-only, and claims the new user's", async () => {
+  const ser = SER();
+  const sop = SOP();
+  const bob = await bobSaved();
+  let name = "Bob";
+  const identity = { current: () => ({ name }), set: (n) => (name = n) };
+  let next = "Ana";
+  const identityApi = {
+    ensure: async (idn) => {
+      if (idn.current() == null) idn.set(next);
+      const who = identity.current();
+      return { name: who.name, key: who.name.toLowerCase() };
+    },
+  };
+  const v = await viewer({ identity, identityApi });
+  await v.source.addObjects(bob);
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.ok(!v.record("x").readOnly, "Bob's own");
+  v.add({ id: "b2", sop: sop.ct2, series: ser.ct });
+  await v.SS.save();
+  assert.equal(v.SS.state().dirty.measurements, 0);
+  const calls = v.sink.calls.length;
+  // Bob -> Ana from the menu.
+  const who = await v.SS.changeName();
+  assert.equal(who.name, "Ana");
+  assert.equal(v.record("x").readOnly, true, "Bob's stored record is read-only for Ana");
+  assert.equal(v.record("x").owner, "bob");
+  assert.equal(v.record("b2").readOnly, true, "so is the one Bob saved in this session");
+  assert.equal(v.SS.state().dirty.measurements, 0);
+  v.add({ id: "a1", sop: sop.mr, series: ser.mr });
+  await v.SS.save();
+  const objs = v.sink.calls.slice(calls).flatMap((c) => c.objects);
+  assert.deepEqual(objs.map((o) => markerOfObj(o).set), [`gsps:${ser.mr}`]);
+  assert.deepEqual(objs.flatMap((o) => recordsOfObj(o).measurements.map((m) => m.id)), ["a1"]);
+  // Back to Bob: his are his again.
+  next = "Bob";
+  await v.SS.changeName();
+  assert.ok(!v.record("x").readOnly);
+  assert.equal(v.record("a1").readOnly, true);
+  v.close();
+});
+
+test("close() during the reload after a save does not clear the closed study's draft", async () => {
+  const v = await viewer();
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  await v.SS.flushDraft();
+  assert.ok(v.sink.draft, "a draft exists");
+  let open;
+  const gate = new Promise((r) => (open = r));
+  v.studyStore.reloadStudyMetadata = async () => {
+    await gate;
+  };
+  const run = v.SS.save();
+  await tick(30);
+  const before = v.sink.drafts.length;
+  v.SS.close();
+  open();
+  await run;
+  await tick(20);
+  assert.equal(v.sink.drafts.length, before, "no draft write after close");
+  assert.ok(v.sink.draft, "the draft is still there");
+  v.source.close();
+});
+
+test("a hydrate that finishes after the user became known claims that user's records", async () => {
+  const bob = await bobSaved();
+  const identityApi = { ensure: async () => ({ name: "Bob", key: "bob" }) };
+  const identity = { current: () => null, set: () => {} };
+  const v = await viewer({ identity, identityApi });
+  await v.source.addObjects(bob);
+  const md = await v.read();
+  let open;
+  v.entry.metadata = md;
+  v.entry.loadPromise = new Promise((r) => (open = () => r({ metadata: md })));
+  v.doc.dispatchEvent(new CustomEvent("dv:study-metadata-changed", { detail: { studyInstanceUID: F.STUDY_A1 } }));
+  await tick(20);
+  await v.SS.changeName(); // Bob becomes known while the hydrate waits
+  open();
+  await tick(30);
+  assert.ok(v.record("x"), "hydrated");
+  assert.ok(!v.record("x").readOnly, "claimed after the hydrate");
+  assert.equal(v.SS.state().dirty.measurements, 0);
+  v.close();
+});

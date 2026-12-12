@@ -1,8 +1,8 @@
 /**
  * The save controller: what the user made in the open study (measurements; key images and the report register their own
  * parts) is written as DICOM objects through the session's sink (DcmnormViewer.sink(), spec section 5.3), next to the study,
- * and read back as the user's own editable work. Unsaved work is kept as a draft (sink.saveDraft) meanwhile. No UI here: a
- * Save button and its status come later and read state() / call save().
+ * and read back as the user's own editable work. Unsaved work is kept as a draft (sink.saveDraft) meanwhile. The page's Save
+ * button (#dv-btn-save, its badge, its menu) is wired here when the page has it.
  *
  * Global `DVStudySave` (classic script, after measurement-save.js, key-images.js and findings-panel.js; module.exports in
  * node):
@@ -29,6 +29,8 @@
  *     added to the source and the metadata reloaded, like a save.
  *   downloadInstead() -> Promise<{stored, failed}>   the last failed objects again, through a new DVSinks.DownloadSink;
  *     what downloads counts as stored (as with a DownloadSink session: the user keeps the files next to the study).
+ *   changeName() -> Promise<{name, key} | null>   the name modal again (the Save menu's Change...); the previous user's records go
+ *     read-only, the new user's become editable; null when cancelled or the identity can't be set
  *   register(part) | part(name) | changed() (a part's own change: rewrite the draft) | flushDraft() | close()
  *   part = {name, dirty() -> {savable: boolean | number, unsavable?: number}, build(ctx) -> {objects, skipped, onStored(
  *     {stored: [sop], failed: [{sopInstanceUid, error}]})}, draft() -> unknown, restore(draft), skipped?() -> [{id, reason}]}
@@ -101,6 +103,7 @@
     } catch (error) {
       /* a status line that throws: the state still has it */
     }
+    notify();
   }
 
   function defaultSetStatus(text) {
@@ -162,10 +165,13 @@
 
   // The user is `key` from now on. When that is news, the read-only records hydrated as someone else's that are this
   // user's become editable (no change event, gsps kept), and their GSPS are known: before anything is planned.
+  // A different user than before (the name changed from the Save menu): the previous user's records go back to read-only
+  // first, so their work is never saved again under the new name.
   function becomeUser(c, key) {
     if (!key || key === c.me) return;
-    c.me = key;
     const MS = measurementSave();
+    if (c.me && MS && typeof MS.releaseOwn === "function") MS.releaseOwn(c.me);
+    c.me = key;
     if (!MS || typeof MS.claimOwn !== "function") return;
     for (const sop of MS.claimOwn(key)) c.knownSops.add(sop);
   }
@@ -399,7 +405,17 @@
       becomeUser(c, key);
     }
     const keepOwn = first ? !!c.draft : true;
-    MS.hydrate({ me: c.me, knownSops: first && !c.draft ? [] : [...c.knownSops], keepOwn });
+    MS.hydrate({
+      me: c.me,
+      knownSops: first && !c.draft ? [] : [...c.knownSops],
+      keepOwn,
+      // The records this hydrate added are in: the user may have become known meanwhile, so theirs are claimed now.
+      onDone() {
+        if (ctx !== c || !c.me || typeof MS.claimOwn !== "function") return;
+        for (const sop of MS.claimOwn(c.me)) c.knownSops.add(sop);
+        notify();
+      },
+    });
     // What is stored now is known from here on (hydrate took its copy of the list above).
     const e = entry();
     Promise.resolve(e && e.loadPromise)
@@ -552,7 +568,7 @@
   }
 
   async function finishDraft(c) {
-    if (!canDraft(c)) return;
+    if (ctx !== c || !canDraft(c)) return; // closed meanwhile: the closed study's draft stays
     // Downloaded objects are not in the study's folder: the draft stays (flagged) until they are.
     if (c.downloaded) return writeDraft();
     let left = false;
@@ -678,6 +694,7 @@
       return c.follow;
     }
     c.saving = true;
+    notify();
     c.running = runSave(c, only)
       .catch((error) => {
         c.lastError = { kind: "save", error };
@@ -687,6 +704,7 @@
       .finally(() => {
         c.saving = false;
         c.running = null;
+        if (ctx === c) notify();
       });
     return c.running;
   }
@@ -747,6 +765,106 @@
     return res;
   }
 
+  // The name asked for again (the Save menu's Change...), whatever is stored: the modal, then the identity's set(). The
+  // previous user's records go read-only and the new user's become editable. -> {name, key} | null (cancelled, or an
+  // identity that can't be changed: a host's plugin without set()).
+  async function changeName() {
+    const c = ctx;
+    if (!c || !c.identity || typeof c.identity.set !== "function") return null;
+    let who;
+    try {
+      who = await identityApi().ensure({ current: () => null, set: (name) => c.identity.set(name) }, { doc: root.document });
+    } catch (error) {
+      if (error && error.name === "AbortError") return null;
+      c.lastError = { kind: "identity", error };
+      setStatus(`The name was not changed: ${msg(error)}`);
+      return null;
+    }
+    if (ctx !== c) return null;
+    becomeUser(c, who.key);
+    scheduleDraft();
+    notify();
+    return who;
+  }
+
+  // ---- the Save button (app/index.html: #dv-save-group, #dv-btn-save with #dv-save-badge, the menu's #dv-save-name and
+  // #dv-save-download, #dv-save-note) ----
+
+  const DOWNLOADED_NOTE = "Downloaded \u2014 add the files to the study folder to keep them with it";
+
+  function notify() {
+    if (ctx && ctx.ui) ctx.ui.refresh();
+  }
+
+  function bindUi(c, doc) {
+    const get = (id) => (doc && typeof doc.getElementById === "function" ? doc.getElementById(id) : null);
+    const group = get("dv-save-group");
+    const button = get("dv-btn-save");
+    if (!group || !button) return null;
+    const badge = get("dv-save-badge");
+    const nameItem = get("dv-save-name");
+    const downloadItem = get("dv-save-download");
+    const note = get("dv-save-note");
+    let token = 0;
+    const setHidden = (el, hidden) => {
+      if (el) el.hidden = !!hidden;
+    };
+    const canRename = () => !!(c.identity && typeof c.identity.set === "function");
+
+    function refresh() {
+      if (ctx !== c) return;
+      const st = state();
+      const total = st.dirty.measurements + (st.dirty.keyImages ? 1 : 0) + (st.dirty.report ? 1 : 0);
+      if (badge) badge.textContent = total ? String(total) : "";
+      button.disabled = st.saving;
+      button.title = st.saving ? "Saving..." : total ? `Save ${plural(total, "change")} to the study` : "Save your work to the study";
+      setHidden(downloadItem, !st.downloadFallback);
+      if (note) {
+        note.textContent = st.downloaded ? DOWNLOADED_NOTE : "";
+        setHidden(note, !st.downloaded);
+      }
+      group.hidden = false;
+      const mine = (token += 1);
+      Promise.resolve()
+        .then(() => (c.identity && typeof c.identity.current === "function" ? c.identity.current() : null))
+        .then((who) => {
+          if (mine !== token || ctx !== c || !nameItem) return;
+          const name = who && who.name ? String(who.name) : "";
+          nameItem.textContent = name ? (canRename() ? `Saving as ${name} \u00b7 Change\u2026` : `Saving as ${name}`) : "Set your name\u2026";
+          nameItem.setAttribute("aria-disabled", name && !canRename() ? "true" : "false");
+        })
+        .catch(() => {});
+    }
+
+    const on = [];
+    const listen = (el, fn) => {
+      if (!el) return;
+      const handler = (event) => {
+        if (event && typeof event.preventDefault === "function") event.preventDefault();
+        fn(event);
+      };
+      el.addEventListener("click", handler);
+      on.push(() => el.removeEventListener("click", handler));
+    };
+    listen(button, () => {
+      save();
+    });
+    listen(nameItem, () => {
+      if (canRename()) changeName();
+    });
+    listen(downloadItem, () => {
+      downloadInstead().then(notify, notify);
+    });
+    listen(get("dv-save-toggle"), () => refresh());
+    return {
+      refresh,
+      off() {
+        for (const fn of on) fn();
+        group.hidden = true;
+      },
+    };
+  }
+
   // ---- lifecycle ----
 
   function init({ studyUid, studyStore, grid, source, sink, identity, setStatus: status, deps } = {}) {
@@ -778,6 +896,7 @@
       followOnly: null,
       status: "",
       offs: [],
+      ui: null,
     };
     const ids = identityApi();
     ctx.identity = identity || (ids && typeof ids.forSession === "function" ? ids.forSession() : null);
@@ -785,7 +904,7 @@
     if (MS && typeof MS.isActive === "function" && MS.isActive()) register(measurementPart());
     const hooks = hooksApi();
     if (hooks && typeof hooks.add === "function") {
-      for (const name of ["onMeasurementsChanged", "onKeyImagesChanged"]) ctx.offs.push(hooks.add(name, () => scheduleDraft()));
+      for (const name of ["onMeasurementsChanged", "onKeyImagesChanged"]) ctx.offs.push(hooks.add(name, () => { scheduleDraft(); notify(); }));
     }
     const doc = d.doc || root.document;
     if (doc && typeof doc.addEventListener === "function") {
@@ -798,6 +917,8 @@
       ctx.offs.push(() => doc.removeEventListener("dv:study-metadata-changed", onChanged));
     }
     const c = ctx;
+    ctx.ui = bindUi(c, doc);
+    notify();
     ctx.ready = start(c).catch((error) => {
       if (root.console) root.console.warn("[save] the draft could not be restored:", error);
     });
@@ -836,6 +957,7 @@
         /* already gone */
       }
     }
+    if (c.ui) c.ui.off();
     ctx = null;
     parts.clear();
   }
@@ -847,6 +969,7 @@
     save,
     storeObjects,
     downloadInstead,
+    changeName,
     register,
     part: (name) => parts.get(name) || null,
     changed: () => scheduleDraft(),

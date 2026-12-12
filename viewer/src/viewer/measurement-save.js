@@ -16,7 +16,7 @@
  *     renderer; in that view the overlay hides the records it already shows.
  *
  * Global `DVMeasurementSave` (classic script, after measurements.js; utils.js hasPerm in the browser):
- *   DVMeasurementSave.init({studyUid, grid, studyStore}) | ownRecords | studyRecords | claimOwn(me) | workspaceRecords
+ *   DVMeasurementSave.init({studyUid, grid, studyStore}) | ownRecords | studyRecords | claimOwn(me) | releaseOwn(old) | workspaceRecords
  *   | applyRecords(list) | applyStored({id: sop}) | hydrate({me, knownSops, keepOwn, onAdopt})
  * The save itself is src/viewer/study-save.js (DVStudySave): it plans with planSeriesSave, builds the GSPS, stores them
  * through the sink and calls applyStored / hydrate.
@@ -416,6 +416,25 @@
     return [...sops];
   }
 
+  // The user is no longer `old` (lower-case): the records that were `old`'s (hydrated as theirs, or saved by them in this session)
+  // become read-only under that name, so they are never saved again as the next user's. Records not yet saved stay with
+  // whoever is at the keyboard. No change event.
+  function releaseOwn(old) {
+    const s = store();
+    const who = String(old || "").toLowerCase();
+    if (!s || !who) return 0;
+    let released = 0;
+    for (const r of s.list({ studyUid: ctx.studyUid })) {
+      if (r.readOnly) continue;
+      const owner = String(r.owner || "").toLowerCase();
+      if (owner !== who && !(r.gsps && !owner)) continue;
+      s.update(r.id, { readOnly: true, owner: who }, { silent: true });
+      released++;
+    }
+    if (released) repaint();
+    return released;
+  }
+
   function workspaceRecords() {
     const index = sopIndex(entryMetadata());
     const out = [];
@@ -453,7 +472,7 @@
   }
 
   // The stored measurements of this study once the viewer's own load of it is done. opts: me (lowercase user), knownSops (what
-  // the working set knows), keepOwn (this user has a working set), onAdopt([{series, sop, ids}]).
+  // the working set knows), keepOwn (this user has a working set), onAdopt([{series, sop, ids}]), onDone() (the records are in the store).
   function hydrate(opts = {}, tries = 0) {
     if (!ctx) return;
     const entry = ctx.studyStore.getEntry(ctx.studyUid);
@@ -487,6 +506,7 @@
         }
         if (added) repaint();
         if (adopt.size && opts.onAdopt) opts.onAdopt([...adopt.values()]);
+        if (typeof opts.onDone === "function") opts.onDone();
       })
       .catch(() => {});
   }
@@ -522,6 +542,7 @@
     ownRecords: () => (ctx ? ownRecords() : []),
     studyRecords: () => (ctx ? studyRecords() : []),
     claimOwn,
+    releaseOwn,
     workspaceRecords,
     applyRecords,
     applyStored,

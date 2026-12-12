@@ -1,0 +1,221 @@
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { test, expect } = require("./fixtures");
+const { initPage, opfsStudy, startOnOpfs, addLength, opfsFiles, readStored, openFindings } = require("./write-helpers");
+
+// Saving from the real page (spec section 5.3 sinks, docs/viewer.md): the local viewer opened over a folder in the browser's
+// private file system (OPFS; Playwright can't drive the folder picker), so the page gets a DirectorySink. Measurements are
+// saved as a GSPS under <folder>/dcmnorm-viewer/<series>/<sop>.dcm and read back as the user's own editable work.
+
+const TEST_DIR = path.resolve(__dirname, "..");
+const WEB = () => process.env.DV_UITEST_WEB;
+const FOLDER = "study";
+
+let tmp;
+test.beforeAll(async () => {
+  const F = await import(path.join(TEST_DIR, "fixtures.mjs"));
+  const wasm = await F.loadWasm();
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dv-write-path-"));
+  for (const f of F.makeViewerFixtures(wasm, { patient: "A" })) {
+    const out = path.join(tmp, FOLDER, f.path);
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.writeFileSync(out, f.bytes);
+  }
+});
+test.afterAll(() => {
+  if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+// The page, with the study copied into OPFS and not started.
+async function open(page, consoleErrors, init = {}) {
+  consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|video \(1\.2\.840\.10008\.1\.2\.4\.100\)/);
+  await initPage(page, init);
+  await page.goto(`${WEB()}/${process.env.DV_UITEST_PAGE}`);
+  await opfsStudy(page, FOLDER, path.join(tmp, FOLDER));
+}
+
+async function reload(page) {
+  await page.reload();
+  await page.waitForFunction(() => !!window.DcmnormViewer);
+}
+
+const badge = (page) => page.locator("#dv-save-badge");
+const saveButton = (page) => page.locator("#dv-btn-save");
+const prThumbs = (page) => page.locator(".thumb-item .thumb-modality", { hasText: /^PR$/ });
+const dirtyTotal = (page) => page.evaluate(() => { const d = DVStudySave.state().dirty; return d.measurements + (d.keyImages ? 1 : 0) + (d.report ? 1 : 0); });
+
+test.describe("write path: Save", () => {
+  test("the button is hidden until a study opens with a sink, and with no sink", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await expect(page.locator("#dv-btn-save")).toBeHidden();
+    await startOnOpfs(page, FOLDER);
+    await expect(saveButton(page)).toBeVisible();
+    await expect(badge(page)).toHaveText("");
+    await page.evaluate(() => window.__session.close());
+    await expect(saveButton(page)).toBeHidden();
+  });
+
+  test("save writes a GSPS file and it re-opens editable", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await addLength(page);
+    await expect(badge(page)).toHaveText("1");
+    const before = await prThumbs(page).count();
+    await saveButton(page).click();
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await expect(badge(page)).toHaveText("");
+    const files = await opfsFiles(page, FOLDER);
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatch(/^dcmnorm-viewer\/[0-9.]+\/[0-9.]+\.dcm$/);
+    await expect(prThumbs(page)).toHaveCount(before + 1); // without a reload
+
+    await reload(page);
+    await startOnOpfs(page, FOLDER);
+    await openFindings(page);
+    const rows = page.locator("#findings-measurements .fm-row");
+    await expect(rows).toHaveCount(1);
+    await expect(rows.locator("button.fm-del")).toHaveCount(1); // own: not read-only
+    await expect(page.locator("#findings-measurements .fm-owner")).toHaveCount(0);
+    await expect(badge(page)).toHaveText("");
+    await expect(prThumbs(page)).toHaveCount(1);
+  });
+
+  test("an edit supersedes", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    const { id } = await addLength(page);
+    await saveButton(page).click();
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await page.evaluate((rid) => studyStore.getMeasurementStore().update(rid, { points: [[6, 6], [30, 30]] }), id); // eslint-disable-line no-undef
+    await expect(badge(page)).toHaveText("1");
+    await saveButton(page).click();
+    await expect.poll(() => opfsFiles(page, FOLDER).then((f) => f.length)).toBe(2);
+    await expect(badge(page)).toHaveText("");
+
+    await reload(page);
+    await startOnOpfs(page, FOLDER);
+    await openFindings(page);
+    await expect(page.locator("#findings-measurements .fm-row")).toHaveCount(1);
+    const points = await page.evaluate(() => studyStore.getMeasurementStore().list({}).map((r) => r.points)); // eslint-disable-line no-undef
+    expect(points).toEqual([[[6, 6], [30, 30]]]);
+    await expect(prThumbs(page)).toHaveCount(1);
+  });
+
+  test("the draft survives a reload", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await addLength(page);
+    await expect(badge(page)).toHaveText("1");
+    await page.evaluate(() => DVStudySave.flushDraft());
+    await reload(page);
+    await startOnOpfs(page, FOLDER);
+    await expect(badge(page)).toHaveText("1");
+    await openFindings(page);
+    await expect(page.locator("#findings-measurements .fm-row")).toHaveCount(1);
+    expect(await opfsFiles(page, FOLDER)).toEqual([]);
+  });
+
+  test("first save asks for a name: Cancel writes nothing, Bo is the creator", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors, { name: null });
+    await startOnOpfs(page, FOLDER);
+    await addLength(page);
+    await saveButton(page).click();
+    await expect(page.locator("#dv-identity-modal")).toBeVisible();
+    await page.locator("#dv-identity-cancel").click();
+    await expect(page.locator("#dv-identity-modal")).toBeHidden();
+    await expect(page.locator("#status-text")).toContainText("Not saved");
+    expect(await opfsFiles(page, FOLDER)).toEqual([]);
+    await expect(badge(page)).toHaveText("1");
+
+    await saveButton(page).click();
+    await expect(page.locator("#dv-identity-name")).toBeFocused();
+    await page.locator("#dv-identity-name").fill("Bo");
+    await page.locator("#dv-identity-name").press("Enter"); // Enter saves the name
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    const files = await opfsFiles(page, FOLDER);
+    expect(files).toHaveLength(1);
+    const json = await readStored(page, FOLDER, files[0]);
+    expect(json["00700084"].Value[0].Alphabetic).toBe("Bo");
+    expect(await page.evaluate(() => localStorage.getItem("dv-identity-name"))).toBe("Bo");
+  });
+
+  test("Esc on the name prompt cancels the save", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors, { name: null });
+    await startOnOpfs(page, FOLDER);
+    await addLength(page);
+    await saveButton(page).click();
+    await expect(page.locator("#dv-identity-modal")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#dv-identity-modal")).toBeHidden();
+    await expect(page.locator("#status-text")).toContainText("Not saved");
+    expect(await opfsFiles(page, FOLDER)).toEqual([]);
+    await expect(badge(page)).toHaveText("1");
+    await expect(saveButton(page)).toBeEnabled();
+  });
+
+  test("the menu shows the name and changes it: the old user's records stay theirs", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await addLength(page);
+    await saveButton(page).click();
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await page.locator("#dv-save-toggle").click();
+    await expect(page.locator("#dv-save-name")).toHaveText("Saving as Ana · Change…");
+    await expect(page.locator("#dv-save-download")).toBeHidden();
+    await page.locator("#dv-save-name").click();
+    await page.locator("#dv-identity-name").fill("Bo");
+    await page.locator("#dv-identity-save").click();
+    await expect(page.locator("#dv-identity-modal")).toBeHidden();
+    await openFindings(page);
+    await expect(page.locator("#findings-measurements .fm-owner")).toContainText("ana");
+    await expect(page.locator("#findings-measurements button.fm-del")).toHaveCount(0);
+    await expect(badge(page)).toHaveText("");
+    await saveButton(page).click(); // nothing of Bo's yet
+    await expect(page.locator("#status-text")).toContainText("Nothing to save");
+    expect(await opfsFiles(page, FOLDER)).toHaveLength(1);
+    await page.locator("#dv-save-toggle").click();
+    await expect(page.locator("#dv-save-name")).toHaveText("Saving as Bo · Change…");
+  });
+
+  test("a save keeps the series on screen selected", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    // The last image series (by the panel's order) is the one on screen.
+    const items = page.locator(`.thumb-item`);
+    const count = await items.count();
+    let last = -1;
+    for (let i = 0; i < count; i += 1) {
+      if ((await items.nth(i).locator(".thumb-modality").innerText()) === "CT") last = i;
+    }
+    expect(last).toBeGreaterThanOrEqual(0);
+    await items.nth(last).dblclick();
+    const selected = () => page.evaluate(() => { const e = studyStore.getEntry(getStudyUid()); return e.seriesList[e.selection.seriesIndex].id; }); // eslint-disable-line no-undef
+    const highlighted = () => page.evaluate(() => { const e = studyStore.getEntry(getStudyUid()); return Array.from(document.querySelectorAll(`.thumb-item[data-study-uid="${getStudyUid()}"].selected, .thumb-item[data-study-uid="${getStudyUid()}"].active`)).map((el) => e.seriesList[Number(el.dataset.index)].id); }); // eslint-disable-line no-undef
+    const before = await selected();
+    const markedBefore = await highlighted();
+    await addLength(page, { seriesUid: before, index: 3 });
+    await saveButton(page).click();
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await expect(prThumbs(page)).toHaveCount(1);
+    expect(await selected()).toBe(before);
+    expect(await highlighted()).toEqual(markedBefore);
+  });
+
+  test("a refused save offers Download instead", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER, { sink: "fails" });
+    await addLength(page);
+    await saveButton(page).click();
+    await expect(page.locator("#status-text")).toContainText("1 failed (permission)");
+    await page.locator("#dv-save-toggle").click();
+    await expect(page.locator("#dv-save-download")).toBeVisible();
+    const download = page.waitForEvent("download");
+    await page.locator("#dv-save-download").click();
+    const file = await download;
+    expect(file.suggestedFilename()).toMatch(/\.dcm$/);
+    await expect(page.locator("#status-text")).toContainText("Downloaded 1 object");
+    await expect(page.locator("#dv-save-note")).toContainText("Downloaded");
+    await expect(page.locator("#dv-save-note")).toContainText("add the files to the study folder");
+  });
+});
