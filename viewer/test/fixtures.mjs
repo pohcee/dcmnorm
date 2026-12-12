@@ -13,6 +13,9 @@
 //     DICOMDIR listing only study A1's series 1 and 2 (half the DICOM files) and a file that isn't there;
 //     AUTORUN.INF, VIEWER.EXE, README.TXT next to it.
 
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
 export const STUDY_A1 = "1.2.826.0.1.3680043.10.1512.1";
 export const STUDY_A2 = "1.2.826.0.1.3680043.10.1512.2";
 export const STUDY_B1 = "1.2.826.0.1.3680043.10.1512.3";
@@ -369,4 +372,95 @@ export async function loadWasm() {
   const wasm = await import(path.join(dir, "dcmnorm_wasm.js"));
   wasm.initSync({ module: fs.readFileSync(path.join(dir, "dcmnorm_wasm_bg.wasm")) });
   return wasm;
+}
+
+/** The 3-frame synthetic MR instance of makeLocalFixtures (24x20, 12 bits stored, unsigned), transcoded to `ts`. */
+export function transcodedMultiframe(wasm, ts) {
+  const mr = makeLocalFixtures(wasm).find((f) => f.path === "DISC/DICOM/A1S2/I1");
+  return wasm.transcode(mr.bytes, ts);
+}
+
+/** The bytes of the repo's test/files/<name>, resolved from this file. */
+export function repoFile(name) {
+  const path = fileURLToPath(new URL(`../../test/files/${name}`, import.meta.url));
+  return new Uint8Array(readFileSync(path));
+}
+
+const explicit = (group, element, vr, value) => {
+  const long = vr === "OB" || vr === "OW";
+  const head = new Uint8Array(long ? 12 : 8);
+  const view = new DataView(head.buffer);
+  view.setUint16(0, group, true);
+  view.setUint16(2, element, true);
+  head[4] = vr.charCodeAt(0);
+  head[5] = vr.charCodeAt(1);
+  if (long) view.setUint32(8, value.length, true);
+  else view.setUint16(6, value.length, true);
+  const out = new Uint8Array(head.length + value.length);
+  out.set(head);
+  out.set(value, head.length);
+  return out;
+};
+const us = (n) => new Uint8Array([n & 255, (n >> 8) & 255]);
+const text = (s, pad = " ") => new TextEncoder().encode(s.length % 2 ? `${s}${pad}` : s);
+const concat = (parts) => {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+};
+
+/**
+ * A `{size, read(offset, length)}` source that synthesizes, on demand, a Part 10 file (JPEG baseline, 8-bit grey, 8x8,
+ * NumberOfFrames `frames`) whose encapsulated Pixel Data has an empty Basic Offset Table and `fragments` fragments of
+ * `fragmentBytes` bytes (each starting with an SOI marker), without allocating the whole file. `.prefix` is the bytes before
+ * Pixel Data's value (Task 5 reuses this).
+ */
+export function virtualEncapsulated({ fragments, fragmentBytes, frames }) {
+  const ts = "1.2.840.10008.1.2.4.50";
+  const meta = concat([explicit(2, 16, "UI", text(ts, "\0"))]);
+  const metaGroup = concat([explicit(2, 0, "UL", new Uint8Array(new Uint32Array([meta.length]).buffer)), meta]);
+  const dataset = concat([
+    explicit(0x28, 0x2, "US", us(1)),
+    explicit(0x28, 0x4, "CS", text("MONOCHROME2")),
+    explicit(0x28, 0x8, "IS", text(String(frames))),
+    explicit(0x28, 0x10, "US", us(8)),
+    explicit(0x28, 0x11, "US", us(8)),
+    explicit(0x28, 0x100, "US", us(8)),
+    explicit(0x28, 0x101, "US", us(8)),
+    explicit(0x28, 0x102, "US", us(7)),
+    explicit(0x28, 0x103, "US", us(0)),
+  ]);
+  const pixelHeader = new Uint8Array([0xe0, 0x7f, 0x10, 0x00, 0x4f, 0x42, 0, 0, 0xff, 0xff, 0xff, 0xff]);
+  const item = (tag, length) => new Uint8Array([0xfe, 0xff, tag & 255, tag >> 8, length & 255, (length >> 8) & 255, (length >> 16) & 255, (length >>> 24) & 255]);
+  const prefix = concat([new Uint8Array(128), text("DICM"), metaGroup, dataset, pixelHeader, item(0xe000, 0)]);
+  const fragmentSize = 8 + fragmentBytes;
+  const total = prefix.length + fragments * fragmentSize + 8;
+  const tail = item(0xe0dd, 0);
+  return {
+    prefix,
+    size: total,
+    read(offset, length) {
+      const end = Math.min(total, offset + length);
+      const out = new Uint8Array(Math.max(0, end - offset));
+      const fill = (bytes, at) => {
+        const from = Math.max(offset, at);
+        const to = Math.min(end, at + bytes.length);
+        if (to > from) out.set(bytes.subarray(from - at, to - at), from - offset);
+      };
+      fill(prefix, 0);
+      const first = Math.max(0, Math.floor((offset - prefix.length) / fragmentSize));
+      for (let k = first; k < fragments; k += 1) {
+        const at = prefix.length + k * fragmentSize;
+        if (at >= end) break;
+        fill(item(0xe000, fragmentBytes), at);
+        fill(new Uint8Array([0xff, 0xd8]), at + 8);
+      }
+      fill(tail, total - 8);
+      return out;
+    },
+  };
 }

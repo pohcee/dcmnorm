@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 mod dataset;
 mod dicomdir;
+mod frames;
 mod texture;
 
 use dcmnorm::dicom_io::{

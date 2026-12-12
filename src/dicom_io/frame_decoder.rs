@@ -658,6 +658,10 @@ fn span_items(span: &[u8]) -> Result<Vec<&[u8]>, FrameDecodeError> {
 /// (as item 0), NumberOfFrames 1 and no offset-table elements, and `span` as its Pixel Data
 /// (native: the bytes, OB/OW; encapsulated: an empty Basic Offset Table, the span's items, the
 /// delimiter). Same transfer syntax as the source.
+///
+/// A `header` that doesn't parse is reported as [`FrameDecodeError::BadSpan`] (`header: ...`):
+/// the header comes from `index_frames` on the same source, so it is an internal inconsistency
+/// (a stale or mismatched index), not a codec failure.
 pub fn single_frame_part10(
     header: &[u8],
     frame_index: usize,
