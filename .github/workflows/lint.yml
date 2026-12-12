@@ -61,6 +61,7 @@ jobs:
   viewer:
     name: viewer (unit, UI and bench smoke)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -108,6 +109,12 @@ jobs:
       - name: UI tests
         working-directory: viewer
         run: npm run test:ui
+      - name: UI tests against the built site
+        # A file the page fetches at runtime but the closure misses fails here.
+        working-directory: viewer
+        run: |
+          node scripts/build-site.mjs --out dist/site
+          DV_UITEST_SITE=dist/site npm run test:ui
       - name: Bench smoke
         working-directory: viewer
         run: node bench/run.mjs --smoke

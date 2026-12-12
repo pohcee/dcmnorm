@@ -41,10 +41,11 @@ export function evict(files) {
 // Calls window.bench[fn](...args) in the page, failing after `timeoutMs`.
 export const caller = (page, timeoutMs = 180000, onStart = () => {}) => (fn, ...args) => {
   onStart(fn, args);
+  let timer;
   return Promise.race([
     page.evaluate(([fn, args]) => window.bench[fn](...args), [fn, args]),
-    new Promise((_, rej) => setTimeout(() => rej(new Error("timeout " + fn)), timeoutMs)),
-  ]);
+    new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timeout " + fn)), timeoutMs); }),
+  ]).finally(() => clearTimeout(timer));
 };
 
 // True when every number in the value is finite and no `error` key appears.
