@@ -384,12 +384,16 @@ fn set_number_of_frames(object: &mut dcmnorm_object::DefaultDicomObject, frames:
     ));
 }
 
+/// The dedicated, matchable error for a NumberOfFrames no source could hold.
 fn assert_invalid_data(result: Result<FrameIndex, super::types::ReadError>) {
     match result {
-        Err(super::types::ReadError::Io { source, .. }) => {
-            assert_eq!(source.kind(), std::io::ErrorKind::InvalidData, "{source}")
+        Err(error @ super::types::ReadError::ImpossibleNumberOfFrames { .. }) => {
+            assert!(
+                error.to_string().starts_with("impossible NumberOfFrames: "),
+                "{error}"
+            )
         }
-        other => panic!("expected an InvalidData error, got {other:?}"),
+        other => panic!("expected ImpossibleNumberOfFrames, got {other:?}"),
     }
 }
 
@@ -406,6 +410,35 @@ fn huge_number_of_frames_is_an_error() {
             &IndexFramesOptions::default(),
         ));
     }
+}
+
+/// A 1x1 8-bit native object declaring `frames` frames and a Pixel Data length that holds
+/// them, cut off right after the Pixel Data element header (nothing is read from the value).
+fn declared_native(frames: u64) -> Vec<u8> {
+    let bytes = native_part10(1, 1, 8, 1);
+    let bytes = with_header(&bytes, |object| {
+        set_number_of_frames(object, &frames.to_string())
+    });
+    // Pixel Data is the last element: a 12-byte header and a 2-byte (padded) value.
+    let pdo = bytes.len() - 12 - 2;
+    let mut bytes = bytes[..pdo + 12].to_vec();
+    let length = u32::try_from(frames + frames % 2).unwrap();
+    bytes[pdo + 8..pdo + 12].copy_from_slice(&length.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn frame_count_ceiling() {
+    let max = super::frame_index::MAX_FRAMES as u64;
+    assert!(max >= 25_000 * 64, "admits large WSI levels and tomo");
+    // The value could hold one more frame than the ceiling: the ceiling alone rejects it.
+    assert_invalid_data(index_frames(
+        &mut Cursor::new(declared_native(max + 1)),
+        &IndexFramesOptions::default(),
+    ));
+    let index = index_default(&declared_native(30_000));
+    assert_eq!(index.spans.unwrap().len(), 30_000);
+    assert!(!index.complete);
 }
 
 #[test]

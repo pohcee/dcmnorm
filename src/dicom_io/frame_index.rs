@@ -122,10 +122,10 @@ fn io_error(source: std::io::Error, context: &'static str) -> ReadError {
 ///
 /// Errors (callers read those sources whole, or report them):
 /// - no File Meta, or a deflated transfer syntax;
-/// - a NumberOfFrames the Pixel Data value can't hold (`ReadError::Io` of kind `InvalidData`):
-///   native frames whose bits overflow or exceed the value's length, or more encapsulated
-///   frames than 8-byte item headers fit in the value. This bounds every per-frame allocation
-///   by the source's size.
+/// - a NumberOfFrames the Pixel Data value can't hold (`ReadError::ImpossibleNumberOfFrames`):
+///   native frames whose bits overflow or exceed the value's length, more encapsulated frames
+///   than 8-byte item headers fit in the value, or more than [`MAX_FRAMES`]. This bounds every
+///   per-frame allocation by the source's size and by a fixed ceiling.
 ///
 /// Encapsulated Pixel Data with a defined length (non-conformant, but seen) is walked only to
 /// the value's end, never into the elements after it. The scan keeps at most
@@ -255,27 +255,35 @@ pub fn index_frames<R: Read + Seek + ?Sized>(
     Ok(index)
 }
 
+/// The most frames `index_frames` indexes, whatever the Pixel Data length: 2^22 (4,194,304).
+/// Each frame costs 16 bytes of span plus 32 of per-frame values, so the ceiling bounds an
+/// index at about 200 MB however a header lies. Real data is far below it: the largest
+/// whole-slide level (about 25,000 tiles), breast tomosynthesis and 4D cine (a few thousand
+/// frames) all fit with two orders of magnitude to spare.
+pub(crate) const MAX_FRAMES: usize = 1 << 22;
+
 /// Rejects a NumberOfFrames (with the pixel layout) that needs more bytes than the Pixel Data
-/// value can hold, before anything is allocated per frame: native data needs every frame's
-/// bits within the value (or what the source holds of it, when its length is undefined);
-/// encapsulated data needs at least one 8-byte item header per frame within the value.
+/// value can hold, or that passes [`MAX_FRAMES`], before anything is allocated per frame:
+/// native data needs every frame's bits within the value (or what the source holds of it, when
+/// its length is undefined); encapsulated data needs at least one 8-byte item header per frame
+/// within the value.
 fn check_frames(
     pixel: &PixelFacts,
     frames: usize,
     value_offset: u64,
     value_length: u64,
 ) -> Result<(), ReadError> {
-    let invalid = |message: String| {
-        io_error(
-            std::io::Error::new(std::io::ErrorKind::InvalidData, message),
-            "checking NumberOfFrames against Pixel Data",
-        )
-    };
+    let invalid = |detail: String| ReadError::ImpossibleNumberOfFrames { detail };
+    if frames > MAX_FRAMES {
+        return Err(invalid(format!(
+            "{frames} frames, more than the {MAX_FRAMES} supported"
+        )));
+    }
     let frames = frames as u64;
     if pixel.encapsulated {
         if frames > value_length / 8 {
             return Err(invalid(format!(
-                "NumberOfFrames {frames} needs more than the {value_length} bytes of encapsulated \
+                "{frames} frames need more than the {value_length} bytes of encapsulated \
                  Pixel Data at offset {value_offset}"
             )));
         }
@@ -291,8 +299,8 @@ fn check_frames(
         .is_some_and(|needed| needed <= value_length.saturating_mul(8));
     if !fits {
         return Err(invalid(format!(
-            "NumberOfFrames {frames} of {bits} bits each needs more than the {value_length} bytes \
-             of Pixel Data"
+            "{frames} frames of {bits} bits each need more than the {value_length} bytes of \
+             Pixel Data"
         )));
     }
     Ok(())

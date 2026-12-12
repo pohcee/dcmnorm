@@ -25,6 +25,12 @@ pub enum ReadError {
     UnexpectedToken {
         context: &'static str,
     },
+    /// A NumberOfFrames no source could hold: more frames than the Pixel Data value has room
+    /// for, or more than a fixed ceiling. Its own variant so callers (the wasm frame APIs) can
+    /// map it to a stable error code instead of parsing a message.
+    ImpossibleNumberOfFrames {
+        detail: String,
+    },
 }
 
 impl fmt::Display for ReadError {
@@ -40,6 +46,9 @@ impl fmt::Display for ReadError {
             }
             ReadError::UnexpectedToken { context } => {
                 write!(f, "unexpected data set token while {context}")
+            }
+            ReadError::ImpossibleNumberOfFrames { detail } => {
+                write!(f, "impossible NumberOfFrames: {detail}")
             }
         }
     }
