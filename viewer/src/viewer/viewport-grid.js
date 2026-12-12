@@ -1061,6 +1061,18 @@ class ViewportGrid {
     }
   }
 
+  // A study's series list was rebuilt (StudyStore.reloadStudyMetadata keeps each unchanged series' object): the panes of
+  // that study follow their series to its new position, then the store's selection and the thumbnail highlights follow.
+  reindexStudySeries(studyUid) {
+    this.controllers.forEach((controller) => {
+      if (!controller.studyEntry || controller.studyEntry.studyInstanceUID !== studyUid || !controller.selectedSeries) return;
+      const index = controller.studyEntry.seriesList.indexOf(controller.selectedSeries);
+      if (index >= 0) controller.seriesIndex = index;
+    });
+    this._recomputeStudyVisibility();
+    this._updateThumbnailHighlights();
+  }
+
   _updateThumbnailHighlights() {
     if (!this.seriesPanel) return;
     const list = this.controllers

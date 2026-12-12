@@ -200,26 +200,44 @@ export class WasmStudySource {
   /**
    * Adds saved objects (StoredObject: {bytes, suggestedPath, sopInstanceUid}) to the open patient's studies, indexed by the
    * same header pass as the opened files. A SOP already present, or an object of another patient or study, is skipped.
-   * -> {added: [sopInstanceUid]}
+   * -> {added: [sopInstanceUid], skipped: [{sopInstanceUid, reason: "present" | "other_study"}], failed: [{sopInstanceUid, reason}]}
+   * (failed: an object the header pass could not index: truncated | unparseable | missing_uids | not_dicom ...).
    */
   async addObjects(objects) {
     const index = this._requireIndex();
     const list = (objects || []).filter((o) => o && o.bytes);
-    if (!list.length) return { added: [] };
+    if (!list.length) return { added: [], skipped: [], failed: [] };
     const run = (this._addRun = (this._addRun || 0) + 1);
     const paths = list.map((o, i) => `added-${run}-${i}/${o.suggestedPath || `${o.sopInstanceUid || i}.dcm`}`);
     const fresh = await indexFiles(new FileListProvider(list.map((o) => new Blob([o.bytes])), { paths }), { readHeaders: (items) => this._readHeaders(items), signal: this._abort.signal });
     const known = new Set();
     for (const study of index.studies.values()) for (const inst of study.instances) known.add(inst.sop);
     const added = [];
+    const skipped = [];
+    const failed = [];
+    const seen = new Set();
+    const objectOf = (path) => list[Number(/^added-\d+-(\d+)\//.exec(path)[1])];
+    const sopOf = (path) => objectOf(path).sopInstanceUid || "";
     for (const [studyUid, study] of fresh.studies) {
       const open = index.studies.get(studyUid);
-      if (!open || !this._patient || open.patientKey !== this._patient.patientKey || study.patientKey !== open.patientKey) continue;
-      const merged = this._mergeIndex(open, study, run, known);
-      for (const sop of merged) added.push(sop);
+      const mine = open && this._patient && open.patientKey === this._patient.patientKey && study.patientKey === open.patientKey;
+      const merged = mine ? this._mergeIndex(open, study, run, known) : [];
       if (merged.length) this._loaded.delete(studyUid);
+      for (const inst of study.instances) {
+        seen.add(inst.path);
+        if (merged.includes(inst.sop)) added.push(inst.sop);
+        else skipped.push({ sopInstanceUid: inst.sop, reason: mine ? "present" : "other_study" });
+      }
     }
-    return { added };
+    for (const bad of fresh.unreadable) {
+      seen.add(bad.path);
+      failed.push({ sopInstanceUid: sopOf(bad.path), reason: bad.reason });
+    }
+    // Not DICOM at all (never listed by the header pass), or the same SOP twice in one batch.
+    paths.forEach((path, i) => {
+      if (!seen.has(path)) failed.push({ sopInstanceUid: list[i].sopInstanceUid || "", reason: "not_dicom" });
+    });
+    return { added, skipped, failed };
   }
 
   // Appends `study`'s instances to `open`, ids re-keyed `added-<run>-<id>` (paths are `added-<run>-<i>/...`): never colliding with the open index.

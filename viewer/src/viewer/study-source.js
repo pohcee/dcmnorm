@@ -28,8 +28,9 @@
  *                                    mprVolumeTexture, pdf, histogram, textureFirst; also ready, selectPatient, studies,
  *                                    priors, close), or a registered kind such as "remote"
  *   addObjects(objects)              optional, gated on can("addObjects") (the WasmSource has it): StoredObjects (src/core/
- *                                    objects) just saved join the open study -> Promise<{added: [sopInstanceUid]}>; a SOP already
- *                                    there, or an object of another patient or study, is skipped. The caller then asks the
+ *                                    objects) just saved join the open study -> Promise<{added, skipped, failed}>: added [sop]; skipped [{sopInstanceUid,
+ *                                    reason: "present" | "other_study"}] (a SOP already there, or an object of another patient or
+ *                                    study); failed [{sopInstanceUid, reason}] (could not be indexed: broken or not DICOM). The caller then asks the
  *                                    StudyStore to reloadStudyMetadata(studyUid).
  *   capabilities / can(capability)   the frozen list of what the source can do; can of an unknown one is false
  *

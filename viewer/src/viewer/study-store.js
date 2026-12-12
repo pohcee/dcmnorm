@@ -1833,17 +1833,66 @@ class StudyStore {
   }
 
   // Re-reads studies.metadata for a study already loaded (a saved object joined it: source.addObjects) and updates its
-  // entry in place - metadata and seriesList only; selections, textures and queues stay. Then announces it:
-  // document "dv:study-metadata-changed" {studyInstanceUID}.
+  // entry in place. The series list is rebuilt and re-sorted, so a new series can sort ahead of the one on screen:
+  // an unchanged series keeps its seriesInfo object (a changed one is updated in place), and everything that names a
+  // series by position - the selection, the visible-series list, queued prefetch tasks, the cache-progress
+  // bookkeeping - is remapped by series id. Textures and selections otherwise stay. Then announces it: document
+  // "dv:study-metadata-changed" {studyInstanceUID, seriesRemap: old index -> new index (-1: gone)}.
   async reloadStudyMetadata(studyInstanceUID) {
     const entry = this.entries.get(studyInstanceUID);
     if (!entry) return this.getOrLoadStudy(studyInstanceUID);
     await entry.loadPromise;
     const response = await this.source.wsRequest("studies.metadata", { studyInstanceUID, ...(this.priorityClass ? { priority: this.priorityClass } : {}) });
+    const oldList = entry.seriesList;
+    const oldById = new Map(oldList.map((series) => [series.id, series]));
+    const sig = (series) => (series.instances || []).map((inst) => inst.sopInstanceUID).join("|");
+    const unchanged = new Set();
+    const fresh = [];
+    const newList = buildSeriesList(response.metadata).map((series) => {
+      const old = oldById.get(series.id);
+      if (!old) {
+        fresh.push(series);
+        return series;
+      }
+      if (sig(old) === sig(series)) {
+        unchanged.add(old.id);
+        return old;
+      }
+      Object.assign(old, series);
+      fresh.push(old);
+      return old;
+    });
+    const remap = oldList.map((series) => newList.indexOf(series));
+    const to = (index) => (Number.isInteger(index) && index >= 0 && index < remap.length ? remap[index] : -1);
     entry.metadata = response.metadata;
-    entry.seriesList = buildSeriesList(entry.metadata);
+    entry.seriesList = newList;
+    if (entry.selection && entry.selection.seriesIndex >= 0) entry.selection = { ...entry.selection, seriesIndex: to(entry.selection.seriesIndex) };
+    if (Array.isArray(entry.visibleSeries)) entry.visibleSeries = entry.visibleSeries.map(to).filter((index) => index >= 0);
+    const remapQueue = (queue, keys) => {
+      for (let i = queue.length - 1; i >= 0; i -= 1) {
+        const task = queue[i];
+        if (task.studyEntry !== entry) continue;
+        const index = to(task.seriesIndex);
+        if (index < 0) {
+          queue.splice(i, 1);
+          keys.delete(task.cacheKey);
+        } else task.seriesIndex = index;
+      }
+    };
+    remapQueue(this.queue, this.queuedKeys);
+    remapQueue(this.losslessQueue, this.losslessQueuedKeys);
+    for (const task of this.losslessInFlightTasks.values()) if (task.studyEntry === entry) task.seriesIndex = to(task.seriesIndex);
+    this._registerStudyForCacheProgress(entry, unchanged);
+    if (!this.headless) {
+      newList.forEach((series, index) => {
+        if (!fresh.includes(series) || (typeof hpIsForProcessing === "function" && hpIsForProcessing(series))) return;
+        this.enqueueSeriesForPrefetch(entry, series, index);
+        this.enqueueSeriesForLosslessPrefetch(entry, series, index);
+      });
+    }
+    this.reprioritizeQueue();
     if (typeof document !== "undefined" && typeof CustomEvent === "function") {
-      document.dispatchEvent(new CustomEvent("dv:study-metadata-changed", { detail: { studyInstanceUID } }));
+      document.dispatchEvent(new CustomEvent("dv:study-metadata-changed", { detail: { studyInstanceUID, seriesRemap: remap } }));
     }
     return entry;
   }
@@ -1896,9 +1945,17 @@ class StudyStore {
 
   // ---- Cache-progress bookkeeping ----
 
-  _registerStudyForCacheProgress(entry) {
+  // keepIds (a reload): series ids whose instances did not change keep their cache state, only renumbered.
+  _registerStudyForCacheProgress(entry, keepIds = null) {
     const seriesOrder = [];
     entry.seriesList.forEach((seriesInfo, seriesIndex) => {
+      const kept = keepIds && keepIds.has(seriesInfo.id) ? this.cacheStateBySeriesId.get(seriesInfo.id) : null;
+      if (kept && kept.studyInstanceUID === entry.studyInstanceUID) {
+        kept.seriesIndex = seriesIndex;
+        kept.instances.forEach((state) => { state.seriesIndex = seriesIndex; });
+        seriesOrder.push(kept);
+        return;
+      }
       const thumbnailTrackable = !!(seriesInfo.representative && ["image", "kos", "pr"].includes(seriesInfo.representative.kind));
       // MprController is defined by the time this actually runs (loaded later as a classic
       // <script>, but this only executes in response to a WS request completing, well after every

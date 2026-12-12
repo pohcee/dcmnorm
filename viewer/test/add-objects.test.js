@@ -72,7 +72,7 @@ test("adds a saved object", async () => {
   const before = await source.wsRequest("studies.metadata", { studyInstanceUID: F.STUDY_A1 });
   const { obj, sop, series } = gsps(factsOf(F.STUDY_A1));
   const out = await source.addObjects([obj]);
-  assert.deepEqual(out.added, [sop]);
+  assert.deepEqual(out, { added: [sop], skipped: [], failed: [] });
   const after = await source.wsRequest("studies.metadata", { studyInstanceUID: F.STUDY_A1 });
   const s = after.metadata.series.find((x) => x.SeriesInstanceUID === series);
   assert.ok(s, "the new series is listed");
@@ -84,17 +84,40 @@ test("adds a saved object", async () => {
 
 test("no id collision with the open index", async () => {
   const source = await openAlpha();
+  const texture = (sop, frameIndex = 0) => source.wsRequest("studies.imageTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: sop, frameIndex });
+  const sops = { ct1: `${F.STUDY_A1}.1.1`, ct2: `${F.STUDY_A1}.1.2`, mr: `${F.STUDY_A1}.2.1` };
+  const read = async () => ({ ct1: await texture(sops.ct1), ct2: await texture(sops.ct2), mr1: await texture(sops.mr, 1), mr2: await texture(sops.mr, 2) });
+  const before = await read();
+  assert.notDeepEqual(Buffer.from(before.ct1.dataBytes), Buffer.from(before.ct2.dataBytes), "the two CTs differ");
   const { obj, sop } = gsps(factsOf(F.STUDY_A1));
   await source.addObjects([obj]);
-  const ct = files.find((f) => f.sop === `${F.STUDY_A1}.1.1`);
-  const res = await source.wsRequest("studies.imageTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: ct.sop, frameIndex: 0 });
-  assert.equal(res.sopInstanceUID, ct.sop);
-  assert.ok(res.dataBytes && res.dataBytes.length > 0);
+  source._lru.clear();
+  const after = await read();
+  for (const key of Object.keys(before)) assert.deepEqual(Buffer.from(after[key].dataBytes), Buffer.from(before[key].dataBytes), `${key} still decodes its own bytes`);
+  // the added instance reads its own bytes, once, through the merged index
   const meta = await source.wsRequest("studies.metadata", { studyInstanceUID: F.STUDY_A1 });
   assert.ok(sopsOf(meta.metadata).includes(sop));
-  // the CT still decodes its own bytes: a second request answers the same texture
-  const again = await source.wsRequest("studies.imageTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: ct.sop, frameIndex: 0 });
-  assert.equal(again.texture.width, res.texture.width);
+  const added = source._index.studies.get(F.STUDY_A1).instances.filter((i) => i.sop === sop);
+  assert.equal(added.length, 1);
+  assert.match(added[0].id, /^added-1-/);
+  assert.deepEqual(Buffer.from(added[0].readable.file.bytes), Buffer.from(obj.bytes));
+  const ids = source._index.studies.get(F.STUDY_A1).instances.map((i) => i.id);
+  assert.equal(new Set(ids).size, ids.length, "instance ids are unique");
+  source.close();
+});
+
+test("failed objects are reported, not folded into skipped", async () => {
+  const source = await openAlpha();
+  const { obj, sop } = gsps(factsOf(F.STUDY_A1));
+  const broken = { ...obj, sopInstanceUid: "9.9.9", suggestedPath: "dcmnorm-viewer/x/9.9.9.dcm", bytes: obj.bytes.slice(0, obj.bytes.length - 40) };
+  const junk = { ...obj, sopInstanceUid: "8.8.8", suggestedPath: "dcmnorm-viewer/x/8.8.8.dcm", bytes: new TextEncoder().encode("not dicom at all") };
+  const out = await source.addObjects([obj, broken, junk]);
+  assert.deepEqual(out.added, [sop]);
+  assert.deepEqual(out.skipped, []);
+  assert.deepEqual(out.failed.map((f) => f.sopInstanceUid).sort(), ["8.8.8", "9.9.9"]);
+  assert.ok(out.failed.every((f) => typeof f.reason === "string" && f.reason));
+  const again = await source.addObjects([obj]);
+  assert.deepEqual(again, { added: [], skipped: [{ sopInstanceUid: sop, reason: "present" }], failed: [] });
   source.close();
 });
 
@@ -112,32 +135,86 @@ test("other study skipped", async () => {
   const source = await openAlpha();
   const { obj } = gsps(factsOf(F.STUDY_B1));
   const count = source._index.studies.get(F.STUDY_A1).instances.length;
-  assert.deepEqual((await source.addObjects([obj])).added, []);
+  const out = await source.addObjects([obj]);
+  assert.deepEqual(out.added, []);
+  assert.equal(out.skipped.length, 1);
+  assert.equal(out.skipped[0].reason, "other_study");
   assert.equal(source._index.studies.get(F.STUDY_A1).instances.length, count);
   source.close();
 });
 
-test("reloadStudyMetadata updates the entry in place and announces it", async () => {
-  const meta1 = { StudyInstanceUID: "1.2.3", series: [] };
-  const meta2 = { StudyInstanceUID: "1.2.3", series: [], marker: 2 };
+// Hand-written studies.metadata: CT series (image rank 0) by SeriesNumber.
+const ctSeries = (uid, number, sops) => ({
+  SeriesInstanceUID: uid, SeriesNumber: number, SeriesDescription: `S${number}`, Modality: "CT",
+  instances: sops.map((sop, i) => ({ SOPInstanceUID: sop, SOPClassUID: "1.2.840.10008.5.1.4.1.1.2", Rows: 8, Columns: 8, InstanceNumber: i + 1 })),
+});
+const studyMeta = (...series) => ({ StudyInstanceUID: "1.2.3", Modality: "CT", series });
+
+test("reloadStudyMetadata keeps series identity and remaps positions when a new series sorts first", async () => {
+  const s2 = ctSeries("1.2.3.2", 2, ["1.2.3.2.1", "1.2.3.2.2"]);
+  const s3 = ctSeries("1.2.3.3", 3, ["1.2.3.3.1"]);
+  const s1 = ctSeries("1.2.3.1", 1, ["1.2.3.1.1"]); // sorts ahead of both
   let n = 0;
-  const source = { wsReady: true, wsRequest: async () => ({ metadata: n++ === 0 ? meta1 : meta2 }), can: () => false };
+  const metas = [studyMeta(s2, s3), studyMeta(s1, s2, s3)];
+  const source = { wsReady: true, wsRequest: async () => ({ metadata: metas[Math.min(n++, 1)] }), can: () => false };
   const events = [];
-  const doc = { dispatchEvent: (e) => events.push(e) };
   const prev = globalThis.document;
-  globalThis.document = doc;
+  globalThis.document = { dispatchEvent: (e) => events.push(e) };
+  globalThis.$ = () => ({ length: 0 }); // the cache ring is not on this page
   try {
-    const store = new StudyStore(source, { headless: true });
+    const store = new StudyStore(source, {});
     const entry = await store.getOrLoadStudy("1.2.3");
-    entry.selection = { seriesIndex: 2, imageIndex: 3, frameIndex: 0 };
+    assert.deepEqual(entry.seriesList.map((s) => s.seriesInstanceUID), ["1.2.3.2", "1.2.3.3"]);
+    const [viewed, other] = entry.seriesList;
+    entry.selection = { seriesIndex: 1, imageIndex: 0, frameIndex: 0 };
+    entry.visibleSeries = [1, 0];
+    store.enqueueSingleSeriesPrefetch(entry, 1);
+    store.enqueueSingleSeriesPrefetch(entry, 0);
+    assert.ok(store.queue.some((t) => t.seriesIndex === 1 && t.seriesInstanceUID === "1.2.3.3"));
+    const thumbBefore = store.getCacheStateForSeriesThumbnail(other);
+    store.markThumbnailCached(other);
+
     const out = await store.reloadStudyMetadata("1.2.3");
     assert.equal(out, entry);
     assert.equal(store.getEntry("1.2.3"), entry);
-    assert.equal(entry.metadata, meta2);
-    assert.deepEqual(entry.selection, { seriesIndex: 2, imageIndex: 3, frameIndex: 0 });
+    assert.deepEqual(entry.seriesList.map((s) => s.seriesInstanceUID), ["1.2.3.1", "1.2.3.2", "1.2.3.3"]);
+    assert.equal(entry.seriesList[1], viewed, "the viewed series keeps its object");
+    assert.equal(entry.seriesList[2], other);
+    assert.equal(entry.selection.seriesIndex, 2, "the selection still names the series it did");
+    assert.equal(entry.seriesList[entry.selection.seriesIndex], other);
+    assert.deepEqual(entry.visibleSeries, [2, 1]);
+    for (const task of store.queue) assert.equal(entry.seriesList[task.seriesIndex].seriesInstanceUID, task.seriesInstanceUID, "queued tasks follow their series");
+    assert.equal(entry.seriesList.indexOf(other), 2);
+    // cache progress: kept state renumbered, new series registered
+    const group = store.studyCacheGroups.get("1.2.3");
+    assert.deepEqual(group.seriesOrder.map((s) => s.seriesIndex), [0, 1, 2]);
+    assert.equal(store.getCacheStateForSeriesThumbnail(other), thumbBefore, "unchanged series keeps its cache state");
+    assert.ok(store.getCacheStateForSeriesThumbnail(entry.seriesList[0]), "the new series is registered");
+    assert.ok(store.queue.some((t) => t.seriesInstanceUID === "1.2.3.1"), "the new series is queued for prefetch");
     assert.equal(events.length, 1);
     assert.equal(events[0].type, "dv:study-metadata-changed");
     assert.equal(events[0].detail.studyInstanceUID, "1.2.3");
+    assert.deepEqual(events[0].detail.seriesRemap, [1, 2]);
+  } finally {
+    globalThis.document = prev;
+    delete globalThis.$;
+  }
+});
+
+test("reloadStudyMetadata with an added instance updates that series in place", async () => {
+  const before = ctSeries("1.2.3.1", 1, ["1.2.3.1.1"]);
+  const after = ctSeries("1.2.3.1", 1, ["1.2.3.1.1", "1.2.3.1.2"]);
+  let n = 0;
+  const source = { wsReady: true, wsRequest: async () => ({ metadata: studyMeta(n++ === 0 ? before : after) }), can: () => false };
+  const prev = globalThis.document;
+  globalThis.document = { dispatchEvent() {} };
+  try {
+    const store = new StudyStore(source, { headless: true });
+    const entry = await store.getOrLoadStudy("1.2.3");
+    const series = entry.seriesList[0];
+    await store.reloadStudyMetadata("1.2.3");
+    assert.equal(entry.seriesList[0], series);
+    assert.equal(series.instances.length, 2);
   } finally {
     globalThis.document = prev;
   }
