@@ -127,6 +127,9 @@ function vcGetWindowLevelPresets(instanceMetadata) {
   return presets;
 }
 
+// The longest side Save as DICOM captures (Rows and Columns are US).
+const SC_MAX_SIDE = 65535;
+
 const VC_MODALITY_WINDOW_PRESETS = Object.freeze({
   CT: Object.freeze([
     { label: "Soft tissue", center: 40, width: 400 },
@@ -147,8 +150,6 @@ const VC_MODALITY_WINDOW_PRESETS = Object.freeze({
 // windowLevelPresetActiveIndex sentinels besides 0..n-1 (windowLevelPresets): -1 = each image's
 // own default (tags, else server min/max), -2 = a custom manual window, -3 = Auto (computed from
 // the displayed pixels' histogram, per image - see GpuVolumeRenderer.computeAutoWindow).
-// The longest side Save as DICOM captures (Rows and Columns are US).
-const SC_MAX_SIDE = 65535;
 const VC_WINDOW_LEVEL_DEFAULT_INDEX = -1;
 const VC_WINDOW_LEVEL_AUTO_INDEX = -3;
 // The image line's tooltip on a stack (portal/viewer.html has the same; an MPR / 3D pane sets its own).

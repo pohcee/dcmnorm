@@ -18,14 +18,10 @@ import {
   nextInstanceNumber, randomUid,
 } from "./common.js";
 import { resolveKosReferences } from "./kos.js";
+import { LOSSY_TS } from "../import/dicom.js";
 
-// Transfer syntaxes that discard pixel data: JPEG Baseline/Extended, JPEG-LS near-lossless, lossy JPEG 2000 and HTJ2K, video.
-const LOSSY_SYNTAX = new Set([
-  "1.2.840.10008.1.2.4.50", "1.2.840.10008.1.2.4.51", "1.2.840.10008.1.2.4.81", "1.2.840.10008.1.2.4.91", "1.2.840.10008.1.2.4.93",
-  "1.2.840.10008.1.2.4.100", "1.2.840.10008.1.2.4.101", "1.2.840.10008.1.2.4.102", "1.2.840.10008.1.2.4.103", "1.2.840.10008.1.2.4.104",
-  "1.2.840.10008.1.2.4.105", "1.2.840.10008.1.2.4.106", "1.2.840.10008.1.2.4.107", "1.2.840.10008.1.2.4.108", "1.2.840.10008.1.2.4.203",
-]);
-const list = (v) => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]);
+// A multi-valued attribute is an array or (the study metadata) one backslash-joined string.
+const list = (v) => (Array.isArray(v) ? v : v === undefined || v === null ? [] : typeof v === "string" ? v.split("\\") : [v]);
 const text = (v) => String(list(v)[0] === undefined || list(v)[0] === null ? "" : list(v)[0]).trim();
 
 // The lossy-compression facts of the shown image: {lossy, ratio: string[], method: string[]}.
@@ -34,10 +30,11 @@ function lossyOf(metadata, sop) {
     for (const inst of (series && series.instances) || []) {
       if (!inst || inst.SOPInstanceUID !== sop) continue;
       const get = (k) => (inst[k] !== undefined ? inst[k] : series[k]);
-      const lossy = text(get("LossyImageCompression")) === "01" || LOSSY_SYNTAX.has(text(get("TransferSyntaxUID")));
+      const lossy = text(get("LossyImageCompression")) === "01" || LOSSY_TS.has(text(get("TransferSyntaxUID")));
+      // Each value on its own: a DS is a number (at most 16 characters), a CS is cs-safe.
       const num = (v) => (typeof v === "object" && v !== null ? "" : String(v).trim());
-      const ratio = list(get("LossyImageCompressionRatio")).map(num).filter((v) => v !== "" && Number.isFinite(Number(v)));
-      const method = list(get("LossyImageCompressionMethod")).map((v) => cs(v)).filter(Boolean);
+      const ratio = list(get("LossyImageCompressionRatio")).map(num).filter((v) => v !== "" && v.length <= 16 && Number.isFinite(Number(v)));
+      const method = list(get("LossyImageCompressionMethod")).map((v) => cs(String(v).trim())).filter(Boolean);
       return { lossy, ratio: lossy ? ratio : [], method: lossy ? method : [] };
     }
   }

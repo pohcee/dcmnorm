@@ -161,8 +161,12 @@ test("Lossy Image Compression follows the shown image (PS3.3 C.7.6.1.1.5)", asyn
   const jpeg = withInstance(s, ct1, { TransferSyntaxUID: "1.2.840.10008.1.2.4.50" });
   assert.equal(lossyOf(build(s, { metadata: jpeg })).flag, "01", "a lossy transfer syntax");
   assert.equal(lossyOf(build(s, { metadata: withInstance(s, ct1, { TransferSyntaxUID: "1.2.840.10008.1.2.4.90" }) })).flag, "00", "lossless JPEG 2000");
-  const marked = withInstance(s, ct1, { LossyImageCompression: "01", LossyImageCompressionRatio: ["10.5", 20], LossyImageCompressionMethod: ["ISO_10918_1"] });
-  assert.deepEqual(lossyOf(build(s, { metadata: marked })), { flag: "01", ratio: [10.5, 20], method: "ISO_10918_1" }, "flag, ratio and method copied");
+  const marked = withInstance(s, ct1, { LossyImageCompression: "01", LossyImageCompressionRatio: "10.5\\20", LossyImageCompressionMethod: "ISO_10918_1\\ISO_14495_1" });
+  assert.deepEqual(lossyOf(build(s, { metadata: marked })), { flag: "01", ratio: [10.5, 20], method: "ISO_10918_1\\ISO_14495_1" }, "flag, every ratio and method copied");
+  const single = withInstance(s, ct1, { LossyImageCompression: "01", LossyImageCompressionRatio: "10", LossyImageCompressionMethod: "ISO_10918_1" });
+  assert.deepEqual(lossyOf(build(s, { metadata: single })), { flag: "01", ratio: [10], method: "ISO_10918_1" }, "single-valued strings");
+  const arrays = withInstance(s, ct1, { LossyImageCompression: "01", LossyImageCompressionRatio: [4, "5"], LossyImageCompressionMethod: ["ISO_10918_1"] });
+  assert.deepEqual(lossyOf(build(s, { metadata: arrays })), { flag: "01", ratio: [4, 5], method: "ISO_10918_1" }, "arrays too");
   const other = lossyOf(build(s, { metadata: marked, source: { sop: ct2 } }));
   assert.equal(other.flag, "00", "another image of the study");
   s.source.close();

@@ -32,7 +32,7 @@ export const EDIT_VR = Object.freeze({
 });
 
 // Transfer syntaxes whose pixels were lossy-compressed on the source (a scan warning).
-const LOSSY_TS = new Set([
+export const LOSSY_TS = new Set([
   "1.2.840.10008.1.2.4.50",
   "1.2.840.10008.1.2.4.51",
   "1.2.840.10008.1.2.4.81",
