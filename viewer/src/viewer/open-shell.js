@@ -5,7 +5,9 @@
 //   DVLocalShell.open({ setStatus, provider?, onOpenAgain? }) -> { opened: Promise<{ source, studyUid }>, close() }
 //     source: DVStudySource.wasm over a StudyFileProvider (spec section 5.1, src/core/providers/, a module script the page
 //     loads first), with its patient chosen; studyUid: that patient's newest study (the others are its priors).
-//     provider: read it at once, without the pick screen (a host's own files); else the pickers below make one.
+//     provider: read it at once, without the pick screen (a host's own files); else the pickers below make one. A
+//     provider that can't be opened rejects `opened` (code "DV_NO_STUDIES" | "DV_PROVIDER_FAILED", cause); a failed pick
+//     only shows its message and the pickers again.
 //     onOpenAgain: what the top bar's "Open..." does once a study is open (default: reload the page).
 //     close(): removes every listener the shell added and closes a source it is still reading; `opened` then rejects
 //     with an AbortError if it had not resolved. The source it resolved with belongs to the caller.
@@ -371,7 +373,9 @@
         if (closed) return;
         var studies = source.studies();
         if (!studies.length) {
-          setMessage("No study of this patient could be opened.", "error");
+          var none = "No study of this patient could be opened.";
+          setMessage(none, "error");
+          hostFailed("DV_NO_STUDIES", null, none);
           return;
         }
         document.body.classList.add("local-opened");
@@ -483,7 +487,7 @@
             source.close();
             current = null;
             var summary = summaryText(ready);
-            fail(null, "No DICOM studies were found there." + (summary ? " " + summary.charAt(0).toUpperCase() + summary.slice(1) : ""));
+            fail(null, "No DICOM studies were found there." + (summary ? " " + summary.charAt(0).toUpperCase() + summary.slice(1) : ""), "DV_NO_STUDIES");
             return;
           }
           var go = function () {
@@ -502,12 +506,26 @@
         });
       }
 
-      function fail(error, text) {
+      // A host's provider (opts.provider) that can't be opened: `opened` rejects with a coded Error (code
+      // "DV_NO_STUDIES" or "DV_PROVIDER_FAILED", cause: the error), so the host is told; the page keeps the message.
+      function hostFailed(code, error, text) {
+        if (!opts.provider || settled || closed) return;
+        settled = true;
+        var failure = new Error(text || errorText(error), error ? { cause: error } : undefined);
+        failure.code = code;
+        reject(failure);
+      }
+
+      // The pickers' path: the message and the pickers again (`opened` waits for a successful pick). The provider
+      // path: the message, and `opened` rejects (hostFailed).
+      function fail(error, text, code) {
         busy = false;
+        var message = text || "The files could not be read: " + errorText(error);
         show("local-start-progress", false);
-        show("local-start-choose", true);
-        setMessage(text || "The files could not be read: " + errorText(error), "error");
+        show("local-start-choose", !opts.provider);
+        setMessage(message, "error");
         setStatus("Ready");
+        hostFailed(code || "DV_PROVIDER_FAILED", error, message);
       }
 
       // ---- pickers ---------------------------------------------------------------------------------------------------

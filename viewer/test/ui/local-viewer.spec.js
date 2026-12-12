@@ -35,6 +35,7 @@ test.beforeAll(async () => {
   };
   write("both", F.makeViewerFixtures(wasm));
   write("alpha", F.makeViewerFixtures(wasm, { patient: "A" }));
+  write("nodicom", [{ path: "README.TXT", bytes: Buffer.from("not DICOM") }, { path: "notes/a.txt", bytes: Buffer.from("nor this") }]);
 });
 
 test.afterAll(() => {
@@ -454,6 +455,68 @@ test.describe("local viewer", () => {
       await window.__hostSession.close();
       return [window.__dvDecodePool.liveWorkers, window.DcmnormViewer.session];
     })).toEqual([0, null]);
+    expectOnlySelf(requests);
+  });
+  // A host's provider that can't be opened: `opened` rejects with a coded error, the page says why, no pickers.
+  async function hostStart(page, context, folderName) {
+    await page.addInitScript(() => {
+      window.DV_AUTOSTART = false;
+    });
+    const requests = await openLocal(page, context);
+    if (folderName) {
+      await page.evaluate(() => {
+        const input = document.createElement("input");
+        input.type = "file";
+        input.id = "host-input";
+        input.multiple = true;
+        input.webkitdirectory = true;
+        input.hidden = true;
+        document.body.appendChild(input);
+      });
+      await page.locator("#host-input").setInputFiles(folder(folderName));
+    }
+    return requests;
+  }
+
+  test("a host's provider with no DICOM: opened rejects with DV_NO_STUDIES", async ({ page, context }) => {
+    const requests = await hostStart(page, context, "nodicom");
+    const got = await page.evaluate(async () => {
+      const files = Array.from(document.getElementById("host-input").files);
+      const session = await window.DcmnormViewer.start({ provider: new window.DVProviders.FileListProvider(files) });
+      const outcome = await session.opened.then(() => ({ ok: true }), (e) => ({ ok: false, code: e.code, message: e.message }));
+      return { outcome, current: window.DcmnormViewer.session === session };
+    });
+    expect(got.outcome).toEqual({ ok: false, code: "DV_NO_STUDIES", message: expect.stringContaining("No DICOM studies were found there") });
+    expect(got.current, "the session stays current until close()").toBe(true);
+    await expect(page.locator("#local-start-message")).toContainText("No DICOM studies were found there");
+    await expect(page.locator("#local-start-choose")).toBeHidden();
+    expect(await page.evaluate(async () => {
+      await window.DcmnormViewer.session.close();
+      return [window.DcmnormViewer.session, window.__dvDecodePool.liveWorkers];
+    })).toEqual([null, 0]);
+    expectOnlySelf(requests);
+  });
+
+  test("a host's provider whose list() throws: opened rejects with DV_PROVIDER_FAILED and the cause", async ({ page, context }) => {
+    const requests = await hostStart(page, context, null);
+    const outcome = await page.evaluate(async () => {
+      const broken = {
+        kind: "host",
+        // eslint-disable-next-line require-yield
+        async *list() {
+          throw new Error("the host's listing broke");
+        },
+        readable() {
+          throw new Error("never called");
+        },
+      };
+      const session = await window.DcmnormViewer.start({ provider: broken });
+      return session.opened.then(() => ({ ok: true }), (e) => ({ ok: false, code: e.code, cause: e.cause && e.cause.message }));
+    });
+    expect(outcome).toEqual({ ok: false, code: "DV_PROVIDER_FAILED", cause: "the host's listing broke" });
+    await expect(page.locator("#local-start-message")).toContainText("the host's listing broke");
+    await expect(page.locator("#local-start-choose")).toBeHidden();
+    await page.evaluate(() => window.DcmnormViewer.session.close());
     expectOnlySelf(requests);
   });
 });

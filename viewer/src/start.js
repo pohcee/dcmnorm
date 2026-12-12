@@ -10,8 +10,12 @@
 //               localStorage protocol store.
 //     branding  a Partial<Branding> (src/viewer/branding.js) applied to the page.
 //   The session: close() closes the open screen (its listeners) and the viewer over the opened source (its decode pool
-//   terminated, its listeners removed); `opened` resolves with { studyUid } once a study is open (rejects with an
-//   AbortError if closed first); `supported` is false when this browser can't run the viewer (no WebGL 2, Worker or
+//   terminated, its listeners removed); `opened` resolves with { studyUid } once a study is open, and rejects with an
+//   AbortError if the session is closed first. With a provider, `opened` also rejects when it can't be opened, with an
+//   Error whose `code` is "DV_NO_STUDIES" (no study in it could be opened) or "DV_PROVIDER_FAILED" (its list() or
+//   readable() threw, or reading failed; `cause` is the error); the page shows the message, the pickers stay hidden, and
+//   the session stays current until close(). Without a provider, a failed pick only shows the message and the pickers
+//   again: `opened` waits for a pick that opens; `supported` is false when this browser can't run the viewer (no WebGL 2, Worker or
 //   WebAssembly: feature detection, never a UA check), in which case the start screen says so and nothing is started.
 //   One session at a time: start() while one runs rejects; close() it first.
 //   DcmnormViewer.session: the running session, or null. DcmnormViewer.can(name) / plugins() / sink(): the running
@@ -120,6 +124,8 @@
     });
     session.opened.catch(function (error) {
       if (error && error.name === "AbortError") return;
+      // A provider that could not be opened is the host's to handle (opened rejects); the page already says why.
+      if (error && (error.code === "DV_NO_STUDIES" || error.code === "DV_PROVIDER_FAILED")) return;
       if (root.console) root.console.error("The viewer failed to start:", error);
       setStatus((error && error.message) || "Failed to open the files");
     });
