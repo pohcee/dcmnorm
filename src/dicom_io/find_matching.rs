@@ -1,0 +1,1286 @@
+//! C-FIND matching on the provider side: does a candidate data set match a C-FIND Identifier
+//! (PS3.4 C.2.2.2), and the candidate reduced to the attributes the Identifier asked for
+//! (PS3.4 C.2.2.1). Written for the Modality Worklist (PS3.4 K.6) but model-agnostic: the same
+//! rules hold for Query/Retrieve and the other C-FIND information models.
+//!
+//! What is implemented, key by key (an Identifier element with a value; an empty element, or one
+//! holding only `*`, is universal and matches everything, including a candidate without it):
+//!
+//! - **Single value** (C.2.2.2.1): exact, after trimming padding. Person names are compared
+//!   case-insensitively by default ([`FindMatchOptions::case_insensitive_person_names`]); other
+//!   text only when [`FindMatchOptions::case_insensitive_text`] is set. AE titles and UIDs are
+//!   always case-sensitive.
+//! - **List of UIDs** (C.2.2.2.2) and, for other single-valued text keys, a `\`-separated list
+//!   meaning "any of" (multiple value matching, C.2.2.2.8).
+//! - **Wildcard** (C.2.2.2.4): `*` (any run, including none) and `?` (one character) in every
+//!   text VR except UI, DA, TM and DT; the whole value is matched (no component-wise PN matching).
+//! - **Range** (C.2.2.2.5) for DA, TM and DT: `A-B`, `A-`, `-B` and a single value, inclusive;
+//!   a TM range compares as far as the shorter value goes (`10-11` includes `1130`).
+//!   A DA key and its TM partner (StudyDate/StudyTime, ScheduledProcedureStepStartDate/Time, ...)
+//!   that are **both** ranges match as one date-time range (C.2.2.2.5.1).
+//! - **Sequence** (C.2.2.2.6): a sequence key with no items, or whose item has only universal
+//!   keys, is universal; otherwise at least one item of the candidate's sequence must match every
+//!   key of the Identifier's (first) item.
+//! - A candidate attribute with several values (Modalities In Study `CT\PT`) matches when any of
+//!   them does. A candidate without the attribute, or with it empty, never matches a non-universal
+//!   key.
+//!
+//! The command group (0000), file meta (0002), SpecificCharacterSet and QueryRetrieveLevel are
+//! never matching keys. An invalid range or date is an error ([`FindMatchError`], which an SCP
+//! answers 0xA900 "Identifier does not match SOP Class").
+
+use std::borrow::Cow;
+use std::fmt;
+
+use dcmnorm_core::dictionary::{DataDictionary, DataDictionaryEntry};
+use dcmnorm_core::header::Header;
+use dcmnorm_core::value::Value;
+use dcmnorm_core::{DataElement, Tag, VR};
+use dcmnorm_dictionary::{tags, StandardDataDictionary};
+use dcmnorm_object::{InMemDicomObject, InMemElement};
+
+use super::types::{
+    DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions,
+};
+
+/// How strict [`identifier_matches`] is where the standard leaves the choice to the SCP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FindMatchOptions {
+    /// Compare PN values (and wildcards on them) case-insensitively. PS3.4 C.2.2.2.1 permits it
+    /// and most archives do it; default `true`.
+    pub case_insensitive_person_names: bool,
+    /// Compare other text (LO, SH, CS, LT, ST, UC, UT, ...) case-insensitively. AE and UI stay
+    /// case-sensitive. Default `false` (the standard's literal matching).
+    pub case_insensitive_text: bool,
+}
+
+impl Default for FindMatchOptions {
+    fn default() -> Self {
+        Self {
+            case_insensitive_person_names: true,
+            case_insensitive_text: false,
+        }
+    }
+}
+
+/// A matching key whose value is not valid for its VR (a malformed date range, ...).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindMatchError {
+    /// The key, as a path of keywords (`ScheduledProcedureStepSequence>ScheduledProcedureStepStartDate`).
+    pub key: String,
+    pub message: String,
+}
+
+impl fmt::Display for FindMatchError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "invalid value for {}: {}",
+            self.key, self.message
+        )
+    }
+}
+
+impl std::error::Error for FindMatchError {}
+
+/// DA/TM pairs that combine into one date-time range when both keys are ranges (C.2.2.2.5.1).
+const DATE_TIME_PAIRS: &[(Tag, Tag)] = &[
+    (tags::STUDY_DATE, tags::STUDY_TIME),
+    (tags::SERIES_DATE, tags::SERIES_TIME),
+    (tags::ACQUISITION_DATE, tags::ACQUISITION_TIME),
+    (tags::CONTENT_DATE, tags::CONTENT_TIME),
+    (
+        tags::SCHEDULED_PROCEDURE_STEP_START_DATE,
+        tags::SCHEDULED_PROCEDURE_STEP_START_TIME,
+    ),
+    (
+        tags::SCHEDULED_PROCEDURE_STEP_END_DATE,
+        tags::SCHEDULED_PROCEDURE_STEP_END_TIME,
+    ),
+    (
+        tags::PERFORMED_PROCEDURE_STEP_START_DATE,
+        tags::PERFORMED_PROCEDURE_STEP_START_TIME,
+    ),
+];
+
+/// Whether `tag` in an Identifier is never a matching key nor a return key that is pruned.
+fn is_control_key(tag: Tag) -> bool {
+    tag.group() == 0x0000
+        || tag.group() == 0x0002
+        || tag == tags::SPECIFIC_CHARACTER_SET
+        || tag == tags::QUERY_RETRIEVE_LEVEL
+        || tag.element() == 0x0000 // group lengths
+}
+
+/// The keyword of `tag` (`(gggg,eeee)` for private or unknown tags).
+pub fn tag_keyword(tag: Tag) -> String {
+    StandardDataDictionary
+        .by_tag(tag)
+        .map(|entry| entry.alias().to_owned())
+        .unwrap_or_else(|| format!("({:04X},{:04X})", tag.group(), tag.element()))
+}
+
+/// Every key in `identifier` as a keyword path, sequence attributes as
+/// `ScheduledProcedureStepSequence>Modality` (the sequence itself listed first). For logs:
+/// names only, never values. Control keys (command/meta groups, SpecificCharacterSet,
+/// QueryRetrieveLevel) are left out.
+pub fn find_query_key_paths(identifier: &InMemDicomObject) -> Vec<String> {
+    let mut paths = Vec::new();
+    collect_key_paths(identifier, "", &mut paths);
+    paths
+}
+
+fn collect_key_paths(object: &InMemDicomObject, prefix: &str, paths: &mut Vec<String>) {
+    for element in object.iter() {
+        let tag = element.tag();
+        if is_control_key(tag) {
+            continue;
+        }
+        let path = format!("{prefix}{}", tag_keyword(tag));
+        paths.push(path.clone());
+        if let Some(item) = element.items().and_then(|items| items.first()) {
+            collect_key_paths(item, &format!("{path}>"), paths);
+        }
+    }
+}
+
+/// Whether `candidate` matches every matching key of `identifier` (see the module docs).
+pub fn identifier_matches(
+    identifier: &InMemDicomObject,
+    candidate: &InMemDicomObject,
+    options: &FindMatchOptions,
+) -> Result<bool, FindMatchError> {
+    object_matches(identifier, candidate, options, "")
+}
+
+fn object_matches(
+    query: &InMemDicomObject,
+    candidate: &InMemDicomObject,
+    options: &FindMatchOptions,
+    prefix: &str,
+) -> Result<bool, FindMatchError> {
+    // Combined date-time ranges first; their two keys are then skipped below.
+    let mut combined: Vec<Tag> = Vec::new();
+    for (date_tag, time_tag) in DATE_TIME_PAIRS {
+        let (Some(date_value), Some(time_value)) =
+            (key_text(query, *date_tag), key_text(query, *time_tag))
+        else {
+            continue;
+        };
+        if !(date_value.contains('-') && time_value.contains('-')) {
+            continue;
+        }
+        combined.push(*date_tag);
+        combined.push(*time_tag);
+        let key = format!("{prefix}{}", tag_keyword(*date_tag));
+        let range = combined_date_time_range(&date_value, &time_value)
+            .map_err(|message| FindMatchError { key, message })?;
+        let candidate_date = candidate_text(candidate, *date_tag);
+        let Some(candidate_date) = candidate_date.filter(|value| !value.is_empty()) else {
+            return Ok(false);
+        };
+        let candidate_time = candidate_text(candidate, *time_tag).unwrap_or_default();
+        let point = format!(
+            "{}{}",
+            normalize_date(&candidate_date),
+            pad_time(&normalize_time(&candidate_time))
+        );
+        if !range.contains(&point) {
+            return Ok(false);
+        }
+    }
+
+    for element in query.iter() {
+        let tag = element.tag();
+        if is_control_key(tag) || combined.contains(&tag) {
+            continue;
+        }
+        let key = || format!("{prefix}{}", tag_keyword(tag));
+        if element.vr() == VR::SQ || matches!(element.value(), Value::Sequence(_)) {
+            if !sequence_matches(element, candidate.get(tag), options, &key())? {
+                return Ok(false);
+            }
+            continue;
+        }
+        let Some(value) = element_text(element) else {
+            continue; // binary values are not matching keys
+        };
+        if value.is_empty() || value == "*" {
+            continue; // universal
+        }
+        let candidate_values = match candidate.get(tag).and_then(element_text) {
+            Some(text) if !text.is_empty() => text,
+            _ => return Ok(false),
+        };
+        let vr = element.vr();
+        if !value_matches(vr, &value, &candidate_values, options).map_err(|message| {
+            FindMatchError {
+                key: key(),
+                message,
+            }
+        })? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn sequence_matches(
+    query_element: &InMemElement,
+    candidate_element: Option<&InMemElement>,
+    options: &FindMatchOptions,
+    key: &str,
+) -> Result<bool, FindMatchError> {
+    let Some(query_item) = query_element.items().and_then(|items| items.first()) else {
+        return Ok(true); // no items: universal
+    };
+    if is_universal_object(query_item) {
+        return Ok(true);
+    }
+    let Some(items) = candidate_element.and_then(|element| element.items()) else {
+        return Ok(false);
+    };
+    let prefix = format!("{key}>");
+    for item in items {
+        if object_matches(query_item, item, options, &prefix)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether every key of `object` (recursively) is universal.
+fn is_universal_object(object: &InMemDicomObject) -> bool {
+    object.iter().all(|element| {
+        if is_control_key(element.tag()) {
+            return true;
+        }
+        match element.value() {
+            Value::Sequence(sequence) => sequence.items().first().is_none_or(is_universal_object),
+            _ => element_text(element).is_none_or(|text| text.is_empty() || text == "*"),
+        }
+    })
+}
+
+fn element_text(element: &InMemElement) -> Option<String> {
+    match element.value() {
+        Value::Primitive(_) => {}
+        _ => return None,
+    }
+    if matches!(
+        element.vr(),
+        VR::OB | VR::OD | VR::OF | VR::OL | VR::OV | VR::OW | VR::UN
+    ) {
+        return None;
+    }
+    element
+        .to_str()
+        .ok()
+        .map(|text| trim_padding(&text).to_owned())
+}
+
+fn key_text(object: &InMemDicomObject, tag: Tag) -> Option<String> {
+    object
+        .get(tag)
+        .and_then(element_text)
+        .filter(|text| !text.is_empty() && text != "*")
+}
+
+fn candidate_text(object: &InMemDicomObject, tag: Tag) -> Option<String> {
+    object.get(tag).and_then(element_text)
+}
+
+fn trim_padding(text: &str) -> &str {
+    text.trim_matches(|c: char| c == ' ' || c == '\0')
+}
+
+fn value_matches(
+    vr: VR,
+    key: &str,
+    candidate: &str,
+    options: &FindMatchOptions,
+) -> Result<bool, String> {
+    let candidates: Vec<&str> = candidate.split('\\').map(trim_padding).collect();
+    match vr {
+        VR::DA => {
+            let range = date_range(key)?;
+            Ok(candidates
+                .iter()
+                .any(|value| !value.is_empty() && range.contains(&normalize_date(value))))
+        }
+        VR::TM => {
+            let range = time_range(key)?;
+            Ok(candidates
+                .iter()
+                .any(|value| !value.is_empty() && range.contains_time(&normalize_time(value))))
+        }
+        VR::DT => {
+            let range = datetime_range(key)?;
+            Ok(candidates
+                .iter()
+                .any(|value| !value.is_empty() && range.contains_time(&normalize_datetime(value))))
+        }
+        VR::UI => {
+            let wanted: Vec<&str> = key.split('\\').map(trim_padding).collect();
+            Ok(candidates.iter().any(|value| wanted.contains(value)))
+        }
+        _ => {
+            let fold = match vr {
+                VR::PN => options.case_insensitive_person_names,
+                VR::AE => false,
+                _ => options.case_insensitive_text,
+            };
+            // PN components may legitimately contain no '\', but a PN key is one name: no list.
+            let alternatives: Vec<&str> = if vr == VR::PN {
+                vec![key]
+            } else {
+                key.split('\\').map(trim_padding).collect()
+            };
+            Ok(alternatives.iter().any(|alternative| {
+                candidates
+                    .iter()
+                    .any(|value| text_matches(alternative, value, fold))
+            }))
+        }
+    }
+}
+
+fn fold_text(text: &str, fold: bool) -> Cow<'_, str> {
+    if fold {
+        Cow::Owned(text.to_lowercase())
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+fn text_matches(pattern: &str, value: &str, fold: bool) -> bool {
+    let pattern = fold_text(pattern, fold);
+    let value = fold_text(value, fold);
+    if pattern.contains(['*', '?']) {
+        wildcard_matches(&pattern, &value)
+    } else {
+        pattern == value
+    }
+}
+
+/// `*` = any run of characters (including none), `?` = exactly one character.
+fn wildcard_matches(pattern: &str, value: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let value: Vec<char> = value.chars().collect();
+    let (mut p, mut v) = (0usize, 0usize);
+    let mut star: Option<(usize, usize)> = None;
+    while v < value.len() {
+        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == value[v]) {
+            p += 1;
+            v += 1;
+        } else if p < pattern.len() && pattern[p] == '*' {
+            star = Some((p, v));
+            p += 1;
+        } else if let Some((star_p, star_v)) = star {
+            p = star_p + 1;
+            v = star_v + 1;
+            star = Some((star_p, star_v + 1));
+        } else {
+            return false;
+        }
+    }
+    while p < pattern.len() && pattern[p] == '*' {
+        p += 1;
+    }
+    p == pattern.len()
+}
+
+// --- dates and times --------------------------------------------------------------------------
+
+/// `YYYYMMDD` (also accepts the retired `YYYY.MM.DD`).
+fn normalize_date(value: &str) -> String {
+    value.replace('.', "")
+}
+
+/// `HHMMSS.FFFFFF` digits without separators (retired `HH:MM:SS` accepted), as long as given.
+fn normalize_time(value: &str) -> String {
+    value.replace(':', "")
+}
+
+/// A DT value without its UTC offset (`YYYYMMDDHHMMSS.FFFFFF`), as long as given.
+fn normalize_datetime(value: &str) -> String {
+    let end = value.find(['+', '-']).unwrap_or(value.len());
+    value[..end].to_owned()
+}
+
+/// Pads a (normalized) time to `HHMMSS.FFFFFF` so it can be concatenated to a date.
+fn pad_time(time: &str) -> String {
+    let mut padded = time.to_owned();
+    let template = "000000.000000";
+    if padded.len() < template.len() {
+        if padded.len() < 6 {
+            padded.push_str(&template[padded.len()..6]);
+        }
+        if padded.len() == 6 {
+            padded.push('.');
+        }
+        padded.push_str(&template[padded.len()..]);
+    }
+    padded
+}
+
+fn check_digits(value: &str, what: &str, lengths: &[usize]) -> Result<(), String> {
+    let digits_only = value
+        .chars()
+        .filter(|c| *c != '.')
+        .all(|c| c.is_ascii_digit());
+    if !digits_only || !lengths.contains(&value.split('.').next().unwrap_or("").len()) {
+        return Err(format!("{value:?} is not a valid {what}"));
+    }
+    Ok(())
+}
+
+/// An inclusive range on comparable strings; `None` bounds are open.
+#[derive(Debug)]
+struct TextRange {
+    low: Option<String>,
+    high: Option<String>,
+}
+
+impl TextRange {
+    fn contains(&self, value: &str) -> bool {
+        self.low.as_deref().is_none_or(|low| value >= low)
+            && self.high.as_deref().is_none_or(|high| value <= high)
+    }
+
+    /// Like [`Self::contains`], comparing only as many characters as the shorter side has, so a
+    /// bound of `10` covers `1000`-`1059...` and a value of `10` is within `0930-1015`.
+    fn contains_time(&self, value: &str) -> bool {
+        let prefix_cmp = |a: &str, b: &str| {
+            let n = a.len().min(b.len());
+            a[..n].cmp(&b[..n])
+        };
+        self.low
+            .as_deref()
+            .is_none_or(|low| prefix_cmp(value, low) != std::cmp::Ordering::Less)
+            && self
+                .high
+                .as_deref()
+                .is_none_or(|high| prefix_cmp(value, high) != std::cmp::Ordering::Greater)
+    }
+}
+
+fn split_range(key: &str) -> Result<(Option<&str>, Option<&str>), String> {
+    match key.split_once('-') {
+        None => Ok((Some(key), Some(key))),
+        Some((low, high)) => {
+            if high.contains('-') {
+                return Err(format!("{key:?} is not a valid range"));
+            }
+            let low = trim_padding(low);
+            let high = trim_padding(high);
+            if low.is_empty() && high.is_empty() {
+                return Err(format!("{key:?} is not a valid range"));
+            }
+            Ok((
+                (!low.is_empty()).then_some(low),
+                (!high.is_empty()).then_some(high),
+            ))
+        }
+    }
+}
+
+fn date_range(key: &str) -> Result<TextRange, String> {
+    let (low, high) = split_range(key)?;
+    let bound = |value: Option<&str>| -> Result<Option<String>, String> {
+        value
+            .map(|value| {
+                let value = normalize_date(value);
+                check_digits(&value, "date (YYYYMMDD)", &[8])?;
+                Ok(value)
+            })
+            .transpose()
+    };
+    Ok(TextRange {
+        low: bound(low)?,
+        high: bound(high)?,
+    })
+}
+
+fn time_range(key: &str) -> Result<TextRange, String> {
+    let (low, high) = split_range(key)?;
+    let bound = |value: Option<&str>| -> Result<Option<String>, String> {
+        value
+            .map(|value| {
+                let value = normalize_time(value);
+                check_digits(&value, "time (HHMMSS.FFFFFF)", &[2, 4, 6])?;
+                Ok(value)
+            })
+            .transpose()
+    };
+    Ok(TextRange {
+        low: bound(low)?,
+        high: bound(high)?,
+    })
+}
+
+fn datetime_range(key: &str) -> Result<TextRange, String> {
+    // A DT range is split on the '-' between two values; an offset like -0500 would be
+    // ambiguous, so offsets are not supported in keys (they are ignored on candidates).
+    let (low, high) = split_range(key)?;
+    let bound = |value: Option<&str>| -> Result<Option<String>, String> {
+        value
+            .map(|value| {
+                let value = normalize_datetime(value);
+                check_digits(&value, "date-time", &[4, 6, 8, 10, 12, 14])?;
+                Ok(value)
+            })
+            .transpose()
+    };
+    Ok(TextRange {
+        low: bound(low)?,
+        high: bound(high)?,
+    })
+}
+
+/// C.2.2.2.5.1: `D1-D2` with `T1-T2` is the range from D1T1 to D2T2 (an open end stays open; a
+/// missing time is the start of the day for the low bound and the end of the day for the high one).
+fn combined_date_time_range(date_key: &str, time_key: &str) -> Result<TextRange, String> {
+    let dates = date_range(date_key)?;
+    let times = time_range(time_key)?;
+    let low = dates.low.map(|date| {
+        format!(
+            "{date}{}",
+            pad_time(times.low.as_deref().unwrap_or("000000"))
+        )
+    });
+    let high = dates.high.map(|date| {
+        let time = times.high.as_deref().unwrap_or("235959.999999");
+        // Fill a short high time with the latest value it covers (`11` -> `115959.999999`).
+        let template = "995959.999999";
+        let mut filled = time.to_owned();
+        if filled.len() < 6 {
+            filled.push_str(&template[filled.len()..6]);
+        }
+        if filled.len() == 6 {
+            filled.push('.');
+        }
+        if filled.len() < template.len() {
+            filled.push_str(&template[filled.len()..]);
+        }
+        format!("{date}{filled}")
+    });
+    Ok(TextRange { low, high })
+}
+
+// --- pruning ----------------------------------------------------------------------------------
+
+/// `candidate` reduced to the attributes `identifier` lists (PS3.4 C.2.2.1.1): each requested
+/// attribute with the candidate's value, or empty when the candidate has none (so a type 2 return
+/// key comes back present and empty); a requested sequence with the candidate's items each
+/// reduced to the Identifier item's keys (all of an item when the Identifier's sequence has no
+/// items); the candidate's SpecificCharacterSet when it has one, and QueryRetrieveLevel echoed
+/// when asked. Attributes the Identifier did not ask for are dropped.
+pub fn prune_to_requested_keys(
+    identifier: &InMemDicomObject,
+    candidate: &InMemDicomObject,
+) -> InMemDicomObject {
+    let mut out = InMemDicomObject::new_empty();
+    if let Some(charset) = candidate.get(tags::SPECIFIC_CHARACTER_SET) {
+        out.put(charset.clone());
+    }
+    for element in identifier.iter() {
+        let tag = element.tag();
+        if tag == tags::QUERY_RETRIEVE_LEVEL {
+            out.put(element.clone());
+            continue;
+        }
+        if is_control_key(tag) {
+            continue;
+        }
+        let is_sequence = element.vr() == VR::SQ || matches!(element.value(), Value::Sequence(_));
+        match candidate.get(tag) {
+            Some(found) if is_sequence => {
+                let query_item = element.items().and_then(|items| items.first());
+                match (query_item, found.items()) {
+                    (Some(query_item), Some(items)) => {
+                        let pruned: Vec<InMemDicomObject> = items
+                            .iter()
+                            .map(|item| prune_to_requested_keys(query_item, item))
+                            .collect();
+                        out.put(DataElement::new(
+                            tag,
+                            VR::SQ,
+                            dcmnorm_core::value::DataSetSequence::from(pruned),
+                        ));
+                    }
+                    _ => out.put(found.clone()),
+                }
+            }
+            Some(found) => out.put(found.clone()),
+            None => out.put(DataElement::empty(
+                tag,
+                if is_sequence { VR::SQ } else { element.vr() },
+            )),
+        }
+    }
+    out
+}
+
+/// The candidates that match `identifier`, each reduced with [`prune_to_requested_keys`], in
+/// their original order.
+pub fn find_matches(
+    identifier: &InMemDicomObject,
+    candidates: &[InMemDicomObject],
+    options: &FindMatchOptions,
+) -> Result<Vec<InMemDicomObject>, FindMatchError> {
+    let mut matches = Vec::new();
+    for candidate in candidates {
+        if identifier_matches(identifier, candidate, options)? {
+            matches.push(prune_to_requested_keys(identifier, candidate));
+        }
+    }
+    Ok(matches)
+}
+
+/// Why [`find_matches_json`] failed: unreadable JSON, or an invalid key value.
+#[derive(Debug)]
+pub enum FindMatchJsonError {
+    /// The Identifier or candidate at this index (`None` = the Identifier) is not DICOM JSON.
+    InvalidJson {
+        index: Option<usize>,
+        message: String,
+    },
+    InvalidKey(FindMatchError),
+}
+
+impl fmt::Display for FindMatchJsonError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidJson {
+                index: None,
+                message,
+            } => {
+                write!(formatter, "identifier is not valid DICOM JSON: {message}")
+            }
+            Self::InvalidJson {
+                index: Some(index),
+                message,
+            } => write!(
+                formatter,
+                "candidate {index} is not valid DICOM JSON: {message}"
+            ),
+            Self::InvalidKey(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for FindMatchJsonError {}
+
+/// Reads a data set (no file meta) from standard (PS3.18 F.2) DICOM JSON.
+pub fn dataset_from_standard_json(json: &str) -> Result<InMemDicomObject, String> {
+    super::json::read_dicom_json_with_options(
+        json,
+        DicomJsonReadOptions {
+            format: DicomJsonFormat::Standard,
+            ..DicomJsonReadOptions::default()
+        },
+    )
+    .map(|object| object.into_inner())
+    .map_err(|error| error.to_string())
+}
+
+/// Writes a data set as standard (PS3.18 F.2) DICOM JSON with hex keys.
+pub fn dataset_to_standard_json(dataset: &InMemDicomObject) -> Result<String, String> {
+    let json = super::json::write_dataset_as_dicom_json_with_options(
+        dataset.clone(),
+        dcmnorm_dictionary::uids::EXPLICIT_VR_LITTLE_ENDIAN,
+        DicomJsonWriteOptions {
+            format: DicomJsonFormat::Standard,
+            key_style: DicomJsonKeyStyle::Hex,
+            omit_keyword_vm: true,
+            ..Default::default()
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    // The writer works on a file object; a C-FIND dataset has no file meta group.
+    let mut value: serde_json::Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    if let Some(object) = value.as_object_mut() {
+        object.retain(|key, _| !key.starts_with("0002"));
+    }
+    serde_json::to_string(&value).map_err(|e| e.to_string())
+}
+
+/// [`find_matches`] over standard DICOM JSON (PS3.18 F.2, as `readJson({format: "standard"})`
+/// writes it): the Identifier and each candidate in, each pruned match out (hex keys). Empty
+/// attributes in the Identifier (`{"vr": "PN"}`) are its return keys. For language bindings.
+pub fn find_matches_json(
+    identifier_json: &str,
+    candidates_json: &[String],
+    options: &FindMatchOptions,
+) -> Result<Vec<String>, FindMatchJsonError> {
+    let identifier = dataset_from_standard_json(identifier_json).map_err(|message| {
+        FindMatchJsonError::InvalidJson {
+            index: None,
+            message,
+        }
+    })?;
+    let candidates = candidates_json
+        .iter()
+        .enumerate()
+        .map(|(index, json)| {
+            dataset_from_standard_json(json).map_err(|message| FindMatchJsonError::InvalidJson {
+                index: Some(index),
+                message,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    find_matches(&identifier, &candidates, options)
+        .map_err(FindMatchJsonError::InvalidKey)?
+        .iter()
+        .map(|dataset| {
+            dataset_to_standard_json(dataset).map_err(|message| FindMatchJsonError::InvalidJson {
+                index: None,
+                message,
+            })
+        })
+        .collect()
+}
+
+/// Builds a C-FIND Identifier from `KEY[=VALUE]` query keys, the way `findscu -k` takes them: a bare
+/// `KEY` (or `KEY=`) is a return key, `KEY=VALUE` a matching key. A key may reach into a sequence,
+/// written `ScheduledProcedureStepSequence>Modality` or dcmtk's `(0040,0100)[0].(0008,0060)` (only
+/// item 0); keys into the same sequence share its one item, and a bare sequence key asks for the whole
+/// sequence. Keys are DICOM keywords or tags (`(0008,0060)`, `00080060`, `0008,0060`).
+pub fn identifier_from_query_keys(keys: &[String]) -> Result<InMemDicomObject, String> {
+    enum Node {
+        Leaf(String),
+        Sequence(std::collections::BTreeMap<Tag, Node>),
+    }
+
+    fn parse_path(key: &str) -> Result<Vec<Tag>, String> {
+        let normalized = key.trim().replace("].", "]>");
+        normalized
+            .split('>')
+            .map(|segment| {
+                let segment = segment.trim();
+                let segment = match segment.find('[') {
+                    Some(open) => {
+                        let index = segment[open..].trim_start_matches('[').trim_end_matches(']');
+                        if index.trim() != "0" {
+                            return Err(format!(
+                                "query key '{key}': only item [0] of a sequence can be queried"
+                            ));
+                        }
+                        &segment[..open]
+                    }
+                    None => segment,
+                };
+                StandardDataDictionary.parse_tag(segment).ok_or_else(|| {
+                    format!(
+                        "query key '{key}': '{segment}' is not a DICOM keyword or tag like (0008,0060)"
+                    )
+                })
+            })
+            .collect()
+    }
+
+    fn insert(
+        tree: &mut std::collections::BTreeMap<Tag, Node>,
+        path: &[Tag],
+        value: &str,
+        key: &str,
+    ) -> Result<(), String> {
+        let (tag, rest) = path.split_first().expect("a path has at least one tag");
+        if rest.is_empty() {
+            if !value.is_empty() && vr_of(*tag) == Some(VR::SQ) {
+                return Err(format!("query key '{key}': a sequence takes no value"));
+            }
+            if vr_of(*tag) == Some(VR::SQ) {
+                tree.entry(*tag)
+                    .or_insert_with(|| Node::Sequence(Default::default()));
+            } else {
+                tree.insert(*tag, Node::Leaf(value.to_owned()));
+            }
+            return Ok(());
+        }
+        if vr_of(*tag) != Some(VR::SQ) {
+            return Err(format!(
+                "query key '{key}': {} is not a sequence",
+                tag_keyword(*tag)
+            ));
+        }
+        match tree
+            .entry(*tag)
+            .or_insert_with(|| Node::Sequence(Default::default()))
+        {
+            Node::Sequence(children) => insert(children, rest, value, key),
+            Node::Leaf(_) => unreachable!("a sequence tag is never a leaf"),
+        }
+    }
+
+    fn vr_of(tag: Tag) -> Option<VR> {
+        StandardDataDictionary
+            .by_tag(tag)
+            .map(|entry| entry.vr().relaxed())
+    }
+
+    fn build(tree: std::collections::BTreeMap<Tag, Node>) -> Result<InMemDicomObject, String> {
+        let mut object = InMemDicomObject::new_empty();
+        for (tag, node) in tree {
+            match node {
+                Node::Leaf(value) => {
+                    let vr = vr_of(tag).unwrap_or(VR::UN);
+                    if value.is_empty() {
+                        object.put(DataElement::new(
+                            tag,
+                            vr,
+                            Value::Primitive(dcmnorm_core::PrimitiveValue::Empty),
+                        ));
+                    } else {
+                        object.put(DataElement::new(
+                            tag,
+                            vr,
+                            Value::Primitive(dcmnorm_core::PrimitiveValue::from(value)),
+                        ));
+                    }
+                }
+                Node::Sequence(children) => {
+                    let items = if children.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![build(children)?]
+                    };
+                    object.put(DataElement::new(
+                        tag,
+                        VR::SQ,
+                        dcmnorm_core::value::DataSetSequence::from(items),
+                    ));
+                }
+            }
+        }
+        Ok(object)
+    }
+
+    let mut tree = std::collections::BTreeMap::new();
+    for raw in keys {
+        let (key, value) = raw.split_once('=').unwrap_or((raw.as_str(), ""));
+        let path = parse_path(key)?;
+        insert(&mut tree, &path, value, key)?;
+    }
+    build(tree)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sps(items: Vec<InMemDicomObject>) -> InMemElement {
+        DataElement::new(
+            tags::SCHEDULED_PROCEDURE_STEP_SEQUENCE,
+            VR::SQ,
+            dcmnorm_core::value::DataSetSequence::from(items),
+        )
+    }
+
+    fn worklist_item(
+        name: &str,
+        patient_id: &str,
+        modality: &str,
+        station: &str,
+        date: &str,
+        time: &str,
+    ) -> InMemDicomObject {
+        let mut step = InMemDicomObject::new_empty();
+        step.put_str(tags::MODALITY, VR::CS, modality);
+        step.put_str(tags::SCHEDULED_STATION_AE_TITLE, VR::AE, station);
+        step.put_str(tags::SCHEDULED_PROCEDURE_STEP_START_DATE, VR::DA, date);
+        step.put_str(tags::SCHEDULED_PROCEDURE_STEP_START_TIME, VR::TM, time);
+        step.put_str(tags::SCHEDULED_PROCEDURE_STEP_ID, VR::SH, "SPS1");
+        let mut item = InMemDicomObject::new_empty();
+        item.put_str(tags::SPECIFIC_CHARACTER_SET, VR::CS, "ISO_IR 192");
+        item.put_str(tags::PATIENT_NAME, VR::PN, name);
+        item.put_str(tags::PATIENT_ID, VR::LO, patient_id);
+        item.put_str(tags::ACCESSION_NUMBER, VR::SH, "ACC1");
+        item.put_str(tags::STUDY_INSTANCE_UID, VR::UI, "1.2.3.4");
+        item.put(sps(vec![step]));
+        item
+    }
+
+    fn query(keys: &[(Tag, VR, &str)], step_keys: Option<&[(Tag, VR, &str)]>) -> InMemDicomObject {
+        let mut identifier = InMemDicomObject::new_empty();
+        for (tag, vr, value) in keys {
+            identifier.put_str(*tag, *vr, *value);
+        }
+        if let Some(step_keys) = step_keys {
+            let mut step = InMemDicomObject::new_empty();
+            for (tag, vr, value) in step_keys {
+                step.put_str(*tag, *vr, *value);
+            }
+            identifier.put(sps(vec![step]));
+        }
+        identifier
+    }
+
+    fn matches(identifier: &InMemDicomObject, candidate: &InMemDicomObject) -> bool {
+        identifier_matches(identifier, candidate, &FindMatchOptions::default()).unwrap()
+    }
+
+    fn ct() -> InMemDicomObject {
+        worklist_item("DOE^JANE", "P1", "CT", "CT1", "20261114", "093000")
+    }
+
+    #[test]
+    fn universal_keys_match_everything() {
+        let identifier = query(
+            &[
+                (tags::PATIENT_NAME, VR::PN, ""),
+                (tags::PATIENT_ID, VR::LO, "*"),
+                (tags::REQUESTED_PROCEDURE_ID, VR::SH, ""),
+            ],
+            Some(&[
+                (tags::MODALITY, VR::CS, ""),
+                (tags::SCHEDULED_STATION_AE_TITLE, VR::AE, ""),
+            ]),
+        );
+        assert!(matches(&identifier, &ct()));
+        // An empty sequence (no items) is universal too.
+        let mut identifier = InMemDicomObject::new_empty();
+        identifier.put(sps(vec![]));
+        assert!(matches(&identifier, &InMemDicomObject::new_empty()));
+    }
+
+    #[test]
+    fn single_value_wildcard_and_case() {
+        let name = |value| query(&[(tags::PATIENT_NAME, VR::PN, value)], None);
+        assert!(matches(&name("DOE^JANE"), &ct()));
+        assert!(
+            matches(&name("doe^jane"), &ct()),
+            "PN is case-insensitive by default"
+        );
+        assert!(matches(&name("DOE*"), &ct()));
+        assert!(matches(&name("D?E^*"), &ct()));
+        assert!(!matches(&name("SMITH*"), &ct()));
+        assert!(!matches(&name("DOE"), &ct()), "no component-wise matching");
+        let strict = FindMatchOptions {
+            case_insensitive_person_names: false,
+            ..Default::default()
+        };
+        assert!(!identifier_matches(&name("doe^jane"), &ct(), &strict).unwrap());
+
+        let id = |value| query(&[(tags::PATIENT_ID, VR::LO, value)], None);
+        assert!(matches(&id("P1"), &ct()));
+        assert!(!matches(&id("p1"), &ct()), "LO is literal by default");
+        let fold = FindMatchOptions {
+            case_insensitive_text: true,
+            ..Default::default()
+        };
+        assert!(identifier_matches(&id("p1"), &ct(), &fold).unwrap());
+        assert!(matches(&id("P2\\P1"), &ct()), "a list means any of");
+        // A candidate without the attribute never matches a non-universal key.
+        let mut bare = ct();
+        bare.remove_element(tags::PATIENT_ID);
+        assert!(!matches(&id("P1"), &bare));
+        assert!(matches(&id(""), &bare));
+    }
+
+    #[test]
+    fn sequence_keys_are_anded_and_ae_is_case_sensitive() {
+        let step = |keys: &[(Tag, VR, &str)]| query(&[], Some(keys));
+        assert!(matches(&step(&[(tags::MODALITY, VR::CS, "CT")]), &ct()));
+        assert!(!matches(&step(&[(tags::MODALITY, VR::CS, "MR")]), &ct()));
+        assert!(matches(&step(&[(tags::MODALITY, VR::CS, "MR\\CT")]), &ct()));
+        assert!(matches(
+            &step(&[
+                (tags::MODALITY, VR::CS, "CT"),
+                (tags::SCHEDULED_STATION_AE_TITLE, VR::AE, "CT1")
+            ]),
+            &ct()
+        ));
+        assert!(!matches(
+            &step(&[
+                (tags::MODALITY, VR::CS, "CT"),
+                (tags::SCHEDULED_STATION_AE_TITLE, VR::AE, "CT2")
+            ]),
+            &ct()
+        ));
+        let fold = FindMatchOptions {
+            case_insensitive_text: true,
+            ..Default::default()
+        };
+        assert!(!identifier_matches(
+            &step(&[(tags::SCHEDULED_STATION_AE_TITLE, VR::AE, "ct1")]),
+            &ct(),
+            &fold
+        )
+        .unwrap());
+        // The candidate has no SPS sequence at all.
+        let mut bare = ct();
+        bare.remove_element(tags::SCHEDULED_PROCEDURE_STEP_SEQUENCE);
+        assert!(!matches(&step(&[(tags::MODALITY, VR::CS, "CT")]), &bare));
+        // Any one of several candidate items may match.
+        let mut two = ct();
+        let mut mr = InMemDicomObject::new_empty();
+        mr.put_str(tags::MODALITY, VR::CS, "MR");
+        let first = two
+            .get(tags::SCHEDULED_PROCEDURE_STEP_SEQUENCE)
+            .unwrap()
+            .items()
+            .unwrap()[0]
+            .clone();
+        two.put(sps(vec![mr, first]));
+        assert!(matches(&step(&[(tags::MODALITY, VR::CS, "CT")]), &two));
+    }
+
+    #[test]
+    fn date_and_time_ranges() {
+        let date = |value| {
+            query(
+                &[],
+                Some(&[(tags::SCHEDULED_PROCEDURE_STEP_START_DATE, VR::DA, value)]),
+            )
+        };
+        assert!(matches(&date("20261114"), &ct()));
+        assert!(matches(&date("20261101-20261130"), &ct()));
+        assert!(matches(&date("20261114-"), &ct()));
+        assert!(matches(&date("-20261114"), &ct()));
+        assert!(!matches(&date("20261115-"), &ct()));
+        assert!(!matches(&date("-20261113"), &ct()));
+        assert!(matches(&date("2026.11.14"), &ct()));
+        for bad in ["2026-11-14", "202611", "x-y", "-"] {
+            let error =
+                identifier_matches(&date(bad), &ct(), &FindMatchOptions::default()).unwrap_err();
+            assert_eq!(
+                error.key, "ScheduledProcedureStepSequence>ScheduledProcedureStepStartDate",
+                "{bad}"
+            );
+        }
+
+        let time = |value| {
+            query(
+                &[],
+                Some(&[(tags::SCHEDULED_PROCEDURE_STEP_START_TIME, VR::TM, value)]),
+            )
+        };
+        assert!(matches(&time("09-10"), &ct()));
+        assert!(matches(&time("0930"), &ct()));
+        assert!(matches(&time("093000-"), &ct()));
+        assert!(!matches(&time("10-"), &ct()));
+        assert!(!matches(&time("-0929"), &ct()));
+
+        // Both ranges: one date-time range. 20261114 0930 is after 20261113 2200 and before 20261114 1000.
+        let both = |d, t| {
+            query(
+                &[],
+                Some(&[
+                    (tags::SCHEDULED_PROCEDURE_STEP_START_DATE, VR::DA, d),
+                    (tags::SCHEDULED_PROCEDURE_STEP_START_TIME, VR::TM, t),
+                ]),
+            )
+        };
+        assert!(matches(&both("20261113-20261114", "2200-1000"), &ct()));
+        // Matched separately, 0930 would fail 2200-2300; as one range it is inside.
+        assert!(matches(&both("20261113-20261114", "2200-2300"), &ct()));
+        assert!(!matches(&both("20261113-20261114", "2200-0900"), &ct()));
+        assert!(matches(&both("20261114-", "0900-"), &ct()));
+        assert!(!matches(&both("20261114-", "0931-"), &ct()));
+        // Only the date is a range: matched independently.
+        assert!(matches(&both("20261114-", "0930"), &ct()));
+        // A candidate without the date never matches a date key.
+        let mut undated = ct();
+        undated.put(sps(vec![InMemDicomObject::new_empty()]));
+        assert!(!matches(&date("20261114"), &undated));
+        assert!(!matches(&both("20261113-20261114", "2200-1000"), &undated));
+    }
+
+    #[test]
+    fn uid_lists() {
+        let uid = |value| query(&[(tags::STUDY_INSTANCE_UID, VR::UI, value)], None);
+        assert!(matches(&uid("1.2.3.4"), &ct()));
+        assert!(matches(&uid("9.9\\1.2.3.4"), &ct()));
+        assert!(!matches(&uid("1.2.3"), &ct()));
+        assert!(!matches(&uid("1.2.3.*"), &ct()), "no wildcards on UIDs");
+    }
+
+    #[test]
+    fn pruning_returns_only_requested_keys() {
+        let identifier = query(
+            &[
+                (tags::PATIENT_NAME, VR::PN, ""),
+                (tags::PATIENT_SEX, VR::CS, ""),
+            ],
+            Some(&[
+                (tags::MODALITY, VR::CS, "CT"),
+                (tags::SCHEDULED_STATION_NAME, VR::SH, ""),
+            ]),
+        );
+        let pruned = prune_to_requested_keys(&identifier, &ct());
+        let keys: Vec<Tag> = pruned.iter().map(|e| e.tag()).collect();
+        assert_eq!(
+            keys,
+            vec![
+                tags::SPECIFIC_CHARACTER_SET,
+                tags::PATIENT_NAME,
+                tags::PATIENT_SEX,
+                tags::SCHEDULED_PROCEDURE_STEP_SEQUENCE
+            ]
+        );
+        assert_eq!(
+            pruned.get(tags::PATIENT_NAME).unwrap().to_str().unwrap(),
+            "DOE^JANE"
+        );
+        // Asked for, not in the item: present and empty (type 2).
+        assert_eq!(pruned.get(tags::PATIENT_SEX).unwrap().vr(), VR::CS);
+        assert_eq!(pruned.get(tags::PATIENT_SEX).unwrap().to_str().unwrap(), "");
+        let step = &pruned
+            .get(tags::SCHEDULED_PROCEDURE_STEP_SEQUENCE)
+            .unwrap()
+            .items()
+            .unwrap()[0];
+        let step_keys: Vec<Tag> = step.iter().map(|e| e.tag()).collect();
+        assert_eq!(
+            step_keys,
+            vec![tags::MODALITY, tags::SCHEDULED_STATION_NAME]
+        );
+
+        // A sequence asked for with no items comes back whole.
+        let mut whole = InMemDicomObject::new_empty();
+        whole.put(sps(vec![]));
+        let pruned = prune_to_requested_keys(&whole, &ct());
+        let step = &pruned
+            .get(tags::SCHEDULED_PROCEDURE_STEP_SEQUENCE)
+            .unwrap()
+            .items()
+            .unwrap()[0];
+        assert_eq!(step.len(), 5);
+    }
+
+    #[test]
+    fn key_paths_for_logs() {
+        let identifier = query(
+            &[
+                (tags::SPECIFIC_CHARACTER_SET, VR::CS, "ISO_IR 192"),
+                (tags::PATIENT_NAME, VR::PN, "DOE*"),
+            ],
+            Some(&[(tags::MODALITY, VR::CS, "CT")]),
+        );
+        assert_eq!(
+            find_query_key_paths(&identifier),
+            vec![
+                "PatientName",
+                "ScheduledProcedureStepSequence",
+                "ScheduledProcedureStepSequence>Modality"
+            ]
+        );
+    }
+
+    #[test]
+    fn json_round_trip_with_return_keys() {
+        let identifier = r#"{
+            "00100010": {"vr": "PN"},
+            "00100020": {"vr": "LO", "Value": ["P1"]},
+            "00400100": {"vr": "SQ", "Value": [{
+                "00080060": {"vr": "CS", "Value": ["CT"]},
+                "00400002": {"vr": "DA", "Value": ["20261114-20261115"]},
+                "00400001": {"vr": "AE"}
+            }]}
+        }"#;
+        let candidate = dataset_to_standard_json(&ct()).unwrap();
+        let other = dataset_to_standard_json(&worklist_item(
+            "ROE^RICHARD",
+            "P2",
+            "MR",
+            "MR1",
+            "20261114",
+            "100000",
+        ))
+        .unwrap();
+        let out = find_matches_json(
+            identifier,
+            &[candidate, other],
+            &FindMatchOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(out.len(), 1);
+        let value: serde_json::Value = serde_json::from_str(&out[0]).unwrap();
+        assert_eq!(value["00100010"]["Value"][0]["Alphabetic"], "DOE^JANE");
+        assert_eq!(value["00400100"]["Value"][0]["00400001"]["Value"][0], "CT1");
+        // Plain PS3.18 JSON: no file meta group, no Keyword/VM members.
+        let object = value.as_object().unwrap();
+        assert!(object.keys().all(|key| !key.starts_with("0002")), "{value}");
+        assert!(value["00100010"].get("Keyword").is_none(), "{value}");
+        assert!(
+            value.get("00080050").is_none(),
+            "AccessionNumber was not asked for"
+        );
+
+        let bad = r#"{"00400100": {"vr": "SQ", "Value": [{"00400002": {"vr": "DA", "Value": ["nope"]}}]}}"#;
+        assert!(matches!(
+            find_matches_json(
+                bad,
+                &[dataset_to_standard_json(&ct()).unwrap()],
+                &FindMatchOptions::default()
+            ),
+            Err(FindMatchJsonError::InvalidKey(_))
+        ));
+    }
+
+    #[test]
+    fn identifier_from_query_keys_nests_both_path_syntaxes() {
+        let keys: Vec<String> = [
+            "PatientName",
+            "PatientID=P1",
+            "ScheduledProcedureStepSequence>Modality=CT",
+            "(0040,0100)[0].(0040,0002)=20261114-",
+            "ScheduledProcedureStepSequence>ScheduledProtocolCodeSequence",
+        ]
+        .iter()
+        .map(|k| k.to_string())
+        .collect();
+        let identifier = identifier_from_query_keys(&keys).unwrap();
+        assert!(identifier
+            .get(tags::PATIENT_NAME)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            identifier.get(tags::PATIENT_ID).unwrap().to_str().unwrap(),
+            "P1"
+        );
+        let steps = identifier
+            .get(tags::SCHEDULED_PROCEDURE_STEP_SEQUENCE)
+            .unwrap()
+            .items()
+            .unwrap();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(
+            steps[0].get(tags::MODALITY).unwrap().to_str().unwrap(),
+            "CT"
+        );
+        assert_eq!(steps[0].get(tags::MODALITY).unwrap().vr(), VR::CS);
+        assert_eq!(
+            steps[0]
+                .get(tags::SCHEDULED_PROCEDURE_STEP_START_DATE)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "20261114-"
+        );
+        let protocol = steps[0]
+            .get(tags::SCHEDULED_PROTOCOL_CODE_SEQUENCE)
+            .unwrap();
+        assert_eq!(protocol.items().unwrap().len(), 0);
+        assert_eq!(
+            find_query_key_paths(&identifier),
+            find_query_key_paths(&identifier_from_query_keys(&keys).unwrap())
+        );
+
+        for bad in [
+            "PatientName>Modality",
+            "(0040,0100)[1].(0008,0060)",
+            "NotAKeyword",
+            "ScheduledProcedureStepSequence=CT",
+        ] {
+            assert!(
+                identifier_from_query_keys(&[bad.to_owned()]).is_err(),
+                "{bad}"
+            );
+        }
+    }
+}

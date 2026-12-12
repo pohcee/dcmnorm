@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use clap::{ArgAction, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use dcmnorm::dicom_io::{
-    echo_scu, find_scu, move_scu, start_scp, store_scu, DimseLogger, EchoScuOptions,
-    FindScuOptions, MoveScuOptions, MoveScuResult, QueryRetrieveLevel, ScpHandlers, ScpOptions,
-    StoreScuOptions, StoreScuResult,
+    echo_scu, find_scu, find_scu_dataset, identifier_from_query_keys, move_scu, start_scp,
+    store_scu, DimseLogger, EchoScuOptions, FindInformationModel, FindScuOptions, MoveScuOptions,
+    MoveScuResult, QueryRetrieveLevel, ScpHandlers, ScpOptions, StoreScuOptions, StoreScuResult,
 };
 use sha2::{Digest, Sha256};
 
@@ -99,8 +99,15 @@ struct FindscuArgs {
     common: ScuCommonArgs,
 
     /// Query key as KEY=VALUE (match) or bare KEY (return key, universal match). Repeatable.
+    /// With --worklist a key can reach into a sequence: ScheduledProcedureStepSequence>Modality=CT,
+    /// or dcmtk's (0040,0100)[0].(0008,0060)=CT.
     #[arg(short = 'k', long = "key", action = ArgAction::Append, value_name = "KEY[=VALUE]")]
     keys: Vec<String>,
+
+    /// Query a Modality Worklist (1.2.840.10008.5.1.4.31) instead of Study Root; each match prints as
+    /// standard DICOM JSON, sequences included
+    #[arg(short = 'W', long = "worklist")]
+    worklist: bool,
 
     /// Our advertised max PDU length
     #[arg(long = "max-pdu", default_value_t = DEFAULT_SCU_MAX_PDU)]
@@ -369,8 +376,6 @@ fn parse_query_keys(keys: &[String]) -> HashMap<String, String> {
 
 fn run_findscu(args: FindscuArgs) -> Result<(), Box<dyn std::error::Error>> {
     let common = args.common;
-    let query = parse_query_keys(&args.keys);
-
     let options = FindScuOptions {
         calling_ae_title: common.calling_ae,
         called_ae_title: common.called_ae,
@@ -380,7 +385,17 @@ fn run_findscu(args: FindscuArgs) -> Result<(), Box<dyn std::error::Error>> {
         cancel: None,
     };
 
-    let matches = find_scu(&common.destination, &query, options)?;
+    let matches = if args.worklist {
+        let identifier = identifier_from_query_keys(&args.keys)?;
+        find_scu_dataset(
+            &common.destination,
+            &identifier,
+            FindInformationModel::ModalityWorklist,
+            options,
+        )?
+    } else {
+        find_scu(&common.destination, &parse_query_keys(&args.keys), options)?
+    };
     for json in &matches {
         println!("{json}");
     }

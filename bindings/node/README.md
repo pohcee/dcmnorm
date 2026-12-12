@@ -207,6 +207,29 @@ const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO,
   channel's own 8-bit (0-255) samples with the bin range defaulted to the full 0-255 domain
   rather than each channel's own min/max.
 
+### Modality Worklist
+
+`startDicomServer` answers Modality Worklist C-FIND when given its two trailing arguments,
+`onFindDataset` and `datasetFindSopClasses` (default: Modality Worklist only). `onFindDataset`
+gets the request with its whole Identifier as standard DICOM JSON, sequences included, and
+resolves the matches. `findMatches` does the PS3.4 C.2.2.2 matching and pruning for you over
+records you keep as standard DICOM JSON:
+
+```js
+const server = dcmnorm.startDicomServer(104, cacheDir, "MY-SCP", null, null,
+  onFind, onMove, onAssociationComplete, onLog,
+  async (err, requestJson) => {
+    const { callingAeTitle, identifier } = JSON.parse(requestJson);
+    const items = await loadWorklistItemsFor(callingAeTitle); // standard DICOM JSON strings
+    const matches = dcmnorm.findMatches(JSON.stringify(identifier), items);
+    return JSON.stringify({ status: 0, matches: matches.map((m) => JSON.parse(m)) });
+    // or: JSON.stringify({ status: 0xC000, errorComment: "worklist unavailable" })
+  });
+```
+
+`findScu(destination, {}, { informationModel: "worklist", identifierJson })` queries a worklist
+(nested keys go in `identifierJson`) and resolves each item as standard DICOM JSON.
+
 ### MPR (Multiplanar Reformation)
 
 - `buildVolume(filePaths: string[]): Promise<DicomVolumeHandle>` — reads and decodes every slice
