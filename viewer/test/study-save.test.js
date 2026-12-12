@@ -111,7 +111,7 @@ async function viewer(opts = {}) {
   if (opts.preload) await source.addObjects(opts.preload); // objects already in the study when it opens
   const patch = opts.patch || ((m) => m);
   const read = async () => patch((await source.wsRequest("studies.metadata", { studyInstanceUID: F.STUDY_A1 })).metadata);
-  const doc = new EventTarget();
+  const doc = opts.doc || new EventTarget();
   const md = await read();
   const entry = { metadata: md, loadPromise: Promise.resolve({ metadata: md }) };
   const store = new Measurements.MeasurementStore();
@@ -1086,5 +1086,30 @@ test("keyImages part: a stored title outside the Key images menu is no change", 
   await storeKos(v, { user: "Ana", refs: [{ sop: sop.ct1 }], at: "2026-12-12T09:00:00Z", title: { value: "113099", scheme: "DCM", meaning: "Other" } });
   assert.deepEqual(kiSops(KI.items()), [sop.ct1]);
   assert.equal(v.SS.state().dirty.keyImages, false);
+  v.close();
+});
+
+test("the Downloaded note goes when the downloaded files turn up in the study", async () => {
+  const ser = SER();
+  const sop = SOP();
+  const v1 = await viewer({ sink: fakeSink({ kind: "download" }) });
+  v1.add({ id: "a", sop: sop.ct1, series: ser.ct });
+  await v1.SS.save();
+  const draft = v1.sink.draft;
+  const files = v1.sink.calls[0].objects;
+  v1.close();
+
+  const els = {};
+  const element = () => Object.assign(new EventTarget(), { hidden: false, textContent: "", classList: { toggle() {} }, setAttribute() {}, addEventListener() {}, removeEventListener() {}, contains: () => false });
+  for (const id of ["dv-save-group", "dv-btn-save", "dv-save-badge", "dv-save-name", "dv-save-download", "dv-save-note"]) els[id] = element();
+  const doc = Object.assign(new EventTarget(), { getElementById: (id) => els[id] || null });
+  const v = await viewer({ sink: fakeSink({ draft: JSON.parse(JSON.stringify(draft)) }), doc });
+  await tick(20);
+  assert.equal(els["dv-save-note"].hidden, false);
+  await v.source.addObjects(files);
+  await v.studyStore.reloadStudyMetadata();
+  await tick(30);
+  assert.equal(v.SS.state().downloaded, false);
+  assert.equal(els["dv-save-note"].hidden, true);
   v.close();
 });

@@ -638,6 +638,7 @@
           return d.savable || d.unsavable;
         })) {
           c.downloaded = false;
+          notify(); // the "Downloaded" note goes
           return finishDraft(c);
         }
         return undefined;

@@ -300,3 +300,82 @@ test.describe("write path: Save", () => {
     expect(await opfsFiles(page, FOLDER)).toEqual([]);
   });
 });
+
+// Files picked without a folder open through a FileListProvider with no handle, so the page's sink is a DownloadSink: Save
+// downloads a zip, and the zip re-opens together with the source files (the FileListProvider reads an archive among the picks).
+test.describe("write path: DownloadSink", () => {
+  const koThumbs = (page) => page.locator(".thumb-item .thumb-modality", { hasText: /^KO$/ });
+  const sourceFiles = () => {
+    const out = [];
+    const walk = (dir) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (e.isDirectory()) walk(path.join(dir, e.name));
+        else out.push(path.join(dir, e.name));
+      }
+    };
+    walk(path.join(tmp, FOLDER));
+    return out;
+  };
+  async function openPicked(page, files) {
+    await page.goto(`${WEB()}/${process.env.DV_UITEST_PAGE}`);
+    await page.locator("#local-input-files").setInputFiles(files);
+    await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
+    await expect(page.locator(".thumb-item").first()).toBeVisible({ timeout: 30000 });
+  }
+  const markKeyImage = async (page) => {
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await page.keyboard.press("k");
+  };
+
+  test("files picked without a folder save as a download and re-open together", async ({ page, consoleErrors }) => {
+    consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|video \(1\.2\.840\.10008\.1\.2\.4\.100\)/);
+    await page.addInitScript(() => window.localStorage.setItem("dv-identity-name", "Ana"));
+    const files = sourceFiles();
+    await openPicked(page, files);
+    expect(await page.evaluate(() => DcmnormViewer.sink().kind)).toBe("download");
+
+    const prBefore = await prThumbs(page).count();
+    const koBefore = await koThumbs(page).count();
+    await addLength(page);
+    await markKeyImage(page);
+    await expect(badge(page)).toHaveText("2");
+    const downloading = page.waitForEvent("download");
+    await saveButton(page).click();
+    const download = await downloading;
+    expect(download.suggestedFilename()).toMatch(/^dcmnorm-viewer-\d{8}-\d{6}\.zip$/); // download name is safe
+    const zipPath = path.join(tmp, "saved.zip");
+    await download.saveAs(zipPath);
+    const names = new Set(fs.readFileSync(zipPath).toString("latin1").match(/dcmnorm-viewer\/[0-9.]+\/[0-9.]+\.dcm/g));
+    expect(names.size).toBe(2);
+
+    await expect(page.locator("#status-text")).toContainText("Downloaded 2 objects");
+    await expect(prThumbs(page)).toHaveCount(prBefore + 1); // without a reload
+    await expect(koThumbs(page)).toHaveCount(koBefore + 1);
+    expect(await page.evaluate(() => DVStudySave.state().downloaded)).toBe(true);
+    await expect(page.locator("#dv-save-note")).toContainText("Downloaded");
+    await expect(page.locator("#dv-save-note")).toContainText("add the files to the study folder");
+    await page.evaluate(() => DVStudySave.flushDraft());
+
+    // Re-opened without the zip: the draft was kept, so the work is still unsaved.
+    await page.reload();
+    await openPicked(page, files);
+    await expect(badge(page)).not.toHaveText("");
+    expect(Number(await badge(page).textContent())).toBeGreaterThan(0);
+    await page.evaluate(() => DVStudySave.flushDraft());
+
+    // Re-opened with the zip among the picks: the downloaded objects are part of the study and the draft clears.
+    await page.reload();
+    await openPicked(page, [...files, zipPath]);
+    await openFindings(page);
+    const rows = page.locator("#findings-measurements .fm-row");
+    await expect(rows).toHaveCount(1);
+    await expect(rows.locator("button.fm-del")).toHaveCount(1); // own: editable
+    await expect(page.locator("#findings-measurements .fm-owner")).toHaveCount(0);
+    await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(1);
+    await expect(page.locator("#key-images-strip .kis-tile.is-stored")).toHaveCount(1);
+    await expect(badge(page)).toHaveText("");
+    expect(await dirtyTotal(page)).toBe(0);
+    expect(await page.evaluate(() => DVStudySave.state().downloaded)).toBe(false);
+    await expect(page.locator("#dv-save-note")).toBeHidden();
+  });
+});
