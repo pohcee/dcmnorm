@@ -164,6 +164,7 @@ test.describe("write path: Save", () => {
     await expect(page.locator("#dv-save-name")).toHaveText("Saving as Ana · Change…");
     await expect(page.locator("#dv-save-download")).toBeHidden();
     await page.locator("#dv-save-name").click();
+    await expect(page.locator("#dv-identity-name")).toHaveValue("Ana"); // the current name is prefilled
     await page.locator("#dv-identity-name").fill("Bo");
     await page.locator("#dv-identity-save").click();
     await expect(page.locator("#dv-identity-modal")).toBeHidden();
@@ -178,7 +179,7 @@ test.describe("write path: Save", () => {
     await expect(page.locator("#dv-save-name")).toHaveText("Saving as Bo · Change…");
   });
 
-  test("a save keeps the series on screen selected", async ({ page, consoleErrors }) => {
+  test("the selection is unchanged after a save", async ({ page, consoleErrors }) => {
     await open(page, consoleErrors);
     await startOnOpfs(page, FOLDER);
     // The last image series (by the panel's order) is the one on screen.
@@ -217,5 +218,9 @@ test.describe("write path: Save", () => {
     await expect(page.locator("#status-text")).toContainText("Downloaded 1 object");
     await expect(page.locator("#dv-save-note")).toContainText("Downloaded");
     await expect(page.locator("#dv-save-note")).toContainText("add the files to the study folder");
+    await page.locator("#dv-save-toggle").click();
+    await expect(page.locator("#dv-save-download")).toBeHidden(); // the fallback is used up
+    await expect(page.locator("#dv-save-toggle")).toHaveAttribute("aria-expanded", "true");
+    await expect(page.locator("#dv-save-name")).toHaveAttribute("role", "menuitem");
   });
 });

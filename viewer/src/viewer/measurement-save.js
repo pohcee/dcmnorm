@@ -461,12 +461,15 @@
   }
 
   // The server's answer: which record is in which GSPS (an edited or deleted one is in none).
-  function applyStored(map) {
+  // `owner` (lower-case user key), when given, is stamped on every record now in a GSPS: whose it is outlives a later edit.
+  function applyStored(map, owner) {
     const s = store();
     if (!s) return;
+    const who = String(owner || "").toLowerCase();
     for (const r of ownRecords()) {
       const sop = (map && map[r.id]) || null;
       if ((r.gsps || null) !== sop) s.update(r.id, { gsps: sop }, { silent: true });
+      if (sop && who && r.owner !== who) s.update(r.id, { owner: who }, { silent: true });
     }
     repaint();
   }

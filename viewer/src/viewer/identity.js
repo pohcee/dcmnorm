@@ -1,7 +1,7 @@
 // Who the user is, for what the viewer writes (spec section 5.4 "identity"): a plugin { current() } returning
 // { name, id? } | null, or a Promise of that. Without a host's plugin the viewer keeps a name in localStorage.
 //   DVIdentity.local(storage)              -> { current(), set(name), clear() }, key "dv-identity-name"
-//   DVIdentity.ensure(identity, { doc })   -> Promise<{ name, id?, key }>: the current identity, else #dv-identity-modal asks
+//   DVIdentity.ensure(identity, { doc, prefill? }) -> Promise<{ name, id?, key }>: the current identity, else #dv-identity-modal asks
 //                                             for a name (trimmed, at most 64 characters; Save and Cancel); Cancel rejects
 //                                             with an AbortError. key = (id || name).toLowerCase(): the `by` / marker `user`.
 //   DVIdentity.forSession()                -> the host's identity plugin when DcmnormViewer.can("identity"), else the local one
@@ -82,7 +82,7 @@
     return function () { modal.removeEventListener("keydown", key); };
   }
 
-  function ask(doc) {
+  function ask(doc, prefill) {
     var modal = doc && doc.getElementById("dv-identity-modal");
     var input = doc && doc.getElementById("dv-identity-name");
     var save = doc && doc.getElementById("dv-identity-save");
@@ -113,7 +113,7 @@
       save.addEventListener("click", onSave);
       cancel.addEventListener("click", onCancel);
       input.addEventListener("keydown", onKey);
-      input.value = "";
+      input.value = clean(prefill);
       stopWatching = onDismissed(modal, onCancel);
       setShown(modal, true);
       if (typeof input.focus === "function") input.focus();
@@ -128,7 +128,7 @@
       })
       .then(function (who) {
         if (who && who.name) return withKey(who);
-        return ask(doc).then(function (given) {
+        return ask(doc, options && options.prefill).then(function (given) {
           if (identity && typeof identity.set === "function") identity.set(given.name);
           return withKey(given);
         });

@@ -41,11 +41,11 @@
         <button type="button" class="btn btn-default btn-sm" id="dv-btn-save" title="Save your work to the study">
           <span class="glyphicon glyphicon-floppy-disk"></span> Save <span class="badge" id="dv-save-badge"></span>
         </button>
-        <button type="button" class="btn btn-default btn-sm dropdown-toggle" data-toggle="dropdown" id="dv-save-toggle"
+        <button type="button" class="btn btn-default btn-sm dropdown-toggle" data-toggle="dropdown" id="dv-save-toggle" aria-haspopup="true" aria-expanded="false"
           aria-label="Save options" title="Save options"><span class="caret"></span></button>
         <ul class="dropdown-menu dropdown-menu-right" role="menu" id="dv-save-menu">
-          <li><a href="#" id="dv-save-name">Set your name&hellip;</a></li>
-          <li><a href="#" id="dv-save-download" hidden>Download instead</a></li>
+          <li role="presentation"><a href="#" role="menuitem" id="dv-save-name">Set your name&hellip;</a></li>
+          <li role="presentation"><a href="#" role="menuitem" id="dv-save-download" hidden>Download instead</a></li>
         </ul>
       </div>
       <button type="button" class="btn btn-default btn-sm" id="local-btn-open" hidden title="Close these files and open others">
@@ -735,7 +735,7 @@
       <span id="local-files-status" class="label label-warning" hidden></span>
     </div>
     <div class="status-right">
-      <span class="status-text" id="status-text"></span>
+      <span class="status-text" id="status-text" aria-live="polite"></span>
       <div class="cache-progress-shell" id="cache-progress-shell">
         <button type="button" class="cache-progress-trigger" id="cache-progress-trigger"
           aria-label="Show cache progress details">

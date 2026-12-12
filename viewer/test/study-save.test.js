@@ -821,3 +821,29 @@ test("a hydrate that finishes after the user became known claims that user's rec
   assert.equal(v.SS.state().dirty.measurements, 0);
   v.close();
 });
+
+test("a record saved this session, then edited, is still its saver's after a name change", async () => {
+  const ser = SER();
+  const sop = SOP();
+  const identity = { n: "Bob", current() { return { name: this.n }; }, set(n) { this.n = n; } };
+  const identityApi = {
+    ensure: async (idn) => {
+      if (idn.current() == null) idn.set("Ana"); // the menu's Change
+      const who = identity.current();
+      return { name: who.name, key: who.name.toLowerCase() };
+    },
+  };
+  const v = await viewer({ identity, identityApi });
+  v.add({ id: "e", sop: sop.ct1, series: ser.ct });
+  await v.SS.save();
+  v.store.update("e", { points: [[2, 2], [8, 8]] }); // an edit clears gsps
+  assert.equal(v.record("e").gsps, null);
+  await v.SS.changeName();
+  assert.equal(v.record("e").readOnly, true);
+  assert.equal(v.record("e").owner, "bob");
+  assert.equal(v.SS.state().dirty.measurements, 0, "not in Ana's plan");
+  const calls = v.sink.calls.length;
+  await v.SS.save();
+  assert.equal(v.sink.calls.length, calls, "nothing saved as Ana");
+  v.close();
+});

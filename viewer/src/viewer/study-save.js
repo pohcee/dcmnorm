@@ -283,7 +283,7 @@
                 else if (seriesStored.has(m.series)) map[id] = null;
               }
             }
-            MS.applyStored(map);
+            MS.applyStored(map, c.user);
           },
         };
       },
@@ -771,9 +771,17 @@
   async function changeName() {
     const c = ctx;
     if (!c || !c.identity || typeof c.identity.set !== "function") return null;
+    if (c.saving) return null; // the save about to mark records stored must finish first
     let who;
+    let prefill = "";
     try {
-      who = await identityApi().ensure({ current: () => null, set: (name) => c.identity.set(name) }, { doc: root.document });
+      const now = await c.identity.current();
+      prefill = now && now.name ? String(now.name) : "";
+    } catch (error) {
+      prefill = "";
+    }
+    try {
+      who = await identityApi().ensure({ current: () => null, set: (name) => c.identity.set(name) }, { doc: root.document, prefill });
     } catch (error) {
       if (error && error.name === "AbortError") return null;
       c.lastError = { kind: "identity", error };
@@ -816,7 +824,10 @@
       const st = state();
       const total = st.dirty.measurements + (st.dirty.keyImages ? 1 : 0) + (st.dirty.report ? 1 : 0);
       if (badge) badge.textContent = total ? String(total) : "";
-      button.disabled = st.saving;
+      // aria-disabled, not disabled: a focused button keeps its focus through a save.
+      button.setAttribute("aria-disabled", st.saving ? "true" : "false");
+      button.classList.toggle("disabled", st.saving);
+      for (const item of [nameItem, downloadItem]) if (item) item.classList.toggle("disabled", st.saving);
       button.title = st.saving ? "Saving..." : total ? `Save ${plural(total, "change")} to the study` : "Save your work to the study";
       setHidden(downloadItem, !st.downloadFallback);
       if (note) {
@@ -831,7 +842,7 @@
           if (mine !== token || ctx !== c || !nameItem) return;
           const name = who && who.name ? String(who.name) : "";
           nameItem.textContent = name ? (canRename() ? `Saving as ${name} \u00b7 Change\u2026` : `Saving as ${name}`) : "Set your name\u2026";
-          nameItem.setAttribute("aria-disabled", name && !canRename() ? "true" : "false");
+          nameItem.setAttribute("aria-disabled", (name && !canRename()) || ctx.saving ? "true" : "false");
         })
         .catch(() => {});
     }
@@ -847,13 +858,13 @@
       on.push(() => el.removeEventListener("click", handler));
     };
     listen(button, () => {
-      save();
+      if (!c.saving) save();
     });
     listen(nameItem, () => {
-      if (canRename()) changeName();
+      if (canRename() && !c.saving) changeName();
     });
     listen(downloadItem, () => {
-      downloadInstead().then(notify, notify);
+      if (!c.saving) downloadInstead().then(notify, notify);
     });
     listen(get("dv-save-toggle"), () => refresh());
     return {
