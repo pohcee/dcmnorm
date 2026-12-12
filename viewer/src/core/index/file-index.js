@@ -1,21 +1,26 @@
 // The local viewer's index pass (docs/local-viewer.md section 2 "Index pass"): what a set of local files holds, by
 // patient > study > series, with each instance's flat metadata (the rows render-server feeds buildStudyMetadata).
 //
-// - Candidates come from the import engine's sources (scan.js `collect`): a FileSystemDirectoryHandle, a File[] (paths from
-//   webkitRelativePath), or one .zip / .tar / .tgz; archive entries that need decompressing are spooled IN MEMORY (no OPFS,
-//   no IndexedDB: local mode keeps no copy of study data).
+// - Candidates come from a StudyFileProvider (spec section 5.1, src/core/providers/): its list() and a WorkerReadable per
+//   file. What a host opens is its own provider; a FileSystemDirectoryHandle, a File[] (paths from webkitRelativePath) or
+//   one .zip / .tar / .tgz is wrapped in the built-in one (providerFor), whose archive entries are spooled IN MEMORY (no
+//   OPFS, no IndexedDB: the viewer keeps no copy of study data).
 // - A DICOMDIR is read first, but only as a listing: every file's own header is parsed (DICOMDIRs are often incomplete), and
 //   what it lists that isn't there / what it doesn't list is only counted.
 // - Non-DICOM (viewer programs, autorun, readme...) is skipped silently, counted by kind. A DICOM file that can't be read
 //   (cut short, unparseable, too large to read whole) is listed in `unreadable` by path; the rest opens.
 // - readFileHeader is the per-file step. It needs a synchronous random-access reader, so in the browser it runs in the
-//   decode workers (decode-worker.js, FileReaderSync); under Node the tests call it in-process.
+//   decode workers (src/core/decode/decode-worker.js, toSyncSource over the WorkerReadable); under Node the tests call it
+//   in-process.
 //
 // No path or value leaves the page: this runs over local files only.
 
 import * as D from "../import/dicom.js";
 import * as S from "../import/sources.js";
-import { collect, metaTransferSyntax, normPath, MEDIA_STORAGE_DIRECTORY } from "../import/scan.js";
+import { metaTransferSyntax, normPath, MEDIA_STORAGE_DIRECTORY } from "../import/scan.js";
+import { providerFor, memorySpool } from "../providers/index.js";
+
+export { memorySpool };
 
 export const DEFAULT_MAX_IN_MEMORY_BYTES = 1024 ** 3;
 const META_PEEK_BYTES = 4096;
@@ -51,23 +56,25 @@ function dicomdirResult(base, item, source, wasm) {
 }
 
 /**
- * One file's header: `{id, path, kind, ...}`, kind
+ * One file's header (item: {id, path, readable: WorkerReadable}): `{id, path, kind, ...}`, kind
  *   "dicom"      {size, facts, metadata}   metadata: dcmnorm's flat readJson of the file (header read only; Pixel Data as the
  *                                           BulkDataURI readJson gives it)
  *   "dicomdir"   {listed: [normalized paths]}
  *   "skipped"    {skip: kind}               not DICOM (sources.js kindOf)
  *   "unreadable" {reason}                   truncated | unparseable | too_big | missing_uids | unreadable
- * env: {wasm (loaded dcmnorm-wasm), syncSource(blob) -> {size, read(offset, length)}, readWhole(blob) -> Uint8Array}.
+ * env: {wasm (loaded dcmnorm-wasm), syncSource(readable) -> {size, read(offset, length)}, readWhole(readable) -> Uint8Array}.
  */
 export function readFileHeader(item, env, { maxInMemoryBytes = DEFAULT_MAX_IN_MEMORY_BYTES } = {}) {
-  const { id, path, blob } = item;
+  const { id, path, readable } = item;
   const base = { id, path };
   const unreadable = (reason) => ({ ...base, kind: "unreadable", reason });
   let source;
   let head;
+  let size;
   try {
-    source = env.syncSource(blob);
-    head = toBytes(source.read(0, Math.min(META_PEEK_BYTES, blob.size)));
+    source = env.syncSource(readable);
+    size = source.size;
+    head = toBytes(source.read(0, Math.min(META_PEEK_BYTES, size)));
   } catch {
     return unreadable("unreadable");
   }
@@ -76,7 +83,7 @@ export function readFileHeader(item, env, { maxInMemoryBytes = DEFAULT_MAX_IN_ME
   if (!sniffed) return { ...base, kind: "skipped", skip: S.kindOf(path) };
   // dcmnorm reads a deflated file, or one without File Meta, in full.
   const deflated = sniffed === "part10" && metaTransferSyntax(head) === D.DEFLATED;
-  if ((sniffed === "raw" || deflated) && blob.size > maxInMemoryBytes) return unreadable("too_big");
+  if ((sniffed === "raw" || deflated) && size > maxInMemoryBytes) return unreadable("too_big");
   let doc;
   try {
     doc = D.readHeader(source, env.wasm);
@@ -94,7 +101,7 @@ export function readFileHeader(item, env, { maxInMemoryBytes = DEFAULT_MAX_IN_ME
   if (pixel && pixel.value && typeof pixel.value === "object" && Number.isFinite(pixel.value.offset)) {
     const { offset, length } = pixel.value;
     if (length >= 0) {
-      if (offset + length > blob.size) return unreadable("truncated");
+      if (offset + length > size) return unreadable("truncated");
       pixelRef = { offset, length };
     } else {
       const complete = encapsulatedComplete(source, offset);
@@ -111,8 +118,8 @@ export function readFileHeader(item, env, { maxInMemoryBytes = DEFAULT_MAX_IN_ME
       if (pixelRef) metadata.PixelData = { BulkDataURI: `?offset=${pixelRef.offset}&length=${pixelRef.length}` };
     } else {
       // No Pixel Data (a PDF, an SR), deflated, or no File Meta: read whole.
-      if (blob.size > maxInMemoryBytes) return unreadable("too_big");
-      metadata = JSON.parse(env.wasm.readJson(toBytes(env.readWhole(blob))));
+      if (size > maxInMemoryBytes) return unreadable("too_big");
+      metadata = JSON.parse(env.wasm.readJson(toBytes(env.readWhole(readable))));
       // A deflated file's Pixel Data comes inline: not kept in the metadata (the viewer never reads it).
       const inline = metadata.PixelData && metadata.PixelData.InlineBinary;
       if (typeof inline === "string" && inline.length > MAX_INLINE_PIXEL_DATA_CHARS) delete metadata.PixelData;
@@ -124,7 +131,7 @@ export function readFileHeader(item, env, { maxInMemoryBytes = DEFAULT_MAX_IN_ME
   return {
     ...base,
     kind: "dicom",
-    size: blob.size,
+    size,
     facts: { study, series, sop, sopClass, modality, patientId, patientName, issuer, birthDate, studyDate, studyTime, studyDescription, frames, ts },
     metadata,
   };
@@ -141,58 +148,51 @@ function counter() {
   };
 }
 
-/** The import engine's spool, in memory: archive entries become Blobs (local mode writes nothing to disk). */
-export function memorySpool() {
-  return {
-    writer: async () => {
-      const parts = [];
-      return {
-        write: (bytes) => parts.push(Uint8Array.from(bytes)),
-        close: async () => new Blob(parts),
-        abort: async () => {
-          parts.length = 0;
-        },
-      };
-    },
-  };
-}
-
 /**
- * Indexes `input` (FileSystemDirectoryHandle | File[] | one archive File). opts:
+ * Indexes `input`: a StudyFileProvider, or what providerFor wraps (FileSystemDirectoryHandle | File[] | one archive File).
+ * opts:
  *   readHeaders(items) -> Promise<readFileHeader results>   (the decode pool; the tests run it in-process)
- *   spool        archive entry spool (default memorySpool())
+ *   spool        archive entry spool for a wrapped input (default memorySpool())
  *   paths        a dropped folder's paths, parallel to a File[]
+ *   signal       AbortSignal, passed to provider.list
  *   progress(event)
  * Returns {patients: [{patientKey, name, id, issuer, birthDate, studies: [studyUid]}], studies: Map(studyUid -> {studyUid,
- * patientKey, facts, modalities, instances: [{id, path, blob, size, sop, series, frames, ts, metadata}]}), files: Map(id ->
- * blob), unreadable: [{path, reason}], skipped: {byKind}, warnings: [{code, count}], dicomdir: null | {listed, missing,
- * unlisted}}.
+ * patientKey, facts, modalities, instances: [{id, path, readable, size, sop, series, frames, ts, metadata}]}), files:
+ * Map(id -> readable), unreadable: [{path, reason}], skipped: {byKind}, warnings: [{code, count}], dicomdir: null |
+ * {listed, missing, unlisted}}.
  */
 export async function indexFiles(input, opts = {}) {
   const progress = opts.progress || (() => {});
   const skipped = counter();
   const warn = counter();
-  const { items: candidates } = await collect({ source: input, paths: opts.paths }, { spool: opts.spool || memorySpool(), progress }, skipped, warn);
+  const provider = providerFor(input, { paths: opts.paths, spool: opts.spool });
   const items = [];
-  for (const candidate of candidates) {
+  let listed = 0;
+  for await (const entry of provider.list(opts.signal, { progress })) {
+    listed += 1;
+    if (listed % 200 === 0) progress({ phase: "list", files: listed });
     try {
-      const blob = candidate.blob || (await candidate.handle.getFile());
-      items.push({ id: String(items.length), path: candidate.path, blob });
+      const readable = await provider.readable(entry.id);
+      items.push({ id: String(items.length), path: entry.path, readable });
     } catch {
       warn.add("unreadable");
     }
   }
+  // What the built-in providers skipped while listing (a host's provider has no notes).
+  const notes = provider.notes || {};
+  for (const [kind, n] of Object.entries(notes.skipped || {})) skipped.add(kind, n);
+  for (const [code, n] of Object.entries(notes.warnings || {})) warn.add(code, n);
 
   // DICOMDIR first: its listing orders the rest (listed files first), nothing more.
   const isDir = (item) => S.isDicomdirName(item.path);
   const dirResults = await opts.readHeaders(items.filter(isDir));
-  const listed = new Set(dirResults.flatMap((r) => r.listed || []));
+  const inDicomdir = new Set(dirResults.flatMap((r) => r.listed || []));
   const rest = items.filter((item) => !isDir(item));
-  rest.sort((a, b) => Number(!listed.has(normPath(a.path))) - Number(!listed.has(normPath(b.path))));
+  rest.sort((a, b) => Number(!inDicomdir.has(normPath(a.path))) - Number(!inDicomdir.has(normPath(b.path))));
   progress({ phase: "index", done: 0, total: rest.length });
   const results = [...dirResults, ...(await opts.readHeaders(rest))];
 
-  const files = new Map(items.map((item) => [item.id, item.blob]));
+  const files = new Map(items.map((item) => [item.id, item.readable]));
   const studies = new Map();
   const patients = new Map();
   const sops = new Set();
@@ -238,7 +238,7 @@ export async function indexFiles(input, opts = {}) {
       patient.studies.push(f.study);
     }
     if (f.modality && !study.modalities.has(f.modality)) study.modalities.add(f.modality);
-    study.instances.push({ id: r.id, path: r.path, blob: files.get(r.id), size: r.size, sop: f.sop, series: f.series, frames: f.frames, ts: f.ts, metadata: r.metadata });
+    study.instances.push({ id: r.id, path: r.path, readable: files.get(r.id), size: r.size, sop: f.sop, series: f.series, frames: f.frames, ts: f.ts, metadata: r.metadata });
   }
 
   const byDate = (a, b) => (studies.get(b).facts.studyDate || "").localeCompare(studies.get(a).facts.studyDate || "") || (a < b ? -1 : 1);
@@ -250,9 +250,9 @@ export async function indexFiles(input, opts = {}) {
   if (dicomdirs) {
     const present = new Set(seenPaths);
     dicomdir = {
-      listed: listed.size,
-      missing: [...listed].filter((p) => !present.has(p)).length,
-      unlisted: seenPaths.filter((p) => !listed.has(p)).length,
+      listed: inDicomdir.size,
+      missing: [...inDicomdir].filter((p) => !present.has(p)).length,
+      unlisted: seenPaths.filter((p) => !inDicomdir.has(p)).length,
     };
   }
   progress({ phase: "index", done: rest.length, total: rest.length });

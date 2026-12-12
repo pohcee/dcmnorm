@@ -4,8 +4,9 @@
 // so this file holds no rendering rule. Pixels come from dcmnorm's texture export only (no JS texture packing).
 //
 // Protocol (decode-pool.js): {op: "init", wasmModuleUrl?, wasmModule?} first (no answer; a failure fails every later job), then
-// {id, op, ...} -> {id, ok, result | error: {code, message}}. A file is {id, blob, size, frames}.
-//   header        {items: [{id, path, blob}], maxInMemoryBytes}       -> file-index.js readFileHeader results
+// {id, op, ...} -> {id, ok, result | error: {code, message}}. A file is {id, readable, size, frames}, `readable` a
+// WorkerReadable (spec section 5.1, src/core/providers/worker-readable.js).
+//   header        {items: [{id, path, readable}], maxInMemoryBytes}   -> file-index.js readFileHeader results
 //   frameTexture  {file, frameIndex, color, targetMaxDim?, window, compression} -> {texture, dataBytes}
 //   stackTexture  {sources: [{file, frameIndices?}], color, window, compression} -> {texture, dataBytes}
 //   volumeTexture {files, targetMaxDim?, window, compression}          -> {texture, dataBytes}
@@ -15,6 +16,7 @@
 // createDecodeHandler is also what the Node tests run in-process (createInProcessWorker), over the same code.
 
 import { readFileHeader } from "../index/file-index.js";
+import { toSyncSource, readAll, openReadable, closeReadable } from "../providers/worker-readable.js";
 
 // The one place the worker's dcmnorm-wasm is named: a bump is this line (or `wasmModuleUrl` in the init message).
 export const DCMNORM_WASM_MODULE = "../../../app/vendor/dcmnorm-wasm/dcmnorm_wasm.js";
@@ -80,7 +82,8 @@ function textureValues(exported) {
 }
 
 /**
- * The worker's logic. env: {wasm (loaded dcmnorm-wasm), syncSource(blob) -> {size, read}, readWhole(blob) -> Uint8Array}.
+ * The worker's logic. env: {wasm (loaded dcmnorm-wasm), syncSource(readable) -> {size, read}, readWhole(readable) ->
+ * Uint8Array}.
  * Returns {handle(op, msg) -> Promise<{result, transfer?}>, cachedBytes}.
  */
 export function createDecodeHandler(env) {
@@ -95,7 +98,7 @@ export function createDecodeHandler(env) {
       cache.set(file.id, hit);
       return hit;
     }
-    const bytes = env.readWhole(file.blob);
+    const bytes = env.readWhole(file.readable);
     if ((file.frames || 1) > 1 && bytes.length <= FILE_CACHE_FILE_MAX_BYTES) {
       cache.set(file.id, bytes);
       cachedBytes += bytes.length;
@@ -110,7 +113,7 @@ export function createDecodeHandler(env) {
 
   // exportFrameTexture takes a random-access source (only the header and the frame are read): a file's bytes when this
   // worker holds them, else its source.
-  const frameSource = (file) => cache.get(file.id) || ((file.frames || 1) > 1 && file.size <= FILE_CACHE_FILE_MAX_BYTES ? wholeBytes(file) : env.syncSource(file.blob));
+  const frameSource = (file) => cache.get(file.id) || ((file.frames || 1) > 1 && file.size <= FILE_CACHE_FILE_MAX_BYTES ? wholeBytes(file) : env.syncSource(file.readable));
 
   function exportFrame(file, { frameIndex, color, targetMaxDim, window, compression }) {
     const source = frameSource(file);
@@ -154,7 +157,7 @@ export function createDecodeHandler(env) {
       }
     },
     volumeTexture(msg) {
-      const files = msg.files.map((file) => env.readWhole(file.blob));
+      const files = msg.files.map((file) => env.readWhole(file.readable));
       const startedAt = Date.now();
       try {
         const exported = wasm.exportVolumeTexture(files, { ...(msg.targetMaxDim != null ? { targetMaxDim: msg.targetMaxDim } : {}), compression: msg.compression, ...msg.window });
@@ -167,7 +170,7 @@ export function createDecodeHandler(env) {
       }
     },
     render(msg) {
-      const rendered = wasm.renderFrame(env.readWhole(msg.file.blob), msg.options);
+      const rendered = wasm.renderFrame(env.readWhole(msg.file.readable), msg.options);
       return { result: { mimeType: rendered.mimeType, width: rendered.width, height: rendered.height, dataBytes: rendered.data }, transfer: transferOf(rendered.data) };
     },
     histogram(msg) {
@@ -234,26 +237,25 @@ export function createInProcessWorker(handler) {
 
 // ---- the module worker ----------------------------------------------------------------------------------------------
 
-/** A random-access source over a Blob (FileReaderSync, so workers only); also the patient disc's worker (disc-worker.js). */
-export function blobSource(blob) {
-  const reader = new FileReaderSync();
-  // 256 KiB blocks: a header is read in a few hundred small calls (the import engine's cachedSource rule).
-  let start = -1;
-  let block = null;
-  const size = blob.size;
-  const readAt = (offset, length) => new Uint8Array(reader.readAsArrayBuffer(blob.slice(offset, offset + length)));
-  return {
-    size,
-    read(offset, length) {
-      if (offset >= size || length <= 0) return new Uint8Array(0);
-      const n = Math.min(length, size - offset);
-      if (block && offset >= start && offset + n <= start + block.length) return block.subarray(offset - start, offset - start + n);
-      if (n > 256 * 1024) return readAt(offset, n);
-      block = readAt(offset, Math.min(256 * 1024, size - offset));
-      start = offset;
-      return block.subarray(0, n);
-    },
-  };
+// Every WorkerReadable a job names: header items, a file, a stack's sources' files, a volume's files.
+function readablesOf(msg) {
+  const files = [...(msg.items || []), ...(msg.file ? [msg.file] : []), ...(msg.files || []), ...((msg.sources || []).map((s) => s.file))];
+  return files.filter((f) => f && f.readable);
+}
+
+// An "opfs" readable needs its access handle opened before the (synchronous) job, and closed after it.
+async function withOpenReadables(msg, run) {
+  const holders = readablesOf(msg).filter((f) => f.readable.kind === "opfs");
+  const opened = [];
+  try {
+    for (const holder of holders) {
+      holder.readable = await openReadable(holder.readable);
+      opened.push(holder.readable);
+    }
+    return await run();
+  } finally {
+    opened.forEach(closeReadable);
+  }
 }
 
 const inWorker = typeof WorkerGlobalScope !== "undefined" && typeof self !== "undefined" && self instanceof WorkerGlobalScope; // eslint-disable-line no-undef
@@ -269,18 +271,14 @@ if (inWorker && !self.DV_DISC_WORKER) {
         const wasm = await import(new URL(msg.wasmModuleUrl || DCMNORM_WASM_MODULE, import.meta.url).href);
         if (msg.wasmModule) wasm.initSync({ module: msg.wasmModule });
         else await wasm.default();
-        return createDecodeHandler({
-          wasm,
-          syncSource: blobSource,
-          readWhole: (blob) => new Uint8Array(new FileReaderSync().readAsArrayBuffer(blob)),
-        });
+        return createDecodeHandler({ wasm, syncSource: toSyncSource, readWhole: readAll });
       })();
       return;
     }
     try {
       if (!ready) throw coded("LOCAL_WORKER_FAILED", "decode worker not initialised");
       const handler = await ready;
-      const out = await handler.handle(msg.op, msg);
+      const out = await withOpenReadables(msg, () => handler.handle(msg.op, msg));
       post({ id: msg.id, ok: true, result: out.result }, out.transfer);
     } catch (error) {
       post({ id: msg.id, ok: false, error: { code: (error && error.code) || null, message: String((error && error.message) || error) } });

@@ -64,7 +64,8 @@ function dvSourceCan(source, capability) {
 
 // DVStudySource.wasm(opts): a WasmSource over local files, from src/core/decode/wasm-source.js. That file is an ES
 // module (its decode workers are module workers), loaded as a module script before this is called; it registers
-// globalThis.DVWasmStudySource. opts: {files: File[] | FileSystemDirectoryHandle | one .zip/.tgz File, workers?, ...}.
+// globalThis.DVWasmStudySource. opts: {provider: a StudyFileProvider (src/core/providers/)} or {files: File[] |
+// FileSystemDirectoryHandle | one .zip/.tgz File}, workers?, ....
 function createWasmStudySource(opts) {
   const impl = typeof globalThis !== "undefined" ? globalThis.DVWasmStudySource : undefined;
   if (!impl || typeof impl.createWasmSource !== "function") {

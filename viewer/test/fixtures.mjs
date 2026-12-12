@@ -328,19 +328,24 @@ export function memSpool() {
   };
 }
 
-/** The decode env over MemFile/MemBlob bytes (the worker's is FileReaderSync over the Blob). */
+/**
+ * The decode env over WorkerReadables of MemFile/MemBlob bytes, or "bytes" readables (the worker's is toSyncSource:
+ * FileReaderSync over the File).
+ */
 export function memEnv(wasm) {
-  const bytesOf = (blob) => {
-    if (!blob || !(blob.bytes instanceof Uint8Array)) throw new Error("test env reads MemFile/MemBlob only");
+  const bytesOf = (readable) => {
+    if (readable && readable.kind === "bytes") return readable.bytes;
+    const blob = readable && readable.kind === "file" ? readable.file : null;
+    if (!blob || !(blob.bytes instanceof Uint8Array)) throw new Error("test env reads MemFile/MemBlob/bytes readables only");
     return blob.bytes;
   };
   return {
     wasm,
-    syncSource: (blob) => {
-      const bytes = bytesOf(blob);
+    syncSource: (readable) => {
+      const bytes = bytesOf(readable);
       return { size: bytes.length, read: (offset, length) => bytes.subarray(offset, Math.min(bytes.length, offset + length)) };
     },
-    readWhole: (blob) => bytesOf(blob),
+    readWhole: (readable) => bytesOf(readable),
   };
 }
 

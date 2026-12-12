@@ -29,6 +29,7 @@ import viewerCore from "../viewer-core/index.js";
 import { indexFiles, summarize, studySummary, DEFAULT_MAX_IN_MEMORY_BYTES } from "../index/file-index.js";
 import { createDecodePool } from "./decode-pool.js";
 import { createTextureLru } from "./texture-lru.js";
+import { readRange } from "../providers/worker-readable.js";
 
 const VC = viewerCore;
 
@@ -137,8 +138,9 @@ export class WasmStudySource {
   }
 
   /**
-   * opts: files (File[] with webkitRelativePath | FileSystemDirectoryHandle | one .zip/.tar/.tgz File), paths? (a dropped
-   * folder's paths), workers?, maxInMemoryBytes? (1 GiB), maxVolumeBytes? (1 GiB of f32 voxels), textureCacheBytes?,
+   * opts: provider (a StudyFileProvider, spec section 5.1: src/core/providers/), or files (File[] with webkitRelativePath |
+   * FileSystemDirectoryHandle | one .zip/.tar/.tgz File, wrapped by providerFor) with paths? (a dropped folder's paths);
+   * signal? (aborts the listing); workers?, maxInMemoryBytes? (1 GiB), maxVolumeBytes? (1 GiB of f32 voxels), textureCacheBytes?,
    * compression? ("gzip"), createWorker? (tests), wasmModuleUrl? / wasmModule? (the worker's dcmnorm-wasm).
    */
   constructor(opts = {}) {
@@ -164,6 +166,12 @@ export class WasmStudySource {
     this._loaded = new Map();
     this._readyFired = false;
     this._lru = createTextureLru({ maxBytes: opts.textureCacheBytes });
+    // close() stops a listing still running (and a caller's own signal does too).
+    this._abort = new AbortController();
+    if (opts.signal) {
+      if (opts.signal.aborted) this._abort.abort();
+      else opts.signal.addEventListener("abort", () => this._abort.abort(), { once: true });
+    }
     this._pool = createDecodePool({ workers: opts.workers, createWorker: opts.createWorker || moduleWorkerFactory(opts) });
     this.ready = this._build(opts);
     this.ready.then(
@@ -182,7 +190,7 @@ export class WasmStudySource {
       const results = await Promise.all(chunks.map((chunk) => this._pool.run("header", { items: chunk, maxInMemoryBytes: this.maxInMemoryBytes }, { priority: "interactive" })));
       return results.flat();
     };
-    this._index = await indexFiles(opts.files, { readHeaders, paths: opts.paths, progress: (event) => this._emit("progress", event) });
+    this._index = await indexFiles(opts.provider || opts.files, { readHeaders, paths: opts.paths, signal: this._abort.signal, progress: (event) => this._emit("progress", event) });
     if (this._index.patients.length === 1) this._patient = this._index.patients[0];
     return summarize(this._index);
   }
@@ -240,6 +248,7 @@ export class WasmStudySource {
 
   /** Stops the workers and drops every decoded texture (the page leaves local mode). */
   close() {
+    this._abort.abort();
     this._pool.terminate();
     this._lru.clear();
     this._loaded.clear();
@@ -298,7 +307,7 @@ export class WasmStudySource {
   _file(loaded, filePath) {
     const i = loaded.files.get(filePath);
     if (!i) throw new Error("Cached file path not found for this instance");
-    return { id: i.id, blob: i.blob, size: i.size, frames: i.frames };
+    return { id: i.id, readable: i.readable, size: i.size, frames: i.frames };
   }
 
   _instance(payload) {
@@ -480,7 +489,7 @@ export class WasmStudySource {
       bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
     } else {
       const ref = encapsulated && parseBulkDataUri(encapsulated.BulkDataURI);
-      if (ref) bytes = new Uint8Array(await file.blob.slice(ref.offset, ref.offset + ref.length).arrayBuffer());
+      if (ref) bytes = await readRange(file.readable, ref.offset, ref.length);
     }
     if (!bytes || !bytes.length) throw new Error("Failed to extract PDF from instance (no EncapsulatedDocument bulk data available)");
     return { mimeType: "application/pdf", dataBytes: bytes, studyInstanceUID: studyUid, sopInstanceUID: sopUid };
