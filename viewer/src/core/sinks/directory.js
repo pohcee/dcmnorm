@@ -68,7 +68,8 @@ export class DirectorySink {
       try {
         let dir = this.handle;
         for (const part of p.dir) dir = await dir.getDirectoryHandle(part, { create: true });
-        // A zero-byte file is not a DICOM (a failed earlier write leaves one): it is replaceable, not "exists".
+        // A zero-byte file is not a DICOM (a failed earlier write leaves one): it is replaceable, not "exists" (and left in
+        // place if this write fails: only a file this call created is cleaned up).
         let created = false;
         try {
           const f = await (await dir.getFileHandle(p.name)).getFile();
@@ -76,7 +77,6 @@ export class DirectorySink {
             fail("exists");
             continue;
           }
-          created = true;
         } catch (e) {
           if (!notFound(e)) throw e;
           created = true;
@@ -92,7 +92,7 @@ export class DirectorySink {
             throw e;
           }
         } catch (e) {
-          // This call created the file (or found it empty): drop it if it is still empty, so a retry can write it. A file
+          // This call created the file: drop it if it is still empty, so a retry can write it. A file
           // that became non-empty meanwhile (someone else's write) is left alone.
           if (created) {
             const still = await file.getFile().then((f) => f.size === 0, () => false);

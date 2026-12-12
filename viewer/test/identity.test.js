@@ -79,3 +79,22 @@ test("ensure: a host identity gives its id as the key without the modal", async 
   const asyncWho = await DVIdentity.ensure({ current: async () => ({ name: "Y" }) }, { doc });
   assert.equal(asyncWho.key, "y");
 });
+
+test("ensure: Escape on the modal (no Bootstrap) cancels and detaches", async () => {
+  const doc = fakeDoc((els) => els["dv-identity-modal"].fire("keydown", { key: "Escape" }));
+  doc.els["dv-identity-modal"].addEventListener = (t, f) => (doc.els["dv-identity-modal"]._h = { ...(doc.els["dv-identity-modal"]._h || {}), [t]: f });
+  doc.els["dv-identity-modal"].removeEventListener = (t) => delete doc.els["dv-identity-modal"]._h[t];
+  doc.els["dv-identity-modal"].fire = (t, ev) => doc.els["dv-identity-modal"]._h[t] && doc.els["dv-identity-modal"]._h[t](ev);
+  await assert.rejects(DVIdentity.ensure(DVIdentity.local(memStorage()), { doc }), (e) => e.name === "AbortError");
+  assert.equal(doc.els["dv-identity-modal"]._h.keydown, undefined, "listener removed");
+  assert.equal(doc.els["dv-identity-save"].fire("click"), undefined);
+});
+
+test("ensure: Enter during IME composition does not save; a plain Enter does", async () => {
+  const doc = fakeDoc((els) => {
+    els["dv-identity-name"].value = "Ana";
+    els["dv-identity-name"].fire("keydown", { key: "Enter", isComposing: true });
+    els["dv-identity-name"].fire("keydown", { key: "Enter" });
+  });
+  assert.equal((await DVIdentity.ensure(DVIdentity.local(memStorage()), { doc })).key, "ana");
+});

@@ -287,10 +287,29 @@ test("hooks: off() removes a listener; reassigning keeps one assigned listener a
   seen.length = 0;
   hooks.call("onMeasurementsChanged");
   assert.deepEqual(seen, ["second"]);
-  hooks.onMeasurementsChanged = hooks.onMeasurementsChanged; // reading and restoring it does not recurse
+  hooks.onMeasurementsChanged = null;
+  const read = hooks.onMeasurementsChanged;
+  hooks.onMeasurementsChanged = read; // reading the dispatcher and restoring it does not recurse
   seen.length = 0;
   hooks.call("onMeasurementsChanged");
   assert.deepEqual(seen, []);
+});
+
+test("hooks: chaining the previous value runs each listener once, without recursion", () => {
+  const hooks = freshHooks();
+  const seen = [];
+  hooks.add("onKeyImagesChanged", () => seen.push("added"));
+  const prev = hooks.onKeyImagesChanged;
+  hooks.onKeyImagesChanged = (x) => { prev(x); seen.push("mine"); };
+  hooks.call("onKeyImagesChanged", 1);
+  assert.deepEqual(seen.sort(), ["added", "mine"]);
+  const prev2 = hooks.onKeyImagesChanged;
+  hooks.onKeyImagesChanged = (x) => { prev2(x); seen.push("outer"); };
+  seen.length = 0;
+  hooks.call("onKeyImagesChanged", 1);
+  assert.equal(seen.filter((x) => x === "added").length, 1);
+  assert.equal(seen.filter((x) => x === "outer").length, 1);
+  assert.equal(seen.filter((x) => x === "mine").length, 1);
 });
 
 test("hooks: a function assigned before the script ran is adopted", () => {

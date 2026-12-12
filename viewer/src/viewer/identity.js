@@ -70,6 +70,18 @@
     modal.style.display = shown ? "block" : "none";
   }
 
+  // Bootstrap's hidden.bs.modal (Esc, a backdrop click) on the shown modal; without jQuery, Escape on the modal itself.
+  function onDismissed(modal, fn) {
+    var $ = root && root.jQuery;
+    if ($ && $.fn && typeof $.fn.modal === "function") {
+      $(modal).on("hidden.bs.modal", fn);
+      return function () { $(modal).off("hidden.bs.modal", fn); };
+    }
+    var key = function (event) { if (event && event.key === "Escape") fn(); };
+    modal.addEventListener("keydown", key);
+    return function () { modal.removeEventListener("keydown", key); };
+  }
+
   function ask(doc) {
     var modal = doc && doc.getElementById("dv-identity-modal");
     var input = doc && doc.getElementById("dv-identity-name");
@@ -77,7 +89,9 @@
     var cancel = doc && doc.getElementById("dv-identity-cancel");
     if (!modal || !input || !save || !cancel) return Promise.reject(new Error("the page has no #dv-identity-modal"));
     return new Promise(function (resolve, reject) {
+      var stopWatching = null;
       function done() {
+        if (stopWatching) stopWatching();
         save.removeEventListener("click", onSave);
         cancel.removeEventListener("click", onCancel);
         input.removeEventListener("keydown", onKey);
@@ -94,12 +108,13 @@
         reject(abortError());
       }
       function onKey(event) {
-        if (event && event.key === "Enter") onSave();
+        if (event && event.key === "Enter" && !event.isComposing) onSave();
       }
       save.addEventListener("click", onSave);
       cancel.addEventListener("click", onCancel);
       input.addEventListener("keydown", onKey);
       input.value = "";
+      stopWatching = onDismissed(modal, onCancel);
       setShown(modal, true);
       if (typeof input.focus === "function") input.focus();
     });

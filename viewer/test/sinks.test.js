@@ -121,13 +121,20 @@ test("an existing zero-byte file is replaceable, a non-empty one is not", async 
   assert.deepEqual([...h.tree()["dcmnorm-viewer/1.2.3/1.2.9.dcm"]], [5]);
 });
 
-test("a zero-byte file that cannot be written is removed again", async () => {
+test("a file this call created that cannot be written is removed again", async () => {
+  const h = fake.fakeDirectory({ failWrite: ["1.2.9.dcm"] });
+  const r = await new S.DirectorySink(h).store([obj("1.2.9")]);
+  assert.match(r.failed[0].error, /write failed/);
+  assert.deepEqual(h.tree(), {});
+});
+
+test("a pre-existing zero-byte file is left in place when the write fails", async () => {
   const h = fake.fakeDirectory({ failWrite: ["1.2.9.dcm"] });
   const dir = await (await h.getDirectoryHandle("dcmnorm-viewer", { create: true })).getDirectoryHandle(SER, { create: true });
   await dir.getFileHandle("1.2.9.dcm", { create: true });
   const r = await new S.DirectorySink(h).store([obj("1.2.9")]);
   assert.match(r.failed[0].error, /write failed/);
-  assert.deepEqual(h.tree(), {});
+  assert.deepEqual(Object.keys(h.tree()), ["dcmnorm-viewer/1.2.3/1.2.9.dcm"]);
 });
 
 function fakeDoc() {

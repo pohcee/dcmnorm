@@ -61,6 +61,9 @@ const session = await DcmnormViewer.start({
   source,        // a StudySource instance, or { kind, options } for a kind registered with DVStudySource.register
   studyUid,      // with a source: the study to open (default: the newest of source.studies())
   sink,          // the write seam's StudySink (DcmnormViewer.sink()): an object is yours, null is none; left out, an opened provider gets DVSinks.defaultSinkFor(provider) (folder writes, else downloads) and a host source gets none
+  // identity: the viewer keeps the name the user gives (asked once, in #dv-identity-modal) in localStorage under
+  // "dv-identity-name". plugins.identity ({ current(): {name, id?} | null | Promise }) replaces it: the host's identity is used
+  // as is (nothing is read from that key; the modal appears only if current() gives no name).
   plugins,       // { protocolStore?, registrationStore?, reporting?, identity? }
   branding,      // { name?, logoUrl?, helpUrl?, notice? }
 });
