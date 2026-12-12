@@ -373,6 +373,7 @@ test("second open hits the cache", async () => {
   const memFiles = cacheFiles().map((f) => new F.MemFile(f.bytes, f.path));
   const first = await openCached(memFiles, cache);
   assert.deepEqual(first.stats.frameIndex, { cached: 0, scanned: IMAGE_COUNT });
+  await cache.idle(); // the open does not wait for the cache's writes
   assert.equal((await backend.keys()).length, IMAGE_COUNT);
   const second = await openCached(memFiles, cache);
   assert.deepEqual(second.stats.frameIndex, { cached: IMAGE_COUNT, scanned: 0 });
@@ -399,12 +400,14 @@ test("stale cache entry is re-indexed", async () => {
   const cache = C.createFrameIndexCache({ backend });
   const memFiles = cacheFiles().map((f) => new F.MemFile(f.bytes, f.path));
   (await openCached(memFiles, cache)).close();
+  await cache.idle();
   const mr = memFiles.find((f) => f.webkitRelativePath === "DISC/DICOM/A1S2/I1");
-  const key = await C.frameIndexKey({ path: mr.webkitRelativePath, size: mr.size, lastModified: mr.lastModified }, wasm.version());
+  const key = await C.frameIndexKey({ path: mr.webkitRelativePath, size: mr.size, lastModified: mr.lastModified }, wasm.version(), await cache.salt());
   const good = await cache.get(key);
   await cache.put(key, { ...good, pixelDataOffset: good.pixelDataOffset + 2 });
   const source = await openCached(memFiles, cache);
   assert.deepEqual(source.stats.frameIndex, { cached: IMAGE_COUNT - 1, scanned: 1 });
+  await cache.idle();
   assert.equal((await cache.get(key)).pixelDataOffset, good.pixelDataOffset, "the cache entry is replaced");
   const instance = source._index.studies.get(F.STUDY_A1).instances.find((i) => i.path === "DISC/DICOM/A1S2/I1");
   assert.equal(instance.frameIndex.pixelDataOffset, good.pixelDataOffset);
@@ -447,4 +450,22 @@ test("wholeReadMaxBytes: maxInMemoryBytes stays an alias of it", async () => {
   assert.equal(plain.wholeReadMaxBytes, 1024 ** 3);
   await plain.ready;
   for (const s of [source, both, plain]) s.close();
+});
+
+test("a storage-blocked indexedDB (its getter throws) opens without a cache", async () => {
+  const had = Object.getOwnPropertyDescriptor(globalThis, "indexedDB");
+  Object.defineProperty(globalThis, "indexedDB", { configurable: true, get: () => { throw new DOMException("blocked", "SecurityError"); } });
+  try {
+    const C = await import(path.join(__dirname, "../src/core/index/frame-index-cache.js"));
+    assert.equal(C.availableIndexedDB(), null);
+    const source = open();
+    assert.equal(source._frameIndexCache, null);
+    const { patients } = await source.ready;
+    assert.equal(patients.length, 2);
+    source.close();
+    await C.clearDefaultFrameIndexCache();
+  } finally {
+    if (had) Object.defineProperty(globalThis, "indexedDB", had);
+    else delete globalThis.indexedDB;
+  }
 });

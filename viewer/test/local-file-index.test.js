@@ -177,3 +177,102 @@ test("no ceiling on opening", async () => {
   const big = X.readFileHeader({ id: "p", path: pdf.path, readable: { kind: "bytes", bytes: pdf.bytes } }, env, { wholeReadMaxBytes: 100 });
   assert.deepEqual([big.kind, big.reason], ["unreadable", "too_big"]);
 });
+
+// ---- fix round 1: a cached index is checked against the file; files indexFrames refuses ------------------------------
+
+const headerOf = (bytes, cachedIndex) => X.readFileHeader({ id: "0", path: "F", readable: { kind: "bytes", bytes }, ...(cachedIndex ? { cachedIndex } : {}) }, env);
+// The bytes of `bytes` with the first occurrence of ASCII `from` (after the preamble) replaced by `to` (same length).
+function patchText(bytes, from, to) {
+  assert.equal(from.length, to.length);
+  const out = bytes.slice();
+  const at = Buffer.from(out).indexOf(from, 132, "latin1");
+  assert.ok(at > 0, from);
+  out.set(new TextEncoder().encode(to), at);
+  return out;
+}
+
+test("a fresh cached index of every repo test file is used (no needless rescans)", async () => {
+  const fs = require("node:fs");
+  const dir = path.join(__dirname, "../../test/files");
+  let hits = 0;
+  for (const name of fs.readdirSync(dir).filter((n) => n.endsWith(".dcm"))) {
+    const bytes = F.repoFile(name);
+    const scanned = headerOf(bytes);
+    if (scanned.frameIndexFrom !== "scan" || !scanned.frameIndex.complete || !scanned.frameIndex.spans) continue;
+    const again = headerOf(bytes, scanned.frameIndex);
+    assert.equal(again.frameIndexFrom, "cache", name);
+    assert.deepEqual(again.metadata, scanned.metadata, name);
+    hits += 1;
+  }
+  assert.ok(hits >= 20, `${hits} files`);
+});
+
+test("a stale cached index (the same-size file edited in place) is scanned again", async () => {
+  const mr = files.find((f) => f.path === "DISC/DICOM/A1S2/I1").bytes;
+  const fresh = headerOf(mr).frameIndex;
+  assert.equal(headerOf(mr, fresh).frameIndexFrom, "cache");
+  const stale = (bytes, cachedIndex, label) => {
+    const result = headerOf(bytes, cachedIndex);
+    assert.equal(result.frameIndexFrom, "scan", label);
+    return result;
+  };
+  // The cached index disagrees with the file (each field the check reads).
+  const pixel = (change) => ({ ...fresh, pixel: { ...fresh.pixel, ...change } });
+  stale(mr, pixel({ rows: 10 }), "Rows");
+  stale(mr, pixel({ columns: 10 }), "Columns");
+  stale(mr, pixel({ bitsAllocated: 8 }), "BitsAllocated");
+  stale(mr, pixel({ bitsStored: 16 }), "BitsStored");
+  stale(mr, pixel({ pixelRepresentation: 1 }), "PixelRepresentation");
+  stale(mr, pixel({ samplesPerPixel: 3 }), "SamplesPerPixel");
+  stale(mr, pixel({ photometricInterpretation: "MONOCHROME1" }), "PhotometricInterpretation");
+  stale(mr, pixel({ numberOfFrames: 2 }), "NumberOfFrames");
+  stale(mr, pixel({ transferSyntaxUid: "1.2.840.10008.1.2" }), "TransferSyntaxUID");
+  stale(mr, { ...fresh, values: { ...fresh.values, slope: new Float64Array([2, 2, 2]) } }, "RescaleSlope");
+  stale(mr, { ...fresh, values: { ...fresh.values, intercept: new Float64Array([-1024, -1024, -1024]) } }, "RescaleIntercept");
+  stale(mr, { ...fresh, valueLength: fresh.valueLength - 960 }, "element length");
+  stale(mr, { ...fresh, pixelDataOffset: fresh.pixelDataOffset - 2 }, "Pixel Data tag");
+  stale(mr, { ...fresh, version: 2 }, "version");
+  // The file edited in place, its size kept (so its cache key too): Rows, the frame count, the rescale.
+  const rows = mr.slice();
+  const rowsAt = Buffer.from(rows).indexOf(Buffer.from([0x28, 0x00, 0x10, 0x00, 0x55, 0x53, 0x02, 0x00]), 132);
+  rows[rowsAt + 8] = 10;
+  assert.equal(stale(rows, fresh, "Rows edited").frameIndex.pixel.rows, 10);
+  assert.equal(stale(patchText(mr, "IS\u0002\u00003 ", "IS\u0002\u00002 "), fresh, "NumberOfFrames edited").frameIndex.spans.length, 4);
+  const ct = files.find((f) => f.path === "DISC/DICOM/A1S1/I1").bytes;
+  const ctIndex = headerOf(ct).frameIndex;
+  assert.equal(headerOf(ct, ctIndex).frameIndexFrom, "cache");
+  assert.equal(stale(patchText(ct, "DS\u0002\u00001 ", "DS\u0002\u00002 "), ctIndex, "RescaleSlope edited").frameIndex.values.slope[0], 2);
+  // Encapsulated: an item tag at the first span.
+  const ht = F.transcodedMultiframe(wasm, HTJ2K);
+  const htIndex = headerOf(ht).frameIndex;
+  assert.equal(headerOf(ht, htIndex).frameIndexFrom, "cache");
+  stale(ht, { ...htIndex, spans: Float64Array.from(htIndex.spans, (v, i) => (i === 0 ? v + 2 : v)) }, "first span");
+  stale(ht, { ...htIndex, pixel: { ...htIndex.pixel, encapsulated: false } }, "undefined length");
+});
+
+test("an encapsulated value with no leading item is unparseable, not truncated", async () => {
+  const ht = F.transcodedMultiframe(wasm, HTJ2K).slice();
+  const { valueOffset } = wasm.indexFrames(bytesSource(ht), {});
+  ht.fill(0, valueOffset, valueOffset + 4);
+  assert.deepEqual([headerOf(ht).kind, headerOf(ht).reason], ["unreadable", "unparseable"]);
+});
+
+test("files indexFrames refuses take the header path as before", async () => {
+  // An impossible NumberOfFrames: listed (frame 0 still renders), with no frame index.
+  const mr = files.find((f) => f.path === "DISC/DICOM/A1S2/I1");
+  const impossible = wasm.editTags(mr.bytes, { set: { NumberOfFrames: "9" } });
+  assert.throws(() => wasm.indexFrames(bytesSource(impossible), {}), { code: "DV_FRAMES_IMPOSSIBLE" });
+  const listed = headerOf(impossible);
+  assert.equal(listed.kind, "dicom");
+  assert.equal(listed.frameIndex, null);
+  assert.deepEqual(listed.metadata, JSON.parse(wasm.readJson(impossible)));
+  // A private transfer syntax: dcmnorm reads neither its header nor its frames (as before this phase): unparseable.
+  const ct = files.find((f) => f.path === "DISC/DICOM/A1S1/I1").bytes;
+  const privateTs = patchText(ct, "1.2.840.10008.1.2.1", "1.2.840.99999.1.2.1");
+  assert.throws(() => D_readHeader(privateTs));
+  assert.deepEqual([headerOf(privateTs).kind, headerOf(privateTs).reason], ["unreadable", "unparseable"]);
+});
+
+function D_readHeader(bytes) {
+  return wasm.datasetRead(bytesSource(bytes), { untilPixelData: true, loadBulkData: false });
+}

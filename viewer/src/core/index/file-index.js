@@ -55,31 +55,94 @@ function dicomdirResult(base, item, source, wasm) {
 
 const FACT_KEYS = ["study", "series", "sop", "sopClass", "modality", "patientId", "patientName", "issuer", "birthDate", "studyDate", "studyTime", "studyDescription", "frames", "ts"];
 
-// A cached index still describes the file when the Pixel Data tag is where it says. Size and mtime are in the cache key;
-// this catches an encapsulated file rewritten in place with both kept. A native file's Pixel Data never moves for the same
-// header, so for native files stale-cache detection is size + mtime only (accepted).
-function cachedIndexHolds(cached, source) {
-  const at = cached && cached.pixelDataOffset;
-  if (!Number.isSafeInteger(at) || at < 0 || !cached.complete || !cached.spans) return false;
+// Whether the encapsulated value at `offset` ends with its Sequence Delimitation Item inside the file (not cut short): its
+// length without the delimiter, or -1. Only the header path for files indexFrames refused uses it.
+function encapsulatedComplete(source, offset) {
+  const length = D.encapsulatedLength(source, offset);
+  const tail = toBytes(source.read(offset + length, 8));
+  return tail.length === 8 && tail[0] === 0xfe && tail[1] === 0xff && tail[2] === 0xdd && tail[3] === 0xe0 ? length : -1;
+}
+
+const UNDEFINED_LENGTH = 0xffffffff;
+const near = (a, b) => a === b || Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
+
+// A cached index still describes the file when, at what it names, the file holds what it says (size and mtime are in the
+// cache key; these catch a header rewritten in place with both kept):
+// - the Pixel Data element at pixelDataOffset, its declared length valueLength (native) or undefined (encapsulated);
+// - for an encapsulated file, an item tag at the first span.
+function cachedStructureHolds(cached, source) {
+  if (!cached || cached.version !== 1 || !cached.complete || !cached.spans || !cached.spans.length || !cached.pixel) return false;
+  const at = cached.pixelDataOffset;
+  const headerLength = cached.valueOffset - at;
+  if (!Number.isSafeInteger(at) || at < 0 || (headerLength !== 8 && headerLength !== 12)) return false;
   try {
-    const tag = toBytes(source.read(at, 4));
-    const want = cached.pixel && cached.pixel.transferSyntaxUid === BIG_ENDIAN_TS ? [0x7f, 0xe0, 0x00, 0x10] : [0xe0, 0x7f, 0x10, 0x00];
-    return tag.length === 4 && want.every((b, i) => tag[i] === b);
+    const element = toBytes(source.read(at, headerLength));
+    if (element.length !== headerLength) return false;
+    const view = new DataView(element.buffer, element.byteOffset, element.byteLength);
+    const little = cached.pixel.transferSyntaxUid !== BIG_ENDIAN_TS;
+    if (view.getUint16(0, little) !== 0x7fe0 || view.getUint16(2, little) !== 0x0010) return false;
+    const declared = view.getUint32(headerLength - 4, little);
+    if (declared !== (cached.pixel.encapsulated ? UNDEFINED_LENGTH : cached.valueLength)) return false;
+    if (cached.pixel.encapsulated) {
+      const item = toBytes(source.read(cached.spans[0], 4));
+      if (!(item.length === 4 && item[0] === 0xfe && item[1] === 0xff && item[2] === 0x00 && item[3] === 0xe0)) return false;
+    }
+    return true;
   } catch {
     return false;
   }
 }
 
-// A Part 10, non-deflated file: indexFrames (or a cached index), then readJson of the header bytes only. null: the file
-// has no Pixel Data, and is read whole by the caller.
+// ...and the file's header (read anyway, for the metadata) still gives the cached pixel layout, and, for an object
+// without functional groups or a Modality LUT, the cached frame-0 rescale. An attribute the header lacks is not compared.
+function cachedMatchesHeader(cached, metadata) {
+  const pixel = cached.pixel;
+  const num = (value) => (value === undefined || value === null || value === "" ? undefined : Number(String(value).split("\\")[0]));
+  const text = (value) => (value === undefined || value === null ? undefined : String(value).split("\\")[0].replace(/\0+$/, "").trim());
+  const checks = [
+    [num(metadata.Rows), pixel.rows],
+    [num(metadata.Columns), pixel.columns],
+    [num(metadata.BitsAllocated), pixel.bitsAllocated],
+    [num(metadata.BitsStored), pixel.bitsStored],
+    [num(metadata.PixelRepresentation), pixel.pixelRepresentation],
+    [num(metadata.SamplesPerPixel), pixel.samplesPerPixel],
+    [text(metadata.PhotometricInterpretation), pixel.photometricInterpretation],
+    [text(metadata.TransferSyntaxUID), pixel.transferSyntaxUid],
+  ];
+  for (const [fresh, kept] of checks) if (fresh !== undefined && fresh !== kept) return false;
+  const frames = num(metadata.NumberOfFrames);
+  if (Math.max(1, Number.isSafeInteger(frames) ? frames : 1) !== Math.max(1, pixel.numberOfFrames || 1)) return false;
+  const values = cached.values;
+  const enhanced = metadata.PerFrameFunctionalGroupsSequence !== undefined || metadata.SharedFunctionalGroupsSequence !== undefined;
+  if (values && values.slope && values.slope.length && !enhanced && !pixel.hasModalityLutSequence && metadata.ModalityLUTSequence === undefined) {
+    const slope = num(metadata.RescaleSlope);
+    const intercept = num(metadata.RescaleIntercept);
+    if (!near(Number.isFinite(slope) ? slope : 1, values.slope[0]) || !near(Number.isFinite(intercept) ? intercept : 0, values.intercept[0])) return false;
+  }
+  return true;
+}
+
+// A Part 10, non-deflated file: a cached index that still holds, or indexFrames; then readJson of the header bytes only.
+// null: indexFrames found no Pixel Data, or refused the file (an impossible NumberOfFrames, a transfer syntax it doesn't
+// know, ...): the caller's header path reads it as before.
 function indexedHeader(item, env, source, size, base, opts) {
   const unreadable = (reason) => ({ ...base, kind: "unreadable", reason });
-  let index;
-  let from;
-  if (item.cachedIndex && cachedIndexHolds(item.cachedIndex, source)) {
-    index = item.cachedIndex;
-    from = "cache";
-  } else {
+  let index = null;
+  let from = null;
+  let headerMetadata = null;
+  if (item.cachedIndex && cachedStructureHolds(item.cachedIndex, source)) {
+    try {
+      const metadata = JSON.parse(env.wasm.readJson(toBytes(source.read(0, item.cachedIndex.pixelDataOffset))));
+      if (cachedMatchesHeader(item.cachedIndex, metadata)) {
+        index = item.cachedIndex;
+        from = "cache";
+        headerMetadata = metadata;
+      }
+    } catch {
+      // Scanned below.
+    }
+  }
+  if (!index) {
     try {
       const options = { useOffsetTables: opts.useOffsetTables !== false };
       if (opts.window != null) options.window = opts.window;
@@ -87,16 +150,17 @@ function indexedHeader(item, env, source, size, base, opts) {
     } catch (error) {
       if (error && error.code === "DV_FRAME_ARGUMENT") throw error;
       if (error && error.code === "DV_FRAMES_IO") return unreadable("unreadable");
-      if (error && error.code === "DV_FRAMES_IMPOSSIBLE") return unreadable("unparseable");
-      return unreadable(TRUNCATED_RE.test(String((error && error.message) || error)) ? "truncated" : "unparseable");
+      return null;
     }
     from = "scan";
   }
   if (!(index.pixelDataOffset >= 0)) return null;
-  // Pixel Data cut short: the file is listed, not opened (its frames could never decode).
-  if (!index.complete) return unreadable("truncated");
-
   const encapsulated = index.pixel ? index.pixel.encapsulated : index.method !== "native";
+  if (!index.complete) {
+    // An encapsulated value that doesn't start with an item is malformed, not cut short.
+    return unreadable(encapsulated && index.unsupported && !index.fragments ? "unparseable" : "truncated");
+  }
+
   // readJson's own reference: an encapsulated value without its Sequence Delimitation Item.
   const pixelRef = { offset: index.valueOffset, length: encapsulated ? Math.max(0, index.valueLength - 8) : index.valueLength };
   let metadata;
@@ -106,8 +170,7 @@ function indexedHeader(item, env, source, size, base, opts) {
       metadata = JSON.parse(env.wasm.readJson(toBytes(env.readWhole(item.readable))));
     } else {
       // The header bytes alone read as the whole file does, without Pixel Data: added as readJson's own reference.
-      const header = from === "scan" ? index.header : toBytes(source.read(0, index.pixelDataOffset));
-      metadata = JSON.parse(env.wasm.readJson(header));
+      metadata = headerMetadata || JSON.parse(env.wasm.readJson(index.header));
       metadata.PixelData = { BulkDataURI: `?offset=${pixelRef.offset}&length=${pixelRef.length}` };
     }
   } catch {
@@ -145,8 +208,8 @@ export function wholeReadLimit(opts = {}) {
  *   "dicom"      {size, facts, metadata, frameIndex, frameIndexFrom}
  *                  metadata: dcmnorm's flat readJson of the file (header read only; Pixel Data as the BulkDataURI readJson
  *                  gives it). frameIndex: a CachedFrameIndex (frame-index-cache.js: indexFrames' result without its header
- *                  bytes) for a Part 10 file with Pixel Data, else null; frameIndexFrom "cache" (item.cachedIndex, its
- *                  Pixel Data tag checked) | "scan" | null.
+ *                  bytes) for a Part 10 file with Pixel Data that indexFrames reads, else null; frameIndexFrom "cache"
+ *                  (item.cachedIndex, checked against the file) | "scan" | null.
  *   "dicomdir"   {listed: [normalized paths]}
  *   "skipped"    {skip: kind}               not DICOM (sources.js kindOf)
  *   "unreadable" {reason}                   truncated | unparseable | too_big | missing_uids | unreadable
@@ -172,14 +235,15 @@ export function readFileHeader(item, env, opts = {}) {
   if (S.isDicomdirName(path)) return dicomdirResult(base, item, source, env.wasm);
   const sniffed = D.sniff(head);
   if (!sniffed) return { ...base, kind: "skipped", skip: S.kindOf(path) };
+  // dcmnorm reads a deflated file, or one without File Meta, in full.
   const deflated = sniffed === "part10" && metaTransferSyntax(head) === D.DEFLATED;
   if (sniffed === "part10" && !deflated) {
     const indexed = indexedHeader(item, env, source, size, base, { ...opts, wholeReadMaxBytes });
     if (indexed) return indexed;
   }
 
-  // Read whole: no File Meta or deflated (dcmnorm reads those in full), or no Pixel Data (a PDF, an SR).
-  if (size > wholeReadMaxBytes) return unreadable("too_big");
+  // The header path without a frame index: no File Meta, deflated, no Pixel Data, or a file indexFrames refused.
+  if ((sniffed === "raw" || deflated) && size > wholeReadMaxBytes) return unreadable("too_big");
   let doc;
   try {
     doc = D.readHeader(source, env.wasm);
@@ -190,19 +254,39 @@ export function readFileHeader(item, env, opts = {}) {
   const facts = D.headerFacts(doc);
   if (facts.sopClass === MEDIA_STORAGE_DIRECTORY) return dicomdirResult(base, item, source, env.wasm);
   if (!facts.study || !facts.series || !facts.sop) return unreadable("missing_uids");
+
+  // Pixel Data cut short: the file is listed, not opened (its texture could never decode).
   const pixel = D.element(doc.dataset, PIXEL_DATA);
-  if (pixel && pixel.value && typeof pixel.value === "object" && Number.isFinite(pixel.value.offset) && pixel.value.length >= 0 && pixel.value.offset + pixel.value.length > size) {
-    return unreadable("truncated");
+  let pixelRef = null;
+  if (pixel && pixel.value && typeof pixel.value === "object" && Number.isFinite(pixel.value.offset)) {
+    const { offset, length } = pixel.value;
+    if (length >= 0) {
+      if (offset + length > size) return unreadable("truncated");
+      pixelRef = { offset, length };
+    } else {
+      const complete = encapsulatedComplete(source, offset);
+      if (complete < 0) return unreadable("truncated");
+      pixelRef = { offset, length: complete };
+    }
   }
+
   let metadata;
   try {
-    metadata = JSON.parse(env.wasm.readJson(toBytes(env.readWhole(readable))));
-  } catch (error) {
-    return unreadable(TRUNCATED_RE.test(String((error && error.message) || error)) ? "truncated" : "unparseable");
+    if (doc.pixelDataElementOffset !== null && doc.pixelDataElementOffset !== undefined && !(pixelRef && pixelRef.length <= SMALL_PIXEL_DATA_BYTES)) {
+      // The header bytes alone read as the whole file does, without Pixel Data: added as readJson's own reference.
+      metadata = JSON.parse(env.wasm.readJson(toBytes(source.read(0, doc.pixelDataElementOffset))));
+      if (pixelRef) metadata.PixelData = { BulkDataURI: `?offset=${pixelRef.offset}&length=${pixelRef.length}` };
+    } else {
+      // No Pixel Data (a PDF, an SR), deflated, or no File Meta: read whole.
+      if (size > wholeReadMaxBytes) return unreadable("too_big");
+      metadata = JSON.parse(env.wasm.readJson(toBytes(env.readWhole(readable))));
+      // A deflated file's Pixel Data comes inline: not kept in the metadata (the viewer never reads it).
+      const inline = metadata.PixelData && metadata.PixelData.InlineBinary;
+      if (typeof inline === "string" && inline.length > MAX_INLINE_PIXEL_DATA_CHARS) delete metadata.PixelData;
+    }
+  } catch {
+    return unreadable("unparseable");
   }
-  // A deflated file's Pixel Data comes inline: not kept in the metadata (the viewer never reads it).
-  const inline = metadata.PixelData && metadata.PixelData.InlineBinary;
-  if (typeof inline === "string" && inline.length > MAX_INLINE_PIXEL_DATA_CHARS) delete metadata.PixelData;
   return { ...base, kind: "dicom", size, facts: pick(facts, FACT_KEYS), metadata, frameIndex: null, frameIndexFrom: null };
 }
 

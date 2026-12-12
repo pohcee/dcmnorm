@@ -2,25 +2,36 @@
 // a second open of the same files skips the scan. An ES module; it also registers globalThis.DVFrameIndexCache for the
 // classic scripts (src/start.js DcmnormViewer.clearFrameIndexCache).
 //
-// Privacy: the one thing the viewer stores about opened files. A record is a CachedFrameIndex only: byte offsets, the pixel
-// layout and per-frame rescale/window numbers (CACHED_FIELDS, enforced here on every put). Never header bytes, metadata,
-// UIDs, names, dates or paths. Its key is a SHA-256 of [1, wasmVersion, path, size, lastModified]: the path goes into the
-// hash, never into the store. A file with no usable mtime (an archive entry spooled in memory) has no key and is never
-// cached.
+// Privacy: the one thing the viewer stores about opened files. A record is {usedAt (last-used time, for eviction), value:
+// a CachedFrameIndex}: byte offsets, the pixel layout and per-frame rescale/window numbers (CACHED_FIELDS, enforced here on
+// every put). Never header bytes, metadata, UIDs, names, dates or paths. Its key is a SHA-256 of [1, wasmVersion, path,
+// size, lastModified, salt], the salt 32 random bytes made once per browser profile and kept beside the records: the path
+// goes into the hash, never into the store, and a key can't be recomputed from a path elsewhere. A file with no usable
+// mtime (an archive entry spooled in memory) has no key and is never cached. No salt (storage refused): no cache.
 //
-//   frameIndexKey(entry: {path, size, lastModified}, wasmVersion) -> Promise<string (64 hex) | null>
+//   frameIndexKey(entry: {path, size, lastModified}, wasmVersion, salt?: Uint8Array) -> Promise<string (64 hex) | null>
 //   createFrameIndexCache({backend?: Backend (default idbBackend()), maxEntries?: 5000}) -> FrameIndexCache
-//     get(key) -> Promise<CachedFrameIndex | null>; put(key, value); delete(key); clear()   (all Promises; never reject)
-//   memoryBackend(), idbBackend({indexedDB?, dbName?: "dcmnorm-viewer", store?: "frame-index"}) -> Backend
-//     Backend: {get(key), put(key, value), delete(key), clear(), keys()}, all Promises.
+//     salt() -> Promise<Uint8Array | null>
+//     get(key), getMany(keys) -> Promise<CachedFrameIndex | null> / Promise<(CachedFrameIndex | null)[]>  (one read)
+//     put(key, value), putMany([[key, value]]), delete(key), clear()   (writes: one transaction each call, chained)
+//     idle() -> Promise: every write (and eviction) started so far is done. None of these reject.
+//   memoryBackend(), idbBackend({indexedDB?, dbName?: "dcmnorm-viewer", store?: "frame-index", metaStore?: "meta"}) -> Backend
+//     Backend: {get, put, delete, clear, keys} (Promises); optional batch/eviction methods getMany(keys), putMany(entries),
+//     count(), deleteOldest(n), salt(), which the cache falls back from when absent.
 //
 // A backend that fails (no IndexedDB, quota, private mode) makes the cache a miss: it logs one console.warn per cache and
-// never rejects. Above maxEntries the least recently used 10% (of maxEntries) are deleted.
+// never rejects. Hits refresh their record's last-used time (at most once a minute) and puts are written in the background
+// (the open never waits for them); above maxEntries the least recently used 10% (of maxEntries) are deleted, after the
+// write, through the usedAt index.
 
 export const FRAME_INDEX_DB = "dcmnorm-viewer";
 export const FRAME_INDEX_STORE = "frame-index";
+export const FRAME_INDEX_META_STORE = "meta";
+const DB_VERSION = 1;
 const DEFAULT_MAX_ENTRIES = 5000;
 const KEY_VERSION = 1;
+const SALT_BYTES = 32;
+const SALT_KEY = "salt";
 // A hit refreshes its record's recency at most this often (not a write per hit).
 const TOUCH_MS = 60 * 1000;
 
@@ -49,34 +60,62 @@ export function isCacheable(index) {
   return !!index && index.complete === true && !!index.spans && index.spans.length > 0;
 }
 
+const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+
 /** The cache key of one file, or null (no positive finite lastModified: never cached; or no WebCrypto). */
-export async function frameIndexKey(entry, wasmVersion) {
+export async function frameIndexKey(entry, wasmVersion, salt) {
   const lastModified = entry ? entry.lastModified : undefined;
   if (typeof lastModified !== "number" || !Number.isFinite(lastModified) || lastModified <= 0) return null;
   const subtle = globalThis.crypto && globalThis.crypto.subtle;
   if (!subtle) return null;
-  const data = new TextEncoder().encode(JSON.stringify([KEY_VERSION, String(wasmVersion), String(entry.path), Number(entry.size), lastModified]));
-  const digest = new Uint8Array(await subtle.digest("SHA-256", data));
-  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+  const data = new TextEncoder().encode(JSON.stringify([KEY_VERSION, String(wasmVersion), String(entry.path), Number(entry.size), lastModified, salt ? hex(salt) : ""]));
+  return hex(new Uint8Array(await subtle.digest("SHA-256", data)));
+}
+
+function randomSalt() {
+  const salt = new Uint8Array(SALT_BYTES);
+  globalThis.crypto.getRandomValues(salt);
+  return salt;
+}
+
+/** globalThis.indexedDB, or null where reading it throws (storage blocked, opaque origins) or it is absent. */
+export function availableIndexedDB() {
+  try {
+    return (typeof globalThis !== "undefined" && globalThis.indexedDB) || null;
+  } catch {
+    return null;
+  }
 }
 
 const clone = (value) => (typeof structuredClone === "function" ? structuredClone(value) : value);
 
-/** A Backend in memory (tests; and a page without IndexedDB, for one visit). Values are cloned in and out, as IndexedDB does. */
+/** A Backend in memory (tests; one visit). Values are cloned in and out, as IndexedDB does. Its own salt. */
 export function memoryBackend() {
   const map = new Map();
+  let salt = null;
+  const oldestFirst = () => Array.from(map.entries()).sort((a, b) => (Number(a[1] && a[1].usedAt) || 0) - (Number(b[1] && b[1].usedAt) || 0));
   return {
     get: async (key) => (map.has(key) ? clone(map.get(key)) : undefined),
+    getMany: async (keys) => keys.map((key) => (map.has(key) ? clone(map.get(key)) : undefined)),
     put: async (key, value) => {
       map.set(key, clone(value));
+    },
+    putMany: async (entries) => {
+      for (const [key, value] of entries) map.set(key, clone(value));
     },
     delete: async (key) => {
       map.delete(key);
     },
     clear: async () => {
       map.clear();
+      salt = null;
     },
     keys: async () => Array.from(map.keys()),
+    count: async () => map.size,
+    deleteOldest: async (n) => {
+      for (const [key] of oldestFirst().slice(0, n)) map.delete(key);
+    },
+    salt: async () => (salt || (salt = randomSalt())).slice(),
   };
 }
 
@@ -86,26 +125,36 @@ const settle = (request) =>
     request.onerror = () => reject(request.error);
   });
 
-/** A Backend over one IndexedDB object store (out-of-line keys). */
-export function idbBackend({ indexedDB: factory = globalThis.indexedDB, dbName = FRAME_INDEX_DB, store = FRAME_INDEX_STORE } = {}) {
+/** A Backend over IndexedDB: `store` (out-of-line keys, an index on usedAt) and `metaStore` (the salt). */
+export function idbBackend({ indexedDB: factory = availableIndexedDB(), dbName = FRAME_INDEX_DB, store = FRAME_INDEX_STORE, metaStore = FRAME_INDEX_META_STORE } = {}) {
   let opening = null;
+  const ready = (db) => db.objectStoreNames.contains(store) && db.objectStoreNames.contains(metaStore);
   const openAt = (version) =>
     new Promise((resolve, reject) => {
-      if (!factory) {
-        reject(new Error("IndexedDB is not available"));
-        return;
-      }
-      const request = version ? factory.open(dbName, version) : factory.open(dbName);
+      if (!factory) throw new Error("IndexedDB is not available");
+      let settled = false;
+      const fail = (error) => {
+        settled = true;
+        reject(error);
+      };
+      const request = factory.open(dbName, version);
       request.onupgradeneeded = () => {
         const db = request.result;
-        if (!db.objectStoreNames.contains(store)) db.createObjectStore(store);
+        const os = db.objectStoreNames.contains(store) ? request.transaction.objectStore(store) : db.createObjectStore(store);
+        if (!os.indexNames.contains("usedAt")) os.createIndex("usedAt", "usedAt");
+        if (!db.objectStoreNames.contains(metaStore)) db.createObjectStore(metaStore);
       };
-      request.onblocked = () => reject(new Error("IndexedDB upgrade blocked"));
-      request.onerror = () => reject(request.error);
+      request.onblocked = () => fail(new Error("IndexedDB upgrade blocked"));
+      request.onerror = () => fail(request.error);
       request.onsuccess = () => {
         const db = request.result;
-        if (!db.objectStoreNames.contains(store)) {
-          // The database exists without this store: add it with a version bump.
+        // Blocked, then let through later: nobody waits for this connection any more.
+        if (settled) {
+          db.close();
+          return;
+        }
+        if (!ready(db) || !db.transaction(store).objectStore(store).indexNames.contains("usedAt")) {
+          // The database exists without these stores: add them with a version bump.
           const next = db.version + 1;
           db.close();
           openAt(next).then(resolve, reject);
@@ -115,37 +164,85 @@ export function idbBackend({ indexedDB: factory = globalThis.indexedDB, dbName =
           db.close();
           opening = null;
         };
+        settled = true;
         resolve(db);
       };
     });
   const db = () => {
     if (!opening) {
-      opening = openAt(null);
+      opening = openAt(DB_VERSION);
       opening.catch(() => {
         opening = null;
       });
     }
     return opening;
   };
-  const run = async (mode, fn) => {
+  // One transaction over `names`; fn(stores) issues requests and returns the result's getter.
+  const run = async (names, mode, fn) => {
     const handle = await db();
     return new Promise((resolve, reject) => {
-      const tx = handle.transaction(store, mode);
-      let result;
-      settle(fn(tx.objectStore(store))).then((value) => {
-        result = value;
-      }, () => {});
-      tx.oncomplete = () => resolve(result);
+      const tx = handle.transaction(names, mode);
+      const result = fn((name) => tx.objectStore(name));
+      tx.oncomplete = () => resolve(typeof result === "function" ? result() : undefined);
       tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error || new Error("IndexedDB transaction aborted"));
     });
   };
+  const one = (mode, call) =>
+    run(store, mode, (os) => {
+      let value;
+      settle(call(os(store))).then((v) => (value = v), () => {});
+      return () => value;
+    });
   return {
-    get: (key) => run("readonly", (os) => os.get(key)),
-    put: (key, value) => run("readwrite", (os) => os.put(value, key)).then(() => undefined),
-    delete: (key) => run("readwrite", (os) => os.delete(key)).then(() => undefined),
-    clear: () => run("readwrite", (os) => os.clear()).then(() => undefined),
-    keys: () => run("readonly", (os) => os.getAllKeys()),
+    get: (key) => one("readonly", (os) => os.get(key)),
+    getMany: (keys) =>
+      run(store, "readonly", (os) => {
+        const out = new Array(keys.length);
+        const s = os(store);
+        keys.forEach((key, i) => settle(s.get(key)).then((v) => (out[i] = v), () => {}));
+        return () => out;
+      }),
+    put: (key, value) => run(store, "readwrite", (os) => void os(store).put(value, key)),
+    putMany: (entries) =>
+      run(store, "readwrite", (os) => {
+        const s = os(store);
+        for (const [key, value] of entries) s.put(value, key);
+      }),
+    delete: (key) => run(store, "readwrite", (os) => void os(store).delete(key)),
+    clear: () =>
+      run([store, metaStore], "readwrite", (os) => {
+        os(store).clear();
+        os(metaStore).clear();
+      }),
+    keys: () => one("readonly", (os) => os.getAllKeys()),
+    count: () => one("readonly", (os) => os.count()),
+    deleteOldest: (n) =>
+      run(store, "readwrite", (os) => {
+        let left = n;
+        const cursor = os(store).index("usedAt").openCursor();
+        cursor.onsuccess = () => {
+          const c = cursor.result;
+          if (!c || left <= 0) return;
+          c.delete();
+          left -= 1;
+          c.continue();
+        };
+      }),
+    // Read, or made and kept, in one readwrite transaction (two tabs agree on one salt).
+    salt: () =>
+      run(metaStore, "readwrite", (os) => {
+        const meta = os(metaStore);
+        let salt = null;
+        settle(meta.get(SALT_KEY)).then((v) => {
+          if (v instanceof Uint8Array && v.length === SALT_BYTES) salt = v;
+          else {
+            salt = randomSalt();
+            meta.put(salt, SALT_KEY);
+          }
+        }, () => {});
+        return () => salt;
+      }),
   };
 }
 
@@ -155,8 +252,8 @@ export function createFrameIndexCache({ backend, maxEntries = DEFAULT_MAX_ENTRIE
   const limit = Math.max(1, Math.floor(Number(maxEntries)) || DEFAULT_MAX_ENTRIES);
   let warned = false;
   let clock = 0;
-  let count = null; // entries in the store, as far as this cache knows (null: not counted yet)
-  let evicting = null;
+  let writes = Promise.resolve();
+  let saltPromise = null;
   const now = () => (clock = Math.max(Date.now(), clock + 1));
   const safe = async (fn, fallback) => {
     try {
@@ -169,56 +266,100 @@ export function createFrameIndexCache({ backend, maxEntries = DEFAULT_MAX_ENTRIE
       return fallback;
     }
   };
+  // Writes run one after another, in the background; each call's promise settles when its own write is done.
+  const write = (fn) => {
+    const done = writes.then(() => safe(fn));
+    writes = done;
+    return done;
+  };
 
-  async function evict() {
-    const keys = await store.keys();
-    count = keys.length;
-    if (keys.length <= limit) return;
+  // The optional Backend methods, from the basic ones when a backend has not got them.
+  const getMany = (keys) => (store.getMany ? store.getMany(keys) : Promise.all(keys.map((key) => store.get(key))));
+  const putMany = (entries) => (store.putMany ? store.putMany(entries) : Promise.all(entries.map(([key, value]) => store.put(key, value))));
+  const count = async () => (store.count ? store.count() : (await store.keys()).filter((k) => k !== SALT_KEY).length);
+  async function deleteOldest(n) {
+    if (store.deleteOldest) return store.deleteOldest(n);
+    const keys = (await store.keys()).filter((k) => k !== SALT_KEY);
     const used = await Promise.all(keys.map(async (key) => [key, Number(((await store.get(key)) || {}).usedAt) || 0]));
     used.sort((a, b) => a[1] - b[1]);
-    const drop = used.slice(0, Math.max(keys.length - limit, Math.ceil(limit * 0.1)));
-    for (const [key] of drop) await store.delete(key);
-    count = keys.length - drop.length;
+    for (const [key] of used.slice(0, n)) await store.delete(key);
+  }
+  async function storedSalt() {
+    if (store.salt) return store.salt();
+    const record = await store.get(SALT_KEY);
+    if (record && record.salt instanceof Uint8Array) return record.salt;
+    const salt = randomSalt();
+    await store.put(SALT_KEY, { salt });
+    return salt;
+  }
+  async function evictIfFull() {
+    const n = await count();
+    if (n > limit) await deleteOldest(Math.max(n - limit, Math.ceil(limit * 0.1)));
   }
 
-  return {
-    async get(key) {
-      if (!key) return null;
-      const record = await safe(() => store.get(key), null);
-      if (!record || typeof record !== "object" || !record.value) return null;
-      if (!(record.usedAt > Date.now() - TOUCH_MS)) await safe(() => store.put(key, { usedAt: now(), value: record.value }));
-      return record.value;
+  const cache = {
+    /** This profile's key salt, or null (storage refused: run without the cache). */
+    salt() {
+      if (!saltPromise) {
+        saltPromise = safe(storedSalt, null).then((salt) => {
+          if (!salt) saltPromise = null;
+          return salt;
+        });
+      }
+      return saltPromise;
     },
-    async put(key, value) {
-      if (!key || !value) return;
-      await safe(async () => {
-        await store.put(key, { usedAt: now(), value: toCachedFrameIndex(value) });
-        if (count === null) count = (await store.keys()).length;
-        else count += 1; // may count a replaced key: the eviction pass recounts
-        if (count > limit && !evicting) {
-          evicting = evict().finally(() => {
-            evicting = null;
-          });
-          await evicting;
-        }
+    async getMany(keys) {
+      const wanted = keys.map((key) => (key ? key : null));
+      const asked = wanted.filter(Boolean);
+      if (!asked.length) return wanted.map(() => null);
+      const records = await safe(() => getMany(asked), []);
+      const byKey = new Map();
+      asked.forEach((key, i) => byKey.set(key, records[i]));
+      const stale = Date.now() - TOUCH_MS;
+      const touch = [];
+      const out = wanted.map((key) => {
+        const record = key ? byKey.get(key) : null;
+        if (!record || typeof record !== "object" || !record.value) return null;
+        if (!(record.usedAt > stale)) touch.push([key, { usedAt: now(), value: record.value }]);
+        return record.value;
+      });
+      if (touch.length) write(() => putMany(touch));
+      return out;
+    },
+    async get(key) {
+      return (await cache.getMany([key]))[0];
+    },
+    putMany(entries) {
+      const clean = entries.filter(([key, value]) => key && value).map(([key, value]) => [key, { usedAt: now(), value: toCachedFrameIndex(value) }]);
+      if (!clean.length) return writes;
+      return write(async () => {
+        await putMany(clean);
+        await evictIfFull();
       });
     },
-    async delete(key) {
-      if (key) await safe(() => store.delete(key));
+    put(key, value) {
+      return cache.putMany([[key, value]]);
     },
-    async clear() {
-      await safe(() => store.clear());
-      count = 0;
+    delete(key) {
+      return key ? write(() => store.delete(key)) : writes;
+    },
+    clear() {
+      saltPromise = null;
+      return write(() => store.clear());
+    },
+    idle() {
+      return writes.then(() => undefined);
     },
   };
+  return cache;
 }
 
 /** Clears the default (IndexedDB) frame-index cache: DcmnormViewer.clearFrameIndexCache. */
 export async function clearDefaultFrameIndexCache() {
-  if (typeof globalThis.indexedDB === "undefined" || !globalThis.indexedDB) return;
+  if (!availableIndexedDB()) return;
   await createFrameIndexCache().clear();
 }
 
 if (typeof globalThis !== "undefined") {
-  globalThis.DVFrameIndexCache = Object.freeze({ frameIndexKey, createFrameIndexCache, memoryBackend, idbBackend, clearDefaultFrameIndexCache });
+  globalThis.DVFrameIndexCache = Object.freeze({ frameIndexKey, createFrameIndexCache, memoryBackend, idbBackend, availableIndexedDB, clearDefaultFrameIndexCache });
 }

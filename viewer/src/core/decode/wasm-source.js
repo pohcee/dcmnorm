@@ -29,7 +29,7 @@
 
 import viewerCore from "../viewer-core/index.js";
 import { indexFiles, summarize, studySummary, wholeReadLimit } from "../index/file-index.js";
-import { createFrameIndexCache, frameIndexKey, isCacheable } from "../index/frame-index-cache.js";
+import { createFrameIndexCache, frameIndexKey, isCacheable, availableIndexedDB } from "../index/frame-index-cache.js";
 import { createDecodePool } from "./decode-pool.js";
 import { createTextureLru } from "./texture-lru.js";
 import { readRange } from "../providers/worker-readable.js";
@@ -160,7 +160,7 @@ export class WasmStudySource {
     this.stackSlabMinBytes = STACK_SLAB_MIN_STACK_BYTES;
     this.stats = { decodes: 0, frameIndex: { cached: 0, scanned: 0 } };
     this.wholeReadMaxBytes = wholeReadLimit(opts);
-    this._frameIndexCache = opts.frameIndexCache === false ? null : opts.frameIndexCache || (typeof indexedDB !== "undefined" ? createFrameIndexCache() : null);
+    this._frameIndexCache = opts.frameIndexCache === false ? null : opts.frameIndexCache || (availableIndexedDB() ? createFrameIndexCache() : null);
     this._wasmVersion = null;
     this.maxVolumeBytes = Number(opts.maxVolumeBytes) > 0 ? Number(opts.maxVolumeBytes) : DEFAULT_MAX_VOLUME_BYTES;
     this.compression = opts.compression === "none" ? "none" : "gzip";
@@ -199,44 +199,47 @@ export class WasmStudySource {
     this.wholeReadMaxBytes = value;
   }
 
-  // The frame-index cache key of each item (null: not cached), over the workers' dcmnorm-wasm version.
+  // The frame-index cache key of each item (null: not cached), over the workers' dcmnorm-wasm version and this profile's
+  // salt (none: no cache this time).
   async _frameIndexKeys(items) {
     if (!this._wasmVersion) this._wasmVersion = this._pool.run("version", {}, { priority: "interactive" }).then((r) => r.wasmVersion);
     let version;
+    let salt;
     try {
-      version = await this._wasmVersion;
+      [version, salt] = await Promise.all([this._wasmVersion, this._frameIndexCache.salt()]);
     } catch {
       this._wasmVersion = null;
-      return items.map(() => null);
     }
-    return Promise.all(items.map((item) => frameIndexKey(item, version).catch(() => null)));
+    if (!version || !salt) return items.map(() => null);
+    return Promise.all(items.map((item) => frameIndexKey(item, version, salt).catch(() => null)));
   }
 
   /**
-   * The header op over `items` (indexFiles' readHeaders), with the frame-index cache around it: each item's cached index is
-   * sent (the worker checks it), and each complete scanned index is stored. opts: {useOffsetTables?, ignoreCache?} (re-index:
-   * no cached index is sent, and the entry is replaced).
+   * The header op over `items` (indexFiles' readHeaders), with the frame-index cache around it: the items' cached indexes
+   * are read in one go and sent (the worker checks each against the file), and the complete scanned indexes are written
+   * in the background (the open does not wait for the cache). opts: {useOffsetTables?, ignoreCache?} (re-index: no cached
+   * index is sent, and the entry is replaced).
    */
   async _readHeaders(items, opts = {}) {
     const cache = this._frameIndexCache;
     const keys = cache ? await this._frameIndexKeys(items) : items.map(() => null);
-    const sent = cache && !opts.ignoreCache ? await Promise.all(items.map(async (item, i) => {
-      const cachedIndex = keys[i] ? await cache.get(keys[i]) : null;
-      return cachedIndex ? { ...item, cachedIndex } : item;
-    })) : items;
+    const cached = cache && !opts.ignoreCache && keys.some(Boolean) ? await cache.getMany(keys) : items.map(() => null);
+    const sent = items.map((item, i) => (cached[i] ? { ...item, cachedIndex: cached[i] } : item));
     const chunks = [];
     for (let i = 0; i < sent.length; i += 32) chunks.push(sent.slice(i, i + 32));
     const msg = { wholeReadMaxBytes: this.wholeReadMaxBytes, ...(opts.useOffsetTables === false ? { useOffsetTables: false } : {}), ...(opts.ignoreCache ? { ignoreCache: true } : {}) };
     const results = (await Promise.all(chunks.map((chunk) => this._pool.run("header", { ...msg, items: chunk }, { priority: "interactive" })))).flat();
     const counts = this.stats.frameIndex;
-    await Promise.all(results.map(async (r, i) => {
+    const puts = [];
+    results.forEach((r, i) => {
       if (r.frameIndexFrom === "cache") counts.cached += 1;
       if (r.frameIndexFrom !== "scan") return;
       counts.scanned += 1;
       if (!keys[i]) return;
-      if (isCacheable(r.frameIndex)) await cache.put(keys[i], r.frameIndex);
-      else if (opts.ignoreCache || sent[i].cachedIndex) await cache.delete(keys[i]);
-    }));
+      if (isCacheable(r.frameIndex)) puts.push([keys[i], r.frameIndex]);
+      else if (opts.ignoreCache || cached[i]) cache.delete(keys[i]);
+    });
+    if (puts.length) cache.putMany(puts);
     return results;
   }
 

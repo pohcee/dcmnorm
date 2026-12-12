@@ -57,6 +57,7 @@ test("round trip and LRU eviction", async () => {
     keys.push(key);
     await cache.put(key, index(i));
   }
+  await cache.idle();
   assert.deepEqual(await cache.get(keys[11]), index(11));
   assert.equal((await backend.keys()).length, 10);
   assert.equal(await cache.get(keys[0]), null, "the oldest is gone");
@@ -78,6 +79,43 @@ test("a stored record holds the frame index only (no header bytes, no metadata)"
   const stored = record.value;
   assert.ok(!("header" in stored) && !("metadata" in stored) && !("path" in stored));
   assert.ok(!JSON.stringify(record).includes("SYNTHETIC"));
+});
+
+test("keys are salted per profile: two fresh backends give different keys for the same file", async () => {
+  const a = C.createFrameIndexCache({ backend: C.memoryBackend() });
+  const b = C.createFrameIndexCache({ backend: C.memoryBackend() });
+  const [saltA, saltB] = [await a.salt(), await b.salt()];
+  assert.equal(saltA.length, 32);
+  assert.deepEqual(await a.salt(), saltA, "one salt per profile");
+  const [keyA, keyB] = [await C.frameIndexKey(entry, "0.26.0", saltA), await C.frameIndexKey(entry, "0.26.0", saltB)];
+  assert.match(keyA, /^[0-9a-f]{64}$/);
+  assert.notEqual(keyA, keyB);
+  // A backend with no salt() keeps its salt as a record of its own; one that fails to: no salt (no cache).
+  const plain = C.memoryBackend();
+  delete plain.salt;
+  const basic = C.createFrameIndexCache({ backend: { get: plain.get, put: plain.put, delete: plain.delete, clear: plain.clear, keys: plain.keys } });
+  assert.equal((await basic.salt()).length, 32);
+  const fail = () => Promise.reject(new Error("quota"));
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    assert.equal(await C.createFrameIndexCache({ backend: { get: fail, put: fail, delete: fail, clear: fail, keys: fail, salt: fail } }).salt(), null);
+  } finally {
+    console.warn = warn;
+  }
+});
+
+test("batched reads; writes in the background, idle() waits for them", async () => {
+  const backend = C.memoryBackend();
+  let gets = 0;
+  const getMany = backend.getMany;
+  backend.getMany = (keys) => ((gets += 1), getMany(keys));
+  const cache = C.createFrameIndexCache({ backend });
+  const keys = await Promise.all([0, 1, 2].map((i) => C.frameIndexKey({ ...entry, path: `f${i}` }, "0.26.0")));
+  cache.putMany(keys.map((key, i) => [key, index(i)]));
+  await cache.idle();
+  assert.deepEqual(await cache.getMany([keys[0], null, keys[2]]), [index(0), null, index(2)]);
+  assert.equal(gets, 1, "one backend read for the batch");
 });
 
 test("backend errors are misses", async () => {
