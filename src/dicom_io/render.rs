@@ -2054,7 +2054,7 @@ fn assert_is_color(metadata: &RenderMetadata) -> Result<(), RenderError> {
 // first. Returns `None` if the object has no functional groups at all (a classic single-frame or
 // legacy multiframe object - callers already check the top-level tag themselves first) or the
 // tag genuinely isn't present in whichever functional group item was found.
-fn functional_group_numeric_value(
+pub(crate) fn functional_group_numeric_value(
     object: &DefaultDicomObject,
     frame_index: usize,
     sub_sequence_tag: Tag,
@@ -2153,18 +2153,11 @@ fn read_lut_from_sequence(object: &DefaultDicomObject, sequence_tag: Tag) -> Opt
     })
 }
 
-fn apply_modality_lut(object: &DefaultDicomObject, frame_index: usize, values: &mut [f64]) {
-    // Modality LUT Sequence takes precedence over Rescale Slope/Intercept when present - PS3.3
-    // C.11.1 requires a conformant file to carry only one of the two, but a real-world file that
-    // (non-conformantly) has both should still prefer the LUT, which is the more specific/
-    // authoritative of the two mechanisms.
-    if let Some(lut) = read_lut_from_sequence(object, tags::MODALITY_LUT_SEQUENCE) {
-        for value in values.iter_mut() {
-            *value = f64::from(lut.lookup(*value));
-        }
-        return;
-    }
-
+/// The object's Rescale Slope and Intercept for `frame_index`: the top-level attributes first,
+/// then the frame's Pixel Value Transformation functional group (see
+/// [`functional_group_numeric_value`]); `(1.0, 0.0)` when absent. Ignores a Modality LUT
+/// Sequence, which [`apply_modality_lut`] prefers when present.
+pub(crate) fn resolve_rescale(object: &DefaultDicomObject, frame_index: usize) -> (f64, f64) {
     let slope = object
         .get(tags::RESCALE_SLOPE)
         .and_then(|element| first_numeric_value(element.to_str().ok().as_deref()))
@@ -2189,6 +2182,22 @@ fn apply_modality_lut(object: &DefaultDicomObject, frame_index: usize, values: &
             )
         })
         .unwrap_or(0.0);
+    (slope, intercept)
+}
+
+fn apply_modality_lut(object: &DefaultDicomObject, frame_index: usize, values: &mut [f64]) {
+    // Modality LUT Sequence takes precedence over Rescale Slope/Intercept when present - PS3.3
+    // C.11.1 requires a conformant file to carry only one of the two, but a real-world file that
+    // (non-conformantly) has both should still prefer the LUT, which is the more specific/
+    // authoritative of the two mechanisms.
+    if let Some(lut) = read_lut_from_sequence(object, tags::MODALITY_LUT_SEQUENCE) {
+        for value in values.iter_mut() {
+            *value = f64::from(lut.lookup(*value));
+        }
+        return;
+    }
+
+    let (slope, intercept) = resolve_rescale(object, frame_index);
 
     if (slope - 1.0).abs() < f64::EPSILON && intercept.abs() < f64::EPSILON {
         return;

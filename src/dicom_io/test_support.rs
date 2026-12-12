@@ -433,3 +433,162 @@ pub(crate) fn write_synthetic_enhanced(
     write_dicom_file(&mut object, &path).unwrap();
     path
 }
+
+/// The Basic Offset Table [`encapsulated_part10`] writes: empty, the true offsets, or the true
+/// offsets each shifted by a constant (a corrupt table a reader must notice).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum BotMode {
+    Empty,
+    Correct,
+    Shifted(i64),
+}
+
+/// The Part 10 header [`encapsulated_part10`] and [`native_part10`] share: a Secondary Capture
+/// object of `frames` `rows` x `cols` MONOCHROME2 frames in `transfer_syntax`, up to (not including) the
+/// pixel data, which the callers append themselves.
+fn pixel_header_part10(
+    transfer_syntax: &str,
+    rows: u16,
+    cols: u16,
+    bits_allocated: u16,
+    frames: usize,
+) -> Vec<u8> {
+    let sop_instance_uid = generate_uid();
+    let meta = FileMetaTableBuilder::new()
+        .media_storage_sop_class_uid(uids::SECONDARY_CAPTURE_IMAGE_STORAGE)
+        .media_storage_sop_instance_uid(sop_instance_uid.clone())
+        .transfer_syntax(transfer_syntax)
+        .build()
+        .unwrap();
+    let mut object = DefaultDicomObject::new_empty_with_meta(meta);
+    let us = |value: u16| PrimitiveValue::U16(vec![value].into());
+    object.put(DataElement::new(
+        tags::SOP_CLASS_UID,
+        VR::UI,
+        text(uids::SECONDARY_CAPTURE_IMAGE_STORAGE),
+    ));
+    object.put(DataElement::new(
+        tags::SOP_INSTANCE_UID,
+        VR::UI,
+        text(&sop_instance_uid),
+    ));
+    object.put(DataElement::new(tags::MODALITY, VR::CS, text("OT")));
+    object.put(DataElement::new(
+        tags::NUMBER_OF_FRAMES,
+        VR::IS,
+        text(&frames.to_string()),
+    ));
+    object.put(DataElement::new(tags::SAMPLES_PER_PIXEL, VR::US, us(1)));
+    object.put(DataElement::new(
+        tags::PHOTOMETRIC_INTERPRETATION,
+        VR::CS,
+        text("MONOCHROME2"),
+    ));
+    object.put(DataElement::new(tags::ROWS, VR::US, us(rows)));
+    object.put(DataElement::new(tags::COLUMNS, VR::US, us(cols)));
+    object.put(DataElement::new(
+        tags::BITS_ALLOCATED,
+        VR::US,
+        us(bits_allocated),
+    ));
+    object.put(DataElement::new(
+        tags::BITS_STORED,
+        VR::US,
+        us(bits_allocated),
+    ));
+    object.put(DataElement::new(
+        tags::HIGH_BIT,
+        VR::US,
+        us(bits_allocated - 1),
+    ));
+    object.put(DataElement::new(tags::PIXEL_REPRESENTATION, VR::US, us(0)));
+    let mut bytes = Vec::new();
+    object.write_all(&mut bytes).unwrap();
+    bytes
+}
+
+fn push_item(bytes: &mut Vec<u8>, group: u16, element: u16, value: &[u8]) {
+    bytes.extend_from_slice(&group.to_le_bytes());
+    bytes.extend_from_slice(&element.to_le_bytes());
+    bytes.extend_from_slice(&(value.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(value);
+}
+
+/// A JPEG Baseline Part 10 object whose encapsulated Pixel Data holds `frames[i]`'s fragments
+/// (each value padded to even length) in order, with the Basic Offset Table `bot` and, when
+/// `eot`, an Extended Offset Table (+ lengths: each frame's summed fragment value lengths).
+/// Nothing is decoded: the fragment bytes are whatever the test passes.
+pub(crate) fn encapsulated_part10(frames: &[Vec<Vec<u8>>], bot: BotMode, eot: bool) -> Vec<u8> {
+    let mut bytes = pixel_header_part10(uids::JPEG_BASELINE8_BIT, 8, 8, 8, frames.len());
+
+    let mut items = Vec::new();
+    let mut offsets = Vec::new();
+    let mut lengths = Vec::new();
+    for fragments in frames {
+        offsets.push(items.len() as u64);
+        let mut frame_length = 0u64;
+        for fragment in fragments {
+            let mut value = fragment.clone();
+            if value.len() % 2 == 1 {
+                value.push(0);
+            }
+            frame_length += value.len() as u64;
+            push_item(&mut items, 0xFFFE, 0xE000, &value);
+        }
+        lengths.push(frame_length);
+    }
+
+    if eot {
+        for (element, values) in [(0x0001u16, &offsets), (0x0002u16, &lengths)] {
+            bytes.extend_from_slice(&0x7FE0u16.to_le_bytes());
+            bytes.extend_from_slice(&element.to_le_bytes());
+            bytes.extend_from_slice(b"OV\0\0");
+            bytes.extend_from_slice(&(values.len() as u32 * 8).to_le_bytes());
+            for value in values.iter() {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
+
+    bytes.extend_from_slice(&[0xE0, 0x7F, 0x10, 0x00]);
+    bytes.extend_from_slice(b"OB\0\0");
+    bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+    let table: Vec<u8> = match bot {
+        BotMode::Empty => Vec::new(),
+        BotMode::Correct => offsets
+            .iter()
+            .flat_map(|&offset| (offset as u32).to_le_bytes())
+            .collect(),
+        BotMode::Shifted(shift) => offsets
+            .iter()
+            .flat_map(|&offset| ((offset as i64 + shift) as u32).to_le_bytes())
+            .collect(),
+    };
+    push_item(&mut bytes, 0xFFFE, 0xE000, &table);
+    bytes.extend_from_slice(&items);
+    push_item(&mut bytes, 0xFFFE, 0xE0DD, &[]);
+    bytes
+}
+
+/// An Explicit VR Little Endian Part 10 object with `frames` native frames of `rows` x `cols`
+/// at `bits_allocated` (1 packs eight pixels per byte), all zero.
+pub(crate) fn native_part10(rows: u16, cols: u16, bits_allocated: u16, frames: usize) -> Vec<u8> {
+    let mut bytes = pixel_header_part10(
+        uids::EXPLICIT_VR_LITTLE_ENDIAN,
+        rows,
+        cols,
+        bits_allocated,
+        frames,
+    );
+    let bits = rows as usize * cols as usize * bits_allocated as usize * frames;
+    let mut value = vec![0u8; bits.div_ceil(8)];
+    if value.len() % 2 == 1 {
+        value.push(0);
+    }
+    bytes.extend_from_slice(&[0xE0, 0x7F, 0x10, 0x00]);
+    bytes.extend_from_slice(if bits_allocated > 8 { b"OW" } else { b"OB" });
+    bytes.extend_from_slice(&[0, 0]);
+    bytes.extend_from_slice(&(value.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&value);
+    bytes
+}

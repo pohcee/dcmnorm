@@ -11,6 +11,9 @@ mod dicomdir;
 mod dimse;
 mod filter;
 mod flat_json;
+mod frame_index;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod frame_index_tests;
 mod histogram;
 mod io;
 mod jpeg2000_openjpeg;
@@ -83,6 +86,9 @@ pub use dimse::{
 pub use filter::{
     apply_filter_to_object, next_tag, parse_filter_requests, read_dcmnorm_bytes_for_filter,
     read_dcmnorm_object_for_filter, FilterRequest,
+};
+pub use frame_index::{
+    index_frames, FrameIndex, FrameIndexMethod, FrameValues, IndexFramesOptions, PixelFacts,
 };
 pub use histogram::{
     compute_frame_histogram, compute_instance_histograms, FrameHistogram, HistogramOptions,
