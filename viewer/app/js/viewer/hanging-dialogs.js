@@ -1,5 +1,5 @@
 /**
- * Hanging protocol dialogs in the viewer (#370, docs/hanging-protocols.md section 4): "Save current layout as my protocol"
+ * Hanging protocol dialogs in the viewer (docs/hanging-protocols.md section 4): "Save current layout as my protocol"
  * and "Manage my protocols". Bootstrap 3 modals; never alert/confirm/prompt. Every name goes
  * in as text. Asks in the dialog before a delete. Keys typed here stay here (the viewer's single-key shortcuts are on the
  * document).
@@ -132,14 +132,14 @@
     const fail = (error) => $error.text(SBHangingProtocols.errorMessage(error)).prop("hidden", false); // eslint-disable-line no-undef
 
     const draw = () => {
-      // In the store's (the server's) order: the order that breaks ties (#1088).
+      // In the store's (the server's) order: the order that breaks ties.
       const mine = store.list().filter((p) => p.scope === "personal");
       $list.empty();
       if (!mine.length) $list.append($("<li class='list-group-item hp-manage-empty'></li>").text("You have no protocols yet. Use Save current layout as my protocol."));
       mine.forEach((protocol, i) => $list.append(row(protocol, i, mine)));
     };
 
-    // Up/down (#1088): the whole personal list in its new order, one request. focusClass: the button to focus after.
+    // Up/down: the whole personal list in its new order, one request. focusClass: the button to focus after.
     const move = (mine, i, by, focusClass) => {
       const ids = mine.map((p) => p.id);
       [ids[i], ids[i + by]] = [ids[i + by], ids[i]];

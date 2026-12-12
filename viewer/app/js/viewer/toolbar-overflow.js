@@ -1,5 +1,5 @@
 /**
- * ToolbarOverflow (#947, docs/workstation-architecture.md "Toolbar") - keeps #patient-info-bar on one row. When the
+ * ToolbarOverflow (docs/workstation-architecture.md "Toolbar") - keeps #patient-info-bar on one row. When the
  * patient details, the reading state, the tools and the reading actions do not fit, controls go into the "More
  * tools" menu at the end of the tools, lowest priority first, and come back when there is room. One instance per
  * window: the viewer's bar, and each secondary screen's mirrored copy (ToolbarMirror creates it with that window, so
@@ -30,7 +30,7 @@ class ToolbarOverflow {
     { selector: "#btn-transform-select" },
     { selector: ".rb-pos", hide: true },
     { selector: '[data-meta="sex"]', hide: true },
-    // The muted "Notes" with no notes yet (#1015): its word leaves, the icon stays (title + aria-label say it all).
+    // The muted "Notes" with no notes yet: its word leaves, the icon stays (title + aria-label say it all).
     { selector: "#study-notes-btn.study-notes-empty .meta-value", hide: true },
     { selector: ".rb-presence-text", hide: true },
     // Another reader's claim: the action cannot be used, and the row says why.

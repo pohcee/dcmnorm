@@ -1,5 +1,5 @@
 /**
- * PET standardized uptake value, body weight (SUVbw, #368): the factor that turns a PET voxel's activity concentration
+ * PET standardized uptake value, body weight (SUVbw): the factor that turns a PET voxel's activity concentration
  * (Bq/ml, the R16F volume's physical value) into SUVbw = concentration x weight (g) / injected dose decay-corrected to
  * the images' reference time (Bq). Pure, from one PET instance's DICOM JSON (keyword-keyed, as the study metadata
  * carries it: dcmnorm readJson, strings for numbers, "\" for multiple values, sequences as arrays of objects).

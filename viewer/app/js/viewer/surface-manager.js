@@ -1,5 +1,5 @@
 /**
- * SurfaceManager (#679, docs/multi-monitor-viewer.md "One viewer across several windows") - owned by
+ * SurfaceManager (docs/multi-monitor-viewer.md "One viewer across several windows") - owned by
  * portal/viewer.html. When this viewer is the reading station's primary window (sb-viewer-primary), it
  * opens (or re-adopts, by name) one secondary window per secondary screen (portal/viewer-surface.html,
  * a "surface") and renders panes into it through the same ViewportGrid, StudyStore and RenderSocket:
@@ -8,14 +8,14 @@
  *  - Adoption: SBReadingStation.openSurface(n) -> wait for the page's window.sbSurface -> copy this
  *    page's pane styles into it (pane CSS is inline in viewer.html) -> grid.attachDocument (keyboard),
  *    source.watchActivity (idle timer) -> grid.addSurface with that screen's layout -> fill.
- *  - What a surface shows (#370, #1030 docs/hanging-screens.md section 4): the viewer's hanging plan for it
+ *  - What a surface shows (docs/hanging-screens.md section 4): the viewer's hanging plan for it
  *    (`hanging.screen(n)`: the layout and one assignment per pane; studies may mix on a screen, every prior assignment is
  *    checked for the same patient, a pending one is reserved until the prior is known). The plan's layout is applied when
  *    it changes (another protocol, the station resolved); the screen's own Layout menu wins until then. No `hanging`, or
  *    no plan for the screen: a 1x1 with the most recent prior of the same patient from the PID+DOB related search
  *    (secondary n gets the n-th most recent), else the current study's next series after the ones already on screen
  *    (planSurfaces). Thumbnail click/drag then changes any pane. Each surface gets its section's true-size calibration.
- *  - Toolbar on every screen (#706): each surface gets a ToolbarMirror (js/viewer/toolbar-mirror.js) of
+ *  - Toolbar on every screen: each surface gets a ToolbarMirror (js/viewer/toolbar-mirror.js) of
  *    this page's toolbar row with the patient details; its controls act through this page's toolbar,
  *    on a pane of that surface (onBeforeAction makes one active), and its Layout menu sets that
  *    surface's layout (setScreenLayout).
@@ -24,13 +24,13 @@
  *    (the mirrored toolbar row), and on pagehide every surface is blanked and its panes destroyed. The
  *    surface page also blanks itself (its own watchdog) when this page shows another study
  *    (window.sbViewerOwner), and closes itself when this window is closed.
- *  - Closing (#706): a surface the user closed closes the whole set - _poll sees `closed` and calls
- *    onStationClose (viewer.html: closeAll, the sb-station broadcast, then this window). closeAll() also
- *    runs when the main window ends the session (#700). Surface windows are not closed between studies:
+ *  - Closing: a surface the user closed closes the whole set - _poll sees `closed` and calls
+ *    onStationClose (viewer.html: closeAll, the sb-station broadcast, then this window). closeAll also
+ *    runs when the main window ends the session. Surface windows are not closed between studies:
  *    the next viewer page (Read next, another study from the worklist) re-adopts them by name without a
  *    popup, and openSurface moves each back into its section; after a full close the next study opens
  *    them anew (it needs pop-ups allowed, as on the first open).
- *  - A blocked popup (#691): a bar at the top of the viewer names the sections that could not open,
+ *  - A blocked popup: a bar at the top of the viewer names the sections that could not open,
  *    with "Open screens" (one click opens every missing surface when pop-ups are allowed, else the
  *    first one, and the bar stays for the rest) and "How to allow". A window the user closed is not
  *    offered back (the set closed with it).
@@ -38,14 +38,14 @@
  *    context, or the screens changed since the station was saved) gets a bar saying so, with "Allow
  *    window management" / "Reading station setup" - never a silent single window.
  *  - One console.info line per start with the decision (no PHI), so a report can be diagnosed.
- *  - The report window (#811, docs/multi-monitor-viewer.md "Report window (#492)"): a station with a `report`
+ *  - The report window (docs/multi-monitor-viewer.md "Report window"): a station with a `report`
  *    section gets the window `sb-report` (a host's report window page), opened
  *    (SBReadingStation.openReportWindow), re-adopted by name, blanked on pagehide, polled and closed with the
  *    secondary windows by the same rules. On adoption it gets the patient line and the owner study
  *    (setOwnerStudy), then shows; its own watchdog blanks it when this page shows another study. The editor is
- *    the page's (R1-07): reportWindow() is the ready window's sbReportWindow (mountEditor(opts)) or null, and
+ *    the page's (R1-07): reportWindow is the ready window's sbReportWindow (mountEditor(opts)) or null, and
  *    onReportWindow(api) is called each time it becomes ready (first open, re-adoption, a reload). No station or
- *    no report section: reportWindow() stays null and nothing else changes. `reporting: false` never opens it.
+ *    no report section: reportWindow stays null and nothing else changes. `reporting: false` never opens it.
  *
  * Pure helpers are static (pickPriors, isSamePatient, planSurfaces, pollVerdict, barModel; decide with a station
  * object) for node tests (test/surface-manager.test.js).
@@ -70,7 +70,7 @@ class SurfaceManager {
       .sort((a, b) => `${b.studyDate}${b.studyTime || ""}`.localeCompare(`${a.studyDate}${a.studyTime || ""}`));
   }
 
-  // The report window's patient line (#811) from a study's metadata: the viewer patient bar's items.
+  // The report window's patient line from a study's metadata: the viewer patient bar's items.
   static patientOf(metadata) {
     const m = metadata || {};
     return { name: m.PatientName || "", id: m.PatientID || "", sex: m.PatientSex || "", dob: m.PatientBirthDate || "", accession: m.AccessionNumber || "" };
@@ -107,7 +107,7 @@ class SurfaceManager {
     return plan;
   }
 
-  // What the owner's 1 s poll does with a surface it opened (#706): { state, closed, sameDocument } ->
+  // What the owner's 1 s poll does with a surface it opened: { state, closed, sameDocument } ->
   // "close-station" (the user closed it: closing any viewer window closes the set), "readopt" (the user
   // reloaded it: a new surface page in the same window) or null. Only a surface that was opening or showing
   // counts; a blocked one never had a window.
@@ -118,7 +118,7 @@ class SurfaceManager {
     return null;
   }
 
-  // Whether and how this window uses the reading station (#691). station: SBReadingStation; win: this window.
+  // Whether and how this window uses the reading station. station: SBReadingStation; win: this window.
   //   -> { primaryWindow, reason: "not-primary"|"unsupported"|"denied"|"no-permission"|"not-set-up"|"ok",
   //        resolved (a resolve() result or null), screens (live screen count), fingerprint (of the live
   //        screens, when they could be read) }
@@ -137,7 +137,7 @@ class SurfaceManager {
   }
 
   // What the bar at the top of the viewer says. reason: decide()'s; missing: [{ name, state }] for the
-  // surfaces not showing ("blocked" | "failed"; a closed one closes the set instead, #706).
+  // surfaces not showing ("blocked" | "failed"; a closed one closes the set instead).
   // -> { kind, text, buttons: [...] } or null.
   // buttons: "open" | "howto" | "grant" | "setup".
   static barModel({ reason, missing }) {
@@ -148,7 +148,7 @@ class SurfaceManager {
     const gone = (missing || []).filter((s) => s.state === "blocked" || s.state === "failed");
     if (gone.length) {
       const by = (state) => gone.filter((s) => s.state === state);
-      const sentence = (text) => text.charAt(0).toUpperCase() + text.slice(1); // "the report window on ..." (#811) first
+      const sentence = (text) => text.charAt(0).toUpperCase() + text.slice(1); // "the report window on ..." first
       const parts = [];
       if (by("blocked").length) parts.push(sentence(`${list(by("blocked"))} could not open: pop-ups are blocked for this site.`));
       if (by("failed").length) parts.push(sentence(`${list(by("failed"))} did not load.`));
@@ -182,8 +182,8 @@ class SurfaceManager {
 
   // onResolved(resolved): called when the station resolves only after "Allow window management" (the
   // viewer then applies the primary section's layout). onStationClose(reason): a surface was closed by the
-  // user (#706) - the viewer closes every window of the set; without it only the surfaces are closed.
-  // onReportWindow(api): the report window is ready for this page's study (#811; mount the editor there).
+  // user - the viewer closes every window of the set; without it only the surfaces are closed.
+  // onReportWindow(api): the report window is ready for this page's study (mount the editor there).
   // reporting: false = never open the report window (reporting off for the org); default: open it when the
   // station has a report section.
   constructor({ grid, studyStore, source, station, win, onResolved, onStationClose, onReportWindow, reporting }) {
@@ -196,7 +196,7 @@ class SurfaceManager {
     // n -> { n, entry (resolved station entry), id, window, api, doc, state, mirror }
     // state: "opening" | "ready" | "blocked" | "failed"
     this.surfaces = new Map();
-    // The report window (#811): { name, entry (resolved section), window, api, doc, state } or null.
+    // The report window: { name, entry (resolved section), window, api, doc, state } or null.
     this.report = null;
     this.reporting = reporting !== false;
     this.onReportWindow = onReportWindow || null;
@@ -228,7 +228,7 @@ class SurfaceManager {
 
   // entry: the current StudyEntry (loaded); related: a Promise of the related-study list (or null);
   // decision: a decide() result the page already has (else decided here, and onResolved hears of a resolved station, so
-  // the viewer fits its protocol to it). hanging (optional, #370/#1030): the viewer's
+  // the viewer fits its protocol to it). hanging (optional): the viewer's
   // { screen(n) -> { layout, assignments } | null, apply(controller, assignment) -> Promise }.
   async start({ entry, related, decision, hanging }) {
     this._lastStart = { entry, related, hanging };
@@ -282,7 +282,7 @@ class SurfaceManager {
     });
     const related = this._related;
     this._planReady = Promise.resolve(related).catch(() => null).then((list) => {
-      if (this._stopped || !this.surfaces.size) return; // a report window only (#811): nothing to plan
+      if (this._stopped || !this.surfaces.size) return; // a report window only: nothing to plan
       this.plan = this._computePlan(list);
     });
 
@@ -340,7 +340,7 @@ class SurfaceManager {
   }
 
   // pagehide: blank every surface ("Loading next study..."; the surface's own watchdog closes it if
-  // this window is really closing, #706) and destroy its panes and toolbar copy. pagehide cannot tell a
+  // this window is really closing) and destroy its panes and toolbar copy. pagehide cannot tell a
   // close from a navigation, so nothing is closed or broadcast here: windows stay open for the next
   // viewer page to re-adopt.
   stop() {
@@ -385,7 +385,7 @@ class SurfaceManager {
 
   // The surfaces' watchdog reads this: it must name the study this page is showing right now.
   // surfaceWindows(): the open secondary windows, for the main window to bring the whole set to the front
-  // when it opens the next study (#706, SBReadingStation.focusStationWindows).
+  // when it opens the next study (SBReadingStation.focusStationWindows).
   _publishOwner() {
     const self = this;
     this.win.sbViewerOwner = {
@@ -393,7 +393,7 @@ class SurfaceManager {
       get surfaces() {
         return Array.from(self.surfaces.values()).map((s) => ({ n: s.n, state: s.state, layout: s.hungLayout || null }));
       },
-      // The report window (#811) is part of the set: it comes to the front with the secondaries.
+      // The report window is part of the set: it comes to the front with the secondaries.
       surfaceWindows() {
         const windows = Array.from(self.surfaces.values()).map((s) => s.window);
         if (self.report) windows.push(self.report.window);
@@ -545,7 +545,7 @@ class SurfaceManager {
     });
   }
 
-  // The viewer's plan changed (#370): the prior is known (reservedOnly: only what still waits for it), the reader picked a
+  // The viewer's plan changed: the prior is known (reservedOnly: only what still waits for it), the reader picked a
   // protocol, or the station resolved. A plan with another layout than the one last applied lays the screen out again
   // (and then fills every pane). A screen not filled yet takes the plan when it fills.
   async hangingChanged({ reservedOnly = false } = {}) {
@@ -571,7 +571,7 @@ class SurfaceManager {
     const hung = this._hungPlanFor(surface);
     if (hung) {
       const panes = await this._hungPanes(surface, hung);
-      // Closed while the priors loaded (#762): panes made in its gone document throw (jQuery reads defaultView.opener).
+      // Closed while the priors loaded: panes made in its gone document throw (jQuery reads defaultView.opener).
       if (!panes || this._surfaceGone(surface)) return;
       surface.filledWith = this.currentEntry;
       this.grid.setSurfaceCalibration(surface.id, calibration);
@@ -600,7 +600,7 @@ class SurfaceManager {
       }
       if (this._stopped || surface.state !== "ready") return;
     }
-    if (this._surfaceGone(surface)) return; // closed since it was adopted (#762), see above
+    if (this._surfaceGone(surface)) return; // closed since it was adopted, see above
     surface.filledWith = entry;
     this.grid.setSurfaceCalibration(surface.id, calibration);
     this.grid.addSurface(surface.id, surface.api.container, "1x1");
@@ -622,14 +622,14 @@ class SurfaceManager {
     const uid = this.currentEntry.studyInstanceUID;
     try {
       if (typeof surface.api.setOwnerStudy === "function") surface.api.setOwnerStudy(uid);
-      // A surface page from before #706 (still open across a release) knows only setBanner.
+      // A surface page from before (still open across a release) knows only setBanner.
       else if (typeof surface.api.setBanner === "function") surface.api.setBanner({ ownerStudyUid: uid, studies: [] });
     } catch (error) {
       /* closed in between; _poll handles it */
     }
   }
 
-  // This page's toolbar row with the patient details, live on the surface (#706, js/viewer/toolbar-mirror.js).
+  // This page's toolbar row with the patient details, live on the surface (js/viewer/toolbar-mirror.js).
   _mirror(surface) {
     if (surface.mirror) surface.mirror.destroy();
     surface.mirror = null;
@@ -649,7 +649,7 @@ class SurfaceManager {
     }
   }
 
-  // A toolbar on a secondary screen acts on what that screen shows (#706): when the active pane is on another
+  // A toolbar on a secondary screen acts on what that screen shows: when the active pane is on another
   // window, the surface's first pane becomes the active one before the control acts. The primary's own toolbar
   // keeps acting on the active pane wherever it is.
   activateOn(n) {
@@ -663,7 +663,7 @@ class SurfaceManager {
   }
 
   // The Layout menu of a secondary screen's toolbar: that screen's panes only (never the main grid). Panes it
-  // adds follow what its first pane shows, by the main grid's rule (ViewportGrid.nextSeriesForNewPane, #947).
+  // adds follow what its first pane shows, by the main grid's rule (ViewportGrid.nextSeriesForNewPane).
   setScreenLayout(n, layout) {
     const surface = this.surfaces.get(n);
     if (!surface || surface.state !== "ready" || !ViewportGrid.PANE_COUNT_BY_LAYOUT[layout]) return;
@@ -672,7 +672,7 @@ class SurfaceManager {
     const panes = this.grid.surfaceControllers(surface.id);
     const first = panes[0];
     if (!first || !first.studyEntry || first.seriesIndex < 0) return;
-    // Every window's panes count as shown: a series is not repeated on another screen (#947).
+    // Every window's panes count as shown: a series is not repeated on another screen.
     const occupied = this.grid.seriesOnPanes(this.grid.controllers, first.studyEntry);
     panes.forEach((controller) => {
       if (before.includes(controller) || controller.studyEntry) return;
@@ -686,7 +686,7 @@ class SurfaceManager {
   }
 
   // Brings a re-adopted surface to the front, then this window, so the whole set is visible after the next
-  // study loads (#706). Best effort: Chrome may ignore focus() without a user gesture; the main window's open
+  // study loads. Best effort: Chrome may ignore focus without a user gesture; the main window's open
   // path (SBReadingStation.focusStationWindows, within the click) is the one that must work.
   _focusSet(surface) {
     try {
@@ -700,7 +700,7 @@ class SurfaceManager {
   // Once per surface document: the viewer's pane styles (inline <style> in viewer.html) and any
   // stylesheet the surface page does not already link, before the surface's own style node so its
   // page rules win. Re-copied only when this page's styles differ (a new viewer version).
-  // The report window (#811) takes only the stylesheets this page links (the editor's), not the viewer's
+  // The report window takes only the stylesheets this page links (the editor's), not the viewer's
   // inline pane styles: { anchorId: "report-style", linksOnly: true }.
   _copyStyles(doc, { anchorId = "surface-style", linksOnly = false } = {}) {
     const nodes = Array.from(this.doc.querySelectorAll(linksOnly ? "link[rel=stylesheet]" : "style, link[rel=stylesheet]"));
@@ -761,7 +761,7 @@ class SurfaceManager {
     surface.hungLayout = null;
   }
 
-  // Every second: a surface the user closed closes the whole set (#706); one the user reloaded (a new
+  // Every second: a surface the user closed closes the whole set; one the user reloaded (a new
   // surface page in the same window) is adopted again.
   _poll() {
     if (this._stopped) return;
@@ -808,7 +808,7 @@ class SurfaceManager {
     }
   }
 
-  // ---- report window (#811) ----
+  // ---- report window ----
 
   // The report window's sbReportWindow ({ host, mountEditor(opts), unmountEditor, setOwnerStudy, blank, unblank,
   // adopt, studyUid, editor, version }) once it shows this page's study, else null (no report section, blocked,
@@ -936,8 +936,8 @@ class SurfaceManager {
     this._renderBar();
   }
 
-  // Close every surface window this page holds, then stop: the main window ends the session (#700: logout,
-  // org switch), or a window of the set was closed (#706). The surfaces also hear the sb-station broadcast.
+  // Close every surface window this page holds, then stop: the main window ends the session (logout,
+  // org switch), or a window of the set was closed. The surfaces also hear the sb-station broadcast.
   closeAll() {
     const windows = [...Array.from(this.surfaces.values()).map((s) => s.window), this.report && this.report.window].filter(Boolean);
     this.stop();

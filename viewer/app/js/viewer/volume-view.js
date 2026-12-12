@@ -1,5 +1,5 @@
 /**
- * 3D pane view helpers (#1075, #1076; story #1071, docs/workstation-architecture.md section 6). Pure: no DOM, no
+ * 3D pane view helpers (docs/workstation-architecture.md section 6). Pure: no DOM, no
  * viewer globals; MprController's "3d" view and the MPR panel's 3D section use them, test/volume-rendering.test.js
  * exercises them directly.
  *
@@ -137,7 +137,7 @@ function vrClipPlaneFromMpr(plane, flip) {
   return { point: plane.origin.slice(), normal: flip ? normal.map((v) => (v === 0 ? 0 : -v)) : normal };
 }
 
-// ---- Downsampled first frame (#1076) ----
+// ---- Downsampled first frame ----
 
 // The coarse volume's longest side. ~40x fewer voxels than a 512 x 512 x 400 CT: a few MB on the wire.
 const VR_FIRST_FRAME_MAX_DIM = 192;

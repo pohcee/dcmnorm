@@ -1,12 +1,12 @@
 /**
- * PaneLinkController - cross-pane linking (issue #369): crosshair/reference lines, and linked
+ * PaneLinkController - cross-pane linking: crosshair/reference lines, and linked
  * scroll/window-level/zoom-pan, across every pane currently in a ViewportGrid's layout. One
  * instance owned by ViewportGrid (this.paneLink) - mirrors MprController's own "separate composed
  * class, not folded into the owner" convention, just composed into the GRID instead of a single
  * pane, since linking is inherently a cross-pane concept.
  *
  * `enabled` is the grid-wide switch and the four `link*` flags the aspects that stay linked. Which panes link
- * with which (#1375) is each pane's link GROUP: "A", "B" or "C" (PLC_LINK_GROUPS), or null = not linked. Every
+ * with which is each pane's link GROUP: "A", "B" or "C" (PLC_LINK_GROUPS), or null = not linked. Every
  * pane starts in A (one group = Link as it always was) and a new hanging puts them all back there
  * (resetPaneLinks); a reader moves a pane with its HUD link chip / image line / right-click menu, L, or the
  * Link panel's "By plane" (groupByPlane: one group per plane, e.g. the axial current+prior in A and the
@@ -17,9 +17,9 @@
  * (setPaneAspect, its HUD W/L and zoom menus) while it keeps the rest. Registration is not membership: a pane
  * out of the link keeps its registration and uses it again when it rejoins. Session only, in memory. Sync is anatomic-POSITION based (patient/LPS
  * millimeters via pane-link-geometry.js) between panes that share a coordinate system - the same
- * FrameOfReferenceUID, or two frames the frame graph (`registry`, frame-registry.js, #1358) has a
+ * FrameOfReferenceUID, or two frames the frame graph (`registry`, frame-registry.js) has a
  * transform between - and by relative stack position, with nothing drawn, between any others
- * (mammography/tomo views #1109, an unregistered prior): plgPanesComparable decides, per pair of
+ * (mammography/tomo views, an unregistered prior): plgPanesComparable decides, per pair of
  * panes, and hands back the source->target matrix every consumer applies at one point (_relation):
  * scroll targets, reference-line bases, crosshair points and the zoom/pan centre.
  *
@@ -27,7 +27,7 @@
  * rigid, "Use scanner coordinates") is PaneRegistration (registration-controller.js), owned here
  * as `registration`; it fills `registry` and asks for a refresh when an edge changes.
  *
- * The crosshair (#1109) is a point, not a jump: the last clicked/dragged patient point is kept
+ * The crosshair is a point, not a jump: the last clicked/dragged patient point is kept
  * per linked group (`crosshairs`, one entry per set of mutually comparable panes) and drawn as a
  * crosshair marker in every pane of that group; scrolling a pane of the group moves the point's
  * depth onto that pane's new slice and keeps its in-plane position. Cleared when Link or its
@@ -53,9 +53,9 @@ class PaneLinkController {
     // [{ point, source, descriptor }]: the crosshair point, the pane it was placed or last moved
     // in, and that pane's plgPaneLinkDescriptor at the time (what decides who shares it).
     this.crosshairs = [];
-    // The frame graph (#1358) and what fills it. PaneRegistration is absent in tests that load only
+    // The frame graph and what fills it. PaneRegistration is absent in tests that load only
     // the geometry: the registry then holds whatever a test puts in it.
-    // Per pane (#1375): its link group (absent = "A"; null = not linked) and the aspects it opted out of.
+    // Per pane: its link group (absent = "A"; null = not linked) and the aspects it opted out of.
     this.paneGroups = new WeakMap();
     this.paneAspectsOff = new WeakMap();
     this.registry = new FrameRegistry();
@@ -79,7 +79,7 @@ class PaneLinkController {
     this.refreshOverlays();
   }
 
-  // ---- Link groups (#1375) ----
+  // ---- Link groups ----
 
   groupOf(controller) {
     return this.paneGroups.has(controller) ? this.paneGroups.get(controller) : PLC_LINK_GROUPS[0];
@@ -115,7 +115,7 @@ class PaneLinkController {
     this.refreshOverlays();
   }
 
-  // Every pane in A, every per-pane aspect back on: Link as it was before #1375. A new hanging starts here.
+  // Every pane in A, every per-pane aspect back on: Link as it was before . A new hanging starts here.
   resetPaneLinks() {
     this.paneGroups = new WeakMap();
     this.paneAspectsOff = new WeakMap();
@@ -220,12 +220,12 @@ class PaneLinkController {
 
   // "crosshair-click" covers the press and every (rAF-throttled) move of a crosshair drag.
   handlePaneInteraction(sourceController, kind, detail) {
-    // Adjusting a registration (#1360): this pane's scroll moves only the offset, nothing follows.
+    // Adjusting a registration: this pane's scroll moves only the offset, nothing follows.
     if (this.registration && this.registration.interceptInteraction(sourceController, kind, detail)) {
       this.refreshOverlays();
       return;
     }
-    // Only the pane's own link group takes part (#1375); a pane out of the link sends nothing.
+    // Only the pane's own link group takes part; a pane out of the link sends nothing.
     if (this.isPaneLinked(sourceController)) {
       const others = this._peers(sourceController);
       if (kind === "scroll" || kind === "mpr-scroll") {
@@ -243,7 +243,7 @@ class PaneLinkController {
     this.refreshOverlays();
   }
 
-  // The group's entry is replaced: any point of the same link group (#1375) whose pane is comparable with this one
+  // The group's entry is replaced: any point of the same link group whose pane is comparable with this one
   // (or was this one) belongs to the same linked group.
   _placeCrosshair(sourceController, point) {
     const descriptor = plgPaneLinkDescriptor(sourceController);
@@ -266,7 +266,7 @@ class PaneLinkController {
       || this.crosshairs.find((e) => e.group === group && this._comparable(e.descriptor, descriptor) === "position");
     if (!entry) return null;
     // The point lives in the frame of the pane it was placed in: into this pane's frame, onto its
-    // plane, and back (#1358). The marker keeps the color of the pane it was placed in.
+    // plane, and back. The marker keeps the color of the pane it was placed in.
     const toHere = entry.source === sourceController ? null : this._relation(entry.descriptor, descriptor);
     const here = toHere && toHere.matrix ? frApplyPoint(toHere.matrix, entry.point) : entry.point;
     const projected = plgProjectPointOntoPlane(basis, here);
@@ -295,9 +295,9 @@ class PaneLinkController {
   // does something sensible for any open viewport, not just tomographic CT/MR/PT.
   // `scroll` (a scroll, not a crosshair click): a crosshair point only refines where position
   // targets go, fraction targets still follow.
-  // A scout/localizer is never the source of a scroll position (#1365): it is a projection, its
+  // A scout/localizer is never the source of a scroll position: it is a projection, its
   // "slice" has no depth. A crosshair click on it still places the point.
-  // Each position target gets the point in ITS frame (#1358): the relation's matrix.
+  // Each position target gets the point in ITS frame: the relation's matrix.
   _broadcastPosition(sourceController, others, explicitPoint, { scroll = false } = {}) {
     const sourceBasis = plgResolvePaneBasis(sourceController);
     const sourceDescriptor = plgPaneLinkDescriptor(sourceController);
@@ -340,7 +340,7 @@ class PaneLinkController {
   // half is skipped (applyLinkedZoomPan treats a null point as "zoom only, don't touch pan"),
   // as it is for a target that does not share the source's frame of reference (plgPanesComparable).
   //
-  // Physical scale (#1030): a source pane sized by its display rule (`size` group/true) also sends its CSS px per mm;
+  // Physical scale: a source pane sized by its display rule (`size` group/true) also sends its CSS px per mm;
   // a target sized that way too takes the same physical scale instead of the fit multiple (a current and a prior from
   // different detectors stay the same size), and keeps its alignment. Any other pair links the fit multiple as before.
   _broadcastZoomPan(sourceController, others) {
@@ -378,13 +378,13 @@ class PaneLinkController {
 
   _refreshOverlays() {
     const controllers = this.grid.controllers;
-    // A point whose pane left the grid or its group (#1375) goes.
+    // A point whose pane left the grid or its group goes.
     this.crosshairs = this.crosshairs.filter((entry) => controllers.includes(entry.source) && entry.group === this.groupOf(entry.source));
-    // Registration first (#1358): stored/REG edges, the automatic estimate for an unregistered pair
+    // Registration first: stored/REG edges, the automatic estimate for an unregistered pair
     // (asynchronous: its result changes the registry, which refreshes again), the panes' HUD state.
     if (this.registration) this.registration.update();
     const showing = this.enabled && this.linkCrosshair;
-    // A pane out of the link (#1375) draws no lines and is drawn in no other pane.
+    // A pane out of the link draws no lines and is drawn in no other pane.
     const panes = controllers.map((controller) => {
       const linked = showing && this.groupOf(controller) != null;
       return {
@@ -411,7 +411,7 @@ class PaneLinkController {
           crosshairs.push({ entry, point: entry.point });
           return;
         }
-        // The crosshair point is its group's (#1375); reference lines below are drawn across groups.
+        // The crosshair point is its group's; reference lines below are drawn across groups.
         if (entry.group !== target.group) return;
         const relation = this._relation(entry.descriptor, target.descriptor);
         if (relation.mode === "position") crosshairs.push({ entry, point: relation.matrix ? frApplyPoint(relation.matrix, entry.point) : entry.point });
@@ -421,7 +421,7 @@ class PaneLinkController {
         if (source === target || !source.basis) return;
         const relation = this._relation(source.descriptor, target.descriptor);
         if (relation.mode !== "position") return;
-        // The source's plane in the target's frame (#1358), then the usual intersection.
+        // The source's plane in the target's frame, then the usual intersection.
         const geometry = plgComputeReferenceGeometryForTarget(plgTransformBasis(source.basis, relation.matrix), target.basis);
         if (!geometry || (geometry.type === "point" && crosshairs.length > 0)) return;
         items.push({ ...geometry, colorIndex: source.controller.index });
@@ -436,7 +436,7 @@ class PaneLinkController {
 }
 
 // The anatomical plane a pane basis shows, by the dominant axis of its normal (LPS: x = sagittal, y = coronal,
-// z = axial), or null without a basis (#1375, groupByPlane).
+// z = axial), or null without a basis (groupByPlane).
 function plcPlaneOf(basis) {
   if (!basis || !basis.normal) return null;
   const n = basis.normal.map((v) => Math.abs(Number(v) || 0));

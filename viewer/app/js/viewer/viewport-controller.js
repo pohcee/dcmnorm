@@ -117,7 +117,7 @@ function vcGetWindowLevelPresets(instanceMetadata) {
       label: label || `WW ${Math.round(widths[i])} / WL ${Math.round(centers[i])}`,
     });
   }
-  // The modality's standard windows after the image's own (#1375): the image's keep their 1-9 keys, a standard one the
+  // The modality's standard windows after the image's own: the image's keep their 1-9 keys, a standard one the
   // image already carries is not listed twice. CT only: its values are Hounsfield units on every scanner; MR/PT/XA
   // values have no common scale to preset.
   (VC_MODALITY_WINDOW_PRESETS[String(instanceMetadata.Modality || "").toUpperCase()] || []).forEach((preset) => {
@@ -149,7 +149,7 @@ const VC_MODALITY_WINDOW_PRESETS = Object.freeze({
 // the displayed pixels' histogram, per image - see GpuVolumeRenderer.computeAutoWindow).
 const VC_WINDOW_LEVEL_DEFAULT_INDEX = -1;
 const VC_WINDOW_LEVEL_AUTO_INDEX = -3;
-// The image line's tooltip on a stack (portal/viewer.html has the same; an MPR / 3D pane sets its own, #1396).
+// The image line's tooltip on a stack (portal/viewer.html has the same; an MPR / 3D pane sets its own).
 const VC_IMAGE_LINE_TITLE = "Image: scroll tool, first/last image, cine, MPR / 3D and this pane's link group";
 
 const VC_DEFAULT_WINDOW_LEVEL_BOUNDS = { centerMin: -2000, centerMax: 2000, widthMax: 4000 };
@@ -254,7 +254,7 @@ function vcComputeCropZoomPan(crop, columns, rows, boxWidth, boxHeight) {
   };
 }
 
-// --- Display rules (#1030, docs/hanging-screens.md section 7) - the geometry is js/viewer/display-geometry.js's ---
+// --- Display rules (docs/hanging-screens.md section 7) - the geometry is js/viewer/display-geometry.js's ---
 
 const VC_OPPOSITE_DIRECTION = Object.freeze({ A: "P", P: "A", R: "L", L: "R", H: "F", F: "H" });
 
@@ -489,7 +489,7 @@ function vcCollectSrTextItems(nodes, out) {
 // differ (a single-frame texture fetch vs. a whole-volume one).
 const GPU_UPGRADE_SETTLE_MS = 400;
 
-// Texture-first (#866): a freshly opened series whose lossless texture render-server already holds
+// Texture-first: a freshly opened series whose lossless texture render-server already holds
 // (studies.metadata's heldTextures) is drawn from it, skipping the lossy JPEG first paint - but only
 // a texture small enough to arrive about as fast as that JPEG would, and if it hasn't landed after
 // TEXTURE_FIRST_WAIT_MS the JPEG paints after all while the texture keeps coming. Server-warm first
@@ -509,11 +509,11 @@ class ViewportController {
   constructor({ index, studyStore, source, template, container, onSelectionChanged, onActivate, onInteraction, paneLink }) {
     this.index = index;
     this.studyStore = studyStore;
-    // The StudySource (study-source.js, #1511) every render-server request of this pane goes through.
+    // The StudySource (study-source.js) every render-server request of this pane goes through.
     this.source = source;
     this.onSelectionChanged = onSelectionChanged || (() => {});
     this.onActivate = onActivate || (() => {});
-    // Cross-pane linking (issue #369, see pane-link-controller.js) - fired via
+    // Cross-pane linking (see pane-link-controller.js) - fired via
     // _notifyLinkInteraction() at this pane's own natural "the user just changed something"
     // points. _applyingLinkedUpdate is set around every applyLinked*() call (PaneLinkController's
     // own _guardApply) so applying a linked update to THIS pane never itself re-broadcasts.
@@ -532,7 +532,7 @@ class ViewportController {
     this.isActivePane = false;
 
     // Whether the reader put this pane's series here (a drop or a thumbnail click, set by
-    // ViewportGrid.activateSeriesInPane as soon as they ask), as opposed to a hanging protocol (#370).
+    // ViewportGrid.activateSeriesInPane as soon as they ask), as opposed to a hanging protocol.
     this.userAssigned = false;
     // The message of a pane reserved by showReserved(), else null.
     this._reservedMessage = null;
@@ -547,7 +547,7 @@ class ViewportController {
       zoom: 1, panX: 0, panY: 0, window: 1, level: 0.5,
       rotation: 0, flipH: false, flipV: false, invert: false,
     };
-    // Display rule of a hanging protocol pane (#1030, docs/hanging-screens.md section 7; see "Display rules" below):
+    // Display rule of a hanging protocol pane (docs/hanging-screens.md section 7; see "Display rules" below):
     // the rule in force for this pane's series, or null. _pendingDisplayRule is what setDisplayRule() left for the
     // next series selection (undefined: none). displayOverridden: the reader has zoomed/panned/rotated/flipped this
     // pane since the rule was applied, so it is not re-applied until the next series or a Reset.
@@ -573,7 +573,7 @@ class ViewportController {
     this.currentRenderedImageSrc = "";
     this.currentRenderedMimeType = "";
     this.dragState = null;
-    // rAF-throttle guard for the hover pixel/voxel probe (issue #365) - see _wireEvents' own
+    // rAF-throttle guard for the hover pixel/voxel probe - see _wireEvents' own
     // mousemove-probe handler.
     this._probeRafPending = false;
     this.currentWindowCenter = null;
@@ -636,7 +636,7 @@ class ViewportController {
     // that a whole-series volume/stack upgrade benefits every image in it equally (see
     // isCurrentSeriesSelection), not just whichever one happened to be selected when it fired.
     this._freshSeriesSelection = false;
-    // A texture-first load (#866, _renderTextureFirst) still in flight after its wait ran out:
+    // A texture-first load (_renderTextureFirst) still in flight after its wait ran out:
     // {key: "<sop>:<frame>", promise -> drawn}. The lossy render's upgrade waits for it.
     this._textureFirstAttempt = null;
     // stackKey of a frame-stack fetch/upload CURRENTLY in flight, or null - see
@@ -650,7 +650,7 @@ class ViewportController {
     // updateQualityHud, the one place every quality-badge update already funnels through.
     this._currentDisplayMode = null;
     this._eventNamespace = `.vp${index}-${Math.random().toString(36).slice(2)}`;
-    // The pane's own document/window (#679): its container may live in another same-origin window
+    // The pane's own document/window: its container may live in another same-origin window
     // (a secondary-screen surface sharing this realm). Whatever depends on where the pane is shown
     // - drag listeners, rAF, ResizeObserver, timers, computed style, devicePixelRatio, new nodes -
     // comes from there: events, frames and resizes happen in that window, and its timers are not
@@ -672,14 +672,14 @@ class ViewportController {
     this.orientationCube = new OrientationCube(this.$root.find(".viewport-orientation-cube")[0]);
     this.orientationCube.onDragRotate = (deltaX, deltaY) => this.mprController.handleDragMove(deltaX, deltaY);
 
-    // Measurements and annotations (#364, js/viewer/measurements.js): an SVG overlay in pane pixels, records in
+    // Measurements and annotations (js/viewer/measurements.js): an SVG overlay in pane pixels, records in
     // the StudyStore. Optional so a page without measurements.js still works.
     this.measurePanelOpen = false;
     this.measureOverlay = typeof SBMeasurements !== "undefined" ? new SBMeasurements.MeasurementOverlay(this) : null;
 
     this._wireEvents();
     this._resizeObserver = new this.win.ResizeObserver((entries) => {
-      // A pane hidden behind a maximized one (#1002) has no size: nothing to render until it shows again,
+      // A pane hidden behind a maximized one has no size: nothing to render until it shows again,
       // which is another resize.
       const rect = entries && entries[0] && entries[0].contentRect;
       if (rect && (rect.width === 0 || rect.height === 0)) return;
@@ -778,13 +778,13 @@ class ViewportController {
     await this._selectSeriesIndex(seriesIndex);
   }
 
-  // Holds this pane for a series still to come (#370: a hanging protocol's prior, "Looking for prior..."): no series,
+  // Holds this pane for a series still to come (a hanging protocol's prior, "Looking for prior..."): no series,
   // the message in the pane's placeholder. Whatever the pane showed is gone, and it no longer counts as the reader's.
   // Any loadStudySeries ends it. Work still in flight for a previous series sees it is no longer selected and stops.
   showReserved(message) {
     if (this.destroyed) return;
     const hadSeries = !!this.studyEntry;
-    if (this._fusion) this._fusion.onBaseSeriesChanged(); // #368
+    if (this._fusion) this._fusion.onBaseSeriesChanged(); //
     this.studyEntry = null;
     this.seriesIndex = -1;
     this.selectedSeries = null;
@@ -810,7 +810,7 @@ class ViewportController {
     this.$root.find(".viewer-placeholder").text(this._defaultPlaceholderText);
   }
 
-  // A series this pane could not show (the local viewer's video or over-size file, #1518): a plain message in the pane's
+  // A series this pane could not show (the local viewer's video or over-size file): a plain message in the pane's
   // placeholder, until the next series loads here.
   showLoadFailure(message) {
     if (this.destroyed) return;
@@ -828,7 +828,7 @@ class ViewportController {
   }
 
   destroy() {
-    // Async render work still in flight for this pane (a GPU upload, #706) checks this and stops quietly.
+    // Async render work still in flight for this pane (a GPU upload) checks this and stops quietly.
     this.destroyed = true;
     if (this._resizeObserver) this._resizeObserver.disconnect();
     if (this._gpuUpgradeTimer) {
@@ -837,8 +837,8 @@ class ViewportController {
     }
     this.stopMultiframePlayback();
     if (this._pdfView) this._pdfView.close();
-    if (this._fusion) this._fusion.destroy(); // #368: the overlay volume's renderer
-    // Releases this pane's GPU textures (its holds on the window's shared ones, #434) and, with one
+    if (this._fusion) this._fusion.destroy(); // the overlay volume's renderer
+    // Releases this pane's GPU textures (its holds on the window's shared ones) and, with one
     // context per pane (?gpuShared=0), the WebGL2 context - browsers cap the number of live contexts
     // a page may hold, so it is freed deterministically on pane teardown, not by garbage collection.
     if (this.mprController) this.mprController.disposeGpuRenderer();
@@ -923,7 +923,7 @@ class ViewportController {
 
   // Window/Level and zoom-factor readouts (bottom-left/bottom-right corners).
   _updateHudReadouts(nativeInfo) {
-    // 3D (#1073): the zoom is the camera's, so the readout always comes from it.
+    // 3D: the zoom is the camera's, so the readout always comes from it.
     if (nativeInfo == null && this._isVolumeRendering()) nativeInfo = this.getNativeZoomInfo();
     const hasImage = this.isImageSelectionActive();
     if (hasImage) {
@@ -970,7 +970,7 @@ class ViewportController {
   // MprController.getDepthPosition. Called from every MPR interaction that moves or reorients the
   // plane (setView/rotate/handleWheel), not just once at activation.
   //
-  // #1396: the line also says the pane's MPR / 3D settings (slab + projection; 3D preset, shading, crop, clip) and opens
+  // the line also says the pane's MPR / 3D settings (slab + projection; 3D preset, shading, crop, clip) and opens
   // their menu (ViewportContextMenu.mprHudLine / "mpr").
   _updateMprDepthHud() {
     if (!this.mprController || !this.mprController.active) return;
@@ -999,7 +999,7 @@ class ViewportController {
     $line.attr("title", mprLine ? mprLine.title : VC_IMAGE_LINE_TITLE);
   }
 
-  // ---- Pixel/voxel value probe (issue #365) ----
+  // ---- Pixel/voxel value probe ----
   // GPU-texture-tier only: the server-rendered JPEG/PNG fallback tier (studies.render,
   // ctx.drawImage) ships no raw pixel data to the client at all, so there is nothing to probe
   // there - hovering over a pane still on that tier simply shows no readout. Mirrors, in the same
@@ -1012,7 +1012,7 @@ class ViewportController {
     const renderer = this.mprController && this.mprController.gpuRenderer;
     if (!renderer) return null;
     if (this.mprController.active) {
-      // A 3D pixel is a whole ray, not a voxel: no probe (#1073).
+      // A 3D pixel is a whole ray, not a voxel: no probe.
       if (this._isVolumeRendering()) return null;
       if (!renderer.volumeTexture || !renderer.volumeMeta) return null;
       return { kind: "volume", renderer, meta: renderer.volumeMeta };
@@ -1028,7 +1028,7 @@ class ViewportController {
     if (this._gpuFrameTextureKey === frameKey && renderer.frameTexture) {
       return { kind: "frame", renderer, meta: renderer.frameMeta };
     }
-    // The 2D slice drawn from the series' resident volume (drawInstanceAsPlaneFromVolume): the volume (#368).
+    // The 2D slice drawn from the series' resident volume (drawInstanceAsPlaneFromVolume): the volume.
     const last = renderer._lastDraw;
     if (this.mprController.isResidentVolumeFor(seriesInfo) && renderer.volumeTexture && renderer.volumeMeta && last && last.method === "drawPlane") {
       return { kind: "volume", renderer, meta: renderer.volumeMeta };
@@ -1045,7 +1045,7 @@ class ViewportController {
     const metadata = selected && this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
     const modality = (selected && selected.modality) || (metadata && metadata.Modality) || "";
     const baseText = pxpProbeAtScreenPoint(this, clientX, clientY, modality, metadata);
-    // A fused overlay's value too (#368): "40 HU · PT SUVbw 3.21".
+    // A fused overlay's value too: "40 HU · PT SUVbw 3.21".
     const overlayText = this._fusion ? this._fusion.probeSuffix(clientX, clientY) : "";
     const text = baseText == null && !overlayText ? null : `${baseText == null ? "" : baseText}${baseText == null ? overlayText.slice(3) : overlayText}`;
     const el = this.$root.find(".viewport-probe-value");
@@ -1155,13 +1155,13 @@ class ViewportController {
     if (this.isActivePane) $("#multiframe-fps").val(String(Math.round(this.playbackFps)));
   }
 
-  // Whether this pane's StudySource can do `capability` (#1511): one without can() (a test's fake) can do everything.
+  // Whether this pane's StudySource can do `capability`: one without can (a test's fake) can do everything.
   sourceCan(capability) {
     const source = this.source;
     return !source || typeof source.can !== "function" || source.can(capability);
   }
 
-  // The source holds the study's files (#1535, `textureFirst`: the local viewer's WasmSource): draw the stored image
+  // The source holds the study's files (`textureFirst`: the local viewer's WasmSource): draw the stored image
   // from its texture first and only, no lossy render before it. Never assumed: a source without can() says no.
   drawsStoredImageDirectly() {
     return studySourceDrawsStoredImage(this.source);
@@ -1326,7 +1326,7 @@ class ViewportController {
     return this.mprController.active ? "mpr-rotate" : "scroll";
   }
 
-  // Cross-pane linking (issue #369) - the Crosshair tool needs a resolvable patient-space plane
+  // Cross-pane linking - the Crosshair tool needs a resolvable patient-space plane
   // (see pane-link-geometry.js's plgResolvePaneBasis) to have anywhere meaningful to project a
   // click into; unavailable for PDF/SR/KOS panes or an instance missing ImageOrientationPatient/
   // ImagePositionPatient (some CR/DX/secondary-capture).
@@ -1346,7 +1346,7 @@ class ViewportController {
     if (!this.isActivePane) return;
     const contentSupportsCrosshair = this.isCrosshairToolAvailable();
     const linkOn = !!(this.paneLink && this.paneLink.enabled);
-    // A pane out of the link (#1375) has no one to send a crosshair point to.
+    // A pane out of the link has no one to send a crosshair point to.
     const linked = linkOn && (typeof this.paneLink.isPaneLinked !== "function" || this.paneLink.isPaneLinked(this));
     $("#btn-tool-crosshair-group").show();
     $("#btn-tool-crosshair")
@@ -1371,9 +1371,9 @@ class ViewportController {
 
   // Linked "scroll": moves this pane to whatever slice/depth in ITS OWN series/plane corresponds
   // to `patientPoint` (already in this pane's frame of reference: PaneLinkController applied the
-  // registration, #1358) - an MPR-active pane just tracks depth (setDepthFromPatientPoint keeps its
+  // registration) - an MPR-active pane just tracks depth (setDepthFromPatientPoint keeps its
   // own in-plane framing/orientation untouched); a plain 2D series jumps to the nearest instance,
-  // or frame of an enhanced multi-frame object (#1363), by anatomic position. A point outside the
+  // or frame of an enhanced multi-frame object, by anatomic position. A point outside the
   // series' range by more than one slice leaves the pane where it is and says so in the HUD
   // (`linkOutOfRange`), rather than pinning it to the end slice.
   applyLinkedScrollPosition(patientPoint) {
@@ -1402,7 +1402,7 @@ class ViewportController {
     if (this.paneLink && this.paneLink.registration) this.paneLink.registration.renderHud(this);
   }
 
-  // The pane's registration line in the HUD (#1358, PaneRegistration.hudFor): `{ text, title, tone }`
+  // The pane's registration line in the HUD (PaneRegistration.hudFor): `{ text, title, tone }`
   // or null to hide it. Clicking it opens the registration menu.
   setRegistrationHud(state) {
     if (!this.$root) return;
@@ -1415,7 +1415,7 @@ class ViewportController {
     $el.toggleClass("hidden", !state);
   }
 
-  // The pane's link group chip in the HUD (#1375, PaneLinkController.hudLinkFor): `{ text, group, title }` or null to
+  // The pane's link group chip in the HUD (PaneLinkController.hudLinkFor): `{ text, group, title }` or null to
   // hide it. Clicking it opens the pane's link menu.
   setLinkGroupHud(state) {
     if (!this.$root) return;
@@ -1440,7 +1440,7 @@ class ViewportController {
   // recenter math reflects this pane's own new zoom level. `patientPoint` is null whenever the
   // SOURCE pane had no resolvable patient-space geometry (plain CR/DX/secondary-capture, ...) -
   // the zoom value still syncs in that case, just without any recentering.
-  // { pxPerMm } (#1030): the source's physical scale (CSS px per mm), sent when it has a group/true display rule;
+  // { pxPerMm }: the source's physical scale (CSS px per mm), sent when it has a group/true display rule;
   // a pane with one too takes that scale instead of the fit multiple, so linked panes stay the same size, and keeps
   // its alignment (_setPhysicalScale). Recentering never moves an aligned pane off its aligned axis.
   applyLinkedZoomPan(zoom, patientPoint, { pxPerMm = null } = {}) {
@@ -1464,7 +1464,7 @@ class ViewportController {
   // Fallback "position" for linked scroll when THIS pane has no resolvable patient-space
   // geometry to report a real anatomic point from (see PaneLinkController._broadcastPosition) -
   // null if there's nothing to scroll (no image selection, or only one image/depth position).
-  // Also the position between panes without a shared frame of reference (#1109: tomo slabs of
+  // Also the position between panes without a shared frame of reference (tomo slabs of
   // different views compared side by side). A series of one multi-frame object (an enhanced
   // breast tomosynthesis) is a stack of its frames.
   getStackPositionFraction() {
@@ -1522,7 +1522,7 @@ class ViewportController {
   // Draws this pane's live crosshair/reference-line overlay - `items` (from
   // PaneLinkController.refreshOverlays) is a list of `{type:"line",x1,y1,x2,y2}` or
   // `{type:"point",px,py}` entries, one per OTHER comparable linked pane, plus the group's
-  // `{type:"crosshair",px,py,onPlane}` point (#1109), already in THIS pane's own pixel/viewBox
+  // `{type:"crosshair",px,py,onPlane}` point, already in THIS pane's own pixel/viewBox
   // space (see plgComputeReferenceGeometryForTarget / plgCrosshairMarkerForTarget). `basis`
   // (needed to (re)sync the overlay's viewBox to what this pane is currently showing) is
   // null/omitted only when clearing.
@@ -1567,7 +1567,7 @@ class ViewportController {
     });
   }
 
-  // The pane's link color tag (#1109): a bar along its top edge in the color its reference
+  // The pane's link color tag: a bar along its top edge in the color its reference
   // lines and crosshair marker take in the other panes; null while it takes part in no linking.
   setPaneLinkColor(colorIndex) {
     const tagged = Number.isInteger(colorIndex) && colorIndex >= 0;
@@ -1584,13 +1584,13 @@ class ViewportController {
     this.paintToolbar();
   }
 
-  // Whether this pane shows 3D (#1073): MPR's "3d" view.
+  // Whether this pane shows 3D: MPR's "3d" view.
   _isVolumeRendering() {
     const mpr = this.mprController;
     return !!(mpr && typeof mpr.isVolumeRendering === "function" && mpr.isVolumeRendering());
   }
 
-  // 3D (#1073) needs an MPR-eligible series and the GPU tier.
+  // 3D needs an MPR-eligible series and the GPU tier.
   isVolumeRenderingAvailable() {
     return this.isMprAvailable() && typeof MprController !== "undefined" && MprController.isVolumeRenderingAvailable();
   }
@@ -1614,7 +1614,7 @@ class ViewportController {
     this.paintToolbar();
   }
 
-  // ---- MPR / 3D settings (#1396) ----
+  // ---- MPR / 3D settings ----
   // One method per setting, called alike by the toolbar's MPR / 3D panel (ViewportGrid, volume-panel.js), the pane
   // menu's MPR / 3D submenu and the image line's menu (ViewportContextMenu.perform): each changes the MprController,
   // then repaints the toolbar panel (the active pane's) and this pane's image line. docs/workstation-architecture.md
@@ -1753,7 +1753,7 @@ class ViewportController {
     this.applyViewerImageState();
   }
 
-  // With a display rule (#1030) "reset" means back to the hanging: the rule's orientation, and with it its alignment
+  // With a display rule "reset" means back to the hanging: the rule's orientation, and with it its alignment
   // and size (they depend on the orientation), not an unflipped image.
   resetViewerTransform() {
     this.displayOverridden = false;
@@ -1819,7 +1819,7 @@ class ViewportController {
     return (percent / 100) / fitScale;
   }
 
-  // Fit the image to the pane (zoom 1, centred), from the HUD zoom menu (#1375); a display rule's size (#1030) is
+  // Fit the image to the pane (zoom 1, centred), from the HUD zoom menu; a display rule's size is
   // the hanging's fit, so it is re-applied instead. Links like any other zoom change.
   fitToPane() {
     if (!this.isImageSelectionActive() || this._isVolumeRendering()) return;
@@ -1842,7 +1842,7 @@ class ViewportController {
       this.viewerImageState.panY = 0;
     }
     this.applyViewerImageState();
-    // Links like any other zoom change (#1375: the HUD zoom menu's presets; true size already did).
+    // Links like any other zoom change (the HUD zoom menu's presets; true size already did).
     this._notifyLinkInteraction("zoompan");
   }
 
@@ -1884,7 +1884,7 @@ class ViewportController {
       $("#viewer-zoom-displayed-size").text("N/A");
       $("#btn-zoom-native-050, #btn-zoom-native-100, #btn-zoom-native-200").removeClass("active");
     }
-    // True size (#1030): only for an image with a physical size; says when the screen is not calibrated.
+    // True size: only for an image with a physical size; says when the screen is not calibrated.
     const trueSizeAvailable = this.canShowTrueSize();
     const pxPerMm = trueSizeAvailable ? this.cssPxPerMm() : null;
     const truePxPerMm = this._trueSizePxPerMm();
@@ -1914,7 +1914,7 @@ class ViewportController {
     $("#viewer-invert-toggle").prop("checked", this.viewerImageState.invert);
   }
 
-  // True once zoom, pan, or window/level has drifted from the plain default view - with a display rule (#1030), from
+  // True once zoom, pan, or window/level has drifted from the plain default view - with a display rule, from
   // the view the rule gave (what Reset goes back to).
   isViewNonDefault() {
     const base = (this.displayRule && this._displayView) || { zoom: 1, panX: 0, panY: 0, rotation: 0, flipH: false, flipV: false };
@@ -1939,7 +1939,7 @@ class ViewportController {
   // Resets this pane's zoom/pan/rotation/flip/invert and any manual Window/Level override back
   // to defaults - the HUD's per-pane Reset icon calls this directly (not routed through the
   // active-pane toolbar dispatch, since it's a control on a specific viewport, not shared chrome).
-  // A pane with a display rule (#1030) resets to the hanging (the rule's orientation, alignment and size), which is
+  // A pane with a display rule resets to the hanging (the rule's orientation, alignment and size), which is
   // what a reader expects of Reset in a hung mammogram, not to an unflipped, centred image.
   resetView() {
     if (this._isVolumeRendering()) {
@@ -1973,7 +1973,7 @@ class ViewportController {
     // ViewportController._renderCurrentSeriesImageViaGpu) since CSS has no equivalent.
     this.$root.find(".viewer-gpu-canvas").css({ transform, filter });
     this.$root.find(".viewer-pr-annotations").css({ transform });
-    // Cross-pane crosshair/reference-line overlay (issue #369) - carries the SAME transform so
+    // Cross-pane crosshair/reference-line overlay - carries the SAME transform so
     // pane-link-geometry.js's getScreenCTM-based coordinate conversions correctly account for
     // this pane's own pan/zoom/rotate/flip, exactly like .viewer-pr-annotations already does.
     this.$root.find(".viewport-crosshair-overlay").css({ transform });
@@ -1982,7 +1982,7 @@ class ViewportController {
     this._renderMeasurements();
   }
 
-  // ---- Display rules (#1030, docs/hanging-screens.md section 7) ----
+  // ---- Display rules (docs/hanging-screens.md section 7) ----
   // A hanging protocol pane's `display` ({orient, align, size}) becomes this pane's flip/rotation/zoom/pan through
   // SBDisplayGeometry.computeView over the shown image's DICOM attributes, written into viewerImageState, so both
   // render tiers (the <img> and the GPU canvas share applyViewerImageState's transform; a GPU upgrade landing only
@@ -2210,7 +2210,7 @@ class ViewportController {
       });
   }
 
-  // ---- Physical scale: True size (Zoom panel) and linked zoom between physically sized panes (#1030) ----
+  // ---- Physical scale: True size (Zoom panel) and linked zoom between physically sized panes ----
 
   // mm per image pixel of the shown image (geometric mean, SBDisplayGeometry.physicalSize), or null.
   _shownMmPerImagePx() {
@@ -2323,7 +2323,7 @@ class ViewportController {
   _updateMprToolControls() {
     if (!this.isActivePane) return;
     const mpr = this.mprController;
-    // 3D (#1073): the panel's view row gains 3D, the slab section gives way to the preset and shading.
+    // 3D: the panel's view row gains 3D, the slab section gives way to the preset and shading.
     const volume = this._isVolumeRendering();
     $("#mpr-slab-section").toggle(!volume);
     $("#vr-section").toggle(volume);
@@ -2340,7 +2340,7 @@ class ViewportController {
       select.val(mpr.vrPreset ? mpr.vrPreset.id : "");
       const composite = !!(mpr.vrPreset && mpr.vrPreset.mode === "composite");
       $("#vr-shading-toggle").prop("checked", composite && mpr.vrShading).prop("disabled", !composite);
-      if (typeof paintVolumePanel === "function") paintVolumePanel(mpr); // #1075: views, crop, clip
+      if (typeof paintVolumePanel === "function") paintVolumePanel(mpr); // views, crop, clip
     }
     $("#mpr-thickness-range").val(mpr.slabThicknessMm);
     $("#mpr-thickness-value").text(`${Math.round(mpr.slabThicknessMm)}mm`);
@@ -2373,7 +2373,7 @@ class ViewportController {
     this._syncToolbarForToolMode();
   }
 
-  // ---- Measurements (#364) ----
+  // ---- Measurements ----
 
   isMeasureToolMode() {
     return typeof this.viewerToolMode === "string" && this.viewerToolMode.startsWith("measure-");
@@ -2381,7 +2381,7 @@ class ViewportController {
 
   // Measuring needs an image (2D) or an MPR plane, and the toolkit loaded.
   isMeasureToolAvailable() {
-    // Not in 3D (#1073): a rendered pixel has no single position to measure from; measure on an MPR plane.
+    // Not in 3D: a rendered pixel has no single position to measure from; measure on an MPR plane.
     if (this._isVolumeRendering()) return false;
     return !!this.measureOverlay && (this.isImageSelectionActive() || !!(this.mprController && this.mprController.active));
   }
@@ -2507,7 +2507,7 @@ class ViewportController {
   }
 
   // A load that failed because nobody is waiting for it any more: the pane's window closed, or the page is being left and
-  // the render socket failed what was in flight (RenderSocket PAGE_UNLOADING, #1217).
+  // the render socket failed what was in flight (RenderSocket PAGE_UNLOADING).
   _loadAbandoned(error) {
     return this._paneWindowGone() || !!(error && error.code === "PAGE_UNLOADING");
   }
@@ -2602,7 +2602,7 @@ class ViewportController {
     $("#btn-transform-select").hide();
     $("#btn-mpr-select").show();
     const volume = this._isVolumeRendering();
-    // One MPR / 3D control (#1073): lit in both, the cube and "3D" while in 3D; clicking it goes back to the series.
+    // One MPR / 3D control: lit in both, the cube and "3D" while in 3D; clicking it goes back to the series.
     $("#btn-tool-mpr").addClass("active").toggleClass("mpr-3d", volume);
     $("#btn-tool-mpr .btn-label").text(volume ? "3D" : "MPR");
     $("#btn-tool-window-group").show();
@@ -2688,7 +2688,7 @@ class ViewportController {
   // Nothing else in .viewport-area is drawn: the HUD text (series description, image/frame
   // position, W/L and zoom readouts, orientation letters, the "PRIOR <date>" label, the quality
   // badge), the cross-pane crosshair overlay, the hover probe, the orientation cube, the KOS
-  // caption - none of it is image content, and the snapshot a report embeds (#492 10.3) must not
+  // caption - none of it is image content, and the snapshot a report embeds (10.3) must not
   // carry text the report's own header already states. Save Image and captureSnapshot() share it.
   // `scale` multiplies the pane's CSS size (1 = Save Image's long-standing output).
   async composeViewportImageBlob({ scale = 1 } = {}) {
@@ -2698,7 +2698,7 @@ class ViewportController {
   }
 
   async _composeViewportCanvas({ scale = 1 } = {}) {
-    // A 3D pane mid-drag shows a half-resolution frame: Save Image and report snapshots take the full one (#1075).
+    // A 3D pane mid-drag shows a half-resolution frame: Save Image and report snapshots take the full one.
     if (this._isVolumeRendering()) this.mprController.settleVolume();
     const source = this._getActiveViewportImageSource();
     if (!source) return null;
@@ -2756,7 +2756,7 @@ class ViewportController {
     }
     ctx.restore();
 
-    // Measurements and annotations (#364) - drawn in pane pixels exactly as on screen (shapes and their values;
+    // Measurements and annotations - drawn in pane pixels exactly as on screen (shapes and their values;
     // never selection handles or a half-drawn shape). Still no HUD text.
     if (this.measureOverlay) {
       try {
@@ -2769,7 +2769,7 @@ class ViewportController {
     return { canvas, width: canvas.width, height: canvas.height };
   }
 
-  // ---- Report smart references (#492, docs/diagnostic-reporting.md 10.2/10.3; R1-08 #813) ----
+  // ---- Report smart references (docs/diagnostic-reporting.md 10.2/10.3; R1-08) ----
   // getViewState() / applyViewState(ref) / getActiveReference() / captureSnapshot() are what the
   // report adapter builds references from and opens them with. Pure
   // serialisation lives in view-state.js (SBViewState); nothing here runs unless reporting calls it.
@@ -2792,7 +2792,7 @@ class ViewportController {
       : null;
     const prActive = !mprActive && !!(this.activePresentationStatePlan && this.selectedSeries.isPresentationStateReference);
     let mpr = null;
-    // A 3D pane (#1075) is plane "3d": its camera as the plane, its preset / shading / crop / clip as `vr`.
+    // A 3D pane is plane "3d": its camera as the plane, its preset / shading / crop / clip as `vr`.
     if (mprActive) {
       const m = this.mprController;
       const home = this._seriesEntryForInstance(this.getSelectedImageInstance()) || this.selectedSeries;
@@ -2937,7 +2937,7 @@ class ViewportController {
       }
 
       if (target.mpr && target.mpr.plane === "3d" && this.isVolumeRenderingAvailable()) {
-        // A 3D view (#1075): into 3D, then its preset, shading, crop, clip and camera; the saved window last.
+        // A 3D view: into 3D, then its preset, shading, crop, clip and camera; the saved window last.
         const m = this.mprController;
         if (!m.isVolumeRendering()) await this.toggleVolumeRendering();
         if (m.isVolumeRendering() && !m.buildingVolume) {
@@ -3196,7 +3196,7 @@ class ViewportController {
     }
 
     // Default (index -1) is bound to the 0 key, Auto to A, indices 0-8 to 1-9 (see ViewportGrid's
-    // _wireKeyboardShortcuts, issue #366) - shown here as a plain "(n)" suffix so the dropdown
+    // _wireKeyboardShortcuts) - shown here as a plain "(n)" suffix so the dropdown
     // itself documents the hotkey rather than requiring a separate help screen.
     const addItem = (index, label) => {
       const isActive = index === this.windowLevelPresetActiveIndex;
@@ -3332,7 +3332,7 @@ class ViewportController {
     return this.selectedSeries && this.selectedSeries.isKosReference ? "Key Image" : "Image";
   }
 
-  // A pane torn down while a render was in flight (layout change, a reading-station window closing, #706)
+  // A pane torn down while a render was in flight (layout change, a reading-station window closing)
   // ends quietly: no render for a destroyed pane, and a GPU renderer disposed mid-upload (rendererDisposed)
   // is not an error for any of the callers that log a failed render.
   async renderCurrentSeriesImage(overrideWindowCenter, overrideWindowWidth) {
@@ -3342,8 +3342,8 @@ class ViewportController {
     } catch (error) {
       // !selectedSeries: the pane was reserved (showReserved) while this render was in flight.
       if (this.destroyed || !this.selectedSeries || (error && error.rendererDisposed)) return;
-      // The local viewer's WasmSource refuses a video or an over-size file with a coded error (#1512): the pane and the
-      // status bar get a plain sentence instead of the technical message (#1518). The cloud viewer's errors are unchanged.
+      // The local viewer's WasmSource refuses a video or an over-size file with a coded error: the pane and the
+      // status bar get a plain sentence instead of the technical message. The cloud viewer's errors are unchanged.
       const plain = ViewportController.localLoadFailureText(error);
       if (plain) {
         this.showLoadFailure(plain);
@@ -3384,12 +3384,12 @@ class ViewportController {
     if (this.selectedFrameIndex < 0 || this.selectedFrameIndex >= frameCount) {
       this.selectedFrameIndex = 0;
     }
-    // Keep the lossy-prefetch window centered on where the user is (#421), at most every 150 ms.
+    // Keep the lossy-prefetch window centered on where the user is, at most every 150 ms.
     const nowMs = performance.now();
     if (this.studyEntry && (!this._lastWindowSlideAt || nowMs - this._lastWindowSlideAt > 150)) {
       this._lastWindowSlideAt = nowMs;
       // The active pane only: the window follows the study's lead pane (ViewportGrid._recomputeStudyVisibility), and
-      // another pane rendering last must not take the prefetch focus from it (#947).
+      // another pane rendering last must not take the prefetch focus from it.
       if (this.isActivePane) this.studyStore.slidePrefetchWindow(this.studyEntry.studyInstanceUID, this.seriesIndex, this.selectedSeriesImageIndex, this.selectedFrameIndex);
     }
 
@@ -3549,13 +3549,13 @@ class ViewportController {
       let stackLayer = this._resolveStackLayerIfResident(selected, requestFrameIndex, stackSeriesInfo);
       const renderer = this.mprController.gpuRenderer;
       if (stackLayer != null) {
-        // The rest of a stack still uploading follows the reader's scroll (#1019).
+        // The rest of a stack still uploading follows the reader's scroll.
         renderer.prioritizeStackLayer(stackLayer);
       } else if (renderer && renderer.stackTexture) {
-        // This stack is current but still uploading and this layer isn't in yet (#1019): it goes
+        // This stack is current but still uploading and this layer isn't in yet: it goes
         // up next and is drawn as soon as it lands (a few ms) - sooner than any lossy render, and
         // on a hot open the lossy frames were purged when the stack was first cached anyway.
-        // A slab stack's layer (#865) may still be on the network: its slab is asked for next, the
+        // A slab stack's layer may still be on the network: its slab is asked for next, the
         // lossy frame paints meanwhile, and the settle upgrade draws the layer once it lands.
         const pendingLayer = this._resolveStackLayer(selected, requestFrameIndex, stackSeriesInfo);
         if (pendingLayer != null && typeof renderer.isStackLayerLocal === "function" && !renderer.isStackLayerLocal(pendingLayer)) {
@@ -3675,7 +3675,7 @@ class ViewportController {
         finishRenderUi();
         return;
       }
-      // Not in the browser, but render-server holds it (#866): fetch it now instead of a lossy JPEG
+      // Not in the browser, but render-server holds it: fetch it now instead of a lossy JPEG
       // first. Any failure, or a texture still coming after the wait, paints the JPEG below as before.
       if (this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex) && this._serverHeldTextureFor(selected, requestFrameIndex)) {
         const drawn = await this._renderTextureFirst(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid);
@@ -3702,7 +3702,7 @@ class ViewportController {
       }
     }
 
-    // The source holds the files themselves (#1535, the local viewer's WasmSource: `textureFirst`): the stored image is
+    // The source holds the files themselves (the local viewer's WasmSource: `textureFirst`): the stored image is
     // drawn from its texture as the first and only paint - no lossy render first, no upgrade after. The render action
     // below is only the fallback where the texture can't be drawn (it failed), and then no GPU upgrade follows it.
     let storedImageFailed = false;
@@ -3719,7 +3719,7 @@ class ViewportController {
 
     if (canUseMemoryCache && this.studyStore.seriesImageCache[cacheKey]) {
       const cached = this.studyStore.seriesImageCache[cacheKey];
-      // An entry the prefetch (or an earlier paint) read from OPFS is a browser-cache image, like the OPFS path below (#868).
+      // An entry the prefetch (or an earlier paint) read from OPFS is a browser-cache image, like the OPFS path below.
       this.setViewerImageSource(cached.imageSrc, cached.mimeType, { sourceTransferSyntaxUid, passthrough: cached.passthrough, paintSource: cached.origin === "opfs" ? "opfs" : "memory" });
       this.applyPresentationStateVisualsForCurrentImage(selected);
       this.currentWindowCenter = cached.windowCenter;
@@ -3847,7 +3847,7 @@ class ViewportController {
       };
     }
 
-    // Persist without holding up the paint (#419) - the frame is already in the memory cache above.
+    // Persist without holding up the paint - the frame is already in the memory cache above.
     if (canUseOpfsCache) {
       opfsCache.set(
         selected.studyInstanceUID,
@@ -3877,7 +3877,7 @@ class ViewportController {
   // render in the SAME series (scrolling, W/L drags) goes back through the normal debounced
   // path. Called from each of the three server-side landing points in renderCurrentSeriesImage.
   _dispatchGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid) {
-    // The texture-first load for this image is still coming (#866): it is the upgrade; another
+    // The texture-first load for this image is still coming: it is the upgrade; another
     // only if it didn't draw.
     const textureFirst = this._textureFirstAttempt;
     this._textureFirstAttempt = null;
@@ -3936,7 +3936,7 @@ class ViewportController {
   // out. Returns a boolean ONLY meaningful when cacheOnly is true (true = drew from cache, false
   // = nothing local to draw, caller should fall through to the lossy path); ignored by every
   // other (silent, network-fetch-eligible) caller of this method.
-  // The texture render-server holds (#866, StudyStore.serverHeldTexture) for the tier
+  // The texture render-server holds (StudyStore.serverHeldTexture) for the tier
   // _performGpuUpgrade would use for this image - volume, the instance's or the series' stack, or
   // the image's own - or null: not held, too large to beat a JPEG (TEXTURE_FIRST_MAX_BYTES), or an
   // older server. Reads the same eligibility state as _performGpuUpgrade without changing any.
@@ -3971,7 +3971,7 @@ class ViewportController {
     return held;
   }
 
-  // Texture-first load (#866): the ordinary network upgrade, awaited as the first paint for up to
+  // Texture-first load: the ordinary network upgrade, awaited as the first paint for up to
   // TEXTURE_FIRST_WAIT_MS. True once it drew; false when it failed, bailed or is still coming (then
   // _textureFirstAttempt keeps it, and the lossy render's _dispatchGpuUpgrade defers to it).
   async _renderTextureFirst(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid) {
@@ -3990,7 +3990,7 @@ class ViewportController {
     return outcome === true;
   }
 
-  // The stored image drawn directly (#1535, a `textureFirst` source: the local viewer). The first render of a series
+  // The stored image drawn directly (a `textureFirst` source: the local viewer). The first render of a series
   // starts its shared texture (volume, or the instance's / series' frame stack) in the background, as the cloud
   // viewer's upgrade does; that draws the image current when it lands, and every later image is drawn from it by the
   // resident fast paths above. Until then each image is drawn from its own texture, decoded from the local file - the
@@ -4078,7 +4078,7 @@ class ViewportController {
       // scrolled further (within the same settle-debounced attempt) or adjusted W/L while this
       // was in flight.
       draw: () => {
-        // The pane went into MPR or 3D while this was in flight: the volume is theirs now and they draw it (#1073: a
+        // The pane went into MPR or 3D while this was in flight: the volume is theirs now and they draw it (a
         // 2D slice drawn here landed over the first 3D frame).
         if (this.mprController.active) return;
         const currentSelected = this.getSelectedImageInstance();
@@ -4137,7 +4137,7 @@ class ViewportController {
       // every later attempt for this instance skips straight to the single-frame tier below
       // instead of re-paying a network round trip guaranteed to fail the same way again.
       const instanceStackCacheKey = this._gpuStackCacheKey("instance", selected, seriesInfo);
-      // Over the server's stack limit by its metadata (#1019): recorded unavailable without asking.
+      // Over the server's stack limit by its metadata: recorded unavailable without asking.
       if (this.studyEntry) this.studyStore.markInstanceStackUnavailableIfOversized(this.studyEntry, selected);
       if (!this.studyStore.losslessUnavailableKeys.has(instanceStackCacheKey)) {
         try {
@@ -4161,7 +4161,7 @@ class ViewportController {
     }
     const seriesImages = seriesInfo ? getSeriesImageInstances(seriesInfo) : [];
     // Over this workstation's limit by metadata, which may have dropped since the series was built
-    // (a GPU out-of-memory, #1019): stackEligible = false without asking.
+    // (a GPU out-of-memory): stackEligible = false without asking.
     if (seriesInfo && this.studyEntry && this.studyStore.markSeriesStackUnavailableIfOversized(this.studyEntry, seriesInfo)) {
       this.studyStore.markSeriesStackUnavailable(this.studyEntry, seriesInfo, (this.studyEntry.seriesList || []).indexOf(seriesInfo));
     }
@@ -4193,7 +4193,7 @@ class ViewportController {
           // sending the caller to the lossy path over data that might already be sitting locally.
           if (stackHandled || !cacheOnly) return stackHandled;
         } catch (error) {
-          // GPU_VOLUME_TOO_LARGE too (#1019): a tomosynthesis series of 70-100 full-field slices
+          // GPU_VOLUME_TOO_LARGE too: a tomosynthesis series of 70-100 full-field slices
           // is over the server's stack ceiling for good, the same as the instance branch above.
           if (!error || !(STACK_UNSUPPORTED_CODES.has(error.code) || error.code === "GPU_VOLUME_TOO_LARGE")) throw error;
           this.studyStore.losslessUnavailableKeys.add(stackCacheKey);
@@ -4229,7 +4229,7 @@ class ViewportController {
   // instanceOrderValue sort, which is also what the server was told to pack in - see
   // study-service.js's exportFrameStackTexture doc for why layer order is the client's
   // responsibility, not something re-derived independently on each side).
-  // Since #1019 a stack becomes current before its layers are uploaded: a layer counts as resident
+  // Since a stack becomes current before its layers are uploaded: a layer counts as resident
   // only once the renderer has it (isStackLayerUploaded). _resolveStackLayer is the same mapping
   // without that check, for a caller that waits for the layer (whenStackLayerUploaded).
   _resolveStackLayerIfResident(selected, requestFrameIndex, seriesInfo) {
@@ -4263,7 +4263,7 @@ class ViewportController {
     return getGpuStackCacheKey("series", selected.studyInstanceUID, seriesInfo.id, null);
   }
 
-  // -> { meta, dataBytes } or, for an uncompressed entry (#1079), { meta, file }: the renderer reads its layers by byte
+  // -> { meta, dataBytes } or, for an uncompressed entry, { meta, file }: the renderer reads its layers by byte
   // range, the one on screen first, instead of this reading the whole 300-800 MB stack before anything shows. A gzip
   // entry (written before stacks were stored decoded) is read whole and decoded as before.
   async _getCachedGpuStackTexture(cacheKey, kind, selected, seriesInfo) {
@@ -4293,7 +4293,7 @@ class ViewportController {
   // _cacheDecodedGpuVolumeTexture for the full reasoning (same fix, same cost, applied to the
   // frame-stack tier). Fire-and-forget; a failure just means the next revisit decodes from the
   // original compressed bytes again.
-  // Deferred to an idle main thread (#1019, _whenMainThreadIdle); the renderer calls this only
+  // Deferred to an idle main thread (_whenMainThreadIdle); the renderer calls this only
   // once the stack's upload is complete.
   _cacheDecodedGpuStackTexture(cacheKey, originalMeta, samples, effectiveIntercept) {
     if (typeof opfsVolumeCache === "undefined" || !opfsVolumeCache.setEntry) return;
@@ -4306,19 +4306,19 @@ class ViewportController {
     });
   }
 
-  // Starts a stack upload into this pane's renderer (#1019: chunked, resident layer by layer, see
+  // Starts a stack upload into this pane's renderer (chunked, resident layer by layer, see
   // GpuVolumeRenderer.uploadStackTexture), the layer on screen first. Resolves true as soon as the
   // stack is current (no layer in yet: _stackTextureKey is set then, and each layer counts once
   // uploaded), false when it was cancelled before that. The rest of the upload runs on; its end
   // marks the stack built and purges the lossy frames it supersedes, as a finished upload always did.
-  // A slab stack (#865, source.slabs) uploads the same way; one held as a window never finishes (it
+  // A slab stack (source.slabs) uploads the same way; one held as a window never finishes (it
   // follows the pane until it leaves the stack), so it is never marked built and keeps its lossy frames.
   _startPaneStackUpload(renderer, kind, selected, seriesInfo, stackKey, cacheKey, source, stillRelevant) {
     this._stackTextureKey = null;
     return new Promise((resolve, reject) => {
       let resident = false;
       renderer.uploadStackTextureAuto(source.meta, source.slabs || source.file || source.dataBytes, {
-        // Shared with the window's other panes once complete (#434; a slab stack held as a window never completes).
+        // Shared with the window's other panes once complete (a slab stack held as a window never completes).
         textureKey: cacheKey,
         firstLayer: this._currentStackLayer(kind, seriesInfo),
         isStillRelevant: stillRelevant,
@@ -4343,21 +4343,21 @@ class ViewportController {
       }, (error) => {
         // The renderer dropped the stack: nothing of it is resident any more.
         if (resident && this._stackTextureKey === stackKey) this._stackTextureKey = null;
-        // The cached file could not be read part way (#1079: evicted or rewritten under the ranged reads): drop the
+        // The cached file could not be read part way (evicted or rewritten under the ranged reads): drop the
         // entry, so the next render fetches the stack again instead of failing on the same file.
         if (error && error.cacheReadFailed && typeof opfsVolumeCache !== "undefined" && opfsVolumeCache.deleteEntry) {
           opfsVolumeCache.deleteEntry(cacheKey).catch(() => {});
         }
-        // The GPU ran out of memory (#1019): later stacks this size go per-image without trying.
+        // The GPU ran out of memory: later stacks this size go per-image without trying.
         // Before the stack was current the caller's GPU_VOLUME_TOO_LARGE fallback takes it from
         // the rejection; after, this marks it the same way for the next render.
         if (error && error.gpuOutOfMemory) {
           lowerGpuMaxStackBytes(error.stackBytes);
-          // A slab stack (#865) is planned again with the lower limit (a smaller window), unless its window was one slab.
+          // A slab stack is planned again with the lower limit (a smaller window), unless its window was one slab.
           const replannable = source.slabs && source.slabs.slots && source.slabs.slots > source.slabs.slabFrames;
           if (resident && !replannable) this._markStackUnavailableAfterOutOfMemory(kind, selected, seriesInfo);
         }
-        // A slab refused for good or one that doesn't fit the stack (#865): per frame / per image from now on.
+        // A slab refused for good or one that doesn't fit the stack: per frame / per image from now on.
         if (resident && source.slabs && error && typeof SLAB_STACK_PERMANENT_CODES !== "undefined" && (SLAB_STACK_PERMANENT_CODES.has(error.code) || STACK_UNSUPPORTED_CODES.has(error.code))) {
           this._markSlabStackUnavailable(kind, selected, seriesInfo);
         }
@@ -4372,7 +4372,7 @@ class ViewportController {
     });
   }
 
-  // A slab stack (#865) for the pane's renderer: its first slab - the one of the layer on screen -
+  // A slab stack for the pane's renderer: its first slab - the one of the layer on screen -
   // fetched (or read from the browser cache) first, the rest asked for by the renderer's slab reader
   // as the upload needs them. -> {meta (that slab's texture meta, depth the whole stack's), slabs},
   // or null with cacheOnly when that slab isn't cached. A slab refused for good is the same
@@ -4420,7 +4420,7 @@ class ViewportController {
   }
 
   // What _performGpuUpgrade's GPU_VOLUME_TOO_LARGE branches do, for a stack that ran out of GPU
-  // memory part way through its upload (#1019): never this stack again, its images / frames per
+  // memory part way through its upload: never this stack again, its images / frames per
   // texture (queued, nearest first).
   _markStackUnavailableAfterOutOfMemory(kind, selected, seriesInfo) {
     if (!this.studyEntry) return;
@@ -4444,7 +4444,7 @@ class ViewportController {
     return layer >= 0 ? layer : 0;
   }
 
-  // Runs a decoded-texture OPFS write-back once the main thread is idle (#1019): writing a
+  // Runs a decoded-texture OPFS write-back once the main thread is idle: writing a
   // several-hundred-MB stack in the same flow as its upload was part of the stall at the lossy ->
   // lossless swap. The timeout keeps a busy pane from postponing it forever.
   _whenMainThreadIdle(fn) {
@@ -4470,7 +4470,7 @@ class ViewportController {
       studyInstanceUID: selected.studyInstanceUID,
       seriesInstanceUID: seriesInfo.seriesInstanceUID,
       sopInstanceUIDs: images.map((image) => image.sopInstanceUID),
-      // This workstation's limit (#1019, study-store.js's gpuMaxStackBytes).
+      // This workstation's limit (study-store.js's gpuMaxStackBytes).
       maxStackBytes: gpuMaxStackBytes(),
     });
   }
@@ -4526,19 +4526,19 @@ class ViewportController {
       // flight for the same key just reports "not available yet" (false) rather than waiting.
       if (this._stackUpgradeInFlightKey === stackKey) return false;
       // Held from the OPFS check until the stack is current (then _stackTextureKey covers it): the
-      // upload no longer finishes in one go (#1019), and a second trigger for the same stack must
+      // upload no longer finishes in one go, and a second trigger for the same stack must
       // not start a second upload that cancels this one.
       this._stackUpgradeInFlightKey = stackKey;
       try {
         const cacheKey = this._gpuStackCacheKey(kind, selected, seriesInfo);
-        // A stack another pane of this window finished uploading (#434): current at once, every layer in, no read.
+        // A stack another pane of this window finished uploading: current at once, every layer in, no read.
         if (renderer.adoptSharedStack(cacheKey)) {
           this._stackTextureKey = stackKey;
         } else {
           const cached = await this._getCachedGpuStackTexture(cacheKey, kind, selected, seriesInfo);
           if (!stillRelevant()) return false;
           let source = cached ? { meta: cached.meta, dataBytes: cached.dataBytes, file: cached.file } : null;
-          // Asked for in slabs (#865, StudyStore.frameStackSlabPlan) unless the whole stack is cached already.
+          // Asked for in slabs (StudyStore.frameStackSlabPlan) unless the whole stack is cached already.
           const slabPlan = !source && this.studyEntry ? this.studyStore.frameStackSlabPlan(this.studyEntry, kind, kind === "instance" ? selected : null, seriesInfo) : null;
           if (slabPlan) {
             source = await this._openSlabStackSource(kind, selected, seriesInfo, slabPlan, cacheOnly);
@@ -4552,7 +4552,7 @@ class ViewportController {
             // why the cache write is passed in here rather than called separately afterward.
             const fullResponse = await this.studyStore.dedupedGpuFetch(
               cacheKey,
-              // Decoded before it is cached and uploaded (#1079, study-store.js decodeGpuStackTextureResponse).
+              // Decoded before it is cached and uploaded (study-store.js decodeGpuStackTextureResponse).
               () => this._fetchGpuStackTexture(kind, selected, seriesInfo).then((response) => (typeof decodeGpuStackTextureResponse === "function" ? decodeGpuStackTextureResponse(response) : response)),
               (response) => this._cacheGpuStackTexture(cacheKey, response),
             );
@@ -4562,7 +4562,7 @@ class ViewportController {
           try {
             if (!(await this._startPaneStackUpload(renderer, kind, selected, seriesInfo, stackKey, cacheKey, source, stillRelevant))) return false;
           } catch (error) {
-            // A slab window the GPU couldn't allocate (#865): the page's limit is lower now, so the next
+            // A slab window the GPU couldn't allocate: the page's limit is lower now, so the next
             // attempt plans a smaller window - unless it was already down to one slab.
             if (source.slabs && error && error.gpuOutOfMemory && source.slabs.slots && source.slabs.slots > source.slabs.slabFrames) return false;
             throw error;
@@ -4576,7 +4576,7 @@ class ViewportController {
     // Draws whatever instance/frame/window is CURRENT, not whatever was selected when this upgrade
     // was first scheduled - the user may well have scrolled further (within the same
     // still-relevant series/instance) or adjusted W/L while this was in flight (same discipline
-    // mpr-controller.js's own volume-tier draw callback uses). A stack still uploading (#1019) is
+    // mpr-controller.js's own volume-tier draw callback uses). A stack still uploading is
     // waited on for that one layer, which goes up next: the first paint of a cached stack follows
     // its displayed layer, not the whole stack.
     let currentSelected = this.getSelectedImageInstance();
@@ -4645,7 +4645,7 @@ class ViewportController {
     if (typeof opfsVolumeCache === "undefined" || !opfsVolumeCache.setEntry) return;
     const decodedMeta = { ...originalMeta, compression: "none", sampleFormat: "uint16", rescaleIntercept: effectiveIntercept };
     const bytes = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
-    // Idle too (#1019): a tomosynthesis series on the per-image tier decodes one ~9 MB slice per scroll step.
+    // Idle too: a tomosynthesis series on the per-image tier decodes one ~9 MB slice per scroll step.
     this._whenMainThreadIdle(() => {
       opfsVolumeCache.setEntry(cacheKey, bytes, decodedMeta, { overwrite: true }).catch((error) => {
         console.warn("[viewport] failed to cache decoded frame texture", error);
@@ -4685,7 +4685,7 @@ class ViewportController {
 
     if (this._gpuFrameTextureKey !== frameKey) {
       const cacheKey = this._gpuFrameCacheKey(selected, requestFrameIndex);
-      // The same frame in another pane of this window (#434): taken as it is, no read, decode or upload.
+      // The same frame in another pane of this window: taken as it is, no read, decode or upload.
       const adopted = await renderer.adoptSharedTexture("frame", cacheKey);
       const cached = adopted ? null : await this._getCachedGpuFrameTexture(cacheKey, selected, requestFrameIndex);
       if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) {
@@ -5032,7 +5032,7 @@ class ViewportController {
   // presentation group of per-image GSPS can give every image its own displayed area; an image
   // sharing the previous crop keeps the reader's zoom/pan).
   // Every render landing (server JPEG, cache hits, each GPU tier) passes through here, so this is also where a
-  // pane's display rule (#1030) is applied to the image now shown: after the crop, which wins over align/size.
+  // pane's display rule is applied to the image now shown: after the crop, which wins over align/size.
   applyPresentationStateVisualsForCurrentImage(selectedInstance) {
     this._applyPresentationStateVisuals(selectedInstance);
     this._applyDisplayRule();
@@ -5273,7 +5273,7 @@ class ViewportController {
     if (kosInstances.length > 0) return { kind: "kos", instances: kosInstances };
     // One entry per presentation group that actually resolves to something (see
     // getDisplayablePresentationStateInstances' own doc) - not raw getSeriesPrInstances - so
-    // "N/M" and prev/next count groups (a session of per-image GSPS is one stack, #735) and never
+    // "N/M" and prev/next count groups (a session of per-image GSPS is one stack) and never
     // try to land on a non-displayable "meta" PR.
     // Deliberately computed last (real work: a full plan build per candidate), only once pdf/sr/
     // kos have already ruled themselves out - matches _selectSeriesIndex's own dispatch priority.
@@ -5411,7 +5411,7 @@ class ViewportController {
   // explicit action. Returns whether the step was actually handled, so callers can decide
   // whether to preventDefault/consume the gesture.
   // First or last image of the series (the frames of a single multi-frame image), from the HUD image menu and
-  // Home/End (#1375). Links like a scroll. -> whether it moved.
+  // Home/End. Links like a scroll. -> whether it moved.
   goToImageEdge(edge) {
     if (!this.isImageSelectionActive() || (this.mprController && this.mprController.active)) return false;
     const images = getSeriesImageInstances(this.selectedSeries);
@@ -5436,7 +5436,7 @@ class ViewportController {
     if (!this.selectedSeries) return false;
     if (this.isImageSelectionActive()) {
       if (this.navigateSelectedImageFrames(direction)) {
-        // A stack of frames (an enhanced tomosynthesis) links like a stack of images (#1109).
+        // A stack of frames (an enhanced tomosynthesis) links like a stack of images.
         if (getSeriesImageInstances(this.selectedSeries).length === 1) this._notifyLinkInteraction("scroll");
         return true;
       }
@@ -5473,7 +5473,7 @@ class ViewportController {
     }
 
     this.seriesIndex = index;
-    if (this._fusion && this.selectedSeries !== seriesList[index]) this._fusion.onBaseSeriesChanged(); // #368
+    if (this._fusion && this.selectedSeries !== seriesList[index]) this._fusion.onBaseSeriesChanged(); //
     this.selectedSeries = seriesList[index];
     this.selectedSeriesImageIndex = 0;
     this.selectedFrameIndex = 0;
@@ -5499,7 +5499,7 @@ class ViewportController {
     if (imageCount > 0) {
       renderPromise = this.renderCurrentSeriesImage().catch((error) => {
         if (this._loadAbandoned(error)) return; // its window closed, or the page is being left: nothing to report there
-        // A local file the viewer can't show (#1518) is said in the pane and the status bar: not a fault of the page.
+        // A local file the viewer can't show is said in the pane and the status bar: not a fault of the page.
         if (error && error.localLoadFailure) console.warn("[viewer]", error.message, error.cause && error.cause.message);
         else console.error(error);
         setStatusText(error.message || "Render failed");
@@ -5659,7 +5659,7 @@ class ViewportController {
         // unrelated like navigating series images, which doesn't make sense for a reformatted
         // plane.
         if (this._isVolumeRendering()) {
-          // 3D (#1073): the wheel zooms the camera in Rotate and Zoom.
+          // 3D: the wheel zooms the camera in Rotate and Zoom.
           if (this.viewerToolMode === "mpr-rotate" || this.viewerToolMode === "zoom") {
             event.preventDefault();
             this.mprController.handleWheel(deltaY);
@@ -5687,14 +5687,14 @@ class ViewportController {
     });
 
     viewportArea.on("mousedown", (event) => {
-      // Only the left button uses a tool: the right one opens the pane's menu (#1002), the middle one is the browser's.
+      // Only the left button uses a tool: the right one opens the pane's menu, the middle one is the browser's.
       // The pane still becomes active for any button (root mousedown above).
       if (event.button !== 0) return;
       // A PDF's pages take no tool: a drag there must not step through the series' documents.
       if (event.target && event.target.closest && event.target.closest(".viewer-pdf")) return;
-      // A measuring tool (#364) takes the press: draw, select, move or edit (js/viewer/measurements.js).
+      // A measuring tool takes the press: draw, select, move or edit (js/viewer/measurements.js).
       if (this.measureOverlay && this.measureOverlay.onMouseDown(event.originalEvent || event)) return;
-      // Crosshair (issue #369, movable since #1109): the press places the shared crosshair point
+      // Crosshair (movable): the press places the shared crosshair point
       // and renavigates every comparable linked pane to it; dragging moves it (mousemove below,
       // one update per animation frame).
       if (this.viewerToolMode === "crosshair") {
@@ -5711,7 +5711,7 @@ class ViewportController {
           event.preventDefault();
           return;
         }
-        // 3D (#1073): Pan and Zoom move the camera (the CSS pan/zoom of a plane would stretch the rendered pixels).
+        // 3D: Pan and Zoom move the camera (the CSS pan/zoom of a plane would stretch the rendered pixels).
         if (this._isVolumeRendering() && (this.viewerToolMode === "pan" || this.viewerToolMode === "zoom")) {
           this.dragState = { mode: this.viewerToolMode === "pan" ? "vr-pan" : "vr-zoom", startX: event.clientX, startY: event.clientY };
           event.preventDefault();
@@ -5728,7 +5728,7 @@ class ViewportController {
       } else if (!this.isImageSelectionActive() || this.viewerToolMode === "browse") {
         return;
       }
-      // A fused overlay's window (#368): its W/L layer selected, or Shift with the base selected.
+      // A fused overlay's window: its W/L layer selected, or Shift with the base selected.
       if (this.viewerToolMode === "window" && this._fusion && this._fusion.beginWindowDrag(event)) {
         this.dragState = { mode: "fusion-window", startX: event.clientX, startY: event.clientY };
         event.preventDefault();
@@ -5751,7 +5751,7 @@ class ViewportController {
     });
 
     // On the pane's own window (not the global one): a drag's moves and its release outside the
-    // pane are only delivered to the window the drag started in (#679).
+    // pane are only delivered to the window the drag started in.
     $(this.win).on(`mousemove${ns}`, (event) => {
       if (!this.dragState) return;
       // Self-heals a mouseup swallowed by an iframe (e.g. releasing over a PDF pane) or one
@@ -5833,7 +5833,7 @@ class ViewportController {
       // A crosshair drag's last move may still wait for its animation frame: place it now.
       const drag = this.dragState;
       this.dragState = null;
-      // 3D (#1073): the full-quality frame right on release.
+      // 3D: the full-quality frame right on release.
       if (drag && this._isVolumeRendering()) this.mprController.settleVolume();
       if (drag && drag.mode === "crosshair" && drag.pending) {
         const point = plgScreenPointToPatient(this, drag.pending.clientX, drag.pending.clientY);
@@ -5841,7 +5841,7 @@ class ViewportController {
       }
     });
 
-    // ---- Pixel/voxel value probe (issue #365: hover shows HU, at the cursor) ----
+    // ---- Pixel/voxel value probe (hover shows HU, at the cursor) ----
     // Deliberately separate from the drag-tracking mousemove above: bound on viewportArea (not
     // $(window)), and a passive readout rather than a tool - it runs for every tool mode, skipping
     // only while an actual drag is in progress (see below). rAF-throttled because each update does

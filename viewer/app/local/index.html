@@ -136,7 +136,7 @@
               <span class="glyphicon glyphicon-move"></span>
               <span class="btn-label">Pan</span>
             </button>
-            <!-- Measure (#364): the last-used measuring tool; the chevron opens the tool list and this image's
+            <!-- Measure: the last-used measuring tool; the chevron opens the tool list and this image's
                  measurements (#measure-tool-panel). Keys M G O E X F Q T pick a tool directly. -->
             <div class="btn-group" id="btn-tool-measure-group" style="display:none;">
               <button class="btn btn-default btn-sm" id="btn-tool-measure"
@@ -259,7 +259,7 @@
             <li><a href="#" data-layout="3x3">3 x 3</a></li>
           </ul>
         </div>
-        <!-- Hanging protocols (#370, js/viewer/hanging-controller.js fills the menu). -->
+        <!-- Hanging protocols (js/viewer/hanging-controller.js fills the menu). -->
         <div class="btn-group" id="btn-protocol-select">
           <button type="button" class="btn btn-default btn-sm dropdown-toggle" data-toggle="dropdown"
             title="Choose a hanging protocol">
@@ -268,7 +268,7 @@
           </button>
           <ul class="dropdown-menu dropdown-menu-right" role="menu" id="protocol-select-menu"></ul>
         </div>
-        <!-- More tools (#947, js/viewer/toolbar-overflow.js): what does not fit on the row. data-tb-local: each window its
+        <!-- More tools (js/viewer/toolbar-overflow.js): what does not fit on the row. data-tb-local: each window its
              own (ToolbarMirror does not sync it). -->
         <div class="btn-group" id="toolbar-more" data-tb-local hidden>
           <button type="button" class="btn btn-default btn-sm" id="btn-toolbar-more" title="More tools" aria-label="More tools"
@@ -283,8 +283,8 @@
         <label class="link-tool-checkbox"><input type="checkbox" id="link-scroll-checkbox" checked /> Scroll</label>
         <label class="link-tool-checkbox"><input type="checkbox" id="link-windowlevel-checkbox" checked /> Window/Level</label>
         <label class="link-tool-checkbox"><input type="checkbox" id="link-zoompan-checkbox" checked /> Zoom/Pan</label>
-        <label class="link-tool-checkbox" title="Link a prior by its raw scanner coordinates instead of registering it to the current study (#1358)"><input type="checkbox" id="link-scanner-checkbox" /> Use scanner coordinates</label>
-        <!-- Which panes link with which (#1375): every pane in one group, or one group per plane. A single pane's group is
+        <label class="link-tool-checkbox" title="Link a prior by its raw scanner coordinates instead of registering it to the current study"><input type="checkbox" id="link-scanner-checkbox" /> Use scanner coordinates</label>
+        <!-- Which panes link with which: every pane in one group, or one group per plane. A single pane's group is
              its HUD link chip (or L). -->
         <div class="link-tool-groups" role="group" aria-label="Link groups">
           <span class="viewer-tool-muted">Panes:</span>
@@ -293,7 +293,7 @@
           <button type="button" class="btn btn-default btn-xs" id="btn-link-groups-plane"
             title="One link group per plane: the axial panes link with each other, the sagittal ones with each other, ...">By plane</button>
         </div>
-        <!-- The active pane's own group (#1396): the same as its HUD chip's menu and L. -->
+        <!-- The active pane's own group: the same as its HUD chip's menu and L. -->
         <div class="link-tool-groups" id="link-pane-groups" role="group" aria-label="Active pane's link group">
           <span class="viewer-tool-muted">Active pane:</span>
           <button type="button" class="btn btn-default btn-xs" data-link-pane-group="A" aria-pressed="false" title="Link group A">A</button>
@@ -305,7 +305,7 @@
     </div>
 
     <section class="viewer-card viewer-card-series">
-      <!-- Series | Findings (#1014, js/viewer/findings-panel.js): the tab is remembered per browser. -->
+      <!-- Series | Findings (js/viewer/findings-panel.js): the tab is remembered per browser. -->
       <div class="sidebar-tabs tool-segmented" id="sidebar-tabs" role="tablist" aria-label="Sidebar">
         <button type="button" class="btn btn-default btn-sm active" role="tab" id="sidebar-tab-series" data-sidebar-tab="series"
           aria-selected="true" aria-controls="sidebar-pane-series">Series</button>
@@ -323,7 +323,7 @@
         </div>
       </div>
       <div class="sidebar-pane findings-panel" id="sidebar-pane-findings" role="tabpanel" aria-labelledby="sidebar-tab-findings" hidden>
-        <!-- Key images (#371, js/viewer/key-images.js; shown only with study.key_images). -->
+        <!-- Key images (js/viewer/key-images.js; shown only with study.key_images). -->
         <div id="key-images-strip" class="findings-section" hidden></div>
         <!-- Every measurement of the study, by series (js/viewer/findings-panel.js). -->
         <div id="findings-measurements" class="findings-section"></div>
@@ -348,10 +348,10 @@
               <button type="button" class="btn btn-default btn-xs" id="btn-zoom-native-200"
                 title="Display at 200% of native resolution (1 image pixel = 2 screen pixels)">2x</button>
             </div>
-            <!-- #1030: from the image's pixel spacing and this screen's calibration (ViewportController.setTrueSize). -->
+            <!-- from the image's pixel spacing and this screen's calibration (ViewportController.setTrueSize). -->
             <button type="button" class="btn btn-default btn-xs" id="btn-zoom-true-size" disabled
               title="Display at true size (1 mm of the image = 1 mm on this screen)">True size</button>
-            <!-- #1396: as the zoom readout's menu and the pane menu have them. -->
+            <!-- as the zoom readout's menu and the pane menu have them. -->
             <button type="button" class="btn btn-default btn-xs" id="btn-zoom-fit" title="Fit the image to the pane">Fit</button>
             <button type="button" class="btn btn-default btn-xs" id="btn-zoom-reset" title="Reset zoom, pan, rotation and window/level">Reset view</button>
             <span class="mono viewer-tool-muted" id="viewer-zoom-displayed-size"
@@ -514,7 +514,7 @@
       <div class="viewport-area">
         <div class="viewport-hud viewport-hud-top-left">
           <div class="hud-title"></div>
-          <!-- The image line and the pane's link group chip (#1375): each a button that opens its own menu
+          <!-- The image line and the pane's link group chip: each a button that opens its own menu
                (ViewportGrid._createController, ViewportContextMenu "navigation" / "link"). -->
           <div class="hud-nav-row">
             <button type="button" class="hud-subtitle hud-value" data-hud-menu="navigation"
@@ -524,9 +524,9 @@
           </div>
           <div class="hud-prior hidden"></div>
           <div class="hud-display-note hidden"></div>
-          <!-- Registration of this pane's frame to the current study (#1358, registration-controller.js hudFor); a click opens its menu. -->
+          <!-- Registration of this pane's frame to the current study (registration-controller.js hudFor); a click opens its menu. -->
           <button type="button" class="hud-registration hidden" aria-label="Registration"></button>
-          <!-- Fusion / colour map of this pane (#1395, fusion.js fsnHudLine); a click opens its menu (ViewportContextMenu "fusion"). -->
+          <!-- Fusion / colour map of this pane (fusion.js fsnHudLine); a click opens its menu (ViewportContextMenu "fusion"). -->
           <button type="button" class="hud-fusion hidden" data-hud-menu="fusion" aria-label="Fusion"><span
             class="hud-fusion-key"></span><span class="hud-fusion-rest"></span></button>
         </div>
@@ -537,7 +537,7 @@
             <span class="glyphicon glyphicon-refresh"></span>
           </button>
         </div>
-        <!-- W/L and zoom readouts (#1375): buttons that open the pane's W/L and zoom menus. -->
+        <!-- W/L and zoom readouts: buttons that open the pane's W/L and zoom menus. -->
         <div class="viewport-hud viewport-hud-bottom-left"><button type="button" class="hud-windowlevel hud-value"
             data-hud-menu="windowLevel" title="Window/level: W/L tool, presets, invert and linked W/L"></button></div>
         <div class="viewport-hud viewport-hud-bottom-right"><button type="button" class="hud-zoom hud-value"
@@ -550,7 +550,7 @@
         <canvas class="viewer-gpu-canvas"></canvas>
         <svg class="viewer-pr-annotations" preserveAspectRatio="xMidYMid meet"></svg>
         <svg class="viewport-crosshair-overlay" preserveAspectRatio="xMidYMid meet"></svg>
-        <!-- Measurements and annotations (#364, js/viewer/measurements.js): pane pixels, re-projected on every view change. -->
+        <!-- Measurements and annotations (js/viewer/measurements.js): pane pixels, re-projected on every view change. -->
         <svg class="viewer-measurements" role="group" aria-label="Measurements"></svg>
         <div class="viewer-measure-live sr-only" aria-live="polite"></div>
         <!-- Encapsulated PDF pages, drawn by js/viewer/pdf-document.js (pdf.js) so the pane keeps its mouse events. -->
@@ -614,7 +614,7 @@
   <script src="../js/viewer/surface-manager.js"></script>
   <script src="../js/viewer/hanging-controller.js"></script>
 
-  <!-- Local mode (#1513): the WasmSource (an ES module: its decode workers are module workers; registers
+  <!-- Local mode: the WasmSource (an ES module: its decode workers are module workers; registers
        globalThis.SBWasmStudySource, which SBStudySource.wasm uses) and the shell that opens the files. -->
   <script type="module" src="../js/viewer/local/wasm-source.js"></script>
   <script src="../js/viewer/local/local-shell.js"></script>

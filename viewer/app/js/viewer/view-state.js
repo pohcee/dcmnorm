@@ -1,13 +1,13 @@
 /**
- * View-state serialisation for report smart references (#492, docs/diagnostic-reporting.md 10.2; task R1-08 #813).
- * Pure: no DOM, no viewer globals. ViewportController.getViewState()/applyViewState() and the report adapter
+ * View-state serialisation for report smart references (docs/diagnostic-reporting.md 10.2; task R1-08).
+ * Pure: no DOM, no viewer globals. ViewportController.getViewState/applyViewState and the report adapter
  * (a report adapter) call these; the node tests exercise them directly.
  *
  * `view` (exactly the SBR-1 shape a report model validates):
  *   { window: {center, width} | null, zoom, pan: [x, y], rotation: 0|90|180|270, flipH, flipV, invert,
  *     presentationState: "<GSPS SOP UID>" | null, layout: "<cols>x<rows>",
  *     mpr: {plane, basis: [row, col, normal], origin: [x, y, z], slabMm, projection, seriesUid, vr?} | null }
- *   A 3D pane (#1075) is plane "3d" (basis/origin = its camera) with
+ *   A 3D pane is plane "3d" (basis/origin = its camera) with
  *     vr: {preset, shading, spacingMm, crop?: [minX, minY, minZ, maxX, maxY, maxZ], clip?: {flip}}
  *   (crop in fractions along the volume's texel axes, clip = cut at the MPR plane of the series moved last).
  * Units, chosen so a view reproduces in a pane of another size:

@@ -1,5 +1,5 @@
 /**
- * ToolbarMirror (#706, docs/multi-monitor-viewer.md "Toolbar on every screen") - owned by the primary viewer
+ * ToolbarMirror (docs/multi-monitor-viewer.md "Toolbar on every screen") - owned by the primary viewer
  * window (portal/viewer.html), one per secondary-screen surface. One viewer drives everything: the owner's
  * toolbar row (#patient-info-bar: the patient details, the tools, the Layout menu, the Link panel) and its
  * floating tool panels (#viewer-tool-settings: zoom, window/level, MPR) are cloned into the surface page,
@@ -23,11 +23,11 @@
  *    were clicked: the owner's menu does not pop open on the primary screen. Their items act through the owner.
  *  - Layout acts on the surface's own panes (onLayout -> ViewportGrid.setSurfaceLayout via SurfaceManager),
  *    never on the main grid.
- *  - Before a control acts, onBeforeAction() (SurfaceManager) makes a pane of this surface the active pane when
+ *  - Before a control acts, onBeforeAction (SurfaceManager) makes a pane of this surface the active pane when
  *    the active pane is on another window: a toolbar on screen 2 acts on what screen 2 shows.
  *  - Not mirrored: the reading bar (#reading-bar, the primary's alone): an empty, hidden placeholder keeps the
  *    element paths aligned.
- *  - More tools (#947, js/viewer/toolbar-overflow.js) is per window: this creates a ToolbarOverflow for the clone, in
+ *  - More tools (js/viewer/toolbar-overflow.js) is per window: this creates a ToolbarOverflow for the clone, in
  *    the surface window, which decides from that window's width. It moves nothing in the DOM, so element paths hold.
  *    What it writes (data-tb-* attributes, [data-tb-local] elements) is not synced in either direction.
  *
@@ -96,7 +96,7 @@ class ToolbarMirror {
     return classes.join(" ");
   }
 
-  // More tools' own attributes and elements (#947): each window's, never copied (see the header).
+  // More tools' own attributes and elements: each window's, never copied (see the header).
   static isLocalAttribute(name) {
     return String(name).startsWith("data-tb-");
   }

@@ -106,7 +106,7 @@ const MPR_MIN_IMAGE_COUNT = 4;
 const MPR_ROTATE_SENSITIVITY_DEG_PER_PX = 0.3;
 const MPR_IDLE_SETTLE_MS = 150;
 const MPR_MAX_REQUESTS_PER_SECOND = 24;
-// Volume rendering (#1073): "3d" is a view of MprController like axial/coronal/sagittal. The camera IS the MPR plane
+// Volume rendering: "3d" is a view of MprController like axial/coronal/sagittal. The camera IS the MPR plane
 // state (origin = what the view centres on, rowDir/colDir = screen right/down, spacingMm = mm per pixel): rays run
 // into the screen through the whole volume (GpuVolumeRenderer.drawVolume), so the trackball, the orientation cube and
 // the orientation labels are MPR's own. While dragging, the image is rendered at this fraction of the pane's pixels
@@ -179,17 +179,17 @@ class MprController {
     // into a texture/canvas that's moved on. Same spirit as _requestSeq's existing stale-response
     // guard for the fallback path, just scoped to a whole activation instead of one reformat call.
     this._activationToken = 0;
-    // Volume rendering (#1073), while currentView is "3d": the preset (transfer-functions.js), its lookup table,
+    // Volume rendering, while currentView is "3d": the preset (transfer-functions.js), its lookup table,
     // shading on/off, and the MPR window to go back to when the pane leaves 3D for a plane.
     this.vrPreset = null;
     this._vrLookupTable = null;
     this.vrShading = true;
     this._windowBeforeVolume = null;
-    // 3D pane mode (#1075, volume-view.js): the crop box (texel-axis fractions, drawVolume's cropMin/cropMax) and the
+    // 3D pane mode (volume-view.js): the crop box (texel-axis fractions, drawVolume's cropMin/cropMax) and the
     // MPR clip plane (follow: clip at the plane of the MPR pane of this series moved last; flip: keep the near half).
     this.vrCrop = mprFullCrop();
     this.vrClip = { follow: false, flip: false };
-    // Fast switch to 3D (#1076): true while this pane's renderer holds a downsampled volume drawn as the first 3D frame
+    // Fast switch to 3D: true while this pane's renderer holds a downsampled volume drawn as the first 3D frame
     // while the full one loads. Never "resident" (isResidentVolumeFor): 2D, MPR planes and the probe wait for the full.
     this._coarseVolume = false;
     // The switch to 3D being timed for viewer_sessions (requestedAt, whether the first / full frame were reported).
@@ -206,7 +206,7 @@ class MprController {
   // Orders plane moves across panes (_planeMovedAt): a counter, since two panes can move within one clock tick.
   static _moveSeq = 0;
 
-  // ---- Volume rendering (#1073) ----
+  // ---- Volume rendering ----
 
   // Whether this client can show 3D at all: the GPU tier (one decision per session, resolveGpuRenderMode) and a
   // renderer that can ray-cast. There is no server-rendered 3D.
@@ -286,8 +286,8 @@ class MprController {
         this._reportVolumeFrame("cache", true);
         return true;
       }
-      // Cold (#1076): a downsampled volume first, the full one swapped in when it lands (same camera, preset, crop). Not
-      // from local files (#1535): the downsampled volume decodes every slice as the full one does, so it would only
+      // Cold: a downsampled volume first, the full one swapped in when it lands (same camera, preset, crop). Not
+      // from local files: the downsampled volume decodes every slice as the full one does, so it would only
       // build the volume twice; the full one is the first frame.
       const storedVolumeFirst = typeof controller.drawsStoredImageDirectly === "function" && controller.drawsStoredImageDirectly();
       if (!storedVolumeFirst && (await this._showDownsampledFirstFrame(seriesInfo, activationToken))) return true;
@@ -341,7 +341,7 @@ class MprController {
     return { columns: Number(metadata.Columns) || 0, rows: Number(metadata.Rows) || 0, slices };
   }
 
-  // A cold switch to 3D (#1076): fetches the volume downsampled (vrFirstFrameTargetDim: a few MB instead of ~100),
+  // A cold switch to 3D: fetches the volume downsampled (vrFirstFrameTargetDim: a few MB instead of ~100),
   // draws it, hides the overlay, then loads the full volume in the background (deduped with the prefetch queue,
   // cached in OPFS) and redraws with it, camera untouched. -> true once the downsampled frame shows; false when it is
   // not worth it (a small series) or it failed (the caller then loads the full volume as before).
@@ -401,7 +401,7 @@ class MprController {
     return true;
   }
 
-  // A host's session metrics (#1076; a page global `viewerMetrics` with onVolumeRender, none in this viewer): the time from
+  // A host's session metrics (a page global `viewerMetrics` with onVolumeRender, none in this viewer): the time from
   // the switch to 3D to its first frame
   // (`source` resident | cache | downsampled | full) and to its first full-resolution frame (`full`).
   _reportVolumeFrame(source, full) {
@@ -422,7 +422,7 @@ class MprController {
     }
   }
 
-  // ---- 3D pane mode (#1075): standard views, crop box, MPR clip plane ----
+  // ---- 3D pane mode: standard views, crop box, MPR clip plane ----
 
   // Camera from one side (volume-view.js VR_CAMERA_SIDES), centred and fitted like Reset view.
   setVolumeCameraSide(side) {
@@ -687,7 +687,7 @@ class MprController {
     return (seriesInfo.imageCount || 0) >= MPR_MIN_IMAGE_COUNT;
   }
 
-  // An enhanced multi-frame volume (#1358/#1363): ONE image instance whose frames (at least
+  // An enhanced multi-frame volume: ONE image instance whose frames (at least
   // MPR_MIN_IMAGE_COUNT) carry parallel per-frame geometry - an enhanced CT/MR/PET. dcmnorm builds
   // its volume from the frames (>= 0.16.0). Only MPR uses this (isMprAvailable): the 2D frame path
   // and the lossless tiers keep treating it as a frame stack (isSeriesEligible stays false).
@@ -737,7 +737,7 @@ class MprController {
     let halfColExtent = null;
     let halfRowExtent = null;
 
-    // Every slice: each image instance, or each frame of an enhanced multi-frame volume (#1363),
+    // Every slice: each image instance, or each frame of an enhanced multi-frame volume,
     // with its own geometry from the functional groups (plgFrameGeometry).
     const slices = [];
     for (const image of images) {
@@ -842,7 +842,7 @@ class MprController {
   // coronal/sagittal/oblique it's the equivalent for THAT cross-section's own physical size.
   getNativeResolutionEquivalent() {
     if (!this.active || !(this.nativeSpacingMm > 0)) return null;
-    // 3D (#1073): the camera's mm per pixel is the zoom (no CSS zoom): the pane covers this many native pixels, so
+    // 3D: the camera's mm per pixel is the zoom (no CSS zoom): the pane covers this many native pixels, so
     // 100% is one acquired pixel per screen pixel, as in 2D.
     if (this.isVolumeRendering()) {
       const viewport = this.controller.getViewportSize();
@@ -920,7 +920,7 @@ class MprController {
 
     const resolvedView = view === MPR_VOLUME_VIEW ? "coronal" : (view || "axial");
     this.currentView = resolvedView;
-    this.baseView = resolvedView; // the standard view "Reset plane" goes back to (#1396)
+    this.baseView = resolvedView; // the standard view "Reset plane" goes back to
     this._baseOrigin = (resolvedView === "axial" && this._axialUsesNativeBasis) ? this._axialOrigin : this._centerOrigin;
     this.origin = this._baseOrigin;
     const basis = mprCanonicalBasis(resolvedView, this.nativeRowDir, this.nativeColDir);
@@ -958,7 +958,7 @@ class MprController {
     // directly, same as this used to unconditionally do. `?render=server` needs no special case -
     // resolveGpuRenderMode() already returns false for it, so the background upgrade below simply
     // never fires.
-    // 3D (#1073): straight to the GPU volume, no server-rendered first paint.
+    // 3D: straight to the GPU volume, no server-rendered first paint.
     if (view === MPR_VOLUME_VIEW) {
       const shown = await this._enterVolumeRendering();
       if (!shown && this.active && activationToken === this._activationToken) this.deactivate();
@@ -967,7 +967,7 @@ class MprController {
 
     this.gpuCaps = probeGpuTextureCapabilities();
     const renderModeOverride = getGpuRenderModeOverride();
-    // The GPU volume (studies.mprVolumeTexture) only where the study source has it (#1511): without it, the server-tier
+    // The GPU volume (studies.mprVolumeTexture) only where the study source has it: without it, the server-tier
     // reformat (studies.mprReformat) is the only MPR, as with ?render=server.
     const gpuEligible = resolveGpuRenderMode() && (typeof controller.sourceCan !== "function" || controller.sourceCan("mprVolumeTexture"));
 
@@ -1018,7 +1018,7 @@ class MprController {
         : ` (capability probe: webgl2=${this.gpuCaps.webgl2}, max3DTextureSize=${this.gpuCaps.max3DTextureSize}, eligible=${this.gpuCaps.eligible})`)
     );
 
-    // A source holding the files (#1535, the local viewer) has no server reformat to paint first: the volume is the first
+    // A source holding the files (the local viewer) has no server reformat to paint first: the volume is the first
     // paint, built with the building overlay up, the same as `?render=client`.
     const storedVolumeFirst = gpuEligible && typeof controller.drawsStoredImageDirectly === "function" && controller.drawsStoredImageDirectly();
     if (renderModeOverride === true || storedVolumeFirst) {
@@ -1135,7 +1135,7 @@ class MprController {
     const wasVolume = this.isVolumeRendering();
     this._leaveVolumeRendering();
     if (wasVolume && (!this.gpuMode || this._coarseVolume)) {
-      // The volume never landed (or the context was lost), or only the downsampled 3D first frame did (#1076): planes
+      // The volume never landed (or the context was lost), or only the downsampled 3D first frame did: planes
       // come from the server until the full volume lands (_applyGpuVolumeTexture turns GPU mode on then).
       this.gpuMode = false;
       this.buildingVolume = false;
@@ -1159,7 +1159,7 @@ class MprController {
     if (wasVolume) this.controller.paintToolbar();
   }
 
-  // Reset plane (#1396): the standard view the plane last started from (rotation, Match plane and depth undone), at its
+  // Reset plane: the standard view the plane last started from (rotation, Match plane and depth undone), at its
   // default depth. A no-op in 3D (Reset view resets the camera there).
   resetPlane() {
     if (!this.active || this.isVolumeRendering()) return;
@@ -1210,7 +1210,7 @@ class MprController {
     if (!this.active || this.buildingVolume || this.isVolumeRendering()) return;
     const clamped = Math.max(0, Math.min(50, Number(mm) || 0));
     this.slabThicknessMm = clamped;
-    this.controller._updateMprDepthHud(); // the image line says the slab (#1396)
+    this.controller._updateMprDepthHud(); // the image line says the slab
     this._redrawOrRequest({ interpolation: "trilinear", settled: true });
   }
 
@@ -1228,7 +1228,7 @@ class MprController {
 
   // Called from ViewportController's own drag handling (viewerToolMode === "mpr-rotate") AND
   // from the orientation-cube widget's own drag handle - both drive the same rotation.
-  // Direction (#1379, the OsiriX / Horos / syngo / Vitrea convention): the object follows the cursor like a ball under the
+  // Direction (the OsiriX / Horos / syngo / Vitrea convention): the object follows the cursor like a ball under the
   // hand - drag right and its front turns right, drag up and it turns up. The basis is the camera, so turning the object
   // by +a about the screen's vertical is turning the camera by +a about colDir (screen down): a point in front of the
   // plane then moves +x on screen. Pitch keeps its old sign (it was already right); yaw had the camera's sign, so the
@@ -1284,7 +1284,7 @@ class MprController {
     this._redrawOrRequest({ interpolation: "trilinear", settled: true });
   }
 
-  // Cross-pane linked "scroll" (issue #369): moves this plane's DEPTH (position along its own
+  // Cross-pane linked "scroll": moves this plane's DEPTH (position along its own
   // normal) to match `patientPoint`'s position along that same normal, without touching the
   // in-plane framing (rowDir/colDir or the in-plane component of origin) - i.e. this pane keeps
   // its own orientation/crop, it just tracks the anatomic position another linked pane is
@@ -1292,12 +1292,12 @@ class MprController {
   // pushed further than manual scrolling could take it.
   //
   // `patientPoint` is in THIS series' frame (a registered prior's point was converted by
-  // PaneLinkController, #1358). A point beyond the volume by more than one spacing (a prior that
+  // PaneLinkController). A point beyond the volume by more than one spacing (a prior that
   // does not cover it) leaves the plane where it is and returns false - the caller shows "outside
   // this series" - instead of silently pinning the plane to the last slice; just past the edge
   // still clamps onto it. -> true when the plane moved (or did not need to), false when outside.
   setDepthFromPatientPoint(patientPoint) {
-    // 3D (#1073) has no plane to put at a depth: linking is off there.
+    // 3D has no plane to put at a depth: linking is off there.
     if (!this.active || this.buildingVolume || !this.origin || this.isVolumeRendering()) return undefined;
     const normal = mprNormalize(mprCross(this.rowDir, this.colDir));
     const currentDepth = mprDot(this.origin, normal);
@@ -1321,7 +1321,7 @@ class MprController {
     return true;
   }
 
-  // "Match plane" (#1367): show exactly this plane (patient LPS in THIS series' frame: the reference
+  // "Match plane": show exactly this plane (patient LPS in THIS series' frame: the reference
   // pane's plane mapped through the registration by the caller) - origin, row and column direction
   // as given, so a registered prior shows the current's oblique plane, rotation included.
   setPlane({ origin, rowDir, colDir }) {
@@ -1340,7 +1340,7 @@ class MprController {
     return true;
   }
 
-  // Linked-scroll fallback (issue #369) - moves depth to `fraction` (0..1, same contract
+  // Linked-scroll fallback - moves depth to `fraction` (0..1, same contract
   // getDepthPosition().percent/100 reports) of this plane's own extent along its normal, for a
   // SOURCE pane with no resolvable patient-space geometry of its own to report a real anatomic
   // point from (see ViewportController.getStackPositionFraction/applyLinkedScrollFraction) -
@@ -1414,7 +1414,7 @@ class MprController {
   // shader always samples trilinear, there's no rate limit to catch up from), so there's nothing
   // to "settle" toward.
   _scheduleSettle() {
-    // 3D (#1073): a drag draws at interactive quality; the full-quality frame follows once input stops.
+    // 3D: a drag draws at interactive quality; the full-quality frame follows once input stops.
     if (this.isVolumeRendering()) {
       if (!this.gpuMode) return;
       this._clearSettleTimer();
@@ -1446,7 +1446,7 @@ class MprController {
       if (this.gpuMode) this._drawGpuVolume(settled ? "full" : "interactive");
       return;
     }
-    // A 3D pane of this series may clip at this plane (#1075).
+    // A 3D pane of this series may clip at this plane.
     this._notifyPlaneMoved();
     if (this.gpuMode) {
       this._drawGpuPlane();
@@ -1463,7 +1463,7 @@ class MprController {
   // pressure a second context per pane would add in a multi-pane layout. Deliberately does NOT
   // reveal the canvas (see ViewportController.getGpuCanvasElement's own doc) - callers draw into
   // it first, then explicitly show it once painted (_drawGpuPlane does this for the MPR path).
-  // Since #434 the renderer draws through its window's one shared context (gpu-volume-renderer.js GpuSharedContext)
+  // Since the renderer draws through its window's one shared context (gpu-volume-renderer.js GpuSharedContext)
   // and the pane's canvas only receives the result; `?gpuShared=0` gives it its own context again.
   ensureGpuRenderer() {
     const canvas = this.controller.getGpuCanvasElement();
@@ -1475,7 +1475,7 @@ class MprController {
     return this.gpuRenderer;
   }
 
-  // The shared context was lost (#434): every texture this pane drew from is gone. It forgets what it had resident, so
+  // The shared context was lost: every texture this pane drew from is gone. It forgets what it had resident, so
   // the next render goes the usual way (server render / reformat first, then the GPU upgrade); the pane's canvas keeps
   // showing the last image (a 2d canvas keeps its pixels) meanwhile.
   _handleGpuContextLost() {
@@ -1500,7 +1500,7 @@ class MprController {
     if (typeof controller.scheduleViewportRender === "function") controller.scheduleViewportRender();
   }
 
-  // A texture another pane of this window already has (#434, the shared registry; ready, or being uploaded - then
+  // A texture another pane of this window already has (the shared registry; ready, or being uploaded - then
   // waited for) taken into this pane's renderer -> its meta, or null. Never creates a renderer or a context unless the
   // window's shared context already holds the key, so a pane that has drawn nothing on the GPU still has no renderer.
   async adoptSharedGpuTexture(kind, key) {
@@ -1534,7 +1534,7 @@ class MprController {
     this.controller.showGpuCanvas();
   }
 
-  // The pane's colour map / fused overlay (#368, fusion.js PaneFusion) for a plane draw, or null (a plain plane).
+  // The pane's colour map / fused overlay (fusion.js PaneFusion) for a plane draw, or null (a plain plane).
   _fusionParams() {
     const fusion = this.controller._fusion;
     return fusion && typeof fusion.drawParams === "function" ? fusion.drawParams() : null;
@@ -1588,7 +1588,7 @@ class MprController {
 
     const renderer = this.ensureGpuRenderer();
     const cacheKey = this._gpuVolumeCacheKey(seriesInfo);
-    // `response.adopted`: the volume another pane of this window holds (#434), already in this renderer.
+    // `response.adopted`: the volume another pane of this window holds, already in this renderer.
     const volumeMeta = response.adopted || await renderer.uploadVolumeTexture(response.texture, response.dataBytes, {
       textureKey: cacheKey,
       onDecoded: (samples, effectiveIntercept) =>
@@ -1596,7 +1596,7 @@ class MprController {
     });
     renderer.resize();
     this.gpuMode = true;
-    // The full volume replaced a downsampled 3D first frame (#1076): planes, 2D and the probe may use it now.
+    // The full volume replaced a downsampled 3D first frame: planes, 2D and the probe may use it now.
     this._coarseVolume = false;
     // Which series' volume is actually resident right now - checked by
     // ViewportController.renderCurrentSeriesImage (via isResidentVolumeFor) to decide whether
@@ -1620,7 +1620,7 @@ class MprController {
     }
 
     (draw || (() => this._drawGpuPlane()))();
-    // In MPR the reader may switch to 3D next: compile the ray caster while the browser is idle (#1073), so the switch
+    // In MPR the reader may switch to 3D next: compile the ray caster while the browser is idle, so the switch
     // does not wait for it.
     if (this.active && !this.isVolumeRendering() && typeof renderer.prepareVolumeRender === "function") {
       const win = controller.win || window;
@@ -1766,7 +1766,7 @@ class MprController {
   _cacheDecodedGpuVolumeTexture(cacheKey, originalMeta, samples, effectiveIntercept) {
     if (typeof opfsVolumeCache === "undefined" || !opfsVolumeCache.setEntry) return;
     const decodedMeta = { ...originalMeta, compression: "none", sampleFormat: "uint16", rescaleIntercept: effectiveIntercept };
-    // A per-layer rescale (#1072) is against the original sampleFormat too: rebase it with the samples.
+    // A per-layer rescale is against the original sampleFormat too: rebase it with the samples.
     const layerRescale = typeof gpuRebiasedLayerRescale === "function" ? gpuRebiasedLayerRescale(originalMeta) : null;
     if (layerRescale) decodedMeta.layerRescale = layerRescale;
     else delete decodedMeta.layerRescale;
@@ -1797,7 +1797,7 @@ class MprController {
     const stillRelevant = isStillRelevant || (() => activationToken === this._activationToken && this.active);
     const cacheKey = this._gpuVolumeCacheKey(seriesInfo);
 
-    // Another pane of this window has the volume (#434: MPR quad, a mirrored layout): no OPFS read, no decode, no upload.
+    // Another pane of this window has the volume (MPR quad, a mirrored layout): no OPFS read, no decode, no upload.
     const adopted = await this.adoptSharedGpuTexture("volume", cacheKey);
     if (!stillRelevant()) return null;
     if (adopted) return this._applyGpuVolumeTexture(seriesInfo, { adopted }, draw);
@@ -1837,7 +1837,7 @@ class MprController {
 
   async _requestReformat({ interpolation, settled }) {
     if (!this.active) return;
-    // Server-tier MPR (studies.mprReformat) only where the study source has it (#1511): a source without it is GPU-only.
+    // Server-tier MPR (studies.mprReformat) only where the study source has it: a source without it is GPU-only.
     if (typeof this.controller.sourceCan === "function" && !this.controller.sourceCan("mprReformat")) return;
     const now = (window.performance && performance.now) ? performance.now() : Date.now();
     if (!settled && now - this._lastSentAt < this._minRequestIntervalMs) return;

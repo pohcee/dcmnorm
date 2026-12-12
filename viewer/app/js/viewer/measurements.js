@@ -1,12 +1,12 @@
 /**
- * Measurement and annotation toolkit (#364 part 1, plan task R3-01; docs/diagnostic-reporting.md 10.2).
+ * Measurement and annotation toolkit (part 1, plan task R3-01; docs/diagnostic-reporting.md 10.2).
  *
  * Tools: length, angle, Cobb angle, ellipse / rectangle / freehand ROI (area + pixel statistics), arrow, text.
  * Every pane has one untransformed SVG overlay (.viewer-measurements) drawn in the pane's CSS pixels; shapes are
  * stored in image space and projected through the pane's zoom/pan/rotation/flip on every repaint, so they follow the
- * image and their text stays upright. Records live in the StudyStore (getMeasurementStore()) while the study is open,
- * per image and frame (2D) or per MPR plane (patient millimetres); the working set (measurement-save.js and its save hook,
- * #881) autosaves them and Save to study or a sign writes the 2D ones into the study as GSPS (MPR ones stay working copies and in
+ * image and their text stays upright. Records live in the StudyStore (getMeasurementStore) while the study is open,
+ * per image and frame (2D) or per MPR plane (patient millimetres); the working set (measurement-save.js and its save hook)
+ * autosaves them and Save to study or a sign writes the 2D ones into the study as GSPS (MPR ones stay working copies and in
  * report references). A record of another user (readOnly, from a stored GSPS) is shown but cannot be edited or deleted.
  *
  * Coordinates
@@ -508,10 +508,10 @@
       const s = record.stats;
       measurement.stats = { mean: round(s.mean, 2), sd: round(s.sd, 2), min: round(s.min, 2), max: round(s.max, 2) };
       if (values.unit === "mm2") measurement.stats.areaMm2 = round(values.value, 2);
-      // The statistics' unit ("HU" for CT): the SR's NUM unit (#824).
+      // The statistics' unit ("HU" for CT): the SR's NUM unit.
       if (typeof s.unit === "string" && s.unit) measurement.stats.unit = s.unit;
     }
-    // The GSPS this measurement is stored in (#364 R3-02, measurement-save.js), until it is edited again.
+    // The GSPS this measurement is stored in (measurement-save.js), until it is edited again.
     if (typeof record.gsps === "string" && record.gsps) measurement.gsps = record.gsps;
     const ref = ViewState.buildReference({
       kind: tool.kind,

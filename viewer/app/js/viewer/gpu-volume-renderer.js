@@ -18,10 +18,10 @@
  *    intercept) so a single shader/sampler type (usampler2D/usampler2DArray) covers both cases.
  *    See _decodeSamples. Integer textures cannot use hardware linear filtering (WebGL2/GLES3
  *    spec), so frame bilinear interpolation is done manually in-shader via texelFetch.
- *  - The MPR volume (#1072) is an R16F TEXTURE_3D holding PHYSICAL values (sample * slope +
+ *  - The MPR volume is an R16F TEXTURE_3D holding PHYSICAL values (sample * slope +
  *    intercept, per layer when the meta carries layerRescale), divided by a power-of-two
  *    `valueScale` (1 unless the format's range would overflow half float's 65504). R16F is
- *    filterable in WebGL2 core, so MPR does one hardware-trilinear texture() call per sample.
+ *    filterable in WebGL2 core, so MPR does one hardware-trilinear texture call per sample.
  *    The wire/OPFS format is unchanged (lossless uint16/int16): the conversion happens at upload,
  *    on the GPU (slab-sized R16UI staging texture rendered layer by layer into the R16F volume;
  *    needs EXT_color_buffer_float or EXT_color_buffer_half_float) or, without either, in JS
@@ -29,7 +29,7 @@
  *    value is within half-float rounding (step 2 up to 4096, so at most 1 HU off for CT up to
  *    3071 HU). docs/rendering-pipeline-contract.md "Client texture formats".
  *
- * One context per window (#434). By default every pane of a document shares that document's one
+ * One context per window. By default every pane of a document shares that document's one
  * GpuSharedContext (below): its WebGL2 context lives on a detached canvas, each draw renders into the
  * bottom-left w x h of it and is copied at once (drawImage) into the pane's own canvas, which then has
  * a plain "2d" context. Textures sit in the shared GpuTextureRegistry keyed like their OPFS entries,
@@ -41,7 +41,7 @@
  */
 class GpuVolumeRenderer {
   static MAX_SLAB_SAMPLES = 128;
-  // Main-thread time a chunked stack upload may take per animation frame (#1019); at least one
+  // Main-thread time a chunked stack upload may take per animation frame; at least one
   // layer goes up per slice regardless. ~9 MB/layer for a 3300x1400 mammo slice.
   static UPLOAD_SLICE_BUDGET_MS = 8;
   static UPLOAD_SLICE_FALLBACK_MS = 100;
@@ -60,28 +60,28 @@ class GpuVolumeRenderer {
     this.volumeMeta = null; // last uploadVolumeTexture() geometry/format info, for drawPlane's callers to read
     this.frameMeta = null;
     this.stackMeta = null;
-    // The chunked stack upload (#1019): its token, which layers of the current stack are in
+    // The chunked stack upload: its token, which layers of the current stack are in
     // (GpuStackLayerSchedule), panes waiting for a layer, and the wake-up of the pending slice.
     this._stackUploadToken = 0;
     this._stackSchedule = null;
-    // The current stack's layer reader when it comes in slabs (#865, GpuSlabLayerReader), else null.
+    // The current stack's layer reader when it comes in slabs (GpuSlabLayerReader), else null.
     this._stackReader = null;
     this._stackLayerWaiters = [];
     this._wakeUploadSlice = null;
     this._lastDraw = null; // { method, params } of the draw this canvas shows now - see redrawLast
     this._probeFbo = null; // lazily created by read*Value() - see that section below
-    // The R16F volume (#1072): whether this context can render into / read back R16F (set with the programs,
+    // The R16F volume: whether this context can render into / read back R16F (set with the programs,
     // gpuBuildPrograms), and the lazily created framebuffer + R32UI target of the float-bits readback.
     this._volumeFloatRenderable = false;
     this._volumeReadFbo = null;
     this._volumeReadTarget = null; // { renderbuffer, width, height } of the R32UI readback target
-    // Volume rendering (#1073): the ray-casting program (per-pane mode; shared mode keeps it in the shared programs),
+    // Volume rendering: the ray-casting program (per-pane mode; shared mode keeps it in the shared programs),
     // this renderer's transfer-function lookup texture and the key of the table it holds.
     this.volumeRenderProgram = null;
     this._transferTexture = null;
     this._transferKey = null;
     this.disposed = false;
-    // Shared mode (#434): the document's GpuSharedContext, its texture registry, and which registry entry each
+    // Shared mode: the document's GpuSharedContext, its texture registry, and which registry entry each
     // texture slot holds (null = a texture of this renderer's own, deleted directly). Per-pane mode: all null.
     this._shared = null;
     this._registry = null;
@@ -115,7 +115,7 @@ class GpuVolumeRenderer {
   }
 
   // The programs and their uniform locations, this renderer's own or the shared context's (again after a restore),
-  // and whether that context has a renderable R16F (#1072, gpuBuildPrograms).
+  // and whether that context has a renderable R16F (gpuBuildPrograms).
   _adoptPrograms(programs) {
     const { volumeFloatRenderable, ...rest } = programs;
     Object.assign(this, rest);
@@ -134,7 +134,7 @@ class GpuVolumeRenderer {
     return gpuCollectUniformLocations(this.gl, program, names);
   }
 
-  // ---- Texture slots (#434) ----
+  // ---- Texture slots ----
   // A slot (volume / frame / stack) holds this renderer's own texture (per-pane mode, or an upload with no key) or a
   // registry entry it shares with other panes. Releasing an entry deletes its texture only when no pane holds it.
   _releaseTexture(kind) {
@@ -190,7 +190,7 @@ class GpuVolumeRenderer {
     return !!(this._registry && key && this._registry.get(key));
   }
 
-  // A keyed volume/frame upload (#434): another pane's texture for the same key is taken as it is (no decode, no
+  // A keyed volume/frame upload: another pane's texture for the same key is taken as it is (no decode, no
   // upload), else this one is registered as pending first so a pane asking meanwhile waits for it instead of
   // uploading its own copy. -> { meta } when adopted, else { finish(texture, meta, bytes), fail() }.
   async _beginKeyedUpload(kind, key) {
@@ -220,7 +220,7 @@ class GpuVolumeRenderer {
     }
     // Piped, not written through a writer whose write()/close() promises nobody awaits: on bytes that are not gzip
     // those two rejected unhandled ("uncaught: The compressed data was not valid") next to this call's own rejection
-    // (#1164). Now a bad payload rejects this call once and the caller decides.
+    //. Now a bad payload rejects this call once and the caller decides.
     const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
     const arrayBuffer = await new Response(stream).arrayBuffer();
     return new Uint8Array(arrayBuffer);
@@ -231,7 +231,7 @@ class GpuVolumeRenderer {
    * gl.texImage2D/3D, plus the "effective" rescale intercept accounting for the int16->uint16
    * rebias described in this class's own doc comment above.
    */
-  // deferRebias (#1019, the chunked stack upload): an int16 payload comes back NOT rebiased yet,
+  // deferRebias (the chunked stack upload): an int16 payload comes back NOT rebiased yet,
   // with `rebias(start, end)` to convert one sample range right before it is uploaded, so the
   // conversion of a several-hundred-MB stack is spread over the upload's slices instead of one
   // synchronous loop. In place when this call owns the buffer (gunzip output), else into a new one:
@@ -332,9 +332,9 @@ class GpuVolumeRenderer {
   // `samples` (the full decoded volume, 100+ MB for a large CT series) on this.volumeMeta for as
   // long as the texture stays resident would double this renderer's own memory footprint for no
   // reason; the callback lets the caller do its one write and let `samples` fall out of scope.
-  // `textureKey` (#434, the OPFS key: getGpuVolumeCacheKey) shares the texture with every pane of this window that
+  // `textureKey` (the OPFS key: getGpuVolumeCacheKey) shares the texture with every pane of this window that
   // uploads or adopts the same key; another pane's copy is taken as it is (no decode, no upload, no onDecoded).
-  // The texture is R16F physical values (#1072, this class's doc): `samples` stays the decoded
+  // The texture is R16F physical values (this class's doc): `samples` stays the decoded
   // uint16 form (what the OPFS cache keeps), converted slab by slab while uploading - never in
   // place, since the caller's cache write may still be reading `samples`.
   async uploadVolumeTexture(meta, rawBytes, { onDecoded, textureKey } = {}) {
@@ -404,7 +404,7 @@ class GpuVolumeRenderer {
       width: meta.width,
       height: meta.height,
       depth: meta.depth,
-      // The texture already holds physical / valueScale (#1072), so the shared
+      // The texture already holds physical / valueScale, so the shared
       // `sample * rescaleSlope + effectiveIntercept` every reader applies (pixel-probe.js,
       // measurements.js, computeAutoWindow) is `stored * valueScale + 0` here.
       sampleType: "float16",
@@ -437,7 +437,7 @@ class GpuVolumeRenderer {
     return this.volumeMeta;
   }
 
-  // ---- R16F volume conversion (#1072) ----
+  // ---- R16F volume conversion ----
   // Both paths fill `texture` (immutable R16F storage, already allocated) from the decoded uint16
   // `samples`, a slab of at most VOLUME_CONVERT_SLAB_BYTES of layers at a time, applying each
   // layer's own rescale (plan.layerRescale) and the plan's power-of-two valueScale.
@@ -498,7 +498,7 @@ class GpuVolumeRenderer {
       gl.deleteFramebuffer(fbo);
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
       gl.deleteTexture(staging);
-      // Shared mode (#434): every draw sets the shared context's viewport itself (_beginDraw).
+      // Shared mode: every draw sets the shared context's viewport itself (_beginDraw).
       if (!this._shared) gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     }
     return complete;
@@ -635,7 +635,7 @@ class GpuVolumeRenderer {
    * gunzip itself, which OPFS already caches as the compressed payload; there's no separate
    * rebias step worth persisting a second copy for, so `onDecoded` is silently ignored for color.
    */
-  // `options.textureKey` (#434, getGpuFrameCacheKey) shares the frame like uploadVolumeTexture's.
+  // `options.textureKey` (getGpuFrameCacheKey) shares the frame like uploadVolumeTexture's.
   async uploadFrameTextureAuto(meta, rawBytes, options = {}) {
     this._assertLive();
     const keyed = await this._beginKeyedUpload("frame", options.textureKey);
@@ -660,7 +660,7 @@ class GpuVolumeRenderer {
    * upload discipline as uploadVolumeTexture/uploadFrameTexture; call drawStackFrame afterward
    * with the desired `layer`.
    */
-  // Chunked, resident layer by layer (#1019): the whole stack in one gl.texImage3D (300-800 MB for
+  // Chunked, resident layer by layer: the whole stack in one gl.texImage3D (300-800 MB for
   // a large series) blocked the main thread for long enough to stop a scroll dead at the lossy ->
   // lossless swap, and a hot open (lossy frames already purged) showed nothing until all of it was
   // in. Storage is allocated once (texStorage3D) and becomes this.stackTexture/stackMeta at once
@@ -673,9 +673,9 @@ class GpuVolumeRenderer {
   // `isStillRelevant()` false stop it between layers (error.uploadCancelled, or rendererDisposed)
   // and delete the texture; nothing is ever uploaded into a deleted texture. onDecoded fires only
   // after the last layer, so the caller's decoded OPFS write never competes with the upload.
-  // `rawBytes` may also be the cached entry's File (#1079, gpuStackTextureRangeReadable): its layers are then read by
+  // `rawBytes` may also be the cached entry's File (gpuStackTextureRangeReadable): its layers are then read by
   // byte range as they go up, the layer on screen first, so a hot stack shows without reading the whole file.
-  // `rawBytes` may also be a slab source (#865, gpuIsSlabSource): `meta` is then its first slab's
+  // `rawBytes` may also be a slab source (gpuIsSlabSource): `meta` is then its first slab's
   // texture meta with `depth` the whole stack's, and the layers come slab by slab as the reader
   // needs them (GpuSlabLayerReader), the slab of the layer on screen first; with `source.slots`
   // fewer than the stack's layers, only a window of that many layers around the one on screen is
@@ -727,7 +727,7 @@ class GpuVolumeRenderer {
 
     const gl = this.gl;
     const depth = meta.depth;
-    // A slab stack's per-layer defaults fill in as its slabs arrive (#865); until then a layer uses the stack-wide ones.
+    // A slab stack's per-layer defaults fill in as its slabs arrive; until then a layer uses the stack-wide ones.
     const layerArray = (values) => {
       const list = Array.isArray(values) ? values : [];
       if (!slabSource) return list;
@@ -794,7 +794,7 @@ class GpuVolumeRenderer {
   /**
    * Color counterpart to uploadStackTexture - uploads an already-decoded `rgb8` frame-stack
    * texture as a WebGL2 RGB8 2D texture array. Same slot-reuse/isColor convention as
-   * uploadFrameTextureRgb, same chunked, layer-by-layer residency (#1019).
+   * uploadFrameTextureRgb, same chunked, layer-by-layer residency.
    */
   async uploadStackTextureRgb(meta, rawBytes, { firstLayer = 0, isStillRelevant, onResident, textureKey } = {}) {
     this._assertLive();
@@ -803,9 +803,9 @@ class GpuVolumeRenderer {
     const token = this._beginStackUpload();
     const expected = meta.width * meta.height * meta.depth * 3;
     const layerLength = meta.width * meta.height * 3;
-    // A slab source (#865), as in uploadStackTexture.
+    // A slab source, as in uploadStackTexture.
     const slabSource = gpuIsSlabSource(rawBytes) ? rawBytes : null;
-    // The cached entry's File (#1079): layers read by byte range as they go up, as in uploadStackTexture.
+    // The cached entry's File: layers read by byte range as they go up, as in uploadStackTexture.
     const fromFile = gpuIsBlob(rawBytes);
     if (fromFile && !gpuStackTextureRangeReadable(meta, rawBytes.size)) {
       throw new Error(`Frame stack texture file (${rawBytes.size} bytes, ${meta.compression || "none"}/${meta.sampleFormat}) cannot be read by layer`);
@@ -841,7 +841,7 @@ class GpuVolumeRenderer {
     return this.stackMeta;
   }
 
-  // A stack another pane finished uploading under `key` (#434): current at once, every layer in. A stack still being
+  // A stack another pane finished uploading under `key`: current at once, every layer in. A stack still being
   // built by another pane is not shared (its upload follows that pane's scroll and relevance): this pane builds its own.
   // Synchronous, like the cancellation of the previous stack that follows when there is nothing to adopt.
   adoptSharedStack(key, onResident) {
@@ -851,7 +851,7 @@ class GpuVolumeRenderer {
     return meta;
   }
 
-  // True once `layer` of the current stack is on the GPU (#1019) - every layer of a stack whose
+  // True once `layer` of the current stack is on the GPU - every layer of a stack whose
   // upload finished. Drawing or reading a layer before that would show the empty storage.
   isStackLayerUploaded(layer) {
     if (!this.stackTexture || !this.stackMeta) return false;
@@ -859,7 +859,7 @@ class GpuVolumeRenderer {
   }
 
   // Whether `layer` is on the GPU or its data is at hand and it goes up within a slice or two: true
-  // for every stack but one that comes in slabs (#865), whose layer may still be on the network.
+  // for every stack but one that comes in slabs, whose layer may still be on the network.
   isStackLayerLocal(layer) {
     if (this.isStackLayerUploaded(layer)) return true;
     if (!this.stackTexture || !this.stackMeta) return false;
@@ -867,14 +867,14 @@ class GpuVolumeRenderer {
   }
 
   // The texture-array layer that holds stack layer `layer`: itself, or its slot when only a window
-  // of the stack is on the GPU (#865). -1 when not resident.
+  // of the stack is on the GPU. -1 when not resident.
   _stackSlot(layer) {
     if (!this._stackSchedule) return layer;
     return this._stackSchedule.slotOf(layer);
   }
 
   // Re-centres the rest of a stack upload on the layer the pane shows now, so the upload follows
-  // the reader's scroll. A no-op once the stack is complete. A slab reader (#865) waiting for another
+  // the reader's scroll. A no-op once the stack is complete. A slab reader waiting for another
   // slab is woken, so the upload turns to the new layer's slab at once.
   prioritizeStackLayer(layer) {
     if (!this._stackSchedule || this._stackSchedule.complete) return;
@@ -907,7 +907,7 @@ class GpuVolumeRenderer {
     this._stackLayerWaiters = layer == null ? [] : remaining;
   }
 
-  // Starts a stack upload (#1019): cancels any still in progress (its loop stops at its next
+  // Starts a stack upload: cancels any still in progress (its loop stops at its next
   // check, its waiters get false) and drops the current stack, whose pane key the caller has
   // already cleared. Returns the token the new upload checks between layers.
   _beginStackUpload() {
@@ -919,7 +919,7 @@ class GpuVolumeRenderer {
   _dropStack() {
     this._releaseTexture("stack");
     this.stackMeta = null;
-    // A windowed upload waiting for the reader to scroll, and a slab reader's waits, end here (#865).
+    // A windowed upload waiting for the reader to scroll, and a slab reader's waits, end here.
     if (this._stackSchedule && this._stackSchedule.close) this._stackSchedule.close();
     if (this._stackReader && this._stackReader.close) this._stackReader.close();
     this._stackSchedule = null;
@@ -938,14 +938,14 @@ class GpuVolumeRenderer {
   // resident yet) and fills it layer by layer across animation frames (gpuRunChunkedLayerUpload).
   // Resolves once complete, or throws (and drops the stack) when cancelled. Bindings and
   // UNPACK_ALIGNMENT are set again for every layer: other uploads/draws on this context run in between.
-  // `slots` (#865): only that many layers on the GPU, a window around the layer on screen (see
+  // `slots`: only that many layers on the GPU, a window around the layer on screen (see
   // GpuStackLayerSchedule); null for the whole stack.
   async _uploadStackLayersChunked(meta, { token, firstLayer, isStillRelevant, onResident, textureKey, internalFormat, format, type, alignment, filter, stackMeta, layerData, layerReader, slots = null }) {
     const gl = this.gl;
     const texture = gl.createTexture();
     const schedule = new GpuStackLayerSchedule(meta.depth, firstLayer, { slots });
     const allocated = { ...meta, depth: schedule.slots };
-    // Out of GPU memory (#1019) is only reported through getError: clear what earlier calls left,
+    // Out of GPU memory is only reported through getError: clear what earlier calls left,
     // so what is read below belongs to this stack.
     for (let i = 0; i < 16 && gl.getError() !== gl.NO_ERROR; i++);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
@@ -960,10 +960,10 @@ class GpuVolumeRenderer {
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
-    // A ranged reader (#1079) or a slab reader (#865) reads layers ahead in this schedule's order and hands each over once.
+    // A ranged reader or a slab reader reads layers ahead in this schedule's order and hands each over once.
     const reader = layerReader ? layerReader(schedule) : null;
     const dataFor = reader ? (layer) => reader.take(layer) : layerData;
-    // Registered while it is built (#434) so the key is taken; other panes adopt it once complete (markReady below).
+    // Registered while it is built so the key is taken; other panes adopt it once complete (markReady below).
     const entry = this._holdTexture("stack", texture, stackMeta, {
       key: textureKey, bytes: meta.width * meta.height * schedule.slots * (internalFormat === gl.RGB8 ? 3 : 2), building: true,
     });
@@ -983,7 +983,7 @@ class GpuVolumeRenderer {
       nextSlice: () => { slices++; return this._nextUploadSlice(); },
       uploadLayer: (layer) => {
         const data = dataFor(layer);
-        // Its slot: the layer itself, or (windowed, #865) a free slot or the one of the layer farthest from the one on screen.
+        // Its slot: the layer itself, or (windowed) a free slot or the one of the layer farthest from the one on screen.
         const slot = schedule.claimSlot(layer);
         gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
         gl.pixelStorei(gl.UNPACK_ALIGNMENT, alignment);
@@ -996,7 +996,7 @@ class GpuVolumeRenderer {
       prepareLayer: reader ? (layer) => reader.prepare(layer) : undefined,
       layerReady: reader && reader.isLocal ? (layer) => reader.isLocal(layer) : undefined,
     }).catch((error) => {
-      // A cache read failed part way (#1079): the stack is incomplete, drop it like a cancel and report why.
+      // A cache read failed part way: the stack is incomplete, drop it like a cancel and report why.
       if (this.stackTexture === texture && !this.disposed) this._dropStack();
       throw error;
     });
@@ -1061,10 +1061,10 @@ class GpuVolumeRenderer {
    * (`.viewport-area`, always laid out/visible regardless of which child surface is shown) has
    * the real target size the whole time.
    */
-  // Shared mode (#434): only the pane canvas (2d) is sized; each draw sets the shared context's viewport to it.
+  // Shared mode: only the pane canvas (2d) is sized; each draw sets the shared context's viewport to it.
   resize() {
     const gl = this.gl;
-    // The canvas' own window's scale: a pane on a secondary-screen surface (#679) sits on a
+    // The canvas' own window's scale: a pane on a secondary-screen surface sits on a
     // monitor whose devicePixelRatio can differ from this page's.
     const canvasWindow = (this.canvas.ownerDocument && this.canvas.ownerDocument.defaultView) || window;
     const dpr = canvasWindow.devicePixelRatio || 1;
@@ -1101,11 +1101,11 @@ class GpuVolumeRenderer {
    *           windowCenter, windowWidth, slabThicknessMm = 0, slabProjection = "mip",
    *           interpolation = "trilinear" }
    * interpolation "nearest" samples the nearest voxel (texelFetch); anything else is the R16F
-   * texture's hardware trilinear filter (#1072). mpr-controller.js's GPU mode draws trilinear
+   * texture's hardware trilinear filter. mpr-controller.js's GPU mode draws trilinear
    * always: it has no settle pass that would replace a nearest-sampled drag frame.
    */
   drawPlane(params) {
-    // A colour map or a fused overlay (#368): gpu-fusion.js's program, same plane and window.
+    // A colour map or a fused overlay: gpu-fusion.js's program, same plane and window.
     if (params && params.fusion && typeof this._drawFusedPlane === "function") return this._drawFusedPlane(params);
     const gl = this.gl;
     if (!this.volumeTexture || !this.volumeMeta) {
@@ -1165,7 +1165,7 @@ class GpuVolumeRenderer {
   }
 
   /**
-   * Volume rendering (#1073): casts one ray per pixel through the resident R16F volume - the same texture MPR draws
+   * Volume rendering: casts one ray per pixel through the resident R16F volume - the same texture MPR draws
    * from, nothing else is uploaded but a 4 KB transfer-function lookup table. The camera is orthographic and uses
    * drawPlane's plane convention: the pixel grid is the plane through `origin` spanned by `rowDir` (screen right) and
    * `colDir` (screen down) at `spacingMm` per pixel, and every ray runs along rowDir x colDir (into the screen),
@@ -1179,7 +1179,7 @@ class GpuVolumeRenderer {
    *           windowCenter, windowWidth (projections: the VOI window),
    *           shading = true, stepMm, referenceStepMm = 1, renderScale = 1,
    *           cropMin = [0,0,0], cropMax = [1,1,1] (fractions of the volume along its texel axes),
-   *           clipPlane = null | { point, normal } (patient mm, #1075: only the half-space the normal points into is drawn),
+   *           clipPlane = null | { point, normal } (patient mm: only the half-space the normal points into is drawn),
    *           minipFloor (MinIP: only the part of each ray between its first and last sample above it) }
    * Composite: front-to-back, opacity corrected for stepMm against referenceStepMm, early termination at 0.98, a
    * jittered first sample (no wood-grain rings), Blinn-Phong headlight shading from on-the-fly central-difference
@@ -1446,8 +1446,7 @@ class GpuVolumeRenderer {
   /**
    * Repeats the last draw, for a caller about to read this canvas: with preserveDrawingBuffer:false
    * the buffer is cleared after each composite, so it must be read in the same task as a draw.
-   * Replaying the draw itself means a reader needs no knowledge of which tier the pane is on (#878
-   * and the plain-2D volume path were both black because a caller's own list of tiers missed them).
+   * Replaying the draw itself means a reader needs no knowledge of which tier the pane is on (* and the plain-2D volume path were both black because a caller's own list of tiers missed them).
    * Returns false when the texture of that draw has since been replaced (a stale upload landing with
    * no draw after it): a repeat would paint a different image than the pane shows, so don't.
    */
@@ -1466,11 +1465,11 @@ class GpuVolumeRenderer {
    * WEBGL_lose_context) - important for multi-pane layouts, since browsers cap the number of
    * live WebGL contexts a page may hold (Chrome: ~16) well below what a busy 2x2+ MPR layout
    * could otherwise accumulate across pane switches if contexts were only garbage-collected.
-   * Shared mode (#434): its holds on registry textures are released and the window's context stays. */
-  // A pane can be torn down (layout change, a reading-station window closing, #706) while one of the async
+   * Shared mode: its holds on registry textures are released and the window's context stays. */
+  // A pane can be torn down (layout change, a reading-station window closing) while one of the async
   // uploads below is waiting on its decode: they check this before touching GL, so a late upload ends
   // with a recognisable error (rendererDisposed) the pane ignores instead of a TypeError on a null context.
-  // The shared context being lost (#434) ends an upload the same way: its textures went with the context. `epoch`
+  // The shared context being lost ends an upload the same way: its textures went with the context. `epoch`
   // (_contextEpoch() before an await) also catches a loss and restore during that await.
   _assertLive(epoch) {
     const shared = this._shared;
@@ -1486,7 +1485,7 @@ class GpuVolumeRenderer {
     return this._shared ? this._shared.epoch : null;
   }
 
-  // The shared context was lost (#434): every texture went with it. Uploads in progress stop at their next check, panes
+  // The shared context was lost: every texture went with it. Uploads in progress stop at their next check, panes
   // waiting for a stack layer get false, and the pane is told so it stops drawing from what is gone.
   _onSharedContextLost() {
     this._stackUploadToken++;
@@ -1514,7 +1513,7 @@ class GpuVolumeRenderer {
 
   dispose() {
     if (this.disposed) return;
-    if (typeof this.releaseFusionResources === "function") this.releaseFusionResources(); // #368 lookup textures
+    if (typeof this.releaseFusionResources === "function") this.releaseFusionResources(); // lookup textures
     const gl = this.gl;
     for (const kind of ["volume", "frame", "stack"]) this._releaseTexture(kind);
     this._stackUploadToken++;
@@ -1563,7 +1562,7 @@ class GpuVolumeRenderer {
     this.disposed = true;
   }
 
-  // ---- Raw sample readback (issue #365: hover HU/SUV probe) ----
+  // ---- Raw sample readback (hover HU/SUV probe) ----
   // A single-texel gl.readPixels against whichever texture is already resident, NOT a retained
   // CPU-side samples array - uploadVolumeTexture's own doc explains why keeping the decoded
   // Uint16Array alive is rejected for a 100+MB volume, and that reasoning applies here too. A 1x1
@@ -1589,7 +1588,7 @@ class GpuVolumeRenderer {
 
   readStackValue(layer, x, y) {
     const meta = this.stackMeta;
-    // A layer not uploaded yet (#1019) holds no samples.
+    // A layer not uploaded yet holds no samples.
     if (!this.stackTexture || !meta || meta.isColor || layer < 0 || layer >= meta.depth || x < 0 || y < 0 || x >= meta.width || y >= meta.height || !this.isStackLayerUploaded(Math.floor(layer))) {
       return null;
     }
@@ -1599,7 +1598,7 @@ class GpuVolumeRenderer {
     }, x, y);
   }
 
-  // The volume is R16F (#1072): the value is the STORED float (physical / valueScale, see
+  // The volume is R16F: the value is the STORED float (physical / valueScale, see
   // volumeMeta), not an integer sample - volumeMeta.rescaleSlope/effectiveIntercept are
   // valueScale/0 so the callers' shared formula stays right. Exact for |value| <= 2048, within
   // half-float rounding above that (docs/rendering-pipeline-contract.md).
@@ -1696,7 +1695,7 @@ class GpuVolumeRenderer {
     }
   }
 
-  // ---- Region readback (#364: ROI statistics, js/viewer/measurements.js) ----
+  // ---- Region readback (ROI statistics, js/viewer/measurements.js) ----
   // Raw samples of a width x height texel rectangle at (x, y) of the frame texture, a stack layer or a volume
   // layer, row-major with row y first (texture rows as uploaded, like the single-texel reads above). One readPixels
   // per call (the same FBO as the probe). null for colour, nothing resident, or a rectangle not inside the texture.
@@ -1714,7 +1713,7 @@ class GpuVolumeRenderer {
       meta = this.stackMeta;
       const texture = this.stackTexture;
       if (!texture || !meta || !(layer >= 0) || layer >= meta.depth) return null;
-      if (!this.isStackLayerUploaded(Math.floor(layer))) return null; // not uploaded yet (#1019)
+      if (!this.isStackLayerUploaded(Math.floor(layer))) return null; // not uploaded yet
       const textureLayer = this._stackSlot(Math.floor(layer));
       attach = () => gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, texture, 0, textureLayer);
     } else {
@@ -1784,7 +1783,7 @@ class GpuVolumeRenderer {
       meta = this.stackMeta;
       if (!this.stackTexture || !meta) return null;
       const layer = Math.max(0, Math.min(meta.depth - 1, Math.floor(source.layer || 0)));
-      if (!this.isStackLayerUploaded(layer)) return null; // not uploaded yet (#1019)
+      if (!this.isStackLayerUploaded(layer)) return null; // not uploaded yet
       const slot = this._stackSlot(layer);
       attachments.push(() => gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.stackTexture, 0, slot));
     } else if (source.kind === "volume") {
@@ -1825,7 +1824,7 @@ class GpuVolumeRenderer {
     return gpuAutoWindowFromHistogram(histogram, total, (raw) => raw * meta.rescaleSlope + meta.effectiveIntercept, meta.rescaleSlope);
   }
 
-  // The R16F volume (#1072): the same 65536-bin histogram, binned by gpuHalfSortKey (every half
+  // The R16F volume: the same 65536-bin histogram, binned by gpuHalfSortKey (every half
   // float value has its own bin, in value order), so the percentiles are exact as before.
   _computeVolumeAutoWindow() {
     const meta = this.volumeMeta;
@@ -1890,7 +1889,7 @@ function gpuAutoWindowFromHistogram(histogram, total, toPhysical, minWidth) {
   return { windowCenter: (low + high) / 2, windowWidth: Math.max(high - low, Math.abs(minWidth) || 1) };
 }
 
-// ---- Half float (#1072, the R16F volume) ----
+// ---- Half float (the R16F volume) ----
 // IEEE 754 binary16: 1 sign, 5 exponent, 10 mantissa bits; integers are exact up to |2048|,
 // then the step doubles per power of two (2 up to 4096, 4 up to 8192, ...); max finite 65504.
 const GPU_HALF_MAX = 65504;
@@ -2002,7 +2001,7 @@ function gpuVolumeConversionPlan(meta, effectiveIntercept) {
   return { valueScale, layerRescale: perLayer ? (z) => pairs[z] : () => global };
 }
 
-// ---- One WebGL2 context per window (#434) ----
+// ---- One WebGL2 context per window ----
 
 // What each kind of texture slot is drawn with (a replaced texture forgets that draw, see redrawLast).
 const GPU_DRAW_METHOD_BY_KIND = Object.freeze({ volume: "drawPlane", frame: "drawFrame", stack: "drawStackFrame" });
@@ -2077,7 +2076,7 @@ function gpuCollectUniformLocations(gl, program, names) {
 }
 
 // The programs (volume plane, frame, stack, the two colour ones, and the R16F volume's conversion and readback)
-// and their uniform locations, and whether the context can render into R16F (#1072).
+// and their uniform locations, and whether the context can render into R16F.
 function gpuBuildPrograms(gl) {
   const build = (fs, names) => {
     const program = gpuCompileProgram(gl, FULLSCREEN_TRIANGLE_VS, fs);
@@ -2088,7 +2087,7 @@ function gpuBuildPrograms(gl) {
   const [stackProgram, stackUniforms] = build(STACK_FRAME_FS, STACK_UNIFORM_NAMES);
   const [frameColorProgram, frameColorUniforms] = build(FRAME_COLOR_FS, FRAME_COLOR_UNIFORM_NAMES);
   const [stackColorProgram, stackColorUniforms] = build(STACK_COLOR_FS, STACK_COLOR_UNIFORM_NAMES);
-  // The R16F volume (#1072): its upload conversion (R16UI staging -> R16F layer) and float-bits readback.
+  // The R16F volume: its upload conversion (R16UI staging -> R16F layer) and float-bits readback.
   const [volumeConvertProgram, volumeConvertUniforms] = build(VOLUME_CONVERT_FS, VOLUME_CONVERT_UNIFORM_NAMES);
   const [volumeReadProgram, volumeReadUniforms] = build(VOLUME_READ_FS, VOLUME_READ_UNIFORM_NAMES);
   // Enabling either extension makes R16F color-renderable on THIS context (getExtension both
@@ -2099,13 +2098,13 @@ function gpuBuildPrograms(gl) {
     volumeProgram, volumeUniforms, frameProgram, frameUniforms, stackProgram, stackUniforms,
     frameColorProgram, frameColorUniforms, stackColorProgram, stackColorUniforms,
     volumeConvertProgram, volumeConvertUniforms, volumeReadProgram, volumeReadUniforms, volumeFloatRenderable,
-    // Compiled on first use (#1073, GpuVolumeRenderer._ensureVolumeRenderProgram): { program, uniforms }.
+    // Compiled on first use (GpuVolumeRenderer._ensureVolumeRenderProgram): { program, uniforms }.
     volumeRenderProgram: null,
   };
 }
 
 // The kill switch: `?gpuShared=0` (this page), else localStorage `sb-gpu-shared` = "0" (this browser), gives every
-// pane its own context again, as before #434. "1" / anything else / unset = shared. Read once per page.
+// pane its own context again, as before . "1" / anything else / unset = shared. Read once per page.
 const GPU_SHARED_STORAGE_KEY = "sb-gpu-shared";
 let gpuSharedSwitchMemo = null;
 
@@ -2140,7 +2139,7 @@ function gpuPaneContextsShared() {
 }
 
 /**
- * The textures of one shared context (#434), keyed like their OPFS entries (getGpuVolumeCacheKey,
+ * The textures of one shared context, keyed like their OPFS entries (getGpuVolumeCacheKey,
  * getGpuFrameCacheKey, getGpuStackCacheKey) and held by panes (`owners`, the renderers). A texture is deleted when
  * the last pane holding it releases it. An entry is
  *   - "pending": a volume/frame upload in progress; a pane asking for the key waits for `ready` (the entry, or null
@@ -2240,7 +2239,7 @@ class GpuTextureRegistry {
   }
 }
 
-// One per document that holds panes (#434): the main viewer window, and each secondary screen (viewer-surface.html)
+// One per document that holds panes: the main viewer window, and each secondary screen (viewer-surface.html)
 // gets its own, a separate document. Created with the first GPU renderer of that document and kept for its life.
 const GPU_SHARED_CONTEXTS = typeof WeakMap !== "undefined" ? new WeakMap() : null;
 
@@ -2390,7 +2389,7 @@ function gpuIsBlob(value) {
   return typeof Blob !== "undefined" && value instanceof Blob;
 }
 
-// Whether a cached frame stack entry can be uploaded straight from its file by byte range (#1079): uncompressed, a
+// Whether a cached frame stack entry can be uploaded straight from its file by byte range: uncompressed, a
 // sample format whose layers are raw bytes, and exactly the size its dims declare. gzip entries (older ones, or a
 // write that predates storing stacks decoded) are read whole and decoded as before.
 function gpuStackTextureRangeReadable(meta, byteLength) {
@@ -2402,10 +2401,10 @@ function gpuStackTextureRangeReadable(meta, byteLength) {
   return byteLength === meta.width * meta.height * meta.depth * bytesPerSample;
 }
 
-// Which layers of a chunked stack upload are in, and which goes next (#1019): the not yet uploaded
+// Which layers of a chunked stack upload are in, and which goes next: the not yet uploaded
 // layer nearest the centre (the layer on screen), the one after it before the one before it at
 // each distance. setCenter re-centres the rest as the reader scrolls. Pure; O(depth) per pick.
-// `slots` (#865) fewer than `depth`: only that many layers fit on the GPU. The schedule is then
+// `slots` fewer than `depth`: only that many layers fit on the GPU. The schedule is then
 // windowed - it hands out only the `slots` layers nearest the centre (in the same order), each
 // gets a slot (claimSlot: a free one, else the one of the resident layer farthest from the centre,
 // which is then no longer uploaded), it never completes, and next() is -1 while the window is in:
@@ -2475,7 +2474,7 @@ class GpuStackLayerSchedule {
     return -1;
   }
 
-  // The next `count` layers next() would hand out if nothing changed (#1079: what a ranged reader reads ahead).
+  // The next `count` layers next would hand out if nothing changed (what a ranged reader reads ahead).
   peek(count) {
     const out = [];
     if (this.remaining === 0 || count <= 0) return out;
@@ -2548,14 +2547,14 @@ class GpuStackLayerSchedule {
   }
 }
 
-// A stack that comes in slabs (#865): uploadStackTexture's `rawBytes` is then this shape - {isSlabStackSource: true,
+// A stack that comes in slabs: uploadStackTexture's `rawBytes` is then this shape - {isSlabStackSource: true,
 // depth, slabFrames, slots?, fetchSlab(index, {start, count}) -> Promise<{texture, dataBytes}>}: slab `index` holds
 // layers index*slabFrames .. +slabFrames-1 (fewer for the last), as an uncompressed texture of `count` layers.
 function gpuIsSlabSource(value) {
   return !!(value && value.isSlabStackSource === true && typeof value.fetchSlab === "function");
 }
 
-// A Uint8Array from any window (a pane on another screen's surface, #679, has its own realm).
+// A Uint8Array from any window (a pane on another screen's surface, has its own realm).
 function gpuIsByteArray(value) {
   return ArrayBuffer.isView(value) && value.BYTES_PER_ELEMENT === 1 && !(typeof DataView !== "undefined" && value instanceof DataView);
 }
@@ -2568,7 +2567,7 @@ function stackSlabIncompatibleError(message) {
   return error;
 }
 
-// Hands out one slab's layers (#865): checks it against the stack, brings its samples to the stack's
+// Hands out one slab's layers: checks it against the stack, brings its samples to the stack's
 // encoding (stackMeta.rescaleSlope / effectiveIntercept, the first slab's) - unchanged when they already
 // share it, which a DBT object's slabs do (non-negative integers: uint16, slope 1, intercept 0); an
 // integer shift into range otherwise, never in place (the response may also be what the cache write
@@ -2612,7 +2611,7 @@ function gpuConvertGraySlab(stackMeta, response, range, layerLength) {
   return { layer: (i) => samples.subarray(i * layerLength, (i + 1) * layerLength) };
 }
 
-// RGB8 counterpart (#865): no rescale, only the shape is checked.
+// RGB8 counterpart: no rescale, only the shape is checked.
 function gpuConvertRgbSlab(meta, response, range, layerLength) {
   const texture = (response && response.texture) || {};
   const bytes = response && response.dataBytes;
@@ -2623,7 +2622,7 @@ function gpuConvertRgbSlab(meta, response, range, layerLength) {
   return { layer: (i) => bytes.subarray(i * layerLength, (i + 1) * layerLength) };
 }
 
-// Brings a stack's layers in slab by slab (#865) for the chunked upload, like GpuBlobLayerReader does by
+// Brings a stack's layers in slab by slab for the chunked upload, like GpuBlobLayerReader does by
 // byte range: prepare(layer) fetches its slab (source.fetchSlab: the browser cache, else render-server)
 // and reads ahead the slabs of the next layers in the schedule's order (at most maxInFlight fetches, and
 // maxHeld slabs held, at once), take(layer) hands one layer over. While a slab is on its way the wait
@@ -2755,7 +2754,7 @@ class GpuSlabLayerReader {
   }
 }
 
-// Reads a cached, uncompressed frame stack layer by layer from its OPFS File (#1079) instead of the whole file up
+// Reads a cached, uncompressed frame stack layer by layer from its OPFS File instead of the whole file up
 // front: a hot 300-800 MB DBT stack used to show nothing until all of it was in memory. Reads ahead in the upload
 // schedule's order (a few layers, about readAheadBytes), so the upload loop rarely waits. `convert(bytes)` turns one
 // layer's bytes into what texSubImage3D takes (the int16 rebias happens there, in place: each read is a fresh buffer).
@@ -2822,11 +2821,11 @@ class GpuBlobLayerReader {
 // longer than about one layer past the budget. The schedule is asked again before every layer, so
 // a re-centre between (or during) slices takes effect at once. isCancelled() true stops before the
 // next layer. Resolves true when every layer went up, false when cancelled.
-// `prepareLayer(layer)` (optional, #1079: a ranged read from the cache) returns undefined when the layer's data is at
+// `prepareLayer(layer)` (optional: a ranged read from the cache) returns undefined when the layer's data is at
 // hand, or a promise to await first; the wait is idle time, so the slice's budget starts again after it, and the
-// schedule is asked again (#865: a slab wait also ends when the reader scrolls on). A windowed schedule (#865) never
+// schedule is asked again (a slab wait also ends when the reader scrolls on). A windowed schedule never
 // completes: with its window in, this waits for its centre to move (schedule.waitForWork) until cancelled or closed.
-// `layerReady(layer)` (optional, #865): whether a layer whose wait ended has its data - a slab wait can end without it
+// `layerReady(layer)` (optional): whether a layer whose wait ended has its data - a slab wait can end without it
 // (wake(), a failure), and the layer is then prepared again.
 async function gpuRunChunkedLayerUpload({ schedule, uploadLayer, onLayerUploaded, isCancelled, nextSlice, now, budgetMs, prepareLayer, layerReady }) {
   const done = () => (typeof schedule.complete === "boolean" ? schedule.complete : schedule.remaining === 0);
@@ -2859,7 +2858,7 @@ async function gpuRunChunkedLayerUpload({ schedule, uploadLayer, onLayerUploaded
   return true;
 }
 
-// The GPU could not hold the stack (#1019): the same code render-server uses for an oversized
+// The GPU could not hold the stack: the same code render-server uses for an oversized
 // stack, so the callers' existing fallback (per-image / per-frame textures) takes over; stackBytes
 // lets them lower this page's limit (study-store.js's lowerGpuMaxStackBytes).
 function stackOutOfMemoryError(meta, bytesPerSample) {
@@ -2927,7 +2926,7 @@ precision highp float;
 precision highp int;
 precision highp sampler3D;
 
-// R16F physical values / uValueScale (#1072) - rescale (per layer) was applied at upload.
+// R16F physical values / uValueScale - rescale (per layer) was applied at upload.
 uniform sampler3D uVolume;
 uniform ivec3 uVolumeDims;
 uniform float uValueScale;
@@ -3063,7 +3062,7 @@ void main() {
 }
 `;
 
-// Volume rendering (#1073, drawVolume): modes and the ray caster.
+// Volume rendering (drawVolume): modes and the ray caster.
 const VOLUME_RENDER_MODE_CODES = Object.freeze({ composite: 0, mip: 1, minip: 2, average: 3 });
 const VOLUME_RENDER_MAX_STEPS = 2048;
 
@@ -3082,7 +3081,7 @@ precision highp int;
 precision highp sampler3D;
 precision highp sampler2D;
 
-uniform sampler3D uVolume;      // R16F physical / uValueScale (#1072)
+uniform sampler3D uVolume;      // R16F physical / uValueScale
 uniform sampler2D uTransfer;    // RGBA8 transfer function, N x 1, over [uTfLow, uTfLow + uTfWidth]
 uniform ivec3 uVolumeDims;
 uniform float uValueScale;
@@ -3113,7 +3112,7 @@ uniform float uWindowWidth;
 uniform bool uInvert;
 uniform vec3 uCropMin;          // fractions of the volume along its texel axes
 uniform vec3 uCropMax;
-// The MPR clip plane (#1075, patient mm): only samples on the side uClipNormal points into are drawn.
+// The MPR clip plane (patient mm): only samples on the side uClipNormal points into are drawn.
 uniform bool uClipEnabled;
 uniform vec3 uClipPoint;
 uniform vec3 uClipNormal;
@@ -3259,7 +3258,7 @@ void main() {
 }
 `;
 
-// R16UI staging layer -> R16F volume layer (#1072, _convertVolumeOnGpu): one fragment per voxel
+// R16UI staging layer -> R16F volume layer (_convertVolumeOnGpu): one fragment per voxel
 // of the layer (viewport = width x height). uSlope/uIntercept are that layer's rescale against the
 // rebiased uint16 sample, already divided by the volume's valueScale. The f32 result rounds to
 // half float as it is written.
@@ -3283,7 +3282,7 @@ void main() {
 }
 `;
 
-// Volume readback without a renderable R16F (#1072, readVolumeFloats): copies a w x h rectangle
+// Volume readback without a renderable R16F (readVolumeFloats): copies a w x h rectangle
 // of one volume layer, as exact float32 bit patterns, into an R32UI target (always
 // color-renderable in WebGL2, read back as RGBA_INTEGER/UNSIGNED_INT, the guaranteed combination).
 const VOLUME_READ_UNIFORM_NAMES = ["uVolume", "uRegionOrigin"];

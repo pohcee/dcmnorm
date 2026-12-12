@@ -1,16 +1,16 @@
 /**
- * HangingController (#370, docs/hanging-protocols.md section 4): what the viewer hangs and when. One per ViewportGrid, owned
+ * HangingController (docs/hanging-protocols.md section 4): what the viewer hangs and when. One per ViewportGrid, owned
  * by portal/viewer.html: its open flow, the toolbar's Protocol menu, the reading station's secondary panes (`hanging` on
  * SurfaceManager.start). The rules are js/viewer/hanging-protocol.js; this holds the state they run on.
  *
- *  - open(): selectProtocol + planHanging with the prior pending. Current panes load at once, pane 0 first; a prior pane is
+ *  - open: selectProtocol + planHanging with the prior pending. Current panes load at once, pane 0 first; a prior pane is
  *    reserved ("Looking for prior...").
- *  - relatedSettled(): selectPrior, load that prior's entry, plan again, fill only panes still reserved and not the reader's.
+ *  - relatedSettled: selectPrior, load that prior's entry, plan again, fill only panes still reserved and not the reader's.
  *    A prior is only loaded when a pane of the plan needs it.
  *  - Generation: every open and menu action bumps it. A fill checks it before it activates and after each await, so a fill
  *    a newer action replaced does nothing and two activations on one pane cannot land out of order. Learning the prior is
  *    not such a step: it survives a menu action, and then fills what the newest plan still reserves.
- *  - Screens (#1030, docs/hanging-screens.md section 4): the protocol decides every window's layout. _plan fits it to the
+ *  - Screens (docs/hanging-screens.md section 4): the protocol decides every window's layout. _plan fits it to the
  *    viewer sections (fitToStation: 1 without a station, else primary + secondaries), plans once over the fitted panes and
  *    splits the assignments by section (sectionAssignments): section 0 is the main grid, section n secondary screen n
  *    (SurfaceManager reads surfaceInput.screen(n): its layout and assignments). A matched assignment carries its pane's
@@ -139,7 +139,7 @@ class HangingController {
   // Fits this.protocol to the sections and plans every cell of every section: mainPlan (section 0) and secondaryPlans.
   // An empty cell is { empty: true }. The fit never depends on the prior, so a re-plan once it is known keeps every layout.
   _plan() {
-    // One WebGL context per window (#434) allows every screen full; one per pane keeps the old 14.
+    // One WebGL context per window allows every screen full; one per pane keeps the old 14.
     const sharedContexts = typeof gpuPaneContextsShared === "function" ? gpuPaneContextsShared() : true;
     const fit = fitToStation({ protocol: this.protocol, sectionCount: this.station ? this.station.sections : 1, maxPanes: hpStationPaneLimit(sharedContexts) });
     const assignments = planHanging({
@@ -173,12 +173,12 @@ class HangingController {
   // Lays out and fills every pane by `protocol`. -> the first load (rejects when that load does).
   _hang(protocol, generation) {
     this.protocol = protocol;
-    // The crosshair point (#1109) and the panes' link groups (#1375) belong to the panes as they were hung: a new
+    // The crosshair point and the panes' link groups belong to the panes as they were hung: a new
     // hanging starts with every pane in one group.
     this.grid.paneLink.resetPaneLinks();
     this._plan();
     const layout = this._mainLayout();
-    // A station's grid is laid out again only when it changes; any other grid every time, as before #996.
+    // A station's grid is laid out again only when it changes; any other grid every time, as before .
     if (!this.station || this.grid.layout !== layout) this.grid.setLayout(layout, { autoFill: false });
     let initial = null;
     this._mainPanes().forEach((controller, i) => {
@@ -246,7 +246,7 @@ class HangingController {
       if (generation !== this.generation || controller.destroyed) return;
     }
     if (assignment.view === "3d") {
-      // A 3D pane (#1076): the volume loads (a downsampled first frame when cold, mpr-controller.js), then the protocol's
+      // A 3D pane: the volume loads (a downsampled first frame when cold, mpr-controller.js), then the protocol's
       // preset and side. Without the GPU tier the pane keeps the stack in 2D.
       if (!controller.isVolumeRenderingAvailable() || controller.userAssigned) return;
       const mpr = controller.mprController;
@@ -275,7 +275,7 @@ class HangingController {
     } else if (showing && controller.mprController.active) {
       controller.exitMpr();
     }
-    // `fuse` (#368): the protocol's overlay on this pane's series, once it shows (never over a reader's own choice).
+    // `fuse`: the protocol's overlay on this pane's series, once it shows (never over a reader's own choice).
     if (assignment.fuse && typeof PaneFusion !== "undefined" && generation === this.generation && !controller.destroyed
       && !controller.userAssigned && controller.studyEntry && controller.studyEntry.studyInstanceUID === assignment.studyUid) {
       const overlay = controller.studyEntry.seriesList[assignment.fuse.seriesIndex];
@@ -363,7 +363,7 @@ class HangingController {
     this.pick(BUILTIN_PROTOCOLS.find((p) => p.id === HangingController.MPR_QUAD_ID));
   }
 
-  // MPR + 3D (#1076): MPR quad with a 3D pane in place of the source stack; needs the GPU tier.
+  // MPR + 3D: MPR quad with a 3D pane in place of the source stack; needs the GPU tier.
   mpr3d() {
     const eligible = !!this.entry && this.entry.seriesList.some((series) => series.parallelStack && classifySeries(series).diagnostic && MprController.isSeriesEligible(series));
     if (!eligible) {
@@ -492,7 +492,7 @@ class HangingController {
         const pane = { study: isCurrent ? "current" : "prior", series: controller.selectedSeries };
         const mpr = controller.mprController.active ? controller.mprController.currentView : null;
         if (mpr === "axial" || mpr === "coronal" || mpr === "sagittal") pane.view = mpr;
-        // A 3D pane (#1076) keeps its preset and the standard side it is seen from (a free orbit saves as anterior).
+        // A 3D pane keeps its preset and the standard side it is seen from (a free orbit saves as anterior).
         if (mpr === "3d") {
           pane.view = "3d";
           const state = controller.mprController.getVolumeState();

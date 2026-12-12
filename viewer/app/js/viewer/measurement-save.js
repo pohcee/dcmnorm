@@ -1,8 +1,8 @@
 /**
- * Measurements as working copies and as GSPS (#364 part 2, plan task R3-02; #881; docs/diagnostic-reporting.md 10.2, 11.3,
+ * Measurements as working copies and as GSPS (part 2, plan task R3-02; docs/diagnostic-reporting.md 10.2, 11.3,
  * section 22). No save button: every change of the user's own records is handed to the save hook,
  * SBHooks.onMeasurementsChanged(records) (js/viewer/hooks.js; a no-op until a host or a later phase wires a sink), as the
- * working-set records workspaceRecords() returns. Stored as one Grayscale Softcopy Presentation State per image series by
+ * working-set records workspaceRecords returns. Stored as one Grayscale Softcopy Presentation State per image series by
  * whatever sink saves them. MPR records stay working copies (a GSPS cannot point at a reformatted plane).
  *
  *   - record.gsps: the GSPS SOP Instance UID the record is stored in, set from the server's answer (report references point
@@ -15,7 +15,7 @@
  *     renderer; in that view the overlay hides the records it already shows.
  *
  * Global `SBMeasurementSave` (classic script, after measurements.js; utils.js hasPerm in the browser):
- *   SBMeasurementSave.init({studyUid, grid, studyStore}) | workspaceRecords() | applyRecords(list) | applyStored({id: sop})
+ *   SBMeasurementSave.init({studyUid, grid, studyStore}) | workspaceRecords | applyRecords(list) | applyStored({id: sop})
  *   | hydrate({me, knownSops, keepOwn, onAdopt})
  * Pure helpers (node tests, test/measurement-save.test.js): imageFacts, toRequestMeasurement, toWorkspaceRecord,
  * recordFromWorkspace, recordsFromMetadata.

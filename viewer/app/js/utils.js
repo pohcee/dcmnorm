@@ -41,11 +41,11 @@ function probeGpuTextureCapabilities() {
       result.maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
       result.max3DTextureSize = gl.getParameter(gl.MAX_3D_TEXTURE_SIZE);
       result.eligible = result.max3DTextureSize >= MIN_USABLE_3D_TEXTURE_SIZE;
-      // The GPU's own name, for this workstation's frame stack limit (#1019, study-store.js's
+      // The GPU's own name, for this workstation's frame stack limit (study-store.js's
       // classifyGpuRenderer / gpuMaxStackBytes). Unmasked where the browser allows it.
       var debugInfo = gl.getExtension("WEBGL_debug_renderer_info");
       result.renderer = String((debugInfo && gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL)) || gl.getParameter(gl.RENDERER) || "");
-      // The R16F MPR volume (#1072): either extension makes R16F color-renderable, so the volume
+      // The R16F MPR volume: either extension makes R16F color-renderable, so the volume
       // is converted on the GPU and read back as FLOAT; without both it is converted in JS (still
       // eligible - gpu-volume-renderer.js has a fallback for each step).
       var supported = gl.getSupportedExtensions() || [];

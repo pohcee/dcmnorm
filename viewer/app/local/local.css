@@ -1,4 +1,4 @@
-/* The local viewer's own styles (#1513): its top bar, the start screen (open, drop, patient chooser) and the "Not for
+/* The local viewer's own styles: its top bar, the start screen (open, drop, patient chooser) and the "Not for
    diagnostic use" notices. Everything else is the cloud viewer's (portal/portal.css, portal/viewer.css). */
 
 /* The shell shows and hides its parts with the hidden attribute: it wins over .btn / input display rules (only the local
@@ -102,7 +102,7 @@
   min-width: 200px;
 }
 
-/* The patient disc viewer's two steps above the buttons (#1515, scripts/build-disc-viewer.mjs adds them). */
+/* The patient disc viewer's two steps above the buttons (scripts/build-disc-viewer.mjs adds them). */
 .local-disc-steps {
   max-width: 520px;
   margin: 0 auto 20px;

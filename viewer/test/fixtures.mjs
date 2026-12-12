@@ -1,4 +1,4 @@
-// Synthetic DICOM for the local viewer's tests (#1512): no real person, written with dcmnorm-wasm's datasetWrite.
+// Synthetic DICOM for the local viewer's tests: no real person, written with dcmnorm-wasm's datasetWrite.
 //
 //   makeLocalFixtures(wasm) -> [{path, bytes, kind, sop?, study?, series?, patient?}]
 //     patient SYN-A "SYNTHETIC^ALPHA"
@@ -233,7 +233,7 @@ function phantomPixels(rows, cols, slice) {
 }
 
 /**
- * The local viewer's UI test set (#1513): makeLocalFixtures' disc (two patients, DICOMDIR, viewer files, a truncated file,
+ * The local viewer's UI test set: makeLocalFixtures' disc (two patients, DICOMDIR, viewer files, a truncated file,
  * video, a PDF, here with a real page) plus, in patient SYN-A's study A1, a 12-slice 64x64 CT phantom (series 6, MPR-eligible).
  * `patient`: "A" or "B" keeps one patient's files (and the non-DICOM ones).
  */
@@ -254,7 +254,7 @@ export function makeViewerFixtures(wasm, { patient } = {}) {
 }
 
 /**
- * A patient disc's DICOM part (#1515), laid out as #121 writes it (docs/patient-disc.md D6): patient SYN-A's DICOM files of
+ * A patient disc's DICOM part, laid out as writes it (docs/patient-disc.md D6): patient SYN-A's DICOM files of
  * makeViewerFixtures (both studies: CTs, MR, US, the MPEG-2 video as received, the PDF, the CT phantom) at
  * `DICOM/ST000001/SE000001/IM000001` (counters in study, series, instance order) and a DICOMDIR listing every one of them
  * (Referenced File IDs, a listing only: no record offsets). Paths are relative to the disc's root.

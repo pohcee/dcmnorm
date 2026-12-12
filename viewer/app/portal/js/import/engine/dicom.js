@@ -1,4 +1,4 @@
-// The import engine's DICOM work (#1489, docs/browser-built-ingest.md "Browser modules"): dcmnorm-wasm's typed dataset API
+// The import engine's DICOM work (docs/browser-built-ingest.md "Browser modules"): dcmnorm-wasm's typed dataset API
 // over synchronous random-access sources, the header edit the server decided (`edits`), the splice that keeps Pixel Data
 // untouched, and each instance's header line `dicom` as the edge writes it.
 //
@@ -135,7 +135,7 @@ export function sniff(head) {
   return null;
 }
 
-/** The header up to Pixel Data. `w`: another loaded dcmnorm-wasm (the local viewer's worker, #1512); default this module's. */
+/** The header up to Pixel Data. `w`: another loaded dcmnorm-wasm (the local viewer's worker); default this module's. */
 export function readHeader(source, w = wasm) {
   return w.datasetRead(source, { untilPixelData: true, loadBulkData: false });
 }
@@ -169,7 +169,7 @@ export function strs(elements, tag) {
 /**
  * An element's whole value as one string, several values joined by a backslash (a PN as dcmnorm reads it: its groups joined by
  * "="): the server's flat form of a header line's value (shared-server ingest.js flatValueOf). The values a study is declared
- * with use it, so a multi-valued Patient ID or name compares whole on both sides (#1502) and with what ingest stores.
+ * with use it, so a multi-valued Patient ID or name compares whole on both sides and with what ingest stores.
  */
 export function flat(elements, tag) {
   const e = element(elements, tag);

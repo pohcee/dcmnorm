@@ -1,5 +1,5 @@
 /**
- * Volume rendering presets (#1071 / #1073 / #1074): what a 3D pane shows and how the GPU ray caster
+ * Volume rendering presets: what a 3D pane shows and how the GPU ray caster
  * (gpu-volume-renderer.js drawVolume) maps a physical value (HU for CT) to colour and opacity.
  *
  * A preset is either
@@ -17,7 +17,7 @@
  * its actual step size, so changing quality changes speed, not how opaque tissue looks.
  *
  * The lookup-table format (RGBA8, `size` entries spread evenly over the reference window, entry i at
- * low + (i + 0.5) / size * width) is meant to be shared with the 2D colormap work (#368).
+ * low + (i + 0.5) / size * width) is meant to be shared with the 2D colormap work.
  */
 const VR_REFERENCE_STEP_MM = 1;
 const VR_LUT_SIZE = 1024;

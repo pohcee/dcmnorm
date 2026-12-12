@@ -1,6 +1,6 @@
 import zlib from "node:zlib";
 
-// Synthetic DICOM for the import engine tests (#1489): no real person. Made with dcmnorm-wasm's datasetWrite, so any runtime
+// Synthetic DICOM for the import engine tests: no real person. Made with dcmnorm-wasm's datasetWrite, so any runtime
 // that loads the vendored wasm (Node for the unit tests, the browser test's setup) gets the same files.
 //
 //   makeFixtures(wasm) -> [{path, bytes, sop?, study?, series?, kind}]

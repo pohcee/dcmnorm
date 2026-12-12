@@ -1,19 +1,19 @@
 /**
- * PaneRegistration (#1358, docs/workstation-architecture.md "Cross-pane linking" / "Registration") - fills the frame
+ * PaneRegistration (docs/workstation-architecture.md "Cross-pane linking" / "Registration") - fills the frame
  * graph (frame-registry.js) that PaneLinkController links panes through, and shows each pane's registration state in
  * its HUD. Owned by PaneLinkController as `registration`; one per ViewportGrid.
  *
  * Where a transform between two frames of reference comes from, strongest first (FR_SOURCE_RANK):
- *   1. a DICOM Spatial Registration object in one of the open studies (read from the study metadata, #1368);
+ *   1. a DICOM Spatial Registration object in one of the open studies (read from the study metadata);
  *   2. a stored registration for the frame pair (this.api: this page's memory, frCreateMemoryRegistrationStore, or a
- *      host's store, with who made it and how, #1362): a manual adjustment, an accepted rigid result, an explicit capture;
- *   3. the automatic estimate (#1361): render-server `studies.register` mode "estimate" (dcmnorm's translation
+ *      host's store, with who made it and how): a manual adjustment, an accepted rigid result, an explicit capture;
+ *   3. the automatic estimate: render-server `studies.register` mode "estimate" (dcmnorm's translation
  *      estimate, CT/MR/PT and cross-modality: z from 1D profiles along the patient axis, x/y from body centroids), used
  *      when its confidence is at least FR_AUTO_MIN_CONFIDENCE;
- *      Since #1374 the server checks the estimate with a rigid registration from several starts and returns that instead
+ *      Since the server checks the estimate with a rigid registration from several starts and returns that instead
  *      (type "rigid", rotation included) when it is good, or fair and consistent: on public CT/PT/MR pairs with partial
  *      overlap or different FOV truncation the estimate alone was 150-200 mm wrong.
- *   4. capture on link (#1360): the two panes' current slice centres taken as the same anatomy - the fallback when the
+ *   4. capture on link: the two panes' current slice centres taken as the same anatomy - the fallback when the
  *      server finds no registration. It is UNCONFIRMED (quality.unconfirmed): often two unrelated levels (both panes on
  *      image 1), so the HUD says "Not aligned · click to align", the status bar says how, it is never a rigid seed and
  *      never stored. Aligning it is Adjust (scrolling the prior alone to the current's anatomy, Enter), or Re-sync here
@@ -21,7 +21,7 @@
  * Only 2 and the reader's explicit actions are written back (PUT): a capture the reader asked for ("Re-sync here"), a
  * manual adjustment (Enter), an accepted rigid result. The automatic estimate and the fallback capture are not stored.
  *
- * One interaction at a time (#1374): an adjustment, a rigid preview, or a rigid run waiting for its result. Starting any
+ * One interaction at a time: an adjustment, a rigid preview, or a rigid run waiting for its result. Starting any
  * other action ends it first (an adjustment is cancelled, a preview rejected, a pending run's result ignored), except
  * Match plane, which keeps a preview (it is how a reader checks one) but ends an adjustment. The HUD shows the one that
  * is active, and Enter/Esc act on exactly that. A "poor" rigid result is a preview Enter does not accept: it says it is
@@ -33,18 +33,18 @@
  *               move it in plane (Left/Right along the rows, Shift+Up/Down along the columns, Shift = 5 mm); the other
  *               panes and lines follow live. Enter keeps (stored as manual), Esc puts back what was there.
  *   auto        Run the automatic estimate again (replaces an automatic or captured edge).
- *   rigid       Rigid 6-DOF registration (#1366/#1367: render-server mode "rigid", dcmnorm NCC same-modality / Mattes MI
+ *   rigid       Rigid 6-DOF registration (render-server mode "rigid", dcmnorm NCC same-modality / Mattes MI
  *               cross-modality, from several starts: the current transform when it is a confirmed one, never an
  *               unconfirmed capture, plus dcmnorm's own). The result is shown as a preview with its quality; Enter or
  *               "Accept" keeps a good or fair one (stored as rigid), Esc or "Reject" puts back the previous transform.
- *   match-plane MPR on this pane through the reference pane's plane mapped into this frame (#1367): the same oblique
+ *   match-plane MPR on this pane through the reference pane's plane mapped into this frame: the same oblique
  *               anatomy, rotation included.
  *   reset       Forget the stored registration for this pair (DELETE) and register automatically again.
- *   save        Save registration to study (#1369): a DICOM REG object written into the current study by the store
+ *   save        Save registration to study: a DICOM REG object written into the current study by the store
  *               (this.api.store; none in this page's memory store), only ever on this explicit action.
- *   scanner     Use scanner coordinates: raw patient coordinates across studies (the pre-#1358 identity), grid-wide.
+ *   scanner     Use scanner coordinates: raw patient coordinates across studies (the pre-identity), grid-wide.
  *
- * A pane in 3D (#1073) shows no plane (plgResolvePaneBasis is null): it has no registration line and no menu, and an
+ * A pane in 3D shows no plane (plgResolvePaneBasis is null): it has no registration line and no menu, and an
  * adjustment running in it ends.
  *
  * The reading frame is the frame of the current study's pane (the active one when it shows the current study, else
@@ -108,7 +108,7 @@ function frDescribeTransform(matrix, point) {
   return `Δ ${frShiftAt(matrix, point).map(frFormatMm).join(", ")} mm${angle > 0.05 ? ` · ${angle.toFixed(1)}°` : ""}`;
 }
 
-// A captured fallback nobody confirmed (#1374).
+// A captured fallback nobody confirmed.
 function frIsUnconfirmed(edge) {
   return !!(edge && edge.source === "captured" && edge.quality && edge.quality.unconfirmed);
 }
@@ -139,7 +139,7 @@ class PaneRegistration {
     return this.link.grid;
   }
 
-  // Whether the grid's StudySource can do `capability` (study-source.js, #1511); none, or one without can(), can.
+  // Whether the grid's StudySource can do `capability` (study-source.js); none, or one without can, can.
   _sourceCan(capability) {
     const source = this.grid && this.grid.source;
     return !source || typeof source.can !== "function" || source.can(capability);
@@ -180,7 +180,7 @@ class PaneRegistration {
   }
 
   // The current study's pane every other frame registers to. Its frame of reference (the reference frame) is that of
-  // the first volumetric current-study pane in grid order (#1390), never the active pane's: a click on a pane's HUD line
+  // the first volumetric current-study pane in grid order, never the active pane's: a click on a pane's HUD line
   // or menu activates that pane, and for two frames of one study (a CT and an MR) that used to flip the pair - the MR
   // became the reference and its menu opened all disabled. Within the reference frame (one frame, or a current with
   // its priors: as before) the active pane stands for it, else the first.
@@ -218,7 +218,7 @@ class PaneRegistration {
 
   update() {
     const panes = this._panes();
-    // A pane that left its plane (3D, #1073: no basis, no linking) or its series ends an adjustment there.
+    // A pane that left its plane (3D: no basis, no linking) or its series ends an adjustment there.
     if (this.adjusting && !this._volumetric(this._pane(this.adjusting.controller, panes))) this.cancelAdjust({ quiet: true });
     if (this.link.enabled) {
       this._readDicomRegistrations(panes);
@@ -236,7 +236,7 @@ class PaneRegistration {
     panes.forEach((p) => this._renderHud(p.controller, panes));
   }
 
-  // DICOM REG objects (#1368) of every open study: once per study.
+  // DICOM REG objects of every open study: once per study.
   _readDicomRegistrations(panes) {
     const store = this.grid.studyStore;
     if (!store || typeof store.getEntry !== "function") return;
@@ -269,7 +269,7 @@ class PaneRegistration {
     const studies = [...new Set(panes.map((p) => p.descriptor && p.descriptor.studyInstanceUID).filter(Boolean))].sort();
     // Nothing to register with one frame on screen.
     if (new Set(panes.map((p) => p.key).filter(Boolean)).size < 2 || !studies.length) return true;
-    // Stored registrations are an API feature (#1511): a source without the server has none.
+    // Stored registrations are an API feature: a source without the server has none.
     if (!this._sourceCan("server")) return true;
     const key = studies.join(",");
     const state = this._storedRequests.get(key);
@@ -307,7 +307,7 @@ class PaneRegistration {
     const pairKey = frPairKey(moving.key, fixed.key);
     this.status.set(pairKey, { state: "pending", kind: "auto" });
     this._renderAll();
-    // Slices: image instances, or the frames of an enhanced multi-frame object (#1363).
+    // Slices: image instances, or the frames of an enhanced multi-frame object.
     const images = (p) => getSeriesImageInstances(p.controller.selectedSeries || { instances: [] })
       .reduce((sum, instance) => sum + (typeof getFrameCountForInstance === "function" ? getFrameCountForInstance(instance) : 1), 0);
     const single = images(moving) < 2 || images(fixed) < 2;
@@ -341,7 +341,7 @@ class PaneRegistration {
       }, { force });
       this.status.set(pairKey, { state: "done", kind: "auto" });
     }).catch((error) => {
-      // Fallback: capture on link, UNCONFIRMED (#1374): the HUD and the status bar say how to align it.
+      // Fallback: capture on link, UNCONFIRMED: the HUD and the status bar say how to align it.
       const note = error && error.code === "LOW_CONFIDENCE" ? "no confident automatic match"
         : error && error.code === "SINGLE_IMAGE" ? "single image"
           : error && error.code === "REGISTRATION_NO_OVERLAP" ? "no overlap found" : "automatic registration unavailable";
@@ -438,7 +438,7 @@ class PaneRegistration {
     return { items };
   }
 
-  // End whatever registration interaction is active before another one starts (#1374): an adjustment is cancelled,
+  // End whatever registration interaction is active before another one starts: an adjustment is cancelled,
   // a preview rejected (unless keepPreview: Match plane), a pending rigid run's result no longer wanted.
   _endInteraction({ keepPreview = false } = {}) {
     if (this.adjusting) this.cancelAdjust({ quiet: true });
@@ -493,8 +493,8 @@ class PaneRegistration {
     return null;
   }
 
-  // Adjust mode (#1360): from the current transform (a capture when there is none). Ends a preview or a pending rigid
-  // run first (#1374).
+  // Adjust mode: from the current transform (a capture when there is none). Ends a preview or a pending rigid
+  // run first.
   startAdjust(controller) {
     this._endInteraction();
     const panes = this._panes();
@@ -573,7 +573,7 @@ class PaneRegistration {
   }
 
   // Keys while adjusting or previewing; -> true when handled (ViewportGrid's shortcut handler asks first). At most one of
-  // the two is active (#1374); an adjustment is checked first all the same.
+  // the two is active; an adjustment is checked first all the same.
   handleKey(event) {
     if (this.adjusting) {
       const step = event.shiftKey ? 5 : 1;
@@ -597,8 +597,8 @@ class PaneRegistration {
     return false;
   }
 
-  // Rigid 6-DOF (#1366/#1367), a preview until accepted. Seeded by the current transform only when that is one a reader
-  // or the server stands behind: never an unconfirmed capture (#1374: from 6-15 cm off, or from the wrong side of a
+  // Rigid 6-DOF, a preview until accepted. Seeded by the current transform only when that is one a reader
+  // or the server stands behind: never an unconfirmed capture (from 6-15 cm off, or from the wrong side of a
   // partial overlap, the optimiser lands in a wrong minimum; the server then has its own starts).
   runRigid(controller) {
     this._endInteraction();
@@ -653,7 +653,7 @@ class PaneRegistration {
     }).finally(() => this._renderAll());
   }
 
-  // Enter, or the menu's Accept. Enter does not accept a poor result (#1374): it says why; the menu's "Accept anyway"
+  // Enter, or the menu's Accept. Enter does not accept a poor result: it says why; the menu's "Accept anyway"
   // (anyway) does.
   acceptRigid({ anyway = false } = {}) {
     const preview = this.preview;
@@ -679,7 +679,7 @@ class PaneRegistration {
     return null;
   }
 
-  // MPR this pane through the reference pane's plane, mapped into this pane's frame (#1367).
+  // MPR this pane through the reference pane's plane, mapped into this pane's frame.
   async matchPlane(controller) {
     const panes = this._panes();
     const pair = this._pairFor(controller, panes);
@@ -717,7 +717,7 @@ class PaneRegistration {
     });
   }
 
-  // "Save registration to study" (#1369): store the pair first when needed, then the REG through the edge.
+  // "Save registration to study": store the pair first when needed, then the REG through the edge.
   async saveToStudy(controller) {
     const panes = this._panes();
     const pair = this._pairFor(controller, panes);
@@ -749,13 +749,13 @@ class PaneRegistration {
     return res;
   }
 
-  // ---- For fusion (#368, #1370) ----
+  // ---- For fusion ----
 
   // The transform a fusion overlay needs: patient LPS of `overlay`'s frame -> `base`'s frame (the matrix to sample the
   // overlay volume at, for each point of the base plane: p_overlay = inverse(matrix) * p_base), with the sources it was
   // composed from. Identity for one frame (a PET on its own CT), null when the two panes are not linked (unregistered,
   // another patient, a breast image). Honours "Use scanner coordinates" like the linking does.
-  // `unconfirmed` (#1385): an edge on the path nobody stands behind - an unconfirmed capture-on-link (#1374, HUD "Not
+  // `unconfirmed`: an edge on the path nobody stands behind - an unconfirmed capture-on-link (HUD "Not
   // aligned", `unconfirmedKind: "capture"`) or a rigid result still in preview (`"preview"`). Fusion draws nothing over
   // it. A reader's adjustment in progress (manual, provisional) is not: the overlay follows it while they align.
   fusionTransform(baseController, overlayController) {

@@ -1,5 +1,5 @@
 /**
- * StudySource (#1511, docs/local-viewer.md section 1 "The source seam") - the one object the viewer reads a study
+ * StudySource (docs/local-viewer.md section 1 "The source seam") - the one object the viewer reads a study
  * through. Every caller in the browser viewer (StudyStore, ViewportGrid and its ViewportControllers, MprController,
  * PaneFusion, the histogram panel, PaneRegistration, SurfaceManager) holds a source, never a transport. viewer-main.js's
  * startViewer(source) takes it once and injects it into each constructor as `source`; modules reach it as `this.source` /
@@ -9,32 +9,32 @@
  * js/viewer/local/wasm-source.js: local files). A host registers its own, e.g. a remote source from its own repo:
  *   SBStudySource.register(kind, factory)   factory(opts) -> a StudySource; a later register of the same kind replaces it
  *   SBStudySource.create(kind, opts)        -> factory(opts); throws for a kind nobody registered
- *   SBStudySource.kinds()                   -> the registered kinds
+ *   SBStudySource.kinds                   -> the registered kinds
  *
  * Interface (what callers use; every source implements it):
  *   wsRequest(action, payload, opts) -> Promise (`.requestId` on it is kept)
  *   on(event, fn)                    "status" | "ready" | "ping" | "session-ended"
  *   onRequestComplete(fn)            every finished request: { action, payload, ms, bytes, ok, response, errorCode }
  *   cancel(requestIds)               ids from a wsRequest promise's requestId
- *   hasPendingInteractive()          a pane's own render still waiting (#863)
+ *   hasPendingInteractive          a pane's own render still waiting
  *   isInteractiveRequest(action, payload), and the same as a static on the class (StudyStore reads
  *                                    source.constructor.isInteractiveRequest)
- *   connect(opts), teardownForUnload(), watchActivity(win), unwatchActivity(win), getAveragePingLatencyMs()
+ *   connect(opts), teardownForUnload, watchActivity(win), unwatchActivity(win), getAveragePingLatencyMs
  *   wsReady, requestCount, lastRequestId, stackSlabBytes, stackSlabMinBytes, bytesReceived, pingLatencySamplesMs
  *                                    (read-only, live)
  *   kind                             "wasm" (local files; capabilities metadata, render, imageTexture, imageStackTexture,
- *                                    mprVolumeTexture, pdf, histogram, textureFirst; also ready, selectPatient, studies(),
- *                                    priors(), close()), or a registered kind such as "remote"
- *   capabilities / can(capability)   the frozen list of what the source can do; can() of an unknown one is false
+ *                                    mprVolumeTexture, pdf, histogram, textureFirst; also ready, selectPatient, studies,
+ *                                    priors, close), or a registered kind such as "remote"
+ *   capabilities / can(capability)   the frozen list of what the source can do; can of an unknown one is false
  *
  * Capabilities (SB_SOURCE_CAPABILITIES): metadata, render, imageTexture, imageStackTexture, mprVolumeTexture,
  * mprReformat, pdf, histogram, movie, register, warm, and `server` (an API-backed feature of a host). A remote source has
  * the remote ones; the viewer keeps their capability-gated paths (lossy render first, studies.mprReformat, Save Movie),
  * so a host's remote source plugs straight in. `warm`: no viewer consumer — a host that sets it brings its own warmer. Callers check a capability at a feature's entry point (hide the UI
  * or skip the call), never scattered through its code.
- * SB_LOCAL_ONLY_CAPABILITIES are what a remote source never has: `textureFirst` (#1535, the WasmSource: the files are
+ * SB_LOCAL_ONLY_CAPABILITIES are what a remote source never has: `textureFirst` (the WasmSource: the files are
  * here, so a pane draws the stored image from its texture first and only - no lossy render, no lossy prefetch;
- * study-store.js studySourceDrawsStoredImage, which is false for a source without can()).
+ * study-store.js studySourceDrawsStoredImage, which is false for a source without can).
  *
  * Plain global (classic script) like the other viewer modules; module.exports under node for tests.
  */
@@ -62,7 +62,7 @@ function sbSourceCan(source, capability) {
   return !source || typeof source.can !== "function" || source.can(capability);
 }
 
-// SBStudySource.wasm(opts) (#1512): a WasmSource over local files, from js/viewer/local/wasm-source.js. That file is an ES
+// SBStudySource.wasm(opts): a WasmSource over local files, from js/viewer/local/wasm-source.js. That file is an ES
 // module (its decode workers are module workers), loaded as a module script before this is called; it registers
 // globalThis.SBWasmStudySource. opts: {files: File[] | FileSystemDirectoryHandle | one .zip/.tgz File, workers?, ...}.
 function createWasmStudySource(opts) {

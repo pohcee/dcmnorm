@@ -1,10 +1,10 @@
 /**
- * The viewer sidebar's Series | Findings tabs (#1014). Series is the Studies accordion as before; Findings is what the reader
+ * The viewer sidebar's Series | Findings tabs. Series is the Studies accordion as before; Findings is what the reader
  * has found in the opened study:
  *
  *   - Key images: the #key-images-strip section, drawn and owned by js/viewer/key-images.js (study.key_images only).
- *   - Measurements: every measurement and annotation of the study (StudyStore.getMeasurementStore(), the reader's own and
- *     other users' read-only ones from stored GSPS), grouped by series. A row shows the tool's icon, describe().short and the
+ *   - Measurements: every measurement and annotation of the study (StudyStore.getMeasurementStore, the reader's own and
+ *     other users' read-only ones from stored GSPS), grouped by series. A row shows the tool's icon, describe.short and the
  *     image ("#42", "#3 f2", "Axial MPR"); click shows that image (the view it was drawn in) in the active pane and selects
  *     it, x deletes it (not another user's), "Insert" puts it in the report at the caret while the report editor is on screen
  *     and the user may write it (ViewerReporting.canInsertMeasurement / insertMeasurement).
@@ -14,7 +14,7 @@
  *
  * Global `SBFindingsPanel` (classic script, after measurements.js, view-state.js and key-images.js):
  *   SBFindingsPanel.init({config, studyUid, grid, studyStore}) -> boolean
- *   SBFindingsPanel.showTab("series" | "findings") / currentTab() / showMeasurements()
+ *   SBFindingsPanel.showTab("series" | "findings") / currentTab / showMeasurements
  * Pure helpers (node tests): imageLabel(record), seriesHeading(info), groupMeasurements(records, seriesInfo), findingsCount,
  *   normalizeTab, TAB_KEY.
  */

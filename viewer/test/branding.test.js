@@ -59,3 +59,44 @@ test("applyBranding falls back to the defaults", () => {
   assert.equal(doc.els.name.textContent, "dcmnorm Viewer");
   assert.equal(doc.els.notice.textContent, "Not for diagnostic use");
 });
+
+// Tracker numbers of the project this was ported from mean nothing here: none in comments (dcmnorm#NN is fine).
+function commentText(file, text) {
+  const out = [];
+  const isCss = /\.css$/.test(file), isHtml = /\.html$/.test(file);
+  const lines = text.split("\n");
+  let inBlock = false, inHtml = false;
+  lines.forEach((line, i) => {
+    let comment = "";
+    if (isHtml) {
+      if (inHtml) comment = line;
+      const open = line.indexOf("<!--");
+      if (!inHtml && open >= 0) comment = line.slice(open);
+      if (open >= 0) inHtml = true;
+      if (line.includes("-->")) inHtml = false;
+    } else {
+      if (inBlock) comment = line;
+      else {
+        const b = line.indexOf("/*");
+        const s = isCss ? -1 : line.search(/(^|[^:"'])\/\//);
+        if (b >= 0 && (s < 0 || b < s)) comment = line.slice(b);
+        else if (s >= 0) comment = line.slice(s);
+        if (b >= 0 && (s < 0 || b < s)) inBlock = true;
+      }
+      if (inBlock && line.includes("*/") && !/\/\*(?!.*\*\/)/.test(line.slice(line.indexOf("*/") + 2))) inBlock = false;
+    }
+    if (comment) out.push([i + 1, comment]);
+  });
+  return out;
+}
+
+test("no tracker numbers in comments", () => {
+  const TICKET = /(?<!dcmnorm)#(?!(\d)\1\1\b)\d{3,4}\b/;
+  const bad = [];
+  for (const f of [].concat(walk(path.join(root, "app"), []), walk(path.join(root, "test"), []))) {
+    for (const [n, c] of commentText(f, fs.readFileSync(f, "utf8"))) {
+      if (TICKET.test(c)) bad.push(path.relative(root, f) + ":" + n + ": " + c.trim().slice(0, 100));
+    }
+  }
+  assert.deepEqual(bad, []);
+});

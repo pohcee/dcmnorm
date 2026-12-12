@@ -1,5 +1,5 @@
 /**
- * ViewportContextMenu (#1002, docs/workstation-architecture.md "Pane maximize and context menu") - the right-click
+ * ViewportContextMenu (docs/workstation-architecture.md "Pane maximize and context menu") - the right-click
  * menu of a viewport pane: the tools, Measure and Transform submenus, Auto W/L, Reset view, key image, MPR, Maximize /
  * Restore layout, Metadata and Save image.
  *
@@ -10,20 +10,20 @@
  * there -> checked here. The right-clicked pane is made the active pane before the menu opens, so "the active pane"
  * the toolbar acts on is the one under the cursor.
  *
- * buildItems(state) is pure (the item model from a plain state object; test/viewport-context-menu.test.js). open()
+ * buildItems(state) is pure (the item model from a plain state object; test/viewport-context-menu.test.js). open
  * reads that state from the toolbar and renders the menu in the pane's own document (a secondary screen's window
  * too): one menu at a time, closed by Escape, an outside press, a wheel/scroll, a resize, the window losing focus or
  * the grid's panes changing (ViewportGrid._afterPanesChanged).
  *
- * The pane's HUD values open parts of it on their own (#1375, open({ only })): the registration line its Registration
+ * The pane's HUD values open parts of it on their own (open({ only })): the registration line its Registration
  * menu, the image line its navigation menu (scroll tool, first/last, cine, link group), the link chip the link menu,
  * the W/L readout the W/L menu (W/L tool, Default/Auto and the presets the toolbar's Preset list has, invert, linked
  * W/L for this pane) and the zoom readout the zoom menu (zoom/pan tools, fit, native multiples, true size, reset,
- * linked zoom/pan for this pane), the fusion line and colour bar the layer's menu (#1395: colour map, opacity, W/L layer,
+ * linked zoom/pan for this pane), the fusion line and colour bar the layer's menu (colour map, opacity, W/L layer,
  * reset window, hide/show, remove). Each is a pure builder too (windowLevelItems, zoomItems, navigationItems,
  * linkItems) over the same state, and acts through the same controller methods and toolbar controls.
  *
- * Three surfaces (#1396, docs/workstation-architecture.md "Three surfaces"): every per-pane setting is reachable from
+ * Three surfaces (docs/workstation-architecture.md "Three surfaces"): every per-pane setting is reachable from
  * the toolbar, this menu and the pane's HUD. The MPR / 3D settings are mprItems: the image line of an MPR or 3D pane
  * opens them (open({ only: "mpr" }), with the rotate tool and the link group), this menu has them as its
  * "MPR / 3D" submenu, the toolbar's MPR / 3D panel has the same controls; all three call the same ViewportController
@@ -91,10 +91,10 @@
    * state: {
    *   controls: { [CONTROLS key]: { shown, disabled, active } },
    *   measureTools: [{ name, label, key }], measureMode: tool name or null, measureAvailable,
-   *   imageActive, mprActive, vrAvailable, vrActive (3D, #1073), keyImage: null (key images off) | { shown, marked }, paneCount, maximized,
-   *   registration: null | { items: [{ id, label, disabled, checkable?, checked? } | { separator: true }] } (#1358),
-   *   fusion: null | { items: [same shape] } (#368, fusion.js PaneFusion.menuState)
-   *   fusionLayer: null | { items: [same shape, `items` = a submenu] } (#1395, PaneFusion.layerMenuState: the fusion line's menu)
+   *   imageActive, mprActive, vrAvailable, vrActive (3D), keyImage: null (key images off) | { shown, marked }, paneCount, maximized,
+   *   registration: null | { items: [{ id, label, disabled, checkable?, checked? } | { separator: true }] },
+   *   fusion: null | { items: [same shape] } (fusion.js PaneFusion.menuState)
+   *   fusionLayer: null | { items: [same shape, `items` = a submenu] } (PaneFusion.layerMenuState: the fusion line's menu)
    * }
    * -> [{ type: "item", id, label, key, icon, checkable, checked, disabled, action } | { type: "separator" }
    *     | { type: "submenu", id, label, icon, disabled, items }]
@@ -134,7 +134,7 @@
       { type: "item", id: "auto-wl", label: "Auto window/level", key: "A", icon: "flash", checkable: false, checked: false, disabled: !s.imageActive, action: { run: "autoWindowLevel" } },
       { type: "item", id: "reset-view", label: "Reset view", key: "", icon: "fullscreen", checkable: false, checked: false, disabled: !(s.imageActive || s.mprActive), action: { run: "resetView" } },
     ];
-    // The HUD values' own menus (#1375) as submenus here too (#1396): W/L presets + invert, zoom, image navigation.
+    // The HUD values' own menus as submenus here too: W/L presets + invert, zoom, image navigation.
     // Their tool items are the tools above, linked W/L / zoom are in Link group, Auto is the item above.
     const wl = windowLevelItems(s, { tool: false, linked: false }).filter((x) => x.id !== "wl-auto");
     if (s.windowLevel && s.windowLevel.hasWindow) view.push({ type: "submenu", id: "window-level", label: "Window/level", icon: "adjust", disabled: !s.imageActive, items: trimSeparators(wl) });
@@ -159,7 +159,7 @@
     }
     const link = linkItems(s, { aspects: true });
     if (link.length) extra.push({ type: "submenu", id: "link", label: "Link group", icon: "link", disabled: false, items: link });
-    // MPR / 3D (#1396): the views (3D included, V), and on an MPR or 3D pane its settings - the same items as its HUD
+    // MPR / 3D: the views (3D included, V), and on an MPR or 3D pane its settings - the same items as its HUD
     // image line and the toolbar's MPR / 3D panel.
     if (control("mpr").shown) {
       const m = mprState(s);
@@ -183,7 +183,7 @@
     return joinGroups([tools, view, extra, layout, info]);
   }
 
-  // The pane's Registration menu (#1358, PaneRegistration.menuState): action { registration: id }.
+  // The pane's Registration menu (PaneRegistration.menuState): action { registration: id }.
   function registrationItems(registration) {
     return registration.items.map((r) => (r.separator ? { type: "separator" } : {
       type: "item", id: `registration-${r.id}`, label: r.label, key: "", icon: null, checkable: !!r.checkable, checked: !!r.checked,
@@ -191,7 +191,7 @@
     }));
   }
 
-  // The pane's Fusion & colour menu (#368, PaneFusion.menuState) and the fusion line's own menu (#1395,
+  // The pane's Fusion & colour menu (PaneFusion.menuState) and the fusion line's own menu (
   // PaneFusion.layerMenuState): action { fusion: id }; an entry with `items` is a submenu.
   function fusionItems(fusion) {
     return fusion.items.map((r) => (r.separator ? { type: "separator" } : r.items ? {
@@ -202,7 +202,7 @@
     }));
   }
 
-  // ---- HUD value menus (#1375) ----
+  // ---- HUD value menus ----
 
   const item = (id, label, { key = "", icon = null, checkable = false, checked = false, disabled = false, action }) => ({
     type: "item", id, label, key, icon, checkable, checked: checkable && !!checked, disabled: !!disabled, action,
@@ -227,8 +227,8 @@
     return [item(id, `${label}${why}`, { icon: "link", checkable: true, checked: usableHere && aspect.pane, disabled: !usableHere, action: { paneAspect: name } })];
   }
 
-  // The pane's link group (#1375): A/B/C/not linked, then every pane together or one group per plane. Nothing for a
-  // single pane. Choosing a group turns Link on. aspects (#1396, the link chip and the pane menu): this pane's linked
+  // The pane's link group: A/B/C/not linked, then every pane together or one group per plane. Nothing for a
+  // single pane. Choosing a group turns Link on. aspects (the link chip and the pane menu): this pane's linked
   // W/L and zoom/pan too.
   function linkItems(state, { aspects = false } = {}) {
     const link = state && state.link;
@@ -293,7 +293,7 @@
   }
 
   // The zoom readout: zoom and pan tools, fit, the native-resolution multiples and true size of the toolbar's zoom
-  // panel, reset view, the Transform submenu (#1396), linked zoom/pan for this pane. 3D has only its own zoom: tool,
+  // panel, reset view, the Transform submenu, linked zoom/pan for this pane. 3D has only its own zoom: tool,
   // reset. The pane menu leaves out the parts it has elsewhere (tools, reset, transform, linked).
   function zoomItems(state, { tools = true, reset = true, linked = true, transform = true } = {}) {
     const s = state || {};
@@ -321,7 +321,7 @@
     ]);
   }
 
-  // First / last image and cine of a stack (the image line's moves; the pane menu's Image submenu, #1396). Nothing on an
+  // First / last image and cine of a stack (the image line's moves; the pane menu's Image submenu). Nothing on an
   // MPR / 3D pane (its plane has a depth, not an image index) or a single image.
   function imageNavigationItems(state, { always = false } = {}) {
     const s = state || {};
@@ -339,7 +339,7 @@
   }
 
   // The image line of a stack ("Series 3 · Image 20/117"): scroll tool, first/last image, cine for a multi-frame image,
-  // MPR / 3D (open the series in a view, #1396), the pane's link group. An MPR / 3D pane's image line opens mprItems.
+  // MPR / 3D (open the series in a view), the pane's link group. An MPR / 3D pane's image line opens mprItems.
   function navigationItems(state) {
     const s = state || {};
     if (s.mprActive) return mprItems(s, { hud: true });
@@ -353,7 +353,7 @@
     ]);
   }
 
-  // ---- MPR / 3D (#1396) ----
+  // ---- MPR / 3D ----
 
   const MPR_VIEW_LABELS = Object.freeze({ axial: "Axial", coronal: "Coronal", sagittal: "Sagittal", oblique: "Oblique", "3d": "3D" });
   // Slab thickness presets (mm; the toolbar's slider goes 0..50 in 1 mm steps).
@@ -520,7 +520,7 @@
     };
   }
 
-  // What the HUD value menus need from the pane itself (#1375); every read guarded, a fake pane in a test has little.
+  // What the HUD value menus need from the pane itself; every read guarded, a fake pane in a test has little.
   const call = (obj, name, ...args) => (obj && typeof obj[name] === "function" ? obj[name](...args) : undefined);
 
   function readWindowLevel(controller) {
@@ -561,7 +561,7 @@
     };
   }
 
-  // The pane's MPR / 3D state (#1396): what mprItems and mprHudLine show.
+  // The pane's MPR / 3D state: what mprItems and mprHudLine show.
   function readMpr(controller) {
     const m = controller && controller.mprController;
     const out = {
@@ -710,7 +710,7 @@
     }
   }
 
-  // subs: the open submenus, outermost first ({ menu, parent row }); a submenu's row can open the next level (#1396).
+  // subs: the open submenus, outermost first ({ menu, parent row }); a submenu's row can open the next level.
   let current = null; // { doc, win, menu, subs, ctx, cleanup, opener }
 
   function isOpen() {
@@ -885,7 +885,7 @@
       else if (event.key === "Escape") {
         if (isSub) closeSubmenusBelow(menuLevel(menu) - 1, { focusParent: true });
         else {
-          // A menu opened from a HUD value (#1375) gives the keyboard back to it.
+          // A menu opened from a HUD value gives the keyboard back to it.
           const opener = current && current.opener;
           close();
           if (opener && opener.isConnected && typeof opener.focus === "function") opener.focus();
@@ -908,8 +908,8 @@
    * Opens the menu for `controller` (already the grid's active pane) at the cursor, in the pane's own document.
    * Returns false when there is nothing to show.
    */
-  // only: "registration" opens just the pane's Registration menu (a click on its HUD line, #1358); "windowLevel",
-  // "zoom", "navigation" and "link" the menu of that HUD value (#1375). opener: the HUD button (Escape focuses it
+  // only: "registration" opens just the pane's Registration menu (a click on its HUD line); "windowLevel",
+  // "zoom", "navigation" and "link" the menu of that HUD value. opener: the HUD button (Escape focuses it
   // again); anchor "above": the menu's bottom edge at clientY (a value at the pane's bottom edge); alignRight: its right
   // edge at anchorRight.
   function open({ grid, controller, clientX, clientY, only, opener = null, anchor = "below", alignRight = false, anchorRight = null }) {

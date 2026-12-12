@@ -1,10 +1,10 @@
 /**
- * Colour maps (#368): named lookup tables that turn a windowed value (0 at the window's lower edge, 1 at its upper
+ * Colour maps: named lookup tables that turn a windowed value (0 at the window's lower edge, 1 at its upper
  * edge) into a colour, for a pane's own series (a PET alone, a parametric / perfusion map) and for the overlay layer
  * of a fusion (PET or SPECT over CT / MR, MR over CT). Pure: no DOM, no WebGL (gpu-fusion.js uploads the tables).
  *
  * A colour map is piecewise-linear control points [t, r, g, b] over t in 0..1 (r/g/b 0..1). The lookup table has the
- * format transfer-functions.js uses for 3D (#1074: one format for both): RGBA8, `size` entries spread evenly over the
+ * format transfer-functions.js uses for 3D (one format for both): RGBA8, `size` entries spread evenly over the
  * range, entry i at t = (i + 0.5) / size, alpha 255 (opacity is the fusion layer's own setting, not the table's).
  *
  * Hot iron is DICOM's HOT_IRON palette as its three ramps (red over the first half, green over the second, blue over

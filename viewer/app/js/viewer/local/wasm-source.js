@@ -1,4 +1,4 @@
-// WasmSource (#1512, docs/local-viewer.md section 2): the viewer's StudySource over local files. It answers the source actions
+// WasmSource (docs/local-viewer.md section 2): the viewer's StudySource over local files. It answers the source actions
 // the local viewer offers from files the user opened, with dcmnorm-wasm in decode workers, in the shapes render-server answers
 // them (render-server ws/study-service.js + studies-handler.js), so the viewer's decoders take them unchanged:
 //   studies.metadata           {studyInstanceUID, metadata, fromCache, generatedAt}  (viewer-core buildStudyMetadata)
@@ -32,7 +32,7 @@ import { createTextureLru } from "./texture-lru.js";
 
 const VC = viewerCore;
 
-// textureFirst (#1535): the files are here, so the viewer draws each stored image from its texture first and only (no
+// textureFirst: the files are here, so the viewer draws each stored image from its texture first and only (no
 // lossy render before it, no lossy prefetch); a remote source never has it (study-source.js SB_LOCAL_ONLY_CAPABILITIES).
 export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "textureFirst"]);
 
@@ -101,7 +101,7 @@ function parseBulkDataUri(uri) {
   return Number.isFinite(offset) && Number.isFinite(length) && offset >= 0 && length > 0 ? { offset, length } : null;
 }
 
-// render-server's sliceFrameStackSources (#865): the sources of layers start .. start+count-1.
+// render-server's sliceFrameStackSources: the sources of layers start .. start+count-1.
 function sliceFrameStackSources(sources, start, count) {
   const out = [];
   let layer = 0;

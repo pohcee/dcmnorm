@@ -3,7 +3,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
 
-// The local viewer (#1513, docs/local-viewer.md section 4): src/web/sb-website/local/index.html opens studies from files on
+// The local viewer (docs/local-viewer.md section 4): src/web/sb-website/local/index.html opens studies from files on
 // this computer with dcmnorm-wasm (WasmSource), with no sign-in, no API, no render-server and no network. The page is
 // served by the harness's static origin like every other page; the API and render-server of the run are never used.
 // The files are synthetic (src/web/sb-website/test/local-fixtures.mjs makeViewerFixtures): patient SYN-A (study A1: CTs, a
@@ -51,7 +51,7 @@ async function openLocal(page, context) {
   return requests;
 }
 
-// Every request the viewer makes of its WasmSource (#1535), logged as `window.__sbSourceRequests` ({action, priority}):
+// Every request the viewer makes of its WasmSource, logged as `window.__sbSourceRequests` ({action, priority}):
 // the module registers globalThis.SBWasmStudySource once, and its class's wsRequest is wrapped as it does.
 async function logSourceRequests(page) {
   await page.addInitScript(() => {
@@ -96,9 +96,9 @@ test.describe("local viewer", () => {
     await expect(page.locator('[data-dv-brand="logo"]')).toBeVisible();
     expect(await page.locator('[data-dv-brand="logo"]').evaluate((img) => img.complete && img.naturalWidth > 0)).toBe(true);
     await expect(page.locator("#local-topbar-notice")).toBeVisible();
-    await expect(page.getByText("Not for diagnostic use")).toHaveCount(1); // the top bar's only (#1555)
+    await expect(page.getByText("Not for diagnostic use")).toHaveCount(1); // the top bar's only
     await expect(page.locator("#local-input-files")).toHaveAttribute("accept", ".dcm,.zip,.tgz,.tar,.gz,application/dicom");
-    // Help (#1519): the help site's page, in a new tab (never fetched by this page).
+    // Help: the help site's page, in a new tab (never fetched by this page).
     await expect(page.locator("#local-help-link")).toBeVisible();
     await expect(page.locator("#local-help-link")).toHaveAttribute("href", "https://github.com/pohcee/dcmnorm/blob/main/docs/viewer.md");
     await expect(page.locator("#local-help-link")).toHaveAttribute("target", "_blank");
@@ -188,7 +188,7 @@ test.describe("local viewer", () => {
     await expect(page.locator(".hud-registration:visible")).toHaveCount(0);
     expectOnlySelf(requests);
   });
-  // #1535: the files are local, so the panes draw what is stored - each image from its texture (GPU tier) at once, never a
+  // the files are local, so the panes draw what is stored - each image from its texture (GPU tier) at once, never a
   // lossy studies.render first and no lossy prefetch; the HUD never says lossy for lossless data. Thumbnails stay small
   // renders (priority "thumbnail").
   test("the CT is drawn from what is stored: no lossy render or prefetch for the panes, the HUD lossless throughout", async ({ page, context, consoleErrors }) => {
@@ -234,7 +234,7 @@ test.describe("local viewer", () => {
     expectOnlySelf(requests);
   });
 
-  // Review Focus 1-4 (docs/superpowers/plans/2026-12-06-local-viewer-app.md, #1518) in one pass over the whole flow:
+  // Review Focus 1-4 (docs/superpowers/plans/2026-12-06-local-viewer-app.md) in one pass over the whole flow:
   // a disc whose DICOMDIR lists some files (and one that is gone) plus viewer program files, two patients, a video
   // series and a truncated file. Every DICOM file is still found, the video says so in plain words while the rest
   // opens, and from the first page load to the last 3D frame not one request leaves the static origin.

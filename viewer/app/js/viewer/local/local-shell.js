@@ -1,4 +1,4 @@
-// The local viewer's shell (#1513, docs/local-viewer.md section 4): the start screen, the pickers and drop zone, the patient
+// The local viewer's shell (docs/local-viewer.md section 4): the start screen, the pickers and drop zone, the patient
 // chooser and the summary of what was not read. local/index.html only (window.SB_MODE === "local"); viewer-main.js calls
 // SBLocalShell.start() and builds the viewer over the source it resolves with.
 //
@@ -14,12 +14,12 @@
 // The start screen fills the viewer's area while no study is open (there is no image to cover). Once a study is open, the
 // top bar's "Open..." starts over (a reload: the opened files and everything decoded from them are dropped).
 //
-// The installed app (#1514, docs/local-viewer.md section 5): files the operating system opens with it (the manifest's
+// The installed app (docs/local-viewer.md section 5): files the operating system opens with it (the manifest's
 // file_handlers: .dcm, .zip) arrive through window.launchQueue and open exactly like "Open files...". The service worker
 // (local/sw.js, built by scripts/build-local-viewer.mjs) is registered when the page names it in
 // <meta name="sb-service-worker" content="sw.js">: only the built app does; local/index.html in git leaves it empty.
 //
-// The patient disc (#121, owner's request 2026-12-07): a disc built by render-server carries VIEWER/DISC.JS, which sets
+// The patient disc (owner's request 2026-12-07): a disc built by render-server carries VIEWER/DISC.JS, which sets
 // window.SB_DISC_CONTENT = {v: 1, discId, fileSetId, volumeId, studies: [{key, date, description, modalities}]}. With it
 // the start screen says what the disc holds and which drive to choose ("Choose drive D: (dcmnorm images)", the drive
 // from the page's own file:// address), and a chosen folder that isn't this disc is refused before anything is read:
@@ -72,7 +72,7 @@
       out.push(plural(unreadable.length, "file") + " could not be read (" + Object.keys(why).join(", ") + ")");
     }
     var by = (ready && ready.skipped && ready.skipped.byKind) || {};
-    // The patient disc viewer (#1515, window.SB_DISC) is picked with the disc it is on: its own files (INDEX.HTM, VIEWER/,
+    // The patient disc viewer (window.SB_DISC) is picked with the disc it is on: its own files (INDEX.HTM, VIEWER/,
     // README.TXT) are always there and not worth a word.
     var own = root.SB_DISC ? { viewer: true, other: true } : {};
     var parts = Object.keys(by).filter(function (k) { return by[k] > 0 && k !== "dicomdir" && !own[k]; }).map(function (k) { return by[k] + " " + (SKIPPED[k] ? SKIPPED[k][by[k] === 1 ? 0 : 1] : k); });

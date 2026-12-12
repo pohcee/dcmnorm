@@ -130,7 +130,7 @@ const STACK_UNSUPPORTED_CODES = new Set(["FRAME_DIMENSION_MISMATCH", "FRAME_STAC
 // path by design), and color isn't mixed with grayscale - the same rules render-server's
 // exportFrameStackTexture enforces, checked from metadata so an ineligible series goes straight to
 // per-image textures instead of paying for (and retrying) a request that's bound to be refused.
-// Frame stack size limits (#1019), in step with render-server's ws/study-service.js (a unit test
+// Frame stack size limits, in step with render-server's ws/study-service.js (a unit test
 // reads both): FRAME_STACK_DEFAULT_BYTES = its DEFAULT_MAX_FRAME_STACK_BYTES (what it allows a
 // request with no maxStackBytes, and this workstation's limit on an integrated, software or
 // unknown GPU), FRAME_STACK_CEILING_BYTES = its MAX_FRAME_STACK_BYTES_CEILING (never more,
@@ -157,7 +157,7 @@ function classifyGpuRenderer(renderer) {
   return "unknown";
 }
 
-// Whether a study source holds the study's files (#1535, the capability `textureFirst`: the local viewer's WasmSource),
+// Whether a study source holds the study's files (the capability `textureFirst`: the local viewer's WasmSource),
 // so the viewer draws each stored image from its texture as the first and only paint: no lossy render before it, no
 // lossy prefetch. Never assumed - a source without can() (the cloud's RenderSocket in a test) says no.
 function studySourceDrawsStoredImage(source) {
@@ -219,7 +219,7 @@ function instanceFrameStackExceedsLimit(raw, frameCount) {
   return frameStackExceedsLimit(raw.Rows, raw.Columns, frameCount, isColor);
 }
 
-// ---- Frame stacks in slabs (#865) ----
+// ---- Frame stacks in slabs ----
 // A stack over this workstation's limit used to go per frame / per image (~170 studies.imageTexture
 // requests for a DBT object, lossless at 50-71 s). When render-server's ready frame offers slabs
 // (RenderSocket.stackSlabBytes / stackSlabMinBytes), such a stack - and any stack of at least
@@ -293,10 +293,10 @@ function isFrameStackEligible(rawInstances, imageInstances) {
     if (color == null) color = isColor;
     else if (isColor !== color) return false;
   }
-  // One layer per image, the first image's size (as the server counts a series stack, #1019): a
+  // One layer per image, the first image's size (as the server counts a series stack): a
   // MAMMOMAT tomosynthesis series of ~90 slices at 3328x1416 is over the limit.
   const first = bySop.get(imageInstances[0].sopInstanceUID) || {};
-  // Unless it comes in slabs (#865), which no limit applies to.
+  // Unless it comes in slabs, which no limit applies to.
   if (frameStackExceedsLimit(first.Rows, first.Columns, imageInstances.length, !!color) && !planFrameStackSlabs(first.Rows, first.Columns, imageInstances.length, !!color)) return false;
   return true;
 }
@@ -325,7 +325,7 @@ function isParallelSliceStack(rawInstances, imageInstances) {
   return true;
 }
 
-// ---- Virtual series (#667, #735) ----
+// ---- Virtual series ----
 // A DICOM series holding several independently-viewed things - several cine clips (US), clips
 // mixed with stills, images plus encapsulated PDFs, several PDFs, several Key Object Selections or
 // several Presentation State "presentations" - becomes several seriesList entries ("parts"), so
@@ -344,7 +344,7 @@ function isParallelSliceStack(rawInstances, imageInstances) {
 //   - PR rule: >=2 displayable PR groups (see getPresentationStateGroupKey) -> every group is its
 //     own part; non-displayable "meta" PRs ride along in the first PR part (the resolver skips
 //     them anyway, and a part of their own would show nothing).
-//   - View rule (#1030): the images differ in (laterality, view position) - >=2 distinct pairs
+//   - View rule: the images differ in (laterality, view position) - >=2 distinct pairs
 //     among the images with a value -> the stills of every pair are its own part ("R CC"), in
 //     order of first appearance; images with neither value stay in the remainder. Two images
 //     with a multiframe among them fire the multiframe rule too, so a multiframe is always its
@@ -487,7 +487,7 @@ function describeRemainderPart(instances) {
   return { kind: "mixed", label };
 }
 
-// ---- Superseded viewer results (#881, docs/diagnostic-reporting.md section 22, docs/dicomweb.md)
+// ---- Superseded viewer results (docs/diagnostic-reporting.md section 22, docs/dicomweb.md)
 // A key image note or measurement GSPS written from a user's working set carries (0099,2011) JSON {v: 1, user, set,
 // supersedes: [SOP UIDs], empty?}. The newest of a set is what counts: objects it supersedes stay in the archive but are not
 // shown, and neither is an empty one (a tombstone: everything was removed). Only that user's own objects can be superseded:
@@ -701,7 +701,7 @@ function buildSeriesEntry(metadata, series, sIndex, instances, allImageCount, vi
     protocolName: firstRecordValue(tagRecords, "ProtocolName"),
     laterality: firstRecordValue(tagRecords, "ImageLaterality") || firstRecordValue(tagRecords, "Laterality"),
     viewPosition: firstRecordValue(tagRecords, "ViewPosition"),
-    // "FOR PROCESSING" (raw detector images, e.g. a mammo unit's tomo projections) is not for reading (#1019).
+    // "FOR PROCESSING" (raw detector images, e.g. a mammo unit's tomo projections) is not for reading.
     presentationIntent: firstRecordValue(tagRecords, "PresentationIntentType"),
     imageOrientation: recordImageOrientation(tagRecords),
     // Every image has full slice geometry and they all share one orientation - what a server
@@ -1195,7 +1195,7 @@ function tryResolvePresentationStateGroup(prInstances, seriesInfo, entry) {
 // tryResolvePresentationStateGroup can actually resolve - the canonical "reachable" sequence for
 // Instance-level navigation and counting, so "Presentation State N/M" and prev/next (see
 // ViewportController.navigateContainerInstances) only ever refer to groups that actually resolve
-// to something. A group, not a single PR instance, is the unit (#735): a workstation that saves
+// to something. A group, not a single PR instance, is the unit: a workstation that saves
 // one GSPS per annotated image would otherwise turn one reading session into 30 separate
 // one-image "documents" to page through, where a reader expects one stack to scroll. Without
 // the resolvability filter, a non-displayable "meta" PR could occupy a real slot in the sequence
@@ -1243,7 +1243,7 @@ function resolveThumbnailReferenceForSeries(seriesInfo, entry) {
 }
 
 // A global in the browser (series-panel.js and viewport-controller.js use it); delegates to the portal's one
-// helper (js/html-escape.js, #412) when the page loaded it, else (node tests) the same escaping inline.
+// helper (js/html-escape.js) when the page loaded it, else (node tests) the same escaping inline.
 function escapeHtml(value) {
   if (typeof SBHtml !== "undefined" && SBHtml && typeof SBHtml.escapeHtml === "function") return SBHtml.escapeHtml(value);
   return String(value == null ? "" : value)
@@ -1281,7 +1281,7 @@ function getGpuFrameCacheKey(studyInstanceUID, seriesInstanceUID, sopInstanceUID
   return `${studyInstanceUID}/${seriesInstanceUID}/${sopInstanceUID}/${frameIndex}`;
 }
 
-// Whether a lossless texture is in OPFS (its row only, no file read; #1079). A row whose file went missing counts:
+// Whether a lossless texture is in OPFS (its row only, no file read). A row whose file went missing counts:
 // the pane that reads it finds out, drops the row and fetches it again.
 async function losslessTextureCached(cacheKey) {
   if (typeof opfsVolumeCache === "undefined") return false;
@@ -1296,10 +1296,10 @@ async function losslessTextureCached(cacheKey) {
 
 const GPU_TEXTURE_BYTES_PER_SAMPLE = Object.freeze({ uint16: 2, int16: 2, rgb8: 3 });
 
-// A slab stack's failures that are for good (#865): the stack goes per frame / per image instead.
+// A slab stack's failures that are for good: the stack goes per frame / per image instead.
 const SLAB_STACK_PERMANENT_CODES = new Set(["GPU_VOLUME_TOO_LARGE", "STACK_SLAB_INVALID", "STACK_SLAB_INCOMPATIBLE", "COLOR_PASSTHROUGH_ELIGIBLE", "FRAME_STACK_MIXED"]);
 
-// A cached texture read whole -> {meta, dataBytes}, or null (not cached, unreadable). A slab (#865) is
+// A cached texture read whole -> {meta, dataBytes}, or null (not cached, unreadable). A slab is
 // tens of MB, read in one go.
 async function readCachedGpuTexture(cacheKey) {
   if (typeof opfsVolumeCache === "undefined") return null;
@@ -1316,7 +1316,7 @@ async function readCachedGpuTexture(cacheKey) {
   return null;
 }
 
-// A frame stack texture response stored DECODED (#1079): gunzipped, and an int16 payload rebiased to uint16 with the
+// A frame stack texture response stored DECODED: gunzipped, and an int16 payload rebiased to uint16 with the
 // -32768*slope folded into the intercept - the same form the pane's decoded write-back has always stored after a
 // full upload (viewport-controller.js _cacheDecodedGpuStackTexture). Applied to the fetch itself, before the OPFS
 // write and before the pane uploads it, so every stack cached by the warmer, the lossless queue or a pane is one a
@@ -1324,7 +1324,7 @@ async function readCachedGpuTexture(cacheKey) {
 // Streamed: DecompressionStream runs natively and the rebias touches one chunk at a time, so no long main-thread
 // loop. Anything it cannot decode (no DecompressionStream, an unknown format, a size that does not match the dims)
 // is returned as it came; the renderer decodes it the old way.
-// Over HTTP (#426) the browser already gunzipped it (Content-Encoding, compression "none"): an int16 one is only rebiased.
+// Over HTTP the browser already gunzipped it (Content-Encoding, compression "none"): an int16 one is only rebiased.
 async function decodeGpuStackTextureResponse(response) {
   const meta = response && response.texture;
   const bytes = response && response.dataBytes;
@@ -1369,7 +1369,7 @@ async function decodeGpuStackTextureResponse(response) {
   }
 }
 
-// An uncompressed int16 stack (bulk over HTTP, #426) into the same stored form as above: rebiased to uint16 in place
+// An uncompressed int16 stack (bulk over HTTP) into the same stored form as above: rebiased to uint16 in place
 // (the fetch's own buffer), a MiB at a time with a yield between, so no long main-thread loop.
 async function rebiasGpuStackTextureResponse(response) {
   const meta = response.texture;
@@ -1385,7 +1385,7 @@ async function rebiasGpuStackTextureResponse(response) {
   return { ...response, texture: { ...meta, sampleFormat: "uint16", rescaleIntercept: meta.rescaleIntercept - 32768 * meta.rescaleSlope } };
 }
 
-// ---- Textures render-server already holds (#866) ----
+// ---- Textures render-server already holds ----
 // studies.metadata's optional heldTextures (render-server StudyService.heldTextures): the finished
 // lossless textures of the study in its texture cache. A pane whose texture is there asks for it
 // straight away instead of painting a lossy JPEG first. Keyed the way the pane names what it would
@@ -1422,14 +1422,14 @@ function indexHeldTextures(list, now) {
 }
 
 // The study and series a GPU texture cache key names (getGpuVolumeCacheKey / getGpuFrameCacheKey /
-// getGpuStackCacheKey: "<study>/<series or series#part>/..."), or null (#863).
+// getGpuStackCacheKey: "<study>/<series or series#part>/..."), or null.
 function gpuCacheKeySeries(cacheKey) {
   const parts = String(cacheKey || "").split("/");
   if (parts.length < 3 || !parts[0] || !parts[1]) return null;
   return { studyInstanceUID: parts[0], seriesInstanceUID: parts[1].split("#")[0] };
 }
 
-// A lossless task's "<studyUID>|<seriesIndex>" (the lanes' unit, #863).
+// A lossless task's "<studyUID>|<seriesIndex>" (the lanes' unit).
 function losslessTaskSeriesKey(task) {
   return `${task.studyEntry ? task.studyEntry.studyInstanceUID : ""}|${task.seriesIndex}`;
 }
@@ -1514,7 +1514,7 @@ function findInstanceMetadataInStudy(studyMetadata, seriesInstanceUID, sopInstan
   return instance;
 }
 
-// Report smart references (#492 R1-08): every image a Key Object Selection in `entry` points at,
+// Report smart references: every image a Key Object Selection in `entry` points at,
 // in KOS then content order, deduplicated by sop+frame - what the report editor offers as key
 // images. Plain descriptors (a report adapter turns them into SBR-1 references):
 // { studyUid, seriesUid, sopUid, sopClass, frameIndex (0-based), frameCount, seriesNumber,
@@ -1571,13 +1571,13 @@ function getCacheStateStatus(instanceState) {
 class StudyStore {
   static TIER_OFFSET = 100000000;
   static PREFETCH_CONCURRENCY = 20;
-  // Lossy-prefetch window for series the GPU tier will cover (#421): images (or frames of a single
+  // Lossy-prefetch window for series the GPU tier will cover: images (or frames of a single
   // multiframe instance) on each side of the current position. The lossless texture supersedes
   // every lossy frame of such a series, so prefetching all of them only competed with building it
   // (the 2026-10-07 baseline: 1,282 lossy renders per thin-slice CT open).
   static PREFETCH_WINDOW_IMAGES = 12;
   static PREFETCH_WINDOW_FRAMES = 24;
-  // Lossless lanes (#863, runLosslessQueue): one per series on screen (every pane, a prior's
+  // Lossless lanes (runLosslessQueue): one per series on screen (every pane, a prior's
   // included), plus one background lane - the next series once nothing on screen is waiting, the
   // rest of the study only after LOSSLESS_IDLE_MS with nothing on screen or interactive waiting.
   // Lossless payloads (a full volume can be hundreds of MB) share the one socket with every pane's
@@ -1588,7 +1588,7 @@ class StudyStore {
   static PDF_CACHE_FRAME_INDEX = 0;
   static THUMBNAIL_CACHE_FRAME_INDEX = -1;
 
-  // options (all for a study warmer, #680 - the viewer passes none; the node tests use headless):
+  // options (all for a study warmer - the viewer passes none; the node tests use headless):
   // - headless: no panes and nothing kept in memory. Task runners write OPFS only (no blob URLs,
   //   no seriesImageCache/thumbnailCache growth), and runQueue/runLosslessQueue never start on
   //   their own - the warmer drives the queues with drainHeadless(), one task at a time per lane,
@@ -1599,7 +1599,7 @@ class StudyStore {
   //   getViewportSize() (the viewer's primary pane; absent on the worklist).
   constructor(source, options = {}) {
     this.source = source;
-    // Whose ready frame says whether frame stacks come in slabs (#865, stackSlabSettings).
+    // Whose ready frame says whether frame stacks come in slabs (stackSlabSettings).
     stackSlabSource = source;
     this.headless = !!options.headless;
     this.priorityClass = options.priority || null;
@@ -1632,9 +1632,9 @@ class StudyStore {
     this.losslessQueue = [];
     this.losslessQueuedKeys = new Set();
     this.losslessInFlightKeys = new Set();
-    // cacheKey -> the task running, for which series lossless work is in flight (#863).
+    // cacheKey -> the task running, for which series lossless work is in flight.
     this.losslessInFlightTasks = new Map();
-    // Lane key ("<studyUID>|<seriesIndex>" or LOSSLESS_BACKGROUND_LANE) -> {key, promise} (#863).
+    // Lane key ("<studyUID>|<seriesIndex>" or LOSSLESS_BACKGROUND_LANE) -> {key, promise}.
     this.losslessLanes = new Map();
     // When something on screen or interactive last waited (performance.now() clock), for the idle rule.
     this.losslessBusyAt = -Infinity;
@@ -1670,7 +1670,7 @@ class StudyStore {
     // lossless" signal (and the one-time purge of its now-redundant lossy JPEG cache) fires
     // exactly once, when the LAST frame lands - not prematurely on the first of many.
     this.instanceFrameFallbackProgress = new Map();
-    // Slab stacks (#865): stack cache key -> slab indices the queue has cached.
+    // Slab stacks: stack cache key -> slab indices the queue has cached.
     this.stackSlabProgress = new Map();
 
     // cacheKey -> in-flight fetch Promise, shared by EVERY caller that fetches lossless texture
@@ -1681,9 +1681,9 @@ class StudyStore {
     // reaching the same series) with no other shared state between them - see dedupedGpuFetch.
     this.gpuFetchesInFlight = new Map();
     // cacheKey -> {requestId, studyInstanceUID, seriesInstanceUID, settled} for each of those
-    // fetches, so one for a series the reader left can be cancelled (#863, _preemptIfScreenChanged).
+    // fetches, so one for a series the reader left can be cancelled (_preemptIfScreenChanged).
     this.gpuFetchRequests = new Map();
-    // A pane's interactive render finishing counts as activity for the idle rule (#863).
+    // A pane's interactive render finishing counts as activity for the idle rule.
     const isInteractive = source && source.constructor && source.constructor.isInteractiveRequest;
     if (!this.headless && typeof isInteractive === "function" && typeof source.onRequestComplete === "function") {
       source.onRequestComplete((info) => {
@@ -1726,14 +1726,14 @@ class StudyStore {
     return this.entries.get(studyInstanceUID) || null;
   }
 
-  // Report smart references (#492 R1-08). The image instance `sop` of a loaded study, or null.
+  // Report smart references. The image instance `sop` of a loaded study, or null.
   findInstance(studyInstanceUID, sopInstanceUID) {
     const entry = this.getEntry(studyInstanceUID);
     return entry ? findImageInstanceInStudy(entry, sopInstanceUID) : null;
   }
 
-  // Measurements and annotations drawn in this viewer (#364, js/viewer/measurements.js), per image/frame or MPR plane,
-  // for every open study, while the page is open; "Save annotations" (measurement-save.js, #364 R3-02) writes them into the
+  // Measurements and annotations drawn in this viewer (js/viewer/measurements.js), per image/frame or MPR plane,
+  // for every open study, while the page is open; "Save annotations" (measurement-save.js) writes them into the
   // study as GSPS and loads them back. null without measurements.js.
   getMeasurementStore() {
     if (this._measurementStore === undefined) {
@@ -1773,7 +1773,7 @@ class StudyStore {
     };
     this.entries.set(studyInstanceUID, entry);
     // The lossless textures already in the browser cache for this study, read once while the metadata loads, so the
-    // lossy prefetch can skip their images without a lookup per task (#861). null until read.
+    // lossy prefetch can skip their images without a lookup per task. null until read.
     entry.cachedTextureKeys = null;
     if (typeof opfsVolumeCache !== "undefined" && typeof opfsVolumeCache.listKeys === "function") {
       opfsVolumeCache.listKeys(studyInstanceUID).then((keys) => { entry.cachedTextureKeys = keys; }).catch(() => {});
@@ -1784,10 +1784,10 @@ class StudyStore {
     // panel's Init segment (see _buildTimingHtmlForEntry). null when the caller has no such
     // timestamp (e.g. ViewportGrid's auto-populate-additional-pane path).
     entry.initMs = loadTriggeredAt != null ? Math.max(0, Math.round(metadataRequestedAt - loadTriggeredAt)) : null;
-    // The warmer's priority ("background") tells render-server this load is a warm, so a viewer joining it can say so (#868).
+    // The warmer's priority ("background") tells render-server this load is a warm, so a viewer joining it can say so.
     entry.loadPromise = this.source.wsRequest("studies.metadata", { studyInstanceUID, ...(coldStart ? { coldStart: true } : {}), ...(this.priorityClass ? { priority: this.priorityClass } : {}) })
       .then(async (response) => {
-        // Storage v2 (#899): a replaced instance keeps its SOP UID, so outdated pixels go before any are read.
+        // Storage v2: a replaced instance keeps its SOP UID, so outdated pixels go before any are read.
         if (response.studyVersion && typeof sbBrowserCache !== "undefined") await sbBrowserCache.applyStudyVersion(studyInstanceUID, response.studyVersion);
         return response;
       })
@@ -1811,11 +1811,11 @@ class StudyStore {
         entry.fromCache = !!response.fromCache;
         entry.parseMs = response.parseMs ?? null;
         entry.archiveBytes = response.archiveBytes ?? null;
-        // #868: this open joined a load already running on render-server ("warm" | "open" | "internal": who started it).
+        // this open joined a load already running on render-server ("warm" | "open" | "internal": who started it).
         entry.joinedLoad = response.joinedLoad || null;
-        // #857: instances render-server couldn't read ({sopInstanceUID, reason}); the study opened without them.
+        // instances render-server couldn't read ({sopInstanceUID, reason}); the study opened without them.
         entry.unreadable = Array.isArray(response.unreadable) ? response.unreadable : [];
-        // #866: lossless textures render-server already holds for this study (serverHeldTexture).
+        // lossless textures render-server already holds for this study (serverHeldTexture).
         entry.heldTextures = indexHeldTextures(response.heldTextures, performance.now());
         if (entry.unreadable.length > 0 && typeof document !== "undefined" && typeof CustomEvent === "function") {
           document.dispatchEvent(new CustomEvent("sb:study-unreadable", { detail: { studyInstanceUID, unreadable: entry.unreadable } }));
@@ -1831,7 +1831,7 @@ class StudyStore {
     return entry.loadPromise;
   }
 
-  // The held texture (#866, indexHeldTextures) for `descriptor` (heldTextureKey's shape), or null:
+  // The held texture (indexHeldTextures) for `descriptor` (heldTextureKey's shape), or null:
   // not held, expired, or an older server that doesn't say.
   serverHeldTexture(entry, descriptor) {
     const held = entry && entry.heldTextures;
@@ -1858,14 +1858,14 @@ class StudyStore {
     entry.selection = { ...entry.selection, ...selection };
   }
 
-  // The series on screen for this study, in pane order (#370: a protocol shows several at once).
+  // The series on screen for this study, in pane order (a protocol shows several at once).
   setStudyVisibleSeries(studyInstanceUID, seriesIndexes) {
     const entry = this.entries.get(studyInstanceUID);
     if (!entry) return;
     entry.visibleSeries = seriesIndexes;
   }
 
-  // The study of the active pane (#863): its next series is the one the background lossless lane
+  // The study of the active pane: its next series is the one the background lossless lane
   // prefetches first (_nextLosslessSeriesKey). null: the first study on screen.
   setLeadStudy(studyInstanceUID) {
     this.leadStudyUid = studyInstanceUID || null;
@@ -1895,7 +1895,7 @@ class StudyStore {
         label: getSeriesDisplayLabel(seriesInfo),
         seriesNumber: seriesInfo.seriesNumber || seriesIndex + 1,
         seriesModality: String(seriesInfo.modality || "N/A").trim() || "N/A",
-        // ViewerMetrics leaves FOR PROCESSING series out of the study milestones (#1019).
+        // ViewerMetrics leaves FOR PROCESSING series out of the study milestones.
         presentationIntent: seriesInfo.presentationIntent || null,
         thumbnailState: thumbnailTrackable ? {
           key: `thumb|${seriesInfo.id}`, kind: "thumbnail", label: "Thumb", totalFrames: 1,
@@ -1942,7 +1942,7 @@ class StudyStore {
           // enqueueSeriesForLosslessPrefetch).
           losslessCached: false,
           losslessExempt,
-          // FOR PROCESSING images are never prefetched (#1019): left out of the cache ring, or it never fills (#1034).
+          // FOR PROCESSING images are never prefetched: left out of the cache ring, or it never fills.
           notRead: forProcessing,
         };
         this.cacheStateByInstanceKey.set(instanceKey, state);
@@ -2167,7 +2167,7 @@ class StudyStore {
   }
 
   renderCacheProgressUi() {
-    // A headless store (the study warmer, #680) is not what the viewer's cache ring shows.
+    // A headless store (the study warmer) is not what the viewer's cache ring shows.
     if (this.headless) return;
     const progressRing = $("#cache-progress-ring");
     const summary = $("#cache-progress-summary");
@@ -2357,7 +2357,7 @@ class StudyStore {
       const frameBias = task.frameIndex === 0 ? 0 : 10 + task.frameIndex;
       return 100 + (imageDistance * 100) + frameBias;
     }
-    // Another pane shows this series (#370, ViewportGrid._recomputeStudyVisibility): after the lead pane's own series,
+    // Another pane shows this series (ViewportGrid._recomputeStudyVisibility): after the lead pane's own series,
     // before every series not on screen (those start at 110000). In pane order, so a protocol's panes fill left to right.
     const paneRank = entry.visibleSeries ? entry.visibleSeries.indexOf(task.seriesIndex) : -1;
     if (paneRank >= 0) {
@@ -2384,7 +2384,7 @@ class StudyStore {
 
   // True when this series will be shown from a lossless GPU texture (volume, frame stack, or a
   // multiframe instance's own stack), so lossy JPEGs only need to cover the user's surroundings
-  // until it lands (#421). Non-GPU clients render everything server-side: full prefetch.
+  // until it lands. Non-GPU clients render everything server-side: full prefetch.
   _isLosslessCovered(seriesInfo) {
     if (typeof resolveGpuRenderMode !== "function" || !resolveGpuRenderMode()) return false;
     if (typeof MprController !== "undefined" && MprController.isSeriesEligible(seriesInfo)) return true;
@@ -2410,7 +2410,7 @@ class StudyStore {
   }
 
   // A pane moved within a series (scroll / instance step): slide that series' lossy-prefetch window
-  // with it (#421) and re-sort the queue around the new position. Cheap no-op for series that
+  // with it and re-sort the queue around the new position. Cheap no-op for series that
   // aren't lossless-covered (their whole series is already queued).
   slidePrefetchWindow(studyInstanceUID, seriesIndex, imageIndex, frameIndex) {
     const entry = this.entries.get(studyInstanceUID);
@@ -2438,9 +2438,9 @@ class StudyStore {
     const alreadyLosslessCovered = !!((volumeState && volumeState.built) || (stackState && stackState.built));
 
     const images = alreadyLosslessCovered ? [] : getSeriesImageInstances(seriesInfo);
-    // Lossless-covered series: only a window around the current position (#421).
+    // Lossless-covered series: only a window around the current position.
     const win = images.length > 0 && this._isLosslessCovered(seriesInfo) ? this._prefetchWindow(entry, seriesInfo, seriesIndex, images) : null;
-    // A source holding the files (#1535): an image the pane draws from its texture is never rendered lossy ahead of time.
+    // A source holding the files: an image the pane draws from its texture is never rendered lossy ahead of time.
     const drawnFromTexture = images.length > 0 && studySourceDrawsStoredImage(this.source) && typeof resolveGpuRenderMode === "function" && resolveGpuRenderMode();
     images.forEach((instanceInfo, imageIndex) => {
       if (win && (imageIndex < win.imageFrom || imageIndex > win.imageTo)) return;
@@ -2507,7 +2507,7 @@ class StudyStore {
   initializeStudyPrefetchQueue(entry) {
     entry.seriesList.forEach((seriesInfo, seriesIndex) => {
       // FOR PROCESSING series (raw mammo projections, ~30% of a 2D/3D study) are not read: nothing is fetched for them
-      // ahead of time; a pane that opens one still loads it on demand (#1019).
+      // ahead of time; a pane that opens one still loads it on demand.
       if (typeof hpIsForProcessing === "function" && hpIsForProcessing(seriesInfo)) return;
       this.enqueueSeriesForPrefetch(entry, seriesInfo, seriesIndex);
       this.enqueueSeriesForLosslessPrefetch(entry, seriesInfo, seriesIndex);
@@ -2516,8 +2516,8 @@ class StudyStore {
     this.losslessQueue.sort((a, b) => (a.priority !== b.priority ? a.priority - b.priority : a.sequence - b.sequence));
   }
 
-  // One series only, for a prior a hanging protocol put on screen by itself (#370): nobody asked for the rest of that
-  // study, and the render limit is 500 requests/min per IP (#463). A reader's own load takes the whole study as before.
+  // One series only, for a prior a hanging protocol put on screen by itself: nobody asked for the rest of that
+  // study, and the render limit is 500 requests/min per IP. A reader's own load takes the whole study as before.
   enqueueSingleSeriesPrefetch(entry, seriesIndex) {
     const seriesInfo = entry.seriesList[seriesIndex];
     if (!seriesInfo) return;
@@ -2552,13 +2552,13 @@ class StudyStore {
   // "a failed cache write must never surface as a user-visible error" contract.
   //
   // Callers get the response as soon as it arrives - the OPFS write (cacheFn, often tens to hundreds
-  // of MB) finishes in the background (#419: the texture upload used to wait for it). The entry
+  // of MB) finishes in the background (the texture upload used to wait for it). The entry
   // stays in gpuFetchesInFlight until that write lands, so a caller arriving mid-write gets the
   // already-resolved response instead of an OPFS pre-check miss and a duplicate fetch.
   //
   // The server request fetchFn made (its id, from the socket's requestCount/lastRequestId) and the
   // series the cacheKey names are kept in gpuFetchRequests while it is on its way, so leaving that
-  // series cancels it (#863, _preemptIfScreenChanged); a shared fetch is cancelled for every caller,
+  // series cancels it (_preemptIfScreenChanged); a shared fetch is cancelled for every caller,
   // which only happens once none of them shows the series.
   dedupedGpuFetch(cacheKey, fetchFn, cacheFn) {
     const existing = this.gpuFetchesInFlight.get(cacheKey);
@@ -2684,7 +2684,7 @@ class StudyStore {
   }
 
   // The server will never build this series' shared stack: a STACK_UNSUPPORTED_CODES refusal, or
-  // GPU_VOLUME_TOO_LARGE (#1019: a MAMMOMAT tomosynthesis series of 70-100 full-field slices is over
+  // GPU_VOLUME_TOO_LARGE (a MAMMOMAT tomosynthesis series of 70-100 full-field slices is over
   // study-service.js's MAX_FRAME_STACK_BYTES). Never asked for again (losslessUnavailableKeys, and
   // stackEligible = false so panes go straight to single frames), and every image is queued as its
   // own lossless texture instead. Shared by the background queue and ViewportController.
@@ -2697,7 +2697,7 @@ class StudyStore {
   }
 
   // Fallback tasks are pushed while a loop may already be running (runLosslessQueue only sorts
-  // when it starts), so they are sorted in here: images nearest the current selection first (#1019).
+  // when it starts), so they are sorted in here: images nearest the current selection first.
   _sortLosslessQueue() {
     for (const task of this.losslessQueue) task.priority = this.getPriorityForTask(task);
     this.losslessQueue.sort((a, b) => (a.priority !== b.priority ? a.priority - b.priority : a.sequence - b.sequence));
@@ -2793,7 +2793,7 @@ class StudyStore {
   }
 
   // True (and the series marked per-image, as markStackUnsupported does) when the series' shared
-  // stack is over this workstation's limit (#1019) - checked again at request time, since the limit
+  // stack is over this workstation's limit - checked again at request time, since the limit
   // can drop after a GPU out-of-memory (lowerGpuMaxStackBytes) after buildSeriesEntry decided.
   markSeriesStackUnavailableIfOversized(entry, seriesInfo) {
     if (!entry || !seriesInfo || seriesInfo.stackEligible === false) return false;
@@ -2802,7 +2802,7 @@ class StudyStore {
     const raw = findInstanceMetadataInStudy(entry.metadata, images[0].seriesInstanceUID, images[0].sopInstanceUID);
     const isColor = typeof vcIsColorImage === "function" ? !!vcIsColorImage(raw) : false;
     if (!raw || !frameStackExceedsLimit(raw.Rows, raw.Columns, images.length, isColor)) return false;
-    // In slabs (#865), no limit applies.
+    // In slabs, no limit applies.
     if (planFrameStackSlabs(raw.Rows, raw.Columns, images.length, isColor)) return false;
     this.losslessUnavailableKeys.add(getGpuStackCacheKey("series", entry.studyInstanceUID, seriesInfo.id, null));
     this.markStackUnsupported(seriesInfo);
@@ -2811,18 +2811,18 @@ class StudyStore {
 
   // True (and the instance's stack key recorded in losslessUnavailableKeys, which the pane's
   // instance branch checks) when a multiframe instance's own stack is over this workstation's limit
-  // (#1019): it goes per frame from the start instead of asking the server for a stack it refuses.
+  //: it goes per frame from the start instead of asking the server for a stack it refuses.
   markInstanceStackUnavailableIfOversized(entry, instanceInfo) {
     const frameCount = getFrameCountForInstance(instanceInfo);
     if (frameCount <= 1) return false;
     const raw = findInstanceMetadataInStudy(entry.metadata, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID);
     if (!instanceFrameStackExceedsLimit(raw, frameCount)) return false;
-    if (this.frameStackSlabPlan(entry, "instance", instanceInfo, null)) return false; // in slabs (#865)
+    if (this.frameStackSlabPlan(entry, "instance", instanceInfo, null)) return false; // in slabs
     this.losslessUnavailableKeys.add(getGpuStackCacheKey("instance", entry.studyInstanceUID, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID));
     return true;
   }
 
-  // The slab plan (#865, planFrameStackSlabs) of a multiframe instance's own stack ("instance") or a
+  // The slab plan (planFrameStackSlabs) of a multiframe instance's own stack ("instance") or a
   // multi-image series' stack ("series"), or null: asked for whole, or not a stack at all.
   frameStackSlabPlan(entry, kind, instanceInfo, seriesInfo) {
     if (!entry || !stackSlabSettings()) return null;
@@ -2863,7 +2863,7 @@ class StudyStore {
     return { ...base, frameStart: range.start, frameCount: range.count, maxStackBytes: gpuMaxStackBytes(), ...(priority ? { priority } : {}) };
   }
 
-  // Slab `index` of a slab stack (#865) -> {texture, dataBytes} (uncompressed, decoded as every
+  // Slab `index` of a slab stack -> {texture, dataBytes} (uncompressed, decoded as every
   // stack is before it is cached): from the browser cache, else from render-server (deduped with the
   // queue and other panes, written to the cache). null with cacheOnly when it isn't cached.
   async fetchStackSlab(entry, kind, instanceInfo, seriesInfo, plan, index, { priority = null, cacheOnly = false } = {}) {
@@ -2887,7 +2887,7 @@ class StudyStore {
     return response;
   }
 
-  // A slab stack's queue tasks (#865): one "stack-slab" task per slab, in layer order (the panes ask
+  // A slab stack's queue tasks: one "stack-slab" task per slab, in layer order (the panes ask
   // for theirs, nearest the layer on screen, themselves), each fetched into the browser cache.
   _pushStackSlabLosslessTasks(entry, seriesInfo, seriesIndex, imageIndex, kind, instanceInfo, plan) {
     const baseKey = this._stackSlabBaseKey(entry, kind, instanceInfo, seriesInfo);
@@ -2919,7 +2919,7 @@ class StudyStore {
     this._markStackSlabCached(task, plan);
   }
 
-  // Cache progress for a slab stack (#865): the instance (or the series' stack cell) counts as cached
+  // Cache progress for a slab stack: the instance (or the series' stack cell) counts as cached
   // once every slab is. Lossy frames are kept: a windowed stack shows them for layers not on the GPU.
   _markStackSlabCached(task, plan) {
     let seen = this.stackSlabProgress.get(task.stackCacheKey);
@@ -2934,7 +2934,7 @@ class StudyStore {
     else this.setSeriesStackBuilt(task.seriesInfo, null);
   }
 
-  // A slab stack that can never be put together (#865: a slab refused for good, or one whose layers
+  // A slab stack that can never be put together (a slab refused for good, or one whose layers
   // don't fit the stack): the stack goes per frame / per image as an oversized stack did before.
   _markSlabStackUnavailable(entry, kind, instanceInfo, seriesInfo, seriesIndex, imageIndex) {
     if (!entry) return;
@@ -2952,7 +2952,7 @@ class StudyStore {
   }
 
   // Server work-scheduler class for a background lossless task (render-server ws/work-scheduler.js):
-  // a series some pane is showing - any pane, a prior's too (#863) - gets "texture", ahead of lossy
+  // a series some pane is showing - any pane, a prior's too - gets "texture", ahead of lossy
   // prefetch, since its one texture supersedes every lossy frame of it; everything else
   // "background", after all other work.
   _losslessPriority(task) {
@@ -2973,7 +2973,7 @@ class StudyStore {
   // doc for why marking every image in a series would misleadingly imply N independent fetches
   // instead of one shared one).
   async _runLosslessVolumeTask(task) {
-    // Whether it is cached, not its bytes (#1079): getEntry read the whole file (300-800 MB for a DBT stack) only to
+    // Whether it is cached, not its bytes: getEntry read the whole file (300-800 MB for a DBT stack) only to
     // throw it away, for every cached texture of the study at open, while the panes read theirs.
     const cached = await losslessTextureCached(task.cacheKey);
     if (cached) {
@@ -3002,7 +3002,7 @@ class StudyStore {
   // texture array), or the one covered instance for "stack-instance" (already 1:1, no shared-
   // asset ambiguity) - see stackState's own doc.
   async _runLosslessStackTask(task) {
-    // Queued before this page's limit dropped (a GPU out-of-memory, #1019): per-image / per-frame now.
+    // Queued before this page's limit dropped (a GPU out-of-memory): per-image / per-frame now.
     if (task.type === "stack-series" && this.markSeriesStackUnavailableIfOversized(task.studyEntry, task.seriesInfo)) {
       this.markSeriesStackUnavailable(task.studyEntry, task.seriesInfo, task.seriesIndex);
       return;
@@ -3011,7 +3011,7 @@ class StudyStore {
       this._enqueuePerFrameLosslessFallbackForInstance(task.studyEntry, task.seriesInfo, task.seriesIndex, task.imageIndex, task.instanceInfo);
       return;
     }
-    // Queued before the server offered slabs (#865, a reconnect): in slabs now.
+    // Queued before the server offered slabs (a reconnect): in slabs now.
     const stackKind = task.type === "stack-instance" ? "instance" : "series";
     const slabPlan = this.frameStackSlabPlan(task.studyEntry, stackKind, task.instanceInfo, task.seriesInfo);
     if (slabPlan) {
@@ -3019,7 +3019,7 @@ class StudyStore {
       this._sortLosslessQueue();
       return;
     }
-    // Whether it is cached, not its bytes (#1079): getEntry read the whole file (300-800 MB for a DBT stack) only to
+    // Whether it is cached, not its bytes: getEntry read the whole file (300-800 MB for a DBT stack) only to
     // throw it away, for every cached texture of the study at open, while the panes read theirs.
     const cached = await losslessTextureCached(task.cacheKey);
     if (!cached) {
@@ -3030,7 +3030,7 @@ class StudyStore {
             seriesInstanceUID: task.seriesInfo.seriesInstanceUID,
             sopInstanceUIDs: getSeriesImageInstances(task.seriesInfo).map((image) => image.sopInstanceUID),
             priority: this._losslessPriority(task),
-            // This workstation's limit (#1019); an older render-server ignores it and keeps 768 MiB.
+            // This workstation's limit; an older render-server ignores it and keeps 768 MiB.
             maxStackBytes: gpuMaxStackBytes(),
           };
       await this.dedupedGpuFetch(
@@ -3053,7 +3053,7 @@ class StudyStore {
     // instance's task; the per-frame fallback (_enqueuePerFrameLosslessFallbackForInstance) sets
     // it explicitly per frame of a multiframe instance.
     const frameIndex = task.frameIndex || 0;
-    // Whether it is cached, not its bytes (#1079): getEntry read the whole file (300-800 MB for a DBT stack) only to
+    // Whether it is cached, not its bytes: getEntry read the whole file (300-800 MB for a DBT stack) only to
     // throw it away, for every cached texture of the study at open, while the panes read theirs.
     const cached = await losslessTextureCached(task.cacheKey);
     if (!cached) {
@@ -3093,13 +3093,13 @@ class StudyStore {
       // this tracking existed; this only skips re-enqueueing work that's ALREADY confirmed done.
       this.losslessDoneKeys.add(task.cacheKey);
     } catch (error) {
-      // Cancelled (#863: preempted when the reader left its series, or its connection went): not
+      // Cancelled (preempted when the reader left its series, or its connection went): not
       // a failure. Back in the queue once its lane lets go of it (_runLosslessLaneTask).
       if (error && error.code === "CANCELLED") {
         task.requeue = true;
         return;
       }
-      // A slab refused for good (#865: over the slab limit, outside the stack, a frame stack the
+      // A slab refused for good (over the slab limit, outside the stack, a frame stack the
       // server can't pack) or one whose layers don't fit the stack: the stack goes per frame / image.
       if (task.type === "stack-slab" && error && (SLAB_STACK_PERMANENT_CODES.has(error.code) || STACK_UNSUPPORTED_CODES.has(error.code))) {
         this._markSlabStackUnavailable(task.studyEntry, task.stackKind, task.instanceInfo, task.seriesInfo, task.seriesIndex, task.imageIndex);
@@ -3118,7 +3118,7 @@ class StudyStore {
       // same stack fetch on every future enqueueSeriesForLosslessPrefetch call would just fail
       // the same way forever. Recorded as unavailable (see losslessUnavailableKeys's own doc) and
       // each image gets its own independent fallback task instead of being stuck permanently.
-      // GPU_VOLUME_TOO_LARGE on a series stack (#1019, an oversized tomosynthesis series) is just as
+      // GPU_VOLUME_TOO_LARGE on a series stack (an oversized tomosynthesis series) is just as
       // permanent and gets the same per-image fallback.
       if (error && (STACK_UNSUPPORTED_CODES.has(error.code) || error.code === "GPU_VOLUME_TOO_LARGE") && task.type === "stack-series") {
         this.markSeriesStackUnavailable(task.studyEntry, task.seriesInfo, task.seriesIndex);
@@ -3201,7 +3201,7 @@ class StudyStore {
     this._sortLosslessQueue();
   }
 
-  // ---- Lossless lanes (#863) ----
+  // ---- Lossless lanes ----
   // One lane per series on screen - every pane's, a prior's too; two panes on one series share it -
   // takes only that series' tasks, so a clicked series never waits behind another series' volume.
   // One background lane takes the rest: the lead study's next series as soon as nothing on screen
@@ -3247,7 +3247,7 @@ class StudyStore {
   }
 
   // The series the reader most likely opens next: in the lead study, the first image series after
-  // its selection that is off screen and read (not FOR PROCESSING, #1019) - else the nearest such one
+  // its selection that is off screen and read (not FOR PROCESSING) - else the nearest such one
   // before it. Fixed by the selection, not by what is left to fetch, so once it is in nothing else
   // counts as next. null when there is none.
   _nextLosslessSeriesKey(onScreen) {
@@ -3568,7 +3568,7 @@ class StudyStore {
       this.markInstanceFrameCached(instanceInfo, task.frameIndex);
       return;
     }
-    // Same for a lossless texture already in the browser cache (the worklist warmer stores lossless only, #861): the
+    // Same for a lossless texture already in the browser cache (the worklist warmer stores lossless only): the
     // pane draws from it, so a lossy JPEG would be a server render for nothing.
     if (task.windowCenter == null && this._losslessCachedForImage(task, seriesInfo)) {
       this.markInstanceFrameCached(instanceInfo, task.frameIndex);
@@ -3598,7 +3598,7 @@ class StudyStore {
           imageSrc, mimeType: cachedFrame.mimeType,
           windowCenter: cachedFrame.windowCenter || null, windowWidth: cachedFrame.windowWidth || null,
           overlays: cachedFrame.overlays, selectedOverlayIndex: cachedFrame.selectedOverlayIndex,
-          // Read from the browser cache, not fetched: a pane painting it is a local-warm image (viewer metrics, #868).
+          // Read from the browser cache, not fetched: a pane painting it is a local-warm image (viewer metrics).
           origin: "opfs",
         };
         this.markInstanceFrameCached(instanceInfo, task.frameIndex);
@@ -3674,7 +3674,7 @@ class StudyStore {
   }
 
   // Nothing queued or running in either queue and no texture fetch in flight - the viewer's study
-  // warmer (#680) waits for this before warming another study on the same socket.
+  // warmer waits for this before warming another study on the same socket.
   isIdle() {
     return this.queue.length === 0 && !this.loopActive && this.inFlightKeys.size === 0
       && this.losslessQueue.length === 0 && this.losslessLanes.size === 0 && this.losslessInFlightKeys.size === 0

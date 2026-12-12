@@ -1,6 +1,6 @@
 /**
  * pane-link-geometry.js - pure (no DOM mutation besides reading an SVG's current CTM, no
- * instance state) coordinate-conversion helpers for cross-pane linking (issue #369): screen
+ * instance state) coordinate-conversion helpers for cross-pane linking: screen
  * click <-> patient (LPS mm) point, patient point <-> a pane's own displayed-plane pixel
  * coordinates, and plane/plane reference-line intersection.
  *
@@ -18,19 +18,19 @@
  * plgPatientPointFromPixel/plgPixelFromPatientPoint, the only two places that distinction
  * matters.
  *
- * Which pairs of panes may use that geometry at all (#1109: not across mammography views, or
+ * Which pairs of panes may use that geometry at all (not across mammography views, or
  * other panes without a shared frame of reference) is plgPanesComparable, at the end. Across two
- * frames of reference (a prior study, a re-landmarked series) it is never the identity (#1358): only
+ * frames of reference (a prior study, a re-landmarked series) it is never the identity: only
  * a transform the frame graph knows (frame-registry.js) links them, and plgPanesComparable hands it
  * to the caller as `matrix` (source pane's frame -> target pane's frame), so every consumer converts
  * a point (frApplyPoint) or a basis (plgTransformBasis) at that one boundary.
  *
  * Enhanced multi-frame objects (one instance, N frames) keep their geometry per frame in the
  * functional groups: plgFrameGeometry reads it (per frame, else shared, else top level), the basis is
- * the displayed frame's, and nearest-by-position picks an instance AND a frame (#1363).
+ * the displayed frame's, and nearest-by-position picks an instance AND a frame.
  */
 
-// ---- Per-frame geometry (#1363) ----
+// ---- Per-frame geometry ----
 
 function plgFgItem(value, index = 0) {
   const list = Array.isArray(value) ? value : value && Array.isArray(value.Value) ? value.Value : null;
@@ -90,7 +90,7 @@ function plgTransformBasis(basis, matrix) {
 function plgResolvePaneBasis(controller) {
   if (controller.mprController && controller.mprController.active) {
     const mpr = controller.mprController;
-    // A 3D pane (#1073) shows no plane: it takes no part in linking, the crosshair or the probe.
+    // A 3D pane shows no plane: it takes no part in linking, the crosshair or the probe.
     if (mpr.currentView === "3d") return null;
     if (!mpr.origin || !mpr.rowDir || !mpr.colDir || !(mpr.spacingMm > 0)) return null;
     const viewport = controller.getViewportSize();
@@ -112,7 +112,7 @@ function plgResolvePaneBasis(controller) {
   if (!selected) return null;
   const metadata = controller.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
   if (!metadata) return null;
-  // The displayed frame of an enhanced multi-frame object (#1363), else the instance itself.
+  // The displayed frame of an enhanced multi-frame object, else the instance itself.
   const frameIndex = plgFrameCount(metadata) > 1 ? Math.max(0, Number(controller.selectedFrameIndex) || 0) : 0;
   const geometry = plgFrameGeometry(metadata, frameIndex);
   const iop = geometry.iop;
@@ -186,7 +186,7 @@ function plgSyncOverlayViewBox(controller, basis) {
 // pan/zoom/rotate/flip for any angle, matching whatever CSS transform applyViewerImageState most
 // recently applied, with no hand-rolled trig. Returns null if this pane has nothing displayed with
 // resolvable geometry. Used both for cross-pane linking (screen click -> patient point, below) and
-// for the pixel/voxel value probe (issue #365, js/viewer/pixel-probe.js) which needs the local
+// for the pixel/voxel value probe (js/viewer/pixel-probe.js) which needs the local
 // pixel itself, not a patient-space point.
 function plgScreenPointToPixel(controller, clientX, clientY) {
   const basis = plgResolvePaneBasis(controller);
@@ -248,7 +248,7 @@ function plgNearestInstanceByPosition(controller, patientPoint) {
   const geometry = images.length > 1 && controller.mprController ? controller.mprController.checkGeometry(controller.selectedSeries) : null;
   const sharedNormal = geometry ? mprNormalize(mprCross(geometry.rowDir, geometry.colDir)) : null;
 
-  // Every candidate slice: each image instance, and each frame of an enhanced multi-frame one (#1363).
+  // Every candidate slice: each image instance, and each frame of an enhanced multi-frame one.
   let bestIndex = -1;
   let bestFrame = 0;
   let bestDistanceMm = Infinity;
@@ -279,7 +279,7 @@ function plgNearestInstanceByPosition(controller, patientPoint) {
   });
 
   if (bestIndex < 0) return null;
-  // Outside the stack by more than one slice step (#1358: a registered prior that does not cover the
+  // Outside the stack by more than one slice step (a registered prior that does not cover the
   // point): the caller leaves the pane where it is instead of pinning it to the end slice.
   let outside = false;
   if (depths.length > 1 && normalUsed) {
@@ -371,12 +371,12 @@ function plgComputeReferenceGeometryForTarget(sourceBasis, targetBasis) {
   return { type: "line", x1: clipped.x1, y1: clipped.y1, x2: clipped.x2, y2: clipped.y2 };
 }
 
-// ---- Which panes may be linked by patient-space position (#1109) ----
+// ---- Which panes may be linked by patient-space position ----
 
 // Patient-space geometry (reference lines, rings, the crosshair point, position-based scroll and
 // pan recentering) only means "the same anatomy" between panes that share a coordinate system:
 // the same FrameOfReferenceUID (or series), or two frames the frame graph has a transform between
-// (#1358: a registration - DICOM REG, stored, manual, rigid, captured or the automatic estimate).
+// (a registration - DICOM REG, stored, manual, rigid, captured or the automatic estimate).
 // Raw scanner coordinates of two different frames are NOT comparable (table position, landmark and
 // patient positioning differ), so a current-vs-prior pair without a transform links by relative
 // stack position and draws nothing until it is registered, unless the reader chose "Use scanner
@@ -432,7 +432,7 @@ function plgPaneLinkDescriptor(controller) {
     laterality: (plgText(metadata.ImageLaterality) || plgText(metadata.Laterality)
       || plgText(frameAnatomy && frameAnatomy.FrameLaterality)).toUpperCase() || null,
     viewPosition: (plgText(metadata.ViewPosition) || (viewCode ? `code:${plgText(viewCode.CodeValue)}` : "")).toUpperCase() || null,
-    // A scout/localizer (#1365): a projection with no depth, never a linked scroll source nor a registration input.
+    // A scout/localizer: a projection with no depth, never a linked scroll source nor a registration input.
     isScout: imageType.split("\\").includes("LOCALIZER") || PLG_LOCALIZER_DESCRIPTION.test(description),
   };
   descriptor.isBreast = plgIsBreastImage(descriptor);
@@ -472,7 +472,7 @@ function plgPanesComparable(a, b, registry = null) {
   const registrable = PLG_CROSS_SECTIONAL_MODALITIES.has(a.modality) && PLG_CROSS_SECTIONAL_MODALITIES.has(b.modality)
     && !!frFrameKey(a) && !!frFrameKey(b);
   if (registrable && registry) {
-    // The reader's explicit choice: raw scanner coordinates across studies, as before #1358.
+    // The reader's explicit choice: raw scanner coordinates across studies, as before .
     if (registry.useScannerCoordinates && differentStudy) return { mode: "position", reason: "scanner", matrix: identity };
     const found = registry.transform(frFrameKey(a), frFrameKey(b));
     if (found) return { mode: "position", reason: "registered", matrix: found.matrix, edges: found.edges };
@@ -482,7 +482,7 @@ function plgPanesComparable(a, b, registry = null) {
   return { mode: "fraction", reason: "frame-of-reference" };
 }
 
-// ---- The crosshair point (#1109) ----
+// ---- The crosshair point ----
 
 // `patientPoint` moved along this pane's normal onto its displayed plane: the in-plane position is
 // kept, the depth becomes this pane's - what scrolling a pane does to the crosshair point.
@@ -507,7 +507,7 @@ function plgCrosshairMarkerForTarget(patientPoint, targetBasis) {
   };
 }
 
-// Node (test/fusion.test.js, through fusion.js's drop rules, #1468): the per-frame geometry readers. study-store.js's
+// Node (test/fusion.test.js, through fusion.js's drop rules): the per-frame geometry readers. study-store.js's
 // splitDicomMultiValue is a browser global they call.
 if (typeof module !== "undefined" && module.exports) {
   if (typeof splitDicomMultiValue !== "function") globalThis.splitDicomMultiValue = require("./study-store.js").splitDicomMultiValue;

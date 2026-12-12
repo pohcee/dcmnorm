@@ -3,7 +3,7 @@
  * Apache-2.0), page by page onto canvases in the pane's own scrolling box.
  *
  * Why not the browser's PDF viewer in an iframe (what the pane used before): that viewer takes every mouse event over
- * it, so a pane showing a PDF could not be maximized or restored by a double-click (#1002), its right-click menu was
+ * it, so a pane showing a PDF could not be maximized or restored by a double-click, its right-click menu was
  * the browser's, and the wheel never reached the viewer. Drawn here, every event is the pane's: double-click and the
  * context menu act on the pane, the wheel and the scrollbar scroll the pages. Pages fit the pane's width, are drawn
  * only near the visible part (an IntersectionObserver on the box) and are let go again further away, so a long PDF
@@ -14,8 +14,8 @@
  * loads it. Fonts go into the pane's document (ownerDocument), which matters for a pane on a secondary screen
  * (viewer-surface.html): a FontFace added to the main window's document is not usable by a canvas in another window.
  *
- * Usage: const view = new SBPdfDocument.PdfView({ container, doc, win }); await view.open(bytes); view.relayout();
- * view.close() - and open() again for the next PDF. Pure helpers (pageCssSize, renderScale) are exported for tests.
+ * Usage: const view = new SBPdfDocument.PdfView({ container, doc, win }); await view.open(bytes); view.relayout;
+ * view.close - and open again for the next PDF. Pure helpers (pageCssSize, renderScale) are exported for tests.
  */
 (function (root) {
   "use strict";
@@ -34,7 +34,7 @@
     : null;
 
   var libraryPromise = null;
-  // The patient disc viewer (#1515) runs from file://, where an ES module can't be imported: its bundle sets
+  // The patient disc viewer runs from file://, where an ES module can't be imported: its bundle sets
   // root.SB_PDFJS_LOADER (js/viewer/local/disc-entry.js), which loads its classic-script copy of pdf.js with the worker in
   // a blob worker, and resolves with the library. pdf.js then has no URL for its standard fonts, wasm or ICC profiles
   // (a PDF that needs them draws with the browser's fallbacks).

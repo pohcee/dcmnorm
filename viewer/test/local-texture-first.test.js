@@ -1,5 +1,5 @@
 "use strict";
-// Run: node --test src/web/sb-website/test/*.test.js   #1535: a source holding the study's files (the local viewer's
+// Run: node --test src/web/sb-website/test/*.test.js   a source holding the study's files (the local viewer's
 // WasmSource, capability `textureFirst`) has each stored image drawn from its texture as the first and only paint - no
 // lossy studies.render first, no settle upgrade after, no lossy prefetch; the render action only where the texture
 // can't be drawn. Any other source (the cloud's) keeps the lossy-first strategy unchanged.

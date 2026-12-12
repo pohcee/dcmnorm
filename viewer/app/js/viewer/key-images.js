@@ -1,28 +1,28 @@
 /**
- * Key images (#371, docs/diagnostic-reporting.md 11.4 and section 22; #881): radiologists and technologists mark images (or
+ * Key images (docs/diagnostic-reporting.md 11.4 and section 22): radiologists and technologists mark images (or
  * single frames of a multi-frame image) of the study; every change hands the list to the save hook,
  * SBHooks.onKeyImagesChanged(list) (js/viewer/hooks.js; a no-op until a host or a later phase wires a sink), which may store
  * them in the study as a DICOM Key Object Selection (KOS).
  *
  *   - Mark: the star on the pane's HUD (top right, on an image), the K key (active pane, current image/frame), or
  *     right-click a series thumbnail -> "Add to key images" (that series' first image). Marking again unmarks.
- *   - Key images section (#1014): #key-images-strip in the sidebar's Findings tab (js/viewer/findings-panel.js owns the tab,
+ *   - Key images section: #key-images-strip in the sidebar's Findings tab (js/viewer/findings-panel.js owns the tab,
  *     this module the section) lists them as a 2-column grid; click a tile to show it (same view as when it was marked), x to
  *     remove it, the header's ... menu to clear them. A tile in the study carries a tick, one not stored yet a dot. A tile
  *     shows the pane's capture taken when it was marked; restored ones (reload, other workstation) show their series'
  *     thumbnail from the series panel until opened (then captured), else a placeholder. Removing a stored one takes it out
  *     of the study's newest note at the next save (a superseding KOS); the older KOS stays in the archive, hidden.
  *     Every redraw dispatches "sb:findings-changed" on document (the tab's count).
- *   - Note title (#886): one title for the whole note, Of Interest unless the reader picks another CID 7010 title in the
+ *   - Note title: one title for the whole note, Of Interest unless the reader picks another CID 7010 title in the
  *     header's chip (shown while there is a key image). It autosaves with the working set; the next save writes a superseding KOS.
  *   - Needs the `study.key_images` permission (hasPerm); independent of built-in reporting.
  *
  * Global `KeyImages` (classic script, needs utils.js hasPerm and view-state.js SBViewState in the browser):
  *   KeyImages.init({config, studyUid, grid, studyStore}) -> boolean (false: no permission, nothing shown)
- *   KeyImages.toggleActive() -> boolean          the K hotkey: (un)marks the active pane's image/frame
+ *   KeyImages.toggleActive -> boolean          the K hotkey: (un)marks the active pane's image/frame
  *   KeyImages.list(studyUid?) -> ref[]           the marked ones as SBR-1 references
- *   KeyImages.items() / setItems(list) / addItems(list) / setStored({"sop:frame": kosSop})   for a save sink
- *   KeyImages.title() / setTitle({value, scheme, meaning} | null)   for a save sink (null until it has answered: no dropdown)
+ *   KeyImages.items / setItems(list) / addItems(list) / setStored({"sop:frame": kosSop})   for a save sink
+ *   KeyImages.title / setTitle({value, scheme, meaning} | null)   for a save sink (null until it has answered: no dropdown)
  *   KeyImages.on(cb) -> unsubscribe              cb("add" | "remove", ref)
  * Pure helpers (node tests): createItemStore({onChange?}), refKey, shortLabel, noteTitle, KOS_TITLES.
  */
@@ -129,7 +129,7 @@
   const esc = (s) =>
     String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-  // The Key images section of the sidebar's Findings tab (#1014, js/viewer/findings-panel.js), the HUD star and the menus.
+  // The Key images section of the sidebar's Findings tab (js/viewer/findings-panel.js), the HUD star and the menus.
   const STYLE = `
     .key-images-strip { flex: 0 0 auto; padding: 6px 8px 8px; font-size: 12px; }
     .key-images-strip[hidden] { display: none; }

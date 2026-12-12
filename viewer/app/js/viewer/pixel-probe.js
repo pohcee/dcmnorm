@@ -1,5 +1,5 @@
 /**
- * pixel-probe.js - hover pixel/voxel value probe (issue #365). Resolves the screen point under
+ * pixel-probe.js - hover pixel/voxel value probe. Resolves the screen point under
  * the cursor to a raw GPU-texture sample (GpuVolumeRenderer's readFrameValue/readStackValue/
  * readVolumeValue - see that file's own doc on why this is a single-texel readback rather than a
  * retained CPU-side samples array), converts it to a physical value via rescale slope/intercept -
@@ -10,7 +10,7 @@
  * client at all (see ViewportController._resolveGpuProbeSource's own doc), so there is nothing to
  * probe there.
  *
- * PET (#368): SUVbw when the instance's own DICOM (study metadata) has weight, dose, half-life and
+ * PET: SUVbw when the instance's own DICOM (study metadata) has weight, dose, half-life and
  * times (suv.js suvBodyWeightFactor), else Bq/ml when its Units say so, else the plain value.
  * pxpFormatProbeValue is the one place that decides.
  *
@@ -54,7 +54,7 @@ function pxpReadRawSampleAtScreenPoint(controller, clientX, clientY) {
   const { basis, px, py } = resolved;
 
   if (source.kind === "volume") {
-    // An MPR plane, or a 2D slice drawn from the resident volume (#368): either way a patient point.
+    // An MPR plane, or a 2D slice drawn from the resident volume: either way a patient point.
     const patientPoint = plgPatientPointFromPixel(basis, px, py);
     const voxel = pxpVoxelFromPatientPoint(source.meta, patientPoint);
     const raw = source.renderer.readVolumeValue(Math.round(voxel.x), Math.round(voxel.y), Math.round(voxel.z));
@@ -72,10 +72,10 @@ function pxpReadRawSampleAtScreenPoint(controller, clientX, clientY) {
 
 // CT: literally Hounsfield units by definition of the rescale. MR (arbitrary units) and anything
 // else: the same rescaled physical value with no unit claim attached.
-// A volume (MPR) sample is the R16F texture's stored float (#1072: volumeMeta's rescaleSlope is
+// A volume (MPR) sample is the R16F texture's stored float (volumeMeta's rescaleSlope is
 // its power-of-two valueScale, effectiveIntercept 0), exact up to |2048| and within half-float
 // rounding above (at most 1 HU up to 3071 HU) - shown as-is, rounded like every other value.
-// PT with what suv.js needs in `metadata` (#368): SUVbw, else Bq/ml when the units say so.
+// PT with what suv.js needs in `metadata`: SUVbw, else Bq/ml when the units say so.
 function pxpFormatProbeValue(rawSample, meta, modality, metadata = null) {
   const physicalValue = rawSample * meta.rescaleSlope + meta.effectiveIntercept;
   const rounded = Math.round(physicalValue);

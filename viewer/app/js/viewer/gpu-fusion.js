@@ -1,5 +1,5 @@
 /**
- * Fusion and colour maps on the GPU plane (#368): GpuVolumeRenderer.drawPlane with `params.fusion` draws through this
+ * Fusion and colour maps on the GPU plane: GpuVolumeRenderer.drawPlane with `params.fusion` draws through this
  * file's program instead of the plain MPR one (VOLUME_PLANE_FS, gpu-volume-renderer.js, unchanged). Same plane, same
  * slab, same base window as drawPlane, plus:
  *  - the base layer through a colour map (colormaps.js lookup table) instead of grayscale, when the pane has one;
@@ -10,7 +10,7 @@
  *    `transparentBelow` (PET: no uptake shows the CT).
  *
  * The overlay's volume lives in a second GpuVolumeRenderer of the pane (fusion.js PaneFusion), on the window's shared
- * WebGL2 context (#434) and in its texture registry under the series' own key, so a PET also open in another pane is not
+ * WebGL2 context and in its texture registry under the series' own key, so a PET also open in another pane is not
  * uploaded twice. Only the shared context can sample two renderers' textures in one draw: with one context per pane
  * (`?gpuShared=0`) PaneFusion offers no overlay (a colour map on the pane's own series still works).
  *

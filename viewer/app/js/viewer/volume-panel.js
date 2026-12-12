@@ -1,7 +1,7 @@
 /**
- * The MPR panel's 3D pane controls (#1075, `#vr-pane-controls` in portal/viewer.html): standard views (A/P/L/R/S/I),
+ * The MPR panel's 3D pane controls (`#vr-pane-controls` in portal/viewer.html): standard views (A/P/L/R/S/I),
  * the crop box (a cut from each patient side, js/viewer/volume-view.js) and the MPR clip plane. The state lives in the
- * active pane's MprController, changed through the pane's ViewportController methods of the same names (#1396); this file only
+ * active pane's MprController, changed through the pane's ViewportController methods of the same names; this file only
  * wires the controls (once, from ViewportGrid) and paints them from that state (from
  * ViewportController._updateMprToolControls, like the preset picker next to them).
  */
@@ -11,7 +11,7 @@ function wireVolumePanel(dispatch) {
   const $panel = $("#vr-pane-controls");
   if (!$panel.length || $panel.data("vr-wired")) return;
   $panel.data("vr-wired", true);
-  // The pane's own methods (ViewportController "MPR / 3D settings", #1396: its menu and HUD call the same), which also
+  // The pane's own methods (ViewportController "MPR / 3D settings": its menu and HUD call the same), which also
   // repaint this panel (_updateMprToolControls -> paintVolumePanel).
   const inVolume = (fn) => dispatch((c) => {
     if (!c.mprController || !c.mprController.isVolumeRendering()) return;

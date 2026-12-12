@@ -1,4 +1,4 @@
-// The local viewer's index pass (#1512, docs/local-viewer.md section 2 "Index pass"): what a set of local files holds, by
+// The local viewer's index pass (docs/local-viewer.md section 2 "Index pass"): what a set of local files holds, by
 // patient > study > series, with each instance's flat metadata (the rows render-server feeds buildStudyMetadata).
 //
 // - Candidates come from the import engine's sources (scan.js `collect`): a FileSystemDirectoryHandle, a File[] (paths from

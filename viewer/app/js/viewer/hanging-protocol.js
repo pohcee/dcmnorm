@@ -1,6 +1,6 @@
 /**
- * Hanging protocols (#370) - which protocol, which prior and which series go in which pane. Design:
- * docs/hanging-protocols.md, sections 2-4; screens, fitToStation and display rules: docs/hanging-screens.md (#1030).
+ * Hanging protocols - which protocol, which prior and which series go in which pane. Design:
+ * docs/hanging-protocols.md, sections 2-4; screens, fitToStation and display rules: docs/hanging-screens.md.
  *
  * Pure: no DOM, no globals read, nothing kept between calls. A script in the browser (plain globals, like
  * study-store.js) and a module in node (test/hanging-protocol.test.js).
@@ -111,7 +111,7 @@ const BUILTIN_PROTOCOLS = hpDeepFreeze([
       { study: "current", sameAsPane: 0 },
     ],
   },
-  // MPR + 3D (#1076): the three planes and a 3D pane of one stack; the 3D pane can clip at the plane last moved.
+  // MPR + 3D: the three planes and a 3D pane of one stack; the 3D pane can clip at the plane last moved.
   {
     id: "builtin:mpr-3d", scope: "builtin", name: "MPR + 3D", enabled: true, auto: false, match: {}, layout: "2x2", link: false,
     panes: [
@@ -121,7 +121,7 @@ const BUILTIN_PROTOCOLS = hpDeepFreeze([
       { study: "current", view: "3d" },
     ],
   },
-  // PET/CT (#368): the CT with the PET fused beside the PET alone, linked.
+  // PET/CT: the CT with the PET fused beside the PET alone, linked.
   {
     id: "builtin:petct-fusion", scope: "builtin", name: "PET/CT fusion", enabled: true, auto: false, match: { modalities: ["PT"] }, layout: "1x2", link: true,
     panes: [
@@ -152,7 +152,7 @@ const HP_MONTH_WORDS = new Set([
 const HP_FILLER_WORDS = new Set(["with", "and", "the", "for", "without"]);
 const HP_SAVED_DESCRIPTION_WORDS = 4;
 // Per screen (the largest layout, 3x3); a protocol holds at most HP_MAX_TOTAL_PANES, every screen (at most 4) full.
-// The old 14 came from WebGL alone (one context per pane, ~16 per browser process: 9 + 9 lost the 2 oldest). Since #434
+// The old 14 came from WebGL alone (one context per pane, ~16 per browser process: 9 + 9 lost the 2 oldest). Since
 // a window's panes share one context, so a station shows up to 36; with one context per pane again (?gpuShared=0, or a
 // shared context that failed to start) fitToStation is given HP_MAX_PANES_PER_PANE_CONTEXTS (hpStationPaneLimit).
 const HP_MAX_PANES = 9;
@@ -197,10 +197,10 @@ function hpPlaneFromOrientation(orientation) {
   return largest === y ? "coronal" : "sagittal";
 }
 
-// ---- classifySeries / rankDiagnosticSeries (#860) ----
+// ---- classifySeries / rankDiagnosticSeries ----
 
 // -> { diagnostic, plane }. Not diagnostic: localizers, dose reports, secondary captures, the document-only series (KOS,
-// PR, SR, PDF) and FOR PROCESSING images (raw detector data a mammo unit stores next to the FOR PRESENTATION views, #1019).
+// PR, SR, PDF) and FOR PROCESSING images (raw detector data a mammo unit stores next to the FOR PRESENTATION views).
 // A word "dose" alone is not enough on a real image stack or next to "low"/"reduced": "Low Dose Chest" is the study.
 function classifySeries(series) {
   const s = series || {};
@@ -218,7 +218,7 @@ function classifySeries(series) {
   return { diagnostic: !notDiagnostic, plane };
 }
 
-// PresentationIntentType FOR PROCESSING: not meant to be read, never hung and never warmed (#1019).
+// PresentationIntentType FOR PROCESSING: not meant to be read, never hung and never warmed.
 function hpIsForProcessing(series) {
   return hpText(series && series.presentationIntent).toUpperCase() === "FOR PROCESSING";
 }
@@ -227,7 +227,7 @@ function hpIsStack(series) {
   return !!(series && series.parallelStack) && HP_STACK_MODALITIES.has(hpText(series.modality).toUpperCase());
 }
 
-// The #860 rule. -> a NEW array of indexes into seriesList: diagnostic first (CT/MR/PT parallel stacks by image count,
+// The rule. -> a NEW array of indexes into seriesList: diagnostic first (CT/MR/PT parallel stacks by image count,
 // largest first; then the other diagnostic series in list order), then the rest in list order. Every index appears, so
 // index 0 of the result is openable whenever the list is not empty, even when nothing in the study is diagnostic.
 function rankDiagnosticSeries(seriesList) {
@@ -281,8 +281,8 @@ function hpAppliesAutomatically(protocol) {
   return protocol.enabled === true && protocol.auto === true;
 }
 
-// The order set in Config > Hanging protocols or Manage my protocols (#1088), within one scope: a stored `order` ranks
-// by it; a protocol without one (saved before #1088, its group never written since) ranks ahead of those, newest first.
+// The order set in Config > Hanging protocols or Manage my protocols, within one scope: a stored `order` ranks
+// by it; a protocol without one (saved before groups existed) ranks ahead of those, newest first.
 // shared-server/viewer/protocols.js inGroupOrder ranks the same way: keep the two in step. Built-ins have no order and
 // keep their list order (the sort is stable).
 const hpHasOrder = (protocol) => Number.isInteger(protocol.order);
@@ -298,7 +298,7 @@ const hpCompareCandidates = (a, b) => hpScopeOrder(a.protocol) - hpScopeOrder(b.
 
 // study: { modalities, bodyParts, description }. protocols: the org and personal ones; BUILTIN_PROTOCOLS are added here,
 // so the catch-all guarantees a result and the caller never concatenates. Personal, then org, then built-in; within a
-// scope the most specific match (description, then body part, then modality), then the order the list is set in (#1088).
+// scope the most specific match (description, then body part, then modality), then the order the list is set in.
 function selectProtocol(study, protocols) {
   const candidates = [...(protocols || []), ...BUILTIN_PROTOCOLS]
     .filter((protocol) => protocol && hpAppliesAutomatically(protocol))
@@ -344,7 +344,7 @@ function studySummary(entry) {
 
 // ---- Screens and fitToStation (docs/hanging-screens.md sections 3 and 4) ----
 
-// A protocol's screens: `screens`, or one screen of `layout` (every protocol stored before #1030).
+// A protocol's screens: `screens`, or one screen of `layout` (every protocol stored before screens existed).
 function protocolScreens(protocol) {
   const p = protocol || {};
   if (Array.isArray(p.screens) && p.screens.length) return p.screens.map((screen) => ({ layout: (screen && screen.layout) || p.layout || "1x1" }));
@@ -632,7 +632,7 @@ function hpPlanContext(study, label) {
   };
 }
 
-// A view pane's assignment carries its view, and a 3D pane (#1076) its preset and camera side when the protocol names them.
+// A view pane's assignment carries its view, and a 3D pane its preset and camera side when the protocol names them.
 function hpTake(ctx, index, view, pane) {
   ctx.used.add(index);
   const assignment = { study: ctx.label, studyUid: ctx.studyUid, seriesIndex: index };
@@ -755,7 +755,7 @@ function hpEffectivePanes(protocol, paneCount, priorsLast) {
 //
 // Options:
 //   priorsLast: true moves prior and pending assignments to the end of the array, after empty ones (the reading station
-//     before #1030 filled the primary window from the front and secondary screens from the back). fitToStation places
+//     before filled the primary window from the front and secondary screens from the back). fitToStation places
 //     panes by screen instead; kept for compatibility.
 //   activeSeriesIndex: the series a pane marked `active` shows (Compare to prior); without it, that pane ranks as usual.
 function planHanging({ protocol, current, prior, paneCount, priorsLast = false, activeSeriesIndex = null }) {
@@ -840,7 +840,7 @@ function planHanging({ protocol, current, prior, paneCount, priorsLast = false, 
     const display = slot.assignment && slot.assignment.matched ? paneDisplay(protocol, slot.protoIndex) : null;
     if (display) slot.assignment.display = hpCopyDisplay(display);
   }
-  // `fuse` (#368): the pane's series fused with the first diagnostic stack of that modality in the same study (it may also
+  // `fuse`: the pane's series fused with the first diagnostic stack of that modality in the same study (it may also
   // hang in another pane: fusing uses no pane). None, or only the pane's own series: the pane hangs unfused.
   for (const slot of slots) {
     const a = slot.assignment;
@@ -953,7 +953,7 @@ function buildProtocolFromPanes({ name, study, panes, layout, link, scope, scree
       const words = hpSavedDescriptionWords(series.seriesDescription, forbidden);
       if (words.length) selector.descriptions = words;
       if (entry.view === "axial" || entry.view === "coronal" || entry.view === "sagittal") selector.view = entry.view;
-      // A 3D pane (#1076): its preset, and the side it is seen from when that is a standard side other than anterior.
+      // A 3D pane: its preset, and the side it is seen from when that is a standard side other than anterior.
       if (entry.view === "3d") {
         selector.view = "3d";
         if (typeof entry.preset === "string" && /^[a-z0-9][a-z0-9-]{0,31}$/.test(entry.preset)) selector.preset = entry.preset;

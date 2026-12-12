@@ -1,4 +1,4 @@
-// The local viewer's decode workers (#1512, docs/local-viewer.md section 2 "Worker pool"): min(hardwareConcurrency - 1, 4)
+// The local viewer's decode workers (docs/local-viewer.md section 2 "Worker pool"): min(hardwareConcurrency - 1, 4)
 // workers (at least 1), each with its own dcmnorm-wasm (decode-worker.js). Jobs run in the viewer's priority order
 // (interactive first, then thumbnail, texture, prefetch, background: render-server's work-scheduler ranks, RenderSocket's
 // PRIORITY_RANK), oldest first within one. A job with an `affinity` key (a multi-frame file's id) always runs on the same

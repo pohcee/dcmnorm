@@ -1,5 +1,5 @@
 /**
- * Hanging protocols (#370): the viewer's copy of the user's own protocols. Design: docs/hanging-protocols.md, section 4.
+ * Hanging protocols: the viewer's copy of the user's own protocols. Design: docs/hanging-protocols.md, section 4.
  *
  * A protocol holds rules only (no PHI), so the list is kept in this browser's localStorage (key LOCAL_CACHE_KEY, personal
  * protocols; ids "local-..."). No request at all: Organisation protocols and an API client are not part of this
@@ -7,8 +7,8 @@
  *
  * Global `SBHangingProtocols` (classic script); module.exports for node tests.
  *   createStore({ storage? }) -> { load, refresh, list, save, update, remove, reorder, on }
- *   load() / refresh() resolve the list and never reject.
- *   reorder(scope, ids): the whole group's ids in their new order (#1088); resolves the new list.
+ *   load / refresh resolve the list and never reject.
+ *   reorder(scope, ids): the whole group's ids in their new order; resolves the new list.
  *   save/update/remove reject with an Error { status, code, message, errors?, protocol? }. errorMessage(err) -> display text.
  */
 (function (root, factory) {

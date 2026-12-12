@@ -1,5 +1,5 @@
 /**
- * Pane fusion and colour maps (#368) - one PaneFusion per ViewportController (`controller._fusion`, made on first use).
+ * Pane fusion and colour maps - one PaneFusion per ViewportController (`controller._fusion`, made on first use).
  *
  * Two independent layers on a pane's GPU plane (gpu-fusion.js draws them, through GpuVolumeRenderer.drawPlane's
  * `fusion` params, which MprController adds to every plane it draws - MPR planes and the 2D slices of a resident
@@ -10,20 +10,20 @@
  *
  * Rules:
  *  - GPU tier only (as 3D): the server-rendered tier never has the voxels. The menu says so instead of offering it.
- *  - The overlay needs the window's shared WebGL2 context (#434): its volume is a second GpuVolumeRenderer of the pane
+ *  - The overlay needs the window's shared WebGL2 context: its volume is a second GpuVolumeRenderer of the pane
  *    in that context, keyed in the shared texture registry like any volume (a PET already in another pane costs nothing).
  *  - Never an assumed identity across frames of reference: a pair registration cannot relate is refused with what to do.
  *    The transform is read again on every draw, so adjusting the registration moves the overlay at once, and losing it
- *    hides the overlay with a message. Nor over an unconfirmed one (#1385: a capture-on-link nobody aligned, a rigid
+ *    hides the overlay with a message. Nor over an unconfirmed one (a capture-on-link nobody aligned, a rigid
  *    preview): the overlay waits, hidden, with how to align; a registry change redraws, so it appears once confirmed.
- *  - Drop rules (#1468, fsnSeriesGeometry / fsnPlaneRefusal): both series need IOP + IPP on every image in one
+ *  - Drop rules (fsnSeriesGeometry / fsnPlaneRefusal): both series need IOP + IPP on every image in one
  *    orientation, a FrameOfReferenceUID, PixelSpacing, SliceThickness and evenly spaced slices, and the same plane (an
  *    oblique one within 30 degrees). The drop zone says it while the thumbnail is dragged; the menu greys such a series.
  *  - Client GPU budget: base + overlay must fit this workstation's limit (study-store.js gpuMaxStackBytes, the one GPU
  *    memory limit the viewer has). A PET that would not fit is fetched downsampled (dcmnorm scales all three axes) and
  *    kept out of OPFS and the shared registry under its full-resolution key; one that would need < 32 voxels per axis is refused.
  *
- * UI (#1395): no panel over the image. A HUD line under the registration line ("Fused: PT · 60% · Hot iron · SUVbw 0–5 ·
+ * UI: no panel over the image. A HUD line under the registration line ("Fused: PT · 60% · Hot iron · SUVbw 0–5 ·
  * ...", `.hud-fusion`, fsnHudLine; its tooltip holds the registration and every message) and a slim colour bar at the
  * right edge both open the fusion menu (ViewportContextMenu only: "fusion", PaneFusion.layerMenuState): colour map,
  * opacity, which layer W/L drags, reset window, hide/show, remove. H hides/shows, [ ] and the wheel over either step the
@@ -131,7 +131,7 @@ function fsnWindowText(low, high, scale) {
   return `${scale.unit || "window"} ${lo}–${hi}`;
 }
 
-// The pane's fusion line in the HUD (#1395, under the registration line): `{ key, rest, title, tone }` or null (no
+// The pane's fusion line in the HUD (under the registration line): `{ key, rest, title, tone }` or null (no
 // layers). `key` is what must survive truncation ("Fused: PT · 60%", or the state that hides the overlay: "not aligned",
 // "rigid preview", "registration lost", "hidden", "loading…", "failed"), `rest` the details that may be cut. `tone`:
 // "" (drawn), "warn" (the overlay is not drawn because of the registration or an error), "muted" (hidden on purpose /
@@ -189,7 +189,7 @@ function fsnTransformLabel(transform) {
   return `registered${source ? ` (${source})` : ""}${transform.provisional ? ", preview" : ""}`;
 }
 
-// What the fusion line's tooltip and the status bar say while the transform is unconfirmed (#1385) - the overlay is hidden until the reader confirms it;
+// What the fusion line's tooltip and the status bar say while the transform is unconfirmed - the overlay is hidden until the reader confirms it;
 // the registration HUD's wording. -> "" for a transform fusion can draw over.
 function fsnUnconfirmedMessage(transform) {
   if (!transform || !transform.unconfirmed) return "";
@@ -207,7 +207,7 @@ function fsnCandidateNote(transform) {
 }
 
 // -> null (eligible) or the reason an overlay cannot be this series. With `geometry` (fsnSeriesGeometry of the series)
-// its geometry rules too, and with `baseGeometry` as well the plane rule (#1468). A base whose own geometry fails is the
+// its geometry rules too, and with `baseGeometry` as well the plane rule. A base whose own geometry fails is the
 // pane's reason (PaneFusion.unavailableReason), not this series'.
 function fsnOverlayRefusal(seriesInfo, baseSeries, { geometry = null, baseGeometry = null } = {}) {
   if (!seriesInfo) return "no series";
@@ -220,7 +220,7 @@ function fsnOverlayRefusal(seriesInfo, baseSeries, { geometry = null, baseGeomet
   return null;
 }
 
-// ---- Drop rules (#1468): what both series of a fusion need, from their DICOM ----
+// ---- Drop rules: what both series of a fusion need, from their DICOM ----
 
 // Helpers of other viewer scripts, looked up when called: fusion.js loads before hanging-protocol.js; in Node
 // (test/fusion.test.js) they come from their own files.
@@ -257,7 +257,7 @@ function fsnSpacingRefusal(positions) {
 }
 
 /**
- * The geometry a series needs to take part in a fusion (#1468), as the base or the overlay:
+ * The geometry a series needs to take part in a fusion, as the base or the overlay:
  * -> { reason, plane, normal, frameOfReferenceUID } with reason null (fusable) or why not, the reader's terms. `pending`
  * (no reason) when the metadata of an image is not there yet (not cached by fsnCachedGeometry).
  * Rules: IOP + IPP on every image (frame of an enhanced multi-frame), one orientation; FrameOfReferenceUID; PixelSpacing;
@@ -303,7 +303,7 @@ function fsnCachedGeometry(seriesInfo, findMetadata) {
   return geometry;
 }
 
-// Same acquisition plane (#1468): -> null, or why not ("sagittal series on an axial pane"). Two named planes must match;
+// Same acquisition plane: -> null, or why not ("sagittal series on an axial pane"). Two named planes must match;
 // with an oblique one the slice normals must be within 30 degrees.
 function fsnPlaneRefusal(baseGeometry, overlayGeometry) {
   const b = baseGeometry || {};
@@ -326,7 +326,7 @@ class PaneFusion {
   }
 
   // -> null when this pane can take a colour map / an overlay, else why not. `overlay` also needs the shared context.
-  // `geometry: false` leaves out the base's drop rules (#1468).
+  // `geometry: false` leaves out the base's drop rules.
   static unavailableReason(controller, { overlay = false, geometry = true } = {}) {
     if (!controller || !controller.selectedSeries) return "No series in this pane";
     if (!(typeof resolveGpuRenderMode === "function" && resolveGpuRenderMode())) return "Fusion and colour maps need GPU rendering (WebGL2), which this browser or device does not offer";
@@ -334,7 +334,7 @@ class PaneFusion {
     if (!MprController.isMprAvailable(controller.selectedSeries, find)) return "Fusion and colour maps need a volume (a CT, MR or PET slice stack)";
     if (controller.mprController && controller.mprController.isVolumeRendering && controller.mprController.isVolumeRendering()) return "Not in 3D: switch the pane to a plane or the stack";
     if (overlay && !(typeof gpuSharedContextEnabled === "function" && gpuSharedContextEnabled())) return "Fusion needs the shared GPU context (?gpuShared=0 is set)";
-    // The drop rules (#1468) for the pane's own series: an overlay needs the base's geometry too (a colour map does not).
+    // The drop rules for the pane's own series: an overlay needs the base's geometry too (a colour map does not).
     if (overlay && geometry) {
       const reason = PaneFusion._baseGeometryReason(controller);
       if (reason) return `This series can't take a fusion: ${reason}`;
@@ -342,13 +342,13 @@ class PaneFusion {
     return null;
   }
 
-  // The drop rules' reason for the pane's own series (#1468), or null.
+  // The drop rules' reason for the pane's own series, or null.
   static _baseGeometryReason(controller) {
     return fsnCachedGeometry(controller.selectedSeries, (s, p) => controller.findInstanceMetadataBySop(s, p)).reason || null;
   }
 
   // -> null, or why `seriesInfo` (of `entry`) cannot be fused over this pane's series: fsnOverlayRefusal with both
-  // series' geometry (#1468). The pane's own reason (unavailableReason) is the caller's.
+  // series' geometry. The pane's own reason (unavailableReason) is the caller's.
   static overlayRefusal(controller, entry, seriesInfo) {
     const base = controller && controller.selectedSeries;
     const baseGeometry = base ? fsnCachedGeometry(base, (s, p) => controller.findInstanceMetadataBySop(s, p)) : null;
@@ -356,7 +356,7 @@ class PaneFusion {
     return fsnOverlayRefusal(seriesInfo, base, { geometry, baseGeometry });
   }
 
-  // What a dragged thumbnail would do on this pane's drop zone (#1468), while the drag is on: -> null (fuses, or not known
+  // What a dragged thumbnail would do on this pane's drop zone, while the drag is on: -> null (fuses, or not known
   // yet: its study is not loaded), or the reason it can't ("not registered" included; an unconfirmed transform is fine).
   static dropRefusal(grid, controller, drag) {
     const why = PaneFusion.unavailableReason(controller, { overlay: true, geometry: false });
@@ -375,7 +375,7 @@ class PaneFusion {
   }
 
   // Overlay candidates for `controller`: the volumes of every study on screen (the pane's study first) with their
-  // transform, and `refusal` (the menu disables them) when the drop rules refuse them (#1468: geometry, plane).
+  // transform, and `refusal` (the menu disables them) when the drop rules refuse them (geometry, plane).
   // -> [{ studyEntry, seriesIndex, seriesInfo, label, transform, refusal }]
   static candidates(grid, controller) {
     const studies = [];
@@ -386,7 +386,7 @@ class PaneFusion {
     const fusion = PaneFusion.for(controller);
     for (const entry of studies) {
       entry.seriesList.forEach((seriesInfo, seriesIndex) => {
-        // Not a volume / the pane's own series: not listed. One the drop rules refuse (#1468): listed, disabled, with why.
+        // Not a volume / the pane's own series: not listed. One the drop rules refuse: listed, disabled, with why.
         if (fsnOverlayRefusal(seriesInfo, controller.selectedSeries)) return;
         if (!MprController.isMprAvailable(seriesInfo, (s, p) => findInstanceMetadataInStudy(entry.metadata, s, p))) return;
         const refusal = PaneFusion.overlayRefusal(controller, entry, seriesInfo);
@@ -438,7 +438,7 @@ class PaneFusion {
         "Turn on Link with both series on screen to register it (pane menu > Registration), then fuse.");
     }
     this.removeOverlay({ quiet: true });
-    // Unconfirmed (#1385): the overlay loads but stays hidden until the reader aligns the pair; say how now.
+    // Unconfirmed: the overlay loads but stays hidden until the reader aligns the pair; say how now.
     const unconfirmed = fsnUnconfirmedMessage(transform);
     if (unconfirmed) this._refuse(`${getSeriesDisplayLabel(seriesInfo)}: ${unconfirmed}`);
     this._watchRegistry();
@@ -546,7 +546,7 @@ class PaneFusion {
     this._sync();
   }
 
-  // Hide / show the overlay without removing it (#1395: H, the fusion menu): it stays loaded with its settings.
+  // Hide / show the overlay without removing it (H, the fusion menu): it stays loaded with its settings.
   toggleHidden(hidden) {
     if (!this.overlay) return;
     this.overlay.hidden = hidden == null ? !this.overlay.hidden : !!hidden;
@@ -586,7 +586,7 @@ class PaneFusion {
     let overlay = null;
     if (ov && ov.state === "ready" && ov.renderer && ov.window) {
       const transform = this._transformFor(ov.studyEntry, ov.seriesInfo);
-      // The fusion line's state and tooltip follow the transform too (#1390: an adjustment kept with Enter goes from
+      // The fusion line's state and tooltip follow the transform too (an adjustment kept with Enter goes from
       // "registered (manual), preview" to "registered (manual)" with no message change).
       const regLabel = fsnTransformLabel(transform);
       if (ov.regLabel !== regLabel) { ov.regLabel = regLabel; this._scheduleHud(); }
@@ -597,7 +597,7 @@ class PaneFusion {
           this._scheduleHud();
         }
       } else if (transform.unconfirmed) {
-        // Never over a pair nobody confirmed (#1385, #1374: a capture-on-link can be centimetres off).
+        // Never over a pair nobody confirmed (a capture-on-link can be centimetres off).
         const note = fsnUnconfirmedMessage(transform);
         if (ov.message !== note) { ov.message = note; this._scheduleHud(); }
       } else {
@@ -754,7 +754,7 @@ class PaneFusion {
     return relation.mode === "position" && relation.matrix ? { matrix: relation.matrix, inverse: frInvert(relation.matrix), reason: relation.reason, sources: [], provisional: false, unconfirmed: false, unconfirmedKind: null } : null;
   }
 
-  // The registration can change under an overlay (#1385: the reader aligns an unconfirmed pair, accepts a rigid preview,
+  // The registration can change under an overlay (the reader aligns an unconfirmed pair, accepts a rigid preview,
   // a stored record or DICOM REG arrives): draw again, once a frame, so the overlay appears / follows without re-fusing.
   _watchRegistry() {
     this._unwatchRegistry();
@@ -827,7 +827,7 @@ class PaneFusion {
     return { items };
   }
 
-  // The fusion line's (and colour bar's) own menu (#1395, ViewportContextMenu only: "fusion"): the layer's controls the
+  // The fusion line's (and colour bar's) own menu (ViewportContextMenu only: "fusion"): the layer's controls the
   // old floating panel had. -> { items } in menuState's shape, `items` on an entry = a submenu; null without layers.
   static layerMenuState(controller) {
     const fusion = controller && controller._fusion;
@@ -908,7 +908,7 @@ class PaneFusion {
   }
 
   // ---- drop zone: a thumbnail dropped on the lower part of a pane fuses instead of replacing ----
-  // While the drag is on (#1468), the zone already says whether the dragged series can fuse here (series-panel.js's
+  // While the drag is on, the zone already says whether the dragged series can fuse here (series-panel.js's
   // currentThumbnailDrag, as dragenter cannot read the drag's data): refused, it reads "Can't fuse: <why>", takes no
   // drop (no preventDefault: the browser shows no-drop) and a drop on it anyway does nothing (not the grid's replace).
 
@@ -973,7 +973,7 @@ class PaneFusion {
     });
   }
 
-  // ---- HUD line + colour bar (in the pane, its own document; #1395) ----
+  // ---- HUD line + colour bar (in the pane, its own document) ----
 
   _scheduleHud() {
     if (this._hudPending) return;

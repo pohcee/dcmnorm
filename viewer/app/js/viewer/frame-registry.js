@@ -1,7 +1,7 @@
 /**
- * frame-registry.js - the frame graph (#1358, story "current/prior registration"): 4x4 transforms between DICOM frames
+ * frame-registry.js - the frame graph (story "current/prior registration"): 4x4 transforms between DICOM frames
  * of reference, so every linked consumer (scroll by position, reference lines, crosshair, zoom/pan recentre, MPR depth
- * and "Match plane", later fusion #368) converts a patient-space point or plane from one pane's frame into another's at
+ * and "Match plane", later fusion) converts a patient-space point or plane from one pane's frame into another's at
  * one place (pane-link-controller.js, through plgPanesComparable's `matrix`). Pure: no DOM, no requests.
  *
  * Conventions (the DICOM Spatial Registration convention, and dcmnorm's):

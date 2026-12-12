@@ -1,4 +1,4 @@
-// The local viewer's decode worker (#1512, docs/local-viewer.md section 2 "Worker pool"): a module worker with its own
+// The local viewer's decode worker (docs/local-viewer.md section 2 "Worker pool"): a module worker with its own
 // dcmnorm-wasm, started by wasm-source.js through decode-pool.js. It runs dcmnorm over local files and nothing else: which
 // instance, which tier, which window and every size check are decided on the page (wasm-source.js, with viewer-core's rules),
 // so this file holds no rendering rule. Pixels come from dcmnorm's texture export only (no JS texture packing).
@@ -257,7 +257,7 @@ export function blobSource(blob) {
 }
 
 const inWorker = typeof WorkerGlobalScope !== "undefined" && typeof self !== "undefined" && self instanceof WorkerGlobalScope; // eslint-disable-line no-undef
-// The patient disc's classic blob worker (disc-worker.js, #1515) bundles this file for createDecodeHandler and runs its own
+// The patient disc's classic blob worker (disc-worker.js) bundles this file for createDecodeHandler and runs its own
 // message loop: its bundle sets self.SB_DISC_WORKER first, so this module worker's loop is not started there.
 if (inWorker && !self.SB_DISC_WORKER) {
   let ready = null;

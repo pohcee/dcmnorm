@@ -1,5 +1,5 @@
 /**
- * Display rules engine for hanging protocols (#1030, docs/hanging-screens.md section 7).
+ * Display rules engine for hanging protocols (docs/hanging-screens.md section 7).
  *
  * Instance metadata + pane size + a pane's `display` rule ({orient, align, size}) -> the view, in
  * ViewportController.viewerImageState's own units: {zoom, panX, panY, rotation, flipH, flipV, notes}.
@@ -15,7 +15,7 @@
  *   sx = paneW/2 + panX + zoom * (lx cos - ly sin),  sy = paneH/2 + panY + zoom * (lx sin + ly cos)
  *
  * Orientation (7.1): Patient Orientation gives the patient directions of the stored row (towards the right) and column
- * (towards the bottom), reduced to their main letters (`FR` -> `F`); without it, ImageOrientationPatient does (#1065). Of the eight flips / quarter turns, the one that
+ * (towards the bottom), reduced to their main letters (`FR` -> `F`); without it, ImageOrientationPatient does. Of the eight flips / quarter turns, the one that
  * maps them onto `orient` is chosen. Canonical form: without a quarter turn always flips only (a 180-degree turn is
  * written flipH + flipV, rotation 0); the four transposing cases are rotation 90 or 270 alone, else rotation 90 with
  * one flip.
@@ -116,7 +116,7 @@
 
   /**
    * -> [rowDir, colDir] main letters (frame level first for enhanced objects) or null. Patient Orientation first; without
-   * it (Siemens tomosynthesis stored as CT images has none, #1065) the directions come from ImageOrientationPatient
+   * it (Siemens tomosynthesis stored as CT images has none) the directions come from ImageOrientationPatient
    * (PlaneOrientationSequence for enhanced objects). `wanted` (the rule's orient, optional) only settles an oblique
    * ImageOrientationPatient between two strong components; Patient Orientation is never second-guessed.
    */

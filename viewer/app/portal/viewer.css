@@ -6,9 +6,9 @@ body {
   padding-bottom: 30px;
 }
 
-/* Chrome-less viewer: a reading station's primary viewer window (#700, SBReadingStation.isChromeless)
+/* Chrome-less viewer: a reading station's primary viewer window (SBReadingStation.isChromeless)
    gets .embedded-viewer plus .station-viewer: its worklist, logout and org live in the main window,
-   so the portal navbar is hidden and the patient-info/tools bar is its top row (#706: no banner;
+   so the portal navbar is hidden and the patient-info/tools bar is its top row (no banner;
    the secondary screens mirror that row). Toggled by js/viewer/viewer-chrome.js at the top of <body>,
    before first paint. Only layout changes with these classes; the reading bar, report panel and
    status bar stay. */
@@ -61,7 +61,7 @@ body.embedded-viewer .viewer-shell {
   grid-column: 1;
 }
 
-/* Series | Findings (#1014, js/viewer/findings-panel.js): the toolbar's segmented control across the column. */
+/* Series | Findings (js/viewer/findings-panel.js): the toolbar's segmented control across the column. */
 .sidebar-tabs {
   display: flex;
   margin: 6px 8px 2px;
@@ -248,7 +248,7 @@ body.embedded-viewer .viewer-shell {
   display: none;
 }
 
-/* Reading-room sizes (#1345): one set of sizes for every control on the row (tools, reading actions, Layout,
+/* Reading-room sizes: one set of sizes for every control on the row (tools, reading actions, Layout,
    Protocol, More tools) - 36 px targets, 16 px icons, 14 px text, instead of Bootstrap's btn-sm (30 px, 12 px
    icons and text), which clinicians found too small on reading-room monitors. ToolbarOverflow.ROW_HEIGHT /
    PANEL_WIDTH follow these, and test/ui toolbar-layout.spec.js's MAX_ROW_HEIGHT the row they make. */
@@ -431,7 +431,7 @@ body.embedded-viewer .viewer-shell {
   white-space: nowrap;
 }
 
-/* The MPR panel's two alternatives (#1073): the slab controls on a plane, the preset and shading in 3D. Their
+/* The MPR panel's two alternatives: the slab controls on a plane, the preset and shading in 3D. Their
    children stay items of the panel's own flex row. */
 #mpr-slab-section,
 #vr-section {
@@ -442,7 +442,7 @@ body.embedded-viewer .viewer-shell {
   padding-left: 20px;
 }
 
-/* 3D pane mode (#1075, js/viewer/volume-panel.js): standard views, the crop box (a cut from each patient side; the
+/* 3D pane mode (js/viewer/volume-panel.js): standard views, the crop box (a cut from each patient side; the
    far-side slider runs right to left so each thumb starts at its own end of the axis) and the MPR clip plane. */
 /* In 3D the panel wraps: the views, crop and clip rows go below the preset row, full width. */
 #mpr-tool-panel { flex-wrap: wrap; }
@@ -476,7 +476,7 @@ body.embedded-viewer .viewer-shell {
 }
 #vr-pane-controls .checkbox-inline { margin: 0; padding-left: 20px; }
 
-/* One MPR / 3D control (#1073): the button shows the cube while its pane is in 3D. */
+/* One MPR / 3D control: the button shows the cube while its pane is in 3D. */
 #btn-tool-mpr .mpr-icon-3d { display: none; }
 #btn-tool-mpr.mpr-3d .mpr-icon-3d { display: inline-block; }
 #btn-tool-mpr.mpr-3d .mpr-icon-plane { display: none; }
@@ -516,7 +516,7 @@ body.embedded-viewer .viewer-shell {
   font-size: 14px;
 }
 
-/* Link (issue #369) settings panel - deliberately NOT part of .viewer-tool-settings, which is
+/* Link settings panel - deliberately NOT part of .viewer-tool-settings, which is
    per-pane state (updateToolSettingsVisibility) - Link is grid-wide, toggled independently by
    ViewportGrid itself (see _wireGlobalToolbar's #btn-tool-link-toggle handler). Floats below
    #patient-info-bar (its position:relative anchor) instead of sitting in flow - that row is
@@ -610,7 +610,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
 .reading-bar .rb-notice .btn { margin-top: 4px; }
 .rb-quick-row .btn { margin: 0 4px 4px 0; }
 
-/* One row (#947): js/viewer/toolbar-overflow.js moves what does not fit into More tools. data-tb-wrap is its answer
+/* One row: js/viewer/toolbar-overflow.js moves what does not fit into More tools. data-tb-wrap is its answer
    to a bar too narrow for that: the patient details take their own row. */
 .patient-info-bar {
   grid-column: 1 / -1;
@@ -684,7 +684,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
   justify-content: flex-end;
 }
 
-/* More tools (#947, js/viewer/toolbar-overflow.js): a moved control stays where it is in the DOM, hidden while the
+/* More tools (js/viewer/toolbar-overflow.js): a moved control stays where it is in the DOM, hidden while the
    menu is closed and positioned over the panel by its data-tb-slot while open; its position's containing block is
    #patient-info-bar. Hiding only what ToolbarOverflow marked, which never includes a control hidden anyway. */
 #toolbar-more[hidden],
@@ -814,7 +814,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
   border-left: 1px solid var(--border-color);
 }
 
-/* The Protocol menu (#370): as many protocols as an org keeps must still fit on screen. */
+/* The Protocol menu: as many protocols as an org keeps must still fit on screen. */
 #protocol-select-menu {
   max-height: 70vh;
   overflow-y: auto;
@@ -848,7 +848,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
   flex-shrink: 0;
 }
 
-/* Receiving / retrieving / incomplete (#713): see renderStudyCompleteness. */
+/* Receiving / retrieving / incomplete: see renderStudyCompleteness. */
 .patient-info-bar .study-completeness { align-items: center; color: var(--text-muted); }
 .patient-info-bar .study-completeness .meta-value { color: inherit; }
 .patient-info-bar .study-completeness.sb-sync-incomplete { color: #f0ad4e; }
@@ -1183,7 +1183,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
   padding: 0;
 }
 
-/* A DICOM Spatial Registration series (#1358): its matrices line up the studies when Link is on. */
+/* A DICOM Spatial Registration series: its matrices line up the studies when Link is on. */
 .thumb-reg-icon {
   background: rgba(60, 110, 190, 0.8);
   border-color: rgba(140, 190, 255, 0.4);
@@ -1196,7 +1196,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
   padding: 0;
 }
 
-/* One part of a split DICOM series (#667, splitIntoVirtualSeries in study-store.js). */
+/* One part of a split DICOM series (splitIntoVirtualSeries in study-store.js). */
 .thumb-virtual-icon {
   background: rgba(70, 90, 110, 0.85);
   border-color: rgba(170, 190, 210, 0.4);
@@ -1266,7 +1266,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
   grid-template-rows: 1fr 1fr;
 }
 
-/* A mammogram on one window (#1030): the prior's four views above the current's. */
+/* A mammogram on one window: the prior's four views above the current's. */
 .viewport-grid-2x4 {
   grid-template-columns: repeat(4, 1fr);
   grid-template-rows: 1fr 1fr;
@@ -1277,7 +1277,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
   grid-template-rows: repeat(3, 1fr);
 }
 
-/* Back-to-back panes (#1030, ViewportGrid.paneJoins): two images aligned towards each other (the chest walls of
+/* Back-to-back panes (ViewportGrid.paneJoins): two images aligned towards each other (the chest walls of
    a right and a left view) meet without the gutter - each pane reaches 1px into the 2px gap on the joined side.
    Every other gap, and so every other layout, is unchanged; the active ring (::after, inset 0) moves with the
    pane's edge and stays visible. A maximized pane has no neighbours. */
@@ -1287,7 +1287,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
 .viewport-grid > .viewport-pane.pane-join-top { margin-top: -1px; }
 .viewport-grid.viewport-grid-maximized > .viewport-pane { margin: 0; }
 
-/* One pane maximized (#1002, ViewportGrid.toggleMaximize): it fills its surface's grid; the other
+/* One pane maximized (ViewportGrid.toggleMaximize): it fills its surface's grid; the other
    panes are only hidden, so they keep their content. Two classes, so it beats every layout class. */
 .viewport-grid.viewport-grid-maximized {
   grid-template-columns: 1fr;
@@ -1298,8 +1298,8 @@ body.rb-inline .patient-info-toolbar { order: 3; }
   display: none;
 }
 
-/* Fusion and colour maps (#368, js/viewer/fusion.js): the slim colour bar on the pane's right edge (a button: it
-   opens the fusion menu, #1395), the drop zone while a thumbnail is dragged over it, and a refusal toast. The
+/* Fusion and colour maps (js/viewer/fusion.js): the slim colour bar on the pane's right edge (a button: it
+   opens the fusion menu), the drop zone while a thumbnail is dragged over it, and a refusal toast. The
    layer's controls are the HUD fusion line's menu (.hud-fusion below), nothing else covers the image. */
 /* Height includes its labels; centred on the right edge, but never higher than just under the MPR orientation cube
    (top 34px + 84px), so a 2x2 / 3x3 MPR pane keeps both. */
@@ -1353,7 +1353,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
 }
 .fusion-drop-zone.visible { display: flex; }
 .fusion-drop-zone.over { background: rgba(240, 180, 41, 0.3); color: #fff; }
-/* #1468: the dragged series can't fuse on this pane (fusion.js PaneFusion.dropRefusal): muted red, no drop. */
+/* the dragged series can't fuse on this pane (fusion.js PaneFusion.dropRefusal): muted red, no drop. */
 .fusion-drop-zone.refused { border-color: rgba(214, 96, 96, 0.75); background: rgba(214, 96, 96, 0.12); color: #e08a8a; padding: 0 12px; text-align: center; }
 .fusion-toast {
   position: absolute;
@@ -1372,7 +1372,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
 }
 .fusion-toast.visible { display: block; }
 
-/* Right-click menu of a pane (#1002, js/viewer/viewport-context-menu.js): the toolbar dropdowns'
+/* Right-click menu of a pane (js/viewer/viewport-context-menu.js): the toolbar dropdowns'
    colours. Here, not in a stylesheet of its own, so a secondary screen gets it with the rest. */
 .vp-ctx-menu {
   position: fixed;
@@ -1550,7 +1550,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
   text-overflow: ellipsis;
 }
 
-/* Clickable HUD values (#1375): the image line, W/L and zoom readouts, the link chip and the registration line
+/* Clickable HUD values: the image line, W/L and zoom readouts, the link chip and the registration line
    are buttons inside the pointer-events:none HUD that opt back in - the same affordance as the registration line
    (underline on hover/focus, pointer, a tooltip, a menu on click). Only the text itself takes the pointer, so a
    drag anywhere else on the image is the tool's. Empty = not there (nothing to show, nothing to tab to). */
@@ -1598,7 +1598,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
   min-width: 0;
 }
 
-/* The pane's link group (#1375): a letter in the group's colour, or "Not linked" dimmed. */
+/* The pane's link group: a letter in the group's colour, or "Not linked" dimmed. */
 :root {
   --link-group-A: #e6edf3;
   --link-group-B: #ffb38a;
@@ -1630,14 +1630,14 @@ body.rb-inline .patient-info-toolbar { order: 3; }
 .viewport-hud .hud-link[data-group="C"] { color: var(--link-group-C); }
 .viewport-hud .hud-link[data-group="none"] { color: #8b949e; font-weight: 400; border-style: dashed; }
 
-/* A pane showing another study than the one opened (a prior), #679 - same amber as a warn notice. */
+/* A pane showing another study than the one opened (a prior) - same amber as a warn notice. */
 .viewport-hud .hud-prior {
   color: #ffb547;
   font-weight: 600;
   letter-spacing: 0.02em;
 }
 
-/* Registration state of the pane (#1358): how this frame is registered to the current study. A button inside the
+/* Registration state of the pane: how this frame is registered to the current study. A button inside the
    pointer-events:none HUD, so it opts back in; the tone colours it. */
 .viewport-hud .hud-registration {
   pointer-events: auto;
@@ -1668,12 +1668,12 @@ body.rb-inline .patient-info-toolbar { order: 3; }
 .viewport-hud .hud-registration[data-tone="ok"] { color: #8ce99a; }
 .viewport-hud .hud-registration[data-tone="warn"] { color: #ffb547; }
 .viewport-hud .hud-registration[data-tone="edit"] { color: #ffd54a; font-weight: 600; }
-/* An interaction (adjust, a rigid preview) or a pane to align (#1374): the line says what to do, so it wraps rather
+/* An interaction (adjust, a rigid preview) or a pane to align: the line says what to do, so it wraps rather
    than losing its keys to the ellipsis. */
 .viewport-hud .hud-registration[data-tone="edit"],
 .viewport-hud .hud-registration[data-tone="warn"] { white-space: normal; }
 
-/* The pane's fusion line (#1395, fusion.js fsnHudLine): under the registration line, the same affordance. The key
+/* The pane's fusion line (fusion.js fsnHudLine): under the registration line, the same affordance. The key
    part ("Fused: PT · 60%", or the state hiding the overlay) never truncates; the details after it do. */
 .viewport-hud .hud-fusion {
   pointer-events: auto;
@@ -1699,7 +1699,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
 .viewport-hud .hud-fusion[data-tone="muted"] { color: #8b949e; }
 .viewport-hud .hud-fusion[data-tone="info"] { color: #9fd7ff; }
 
-/* What a display rule could not do for this image (#1030: "orientation unknown", "uncalibrated", ...). */
+/* What a display rule could not do for this image ("orientation unknown", "uncalibrated", ...). */
 .viewport-hud .hud-display-note {
   color: #cfd8e6;
   font-style: italic;
@@ -1774,7 +1774,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
   color: #fff;
 }
 
-/* Pixel/voxel value probe (issue #365) - follows the cursor rather than living in one of the
+/* Pixel/voxel value probe - follows the cursor rather than living in one of the
    four corner HUD slots (all already occupied - see the per-pane HUD comment in
    viewport-controller.js). `position: fixed` since ViewportController._updatePixelProbe sets
    left/top directly from the mousemove event's clientX/clientY (viewport-relative already,
@@ -1910,7 +1910,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
   overflow: visible;
 }
 
-/* Cross-pane crosshair/reference-line overlay (issue #369, see pane-link-controller.js +
+/* Cross-pane crosshair/reference-line overlay (see pane-link-controller.js +
    pane-link-geometry.js) - always present (never display:none, unlike .viewer-pr-annotations)
    so its getScreenCTM()-based coordinate math always works; it simply has no children drawn
    into it when Link/Crosshair is off or nothing to show. Carries the same CSS transform as
@@ -1928,7 +1928,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
   overflow: visible;
 }
 
-/* Measurements (#364, js/viewer/measurements.js): drawn in the pane's own CSS pixels (never CSS-transformed -
+/* Measurements (js/viewer/measurements.js): drawn in the pane's own CSS pixels (never CSS-transformed -
    ViewportController re-projects them on every view change, so text stays upright); colours are attributes set
    from SBMeasurements.STYLE, shared with the snapshot canvas. Below the HUD (z-index 6). */
 .viewer-measurements {
@@ -2078,7 +2078,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
   vector-effect: non-scaling-stroke;
 }
 
-/* The crosshair point (#1109): four arms around an open center; faded and dashed when the
+/* The crosshair point: four arms around an open center; faded and dashed when the
    point lies off this pane's displayed slice (its depth is another pane's). */
 .crosshair-point line {
   stroke-width: 1.5;
@@ -2095,7 +2095,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
 
 /* Distinguishes which OTHER pane each reference line/marker came from in a 3+ pane layout -
    colorIndex is the source pane's own grid index (PaneLinkController.refreshOverlays). The
-   same color tags that pane (#1109): a bar along its top edge while it takes part in linking
+   same color tags that pane: a bar along its top edge while it takes part in linking
    (.pane-link-tagged, ViewportController.setPaneLinkColor), so a line or marker can be
    traced to its pane. */
 :root {
@@ -2325,8 +2325,8 @@ a.sr-image-link {
   font-size: 11px;
 }
 
-/* Reading station bar (#679, #691, js/viewer/surface-manager.js): secondary screens that are not
-   showing (blocked pop-up, failed to load; #706: a closed one closes the set) with "Open screens",
+/* Reading station bar (js/viewer/surface-manager.js): secondary screens that are not
+   showing (blocked pop-up, failed to load; a closed one closes the set) with "Open screens",
    or a station that does not resolve in this window. Prominent, just below the navbar, over the
    top of the viewer. */
 .surface-bar {
@@ -2365,7 +2365,7 @@ a.sr-image-link {
   margin-left: 4px;
 }
 
-/* No navbar in a station window (#700): just below the patient-info/tools row. */
+/* No navbar in a station window: just below the patient-info/tools row. */
 body.station-viewer .surface-bar {
   top: 42px;
 }

@@ -38,7 +38,7 @@ class OrientationCube {
       event.stopPropagation();
     });
     // The drag's moves/release go to the window the canvas is shown in, which for a pane on a
-    // secondary-screen surface (#679) is not the global one.
+    // secondary-screen surface is not the global one.
     this._win = (this.canvas.ownerDocument && this.canvas.ownerDocument.defaultView) || window;
     this._onWindowMouseMove = (event) => {
       if (!this._dragging) return;

@@ -7,7 +7,7 @@
 // (SBStudySource.create("remote", ...), study-source.js) after setting the study with openStudyUid. The client config is
 // VIEWER_CLIENT_CONFIG (view only) unless the host sets its own; the priors are the source's other studies of the open
 // patient (source.studies()); the caches are memory only (js/cache-manager.js). What a source cannot do is off by its
-// capabilities (#1511).
+// capabilities.
 
 // The client config: view only (no write action needs a server here). A host may set clientConfig before startViewer.
 const VIEWER_CLIENT_CONFIG = Object.freeze({ Permissions: Object.freeze(["study.view"]), Local: true });
@@ -15,7 +15,7 @@ let clientConfig = VIEWER_CLIENT_CONFIG;
 // The study to open (set by whoever calls startViewer).
 let openStudyUid = "";
 
-// Every module reads through this StudySource (study-source.js, #1511), injected as `source`; features a source may not
+// Every module reads through this StudySource (study-source.js), injected as `source`; features a source may not
 // have check studySourceCan(...) at their entry point.
 let studySource = null;
 function studySourceCan(capability) {
@@ -24,9 +24,9 @@ function studySourceCan(capability) {
 let studyStore = null;
 let seriesPanel = null;
 let viewportGrid = null;
-// Panes on a reading station's secondary screens (#679) - see js/viewer/surface-manager.js. Only with a station host.
+// Panes on a reading station's secondary screens - see js/viewer/surface-manager.js. Only with a station host.
 let surfaceManager = null;
-// What goes in which pane (#370) - see js/viewer/hanging-controller.js.
+// What goes in which pane - see js/viewer/hanging-controller.js.
 let hangingController = null;
 let cacheProgressPinnedOpen = false;
 
@@ -34,7 +34,7 @@ function setStatusText(message) {
   $("#status-text").text(message).attr("title", message);
 }
 
-// #857: a study opens without the instances the source couldn't read (a truncated or corrupt file); this says how many
+// a study opens without the instances the source couldn't read (a truncated or corrupt file); this says how many
 // are left out, so a missing image is never mistaken for a complete study.
 const unreadableByStudy = new Map();
 document.addEventListener("sb:study-unreadable", (event) => {
@@ -117,7 +117,7 @@ function renderStudyMeta(metadata) {
   if (metadata.PatientBirthDate) rows.push(["dob", "DOB", formatDate(metadata.PatientBirthDate)]);
   if (metadata.AccessionNumber) rows.push(["accession", "Accession", metadata.AccessionNumber]);
 
-  // The name's title is everything: sex and accession leave the row when space is short (#947, ToolbarOverflow),
+  // The name's title is everything: sex and accession leave the row when space is short (ToolbarOverflow),
   // the name may truncate; name, ID and DOB always show.
   const all = rows.map(([, label, value]) => `${label}: ${value}`).join("\n");
   const html = rows.map(([key, label, value]) => {
@@ -136,7 +136,7 @@ function getViewportSize() {
   return viewportGrid ? viewportGrid.getPrimaryViewportSize() : { width: 512, height: 512 };
 }
 
-// Loads the open study into the panes its hanging protocol says (#370, js/viewer/hanging-controller.js), then lists the
+// Loads the open study into the panes its hanging protocol says (js/viewer/hanging-controller.js), then lists the
 // related studies (the source's other studies of the patient) in the series accordion; the relevant one fills the panes
 // reserved for a prior.
 async function loadCurrentStudyAndRelated() {
@@ -149,7 +149,7 @@ async function loadCurrentStudyAndRelated() {
   // pageNavigationStart is 0: performance.now() is already relative to this page's navigation start, so the study's Init
   // timing covers the whole page load.
   const pageNavigationStart = 0;
-  // Reading station (#691): whether this is the station's primary window, and its sections. Only with a station host.
+  // Reading station: whether this is the station's primary window, and its sections. Only with a station host.
   const stationDecision = viewerStationDecision();
   // Built-in protocols plus the user's own (js/viewer/hanging-protocol-client.js, localStorage); never rejects.
   const protocolsPromise = hangingController.store.load();
@@ -162,7 +162,7 @@ async function loadCurrentStudyAndRelated() {
   viewportGrid.setCurrentStudy(entry.studyInstanceUID);
   studyStore.initializeStudyPrefetchQueue(entry);
 
-  // The hanging protocol's layout and panes (#370), fitted to the reading station's sections when there is one (#1030).
+  // The hanging protocol's layout and panes, fitted to the reading station's sections when there is one.
   const decision = await stationDecision;
   console.log("[viewer] hanging the study");
   const { initial: initialMainPromise } = await hangingController.open({ entry, protocols: protocolsPromise, decision });
@@ -196,7 +196,7 @@ async function loadCurrentStudyAndRelated() {
   // The current study's own thumbnails right away; the panel is rendered again with the priors below.
   seriesPanel.render(studyUid, relatedStudies);
 
-  // Secondary screens (#679): a no-op unless a station host made this window a reading station's primary viewer.
+  // Secondary screens: a no-op unless a station host made this window a reading station's primary viewer.
   // What waits for the related studies below (a surface shows the relevant prior when there is one) is reserved.
   let settleRelated = () => {};
   startSurfaces(entry, new Promise((resolve) => { settleRelated = resolve; }), decision);
@@ -207,7 +207,7 @@ async function loadCurrentStudyAndRelated() {
     seriesPanel.render(studyUid, relatedStudies);
   }
   settleRelated(relatedStudies);
-  // The panes reserved for a prior (#370). Not awaited: a cold prior can take a while, and nothing below needs it.
+  // The panes reserved for a prior. Not awaited: a cold prior can take a while, and nothing below needs it.
   hangingController.relatedSettled(relatedStudies);
 
   await initialMainPromise;
@@ -229,7 +229,7 @@ function sourceRelatedStudies(source) {
   }));
 }
 
-// A reading station host (window.SBReadingStation, #691: not part of this viewer): SurfaceManager.decide() for this
+// A reading station host (window.SBReadingStation: not part of this viewer): SurfaceManager.decide for this
 // window, or null (no station, not the primary window, or it took longer than 2 s).
 function viewerStationDecision() {
   const station = window.SBReadingStation;
@@ -240,7 +240,7 @@ function viewerStationDecision() {
   ]);
 }
 
-// Panes on the reading station's secondary screens (#679, js/viewer/surface-manager.js): only with a station host.
+// Panes on the reading station's secondary screens (js/viewer/surface-manager.js): only with a station host.
 function startSurfaces(entry, related, decision) {
   if (typeof SurfaceManager === "undefined" || !window.SBReadingStation) return;
   try {
@@ -248,9 +248,9 @@ function startSurfaces(entry, related, decision) {
       grid: viewportGrid,
       studyStore,
       source: studySource,
-      // The station resolved only after the open: the protocol is fitted to its sections now (#1030).
+      // The station resolved only after the open: the protocol is fitted to its sections now.
       onResolved: (resolved) => hangingController.stationResolved(resolved),
-      // A secondary window the user closed closes the set (#706).
+      // A secondary window the user closed closes the set.
       onStationClose: () => {
         surfaceManager.closeAll();
         window.close();
@@ -304,19 +304,19 @@ $(document).ready(function () {
 
 // What needs the open study and the client config: key images, findings and the measurement save hook.
 function initStudyTools() {
-  // Key images (#371): star on the pane HUD, K, thumbnail right-click, filmstrip; only with study.key_images.
+  // Key images: star on the pane HUD, K, thumbnail right-click, filmstrip; only with study.key_images.
   try {
     if (window.KeyImages && clientConfig) KeyImages.init({ config: clientConfig, studyUid: getStudyUid(), grid: viewportGrid, studyStore });
   } catch (error) {
     console.error("Error initializing key images:", error);
   }
-  // The sidebar's Findings tab (#1014): key images (above) and every measurement of the study.
+  // The sidebar's Findings tab: key images (above) and every measurement of the study.
   try {
     if (window.SBFindingsPanel) SBFindingsPanel.init({ config: clientConfig, studyUid: getStudyUid(), grid: viewportGrid, studyStore });
   } catch (error) {
     console.error("Error initializing the findings panel:", error);
   }
-  // Measurements as working copies (#364 R3-02, #881): every change goes to the save hook (js/viewer/hooks.js).
+  // Measurements as working copies: every change goes to the save hook (js/viewer/hooks.js).
   try {
     if (window.SBMeasurementSave && clientConfig) SBMeasurementSave.init({ studyUid: getStudyUid(), grid: viewportGrid, studyStore });
   } catch (error) {
@@ -345,7 +345,7 @@ function startViewer(source) {
   });
   studyStore = new StudyStore(studySource);
   seriesPanel = new SeriesPanel(studyStore, "#studies-accordion");
-  // The toolbar row (#947): what does not fit goes into More tools.
+  // The toolbar row: what does not fit goes into More tools.
   window.toolbarOverflow = new ToolbarOverflow({ root: document.getElementById("patient-info-bar"), win: window });
 
   viewportGrid = new ViewportGrid({
@@ -382,8 +382,8 @@ function startViewer(source) {
         opfsVolumeCache.disableCache();
         opfsThumbnailCache.disableCache();
       }
-      // The caches and the source's connection don't depend on each other - run them together (#419). A few tries
-      // before the open fails: one dropped handshake is not a failed load (#856).
+      // The caches and the source's connection don't depend on each other - run them together. A few tries
+      // before the open fails: one dropped handshake is not a failed load.
       await Promise.all([
         opfsCache.init(cacheOpts.purgeCache),
         opfsVolumeCache.init(cacheOpts.purgeCache),

@@ -1,4 +1,4 @@
-// WasmSource (#1512, js/viewer/local/wasm-source.js): the viewer's source actions answered from local files with
+// WasmSource (js/viewer/local/wasm-source.js): the viewer's source actions answered from local files with
 // dcmnorm-wasm, in the shapes render-server answers them (ws/study-service.js), with viewer-core's rules. The decode
 // worker's logic runs in-process here through the same handler module (decode-worker.js createDecodeHandler) the module
 // worker wraps; the pool, priorities and the texture LRU are the browser's own.

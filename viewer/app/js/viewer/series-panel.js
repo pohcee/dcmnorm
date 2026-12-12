@@ -21,7 +21,7 @@ function seriesPanelSanitizeId(studyInstanceUID) {
   return String(studyInstanceUID || "").replace(/[^a-zA-Z0-9]/g, "-");
 }
 
-// The thumbnail being dragged ({ studyUid, seriesIndex }), or null: currentThumbnailDrag() (#1468).
+// The thumbnail being dragged ({ studyUid, seriesIndex }), or null: currentThumbnailDrag.
 let spThumbnailDrag = null;
 function currentThumbnailDrag() {
   return spThumbnailDrag;
@@ -41,7 +41,7 @@ class SeriesPanel {
     // retry; this makes the highlight durable across a (re)build instead.
     this._lastActiveThumbnailList = [];
     // Studies with a series in some pane, as of the last setActiveThumbnails. A study that comes
-    // on screen is expanded once (#1028), so the reader may collapse it again while it stays there.
+    // on screen is expanded once, so the reader may collapse it again while it stays there.
     this._shownStudyUids = new Set();
 
     // Set by viewer.html glue.
@@ -195,7 +195,7 @@ class SeriesPanel {
       const virtualIconHtml = virtual
         ? `<div class='thumb-badge thumb-virtual-icon' title='${escapeHtml(`Part ${virtual.part} of ${virtual.partCount} of series ${seriesInfo.seriesNumber}`)}'><i class='fas fa-object-ungroup' style='font-size: 12px;'></i></div>`
         : "";
-      // A DICOM Spatial Registration (#1368): read into the frame graph when Link is on, not an image to view.
+      // A DICOM Spatial Registration: read into the frame graph when Link is on, not an image to view.
       const isReg = (seriesInfo.instances || []).some((inst) => /^1\.2\.840\.10008\.5\.1\.4\.1\.1\.66\.[13]$/.test(String(inst.sopClassUID || inst.SOPClassUID || "")));
       const regIconHtml = isReg
         ? `<div class='thumb-badge thumb-reg-icon' title='Spatial registration: used to line up this study with another when Link is on'><i class='fas fa-link' style='font-size: 12px;'></i></div>`
@@ -240,7 +240,7 @@ class SeriesPanel {
         dt.setData("application/json", JSON.stringify({ studyUid: entry.studyInstanceUID, seriesIndex: index }));
         dt.effectAllowed = "copy";
         // Readable during dragenter/dragover, which the data above is not: the fusion drop zone says at once
-        // whether this series can fuse on a pane (#1468, fusion.js PaneFusion.attachDropZone).
+        // whether this series can fuse on a pane (fusion.js PaneFusion.attachDropZone).
         spThumbnailDrag = { studyUid: entry.studyInstanceUID, seriesIndex: index };
       });
       $item.on("dragend", () => { spThumbnailDrag = null; });
@@ -304,7 +304,7 @@ class SeriesPanel {
   }
 
   // Expands studyUid's panel (no scroll) when it is collapsed: a study with a series on screen is
-  // open in the navigator (#1028), e.g. the prior a hanging protocol put in a pane that is not
+  // open in the navigator, e.g. the prior a hanging protocol put in a pane that is not
   // the active one (revealThumbnail only follows the active pane).
   _expandPanel(studyUid) {
     const record = this.panels.get(studyUid);
