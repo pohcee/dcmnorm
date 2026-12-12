@@ -4,7 +4,8 @@ const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
 
-const APP = path.resolve(__dirname, "../..");
+// DV_UITEST_SITE=<dir> serves a built site (scripts/build-site.mjs) instead of viewer/; the specs then open index.html.
+const APP = process.env.DV_UITEST_SITE ? path.resolve(process.env.DV_UITEST_SITE) : path.resolve(__dirname, "../..");
 const TYPES = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -51,6 +52,7 @@ function handler(req, res) {
 module.exports = async function globalSetup() {
   const server = http.createServer(handler);
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  process.env.DV_UITEST_PAGE = process.env.DV_UITEST_SITE ? "index.html" : "app/index.html";
   process.env.DV_UITEST_WEB = `http://127.0.0.1:${server.address().port}`;
   return async () => {
     await new Promise((resolve) => server.close(resolve));

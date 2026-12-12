@@ -1,4 +1,4 @@
-// The installed local viewer's service worker (docs/local-viewer.md section 5). A TEMPLATE: scripts/build-local-viewer.mjs
+// The installed local viewer's service worker (docs/local-viewer.md section 5). A TEMPLATE: scripts/build-site.mjs
 // writes dist/local-viewer/sw.js from it with BUILD (the app files' content hash) and PRECACHE (exactly the build's own
 // files, relative to this script) filled in. The page registers it only when the build has set
 // <meta name="dv-service-worker"> (src/viewer/open-shell.js), so this template is never registered.

@@ -48,7 +48,7 @@ async function openLocal(page, context) {
   context.on("request", (r) => requests.push(r.url()));
   page.on("request", (r) => requests.push(r.url()));
   page.on("worker", (w) => requests.push(w.url()));
-  await page.goto(`${WEB()}/app/index.html`);
+  await page.goto(`${WEB()}/${process.env.DV_UITEST_PAGE}`);
   return requests;
 }
 

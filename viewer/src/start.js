@@ -15,8 +15,9 @@
 //   Error whose `code` is "DV_NO_STUDIES" (no study in it could be opened) or "DV_PROVIDER_FAILED" (its list() or
 //   readable() threw, or reading failed; `cause` is the error); the page shows the message, the pickers stay hidden, and
 //   the session stays current until close(). Without a provider, a failed pick only shows the message and the pickers
-//   again: `opened` waits for a pick that opens; `supported` is false when this browser can't run the viewer (no WebGL 2, Worker or
-//   WebAssembly: feature detection, never a UA check), in which case the start screen says so and nothing is started.
+//   again: `opened` waits for a pick that opens.
+//   `supported` is false when this browser can't run the viewer (no WebGL 2, Worker or WebAssembly: feature detection,
+//   never a UA check), in which case the start screen says so and nothing is started.
 //   One session at a time: start() while one runs rejects; close() it first.
 //   DcmnormViewer.session: the running session, or null. DcmnormViewer.can(name) / plugins() / sink(): the running
 //   session's plugins and sink.
