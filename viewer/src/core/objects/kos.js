@@ -14,6 +14,7 @@
 // tombstone     no key image is left (`references` resolve to nothing) and `extraSeries` names the KOS it replaces: a
 //              COMPOSITE item points at it, no IMAGE item claims an image is key, the marker says `empty: true`
 // supersedes   SOP Instance UIDs of the user's earlier KOS; only those present in the study are written
+// A frame of an image with one frame is a reference to the whole image (no ReferencedFrameNumber).
 // The series is the study's existing key image series, else a new one; the instance number goes on from it.
 import {
   SOP_CLASS, SERIES, el, seq, code, codeSeq, baseDataset, privateMarker, sopRefItem, evidenceSequence, daOf, tmOf, lo, sh, pn,
@@ -103,11 +104,13 @@ export function resolveKosReferences(metadata, references, { studyUid, anyClass 
       skipped.push({ id, reason: sopClass ? "not_image" : "sop_class_unknown" });
       continue;
     }
-    const wantsFrame = r.frame !== undefined && r.frame !== null;
+    let wantsFrame = r.frame !== undefined && r.frame !== null;
     if (wantsFrame && !(Number.isInteger(r.frame) && r.frame >= 1 && r.frame <= known.frames)) {
       skipped.push({ id, reason: "bad_frame" });
       continue;
     }
+    // A single-frame image is referenced whole: no ReferencedFrameNumber.
+    if (wantsFrame && known.frames <= 1) wantsFrame = false;
     if (!out.has(r.sop)) out.set(r.sop, { study: studyUid, series: known.series, sop: r.sop, sopClass, frames: [], whole: false });
     const g = out.get(r.sop);
     if (wantsFrame) g.frames.push(r.frame);
@@ -147,8 +150,6 @@ export function buildKos({ facts, metadata, title, references, extraSeries = [],
   // Key Object Document
   ds["00080023"] = el("DA", daOf(when)); // ContentDate
   ds["00080033"] = el("TM", tmOf(when));
-  ds["0040A491"] = el("CS", "COMPLETE"); // CompletionFlag
-  ds["0040A493"] = el("CS", "UNVERIFIED"); // VerificationFlag
   const request = referencedRequest(facts);
   if (request) ds["0040A370"] = seq(request);
   ds["0040A375"] = seq(...evidenceSequence(groups)); // CurrentRequestedProcedureEvidenceSequence

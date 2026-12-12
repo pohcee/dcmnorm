@@ -108,6 +108,7 @@ function fakeSink({ kind = "directory", fail, draft = null, saveDraft } = {}) {
 async function viewer(opts = {}) {
   const { MS, SS } = fresh();
   const source = await openSource();
+  if (opts.preload) await source.addObjects(opts.preload); // objects already in the study when it opens
   const patch = opts.patch || ((m) => m);
   const read = async () => patch((await source.wsRequest("studies.metadata", { studyInstanceUID: F.STUDY_A1 })).metadata);
   const doc = new EventTarget();
@@ -155,6 +156,7 @@ async function viewer(opts = {}) {
       measurementSave: MS,
       identityApi: opts.identityApi || Identity,
       hooks: Hooks,
+      keyImages: opts.keyImages,
       DownloadSink: FakeDownloadSink,
       doc,
       debounceMs: 5,
@@ -845,5 +847,244 @@ test("a record saved this session, then edited, is still its saver's after a nam
   const calls = v.sink.calls.length;
   await v.SS.save();
   assert.equal(v.sink.calls.length, calls, "nothing saved as Ana");
+  v.close();
+});
+
+// ---- the keyImages part ---------------------------------------------------------------------------------------------
+
+const RealKeyImages = require("../src/viewer/key-images.js");
+
+// KeyImages' browser half is DOM-bound: this keeps its list, title and ticks in memory over the real pure helpers.
+function fakeKeyImages() {
+  let items = [];
+  let title = null;
+  let stored = {};
+  const api = {
+    isActive: () => true,
+    fromMetadata: RealKeyImages.fromMetadata,
+    refKey: RealKeyImages.refKey,
+    noteTitle: RealKeyImages.noteTitle,
+    items: () => items.slice(),
+    setItems: (list) => (items = list.slice()),
+    title: () => title,
+    setTitle: (t) => (title = (t && RealKeyImages.noteTitle(t.value)) || null),
+    setStored: (m) => (stored = m || {}),
+    stored: () => stored,
+    restore(md, user) {
+      const f = RealKeyImages.fromMetadata(md, user);
+      if (!f) return false;
+      items = f.items;
+      title = RealKeyImages.noteTitle(f.title && f.title.value);
+      stored = Object.fromEntries(f.items.map((r) => [RealKeyImages.refKey(r), f.kosSop]));
+      return true;
+    },
+  };
+  return api;
+}
+
+const kiRef = (sop, series, frame) => ({ id: `r-${sop}`, kind: frame ? "frame" : "instance", study: F.STUDY_A1, series, sop, ...(frame ? { frame } : {}) });
+const kiSops = (list) => list.map((r) => r.sop);
+
+// A KOS as another tab / user would have stored it: encoded, in `v`'s source, metadata reloaded.
+async function storeKos(v, { user, refs, at, supersedes = [], title }) {
+  const md = await v.read();
+  const first = md.series[0].instances[0];
+  const kos = DVObjects.buildKos({
+    facts: DVObjects.studyFacts({ StudyInstanceUID: F.STUDY_A1, ...md.series[0], ...first }), metadata: md, title, references: refs,
+    by: user, user: user.toLowerCase(), supersedes, now: new Date(at),
+  });
+  await v.source.addObjects([DVObjects.encodeObject(kos)]);
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  return kos.sopInstanceUid;
+}
+
+const kosObjects = (v) => v.sink.calls.flatMap((c) => c.objects).filter((o) => o.kind === "kos");
+
+test("keyImages part: dirty against the stored KOS, and against what this session stored before the metadata shows it", async () => {
+  const ser = SER();
+  const sop = SOP();
+  const KI = fakeKeyImages();
+  const v = await viewer({ keyImages: KI });
+  assert.equal(v.SS.state().dirty.keyImages, false);
+  KI.setItems([kiRef(sop.ct1, ser.ct)]);
+  assert.equal(v.SS.state().dirty.keyImages, true);
+  v.source.addObjects = async () => ({ added: [], failed: [{ error: "x" }] }); // the study never shows what is stored
+  await v.SS.save();
+  assert.equal(kosObjects(v).length, 1);
+  assert.equal(v.SS.state().dirty.keyImages, false, "this session's store is the baseline");
+  assert.deepEqual(Object.values(KI.stored()), [kosObjects(v)[0].sopInstanceUid]);
+  KI.setItems([kiRef(sop.ct1, ser.ct), kiRef(sop.mr, ser.mr, 2)]);
+  assert.equal(v.SS.state().dirty.keyImages, true);
+  KI.setItems([kiRef(sop.ct1, ser.ct)]);
+  assert.equal(v.SS.state().dirty.keyImages, false);
+  KI.setTitle({ value: "113004" });
+  assert.equal(v.SS.state().dirty.keyImages, true, "a title change");
+  v.close();
+});
+
+test("keyImages part: a reference the study doesn't have is reported, never written", async () => {
+  const ser = SER();
+  const sop = SOP();
+  const KI = fakeKeyImages();
+  const v = await viewer({ keyImages: KI });
+  KI.setItems([{ ...kiRef("9.9.9", ser.ct) }]);
+  assert.equal(v.SS.state().unsavable, 1);
+  assert.equal(v.SS.state().dirty.keyImages, true);
+  const res = await v.SS.save();
+  assert.equal(kosObjects(v).length, 0);
+  assert.deepEqual(res.skipped.map((x) => x.reason), ["not_in_study"]);
+  KI.setItems([kiRef("9.9.9", ser.ct), kiRef(sop.ct1, ser.ct)]);
+  await v.SS.save();
+  assert.equal(kosObjects(v).length, 1);
+  v.close();
+});
+
+test("keyImages part: an empty set over an earlier own KOS saves a tombstone that supersedes it, and nothing comes back", async () => {
+  const ser = SER();
+  const sop = SOP();
+  const KI = fakeKeyImages();
+  const v = await viewer({ keyImages: KI });
+  KI.setItems([kiRef(sop.ct1, ser.ct)]);
+  await v.SS.save();
+  const first = kosObjects(v)[0].sopInstanceUid;
+  KI.setItems([]);
+  assert.equal(v.SS.state().dirty.keyImages, true);
+  await v.SS.save();
+  const tomb = kosObjects(v)[1];
+  const marker = markerOfObj(tomb);
+  assert.equal(marker.empty, true);
+  assert.deepEqual(marker.supersedes, [first]);
+  assert.equal(v.SS.state().dirty.keyImages, false);
+  assert.equal(RealKeyImages.fromMetadata(v.entry.metadata, "ana"), null);
+  // Empty with nothing earlier: nothing to save.
+  await v.SS.save();
+  assert.equal(kosObjects(v).length, 2);
+  v.close();
+});
+
+test("keyImages part: supersedes lists only the user's own KOS, and another user's is never restored or tombstoned", async () => {
+  const ser = SER();
+  const sop = SOP();
+  const KI = fakeKeyImages();
+  const v = await viewer({ keyImages: KI });
+  const bobs = await storeKos(v, { user: "Bob", refs: [{ sop: sop.mr }], at: "2026-12-12T09:00:00Z" });
+  assert.deepEqual(KI.items(), [], "Bob's is not Ana's");
+  KI.setItems([kiRef(sop.ct1, ser.ct)]);
+  await v.SS.save();
+  assert.deepEqual(markerOfObj(kosObjects(v)[0]).supersedes, []);
+  KI.setItems([]);
+  await v.SS.save();
+  assert.deepEqual(markerOfObj(kosObjects(v)[1]).supersedes, [kosObjects(v)[0].sopInstanceUid]);
+  const md = v.entry.metadata;
+  assert.equal(RealKeyImages.fromMetadata(md, "bob").kosSop, bobs, "Bob's KOS stands");
+  v.close();
+});
+
+test("keyImages part: a name given late brings in the user's stored key images", async () => {
+  const ser = SER();
+  const sop = SOP();
+  let name = null;
+  const identity = { current: () => (name ? { name } : null), set: (n) => (name = n) };
+  let next = "Ana";
+  const identityApi = {
+    ensure: async (idn) => {
+      if (idn.current() == null) idn.set(next);
+      const who = identity.current();
+      return { name: who.name, key: who.name.toLowerCase() };
+    },
+  };
+  const KI = fakeKeyImages();
+  const v = await viewer({ identity, identityApi, keyImages: KI });
+  const anas = await storeKos(v, { user: "Ana", refs: [{ sop: sop.ct1 }], at: "2026-12-12T09:00:00Z" });
+  await storeKos(v, { user: "Bob", refs: [{ sop: sop.mr }], at: "2026-12-12T09:00:00Z" });
+  assert.deepEqual(KI.items(), [], "nobody is known yet");
+  KI.setItems([kiRef(sop.ct2, ser.ct)]);
+  await v.SS.save(); // asks for the name: Ana
+  const obj = kosObjects(v)[0];
+  assert.deepEqual(markerOfObj(obj).supersedes, [anas]);
+  assert.deepEqual(kiSops(KI.items()), [sop.ct1, sop.ct2], "her stored one joined, never replaced by the list");
+  assert.equal(v.SS.state().dirty.keyImages, false);
+  v.close();
+});
+
+test("keyImages part: changeName with a clean list swaps in the new user's, with unsaved key images keeps them under the new user", async () => {
+  const ser = SER();
+  const sop = SOP();
+  let name = "Ana";
+  const identity = { current: () => ({ name }), set: (n) => (name = n) };
+  let next = "Bob";
+  const identityApi = {
+    ensure: async (idn, o) => {
+      if (idn.current() == null) idn.set(next);
+      const who = identity.current();
+      return { name: who.name, key: who.name.toLowerCase() };
+    },
+  };
+  const KI = fakeKeyImages();
+  const v = await viewer({ identity, identityApi, keyImages: KI });
+  await storeKos(v, { user: "Ana", refs: [{ sop: sop.ct1 }], at: "2026-12-12T09:00:00Z" });
+  const bobs = await storeKos(v, { user: "Bob", refs: [{ sop: sop.mr }], at: "2026-12-12T09:00:00Z" });
+  assert.deepEqual(kiSops(KI.items()), [sop.ct1]);
+  await v.SS.changeName();
+  assert.equal(name, "Bob");
+  assert.deepEqual(kiSops(KI.items()), [sop.mr], "Bob's stored key images");
+  assert.equal(v.SS.state().dirty.keyImages, false);
+  // Bob adds one, then becomes Ana: the unsaved list is kept and would be saved as Ana's.
+  KI.setItems([...KI.items(), kiRef(sop.ct2, ser.ct)]);
+  next = "Ana";
+  name = "Bob";
+  await v.SS.changeName();
+  assert.equal(name, "Ana");
+  assert.deepEqual(kiSops(KI.items()), [sop.ct1, sop.mr, sop.ct2], "Ana's own stored key images are added to it");
+  assert.equal(v.SS.state().dirty.keyImages, true);
+  await v.SS.save();
+  const obj = kosObjects(v)[0];
+  assert.equal(markerOfObj(obj).user, "ana");
+  assert.ok(!markerOfObj(obj).supersedes.includes(bobs), "Bob's KOS is not superseded");
+  assert.equal(markerOfObj(obj).supersedes.length, 1, "Ana's own is");
+  v.close();
+});
+
+test("keyImages part: a draft made before another tab saved a newer KOS merges it, never tombstoning what it didn't know", async () => {
+  const ser = SER();
+  const sop = SOP();
+  // Tab A's session: one stored key image, then cleared (a tombstone pending): the draft says so, against that KOS.
+  const KI1 = fakeKeyImages();
+  const v1 = await viewer({ keyImages: KI1 });
+  KI1.setItems([kiRef(sop.ct1, ser.ct)]);
+  await v1.SS.save();
+  const kos1 = kosObjects(v1)[0];
+  KI1.setItems([]);
+  await v1.SS.flushDraft();
+  const draft = v1.sink.draft;
+  assert.equal(draft.parts.keyImages.base, kos1.sopInstanceUid);
+  v1.close();
+
+  // Tab B meanwhile saved a newer KOS (the same key image and an MR frame): the study opens with both.
+  const probe = await viewer({ keyImages: fakeKeyImages(), preload: [DVObjects.encodeObject(kos1)] });
+  const kos2 = DVObjects.buildKos({
+    facts: DVObjects.studyFacts({ StudyInstanceUID: F.STUDY_A1, ...probe.entry.metadata.series[0], ...probe.entry.metadata.series[0].instances[0] }),
+    metadata: probe.entry.metadata, references: [{ sop: sop.ct1 }, { sop: sop.mr, frame: 2 }], by: "Ana", user: "ana",
+    supersedes: [kos1.sopInstanceUid], now: new Date(Date.now() + 60000),
+  });
+  probe.close();
+  const KI2 = fakeKeyImages();
+  const v2 = await viewer({ keyImages: KI2, sink: fakeSink({ draft }), preload: [DVObjects.encodeObject(kos1), DVObjects.encodeObject(kos2)] });
+  await tick(20);
+  assert.deepEqual(KI2.items().map((r) => [r.sop, r.frame]), [[sop.ct1, undefined], [sop.mr, 2]], "tab B's key images are in the list");
+  assert.equal(v2.SS.state().dirty.keyImages, false, "nothing to replace");
+  await v2.SS.save();
+  assert.equal(kosObjects(v2).length, 0, "no tombstone");
+  v2.close();
+});
+
+test("keyImages part: a stored title outside the Key images menu is no change", async () => {
+  const sop = SOP();
+  const KI = fakeKeyImages();
+  const v = await viewer({ keyImages: KI });
+  await storeKos(v, { user: "Ana", refs: [{ sop: sop.ct1 }], at: "2026-12-12T09:00:00Z", title: { value: "113099", scheme: "DCM", meaning: "Other" } });
+  assert.deepEqual(kiSops(KI.items()), [sop.ct1]);
+  assert.equal(v.SS.state().dirty.keyImages, false);
   v.close();
 });

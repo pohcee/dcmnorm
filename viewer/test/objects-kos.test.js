@@ -112,8 +112,8 @@ test("round trip: built, encoded, added, restored as the same key images", async
   const j = JSON.parse(wasm.readJson(E.encodeObject(kos).bytes));
   assert.equal([].concat(j.SOPClassUID)[0], C.SOP_CLASS.KOS);
   assert.equal([].concat(j.Modality)[0], "KO");
-  assert.equal([].concat(j.CompletionFlag)[0], "COMPLETE");
-  assert.equal([].concat(j.VerificationFlag)[0], "UNVERIFIED");
+  assert.equal(j.CompletionFlag, undefined, "not in the KO IOD (no SR Document General module)");
+  assert.equal(j.VerificationFlag, undefined);
   assert.equal([].concat(items(j.ContentTemplateSequence)[0].TemplateIdentifier)[0], "2010");
   assert.equal([].concat(items(j.ConceptNameCodeSequence)[0].CodeValue)[0], "113004");
   const content = items(j.ContentSequence);
@@ -178,6 +178,10 @@ test("references: not in the study, another study, not an image and a missing fr
   ];
   const r = K.resolveKosReferences(s.md, refs, { studyUid: F.STUDY_A1 });
   assert.deepEqual(r.groups.map((g) => [g.sop, g.frames]), [[sop.ct1, []], [sop.mr, [1, 2]]]);
+  // A frame of a single-frame image is the whole image: no ReferencedFrameNumber.
+  const single = build(s, { references: [{ sop: sop.ct1, frame: 1 }] });
+  const ref = items(items(single.dataset["0040A730"].Value.filter((c) => c["0040A040"].Value[0] === "IMAGE"))[0]["00081199"].Value)[0];
+  assert.equal(ref["00081160"], undefined);
   assert.deepEqual(r.skipped.map((x) => x.reason), ["not_in_study", "other_study", "bad_frame"]);
   s.source.close();
 });

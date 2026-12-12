@@ -37,6 +37,8 @@
  *     ctx = {facts, metadata, user, by, now, saveId}; user is the identity key (marker user, records `by`), by the name.
  *     optional: hydrate(metadata, {first}) (the study's metadata is loaded or changed; first: the first load) and onUser(key,
  *     previous) (the user became known or changed).
+ *     Key images have no per-item author: on a name change a key image list with unsaved changes is kept and saved under the new
+ *     user (unlike measurements, which go read-only); an unchanged list is replaced by the new user's stored one.
  *     This file registers "measurements" and, when key images are active, "keyImages"; the report adds its own.
  *
  * Drafts: DVHooks onMeasurementsChanged / onKeyImagesChanged and changed() debounce 500 ms into sink.saveDraft(studyUid,
@@ -329,9 +331,19 @@
   // over an earlier own KOS is a change too: a tombstone replaces it. Only the user's own KOS is ever read or superseded.
   function keyImagesPart() {
     let stored = null; // what this session stored last: {sop, savedAt, keys: Set, title, empty}
-    let fromDraft = false;
     let loaded = false; // the study's own key images were read (or a draft stands for them): an empty list then means "cleared"
-    const titleOf = (t) => (t && t.value) || DEFAULT_KOS_TITLE;
+    // The title code that counts: one the Key images menu offers, else the default (a stored title outside it reads as the default
+    // on both sides, so it is no change).
+    const titleOf = (t) => {
+      const n = t && keyImagesApi().noteTitle(t.value);
+      return n ? n.value : DEFAULT_KOS_TITLE;
+    };
+    // The newest own KOS this list was last in step with (its sop, and what it said), so that a KOS that turns up later, saved
+    // from another tab, is told from the user clearing the list. A restored draft names the KOS it was made against; the
+    // draft's list is the user's work, never "in step".
+    let knownSop = null;
+    let priorBase = null;
+    let draftPending = false;
     const keysOf = (groups) => new Set(groups.flatMap((g) => (g.frames.length ? g.frames.map((f) => `${g.sop}:${f}`) : [`${g.sop}:0`])));
     const same = (a, b) => a.size === b.size && [...a].every((k) => b.has(k));
 
@@ -359,10 +371,61 @@
       return !base || base.empty || !same(keys, base.keys) || titleOf(KI.title()) !== base.title;
     }
 
+    const listMatches = (base) => {
+      const KI = keyImagesApi();
+      const keys = keysOf(resolve(currentMetadata() || {}, KI.items()).groups);
+      return base ? !base.empty && same(keys, base.keys) && titleOf(KI.title()) === base.title : !keys.size;
+    };
+    const tick = (KI, found) => KI.setStored(Object.fromEntries(KI.items().filter((r) => found.keys.has(KI.refKey(r))).map((r) => [KI.refKey(r), found.sop])));
+
+    // Brings the list in step with the user's newest own KOS when that is one it did not know (the first read, a name given
+    // late, or another tab's save; drafts are per study and shared by every tab). An unchanged list is replaced by it; a list
+    // with changes of its own gets its key images added, so saving never supersedes or tombstones a KOS the list didn't know.
+    function sync(metadata, key) {
+      if (!metadata || !key) return;
+      const KI = keyImagesApi();
+      const own = objectsApi().latestOwn(metadata, key, "kos")[0];
+      const ownSop = own ? own.sop : null;
+      // The study may not show yet what this session stored last: then it is no news.
+      const behind = !!stored && knownSop === stored.sop && (!own || String(own.marker.savedAt || "") <= stored.savedAt);
+      if (ownSop === knownSop || behind) {
+        const base = baseline(metadata, key);
+        if (base && !base.empty) tick(KI, base);
+        draftPending = false;
+        return;
+      }
+      const clean = !draftPending && listMatches(priorBase);
+      draftPending = false;
+      if (clean) {
+        if (!KI.restore(metadata, key)) {
+          KI.setItems([]);
+          KI.setStored({});
+        }
+      } else if (own) {
+        const found = KI.fromMetadata(metadata, key);
+        if (found) {
+          const have = new Set(found.items.map(KI.refKey));
+          KI.setItems([...found.items, ...KI.items().filter((r) => !have.has(KI.refKey(r)))]);
+          KI.setStored(Object.fromEntries(found.items.map((r) => [KI.refKey(r), found.kosSop])));
+          scheduleDraft();
+        }
+      }
+      knownSop = ownSop;
+      const base = baseline(metadata, key);
+      priorBase = base && !base.empty ? base : null;
+    }
+
     return {
       name: "keyImages",
       dirty() {
-        return { savable: isDirty(currentMetadata(), ctx.me) ? 1 : 0 };
+        const metadata = currentMetadata();
+        // The references that can't be written are reported, so the badge is never silently 0 for them.
+        const unsavable = metadata ? resolve(metadata, keyImagesApi().items()).skipped.length : 0;
+        return { savable: isDirty(metadata, ctx.me) ? 1 : 0, unsavable };
+      },
+      skipped() {
+        const metadata = currentMetadata();
+        return metadata ? resolve(metadata, keyImagesApi().items()).skipped : [];
       },
       build(c) {
         const KI = keyImagesApi();
@@ -385,36 +448,33 @@
           skipped,
           onStored(result) {
             if (!result.stored.includes(built.sopInstanceUid)) return;
+            knownSop = built.sopInstanceUid;
             stored = { sop: built.sopInstanceUid, savedAt: c.now.toISOString(), keys, title: titleOf(title), empty: !groups.length };
+            priorBase = stored.empty ? null : stored;
             KI.setStored(Object.fromEntries(tickKeys.map((k) => [k, built.sopInstanceUid])));
           },
         };
       },
       draft() {
         const KI = keyImagesApi();
-        return { items: KI.items(), title: KI.title() };
+        const base = baseline(currentMetadata(), ctx.me);
+        return { items: KI.items(), title: KI.title(), base: base ? base.sop : null };
       },
       restore(d) {
         if (!isObj(d)) return;
         const KI = keyImagesApi();
-        fromDraft = true;
         loaded = true;
+        knownSop = typeof d.base === "string" ? d.base : null;
+        draftPending = true;
         KI.setItems(Array.isArray(d.items) ? d.items : []);
         if (isObj(d.title)) KI.setTitle(d.title);
       },
       // The study's metadata is (re)loaded: the stored KOS is the user's key images, unless they have changes of their own.
-      hydrate(metadata, { first }) {
+      hydrate(metadata) {
         const KI = keyImagesApi();
         if (!metadata) return;
-        const wasLoaded = loaded;
         loaded = true;
-        if (first && fromDraft) {
-          // The draft's list is the user's; what of it is stored already gets its tick.
-          const base = baseline(metadata, ctx.me);
-          if (base) KI.setStored(Object.fromEntries(KI.items().filter((r) => base.keys.has(KI.refKey(r))).map((r) => [KI.refKey(r), base.sop])));
-        } else if (!wasLoaded || !isDirty(metadata, ctx.me)) {
-          KI.restore(metadata, ctx.me);
-        }
+        sync(metadata, ctx.me);
         if (!KI.title()) KI.setTitle({ value: DEFAULT_KOS_TITLE });
       },
       // The user became known (or changed). Their own stored key images join the list, never another user's.
@@ -423,29 +483,23 @@
         const metadata = currentMetadata();
         if (!metadata) return; // hydrate() reads them once the study is loaded
         if (previous) {
+          // The previous user's list: replaced when unchanged, else kept (and saved under the new user).
           const clean = !isDirty(metadata, previous);
           stored = null;
+          knownSop = null;
+          priorBase = null;
           if (clean) {
-            if (!KI.restore(metadata, key)) {
-              KI.setItems([]);
-              KI.setStored({});
-            }
+            KI.setItems([]);
+            KI.setStored({});
           } else {
             KI.setStored({});
           }
+          draftPending = false;
+          sync(metadata, key);
           return;
         }
-        if (fromDraft) return;
-        const found = KI.fromMetadata(metadata, key);
-        if (!found) return;
-        const mine = KI.items();
-        if (!mine.length) {
-          KI.restore(metadata, key);
-          return;
-        }
-        const have = new Set(found.items.map(KI.refKey));
-        KI.setItems([...found.items, ...mine.filter((r) => !have.has(KI.refKey(r)))]);
-        KI.setStored(Object.fromEntries(found.items.map((r) => [KI.refKey(r), found.kosSop])));
+        sync(metadata, key);
+        if (!KI.title()) KI.setTitle({ value: DEFAULT_KOS_TITLE });
       },
     };
   }
