@@ -200,7 +200,7 @@ export class WasmStudySource {
   /**
    * Adds saved objects (StoredObject: {bytes, suggestedPath, sopInstanceUid}) to the open patient's studies, indexed by the
    * same header pass as the opened files. A SOP already present, or an object of another patient or study, is skipped.
-   * -> {added: [sopInstanceUid], skipped: [{sopInstanceUid, reason: "present" | "other_study"}], failed: [{sopInstanceUid, reason}]}
+   * -> {added: [sopInstanceUid], skipped: [{sopInstanceUid, reason: "present" | "other_study" | "duplicate"}], failed: [{sopInstanceUid, reason}]}
    * (failed: an object the header pass could not index: truncated | unparseable | missing_uids | not_dicom ...).
    */
   async addObjects(objects) {
@@ -233,9 +233,13 @@ export class WasmStudySource {
       seen.add(bad.path);
       failed.push({ sopInstanceUid: sopOf(bad.path), reason: bad.reason });
     }
-    // Not DICOM at all (never listed by the header pass), or the same SOP twice in one batch.
+    // Never listed by the header pass: the same SOP twice in one batch (the index kept the first), else not DICOM at all.
+    const indexed = new Set([...added, ...skipped.map((x) => x.sopInstanceUid)]);
     paths.forEach((path, i) => {
-      if (!seen.has(path)) failed.push({ sopInstanceUid: list[i].sopInstanceUid || "", reason: "not_dicom" });
+      if (seen.has(path)) return;
+      const sop = list[i].sopInstanceUid || "";
+      if (sop && indexed.has(sop)) skipped.push({ sopInstanceUid: sop, reason: "duplicate" });
+      else failed.push({ sopInstanceUid: sop, reason: "not_dicom" });
     });
     return { added, skipped, failed };
   }

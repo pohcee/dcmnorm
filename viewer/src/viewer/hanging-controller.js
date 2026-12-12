@@ -161,6 +161,35 @@ class HangingController {
     return ViewportGrid.PANE_COUNT_BY_LAYOUT[layout] ? layout : "1x1";
   }
 
+  // A study's series list was rebuilt (StudyStore.reloadStudyMetadata): every positional holder follows its series by the
+  // store's seriesRemap (old index -> new, -1 gone). A cell whose series is gone becomes empty, an overlay's is dropped.
+  remapStudySeries(studyUid, seriesRemap) {
+    if (!Array.isArray(seriesRemap)) return;
+    const to = (index) => (Number.isInteger(index) && index >= 0 && index < seriesRemap.length ? seriesRemap[index] : -1);
+    const remapCell = (cell) => {
+      if (!cell || cell.studyUid !== studyUid) return cell;
+      const out = { ...cell };
+      if (Number.isInteger(out.seriesIndex)) {
+        out.seriesIndex = to(out.seriesIndex);
+        if (out.seriesIndex < 0) return { empty: true };
+      }
+      if (out.fuse && Number.isInteger(out.fuse.seriesIndex)) {
+        const fuse = to(out.fuse.seriesIndex);
+        if (fuse < 0) delete out.fuse;
+        else out.fuse = { ...out.fuse, seriesIndex: fuse };
+      }
+      return out;
+    };
+    if (this.entry && this.entry.studyInstanceUID === studyUid && Number.isInteger(this.activeSeriesIndex)) {
+      const moved = to(this.activeSeriesIndex);
+      this.activeSeriesIndex = moved >= 0 ? moved : null;
+    }
+    this.mainPlan = this.mainPlan.map(remapCell);
+    this.secondaryPlans = this.secondaryPlans.map((planned) => ({ ...planned, assignments: (planned.assignments || []).map(remapCell) }));
+    // The prior's list is the store entry's own array, replaced by a reload.
+    if (this.priorStudy && this.priorEntry && this.priorEntry.studyInstanceUID === studyUid) this.priorStudy = { ...this.priorStudy, seriesList: this.priorEntry.seriesList };
+  }
+
   // The newest plan's assignment for a pane on any window, or null.
   _latestAssignment(controller) {
     const surfaceId = controller.surfaceId || ViewportGrid.MAIN_SURFACE;

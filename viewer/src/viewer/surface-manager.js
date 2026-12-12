@@ -617,6 +617,19 @@ class SurfaceManager {
     });
   }
 
+  // A study's series list was rebuilt (StudyStore.reloadStudyMetadata): the cached plan's indexes follow their series by
+  // the store's seriesRemap (old index -> new, -1 gone: that cell is left empty).
+  remapStudySeries(studyUid, seriesRemap) {
+    if (!this.plan || !Array.isArray(seriesRemap)) return;
+    for (const planned of this.plan.values()) {
+      if (planned.studyUid !== studyUid) continue;
+      planned.seriesIndexes = planned.seriesIndexes.map((index) => {
+        const moved = Number.isInteger(index) && index >= 0 && index < seriesRemap.length ? seriesRemap[index] : -1;
+        return moved >= 0 ? moved : null;
+      });
+    }
+  }
+
   // Tells the surface page's watchdog which owner study it now shows.
   _setOwnerStudy(surface) {
     const uid = this.currentEntry.studyInstanceUID;

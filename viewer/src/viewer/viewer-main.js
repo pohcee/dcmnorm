@@ -45,6 +45,8 @@ const unreadableByStudy = new Map();
 document.addEventListener("dv:study-metadata-changed", (event) => {
   if (!event.detail) return;
   if (viewportGrid) viewportGrid.reindexStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
+  if (hangingController) hangingController.remapStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
+  if (surfaceManager) surfaceManager.remapStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
   if (seriesPanel) seriesPanel.refreshStudy(event.detail.studyInstanceUID);
 });
 

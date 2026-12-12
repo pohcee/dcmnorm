@@ -1066,6 +1066,15 @@ class ViewportGrid {
   // seriesRemap: the store's old index -> new index (-1: gone). A pane's series and a fused overlay are held as objects
   // (still valid: the store keeps each unchanged series' object); only the active presentation state's series is an index.
   reindexStudySeries(studyUid, seriesRemap = null) {
+    // A pane being auto-filled holds its target's index while it loads, from the first pane's study (maybe no entry yet).
+    const primary = this.controllers.find((c) => c.studyEntry);
+    if (primary && primary.studyEntry.studyInstanceUID === studyUid && Array.isArray(seriesRemap)) {
+      this.controllers.forEach((controller) => {
+        if (!Number.isInteger(controller.autoFillSeriesIndex)) return;
+        const filling = seriesRemap[controller.autoFillSeriesIndex];
+        controller.autoFillSeriesIndex = Number.isInteger(filling) && filling >= 0 ? filling : null;
+      });
+    }
     this.controllers.forEach((controller) => {
       if (!controller.studyEntry || controller.studyEntry.studyInstanceUID !== studyUid) return;
       if (controller.selectedSeries) {
