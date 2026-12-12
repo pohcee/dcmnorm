@@ -39,7 +39,7 @@ SafeBridge's server-only modules were deleted: `js/viewer/` `render-socket.js`, 
 `study-workspace.js`, `study-notes.js`, `reading-bar.js`, `viewer-metrics.js`, `report-adapter.js`, `report-panel.js`,
 `viewer-reporting.js`; `js/` `reading.js`, `reading-station.js`, `report-view.js`, `reporting/`, `study-warmer.js`,
 `source-sync.js`, `dicomweb.js`, `asset-version.js`. `utils.js` keeps the viewer's helpers only, `cache-manager.js` its
-memory backend only. The StudySource contract stays (`SBStudySource.register(kind, factory)` / `create(kind, opts)`), with
+memory backend only. The StudySource contract stays (`DVStudySource.register(kind, factory)` / `create(kind, opts)`), with
 its capability-gated remote paths; `test/fake-remote-source.js` exercises them. When porting a SafeBridge change, skip
 what lands in the deleted files.
 
@@ -47,10 +47,45 @@ what lands in the deleted files.
 
 SafeBridge's viewer keeps being developed. Changes made there before it switches over are ported across by hand: diff the
 SafeBridge viewer paths from the recorded commit to its current head (`git diff b7e3ed3dd339..<head> -- src/web/sb-website/js
-src/web/sb-website/local src/web/sb-website/portal`), apply what applies (SB to DV renames happen freely here), run
-`npm test && npm run test:ui`, and move the commit recorded above forward each time.
+src/web/sb-website/local src/web/sb-website/portal`), apply what applies at the new path (the layout map below; SB to DV
+renames happen freely here), run `npm test && npm run test:ui`, and move the commit recorded above forward each time.
 
-## Files imported (`viewer/app/`)
+## Layout map (Task 6)
+
+The files were moved from SafeBridge's site layout to the spec's (section 5). SafeBridge path (under
+`src/web/sb-website/`) to the path here (under `viewer/`); the first match wins:
+
+| SafeBridge | Here |
+| --- | --- |
+| `local/index.html` | `app/index.html` (it loads `../src/...`; the served root is `viewer/`) |
+| `local/manifest.webmanifest`, `local/sw.js`, `local/local-mode.js` | `app/` (same names) |
+| `local/local.css`, `portal/portal.css`, `portal/viewer.css`, `css/*` | `app/css/` (`css/brand.css` became `app/css/dv-brand.css`) |
+| `local/vendor/<pkg>/` (Bootstrap, Font Awesome, jQuery) | `app/vendor/<pkg>/` |
+| `js/vendor/pdfjs-<ver>/` | `app/vendor/pdfjs-<ver>/` |
+| `js/vendor/dcmnorm-wasm-<ver>/` | `app/vendor/dcmnorm-wasm/` (`npm run sync-wasm`) |
+| `js/vendor/viewer-core/` | `src/core/viewer-core/` (now the source of truth; the generated-file headers are gone) |
+| `js/vendor/storage-v2/` | gone: `cleanDicom` (from `header-format.js`) is `src/core/import/clean-dicom.js` |
+| `portal/js/import/engine/` | `src/core/import/` |
+| `js/viewer/local/local-shell.js` | `src/viewer/open-shell.js` |
+| `js/viewer/local/file-index.js` | `src/core/index/file-index.js` |
+| `js/viewer/local/{wasm-source,decode-pool,decode-worker,texture-lru}.js` | `src/core/decode/` |
+| `js/viewer/*.js` | `src/viewer/*.js` |
+| `js/{utils,html-escape,cache-manager}.js` | `src/viewer/lib/` |
+| images (`favicon.svg`, `android-chrome-*.png`) | gone: replaced in Task 4 by `app/img/` (`dv-logo.svg`, `dv-mark.svg`, `icon-192.png`, `icon-512.png`) |
+
+The ES-module marker `package.json` files are one, `src/core/package.json`. Code edits the moves forced (relative URLs
+computed in code): `DCMNORM_WASM_MODULE` in `src/core/decode/decode-worker.js` and the wasm import in
+`src/core/import/dicom.js` (`../../../app/vendor/dcmnorm-wasm/dcmnorm_wasm.js`); pdf.js's base URL in
+`src/viewer/pdf-document.js` (`../../app/vendor/pdfjs-<ver>/`, from the script's own URL); the default logo in
+`src/viewer/branding.js` (now from the script's own URL, `../../app/img/dv-logo.svg`).
+
+Also in Task 6, outside the port proper: the index pass and the decode worker read through the read seam (spec section
+5.1). A SafeBridge change to `file-index.js` or `decode-worker.js` that touches `blob` applies to `readable` (a
+WorkerReadable, `src/core/providers/worker-readable.js`) here, and its import engine `collect` call now lives in
+`src/core/providers/collected.js`. `local-shell.js`'s `start()` is `open()` here (`start` is kept), started by
+`src/start.js` (`DcmnormViewer.start`) rather than by `viewer-main.js`.
+
+## Files imported (`viewer/app/`, SafeBridge paths; see the layout map for where each is now)
 
 ```
 android-chrome-192x192.png

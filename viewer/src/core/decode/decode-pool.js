@@ -8,6 +8,20 @@
 // A worker is anything with postMessage, addEventListener("message" | "error") and terminate(): a module Worker in the
 // browser, decode-worker.js createInProcessWorker in the tests.
 
+// Every pool's live workers, for a debug check (window.__dvDecodePool.liveWorkers): a worker counts from its creation to
+// its pool's terminate(). A second open must not leave the first one's workers running.
+const live = { workers: 0 };
+if (typeof globalThis !== "undefined" && !globalThis.__dvDecodePool) {
+  Object.defineProperty(globalThis, "__dvDecodePool", {
+    configurable: true,
+    value: Object.freeze({
+      get liveWorkers() {
+        return live.workers;
+      },
+    }),
+  });
+}
+
 export const PRIORITY_RANK = Object.freeze({ interactive: 0, thumbnail: 1, texture: 2, prefetch: 3, background: 4 });
 
 /** min(hardwareConcurrency - 1, 4), at least 1. */
@@ -51,6 +65,7 @@ export function createDecodePool({ workers, createWorker } = {}) {
 
   const slots = Array.from({ length: count }, (_, index) => {
     const slot = { index, worker: createWorker(index), queue: [], current: null };
+    live.workers += 1;
     slot.worker.addEventListener("message", (event) => finish(slot, event.data));
     slot.worker.addEventListener("error", (event) => {
       const job = slot.current;
@@ -143,6 +158,7 @@ export function createDecodePool({ workers, createWorker } = {}) {
     },
     pendingCount: (predicate = () => true) => [...jobs.values()].filter((job) => !job.cancelled && predicate(job)).length,
     terminate() {
+      if (terminated) return;
       terminated = true;
       for (const job of jobs.values()) if (!job.cancelled) job.reject(toError({ code: "LOCAL_SOURCE_CLOSED", message: "the local source is closed" }));
       jobs.clear();
@@ -155,6 +171,7 @@ export function createDecodePool({ workers, createWorker } = {}) {
         } catch {
           // gone
         }
+        live.workers -= 1;
       }
     },
   };

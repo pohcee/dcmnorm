@@ -63,6 +63,7 @@
         <div id="local-patient-list" class="local-patient-list"></div>
       </div>
       <div id="local-start-message" class="local-start-message" role="status" hidden></div>
+      <div id="local-start-unsupported" class="local-start-message error" role="alert" hidden></div>
       <p class="local-start-footer"><span class="glyphicon glyphicon-lock"></span> Nothing is uploaded. The files are read in this browser and nothing of them is kept after you close the page.</p>
     </div>
   </div>
@@ -616,11 +617,15 @@
   <script src="../src/viewer/surface-manager.js"></script>
   <script src="../src/viewer/hanging-controller.js"></script>
 
-  <!-- Local mode: the WasmSource (an ES module: its decode workers are module workers; registers
-       globalThis.DVWasmStudySource, which DVStudySource.wasm uses) and the shell that opens the files. -->
+  <!-- The read seam's providers (an ES module; registers globalThis.DVProviders), the WasmSource (an ES module: its decode
+       workers are module workers; registers globalThis.DVWasmStudySource, which DVStudySource.wasm uses), the shell that
+       opens the files, and DcmnormViewer.start (src/start.js), which starts on its own unless <html> or <body> has
+       data-dv-autostart="false" (or window.DV_AUTOSTART = false). -->
+  <script type="module" src="../src/core/providers/index.js"></script>
   <script type="module" src="../src/core/decode/wasm-source.js"></script>
   <script src="../src/viewer/open-shell.js"></script>
   <script src="../src/viewer/viewer-main.js"></script>
+  <script src="../src/start.js"></script>
 
   <div class="modal fade" id="instance-metadata-modal" tabindex="-1" role="dialog"
     aria-labelledby="instance-metadata-title">

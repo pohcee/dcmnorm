@@ -17,6 +17,21 @@ npm run test:ui                 # playwright test
 `sync-wasm` fails if `bindings/wasm/pkg/` is missing or the version reported by the built wasm (`version()`) differs from the workspace
 version in `../Cargo.toml`. The package version must also match the workspace version.
 
+## Layout
+
+`app/index.html` is the page; it loads `../src/...`, so serve `viewer/` and open `app/index.html`. `src/core/` holds the
+DOM-free ES modules (read-seam providers, the index pass, the decode pool and worker, the import engine, viewer-core);
+`src/viewer/` the viewer UI (classic scripts); `src/start.js` `DcmnormViewer.start`. Vendored packages live in
+`app/vendor/`. `scripts/closure.mjs` (`collectAppFiles()`) lists every file the page loads.
+
+## Starting the viewer
+
+The page starts `DcmnormViewer.start()` on its own (the open screen). A host page that wants to start it itself sets
+`data-dv-autostart="false"` on `<html>` or `<body>` (or `window.DV_AUTOSTART = false`) and calls
+`DcmnormViewer.start({ provider, sink, plugins, branding })`: with a provider (spec section 5.1, e.g.
+`new DVProviders.FileListProvider(files)`) the study opens without the pick screen. The returned session's `close()` tears
+it down.
+
 See [bench/README.md](bench/README.md) for the benchmark harness (`npm run bench`).
 
 ## License

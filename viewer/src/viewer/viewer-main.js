@@ -2,12 +2,12 @@
 // the page runs under a CSP without 'unsafe-inline'). A plain classic script: its top-level functions and `let`s are the
 // page globals they were inline.
 //
-// One entry point: startViewer(source). The local shell (src/viewer/open-shell.js) opens the user's files into a
-// WasmSource, says which study to open, and calls it. A host can call it with its own StudySource
-// (DVStudySource.create("remote", ...), study-source.js) after setting the study with openStudyUid. The client config is
-// VIEWER_CLIENT_CONFIG (view only) unless the host sets its own; the priors are the source's other studies of the open
-// patient (source.studies()); the caches are memory only (src/viewer/lib/cache-manager.js). What a source cannot do is off by its
-// capabilities.
+// One entry point: startViewer(source, studyUid) -> teardown(). DcmnormViewer.start (src/start.js) opens the user's files
+// (or a host's provider) through the open shell (src/viewer/open-shell.js) into a WasmSource and calls it with the
+// study to open. A host can call it with its own StudySource (DVStudySource.create("remote", ...), study-source.js).
+// The client config is VIEWER_CLIENT_CONFIG (view only) unless the host sets its own; the priors are the source's other
+// studies of the open patient (source.studies()); the caches are memory only (src/viewer/lib/cache-manager.js). What a
+// source cannot do is off by its capabilities.
 
 // The client config: view only (no write action needs a server here). A host may set clientConfig before startViewer.
 const VIEWER_CLIENT_CONFIG = Object.freeze({ Permissions: Object.freeze(["study.view"]), Local: true });
@@ -16,9 +16,11 @@ let clientConfig = VIEWER_CLIENT_CONFIG;
 let openStudyUid = "";
 
 // Every module reads through this StudySource (study-source.js), injected as `source`; features a source may not
-// have check studySourceCan(...) at their entry point.
+// have check studySourceCan(...) at their entry point. The host's feature plugins (spec section 5.4: protocolStore,
+// registrationStore, reporting, identity) gate the same way: DcmnormViewer.can(name) is whether the host gave one.
 let studySource = null;
 function studySourceCan(capability) {
+  if (window.DcmnormViewer && window.DcmnormViewer.PLUGINS.includes(capability)) return window.DcmnormViewer.can(capability);
   return !studySource || studySource.can(capability);
 }
 let studyStore = null;
@@ -289,17 +291,8 @@ $(document).ready(function () {
   });
 
   showLocalSourceStatus();
-  // The shell opens files into a WasmSource and resolves once a study is chosen; the viewer is built only then (it reads
-  // through that source).
-  DVLocalShell.start({ setStatus: setStatusText })
-    .then(({ source, studyUid }) => {
-      openStudyUid = studyUid;
-      startViewer(source);
-    })
-    .catch((error) => {
-      console.error("Local viewer failed to start:", error);
-      setStatusText((error && error.message) || "Failed to open the files");
-    });
+  // The open screen and the viewer are started by DcmnormViewer.start (src/start.js), on its own unless the page says
+  // otherwise.
 });
 
 // What needs the open study and the client config: key images, findings and the measurement save hook.
@@ -330,8 +323,11 @@ function showLocalSourceStatus() {
     .attr("title", "Images are read from files on this computer. Nothing is uploaded.");
 }
 
-// Builds the viewer over `source` (a StudySource: the WasmSource, or a host's) and opens the study openStudyUid names.
-function startViewer(source) {
+// Builds the viewer over `source` (a StudySource: the WasmSource, or a host's) and opens `studyUid` (else the study
+// openStudyUid names). Returns teardown(): it closes the source (its decode pool) and removes the listeners this added.
+// The page is not reusable for another study after it (DcmnormViewer's Open... reloads).
+function startViewer(source, studyUid) {
+  if (studyUid) openStudyUid = studyUid;
   studySource = source;
   studySource.on("status", (value) => setWsStatus(value));
   studySource.on("ping", () => updateWsStatusTooltip("connected"));
@@ -355,8 +351,9 @@ function startViewer(source) {
     source: studySource,
     seriesPanel,
   });
-  // Built-in protocols + the user's own in localStorage.
-  const hangingStore = DVHangingProtocols.createStore();
+  // Built-in protocols + the user's own: the host's protocolStore plugin, else localStorage.
+  const plugins = window.DcmnormViewer ? window.DcmnormViewer.plugins() : {};
+  const hangingStore = plugins.protocolStore || DVHangingProtocols.createStore();
   hangingController = new HangingController({
     grid: viewportGrid,
     studyStore,
@@ -371,8 +368,9 @@ function startViewer(source) {
 
   let pageLeaving = false;
   // Both: the beforeunload handler above tears the source down, before pagehide fires.
-  window.addEventListener("beforeunload", () => { pageLeaving = true; }, { capture: true });
-  window.addEventListener("pagehide", () => { pageLeaving = true; });
+  const onLeaving = () => { pageLeaving = true; };
+  window.addEventListener("beforeunload", onLeaving, { capture: true });
+  window.addEventListener("pagehide", onLeaving);
   (async function initializeViewer() {
     try {
       const cacheOpts = getCacheOptions();
@@ -399,4 +397,20 @@ function startViewer(source) {
       setStatusText(error.message || "Failed to initialize viewer");
     }
   })();
+
+  let tornDown = false;
+  return function teardown() {
+    if (tornDown) return;
+    tornDown = true;
+    // A load still running is leaving, not failing.
+    pageLeaving = true;
+    window.removeEventListener("beforeunload", onLeaving, { capture: true });
+    window.removeEventListener("pagehide", onLeaving);
+    if (source && typeof source.close === "function") source.close();
+    try {
+      if (viewportGrid) viewportGrid.destroy();
+    } catch (error) {
+      console.warn("[viewer] the panes did not tear down cleanly", error && error.message ? error.message : error);
+    }
+  };
 }

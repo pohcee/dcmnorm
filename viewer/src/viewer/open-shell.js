@@ -1,18 +1,25 @@
-// The local viewer's shell (docs/local-viewer.md section 4): the start screen, the pickers and drop zone, the patient
-// chooser and the summary of what was not read. app/index.html only (window.DV_MODE === "local"); viewer-main.js calls
-// DVLocalShell.start() and builds the viewer over the source it resolves with.
+// The viewer's open shell (docs/local-viewer.md section 4): the start screen, the pickers and drop zone, the patient
+// chooser and the summary of what was not read. DcmnormViewer.start (src/start.js) opens it and builds the viewer over
+// the source it resolves with.
 //
-//   DVLocalShell.start({ setStatus }) -> Promise<{ source, studyUid }>
-//     source: DVStudySource.wasm over the files the user opened (src/core/decode/wasm-source.js, a module script the page
+//   DVLocalShell.open({ setStatus, provider?, onOpenAgain? }) -> { opened: Promise<{ source, studyUid }>, close() }
+//     source: DVStudySource.wasm over a StudyFileProvider (spec section 5.1, src/core/providers/, a module script the page
 //     loads first), with its patient chosen; studyUid: that patient's newest study (the others are its priors).
+//     provider: read it at once, without the pick screen (a host's own files); else the pickers below make one.
+//     onOpenAgain: what the top bar's "Open..." does once a study is open (default: reload the page).
+//     close(): removes every listener the shell added and closes a source it is still reading; `opened` then rejects
+//     with an AbortError if it had not resolved. The source it resolved with belongs to the caller.
+//   DVLocalShell.start(opts) -> open(opts).opened
 //
 // Opening: "Open folder or disc..." (showDirectoryPicker where present, else <input webkitdirectory>), "Open files..."
 // (showOpenFilePicker where present, else <input type=file multiple>: DICOM files, or one .zip / .tgz / .tar), or a drop of
-// files or a folder (DataTransferItem.getAsFileSystemHandle in Chromium, webkitGetAsEntry elsewhere). Nothing is uploaded:
-// the files are read in this page's workers, and nothing of them is stored.
+// files or a folder (DataTransferItem.getAsFileSystemHandle in Chromium, webkitGetAsEntry elsewhere). Each becomes a
+// provider (DVProviders.providerFor: DirectoryProvider, ZipProvider or FileListProvider). Nothing is uploaded: the files
+// are read in this page's workers, and nothing of them is stored.
 //
 // The start screen fills the viewer's area while no study is open (there is no image to cover). Once a study is open, the
-// top bar's "Open..." starts over (a reload: the opened files and everything decoded from them are dropped).
+// top bar's "Open..." starts over (src/start.js: the session is closed, then the page reloads: the opened files and
+// everything decoded from them are dropped).
 //
 // The installed app (docs/local-viewer.md section 5): files the operating system opens with it (the manifest's
 // file_handlers: .dcm, .zip) arrive through window.launchQueue and open exactly like "Open files...". The service worker
@@ -325,17 +332,43 @@
     });
   }
 
-  function start(options) {
+  // The provider for what the pickers opened ({files, paths} or {provider}).
+  function providerOf(input) {
+    if (input.provider) return input.provider;
+    var P = root.DVProviders;
+    if (!P || typeof P.providerFor !== "function") throw new Error("the viewer needs src/core/providers/index.js (a module script) loaded first");
+    return P.providerFor(input.files, input.paths ? { paths: input.paths } : {});
+  }
+
+  function abortError() {
+    var error = new Error("the open screen was closed");
+    error.name = "AbortError";
+    return error;
+  }
+
+  function open(options) {
     var opts = options || {};
     var setStatus = typeof opts.setStatus === "function" ? opts.setStatus : function () {};
     var busy = false;
     var current = null;
+    var closed = false;
+    var settled = false;
+    var rejectOpened = null;
+    // Every listener added here, for close(): [target, type, fn].
+    var listeners = [];
+    function listen(target, type, fn) {
+      if (!target) return;
+      target.addEventListener(type, fn);
+      listeners.push([target, type, fn]);
+    }
     // The patient disc this page is on (VIEWER/DISC.JS), and where it is.
     var disc = discContent(root.DV_DISC_CONTENT);
     var discWhere = disc ? discLocation(root.location && root.location.href) : null;
 
-    return new Promise(function (resolve) {
+    var openedPromise = new Promise(function (resolve, reject) {
+      rejectOpened = reject;
       function opened(source, ready, patient) {
+        if (closed) return;
         var studies = source.studies();
         if (!studies.length) {
           setMessage("No study of this patient could be opened.", "error");
@@ -353,6 +386,8 @@
         }
         api.source = source;
         api.patient = patient;
+        current = null; // the caller's now
+        settled = true;
         setStatus("");
         resolve({ source: source, studyUid: studies[0].studyUid });
       }
@@ -384,6 +419,7 @@
           button.appendChild(count);
           button.appendChild(studies);
           button.addEventListener("click", function () {
+            if (closed) return;
             source.selectPatient(p.patientKey);
             opened(source, ready, p);
           });
@@ -408,7 +444,7 @@
       }
 
       function begin(input) {
-        if (busy || !input) return;
+        if (busy || !input || closed) return;
         if (!disc) return read(input, false);
         busy = true;
         setMessage("");
@@ -420,7 +456,7 @@
       }
 
       function read(input, checkStudies) {
-        if (busy || !input) return;
+        if (busy || !input || closed) return;
         busy = true;
         setMessage("");
         show("local-start-choose", false);
@@ -430,9 +466,7 @@
         setStatus("Reading the files...");
         var source;
         try {
-          var sourceOpts = { files: input.files };
-          if (input.paths) sourceOpts.paths = input.paths;
-          source = DVStudySource.wasm(sourceOpts);
+          source = DVStudySource.wasm({ provider: providerOf(input) });
         } catch (error) {
           fail(error);
           return;
@@ -444,6 +478,7 @@
           else if (p.files) progress.textContent = "Looking at the files... " + plural(p.files, "file");
         });
         source.ready.then(function (ready) {
+          if (closed) return;
           if (!ready.patients.length) {
             source.close();
             current = null;
@@ -463,7 +498,7 @@
         }, function (error) {
           source.close();
           current = null;
-          fail(error);
+          if (!closed) fail(error);
         });
       }
 
@@ -485,12 +520,12 @@
         event.target.value = "";
         if (files.length) begin({ files: files.length === 1 ? [files[0]] : files });
       }
-      folderInput.addEventListener("change", fromInput);
-      filesInput.addEventListener("change", fromInput);
+      listen(folderInput, "change", fromInput);
+      listen(filesInput, "change", fromInput);
 
       // Set once the directory picker refused a folder: from then on the button opens the classic folder picker directly.
       var directoryPickerRefused = false;
-      $id("local-btn-folder").addEventListener("click", function () {
+      listen($id("local-btn-folder"), "click", function () {
         if (typeof root.showDirectoryPicker === "function" && !directoryPickerRefused) {
           // A disc's own id: the picker reopens where the last disc was chosen (Chromium keeps one place per id).
           root.showDirectoryPicker({ id: disc ? "dv-disc" : "dv-local-viewer", mode: "read" }).then(function (handle) {
@@ -509,7 +544,7 @@
         }
       });
 
-      $id("local-btn-files").addEventListener("click", function () {
+      listen($id("local-btn-files"), "click", function () {
         if (typeof root.showOpenFilePicker === "function") {
           root.showOpenFilePicker({
             id: "dv-local-viewer",
@@ -532,14 +567,14 @@
       // ---- drop ------------------------------------------------------------------------------------------------------
 
       var zone = $id("local-start");
-      zone.addEventListener("dragover", function (event) {
+      listen(zone, "dragover", function (event) {
         event.preventDefault();
         if (!busy) $id("local-drop").classList.add("over");
       });
-      zone.addEventListener("dragleave", function (event) {
+      listen(zone, "dragleave", function (event) {
         if (event.target === zone || !zone.contains(event.relatedTarget)) $id("local-drop").classList.remove("over");
       });
-      zone.addEventListener("drop", function (event) {
+      listen(zone, "drop", function (event) {
         event.preventDefault();
         $id("local-drop").classList.remove("over");
         if (busy) return;
@@ -566,18 +601,24 @@
         if (files.length) begin({ files: files });
       });
       // A file dropped anywhere else on the page must not navigate away from it.
-      document.addEventListener("dragover", function (event) { event.preventDefault(); });
-      document.addEventListener("drop", function (event) { event.preventDefault(); });
+      listen(document, "dragover", function (event) { event.preventDefault(); });
+      listen(document, "drop", function (event) { event.preventDefault(); });
 
       // ---- the top bar ----------------------------------------------------------------------------------------------
 
-      var again = $id("local-btn-open");
-      if (again) again.addEventListener("click", function () { root.location.reload(); });
-      root.addEventListener("pagehide", function () {
+      var onOpenAgain = typeof opts.onOpenAgain === "function" ? opts.onOpenAgain : function () { root.location.reload(); };
+      listen($id("local-btn-open"), "click", function () { onOpenAgain(); });
+      listen(root, "pagehide", function () {
         if (current) current.close();
       });
 
       show("local-start", true);
+      if (opts.provider) {
+        // A host's own files: read at once, no pick screen.
+        show("local-start-choose", false);
+        read({ provider: opts.provider }, false);
+        return;
+      }
       show("local-start-choose", true);
       setStatus("Open studies from this computer");
       if (disc) {
@@ -599,6 +640,7 @@
       // ---- launched with files (the installed app; after the start screen is up, a launch replaces its buttons) -------
 
       consumeLaunchQueue(root.launchQueue, function (files) {
+        if (closed) return;
         // launch_handler navigate-existing reloads the app window onto a new launch, so a fresh page normally gets it;
         // a launch that still lands on a busy page (no navigate support) is refused rather than mixed in.
         if (busy) {
@@ -612,9 +654,27 @@
       registerServiceWorker(root.document, root.navigator);
 
     });
+
+    return {
+      opened: openedPromise,
+      close: function () {
+        if (closed) return;
+        closed = true;
+        listeners.forEach(function (l) { l[0].removeEventListener(l[1], l[2]); });
+        listeners.length = 0;
+        if (current) current.close();
+        current = null;
+        if (!settled && rejectOpened) rejectOpened(abortError());
+      },
+    };
+  }
+
+  function start(options) {
+    return open(options).opened;
   }
 
   var api = {
+    open: open,
     start: start,
     source: null,
     patient: null,

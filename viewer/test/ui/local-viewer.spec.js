@@ -377,4 +377,83 @@ test.describe("local viewer", () => {
     await expect.poll(() => page.evaluate(() => viewportGrid.controllers.every((c) => !c.mprController || !c.mprController.buildingVolume)), { timeout: 60000 }).toBe(true);
     expectOnlySelf(requests);
   });
+  // Feature detection, not a UA check: a browser without WebGL 2 is told so on the start screen, with no console error.
+  test("unsupported browser", async ({ page, context }) => {
+    await page.addInitScript(() => {
+      delete window.WebGL2RenderingContext;
+    });
+    const requests = await openLocal(page, context);
+    await expect(page.locator("#local-start-unsupported")).toBeVisible();
+    await expect(page.locator("#local-start-unsupported")).toContainText("WebGL 2");
+    await expect(page.locator("#local-start-choose")).toBeHidden();
+    await expect(page.locator("#local-topbar-notice")).toHaveText("Not for diagnostic use");
+    expect(await page.evaluate(() => window.DcmnormViewer.session && window.DcmnormViewer.session.supported)).toBe(false);
+    expectOnlySelf(requests);
+  });
+
+  // Open... after a study is open starts over: the session is closed first (its decode pool terminated), so the next
+  // folder's study list is all there is and no worker of the first open is left (window.__dvDecodePool.liveWorkers).
+  test("second open resets", async ({ page, context, consoleErrors }) => {
+    consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|video \(1\.2\.840\.10008\.1\.2\.4\.100\)/);
+    // What was still live when the first page went away (pagehide runs after Open...'s close).
+    await page.addInitScript(() => {
+      window.addEventListener("pagehide", () => {
+        if (window.__dvDecodePool) sessionStorage.setItem("dv-test-live-at-unload", String(window.__dvDecodePool.liveWorkers));
+      });
+    });
+    const requests = await openLocal(page, context);
+    await page.locator("#local-input-folder").setInputFiles(folder("alpha"));
+    await expect(page.locator(`.thumb-item[data-study-uid="${STUDY_A1}"]`).first()).toBeVisible({ timeout: 30000 });
+    const live = await page.evaluate(() => window.__dvDecodePool.liveWorkers);
+    expect(live).toBeGreaterThan(0);
+
+    await Promise.all([page.waitForEvent("load"), page.locator("#local-btn-open").click()]);
+    expect(await page.evaluate(() => sessionStorage.getItem("dv-test-live-at-unload"))).toBe("0");
+    await expect(page.locator("#local-start-choose")).toBeVisible();
+    await page.locator("#local-input-folder").setInputFiles(folder("both"));
+    const patients = page.locator("#local-patient-chooser .local-patient");
+    await expect(patients).toHaveCount(2, { timeout: 30000 });
+    await patients.nth(1).click();
+    await expect(page.locator("#patient-info-meta")).toContainText("SYNTHETIC^BRAVO");
+    await expect(page.locator("#studies-accordion")).toContainText("CT HEAD SYNTHETIC", { timeout: 30000 });
+    await expect(page.locator(`.thumb-item[data-study-uid="${STUDY_A1}"]`)).toHaveCount(0);
+    expect(await page.evaluate(() => window.__dvDecodePool.liveWorkers)).toBe(live);
+    expectOnlySelf(requests);
+  });
+
+  // A host: no autostart (window.DV_AUTOSTART = false, or data-dv-autostart="false" on <html> / <body>), then
+  // DcmnormViewer.start({provider}) opens the provider without the pick screen, and close() tears it down.
+  test("a host starts the viewer on its own provider and closes it", async ({ page, context, consoleErrors }) => {
+    consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|video \(1\.2\.840\.10008\.1\.2\.4\.100\)/);
+    await page.addInitScript(() => {
+      window.DV_AUTOSTART = false;
+    });
+    const requests = await openLocal(page, context);
+    expect(await page.evaluate(() => [window.DcmnormViewer.session, window.__dvDecodePool ? window.__dvDecodePool.liveWorkers : 0])).toEqual([null, 0]);
+    await page.evaluate(() => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.id = "host-input";
+      input.multiple = true;
+      input.webkitdirectory = true;
+      input.hidden = true;
+      document.body.appendChild(input);
+    });
+    await page.locator("#host-input").setInputFiles(folder("alpha"));
+    await page.evaluate(async () => {
+      const files = Array.from(document.getElementById("host-input").files);
+      window.__hostSession = await window.DcmnormViewer.start({ provider: new window.DVProviders.FileListProvider(files), branding: { name: "Host View" } });
+    });
+    await expect(page.locator(`.thumb-item[data-study-uid="${STUDY_A1}"]`).first()).toBeVisible({ timeout: 30000 });
+    await expect(page).toHaveTitle("Host View");
+    await expect(page.locator("#local-start")).toBeHidden();
+    expect(await page.evaluate(() => window.__dvDecodePool.liveWorkers)).toBeGreaterThan(0);
+    // A second start while one runs is refused.
+    expect(await page.evaluate(() => window.DcmnormViewer.start().then(() => "started", (e) => e.message))).toMatch(/already started/);
+    expect(await page.evaluate(async () => {
+      await window.__hostSession.close();
+      return [window.__dvDecodePool.liveWorkers, window.DcmnormViewer.session];
+    })).toEqual([0, null]);
+    expectOnlySelf(requests);
+  });
 });
