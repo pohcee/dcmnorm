@@ -357,7 +357,7 @@ test.describe("local viewer", () => {
     await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
 
     // Skipped: Save Image / Save Movie download a file.
-    const skip = new Set(["btn-save-image", "btn-save-movie"]);
+    const skip = new Set(["btn-save-image", "btn-save-image-dicom", "btn-save-movie"]);
     const handles = await page.locator("#patient-info-bar .patient-info-toolbar button").elementHandles();
     expect(handles.length).toBeGreaterThan(10);
     // The series/instance/frame steps last: they move the pane off the CT (to the video, the PDF), where MPR and W/L hide.

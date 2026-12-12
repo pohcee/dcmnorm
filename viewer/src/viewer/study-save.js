@@ -27,6 +27,9 @@
  *     anything is planned: hydrated before the user was known, they must not read as deleted.
  *   storeObjects(objects, {supersedes}) -> Promise<{stored, failed}>   one-off builder outputs (SC, REG): encoded, stored,
  *     added to the source and the metadata reloaded, like a save.
+ *   saveImage(controller) -> Promise<{stored, failed, skipped}>   the controller's shown image (controller.captureRgb) as a
+ *     Secondary Capture through storeObjects; refused (empty result) while a save runs and when the sink has no "sc".
+ *   can(capability) -> boolean   whether the session's sink has it ("sc": the Save as DICOM buttons show)
  *   downloadInstead() -> Promise<{stored, failed}>   the last failed objects again, through a new DVSinks.DownloadSink;
  *     what downloads counts as stored (as with a DownloadSink session: the user keeps the files next to the study).
  *   changeName() -> Promise<{name, key} | null>   the name modal again (the Save menu's Change...); the previous user's records go
@@ -948,6 +951,60 @@
     return { stored: res.stored, failed };
   }
 
+  // The shown image of `controller` saved as a Secondary Capture: its rendered pixels (controller.captureRgb) through
+  // storeObjects. A one-off: it never supersedes anything and takes no part in the drafts. The Save button's guard applies:
+  // nothing starts while a save or another image save runs, and the buttons show it (aria-disabled) until it is done.
+  async function saveImage(controller) {
+    const c = ctx;
+    if (!c || c.saving || c.running || !c.sink || !c.sink.capabilities || !c.sink.capabilities.has("sc")) return emptyResult();
+    if (!controller || typeof controller.captureRgb !== "function") return emptyResult();
+    c.saving = true;
+    notify();
+    try {
+      return await saveImageNow(c, controller);
+    } catch (error) {
+      c.lastError = { kind: "sc", error };
+      setStatus(`Not saved: ${msg(error)}`);
+      return emptyResult();
+    } finally {
+      c.saving = false;
+      if (ctx === c) notify();
+    }
+  }
+
+  async function saveImageNow(c, controller) {
+    let who;
+    try {
+      who = await identityApi().ensure(c.identity, { doc: root.document });
+    } catch (error) {
+      if (error && error.name === "AbortError") {
+        setStatus("Not saved: no name was given");
+        return emptyResult({ cancelled: true });
+      }
+      throw error;
+    }
+    if (ctx !== c) return emptyResult();
+    becomeUser(c, who.key);
+    await objectsReady(c);
+    const e = entry();
+    if (e && e.loadPromise) await e.loadPromise;
+    const metadata = currentMetadata();
+    if (!metadata) throw new Error("the study is not loaded yet");
+    const shot = await controller.captureRgb();
+    if (ctx !== c) return emptyResult();
+    if (!shot) {
+      setStatus("Not saved: there is no image to save");
+      return emptyResult();
+    }
+    const built = objectsApi().buildSecondaryCapture({
+      facts: factsOf(metadata), metadata, rgb: shot.rgb, width: shot.width, height: shot.height, source: shot.ref || undefined,
+      by: who.name, user: who.key, now: new Date(),
+    });
+    const res = await storeObjects([built], { supersedes: [] });
+    if (res.stored.length) await finishDraft(c); // a download is kept in the draft: the files are not in the study folder yet
+    return { stored: res.stored, failed: res.failed, skipped: [] };
+  }
+
   async function downloadInstead() {
     const c = ctx;
     const Download = downloadSinkClass();
@@ -1037,6 +1094,11 @@
       button.setAttribute("aria-disabled", st.saving ? "true" : "false");
       button.classList.toggle("disabled", st.saving);
       for (const item of [nameItem, downloadItem]) if (item) item.classList.toggle("disabled", st.saving);
+      const image = get("btn-save-image-dicom");
+      if (image) {
+        image.setAttribute("aria-disabled", st.saving ? "true" : "false");
+        image.classList.toggle("disabled", st.saving);
+      }
       button.title = st.saving ? "Saving..." : total ? `Save ${plural(total, "change")} to the study` : "Save your work to the study";
       setHidden(downloadItem, !st.downloadFallback);
       if (note) {
@@ -1190,6 +1252,8 @@
     state,
     save,
     storeObjects,
+    saveImage,
+    can: (capability) => !!(ctx && ctx.sink && ctx.sink.capabilities && typeof ctx.sink.capabilities.has === "function" && ctx.sink.capabilities.has(capability)),
     downloadInstead,
     changeName,
     register,

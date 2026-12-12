@@ -349,6 +349,7 @@ class ViewportGrid {
     // since it acts on a specific viewport rather than "whichever pane is active".
 
     $("#btn-save-image").on("click", () => dispatch((c) => c.downloadCurrentImage()));
+    $("#btn-save-image-dicom").on("click", () => dispatch((c) => DVStudySave.saveImage(c)));
     $("#btn-save-movie").on("click", () => dispatch((c) => c.downloadCurrentMovie()));
     $("#btn-multiframe-play").on("click", () => dispatch((c) => {
       if (!c.isImageSelectionActive()) return;

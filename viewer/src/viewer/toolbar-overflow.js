@@ -25,6 +25,7 @@ class ToolbarOverflow {
     { selector: "#btn-nav-group" },
     { selector: "#btn-overlay-select" },
     { selector: "#btn-save-movie" },
+    { selector: "#btn-save-image-dicom" },
     { selector: "#btn-save-image" },
     { selector: '[data-meta="accession"]', hide: true },
     { selector: "#btn-transform-select" },

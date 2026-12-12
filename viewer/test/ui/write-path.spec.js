@@ -301,6 +301,71 @@ test.describe("write path: Save", () => {
   });
 });
 
+test.describe("write path: save image as DICOM", () => {
+  const thumbs = (page) => page.locator(".thumb-item");
+  const savedImages = (page) => page.locator(".thumb-item", { hasText: "Saved Images" });
+  const dicomButton = (page) => page.locator("#btn-save-image-dicom");
+
+  test("the viewport saves as a Secondary Capture series that renders and survives a reopen", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await expect(dicomButton(page)).toBeVisible();
+    await expect(dicomButton(page)).toHaveAttribute("aria-disabled", "false");
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await expect(savedImages(page)).toHaveCount(0);
+
+    // The PNG button is untouched: it still downloads a PNG.
+    const png = page.waitForEvent("download");
+    await page.locator("#btn-save-image").click();
+    expect((await png).suggestedFilename()).toMatch(/\.png$/);
+
+    await dicomButton(page).click();
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await expect(dicomButton(page)).toHaveAttribute("aria-disabled", "false");
+    await expect(savedImages(page)).toHaveCount(1);
+    const files = await opfsFiles(page, FOLDER);
+    expect(files).toHaveLength(1);
+    const json = await readStored(page, FOLDER, files[0]);
+    expect(json["00080016"].Value[0]).toBe("1.2.840.10008.5.1.4.1.1.7");
+    expect(json["00280002"].Value[0]).toBe(3);
+    expect(json["00080064"].Value[0]).toBe("WSD");
+    expect(json["00280030"]).toBeUndefined(); // no PixelSpacing: these are screen pixels
+    expect(json["00082112"].Value).toHaveLength(1);
+    await expect.poll(() => savedImages(page).locator(".series-thumb-media img").first().evaluate((img) => img.complete && img.naturalWidth > 0)).toBe(true); // the thumbnail renders
+    await savedImages(page).first().click();
+    await expect(page.locator(".viewer-image:visible, .viewer-gpu-canvas:visible").first()).toBeVisible();
+
+    await reload(page);
+    await startOnOpfs(page, FOLDER);
+    await expect(savedImages(page)).toHaveCount(1);
+    expect(await thumbs(page).count()).toBeGreaterThan(1);
+  });
+
+  test("the buttons are aria-disabled while it saves, and a second click does nothing", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    const during = await page.evaluate(() => {
+      const button = document.getElementById("btn-save-image-dicom");
+      button.click();
+      button.click(); // a second click while the first runs
+      return { saving: DVStudySave.state().saving, aria: button.getAttribute("aria-disabled") };
+    });
+    expect(during).toEqual({ saving: true, aria: "true" });
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await expect(dicomButton(page)).toHaveAttribute("aria-disabled", "false");
+    expect(await opfsFiles(page, FOLDER)).toHaveLength(1);
+  });
+
+  test("a sink without sc keeps the button hidden", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER, { sink: "fails" });
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await expect(page.locator("#btn-save-image")).toBeVisible();
+    await expect(dicomButton(page)).toBeHidden();
+  });
+});
+
 // Files picked without a folder open through a FileListProvider with no handle, so the page's sink is a DownloadSink: Save
 // downloads a zip, and the zip re-opens together with the source files (the FileListProvider reads an archive among the picks).
 test.describe("write path: DownloadSink", () => {
@@ -316,6 +381,29 @@ test.describe("write path: DownloadSink", () => {
     walk(path.join(tmp, FOLDER));
     return out;
   };
+  // The entry names of a zip: the end-of-central-directory record, then the central directory walked entry by entry.
+  function zipEntryNames(buf) {
+    let eocd = -1;
+    for (let i = buf.length - 22; i >= 0; i -= 1) {
+      if (buf.readUInt32LE(i) === 0x06054b50) {
+        eocd = i;
+        break;
+      }
+    }
+    expect(eocd).toBeGreaterThanOrEqual(0);
+    const count = buf.readUInt16LE(eocd + 10);
+    let at = buf.readUInt32LE(eocd + 16);
+    const out = [];
+    for (let n = 0; n < count; n += 1) {
+      expect(buf.readUInt32LE(at)).toBe(0x02014b50);
+      const nameLen = buf.readUInt16LE(at + 28);
+      const extraLen = buf.readUInt16LE(at + 30);
+      const commentLen = buf.readUInt16LE(at + 32);
+      out.push(buf.toString("utf8", at + 46, at + 46 + nameLen));
+      at += 46 + nameLen + extraLen + commentLen;
+    }
+    return out;
+  }
   async function openPicked(page, files) {
     await page.goto(`${WEB()}/${process.env.DV_UITEST_PAGE}`);
     await page.locator("#local-input-files").setInputFiles(files);
@@ -345,8 +433,9 @@ test.describe("write path: DownloadSink", () => {
     expect(download.suggestedFilename()).toMatch(/^dcmnorm-viewer-\d{8}-\d{6}\.zip$/); // download name is safe
     const zipPath = path.join(tmp, "saved.zip");
     await download.saveAs(zipPath);
-    const names = new Set(fs.readFileSync(zipPath).toString("latin1").match(/dcmnorm-viewer\/[0-9.]+\/[0-9.]+\.dcm/g));
-    expect(names.size).toBe(2);
+    const names = zipEntryNames(fs.readFileSync(zipPath));
+    expect(names).toHaveLength(2);
+    for (const name of names) expect(name).toMatch(/^dcmnorm-viewer\/[0-9.]+\/[0-9.]+\.dcm$/);
 
     await expect(page.locator("#status-text")).toContainText("Downloaded 2 objects");
     await expect(prThumbs(page)).toHaveCount(prBefore + 1); // without a reload
@@ -357,14 +446,13 @@ test.describe("write path: DownloadSink", () => {
     await page.evaluate(() => DVStudySave.flushDraft());
 
     // Re-opened without the zip: the draft was kept, so the work is still unsaved.
-    await page.reload();
     await openPicked(page, files);
     await expect(badge(page)).not.toHaveText("");
     expect(Number(await badge(page).textContent())).toBeGreaterThan(0);
+    await expect(page.locator("#dv-save-note")).toBeVisible();
     await page.evaluate(() => DVStudySave.flushDraft());
 
     // Re-opened with the zip among the picks: the downloaded objects are part of the study and the draft clears.
-    await page.reload();
     await openPicked(page, [...files, zipPath]);
     await openFindings(page);
     const rows = page.locator("#findings-measurements .fm-row");

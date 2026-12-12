@@ -88,7 +88,7 @@ await session.close();  // closes the open screen and the viewer (decode workers
 
 **Sinks.** A host's own `sink` implements `store(objects, {signal?, supersedes?}) -> Promise<{stored: [sop], failed:
 [{sopInstanceUid, error}]}>` (it never rejects), and optionally `saveDraft(studyUid, draft | null)` / `loadDraft(studyUid)`,
-`kind` (`"directory"`, `"download"` or the host's own) and `capabilities` (a set such as `gsps`, `kos`, `draft`).
+`kind` (`"directory"`, `"download"` or the host's own) and `capabilities` (a set such as `gsps`, `kos`, `sc`, `draft`).
 - `supersedes` is the union of the supersede lists in the markers of every object in that one call. A sink that acts on it
   (hides or retires the old objects) must apply it only for the objects it actually stored: a failed object supersedes
   nothing.

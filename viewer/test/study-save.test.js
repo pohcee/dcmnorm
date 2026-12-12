@@ -71,7 +71,7 @@ async function openSource() {
 function fakeSink({ kind = "directory", fail, draft = null, saveDraft } = {}) {
   const sink = {
     kind,
-    capabilities: new Set(["gsps", "kos", "draft"]),
+    capabilities: new Set(["gsps", "kos", "sc", "draft"]),
     calls: [],
     drafts: [],
     draft,
@@ -435,6 +435,56 @@ test("wasm initialised once across saves", async () => {
   await v.SS.storeObjects([]);
   assert.equal(inits, 1);
   assert.equal(v.sink.calls.length, 2);
+  v.close();
+});
+
+const shot = () => ({ rgb: new Uint8Array(2 * 2 * 3).fill(7), width: 2, height: 2, ref: { series: SER().ct, sop: SOP().ct1, sopClass: "1.2.840.10008.5.1.4.1.1.2" } });
+
+test("saveImage stores the shown image as a Secondary Capture, once while it runs", async () => {
+  const v = await viewer();
+  let release;
+  v.sink.gate = new Promise((r) => { release = r; });
+  const controller = { captureRgb: async () => shot() };
+  const first = v.SS.saveImage(controller);
+  assert.equal(v.SS.state().saving, true, "the buttons are disabled while it runs");
+  const second = await v.SS.saveImage(controller);
+  assert.deepEqual(second, { stored: [], failed: [], skipped: [] }, "a second request is refused");
+  await new Promise((r) => setTimeout(r, 50));
+  release();
+  const res = await first;
+  assert.equal(res.stored.length, 1);
+  assert.equal(v.SS.state().saving, false);
+  assert.equal(v.sink.calls.length, 1);
+  const obj = v.sink.calls[0].objects[0];
+  assert.equal(obj.kind, "sc");
+  assert.deepEqual(v.sink.calls[0].opts.supersedes, []);
+  const j = JSON.parse(wasm.readJson(obj.bytes));
+  assert.equal([].concat(j.Rows)[0], 2);
+  assert.equal(DVObjects.markerOf(j).set, "sc");
+  assert.match(v.status[v.status.length - 1], /Saved 1 object/);
+  assert.ok(v.studyStore.reloads >= 1, "the study re-reads its metadata");
+  v.close();
+});
+
+test("saveImage: no sc in the sink, nothing shown, and a refused capture store nothing", async () => {
+  const sink = fakeSink();
+  sink.capabilities = new Set(["gsps"]);
+  const none = await viewer({ sink });
+  assert.equal(none.SS.can("sc"), false);
+  assert.deepEqual(await none.SS.saveImage({ captureRgb: async () => shot() }), { stored: [], failed: [], skipped: [] });
+  assert.equal(none.sink.calls.length, 0);
+  none.close();
+  const v = await viewer();
+  assert.equal(v.SS.can("sc"), true);
+  const res = await v.SS.saveImage({ captureRgb: async () => null });
+  assert.equal(res.stored.length, 0);
+  assert.match(v.status[v.status.length - 1], /no image to save/);
+  assert.equal(v.SS.state().saving, false);
+  const bad = await v.SS.saveImage({ captureRgb: async () => ({ ...shot(), width: 0 }) });
+  assert.equal(bad.stored.length, 0);
+  assert.match(v.status[v.status.length - 1], /Not saved/);
+  assert.equal(v.SS.state().saving, false);
+  assert.equal(v.sink.calls.length, 0);
   v.close();
 });
 
