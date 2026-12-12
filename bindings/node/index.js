@@ -862,6 +862,7 @@ module.exports.exportFrameStackTexture = nativeBinding.exportFrameStackTexture
 module.exports.exportFrameStackTextureRgb = nativeBinding.exportFrameStackTextureRgb
 module.exports.exportFrameTexture = nativeBinding.exportFrameTexture
 module.exports.exportFrameTextureRgb = nativeBinding.exportFrameTextureRgb
+module.exports.findMatches = nativeBinding.findMatches
 module.exports.findScu = nativeBinding.findScu
 module.exports.keywordOf = nativeBinding.keywordOf
 module.exports.moveScu = nativeBinding.moveScu

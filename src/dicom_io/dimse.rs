@@ -1393,6 +1393,34 @@ pub fn find_scu_dataset(
     )
 }
 
+/// Tears down a C-FIND the caller cancelled, per the requested `mode`: `Release` sends A-RELEASE-RQ
+/// and waits for A-RELEASE-RP within the read timeout `poll_bounded` last set (at most one tick,
+/// and never past the deadline), as `move_scu` does; `Abort` sends A-ABORT. Either way the query's
+/// result is the `Cancelled` error, never a (partial) success.
+fn end_cancelled_find(
+    assoc: ClientAssociation<TcpStream>,
+    logger: Option<&dyn DimseLogger>,
+    mode: CancelMode,
+) -> DimseError {
+    match mode {
+        CancelMode::Release => {
+            log_event(logger, || {
+                "cancelled by caller - releasing association".to_owned()
+            });
+            release_and_log(assoc, logger, || {
+                "association released after cancellation".to_owned()
+            });
+        }
+        CancelMode::Abort => {
+            log_event(logger, || {
+                "cancelled by caller - aborting association".to_owned()
+            });
+            let _ = assoc.abort();
+        }
+    }
+    DimseError::Cancelled(mode)
+}
+
 /// One C-FIND exchange: associate, send `identifier` under `abstract_syntax`, collect every
 /// pending match as DICOM JSON in `format` (hex keys), release. `keys` are logged (names only).
 fn run_find(
@@ -1464,6 +1492,9 @@ fn run_find(
     loop {
         let response = match poll_bounded(&mut assoc, deadline, None, cancel, receive_command) {
             Ok(response) => response,
+            Err(DimseError::Cancelled(mode)) => {
+                return Err(end_cancelled_find(assoc, logger, mode))
+            }
             Err(error) => {
                 log_event(logger, || {
                     format!("aborting association after error: {error}")
@@ -1502,6 +1533,9 @@ fn run_find(
 
         let bytes = match poll_bounded(&mut assoc, deadline, None, cancel, read_pdata_to_end) {
             Ok(bytes) => bytes,
+            Err(DimseError::Cancelled(mode)) => {
+                return Err(end_cancelled_find(assoc, logger, mode))
+            }
             Err(error) => {
                 log_event(logger, || {
                     format!("aborting association after error: {error}")

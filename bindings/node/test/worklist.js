@@ -52,6 +52,10 @@ async function main() {
     item("POE^ÉMILE", "P333", "CT", "CT2", "20261120"),
   ].map((entry) => JSON.stringify(entry));
 
+  // The package entry point (dcmnorm.js over the committed napi loader) exports it.
+  assert.equal(typeof dcmnorm.findMatches, "function");
+  assert.equal(typeof require("../index.js").findMatches, "function");
+
   // findMatches on its own.
   const direct = dcmnorm.findMatches(JSON.stringify(query("CT", "20261114-20261115")), items);
   assert.equal(direct.length, 1);
@@ -62,6 +66,7 @@ async function main() {
   assert.throws(() => dcmnorm.findMatches(JSON.stringify(query("CT", "2026-11-14")), items), /ScheduledProcedureStepStartDate/);
 
   const requests = [];
+  let studyCalls = 0;
   const cache = fs.mkdtempSync(path.join(os.tmpdir(), "dcmnorm-node-mwl-"));
   const server = dcmnorm.startDicomServer(
     0,
@@ -69,7 +74,10 @@ async function main() {
     "WL-SCP",
     null,
     null,
-    async () => "[]",
+    async () => {
+      studyCalls += 1;
+      return JSON.stringify([{ StudyInstanceUID: "9.9.9", PatientID: "STUDY-ROOT" }]);
+    },
     async () => "false",
     async () => "",
     null,
@@ -80,6 +88,11 @@ async function main() {
       if (request.callingAeTitle === "BLOCKED") {
         return JSON.stringify({ status: 0xc000, errorComment: "worklist is not enabled for this station" });
       }
+      // Invalid answers: each must fail the query (0xC000), never pass as success or leave it waiting.
+      if (request.callingAeTitle === "EMPTY") return "{}";
+      if (request.callingAeTitle === "NO-MATCHES") return JSON.stringify({ status: 0 });
+      if (request.callingAeTitle === "OBJECT") return { status: 0, matches: [] };
+      if (request.callingAeTitle === "NONE") return JSON.stringify({ status: 0, matches: [] });
       return JSON.stringify({ status: 0, matches: dcmnorm.findMatches(JSON.stringify(request.identifier), items).map((m) => JSON.parse(m)) });
     },
   );
@@ -111,6 +124,30 @@ async function main() {
       /0xC000/,
     );
 
+    for (const callingAeTitle of ["EMPTY", "NO-MATCHES", "OBJECT"]) {
+      const started = Date.now();
+      await assert.rejects(
+        dcmnorm.findScu(destination, {}, {
+          callingAeTitle,
+          informationModel: "worklist",
+          identifierJson: JSON.stringify(query("CT", "")),
+          timeoutMs: 10000,
+        }),
+        /0xC000/,
+        callingAeTitle,
+      );
+      assert.ok(Date.now() - started < 5000, `${callingAeTitle} answered promptly`);
+    }
+    // An explicit zero-match success is still a success.
+    assert.deepEqual(
+      await dcmnorm.findScu(destination, {}, {
+        callingAeTitle: "NONE",
+        informationModel: "worklist",
+        identifierJson: JSON.stringify(query("CT", "")),
+      }),
+      [],
+    );
+
     // Cancellable form takes the same options.
     const handle = dcmnorm.startFindScu(destination, {}, {
       callingAeTitle: "MR-ROOM",
@@ -120,8 +157,13 @@ async function main() {
     const mr = await handle.result();
     assert.equal(mr.length, 1);
 
-    // Study Root still goes to onFind.
-    assert.deepEqual(await dcmnorm.findScu(destination, { PatientID: "X" }, { callingAeTitle: "T" }), []);
+    // Study Root still goes to onFind (and not to onFindDataset).
+    const datasetCalls = requests.length;
+    const studies = await dcmnorm.findScu(destination, { PatientID: "X" }, { callingAeTitle: "T" });
+    assert.equal(studyCalls, 1);
+    assert.equal(requests.length, datasetCalls, "onFindDataset was not called");
+    assert.equal(studies.length, 1);
+    assert.ok(JSON.stringify(studies[0]).includes("9.9.9"), JSON.stringify(studies));
   } finally {
     server.close();
     fs.rmSync(cache, { recursive: true, force: true });

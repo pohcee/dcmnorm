@@ -68,6 +68,10 @@ pub trait ScpHandlers: Send + Sync {
     /// Answer with [`FindOutcome::Matches`] (each match a full data set, written as one Pending response) or
     /// [`FindOutcome::Failed`]. An `Err` is answered 0xC000 and logged. The default refuses (0xC000), so an
     /// implementation that lists no dataset SOP classes never needs it.
+    ///
+    /// It runs on a thread of its own while the connection keeps watching the association: a C-CANCEL-RQ that
+    /// arrives meanwhile ends the request with 0xFE00 at once, and a call that takes longer than
+    /// [`ScpOptions::idle_timeout`] is answered 0xC000. Either way its eventual answer is discarded.
     fn on_find_dataset(&self, _request: &FindRequest<'_>) -> Result<FindOutcome, String> {
         Err("dataset C-FIND not supported".to_owned())
     }
@@ -283,7 +287,7 @@ pub fn start_scp(
         let cache_path = cache_path.clone();
         let options = options.clone();
         std::thread::spawn(move || {
-            handle_association(stream, &cache_path, handlers.as_ref(), &options);
+            handle_association(stream, &cache_path, &handlers, &options);
         });
     });
 
@@ -297,7 +301,7 @@ pub fn start_scp(
 fn handle_association(
     stream: TcpStream,
     cache_path: &Path,
-    handlers: &dyn ScpHandlers,
+    handlers: &Arc<dyn ScpHandlers>,
     options: &ScpOptions,
 ) {
     let logger = options.on_log.as_deref();
@@ -452,7 +456,7 @@ fn handle_association(
                         pc_id,
                         &command,
                         negotiated_ts,
-                        handlers,
+                        handlers.as_ref(),
                         logger,
                     ),
                     // C-CANCEL-RQ with no C-FIND in progress (it arrived after the final response): nothing to cancel,
@@ -560,21 +564,17 @@ fn send_command(
         .map_err(|_| ())
 }
 
+/// Sends a data set as one or more P-DATA-TF PDUs, each within the peer's negotiated maximum PDU
+/// length (a C-FIND match with long sequences can exceed it).
 fn send_data(
     association: &mut ServerAssociation<TcpStream>,
     pc_id: u8,
     data: Vec<u8>,
 ) -> Result<(), ()> {
-    association
-        .send(&Pdu::PData {
-            data: vec![PDataValue {
-                presentation_context_id: pc_id,
-                value_type: PDataValueType::Data,
-                is_last: true,
-                data,
-            }],
-        })
-        .map_err(|_| ())
+    use std::io::Write as _;
+    let mut writer = association.send_pdata(pc_id);
+    writer.write_all(&data).map_err(|_| ())?;
+    writer.finish().map_err(|_| ())
 }
 
 /// The data set that follows the request command just received, reassembled from however many PDVs/PDUs the sender used.
@@ -1109,9 +1109,21 @@ fn is_find_pending(status: u16) -> bool {
     status == 0xFF00 || status == 0xFF01
 }
 
-/// An Error Comment (0000,0902) is LO: at most 64 characters.
+/// An Error Comment (0000,0902) is LO: at most 64 characters, and the command set has no
+/// SpecificCharacterSet, so only the default repertoire (printable ASCII, no backslash) can be
+/// encoded; anything else becomes `?` so the status it accompanies is still sent.
 fn error_comment_lo(comment: &str) -> String {
-    comment.chars().take(64).collect()
+    comment
+        .chars()
+        .take(64)
+        .map(|c| {
+            if (c.is_ascii_graphic() && c != '\\') || c == ' ' {
+                c
+            } else {
+                '?'
+            }
+        })
+        .collect()
 }
 
 fn find_response_command(
@@ -1236,7 +1248,7 @@ fn handle_find(
     pc_id: u8,
     command: &InMemDicomObject,
     negotiated_ts: &TransferSyntax,
-    handlers: &dyn ScpHandlers,
+    handlers: &Arc<dyn ScpHandlers>,
     options: &ScpOptions,
     peer: &str,
     deferred: &mut Option<Incoming>,
@@ -1272,6 +1284,7 @@ fn handle_find(
             negotiated_ts,
             handlers,
             &request,
+            options.idle_timeout,
             deferred,
             logger,
         );
@@ -1401,6 +1414,75 @@ fn handle_find(
     )
 }
 
+/// How long [`wait_for_find_dataset`] waits between checks for a C-CANCEL-RQ.
+const HANDLER_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+enum HandlerWait {
+    Answered(Result<FindOutcome, String>),
+    /// A C-CANCEL-RQ for this request arrived first (it has been consumed).
+    Cancelled,
+    /// The handler took longer than the association's idle timeout.
+    TimedOut,
+}
+
+/// Runs [`ScpHandlers::on_find_dataset`] on its own thread while this connection thread keeps
+/// watching the association, so a C-CANCEL-RQ is honoured (and a handler that never answers is
+/// given up on after `timeout`) instead of the connection being held for as long as the handler
+/// takes. An answer that arrives after that is dropped: it can no longer send anything for the
+/// finished request. A handler that panics answers as an `Err`.
+fn wait_for_find_dataset(
+    association: &mut ServerAssociation<TcpStream>,
+    handlers: &Arc<dyn ScpHandlers>,
+    request: &FindRequest<'_>,
+    message_id: u16,
+    timeout: Duration,
+    deferred: &mut Option<Incoming>,
+    logger: Option<&dyn DimseLogger>,
+) -> Result<HandlerWait, ()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker_handlers = Arc::clone(handlers);
+    let sop_class_uid = request.sop_class_uid.to_owned();
+    let calling_ae_title = request.calling_ae_title.to_owned();
+    let called_ae_title = request.called_ae_title.to_owned();
+    let peer = request.peer.to_owned();
+    let identifier = request.identifier.clone();
+    let spawned = std::thread::Builder::new()
+        .name("dicom-scp-find".to_owned())
+        .spawn(move || {
+            let request = FindRequest {
+                sop_class_uid: &sop_class_uid,
+                calling_ae_title: &calling_ae_title,
+                called_ae_title: &called_ae_title,
+                peer: &peer,
+                identifier: &identifier,
+            };
+            let _ = tx.send(worker_handlers.on_find_dataset(&request));
+        });
+    if spawned.is_err() {
+        return Ok(HandlerWait::Answered(Err(
+            "could not start the on_find_dataset thread".to_owned(),
+        )));
+    }
+    let started = std::time::Instant::now();
+    loop {
+        match rx.recv_timeout(HANDLER_POLL_INTERVAL) {
+            Ok(answer) => return Ok(HandlerWait::Answered(answer)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Ok(HandlerWait::Answered(Err(
+                    "on_find_dataset panicked".to_owned()
+                )))
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if find_cancel_requested(association, message_id, deferred, logger)? {
+            return Ok(HandlerWait::Cancelled);
+        }
+        if started.elapsed() >= timeout {
+            return Ok(HandlerWait::TimedOut);
+        }
+    }
+}
+
 /// The C-FIND path for [`ScpOptions::dataset_find_sop_classes`]: the handler gets the whole Identifier and answers
 /// with full data sets.
 #[allow(clippy::too_many_arguments)]
@@ -1409,8 +1491,9 @@ fn handle_find_dataset(
     pc_id: u8,
     message_id: u16,
     negotiated_ts: &TransferSyntax,
-    handlers: &dyn ScpHandlers,
+    handlers: &Arc<dyn ScpHandlers>,
     request: &FindRequest<'_>,
+    handler_timeout: Duration,
     deferred: &mut Option<Incoming>,
     logger: Option<&dyn DimseLogger>,
 ) -> Result<(), ()> {
@@ -1425,8 +1508,39 @@ fn handle_find_dataset(
     });
 
     let mut match_count = 0usize;
-    let mut skipped = 0usize;
-    let (final_status, error_comment) = match handlers.on_find_dataset(request) {
+    let mut cancelled = false;
+    let answer = match wait_for_find_dataset(
+        association,
+        handlers,
+        request,
+        message_id,
+        handler_timeout,
+        deferred,
+        logger,
+    )? {
+        HandlerWait::Answered(answer) => answer,
+        HandlerWait::Cancelled => {
+            log_event(logger, || {
+                "C-FIND cancelled while on_find_dataset was running; its answer will be discarded"
+                    .to_owned()
+            });
+            cancelled = true;
+            Ok(FindOutcome::Matches {
+                matches: Vec::new(),
+                pending_status: 0xFF00,
+            })
+        }
+        HandlerWait::TimedOut => {
+            log_event(logger, || {
+                format!("C-FIND on_find_dataset did not answer within {handler_timeout:?}")
+            });
+            Ok(FindOutcome::Failed {
+                status: 0xC000,
+                error_comment: Some("the C-FIND provider did not answer in time".to_owned()),
+            })
+        }
+    };
+    let (final_status, error_comment) = match answer {
         Ok(FindOutcome::Matches {
             matches,
             pending_status,
@@ -1436,7 +1550,7 @@ fn handle_find_dataset(
             } else {
                 0xFF00
             };
-            let mut cancelled = false;
+            let mut unencodable = false;
             for mut found in matches {
                 if find_cancel_requested(association, message_id, deferred, logger)? {
                     cancelled = true;
@@ -1453,11 +1567,12 @@ fn handle_find_dataset(
                 }
                 let mut match_bytes = Vec::new();
                 if let Err(error) = found.write_dataset_with_ts(&mut match_bytes, negotiated_ts) {
-                    skipped += 1;
+                    // Not skipped: a final Success would tell the requestor it has every match.
                     log_event(logger, || {
-                        format!("C-FIND match could not be encoded and was skipped: {error}")
+                        format!("C-FIND match could not be encoded; ending the query with 0xC000: {error}")
                     });
-                    continue;
+                    unencodable = true;
+                    break;
                 }
                 send_command(
                     association,
@@ -1467,7 +1582,10 @@ fn handle_find_dataset(
                 send_data(association, pc_id, match_bytes)?;
                 match_count += 1;
             }
-            if cancelled || find_cancel_requested(association, message_id, deferred, logger)? {
+            if unencodable {
+                (0xC000u16, Some("a match could not be encoded".to_owned()))
+            } else if cancelled || find_cancel_requested(association, message_id, deferred, logger)?
+            {
                 (0xFE00u16, None)
             } else {
                 (0x0000u16, None)
@@ -1496,12 +1614,7 @@ fn handle_find_dataset(
     };
 
     log_event(logger, || {
-        let skipped_note = if skipped > 0 {
-            format!(" ({skipped} skipped)")
-        } else {
-            String::new()
-        };
-        format!("sending C-FIND-RSP: {match_count} match(es){skipped_note}, final status=0x{final_status:04X}")
+        format!("sending C-FIND-RSP: {match_count} match(es), final status=0x{final_status:04X}")
     });
     send_command(
         association,

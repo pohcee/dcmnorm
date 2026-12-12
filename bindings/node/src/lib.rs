@@ -3990,13 +3990,30 @@ fn bridge_promise_result(
 ) {
     match promise_result {
         Ok(promise) => {
+            // Read the resolution as `Unknown` and check its type here: with `String` a resolution
+            // that is not a string (an object, say) fails napi's conversion before this closure
+            // runs, nothing is sent, and the connection thread would wait on `rx` until the closure
+            // is garbage-collected.
+            let raw = promise.value();
+            let promise: PromiseRaw<Unknown> = PromiseRaw::new(raw.env, raw.value);
             let tx_then = tx.clone();
-            let _ = promise.then(move |ctx: CallbackContext<String>| {
+            let derived = promise.then(move |ctx: CallbackContext<Unknown>| {
+                let outcome = match ctx.value.get_type() {
+                    // SAFETY: the value was just checked to be a string.
+                    Ok(ValueType::String) => {
+                        unsafe { ctx.value.cast::<String>() }.map_err(|error| error.to_string())
+                    }
+                    _ => Err("DIMSE server callback must resolve to a string".to_owned()),
+                };
                 if let Some(sender) = tx_then.lock().unwrap().take() {
-                    let _ = sender.send(Ok(ctx.value));
+                    let _ = sender.send(outcome);
                 }
                 Ok(())
             });
+            // The promise `then` returns is otherwise unobserved: never leave it to reject unhandled.
+            if let Ok(derived) = derived {
+                let _ = derived.catch(|_ctx: CallbackContext<Unknown>| Ok(()));
+            }
             let _ = promise.catch(move |_ctx: CallbackContext<Unknown>| {
                 if let Some(sender) = tx.lock().unwrap().take() {
                     let _ = sender.send(Err(
@@ -4094,7 +4111,9 @@ fn find_outcome_from_json(response: &str) -> std::result::Result<DcmFindOutcome,
                 .ok_or_else(|| format!("onFindDataset: {name} must be a 16-bit status number")),
         }
     };
-    let status = status_field("status")?.unwrap_or(0);
+    // Both are required: a bare `{}` must not read as a successful empty result.
+    let status = status_field("status")?
+        .ok_or_else(|| "onFindDataset: the result must have a numeric status".to_owned())?;
     if status != 0 {
         return Ok(DcmFindOutcome::Failed {
             status,
@@ -4106,7 +4125,12 @@ fn find_outcome_from_json(response: &str) -> std::result::Result<DcmFindOutcome,
     }
     let pending_status = status_field("pendingStatus")?;
     let matches = match outcome.get("matches") {
-        None | Some(serde_json::Value::Null) => Vec::new(),
+        None | Some(serde_json::Value::Null) => {
+            return Err(
+                "onFindDataset: a status 0 result must have a matches array (empty for none)"
+                    .to_owned(),
+            )
+        }
         Some(serde_json::Value::Array(items)) => items
             .iter()
             .enumerate()
