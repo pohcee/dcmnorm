@@ -24,7 +24,12 @@
  *   KeyImages.items / setItems(list) / addItems(list) / setStored({"sop:frame": kosSop})   for a save sink
  *   KeyImages.title / setTitle({value, scheme, meaning} | null)   for a save sink (null until it has answered: no dropdown)
  *   KeyImages.on(cb) -> unsubscribe              cb("add" | "remove", ref)
- * Pure helpers (node tests): createItemStore({onChange?}), refKey, shortLabel, noteTitle, KOS_TITLES.
+ *   KeyImages.restore(metadata, user) -> boolean   the user's own newest stored KOS (fromMetadata) as the key images, the title and
+ *                                                  the stored ticks; false (nothing changed) when the user has none
+ * Pure helpers (node tests): createItemStore({onChange?}), refKey, shortLabel, noteTitle, KOS_TITLES,
+ * fromMetadata(metadata, user, {latestOwn?}) -> {items: ref[], title, kosSop} | null: the user's own newest KOS of the study (not a
+ * tombstone, not superseded) as key image references, in the KOS's order, one per (instance, frame), only of instances the
+ * study has; `title` is its document title. null: none, or no user.
  */
 (function (root, factory) {
   if (typeof module === "object" && module.exports) module.exports = factory();
@@ -116,7 +121,71 @@
     return parts.join(" ") || "Image";
   }
 
-  const api = { MAX_ITEMS, KOS_TITLES, refKey, createItemStore, shortLabel, noteTitle };
+  const asInt = (v) => {
+    const n = Number(typeof v === "string" ? v.trim() : v);
+    return Number.isInteger(n) ? n : null;
+  };
+  const text = (v) => {
+    const x = Array.isArray(v) ? v[0] : v;
+    return x === undefined || x === null || typeof x === "object" ? "" : String(x).trim();
+  };
+  // ReferencedFrameNumber as the metadata has it: a number, an array, or "2\\3".
+  const frameNumbers = (raw) =>
+    (Array.isArray(raw) ? raw : raw === undefined || raw === null ? [] : String(raw).split("\\"))
+      .map(asInt)
+      .filter((n) => n !== null && n >= 1);
+
+  // The IMAGE items of a KOS's ContentSequence (nested ones too), the way the study store reads them: [{sop, frames}].
+  function kosImageItems(nodes, out) {
+    for (const node of Array.isArray(nodes) ? nodes : []) {
+      if (!node || typeof node !== "object") continue;
+      if (node.ValueType === "IMAGE") {
+        const ref = Array.isArray(node.ReferencedSOPSequence) ? node.ReferencedSOPSequence[0] : null;
+        const sop = ref ? text(ref.ReferencedSOPInstanceUID) : "";
+        if (sop) out.push({ sop, frames: frameNumbers(ref.ReferencedFrameNumber), sopClass: text(ref.ReferencedSOPClassUID) });
+      }
+      kosImageItems(node.ContentSequence, out);
+    }
+    return out;
+  }
+
+  function fromMetadata(metadata, user, { latestOwn } = {}) {
+    const find = latestOwn || (globalThis.DVObjects && globalThis.DVObjects.latestOwn);
+    if (!user || typeof find !== "function" || !metadata) return null;
+    const own = find(metadata, user, "kos")[0];
+    if (!own) return null;
+    const known = new Map(); // sop -> {series, inst}
+    for (const series of metadata.series || []) {
+      for (const inst of series.instances || []) if (inst && inst.SOPInstanceUID && !known.has(inst.SOPInstanceUID)) known.set(inst.SOPInstanceUID, { series, inst });
+    }
+    const items = [];
+    const seen = new Set();
+    for (const { sop, frames, sopClass } of kosImageItems(own.instance.ContentSequence, [])) {
+      const at = known.get(sop);
+      if (!at) continue; // the instance is not in the study (any more)
+      for (const frame of frames.length ? frames : [0]) {
+        const ref = { id: `kos-${items.length + 1}`, kind: frame ? "frame" : "instance", series: at.series.SeriesInstanceUID, sop };
+        const studyUid = text(metadata.StudyInstanceUID);
+        if (studyUid) ref.study = studyUid;
+        if (frame) ref.frame = frame;
+        const cls = text(at.inst.SOPClassUID) || text(at.series.SOPClassUID) || sopClass;
+        if (cls) ref.sopClass = cls;
+        const sn = asInt(at.series.SeriesNumber);
+        if (sn !== null) ref.seriesNumber = sn;
+        const inum = asInt(at.inst.InstanceNumber);
+        if (inum !== null) ref.instanceNumber = inum;
+        if (seen.has(refKey(ref))) continue;
+        seen.add(refKey(ref));
+        items.push(ref);
+      }
+    }
+    const concept = Array.isArray(own.instance.ConceptNameCodeSequence) ? own.instance.ConceptNameCodeSequence[0] : null;
+    const value = concept ? text(concept.CodeValue) : "";
+    const title = !value ? null : noteTitle(value) || { value, scheme: text(concept.CodingSchemeDesignator) || "DCM", meaning: text(concept.CodeMeaning) || value };
+    return { items, title, kosSop: own.sop };
+  }
+
+  const api = { MAX_ITEMS, KOS_TITLES, refKey, createItemStore, shortLabel, noteTitle, fromMetadata };
 
   if (typeof window === "undefined" || typeof document === "undefined") return api;
 
@@ -562,6 +631,19 @@
       if (!ctx) return;
       ctx.title = (title && noteTitle(title.value)) || null;
       renderStrip();
+    },
+    restore(metadata, user) {
+      if (!ctx) return false;
+      const found = fromMetadata(metadata, user);
+      if (!found) return false;
+      // An item already shown keeps what it has besides the reference itself (the view it was marked at, its label).
+      const have = new Map(ctx.store.items().map((r) => [refKey(r), r]));
+      ctx.store.set(found.items.map((r) => have.get(refKey(r)) || r));
+      ctx.title = noteTitle(found.title && found.title.value);
+      ctx.stored = Object.fromEntries(found.items.map((r) => [refKey(r), found.kosSop]));
+      renderStrip();
+      refreshStars();
+      return true;
     },
     setStored(map) {
       if (!ctx) return;

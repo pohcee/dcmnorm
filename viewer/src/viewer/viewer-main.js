@@ -14,6 +14,11 @@
 // The client config: view only (no write action needs a server here). A host may set clientConfig before startViewer.
 const VIEWER_CLIENT_CONFIG = Object.freeze({ Permissions: Object.freeze(["study.view"]), Local: true });
 let clientConfig = VIEWER_CLIENT_CONFIG;
+// The config the viewer runs with when the host set none: view only, plus key images when the session's sink can store a KOS.
+function viewerClientConfig(sink) {
+  const kos = !!(sink && sink.capabilities && typeof sink.capabilities.has === "function" && sink.capabilities.has("kos"));
+  return { ...VIEWER_CLIENT_CONFIG, Permissions: [...VIEWER_CLIENT_CONFIG.Permissions, ...(kos ? ["study.key_images"] : [])] };
+}
 // The study to open (set by whoever calls startViewer).
 let openStudyUid = "";
 
@@ -358,6 +363,10 @@ function showLocalSourceStatus() {
 function startViewer(source, studyUid) {
   if (studyUid) openStudyUid = studyUid;
   studySource = source;
+  // A host-set clientConfig stays as it is; the default gets what the sink can store.
+  if (clientConfig === VIEWER_CLIENT_CONFIG) {
+    clientConfig = viewerClientConfig(window.DcmnormViewer && typeof DcmnormViewer.sink === "function" ? DcmnormViewer.sink() : null);
+  }
   studySource.on("status", (value) => setWsStatus(value));
   studySource.on("ping", () => updateWsStatusTooltip("connected"));
   studySource.on("ready", () => {
@@ -444,3 +453,5 @@ function startViewer(source, studyUid) {
     }
   };
 }
+
+if (typeof module !== "undefined" && module.exports) module.exports = { VIEWER_CLIENT_CONFIG, viewerClientConfig };

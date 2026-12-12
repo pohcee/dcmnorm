@@ -35,7 +35,9 @@
  *   part = {name, dirty() -> {savable: boolean | number, unsavable?: number}, build(ctx) -> {objects, skipped, onStored(
  *     {stored: [sop], failed: [{sopInstanceUid, error}]})}, draft() -> unknown, restore(draft), skipped?() -> [{id, reason}]}
  *     ctx = {facts, metadata, user, by, now, saveId}; user is the identity key (marker user, records `by`), by the name.
- *     This file registers "measurements"; key images and the report add theirs.
+ *     optional: hydrate(metadata, {first}) (the study's metadata is loaded or changed; first: the first load) and onUser(key,
+ *     previous) (the user became known or changed).
+ *     This file registers "measurements" and, when key images are active, "keyImages"; the report adds its own.
  *
  * Drafts: DVHooks onMeasurementsChanged / onKeyImagesChanged and changed() debounce 500 ms into sink.saveDraft(studyUid,
  * {v: 1, parts: {name: part.draft()}}) with every part that has dirt (none: saveDraft(uid, null)). A DV_DRAFT_TOO_LARGE or
@@ -69,6 +71,10 @@
     sop_class_unknown: "image type unknown",
     not_drawable: "incomplete",
     series_mismatch: "series mismatch",
+    not_in_study: "not in the study",
+    other_study: "another study",
+    not_image: "not an image",
+    bad_frame: "no such frame",
   };
   const PART_NOUN = { measurements: ["measurement", "measurements"], keyImages: ["key image", "key images"], report: ["report item", "report items"] };
 
@@ -88,6 +94,7 @@
   const measurementSave = () => dep("measurementSave", "DVMeasurementSave");
   const identityApi = () => dep("identityApi", "DVIdentity");
   const hooksApi = () => dep("hooks", "DVHooks");
+  const keyImagesApi = () => dep("keyImages", "KeyImages");
   function downloadSinkClass() {
     if (ctx && ctx.deps.DownloadSink) return ctx.deps.DownloadSink;
     return root.DVSinks && root.DVSinks.DownloadSink ? root.DVSinks.DownloadSink : null;
@@ -170,8 +177,17 @@
   function becomeUser(c, key) {
     if (!key || key === c.me) return;
     const MS = measurementSave();
+    const previous = c.me;
     if (c.me && MS && typeof MS.releaseOwn === "function") MS.releaseOwn(c.me);
     c.me = key;
+    for (const p of parts.values()) {
+      if (typeof p.onUser !== "function") continue;
+      try {
+        p.onUser(key, previous);
+      } catch (error) {
+        if (root.console) root.console.warn(`[save] the ${p.name} part could not take the new user:`, error);
+      }
+    }
     if (!MS || typeof MS.claimOwn !== "function") return;
     for (const sop of MS.claimOwn(key)) c.knownSops.add(sop);
   }
@@ -305,6 +321,135 @@
     };
   }
 
+  const KOS_CLASS = "1.2.840.10008.5.1.4.1.1.88.59";
+  const DEFAULT_KOS_TITLE = "113000";
+
+  // Key images as one KOS per save. Dirty: the key images that can be written (those the study has) or the title differ from
+  // the user's newest stored KOS (or from what this session stored last, until the study's metadata shows it). An empty set
+  // over an earlier own KOS is a change too: a tombstone replaces it. Only the user's own KOS is ever read or superseded.
+  function keyImagesPart() {
+    let stored = null; // what this session stored last: {sop, savedAt, keys: Set, title, empty}
+    let fromDraft = false;
+    let loaded = false; // the study's own key images were read (or a draft stands for them): an empty list then means "cleared"
+    const titleOf = (t) => (t && t.value) || DEFAULT_KOS_TITLE;
+    const keysOf = (groups) => new Set(groups.flatMap((g) => (g.frames.length ? g.frames.map((f) => `${g.sop}:${f}`) : [`${g.sop}:0`])));
+    const same = (a, b) => a.size === b.size && [...a].every((k) => b.has(k));
+
+    // The user's newest KOS as the baseline: the metadata's, unless this session stored a newer one the metadata doesn't show.
+    function baseline(metadata, user) {
+      const KI = keyImagesApi();
+      const found = metadata && user ? KI.fromMetadata(metadata, user) : null;
+      const own = found ? objectsApi().latestOwn(metadata, user, "kos")[0] : null;
+      const fromStudy = found && own ? { sop: found.kosSop, savedAt: String(own.marker.savedAt || ""), keys: new Set(found.items.map(KI.refKey)), title: titleOf(found.title) } : null;
+      if (stored && (!fromStudy || stored.savedAt > fromStudy.savedAt)) return stored;
+      return fromStudy;
+    }
+
+    function resolve(metadata, items) {
+      return objectsApi().resolveKosReferences(metadata, items, { studyUid: ctx.studyUid });
+    }
+
+    function isDirty(metadata, user) {
+      const KI = keyImagesApi();
+      const items = KI.items();
+      if (!metadata || (!loaded && !items.length)) return items.length > 0;
+      const keys = keysOf(resolve(metadata, items).groups);
+      const base = baseline(metadata, user);
+      if (!keys.size) return !!base && !base.empty;
+      return !base || base.empty || !same(keys, base.keys) || titleOf(KI.title()) !== base.title;
+    }
+
+    return {
+      name: "keyImages",
+      dirty() {
+        return { savable: isDirty(currentMetadata(), ctx.me) ? 1 : 0 };
+      },
+      build(c) {
+        const KI = keyImagesApi();
+        const O = objectsApi();
+        const items = KI.items();
+        const { groups, skipped } = resolve(c.metadata, items);
+        const own = c.user ? O.latestOwn(c.metadata, c.user, "kos") : [];
+        const supersedes = own.map((o) => o.sop);
+        const title = KI.title();
+        const common = { facts: c.facts, metadata: c.metadata, title, by: c.by, user: c.user, supersedes, now: c.now };
+        let built = null;
+        if (groups.length) built = O.buildKos({ ...common, references: items });
+        else if (own.length) built = O.buildKos({ ...common, references: [], extraSeries: own.map((o) => ({ sop: o.sop, sopClass: KOS_CLASS })) });
+        if (!built) return { objects: [], skipped };
+        const inKos = new Set(groups.map((g) => g.sop));
+        const keys = keysOf(groups);
+        const tickKeys = items.filter((r) => inKos.has(r.sop)).map(KI.refKey);
+        return {
+          objects: [built],
+          skipped,
+          onStored(result) {
+            if (!result.stored.includes(built.sopInstanceUid)) return;
+            stored = { sop: built.sopInstanceUid, savedAt: c.now.toISOString(), keys, title: titleOf(title), empty: !groups.length };
+            KI.setStored(Object.fromEntries(tickKeys.map((k) => [k, built.sopInstanceUid])));
+          },
+        };
+      },
+      draft() {
+        const KI = keyImagesApi();
+        return { items: KI.items(), title: KI.title() };
+      },
+      restore(d) {
+        if (!isObj(d)) return;
+        const KI = keyImagesApi();
+        fromDraft = true;
+        loaded = true;
+        KI.setItems(Array.isArray(d.items) ? d.items : []);
+        if (isObj(d.title)) KI.setTitle(d.title);
+      },
+      // The study's metadata is (re)loaded: the stored KOS is the user's key images, unless they have changes of their own.
+      hydrate(metadata, { first }) {
+        const KI = keyImagesApi();
+        if (!metadata) return;
+        const wasLoaded = loaded;
+        loaded = true;
+        if (first && fromDraft) {
+          // The draft's list is the user's; what of it is stored already gets its tick.
+          const base = baseline(metadata, ctx.me);
+          if (base) KI.setStored(Object.fromEntries(KI.items().filter((r) => base.keys.has(KI.refKey(r))).map((r) => [KI.refKey(r), base.sop])));
+        } else if (!wasLoaded || !isDirty(metadata, ctx.me)) {
+          KI.restore(metadata, ctx.me);
+        }
+        if (!KI.title()) KI.setTitle({ value: DEFAULT_KOS_TITLE });
+      },
+      // The user became known (or changed). Their own stored key images join the list, never another user's.
+      onUser(key, previous) {
+        const KI = keyImagesApi();
+        const metadata = currentMetadata();
+        if (!metadata) return; // hydrate() reads them once the study is loaded
+        if (previous) {
+          const clean = !isDirty(metadata, previous);
+          stored = null;
+          if (clean) {
+            if (!KI.restore(metadata, key)) {
+              KI.setItems([]);
+              KI.setStored({});
+            }
+          } else {
+            KI.setStored({});
+          }
+          return;
+        }
+        if (fromDraft) return;
+        const found = KI.fromMetadata(metadata, key);
+        if (!found) return;
+        const mine = KI.items();
+        if (!mine.length) {
+          KI.restore(metadata, key);
+          return;
+        }
+        const have = new Set(found.items.map(KI.refKey));
+        KI.setItems([...found.items, ...mine.filter((r) => !have.has(KI.refKey(r)))]);
+        KI.setStored(Object.fromEntries(found.items.map((r) => [KI.refKey(r), found.kosSop])));
+      },
+    };
+  }
+
   function register(part) {
     if (!part || typeof part.name !== "string" || !part.name) throw new TypeError("a save part needs a name");
     for (const fn of ["dirty", "build", "draft", "restore"]) {
@@ -396,14 +541,23 @@
   }
 
   async function hydrate(c, first) {
-    const MS = measurementSave();
-    if (!MS || typeof MS.hydrate !== "function" || ctx !== c) return;
+    if (ctx !== c) return;
     if (!first) {
       // An identity that resolved late (a host's, or a name given since): claim before hydrating.
       const key = await currentUserKey(c);
       if (ctx !== c) return;
       becomeUser(c, key);
     }
+    for (const p of parts.values()) {
+      if (typeof p.hydrate !== "function") continue;
+      try {
+        p.hydrate(currentMetadata(), { first });
+      } catch (error) {
+        if (root.console) root.console.warn(`[save] the ${p.name} part could not be hydrated:`, error);
+      }
+    }
+    const MS = measurementSave();
+    if (!MS || typeof MS.hydrate !== "function") return;
     const keepOwn = first ? !!c.draft : true;
     MS.hydrate({
       me: c.me,
@@ -913,6 +1067,8 @@
     ctx.identity = identity || (ids && typeof ids.forSession === "function" ? ids.forSession() : null);
     const MS = measurementSave();
     if (MS && typeof MS.isActive === "function" && MS.isActive()) register(measurementPart());
+    const KI = keyImagesApi();
+    if (KI && typeof KI.isActive === "function" && KI.isActive() && typeof KI.fromMetadata === "function") register(keyImagesPart());
     const hooks = hooksApi();
     if (hooks && typeof hooks.add === "function") {
       for (const name of ["onMeasurementsChanged", "onKeyImagesChanged"]) ctx.offs.push(hooks.add(name, () => { scheduleDraft(); notify(); }));

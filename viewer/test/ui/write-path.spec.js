@@ -223,4 +223,80 @@ test.describe("write path: Save", () => {
     await expect(page.locator("#dv-save-toggle")).toHaveAttribute("aria-expanded", "true");
     await expect(page.locator("#dv-save-name")).toHaveAttribute("role", "menuitem");
   });
+  test("key image saves as KOS and comes back", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await openFindings(page);
+    await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(0);
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await page.keyboard.press("k");
+    await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(1);
+    await expect(page.locator("#key-images-strip .kis-tile .kis-mark")).toHaveText(""); // not in the study yet
+    await expect(badge(page)).toHaveText("1");
+    await saveButton(page).click();
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await expect(badge(page)).toHaveText("");
+    await expect(page.locator("#key-images-strip .kis-tile.is-stored")).toHaveCount(1);
+    const files = await opfsFiles(page, FOLDER);
+    expect(files).toHaveLength(1);
+    const json = await readStored(page, FOLDER, files[0]);
+    expect(json["00080016"].Value[0]).toBe("1.2.840.10008.5.1.4.1.1.88.59");
+
+    await page.locator("#sidebar-tab-series").click(); // the sidebar keeps its tab over a reload; the helper waits for a thumbnail
+    await reload(page);
+    await startOnOpfs(page, FOLDER);
+    await openFindings(page);
+    await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(1);
+    await expect(page.locator("#key-images-strip .kis-tile .kis-mark")).toHaveText("\u2713");
+    await expect(page.locator("#key-images-strip .kis-tile.is-stored")).toHaveCount(1);
+    await expect(badge(page)).toHaveText("");
+    expect(await page.evaluate(() => KeyImages.title().value)).toBe("113000");
+  });
+
+  test("removing the last key image saves a tombstone: nothing comes back", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await page.keyboard.press("k");
+    await saveButton(page).click();
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await openFindings(page);
+    await page.locator("#key-images-strip .kis-tile").hover();
+    await page.locator("#key-images-strip .kis-remove").click();
+    await expect(badge(page)).toHaveText("1");
+    await saveButton(page).click();
+    await expect.poll(() => opfsFiles(page, FOLDER).then((f) => f.length)).toBe(2);
+    await expect(badge(page)).toHaveText("");
+
+    await page.locator("#sidebar-tab-series").click();
+    await reload(page);
+    await startOnOpfs(page, FOLDER);
+    await openFindings(page);
+    await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(0);
+    await expect(badge(page)).toHaveText("");
+  });
+
+  test("a sink without kos keeps key images hidden", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER, { sink: "fails" });
+    expect(await page.evaluate(() => KeyImages.isActive())).toBe(false);
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await page.keyboard.press("k");
+    await expect(page.locator(".hud-key")).toHaveCount(0);
+  });
+  test("an unsaved key image survives a reload as a draft", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await page.keyboard.press("k");
+    await expect(badge(page)).toHaveText("1");
+    await page.evaluate(() => DVStudySave.flushDraft());
+    await reload(page);
+    await startOnOpfs(page, FOLDER);
+    await openFindings(page);
+    await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(1);
+    await expect(page.locator("#key-images-strip .kis-tile.is-stored")).toHaveCount(0);
+    await expect(badge(page)).toHaveText("1");
+    expect(await opfsFiles(page, FOLDER)).toEqual([]);
+  });
 });
