@@ -351,7 +351,7 @@ export function memEnv(wasm) {
 export async function vendoredWasmDir() {
   const path = await import("node:path");
   const { fileURLToPath } = await import("node:url");
-  const workerUrl = new URL("../app/js/viewer/local/decode-worker.js", import.meta.url);
+  const workerUrl = new URL("../src/core/decode/decode-worker.js", import.meta.url);
   const { DCMNORM_WASM_MODULE } = await import(workerUrl.href);
   return path.dirname(fileURLToPath(new URL(DCMNORM_WASM_MODULE, workerUrl)));
 }

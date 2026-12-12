@@ -1,5 +1,0 @@
-{
-  "type": "module",
-  "private": true,
-  "description": "The import engine is ES modules (a module worker); this tells Node so for the unit tests. Not deployed."
-}

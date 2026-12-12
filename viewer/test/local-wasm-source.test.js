@@ -1,4 +1,4 @@
-// WasmSource (js/viewer/local/wasm-source.js): the viewer's source actions answered from local files with
+// WasmSource (src/core/decode/wasm-source.js): the viewer's source actions answered from local files with
 // dcmnorm-wasm, in the shapes render-server answers them (ws/study-service.js), with viewer-core's rules. The decode
 // worker's logic runs in-process here through the same handler module (decode-worker.js createDecodeHandler) the module
 // worker wraps; the pool, priorities and the texture LRU are the browser's own.
@@ -9,7 +9,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 
-const LOCAL = path.join(__dirname, "../app/js/viewer/local");
+const LOCAL = path.join(__dirname, "../src/core/decode");
 let wasm, F, W, Worker, Pool, Lru, VC, files;
 
 test.before(async () => {
@@ -18,7 +18,7 @@ test.before(async () => {
   Worker = await import(path.join(LOCAL, "decode-worker.js"));
   Pool = await import(path.join(LOCAL, "decode-pool.js"));
   Lru = await import(path.join(LOCAL, "texture-lru.js"));
-  VC = (await import(path.join(__dirname, "../app/js/vendor/viewer-core/index.js"))).default;
+  VC = (await import(path.join(__dirname, "../src/core/viewer-core/index.js"))).default;
   wasm = await F.loadWasm();
   files = F.makeLocalFixtures(wasm);
 });
@@ -54,7 +54,7 @@ const A1 = (n) => `${"1.2.826.0.1.3680043.10.1512.1"}.${n}`;
 // ---- the source's surface -----------------------------------------------------------------------------------------
 
 test("DVStudySource.wasm: kind 'wasm', the local capabilities, neutral transport members, ready on index", async () => {
-  const { DVStudySource } = require("../app/js/viewer/study-source.js");
+  const { DVStudySource } = require("../src/viewer/study-source.js");
   globalThis.DVWasmStudySource = W;
   const source = DVStudySource.wasm({ files: files.map((f) => new F.MemFile(f.bytes, f.path)), createWorker: inProcessWorker() });
   assert.equal(source.kind, "wasm");

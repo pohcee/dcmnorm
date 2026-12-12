@@ -5,9 +5,9 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 
-const { findPrivateBlock, privateElementTag, CREATORS } = require("../app/js/viewer/private-tags.js");
-const { recordsFromMetadata } = require("../app/js/viewer/measurement-save.js");
-const { supersededSopUids } = require("../app/js/viewer/study-store.js");
+const { findPrivateBlock, privateElementTag, CREATORS } = require("../src/viewer/private-tags.js");
+const { recordsFromMetadata } = require("../src/viewer/measurement-save.js");
+const { supersededSopUids } = require("../src/viewer/study-store.js");
 
 let wasm;
 test.before(async () => {

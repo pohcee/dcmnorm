@@ -1,10 +1,10 @@
-// Playwright globalSetup: serves viewer/app on a free loopback port and publishes its origin as DV_UITEST_WEB
+// Playwright globalSetup: serves viewer/ (the page is app/index.html, which loads ../src/...) on a free loopback port and publishes its origin as DV_UITEST_WEB
 // (worker processes inherit it). The returned function is the teardown.
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
 
-const APP = path.resolve(__dirname, "../../app");
+const APP = path.resolve(__dirname, "../..");
 const TYPES = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",

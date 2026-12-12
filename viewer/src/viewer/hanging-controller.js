@@ -1,0 +1,531 @@
+/**
+ * HangingController (docs/hanging-protocols.md section 4): what the viewer hangs and when. One per ViewportGrid, owned
+ * by portal/viewer.html: its open flow, the toolbar's Protocol menu, the reading station's secondary panes (`hanging` on
+ * SurfaceManager.start). The rules are src/viewer/hanging-protocol.js; this holds the state they run on.
+ *
+ *  - open: selectProtocol + planHanging with the prior pending. Current panes load at once, pane 0 first; a prior pane is
+ *    reserved ("Looking for prior...").
+ *  - relatedSettled: selectPrior, load that prior's entry, plan again, fill only panes still reserved and not the reader's.
+ *    A prior is only loaded when a pane of the plan needs it.
+ *  - Generation: every open and menu action bumps it. A fill checks it before it activates and after each await, so a fill
+ *    a newer action replaced does nothing and two activations on one pane cannot land out of order. Learning the prior is
+ *    not such a step: it survives a menu action, and then fills what the newest plan still reserves.
+ *  - Screens (docs/hanging-screens.md section 4): the protocol decides every window's layout. _plan fits it to the
+ *    viewer sections (fitToStation: 1 without a station, else primary + secondaries), plans once over the fitted panes and
+ *    splits the assignments by section (sectionAssignments): section 0 is the main grid, section n secondary screen n
+ *    (SurfaceManager reads surfaceInput.screen(n): its layout and assignments). A matched assignment carries its pane's
+ *    display rule, passed to the load (or applied to a pane already showing the series).
+ *  - A prior from the related search goes on screen only as the same patient (SurfaceManager.isSamePatient), on the main
+ *    grid too; the search matched on those keys, so this only refuses what should never be there.
+ *
+ * Global (classic script, after hanging-protocol.js, surface-manager.js and viewport-grid.js).
+ */
+class HangingController {
+  static RESERVED_MESSAGE = "Looking for prior...";
+  static COMPARE_ID = "builtin:compare";
+  static MPR_QUAD_ID = "builtin:mpr-quad";
+  static MPR_3D_ID = "builtin:mpr-3d";
+
+  // Two display rules ({orient, align, size}) alike; null and {} are both "none".
+  static sameDisplayRule(a, b) {
+    const key = (rule) => {
+      if (!rule || typeof rule !== "object") return "";
+      const list = (value) => (value == null ? null : [].concat(value).map(String));
+      const out = { orient: list(rule.orient), align: list(rule.align), size: rule.size || null };
+      return out.orient || out.align || out.size ? JSON.stringify(out) : "";
+    };
+    return key(a) === key(b);
+  }
+
+  // store: DVHangingProtocols.createStore(); getSurfaceManager() -> the page's SurfaceManager or null, which exists later
+  // than this; setStatus(text): the status bar.
+  constructor({ grid, studyStore, store, setStatus, getSurfaceManager, $menu, onSave, onManage }) {
+    this.grid = grid;
+    this.studyStore = studyStore;
+    this.store = store;
+    this.setStatus = setStatus || (() => {});
+    this.getSurfaceManager = getSurfaceManager || (() => null);
+    this.onSave = onSave || (() => {});
+    this.onManage = onManage || (() => {});
+
+    this.generation = 0;
+    this.entry = null;
+    this.summary = null;
+    this.protocol = null; // what the panes were last hung by, for the menu's check mark
+    this.activeSeriesIndex = null; // Compare to prior's series, so a later plan keeps it
+    this.station = null; // { sections: viewer sections (primary + secondaries), calibration: [mmPerPx or null per section] }
+    this.relatedState = "searching"; // "searching" | "settled"
+    this.priorRow = null; // the related-search row chosen, null when there is none (or it could not be used)
+    this.priorStudy = null; // { studyUid, seriesList } once loaded
+    this.priorEntry = null;
+    this._priorLoading = false;
+    this._linkFromProtocol = false;
+    this.fit = null; // fitToStation's answer for this.protocol
+    this.mainPlan = []; // per main cell
+    this.secondaryPlans = []; // per secondary screen (n - 1): { layout, assignments: per cell }
+
+    // SurfaceManager.start's `hanging`: screen(n) -> { layout, assignments } for secondary n (1-based), or null.
+    this.surfaceInput = {
+      screen: (n) => {
+        const planned = this.secondaryPlans[n - 1];
+        return planned ? { layout: planned.layout, assignments: planned.assignments } : null;
+      },
+      apply: (controller, assignment) => this._apply(controller, assignment, this.generation),
+    };
+
+    this.$menu = $menu || null;
+    if (this.$menu) {
+      this.$menu.on("click", "a", (event) => {
+        event.preventDefault();
+        const $item = $(event.currentTarget);
+        this._onMenuItem($item.attr("data-action"), $item.attr("data-protocol-id"));
+      });
+      this.store.on(() => this.renderMenu());
+      this.renderMenu();
+    }
+  }
+
+  _mainPanes() {
+    return this.grid.surfaceControllers(ViewportGrid.MAIN_SURFACE);
+  }
+
+  // ---- open ----
+
+  // entry: the loaded current study; protocols: store.load()'s promise; decision: SurfaceManager.decide()'s or null.
+  // -> { initial }: pane 0's load (the first pane with a series), for the viewer's `initialMainPromise`. Wrapped: an awaited
+  // promise would make the caller wait for the images.
+  async open({ entry, protocols, decision }) {
+    const generation = ++this.generation;
+    this.entry = entry;
+    this.summary = studySummary(entry);
+    this.station = this._stationFrom(decision && decision.resolved);
+    this._calibrateMain();
+    if (entry.seriesList.length === 0) {
+      this.fit = null;
+      this.mainPlan = [];
+      this.secondaryPlans = [];
+      this.grid.setLayout("1x1");
+      this.renderMenu();
+      return { initial: Promise.resolve() };
+    }
+    const list = await protocols;
+    if (generation !== this.generation) return { initial: Promise.resolve() };
+    return { initial: this._hang(selectProtocol(this.summary, list), generation) };
+  }
+
+  _stationFrom(resolved) {
+    if (!resolved || !resolved.primary) return null;
+    const sections = [resolved.primary, ...(resolved.secondaries || [])];
+    return { sections: sections.length, calibration: sections.map((section) => (section && Number(section.mmPerPx) > 0 ? Number(section.mmPerPx) : null)) };
+  }
+
+  // True size on this window (docs/hanging-screens.md 7.4): the primary section's calibration, none without a station.
+  _calibrateMain() {
+    if (typeof this.grid.setSurfaceCalibration === "function") {
+      this.grid.setSurfaceCalibration(ViewportGrid.MAIN_SURFACE, this.station ? this.station.calibration[0] : null);
+    }
+  }
+
+  // What planHanging gets for the prior. Reading it starts the load, once, when a pane needs it.
+  _priorForPlan(protocol) {
+    if (!protocol.panes.some((pane) => pane.study === "prior")) return null;
+    if (this.priorStudy) return this.priorStudy;
+    if (this.relatedState !== "settled") return "pending";
+    if (!this.priorRow) return null;
+    this._loadPrior();
+    return "pending";
+  }
+
+  // Fits this.protocol to the sections and plans every cell of every section: mainPlan (section 0) and secondaryPlans.
+  // An empty cell is { empty: true }. The fit never depends on the prior, so a re-plan once it is known keeps every layout.
+  _plan() {
+    // One WebGL context per window allows every screen full; one per pane keeps the old 14.
+    const sharedContexts = typeof gpuPaneContextsShared === "function" ? gpuPaneContextsShared() : true;
+    const fit = fitToStation({ protocol: this.protocol, sectionCount: this.station ? this.station.sections : 1, maxPanes: hpStationPaneLimit(sharedContexts) });
+    const assignments = planHanging({
+      protocol: fit.protocol,
+      current: { studyUid: this.entry.studyInstanceUID, seriesList: this.entry.seriesList },
+      prior: this._priorForPlan(fit.protocol),
+      paneCount: fit.protocol.panes.length,
+      activeSeriesIndex: this.activeSeriesIndex,
+    });
+    const sections = sectionAssignments(fit, assignments);
+    this.fit = fit;
+    this.mainPlan = sections[0] || [];
+    this.secondaryPlans = this.station ? fit.sections.slice(1).map((section, i) => ({ layout: section.layout, assignments: sections[i + 1] })) : [];
+  }
+
+  // The main grid's layout by the fit; one the grid does not know (a protocol saved by a newer page) is 1x1.
+  _mainLayout() {
+    const layout = this.fit && this.fit.sections[0] ? this.fit.sections[0].layout : "1x1";
+    return ViewportGrid.PANE_COUNT_BY_LAYOUT[layout] ? layout : "1x1";
+  }
+
+  // The newest plan's assignment for a pane on any window, or null.
+  _latestAssignment(controller) {
+    const surfaceId = controller.surfaceId || ViewportGrid.MAIN_SURFACE;
+    const index = this.grid.surfaceControllers(surfaceId).indexOf(controller);
+    if (surfaceId === ViewportGrid.MAIN_SURFACE) return this.mainPlan[index] || null;
+    const planned = this.secondaryPlans[Number(String(surfaceId).slice(SurfaceManager.SURFACE_PREFIX.length)) - 1];
+    return (planned && planned.assignments[index]) || null;
+  }
+
+  // Lays out and fills every pane by `protocol`. -> the first load (rejects when that load does).
+  _hang(protocol, generation) {
+    this.protocol = protocol;
+    // The crosshair point and the panes' link groups belong to the panes as they were hung: a new
+    // hanging starts with every pane in one group.
+    this.grid.paneLink.resetPaneLinks();
+    this._plan();
+    const layout = this._mainLayout();
+    // A station's grid is laid out again only when it changes; any other grid every time, as before .
+    if (!this.station || this.grid.layout !== layout) this.grid.setLayout(layout, { autoFill: false });
+    let initial = null;
+    this._mainPanes().forEach((controller, i) => {
+      const load = this._apply(controller, this.mainPlan[i] || { empty: true }, generation);
+      if (!initial && this.mainPlan[i] && this.mainPlan[i].studyUid) initial = load;
+      else load.catch((error) => console.warn("[hanging] series failed to load in pane", i, error && error.message ? error.message : error));
+    });
+    this._syncLink(protocol);
+    const surfaces = this.getSurfaceManager();
+    if (surfaces) surfaces.hangingChanged();
+    this.renderMenu();
+    return initial || Promise.resolve();
+  }
+
+  // Through the toolbar's button, so its state and the crosshair rules stay right. Off again only if a protocol turned
+  // it on; a reader's own Link stays.
+  _syncLink(protocol) {
+    const enabled = this.grid.paneLink.enabled;
+    if (protocol.link && !enabled) {
+      $("#btn-tool-link").trigger("click");
+      this._linkFromProtocol = true;
+    } else if (!protocol.link && enabled && this._linkFromProtocol) {
+      $("#btn-tool-link").trigger("click");
+      this._linkFromProtocol = false;
+    } else if (!protocol.link) {
+      this._linkFromProtocol = false;
+    }
+  }
+
+  // One assignment on one pane. Never rejects for a stale step; rejects when its load fails. Its display rule goes with
+  // the load; a pane already showing the series takes the rule at once when it differs (a re-hang applies or clears it).
+  async _apply(controller, assignment, generation) {
+    if (generation !== this.generation || !controller || controller.destroyed) return;
+    if (assignment.pending) {
+      if (!controller.isReserved) controller.showReserved(HangingController.RESERVED_MESSAGE);
+      return;
+    }
+    if (assignment.empty) {
+      // showReserved empties a pane whatever it holds, clearReserved leaves it in its default empty state.
+      if (controller.studyEntry || controller.isReserved) {
+        controller.showReserved("");
+        controller.clearReserved();
+      }
+      return;
+    }
+    const entry = controller.studyEntry;
+    const showing = !!entry && entry.studyInstanceUID === assignment.studyUid && controller.seriesIndex === assignment.seriesIndex;
+    const display = assignment.display || null;
+    if (showing && typeof controller.applyDisplayRule === "function" && !HangingController.sameDisplayRule(controller.displayRule, display)) {
+      controller.applyDisplayRule(display);
+    }
+    if (!showing) {
+      try {
+        await this.grid.activateSeriesInPane(this.grid.controllers.indexOf(controller), assignment.studyUid, assignment.seriesIndex, undefined, {
+          source: "protocol",
+          prefetch: assignment.study === "prior" ? "series" : undefined,
+          isStale: () => generation !== this.generation,
+          display,
+        });
+      } catch (error) {
+        // Refused or failed before it started: nothing is coming for this pane.
+        if (controller.isReserved && !controller.destroyed) controller.clearReserved();
+        throw error;
+      }
+      if (generation !== this.generation || controller.destroyed) return;
+    }
+    if (assignment.view === "3d") {
+      // A 3D pane: the volume loads (a downsampled first frame when cold, mpr-controller.js), then the protocol's
+      // preset and side. Without the GPU tier the pane keeps the stack in 2D.
+      if (!controller.isVolumeRenderingAvailable() || controller.userAssigned) return;
+      const mpr = controller.mprController;
+      if (!mpr.isVolumeRendering()) await controller.toggleVolumeRendering();
+      if (controller.destroyed) return;
+      if (generation !== this.generation) {
+        // As below for MPR: a newer plan may not want this pane in 3D any more.
+        const latest = this._latestAssignment(controller);
+        if (mpr.active && !(latest && latest.view === "3d")) controller.exitMpr();
+        return;
+      }
+      if (mpr.isVolumeRendering() && (assignment.preset || assignment.camera)) {
+        mpr.applyVolumeState({ preset: assignment.preset, camera: assignment.camera });
+        controller.paintToolbar();
+      }
+    } else if (assignment.view) {
+      if (!controller.isMprAvailable() || controller.userAssigned) return;
+      if (controller.mprController.isVolumeRendering()) controller.exitMpr();
+      await controller.activateMpr(assignment.view);
+      // Building the volume takes a while: a newer plan may not want this pane in MPR any more, and that plan's own fill
+      // could not tell, because MPR was not on yet when it ran.
+      if (generation !== this.generation) {
+        const latest = this._latestAssignment(controller);
+        if (controller.mprController.active && !(latest && latest.view)) controller.exitMpr();
+      }
+    } else if (showing && controller.mprController.active) {
+      controller.exitMpr();
+    }
+    // `fuse`: the protocol's overlay on this pane's series, once it shows (never over a reader's own choice).
+    if (assignment.fuse && typeof PaneFusion !== "undefined" && generation === this.generation && !controller.destroyed
+      && !controller.userAssigned && controller.studyEntry && controller.studyEntry.studyInstanceUID === assignment.studyUid) {
+      const overlay = controller.studyEntry.seriesList[assignment.fuse.seriesIndex];
+      const fusion = PaneFusion.for(controller);
+      if (overlay && !(fusion.overlay && fusion.overlay.seriesInfo === overlay)) await fusion.startOverlay(controller.studyEntry, overlay);
+    }
+  }
+
+  // ---- the prior ----
+
+  // related: the search's rows (only this study when it failed or found nothing). Never rejects.
+  relatedSettled(related) {
+    this.relatedState = "settled";
+    if (!this.entry) return;
+    this.priorRow = selectPrior(this.summary, related);
+    this._fillReserved();
+  }
+
+  async _loadPrior() {
+    if (this._priorLoading || !this.priorRow) return;
+    this._priorLoading = true;
+    let prior = null;
+    try {
+      const entry = await this.studyStore.getOrLoadStudy(this.priorRow.studyInstanceUID);
+      const samePatient = SurfaceManager.isSamePatient(this.entry.metadata, entry.metadata);
+      if (!samePatient) console.warn("[hanging] prior left out: not provably the same patient");
+      if (samePatient && entry.seriesList.length > 0) {
+        this.priorEntry = entry;
+        prior = { studyUid: entry.studyInstanceUID, seriesList: entry.seriesList };
+      }
+    } catch (error) {
+      console.warn("[hanging] prior study failed to load", error && error.message ? error.message : error);
+    }
+    this._priorLoading = false;
+    this.priorStudy = prior;
+    if (!prior) this.priorRow = null;
+    this._fillReserved();
+  }
+
+  // Plans again with what is known of the prior: only a pane still reserved, and not the reader's, takes the answer.
+  _fillReserved() {
+    if (!this.protocol) return;
+    const generation = this.generation;
+    this._plan();
+    this._mainPanes().forEach((controller, i) => {
+      if (!controller.isReserved || controller.userAssigned || !this.mainPlan[i]) return;
+      this._apply(controller, this.mainPlan[i], generation).catch((error) => {
+        console.warn("[hanging] series failed to load in pane", i, error && error.message ? error.message : error);
+      });
+    });
+    const surfaces = this.getSurfaceManager();
+    if (surfaces) surfaces.hangingChanged({ reservedOnly: true });
+    if (this.protocol.id === HangingController.COMPARE_ID && this.relatedState === "settled" && !this.priorRow) this.setStatus("No prior study to compare");
+  }
+
+  // ---- reader actions ----
+
+  // The Protocol menu asked for this: it replaces whatever the panes show, the reader's own choices included.
+  pick(protocol, { activeSeriesIndex = null } = {}) {
+    if (!this.entry || this.entry.seriesList.length === 0) return;
+    const generation = ++this.generation;
+    this.activeSeriesIndex = activeSeriesIndex;
+    this.grid.controllers.forEach((controller) => { controller.userAssigned = false; });
+    this._hang(protocol, generation).catch((error) => {
+      console.warn("[hanging] series failed to load", error && error.message ? error.message : error);
+    });
+  }
+
+  compareToPrior() {
+    if (this.relatedState === "settled" && !this.priorRow) {
+      this.setStatus("No prior study to compare");
+      return;
+    }
+    const active = this.grid.activeController;
+    const showsCurrent = !!active && active.studyEntry === this.entry && active.seriesIndex >= 0;
+    this.pick(BUILTIN_PROTOCOLS.find((p) => p.id === HangingController.COMPARE_ID), { activeSeriesIndex: showsCurrent ? active.seriesIndex : null });
+  }
+
+  mprQuad() {
+    const eligible = !!this.entry && this.entry.seriesList.some((series) => series.parallelStack && classifySeries(series).diagnostic && MprController.isSeriesEligible(series));
+    if (!eligible) {
+      this.setStatus("No series in this study can be shown in MPR");
+      return;
+    }
+    this.pick(BUILTIN_PROTOCOLS.find((p) => p.id === HangingController.MPR_QUAD_ID));
+  }
+
+  // MPR + 3D: MPR quad with a 3D pane in place of the source stack; needs the GPU tier.
+  mpr3d() {
+    const eligible = !!this.entry && this.entry.seriesList.some((series) => series.parallelStack && classifySeries(series).diagnostic && MprController.isSeriesEligible(series));
+    if (!eligible) {
+      this.setStatus("No series in this study can be shown in MPR");
+      return;
+    }
+    if (!MprController.isVolumeRenderingAvailable()) {
+      this.setStatus("3D needs GPU rendering (WebGL2), which this browser or device does not offer");
+      return;
+    }
+    this.pick(BUILTIN_PROTOCOLS.find((p) => p.id === HangingController.MPR_3D_ID));
+  }
+
+  resetToDefault() {
+    if (this.summary) this.pick(selectProtocol(this.summary, this.store.list()));
+  }
+
+  // The station resolved only now ("Allow window management", or SurfaceManager decided it after the open): the protocol
+  // is fitted again over its sections, so the main grid may change layout. What the reader chose stays.
+  stationResolved(resolved) {
+    this.station = this._stationFrom(resolved);
+    this._calibrateMain();
+    if (!this.station || !this.entry || !this.protocol) return;
+    const generation = ++this.generation;
+    this._plan();
+    const layout = this._mainLayout();
+    if (this.grid.layout !== layout) this.grid.setLayout(layout, { autoFill: false });
+    this._mainPanes().forEach((controller, i) => {
+      if (controller.userAssigned || !this.mainPlan[i]) return;
+      this._apply(controller, this.mainPlan[i], generation).catch((error) => {
+        console.warn("[hanging] series failed to load in pane", i, error && error.message ? error.message : error);
+      });
+    });
+    const surfaces = this.getSurfaceManager();
+    if (surfaces) surfaces.hangingChanged();
+    this.renderMenu();
+  }
+
+  // A protocol the reader just saved describes what is on screen: it is the active one now, with nothing to re-hang.
+  markSaved(protocol) {
+    this.protocol = protocol;
+    this.renderMenu();
+  }
+
+  // ---- menu ----
+
+  _onMenuItem(action, protocolId) {
+    if (action === "protocol") {
+      const found = this.store.list().concat(BUILTIN_PROTOCOLS).find((p) => p.id === protocolId);
+      if (found) this.pick(found);
+    } else if (action === "compare") this.compareToPrior();
+    else if (action === "mpr") this.mprQuad();
+    else if (action === "mpr3d") this.mpr3d();
+    else if (action === "save") this.onSave();
+    else if (action === "reset") this.resetToDefault();
+    else if (action === "manage") this.onManage();
+  }
+
+  renderMenu() {
+    if (!this.$menu) return;
+    const { matching, others } = protocolCandidates(this.summary || {}, this.store.list());
+    const activeId = this.protocol ? this.protocol.id : null;
+    const items = [];
+    const header = (text) => items.push($("<li class='dropdown-header'></li>").text(text));
+    const divider = () => items.push($("<li class='divider' role='separator'></li>"));
+    const item = (label, action, id, checked) => {
+      const $link = $("<a href='#' role='menuitem'></a>").attr("data-action", action);
+      if (id) $link.attr("data-protocol-id", id);
+      $link.append($("<span class='glyphicon glyphicon-ok hp-menu-check' aria-hidden='true'></span>").css("visibility", checked ? "visible" : "hidden"));
+      $link.append($("<span class='hp-menu-label'></span>").text(label));
+      items.push($("<li></li>").append($link));
+    };
+    if (others.length) header("For this study");
+    matching.forEach((p) => item(p.name, "protocol", p.id, p.id === activeId));
+    if (others.length) {
+      header("Others");
+      others.forEach((p) => item(p.name, "protocol", p.id, p.id === activeId));
+    }
+    divider();
+    item("Compare to prior", "compare", null, activeId === HangingController.COMPARE_ID);
+    item("MPR quad", "mpr", null, activeId === HangingController.MPR_QUAD_ID);
+    if (typeof MprController !== "undefined" && MprController.isVolumeRenderingAvailable()) item("MPR + 3D", "mpr3d", null, activeId === HangingController.MPR_3D_ID);
+    divider();
+    item("Save current layout as my protocol...", "save");
+    item("Reset to default", "reset");
+    item("Manage my protocols...", "manage");
+    this.$menu.empty().append(items);
+  }
+
+  // ---- what is on screen, for "Save current layout" ----
+
+  // The windows, main first: [{ id, layout, controllers }]; a secondary once it is ready and has panes.
+  _windowsForSave() {
+    const windows = [{ id: ViewportGrid.MAIN_SURFACE, layout: this.grid.layout, controllers: this._mainPanes() }];
+    const surfaces = this.getSurfaceManager();
+    const list = surfaces && surfaces.surfaces ? Array.from(surfaces.surfaces.values()).sort((a, b) => a.n - b.n) : [];
+    list.forEach((surface) => {
+      if (surface.state !== "ready") return;
+      const controllers = this.grid.surfaceControllers(surface.id);
+      const live = this.grid.surfaces && this.grid.surfaces.get(surface.id);
+      if (controllers.length && live && live.layout) windows.push({ id: surface.id, layout: live.layout, controllers });
+    });
+    return windows;
+  }
+
+  // { study, panes, samesAsStack, layout, screens?, link } for buildProtocolFromPanes: the panes of every window as they
+  // are, main first. An empty pane is left out (the layout keeps its size). With panes on more than one window, every pane
+  // has `screen` (its window's place among those with panes, main = 0) and `screens` holds each one's layout. A prior pane
+  // follows (sameAsPaneIndex), on a secondary, the current pane in the same cell of the main window when there is one;
+  // otherwise the first current pane saved before it. A pane hung with a display rule keeps it.
+  screenForSave() {
+    const shown = (controller) => !!controller.studyEntry && controller.seriesIndex >= 0 && !!controller.selectedSeries;
+    const windows = this._windowsForSave()
+      .map((window) => ({ ...window, cells: window.controllers.map((controller) => (shown(controller) ? controller : null)) }))
+      .filter((window, i) => i === 0 || window.cells.some(Boolean));
+    const multi = windows.length > 1;
+    const panes = [];
+    let firstCurrent = null;
+    const mainCurrent = new Map(); // main cell -> saved index of the current pane there
+    const mprPanes = new Map(); // series -> the first pane showing it in MPR
+    const samesAsStack = [];
+    windows.forEach((window, screen) => {
+      window.cells.forEach((controller, cell) => {
+        if (!controller) return;
+        const isCurrent = controller.studyEntry === this.entry;
+        const pane = { study: isCurrent ? "current" : "prior", series: controller.selectedSeries };
+        const mpr = controller.mprController.active ? controller.mprController.currentView : null;
+        if (mpr === "axial" || mpr === "coronal" || mpr === "sagittal") pane.view = mpr;
+        // A 3D pane keeps its preset and the standard side it is seen from (a free orbit saves as anterior).
+        if (mpr === "3d") {
+          pane.view = "3d";
+          const state = controller.mprController.getVolumeState();
+          if (state && state.preset) pane.preset = state.preset;
+          const side = typeof vrStandardViewOf === "function" ? vrStandardViewOf(controller.mprController.rowDir, controller.mprController.colDir) : null;
+          if (side) pane.camera = side;
+        }
+        if (!isCurrent) {
+          const mirrored = screen > 0 ? mainCurrent.get(cell) : undefined;
+          if (mirrored != null) pane.sameAsPaneIndex = mirrored;
+          else if (firstCurrent != null) pane.sameAsPaneIndex = firstCurrent;
+        }
+        if (isCurrent && firstCurrent == null) firstCurrent = panes.length;
+        if (isCurrent && screen === 0) mainCurrent.set(cell, panes.length);
+        if (isCurrent && pane.view && !mprPanes.has(controller.selectedSeries)) mprPanes.set(controller.selectedSeries, panes.length);
+        else if (isCurrent && !pane.view && mprPanes.has(controller.selectedSeries)) samesAsStack.push([panes.length, mprPanes.get(controller.selectedSeries)]);
+        if (multi) pane.screen = screen;
+        if (controller.displayRule) pane.display = controller.displayRule;
+        panes.push(pane);
+      });
+    });
+    const metadata = this.entry.metadata || {};
+    const out = {
+      study: { ...this.summary, patientName: metadata.PatientName, patientId: metadata.PatientID, accessionNumber: metadata.AccessionNumber },
+      panes,
+      // A current pane beside MPR views of its own series is that stack: it must not look for a different one.
+      samesAsStack,
+      layout: this.grid.layout,
+      link: this.grid.paneLink.enabled,
+    };
+    if (multi) out.screens = windows.map((window) => ({ layout: window.layout }));
+    return out;
+  }
+}
+
+if (typeof module !== "undefined" && module.exports) module.exports = { HangingController };

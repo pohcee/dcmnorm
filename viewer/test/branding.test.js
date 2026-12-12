@@ -29,7 +29,7 @@ test("no old product names outside read-compat lines", () => {
   assert.deepEqual(bad, []);
 });
 
-const { applyBranding, Branding } = require("../app/js/viewer/branding.js");
+const { applyBranding, Branding } = require("../src/viewer/branding.js");
 
 function fakeDoc(kinds) {
   const els = {};
@@ -93,7 +93,7 @@ function commentText(file, text) {
 test("no tracker numbers in comments", () => {
   const TICKET = /(?<!dcmnorm)#(?!(\d)\1\1\b)\d{3,4}\b/;
   const bad = [];
-  for (const f of [].concat(walk(path.join(root, "app"), []), walk(path.join(root, "test"), []))) {
+  for (const f of [].concat(walk(path.join(root, "app"), []), walk(path.join(root, "src"), []), walk(path.join(root, "test"), []))) {
     for (const [n, c] of commentText(f, fs.readFileSync(f, "utf8"))) {
       if (TICKET.test(c)) bad.push(path.relative(root, f) + ":" + n + ": " + c.trim().slice(0, 100));
     }

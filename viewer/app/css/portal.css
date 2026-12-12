@@ -1,0 +1,747 @@
+/* CSS Variables for consistent theming */
+:root {
+  --primary-color: #007bff;
+  --bg-dark: #1a1a1a;
+  --bg-darker: #0d1117;
+  --text-light: #e6edf3;
+  --text-muted: #8b949e;
+  --border-color: #30363d;
+  --card-bg: #21262d;
+  --navbar-bg: #161b22;
+}
+
+/* Dark theme base */
+body {
+  background-color: var(--bg-dark);
+  color: var(--text-light);
+}
+
+/* Navbar dark theme */
+.navbar-default {
+  background-color: var(--navbar-bg);
+  border-color: var(--border-color);
+  min-height: 60px;
+}
+
+.navbar-default .navbar-brand {
+  color: var(--text-light) !important;
+  height: 60px;
+  padding: 18px 15px;
+  font-size: 22px;
+}
+
+.navbar-default .navbar-nav>li>a {
+  color: var(--text-light) !important;
+  padding-top: 20px;
+  padding-bottom: 20px;
+  font-size: 16px;
+}
+
+.navbar-default .navbar-nav>li>a:hover,
+.navbar-default .navbar-nav>li>a:focus {
+  color: var(--primary-color) !important;
+  background-color: rgba(0, 123, 255, 0.1) !important;
+}
+
+.navbar-default .navbar-nav>.active>a,
+.navbar-default .navbar-nav>.active>a:hover,
+.navbar-default .navbar-nav>.active>a:focus {
+  color: var(--primary-color) !important;
+  background-color: rgba(0, 123, 255, 0.15) !important;
+}
+
+/* Bootstrap's own .navbar-default rules turn an open dropdown's toggle light gray
+   (#e7e7e7 bg, #555 text) with nothing here overriding it for the dark theme - applies to
+   any nav dropdown (Studies/Admin/the account menu), not just the one that surfaced it. */
+.navbar-default .navbar-nav>.open>a,
+.navbar-default .navbar-nav>.open>a:hover,
+.navbar-default .navbar-nav>.open>a:focus {
+  color: var(--primary-color) !important;
+  background-color: rgba(0, 123, 255, 0.15) !important;
+}
+
+.navbar-default .navbar-toggle {
+  border-color: var(--border-color);
+}
+
+.navbar-default .navbar-toggle .icon-bar {
+  background-color: var(--text-light);
+}
+
+.portal-user-nav {
+  margin-right: 10px;
+}
+
+/* Now sits on the account dropdown's <a>, which already gets its vertical padding from
+   .navbar-default .navbar-nav>li>a like every other nav link (Studies/Admin/Logout) - adding
+   margin here on top of that padding would grow the fixed navbar taller than the page's
+   padding-top accounts for and overlap the content below it. */
+.portal-user-text {
+  color: var(--text-light);
+}
+
+.portal-user-text .glyphicon {
+  color: var(--primary-color);
+  margin-right: 4px;
+}
+
+.dropdown-menu .divider {
+  background-color: var(--border-color);
+}
+
+/* Account dropdown's inline "Switch Org" row - expands in place rather than flying out as a
+   nested Bootstrap dropdown, so it works the same on touch as it does with a mouse. */
+.account-submenu {
+  display: none;
+  list-style: none;
+  padding: 0;
+  margin: 4px 0 0 0;
+}
+
+.account-submenu>li>a {
+  display: block;
+  padding: 3px 20px 3px 34px;
+  color: var(--text-light);
+  font-size: 15px;
+}
+
+.account-submenu>li>a:hover,
+.account-submenu>li>a:focus {
+  background-color: var(--primary-color);
+  color: #fff;
+}
+
+/* Dropdown menus */
+.dropdown-menu {
+  background-color: var(--card-bg);
+  border: 1px solid var(--border-color);
+}
+
+.dropdown-menu>li>a {
+  color: var(--text-light);
+}
+
+.dropdown-menu>li>a:hover,
+.dropdown-menu>li>a:focus {
+  background-color: var(--primary-color);
+  color: white;
+}
+
+/* Tables */
+.table {
+  color: var(--text-light);
+  background-color: var(--card-bg);
+}
+
+.table>thead>tr>th {
+  border-bottom: 2px solid var(--border-color);
+  background-color: var(--navbar-bg);
+  color: var(--text-light);
+}
+
+.table>tbody>tr>td {
+  border-top: 1px solid var(--border-color);
+}
+
+.table-striped>tbody>tr:nth-of-type(odd) {
+  background-color: rgba(255, 255, 255, 0.05);
+}
+
+.table-hover>tbody>tr:hover {
+  background-color: rgba(0, 123, 255, 0.1);
+}
+
+/* Enhanced table row contrast */
+.table>tbody>tr {
+  background-color: var(--card-bg);
+}
+
+.table>tbody>tr:nth-of-type(even) {
+  background-color: rgba(255, 255, 255, 0.03);
+}
+
+/* Table cell padding and borders */
+.table>tbody>tr>td,
+.table>thead>tr>th {
+  border-color: var(--border-color);
+  padding: 12px 8px;
+}
+
+/* Forms */
+.form-control {
+  background-color: var(--card-bg);
+  border: 1px solid var(--border-color);
+  color: var(--text-light);
+}
+
+.form-control:focus {
+  background-color: var(--card-bg);
+  border-color: var(--primary-color);
+  color: var(--text-light);
+  box-shadow: 0 0 0 0.2rem rgba(0, 123, 255, 0.25);
+}
+
+.form-control::placeholder {
+  color: var(--text-muted);
+}
+
+/* Buttons */
+.btn-default {
+  background-color: var(--card-bg);
+  border-color: var(--border-color);
+  color: var(--text-light);
+}
+
+.btn-default:hover,
+.btn-default:focus {
+  background-color: var(--border-color);
+  border-color: var(--primary-color);
+  color: var(--text-light);
+}
+
+/* Bootstrap's default disabled opacity barely reads against this dark theme - dim explicitly. */
+.btn[disabled],
+.btn.disabled {
+  background-color: var(--card-bg);
+  border-color: var(--border-color);
+  color: var(--text-muted);
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn[disabled]:hover,
+.btn.disabled:hover {
+  background-color: var(--card-bg);
+  border-color: var(--border-color);
+}
+
+.btn-primary {
+  background-color: var(--primary-color);
+  border-color: var(--primary-color);
+}
+
+/* Success and warning buttons */
+.btn-success {
+  background-color: #28a745;
+  border-color: #28a745;
+}
+
+.btn-warning {
+  background-color: #fd7e14;
+  border-color: #fd7e14;
+}
+
+.btn-danger {
+  background-color: #dc3545;
+  border-color: #dc3545;
+}
+
+.btn-info {
+  background-color: #17a2b8;
+  border-color: #17a2b8;
+}
+
+/* Panels and wells */
+.panel {
+  background-color: var(--card-bg);
+  border: 1px solid var(--border-color);
+}
+
+.panel-default>.panel-heading {
+  background-color: var(--navbar-bg);
+  border-color: var(--border-color);
+  color: var(--text-light);
+}
+
+.well {
+  background-color: var(--card-bg);
+  border: 1px solid var(--border-color);
+}
+
+/* Modals */
+.modal-content {
+  background-color: var(--card-bg);
+  border: 1px solid var(--border-color);
+}
+
+.modal-header {
+  border-bottom: 1px solid var(--border-color);
+}
+
+.modal-footer {
+  border-top: 1px solid var(--border-color);
+}
+
+.modal-title {
+  color: var(--text-light);
+}
+
+/* List groups (Bootstrap's are white) */
+.list-group-item {
+  background-color: var(--bg-darker);
+  border-color: var(--border-color);
+  color: var(--text-light);
+}
+
+.list-group-item .text-muted {
+  color: var(--text-muted);
+}
+
+/* Close button */
+.close {
+  color: var(--text-light);
+  opacity: 0.8;
+}
+
+.close:hover,
+.close:focus {
+  color: var(--text-light);
+  opacity: 1;
+}
+
+/* Alert messages */
+.alert {
+  padding: 10px 15px;
+  margin-bottom: 10px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+}
+
+.alert-success {
+  color: #d4edda;
+  background-color: #155724;
+  border-color: #c3e6cb;
+}
+
+.alert-danger {
+  color: #f8d7da;
+  background-color: #721c24;
+  border-color: #f5c6cb;
+}
+
+/* Disabled form controls */
+.form-control:disabled,
+.form-control[readonly] {
+  background-color: var(--bg-darker);
+  border-color: var(--border-color);
+  color: var(--text-muted);
+  opacity: 0.8;
+}
+
+/* Input groups */
+.input-group-btn>.btn {
+  background-color: var(--card-bg);
+  border-color: var(--border-color);
+  color: var(--text-light);
+}
+
+.input-group-btn>.btn:hover {
+  background-color: var(--border-color);
+  border-color: var(--primary-color);
+}
+
+.input-group-btn>.btn {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+/* Input group addons */
+.input-group-addon {
+  background-color: var(--card-bg);
+  border-color: var(--border-color);
+  color: var(--text-light);
+}
+
+/* Make the input-group button align properly */
+.input-group .form-control {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+/* Additional button group styling */
+.btn-group>.btn {
+  background-color: var(--card-bg);
+  border-color: var(--border-color);
+  color: var(--text-light);
+}
+
+.btn-group>.btn:hover {
+  background-color: var(--border-color);
+  border-color: var(--primary-color);
+}
+
+/* The dark-theme default above otherwise overrides any color variant (equal
+   selector specificity, but it comes later in the cascade) - keep colored
+   buttons colored even inside a .btn-group, e.g. status feedback buttons. */
+.btn-group>.btn-success,
+.btn-group>.btn-success:hover {
+  background-color: #28a745;
+  border-color: #28a745;
+  color: #fff;
+}
+
+.btn-group>.btn-danger,
+.btn-group>.btn-danger:hover {
+  background-color: #dc3545;
+  border-color: #dc3545;
+  color: #fff;
+}
+
+.btn-group>.btn-info,
+.btn-group>.btn-info:hover {
+  background-color: #17a2b8;
+  border-color: #17a2b8;
+  color: #fff;
+}
+
+/* Page header */
+.page-header {
+  border: none;
+  color: var(--text-light);
+  margin-top: 20px;
+  margin-bottom: 30px;
+  padding-bottom: 0;
+}
+
+.page-header h2 {
+  font-weight: 300;
+  letter-spacing: 0.5px;
+  margin: 0;
+  font-size: 32px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.page-header h2 small {
+  font-size: 18px;
+  color: var(--text-muted);
+  font-weight: 300;
+}
+
+/* Container and layout */
+.container-fluid,
+.container {
+  background-color: transparent;
+}
+
+.bg-white,
+.panel-body {
+  background-color: var(--card-bg) !important;
+}
+
+/* Button container sections */
+.text-right,
+.button-container,
+.form-actions,
+.panel-footer {
+  background-color: var(--bg-dark) !important;
+  padding: 30px 15px;
+  border: none;
+  min-height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+/* Panel footer styling */
+.panel-footer {
+  position: relative;
+}
+
+.panel-footer .alert {
+  margin-bottom: 10px;
+  float: left;
+  max-width: 60%;
+}
+
+.panel-footer .btn-group {
+  float: right;
+}
+
+/* Accordion arrow icons */
+.panel-heading {
+  transition: background-color 0.15s ease;
+}
+
+.panel-heading:hover {
+  background-color: var(--card-bg);
+}
+
+.panel-title {
+  display: flex;
+  align-items: center;
+}
+
+.panel-title > a {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Icon group grows the title anchor consumes all slack space, so this
+   group and the chevron after it always pack flush against the right edge
+   regardless of which icons are present in a given row. */
+.log-icons {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+  margin-left: 10px;
+}
+
+.log-icon {
+  flex: 0 0 auto;
+}
+
+.panel-title::after {
+  content: '\e259'; /* glyphicon-chevron-down */
+  font-family: 'Glyphicons Halflings';
+  font-size: 14px;
+  flex: 0 0 auto;
+  margin-left: 10px;
+  transition: transform 0.2s ease;
+}
+
+.panel-heading:has(> .panel-title > a:not(.collapsed)) .panel-title::after {
+  transform: rotate(180deg);
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* Trial banner (src/viewer/lib/utils.js initTrialBanner): slim bar under the fixed navbar on portal pages. */
+.trial-banner {
+  position: fixed;
+  top: 60px;
+  left: 0;
+  right: 0;
+  z-index: 1029;
+  min-height: 30px;
+  padding: 5px 16px;
+  line-height: 20px;
+  font-size: 13px;
+  text-align: center;
+  background-color: #0b2a4a;
+  border-bottom: 1px solid #1f4f80;
+  color: var(--text-light);
+}
+
+.trial-banner a {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+.trial-banner-blocked {
+  background-color: #a32a2a;
+  border-bottom-color: #7a1f1f;
+  color: #fff;
+}
+
+/* Pages set their own body padding-top (70px) to clear the navbar; make room for the banner too. */
+body.has-trial-banner {
+  padding-top: 100px !important;
+}
+
+/* Edit Study dialog (js/study-edit.js). */
+.study-edit-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  column-gap: 16px;
+}
+/* Person names span the row: Last / First / Middle side by side. */
+.study-edit-grid > .study-edit-pn {
+  grid-column: 1 / -1;
+}
+.study-edit-pn-parts {
+  display: grid;
+  grid-template-columns: 2fr 2fr 1fr;
+  gap: 8px;
+}
+.study-edit-pn-caption {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+#studyEditModal .form-group {
+  margin-bottom: 6px;
+}
+#studyEditModal fieldset + fieldset {
+  margin-top: 8px;
+}
+#studyEditModal legend {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-light);
+  border-bottom-color: var(--border-color);
+  margin-bottom: 10px;
+}
+#studyEditModal .control-label {
+  color: var(--text-light);
+  font-weight: 500;
+}
+#studyEditModal input[type="date"],
+#studyEditModal input[type="time"] {
+  color-scheme: dark;
+}
+.study-edit-hint {
+  min-height: 18px;
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+/* Changed field: amber edge + "Was: ... Undo". Invalid field: red edge + the reason. */
+#studyEditModal .has-warning .form-control {
+  border-color: #d29922;
+}
+#studyEditModal .has-warning .form-control:focus {
+  box-shadow: 0 0 0 0.2rem rgba(210, 153, 34, 0.3);
+}
+#studyEditModal .has-error .form-control:focus {
+  box-shadow: 0 0 0 0.2rem rgba(248, 81, 73, 0.3);
+}
+#studyEditModal .has-warning .control-label,
+#studyEditModal .has-warning .study-edit-hint {
+  color: #e3b341;
+}
+#studyEditModal .has-error .form-control {
+  border-color: #f85149;
+}
+#studyEditModal .has-error .control-label,
+#studyEditModal .has-error .study-edit-hint {
+  color: #ff7b72;
+}
+.study-edit-was {
+  text-decoration: line-through;
+}
+.study-edit-reset {
+  margin-left: 6px;
+}
+#studyEditModal .alert-info {
+  color: #cae8ff;
+  background-color: rgba(56, 139, 253, 0.15);
+  border-color: rgba(56, 139, 253, 0.4);
+}
+#studyEditModal .alert-warning {
+  color: #f8e3a1;
+  background-color: rgba(187, 128, 9, 0.2);
+  border-color: rgba(187, 128, 9, 0.5);
+}
+.study-edit-review-table .study-edit-before {
+  color: #ff7b72;
+  text-decoration: line-through;
+}
+.study-edit-review-table .study-edit-after {
+  color: #7ee2a8;
+  font-weight: 600;
+}
+.study-edit-review-table {
+  table-layout: fixed;
+}
+.study-edit-review-table th:nth-child(1) {
+  width: 24%;
+}
+.study-edit-review-table th:nth-child(3) {
+  width: 32px;
+}
+.study-edit-review-table .study-edit-arrow {
+  color: var(--text-muted);
+  text-align: center;
+}
+.study-edit-review-table > tbody > tr > th {
+  font-weight: 500;
+  color: var(--text-light);
+  border-top: 1px solid var(--border-color);
+  border-bottom: 0;
+}
+.study-edit-review-table td {
+  overflow-wrap: anywhere;
+}
+.study-edit-review-table .study-edit-unknown {
+  color: var(--text-muted);
+  font-style: italic;
+}
+.study-edit-derived-note {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+/* A row just saved from the dialog. */
+.studylist tr.study-edit-saved > td {
+  background-color: rgba(46, 160, 67, 0.25) !important;
+  transition: background-color 0.4s;
+}
+@media (max-width: 600px) {
+  .study-edit-pn-parts {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Report view (not part of this viewer), HL7 and generated reports. */
+.rv-root { color: var(--text-light); }
+.rv-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.rv-meta { color: var(--text-muted); font-size: 12px; }
+.rv-tools { margin-bottom: 8px; }
+.rv-versions { margin: 0 0 8px; font-size: 12px; }
+.rv-versions .rv-version.active { font-weight: 700; text-decoration: none; color: var(--text-light); }
+.rv-text { white-space: pre-wrap; overflow-wrap: anywhere; font-family: Consolas, Menlo, monospace; font-size: 13px; line-height: 1.45;
+  background: var(--bg-darker); border: 1px solid var(--border-color); border-radius: 4px; padding: 10px; max-height: 60vh; overflow: auto; }
+.rv-frame { width: 100%; height: 60vh; border: 1px solid var(--border-color); background: #fff; }
+.rv-list { margin-bottom: 8px; }
+.rv-list > li > a { padding: 4px 10px; font-size: 12px; }
+.rv-badge { font-weight: 600; }
+a.rd-report-open { text-decoration: none; }
+.viewer-card-report .rv-text, .viewer-card-report .rv-frame { max-height: none; height: calc(100vh - 260px); }
+.viewer-card-report .rv-text { height: auto; max-height: calc(100vh - 260px); }
+/* Authored reports: the canonical form read-only, reference chips, figures, stored-in-study badges. */
+.rv-origin { font-weight: 400; }
+.rv-cosign { margin: -4px 0 8px; }
+.rv-stored { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; font-size: 12px; }
+.rv-stored-label { color: var(--text-muted); }
+.rv-store { font-weight: 400; }
+.rv-hash { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; font-size: 12px; }
+.rv-hash-value { overflow-wrap: anywhere; word-break: break-all; }
+.rv-doc { background: var(--bg-darker); border: 1px solid var(--border-color); border-radius: 4px; padding: 10px 12px;
+  max-height: 60vh; overflow: auto; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.rv-section { margin-bottom: 10px; }
+.rv-section-title { text-transform: uppercase; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; margin: 0 0 4px; color: var(--text-muted); }
+.rv-p { margin: 0 0 4px; white-space: pre-wrap; }
+.rv-list-block { margin: 0 0 6px; padding-left: 22px; white-space: pre-wrap; }
+.rv-table { margin-bottom: 6px; font-size: 12px; }
+.rv-signature { white-space: pre-wrap; color: var(--text-muted); font-style: italic; margin: 8px 0; }
+.rv-addendum { border-top: 1px dashed var(--border-color); padding-top: 8px; }
+.rv-critical { padding: 6px 10px; margin-bottom: 8px; }
+.rv-ref { display: inline; border: 1px solid var(--primary-color); border-radius: 10px; background: transparent; color: var(--primary-color);
+  padding: 0 6px; margin: 0 1px; font-size: 12px; line-height: 1.5; cursor: pointer; }
+.rv-ref:hover, .rv-ref:focus { background: var(--primary-color); color: #fff; }
+.rv-fig { display: inline-block; vertical-align: top; margin: 4px 8px 8px 0; max-width: 100%; }
+.rv-fig-half { width: calc(50% - 8px); min-width: 140px; }
+.rv-fig-full { width: 100%; }
+.rv-fig-open { display: block; width: 100%; padding: 0; border: 1px solid var(--border-color); background: #000; cursor: pointer; min-height: 40px; }
+.rv-fig-img { display: block; width: 100%; height: auto; }
+.rv-fig-missing { display: block; padding: 12px; font-size: 12px; }
+.rv-fig-caption { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+.rv-fig-open { cursor: zoom-in; }
+.rv-fig-is-missing .rv-fig-open { cursor: pointer; border-style: dashed; }
+.rv-fig-viewer { padding: 0 4px; font-size: 12px; vertical-align: baseline; }
+.rv-lightbox { position: fixed; inset: 0; z-index: 3000; background: rgba(0, 0, 0, 0.85); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.rv-lightbox-inner { display: flex; flex-direction: column; align-items: center; gap: 8px; max-width: 100%; max-height: 100%; }
+.rv-lightbox-img { width: min(96vw, 1600px); height: calc(100vh - 120px); object-fit: contain; background: #000; }
+.rv-lightbox-caption { color: #e6edf3; font-size: 13px; text-align: center; max-width: 90vw; overflow-wrap: anywhere; }
+.rv-lightbox-bar { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+.viewer-card-report .rv-doc { max-height: calc(100vh - 300px); }
+.viewer-card-report .rv-fig-half { width: 100%; }
+/* Viewer Report panel tabs (not part of this viewer) and the Priors list. */
+.rp-tabs { margin-bottom: 8px; }
+.rp-tabs > li > a { padding: 4px 10px; font-size: 12px; }
+.rv-priors { margin: 0; }
+.rv-prior { border-bottom: 1px solid var(--border-color); padding: 4px 0; }
+.rv-prior-head { display: flex; gap: 8px; align-items: center; font-size: 12px; text-decoration: none; }
+.rv-prior-head.rv-prior-empty { cursor: default; color: var(--text-muted); }
+.rv-prior-date { white-space: nowrap; }
+.rv-prior-desc { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rv-prior.open .rv-prior-detail { padding: 6px 0 4px; }

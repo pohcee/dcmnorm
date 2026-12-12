@@ -21,7 +21,7 @@ function walk(dir, out) {
 
 test("no SB identifiers outside read-compat lines", () => {
   const bad = [];
-  const files = [].concat(walk(path.join(root, "app"), []), walk(path.join(root, "test"), []));
+  const files = [].concat(walk(path.join(root, "app"), []), walk(path.join(root, "src"), []), walk(path.join(root, "test"), []));
   for (const f of files) {
     fs.readFileSync(f, "utf8").split("\n").forEach((line, i) => {
       if (OLD_IDENT.test(line) && !MARK.test(line)) {
@@ -32,7 +32,7 @@ test("no SB identifiers outside read-compat lines", () => {
   assert.deepEqual(bad, []);
 });
 
-const { migrateLocalStorage } = require("../app/js/viewer/storage-migrate.js");
+const { migrateLocalStorage } = require("../src/viewer/storage-migrate.js");
 
 function mapStorage(entries) {
   const m = new Map(Object.entries(entries));

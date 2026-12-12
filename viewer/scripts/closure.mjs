@@ -2,22 +2,22 @@
 // the JS and CSS it names. Ported from SafeBridge's scripts/build-local-viewer.mjs (collectAppFiles and its helpers) at
 // b7e3ed3dd339; see PORTED_FROM.md. A missing file the page or a module names throws.
 //
-//   collectAppFiles(root = "viewer/app", page = "local/index.html") -> sorted root-relative paths
+//   collectAppFiles(root = "viewer", page = "app/index.html") -> sorted root-relative paths
 //
 // What is an app file:
 //   - every local <script src> / <link href> of the page (resolved from the page), the manifest's icons;
 //   - in a JS file: the relative specifiers of import / export ... from / import("..."), new URL("...", import.meta.url),
 //     and any other "./..." or "../..." string literal naming an existing file (decode-worker.js's DCMNORM_WASM_MODULE);
 //   - in a CSS file: url(...) and @import;
-//   - a vendored package (js/vendor/<pkg>/, local/vendor/<pkg>/) is copied whole once any file of it is reached;
-//     pdf-document.js reaches js/vendor/pdfjs-<ver>/ (its PDFJS_VERSION, a computed URL).
+//   - a vendored package (app/vendor/<pkg>/) is copied whole once any file of it is reached;
+//     pdf-document.js reaches app/vendor/pdfjs-<ver>/ (its PDFJS_VERSION, a computed URL).
 import { readFileSync, statSync, readdirSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const DEFAULT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "app");
-const PAGE = "local/index.html";
-const VENDOR = /^(js\/vendor\/[^/]+|local\/vendor\/[^/]+)\//;
+export const DEFAULT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const PAGE = "app/index.html";
+const VENDOR = /^(app\/vendor\/[^/]+)\//;
 
 const isFile = (site, rel) => {
   try {
@@ -27,7 +27,7 @@ const isFile = (site, rel) => {
   }
 };
 
-// "../js/a.js?v=8#x" seen from "local/index.html" -> "js/a.js"; null for another origin, data:, blob:, "#..." or "".
+// "../src/a.js?v=8#x" seen from "app/index.html" -> "src/a.js"; null for another origin, data:, blob:, "#..." or "".
 export function resolveRef(fromFile, ref) {
   const s = String(ref || "").trim();
   if (!s || s.startsWith("#") || s.startsWith("//") || /^[a-z][a-z0-9+.-]*:/i.test(s)) return null;
@@ -126,9 +126,9 @@ export function collectAppFiles(root = DEFAULT_ROOT, page = PAGE) {
       const { strict, loose } = jsRefs(code);
       for (const s of strict) want(resolveRef(file, s), file, true);
       for (const s of loose) want(resolveRef(file, s), file, false);
-      // pdf.js: loaded from "../vendor/pdfjs-" + PDFJS_VERSION + "/" (a computed URL).
+      // pdf.js: loaded from "../../app/vendor/pdfjs-" + PDFJS_VERSION + "/" (a computed URL).
       const pdf = /var PDFJS_VERSION = "([^"]+)"/.exec(code);
-      if (pdf) want(`js/vendor/pdfjs-${pdf[1]}/pdf.min.js`, file, true);
+      if (pdf) want(`app/vendor/pdfjs-${pdf[1]}/pdf.min.js`, file, true);
     } else if (/\.css$/.test(file)) {
       for (const u of cssRefs(code)) want(resolveRef(file, u), file, true);
     }

@@ -3,7 +3,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
 
-// The local viewer (docs/local-viewer.md section 4): src/web/sb-website/local/index.html opens studies from files on
+// The local viewer (docs/local-viewer.md section 4): app/index.html opens studies from files on
 // this computer with dcmnorm-wasm (WasmSource), with no sign-in, no API, no render-server and no network. The page is
 // served by the harness's static origin like every other page; the API and render-server of the run are never used.
 // The files are synthetic (src/web/sb-website/test/local-fixtures.mjs makeViewerFixtures): patient SYN-A (study A1: CTs, a
@@ -47,7 +47,7 @@ async function openLocal(page, context) {
   context.on("request", (r) => requests.push(r.url()));
   page.on("request", (r) => requests.push(r.url()));
   page.on("worker", (w) => requests.push(w.url()));
-  await page.goto(`${WEB()}/local/index.html`);
+  await page.goto(`${WEB()}/app/index.html`);
   return requests;
 }
 

@@ -8,8 +8,8 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const ss = require("../app/js/viewer/study-store.js");
-const { DV_SOURCE_CAPABILITIES, DV_LOCAL_ONLY_CAPABILITIES } = require("../app/js/viewer/study-source.js");
+const ss = require("../src/viewer/study-store.js");
+const { DV_SOURCE_CAPABILITIES, DV_LOCAL_ONLY_CAPABILITIES } = require("../src/viewer/study-source.js");
 const { FakeRemoteSource } = require("./fake-remote-source.js");
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -50,7 +50,7 @@ async function loadPane({ kind = "textureFirst", mprEligible = true, overlay = f
   store.source = src.source;
   const timers = [];
   const context = vm.createContext({
-    DVPrivateTags: require("../app/js/viewer/private-tags.js"),
+    DVPrivateTags: require("../src/viewer/private-tags.js"),
     console, setTimeout, clearTimeout, setImmediate, performance, Blob, Uint8Array,
     URL: { createObjectURL: () => "blob:frame", revokeObjectURL() {} },
     MprController: { isSeriesEligible: () => mprEligible },
@@ -63,7 +63,7 @@ async function loadPane({ kind = "textureFirst", mprEligible = true, overlay = f
     isLossyTransferSyntax: () => false,
     opfsCache: { get: async () => null, set: async () => {} },
   });
-  for (const file of ["../app/js/viewer/study-store.js", "../app/js/viewer/viewport-controller.js"]) {
+  for (const file of ["../src/viewer/study-store.js", "../src/viewer/viewport-controller.js"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, file), "utf8"), context, { filename: file });
   }
   const VC = vm.runInContext("ViewportController", context);

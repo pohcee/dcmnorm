@@ -1,4 +1,4 @@
-// Local viewer index pass (js/viewer/local/file-index.js): what a folder, a file list or an archive of local files
+// Local viewer index pass (src/core/index/file-index.js): what a folder, a file list or an archive of local files
 // holds, by patient > study > series, from every file's own header (a DICOMDIR is only a listing). Synthetic files from
 // test/fixtures.mjs, the vendored dcmnorm-wasm loaded with initSync.
 // Run: cd viewer && node --test test/local-file-index.test.js
@@ -10,7 +10,7 @@ let wasm, F, X, files, env;
 
 test.before(async () => {
   F = await import("./fixtures.mjs");
-  X = await import(path.join(__dirname, "../app/js/viewer/local/file-index.js"));
+  X = await import(path.join(__dirname, "../src/core/index/file-index.js"));
   wasm = await F.loadWasm();
   files = F.makeLocalFixtures(wasm);
   env = F.memEnv(wasm);

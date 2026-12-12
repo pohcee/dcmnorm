@@ -9,11 +9,11 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const ss = require("../app/js/viewer/study-store.js");
-const { DVStudySource } = require("../app/js/viewer/study-source.js");
+const ss = require("../src/viewer/study-store.js");
+const { DVStudySource } = require("../src/viewer/study-source.js");
 const { FakeRemoteSource, createFakeRemoteSource, REMOTE_CAPABILITIES } = require("./fake-remote-source.js");
 
-const LOCAL = path.join(__dirname, "../app/js/viewer/local");
+const LOCAL = path.join(__dirname, "../src/core/decode");
 const STUDY_A1 = "1.2.826.0.1.3680043.10.1512.1";
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 let F, W, Worker, wasm, files;
@@ -58,7 +58,7 @@ async function loadPane(source, { seriesNumber, mpr = false }) {
   const seriesIndex = entry.seriesList.findIndex((s) => String(s.seriesNumber) === String(seriesNumber));
   assert.ok(seriesIndex >= 0, `series ${seriesNumber}`);
   const context = vm.createContext({
-    DVPrivateTags: require("../app/js/viewer/private-tags.js"),
+    DVPrivateTags: require("../src/viewer/private-tags.js"),
     console, setTimeout, clearTimeout, setImmediate, performance, Blob, Uint8Array, Float32Array,
     URL: { createObjectURL: () => "blob:frame", revokeObjectURL() {} },
     resolveGpuRenderMode: () => true,
@@ -74,7 +74,7 @@ async function loadPane(source, { seriesNumber, mpr = false }) {
     ...(mpr ? {} : { MprController: { isSeriesEligible: () => false } }),
   });
   context.window = context;
-  const scripts = ["../app/js/viewer/study-store.js", ...(mpr ? ["../app/js/viewer/mpr-controller.js"] : []), "../app/js/viewer/viewport-controller.js"];
+  const scripts = ["../src/viewer/study-store.js", ...(mpr ? ["../src/viewer/mpr-controller.js"] : []), "../src/viewer/viewport-controller.js"];
   for (const file of scripts) vm.runInContext(fs.readFileSync(path.join(__dirname, file), "utf8"), context, { filename: file });
   const VC = vm.runInContext("ViewportController", context);
   const series = entry.seriesList[seriesIndex];
@@ -219,18 +219,18 @@ test("remote-capable source drives gated paths", async (t) => {
   });
 });
 
-// The save hooks (js/viewer/hooks.js): measurement-save.js and key-images.js hand every change to DVHooks, no-ops by
+// The save hooks (src/viewer/hooks.js): measurement-save.js and key-images.js hand every change to DVHooks, no-ops by
 // default, which a host or a later phase replaces.
 test("save hooks: DVHooks.onMeasurementsChanged gets the user's records on every change; both hooks are no-ops by default", () => {
-  const hooks = require("../app/js/viewer/hooks.js");
+  const hooks = require("../src/viewer/hooks.js");
   assert.equal(globalThis.DVHooks, hooks);
   assert.equal(typeof hooks.onMeasurementsChanged, "function");
   assert.equal(typeof hooks.onKeyImagesChanged, "function");
   assert.equal(hooks.onMeasurementsChanged([]), undefined);
   assert.equal(hooks.onKeyImagesChanged([]), undefined);
 
-  const Measurements = require("../app/js/viewer/measurements.js");
-  const MeasurementSave = require("../app/js/viewer/measurement-save.js");
+  const Measurements = require("../src/viewer/measurements.js");
+  const MeasurementSave = require("../src/viewer/measurement-save.js");
   const measurementStore = new Measurements.MeasurementStore();
   const studyStore = { getMeasurementStore: () => measurementStore, getEntry: () => null };
   const calls = [];
