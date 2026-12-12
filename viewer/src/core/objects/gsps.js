@@ -9,8 +9,9 @@
 // emptyImages: EmptyImage[]}} with EmptyImage = {sop, sopClass, image} (image: measurement-save.js imageFacts) and
 // RequestMeasurement = measurement-save.js toRequestMeasurement's output. One GSPS per image series per save, split further
 // only when the series' images need different Modality LUTs or presentation LUT shapes ("presentation groups"). A plan
-// entry with no measurements but earlier objects to supersede becomes a tombstone: it references `emptyImages` (a GSPS
-// must reference images), has no graphic layer, an empty record list and a marker with `empty: true`.
+// entry with no drawable measurements (none, or every one skipped) but earlier objects to supersede becomes a tombstone: it
+// references `emptyImages` (a GSPS must reference images), has no graphic layer, an empty record list and a marker with
+// `empty: true`.
 //
 // Every measurement is drawn on its own image (and frame) in PIXEL units (PS3.3 C.10.5: sub-pixel, (0,0) the top-left
 // corner of the top-left pixel, (Columns,Rows) the bottom-right corner of the last; the viewer's 2D record points use the
@@ -359,8 +360,10 @@ export function planMeasurementGsps({ facts, metadata, saveId, plan, by, user, n
         const s = target();
         objects.push(buildMeasurementGsps({ ...common, seriesInstanceUid: s, measurements, instanceNumber: instanceStart + objects.length, marker }));
       }
-    } else if (!list.length && supersedes.length) {
-      // Nothing is left on the series: a tombstone over the images of what it replaces.
+    } else if (supersedes.length) {
+      // Nothing drawable is left on the series (none at all, or every one skipped: those are reported in `skipped` and stay
+      // the caller's unsaved work): a tombstone over the images of what it replaces, so the old GSPS no longer shows a state
+      // the user has since changed (the product this descends from decided on the storable measurements only, too).
       const emptyImages = (entry && Array.isArray(entry.emptyImages) ? entry.emptyImages : []).filter(usableImage);
       if (!emptyImages.length) {
         skipped.push({ id: imageSeriesUid, reason: "image_size_unknown" });

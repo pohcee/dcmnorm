@@ -138,3 +138,17 @@ test("seriesUidFor and nextInstanceNumber", () => {
   assert.equal(C.nextInstanceNumber(m, "S"), 4);
   assert.equal(C.nextInstanceNumber(m, "nope"), 1);
 });
+
+test("latestOwn returns every object of the newest save of a set (a series split into presentation groups)", () => {
+  const rec = (saveId) => ({ vr: "UT", Value: JSON.stringify({ v: 1, saveId, measurements: [] }) });
+  const withRec = (i, saveId) => ({ ...i, "00992010": rec(saveId) });
+  const m = meta(["S", [
+    withRec(inst("old", 1, marker("ana", "gsps:X", "2026-12-12T10:00:00Z")), "s1"),
+    withRec(inst("a", 2, marker("ana", "gsps:X", "2026-12-12T11:00:00Z")), "s2"),
+    withRec(inst("b", 3, marker("ana", "gsps:X", "2026-12-12T11:00:00Z")), "s2"),
+    withRec(inst("c", 4, marker("ana", "gsps:Y", "2026-12-12T09:00:00Z")), "s0"),
+  ]]);
+  const r = C.latestOwn(m, "ana", "gsps:");
+  assert.deepEqual(r.map((x) => x.sop).sort(), ["a", "b", "c"]);
+  assert.deepEqual(r.filter((x) => x.set === "gsps:X").map((x) => x.records.saveId), ["s2", "s2"]);
+});

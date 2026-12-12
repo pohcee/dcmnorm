@@ -1,0 +1,569 @@
+// The save controller (src/viewer/study-save.js, DVStudySave) and its measurement planning (measurement-save.js
+// planSeriesSave): fake sink and identity; the study is the real WasmSource over the synthetic fixtures, so what is stored
+// is added back and re-read as editable measurements.
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const path = require("node:path");
+
+globalThis.DVPrivateTags = require("../src/viewer/private-tags.js");
+globalThis.supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
+const Measurements = require("../src/viewer/measurements.js");
+globalThis.DVMeasurements = Measurements;
+const Hooks = require("../src/viewer/hooks.js");
+const Identity = require("../src/viewer/identity.js");
+
+const LOCAL = path.join(__dirname, "../src/core/decode");
+let wasm, F, W, Worker, files, DVObjects;
+
+test.before(async () => {
+  F = await import("./fixtures.mjs");
+  W = await import(path.join(LOCAL, "wasm-source.js"));
+  Worker = await import(path.join(LOCAL, "decode-worker.js"));
+  await import("../src/core/objects/index.js"); // globalThis.DVObjects
+  DVObjects = globalThis.DVObjects;
+  wasm = await F.loadWasm();
+  await DVObjects.initObjects(wasm);
+  files = F.makeLocalFixtures(wasm);
+});
+
+// Fresh singletons per test (DVMeasurementSave and DVStudySave keep one context each).
+function fresh() {
+  for (const m of ["../src/viewer/measurement-save.js", "../src/viewer/study-save.js"]) delete require.cache[require.resolve(m)];
+  return { MS: require("../src/viewer/measurement-save.js"), SS: require("../src/viewer/study-save.js") };
+}
+
+const SER = () => ({ ct: `${F.STUDY_A1}.1`, mr: `${F.STUDY_A1}.2`, us: `${F.STUDY_A1}.3` });
+const SOP = () => ({ ct1: `${F.STUDY_A1}.1.1`, ct2: `${F.STUDY_A1}.1.2`, mr: `${F.STUDY_A1}.2.1`, us: `${F.STUDY_A1}.3.1` });
+const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+
+// The node env reads bytes synchronously: the source's `new Blob([bytes])` becomes a MemBlob (as add-objects.test.js).
+function withMemBlobs(source) {
+  const add = source.addObjects.bind(source);
+  source.addObjects = async (objects) => {
+    const Real = globalThis.Blob;
+    globalThis.Blob = class extends F.MemBlob {
+      constructor(parts) {
+        super(parts[0]);
+      }
+    };
+    try {
+      return await add(objects);
+    } finally {
+      globalThis.Blob = Real;
+    }
+  };
+  return source;
+}
+
+async function openSource() {
+  const source = W.createWasmSource({
+    files: files.map((f) => new F.MemFile(f.bytes, f.path)),
+    workers: 2,
+    createWorker: () => Worker.createInProcessWorker(Worker.createDecodeHandler({ ...F.memEnv(wasm) })),
+  });
+  const { patients } = await source.ready;
+  source.selectPatient(patients.find((p) => p.id === "SYN-A").patientKey);
+  return withMemBlobs(source);
+}
+
+// A fake sink: `fail(obj) -> error | null` decides per object; drafts in memory.
+function fakeSink({ kind = "directory", fail, draft = null, saveDraft } = {}) {
+  const sink = {
+    kind,
+    capabilities: new Set(["gsps", "kos", "draft"]),
+    calls: [],
+    drafts: [],
+    draft,
+    gate: null, // a promise store() waits for
+    async store(objects, opts) {
+      sink.calls.push({ objects, opts });
+      if (sink.gate) await sink.gate;
+      const stored = [];
+      const failed = [];
+      for (const o of objects) {
+        const error = fail ? fail(o) : null;
+        if (error) failed.push({ sopInstanceUid: o.sopInstanceUid, error });
+        else stored.push(o.sopInstanceUid);
+      }
+      return { stored, failed };
+    },
+    async saveDraft(uid, d) {
+      if (saveDraft) await saveDraft(uid, d);
+      sink.drafts.push(d);
+      sink.draft = d;
+    },
+    async loadDraft() {
+      return sink.draft;
+    },
+  };
+  return sink;
+}
+
+/**
+ * The viewer around the controller: a measurement store, a study store over the real source (reloadStudyMetadata re-reads
+ * it and fires dv:study-metadata-changed on `doc`), DVMeasurementSave and DVStudySave initialised.
+ * opts: {sink, identity, identityApi, objects, patch(metadata), init: false}
+ */
+async function viewer(opts = {}) {
+  const { MS, SS } = fresh();
+  const source = await openSource();
+  const patch = opts.patch || ((m) => m);
+  const read = async () => patch((await source.wsRequest("studies.metadata", { studyInstanceUID: F.STUDY_A1 })).metadata);
+  const doc = new EventTarget();
+  const md = await read();
+  const entry = { metadata: md, loadPromise: Promise.resolve({ metadata: md }) };
+  const store = new Measurements.MeasurementStore();
+  const studyStore = {
+    getEntry: (uid) => (uid === F.STUDY_A1 ? entry : null),
+    getMeasurementStore: () => store,
+    reloads: 0,
+    async reloadStudyMetadata() {
+      studyStore.reloads += 1;
+      entry.metadata = await read();
+      entry.loadPromise = Promise.resolve({ metadata: entry.metadata });
+      doc.dispatchEvent(new CustomEvent("dv:study-metadata-changed", { detail: { studyInstanceUID: F.STUDY_A1 } }));
+      return entry;
+    },
+  };
+  const grid = { controllers: [] };
+  MS.init({ studyUid: F.STUDY_A1, grid, studyStore });
+  const sink = opts.sink || fakeSink();
+  const status = [];
+  const downloads = [];
+  class FakeDownloadSink {
+    constructor() {
+      this.kind = "download";
+    }
+    async store(objects, o) {
+      downloads.push({ objects, opts: o });
+      return { stored: objects.map((x) => x.sopInstanceUid), failed: [] };
+    }
+  }
+  const objects = opts.objects || DVObjects;
+  const v = { MS, SS, source, store, studyStore, entry, sink, status, downloads, doc, read };
+  v.ok = SS.init({
+    studyUid: F.STUDY_A1,
+    studyStore,
+    grid,
+    source,
+    sink,
+    identity: opts.identity || { current: () => ({ name: "Ana" }) },
+    setStatus: (text) => status.push(text),
+    deps: {
+      objects,
+      measurementSave: MS,
+      identityApi: opts.identityApi || Identity,
+      hooks: Hooks,
+      DownloadSink: FakeDownloadSink,
+      doc,
+      debounceMs: 5,
+    },
+  });
+  await SS.ready();
+  v.close = () => {
+    SS.close();
+    source.close();
+  };
+  // A store record on an image of the open study (measurements.js shape).
+  v.add = ({ id, type = "length", sop, series, points = [[1, 1], [9, 9]], text }) => {
+    const inst = entry.metadata.series.flatMap((s) => s.instances).find((i) => i.SOPInstanceUID === sop);
+    return store.add({
+      id, type, studyUid: F.STUDY_A1, seriesUid: series, sopUid: sop, sopClass: inst.SOPClassUID, space: "image", points,
+      frameIndex: 0, frameCount: 1, modality: inst.Modality, text: text || "",
+      cal: { calibrated: true, colMm: 0.5, rowMm: 0.5, source: "PixelSpacing" }, gsps: null,
+    });
+  };
+  v.addMpr = (id) =>
+    store.add({ id, type: "length", studyUid: F.STUDY_A1, seriesUid: SER().ct, space: "patient", points: [[0, 0, 0], [1, 1, 1]], plane: null });
+  v.record = (id) => store.get(id);
+  return v;
+}
+
+const markerOfObj = (o) => JSON.parse(o.dataset["00992011"].Value[0]);
+const recordsOfObj = (o) => JSON.parse(o.dataset["00992010"].Value[0]);
+
+// ---- planSeriesSave (pure) ----------------------------------------------------------------------------------------
+
+test("planSeriesSave: unsaved -> in plan; saved with the same ids -> empty; a stored id removed -> supersede + emptyImages; MPR -> unsavable", async () => {
+  const v = await viewer();
+  const { MS } = v;
+  const ser = SER();
+  const sop = SOP();
+  const index = MS.sopIndex(v.entry.metadata);
+  const metadataFor = (s) => index.get(s) || null;
+  const a = v.add({ id: "a", sop: sop.ct1, series: ser.ct });
+  const b = v.add({ id: "b", sop: sop.ct2, series: ser.ct });
+
+  let out = MS.planSeriesSave([a, b], [], { metadataFor });
+  assert.deepEqual(Object.keys(out.plan), [ser.ct]);
+  assert.deepEqual(out.plan[ser.ct].measurements.map((m) => m.id), ["a", "b"]);
+  assert.deepEqual(out.plan[ser.ct].supersedesSops, []);
+  assert.deepEqual(out.unsavable, []);
+
+  const images = [{ sop: sop.ct1, sopClass: "1.2.840.10008.5.1.4.1.1.2", image: { rows: 32, columns: 32 } }];
+  const stored = [{ sop: "9.9.1", series: ser.ct, ids: ["a", "b"], images }];
+  out = MS.planSeriesSave([{ ...a, gsps: "9.9.1" }, { ...b, gsps: "9.9.1" }], stored, { metadataFor });
+  assert.deepEqual(out.plan, {});
+
+  out = MS.planSeriesSave([{ ...a, gsps: "9.9.1" }], stored, { metadataFor });
+  assert.deepEqual(Object.keys(out.plan), [ser.ct]);
+  assert.deepEqual(out.plan[ser.ct].supersedesSops, ["9.9.1"]);
+  assert.deepEqual(out.plan[ser.ct].emptyImages, images);
+  assert.deepEqual(out.plan[ser.ct].measurements.map((m) => m.id), ["a"]);
+
+  // Everything removed: an entry with no measurements (a tombstone) over the stored images.
+  out = MS.planSeriesSave([], stored, { metadataFor });
+  assert.deepEqual(out.plan[ser.ct], { measurements: [], supersedesSops: ["9.9.1"], emptyImages: images });
+
+  const mpr = v.addMpr("p");
+  const us = v.add({ id: "u", sop: sop.us, series: ser.us });
+  out = MS.planSeriesSave([mpr, us], [], { metadataFor });
+  assert.deepEqual(out.plan, {});
+  assert.deepEqual(out.unsavable, [{ id: "p", reason: "mpr" }, { id: "u", reason: "colour_image" }]);
+  v.close();
+});
+
+// ---- the controller -----------------------------------------------------------------------------------------------
+
+test("save stores one GSPS per series, adds it to the source, and the records come back saved and editable", async () => {
+  const v = await viewer();
+  const ser = SER();
+  const sop = SOP();
+  v.add({ id: "a", sop: sop.ct1, series: ser.ct });
+  v.add({ id: "m", sop: sop.mr, series: ser.mr, points: [[2, 2], [10, 10]] });
+  assert.equal(v.SS.state().dirty.measurements, 2);
+  const out = await v.SS.save();
+  assert.equal(v.sink.calls.length, 1);
+  assert.equal(out.stored.length, 2);
+  assert.deepEqual(out.failed, []);
+  assert.equal(v.studyStore.reloads, 1);
+  const objs = v.sink.calls[0].objects;
+  assert.ok(objs.every((o) => o.kind === "gsps" && o.bytes instanceof Uint8Array && o.seriesUid));
+  const ct = objs.find((o) => markerOfObj(o).set === `gsps:${ser.ct}`);
+  const mr = objs.find((o) => markerOfObj(o).set === `gsps:${ser.mr}`);
+  assert.equal(v.record("a").gsps, ct.sopInstanceUid);
+  assert.equal(v.record("m").gsps, mr.sopInstanceUid);
+  assert.equal(markerOfObj(ct).user, "ana");
+  assert.deepEqual(v.SS.state().dirty, { measurements: 0, keyImages: false, report: false });
+  assert.match(v.status.at(-1), /^Saved 2 objects/);
+  // Nothing left: the draft is cleared.
+  assert.equal(v.sink.draft, null);
+  // In the study: the reader sees them as this user's.
+  const recs = v.MS.recordsFromMetadata(v.entry.metadata, F.STUDY_A1);
+  assert.deepEqual(recs.map((r) => r.id).sort(), ["a", "m"]);
+  // Saving again stores nothing.
+  await v.SS.save();
+  assert.equal(v.sink.calls.length, 1);
+
+  // An edit makes it unsaved; the next save supersedes the old CT object only.
+  v.store.update("a", { points: [[2, 2], [12, 12]] });
+  assert.equal(v.record("a").gsps, null);
+  await v.SS.save();
+  assert.equal(v.sink.calls.length, 2);
+  const again = v.sink.calls[1].objects;
+  assert.equal(again.length, 1);
+  assert.deepEqual(markerOfObj(again[0]).supersedes, [ct.sopInstanceUid]);
+  assert.deepEqual(v.sink.calls[1].opts.supersedes, [ct.sopInstanceUid]);
+  assert.equal(v.record("a").gsps, again[0].sopInstanceUid);
+
+  // A delete writes a tombstone over the remaining stored object.
+  v.store.remove("m");
+  await v.SS.save();
+  const tomb = v.sink.calls[2].objects;
+  assert.equal(tomb.length, 1);
+  assert.equal(markerOfObj(tomb[0]).empty, true);
+  assert.deepEqual(markerOfObj(tomb[0]).supersedes, [mr.sopInstanceUid]);
+  assert.deepEqual(v.MS.recordsFromMetadata(v.entry.metadata, F.STUDY_A1).map((r) => r.id), ["a"]);
+  v.close();
+});
+
+test("two saves at once make one set", async () => {
+  const v = await viewer();
+  const ser = SER();
+  const sop = SOP();
+  v.add({ id: "a", sop: sop.ct1, series: ser.ct });
+  v.add({ id: "m", sop: sop.mr, series: ser.mr });
+  let open;
+  v.sink.gate = new Promise((r) => (open = r));
+  const one = v.SS.save();
+  const two = v.SS.save();
+  await tick(20);
+  assert.equal(v.SS.state().saving, true);
+  open();
+  await Promise.all([one, two]);
+  assert.equal(v.sink.calls.length, 1);
+  assert.equal(v.sink.calls[0].objects.length, 2);
+  assert.equal(v.SS.state().saving, false);
+  v.close();
+});
+
+test("skipped stay in the draft and don't loop", async () => {
+  const v = await viewer();
+  const ser = SER();
+  const sop = SOP();
+  v.addMpr("p");
+  v.add({ id: "u", sop: sop.us, series: ser.us });
+  const [one, two] = await Promise.all([v.SS.save(), v.SS.save()]);
+  assert.equal(v.sink.calls.length, 0);
+  assert.equal(one.skipped.length, 2);
+  assert.equal(two.skipped.length, 2);
+  await v.SS.flushDraft();
+  const ids = v.sink.draft.parts.measurements.records.map((r) => r.id).sort();
+  assert.deepEqual(ids, ["p", "u"]);
+  assert.equal(v.sink.draft.v, 1);
+  const st = v.SS.state();
+  assert.equal(st.dirty.measurements, 2);
+  assert.equal(st.unsavable, 2);
+  assert.match(v.status.at(-1), /2 measurements not saved/);
+  assert.match(v.status.at(-1), /MPR/);
+  v.close();
+});
+
+test("partial failure: the failed series stays unsaved, the draft is kept, lastError names the kind", async () => {
+  const ser = SER();
+  const sink = fakeSink({ fail: (o) => (markerOfObj(o).set === `gsps:${ser.ct}` ? "disk full" : null) });
+  const v = await viewer({ sink });
+  const sop = SOP();
+  v.add({ id: "a", sop: sop.ct1, series: ser.ct });
+  v.add({ id: "m", sop: sop.mr, series: ser.mr });
+  const out = await v.SS.save();
+  assert.equal(out.stored.length, 1);
+  assert.equal(out.failed.length, 1);
+  assert.equal(v.record("a").gsps, null);
+  assert.ok(v.record("m").gsps);
+  const st = v.SS.state();
+  assert.equal(st.lastError.kind, "gsps");
+  assert.equal(st.downloadFallback, true);
+  assert.equal(st.dirty.measurements, 1);
+  assert.ok(sink.draft && sink.draft.parts.measurements, "the draft is kept");
+  assert.match(v.status.at(-1), /Saved 1 object; 1 failed \(disk full\)/);
+  // Only the stored object joined the study.
+  assert.deepEqual(v.MS.recordsFromMetadata(v.entry.metadata, F.STUDY_A1).map((r) => r.id), ["m"]);
+  v.close();
+});
+
+test("permission denied on a directory sink: download fallback with the same objects", async () => {
+  const sink = fakeSink({ fail: () => "permission" });
+  const v = await viewer({ sink });
+  const ser = SER();
+  const sop = SOP();
+  v.add({ id: "a", sop: sop.ct1, series: ser.ct });
+  v.add({ id: "m", sop: sop.mr, series: ser.mr });
+  const out = await v.SS.save();
+  assert.equal(out.failed.length, 2);
+  assert.ok(out.failed.every((f) => f.error === "permission"));
+  assert.equal(v.SS.state().downloadFallback, true);
+  assert.match(v.status.at(-1), /2 failed \(permission\)/);
+  const got = await v.SS.downloadInstead();
+  assert.equal(v.downloads.length, 1);
+  assert.deepEqual(v.downloads[0].objects.map((o) => o.sopInstanceUid), sink.calls[0].objects.map((o) => o.sopInstanceUid));
+  assert.equal(v.downloads[0].objects[0], sink.calls[0].objects[0]);
+  assert.equal(got.stored.length, 2);
+  assert.match(v.status.at(-1), /^Downloaded 2 objects/);
+  assert.equal(v.SS.state().downloadFallback, false);
+  // What downloads counts as stored, as with a DownloadSink session.
+  assert.equal(v.record("a").gsps, v.downloads[0].objects.find((o) => markerOfObj(o).set === `gsps:${ser.ct}`).sopInstanceUid);
+  assert.equal(v.SS.state().dirty.measurements, 0);
+  v.close();
+});
+
+test("a DownloadSink's store is described as downloaded", async () => {
+  const v = await viewer({ sink: fakeSink({ kind: "download" }) });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  await v.SS.save();
+  assert.match(v.status.at(-1), /^Downloaded 1 object\b/);
+  assert.doesNotMatch(v.status.at(-1), /Saved/);
+  v.close();
+});
+
+test("draft too large is surfaced on the status line; the records are unchanged", async () => {
+  const tooLarge = () => {
+    throw Object.assign(new Error("draft is too large to keep"), { code: "DV_DRAFT_TOO_LARGE" });
+  };
+  const sink = fakeSink({ saveDraft: tooLarge });
+  const v = await viewer({ sink });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct, points: [[1, 1], [9, 9]] });
+  await tick(30);
+  assert.match(v.status.at(-1), /too large to keep as a draft/);
+  assert.equal(v.SS.state().lastError.kind, "draft");
+  assert.deepEqual(v.record("a").points, [[1, 1], [9, 9]]);
+  assert.equal(v.SS.state().dirty.measurements, 1);
+  v.close();
+});
+
+test("only: save({only: [\"report\"]}) builds only the report part", async () => {
+  const v = await viewer();
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  let built = 0;
+  let storedResult = null;
+  v.SS.register({
+    name: "report",
+    dirty: () => ({ savable: storedResult ? 0 : 1 }),
+    build: () => {
+      built += 1;
+      return { objects: [], skipped: [], onStored: (r) => (storedResult = r) };
+    },
+    draft: () => ({ text: "x" }),
+    restore: () => {},
+  });
+  const measurementsBuild = v.SS.part("measurements").build;
+  let mBuilt = 0;
+  v.SS.part("measurements").build = (c) => {
+    mBuilt += 1;
+    return measurementsBuild(c);
+  };
+  assert.equal(v.SS.state().dirty.report, true);
+  await v.SS.save({ only: ["report"] });
+  assert.equal(built, 1);
+  assert.equal(mBuilt, 0);
+  assert.equal(v.sink.calls.length, 0);
+  assert.equal(v.SS.state().dirty.measurements, 1);
+  v.close();
+});
+
+test("wasm initialised once across saves", async () => {
+  let inits = 0;
+  const objects = { ...DVObjects, initObjects: async () => { inits += 1; } };
+  const v = await viewer({ objects });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  await v.SS.save();
+  v.add({ id: "b", sop: SOP().ct2, series: SER().ct });
+  await v.SS.save();
+  await v.SS.storeObjects([]);
+  assert.equal(inits, 1);
+  assert.equal(v.sink.calls.length, 2);
+  v.close();
+});
+
+test("identity cancelled: nothing is stored and the draft is unchanged", async () => {
+  const abort = Object.assign(new Error("no name was given"), { name: "AbortError" });
+  const identityApi = { ensure: () => Promise.reject(abort) };
+  const v = await viewer({ identityApi });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  await v.SS.flushDraft();
+  const before = JSON.stringify(v.sink.draft);
+  const writes = v.sink.drafts.length;
+  const out = await v.SS.save();
+  assert.equal(out.cancelled, true);
+  assert.equal(v.sink.calls.length, 0);
+  assert.equal(v.sink.drafts.length, writes);
+  assert.equal(JSON.stringify(v.sink.draft), before);
+  assert.equal(v.record("a").gsps, null);
+  assert.equal(v.SS.state().lastError, null);
+  v.close();
+});
+
+test("clearing the draft after a save: drafts unavailable is silent", async () => {
+  let block = false;
+  const sink = fakeSink({
+    saveDraft: (uid, d) => {
+      if (block) throw Object.assign(new Error("drafts are unavailable"), { code: "DV_DRAFTS_UNAVAILABLE" });
+    },
+  });
+  const v = await viewer({ sink });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  await v.SS.flushDraft();
+  block = true;
+  const out = await v.SS.save();
+  assert.equal(out.stored.length, 1);
+  assert.match(v.status.at(-1), /^Saved 1 object$/);
+  assert.equal(v.SS.state().lastError, null);
+  v.close();
+});
+
+test("a split series (two presentation groups): both objects are read back, no re-save, and the next save supersedes both", async () => {
+  const ser = SER();
+  const sop = SOP();
+  // ct2 gets another Modality LUT, so one save writes two GSPS for the CT series.
+  const patch = (md) => {
+    for (const s of md.series) for (const i of s.instances) if (i.SOPInstanceUID === sop.ct2) i.RescaleIntercept = -1000;
+    return md;
+  };
+  const v = await viewer({ patch });
+  v.add({ id: "a", sop: sop.ct1, series: ser.ct });
+  v.add({ id: "b", sop: sop.ct2, series: ser.ct });
+  await v.SS.save();
+  const first = v.sink.calls[0].objects;
+  assert.equal(first.length, 2, "two presentation groups");
+  assert.equal(recordsOfObj(first[0]).saveId, recordsOfObj(first[1]).saveId);
+  assert.notEqual(v.record("a").gsps, v.record("b").gsps);
+  const latest = DVObjects.latestOwn(v.entry.metadata, "ana", "gsps:");
+  assert.deepEqual(latest.map((x) => x.sop).sort(), first.map((o) => o.sopInstanceUid).sort());
+  assert.equal(v.SS.state().dirty.measurements, 0);
+  await v.SS.save();
+  assert.equal(v.sink.calls.length, 1, "no spurious re-save");
+
+  v.store.update("a", { points: [[3, 3], [7, 7]] });
+  await v.SS.save();
+  const second = v.sink.calls[1].objects;
+  assert.equal(second.length, 2);
+  for (const o of second) assert.deepEqual(markerOfObj(o).supersedes.sort(), first.map((x) => x.sopInstanceUid).sort());
+  assert.equal(v.SS.state().dirty.measurements, 0);
+  v.close();
+});
+
+test("a draft is restored at init: unsaved edits come back, a deleted saved record is not brought back", async () => {
+  const ser = SER();
+  const sop = SOP();
+  // First session: save two, then delete one and edit the other (unsaved), leaving a draft.
+  const v1 = await viewer();
+  v1.add({ id: "a", sop: sop.ct1, series: ser.ct });
+  v1.add({ id: "b", sop: sop.ct2, series: ser.ct });
+  await v1.SS.save();
+  const stored = v1.sink.calls[0].objects.map((o) => o.sopInstanceUid);
+  v1.store.remove("b");
+  v1.store.update("a", { points: [[4, 4], [8, 8]] });
+  await v1.SS.flushDraft();
+  const draft = v1.sink.draft;
+  assert.deepEqual([...draft.parts.measurements.knownSops].sort(), [...stored].sort());
+  const bytes = v1.sink.calls[0].objects;
+  v1.close();
+
+  // Second session over the same study with the saved GSPS in it and that draft.
+  const sink = fakeSink({ draft });
+  const v2 = await viewer({ sink, patch: (m) => m });
+  await v2.source.addObjects(bytes);
+  await v2.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.equal(v2.record("b"), null, "the draft's delete stands");
+  assert.deepEqual(v2.record("a").points, [[4, 4], [8, 8]]);
+  assert.equal(v2.record("a").gsps, null);
+  assert.equal(v2.SS.state().dirty.measurements, 2);
+  await v2.SS.save();
+  const objs = v2.sink.calls[0].objects;
+  assert.equal(objs.length, 1);
+  assert.deepEqual(markerOfObj(objs[0]).supersedes.sort(), [...stored].sort());
+  assert.deepEqual(recordsOfObj(objs[0]).measurements.map((m) => m.id), ["a"]);
+  v2.close();
+});
+
+test("no draft: the user's stored measurements are hydrated as editable, another user's read-only", async () => {
+  const ser = SER();
+  const sop = SOP();
+  const v1 = await viewer({ identity: { current: () => ({ name: "Bob" }) } });
+  v1.add({ id: "x", sop: sop.ct1, series: ser.ct });
+  await v1.SS.save();
+  const bob = v1.sink.calls[0].objects;
+  v1.close();
+  const v2 = await viewer();
+  await v2.source.addObjects(bob);
+  await v2.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.equal(v2.record("x").readOnly, true);
+  assert.equal(v2.SS.state().dirty.measurements, 0);
+  v2.close();
+  const v3 = await viewer({ identity: { current: () => ({ name: "Bob" }) } });
+  await v3.source.addObjects(bob);
+  await v3.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.ok(!v3.record("x").readOnly);
+  assert.equal(v3.record("x").gsps, bob[0].sopInstanceUid);
+  assert.equal(v3.SS.state().dirty.measurements, 0);
+  v3.close();
+});
+
+test("init without a sink does nothing", () => {
+  const { SS } = fresh();
+  assert.equal(SS.init({ studyUid: F.STUDY_A1, studyStore: {}, sink: null }), false);
+});

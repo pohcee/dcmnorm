@@ -1,0 +1,798 @@
+/**
+ * The save controller: what the user made in the open study (measurements; key images and the report register their own
+ * parts) is written as DICOM objects through the session's sink (DcmnormViewer.sink(), spec section 5.3), next to the study,
+ * and read back as the user's own editable work. Unsaved work is kept as a draft (sink.saveDraft) meanwhile. No UI here: a
+ * Save button and its status come later and read state() / call save().
+ *
+ * Global `DVStudySave` (classic script, after measurement-save.js, key-images.js and findings-panel.js; module.exports in
+ * node):
+ *   init({studyUid, studyStore, grid, source, sink, identity?, setStatus?, deps?}) -> boolean   false without a sink
+ *   ready() -> Promise       the draft restored and the first hydration started (tests wait for it)
+ *   state() -> {dirty: {measurements: number, keyImages: boolean, report: boolean}, unsavable, saving,
+ *               lastError: {kind, error} | null, downloadFallback, status}
+ *     dirty.measurements: the savable-unsaved changes plus the records that can't be saved (the badge number).
+ *   save({only?: [part names]}) -> Promise<{stored, failed, skipped, cancelled?}>   never rejects
+ *     A call while a save runs shares it, then runs once more only if a part still has savable dirt (records that can't
+ *     be saved never make it run again). The order: DVIdentity.ensure (a cancelled name prompt stores nothing and leaves
+ *     the draft as it is: {cancelled: true}) -> DVObjects.initObjects() once -> each selected part's build -> encode ->
+ *     sink.store(objects, {supersedes: every marker's supersedes}) -> each part's onStored (only what was stored counts:
+ *     a failed object leaves its records unsaved, and as the markers live inside the objects it supersedes nothing) ->
+ *     source.addObjects(stored) when the source can, then studyStore.reloadStudyMetadata -> the status line -> the
+ *     draft: cleared when nothing is left (savable or not; a DV_DRAFTS_UNAVAILABLE there is silent), else rewritten with
+ *     the parts still dirty.
+ *   storeObjects(objects, {supersedes}) -> Promise<{stored, failed}>   one-off builder outputs (SC, REG): encoded, stored,
+ *     added to the source and the metadata reloaded, like a save.
+ *   downloadInstead() -> Promise<{stored, failed}>   the last failed objects again, through a new DVSinks.DownloadSink;
+ *     what downloads counts as stored (as with a DownloadSink session: the user keeps the files next to the study).
+ *   register(part) | part(name) | changed() (a part's own change: rewrite the draft) | flushDraft() | close()
+ *   part = {name, dirty() -> {savable: boolean | number, unsavable?: number}, build(ctx) -> {objects, skipped, onStored(
+ *     {stored: [sop], failed: [{sopInstanceUid, error}]})}, draft() -> unknown, restore(draft), skipped?() -> [{id, reason}]}
+ *     ctx = {facts, metadata, user, by, now, saveId}; user is the identity key (marker user, records `by`), by the name.
+ *     This file registers "measurements"; key images and the report add theirs.
+ *
+ * Drafts: DVHooks onMeasurementsChanged / onKeyImagesChanged and changed() debounce 500 ms into sink.saveDraft(studyUid,
+ * {v: 1, parts: {name: part.draft()}}) with every part that has dirt (none: saveDraft(uid, null)). A DV_DRAFT_TOO_LARGE or
+ * DV_DRAFT_QUOTA rejection is put on the status line and in lastError (kind "draft"); the work stays in memory. At init
+ * the draft (sink.loadDraft) goes to each part's restore.
+ *
+ * Measurements: planned by DVMeasurementSave.planSeriesSave against the user's own stored GSPS (DVObjects.latestOwn: every
+ * object of the newest save per image series), built by DVObjects.planMeasurementGsps. A series whose measurements can
+ * no longer have a GSPS (or have all been deleted) gets a tombstone over its old one; the records that can't be saved are
+ * reported and stay in the draft. Hydration (DVMeasurementSave.hydrate) runs once the study's metadata is loaded and on
+ * every dv:study-metadata-changed: the stored GSPS SOPs the user's work already knows (the draft's, then each save's)
+ * are not brought back, so a delete stands.
+ */
+(function (root, factory) {
+  const api = factory(root);
+  if (typeof module === "object" && module.exports) module.exports = api;
+  else root.DVStudySave = api;
+})(typeof globalThis !== "undefined" ? globalThis : this, function (root) {
+  "use strict";
+
+  const DEBOUNCE_MS = 500;
+  const LOAD_POLL_MS = 500;
+  const LOAD_POLL_TRIES = 240;
+  const MARKER_TAG = "00992011"; // (0099,2011) under DCMNORM VIEWER at (0099,0020): common.js PRIVATE.markerTag
+  const RECORDS_TAG = "00992010";
+
+  const SKIP_TEXT = {
+    mpr: "MPR",
+    colour_image: "colour images",
+    image_size_unknown: "image size unknown",
+    sop_class_unknown: "image type unknown",
+    not_drawable: "incomplete",
+    series_mismatch: "series mismatch",
+  };
+  const PART_NOUN = { measurements: ["measurement", "measurements"], keyImages: ["key image", "key images"], report: ["report item", "report items"] };
+
+  const parts = new Map();
+  let ctx = null;
+
+  const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+  const num = (v) => (v === true ? 1 : typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+  const msg = (e) => String((e && e.message) || e || "error");
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many || `${one}s`}`;
+  const emptyResult = (extra) => ({ stored: [], failed: [], skipped: [], ...(extra || {}) });
+
+  // ---- dependencies (globals in the page; tests pass their own) ----
+
+  const dep = (name, global) => (ctx && ctx.deps[name]) || root[global] || null;
+  const objectsApi = () => dep("objects", "DVObjects");
+  const measurementSave = () => dep("measurementSave", "DVMeasurementSave");
+  const identityApi = () => dep("identityApi", "DVIdentity");
+  const hooksApi = () => dep("hooks", "DVHooks");
+  function downloadSinkClass() {
+    if (ctx && ctx.deps.DownloadSink) return ctx.deps.DownloadSink;
+    return root.DVSinks && root.DVSinks.DownloadSink ? root.DVSinks.DownloadSink : null;
+  }
+  const later = (fn, ms) => ((ctx && ctx.deps.setTimeout) || setTimeout)(fn, ms);
+  const cancel = (id) => ((ctx && ctx.deps.clearTimeout) || clearTimeout)(id);
+
+  function setStatus(text) {
+    if (!ctx) return;
+    ctx.status = text;
+    try {
+      ctx.setStatus(text);
+    } catch (error) {
+      /* a status line that throws: the state still has it */
+    }
+  }
+
+  function defaultSetStatus(text) {
+    if (typeof root.setStatusText === "function") root.setStatusText(text);
+  }
+
+  // ---- the study ----
+
+  function entry() {
+    const s = ctx && ctx.studyStore;
+    return s && typeof s.getEntry === "function" ? s.getEntry(ctx.studyUid) : null;
+  }
+
+  // The loaded metadata once the study's own load is done (polls for the entry: init runs before the load starts).
+  async function whenLoaded(c) {
+    for (let i = 0; ctx === c && i < LOAD_POLL_TRIES; i += 1) {
+      const e = entry();
+      if (e && e.loadPromise) {
+        const loaded = await e.loadPromise;
+        return (loaded && loaded.metadata) || e.metadata || null;
+      }
+      await new Promise((r) => later(r, LOAD_POLL_MS));
+    }
+    return null;
+  }
+
+  function currentMetadata() {
+    const e = entry();
+    return e && e.metadata ? e.metadata : null;
+  }
+
+  // The patient and study facts every object copies: from the study's first instance.
+  function factsOf(metadata) {
+    for (const series of (metadata && metadata.series) || []) {
+      for (const inst of series.instances || []) {
+        if (!inst) continue;
+        const { instances, ...seriesFields } = series; // eslint-disable-line no-unused-vars
+        return objectsApi().studyFacts({ StudyInstanceUID: ctx.studyUid, ...seriesFields, ...inst });
+      }
+    }
+    return objectsApi().studyFacts({ StudyInstanceUID: ctx.studyUid });
+  }
+
+  function newSaveId(now) {
+    const bytes = new Uint8Array(8);
+    root.crypto.getRandomValues(bytes);
+    return `${now.getTime().toString(36)}-${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+  }
+
+  // The user key (identity id or name, lower-case) without asking: "" when nobody is known yet.
+  async function currentUserKey(c) {
+    try {
+      const who = c.identity && typeof c.identity.current === "function" ? await c.identity.current() : null;
+      return who && who.name ? String(who.id || who.name).toLowerCase() : "";
+    } catch (error) {
+      return "";
+    }
+  }
+
+  function objectsReady(c) {
+    if (!c.objectsReady) {
+      c.objectsReady = Promise.resolve()
+        .then(() => objectsApi().initObjects())
+        .catch((error) => {
+          c.objectsReady = null;
+          throw error;
+        });
+    }
+    return c.objectsReady;
+  }
+
+  function markerJson(obj) {
+    const el = obj && obj.dataset && obj.dataset[MARKER_TAG];
+    try {
+      const m = el && Array.isArray(el.Value) ? JSON.parse(el.Value[0]) : null;
+      return isObj(m) ? m : null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function recordIds(obj) {
+    const el = obj && obj.dataset && obj.dataset[RECORDS_TAG];
+    try {
+      const r = el && Array.isArray(el.Value) ? JSON.parse(el.Value[0]) : null;
+      return r && Array.isArray(r.measurements) ? r.measurements.filter(isObj).map((m) => String(m.id)) : [];
+    } catch (error) {
+      return [];
+    }
+  }
+
+  // ---- parts ----
+
+  function dirtyOf(p) {
+    try {
+      const d = p.dirty() || {};
+      return { savable: num(d.savable), unsavable: num(d.unsavable) };
+    } catch (error) {
+      return { savable: 0, unsavable: 0 };
+    }
+  }
+
+  function skippedOf(p) {
+    if (typeof p.skipped !== "function") return [];
+    try {
+      return (p.skipped() || []).map((s) => ({ ...s, part: p.name }));
+    } catch (error) {
+      return [];
+    }
+  }
+
+  // What a record looked like when it was built into an object: an edit during the save keeps it unsaved.
+  const recordSig = (r) => JSON.stringify([r.type, r.points, r.text, r.sopUid, r.seriesUid, r.frameIndex, r.cal, r.space]);
+
+  function measurementPart() {
+    function planNow(metadata, user) {
+      const MS = measurementSave();
+      const O = objectsApi();
+      const index = MS.sopIndex(metadata);
+      const metadataFor = (sop) => index.get(sop) || null;
+      const latest = metadata && user ? O.latestOwn(metadata, user, "gsps:") : [];
+      return MS.planSeriesSave(MS.ownRecords(), MS.storedOwnFrom(latest, { metadataFor }), { metadataFor, skip: O.measurementGspsSkip });
+    }
+    return {
+      name: "measurements",
+      dirty() {
+        const p = planNow(currentMetadata(), ctx.me);
+        return { savable: p.pending, unsavable: p.unsavable.length };
+      },
+      skipped() {
+        return planNow(currentMetadata(), ctx.me).unsavable;
+      },
+      build(c) {
+        const MS = measurementSave();
+        const p = planNow(c.metadata, c.user);
+        const built = objectsApi().planMeasurementGsps({ facts: c.facts, metadata: c.metadata, saveId: c.saveId, plan: p.plan, by: c.by, user: c.user, now: c.now });
+        const sigs = new Map(MS.ownRecords().map((r) => [String(r.id), recordSig(r)]));
+        const made = built.objects.map((o) => ({ sop: o.sopInstanceUid, series: o.imageSeriesUid, ids: recordIds(o) }));
+        return {
+          objects: built.objects,
+          skipped: [...p.unsavable, ...built.skipped],
+          onStored(result) {
+            const stored = new Set(result.stored);
+            const seriesStored = new Set(made.filter((m) => stored.has(m.sop)).map((m) => m.series));
+            const own = new Map(MS.ownRecords().map((r) => [String(r.id), r]));
+            const map = {};
+            for (const [id, r] of own) map[id] = r.gsps || null;
+            for (const m of made) {
+              if (stored.has(m.sop) && ctx) ctx.knownSops.add(m.sop);
+              for (const id of m.ids) {
+                const r = own.get(id);
+                if (!r || recordSig(r) !== sigs.get(id)) continue; // deleted or edited meanwhile
+                if (stored.has(m.sop)) map[id] = m.sop;
+                // Failed while another object of its series was stored: that one superseded the old GSPS.
+                else if (seriesStored.has(m.series)) map[id] = null;
+              }
+            }
+            MS.applyStored(map);
+          },
+        };
+      },
+      draft() {
+        const MS = measurementSave();
+        const gsps = {};
+        for (const r of MS.ownRecords()) if (r.gsps) gsps[r.id] = r.gsps;
+        const known = new Set(ctx.knownSops);
+        for (const sop of Object.values(gsps)) known.add(sop);
+        return { records: MS.workspaceRecords(), gsps, knownSops: [...known] };
+      },
+      restore(d) {
+        if (!isObj(d)) return;
+        const MS = measurementSave();
+        MS.applyRecords(Array.isArray(d.records) ? d.records : []);
+        if (isObj(d.gsps)) MS.applyStored(d.gsps);
+        for (const sop of Array.isArray(d.knownSops) ? d.knownSops : []) if (typeof sop === "string") ctx.knownSops.add(sop);
+      },
+    };
+  }
+
+  function register(part) {
+    if (!part || typeof part.name !== "string" || !part.name) throw new TypeError("a save part needs a name");
+    for (const fn of ["dirty", "build", "draft", "restore"]) {
+      if (typeof part[fn] !== "function") throw new TypeError(`save part ${part.name} needs ${fn}()`);
+    }
+    parts.set(part.name, part);
+    if (ctx && ctx.draft && !ctx.restored.has(part.name) && ctx.draft.parts[part.name] !== undefined) restorePart(part);
+    return part;
+  }
+
+  function restorePart(p) {
+    ctx.restored.add(p.name);
+    try {
+      p.restore(ctx.draft.parts[p.name]);
+    } catch (error) {
+      if (root.console) root.console.warn(`[save] the ${p.name} draft could not be restored:`, error);
+    }
+  }
+
+  // ---- drafts ----
+
+  const canDraft = (c) => !!(c && c.sink && typeof c.sink.saveDraft === "function");
+
+  function draftProblem(c, error, clearing) {
+    const code = error && error.code;
+    if (code === "DV_DRAFTS_UNAVAILABLE") {
+      // Clearing after a save, or storage that was never there: nothing the user can act on beyond saving.
+      if (!clearing && !c.unavailableShown) {
+        c.unavailableShown = true;
+        setStatus("Drafts are unavailable in this browser; save to keep your work");
+      }
+      return;
+    }
+    if (clearing) return;
+    c.lastError = { kind: "draft", error };
+    if (code === "DV_DRAFT_TOO_LARGE") setStatus("Unsaved work is too large to keep as a draft; save it to the study");
+    else if (code === "DV_DRAFT_QUOTA") setStatus("Browser storage is full; unsaved work is not kept as a draft; save it to the study");
+    else setStatus(`Unsaved work could not be kept as a draft (${msg(error)}); save it to the study`);
+  }
+
+  // Writes the draft now: every part with dirt, or null when none has any.
+  async function writeDraft() {
+    const c = ctx;
+    if (!canDraft(c)) return;
+    if (c.draftTimer) {
+      cancel(c.draftTimer);
+      c.draftTimer = null;
+    }
+    const out = {};
+    let any = false;
+    for (const p of parts.values()) {
+      const d = dirtyOf(p);
+      if (!d.savable && !d.unsavable) continue;
+      try {
+        out[p.name] = p.draft();
+        any = true;
+      } catch (error) {
+        if (root.console) root.console.warn(`[save] the ${p.name} draft could not be made:`, error);
+      }
+    }
+    try {
+      await c.sink.saveDraft(c.studyUid, any ? { v: 1, parts: out } : null);
+      if (c.lastError && c.lastError.kind === "draft") c.lastError = null;
+    } catch (error) {
+      draftProblem(c, error, !any);
+    }
+  }
+
+  function scheduleDraft() {
+    const c = ctx;
+    if (!canDraft(c) || c.restoring) return;
+    if (c.draftTimer) cancel(c.draftTimer);
+    c.draftTimer = later(() => {
+      if (ctx !== c) return;
+      c.draftTimer = null;
+      writeDraft();
+    }, c.debounceMs);
+  }
+
+  // ---- hydration ----
+
+  function ownStoredSops(metadata, user) {
+    if (!metadata || !user) return [];
+    try {
+      return objectsApi().latestOwn(metadata, user, "gsps:").map((o) => o.sop);
+    } catch (error) {
+      return [];
+    }
+  }
+
+  function hydrate(c, first) {
+    const MS = measurementSave();
+    if (!MS || typeof MS.hydrate !== "function" || ctx !== c) return;
+    const keepOwn = first ? !!c.draft : true;
+    MS.hydrate({ me: c.me, knownSops: first && !c.draft ? [] : [...c.knownSops], keepOwn });
+    // What is stored now is known from here on (hydrate took its copy of the list above).
+    const e = entry();
+    Promise.resolve(e && e.loadPromise)
+      .then((loaded) => {
+        if (ctx !== c) return;
+        const metadata = (loaded && loaded.metadata) || currentMetadata();
+        for (const sop of ownStoredSops(metadata, c.me)) c.knownSops.add(sop);
+      })
+      .catch(() => {});
+  }
+
+  async function start(c) {
+    let draft = null;
+    if (c.sink && typeof c.sink.loadDraft === "function") {
+      try {
+        draft = await c.sink.loadDraft(c.studyUid);
+      } catch (error) {
+        draft = null;
+      }
+    }
+    if (ctx !== c) return;
+    c.draft = isObj(draft) && draft.v === 1 && isObj(draft.parts) ? draft : null;
+    if (c.draft) {
+      c.restoring = true;
+      try {
+        for (const p of parts.values()) if (c.draft.parts[p.name] !== undefined) restorePart(p);
+      } finally {
+        c.restoring = false;
+      }
+    }
+    c.me = await currentUserKey(c);
+    const metadata = await whenLoaded(c);
+    if (ctx !== c || !metadata) return;
+    c.started = true;
+    hydrate(c, true);
+  }
+
+  // ---- storing ----
+
+  // Adds what was stored to the open study and re-reads its metadata. -> a note for the status line, or "".
+  async function joinStudy(c, stored) {
+    let note = "";
+    const src = c.source;
+    if (src && typeof src.can === "function" && src.can("addObjects") && typeof src.addObjects === "function") {
+      try {
+        const r = await src.addObjects(stored);
+        if (r && Array.isArray(r.failed) && r.failed.length) note = "; not all are shown in the study yet";
+      } catch (error) {
+        note = "; not shown in the study yet";
+      }
+    }
+    try {
+      if (c.studyStore && typeof c.studyStore.reloadStudyMetadata === "function") await c.studyStore.reloadStudyMetadata(c.studyUid);
+    } catch (error) {
+      note = "; not shown in the study yet";
+    }
+    return note;
+  }
+
+  function describe(c, { stored, failed, skipped }, verb) {
+    const out = [];
+    if (stored.length) out.push(`${verb} ${plural(stored.length, "object")}`);
+    const byPart = new Map();
+    for (const s of skipped) {
+      const name = s.part || "measurements";
+      if (!byPart.has(name)) byPart.set(name, []);
+      byPart.get(name).push(s);
+    }
+    for (const [name, list] of byPart) {
+      const [one, many] = PART_NOUN[name] || ["item", "items"];
+      const reasons = [...new Set(list.map((s) => SKIP_TEXT[s.reason] || String(s.reason || "unknown")))];
+      out.push(`${plural(list.length, one, many)} not saved (${reasons.join(" or ")})`);
+    }
+    if (failed.length) out.push(`${failed.length} failed (${[...new Set(failed.map((f) => String(f.error || "error")))].join(", ")})`);
+    return out.length ? out.join("; ") : "Nothing to save";
+  }
+
+  const verbOf = (sink) => (sink && sink.kind === "download" ? "Downloaded" : "Saved");
+
+  // Encodes builder outputs. -> {encoded: StoredObject[], failed: [{sopInstanceUid, error, kind}]}
+  function encodeAll(list) {
+    const encoded = [];
+    const failed = [];
+    for (const o of list || []) {
+      try {
+        encoded.push(objectsApi().encodeObject(o));
+      } catch (error) {
+        failed.push({ sopInstanceUid: o && o.sopInstanceUid, error: msg(error), kind: o && o.kind });
+      }
+    }
+    return { encoded, failed };
+  }
+
+  function supersedesOf(list) {
+    const out = [];
+    for (const o of list) {
+      const m = markerJson(o);
+      for (const sop of (m && Array.isArray(m.supersedes) ? m.supersedes : [])) if (!out.includes(sop)) out.push(sop);
+    }
+    return out;
+  }
+
+  // sink.store, which never rejects; a sink that does anyway fails every object.
+  async function storeThrough(sink, objects, supersedes) {
+    let res;
+    try {
+      res = await sink.store(objects, { supersedes });
+    } catch (error) {
+      res = { stored: [], failed: objects.map((o) => ({ sopInstanceUid: o.sopInstanceUid, error: msg(error) })) };
+    }
+    const kinds = new Map(objects.map((o) => [o.sopInstanceUid, o.kind]));
+    return {
+      stored: Array.isArray(res && res.stored) ? res.stored.slice() : [],
+      failed: (Array.isArray(res && res.failed) ? res.failed : []).map((f) => ({ sopInstanceUid: f.sopInstanceUid, error: String(f.error || "error"), kind: kinds.get(f.sopInstanceUid) })),
+    };
+  }
+
+  // After a store: the error, the download fallback and what "Download instead" re-runs.
+  function noteFailures(c, encoded, failed, supersedes, handlers) {
+    const failedSops = new Set(failed.map((f) => f.sopInstanceUid));
+    const again = encoded.filter((o) => failedSops.has(o.sopInstanceUid));
+    c.lastFailed = again.length ? { objects: again, supersedes, handlers } : null;
+    c.downloadFallback = again.length > 0 && !!c.sink && c.sink.kind === "directory";
+    if (failed.length) c.lastError = { kind: failed[0].kind || "unknown", error: failed[0].error };
+  }
+
+  // Hands each part what of its objects was stored.
+  function tellParts(handlers, stored, failed) {
+    const storedSet = new Set(stored);
+    for (const h of handlers) {
+      if (typeof h.onStored !== "function") continue;
+      const mine = new Set(h.sops);
+      try {
+        h.onStored({ stored: h.sops.filter((s) => storedSet.has(s)), failed: failed.filter((f) => mine.has(f.sopInstanceUid)) });
+      } catch (error) {
+        if (root.console) root.console.error(`[save] ${h.name} could not take the stored result:`, error);
+      }
+    }
+  }
+
+  async function finishDraft(c) {
+    if (!canDraft(c)) return;
+    let left = false;
+    for (const p of parts.values()) {
+      const d = dirtyOf(p);
+      if (d.savable || d.unsavable) left = true;
+    }
+    if (left) return writeDraft();
+    if (c.draftTimer) {
+      cancel(c.draftTimer);
+      c.draftTimer = null;
+    }
+    try {
+      await c.sink.saveDraft(c.studyUid, null);
+    } catch (error) {
+      draftProblem(c, error, true);
+    }
+  }
+
+  async function runSave(c, only) {
+    const selected = [...parts.values()].filter((p) => !only || only.includes(p.name));
+    const toBuild = selected.filter((p) => dirtyOf(p).savable);
+    if (!toBuild.length) {
+      const result = emptyResult({ skipped: selected.flatMap((p) => (dirtyOf(p).unsavable ? skippedOf(p) : [])) });
+      setStatus(describe(c, result, verbOf(c.sink)));
+      await finishDraft(c);
+      return result;
+    }
+
+    let who;
+    try {
+      who = await identityApi().ensure(c.identity, { doc: root.document });
+    } catch (error) {
+      if (error && error.name === "AbortError") {
+        setStatus("Not saved: no name was given");
+        return emptyResult({ cancelled: true });
+      }
+      c.lastError = { kind: "identity", error };
+      setStatus(`Not saved: ${msg(error)}`);
+      return emptyResult();
+    }
+    if (ctx !== c) return emptyResult();
+    c.me = who.key;
+
+    let metadata;
+    try {
+      await objectsReady(c);
+      const e = entry();
+      if (e && e.loadPromise) await e.loadPromise;
+      metadata = currentMetadata();
+      if (!metadata) throw new Error("the study is not loaded yet");
+    } catch (error) {
+      c.lastError = { kind: "objects", error };
+      setStatus(`Not saved: ${msg(error)}`);
+      return emptyResult();
+    }
+
+    const now = new Date();
+    const build = { facts: factsOf(metadata), metadata, user: who.key, by: who.name, now, saveId: newSaveId(now) };
+    const skipped = selected.filter((p) => !toBuild.includes(p) && dirtyOf(p).unsavable).flatMap(skippedOf);
+    const handlers = [];
+    const encoded = [];
+    const failed = [];
+    let buildError = null;
+    for (const p of toBuild) {
+      let b;
+      try {
+        b = p.build(build) || {};
+      } catch (error) {
+        buildError = buildError || { kind: p.name, error };
+        continue;
+      }
+      for (const s of b.skipped || []) skipped.push({ ...s, part: p.name });
+      const enc = encodeAll(b.objects);
+      encoded.push(...enc.encoded);
+      failed.push(...enc.failed);
+      handlers.push({ name: p.name, onStored: b.onStored, sops: (b.objects || []).map((o) => o.sopInstanceUid) });
+    }
+
+    const supersedes = supersedesOf(encoded);
+    const res = encoded.length ? await storeThrough(c.sink, encoded, supersedes) : { stored: [], failed: [] };
+    failed.push(...res.failed);
+    tellParts(handlers, res.stored, failed);
+    const storedSet = new Set(res.stored);
+    const storedObjects = encoded.filter((o) => storedSet.has(o.sopInstanceUid));
+    const note = storedObjects.length ? await joinStudy(c, storedObjects) : "";
+
+    c.lastError = null;
+    noteFailures(c, encoded, failed, supersedes, handlers);
+    if (!failed.length && buildError) c.lastError = buildError;
+    const result = { stored: res.stored, failed, skipped };
+    let text = describe(c, result, verbOf(c.sink)) + note;
+    if (buildError) text += `; ${buildError.kind} could not be built (${msg(buildError.error)})`;
+    setStatus(text);
+    await finishDraft(c);
+    return result;
+  }
+
+  function hasSavable(only) {
+    for (const p of parts.values()) if ((!only || only.includes(p.name)) && dirtyOf(p).savable) return true;
+    return false;
+  }
+
+  function save(opts = {}) {
+    const c = ctx;
+    if (!c) return Promise.resolve(emptyResult());
+    const only = Array.isArray(opts.only) ? opts.only.slice() : null;
+    if (c.running) {
+      if (!c.follow) {
+        c.follow = c.running.then((first) => {
+          c.follow = null;
+          return ctx === c && hasSavable(only) ? save({ only }) : first;
+        });
+      }
+      return c.follow;
+    }
+    c.saving = true;
+    c.running = runSave(c, only)
+      .catch((error) => {
+        c.lastError = { kind: "save", error };
+        setStatus(`Not saved: ${msg(error)}`);
+        return emptyResult();
+      })
+      .finally(() => {
+        c.saving = false;
+        c.running = null;
+      });
+    return c.running;
+  }
+
+  async function storeObjects(objects, { supersedes } = {}) {
+    const c = ctx;
+    if (!c) return { stored: [], failed: [] };
+    const list = Array.from(objects || []);
+    try {
+      await objectsReady(c);
+    } catch (error) {
+      const failed = list.map((o) => ({ sopInstanceUid: o && o.sopInstanceUid, error: msg(error), kind: o && o.kind }));
+      if (failed.length) {
+        c.lastError = { kind: failed[0].kind || "objects", error: failed[0].error };
+        setStatus(describe(c, { stored: [], failed, skipped: [] }, verbOf(c.sink)));
+      }
+      return { stored: [], failed };
+    }
+    if (!list.length) return { stored: [], failed: [] };
+    const { encoded, failed } = encodeAll(list);
+    const sup = Array.isArray(supersedes) ? supersedes.slice() : supersedesOf(encoded);
+    const res = encoded.length ? await storeThrough(c.sink, encoded, sup) : { stored: [], failed: [] };
+    failed.push(...res.failed);
+    const storedSet = new Set(res.stored);
+    const storedObjects = encoded.filter((o) => storedSet.has(o.sopInstanceUid));
+    const note = storedObjects.length ? await joinStudy(c, storedObjects) : "";
+    c.lastError = null;
+    noteFailures(c, encoded, failed, sup, []);
+    setStatus(describe(c, { stored: res.stored, failed, skipped: [] }, verbOf(c.sink)) + note);
+    return { stored: res.stored, failed };
+  }
+
+  async function downloadInstead() {
+    const c = ctx;
+    const Download = downloadSinkClass();
+    if (!c || !c.lastFailed || !Download) return { stored: [], failed: [] };
+    const { objects, supersedes, handlers } = c.lastFailed;
+    const sink = new Download({ doc: root.document });
+    const res = await storeThrough(sink, objects, supersedes);
+    tellParts(handlers, res.stored, res.failed);
+    const storedSet = new Set(res.stored);
+    const storedObjects = objects.filter((o) => storedSet.has(o.sopInstanceUid));
+    const note = storedObjects.length ? await joinStudy(c, storedObjects) : "";
+    c.lastError = null;
+    c.lastFailed = null;
+    c.downloadFallback = false;
+    if (res.failed.length) {
+      const again = new Set(res.failed.map((f) => f.sopInstanceUid));
+      c.lastFailed = { objects: objects.filter((o) => again.has(o.sopInstanceUid)), supersedes, handlers };
+      c.lastError = { kind: res.failed[0].kind || "unknown", error: res.failed[0].error };
+    }
+    setStatus(describe(c, { stored: res.stored, failed: res.failed, skipped: [] }, "Downloaded") + note);
+    await finishDraft(c);
+    return res;
+  }
+
+  // ---- lifecycle ----
+
+  function init({ studyUid, studyStore, grid, source, sink, identity, setStatus: status, deps } = {}) {
+    if (ctx) return true;
+    if (!studyUid || !studyStore || !sink || typeof sink.store !== "function") return false;
+    const d = isObj(deps) ? deps : {};
+    ctx = {
+      studyUid, studyStore, grid, source, sink, deps: d,
+      identity: null,
+      setStatus: typeof status === "function" ? status : defaultSetStatus,
+      debounceMs: Number.isFinite(d.debounceMs) ? d.debounceMs : DEBOUNCE_MS,
+      me: "",
+      knownSops: new Set(),
+      restored: new Set(),
+      draft: null,
+      draftTimer: null,
+      restoring: false,
+      started: false,
+      running: null,
+      follow: null,
+      saving: false,
+      objectsReady: null,
+      lastError: null,
+      lastFailed: null,
+      downloadFallback: false,
+      unavailableShown: false,
+      status: "",
+      offs: [],
+    };
+    const ids = identityApi();
+    ctx.identity = identity || (ids && typeof ids.forSession === "function" ? ids.forSession() : null);
+    const MS = measurementSave();
+    if (MS && typeof MS.isActive === "function" && MS.isActive()) register(measurementPart());
+    const hooks = hooksApi();
+    if (hooks && typeof hooks.add === "function") {
+      for (const name of ["onMeasurementsChanged", "onKeyImagesChanged"]) ctx.offs.push(hooks.add(name, () => scheduleDraft()));
+    }
+    const doc = d.doc || root.document;
+    if (doc && typeof doc.addEventListener === "function") {
+      const c = ctx;
+      const onChanged = (event) => {
+        if (ctx !== c || !c.started || !event || !event.detail || event.detail.studyInstanceUID !== c.studyUid) return;
+        hydrate(c, false);
+      };
+      doc.addEventListener("dv:study-metadata-changed", onChanged);
+      ctx.offs.push(() => doc.removeEventListener("dv:study-metadata-changed", onChanged));
+    }
+    const c = ctx;
+    ctx.ready = start(c).catch((error) => {
+      if (root.console) root.console.warn("[save] the draft could not be restored:", error);
+    });
+    return true;
+  }
+
+  function state() {
+    const dirty = { measurements: 0, keyImages: false, report: false };
+    let unsavable = 0;
+    for (const p of parts.values()) {
+      const d = dirtyOf(p);
+      unsavable += d.unsavable;
+      if (p.name === "measurements") dirty.measurements = d.savable + d.unsavable;
+      else dirty[p.name] = !!(d.savable || d.unsavable);
+    }
+    const c = ctx;
+    return {
+      dirty,
+      unsavable,
+      saving: !!(c && c.saving),
+      lastError: c ? c.lastError : null,
+      downloadFallback: !!(c && c.downloadFallback),
+      status: c ? c.status : "",
+    };
+  }
+
+  function close() {
+    const c = ctx;
+    if (!c) return;
+    if (c.draftTimer) cancel(c.draftTimer);
+    for (const off of c.offs) {
+      try {
+        off();
+      } catch (error) {
+        /* already gone */
+      }
+    }
+    ctx = null;
+    parts.clear();
+  }
+
+  return {
+    init,
+    ready: () => (ctx && ctx.ready) || Promise.resolve(),
+    state,
+    save,
+    storeObjects,
+    downloadInstead,
+    register,
+    part: (name) => parts.get(name) || null,
+    changed: () => scheduleDraft(),
+    flushDraft: () => writeDraft(),
+    close,
+    isActive: () => !!ctx,
+  };
+});

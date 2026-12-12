@@ -246,13 +246,15 @@ const instanceNumberOf = (inst) => {
 };
 
 /**
- * The newest own object of each set whose name starts with `setPrefix`: [{sop, series, set, instance, marker, records}].
- * "Own": the marker's user equals `user` (lower-case). Newest: greatest marker savedAt, ties by the greater InstanceNumber.
- * A set whose newest object is a tombstone or is superseded has no entry.
+ * Every own object of the newest save of each set whose name starts with `setPrefix`: [{sop, series, set, instance,
+ * marker, records}]. "Own": the marker's user equals `user` (lower-case). Newest: greatest marker savedAt, ties by the
+ * greater InstanceNumber. One save can write several objects of a set (a series split into presentation groups): every
+ * object with the newest one's savedAt and records saveId is returned (objects without a saveId are never grouped).
+ * A set whose newest object is a tombstone has no entry; a superseded object is left out.
  */
 export function latestOwn(metadata, user, setPrefix) {
   const me = String(user || "").toLowerCase();
-  const best = new Map();
+  const bySet = new Map(); // set -> candidates
   for (const series of (metadata && metadata.series) || []) {
     for (const instance of (series && series.instances) || []) {
       const sop = instance && instance.SOPInstanceUID;
@@ -261,19 +263,28 @@ export function latestOwn(metadata, user, setPrefix) {
       if (!marker || String(marker.user || "").toLowerCase() !== me) continue;
       const set = String(marker.set || "");
       if (!set.startsWith(setPrefix)) continue;
-      const cand = { sop, series: series.SeriesInstanceUID, set, instance, marker };
-      const cur = best.get(set);
-      const a = String(marker.savedAt || "");
-      const b = cur ? String(cur.marker.savedAt || "") : "";
-      if (!cur || a > b || (a === b && instanceNumberOf(instance) > instanceNumberOf(cur.instance))) best.set(set, cand);
+      if (!bySet.has(set)) bySet.set(set, []);
+      bySet.get(set).push({ sop, series: series.SeriesInstanceUID, set, instance, marker, records: recordsOf(instance) });
     }
   }
-  if (!best.size) return [];
+  if (!bySet.size) return [];
   const hidden = superseded(metadata);
+  const saveIdOf = (c) => (c.records && typeof c.records.saveId === "string" && c.records.saveId ? c.records.saveId : null);
   const out = [];
-  for (const c of best.values()) {
-    if (c.marker.empty || hidden.has(c.sop)) continue;
-    out.push({ ...c, records: recordsOf(c.instance) });
+  for (const cands of bySet.values()) {
+    let best = null;
+    for (const c of cands) {
+      const a = String(c.marker.savedAt || "");
+      const b = best ? String(best.marker.savedAt || "") : "";
+      if (!best || a > b || (a === b && instanceNumberOf(c.instance) > instanceNumberOf(best.instance))) best = c;
+    }
+    if (best.marker.empty) continue;
+    const id = saveIdOf(best);
+    const at = String(best.marker.savedAt || "");
+    for (const c of cands) {
+      const same = c === best || (id !== null && saveIdOf(c) === id && String(c.marker.savedAt || "") === at);
+      if (same && !c.marker.empty && !hidden.has(c.sop)) out.push(c);
+    }
   }
   return out;
 }

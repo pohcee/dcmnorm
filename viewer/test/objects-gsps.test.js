@@ -218,6 +218,25 @@ test("tombstone: an emptied series supersedes its old GSPS, both hidden", async 
   s.source.close();
 });
 
+test("every measurement of an entry skipped, with something to supersede: a tombstone, the skipped reported", async () => {
+  const s = await open();
+  const ser = SER();
+  const sop = SOP();
+  const first = G.planMeasurementGsps({ facts: factsOf(s), metadata: s.md, saveId: "save-3b", plan: { [ser.ct]: entry([rec(s, { id: "m1", type: "length", sop: sop.ct1, series: ser.ct, points: [[1, 1], [9, 9]] })]) }, by: "Ana", user: "ana", now: NOW });
+  await store(s, first.objects);
+  const old = first.objects[0].sopInstanceUid;
+  const image = { sop: sop.ct1, sopClass: s.bySop.get(sop.ct1).SOPClassUID, image: MS.imageFacts(s.bySop.get(sop.ct1)) };
+  const noClass = rec(s, { id: "m1", type: "length", sop: sop.ct1, series: ser.ct, points: [[1, 1], [9, 9]], sopClass: "" });
+  const later = new Date(NOW.getTime() + 60000);
+  const { objects, skipped } = G.planMeasurementGsps({ facts: factsOf(s), metadata: s.md, saveId: "save-4b", plan: { [ser.ct]: entry([noClass], [old], [image]) }, by: "Ana", user: "ana", now: later });
+  assert.deepEqual(skipped, [{ id: "m1", reason: "sop_class_unknown" }]);
+  assert.equal(objects.length, 1);
+  const marker = JSON.parse(objects[0].dataset[C.PRIVATE.markerTag].Value[0]);
+  assert.equal(marker.empty, true);
+  assert.deepEqual(marker.supersedes, [old]);
+  s.source.close();
+});
+
 test("series reuse: a later save joins the series of the study's DV GSPS", async () => {
   const s = await open();
   const ser = SER();

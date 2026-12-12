@@ -326,6 +326,24 @@ function initStudyTools() {
   } catch (error) {
     console.error("Error initializing the measurement save hook:", error);
   }
+  // Saving to the study (src/viewer/study-save.js): measurements as GSPS through the session's sink, drafts meanwhile.
+  // After the parts above; only with a sink (DcmnormViewer.sink(): none hides every save action).
+  try {
+    const sink = window.DcmnormViewer && typeof DcmnormViewer.sink === "function" ? DcmnormViewer.sink() : null;
+    if (window.DVStudySave && sink) {
+      DVStudySave.init({
+        studyUid: getStudyUid(),
+        studyStore,
+        grid: viewportGrid,
+        source: studySource,
+        sink,
+        identity: window.DVIdentity ? DVIdentity.forSession() : null,
+        setStatus: setStatusText,
+      });
+    }
+  } catch (error) {
+    console.error("Error initializing saving:", error);
+  }
 }
 
 // The WasmSource: no connection; the status label says where the images come from.
@@ -417,6 +435,7 @@ function startViewer(source, studyUid) {
     pageLeaving = true;
     window.removeEventListener("beforeunload", onLeaving, { capture: true });
     window.removeEventListener("pagehide", onLeaving);
+    if (window.DVStudySave) DVStudySave.close();
     if (source && typeof source.close === "function") source.close();
     try {
       if (viewportGrid) viewportGrid.destroy();

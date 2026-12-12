@@ -1,9 +1,9 @@
 /**
  * Measurements as working copies and as GSPS (part 2, plan task R3-02; docs/diagnostic-reporting.md 10.2, 11.3,
- * section 22). No save button: every change of the user's own records is handed to the save hook,
- * DVHooks.onMeasurementsChanged(records) (src/viewer/hooks.js; a no-op until a host or a later phase wires a sink), as the
- * working-set records workspaceRecords returns. Stored as one Grayscale Softcopy Presentation State per image series by
- * whatever sink saves them. MPR records stay working copies (a GSPS cannot point at a reformatted plane).
+ * section 22). Every change of the user's own records is handed to the save hook,
+ * DVHooks.onMeasurementsChanged(records) (src/viewer/hooks.js; study-save.js listens to keep the draft, and a host may too),
+ * as the working-set records workspaceRecords returns. Stored as one Grayscale Softcopy Presentation State per image series
+ * (src/viewer/study-save.js, through the sink). MPR records stay working copies (a GSPS cannot point at a reformatted plane).
  *
  *   - record.gsps: the GSPS SOP Instance UID the record is stored in, set from the server's answer (report references point
  *     at it, measurement.gsps); an edit clears it and the record is unsaved again.
@@ -16,10 +16,12 @@
  *     renderer; in that view the overlay hides the records it already shows.
  *
  * Global `DVMeasurementSave` (classic script, after measurements.js; utils.js hasPerm in the browser):
- *   DVMeasurementSave.init({studyUid, grid, studyStore}) | workspaceRecords | applyRecords(list) | applyStored({id: sop})
- *   | hydrate({me, knownSops, keepOwn, onAdopt})
- * Pure helpers (node tests, test/measurement-save.test.js): imageFacts, toRequestMeasurement, toWorkspaceRecord,
- * recordFromWorkspace, recordsFromMetadata.
+ *   DVMeasurementSave.init({studyUid, grid, studyStore}) | ownRecords | workspaceRecords | applyRecords(list)
+ *   | applyStored({id: sop}) | hydrate({me, knownSops, keepOwn, onAdopt})
+ * The save itself is src/viewer/study-save.js (DVStudySave): it plans with planSeriesSave, builds the GSPS, stores them
+ * through the sink and calls applyStored / hydrate.
+ * Pure helpers (node tests, test/objects-gsps.test.js, test/study-save.test.js): imageFacts, toRequestMeasurement,
+ * toWorkspaceRecord, recordFromWorkspace, recordsFromMetadata, storedOwnFrom, planSeriesSave, sopIndex.
  */
 (function (root, factory) {
   if (typeof module === "object" && module.exports) module.exports = factory(require("./measurements"), require("./study-store").supersededSopUids, require("./private-tags"));
@@ -264,6 +266,99 @@
     return out;
   }
 
+  // The GSPS skip rule (src/core/objects/gsps.js measurementGspsSkip, an ES module: DVObjects in the page).
+  function gspsSkipFn(given) {
+    if (typeof given === "function") return given;
+    const objects = typeof globalThis !== "undefined" ? globalThis.DVObjects : null;
+    if (objects && typeof objects.measurementGspsSkip === "function") return objects.measurementGspsSkip;
+    throw new Error("DVObjects.measurementGspsSkip is not loaded");
+  }
+
+  /**
+   * The user's own stored measurement GSPS (DVObjects.latestOwn(metadata, user, "gsps:"): every object of the newest save of
+   * each image series) -> planSeriesSave's storedOwn: [{sop, series, ids, images}]. series: the image series; ids: the
+   * record ids it keeps; images: the images its records are on (exactly what it references), as EmptyImage {sop, sopClass,
+   * image} with image = imageFacts of metadataFor(sop): what a tombstone over it references.
+   */
+  function storedOwnFrom(latest, { metadataFor } = {}) {
+    const out = [];
+    for (const o of latest || []) {
+      if (!o || !o.sop) continue;
+      const rec = isObj(o.records) ? o.records : {};
+      const list = Array.isArray(rec.measurements) ? rec.measurements.filter(isObj) : [];
+      const series = typeof rec.series === "string" && rec.series ? rec.series : String(o.set || "").replace(/^gsps:/, "");
+      const images = [];
+      const seen = new Set();
+      for (const m of list) {
+        if (!m.sop || seen.has(m.sop)) continue;
+        seen.add(m.sop);
+        images.push({ sop: m.sop, sopClass: m.sopClass, image: imageFacts(metadataFor ? metadataFor(m.sop) : null, null) });
+      }
+      out.push({ sop: o.sop, series, ids: list.map((m) => String(m.id)), images });
+    }
+    return out;
+  }
+
+  /**
+   * What a save of the user's own measurements writes: one SeriesPlan entry (gsps.js planMeasurementGsps) per image series
+   * that differs from what is stored.
+   *   own: store records (ownRecords()); storedOwn: storedOwnFrom(latestOwn(...)).
+   *   opts: {metadataFor(sop)} (the image's metadata, for imageFacts; else a restored record's imageFacts), {skip} (the
+   *   measurementGspsSkip rule; default DVObjects').
+   * Series S is in `plan` when one of its GSPS-able records is unsaved (gsps null), or when the ids of S's stored GSPS differ
+   * from its GSPS-able ids now (a delete). Its entry: every GSPS-able record of S, the stored SOPs of S to supersede, and
+   * their images (a tombstone's, when none is left). A record that can't have a GSPS (MPR, colour, unknown size ...) goes to
+   * `unsavable` and never into `plan`. pending: the savable changes (unsaved records plus deleted ids; at least 1 per entry).
+   * -> {plan, unsavable: [{id, reason}], pending}
+   */
+  function planSeriesSave(own, storedOwn, { metadataFor, skip } = {}) {
+    const skipOf = gspsSkipFn(skip);
+    const plan = {};
+    const unsavable = [];
+    const current = new Map(); // series -> {measurements, ids, unsaved}
+    for (const r of own || []) {
+      if (!r || r.readOnly) continue;
+      const req = toRequestMeasurement(r, metadataFor && r.sopUid ? metadataFor(r.sopUid) : null);
+      if (req && (!req.image || !req.image.rows || !req.image.columns) && isObj(r.imageFacts)) req.image = r.imageFacts;
+      const reason = req ? skipOf(req) : "mpr";
+      if (reason) {
+        unsavable.push({ id: r.id, reason });
+        continue;
+      }
+      if (!current.has(req.series)) current.set(req.series, { measurements: [], ids: new Set(), unsaved: 0 });
+      const c = current.get(req.series);
+      c.measurements.push(req);
+      c.ids.add(String(r.id));
+      if (!r.gsps) c.unsaved += 1;
+    }
+    const stored = new Map(); // series -> {sops, ids, images}
+    for (const o of storedOwn || []) {
+      if (!o || !o.series) continue;
+      if (!stored.has(o.series)) stored.set(o.series, { sops: [], ids: new Set(), images: [], imageSops: new Set() });
+      const st = stored.get(o.series);
+      if (o.sop && !st.sops.includes(o.sop)) st.sops.push(o.sop);
+      for (const id of o.ids || []) st.ids.add(String(id));
+      for (const i of o.images || []) {
+        if (i && i.sop && !st.imageSops.has(i.sop)) {
+          st.imageSops.add(i.sop);
+          st.images.push(i);
+        }
+      }
+    }
+    let pending = 0;
+    for (const series of new Set([...current.keys(), ...stored.keys()])) {
+      const c = current.get(series) || { measurements: [], ids: new Set(), unsaved: 0 };
+      const st = stored.get(series) || { sops: [], ids: new Set(), images: [] };
+      const removed = [...st.ids].filter((id) => !c.ids.has(id)).length;
+      const same = removed === 0 && c.ids.size === st.ids.size;
+      if (!c.unsaved && same) continue;
+      if (!c.measurements.length && !st.sops.length) continue;
+      plan[series] = { measurements: c.measurements, supersedesSops: st.sops.slice(), emptyImages: st.images.slice() };
+      pending += Math.max(1, c.unsaved + removed);
+    }
+    return { plan, unsavable, pending };
+  }
+
   // ---- browser ----------------------------------------------------------------------------------------------------
 
   let ctx = null;
@@ -381,7 +476,7 @@
         if (!ctx || ctx.restoring || !record || record.readOnly || record.studyUid !== ctx.studyUid) return;
         // An edit makes a stored record unsaved again (its GSPS no longer shows it as it is).
         if (event === "update" && record.gsps) record.gsps = null;
-        // The save hook (src/viewer/hooks.js): a no-op until a sink is wired.
+        // The save hook (src/viewer/hooks.js): study-save.js keeps the draft from it.
         if (typeof DVHooks !== "undefined" && typeof DVHooks.call === "function") DVHooks.call("onMeasurementsChanged", workspaceRecords()); // eslint-disable-line no-undef
       });
     }
@@ -396,7 +491,11 @@
     toWorkspaceRecord,
     recordFromWorkspace,
     recordsFromMetadata,
+    storedOwnFrom,
+    planSeriesSave,
+    sopIndex,
     init,
+    ownRecords: () => (ctx ? ownRecords() : []),
     workspaceRecords,
     applyRecords,
     applyStored,
