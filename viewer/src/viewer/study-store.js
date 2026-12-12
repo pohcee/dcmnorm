@@ -1832,6 +1832,22 @@ class StudyStore {
     return entry.loadPromise;
   }
 
+  // Re-reads studies.metadata for a study already loaded (a saved object joined it: source.addObjects) and updates its
+  // entry in place - metadata and seriesList only; selections, textures and queues stay. Then announces it:
+  // document "dv:study-metadata-changed" {studyInstanceUID}.
+  async reloadStudyMetadata(studyInstanceUID) {
+    const entry = this.entries.get(studyInstanceUID);
+    if (!entry) return this.getOrLoadStudy(studyInstanceUID);
+    await entry.loadPromise;
+    const response = await this.source.wsRequest("studies.metadata", { studyInstanceUID, ...(this.priorityClass ? { priority: this.priorityClass } : {}) });
+    entry.metadata = response.metadata;
+    entry.seriesList = buildSeriesList(entry.metadata);
+    if (typeof document !== "undefined" && typeof CustomEvent === "function") {
+      document.dispatchEvent(new CustomEvent("dv:study-metadata-changed", { detail: { studyInstanceUID } }));
+    }
+    return entry;
+  }
+
   // The held texture (indexHeldTextures) for `descriptor` (heldTextureKey's shape), or null:
   // not held, expired, or an older server that doesn't say.
   serverHeldTexture(entry, descriptor) {

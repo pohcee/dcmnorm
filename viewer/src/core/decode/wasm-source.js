@@ -26,6 +26,7 @@
 // Loaded as a module script; registers globalThis.DVWasmStudySource, which DVStudySource.wasm(opts) (study-source.js) uses.
 
 import viewerCore from "../viewer-core/index.js";
+import { FileListProvider } from "../providers/index.js";
 import { indexFiles, summarize, studySummary, DEFAULT_MAX_IN_MEMORY_BYTES } from "../index/file-index.js";
 import { createDecodePool } from "./decode-pool.js";
 import { createTextureLru } from "./texture-lru.js";
@@ -35,7 +36,7 @@ const VC = viewerCore;
 
 // textureFirst: the files are here, so the viewer draws each stored image from its texture first and only (no
 // lossy render before it, no lossy prefetch); a remote source never has it (study-source.js DV_LOCAL_ONLY_CAPABILITIES).
-export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "textureFirst"]);
+export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "textureFirst", "addObjects"]);
 
 // The interactive actions (render-server's RenderSocket.INTERACTIVE_ACTIONS).
 const INTERACTIVE_ACTIONS = Object.freeze(["studies.render", "studies.pdf", "studies.histogram", "studies.mprReformat"]);
@@ -183,16 +184,57 @@ export class WasmStudySource {
     );
   }
 
+  async _readHeaders(items) {
+    const chunks = [];
+    for (let i = 0; i < items.length; i += 32) chunks.push(items.slice(i, i + 32));
+    const results = await Promise.all(chunks.map((chunk) => this._pool.run("header", { items: chunk, maxInMemoryBytes: this.maxInMemoryBytes }, { priority: "interactive" })));
+    return results.flat();
+  }
+
   async _build(opts) {
-    const readHeaders = async (items) => {
-      const chunks = [];
-      for (let i = 0; i < items.length; i += 32) chunks.push(items.slice(i, i + 32));
-      const results = await Promise.all(chunks.map((chunk) => this._pool.run("header", { items: chunk, maxInMemoryBytes: this.maxInMemoryBytes }, { priority: "interactive" })));
-      return results.flat();
-    };
-    this._index = await indexFiles(opts.provider || opts.files, { readHeaders, paths: opts.paths, signal: this._abort.signal, progress: (event) => this._emit("progress", event) });
+    this._index = await indexFiles(opts.provider || opts.files, { readHeaders: (items) => this._readHeaders(items), paths: opts.paths, signal: this._abort.signal, progress: (event) => this._emit("progress", event) });
     if (this._index.patients.length === 1) this._patient = this._index.patients[0];
     return summarize(this._index);
+  }
+
+  /**
+   * Adds saved objects (StoredObject: {bytes, suggestedPath, sopInstanceUid}) to the open patient's studies, indexed by the
+   * same header pass as the opened files. A SOP already present, or an object of another patient or study, is skipped.
+   * -> {added: [sopInstanceUid]}
+   */
+  async addObjects(objects) {
+    const index = this._requireIndex();
+    const list = (objects || []).filter((o) => o && o.bytes);
+    if (!list.length) return { added: [] };
+    const run = (this._addRun = (this._addRun || 0) + 1);
+    const paths = list.map((o, i) => `added-${run}-${i}/${o.suggestedPath || `${o.sopInstanceUid || i}.dcm`}`);
+    const fresh = await indexFiles(new FileListProvider(list.map((o) => new Blob([o.bytes])), { paths }), { readHeaders: (items) => this._readHeaders(items), signal: this._abort.signal });
+    const known = new Set();
+    for (const study of index.studies.values()) for (const inst of study.instances) known.add(inst.sop);
+    const added = [];
+    for (const [studyUid, study] of fresh.studies) {
+      const open = index.studies.get(studyUid);
+      if (!open || !this._patient || open.patientKey !== this._patient.patientKey || study.patientKey !== open.patientKey) continue;
+      const merged = this._mergeIndex(open, study, run, known);
+      for (const sop of merged) added.push(sop);
+      if (merged.length) this._loaded.delete(studyUid);
+    }
+    return { added };
+  }
+
+  // Appends `study`'s instances to `open`, ids re-keyed `added-<run>-<id>` (paths are `added-<run>-<i>/...`): never colliding with the open index.
+  _mergeIndex(open, study, run, known) {
+    const added = [];
+    for (const inst of study.instances) {
+      if (known.has(inst.sop)) continue;
+      const id = `added-${run}-${inst.id}`;
+      open.instances.push({ ...inst, id });
+      this._index.files.set(id, inst.readable);
+      for (const m of study.modalities) open.modalities.add(m);
+      known.add(inst.sop);
+      added.push(inst.sop);
+    }
+    return added;
   }
 
   // ---- the StudySource surface ----------------------------------------------------------------------------------------

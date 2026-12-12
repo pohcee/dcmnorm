@@ -41,6 +41,11 @@ function setStatusText(message) {
 // a study opens without the instances the source couldn't read (a truncated or corrupt file); this says how many
 // are left out, so a missing image is never mistaken for a complete study.
 const unreadableByStudy = new Map();
+// A saved object joined a study (StudyStore.reloadStudyMetadata): that study's thumbnails only.
+document.addEventListener("dv:study-metadata-changed", (event) => {
+  if (seriesPanel && event.detail) seriesPanel.refreshStudy(event.detail.studyInstanceUID);
+});
+
 document.addEventListener("sb:study-unreadable", (event) => {
   const { studyInstanceUID, unreadable } = event.detail || {};
   if (!studyInstanceUID || !Array.isArray(unreadable)) return;
