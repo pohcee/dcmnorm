@@ -33,6 +33,7 @@ export function encodeObject({ kind, dataset, sopInstanceUid, seriesInstanceUid,
     studyUid: study && study.Value ? study.Value[0] : "",
     seriesUid: seriesInstanceUid,
     bytes,
+    dataset,
     suggestedPath: p.error ? "" : p.path,
   };
 }

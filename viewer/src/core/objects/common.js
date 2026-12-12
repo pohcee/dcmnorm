@@ -55,7 +55,8 @@ export const dtOf = (d) => `${daOf(d)}${tmOf(d)}`;
 // VRs; lengths are the VR maxima in characters (we write UTF-8, ISO_IR 192).
 // eslint-disable-next-line no-control-regex
 const CONTROLS = /[\u0000-\u001f\u007f-\u009f]/g;
-const clip = (v, max) => String(v === undefined || v === null ? "" : v).replace(CONTROLS, " ").replace(/\\/g, "/").trim().slice(0, max);
+// Truncates by code point, so an astral character is never split into a lone surrogate.
+const clip = (v, max) => Array.from(String(v === undefined || v === null ? "" : v).replace(CONTROLS, " ").replace(/\\/g, "/").trim()).slice(0, max).join("");
 export const lo = (v) => clip(v, 64);
 export const sh = (v) => clip(v, 16);
 export const cs = (v) => clip(v, 16).toUpperCase().replace(/[^A-Z0-9 _]/g, "_");

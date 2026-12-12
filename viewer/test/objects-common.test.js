@@ -33,6 +33,14 @@ test("VR helpers", () => {
   assert.equal(C.ut("a\nb"), "a\nb");
 });
 
+test("lo truncates by code point, never splitting a surrogate pair", () => {
+  const s = "a".repeat(63) + "\u{1D11E}" + "tail";
+  const out = C.lo(s);
+  assert.equal(Array.from(out).length, 64);
+  assert.equal(out, "a".repeat(63) + "\u{1D11E}");
+  assert.doesNotMatch(out, /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/);
+});
+
 test("safeUidSegment and objectPath", () => {
   assert.equal(P.safeUidSegment("1.2.840.10008"), "1.2.840.10008");
   for (const bad of ["..", ".", "", "1.2/3", "..\\x", "1.2\u00003", "1a.2", " 1.2", "1".repeat(65), null, 5]) {
