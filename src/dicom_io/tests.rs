@@ -313,11 +313,11 @@ use super::{
     write_dicom_bytes, write_dicom_file, write_dicom_json, write_dicom_json_full,
     write_dicom_json_full_with_source, write_dicom_json_with_options, write_dicom_json_with_source,
     BoundingBox, BoxLength, CancelMode, CancelSignal, ContentKind, DicomJsonBulkDataMode,
-    DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions, DimseError,
-    DimseLogger, EchoScuOptions, FindScuOptions, Interpolation, Jpeg2000Backend, MoveScuOptions,
-    PlaneParams, QueryRetrieveLevel, RenderError, RenderOutputFormat, RenderPipelineOptions,
-    ScpHandlers, ScpOptions, SlabProjection, StoreScuOptions, TextureCompression,
-    TextureExportError, VolumeError,
+    DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions, DicomScp,
+    DimseError, DimseLogger, EchoScuOptions, FindScuOptions, Interpolation, Jpeg2000Backend,
+    MoveScuOptions, PlaneParams, QueryRetrieveLevel, RenderError, RenderOutputFormat,
+    RenderPipelineOptions, ScpHandlers, ScpOptions, SlabProjection, StoreScuOptions,
+    TextureCompression, TextureExportError, VolumeError,
 };
 
 #[test]
@@ -3980,12 +3980,249 @@ fn find_scu_returns_cancelled_error_when_signalled_mid_wait() {
         matches!(result, Err(DimseError::Cancelled(CancelMode::Release))),
         "expected Cancelled, got {result:?}"
     );
+    // Noticed within one tick; the graceful release to this silent peer then waits at most one
+    // more tick for an A-RELEASE-RP that never comes.
     assert!(
-        started.elapsed() < std::time::Duration::from_millis(900),
+        started.elapsed() < std::time::Duration::from_millis(1500),
         "cancel took too long to be noticed: {:?}",
         started.elapsed()
     );
     scp_handle.join().unwrap();
+}
+
+/// A cancelled C-FIND tears the association down the way the caller asked: `Release` is a real
+/// A-RELEASE-RQ (acknowledged here), `Abort` an A-ABORT; either way the result is `Cancelled`.
+#[test]
+fn find_scu_dataset_cancel_releases_or_aborts_as_requested() {
+    for mode in [CancelMode::Release, CancelMode::Abort] {
+        let abstract_syntax = uids::MODALITY_WORKLIST_INFORMATION_MODEL_FIND;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let scp = dcmnorm_dimse::association::server::ServerAssociationOptions::new()
+            .ae_title("MOCK-SCP")
+            .with_abstract_syntax(abstract_syntax);
+        let scp_handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut association = scp.establish(stream).unwrap();
+            let _ = dimse_recv_command_with_data(&mut association);
+            // Never answers the C-FIND; reports how the requestor ended the association.
+            match association.receive() {
+                Ok(dcmnorm_dimse::pdu::Pdu::ReleaseRQ) => {
+                    association
+                        .send(&dcmnorm_dimse::pdu::Pdu::ReleaseRP)
+                        .unwrap();
+                    "release"
+                }
+                Ok(dcmnorm_dimse::pdu::Pdu::AbortRQ { .. }) => "abort",
+                Ok(_) => "other",
+                Err(_) => "closed",
+            }
+        });
+
+        let cancel = CancelSignal::new();
+        let cancel_setter = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            cancel_setter.request(mode);
+        });
+        let mut identifier = InMemDicomObject::new_empty();
+        identifier.put_str(tags::PATIENT_ID, VR::LO, "P1");
+        let result = super::find_scu_dataset(
+            &addr.to_string(),
+            &identifier,
+            super::FindInformationModel::ModalityWorklist,
+            FindScuOptions {
+                calling_ae_title: "TEST-SCU".to_owned(),
+                called_ae_title: Some("MOCK-SCP".to_owned()),
+                max_pdu_length: 16384,
+                timeout: Some(std::time::Duration::from_secs(10)),
+                on_log: None,
+                cancel: Some(cancel),
+            },
+        );
+        assert!(
+            matches!(result, Err(DimseError::Cancelled(m)) if m == mode),
+            "{mode:?}: {result:?}"
+        );
+        let seen = scp_handle.join().unwrap();
+        let expected = match mode {
+            CancelMode::Release => "release",
+            CancelMode::Abort => "abort",
+        };
+        assert_eq!(seen, expected, "{mode:?}");
+    }
+}
+
+/// Answers one worklist C-FIND with a final success (no matches), then does `after_release_rq`
+/// with the requestor's A-RELEASE-RQ still unanswered. Returns what the requestor sent after the
+/// final response.
+fn spawn_worklist_scp_answering_then(
+    after_release_rq: impl FnOnce(&mut dcmnorm_dimse::ServerAssociation<std::net::TcpStream>)
+        + Send
+        + 'static,
+) -> (std::thread::JoinHandle<&'static str>, std::net::SocketAddr) {
+    let abstract_syntax = uids::MODALITY_WORKLIST_INFORMATION_MODEL_FIND;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let scp = dcmnorm_dimse::association::server::ServerAssociationOptions::new()
+        .ae_title("MOCK-SCP")
+        .with_abstract_syntax(abstract_syntax);
+    let handle = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut association = scp.establish(stream).unwrap();
+        let (pc_id, request, _identifier) = dimse_recv_command_with_data(&mut association);
+        let message_id = dimse_message_id(&request);
+        let final_command = InMemDicomObject::command_from_element_iter([
+            DataElement::new(
+                tags::AFFECTED_SOP_CLASS_UID,
+                VR::UI,
+                dicom_value!(Str, abstract_syntax),
+            ),
+            DataElement::new(tags::COMMAND_FIELD, VR::US, dicom_value!(U16, [0x8020])),
+            DataElement::new(
+                tags::MESSAGE_ID_BEING_RESPONDED_TO,
+                VR::US,
+                dicom_value!(U16, [message_id]),
+            ),
+            DataElement::new(
+                tags::COMMAND_DATA_SET_TYPE,
+                VR::US,
+                dicom_value!(U16, [0x0101]),
+            ),
+            DataElement::new(tags::STATUS, VR::US, dicom_value!(U16, [0x0000])),
+        ]);
+        dimse_send_command(&mut association, pc_id, &final_command);
+        match association.receive() {
+            Ok(dcmnorm_dimse::pdu::Pdu::ReleaseRQ) => {
+                after_release_rq(&mut association);
+                "release"
+            }
+            Ok(dcmnorm_dimse::pdu::Pdu::AbortRQ { .. }) => "abort",
+            Ok(_) => "other",
+            Err(_) => "closed",
+        }
+    });
+    (handle, addr)
+}
+
+fn worklist_patient_query() -> InMemDicomObject {
+    let mut identifier = InMemDicomObject::new_empty();
+    identifier.put_str(tags::PATIENT_ID, VR::LO, "P1");
+    identifier
+}
+
+/// The query's absolute timeout covers the association release too: a peer that sends its final
+/// C-FIND-RSP and then never answers A-RELEASE-RQ can't hold the call past the deadline, and the
+/// query is reported as timed out rather than successful.
+#[test]
+fn find_scu_dataset_deadline_covers_an_unanswered_release() {
+    let (scp_handle, addr) = spawn_worklist_scp_answering_then(|_association| {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+    });
+    let started = std::time::Instant::now();
+    let result = super::find_scu_dataset(
+        &addr.to_string(),
+        &worklist_patient_query(),
+        super::FindInformationModel::ModalityWorklist,
+        FindScuOptions {
+            calling_ae_title: "TEST-SCU".to_owned(),
+            called_ae_title: Some("MOCK-SCP".to_owned()),
+            max_pdu_length: 16384,
+            timeout: Some(std::time::Duration::from_millis(800)),
+            on_log: None,
+            cancel: None,
+        },
+    );
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(result, Err(DimseError::AbsoluteTimeout)),
+        "{result:?}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_millis(2000),
+        "took {elapsed:?}, past the 800 ms deadline"
+    );
+    assert_eq!(scp_handle.join().unwrap(), "release");
+}
+
+/// The deadline bounds the release as a whole, not each read: a peer that trickles its A-RELEASE-RP
+/// a byte at a time, each byte well within the read timeout, still can't take the call past it.
+#[test]
+fn find_scu_dataset_deadline_covers_a_trickled_release_reply() {
+    let (scp_handle, addr) = spawn_worklist_scp_answering_then(|association| {
+        use std::io::Write;
+        // A-RELEASE-RP: type 0x06, reserved, length 4, 4 reserved bytes.
+        let reply = [0x06u8, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00];
+        for byte in reply {
+            if association.inner_stream().write_all(&[byte]).is_err() {
+                return;
+            }
+            let _ = association.inner_stream().flush();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    });
+    let started = std::time::Instant::now();
+    let result = super::find_scu_dataset(
+        &addr.to_string(),
+        &worklist_patient_query(),
+        super::FindInformationModel::ModalityWorklist,
+        FindScuOptions {
+            calling_ae_title: "TEST-SCU".to_owned(),
+            called_ae_title: Some("MOCK-SCP".to_owned()),
+            max_pdu_length: 16384,
+            timeout: Some(std::time::Duration::from_millis(800)),
+            on_log: None,
+            cancel: None,
+        },
+    );
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(result, Err(DimseError::AbsoluteTimeout)),
+        "{result:?} after {elapsed:?}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_millis(1500),
+        "took {elapsed:?}; the reply takes about 2 s to trickle in"
+    );
+    scp_handle.join().unwrap();
+}
+
+/// A peer that answers the release in time, or closes the connection instead of answering it
+/// before the deadline, leaves a completed query successful.
+#[test]
+fn find_scu_dataset_keeps_its_result_when_the_release_ends_before_the_deadline() {
+    for acknowledge in [true, false] {
+        let (scp_handle, addr) = spawn_worklist_scp_answering_then(move |association| {
+            if acknowledge {
+                association
+                    .send(&dcmnorm_dimse::pdu::Pdu::ReleaseRP)
+                    .unwrap();
+            } else {
+                let _ = association
+                    .inner_stream()
+                    .shutdown(std::net::Shutdown::Both);
+            }
+        });
+        let result = super::find_scu_dataset(
+            &addr.to_string(),
+            &worklist_patient_query(),
+            super::FindInformationModel::ModalityWorklist,
+            FindScuOptions {
+                calling_ae_title: "TEST-SCU".to_owned(),
+                called_ae_title: Some("MOCK-SCP".to_owned()),
+                max_pdu_length: 16384,
+                timeout: Some(std::time::Duration::from_secs(5)),
+                on_log: None,
+                cancel: None,
+            },
+        );
+        assert_eq!(
+            result.unwrap_or_else(|e| panic!("acknowledge={acknowledge}: {e}")),
+            Vec::<String>::new(),
+            "acknowledge={acknowledge}"
+        );
+        assert_eq!(scp_handle.join().unwrap(), "release");
+    }
 }
 
 /// `store_scu` gained an absolute `timeout` (it had none at all before) alongside the same
@@ -10481,4 +10718,713 @@ fn store_scu_cancel_terminates_large_streaming_send() {
 
     let _ = server_thread.join();
     let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------------------------
+// SCP dataset C-FIND (ScpOptions::dataset_find_sop_classes / ScpHandlers::on_find_dataset), the
+// Modality Worklist SCU (find_scu_dataset) and provider-side matching (find_matching).
+// ---------------------------------------------------------------------------------------------
+
+/// A worklist provider: answers on_find_dataset with `find_matches` over its items, records each request; `fail`
+/// answers every request with that status instead; `gate` holds the first answer until the test signals.
+struct WorklistHandlers {
+    items: Vec<InMemDicomObject>,
+    requests: std::sync::Mutex<Vec<(String, String, String, InMemDicomObject)>>,
+    study_calls: std::sync::Mutex<usize>,
+    fail: Option<(u16, String)>,
+    gate: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// Set when a gated call saw its request end (cancelled or timed out) while it waited.
+    saw_ended: std::sync::atomic::AtomicBool,
+}
+
+impl WorklistHandlers {
+    fn new(items: Vec<InMemDicomObject>) -> Self {
+        Self {
+            items,
+            requests: std::sync::Mutex::new(Vec::new()),
+            study_calls: std::sync::Mutex::new(0),
+            fail: None,
+            gate: std::sync::Mutex::new(None),
+            saw_ended: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+impl ScpHandlers for WorklistHandlers {
+    fn on_find(
+        &self,
+        _filter: &std::collections::HashMap<String, String>,
+    ) -> Result<Vec<std::collections::HashMap<String, String>>, String> {
+        *self.study_calls.lock().unwrap() += 1;
+        Ok(vec![study_match("9.9.9")])
+    }
+
+    fn on_find_dataset(
+        &self,
+        request: &super::FindRequest<'_>,
+    ) -> Result<super::FindOutcome, String> {
+        self.requests.lock().unwrap().push((
+            request.sop_class_uid.to_owned(),
+            request.calling_ae_title.to_owned(),
+            request.called_ae_title.to_owned(),
+            request.identifier.clone(),
+        ));
+        if let Some(gate) = self.gate.lock().unwrap().take() {
+            // Waits for the gate to open (or its sender to go), or for the request to end without this answer.
+            let give_up = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                gate.recv_timeout(std::time::Duration::from_millis(20))
+            {
+                if request.ended.is_ended() {
+                    self.saw_ended
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    break;
+                }
+                if std::time::Instant::now() >= give_up {
+                    break;
+                }
+            }
+        }
+        if let Some((status, comment)) = &self.fail {
+            return Ok(super::FindOutcome::Failed {
+                status: *status,
+                error_comment: Some(comment.clone()),
+            });
+        }
+        match super::find_matches(
+            request.identifier,
+            &self.items,
+            &super::FindMatchOptions::default(),
+        ) {
+            Ok(matches) => Ok(super::FindOutcome::matches(matches)),
+            Err(error) => Ok(super::FindOutcome::Failed {
+                status: 0xA900,
+                error_comment: Some(error.to_string()),
+            }),
+        }
+    }
+
+    fn on_move(
+        &self,
+        _study_instance_uid: &str,
+        _move_destination_ae: &str,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    fn on_association_complete(
+        &self,
+        _stored_instances_by_study: &std::collections::HashMap<String, Vec<String>>,
+    ) {
+    }
+}
+
+fn worklist_entry(
+    name: &str,
+    patient_id: &str,
+    modality: &str,
+    station: &str,
+    date: &str,
+) -> InMemDicomObject {
+    let mut code = InMemDicomObject::new_empty();
+    code.put_str(tags::CODE_VALUE, VR::SH, "CTHEAD");
+    code.put_str(tags::CODING_SCHEME_DESIGNATOR, VR::SH, "L");
+    code.put_str(tags::CODE_MEANING, VR::LO, "CT head without contrast");
+    let mut step = InMemDicomObject::new_empty();
+    step.put_str(tags::MODALITY, VR::CS, modality);
+    step.put_str(tags::SCHEDULED_STATION_AE_TITLE, VR::AE, station);
+    step.put_str(tags::SCHEDULED_PROCEDURE_STEP_START_DATE, VR::DA, date);
+    step.put_str(tags::SCHEDULED_PROCEDURE_STEP_START_TIME, VR::TM, "093000");
+    step.put_str(tags::SCHEDULED_PROCEDURE_STEP_ID, VR::SH, "SPS-1");
+    step.put(DataElement::new(
+        tags::SCHEDULED_PROTOCOL_CODE_SEQUENCE,
+        VR::SQ,
+        dcmnorm_core::value::DataSetSequence::from(vec![code]),
+    ));
+    let mut item = InMemDicomObject::new_empty();
+    item.put_str(tags::SPECIFIC_CHARACTER_SET, VR::CS, "ISO_IR 192");
+    item.put_str(tags::PATIENT_NAME, VR::PN, name);
+    item.put_str(tags::PATIENT_ID, VR::LO, patient_id);
+    item.put_str(tags::ACCESSION_NUMBER, VR::SH, format!("ACC-{patient_id}"));
+    item.put_str(
+        tags::STUDY_INSTANCE_UID,
+        VR::UI,
+        format!("1.2.826.0.1.3680043.10.1.{}", patient_id.len()),
+    );
+    item.put(DataElement::new(
+        tags::SCHEDULED_PROCEDURE_STEP_SEQUENCE,
+        VR::SQ,
+        dcmnorm_core::value::DataSetSequence::from(vec![step]),
+    ));
+    item
+}
+
+fn worklist_query(modality: &str, date: &str) -> InMemDicomObject {
+    let mut step = InMemDicomObject::new_empty();
+    step.put_str(tags::MODALITY, VR::CS, modality);
+    step.put_str(tags::SCHEDULED_PROCEDURE_STEP_START_DATE, VR::DA, date);
+    step.put_str(tags::SCHEDULED_STATION_AE_TITLE, VR::AE, "");
+    step.put(DataElement::new(
+        tags::SCHEDULED_PROTOCOL_CODE_SEQUENCE,
+        VR::SQ,
+        dcmnorm_core::value::DataSetSequence::from(Vec::<InMemDicomObject>::new()),
+    ));
+    let mut identifier = InMemDicomObject::new_empty();
+    identifier.put_str(tags::PATIENT_NAME, VR::PN, "");
+    identifier.put_str(tags::PATIENT_ID, VR::LO, "");
+    identifier.put_str(tags::PATIENT_SEX, VR::CS, "");
+    identifier.put(DataElement::new(
+        tags::SCHEDULED_PROCEDURE_STEP_SEQUENCE,
+        VR::SQ,
+        dcmnorm_core::value::DataSetSequence::from(vec![step]),
+    ));
+    identifier
+}
+
+fn worklist_scp(
+    handlers: std::sync::Arc<WorklistHandlers>,
+    logger: std::sync::Arc<MockLogger>,
+) -> (DicomScp, PathBuf) {
+    let cache_dir = std::env::temp_dir().join(format!(
+        "dcmnorm-scp-worklist-test-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&cache_dir).unwrap();
+    let scp = start_scp(
+        0,
+        cache_dir.clone(),
+        handlers,
+        ScpOptions {
+            ae_title: "WL-SCP".to_owned(),
+            on_log: Some(logger),
+            dataset_find_sop_classes: vec![
+                uids::MODALITY_WORKLIST_INFORMATION_MODEL_FIND.to_owned()
+            ],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    (scp, cache_dir)
+}
+
+fn worklist_scu_options(calling_ae: &str) -> FindScuOptions {
+    FindScuOptions {
+        calling_ae_title: calling_ae.to_owned(),
+        called_ae_title: Some("WL-SCP".to_owned()),
+        max_pdu_length: 16384,
+        timeout: Some(std::time::Duration::from_secs(10)),
+        on_log: None,
+        cancel: None,
+    }
+}
+
+#[test]
+fn scp_dataset_find_routes_a_worklist_query_with_its_sequences_and_answers_full_items() {
+    let handlers = std::sync::Arc::new(WorklistHandlers::new(vec![
+        worklist_entry("DOE^JANE", "P1", "CT", "CT1", "20261114"),
+        worklist_entry("ROE^RICHARD", "P22", "MR", "MR1", "20261114"),
+        worklist_entry("POE^ÉMILE", "P333", "CT", "CT2", "20261116"),
+    ]));
+    let logger = std::sync::Arc::new(MockLogger {
+        lines: std::sync::Mutex::new(Vec::new()),
+    });
+    let (scp, cache_dir) = worklist_scp(handlers.clone(), logger.clone());
+    let destination = format!("127.0.0.1:{}", scp.local_port());
+
+    let matches = super::find_scu_dataset(
+        &destination,
+        &worklist_query("CT", "20261114-20261115"),
+        super::FindInformationModel::ModalityWorklist,
+        worklist_scu_options("CT-ROOM-1"),
+    )
+    .unwrap();
+    assert_eq!(matches.len(), 1, "{matches:?}");
+    let item: JsonValue = serde_json::from_str(&matches[0]).unwrap();
+    assert_eq!(item["00100010"]["Value"][0]["Alphabetic"], "DOE^JANE");
+    assert_eq!(item["00100020"]["Value"][0], "P1");
+    // Asked for and absent from the item: returned empty (type 2).
+    assert_eq!(item["00100040"]["vr"], "CS");
+    assert!(item["00100040"].get("Value").is_none());
+    // Not asked for: not returned.
+    assert!(item.get("00080050").is_none(), "{item}");
+    let step = &item["00400100"]["Value"][0];
+    assert_eq!(step["00080060"]["Value"][0], "CT");
+    assert_eq!(step["00400001"]["Value"][0], "CT1");
+    // A nested sequence asked for with no items comes back whole.
+    assert_eq!(
+        step["00400008"]["Value"][0]["00080100"]["Value"][0],
+        "CTHEAD"
+    );
+    assert!(
+        step.get("00400009").is_none(),
+        "ScheduledProcedureStepID was not asked for"
+    );
+
+    // The handler saw the SOP class, both AE titles and the nested keys.
+    {
+        let requests = handlers.requests.lock().unwrap();
+        let (sop_class, calling, called, identifier) = &requests[0];
+        assert_eq!(sop_class, uids::MODALITY_WORKLIST_INFORMATION_MODEL_FIND);
+        assert_eq!(calling, "CT-ROOM-1");
+        assert_eq!(called, "WL-SCP");
+        let step = &identifier
+            .get(tags::SCHEDULED_PROCEDURE_STEP_SEQUENCE)
+            .unwrap()
+            .items()
+            .unwrap()[0];
+        assert_eq!(step.get(tags::MODALITY).unwrap().to_str().unwrap(), "CT");
+    }
+
+    // Non-ASCII names go out (the item declares ISO_IR 192).
+    let matches = super::find_scu_dataset(
+        &destination,
+        &worklist_query("CT", "20261116"),
+        super::FindInformationModel::ModalityWorklist,
+        worklist_scu_options("CT-ROOM-2"),
+    )
+    .unwrap();
+    let item: JsonValue = serde_json::from_str(&matches[0]).unwrap();
+    assert_eq!(item["00100010"]["Value"][0]["Alphabetic"], "POE^ÉMILE");
+
+    // Study Root still goes to the study handler.
+    let studies = find_scu(
+        &destination,
+        &std::collections::HashMap::from([("PatientID".to_owned(), "X".to_owned())]),
+        worklist_scu_options("TEST-SCU"),
+    )
+    .unwrap();
+    assert_eq!(studies.len(), 1);
+    assert_eq!(*handlers.study_calls.lock().unwrap(), 1);
+    assert_eq!(handlers.requests.lock().unwrap().len(), 2);
+
+    let lines = wait_for(|| {
+        let lines = logger.lines.lock().unwrap().clone();
+        (lines
+            .iter()
+            .filter(|line| line.contains("released"))
+            .count()
+            >= 3)
+            .then_some(lines)
+    });
+    let query_line = lines
+        .iter()
+        .find(|line| {
+            line.starts_with("received C-FIND-RQ (message id 1); query key(s): [PatientName")
+        })
+        .unwrap_or_else(|| panic!("{lines:#?}"));
+    assert!(
+        query_line.contains("ScheduledProcedureStepSequence>Modality")
+            && query_line.contains(uids::MODALITY_WORKLIST_INFORMATION_MODEL_FIND)
+            && query_line.contains("calling AE \"CT-ROOM-1\""),
+        "{query_line}"
+    );
+    assert!(
+        !query_line.contains("2026"),
+        "values must not be logged: {query_line}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "sending C-FIND-RSP: 1 match(es), final status=0x0000"),
+        "{lines:#?}"
+    );
+    scp.stop();
+    fs::remove_dir_all(&cache_dir).ok();
+}
+
+#[test]
+fn scp_dataset_find_failure_status_and_error_comment_reach_the_requestor() {
+    let mut handlers = WorklistHandlers::new(Vec::new());
+    handlers.fail = Some((0xC000, "Modality Worklist is not enabled on this edge, and this text is longer than sixty-four characters".to_owned()));
+    let handlers = std::sync::Arc::new(handlers);
+    let logger = std::sync::Arc::new(MockLogger {
+        lines: std::sync::Mutex::new(Vec::new()),
+    });
+    let (scp, cache_dir) = worklist_scp(handlers.clone(), logger);
+    let implicit = uids::IMPLICIT_VR_LITTLE_ENDIAN.to_owned();
+    let mwl = uids::MODALITY_WORKLIST_INFORMATION_MODEL_FIND;
+    let mut association = dcmnorm_dimse::association::client::ClientAssociationOptions::new()
+        .calling_ae_title("MODALITY")
+        .called_ae_title("WL-SCP")
+        .with_presentation_context(mwl, vec![implicit.clone()])
+        .read_timeout(std::time::Duration::from_secs(10))
+        .establish_with(&format!("127.0.0.1:{}", scp.local_port()))
+        .unwrap();
+    let pc = context_id(&association, mwl);
+    send_raw_find(&mut association, pc, mwl, 3, &worklist_query("CT", ""));
+    let (matches, final_response) = receive_raw_find_responses(&mut association);
+    assert!(matches.is_empty());
+    assert_eq!(response_status(&final_response), 0xC000);
+    let comment = final_response
+        .element(tags::ERROR_COMMENT)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert!(
+        comment.starts_with("Modality Worklist is not enabled") && comment.chars().count() <= 64,
+        "{comment:?}"
+    );
+
+    // The SCU reports a failed worklist query as an error.
+    let error = super::find_scu_dataset(
+        &format!("127.0.0.1:{}", scp.local_port()),
+        &worklist_query("CT", ""),
+        super::FindInformationModel::ModalityWorklist,
+        worklist_scu_options("MODALITY"),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("0xC000"), "{error}");
+    association.release().unwrap();
+    scp.stop();
+    fs::remove_dir_all(&cache_dir).ok();
+}
+
+#[test]
+fn scp_dataset_find_invalid_key_is_a900_from_the_matcher() {
+    let handlers = std::sync::Arc::new(WorklistHandlers::new(vec![worklist_entry(
+        "DOE^JANE", "P1", "CT", "CT1", "20261114",
+    )]));
+    let logger = std::sync::Arc::new(MockLogger {
+        lines: std::sync::Mutex::new(Vec::new()),
+    });
+    let (scp, cache_dir) = worklist_scp(handlers, logger);
+    let error = super::find_scu_dataset(
+        &format!("127.0.0.1:{}", scp.local_port()),
+        &worklist_query("CT", "2026-11-14"),
+        super::FindInformationModel::ModalityWorklist,
+        worklist_scu_options("MODALITY"),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("0xA900"), "{error}");
+    scp.stop();
+    fs::remove_dir_all(&cache_dir).ok();
+}
+
+#[test]
+fn scp_dataset_find_c_cancel_ends_it_with_fe00_and_the_association_stays_usable() {
+    let mut handlers = WorklistHandlers::new(vec![
+        worklist_entry("A^A", "P1", "CT", "CT1", "20261114"),
+        worklist_entry("B^B", "P2", "CT", "CT1", "20261114"),
+    ]);
+    let (release_handler, gate) = std::sync::mpsc::channel();
+    handlers.gate = std::sync::Mutex::new(Some(gate));
+    let handlers = std::sync::Arc::new(handlers);
+    let logger = std::sync::Arc::new(MockLogger {
+        lines: std::sync::Mutex::new(Vec::new()),
+    });
+    let (scp, cache_dir) = worklist_scp(handlers.clone(), logger);
+    let implicit = uids::IMPLICIT_VR_LITTLE_ENDIAN.to_owned();
+    let mwl = uids::MODALITY_WORKLIST_INFORMATION_MODEL_FIND;
+    let mut association = dcmnorm_dimse::association::client::ClientAssociationOptions::new()
+        .calling_ae_title("MODALITY")
+        .called_ae_title("WL-SCP")
+        .with_presentation_context(mwl, vec![implicit.clone()])
+        .read_timeout(std::time::Duration::from_secs(10))
+        .establish_with(&format!("127.0.0.1:{}", scp.local_port()))
+        .unwrap();
+    let pc = context_id(&association, mwl);
+    send_raw_find(&mut association, pc, mwl, 5, &worklist_query("CT", ""));
+    wait_for(|| (!handlers.requests.lock().unwrap().is_empty()).then_some(()));
+    send_raw_cancel(&mut association, pc, 5);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    // The handler may already have stopped waiting (it is told the request ended).
+    let _ = release_handler.send(());
+    let (matches, final_response) = receive_raw_find_responses(&mut association);
+    assert!(matches.is_empty(), "{matches:?}");
+    assert_eq!(response_status(&final_response), 0xFE00);
+
+    // The same association answers the next query in full.
+    send_raw_find(&mut association, pc, mwl, 6, &worklist_query("CT", ""));
+    let mut count = 0;
+    loop {
+        let response = receive_raw_command(&mut association);
+        let status = response_status(&response);
+        if status != 0xFF00 && status != 0xFF01 {
+            assert_eq!(status, 0x0000);
+            break;
+        }
+        association.receive_data_set().unwrap();
+        count += 1;
+    }
+    assert_eq!(count, 2);
+    association.release().unwrap();
+    scp.stop();
+    fs::remove_dir_all(&cache_dir).ok();
+}
+
+#[test]
+fn scp_dataset_find_unencodable_match_ends_the_query_with_c000_not_success() {
+    let mut unencodable = worklist_entry("A^A", "P2", "CT", "CT1", "20261114");
+    // An explicit empty SpecificCharacterSet is the default repertoire: this name cannot be encoded.
+    unencodable.put_str(tags::SPECIFIC_CHARACTER_SET, VR::CS, "");
+    unencodable.put_str(tags::PATIENT_NAME, VR::PN, "张^伟");
+    let handlers = std::sync::Arc::new(WorklistHandlers::new(vec![
+        worklist_entry("DOE^JANE", "P1", "CT", "CT1", "20261114"),
+        unencodable,
+    ]));
+    let logger = std::sync::Arc::new(MockLogger {
+        lines: std::sync::Mutex::new(Vec::new()),
+    });
+    let (scp, cache_dir) = worklist_scp(handlers, logger.clone());
+    let error = super::find_scu_dataset(
+        &format!("127.0.0.1:{}", scp.local_port()),
+        &worklist_query("CT", ""),
+        super::FindInformationModel::ModalityWorklist,
+        worklist_scu_options("MODALITY"),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("0xC000"), "{error}");
+    let lines = wait_for(|| {
+        let lines = logger.lines.lock().unwrap().clone();
+        lines
+            .iter()
+            .any(|line| line.starts_with("sending C-FIND-RSP"))
+            .then_some(lines)
+    });
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "sending C-FIND-RSP: 1 match(es), final status=0xC000"),
+        "{lines:#?}"
+    );
+    scp.stop();
+    fs::remove_dir_all(&cache_dir).ok();
+}
+
+#[test]
+fn scp_dataset_find_fragments_a_large_match_to_the_peers_max_pdu() {
+    let mut entry = worklist_entry("DOE^JANE", "P1", "CT", "CT1", "20261114");
+    // ~30 KiB of protocol codes in one Scheduled Procedure Step, over the SCU's 16 KiB max PDU.
+    let codes: Vec<InMemDicomObject> = (0..400)
+        .map(|index| {
+            let mut code = InMemDicomObject::new_empty();
+            code.put_str(tags::CODE_VALUE, VR::SH, format!("CODE{index:05}"));
+            code.put_str(tags::CODING_SCHEME_DESIGNATOR, VR::SH, "L");
+            code.put_str(
+                tags::CODE_MEANING,
+                VR::LO,
+                format!("Protocol code number {index:05} with a long meaning text"),
+            );
+            code
+        })
+        .collect();
+    let mut step = entry
+        .get(tags::SCHEDULED_PROCEDURE_STEP_SEQUENCE)
+        .unwrap()
+        .items()
+        .unwrap()[0]
+        .clone();
+    step.put(DataElement::new(
+        tags::SCHEDULED_PROTOCOL_CODE_SEQUENCE,
+        VR::SQ,
+        dcmnorm_core::value::DataSetSequence::from(codes),
+    ));
+    entry.put(DataElement::new(
+        tags::SCHEDULED_PROCEDURE_STEP_SEQUENCE,
+        VR::SQ,
+        dcmnorm_core::value::DataSetSequence::from(vec![step]),
+    ));
+    let handlers = std::sync::Arc::new(WorklistHandlers::new(vec![entry]));
+    let logger = std::sync::Arc::new(MockLogger {
+        lines: std::sync::Mutex::new(Vec::new()),
+    });
+    let (scp, cache_dir) = worklist_scp(handlers, logger);
+    let matches = super::find_scu_dataset(
+        &format!("127.0.0.1:{}", scp.local_port()),
+        &worklist_query("CT", ""),
+        super::FindInformationModel::ModalityWorklist,
+        worklist_scu_options("MODALITY"),
+    )
+    .unwrap();
+    assert_eq!(matches.len(), 1);
+    assert!(matches[0].len() > 20_000, "{}", matches[0].len());
+    let item: JsonValue = serde_json::from_str(&matches[0]).unwrap();
+    assert_eq!(
+        item["00400100"]["Value"][0]["00400008"]["Value"]
+            .as_array()
+            .unwrap()
+            .len(),
+        400
+    );
+    scp.stop();
+    fs::remove_dir_all(&cache_dir).ok();
+}
+
+#[test]
+fn scp_dataset_find_non_ascii_error_comment_still_sends_the_failure_status() {
+    let mut handlers = WorklistHandlers::new(Vec::new());
+    handlers.fail = Some((0xC001, "查询失败: backend \\ down".to_owned()));
+    let handlers = std::sync::Arc::new(handlers);
+    let logger = std::sync::Arc::new(MockLogger {
+        lines: std::sync::Mutex::new(Vec::new()),
+    });
+    let (scp, cache_dir) = worklist_scp(handlers, logger);
+    let implicit = uids::IMPLICIT_VR_LITTLE_ENDIAN.to_owned();
+    let mwl = uids::MODALITY_WORKLIST_INFORMATION_MODEL_FIND;
+    let mut association = dcmnorm_dimse::association::client::ClientAssociationOptions::new()
+        .calling_ae_title("MODALITY")
+        .called_ae_title("WL-SCP")
+        .with_presentation_context(mwl, vec![implicit])
+        .read_timeout(std::time::Duration::from_secs(10))
+        .establish_with(&format!("127.0.0.1:{}", scp.local_port()))
+        .unwrap();
+    let pc = context_id(&association, mwl);
+    send_raw_find(&mut association, pc, mwl, 3, &worklist_query("CT", ""));
+    let (matches, final_response) = receive_raw_find_responses(&mut association);
+    assert!(matches.is_empty());
+    assert_eq!(response_status(&final_response), 0xC001);
+    let comment = final_response
+        .element(tags::ERROR_COMMENT)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert_eq!(comment, "????: backend ? down");
+    association.release().unwrap();
+    scp.stop();
+    fs::remove_dir_all(&cache_dir).ok();
+}
+
+/// A C-CANCEL-RQ while on_find_dataset is still running ends the request with 0xFE00 right away (the handler is
+/// still blocked), and the handler's late answer sends nothing on the association.
+#[test]
+fn scp_dataset_find_c_cancel_is_answered_while_the_handler_is_still_running() {
+    let mut handlers = WorklistHandlers::new(vec![
+        worklist_entry("A^A", "P1", "CT", "CT1", "20261114"),
+        worklist_entry("B^B", "P2", "CT", "CT1", "20261114"),
+    ]);
+    let (release_handler, gate) = std::sync::mpsc::channel();
+    handlers.gate = std::sync::Mutex::new(Some(gate));
+    let handlers = std::sync::Arc::new(handlers);
+    let logger = std::sync::Arc::new(MockLogger {
+        lines: std::sync::Mutex::new(Vec::new()),
+    });
+    let (scp, cache_dir) = worklist_scp(handlers.clone(), logger);
+    let implicit = uids::IMPLICIT_VR_LITTLE_ENDIAN.to_owned();
+    let mwl = uids::MODALITY_WORKLIST_INFORMATION_MODEL_FIND;
+    let mut association = dcmnorm_dimse::association::client::ClientAssociationOptions::new()
+        .calling_ae_title("MODALITY")
+        .called_ae_title("WL-SCP")
+        .with_presentation_context(mwl, vec![implicit])
+        .read_timeout(std::time::Duration::from_secs(5))
+        .establish_with(&format!("127.0.0.1:{}", scp.local_port()))
+        .unwrap();
+    let pc = context_id(&association, mwl);
+    send_raw_find(&mut association, pc, mwl, 5, &worklist_query("CT", ""));
+    wait_for(|| (!handlers.requests.lock().unwrap().is_empty()).then_some(()));
+    send_raw_cancel(&mut association, pc, 5);
+    // The handler is still blocked on its gate: the 0xFE00 must not wait for it.
+    let started = std::time::Instant::now();
+    let (matches, final_response) = receive_raw_find_responses(&mut association);
+    assert!(matches.is_empty(), "{matches:?}");
+    assert_eq!(response_status(&final_response), 0xFE00);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+
+    // The handler is told its request ended, so it can stop waiting on its own.
+    wait_for(|| {
+        handlers
+            .saw_ended
+            .load(std::sync::atomic::Ordering::Acquire)
+            .then_some(())
+    });
+
+    // Whatever the first call answered (two matches) is discarded; query again: exactly this query's
+    // responses arrive.
+    let _ = release_handler.send(());
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    send_raw_find(&mut association, pc, mwl, 6, &worklist_query("CT", ""));
+    let mut count = 0;
+    loop {
+        let response = receive_raw_command(&mut association);
+        assert_eq!(
+            response
+                .element(tags::MESSAGE_ID_BEING_RESPONDED_TO)
+                .unwrap()
+                .to_int::<u16>()
+                .unwrap(),
+            6
+        );
+        let status = response_status(&response);
+        if status != 0xFF00 && status != 0xFF01 {
+            assert_eq!(status, 0x0000);
+            break;
+        }
+        association.receive_data_set().unwrap();
+        count += 1;
+    }
+    assert_eq!(count, 2);
+    association.release().unwrap();
+    scp.stop();
+    fs::remove_dir_all(&cache_dir).ok();
+}
+
+/// A handler that never answers is given up on after the idle timeout: 0xC000, and the association is not held.
+#[test]
+fn scp_dataset_find_handler_that_never_answers_times_out_with_c000() {
+    let mut handlers = WorklistHandlers::new(Vec::new());
+    let (_keep_gate_closed, gate) = std::sync::mpsc::channel();
+    handlers.gate = std::sync::Mutex::new(Some(gate));
+    let handlers = std::sync::Arc::new(handlers);
+    let cache_dir = std::env::temp_dir().join(format!(
+        "dcmnorm-scp-worklist-timeout-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&cache_dir).unwrap();
+    let scp = start_scp(
+        0,
+        cache_dir.clone(),
+        handlers,
+        ScpOptions {
+            ae_title: "WL-SCP".to_owned(),
+            idle_timeout: std::time::Duration::from_millis(600),
+            dataset_find_sop_classes: vec![
+                uids::MODALITY_WORKLIST_INFORMATION_MODEL_FIND.to_owned()
+            ],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let error = super::find_scu_dataset(
+        &format!("127.0.0.1:{}", scp.local_port()),
+        &worklist_query("CT", ""),
+        super::FindInformationModel::ModalityWorklist,
+        worklist_scu_options("MODALITY"),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("0xC000"), "{error}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    scp.stop();
+    fs::remove_dir_all(&cache_dir).ok();
+}
+
+/// A zero-length bulk attribute (`{"vr":"OB"}`, what the writer emits) is an ordinary empty return key.
+#[test]
+fn find_matches_json_accepts_a_zero_length_bulk_return_key() {
+    let matches = super::find_matches_json(
+        r#"{"00100020":{"vr":"LO"},"00420011":{"vr":"OB"}}"#,
+        &[r#"{"00100020":{"vr":"LO","Value":["P1"]}}"#.to_owned()],
+        &super::FindMatchOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(matches.len(), 1);
+    let found = super::dataset_from_standard_json(&matches[0]).unwrap();
+    assert!(found.get(Tag(0x0042, 0x0011)).is_some(), "{}", matches[0]);
 }

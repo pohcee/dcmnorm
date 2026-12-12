@@ -1135,7 +1135,8 @@ impl FromStr for Tag {
                 Ok(Tag(num_g, num_e))
             }
             8 => {
-                // ggggeeee
+                // ggggeeee (a multibyte character across byte 4 is an error, not a panic)
+                ensure!(s.is_char_boundary(4), NumberSnafu);
                 let (g, e) = s.split_at(4);
                 let (num_g, _) = parse_tag_part(g)?;
                 let (num_e, _) = parse_tag_part(e)?;
@@ -1507,6 +1508,10 @@ mod tests {
 
     #[test]
     fn parse_tag() {
+        // eight bytes with a multibyte character across byte 4: an error, not a panic
+        assert_eq!("000é000".len(), 8);
+        assert!("000é000".parse::<Tag>().is_err());
+
         // without parens nor comma separator
         let tag: Tag = "00280004".parse().unwrap();
         assert_eq!(tag, Tag(0x0028, 0x0004));

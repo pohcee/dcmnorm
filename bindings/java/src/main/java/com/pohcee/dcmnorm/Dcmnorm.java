@@ -462,14 +462,18 @@ public final class Dcmnorm {
     }
 
     /**
-     * Performs a C-FIND (Study Root Query/Retrieve) against {@code destination} ("host:port").
-     * {@code query} values: an empty string is a universal-match "return key" (mirrors
-     * findscu's bare {@code -k TAG}), non-empty constrains the match (mirrors {@code -k
-     * TAG=value}); {@code QueryRetrieveLevel} defaults to {@code "STUDY"} if not given.
+     * Performs a C-FIND against {@code destination} ("host:port"). By default this is a Study Root
+     * Query/Retrieve query built from {@code query}: an empty string value is a universal-match
+     * "return key" (mirrors findscu's bare {@code -k TAG}), a non-empty one constrains the match
+     * (mirrors {@code -k TAG=value}); {@code QueryRetrieveLevel} defaults to {@code "STUDY"} if not
+     * given. With {@link FindScuOptions#identifierJson} or an {@link
+     * FindScuOptions#informationModel} other than {@code "study"} (such as {@code "worklist"}) it
+     * sends that whole Identifier instead and {@code query} is ignored.
      *
-     * @return one flat/hex-keyed DICOM JSON string per match (parse each with your own JSON
-     *     library), same shape as {@code readJson(path, new
-     *     ReadJsonOptions().format("flat").keyStyle("hex"))}
+     * @return one DICOM JSON string per match (parse each with your own JSON library): for a
+     *     Study Root query flat/hex-keyed, the same shape as {@code readJson(path, new
+     *     ReadJsonOptions().format("flat").keyStyle("hex"))}; for an Identifier query standard
+     *     DICOM JSON, sequences included
      */
     public static List<String> findScu(String destination, Map<String, String> query, FindScuOptions options)
         throws DcmnormException {
@@ -478,6 +482,32 @@ public final class Dcmnorm {
             queryJson.put(entry.getKey(), entry.getValue());
         }
         String json = nativeFindScu(destination, queryJson.build(), options.toJson(), options.getOnLog());
+        return Json.asStringList(Json.parse(json));
+    }
+
+    /** {@link #findMatches(String, List, boolean, boolean)} with person names matched
+     * case-insensitively and other text literally. */
+    public static List<String> findMatches(String identifierJson, List<String> candidates) throws DcmnormException {
+        return findMatches(identifierJson, candidates, true, false);
+    }
+
+    /**
+     * C-FIND matching for an SCP that keeps its own records (PS3.4 C.2.2.2): returns each of
+     * {@code candidates} that matches {@code identifierJson}, pruned to the keys the Identifier
+     * asked for, as standard DICOM JSON (hex keys). Handles single values, UID lists, {@code *}/
+     * {@code ?} wildcards, date/time ranges (a DA and TM key pair is one date-time range), and
+     * sequence matching. The Identifier and each candidate are standard DICOM JSON. Throws on JSON
+     * that isn't DICOM JSON, or on an invalid key (the message names it, e.g. {@code
+     * ScheduledProcedureStepSequence>ScheduledProcedureStepStartDate}) - answer that {@code 0xA900}.
+     *
+     * @param caseInsensitivePersonNames compare PN values case-insensitively
+     * @param caseInsensitiveText compare other text (LO, SH, CS, ...) case-insensitively too
+     */
+    public static List<String> findMatches(String identifierJson, List<String> candidates,
+        boolean caseInsensitivePersonNames, boolean caseInsensitiveText) throws DcmnormException {
+        String options = Json.object().put("caseInsensitivePersonNames", caseInsensitivePersonNames)
+            .put("caseInsensitiveText", caseInsensitiveText).build();
+        String json = nativeFindMatches(identifierJson, Json.encodeStringArray(candidates), options);
         return Json.asStringList(Json.parse(json));
     }
 
@@ -678,6 +708,9 @@ public final class Dcmnorm {
         throws DcmnormException;
 
     private static native String nativeFindScu(String destination, String queryJson, String optionsJson, DimseLogger onLog)
+        throws DcmnormException;
+
+    private static native String nativeFindMatches(String identifierJson, String candidatesJson, String optionsJson)
         throws DcmnormException;
 
     private static native String nativeMoveScu(String destination, String moveDestinationAe, String studyInstanceUid,

@@ -141,6 +141,11 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
 - GPU texture export (as the Node binding's): `exportFrameTexture`, `exportFrameTextureRgb`,
   `exportFrameStackTexture`, `exportFrameStackTextureRgb`, `exportVolumeTexture`. See below.
 - DICOMDIR (as the Node binding's): `buildDicomdir`, `assignFileIds`. See below.
+- C-FIND matching (as the Node binding's): `findMatches(identifierJson: string, candidatesJson:
+  string[], options?: { caseInsensitivePersonNames?: boolean; caseInsensitiveText?: boolean }):
+  string[]` returns each candidate that matches a C-FIND Identifier (PS3.4 C.2.2.2), pruned to
+  the keys it asked for. Both are standard DICOM JSON. Useful to filter a worklist or study list
+  kept in the browser the way a DICOM archive would.
 
 ## GPU texture export
 

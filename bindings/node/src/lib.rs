@@ -12,10 +12,13 @@ use dcmnorm::dicom_io::{
     build_dicomdir as dcm_build_dicomdir,
     build_spatial_registration as dcm_build_spatial_registration, build_volume as dcm_build_volume,
     compute_frame_histogram as dcm_compute_frame_histogram,
-    compute_instance_histograms as dcm_compute_instance_histograms,
+    compute_instance_histograms as dcm_compute_instance_histograms, dataset_from_standard_json,
     describe_wsi_files as dcm_describe_wsi_files, dicom_file_to_json, echo_scu as dcm_echo_scu,
-    estimate_translation as dcm_estimate_translation, find_scu as dcm_find_scu,
-    move_scu as dcm_move_scu, pack_dicom_frame_stack_texture as dcm_pack_dicom_frame_stack_texture,
+    estimate_translation as dcm_estimate_translation, find_matches_json as dcm_find_matches_json,
+    find_outcome_from_json as dcm_find_outcome_from_json,
+    find_request_json as dcm_find_request_json, find_scu as dcm_find_scu,
+    find_scu_dataset as dcm_find_scu_dataset, move_scu as dcm_move_scu,
+    pack_dicom_frame_stack_texture as dcm_pack_dicom_frame_stack_texture,
     pack_dicom_frame_texture as dcm_pack_dicom_frame_texture,
     pack_dicom_rgb_frame_stack_texture as dcm_pack_dicom_rgb_frame_stack_texture,
     pack_dicom_rgb_frame_texture as dcm_pack_dicom_rgb_frame_texture,
@@ -36,6 +39,9 @@ use dcmnorm::dicom_io::{
     DicomdirEntry as DcmDicomdirEntry, DicomdirOptions as DcmDicomdirOptions,
     DicomdirReport as DcmDicomdirReport, DimseLogger, EchoScuOptions as DcmEchoScuOptions,
     FileIdInstance as DcmFileIdInstance, FileIdLayout as DcmFileIdLayout,
+    FindInformationModel as DcmFindInformationModel, FindJsonNaming as DcmFindJsonNaming,
+    FindMatchOptions as DcmFindMatchOptions, FindOutcome as DcmFindOutcome,
+    FindRequest as DcmFindRequest, FindRequestEnded as DcmFindRequestEnded,
     FindScuOptions as DcmFindScuOptions, HistogramOptions as DcmHistogramOptions,
     Initialization as DcmInitialization, Interpolation as DcmInterpolation,
     MaskMode as DcmMaskMode, MetricChoice as DcmMetricChoice, MoveScuOptions as DcmMoveScuOptions,
@@ -1228,6 +1234,12 @@ pub struct FindScuOptions {
     pub called_ae_title: Option<String>,
     pub max_pdu_length: Option<u32>,
     pub timeout_ms: Option<u32>,
+    /// `"study"` (default), `"patient"` or `"worklist"` (Modality Worklist). Anything but `"study"`, or an
+    /// `identifierJson`, sends `identifierJson` as the whole Identifier and resolves standard DICOM JSON.
+    pub information_model: Option<String>,
+    /// The whole Identifier as standard DICOM JSON (PS3.18 F.2, hex keys), sequences included. When given,
+    /// `query` is ignored and each match resolves as standard (not flat) DICOM JSON.
+    pub identifier_json: Option<String>,
 }
 
 pub struct FindScuTask {
@@ -1243,6 +1255,16 @@ impl Task for FindScuTask {
 
     fn compute(&mut self) -> Result<Self::Output> {
         guarded(|| {
+            if let Some((identifier, information_model)) = dataset_find_target(&self.options)? {
+                let scu_options = self.scu_options();
+                return dcm_find_scu_dataset(
+                    &self.destination,
+                    &identifier,
+                    information_model,
+                    scu_options,
+                )
+                .map_err(to_napi_err);
+            }
             dcm_find_scu(
                 &self.destination,
                 &self.query,
@@ -1271,6 +1293,51 @@ impl Task for FindScuTask {
     }
 }
 
+/// `Some` when `options` ask for a dataset C-FIND (`identifierJson`, or an information model other than
+/// Study Root): the Identifier and the model.
+fn dataset_find_target(
+    options: &FindScuOptions,
+) -> Result<Option<(dcmnorm_object::InMemDicomObject, DcmFindInformationModel)>> {
+    let information_model = match options.information_model.as_deref() {
+        Some(name) => name
+            .parse::<DcmFindInformationModel>()
+            .map_err(to_napi_err)?,
+        None => DcmFindInformationModel::StudyRoot,
+    };
+    if options.identifier_json.is_none() && information_model == DcmFindInformationModel::StudyRoot
+    {
+        return Ok(None);
+    }
+    let identifier_json = options.identifier_json.as_deref().ok_or_else(|| {
+        to_napi_err(
+            "findScu: an informationModel other than \"study\" needs options.identifierJson",
+        )
+    })?;
+    let identifier = dataset_from_standard_json(identifier_json)
+        .map_err(|e| to_napi_err(format!("findScu: identifierJson: {e}")))?;
+    Ok(Some((identifier, information_model)))
+}
+
+impl FindScuTask {
+    fn scu_options(&mut self) -> DcmFindScuOptions {
+        DcmFindScuOptions {
+            calling_ae_title: self
+                .options
+                .calling_ae_title
+                .clone()
+                .unwrap_or_else(|| "DCMNORM".to_owned()),
+            called_ae_title: self.options.called_ae_title.clone(),
+            max_pdu_length: self.options.max_pdu_length.unwrap_or(16384),
+            timeout: self
+                .options
+                .timeout_ms
+                .map(|ms| Duration::from_millis(ms as u64)),
+            on_log: dimse_logger(self.on_log.take()),
+            cancel: None,
+        }
+    }
+}
+
 /// Performs a C-FIND (Study Root Query/Retrieve) against `destination` ("host:port"). `query`
 /// values: empty string is a universal-match "return key" (mirrors findscu's bare `-k TAG`),
 /// non-empty constrains the match (mirrors `-k TAG=value`); `QueryRetrieveLevel` defaults to
@@ -1279,6 +1346,11 @@ impl Task for FindScuTask {
 /// called (synchronously, no return value expected) with a debug line for each notable DIMSE
 /// event - association open/close, and each C-FIND-RQ/RSP (query values are not logged, only the
 /// tag keys queried, since the Identifier commonly carries PHI).
+///
+/// With `options.informationModel: "worklist"` (or `"patient"`) and `options.identifierJson` (the whole
+/// Identifier as standard DICOM JSON, sequences included - e.g. a Scheduled Procedure Step Sequence item with
+/// Modality and ScheduledProcedureStepStartDate), `query` is ignored and each match resolves as standard DICOM
+/// JSON with hex keys, nested sequences intact.
 #[napi]
 pub fn find_scu(
     destination: String,
@@ -1343,6 +1415,7 @@ pub fn start_find_scu(
     on_log: Option<ThreadsafeFunction<String>>,
 ) -> FindScuHandle {
     let options = options.unwrap_or_default();
+    let dataset_target = dataset_find_target(&options);
     let cancel = CancelSignal::new();
     let cancel_for_call = cancel.clone();
     let calling_ae_title = options
@@ -1356,18 +1429,20 @@ pub fn start_find_scu(
     let logger = dimse_logger(on_log);
 
     let state = ScuCallState::spawn(move || {
-        dcm_find_scu(
-            &destination,
-            &query,
-            DcmFindScuOptions {
-                calling_ae_title,
-                called_ae_title,
-                max_pdu_length,
-                timeout,
-                on_log: logger,
-                cancel: Some(cancel_for_call),
-            },
-        )
+        let scu_options = DcmFindScuOptions {
+            calling_ae_title,
+            called_ae_title,
+            max_pdu_length,
+            timeout,
+            on_log: logger,
+            cancel: Some(cancel_for_call),
+        };
+        match dataset_target.map_err(|error| error.reason.clone())? {
+            Some((identifier, information_model)) => {
+                dcm_find_scu_dataset(&destination, &identifier, information_model, scu_options)
+            }
+            None => dcm_find_scu(&destination, &query, scu_options),
+        }
         .map_err(|error| error.to_string())
     });
 
@@ -3917,13 +3992,30 @@ fn bridge_promise_result(
 ) {
     match promise_result {
         Ok(promise) => {
+            // Read the resolution as `Unknown` and check its type here: with `String` a resolution
+            // that is not a string (an object, say) fails napi's conversion before this closure
+            // runs, nothing is sent, and the connection thread would wait on `rx` until the closure
+            // is garbage-collected.
+            let raw = promise.value();
+            let promise: PromiseRaw<Unknown> = PromiseRaw::new(raw.env, raw.value);
             let tx_then = tx.clone();
-            let _ = promise.then(move |ctx: CallbackContext<String>| {
+            let derived = promise.then(move |ctx: CallbackContext<Unknown>| {
+                let outcome = match ctx.value.get_type() {
+                    // SAFETY: the value was just checked to be a string.
+                    Ok(ValueType::String) => {
+                        unsafe { ctx.value.cast::<String>() }.map_err(|error| error.to_string())
+                    }
+                    _ => Err("DIMSE server callback must resolve to a string".to_owned()),
+                };
                 if let Some(sender) = tx_then.lock().unwrap().take() {
-                    let _ = sender.send(Ok(ctx.value));
+                    let _ = sender.send(outcome);
                 }
                 Ok(())
             });
+            // The promise `then` returns is otherwise unobserved: never leave it to reject unhandled.
+            if let Ok(derived) = derived {
+                let _ = derived.catch(|_ctx: CallbackContext<Unknown>| Ok(()));
+            }
             let _ = promise.catch(move |_ctx: CallbackContext<Unknown>| {
                 if let Some(sender) = tx.lock().unwrap().take() {
                     let _ = sender.send(Err(
@@ -3963,6 +4055,37 @@ fn call_json_callback(
         .unwrap_or_else(|_| Err("DIMSE server callback was dropped before responding".to_owned()))
 }
 
+/// As [`call_json_callback`], but stops waiting once `ended` is set (the C-FIND was cancelled or given up on), even
+/// if the callback's Promise never settles, so a pending Promise can't keep this native thread blocked. A result
+/// that arrives after that is dropped with the receiver.
+fn call_json_callback_until(
+    callback: &JsonCallback,
+    payload: String,
+    ended: &DcmFindRequestEnded,
+) -> std::result::Result<String, String> {
+    let (tx, mut rx) = futures::channel::oneshot::channel();
+    let tx = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
+    callback.call_with_return_value(
+        Ok(payload),
+        ThreadsafeFunctionCallMode::NonBlocking,
+        move |result, _env| {
+            bridge_promise_result(result, tx);
+            Ok(())
+        },
+    );
+    loop {
+        match rx.try_recv() {
+            Ok(Some(result)) => return result,
+            Ok(None) => {}
+            Err(_) => return Err("DIMSE server callback was dropped before responding".to_owned()),
+        }
+        if ended.is_ended() {
+            return Err("the C-FIND ended before the callback answered".to_owned());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// As [`call_json_callback`], for the two-plain-string-argument callback (`onMove`).
 fn call_two_string_callback(
     callback: &TwoStringCallback,
@@ -3986,6 +4109,7 @@ struct NapiScpHandlers {
     on_find: JsonCallback,
     on_move: TwoStringCallback,
     on_association_complete: JsonCallback,
+    on_find_dataset: Option<JsonCallback>,
 }
 
 impl DcmScpHandlers for NapiScpHandlers {
@@ -4008,6 +4132,19 @@ impl DcmScpHandlers for NapiScpHandlers {
         let mut request = filter.clone();
         request.insert("AffectedSOPClassUID".to_owned(), sop_class_uid.to_owned());
         self.on_find(&request)
+    }
+
+    fn on_find_dataset(
+        &self,
+        request: &DcmFindRequest<'_>,
+    ) -> std::result::Result<DcmFindOutcome, String> {
+        let callback = self
+            .on_find_dataset
+            .as_ref()
+            .ok_or_else(|| "no onFindDataset callback was given".to_owned())?;
+        let request_json = dcm_find_request_json(request, DcmFindJsonNaming::CamelCase)?;
+        let response = call_json_callback_until(callback, request_json, request.ended)?;
+        dcm_find_outcome_from_json(&response, "onFindDataset")
     }
 
     fn on_move(
@@ -4066,9 +4203,9 @@ impl DicomServerHandle {
 ///
 /// - `onFind(filterJson)` - `filterJson` has whichever of StudyInstanceUID/StudyDate/
 ///   PatientName/PatientID keys the request's Identifier actually had values for, plus
-///   `AffectedSOPClassUID` (Study Root or Patient Root Query/Retrieve FIND; any other C-FIND,
-///   e.g. Modality Worklist, is answered 0x0122 "SOP class not supported" without calling
-///   `onFind`). Must resolve
+///   `AffectedSOPClassUID` (Study Root or Patient Root Query/Retrieve FIND; a C-FIND for a SOP
+///   class in `datasetFindSopClasses` goes to `onFindDataset` instead, and any other C-FIND is
+///   answered 0x0122 "SOP class not supported" without calling `onFind`). Must resolve
 ///   to a JSON array of matched-study objects (whichever of StudyInstanceUID/AccessionNumber/
 ///   PatientID/PatientName/PatientBirthDate/StudyDate/StudyTime/StudyDescription/
 ///   ModalitiesInStudy/NumberOfStudyRelatedSeries/NumberOfStudyRelatedInstances each has).
@@ -4083,10 +4220,19 @@ impl DicomServerHandle {
 /// each request/response, and release/abort - the SCP-side counterpart of `onLog` on
 /// `echoScu`/`storeScu`/`findScu`/`moveScu`.
 ///
+/// `onFindDataset(requestJson)`, if given, answers C-FIND for the SOP classes in `datasetFindSopClasses`
+/// (default: Modality Worklist, `1.2.840.10008.5.1.4.31`) with whole datasets, sequences included.
+/// `requestJson` is `{"sopClassUid","callingAeTitle","calledAeTitle","peer","identifier"}`, `identifier`
+/// being the request's Identifier as standard DICOM JSON (hex keys). It must resolve to a JSON string:
+/// `{"status":0,"matches":[...],"pendingStatus"?:65281}` (each match standard DICOM JSON, already matched
+/// and pruned - `findMatches` does both) or `{"status":49152,"errorComment":"..."}` for a failure status.
+/// A rejection, or a resolution that isn't that shape, answers 0xC000.
+///
 /// Accepts every proposed presentation context regardless of abstract syntax - this is a
 /// permissive "accept anything a real sender proposes" SCP, not a curated allow-list. A
 /// C-CANCEL-RQ during a C-FIND stops the matches and answers 0xFE00.
 #[napi]
+#[allow(clippy::too_many_arguments)]
 pub fn start_dicom_server(
     port: u32,
     cache_path: String,
@@ -4097,11 +4243,19 @@ pub fn start_dicom_server(
     on_move: TwoStringCallback,
     on_association_complete: JsonCallback,
     on_log: Option<ThreadsafeFunction<String>>,
+    on_find_dataset: Option<JsonCallback>,
+    dataset_find_sop_classes: Option<Vec<String>>,
 ) -> Result<DicomServerHandle> {
+    let dataset_find_sop_classes = match (&on_find_dataset, dataset_find_sop_classes) {
+        (None, _) => Vec::new(),
+        (Some(_), Some(classes)) => classes,
+        (Some(_), None) => vec![MODALITY_WORKLIST_FIND.to_owned()],
+    };
     let handlers: std::sync::Arc<dyn DcmScpHandlers> = std::sync::Arc::new(NapiScpHandlers {
         on_find,
         on_move,
         on_association_complete,
+        on_find_dataset,
     });
     let options = DcmScpOptions {
         ae_title,
@@ -4112,6 +4266,7 @@ pub fn start_dicom_server(
         on_log: on_log.map(|callback| {
             std::sync::Arc::new(NapiDimseLogger { callback }) as std::sync::Arc<dyn DimseLogger>
         }),
+        dataset_find_sop_classes,
         ..Default::default()
     };
 
@@ -4122,5 +4277,44 @@ pub fn start_dicom_server(
     Ok(DicomServerHandle {
         inner: std::sync::Mutex::new(Some(scp)),
         local_port,
+    })
+}
+
+/// Modality Worklist Information Model - FIND.
+const MODALITY_WORKLIST_FIND: &str = "1.2.840.10008.5.1.4.31";
+
+#[napi(object)]
+#[derive(Default)]
+pub struct FindMatchesOptions {
+    /// PN keys match case-insensitively (default true).
+    pub case_insensitive_person_names: Option<bool>,
+    /// Other text keys (LO, SH, LT, ST, UT, UC) match case-insensitively too (default false).
+    pub case_insensitive_text: Option<bool>,
+}
+
+/// C-FIND matching for an SCP that keeps its own records (PS3.4 C.2.2.2): returns each candidate that
+/// matches `identifierJson`, pruned to the keys the Identifier asked for, as standard DICOM JSON (hex
+/// keys). Handles single values, UID lists, `*`/`?` wildcards, date/time ranges (a DA and TM key pair is
+/// one date-time range), and sequence matching. Both the Identifier and the candidates are standard DICOM
+/// JSON. Throws on JSON that isn't DICOM JSON, or on an invalid key (the message names it, e.g.
+/// `ScheduledProcedureStepSequence>ScheduledProcedureStepStartDate`) - answer that `0xA900`.
+#[napi]
+pub fn find_matches(
+    identifier_json: String,
+    candidates_json: Vec<String>,
+    options: Option<FindMatchesOptions>,
+) -> Result<Vec<String>> {
+    let options = options.unwrap_or_default();
+    let defaults = DcmFindMatchOptions::default();
+    let options = DcmFindMatchOptions {
+        case_insensitive_person_names: options
+            .case_insensitive_person_names
+            .unwrap_or(defaults.case_insensitive_person_names),
+        case_insensitive_text: options
+            .case_insensitive_text
+            .unwrap_or(defaults.case_insensitive_text),
+    };
+    guarded(|| {
+        dcm_find_matches_json(&identifier_json, &candidates_json, &options).map_err(to_napi_err)
     })
 }

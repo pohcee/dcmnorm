@@ -1319,10 +1319,124 @@ pub fn find_scu(
     query: &HashMap<String, String>,
     options: FindScuOptions,
 ) -> Result<Vec<String>, DimseError> {
+    let identifier = build_identifier(query)?;
+    let mut keys: Vec<String> = query.keys().cloned().collect();
+    keys.sort_unstable();
+    run_find(
+        destination,
+        uids::STUDY_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_FIND,
+        &identifier,
+        &keys,
+        DicomJsonFormat::Flat,
+        options,
+    )
+}
+
+/// The C-FIND information model [`find_scu_dataset`] queries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FindInformationModel {
+    /// Study Root Query/Retrieve - FIND (`1.2.840.10008.5.1.4.1.2.2.1`).
+    #[default]
+    StudyRoot,
+    /// Patient Root Query/Retrieve - FIND (`1.2.840.10008.5.1.4.1.2.1.1`).
+    PatientRoot,
+    /// Modality Worklist - FIND (`1.2.840.10008.5.1.4.31`).
+    ModalityWorklist,
+}
+
+impl FindInformationModel {
+    /// The model's FIND SOP class UID.
+    pub fn sop_class_uid(self) -> &'static str {
+        match self {
+            Self::StudyRoot => uids::STUDY_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_FIND,
+            Self::PatientRoot => uids::PATIENT_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_FIND,
+            Self::ModalityWorklist => uids::MODALITY_WORKLIST_INFORMATION_MODEL_FIND,
+        }
+    }
+}
+
+impl std::str::FromStr for FindInformationModel {
+    type Err = String;
+
+    /// `study`, `patient` or `worklist` (also `mwl`), case-insensitively.
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.to_ascii_lowercase().as_str() {
+            "study" | "studyroot" | "study-root" => Ok(Self::StudyRoot),
+            "patient" | "patientroot" | "patient-root" => Ok(Self::PatientRoot),
+            "worklist" | "mwl" | "modality-worklist" => Ok(Self::ModalityWorklist),
+            _ => Err(format!(
+                "unknown C-FIND information model {value:?} (expected study, patient or worklist)"
+            )),
+        }
+    }
+}
+
+/// Performs a C-FIND with a whole Identifier data set - sequence keys allowed, as a Modality
+/// Worklist query needs (`ScheduledProcedureStepSequence` > `Modality`, ...) - against
+/// `destination` in the given information model, returning each match as standard (PS3.18 F.2)
+/// DICOM JSON with hex keys, so sequences come back intact. Nothing is added to the Identifier: a
+/// Query/Retrieve model needs its own `QueryRetrieveLevel`, and an MWL query has none.
+pub fn find_scu_dataset(
+    destination: &str,
+    identifier: &InMemDicomObject,
+    information_model: FindInformationModel,
+    options: FindScuOptions,
+) -> Result<Vec<String>, DimseError> {
+    let keys = super::find_matching::find_query_key_paths(identifier);
+    run_find(
+        destination,
+        information_model.sop_class_uid(),
+        identifier,
+        &keys,
+        DicomJsonFormat::Standard,
+        options,
+    )
+}
+
+/// Tears down a C-FIND the caller cancelled, per the requested `mode`: `Release` sends A-RELEASE-RQ
+/// and waits for A-RELEASE-RP for at most the time left before the deadline (see
+/// `release_within_deadline`); `Abort` sends A-ABORT. Either way the query's
+/// result is the `Cancelled` error, never a (partial) success.
+fn end_cancelled_find(
+    assoc: ClientAssociation<TcpStream>,
+    deadline: Option<Instant>,
+    logger: Option<&dyn DimseLogger>,
+    mode: CancelMode,
+) -> DimseError {
+    match mode {
+        CancelMode::Release => {
+            log_event(logger, || {
+                "cancelled by caller - releasing association".to_owned()
+            });
+            // The query's result is `Cancelled` whatever the release does; the deadline only
+            // bounds how long the teardown may take.
+            let _ = release_within_deadline(assoc, deadline, logger, || {
+                "association released after cancellation".to_owned()
+            });
+        }
+        CancelMode::Abort => {
+            log_event(logger, || {
+                "cancelled by caller - aborting association".to_owned()
+            });
+            let _ = assoc.abort();
+        }
+    }
+    DimseError::Cancelled(mode)
+}
+
+/// One C-FIND exchange: associate, send `identifier` under `abstract_syntax`, collect every
+/// pending match as DICOM JSON in `format` (hex keys), release. `keys` are logged (names only).
+fn run_find(
+    destination: &str,
+    abstract_syntax: &str,
+    identifier: &InMemDicomObject,
+    keys: &[String],
+    format: DicomJsonFormat,
+    options: FindScuOptions,
+) -> Result<Vec<String>, DimseError> {
     let logger = options.on_log.as_deref();
     let deadline = options.timeout.map(|timeout| Instant::now() + timeout);
     let cancel = options.cancel.as_deref();
-    let abstract_syntax = uids::STUDY_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_FIND;
 
     let mut assoc = establish(
         destination,
@@ -1341,7 +1455,6 @@ pub fn find_scu(
         .ok_or(DimseError::NoAcceptedPresentationContext)?;
     let ts = transfer_syntax(&pc.transfer_syntax)?;
 
-    let identifier = build_identifier(query)?;
     let mut identifier_data = Vec::with_capacity(128);
     identifier.write_dataset_with_ts(&mut identifier_data, ts)?;
 
@@ -1349,7 +1462,7 @@ pub fn find_scu(
         DataElement::new(
             tags::AFFECTED_SOP_CLASS_UID,
             VR::UI,
-            dicom_value!(Str, abstract_syntax),
+            dicom_value!(Str, abstract_syntax.to_owned()),
         ),
         DataElement::new(tags::COMMAND_FIELD, VR::US, dicom_value!(U16, [0x0020])),
         DataElement::new(tags::MESSAGE_ID, VR::US, dicom_value!(U16, [1])),
@@ -1364,8 +1477,6 @@ pub fn find_scu(
     // Logs query key names only, not values - an Identifier commonly carries PHI (PatientName,
     // PatientID) that a debug log shouldn't echo even at the debug tier.
     log_event(logger, || {
-        let mut keys: Vec<&str> = query.keys().map(String::as_str).collect();
-        keys.sort_unstable();
         format!(
             "sending C-FIND-RQ (message id 1); query key(s): [{}]",
             keys.join(", ")
@@ -1384,6 +1495,9 @@ pub fn find_scu(
     loop {
         let response = match poll_bounded(&mut assoc, deadline, None, cancel, receive_command) {
             Ok(response) => response,
+            Err(DimseError::Cancelled(mode)) => {
+                return Err(end_cancelled_find(assoc, deadline, logger, mode))
+            }
             Err(error) => {
                 log_event(logger, || {
                     format!("aborting association after error: {error}")
@@ -1422,6 +1536,9 @@ pub fn find_scu(
 
         let bytes = match poll_bounded(&mut assoc, deadline, None, cancel, read_pdata_to_end) {
             Ok(bytes) => bytes,
+            Err(DimseError::Cancelled(mode)) => {
+                return Err(end_cancelled_find(assoc, deadline, logger, mode))
+            }
             Err(error) => {
                 log_event(logger, || {
                     format!("aborting association after error: {error}")
@@ -1431,22 +1548,124 @@ pub fn find_scu(
             }
         };
         let matched = InMemDicomObject::read_dataset_with_ts(bytes.as_slice(), ts)?;
-        let json = write_dataset_as_dicom_json_with_options(
-            matched,
-            ts.uid(),
-            DicomJsonWriteOptions {
-                key_style: DicomJsonKeyStyle::Hex,
-                format: DicomJsonFormat::Flat,
-                ..Default::default()
-            },
-        )?;
+        let json = if format == DicomJsonFormat::Standard {
+            super::find_matching::dataset_to_standard_json(&matched).map_err(|message| {
+                DimseError::from(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    message,
+                ))
+            })?
+        } else {
+            write_dataset_as_dicom_json_with_options(
+                matched,
+                ts.uid(),
+                DicomJsonWriteOptions {
+                    key_style: DicomJsonKeyStyle::Hex,
+                    format,
+                    ..Default::default()
+                },
+            )?
+        };
         matches.push(json);
     }
 
-    release_and_log(assoc, logger, || {
-        format!("association released ({} match(es))", matches.len())
-    });
+    let count = matches.len();
+    release_within_deadline(assoc, deadline, logger, || {
+        format!("association released ({count} match(es))")
+    })?;
     Ok(matches)
+}
+
+/// Releases a C-FIND association within what is left of the query's absolute `deadline`: the
+/// A-RELEASE-RQ write and the A-RELEASE-RP read each get the remaining time as their socket
+/// timeout, so a peer that never answers the release can't hold the call past its deadline. With
+/// no deadline this is `release_and_log`. A peer that acknowledges in time, or that closes or
+/// misbehaves before the deadline, leaves the query's result as it was (logged, as
+/// `release_and_log` does). A release still unacknowledged when the deadline passes is
+/// `AbsoluteTimeout`, the same result as a query that ran out of time before its final response,
+/// since the caller asked for the whole exchange to finish by then.
+fn release_within_deadline(
+    assoc: ClientAssociation<TcpStream>,
+    deadline: Option<Instant>,
+    logger: Option<&dyn DimseLogger>,
+    on_success: impl FnOnce() -> String,
+) -> Result<(), DimseError> {
+    let Some(deadline) = deadline else {
+        release_and_log(assoc, logger, on_success);
+        return Ok(());
+    };
+    let mut assoc = assoc;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        log_event(logger, || {
+            "aborting association: no time left before the deadline to release it".to_owned()
+        });
+        let _ = assoc.abort();
+        return Err(DimseError::AbsoluteTimeout);
+    }
+    let stream = assoc.inner_stream();
+    let timeouts = stream
+        .set_read_timeout(Some(remaining))
+        .and_then(|()| stream.set_write_timeout(Some(remaining)));
+    if let Err(error) = timeouts {
+        log_event(logger, || {
+            format!("aborting association after error: {error}")
+        });
+        let _ = assoc.abort();
+        return Err(DimseError::Io(error));
+    }
+    // The socket timeouts bound each read, not the release as a whole (a peer can trickle its A-RELEASE-RP a byte
+    // at a time), so a watchdog shuts the socket down at the deadline; the release then fails and is reported as
+    // timed out.
+    let (stop_watchdog, watchdog_stop) = std::sync::mpsc::channel::<()>();
+    let watchdog = stream.try_clone().ok().and_then(|socket| {
+        std::thread::Builder::new()
+            .name("dimse-release-deadline".to_owned())
+            .spawn(move || {
+                if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                    watchdog_stop.recv_timeout(remaining)
+                {
+                    let _ = socket.shutdown(std::net::Shutdown::Both);
+                }
+            })
+            .ok()
+    });
+    let released = assoc.release();
+    drop(stop_watchdog);
+    if let Some(watchdog) = watchdog {
+        let _ = watchdog.join();
+    }
+    match released {
+        Ok(()) if Instant::now() <= deadline => {
+            log_event(logger, on_success);
+            Ok(())
+        }
+        Ok(()) => {
+            log_event(logger, || {
+                "association release acknowledged only after the deadline".to_owned()
+            });
+            Err(DimseError::AbsoluteTimeout)
+        }
+        Err(error) if Instant::now() >= deadline => {
+            log_event(logger, || {
+                format!(
+                    "association release not acknowledged before the deadline: {}",
+                    DimseError::from(error)
+                )
+            });
+            Err(DimseError::AbsoluteTimeout)
+        }
+        Err(error) => {
+            log_event(logger, || {
+                format!(
+                    "association release failed (peer did not send a clean A-RELEASE-RP), but the \
+                     operation's own result was already determined and is not affected by this: {}",
+                    DimseError::from(error)
+                )
+            });
+            Ok(())
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -63,6 +63,19 @@ pub trait ScpHandlers: Send + Sync {
         self.on_find(filter)
     }
 
+    /// A C-FIND whose Affected SOP Class UID is in [`ScpOptions::dataset_find_sop_classes`] (for example Modality
+    /// Worklist, `1.2.840.10008.5.1.4.31`): the whole Identifier, sequences and return keys included, plus who asked.
+    /// Answer with [`FindOutcome::Matches`] (each match a full data set, written as one Pending response) or
+    /// [`FindOutcome::Failed`]. An `Err` is answered 0xC000 and logged. The default refuses (0xC000), so an
+    /// implementation that lists no dataset SOP classes never needs it.
+    ///
+    /// It runs on a thread of its own while the connection keeps watching the association: a C-CANCEL-RQ that
+    /// arrives meanwhile ends the request with 0xFE00 at once, and a call that takes longer than
+    /// [`ScpOptions::idle_timeout`] is answered 0xC000. Either way its eventual answer is discarded.
+    fn on_find_dataset(&self, _request: &FindRequest<'_>) -> Result<FindOutcome, String> {
+        Err("dataset C-FIND not supported".to_owned())
+    }
+
     /// Returns `Ok(true)` if the move was successfully queued - mirrors a "fire and forget"
     /// C-MOVE that delegates the actual transfer elsewhere and only reports whether it was
     /// accepted for processing, not whether the transfer itself later succeeds.
@@ -73,6 +86,162 @@ pub trait ScpHandlers: Send + Sync {
     /// directory name) to the on-disk paths of every instance stored for it during this
     /// association.
     fn on_association_complete(&self, stored_instances_by_study: &HashMap<String, Vec<String>>);
+}
+
+/// Tells a [`ScpHandlers::on_find_dataset`] call that its C-FIND has ended without waiting for it: the requestor
+/// cancelled it, or the SCP gave up on the handler after the idle timeout, or the association went away. Whatever
+/// the handler answers after that is discarded, so a handler that waits on something else (a Promise, a network
+/// call) can stop waiting.
+#[derive(Debug, Clone, Default)]
+pub struct FindRequestEnded(Arc<std::sync::atomic::AtomicBool>);
+
+impl FindRequestEnded {
+    /// Whether the C-FIND has ended without the handler's answer.
+    pub fn is_ended(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn mark(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// What [`ScpHandlers::on_find_dataset`] is given for one C-FIND-RQ.
+#[derive(Debug)]
+pub struct FindRequest<'a> {
+    /// Affected SOP Class UID of the C-FIND-RQ (one of [`ScpOptions::dataset_find_sop_classes`]).
+    pub sop_class_uid: &'a str,
+    /// The requestor's AE title, from its A-ASSOCIATE-RQ.
+    pub calling_ae_title: &'a str,
+    /// This SCP's AE title ([`ScpOptions::ae_title`]).
+    pub called_ae_title: &'a str,
+    /// The requestor's address, `ip:port`.
+    pub peer: &'a str,
+    /// The whole Identifier as received: matching keys with values, return keys empty, sequences included.
+    pub identifier: &'a InMemDicomObject,
+    /// Set once the C-FIND has ended without waiting for this call's answer (see [`FindRequestEnded`]).
+    pub ended: &'a FindRequestEnded,
+}
+
+/// How [`ScpHandlers::on_find_dataset`] answers a C-FIND.
+#[derive(Debug, Clone)]
+pub enum FindOutcome {
+    /// Each match is sent as one Pending response with `pending_status` (0xFF00, or 0xFF01 when some optional keys
+    /// were not supported, PS3.4 C.4.1.1.4), then a final Success (0x0000) - or 0xFE00 if the requestor sent a
+    /// C-CANCEL-RQ meanwhile. A match without a SpecificCharacterSet is sent with `ISO_IR 192`; one that fails to
+    /// encode is logged and skipped.
+    Matches {
+        matches: Vec<InMemDicomObject>,
+        pending_status: u16,
+    },
+    /// A final status without matches (0xA700 out of resources, 0xA900 identifier does not match SOP class, 0xC000
+    /// unable to process, ...), with an optional Error Comment (0000,0902), cut to 64 characters.
+    Failed {
+        status: u16,
+        error_comment: Option<String>,
+    },
+}
+
+/// Key names for [`find_request_json`]: the bindings hand the request to their callback with their own
+/// language's conventions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindJsonNaming {
+    /// `sopClassUid`, `callingAeTitle`, `calledAeTitle`, `pendingStatus`, `errorComment` (Node, Java).
+    CamelCase,
+    /// `sop_class_uid`, `calling_ae_title`, `called_ae_title`, `pending_status`, `error_comment` (Python).
+    SnakeCase,
+}
+
+/// A [`FindRequest`] as a JSON object for a binding's callback: the SOP class, both AE titles, the peer and
+/// `identifier`, the request's Identifier as standard DICOM JSON (hex keys, sequences included).
+pub fn find_request_json(
+    request: &FindRequest<'_>,
+    naming: FindJsonNaming,
+) -> Result<String, String> {
+    let identifier = super::find_matching::dataset_to_standard_json(request.identifier)?;
+    let identifier: serde_json::Value =
+        serde_json::from_str(&identifier).map_err(|e| e.to_string())?;
+    let (sop_class, calling, called) = match naming {
+        FindJsonNaming::CamelCase => ("sopClassUid", "callingAeTitle", "calledAeTitle"),
+        FindJsonNaming::SnakeCase => ("sop_class_uid", "calling_ae_title", "called_ae_title"),
+    };
+    let mut object = serde_json::Map::new();
+    object.insert(sop_class.to_owned(), request.sop_class_uid.into());
+    object.insert(calling.to_owned(), request.calling_ae_title.into());
+    object.insert(called.to_owned(), request.called_ae_title.into());
+    object.insert("peer".to_owned(), request.peer.into());
+    object.insert("identifier".to_owned(), identifier);
+    serde_json::to_string(&serde_json::Value::Object(object)).map_err(|e| e.to_string())
+}
+
+/// Parses a binding callback's answer to a dataset C-FIND into a [`FindOutcome`]:
+/// `{"status":0,"matches":[...],"pendingStatus"?:65281}` (each match standard DICOM JSON, already matched and
+/// pruned) or `{"status":49152,"errorComment"?:"..."}` for a failure status; Python's `pending_status` and
+/// `error_comment` are read too. `status` and, for status 0, `matches` are required, so an empty object is an
+/// error and never a successful empty answer. Error messages start with `callback_name`.
+pub fn find_outcome_from_json(response: &str, callback_name: &str) -> Result<FindOutcome, String> {
+    let outcome: serde_json::Value = serde_json::from_str(response)
+        .map_err(|e| format!("{callback_name} must resolve to a JSON object string: {e}"))?;
+    let outcome = outcome
+        .as_object()
+        .ok_or_else(|| format!("{callback_name} must resolve to a JSON object string"))?;
+    let field = |camel: &str, snake: &str| {
+        outcome
+            .get(camel)
+            .filter(|value| !value.is_null())
+            .or_else(|| outcome.get(snake).filter(|value| !value.is_null()))
+    };
+    let status_field = |camel: &str, snake: &str| -> Result<Option<u16>, String> {
+        match field(camel, snake) {
+            None => Ok(None),
+            Some(value) => value
+                .as_u64()
+                .and_then(|v| u16::try_from(v).ok())
+                .map(Some)
+                .ok_or_else(|| format!("{callback_name}: {camel} must be a 16-bit status number")),
+        }
+    };
+    let status = status_field("status", "status")?
+        .ok_or_else(|| format!("{callback_name}: the result must have a numeric status"))?;
+    if status != 0 {
+        return Ok(FindOutcome::Failed {
+            status,
+            error_comment: field("errorComment", "error_comment")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned),
+        });
+    }
+    let pending_status = status_field("pendingStatus", "pending_status")?;
+    let matches = match field("matches", "matches") {
+        None => {
+            return Err(format!(
+                "{callback_name}: a status 0 result must have a matches array (empty for none)"
+            ))
+        }
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                super::find_matching::dataset_from_standard_json(&item.to_string())
+                    .map_err(|e| format!("{callback_name} match {index}: {e}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return Err(format!("{callback_name}: matches must be an array")),
+    };
+    Ok(FindOutcome::Matches {
+        matches,
+        pending_status: pending_status.unwrap_or(0xFF00),
+    })
+}
+
+impl FindOutcome {
+    /// Matches sent with 0xFF00.
+    pub fn matches(matches: Vec<InMemDicomObject>) -> Self {
+        Self::Matches {
+            matches,
+            pending_status: 0xFF00,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -99,6 +268,11 @@ pub struct ScpOptions {
     /// calling the handler: the association itself still accepts every abstract syntax, so a modality that proposes
     /// MWL alongside Storage can still C-STORE. Default: Study Root and Patient Root Query/Retrieve FIND.
     pub find_sop_classes: Vec<String>,
+    /// C-FIND SOP classes answered through [`ScpHandlers::on_find_dataset`] with the whole Identifier (sequences,
+    /// return keys, the calling AE) and full data sets as matches - for information models whose keys and answers
+    /// don't fit the flat study search, such as Modality Worklist (`1.2.840.10008.5.1.4.31`). Takes precedence over
+    /// [`Self::find_sop_classes`] for a UID in both. Default: empty.
+    pub dataset_find_sop_classes: Vec<String>,
     /// Optional target transfer syntax UID for on-the-fly streaming transcode while receiving
     /// C-STORE instances to disk (for example `1.2.840.10008.1.2.4.201` to store incoming
     /// uncompressed or JPEG Lossless images directly as HTJ2K without writing the raw file first).
@@ -121,6 +295,7 @@ impl Default for ScpOptions {
                 uids::STUDY_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_FIND.to_owned(),
                 uids::PATIENT_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_FIND.to_owned(),
             ],
+            dataset_find_sop_classes: Vec::new(),
             storage_transfer_syntax: None,
         }
     }
@@ -224,7 +399,7 @@ pub fn start_scp(
         let cache_path = cache_path.clone();
         let options = options.clone();
         std::thread::spawn(move || {
-            handle_association(stream, &cache_path, handlers.as_ref(), &options);
+            handle_association(stream, &cache_path, &handlers, &options);
         });
     });
 
@@ -238,7 +413,7 @@ pub fn start_scp(
 fn handle_association(
     stream: TcpStream,
     cache_path: &Path,
-    handlers: &dyn ScpHandlers,
+    handlers: &Arc<dyn ScpHandlers>,
     options: &ScpOptions,
 ) {
     let logger = options.on_log.as_deref();
@@ -383,7 +558,8 @@ fn handle_association(
                         &command,
                         negotiated_ts,
                         handlers,
-                        &options.find_sop_classes,
+                        options,
+                        &peer,
                         &mut deferred,
                         logger,
                     ),
@@ -392,7 +568,7 @@ fn handle_association(
                         pc_id,
                         &command,
                         negotiated_ts,
-                        handlers,
+                        handlers.as_ref(),
                         logger,
                     ),
                     // C-CANCEL-RQ with no C-FIND in progress (it arrived after the final response): nothing to cancel,
@@ -500,21 +676,17 @@ fn send_command(
         .map_err(|_| ())
 }
 
+/// Sends a data set as one or more P-DATA-TF PDUs, each within the peer's negotiated maximum PDU
+/// length (a C-FIND match with long sequences can exceed it).
 fn send_data(
     association: &mut ServerAssociation<TcpStream>,
     pc_id: u8,
     data: Vec<u8>,
 ) -> Result<(), ()> {
-    association
-        .send(&Pdu::PData {
-            data: vec![PDataValue {
-                presentation_context_id: pc_id,
-                value_type: PDataValueType::Data,
-                is_last: true,
-                data,
-            }],
-        })
-        .map_err(|_| ())
+    use std::io::Write as _;
+    let mut writer = association.send_pdata(pc_id);
+    writer.write_all(&data).map_err(|_| ())?;
+    writer.finish().map_err(|_| ())
 }
 
 /// The data set that follows the request command just received, reassembled from however many PDVs/PDUs the sender used.
@@ -1044,6 +1216,28 @@ fn unsupported_find_error_comment(sop_class_uid: &str) -> String {
     comment
 }
 
+/// 0xFF00 / 0xFF01: a match follows (PS3.4 C.4.1.1.4).
+fn is_find_pending(status: u16) -> bool {
+    status == 0xFF00 || status == 0xFF01
+}
+
+/// An Error Comment (0000,0902) is LO: at most 64 characters, and the command set has no
+/// SpecificCharacterSet, so only the default repertoire (printable ASCII, no backslash) can be
+/// encoded; anything else becomes `?` so the status it accompanies is still sent.
+fn error_comment_lo(comment: &str) -> String {
+    comment
+        .chars()
+        .take(64)
+        .map(|c| {
+            if (c.is_ascii_graphic() && c != '\\') || c == ' ' {
+                c
+            } else {
+                '?'
+            }
+        })
+        .collect()
+}
+
 fn find_response_command(
     sop_class_uid: &str,
     message_id: u16,
@@ -1066,7 +1260,14 @@ fn find_response_command(
         DataElement::new(
             tags::COMMAND_DATA_SET_TYPE,
             VR::US,
-            dicom_value!(U16, [if status == 0xFF00 { 0x0001 } else { 0x0101 }]),
+            dicom_value!(
+                U16,
+                [if is_find_pending(status) {
+                    0x0001
+                } else {
+                    0x0101
+                }]
+            ),
         ),
         DataElement::new(tags::STATUS, VR::US, dicom_value!(U16, [status])),
     ];
@@ -1159,11 +1360,13 @@ fn handle_find(
     pc_id: u8,
     command: &InMemDicomObject,
     negotiated_ts: &TransferSyntax,
-    handlers: &dyn ScpHandlers,
-    find_sop_classes: &[String],
+    handlers: &Arc<dyn ScpHandlers>,
+    options: &ScpOptions,
+    peer: &str,
     deferred: &mut Option<Incoming>,
     logger: Option<&dyn DimseLogger>,
 ) -> Result<(), ()> {
+    let find_sop_classes = &options.find_sop_classes;
     let message_id = command_u16(command, tags::MESSAGE_ID);
     let affected_sop_class_uid =
         command_str(command, tags::AFFECTED_SOP_CLASS_UID).unwrap_or_default();
@@ -1172,6 +1375,34 @@ fn handle_find(
     let identifier =
         InMemDicomObject::read_dataset_with_ts(identifier_bytes.as_slice(), negotiated_ts)
             .map_err(|_| ())?;
+
+    if options
+        .dataset_find_sop_classes
+        .iter()
+        .any(|sop_class| sop_class == &affected_sop_class_uid)
+    {
+        let calling_ae_title = association.peer_ae_title().trim().to_owned();
+        let ended = FindRequestEnded::default();
+        let request = FindRequest {
+            sop_class_uid: &affected_sop_class_uid,
+            calling_ae_title: &calling_ae_title,
+            called_ae_title: &options.ae_title,
+            peer,
+            identifier: &identifier,
+            ended: &ended,
+        };
+        return handle_find_dataset(
+            association,
+            pc_id,
+            message_id,
+            negotiated_ts,
+            handlers,
+            &request,
+            options.idle_timeout,
+            deferred,
+            logger,
+        );
+    }
 
     // Only study-level searches go to the handler: answering a Modality Worklist (or any other) C-FIND as a study search
     // would hand archived studies to a device that asked for something else (an MWL query without PatientName/PatientID
@@ -1294,6 +1525,313 @@ fn handle_find(
         association,
         pc_id,
         &find_response_command(&affected_sop_class_uid, message_id, final_status, None),
+    )
+}
+
+/// How long [`wait_for_find_dataset`] waits between checks for a C-CANCEL-RQ.
+const HANDLER_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// At most this many [`ScpHandlers::on_find_dataset`] calls run at once in the process. A call keeps its slot until
+/// the handler actually returns, also after the request was cancelled or timed out, so a handler that blocks can't
+/// pile up threads (a requestor could otherwise cancel and repeat a C-FIND against it indefinitely). A C-FIND that
+/// finds every slot taken is answered 0xA700 (out of resources) without calling the handler.
+const MAX_FIND_DATASET_WORKERS: usize = 64;
+
+static FIND_DATASET_WORKERS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// One of a fixed number of worker slots (see [`MAX_FIND_DATASET_WORKERS`]), given back when dropped.
+struct WorkerSlot(&'static std::sync::atomic::AtomicUsize);
+
+impl WorkerSlot {
+    fn acquire(running: &'static std::sync::atomic::AtomicUsize, max: usize) -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        running
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < max).then_some(count + 1)
+            })
+            .ok()
+            .map(|_| Self(running))
+    }
+}
+
+impl Drop for WorkerSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+#[cfg(test)]
+mod worker_slot_tests {
+    use super::WorkerSlot;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn slots_are_bounded_and_given_back_when_dropped() {
+        static RUNNING: AtomicUsize = AtomicUsize::new(0);
+        let first = WorkerSlot::acquire(&RUNNING, 2).expect("first slot");
+        let second = WorkerSlot::acquire(&RUNNING, 2).expect("second slot");
+        assert!(
+            WorkerSlot::acquire(&RUNNING, 2).is_none(),
+            "a third is refused"
+        );
+        drop(first);
+        let third = WorkerSlot::acquire(&RUNNING, 2).expect("a dropped slot is given back");
+        drop(second);
+        drop(third);
+        assert_eq!(RUNNING.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn a_slot_moved_into_a_panicking_thread_is_given_back() {
+        static RUNNING: AtomicUsize = AtomicUsize::new(0);
+        let slot = WorkerSlot::acquire(&RUNNING, 1).expect("slot");
+        let worker = std::thread::spawn(move || {
+            let _slot = slot;
+            panic!("handler panicked");
+        });
+        assert!(worker.join().is_err());
+        assert_eq!(RUNNING.load(Ordering::Acquire), 0);
+    }
+}
+
+enum HandlerWait {
+    Answered(Result<FindOutcome, String>),
+    /// Every [`MAX_FIND_DATASET_WORKERS`] slot is held by a handler that hasn't returned yet.
+    Busy,
+    /// A C-CANCEL-RQ for this request arrived first (it has been consumed).
+    Cancelled,
+    /// The handler took longer than the association's idle timeout.
+    TimedOut,
+}
+
+/// Runs [`ScpHandlers::on_find_dataset`] on its own thread while this connection thread keeps
+/// watching the association, so a C-CANCEL-RQ is honoured (and a handler that never answers is
+/// given up on after `timeout`) instead of the connection being held for as long as the handler
+/// takes. An answer that arrives after that is dropped: it can no longer send anything for the
+/// finished request. A handler that panics answers as an `Err`.
+fn wait_for_find_dataset(
+    association: &mut ServerAssociation<TcpStream>,
+    handlers: &Arc<dyn ScpHandlers>,
+    request: &FindRequest<'_>,
+    message_id: u16,
+    timeout: Duration,
+    deferred: &mut Option<Incoming>,
+    logger: Option<&dyn DimseLogger>,
+) -> Result<HandlerWait, ()> {
+    let Some(slot) = WorkerSlot::acquire(&FIND_DATASET_WORKERS, MAX_FIND_DATASET_WORKERS) else {
+        return Ok(HandlerWait::Busy);
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker_handlers = Arc::clone(handlers);
+    let sop_class_uid = request.sop_class_uid.to_owned();
+    let calling_ae_title = request.calling_ae_title.to_owned();
+    let called_ae_title = request.called_ae_title.to_owned();
+    let peer = request.peer.to_owned();
+    let identifier = request.identifier.clone();
+    let ended = request.ended.clone();
+    let spawned = std::thread::Builder::new()
+        .name("dicom-scp-find".to_owned())
+        .spawn(move || {
+            let request = FindRequest {
+                sop_class_uid: &sop_class_uid,
+                calling_ae_title: &calling_ae_title,
+                called_ae_title: &called_ae_title,
+                peer: &peer,
+                identifier: &identifier,
+                ended: &ended,
+            };
+            let answer = worker_handlers.on_find_dataset(&request);
+            // Given back once the handler has returned, not when the request ended.
+            drop(slot);
+            let _ = tx.send(answer);
+        });
+    if spawned.is_err() {
+        return Ok(HandlerWait::Answered(Err(
+            "could not start the on_find_dataset thread".to_owned(),
+        )));
+    }
+    // Every way out but the handler's own answer ends the request without it.
+    struct MarkEndedUnlessAnswered<'a>(&'a FindRequestEnded, bool);
+    impl Drop for MarkEndedUnlessAnswered<'_> {
+        fn drop(&mut self) {
+            if !self.1 {
+                self.0.mark();
+            }
+        }
+    }
+    let mut ended_guard = MarkEndedUnlessAnswered(request.ended, false);
+    let started = std::time::Instant::now();
+    loop {
+        match rx.recv_timeout(HANDLER_POLL_INTERVAL) {
+            Ok(answer) => {
+                ended_guard.1 = true;
+                return Ok(HandlerWait::Answered(answer));
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Ok(HandlerWait::Answered(Err(
+                    "on_find_dataset panicked".to_owned()
+                )))
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if find_cancel_requested(association, message_id, deferred, logger)? {
+            return Ok(HandlerWait::Cancelled);
+        }
+        if started.elapsed() >= timeout {
+            return Ok(HandlerWait::TimedOut);
+        }
+    }
+}
+
+/// The C-FIND path for [`ScpOptions::dataset_find_sop_classes`]: the handler gets the whole Identifier and answers
+/// with full data sets.
+#[allow(clippy::too_many_arguments)]
+fn handle_find_dataset(
+    association: &mut ServerAssociation<TcpStream>,
+    pc_id: u8,
+    message_id: u16,
+    negotiated_ts: &TransferSyntax,
+    handlers: &Arc<dyn ScpHandlers>,
+    request: &FindRequest<'_>,
+    handler_timeout: Duration,
+    deferred: &mut Option<Incoming>,
+    logger: Option<&dyn DimseLogger>,
+) -> Result<(), ()> {
+    let sop_class_uid = request.sop_class_uid;
+    // Key names only (sequence attributes as `Sequence>Keyword`), never values: an Identifier carries PHI.
+    log_event(logger, || {
+        format!(
+            "received C-FIND-RQ (message id {message_id}); query key(s): [{}]; SOP class {sop_class_uid}; calling AE {:?}",
+            super::find_matching::find_query_key_paths(request.identifier).join(", "),
+            request.calling_ae_title
+        )
+    });
+
+    let mut match_count = 0usize;
+    let mut cancelled = false;
+    let answer = match wait_for_find_dataset(
+        association,
+        handlers,
+        request,
+        message_id,
+        handler_timeout,
+        deferred,
+        logger,
+    )? {
+        HandlerWait::Answered(answer) => answer,
+        HandlerWait::Cancelled => {
+            log_event(logger, || {
+                "C-FIND cancelled while on_find_dataset was running; its answer will be discarded"
+                    .to_owned()
+            });
+            cancelled = true;
+            Ok(FindOutcome::Matches {
+                matches: Vec::new(),
+                pending_status: 0xFF00,
+            })
+        }
+        HandlerWait::Busy => {
+            log_event(logger, || {
+                format!(
+                    "C-FIND refused: {MAX_FIND_DATASET_WORKERS} on_find_dataset calls are still running"
+                )
+            });
+            Ok(FindOutcome::Failed {
+                status: 0xA700,
+                error_comment: Some("too many C-FIND requests are in progress".to_owned()),
+            })
+        }
+        HandlerWait::TimedOut => {
+            log_event(logger, || {
+                format!("C-FIND on_find_dataset did not answer within {handler_timeout:?}")
+            });
+            Ok(FindOutcome::Failed {
+                status: 0xC000,
+                error_comment: Some("the C-FIND provider did not answer in time".to_owned()),
+            })
+        }
+    };
+    let (final_status, error_comment) = match answer {
+        Ok(FindOutcome::Matches {
+            matches,
+            pending_status,
+        }) => {
+            let pending_status = if is_find_pending(pending_status) {
+                pending_status
+            } else {
+                0xFF00
+            };
+            let mut unencodable = false;
+            for mut found in matches {
+                if find_cancel_requested(association, message_id, deferred, logger)? {
+                    cancelled = true;
+                    break;
+                }
+                // As on the study path: without a SpecificCharacterSet the default repertoire is ASCII, and a
+                // non-ASCII name would fail to encode.
+                if found.get(tags::SPECIFIC_CHARACTER_SET).is_none() {
+                    found.put(DataElement::new(
+                        tags::SPECIFIC_CHARACTER_SET,
+                        VR::CS,
+                        dicom_value!(Str, "ISO_IR 192"),
+                    ));
+                }
+                let mut match_bytes = Vec::new();
+                if let Err(error) = found.write_dataset_with_ts(&mut match_bytes, negotiated_ts) {
+                    // Not skipped: a final Success would tell the requestor it has every match.
+                    log_event(logger, || {
+                        format!("C-FIND match could not be encoded; ending the query with 0xC000: {error}")
+                    });
+                    unencodable = true;
+                    break;
+                }
+                send_command(
+                    association,
+                    pc_id,
+                    &find_response_command(sop_class_uid, message_id, pending_status, None),
+                )?;
+                send_data(association, pc_id, match_bytes)?;
+                match_count += 1;
+            }
+            if unencodable {
+                (0xC000u16, Some("a match could not be encoded".to_owned()))
+            } else if cancelled || find_cancel_requested(association, message_id, deferred, logger)?
+            {
+                (0xFE00u16, None)
+            } else {
+                (0x0000u16, None)
+            }
+        }
+        Ok(FindOutcome::Failed {
+            status,
+            error_comment,
+        }) => {
+            // A handler must not report a pending or success status as a failure: that would leave the requestor
+            // waiting for a data set or reading a failure as success.
+            let status = if is_find_pending(status) || status == 0x0000 {
+                0xC000
+            } else {
+                status
+            };
+            (status, error_comment.as_deref().map(error_comment_lo))
+        }
+        Err(error) => {
+            eprintln!("[dicom-scp] C-FIND on_find_dataset handler failed: {error}");
+            log_event(logger, || {
+                format!("C-FIND on_find_dataset handler failed: {error}")
+            });
+            (0xC000u16, None)
+        }
+    };
+
+    log_event(logger, || {
+        format!("sending C-FIND-RSP: {match_count} match(es), final status=0x{final_status:04X}")
+    });
+    send_command(
+        association,
+        pc_id,
+        &find_response_command(sop_class_uid, message_id, final_status, error_comment),
     )
 }
 

@@ -17,9 +17,10 @@ use dcmnorm::dicom_io::{
     RenderOutputFormat, RenderPipelineOptions, SlabProjection, Volume,
 };
 use dcmnorm::dicom_io::{
-    describe_wsi, plane_params_for_region, render_volume as dcm_render_volume,
-    render_volume_pixels, render_wsi, resolve_volume_render_params, Region, VolumeRenderOptions,
-    WsiLevelInfo, WsiRenderOptions, WsiRenderOutput, DEFAULT_WSI_MAX_OUTPUT_PIXELS,
+    describe_wsi, find_matches_json, plane_params_for_region, render_volume as dcm_render_volume,
+    render_volume_pixels, render_wsi, resolve_volume_render_params, FindMatchOptions, Region,
+    VolumeRenderOptions, WsiLevelInfo, WsiRenderOptions, WsiRenderOutput,
+    DEFAULT_WSI_MAX_OUTPUT_PIXELS,
 };
 use dcmnorm_core::Tag;
 use dcmnorm_dictionary::tags;
@@ -52,6 +53,13 @@ export interface WriteJsonOptions {
    * references emitted by readJson() in its default 'uri' bulkData mode.
    */
   bulkDataSource?: Uint8Array;
+}
+
+export interface FindMatchesOptions {
+  /** PN keys match case-insensitively (default true). */
+  caseInsensitivePersonNames?: boolean;
+  /** Other text keys (LO, SH, LT, ST, UT, UC) match case-insensitively too (default false). */
+  caseInsensitiveText?: boolean;
 }
 
 export interface EditTagsOptions {
@@ -366,6 +374,9 @@ extern "C" {
     #[wasm_bindgen(typescript_type = "EditTagsOptions | undefined")]
     pub type JsEditTagsOptions;
 
+    #[wasm_bindgen(typescript_type = "FindMatchesOptions | undefined")]
+    pub type JsFindMatchesOptions;
+
     #[wasm_bindgen(typescript_type = "RenderFrameOptions | undefined")]
     pub type JsRenderFrameOptions;
 
@@ -466,6 +477,13 @@ struct ReadJsonOptionsInput {
     format: Option<String>,
     key_style: Option<String>,
     bulk_data: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FindMatchesOptionsInput {
+    case_insensitive_person_names: Option<bool>,
+    case_insensitive_text: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -1708,6 +1726,29 @@ pub fn read_tags(bytes: &[u8], tags_input: Vec<String>) -> Result<String, JsErro
         },
     )
     .map_err(to_js_err)
+}
+
+/// C-FIND matching (PS3.4 C.2.2.2), the Node binding's `findMatches`: returns each candidate that
+/// matches `identifierJson`, pruned to the keys the Identifier asked for, as standard DICOM JSON
+/// (hex keys). Both the Identifier and the candidates are standard DICOM JSON. Throws on JSON that
+/// isn't DICOM JSON, or on an invalid key (the message names it).
+#[wasm_bindgen(js_name = findMatches)]
+pub fn find_matches(
+    identifier_json: &str,
+    candidates_json: Vec<String>,
+    options: Option<JsFindMatchesOptions>,
+) -> Result<Vec<String>, JsError> {
+    let opts: FindMatchesOptionsInput = parse_optional(options.map(JsValue::from))?;
+    let defaults = FindMatchOptions::default();
+    let options = FindMatchOptions {
+        case_insensitive_person_names: opts
+            .case_insensitive_person_names
+            .unwrap_or(defaults.case_insensitive_person_names),
+        case_insensitive_text: opts
+            .case_insensitive_text
+            .unwrap_or(defaults.case_insensitive_text),
+    };
+    find_matches_json(identifier_json, &candidates_json, &options).map_err(to_js_err)
 }
 
 /// Reads the full DICOM dataset as JSON. Defaults to `format: 'flat'`,
