@@ -1,8 +1,10 @@
 "use strict";
 // A StudySource that stands in for a host's remote one (SafeBridge's RemoteStudySource, which it registers with
 // SBStudySource.register("remote", factory) from its own repo). It has a remote source's capabilities and never
-// `textureFirst`, so the viewer takes the capability-gated remote paths with it: lossy render first, then the lossless
-// texture; MPR painted by studies.mprReformat first; Save Movie; warming.
+// `textureFirst`, so the viewer takes the capability-gated remote paths with it. test/seam.test.js drives two of them:
+// lossy-first (a pane asks studies.render before studies.imageTexture) and MPR painted by studies.mprReformat (with
+// mprVolumeTexture left out). `movie` is answered here but no test drives Save Movie. `warm` is a host-provided capability
+// with no viewer-side consumer (the host brings its own warmer); it is answered here only to fill out the capability list.
 //
 // It answers from a WasmStudySource underneath (`inner`, the local files): every action the inner source has is passed
 // through; studies.mprReformat (which a WasmSource has not) is answered with a render of the series' middle image, and

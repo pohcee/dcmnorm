@@ -29,8 +29,8 @@
  *
  * Capabilities (SB_SOURCE_CAPABILITIES): metadata, render, imageTexture, imageStackTexture, mprVolumeTexture,
  * mprReformat, pdf, histogram, movie, register, warm, and `server` (an API-backed feature of a host). A remote source has
- * the remote ones; the viewer keeps their capability-gated paths (lossy render first, studies.mprReformat, Save Movie,
- * warming), so a host's remote source plugs straight in. Callers check a capability at a feature's entry point (hide the UI
+ * the remote ones; the viewer keeps their capability-gated paths (lossy render first, studies.mprReformat, Save Movie),
+ * so a host's remote source plugs straight in. `warm`: no viewer consumer — a host that sets it brings its own warmer. Callers check a capability at a feature's entry point (hide the UI
  * or skip the call), never scattered through its code.
  * SB_LOCAL_ONLY_CAPABILITIES are what a remote source never has: `textureFirst` (#1535, the WasmSource: the files are
  * here, so a pane draws the stored image from its texture first and only - no lossy render, no lossy prefetch;
