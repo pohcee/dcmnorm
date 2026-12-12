@@ -2,6 +2,8 @@ use std::collections::HashMap;
 
 mod dataset;
 mod dicomdir;
+mod registration;
+pub use registration::{write_spatial_registration_impl, WrittenRegistration};
 mod texture;
 
 use dcmnorm::dicom_io::{

@@ -21,6 +21,7 @@ import init, {
   transcode,
   version,
   writeJson,
+  writeSpatialRegistration,
 } from "../pkg/dcmnorm_wasm.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -476,6 +477,50 @@ async function main() {
     assert.strictEqual(json["00100010"].Value[0].Alphabetic, "CompressedSamples^MR1");
     const inline = JSON.parse(datasetToJson(mrDoc, { bulkData: "inline", bulkDataSource: callbackSource(mrBytes) }));
     assert.ok(typeof inline["7FE00010"].InlineBinary === "string");
+  }
+
+  // Spatial Registration: built from a spec (UIDs supplied), returned as standard DICOM JSON.
+  {
+    const ct = "1.2.840.10008.5.1.4.1.1.2";
+    const regSpec = {
+      sopInstanceUid: "2.25.7001",
+      seriesInstanceUid: "2.25.7002",
+      matrix: [1, 0, 0, 12.5, 0, 1, 0, -3.25, 0, 0, 1, 7, 0, 0, 0, 1],
+      registrationType: "manual",
+      fixed: { frameOfReferenceUid: "2.25.1111", studyInstanceUid: "2.25.3001", seriesInstanceUid: "2.25.5001",
+        instances: [{ sopClassUid: ct, sopInstanceUid: "2.25.5001001" }] },
+      moving: { frameOfReferenceUid: "2.25.2222", studyInstanceUid: "2.25.3001", seriesInstanceUid: "2.25.6001",
+        instances: [{ sopClassUid: ct, sopInstanceUid: "2.25.6001001" }] },
+      patient: { patientName: "SYNTHETIC^PATIENT", patientId: "SYN-REG-W" },
+    };
+    const written = writeSpatialRegistration(JSON.stringify(regSpec));
+    assert.deepStrictEqual(Object.keys(written).sort(), ["dataset", "seriesInstanceUid", "sopInstanceUid"]);
+    assert.strictEqual(written.sopInstanceUid, "2.25.7001");
+    assert.strictEqual(written.seriesInstanceUid, "2.25.7002");
+    const regBytes = writeJson(written.dataset, { format: "standard" });
+    const regJson = JSON.parse(readJson(regBytes, { format: "standard", keyStyle: "hex" }));
+    assert.strictEqual(regJson["00080016"].Value[0], "1.2.840.10008.5.1.4.1.1.66.1");
+    assert.strictEqual(regJson["00080060"].Value[0], "REG");
+    assert.match(regJson["00080023"].Value[0], /^\d{8}$/);
+    const today = new Date().toISOString().slice(0, 10).replaceAll("-", "");
+    assert.ok(Math.abs(Number(regJson["00080023"].Value[0]) - Number(today)) <= 1, "ContentDate is today (UTC)");
+    assert.ok(!Object.keys(regJson).some((k) => parseInt(k.slice(0, 4), 16) % 2 === 1), "no private elements");
+    const sameFrame = structuredClone(regSpec);
+    sameFrame.moving.frameOfReferenceUid = sameFrame.fixed.frameOfReferenceUid;
+    assert.throws(() => writeSpatialRegistration(JSON.stringify(sameFrame)), (e) => e instanceof Error && /already registered/.test(e.message));
+    const noUid = structuredClone(regSpec);
+    delete noUid.sopInstanceUid;
+    assert.throws(() => writeSpatialRegistration(JSON.stringify(noUid)), /sopInstanceUid is required here \(no UID generator\)/);
+    assert.throws(() => writeSpatialRegistration(JSON.stringify(regSpec), new TextEncoder().encode("not dicom")), /copyFrom/);
+    // copyFrom: patient and study attributes from an instance of the fixed study.
+    const usJson = JSON.parse(readJson(usBytes, { format: "standard", keyStyle: "hex" }));
+    const copied = structuredClone(regSpec);
+    delete copied.patient;
+    copied.fixed.studyInstanceUid = usJson["0020000D"].Value[0];
+    const fromUs = JSON.parse(writeSpatialRegistration(JSON.stringify(copied), usBytes).dataset);
+    assert.deepStrictEqual(fromUs["00080020"].Value, ["19000101"]);
+    assert.deepStrictEqual(fromUs["00100040"].Value, ["M"]);
+    assert.strictEqual(fromUs["0020000D"].Value[0], usJson["0020000D"].Value[0]);
   }
 
   console.log(

@@ -14,8 +14,9 @@ use super::io::{read_dicom_bytes, read_dicom_file, write_dicom_bytes};
 use super::json::{read_dicom_json_full, write_dicom_json_with_options};
 use super::registration::{mat_inverse, mat_mul, rigid_about, transform_point};
 use super::spatial_registration::{
-    build_spatial_registration, format_ds, read_spatial_registration,
-    validate_spatial_registration, SpatialRegistrationError, SPATIAL_REGISTRATION_SOP_CLASS_UID,
+    build_spatial_registration, build_spatial_registration_in, format_ds,
+    read_spatial_registration, validate_spatial_registration, RegistrationBuildEnv,
+    SpatialRegistrationError, SPATIAL_REGISTRATION_SOP_CLASS_UID,
 };
 use super::test_support::{remove_stack, write_synthetic_stack, SyntheticStack};
 use super::types::{DicomJsonFormat, DicomJsonKeyStyle, DicomJsonWriteOptions};
@@ -600,4 +601,148 @@ fn a_registration_result_written_as_reg_maps_points_identically() {
         );
     }
     assert!(mat_inverse(&stored).is_some());
+}
+
+// ---------------------------------------------------------------------------------------------
+// build_spatial_registration_in: the clock and the UIDs come from the caller (the wasm32 path).
+// ---------------------------------------------------------------------------------------------
+
+fn fixed_env(date: &str, time: &str) -> RegistrationBuildEnv<'static> {
+    RegistrationBuildEnv {
+        date: date.to_owned(),
+        time: time.to_owned(),
+        new_uid: None,
+    }
+}
+
+fn spec_with_uids() -> Json {
+    let mut s = spec();
+    s["sopInstanceUid"] = json!("2.25.7001");
+    s["seriesInstanceUid"] = json!("2.25.7002");
+    s
+}
+
+fn text(object: &DefaultDicomObject, tag: Tag) -> String {
+    object
+        .element(tag)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .trim_end_matches(['\0', ' '])
+        .to_owned()
+}
+
+#[test]
+fn build_in_uses_given_clock_and_uids() {
+    let object =
+        build_spatial_registration_in(&spec_with_uids(), None, &fixed_env("20261212", "101500"))
+            .unwrap();
+    assert_eq!(text(&object, tags::INSTANCE_CREATION_DATE), "20261212");
+    assert_eq!(text(&object, tags::INSTANCE_CREATION_TIME), "101500");
+    assert_eq!(text(&object, tags::CONTENT_DATE), "20261212");
+    assert_eq!(text(&object, tags::CONTENT_TIME), "101500");
+    assert_eq!(text(&object, tags::SERIES_DATE), "20261212");
+    assert_eq!(text(&object, tags::SOP_INSTANCE_UID), "2.25.7001");
+    assert_eq!(text(&object, tags::SERIES_INSTANCE_UID), "2.25.7002");
+    assert_eq!(
+        object
+            .meta()
+            .media_storage_sop_instance_uid()
+            .trim_end_matches('\0'),
+        "2.25.7001"
+    );
+    assert!(validate_spatial_registration(&object).is_empty());
+    // A clock that cannot be the system's: the env, never SystemTime, supplies DA/TM.
+    let object =
+        build_spatial_registration_in(&spec_with_uids(), None, &fixed_env("19991231", "235959"))
+            .unwrap();
+    assert_eq!(text(&object, tags::CONTENT_DATE), "19991231");
+    assert_eq!(text(&object, tags::CONTENT_TIME), "235959");
+    assert_eq!(text(&object, tags::INSTANCE_CREATION_TIME), "235959");
+}
+
+#[test]
+fn build_in_without_uid_generator_requires_uids() {
+    let env = fixed_env("20261212", "101500");
+    let mut no_sop = spec_with_uids();
+    no_sop.as_object_mut().unwrap().remove("sopInstanceUid");
+    match build_spatial_registration_in(&no_sop, None, &env) {
+        Err(SpatialRegistrationError::InvalidSpec(message)) => assert_eq!(
+            message,
+            "sopInstanceUid is required here (no UID generator)"
+        ),
+        other => panic!("expected InvalidSpec, got {other:?}"),
+    }
+    let mut no_series = spec_with_uids();
+    no_series["seriesInstanceUid"] = json!("  ");
+    match build_spatial_registration_in(&no_series, None, &env) {
+        Err(SpatialRegistrationError::InvalidSpec(message)) => assert_eq!(
+            message,
+            "seriesInstanceUid is required here (no UID generator)"
+        ),
+        other => panic!("expected InvalidSpec, got {other:?}"),
+    }
+    // A generator fills both in.
+    let counter = std::cell::Cell::new(0);
+    let next = || {
+        counter.set(counter.get() + 1);
+        format!("2.25.900{}", counter.get())
+    };
+    let generated = RegistrationBuildEnv {
+        date: "20261212".into(),
+        time: "101500".into(),
+        new_uid: Some(&next),
+    };
+    let mut neither = spec();
+    neither["seriesInstanceUid"] = json!("");
+    let object = build_spatial_registration_in(&neither, None, &generated).unwrap();
+    assert_eq!(text(&object, tags::SOP_INSTANCE_UID), "2.25.9001");
+    assert_eq!(text(&object, tags::SERIES_INSTANCE_UID), "2.25.9002");
+}
+
+#[test]
+fn build_in_rejects_bad_clock() {
+    for (date, time) in [
+        ("2026-12-12", "101500"),
+        ("2026121", "101500"),
+        ("202612120", "101500"),
+        ("2026121x", "101500"),
+        ("", "101500"),
+        ("20261212", "10:15:00"),
+        ("20261212", "1015"),
+        ("20261212", "101500.123"),
+        ("20261212", ""),
+    ] {
+        assert!(
+            matches!(
+                build_spatial_registration_in(&spec_with_uids(), None, &fixed_env(date, time)),
+                Err(SpatialRegistrationError::InvalidSpec(_))
+            ),
+            "date {date:?} time {time:?} should be rejected"
+        );
+    }
+}
+
+#[test]
+fn build_matches_build_in() {
+    let strip = |mut json: Json| {
+        let object = json.as_object_mut().unwrap();
+        for key in [
+            "sopInstanceUid",
+            "seriesInstanceUid",
+            "contentDate",
+            "contentTime",
+        ] {
+            assert!(object.remove(key).is_some(), "{key} missing");
+        }
+        json
+    };
+    let system = build_spatial_registration(&spec(), None).unwrap();
+    let injected =
+        build_spatial_registration_in(&spec_with_uids(), None, &fixed_env("20000101", "000000"))
+            .unwrap();
+    assert_eq!(
+        strip(read_spatial_registration(&system).unwrap()),
+        strip(read_spatial_registration(&injected).unwrap())
+    );
 }

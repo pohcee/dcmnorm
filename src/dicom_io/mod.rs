@@ -31,7 +31,6 @@ mod render;
 mod scp;
 #[cfg(not(target_arch = "wasm32"))]
 mod secondary_capture;
-#[cfg(not(target_arch = "wasm32"))]
 mod spatial_registration;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod spatial_registration_tests;
@@ -126,10 +125,12 @@ pub use scp::{start_scp, DicomScp, ScpError, ScpHandlers, ScpOptions};
 #[cfg(not(target_arch = "wasm32"))]
 pub use secondary_capture::{write_reformatted_dicom_slice, SecondaryCaptureError, SliceGeometry};
 #[cfg(not(target_arch = "wasm32"))]
+pub use spatial_registration::build_spatial_registration;
 pub use spatial_registration::{
-    build_spatial_registration, format_ds, is_spatial_registration_sop_class,
-    read_spatial_registration, validate_spatial_registration, SpatialRegistrationError,
-    DEFORMABLE_SPATIAL_REGISTRATION_SOP_CLASS_UID, SPATIAL_REGISTRATION_SOP_CLASS_UID,
+    build_spatial_registration_in, format_ds, is_spatial_registration_sop_class,
+    read_spatial_registration, validate_spatial_registration, RegistrationBuildEnv,
+    SpatialRegistrationError, DEFORMABLE_SPATIAL_REGISTRATION_SOP_CLASS_UID,
+    SPATIAL_REGISTRATION_SOP_CLASS_UID,
 };
 pub use texture_export::{
     pack_dicom_frame_stack_texture, pack_dicom_frame_texture, pack_dicom_rgb_frame_stack_texture,
