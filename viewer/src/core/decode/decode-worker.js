@@ -14,13 +14,21 @@
 //   frame         {file, frameIndex, span: [offset, length] | null, pixel | null, values, window?, output, icc,
 //                 targetMaxDim?, pixelDataOffset, wholeReadMaxBytes?, color? (no-span hint)}
 //                                                                      -> FrameResult (see frameOp below)
-//   stackTexture  {sources: [{file, frameIndices?}], color, window, compression} -> {texture, dataBytes}
-//                 (whole-file reads: only for a stack with a layer the frame op can't give as stored values)
-//   volumeTexture {files, targetMaxDim?, window, compression}          -> {texture, dataBytes}  (whole-file reads)
+//   volumePlan    {files: [{id, readable, pixelDataOffset: number | null}], wholeReadMaxBytes?}
+//                                                                      -> VolumePlan (dcmnorm-wasm planVolume), wholeRead?,
+//                                                                         wholeReads? (each file's header bytes only;
+//                                                                         pixelDataOffset null: that file read whole,
+//                                                                         bounded by wholeReadMaxBytes)
+//   stackPack     {samples (transferred), layers: StoredLayers, contentKind? ("framestack"), window?}
+//                                                                      -> {texture, dataBytes}  (mixed-rescale layers)
+//   volumeFinish  {samples (transferred), plan, layers, targetMaxDim?, window?} -> {texture, dataBytes}
+//                 (deshear and/or downsample: dcmnorm-wasm finishVolume)
 //   render        {file, frameIndex, span: [offset, length] | null, pixel | null, pixelDataOffset, options,
 //                 wholeReadMaxBytes?}                                  -> {mimeType, width, height, dataBytes, wholeRead?}
 //                 (with a span: the frame as its own 1-frame object, frame 0 of it; without: the file read whole,
 //                 bounded by wholeReadMaxBytes)
+// Every op's result may carry wholeRead: true (a file was read whole; volumePlan also says how many, wholeReads); the
+// page sums them into stats.wholeReads.
 //   dispose       {}  (no answer) frees what the handler holds in wasm memory (its FrameDecoders). Nothing sends it today:
 //                 the pool's terminate() drops the module worker's whole wasm heap, and the in-process worker disposes its
 //                 handler on terminate(). It is kept for a host that ends a worker's work without terminating it.
@@ -39,11 +47,8 @@ export const DCMNORM_WASM_MODULE = "../../../app/vendor/dcmnorm-wasm/dcmnorm_was
 // dcmnorm's RGB decode refusing a frame that isn't colour (render-server study-service.js GRAYSCALE_IN_COLOR_PATH_RE).
 export const GRAYSCALE_IN_COLOR_PATH_RE = /unsupported SamplesPerPixel value for rendering: 1\b/;
 // dcmnorm's volume errors that are for good (render-server study-service.js PERMANENT_VOLUME_ERROR_RE): VOLUME_UNSUPPORTED.
-const PERMANENT_VOLUME_ERROR_RE = /^(no files given to build a volume|not enough slices to build a volume|missing or unparseable .* MPR requires full slice geometry|inconsistent slice geometry|slices in this series do not all share the same Rows\/Columns|unsupported PhotometricInterpretation for volume building)/i;
+export const PERMANENT_VOLUME_ERROR_RE = /^(no files given to build a volume|not enough slices to build a volume|missing or unparseable .* MPR requires full slice geometry|inconsistent slice geometry|slices in this series do not all share the same Rows\/Columns|unsupported PhotometricInterpretation for volume building)/i;
 
-// The whole-file stack export: a multi-frame file's bytes stay in its worker (the pool sends those jobs to one worker).
-const FILE_CACHE_MAX_BYTES = 512 * 1024 * 1024;
-const FILE_CACHE_FILE_MAX_BYTES = 256 * 1024 * 1024;
 // FrameDecoders kept per worker, keyed by their pixel facts; the oldest is freed past this many.
 export const FRAME_DECODER_CACHE_MAX = 32;
 
@@ -69,8 +74,6 @@ export function toTextureResponse(exported) {
  */
 export function createDecodeHandler(env) {
   const { wasm } = env;
-  const cache = new Map(); // file id -> bytes (multi-frame files of the whole-file stack export), oldest first
-  let cachedBytes = 0;
   // env.decodeJpeg(codestream, {width, height}) -> {rgba, route}: the browser's JPEG decoder (browser-jpeg.js) where
   // this scope has one; null sends every frame to wasm.
   const decodeJpeg = "decodeJpeg" in env ? env.decodeJpeg : browserJpegAvailable() ? decodeJpegRgba : null;
@@ -103,26 +106,6 @@ export function createDecodeHandler(env) {
     return decoder;
   }
 
-  function wholeBytes(file) {
-    const hit = cache.get(file.id);
-    if (hit) {
-      cache.delete(file.id);
-      cache.set(file.id, hit);
-      return hit;
-    }
-    const bytes = env.readWhole(file.readable);
-    if ((file.frames || 1) > 1 && bytes.length <= FILE_CACHE_FILE_MAX_BYTES) {
-      cache.set(file.id, bytes);
-      cachedBytes += bytes.length;
-      for (const [id, old] of cache) {
-        if (cachedBytes <= FILE_CACHE_MAX_BYTES) break;
-        cache.delete(id);
-        cachedBytes -= old.length;
-      }
-    }
-    return bytes;
-  }
-
   // The texture export of one frame of `source` (a frame's own 1-frame object, or a file's counted source).
   function exportFrame({ source, frameIndex, color, targetMaxDim, window, compression }) {
     const gray = () => wasm.exportFrameTexture(source, { frameIndex, ...(targetMaxDim != null ? { targetMaxDim } : {}), compression, ...window });
@@ -141,6 +124,12 @@ export function createDecodeHandler(env) {
     const result = toTextureResponse(exported);
     return { result, transfer: transferOf(result.dataBytes) };
   };
+  // A volume error dcmnorm throws for good: VOLUME_UNSUPPORTED.
+  const volumeError = (error) => {
+    if (error && !error.code && PERMANENT_VOLUME_ERROR_RE.test(String(error.message || ""))) error.code = "VOLUME_UNSUPPORTED";
+    return error;
+  };
+  const windowOpts = (window) => (window && Number.isFinite(window.windowCenter) && Number.isFinite(window.windowWidth) ? { windowCenter: window.windowCenter, windowWidth: window.windowWidth } : {});
 
   // dcmnorm's "bad frame span" (code bad_span, from decodeInto or singleFrameObject): the page re-indexes once.
   const spanInvalid = (error) => (error && error.code === "bad_span" ? coded("FRAME_SPAN_INVALID", error.message) : error);
@@ -279,32 +268,45 @@ export function createDecodeHandler(env) {
     version() {
       return { result: { wasmVersion: wasm.version() } };
     },
-    stackTexture(msg) {
-      const sources = msg.sources.map((s) => ({ source: wholeBytes(s.file), ...(s.frameIndices ? { frameIndices: s.frameIndices } : {}) }));
-      try {
-        return textureResult(
-          msg.color
-            ? wasm.exportFrameStackTextureRgb(sources, { compression: msg.compression })
-            : wasm.exportFrameStackTexture(sources, { compression: msg.compression, ...msg.window })
-        );
-      } catch (error) {
-        if (msg.color && GRAYSCALE_IN_COLOR_PATH_RE.test(String((error && error.message) || ""))) {
-          throw coded("FRAME_STACK_MIXED", `Frame stack classified as color has a frame that decodes as grayscale (${error.message}) - cannot build a shared RGB frame-stack texture`);
+    // A volume's slice order and geometry from each file's compact header (the bytes before Pixel Data); a file with no
+    // frame index (pixelDataOffset null) is read whole for it, bounded by wholeReadMaxBytes.
+    volumePlan(msg) {
+      const limit = wholeReadLimit(msg);
+      let wholeReads = 0;
+      const headers = (msg.files || []).map((file) => {
+        const offset = file.pixelDataOffset;
+        const source = env.syncSource(file.readable);
+        if (Number.isFinite(offset) && offset > 0) {
+          const header = source.read(0, offset);
+          if (header.length !== offset) throw coded("FRAME_SPAN_INVALID", `bad header: ${header.length} of ${offset} bytes (the file is shorter)`);
+          return header;
         }
-        throw error;
+        if (source.size > limit) throw coded("LOCAL_FILE_TOO_LARGE", `a ${source.size}-byte file is too large to open here (limit ${limit} bytes)`);
+        wholeReads += 1;
+        return env.readWhole(file.readable);
+      });
+      let plan;
+      try {
+        plan = wasm.planVolume(headers);
+      } catch (error) {
+        throw volumeError(error);
+      }
+      return { result: wholeReads ? { ...plan, wholeRead: true, wholeReads } : plan };
+    },
+    // Stored layers with their own rescale, as one texture (packStoredLayers: the export's quantization).
+    stackPack(msg) {
+      try {
+        return textureResult(wasm.packStoredLayers(msg.samples, msg.layers, { contentKind: msg.contentKind || "framestack", ...windowOpts(msg.window) }));
+      } catch (error) {
+        throw volumeError(error);
       }
     },
-    volumeTexture(msg) {
-      const files = msg.files.map((file) => env.readWhole(file.readable));
-      const startedAt = Date.now();
+    // A volume that needs a deshear and/or a downsample, from its stored layers in plan order (finishVolume).
+    volumeFinish(msg) {
       try {
-        const exported = wasm.exportVolumeTexture(files, { ...(msg.targetMaxDim != null ? { targetMaxDim: msg.targetMaxDim } : {}), compression: msg.compression, ...msg.window });
-        const out = textureResult(exported);
-        out.result.volumeBuildMs = Date.now() - startedAt;
-        return out;
+        return textureResult(wasm.finishVolume(msg.samples, msg.plan, msg.layers, { ...(msg.targetMaxDim != null ? { targetMaxDim: msg.targetMaxDim } : {}), ...windowOpts(msg.window) }));
       } catch (error) {
-        if (error && !error.code && PERMANENT_VOLUME_ERROR_RE.test(String(error.message || ""))) error.code = "VOLUME_UNSUPPORTED";
-        throw error;
+        throw volumeError(error);
       }
     },
     // The classic tier's render of one frame: with a span, that frame as its own 1-frame object (only the header and the
@@ -337,9 +339,6 @@ export function createDecodeHandler(env) {
   };
 
   return {
-    get cachedBytes() {
-      return cachedBytes;
-    },
     get frameDecoders() {
       return decoders.size;
     },
@@ -347,8 +346,6 @@ export function createDecodeHandler(env) {
     dispose() {
       for (const decoder of decoders.values()) freeDecoder(decoder);
       decoders.clear();
-      cache.clear();
-      cachedBytes = 0;
     },
     async handle(op, msg) {
       const fn = ops[op];
@@ -389,9 +386,9 @@ export function createInProcessWorker(handler) {
 
 // ---- the module worker ----------------------------------------------------------------------------------------------
 
-// Every WorkerReadable a job names: header items, a file, a stack's sources' files, a volume's files.
+// Every WorkerReadable a job names: header items, a file, a volume plan's files.
 function readablesOf(msg) {
-  const files = [...(msg.items || []), ...(msg.file ? [msg.file] : []), ...(msg.files || []), ...((msg.sources || []).map((s) => s.file))];
+  const files = [...(msg.items || []), ...(msg.file ? [msg.file] : []), ...(msg.files || [])];
   return files.filter((f) => f && f.readable);
 }
 

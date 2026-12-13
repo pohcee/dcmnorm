@@ -53,6 +53,9 @@ mod types;
 mod volume;
 #[cfg(not(target_arch = "wasm32"))]
 mod volume_export;
+mod volume_frames;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod volume_frames_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod volume_geometry_tests;
 mod volume_render;
@@ -164,6 +167,10 @@ pub use volume::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use volume_export::{generate_uid, write_nifti, write_nrrd, VolumeExportError, VolumeGeometry};
+pub use volume_frames::{
+    finish_volume, pack_stored_layers, plan_volume_from_headers_bytes, StoredLayers,
+    VolumeFramePlan,
+};
 pub use volume_render::{
     orbit_basis, parse_on_off, render_volume, render_volume_pixels, render_volume_values,
     resolve_turntable_volume_render_params, resolve_volume_render_params,

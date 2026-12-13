@@ -46,6 +46,9 @@ pub enum TextureExportError {
         expected: (u32, u32),
         found: (u32, u32),
     },
+    /// Building the volume failed (`volume_frames::finish_volume`'s deshear): the volume error's
+    /// own message.
+    Volume(super::volume::VolumeError),
 }
 
 impl fmt::Display for TextureExportError {
@@ -64,6 +67,7 @@ impl fmt::Display for TextureExportError {
                  ({}x{} expected, found {}x{})",
                 expected.0, expected.1, found.0, found.1
             ),
+            Self::Volume(error) => write!(formatter, "{error}"),
         }
     }
 }
@@ -73,6 +77,7 @@ impl Error for TextureExportError {
         match self {
             Self::Io(error) => Some(error),
             Self::Render(error) => Some(error),
+            Self::Volume(error) => Some(error),
             _ => None,
         }
     }
@@ -287,13 +292,41 @@ pub fn quantize_samples(raw: &[f32]) -> (Vec<u8>, SampleFormat, f64, f64, bool) 
 /// `extend_from_slice` encode made this the bulk of a large volume's export time (a 1,200-slice
 /// 512x512 CT, 315M samples: ~2.4 s single-threaded).
 #[derive(Clone, Copy, Debug)]
-struct SampleStats {
-    min: f64,
-    max: f64,
-    all_integral: bool,
+pub(crate) struct SampleStats {
+    pub(crate) min: f64,
+    pub(crate) max: f64,
+    pub(crate) all_integral: bool,
 }
 
-const PAR_CHUNK_SAMPLES: usize = 1 << 16;
+impl SampleStats {
+    pub(crate) fn empty() -> Self {
+        SampleStats {
+            min: f64::INFINITY,
+            max: f64::NEG_INFINITY,
+            all_integral: true,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn push(&mut self, sample: f32) {
+        let value = sample as f64;
+        self.min = self.min.min(value);
+        self.max = self.max.max(value);
+        if self.all_integral && (value - value.round()).abs() > 1e-4 {
+            self.all_integral = false;
+        }
+    }
+
+    pub(crate) fn combine(a: SampleStats, b: SampleStats) -> SampleStats {
+        SampleStats {
+            min: a.min.min(b.min),
+            max: a.max.max(b.max),
+            all_integral: a.all_integral && b.all_integral,
+        }
+    }
+}
+
+pub(crate) const PAR_CHUNK_SAMPLES: usize = 1 << 16;
 
 fn sample_stats(raw: &[f32]) -> SampleStats {
     sample_stats_parts(&[raw])
@@ -303,28 +336,15 @@ fn sample_stats(raw: &[f32]) -> SampleStats {
 /// concatenating them first.
 #[allow(clippy::let_and_return)] // one `let` per target
 fn sample_stats_parts(parts: &[&[f32]]) -> SampleStats {
-    let identity = || SampleStats {
-        min: f64::INFINITY,
-        max: f64::NEG_INFINITY,
-        all_integral: true,
-    };
+    let identity = SampleStats::empty;
     let chunk_stats = |chunk: &[f32]| {
         let mut stats = identity();
         for &sample in chunk {
-            let value = sample as f64;
-            stats.min = stats.min.min(value);
-            stats.max = stats.max.max(value);
-            if stats.all_integral && (value - value.round()).abs() > 1e-4 {
-                stats.all_integral = false;
-            }
+            stats.push(sample);
         }
         stats
     };
-    let combine = |a: SampleStats, b: SampleStats| SampleStats {
-        min: a.min.min(b.min),
-        max: a.max.max(b.max),
-        all_integral: a.all_integral && b.all_integral,
-    };
+    let combine = SampleStats::combine;
     // min/max/and are exact and order-independent, so the serial wasm pass gives the same result.
     #[cfg(not(target_arch = "wasm32"))]
     let stats = parts
@@ -383,40 +403,78 @@ fn quantize_parts_with_stats(
     if parts.iter().all(|part| part.is_empty()) {
         return (Vec::new(), SampleFormat::Int16, 1.0, 0.0, true);
     }
-    let SampleStats {
-        min,
-        max,
-        all_integral,
-    } = *stats;
+    let rule = QuantizeRule::for_stats(stats);
+    let bytes = encode_u16_le_parts(parts, |sample| rule.encode(sample));
+    let (format, slope, intercept, lossless) = rule.output();
+    (bytes, format, slope, intercept, lossless)
+}
 
-    if all_integral && min >= 0.0 && max <= u16::MAX as f64 {
-        let bytes = encode_u16_le_parts(parts, |sample| (sample.round() as u16).to_le_bytes());
-        return (bytes, SampleFormat::Uint16, 1.0, 0.0, true);
+/// The one quantization rule every grey texture uses (see `quantize_samples` for the four
+/// encodings), picked from a buffer's stats; `encode` then maps each physical sample to its
+/// two little-endian bytes. Shared by the f32 exports and `volume_frames`' stored-value packer.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum QuantizeRule {
+    /// Integers in `0..=65535`: `uint16`, identity rescale.
+    Uint16,
+    /// Integers in the `i16` range: `int16`, identity rescale.
+    Int16,
+    /// Integers whose span fits 16 bits: `value - intercept` as `uint16`, slope 1.
+    OffsetUint16 { intercept: f64 },
+    /// Anything else: bounded-error `uint16` spanning `[min, max]` (not lossless).
+    Scaled { slope: f64, intercept: f64 },
+}
+
+impl QuantizeRule {
+    pub(crate) fn for_stats(stats: &SampleStats) -> Self {
+        let SampleStats {
+            min,
+            max,
+            all_integral,
+        } = *stats;
+        if all_integral && min >= 0.0 && max <= u16::MAX as f64 {
+            return Self::Uint16;
+        }
+        if all_integral && min >= i16::MIN as f64 && max <= i16::MAX as f64 {
+            return Self::Int16;
+        }
+        if all_integral && max - min <= u16::MAX as f64 {
+            return Self::OffsetUint16 {
+                intercept: min.round(),
+            };
+        }
+        let range = (max - min).max(1e-6);
+        Self::Scaled {
+            slope: range / 65535.0,
+            intercept: min,
+        }
     }
 
-    if all_integral && min >= i16::MIN as f64 && max <= i16::MAX as f64 {
-        let bytes = encode_u16_le_parts(parts, |sample| (sample.round() as i16).to_le_bytes());
-        return (bytes, SampleFormat::Int16, 1.0, 0.0, true);
+    #[inline]
+    pub(crate) fn encode(self, sample: f32) -> [u8; 2] {
+        match self {
+            Self::Uint16 => (sample.round() as u16).to_le_bytes(),
+            Self::Int16 => (sample.round() as i16).to_le_bytes(),
+            Self::OffsetUint16 { intercept } => {
+                ((sample as f64 - intercept).round() as u16).to_le_bytes()
+            }
+            Self::Scaled { slope, intercept } => {
+                let scaled = ((sample as f64 - intercept) / slope)
+                    .round()
+                    .clamp(0.0, 65535.0);
+                (scaled as u16).to_le_bytes()
+            }
+        }
     }
 
-    if all_integral && max - min <= u16::MAX as f64 {
-        let intercept = min.round();
-        let bytes = encode_u16_le_parts(parts, |sample| {
-            ((sample as f64 - intercept).round() as u16).to_le_bytes()
-        });
-        return (bytes, SampleFormat::Uint16, 1.0, intercept, true);
+    /// `(format, rescale_slope, rescale_intercept, lossless)`.
+    pub(crate) fn output(self) -> (SampleFormat, f64, f64, bool) {
+        match self {
+            Self::Uint16 => (SampleFormat::Uint16, 1.0, 0.0, true),
+            Self::Int16 => (SampleFormat::Int16, 1.0, 0.0, true),
+            Self::OffsetUint16 { intercept } => (SampleFormat::Uint16, 1.0, intercept, true),
+            Self::Scaled { slope, intercept } => (SampleFormat::Uint16, slope, intercept, false),
+        }
     }
-
-    let range = (max - min).max(1e-6);
-    let slope = range / 65535.0;
-    let intercept = min;
-    let bytes = encode_u16_le_parts(parts, |sample| {
-        let scaled = ((sample as f64 - intercept) / slope)
-            .round()
-            .clamp(0.0, 65535.0);
-        (scaled as u16).to_le_bytes()
-    });
-    (bytes, SampleFormat::Uint16, slope, intercept, false)
 }
 
 /// Falls back to a min/max-spanning window (`center = (min+max)/2`, `width = max(max-min, 1)`)
@@ -425,7 +483,7 @@ fn quantize_parts_with_stats(
 /// an instance has neither a caller override nor its own `WindowCenter`/`WindowWidth` tags.
 /// Without this, `default_window_center`/`width` stay `None` and the GPU shader's own hardcoded
 /// default (`center=0, width=1`) clips nearly all real (non-zero-centered) pixel data to white.
-fn window_from_stats(stats: &SampleStats) -> (f64, f64) {
+pub(crate) fn window_from_stats(stats: &SampleStats) -> (f64, f64) {
     let SampleStats { min, max, .. } = *stats;
     if !min.is_finite() || !max.is_finite() {
         return (0.0, 1.0);
@@ -433,7 +491,7 @@ fn window_from_stats(stats: &SampleStats) -> (f64, f64) {
     ((min + max) / 2.0, (max - min).max(1.0))
 }
 
-fn apply_compression(
+pub(crate) fn apply_compression(
     quantized: Vec<u8>,
     compression: TextureCompression,
 ) -> Result<(Vec<u8>, u64), TextureExportError> {

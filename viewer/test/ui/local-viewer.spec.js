@@ -36,6 +36,8 @@ test.beforeAll(async () => {
   write("both", F.makeViewerFixtures(wasm));
   write("alpha", F.makeViewerFixtures(wasm, { patient: "A" }));
   write("nodicom", [{ path: "README.TXT", bytes: Buffer.from("not DICOM") }, { path: "notes/a.txt", bytes: Buffer.from("nor this") }]);
+  // One Enhanced CT-like multi-frame, 64 frames of 128x128 in HTJ2K (~0.7 MB): over a 64 KiB whole-read ceiling.
+  write("enhanced", [F.enhancedVolume(wasm, { frames: 64, rows: 128, cols: 128, ts: "1.2.840.10008.1.2.4.201" })]);
 });
 
 test.afterAll(() => {
@@ -475,6 +477,49 @@ test.describe("local viewer", () => {
     })).toEqual([0, null]);
     expectOnlySelf(requests);
   });
+  // The volume is built frame by frame (volumePlan from the header, one frame job per slice): no file is read whole, so
+  // a file over the host's whole-read ceiling still opens in MPR.
+  test("a multi-frame volume larger than the whole-read ceiling opens in MPR", async ({ page, context }) => {
+    await page.addInitScript(() => {
+      window.DV_AUTOSTART = false;
+    });
+    const requests = await openLocal(page, context);
+    await page.evaluate(() => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.id = "host-input";
+      input.multiple = true;
+      input.webkitdirectory = true;
+      input.hidden = true;
+      document.body.appendChild(input);
+    });
+    await page.locator("#host-input").setInputFiles(folder("enhanced"));
+    expect(fs.statSync(path.join(folder("enhanced"), "ENHANCED/I1")).size).toBeGreaterThan(65536);
+    await page.evaluate(async () => {
+      const files = Array.from(document.getElementById("host-input").files);
+      window.__hostSession = await window.DcmnormViewer.start({ provider: new window.DVProviders.FileListProvider(files), wholeReadMaxBytes: 65536 });
+      await window.__hostSession.opened;
+    });
+    await expect(page.locator(".viewport-hud .hud-title").first()).toBeVisible({ timeout: 30000 });
+    for (const view of ["axial", "coronal", "sagittal"]) {
+      await page.evaluate((v) => viewportGrid.controllers[0].setMprView(v), view);
+      await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].mprController.active), { timeout: 30000 }).toBe(true);
+      await expect.poll(() => page.evaluate(() => !viewportGrid.controllers[0].mprController.buildingVolume), { timeout: 60000 }).toBe(true);
+      await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].mprController.gpuMode), { timeout: 30000 }).toBeTruthy();
+      // This view's plane is the one drawn, from the 64-slice volume texture.
+      await expect.poll(() => page.evaluate(() => {
+        const mpr = viewportGrid.controllers[0].mprController;
+        const r = mpr.gpuRenderer;
+        const last = r && r._lastDraw;
+        return last && last.method === "drawPlane" && mpr.currentView === mpr.baseView ? [mpr.currentView, JSON.stringify(last.params.rowDir) === JSON.stringify(mpr.rowDir), r.volumeMeta.depth] : null;
+      }), { timeout: 30000 }).toEqual([view, true, 64]);
+    }
+    expect(await page.evaluate(() => window.__dvSource.stats.wholeReads)).toBe(0);
+    expect(await page.evaluate(() => window.__dvSource.stats.routes.wasm)).toBeGreaterThanOrEqual(64);
+    await page.evaluate(() => window.__hostSession.close());
+    expectOnlySelf(requests);
+  });
+
   // A host's provider that can't be opened: `opened` rejects with a coded error, the page says why, no pickers.
   async function hostStart(page, context, folderName) {
     await page.addInitScript(() => {

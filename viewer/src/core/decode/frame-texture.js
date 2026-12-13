@@ -161,28 +161,44 @@ export function assembleStack(results) {
  * TextureMeta (contentKind "framestack") for same-sized layers (assembleStack's buffer), as
  * pack_dicom_frame_stack_texture gives it: the stack's window is `window`, else the first layer's VOI, else the span
  * of every layer; each layer's own window is its VOI, else the span of every layer of its instance (one stable window
- * for an untagged cine loop). Layers must share one rescale (sharedRescale); throws otherwise.
+ * for an untagged cine loop). opts:
+ *   values, frameIndices: each layer's FrameValues (one for all, or one per layer) and frame;
+ *   rescales: each layer's own {slope, intercept} in place of its values' (a legacy layer's: its export's);
+ *   groups: each layer's instance key (default: its values object);
+ *   packed: {sampleFormat, rescaleSlope, rescaleIntercept, lossless} of stackPack's samples, for layers whose rescale
+ *     or sample format differs. Without it the layers must share one rescale and one sample format; throws otherwise.
  */
-export function stackMeta(results, { values, frameIndices, window } = {}) {
+export function stackMeta(results, { values, frameIndices, window, rescales, groups, packed } = {}) {
   const first = results[0];
   if (!first) throw new Error("stackMeta: no layers");
   for (const r of results) {
-    if (r.width !== first.width || r.height !== first.height || r.sampleFormat !== first.sampleFormat) throw new Error("stackMeta: layers differ in size or sample format");
+    if (r.width !== first.width || r.height !== first.height) throw new Error("stackMeta: layers differ in size");
+    if (r.sampleFormat !== first.sampleFormat && !(packed && !isColour(r.sampleFormat) && !isColour(first.sampleFormat))) throw new Error("stackMeta: layers differ in sample format");
   }
   const indices = frameIndices || results.map((r) => r.frameIndex);
-  const bytes = results.reduce((n, r) => n + r.dataBytes.byteLength, 0);
-  const meta = baseMeta("framestack", { sampleFormat: first.sampleFormat, width: first.width, height: first.height, depth: results.length, bytes });
+  const bytes = packed ? results.length * first.width * first.height * 2 : results.reduce((n, r) => n + r.dataBytes.byteLength, 0);
+  const meta = baseMeta("framestack", { sampleFormat: packed ? packed.sampleFormat : first.sampleFormat, width: first.width, height: first.height, depth: results.length, bytes });
   if (isColour(first.sampleFormat)) return meta;
-  const rescale = sharedRescale(values, indices);
-  if (!rescale) throw new Error("stackMeta: the layers' rescale differs (pack them with stackPack)");
-  meta.rescaleSlope = rescale.slope;
-  meta.rescaleIntercept = rescale.intercept;
-  const perLayer = indices.map((frameIndex, i) => frameValues(layerValues(values, i), frameIndex));
-  const spans = results.map((r) => modalitySpan(storedRange(r), rescale.slope, rescale.intercept));
+  const perLayer = indices.map((frameIndex, i) => {
+    const v = frameValues(layerValues(values, i), frameIndex);
+    if (rescales && rescales[i]) return { ...v, slope: rescales[i].slope, intercept: rescales[i].intercept };
+    return v;
+  });
+  const shared = perLayer.every((v) => v.slope === perLayer[0].slope && v.intercept === perLayer[0].intercept) ? perLayer[0] : null;
+  if (packed) {
+    meta.rescaleSlope = packed.rescaleSlope;
+    meta.rescaleIntercept = packed.rescaleIntercept;
+    meta.lossless = packed.lossless;
+  } else {
+    if (!shared) throw new Error("stackMeta: the layers' rescale differs (pack them with stackPack)");
+    meta.rescaleSlope = shared.slope;
+    meta.rescaleIntercept = shared.intercept;
+  }
+  const spans = results.map((r, i) => modalitySpan(storedRange(r), perLayer[i].slope, perLayer[i].intercept));
   const spanOf = (list) => list.reduce((acc, s) => ({ min: Math.min(acc.min, s.min), max: Math.max(acc.max, s.max) }), { min: Infinity, max: -Infinity });
-  // Per instance: layers sharing one values object (or all of them, with one FrameValues).
+  // Per instance: layers sharing one values object (or all of them, with one FrameValues), or one group key.
   const instanceWindow = new Map();
-  const instanceOf = (i) => layerValues(values, i) || null;
+  const instanceOf = (i) => (groups ? groups[i] : layerValues(values, i) || null);
   const layerWindows = perLayer.map((v, i) => {
     const own = voiWindow(v);
     if (own) return own;
@@ -196,4 +212,37 @@ export function stackMeta(results, { values, frameIndices, window } = {}) {
   meta.layerInvert = perLayer.map((v) => v.invert);
   const chosen = askedWindow(window) || voiWindow(perLayer[0]) || windowFromStats(spanOf(spans));
   return withWindow(meta, chosen);
+}
+
+/** `meta` with a VolumePlan's (dcmnorm-wasm planVolume) geometry: spacing, origin and directions. */
+export function withPlanGeometry(meta, plan) {
+  return {
+    ...meta,
+    rowSpacingMm: plan.rowSpacingMm,
+    colSpacingMm: plan.colSpacingMm,
+    sliceSpacingMm: plan.sliceSpacingMm,
+    origin: plan.origin.slice(),
+    rowDir: plan.rowDir.slice(),
+    colDir: plan.colDir.slice(),
+    normalDir: plan.normalDir.slice(),
+  };
+}
+
+/**
+ * TextureMeta (contentKind "volume") for a volume's stored layers that share one rescale and one sample format, in plan
+ * order (the fast path: no deshear, no resample, no downsample), as pack_volume_texture gives it over their modality
+ * values: the plan's geometry, the shared slope/intercept, window `window` else window_from_stats over every layer.
+ */
+export function volumeMeta(results, { plan, rescale, window } = {}) {
+  const first = results[0];
+  if (!first) throw new Error("volumeMeta: no layers");
+  const bytes = results.reduce((n, r) => n + r.dataBytes.byteLength, 0);
+  const meta = withPlanGeometry(baseMeta("volume", { sampleFormat: first.sampleFormat, width: first.width, height: first.height, depth: results.length, bytes }), plan);
+  meta.rescaleSlope = rescale.slope;
+  meta.rescaleIntercept = rescale.intercept;
+  const span = results.reduce((acc, r) => {
+    const s = modalitySpan(storedRange(r), rescale.slope, rescale.intercept);
+    return { min: Math.min(acc.min, s.min), max: Math.max(acc.max, s.max) };
+  }, { min: Infinity, max: -Infinity });
+  return withWindow(meta, askedWindow(window) || windowFromStats(span));
 }

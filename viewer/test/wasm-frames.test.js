@@ -190,3 +190,70 @@ test("singleFrameObject renders frame k", async () => {
   const index = wasm.indexFrames(F.transcodedMultiframe(wasm, "1.2.840.10008.1.2.1"));
   assert.throws(() => wasm.singleFrameObject(new Uint8Array(20), 0, new Uint8Array(4), index.pixel), (e) => e.code === "bad_span");
 });
+
+// Stored layers of a multi-frame, in `order`, from FrameDecoder: {samples, layers (StoredLayers)}.
+function storedLayersOf(wasm, bytes, index, order) {
+  const decoder = new wasm.FrameDecoder(index.pixel);
+  const samples = new Uint8Array(order.length * decoder.frameBytes);
+  order.forEach((k, i) => {
+    const out = new Uint8Array(decoder.frameBytes);
+    decoder.decodeInto(frameSpan(bytes, index, k), out);
+    samples.set(out, i * decoder.frameBytes);
+  });
+  const layers = {
+    width: decoder.width,
+    height: decoder.height,
+    depth: order.length,
+    signed: decoder.sampleFormat === "int16",
+    slopes: Float64Array.from(order, (k) => index.values.slope[k]),
+    intercepts: Float64Array.from(order, (k) => index.values.intercept[k]),
+  };
+  decoder.free();
+  return { samples, layers };
+}
+
+const withoutPayload = ({ payload, data, ...meta }) => meta;
+
+test("planVolume / packStoredLayers / finishVolume equal exportVolumeTexture and exportFrameStackTexture", async () => {
+  const F = await fixtures();
+  const wasm = await F.loadWasm();
+  const e = F.enhancedVolume(wasm, { frames: 10, rows: 24, cols: 20, ts: "1.2.840.10008.1.2.4.201", slopes: [1, 2] });
+  const index = wasm.indexFrames(e.bytes);
+  const plan = wasm.planVolume([index.header]);
+  assert.deepEqual([plan.width, plan.height, plan.depth], [20, 24, 10]);
+  assert.deepEqual(plan.slices.map((s) => s.file), Array(10).fill(0));
+  assert.equal(plan.positions.length, 30);
+  assert.equal(plan.needsDeshear, false);
+  assert.equal(plan.irregularSpacing, false);
+  const order = plan.slices.map((s) => s.frame);
+  const { samples, layers } = storedLayersOf(wasm, e.bytes, index, order);
+
+  const volume = wasm.exportVolumeTexture([e.bytes], { compression: "none" });
+  const finished = wasm.finishVolume(samples, plan, layers, {});
+  assert.deepEqual(withoutPayload(finished), withoutPayload(volume));
+  assert.deepEqual(Buffer.from(finished.payload), Buffer.from(volume.payload));
+  const small = wasm.finishVolume(samples, plan, layers, { targetMaxDim: 8, windowCenter: 10, windowWidth: 100 });
+  const smallExport = wasm.exportVolumeTexture([e.bytes], { compression: "none", targetMaxDim: 8, windowCenter: 10, windowWidth: 100 });
+  assert.deepEqual(withoutPayload(small), withoutPayload(smallExport));
+  assert.deepEqual(Buffer.from(small.payload), Buffer.from(smallExport.payload));
+
+  // The stack in file order, and as a volume (identity geometry: the caller copies the plan's in).
+  const fileOrder = Array.from({ length: 10 }, (_, k) => k);
+  const stack = storedLayersOf(wasm, e.bytes, index, fileOrder);
+  const packed = wasm.packStoredLayers(stack.samples, stack.layers, { contentKind: "framestack" });
+  const stackExport = wasm.exportFrameStackTexture([{ source: e.bytes, frameIndices: fileOrder }], { compression: "none" });
+  assert.deepEqual(Buffer.from(packed.payload), Buffer.from(stackExport.payload));
+  for (const key of ["sampleFormat", "rescaleSlope", "rescaleIntercept", "lossless", "width", "height", "depth", "defaultWindowCenter", "defaultWindowWidth"]) assert.equal(packed[key], stackExport[key], key);
+  const asVolume = wasm.packStoredLayers(samples, layers, { contentKind: "volume" });
+  assert.equal(asVolume.contentKind, "volume");
+  assert.deepEqual(Buffer.from(asVolume.payload), Buffer.from(volume.payload));
+  // Per-layer signedness: a u16 layer and an i16 layer.
+  const mixed = new Uint8Array([...new Uint8Array(new Uint16Array([7, 65000]).buffer), ...new Uint8Array(new Int16Array([-5, 12]).buffer)]);
+  const both = wasm.packStoredLayers(mixed, { width: 2, height: 1, depth: 2, signed: [false, true], slopes: [1, 1], intercepts: [0, 0] }, { contentKind: "framestack" });
+  assert.equal(both.lossless, true);
+
+  // The plan's errors are the export's own messages; an unknown contentKind is refused.
+  assert.throws(() => wasm.planVolume([index.header.subarray(0, 0)]), /./);
+  assert.throws(() => wasm.planVolume([]), /no files given to build a volume/);
+  assert.throws(() => wasm.packStoredLayers(samples, layers, { contentKind: "cube" }), /contentKind/);
+});

@@ -1,7 +1,7 @@
 // DcmnormViewer: the one call that starts the viewer on a page (app/index.html, or a host's page with the same markup and
 // scripts). A classic script, loaded after viewer-main.js; Node tests load it through the module.exports guard.
 //
-//   DcmnormViewer.start({ provider? | source?, studyUid?, sink?, plugins?, branding?, frameIndexCache? })
+//   DcmnormViewer.start({ provider? | source?, studyUid?, sink?, plugins?, branding?, frameIndexCache?, wholeReadMaxBytes? })
 //       -> Promise<{ close(): Promise<void>, opened, supported }>
 //     provider  a StudyFileProvider (spec section 5.1, src/core/providers/): opened at once, without the pick screen.
 //               Without a provider or a source the open screen is shown (pickers, drop, launch queue).
@@ -22,6 +22,8 @@
 //     branding  a Partial<Branding> (src/viewer/branding.js) applied to the page.
 //     frameIndexCache  passed to DVStudySource.wasm: a FrameIndexCache (src/core/index/frame-index-cache.js), or false
 //               (no frame-index cache); default: the IndexedDB one.
+//     wholeReadMaxBytes  passed to DVStudySource.wasm: the largest file read whole (no frame index: no File Meta,
+//               deflated, frames that can't be located), default 1 GiB; a host on a small-memory device lowers it.
 //   The session: close() closes the open screen (its listeners) and the viewer over the opened source (its decode pool
 //   terminated, its listeners removed); `opened` resolves with { studyUid } once a study is open, and rejects with an
 //   AbortError if the session is closed first. With a provider or a source, `opened` also rejects when it can't be opened, with an
@@ -169,6 +171,7 @@
       source: opts.source,
       studyUid: opts.studyUid,
       frameIndexCache: opts.frameIndexCache,
+      wholeReadMaxBytes: opts.wholeReadMaxBytes,
       onOpenAgain: function () {
         session.close().then(function () { root.location.reload(); });
       },

@@ -21,21 +21,26 @@
 // (no File Meta, deflated, frames indexFrames can't locate) takes the no-span path, which reads its file whole (bounded by
 // wholeReadMaxBytes). A frame span the file no longer matches (FRAME_SPAN_INVALID: the file changed since its index was
 // cached) re-indexes that file once, by a scan, and the job is retried. `stats.routes` counts the decodes per route.
-// The MPR volume and a stack with a layer the frame op gives no stored values for (a Modality LUT Sequence, an ICC
-// profile, a frame FrameDecoder can't take) are still dcmnorm's whole-file texture exports.
+// The MPR volume and frame stacks are assembled frame by frame too: one `frame` job per slice or layer (a layer the frame
+// op gives no stored values for - Modality LUT Sequence, ICC profile, no frame index - comes back from its legacy or
+// no-span route as its export's samples and rescale, a layer like the others). The volume's slice order and geometry
+// come from the files' compact headers (`volumePlan`). Layers sharing one rescale and sample format are assembled here;
+// otherwise the worker packs them (`stackPack`), and a volume that needs a deshear or a downsample is finished there
+// (`volumeFinish`). `stats.wholeReads` counts the files the workers read whole (each op's wholeRead / wholeReads).
 //
 // Local errors (error.code): LOCAL_UNSUPPORTED_VIDEO (an MPEG-2/4 or HEVC instance: no decode in the browser),
-// LOCAL_FILE_TOO_LARGE (a file over wholeReadMaxBytes, default 1 GiB, that has to be read whole: no frame index, or the
-// whole-file stack and volume exports), FRAME_SPAN_INVALID (a frame span still wrong after the re-index),
+// LOCAL_FILE_TOO_LARGE (a file over wholeReadMaxBytes, default 1 GiB, that has to be read whole: no frame index),
+// FRAME_SPAN_INVALID (a frame span still wrong after the re-index),
 // LOCAL_PATIENT_NOT_SELECTED / LOCAL_STUDY_NOT_FOUND / LOCAL_PATIENT_NOT_FOUND, LOCAL_UNSUPPORTED_ACTION; and
 // render-server's own (GPU_VOLUME_TOO_LARGE, STACK_SLAB_INVALID, VOLUME_UNSUPPORTED, FRAME_DIMENSION_MISMATCH,
-// FRAME_STACK_MIXED (also: a stack whose layers' rescale differs), COLOR_PASSTHROUGH_ELIGIBLE, CANCELLED).
+// FRAME_STACK_MIXED (a stack mixing colour and grey layers), COLOR_PASSTHROUGH_ELIGIBLE, CANCELLED).
 //
 // Decoded textures live in memory only, in an LRU (texture-lru.js). The one thing stored across visits is each file's frame
 // index (frame-index-cache.js, IndexedDB: byte offsets and pixel layout, keyed by a hash; never header bytes or metadata),
 // looked up and filled around the header pass (_readHeaders); `frameIndexCache: false` turns it off.
-// A volume too large for one wasm heap (maxVolumeBytes of f32 voxels, default 1 GiB) is VOLUME_UNSUPPORTED, as render-server
-// does over DV_VOLUME_MAX_MB: the viewer then uses its frame-stack / per-image tiers.
+// A volume too large (maxVolumeBytes, default 1 GiB: its stored samples at 2 bytes a voxel, or 4 when the worker has to
+// finish it as f32 voxels) is VOLUME_UNSUPPORTED, as render-server does over DV_VOLUME_MAX_MB: the viewer then uses its
+// frame-stack / per-image tiers. A colour series is VOLUME_UNSUPPORTED too.
 //
 // Loaded as a module script; registers globalThis.DVWasmStudySource, which DVStudySource.wasm(opts) (study-source.js) uses.
 
@@ -45,7 +50,7 @@ import { createFrameIndexCache, frameIndexKey, isCacheable, availableIndexedDB }
 import { createDecodePool } from "./decode-pool.js";
 import { createTextureLru } from "./texture-lru.js";
 import { chooseRoute } from "./frame-route.js";
-import { assembleStack, sharedRescale, stackMeta, withAskedWindow } from "./frame-texture.js";
+import { assembleStack, stackMeta, volumeMeta, withAskedWindow, withPlanGeometry } from "./frame-texture.js";
 import { readRange } from "../providers/worker-readable.js";
 
 const VC = viewerCore;
@@ -147,6 +152,47 @@ function frameValuesAt(values, k) {
   if (!values) return null;
   const at = (v) => (v != null && typeof v === "object" && "length" in v ? v[k] : v);
   return { slope: at(values.slope), intercept: at(values.intercept), windowCenter: at(values.windowCenter), windowWidth: at(values.windowWidth), invert: !!values.invert };
+}
+
+// A frame result's stored-layer description: {signed, slope, intercept}. A legacy result's samples are its export's, with
+// the export's rescale; else the frame's own values (NaN: 1 / 0).
+function storedLayerOf(result, values) {
+  const signed = result.sampleFormat === "int16";
+  if (result.route === "legacy" && result.texture) return { signed, slope: result.texture.rescaleSlope, intercept: result.texture.rescaleIntercept };
+  const v = values || {};
+  return { signed, slope: Number.isFinite(v.slope) ? v.slope : 1, intercept: Number.isFinite(v.intercept) ? v.intercept : 0 };
+}
+
+// {slope, intercept} every layer shares with one sample format, or null.
+function sharedStored(layers) {
+  const [first] = layers;
+  return layers.every((l) => l.signed === first.signed && l.slope === first.slope && l.intercept === first.intercept) ? { slope: first.slope, intercept: first.intercept } : null;
+}
+
+// StoredLayers (dcmnorm-wasm packStoredLayers / finishVolume) of `layers` ({signed, slope, intercept}) of width x height.
+function storedLayers(layers, width, height) {
+  const signed = layers.map((l) => l.signed);
+  return {
+    width,
+    height,
+    depth: layers.length,
+    signed: signed.every((x) => x === signed[0]) ? signed[0] : signed,
+    slopes: Float64Array.from(layers, (l) => l.slope),
+    intercepts: Float64Array.from(layers, (l) => l.intercept),
+  };
+}
+
+// A legacy colour result's RGB8 as RGBA8 (alpha 255), so a stack's colour layers share the frame op's format.
+function asRgba(result) {
+  if (result.sampleFormat !== "rgb8") return result;
+  const rgb = result.dataBytes;
+  const out = new Uint8Array((rgb.length / 3) * 4).fill(255);
+  for (let i = 0, p = 0; i < rgb.length; i += 3, p += 4) {
+    out[p] = rgb[i];
+    out[p + 1] = rgb[i + 1];
+    out[p + 2] = rgb[i + 2];
+  }
+  return { ...result, sampleFormat: "rgba8", dataBytes: out };
 }
 
 // Whether the header says colour (true), grey (false) or neither (null): the no-span path's `color` hint.
@@ -258,8 +304,8 @@ export class WasmStudySource {
    * opts: provider (a StudyFileProvider, spec section 5.1: src/core/providers/), or files (File[] with webkitRelativePath |
    * FileSystemDirectoryHandle | one .zip/.tar/.tgz File, wrapped by providerFor) with paths? (a dropped folder's paths);
    * signal? (aborts the listing); workers?, wholeReadMaxBytes? (1 GiB; maxInMemoryBytes is its alias, wholeReadMaxBytes wins),
-   * maxVolumeBytes? (1 GiB of f32 voxels), textureCacheBytes?, compression? ("none"; "gzip" only reaches the whole-file stack
-   * and volume exports: frame textures are never gzipped), createWorker? (tests), wasmModuleUrl? /
+   * maxVolumeBytes? (1 GiB: a volume's stored samples at 2 bytes a voxel, 4 when it is finished as f32), textureCacheBytes?,
+   * compression? (accepted; textures here are never gzipped), createWorker? (tests), wasmModuleUrl? /
    * wasmModule? (the worker's dcmnorm-wasm), frameIndexCache? (a FrameIndexCache, or false; default createFrameIndexCache()
    * where IndexedDB exists, else false).
    */
@@ -273,7 +319,7 @@ export class WasmStudySource {
     this.pingLatencySamplesMs = [];
     this.stackSlabBytes = VC.DEFAULT_STACK_SLAB_TARGET_BYTES;
     this.stackSlabMinBytes = STACK_SLAB_MIN_STACK_BYTES;
-    this.stats = { decodes: 0, frameIndex: { cached: 0, scanned: 0 }, routes: Object.fromEntries(FRAME_ROUTES.map((r) => [r, 0])) };
+    this.stats = { decodes: 0, frameIndex: { cached: 0, scanned: 0 }, routes: Object.fromEntries(FRAME_ROUTES.map((r) => [r, 0])), wholeReads: 0 };
     this.wholeReadMaxBytes = wholeReadLimit(opts);
     this._frameIndexCache = opts.frameIndexCache === false ? null : opts.frameIndexCache || (availableIndexedDB() ? createFrameIndexCache() : null);
     this._wasmVersion = null;
@@ -499,10 +545,6 @@ export class WasmStudySource {
     if (VIDEO_TRANSFER_SYNTAXES.has(ts)) throw coded("LOCAL_UNSUPPORTED_VIDEO", `SOP instance ${sopUid} is video (${ts}), which the local viewer can't decode`);
   }
 
-  _checkInMemory(file) {
-    if (file.size > this.wholeReadMaxBytes) throw coded("LOCAL_FILE_TOO_LARGE", `a ${file.size}-byte file is too large to open here (limit ${this.wholeReadMaxBytes} bytes)`);
-  }
-
   // The instance record of a file id (its frameIndex is replaced in place by a re-index).
   _recordOf(id) {
     let record = this._records.get(id);
@@ -555,6 +597,7 @@ export class WasmStudySource {
         (result) => {
           forget();
           if (result && Object.hasOwn(this.stats.routes, result.route)) this.stats.routes[result.route] += 1;
+          this._countWholeReads(result);
           return result;
         },
         (error) => {
@@ -696,12 +739,23 @@ export class WasmStudySource {
     }
   }
 
-  _job(entry, op, msg, { affinity } = {}) {
+  _job(entry, op, msg, { transfer } = {}) {
     if (entry.cancelled) throw cancelledError();
-    const promise = this._pool.run(op, msg, { priority: entry.priority, affinity });
-    entry.jobs.push(promise.jobId);
+    const run = this._pool.run(op, msg, { priority: entry.priority, transfer });
+    entry.jobs.push(run.jobId);
     this.stats.decodes += 1;
+    const promise = run.then((result) => {
+      this._countWholeReads(result);
+      return result;
+    });
+    promise.jobId = run.jobId;
     return promise;
+  }
+
+  // stats.wholeReads: a result's files read whole (wholeReads, else one for wholeRead).
+  _countWholeReads(result) {
+    if (!result || !result.wholeRead) return;
+    this.stats.wholeReads += Number(result.wholeReads) > 0 ? Number(result.wholeReads) : 1;
   }
 
   async _run(entry, action, payload) {
@@ -849,7 +903,6 @@ export class WasmStudySource {
     let sources;
     let seriesInstanceUID = null;
     let representative;
-    let affinity;
     let shown = 0; // the displayed layer (of the whole stack), decoded first
     if (sopInstanceUIDs) {
       sources = [];
@@ -881,7 +934,6 @@ export class WasmStudySource {
       sources = [{ file, frameIndices: Array.from({ length: n }, (_, i) => i) }];
       seriesInstanceUID = instance.seriesUid;
       representative = instance.metadata;
-      affinity = file.id;
       shown = payload.frameIndex != null ? clampFrameIndex(payload.frameIndex, n) : 0;
     }
 
@@ -904,13 +956,7 @@ export class WasmStudySource {
     const layers = sources.flatMap((s) => (s.frameIndices || [0]).map((frameIndex) => ({ file: s.file, record: this._recordOf(s.file.id), frameIndex })));
     const first = slab ? shown - slab.start : shown;
     const key = JSON.stringify(["stack", studyUid, sopInstanceUIDs || String(payload.sopInstanceUID || ""), slab, window]);
-    const out = await this._texture(entry, key, async () => {
-      const framed = await this._stackFromFrames(entry, layers, { window, first: first >= 0 && first < layers.length ? first : 0 });
-      if (framed) return framed;
-      // A layer the frame op gives no stored values for: dcmnorm's stack export, which reads each file whole.
-      for (const s of sources) this._checkInMemory(s.file);
-      return this._job(entry, "stackTexture", { sources, color, window, compression: this.compression }, { affinity });
-    });
+    const out = await this._texture(entry, key, () => this._stackFromFrames(entry, layers, { window, first: first >= 0 && first < layers.length ? first : 0 }));
     return {
       studyInstanceUID: studyUid,
       ...(seriesInstanceUID ? { seriesInstanceUID } : {}),
@@ -920,44 +966,67 @@ export class WasmStudySource {
     };
   }
 
-  /**
-   * A frame stack from one `frame` job per layer, the displayed layer (`first`) queued first and then outward; null when
-   * a layer's frame op would not give stored values (no frame index, or the legacy route) - the caller's whole-file
-   * export then makes it. Layers whose rescale differs: FRAME_STACK_MIXED.
-   */
-  async _stackFromFrames(entry, layers, { window, first }) {
-    const framed = (l) => {
-      const index = l.record.frameIndex;
-      return !!spanOf(index, l.frameIndex) && chooseRoute(index.pixel, { icc: "apply" }) !== "legacy";
-    };
-    if (!layers.length || !layers.every(framed)) return null;
-    // One FrameValues for one instance's frames; one per layer when the layers come from several instances.
-    const records = [...new Set(layers.map((l) => l.record))];
-    const values = records.length === 1 ? records[0].frameIndex.values : layers.map((l) => l.record.frameIndex.values);
-    const frameIndices = layers.map((l) => l.frameIndex);
-    if (!sharedRescale(values, frameIndices)) {
-      throw coded("FRAME_STACK_MIXED", "Frame stack layers do not share one rescale slope/intercept - cannot build a shared frame-stack texture here");
-    }
+  // One `frame` job per layer (output "pixels" for a volume, "texture" for a stack), `order` first: their results in layer
+  // order. A failed layer drops the request's other queued jobs.
+  async _framesOf(entry, layers, order, output) {
     const jobs = new Array(layers.length);
-    for (const i of outward(first, layers.length)) jobs[i] = this._frame(entry, layers[i].file, layers[i].frameIndex, { output: "texture" });
-    let results;
+    for (const i of order) jobs[i] = this._frame(entry, layers[i].file, layers[i].frameIndex, { output });
     try {
-      results = await Promise.all(jobs);
+      return await Promise.all(jobs);
     } catch (error) {
       if (!entry.cancelled) for (const jobId of entry.jobs) this._dropJob(entry, jobId);
       throw error;
     }
-    if (results.some((r) => r.route === "legacy")) return null;
-    if (results.some((r) => r.sampleFormat !== results[0].sampleFormat)) {
-      throw coded("FRAME_STACK_MIXED", "Frame stack sources mix color and grayscale frames - cannot build a shared frame-stack texture");
-    }
-    // Per-layer values as the frames were decoded (a re-index may have replaced an index).
-    const decodedValues = records.length === 1 ? records[0].frameIndex && records[0].frameIndex.values : layers.map((l) => l.record.frameIndex && l.record.frameIndex.values);
-    if (!sharedRescale(decodedValues, frameIndices)) throw coded("FRAME_STACK_MIXED", "Frame stack layers do not share one rescale slope/intercept - cannot build a shared frame-stack texture here");
-    return { texture: stackMeta(results, { values: decodedValues, frameIndices, window }), dataBytes: assembleStack(results) };
   }
 
-  // render-server exportVolumeTexture over getOrBuildVolume's files (the series' image instances, in metadata order).
+  // Each layer's values as the frame was decoded (a re-index may have replaced an index): one frame's numbers. A legacy
+  // layer with no frame values (no frame index) takes its export's default window and invert.
+  _layerValues(layers, results) {
+    return layers.map((l, i) => {
+      const own = frameValuesAt(l.record.frameIndex && l.record.frameIndex.values, l.frameIndex);
+      const texture = results[i] && results[i].route === "legacy" ? results[i].texture : null;
+      if (own || !texture) return own;
+      return { slope: texture.rescaleSlope, intercept: texture.rescaleIntercept, windowCenter: texture.defaultWindowCenter, windowWidth: texture.defaultWindowWidth, invert: !!texture.invert };
+    });
+  }
+
+  /**
+   * A frame stack from one `frame` job per layer, the displayed layer (`first`) queued first and then outward. Every
+   * layer takes the frame op: one with no frame index or a legacy route (Modality LUT Sequence, ICC, a frame FrameDecoder
+   * can't take) comes back as its export's samples and rescale. Layers sharing one rescale and sample format are
+   * assembled here; otherwise the worker packs them (stackPack). Colour and grey layers together: FRAME_STACK_MIXED.
+   */
+  async _stackFromFrames(entry, layers, { window, first }) {
+    const raw = await this._framesOf(entry, layers, outward(first, layers.length), "texture");
+    const colour = raw.map((r) => r.sampleFormat === "rgba8" || r.sampleFormat === "rgb8");
+    if (colour.some((c) => c !== colour[0])) {
+      const at = colour.indexOf(!colour[0]);
+      throw coded("FRAME_STACK_MIXED", `Frame stack sources mix color and grayscale frames (layer ${at} is ${colour[at] ? "color" : "grayscale"}, layer 0 is ${colour[0] ? "color" : "grayscale"}) - cannot build a shared frame-stack texture`);
+    }
+    const results = colour[0] ? raw.map(asRgba) : raw;
+    const dims = results.find((r) => r.width !== results[0].width || r.height !== results[0].height);
+    if (dims) {
+      throw coded("FRAME_DIMENSION_MISMATCH", `Frame stack sources do not share the same dimensions (expected ${results[0].width}x${results[0].height}, found ${dims.width}x${dims.height}) - cannot build a shared frame-stack texture`);
+    }
+    const values = this._layerValues(layers, results);
+    const frameIndices = layers.map((l) => l.frameIndex);
+    // One instance's layers share one window span (stackMeta groups): the record.
+    const groups = layers.map((l) => l.record);
+    if (colour[0]) return { texture: stackMeta(results, { values, frameIndices, window, groups }), dataBytes: assembleStack(results) };
+    const stored = results.map((r, i) => storedLayerOf(r, values[i]));
+    const rescales = stored.map(({ slope, intercept }) => ({ slope, intercept }));
+    if (sharedStored(stored)) return { texture: stackMeta(results, { values, frameIndices, window, rescales, groups }), dataBytes: assembleStack(results) };
+    // Layers whose rescale or sample format (uint16 / int16) differs: packed by the worker with the export's rule.
+    const samples = assembleStack(results);
+    const packed = await this._job(entry, "stackPack", { samples, layers: storedLayers(stored, results[0].width, results[0].height), contentKind: "framestack" }, { transfer: [samples.buffer] });
+    const texture = stackMeta(results, { values, frameIndices, window, rescales, groups, packed: packed.texture });
+    return { texture, dataBytes: packed.dataBytes };
+  }
+
+  // render-server exportVolumeTexture over getOrBuildVolume's files (the series' image instances, in metadata order),
+  // frame by frame: the plan from the files' compact headers (volumePlan), one `frame` job per slice, then the stored
+  // layers assembled here (one shared rescale and sample format, nothing to resample), packed by the worker (stackPack:
+  // mixed rescale) or finished there (volumeFinish: deshear, irregular spacing, downsample).
   async _volumeTexture(entry, payload) {
     const studyUid = studyUidOf(payload);
     const seriesUid = String(payload.seriesInstanceUID || "").trim();
@@ -970,15 +1039,46 @@ export class WasmStudySource {
     const sliceCount = images.reduce((sum, instance) => sum + frameCountOf(instance), 0);
     if (images.length < 1 || sliceCount < 2) throw coded("VOLUME_UNSUPPORTED", "not enough slices to build a volume: the series has fewer than 2 image instances or frames");
     for (const instance of images) this._checkDecodable({ metadata: instance }, instance.SOPInstanceUID);
+    if (images.some((instance) => VC.isColorInstance(instance))) throw coded("VOLUME_UNSUPPORTED", "unsupported PhotometricInterpretation for volume building: a colour series (only MONOCHROME1/MONOCHROME2 are supported)");
+    const tooLarge = (voxels, bytesPerVoxel) => {
+      if (voxels * bytesPerVoxel > this.maxVolumeBytes) throw coded("VOLUME_UNSUPPORTED", `volume too large to open here: ${Math.round((voxels * bytesPerVoxel) / 1048576)} MB of voxels (limit ${Math.round(this.maxVolumeBytes / 1048576)} MB)`);
+    };
+    tooLarge((Number(images[0].Rows) || 0) * (Number(images[0].Columns) || 0) * sliceCount, 2);
     const files = images.map((instance) => this._file(loaded, instance.filePath));
-    const voxelBytes = (Number(images[0].Rows) || 0) * (Number(images[0].Columns) || 0) * sliceCount * 4;
-    const fileBytes = files.reduce((sum, f) => sum + f.size, 0);
-    if (voxelBytes > this.maxVolumeBytes || fileBytes > this.wholeReadMaxBytes) {
-      throw coded("VOLUME_UNSUPPORTED", `volume too large to open here: ${Math.round(voxelBytes / 1048576)} MB of voxels from ${Math.round(fileBytes / 1048576)} MB of files`);
-    }
     const window = VC.resolveDefaultWindowOptions(payload, series.instances[0] || null);
     const key = JSON.stringify(["volume", studyUid, seriesUid, targetMaxDim ?? null, window]);
-    const out = await this._texture(entry, key, () => this._job(entry, "volumeTexture", { files, targetMaxDim, window, compression: this.compression }));
+    const out = await this._texture(entry, key, async () => {
+      const startedAt = Date.now();
+      const records = files.map((f) => this._recordOf(f.id));
+      const planFiles = records.map((r) => {
+        const offset = r.frameIndex && Number(r.frameIndex.pixelDataOffset);
+        return { id: r.id, readable: r.readable, pixelDataOffset: offset > 0 ? offset : null };
+      });
+      const plan = await this._job(entry, "volumePlan", { files: planFiles, wholeReadMaxBytes: this.wholeReadMaxBytes });
+      const voxels = plan.width * plan.height * plan.depth;
+      tooLarge(voxels, 2);
+      const layers = plan.slices.map(({ file, frame }) => ({ file: files[file], record: records[file], frameIndex: frame }));
+      const order = layers.map((_, i) => i);
+      const results = await this._framesOf(entry, layers, order, "pixels");
+      const bad = results.find((r) => r.sampleFormat !== "uint16" && r.sampleFormat !== "int16");
+      if (bad) throw coded("VOLUME_UNSUPPORTED", `unsupported PhotometricInterpretation for volume building: a ${bad.sampleFormat} slice (only MONOCHROME1/MONOCHROME2 are supported)`);
+      if (results.some((r) => r.width !== plan.width || r.height !== plan.height)) throw coded("VOLUME_UNSUPPORTED", "slices in this series do not all share the same Rows/Columns");
+      const values = this._layerValues(layers, results);
+      const stored = results.map((r, i) => storedLayerOf(r, values[i]));
+      const shared = sharedStored(stored);
+      const resample = plan.needsDeshear || plan.irregularSpacing || (targetMaxDim != null && Math.max(plan.width, plan.height, plan.depth) > Math.max(1, targetMaxDim));
+      const done = (texture, dataBytes) => ({ texture, dataBytes, volumeBuildMs: Date.now() - startedAt });
+      if (shared && !resample) return done(volumeMeta(results, { plan, rescale: shared, window }), assembleStack(results));
+      const samples = assembleStack(results);
+      const layersMsg = storedLayers(stored, plan.width, plan.height);
+      if (!resample) {
+        const packed = await this._job(entry, "stackPack", { samples, layers: layersMsg, contentKind: "volume", window }, { transfer: [samples.buffer] });
+        return done(withPlanGeometry(packed.texture, plan), packed.dataBytes);
+      }
+      tooLarge(voxels, 4);
+      const finished = await this._job(entry, "volumeFinish", { samples, plan, layers: layersMsg, targetMaxDim, window }, { transfer: [samples.buffer] });
+      return done(finished.texture, finished.dataBytes);
+    });
     const { volumeBuildMs, ...texture } = out;
     return { studyInstanceUID: studyUid, seriesInstanceUID: seriesUid, ...texture, volumeBuilt: true, volumeBuildMs: volumeBuildMs || 0 };
   }

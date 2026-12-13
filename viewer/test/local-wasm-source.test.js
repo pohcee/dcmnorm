@@ -175,7 +175,7 @@ test("a video instance: LOCAL_UNSUPPORTED_VIDEO, and the rest of the study still
   source.close();
 });
 
-test("a file over wholeReadMaxBytes: render and the stack decode frame by frame; a mixed-rescale stack is FRAME_STACK_MIXED", async () => {
+test("a file over wholeReadMaxBytes: render and the stack decode frame by frame; a mixed-rescale stack too", async () => {
   const source = await openAlpha({ wholeReadMaxBytes: 1000 });
   assert.ok(bytesOf(A1("2.1")).length > 1000);
   const rendered = await source.wsRequest("studies.render", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("2.1"), frameIndex: 1, format: "png" });
@@ -184,11 +184,12 @@ test("a file over wholeReadMaxBytes: render and the stack decode frame by frame;
   const stack = await source.wsRequest("studies.imageStackTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("2.1") });
   assert.equal(stack.frameCount, 3);
   source.close();
-  // Two MR images, RescaleSlope 1 and 2: the stack's layers can't share one rescale (Task 8 packs them with stackPack).
+  // Two MR images, RescaleSlope 1 and 2: the stack's layers don't share one rescale (the worker packs them: stackPack).
   const mixed = F.mixedSlopeStack(wasm);
   const m = W.createWasmSource({ files: mixed.map((f) => new F.MemFile(f.bytes, f.path)), workers: 1, createWorker: inProcessWorker(), frameIndexCache: false, wholeReadMaxBytes: 1000 });
   await m.ready;
-  await assert.rejects(m.wsRequest("studies.imageStackTexture", { studyInstanceUID: F.STUDY_MIXED, sopInstanceUIDs: mixed.map((f) => f.sop) }), { code: "FRAME_STACK_MIXED" });
+  const pair = await m.wsRequest("studies.imageStackTexture", { studyInstanceUID: F.STUDY_MIXED, sopInstanceUIDs: mixed.map((f) => f.sop) });
+  assert.equal(pair.frameCount, 2);
   m.close();
 });
 
@@ -278,13 +279,15 @@ test("studies.imageStackTexture: a multi-frame instance, a slab of it, and a ser
   source.close();
 });
 
-test("studies.mprVolumeTexture: exactly exportVolumeTexture over the series' files; one image is VOLUME_UNSUPPORTED", async () => {
+test("studies.mprVolumeTexture: exportVolumeTexture's modality values over the series' files; one image is VOLUME_UNSUPPORTED", async () => {
   const source = await openAlpha();
   const response = await source.wsRequest("studies.mprVolumeTexture", { studyInstanceUID: F.STUDY_A1, seriesInstanceUID: A1(1) });
   const sops = [A1("1.1"), A1("1.2"), A1("1.3")];
   const expected = textureOf(wasm.exportVolumeTexture(sops.map(bytesOf), { compression: "none", windowCenter: 40, windowWidth: 400 }));
-  assert.deepEqual(response.texture, expected.texture);
-  assert.deepEqual(Buffer.from(response.dataBytes), Buffer.from(expected.dataBytes));
+  // Stored values with the slices' shared rescale (intercept -1024), against the export's rescaled samples.
+  assert.deepEqual(withoutRescale(response.texture), withoutRescale(expected.texture));
+  assert.deepEqual([response.texture.rescaleSlope, response.texture.rescaleIntercept], [1, -1024]);
+  assert.deepEqual(modalityOf(response), modalityOf(expected));
   assert.equal(response.seriesInstanceUID, A1(1));
   assert.equal(response.volumeBuilt, true);
   await assert.rejects(source.wsRequest("studies.mprVolumeTexture", { studyInstanceUID: F.STUDY_A1, seriesInstanceUID: A1(3) }), { code: "VOLUME_UNSUPPORTED" });
@@ -965,5 +968,118 @@ test("a stale span is re-indexed once", async () => {
   instance.frameIndex = shifted(instance.frameIndex);
   await assert.rejects(source.wsRequest("studies.imageTexture", { ...MR, frameIndex: 2 }), { code: "FRAME_SPAN_INVALID" });
   assert.equal(headers().length, before + 1);
+  source.close();
+});
+
+// ---- volumes and mixed-rescale stacks, frame by frame (phase 3, Task 8) ---------------------------------------------
+
+const HTJ2K = "1.2.840.10008.1.2.4.201";
+const noWholeRead = { readWhole: () => assert.fail("a whole-file read") };
+const ops = (log) => log.map((j) => j.op).filter((op) => op !== "header" && op !== "version");
+const enhancedPayload = (e, extra = {}) => ({ studyInstanceUID: e.study, seriesInstanceUID: e.series, ...extra });
+
+test("volume from an HTJ2K multi-frame without a whole read", async () => {
+  const e = F.enhancedVolume(wasm, { frames: 32, rows: 64, cols: 64, ts: HTJ2K });
+  const { source, log } = openLogged([e], { workers: 2, env: noWholeRead });
+  await source.ready;
+  const response = await source.wsRequest("studies.mprVolumeTexture", enhancedPayload(e));
+  const expected = textureOf(wasm.exportVolumeTexture([e.bytes], { compression: "none" }));
+  assert.deepEqual(modalityOf(response), modalityOf(expected));
+  assert.deepEqual(response.texture, expected.texture);
+  assert.equal(response.volumeBuilt, true);
+  assert.equal(source.stats.wholeReads, 0);
+  // The plan, then one frame job per slice (stored values, no targetMaxDim); assembled on the page.
+  assert.deepEqual(ops(log), ["volumePlan", ...Array(32).fill("frame")]);
+  const plan = log.find((j) => j.op === "volumePlan").msg;
+  assert.ok(plan.files[0].pixelDataOffset > 0);
+  assert.ok(log.filter((j) => j.op === "frame").every((j) => j.msg.output === "pixels" && j.msg.span && j.msg.targetMaxDim === undefined));
+  assert.equal(source.stats.routes.wasm, 32);
+  source.close();
+});
+
+test("mixed-rescale volume and stack", async () => {
+  const e = F.enhancedVolume(wasm, { frames: 12, rows: 32, cols: 32, ts: HTJ2K, slopes: [1, 2] });
+  const { source, log } = openLogged([e], { workers: 2, env: noWholeRead });
+  await source.ready;
+  const volume = await source.wsRequest("studies.mprVolumeTexture", enhancedPayload(e));
+  const expectedVolume = textureOf(wasm.exportVolumeTexture([e.bytes], { compression: "none" }));
+  assert.deepEqual(volume.texture, expectedVolume.texture);
+  assert.deepEqual(Buffer.from(volume.dataBytes), Buffer.from(expectedVolume.dataBytes));
+  assert.ok(ops(log).includes("stackPack"));
+  assert.equal(log.find((j) => j.op === "stackPack").msg.contentKind, "volume");
+  log.length = 0;
+  const stack = await source.wsRequest("studies.imageStackTexture", { studyInstanceUID: e.study, sopInstanceUID: e.sop });
+  const expectedStack = textureOf(wasm.exportFrameStackTexture([{ source: e.bytes, frameIndices: Array.from({ length: 12 }, (_, k) => k) }], { compression: "none" }));
+  assert.equal(stack.frameCount, 12);
+  assert.deepEqual(stack.texture, expectedStack.texture);
+  assert.deepEqual(Buffer.from(stack.dataBytes), Buffer.from(expectedStack.dataBytes));
+  assert.equal(log.find((j) => j.op === "stackPack").msg.contentKind, "framestack");
+  assert.equal(source.stats.wholeReads, 0);
+  source.close();
+  // Two single-frame MR images, RescaleSlope 1 and 2: the stack too.
+  const mixed = F.mixedSlopeStack(wasm);
+  const m = W.createWasmSource({ files: mixed.map((f) => new F.MemFile(f.bytes, f.path)), workers: 1, createWorker: inProcessWorker(), frameIndexCache: false, wholeReadMaxBytes: 1000 });
+  await m.ready;
+  const pair = await m.wsRequest("studies.imageStackTexture", { studyInstanceUID: F.STUDY_MIXED, sopInstanceUIDs: mixed.map((f) => f.sop) });
+  const expectedPair = textureOf(wasm.exportFrameStackTexture(mixed.map((f) => ({ source: f.bytes })), { compression: "none" }));
+  assert.deepEqual(pair.texture, expectedPair.texture);
+  assert.deepEqual(Buffer.from(pair.dataBytes), Buffer.from(expectedPair.dataBytes));
+  m.close();
+});
+
+test("downsampled volume", async () => {
+  const e = F.enhancedVolume(wasm, { frames: 32, rows: 64, cols: 64, ts: HTJ2K });
+  const { source, log } = openLogged([e], { workers: 2, env: noWholeRead });
+  await source.ready;
+  const response = await source.wsRequest("studies.mprVolumeTexture", enhancedPayload(e, { targetMaxDim: 32 }));
+  const expected = textureOf(wasm.exportVolumeTexture([e.bytes], { compression: "none", targetMaxDim: 32 }));
+  assert.deepEqual(response.texture, expected.texture);
+  assert.deepEqual(Buffer.from(response.dataBytes), Buffer.from(expected.dataBytes));
+  assert.equal(response.texture.downsampled, true);
+  const finish = log.find((j) => j.op === "volumeFinish").msg;
+  assert.equal(finish.targetMaxDim, 32);
+  // A gantry tilt is desheared the same way.
+  const tilted = F.enhancedVolume(wasm, { frames: 12, rows: 32, cols: 32, tilt: 20 });
+  const t = openLogged([tilted], { env: noWholeRead });
+  await t.source.ready;
+  const desheared = await t.source.wsRequest("studies.mprVolumeTexture", enhancedPayload(tilted));
+  const expectedTilt = textureOf(wasm.exportVolumeTexture([tilted.bytes], { compression: "none" }));
+  assert.deepEqual(desheared.texture, expectedTilt.texture);
+  assert.deepEqual(Buffer.from(desheared.dataBytes), Buffer.from(expectedTilt.dataBytes));
+  assert.ok(ops(t.log).includes("volumeFinish"));
+  t.source.close();
+  source.close();
+});
+
+test("volume over maxVolumeBytes", async () => {
+  const e = F.enhancedVolume(wasm, { frames: 12, rows: 32, cols: 32 });
+  // Stored samples: 24 KiB; under that is too small.
+  const { source, log } = openLogged([e], { maxVolumeBytes: 12 * 32 * 32 * 2 - 1 });
+  await source.ready;
+  await assert.rejects(source.wsRequest("studies.mprVolumeTexture", enhancedPayload(e)), { code: "VOLUME_UNSUPPORTED" });
+  assert.deepEqual(ops(log), [], "refused before any decode");
+  source.close();
+  // Enough for the stored samples, not for the f32 volume a downsample needs.
+  const f = openLogged([e], { maxVolumeBytes: 12 * 32 * 32 * 2 });
+  await f.source.ready;
+  assert.equal((await f.source.wsRequest("studies.mprVolumeTexture", enhancedPayload(e))).texture.depth, 12);
+  await assert.rejects(f.source.wsRequest("studies.mprVolumeTexture", enhancedPayload(e, { targetMaxDim: 16 })), { code: "VOLUME_UNSUPPORTED" });
+  f.source.close();
+});
+
+test("a no-meta series still builds a volume", async () => {
+  // Study A1's three CT slices (positions z = 2.5 k), each without its File Meta: no frame index.
+  const cts = [1, 2, 3].map((i) => files.find((f) => f.sop === A1(`1.${i}`)));
+  const { source, log } = openLogged(cts.map((f) => ({ path: f.path, bytes: F.stripMeta(f.bytes) })));
+  const { patients } = await source.ready;
+  if (!source.selectedPatientKey) source.selectPatient(patients[0].patientKey);
+  const response = await source.wsRequest("studies.mprVolumeTexture", { studyInstanceUID: F.STUDY_A1, seriesInstanceUID: A1(1) });
+  const expected = textureOf(wasm.exportVolumeTexture(cts.map((f) => f.bytes), { compression: "none", windowCenter: 40, windowWidth: 400 }));
+  assert.deepEqual(modalityOf(response), modalityOf(expected));
+  assert.deepEqual(withoutRescale(response.texture), withoutRescale(expected.texture));
+  assert.ok(log.find((j) => j.op === "volumePlan").msg.files.every((f) => f.pixelDataOffset === null));
+  assert.equal(source.stats.routes.legacy, 3);
+  // Each slice's file is read whole twice: once for its header (volumePlan), once for its pixels (the no-span frame op).
+  assert.equal(source.stats.wholeReads, 2 * 3);
   source.close();
 });

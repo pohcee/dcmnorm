@@ -544,3 +544,74 @@ export function mixedSlopeStack(wasm) {
     return { path: `MIXED/I${i + 1}`, bytes: wasm.datasetWrite(document, {}), kind: "dicom", sop, study: STUDY_MIXED, series, patient: "A" };
   });
 }
+
+export const STUDY_ENHANCED = "1.2.826.0.1.3680043.10.1512.5";
+
+/**
+ * An Enhanced CT-like multi-frame (patient SYN-A, study STUDY_ENHANCED, one series): `frames` frames of rows x cols,
+ * signed 16-bit (a smooth phantom, -1000..about 1500). Shared Functional Groups: Pixel Measures (0.8 mm) and Plane
+ * Orientation (identity, or rotated about x by `tilt` degrees: a gantry tilt, since the positions stay on z). Per-frame
+ * Functional Groups: Plane Position (z = k mm) and, with `slopes`, Pixel Value Transformation (slope slopes[k % n],
+ * intercept 0; the stored values are the phantom over that slope). Written native, then transcoded to `ts`.
+ * {path, bytes, kind, sop, study, series, patient}.
+ */
+export function enhancedVolume(wasm, { frames, rows, cols, ts = "1.2.840.10008.1.2.1", slopes = null, tilt = 0 }) {
+  const series = `${STUDY_ENHANCED}.1`;
+  const sop = `${series}.1`;
+  const t = (tilt * Math.PI) / 180;
+  const iop = [1, 0, 0, 0, Math.cos(t), -Math.sin(t)].map((v) => String(Number(v.toFixed(6))));
+  const px = new Int16Array(rows * cols * frames);
+  const perFrame = [];
+  for (let k = 0; k < frames; k += 1) {
+    const slope = slopes ? slopes[k % slopes.length] : 1;
+    for (let r = 0; r < rows; r += 1) {
+      for (let c = 0; c < cols; c += 1) {
+        const d = Math.hypot(r - rows / 2, c - cols / 2, (k - frames / 2) * 2);
+        const value = Math.round(1500 * Math.exp(-(d * d) / (rows * cols * 0.05)) - 1000 + ((r * 7 + c * 3 + k * 5) % 40));
+        px[(k * rows + r) * cols + c] = Math.round(value / slope);
+      }
+    }
+    const item = [el(0x00209113, "SQ", [[el(0x00200032, "DS", ["-50", "-50", String(k)])]])];
+    if (slopes) item.push(el(0x00289145, "SQ", [[el(0x00281052, "DS", "0"), el(0x00281053, "DS", String(slope)), el(0x00281054, "LO", "HU")]]));
+    perFrame.push(item);
+  }
+  const shared = [
+    el(0x00209116, "SQ", [[el(0x00200037, "DS", iop)]]),
+    el(0x00289110, "SQ", [[el(0x00180050, "DS", "1"), el(0x00280030, "DS", ["0.8", "0.8"])]]),
+  ];
+  const base = { ...ALPHA, study: STUDY_ENHANCED, series, sop, date: "20261103", description: "CT ENHANCED SYNTHETIC" };
+  const document = doc([
+    ...common({ ...base, sopClass: "1.2.840.10008.5.1.4.1.1.2.1", modality: "CT", number: 1, seriesNumber: 1 }),
+    el(0x00200052, "UI", `${STUDY_ENHANCED}.9`),
+    el(0x00280002, "US", 1),
+    el(0x00280004, "CS", "MONOCHROME2"),
+    el(0x00280008, "IS", String(frames)),
+    el(0x00280010, "US", rows),
+    el(0x00280011, "US", cols),
+    el(0x00280100, "US", 16),
+    el(0x00280101, "US", 16),
+    el(0x00280102, "US", 15),
+    el(0x00280103, "US", 1),
+    el(0x52009229, "SQ", [shared]),
+    el(0x52009230, "SQ", perFrame),
+    el(0x7fe00010, "OW", new Uint8Array(px.buffer)),
+  ]);
+  const native = wasm.datasetWrite(document, {});
+  const bytes = ts === "1.2.840.10008.1.2.1" ? native : wasm.transcode(native, ts);
+  return { path: "ENHANCED/I1", bytes, kind: "dicom", sop, study: STUDY_ENHANCED, series, patient: "A" };
+}
+
+/**
+ * `bytes` (a Part 10 file in Explicit VR Little Endian) without its preamble and File Meta: the dataset alone, as a
+ * file with no File Meta (nometa_explicit_le.dcm-style), which indexFrames can't take (no frame index: the no-span path).
+ */
+export function stripMeta(bytes) {
+  let at = 132;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  while (at < bytes.length && view.getUint16(at, true) === 0x0002) {
+    const vr = String.fromCharCode(bytes[at + 4], bytes[at + 5]);
+    const long = ["OB", "OW", "OF", "SQ", "UT", "UN", "UC", "UR", "OD", "OL", "OV", "SV", "UV"].includes(vr);
+    at += long ? 12 + view.getUint32(at + 8, true) : 8 + view.getUint16(at + 6, true);
+  }
+  return bytes.slice(at);
+}
