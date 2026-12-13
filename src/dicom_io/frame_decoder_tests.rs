@@ -961,3 +961,38 @@ fn big_endian_8bit_ow_odd_frames_are_unsupported() {
     assert!(index.spans.is_none());
     assert_eq!(unsupported(facts), "byteswapped");
 }
+
+/// A frame size taken from a hostile header is refused before anything is allocated: the
+/// native bindings would otherwise abort the process allocating it.
+#[test]
+fn max_frame_bytes_refuses_a_frame_over_the_limit() {
+    let mut facts = facts_of("sc_jpeg_baseline.dcm");
+    facts.rows = 65535;
+    facts.columns = 65535;
+    assert_eq!(facts.samples_per_pixel, 3);
+    // 65535 * 65535 * 4 bytes: allowed on 64-bit targets by `new`, which builds no buffer.
+    let unbounded = FrameDecoder::new(&facts).unwrap();
+    assert_eq!(unbounded.frame_bytes(), 65535 * 65535 * 4);
+    match FrameDecoder::with_max_frame_bytes(&facts, FrameDecoder::MAX_NATIVE_FRAME_BYTES) {
+        Err(FrameDecodeError::Codec(message)) => {
+            assert!(message.starts_with("frame too large"), "{message}")
+        }
+        Err(other) => panic!("expected Codec, got {other:?}"),
+        Ok(_) => panic!("expected the limit to refuse the frame"),
+    }
+    // At the limit is allowed; one byte under it is not.
+    let small = facts_of("sc_jpeg_baseline.dcm");
+    let bytes = FrameDecoder::new(&small).unwrap().frame_bytes();
+    assert!(FrameDecoder::with_max_frame_bytes(&small, bytes).is_ok());
+    assert!(matches!(
+        FrameDecoder::with_max_frame_bytes(&small, bytes - 1),
+        Err(FrameDecodeError::Codec(_))
+    ));
+    // Unsupported layouts still say so first.
+    let mut rtdose = facts_of("rtdose.dcm");
+    rtdose.rows = 65535;
+    assert!(matches!(
+        FrameDecoder::with_max_frame_bytes(&rtdose, 1),
+        Err(FrameDecodeError::Unsupported("bits_allocated"))
+    ));
+}

@@ -282,6 +282,29 @@ impl GreyFix {
 }
 
 impl FrameDecoder {
+    /// The largest frame (`frame_bytes`) the native bindings decode: `i32::MAX` bytes, the
+    /// most a Java `byte[]` holds. Over 64-bit addresses `new` allows up to 65535 * 65535 * 4
+    /// bytes (17 GB), a size a 2 KB header can claim; allocating that aborts the process
+    /// where memory isn't overcommitted.
+    pub const MAX_NATIVE_FRAME_BYTES: usize = i32::MAX as usize;
+
+    /// [`FrameDecoder::new`], refusing a frame of more than `max_frame_bytes` output bytes
+    /// with `Codec("frame too large ...")` before anything is allocated.
+    pub fn with_max_frame_bytes(
+        facts: &PixelFacts,
+        max_frame_bytes: usize,
+    ) -> Result<FrameDecoder, FrameDecodeError> {
+        let decoder = FrameDecoder::new(facts)?;
+        let bytes = decoder.frame_bytes();
+        if bytes > max_frame_bytes {
+            return Err(FrameDecodeError::Codec(format!(
+                "frame too large: {} x {} decodes to {bytes} bytes; the limit is {max_frame_bytes}",
+                facts.columns, facts.rows
+            )));
+        }
+        Ok(decoder)
+    }
+
     pub fn new(facts: &PixelFacts) -> Result<FrameDecoder, FrameDecodeError> {
         frame_decoder_support(facts).map_err(FrameDecodeError::Unsupported)?;
         let kind = kind(&facts.transfer_syntax_uid)
