@@ -321,7 +321,7 @@ pub struct FrameIndex {
     /// Grey only; None for colour.
     #[pyo3(get)]
     values: Option<Py<FrameValues>>,
-    /// The source bytes before Pixel Data (the compact header).
+    /// The source bytes before Pixel Data (the compact header); empty without Pixel Data.
     #[pyo3(get)]
     header: Py<PyBytes>,
 }

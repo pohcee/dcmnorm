@@ -341,9 +341,9 @@ ShortBuffer samples = ByteBuffer.wrap(frame.getData()).order(ByteOrder.LITTLE_EN
   `getUnsupported()` (why there are no spans: `"bitpacked"`, `"byteswapped"`,
   `"fragments_ambiguous"`, `"no_pixel_data"`), `getValues()` (grey only: per-frame slope,
   intercept, window center and width, NaN = absent, and invert) and `getHeader()` (the bytes
-  before Pixel Data).
-- `decodeFrame(Path | String | byte[], int frame[, FrameIndex]) -> DecodedFrame` - the frame (0-based) as
-  stored samples (`"uint16"` / `"int16"` grey, little-endian, masked to BitsStored and
+  before Pixel Data; empty without it).
+- `decodeFrame(Path | String | byte[], int frame[, FrameIndex]) -> DecodedFrame` - the frame
+  (0-based) as stored samples (`"uint16"` / `"int16"` grey, little-endian, masked to BitsStored and
   sign-extended; no rescale or window applied) or `"rgba8"`: `getWidth()`, `getHeight()`,
   `getSampleFormat()`, `getData()`. Reads only that frame's span of a file. Pass the index to
   decode many frames without re-indexing; without it, a `bad_span` from offset-table spans

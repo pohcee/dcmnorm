@@ -317,7 +317,7 @@ samples = memoryview(frame.data).cast("H")                  # sample_format 'uin
   `unsupported` (why `spans` is None: `'bitpacked'`, `'byteswapped'`, `'fragments_ambiguous'`,
   `'no_pixel_data'`), `values` (grey only: `FrameValues` with per-frame `slope`, `intercept`,
   `window_center`, `window_width` tuples, NaN = absent, and `invert`) and `header` (the bytes
-  before Pixel Data). The index is immutable and built once: `spans` and `values` are the same
+  before Pixel Data; empty without it). The index is immutable and built once: `spans` and `values` are the same
   objects on every read, so `index.spans[i]` in a loop over 100k frames costs nothing extra.
 - `decode_frame(source, frame=0, *, index=None) -> DecodedFrame` - frame `frame` (0-based) as
   stored samples (`'uint16'` / `'int16'` grey, little-endian, masked to BitsStored and

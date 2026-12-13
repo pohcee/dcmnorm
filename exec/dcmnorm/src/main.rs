@@ -1238,9 +1238,11 @@ fn validate_register_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> 
         || cli.histogram
         || cli.check_dicom
         || cli.check_dicom_logic
+        || cli.index_frames
+        || cli.write_registration
     {
         return invalid(
-            "--register can't be combined with --mpr, --vr, --histogram, --check-dicom or --check-dicom-logic",
+            "--register can't be combined with --mpr, --vr, --histogram, --check-dicom, --check-dicom-logic, --index-frames or --write-registration",
         );
     }
     if cli.stdin_paths {
@@ -1765,17 +1767,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    validate_register_flags(&cli)?;
+    validate_frame_and_registration_modes(&cli)?;
     if cli.register {
         return run_register(&cli);
     }
-
-    validate_write_registration_flags(&cli)?;
     if cli.write_registration {
         return run_write_registration(&cli);
     }
-
-    validate_index_frames_flags(&cli)?;
     if cli.index_frames {
         return run_index_frames(&cli);
     }
@@ -4967,6 +4965,35 @@ fn validate_check_dicom_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Error
     Ok(())
 }
 
+/// `--register`, `--write-registration` and `--index-frames` each run alone: all three are
+/// checked before any of them is dispatched.
+fn validate_frame_and_registration_modes(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+    validate_register_flags(cli)?;
+    validate_write_registration_flags(cli)?;
+    validate_index_frames_flags(cli)
+}
+
+/// Refuses an OUTPUT that is the INPUT (under any spelling), which writing would destroy.
+fn refuse_output_over_input(
+    input: &Path,
+    output: &Path,
+    flag: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let (Ok(a), Ok(b)) = (fs::canonicalize(input), fs::canonicalize(output)) {
+        if a == b {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                format!(
+                    "{flag}: OUTPUT {} is the input; give another file",
+                    output.display()
+                ),
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
 fn validate_index_frames_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     let invalid = |message: &str| -> Result<(), Box<dyn std::error::Error>> {
         Err(io::Error::new(ErrorKind::InvalidInput, message.to_owned()).into())
@@ -4977,14 +5004,16 @@ fn validate_index_frames_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Erro
         }
         return Ok(());
     }
-    if cli.mpr_requested()
+    if cli.register
+        || cli.write_registration
+        || cli.mpr_requested()
         || cli.vr_requested()
         || cli.histogram
         || cli.check_dicom
         || cli.check_dicom_logic
     {
         return invalid(
-            "--index-frames can't be combined with --mpr, --vr, --histogram, --check-dicom or --check-dicom-logic",
+            "--index-frames can't be combined with --register, --write-registration, --mpr, --vr, --histogram, --check-dicom or --check-dicom-logic",
         );
     }
     if cli.stdin_paths || !(1..=2).contains(&cli.paths.len()) {
@@ -5056,6 +5085,9 @@ fn frame_index_json(path: &Path, scan: bool) -> Result<JsonValue, Box<dyn std::e
 
 fn run_index_frames(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     let input = &cli.paths[0];
+    if let Some(output) = cli.paths.get(1) {
+        refuse_output_over_input(input, output, "--index-frames")?;
+    }
     let text = serde_json::to_string_pretty(&frame_index_json(input, cli.index_frames_scan)?)?;
     match cli.paths.get(1) {
         Some(path) => fs::write(path, text + "\n")?,
@@ -5125,6 +5157,7 @@ fn write_registration_from_spec(
 }
 
 fn run_write_registration(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+    refuse_output_over_input(&cli.paths[0], &cli.paths[1], "--write-registration")?;
     let json = write_registration_from_spec(&cli.paths[0], &cli.paths[1])?;
     println!("{}", serde_json::to_string_pretty(&json)?);
     Ok(())
@@ -7734,6 +7767,62 @@ mod tests {
             c.histogram = true;
         })
         .is_err());
+    }
+
+    #[test]
+    fn frame_and_registration_modes_conflict_before_any_runs() {
+        // main validates every mode before dispatching one: --register used to run first and
+        // skip the other checks.
+        for args in [
+            ["dcmnorm", "--register", "--index-frames", "a.dcm", "b.dcm"],
+            [
+                "dcmnorm",
+                "--register",
+                "--write-registration",
+                "a.json",
+                "b.dcm",
+            ],
+            [
+                "dcmnorm",
+                "--index-frames",
+                "--write-registration",
+                "a.json",
+                "b.dcm",
+            ],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap().finalize();
+            let error = super::validate_frame_and_registration_modes(&cli).unwrap_err();
+            assert!(
+                error.to_string().contains("can't be combined"),
+                "{args:?}: {error}"
+            );
+        }
+        let cli = Cli::try_parse_from(["dcmnorm", "--index-frames", "a.dcm"])
+            .unwrap()
+            .finalize();
+        super::validate_frame_and_registration_modes(&cli).unwrap();
+    }
+
+    #[test]
+    fn index_frames_refuses_to_overwrite_its_input() {
+        let copy = temp_output_path("index-frames-input");
+        fs::copy(fixture_path("ct.dcm"), &copy).unwrap();
+        let before = fs::read(&copy).unwrap();
+        // The same file under another spelling.
+        let alias = copy
+            .parent()
+            .unwrap()
+            .join(".")
+            .join(copy.file_name().unwrap());
+        let cli = Cli {
+            paths: vec![copy.clone(), alias],
+            index_frames: true,
+            ..base_cli()
+        };
+        let error = super::run_index_frames(&cli).unwrap_err();
+        assert!(error.to_string().contains("is the input"), "{error}");
+        assert_eq!(fs::read(&copy).unwrap(), before);
+        fs::remove_file(&copy).ok();
     }
 
     #[test]

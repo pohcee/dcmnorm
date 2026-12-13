@@ -382,7 +382,7 @@ Buffer.
   absolute file offsets), fragments, unsupported: 'bitpacked' | 'byteswapped' |
   'fragments_ambiguous' | 'no_pixel_data' | null, values: { slope, intercept, windowCenter,
   windowWidth (Float64Array per frame, NaN = absent), invert } | null (colour), header: Buffer
-  (the bytes before Pixel Data) }`. `PixelFacts` is the layout a decoder needs
+  (the bytes before Pixel Data; empty without it) }`. `PixelFacts` is the layout a decoder needs
   (`transferSyntaxUid`, `rows`, `columns`, `samplesPerPixel`, `bitsAllocated`, `bitsStored`,
   `highBit`, `pixelRepresentation`, `photometricInterpretation`, `planarConfiguration`,
   `numberOfFrames`, `encapsulated`, `hasIccProfile`, `hasModalityLutSequence`, `byteSwapped`).

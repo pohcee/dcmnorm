@@ -389,6 +389,8 @@ Only the header is read, plus, for encapsulated (compressed) Pixel Data, the Ext
 Offset Table when it validates, else the fragment item headers in bounded windows; the pixel data
 itself never is, so a multi-gigabyte file indexes in milliseconds. This is the index the bindings'
 `indexFrames` / `index_frames` return, and their frame decoders take a frame's bytes from it.
+An `OUTPUT` that is the input file is refused, and `--index-frames`, `--write-registration` and
+`--register` can't be combined.
 
 ```bash
 dcmnorm --index-frames test/files/us2.dcm                 # a 227-frame cine
@@ -432,7 +434,8 @@ dcmnorm --index-frames --index-frames-scan ct.dcm         # ignore the offset ta
   `byteswapped` (an odd-sized byte-swapped 8-bit frame) or `fragments_ambiguous` (fragments that
   can't be grouped into the frames).
 - `values`: grey images only, one entry per frame; `null` where the file has no window.
-- `pixelDataOffset` is -1 without Pixel Data; `headerLength` is the size of everything before it.
+- `pixelDataOffset` is -1 without Pixel Data. `headerLength` is the number of bytes before the
+  Pixel Data element (the bindings' `header`); it is 0 without Pixel Data, where no header is kept.
 
 A file that isn't Part 10 DICOM (no File Meta), is deflated, or declares more frames than its
 Pixel Data can hold is an error.

@@ -123,7 +123,7 @@ public final class FrameIndex {
     }
 
     /** The source bytes before Pixel Data: the compact header ({@link
-     * Dcmnorm#singleFrameObject} takes it). */
+     * Dcmnorm#singleFrameObject} takes it); empty without Pixel Data. */
     public byte[] getHeader() {
         return header.clone();
     }
