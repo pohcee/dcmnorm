@@ -13,7 +13,8 @@ export class DirectorySink {
     this.handle = handle;
     this.capabilities = new Set(SINK_CAPABILITIES);
     this.drafts = drafts || localDrafts();
-    this._permission = null;
+    this._permission = null; // true once granted
+    this._request = null; // {used, promise}: the permission request a store() has not used yet
   }
 
   saveDraft(studyUid, draft) {
@@ -24,23 +25,46 @@ export class DirectorySink {
     return this.drafts.loadDraft(studyUid);
   }
 
-  // Asked once per sink; a handle without the methods counts as granted.
-  _granted() {
-    if (!this._permission) {
-      this._permission = (async () => {
-        const h = this.handle;
-        try {
-          if (typeof h.queryPermission !== "function" && typeof h.requestPermission !== "function") return true;
-          const opts = { mode: "readwrite" };
-          if (typeof h.queryPermission === "function" && (await h.queryPermission(opts)) === "granted") return true;
-          if (typeof h.requestPermission !== "function") return false;
-          return (await h.requestPermission(opts)) === "granted";
-        } catch {
-          return false;
-        }
-      })();
+  // A grant is kept for the sink's life; a refusal or a failed request (a dismissed prompt, an expired user activation:
+  // SecurityError) never is, so the next save asks again. A handle without the methods counts as granted.
+  async _ask() {
+    const h = this.handle;
+    try {
+      if (typeof h.queryPermission !== "function" && typeof h.requestPermission !== "function") return true;
+      const opts = { mode: "readwrite" };
+      if (typeof h.queryPermission === "function" && (await h.queryPermission(opts)) === "granted") return true;
+      if (typeof h.requestPermission !== "function") return false;
+      return (await h.requestPermission(opts)) === "granted";
+    } catch {
+      return false;
     }
-    return this._permission;
+  }
+
+  /**
+   * Asks for write permission now: call it synchronously in the click that saves (before any await), so the browser's
+   * prompt counts it as the user's gesture. The answer is what the next store() uses (a refusal once; a grant for good).
+   * -> Promise<boolean>
+   */
+  requestWritePermission() {
+    if (this._permission === true) return Promise.resolve(true);
+    if (!this._request || this._request.used) {
+      const req = { used: false, promise: null };
+      req.promise = this._ask().then((ok) => {
+        if (ok) this._permission = true;
+        return ok;
+      });
+      this._request = req;
+    }
+    return this._request.promise;
+  }
+
+  // store()'s permission: granted for good, else the answer of the request made for this save (the click's), else asked now.
+  async _granted() {
+    if (this._permission === true) return true;
+    this.requestWritePermission();
+    const req = this._request;
+    req.used = true;
+    return req.promise;
   }
 
   /** @returns {Promise<{stored: string[], failed: {sopInstanceUid: string, error: string}[]}>} never rejects. */

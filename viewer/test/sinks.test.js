@@ -94,6 +94,56 @@ test("permission is asked once per sink, and not when already granted", async ()
   assert.deepEqual(g.calls, { query: 1, request: 0 });
 });
 
+// A handle whose requestPermission answers in turn (a string, or an Error to throw), as real Chromium does for a folder
+// picked read-only: the first answer refuses (a dismissed prompt, or an expired user activation), the next grants.
+function askingDirectory(answers) {
+  const h = fake.fakeDirectory({ permission: "prompt" });
+  let state = "prompt";
+  h.queryPermission = async () => {
+    h.calls.query += 1;
+    return state;
+  };
+  h.requestPermission = async () => {
+    h.calls.request += 1;
+    const a = answers.shift();
+    if (a instanceof Error) throw a;
+    if (a === "granted") state = "granted";
+    return a;
+  };
+  return h;
+}
+
+for (const [label, first] of [["denied", "denied"], ["a SecurityError", Object.assign(new Error("Must be handling a user gesture"), { name: "SecurityError" })]]) {
+  test(`permission ${label} once is not kept: the next store asks again and writes`, async () => {
+    const h = askingDirectory([first, "granted"]);
+    const sink = new S.DirectorySink(h);
+    const r1 = await sink.store([obj("1.2.8")]);
+    assert.deepEqual(r1.failed.map((f) => f.error), ["permission"]);
+    assert.deepEqual(h.tree(), {});
+    const r2 = await sink.store([obj("1.2.8")]);
+    assert.deepEqual(r2, { stored: ["1.2.8"], failed: [] });
+    assert.equal(h.calls.request, 2);
+    // Granted is kept: no third request.
+    await sink.store([obj("1.2.9")]);
+    assert.equal(h.calls.request, 2);
+  });
+}
+
+test("requestWritePermission (the save click) asks before the store; that store uses its answer without asking again", async () => {
+  const h = askingDirectory(["denied", "granted"]);
+  const sink = new S.DirectorySink(h);
+  const asked = sink.requestWritePermission();
+  assert.equal(h.calls.query, 1, "asked synchronously, inside the click");
+  assert.equal(await asked, false);
+  const r1 = await sink.store([obj("1.2.8")]);
+  assert.deepEqual(r1.failed.map((f) => f.error), ["permission"]);
+  assert.equal(h.calls.request, 1, "the click's refusal is the store's: no second prompt without a gesture");
+  // The next click asks again.
+  assert.equal(await sink.requestWritePermission(), true);
+  assert.deepEqual((await sink.store([obj("1.2.8")])).stored, ["1.2.8"]);
+  assert.equal(h.calls.request, 2);
+});
+
 test("no permission methods = granted", async () => {
   const h = fake.fakeDirectory();
   assert.equal(h.queryPermission, undefined);

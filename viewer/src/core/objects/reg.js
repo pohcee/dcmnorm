@@ -9,7 +9,8 @@
 //                  matrix (16 numbers, row-major, moving -> fixed), source: "manual" | "captured" | "rigid" | "auto"}
 // fixedInstances,
 // movingInstances  [{sopClassUid, sopInstanceUid}] the images of each side the REG references
-// supersedes       SOP Instance UIDs of the user's earlier REG of this pair; only those present in the study are written
+// supersedes       SOP Instance UIDs of the user's earlier REG of this pair (valid UIDs only; the study's metadata need not
+//                  list them: this session's last REG, under a host source without addObjects)
 // The REG belongs to the fixed study and frame of reference (the open study). Its marker set is "reg:<moving FoR>|<fixed FoR>".
 // The dates are the wasm builder's own (UTC, now); `now` is the marker's savedAt.
 import { wasm } from "../import/dicom.js";
@@ -44,12 +45,6 @@ function side(name, ref, instances) {
       .map((i) => ({ sopClassUid: i.sopClassUid, sopInstanceUid: i.sopInstanceUid })),
   };
 }
-
-const studySops = (metadata) => {
-  const out = new Set();
-  for (const series of (metadata && metadata.series) || []) for (const i of (series && series.instances) || []) if (i && i.SOPInstanceUID) out.add(i.SOPInstanceUID);
-  return out;
-};
 
 /**
  * @param {object} args see the header
@@ -96,8 +91,7 @@ export function buildRegistration({ facts, metadata, record, fixedInstances, mov
   const referring = facts.values && facts.values["00080090"];
   ds["00080090"] = referring ? { vr: "PN", Value: pnValues(referring, pn) } : { vr: "PN" };
 
-  const inStudy = studySops(metadata);
-  const replaced = (Array.isArray(supersedes) ? supersedes : []).filter((s) => typeof s === "string" && inStudy.has(s));
+  const replaced = [...new Set((Array.isArray(supersedes) ? supersedes : []).filter(isUid))];
   privateMarker(ds, { user: String(user || by || ""), set: regSetOf(moving.frameOfReferenceUid, fixed.frameOfReferenceUid), supersedes: replaced, savedAt: when.toISOString() });
   return { kind: "reg", dataset: ds, sopInstanceUid: written.sopInstanceUid || sopInstanceUid, seriesInstanceUid: written.seriesInstanceUid || seriesInstanceUid };
 }

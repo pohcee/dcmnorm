@@ -61,9 +61,20 @@
  *     This file registers "measurements" and, when key images are active, "keyImages"; the Report tab registers reportPart.
  *
  * Drafts: DVHooks onMeasurementsChanged / onKeyImagesChanged and changed() debounce 500 ms into sink.saveDraft(studyUid,
- * {v: 1, parts: {name: part.draft()}}) with every part that has dirt (none: saveDraft(uid, null)). A DV_DRAFT_TOO_LARGE or
- * DV_DRAFT_QUOTA rejection is put on the status line and in lastError (kind "draft"); the work stays in memory. At init
- * the draft (sink.loadDraft) goes to each part's restore.
+ * {v: 1, user, parts: {name: part.draft()}}) with every part that has dirt (none: saveDraft(uid, null)); `user` is the key
+ * of whoever's work it is. A DV_DRAFT_TOO_LARGE or DV_DRAFT_QUOTA rejection is put on the status line and in lastError
+ * (kind "draft"); the work stays in memory. At init the draft (sink.loadDraft) goes to each part's restore, as its user's
+ * work: when the identity names someone else (the name changed between sessions), that is a name change away from the
+ * draft's user, except that nothing of theirs is taken over: their measurements (the draft's unsaved ones too) go
+ * read-only, their key image list and report text are dropped (onUser(key, previous, {fromDraft: true})), and the status
+ * line says so.
+ *
+ * What this session stored counts as stored even when the study's metadata doesn't list it (a host source without
+ * addObjects): each part remembers its last save, so the part is clean afterwards and the next save supersedes it.
+ *
+ * Write permission: a sink with requestWritePermission() (DirectorySink) is asked synchronously in save(), saveImage() and
+ * storeRegistration(), so the browser's prompt has the click's user activation; a refusal fails that save's objects and
+ * the next save asks again.
  *
  * Measurements: planned by DVMeasurementSave.planSeriesSave against the user's own stored GSPS (DVObjects.latestOwn: every
  * object of the newest save per image series), built by DVObjects.planMeasurementGsps. A series whose measurements can
@@ -197,20 +208,33 @@
   // user's become editable (no change event, gsps kept), and their GSPS are known: before anything is planned.
   // A different user than before (the name changed from the Save menu): the previous user's records go back to read-only
   // first, so their work is never saved again under the new name.
+  // A user taken from a restored draft (its `user`, c.meFromDraft) and never confirmed by the identity: switching away from
+  // them is the draft's work meeting another user (the name changed between sessions). Their measurements go read-only
+  // as on any name change, and their key image list and report text are not taken over (onUser's {fromDraft}): nothing of
+  // theirs is saved under the new name. The status line says so.
   function becomeUser(c, key) {
-    if (!key || key === c.me) return;
+    if (!key) return;
+    if (key === c.me) {
+      c.meFromDraft = false;
+      return;
+    }
     const MS = measurementSave();
     const previous = c.me;
-    if (c.me && MS && typeof MS.releaseOwn === "function") MS.releaseOwn(c.me);
+    const fromDraft = !!(previous && c.meFromDraft);
+    c.meFromDraft = false;
+    // From a draft: its unsaved records (no owner yet) are the previous user's too.
+    if (c.me && MS && typeof MS.releaseOwn === "function") MS.releaseOwn(c.me, fromDraft ? c.draftRecordIds : undefined);
     c.me = key;
     for (const p of parts.values()) {
       if (typeof p.onUser !== "function") continue;
       try {
-        p.onUser(key, previous);
+        p.onUser(key, previous, { fromDraft });
       } catch (error) {
         if (root.console) root.console.warn(`[save] the ${p.name} part could not take the new user:`, error);
       }
     }
+    if (fromDraft) c.draftDropped = true;
+    if (fromDraft) setStatus(`Unsaved work left here under the name "${previous}" is not saved as yours: its measurements are read-only`);
     if (!MS || typeof MS.claimOwn !== "function") return;
     for (const sop of MS.claimOwn(key)) c.knownSops.add(sop);
   }
@@ -232,6 +256,16 @@
     try {
       const m = el && Array.isArray(el.Value) ? JSON.parse(el.Value[0]) : null;
       return isObj(m) ? m : null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function recordsJson(obj) {
+    const el = obj && obj.dataset && obj.dataset[RECORDS_TAG];
+    try {
+      const r = el && Array.isArray(el.Value) ? JSON.parse(el.Value[0]) : null;
+      return isObj(r) ? r : null;
     } catch (error) {
       return null;
     }
@@ -271,12 +305,29 @@
   const recordSig = (r) => JSON.stringify([r.type, r.points, r.text, r.sopUid, r.seriesUid, r.frameIndex, r.cal, r.space]);
 
   function measurementPart() {
+    // What this session stored, per user and image series: {savedAt, latest: [{sop, set, records}]} (latestOwn's shape; []
+    // after a tombstone). It counts as stored whether or not the study's metadata lists it (a host source without
+    // addObjects never does), until the metadata shows a newer save of that series: so a save is clean afterwards, and the
+    // next one supersedes it.
+    const session = new Map(); // user -> Map(image series -> save)
+    function withSession(fromStudy, user) {
+      const mine = session.get(user);
+      if (!mine || !mine.size) return fromStudy;
+      const savedAt = (o) => String((o.marker && o.marker.savedAt) || "");
+      const newerInStudy = (series, at) => fromStudy.some((o) => o.set === `gsps:${series}` && savedAt(o) > at);
+      const out = fromStudy.filter((o) => {
+        const s = mine.get(String(o.set || "").replace(/^gsps:/, ""));
+        return !s || savedAt(o) > s.savedAt;
+      });
+      for (const [series, s] of mine) if (!newerInStudy(series, s.savedAt)) out.push(...s.latest);
+      return out;
+    }
     function planNow(metadata, user) {
       const MS = measurementSave();
       const O = objectsApi();
       const index = MS.sopIndex(metadata);
       const metadataFor = (sop) => index.get(sop) || null;
-      const latest = metadata && user ? O.latestOwn(metadata, user, "gsps:") : [];
+      const latest = user ? withSession(metadata ? O.latestOwn(metadata, user, "gsps:") : [], user) : [];
       const storedOwn = MS.storedOwnFrom(latest, { metadataFor });
       // A record of the user's own stored GSPS that is still read-only in the store (hydrated before the user was known)
       // is the user's: it counts as present, so it is never dropped from a supersede nor taken for a delete.
@@ -302,7 +353,7 @@
         const p = planNow(c.metadata, c.user);
         const built = objectsApi().planMeasurementGsps({ facts: c.facts, metadata: c.metadata, saveId: c.saveId, plan: p.plan, by: c.by, user: c.user, now: c.now });
         const sigs = new Map(MS.ownRecords().map((r) => [String(r.id), recordSig(r)]));
-        const made = built.objects.map((o) => ({ sop: o.sopInstanceUid, series: o.imageSeriesUid, ids: recordIds(o) }));
+        const made = built.objects.map((o) => ({ sop: o.sopInstanceUid, series: o.imageSeriesUid, ids: recordIds(o), records: recordsJson(o), empty: !!(markerJson(o) || {}).empty }));
         return {
           objects: built.objects,
           skipped: [...p.unsavable, ...built.skipped],
@@ -323,6 +374,13 @@
               }
             }
             MS.applyStored(map, c.user);
+            // This session's newest save of each series it stored into.
+            if (!session.has(c.user)) session.set(c.user, new Map());
+            const mine = session.get(c.user);
+            for (const series of seriesStored) {
+              const latest = made.filter((m) => m.series === series && stored.has(m.sop) && !m.empty).map((m) => ({ sop: m.sop, set: `gsps:${series}`, records: m.records }));
+              mine.set(series, { savedAt: c.now.toISOString(), latest });
+            }
           },
         };
       },
@@ -454,12 +512,16 @@
         const items = KI.items();
         const { groups, skipped } = resolve(c.metadata, items);
         const own = c.user ? O.latestOwn(c.metadata, c.user, "kos") : [];
-        const supersedes = own.map((o) => o.sop);
+        // This session's last KOS is superseded too, whether or not the study's metadata lists it (a host source without
+        // addObjects): else each save would leave another current KOS.
+        const last = stored && stored.sop ? stored : null;
+        const supersedes = [...new Set([...own.map((o) => o.sop), ...(last ? [last.sop] : [])])];
         const title = KI.title();
         const common = { facts: c.facts, metadata: c.metadata, title, by: c.by, user: c.user, supersedes, now: c.now };
+        const tombstoned = [...own.map((o) => ({ sop: o.sop, sopClass: KOS_CLASS })), ...(last && !last.empty && last.series && !own.some((o) => o.sop === last.sop) ? [{ sop: last.sop, sopClass: KOS_CLASS, series: last.series }] : [])];
         let built = null;
         if (groups.length) built = O.buildKos({ ...common, references: items });
-        else if (own.length) built = O.buildKos({ ...common, references: [], extraSeries: own.map((o) => ({ sop: o.sop, sopClass: KOS_CLASS })) });
+        else if (tombstoned.length) built = O.buildKos({ ...common, references: [], extraSeries: tombstoned });
         if (!built) return { objects: [], skipped };
         const inKos = new Set(groups.map((g) => g.sop));
         const keys = keysOf(groups);
@@ -470,7 +532,7 @@
           onStored(result) {
             if (!result.stored.includes(built.sopInstanceUid)) return;
             knownSop = built.sopInstanceUid;
-            stored = { sop: built.sopInstanceUid, savedAt: c.now.toISOString(), keys, title: titleOf(title), empty: !groups.length };
+            stored = { sop: built.sopInstanceUid, series: built.seriesInstanceUid, savedAt: c.now.toISOString(), keys, title: titleOf(title), empty: !groups.length };
             priorBase = stored.empty ? null : stored;
             KI.setStored(Object.fromEntries(tickKeys.map((k) => [k, built.sopInstanceUid])));
           },
@@ -499,9 +561,21 @@
         if (!KI.title()) KI.setTitle({ value: DEFAULT_KOS_TITLE });
       },
       // The user became known (or changed). Their own stored key images join the list, never another user's.
-      onUser(key, previous) {
+      onUser(key, previous, opts) {
         const KI = keyImagesApi();
         const metadata = currentMetadata();
+        if (previous && opts && opts.fromDraft) {
+          // Another user's draft: their list is not taken over; the new user's stored one comes in (now or at hydrate()).
+          stored = null;
+          knownSop = null;
+          priorBase = null;
+          draftPending = false;
+          KI.setItems([]);
+          KI.setStored({});
+          KI.setTitle({ value: DEFAULT_KOS_TITLE });
+          if (metadata) sync(metadata, key);
+          return;
+        }
         if (!metadata) return; // hydrate() reads them once the study is loaded
         if (previous) {
           // The previous user's list: replaced when unchanged, else kept (and saved under the new user).
@@ -735,8 +809,19 @@
       },
       // The user became known (or changed): their own stored report. Another user's report never fills the fields; an
       // unchanged one of the previous user is replaced, one with changes is kept (and saved under the new user).
-      onUser(key, previous) {
+      onUser(key, previous, opts) {
         const metadata = currentMetadata();
+        if (previous && opts && opts.fromDraft) {
+          // Another user's draft: their text is not taken over; the new user's stored report fills the fields.
+          stored = null;
+          knownSop = null;
+          priorBase = null;
+          draftPending = false;
+          view.fill(null);
+          if (metadata) sync(metadata, key);
+          refresh();
+          return;
+        }
         if (!metadata) return; // hydrate() reads it once the study is loaded
         if (previous) {
           const clean = !differs(fields(), baseline(metadata, previous));
@@ -758,7 +843,8 @@
       if (typeof part[fn] !== "function") throw new TypeError(`save part ${part.name} needs ${fn}()`);
     }
     parts.set(part.name, part);
-    if (ctx && ctx.draft && !ctx.restored.has(part.name) && ctx.draft.parts[part.name] !== undefined) restorePart(part);
+    // A draft that was another user's (left for the name now given) is not restored into a part registered later.
+    if (ctx && ctx.draft && !ctx.draftDropped && !ctx.restored.has(part.name) && ctx.draft.parts[part.name] !== undefined) restorePart(part);
     return part;
   }
 
@@ -813,7 +899,7 @@
       }
     }
     try {
-      await c.sink.saveDraft(c.studyUid, any || c.downloaded ? { v: 1, parts: out, ...(c.downloaded ? { downloaded: true } : {}) } : null);
+      await c.sink.saveDraft(c.studyUid, any || c.downloaded ? { v: 1, ...(c.me ? { user: c.me } : {}), parts: out, ...(c.downloaded ? { downloaded: true } : {}) } : null);
       if (c.lastError && c.lastError.kind === "draft") c.lastError = null;
     } catch (error) {
       draftProblem(c, error, !any);
@@ -910,6 +996,15 @@
       c.restoring = true;
       try {
         for (const p of parts.values()) if (c.draft.parts[p.name] !== undefined) restorePart(p);
+        // The draft is its writer's work: theirs until the identity says who is here now (a draft without `user`, from
+        // before drafts recorded it, is taken as the current user's).
+        const owner = typeof c.draft.user === "string" ? c.draft.user.toLowerCase() : "";
+        if (owner) {
+          const m = c.draft.parts.measurements;
+          c.draftRecordIds = isObj(m) && Array.isArray(m.records) ? m.records.filter(isObj).map((r) => String(r.id)) : [];
+          becomeUser(c, owner);
+          c.meFromDraft = true;
+        }
       } finally {
         c.restoring = false;
       }
@@ -1145,10 +1240,24 @@
     while (c.saving && ctx === c) await new Promise((wake) => c.idleWaiters.push(wake));
   }
 
+  // A sink that asks the browser for write permission (DirectorySink) is asked now, synchronously in the click that saves:
+  // after the identity, the wasm load and the builds, the user's gesture would have expired. A refusal fails that save's
+  // objects ("permission", with Download instead) and is not kept: the next save asks again.
+  function askPermission(c) {
+    const sink = c && c.sink;
+    if (!sink || typeof sink.requestWritePermission !== "function") return;
+    try {
+      Promise.resolve(sink.requestWritePermission()).catch(() => {});
+    } catch (error) {
+      /* the store asks again */
+    }
+  }
+
   function save(opts = {}) {
     const c = ctx;
     if (!c) return Promise.resolve(emptyResult());
     const only = Array.isArray(opts.only) ? opts.only.slice() : null;
+    if (hasSavable(only)) askPermission(c);
     if (c.running) {
       // The follow-up covers every waiting request: all parts if any asked for all, else the union of their parts.
       if (!c.follow) {
@@ -1217,6 +1326,7 @@
     const c = ctx;
     if (!c || c.saving || c.running || !c.sink || !c.sink.capabilities || !c.sink.capabilities.has("sc")) return emptyResult();
     if (!controller || typeof controller.captureRgb !== "function") return emptyResult();
+    askPermission(c);
     c.saving = true;
     notify();
     try {
@@ -1268,6 +1378,7 @@
   async function storeRegistration(record, { fixedInstances, movingInstances } = {}) {
     const c = ctx;
     if (!c || !c.sink || !c.sink.capabilities || !c.sink.capabilities.has("reg") || !isObj(record)) return false;
+    if (!c.saving) askPermission(c);
     if (c.running) await c.running.catch(() => {});
     if (ctx !== c) return false;
     if (c.saving) {
@@ -1308,12 +1419,15 @@
     if (!metadata) throw new Error("the study is not loaded yet");
     const O = objectsApi();
     const set = O.regSetOf(record.moving && record.moving.forUid, record.fixed && record.fixed.forUid);
-    const supersedes = O.latestOwn(metadata, who.key, set).filter((o) => o.set === set).map((o) => o.sop);
+    // The user's REG of the pair in the study, and the one this session stored (a host source without addObjects never lists it).
+    const regs = c.regStored.get(`${who.key}\n${set}`);
+    const supersedes = [...new Set([...O.latestOwn(metadata, who.key, set).filter((o) => o.set === set).map((o) => o.sop), ...(regs ? [regs] : [])])];
     const built = O.buildRegistration({
       facts: factsOf(metadata), metadata, record, fixedInstances: fixedInstances || [], movingInstances: movingInstances || [],
       by: who.name, user: who.key, supersedes, now: new Date(),
     });
     const res = await storeObjects([built], { supersedes });
+    if (res.stored.includes(built.sopInstanceUid)) c.regStored.set(`${who.key}\n${set}`, built.sopInstanceUid);
     if (res.stored.length) await finishDraft(c); // a download is kept in the draft: the files are not in the study folder yet
     return res.stored.includes(built.sopInstanceUid);
   }
@@ -1483,6 +1597,9 @@
       setStatus: typeof status === "function" ? status : defaultSetStatus,
       debounceMs: Number.isFinite(d.debounceMs) ? d.debounceMs : DEBOUNCE_MS,
       me: "",
+      meFromDraft: false,
+      draftRecordIds: [],
+      regStored: new Map(), // "<user>\n<set>" -> the REG this session stored last
       knownSops: new Set(),
       restored: new Set(),
       draft: null,

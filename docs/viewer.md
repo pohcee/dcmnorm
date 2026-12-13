@@ -47,6 +47,9 @@ instead of the viewer.
 Opening a folder through the folder picker, and drag-and-drop of folders, work best in Chromium. Other browsers fall
 back to `<input webkitdirectory>`.
 
+Storage (localStorage) is optional. Where it is blocked (cookies turned off, a sandboxed iframe), the viewer still opens
+and saves; the name you give lasts for the page, and unsaved work is not kept as a draft (the status line says so).
+
 ## Embedding: the host API
 
 A host page has the same markup and scripts as `viewer/app/index.html`. By default that page starts the viewer on its
@@ -138,7 +141,9 @@ plugin the viewer keeps the name the user types in localStorage (`dv-identity-na
 **The source after a save.** The viewer hands what it stored to the source through `source.addObjects(storedObjects)`
 when `source.can("addObjects")` (the built-in local source does), then re-reads the study's metadata, so the new objects
 show at once. `addObjects` resolves to `{added: [sop], skipped: [{sopInstanceUid, reason}], failed: [{sopInstanceUid,
-reason}]}`. A host source without it shows the objects the next time the study is opened.
+reason}]}`; a stored object it skips as `other_study` is named on the status line. A host source without it shows the
+objects the next time the study is opened. Saving still works meanwhile: the viewer remembers what it stored in the
+session, so the Save button settles after a save and the next save supersedes the previous one.
 
 **Hooks.** `DVHooks` is where the viewer hands over what the user made, on every change:
 `onMeasurementsChanged(records)` and `onKeyImagesChanged(list)`. Add a listener with `DVHooks.add(name, fn)`, which
@@ -188,7 +193,9 @@ re-opens it as editable work.
 
 **Where the files go.**
 - **DirectorySink** (Chromium, a folder opened through the folder picker or dropped as a folder): each object is written to
-  `<opened folder>/dcmnorm-viewer/<SeriesInstanceUID>/<SOPInstanceUID>.dcm`. The browser asks once for write permission.
+  `<opened folder>/dcmnorm-viewer/<SeriesInstanceUID>/<SOPInstanceUID>.dcm`. The browser asks for write permission when
+  you click Save the first time. If you refuse or dismiss the prompt, that save fails ("Download instead" is offered) and
+  the next Save asks again; once granted, it is not asked again for the session.
   The new files join the open study straight away, and are there when the folder is opened again.
 - **DownloadSink** (Firefox, Safari, or files picked without a folder): one object downloads as `<SOPInstanceUID>.dcm`,
   several as one `dcmnorm-viewer-<time>.zip` of the same paths. Put them in the study's folder (or open them together
@@ -205,7 +212,9 @@ which is not a DICOM file and is what a failed earlier write can leave.
 study opens again. A draft holds, per part: your measurements (with the objects they were saved in), the key image list
 and its title, and the Report tab's text, measurement choice and PDF box; plus `downloaded: true` after a download. It is
 removed once everything is saved into the study. A draft over about 2 million characters, or one the browser's storage
-can't take, is not kept and the status line says so; the work stays on the page.
+can't take, is not kept and the status line says so; the work stays on the page. A draft records whose work it is. If the
+study is opened under another name (the name was changed in between), that work is not taken over: its measurements are
+shown read-only, its key image list and report text are not restored, and nothing of it is saved under the new name.
 
 **Who saved it.** Each object carries the user's name (see Identity above) in the private block that DICOM keeps for the
 writer: creator `DCMNORM VIEWER` at `(0099,0020)`, so the records are at `(0099,2010)` and the supersede marker at

@@ -98,3 +98,18 @@ test("ensure: Enter during IME composition does not save; a plain Enter does", a
   });
   assert.equal((await DVIdentity.ensure(DVIdentity.local(memStorage()), { doc })).key, "ana");
 });
+
+test("local identity over a storage getter: looked up on use; a getter that throws (blocked storage) is no storage", () => {
+  const storage = memStorage();
+  let blocked = true;
+  const id = DVIdentity.local(() => {
+    if (blocked) throw Object.assign(new Error("The operation is insecure."), { name: "SecurityError" });
+    return storage;
+  });
+  assert.equal(id.current(), null);
+  assert.doesNotThrow(() => id.set("Ana"));
+  assert.doesNotThrow(() => id.clear());
+  blocked = false;
+  id.set("Bo");
+  assert.deepEqual(id.current(), { name: "Bo" });
+});

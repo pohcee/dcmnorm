@@ -418,16 +418,17 @@
 
   // The user is no longer `old` (lower-case): the records that were `old`'s (hydrated as theirs, or saved by them in this session)
   // become read-only under that name, so they are never saved again as the next user's. Records not yet saved stay with
-  // whoever is at the keyboard. No change event.
-  function releaseOwn(old) {
+  // whoever is at the keyboard, except those in `ids` (a restored draft's records, which are `old`'s). No change event.
+  function releaseOwn(old, ids) {
     const s = store();
     const who = String(old || "").toLowerCase();
     if (!s || !who) return 0;
+    const also = new Set((ids || []).map(String));
     let released = 0;
     for (const r of s.list({ studyUid: ctx.studyUid })) {
       if (r.readOnly) continue;
       const owner = String(r.owner || "").toLowerCase();
-      if (owner !== who && !(r.gsps && !owner)) continue;
+      if (owner !== who && !(r.gsps && !owner) && !also.has(String(r.id))) continue;
       s.update(r.id, { readOnly: true, owner: who }, { silent: true });
       released++;
     }

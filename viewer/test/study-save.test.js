@@ -1526,3 +1526,184 @@ test("a stored object the source files under another study or patient is named o
   assert.match(v.status.at(-1), /^Saved 1 object; 1 object not shown in this study/);
   v.close();
 });
+
+test("a DirectorySink is asked for write permission inside the save call; a refusal is shown and the next save asks again", async () => {
+  const S = await import(path.join(__dirname, "../src/core/sinks/index.js"));
+  const fake = require("./fake-fs-handle.js");
+  const h = fake.fakeDirectory({ permission: "prompt" });
+  const answers = ["denied", "granted"];
+  let state = "prompt";
+  h.queryPermission = async () => {
+    h.calls.query += 1;
+    return state;
+  };
+  h.requestPermission = async () => {
+    h.calls.request += 1;
+    const a = answers.shift();
+    if (a === "granted") state = "granted";
+    return a;
+  };
+  const drafts = { saveDraft: async () => {}, loadDraft: async () => null };
+  const sink = new S.DirectorySink(h, { drafts });
+  const v = await viewer({ sink });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  const first = v.SS.save();
+  assert.equal(h.calls.query, 1, "asked before the save's first await (the click's gesture)");
+  const r1 = await first;
+  assert.deepEqual(r1.stored, []);
+  assert.deepEqual(r1.failed.map((f) => f.error), ["permission"]);
+  assert.equal(h.calls.request, 1, "one prompt per save");
+  assert.match(v.status.at(-1), /1 failed \(permission\)/);
+  assert.equal(v.SS.state().downloadFallback, true);
+  const r2 = await v.SS.save();
+  assert.equal(r2.stored.length, 1);
+  assert.equal(h.calls.request, 2);
+  assert.equal(v.SS.state().dirty.measurements, 0);
+  v.close();
+});
+
+test("a draft records its user; restored for another user it is not theirs: read-only measurements, no key images or report text, nothing saved", async () => {
+  const ser = SER();
+  const sop = SOP();
+  // Ana: one saved measurement, then an edit and a new one left unsaved, key images and report text, in the draft.
+  const kiA = fakeKeyImages();
+  const v1 = await viewer({ keyImages: kiA });
+  const viewA = fakeReportView(v1);
+  v1.SS.register(v1.SS.reportPart(viewA));
+  v1.add({ id: "a", sop: sop.ct1, series: ser.ct });
+  await v1.SS.save({ only: ["measurements"] });
+  const bytes = v1.sink.calls[0].objects;
+  v1.store.update("a", { points: [[3, 3], [7, 7]] });
+  v1.add({ id: "x", sop: sop.ct2, series: ser.ct });
+  kiA.setItems([kiRef(sop.ct1, ser.ct)]);
+  viewA.findings = "Ana's findings";
+  await v1.SS.flushDraft();
+  const draft = v1.sink.draft;
+  assert.equal(draft.user, "ana");
+  assert.ok(draft.parts.measurements && draft.parts.keyImages && draft.parts.report);
+  v1.close();
+
+  // Bo opens the study in the same browser: Ana's saved GSPS is in it, and Ana's draft.
+  const sink = fakeSink({ draft });
+  const kiB = fakeKeyImages();
+  const v2 = await viewer({ sink, keyImages: kiB, preload: bytes, identity: { current: () => ({ name: "Bo" }) } });
+  const viewB = fakeReportView(v2);
+  v2.SS.register(v2.SS.reportPart(viewB));
+  await tick(20);
+  assert.equal(v2.SS.user(), "bo");
+  for (const id of ["a", "x"]) {
+    assert.equal(v2.record(id).readOnly, true, `${id} is read-only`);
+    assert.equal(v2.record(id).owner, "ana");
+  }
+  assert.deepEqual(kiB.items(), [], "Ana's key images are not Bo's");
+  assert.equal(viewB.findings, "", "Ana's report text is not Bo's");
+  assert.deepEqual(v2.SS.state().dirty, { measurements: 0, keyImages: false, report: false });
+  assert.ok(v2.status.some((t) => /not saved as yours/.test(t)), "the status line says so");
+  await v2.SS.save();
+  assert.equal(v2.sink.calls.length, 0, "nothing of Ana's is saved under Bo's name");
+  v2.close();
+});
+
+test("a draft restored for its own user (and one without a user) is still that user's work", async () => {
+  const sop = SOP();
+  const ser = SER();
+  for (const user of ["ana", undefined]) {
+    const draft = { v: 1, ...(user ? { user } : {}), parts: { measurements: { records: [], gsps: {}, knownSops: [] } } };
+    const v1 = await viewer();
+    v1.add({ id: "x", sop: sop.ct2, series: ser.ct });
+    await v1.SS.flushDraft();
+    draft.parts.measurements = v1.sink.draft.parts.measurements;
+    v1.close();
+    const v2 = await viewer({ sink: fakeSink({ draft }) });
+    await tick(20);
+    assert.ok(!v2.record("x").readOnly);
+    assert.equal(v2.SS.state().dirty.measurements, 1);
+    await v2.SS.save();
+    assert.equal(v2.sink.calls.length, 1);
+    v2.close();
+  }
+});
+
+test("a draft of another user, the name unknown at open: given at the first save, the draft's records go read-only and nothing of theirs is saved", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const v1 = await viewer();
+  v1.add({ id: "x", sop: sop.ct2, series: ser.ct });
+  await v1.SS.flushDraft();
+  const draft = v1.sink.draft;
+  v1.close();
+  const identityApi = { ensure: async () => ({ name: "Bo", key: "bo" }) };
+  const v2 = await viewer({ sink: fakeSink({ draft }), identity: { current: () => null }, identityApi });
+  await tick(20);
+  assert.equal(v2.SS.user(), "ana", "the draft's writer until a name is given");
+  assert.equal(v2.SS.state().dirty.measurements, 1);
+  v2.add({ id: "n", sop: sop.mr, series: ser.mr }); // drawn in this session, before the name: the person here now
+  const out = await v2.SS.save();
+  assert.equal(v2.SS.user(), "bo");
+  assert.equal(v2.record("x").readOnly, true);
+  assert.equal(v2.record("x").owner, "ana");
+  assert.deepEqual(out.stored.length, 1);
+  assert.deepEqual(recordsOfObj(v2.sink.calls[0].objects[0]).measurements.map((m) => m.id), ["n"]);
+  v2.close();
+});
+
+// A host source without addObjects: the study's metadata never lists what the session saved.
+function withoutAddObjects(v) {
+  const can = v.source.can.bind(v.source);
+  v.source.can = (name) => (name === "addObjects" ? false : can(name));
+  return v;
+}
+
+test("a host source without addObjects: a save is clean afterwards, and the next one supersedes it (measurements, key images, REG)", async () => {
+  const ser = SER();
+  const sop = SOP();
+  const ki = fakeKeyImages();
+  const v = withoutAddObjects(await viewer({ keyImages: ki }));
+  v.sink.capabilities.add("reg");
+  v.add({ id: "a", sop: sop.ct1, series: ser.ct });
+  await v.SS.save();
+  const g1 = v.sink.calls[0].objects.find((o) => o.kind === "gsps");
+  assert.ok(!v.entry.metadata.series.some((s) => s.instances.some((i) => i.SOPInstanceUID === g1.sopInstanceUid)), "not in the metadata");
+  assert.deepEqual(v.SS.state().dirty, { measurements: 0, keyImages: false, report: false }, "clean after the save");
+  await v.SS.save();
+  assert.equal(v.sink.calls.length, 1, "nothing written again");
+
+  // An edit: the new GSPS supersedes this session's, which the metadata doesn't list.
+  v.store.update("a", { points: [[2, 2], [5, 5]] });
+  await v.SS.save();
+  const g2 = v.sink.calls[1].objects[0];
+  assert.deepEqual(markerOfObj(g2).supersedes, [g1.sopInstanceUid]);
+  assert.equal(v.SS.state().dirty.measurements, 0);
+  // Deleting it: a tombstone over the session's last one.
+  v.store.remove("a");
+  assert.equal(v.SS.state().dirty.measurements, 1);
+  await v.SS.save();
+  const tomb = v.sink.calls[2].objects[0];
+  assert.equal(markerOfObj(tomb).empty, true);
+  assert.deepEqual(markerOfObj(tomb).supersedes, [g2.sopInstanceUid]);
+  assert.equal(v.SS.state().dirty.measurements, 0);
+
+  // Key images: the second KOS supersedes the first; an emptied list tombstones the session's last KOS.
+  ki.setItems([kiRef(sop.ct1, ser.ct)]);
+  await v.SS.save();
+  const k1 = kosObjects(v).at(-1);
+  assert.equal(v.SS.state().dirty.keyImages, false);
+  ki.setItems([kiRef(sop.ct1, ser.ct), kiRef(sop.ct2, ser.ct)]);
+  await v.SS.save();
+  const k2 = kosObjects(v).at(-1);
+  assert.deepEqual(markerOfObj(k2).supersedes, [k1.sopInstanceUid]);
+  ki.setItems([]);
+  assert.equal(v.SS.state().dirty.keyImages, true);
+  await v.SS.save();
+  const k3 = kosObjects(v).at(-1);
+  assert.equal(markerOfObj(k3).empty, true);
+  assert.deepEqual(markerOfObj(k3).supersedes, [k2.sopInstanceUid]);
+  assert.equal(v.SS.state().dirty.keyImages, false);
+
+  // REG: the second save of the pair supersedes the session's first.
+  assert.equal(await v.SS.storeRegistration(regRecord(5), regInstances()), true);
+  const r1 = v.sink.calls.at(-1).objects[0];
+  assert.equal(await v.SS.storeRegistration(regRecord(9), regInstances()), true);
+  assert.deepEqual(markerOfObj(v.sink.calls.at(-1).objects[0]).supersedes, [r1.sopInstanceUid]);
+  v.close();
+});

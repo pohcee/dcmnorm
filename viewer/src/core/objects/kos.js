@@ -13,7 +13,9 @@
 // extraSeries  more instances of the study to point at: [{sop, sopClass?}]; the tombstone's replaced KOS
 // tombstone     no key image is left (`references` resolve to nothing) and `extraSeries` names the KOS it replaces: a
 //              COMPOSITE item points at it, no IMAGE item claims an image is key, the marker says `empty: true`
-// supersedes   SOP Instance UIDs of the user's earlier KOS; only those present in the study are written
+// supersedes   SOP Instance UIDs of the user's earlier KOS (valid UIDs only; the study's metadata need not list them: this
+//              session's last KOS, under a host source without addObjects)
+// extraSeries  [{sop, sopClass, series?}] non-image references (a tombstone's KOS); `series` places one the metadata doesn't list
 // A frame of an image with one frame is a reference to the whole image (no ReferencedFrameNumber).
 // The series is the study's existing key image series, else a new one; the instance number goes on from it.
 import {
@@ -135,12 +137,19 @@ export function buildKos({ facts, metadata, title, references, extraSeries = [],
   const t = { value: sh(wanted.value), scheme: sh(wanted.scheme) || "DCM", meaning: lo(wanted.meaning) || sh(wanted.value) };
   const images = resolveKosReferences(metadata, references, { studyUid: facts.studyUid }).groups;
   const extras = resolveKosReferences(metadata, extraSeries, { studyUid: facts.studyUid, anyClass: true }).groups.filter((g) => !images.some((i) => i.sop === g.sop));
+  const inStudy = indexStudy(metadata);
+  // An own KOS this session stored that the metadata doesn't list (a host source without addObjects): referenced by the
+  // series it was stored in.
+  for (const e of Array.isArray(extraSeries) ? extraSeries : []) {
+    if (!isObj(e) || !isUid(e.sop) || !isUid(e.series) || !isUid(e.sopClass) || extras.some((g) => g.sop === e.sop) || images.some((g) => g.sop === e.sop)) continue;
+    if (inStudy.has(e.sop)) continue;
+    extras.push({ study: facts.studyUid, series: e.series, sop: e.sop, sopClass: e.sopClass, frames: [] });
+  }
   if (!images.length && !extras.length) throw new Error("buildKos: no resolvable image references");
   const tombstone = !images.length;
   const groups = [...images, ...extras];
 
-  const inStudy = indexStudy(metadata);
-  const replaced = (Array.isArray(supersedes) ? supersedes : []).filter((s) => typeof s === "string" && inStudy.has(s));
+  const replaced = [...new Set((Array.isArray(supersedes) ? supersedes : []).filter(isUid))];
   const seriesInstanceUid = seriesUidFor(metadata, "kos") || randomUid();
   const sopInstanceUid = randomUid();
   const ds = baseDataset({

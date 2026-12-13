@@ -320,7 +320,7 @@ test("hooks: a function assigned before the script ran is adopted", () => {
 });
 
 // start()'s sink and identity wiring, in a vm context with a fake window.
-function startContext({ shellResult, sinks }) {
+function startContext({ shellResult, sinks, blockedStorage = false }) {
   const stubClass = function () {};
   const ctx = {
     document: { getElementById: () => null, readyState: "complete" },
@@ -340,6 +340,12 @@ function startContext({ shellResult, sinks }) {
   };
   ctx.window = ctx;
   vm.createContext(ctx);
+  if (blockedStorage) {
+    // Cookies off or a sandboxed iframe: reading window.localStorage throws a SecurityError. Defined inside the context (an
+    // accessor on the sandbox object itself is not kept by vm).
+    delete ctx.localStorage;
+    vm.runInContext('window = globalThis; Object.defineProperty(globalThis, "localStorage", { get() { const e = new Error("The operation is insecure."); e.name = "SecurityError"; throw e; } });', ctx);
+  }
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/start.js"), "utf8"), ctx);
   return ctx;
 }
@@ -391,5 +397,17 @@ test("identity(): the host's plugin when given", async () => {
   const mine = { current: () => ({ name: "H" }) };
   const session = await ctx.DcmnormViewer.start({ plugins: { identity: mine } });
   assert.equal(ctx.DcmnormViewer.identity(), mine);
+  await session.close();
+});
+
+test("blocked localStorage: start() still opens the study; the local identity just has no stored name", async () => {
+  const ctx = startContext({ shellResult: { source: {}, studyUid: "1.2", provider: { directoryHandle: {} } }, sinks: sinkStubs, blockedStorage: true });
+  assert.throws(() => vm.runInContext("window.localStorage", ctx), /insecure/);
+  const session = await ctx.DcmnormViewer.start({});
+  assert.equal((await session.opened).studyUid, "1.2");
+  const identity = ctx.DcmnormViewer.identity();
+  assert.equal(identity.current(), null);
+  assert.doesNotThrow(() => identity.set("Ana"));
+  assert.equal(ctx.DcmnormViewer.sink().kind, "directory");
   await session.close();
 });

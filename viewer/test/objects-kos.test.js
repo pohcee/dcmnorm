@@ -128,7 +128,7 @@ test("round trip: built, encoded, added, restored as the same key images", async
   s.source.close();
 });
 
-test("a second save supersedes the first and only SOPs of the study are listed", async () => {
+test("a second save supersedes the first; only valid UIDs are listed", async () => {
   const s = await open();
   const sop = SOP();
   const first = build(s);

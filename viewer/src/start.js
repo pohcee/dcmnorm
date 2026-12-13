@@ -151,7 +151,9 @@
     // sink: an object is the host's own; null is none; undefined is DVSinks.defaultSinkFor(the provider opened), chosen once
     // the study is open (a host's source has none).
     var hostSink = opts.sink && typeof opts.sink === "object" ? opts.sink : null;
-    var identity = plugins.identity || (root.DVIdentity ? root.DVIdentity.local(root.localStorage) : null);
+    // localStorage is looked up lazily (and guarded) by the identity: reading it throws where storage is blocked, and the
+    // viewer must still open there (the name then lasts for the page; drafts say they are unavailable).
+    var identity = plugins.identity || (root.DVIdentity ? root.DVIdentity.local(function () { return root.localStorage; }) : null);
     current = { session: session, plugins: plugins, sink: hostSink, identity: identity };
 
     var missing = missingFeatures(root);

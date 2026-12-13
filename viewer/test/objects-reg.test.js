@@ -97,11 +97,12 @@ test("a second save of the pair supersedes the first, in the same series; supers
   const own = C.latestOwn(metadata, "ana", `reg:${MOVING_FOR}|${FIXED_FOR}`);
   assert.deepEqual(own.map((o) => o.sop), [first.sopInstanceUid]);
   const later = new Date(NOW.getTime() + 60000);
-  const second = R.buildRegistration({ facts: facts(), metadata, record: record(20), fixedInstances, movingInstances, by: "Ana", user: "ana", supersedes: [first.sopInstanceUid, "2.25.999"], now: later });
+  const second = R.buildRegistration({ facts: facts(), metadata, record: record(20), fixedInstances, movingInstances, by: "Ana", user: "ana", supersedes: [first.sopInstanceUid, first.sopInstanceUid, "2.25.999", "../x"], now: later });
   assert.equal(second.seriesInstanceUid, first.seriesInstanceUid);
   const j = flat(second);
   assert.equal(Number(j.InstanceNumber), 2);
-  assert.deepEqual(C.markerOf(j).supersedes, [first.sopInstanceUid], "only what is in the study");
+  // Valid UIDs, once each, whether or not the study lists them (this session's last REG under a host source without addObjects).
+  assert.deepEqual(C.markerOf(j).supersedes, [first.sopInstanceUid, "2.25.999"]);
   withReg(metadata, second, j);
   const hidden = globalThis.supersededSopUids(metadata);
   assert.ok(hidden.has(first.sopInstanceUid));

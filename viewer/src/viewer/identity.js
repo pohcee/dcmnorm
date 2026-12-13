@@ -1,6 +1,7 @@
 // Who the user is, for what the viewer writes (spec section 5.4 "identity"): a plugin { current() } returning
 // { name, id? } | null, or a Promise of that. Without a host's plugin the viewer keeps a name in localStorage.
-//   DVIdentity.local(storage)              -> { current(), set(name), clear() }, key "dv-identity-name"
+//   DVIdentity.local(storage)              -> { current(), set(name), clear() }, key "dv-identity-name"; storage: a Storage or
+//                                             a function giving one (looked up on each use, guarded: blocked storage is none)
 //   DVIdentity.ensure(identity, { doc, prefill? }) -> Promise<{ name, id?, key }>: the current identity, else #dv-identity-modal asks
 //                                             for a name (trimmed, at most 64 characters; Save and Cancel); Cancel rejects
 //                                             with an AbortError. key = (id || name).toLowerCase(): the `by` / marker `user`.
@@ -16,10 +17,22 @@
     return String(name == null ? "" : name).trim().slice(0, MAX_NAME).trim();
   }
 
+  // `storage`: a Storage, or a function giving one. A function is called on each use and guarded: reading
+  // window.localStorage itself throws where storage is blocked (cookies off, a sandboxed iframe), and then the name lasts
+  // only for the page.
   function local(storage) {
+    function store() {
+      if (typeof storage !== "function") return storage;
+      try {
+        return storage() || null;
+      } catch (e) {
+        return null;
+      }
+    }
     function read() {
       try {
-        return storage ? storage.getItem(STORAGE_KEY) : null;
+        var s = store();
+        return s ? s.getItem(STORAGE_KEY) : null;
       } catch (e) {
         return null;
       }
@@ -33,14 +46,16 @@
         var value = clean(name);
         if (!value) return;
         try {
-          if (storage) storage.setItem(STORAGE_KEY, value);
+          var s = store();
+          if (s) s.setItem(STORAGE_KEY, value);
         } catch (e) {
           /* storage full or blocked: the name lasts for this call only */
         }
       },
       clear: function () {
         try {
-          if (storage) storage.removeItem(STORAGE_KEY);
+          var s = store();
+          if (s) s.removeItem(STORAGE_KEY);
         } catch (e) {
           /* nothing to clear */
         }
@@ -142,7 +157,7 @@
       var plugged = viewer.identity();
       if (plugged) return plugged;
     }
-    if (!shared) shared = local(root && root.localStorage);
+    if (!shared) shared = local(function () { return root ? root.localStorage : null; });
     return shared;
   }
 
