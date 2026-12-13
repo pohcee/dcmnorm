@@ -137,8 +137,11 @@ interface StudySink {
 - `sameSave: true` marks a later `store()` call of the same save (a deferred measurement group, below). A sink that asks
   for permission gives it the first call's answer and does not ask again: the request would be outside the user's click.
 - A `kind` of `"download"` tells the viewer the objects are not next to the study: it keeps the draft until a later session
-  finds them part of the study. Such a sink stores all or nothing, so a save gives it everything in one call (one
-  download).
+  finds them part of the study. A save gives such a sink everything in one call, so the save is one download. One call
+  is not all or nothing: the built-in DownloadSink reports an object whose file path it refuses (a UID that can't make
+  a path) as failed and still downloads the others, and its result lists both. The path is made from the series and SOP
+  UIDs, which for the viewer's own objects are UIDs it makes (or a series UID already in the study), so in practice they
+  all pass that check.
 - Without `saveDraft` / `loadDraft` no draft is kept; the work lasts only for the page.
 
 **Identity.** Who saves is the identity plugin's `current()`: `{name, id?}`, `null`, or a Promise of either. The key the
@@ -267,7 +270,8 @@ two segments come from the data. An existing file is never overwritten; the one 
 which is not a DICOM file and is what a failed earlier write can leave.
 
 **Drafts.** Work not saved yet is kept in localStorage under `dv-draft-v2:<StudyInstanceUID>` and restored when the same
-study opens again. Each user's work is kept under their own name (`{v: 2, users: {<name>: {parts, changedAt, previousReport?, downloaded?}}}`),
+study opens again. Each user's work is kept under their own name (`{v: 2, users: {<user key>: {parts, changedAt, previousReport?, downloaded?}}}`,
+where `<user key>` is the identity's `(id || name).toLowerCase()`: an identity with an `id` is kept under its id),
 so several people can leave unsaved work on one study in the same browser. A draft holds, per part: your measurements (with the
 objects they were saved in), the key image list and its title, and the Report tab's text, measurement choice and PDF box;
 plus `downloaded: true` after a download. Your part of it is removed once everything is saved into the study. A draft over
@@ -318,9 +322,10 @@ old one. Only your own objects are superseded, never another user's.
   when every new object holding its records was stored: if one fails, the old one stays shown, its records stay unsaved,
   and the next save supersedes it. An old object whose records now fall into several groups is superseded by one of those
   groups' objects, stored in a second call after the others, and only once all of them are stored. When the first call
-  stores nothing, there is no second call: those records stay unsaved too. A download stores all or nothing, so for a
-  download that object goes in the same call and the save is one download; it supersedes the old object only when every
-  other group's object encoded.
+  stores nothing, there is no second call: those records stay unsaved too. A download is one call, so for a download
+  that object goes in the same call and the save is one download; it supersedes the old object only when every other
+  group's object encoded. That relies on the download taking every object of the save, which holds for the viewer's own
+  objects (see the sink's `kind` above).
 - A REG you saved shows as the saved registration. Editing the pair again enables Save, and the next save stores a new REG
   that supersedes it. Reset on your own REG hides it for this session only: it comes back the next time the study opens
   (nothing deletes the file).
