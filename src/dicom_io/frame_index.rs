@@ -210,11 +210,23 @@ pub fn index_frames<R: Read + Seek + ?Sized>(
 
     // A file whose "DICM" magic is at offset 0 (no 128-byte preamble) is parsed behind a
     // virtual zero preamble; the offsets the parser reports are shifted back afterwards.
-    let mut magic = [0u8; 4];
-    let lead = match source.read_exact(&mut magic) {
-        Ok(()) if &magic == b"DICM" => PREAMBLE_LEN,
-        _ => 0,
-    };
+    // Only when the magic is at 0 and not also at 128 (a preamble may itself start "DICM").
+    let mut head = [0u8; 132];
+    let mut filled = 0;
+    while filled < head.len() {
+        match source.read(&mut head[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(io_error(e, "reading the source start")),
+        }
+    }
+    let lead =
+        if filled >= 4 && &head[..4] == b"DICM" && !(filled == 132 && &head[128..] == b"DICM") {
+            PREAMBLE_LEN
+        } else {
+            0
+        };
     source
         .seek(SeekFrom::Start(0))
         .map_err(|e| io_error(e, "seeking to source start"))?;

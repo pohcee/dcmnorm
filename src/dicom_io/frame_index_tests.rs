@@ -805,3 +805,16 @@ fn dicm_without_preamble_indexes() {
         assert!(b.spans.is_some());
     }
 }
+
+/// A normal Part 10 file whose preamble happens to start with "DICM" is not preamble-less.
+#[test]
+fn preamble_starting_with_dicm_indexes_as_part10() {
+    let mut bytes = native_part10(8, 8, 16, 2);
+    let plain = index_default(&bytes);
+    bytes[..4].copy_from_slice(b"DICM");
+    let index = index_default(&bytes);
+    assert_eq!(index.value_offset, plain.value_offset);
+    assert_eq!(index.pixel_data_offset, plain.pixel_data_offset);
+    assert_eq!(index.spans, plain.spans);
+    assert!(index.spans.is_some());
+}

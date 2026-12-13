@@ -73,7 +73,7 @@ jobs:
           key: wasm-clippy
       - name: clippy
         run: >-
-          cargo clippy --target wasm32-unknown-unknown -p dcmnorm-wasm --all-targets
+          cargo clippy --locked --target wasm32-unknown-unknown -p dcmnorm-wasm --all-targets
           -- -D warnings
 
   viewer:
