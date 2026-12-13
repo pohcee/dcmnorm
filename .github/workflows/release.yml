@@ -718,6 +718,16 @@ jobs:
         shell: bash
         run: python packaging/smoke_test.py bindings/python/dist/*.whl --same-cli-as cli-dist/*.whl
 
+      - name: Frame API tests on the wheel
+        # bindings/python/test/test_frames.py against test/frames/expected.json (the wasm build's results).
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/frames-venv"
+          if [[ -x "$RUNNER_TEMP/frames-venv/bin/python" ]]; then PY="$RUNNER_TEMP/frames-venv/bin/python"; else PY="$RUNNER_TEMP/frames-venv/Scripts/python.exe"; fi
+          "$PY" -m pip install --quiet bindings/python/dist/*.whl
+          "$PY" bindings/python/test/test_frames.py
+
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
@@ -921,6 +931,12 @@ jobs:
           cp target/release/libdcmnorm_node.so bindings/node/dcmnorm-node.linux-x64-gnu.node
           node bindings/wasm/test/dicomdir-parity.mjs
           DCMNORM_DICOMDIR_ORACLE=1 node bindings/node/test/dicomdir.js
+
+      - name: Frame API tests (wasm == Node == test/frames/expected.json)
+        run: |
+          cp target/release/libdcmnorm_node.so bindings/node/dcmnorm-node.linux-x64-gnu.node
+          node bindings/wasm/test/frames-parity.mjs
+          node bindings/node/test/frames.js
 
   build-wasm:
     name: WebAssembly (dcmnorm-wasm & demo site)

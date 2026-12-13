@@ -64,6 +64,7 @@ use dcmnorm::dicom_io::{
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 
 mod dataset;
+mod frames;
 
 /// Read `path` to render (or texture-export) frame `frame_index` and nothing else: for a native
 /// multi-frame file, only that frame's bytes are read (see dcmnorm's `read_dicom_file_for_frame`)

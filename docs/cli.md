@@ -68,6 +68,7 @@ Registration (see [Register two volumes](#register-two-volumes)):
 - `--register-multi`
 - `--register-time-limit-ms <MS>`
 - `--register-levels <MM,...>`
+- `--write-registration` (the paths are `SPEC OUTPUT`; see [Write a Spatial Registration from a spec](#write-a-spatial-registration-from-a-spec))
 
 DICOM editing:
 
@@ -157,6 +158,11 @@ Histogram:
 - `--histogram-frame <N>`
 - `--histogram-min <FLOAT>`
 - `--histogram-max <FLOAT>`
+
+Frames (see [Index the frames of a file](#index-the-frames-of-a-file-with---index-frames)):
+
+- `--index-frames`
+- `--index-frames-scan`
 
 ### JSON conversion defaults
 
@@ -374,6 +380,65 @@ frame; `counts` has `binCount` entries):
   ]
 }
 ```
+
+### Index the frames of a file with `--index-frames`
+
+Prints where every frame of `INPUT` is, as JSON to `OUTPUT` or stdout: the byte offset and length
+of each frame, how they were found, the pixel layout and the per-frame rescale and window values.
+Only the header is read, plus, for encapsulated (compressed) Pixel Data, the Extended or Basic
+Offset Table when it validates, else the fragment item headers in bounded windows; the pixel data
+itself never is, so a multi-gigabyte file indexes in milliseconds. This is the index the bindings'
+`indexFrames` / `index_frames` return, and their frame decoders take a frame's bytes from it.
+An `OUTPUT` that is the input file is refused, and `--index-frames`, `--write-registration` and
+`--register` can't be combined.
+
+```bash
+dcmnorm --index-frames test/files/us2.dcm                 # a 227-frame cine
+dcmnorm --index-frames wsi.dcm index.json                 # into a file
+dcmnorm --index-frames --index-frames-scan ct.dcm         # ignore the offset tables, scan the fragments
+```
+
+```json
+{
+  "version": 1,
+  "method": "bot",
+  "complete": true,
+  "pixelDataOffset": 2084,
+  "valueOffset": 2096,
+  "valueLength": 87804,
+  "fragments": 1,
+  "unsupported": null,
+  "pixel": {
+    "transferSyntaxUid": "1.2.840.10008.1.2.4.91", "rows": 512, "columns": 512,
+    "samplesPerPixel": 1, "bitsAllocated": 16, "bitsStored": 12, "highBit": 11,
+    "pixelRepresentation": 0, "photometricInterpretation": "MONOCHROME2",
+    "planarConfiguration": 0, "numberOfFrames": 1, "encapsulated": true,
+    "hasIccProfile": false, "hasModalityLutSequence": false, "byteSwapped": false
+  },
+  "frames": [{ "offset": 2108, "length": 87784 }],
+  "values": { "slope": [1.0], "intercept": [-1000.0], "windowCenter": [50.0], "windowWidth": [350.0], "invert": false },
+  "headerLength": 2084
+}
+```
+
+(The keys come out in alphabetical order.)
+
+- `method`: `native` (uncompressed: arithmetic), `eot` (Extended Offset Table), `bot` (Basic
+  Offset Table) or `scan` (fragment item headers).
+- `frames[].offset` / `length`: absolute byte offsets into the file. For uncompressed data, the
+  frame's raw bytes; for encapsulated data, from the first fragment's item tag (FFFE,E000)
+  through the end of its last fragment.
+- `complete: false`: the file ends inside Pixel Data (a truncated file; the frames that are there
+  are listed).
+- `frames: null` with `unsupported` saying why: `no_pixel_data`, `bitpacked` (1-bit),
+  `byteswapped` (an odd-sized byte-swapped 8-bit frame) or `fragments_ambiguous` (fragments that
+  can't be grouped into the frames).
+- `values`: grey images only, one entry per frame; `null` where the file has no window.
+- `pixelDataOffset` is -1 without Pixel Data. `headerLength` is the number of bytes before the
+  Pixel Data element (the bindings' `header`); it is 0 without Pixel Data, where no header is kept.
+
+A file that isn't Part 10 DICOM (no File Meta), is deflated, or declares more frames than its
+Pixel Data can hold is an error.
 
 ### Override type detection with `--input-type` / `--output-type`
 
@@ -1166,7 +1231,51 @@ Before 0.18 this was `dcmnorm register FIXED MOVING [--reg PATH]` with the optio
   are referenced, and the patient and study modules are copied from the first fixed file.
   `dcmnorm PATH` prints any REG object as JSON.
 
+#### Write a Spatial Registration from a spec
+
+`dcmnorm --write-registration SPEC OUTPUT` writes a Spatial Registration object from a known
+matrix instead of registering: a manual alignment, or a matrix from another tool. `SPEC` is the
+JSON spec of the bindings' `writeSpatialRegistration` / `write_spatial_registration`; the written
+object's JSON form (what `dcmnorm OUTPUT` would print for it) goes to stdout.
+
+```bash
+dcmnorm --write-registration spec.json prior-to-current.dcm
+```
+
+```json
+{
+  "matrix": [1, 0, 0, 12.5, 0, 1, 0, -3.25, 0, 0, 1, 7, 0, 0, 0, 1],
+  "registrationType": "manual",
+  "fixed": {
+    "frameOfReferenceUid": "1.2.3.1", "studyInstanceUid": "1.2.3.2", "seriesInstanceUid": "1.2.3.3",
+    "instances": [{ "sopClassUid": "1.2.840.10008.5.1.4.1.1.2", "sopInstanceUid": "1.2.3.3.1" }]
+  },
+  "moving": {
+    "frameOfReferenceUid": "1.2.3.4", "studyInstanceUid": "1.2.3.5", "seriesInstanceUid": "1.2.3.6",
+    "instances": [{ "sopClassUid": "1.2.840.10008.5.1.4.1.1.2", "sopInstanceUid": "1.2.3.6.1" }]
+  },
+  "copyPatientStudyFrom": "current/IM0001.dcm"
+}
+```
+
+- `matrix` maps moving patient coordinates to fixed ones (row-major 4x4, the `--register`
+  result's `matrix`); `matrixType` is `RIGID` (default, checked to be rigid), `RIGID_SCALE` or
+  `AFFINE`; `registrationType` is `auto`, `manual` or `identity`.
+- The REG goes in the fixed study and Frame of Reference. `copyPatientStudyFrom` (relative to the
+  spec's folder) is one file of the fixed study, for the patient and study modules; `patient` (
+  `patientName`, `patientId`, `patientBirthDate`, `patientSex`) and `study` (`studyDate`,
+  `studyTime`, `accessionNumber`, `referringPhysicianName`, `studyId`, `studyDescription`)
+  override or replace it.
+- Optional: `sopInstanceUid` and `seriesInstanceUid` (new 2.25 UIDs otherwise), `seriesNumber`,
+  `seriesDescription`, `instanceNumber`, `contentLabel`, `contentDescription`,
+  `contentCreatorName`, `manufacturer`, `comment`.
+- A spec that would not make a conformant object is refused: missing UIDs, a `RIGID` matrix that
+  isn't rigid, fixed and moving in one Frame of Reference, a `copyPatientStudyFrom` of another
+  study, ...
+
 The bindings expose the same functions: Node's `registerVolumes`, `estimateTranslation`,
-`readSpatialRegistration` and `writeSpatialRegistration` (see `bindings/node/README.md`), and
+`readSpatialRegistration` and `writeSpatialRegistration` (see `bindings/node/README.md`), Python's
+`write_spatial_registration` and `read_spatial_registration`, Java's `Dcmnorm.writeSpatialRegistration`
+and `Dcmnorm.readSpatialRegistration`, and
 `dcmnorm::dicom_io::{register_rigid, estimate_translation, read_spatial_registration,
 build_spatial_registration, validate_spatial_registration}` in Rust.

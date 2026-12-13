@@ -365,6 +365,60 @@ in [the CLI docs](../../docs/cli.md#register-two-volumes).
   - Rejects specs that would not make a conformant object, for example fixed and moving in one
     Frame of Reference, or a non-rigid `'RIGID'` matrix.
 
+### Frames: index and decode single frames
+
+Where every frame of a file is, and one frame decoded without reading the rest of the file: the
+same API as the WebAssembly package's `indexFrames` / `FrameDecoder` (same index, same decoded
+bytes, same error codes; `bindings/wasm/test/frames-parity.mjs` checks it), over a path or a
+Buffer.
+
+- `indexFrames(source, options?: { window?, useOffsetTables? }): Promise<FrameIndex>` (`dcmnorm.js`)
+  — reads the header and, for encapsulated Pixel Data, the Extended / Basic Offset Table when it
+  validates, else bounded windowed reads of the fragment item headers (`window` bytes each,
+  default 4 MiB). Pixel data is never read from a path. `useOffsetTables: false` always scans
+  (the recovery path when a span from an offset table turned out wrong). `FrameIndex`: `{ version:
+  1, pixel: PixelFacts | null, pixelDataOffset, valueOffset, valueLength, complete, method:
+  'native' | 'eot' | 'bot' | 'scan' | null, spans: Float64Array | null ([offset0, length0, ...],
+  absolute file offsets), fragments, unsupported: 'bitpacked' | 'byteswapped' |
+  'fragments_ambiguous' | 'no_pixel_data' | null, values: { slope, intercept, windowCenter,
+  windowWidth (Float64Array per frame, NaN = absent), invert } | null (colour), header: Buffer
+  (the bytes before Pixel Data; empty without it) }`. `PixelFacts` is the layout a decoder needs
+  (`transferSyntaxUid`, `rows`, `columns`, `samplesPerPixel`, `bitsAllocated`, `bitsStored`,
+  `highBit`, `pixelRepresentation`, `photometricInterpretation`, `planarConfiguration`,
+  `numberOfFrames`, `encapsulated`, `hasIccProfile`, `hasModalityLutSequence`, `byteSwapped`).
+- `decodeFrame(source, frame = 0, options?: { index? }): Promise<{ width, height, sampleFormat,
+  data }>` (`dcmnorm.js`) — frame `frame` (0-based) as stored samples (`'uint16'` / `'int16'`
+  grey, little-endian, masked to BitsStored and sign-extended; no rescale or window applied) or
+  `'rgba8'`. Reads only that frame's span of a file, off the main thread. Pass `index` (from
+  `indexFrames` of the same source) to decode many frames without re-indexing; without it, a
+  `bad_span` from offset-table spans re-indexes by scanning once.
+- `new FrameDecoder(pixel: PixelFacts)` — synchronous: `width`, `height`, `sampleFormat`,
+  `frameBytes`, `decodeInto(span, out)` (into a `Uint8Array` of `frameBytes`) and
+  `decode(span): Buffer`, `span` being the bytes of one `spans` entry. Keeps its scratch buffer
+  between frames.
+- `frameDecoderSupport(pixel): { supported, reason }` — whether `FrameDecoder` handles the layout
+  (`reason`: `'bits_allocated'`, `'samples_per_pixel'`, `'photometric'`, `'transfer_syntax'`).
+- `singleFrameObject(header, frameIndex, span, pixel): Buffer` — one frame as its own 1-frame
+  Part 10 object (the header with only that frame's per-frame item, NumberOfFrames 1), for
+  `renderFrame` and the other whole-object APIs.
+
+Errors are plain `Error`s with a `code`: `DV_FRAMES_IMPOSSIBLE` (a NumberOfFrames the Pixel Data
+can't hold), `DV_FRAMES_IO` (reading the file failed), `DV_FRAMES_INVALID` (not a readable Part 10
+file, or a deflated one), `DV_FRAME_ARGUMENT` (a bad option, facts or frame number),
+`unsupported:<reason>` (a layout the decoder leaves to `renderFrame`, e.g. 32-bit RT Dose, or a
+J2K codestream that disagrees with the header: `unsupported:codestream_mismatch`), `bad_span`
+(not one frame's bytes: re-index with `useOffsetTables: false`), `output_size` (`out` is not
+`frameBytes` long) and `codec` (the codec failed, or "frame too large": a frame decodes to at
+most 2 GiB - 1 bytes, so a header claiming e.g. 65535 x 65535 RGB is refused before anything is
+allocated).
+
+```js
+const { indexFrames, decodeFrame } = require("dcmnorm");
+const index = await indexFrames("cine.dcm");
+const { width, height, sampleFormat, data } = await decodeFrame("cine.dcm", 100, { index });
+const samples = new Uint16Array(data.buffer, data.byteOffset, data.length / 2); // sampleFormat 'uint16'
+```
+
 ### Texture export
 
 Packs a volume, a single frame, or several independent frames as a lossless, GPU-upload-ready

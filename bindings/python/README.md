@@ -32,7 +32,7 @@ pip install maturin
 maturin develop           # debug build, installed into the active venv - fast iteration
 maturin develop --release # release build, installed into the active venv
 ./build-in-docker.sh      # Linux release wheel (module + CLIs) in manylinux_2_28 - see Packaging below
-python test/smoke.py         # core / render / MPR / texture-export smoke test
+python test/smoke.py         # core / render / MPR / texture-export / frames smoke test
 python test/smoke_dimse.py   # DIMSE SCU + SCP smoke test (echo/store/find/move, callbacks)
 ```
 
@@ -291,6 +291,76 @@ round-tripping to the server per interaction. Mirrors the CLI's `--output-type t
   rescale_intercept` recovers the physical value (e.g. HU). Geometry fields
   (`row_spacing_mm`/`origin`/`row_dir`/etc.) carry no meaning for `content_kind: "framestack"` -
   only `"volume"` makes a real spatial claim.
+
+### Frames: index and decode single frames
+
+Where every frame of a file is, and one frame decoded without reading the rest of the file: the
+index and decoder of the Node and WebAssembly bindings' `indexFrames` / `FrameDecoder` (same
+spans, same decoded bytes, same error codes; `test/test_frames.py` checks them against
+`test/frames/expected.json`, the wasm build's result). A source is a path or bytes-like.
+
+```python
+index = dcmnorm.index_frames("cine.dcm")                    # FrameIndex
+frame = dcmnorm.decode_frame("cine.dcm", 100, index=index)  # DecodedFrame
+samples = memoryview(frame.data).cast("H")                  # sample_format 'uint16'
+```
+
+- `index_frames(source, *, window=None, use_offset_tables=True) -> FrameIndex` - reads the header
+  and, for encapsulated Pixel Data, the Extended / Basic Offset Table when it validates, else
+  windows of `window` bytes (default 4 MiB) of the fragment item headers: a path's pixel data is
+  never read. `use_offset_tables=False` always scans (the recovery path when a span from an
+  offset table turned out wrong). `FrameIndex`: `version` (1), `pixel` (`PixelFacts` or None
+  without Pixel Data), `pixel_data_offset` (-1 without), `value_offset`, `value_length`,
+  `complete`, `method` (`'native'`, `'eot'`, `'bot'`, `'scan'` or None), `spans` (a tuple of
+  `(offset, length)` per frame, absolute file offsets, or None), `frame_count` (0 without
+  spans), `span(i)` (one `(offset, length)`; IndexError out of range), `fragments`,
+  `unsupported` (why `spans` is None: `'bitpacked'`, `'byteswapped'`, `'fragments_ambiguous'`,
+  `'no_pixel_data'`), `values` (grey only: `FrameValues` with per-frame `slope`, `intercept`,
+  `window_center`, `window_width` tuples, NaN = absent, and `invert`) and `header` (the bytes
+  before Pixel Data; empty without it). The index is immutable and built once: `spans` and `values` are the same
+  objects on every read, so `index.spans[i]` in a loop over 100k frames costs nothing extra.
+- `decode_frame(source, frame=0, *, index=None) -> DecodedFrame` - frame `frame` (0-based) as
+  stored samples (`'uint16'` / `'int16'` grey, little-endian, masked to BitsStored and
+  sign-extended; no rescale or window applied) or `'rgba8'`: `width`, `height`, `sample_format`,
+  `data` (bytes). Reads only that frame's span of a file, with the GIL released. Pass `index` to
+  decode many frames without re-indexing; without it, a `bad_span` from offset-table spans
+  re-indexes by scanning once.
+- `FrameDecoder(pixel)` - `width`, `height`, `sample_format`, `frame_bytes` and
+  `decode(span) -> bytes`, `span` being the bytes of one `spans` entry; keeps its scratch buffer
+  between frames.
+- `frame_decoder_support(pixel) -> str | None` - None when `FrameDecoder` handles the layout, else
+  why not (`'bits_allocated'`, `'samples_per_pixel'`, `'photometric'`, `'transfer_syntax'`).
+- `single_frame_object(header, frame_index, span, pixel) -> bytes` - one frame as its own 1-frame
+  Part 10 object (the header with only that frame's per-frame item, NumberOfFrames 1), for
+  `render_frame` and the other whole-object functions.
+- `PixelFacts(*, transfer_syntax_uid, rows, columns, samples_per_pixel, bits_allocated,
+  bits_stored, high_bit, pixel_representation, photometric_interpretation,
+  planar_configuration=0, number_of_frames=1, encapsulated=False, has_icc_profile=False,
+  has_modality_lut_sequence=False, byte_swapped=False)` - the layout a decoder needs, normally
+  `index.pixel`.
+
+Failures raise `FrameError` (a `DcmnormError`) whose `code` is one of `DV_FRAMES_IMPOSSIBLE` (a
+NumberOfFrames the Pixel Data can't hold), `DV_FRAMES_IO` (reading the file failed),
+`DV_FRAMES_INVALID` (not a readable Part 10 file, or a deflated one), `DV_FRAME_ARGUMENT` (a bad
+option or frame number), `unsupported:<reason>` (a layout the decoder leaves to `render_frame`,
+e.g. 32-bit RT Dose, or `unsupported:codestream_mismatch`), `bad_span` (not one frame's bytes)
+and `codec` (the codec failed, or "frame too large": a frame decodes to at most 2 GiB - 1
+bytes, so a header claiming e.g. 65535 x 65535 RGB is refused before anything is allocated).
+
+### Spatial Registration
+
+- `write_spatial_registration(spec, output_path=None) -> WrittenSpatialRegistration` - builds a
+  DICOM Spatial Registration instance (PS3.3 A.39) from `spec`, a JSON string or a dict of the
+  Node binding's `writeSpatialRegistration` spec (`matrix` moving -> fixed, row-major; `fixed` /
+  `moving` with `frameOfReferenceUid`, `studyInstanceUid`, `seriesInstanceUid`, `instances`;
+  optional `copyPatientStudyFrom`, `patient`, `study`, UIDs and descriptive attributes - see the
+  function's docstring). The REG goes in the fixed study. Writes `output_path`, or returns the
+  Part 10 bytes as `data`. The result also has `json` (`read_spatial_registration`'s form),
+  `dataset` (standard DICOM JSON, hex keys), `sop_instance_uid` and `series_instance_uid`. A spec
+  that would not make a conformant object raises `DcmnormError`.
+- `read_spatial_registration(path) -> str` - a Spatial Registration object's JSON form: its Frame
+  of Reference, one entry per Registration Sequence item with the composed matrix, type and
+  referenced images, and `warnings`.
 
 ### DIMSE (network)
 

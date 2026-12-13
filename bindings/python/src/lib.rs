@@ -52,6 +52,7 @@ use ::dcmnorm::dicom_io::{
 create_exception!(dcmnorm, DcmnormError, PyException);
 
 mod dataset;
+mod frames;
 
 fn to_py_err(err: impl std::fmt::Display) -> PyErr {
     DcmnormError::new_err(err.to_string())
@@ -2593,6 +2594,7 @@ fn dcmnorm(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<DicomServerHandle>()?;
 
     dataset::register(module)?;
+    frames::register(module)?;
 
     Ok(())
 }

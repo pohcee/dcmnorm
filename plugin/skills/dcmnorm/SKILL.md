@@ -263,6 +263,17 @@ dcmnorm --mpr axial series_dir/*.dcm volume.gputex --texture-compression none  #
 
 `--texture-max-dim <N>` caps the longest axis (proportional downsample), for both a single-frame export and a `--mpr` volume export. A frame-stack variant (independent frames packed as a texture array, e.g. a cine loop's frames or one file per series instance, no resampling/physical geometry) exists only via each binding's own `exportFrameStackTexture`/`export_frame_stack_texture` (Node, Python, Java) — no CLI flag for it yet.
 
+## Frame layout (`--index-frames`)
+
+`--index-frames` prints where every frame of a file is, without reading the pixel data (fast even on multi-gigabyte multi-frame files): the transfer syntax and pixel layout, each frame's byte `offset`/`length`, how they were found (`native`, offset table `eot`/`bot`, or fragment `scan`) and per-frame rescale/window values:
+
+```bash
+dcmnorm --index-frames cine.dcm                 # JSON to stdout ("frames": [{"offset", "length"}, ...])
+dcmnorm --index-frames cine.dcm index.json
+```
+
+Useful to count frames, check a truncated file (`"complete": false`) or find why a file's frames can't be split (`"unsupported"`). The bindings' `indexFrames`/`index_frames` plus their frame decoders decode a single frame from it.
+
 ## DICOM media (DICOMDIR)
 
 To put studies on a CD/DVD/USB stick that other viewers can open, files need PS3.10 File IDs (folders and names of 1-8 characters `A-Z 0-9 _`, no extension) and a `DICOMDIR` at the root:

@@ -51,6 +51,7 @@ public final class Smoke {
 
         testCore();
         DatasetTest.run(fixtures);
+        FramesTest.run(fixtures);
         testRendering();
         testRegionAndWsi();
         Path tempDir = Files.createTempDirectory("dcmnorm-java-smoke-");

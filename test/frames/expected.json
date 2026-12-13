@@ -1,0 +1,563 @@
+{
+ "comment": "Frame index and decoded-frame SHA-256 of test/files fixtures, from the wasm build (bindings/wasm/test/frames-parity.mjs, DCMNORM_UPDATE_FRAMES_EXPECTED=1). spans: [offset0, length0, ...]; frames: first, middle and last decoded frame.",
+ "files": [
+  {
+   "file": "sc_jpeg_baseline.dcm",
+   "method": "scan",
+   "complete": true,
+   "fragments": 1,
+   "unsupported": null,
+   "pixelDataOffset": 1692,
+   "valueOffset": 1704,
+   "valueLength": 3338,
+   "pixel": {
+    "transferSyntaxUid": "1.2.840.10008.1.2.4.50",
+    "rows": 100,
+    "columns": 100,
+    "samplesPerPixel": 3,
+    "bitsAllocated": 8,
+    "bitsStored": 8,
+    "highBit": 7,
+    "pixelRepresentation": 0,
+    "photometricInterpretation": "RGB",
+    "planarConfiguration": 0,
+    "numberOfFrames": 1,
+    "encapsulated": true,
+    "hasIccProfile": false,
+    "hasModalityLutSequence": false,
+    "byteSwapped": false
+   },
+   "spans": [1712,3322],
+   "headerSha256": "c4b3e2d2256a3cd63575379ec7badfa260fe925db392d1f6aa0cd45c7fb420d4",
+   "decoder": "rgba8",
+   "frames": [
+    {
+     "frame": 0,
+     "sha256": "7c40156c92a77f7f2d416c02fc81bc7922cb6d4ad709ac876c54ab2f81cfe728"
+    }
+   ]
+  },
+  {
+   "file": "sc_jpeg_dcmtk_ybr_s2.dcm",
+   "method": "bot",
+   "complete": true,
+   "fragments": 1,
+   "unsupported": null,
+   "pixelDataOffset": 1660,
+   "valueOffset": 1672,
+   "valueLength": 1422,
+   "pixel": {
+    "transferSyntaxUid": "1.2.840.10008.1.2.4.50",
+    "rows": 100,
+    "columns": 100,
+    "samplesPerPixel": 3,
+    "bitsAllocated": 8,
+    "bitsStored": 8,
+    "highBit": 7,
+    "pixelRepresentation": 0,
+    "photometricInterpretation": "YBR_FULL_422",
+    "planarConfiguration": 0,
+    "numberOfFrames": 1,
+    "encapsulated": true,
+    "hasIccProfile": false,
+    "hasModalityLutSequence": false,
+    "byteSwapped": false
+   },
+   "spans": [1684,1402],
+   "headerSha256": "9208d1c950fd1a16cd75ed416341e17b230514fe6f1e671955fbbd6d9e42a15a",
+   "decoder": "rgba8",
+   "frames": [
+    {
+     "frame": 0,
+     "sha256": "37c271c9beefa6e6f9d413440f39f4e4e9c02d246c61527fc4ce67e41674688d"
+    }
+   ]
+  },
+  {
+   "file": "sc_jpeg_lossless.dcm",
+   "method": "scan",
+   "complete": true,
+   "fragments": 1,
+   "unsupported": null,
+   "pixelDataOffset": 1308,
+   "valueOffset": 1320,
+   "valueLength": 3884,
+   "pixel": {
+    "transferSyntaxUid": "1.2.840.10008.1.2.4.70",
+    "rows": 100,
+    "columns": 100,
+    "samplesPerPixel": 3,
+    "bitsAllocated": 8,
+    "bitsStored": 8,
+    "highBit": 7,
+    "pixelRepresentation": 0,
+    "photometricInterpretation": "RGB",
+    "planarConfiguration": 0,
+    "numberOfFrames": 1,
+    "encapsulated": true,
+    "hasIccProfile": false,
+    "hasModalityLutSequence": false,
+    "byteSwapped": false
+   },
+   "spans": [1328,3868],
+   "headerSha256": "4f25da0b30699cc53192b80b48efa3be28c4c66f7c4e7e96d08632fcb7115cc9",
+   "decoder": "rgba8",
+   "frames": [
+    {
+     "frame": 0,
+     "sha256": "5c74cfce2d3316e4c5e6c0ffcbfe10ad4e0384ce71c956829a4e3059e2f27454"
+    }
+   ]
+  },
+  {
+   "file": "jpeg_extended_12bit.dcm",
+   "method": "scan",
+   "complete": true,
+   "fragments": 1,
+   "unsupported": null,
+   "pixelDataOffset": 2978,
+   "valueOffset": 2990,
+   "valueLength": 6854,
+   "pixel": {
+    "transferSyntaxUid": "1.2.840.10008.1.2.4.51",
+    "rows": 1024,
+    "columns": 256,
+    "samplesPerPixel": 1,
+    "bitsAllocated": 16,
+    "bitsStored": 12,
+    "highBit": 11,
+    "pixelRepresentation": 0,
+    "photometricInterpretation": "MONOCHROME2",
+    "planarConfiguration": 0,
+    "numberOfFrames": 1,
+    "encapsulated": true,
+    "hasIccProfile": false,
+    "hasModalityLutSequence": false,
+    "byteSwapped": false
+   },
+   "spans": [2998,6838],
+   "headerSha256": "2fe4364556e55b94a123da58d8f1d40c84fcf21d33647d25c465a28a211b9c36",
+   "decoder": "uint16",
+   "frames": [
+    {
+     "frame": 0,
+     "sha256": "69a726be00bd5bf095781ce860a0a60c278db1cde00758ef35955fcd871cd793"
+    }
+   ]
+  },
+  {
+   "file": "mr_jpegls_lossless.dcm",
+   "method": "scan",
+   "complete": true,
+   "fragments": 1,
+   "unsupported": null,
+   "pixelDataOffset": 1520,
+   "valueOffset": 1532,
+   "valueLength": 4454,
+   "pixel": {
+    "transferSyntaxUid": "1.2.840.10008.1.2.4.80",
+    "rows": 64,
+    "columns": 64,
+    "samplesPerPixel": 1,
+    "bitsAllocated": 16,
+    "bitsStored": 16,
+    "highBit": 15,
+    "pixelRepresentation": 1,
+    "photometricInterpretation": "MONOCHROME2",
+    "planarConfiguration": 0,
+    "numberOfFrames": 1,
+    "encapsulated": true,
+    "hasIccProfile": false,
+    "hasModalityLutSequence": false,
+    "byteSwapped": false
+   },
+   "spans": [1540,4438],
+   "headerSha256": "49efaeba7b688a77ee30be7e3a99f7d37db016b22331b58e5c907c9972b92348",
+   "decoder": "int16",
+   "frames": [
+    {
+     "frame": 0,
+     "sha256": "88617aaa46138fb1b6e2a951e762d962382354d69f47f8c04d4abff2f6a6a63e"
+    }
+   ]
+  },
+  {
+   "file": "mr_jpeg2000_lossless.dcm",
+   "method": "scan",
+   "complete": true,
+   "fragments": 1,
+   "unsupported": null,
+   "pixelDataOffset": 1520,
+   "valueOffset": 1532,
+   "valueLength": 4338,
+   "pixel": {
+    "transferSyntaxUid": "1.2.840.10008.1.2.4.90",
+    "rows": 64,
+    "columns": 64,
+    "samplesPerPixel": 1,
+    "bitsAllocated": 16,
+    "bitsStored": 16,
+    "highBit": 15,
+    "pixelRepresentation": 1,
+    "photometricInterpretation": "MONOCHROME2",
+    "planarConfiguration": 0,
+    "numberOfFrames": 1,
+    "encapsulated": true,
+    "hasIccProfile": false,
+    "hasModalityLutSequence": false,
+    "byteSwapped": false
+   },
+   "spans": [1540,4322],
+   "headerSha256": "5e80695a5bf8c65a292c66e843092c7322b023483d5893708009f1ba8b04d05c",
+   "decoder": "int16",
+   "frames": [
+    {
+     "frame": 0,
+     "sha256": "88617aaa46138fb1b6e2a951e762d962382354d69f47f8c04d4abff2f6a6a63e"
+    }
+   ]
+  },
+  {
+   "file": "ct.dcm",
+   "method": "bot",
+   "complete": true,
+   "fragments": 1,
+   "unsupported": null,
+   "pixelDataOffset": 2084,
+   "valueOffset": 2096,
+   "valueLength": 87804,
+   "pixel": {
+    "transferSyntaxUid": "1.2.840.10008.1.2.4.91",
+    "rows": 512,
+    "columns": 512,
+    "samplesPerPixel": 1,
+    "bitsAllocated": 16,
+    "bitsStored": 12,
+    "highBit": 11,
+    "pixelRepresentation": 0,
+    "photometricInterpretation": "MONOCHROME2",
+    "planarConfiguration": 0,
+    "numberOfFrames": 1,
+    "encapsulated": true,
+    "hasIccProfile": false,
+    "hasModalityLutSequence": false,
+    "byteSwapped": false
+   },
+   "spans": [2108,87784],
+   "headerSha256": "c2bb76580e8343881df1cc73002bd640056f63fb3b266d7b09508c91ae3378a1",
+   "decoder": "uint16",
+   "frames": [
+    {
+     "frame": 0,
+     "sha256": "a905110ef032c84ed605d76dbc18265049d5c96928235d883806285d6b3d694a"
+    }
+   ]
+  },
+  {
+   "file": "mr.dcm",
+   "method": "native",
+   "complete": true,
+   "fragments": 0,
+   "unsupported": null,
+   "pixelDataOffset": 1570,
+   "valueOffset": 1582,
+   "valueLength": 524288,
+   "pixel": {
+    "transferSyntaxUid": "1.2.840.10008.1.2.1",
+    "rows": 512,
+    "columns": 512,
+    "samplesPerPixel": 1,
+    "bitsAllocated": 16,
+    "bitsStored": 12,
+    "highBit": 11,
+    "pixelRepresentation": 0,
+    "photometricInterpretation": "MONOCHROME2",
+    "planarConfiguration": 0,
+    "numberOfFrames": 1,
+    "encapsulated": false,
+    "hasIccProfile": false,
+    "hasModalityLutSequence": false,
+    "byteSwapped": false
+   },
+   "spans": [1582,524288],
+   "headerSha256": "4a725454bb0404e1dd5b64c1b88b1e2a52c87b9eb10dd1acbf4da860dab7fd7f",
+   "decoder": "uint16",
+   "frames": [
+    {
+     "frame": 0,
+     "sha256": "9c7574cb23eef7f99481e94764d3efe4025db704be97cc18a944c0db2dfdb3d1"
+    }
+   ]
+  },
+  {
+   "file": "explicit_vr_be.dcm",
+   "method": "native",
+   "complete": true,
+   "fragments": 0,
+   "unsupported": null,
+   "pixelDataOffset": 1000,
+   "valueOffset": 1012,
+   "valueLength": 14400,
+   "pixel": {
+    "transferSyntaxUid": "1.2.840.10008.1.2.2",
+    "rows": 60,
+    "columns": 80,
+    "samplesPerPixel": 3,
+    "bitsAllocated": 8,
+    "bitsStored": 8,
+    "highBit": 7,
+    "pixelRepresentation": 0,
+    "photometricInterpretation": "RGB",
+    "planarConfiguration": 1,
+    "numberOfFrames": 1,
+    "encapsulated": false,
+    "hasIccProfile": false,
+    "hasModalityLutSequence": false,
+    "byteSwapped": false
+   },
+   "spans": [1012,14400],
+   "headerSha256": "097ee1ac07e48769b369b43fbcdabe887ff508ac017e254fbd8056f31dfaf518",
+   "decoder": "rgba8",
+   "frames": [
+    {
+     "frame": 0,
+     "sha256": "f9a786565372f6a06987c7243fa407164de08295029eb6dfce967090b881f67a"
+    }
+   ]
+  },
+  {
+   "file": "rgb_planar.dcm",
+   "method": "native",
+   "complete": true,
+   "fragments": 0,
+   "unsupported": null,
+   "pixelDataOffset": 1106,
+   "valueOffset": 1118,
+   "valueLength": 92160,
+   "pixel": {
+    "transferSyntaxUid": "1.2.840.10008.1.2.1",
+    "rows": 120,
+    "columns": 256,
+    "samplesPerPixel": 3,
+    "bitsAllocated": 8,
+    "bitsStored": 8,
+    "highBit": 7,
+    "pixelRepresentation": 0,
+    "photometricInterpretation": "RGB",
+    "planarConfiguration": 1,
+    "numberOfFrames": 1,
+    "encapsulated": false,
+    "hasIccProfile": false,
+    "hasModalityLutSequence": false,
+    "byteSwapped": false
+   },
+   "spans": [1118,92160],
+   "headerSha256": "49f86d89d99f5d6486114ccd2ddc64ebf6a3133f30024b4159572864982ce820",
+   "decoder": "rgba8",
+   "frames": [
+    {
+     "frame": 0,
+     "sha256": "02879f827d20bc9138fb54634545c847e688d77940447bf267ce480606ecfefe"
+    }
+   ]
+  },
+  {
+   "file": "mr_rle.dcm",
+   "method": "bot",
+   "complete": true,
+   "fragments": 1,
+   "unsupported": null,
+   "pixelDataOffset": 1504,
+   "valueOffset": 1516,
+   "valueLength": 6136,
+   "pixel": {
+    "transferSyntaxUid": "1.2.840.10008.1.2.5",
+    "rows": 64,
+    "columns": 64,
+    "samplesPerPixel": 1,
+    "bitsAllocated": 16,
+    "bitsStored": 16,
+    "highBit": 15,
+    "pixelRepresentation": 1,
+    "photometricInterpretation": "MONOCHROME2",
+    "planarConfiguration": 0,
+    "numberOfFrames": 1,
+    "encapsulated": true,
+    "hasIccProfile": false,
+    "hasModalityLutSequence": false,
+    "byteSwapped": false
+   },
+   "spans": [1528,6116],
+   "headerSha256": "2a8f6bd0eefaac426614382e5d6ea2b5e8fb33de115560e46a811971554322e0",
+   "decoder": "int16",
+   "frames": [
+    {
+     "frame": 0,
+     "sha256": "88617aaa46138fb1b6e2a951e762d962382354d69f47f8c04d4abff2f6a6a63e"
+    }
+   ]
+  },
+  {
+   "file": "us2.dcm",
+   "method": "native",
+   "complete": true,
+   "fragments": 0,
+   "unsupported": null,
+   "pixelDataOffset": 1992,
+   "valueOffset": 2004,
+   "valueLength": 29419200,
+   "pixel": {
+    "transferSyntaxUid": "1.2.840.10008.1.2.1",
+    "rows": 360,
+    "columns": 360,
+    "samplesPerPixel": 1,
+    "bitsAllocated": 8,
+    "bitsStored": 8,
+    "highBit": 7,
+    "pixelRepresentation": 0,
+    "photometricInterpretation": "MONOCHROME2",
+    "planarConfiguration": 0,
+    "numberOfFrames": 227,
+    "encapsulated": false,
+    "hasIccProfile": false,
+    "hasModalityLutSequence": false,
+    "byteSwapped": false
+   },
+   "spans": [2004,129600,131604,129600,261204,129600,390804,129600,520404,129600,650004,129600,779604,129600,909204,129600,1038804,129600,1168404,129600,1298004,129600,1427604,129600,1557204,129600,1686804,129600,1816404,129600,1946004,129600,2075604,129600,2205204,129600,2334804,129600,2464404,129600,2594004,129600,2723604,129600,2853204,129600,2982804,129600,3112404,129600,3242004,129600,3371604,129600,3501204,129600,3630804,129600,3760404,129600,3890004,129600,4019604,129600,4149204,129600,4278804,129600,4408404,129600,4538004,129600,4667604,129600,4797204,129600,4926804,129600,5056404,129600,5186004,129600,5315604,129600,5445204,129600,5574804,129600,5704404,129600,5834004,129600,5963604,129600,6093204,129600,6222804,129600,6352404,129600,6482004,129600,6611604,129600,6741204,129600,6870804,129600,7000404,129600,7130004,129600,7259604,129600,7389204,129600,7518804,129600,7648404,129600,7778004,129600,7907604,129600,8037204,129600,8166804,129600,8296404,129600,8426004,129600,8555604,129600,8685204,129600,8814804,129600,8944404,129600,9074004,129600,9203604,129600,9333204,129600,9462804,129600,9592404,129600,9722004,129600,9851604,129600,9981204,129600,10110804,129600,10240404,129600,10370004,129600,10499604,129600,10629204,129600,10758804,129600,10888404,129600,11018004,129600,11147604,129600,11277204,129600,11406804,129600,11536404,129600,11666004,129600,11795604,129600,11925204,129600,12054804,129600,12184404,129600,12314004,129600,12443604,129600,12573204,129600,12702804,129600,12832404,129600,12962004,129600,13091604,129600,13221204,129600,13350804,129600,13480404,129600,13610004,129600,13739604,129600,13869204,129600,13998804,129600,14128404,129600,14258004,129600,14387604,129600,14517204,129600,14646804,129600,14776404,129600,14906004,129600,15035604,129600,15165204,129600,15294804,129600,15424404,129600,15554004,129600,15683604,129600,15813204,129600,15942804,129600,16072404,129600,16202004,129600,16331604,129600,16461204,129600,16590804,129600,16720404,129600,16850004,129600,16979604,129600,17109204,129600,17238804,129600,17368404,129600,17498004,129600,17627604,129600,17757204,129600,17886804,129600,18016404,129600,18146004,129600,18275604,129600,18405204,129600,18534804,129600,18664404,129600,18794004,129600,18923604,129600,19053204,129600,19182804,129600,19312404,129600,19442004,129600,19571604,129600,19701204,129600,19830804,129600,19960404,129600,20090004,129600,20219604,129600,20349204,129600,20478804,129600,20608404,129600,20738004,129600,20867604,129600,20997204,129600,21126804,129600,21256404,129600,21386004,129600,21515604,129600,21645204,129600,21774804,129600,21904404,129600,22034004,129600,22163604,129600,22293204,129600,22422804,129600,22552404,129600,22682004,129600,22811604,129600,22941204,129600,23070804,129600,23200404,129600,23330004,129600,23459604,129600,23589204,129600,23718804,129600,23848404,129600,23978004,129600,24107604,129600,24237204,129600,24366804,129600,24496404,129600,24626004,129600,24755604,129600,24885204,129600,25014804,129600,25144404,129600,25274004,129600,25403604,129600,25533204,129600,25662804,129600,25792404,129600,25922004,129600,26051604,129600,26181204,129600,26310804,129600,26440404,129600,26570004,129600,26699604,129600,26829204,129600,26958804,129600,27088404,129600,27218004,129600,27347604,129600,27477204,129600,27606804,129600,27736404,129600,27866004,129600,27995604,129600,28125204,129600,28254804,129600,28384404,129600,28514004,129600,28643604,129600,28773204,129600,28902804,129600,29032404,129600,29162004,129600,29291604,129600],
+   "headerSha256": "3772a47cde12f67f58b13ae3b903f7e883ecd98dbb7dcc50943b17e23320092f",
+   "decoder": "uint16",
+   "frames": [
+    {
+     "frame": 0,
+     "sha256": "8fe71e123887149c9e06f338491548ff633ad46e38f0e7005941e530e180ec53"
+    },
+    {
+     "frame": 113,
+     "sha256": "bf5444acdee67a312ce549e517ac072ae36c654aa24e6b5b56a8674e94ef3c01"
+    },
+    {
+     "frame": 226,
+     "sha256": "4677a4c809053917a3bb5c2c03b099a1e5690f59002d5e925418ccbc835f9e46"
+    }
+   ]
+  },
+  {
+   "file": "wsi.dcm",
+   "method": "scan",
+   "complete": true,
+   "fragments": 96,
+   "unsupported": null,
+   "pixelDataOffset": 146984,
+   "valueOffset": 146996,
+   "valueLength": 1201048,
+   "pixel": {
+    "transferSyntaxUid": "1.2.840.10008.1.2.4.50",
+    "rows": 240,
+    "columns": 240,
+    "samplesPerPixel": 3,
+    "bitsAllocated": 8,
+    "bitsStored": 8,
+    "highBit": 7,
+    "pixelRepresentation": 0,
+    "photometricInterpretation": "RGB",
+    "planarConfiguration": 0,
+    "numberOfFrames": 96,
+    "encapsulated": true,
+    "hasIccProfile": true,
+    "hasModalityLutSequence": false,
+    "byteSwapped": false
+   },
+   "spans": [147004,3604,150608,3192,153800,3646,157446,4006,161452,8308,169760,4128,173888,3140,177028,3070,180098,3514,183612,2984,186596,4086,190682,3210,193892,2712,196604,2478,199082,2866,201948,2922,204870,3876,208746,3398,212144,3658,215802,3440,219242,4076,223318,4612,227930,3478,231408,3564,234972,2702,237674,3728,241402,31170,272572,56408,328980,29128,358108,5476,363584,3976,367560,4022,371582,3502,375084,5096,380180,5120,385300,3472,388772,3194,391966,3928,395894,3618,399512,4406,403918,3118,407036,3206,410242,56022,466264,88954,555218,78108,633326,38314,671640,6820,678460,6638,685098,4482,689580,54558,744138,79144,823282,62034,885316,21926,907242,3602,910844,3358,914202,3304,917506,3744,921250,2790,924040,5348,929388,16122,945510,36832,982342,18952,1001294,10238,1011532,10246,1021778,4256,1026034,13588,1039622,53948,1093570,56466,1150036,28626,1178662,3276,1181938,3100,1185038,3286,1188324,3728,1192052,3020,1195072,2724,1197796,3428,1201224,8658,1209882,10890,1220772,12252,1233024,12488,1245512,4226,1249738,4744,1254482,4860,1259342,4946,1264288,5112,1269400,5212,1274612,5148,1279760,5024,1284784,4728,1289512,4414,1293926,4782,1298708,8604,1307312,14996,1322308,10502,1332810,7648,1340458,7578],
+   "headerSha256": "2a8d468e4312633e7800dcfd86143985dc1fe8918c62e6355cef6cb49525db98",
+   "decoder": "rgba8",
+   "frames": [
+    {
+     "frame": 0,
+     "sha256": "4de37e9a98ac7c8a7d6ecc41316e707fb9cf5d5350ea6305e319ecab887ef069"
+    },
+    {
+     "frame": 48,
+     "sha256": "a98d85adda3896ccecf2861a4190201f8cece1c4a529e6d53014451ff2d9fa61"
+    },
+    {
+     "frame": 95,
+     "sha256": "a91c3c14ee61d6e5b4c178b280b536394433ccebfa4f31ba215d741aeac5997a"
+    }
+   ]
+  },
+  {
+   "file": "wsi_ybr.dcm",
+   "method": "scan",
+   "complete": true,
+   "fragments": 104,
+   "unsupported": null,
+   "pixelDataOffset": 146832,
+   "valueOffset": 146844,
+   "valueLength": 322636,
+   "pixel": {
+    "transferSyntaxUid": "1.2.840.10008.1.2.4.91",
+    "rows": 256,
+    "columns": 256,
+    "samplesPerPixel": 3,
+    "bitsAllocated": 8,
+    "bitsStored": 8,
+    "highBit": 7,
+    "pixelRepresentation": 0,
+    "photometricInterpretation": "YBR_ICT",
+    "planarConfiguration": 0,
+    "numberOfFrames": 104,
+    "encapsulated": true,
+    "hasIccProfile": true,
+    "hasModalityLutSequence": false,
+    "byteSwapped": false
+   },
+   "spans": [146852,592,147444,924,148368,2204,150572,1528,152100,758,152858,810,153668,652,154320,472,154792,660,155452,2094,157546,7060,164606,5722,170328,4800,175128,616,175744,2032,177776,1958,179734,2558,182292,680,182972,1106,184078,1230,185308,836,186144,5376,191520,6322,197842,1576,199418,4904,204322,4548,208870,4094,212964,848,213812,3170,216982,1826,218808,838,219646,1626,221272,1648,222920,1174,224094,27502,251596,13690,265286,4898,270184,2668,272852,2744,275596,6922,282518,18884,301402,8822,310224,596,310820,1056,311876,744,312620,996,313616,1762,315378,28638,344016,18352,362368,3876,366244,1386,367630,1898,369528,3494,373022,17348,390370,906,391276,2786,394062,624,394686,702,395388,600,395988,562,396550,8754,405304,3318,408622,5354,413976,714,414690,672,415362,600,415962,3484,419446,910,420356,1044,421400,1598,422998,576,423574,708,424282,480,424762,2370,427132,1752,428884,11044,439928,804,440732,846,441578,652,442230,752,442982,2254,445236,2874,448110,1110,449220,572,449792,562,450354,934,451288,1332,452620,2760,455380,3504,458884,404,459288,484,459772,790,460562,776,461338,630,461968,804,462772,704,463476,758,464234,692,464926,834,465760,644,466404,596,467000,888,467888,780,468668,804],
+   "headerSha256": "6d6918098de752e44f76b867e4041f64db7faf33505066f2daaa72c3f529e955",
+   "decoder": "rgba8",
+   "frames": [
+    {
+     "frame": 0,
+     "sha256": "df23df3862c63202ace403ad8ab3fc76bf45eeefb8ddbb4bfa2b211b0d6d81fd"
+    },
+    {
+     "frame": 52,
+     "sha256": "3da7b725b1b86b672c4a3dad199dd490ad2cc4a63419368af1ac67e607623af3"
+    },
+    {
+     "frame": 103,
+     "sha256": "59eae2b827b550f40af712652847d8451d0c879cc05795483e5033bfe857ae27"
+    }
+   ]
+  },
+  {
+   "file": "rtdose.dcm",
+   "method": "native",
+   "complete": true,
+   "fragments": 0,
+   "unsupported": null,
+   "pixelDataOffset": 1560,
+   "valueOffset": 1568,
+   "valueLength": 6000,
+   "pixel": {
+    "transferSyntaxUid": "1.2.840.10008.1.2",
+    "rows": 10,
+    "columns": 10,
+    "samplesPerPixel": 1,
+    "bitsAllocated": 32,
+    "bitsStored": 32,
+    "highBit": 31,
+    "pixelRepresentation": 0,
+    "photometricInterpretation": "MONOCHROME2",
+    "planarConfiguration": 0,
+    "numberOfFrames": 15,
+    "encapsulated": false,
+    "hasIccProfile": false,
+    "hasModalityLutSequence": false,
+    "byteSwapped": false
+   },
+   "spans": [1568,400,1968,400,2368,400,2768,400,3168,400,3568,400,3968,400,4368,400,4768,400,5168,400,5568,400,5968,400,6368,400,6768,400,7168,400],
+   "headerSha256": "346eb94ab1d2d79a311de1cb2ef659a61a663a357f182309d049bc5b92638c6e",
+   "decoder": "unsupported:bits_allocated"
+  }
+ ]
+}

@@ -750,6 +750,24 @@ struct Cli {
     #[arg(
         long,
         action = ArgAction::SetTrue,
+        help = "Print where every frame of INPUT is, as JSON to OUTPUT or stdout, instead of the default DICOM/JSON conversion: the method (native, eot, bot or scan), each frame's byte offset and length, the pixel layout (transfer syntax, rows, columns, bits, photometric interpretation, ...) and the per-frame rescale and window values. Reads only the header and, for encapsulated Pixel Data, the offset tables or the fragment item headers; the pixel data itself is never read",
+        help_heading = "Frames",
+        display_order = 76
+    )]
+    index_frames: bool,
+
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        help = "With --index-frames, ignore the Extended / Basic Offset Table and scan the fragment item headers",
+        help_heading = "Frames",
+        display_order = 77
+    )]
+    index_frames_scan: bool,
+
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
         help = "Validate INPUT's DICOM metadata for internal consistency (bits/samples/photometric relationships, pixel data length, transfer-syntax-vs-actual-bytes, UID sanity, geometry) instead of the default DICOM/JSON conversion. Prints OK/WARN/FAIL per file; add --output-type json for a structured report",
         help_heading = "Validation",
         display_order = 81
@@ -819,6 +837,15 @@ struct Cli {
         display_order = 95
     )]
     register_levels: Option<String>,
+
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        help = "Write a DICOM Spatial Registration object from a JSON spec instead of registering: the paths are SPEC OUTPUT. SPEC is the bindings' writeSpatialRegistration spec ({\"matrix\": [16 numbers, moving -> fixed, row-major], \"fixed\": {\"frameOfReferenceUid\", \"studyInstanceUid\", \"seriesInstanceUid\", \"instances\": [{\"sopClassUid\", \"sopInstanceUid\"}]}, \"moving\": {...}, \"copyPatientStudyFrom\": a fixed-study DICOM file, relative to SPEC's folder, ...}); see docs/cli.md. Prints the written object as JSON (the --register result's registration form)",
+        help_heading = "Registration",
+        display_order = 96
+    )]
+    write_registration: bool,
 }
 
 impl Cli {
@@ -1211,9 +1238,11 @@ fn validate_register_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> 
         || cli.histogram
         || cli.check_dicom
         || cli.check_dicom_logic
+        || cli.index_frames
+        || cli.write_registration
     {
         return invalid(
-            "--register can't be combined with --mpr, --vr, --histogram, --check-dicom or --check-dicom-logic",
+            "--register can't be combined with --mpr, --vr, --histogram, --check-dicom, --check-dicom-logic, --index-frames or --write-registration",
         );
     }
     if cli.stdin_paths {
@@ -1738,9 +1767,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    validate_register_flags(&cli)?;
+    validate_frame_and_registration_modes(&cli)?;
     if cli.register {
         return run_register(&cli);
+    }
+    if cli.write_registration {
+        return run_write_registration(&cli);
+    }
+    if cli.index_frames {
+        return run_index_frames(&cli);
     }
 
     if cli.check_dicom {
@@ -4930,6 +4965,204 @@ fn validate_check_dicom_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Error
     Ok(())
 }
 
+/// `--register`, `--write-registration` and `--index-frames` each run alone: all three are
+/// checked before any of them is dispatched.
+fn validate_frame_and_registration_modes(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+    validate_register_flags(cli)?;
+    validate_write_registration_flags(cli)?;
+    validate_index_frames_flags(cli)
+}
+
+/// Refuses an OUTPUT that is the INPUT (under any spelling), which writing would destroy.
+fn refuse_output_over_input(
+    input: &Path,
+    output: &Path,
+    flag: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let (Ok(a), Ok(b)) = (fs::canonicalize(input), fs::canonicalize(output)) {
+        if a == b {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                format!(
+                    "{flag}: OUTPUT {} is the input; give another file",
+                    output.display()
+                ),
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+fn validate_index_frames_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let invalid = |message: &str| -> Result<(), Box<dyn std::error::Error>> {
+        Err(io::Error::new(ErrorKind::InvalidInput, message.to_owned()).into())
+    };
+    if !cli.index_frames {
+        if cli.index_frames_scan {
+            return invalid("--index-frames-scan requires --index-frames");
+        }
+        return Ok(());
+    }
+    if cli.register
+        || cli.write_registration
+        || cli.mpr_requested()
+        || cli.vr_requested()
+        || cli.histogram
+        || cli.check_dicom
+        || cli.check_dicom_logic
+    {
+        return invalid(
+            "--index-frames can't be combined with --register, --write-registration, --mpr, --vr, --histogram, --check-dicom or --check-dicom-logic",
+        );
+    }
+    if cli.stdin_paths || !(1..=2).contains(&cli.paths.len()) {
+        return invalid("--index-frames takes INPUT [OUTPUT]");
+    }
+    Ok(())
+}
+
+/// The frame index of `path` as JSON: what the bindings' `indexFrames` returns, with the spans
+/// as `frames: [{offset, length}]`, the header as its length and absent values (NaN) as null.
+fn frame_index_json(path: &Path, scan: bool) -> Result<JsonValue, Box<dyn std::error::Error>> {
+    use dcmnorm::dicom_io::{index_frames, FrameIndexMethod, IndexFramesOptions};
+    let options = IndexFramesOptions {
+        use_offset_tables: !scan,
+        ..IndexFramesOptions::default()
+    };
+    let index = index_frames(&mut fs::File::open(path)?, &options)?;
+    let numbers = |values: &[f64]| -> Vec<JsonValue> {
+        values
+            .iter()
+            .map(|v| serde_json::Number::from_f64(*v).map_or(JsonValue::Null, JsonValue::Number))
+            .collect()
+    };
+    let pixel = index.pixel.as_ref().map(|f| {
+        serde_json::json!({
+            "transferSyntaxUid": f.transfer_syntax_uid, "rows": f.rows, "columns": f.columns,
+            "samplesPerPixel": f.samples_per_pixel, "bitsAllocated": f.bits_allocated,
+            "bitsStored": f.bits_stored, "highBit": f.high_bit,
+            "pixelRepresentation": f.pixel_representation,
+            "photometricInterpretation": f.photometric_interpretation,
+            "planarConfiguration": f.planar_configuration, "numberOfFrames": f.number_of_frames,
+            "encapsulated": f.encapsulated, "hasIccProfile": f.has_icc_profile,
+            "hasModalityLutSequence": f.has_modality_lut_sequence, "byteSwapped": f.byte_swapped,
+        })
+    });
+    let frames = index.spans.as_ref().map(|spans| {
+        spans
+            .iter()
+            .map(|&(offset, length)| serde_json::json!({ "offset": offset, "length": length }))
+            .collect::<Vec<_>>()
+    });
+    let values = index.values.as_ref().map(|v| {
+        serde_json::json!({
+            "slope": numbers(&v.slope), "intercept": numbers(&v.intercept),
+            "windowCenter": numbers(&v.window_center), "windowWidth": numbers(&v.window_width),
+            "invert": v.invert,
+        })
+    });
+    Ok(serde_json::json!({
+        "version": 1,
+        "method": index.method.map(|m| match m {
+            FrameIndexMethod::Native => "native",
+            FrameIndexMethod::Eot => "eot",
+            FrameIndexMethod::Bot => "bot",
+            FrameIndexMethod::Scan => "scan",
+        }),
+        "complete": index.complete,
+        "pixelDataOffset": index.pixel_data_offset.map_or(-1, |o| o as i64),
+        "valueOffset": index.value_offset,
+        "valueLength": index.value_length,
+        "fragments": index.fragments,
+        "unsupported": index.unsupported,
+        "pixel": pixel,
+        "frames": frames,
+        "values": values,
+        "headerLength": index.header.len(),
+    }))
+}
+
+fn run_index_frames(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let input = &cli.paths[0];
+    if let Some(output) = cli.paths.get(1) {
+        refuse_output_over_input(input, output, "--index-frames")?;
+    }
+    let text = serde_json::to_string_pretty(&frame_index_json(input, cli.index_frames_scan)?)?;
+    match cli.paths.get(1) {
+        Some(path) => fs::write(path, text + "\n")?,
+        None => println!("{text}"),
+    }
+    Ok(())
+}
+
+fn validate_write_registration_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let invalid = |message: &str| -> Result<(), Box<dyn std::error::Error>> {
+        Err(io::Error::new(ErrorKind::InvalidInput, message.to_owned()).into())
+    };
+    if !cli.write_registration {
+        return Ok(());
+    }
+    if cli.register
+        || cli.index_frames
+        || cli.mpr_requested()
+        || cli.vr_requested()
+        || cli.histogram
+        || cli.check_dicom
+        || cli.check_dicom_logic
+    {
+        return invalid(
+            "--write-registration can't be combined with --register, --index-frames, --mpr, --vr, --histogram, --check-dicom or --check-dicom-logic",
+        );
+    }
+    if cli.stdin_paths || cli.paths.len() != 2 {
+        return invalid(
+            "--write-registration requires SPEC OUTPUT, e.g. dcmnorm --write-registration spec.json reg.dcm",
+        );
+    }
+    Ok(())
+}
+
+/// Builds a Spatial Registration from the JSON spec at `spec_path` and writes it to `output`;
+/// returns its registration JSON. A relative `copyPatientStudyFrom` is resolved against the
+/// spec's folder.
+fn write_registration_from_spec(
+    spec_path: &Path,
+    output: &Path,
+) -> Result<JsonValue, Box<dyn std::error::Error>> {
+    use dcmnorm::dicom_io::{build_spatial_registration, read_spatial_registration};
+    let text = fs::read_to_string(spec_path)?;
+    let spec: JsonValue = serde_json::from_str(&text).map_err(|error| {
+        io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("{}: not valid JSON: {error}", spec_path.display()),
+        )
+    })?;
+    let copy_from = match spec.get("copyPatientStudyFrom").and_then(JsonValue::as_str) {
+        Some(path) => {
+            let path = Path::new(path);
+            let path = if path.is_relative() {
+                spec_path.parent().unwrap_or(Path::new("")).join(path)
+            } else {
+                path.to_path_buf()
+            };
+            Some(read_dicom_file(&path)?)
+        }
+        None => None,
+    };
+    let mut object = build_spatial_registration(&spec, copy_from.as_ref())?;
+    let json = read_spatial_registration(&object)?;
+    write_dicom_file(&mut object, output)?;
+    Ok(json)
+}
+
+fn run_write_registration(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+    refuse_output_over_input(&cli.paths[0], &cli.paths[1], "--write-registration")?;
+    let json = write_registration_from_spec(&cli.paths[0], &cli.paths[1])?;
+    println!("{}", serde_json::to_string_pretty(&json)?);
+    Ok(())
+}
+
 fn validate_histogram_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     if cli.histogram_min.is_some() != cli.histogram_max.is_some() {
         return Err(io::Error::new(
@@ -5388,6 +5621,9 @@ mod tests {
             register_multi: false,
             register_time_limit_ms: None,
             register_levels: None,
+            index_frames: false,
+            index_frames_scan: false,
+            write_registration: false,
         }
     }
 
@@ -7427,5 +7663,280 @@ mod tests {
             assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{bad}");
             assert!(error.to_string().contains("hex color"), "{bad}: {error}");
         }
+    }
+
+    // --index-frames and --write-registration
+
+    #[test]
+    fn index_frames_matches_the_bindings_expected_index() {
+        // test/frames/expected.json: the wasm build's index of these fixtures, which the Node,
+        // Python and Java bindings are checked against too.
+        let expected: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(
+                repo_root()
+                    .join("test")
+                    .join("frames")
+                    .join("expected.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let files = expected["files"].as_array().unwrap();
+        assert!(files.len() >= 10);
+        for entry in files {
+            let name = entry["file"].as_str().unwrap();
+            let got = super::frame_index_json(&fixture_path(name), false).unwrap();
+            for key in [
+                "method",
+                "complete",
+                "fragments",
+                "unsupported",
+                "pixelDataOffset",
+                "valueOffset",
+                "valueLength",
+                "pixel",
+            ] {
+                assert_eq!(got[key], entry[key], "{name}: {key}");
+            }
+            let spans: Vec<serde_json::Value> = got["frames"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|f| [f["offset"].clone(), f["length"].clone()])
+                .collect();
+            assert_eq!(
+                serde_json::Value::from(spans),
+                entry["spans"],
+                "{name}: spans"
+            );
+            assert_eq!(
+                got["headerLength"], entry["pixelDataOffset"],
+                "{name}: headerLength"
+            );
+        }
+    }
+
+    #[test]
+    fn index_frames_scan_values_and_no_pixel_data() {
+        let bot = super::frame_index_json(&fixture_path("ct.dcm"), false).unwrap();
+        let scan = super::frame_index_json(&fixture_path("ct.dcm"), true).unwrap();
+        assert_eq!(bot["method"], "bot");
+        assert_eq!(scan["method"], "scan");
+        assert_eq!(scan["frames"], bot["frames"]);
+        assert_eq!(bot["values"]["intercept"][0], -1000.0);
+
+        let us2 = super::frame_index_json(&fixture_path("us2.dcm"), false).unwrap();
+        assert_eq!(us2["frames"].as_array().unwrap().len(), 227);
+        assert_eq!(us2["values"]["slope"].as_array().unwrap().len(), 227);
+
+        let sr = super::frame_index_json(&fixture_path("sr.dcm"), false).unwrap();
+        assert_eq!(sr["pixel"], serde_json::Value::Null);
+        assert_eq!(sr["frames"], serde_json::Value::Null);
+        assert_eq!(sr["pixelDataOffset"], -1);
+        assert_eq!(sr["unsupported"], "no_pixel_data");
+
+        assert!(super::frame_index_json(&fixture_path("notdicom.txt"), false).is_err());
+        assert!(super::frame_index_json(&fixture_path("nested_private_sq.dcm"), false).is_err());
+    }
+
+    #[test]
+    fn index_frames_flags_parse_and_are_validated() {
+        let cli = Cli::try_parse_from(["dcmnorm", "--index-frames", "in.dcm", "out.json"])
+            .unwrap()
+            .finalize();
+        assert!(cli.index_frames);
+        super::validate_index_frames_flags(&cli).unwrap();
+        let with = |paths: &[&str], f: fn(&mut Cli)| {
+            let mut cli = Cli {
+                paths: paths.iter().map(PathBuf::from).collect(),
+                ..base_cli()
+            };
+            f(&mut cli);
+            super::validate_index_frames_flags(&cli)
+        };
+        assert!(with(&["a"], |c| c.index_frames_scan = true).is_err());
+        assert!(with(&["a"], |c| {
+            c.index_frames = true;
+            c.index_frames_scan = true;
+        })
+        .is_ok());
+        assert!(with(&[], |c| c.index_frames = true).is_err());
+        assert!(with(&["a", "b", "c"], |c| c.index_frames = true).is_err());
+        assert!(with(&["a"], |c| {
+            c.index_frames = true;
+            c.histogram = true;
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn frame_and_registration_modes_conflict_before_any_runs() {
+        // main validates every mode before dispatching one: --register used to run first and
+        // skip the other checks.
+        for args in [
+            ["dcmnorm", "--register", "--index-frames", "a.dcm", "b.dcm"],
+            [
+                "dcmnorm",
+                "--register",
+                "--write-registration",
+                "a.json",
+                "b.dcm",
+            ],
+            [
+                "dcmnorm",
+                "--index-frames",
+                "--write-registration",
+                "a.json",
+                "b.dcm",
+            ],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap().finalize();
+            let error = super::validate_frame_and_registration_modes(&cli).unwrap_err();
+            assert!(
+                error.to_string().contains("can't be combined"),
+                "{args:?}: {error}"
+            );
+        }
+        let cli = Cli::try_parse_from(["dcmnorm", "--index-frames", "a.dcm"])
+            .unwrap()
+            .finalize();
+        super::validate_frame_and_registration_modes(&cli).unwrap();
+    }
+
+    #[test]
+    fn index_frames_refuses_to_overwrite_its_input() {
+        let copy = temp_output_path("index-frames-input");
+        fs::copy(fixture_path("ct.dcm"), &copy).unwrap();
+        let before = fs::read(&copy).unwrap();
+        // The same file under another spelling.
+        let alias = copy
+            .parent()
+            .unwrap()
+            .join(".")
+            .join(copy.file_name().unwrap());
+        let cli = Cli {
+            paths: vec![copy.clone(), alias],
+            index_frames: true,
+            ..base_cli()
+        };
+        let error = super::run_index_frames(&cli).unwrap_err();
+        assert!(error.to_string().contains("is the input"), "{error}");
+        assert_eq!(fs::read(&copy).unwrap(), before);
+        fs::remove_file(&copy).ok();
+    }
+
+    #[test]
+    fn index_frames_writes_output() {
+        let out = temp_output_path("index-frames");
+        let cli = Cli {
+            paths: vec![fixture_path("wsi.dcm"), out.clone()],
+            index_frames: true,
+            ..base_cli()
+        };
+        super::run_index_frames(&cli).unwrap();
+        let written: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+        fs::remove_file(&out).ok();
+        assert_eq!(written["method"], "scan");
+        assert_eq!(written["frames"].as_array().unwrap().len(), 96);
+        assert_eq!(written["values"], serde_json::Value::Null);
+    }
+
+    fn registration_spec(study: &str) -> serde_json::Value {
+        let (c, s) = (0.1f64.cos(), 0.1f64.sin());
+        serde_json::json!({
+            "matrix": [c, -s, 0.0, 12.5, s, c, 0.0, -3.25, 0.0, 0.0, 1.0, 7.0, 0.0, 0.0, 0.0, 1.0],
+            "registrationType": "manual",
+            "sopInstanceUid": "2.25.7001",
+            "seriesInstanceUid": "2.25.7002",
+            "fixed": {
+                "frameOfReferenceUid": "2.25.111111111111111111111111111111111111",
+                "studyInstanceUid": study, "seriesInstanceUid": "2.25.5001",
+                "instances": [{ "sopClassUid": "1.2.840.10008.5.1.4.1.1.2", "sopInstanceUid": "2.25.5001001" }]
+            },
+            "moving": {
+                "frameOfReferenceUid": "2.25.222222222222222222222222222222222222",
+                "studyInstanceUid": study, "seriesInstanceUid": "2.25.6001",
+                "instances": [{ "sopClassUid": "1.2.840.10008.5.1.4.1.1.2", "sopInstanceUid": "2.25.6001001" }]
+            },
+            "patient": { "patientName": "SYNTHETIC^PATIENT", "patientId": "SYN-REG-CLI" }
+        })
+    }
+
+    #[test]
+    fn write_registration_from_a_spec() {
+        use dcmnorm::dicom_io::read_spatial_registration;
+        let dir = std::env::temp_dir().join(format!(
+            "dcmnorm-write-registration-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        // A relative copyPatientStudyFrom is found next to the spec.
+        fs::copy(fixture_path("mr_small.dcm"), dir.join("fixed.dcm")).unwrap();
+        let fixed = read_dicom_file(dir.join("fixed.dcm")).unwrap();
+        let study = fixed
+            .element(tags::STUDY_INSTANCE_UID)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .trim_end_matches(['\0', ' '])
+            .to_owned();
+        let mut spec = registration_spec(&study);
+        spec["copyPatientStudyFrom"] = "fixed.dcm".into();
+        spec.as_object_mut().unwrap().remove("patient");
+        let spec_path = dir.join("spec.json");
+        fs::write(&spec_path, spec.to_string()).unwrap();
+        let out = dir.join("reg.dcm");
+
+        let cli = Cli::try_parse_from([
+            "dcmnorm".as_ref(),
+            "--write-registration".as_ref(),
+            spec_path.as_os_str(),
+            out.as_os_str(),
+        ])
+        .unwrap()
+        .finalize();
+        super::validate_write_registration_flags(&cli).unwrap();
+        let json = super::write_registration_from_spec(&cli.paths[0], &cli.paths[1]).unwrap();
+        assert_eq!(json["sopInstanceUid"], "2.25.7001");
+        let written = read_dicom_file(&out).unwrap();
+        let read = read_spatial_registration(&written).unwrap();
+        assert_eq!(read["registrations"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            written.element(tags::PATIENT_ID).unwrap().to_str().unwrap(),
+            fixed.element(tags::PATIENT_ID).unwrap().to_str().unwrap()
+        );
+
+        // A spec the builder refuses, and one that isn't JSON.
+        let mut same = registration_spec(&study);
+        same["moving"]["frameOfReferenceUid"] = same["fixed"]["frameOfReferenceUid"].clone();
+        fs::write(&spec_path, same.to_string()).unwrap();
+        let error = super::write_registration_from_spec(&spec_path, &out).unwrap_err();
+        assert!(error.to_string().contains("already registered"), "{error}");
+        fs::write(&spec_path, "{not json").unwrap();
+        let error = super::write_registration_from_spec(&spec_path, &out).unwrap_err();
+        assert!(error.to_string().contains("not valid JSON"), "{error}");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn write_registration_flags_are_validated() {
+        let with = |paths: &[&str], f: fn(&mut Cli)| {
+            let mut cli = Cli {
+                paths: paths.iter().map(PathBuf::from).collect(),
+                write_registration: true,
+                ..base_cli()
+            };
+            f(&mut cli);
+            super::validate_write_registration_flags(&cli)
+        };
+        assert!(with(&["spec.json", "reg.dcm"], |_| {}).is_ok());
+        assert!(with(&["spec.json"], |_| {}).is_err());
+        assert!(with(&["a", "b", "c"], |_| {}).is_err());
+        assert!(with(&["spec.json", "reg.dcm"], |c| c.register = true).is_err());
+        assert!(with(&["spec.json", "reg.dcm"], |c| c.index_frames = true).is_err());
     }
 }

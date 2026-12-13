@@ -140,6 +140,34 @@ export declare class FindScuHandle {
   abort(): Promise<Array<string>>
 }
 
+/**
+ * Decodes the frames of one source straight to stored samples ('uint16' / 'int16' grey,
+ * little-endian, masked to BitsStored and sign-extended) or 'rgba8'. Keeps a scratch buffer
+ * between frames. Synchronous: for a file, `decodeFrame` does the read and the decode off the
+ * main thread.
+ *
+ * Thrown `code`s: `unsupported:<reason>` (constructor; `unsupported:codestream_mismatch` from
+ * decoding when a J2K SIZ disagrees with the facts), `codec` (the codec failed: terminal),
+ * `bad_span` (not one frame's bytes: re-index with `useOffsetTables: false` once),
+ * `output_size` (`out` isn't `frameBytes` long).
+ */
+export declare class FrameDecoder {
+  constructor(pixel: PixelFacts)
+  get width(): number
+  get height(): number
+  /** 'uint16' | 'int16' | 'rgba8'. */
+  get sampleFormat(): string
+  /**
+   * `width * height * (2 | 4)`: the length `decodeInto`'s `out` must have. At most
+   * 2 GiB - 1 bytes: the constructor refuses a larger frame (`codec`, "frame too large").
+   */
+  get frameBytes(): number
+  /** Decodes one frame's `span` (as `indexFrames` gives it, read from the source) into `out`. */
+  decodeInto(span: Uint8Array, out: Uint8Array): void
+  /** Decodes one frame's `span` into a new Buffer of `frameBytes`. */
+  decode(span: Uint8Array): Buffer
+}
+
 export declare class MoveScuHandle {
   /**
    * The eventual terminal `MoveScuResult`, without requesting cancellation - for a caller
@@ -188,16 +216,6 @@ export declare class StoreScuHandle {
 }
 
 /**
- * Builds a 3D volume from a parallel stack of DICOM slice files (e.g. every image instance in
- * one CT/MR/PT series) sharing consistent `ImageOrientationPatient`, or from Enhanced
- * multi-frame objects (one Enhanced CT/MR/PET file is enough; per-frame positions and rescale
- * are honoured). Slices are spatially re-sorted internally by `ImagePositionPatient`,
- * regardless of `filePaths`' own order; a gantry-tilted stack is desheared onto an orthogonal
- * grid. Returns a `DicomVolumeHandle` for repeated `reformat()` calls. Rejects (rather than
- * silently mis-rendering) fewer than 2 slices, mismatched Rows/Columns, or a non-parallel
- * stack.
- */
-/**
  * Assigns File IDs for a File-set: `<root>/[PAnnnnnn/]STnnnnnn/SEnnnnnn/IMnnnnnn`, numbered in
  * the order each patient/study/series/instance first appears (sort the input first to choose
  * the order). One File ID per instance, in input order; every one valid on any PS3.11 media.
@@ -233,6 +251,16 @@ export interface BuildDicomdirResult {
   warnings: Array<string>
 }
 
+/**
+ * Builds a 3D volume from a parallel stack of DICOM slice files (e.g. every image instance in
+ * one CT/MR/PT series) sharing consistent `ImageOrientationPatient`, or from Enhanced
+ * multi-frame objects (one Enhanced CT/MR/PET file is enough; per-frame positions and rescale
+ * are honoured). Slices are spatially re-sorted internally by `ImagePositionPatient`,
+ * regardless of `filePaths`' own order; a gantry-tilted stack is desheared onto an orthogonal
+ * grid. Returns a `DicomVolumeHandle` for repeated `reformat()` calls. Rejects (rather than
+ * silently mis-rendering) fewer than 2 slices, mismatched Rows/Columns, or a non-parallel
+ * stack.
+ */
 export declare function buildVolume(filePaths: Array<string>): Promise<unknown>
 
 /**
@@ -476,21 +504,6 @@ export interface ExportVolumeTextureOptions {
 }
 
 /**
- * Performs a C-FIND (Study Root Query/Retrieve) against `destination` ("host:port"). `query`
- * values: empty string is a universal-match "return key" (mirrors findscu's bare `-k TAG`),
- * non-empty constrains the match (mirrors `-k TAG=value`); `QueryRetrieveLevel` defaults to
- * `"STUDY"` if not given. Resolves with one flat/hex-keyed DICOM JSON string per match (parse
- * JS-side, same shape as `readJson({format: "flat", keyStyle: "hex"})`). `onLog`, if given, is
- * called (synchronously, no return value expected) with a debug line for each notable DIMSE
- * event - association open/close, and each C-FIND-RQ/RSP (query values are not logged, only the
- * tag keys queried, since the Identifier commonly carries PHI).
- *
- * With `options.informationModel: "worklist"` (or `"patient"`) and `options.identifierJson` (the whole
- * Identifier as standard DICOM JSON, sequences included - e.g. a Scheduled Procedure Step Sequence item with
- * Modality and ScheduledProcedureStepStartDate), `query` is ignored and each match resolves as standard DICOM
- * JSON with hex keys, nested sequences intact.
- */
-/**
  * One instance for `assignFileIds`: its UIDs, or its header (`json` / `path`) to read them from.
  * Explicit fields win over the header's.
  */
@@ -529,6 +542,21 @@ export interface FindMatchesOptions {
   caseInsensitiveText?: boolean
 }
 
+/**
+ * Performs a C-FIND (Study Root Query/Retrieve) against `destination` ("host:port"). `query`
+ * values: empty string is a universal-match "return key" (mirrors findscu's bare `-k TAG`),
+ * non-empty constrains the match (mirrors `-k TAG=value`); `QueryRetrieveLevel` defaults to
+ * `"STUDY"` if not given. Resolves with one flat/hex-keyed DICOM JSON string per match (parse
+ * JS-side, same shape as `readJson({format: "flat", keyStyle: "hex"})`). `onLog`, if given, is
+ * called (synchronously, no return value expected) with a debug line for each notable DIMSE
+ * event - association open/close, and each C-FIND-RQ/RSP (query values are not logged, only the
+ * tag keys queried, since the Identifier commonly carries PHI).
+ *
+ * With `options.informationModel: "worklist"` (or `"patient"`) and `options.identifierJson` (the whole
+ * Identifier as standard DICOM JSON, sequences included - e.g. a Scheduled Procedure Step Sequence item with
+ * Modality and ScheduledProcedureStepStartDate), `query` is ignored and each match resolves as standard DICOM
+ * JSON with hex keys, nested sequences intact.
+ */
 export declare function findScu(destination: string, query: Record<string, string>, options?: FindScuOptions | undefined | null, onLog?: (((err: Error | null, arg: string) => any)) | undefined | null): Promise<unknown>
 
 export interface FindScuOptions {
@@ -546,6 +574,21 @@ export interface FindScuOptions {
    * `query` is ignored and each match resolves as standard (not flat) DICOM JSON.
    */
   identifierJson?: string
+}
+
+/**
+ * Whether `FrameDecoder` handles frames with these facts. A J2K / HTJ2K codestream that
+ * disagrees with the facts is only found by decoding (`unsupported:codestream_mismatch`).
+ */
+export declare function frameDecoderSupport(pixel: PixelFacts): FrameDecoderSupport
+
+export interface FrameDecoderSupport {
+  supported: boolean
+  /**
+   * The `unsupported:` suffix: 'bits_allocated' | 'samples_per_pixel' | 'photometric' |
+   * 'transfer_syntax'.
+   */
+  reason: string | null
 }
 
 /** Mirrors `dcmnorm::dicom_io::FrameHistogram` for the JS side. */
@@ -569,10 +612,63 @@ export interface FrameHistogram {
   stdDev: number
 }
 
+/** Where every frame's bytes are. Offsets are absolute byte offsets into the source. */
+export interface FrameIndex {
+  /** Always 1. */
+  version: number
+  /** null: no Pixel Data. */
+  pixel: PixelFacts | null
+  /** File offset of the (7FE0,0010) element header; -1 without Pixel Data. */
+  pixelDataOffset: number
+  /** First byte of Pixel Data's value. */
+  valueOffset: number
+  /** Native: declared length; encapsulated: through the end of the delimiter item. */
+  valueLength: number
+  /** false: the source ends inside Pixel Data. */
+  complete: boolean
+  /** 'native' | 'eot' | 'bot' | 'scan', or null without spans. */
+  method: string | null
+  /**
+   * [offset0, length0, offset1, length1, ...]. Native span: the frame's raw bytes.
+   * Encapsulated span: from the first fragment's item tag (FFFE,E000) through the end of its
+   * last fragment's value.
+   */
+  spans: Float64Array | null
+  /** Encapsulated fragment count (excluding the BOT item); 0 native. */
+  fragments: number
+  /** Why spans is null: 'bitpacked' | 'byteswapped' | 'fragments_ambiguous' | 'no_pixel_data'. */
+  unsupported: string | null
+  /** null for colour. */
+  values: FrameValues | null
+  /** Source bytes [0, pixelDataOffset): the compact header. */
+  header: Buffer
+}
+
+/**
+ * Internal: `decodeFrame` in dcmnorm.js. Reads the span `[offset, offset + length)` of the
+ * file at `path` (else `bytes`) and decodes it with the facts `pixel`.
+ */
+export declare function framesDecode(path: string | undefined | null, bytes: Buffer | undefined | null, pixel: PixelFacts, offset: number, length: number): Promise<unknown>
+
+/**
+ * Internal: `indexFrames` in dcmnorm.js. Indexes the file at `path` (else `bytes`), reading
+ * only its header and bounded windows of the fragment item headers.
+ */
+export declare function framesIndex(path?: string | undefined | null, bytes?: Buffer | undefined | null, options?: IndexFramesOptions | undefined | null): Promise<unknown>
+
 export interface FrameStackSource {
   filePath: string
   /** Zero-based frame indices to include from this file, in order. Defaults to `[0]`. */
   frameIndices?: Array<number>
+}
+
+/** Grey only; one entry per frame; NaN = absent. */
+export interface FrameValues {
+  slope: Float64Array
+  intercept: Float64Array
+  windowCenter: Float64Array
+  windowWidth: Float64Array
+  invert: boolean
 }
 
 export interface HistogramOptions {
@@ -590,6 +686,17 @@ export interface HistogramOptions {
    * Must be set together with `minValue`.
    */
   maxValue?: number
+}
+
+/** How `indexFrames` reads the file. */
+export interface IndexFramesOptions {
+  /** Bytes per windowed read of the fragment scan (default 4 MiB, at most 16 MiB). */
+  window?: number
+  /**
+   * Trust the Extended / Basic Offset Table when they validate (default true); false always
+   * scans.
+   */
+  useOffsetTables?: boolean
 }
 
 /** The standard keyword of a tag (`0x0020000D` -> `"StudyInstanceUID"`), or null. */
@@ -667,6 +774,23 @@ export interface NativeError {
   frameIndex?: number
 }
 
+export interface NativeFrameError {
+  code: string
+  message: string
+}
+
+/** What `framesIndex` / `framesDecode` resolve to: `error`, or the payload. */
+export interface NativeFramesResult {
+  error?: NativeFrameError
+  index?: FrameIndex
+  /** `framesDecode`: the decoded frame. */
+  data?: Buffer
+  /** `framesDecode`: 'uint16' | 'int16' | 'rgba8'. */
+  sampleFormat?: string
+  width?: number
+  height?: number
+}
+
 /** Options of `toDicomJson`, as `dcmnorm.js` passes them. */
 export interface NativeJsonOptions {
   includeTags?: Array<number>
@@ -736,6 +860,29 @@ export interface OverlaySummary {
   columns: number
   overlayType?: string
   label?: string
+}
+
+/** The pixel layout a frame decoder needs, from the header (`FrameIndex.pixel`). */
+export interface PixelFacts {
+  transferSyntaxUid: string
+  rows: number
+  columns: number
+  samplesPerPixel: number
+  bitsAllocated: number
+  bitsStored: number
+  highBit: number
+  pixelRepresentation: number
+  photometricInterpretation: string
+  planarConfiguration: number
+  numberOfFrames: number
+  encapsulated: boolean
+  hasIccProfile: boolean
+  hasModalityLutSequence: boolean
+  /**
+   * Native 8-bit OW in Explicit VR Big Endian: bytes swapped within 16-bit words (absent =
+   * false).
+   */
+  byteSwapped?: boolean
 }
 
 /**
@@ -1132,6 +1279,13 @@ export interface RenderWsiOptions {
   windowCenter?: number
   windowWidth?: number
 }
+
+/**
+ * One frame as its own 1-frame Part 10 object: `header` (`FrameIndex.header`) with only the
+ * per-frame group item `frameIndex`, NumberOfFrames 1 and `span` as its Pixel Data. A header
+ * that doesn't parse (or has no per-frame item for that frame) throws with code `bad_span`.
+ */
+export declare function singleFrameObject(header: Uint8Array, frameIndex: number, span: Uint8Array, pixel: PixelFacts): Buffer
 
 /**
  * Starts a DICOM SCP (association acceptor) on `port` (0 picks an ephemeral port - see the

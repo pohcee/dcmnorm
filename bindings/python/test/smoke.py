@@ -449,6 +449,11 @@ def main():
 
     test_dataset.main()
 
+    # the frame APIs and Spatial Registration writing
+    import test_frames
+
+    test_frames.main()
+
     print("smoke test passed")
 
 

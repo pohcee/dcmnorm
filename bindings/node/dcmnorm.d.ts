@@ -5,6 +5,7 @@ export * from "./index";
 export * from "./dicom-constants";
 
 import type { VR, TransferSyntaxInfo } from "./dicom-constants";
+import type { FrameIndex, IndexFramesOptions } from "./index";
 
 /** A path, a Buffer/Uint8Array, or a readable stream / async iterable of chunks (collected first). */
 export type DicomSource = string | URL | Uint8Array | AsyncIterable<Uint8Array | string>;
@@ -200,3 +201,39 @@ export declare function renderPixels(source: DicomSource, frameIndex?: number, p
 export declare function transcodeTo(source: DicomSource, transferSyntaxUid: string, outputPath: string): Promise<void>;
 export declare function transcodeTo(source: DicomSource, transferSyntaxUid: string, outputPath?: null): Promise<Buffer>;
 export declare function sopClassName(uid: string): string | null;
+
+/**
+ * Thrown by the frame APIs (indexFrames, decodeFrame, FrameDecoder, frameDecoderSupport,
+ * singleFrameObject): a plain `Error` with one of these codes, as the wasm package throws them.
+ */
+export type FrameErrorCode =
+  | "DV_FRAMES_IMPOSSIBLE"
+  | "DV_FRAMES_IO"
+  | "DV_FRAMES_INVALID"
+  | "DV_FRAME_ARGUMENT"
+  | `unsupported:${string}`
+  | "bad_span"
+  | "output_size"
+  | "codec";
+
+/**
+ * Where every frame of a Part 10 source is, from its header and bounded windowed reads of the
+ * fragment item headers: a path is never read past them. A stream is collected first.
+ */
+export declare function indexFrames(source: DicomSource, options?: IndexFramesOptions): Promise<FrameIndex>;
+
+export interface DecodedFrame {
+  width: number;
+  height: number;
+  /** uint16 / int16: little-endian stored grey samples; rgba8: R, G, B, 255 per pixel. */
+  sampleFormat: "uint16" | "int16" | "rgba8";
+  /** width * height * (2 | 4) bytes. */
+  data: Buffer;
+}
+
+/**
+ * Frame `frame` (0-based, default 0) decoded to stored samples or RGBA8, reading only that
+ * frame's span of a file. `options.index` reuses an `indexFrames` result for the same source.
+ * A layout the decoder doesn't handle throws code `unsupported:<reason>`: render it instead.
+ */
+export declare function decodeFrame(source: DicomSource, frame?: number, options?: { index?: FrameIndex }): Promise<DecodedFrame>;

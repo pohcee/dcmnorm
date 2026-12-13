@@ -534,6 +534,67 @@ async function transcodeTo(source, transferSyntaxUid, outputPath = null) {
   return outputPath === null ? result.data : undefined;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Frames: indexFrames / decodeFrame (the native FrameDecoder, frameDecoderSupport and
+// singleFrameObject are exported as they are)
+// ---------------------------------------------------------------------------------------------
+
+/** An `Error` with the library's message and a machine-readable `code` (src/frames.rs). */
+function frameError(error) {
+  const e = new Error(error.message);
+  e.code = error.code;
+  return e;
+}
+
+function framesResult(result) {
+  if (result.error) throw frameError(result.error);
+  return result;
+}
+
+/**
+ * Where every frame of a Part 10 `source` is, reading only its header and bounded windows of the
+ * fragment item headers (never the pixel data, for a path). Throws an `Error` with `code`
+ * `DV_FRAMES_IMPOSSIBLE`, `DV_FRAMES_IO`, `DV_FRAMES_INVALID` or `DV_FRAME_ARGUMENT`.
+ */
+async function indexFrames(source, options = undefined) {
+  const [path, bytes] = await sourceArgs(source);
+  return framesResult(await native.framesIndex(path, bytes, options ?? null)).index;
+}
+
+/**
+ * Frame `frame` (0-based) of `source` decoded to stored samples ('uint16' / 'int16' grey,
+ * little-endian) or 'rgba8': `{ width, height, sampleFormat, data }`. Reads only that frame's
+ * span of a file. `options.index` reuses an index from `indexFrames(source)`; without one the
+ * source is indexed first, and a `bad_span` from offset-table spans re-indexes by scanning once.
+ */
+async function decodeFrame(source, frame = 0, options = {}) {
+  const [path, bytes] = await sourceArgs(source);
+  const given = options?.index ?? null;
+  let index = given ?? framesResult(await native.framesIndex(path, bytes, null)).index;
+  const decode = async (index) => {
+    if (!index.pixel || !index.spans) {
+      throw frameError({ code: `unsupported:${index.unsupported ?? "no_pixel_data"}`, message: `unsupported: ${index.unsupported ?? "no_pixel_data"}` });
+    }
+    const count = index.spans.length / 2;
+    if (!Number.isInteger(frame) || frame < 0 || frame >= count) {
+      throw frameError({ code: "DV_FRAME_ARGUMENT", message: `frame ${frame} is out of range (the source has ${count})` });
+    }
+    const [offset, length] = [index.spans[frame * 2], index.spans[frame * 2 + 1]];
+    // Bytes: pass only the frame's span, so the native side copies that much, not the source.
+    if (bytes !== null && offset + length <= bytes.length) {
+      return native.framesDecode(null, bytes.subarray(offset, offset + length), index.pixel, 0, length);
+    }
+    return native.framesDecode(path, bytes, index.pixel, offset, length);
+  };
+  let result = await decode(index);
+  if (result.error && result.error.code === "bad_span" && given === null && (index.method === "eot" || index.method === "bot")) {
+    index = framesResult(await native.framesIndex(path, bytes, { useOffsetTables: false })).index;
+    result = await decode(index);
+  }
+  framesResult(result);
+  return { width: result.width, height: result.height, sampleFormat: result.sampleFormat, data: result.data };
+}
+
 module.exports = {
   ...native,
   ...constants,
@@ -554,5 +615,7 @@ module.exports = {
   toBuffer,
   renderPixels,
   transcodeTo,
+  indexFrames,
+  decodeFrame,
   sopClassName: (uid) => SOP_CLASS_NAMES[uid] ?? null,
 };
