@@ -240,7 +240,20 @@
       const snap = draftSnapshot(c);
       if (snap.entry && !c.restoring) {
         if (!canDraft(c)) unkept = "this page keeps no drafts";
-        else if (!(await queueDraft(c, snap, { quiet: true }))) unkept = draftReason(c.lastDraftError);
+        else {
+          // Written again while the user changed their work during the write (until it holds what is on the page).
+          let written = snap;
+          for (let i = 0; i < 5; i += 1) {
+            if (!(await queueDraft(c, written, { quiet: true }))) {
+              unkept = draftReason(c.lastDraftError);
+              break;
+            }
+            if (ctx !== c || c.me !== previous) return {};
+            const now = draftSnapshot(c);
+            if (JSON.stringify(now.entry) === JSON.stringify(written.entry)) break;
+            written = now;
+          }
+        }
         if (ctx !== c || c.me !== previous) return {};
       }
       if (unkept !== null) {
@@ -250,9 +263,6 @@
           setStatus(`The name was not changed: ${prevName}'s unsaved ${partsText(others)} could not be kept as a draft (${unkept}); save them first`);
           return { refused: true };
         }
-        // Kept on the page instead: every record of theirs read-only under their name (never saved as the next user's).
-        const measured = parts.has("measurements") && dirtyOf(parts.get("measurements")).savable > 0;
-        if (MS && typeof MS.releaseOwn === "function") MS.releaseOwn(previous, MS.ownRecords().map((r) => r.id));
         // Their key images and report stay in the fields, held for them: while someone else is the user they are not
         // that user's unsaved work (never built, never in that user's draft).
         for (const n of others) {
@@ -267,6 +277,9 @@
           }
           if (draft) c.held.set(n, { key: previous, name: prevName, draft });
         }
+        // Kept on the page instead: every record of theirs read-only under their name (never saved as the next user's).
+        const measured = parts.has("measurements") && dirtyOf(parts.get("measurements")).savable > 0;
+        if (MS && typeof MS.releaseOwn === "function") MS.releaseOwn(previous, MS.ownRecords().map((r) => r.id));
         const said = [];
         if (measured) said.push(`${prevName}'s unsaved measurements could not be kept as a draft (${unkept}): they stay on the page, read-only`);
         if (others.length) {
@@ -295,7 +308,9 @@
         // A held part keeps its fields (its user's work): held from this change on, or held earlier for someone else, or
         // its user back (the hold ends: theirs again).
         const hold = c.held.get(p.name);
-        if (hold && hold.key === key) c.held.delete(p.name);
+        // Held for someone else: the fields stay as they are, never synced with this user's stored work (endHold does that).
+        if (hold && hold.key !== key) continue;
+        if (hold) c.held.delete(p.name);
         p.onUser(key, unkept === null && !hold ? previous : undefined);
         // Their held work back as it was when the hold began.
         if (hold && hold.key === key) {
@@ -1016,8 +1031,17 @@
     let knownSop = null; // the newest own report the fields were last in step with
     let priorBase = null;
     let draftPending = false;
-    let editedAt = 0; // when the text or the ticks last changed (ms), for the draft merge
+    let editedAt = 0; // when the text, the ticks or the PDF choice last changed (ms), for the draft merge
     let lastSig = reportSig({});
+    const pdfOf = () => typeof view.wantsPdf === "function" && !!view.wantsPdf();
+    // The edit's signature: the report and the PDF choice.
+    const editSig = () => JSON.stringify([reportSig(fields()), pdfOf()]);
+    lastSig = JSON.stringify([lastSig, false]);
+    const noteEdit = () => {
+      const sig = editSig();
+      if (sig !== lastSig) editedAt = Date.now();
+      lastSig = sig;
+    };
     const str = (v) => (typeof v === "string" ? v : "");
     const recordOf = (r) => (isObj(r) && r.kind === "report"
       ? { findings: str(r.findings), impression: str(r.impression), measurementIds: (Array.isArray(r.measurementIds) ? r.measurementIds : []).map(String), savedAt: str(r.savedAt), by: str(r.by) }
@@ -1184,10 +1208,8 @@
       },
       draft() {
         const f = fields();
-        const sig = reportSig(f);
-        if (sig !== lastSig) editedAt = Date.now();
-        lastSig = sig;
-        return { ...f, base: knownSop, pdf: typeof view.wantsPdf === "function" && !!view.wantsPdf(), changedAt: editedAt };
+        noteEdit(); // a change the tab did not report through changed()
+        return { ...f, base: knownSop, pdf: pdfOf(), changedAt: editedAt };
       },
       restore(d) {
         if (!isObj(d)) return;
@@ -1196,7 +1218,7 @@
         if (typeof d.pdf === "boolean" && typeof view.setPdf === "function") view.setPdf(d.pdf);
         view.fill({ findings: str(d.findings), impression: str(d.impression), measurementIds: d.chosen && Array.isArray(d.measurementIds) ? d.measurementIds.map(String) : null });
         editedAt = Number.isFinite(d.changedAt) ? d.changedAt : 0;
-        lastSig = reportSig(fields());
+        lastSig = editSig();
         refresh();
       },
       hydrate(metadata) {
@@ -1204,8 +1226,18 @@
         refresh();
       },
       // Held for another user: the tab's state line says so (state().held) instead of this user's saved line.
-      onHeld() {
+      // Held: the fields show the owner's frozen report, with the measurements she ticked (her default selection
+      // resolved when the hold began: her records are read-only now, so the default would be the next user's).
+      onHeld(hold) {
+        if (hold && hold.draft) {
+          const d = hold.draft;
+          view.fill({ findings: str(d.findings), impression: str(d.impression), measurementIds: Array.isArray(d.measurementIds) ? d.measurementIds.map(String) : [] });
+          lastSig = editSig(); // not an edit
+        }
         refresh();
+      },
+      onChanged() {
+        noteEdit();
       },
       // The user became known (or changed): their own stored report. Another user's report never fills the fields; the
       // previous user's (kept in their own draft entry) leaves.
@@ -1475,7 +1507,7 @@
       if (ctx !== c) return;
     }
     for (const p of parts.values()) {
-      if (typeof p.hydrate !== "function") continue;
+      if (typeof p.hydrate !== "function" || heldOf(p)) continue; // a held part is synced when its hold ends
       try {
         p.hydrate(currentMetadata(), { first });
       } catch (error) {
@@ -1723,6 +1755,13 @@
       c.lastError = { kind: "objects", error };
       setStatus(`Not saved: ${msg(error)}`);
       return emptyResult();
+    }
+    // The user changed while this save waited (the host's identity, picked up by a metadata change): the fields are
+    // theirs now, so nothing is built under the name this save started with.
+    if (ctx !== c) return emptyResult();
+    if (c.me !== who.key) {
+      setStatus("Not saved: the user changed while saving; save again");
+      return emptyResult({ cancelled: true });
     }
 
     const now = new Date();
@@ -2351,6 +2390,15 @@
     register,
     part: (name) => parts.get(name) || null,
     changed: () => {
+      // A part's own change, when it happens (the report's change time is the edit's, not the draft write's).
+      for (const p of parts.values()) {
+        if (typeof p.onChanged !== "function") continue;
+        try {
+          p.onChanged();
+        } catch (error) {
+          if (root.console) root.console.warn(`[save] the ${p.name} part could not note its change:`, error);
+        }
+      }
       scheduleDraft(true);
       notify();
     },

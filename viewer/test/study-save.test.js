@@ -2553,6 +2553,168 @@ test("CR 4903411874: the unnamed entry goes once the named write succeeds, after
   v.close();
 });
 
+// CodeRabbit #98: identity changes and the parts.
+function hostViewerOpts(start = "Ana Lee") {
+  const o = { name: start, full: false };
+  o.identity = { current: () => (o.name ? { name: o.name } : null), set: (n) => (o.name = n) };
+  o.identityApi = { ensure: async () => ({ name: o.name, key: o.name.toLowerCase() }) };
+  o.sink = fakeSink({
+    saveDraft: async () => {
+      if (o.full) throw Object.assign(new Error("full"), { code: "DV_DRAFT_QUOTA" });
+      if (o.gate) await o.gate;
+    },
+  });
+  return o;
+}
+
+test("CR 4903411859: an edit made while the name change writes the previous user's draft is in that draft", async () => {
+  const o = hostViewerOpts("Ana");
+  const v = await viewer({ sink: o.sink, identity: o.identity, identityApi: { ensure: async (idn) => { idn.set("Bo"); return { name: "Bo", key: "bo" }; } } });
+  const view = fakeReportView(v);
+  v.SS.register(v.SS.reportPart(view));
+  await tick(20);
+  view.findings = "first";
+  v.SS.changed();
+  let open;
+  o.gate = new Promise((r) => (open = r));
+  const changing = v.SS.changeName();
+  await tick(5);
+  view.findings = "first, then more"; // typed while Ana's draft is being written
+  v.SS.changed();
+  o.gate = null;
+  open();
+  await changing;
+  assert.equal(v.SS.user(), "bo");
+  await v.SS.flushDraft();
+  assert.equal(entryOf(v.sink.draft, "ana").parts.report.findings, "first, then more");
+  v.close();
+});
+
+test("CR 4903411861: a clean key image list of the previous user is not left to the next one when another part can't be kept", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const o = hostViewerOpts("Ana Lee");
+  const KI = fakeKeyImages();
+  const v = await viewer({ sink: o.sink, identity: o.identity, identityApi: o.identityApi, keyImages: KI });
+  await tick(20);
+  await storeKos(v, { user: "Ana Lee", refs: [{ sop: sop.ct1 }], at: "2026-12-12T09:00:00Z" });
+  assert.deepEqual(kiSops(KI.items()), [sop.ct1], "Ana's stored list, clean");
+  v.add({ id: "m", sop: sop.mr, series: ser.mr });
+  o.full = true;
+  o.name = "Bo";
+  await v.studyStore.reloadStudyMetadata(); // the host's identity: Bo
+  await tick(20);
+  assert.equal(v.SS.user(), "bo");
+  assert.equal(v.SS.state().held.keyImages, undefined, "not held: it was saved");
+  assert.deepEqual(KI.items(), [], "Ana's list is not Bo's");
+  assert.equal(v.SS.state().dirty.keyImages, false);
+  // Bo's own key image: his KOS never supersedes Ana's.
+  KI.setItems([kiRef(sop.ct2, ser.ct)]);
+  v.SS.changed();
+  await v.SS.save();
+  const kos = kosObjects(v);
+  assert.equal(kos.length, 1);
+  assert.deepEqual(markerOfObj(kos[0]).supersedes, [], "nothing of Ana's superseded");
+  v.close();
+});
+
+test("CR 4903411875: a save whose user changes while it waits stores nothing under the wrong name", async () => {
+  const o = hostViewerOpts("Ana");
+  let open;
+  const gate = new Promise((r) => (open = r));
+  const objects = { ...DVObjects, initObjects: async () => { await gate; return DVObjects.initObjects(); } };
+  const v = await viewer({ sink: o.sink, identity: o.identity, identityApi: o.identityApi, objects });
+  const view = fakeReportView(v);
+  v.SS.register(v.SS.reportPart(view));
+  await tick(20);
+  view.findings = "Ana's";
+  v.SS.changed();
+  const saving = v.SS.save();
+  await tick(5);
+  o.name = "Bo";
+  await v.studyStore.reloadStudyMetadata(); // the host's identity changes during the save
+  await tick(20);
+  view.findings = "Bo's";
+  v.SS.changed();
+  open();
+  await saving;
+  for (const sr of srObjects(v)) assert.ok(!JSON.stringify(sr.dataset).includes("Bo's"), "Bo's text is never stored as Ana's");
+  assert.equal(srObjects(v).length, 0, "that save stores nothing");
+  v.close();
+});
+
+test("CR a0883d41: a held key image list is never synced with the next user's stored key images", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const o = hostViewerOpts("Ana Lee");
+  const KI = fakeKeyImages();
+  const v = await viewer({ sink: o.sink, identity: o.identity, identityApi: o.identityApi, keyImages: KI });
+  await tick(20);
+  await storeKos(v, { user: "Bo", refs: [{ sop: sop.ct2 }], at: "2026-12-12T09:00:00Z" });
+  KI.setItems([kiRef(sop.ct1, ser.ct)]);
+  v.SS.changed();
+  o.full = true;
+  o.name = "Bo";
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.equal(v.SS.state().held.keyImages, "Ana Lee");
+  assert.deepEqual(kiSops(KI.items()), [sop.ct1], "only Ana's");
+  await v.studyStore.reloadStudyMetadata(); // a later hydrate too
+  await tick(20);
+  assert.deepEqual(kiSops(KI.items()), [sop.ct1]);
+  v.SS.discardHeld();
+  assert.deepEqual(kiSops(KI.items()), [sop.ct2], "Bo's own once the hold ends");
+  v.close();
+});
+
+test("CR 3164b31b: a held report shows its owner's measurement ticks", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const o = hostViewerOpts("Ana Lee");
+  const v = await viewer({ sink: o.sink, identity: o.identity, identityApi: o.identityApi });
+  const view = fakeReportView(v);
+  v.SS.register(v.SS.reportPart(view));
+  await tick(20);
+  v.add({ id: "a", sop: sop.ct1, series: ser.ct });
+  view.findings = "Ana's";
+  v.SS.changed();
+  o.full = true;
+  o.name = "Bo";
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.equal(v.SS.state().held.report, "Ana Lee");
+  assert.deepEqual(view.fields().measurementIds, ["a"], "Ana's tick, not Bo's default");
+  v.close();
+});
+
+test("CR 1d6cc506: the report's change time is when it was edited (the PDF choice too), not when a draft noticed", async () => {
+  const realNow = Date.now;
+  let now = 1000;
+  Date.now = () => now;
+  try {
+    const v = await viewer();
+    const view = fakeReportView(v);
+    view.pdf = false;
+    view.wantsPdf = () => view.pdf;
+    v.SS.register(v.SS.reportPart(view));
+    await tick(20);
+    view.findings = "x";
+    v.SS.changed();
+    now = 5000;
+    await v.SS.flushDraft();
+    assert.equal(entryOf(v.sink.draft).parts.report.changedAt, 1000, "the edit's time");
+    now = 7000;
+    view.pdf = true;
+    v.SS.changed();
+    now = 9000;
+    await v.SS.flushDraft();
+    assert.equal(entryOf(v.sink.draft).parts.report.changedAt, 7000, "the PDF choice is an edit");
+    v.close();
+  } finally {
+    Date.now = realNow;
+  }
+});
+
 test("m3: a v1 draft written next to a v2 entry of the same user is merged into it, not dropped", async () => {
   const sop = SOP();
   const ser = SER();
