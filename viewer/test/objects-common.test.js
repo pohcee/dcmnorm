@@ -1,6 +1,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { expectStudyClock, withTz } = require("./study-clock.js");
 
 globalThis.DVPrivateTags = require("../src/viewer/private-tags.js");
 globalThis.supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
@@ -155,4 +156,27 @@ test("latestOwn returns every object of the newest save of a set (a series split
   const r = C.latestOwn(m, "ana", "gsps:");
   assert.deepEqual(r.map((x) => x.sop).sort(), ["a", "b", "c"]);
   assert.deepEqual(r.filter((x) => x.set === "gsps:X").map((x) => x.records.saveId), ["s2", "s2"]);
+});
+
+test("studyFacts keeps a valid TimezoneOffsetFromUTC; baseDataset writes it and its own dates in it, else local time and none", () => {
+  const before = process.env.TZ;
+  process.env.TZ = "America/Chicago"; // local time differs from UTC
+  try {
+    const now = new Date("2026-12-12T03:30:00Z"); // 2026-12-11 21:30 in Chicago, 2026-12-12 05:30 at +0200
+    const base = { StudyInstanceUID: "1.2.3", StudyDate: "20261211", StudyTime: "210000" };
+    const series = { modality: "PR", description: "x", number: 1 };
+    const make = (m) => C.baseDataset({ facts: C.studyFacts(m), sopClass: C.SOP_CLASS.GSPS, sopInstanceUid: "1.2.3.4", seriesInstanceUid: "1.2.3.5", series, instanceNumber: 1, now });
+    const zoned = make({ ...base, TimezoneOffsetFromUTC: "+0200" });
+    assert.deepEqual([zoned["00080201"].Value[0], zoned["00080012"].Value[0], zoned["00080013"].Value[0]], ["+0200", "20261212", "053000"]);
+    assert.equal(zoned["00080020"].Value[0], "20261211", "StudyDate copied as is");
+    const local = make(base);
+    assert.equal(local["00080201"], undefined);
+    assert.deepEqual([local["00080012"].Value[0], local["00080013"].Value[0], local["00080021"].Value[0]], ["20261211", "213000", "20261211"]);
+    for (const bad of ["0200", "+2500", "+14:00", "-1300", ""]) assert.equal(make({ ...base, TimezoneOffsetFromUTC: bad })["00080201"], undefined, bad);
+    assert.equal(C.tzOffsetOf("+1400"), "+1400");
+    assert.equal(C.tzOffsetOf("-1200"), "-1200");
+  } finally {
+    if (before === undefined) delete process.env.TZ;
+    else process.env.TZ = before;
+  }
 });

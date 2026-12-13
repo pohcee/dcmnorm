@@ -3,6 +3,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { expectStudyClock, withTz } = require("./study-clock.js");
 
 globalThis.DVPrivateTags = require("../src/viewer/private-tags.js");
 globalThis.supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
@@ -71,7 +72,7 @@ test("a registration record becomes a REG with the study facts, series 9908, the
   assert.equal(j.StudyDescription, "CT a/b");
   assert.equal(j.StudyInstanceUID, STUDY);
   assert.equal(j.FrameOfReferenceUID, FIXED_FOR);
-  assert.equal(j.TimezoneOffsetFromUTC, "+0000");
+  assert.equal(j.TimezoneOffsetFromUTC, undefined, "the source has none: local times, no offset");
   const marker = C.markerOf(j);
   assert.equal(marker.set, `reg:${MOVING_FOR}|${FIXED_FOR}`);
   assert.equal(marker.user, "ana");
@@ -115,4 +116,15 @@ test("a side without a frame of reference, or a fixed series of another study, i
   const args = { facts: facts(), metadata, fixedInstances, movingInstances, by: "Ana", user: "ana", now: NOW };
   assert.throws(() => R.buildRegistration({ ...args, record: { ...record(), moving: { ...record().moving, forUid: "series:2.25.6001" } } }), /frame of reference/);
   assert.throws(() => R.buildRegistration({ ...args, record: { ...record(), fixed: { ...record().fixed, studyUid: "2.25.9" } } }), /not of this study/);
+});
+
+test("dates and times: the marker's instant, in the source's TimezoneOffsetFromUTC (copied) when it has one, else local time with no offset", () => {
+  const metadata = { series: imageSeries() };
+  const args = { metadata, record: record(), fixedInstances, movingInstances, by: "Ana", user: "ana", now: NOW };
+  const local = R.buildRegistration({ ...args, facts: facts() });
+  expectStudyClock(local.dataset, NOW, "");
+  const zoned = R.buildRegistration({ ...args, facts: withTz(facts(), "-0300") });
+  expectStudyClock(zoned.dataset, NOW, "-0300");
+  assert.equal(C.markerOf(flat(zoned)).savedAt, NOW.toISOString());
+  assert.equal(flat(zoned).TimezoneOffsetFromUTC, "-0300");
 });

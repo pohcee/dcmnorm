@@ -3,6 +3,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { expectStudyClock, withTz } = require("./study-clock.js");
 const path = require("node:path");
 
 globalThis.DVPrivateTags = require("../src/viewer/private-tags.js");
@@ -385,4 +386,15 @@ test("presentation groups: one series split in two objects (same set and saveId)
   assert.deepEqual(back.map((r) => r.id).sort(), ["g1", "g2"]);
   assert.deepEqual(new Set(back.map((r) => r.gsps)), new Set(objects.map((o) => o.sopInstanceUid)));
   s.source.close();
+});
+
+test("dates and times: in the source's TimezoneOffsetFromUTC (copied) when it has one, else local time with no offset", async () => {
+  const s = await open();
+  const ser = SER();
+  const sop = SOP();
+  const plan = () => ({ [ser.ct]: entry([rec(s, { id: "m", type: "length", sop: sop.ct1, series: ser.ct, points: [[2, 3], [20, 24]] })]) });
+  const [local] = G.planMeasurementGsps({ facts: factsOf(s), metadata: s.md, saveId: "s", plan: plan(), by: "Ana", user: "ana", now: NOW }).objects;
+  expectStudyClock(local.dataset, NOW, "");
+  const [zoned] = G.planMeasurementGsps({ facts: withTz(factsOf(s), "+0100"), metadata: s.md, saveId: "s", plan: plan(), by: "Ana", user: "ana", now: NOW }).objects;
+  expectStudyClock(zoned.dataset, NOW, "+0100");
 });

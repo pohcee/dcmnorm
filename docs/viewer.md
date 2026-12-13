@@ -299,9 +299,10 @@ A key image the study doesn't have is reported the same way. The Save badge coun
 Saving never tries them again by itself.
 
 **Details of the objects.**
-- Dates and times are UTC, with TimezoneOffsetFromUTC `+0000`. Known limitation: the offset covers every date and time
-  in the object, so the StudyDate and StudyTime copied from the study (the source's local time) are labelled `+0000`
-  too; a reader that applies the offset may show the study time of a saved object shifted from its study's. SpecificCharacterSet is `ISO_IR 192` (UTF-8), so names
+- Dates and times follow the study's own convention, since the StudyDate and StudyTime copied from it are in it and one
+  TimezoneOffsetFromUTC covers every date and time of an object: when the study's instance has a TimezoneOffsetFromUTC,
+  it is copied and the object's own dates and times (instance creation, series, content) are written in that offset;
+  when it has none, the object has none either and its own dates and times are the browser's local time. SpecificCharacterSet is `ISO_IR 192` (UTF-8), so names
   such as `Müller^Jörg` or `山田^太郎` are kept; a `\` in a copied description becomes `/`.
 - The patient's identity (PatientName, PatientID, IssuerOfPatientID) is copied exactly from the study: every value, and
   every component group of a name such as `Yamada^Tarou=山田^太郎=やまだ^たろう`, never clipped or rewritten. A reader
@@ -344,8 +345,7 @@ only). It never overwrites a `dv-*` key.
 ## Current limits
 
 - **Saving.** See [Saving](#saving) for what can't be saved (MPR and colour measurements, images of unknown class or
-  size). A host source without `addObjects` shows saved objects only after a reopen. Copied study dates and times are
-  labelled `+0000` (see "Details of the objects").
+  size). A host source without `addObjects` shows saved objects only after a reopen.
 - **Multi-window.** There is no multi-window reading station. See `viewer/PORTED_FROM.md`.
 - **No WSI view yet.**
 - **One study per page.** "Open..." and `close()` do not make the page reusable for another study: "Open..." reloads the

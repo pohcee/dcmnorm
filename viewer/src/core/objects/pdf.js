@@ -149,8 +149,8 @@ export function buildEncapsulatedPdf({ facts, metadata, pdf, title, by, user, su
   ds["00181016"] = el("LO", lo(EQUIPMENT_DEFAULT.manufacturer)); // SecondaryCaptureDeviceManufacturer
   ds["00181018"] = el("LO", lo(EQUIPMENT_DEFAULT.model)); // SecondaryCaptureDeviceManufacturerModelName
   // Encapsulated Document
-  ds["00080023"] = el("DA", daOf(when)); // ContentDate
-  ds["00080033"] = el("TM", tmOf(when));
+  ds["00080023"] = el("DA", daOf(when, facts)); // ContentDate
+  ds["00080033"] = el("TM", tmOf(when, facts));
   ds["0008002A"] = empty("DT"); // AcquisitionDateTime (2)
   ds["00280301"] = el("CS", "YES"); // BurnedInAnnotation: the PDF names the patient
   const name = st(title || REPORT_TITLE).replace(/[\r\n\t\f]+/g, " ").trim();

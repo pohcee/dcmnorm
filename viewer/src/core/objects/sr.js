@@ -294,8 +294,8 @@ export function buildReportSr({ facts, metadata, report, measurements = [], by, 
   section(IMPRESSION.container, textItems(impressionText, IMPRESSION.text));
 
   // ---- SR Document General ----
-  ds["00080023"] = el("DA", daOf(when)); // ContentDate
-  ds["00080033"] = el("TM", tmOf(when));
+  ds["00080023"] = el("DA", daOf(when, facts)); // ContentDate
+  ds["00080033"] = el("TM", tmOf(when, facts));
   ds["0040A491"] = el("CS", "COMPLETE"); // CompletionFlag
   ds["0040A493"] = el("CS", "UNVERIFIED"); // VerificationFlag
   // No AuthorObserverSequence (type 3): for a person its Identified Person or Device Macro requires (1C) a

@@ -2,6 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { expectStudyClock, withTz } = require("./study-clock.js");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -219,4 +220,10 @@ test("a Secondary Capture added with the frame-index cache on gets a frame index
   await cache.idle();
   assert.deepEqual((await backend.keys()).sort(), keysBefore, "no cache entry for the saved object");
   source.close();
+});
+
+test("dates and times: in the source's TimezoneOffsetFromUTC (copied) when it has one, else local time with no offset", async () => {
+  const s = await open();
+  expectStudyClock(build(s).dataset, NOW, "");
+  expectStudyClock(build(s, { facts: withTz(factsOf(s), "+0930") }).dataset, NOW, "+0930");
 });

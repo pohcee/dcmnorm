@@ -3,6 +3,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { expectStudyClock, withTz } = require("./study-clock.js");
 const path = require("node:path");
 
 globalThis.DVPrivateTags = require("../src/viewer/private-tags.js");
@@ -265,4 +266,10 @@ test("no AuthorObserverSequence with empty required-if attributes: the observer 
   const observer = items(j.ContentSequence).find((c) => concept(c) === "121008");
   assert.equal(one(observer.PersonName), "Ana");
   s.source.close();
+});
+
+test("dates and times: in the source's TimezoneOffsetFromUTC (copied) when it has one, else local time with no offset", async () => {
+  const s = await open();
+  expectStudyClock(build(s).dataset, NOW, "");
+  expectStudyClock(build(s, { facts: withTz(factsOf(s), "-0800") }).dataset, NOW, "-0800");
 });

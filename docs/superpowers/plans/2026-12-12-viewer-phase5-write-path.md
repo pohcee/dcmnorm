@@ -52,7 +52,9 @@ UID rule), §5.4 (plugins), §6 (objects), §7 item 5 (`writeSpatialRegistration
   - Each UID segment must match `^[0-9.]{1,64}$` and must not be `.` or `..` (exactly the spec rule; no stricter rule,
     F26). Anything else fails that object; it is never rewritten.
   - An existing file is never overwritten, and nothing is ever deleted.
-- **Dates and text:** objects carry UTC DA/TM with TimezoneOffsetFromUTC `+0000`.
+- **Dates and text:** objects carry the source's TimezoneOffsetFromUTC when it has one, with their own DA/TM in that
+  offset; without one, no offset and local DA/TM (superseded the original "UTC with `+0000`", which relabelled the copied
+  StudyDate/StudyTime; see docs/viewer.md "Details of the objects").
   - SpecificCharacterSet `ISO_IR 192` is always set: `writeJson` throws on non-ASCII text without it.
   - Bulk values (SC PixelData, EncapsulatedDocument) are VR `OB`: `writeJson` rejects odd-length `OW` bulk.
 - **Builder outputs** are `{kind, dataset, sopInstanceUid, seriesInstanceUid, bulk?}`. Only `StoredObject` (spec §5.3,

@@ -12,9 +12,10 @@
 // supersedes       SOP Instance UIDs of the user's earlier REG of this pair (valid UIDs only; the study's metadata need not
 //                  list them: this session's last REG, under a host source without addObjects)
 // The REG belongs to the fixed study and frame of reference (the open study). Its marker set is "reg:<moving FoR>|<fixed FoR>".
-// The dates are the wasm builder's own (UTC, now); `now` is the marker's savedAt.
+// Its dates and times are `now` (the marker's savedAt, the same instant) in the study's convention (common.js daOf): the
+// source's TimezoneOffsetFromUTC, copied, when it has one, else local time and no offset.
 import { wasm } from "../import/dicom.js";
-import { SERIES, EQUIPMENT_DEFAULT, el, privateMarker, lo, sh, cs, pn, pnValues, patientIdentity, isUid, randomUid, seriesUidFor, nextInstanceNumber } from "./common.js";
+import { SERIES, EQUIPMENT_DEFAULT, el, privateMarker, lo, sh, cs, pn, pnValues, patientIdentity, isUid, randomUid, seriesUidFor, nextInstanceNumber, daOf, tmOf, studyTzOf } from "./common.js";
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
@@ -80,9 +81,11 @@ export function buildRegistration({ facts, metadata, record, fixedInstances, mov
     const v = facts.values && facts.values[tag];
     if (v) spec[group][key] = clip(v);
   }
-  const written = wasm.writeSpatialRegistration(JSON.stringify(spec));
+  const written = wasm.writeSpatialRegistration(JSON.stringify(spec), undefined, daOf(when, facts), tmOf(when, facts));
   const ds = JSON.parse(written.dataset);
-  ds["00080201"] = el("SH", "+0000"); // TimezoneOffsetFromUTC: the builder's dates are UTC
+  const tz = studyTzOf(facts);
+  if (tz) ds["00080201"] = el("SH", tz); // TimezoneOffsetFromUTC: the source's, copied
+  else delete ds["00080201"];
   ds["00081090"] = el("LO", lo(EQUIPMENT_DEFAULT.model));
   // The patient's identity exactly as the source has it (every PN group, every value): the index files the REG under the
   // same patient as its study only then. ReferringPhysicianName keeps its component groups too.

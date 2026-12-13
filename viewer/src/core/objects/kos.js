@@ -157,8 +157,8 @@ export function buildKos({ facts, metadata, title, references, extraSeries = [],
     instanceNumber: nextInstanceNumber(metadata, seriesInstanceUid), now: when,
   });
   // Key Object Document
-  ds["00080023"] = el("DA", daOf(when)); // ContentDate
-  ds["00080033"] = el("TM", tmOf(when));
+  ds["00080023"] = el("DA", daOf(when, facts)); // ContentDate
+  ds["00080033"] = el("TM", tmOf(when, facts));
   const request = referencedRequest(facts);
   if (request) ds["0040A370"] = seq(request);
   ds["0040A375"] = seq(...evidenceSequence(groups)); // CurrentRequestedProcedureEvidenceSequence

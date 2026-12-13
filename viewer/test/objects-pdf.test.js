@@ -4,6 +4,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { expectStudyClock, withTz } = require("./study-clock.js");
 const path = require("node:path");
 
 globalThis.DVPrivateTags = require("../src/viewer/private-tags.js");
@@ -222,4 +223,12 @@ test("an Encapsulated PDF round-trips: the document bytes, the true length (odd 
 test("buildEncapsulatedPdf refuses an empty PDF and a study without a UID", () => {
   assert.throws(() => P.buildEncapsulatedPdf({ facts: { studyUid: "1.2", values: {} }, pdf: new Uint8Array(0), by: "a" }), /non-empty/);
   assert.throws(() => P.buildEncapsulatedPdf({ facts: { values: {} }, pdf: new Uint8Array(4), by: "a" }), /StudyInstanceUID/);
+});
+
+test("dates and times: in the source's TimezoneOffsetFromUTC (copied) when it has one, else local time with no offset", async () => {
+  const s = await open();
+  const facts = C.studyFacts(s.md.series[0].instances[0]);
+  const pdf = PW.writePdf(doc());
+  expectStudyClock(P.buildEncapsulatedPdf({ facts, metadata: s.md, pdf, title: "Report", by: "Ana", user: "ana", now: NOW }).dataset, NOW, "");
+  expectStudyClock(P.buildEncapsulatedPdf({ facts: withTz(facts, "+0530"), metadata: s.md, pdf, title: "Report", by: "Ana", user: "ana", now: NOW }).dataset, NOW, "+0530");
 });

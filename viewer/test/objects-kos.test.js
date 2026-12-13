@@ -3,6 +3,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { expectStudyClock, withTz } = require("./study-clock.js");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -212,4 +213,12 @@ test("permission follows the sink", () => {
   assert.equal(viewerClientConfig({ capabilities: new Set(["kos"]) }).Local, true);
   assert.equal(JSON.stringify(VIEWER_CLIENT_CONFIG), '{"Permissions":["study.view"],"Local":true}');
   assert.ok(Object.isFrozen(VIEWER_CLIENT_CONFIG) && Object.isFrozen(VIEWER_CLIENT_CONFIG.Permissions));
+});
+
+test("dates and times: in the source's TimezoneOffsetFromUTC (copied) when it has one, else local time with no offset", async () => {
+  const s = await open();
+  expectStudyClock(build(s).dataset, NOW, "");
+  const kos = build(s, { facts: withTz(factsOf(s), "-0500") });
+  expectStudyClock(kos.dataset, NOW, "-0500");
+  assert.equal(kos.dataset["00080020"].Value[0], factsOf(s).values["00080020"], "StudyDate copied as is");
 });

@@ -83,28 +83,36 @@ pub fn write_spatial_registration_impl(
 }
 
 /// Builds a Spatial Registration instance (SOP Class 1.2.840.10008.5.1.4.1.1.66.1) from the
-/// spec JSON, dated now (UTC). The spec must carry `sopInstanceUid` and `seriesInstanceUid`.
-/// `copyFrom` is the DICOM bytes of one instance of the fixed study (patient and study
-/// attributes). Returns the instance as standard DICOM JSON plus its UIDs; a spec that would not
-/// make a conformant object throws.
+/// spec JSON. The spec must carry `sopInstanceUid` and `seriesInstanceUid`. `copyFrom` is the
+/// DICOM bytes of one instance of the fixed study (patient and study attributes). `date`
+/// (`YYYYMMDD`) and `time` (`HHMMSS`) date the instance (InstanceCreation, Series and Content
+/// date and time) in the caller's convention; either left out is now, in UTC. Returns the
+/// instance as standard DICOM JSON plus its UIDs; a spec that would not make a conformant object,
+/// or a malformed date or time, throws.
 #[wasm_bindgen(js_name = writeSpatialRegistration)]
 pub fn write_spatial_registration(
     spec_json: &str,
     copy_from: Option<Vec<u8>>,
+    date: Option<String>,
+    time: Option<String>,
 ) -> Result<JsWrittenSpatialRegistration, JsError> {
     let now = js_sys::Date::new_0();
-    let date = format!(
-        "{:04}{:02}{:02}",
-        now.get_utc_full_year(),
-        now.get_utc_month() + 1,
-        now.get_utc_date()
-    );
-    let time = format!(
-        "{:02}{:02}{:02}",
-        now.get_utc_hours(),
-        now.get_utc_minutes(),
-        now.get_utc_seconds()
-    );
+    let date = date.unwrap_or_else(|| {
+        format!(
+            "{:04}{:02}{:02}",
+            now.get_utc_full_year(),
+            now.get_utc_month() + 1,
+            now.get_utc_date()
+        )
+    });
+    let time = time.unwrap_or_else(|| {
+        format!(
+            "{:02}{:02}{:02}",
+            now.get_utc_hours(),
+            now.get_utc_minutes(),
+            now.get_utc_seconds()
+        )
+    });
     let written = write_spatial_registration_impl(spec_json, copy_from.as_deref(), &date, &time)
         .map_err(|message| JsError::new(&message))?;
     let out = Object::new();
