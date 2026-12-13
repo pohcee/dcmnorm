@@ -87,8 +87,9 @@ fn index_error(error: &ReadError) -> Coded {
     Coded::new(code, error.to_string())
 }
 
-/// Runs `f`, turning a panic into a `codec` failure (a malformed codestream is the likely cause).
-fn guarded<T>(f: impl FnOnce() -> StdResult<T, Coded>) -> StdResult<T, Coded> {
+/// Runs `f`, turning a panic into a failure with `code`: `codec` while decoding (a malformed
+/// codestream is the likely cause), `DV_FRAMES_INVALID` while indexing.
+fn guarded<T>(code: &str, f: impl FnOnce() -> StdResult<T, Coded>) -> StdResult<T, Coded> {
     match panic::catch_unwind(AssertUnwindSafe(f)) {
         Ok(result) => result,
         Err(payload) => {
@@ -97,12 +98,30 @@ fn guarded<T>(f: impl FnOnce() -> StdResult<T, Coded>) -> StdResult<T, Coded> {
                 .map(|s| s.to_string())
                 .or_else(|| payload.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "dcmnorm panicked while processing this file".to_string());
-            Err(Coded::new(
-                "codec",
-                format!("dcmnorm internal error: {message}"),
-            ))
+            Err(Coded::new(code, format!("dcmnorm internal error: {message}")))
         }
     }
+}
+
+/// A decoder for `facts`, refusing a frame over `MAX_NATIVE_FRAME_BYTES` (`codec`, "frame too
+/// large") before its buffer is allocated.
+fn new_decoder(facts: &DcmPixelFacts) -> StdResult<DcmFrameDecoder, Coded> {
+    DcmFrameDecoder::with_max_frame_bytes(facts, DcmFrameDecoder::MAX_NATIVE_FRAME_BYTES)
+        .map_err(|e| decode_error(&e))
+}
+
+/// `len` zero bytes, or `codec` "frame too large" when they can't be allocated (instead of
+/// aborting the process).
+fn zeroed(len: usize) -> StdResult<Vec<u8>, Coded> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(len).map_err(|_| {
+        Coded::new(
+            "codec",
+            format!("frame too large: {len} bytes could not be allocated"),
+        )
+    })?;
+    out.resize(len, 0);
+    Ok(out)
 }
 
 /// The pixel layout a frame decoder needs, from the header (`FrameIndex.pixel`).
@@ -395,6 +414,8 @@ type Job = Box<dyn FnOnce() -> StdResult<Output, Coded> + Send>;
 
 pub struct FramesTask {
     job: Option<Job>,
+    /// The code a panic in `job` is reported with.
+    panic_code: &'static str,
 }
 
 impl Task for FramesTask {
@@ -403,7 +424,7 @@ impl Task for FramesTask {
 
     fn compute(&mut self) -> Result<Self::Output> {
         let job = self.job.take().expect("a task runs once");
-        Ok(guarded(job))
+        Ok(guarded(self.panic_code, job))
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -439,9 +460,13 @@ impl Task for FramesTask {
     }
 }
 
-fn task(job: impl FnOnce() -> StdResult<Output, Coded> + Send + 'static) -> AsyncTask<FramesTask> {
+fn task(
+    panic_code: &'static str,
+    job: impl FnOnce() -> StdResult<Output, Coded> + Send + 'static,
+) -> AsyncTask<FramesTask> {
     AsyncTask::new(FramesTask {
         job: Some(Box::new(job)),
+        panic_code,
     })
 }
 
@@ -454,7 +479,7 @@ pub fn frames_index(
     options: Option<IndexFramesOptions>,
 ) -> AsyncTask<FramesTask> {
     let prepared = parse_options(options).and_then(|o| Ok((o, Source::new(path, bytes)?)));
-    task(move || {
+    task("DV_FRAMES_INVALID", move || {
         let (options, source) = prepared?;
         index_source(&source, &options).map(|index| Output::Index(Box::new(index)))
     })
@@ -487,11 +512,11 @@ pub fn frames_decode(
             whole(length, "length")?,
         ))
     });
-    task(move || {
+    task("codec", move || {
         let (source, facts, offset, length) = prepared?;
-        let mut decoder = DcmFrameDecoder::new(&facts).map_err(|e| decode_error(&e))?;
+        let mut decoder = new_decoder(&facts)?;
         let span = source.read_span(offset, length)?;
-        let mut data = vec![0u8; decoder.frame_bytes()];
+        let mut data = zeroed(decoder.frame_bytes())?;
         decoder
             .decode_into(&span, &mut data)
             .map_err(|e| decode_error(&e))?;
@@ -550,7 +575,7 @@ impl FrameDecoder {
     #[napi(constructor)]
     pub fn new(pixel: PixelFacts) -> Result<Self, String> {
         let facts = DcmPixelFacts::try_from(&pixel).map_err(Coded::into_napi)?;
-        let inner = DcmFrameDecoder::new(&facts).map_err(|e| decode_error(&e).into_napi())?;
+        let inner = new_decoder(&facts).map_err(Coded::into_napi)?;
         Ok(FrameDecoder {
             inner,
             width: u32::from(facts.columns),
@@ -574,10 +599,11 @@ impl FrameDecoder {
         format_name(self.inner.sample_format()).to_owned()
     }
 
-    /// `width * height * (2 | 4)`: the length `decodeInto`'s `out` must have.
+    /// `width * height * (2 | 4)`: the length `decodeInto`'s `out` must have. At most
+    /// 2 GiB - 1 bytes: the constructor refuses a larger frame (`codec`, "frame too large").
     #[napi(getter)]
-    pub fn frame_bytes(&self) -> u32 {
-        self.inner.frame_bytes() as u32
+    pub fn frame_bytes(&self) -> f64 {
+        self.inner.frame_bytes() as f64
     }
 
     /// Decodes one frame's `span` (as `indexFrames` gives it, read from the source) into `out`.
@@ -591,7 +617,7 @@ impl FrameDecoder {
     /// Decodes one frame's `span` into a new Buffer of `frameBytes`.
     #[napi]
     pub fn decode(&mut self, span: &[u8]) -> Result<Buffer, String> {
-        let mut out = vec![0u8; self.inner.frame_bytes()];
+        let mut out = zeroed(self.inner.frame_bytes()).map_err(Coded::into_napi)?;
         self.decode_slice(span, &mut out)
             .map_err(Coded::into_napi)?;
         Ok(Buffer::from(out))
@@ -601,7 +627,9 @@ impl FrameDecoder {
 impl FrameDecoder {
     fn decode_slice(&mut self, span: &[u8], out: &mut [u8]) -> StdResult<(), Coded> {
         let inner = &mut self.inner;
-        guarded(|| inner.decode_into(span, out).map_err(|e| decode_error(&e)))
+        guarded("codec", || {
+            inner.decode_into(span, out).map_err(|e| decode_error(&e))
+        })
     }
 }
 
@@ -616,7 +644,7 @@ pub fn single_frame_object(
     pixel: PixelFacts,
 ) -> Result<Buffer, String> {
     let facts = DcmPixelFacts::try_from(&pixel).map_err(Coded::into_napi)?;
-    guarded(|| {
+    guarded("codec", || {
         single_frame_part10(header, frame_index as usize, span, &facts)
             .map_err(|e| decode_error(&e))
     })

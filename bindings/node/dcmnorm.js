@@ -569,7 +569,7 @@ async function indexFrames(source, options = undefined) {
  */
 async function decodeFrame(source, frame = 0, options = {}) {
   const [path, bytes] = await sourceArgs(source);
-  const given = options.index ?? null;
+  const given = options?.index ?? null;
   let index = given ?? framesResult(await native.framesIndex(path, bytes, null)).index;
   const decode = async (index) => {
     if (!index.pixel || !index.spans) {
@@ -579,8 +579,12 @@ async function decodeFrame(source, frame = 0, options = {}) {
     if (!Number.isInteger(frame) || frame < 0 || frame >= count) {
       throw frameError({ code: "DV_FRAME_ARGUMENT", message: `frame ${frame} is out of range (the source has ${count})` });
     }
-    const result = await native.framesDecode(path, bytes, index.pixel, index.spans[frame * 2], index.spans[frame * 2 + 1]);
-    return result;
+    const [offset, length] = [index.spans[frame * 2], index.spans[frame * 2 + 1]];
+    // Bytes: pass only the frame's span, so the native side copies that much, not the source.
+    if (bytes !== null && offset + length <= bytes.length) {
+      return native.framesDecode(null, bytes.subarray(offset, offset + length), index.pixel, 0, length);
+    }
+    return native.framesDecode(path, bytes, index.pixel, offset, length);
   };
   let result = await decode(index);
   if (result.error && result.error.code === "bad_span" && given === null && (index.method === "eot" || index.method === "bot")) {

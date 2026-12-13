@@ -157,7 +157,10 @@ export declare class FrameDecoder {
   get height(): number
   /** 'uint16' | 'int16' | 'rgba8'. */
   get sampleFormat(): string
-  /** `width * height * (2 | 4)`: the length `decodeInto`'s `out` must have. */
+  /**
+   * `width * height * (2 | 4)`: the length `decodeInto`'s `out` must have. At most
+   * 2 GiB - 1 bytes: the constructor refuses a larger frame (`codec`, "frame too large").
+   */
   get frameBytes(): number
   /** Decodes one frame's `span` (as `indexFrames` gives it, read from the source) into `out`. */
   decodeInto(span: Uint8Array, out: Uint8Array): void

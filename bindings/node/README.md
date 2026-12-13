@@ -408,7 +408,9 @@ file, or a deflated one), `DV_FRAME_ARGUMENT` (a bad option, facts or frame numb
 `unsupported:<reason>` (a layout the decoder leaves to `renderFrame`, e.g. 32-bit RT Dose, or a
 J2K codestream that disagrees with the header: `unsupported:codestream_mismatch`), `bad_span`
 (not one frame's bytes: re-index with `useOffsetTables: false`), `output_size` (`out` is not
-`frameBytes` long) and `codec` (the codec failed).
+`frameBytes` long) and `codec` (the codec failed, or "frame too large": a frame decodes to at
+most 2 GiB - 1 bytes, so a header claiming e.g. 65535 x 65535 RGB is refused before anything is
+allocated).
 
 ```js
 const { indexFrames, decodeFrame } = require("dcmnorm");

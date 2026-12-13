@@ -128,6 +128,28 @@ async function errors() {
   assert.deepStrictEqual({ ...d.frameDecoderSupport({ ...index.pixel, bitsAllocated: 32 }) }, { supported: false, reason: "bits_allocated" });
 }
 
+async function limits() {
+  // A header can claim 65535 x 65535 RGB (17 GB of RGBA): refused before allocating.
+  const index = await d.indexFrames(fixture("sc_jpeg_baseline.dcm"));
+  const huge = { ...index.pixel, rows: 65535, columns: 65535 };
+  assert.throws(() => new d.FrameDecoder(huge), (e) => {
+    assert.strictEqual(e.code, "codec", e.message);
+    assert.match(e.message, /frame too large/);
+    return true;
+  });
+  await rejectsWithCode(d.decodeFrame(fixture("sc_jpeg_baseline.dcm"), 0, { index: { ...index, pixel: huge } }), "codec");
+  const bytes = fs.readFileSync(fixture("sc_jpeg_baseline.dcm"));
+  await rejectsWithCode(d.decodeFrame(bytes, 0, { index: { ...index, pixel: huge } }), "codec");
+  // `null` options read as none.
+  const viaNull = await d.decodeFrame(bytes, 0, null);
+  const viaIndex = await d.decodeFrame(bytes, 0, { index });
+  assert.ok(viaNull.data.equals(viaIndex.data));
+  // A span past the end of the bytes is still `bad_span`.
+  const spans = Float64Array.from(index.spans);
+  spans[1] = bytes.length;
+  await rejectsWithCode(d.decodeFrame(bytes, 0, { index: { ...index, spans } }), "bad_span");
+}
+
 async function singleFrame() {
   const file = fixture("us2.dcm");
   const index = await d.indexFrames(file);
@@ -147,8 +169,9 @@ async function singleFrame() {
   await expectedFiles();
   await options();
   await errors();
+  await limits();
   await singleFrame();
-  console.log(`frames: ${expected.files.length} expected files, options, errors and singleFrameObject OK`);
+  console.log(`frames: ${expected.files.length} expected files, options, errors, limits and singleFrameObject OK`);
 })().catch((error) => {
   console.error(error);
   process.exit(1);
