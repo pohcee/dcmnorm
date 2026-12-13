@@ -406,7 +406,6 @@ class GpuVolumeRenderer {
     const uploadMs = performance.now() - uploadStartedAt;
     console.log(`[gpu-volume] uploadVolumeTexture: decode(decompress) ${decodeMs.toFixed(0)}ms, R16F upload+convert (${conversion}) queue ${uploadMs.toFixed(0)}ms, ${meta.width}x${meta.height}x${meta.depth}, payload ${(rawBytes.byteLength / 1024 / 1024).toFixed(1)}MB compressed`);
 
-    this._forgetLastDraw("drawPlane");
     const volumeMeta = {
       width: meta.width,
       height: meta.height,
@@ -444,6 +443,8 @@ class GpuVolumeRenderer {
       gl.deleteTexture(texture);
       return null;
     }
+    // Only a volume that is taken retires the last plane draw: a refused one leaves the shown volume redrawable.
+    this._forgetLastDraw("drawPlane");
     if (keyed) keyed.finish(texture, volumeMeta, bytes);
     else this._holdTexture("volume", texture, volumeMeta, { bytes });
     this.volumeMeta = volumeMeta;

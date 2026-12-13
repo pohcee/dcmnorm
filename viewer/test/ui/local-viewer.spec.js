@@ -1164,9 +1164,14 @@ test.describe("frame APIs in Chromium", () => {
     await page.evaluate(() => {
       const mpr = viewportGrid.controllers[0].mprController;
       const load = mpr._loadGpuVolume.bind(mpr);
-      // The real build (not the cache look-up before it) waits for the test.
+      // The real build (not the cache look-up before it) is in flight until the test refuses it: the same pending load
+      // rejects with VOLUME_UNSUPPORTED after the switch, so the stale activation's refusal path runs.
       mpr._loadGpuVolume = (...args) => (args[1] && args[1].cacheOnly ? load(...args) : new Promise((resolve, reject) => {
-        window.__releaseVolume = () => load(...args).then(resolve, reject);
+        window.__releaseVolume = () => {
+          const error = new Error("the volume cannot be built");
+          error.code = "VOLUME_UNSUPPORTED";
+          reject(error);
+        };
       }));
       $("#status-text").text("");
     });

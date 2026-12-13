@@ -1038,6 +1038,8 @@ class MprController {
     // falls straight through to the existing reformat-then-background-upgrade path, unchanged.
     if (gpuEligible) {
       const volumeMeta = await this._loadGpuVolume(seriesInfo, { cacheOnly: true });
+      // The pane moved on (a series switch or deactivate) while the cache was read: this activation sets nothing.
+      if (activationToken !== this._activationToken || !this.active) return false;
       if (volumeMeta) {
         console.log("[mpr] volume already cached locally for this series - instant GPU activation from OPFS, zero network");
         return true;
@@ -1789,7 +1791,11 @@ class MprController {
     }
 
     (draw || (() => this._drawGpuPlane()))();
-    if (this.active) this._setAwaitingPlane(false);
+    if (this.active) {
+      this._setAwaitingPlane(false);
+      // The GPU plane is now the one shown: the labels, cube and depth follow it, not a server plane still pending.
+      this._refreshOrientation();
+    }
     // In MPR the reader may switch to 3D next: compile the ray caster while the browser is idle, so the switch
     // does not wait for it.
     if (this.active && !this.isVolumeRendering() && typeof renderer.prepareVolumeRender === "function") {

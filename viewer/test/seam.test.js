@@ -595,6 +595,61 @@ test("remote-capable source drives gated paths", async (t) => {
     inner.close();
   });
 
+  // CodeRabbit 4903411855: a series switch during activation's cache lookup: the old activation sets nothing again.
+  await t.test("a series switch during MPR activation's cache lookup leaves the next series visible", async () => {
+    const inner = await openWasm();
+    const { pane } = await loadPane(inner, { seriesNumber: 6, mpr: true });
+    const m = pane.mprController;
+    let release;
+    let looking = false;
+    m._loadGpuVolume = async (series, { cacheOnly } = {}) => {
+      if (cacheOnly) {
+        looking = true;
+        await new Promise((r) => (release = r));
+      }
+      return null;
+    };
+    m._requestReformat = async () => {};
+    const activating = m.activate("coronal");
+    for (let i = 0; i < 100 && !looking; i += 1) await tick();
+    assert.ok(looking);
+    for (const fn of ["clearPresentationStateAnnotations", "setCrosshairOverlay", "_hidePixelProbe", "_hidePdfDocument"]) pane[fn] = () => {};
+    pane.clearViewport();
+    release();
+    await activating;
+    assert.ok(!pane.$root.hasClass("mpr-awaiting-plane"), "the next series is not hidden");
+    assert.equal(m.buildingVolume, false);
+    inner.close();
+  });
+
+  // CodeRabbit 4903411857: the GPU volume landing while a server plane is pending: the labels follow the GPU plane.
+  await t.test("the GPU volume landing after a view change refreshes the plane's labels and HUD", async () => {
+    const inner = await openWasm();
+    const remote = new FakeRemoteSource(inner, { without: ["mprVolumeTexture"] });
+    const reformat = remote._reformat.bind(remote);
+    let gate = null;
+    remote._reformat = async (payload) => {
+      if (gate) await gate;
+      return reformat(payload);
+    };
+    const { pane } = await loadPane(remote, { seriesNumber: 6, mpr: true });
+    const m = pane.mprController;
+    assert.equal(await m.activate("axial"), true);
+    gate = new Promise(() => {}); // the sagittal plane never comes from the server
+    m.setView("sagittal");
+    let hud = 0;
+    pane._updateOrientationHud = () => (hud += 1);
+    const renderer = { volumeMeta: null, resize() {}, drawPlane() {} };
+    m.ensureGpuRenderer = () => renderer;
+    pane.showGpuCanvas = () => {};
+    await m._applyGpuVolumeTexture(pane.selectedSeries, { adopted: { width: 8, height: 8, depth: 8, lossless: true } });
+    assert.equal(m.labelView(), "sagittal");
+    assert.ok(hud > 0, "the labels were redrawn for the GPU plane");
+    m.gpuMode = false;
+    m.deactivate();
+    inner.close();
+  });
+
   await t.test("a source with neither the GPU volume nor mprReformat never enters MPR", async () => {
     const inner = await openWasm();
     const asked = recorded(inner);
