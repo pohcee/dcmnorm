@@ -1,11 +1,16 @@
 // Benchmark runner.
-//   node bench/run.mjs <out.json> <file.dcm>...   full run (cold-cache eviction, OPFS, pipeline, volume)
-//   node bench/run.mjs --smoke                    quick check on test/files/{wsi,ct}.dcm, no eviction/OPFS
-// Env: BENCH_DATA (default bench/data), BENCH_OUT (default bench/out; browser profile and log go here).
+//   node bench/run.mjs <out.json> <file.dcm | dir>...   full run (cold-cache eviction, OPFS, pipeline, volume)
+//   node bench/run.mjs --smoke                          quick check on test/files/{wsi,ct}.dcm, no eviction/OPFS
+// A directory argument benches the largest file in it (recursively) and names the dataset after the directory (a slide
+// from fetch-slides.sh: 3DHISTECH-2); a file is named by its basename (tomo_htj2k.dcm). Each dataset records
+// {dataset, file, bytes}. Env: BENCH_DATA (default bench/data), BENCH_OUT (default bench/out; browser profile and log).
 import { chromium } from "@playwright/test";
 import { writeFileSync, statSync, readdirSync, appendFileSync, mkdirSync } from "node:fs";
-import { join, basename } from "node:path";
-import { OUT, REPO, GPU_ARGS, serve, evict, caller, allFinite } from "./lib.mjs";
+import { join, basename, resolve } from "node:path";
+import { OUT, REPO, GPU_ARGS, PAGE, serve, evict, caller, allFinite } from "./lib.mjs";
+
+// The keys every smoke dataset must have (besides every number being finite).
+const SMOKE_KEYS = ["indexCold", "indexFrames_4m_cold", "decode_framedecoder", "pipe_frs_framedecoder_cold", "source_cold"];
 
 const args = process.argv.slice(2);
 const smoke = args[0] === "--smoke";
@@ -14,17 +19,32 @@ const LOG = process.env.BENCH_LOG || join(OUT, "bench.log");
 const say = (...a) => appendFileSync(LOG, new Date().toISOString().slice(11, 19) + " " + a.join(" ") + "\n");
 const PROFILE = join(OUT, "profile");
 
-let out, paths;
-if (smoke) {
-  out = join(OUT, "smoke.json");
-  paths = ["wsi.dcm", "ct.dcm"].map((f) => join(REPO, "test", "files", f));
-} else {
-  [out, ...paths] = args;
-  if (!out || !paths.length) { console.error("usage: run.mjs <out.json> <file>... | --smoke"); process.exit(2); }
+const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]));
+// A dataset argument -> {name, path}: a directory's largest file under the directory's name, a file under its own.
+// Archives a slide directory keeps beside its files (fetch-slides.sh leaves the .zip) are skipped.
+function datasetOf(arg) {
+  const p = resolve(arg);
+  if (!statSync(p).isDirectory()) return { name: basename(p), path: p };
+  const files = walk(p).filter((f) => !/\.(zip|tar|tgz|gz)$/i.test(f)).map((f) => ({ f, size: statSync(f).size }));
+  if (!files.length) throw new Error(`no files in ${arg}`);
+  return { name: basename(p), path: files.reduce((a, b) => (b.size > a.size ? b : a)).f };
 }
 
+let out, datasets;
+if (smoke) {
+  out = join(OUT, "smoke.json");
+  datasets = ["wsi.dcm", "ct.dcm"].map((f) => datasetOf(join(REPO, "test", "files", f)));
+} else {
+  let args2;
+  [out, ...args2] = args;
+  if (!out || !args2.length) { console.error("usage: run.mjs <out.json> <file | dir>... | --smoke"); process.exit(2); }
+  datasets = args2.map(datasetOf);
+}
+const dup = datasets.map((d) => d.name).find((n, i, all) => all.indexOf(n) !== i);
+if (dup) { console.error(`two datasets are named ${dup}`); process.exit(2); }
+const paths = datasets.map((d) => d.path);
+
 const { server, port } = serve();
-const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]));
 const opfsFiles = () => { try { return walk(join(PROFILE, "Default", "File System")).filter((f) => statSync(f).size > 1e6); } catch { return []; } };
 const maybeEvict = (files) => { if (!smoke) evict(files); };
 
@@ -32,11 +52,12 @@ const ctx = await chromium.launchPersistentContext(PROFILE, { headless: true, ar
 const page = await ctx.newPage();
 page.on("console", (m) => { if (m.type() === "error") say("[page]", m.text().slice(0, 300)); });
 page.on("pageerror", (e) => say("[pageerror]", String(e).slice(0, 300)));
-await page.goto(`http://localhost:${port}/index.html`);
+await page.goto(`http://localhost:${port}${PAGE}`);
 await page.waitForFunction(() => window.benchReady);
 await page.setInputFiles("#files", paths);
 const B = caller(page, 180000, (fn, a) => say("start", fn, JSON.stringify(a).slice(0, 80)));
-await B("setFiles");
+const sizes = await B("setFiles", datasets.map((d) => d.name));
+for (const d of datasets) if (sizes[d.name] !== statSync(d.path).size) throw new Error(`the page's ${d.name} is not ${d.path}`);
 const results = { renderer: await B("renderer"), limits: await B("limits"), datasets: {} };
 say(results.renderer, JSON.stringify(results.limits));
 if (!smoke) await B("opfsClear");
@@ -47,9 +68,8 @@ const JPEG = "1.2.840.10008.1.2.4.50";
 // Full runs record a failed stage and continue; smoke lets it throw so it fails loudly.
 const tryStage = async (log, key, fn) => { if (smoke) return log(key, await fn()); try { log(key, await fn()); } catch (e) { log(key, { error: String(e).slice(0, 300) }); } };
 
-for (const path of paths) { try {
-  const name = basename(path);
-  const r = (results.datasets[name] = { bytes: statSync(path).size });
+for (const { name, path } of datasets) { try {
+  const r = (results.datasets[name] = { dataset: name, file: path, bytes: statSync(path).size });
   const log = (k, v) => { r[k] = v; say(name, k, JSON.stringify(v)); };
 
   maybeEvict([path]);
@@ -93,6 +113,32 @@ for (const path of paths) { try {
     }
     if (!smoke) await tryStage(log, `pipe_frs_${m}_warm`, () => B("pipeline", name, pIdx, "frs", m, opts));
   }
+
+  // The frame APIs: indexFrames at three window sizes (cold), FrameDecoder (and, for JPEG, ImageDecoder + copyTo) over
+  // the spans, and the pool through FrameDecoder into the GPU.
+  for (const [tag, win] of [["64k", 64 << 10], ["1m", 1 << 20], ["4m", 4 << 20]]) {
+    maybeEvict([path]);
+    await tryStage(log, `indexFrames_${tag}_cold`, () => B("indexFrames", name, win));
+  }
+  const fx = r.indexFrames_4m_cold;
+  const nf = fx && !fx.error ? fx.frames : 0;
+  if (nf > 0 && fx.decoder && fx.decoder.sampleFormat) {
+    const fIdx = sample(nf, smoke ? 4 : info.encapsulated ? 100 : 6);
+    await tryStage(log, "decode_framedecoder", () => B("decodeBench", name, fIdx, "framedecoder"));
+    if (info.ts === JPEG) await tryStage(log, "decode_framedecoder_copy", () => B("decodeBench", name, fIdx, "framedecoder-copy"));
+    const fpIdx = isWsi ? Array.from({ length: Math.min(nf, smoke ? 8 : 60) }, (_, i) => Math.floor(nf / 2) + i).filter((i) => i < nf) : Array.from({ length: smoke ? Math.min(nf, 8) : nf }, (_, i) => i);
+    const fopts = { w: fx.decoder.width, h: fx.decoder.height, kind: fx.decoder.sampleFormat === "rgba8" ? "rgba" : "u16" };
+    maybeEvict([path]);
+    await tryStage(log, "pipe_frs_framedecoder_cold", () => B("pipeline", name, fpIdx, "frs", "framedecoder", fopts));
+    if (!smoke) await tryStage(log, "pipe_frs_framedecoder_warm", () => B("pipeline", name, fpIdx, "frs", "framedecoder", fopts));
+  } else say(name, "frame-API stages skipped:", JSON.stringify(fx));
+
+  // The real viewer path: WasmStudySource over the file (cold: page cache evicted, empty frame-index cache; warm: the
+  // cold run's frame index, file in the page cache).
+  maybeEvict([path]);
+  await tryStage(log, "source_cold", () => B("source", name, { warm: false, tiles: smoke ? 8 : 60 }));
+  await tryStage(log, "source_warm", () => B("source", name, { warm: true, tiles: smoke ? 8 : 60 }));
+
   if (!smoke) await B("opfsClear");
 } catch (e) {
   say("DATASET FAILED", path, String(e).slice(0, 400));
@@ -101,6 +147,8 @@ for (const path of paths) { try {
 } if (!smoke) writeFileSync(out, JSON.stringify(results, null, 2)); }
 
 results.volume = await B("volume", smoke ? { w: 64, h: 64, d: 16 } : {});
+// packStoredLayers / finishVolume (targetMaxDim 256) over a 512x512x400 stored-u16 volume, mixed per-slice rescale.
+Object.assign(results.volume, { wasm: await B("volumeWasm", smoke ? { w: 64, h: 64, d: 16, targetMaxDim: 32 } : { targetMaxDim: 256 }) });
 console.log("volume", JSON.stringify(results.volume));
 writeFileSync(out, JSON.stringify(results, null, 2));
 await ctx.close();
@@ -108,6 +156,10 @@ server.close();
 
 if (smoke) {
   const bad = allFinite(results);
-  if (bad.length) { console.error("smoke: non-finite or errored values at:", bad.join(", ")); process.exitCode = 1; }
+  for (const { name } of datasets) {
+    const r = results.datasets[name] || {};
+    for (const k of SMOKE_KEYS) if (!(k in r)) bad.push(`${name}: missing ${k}`);
+  }
+  if (bad.length) { console.error("smoke: missing keys, or non-finite or errored values at:", bad.join(", ")); process.exitCode = 1; }
   else if (!process.exitCode) console.log("smoke ok");
 }

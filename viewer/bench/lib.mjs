@@ -1,8 +1,9 @@
 // Shared plumbing for the benchmark runners: paths from the environment, a static server for
-// bench/ (plus the vendored wasm at /wasm/), cache eviction, and the in-page call helper.
+// viewer/ (the bench page at /bench/index.html, the vendored wasm at /app/vendor/dcmnorm-wasm/, the
+// viewer's modules at /src/...), cache eviction, and the in-page call helper.
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
-import { join, extname, dirname, normalize } from "node:path";
+import { join, extname, dirname, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 
@@ -14,16 +15,16 @@ export const OUT = process.env.BENCH_OUT || join(HERE, "out");
 export const WASM_DIR = join(VIEWER, "app", "vendor", "dcmnorm-wasm");
 export const GPU_ARGS = ["--use-angle=gl", "--enable-gpu", "--ignore-gpu-blocklist"];
 
-const MIME = { ".js": "text/javascript", ".mjs": "text/javascript", ".html": "text/html", ".wasm": "application/wasm" };
+const MIME = { ".js": "text/javascript", ".mjs": "text/javascript", ".html": "text/html", ".wasm": "application/wasm", ".json": "application/json" };
+// The bench page's path under the server's root (viewer/).
+export const PAGE = "/bench/index.html";
 
 export function serve() {
   const server = createServer((req, res) => {
     try {
       const url = decodeURIComponent(new URL(req.url, "http://x").pathname);
-      const wasm = url.startsWith("/wasm/");
-      const base = wasm ? WASM_DIR : HERE;
-      const p = normalize(join(base, wasm ? url.slice(6) : url));
-      if (!p.startsWith(base)) throw new Error("outside root");
+      const p = normalize(join(VIEWER, url));
+      if (!p.startsWith(VIEWER + sep)) throw new Error("outside root");
       const body = readFileSync(p);
       res.writeHead(200, { "content-type": MIME[extname(p)] || "application/octet-stream" });
       res.end(body);

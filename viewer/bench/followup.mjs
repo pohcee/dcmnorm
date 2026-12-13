@@ -3,14 +3,14 @@
 import { chromium } from "@playwright/test";
 import { writeFileSync } from "node:fs";
 import { basename } from "node:path";
-import { GPU_ARGS, serve, evict, caller } from "./lib.mjs";
+import { GPU_ARGS, PAGE, serve, evict, caller } from "./lib.mjs";
 
 const [out, ...paths] = process.argv.slice(2);
 if (!out || !paths.length) { console.error("usage: followup.mjs <out.json> <file>..."); process.exit(2); }
 const { server, port } = serve();
 const browser = await chromium.launch({ headless: true, args: GPU_ARGS });
 const page = await browser.newPage();
-await page.goto(`http://localhost:${port}/index.html`);
+await page.goto(`http://localhost:${port}${PAGE}`);
 await page.waitForFunction(() => window.benchReady);
 await page.setInputFiles("#files", paths);
 const B = caller(page);

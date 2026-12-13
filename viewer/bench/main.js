@@ -1,4 +1,9 @@
-// Benchmark page: worker pool + WebGL2 upload paths. Driven by run.mjs / followup.mjs (Playwright).
+// Benchmark page: worker pool + WebGL2 upload paths, and the viewer's own WasmStudySource (the real viewer path).
+// Driven by run.mjs / followup.mjs (Playwright); served from viewer/ (lib.mjs), so the viewer's modules import here.
+import { createWasmSource } from "../src/core/decode/wasm-source.js";
+import { FileListProvider } from "../src/core/providers/file-list.js";
+import { createFrameIndexCache, memoryBackend } from "../src/core/index/frame-index-cache.js";
+
 const POOL = 8;
 let seq = 0;
 const pending = new Map();
@@ -9,6 +14,7 @@ const workers = Array.from({ length: POOL }, () => {
 });
 const call = (w, msg) => new Promise((resolve, reject) => { const s = ++seq; pending.set(s, { resolve, reject }); w.postMessage({ ...msg, seq: s }); });
 const files = {};
+const indexCaches = {}; // dataset -> the frame-index cache its source stages share (cold fills it, warm reads it)
 
 const canvas = document.createElement("canvas");
 canvas.width = canvas.height = 64;
@@ -92,11 +98,20 @@ function upload(tex, layer, r, kind) {
 const bench = {
   renderer: () => gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL),
   limits: () => ({ max3d: gl.getParameter(gl.MAX_3D_TEXTURE_SIZE), maxLayers: gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS), max2d: gl.getParameter(gl.MAX_TEXTURE_SIZE) }),
-  async setFiles() {
+  // names: the dataset name of each picked file, in order (run.mjs; default the file's own name).
+  async setFiles(names) {
     const input = document.getElementById("files");
-    for (const f of input.files) files[f.name] = f;
-    return Object.keys(files);
+    [...input.files].forEach((f, i) => { files[names && names[i] ? names[i] : f.name] = f; });
+    return Object.fromEntries(Object.entries(files).map(([k, f]) => [k, f.size]));
   },
+  // indexFrames on worker 0 with `win`-byte windows, then its spans handed to the rest of the pool.
+  async indexFrames(name, win) {
+    const r = await call(workers[0], { op: "indexFrames", id: name, win });
+    const fx = await call(workers[0], { op: "exportFx", id: name });
+    await Promise.all(workers.slice(1).map((w) => call(w, { op: "attachFx", id: name, fx })));
+    return r;
+  },
+  volumeWasm: (opts) => call(workers[0], { op: "volumeWasm", ...opts }),
   // Index on worker 0, then hand the index to the rest of the pool.
   async index(name) {
     const r = await call(workers[0], { op: "index", id: name, file: files[name] });
@@ -136,6 +151,69 @@ const bench = {
     gl.deleteTexture(tex);
     const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length;
     return { read, method, n: idxs.length, firstMs: first, allMs: all, perItemMs: all / idxs.length, uploadCallMsTotal: uploadMs, readMeanMs: mean(readMs), decodeMeanMs: mean(decodeMs) };
+  },
+
+  // The real viewer path: a WasmStudySource over the one file (its own decode workers, frame index, routes). `warm`
+  // reuses the frame-index cache of this dataset's last cold run (an in-memory one: the profile's IndexedDB is left
+  // alone). readyMs: the open (workers up, header pass, frame index). firstMs: studies.imageTexture of frame 0 (a WSI:
+  // its centre tile). allMs: studies.imageStackTexture of every frame (a WSI: `tiles` centre tiles at once). A
+  // JPEG-baseline colour WSI is COLOR_PASSTHROUGH_ELIGIBLE for imageTexture, so its tiles go through the source's frame
+  // op as a WSI tile request (icc "ignore", output "texture"), `via: "frame"`.
+  async source(name, { warm = false, tiles = 60 } = {}) {
+    if (!warm || !indexCaches[name]) indexCaches[name] = createFrameIndexCache({ backend: memoryBackend() });
+    const t0 = performance.now();
+    const source = createWasmSource({ provider: new FileListProvider([files[name]]), frameIndexCache: indexCaches[name] });
+    try {
+      await source.ready;
+      const readyMs = performance.now() - t0;
+      const before = JSON.parse(JSON.stringify(source.stats));
+      const [summary] = source.studies();
+      if (!summary) throw new Error("no study in " + name);
+      const study = source._index.studies.get(summary.studyUid);
+      const record = study.instances.reduce((a, b) => (b.size > a.size ? b : a));
+      const md = record.metadata || {};
+      const n = Math.max(1, Math.floor(Number(record.frames || md.NumberOfFrames) || 1));
+      const wsi = md.TotalPixelMatrixColumns != null || md.SOPClassUID === "1.2.840.10008.5.1.4.1.1.77.1.6";
+      const ask = { studyInstanceUID: summary.studyUid, sopInstanceUID: record.sop };
+      let via = "imageTexture";
+      const viaFrame = (k) => {
+        const { file } = source._instance(ask);
+        return source._frame({ id: "bench", priority: "texture", jobs: [], cancelled: false }, file, k, { output: "texture", icc: "ignore" });
+      };
+      const one = async (k) => {
+        if (via === "frame") return viaFrame(k);
+        try {
+          return await source.wsRequest("studies.imageTexture", { ...ask, frameIndex: k });
+        } catch (e) {
+          if (!wsi || e.code !== "COLOR_PASSTHROUGH_ELIGIBLE") throw e;
+          via = "frame";
+          return viaFrame(k);
+        }
+      };
+      const centre = Math.floor(n / 2);
+      let t = performance.now();
+      await one(wsi ? centre : 0);
+      const firstMs = performance.now() - t;
+      let count;
+      t = performance.now();
+      if (wsi) {
+        const ks = Array.from({ length: Math.min(n, tiles) }, (_, i) => centre + i).filter((k) => k < n);
+        await Promise.all(ks.map((k) => one(k)));
+        count = ks.length;
+      } else {
+        const r = await source.wsRequest("studies.imageStackTexture", ask);
+        count = r.frameCount ?? n;
+      }
+      const allMs = performance.now() - t;
+      const after = source.stats;
+      const routes = Object.fromEntries(Object.entries(after.routes).map(([k, v]) => [k, v - (before.routes[k] || 0)]));
+      return {
+        warm, readyMs, firstMs, allMs, frames: n, count, wsi, via, routes,
+        decodes: after.decodes - before.decodes, wholeReads: after.wholeReads, frameIndex: after.frameIndex,
+      };
+    } finally {
+      source.close();
+    }
   },
 
   // CT-like volume for VR: R16UI staging -> R16F TEXTURE_3D on the GPU, vs CPU half-float LUT + HALF_FLOAT upload.

@@ -1,8 +1,12 @@
 // Benchmark worker: index / read / decode stages for large DICOM (WSI tiles, tomo frames).
-import init, * as W from "./wasm/dcmnorm_wasm.js";
+// Served from viewer/ (lib.mjs): the vendored wasm and the viewer's own modules are imported from there.
+import init, * as W from "../app/vendor/dcmnorm-wasm/dcmnorm_wasm.js";
+import { codestreamOf } from "../src/core/decode/frame-route.js";
 
-const ready = init({ module_or_path: new URL("./wasm/dcmnorm_wasm_bg.wasm", import.meta.url) });
-const files = new Map(); // id -> { file, info, frames: Float64Array [off,len,...], header: Uint8Array }
+const ready = init({ module_or_path: new URL("../app/vendor/dcmnorm-wasm/dcmnorm_wasm_bg.wasm", import.meta.url) });
+// id -> { file, info, frames: Float64Array [off,len,...] (fragment values), header: Uint8Array,
+//         fx?: {pixel, spans} (indexFrames: one span per frame), decoder?: FrameDecoder }
+const files = new Map();
 const opfs = new Map(); // id -> { handle (sync), file (async File from OPFS) }
 const frs = new FileReaderSync();
 
@@ -92,8 +96,16 @@ function wrapFrame(entry, bytes) {
   return out;
 }
 
-async function readFrame(entry, idx, method, id) {
-  const off = entry.frames[2 * idx], n = entry.frames[2 * idx + 1];
+// The frame-API methods read indexFrames' spans (one per frame, item headers included); the others the fragments.
+const SPAN_METHODS = new Set(["framedecoder", "framedecoder-copy"]);
+const rangesFor = (entry, method) => {
+  if (!SPAN_METHODS.has(method)) return entry.frames;
+  if (!entry.fx) throw new Error("no frame index: run indexFrames first");
+  return entry.fx.spans;
+};
+
+async function readFrame(entry, idx, method, id, ranges = entry.frames) {
+  const off = ranges[2 * idx], n = ranges[2 * idx + 1];
   if (method === "frs") return new Uint8Array(frs.readAsArrayBuffer(entry.file.slice(off, off + n)));
   if (method === "async") return new Uint8Array(await entry.file.slice(off, off + n).arrayBuffer());
   if (method === "opfs") { const b = new Uint8Array(n); opfs.get(id).handle.read(b, { at: off }); return b; }
@@ -128,11 +140,80 @@ async function decode(entry, bytes, method) {
   if (method === "wasm-rgb") return W.exportFrameTextureRgb(wrapFrame(entry, bytes), { compression: "none" });
   if (method === "wasm-gray") return W.exportFrameTexture(wrapFrame(entry, bytes), { compression: "none" });
   if (method === "raw") return { payload: bytes };
+  if (method === "framedecoder") {
+    const d = decoderOf(entry);
+    const payload = new Uint8Array(d.frameBytes);
+    d.decodeInto(bytes, payload);
+    return { width: d.width, height: d.height, payload };
+  }
+  // The browser's JPEG decoder over the span's codestream, copied out as RGBA (what the viewer's worker does).
+  if (method === "framedecoder-copy") return decode(entry, codestreamOf(bytes, entry.fx.pixel.encapsulated), "imagedecoder-copy");
   throw new Error("decode " + method);
+}
+
+function decoderOf(entry) {
+  if (!entry.decoder) entry.decoder = new W.FrameDecoder(entry.fx.pixel);
+  return entry.decoder;
+}
+
+// indexFrames over a counting source with `win`-byte windows; the index is kept for the frame-API stages.
+function indexFramesStage(id, win) {
+  const e = files.get(id);
+  const src = syncSource(e.file);
+  let reads = 0;
+  const counted = { size: src.size, read: (o, n) => { reads++; return src.read(o, n); } };
+  const t0 = performance.now();
+  const ix = W.indexFrames(counted, { window: win });
+  const ms = performance.now() - t0;
+  setFx(e, { pixel: ix.pixel, spans: ix.spans });
+  const out = { window: win, ms, reads, fragments: ix.fragments, method: ix.method, frames: ix.spans ? ix.spans.length / 2 : 0, unsupported: ix.unsupported };
+  try {
+    const d = decoderOf(e);
+    out.decoder = { sampleFormat: d.sampleFormat, width: d.width, height: d.height };
+  } catch (err) {
+    out.decoder = { unsupported: String(err && err.message || err) };
+  }
+  return out;
+}
+
+function setFx(e, fx) {
+  if (e.decoder) { try { e.decoder.free(); } catch {} }
+  e.decoder = null;
+  e.fx = fx;
+}
+
+// The packStoredLayers / finishVolume cost over a synthetic stored-u16 volume with a per-slice rescale that differs
+// slice to slice (the mixed-rescale case the frame-by-frame volume path hands the worker).
+function volumeWasm({ w = 512, h = 512, d = 400, targetMaxDim = 256 }) {
+  const vol = new Uint16Array(w * h * d);
+  for (let i = 0; i < vol.length; i++) vol[i] = (i * 2654435761) >>> 20 & 4095;
+  const samples = new Uint8Array(vol.buffer);
+  const slopes = Float64Array.from({ length: d }, (_, z) => 1 + (z % 2) * 0.5);
+  const intercepts = Float64Array.from({ length: d }, (_, z) => -1024 + (z % 3));
+  const layers = { width: w, height: h, depth: d, signed: false, slopes, intercepts };
+  const positions = [];
+  for (let z = 0; z < d; z++) positions.push(0, 0, z);
+  const plan = {
+    slices: Array.from({ length: d }, (_, z) => ({ file: 0, frame: z })), width: w, height: h, depth: d,
+    rowSpacingMm: 0.5, colSpacingMm: 0.5, sliceSpacingMm: 1, origin: [0, 0, 0], rowDir: [1, 0, 0], colDir: [0, 1, 0], normalDir: [0, 0, 1],
+    needsDeshear: false, irregularSpacing: false, positions,
+  };
+  let t = performance.now();
+  const packed = W.packStoredLayers(samples, layers, { contentKind: "volume" });
+  const packStoredLayersMs = performance.now() - t;
+  t = performance.now();
+  const finished = W.finishVolume(samples, plan, layers, { targetMaxDim });
+  const finishVolumeMs = performance.now() - t;
+  const dims = (r) => `${r.width}x${r.height}x${r.depth}`;
+  return { voxels: `${w}x${h}x${d}`, packStoredLayersMs, packedMB: packed.payload.length / 1048576, finishVolumeMs, finishTargetMaxDim: targetMaxDim, finished: dims(finished), finishedMB: finished.payload.length / 1048576 };
 }
 
 const handlers = {
   async index({ id, file }) { return index(id, file); },
+  async indexFrames({ id, win }) { return indexFramesStage(id, win); },
+  async exportFx({ id }) { return files.get(id).fx; },
+  async attachFx({ id, fx }) { setFx(files.get(id), fx); return true; },
+  async volumeWasm(msg) { return volumeWasm(msg); },
   async scanChunked({ id, win = 1 << 20 }) {
     const e = files.get(id); const file = e.file;
     let wOff = -1, wBuf = null, reads = 0;
@@ -188,7 +269,8 @@ const handlers = {
   async opfsClear() { for (const v of opfs.values()) v.handle && v.handle.close(); opfs.clear(); const root = await navigator.storage.getDirectory(); for await (const [n] of root.entries()) await root.removeEntry(n); return true; },
   async decodeBench({ id, idxs, method }) {
     const e = files.get(id);
-    const bufs = idxs.map((i) => new Uint8Array(frs.readAsArrayBuffer(e.file.slice(e.frames[2 * i], e.frames[2 * i] + e.frames[2 * i + 1]))));
+    const ranges = rangesFor(e, method);
+    const bufs = idxs.map((i) => new Uint8Array(frs.readAsArrayBuffer(e.file.slice(ranges[2 * i], ranges[2 * i] + ranges[2 * i + 1]))));
     const lat = [];
     let outBytes = 0;
     for (const b of bufs) {
@@ -203,7 +285,7 @@ const handlers = {
   async job({ id, idx, read, method }) {
     const e = files.get(id);
     const t0 = performance.now();
-    const b = await readFrame(e, idx, read, id);
+    const b = await readFrame(e, idx, read, id, rangesFor(e, method));
     const t1 = performance.now();
     const r = await decode(e, b, method);
     const t2 = performance.now();

@@ -20,13 +20,19 @@
 // stored values (or RGBA8) with slope/intercept/window in TextureMeta (frame-texture.js). An instance with no frame index
 // (no File Meta, deflated, frames indexFrames can't locate) takes the no-span path, which reads its file whole (bounded by
 // wholeReadMaxBytes). A frame span the file no longer matches (FRAME_SPAN_INVALID: the file changed since its index was
-// cached) re-indexes that file once, by a scan, and the job is retried. `stats.routes` counts the decodes per route.
+// cached) re-indexes that file once, by a scan, and the job is retried.
 // The MPR volume and frame stacks are assembled frame by frame too: one `frame` job per slice or layer (a layer the frame
 // op gives no stored values for - Modality LUT Sequence, ICC profile, no frame index - comes back from its legacy or
 // no-span route as its export's samples and rescale, a layer like the others). The volume's slice order and geometry
 // come from the files' compact headers (`volumePlan`). Layers sharing one rescale and sample format are assembled here;
 // otherwise the worker packs them (`stackPack`), and a volume that needs a deshear or a downsample is finished there
-// (`volumeFinish`). `stats.wholeReads` counts the files the workers read whole (each op's wholeRead / wholeReads).
+// (`volumeFinish`).
+// stats: `routes` counts the `frame` jobs by the route that decoded them (imagedecoder, bitmap, wasm, legacy), one per
+// job (a job shared by several requests counts once). `decodes` counts every worker job this source started: the frame
+// jobs and also the render, volumePlan, stackPack and volumeFinish jobs, so it is not the sum of `routes`.
+// `wholeReads` counts the files those jobs (the ones `decodes` counts) read whole (each result's wholeRead /
+// wholeReads); whole reads of the open-time header pass are not in it (that pass is counted in `frameIndex`:
+// {cached, scanned}).
 //
 // Local errors (error.code): LOCAL_UNSUPPORTED_VIDEO (an MPEG-2/4 or HEVC instance: no decode in the browser),
 // LOCAL_FILE_TOO_LARGE (a file over wholeReadMaxBytes, default 1 GiB, that has to be read whole: no frame index),
