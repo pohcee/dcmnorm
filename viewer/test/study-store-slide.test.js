@@ -1,0 +1,62 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const S = require("../src/viewer/study-store.js");
+const WSI = "1.2.840.10008.5.1.4.1.1.77.1.6";
+const inst = (sop, type, cols, rows) => ({ SOPInstanceUID: sop, SOPClassUID: WSI, ImageType: `DERIVED\\PRIMARY\\${type}\\NONE`, Rows: 256, Columns: 256,
+  TotalPixelMatrixColumns: cols, TotalPixelMatrixRows: rows, NumberOfFrames: 4, InstanceNumber: sop.slice(-1) });
+const metadata = (instances) => ({ StudyInstanceUID: "1.2.3", series: [{ SeriesInstanceUID: "1.2.3.4", Modality: "SM", instances }] });
+
+test("slide series counts one image and never uses the label as thumbnail", () => {
+  const list = S.buildSeriesList(metadata([inst("9.1", "LABEL", 800, 300), inst("9.2", "VOLUME", 40000, 30000), inst("9.3", "OVERVIEW", 1200, 400)]));
+  assert.equal(list.length, 1);
+  const e = list[0];
+  assert.ok(e.slide);
+  assert.equal(e.imageCount, 1);
+  assert.deepEqual(S.getSeriesImageInstances(e).map((i) => i.sopInstanceUID), ["9.2"]);
+  assert.equal(e.representative.sopInstanceUID, "9.3");
+  assert.equal(e.slide.label.sopInstanceUID, "9.1");
+  assert.equal(e.stackEligible, false);
+  assert.equal(e.parallelStack, false);
+  assert.ok(S.isSlideSeries(e));
+});
+test("thumbnail falls back to THUMBNAIL then the smallest level; levels are base first", () => {
+  const e = S.buildSeriesList(metadata([inst("9.4", "VOLUME", 10000, 8000), inst("9.5", "THUMBNAIL", 625, 500), inst("9.6", "VOLUME", 40000, 32000), inst("9.7", "LABEL", 500, 500)]))[0];
+  assert.deepEqual(e.slide.levels.map((i) => i.sopInstanceUID), ["9.6", "9.4", "9.5"]);
+  assert.equal(e.representative.sopInstanceUID, "9.5");
+  const e2 = S.buildSeriesList(metadata([inst("9.8", "VOLUME", 4000, 3000), inst("9.9", "VOLUME", 1000, 750)]))[0];
+  assert.equal(e2.representative.sopInstanceUID, "9.9");
+});
+test("a series of only LABEL/OVERVIEW never shows the label", () => {
+  const both = S.buildSeriesList(metadata([inst("9.1", "LABEL", 800, 300), inst("9.3", "OVERVIEW", 1200, 400)]))[0];
+  assert.equal(both.imageCount, 0);
+  assert.deepEqual(S.getSeriesImageInstances(both), []);
+  assert.equal(both.representative.sopInstanceUID, "9.3");
+  assert.equal(both.slide.levels.length, 0);
+  const labelOnly = S.buildSeriesList(metadata([inst("9.1", "LABEL", 800, 300)]))[0];
+  assert.equal(labelOnly.imageCount, 0);
+  assert.equal(labelOnly.representative, null);
+  assert.deepEqual(S.getSeriesImageInstances(labelOnly), []);
+});
+test("one VOLUME instance is a one-level slide; a non-WSI series is untouched", () => {
+  const e = S.buildSeriesList(metadata([inst("9.2", "VOLUME", 3000, 2000)]))[0];
+  assert.equal(e.slide.levels.length, 1);
+  const ct = S.buildSeriesList({ StudyInstanceUID: "1", series: [{ SeriesInstanceUID: "2", instances: [{ SOPInstanceUID: "3", SOPClassUID: "1.2.840.10008.5.1.4.1.1.2", Rows: 2, Columns: 2 }] }] })[0];
+  assert.equal(ct.slide, undefined);
+  assert.equal(S.isSlideSeries(ct), false);
+});
+test("same-size levels keep the first given; a mixed series stays a normal series", () => {
+  const e = S.buildSeriesList(metadata([inst("9.1", "VOLUME", 4000, 3000), inst("9.2", "VOLUME", 4000, 3000), inst("9.3", "VOLUME", 1000, 750)]))[0];
+  assert.deepEqual(e.slide.levels.map((i) => i.sopInstanceUID), ["9.1", "9.3"]);
+  const ct = { SOPInstanceUID: "9.5", SOPClassUID: "1.2.840.10008.5.1.4.1.1.2", Rows: 2, Columns: 2, InstanceNumber: "5" };
+  const mixed = S.buildSeriesList(metadata([inst("9.1", "VOLUME", 4000, 3000), ct]));
+  assert.ok(mixed.every((entry) => entry.slide === undefined));
+});
+test("ImageType may be an array and levels without ImageType count as levels", () => {
+  assert.equal(S.wsiImageTypeValue3({ imageType: ["DERIVED", "PRIMARY", "LABEL", "NONE"] }), "LABEL");
+  assert.equal(S.wsiImageTypeValue3({ imageType: "ORIGINAL\\PRIMARY\\VOLUME\\NONE" }), "VOLUME");
+  assert.equal(S.wsiImageTypeValue3({}), "");
+  const bare = { ...inst("9.2", "VOLUME", 3000, 2000) };
+  delete bare.ImageType;
+  const e = S.buildSeriesList(metadata([bare]))[0];
+  assert.equal(e.slide.levels.length, 1);
+});

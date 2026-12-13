@@ -257,7 +257,8 @@ class SeriesPanel {
       $grid.append($item);
 
       const mediaElem = $item.find(".series-thumb-media");
-      if (representativeKind === "image" || isKos || isPr) {
+      // No representative (a slide of only a LABEL): no thumbnail is requested, the placeholder stays.
+      if (seriesInfo.representative && (representativeKind === "image" || isKos || isPr)) {
         this.studyStore.loadThumbnail(entry, seriesInfo)
           .then((result) => {
             if (result && result.imageSrc) {

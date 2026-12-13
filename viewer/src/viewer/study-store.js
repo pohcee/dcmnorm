@@ -78,6 +78,55 @@ function getFrameCountForInstance(instanceInfo) {
   return count;
 }
 
+const WSI_SOP_CLASS_UID = "1.2.840.10008.5.1.4.1.1.77.1.6";
+
+// Value 3 of a record's ImageType ("A\\B\\C" string or array): VOLUME, THUMBNAIL, LABEL, OVERVIEW, or "".
+function wsiImageTypeValue3(instance) {
+  const raw = instance ? instance.imageType : null;
+  const parts = Array.isArray(raw) ? raw : String(raw == null ? "" : raw).split("\\");
+  return String(parts[2] == null ? "" : parts[2]).trim().toUpperCase();
+}
+
+// The slide an all-WSI series is, or null (no image, or any image that is not a whole slide image: a
+// mixed series stays a normal series). Levels are everything but LABEL and OVERVIEW, base first (largest
+// total pixel matrix columns, then rows; stable, so of two same-size instances the first given wins),
+// same-size duplicates dropped - the same order and tie-breaks as the core's pyramid_from. The per-axis
+// aspect filter is not here (slide-model). The thumbnail is the OVERVIEW, else the THUMBNAIL level, else
+// the smallest level, never the label. Known limit: when it is a multi-tile level, the thumbnail is its first tile.
+function groupSlideSeries(instances) {
+  const images = (instances || []).filter((inst) => inst.kind === "image");
+  if (images.length === 0 || !images.every((inst) => inst.sopClassUID === WSI_SOP_CLASS_UID)) return null;
+  const size = (inst) => {
+    const cols = parseDicomNumeric(inst.totalPixelMatrixColumns);
+    const rows = parseDicomNumeric(inst.totalPixelMatrixRows);
+    return [cols != null ? cols : (parseDicomNumeric(inst.columns) || 0), rows != null ? rows : (parseDicomNumeric(inst.rows) || 0)];
+  };
+  let label = null;
+  let overview = null;
+  const candidates = [];
+  for (const inst of images) {
+    const type = wsiImageTypeValue3(inst);
+    if (type === "LABEL") { if (!label) label = inst; } else if (type === "OVERVIEW") { if (!overview) overview = inst; } else candidates.push(inst);
+  }
+  const sorted = candidates
+    .map((inst, order) => ({ inst, size: size(inst), order }))
+    .sort((a, b) => (b.size[0] - a.size[0]) || (b.size[1] - a.size[1]) || (a.order - b.order));
+  const levels = [];
+  let previous = null;
+  for (const entry of sorted) {
+    if (previous && previous[0] === entry.size[0] && previous[1] === entry.size[1]) continue;
+    previous = entry.size;
+    levels.push(entry.inst);
+  }
+  const thumbnailLevel = levels.filter((inst) => wsiImageTypeValue3(inst) === "THUMBNAIL").pop() || null;
+  const thumbnail = overview || thumbnailLevel || (levels.length ? levels[levels.length - 1] : null);
+  return { levels, label, overview, thumbnail };
+}
+
+function isSlideSeries(seriesInfo) {
+  return !!(seriesInfo && seriesInfo.slide);
+}
+
 function getSeriesImageInstances(seriesInfo) {
   return (seriesInfo.instances || []).filter((inst) => inst.kind === "image");
 }
@@ -359,6 +408,7 @@ function isParallelSliceStack(rawInstances, imageInstances) {
 //     with a multiframe among them fire the multiframe rule too, so a multiframe is always its
 //     own clip (never split twice); clips are then labelled by their view ("L MLO" for a DBT
 //     clip, "R CC Clip" when a stills part already has that label, "Clip N" without a view).
+//   - A series whose images are all whole slide images keeps them together (no multiframe or view rule).
 //   - Whatever is left stays together as one part, placed first (the "remainder").
 // Part order: remainder, view parts, clips, KOS, PR groups, PDFs.
 function splitIntoVirtualSeries(instances) {
@@ -370,10 +420,12 @@ function splitIntoVirtualSeries(instances) {
   const presentationStates = list.filter((inst) => inst.kind === "pr");
   const prGroups = groupPresentationStateRecords(presentationStates);
   const splitPdfs = pdfs.length > 0 && list.length >= 2;
-  const splitMultiframes = multiframes.length > 0 && images.length >= 2;
+  // The images of a whole slide series are one slide (groupSlideSeries): its tiled instances are not clips.
+  const isSlide = groupSlideSeries(list) !== null;
+  const splitMultiframes = !isSlide && multiframes.length > 0 && images.length >= 2;
   const splitKos = keyObjects.length >= 2;
   const splitPr = prGroups.length >= 2;
-  const splitViews = new Set(images.map(getImageViewLabel).filter(Boolean)).size >= 2;
+  const splitViews = !isSlide && new Set(images.map(getImageViewLabel).filter(Boolean)).size >= 2;
   if (!splitPdfs && !splitMultiframes && !splitKos && !splitPr && !splitViews) return [{ instances: list, kind: null, label: null }];
 
   // The view rule takes what the multiframe rule left, grouped by view (Map keeps first appearance).
@@ -675,12 +727,19 @@ function recordImageOrientation(records) {
 
 // One seriesList entry from a subset of a series' instance records (the whole series, or one
 // virtual part). `virtual` is null for an unsplit series.
-function buildSeriesEntry(metadata, series, sIndex, instances, allImageCount, virtual) {
+function buildSeriesEntry(metadata, series, sIndex, partInstances, allImageCount, virtual) {
+  // An all-WSI part is one slide: its image instance is the base level (the viewer opens the rest by the
+  // group), LABEL and OVERVIEW are not images of the series.
+  // Only when the part holds every image of the series: a mixed series (WSI and other images) stays a normal one.
+  const slide = partInstances.filter((inst) => inst.kind === "image").length === allImageCount ? groupSlideSeries(partInstances) : null;
+  const instances = slide
+    ? [...partInstances.filter((inst) => inst.kind !== "image"), ...slide.levels.slice(0, 1)]
+    : partInstances;
   const imageInstances = instances.filter((inst) => inst.kind === "image");
   // The MPR volume is built server-side from the whole series by UID (getGpuVolumeCacheKey), so
   // only an entry holding every image of the series may use it - at most one part per series.
-  const parallelStack = imageInstances.length === allImageCount && isParallelSliceStack(series.instances || [], imageInstances);
-  const stackEligible = isFrameStackEligible(series.instances || [], imageInstances);
+  const parallelStack = !slide && imageInstances.length === allImageCount && isParallelSliceStack(series.instances || [], imageInstances);
+  const stackEligible = !slide && isFrameStackEligible(series.instances || [], imageInstances);
   const pdfInstances = instances.filter((inst) => inst.kind === "pdf");
   const srInstances = instances.filter((inst) => inst.kind === "sr");
   const kosInstances = instances.filter((inst) => inst.kind === "kos");
@@ -690,7 +749,9 @@ function buildSeriesEntry(metadata, series, sIndex, instances, allImageCount, vi
   // Picking any other instance here means the thumbnail prefetch warms the cache for an
   // instance nobody's about to look at, while the real first-open fetch misses that cache
   // entirely and pays for its own separate round trip.
-  const representative = imageInstances.length > 0
+  const representative = slide
+    ? slide.thumbnail
+    : imageInstances.length > 0
     ? imageInstances[0]
     : (pdfInstances[0] || srInstances[0] || kosInstances[0] || prInstances[0] || instances[0] || null);
 
@@ -732,6 +793,7 @@ function buildSeriesEntry(metadata, series, sIndex, instances, allImageCount, vi
     prCount: prInstances.length,
     otherCount: instances.length - imageInstances.length - pdfInstances.length - srInstances.length - kosInstances.length - prInstances.length,
     representative,
+    ...(slide ? { slide } : {}),
     // { part (1-based), partCount, kind: "images"|"multiframe"|"pdf"|"kos"|"pr"|"mixed", label } for one part
     // of a split series (see splitIntoVirtualSeries), else null.
     virtual: virtual || null,
@@ -768,6 +830,11 @@ function buildSeriesList(metadata) {
           recommendedDisplayFrameRate: inst.RecommendedDisplayFrameRate,
           cineRate: inst.CineRate,
           frameTime: inst.FrameTime,
+          imageType: inst.ImageType,
+          totalPixelMatrixColumns: inst.TotalPixelMatrixColumns,
+          totalPixelMatrixRows: inst.TotalPixelMatrixRows,
+          columns: inst.Columns,
+          rows: inst.Rows,
           ...describeSplitFieldsForRecord(kind, inst, seriesLabelByUid),
         };
       })
@@ -2508,6 +2575,8 @@ class StudyStore {
   }
 
   enqueueSeriesForPrefetch(entry, seriesInfo, seriesIndex, windowCenter = null, windowWidth = null) {
+    // A slide's tiles are fetched by the slide viewport only.
+    if (seriesInfo.slide) return;
     // Nothing to gain from queuing lossy JPEG fetches for a series whose lossless texture has
     // already landed - see _runImageTask's own doc for why a task reaching that state gets
     // skipped anyway. Checking here too avoids needlessly growing the queue at all:
@@ -3818,7 +3887,7 @@ class StudyStore {
 // Node (test/virtual-series.test.js); a no-op in the browser, where these are plain globals.
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    buildSeriesList, supersededSopUids, splitIntoVirtualSeries, getSeriesDisplayLabel, findSeriesIndexForInstance,
+    buildSeriesList, groupSlideSeries, wsiImageTypeValue3, isSlideSeries, WSI_SOP_CLASS_UID, supersededSopUids, splitIntoVirtualSeries, getSeriesDisplayLabel, findSeriesIndexForInstance,
     findContributingSeriesForReferences, findImageInstanceInStudy, getGpuStackCacheKey, decodeGpuStackTextureResponse, losslessTextureCached,
     planFrameStackSlabs, stackColorBytesPerPixel, stackSlabRange, getGpuStackSlabCacheKey, stackSlabSettings, readCachedGpuTexture, SLAB_STACK_PERMANENT_CODES,
     getGpuVolumeCacheKey, getGpuFrameCacheKey, gpuCacheKeySeries, losslessTaskSeriesKey, getSeriesImageInstances, heldTextureKey, indexHeldTextures, FRAME_STACK_DEFAULT_BYTES, FRAME_STACK_CEILING_BYTES, frameStackExceedsLimit, isFrameStackEligible,

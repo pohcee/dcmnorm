@@ -5575,6 +5575,10 @@ class ViewportController {
         console.error(error);
         setStatusText(error.message || "Presentation State load failed");
       });
+    } else if (this.selectedSeries.slide && !this.selectedSeries.slide.levels.length) {
+      // Only a LABEL and/or OVERVIEW: nothing to open, and the label is never shown.
+      this.$root.find(".viewer-image").hide();
+      this.$root.find(".viewer-placeholder").text("No slide image in this series").show();
     } else {
       renderPromise = Promise.resolve().then(() => {
         this.renderFirstSeriesMetadataOnly();
