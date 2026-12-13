@@ -327,14 +327,17 @@ pub fn finish_volume(
         });
     }
     if layers.depth != plan.depth || plan.positions.len() != plan.depth as usize {
-        return Err(TextureExportError::Volume(
-            VolumeError::InconsistentGeometry(format!(
+        // The caller's layers and plan disagree (a pipeline error, not a property of the series): not a VolumeError,
+        // whose geometry messages read as a refusal of the series for good.
+        return Err(TextureExportError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
                 "the stored layers hold {} slices and the plan {} positions ({} expected)",
                 layers.depth,
                 plan.positions.len(),
                 plan.depth
-            )),
-        ));
+            ),
+        )));
     }
     let mut values = vec![0f32; samples.len() / 2];
     let fill = |(k, (out, bytes)): (usize, (&mut [f32], &[u8]))| {

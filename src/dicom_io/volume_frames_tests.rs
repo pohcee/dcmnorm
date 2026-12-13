@@ -357,6 +357,12 @@ fn finish_volume_names_a_slice_count_mismatch() {
         message.contains("4 slices") && message.contains("5 expected"),
         "{message}"
     );
+    // A pipeline inconsistency, not a property of the series: not worded as a permanent volume refusal (the viewer's
+    // decode worker codes "inconsistent slice geometry..." VOLUME_UNSUPPORTED and stops offering MPR for the series).
+    assert!(
+        !message.starts_with("inconsistent slice geometry"),
+        "{message}"
+    );
 }
 
 #[test]
