@@ -701,6 +701,15 @@ fn build_in_without_uid_generator_requires_uids() {
 }
 
 #[test]
+fn build_in_keeps_a_valid_leap_day_and_leap_second() {
+    let object =
+        build_spatial_registration_in(&spec_with_uids(), None, &fixed_env("20240229", "235960"))
+            .unwrap();
+    assert_eq!(text(&object, tags::CONTENT_DATE), "20240229");
+    assert_eq!(text(&object, tags::CONTENT_TIME), "235960");
+}
+
+#[test]
 fn build_in_rejects_bad_clock() {
     for (date, time) in [
         ("2026-12-12", "101500"),
@@ -712,6 +721,13 @@ fn build_in_rejects_bad_clock() {
         ("20261212", "1015"),
         ("20261212", "101500.123"),
         ("20261212", ""),
+        // Digits that are no calendar date or clock time.
+        ("20260230", "101500"),
+        ("20261301", "101500"),
+        ("20261200", "101500"),
+        ("20261212", "240000"),
+        ("20261212", "106000"),
+        ("20261212", "101561"),
     ] {
         assert!(
             matches!(

@@ -1046,15 +1046,20 @@ pub fn build_spatial_registration_in(
     let digits = |value: &str, count: usize| {
         value.len() == count && value.bytes().all(|b| b.is_ascii_digit())
     };
-    if !digits(&env.date, 8) {
+    // A calendar date and a clock time (SS up to 60, a leap second, as DICOM TM allows).
+    let date_ok = digits(&env.date, 8)
+        && dcmnorm_core::chrono::NaiveDate::parse_from_str(&env.date, "%Y%m%d").is_ok();
+    if !date_ok {
         return Err(invalid(format!(
-            "date {:?} must be YYYYMMDD (8 digits)",
+            "date {:?} must be a YYYYMMDD calendar date",
             env.date
         )));
     }
-    if !digits(&env.time, 6) {
+    let part = |range: std::ops::Range<usize>| env.time[range].parse::<u32>().unwrap_or(u32::MAX);
+    let time_ok = digits(&env.time, 6) && part(0..2) < 24 && part(2..4) < 60 && part(4..6) <= 60;
+    if !time_ok {
         return Err(invalid(format!(
-            "time {:?} must be HHMMSS (6 digits)",
+            "time {:?} must be an HHMMSS clock time",
             env.time
         )));
     }
