@@ -466,7 +466,9 @@ fn pixel_header_object(
     bits_allocated: u16,
     frames: usize,
 ) -> DefaultDicomObject {
-    let sop_instance_uid = generate_uid();
+    // A fixed UID: generated ones vary in length, which would move every later byte offset between two files built
+    // here and make span comparisons across files (wrong_bot_falls_back_to_scan) fail now and then.
+    let sop_instance_uid = "2.25.302838382637400871470386364498462419245".to_string();
     let meta = FileMetaTableBuilder::new()
         .media_storage_sop_class_uid(uids::SECONDARY_CAPTURE_IMAGE_STORAGE)
         .media_storage_sop_instance_uid(sop_instance_uid.clone())
@@ -530,7 +532,17 @@ fn push_item(bytes: &mut Vec<u8>, group: u16, element: u16, value: &[u8]) {
 /// `eot`, an Extended Offset Table (+ lengths: each frame's summed fragment value lengths).
 /// Nothing is decoded: the fragment bytes are whatever the test passes.
 pub(crate) fn encapsulated_part10(frames: &[Vec<Vec<u8>>], bot: BotMode, eot: bool) -> Vec<u8> {
-    let mut bytes = pixel_header_part10(uids::JPEG_BASELINE8_BIT, 8, 8, 8, frames.len());
+    encapsulated_part10_ts(uids::JPEG_BASELINE8_BIT, frames, bot, eot)
+}
+
+/// [`encapsulated_part10`] in `transfer_syntax`.
+pub(crate) fn encapsulated_part10_ts(
+    transfer_syntax: &str,
+    frames: &[Vec<Vec<u8>>],
+    bot: BotMode,
+    eot: bool,
+) -> Vec<u8> {
+    let mut bytes = pixel_header_part10(transfer_syntax, 8, 8, 8, frames.len());
 
     let mut items = Vec::new();
     let mut offsets = Vec::new();

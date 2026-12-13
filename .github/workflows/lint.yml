@@ -1,6 +1,6 @@
 name: Lint
 
-# rustfmt and clippy on every pull request and push to main.
+# rustfmt and clippy (host and wasm32) on every pull request and push to main.
 #
 # The toolchain is pinned so a new Rust release (which adds clippy lints) can't turn an
 # unchanged PR red; bump RUST_LINT_TOOLCHAIN on purpose and fix what the new lints report.
@@ -57,6 +57,24 @@ jobs:
           --exclude dcmnorm-node --exclude dcmnorm-python --exclude dcmnorm-java
           -- -D warnings
 
+  clippy-wasm:
+    name: clippy (wasm32)
+    # The viewer's dcmnorm-wasm build: the wasm32 cfg paths the host clippy job never compiles.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_LINT_TOOLCHAIN }}
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm-clippy
+      - name: clippy
+        run: >-
+          cargo clippy --locked --target wasm32-unknown-unknown -p dcmnorm-wasm --all-targets
+          -- -D warnings
 
   viewer:
     name: viewer (unit, UI and bench smoke)

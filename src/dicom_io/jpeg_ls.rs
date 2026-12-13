@@ -376,6 +376,8 @@ pub mod jpeg_ls_impl {
     }
 }
 
+// Some re-exports are only used by the streaming transcoder, which the wasm32 build leaves out.
+#[allow(unused_imports)]
 pub use jpeg_ls_impl::{
     decode_codestream as decode_jpeg_ls_codestream, decode_jpeg_ls_frame,
     decode_jpeg_ls_pixel_data, encode_jpeg_ls_frame, encode_jpeg_ls_pixel_data,

@@ -20,7 +20,7 @@ use dcmnorm_transcode::TransferSyntaxRegistry;
 
 use super::io::{
     is_htj2k_transfer_syntax, is_jpeg2000_transfer_syntax, is_jpeg_ls_transfer_syntax,
-    normalize_transfer_syntax_uid,
+    is_jpeg_xl_transfer_syntax, normalize_transfer_syntax_uid,
 };
 use super::render::{resolve_default_window, resolve_grayscale_invert, resolve_rescale};
 use super::types::ReadError;
@@ -122,6 +122,62 @@ const SEQUENCE_DELIMITER: Tag = Tag(0xFFFE, 0xE0DD);
 /// The refill after a fragment longer than the window: its successor's header is all we need.
 const SMALL_REFILL: usize = 64 * 1024;
 
+const PREAMBLE_LEN: u64 = 128;
+
+/// `inner` behind `lead` virtual zero bytes, so a file with no preamble reads as a Part 10 one.
+struct Preambled<'a, R: ?Sized> {
+    inner: &'a mut R,
+    lead: u64,
+    pos: u64,
+}
+
+impl<'a, R: Read + Seek + ?Sized> Preambled<'a, R> {
+    fn new(inner: &'a mut R, lead: u64) -> Self {
+        Self {
+            inner,
+            lead,
+            pos: 0,
+        }
+    }
+}
+
+impl<R: Read + Seek + ?Sized> Read for Preambled<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.pos < self.lead {
+            let n = buf.len().min((self.lead - self.pos) as usize);
+            buf[..n].fill(0);
+            self.pos += n as u64;
+            return Ok(n);
+        }
+        let n = self.inner.read(buf)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl<R: Read + Seek + ?Sized> Seek for Preambled<'_, R> {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        let target = match to {
+            SeekFrom::Start(n) => n,
+            SeekFrom::Current(d) => self.pos.checked_add_signed(d).ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "seek before start")
+            })?,
+            SeekFrom::End(d) => {
+                let end = self.inner.seek(SeekFrom::End(d))?;
+                self.pos = end + self.lead;
+                return Ok(self.pos);
+            }
+        };
+        if target >= self.lead {
+            self.inner.seek(SeekFrom::Start(target - self.lead))?;
+        } else {
+            self.inner.seek(SeekFrom::Start(0))?;
+        }
+        self.pos = target;
+        Ok(target)
+    }
+}
+
 fn io_error(source: std::io::Error, context: &'static str) -> ReadError {
     ReadError::Io { source, context }
 }
@@ -152,15 +208,44 @@ pub fn index_frames<R: Read + Seek + ?Sized>(
         .seek(SeekFrom::Start(0))
         .map_err(|e| io_error(e, "seeking to source start"))?;
 
+    // A file whose "DICM" magic is at offset 0 (no 128-byte preamble) is parsed behind a
+    // virtual zero preamble; the offsets the parser reports are shifted back afterwards.
+    // Only when the magic is at 0 and not also at 128 (a preamble may itself start "DICM").
+    let mut head = [0u8; 132];
+    let mut filled = 0;
+    while filled < head.len() {
+        match source.read(&mut head[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(io_error(e, "reading the source start")),
+        }
+    }
+    let lead =
+        if filled >= 4 && &head[..4] == b"DICM" && !(filled == 132 && &head[128..] == b"DICM") {
+            PREAMBLE_LEN
+        } else {
+            0
+        };
+    source
+        .seek(SeekFrom::Start(0))
+        .map_err(|e| io_error(e, "seeking to source start"))?;
+
     let parsed = OpenFileOptions::new()
         .read_preamble(ReadPreamble::Always)
-        .from_reader_deferring(BufReader::new(&mut *source), None, &|_| false, false, true)?;
+        .from_reader_deferring(
+            BufReader::new(Preambled::new(&mut *source, lead)),
+            None,
+            &|_| false,
+            false,
+            true,
+        )?;
     let Some((object, deferred)) = parsed else {
         // Only a dataset-compressed (deflated) transfer syntax gets here.
         source
             .seek(SeekFrom::Start(0))
             .map_err(|e| io_error(e, "seeking to source start"))?;
-        let uid = FileMetaTable::read_from(BufReader::new(&mut *source))?
+        let uid = FileMetaTable::read_from(BufReader::new(Preambled::new(&mut *source, lead)))?
             .map(|meta| meta.transfer_syntax().trim_end_matches('\0').to_owned())
             .unwrap_or_default();
         return Err(ReadError::UnsupportedTransferSyntax { uid });
@@ -193,7 +278,12 @@ pub fn index_frames<R: Read + Seek + ?Sized>(
     let encapsulated = ts.is_encapsulated_pixel_data();
     let big_endian = ts.endianness() == Endianness::Big;
     let header_len = if ts.explicit_vr() { 12 } else { 8 };
-    let value_offset = location.offset;
+    let value_offset = location
+        .offset
+        .checked_sub(lead)
+        .ok_or(ReadError::UnexpectedToken {
+            context: "locating the Pixel Data element header",
+        })?;
     let pixel_data_offset =
         value_offset
             .checked_sub(header_len)
@@ -466,9 +556,9 @@ fn index_encapsulated<R: Read + Seek + ?Sized>(
     Ok(())
 }
 
-/// SOI (JPEG family), SOC + SIZ (a raw J2K / HTJ2K codestream) or the JP2 signature box.
 /// Transfer syntaxes whose every frame starts with a marker [`starts_frame`] recognises: the
-/// JPEG processes (.50-.70) and JPEG-LS (SOI), JPEG 2000 and HTJ2K (SOC SIZ, or a JP2 box).
+/// JPEG processes (.50-.70) and JPEG-LS (SOI), JPEG 2000 and HTJ2K (SOC SIZ, or a JP2 box) and
+/// JPEG XL (a bare codestream signature, or the JXL container box).
 pub(crate) fn has_start_markers(uid: &str) -> bool {
     let uid = normalize_transfer_syntax_uid(uid);
     let jpeg = uid
@@ -478,12 +568,17 @@ pub(crate) fn has_start_markers(uid: &str) -> bool {
     jpeg || is_jpeg_ls_transfer_syntax(uid)
         || is_jpeg2000_transfer_syntax(uid)
         || is_htj2k_transfer_syntax(uid)
+        || is_jpeg_xl_transfer_syntax(uid)
 }
 
+/// SOI (JPEG family), SOC + SIZ (a raw J2K / HTJ2K codestream), the JP2 signature box, or the
+/// JPEG XL signature (FF 0A for a bare codestream, the `JXL ` box for the container).
 fn starts_frame(head: &[u8; 8]) -> bool {
     head[..2] == [0xFF, 0xD8]
         || head[..4] == [0xFF, 0x4F, 0xFF, 0x51]
+        || head[..2] == [0xFF, 0x0A]
         || *head == [0x00, 0x00, 0x00, 0x0C, 0x6A, 0x50, 0x20, 0x20]
+        || *head == [0x00, 0x00, 0x00, 0x0C, 0x4A, 0x58, 0x4C, 0x20]
 }
 
 /// Frame starts from an offset table, plus what the tail walk found.
