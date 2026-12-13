@@ -42,8 +42,15 @@
  *   reset       Forget the stored registration for this pair (DELETE) and register automatically again.
  *   save        Save registration to study: a DICOM REG object written into the current study by the store
  *               (this.api.store), only ever on this explicit action. Offered only with a store that can write one: a
- *               host's registrationStore plugin (DcmnormViewer.start({ plugins })) or an api passed here; the page's
- *               memory store can't (its store() is a 404), so the public page doesn't show the action.
+ *               host's registrationStore plugin (DcmnormViewer.start({ plugins })), an api passed here, or the session's
+ *               sink when it stores "reg" (DcmnormViewer.sink(): the page's memory store then writes the REG through
+ *               DVStudySave.storeRegistration). Without any of them the memory store can't (its store() is a 404), so the
+ *               action is not shown.
+ *               The user's own saved REG (its marker's user is the current user) is shown as the saved REG, and Save is
+ *               off while it is shown unchanged. A later edit of the pair (Adjust + Enter, an accepted rigid result,
+ *               Re-sync, Reset) puts the reader's edge over it and Save stores a new REG that supersedes it; until then a
+ *               re-read of the study's REG objects (a saved object joined the study) does not bring the own REG back over
+ *               that edit. Another user's REG still ranks as dicom-reg, the strongest.
  *   scanner     Use scanner coordinates: raw patient coordinates across studies (the pre-identity), grid-wide.
  *
  * A pane in 3D shows no plane (plgResolvePaneBasis is null): it has no registration line and no menu, and an
@@ -57,13 +64,18 @@
 
 const FR_AUTO_MIN_CONFIDENCE = 0.3;
 const FR_SOURCE_LABELS = Object.freeze({ "dicom-reg": "DICOM REG", manual: "manual", rigid: "rigid", captured: "captured", auto: "auto" });
+const FR_OWN_REG_LABEL = "saved REG";
 
 // Where stored registrations are kept: this page's memory (a host's registrations API client is not part of
 // this viewer). It answers as that API did, so the reader's actions read the same: list, save (PUT: one record per frame
-// pair, its id and version), remove, and store (a REG object into the study: no archive here, so 404). Never rejects:
-// {status, body}. A host gives its own with the same methods: the registrationStore plugin (DcmnormViewer.start({ plugins:
+// pair, its id and version), remove, and store (a REG object into the study). Never rejects: {status, body}.
+// store(id, {version, fixedInstances, movingInstances}): with `storeReg(record, {fixedInstances, movingInstances}) ->
+// Promise<boolean>` (the session's sink, through DVStudySave.storeRegistration) the record of `id` is written as a REG:
+// 200 {body: record}, 422 (an unknown id, or a side without a frame of reference), 500 (the store failed). Without it there
+// is nowhere to write one: 404.
+// A host gives its own with the same methods: the registrationStore plugin (DcmnormViewer.start({ plugins:
 // { registrationStore } })), or new PaneRegistration(link, { api }).
-function frCreateMemoryRegistrationStore() {
+function frCreateMemoryRegistrationStore({ storeReg } = {}) {
   const records = new Map(); // "moving|fixed" -> record
   let nextId = 1;
   const keyOf = (record) => `${record.moving && record.moving.forUid}|${record.fixed && record.fixed.forUid}`;
@@ -87,8 +99,71 @@ function frCreateMemoryRegistrationStore() {
       for (const [key, record] of records) if (record.id === id) records.delete(key);
       return Promise.resolve({ status: 204, body: null });
     },
-    store: () => Promise.resolve({ status: 404, body: null }),
+    store: (id, { fixedInstances, movingInstances } = {}) => {
+      if (typeof storeReg !== "function") return Promise.resolve({ status: 404, body: null });
+      const record = [...records.values()].find((r) => r.id === id);
+      if (!record || !frHasFrameOfReference(record.fixed) || !frHasFrameOfReference(record.moving)) return Promise.resolve({ status: 422, body: null });
+      return Promise.resolve()
+        .then(() => storeReg(record, { fixedInstances: fixedInstances || [], movingInstances: movingInstances || [] }))
+        .then((ok) => (ok ? { status: 200, body: record } : { status: 500, body: null }), () => ({ status: 500, body: null }));
+    },
   };
+}
+
+// A side of a record whose frame is a real FrameOfReferenceUID (not the `series:<uid>` key of a series without one).
+function frHasFrameOfReference(side) {
+  const uid = side && side.forUid;
+  return typeof uid === "string" && /^[0-9.]+$/.test(uid);
+}
+
+// The save controller (src/viewer/study-save.js), or null.
+function frStudySave() {
+  return (typeof globalThis !== "undefined" && globalThis.DVStudySave) || null;
+}
+
+// How many status lines the save controller has set (state().statusSeq), 0 when it has none.
+function frStudySaveStatusSeq() {
+  const save = frStudySave();
+  try {
+    return save && typeof save.state === "function" ? Number(save.state().statusSeq) || 0 : 0;
+  } catch (error) {
+    return 0;
+  }
+}
+
+// The session's sink when it can store a REG object (DcmnormViewer.sink()), or null.
+function frRegSink() {
+  const viewer = typeof window !== "undefined" ? window.DcmnormViewer : undefined; // eslint-disable-line no-undef
+  const sink = viewer && typeof viewer.sink === "function" ? viewer.sink() : null;
+  return sink && sink.capabilities && typeof sink.capabilities.has === "function" && sink.capabilities.has("reg") ? sink : null;
+}
+
+// The save controller's current user key (lower-case), "" when nobody is known yet.
+function frCurrentUser() {
+  const save = frStudySave();
+  return save && typeof save.user === "function" ? String(save.user() || "").toLowerCase() : "";
+}
+
+// The (0099,xx11) marker's user of a flat instance (lower-case), "" when it has none.
+function frMarkerUser(instance) {
+  const tags = typeof globalThis !== "undefined" ? globalThis.DVPrivateTags : null;
+  if (!tags || typeof tags.privateText !== "function") return "";
+  try {
+    const marker = JSON.parse(tags.privateText(instance || {}, tags.ELEMENT_MARKER) || "null");
+    return marker && marker.v === 1 ? String(marker.user || "").toLowerCase() : "";
+  } catch (error) {
+    return "";
+  }
+}
+
+// The SOPs a later object of their owner replaced (study-store.js), or none.
+function frSupersededSops(metadata) {
+  const fn = typeof globalThis !== "undefined" ? globalThis.supersededSopUids : null;
+  try {
+    return typeof fn === "function" ? fn(metadata) : new Set();
+  } catch (error) {
+    return new Set();
+  }
 }
 
 function frFormatMm(v) {
@@ -133,9 +208,17 @@ class PaneRegistration {
     this.link = link;
     this.registry = link.registry;
     const plugin = frHostRegistrationStore();
-    this.api = api || plugin || frCreateMemoryRegistrationStore();
-    // Whether the store can write a REG object into the study (a host's): "Save registration to study" is offered.
-    this.canStoreToStudy = !!(api || plugin);
+    // No host store: a session sink that stores "reg" writes the REG through the save controller.
+    const sinkStore = !api && !plugin && frRegSink()
+      ? frCreateMemoryRegistrationStore({ storeReg: (record, instances) => {
+        const save = frStudySave();
+        return save && typeof save.storeRegistration === "function" ? save.storeRegistration(record, instances) : false;
+      } })
+      : null;
+    this.api = api || plugin || sinkStore || frCreateMemoryRegistrationStore();
+    // Whether the store can write a REG object into the study (a host's, or the sink's): "Save registration to study" is offered.
+    this.canStoreToStudy = !!(api || plugin || sinkStore);
+    this._sinkStore = !!sinkStore;
     this._request = request || null;
     this.setStatus = setStatus || ((text) => { if (typeof setStatusText === "function") setStatusText(text); }); // eslint-disable-line no-undef
     this.status = new Map(); // pairKey -> { state: "pending" | "done" | "failed" | "resetting", kind, note }
@@ -144,12 +227,27 @@ class PaneRegistration {
     this.adjusting = null; // { controller, movingKey, fixedKey, before }
     this.preview = null; // { movingKey, fixedKey, before, result, label }
     this._rigidRun = null; // { pairKey, token }: the rigid run whose result is still wanted
-    this._regStudies = new Set(); // studies whose REG objects were read
+    this._regStudies = new Map(); // studyUid -> the metadata whose REG objects were read (a reload is read again)
+    this._regSeen = new Set(); // REG SOP Instance UIDs already put into the graph
+    this._edited = new Set(); // pairKeys the reader edited since their last save to the study
+    this._storing = new Set(); // pairKeys whose REG is being stored
+    // A saved object joined a study: its REG objects are read again (a new own REG shows as the saved one). close() removes it.
+    this._doc = typeof document !== "undefined" && typeof document.addEventListener === "function" ? document : null; // eslint-disable-line no-undef
+    this._onMetadataChanged = () => {
+      if (this.link.enabled && this.grid && typeof this.link.refreshOverlays === "function") this.link.refreshOverlays();
+    };
+    if (this._doc) this._doc.addEventListener("dv:study-metadata-changed", this._onMetadataChanged);
     this._storedRequests = new Map(); // sorted study set -> "pending" | "loaded" | "failed"
   }
 
   get grid() {
     return this.link.grid;
+  }
+
+  // The grid is going away (PaneLinkController.destroy): the document listener goes with it.
+  close() {
+    if (this._doc) this._doc.removeEventListener("dv:study-metadata-changed", this._onMetadataChanged);
+    this._doc = null;
   }
 
   // Whether the grid's StudySource can do `capability` (study-source.js); none, or one without can, can.
@@ -249,19 +347,29 @@ class PaneRegistration {
     panes.forEach((p) => this._renderHud(p.controller, panes));
   }
 
-  // DICOM REG objects of every open study: once per study.
+  // DICOM REG objects of every open study: once per study, and again when its metadata is reloaded (a saved object joined
+  // it), then only the REG objects not read before. A REG a later one of its owner superseded is not an edge. The current
+  // user's own REG does not replace the reader's edit of its pair that is not saved yet; another user's REG ranks as
+  // dicom-reg.
   _readDicomRegistrations(panes) {
     const store = this.grid.studyStore;
     if (!store || typeof store.getEntry !== "function") return;
     const studies = new Set(panes.map((p) => p.descriptor && p.descriptor.studyInstanceUID).filter(Boolean));
     studies.forEach((studyUid) => {
-      if (this._regStudies.has(studyUid)) return;
       const entry = store.getEntry(studyUid);
       if (!entry || !entry.metadata) return;
-      this._regStudies.add(studyUid);
+      if (this._regStudies.get(studyUid) === entry.metadata) return;
+      this._regStudies.set(studyUid, entry.metadata);
+      const hidden = frSupersededSops(entry.metadata);
+      const me = frCurrentUser();
       (entry.metadata.series || []).forEach((series) => (series.instances || []).forEach((instance) => {
         const reg = frParseSpatialRegistration(instance);
-        if (!reg) return;
+        if (!reg || (reg.sopInstanceUid && (hidden.has(reg.sopInstanceUid) || this._regSeen.has(reg.sopInstanceUid)))) return;
+        const user = frMarkerUser(instance);
+        const own = !!(me && user === me);
+        // Held back while the reader's edit of its pair is unsaved: read again once that is saved or gone.
+        if (own && reg.edges.some((edge) => this._edited.has(frPairKey(edge.moving, edge.fixed)))) return;
+        if (reg.sopInstanceUid) this._regSeen.add(reg.sopInstanceUid);
         reg.edges.forEach((edge) => {
           this.registry.setEdge({
             moving: edge.moving,
@@ -270,7 +378,7 @@ class PaneRegistration {
             source: "dicom-reg",
             type: edge.matrixType === "RIGID" ? (frRotationAngleDeg(edge.matrix) > 1e-6 ? "rigid" : "translation") : edge.matrixType.toLowerCase(),
             stored: true,
-            meta: { studyUid, sopInstanceUid: reg.sopInstanceUid, seriesUid: reg.seriesInstanceUid, label: reg.contentLabel, deformable: reg.deformable },
+            meta: { studyUid, sopInstanceUid: reg.sopInstanceUid, seriesUid: reg.seriesInstanceUid, label: reg.contentLabel, deformable: reg.deformable, user },
           });
         });
       }));
@@ -416,6 +524,18 @@ class PaneRegistration {
     });
   }
 
+  // The current user's own saved REG: its marker's user is the current user, asked each time (the name can change).
+  _isOwn(edge) {
+    if (!edge || edge.source !== "dicom-reg" || !edge.meta) return false;
+    const me = frCurrentUser();
+    return !!(me && edge.meta.user && edge.meta.user === me);
+  }
+
+  // The reader changed the pair: its own saved REG no longer stands for it (Save is on again; a re-read keeps the edit).
+  _markEdited(movingKey, fixedKey) {
+    if (movingKey && fixedKey) this._edited.add(frPairKey(movingKey, fixedKey));
+  }
+
   // ---- Reader actions ----
 
   menuState(controller) {
@@ -444,8 +564,12 @@ class PaneRegistration {
       items.push({ id: "reject", label: "Reject rigid result (Esc)", disabled: false });
     }
     items.push({ id: "match-plane", label: "Match plane (MPR)", disabled: !pair || !found || !(typeof MprController === "undefined" || MprController.isMprAvailable(controller.selectedSeries, (series, sop) => controller.findInstanceMetadataBySop(series, sop))) });
-    items.push({ id: "reset", label: "Reset registration", disabled: !edge || edge.source === "dicom-reg" });
-    if (this.canStoreToStudy) items.push({ id: "save", label: "Save registration to study", disabled: !edge || edge.source === "dicom-reg" || edge.provisional || unconfirmed });
+    const own = this._isOwn(edge);
+    const storing = !!(pair && this._storing.has(pair.pairKey));
+    items.push({ id: "reset", label: "Reset registration", disabled: !edge || (edge.source === "dicom-reg" && !own) });
+    if (this.canStoreToStudy) {
+      items.push({ id: "save", label: own ? "Registration saved to study" : "Save registration to study", disabled: !edge || edge.source === "dicom-reg" || edge.provisional || unconfirmed || storing });
+    }
     items.push({ separator: true });
     items.push({ id: "scanner", label: "Use scanner coordinates", checkable: true, checked: !!this.registry.useScannerCoordinates, disabled: false });
     return { items };
@@ -486,7 +610,7 @@ class PaneRegistration {
       const fresh = this._panes();
       const p = this._pairFor(controller, fresh);
       if (!p) return null;
-      this._capture(p.moving, p.fixed, { force: true, persist: true });
+      if (this._capture(p.moving, p.fixed, { force: true, persist: true })) this._markEdited(p.moving.key, this._readingPane(fresh).key);
       this.setStatus("Registration captured: these positions are taken as the same anatomy.");
       return null;
     }
@@ -566,6 +690,7 @@ class PaneRegistration {
     // Enter on an unconfirmed capture the reader did not move: they confirm these positions match (a Re-sync).
     const confirmed = found && frIsUnconfirmed(found.edge) ? { quality: null } : {};
     if (found) this.registry.setEdge({ ...found.edge, ...confirmed, moving: a.movingKey, fixed: a.fixedKey, matrix: found.matrix, provisional: false }, { force: true });
+    this._markEdited(a.movingKey, a.fixedKey);
     this.setStatus("Registration kept.");
     return this._persist(a.movingKey, a.fixedKey).finally(() => this._renderAll());
   }
@@ -678,6 +803,7 @@ class PaneRegistration {
     this.preview = null;
     const found = this.registry.getEdge(preview.movingKey, preview.fixedKey);
     if (found) this.registry.setEdge({ ...found.edge, moving: preview.movingKey, fixed: preview.fixedKey, matrix: found.matrix, provisional: false }, { force: true });
+    this._markEdited(preview.movingKey, preview.fixedKey);
     this.setStatus("Rigid registration accepted.");
     return this._persist(preview.movingKey, preview.fixedKey).finally(() => this._renderAll());
   }
@@ -722,6 +848,7 @@ class PaneRegistration {
     this.status.set(pair.pairKey, { state: "resetting", kind: "auto" });
     this.records.delete(pair.pairKey);
     this.registry.removeEdge(pair.moving.key, reading.key);
+    this._markEdited(pair.moving.key, reading.key);
     const done = record && record.id ? this.api.remove(record.id) : Promise.resolve({ status: 204 });
     return done.then((res) => {
       if (res.status !== 204 && res.status !== 404) this.setStatus("The stored registration could not be removed.");
@@ -730,36 +857,63 @@ class PaneRegistration {
     });
   }
 
-  // "Save registration to study": store the pair first when needed, then the REG through the edge.
+  // "Save registration to study": store the pair first when needed, then the REG through the edge. One store per pair at
+  // a time. Through the session's sink the saved REG joins the study and is read back as the pair's (own) edge.
   async saveToStudy(controller) {
     const panes = this._panes();
     const pair = this._pairFor(controller, panes);
-    if (!pair) return null;
+    if (!pair || this._storing.has(pair.pairKey)) return null;
     const readingKey = this._readingPane(panes).key;
-    let found = this.registry.getEdge(pair.moving.key, readingKey);
+    const found = this.registry.getEdge(pair.moving.key, readingKey);
     if (!found || found.edge.source === "dicom-reg") return null;
+    this._storing.add(pair.pairKey);
+    try {
+      return await this._storeToStudy(pair, panes, readingKey, found);
+    } finally {
+      this._storing.delete(pair.pairKey);
+      this._renderAll();
+    }
+  }
+
+  async _storeToStudy(pair, panes, readingKey, found) {
     const known = this.records.get(frPairKey(pair.moving.key, readingKey));
-    let record = found.edge.stored && known ? known : await this._persist(pair.moving.key, readingKey);
+    const record = found.edge.stored && known ? known : await this._persist(pair.moving.key, readingKey);
     if (!record || !record.id) return null;
     const instances = (p) => getSeriesImageInstances(p.controller.selectedSeries || { instances: [] }).map((image) => {
       const md = p.controller.findInstanceMetadataBySop(image.seriesInstanceUID, image.sopInstanceUID) || {};
       return { sopClassUid: plgText(md.SOPClassUID), sopInstanceUid: image.sopInstanceUID };
     }).filter((i) => i.sopClassUid && i.sopInstanceUid);
     const fixedPane = this._bestPaneOfFrame(panes, readingKey, pair.moving) || pair.fixed;
+    const seq = frStudySaveStatusSeq();
     const res = await this.api.store(record.id, { version: record.version, fixedInstances: instances(fixedPane), movingInstances: instances(pair.moving) });
     if (res.status === 200 && res.body) {
       this._adoptRecord(res.body, { force: true });
-      this.setStatus("Saving the registration to the study: a REG object is on its way to the archive.");
+      if (this._sinkStore) {
+        // Saved: the pair's own REG stands for it again; the study's REG objects are read again to show it.
+        this._edited.delete(pair.pairKey);
+        this._regStudies.clear();
+        this._readDicomRegistrations(this._panes());
+      }
+      this.setStatus(this._storedText());
     } else if (res.status === 422) {
       this.setStatus("This registration cannot be saved to the study: a series without a frame of reference.");
     } else if (res.status === 403) {
       this.setStatus("You do not have permission to save to the study.");
-    } else {
+    } else if (!(this._sinkStore && frStudySaveStatusSeq() !== seq)) {
+      // Through the sink the save controller said why during this store (a refusal, a failure with Download instead): kept.
       this.setStatus("The registration could not be saved to the study.");
     }
-    found = this.registry.getEdge(pair.moving.key, readingKey);
-    this._renderAll();
     return res;
+  }
+
+  // The status line after a REG was stored, by where it went.
+  _storedText() {
+    if (!this._sinkStore) return "Saving the registration to the study: a REG object is on its way to the archive.";
+    const sink = frRegSink();
+    const kind = sink && sink.kind;
+    if (kind === "directory") return "Registration saved to the study's folder as a DICOM REG object.";
+    if (kind === "download") return "Registration downloaded as a DICOM REG object: add it to the study folder to keep it with the study.";
+    return "Registration saved to the study as a DICOM REG object.";
   }
 
   // ---- For fusion ----
@@ -836,12 +990,14 @@ class PaneRegistration {
           tone: "warn",
         };
       }
-      const parts = [`Registered: ${FR_SOURCE_LABELS[edge.source] || edge.source}${edge.provisional ? " (preview)" : ""}`];
+      const own = this._isOwn(edge);
+      const parts = [`Registered: ${own ? FR_OWN_REG_LABEL : FR_SOURCE_LABELS[edge.source] || edge.source}${edge.provisional ? " (preview)" : ""}`];
       parts.push(described);
       if (q.label) parts.push(q.label);
       if (q.note) parts.push(q.note);
       const title = [];
-      if (edge.source === "dicom-reg") title.push(`From the DICOM registration object ${edge.meta && edge.meta.label ? `"${edge.meta.label}" ` : ""}in the study${edge.meta && edge.meta.deformable ? " (deformable: only its rigid part is applied)" : ""}`);
+      if (own) title.push("The registration you saved to the study (a DICOM REG object). Adjusting it, Re-sync or an accepted rigid result lets you save a new one in its place");
+      else if (edge.source === "dicom-reg") title.push(`From the DICOM registration object ${edge.meta && edge.meta.label ? `"${edge.meta.label}" ` : ""}in the study${edge.meta && edge.meta.deformable ? " (deformable: only its rigid part is applied)" : ""}`);
       else if (edge.stored && edge.meta) title.push(`Stored ${edge.source} registration by ${edge.meta.updatedBy || edge.meta.createdBy || "a reader"}${edge.meta.updatedAt ? ` on ${String(edge.meta.updatedAt).slice(0, 10)}` : ""}`);
       else if (edge.source === "auto" && q.method === "rigid") title.push(`Automatic rigid registration (${q.label || "fair"}${q.consistent ? ", the same result from independent starts" : ""}), not stored`);
       else if (edge.source === "auto") title.push(`Automatic estimate${q.confidence != null ? `, confidence ${Number(q.confidence).toFixed(2)}` : ""}${q.profiles ? ` (${[].concat(q.profiles).join("/")})` : ""}, not stored`);

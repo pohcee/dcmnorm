@@ -63,6 +63,15 @@ class SeriesPanel {
     $("#study-count").text(String(relatedStudies.length));
   }
 
+  // A study's series list changed (StudyStore.reloadStudyMetadata): rebuilds that study's thumbnails only.
+  refreshStudy(studyUid) {
+    const record = this.panels.get(studyUid);
+    const entry = this.studyStore.getEntry(studyUid);
+    if (!record || !record.built || !entry || !entry.loaded) return;
+    this._buildThumbGrid(entry, record.$body.find(".thumb-grid"));
+    this.setActiveThumbnails(this._lastActiveThumbnailList);
+  }
+
   _buildPanel(summary, isCurrent) {
     const domId = seriesPanelSanitizeId(summary.studyInstanceUID);
     const bodyId = `study-panel-body-${domId}`;

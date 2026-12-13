@@ -1,0 +1,649 @@
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { test, expect } = require("./fixtures");
+const { initPage, opfsStudy, startOnOpfs, addLength, opfsFiles, readStored, openFindings } = require("./write-helpers");
+
+// Saving from the real page (spec section 5.3 sinks, docs/viewer.md): the local viewer opened over a folder in the browser's
+// private file system (OPFS; Playwright can't drive the folder picker), so the page gets a DirectorySink. Measurements are
+// saved as a GSPS under <folder>/dcmnorm-viewer/<series>/<sop>.dcm and read back as the user's own editable work.
+
+const TEST_DIR = path.resolve(__dirname, "..");
+const WEB = () => process.env.DV_UITEST_WEB;
+const FOLDER = "study";
+
+let tmp;
+test.beforeAll(async () => {
+  const F = await import(path.join(TEST_DIR, "fixtures.mjs"));
+  const wasm = await F.loadWasm();
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dv-write-path-"));
+  for (const f of F.makeViewerFixtures(wasm, { patient: "A" })) {
+    const out = path.join(tmp, FOLDER, f.path);
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.writeFileSync(out, f.bytes);
+  }
+});
+test.afterAll(() => {
+  if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+// The page, with the study copied into OPFS and not started.
+async function open(page, consoleErrors, init = {}) {
+  consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|video \(1\.2\.840\.10008\.1\.2\.4\.100\)/);
+  await initPage(page, init);
+  await page.goto(`${WEB()}/${process.env.DV_UITEST_PAGE}`);
+  await opfsStudy(page, FOLDER, path.join(tmp, FOLDER));
+}
+
+async function reload(page) {
+  await page.reload();
+  await page.waitForFunction(() => !!window.DcmnormViewer);
+}
+
+const badge = (page) => page.locator("#dv-save-badge");
+const saveButton = (page) => page.locator("#dv-btn-save");
+const prThumbs = (page) => page.locator(".thumb-item .thumb-modality", { hasText: /^PR$/ });
+const dirtyTotal = (page) => page.evaluate(() => { const d = DVStudySave.state().dirty; return d.measurements + (d.keyImages ? 1 : 0) + (d.report ? 1 : 0); });
+
+test.describe("write path: Save", () => {
+  test("the button is hidden until a study opens with a sink, and with no sink", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await expect(page.locator("#dv-btn-save")).toBeHidden();
+    await startOnOpfs(page, FOLDER);
+    await expect(saveButton(page)).toBeVisible();
+    await expect(badge(page)).toHaveText("");
+    await page.evaluate(() => window.__session.close());
+    await expect(saveButton(page)).toBeHidden();
+  });
+
+  test("save writes a GSPS file and it re-opens editable", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await addLength(page);
+    await expect(badge(page)).toHaveText("1");
+    const before = await prThumbs(page).count();
+    await saveButton(page).click();
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await expect(badge(page)).toHaveText("");
+    const files = await opfsFiles(page, FOLDER);
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatch(/^dcmnorm-viewer\/[0-9.]+\/[0-9.]+\.dcm$/);
+    await expect(prThumbs(page)).toHaveCount(before + 1); // without a reload
+
+    await reload(page);
+    await startOnOpfs(page, FOLDER);
+    await openFindings(page);
+    const rows = page.locator("#findings-measurements .fm-row");
+    await expect(rows).toHaveCount(1);
+    await expect(rows.locator("button.fm-del")).toHaveCount(1); // own: not read-only
+    await expect(page.locator("#findings-measurements .fm-owner")).toHaveCount(0);
+    await expect(badge(page)).toHaveText("");
+    await expect(prThumbs(page)).toHaveCount(1);
+  });
+
+  test("an edit supersedes", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    const { id } = await addLength(page);
+    await saveButton(page).click();
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await page.evaluate((rid) => studyStore.getMeasurementStore().update(rid, { points: [[6, 6], [30, 30]] }), id); // eslint-disable-line no-undef
+    await expect(badge(page)).toHaveText("1");
+    await saveButton(page).click();
+    await expect.poll(() => opfsFiles(page, FOLDER).then((f) => f.length)).toBe(2);
+    await expect(badge(page)).toHaveText("");
+
+    await reload(page);
+    await startOnOpfs(page, FOLDER);
+    await openFindings(page);
+    await expect(page.locator("#findings-measurements .fm-row")).toHaveCount(1);
+    const points = await page.evaluate(() => studyStore.getMeasurementStore().list({}).map((r) => r.points)); // eslint-disable-line no-undef
+    expect(points).toEqual([[[6, 6], [30, 30]]]);
+    await expect(prThumbs(page)).toHaveCount(1);
+  });
+
+  test("the draft survives a reload", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await addLength(page);
+    await expect(badge(page)).toHaveText("1");
+    await page.evaluate(() => DVStudySave.flushDraft());
+    await reload(page);
+    await startOnOpfs(page, FOLDER);
+    await expect(badge(page)).toHaveText("1");
+    await openFindings(page);
+    await expect(page.locator("#findings-measurements .fm-row")).toHaveCount(1);
+    expect(await opfsFiles(page, FOLDER)).toEqual([]);
+  });
+
+  test("first save asks for a name: Cancel writes nothing, Bo is the creator", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors, { name: null });
+    await startOnOpfs(page, FOLDER);
+    await addLength(page);
+    await saveButton(page).click();
+    await expect(page.locator("#dv-identity-modal")).toBeVisible();
+    await page.locator("#dv-identity-cancel").click();
+    await expect(page.locator("#dv-identity-modal")).toBeHidden();
+    await expect(page.locator("#status-text")).toContainText("Not saved");
+    expect(await opfsFiles(page, FOLDER)).toEqual([]);
+    await expect(badge(page)).toHaveText("1");
+
+    await saveButton(page).click();
+    await expect(page.locator("#dv-identity-name")).toBeFocused();
+    await page.locator("#dv-identity-name").fill("Bo");
+    await page.locator("#dv-identity-name").press("Enter"); // Enter saves the name
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    const files = await opfsFiles(page, FOLDER);
+    expect(files).toHaveLength(1);
+    const json = await readStored(page, FOLDER, files[0]);
+    expect(json["00700084"].Value[0].Alphabetic).toBe("Bo");
+    expect(await page.evaluate(() => localStorage.getItem("dv-identity-name"))).toBe("Bo");
+  });
+
+  test("Esc on the name prompt cancels the save", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors, { name: null });
+    await startOnOpfs(page, FOLDER);
+    await addLength(page);
+    await saveButton(page).click();
+    await expect(page.locator("#dv-identity-modal")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#dv-identity-modal")).toBeHidden();
+    await expect(page.locator("#status-text")).toContainText("Not saved");
+    expect(await opfsFiles(page, FOLDER)).toEqual([]);
+    await expect(badge(page)).toHaveText("1");
+    await expect(saveButton(page)).toBeEnabled();
+  });
+
+  test("the menu shows the name and changes it: the old user's records stay theirs", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await addLength(page);
+    await saveButton(page).click();
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await page.locator("#dv-save-toggle").click();
+    await expect(page.locator("#dv-save-name")).toHaveText("Saving as Ana · Change…");
+    await expect(page.locator("#dv-save-download")).toBeHidden();
+    await page.locator("#dv-save-name").click();
+    await expect(page.locator("#dv-identity-name")).toHaveValue("Ana"); // the current name is prefilled
+    await page.locator("#dv-identity-name").fill("Bo");
+    await page.locator("#dv-identity-save").click();
+    await expect(page.locator("#dv-identity-modal")).toBeHidden();
+    await openFindings(page);
+    await expect(page.locator("#findings-measurements .fm-owner")).toContainText("ana");
+    await expect(page.locator("#findings-measurements button.fm-del")).toHaveCount(0);
+    await expect(badge(page)).toHaveText("");
+    await saveButton(page).click(); // nothing of Bo's yet
+    await expect(page.locator("#status-text")).toContainText("Nothing to save");
+    expect(await opfsFiles(page, FOLDER)).toHaveLength(1);
+    await page.locator("#dv-save-toggle").click();
+    await expect(page.locator("#dv-save-name")).toHaveText("Saving as Bo · Change…");
+  });
+
+  test("the selection is unchanged after a save", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    // The last image series (by the panel's order) is the one on screen.
+    const items = page.locator(`.thumb-item`);
+    const count = await items.count();
+    let last = -1;
+    for (let i = 0; i < count; i += 1) {
+      if ((await items.nth(i).locator(".thumb-modality").innerText()) === "CT") last = i;
+    }
+    expect(last).toBeGreaterThanOrEqual(0);
+    await items.nth(last).dblclick();
+    const selected = () => page.evaluate(() => { const e = studyStore.getEntry(getStudyUid()); return e.seriesList[e.selection.seriesIndex].id; }); // eslint-disable-line no-undef
+    const highlighted = () => page.evaluate(() => { const e = studyStore.getEntry(getStudyUid()); return Array.from(document.querySelectorAll(`.thumb-item[data-study-uid="${getStudyUid()}"].selected, .thumb-item[data-study-uid="${getStudyUid()}"].active`)).map((el) => e.seriesList[Number(el.dataset.index)].id); }); // eslint-disable-line no-undef
+    const before = await selected();
+    const markedBefore = await highlighted();
+    await addLength(page, { seriesUid: before, index: 3 });
+    await saveButton(page).click();
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await expect(prThumbs(page)).toHaveCount(1);
+    expect(await selected()).toBe(before);
+    expect(await highlighted()).toEqual(markedBefore);
+  });
+
+  test("a refused save offers Download instead", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER, { sink: "fails" });
+    await addLength(page);
+    await saveButton(page).click();
+    await expect(page.locator("#status-text")).toContainText("1 failed (permission)");
+    await page.locator("#dv-save-toggle").click();
+    await expect(page.locator("#dv-save-download")).toBeVisible();
+    const download = page.waitForEvent("download");
+    await page.locator("#dv-save-download").click();
+    const file = await download;
+    expect(file.suggestedFilename()).toMatch(/\.dcm$/);
+    await expect(page.locator("#status-text")).toContainText("Downloaded 1 object");
+    await expect(page.locator("#dv-save-note")).toContainText("Downloaded");
+    await expect(page.locator("#dv-save-note")).toContainText("add the files to the study folder");
+    await page.locator("#dv-save-toggle").click();
+    await expect(page.locator("#dv-save-download")).toBeHidden(); // the fallback is used up
+    await expect(page.locator("#dv-save-toggle")).toHaveAttribute("aria-expanded", "true");
+    await expect(page.locator("#dv-save-name")).toHaveAttribute("role", "menuitem");
+  });
+  test("key image saves as KOS and comes back", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await openFindings(page);
+    await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(0);
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await page.keyboard.press("k");
+    await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(1);
+    await expect(page.locator("#key-images-strip .kis-tile .kis-mark")).toHaveText(""); // not in the study yet
+    await expect(badge(page)).toHaveText("1");
+    await saveButton(page).click();
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await expect(badge(page)).toHaveText("");
+    await expect(page.locator("#key-images-strip .kis-tile.is-stored")).toHaveCount(1);
+    const files = await opfsFiles(page, FOLDER);
+    expect(files).toHaveLength(1);
+    const json = await readStored(page, FOLDER, files[0]);
+    expect(json["00080016"].Value[0]).toBe("1.2.840.10008.5.1.4.1.1.88.59");
+
+    await page.locator("#sidebar-tab-series").click(); // the sidebar keeps its tab over a reload; the helper waits for a thumbnail
+    await reload(page);
+    await startOnOpfs(page, FOLDER);
+    await openFindings(page);
+    await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(1);
+    await expect(page.locator("#key-images-strip .kis-tile .kis-mark")).toHaveText("\u2713");
+    await expect(page.locator("#key-images-strip .kis-tile.is-stored")).toHaveCount(1);
+    await expect(badge(page)).toHaveText("");
+    expect(await page.evaluate(() => KeyImages.title().value)).toBe("113000");
+  });
+
+  test("removing the last key image saves a tombstone: nothing comes back", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await page.keyboard.press("k");
+    await saveButton(page).click();
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await openFindings(page);
+    await page.locator("#key-images-strip .kis-tile").hover();
+    await page.locator("#key-images-strip .kis-remove").click();
+    await expect(badge(page)).toHaveText("1");
+    await saveButton(page).click();
+    await expect.poll(() => opfsFiles(page, FOLDER).then((f) => f.length)).toBe(2);
+    await expect(badge(page)).toHaveText("");
+
+    await page.locator("#sidebar-tab-series").click();
+    await reload(page);
+    await startOnOpfs(page, FOLDER);
+    await openFindings(page);
+    await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(0);
+    await expect(badge(page)).toHaveText("");
+  });
+
+  test("a sink without kos keeps key images hidden", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER, { sink: "fails" });
+    expect(await page.evaluate(() => KeyImages.isActive())).toBe(false);
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await page.keyboard.press("k");
+    await expect(page.locator(".hud-key")).toHaveCount(0);
+  });
+  test("an unsaved key image survives a reload as a draft", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await page.keyboard.press("k");
+    await expect(badge(page)).toHaveText("1");
+    await page.evaluate(() => DVStudySave.flushDraft());
+    await reload(page);
+    await startOnOpfs(page, FOLDER);
+    await openFindings(page);
+    await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(1);
+    await expect(page.locator("#key-images-strip .kis-tile.is-stored")).toHaveCount(0);
+    await expect(badge(page)).toHaveText("1");
+    expect(await opfsFiles(page, FOLDER)).toEqual([]);
+  });
+});
+
+test.describe("write path: save image as DICOM", () => {
+  const thumbs = (page) => page.locator(".thumb-item");
+  const savedImages = (page) => page.locator(".thumb-item", { hasText: "Saved Images" });
+  const dicomButton = (page) => page.locator("#btn-save-image-dicom");
+
+  test("the viewport saves as a Secondary Capture series that renders and survives a reopen", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await expect(dicomButton(page)).toBeVisible();
+    await expect(dicomButton(page)).toHaveAttribute("aria-disabled", "false");
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await expect(savedImages(page)).toHaveCount(0);
+
+    // The PNG button is untouched: it still downloads a PNG.
+    const png = page.waitForEvent("download");
+    await page.locator("#btn-save-image").click();
+    expect((await png).suggestedFilename()).toMatch(/\.png$/);
+
+    await dicomButton(page).click();
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await expect(dicomButton(page)).toHaveAttribute("aria-disabled", "false");
+    await expect(savedImages(page)).toHaveCount(1);
+    const files = await opfsFiles(page, FOLDER);
+    expect(files).toHaveLength(1);
+    const json = await readStored(page, FOLDER, files[0]);
+    expect(json["00080016"].Value[0]).toBe("1.2.840.10008.5.1.4.1.1.7");
+    expect(json["00280002"].Value[0]).toBe(3);
+    expect(json["00080064"].Value[0]).toBe("WSD");
+    expect(json["00280030"]).toBeUndefined(); // no PixelSpacing: these are screen pixels
+    expect(json["00082112"].Value).toHaveLength(1);
+    await expect.poll(() => savedImages(page).locator(".series-thumb-media img").first().evaluate((img) => img.complete && img.naturalWidth > 0)).toBe(true); // the thumbnail renders
+    await savedImages(page).first().click();
+    await expect(page.locator(".viewer-image:visible, .viewer-gpu-canvas:visible").first()).toBeVisible();
+
+    await reload(page);
+    await startOnOpfs(page, FOLDER);
+    await expect(savedImages(page)).toHaveCount(1);
+    expect(await thumbs(page).count()).toBeGreaterThan(1);
+  });
+
+  test("a save session that starts after the toolbar painted shows the button then", async ({ page, consoleErrors }) => {
+    // DVStudySave.init is held back until the test releases it, so the viewport paints its toolbar with no session.
+    await page.addInitScript(() => {
+      let real = null;
+      let held = null;
+      window.__activateSave = () => (held ? real.init(held) : false);
+      Object.defineProperty(window, "DVStudySave", {
+        configurable: true,
+        get: () => real,
+        set: (value) => {
+          real = value;
+          const init = value.init;
+          value.init = (args) => {
+            held = args;
+            window.__activateSave = () => init(held);
+            return true;
+          };
+        },
+      });
+    });
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await expect(page.locator("#btn-save-image")).toBeVisible();
+    expect(await page.evaluate(() => DVStudySave.isActive())).toBe(false);
+    await expect(dicomButton(page)).toBeHidden();
+    // The toolbar does not paint again: the session's own refresh has to show the button.
+    await page.evaluate(() => {
+      for (const c of viewportGrid.controllers) c._showSaveImageDicom = () => {}; // eslint-disable-line no-undef
+    });
+    expect(await page.evaluate(() => window.__activateSave())).toBe(true);
+    await expect(dicomButton(page)).toBeVisible();
+    await expect(dicomButton(page)).toHaveAttribute("aria-disabled", "false");
+  });
+
+  test("the buttons are aria-disabled while it saves, and a second click does nothing", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    const during = await page.evaluate(() => {
+      const button = document.getElementById("btn-save-image-dicom");
+      button.click();
+      button.click(); // a second click while the first runs
+      return { saving: DVStudySave.state().saving, aria: button.getAttribute("aria-disabled") };
+    });
+    expect(during).toEqual({ saving: true, aria: "true" });
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await expect(dicomButton(page)).toHaveAttribute("aria-disabled", "false");
+    expect(await opfsFiles(page, FOLDER)).toHaveLength(1);
+  });
+
+  test("a sink without sc keeps the button hidden", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER, { sink: "fails" });
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await expect(page.locator("#btn-save-image")).toBeVisible();
+    await expect(dicomButton(page)).toBeHidden();
+    // A narrow toolbar: the hidden button takes no slot in the More menu.
+    await page.setViewportSize({ width: 700, height: 800 });
+    await expect(page.locator("#btn-save-image-dicom[data-tb-over]")).toHaveCount(0);
+  });
+
+  test("a narrow toolbar moves the button into the More menu when the sink has sc", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await page.setViewportSize({ width: 700, height: 800 });
+    await startOnOpfs(page, FOLDER);
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await expect(dicomButton(page)).toHaveAttribute("data-tb-over", "");
+    await page.locator("#btn-toolbar-more").click();
+    await expect(dicomButton(page)).toBeVisible();
+  });
+});
+
+test.describe("write path: report", () => {
+  const srThumbs = (page) => page.locator(".thumb-item", { has: page.locator(".thumb-modality", { hasText: /^SR$/ }) });
+  const reportTab = (page) => page.locator("#sidebar-tab-report");
+
+  test("report saves as SR and re-opens in the tab", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await addLength(page);
+    await expect(badge(page)).toHaveText("1");
+    await expect(reportTab(page)).toBeVisible();
+    await reportTab(page).click();
+    await expect(page.locator("#sidebar-pane-report")).toBeVisible();
+    await expect(page.locator("#dv-report-measurements input[type=checkbox]")).toHaveCount(1);
+    await expect(page.locator("#dv-report-measurements input[type=checkbox]")).toBeChecked(); // own: ticked
+    await page.locator("#dv-report-findings").fill("Two nodules.\n\nNo effusion.");
+    await page.locator("#dv-report-impression").fill("Stable.");
+    await expect(page.locator("#dv-report-state")).toHaveText("Unsaved changes");
+    await expect(badge(page)).toHaveText("2");
+    await expect(srThumbs(page)).toHaveCount(0);
+
+    await page.locator("#dv-report-save").click();
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await expect(page.locator("#dv-report-state")).toHaveText(/^Saved \d\d:\d\d by Ana$/);
+    await expect(badge(page)).toHaveText("1"); // the length is still unsaved: only the report was saved
+    await expect(srThumbs(page)).toHaveCount(1);
+    const files = await opfsFiles(page, FOLDER);
+    expect(files).toHaveLength(1); // no GSPS
+    const json = await readStored(page, FOLDER, files[0]);
+    expect(json["00080016"].Value[0]).toBe("1.2.840.10008.5.1.4.1.1.88.33");
+
+    // The viewer's SR display shows it. (The Series tab also holds the thumbnail the helper waits for after the reload.)
+    await page.locator("#sidebar-tab-series").click();
+    await srThumbs(page).first().click();
+    await expect(page.locator(".viewer-sr:visible").first()).toContainText("No effusion.");
+
+    await reload(page);
+    await startOnOpfs(page, FOLDER);
+    await reportTab(page).click();
+    await expect(page.locator("#dv-report-findings")).toHaveValue("Two nodules.\n\nNo effusion.");
+    await expect(page.locator("#dv-report-impression")).toHaveValue("Stable.");
+    await expect(page.locator("#dv-report-state")).toHaveText(/^Saved \d\d:\d\d by Ana$/);
+    await expect(srThumbs(page)).toHaveCount(1);
+  });
+
+  test("report with PDF: Also save a PDF adds a Report PDF series that pdf.js draws", async ({ page, consoleErrors }) => {
+    const pdfThumbs = (page) => page.locator(".thumb-item", { hasText: "Report PDF" });
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await addLength(page);
+    await reportTab(page).click();
+    await expect(page.locator("#dv-report-pdf")).toBeVisible();
+    await expect(page.locator("#dv-report-pdf")).not.toBeChecked();
+    await page.locator("#dv-report-findings").fill("Two nodules, M\u00fcller \u5c71\u7530.\n\nNo effusion.");
+    await page.locator("#dv-report-impression").fill("Stable.");
+    await page.locator("#dv-report-pdf").check();
+    await page.locator("#dv-report-save").click();
+    await expect(page.locator("#status-text")).toContainText("Saved 2 objects");
+    await expect(page.locator("#dv-report-state")).toHaveText(/^Saved \d\d:\d\d by Ana$/);
+    const files = await opfsFiles(page, FOLDER);
+    expect(files).toHaveLength(2);
+    const classes = [];
+    for (const f of files) classes.push((await readStored(page, FOLDER, f))["00080016"].Value[0]);
+    expect(classes.sort()).toEqual(["1.2.840.10008.5.1.4.1.1.104.1", "1.2.840.10008.5.1.4.1.1.88.33"]);
+    expect(await dirtyTotal(page)).toBe(1); // the length alone
+
+    await page.locator("#sidebar-tab-series").click();
+    await expect(pdfThumbs(page)).toHaveCount(1);
+    await pdfThumbs(page).first().click();
+    await expect(page.locator(".viewer-pdf .viewer-pdf-page canvas").first()).toBeVisible({ timeout: 30000 });
+    await expect(page.locator(".viewer-pdf-failed")).toHaveCount(0);
+    if (process.env.DV_UITEST_SHOT) await page.locator(".viewer-pdf:visible").first().screenshot({ path: process.env.DV_UITEST_SHOT });
+
+    // A later report saved without the PDF hides the old PDF (the file stays).
+    await reportTab(page).click();
+    await page.locator("#dv-report-pdf").uncheck();
+    await page.locator("#dv-report-impression").fill("Stable, unchanged.");
+    await page.locator("#dv-report-save").click();
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    expect(await opfsFiles(page, FOLDER)).toHaveLength(3);
+    await page.locator("#sidebar-tab-series").click();
+    await expect(pdfThumbs(page)).toHaveCount(0);
+    await expect(srThumbs(page)).toHaveCount(1);
+  });
+
+  test("a sink without sr keeps the Report tab hidden", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER, { sink: "fails" });
+    await expect(page.locator("#dv-btn-save")).toBeVisible();
+    await expect(reportTab(page)).toBeHidden();
+    expect(await page.evaluate(() => DVFindingsPanel.normalizeTab("report"))).toBe("series");
+    // The arrow keys skip the tab that isn't there.
+    await page.locator("#sidebar-tab-series").click();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.locator("#sidebar-tab-findings")).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.locator("#sidebar-tab-series")).toBeFocused();
+    await page.keyboard.press("ArrowLeft");
+    await expect(page.locator("#sidebar-tab-findings")).toBeFocused();
+    await expect(page.locator("#sidebar-pane-findings")).toBeVisible();
+  });
+
+  test("the arrow keys go over Series, Findings and Report, and wrap", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await expect(reportTab(page)).toBeVisible();
+    await page.locator("#sidebar-tab-series").click();
+    for (const [key, id] of [["ArrowRight", "findings"], ["ArrowRight", "report"], ["ArrowRight", "series"], ["ArrowLeft", "report"]]) {
+      await page.keyboard.press(key);
+      await expect(page.locator(`#sidebar-tab-${id}`)).toBeFocused();
+      await expect(page.locator(`#sidebar-tab-${id}`)).toHaveAttribute("aria-selected", "true");
+      await expect(page.locator(`#sidebar-pane-${id}`)).toBeVisible();
+    }
+    await page.locator("#sidebar-tab-series").click(); // leave the Series tab remembered
+  });
+});
+
+// Files picked without a folder open through a FileListProvider with no handle, so the page's sink is a DownloadSink: Save
+// downloads a zip, and the zip re-opens together with the source files (the FileListProvider reads an archive among the picks).
+test.describe("write path: DownloadSink", () => {
+  const koThumbs = (page) => page.locator(".thumb-item .thumb-modality", { hasText: /^KO$/ });
+  const sourceFiles = () => {
+    const out = [];
+    const walk = (dir) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (e.isDirectory()) walk(path.join(dir, e.name));
+        else out.push(path.join(dir, e.name));
+      }
+    };
+    walk(path.join(tmp, FOLDER));
+    return out;
+  };
+  // The entry names of a zip: the end-of-central-directory record, then the central directory walked entry by entry.
+  function zipEntryNames(buf) {
+    let eocd = -1;
+    for (let i = buf.length - 22; i >= 0; i -= 1) {
+      if (buf.readUInt32LE(i) === 0x06054b50) {
+        eocd = i;
+        break;
+      }
+    }
+    expect(eocd).toBeGreaterThanOrEqual(0);
+    const count = buf.readUInt16LE(eocd + 10);
+    let at = buf.readUInt32LE(eocd + 16);
+    const out = [];
+    for (let n = 0; n < count; n += 1) {
+      expect(buf.readUInt32LE(at)).toBe(0x02014b50);
+      const nameLen = buf.readUInt16LE(at + 28);
+      const extraLen = buf.readUInt16LE(at + 30);
+      const commentLen = buf.readUInt16LE(at + 32);
+      out.push(buf.toString("utf8", at + 46, at + 46 + nameLen));
+      at += 46 + nameLen + extraLen + commentLen;
+    }
+    return out;
+  }
+  async function openPicked(page, files) {
+    await page.goto(`${WEB()}/${process.env.DV_UITEST_PAGE}`);
+    await page.locator("#local-input-files").setInputFiles(files);
+    await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
+    await expect(page.locator(".thumb-item").first()).toBeVisible({ timeout: 30000 });
+  }
+  const markKeyImage = async (page) => {
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await page.keyboard.press("k");
+  };
+
+  test("Save as DICOM through the DownloadSink downloads the one object and shows the note", async ({ page, consoleErrors }) => {
+    consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|video \(1\.2\.840\.10008\.1\.2\.4\.100\)/);
+    await page.addInitScript(() => window.localStorage.setItem("dv-identity-name", "Ana"));
+    await openPicked(page, sourceFiles());
+    expect(await page.evaluate(() => DcmnormViewer.sink().kind)).toBe("download");
+    await expect(page.locator("#btn-save-image-dicom")).toBeVisible();
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    const downloading = page.waitForEvent("download");
+    await page.locator("#btn-save-image-dicom").click();
+    // One object is a plain .dcm named by its SOP Instance UID (several would be a zip).
+    expect((await downloading).suggestedFilename()).toMatch(/^[0-9.]+\.dcm$/);
+    await expect(page.locator("#status-text")).toContainText("Downloaded 1 object");
+    await expect(page.locator("#dv-save-note")).toContainText("Downloaded");
+    await expect(page.locator(".thumb-item", { hasText: "Saved Images" })).toHaveCount(1);
+  });
+
+  test("files picked without a folder save as a download and re-open together", async ({ page, consoleErrors }) => {
+    consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|video \(1\.2\.840\.10008\.1\.2\.4\.100\)/);
+    await page.addInitScript(() => window.localStorage.setItem("dv-identity-name", "Ana"));
+    const files = sourceFiles();
+    await openPicked(page, files);
+    expect(await page.evaluate(() => DcmnormViewer.sink().kind)).toBe("download");
+
+    const prBefore = await prThumbs(page).count();
+    const koBefore = await koThumbs(page).count();
+    await addLength(page);
+    await markKeyImage(page);
+    await expect(badge(page)).toHaveText("2");
+    const downloading = page.waitForEvent("download");
+    await saveButton(page).click();
+    const download = await downloading;
+    expect(download.suggestedFilename()).toMatch(/^dcmnorm-viewer-\d{8}-\d{6}\.zip$/); // download name is safe
+    const zipPath = path.join(tmp, "saved.zip");
+    await download.saveAs(zipPath);
+    const names = zipEntryNames(fs.readFileSync(zipPath));
+    expect(names).toHaveLength(2);
+    for (const name of names) expect(name).toMatch(/^dcmnorm-viewer\/[0-9.]+\/[0-9.]+\.dcm$/);
+
+    await expect(page.locator("#status-text")).toContainText("Downloaded 2 objects");
+    await expect(prThumbs(page)).toHaveCount(prBefore + 1); // without a reload
+    await expect(koThumbs(page)).toHaveCount(koBefore + 1);
+    expect(await page.evaluate(() => DVStudySave.state().downloaded)).toBe(true);
+    await expect(page.locator("#dv-save-note")).toContainText("Downloaded");
+    await expect(page.locator("#dv-save-note")).toContainText("add the files to the study folder");
+    await page.evaluate(() => DVStudySave.flushDraft());
+
+    // Re-opened without the zip: the draft was kept, so the work is still unsaved.
+    await openPicked(page, files);
+    await expect(badge(page)).not.toHaveText("");
+    expect(Number(await badge(page).textContent())).toBeGreaterThan(0);
+    await expect(page.locator("#dv-save-note")).toBeVisible();
+    await page.evaluate(() => DVStudySave.flushDraft());
+
+    // Re-opened with the zip among the picks: the downloaded objects are part of the study and the draft clears.
+    await openPicked(page, [...files, zipPath]);
+    await openFindings(page);
+    const rows = page.locator("#findings-measurements .fm-row");
+    await expect(rows).toHaveCount(1);
+    await expect(rows.locator("button.fm-del")).toHaveCount(1); // own: editable
+    await expect(page.locator("#findings-measurements .fm-owner")).toHaveCount(0);
+    await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(1);
+    await expect(page.locator("#key-images-strip .kis-tile.is-stored")).toHaveCount(1);
+    await expect(badge(page)).toHaveText("");
+    expect(await dirtyTotal(page)).toBe(0);
+    expect(await page.evaluate(() => DVStudySave.state().downloaded)).toBe(false);
+    await expect(page.locator("#dv-save-note")).toBeHidden();
+  });
+});

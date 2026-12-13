@@ -55,3 +55,282 @@ test("an api passed to PaneRegistration offers it", () => {
   const api = frCreateMemoryRegistrationStore();
   assert.ok(menuIds(new PaneRegistration(link(), { api })).includes("save"));
 });
+
+// ---- through the session's sink (DcmnormViewer.sink() with "reg"): the page's memory store writes the REG ----------
+
+const FR = require("../src/viewer/frame-registry.js");
+globalThis.DVPrivateTags = require("../src/viewer/private-tags.js");
+globalThis.supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
+
+const CT = "1.2.840.10008.5.1.4.1.1.2";
+const STUDY = "2.25.3001";
+const FIXED_FOR = "2.25.111";
+const MOVING_FOR = "2.25.222";
+const PAIR = FR.frPairKey(MOVING_FOR, FIXED_FOR);
+
+// The globals the controller uses in the page (frame-registry.js, the series helpers), for the duration of `fn`.
+// `who.user` is the save controller's current user (change it to switch names).
+async function withPage({ sink, user = "ana", storeRegistration, state, who = { user } } = {}, fn) {
+  const saved = {};
+  const globals = {
+    ...FR,
+    getSeriesImageInstances: (series) => series.instances,
+    plgText: (v) => (Array.isArray(v) ? String(v[0]) : v == null ? "" : String(v)),
+    DVStudySave: { storeRegistration, user: () => who.user, state: state || (() => ({ status: "", statusSeq: 0 })) },
+    window: { DcmnormViewer: { can: () => false, plugins: () => ({}), sink: () => sink } },
+  };
+  for (const [k, v] of Object.entries(globals)) {
+    saved[k] = Object.prototype.hasOwnProperty.call(globalThis, k) ? globalThis[k] : undefined;
+    globalThis[k] = v;
+  }
+  try {
+    return await fn();
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete globalThis[k];
+      else globalThis[k] = v;
+    }
+  }
+}
+
+const sinkOf = (kind, caps = ["reg"]) => ({ kind, capabilities: new Set(caps), store: async () => ({ stored: [], failed: [] }) });
+
+function paneOf(key, series, sop) {
+  return {
+    key,
+    descriptor: { studyInstanceUID: STUDY, seriesInstanceUID: series },
+    basis: { mode: "mpr", origin: [0, 0, 0], normal: [0, 0, 1], rowDir: [1, 0, 0], colDir: [0, 1, 0] },
+    controller: {
+      selectedSeries: { instances: [{ seriesInstanceUID: series, sopInstanceUID: sop }] },
+      findInstanceMetadataBySop: () => ({ SOPClassUID: CT }),
+    },
+  };
+}
+
+// A PaneRegistration over two panes of one study in two frames (moving and fixed: the reading pane).
+function rig(metadata = { series: [] }) {
+  const registry = new FR.FrameRegistry();
+  const entry = { metadata };
+  const link = { enabled: true, registry, grid: { studyStore: { getEntry: () => entry }, controllers: [] }, refreshOverlays() {} };
+  const registration = new PaneRegistration(link);
+  const moving = paneOf(MOVING_FOR, "2.25.6001", "2.25.6001001");
+  const fixed = paneOf(FIXED_FOR, "2.25.5001", "2.25.5001001");
+  const status = [];
+  Object.assign(registration, {
+    _panes: () => [moving, fixed],
+    _pane: (c) => [moving, fixed].find((p) => p.controller === c) || null,
+    _volumetric: () => true,
+    _pairFor: (c) => (c === moving.controller ? { moving, fixed, pairKey: PAIR } : null),
+    _readingPane: () => fixed,
+    _bestPaneOfFrame: (panes, key) => [moving, fixed].find((p) => p.key === key) || null,
+    _renderAll() {},
+    setStatus: (text) => status.push(text),
+  });
+  registration.frames.set(MOVING_FOR, { studyUid: STUDY, seriesUid: "2.25.6001", forUid: MOVING_FOR });
+  registration.frames.set(FIXED_FOR, { studyUid: STUDY, seriesUid: "2.25.5001", forUid: FIXED_FOR });
+  const save = () => registration.menuState(moving.controller).items.find((i) => i.id === "save");
+  return { registration, registry, entry, moving, fixed, status, save };
+}
+
+const matrixText = (dx) => `1\\0\\0\\${dx}\\0\\1\\0\\0\\0\\0\\1\\0\\0\\0\\0\\1`;
+// A REG instance as the study's flat metadata has it, with the viewer's marker.
+function regInstance(sop, { user = "ana", dx = 5, supersedes = [], savedAt = "2026-12-12T10:00:00.000Z" } = {}) {
+  return {
+    SOPClassUID: FR.FR_REG_SOP_CLASS,
+    SOPInstanceUID: sop,
+    SeriesInstanceUID: "2.25.9908",
+    FrameOfReferenceUID: FIXED_FOR,
+    RegistrationSequence: [
+      { FrameOfReferenceUID: FIXED_FOR, MatrixRegistrationSequence: [{ MatrixSequence: [{ FrameOfReferenceTransformationMatrix: matrixText(0), FrameOfReferenceTransformationMatrixType: "RIGID" }] }] },
+      { FrameOfReferenceUID: MOVING_FOR, MatrixRegistrationSequence: [{ MatrixSequence: [{ FrameOfReferenceTransformationMatrix: matrixText(dx), FrameOfReferenceTransformationMatrixType: "RIGID" }] }] },
+    ],
+    "00990020": { vr: "LO", Value: "DCMNORM VIEWER" },
+    "00992011": { vr: "UT", Value: JSON.stringify({ v: 1, user, set: `reg:${MOVING_FOR}|${FIXED_FOR}`, supersedes, savedAt }) },
+  };
+}
+const studyWith = (...regs) => ({ series: [{ SeriesInstanceUID: "2.25.9908", instances: regs }] });
+
+test("the page store saves through a sink with reg: offered, and storeReg receives the record looked up by id", async () => {
+  const calls = [];
+  await withPage({ sink: sinkOf("directory"), storeRegistration: async (record, instances) => { calls.push({ record, instances }); return true; } }, async () => {
+    const { registration, registry, moving, status, save } = rig();
+    assert.equal(registration.canStoreToStudy, true);
+    registry.setEdge({ moving: MOVING_FOR, fixed: FIXED_FOR, matrix: FR.frTranslation([3, 0, 0]), source: "manual" });
+    assert.equal(save().disabled, false);
+    const res = await registration.saveToStudy(moving.controller);
+    assert.equal(res.status, 200);
+    assert.equal(calls.length, 1);
+    const stored = registration.records.get(PAIR);
+    assert.equal(calls[0].record, stored, "the store's own record of that id");
+    assert.equal(calls[0].record.moving.forUid, MOVING_FOR);
+    assert.deepEqual(calls[0].instances.fixedInstances, [{ sopClassUid: CT, sopInstanceUid: "2.25.5001001" }]);
+    assert.deepEqual(calls[0].instances.movingInstances, [{ sopClassUid: CT, sopInstanceUid: "2.25.6001001" }]);
+    assert.match(status[status.length - 1], /saved to the study's folder/);
+  });
+});
+
+test("no sink, or a sink without reg: not offered; the memory store's answers", async () => {
+  await withPage({ sink: null }, async () => {
+    assert.equal(rig().registration.canStoreToStudy, false);
+    assert.ok(!menuIds(new PaneRegistration(link())).includes("save"));
+  });
+  await withPage({ sink: sinkOf("directory", ["gsps", "sc"]) }, async () => {
+    assert.ok(!menuIds(new PaneRegistration(link())).includes("save"));
+  });
+  // The memory store: 404 without storeReg; 422 for an unknown id or a side without a frame of reference; 500 on failure.
+  const record = (forUid) => ({ fixed: { studyUid: STUDY, seriesUid: "2.25.5001", forUid: FIXED_FOR }, moving: { studyUid: STUDY, seriesUid: "2.25.6001", forUid }, matrix: FR.frIdentity() });
+  assert.equal((await frCreateMemoryRegistrationStore().store("local-reg-1", {})).status, 404);
+  let answer = true;
+  const store = frCreateMemoryRegistrationStore({ storeReg: async () => { if (answer instanceof Error) throw answer; return answer; } });
+  const saved = (await store.save(record(MOVING_FOR))).body;
+  const noFor = (await store.save(record("series:2.25.6002"))).body;
+  assert.equal((await store.store("nope", {})).status, 422);
+  assert.equal((await store.store(noFor.id, {})).status, 422);
+  assert.deepEqual(await store.store(saved.id, {}), { status: 200, body: saved });
+  answer = false;
+  assert.equal((await store.store(saved.id, {})).status, 500);
+  answer = new Error("disk full");
+  assert.equal((await store.store(saved.id, {})).status, 500);
+});
+
+test("a superseded REG is not an edge", async () => {
+  await withPage({ sink: sinkOf("directory"), user: "bob" }, async () => {
+    // The newer one first: read in order, the superseded one would otherwise replace it.
+    const { registration, registry } = rig(studyWith(regInstance("2.25.72", { dx: 9, supersedes: ["2.25.71"], savedAt: "2026-12-12T11:00:00.000Z" }), regInstance("2.25.71", { dx: 5 })));
+    registration._readDicomRegistrations(registration._panes());
+    const found = registry.getEdge(MOVING_FOR, FIXED_FOR);
+    assert.equal(found.edge.source, "dicom-reg");
+    assert.equal(found.edge.meta.sopInstanceUid, "2.25.72");
+    assert.equal(found.matrix[3], 9);
+  });
+});
+
+test("own REG then edit: Save is off while it is shown, on after an edit, and a re-read does not replace the edit", async () => {
+  const calls = [];
+  let rigged;
+  const storeRegistration = async (record) => {
+    calls.push(record);
+    // The save controller stores the new REG (superseding the first) and the study's metadata is reloaded.
+    rigged.entry.metadata = studyWith(regInstance("2.25.71", { dx: 5 }), regInstance("2.25.72", { dx: record.matrix[3], supersedes: ["2.25.71"], savedAt: "2026-12-12T11:00:00.000Z" }));
+    return true;
+  };
+  await withPage({ sink: sinkOf("directory"), storeRegistration }, async () => {
+    rigged = rig(studyWith(regInstance("2.25.71", { dx: 5 })));
+    const { registration, registry, moving, entry, save } = rigged;
+    registration._readDicomRegistrations(registration._panes());
+    let found = registry.getEdge(MOVING_FOR, FIXED_FOR);
+    assert.equal(found.edge.source, "dicom-reg");
+    assert.equal(registration._isOwn(found.edge), true);
+    assert.equal(save().disabled, true, "the saved REG shown unchanged");
+    assert.equal(save().label, "Registration saved to study");
+    assert.match(registration.hudFor(moving.controller, registration._panes()).text, /saved REG/);
+    // Adjust + Enter on the pair.
+    registration.startAdjust(moving.controller);
+    registration._adjustMatrix((m) => FR.frMultiply(FR.frTranslation([2, 0, 0]), m)); // the arrow keys move it 2 mm
+    await registration.commitAdjust();
+    found = registry.getEdge(MOVING_FOR, FIXED_FOR);
+    assert.equal(found.edge.source, "manual");
+    assert.equal(save().disabled, false, "an edit enables Save again");
+    // The study's metadata reloaded (another object saved) with the first REG: the edit stays.
+    entry.metadata = studyWith(regInstance("2.25.71", { dx: 5 }));
+    registration._readDicomRegistrations(registration._panes());
+    assert.equal(registry.getEdge(MOVING_FOR, FIXED_FOR).edge.source, "manual");
+    // Save: the new REG is read back as the pair's own saved REG.
+    const res = await registration.saveToStudy(moving.controller);
+    assert.equal(res.status, 200);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].matrix[3], 7);
+    found = registry.getEdge(MOVING_FOR, FIXED_FOR);
+    assert.equal(found.edge.source, "dicom-reg");
+    assert.equal(found.edge.meta.sopInstanceUid, "2.25.72");
+    assert.equal(save().disabled, true);
+  });
+});
+
+test("another user's REG is not own, and still ranks as dicom-reg over an edit", async () => {
+  await withPage({ sink: sinkOf("directory") }, async () => {
+    const { registration, registry, entry, save } = rig({ series: [] });
+    registry.setEdge({ moving: MOVING_FOR, fixed: FIXED_FOR, matrix: FR.frTranslation([1, 0, 0]), source: "manual" });
+    entry.metadata = studyWith(regInstance("2.25.81", { user: "bob", dx: 4 }));
+    registration._readDicomRegistrations(registration._panes());
+    const found = registry.getEdge(MOVING_FOR, FIXED_FOR);
+    assert.equal(found.edge.source, "dicom-reg");
+    assert.equal(registration._isOwn(found.edge), false);
+    assert.equal(save().label, "Save registration to study");
+    assert.equal(save().disabled, true);
+  });
+});
+
+test("status copy by sink kind", async () => {
+  for (const [kind, re] of [["directory", /saved to the study's folder/], ["download", /downloaded/]]) {
+    await withPage({ sink: sinkOf(kind), storeRegistration: async () => true }, async () => {
+      const { registration, registry, moving, status } = rig();
+      registry.setEdge({ moving: MOVING_FOR, fixed: FIXED_FOR, matrix: FR.frTranslation([3, 0, 0]), source: "manual" });
+      await registration.saveToStudy(moving.controller);
+      assert.match(status[status.length - 1], re);
+    });
+  }
+  // A failed store through the sink keeps the save controller's own message, set during this store (it names the failure).
+  const page = { status: "Saved 1 object", statusSeq: 4 };
+  const failing = async () => {
+    page.status = "1 failed (disk full)";
+    page.statusSeq += 1;
+    return false;
+  };
+  await withPage({ sink: sinkOf("directory"), storeRegistration: failing, state: () => ({ ...page }) }, async () => {
+    const { registration, registry, moving, status } = rig();
+    registry.setEdge({ moving: MOVING_FOR, fixed: FIXED_FOR, matrix: FR.frTranslation([3, 0, 0]), source: "manual" });
+    const res = await registration.saveToStudy(moving.controller);
+    assert.equal(res.status, 500);
+    assert.ok(!status.some((t) => /could not be saved to the study/.test(t)));
+  });
+  // Not stored and the save controller said nothing this time: an earlier "Saved 1 object" must not read as this save's.
+  await withPage({ sink: sinkOf("directory"), storeRegistration: async () => false, state: () => ({ status: "Saved 1 object", statusSeq: 7 }) }, async () => {
+    const { registration, registry, moving, status } = rig();
+    registry.setEdge({ moving: MOVING_FOR, fixed: FIXED_FOR, matrix: FR.frTranslation([3, 0, 0]), source: "manual" });
+    await registration.saveToStudy(moving.controller);
+    assert.match(status[status.length - 1], /could not be saved to the study/);
+  });
+});
+
+test("own follows the current name: after a name change the previous user's REG is not shown as saved, Reset is off", async () => {
+  const who = { user: "ana" };
+  await withPage({ sink: sinkOf("directory"), who }, async () => {
+    const { registration, registry, moving, save } = rig(studyWith(regInstance("2.25.71", { user: "ana" })));
+    registration._readDicomRegistrations(registration._panes());
+    const reset = () => registration.menuState(moving.controller).items.find((i) => i.id === "reset");
+    const edge = () => registry.getEdge(MOVING_FOR, FIXED_FOR).edge;
+    assert.equal(registration._isOwn(edge()), true);
+    assert.equal(save().label, "Registration saved to study");
+    assert.equal(reset().disabled, false);
+    who.user = "bob"; // Save menu > Change...
+    assert.equal(registration._isOwn(edge()), false);
+    assert.equal(save().label, "Save registration to study");
+    assert.equal(save().disabled, true);
+    assert.equal(reset().disabled, true);
+    assert.doesNotMatch(registration.hudFor(moving.controller, registration._panes()).text, /saved REG/);
+    who.user = "ana";
+    assert.equal(registration._isOwn(edge()), true);
+  });
+});
+
+test("close() removes the study-metadata listener", async () => {
+  const before = globalThis.document;
+  globalThis.document = new EventTarget();
+  try {
+    await withPage({ sink: sinkOf("directory") }, async () => {
+      const { registration } = rig();
+      let refreshed = 0;
+      registration.link.refreshOverlays = () => { refreshed += 1; };
+      const fire = () => globalThis.document.dispatchEvent(new Event("dv:study-metadata-changed"));
+      fire();
+      assert.equal(refreshed, 1);
+      registration.close();
+      fire();
+      assert.equal(refreshed, 1);
+    });
+  } finally {
+    if (before === undefined) delete globalThis.document;
+    else globalThis.document = before;
+  }
+});

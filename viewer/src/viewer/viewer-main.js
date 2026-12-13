@@ -7,19 +7,27 @@
 // study to open. A host opens its own StudySource through the same session: DcmnormViewer.start({ source }) (a
 // StudySource, or { kind, options } of a kind it registered with DVStudySource.register, study-source.js), so its plugins,
 // sink and branding apply; it does not call startViewer itself.
-// The client config is VIEWER_CLIENT_CONFIG (view only) unless the host sets its own; the priors are the source's other
-// studies of the open patient (source.studies()); the caches are memory only (src/viewer/lib/cache-manager.js). What a
-// source cannot do is off by its capabilities.
+// The client config is VIEWER_CLIENT_CONFIG (view only, plus key images when the session's sink can store a KOS) unless the
+// host sets its own; the priors are the source's other studies of the open patient (source.studies()); the caches are
+// memory only (src/viewer/lib/cache-manager.js). What a source cannot do is off by its capabilities.
 
 // The client config: view only (no write action needs a server here). A host may set clientConfig before startViewer.
 const VIEWER_CLIENT_CONFIG = Object.freeze({ Permissions: Object.freeze(["study.view"]), Local: true });
 let clientConfig = VIEWER_CLIENT_CONFIG;
+// The config the viewer runs with when the host set none: view only, plus key images when the session's sink can store a KOS.
+function viewerClientConfig(sink) {
+  const kos = !!(sink && sink.capabilities && typeof sink.capabilities.has === "function" && sink.capabilities.has("kos"));
+  return { ...VIEWER_CLIENT_CONFIG, Permissions: [...VIEWER_CLIENT_CONFIG.Permissions, ...(kos ? ["study.key_images"] : [])] };
+}
 // The study to open (set by whoever calls startViewer).
 let openStudyUid = "";
 
 // Every module reads through this StudySource (study-source.js), injected as `source`; features a source may not
-// have check studySourceCan(...) at their entry point. The host's feature plugins (spec section 5.4: protocolStore,
-// registrationStore, reporting, identity) gate the same way: DcmnormViewer.can(name) is whether the host gave one.
+// have check studySourceCan(...) at their entry point. The host's feature plugins (spec section 5.4) gate the same way:
+// DcmnormViewer.can(name) is whether the host gave one, and each has its consumer: protocolStore the hanging-protocol
+// store (below), registrationStore the registration save (registration-controller.js), reporting hides the Report tab
+// (report-tab.js), identity is who saves (identity.js DVIdentity.forSession). Saving itself goes through the session's
+// sink (DcmnormViewer.sink(), study-save.js); none hides every save action.
 let studySource = null;
 function studySourceCan(capability) {
   if (window.DcmnormViewer && window.DcmnormViewer.PLUGINS.includes(capability)) return window.DcmnormViewer.can(capability);
@@ -41,6 +49,15 @@ function setStatusText(message) {
 // a study opens without the instances the source couldn't read (a truncated or corrupt file); this says how many
 // are left out, so a missing image is never mistaken for a complete study.
 const unreadableByStudy = new Map();
+// A saved object joined a study (StudyStore.reloadStudyMetadata): that study's thumbnails only.
+document.addEventListener("dv:study-metadata-changed", (event) => {
+  if (!event.detail) return;
+  if (viewportGrid) viewportGrid.reindexStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
+  if (hangingController) hangingController.remapStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
+  if (surfaceManager) surfaceManager.remapStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
+  if (seriesPanel) seriesPanel.refreshStudy(event.detail.studyInstanceUID);
+});
+
 document.addEventListener("sb:study-unreadable", (event) => {
   const { studyInstanceUID, unreadable } = event.detail || {};
   if (!studyInstanceUID || !Array.isArray(unreadable)) return;
@@ -317,6 +334,31 @@ function initStudyTools() {
   } catch (error) {
     console.error("Error initializing the measurement save hook:", error);
   }
+  // Saving to the study (src/viewer/study-save.js): measurements as GSPS through the session's sink, drafts meanwhile.
+  // After the parts above; only with a sink (DcmnormViewer.sink(): none hides every save action).
+  try {
+    const sink = window.DcmnormViewer && typeof DcmnormViewer.sink === "function" ? DcmnormViewer.sink() : null;
+    if (window.DVStudySave && sink) {
+      DVStudySave.init({
+        studyUid: getStudyUid(),
+        studyStore,
+        grid: viewportGrid,
+        source: studySource,
+        sink,
+        identity: window.DVIdentity ? DVIdentity.forSession() : null,
+        setStatus: setStatusText,
+      });
+    }
+  } catch (error) {
+    console.error("Error initializing saving:", error);
+  }
+  // The sidebar's Report tab (src/viewer/report-tab.js): after saving; only when the sink can store an SR and the host
+  // has no reporting plugin.
+  try {
+    if (window.DVReportTab) DVReportTab.init({ studyUid: getStudyUid(), studyStore });
+  } catch (error) {
+    console.error("Error initializing the report tab:", error);
+  }
 }
 
 // The WasmSource: no connection; the status label says where the images come from.
@@ -331,6 +373,10 @@ function showLocalSourceStatus() {
 function startViewer(source, studyUid) {
   if (studyUid) openStudyUid = studyUid;
   studySource = source;
+  // A host-set clientConfig stays as it is; the default gets what the sink can store.
+  if (clientConfig === VIEWER_CLIENT_CONFIG) {
+    clientConfig = viewerClientConfig(window.DcmnormViewer && typeof DcmnormViewer.sink === "function" ? DcmnormViewer.sink() : null);
+  }
   studySource.on("status", (value) => setWsStatus(value));
   studySource.on("ping", () => updateWsStatusTooltip("connected"));
   studySource.on("ready", () => {
@@ -408,6 +454,8 @@ function startViewer(source, studyUid) {
     pageLeaving = true;
     window.removeEventListener("beforeunload", onLeaving, { capture: true });
     window.removeEventListener("pagehide", onLeaving);
+    if (window.DVReportTab) DVReportTab.close();
+    if (window.DVStudySave) DVStudySave.close();
     if (source && typeof source.close === "function") source.close();
     try {
       if (viewportGrid) viewportGrid.destroy();
@@ -416,3 +464,5 @@ function startViewer(source, studyUid) {
     }
   };
 }
+
+if (typeof module !== "undefined" && module.exports) module.exports = { VIEWER_CLIENT_CONFIG, viewerClientConfig };

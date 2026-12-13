@@ -385,7 +385,7 @@ test.describe("local viewer", () => {
     await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
 
     // Skipped: Save Image / Save Movie download a file.
-    const skip = new Set(["btn-save-image", "btn-save-movie"]);
+    const skip = new Set(["btn-save-image", "btn-save-image-dicom", "btn-save-movie"]);
     const handles = await page.locator("#patient-info-bar .patient-info-toolbar button").elementHandles();
     expect(handles.length).toBeGreaterThan(10);
     // The series/instance/frame steps last: they move the pane off the CT (to the video, the PDF), where MPR and W/L hide.
@@ -406,6 +406,31 @@ test.describe("local viewer", () => {
     await expect.poll(() => page.evaluate(() => viewportGrid.controllers.every((c) => !c.mprController || !c.mprController.buildingVolume)), { timeout: 60000 }).toBe(true);
     expectOnlySelf(requests);
   });
+  // The identity modal (src/viewer/identity.js): Esc is a cancel (the promise settles), a name + Enter resolves.
+  test("identity modal: Esc cancels, a name and Enter resolves", async ({ page, context }) => {
+    await openLocal(page, context);
+    await page.evaluate(() => {
+      localStorage.removeItem("dv-identity-name");
+      window.__ask = () => {
+        window.__outcome = "pending";
+        DVIdentity.ensure(DVIdentity.local(localStorage)).then((who) => (window.__outcome = who), (e) => (window.__outcome = e.name));
+      };
+      window.__ask();
+    });
+    await expect(page.locator("#dv-identity-modal")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect.poll(() => page.evaluate(() => window.__outcome)).toBe("AbortError");
+    await expect(page.locator("#dv-identity-modal")).toBeHidden();
+
+    await page.evaluate(() => window.__ask());
+    await expect(page.locator("#dv-identity-modal")).toBeVisible();
+    await page.locator("#dv-identity-name").fill("  Ana ");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => page.evaluate(() => window.__outcome)).toEqual({ name: "Ana", key: "ana" });
+    await expect(page.locator("#dv-identity-modal")).toBeHidden();
+    expect(await page.evaluate(() => localStorage.getItem("dv-identity-name"))).toBe("Ana");
+  });
+
   // Feature detection, not a UA check: a browser without WebGL 2 is told so on the start screen, with no console error.
   test("unsupported browser", async ({ page, context }) => {
     await page.addInitScript(() => {

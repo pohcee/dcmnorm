@@ -349,6 +349,7 @@ class ViewportGrid {
     // since it acts on a specific viewport rather than "whichever pane is active".
 
     $("#btn-save-image").on("click", () => dispatch((c) => c.downloadCurrentImage()));
+    $("#btn-save-image-dicom").on("click", () => dispatch((c) => DVStudySave.saveImage(c)));
     $("#btn-save-movie").on("click", () => dispatch((c) => c.downloadCurrentMovie()));
     $("#btn-multiframe-play").on("click", () => dispatch((c) => {
       if (!c.isImageSelectionActive()) return;
@@ -508,25 +509,12 @@ class ViewportGrid {
       c: "#btn-tool-crosshair",
     };
 
-    // Reading-bar hotkeys (only when the bar is active, i.e. opened from a reading session):
-    // Ctrl/Cmd+Enter = Mark final, Ctrl/Cmd+Shift+Enter = Mark preliminary, Ctrl/Cmd+] = Next
-    // study. Ctrl/Cmd chords, so they cannot collide with the plain tool/preset keys below. Not
-    // while typing in a field (a note's textarea) - the modal-open check lives in ReadingBar.
-    // Also from inside the report editor's text: Ctrl/Cmd+Enter there signs, as the bar's buttons do.
-    // Then the report editor's own viewer hotkeys (a host's global ViewerReporting; only with the built-in
-    // editor on): F9 dictation on/off, F7 insert a reference to the active pane, Ctrl/Cmd+Shift+I insert an image of
-    // it, R go to the report. Those not while typing anywhere: the editor handles the same keys itself while focused.
-    // Nor anywhere in the report's text area (`.sbre-doc`: a reference chip, a figure's tools), where a key is the
-    // reader's, not the viewer's.
+    // A host's report editor hotkeys (its global ViewerReporting): not while typing in a field.
     this._onReadingHotkeyKeyDown = (event) => {
       const target = event.target;
       const tag = target && target.tagName;
       const field = tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || !!(target && target.isContentEditable);
-      const inReport = !!(target && target.closest && target.closest(".sbre-doc"));
-      if (typeof ReadingBar !== "undefined" && ReadingBar.handleHotkey && (!field || (inReport && target.isContentEditable))) {
-        if (ReadingBar.handleHotkey(event)) return;
-      }
-      if (field || inReport || event.defaultPrevented) return;
+      if (field || event.defaultPrevented) return;
       if (typeof ViewerReporting !== "undefined" && ViewerReporting.handleHotkey) ViewerReporting.handleHotkey(event);
     };
 
@@ -535,7 +523,6 @@ class ViewportGrid {
       const target = event.target;
       const tag = target && target.tagName;
       if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || (target && target.isContentEditable)) return;
-      if (target && target.closest && target.closest(".sbre-doc")) return; // the report's text area
       // Adjusting or previewing a registration: Enter/Esc and the arrow keys are its own first.
       if (this.paneLink.registration && this.paneLink.registration.handleKey(event)) {
         event.preventDefault();
@@ -1061,6 +1048,36 @@ class ViewportGrid {
     }
   }
 
+  // A study's series list was rebuilt (StudyStore.reloadStudyMetadata keeps each unchanged series' object): the panes of
+  // that study follow their series to its new position, then the store's selection and the thumbnail highlights follow.
+  // seriesRemap: the store's old index -> new index (-1: gone). A pane's series and a fused overlay are held as objects
+  // (still valid: the store keeps each unchanged series' object); only the active presentation state's series is an index.
+  reindexStudySeries(studyUid, seriesRemap = null) {
+    // A pane being auto-filled holds its target's index while it loads, from the first pane's study (maybe no entry yet).
+    const primary = this.controllers.find((c) => c.studyEntry);
+    if (primary && primary.studyEntry.studyInstanceUID === studyUid && Array.isArray(seriesRemap)) {
+      this.controllers.forEach((controller) => {
+        if (!Number.isInteger(controller.autoFillSeriesIndex)) return;
+        const filling = seriesRemap[controller.autoFillSeriesIndex];
+        controller.autoFillSeriesIndex = Number.isInteger(filling) && filling >= 0 ? filling : null;
+      });
+    }
+    this.controllers.forEach((controller) => {
+      if (!controller.studyEntry || controller.studyEntry.studyInstanceUID !== studyUid) return;
+      if (controller.selectedSeries) {
+        const index = controller.studyEntry.seriesList.indexOf(controller.selectedSeries);
+        if (index >= 0) controller.seriesIndex = index;
+      }
+      const ps = controller.activePresentationStateSeriesIndex;
+      if (Number.isInteger(ps) && ps >= 0 && Array.isArray(seriesRemap)) {
+        const moved = seriesRemap[ps];
+        controller.activePresentationStateSeriesIndex = Number.isInteger(moved) && moved >= 0 ? moved : null;
+      }
+    });
+    this._recomputeStudyVisibility();
+    this._updateThumbnailHighlights();
+  }
+
   _updateThumbnailHighlights() {
     if (!this.seriesPanel) return;
     const list = this.controllers
@@ -1252,8 +1269,12 @@ class ViewportGrid {
 
   destroy() {
     this._destroyed = true;
+    if (this.paneLink && typeof this.paneLink.destroy === "function") this.paneLink.destroy();
     this.controllers.forEach((controller) => this._destroyController(controller));
     this.controllers = [];
     for (const surface of this.surfaces.values()) surface.controllers = [];
   }
 }
+
+// Node (test/add-objects.test.js); a no-op in the browser, where ViewportGrid is a plain global.
+if (typeof module !== "undefined" && module.exports) module.exports = { ViewportGrid };

@@ -19,31 +19,23 @@
 class ToolbarOverflow {
   // Lowest priority first. hide: only leaves the row (its value stays in a title) instead of going in the menu.
   // core: the tools a reader uses on every image; the name truncates before these leave.
-  // Never listed, so always on the row: name, ID, DOB, reading state, priority, SLA, Mark final / Sign, Next, Claim,
-  // Take over, Score.
+  // Never listed, so always on the row: name, ID, DOB.
   static ITEMS = [
     { selector: "#btn-nav-group" },
     { selector: "#btn-overlay-select" },
     { selector: "#btn-save-movie" },
+    { selector: "#btn-save-image-dicom" },
     { selector: "#btn-save-image" },
     { selector: '[data-meta="accession"]', hide: true },
     { selector: "#btn-transform-select" },
-    { selector: ".rb-pos", hide: true },
     { selector: '[data-meta="sex"]', hide: true },
     // The muted "Notes" with no notes yet: its word leaves, the icon stays (title + aria-label say it all).
     { selector: "#study-notes-btn.study-notes-empty .meta-value", hide: true },
-    { selector: ".rb-presence-text", hide: true },
-    // Another reader's claim: the action cannot be used, and the row says why.
-    { selector: '[data-rb="final"][disabled]', hide: true },
     { selector: "#btn-info-select" },
     { selector: "#multiframe-controls" },
     { selector: "#btn-tool-crosshair-group" },
     { selector: "#btn-mpr-select" },
     { selector: "#btn-link-select" },
-    { selector: '[data-rb="hold"]' },
-    { selector: '[data-rb="release"]' },
-    { selector: '[data-rb="skip"]' },
-    { selector: '[data-rb="prelim"]' },
     { selector: "#btn-tool-measure-group" },
     { selector: "#btn-tool-pan" },
     // Before a reader loses the core tools, the empty notes entry leaves the row too (it comes back with the room, and
@@ -54,7 +46,7 @@ class ToolbarOverflow {
     { selector: "#btn-layout-select", core: true },
     { selector: "#btn-tool-mode-group", core: true },
   ];
-  // Below this width of the bar the patient details get their own row, outside reading mode (no session, body.rb-session).
+  // Below this width of the bar the patient details get their own row.
   static WRAP_BELOW = 900;
   // The patient name truncates to this (its title holds the full value), once only the core tools are left to move:
   // enough of a name to recognise it, and a reader keeps the tools.
@@ -180,7 +172,7 @@ class ToolbarOverflow {
 
   // What the row needs: with the patient details on their own row (wrap), everything but them.
   _rowWidth(tools, wrap) {
-    const items = [wrap ? null : this.root.querySelector("#patient-info-meta"), this.root.querySelector(".rb-info"), tools, this.root.querySelector(".rb-actions")];
+    const items = [wrap ? null : this.root.querySelector("#patient-info-meta"), tools];
     const widths = items.map((el) => (el ? el.offsetWidth : 0)).filter((width) => width > 0);
     const gap = parseFloat(this.win.getComputedStyle(this.root).columnGap) || 0;
     return widths.reduce((sum, width) => sum + width, 0) + gap * Math.max(0, widths.length - 1);
@@ -198,8 +190,7 @@ class ToolbarOverflow {
       el.removeAttribute("data-tb-hide");
       el.removeAttribute("data-tb-slot");
     });
-    const reading = this.doc.body.classList.contains("rb-session");
-    const wrap = !reading && root.clientWidth < ToolbarOverflow.WRAP_BELOW;
+    const wrap = root.clientWidth < ToolbarOverflow.WRAP_BELOW;
     root.toggleAttribute("data-tb-wrap", wrap);
     root.setAttribute("data-tb-measure", ""); // natural widths: the name does not shrink while this looks for room
     this.more.hidden = true;

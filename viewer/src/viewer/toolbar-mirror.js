@@ -25,8 +25,8 @@
  *    never on the main grid.
  *  - Before a control acts, onBeforeAction (SurfaceManager) makes a pane of this surface the active pane when
  *    the active pane is on another window: a toolbar on screen 2 acts on what screen 2 shows.
- *  - Not mirrored: the reading bar (#reading-bar, the primary's alone): an empty, hidden placeholder keeps the
- *    element paths aligned.
+ *  - Not mirrored: an element whose id is in EXCLUDE_IDS (the primary's alone; none today): an empty, hidden placeholder
+ *    keeps the element paths aligned.
  *  - More tools (src/viewer/toolbar-overflow.js) is per window: this creates a ToolbarOverflow for the clone, in
  *    the surface window, which decides from that window's width. It moves nothing in the DOM, so element paths hold.
  *    What it writes (data-tb-* attributes, [data-tb-local] elements) is not synced in either direction.
@@ -40,7 +40,7 @@ class ToolbarMirror {
     { id: "patient-info-bar", slot: "toolbar" },
     { id: "viewer-tool-settings", slot: "tools" },
   ];
-  static EXCLUDE_IDS = ["reading-bar"];
+  static EXCLUDE_IDS = [];
   static VALUE_SYNC_MS = 400;
 
   // ---- pure ----

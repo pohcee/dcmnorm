@@ -35,6 +35,19 @@
       <span class="local-topbar-mode">local files</span>
       <span class="local-not-diagnostic" id="local-topbar-notice" data-dv-brand="notice">Not for diagnostic use</span>
       <a href="https://github.com/pohcee/dcmnorm/blob/main/docs/viewer.md" data-dv-brand="help" target="_blank" rel="noopener noreferrer" class="local-topbar-help" id="local-help-link" title="How this viewer works (opens the dcmnorm docs)"><span class="glyphicon glyphicon-question-sign"></span> Help</a>
+      <!-- Save (src/viewer/study-save.js shows it once a study opens with a sink; DcmnormViewer.sink() null keeps it hidden). -->
+      <span id="dv-save-note" class="dv-save-note" hidden></span>
+      <div class="btn-group dv-save-group" id="dv-save-group" hidden>
+        <button type="button" class="btn btn-default btn-sm" id="dv-btn-save" title="Save your work to the study">
+          <span class="glyphicon glyphicon-floppy-disk"></span> Save <span class="badge" id="dv-save-badge"></span>
+        </button>
+        <button type="button" class="btn btn-default btn-sm dropdown-toggle" data-toggle="dropdown" id="dv-save-toggle" aria-haspopup="true" aria-expanded="false"
+          aria-label="Save options" title="Save options"><span class="caret"></span></button>
+        <ul class="dropdown-menu dropdown-menu-right" role="menu" id="dv-save-menu">
+          <li role="presentation"><a href="#" role="menuitem" id="dv-save-name">Set your name&hellip;</a></li>
+          <li role="presentation"><a href="#" role="menuitem" id="dv-save-download" hidden>Download instead</a></li>
+        </ul>
+      </div>
       <button type="button" class="btn btn-default btn-sm" id="local-btn-open" hidden title="Close these files and open others">
         <span class="glyphicon glyphicon-folder-open"></span> Open...
       </button>
@@ -236,6 +249,10 @@
               <span class="glyphicon glyphicon-download-alt"></span>
               <span class="btn-label">Save Image</span>
             </button>
+            <button class="btn btn-default btn-sm" id="btn-save-image-dicom" title="Save as DICOM" style="display:none;">
+              <span class="glyphicon glyphicon-floppy-disk"></span>
+              <span class="btn-label">Save as DICOM</span>
+            </button>
             <!-- Not wrapped in .btn-label like its neighbors: this text also carries live
                  "Generating..." progress while a movie export is running (downloadCurrentMovie),
                  so it stays visible rather than being hidden for icon-only consistency. -->
@@ -314,6 +331,9 @@
         <button type="button" class="btn btn-default btn-sm" role="tab" id="sidebar-tab-findings" data-sidebar-tab="findings"
           aria-selected="false" aria-controls="sidebar-pane-findings" tabindex="-1"
           title="Key images and measurements of this study">Findings <span class="sidebar-tab-count">(0)</span></button>
+        <button type="button" class="btn btn-default btn-sm" role="tab" id="sidebar-tab-report" data-sidebar-tab="report"
+          aria-selected="false" aria-controls="sidebar-pane-report" tabindex="-1"
+          title="A basic report, saved to the study" hidden>Report</button>
       </div>
       <div class="sidebar-pane" id="sidebar-pane-series" role="tabpanel" aria-labelledby="sidebar-tab-series">
         <div class="card-header">
@@ -329,6 +349,21 @@
         <div id="key-images-strip" class="findings-section" hidden></div>
         <!-- Every measurement of the study, by series (src/viewer/findings-panel.js). -->
         <div id="findings-measurements" class="findings-section"></div>
+      </div>
+      <!-- Report (src/viewer/report-tab.js): shown when the session can save an SR and the host has no reporting of its own. -->
+      <div class="sidebar-pane report-tab" id="sidebar-pane-report" role="tabpanel" aria-labelledby="sidebar-tab-report" hidden>
+        <label class="report-tab-heading" for="dv-report-findings">Findings</label>
+        <textarea id="dv-report-findings" class="form-control input-sm" rows="8" spellcheck="true"></textarea>
+        <label class="report-tab-heading" for="dv-report-impression">Impression</label>
+        <textarea id="dv-report-impression" class="form-control input-sm" rows="4" spellcheck="true"></textarea>
+        <div class="report-tab-heading" id="dv-report-measurements-label">Measurements</div>
+        <div id="dv-report-measurements" class="report-tab-measurements" role="group" aria-labelledby="dv-report-measurements-label"></div>
+        <!-- Ticked: Save report also saves the report as an Encapsulated PDF ("Report PDF" series). -->
+        <label class="report-tab-check"><input type="checkbox" id="dv-report-pdf"> Also save a PDF</label>
+        <div class="report-tab-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="dv-report-save" aria-disabled="false">Save report</button>
+          <span id="dv-report-state" class="report-tab-state" aria-live="polite"></span>
+        </div>
       </div>
     </section>
 
@@ -602,6 +637,7 @@
   <script src="../src/viewer/measurements.js"></script>
   <script src="../src/viewer/display-geometry.js"></script>
   <script src="../src/viewer/hooks.js"></script>
+  <script src="../src/viewer/identity.js"></script>
   <script src="../src/viewer/measurement-save.js"></script>
   <script src="../src/viewer/pdf-document.js"></script>
   <script src="../src/viewer/viewport-controller.js"></script>
@@ -609,6 +645,8 @@
   <script src="../src/viewer/viewport-context-menu.js"></script>
   <script src="../src/viewer/key-images.js"></script>
   <script src="../src/viewer/findings-panel.js"></script>
+  <script src="../src/viewer/study-save.js"></script>
+  <script src="../src/viewer/report-tab.js"></script>
   <script src="../src/viewer/hanging-protocol.js"></script>
   <script src="../src/viewer/hanging-protocol-client.js"></script>
   <script src="../src/viewer/hanging-dialogs.js"></script>
@@ -623,9 +661,29 @@
        data-dv-autostart="false" (or window.DV_AUTOSTART = false). -->
   <script type="module" src="../src/core/providers/index.js"></script>
   <script type="module" src="../src/core/decode/wasm-source.js"></script>
+  <script type="module" src="../src/core/objects/index.js"></script>
+  <script type="module" src="../src/core/sinks/index.js"></script>
   <script src="../src/viewer/open-shell.js"></script>
   <script src="../src/viewer/viewer-main.js"></script>
   <script src="../src/start.js"></script>
+
+  <div class="modal" id="dv-identity-modal" tabindex="-1" role="dialog" aria-labelledby="dv-identity-title">
+    <div class="modal-dialog modal-sm" role="document">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h4 class="modal-title" id="dv-identity-title">Who is saving?</h4>
+        </div>
+        <div class="modal-body">
+          <input type="text" class="form-control" id="dv-identity-name" maxlength="64" autocomplete="name"
+            placeholder="Your name" aria-label="Your name">
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-default" id="dv-identity-cancel">Cancel</button>
+          <button type="button" class="btn btn-primary" id="dv-identity-save">Save</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <div class="modal fade" id="instance-metadata-modal" tabindex="-1" role="dialog"
     aria-labelledby="instance-metadata-title">
@@ -700,7 +758,7 @@
       <span id="local-files-status" class="label label-warning" hidden></span>
     </div>
     <div class="status-right">
-      <span class="status-text" id="status-text"></span>
+      <span class="status-text" id="status-text" aria-live="polite"></span>
       <div class="cache-progress-shell" id="cache-progress-shell">
         <button type="button" class="cache-progress-trigger" id="cache-progress-trigger"
           aria-label="Show cache progress details">

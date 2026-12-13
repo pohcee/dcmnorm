@@ -247,3 +247,167 @@ test("save hooks: DVHooks.onMeasurementsChanged gets the user's records on every
     hooks.onMeasurementsChanged = original;
   }
 });
+
+// DVHooks as listener lists (src/viewer/hooks.js).
+function freshHooks(preassigned) {
+  const id = require.resolve("../src/viewer/hooks.js");
+  delete require.cache[id];
+  delete globalThis.DVHooks;
+  if (preassigned) globalThis.DVHooks = preassigned;
+  return require(id);
+}
+
+test("hooks: a throwing listener does not stop the others and is logged once", () => {
+  const hooks = freshHooks();
+  const seen = [];
+  hooks.add("onKeyImagesChanged", () => { throw new Error("boom"); });
+  hooks.add("onKeyImagesChanged", (x) => seen.push(["a", x]));
+  hooks.onKeyImagesChanged = (x) => seen.push(["assigned", x]);
+  const errors = [];
+  const original = console.error;
+  console.error = (...a) => errors.push(a);
+  try {
+    hooks.call("onKeyImagesChanged", 7);
+  } finally {
+    console.error = original;
+  }
+  assert.equal(errors.length, 1);
+  assert.deepEqual(seen.map((s) => s[0]).sort(), ["a", "assigned"]);
+});
+
+test("hooks: off() removes a listener; reassigning keeps one assigned listener and the added ones", () => {
+  const hooks = freshHooks();
+  const seen = [];
+  const off = hooks.add("onMeasurementsChanged", () => seen.push("added"));
+  hooks.onMeasurementsChanged = () => seen.push("first");
+  hooks.onMeasurementsChanged = () => seen.push("second");
+  hooks.call("onMeasurementsChanged");
+  assert.deepEqual(seen, ["second", "added"]);
+  off();
+  seen.length = 0;
+  hooks.call("onMeasurementsChanged");
+  assert.deepEqual(seen, ["second"]);
+  hooks.onMeasurementsChanged = null;
+  const read = hooks.onMeasurementsChanged;
+  hooks.onMeasurementsChanged = read; // reading the dispatcher and restoring it does not recurse
+  seen.length = 0;
+  hooks.call("onMeasurementsChanged");
+  assert.deepEqual(seen, []);
+});
+
+test("hooks: chaining the previous value runs each listener once, without recursion", () => {
+  const hooks = freshHooks();
+  const seen = [];
+  hooks.add("onKeyImagesChanged", () => seen.push("added"));
+  const prev = hooks.onKeyImagesChanged;
+  hooks.onKeyImagesChanged = (x) => { prev(x); seen.push("mine"); };
+  hooks.call("onKeyImagesChanged", 1);
+  assert.deepEqual(seen.sort(), ["added", "mine"]);
+  const prev2 = hooks.onKeyImagesChanged;
+  hooks.onKeyImagesChanged = (x) => { prev2(x); seen.push("outer"); };
+  seen.length = 0;
+  hooks.call("onKeyImagesChanged", 1);
+  assert.equal(seen.filter((x) => x === "added").length, 1);
+  assert.equal(seen.filter((x) => x === "outer").length, 1);
+  assert.equal(seen.filter((x) => x === "mine").length, 1);
+});
+
+test("hooks: a function assigned before the script ran is adopted", () => {
+  const seen = [];
+  const hooks = freshHooks({ onKeyImagesChanged: (x) => seen.push(x) });
+  hooks.call("onKeyImagesChanged", 1);
+  assert.deepEqual(seen, [1]);
+});
+
+// start()'s sink and identity wiring, in a vm context with a fake window.
+function startContext({ shellResult, sinks, blockedStorage = false }) {
+  const stubClass = function () {};
+  const ctx = {
+    document: { getElementById: () => null, readyState: "complete" },
+    DV_AUTOSTART: false,
+    console,
+    WebGL2RenderingContext: stubClass,
+    WebAssembly: {},
+    Blob: stubClass,
+    URL: { createObjectURL: () => "blob:x", revokeObjectURL() {} },
+    Worker: class { constructor(url, o) { void o.type; } terminate() {} },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    setStatusText() {},
+    startViewer: () => () => {},
+    DVLocalShell: { open: () => ({ opened: Promise.resolve(shellResult), close() {} }) },
+    DVSinks: sinks,
+    DVIdentity: require("../src/viewer/identity.js"),
+  };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  if (blockedStorage) {
+    // Cookies off or a sandboxed iframe: reading window.localStorage throws a SecurityError. Defined inside the context (an
+    // accessor on the sandbox object itself is not kept by vm).
+    delete ctx.localStorage;
+    vm.runInContext('window = globalThis; Object.defineProperty(globalThis, "localStorage", { get() { const e = new Error("The operation is insecure."); e.name = "SecurityError"; throw e; } });', ctx);
+  }
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/start.js"), "utf8"), ctx);
+  return ctx;
+}
+
+// The real DVSinks (an ES module); the context's window can write files (FileSystemFileHandle.createWritable).
+let sinkStubs;
+test.before(async () => {
+  const S = await import(path.join(__dirname, "../src/core/sinks/index.js"));
+  const real = S.defaultSinkFor;
+  sinkStubs = { defaultSinkFor: (provider, win) => real(provider, { FileSystemFileHandle: { prototype: { createWritable() {} } }, document: win.document }) };
+});
+const hostSource = { wsRequest() {}, studies: () => [] };
+
+test("default sink: an opened provider with a directory handle gives the directory sink", async () => {
+  const ctx = startContext({ shellResult: { source: {}, studyUid: "1.2", provider: { directoryHandle: {} } }, sinks: sinkStubs });
+  const session = await ctx.DcmnormViewer.start({});
+  await session.opened;
+  assert.equal(ctx.DcmnormViewer.sink().kind, "directory");
+  assert.ok(ctx.DcmnormViewer.identity() && typeof ctx.DcmnormViewer.identity().current === "function");
+  await session.close();
+});
+
+test("default sink: sink null is none, a host sink is returned as is", async () => {
+  const shellResult = { source: {}, studyUid: "1.2", provider: { directoryHandle: {} } };
+  let ctx = startContext({ shellResult, sinks: sinkStubs });
+  let session = await ctx.DcmnormViewer.start({ sink: null });
+  await session.opened;
+  assert.equal(ctx.DcmnormViewer.sink(), null);
+  await session.close();
+
+  ctx = startContext({ shellResult, sinks: sinkStubs });
+  const mine = { kind: "mine" };
+  session = await ctx.DcmnormViewer.start({ sink: mine });
+  await session.opened;
+  assert.equal(ctx.DcmnormViewer.sink(), mine);
+  await session.close();
+});
+
+test("a host source without a sink has none", async () => {
+  const ctx = startContext({ shellResult: { source: hostSource, studyUid: "1.2", provider: null }, sinks: sinkStubs });
+  const session = await ctx.DcmnormViewer.start({ source: hostSource });
+  await session.opened;
+  assert.equal(ctx.DcmnormViewer.sink(), null);
+  await session.close();
+});
+
+test("identity(): the host's plugin when given", async () => {
+  const ctx = startContext({ shellResult: { source: {}, studyUid: "1.2", provider: null }, sinks: sinkStubs });
+  const mine = { current: () => ({ name: "H" }) };
+  const session = await ctx.DcmnormViewer.start({ plugins: { identity: mine } });
+  assert.equal(ctx.DcmnormViewer.identity(), mine);
+  await session.close();
+});
+
+test("blocked localStorage: start() still opens the study; the local identity just has no stored name", async () => {
+  const ctx = startContext({ shellResult: { source: {}, studyUid: "1.2", provider: { directoryHandle: {} } }, sinks: sinkStubs, blockedStorage: true });
+  assert.throws(() => vm.runInContext("window.localStorage", ctx), /insecure/);
+  const session = await ctx.DcmnormViewer.start({});
+  assert.equal((await session.opened).studyUid, "1.2");
+  const identity = ctx.DcmnormViewer.identity();
+  assert.equal(identity.current(), null);
+  assert.doesNotThrow(() => identity.set("Ana"));
+  assert.equal(ctx.DcmnormViewer.sink().kind, "directory");
+  await session.close();
+});

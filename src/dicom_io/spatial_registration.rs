@@ -28,6 +28,7 @@
 //! ```
 
 use std::fmt;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dcmnorm_core::header::Length;
@@ -37,6 +38,7 @@ use dcmnorm_dictionary::{tags, uids};
 use dcmnorm_object::{DefaultDicomObject, FileMetaTableBuilder, InMemDicomObject};
 use serde_json::{json, Value as Json};
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::volume_export::generate_uid;
 
 pub const SPATIAL_REGISTRATION_SOP_CLASS_UID: &str = uids::SPATIAL_REGISTRATION_STORAGE;
@@ -943,6 +945,7 @@ fn referenced_series_item(series: &SeriesRef) -> Item {
 }
 
 /// UTC `(YYYYMMDD, HHMMSS)` for now.
+#[cfg(not(target_arch = "wasm32"))]
 fn now_date_time() -> (String, String) {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -993,17 +996,68 @@ const COPIED_ATTRIBUTES: &[(Tag, VR)] = &[
     (tags::PATIENT_WEIGHT, VR::DS),
 ];
 
+/// What `build_spatial_registration_in` takes from its surroundings instead of the system: the
+/// UTC date (`YYYYMMDD`) and time (`HHMMSS`) written to Instance Creation, Series and Content
+/// Date/Time, and a UID generator for a SOP Instance / Series Instance UID the spec leaves out.
+/// With `new_uid: None` the spec must carry both UIDs.
+pub struct RegistrationBuildEnv<'a> {
+    pub date: String,
+    pub time: String,
+    pub new_uid: Option<&'a dyn Fn() -> String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl RegistrationBuildEnv<'static> {
+    /// The system clock (UTC) and `generate_uid`.
+    pub fn system() -> Self {
+        let (date, time) = now_date_time();
+        Self {
+            date,
+            time,
+            new_uid: Some(&generate_uid),
+        }
+    }
+}
+
 /// Builds a Spatial Registration instance from `spec` (the shape is documented on the Node
-/// binding's `writeSpatialRegistration`): the REG belongs to the FIXED study and Frame of
-/// Reference; item 1 maps the fixed Frame of Reference with the identity, item 2 the moving one
-/// with `spec.matrix` (moving -> fixed). Patient and study attributes come from `copy_from` (one
-/// instance of the fixed series) overridden by `spec.patient` / `spec.study`. Rejects a spec that
-/// would not make a conformant object.
+/// binding's `writeSpatialRegistration`), with the system clock and `generate_uid`: see
+/// `build_spatial_registration_in`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn build_spatial_registration(
     spec: &Json,
     copy_from: Option<&DefaultDicomObject>,
 ) -> Result<DefaultDicomObject, SpatialRegistrationError> {
+    build_spatial_registration_in(spec, copy_from, &RegistrationBuildEnv::system())
+}
+
+/// Builds a Spatial Registration instance from `spec` (the shape is documented on the Node
+/// binding's `writeSpatialRegistration`): the REG belongs to the FIXED study and Frame of
+/// Reference; item 1 maps the fixed Frame of Reference with the identity, item 2 the moving one
+/// with `spec.matrix` (moving -> fixed). Patient and study attributes come from `copy_from` (one
+/// instance of the fixed series) overridden by `spec.patient` / `spec.study`. The date, time and
+/// any UID the spec leaves out come from `env`. Rejects a spec that would not make a conformant
+/// object.
+pub fn build_spatial_registration_in(
+    spec: &Json,
+    copy_from: Option<&DefaultDicomObject>,
+    env: &RegistrationBuildEnv,
+) -> Result<DefaultDicomObject, SpatialRegistrationError> {
     let invalid = |message: String| SpatialRegistrationError::InvalidSpec(message);
+    let digits = |value: &str, count: usize| {
+        value.len() == count && value.bytes().all(|b| b.is_ascii_digit())
+    };
+    if !digits(&env.date, 8) {
+        return Err(invalid(format!(
+            "date {:?} must be YYYYMMDD (8 digits)",
+            env.date
+        )));
+    }
+    if !digits(&env.time, 6) {
+        return Err(invalid(format!(
+            "time {:?} must be HHMMSS (6 digits)",
+            env.time
+        )));
+    }
     if !spec.is_object() {
         return Err(invalid("the spec must be a JSON object".into()));
     }
@@ -1051,14 +1105,15 @@ pub fn build_spatial_registration(
     {
         return Err(invalid(format!("contentLabel {content_label:?} must be 1-16 characters of A-Z, 0-9, space or underscore")));
     }
-    let sop_instance_uid = match spec_str(spec, "sopInstanceUid") {
-        Some(_) => require_uid(spec, "sopInstanceUid", "spec")?,
-        None => generate_uid(),
+    let uid = |key: &str| match (spec_str(spec, key), env.new_uid) {
+        (Some(_), _) => require_uid(spec, key, "spec"),
+        (None, Some(new_uid)) => Ok(new_uid()),
+        (None, None) => Err(invalid(format!(
+            "{key} is required here (no UID generator)"
+        ))),
     };
-    let series_instance_uid = match spec_str(spec, "seriesInstanceUid") {
-        Some(_) => require_uid(spec, "seriesInstanceUid", "spec")?,
-        None => generate_uid(),
-    };
+    let sop_instance_uid = uid("sopInstanceUid")?;
+    let series_instance_uid = uid("seriesInstanceUid")?;
     let number = |key: &str, default: i64| -> Result<String, SpatialRegistrationError> {
         match spec.get(key) {
             None | Some(Json::Null) => Ok(default.to_string()),
@@ -1079,7 +1134,7 @@ pub fn build_spatial_registration(
         .build()
         .map_err(|error| SpatialRegistrationError::Meta(error.to_string()))?;
     let mut object = DefaultDicomObject::new_empty_with_meta(meta);
-    let (today, now) = now_date_time();
+    let (today, now) = (env.date.as_str(), env.time.as_str());
 
     // SOP Common.
     put_str(
@@ -1100,11 +1155,18 @@ pub fn build_spatial_registration(
         VR::UI,
         &sop_instance_uid,
     );
-    put_str(&mut object, tags::INSTANCE_CREATION_DATE, VR::DA, &today);
-    put_str(&mut object, tags::INSTANCE_CREATION_TIME, VR::TM, &now);
+    put_str(&mut object, tags::INSTANCE_CREATION_DATE, VR::DA, today);
+    put_str(&mut object, tags::INSTANCE_CREATION_TIME, VR::TM, now);
 
     // Patient, General Study, Patient Study: copied, then explicit overrides.
     if let Some(source) = copy_from {
+        // A source with no study (e.g. a few junk bytes read as an empty dataset) would copy
+        // nothing and skip the study check below.
+        if text_of(source, tags::STUDY_INSTANCE_UID).is_none() {
+            return Err(invalid(
+                "copyPatientStudyFrom has no StudyInstanceUID: it must be an instance of the fixed study".into(),
+            ));
+        }
         for &(tag, vr) in COPIED_ATTRIBUTES {
             if let Some(value) = text_of(source, tag) {
                 put_str(&mut object, tag, vr, &value);
@@ -1185,8 +1247,8 @@ pub fn build_spatial_registration(
         &series_instance_uid,
     );
     put_str(&mut object, tags::SERIES_NUMBER, VR::IS, &series_number);
-    put_str(&mut object, tags::SERIES_DATE, VR::DA, &today);
-    put_str(&mut object, tags::SERIES_TIME, VR::TM, &now);
+    put_str(&mut object, tags::SERIES_DATE, VR::DA, today);
+    put_str(&mut object, tags::SERIES_TIME, VR::TM, now);
     put_str(
         &mut object,
         tags::SERIES_DESCRIPTION,
@@ -1237,8 +1299,8 @@ pub fn build_spatial_registration(
         VR::PN,
         spec_str(spec, "contentCreatorName"),
     );
-    put_str(&mut object, tags::CONTENT_DATE, VR::DA, &today);
-    put_str(&mut object, tags::CONTENT_TIME, VR::TM, &now);
+    put_str(&mut object, tags::CONTENT_DATE, VR::DA, today);
+    put_str(&mut object, tags::CONTENT_TIME, VR::TM, now);
     let comment = spec_str(spec, "comment");
     put_sequence(
         &mut object,

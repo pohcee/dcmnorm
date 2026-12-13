@@ -1,0 +1,39 @@
+// Dataset -> Part 10 bytes with dcmnorm-wasm's writeJson, and the StoredObject shape the sinks take (spec section 5.3).
+import { initDicom, wasm } from "../import/dicom.js";
+import { objectPath } from "../sinks/path.js";
+
+let ready = false;
+
+/** Loads the wasm module once (idempotent). `module` (tests): bytes or a WebAssembly.Module for initSync. */
+export async function initObjects(module) {
+  await initDicom(module);
+  ready = true;
+}
+
+/**
+ * @param {{kind: string, dataset: object, sopInstanceUid: string, seriesInstanceUid: string, bulk?: Uint8Array}} built
+ * @returns {{kind, sopInstanceUid, studyUid, seriesUid, bytes: Uint8Array, suggestedPath: string}} suggestedPath is "" for an
+ *   unsafe UID: the sink fails it.
+ */
+export function encodeObject({ kind, dataset, sopInstanceUid, seriesInstanceUid, bulk }) {
+  if (!ready) throw new Error("initObjects() has not run");
+  let json = dataset;
+  if (bulk) {
+    const tags = Object.keys(dataset).filter((t) => dataset[t] && dataset[t].vr === "OB" && dataset[t].BulkDataURI !== undefined);
+    if (tags.length !== 1) throw new Error(`expected exactly one OB BulkDataURI element, found ${tags.length}`);
+    json = { ...dataset, [tags[0]]: { ...dataset[tags[0]], BulkDataURI: `?offset=0&length=${bulk.length}` } };
+  }
+  const options = bulk ? { format: "standard", bulkDataSource: bulk } : { format: "standard" };
+  const bytes = wasm.writeJson(JSON.stringify(json), options);
+  const p = objectPath({ seriesUid: seriesInstanceUid, sopInstanceUid });
+  const study = dataset["0020000D"];
+  return {
+    kind,
+    sopInstanceUid,
+    studyUid: study && study.Value ? study.Value[0] : "",
+    seriesUid: seriesInstanceUid,
+    bytes,
+    dataset,
+    suggestedPath: p.error ? "" : p.path,
+  };
+}

@@ -211,3 +211,32 @@
 .local-patient-studies {
   grid-column: 1 / -1;
 }
+
+/* Save: the top bar's button with its count of unsaved changes, and the note after a download. */
+.local-topbar .dv-save-group[hidden],
+.local-topbar .dv-save-note[hidden],
+.local-topbar .dv-save-group .dropdown-menu [hidden] {
+  display: none !important;
+}
+
+.local-topbar .dv-save-group .badge {
+  margin-left: 2px;
+  background-color: #f0ad4e;
+  color: #222;
+}
+
+.local-topbar .dv-save-group .badge:empty {
+  display: none;
+}
+
+.local-topbar .dv-save-note {
+  max-width: 340px;
+  font-size: 12px;
+  line-height: 1.25;
+  color: var(--text-muted);
+}
+
+.local-topbar .dv-save-group .dropdown-menu a[aria-disabled="true"] {
+  cursor: default;
+  color: var(--text-muted);
+}

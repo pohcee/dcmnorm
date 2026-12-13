@@ -51,6 +51,7 @@
 // Loaded as a module script; registers globalThis.DVWasmStudySource, which DVStudySource.wasm(opts) (study-source.js) uses.
 
 import viewerCore from "../viewer-core/index.js";
+import { FileListProvider } from "../providers/index.js";
 import { indexFiles, summarize, studySummary, wholeReadLimit } from "../index/file-index.js";
 import { createFrameIndexCache, frameIndexKey, isCacheable, availableIndexedDB } from "../index/frame-index-cache.js";
 import { createDecodePool } from "./decode-pool.js";
@@ -63,7 +64,7 @@ const VC = viewerCore;
 
 // textureFirst: the files are here, so the viewer draws each stored image from its texture first and only (no
 // lossy render before it, no lossy prefetch); a remote source never has it (study-source.js DV_LOCAL_ONLY_CAPABILITIES).
-export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "textureFirst"]);
+export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "textureFirst", "addObjects"]);
 
 // The interactive actions (render-server's RenderSocket.INTERACTIVE_ACTIONS).
 const INTERACTIVE_ACTIONS = Object.freeze(["studies.render", "studies.pdf", "studies.histogram", "studies.mprReformat"]);
@@ -423,6 +424,68 @@ export class WasmStudySource {
     this._index = await indexFiles(opts.provider || opts.files, { readHeaders, paths: opts.paths, signal: this._abort.signal, progress: (event) => this._emit("progress", event) });
     if (this._index.patients.length === 1) this._patient = this._index.patients[0];
     return summarize(this._index);
+  }
+
+  /**
+   * Adds saved objects (StoredObject: {bytes, suggestedPath, sopInstanceUid}) to the open patient's studies, indexed by the
+   * same header pass as the opened files. A SOP already present, or an object of another patient or study, is skipped.
+   * -> {added: [sopInstanceUid], skipped: [{sopInstanceUid, reason: "present" | "other_study" | "duplicate"}], failed: [{sopInstanceUid, reason}]}
+   * (failed: an object the header pass could not index: truncated | unparseable | missing_uids | not_dicom ...).
+   */
+  async addObjects(objects) {
+    const index = this._requireIndex();
+    const list = (objects || []).filter((o) => o && o.bytes);
+    if (!list.length) return { added: [], skipped: [], failed: [] };
+    const run = (this._addRun = (this._addRun || 0) + 1);
+    const paths = list.map((o, i) => `added-${run}-${i}/${o.suggestedPath || `${o.sopInstanceUid || i}.dcm`}`);
+    const fresh = await indexFiles(new FileListProvider(list.map((o) => new Blob([o.bytes])), { paths }), { readHeaders: (items) => this._readHeaders(items), signal: this._abort.signal });
+    const known = new Set();
+    for (const study of index.studies.values()) for (const inst of study.instances) known.add(inst.sop);
+    const added = [];
+    const skipped = [];
+    const failed = [];
+    const seen = new Set();
+    const objectOf = (path) => list[Number(/^added-\d+-(\d+)\//.exec(path)[1])];
+    const sopOf = (path) => objectOf(path).sopInstanceUid || "";
+    for (const [studyUid, study] of fresh.studies) {
+      const open = index.studies.get(studyUid);
+      const mine = open && this._patient && open.patientKey === this._patient.patientKey && study.patientKey === open.patientKey;
+      const merged = mine ? this._mergeIndex(open, study, run, known) : [];
+      if (merged.length) this._loaded.delete(studyUid);
+      for (const inst of study.instances) {
+        seen.add(inst.path);
+        if (merged.includes(inst.sop)) added.push(inst.sop);
+        else skipped.push({ sopInstanceUid: inst.sop, reason: mine ? "present" : "other_study" });
+      }
+    }
+    for (const bad of fresh.unreadable) {
+      seen.add(bad.path);
+      failed.push({ sopInstanceUid: sopOf(bad.path), reason: bad.reason });
+    }
+    // Never listed by the header pass: the same SOP twice in one batch (the index kept the first), else not DICOM at all.
+    const indexed = new Set([...added, ...skipped.map((x) => x.sopInstanceUid)]);
+    paths.forEach((path, i) => {
+      if (seen.has(path)) return;
+      const sop = list[i].sopInstanceUid || "";
+      if (sop && indexed.has(sop)) skipped.push({ sopInstanceUid: sop, reason: "duplicate" });
+      else failed.push({ sopInstanceUid: sop, reason: "not_dicom" });
+    });
+    return { added, skipped, failed };
+  }
+
+  // Appends `study`'s instances to `open`, ids re-keyed `added-<run>-<id>` (paths are `added-<run>-<i>/...`): never colliding with the open index.
+  _mergeIndex(open, study, run, known) {
+    const added = [];
+    for (const inst of study.instances) {
+      if (known.has(inst.sop)) continue;
+      const id = `added-${run}-${inst.id}`;
+      open.instances.push({ ...inst, id });
+      this._index.files.set(id, inst.readable);
+      for (const m of study.modalities) open.modalities.add(m);
+      known.add(inst.sop);
+      added.push(inst.sop);
+    }
+    return added;
   }
 
   // ---- the StudySource surface ----------------------------------------------------------------------------------------

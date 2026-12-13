@@ -194,6 +194,25 @@ export function makeLocalFixtures(wasm) {
   return out;
 }
 
+export const STUDY_P1 = "1.2.826.0.1.3680043.10.1512.9";
+
+/**
+ * One study of two CTs (series `${STUDY_P1}.1`, SOPs `.1.1` and `.1.2`, UTF-8) for a patient with the given PatientName and
+ * PatientID as written (a multi-group name "A=I=P", a multi-valued ID "X\\Y"): the patient identity round trips.
+ */
+export function makePatientFixtures(wasm, { patientName, patientId }) {
+  const series = `${STUDY_P1}.1`;
+  const out = [];
+  for (let i = 1; i <= 2; i += 1) {
+    const sop = `${series}.${i}`;
+    const d = ct({ study: STUDY_P1, series, sop, number: i, seriesNumber: 1, patientId, patientName, date: "20261201", description: "CT IDENTITY SYNTHETIC" });
+    d.dataset.push(el(0x00080005, "CS", "ISO_IR 192"));
+    d.dataset.sort((a, b) => a.tag - b.tag);
+    out.push({ path: `P/CT${i}`, bytes: wasm.datasetWrite(d, {}), kind: "dicom", sop, study: STUDY_P1, series });
+  }
+  return out;
+}
+
 // A one-page PDF with a line of text (pdf.js draws it), built with a correct xref table.
 export function onePagePdf(text = "SYNTHETIC REPORT") {
   const content = `BT /F1 24 Tf 40 100 Td (${text}) Tj ET`;

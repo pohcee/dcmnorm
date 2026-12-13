@@ -127,6 +127,9 @@ function vcGetWindowLevelPresets(instanceMetadata) {
   return presets;
 }
 
+// The longest side Save as DICOM captures (Rows and Columns are US).
+const SC_MAX_SIDE = 65535;
+
 const VC_MODALITY_WINDOW_PRESETS = Object.freeze({
   CT: Object.freeze([
     { label: "Soft tissue", center: 40, width: 400 },
@@ -2559,6 +2562,7 @@ class ViewportController {
     $("#btn-tool-crosshair-group").hide();
     $("#btn-tool-measure-group").hide();
     $("#btn-save-image").hide();
+    $("#btn-save-image-dicom").hide();
     $("#btn-save-movie").hide();
   }
 
@@ -2579,6 +2583,7 @@ class ViewportController {
     this._updateCrosshairToolButton();
     $("#btn-tool-measure-group").toggle(!!this.measureOverlay);
     $("#btn-save-image").show();
+    this._showSaveImageDicom();
     $("#btn-save-movie").toggle(this.sourceCan("movie"));
   }
 
@@ -2611,6 +2616,7 @@ class ViewportController {
     if (volume) $("#btn-tool-crosshair-group").hide();
     $("#btn-tool-measure-group").toggle(!!this.measureOverlay && !volume);
     $("#btn-save-image").show();
+    this._showSaveImageDicom();
     $("#btn-save-movie").hide();
     $("#multiframe-controls").hide();
     this._updateMprToolControls();
@@ -2844,6 +2850,39 @@ class ViewportController {
       kind: info.kind === "kos" ? "kos" : "instance", id, label, studyUid, seriesUid: inst.seriesInstanceUID || this.selectedSeries.seriesInstanceUID,
       sopUid: inst.sopInstanceUID, sopClass: inst.sopClassUID, seriesNumber, instanceNumber: inst.InstanceNumber, view,
     });
+  }
+
+  // "Save as DICOM" sits beside Save Image and shows only when the session's sink can store a Secondary Capture.
+  _showSaveImageDicom() {
+    const save = typeof DVStudySave !== "undefined" ? DVStudySave : null;
+    $("#btn-save-image-dicom").toggle(!!(save && save.isActive() && save.can("sc")));
+  }
+
+  // The pane as shown, as RGB8 for a Secondary Capture: {rgb (width * height * 3, alpha dropped), width, height, ref} where
+  // ref is the shown image {series, sop, sopClass, frame?} (frame, 1-based, for a multi-frame instance only; none for
+  // an MPR or 3D view, which is no stored image). null for a pane without an image.
+  async captureRgb() {
+    if (!this._getActiveViewportImageSource()) return null;
+    // Like captureSnapshot: at the device pixels, but neither side over 65535 (the Rows/Columns VR).
+    const rect = this.$root.find(".viewport-area")[0].getBoundingClientRect();
+    const scale = DVViewState.snapshotScale(Math.round(rect.width), Math.round(rect.height), this.win.devicePixelRatio, SC_MAX_SIDE);
+    const composed = await this._composeViewportCanvas({ scale });
+    if (!composed) return null;
+    const { width, height } = composed;
+    const rgba = composed.canvas.getContext("2d").getImageData(0, 0, width, height).data;
+    const rgb = new Uint8Array(width * height * 3);
+    for (let i = 0, j = 0; i < rgba.length; i += 4, j += 3) {
+      rgb[j] = rgba[i];
+      rgb[j + 1] = rgba[i + 1];
+      rgb[j + 2] = rgba[i + 2];
+    }
+    let ref = null;
+    const inst = this.isImageSelectionActive() && !(this.mprController && this.mprController.active) ? this.getSelectedImageInstance() : null;
+    if (inst && inst.sopInstanceUID) {
+      ref = { series: inst.seriesInstanceUID, sop: inst.sopInstanceUID, sopClass: inst.sopClassUID };
+      if (getFrameCountForInstance(inst) > 1) ref.frame = this.selectedFrameIndex + 1;
+    }
+    return { rgb, width, height, ref };
   }
 
   // PNG of exactly what the pane shows (composeViewportImageBlob: image + PR graphics, no HUD) at

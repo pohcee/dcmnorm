@@ -35,14 +35,38 @@
 
   // The block byte (0x10-0xFF) of the first of `creators` found among the group's creator slots of `dataset` (a flat
   // metadata object keyed by 8-digit hex tags), or null.
+  // The creator slot keys (gggg,0010)-(gggg,00FF) of a group, both cases, made once per group.
+  var slotKeys = {};
+  function slotsOf(group) {
+    if (!slotKeys[group]) {
+      var keys = [];
+      for (var block = 0x10; block <= 0xff; block += 1) {
+        var key = hex(group, 4) + "00" + hex(block, 2);
+        keys.push({ block: block, upper: key, lower: key.toLowerCase() });
+      }
+      slotKeys[group] = keys;
+    }
+    return slotKeys[group];
+  }
+
   function findPrivateBlock(dataset, group, creators) {
     if (!dataset || typeof dataset !== "object") return null;
-    for (var c = 0; c < creators.length; c += 1) {
-      for (var block = 0x10; block <= 0xff; block += 1) {
-        if (textOf(elementAt(dataset, hex(group, 4) + "00" + hex(block, 2))) === creators[c]) return block;
+    // One pass over the slots: the lowest block of each creator; the first listed creator that has one wins.
+    var slots = slotsOf(group);
+    var found = null;
+    var best = creators.length;
+    for (var i = 0; i < slots.length; i += 1) {
+      var el = dataset[slots[i].upper];
+      if (el === undefined) el = dataset[slots[i].lower];
+      if (el === undefined) continue;
+      var at = creators.indexOf(textOf(el));
+      if (at !== -1 && at < best) {
+        best = at;
+        found = slots[i].block;
+        if (at === 0) break;
       }
     }
-    return null;
+    return found;
   }
 
   // The 8-digit key of element `element` of the creator's block.

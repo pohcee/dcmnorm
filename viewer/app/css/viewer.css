@@ -20,14 +20,6 @@ body.embedded-viewer nav.navbar {
   display: none;
 }
 
-#rb-account {
-  display: none;
-}
-
-body.reading-chromeless #rb-account {
-  display: inline-block;
-}
-
 .viewer-shell {
   display: grid;
   grid-template-columns: 180px 1fr;
@@ -110,48 +102,82 @@ body.embedded-viewer .viewer-shell {
   overflow-y: auto;
 }
 
-/* HL7 report panel (not part of this viewer): a third column while open, an overlay when narrow. */
-.viewer-card-report {
-  display: none;
-  grid-row: 2;
-  grid-column: 3;
-  border-left: 1px solid var(--border-color);
-}
-
-.viewer-shell.report-open {
-  grid-template-columns: 180px 1fr minmax(280px, 26vw);
-}
-
-.viewer-shell.report-open .viewer-card-report {
-  display: flex;
-}
-
-.report-panel-body {
-  overflow: auto;
-  padding: 10px;
-  flex: 1 1 auto;
-  min-height: 0;
-}
-
-/* The built-in report editor in this column (not part of this viewer): a wider column, the
-   editor (css/report-editor.css, loaded only then) fills it and scrolls itself. */
-.viewer-shell.report-editor-on.report-open {
-  grid-template-columns: 180px 1fr minmax(340px, 34vw);
-}
-
-.viewer-shell.report-editor-on .viewer-card-report > .card-header {
+.sidebar-tabs .btn[hidden] {
   display: none;
 }
 
-.report-panel-body.report-editor-host {
-  padding: 0;
+/* Report (src/viewer/report-tab.js): a basic report saved to the study as an SR. */
+.report-tab {
+  overflow-y: auto;
+  padding: 4px 8px 8px;
+  font-size: 12px;
+  gap: 2px;
+}
+
+.report-tab-heading {
+  display: block;
+  margin: 6px 0 2px;
+  font-weight: 600;
+}
+
+.report-tab textarea {
+  width: 100%;
+  resize: vertical;
+  font-size: 12px;
+}
+
+.report-tab-measurements {
   display: flex;
   flex-direction: column;
 }
 
-.report-panel-body.report-editor-host > .sbre {
+.report-tab-measurement {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  padding: 2px 0;
+  font-weight: normal;
+}
+
+.report-tab-measurement input {
+  margin: 0;
+}
+
+.report-tab-mtext {
   flex: 1 1 auto;
-  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.report-tab-mwhere,
+.report-tab-hint,
+.report-tab-state {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.report-tab-check {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 8px 0 0;
+  font-weight: normal;
+}
+
+.report-tab-check[hidden] {
+  display: none;
+}
+
+.report-tab-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 /* Save to study and its status line (working set; not part of this viewer). */
@@ -563,53 +589,6 @@ body.embedded-viewer .viewer-shell {
   min-height: 0;
 }
 
-/* Reading bar: part of the patient-info bar's one row, only shown when a host's reading bar is
-   active (reading worklist enabled), which sets body.rb-inline. No box of its own (display: contents): its state and
-   actions are flex items of #patient-info-bar, in the order identity, reading state, tools, reading actions. */
-.reading-bar { display: none; }
-body.rb-inline .reading-bar, body.rb-inline .reading-bar .rb-row { display: contents; }
-body.rb-inline .patient-info-meta { order: 1; }
-body.rb-inline .patient-info-toolbar { order: 3; }
-.reading-bar .rb-title { display: none; }
-.reading-bar .rb-info { order: 2; display: flex; flex-wrap: nowrap; align-items: center; gap: 4px 8px; flex: 0 0 auto; white-space: nowrap; }
-.reading-bar .rb-info:empty { display: none; }
-.reading-bar .rb-actions { order: 4; display: flex; flex-wrap: nowrap; gap: 4px; flex: 0 0 auto; }
-.reading-bar .rb-badge { padding: 2px 8px; border-radius: 10px; font-size: 13px; font-weight: 600; background: var(--border-color); color: #fff; }
-.reading-bar .rb-prio-0 { background: #c0392b; }
-.reading-bar .rb-prio-1 { background: #d9822b; }
-.reading-bar .rb-sla-warn { background: #b8860b; }
-.reading-bar .rb-sla-late { background: #c0392b; }
-/* Someone else holds the claim: never compacted away. */
-.reading-bar .rb-claim-other { background: #c0392b; display: inline-block; max-width: 170px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
-.reading-bar .rb-state, .reading-bar .rb-pos, .reading-bar .rb-presence { color: var(--text-muted); }
-/* Prelim, Release, Skip, Hold, Notes: the icon on the row, the words in the title, aria-label and the More tools menu. */
-.reading-bar .rb-icon { padding-left: 7px; padding-right: 7px; }
-.reading-bar .rb-icon .rb-label { display: none; }
-.reading-bar .rb-btn[disabled] { opacity: 0.4; }
-/* The bar's messages float below the row, as #link-tool-panel does, in the width of the Studies column: the image
-   area never moves and nothing covers an image. The column makes room for them (--rb-notice-h, set by
-   ReadingBar.render), so its list is not covered either. The buttons and links in them act as usual. */
-.reading-bar .rb-notices {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  width: 180px;
-  z-index: 21;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 2px;
-}
-.reading-bar .rb-notices:empty { display: none; }
-.viewer-card-series { padding-top: var(--rb-notice-h, 0px); }
-.reading-bar .rb-notice { padding: 4px 8px; border-radius: 3px; border: 1px solid #3f7fbf; background: #17324d; color: #fff; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45); }
-.reading-bar .rb-notice-warn { background: #7a4a12; border-color: #f0ad4e; }
-.reading-bar .rb-notice-danger { background: #7f2318; border-color: #e74c3c; }
-.reading-bar .rb-notice-success { background: #1c5a2b; border-color: #28a745; }
-.reading-bar .rb-notice a { color: #fff; text-decoration: underline; }
-.reading-bar .rb-notice .btn { margin-top: 4px; }
-.rb-quick-row .btn { margin: 0 4px 4px 0; }
-
 /* One row: src/viewer/toolbar-overflow.js moves what does not fit into More tools. data-tb-wrap is its answer
    to a bar too narrow for that: the patient details take their own row. */
 .patient-info-bar {
@@ -728,8 +707,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
 }
 
 /* In the menu a control says what it is. */
-.patient-info-bar [data-tb-over] .btn-label,
-.patient-info-bar [data-tb-over] .rb-label {
+.patient-info-bar [data-tb-over] .btn-label {
   display: inline;
 }
 
@@ -776,12 +754,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
     gap: 4px 10px;
   }
 
-  .reading-bar .rb-badge {
-    font-size: 12px;
-  }
-
-  .patient-info-bar .btn-sm,
-  .reading-bar .rb-icon {
+  .patient-info-bar .btn-sm {
     padding-left: 6px;
     padding-right: 6px;
   }
@@ -2860,22 +2833,6 @@ body.station-viewer .surface-bar {
     grid-column: 1;
   }
 
-  /* Narrow screens: the report slides over the viewports instead of taking a column. */
-  .viewer-shell.report-open,
-  .viewer-shell.report-editor-on.report-open {
-    grid-template-columns: 1fr;
-  }
-
-  .viewer-shell.report-open .viewer-card-report {
-    position: fixed;
-    z-index: 1500;
-    top: 60px;
-    right: 0;
-    bottom: 30px;
-    width: min(94vw, 480px);
-    background: var(--card-bg);
-    box-shadow: -4px 0 12px rgba(0, 0, 0, .5);
-  }
 
   .cache-progress-details {
     right: -6px;
