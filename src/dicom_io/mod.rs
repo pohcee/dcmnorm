@@ -25,6 +25,8 @@ mod jpeg_ls;
 mod jpeg_xl;
 mod json;
 mod kakadu;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod large_file_tests;
 mod mpeg;
 mod region;
 #[cfg(all(test, not(target_arch = "wasm32")))]

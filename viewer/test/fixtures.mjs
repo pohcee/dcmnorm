@@ -455,9 +455,14 @@ const concat = (parts) => {
  */
 export function virtualEncapsulated({ fragments, fragmentBytes, frames }) {
   const ts = "1.2.840.10008.1.2.4.50";
-  const meta = concat([explicit(2, 16, "UI", text(ts, "\0"))]);
+  const uid = "1.2.826.0.1.3680043.10.1512.10";
+  const meta = concat([explicit(2, 2, "UI", text("1.2.840.10008.5.1.4.1.1.7", "\0")), explicit(2, 3, "UI", text(`${uid}.1.1`, "\0")), explicit(2, 16, "UI", text(ts, "\0"))]);
   const metaGroup = concat([explicit(2, 0, "UL", new Uint8Array(new Uint32Array([meta.length]).buffer)), meta]);
   const dataset = concat([
+    explicit(0x8, 0x16, "UI", text("1.2.840.10008.5.1.4.1.1.7", "\0")),
+    explicit(0x8, 0x18, "UI", text(`${uid}.1.1`, "\0")),
+    explicit(0x20, 0xd, "UI", text(uid, "\0")),
+    explicit(0x20, 0xe, "UI", text(`${uid}.1`, "\0")),
     explicit(0x28, 0x2, "US", us(1)),
     explicit(0x28, 0x4, "CS", text("MONOCHROME2")),
     explicit(0x28, 0x8, "IS", text(String(frames))),
