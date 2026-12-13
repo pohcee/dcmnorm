@@ -5,8 +5,9 @@
 //
 // <wasm dir> holds wasm-bindgen --target web output (dcmnorm_wasm.js, dcmnorm_wasm_bg.wasm), e.g.
 // app/vendor/dcmnorm-wasm or bindings/wasm/pkg. Prints one JSON line per file:
-//   {file, ts, indexMs, frames, decodeMs: {mean, p50, p95}, outSha256, wasmBytes, wasmGzipBytes}
-// decodeMs covers decodeInto alone (frames 1..n, default 5, wrapping, after a warm-up on frame 0);
+//   {file, ts, indexMs, decodes, frames, fileFrames, decodeMs: {mean, p50, p95}, outSha256, wasmBytes, wasmGzipBytes}
+// decodeMs covers decodeInto alone (n decodes, default 5, of frames 1..n after a warm-up on frame 0;
+// a file with fewer frames wraps, so `frames` records how many distinct frames were timed);
 // reading the span is not timed. outSha256 hashes the timed frames' decoded bytes in order (untimed),
 // so two bundles' outputs can be compared byte for byte. --dump writes each file's frame-0
 // codestream (fragment item headers removed) to <out dir>/<basename>.f0.bin and times nothing.
@@ -130,7 +131,10 @@ async function main() {
             file,
             ts: pixel.transferSyntaxUid,
             indexMs: round(indexMs),
-            frames: RUNS,
+            // decodes timed; when the file has fewer frames than that, the runs wrap and repeat frames
+            decodes: RUNS,
+            frames: Math.min(RUNS, frames),
+            fileFrames: frames,
             decodeMs: { mean: round(mean), p50: round(quantile(sorted, 0.5)), p95: round(quantile(sorted, 0.95)) },
             outSha256: hash.digest("hex"),
             wasmBytes: wasmBytes.length,
