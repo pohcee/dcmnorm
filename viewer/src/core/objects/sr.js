@@ -13,7 +13,7 @@
 //               "deg" | "mm2" | "px2"}) and ROI statistics ({stats: {mean, sd, min, max, unit?}}); without a value it is
 //               computed from the points and the calibration. One without a value (text, arrow) or without its image gets
 //               no group and is not in the record's measurementIds.
-// supersedes    SOP Instance UIDs of the user's earlier report SR; only those present in the study are written
+// supersedes    SOP Instance UIDs of the user's earlier report SR (valid UIDs only; the study's metadata need not list them)
 // predecessor   {series, sop} of the SR this one replaces: PredecessorDocumentsSequence
 // Document: SR Document General with CompletionFlag COMPLETE, VerificationFlag UNVERIFIED, the user as author observer;
 // CurrentRequestedProcedureEvidenceSequence = every image a measurement group selects from.
@@ -37,8 +37,8 @@
 //           statistic, HAS CONCEPT MOD CODE (DCM 121401 Derivation) = Mean | Standard Deviation | Minimum | Maximum (SCT)
 //     CONTAINS CONTAINER (DCM 121072 Impression)      when it has items
 //       CONTAINS TEXT (DCM 121073 Impression)         one per non-empty paragraph
-// No Tracking Unique Identifier: it would have to be derived from the measurement to stay the same across reports, and the
-// viewer's UIDs are random.
+// No Tracking Unique Identifier: the SR only claims TID 2000, which does not ask for one. A TID 1500 claim would need a
+// random UID minted once per measurement and kept with it, so every report of that measurement carries the same one.
 import {
   SOP_CLASS, SERIES, el, empty, seq, code, codeSeq, baseDataset, privateRecords, privateMarker, sopRefItem, evidenceSequence,
   daOf, tmOf, lo, sh, pn, ut, isUid, randomUid, seriesUidFor, nextInstanceNumber,
@@ -321,7 +321,8 @@ export function buildReportSr({ facts, metadata, report, measurements = [], by, 
 
   const savedAt = when.toISOString();
   privateRecords(ds, { v: RECORDS_VERSION, kind: "report", findings: findingsText, impression: impressionText, measurementIds, savedAt, by: String(by || user || "") });
-  const replaced = (Array.isArray(supersedes) ? supersedes : []).filter((s) => typeof s === "string" && inStudy.has(s));
+  // Not filtered by the metadata: this session's previous SR may not be listed in it yet (a source that can't add objects).
+  const replaced = [...new Set((Array.isArray(supersedes) ? supersedes : []).filter(isUid))];
   privateMarker(ds, { user: ownerOf(user, by), set: "sr", supersedes: replaced, savedAt });
   return { kind: "sr", dataset: ds, sopInstanceUid, seriesInstanceUid };
 }

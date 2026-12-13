@@ -379,8 +379,6 @@ test.describe("write path: save image as DICOM", () => {
   });
 });
 
-// Files picked without a folder open through a FileListProvider with no handle, so the page's sink is a DownloadSink: Save
-// downloads a zip, and the zip re-opens together with the source files (the FileListProvider reads an archive among the picks).
 test.describe("write path: report", () => {
   const srThumbs = (page) => page.locator(".thumb-item", { has: page.locator(".thumb-modality", { hasText: /^SR$/ }) });
   const reportTab = (page) => page.locator("#sidebar-tab-report");
@@ -431,9 +429,34 @@ test.describe("write path: report", () => {
     await expect(page.locator("#dv-btn-save")).toBeVisible();
     await expect(reportTab(page)).toBeHidden();
     expect(await page.evaluate(() => DVFindingsPanel.normalizeTab("report"))).toBe("series");
+    // The arrow keys skip the tab that isn't there.
+    await page.locator("#sidebar-tab-series").click();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.locator("#sidebar-tab-findings")).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.locator("#sidebar-tab-series")).toBeFocused();
+    await page.keyboard.press("ArrowLeft");
+    await expect(page.locator("#sidebar-tab-findings")).toBeFocused();
+    await expect(page.locator("#sidebar-pane-findings")).toBeVisible();
+  });
+
+  test("the arrow keys go over Series, Findings and Report, and wrap", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await expect(reportTab(page)).toBeVisible();
+    await page.locator("#sidebar-tab-series").click();
+    for (const [key, id] of [["ArrowRight", "findings"], ["ArrowRight", "report"], ["ArrowRight", "series"], ["ArrowLeft", "report"]]) {
+      await page.keyboard.press(key);
+      await expect(page.locator(`#sidebar-tab-${id}`)).toBeFocused();
+      await expect(page.locator(`#sidebar-tab-${id}`)).toHaveAttribute("aria-selected", "true");
+      await expect(page.locator(`#sidebar-pane-${id}`)).toBeVisible();
+    }
+    await page.locator("#sidebar-tab-series").click(); // leave the Series tab remembered
   });
 });
 
+// Files picked without a folder open through a FileListProvider with no handle, so the page's sink is a DownloadSink: Save
+// downloads a zip, and the zip re-opens together with the source files (the FileListProvider reads an archive among the picks).
 test.describe("write path: DownloadSink", () => {
   const koThumbs = (page) => page.locator(".thumb-item .thumb-modality", { hasText: /^KO$/ });
   const sourceFiles = () => {

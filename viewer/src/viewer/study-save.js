@@ -48,7 +48,8 @@
  *     predecessor; the tab's "Save report" saves it alone (save({only: ["report"]})). Its stored() is the saved state.
  *   part = {name, dirty() -> {savable: boolean | number, unsavable?: number}, build(ctx) -> {objects, skipped, onStored(
  *     {stored: [sop], failed: [{sopInstanceUid, error}]})}, draft() -> unknown, restore(draft), skipped?() -> [{id, reason}]}
- *     ctx = {facts, metadata, user, by, now, saveId}; user is the identity key (marker user, records `by`), by the name.
+ *     ctx = {facts, metadata, user, by, now, saveId}; user is the identity key (the marker's user, and the GSPS records' `by`),
+ *     by the display name (the report record's `by`, shown as "Saved ... by <name>").
  *     optional: hydrate(metadata, {first}) (the study's metadata is loaded or changed; first: the first load) and onUser(key,
  *     previous) (the user became known or changed).
  *     Key images have no per-item author: on a name change a key image list with unsaved changes is kept and saved under the new

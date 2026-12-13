@@ -246,3 +246,14 @@ test("a precomputed value and ROI statistics are used as given", async () => {
   ]);
   s.source.close();
 });
+
+test("supersedes keeps a previous SR the study's metadata doesn't list yet", async () => {
+  const s = await open();
+  const first = build(s); // never added to the source: the metadata doesn't know it
+  const second = build(s, {
+    measurements: [], now: new Date(NOW.getTime() + 60000), supersedes: [first.sopInstanceUid, first.sopInstanceUid, "not a uid"],
+    predecessor: { series: first.seriesInstanceUid, sop: first.sopInstanceUid },
+  });
+  assert.deepEqual(C.markerOf(JSON.parse(wasm.readJson(E.encodeObject(second).bytes))).supersedes, [first.sopInstanceUid]);
+  s.source.close();
+});

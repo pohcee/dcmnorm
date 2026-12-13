@@ -340,13 +340,13 @@
     ctx = { studyUid, grid, studyStore, sig: "", timer: null };
     ensureStyle();
 
-    const tabs = document.getElementById("sidebar-tabs");
-    if (tabs) {
-      tabs.addEventListener("click", (event) => {
+    const tabBar = document.getElementById("sidebar-tabs");
+    if (tabBar) {
+      tabBar.addEventListener("click", (event) => {
         const btn = event.target.closest("[data-sidebar-tab]");
         if (btn) showTab(btn.getAttribute("data-sidebar-tab"));
       });
-      tabs.addEventListener("keydown", (event) => {
+      tabBar.addEventListener("keydown", (event) => {
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
         event.preventDefault();
         event.stopPropagation(); // not the viewer's image navigation
