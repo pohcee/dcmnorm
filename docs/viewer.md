@@ -294,10 +294,12 @@ and stays for them. Unsaved work is never copied from one name to another and ne
   as a draft can be written again, the held work (as it was when the hold began) goes into its owner's draft, the hold
   ends and the fields show the current user's work, with a status line saying so. When the owner is back, their held
   work comes back to the page as they left it.
-- Unsaved key images or a report whose draft can't be made at all (the host's key image or report API fails) count as
-  not kept, even when the rest of the draft is written: the name change is refused, or, for a host change, they are
-  held. Such a hold has no copy to write: it stays, read-only, until the owner is back (the fields are already theirs)
-  or **Discard held work**.
+- Unsaved key images or a report whose draft can't be made at all (the host's key image or report API fails, or can't
+  even say whether there is unsaved work) count as not kept, even when the rest of the draft is written: the name change
+  is refused, or, for a host change, they are held. Such a hold has no copy to write: it stays, read-only, until the
+  owner is back (the fields are already theirs) or **Discard held work**. A held report keeps the measurements its owner
+  had ticked; ticks that were her default selection are the default again when she is back. While a part's draft can't
+  be made, every draft write keeps that part's last stored copy, so an older copy of her own work stays rather than none.
 - Work done before any name is known is kept apart (under `""`). When a name is given, it moves into that name's draft and
   the unnamed draft is removed.
 - If that name already has a draft, the two are merged, not replaced. Measurements are merged one by one, by id: an unsaved
@@ -306,6 +308,16 @@ and stays for them. Unsaved work is never copied from one name to another and ne
   if the two unsaved texts differ, the other is kept in the draft as `previousReport` and the status line says an earlier
   unsaved version was kept. When earlier unsaved work is brought in, the status line says how much; a Save that brings it
   in stores nothing, so it can be checked first, and the next Save stores it.
+- A merge never cuts the key image list. When two lists together come to more than 200 key images (the most one key
+  image note holds), the draft keeps them all, the Key images section and the status line say how many there are, and
+  saving the key images is refused until the list has at most 200. Marking a new key image past 200 is refused.
+- Two tabs of the same browser may have the study open. Each draft write reads the stored draft, merges and writes it
+  under an exclusive Web Lock (`navigator.locks`) named `dv-draft-v2:<StudyInstanceUID>`, so two writes never interleave.
+  What another tab wrote into your entry since this tab last wrote it is merged in record by record, as above; what
+  this tab removed since stays removed, and another tab's unchanged copy of it does not bring it back (an edited copy is
+  that tab's work and is kept). An earlier report version is kept in `previousReport` once, however often the same
+  conflict is merged. Without Web Locks, or when the lock is refused or not granted within 10 seconds
+  (another tab's write that never finishes), the draft is written as before, without a lock.
 
 A draft written before drafts were kept per user (`dv-draft-v1:<StudyInstanceUID>`) is still read, as the work of the
 user it names (or, naming nobody, of whoever opens the study next), and moves to the new key on the next write. If that user
