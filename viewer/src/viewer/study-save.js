@@ -489,12 +489,17 @@
       if (useB) fromB.push(id);
     }
     const carry = {};
+    const carryIds = {};
     for (const side of [b, a]) {
-      if (!isObj(side.carry)) continue;
-      for (const [series, sops] of Object.entries(side.carry)) if (Array.isArray(sops)) carry[series] = [...new Set([...(carry[series] || []), ...sops])];
+      if (isObj(side.carry)) {
+        for (const [series, sops] of Object.entries(side.carry)) if (Array.isArray(sops)) carry[series] = [...new Set([...(carry[series] || []), ...sops])];
+      }
+      if (isObj(side.carryIds)) {
+        for (const [sop, ids] of Object.entries(side.carryIds)) if (Array.isArray(ids)) carryIds[sop] = [...new Set([...(carryIds[sop] || []), ...ids.map(String)])];
+      }
     }
     const knownSops = [...new Set([...(b.knownSops || []), ...(a.knownSops || [])])];
-    return { part: { records, gsps, knownSops, changedAt, ...(Object.keys(carry).length ? { carry } : {}) }, fromB };
+    return { part: { records, gsps, knownSops, changedAt, ...(Object.keys(carry).length ? { carry } : {}), ...(Object.keys(carryIds).length ? { carryIds } : {}) }, fromB };
   }
 
   // Two entries merged (`a` the session's or the newer write, `b` the stored entry): measurements record by record, key
@@ -677,6 +682,9 @@
     // next one supersedes it.
     const session = new Map(); // user -> Map(image series -> save)
     const carry = new Map(); // user -> Map(image series -> [old SOPs a failed group object left current])
+    // The record ids each carried old object holds (old SOP -> ids): a carried object whose records span groups stays
+    // spanning on the next save (superseded only once every group holding them is stored), not given to one group.
+    const carryIds = new Map(); // user -> Map(old SOP -> [record ids])
     function withSession(fromStudy, user) {
       const mine = session.get(user);
       if (!mine || !mine.size) return fromStudy;
@@ -696,7 +704,8 @@
       const metadataFor = (sop) => index.get(sop) || null;
       const latest = user ? withSession(metadata ? O.latestOwn(metadata, user, "gsps:") : [], user) : [];
       // Old objects a partly failed save did not replace (their group's object failed): superseded by the next save.
-      const carried = [...((carry.get(user) || new Map()).entries())].flatMap(([series, sops]) => sops.map((sop) => ({ sop, series, ids: [], images: [] })));
+      const idsOf = carryIds.get(user) || new Map();
+      const carried = [...((carry.get(user) || new Map()).entries())].flatMap(([series, sops]) => sops.map((sop) => ({ sop, series, ids: idsOf.get(sop) || [], images: [] })));
       const storedOwn = [...MS.storedOwnFrom(latest, { metadataFor }), ...carried];
       // A record of the user's own stored GSPS that is still read-only in the store (hydrated before the user was known)
       // is the user's: it counts as present, so it is never dropped from a supersede nor taken for a delete.
@@ -769,13 +778,18 @@
             // This session's newest save of each series it stored into, and the old objects a failed group left current.
             if (!session.has(c.user)) session.set(c.user, new Map());
             if (!carry.has(c.user)) carry.set(c.user, new Map());
+            if (!carryIds.has(c.user)) carryIds.set(c.user, new Map());
             const mine = session.get(c.user);
             const left = carry.get(c.user);
+            const leftIds = carryIds.get(c.user);
             for (const series of seriesStored) {
               const latest = made.filter((m) => m.series === series && stored.has(m.sop) && !m.empty).map((m) => ({ sop: m.sop, set: `gsps:${series}`, records: m.records }));
               mine.set(series, { savedAt: c.now.toISOString(), latest });
               const replaced = new Set(made.filter((m) => m.series === series && stored.has(m.sop)).flatMap((m) => m.supersedes));
               const current = [...made.filter((m) => m.series === series && !stored.has(m.sop)).flatMap((m) => m.supersedes), ...(keptBySeries.get(series) || [])].filter((sop) => !replaced.has(sop));
+              const idsBySop = (p.plan[series] && p.plan[series].supersedesIds) || {};
+              for (const sop of replaced) leftIds.delete(sop);
+              for (const sop of current) if (Array.isArray(idsBySop[sop]) && idsBySop[sop].length) leftIds.set(sop, idsBySop[sop].map(String));
               if (current.length) left.set(series, [...new Set(current)]);
               else left.delete(series);
             }
@@ -794,7 +808,12 @@
         const known = new Set(ctx.knownSops);
         for (const sop of Object.values(gsps)) known.add(sop);
         const left = carry.get(ctx.me);
-        return { records: MS.workspaceRecords(), gsps, knownSops: [...known], changedAt, ...(left && left.size ? { carry: Object.fromEntries(left) } : {}) };
+        const leftIds = carryIds.get(ctx.me);
+        return {
+          records: MS.workspaceRecords(), gsps, knownSops: [...known], changedAt,
+          ...(left && left.size ? { carry: Object.fromEntries(left) } : {}),
+          ...(left && left.size && leftIds && leftIds.size ? { carryIds: Object.fromEntries(leftIds) } : {}),
+        };
       },
       restore(d) {
         if (!isObj(d)) return;
@@ -811,6 +830,9 @@
           const left = new Map();
           for (const [series, sops] of Object.entries(d.carry)) if (Array.isArray(sops)) left.set(series, sops.filter((x) => typeof x === "string"));
           carry.set(owner, left);
+          const ids = new Map();
+          if (isObj(d.carryIds)) for (const [sop, list] of Object.entries(d.carryIds)) if (Array.isArray(list)) ids.set(sop, list.map(String));
+          carryIds.set(owner, ids);
         }
       },
     };
@@ -1812,6 +1834,8 @@
     // only when the first stored something: else there is nothing for it to wait on (a refused permission, a full disk)
     // and its records stay unsaved, as the others.
     const moreEncoded = [];
+    // Nothing stored: the deferred groups wait, built only if Download instead takes this save (see downloadInstead).
+    if (!res.stored.length && !oneStore) for (const h of handlers) if (typeof h.more === "function") h.morePending = true;
     for (const h of res.stored.length && !oneStore ? handlers : []) {
       if (typeof h.more !== "function") continue;
       let objs = [];
@@ -2076,7 +2100,30 @@
     const c = ctx;
     const Download = downloadSinkClass();
     if (!c || !c.lastFailed || !Download) return { stored: [], failed: [] };
-    const { objects, supersedes, handlers } = c.lastFailed;
+    let { objects, supersedes } = c.lastFailed;
+    const { handlers } = c.lastFailed;
+    // A download stores all it is given in one call: the deferred groups the refused save never built go in it too, built
+    // from what is downloaded (as a save to a download sink does).
+    const ok = new Set(objects.map((o) => o.sopInstanceUid));
+    const more = [];
+    for (const h of handlers) {
+      if (!h.morePending || typeof h.more !== "function") continue;
+      h.morePending = false;
+      let objs = [];
+      try {
+        objs = h.more(ok) || [];
+      } catch (error) {
+        if (root.console) root.console.warn(`[save] the ${h.name} deferred objects could not be built:`, error);
+        continue;
+      }
+      const enc = encodeAll(objs);
+      more.push(...enc.encoded);
+      h.sops.push(...objs.map((o) => o.sopInstanceUid));
+    }
+    if (more.length) {
+      objects = [...objects, ...more];
+      supersedes = [...new Set([...supersedes, ...supersedesOf(more)])];
+    }
     const sink = new Download({ doc: root.document });
     const res = await storeThrough(sink, objects, supersedes);
     if (ctx !== c) return res;

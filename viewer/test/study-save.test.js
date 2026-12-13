@@ -855,6 +855,43 @@ test("m1: a download where another group fails to encode leaves the spanning old
   v.close();
 });
 
+test("CR 4903411869: an old object a deferred group carried stays spanning: a second partial save does not supersede it", async () => {
+  const ser = SER();
+  const sop = SOP();
+  let failB = false;
+  const holdsB = (o) => o.kind === "gsps" && recordsOfObj(o).measurements.some((m) => m.id === "b");
+  const { v, old } = await spanningSetup({ fail: (o) => (failB && holdsB(o) ? "disk full" : null) });
+  failB = true;
+  v.add({ id: "c", sop: sop.mr, series: ser.mr }); // another series: stores, so the deferred group is built and stored
+  await v.SS.save();
+  assert.ok(!globalThis.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid), "b failed: the old object stays");
+  // Again with b failing: a's group must still not supersede the old object holding b.
+  v.store.update("a", { points: [[2, 2], [6, 6]] });
+  await v.SS.save();
+  assert.ok(!globalThis.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid), "still current while b fails");
+  failB = false;
+  await v.SS.save();
+  assert.ok(globalThis.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid), "superseded once b stores");
+  assert.equal(v.SS.state().dirty.measurements, 0);
+  v.close();
+});
+
+test("CR 4903411876: Download instead after a refused folder downloads the deferred group too, in one download", async () => {
+  let refuse = false;
+  const { v, old, calls } = await spanningSetup({ fail: () => (refuse ? "permission" : null) });
+  refuse = true;
+  await v.SS.save();
+  assert.equal(v.sink.calls.length - calls, 1, "the folder refused: no second call");
+  assert.equal(v.SS.state().downloadFallback, true);
+  await v.SS.downloadInstead();
+  assert.equal(v.downloads.length, 1, "one download");
+  const objs = v.downloads[0].objects;
+  assert.equal(objs.length, 2, "both groups");
+  assert.ok(objs.some((o) => markerOfObj(o).supersedes.includes(old.sopInstanceUid)));
+  assert.equal(v.record("a").gsps !== null && v.record("b").gsps !== null, true, "both records saved");
+  v.close();
+});
+
 test("I6: when the first store stores nothing, the deferred group is not stored in a second call", async () => {
   let failAll = false;
   const { v, old, calls } = await spanningSetup({ fail: () => (failAll ? "permission" : null) });
