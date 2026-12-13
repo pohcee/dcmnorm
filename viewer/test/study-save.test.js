@@ -449,6 +449,7 @@ test("saveImage stores the shown image as a Secondary Capture, once while it run
   assert.equal(v.SS.state().saving, true, "the buttons are disabled while it runs");
   const second = await v.SS.saveImage(controller);
   assert.deepEqual(second, { stored: [], failed: [], skipped: [] }, "a second request is refused");
+  assert.match(v.status.at(-1), /image was not saved: another save is running/, "and the status line says so");
   await new Promise((r) => setTimeout(r, 50));
   release();
   const res = await first;
@@ -584,7 +585,7 @@ test("clearing the draft after a save: drafts unavailable is silent", async () =
   v.close();
 });
 
-test("a split series (two presentation groups): both objects are read back, no re-save, and the next save supersedes both", async () => {
+test("a split series (two presentation groups): both objects are read back, no re-save, and the next save supersedes both, each group its own", async () => {
   const ser = SER();
   const sop = SOP();
   // ct2 gets another Modality LUT, so one save writes two GSPS for the CT series.
@@ -610,7 +611,56 @@ test("a split series (two presentation groups): both objects are read back, no r
   await v.SS.save();
   const second = v.sink.calls[1].objects;
   assert.equal(second.length, 2);
-  for (const o of second) assert.deepEqual(markerOfObj(o).supersedes.sort(), first.map((x) => x.sopInstanceUid).sort());
+  // Each group's object supersedes the old object holding its records; together, both.
+  const holder = (objs, id) => objs.find((o) => recordsOfObj(o).measurements.some((m) => m.id === id)).sopInstanceUid;
+  for (const id of ["a", "b"]) {
+    const now = second.find((o) => o.sopInstanceUid === holder(second, id));
+    assert.deepEqual(markerOfObj(now).supersedes, [holder(first, id)]);
+  }
+  assert.equal(v.SS.state().dirty.measurements, 0);
+  v.close();
+});
+
+test("a split series whose second group fails to store: the stored group never supersedes the failed group's old object; the next save does", async () => {
+  const ser = SER();
+  const sop = SOP();
+  const patch = (md) => {
+    for (const s of md.series) for (const i of s.instances) if (i.SOPInstanceUID === sop.ct2) i.RescaleIntercept = -1000;
+    return md;
+  };
+  let failB = false;
+  const holdsB = (o) => recordsOfObj(o).measurements.some((m) => m.id === "b");
+  const sink = fakeSink({ fail: (o) => (failB && o.kind === "gsps" && holdsB(o) ? "disk full" : null) });
+  const v = await viewer({ patch, sink });
+  v.add({ id: "a", sop: sop.ct1, series: ser.ct });
+  v.add({ id: "b", sop: sop.ct2, series: ser.ct });
+  await v.SS.save();
+  const first = v.sink.calls[0].objects;
+  const oldA = first.find((o) => !holdsB(o)).sopInstanceUid;
+  const oldB = first.find(holdsB).sopInstanceUid;
+
+  failB = true;
+  v.store.update("a", { points: [[3, 3], [7, 7]] });
+  v.store.update("b", { points: [[4, 4], [8, 8]] });
+  const out = await v.SS.save();
+  assert.equal(out.stored.length, 1);
+  const newA = v.sink.calls[1].objects.find((o) => !holdsB(o));
+  assert.deepEqual(markerOfObj(newA).supersedes, [oldA], "not the failed group's old object");
+  const hidden = globalThis.supersededSopUids(v.entry.metadata);
+  assert.ok(hidden.has(oldA));
+  assert.ok(!hidden.has(oldB), "the old object whose replacement failed stays current");
+  assert.equal(v.record("b").gsps, null, "b is unsaved");
+  assert.equal(v.SS.state().dirty.measurements, 1);
+  await v.SS.flushDraft();
+  assert.deepEqual(v.sink.draft.parts.measurements.carry, { [ser.ct]: [oldB] }, "kept in the draft");
+
+  failB = false;
+  await v.SS.save();
+  const third = v.sink.calls[2].objects;
+  const supersededNow = third.flatMap((o) => markerOfObj(o).supersedes);
+  assert.ok(supersededNow.includes(oldB), "the next save supersedes it");
+  assert.ok(supersededNow.includes(newA.sopInstanceUid));
+  assert.ok(globalThis.supersededSopUids(v.entry.metadata).has(oldB));
   assert.equal(v.SS.state().dirty.measurements, 0);
   v.close();
 });

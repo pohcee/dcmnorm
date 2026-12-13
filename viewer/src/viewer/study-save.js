@@ -29,7 +29,8 @@
  *   storeObjects(objects, {supersedes}) -> Promise<{stored, failed}>   one-off builder outputs (SC, REG): encoded, stored,
  *     added to the source and the metadata reloaded, like a save.
  *   saveImage(controller) -> Promise<{stored, failed, skipped}>   the controller's shown image (controller.captureRgb) as a
- *     Secondary Capture through storeObjects; refused (empty result) while a save runs and when the sink has no "sc".
+ *     Secondary Capture through storeObjects; refused (empty result) when the sink has no "sc", and while a save runs (the
+ *     status line says so).
  *   storeRegistration(record, {fixedInstances, movingInstances}) -> Promise<boolean>   a frame pair's stored registration
  *     (registration-controller.js: {fixed, moving: {studyUid, seriesUid, forUid}, matrix, source}) as a Spatial Registration
  *     (DVObjects.buildRegistration: registrationType "manual" for a manual or captured one, "auto" for a rigid or automatic
@@ -310,6 +311,7 @@
     // addObjects never does), until the metadata shows a newer save of that series: so a save is clean afterwards, and the
     // next one supersedes it.
     const session = new Map(); // user -> Map(image series -> save)
+    const carry = new Map(); // user -> Map(image series -> [old SOPs a failed group object left current])
     function withSession(fromStudy, user) {
       const mine = session.get(user);
       if (!mine || !mine.size) return fromStudy;
@@ -328,7 +330,9 @@
       const index = MS.sopIndex(metadata);
       const metadataFor = (sop) => index.get(sop) || null;
       const latest = user ? withSession(metadata ? O.latestOwn(metadata, user, "gsps:") : [], user) : [];
-      const storedOwn = MS.storedOwnFrom(latest, { metadataFor });
+      // Old objects a partly failed save did not replace (their group's object failed): superseded by the next save.
+      const carried = [...((carry.get(user) || new Map()).entries())].flatMap(([series, sops]) => sops.map((sop) => ({ sop, series, ids: [], images: [] })));
+      const storedOwn = [...MS.storedOwnFrom(latest, { metadataFor }), ...carried];
       // A record of the user's own stored GSPS that is still read-only in the store (hydrated before the user was known)
       // is the user's: it counts as present, so it is never dropped from a supersede nor taken for a delete.
       const own = MS.ownRecords();
@@ -337,7 +341,12 @@
       const misattributed = (typeof MS.studyRecords === "function" ? MS.studyRecords() : [])
         .filter((r) => r.readOnly && storedIds.has(String(r.id)) && !ownIds.has(String(r.id)))
         .map((r) => ({ ...r, readOnly: false }));
-      return MS.planSeriesSave([...own, ...misattributed], storedOwn, { metadataFor, skip: O.measurementGspsSkip });
+      const p = MS.planSeriesSave([...own, ...misattributed], storedOwn, { metadataFor, skip: O.measurementGspsSkip });
+      // Which records each old object holds: a series split into presentation groups supersedes per group (gsps.js).
+      for (const [series, entry] of Object.entries(p.plan)) {
+        entry.supersedesIds = Object.fromEntries(storedOwn.filter((o) => o.series === series).map((o) => [o.sop, o.ids]));
+      }
+      return p;
     }
     return {
       name: "measurements",
@@ -353,7 +362,10 @@
         const p = planNow(c.metadata, c.user);
         const built = objectsApi().planMeasurementGsps({ facts: c.facts, metadata: c.metadata, saveId: c.saveId, plan: p.plan, by: c.by, user: c.user, now: c.now });
         const sigs = new Map(MS.ownRecords().map((r) => [String(r.id), recordSig(r)]));
-        const made = built.objects.map((o) => ({ sop: o.sopInstanceUid, series: o.imageSeriesUid, ids: recordIds(o), records: recordsJson(o), empty: !!(markerJson(o) || {}).empty }));
+        const made = built.objects.map((o) => {
+          const marker = markerJson(o) || {};
+          return { sop: o.sopInstanceUid, series: o.imageSeriesUid, ids: recordIds(o), records: recordsJson(o), empty: !!marker.empty, supersedes: Array.isArray(marker.supersedes) ? marker.supersedes : [] };
+        });
         return {
           objects: built.objects,
           skipped: [...p.unsavable, ...built.skipped],
@@ -369,17 +381,24 @@
                 const r = own.get(id);
                 if (!r || recordSig(r) !== sigs.get(id)) continue; // deleted or edited meanwhile
                 if (stored.has(m.sop)) map[id] = m.sop;
-                // Failed while another object of its series was stored: that one superseded the old GSPS.
+                // Failed while another object of its series was stored: that save is the series' newest, so the record is
+                // unsaved (kept in the draft); its old object is left current (not superseded) until the next save.
                 else if (seriesStored.has(m.series)) map[id] = null;
               }
             }
             MS.applyStored(map, c.user);
-            // This session's newest save of each series it stored into.
+            // This session's newest save of each series it stored into, and the old objects a failed group left current.
             if (!session.has(c.user)) session.set(c.user, new Map());
+            if (!carry.has(c.user)) carry.set(c.user, new Map());
             const mine = session.get(c.user);
+            const left = carry.get(c.user);
             for (const series of seriesStored) {
               const latest = made.filter((m) => m.series === series && stored.has(m.sop) && !m.empty).map((m) => ({ sop: m.sop, set: `gsps:${series}`, records: m.records }));
               mine.set(series, { savedAt: c.now.toISOString(), latest });
+              const replaced = new Set(made.filter((m) => m.series === series && stored.has(m.sop)).flatMap((m) => m.supersedes));
+              const current = made.filter((m) => m.series === series && !stored.has(m.sop)).flatMap((m) => m.supersedes).filter((sop) => !replaced.has(sop));
+              if (current.length) left.set(series, [...new Set(current)]);
+              else left.delete(series);
             }
           },
         };
@@ -390,7 +409,8 @@
         for (const r of MS.ownRecords()) if (r.gsps) gsps[r.id] = r.gsps;
         const known = new Set(ctx.knownSops);
         for (const sop of Object.values(gsps)) known.add(sop);
-        return { records: MS.workspaceRecords(), gsps, knownSops: [...known] };
+        const left = carry.get(ctx.me);
+        return { records: MS.workspaceRecords(), gsps, knownSops: [...known], ...(left && left.size ? { carry: Object.fromEntries(left) } : {}) };
       },
       restore(d) {
         if (!isObj(d)) return;
@@ -398,6 +418,13 @@
         MS.applyRecords(Array.isArray(d.records) ? d.records : []);
         if (isObj(d.gsps)) MS.applyStored(d.gsps);
         for (const sop of Array.isArray(d.knownSops) ? d.knownSops : []) if (typeof sop === "string") ctx.knownSops.add(sop);
+        // The draft's user's old objects still to supersede.
+        const owner = String((ctx.draft && ctx.draft.user) || ctx.me || "").toLowerCase();
+        if (owner && isObj(d.carry)) {
+          const left = new Map();
+          for (const [series, sops] of Object.entries(d.carry)) if (Array.isArray(sops)) left.set(series, sops.filter((x) => typeof x === "string"));
+          carry.set(owner, left);
+        }
       },
     };
   }
@@ -1324,8 +1351,12 @@
   // nothing starts while a save or another image save runs, and the buttons show it (aria-disabled) until it is done.
   async function saveImage(controller) {
     const c = ctx;
-    if (!c || c.saving || c.running || !c.sink || !c.sink.capabilities || !c.sink.capabilities.has("sc")) return emptyResult();
+    if (!c || !c.sink || !c.sink.capabilities || !c.sink.capabilities.has("sc")) return emptyResult();
     if (!controller || typeof controller.captureRgb !== "function") return emptyResult();
+    if (c.saving || c.running) {
+      setStatus("The image was not saved: another save is running. Try again when it is done.");
+      return emptyResult();
+    }
     askPermission(c);
     c.saving = true;
     notify();

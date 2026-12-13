@@ -31,6 +31,10 @@ test("VR helpers", () => {
   assert.equal(C.cs("de-rived"), "DE_RIVED");
   assert.equal(C.pn("x=y"), "x-y");
   assert.equal(C.ut("a\nb"), "a\nb");
+  // UT and ST drop the same controls: C0 but TAB/LF/FF/CR, DEL, and C1 (U+0080-U+009F).
+  const controls = "a\u0001b\tc\u007fd\u0085e\u009ff\r\n\u000cg";
+  assert.equal(C.ut(controls), "a b\tc d e f\r\n\u000cg");
+  assert.equal(C.ut(controls), C.st(controls));
 });
 
 test("lo truncates by code point, never splitting a surrogate pair", () => {

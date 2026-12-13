@@ -64,9 +64,9 @@ export const cs = (v) => clip(v, 16).toUpperCase().replace(/[^A-Z0-9 _]/g, "_");
 // characters, clipped by code point so a surrogate pair is never split.
 // eslint-disable-next-line no-control-regex
 export const st = (v) => Array.from(String(v === undefined || v === null ? "" : v).replace(/[\u0000-\u0008\u000b\u000e-\u001f\u007f-\u009f]/g, " ")).slice(0, 1024).join("");
-// UT: keep newlines, drop other controls.
+// UT: keep TAB, LF, FF and CR, drop the other controls, C1 (U+0080-U+009F) too, as st() does.
 // eslint-disable-next-line no-control-regex
-export const ut = (v) => String(v === undefined || v === null ? "" : v).replace(/[\u0000-\u0008\u000b\u000e-\u001f\u007f]/g, " ");
+export const ut = (v) => String(v === undefined || v === null ? "" : v).replace(/[\u0000-\u0008\u000b\u000e-\u001f\u007f-\u009f]/g, " ");
 // PN of a name the viewer writes itself (the user's): one component group of at most 64 characters; "^" separates
 // components and is kept.
 export const pn = (v) => clip(v, 64).replace(/=/g, "-");

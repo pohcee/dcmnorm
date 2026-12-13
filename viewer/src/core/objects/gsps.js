@@ -6,7 +6,7 @@
 //   buildMeasurementGsps({...}) -> one object: {kind: "gsps", dataset, sopInstanceUid, seriesInstanceUid, imageSeriesUid}
 //
 // plan is the save plan (SeriesPlan): {[imageSeriesUid]: {measurements: RequestMeasurement[], supersedesSops: string[],
-// emptyImages: EmptyImage[]}} with EmptyImage = {sop, sopClass, image} (image: measurement-save.js imageFacts) and
+// emptyImages: EmptyImage[], supersedesIds?: {oldSop: record ids}}} with EmptyImage = {sop, sopClass, image} (image: measurement-save.js imageFacts) and
 // RequestMeasurement = measurement-save.js toRequestMeasurement's output. One GSPS per image series per save, split further
 // only when the series' images need different Modality LUTs or presentation LUT shapes ("presentation groups"). A plan
 // entry with no drawable measurements (none, or every one skipped) but earlier objects to supersede becomes a tombstone: it
@@ -318,6 +318,30 @@ const ownerOf = (user, by) => String(user || by || "");
 
 const usableImage = (i) => isObj(i) && isUid(i.sop) && isUid(i.sopClass) && isObj(i.image) && num(i.image.rows) > 0 && num(i.image.columns) > 0;
 
+// A series split into presentation groups: which group's object supersedes which old object. Each old object goes to the
+// group holding most of its records (none: the first group), so a group whose object fails to store leaves the old
+// objects it replaces current: a marker never supersedes an object whose replacement failed. Without supersedesIds
+// ({oldSop: [record ids]}) or with one group, every object supersedes them all.
+function supersedesByGroup(supersedes, idsBySop, groups) {
+  if (groups.length < 2 || !isObj(idsBySop)) return groups.map(() => supersedes.slice());
+  const groupIds = groups.map((list) => new Set(list.map((m) => String(m.id))));
+  const share = groups.map(() => []);
+  for (const sop of supersedes) {
+    const ids = Array.isArray(idsBySop[sop]) ? idsBySop[sop].map(String) : [];
+    let best = 0;
+    let most = 0;
+    groupIds.forEach((set, i) => {
+      const n = ids.filter((id) => set.has(id)).length;
+      if (n > most) {
+        most = n;
+        best = i;
+      }
+    });
+    share[best].push(sop);
+  }
+  return share;
+}
+
 /**
  * Every GSPS one save writes: per image series of `plan` (in its order), then per presentation group, in first-seen order.
  * All objects of a save share one SeriesInstanceUID: the study's existing measurement series, else a new one.
@@ -356,9 +380,12 @@ export function planMeasurementGsps({ facts, metadata, saveId, plan, by, user, n
       groups.get(key).push(m);
     }
     if (groups.size) {
+      const share = supersedesByGroup(supersedes, entry && entry.supersedesIds, [...groups.values()]);
+      let g = 0;
       for (const measurements of groups.values()) {
         const s = target();
-        objects.push(buildMeasurementGsps({ ...common, seriesInstanceUid: s, measurements, instanceNumber: instanceStart + objects.length, marker }));
+        objects.push(buildMeasurementGsps({ ...common, seriesInstanceUid: s, measurements, instanceNumber: instanceStart + objects.length, marker: { ...marker, supersedes: share[g] } }));
+        g += 1;
       }
     } else if (supersedes.length) {
       // Nothing drawable is left on the series (none at all, or every one skipped: those are reported in `skipped` and stay

@@ -257,3 +257,12 @@ test("supersedes keeps a previous SR the study's metadata doesn't list yet", asy
   assert.deepEqual(C.markerOf(JSON.parse(wasm.readJson(E.encodeObject(second).bytes))).supersedes, [first.sopInstanceUid]);
   s.source.close();
 });
+
+test("no AuthorObserverSequence with empty required-if attributes: the observer context names the author", async () => {
+  const s = await open();
+  const j = JSON.parse(wasm.readJson(E.encodeObject(build(s)).bytes));
+  assert.equal(j.AuthorObserverSequence, undefined);
+  const observer = items(j.ContentSequence).find((c) => concept(c) === "121008");
+  assert.equal(one(observer.PersonName), "Ana");
+  s.source.close();
+});

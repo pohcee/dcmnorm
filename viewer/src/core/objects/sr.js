@@ -298,12 +298,9 @@ export function buildReportSr({ facts, metadata, report, measurements = [], by, 
   ds["00080033"] = el("TM", tmOf(when));
   ds["0040A491"] = el("CS", "COMPLETE"); // CompletionFlag
   ds["0040A493"] = el("CS", "UNVERIFIED"); // VerificationFlag
-  ds["0040A078"] = seq({ // AuthorObserverSequence
-    "0040A084": el("CS", "PSN"), // ObserverType
-    "0040A123": el("PN", name), // PersonName
-    "00401101": empty("SQ"), // PersonIdentificationCodeSequence (2)
-    "00080080": empty("LO"), // InstitutionName (2)
-  });
+  // No AuthorObserverSequence (type 3): for a person its Identified Person or Device Macro requires (1C) a
+  // PersonIdentificationCodeSequence and an InstitutionName the viewer does not have. The content tree's observer
+  // context (TID 1002, above) names the author.
   const request = referencedRequest(facts);
   if (request) ds["0040A370"] = seq(request); // ReferencedRequestSequence
   ds["0040A372"] = empty("SQ"); // PerformedProcedureCodeSequence (2)
