@@ -777,14 +777,16 @@ for (const failSecond of [true, false]) {
     v.store.update("b", { points: [[4, 4], [8, 8]] });
     await v.SS.save();
     const written = v.sink.calls.slice(1).flatMap((c) => c.objects);
-    assert.equal(written.length, 2, "two groups now");
+    // Two groups now; when b's group (the first call) stores nothing, the deferred group is not stored either.
+    assert.equal(written.length, failSecond ? 1 : 2);
     const hidden = globalThis.supersededSopUids(v.entry.metadata);
     if (failSecond) {
       assert.ok(!hidden.has(old.sopInstanceUid), "b's group failed: the old object holding b stays current");
       assert.ok(!written.some((o) => markerOfObj(o).supersedes.includes(old.sopInstanceUid)));
       assert.equal(v.record("b").gsps, null, "b is unsaved");
+      assert.equal(v.record("a").gsps, null, "so is a: its group waited on b's");
       await v.SS.flushDraft();
-      assert.deepEqual(entryOf(v.sink.draft).parts.measurements.carry, { [ser.ct]: [old.sopInstanceUid] });
+      assert.equal(entryOf(v.sink.draft).parts.measurements.carry, undefined, "nothing of the series stored: nothing to carry");
       failB = false;
       const before = v.sink.calls.length;
       await v.SS.save();
@@ -798,6 +800,51 @@ for (const failSecond of [true, false]) {
     v.close();
   });
 }
+
+// A study whose ct series is split after the first save, with an old object holding records of both groups.
+async function spanningSetup(sinkOpts) {
+  const ser = SER();
+  const sop = SOP();
+  let split = false;
+  const patch = (md) => {
+    if (split) for (const s of md.series) for (const i of s.instances) if (i.SOPInstanceUID === sop.ct2) i.RescaleIntercept = -1000;
+    return md;
+  };
+  const sink = fakeSink(sinkOpts);
+  const v = await viewer({ patch, sink });
+  v.add({ id: "a", sop: sop.ct1, series: ser.ct });
+  v.add({ id: "b", sop: sop.ct2, series: ser.ct });
+  await v.SS.save();
+  const [old] = v.sink.calls[0].objects;
+  split = true;
+  await v.studyStore.reloadStudyMetadata();
+  v.store.update("a", { points: [[3, 3], [7, 7]] });
+  v.store.update("b", { points: [[4, 4], [8, 8]] });
+  return { v, old, calls: v.sink.calls.length };
+}
+
+test("I6: a download sink gets a spanning save in one store call (one download), the old object superseded", async () => {
+  const { v, old, calls } = await spanningSetup({ kind: "download" });
+  await v.SS.save();
+  const after = v.sink.calls.slice(calls);
+  assert.equal(after.length, 1, "one store call: one download");
+  assert.equal(after[0].objects.length, 2);
+  assert.ok(after[0].objects.some((o) => markerOfObj(o).supersedes.includes(old.sopInstanceUid)));
+  assert.equal(v.SS.state().dirty.measurements, 0);
+  v.close();
+});
+
+test("I6: when the first store stores nothing, the deferred group is not stored in a second call", async () => {
+  let failAll = false;
+  const { v, old, calls } = await spanningSetup({ fail: () => (failAll ? "permission" : null) });
+  failAll = true;
+  await v.SS.save();
+  assert.equal(v.sink.calls.length - calls, 1, "no second store call");
+  assert.equal(v.record("a").gsps, null);
+  assert.equal(v.record("b").gsps, null);
+  assert.ok(!globalThis.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid));
+  v.close();
+});
 
 test("a draft is restored at init: unsaved edits come back, a deleted saved record is not brought back", async () => {
   const ser = SER();

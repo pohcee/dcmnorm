@@ -144,6 +144,15 @@ test("requestWritePermission (the save click) asks before the store; that store 
   assert.equal(h.calls.request, 2);
 });
 
+test("a later store call of the same save (sameSave) reuses the click's answer: never a second prompt outside the click", async () => {
+  const h = askingDirectory(["denied", "granted"]);
+  const sink = new S.DirectorySink(h);
+  assert.equal(await sink.requestWritePermission(), false);
+  assert.deepEqual((await sink.store([obj("1.2.8")])).failed.map((f) => f.error), ["permission"]);
+  assert.deepEqual((await sink.store([obj("1.2.9")], { sameSave: true })).failed.map((f) => f.error), ["permission"]);
+  assert.equal(h.calls.request, 1, "asked once");
+});
+
 test("a click's refusal no store used (the name dialog cancelled) is not handed to the next click: it asks again", async () => {
   const h = askingDirectory(["denied", "granted"]);
   const sink = new S.DirectorySink(h);

@@ -65,20 +65,21 @@ export class DirectorySink {
   }
 
   // store()'s permission: granted for good, else the answer of the request made for this save (the click's, refused or
-  // not), else asked now.
-  async _granted() {
+  // not), else asked now. A later call of the same save (sameSave) has its first call's answer: never asked again.
+  async _granted(sameSave) {
     if (this._permission === true) return true;
+    if (sameSave && this._request) return this._request.promise;
     const req = !this._request || this._request.used ? this._newRequest() : this._request;
     req.used = true;
     return req.promise;
   }
 
   /** @returns {Promise<{stored: string[], failed: {sopInstanceUid: string, error: string}[]}>} never rejects. */
-  async store(objects, { signal } = {}) {
+  async store(objects, { signal, sameSave } = {}) {
     const stored = [];
     const failed = [];
     const list = Array.from(objects || []);
-    const granted = list.length ? await this._granted() : true;
+    const granted = list.length ? await this._granted(!!sameSave) : true;
     for (const obj of list) {
       const sop = obj && obj.sopInstanceUid;
       const fail = (error) => failed.push({ sopInstanceUid: sop, error });

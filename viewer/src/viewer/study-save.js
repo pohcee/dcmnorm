@@ -477,17 +477,21 @@
         // Old objects a deferred group left current (their records' other groups were not all stored): carried.
         const keptBySeries = new Map();
         const later = Array.isArray(built.later) ? built.later : [];
+        const deferred = (stored) => later.map((fn) => {
+          const { object, kept } = fn(stored);
+          made.push(madeOf(object));
+          if (kept.length) keptBySeries.set(object.imageSeriesUid, kept);
+          return object;
+        });
+        // A sink that stores all or nothing (a download): nothing to wait for, so the deferred groups go in the same call,
+        // built as if every other group stored (one save, one download).
+        const objects = c.oneStore && later.length ? [...built.objects, ...deferred(new Set(built.objects.map((o) => o.sopInstanceUid)))] : built.objects;
         return {
-          objects: built.objects,
+          objects,
           skipped: [...p.unsavable, ...built.skipped],
           // A series' group whose marker supersedes an old object spanning several groups: built once the others were
           // stored (gsps.js planMeasurementGsps `later`), and stored in a second call.
-          more: later.length ? (stored) => later.map((fn) => {
-            const { object, kept } = fn(stored);
-            made.push(madeOf(object));
-            if (kept.length) keptBySeries.set(object.imageSeriesUid, kept);
-            return object;
-          }) : undefined,
+          more: later.length && !c.oneStore ? deferred : undefined,
           onStored(result) {
             const stored = new Set(result.stored);
             const seriesStored = new Set(made.filter((m) => stored.has(m.sop)).map((m) => m.series));
@@ -1249,10 +1253,11 @@
   }
 
   // sink.store, which never rejects; a sink that does anyway fails every object.
-  async function storeThrough(sink, objects, supersedes) {
+  // sameSave: a later call of the same save (the sink reuses the permission answer the first call had).
+  async function storeThrough(sink, objects, supersedes, extra) {
     let res;
     try {
-      res = await sink.store(objects, { supersedes });
+      res = await sink.store(objects, { supersedes, ...(extra || {}) });
     } catch (error) {
       res = { stored: [], failed: objects.map((o) => ({ sopInstanceUid: o.sopInstanceUid, error: msg(error) })) };
     }
@@ -1332,7 +1337,8 @@
     }
 
     const now = new Date();
-    const build = { facts: factsOf(metadata), metadata, user: who.key, by: who.name, now, saveId: newSaveId(now) };
+    // oneStore: a sink that stores all or nothing gets everything in one call.
+    const build = { facts: factsOf(metadata), metadata, user: who.key, by: who.name, now, saveId: newSaveId(now), oneStore: c.sink.kind === "download" };
     const skipped = selected.filter((p) => !toBuild.includes(p) && dirtyOf(p).unsavable).flatMap(skippedOf);
     const handlers = [];
     let encoded = [];
@@ -1355,9 +1361,11 @@
 
     let supersedes = supersedesOf(encoded);
     const res = encoded.length ? await storeThrough(c.sink, encoded, supersedes) : { stored: [], failed: [] };
-    // A second call for what a part builds from the first one's result (handler.more: measurement-save's deferred groups).
+    // A second call for what a part builds from the first one's result (handler.more: measurement-save's deferred groups),
+    // only when the first stored something: else there is nothing for it to wait on (a refused permission, a full disk)
+    // and its records stay unsaved, as the others.
     const moreEncoded = [];
-    for (const h of handlers) {
+    for (const h of res.stored.length ? handlers : []) {
       if (typeof h.more !== "function") continue;
       let objs = [];
       try {
@@ -1373,7 +1381,7 @@
     }
     if (moreEncoded.length && ctx === c) {
       const moreSupersedes = supersedesOf(moreEncoded);
-      const res2 = await storeThrough(c.sink, moreEncoded, moreSupersedes);
+      const res2 = await storeThrough(c.sink, moreEncoded, moreSupersedes, { sameSave: true });
       res.stored.push(...res2.stored);
       res.failed.push(...res2.failed);
       encoded = [...encoded, ...moreEncoded]; // a new list: the sink may hold the first call's

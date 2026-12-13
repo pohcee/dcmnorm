@@ -119,7 +119,7 @@ interface StoredObject {
 interface StudySink {
   kind: string;             // "directory" | "download" | the host's own
   capabilities: ReadonlySet<StoredObject["kind"] | "draft">;
-  store(objects: StoredObject[], opts?: { supersedes?: string[]; signal?: AbortSignal })
+  store(objects: StoredObject[], opts?: { supersedes?: string[]; signal?: AbortSignal; sameSave?: boolean })
     : Promise<{ stored: string[]; failed: { sopInstanceUid: string; error: string }[] }>;
   saveDraft?(studyUid: string, draft: unknown | null): Promise<void>;   // null removes it
   loadDraft?(studyUid: string): Promise<unknown | null>;
@@ -134,8 +134,11 @@ interface StudySink {
 - `supersedes` is the union of the supersede lists in the markers of every object in that one call. A sink that acts on it
   (hides or retires the old objects) must apply it only for the objects it actually stored: a failed object supersedes
   nothing. The built-in sinks ignore it, since the markers inside the objects carry it.
+- `sameSave: true` marks a later `store()` call of the same save (a deferred measurement group, below). A sink that asks
+  for permission gives it the first call's answer and does not ask again: the request would be outside the user's click.
 - A `kind` of `"download"` tells the viewer the objects are not next to the study: it keeps the draft until a later session
-  finds them part of the study.
+  finds them part of the study. Such a sink stores all or nothing, so a save gives it everything in one call (one
+  download).
 - Without `saveDraft` / `loadDraft` no draft is kept; the work lasts only for the page.
 
 **Identity.** Who saves is the identity plugin's `current()`: `{name, id?}`, `null`, or a Promise of either. The key the
@@ -295,8 +298,10 @@ honours the marker) stops showing it. Removing every measurement of a series sav
 old one. Only your own objects are superseded, never another user's.
 - A series whose images need different Modality LUTs is saved as one object per group. An old object is superseded only
   when every new object holding its records was stored: if one fails, the old one stays shown, its records stay unsaved,
-  and the next save supersedes it. An old object whose records now fall into several groups is superseded by a second
-  store after the first one, once all of those groups are stored.
+  and the next save supersedes it. An old object whose records now fall into several groups is superseded by one of those
+  groups' objects, stored in a second call after the others, and only once all of them are stored. When the first call
+  stores nothing, there is no second call: those records stay unsaved too. A download stores all or nothing, so for a
+  download that object goes in the same call and the save is one download.
 - A REG you saved shows as the saved registration. Editing the pair again enables Save, and the next save stores a new REG
   that supersedes it. Reset on your own REG hides it for this session only: it comes back the next time the study opens
   (nothing deletes the file).
