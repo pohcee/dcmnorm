@@ -1303,7 +1303,8 @@
 
   // ---- drafts ----
 
-  const canDraft = (c) => !!(c && c.sink && typeof c.sink.saveDraft === "function");
+  // Both: a draft written that can never be read back would take work off the page for good.
+  const canDraft = (c) => !!(c && c.sink && typeof c.sink.saveDraft === "function" && typeof c.sink.loadDraft === "function");
 
   function draftProblem(c, error, clearing) {
     const code = error && error.code;

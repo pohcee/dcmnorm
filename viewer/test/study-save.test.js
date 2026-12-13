@@ -2655,6 +2655,29 @@ test("CR 4903411861: a clean key image list of the previous user is not left to 
   v.close();
 });
 
+// Re-review minor: a sink that can write drafts but never read them back keeps no drafts.
+test("a sink with saveDraft but no loadDraft keeps no drafts: a user change holds the previous user's work", async () => {
+  const o = hostViewerOpts("Ana Lee");
+  delete o.sink.loadDraft;
+  let writes = 0;
+  o.sink.saveDraft = async () => { writes += 1; };
+  const v = await viewer({ sink: o.sink, identity: o.identity, identityApi: o.identityApi });
+  const view = fakeReportView(v);
+  v.SS.register(v.SS.reportPart(view));
+  await tick(20);
+  view.findings = "Ana's unsaved";
+  v.SS.changed();
+  await v.SS.flushDraft();
+  o.name = "Bo";
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.equal(v.SS.user(), "bo");
+  assert.equal(v.SS.state().held.report, "Ana Lee", "held on the page: a draft it can't read back would lose it");
+  assert.equal(view.findings, "Ana's unsaved");
+  assert.equal(writes, 0, "no draft written");
+  v.close();
+});
+
 // Re-review X (RR8): Ana's key image list saved in this session is not Bo's when her other work can't be kept.
 test("RR8: key images Ana saved in this session are neither shown as Bo's nor stored or superseded under his name", async () => {
   const sop = SOP();
