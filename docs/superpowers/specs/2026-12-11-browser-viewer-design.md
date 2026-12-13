@@ -175,7 +175,8 @@ Per frame:
 - Priority: the visible frame or tile first, then neighbours. A request that is no longer visible is cancelled before
   decode. The worker count is `min(hardwareConcurrency - 2, 8)`.
 - The frame index cache in IndexedDB holds only byte offsets, pixel layout and per-frame rescale/window numbers, keyed by
-  SHA-256 of `[version, wasmVersion, relative path, size, lastModified]`. Headers and metadata are never stored, so a
+  SHA-256 of `[version, wasmVersion, relative path, size, lastModified, salt]`, the salt random bytes made once per
+  browser profile. Headers and metadata are never stored, so a
   header is parsed on every open (about 430-900 ms for a 25k-item PerFrameFunctionalGroups header: `indexFrames` and
   `readJson` each parse it once).
 
@@ -239,7 +240,8 @@ Ported from SafeBridge's server builders (`sb-api/shared-server/reporting/render
    - Returns header facts, a compact header, and per-frame `[offset, length]` spans, from the EOT, else the BOT, else a
      windowed fragment scan (default 4 MB windows).
    - Frames made of several fragments are grouped by codec start markers (JPEG SOI, J2K SOC).
-   - Reuses `from_reader_until_pixel_data`. EOT and BOT give spans directly, with spot checks of the item tags.
+   - Parses the header with `from_reader_deferring` (`stop_at_pixel_data = true`). EOT and BOT give spans directly,
+     with spot checks of the item tags and, for codecs with start markers, of the frame's first bytes.
 2. **`FrameDecoder`**
    - Built once from `PixelFacts` (part of the `indexFrames` result), not from a header. `decodeInto(span, out)`
      writes stored u16/i16 (grey) or RGBA8 (colour) straight into a caller buffer.

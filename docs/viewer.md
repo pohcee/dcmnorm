@@ -187,10 +187,15 @@ the running session's cache. The header itself is parsed again on every open.
 
 **`wholeReadMaxBytes`.** Some files have to be read whole, because their frames can't be located in place:
 - files with no File Meta, deflated files, and files with no Pixel Data (header and render reads);
-- files whose frames `indexFrames` can't locate (bit-packed pixels, or fragments it can't assign to frames).
+- files whose frames `indexFrames` can't locate (bit-packed pixels, fragments it can't assign to frames, big-endian
+  8-bit frames of an odd byte count), or that it refused.
 
-Each such read is bounded by `wholeReadMaxBytes` (default 1 GiB; `maxInMemoryBytes` is accepted as an alias). A file
-over it fails with `LOCAL_FILE_TOO_LARGE` and is listed unreadable; every other file, of any size, opens. A host on a
+Each such read is bounded by `wholeReadMaxBytes` (default 1 GiB; `maxInMemoryBytes` is accepted as an alias). Over it:
+- a file of the first kind is listed unreadable (`too_big`) when the folder is opened;
+- a file of the second kind still opens and is listed, since its header is read in place; each of its frames then fails
+  with `LOCAL_FILE_TOO_LARGE` when it is shown.
+
+Every other file, of any size, opens. A host on a
 small-memory device lowers it. Volumes (MPR, 3D) and frame stacks are assembled frame by frame, so a multi-GB
 multi-frame file opens in MPR too.
 
