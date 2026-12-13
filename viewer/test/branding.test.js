@@ -3,6 +3,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const cp = require("node:child_process");
 
 const root = path.join(__dirname, "..");
 const EXT = /\.(js|mjs|html|css|json|webmanifest|svg)$/;
@@ -13,39 +14,59 @@ function walk(dir, out) {
   if (!fs.existsSync(dir)) return out;
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name)) walk(path.join(dir, e.name), out); }
-    else if (EXT.test(e.name) && e.name !== "PORTED_FROM.md") out.push(path.join(dir, e.name));
+    else if (EXT.test(e.name)) out.push(path.join(dir, e.name));
   }
   return out;
 }
 
-test("no old product names outside read-compat lines", () => {
+test("no old product names", () => {
   const bad = [];
   const files = [].concat(walk(path.join(root, "app"), []), walk(path.join(root, "src"), []), walk(path.join(root, "test"), []));
   for (const f of files) {
     fs.readFileSync(f, "utf8").split("\n").forEach((line, i) => {
-      if (OLD_NAMES.test(line) && !/compat: Safe[B]ridge/.test(line)) bad.push(path.relative(root, f) + ":" + (i + 1) + ": " + line.trim().slice(0, 100));
+      if (OLD_NAMES.test(line)) bad.push(path.relative(root, f) + ":" + (i + 1) + ": " + line.trim().slice(0, 100));
     });
   }
   assert.deepEqual(bad, []);
 });
 
-// The product's own identifiers too: its label prefix, its private code scheme and its codes appear only on compat lines
-// (the viewer writes DV_MEASURE, DCMNORM VIEWER and 99DV / DV- codes). The pattern is built from parts, so no line of this
-// file holds one. The reader hand-off note lives in docs/, not here.
-test("no old product identifiers outside read-compat lines, and no hand-off note under viewer/", () => {
+// The old product's own identifiers too: its label prefix, its private code scheme and its codes. The pattern is built
+// from parts, so no line of this file holds one.
+test("no old product identifiers in the viewer", () => {
   const P = "S" + "B";
   const IDS = new RegExp(`\\b${P}_[A-Z]|\\b99${P}\\b|\\b${P}-[A-Z]`);
   const bad = [];
   const files = [].concat(walk(path.join(root, "app"), []), walk(path.join(root, "src"), []), walk(path.join(root, "test"), []));
   for (const f of files) {
     fs.readFileSync(f, "utf8").split("\n").forEach((line, i) => {
-      if (IDS.test(line) && !/compat: Safe[B]ridge/.test(line)) bad.push(path.relative(root, f) + ":" + (i + 1) + ": " + line.trim().slice(0, 100));
+      if (IDS.test(line)) bad.push(path.relative(root, f) + ":" + (i + 1) + ": " + line.trim().slice(0, 100));
     });
   }
   assert.deepEqual(bad, []);
-  const notes = fs.readdirSync(root).filter((name) => /hand-?off/i.test(name));
-  assert.deepEqual(notes, [], "the hand-off note is docs/viewer-" + "safe" + "bridge-handoff.md");
-  assert.ok(fs.existsSync(path.join(root, "..", "docs", "viewer-" + "safe" + "bridge-handoff.md")), "the hand-off note exists in docs/");
+});
+
+// Every tracked text file of the repository (binary files skipped), not just the viewer.
+test("no old product names or identifiers in any tracked text file of the repository", () => {
+  const P = "S" + "B";
+  const RE_ANY_CASE = new RegExp(
+    ["safe" + "bridge", "safe " + "bridge", P + "-api", P + "-website", P + "-st[0-9a-z]", "99" + P, P + "_MEASURE", P + "_DISC"].join("|"),
+    "i"
+  );
+  // Upper-case prefix at a word start only (so "MSB-first" bit order stays fine), and the old lower-case storage prefix.
+  const RE_EXACT = new RegExp("\\b" + P + "-[A-Z]|\"" + P.toLowerCase() + "-");
+  const repo = path.join(root, "..");
+  const names = cp.execFileSync("git", ["ls-files", "-z"], { cwd: repo, maxBuffer: 1 << 28 }).toString("utf8").split("\0").filter(Boolean);
+  const bad = [];
+  for (const name of names) {
+    const file = path.join(repo, name);
+    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) continue;
+    const buf = fs.readFileSync(file);
+    if (buf.includes(0)) continue; // binary
+    buf.toString("utf8").split("\n").forEach((line, i) => {
+      if (RE_ANY_CASE.test(line) || RE_EXACT.test(line)) bad.push(name + ":" + (i + 1) + ": " + line.trim().slice(0, 80));
+    });
+  }
+  assert.deepEqual(bad, []);
 });
 
 const { applyBranding, Branding } = require("../src/viewer/branding.js");

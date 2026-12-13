@@ -1,4 +1,4 @@
-// viewer-core: the source of truth (spec section 10), first ported from the generated ES module copy (see PORTED_FROM.md).
+// viewer-core: the source of truth.
 // A host's server may load it back.
 import __study_metadata from "./study-metadata.js";
 import __texture_rules from "./texture-rules.js";

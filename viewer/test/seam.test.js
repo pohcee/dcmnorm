@@ -1,5 +1,5 @@
 "use strict";
-// The StudySource seam (docs/superpowers/specs/2026-12-11-browser-viewer-design.md sections 5.1 and 13): the viewer keeps
+// The StudySource seam: the viewer keeps
 // the source contract and its capability-gated remote paths, so a host can register a remote source
 // (DVStudySource.register("remote", factory)) from its own repo. test/fake-remote-source.js is such a source, over the
 // local files' WasmStudySource: with it (no `textureFirst`) a pane renders first and fetches the lossless texture after,

@@ -10,8 +10,8 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
-  // The creators this viewer reads, preferred first. Objects from the product this viewer descends from carry the second.
-  var CREATORS = ["DCMNORM VIEWER", "SAFEBRIDGE"]; // compat: SafeBridge
+  // The private creators this viewer reads.
+  var CREATORS = ["DCMNORM VIEWER"];
   var GROUP = 0x0099;
   // Element numbers inside the block.
   var ELEMENT_RECORDS = 0x10; // the measurement record JSON (UT)

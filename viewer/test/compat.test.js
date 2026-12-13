@@ -1,6 +1,5 @@
 "use strict";
-// Objects an earlier viewer of this lineage wrote still read (creator "SAFEBRIDGE"), next to the DCMNORM VIEWER ones. // compat: SafeBridge
-// That product put its creator at (0099,0020), so its records sit at (0099,2010) and (0099,2011): block 0x20.
+// Private-creator lookup and the objects the viewer reads: only creator "DCMNORM VIEWER", in whichever block it sits.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");
@@ -33,7 +32,7 @@ function gsps({ sop, label, creator, creatorKey, block, body, marker }) {
 const study = (...instances) => ({ series: [{ instances }] });
 
 test("findPrivateBlock finds the creator's block, or null", () => {
-  assert.deepEqual(CREATORS, ["DCMNORM VIEWER", "SAFEBRIDGE"]); // compat: SafeBridge
+  assert.deepEqual(CREATORS, ["DCMNORM VIEWER"]);
   const ds = { "00990010": { vr: "LO", Value: "OTHER" }, "00990020": { vr: "LO", Value: "DCMNORM VIEWER " } };
   assert.equal(findPrivateBlock(ds, 0x0099, CREATORS), 0x20);
   assert.equal(findPrivateBlock({ "00990011": ["DCMNORM VIEWER"] }, 0x0099, CREATORS), 0x11);
@@ -44,15 +43,8 @@ test("findPrivateBlock finds the creator's block, or null", () => {
   assert.equal(privateElementTag(0x0099, 0x10, 0x11), "00991011");
 });
 
-test("SafeBridge GSPS still recognised (creator at (0099,0020), records at (0099,2010))", () => { // compat: SafeBridge
-  const inst = gsps({ sop: "9.1", label: "SB_MEASURE", creator: "SAFEBRIDGE", creatorKey: "0020", block: 0x20, body: stored("x", "s1", "m1") }); // compat: SafeBridge
-  assert.equal(inst["00990020"].Value, "SAFEBRIDGE"); // compat: SafeBridge
-  const records = recordsFromMetadata(study(inst), "9.9");
-  assert.deepEqual(records.map((r) => [r.id, r.owner]), [["m1", "x"]]);
-});
-
-test("a creator in another slot reads too: (0099,0010) SAFEBRIDGE, records at (0099,1010)", () => { // compat: SafeBridge
-  const inst = gsps({ sop: "9.2", label: "SB_MEASURE", creator: "SAFEBRIDGE", creatorKey: "0010", block: 0x10, body: stored("y", "s1", "m2") }); // compat: SafeBridge
+test("a creator in another slot reads too: (0099,0010) DCMNORM VIEWER, records at (0099,1010)", () => {
+  const inst = gsps({ sop: "9.2", label: "DV_MEASURE", creator: "DCMNORM VIEWER", creatorKey: "0010", block: 0x10, body: stored("y", "s1", "m2") });
   assert.deepEqual(recordsFromMetadata(study(inst), "9.9").map((r) => r.id), ["m2"]);
 });
 
@@ -68,10 +60,10 @@ test("a GSPS of another creator is ignored", () => {
   assert.deepEqual(recordsFromMetadata(study(inst), "9.9"), []);
 });
 
-test("a workspace marker at (0099,2011) of either creator supersedes", () => {
+test("a workspace marker at (0099,2011) supersedes", () => {
   const old = gsps({ sop: "9.5", label: "DV_MEASURE", creator: "DCMNORM VIEWER", creatorKey: "0020", block: 0x20, body: stored("u", "s1", "old") });
   const marker = JSON.stringify({ v: 1, user: "u", set: "gsps:" + SERIES, supersedes: ["9.5"] });
-  const neu = gsps({ sop: "9.6", label: "SB_MEASURE", creator: "SAFEBRIDGE", creatorKey: "0020", block: 0x20, body: stored("u", "s2", "new"), marker }); // compat: SafeBridge
+  const neu = gsps({ sop: "9.6", label: "DV_MEASURE", creator: "DCMNORM VIEWER", creatorKey: "0020", block: 0x20, body: stored("u", "s2", "new"), marker });
   assert.deepEqual([...supersededSopUids(study(old, neu))], ["9.5"]);
   assert.deepEqual(recordsFromMetadata(study(old, neu), "9.9").map((r) => r.id), ["new"]);
 });

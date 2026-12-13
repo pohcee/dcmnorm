@@ -502,7 +502,7 @@ function describeRemainderPart(instances) {
 // shown, and neither is an empty one (a tombstone: everything was removed). Only that user's own objects can be superseded:
 // a target must be marked with the same user (or be a measurement GSPS of that user from before the marker); a KOS of
 // another user or another system is never hidden, whatever a marker lists.
-const MEASURE_LABELS = ["DV_MEASURE", "SB_MEASURE"]; // compat: SafeBridge
+const MEASURE_LABELS = ["DV_MEASURE"];
 // The private-tags.js global in the page; under node the module (a vm test context supplies the global).
 const _privateTags = typeof DVPrivateTags !== "undefined" ? DVPrivateTags : typeof require === "function" ? require("./private-tags.js") : null;
 

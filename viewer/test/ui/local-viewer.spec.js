@@ -176,20 +176,6 @@ test.describe("local viewer", () => {
     expectOnlySelf(requests);
   });
 
-  test("a protocol an earlier build kept under the old localStorage prefix is listed in the protocol menu", async ({ page, context, consoleErrors }) => {
-    consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|video \(1\.2\.840\.10008\.1\.2\.4\.100\)/);
-    const protocol = { id: "p-old", name: "Carried over", scope: "personal", enabled: true, auto: false, match: {}, layout: "1x1", link: false, panes: [{}], version: 1, order: null };
-    await page.addInitScript((text) => {
-      if (!localStorage.getItem("dv-migrated-v1")) localStorage.setItem("sb-hanging-protocols:local", text); // compat: SafeBridge
-    }, JSON.stringify([protocol]));
-    await openLocal(page, context);
-    await page.locator("#local-input-folder").setInputFiles(folder("alpha"));
-    await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
-    await page.locator("#btn-protocol-select .dropdown-toggle").click();
-    await expect(page.locator("#protocol-select-menu")).toContainText("Carried over");
-    expect(await page.evaluate(() => [localStorage.getItem("dv-migrated-v1"), JSON.parse(localStorage.getItem("dv-hanging-protocols:local")).map((p) => p.name)])).toEqual(["1", ["Carried over"]]);
-  });
-
   test("one patient opens directly: thumbnails, the first series renders, the PDF shows, MPR on the CT; server features absent", async ({ page, context, consoleErrors }) => {
     // The MPEG-2 instance has no decoder in the browser: its thumbnail says so (LOCAL_UNSUPPORTED_VIDEO), the rest opens.
     consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|video \(1\.2\.840\.10008\.1\.2\.4\.100\)/);
@@ -283,7 +269,7 @@ test.describe("local viewer", () => {
     expectOnlySelf(requests);
   });
 
-  // Review Focus 1-4 (docs/superpowers/plans/2026-12-06-local-viewer-app.md) in one pass over the whole flow:
+  // Review Focus 1-4 in one pass over the whole flow:
   // a disc whose DICOMDIR lists some files (and one that is gone) plus viewer program files, two patients, a video
   // series and a truncated file. Every DICOM file is still found, the video says so in plain words while the rest
   // opens, and from the first page load to the last 3D frame not one request leaves the static origin.

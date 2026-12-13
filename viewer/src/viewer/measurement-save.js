@@ -8,7 +8,7 @@
  *   - record.gsps: the GSPS SOP Instance UID the record is stored in, set from the server's answer (report references point
  *     at it, measurement.gsps); an edit clears it and the record is unsaved again.
  *   - Stored measurements of the study: measurement presentation states the viewer's metadata lists (ContentLabel
- *     DV_MEASURE, or SB_MEASURE from the product this descends from (compat: SafeBridge); the record JSON is the creator's private element
+ *     DV_MEASURE; the record JSON is the creator's private element
  *     (0099,xx10), found through src/viewer/private-tags.js), the newest per user and image series, superseded ones left out
  *     (study-store.js supersededSopUids). Another user's are shown read-only (record.readOnly, record.owner); the user's own
  *     come from the working set, so a delete is not brought back; own objects the working set does not know (saved before there
@@ -30,7 +30,7 @@
   "use strict";
 
   const CONTENT_LABEL = "DV_MEASURE";
-  const CONTENT_LABELS = [CONTENT_LABEL, "SB_MEASURE"]; // the labels read; compat: SafeBridge
+  const CONTENT_LABELS = [CONTENT_LABEL]; // the labels read
   const MAX_VIEW_JSON = 4000; // a larger stored view is refused by the working set's server; it only reopens the view
 
   const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
