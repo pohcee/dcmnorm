@@ -621,6 +621,19 @@ test("Save registration to study from the pane controller: the REG lands in the 
   }
 });
 
+test("statusSeq never goes back when the controller is closed and set up again", async () => {
+  const v = await viewer();
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  await v.SS.save();
+  const seq = v.SS.state().statusSeq;
+  assert.ok(seq > 0);
+  v.SS.close();
+  assert.equal(v.SS.state().statusSeq, seq);
+  assert.equal(v.SS.init({ studyUid: F.STUDY_A1, studyStore: v.studyStore, sink: v.sink, setStatus() {}, deps: { objects: DVObjects, measurementSave: v.MS, identityApi: Identity, hooks: Hooks } }), true);
+  assert.equal(v.SS.state().statusSeq, seq, "not reset by init");
+  v.close();
+});
+
 test("identity cancelled: nothing is stored and the draft is unchanged", async () => {
   const abort = Object.assign(new Error("no name was given"), { name: "AbortError" });
   const identityApi = { ensure: () => Promise.reject(abort) };

@@ -10,7 +10,7 @@
  *   ready() -> Promise       the draft restored and the first hydration started (tests wait for it)
  *   state() -> {dirty: {measurements: number, keyImages: boolean, report: boolean}, unsavable, saving,
  *               lastError: {kind, error} | null, downloadFallback, downloaded, status, statusSeq}
- *     statusSeq: counts the status lines set (a caller tells whether a call of its own set one).
+ *     statusSeq: counts the status lines set, over the page's life (a caller tells whether a call of its own set one).
  *     dirty.measurements: the savable-unsaved changes plus the records that can't be saved (the badge number).
  *     downloaded: objects were downloaded (a DownloadSink, or Download instead), so they are not in the study's folder:
  *     the draft is kept, flagged `downloaded: true`, and cleared once a later session finds them part of the study.
@@ -117,6 +117,9 @@
 
   const parts = new Map();
   let ctx = null;
+  // Status lines set, over the page's life: never reset by a close() and init() (a caller comparing it across a store
+  // that outlived its controller must not see it go back).
+  let statusCount = 0;
 
   const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
   const num = (v) => (v === true ? 1 : typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
@@ -142,7 +145,8 @@
   function setStatus(text) {
     if (!ctx) return;
     ctx.status = text;
-    ctx.statusSeq = (ctx.statusSeq || 0) + 1;
+    statusCount += 1;
+    ctx.statusSeq = statusCount;
     try {
       ctx.setStatus(text);
     } catch (error) {
@@ -1710,7 +1714,7 @@
       downloadedHere: false,
       followOnly: null,
       status: "",
-      statusSeq: 0,
+      statusSeq: statusCount,
       offs: [],
       ui: null,
     };
@@ -1765,7 +1769,7 @@
       downloadFallback: !!(c && c.downloadFallback),
       downloaded: !!(c && c.downloaded),
       status: c ? c.status : "",
-      statusSeq: c ? c.statusSeq || 0 : 0,
+      statusSeq: statusCount,
     };
   }
 
