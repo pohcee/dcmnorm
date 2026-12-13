@@ -2323,14 +2323,120 @@ for (const how of ["no drafts", "storage full"]) {
     }
     await v.SS.save();
     assert.deepEqual(v.sink.calls.flatMap((c) => c.objects).map((o) => o.kind), ["gsps"], "only Bo's measurement");
-    // Back to Ana: her held work is hers again, and saves under her name.
+    // Back to Ana: her held work is hers again (on the page; or, once storage recovered, from her draft), and saves under
+    // her name.
     name = "Ana Lee";
+    if (how !== "no drafts") {
+      await v.studyStore.reloadStudyMetadata(); // the host's identity: Ana again
+      await tick(20);
+      assert.equal(view.findings, "Ana's findings", "from her draft");
+    }
     await v.SS.save();
     const kinds = v.sink.calls.slice(1).flatMap((c) => c.objects).map((o) => o.kind).sort();
     assert.deepEqual(kinds, ["kos", "sr"]);
     v.close();
   });
 }
+
+// C: held work is shown as held (state().held, the parts' notices), and can be discarded back to the user's own state.
+test("C: held work is in state().held, told to the parts, and Discard held work brings back the user's own stored report", async () => {
+  const sop = SOP();
+  const ser = SER();
+  let name = "Bo";
+  const identity = { current: () => ({ name }), set: (n) => (name = n) };
+  const identityApi = { ensure: async () => ({ name, key: name.toLowerCase() }) };
+  const sink = fakeSink();
+  delete sink.saveDraft;
+  const KI = fakeKeyImages();
+  const shown = [];
+  KI.setHeld = (hold) => shown.push(hold ? hold.name : null);
+  const els = {};
+  const element = () => Object.assign(new EventTarget(), { hidden: false, textContent: "", title: "", classList: { toggle() {} }, setAttribute() {}, contains: () => false });
+  for (const id of ["dv-save-group", "dv-btn-save", "dv-save-badge", "dv-save-name", "dv-save-download", "dv-save-note"]) els[id] = element();
+  const doc = Object.assign(new EventTarget(), { getElementById: (id) => els[id] || null });
+  const v = await viewer({ sink, identity, identityApi, keyImages: KI, doc });
+  const view = fakeReportView(v);
+  v.SS.register(v.SS.reportPart(view));
+  await tick(20);
+  view.findings = "Bo's findings";
+  v.SS.changed();
+  await v.SS.save();
+  assert.equal(srObjects(v).length, 1, "Bo's report is stored");
+  name = "Ana Lee";
+  await v.studyStore.reloadStudyMetadata(); // the host's identity: Ana now
+  await tick(20);
+  assert.equal(v.SS.user(), "ana lee");
+  assert.equal(view.findings, "", "Bo's report is not Ana's");
+  view.findings = "Ana's findings";
+  KI.setItems([kiRef(sop.ct1, ser.ct)]);
+  v.SS.changed();
+  name = "Bo";
+  await v.SS.save(); // refused: only Ana's held work
+  assert.deepEqual(v.SS.state().held, { keyImages: "Ana Lee", report: "Ana Lee" });
+  assert.equal(shown.at(-1), "Ana Lee", "the key images panel is told");
+  await tick(20);
+  assert.equal(els["dv-save-badge"].textContent, "held", "the badge tells held work apart from the user's own");
+  assert.match(els["dv-btn-save"].title, /Ana Lee's unsaved work is held on the page, not yours/);
+  assert.match(v.status.at(-1), /Discard held work/, "the status line points at the action");
+  const before = v.status.length;
+  v.SS.discardHeld();
+  assert.deepEqual(v.SS.state().held, {});
+  assert.equal(shown.at(-1), null);
+  await tick(20);
+  assert.equal(els["dv-save-badge"].textContent, "");
+  assert.equal(view.findings, "Bo's findings", "Bo's own stored report is back");
+  assert.deepEqual(KI.items(), []);
+  assert.match(v.status.slice(before).join("\n"), /Ana Lee's unsaved key images and report were discarded/);
+  view.findings = "Bo's new findings";
+  v.SS.changed();
+  await v.SS.save();
+  assert.equal(srObjects(v).length, 2, "Bo can save his report again");
+  v.close();
+});
+
+test("C: held work goes into its owner's draft at the next draft write that succeeds; the hold ends", async () => {
+  const sop = SOP();
+  const ser = SER();
+  let name = "Ana Lee";
+  const identity = { current: () => ({ name }), set: (n) => (name = n) };
+  const identityApi = { ensure: async () => ({ name, key: name.toLowerCase() }) };
+  let full = false;
+  const sink = fakeSink({
+    saveDraft: async () => {
+      if (full) throw Object.assign(new Error("full"), { code: "DV_DRAFT_QUOTA" });
+    },
+  });
+  const KI = fakeKeyImages();
+  const v = await viewer({ sink, identity, identityApi, keyImages: KI });
+  const view = fakeReportView(v);
+  v.SS.register(v.SS.reportPart(view));
+  await tick(20);
+  full = true;
+  KI.setItems([kiRef(sop.ct1, ser.ct)]);
+  view.findings = "Ana's findings";
+  v.SS.changed();
+  name = "Bo";
+  await v.SS.save();
+  assert.deepEqual(v.SS.state().held, { keyImages: "Ana Lee", report: "Ana Lee" });
+  full = false; // storage recovers
+  v.add({ id: "m", sop: sop.mr, series: ser.mr });
+  await v.SS.flushDraft();
+  const ana = entryOf(v.sink.draft, "ana lee");
+  assert.ok(ana, "Ana's entry is written");
+  assert.equal(ana.parts.report.findings, "Ana's findings");
+  assert.deepEqual(kiSops(ana.parts.keyImages.items), [sop.ct1]);
+  assert.deepEqual(v.SS.state().held, {}, "the hold ends");
+  assert.equal(view.findings, "", "the fields are Bo's again");
+  assert.deepEqual(KI.items(), []);
+  assert.match(v.status.join("\n"), /kept in Ana Lee's draft/);
+  const bo = entryOf(v.sink.draft, "bo");
+  assert.ok(bo && !bo.parts.report, "Bo's entry has none of it");
+  // Ana back: her work comes back from her draft.
+  name = "Ana Lee";
+  await v.SS.save();
+  assert.equal(view.findings, "Ana's findings");
+  v.close();
+});
 
 test("m3: a v1 draft written next to a v2 entry of the same user is merged into it, not dropped", async () => {
   const sop = SOP();

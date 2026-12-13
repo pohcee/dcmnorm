@@ -281,8 +281,12 @@ and stays for them. Unsaved work is never copied from one name to another and ne
   new name's own draft, if any, comes back.
 - A name the host changes can't be refused: then the previous user's unsaved key images and report stay on the page,
   held for them. While someone else is the user they are not that user's work: never saved, never in that user's draft,
-  and a Save with nothing else to store is refused. The status line names whose they are and how to keep them: switch
-  back to that name and save, or clear them (the hold ends either way).
+  and a Save with nothing else to store is refused. The Report tab and the Key images section say so ("Ana's unsaved
+  report: held, not yours") in place of the saved line, the Save badge shows "held" (apart from the user's own count),
+  and the status line names whose they are and how to keep them: switch back to that name and save. **Discard held work**
+  in either notice (confirmed first) drops them and shows the current user's own stored or drafted work again. As soon
+  as a draft can be written again, the held work goes into its owner's draft, the hold ends and the fields show the
+  current user's work, with a status line saying so.
 - Work done before any name is known is kept apart (under `""`). When a name is given, it moves into that name's draft and
   the unnamed draft is removed.
 - If that name already has a draft, the two are merged, not replaced. Measurements are merged one by one, by id: an unsaved

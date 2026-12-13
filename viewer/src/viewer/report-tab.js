@@ -34,7 +34,9 @@
     return Number.isNaN(d.getTime()) ? "" : `${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
 
-  function stateText({ dirty, saved } = {}) {
+  // `held`: the display name of another user whose unsaved report the fields hold (DVStudySave state().held.report).
+  function stateText({ dirty, saved, held } = {}) {
+    if (held) return `${held}'s unsaved report: held, not yours`;
     if (dirty) return "Unsaved changes";
     if (!saved) return "";
     const at = clockTime(saved.savedAt);
@@ -177,11 +179,44 @@
     } catch (error) {
       saved = null;
     }
-    if (c.els.state) c.els.state.textContent = stateText({ dirty: !!st.dirty.report, saved });
+    const held = st.held && st.held.report ? String(st.held.report) : "";
+    if (c.els.state) c.els.state.textContent = stateText({ dirty: !!st.dirty.report, saved, held });
+    showDiscard(c, held);
     if (c.els.save) {
       c.els.save.setAttribute("aria-disabled", st.saving ? "true" : "false");
       c.els.save.classList.toggle("disabled", !!st.saving);
     }
+  }
+
+  // The held notice's action: Discard held work (confirmed first), next to the state line while a report is held.
+  function showDiscard(c, held) {
+    const state = c.els.state;
+    if (!state || !state.parentNode) return;
+    if (!held) {
+      if (c.els.discard) c.els.discard.hidden = true;
+      return;
+    }
+    if (!c.els.discard) {
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.className = "btn btn-default btn-xs report-tab-discard-held";
+      button.textContent = "Discard held work";
+      const onClick = (event) => {
+        event.preventDefault();
+        const SS = saveApi();
+        const who = button.getAttribute("data-held") || "another user";
+        const ok = typeof root.confirm === "function" ? root.confirm(`Discard ${who}'s unsaved report? It is not kept anywhere else and can't be brought back.`) : false;
+        if (ok && SS && typeof SS.discardHeld === "function") SS.discardHeld(["report"]);
+        if (ctx === c) refresh();
+      };
+      button.addEventListener("click", onClick);
+      c.offs.push(() => button.removeEventListener("click", onClick));
+      state.parentNode.insertBefore(button, state.nextSibling);
+      c.els.discard = button;
+    }
+    c.els.discard.setAttribute("data-held", held);
+    c.els.discard.title = `Drop ${held}'s unsaved report and show your own`;
+    c.els.discard.hidden = false;
   }
 
   // ---- lifecycle ----

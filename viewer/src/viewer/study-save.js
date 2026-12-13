@@ -255,11 +255,21 @@
         if (MS && typeof MS.releaseOwn === "function") MS.releaseOwn(previous, MS.ownRecords().map((r) => r.id));
         // Their key images and report stay in the fields, held for them: while someone else is the user they are not
         // that user's unsaved work (never built, never in that user's draft).
-        for (const n of others) if (!c.held.has(n)) c.held.set(n, { key: previous, name: prevName });
+        for (const n of others) {
+          if (c.held.has(n)) continue;
+          // What the part's draft calls its base (the user's stored object it started from) is theirs, kept for their draft.
+          let base = null;
+          try {
+            base = parts.get(n).draft().base;
+          } catch (error) {
+            base = null;
+          }
+          c.held.set(n, { key: previous, name: prevName, base: base === undefined ? null : base });
+        }
         const said = [];
         if (measured) said.push(`${prevName}'s unsaved measurements could not be kept as a draft (${unkept}): they stay on the page, read-only`);
         if (others.length) {
-          said.push(`${prevName}'s unsaved ${partsText(others)} could not be kept as a draft (${unkept}): they stay on the page, held for ${prevName} and not saved as yours; to keep them, switch back to ${prevName} and save, or clear them`);
+          said.push(`${prevName}'s unsaved ${partsText(others)} could not be kept as a draft (${unkept}): they stay on the page, held for ${prevName} and not saved as yours; ${keepText(prevName)}`);
         }
         if (said.length) setStatus(said.join("; "));
       } else {
@@ -290,6 +300,7 @@
         if (root.console) root.console.warn(`[save] the ${p.name} part could not take the new user:`, error);
       }
     }
+    heldChanged(c);
     if (MS && typeof MS.claimOwn === "function") for (const sop of MS.claimOwn(key)) c.knownSops.add(sop);
     // The user's own entry (from an earlier session, or written here before a name change): merged into the session's work.
     if (!c.sink || typeof c.sink.loadDraft !== "function") return {};
@@ -336,7 +347,78 @@
       const hold = heldOf(p);
       if (hold && rawDirty(p).savable) byUser.set(hold.name, [...(byUser.get(hold.name) || []), p.name]);
     }
-    return [...byUser].map(([who, names]) => `${who}'s unsaved ${partsText(names)} are held on the page, not saved as yours; to keep them, switch back to ${who} and save, or clear them`).join("; ");
+    return [...byUser].map(([who, names]) => `${who}'s unsaved ${partsText(names)} are held on the page, not saved as yours; ${keepText(who)}`).join("; ");
+  }
+
+  const keepText = (who) => `to keep them, switch back to ${who} and save; to drop them, use Discard held work`;
+
+  // The held parts with work, by part name -> the display name of whose it is (state().held).
+  function heldNow() {
+    const out = {};
+    for (const p of parts.values()) {
+      const hold = heldOf(p);
+      if (!hold) continue;
+      const d = rawDirty(p);
+      if (d.savable || d.unsavable) out[p.name] = hold.name;
+    }
+    return out;
+  }
+
+  // Each part is told its hold (onHeld(hold | null): the Report tab's and key image panel's notice); the Save button redraws.
+  function heldChanged(c) {
+    if (!c || ctx !== c) return;
+    for (const p of parts.values()) {
+      if (typeof p.onHeld !== "function") continue;
+      const hold = heldOf(p);
+      const d = hold ? rawDirty(p) : null;
+      try {
+        p.onHeld(hold && (d.savable || d.unsavable) ? hold : null);
+      } catch (error) {
+        if (root.console) root.console.warn(`[save] the ${p.name} part could not show its hold:`, error);
+      }
+    }
+    notify();
+  }
+
+  // A hold ended (discarded, or written into its owner's draft): the part shows the current user's own work again, their
+  // stored one and their own draft of it.
+  function endHold(c, p, hold) {
+    c.held.delete(p.name);
+    try {
+      if (typeof p.onUser === "function") p.onUser(c.me, hold.key);
+    } catch (error) {
+      if (root.console) root.console.warn(`[save] the ${p.name} part could not end its hold:`, error);
+    }
+    if (c.draft && c.draft.parts && c.draft.parts[p.name] != null) {
+      c.restoring = true;
+      try {
+        restorePart(p);
+      } finally {
+        c.restoring = false;
+      }
+    }
+  }
+
+  // "Ana's unsaved report was" / "key images and report were".
+  const heldSaid = (who, names) => `${who}'s unsaved ${partsText(names)} ${names.length > 1 || names[0] === "keyImages" ? "were" : "was"}`;
+
+  // Discard held work (the Report tab's and key image panel's notice; the UI confirms first): the parts named (all when
+  // none are) drop the other user's held work and show the current user's own again. -> whether anything was discarded.
+  function discardHeld(names) {
+    const c = ctx;
+    if (!c) return false;
+    const byUser = new Map();
+    for (const p of [...parts.values()]) {
+      if (Array.isArray(names) && !names.includes(p.name)) continue;
+      const hold = heldOf(p);
+      if (!hold) continue;
+      endHold(c, p, hold);
+      byUser.set(hold.name, [...(byUser.get(hold.name) || []), p.name]);
+    }
+    if (!byUser.size) return false;
+    setStatus([...byUser].map(([who, n]) => `${heldSaid(who, n.sort())} discarded`).join("; "));
+    heldChanged(c);
+    return true;
   }
 
   // "2 measurements, 1 key image, the report" for what a merge brought into the session, or "".
@@ -540,7 +622,9 @@
     const hold = heldOf(p);
     if (!hold) return d;
     if (!d.savable && !d.unsavable) {
-      ctx.held.delete(p.name); // cleared: the hold ends
+      const c = ctx;
+      c.held.delete(p.name); // cleared: the hold ends
+      later(() => heldChanged(c), 0);
       return d;
     }
     return { savable: 0, unsavable: 0 };
@@ -876,6 +960,11 @@
         sync(metadata, ctx.me);
         if (!KI.title()) KI.setTitle({ value: DEFAULT_KOS_TITLE });
       },
+      // Held for another user (see becomeUser): the panel says whose they are and offers Discard held work.
+      onHeld(hold) {
+        const KI = keyImagesApi();
+        if (KI && typeof KI.setHeld === "function") KI.setHeld(hold ? { name: hold.name, discard: () => discardHeld(["keyImages"]) } : null);
+      },
       // The user became known (or changed). Their own stored key images join the list, never another user's.
       onUser(key, previous) {
         const KI = keyImagesApi();
@@ -1115,6 +1204,10 @@
         sync(metadata, ctx.me);
         refresh();
       },
+      // Held for another user: the tab's state line says so (state().held) instead of this user's saved line.
+      onHeld() {
+        refresh();
+      },
       // The user became known (or changed): their own stored report. Another user's report never fills the fields; the
       // previous user's (kept in their own draft entry) leaves.
       onUser(key, previous) {
@@ -1238,6 +1331,45 @@
     return { key: c.me || "", entry };
   }
 
+  // The held parts' work as their owners' entries: owner key -> {name, entry, parts: [part]}.
+  function heldEntries(c) {
+    const out = new Map();
+    for (const p of parts.values()) {
+      const hold = heldOf(p);
+      if (!hold) continue;
+      const d = rawDirty(p);
+      if (!d.savable && !d.unsavable) continue;
+      let part;
+      try {
+        part = { ...p.draft(), base: hold.base };
+      } catch (error) {
+        continue;
+      }
+      const h = out.get(hold.key) || { name: hold.name, hold, entry: { parts: {}, changedAt: Date.now() }, parts: [] };
+      h.entry.parts[p.name] = part;
+      h.parts.push(p);
+      out.set(hold.key, h);
+    }
+    return out;
+  }
+
+  // The held work is in its owners' drafts: the holds end, the fields show the current user's own work again.
+  function heldWritten(c, held) {
+    const said = [];
+    for (const h of held.values()) {
+      const names = [];
+      for (const p of h.parts) {
+        const hold = heldOf(p);
+        if (!hold || hold.key !== h.hold.key) continue;
+        endHold(c, p, hold);
+        names.push(p.name);
+      }
+      if (names.length) said.push(`${heldSaid(h.name, names.sort())} kept in ${h.name}'s draft; the page shows your own work again`);
+    }
+    if (said.length) setStatus(said.join("; "));
+    heldChanged(c);
+  }
+
   // Writes one snapshot into the study's draft: the entry of its user only (read again first, so what another tab or user
   // wrote is kept). Work made before the name was known ("") is the user's once they are known: that entry goes, whatever
   // else is written. An entry of this user that this session has not read yet is never cleared or replaced: merged.
@@ -1250,9 +1382,17 @@
     else delete entries[snap.key];
     if (c.draftKey === "" && snap.key !== "") delete entries[""];
     c.draftKey = snap.key;
+    // Work held for another user (their draft could not be written when the user changed) goes into their own entry now.
+    const held = heldEntries(c);
+    for (const [owner, h] of held) {
+      const merged = entries[owner] ? mergeEntries(h.entry, entries[owner]) : h.entry;
+      delete merged._merge;
+      entries[owner] = merged;
+    }
     try {
       await c.sink.saveDraft(c.studyUid, Object.keys(entries).length ? { v: 2, users: entries } : null);
       if (c.lastError && c.lastError.kind === "draft") c.lastError = null;
+      if (held.size && ctx === c) heldWritten(c, held);
       return true;
     } catch (error) {
       c.lastDraftError = error;
@@ -1996,7 +2136,14 @@
       if (ctx !== c) return;
       const st = state();
       const total = st.dirty.measurements + (st.dirty.keyImages ? 1 : 0) + (st.dirty.report ? 1 : 0);
-      if (badge) badge.textContent = total ? String(total) : "";
+      // Another user's held work is not this user's to save: told apart from the count ("held"), and in the title.
+      const heldBy = [...new Set(Object.values(st.held || {}))];
+      const heldNote = heldBy.length ? `; ${heldBy.join(", ")}'s unsaved work is held on the page, not yours` : "";
+      if (badge) {
+        badge.textContent = total ? String(total) : heldBy.length ? "held" : "";
+        badge.classList.toggle("dv-save-held", !!heldBy.length);
+        badge.title = heldBy.length ? `${heldBy.join(", ")}'s unsaved work is held on the page, not yours` : "";
+      }
       // aria-disabled, not disabled: a focused button keeps its focus through a save.
       button.setAttribute("aria-disabled", st.saving ? "true" : "false");
       button.classList.toggle("disabled", st.saving);
@@ -2010,7 +2157,7 @@
         const png = get("btn-save-image");
         image.style.display = !(png && png.style.display !== "none" && can("sc")) ? "none" : "";
       }
-      button.title = st.saving ? "Saving..." : total ? `Save ${plural(total, "change")} to the study` : "Save your work to the study";
+      button.title = (st.saving ? "Saving..." : total ? `Save ${plural(total, "change")} to the study` : "Save your work to the study") + heldNote;
       setHidden(downloadItem, !st.downloadFallback);
       if (note) {
         note.textContent = st.downloaded ? DOWNLOADED_NOTE : "";
@@ -2154,6 +2301,8 @@
       downloaded: !!(c && c.downloaded),
       status: c ? c.status : "",
       statusSeq: statusCount,
+      // Another user's unsaved work held on the page (not this user's, never saved as theirs): part name -> whose.
+      held: c ? heldNow() : {},
     };
   }
 
@@ -2193,6 +2342,7 @@
       notify();
     },
     reportPart,
+    discardHeld,
     flushDraft: () => writeDraft(),
     close,
     isActive: () => !!ctx,

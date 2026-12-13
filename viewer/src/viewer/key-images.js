@@ -26,7 +26,9 @@
  *   KeyImages.on(cb) -> unsubscribe              cb("add" | "remove", ref)
  *   KeyImages.restore(metadata, user) -> boolean   the user's own newest stored KOS (fromMetadata) as the key images, the title and
  *                                                  the stored ticks; false (nothing changed) when the user has none
- * Pure helpers (node tests): createItemStore({onChange?}), refKey, shortLabel, noteTitle, KOS_TITLES,
+ *   KeyImages.setHeld({name, discard} | null)   the list is another user's held unsaved work (DVStudySave): a notice says
+ *                                                  whose, with Discard held work (confirmed, then discard())
+ * Pure helpers (node tests): createItemStore({onChange?}), refKey, shortLabel, noteTitle, heldText, KOS_TITLES,
  * fromMetadata(metadata, user, {latestOwn?}) -> {items: ref[], title, kosSop} | null: the user's own newest KOS of the study (not a
  * tombstone, not superseded) as key image references, in the KOS's order, one per (instance, frame), only of instances the
  * study has; `title` is its document title. null: none, or no user.
@@ -185,7 +187,10 @@
     return { items, title, kosSop: own.sop };
   }
 
-  const api = { MAX_ITEMS, KOS_TITLES, refKey, createItemStore, shortLabel, noteTitle, fromMetadata };
+  // The notice while the list is another user's held unsaved work.
+  const heldText = (name) => `${name}'s unsaved key images: held, not yours`;
+
+  const api = { MAX_ITEMS, KOS_TITLES, refKey, createItemStore, shortLabel, noteTitle, fromMetadata, heldText };
 
   if (typeof window === "undefined" || typeof document === "undefined") return api;
 
@@ -215,6 +220,9 @@
     .kis-note select:hover, .kis-note select:focus { border-color: #ffb547; outline: none; }
     .kis-note select option { background: #222; color: #eee; }
     .kis-hint { color: var(--text-muted, #999); margin-top: 6px; line-height: 1.4; }
+    .kis-held { margin-top: 6px; padding: 4px 6px; border: 1px solid #ffb547; border-radius: 3px; color: #ffd28a; line-height: 1.4; }
+    .kis-held[hidden] { display: none; }
+    .kis-held button { margin-left: 6px; border: 1px solid #ffb547; background: none; color: #ffd28a; border-radius: 3px; font-size: 11px; padding: 0 6px; }
     .kis-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 6px 0 0; }
     .kis-tile { position: relative; min-width: 0; cursor: pointer; color: #ddd; border-radius: 3px; outline: none; }
     .kis-pic { position: relative; aspect-ratio: 1 / 1; border: 1px solid var(--border-color, #444); border-radius: 3px;
@@ -437,8 +445,12 @@
             <select id="key-images-title" aria-label="Note title">${options}</select>
           </span>
         </div>
+        <div class="kis-held" role="status" hidden><span class="kis-held-text"></span><button type="button" class="kis-discard-held">Discard held work</button></div>
         <div class="kis-body"></div>`);
     }
+    const $held = $strip.children(".kis-held");
+    $held.prop("hidden", !ctx.held);
+    if (ctx.held) $held.find(".kis-held-text").text(heldText(ctx.held.name));
     $strip.find(".kis-count").text(String(items.length));
     $strip.find(".kis-more-btn").prop("hidden", !items.length);
     const $note = $strip.find(".kis-note");
@@ -549,10 +561,15 @@
     if (ctx || !studyUid || !grid || !studyStore) return !!ctx;
     const allowed = typeof hasPerm === "function" && hasPerm("study.key_images", config); // eslint-disable-line no-undef
     if (!allowed) return false;
-    ctx = { studyUid, grid, studyStore, store: createItemStore(), thumbs: new Map(), stored: {}, title: null, listeners: new Set(), missingThumbs: 0 };
+    ctx = { studyUid, grid, studyStore, store: createItemStore(), thumbs: new Map(), stored: {}, title: null, held: null, listeners: new Set(), missingThumbs: 0 };
     ensureStyle(document);
     const $strip = $("#key-images-strip");
     $strip.addClass("key-images-strip");
+    $strip.on("click", ".kis-discard-held", () => {
+      const hold = ctx && ctx.held;
+      if (!hold) return;
+      if (typeof window.confirm === "function" && window.confirm(`Discard ${hold.name}'s unsaved key images? They are not kept anywhere else and can't be brought back.`)) hold.discard();
+    });
     $strip.on("click", ".kis-more-btn", (event) => {
       event.stopPropagation(); // not the document's close-the-menu click
       if ($(".kis-menu .kis-clear").length) closeMenu();
@@ -625,6 +642,11 @@
       renderStrip();
       refreshStars();
       keyImagesChanged();
+    },
+    setHeld(hold) {
+      if (!ctx) return;
+      ctx.held = hold && hold.name && typeof hold.discard === "function" ? hold : null;
+      renderStrip();
     },
     title: () => (ctx ? ctx.title : null),
     setTitle(title) {

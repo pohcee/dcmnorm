@@ -222,3 +222,7 @@ test("dates and times: in the source's TimezoneOffsetFromUTC (copied) when it ha
   expectStudyClock(kos.dataset, NOW, "-0500");
   assert.equal(kos.dataset["00080020"].Value[0], factsOf(s).values["00080020"], "StudyDate copied as is");
 });
+
+test("key images: the held notice names whose they are", () => {
+  assert.equal(KeyImages.heldText("Ana Lee"), "Ana Lee's unsaved key images: held, not yours");
+});
