@@ -242,7 +242,9 @@
         if (!canDraft(c)) unkept = "this page keeps no drafts";
         else {
           // Written again while the user changed their work during the write (until it holds what is on the page).
+          // Still changing after the last round: not all of it is in the draft, so it is held on the page instead.
           let written = snap;
+          unkept = "it kept changing while it was written";
           for (let i = 0; i < 5; i += 1) {
             if (!(await queueDraft(c, written, { quiet: true }))) {
               unkept = draftReason(c.lastDraftError);
@@ -250,7 +252,10 @@
             }
             if (ctx !== c || c.me !== previous) return {};
             const now = draftSnapshot(c);
-            if (JSON.stringify(now.entry) === JSON.stringify(written.entry)) break;
+            if (JSON.stringify(now.entry) === JSON.stringify(written.entry)) {
+              unkept = null;
+              break;
+            }
             written = now;
           }
         }

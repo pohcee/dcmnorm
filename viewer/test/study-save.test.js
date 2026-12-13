@@ -2716,6 +2716,33 @@ test("a sink with saveDraft but no loadDraft keeps no drafts: a user change hold
   v.close();
 });
 
+// Re-review minor: the name change's re-snapshot has a cap; work still changing at the cap is held, not lost.
+test("a name change whose report keeps changing during every write holds it instead of dropping the last edits", async () => {
+  const o = hostViewerOpts("Ana Lee");
+  let n = 0;
+  let view = null;
+  o.sink.saveDraft = async (uid, d) => {
+    o.sink.draft = d;
+    if (view && o.name === "Bo") view.findings = `typing ${(n += 1)}`; // an edit during each write
+  };
+  const v = await viewer({ sink: o.sink, identity: o.identity, identityApi: o.identityApi });
+  view = fakeReportView(v);
+  v.SS.register(v.SS.reportPart(view));
+  await tick(20);
+  view.findings = "typing 0";
+  v.SS.changed();
+  await v.SS.flushDraft();
+  o.name = "Bo";
+  await v.studyStore.reloadStudyMetadata();
+  await tick(50);
+  assert.equal(v.SS.user(), "bo");
+  const last = view.findings;
+  const kept = entryOf(o.sink.draft, "ana lee");
+  const inDraft = kept && kept.parts.report && kept.parts.report.findings;
+  assert.ok(inDraft === last || v.SS.state().held.report === "Ana Lee", `the last edit (${last}) is in Ana's draft (${inDraft}) or held`);
+  v.close();
+});
+
 // Re-review X (RR8): Ana's key image list saved in this session is not Bo's when her other work can't be kept.
 test("RR8: key images Ana saved in this session are neither shown as Bo's nor stored or superseded under his name", async () => {
   const sop = SOP();
