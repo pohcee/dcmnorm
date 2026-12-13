@@ -914,8 +914,9 @@ test.describe("frame APIs in Chromium", () => {
     walk(folder("alpha"));
     const forbidden = ["SYNTHETIC^ALPHA", "SYNTHETIC", "ALPHA", "SYN-A", STUDY_A1, STUDY_A2, tmp, ...paths];
     expect(forbidden.filter((needle) => text.includes(needle)), "patient data in the frame-index store").toEqual([]);
-    // What a record does hold: offsets and pixel layout.
+    // What a record does hold: offsets and pixel layout. Never the compact header (the source's bytes before Pixel Data).
     expect(JSON.parse(records[0]).value).toHaveProperty("spans");
+    expect(records.map((r) => JSON.parse(r)).filter((r) => "header" in r || (r.value && "header" in r.value)), "a record with a header key").toEqual([]);
     expectOnlySelf(requests);
   });
 
@@ -1038,6 +1039,9 @@ test.describe("frame APIs in Chromium", () => {
       // What the user sees on asking for MPR: the volume build is refused (the GPU tier stays off, nothing keeps
       // "building"), the local source has no server reformat to fall back to, and the pane keeps drawing the series'
       // stored frames from their texture. The refusal is a console warning, never an error.
+      // Known gap (pre-existing, follow-up for the owner): after the refusal the pane stays in MPR mode, labelled
+      // "Coronal" while it draws the axial stored frame, and MPR is still offered, with no message to the user. This
+      // test pins the refusal and the drawing, not that label.
       const warnings = [];
       page.on("console", (msg) => {
         if (msg.type() === "warning") warnings.push(msg.text());

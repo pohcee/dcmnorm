@@ -179,3 +179,44 @@ test("the capture scale never takes a side over 65535", () => {
   assert.ok(Math.max(...sides(40000, 100, 3)) <= 65535);
   assert.ok(Math.max(...sides(70000, 10, 1)) <= 65535);
 });
+
+// Saved objects with the frame-index cache on (memory backend): the added SC is indexed by the same header pass, gets a
+// frame index, decodes through the frame op, and writes no cache entry (it has no lastModified, so no key).
+test("a Secondary Capture added with the frame-index cache on gets a frame index, decodes, and is not cached", async () => {
+  const FIC = await import("../src/core/index/frame-index-cache.js");
+  const backend = FIC.memoryBackend();
+  const cache = FIC.createFrameIndexCache({ backend });
+  const source = W.createWasmSource({
+    files: files.map((f) => new F.MemFile(f.bytes, f.path)),
+    workers: 2,
+    frameIndexCache: cache,
+    createWorker: () => Worker.createInProcessWorker(Worker.createDecodeHandler({ ...F.memEnv(wasm) })),
+  });
+  const { patients } = await source.ready;
+  source.selectPatient(patients.find((p) => p.id === "SYN-A").patientKey);
+  withMemBlobs(source);
+  await cache.idle();
+  const keysBefore = (await backend.keys()).sort();
+  assert.ok(keysBefore.length > 0, "the opened files were cached");
+  const scannedBefore = source.stats.frameIndex.scanned;
+  const md = (await source.wsRequest("studies.metadata", { studyInstanceUID: F.STUDY_A1 })).metadata;
+  const s = { source, md, bySop: new Map(md.series.flatMap((x) => x.instances.map((i) => [i.SOPInstanceUID, i]))) };
+  const sc = build(s);
+  const enc = E.encodeObject(sc);
+  const out = await source.addObjects([enc]);
+  assert.deepEqual(out, { added: [enc.sopInstanceUid], skipped: [], failed: [] });
+  assert.equal(source.stats.frameIndex.scanned, scannedBefore + 1, "the saved object counts as scanned");
+  const rec = source._index.studies.get(F.STUDY_A1).instances.find((i) => i.sop === enc.sopInstanceUid);
+  assert.ok(rec.frameIndex && rec.frameIndex.spans, "the saved object has a frame index");
+  assert.equal(rec.frameIndex.method, "native");
+  const routes = () => Object.values(source.stats.routes).reduce((a, b) => a + b, 0);
+  const routesBefore = routes();
+  const px = await source._decodeForTest(enc.sopInstanceUid, 0);
+  assert.deepEqual([px.width, px.height, px.sampleFormat], [3, 2, "rgba8"]);
+  assert.deepEqual(Array.from(px.dataBytes.slice(0, 4)), [RAMP[0], RAMP[1], RAMP[2], 255]);
+  assert.equal(routes(), routesBefore + 1, "decoded through the frame op");
+  assert.equal(px.wholeRead, undefined);
+  await cache.idle();
+  assert.deepEqual((await backend.keys()).sort(), keysBefore, "no cache entry for the saved object");
+  source.close();
+});

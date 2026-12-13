@@ -588,11 +588,10 @@ export const STUDY_ENHANCED = "1.2.826.0.1.3680043.10.1512.5";
  * intercept 0; the stored values are the phantom over that slope). Written native, then transcoded to `ts`.
  * `zs`: each frame's z (default k: 1 mm apart; uneven values make an irregularly spaced stack). `rgb`: 8-bit RGB
  * (the phantom's grey in every channel, 0..255) instead of signed 16-bit grey: a colour series with volume geometry.
- * `seriesSuffix`: the series is `${STUDY_ENHANCED}.<seriesSuffix>` (default 1), for several such files in one study.
  * {path, bytes, kind, sop, study, series, patient}.
  */
-export function enhancedVolume(wasm, { frames, rows, cols, ts = "1.2.840.10008.1.2.1", slopes = null, tilt = 0, zs = null, rgb = false, seriesSuffix = 1 }) {
-  const series = `${STUDY_ENHANCED}.${seriesSuffix}`;
+export function enhancedVolume(wasm, { frames, rows, cols, ts = "1.2.840.10008.1.2.1", slopes = null, tilt = 0, zs = null, rgb = false }) {
+  const series = `${STUDY_ENHANCED}.1`;
   const sop = `${series}.1`;
   const t = (tilt * Math.PI) / 180;
   const iop = [1, 0, 0, 0, Math.cos(t), -Math.sin(t)].map((v) => String(Number(v.toFixed(6))));
@@ -632,7 +631,7 @@ export function enhancedVolume(wasm, { frames, rows, cols, ts = "1.2.840.10008.1
   ]);
   const native = wasm.datasetWrite(document, {});
   const bytes = ts === "1.2.840.10008.1.2.1" ? native : wasm.transcode(native, ts);
-  return { path: `ENHANCED/I${seriesSuffix}`, bytes, kind: "dicom", sop, study: STUDY_ENHANCED, series, patient: "A" };
+  return { path: "ENHANCED/I1", bytes, kind: "dicom", sop, study: STUDY_ENHANCED, series, patient: "A" };
 }
 
 // Signed grey (-1000..about 1500) as 8-bit RGB, the same level in each channel.
