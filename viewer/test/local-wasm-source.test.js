@@ -636,6 +636,31 @@ test("frame op on the wasm route: FrameDecoder's stored values, TextureMeta from
   assert.deepEqual([asked.texture.defaultWindowCenter, asked.texture.defaultWindowWidth], [1, 2]);
 });
 
+test("frame op: grey results carry their stored min/max (every route); colour results don't", async () => {
+  const T = await import(path.join(LOCAL, "frame-texture.js"));
+  const check = (result, label) => {
+    const expected = T.scanStoredRange(result.dataBytes, result.sampleFormat === "int16");
+    assert.deepEqual({ min: result.storedMin, max: result.storedMax }, expected, label);
+    assert.ok(Number.isFinite(result.storedMin), label);
+  };
+  const ct = files.find((f) => f.path === "DISC/DICOM/A1S1/I1").bytes;
+  const wasmRoute = (await frameHandler().handle("frame", frameJob(ct, 0, { output: "pixels" }).msg)).result;
+  assert.equal(wasmRoute.route, "wasm");
+  check(wasmRoute, "wasm int16");
+  const grey = wasm.transcode(F.repoFile("sc.dcm"), "1.2.840.10008.1.2.4.50");
+  const browser = frameHandler({ decodeJpeg: async (codestream, { width, height }) => ({ rgba: new Uint8Array(width * height * 4).map((_, i) => (i % 4 === 0 ? 3 + ((i / 4) % 200) : 9)), route: "bitmap" }) });
+  const bitmap = (await browser.handle("frame", frameJob(grey, 0).msg)).result;
+  assert.equal(bitmap.route, "bitmap");
+  check(bitmap, "browser grey");
+  assert.deepEqual([bitmap.storedMin, bitmap.storedMax], [3, 202]);
+  const legacy = (await frameHandler().handle("frame", frameJob(ct, 0, { targetMaxDim: 4 }).msg)).result;
+  assert.equal(legacy.route, "legacy");
+  check(legacy, "legacy");
+  const rgb = (await frameHandler().handle("frame", frameJob(F.repoFile("rgb_interleaved.dcm"), 0).msg)).result;
+  assert.equal(rgb.sampleFormat, "rgba8");
+  assert.equal(rgb.storedMin, undefined);
+});
+
 test("PALETTE / ICC / modality LUT take the legacy route", async () => {
   const cases = [
     ["palette", paletteFile(), "rgb8", (bytes) => wasm.exportFrameTextureRgb(bytes, { frameIndex: 0, compression: "none" })],
@@ -905,6 +930,46 @@ test("stack fans out per frame, requested frame first", async () => {
   log.length = 0;
   await source.wsRequest("studies.imageStackTexture", { ...MR, frameStart: 1, frameCount: 2 });
   assert.deepEqual(frames(), [1, 2]);
+  source.close();
+});
+
+test("texture cache: a stack or volume miss hands out its assembly uncopied; only a hit copies, from layers nobody holds", async () => {
+  const { source } = await openLoggedAlpha({ workers: 1 });
+  const requests = [
+    ["studies.imageStackTexture", MR, 3 * 24 * 20 * 2],
+    ["studies.mprVolumeTexture", { studyInstanceUID: F.STUDY_A1, seriesInstanceUID: A1(1) }, null],
+  ];
+  const slice = Uint8Array.prototype.slice;
+  for (const [action, payload, size] of requests) {
+    // Whole-payload copies made while answering (the old cache sliced every uncompressed answer, miss or hit).
+    const copies = [];
+    Uint8Array.prototype.slice = function (...args) {
+      const out = slice.apply(this, args);
+      copies.push(out.length);
+      return out;
+    };
+    let first;
+    try {
+      first = await source.wsRequest(action, payload);
+    } finally {
+      Uint8Array.prototype.slice = slice;
+    }
+    const length = first.dataBytes.length;
+    if (size != null) assert.equal(length, size, action);
+    assert.ok(!copies.includes(length), `${action}: the miss copied its answer (${copies})`);
+    const pristine = Buffer.from(first.dataBytes);
+    // The viewer rebiases in place (study-store.js rebiasGpuStackTextureResponse): the cache must not see it.
+    for (let i = 1; i < length; i += 2) first.dataBytes[i] ^= 0x80;
+    const decodes = source.stats.decodes;
+    const hit = await source.wsRequest(action, { ...payload, priority: "prefetch" });
+    assert.equal(source.stats.decodes, decodes, `${action}: a hit`);
+    assert.notEqual(hit.dataBytes.buffer, first.dataBytes.buffer);
+    assert.deepEqual(Buffer.from(hit.dataBytes), pristine, `${action}: the hit is the original answer`);
+    hit.dataBytes.fill(0);
+    const again = await source.wsRequest(action, { ...payload, priority: "prefetch" });
+    assert.deepEqual(Buffer.from(again.dataBytes), pristine, `${action}: each hit a fresh copy`);
+    assert.deepEqual(again.texture, first.texture);
+  }
   source.close();
 });
 

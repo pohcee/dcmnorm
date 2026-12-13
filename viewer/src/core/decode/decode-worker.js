@@ -39,7 +39,7 @@ import { readFileHeader, wholeReadLimit } from "../index/file-index.js";
 import { toSyncSource, readAll, openReadable, closeReadable } from "../providers/worker-readable.js";
 import { BROWSER_JPEG_TS, chooseRoute, codestreamOf } from "./frame-route.js";
 import { browserJpegAvailable, decodeJpegRgba } from "./browser-jpeg.js";
-import { image2dMeta } from "./frame-texture.js";
+import { image2dMeta, withStoredRange } from "./frame-texture.js";
 
 // The one place the worker's dcmnorm-wasm is named: a bump is this line (or `wasmModuleUrl` in the init message).
 export const DCMNORM_WASM_MODULE = "../../../app/vendor/dcmnorm-wasm/dcmnorm_wasm.js";
@@ -186,16 +186,18 @@ export function createDecodeHandler(env) {
     return { exported, readMs, wholeRead: inner.size > 0 && covered >= inner.size };
   }
 
-  // FrameResult: {frameIndex, route, width, height, sampleFormat, dataBytes (transferred), readMs, decodeMs,
+  // FrameResult: {frameIndex, route, width, height, sampleFormat, dataBytes (transferred), storedMin?, storedMax? (grey:
+  // the min/max of the stored samples, so the page's stack/volume metas never rescan them), readMs, decodeMs,
   // texture? (output "texture", and always on the legacy route), wholeRead?: true}. readMs is the time in the file's reads
-  // (on the no-span path, the reads the export makes, timed one by one); decodeMs is the rest.
+  // (on the no-span path, the reads the export makes, timed one by one); decodeMs is the rest (with the min/max scan).
   async function frameOp(msg) {
     const frameIndex = msg.frameIndex || 0;
     const wantTexture = msg.output !== "pixels";
     const startedAt = now();
     const legacyResult = (exported, readMs, decodeStartedAt, extra = {}) => {
       const { texture, dataBytes } = toTextureResponse(exported);
-      const result = { frameIndex, route: "legacy", width: texture.width, height: texture.height, sampleFormat: texture.sampleFormat, dataBytes, readMs, decodeMs: now() - decodeStartedAt, texture, ...extra };
+      const result = withStoredRange({ frameIndex, route: "legacy", width: texture.width, height: texture.height, sampleFormat: texture.sampleFormat, dataBytes, readMs });
+      Object.assign(result, { decodeMs: now() - decodeStartedAt, texture, ...extra });
       return { result, transfer: transferOf(dataBytes) };
     };
 
@@ -266,7 +268,8 @@ export function createDecodeHandler(env) {
       return legacyResult(legacy.exported, readMs + legacy.readMs, decodeStartedAt + legacy.readMs);
     }
 
-    const result = { frameIndex, route: raw.route, width, height, sampleFormat: raw.sampleFormat, dataBytes: raw.dataBytes, readMs, decodeMs: now() - decodeStartedAt };
+    const result = withStoredRange({ frameIndex, route: raw.route, width, height, sampleFormat: raw.sampleFormat, dataBytes: raw.dataBytes, readMs });
+    result.decodeMs = now() - decodeStartedAt;
     if (wantTexture) result.texture = image2dMeta(result, { values: msg.values, frameIndex, window: msg.window });
     return { result, transfer: [raw.dataBytes.buffer] };
   }

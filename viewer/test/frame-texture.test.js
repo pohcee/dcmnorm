@@ -139,3 +139,55 @@ test("assembleStack: layers in order; stackMeta: per-layer windows and invert", 
   assert.equal(asked.defaultWindowWidth, 2);
   assert.throws(() => T.stackMeta(results, { values: { ...values, slope: new Float64Array([1, 1, 2, 1]) }, frameIndices: [1, 2, 3] }), /rescale/);
 });
+
+// A result whose samples can't be read: any scan of them throws. Its byteLength still sizes the meta.
+const unreadable = (result) => {
+  const byteLength = result.dataBytes.byteLength;
+  const dataBytes = {
+    byteLength,
+    length: byteLength,
+    byteOffset: 0,
+    get buffer() {
+      throw new Error("the page rescanned a frame's samples");
+    },
+  };
+  return { ...result, dataBytes };
+};
+
+test("stackMeta / volumeMeta take the worker's storedMin/storedMax: the same meta, no rescan of the samples", () => {
+  const layer = (samples, signed = false) => ({ width: 2, height: 2, sampleFormat: signed ? "int16" : "uint16", dataBytes: new Uint8Array((signed ? new Int16Array(samples) : new Uint16Array(samples)).buffer) });
+  const grey = [layer([10, 400, 3, 7]), layer([9, 12, 800, 5]), layer([0, 1, 2, 65535])];
+  const signed = [layer([-5, 400, 3, -700], true), layer([9, -12, 800, 5], true)];
+  const values = { slope: new Float64Array([2, 2, 2]), intercept: new Float64Array([-100, -100, -100]), windowCenter: new Float64Array([NaN, NaN, NaN]), windowWidth: new Float64Array([NaN, NaN, NaN]), invert: false };
+  const plan = { rowSpacingMm: 1, colSpacingMm: 1, sliceSpacingMm: 2, origin: [0, 0, 0], rowDir: [1, 0, 0], colDir: [0, 1, 0], normalDir: [0, 0, 1] };
+  for (const results of [grey, signed]) {
+    const frameIndices = results.map((_, i) => i);
+    const scanned = T.stackMeta(results, { values, frameIndices });
+    const fromWorker = results.map((r) => unreadable(T.withStoredRange({ ...r })));
+    assert.equal(typeof fromWorker[0].storedMin, "number");
+    assert.deepEqual(T.stackMeta(fromWorker, { values, frameIndices }), scanned);
+    const rescale = { slope: 2, intercept: -100 };
+    assert.deepEqual(T.volumeMeta(fromWorker, { plan, rescale }), T.volumeMeta(results, { plan, rescale }));
+    // Without the worker's numbers the page still scans (a result from elsewhere).
+    assert.throws(() => T.stackMeta(results.map(unreadable), { values, frameIndices }), /rescanned/);
+  }
+  // Layers with their own VOI and an asked window need no span at all.
+  const voi = { ...values, windowCenter: new Float64Array([40, 40, 40]), windowWidth: new Float64Array([80, 80, 80]) };
+  const meta = T.stackMeta(grey.map(unreadable), { values: voi, frameIndices: [0, 1, 2] });
+  assert.deepEqual(meta.layerWindowCenters, [40, 40, 40]);
+  assert.equal(meta.defaultWindowCenter, 40);
+  assert.equal(T.volumeMeta(grey.map(unreadable), { plan, rescale: { slope: 1, intercept: 0 }, window: { windowCenter: 5, windowWidth: 6 } }).defaultWindowWidth, 6);
+});
+
+test("scanStoredRange: typed-array and unaligned (DataView) scans agree; empty is Infinity/-Infinity", () => {
+  const samples = new Int16Array([5, -300, 32767, -32768, 0]);
+  const aligned = new Uint8Array(samples.buffer);
+  const shifted = new Uint8Array(aligned.length + 1);
+  shifted.set(aligned, 1);
+  for (const signed of [true, false]) {
+    assert.deepEqual(T.scanStoredRange(shifted.subarray(1), signed), T.scanStoredRange(aligned, signed));
+  }
+  assert.deepEqual(T.scanStoredRange(aligned, true), { min: -32768, max: 32767 });
+  assert.deepEqual(T.scanStoredRange(aligned, false), { min: 0, max: 65236 }); // -300 as u16
+  assert.deepEqual(T.scanStoredRange(new Uint8Array(0), false), { min: Infinity, max: -Infinity });
+});

@@ -856,14 +856,19 @@ export class WasmStudySource {
     return handler.call(this, entry, payload);
   }
 
-  // A texture response from the LRU or the worker. A cached one is shared, so an uncompressed payload (which the viewer may
-  // rebias in place) is handed out as a copy.
+  // A texture response from the LRU or the worker. What the LRU keeps is never handed out: the viewer may rebias an
+  // uncompressed payload in place. `produce` answers {texture, dataBytes} (one buffer: an uncompressed one is handed out
+  // as a copy) or {texture, dataParts} (a stack's or volume's layers, in order): the LRU keeps the layers and each answer
+  // is their assembly, a fresh buffer, so a miss costs no copy beyond the assembly itself and only a hit copies.
   async _texture(entry, key, produce) {
     const cached = this._lru.get(key);
     const out = cached || (await produce());
-    if (!cached) this._lru.set(key, out, (out.dataBytes && out.dataBytes.length) || 0);
-    const dataBytes = out.texture && out.texture.compression === "none" ? out.dataBytes.slice() : out.dataBytes;
-    return { ...out, texture: { ...out.texture }, dataBytes };
+    if (!cached) this._lru.set(key, out, out.dataParts ? out.dataParts.reduce((n, part) => n + part.length, 0) : (out.dataBytes && out.dataBytes.length) || 0);
+    const { dataParts, ...rest } = out;
+    let dataBytes;
+    if (dataParts) dataBytes = assembleStack(dataParts.map((part) => ({ dataBytes: part })));
+    else dataBytes = out.texture && out.texture.compression === "none" ? out.dataBytes.slice() : out.dataBytes;
+    return { ...rest, texture: { ...out.texture }, dataBytes };
   }
 
   async _metadata(entry, payload) {
@@ -1093,10 +1098,11 @@ export class WasmStudySource {
     const frameIndices = layers.map((l) => l.frameIndex);
     // One instance's layers share one window span (stackMeta groups): the record.
     const groups = layers.map((l) => l.record);
-    if (colour[0]) return { texture: stackMeta(results, { values, frameIndices, window, groups }), dataBytes: assembleStack(results) };
+    const parts = () => results.map((r) => r.dataBytes);
+    if (colour[0]) return { texture: stackMeta(results, { values, frameIndices, window, groups }), dataParts: parts() };
     const stored = results.map((r, i) => storedLayerOf(r, values[i]));
     const rescales = stored.map(({ slope, intercept }) => ({ slope, intercept }));
-    if (sharedStored(stored)) return { texture: stackMeta(results, { values, frameIndices, window, rescales, groups }), dataBytes: assembleStack(results) };
+    if (sharedStored(stored)) return { texture: stackMeta(results, { values, frameIndices, window, rescales, groups }), dataParts: parts() };
     // Layers whose rescale or sample format (uint16 / int16) differs: packed by the worker with the export's rule.
     const samples = assembleStack(results);
     const packed = await this._job(entry, "stackPack", { samples, layers: storedLayers(stored, results[0].width, results[0].height), contentKind: "framestack" }, { transfer: [samples.buffer] });
@@ -1149,7 +1155,7 @@ export class WasmStudySource {
       const shared = sharedStored(stored);
       const resample = plan.needsDeshear || plan.irregularSpacing || (targetMaxDim != null && Math.max(plan.width, plan.height, plan.depth) > Math.max(1, targetMaxDim));
       const done = (texture, dataBytes) => ({ texture, dataBytes, volumeBuildMs: Date.now() - startedAt });
-      if (shared && !resample) return done(volumeMeta(results, { plan, rescale: shared, window }), assembleStack(results));
+      if (shared && !resample) return { texture: volumeMeta(results, { plan, rescale: shared, window }), dataParts: results.map((r) => r.dataBytes), volumeBuildMs: Date.now() - startedAt };
       const samples = assembleStack(results);
       const layersMsg = storedLayers(stored, plan.width, plan.height);
       if (!resample) {

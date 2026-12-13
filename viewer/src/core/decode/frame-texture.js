@@ -26,20 +26,50 @@ function frameValues(values, frameIndex) {
 const askedWindow = (window) => (window && finite(window.windowCenter) && finite(window.windowWidth) ? [window.windowCenter, window.windowWidth] : null);
 const voiWindow = (v) => (finite(v.windowCenter) && finite(v.windowWidth) ? [v.windowCenter, v.windowWidth] : null);
 
-// Min/max of one frame's stored samples.
-function storedRange(result) {
-  const bytes = result.dataBytes;
+const LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
+/**
+ * Min/max of stored 16-bit samples (little-endian u16, or i16 when `signed`): {min, max}, {Infinity, -Infinity} when
+ * empty. The decode worker runs it once per grey frame and sends the answer with the frame (storedMin/storedMax), so
+ * the page never scans a frame's samples itself.
+ */
+export function scanStoredRange(bytes, signed) {
   const n = bytes.byteLength >> 1;
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const signed = result.sampleFormat === "int16";
   let min = Infinity;
   let max = -Infinity;
+  if (LITTLE_ENDIAN && bytes.byteOffset % 2 === 0) {
+    const samples = signed ? new Int16Array(bytes.buffer, bytes.byteOffset, n) : new Uint16Array(bytes.buffer, bytes.byteOffset, n);
+    for (let i = 0; i < n; i += 1) {
+      const s = samples[i];
+      if (s < min) min = s;
+      if (s > max) max = s;
+    }
+    return { min, max };
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   for (let i = 0; i < n; i += 1) {
     const s = signed ? view.getInt16(2 * i, true) : view.getUint16(2 * i, true);
     if (s < min) min = s;
     if (s > max) max = s;
   }
   return { min, max };
+}
+
+const isStoredGrey = (sampleFormat) => sampleFormat === "uint16" || sampleFormat === "int16";
+
+/** `result` (a grey frame result) with storedMin/storedMax added from its samples; colour results unchanged. */
+export function withStoredRange(result) {
+  if (!isStoredGrey(result.sampleFormat) || !result.dataBytes) return result;
+  const { min, max } = scanStoredRange(result.dataBytes, result.sampleFormat === "int16");
+  result.storedMin = min;
+  result.storedMax = max;
+  return result;
+}
+
+// Min/max of one frame's stored samples: the worker's storedMin/storedMax when the result carries them, else a scan.
+function storedRange(result) {
+  if (typeof result.storedMin === "number" && typeof result.storedMax === "number") return { min: result.storedMin, max: result.storedMax };
+  return scanStoredRange(result.dataBytes, result.sampleFormat === "int16");
 }
 
 // The modality-value span of stored [min, max] under one slope/intercept, as the export sees it: each value is
@@ -194,8 +224,14 @@ export function stackMeta(results, { values, frameIndices, window, rescales, gro
     meta.rescaleSlope = shared.slope;
     meta.rescaleIntercept = shared.intercept;
   }
-  const spans = results.map((r, i) => modalitySpan(storedRange(r), perLayer[i].slope, perLayer[i].intercept));
-  const spanOf = (list) => list.reduce((acc, s) => ({ min: Math.min(acc.min, s.min), max: Math.max(acc.max, s.max) }), { min: Infinity, max: -Infinity });
+  // Each layer's modality span, worked out only for the windows that need it (layers without their own VOI).
+  const spans = new Array(results.length);
+  const spanAt = (i) => spans[i] || (spans[i] = modalitySpan(storedRange(results[i]), perLayer[i].slope, perLayer[i].intercept));
+  const spanOf = (indices) => indices.reduce((acc, i) => {
+    const s = spanAt(i);
+    return { min: Math.min(acc.min, s.min), max: Math.max(acc.max, s.max) };
+  }, { min: Infinity, max: -Infinity });
+  const all = results.map((_, i) => i);
   // Per instance: layers sharing one values object (or all of them, with one FrameValues), or one group key.
   const instanceWindow = new Map();
   const instanceOf = (i) => (groups ? groups[i] : layerValues(values, i) || null);
@@ -203,14 +239,14 @@ export function stackMeta(results, { values, frameIndices, window, rescales, gro
     const own = voiWindow(v);
     if (own) return own;
     const key = instanceOf(i);
-    if (!instanceWindow.has(key)) instanceWindow.set(key, windowFromStats(spanOf(spans.filter((_, j) => instanceOf(j) === key))));
+    if (!instanceWindow.has(key)) instanceWindow.set(key, windowFromStats(spanOf(all.filter((j) => instanceOf(j) === key))));
     return instanceWindow.get(key);
   });
   meta.invert = perLayer[0].invert;
   meta.layerWindowCenters = layerWindows.map((w) => w[0]);
   meta.layerWindowWidths = layerWindows.map((w) => w[1]);
   meta.layerInvert = perLayer.map((v) => v.invert);
-  const chosen = askedWindow(window) || voiWindow(perLayer[0]) || windowFromStats(spanOf(spans));
+  const chosen = askedWindow(window) || voiWindow(perLayer[0]) || windowFromStats(spanOf(all));
   return withWindow(meta, chosen);
 }
 
@@ -240,9 +276,11 @@ export function volumeMeta(results, { plan, rescale, window } = {}) {
   const meta = withPlanGeometry(baseMeta("volume", { sampleFormat: first.sampleFormat, width: first.width, height: first.height, depth: results.length, bytes }), plan);
   meta.rescaleSlope = rescale.slope;
   meta.rescaleIntercept = rescale.intercept;
+  const asked = askedWindow(window);
+  if (asked) return withWindow(meta, asked);
   const span = results.reduce((acc, r) => {
     const s = modalitySpan(storedRange(r), rescale.slope, rescale.intercept);
     return { min: Math.min(acc.min, s.min), max: Math.max(acc.max, s.max) };
   }, { min: Infinity, max: -Infinity });
-  return withWindow(meta, askedWindow(window) || windowFromStats(span));
+  return withWindow(meta, windowFromStats(span));
 }
