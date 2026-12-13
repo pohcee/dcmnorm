@@ -86,6 +86,8 @@ await session.close();  // closes the open screen and the viewer (decode workers
 **Other calls.**
 - `DcmnormViewer.session` is the running session, or `null`.
 - Only one session runs at a time. `start()` while one is running rejects, so `close()` it first.
+- `DcmnormViewer.clearFrameIndexCache()` forgets every stored frame index. It is not immediate while a study is open:
+  that session may still write a few entries under the old salt, which is harmless, since no later key can reach them.
 
 ### Errors
 

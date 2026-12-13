@@ -675,7 +675,7 @@ test("frame op: a bad span is FRAME_SPAN_INVALID; a codestream mismatch retries 
   assert.deepEqual(Buffer.from(result.dataBytes), Buffer.from(want.dataBytes));
 });
 
-test("frame op: FrameDecoders are kept per pixel facts (at most 32, oldest freed first)", async () => {
+test("frame op: FrameDecoders are kept per pixel facts (at most 32, oldest freed first) and freed on dispose", async () => {
   const freed = [];
   const made = [];
   const fake = {
@@ -706,4 +706,15 @@ test("frame op: FrameDecoders are kept per pixel facts (at most 32, oldest freed
   }
   assert.equal(made.length, 34);
   assert.deepEqual(freed, [20, 101], "the two oldest freed when the 33rd and 34th came in");
+  handler.dispose();
+  assert.equal(freed.length, 34, "every cached decoder freed on dispose");
+  handler.dispose();
+  assert.equal(freed.length, 34, "dispose twice frees nothing twice");
+});
+
+test("in-process worker terminate disposes its handler", async () => {
+  let disposed = 0;
+  const worker = Worker.createInProcessWorker({ handle: async () => ({ result: 1 }), dispose: () => (disposed += 1) });
+  worker.terminate();
+  assert.equal(disposed, 1);
 });

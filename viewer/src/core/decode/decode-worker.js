@@ -18,6 +18,7 @@
 //   volumeTexture {files, targetMaxDim?, window, compression}          -> {texture, dataBytes}
 //   render        {file, options}                                      -> {mimeType, width, height, dataBytes}
 //   histogram     {file, frameIndices, color, binCount, minValue?, maxValue?} -> {histograms}
+//   dispose       {}  (no answer) frees what the handler holds in wasm memory (its FrameDecoders) before the worker goes
 //
 // createDecodeHandler is also what the Node tests run in-process (createInProcessWorker), over the same code.
 
@@ -393,6 +394,13 @@ export function createDecodeHandler(env) {
     get frameDecoders() {
       return decoders.size;
     },
+    // Frees the FrameDecoders this handler holds (wasm memory) before its worker goes; the handler is not used after.
+    dispose() {
+      for (const decoder of decoders.values()) freeDecoder(decoder);
+      decoders.clear();
+      cache.clear();
+      cachedBytes = 0;
+    },
     async handle(op, msg) {
       const fn = ops[op];
       if (!fn) throw coded("LOCAL_UNSUPPORTED_ACTION", `decode worker: unknown op ${op}`);
@@ -423,7 +431,9 @@ export function createInProcessWorker(handler) {
       if (listeners[type]) listeners[type].push(fn);
     },
     terminate() {
+      if (closed) return;
       closed = true;
+      if (typeof handler.dispose === "function") handler.dispose();
     },
   };
 }
@@ -459,6 +469,10 @@ if (inWorker && !self.DV_DISC_WORKER) {
   const post = (data, transfer) => self.postMessage(data, transfer || []);
   self.addEventListener("message", async (event) => {
     const msg = event.data || {};
+    if (msg.op === "dispose") {
+      if (ready) ready.then((handler) => handler.dispose(), () => {});
+      return;
+    }
     if (msg.op === "init") {
       ready = (async () => {
         const wasm = await import(new URL(msg.wasmModuleUrl || DCMNORM_WASM_MODULE, import.meta.url).href);

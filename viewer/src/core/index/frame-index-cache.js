@@ -27,7 +27,10 @@
 export const FRAME_INDEX_DB = "dcmnorm-viewer";
 export const FRAME_INDEX_STORE = "frame-index";
 export const FRAME_INDEX_META_STORE = "meta";
-const DB_VERSION = 1;
+// The database is opened at whatever version it has (a versionless open): a database made by this code is version 1,
+// one whose stores were missing is bumped by one to add them, and a later open must not ask for a lower version than
+// that (a VersionError would turn the cache off for good in that profile). Bounded, so a racing tab can't loop us.
+const MAX_OPEN_ATTEMPTS = 4;
 const DEFAULT_MAX_ENTRIES = 5000;
 const KEY_VERSION = 1;
 const SALT_BYTES = 32;
@@ -129,7 +132,8 @@ const settle = (request) =>
 export function idbBackend({ indexedDB: factory = availableIndexedDB(), dbName = FRAME_INDEX_DB, store = FRAME_INDEX_STORE, metaStore = FRAME_INDEX_META_STORE } = {}) {
   let opening = null;
   const ready = (db) => db.objectStoreNames.contains(store) && db.objectStoreNames.contains(metaStore);
-  const openAt = (version) =>
+  // version undefined: open at the current version (made at 1 when there is none).
+  const openAt = (version, attempt = 1) =>
     new Promise((resolve, reject) => {
       if (!factory) throw new Error("IndexedDB is not available");
       let settled = false;
@@ -137,7 +141,7 @@ export function idbBackend({ indexedDB: factory = availableIndexedDB(), dbName =
         settled = true;
         reject(error);
       };
-      const request = factory.open(dbName, version);
+      const request = version === undefined ? factory.open(dbName) : factory.open(dbName, version);
       request.onupgradeneeded = () => {
         const db = request.result;
         const os = db.objectStoreNames.contains(store) ? request.transaction.objectStore(store) : db.createObjectStore(store);
@@ -145,7 +149,16 @@ export function idbBackend({ indexedDB: factory = availableIndexedDB(), dbName =
         if (!db.objectStoreNames.contains(metaStore)) db.createObjectStore(metaStore);
       };
       request.onblocked = () => fail(new Error("IndexedDB upgrade blocked"));
-      request.onerror = () => fail(request.error);
+      request.onerror = () => {
+        const error = request.error;
+        // Our bump lost to another tab's upgrade past it: open what is there now.
+        if (!settled && version !== undefined && error && error.name === "VersionError" && attempt < MAX_OPEN_ATTEMPTS) {
+          settled = true;
+          openAt(undefined, attempt + 1).then(resolve, reject);
+          return;
+        }
+        fail(error);
+      };
       request.onsuccess = () => {
         const db = request.result;
         // Blocked, then let through later: nobody waits for this connection any more.
@@ -157,7 +170,9 @@ export function idbBackend({ indexedDB: factory = availableIndexedDB(), dbName =
           // The database exists without these stores: add them with a version bump.
           const next = db.version + 1;
           db.close();
-          openAt(next).then(resolve, reject);
+          settled = true;
+          if (attempt >= MAX_OPEN_ATTEMPTS) reject(new Error("IndexedDB: the frame-index stores could not be added"));
+          else openAt(next, attempt + 1).then(resolve, reject);
           return;
         }
         db.onversionchange = () => {
@@ -170,7 +185,7 @@ export function idbBackend({ indexedDB: factory = availableIndexedDB(), dbName =
     });
   const db = () => {
     if (!opening) {
-      opening = openAt(DB_VERSION);
+      opening = openAt(undefined);
       opening.catch(() => {
         opening = null;
       });

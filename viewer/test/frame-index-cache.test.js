@@ -138,3 +138,132 @@ test("backend errors are misses", async () => {
   }
   assert.equal(warnings.length, 1, "one warning per session");
 });
+
+// ---- idbBackend's open: database versions ------------------------------------------------------------------------
+
+// A small IndexedDB with versions, enough for idbBackend: open(name, version?) raises VersionError below the current
+// version, runs onupgradeneeded above it (a versionless open of a new database: version 1), and stores keep values.
+// `onOpen(version)` runs before each open is answered (another tab's upgrade in between).
+function versionedIDB({ onOpen } = {}) {
+  const dbs = new Map();
+  const opens = [];
+  const later = (fn) => setTimeout(fn, 0);
+  const request = (run) => {
+    const req = {};
+    queueMicrotask(() => {
+      req.result = run();
+      if (req.onsuccess) req.onsuccess();
+    });
+    return req;
+  };
+  const storeOf = (rec, name) => {
+    const s = rec.stores.get(name);
+    return {
+      indexNames: { contains: (n) => s.indexes.has(n) },
+      createIndex: (n) => s.indexes.add(n),
+      get: (k) => request(() => s.data.get(k)),
+      put: (v, k) => request(() => void s.data.set(k, v)),
+      delete: (k) => request(() => void s.data.delete(k)),
+      clear: () => request(() => void s.data.clear()),
+      count: () => request(() => s.data.size),
+      getAllKeys: () => request(() => [...s.data.keys()]),
+    };
+  };
+  const dbOf = (rec) => ({
+    get version() {
+      return rec.version;
+    },
+    objectStoreNames: { contains: (n) => rec.stores.has(n) },
+    createObjectStore(n) {
+      rec.stores.set(n, { data: new Map(), indexes: new Set() });
+      return storeOf(rec, n);
+    },
+    transaction() {
+      const tx = { objectStore: (n) => storeOf(rec, n) };
+      later(() => tx.oncomplete && tx.oncomplete());
+      return tx;
+    },
+    close() {},
+  });
+  const factory = {
+    open(name, version) {
+      opens.push(version);
+      const req = {};
+      later(() => {
+        if (onOpen) onOpen(version, dbs);
+        let rec = dbs.get(name);
+        const current = rec ? rec.version : 0;
+        if (version !== undefined && version < current) {
+          req.error = Object.assign(new Error(`requested ${version} < ${current}`), { name: "VersionError" });
+          if (req.onerror) req.onerror();
+          return;
+        }
+        if (!rec) dbs.set(name, (rec = { version: 0, stores: new Map() }));
+        const target = version === undefined ? Math.max(current, 1) : version;
+        req.result = dbOf(rec);
+        if (target > rec.version) {
+          rec.version = target;
+          req.transaction = { objectStore: (n) => storeOf(rec, n) };
+          if (req.onupgradeneeded) req.onupgradeneeded();
+        }
+        if (req.onsuccess) req.onsuccess();
+      });
+      return req;
+    },
+  };
+  // A database as an earlier build left it: `version`, with or without the stores.
+  const seed = (name, version, withStores) => {
+    const rec = { version, stores: new Map() };
+    if (withStores) {
+      rec.stores.set(C.FRAME_INDEX_STORE, { data: new Map([["k", { usedAt: 1, value: 1 }]]), indexes: new Set(["usedAt"]) });
+      rec.stores.set(C.FRAME_INDEX_META_STORE, { data: new Map(), indexes: new Set() });
+    }
+    dbs.set(name, rec);
+  };
+  return { factory, dbs, opens, seed };
+}
+
+test("idbBackend opens a database a repair left at version 2+ (no VersionError, cache stays on)", async () => {
+  const idb = versionedIDB();
+  idb.seed(C.FRAME_INDEX_DB, 3, true);
+  const backend = C.idbBackend({ indexedDB: idb.factory });
+  assert.equal(await backend.count(), 1);
+  assert.deepEqual(idb.opens, [undefined], "one versionless open, no bump");
+  assert.equal(idb.dbs.get(C.FRAME_INDEX_DB).version, 3);
+});
+
+test("idbBackend: a new database is made at version 1; one without the stores is bumped once", async () => {
+  const fresh = versionedIDB();
+  const backend = C.idbBackend({ indexedDB: fresh.factory });
+  await backend.put("a", { usedAt: 1, value: 2 });
+  assert.deepEqual(await backend.get("a"), { usedAt: 1, value: 2 });
+  assert.equal(fresh.dbs.get(C.FRAME_INDEX_DB).version, 1);
+  assert.deepEqual(fresh.opens, [undefined]);
+
+  const bare = versionedIDB();
+  bare.seed(C.FRAME_INDEX_DB, 4, false);
+  const repaired = C.idbBackend({ indexedDB: bare.factory });
+  assert.equal(await repaired.count(), 0);
+  assert.deepEqual(bare.opens, [undefined, 5]);
+  assert.ok(bare.dbs.get(C.FRAME_INDEX_DB).stores.has(C.FRAME_INDEX_META_STORE));
+});
+
+test("idbBackend: a VersionError (another tab upgraded first) reopens versionless", async () => {
+  let raced = false;
+  const idb = versionedIDB({
+    onOpen(version, dbs) {
+      // Our bump to 3 loses to another tab's upgrade to 6, which added the stores.
+      if (version === 3 && !raced) {
+        raced = true;
+        const rec = dbs.get(C.FRAME_INDEX_DB);
+        rec.version = 6;
+        rec.stores.set(C.FRAME_INDEX_STORE, { data: new Map(), indexes: new Set(["usedAt"]) });
+        rec.stores.set(C.FRAME_INDEX_META_STORE, { data: new Map(), indexes: new Set() });
+      }
+    },
+  });
+  idb.seed(C.FRAME_INDEX_DB, 2, false);
+  const backend = C.idbBackend({ indexedDB: idb.factory });
+  assert.equal(await backend.count(), 0);
+  assert.deepEqual(idb.opens, [undefined, 3, undefined]);
+});
