@@ -747,6 +747,11 @@ pub fn single_frame_part10(
         .from_reader(header)
         .map_err(|error| FrameDecodeError::BadSpan(format!("header: {error}")))?;
 
+    // A slide's ICC profile lives in its optical paths; a frame on its own is colour managed
+    // by the top-level one. The path comes from the frame's own per-frame item, so it is read
+    // before that sequence is cut down to the one item.
+    let slide_profile = super::wsi::wsi_frame_icc_profile(&object, frame_index);
+
     if let Some(per_frame) = object.get(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE) {
         let items = per_frame.items().unwrap_or_default();
         let Some(item) = items.get(frame_index).cloned() else {
@@ -761,9 +766,7 @@ pub fn single_frame_part10(
             DataSetSequence::new(vec![item], Length::UNDEFINED),
         ));
     }
-    // A slide's ICC profile lives in its optical paths; a frame on its own is colour managed
-    // by the top-level one.
-    if let Some(profile) = super::wsi::wsi_frame_icc_profile(&object, frame_index) {
+    if let Some(profile) = slide_profile {
         object.put(DataElement::new(
             tags::ICC_PROFILE,
             VR::OB,

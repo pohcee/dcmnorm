@@ -1028,3 +1028,113 @@ fn single_frame_part10_promotes_the_frames_optical_path_icc_profile() {
         expected
     );
 }
+
+/// A synthetic slide fixture with two optical paths whose ICC profiles differ.
+fn slide_with_two_paths(name: &str, focal_planes: Option<u32>) -> DefaultDicomObject {
+    use dcmnorm_core::value::DataSetSequence;
+    use dcmnorm_object::InMemDicomObject;
+    let mut object =
+        read_dicom_bytes(std::fs::read(fixture(&format!("wsi_synth/{name}"))).unwrap()).unwrap();
+    if let Some(planes) = focal_planes {
+        object.put(DataElement::new(
+            tags::TOTAL_PIXEL_MATRIX_FOCAL_PLANES,
+            VR::UL,
+            PrimitiveValue::from(planes),
+        ));
+    }
+    object.put(DataElement::new(
+        tags::NUMBER_OF_OPTICAL_PATHS,
+        VR::UL,
+        PrimitiveValue::from(2_u32),
+    ));
+    let path = |id: &str, icc: &[u8]| {
+        let mut item = InMemDicomObject::new_empty();
+        item.put(DataElement::new(
+            tags::OPTICAL_PATH_IDENTIFIER,
+            VR::SH,
+            PrimitiveValue::from(id),
+        ));
+        item.put(DataElement::new(
+            tags::ICC_PROFILE,
+            VR::OB,
+            PrimitiveValue::U8(icc.to_vec().into()),
+        ));
+        item
+    };
+    object.put(DataElement::new(
+        tags::OPTICAL_PATH_SEQUENCE,
+        VR::SQ,
+        DataSetSequence::from(vec![path("A", b"profile-A!"), path("B", b"profile-B!")]),
+    ));
+    object
+}
+
+fn promoted_profile(object: &mut DefaultDicomObject, frame: usize) -> Vec<u8> {
+    let bytes = write_dicom_bytes(object).unwrap();
+    let index = index_of(&bytes);
+    let facts = index.pixel.as_ref().unwrap();
+    let one = single_frame_part10(
+        &index.header,
+        frame,
+        &span_bytes(&bytes, &index, frame),
+        facts,
+    )
+    .unwrap();
+    read_dicom_bytes(&one)
+        .unwrap()
+        .get(tags::ICC_PROFILE)
+        .map(|element| element.to_bytes().unwrap().to_vec())
+        .unwrap_or_default()
+}
+
+#[test]
+fn single_frame_part10_gives_a_sparse_frame_its_own_optical_paths_profile() {
+    use dcmnorm_core::value::DataSetSequence;
+    use dcmnorm_object::InMemDicomObject;
+    let mut object = slide_with_two_paths("sparse_native.dcm", None);
+    // Frames alternate between path A (even) and B (odd) through their own identifiers.
+    let per_frame = object
+        .get(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)
+        .unwrap()
+        .items()
+        .unwrap()
+        .to_vec();
+    let tagged: Vec<InMemDicomObject> = per_frame
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut item)| {
+            let mut id = InMemDicomObject::new_empty();
+            id.put(DataElement::new(
+                tags::OPTICAL_PATH_IDENTIFIER,
+                VR::SH,
+                PrimitiveValue::from(if i % 2 == 0 { "A" } else { "B" }),
+            ));
+            item.put(DataElement::new(
+                tags::OPTICAL_PATH_IDENTIFICATION_SEQUENCE,
+                VR::SQ,
+                DataSetSequence::from(vec![id]),
+            ));
+            item
+        })
+        .collect();
+    object.put(DataElement::new(
+        tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE,
+        VR::SQ,
+        DataSetSequence::from(tagged),
+    ));
+    assert_eq!(promoted_profile(&mut object, 0), b"profile-A!");
+    assert_eq!(promoted_profile(&mut object, 1), b"profile-B!");
+    assert_eq!(promoted_profile(&mut object, 2), b"profile-A!");
+    assert_eq!(promoted_profile(&mut object, 5), b"profile-B!");
+}
+
+#[test]
+fn single_frame_part10_gives_a_full_frame_of_the_second_path_that_paths_profile() {
+    // full_mono_2planes is 40 frames: relabelled as one focal plane and two paths, frames 0-19
+    // are path A and 20-39 path B.
+    let mut object = slide_with_two_paths("full_mono_2planes.dcm", Some(1));
+    assert_eq!(promoted_profile(&mut object, 3), b"profile-A!");
+    assert_eq!(promoted_profile(&mut object, 19), b"profile-A!");
+    assert_eq!(promoted_profile(&mut object, 20), b"profile-B!");
+    assert_eq!(promoted_profile(&mut object, 39), b"profile-B!");
+}
