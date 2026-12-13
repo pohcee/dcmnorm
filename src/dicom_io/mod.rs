@@ -192,10 +192,10 @@ pub use volume_render::{
     VOLUME_RENDER_PRESETS,
 };
 pub use wsi::{
-    describe_wsi, describe_wsi_layout, is_whole_slide_object, render_wsi, WsiDimensionOrganization,
-    WsiExtraImage, WsiExtraKind, WsiLevelInfo, WsiLevelLayout, WsiOpticalPathInfo,
-    WsiRenderOptions, WsiRenderOutput, WsiSkippedInstance, WsiSlideLayout, WsiSparseTile,
-    WsiTileLayout, DEFAULT_WSI_MAX_OUTPUT_PIXELS,
+    describe_wsi, describe_wsi_layout, is_whole_slide_object, render_wsi, wsi_layout_json,
+    WsiDimensionOrganization, WsiExtraImage, WsiExtraKind, WsiLevelInfo, WsiLevelLayout,
+    WsiOpticalPathInfo, WsiRenderOptions, WsiRenderOutput, WsiSkippedInstance, WsiSlideLayout,
+    WsiSparseTile, WsiTileLayout, DEFAULT_WSI_MAX_OUTPUT_PIXELS,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use wsi::{

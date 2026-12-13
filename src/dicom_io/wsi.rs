@@ -381,6 +381,126 @@ pub fn describe_wsi_layout(objects: &[&DefaultDicomObject]) -> Result<WsiSlideLa
     })
 }
 
+/// The layout as JSON (camelCase), the one shape every binding and the CLI return:
+/// `{ levels: [{ level, tiles }], extras, skipped, opticalPaths }`. A level's `tiles` is
+/// `{ kind: "full", tilesAcross, tilesDown, frameOrder }` or `{ kind: "sparse", frames }`.
+/// Optional values (`description`, `objectiveLensPower`, a level's UIDs and pixel spacing)
+/// are left out when absent.
+pub fn wsi_layout_json(layout: &WsiSlideLayout) -> serde_json::Value {
+    use serde_json::{json, Map, Value};
+    fn level_json(level: &WsiLevelInfo) -> Value {
+        let mut map = Map::new();
+        map.insert("index".into(), json!(level.index));
+        map.insert("inputIndex".into(), json!(level.input_index));
+        map.insert("totalColumns".into(), json!(level.total_columns));
+        map.insert("totalRows".into(), json!(level.total_rows));
+        map.insert("tileColumns".into(), json!(level.tile_columns));
+        map.insert("tileRows".into(), json!(level.tile_rows));
+        map.insert("numberOfFrames".into(), json!(level.number_of_frames));
+        map.insert(
+            "dimensionOrganization".into(),
+            json!(level.dimension_organization.as_str()),
+        );
+        map.insert("focalPlanes".into(), json!(level.focal_planes));
+        map.insert("opticalPaths".into(), json!(level.optical_paths));
+        map.insert("samplesPerPixel".into(), json!(level.samples_per_pixel));
+        map.insert(
+            "photometricInterpretation".into(),
+            json!(level.photometric_interpretation),
+        );
+        map.insert("transferSyntaxUid".into(), json!(level.transfer_syntax_uid));
+        map.insert("imageType".into(), json!(level.image_type));
+        if let Some(uid) = &level.sop_instance_uid {
+            map.insert("sopInstanceUid".into(), json!(uid));
+        }
+        if let Some(uid) = &level.series_instance_uid {
+            map.insert("seriesInstanceUid".into(), json!(uid));
+        }
+        if let Some(spacing) = level.pixel_spacing_mm {
+            map.insert("pixelSpacingMm".into(), json!(spacing));
+        }
+        map.insert("downsample".into(), json!(level.downsample));
+        Value::Object(map)
+    }
+    let levels: Vec<Value> = layout
+        .levels
+        .iter()
+        .map(|entry| {
+            let tiles = match &entry.tiles {
+                WsiTileLayout::Full {
+                    tiles_across,
+                    tiles_down,
+                } => json!({
+                    "kind": "full",
+                    "tilesAcross": tiles_across,
+                    "tilesDown": tiles_down,
+                    "frameOrder": "((opticalPath*focalPlanes+focalPlane)*tilesDown+row)*tilesAcross+column",
+                }),
+                WsiTileLayout::Sparse { frames } => json!({
+                    "kind": "sparse",
+                    "frames": frames
+                        .iter()
+                        .map(|tile| json!({
+                            "frame": tile.frame,
+                            "columnPx": tile.column_px,
+                            "rowPx": tile.row_px,
+                            "focalPlane": tile.focal_plane,
+                            "opticalPath": tile.optical_path,
+                        }))
+                        .collect::<Vec<_>>(),
+                }),
+            };
+            json!({ "level": level_json(&entry.level), "tiles": tiles })
+        })
+        .collect();
+    let extras: Vec<Value> = layout
+        .extras
+        .iter()
+        .map(|extra| {
+            json!({
+                "kind": extra.kind.as_str(),
+                "inputIndex": extra.input_index,
+                "sopInstanceUid": extra.sop_instance_uid,
+                "columns": extra.columns,
+                "rows": extra.rows,
+            })
+        })
+        .collect();
+    let skipped: Vec<Value> = layout
+        .skipped
+        .iter()
+        .map(|item| {
+            json!({
+                "inputIndex": item.input_index,
+                "sopInstanceUid": item.sop_instance_uid,
+                "reason": item.reason,
+            })
+        })
+        .collect();
+    let optical_paths: Vec<Value> = layout
+        .optical_paths
+        .iter()
+        .map(|path| {
+            let mut map = Map::new();
+            map.insert("identifier".into(), json!(path.identifier));
+            if let Some(description) = &path.description {
+                map.insert("description".into(), json!(description));
+            }
+            if let Some(power) = path.objective_lens_power {
+                map.insert("objectiveLensPower".into(), json!(power));
+            }
+            map.insert("hasIccProfile".into(), json!(path.has_icc_profile));
+            Value::Object(map)
+        })
+        .collect();
+    json!({
+        "levels": levels,
+        "extras": extras,
+        "skipped": skipped,
+        "opticalPaths": optical_paths,
+    })
+}
+
 /// [`describe_wsi_layout`] for files, reading only each file's header (up to PixelData).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn describe_wsi_layout_files<P: AsRef<std::path::Path>>(
