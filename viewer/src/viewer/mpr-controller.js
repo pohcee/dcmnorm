@@ -299,7 +299,12 @@ class MprController {
     } catch (error) {
       if (activationToken !== this._activationToken) return false;
       console.warn("[mpr] 3D: the GPU volume did not load", error);
-      setStatusText("3D could not load this series' volume");
+      if (error && error.code === "VOLUME_UNSUPPORTED") {
+        this._markVolumeUnsupported(seriesInfo);
+        setStatusText(`3D is not available for this series: ${error.message || "its volume cannot be built"}`);
+      } else {
+        setStatusText("3D could not load this series' volume");
+      }
       this._leaveVolumeRendering();
       return false;
     } finally {
@@ -918,6 +923,13 @@ class MprController {
 
     this.nativeSpacingMm = this._estimateSpacingMm(seriesInfo);
 
+    // A plane needs the GPU volume or the server reformat: a source with neither (the local viewer without WebGL2)
+    // never enters MPR, so the pane never shows a plane's labels over the stack's frame.
+    if (view !== MPR_VOLUME_VIEW && !this._canDrawPlanes()) {
+      setStatusText("MPR needs GPU rendering (WebGL2), which this browser or device does not offer");
+      return false;
+    }
+
     const resolvedView = view === MPR_VOLUME_VIEW ? "coronal" : (view || "axial");
     this.currentView = resolvedView;
     this.baseView = resolvedView; // the standard view "Reset plane" goes back to
@@ -961,7 +973,10 @@ class MprController {
     // 3D: straight to the GPU volume, no server-rendered first paint.
     if (view === MPR_VOLUME_VIEW) {
       const shown = await this._enterVolumeRendering();
-      if (!shown && this.active && activationToken === this._activationToken) this.deactivate();
+      if (!shown && this.active && activationToken === this._activationToken) {
+        this.deactivate();
+        controller.paintToolbar();
+      }
       return shown;
     }
 
@@ -1024,27 +1039,44 @@ class MprController {
     if (renderModeOverride === true || storedVolumeFirst) {
       this.buildingVolume = true;
       controller.$root.find(".viewer-mpr-building").css("display", "flex");
+      this._setAwaitingPlane(true);
       try {
         await this._loadGpuVolume(seriesInfo);
       } catch (error) {
+        // A volume refused for good (VOLUME_UNSUPPORTED), or any failure with no server reformat to fall back to:
+        // back to the stack, labelled as the stack, with the reason on the status line.
+        if ((error && error.code === "VOLUME_UNSUPPORTED") || !this._sourceCanReformat()) {
+          console.warn("[mpr] the GPU volume did not load, back to the stack", error);
+          this._refuseVolume(seriesInfo, error, activationToken);
+          return false;
+        }
         console.warn("[mpr] ?render=client forced GPU volume load failed, falling back to server-side reformat", error);
         this.gpuMode = false;
         await this._requestReformat({ interpolation: "trilinear", settled: true });
       } finally {
-        this.buildingVolume = false;
-        controller.$root.find(".viewer-mpr-building").css("display", "none");
+        if (activationToken === this._activationToken) {
+          this.buildingVolume = false;
+          controller.$root.find(".viewer-mpr-building").css("display", "none");
+          this._setAwaitingPlane(false);
+        }
       }
       return true;
     }
 
     this.buildingVolume = true;
     controller.$root.find(".viewer-mpr-building").css("display", "flex");
+    this._setAwaitingPlane(true);
     try {
       await this._requestReformat({ interpolation: "trilinear", settled: true });
     } finally {
-      this.buildingVolume = false;
-      controller.$root.find(".viewer-mpr-building").css("display", "none");
+      if (activationToken === this._activationToken) {
+        this.buildingVolume = false;
+        controller.$root.find(".viewer-mpr-building").css("display", "none");
+        this._setAwaitingPlane(false);
+      }
     }
+    // The first plane was refused (_requestReformat went back to the stack): nothing more to load.
+    if (!this.active || activationToken !== this._activationToken) return false;
 
     if (gpuEligible) {
       // Background upgrade - never blocks, never surfaces an error: the user is already looking
@@ -1067,6 +1099,7 @@ class MprController {
     // _loadGpuVolume) - it must not upload into this pane's texture once MPR is no longer active.
     this._activationToken += 1;
     this.controller.$root.find(".viewer-mpr-building").css("display", "none");
+    this._setAwaitingPlane(false);
     this._clearSettleTimer();
     if (this.currentView === MPR_VOLUME_VIEW) this.currentView = "axial";
     this.vrPreset = null;
@@ -1122,7 +1155,12 @@ class MprController {
       if (this.isVolumeRendering()) return Promise.resolve(true);
       // Resolves with whether 3D shows (applyViewState waits for it).
       const entering = this._enterVolumeRendering().then((shown) => {
-        if (!shown && this.active && !this.isVolumeRendering()) this.setView("axial");
+        if (!shown && this.active && !this.isVolumeRendering()) {
+          // A plane can only come back from the GPU volume (still resident) or the server reformat; with neither
+          // (the volume was refused), the pane goes back to the stack rather than label a plane it cannot draw.
+          if (this._canRedrawPlane() && MprController.isMprAvailable(this.controller.selectedSeries, (series, sop) => this.controller.findInstanceMetadataBySop(series, sop))) this.setView("axial");
+          else this.deactivate();
+        }
         this.controller.paintToolbar();
         return shown;
       }).catch((error) => {
@@ -1895,9 +1933,67 @@ class MprController {
       if (this._lastBlobUrl) URL.revokeObjectURL(this._lastBlobUrl);
       this._lastBlobUrl = url;
     } catch (error) {
-      if (sequence !== this._requestSeq) return;
+      if (sequence !== this._requestSeq || !this.active) return;
+      // Refused for good, or the first plane never came: the pane still shows the stack's frame, so it goes back to
+      // the stack instead of labelling that frame with this plane's view.
+      if ((error && error.code === "VOLUME_UNSUPPORTED") || (!this._lastBlobUrl && !this.gpuMode)) {
+        console.warn("[mpr] reformat failed, back to the stack", error);
+        this._refuseVolume(seriesInfo, error, this._activationToken);
+        return;
+      }
       console.error("[mpr] reformat failed", error);
       setStatusText(error.message || "MPR reformat failed");
     }
+  }
+
+  // ---- Refusals ----
+
+  // While the first plane is being built, the pane still holds the stack's frame under the plane's labels: hidden
+  // (the image, its presentation-state overlay and the orientation letters, viewer.css .mpr-awaiting-plane) until
+  // the plane draws or the pane goes back to the stack, so no label ever sits over a plane it does not describe.
+  _setAwaitingPlane(on) {
+    const $root = this.controller.$root;
+    if ($root && typeof $root.toggleClass === "function") $root.toggleClass("mpr-awaiting-plane", !!on);
+  }
+
+  _sourceCanReformat() {
+    return typeof this.controller.sourceCan !== "function" || this.controller.sourceCan("mprReformat");
+  }
+
+  _sourceCanLoadVolume() {
+    return resolveGpuRenderMode() && (typeof this.controller.sourceCan !== "function" || this.controller.sourceCan("mprVolumeTexture"));
+  }
+
+  // Whether this pane can draw an MPR plane at all: the GPU volume tier or the server reformat.
+  _canDrawPlanes() {
+    return this._sourceCanLoadVolume() || this._sourceCanReformat();
+  }
+
+  // Whether a plane can be drawn now, without a new volume load: the volume is on the GPU, or the server reformats.
+  _canRedrawPlane() {
+    return (this.gpuMode && !this._coarseVolume) || this._sourceCanReformat();
+  }
+
+  // VOLUME_UNSUPPORTED: the series has no volume (StudyStore.markVolumeUnsupported: MPR / 3D no longer offered for it,
+  // its stack tiers queued instead).
+  _markVolumeUnsupported(seriesInfo) {
+    const controller = this.controller;
+    if (!seriesInfo || !controller.studyStore || typeof controller.studyStore.markVolumeUnsupported !== "function" || !controller.studyEntry) return;
+    controller.studyStore.markVolumeUnsupported(controller.studyEntry, seriesInfo, (controller.studyEntry.seriesList || []).indexOf(seriesInfo));
+  }
+
+  // The volume (or the first plane) could not be had: the series is marked volume-unsupported when it was refused for
+  // good, the pane goes back to the stack (its own labels, the stored frame), the toolbar stops offering MPR, and the
+  // status line says why. A no-op for a stale activation.
+  _refuseVolume(seriesInfo, error, activationToken) {
+    if (activationToken !== this._activationToken) return;
+    const unsupported = !!(error && error.code === "VOLUME_UNSUPPORTED");
+    if (unsupported) this._markVolumeUnsupported(seriesInfo);
+    this.deactivate();
+    if (typeof this.controller.paintToolbar === "function") this.controller.paintToolbar();
+    const reason = (error && error.message) || "";
+    setStatusText(unsupported
+      ? `MPR is not available for this series: ${reason || "its volume cannot be built"}`
+      : `MPR could not load this series' volume${reason ? `: ${reason}` : ""}`);
   }
 }

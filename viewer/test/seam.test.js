@@ -52,7 +52,7 @@ function recorded(source) {
 
 // A ViewportController over `source` (study-store.js and viewport-controller.js, and mpr-controller.js with `mpr`), the
 // GPU draw stubbed: drawing an image's texture fetches it from the source (studies.imageTexture) as the GPU tier does.
-async function loadPane(source, { seriesNumber, mpr = false }) {
+async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuses = [] }) {
   const store = new ss.StudyStore(source, { headless: true });
   const entry = await store.getOrLoadStudy(STUDY_A1);
   const seriesIndex = entry.seriesList.findIndex((s) => String(s.seriesNumber) === String(seriesNumber));
@@ -61,7 +61,7 @@ async function loadPane(source, { seriesNumber, mpr = false }) {
     DVPrivateTags: require("../src/viewer/private-tags.js"),
     console, setTimeout, clearTimeout, setImmediate, performance, Blob, Uint8Array, Float32Array,
     URL: { createObjectURL: () => "blob:frame", revokeObjectURL() {} },
-    resolveGpuRenderMode: () => true,
+    resolveGpuRenderMode: () => gpu,
     getGpuRenderModeOverride: () => null,
     probeGpuTextureCapabilities: () => ({ webgl2: true, maxTextureSize: 16384, max3DTextureSize: 2048, eligible: true }),
     vcColorPassthroughEligible: () => false,
@@ -69,7 +69,7 @@ async function loadPane(source, { seriesNumber, mpr = false }) {
     VC_WINDOW_LEVEL_AUTO_INDEX: -2,
     classifyDisplayQuality: (q) => q,
     isLossyTransferSyntax: () => false,
-    setStatusText: () => {},
+    setStatusText: (text) => statuses.push(text),
     opfsCache: { get: async () => null, set: async () => {} },
     ...(mpr ? {} : { MprController: { isSeriesEligible: () => false } }),
   });
@@ -128,7 +128,7 @@ async function loadPane(source, { seriesNumber, mpr = false }) {
     setViewerImageSource() {},
     applyPresentationStateVisualsForCurrentImage() {}, updateOverlayToolbar() {},
     stopMultiframePlayback() {}, resetViewerImageState() {}, applyViewerImageState() {}, _updateMprDepthHud() {},
-    updateQualityHud() {},
+    updateQualityHud() {}, paintToolbar() {},
   });
   if (mpr) {
     const MprController = vm.runInContext("MprController", context);
@@ -205,6 +205,54 @@ test("remote-capable source drives gated paths", async (t) => {
     assert.deepEqual(mprAsked.filter((a) => a.startsWith("studies.mpr")), ["studies.mprReformat"]);
     assert.ok(!mprAsked.includes("studies.mprVolumeTexture"));
     pane.mprController.deactivate();
+    inner.close();
+  });
+
+  // A plane the source refuses: the pane never stays in MPR labelled with a view it cannot draw.
+  await t.test("MPR whose first plane is refused (VOLUME_UNSUPPORTED): back to the stack, the series marked, the reason shown", async () => {
+    const inner = await openWasm();
+    const remote = new FakeRemoteSource(inner, { without: ["mprVolumeTexture"] });
+    remote._reformat = async () => {
+      const error = new Error("inconsistent slice geometry: slice positions drift 9 pixels within the slice plane");
+      error.code = "VOLUME_UNSUPPORTED";
+      throw error;
+    };
+    const statuses = [];
+    const { pane } = await loadPane(remote, { seriesNumber: 6, mpr: true, statuses });
+    const MprController = pane.mprController.constructor;
+    assert.equal(MprController.isMprAvailable(pane.selectedSeries, pane.findInstanceMetadataBySop), true);
+    assert.equal(await pane.mprController.activate("coronal"), false);
+    assert.equal(pane.mprController.active, false);
+    assert.equal(MprController.isMprAvailable(pane.selectedSeries, pane.findInstanceMetadataBySop), false, "MPR no longer offered");
+    assert.match(statuses.at(-1), /^MPR is not available for this series: inconsistent slice geometry/);
+    assert.ok(!remote.actions().includes("studies.mprVolumeTexture"));
+    inner.close();
+  });
+
+  await t.test("MPR whose first plane fails (not a refusal): back to the stack, the series still offered", async () => {
+    const inner = await openWasm();
+    const remote = new FakeRemoteSource(inner, { without: ["mprVolumeTexture"] });
+    remote._reformat = async () => {
+      throw new Error("render-server went away");
+    };
+    const statuses = [];
+    const { pane } = await loadPane(remote, { seriesNumber: 6, mpr: true, statuses });
+    assert.equal(await pane.mprController.activate("sagittal"), false);
+    assert.equal(pane.mprController.active, false);
+    assert.equal(pane.mprController.constructor.isMprAvailable(pane.selectedSeries, pane.findInstanceMetadataBySop), true);
+    assert.match(statuses.at(-1), /^MPR could not load this series' volume: render-server went away/);
+    inner.close();
+  });
+
+  await t.test("a source with neither the GPU volume nor mprReformat never enters MPR", async () => {
+    const inner = await openWasm();
+    const asked = recorded(inner);
+    const statuses = [];
+    const { pane } = await loadPane(inner, { seriesNumber: 6, mpr: true, gpu: false, statuses });
+    assert.equal(await pane.mprController.activate("coronal"), false);
+    assert.equal(pane.mprController.active, false);
+    assert.ok(!asked().some((a) => a.startsWith("studies.mpr")));
+    assert.match(statuses.at(-1), /^MPR needs GPU rendering/);
     inner.close();
   });
 

@@ -2123,6 +2123,16 @@ body.embedded-viewer .viewer-shell {
    one most likely to trigger a cold server-side volume build - so the user doesn't rotate/
    scroll/adjust window-level against a volume that doesn't exist yet. See mpr-controller.js's
    activate()/buildingVolume. */
+/* MPR's first plane is being built: the stack's frame and its orientation letters are not that plane's (mpr-controller.js
+   _setAwaitingPlane). */
+.mpr-awaiting-plane .viewer-image,
+.mpr-awaiting-plane .viewer-gpu-canvas,
+.mpr-awaiting-plane .viewer-pr-annotations,
+.mpr-awaiting-plane .viewer-measurements,
+.mpr-awaiting-plane .viewport-hud-orientation {
+  visibility: hidden;
+}
+
 .viewer-mpr-building {
   position: absolute;
   top: 50%;
