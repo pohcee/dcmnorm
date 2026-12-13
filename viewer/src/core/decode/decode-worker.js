@@ -154,10 +154,13 @@ export function createDecodeHandler(env) {
     const inner = env.syncSource(msg.file.readable);
     if (inner.size > limit) throw coded("LOCAL_FILE_TOO_LARGE", `a ${inner.size}-byte file is too large to open here (limit ${limit} bytes)`);
     const ranges = [];
+    let readMs = 0; // the export's reads, timed here: they happen inside it
     const source = {
       size: inner.size,
       read(offset, length) {
+        const at = now();
         const out = inner.read(offset, length);
+        readMs += now() - at;
         ranges.push([offset, offset + out.length]);
         return out;
       },
@@ -176,11 +179,12 @@ export function createDecodeHandler(env) {
       covered += to - Math.max(from, end);
       end = to;
     }
-    return { exported, wholeRead: inner.size > 0 && covered >= inner.size };
+    return { exported, readMs, wholeRead: inner.size > 0 && covered >= inner.size };
   }
 
   // FrameResult: {frameIndex, route, width, height, sampleFormat, dataBytes (transferred), readMs, decodeMs,
-  // texture? (output "texture", and always on the legacy route), wholeRead?: true}.
+  // texture? (output "texture", and always on the legacy route), wholeRead?: true}. readMs is the time in the file's reads
+  // (on the no-span path, the reads the export makes, timed one by one); decodeMs is the rest.
   async function frameOp(msg) {
     const frameIndex = msg.frameIndex || 0;
     const wantTexture = msg.output !== "pixels";
@@ -192,8 +196,9 @@ export function createDecodeHandler(env) {
     };
 
     if (!msg.span || !msg.pixel) {
-      const { exported, wholeRead } = noSpanExport(msg);
-      return legacyResult(exported, 0, startedAt, wholeRead ? { wholeRead: true } : {});
+      const { exported, readMs, wholeRead } = noSpanExport(msg);
+      // The reads happen inside the export: its decode time is the rest.
+      return legacyResult(exported, readMs, startedAt + readMs, wholeRead ? { wholeRead: true } : {});
     }
 
     const { pixel } = msg;
