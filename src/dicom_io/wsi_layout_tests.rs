@@ -214,3 +214,57 @@ fn full_layout_of_a_huge_slide_is_compact() {
     );
     assert_eq!(level.frame_at(390, 390, 0, 0), Some(152_880));
 }
+
+#[test]
+fn a_sparse_level_with_truncated_per_frame_items_is_skipped_and_the_rest_describe() {
+    let l0 = open("pyramid_l0_jpeg.dcm");
+    let series = l0
+        .get(tags::SERIES_INSTANCE_UID)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .into_owned();
+    let mut sparse = open("sparse_native.dcm");
+    sparse.put(DataElement::new(
+        tags::SERIES_INSTANCE_UID,
+        VR::UI,
+        PrimitiveValue::from(series.as_str()),
+    ));
+    // A same-size copy whose PerFrameFunctionalGroupsSequence lost all but three items,
+    // given first so it would win the same-size dedup if it weren't skipped before it.
+    let mut broken = sparse.clone();
+    broken.put(DataElement::new(
+        tags::SOP_INSTANCE_UID,
+        VR::UI,
+        PrimitiveValue::from("2.25.104"),
+    ));
+    let kept: Vec<InMemDicomObject> = broken
+        .get(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)
+        .unwrap()
+        .value()
+        .items()
+        .unwrap()[..3]
+        .to_vec();
+    broken.put(DataElement::new(
+        tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE,
+        VR::SQ,
+        dcmnorm_core::value::DataSetSequence::from(kept),
+    ));
+    let layout = describe_wsi_layout(&[&broken, &l0, &sparse]).unwrap();
+    assert_eq!(layout.skipped.len(), 1);
+    assert_eq!(layout.skipped[0].input_index, 0);
+    assert_eq!(layout.skipped[0].sop_instance_uid, "2.25.104");
+    assert!(
+        layout.skipped[0]
+            .reason
+            .contains("PerFrameFunctionalGroupsSequence"),
+        "{}",
+        layout.skipped[0].reason
+    );
+    let inputs: Vec<usize> = layout.levels.iter().map(|l| l.level.input_index).collect();
+    assert_eq!(inputs, vec![1, 2]);
+    let WsiTileLayout::Sparse { frames } = &layout.levels[1].tiles else {
+        panic!("expected sparse, got {:?}", layout.levels[1].tiles)
+    };
+    assert_eq!(frames.len(), 13);
+}

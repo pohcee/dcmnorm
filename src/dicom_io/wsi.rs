@@ -33,8 +33,13 @@
 //! so a 100k x 100k level costs two numbers, not one entry per frame. A TILED_SPARSE level
 //! lists every frame with its own pixel position, focal plane and optical path index: an
 //! off-grid tile keeps its position and is drawn there, exactly as [`render_wsi`] places it
-//! (both go through the same helpers). A level candidate that can't be described is reported
-//! in `skipped` instead of failing the call.
+//! (both go through the same helpers). A level candidate that can't be described - a header
+//! that isn't a tiled whole slide level, or a TILED_SPARSE level whose frames can't be placed
+//! (too few PerFrameFunctionalGroupsSequence items, a frame with no position or one before the
+//! origin, a frame with no path identifier on a slide with several paths) - is reported in
+//! `skipped` with the reason, instead of failing the call; this happens before same-size
+//! duplicates are dropped, so a broken instance never displaces a good one. Only a
+//! SeriesInstanceUID mismatch among the level candidates fails the whole call.
 
 use dcmnorm_dictionary::{tags, uids};
 use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
@@ -302,8 +307,9 @@ pub struct WsiSlideLayout {
 /// Describes the slide formed by `objects` (any of its instances; headers are enough - pixel
 /// data isn't read): see the module docs' "Layout". Unlike [`describe_wsi`], LABEL/OVERVIEW
 /// images are always extras (even alone, giving a layout with no levels), and a level candidate
-/// that can't be described is listed in `skipped` instead of failing the call. Level
-/// candidates must share one SeriesInstanceUID.
+/// that can't be described (its header, or for TILED_SPARSE its frames' placement) is listed
+/// in `skipped` instead of failing the call. Level candidates must share one
+/// SeriesInstanceUID.
 pub fn describe_wsi_layout(objects: &[&DefaultDicomObject]) -> Result<WsiSlideLayout, RenderError> {
     if objects.is_empty() {
         return Err(wsi_error("no input instances"));
@@ -329,31 +335,40 @@ pub fn describe_wsi_layout(objects: &[&DefaultDicomObject]) -> Result<WsiSlideLa
             });
             continue;
         }
-        match layout_level_info(object, input_index) {
-            Ok(level) => candidates.push(level),
-            Err(error) => skipped.push(WsiSkippedInstance {
+        let described = layout_level_info(object, input_index).and_then(|level| {
+            // The tile layout is built per candidate, before the same-size dedup, so a level
+            // whose frames can't be placed is skipped and can't displace a good one.
+            let tiles = level_tiles(object, &level).map_err(skip_reason)?;
+            Ok((level, tiles))
+        });
+        match described {
+            Ok(candidate) => candidates.push(candidate),
+            Err(reason) => skipped.push(WsiSkippedInstance {
                 input_index,
                 sop_instance_uid: text(object, tags::SOP_INSTANCE_UID).unwrap_or_default(),
-                reason: error.to_string(),
+                reason,
             }),
         }
     }
-    check_one_series(&candidates)?;
-    let levels = pyramid_from(candidates)
+    let (infos, mut tiles): (Vec<WsiLevelInfo>, Vec<Option<WsiTileLayout>>) = candidates
+        .into_iter()
+        .map(|(level, tiles)| (level, Some(tiles)))
+        .unzip();
+    check_one_series(&infos)?;
+    let input_slot: Vec<usize> = infos.iter().map(|level| level.input_index).collect();
+    let levels: Vec<WsiLevelLayout> = pyramid_from(infos)
         .into_iter()
         .map(|level| {
-            let tiles = match level.dimension_organization {
-                WsiDimensionOrganization::TiledFull => WsiTileLayout::Full {
-                    tiles_across: level.total_columns.div_ceil(level.tile_columns),
-                    tiles_down: level.total_rows.div_ceil(level.tile_rows),
-                },
-                WsiDimensionOrganization::TiledSparse => WsiTileLayout::Sparse {
-                    frames: sparse_tiles(objects[level.input_index], &level)?,
-                },
-            };
-            Ok(WsiLevelLayout { level, tiles })
+            let slot = input_slot
+                .iter()
+                .position(|&input| input == level.input_index)
+                .expect("every pyramid level comes from a candidate");
+            let tiles = tiles[slot]
+                .take()
+                .expect("dedup keeps each candidate at most once");
+            WsiLevelLayout { level, tiles }
         })
-        .collect::<Result<Vec<_>, RenderError>>()?;
+        .collect();
     let optical_paths = levels
         .first()
         .map(|base| optical_path_infos(objects[base.level.input_index]))
@@ -724,6 +739,31 @@ fn pyramid_from(mut levels: Vec<WsiLevelInfo>) -> Vec<WsiLevelInfo> {
     levels
 }
 
+/// A level's tile layout: its grid for TILED_FULL, every frame for TILED_SPARSE.
+fn level_tiles(
+    object: &InMemDicomObject,
+    level: &WsiLevelInfo,
+) -> Result<WsiTileLayout, RenderError> {
+    Ok(match level.dimension_organization {
+        WsiDimensionOrganization::TiledFull => WsiTileLayout::Full {
+            tiles_across: level.total_columns.div_ceil(level.tile_columns),
+            tiles_down: level.total_rows.div_ceil(level.tile_rows),
+        },
+        WsiDimensionOrganization::TiledSparse => WsiTileLayout::Sparse {
+            frames: sparse_tiles(object, level)?,
+        },
+    })
+}
+
+/// A [`WsiSkippedInstance::reason`]: the error's message without the "whole slide image"
+/// prefix.
+fn skip_reason(error: RenderError) -> String {
+    match error {
+        RenderError::WholeSlide(message) => message,
+        other => other.to_string(),
+    }
+}
+
 /// [`level_info`] for a layout level candidate, which must also be a whole slide image and,
 /// when it has more than one frame, declare its total pixel matrix (a multi-frame instance
 /// without one can't be tiled; a single-frame one is its own one-tile matrix, as for render).
@@ -731,16 +771,12 @@ fn layout_level_info(
     object: &DefaultDicomObject,
     input_index: usize,
 ) -> Result<WsiLevelInfo, String> {
-    let reason = |error: RenderError| match error {
-        RenderError::WholeSlide(message) => message,
-        other => other.to_string(),
-    };
     let name =
         text(object, tags::SOP_INSTANCE_UID).unwrap_or_else(|| format!("input {input_index}"));
     if !is_whole_slide_object(object) {
         return Err(format!("{name} is not a VL Whole Slide Microscopy Image"));
     }
-    let level = level_info(object, input_index).map_err(reason)?;
+    let level = level_info(object, input_index).map_err(skip_reason)?;
     if level.number_of_frames > 1 {
         for (tag, keyword) in [
             (tags::TOTAL_PIXEL_MATRIX_COLUMNS, "TotalPixelMatrixColumns"),
