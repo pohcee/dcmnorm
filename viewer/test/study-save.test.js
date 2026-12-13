@@ -2655,6 +2655,70 @@ test("CR 4903411861: a clean key image list of the previous user is not left to 
   v.close();
 });
 
+// Re-review X (RR8): Ana's key image list saved in this session is not Bo's when her other work can't be kept.
+test("RR8: key images Ana saved in this session are neither shown as Bo's nor stored or superseded under his name", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const o = hostViewerOpts("Ana Lee");
+  const KI = fakeKeyImages();
+  const v = await viewer({ sink: o.sink, identity: o.identity, identityApi: o.identityApi, keyImages: KI });
+  await tick(20);
+  KI.setItems([kiRef(sop.ct1, ser.ct)]);
+  v.SS.changed();
+  await v.SS.save();
+  const anaKos = kosObjects(v);
+  assert.equal(anaKos.length, 1, "Ana's KOS saved in this session");
+  v.add({ id: "m", sop: sop.mr, series: ser.mr }); // her unsaved measurement
+  o.full = true;
+  o.name = "Bo";
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.equal(v.SS.user(), "bo");
+  assert.equal(v.SS.state().held.keyImages, undefined);
+  assert.deepEqual(KI.items(), [], "Ana's saved list is not Bo's");
+  KI.setItems([...KI.items(), kiRef(sop.ct2, ser.ct)]);
+  v.SS.changed();
+  await v.SS.save();
+  const bos = kosObjects(v).filter((k) => !anaKos.includes(k));
+  assert.equal(bos.length, 1);
+  const text = JSON.stringify(bos[0].dataset);
+  assert.ok(text.includes(sop.ct2) && !text.includes(sop.ct1), "only Bo's image");
+  assert.deepEqual(markerOfObj(bos[0]).supersedes, [], "Ana's KOS is not superseded");
+  v.close();
+});
+
+// Re-review X (RR9): the same for a report Ana saved in this session.
+test("RR9: a report Ana saved in this session is neither shown as Bo's nor stored or superseded under his name", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const o = hostViewerOpts("Ana Lee");
+  const v = await viewer({ sink: o.sink, identity: o.identity, identityApi: o.identityApi });
+  const view = fakeReportView(v);
+  v.SS.register(v.SS.reportPart(view));
+  await tick(20);
+  view.findings = "Ana's saved findings";
+  v.SS.changed();
+  await v.SS.save();
+  const anaSr = srObjects(v);
+  assert.equal(anaSr.length, 1);
+  v.add({ id: "m", sop: sop.mr, series: ser.mr });
+  o.full = true;
+  o.name = "Bo";
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.equal(v.SS.user(), "bo");
+  assert.equal(v.SS.state().held.report, undefined);
+  assert.ok(!String(view.findings || "").includes("Ana's"), "Ana's report is not Bo's");
+  view.findings = `${view.findings || ""} + Bo`;
+  v.SS.changed();
+  await v.SS.save();
+  const bos = srObjects(v).filter((x) => !anaSr.includes(x));
+  assert.equal(bos.length, 1);
+  assert.ok(!JSON.stringify(bos[0].dataset).includes("Ana's saved findings"), "Bo's SR holds none of Ana's text");
+  assert.deepEqual(markerOfObj(bos[0]).supersedes, [], "Ana's SR is not superseded");
+  v.close();
+});
+
 test("CR 4903411875: a save whose user changes while it waits stores nothing under the wrong name", async () => {
   const o = hostViewerOpts("Ana");
   let open;

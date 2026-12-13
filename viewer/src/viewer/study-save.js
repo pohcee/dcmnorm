@@ -311,7 +311,9 @@
         // Held for someone else: the fields stay as they are, never synced with this user's stored work (endHold does that).
         if (hold && hold.key !== key) continue;
         if (hold) c.held.delete(p.name);
-        p.onUser(key, unkept === null && !hold ? previous : undefined);
+        // A part not held is clean (a dirty one was held above), so it always resets to the new user: what this session
+        // saved for the previous user is never the new user's base, nor superseded as theirs.
+        p.onUser(key, hold ? undefined : previous);
         // Their held work back as it was when the hold began.
         if (hold && hold.key === key) {
           c.restoring = true;
