@@ -49,6 +49,14 @@ every page that loads that script (`local/index.html`, `portal/index.html`, `por
 What it gives the two readers below: `privateText(dataset, element)` (the text of element `element` of the first listed
 creator's block, or `null`), `ELEMENT_RECORDS` (`0x10`) and `ELEMENT_MARKER` (`0x11`).
 
+**Caution: SafeBridge's other `SAFEBRIDGE` block.** SafeBridge's QIDO study rows carry a `SAFEBRIDGE` creator at
+`(0099,0010)` too, with server fields at `(0099,10xx)` (`studies/qido.js`; `reading.js` reads `(0099,1010)` as the reading
+state). The creator lookup takes the lowest block of the first listed creator, so a dataset holding `SAFEBRIDGE` at both
+`(0099,0010)` and `(0099,0020)` would be read at `(0099,1010)` / `(0099,1011)`: the reading state, not the records and the
+marker. The rows are study-level and the GSPS instances carry only `(0099,0020)`, so the readers below are right as long as
+they get instance metadata only. Never pass them a study row, or an instance merged with its study row. When porting, run
+the ported test and one real SafeBridge instance-metadata response through `recordsFromMetadata` to confirm it.
+
 ### 2. `js/viewer/measurement-save.js`
 
 ```diff
@@ -65,7 +73,7 @@ creator's block, or `null`), `ELEMENT_RECORDS` (`0x10`) and `ELEMENT_MARKER` (`0
 -  const JSON_TAG = "00992010";
 +  const CONTENT_LABEL = "SB_MEASURE"; // what SafeBridge writes
 +  const CONTENT_LABELS = [CONTENT_LABEL, "DV_MEASURE"]; // what it reads: its own and the dcmnorm Viewer's
-+  const JSON_TAG = "00992010"; // where SafeBridge writes the records; read through the creator (private-tags.js)
++  const JSON_TAG = "00992010"; // kept for compatibility (exported); the records are read through the creator (private-tags.js)
 ```
 
 ```diff
@@ -79,7 +87,9 @@ creator's block, or `null`), `ELEMENT_RECORDS` (`0x10`) and `ELEMENT_MARKER` (`0
      if (typeof text !== "string") return null;
 ```
 
-`CONTENT_LABEL` and `JSON_TAG` stay exported: the writer side still uses SafeBridge's own label and slot.
+`CONTENT_LABEL` and `JSON_TAG` stay, and stay exported, for compatibility with code that imports them. The reader no
+longer uses `JSON_TAG` (it finds the records through the creator), and SafeBridge's writer never did: the server builds
+its GSPS itself.
 
 ### 3. `js/viewer/study-store.js`
 

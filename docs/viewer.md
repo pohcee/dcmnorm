@@ -89,6 +89,8 @@ await session.close();  // closes the open screen and the viewer (decode workers
 - `DcmnormViewer.can(name)` is true for each plugin the host gave. A feature whose plugin is missing hides its UI.
 - `protocolStore` replaces the localStorage hanging-protocol store. It implements the methods of
   `DVHangingProtocols.createStore()`.
+- `reporting` is the host's own reporting. It replaces the built-in Report tab: with it, the Report tab is not shown and
+  the viewer saves no report SR or PDF.
 - `registrationStore` replaces the in-memory registration store. It also turns on "Save registration to study".
   Without it, a sink with `reg` turns that on too: the registration is written as a DICOM Spatial Registration (REG)
   through the sink. After the save the pane shows the saved REG; a later edit of the pair enables Save again, and the next
@@ -185,7 +187,7 @@ re-opens it as editable work.
 | What | Object | Series (number, description) |
 | --- | --- | --- |
 | Measurements | Grayscale Softcopy Presentation State, ContentLabel `DV_MEASURE`; one per image series per save | 9907 "Measurements" |
-| Key images | Key Object Selection (TID 2010) | the study's key image series, else 9903 "Key Images" |
+| Key images | Key Object Selection (TID 2010) | the series of a key image object this viewer saved before (one carrying its marker), else a new 9903 "Key Images"; never another key image series of the study |
 | Save as DICOM (the shown image) | Secondary Capture, RGB | 9904 "Saved Images" |
 | A registration | Spatial Registration (REG) | 9908 "Registration" |
 | The Report tab | Comprehensive SR (TID 2000) | 9902 "Report" |
@@ -204,7 +206,8 @@ re-opens it as editable work.
   failed, and the Save menu offers "Download instead".
 
 **The path rule.** The UIDs come from study metadata, so they are not trusted. A UID used as a path segment may hold only
-`[0-9.]` (and is not `.` or `..`); anything else is rejected (that object fails to store), never rewritten. Only those
+`[0-9.]`, is 1 to 64 characters long, and is not `.` or `..`; anything else is rejected (that object fails to store),
+never rewritten. Only those
 two segments come from the data. An existing file is never overwritten; the one exception is an empty (0-byte) file,
 which is not a DICOM file and is what a failed earlier write can leave.
 
@@ -235,12 +238,15 @@ old one. Only your own objects are superseded, never another user's.
 - The report and its PDF go out in one `store()`. If the SR fails and the PDF is stored, the report stays unsaved, and
   the next save supersedes that PDF.
 
-**What can't be saved.** Measurements on an MPR or 3D view (no source image) and on colour images (no grayscale pipeline
-for a GSPS) stay in the draft. The Save badge counts them and the status line says how many weren't saved and why.
+**What can't be saved.** Measurements on an MPR or 3D view (no source image), on colour images (no grayscale pipeline
+for a GSPS), on an image of unknown SOP class, and on an image whose size (Rows, Columns) is unknown stay in the draft.
+A key image the study doesn't have is reported the same way. The Save badge counts them and the status line says how many weren't saved and why.
 Saving never tries them again by itself.
 
 **Details of the objects.**
-- Dates and times are UTC, with TimezoneOffsetFromUTC `+0000`. SpecificCharacterSet is `ISO_IR 192` (UTF-8), so names
+- Dates and times are UTC, with TimezoneOffsetFromUTC `+0000`. Known limitation: the offset covers every date and time
+  in the object, so the StudyDate and StudyTime copied from the study (the source's local time) are labelled `+0000`
+  too; a reader that applies the offset may show the study time of a saved object shifted from its study's. SpecificCharacterSet is `ISO_IR 192` (UTF-8), so names
   such as `Müller^Jörg` or `山田^太郎` are kept; a `\` in a copied description becomes `/`.
 - The patient's identity (PatientName, PatientID, IssuerOfPatientID) is copied exactly from the study: every value, and
   every component group of a name such as `Yamada^Tarou=山田^太郎=やまだ^たろう`, never clipped or rewritten. A reader
@@ -282,8 +288,9 @@ only). It never overwrites a `dv-*` key.
 
 ## Current limits
 
-- **Saving.** See [Saving](#saving) for what can't be saved (MPR and colour measurements). A host source without
-  `addObjects` shows saved objects only after a reopen.
+- **Saving.** See [Saving](#saving) for what can't be saved (MPR and colour measurements, images of unknown class or
+  size). A host source without `addObjects` shows saved objects only after a reopen. Copied study dates and times are
+  labelled `+0000` (see "Details of the objects").
 - **Multi-window.** There is no multi-window reading station. See `viewer/PORTED_FROM.md`.
 - **No WSI view yet.**
 - **One study per page.** "Open..." and `close()` do not make the page reusable for another study: "Open..." reloads the
