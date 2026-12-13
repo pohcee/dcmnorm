@@ -466,7 +466,9 @@ fn pixel_header_object(
     bits_allocated: u16,
     frames: usize,
 ) -> DefaultDicomObject {
-    let sop_instance_uid = generate_uid();
+    // A fixed UID: generated ones vary in length, which would move every later byte offset between two files built
+    // here and make span comparisons across files (wrong_bot_falls_back_to_scan) fail now and then.
+    let sop_instance_uid = "2.25.302838382637400871470386364498462419245".to_string();
     let meta = FileMetaTableBuilder::new()
         .media_storage_sop_class_uid(uids::SECONDARY_CAPTURE_IMAGE_STORAGE)
         .media_storage_sop_instance_uid(sop_instance_uid.clone())
