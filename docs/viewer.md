@@ -294,6 +294,10 @@ and stays for them. Unsaved work is never copied from one name to another and ne
   as a draft can be written again, the held work (as it was when the hold began) goes into its owner's draft, the hold
   ends and the fields show the current user's work, with a status line saying so. When the owner is back, their held
   work comes back to the page as they left it.
+- Unsaved key images or a report whose draft can't be made at all (the host's key image or report API fails) count as
+  not kept, even when the rest of the draft is written: the name change is refused, or, for a host change, they are
+  held. Such a hold has no copy to write: it stays, read-only, until the owner is back (the fields are already theirs)
+  or **Discard held work**.
 - Work done before any name is known is kept apart (under `""`). When a name is given, it moves into that name's draft and
   the unnamed draft is removed.
 - If that name already has a draft, the two are merged, not replaced. Measurements are merged one by one, by id: an unsaved

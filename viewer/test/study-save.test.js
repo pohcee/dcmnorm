@@ -3067,3 +3067,97 @@ test("latestOwn on a 3000-instance study: the first call scans, a repeat is cach
   series[6].instances.push({ ...own, SOPInstanceUID: "2.25.9002", InstanceNumber: 2, "00992011": { vr: "UT", Value: [JSON.stringify({ v: 1, user: "ana", set: "kos", supersedes: ["2.25.9001"], savedAt: "2026-12-13T00:00:00Z" })] } });
   assert.deepEqual(C.latestOwn(md, "ana", "kos").map((o) => o.sop), ["2.25.9002"]);
 });
+
+// Re-review T: a dirty key image list whose draft() throws is held (or the change refused), never reset and lost.
+function throwingTitle(KI) {
+  const title = KI.title;
+  KI.failTitle = false;
+  KI.title = () => {
+    if (KI.failTitle) throw new Error("the host's key image API failed");
+    return title();
+  };
+  return KI;
+}
+
+test("T: the only dirty part's draft() throws at a host user change: it is held, without a frozen copy", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const o = hostViewerOpts("Ana Lee");
+  const KI = throwingTitle(fakeKeyImages());
+  const v = await viewer({ sink: o.sink, identity: o.identity, identityApi: o.identityApi, keyImages: KI });
+  await tick(20);
+  KI.setItems([kiRef(sop.ct1, ser.ct)]);
+  v.SS.changed();
+  await v.SS.flushDraft();
+  KI.failTitle = true;
+  o.name = "Bo";
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.equal(v.SS.user(), "bo");
+  assert.equal(v.SS.state().held.keyImages, "Ana Lee", "held for Ana");
+  assert.deepEqual(kiSops(KI.items()), [sop.ct1], "her list stays on the page");
+  assert.match(v.status.at(-1), /held for Ana Lee/);
+  // A later draft write of Bo's writes nothing for the hold (no frozen copy) and does not end it.
+  KI.failTitle = false;
+  v.add({ id: "b", sop: sop.mr, series: ser.mr });
+  await v.SS.flushDraft();
+  assert.equal(v.SS.state().held.keyImages, "Ana Lee", "still held");
+  // Bo's save never stores her list.
+  await v.SS.save();
+  assert.equal(kosObjects(v).length, 0);
+  assert.equal(v.SS.discardHeld(["keyImages"]), true, "Discard ends it");
+  assert.deepEqual(KI.items(), []);
+  v.close();
+});
+
+test("T: a part whose draft() throws while the other parts are written is held; the owner's return ends the hold", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const o = hostViewerOpts("Ana Lee");
+  const KI = throwingTitle(fakeKeyImages());
+  const v = await viewer({ sink: o.sink, identity: o.identity, identityApi: o.identityApi, keyImages: KI });
+  await tick(20);
+  KI.setItems([kiRef(sop.ct1, ser.ct)]);
+  v.add({ id: "a", sop: sop.mr, series: ser.mr });
+  v.SS.changed();
+  await v.SS.flushDraft();
+  KI.failTitle = true;
+  o.name = "Bo";
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.equal(v.SS.user(), "bo");
+  const ana = entryOf(o.sink.draft, "ana lee");
+  assert.ok(ana && ana.parts.measurements, "her measurements are in her draft");
+  assert.equal(v.SS.state().held.keyImages, "Ana Lee", "her key images are held");
+  assert.deepEqual(kiSops(KI.items()), [sop.ct1]);
+  KI.failTitle = false;
+  o.name = "Ana Lee";
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.equal(v.SS.user(), "ana lee");
+  assert.equal(v.SS.state().held.keyImages, undefined, "the hold ends");
+  assert.deepEqual(kiSops(KI.items()), [sop.ct1], "her list, as it was");
+  v.close();
+});
+
+test("T: Change... is refused when a dirty part's draft() throws", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const KI = throwingTitle(fakeKeyImages());
+  let name = "Ana";
+  const v = await viewer({
+    identity: { current: () => ({ name }), set: (n) => (name = n) },
+    identityApi: { ensure: async (idn) => { idn.set("Bo"); return { name: "Bo", key: "bo" }; } },
+    keyImages: KI,
+  });
+  await tick(20);
+  KI.setItems([kiRef(sop.ct1, ser.ct)]);
+  v.SS.changed();
+  await v.SS.flushDraft();
+  KI.failTitle = true;
+  await v.SS.changeName();
+  assert.equal(v.SS.user(), "ana", "not changed");
+  assert.match(v.status.at(-1), /not changed/);
+  assert.deepEqual(kiSops(KI.items()), [sop.ct1]);
+  v.close();
+});
