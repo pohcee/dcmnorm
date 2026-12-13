@@ -1,7 +1,9 @@
 // The frame APIs: indexFrames / decodeFrame (dcmnorm.js), FrameDecoder, frameDecoderSupport and
 // singleFrameObject (the addon). Checked against test/frames/expected.json, the wasm build's
 // result for the same fixtures (bindings/wasm/test/frames-parity.mjs keeps it honest), from a
-// path and from bytes, plus the error codes.
+// path and from bytes, plus the error codes and the frame size limit. expected.json is a
+// regression snapshot of dcmnorm's own output (consistency across bindings, not correctness
+// against another reader; see frames-parity.mjs).
 const assert = require("assert");
 const crypto = require("crypto");
 const fs = require("fs");

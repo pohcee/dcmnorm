@@ -1,8 +1,10 @@
 """Tests of the frame APIs (index_frames, decode_frame, FrameDecoder, frame_decoder_support,
 single_frame_object) against test/frames/expected.json - the wasm build's index and decoded
 bytes for the same fixtures, which bindings/wasm/test/frames-parity.mjs keeps equal to the Node
-binding's - and of write_spatial_registration / read_spatial_registration. Plain asserts, run
-as a script like smoke.py (which also runs it)."""
+binding's - and of write_spatial_registration / read_spatial_registration. expected.json is a
+regression snapshot of dcmnorm's own output: it shows the bindings agree and don't drift, not
+that the samples match another reader (see bindings/wasm/test/frames-parity.mjs). Plain asserts,
+run as a script like smoke.py (which also runs it)."""
 import hashlib
 import json
 import math

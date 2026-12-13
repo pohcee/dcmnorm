@@ -13,7 +13,9 @@ import com.pohcee.dcmnorm.internal.Json;
  * Tests of the frame APIs (indexFrames, decodeFrame, FrameDecoder, frameDecoderSupport,
  * singleFrameObject) against {@code test/frames/expected.json} - the wasm build's index and
  * decoded bytes for the same fixtures, which {@code bindings/wasm/test/frames-parity.mjs} keeps
- * equal to the Node binding's - and of writeSpatialRegistration / readSpatialRegistration. Plain
+ * equal to the Node binding's - and of writeSpatialRegistration / readSpatialRegistration.
+ * expected.json is a regression snapshot of dcmnorm's own output: it shows the bindings agree and
+ * don't drift, not that the samples match another reader (see frames-parity.mjs). Plain
  * {@code main()} like the other test classes here; {@link Smoke} runs it, and it runs alone with
  * the same classpath and {@code -Djava.library.path}: {@code java ... com.pohcee.dcmnorm.FramesTest
  * <test/files>}.

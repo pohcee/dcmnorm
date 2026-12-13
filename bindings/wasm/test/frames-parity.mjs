@@ -11,6 +11,12 @@
 //
 // DCMNORM_UPDATE_FRAMES_EXPECTED=1 rewrites test/frames/expected.json from the wasm results
 // (after wasm and Node agree), for a deliberate change of the index or the decoders.
+//
+// What this proves: every binding returns the same index and the same decoded bytes as the
+// wasm build, and none of them changes without a deliberate update. expected.json is a
+// regression snapshot of dcmnorm's own output, not an independent reference: no other DICOM
+// reader (pydicom, dcmtk) produced its hashes. That the decoded samples are right is checked in
+// Rust, by src/dicom_io/frame_decoder_tests.rs against the whole-object render path.
 
 import assert from "node:assert";
 import crypto from "node:crypto";
