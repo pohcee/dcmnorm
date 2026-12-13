@@ -156,6 +156,8 @@ class MprController {
     // see _requestReformat's own comment for why this must NOT be conflated with
     // controller.currentRenderedImageSrc (which may be a cached 2D render's URL).
     this._lastBlobUrl = null;
+    // The plane the server-tier image shows ({rowDir, colDir, view}): its labels are shown until the next plane arrives.
+    this._shownPlane = null;
     // Snapshot of the 2D viewerImageState saved by activate(), restored by deactivate() - see
     // both for why this exists.
     this._preMprViewerImageState = null;
@@ -278,6 +280,8 @@ class MprController {
     const activationToken = this._activationToken;
     this.buildingVolume = true;
     controller.$root.find(".viewer-mpr-building").css("display", "flex");
+    // The stack frame (or the last plane) stays under the 3D camera's labels until the volume draws: hidden meanwhile.
+    this._setAwaitingPlane(true);
     try {
       // Another pane's texture or the browser cache: as fast as resident (no network).
       let meta = await this._loadGpuVolume(seriesInfo, { cacheOnly: true });
@@ -311,6 +315,7 @@ class MprController {
       if (activationToken === this._activationToken) {
         this.buildingVolume = false;
         controller.$root.find(".viewer-mpr-building").css("display", "none");
+        this._setAwaitingPlane(false);
       }
     }
   }
@@ -640,7 +645,7 @@ class MprController {
 
   _refreshOrientation() {
     const controller = this.controller;
-    if (controller.orientationCube) controller.orientationCube.render(this.rowDir, this.colDir, this._orientationCubeDepthFraction());
+    this._renderCube();
     controller._updateOrientationHud();
     controller._updateMprDepthHud();
   }
@@ -1090,9 +1095,39 @@ class MprController {
     return true;
   }
 
+  // The pane's series is being replaced (ViewportController.clearViewport): MPR ends without redrawing the old series
+  // (a new one is about to load), and whatever it was still building is stale: its late answer, or failure, is dropped.
+  abandon() {
+    if (!this.active && !this.buildingVolume) return;
+    this.active = false;
+    this.buildingVolume = false;
+    this.gpuMode = false;
+    this._activationToken += 1;
+    this.controller.$root.find(".viewer-mpr-building").css("display", "none");
+    this._setAwaitingPlane(false);
+    this._clearSettleTimer();
+    this._shownPlane = null;
+    if (this.currentView === MPR_VOLUME_VIEW) this.currentView = "axial";
+    this.vrPreset = null;
+    this._vrLookupTable = null;
+    this._windowBeforeVolume = null;
+    this.vrCrop = mprFullCrop();
+    this.vrClip = { follow: false, flip: false };
+    this._vrTiming = null;
+    this._planeMovedAt = 0;
+    this._planeKey = null;
+    this._preMprViewerImageState = null;
+    if (this.controller.orientationCube) this.controller.orientationCube.hide();
+    if (this._lastBlobUrl) {
+      URL.revokeObjectURL(this._lastBlobUrl);
+      this._lastBlobUrl = null;
+    }
+  }
+
   deactivate() {
     if (!this.active) return;
     this.active = false;
+    this._shownPlane = null;
     this.buildingVolume = false;
     this.gpuMode = false;
     // Invalidates a progressive-loading background full-res fetch still in flight (see
@@ -1190,7 +1225,7 @@ class MprController {
     // different physical width/height than axial's, so the spacing that filled the viewport for
     // one won't for the other.
     this.spacingMm = this._computeFitSpacingMm(this.rowDir, this.colDir) || this.spacingMm;
-    if (this.controller.orientationCube) this.controller.orientationCube.render(this.rowDir, this.colDir, this._orientationCubeDepthFraction());
+    this._renderCube();
     this.controller._updateOrientationHud();
     this.controller._updateMprDepthHud();
     this._redrawOrRequest({ interpolation: "trilinear", settled: true });
@@ -1287,7 +1322,7 @@ class MprController {
     this.rowDir = mprNormalize(mprRotateAboutAxis(this.rowDir, this.colDir, yawDeg));
     this.colDir = mprNormalize(mprRotateAboutAxis(this.colDir, this.rowDir, pitchDeg));
     if (!this.isVolumeRendering()) this.currentView = "oblique";
-    if (this.controller.orientationCube) this.controller.orientationCube.render(this.rowDir, this.colDir, this._orientationCubeDepthFraction());
+    this._renderCube();
     this.controller._updateOrientationHud();
     this.controller._updateMprDepthHud();
     this._redrawOrRequest({ interpolation: "nearest" });
@@ -1318,7 +1353,7 @@ class MprController {
     }
     this.origin = candidateOrigin;
     this.controller._updateMprDepthHud();
-    if (this.controller.orientationCube) this.controller.orientationCube.render(this.rowDir, this.colDir, this._orientationCubeDepthFraction());
+    this._renderCube();
     this._redrawOrRequest({ interpolation: "trilinear", settled: true });
   }
 
@@ -1354,7 +1389,7 @@ class MprController {
     }
     this.origin = candidateOrigin;
     this.controller._updateMprDepthHud();
-    if (this.controller.orientationCube) this.controller.orientationCube.render(this.rowDir, this.colDir, this._orientationCubeDepthFraction());
+    this._renderCube();
     this._redrawOrRequest({ interpolation: "trilinear", settled: true });
     return true;
   }
@@ -1371,7 +1406,7 @@ class MprController {
     this.origin = origin;
     this.currentView = "oblique";
     this.spacingMm = this._computeFitSpacingMm(this.rowDir, this.colDir) || this.spacingMm;
-    if (this.controller.orientationCube) this.controller.orientationCube.render(this.rowDir, this.colDir, this._orientationCubeDepthFraction());
+    this._renderCube();
     this.controller._updateOrientationHud();
     this.controller._updateMprDepthHud();
     this._redrawOrRequest({ interpolation: "trilinear", settled: true });
@@ -1395,7 +1430,7 @@ class MprController {
     const currentDepth = mprDot(this.origin, normal);
     this.origin = mprAdd(this.origin, mprScale(normal, targetDepth - currentDepth));
     this.controller._updateMprDepthHud();
-    if (this.controller.orientationCube) this.controller.orientationCube.render(this.rowDir, this.colDir, this._orientationCubeDepthFraction());
+    this._renderCube();
     this._redrawOrRequest({ interpolation: "trilinear", settled: true });
   }
 
@@ -1427,14 +1462,35 @@ class MprController {
   // path's vcComputeOrientationLabels already uses, applied directly to the plane's own
   // rowDir/colDir (MPR has no CSS rotate/flip transform to additionally account for).
   getOrientationLabels() {
-    if (!this.rowDir || !this.colDir) return null;
+    const { rowDir, colDir } = this._labelPlane();
+    if (!rowDir || !colDir) return null;
     const negate = (v) => v.map((n) => -n);
     return {
-      top: vcOrientationLabelForVector(negate(this.colDir)),
-      right: vcOrientationLabelForVector(this.rowDir),
-      bottom: vcOrientationLabelForVector(this.colDir),
-      left: vcOrientationLabelForVector(negate(this.rowDir)),
+      top: vcOrientationLabelForVector(negate(colDir)),
+      right: vcOrientationLabelForVector(rowDir),
+      bottom: vcOrientationLabelForVector(colDir),
+      left: vcOrientationLabelForVector(negate(rowDir)),
     };
+  }
+
+  // The plane the labels describe: the one drawn. On the GPU (and in 3D) that is the current one, drawn at once; with
+  // the server reformat it is the last plane that arrived (a view change, rotation or linked move is labelled when its
+  // plane comes, never over the previous one).
+  _labelPlane() {
+    if (this.gpuMode || this.isVolumeRendering() || !this._shownPlane) return { rowDir: this.rowDir, colDir: this.colDir, view: this.currentView };
+    return this._shownPlane;
+  }
+
+  // The view the pane shows ("axial", ... or "3d"): the HUD's and the menu's.
+  labelView() {
+    return this.isVolumeRendering() ? MPR_VOLUME_VIEW : this._labelPlane().view;
+  }
+
+  _renderCube() {
+    const cube = this.controller.orientationCube;
+    if (!cube) return;
+    const { rowDir, colDir } = this._labelPlane();
+    cube.render(rowDir, colDir, this._orientationCubeDepthFraction());
   }
 
   // ---- Network ----
@@ -1886,6 +1942,8 @@ class MprController {
     if (!seriesInfo || !controller.studyEntry) return;
 
     const sequence = ++this._requestSeq;
+    const activationToken = this._activationToken;
+    const plane = { rowDir: this.rowDir, colDir: this.colDir, view: this.currentView };
     const viewportSize = controller.getViewportSize();
 
     const payload = {
@@ -1915,7 +1973,7 @@ class MprController {
       const waitMs = Math.round(performance.now() - requestStartedAt);
       // A newer request (or exiting MPR entirely) already superseded this one - drop the
       // stale response rather than clobbering a more recent rotate/scroll/window-level frame.
-      if (sequence !== this._requestSeq || !this.active) return;
+      if (sequence !== this._requestSeq || !this.active || activationToken !== this._activationToken) return;
 
       if (response.volumeBuilt) {
         controller.studyStore.setSeriesVolumeBuilt(seriesInfo, response.volumeBuildMs);
@@ -1932,17 +1990,22 @@ class MprController {
       controller.setViewerImageSource(url, response.mimeType, { paintSource: "server" });
       if (this._lastBlobUrl) URL.revokeObjectURL(this._lastBlobUrl);
       this._lastBlobUrl = url;
+      // The labels now describe this plane.
+      if (!this.gpuMode) {
+        this._shownPlane = plane;
+        this._refreshOrientation();
+      }
     } catch (error) {
-      if (sequence !== this._requestSeq || !this.active) return;
-      // Refused for good, or the first plane never came: the pane still shows the stack's frame, so it goes back to
-      // the stack instead of labelling that frame with this plane's view.
-      if ((error && error.code === "VOLUME_UNSUPPORTED") || (!this._lastBlobUrl && !this.gpuMode)) {
-        console.warn("[mpr] reformat failed, back to the stack", error);
-        this._refuseVolume(seriesInfo, error, this._activationToken);
+      if (sequence !== this._requestSeq || !this.active || activationToken !== this._activationToken) return;
+      // The pane can't show the plane it was asked for (refused for good, the first plane never came, or a later one
+      // failed): back to the stack, labelled as the stack, with the reason on the status line, rather than leave
+      // labels over a plane they do not describe. On the GPU the plane is drawn locally: nothing to undo.
+      if (this.gpuMode && !(error && error.code === "VOLUME_UNSUPPORTED")) {
+        console.error("[mpr] reformat failed", error);
         return;
       }
-      console.error("[mpr] reformat failed", error);
-      setStatusText(error.message || "MPR reformat failed");
+      console.warn("[mpr] reformat failed, back to the stack", error);
+      this._refuseVolume(seriesInfo, error, activationToken, { reformat: !!this._lastBlobUrl });
     }
   }
 
@@ -1985,7 +2048,8 @@ class MprController {
   // The volume (or the first plane) could not be had: the series is marked volume-unsupported when it was refused for
   // good, the pane goes back to the stack (its own labels, the stored frame), the toolbar stops offering MPR, and the
   // status line says why. A no-op for a stale activation.
-  _refuseVolume(seriesInfo, error, activationToken) {
+  // reformat: a plane after the first failed (the status line says so).
+  _refuseVolume(seriesInfo, error, activationToken, { reformat = false } = {}) {
     if (activationToken !== this._activationToken) return;
     const unsupported = !!(error && error.code === "VOLUME_UNSUPPORTED");
     if (unsupported) this._markVolumeUnsupported(seriesInfo);
@@ -1994,6 +2058,8 @@ class MprController {
     const reason = (error && error.message) || "";
     setStatusText(unsupported
       ? `MPR is not available for this series: ${reason || "its volume cannot be built"}`
-      : `MPR could not load this series' volume${reason ? `: ${reason}` : ""}`);
+      : reformat
+        ? `The MPR plane could not be drawn, back to the stack${reason ? `: ${reason}` : ""}`
+        : `MPR could not load this series' volume${reason ? `: ${reason}` : ""}`);
   }
 }

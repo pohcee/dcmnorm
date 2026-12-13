@@ -1111,4 +1111,83 @@ test.describe("frame APIs in Chromium", () => {
       expectOnlySelf(requests);
     });
   }
+
+  // 3D on a refused volume: no 3D labels over the stack frame while it builds; refused, the pane is the stack again.
+  test("3D on a volume refused at plan time: hidden while it builds, then back to the stack with its own labels", async ({ page, context, consoleErrors }) => {
+    test.setTimeout(90000);
+    await page.addInitScript(() => {
+      window.DV_AUTOSTART = false;
+    });
+    const requests = await openLocal(page, context);
+    await startOn(page, "drift");
+    await expect(page.locator(".viewport-hud .hud-title").first()).toBeVisible({ timeout: 30000 });
+    const hud = () => page.evaluate(() => {
+      const $r = viewportGrid.controllers[0].$root;
+      const t = (sel) => $r.find(sel).first().text();
+      return [t(".hud-subtitle"), t(".hud-orientation-top"), t(".hud-orientation-right"), t(".hud-orientation-bottom"), t(".hud-orientation-left")];
+    });
+    const before = await hud();
+    // Watch the pane while the volume loads.
+    await page.evaluate(() => {
+      const c = viewportGrid.controllers[0];
+      const mpr = c.mprController;
+      const load = mpr._loadGpuVolume.bind(mpr);
+      window.__hiddenWhileLoading = null;
+      mpr._loadGpuVolume = (...args) => {
+        if (window.__hiddenWhileLoading === null) window.__hiddenWhileLoading = c.$root.hasClass("mpr-awaiting-plane");
+        return load(...args);
+      };
+    });
+    await page.evaluate(() => viewportGrid.controllers[0].setMprView("3d"));
+    await expect.poll(() => page.evaluate(() => $("#status-text").text()), { timeout: 30000 }).toMatch(/^3D is not available for this series: inconsistent slice geometry/);
+    expect(await page.evaluate(() => window.__hiddenWhileLoading)).toBe(true);
+    expect(await page.evaluate(() => {
+      const c = viewportGrid.controllers[0];
+      return { active: c.mprController.active, awaiting: c.$root.hasClass("mpr-awaiting-plane") };
+    })).toEqual({ active: false, awaiting: false });
+    await expect.poll(hud, { timeout: 30000 }).toEqual(before);
+    expect(consoleErrors.all, "console errors").toEqual([]);
+    await page.evaluate(() => window.__hostSession.close());
+    expectOnlySelf(requests);
+  });
+
+  // The series is chosen again while its MPR volume builds: the pane is not left hidden, and the old build's failure is
+  // not put on the status line.
+  test("a series switch while MPR builds: the pane is not left hidden and the old build reports nothing", async ({ page, context, consoleErrors }) => {
+    test.setTimeout(90000);
+    await page.addInitScript(() => {
+      window.DV_AUTOSTART = false;
+    });
+    const requests = await openLocal(page, context);
+    await startOn(page, "drift");
+    await expect(page.locator(".viewport-hud .hud-title").first()).toBeVisible({ timeout: 30000 });
+    await page.evaluate(() => {
+      const mpr = viewportGrid.controllers[0].mprController;
+      const load = mpr._loadGpuVolume.bind(mpr);
+      // The real build (not the cache look-up before it) waits for the test.
+      mpr._loadGpuVolume = (...args) => (args[1] && args[1].cacheOnly ? load(...args) : new Promise((resolve, reject) => {
+        window.__releaseVolume = () => load(...args).then(resolve, reject);
+      }));
+      $("#status-text").text("");
+    });
+    await page.evaluate(() => { viewportGrid.controllers[0].setMprView("coronal"); });
+    await expect.poll(() => page.evaluate(() => typeof window.__releaseVolume), { timeout: 30000 }).toBe("function");
+    expect(await page.evaluate(() => viewportGrid.controllers[0].$root.hasClass("mpr-awaiting-plane"))).toBe(true);
+    await page.evaluate(() => {
+      const c = viewportGrid.controllers[0];
+      return c._selectSeriesIndex(c.seriesIndex);
+    });
+    expect(await page.evaluate(() => {
+      const c = viewportGrid.controllers[0];
+      return { active: c.mprController.active, building: c.mprController.buildingVolume, awaiting: c.$root.hasClass("mpr-awaiting-plane") };
+    })).toEqual({ active: false, building: false, awaiting: false });
+    // The old build now fails (the volume is refused): nothing about it on the status line.
+    await page.evaluate(() => window.__releaseVolume());
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => $("#status-text").text())).not.toMatch(/MPR/);
+    await expect.poll(async () => (await shotColours(page, firstPaneArea(page))).drawn, { timeout: 30000 }).toBeGreaterThan(1000);
+    expect(consoleErrors.all, "console errors").toEqual([]);
+    await page.evaluate(() => window.__hostSession.close());
+    expectOnlySelf(requests);
+  });
 });

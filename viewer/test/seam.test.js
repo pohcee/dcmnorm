@@ -50,9 +50,26 @@ function recorded(source) {
   return () => asked.slice();
 }
 
+// The pane's jQuery root, enough for the MPR controller and clearViewport: its classes are kept (hasClass); every found
+// element takes any call and returns itself.
+function fakeRoot() {
+  const classes = new Set();
+  const el = new Proxy({}, { get: (target, key) => (key === "length" ? 1 : () => el) });
+  return {
+    classes,
+    find: () => el,
+    toggleClass(name, on) {
+      if (on) classes.add(name);
+      else classes.delete(name);
+      return this;
+    },
+    hasClass: (name) => classes.has(name),
+  };
+}
+
 // A ViewportController over `source` (study-store.js and viewport-controller.js, and mpr-controller.js with `mpr`), the
 // GPU draw stubbed: drawing an image's texture fetches it from the source (studies.imageTexture) as the GPU tier does.
-async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuses = [] }) {
+async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuses = [], vr = false }) {
   const store = new ss.StudyStore(source, { headless: true });
   const entry = await store.getOrLoadStudy(STUDY_A1);
   const seriesIndex = entry.seriesList.findIndex((s) => String(s.seriesNumber) === String(seriesNumber));
@@ -71,6 +88,7 @@ async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuse
     isLossyTransferSyntax: () => false,
     setStatusText: (text) => statuses.push(text),
     opfsCache: { get: async () => null, set: async () => {} },
+    ...(vr ? { GpuVolumeRenderer: class { drawVolume() {} }, vrDefaultPreset: () => null } : {}),
     ...(mpr ? {} : { MprController: { isSeriesEligible: () => false } }),
   });
   context.window = context;
@@ -103,7 +121,7 @@ async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuse
     currentWindowCenter: 40,
     currentWindowWidth: 400,
     orientationCube: null,
-    $root: { find: () => ({ css() {} }) },
+    $root: fakeRoot(),
     _freshSeriesSelection: true,
     _textureFirstAttempt: null,
     _autoWindowCache: new Map(),
@@ -241,6 +259,84 @@ test("remote-capable source drives gated paths", async (t) => {
     assert.equal(pane.mprController.active, false);
     assert.equal(pane.mprController.constructor.isMprAvailable(pane.selectedSeries, pane.findInstanceMetadataBySop), true);
     assert.match(statuses.at(-1), /^MPR could not load this series' volume: render-server went away/);
+    inner.close();
+  });
+
+  // I1: the series changes while the first plane is built: the new series is not hidden, the old build's failure is not
+  // reported against it.
+  await t.test("a series switch while MPR builds clears the awaiting state; the old build's late failure says nothing", async () => {
+    const inner = await openWasm();
+    const remote = new FakeRemoteSource(inner, { without: ["mprVolumeTexture"] });
+    let fail;
+    remote._reformat = () => new Promise((resolve, reject) => (fail = reject));
+    const statuses = [];
+    const { pane } = await loadPane(remote, { seriesNumber: 6, mpr: true, statuses });
+    const activating = pane.mprController.activate("coronal");
+    for (let i = 0; i < 50 && !fail; i += 1) await tick();
+    assert.ok(pane.$root.hasClass("mpr-awaiting-plane"), "hidden while the first plane builds");
+    for (const fn of ["clearPresentationStateAnnotations", "setCrosshairOverlay", "_hidePixelProbe", "_hidePdfDocument"]) pane[fn] = () => {};
+    pane.clearViewport();
+    assert.ok(!pane.$root.hasClass("mpr-awaiting-plane"), "the next series is not hidden");
+    assert.equal(pane.mprController.buildingVolume, false);
+    const before = statuses.length;
+    fail(new Error("render-server went away"));
+    await activating;
+    assert.deepEqual(statuses.slice(before), [], "nothing reported against the new series");
+    inner.close();
+  });
+
+  // I3: with the server reformat, a plane's labels change when the plane arrives; a later failure leaves MPR.
+  await t.test("server-tier MPR: labels follow the drawn plane; a failed reformat after the first plane goes back to the stack", async () => {
+    const inner = await openWasm();
+    const remote = new FakeRemoteSource(inner, { without: ["mprVolumeTexture"] });
+    const reformat = remote._reformat.bind(remote);
+    let gate = null;
+    let failNext = false;
+    remote._reformat = async (payload) => {
+      if (gate) await gate;
+      if (failNext) throw new Error("render-server went away");
+      return reformat(payload);
+    };
+    const statuses = [];
+    const { pane } = await loadPane(remote, { seriesNumber: 6, mpr: true, statuses });
+    const m = pane.mprController;
+    assert.equal(await m.activate("axial"), true);
+    const axial = m.getOrientationLabels();
+    let open;
+    gate = new Promise((r) => (open = r));
+    m.setView("sagittal");
+    assert.deepEqual(m.getOrientationLabels(), axial, "the axial plane is still drawn: its labels");
+    open();
+    gate = null;
+    for (let i = 0; i < 200 && JSON.stringify(m.getOrientationLabels()) === JSON.stringify(axial); i += 1) await new Promise((r) => setTimeout(r, 5));
+    const sagittal = m.getOrientationLabels();
+    assert.notDeepEqual(sagittal, axial, "the sagittal plane arrived: its labels");
+    failNext = true;
+    m.setView("coronal");
+    for (let i = 0; i < 200 && m.active; i += 1) await new Promise((r) => setTimeout(r, 5));
+    assert.equal(m.active, false, "back to the stack");
+    assert.match(statuses.at(-1), /render-server went away/);
+    inner.close();
+  });
+
+  // I2: 3D shows no labels until the volume draws; a refused volume goes back to the stack.
+  await t.test("3D entry hides the pane until the volume draws; a refused volume goes back to the stack", async () => {
+    const inner = await openWasm();
+    const statuses = [];
+    const { pane } = await loadPane(inner, { seriesNumber: 6, mpr: true, vr: true, statuses });
+    const m = pane.mprController;
+    let hiddenWhileLoading = null;
+    m._loadGpuVolume = async () => {
+      hiddenWhileLoading = pane.$root.hasClass("mpr-awaiting-plane");
+      const error = new Error("inconsistent slice geometry: drift");
+      error.code = "VOLUME_UNSUPPORTED";
+      throw error;
+    };
+    assert.equal(await m.activate("3d"), false);
+    assert.equal(hiddenWhileLoading, true, "the stack frame is hidden under the 3D labels while the volume builds");
+    assert.equal(m.active, false);
+    assert.ok(!pane.$root.hasClass("mpr-awaiting-plane"));
+    assert.match(statuses.join("\n"), /3D is not available for this series: inconsistent slice geometry/);
     inner.close();
   });
 

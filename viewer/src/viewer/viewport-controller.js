@@ -1074,15 +1074,13 @@ class ViewportController {
     // series/image, which is wasted work (a new one is about to be loaded) and could race with
     // it; this replicates deactivate()'s other cleanup instead (see its own comments for why
     // each piece matters).
-    if (this.mprController && this.mprController.active) {
-      this.mprController.active = false;
-      this.mprController._clearSettleTimer();
-      if (this.orientationCube) this.orientationCube.hide();
-      this.viewerToolMode = "scroll";
-      this.$root.find(".viewport-area").attr("data-tool-cursor", "scroll");
-      if (this.mprController._lastBlobUrl) {
-        URL.revokeObjectURL(this.mprController._lastBlobUrl);
-        this.mprController._lastBlobUrl = null;
+    // abandon() also drops a build still in flight (its awaiting-plane state, its late failure).
+    if (this.mprController && (this.mprController.active || this.mprController.buildingVolume)) {
+      const wasActive = this.mprController.active;
+      if (typeof this.mprController.abandon === "function") this.mprController.abandon();
+      if (wasActive) {
+        this.viewerToolMode = "scroll";
+        this.$root.find(".viewport-area").attr("data-tool-cursor", "scroll");
       }
     }
     this.stopMultiframePlayback();
@@ -3004,7 +3002,7 @@ class ViewportController {
             this.currentWindowWidth = target.window.width;
           }
           m.spacingMm = m._computeFitSpacingMm(m.rowDir, m.colDir) || m.spacingMm;
-          if (this.orientationCube) this.orientationCube.render(m.rowDir, m.colDir, m._orientationCubeDepthFraction());
+          m._renderCube();
           this._updateOrientationHud();
           this._updateMprDepthHud();
           if (m.gpuMode) m._drawGpuPlane();
