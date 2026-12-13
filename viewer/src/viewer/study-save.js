@@ -589,15 +589,13 @@
           if (kept.length) keptBySeries.set(object.imageSeriesUid, kept);
           return object;
         });
-        // A sink that stores all or nothing (a download): nothing to wait for, so the deferred groups go in the same call,
-        // built as if every other group stored (one save, one download).
-        const objects = c.oneStore && later.length ? [...built.objects, ...deferred(new Set(built.objects.map((o) => o.sopInstanceUid)))] : built.objects;
         return {
-          objects,
+          objects: built.objects,
           skipped: [...p.unsavable, ...built.skipped],
           // A series' group whose marker supersedes an old object spanning several groups: built once the others were
-          // stored (gsps.js planMeasurementGsps `later`), and stored in a second call.
-          more: later.length && !c.oneStore ? deferred : undefined,
+          // stored (gsps.js planMeasurementGsps `later`), and stored in a second call; for a sink that stores all or
+          // nothing (a download), built once the others were encoded, and stored in the same call.
+          more: later.length ? deferred : undefined,
           onStored(result) {
             const stored = new Set(result.stored);
             const seriesStored = new Set(made.filter((m) => stored.has(m.sop)).map((m) => m.series));
@@ -1494,8 +1492,7 @@
     }
 
     const now = new Date();
-    // oneStore: a sink that stores all or nothing gets everything in one call.
-    const build = { facts: factsOf(metadata), metadata, user: who.key, by: who.name, now, saveId: newSaveId(now), oneStore: c.sink.kind === "download" };
+    const build = { facts: factsOf(metadata), metadata, user: who.key, by: who.name, now, saveId: newSaveId(now) };
     const skipped = selected.filter((p) => !toBuild.includes(p) && dirtyOf(p).unsavable).flatMap(skippedOf);
     const handlers = [];
     let encoded = [];
@@ -1516,13 +1513,33 @@
       handlers.push({ name: p.name, onStored: b.onStored, more: b.more, sops: (b.objects || []).map((o) => o.sopInstanceUid) });
     }
 
+    // A sink that stores all or nothing (a download) gets everything in one call: the deferred groups are built from what
+    // encoded (a group that failed to encode keeps the spanning old object current), before that one call.
+    const oneStore = c.sink.kind === "download";
+    if (oneStore) {
+      const ok = new Set(encoded.map((o) => o.sopInstanceUid));
+      for (const h of handlers) {
+        if (typeof h.more !== "function") continue;
+        let objs = [];
+        try {
+          objs = h.more(ok) || [];
+        } catch (error) {
+          buildError = buildError || { kind: h.name, error };
+          continue;
+        }
+        const enc = encodeAll(objs);
+        encoded.push(...enc.encoded);
+        failed.push(...enc.failed);
+        h.sops.push(...objs.map((o) => o.sopInstanceUid));
+      }
+    }
     let supersedes = supersedesOf(encoded);
     const res = encoded.length ? await storeThrough(c.sink, encoded, supersedes) : { stored: [], failed: [] };
     // A second call for what a part builds from the first one's result (handler.more: measurement-save's deferred groups),
     // only when the first stored something: else there is nothing for it to wait on (a refused permission, a full disk)
     // and its records stay unsaved, as the others.
     const moreEncoded = [];
-    for (const h of res.stored.length ? handlers : []) {
+    for (const h of res.stored.length && !oneStore ? handlers : []) {
       if (typeof h.more !== "function") continue;
       let objs = [];
       try {

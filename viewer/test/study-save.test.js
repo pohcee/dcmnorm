@@ -802,7 +802,7 @@ for (const failSecond of [true, false]) {
 }
 
 // A study whose ct series is split after the first save, with an old object holding records of both groups.
-async function spanningSetup(sinkOpts) {
+async function spanningSetup(sinkOpts, viewerOpts = {}) {
   const ser = SER();
   const sop = SOP();
   let split = false;
@@ -811,7 +811,7 @@ async function spanningSetup(sinkOpts) {
     return md;
   };
   const sink = fakeSink(sinkOpts);
-  const v = await viewer({ patch, sink });
+  const v = await viewer({ patch, sink, ...viewerOpts });
   v.add({ id: "a", sop: sop.ct1, series: ser.ct });
   v.add({ id: "b", sop: sop.ct2, series: ser.ct });
   await v.SS.save();
@@ -831,6 +831,27 @@ test("I6: a download sink gets a spanning save in one store call (one download),
   assert.equal(after[0].objects.length, 2);
   assert.ok(after[0].objects.some((o) => markerOfObj(o).supersedes.includes(old.sopInstanceUid)));
   assert.equal(v.SS.state().dirty.measurements, 0);
+  v.close();
+});
+
+test("m1: a download where another group fails to encode leaves the spanning old object current", async () => {
+  let failB = false;
+  const holdsB = (o) => o.kind === "gsps" && recordsOfObj(o).measurements.some((m) => m.id === "b");
+  const objects = {
+    ...DVObjects,
+    encodeObject(o) {
+      if (failB && holdsB(o)) throw new Error("encode failed");
+      return DVObjects.encodeObject(o);
+    },
+  };
+  const { v, old, calls } = await spanningSetup({ kind: "download" }, { objects });
+  failB = true;
+  await v.SS.save();
+  const after = v.sink.calls.slice(calls);
+  assert.equal(after.length, 1, "one store call: one download");
+  assert.ok(!after.flatMap((c) => c.objects).some((o) => markerOfObj(o).supersedes.includes(old.sopInstanceUid)), "nothing supersedes the old object");
+  assert.ok(!globalThis.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid), "it stays current");
+  assert.equal(v.record("b").gsps, null, "b is unsaved");
   v.close();
 });
 

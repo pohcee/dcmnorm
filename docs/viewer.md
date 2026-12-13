@@ -308,7 +308,8 @@ old one. Only your own objects are superseded, never another user's.
   and the next save supersedes it. An old object whose records now fall into several groups is superseded by one of those
   groups' objects, stored in a second call after the others, and only once all of them are stored. When the first call
   stores nothing, there is no second call: those records stay unsaved too. A download stores all or nothing, so for a
-  download that object goes in the same call and the save is one download.
+  download that object goes in the same call and the save is one download; it supersedes the old object only when every
+  other group's object encoded.
 - A REG you saved shows as the saved registration. Editing the pair again enables Save, and the next save stores a new REG
   that supersedes it. Reset on your own REG hides it for this session only: it comes back the next time the study opens
   (nothing deletes the file).
