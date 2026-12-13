@@ -1544,10 +1544,12 @@ static FIND_DATASET_WORKERS: std::sync::atomic::AtomicUsize =
 struct WorkerSlot(&'static std::sync::atomic::AtomicUsize);
 
 impl WorkerSlot {
+    // fetch_update was renamed try_update in newer Rust; switch once the MSRV reaches it.
+    #[allow(deprecated)]
     fn acquire(running: &'static std::sync::atomic::AtomicUsize, max: usize) -> Option<Self> {
         use std::sync::atomic::Ordering;
         running
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 (count < max).then_some(count + 1)
             })
             .ok()
