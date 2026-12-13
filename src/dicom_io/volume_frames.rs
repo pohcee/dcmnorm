@@ -320,13 +320,21 @@ pub fn finish_volume(
     default_window: Option<(f64, f64)>,
 ) -> Result<PackedTexture, TextureExportError> {
     let plane = layers.check(samples)?;
-    if (layers.width, layers.height, layers.depth) != (plan.width, plan.height, plan.depth)
-        || plan.positions.len() != plan.depth as usize
-    {
+    if (layers.width, layers.height) != (plan.width, plan.height) {
         return Err(TextureExportError::FrameDimensionMismatch {
             expected: (plan.width, plan.height),
             found: (layers.width, layers.height),
         });
+    }
+    if layers.depth != plan.depth || plan.positions.len() != plan.depth as usize {
+        return Err(TextureExportError::Volume(
+            VolumeError::InconsistentGeometry(format!(
+                "the stored layers hold {} slices and the plan {} positions ({} expected)",
+                layers.depth,
+                plan.positions.len(),
+                plan.depth
+            )),
+        ));
     }
     let mut values = vec![0f32; samples.len() / 2];
     let fill = |(k, (out, bytes)): (usize, (&mut [f32], &[u8]))| {
