@@ -122,6 +122,62 @@ const SEQUENCE_DELIMITER: Tag = Tag(0xFFFE, 0xE0DD);
 /// The refill after a fragment longer than the window: its successor's header is all we need.
 const SMALL_REFILL: usize = 64 * 1024;
 
+const PREAMBLE_LEN: u64 = 128;
+
+/// `inner` behind `lead` virtual zero bytes, so a file with no preamble reads as a Part 10 one.
+struct Preambled<'a, R: ?Sized> {
+    inner: &'a mut R,
+    lead: u64,
+    pos: u64,
+}
+
+impl<'a, R: Read + Seek + ?Sized> Preambled<'a, R> {
+    fn new(inner: &'a mut R, lead: u64) -> Self {
+        Self {
+            inner,
+            lead,
+            pos: 0,
+        }
+    }
+}
+
+impl<R: Read + Seek + ?Sized> Read for Preambled<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.pos < self.lead {
+            let n = buf.len().min((self.lead - self.pos) as usize);
+            buf[..n].fill(0);
+            self.pos += n as u64;
+            return Ok(n);
+        }
+        let n = self.inner.read(buf)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl<R: Read + Seek + ?Sized> Seek for Preambled<'_, R> {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        let target = match to {
+            SeekFrom::Start(n) => n,
+            SeekFrom::Current(d) => self.pos.checked_add_signed(d).ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "seek before start")
+            })?,
+            SeekFrom::End(d) => {
+                let end = self.inner.seek(SeekFrom::End(d))?;
+                self.pos = end + self.lead;
+                return Ok(self.pos);
+            }
+        };
+        if target >= self.lead {
+            self.inner.seek(SeekFrom::Start(target - self.lead))?;
+        } else {
+            self.inner.seek(SeekFrom::Start(0))?;
+        }
+        self.pos = target;
+        Ok(target)
+    }
+}
+
 fn io_error(source: std::io::Error, context: &'static str) -> ReadError {
     ReadError::Io { source, context }
 }
@@ -152,15 +208,32 @@ pub fn index_frames<R: Read + Seek + ?Sized>(
         .seek(SeekFrom::Start(0))
         .map_err(|e| io_error(e, "seeking to source start"))?;
 
+    // A file whose "DICM" magic is at offset 0 (no 128-byte preamble) is parsed behind a
+    // virtual zero preamble; the offsets the parser reports are shifted back afterwards.
+    let mut magic = [0u8; 4];
+    let lead = match source.read_exact(&mut magic) {
+        Ok(()) if &magic == b"DICM" => PREAMBLE_LEN,
+        _ => 0,
+    };
+    source
+        .seek(SeekFrom::Start(0))
+        .map_err(|e| io_error(e, "seeking to source start"))?;
+
     let parsed = OpenFileOptions::new()
         .read_preamble(ReadPreamble::Always)
-        .from_reader_deferring(BufReader::new(&mut *source), None, &|_| false, false, true)?;
+        .from_reader_deferring(
+            BufReader::new(Preambled::new(&mut *source, lead)),
+            None,
+            &|_| false,
+            false,
+            true,
+        )?;
     let Some((object, deferred)) = parsed else {
         // Only a dataset-compressed (deflated) transfer syntax gets here.
         source
             .seek(SeekFrom::Start(0))
             .map_err(|e| io_error(e, "seeking to source start"))?;
-        let uid = FileMetaTable::read_from(BufReader::new(&mut *source))?
+        let uid = FileMetaTable::read_from(BufReader::new(Preambled::new(&mut *source, lead)))?
             .map(|meta| meta.transfer_syntax().trim_end_matches('\0').to_owned())
             .unwrap_or_default();
         return Err(ReadError::UnsupportedTransferSyntax { uid });
@@ -193,7 +266,12 @@ pub fn index_frames<R: Read + Seek + ?Sized>(
     let encapsulated = ts.is_encapsulated_pixel_data();
     let big_endian = ts.endianness() == Endianness::Big;
     let header_len = if ts.explicit_vr() { 12 } else { 8 };
-    let value_offset = location.offset;
+    let value_offset = location
+        .offset
+        .checked_sub(lead)
+        .ok_or(ReadError::UnexpectedToken {
+            context: "locating the Pixel Data element header",
+        })?;
     let pixel_data_offset =
         value_offset
             .checked_sub(header_len)

@@ -777,3 +777,31 @@ fn scan_groups_jpeg_xl_frames() {
         }
     }
 }
+
+/// A file whose "DICM" magic starts it (no 128-byte preamble) indexes with spans relative to
+/// the file as given, not the file with a preamble.
+#[test]
+fn dicm_without_preamble_indexes() {
+    let native = native_part10(8, 8, 16, 2);
+    let encapsulated = encapsulated_part10(&jpeg_frames(3, 2), BotMode::Empty, true);
+    for with in [native, encapsulated] {
+        let without = with[128..].to_vec();
+        let a = index_default(&with);
+        let b = index_default(&without);
+        assert_eq!(b.unsupported, a.unsupported);
+        assert_eq!(b.method, a.method);
+        assert_eq!(b.fragments, a.fragments);
+        assert_eq!(b.value_offset + 128, a.value_offset);
+        assert_eq!(
+            b.pixel_data_offset.unwrap() + 128,
+            a.pixel_data_offset.unwrap()
+        );
+        assert_eq!(b.header, with[128..a.pixel_data_offset.unwrap() as usize]);
+        let shifted: Option<Vec<(u64, u64)>> = a
+            .spans
+            .as_ref()
+            .map(|spans| spans.iter().map(|&(o, l)| (o - 128, l)).collect());
+        assert_eq!(b.spans, shifted);
+        assert!(b.spans.is_some());
+    }
+}
