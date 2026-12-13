@@ -20,11 +20,15 @@
     for (var i = 0; i < list.length; i++) fn(list[i]);
   }
 
+  // The branding last applied (the defaults until then): what the report PDF's footer names.
+  var applied = null;
+
   // branding: a Partial<Branding>; a missing or empty field keeps the default.
   function applyBranding(doc, branding) {
     var b = {};
     var given = branding || {};
     Object.keys(Branding).forEach(function (k) { b[k] = given[k] || Branding[k]; });
+    applied = b;
     each(doc, "name", function (el) { el.textContent = b.name; });
     each(doc, "notice", function (el) { el.textContent = b.notice; });
     each(doc, "logo", function (el) { el.setAttribute("src", b.logoUrl); el.setAttribute("alt", b.name); });
@@ -32,7 +36,13 @@
     if (typeof doc.title === "string") doc.title = b.name;
   }
 
-  var api = { applyBranding: applyBranding, Branding: Branding };
+  function current() {
+    var b = {};
+    Object.keys(Branding).forEach(function (k) { b[k] = (applied || Branding)[k]; });
+    return b;
+  }
+
+  var api = { applyBranding: applyBranding, current: current, Branding: Branding };
   if (root) {
     root.DVBranding = api;
     // The page's markup carries the defaults already; this lets a host's overrides (window.DV_BRANDING) win.

@@ -1283,6 +1283,69 @@ test("report part: Save report stores one SR (not the dirty measurement); the ne
   v.close();
 });
 
+test("report part: Also save a PDF stores the SR and its PDF in one store; the next save supersedes both", async () => {
+  const sink = fakeSink();
+  sink.capabilities.add("sr");
+  sink.capabilities.add("pdf");
+  const v = await viewer({ sink });
+  const view = fakeReportView(v);
+  view.pdf = false;
+  view.wantsPdf = () => view.pdf;
+  v.SS.register(v.SS.reportPart(view));
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  view.findings = "Two nodules.";
+  view.pdf = true;
+  await v.SS.save({ only: ["report"] });
+  assert.equal(sink.calls.length, 1, "one store");
+  const objs = sink.calls[0].objects;
+  assert.deepEqual(objs.map((o) => o.kind), ["sr", "pdf"]);
+  const [sr1, pdf1] = objs;
+  const pdfBytes = (o) => Array.from(o.bytes);
+  assert.equal(markerOfObj(pdf1).set, "pdf");
+  assert.deepEqual(markerOfObj(pdf1).supersedes, []);
+  assert.equal(recordsOfObj(pdf1).sr, sr1.sopInstanceUid);
+  assert.equal(pdf1.dataset["00420013"].Value[0]["00081155"].Value[0], sr1.sopInstanceUid, "SourceInstanceSequence: the SR");
+  assert.ok(pdfBytes(pdf1).length > 500);
+  assert.equal(v.SS.state().dirty.report, false);
+
+  view.impression = "Stable.";
+  await v.SS.save({ only: ["report"] });
+  const [sr2, pdf2] = sink.calls[1].objects;
+  assert.deepEqual(markerOfObj(sr2).supersedes, [sr1.sopInstanceUid]);
+  assert.deepEqual(markerOfObj(pdf2).supersedes, [pdf1.sopInstanceUid], "the previous PDF is superseded like the SR");
+  assert.deepEqual(sink.calls[1].opts.supersedes.sort(), [sr1.sopInstanceUid, pdf1.sopInstanceUid].sort());
+
+  // Unticked: the next save is the SR alone. Ticked again with nothing changed: the report is dirty for its PDF, and the
+  // save makes only the PDF of the stored report.
+  view.pdf = false;
+  view.findings = "Three nodules.";
+  await v.SS.save({ only: ["report"] });
+  assert.deepEqual(sink.calls[2].objects.map((o) => o.kind), ["sr"]);
+  const sr3 = sink.calls[2].objects[0];
+  assert.equal(v.SS.state().dirty.report, false);
+  view.pdf = true;
+  assert.equal(v.SS.state().dirty.report, true, "ticked: the newest report has no PDF yet");
+  await v.SS.save({ only: ["report"] });
+  assert.deepEqual(sink.calls[3].objects.map((o) => o.kind), ["pdf"]);
+  const pdf4 = sink.calls[3].objects[0];
+  assert.equal(recordsOfObj(pdf4).sr, sr3.sopInstanceUid);
+  assert.deepEqual(markerOfObj(pdf4).supersedes, [pdf2.sopInstanceUid]);
+  assert.equal(v.SS.state().dirty.report, false);
+  v.close();
+
+  // A sink without "pdf": no PDF even when ticked.
+  const plain = fakeSink();
+  plain.capabilities.add("sr");
+  const w = await viewer({ sink: plain });
+  const view2 = fakeReportView(w);
+  view2.wantsPdf = () => true;
+  w.SS.register(w.SS.reportPart(view2));
+  view2.findings = "x";
+  await w.SS.save({ only: ["report"] });
+  assert.deepEqual(plain.calls[0].objects.map((o) => o.kind), ["sr"]);
+  w.close();
+});
+
 test("report part: a reopened study fills the fields from the stored report; a draft wins over it", async () => {
   const v = await viewer();
   const view = fakeReportView(v);

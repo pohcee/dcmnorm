@@ -423,6 +423,35 @@ test.describe("write path: report", () => {
     await expect(srThumbs(page)).toHaveCount(1);
   });
 
+  test("report with PDF: Also save a PDF adds a Report PDF series that pdf.js draws", async ({ page, consoleErrors }) => {
+    const pdfThumbs = (page) => page.locator(".thumb-item", { hasText: "Report PDF" });
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await addLength(page);
+    await reportTab(page).click();
+    await expect(page.locator("#dv-report-pdf")).toBeVisible();
+    await expect(page.locator("#dv-report-pdf")).not.toBeChecked();
+    await page.locator("#dv-report-findings").fill("Two nodules, M\u00fcller \u5c71\u7530.\n\nNo effusion.");
+    await page.locator("#dv-report-impression").fill("Stable.");
+    await page.locator("#dv-report-pdf").check();
+    await page.locator("#dv-report-save").click();
+    await expect(page.locator("#status-text")).toContainText("Saved 2 objects");
+    await expect(page.locator("#dv-report-state")).toHaveText(/^Saved \d\d:\d\d by Ana$/);
+    const files = await opfsFiles(page, FOLDER);
+    expect(files).toHaveLength(2);
+    const classes = [];
+    for (const f of files) classes.push((await readStored(page, FOLDER, f))["00080016"].Value[0]);
+    expect(classes.sort()).toEqual(["1.2.840.10008.5.1.4.1.1.104.1", "1.2.840.10008.5.1.4.1.1.88.33"]);
+    expect(await dirtyTotal(page)).toBe(1); // the length alone
+
+    await page.locator("#sidebar-tab-series").click();
+    await expect(pdfThumbs(page)).toHaveCount(1);
+    await pdfThumbs(page).first().click();
+    await expect(page.locator(".viewer-pdf .viewer-pdf-page canvas").first()).toBeVisible({ timeout: 30000 });
+    await expect(page.locator(".viewer-pdf-failed")).toHaveCount(0);
+    if (process.env.DV_UITEST_SHOT) await page.locator(".viewer-pdf:visible").first().screenshot({ path: process.env.DV_UITEST_SHOT });
+  });
+
   test("a sink without sr keeps the Report tab hidden", async ({ page, consoleErrors }) => {
     await open(page, consoleErrors);
     await startOnOpfs(page, FOLDER, { sink: "fails" });

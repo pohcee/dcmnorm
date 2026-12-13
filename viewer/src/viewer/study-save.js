@@ -46,6 +46,8 @@
  *   reportPart(view) -> the "report" part over the Report tab (src/viewer/report-tab.js registers it): one Comprehensive SR
  *     (DVObjects.buildReportSr) per save, superseding the user's previous report SR (marker set "sr") and naming it as the
  *     predecessor; the tab's "Save report" saves it alone (save({only: ["report"]})). Its stored() is the saved state.
+ *     With "Also save a PDF" ticked (and a sink with "pdf") the same save adds the report as an Encapsulated PDF
+ *     (DVObjects.renderReportPdf + buildEncapsulatedPdf, series "Report PDF"), superseding the user's previous one (set "pdf").
  *   part = {name, dirty() -> {savable: boolean | number, unsavable?: number}, build(ctx) -> {objects, skipped, onStored(
  *     {stored: [sop], failed: [{sopInstanceUid, error}]})}, draft() -> unknown, restore(draft), skipped?() -> [{id, reason}]}
  *     ctx = {facts, metadata, user, by, now, saveId}; user is the identity key (the marker's user, and the GSPS records' `by`),
@@ -90,6 +92,7 @@
     series_mismatch: "series mismatch",
     not_in_study: "not in the study",
     other_study: "another study",
+    pdf_failed: "the PDF could not be made",
     not_image: "not an image",
     bad_frame: "no such frame",
   };
@@ -526,11 +529,17 @@
   //   fill(record | null)   shows {findings, impression, measurementIds | null (the default)}; null: an empty report
   //   measurements(ids, metadata) -> request measurements (DVObjects.buildReportSr)
   //   refresh()   redraws the tab's saved state
+  //   wantsPdf() -> boolean   "Also save a PDF" is ticked (optional; the PDF is made only when the sink can store one)
   // Dirty: the text or the ticked measurements differ from the user's newest stored report (or from what this session
   // stored last, until the study's metadata shows it); with none stored, any text or a chosen measurement. The fields are
   // filled from the stored report when the study is (re)loaded, unless they hold changes of their own or a draft.
+  // PDF: with "Also save a PDF" ticked, the save also stores the report as an Encapsulated PDF (DVObjects.renderReportPdf,
+  // buildEncapsulatedPdf), superseding the user's previous report PDF (marker set "pdf") as the SR does the previous SR.
+  // Ticked, the report is also dirty while the user's newest PDF is not of their newest report; a save then makes only the
+  // PDF (of the stored report) when the text and the ticks are unchanged.
   function reportPart(view) {
     let stored = null; // what this session stored last: {sop, series, savedAt, record}
+    let storedPdf = null; // the PDF this session stored last: {sop, sr: the SR it was made from, savedAt}
     let knownSop = null; // the newest own report the fields were last in step with
     let priorBase = null;
     let draftPending = false;
@@ -540,6 +549,36 @@
       : null);
     const sameIds = (a, b) => a.length === b.length && a.every((x) => b.includes(x)) && b.every((x) => a.includes(x));
     const ownReports = (metadata, user) => (metadata && user ? objectsApi().latestOwn(metadata, user, "sr").filter((o) => o.set === "sr") : []);
+    const ownPdfs = (metadata, user) => (metadata && user ? objectsApi().latestOwn(metadata, user, "pdf").filter((o) => o.set === "pdf") : []);
+    const wantsPdf = () => typeof view.wantsPdf === "function" && !!view.wantsPdf() && can("pdf");
+
+    // The SR the user's newest PDF was made from: the metadata's, unless this session stored a newer one.
+    function pdfSource(metadata, user) {
+      const own = ownPdfs(metadata, user)[0];
+      const fromStudy = own ? { sop: own.sop, sr: own.records && typeof own.records.sr === "string" ? own.records.sr : null, savedAt: String(own.marker.savedAt || "") } : null;
+      if (storedPdf && (!fromStudy || storedPdf.savedAt > fromStudy.savedAt)) return storedPdf;
+      return fromStudy;
+    }
+    // Ticked, and the newest stored report has no PDF of its own yet.
+    function pdfStale(metadata, user, base) {
+      if (!base || !wantsPdf()) return false;
+      const pdf = pdfSource(metadata, user);
+      return !pdf || pdf.sr !== base.sop;
+    }
+
+    // The report as a PDF, encapsulated: supersedes the user's previous report PDF(s).
+    function buildPdf(c, f, measurements, source) {
+      const O = objectsApi();
+      const prior = pdfSource(c.metadata, c.user);
+      const supersedes = [...new Set([...ownPdfs(c.metadata, c.user).map((o) => o.sop), ...(prior ? [prior.sop] : [])])];
+      const B = root.DVBranding;
+      const branding = B && typeof B.current === "function" ? B.current() : undefined;
+      const pdf = O.renderReportPdf({
+        facts: c.facts, report: { findings: f.findings, impression: f.impression }, measurements, by: c.by || c.user,
+        savedAt: c.now.toISOString(), branding, metadata: c.metadata,
+      });
+      return O.buildEncapsulatedPdf({ facts: c.facts, metadata: c.metadata, pdf, title: "Diagnostic Imaging Report", by: c.by, user: c.user, supersedes, source, now: c.now });
+    }
 
     // The user's newest report: the metadata's, unless this session stored a newer one the metadata doesn't show.
     function baseline(metadata, user) {
@@ -587,7 +626,9 @@
     return {
       name: "report",
       dirty() {
-        return { savable: differs(fields(), baseline(currentMetadata(), ctx.me)) ? 1 : 0 };
+        const metadata = currentMetadata();
+        const base = baseline(metadata, ctx.me);
+        return { savable: differs(fields(), base) || pdfStale(metadata, ctx.me, base) ? 1 : 0 };
       },
       // The saved state the tab shows: {savedAt, by} of the user's newest report, or null.
       stored() {
@@ -598,10 +639,31 @@
         const O = objectsApi();
         const f = fields();
         const base = baseline(c.metadata, c.user);
+        const SR_CLASS = "1.2.840.10008.5.1.4.1.1.88.33";
+        // Only the PDF is missing: one of the stored report, nothing else.
+        if (!differs(f, base) && pdfStale(c.metadata, c.user, base)) {
+          const measurements = view.measurements(base.record.measurementIds, c.metadata) || [];
+          let pdfOnly;
+          try {
+            pdfOnly = buildPdf(c, base.record, measurements, { sop: base.sop, sopClass: SR_CLASS });
+          } catch (error) {
+            if (root.console) root.console.warn("[save] the report PDF could not be made:", error);
+            return { objects: [], skipped: [{ reason: "pdf_failed" }] };
+          }
+          return {
+            objects: [pdfOnly],
+            skipped: [],
+            onStored(result) {
+              if (result.stored.includes(pdfOnly.sopInstanceUid)) storedPdf = { sop: pdfOnly.sopInstanceUid, sr: base.sop, savedAt: c.now.toISOString() };
+              refresh();
+            },
+          };
+        }
         const supersedes = [...new Set([...ownReports(c.metadata, c.user).map((o) => o.sop), ...(base ? [base.sop] : [])])];
+        const requested = view.measurements(f.measurementIds, c.metadata) || [];
         const built = O.buildReportSr({
           facts: c.facts, metadata: c.metadata, report: { findings: f.findings, impression: f.impression },
-          measurements: view.measurements(f.measurementIds, c.metadata) || [], by: c.by, user: c.user, supersedes,
+          measurements: requested, by: c.by, user: c.user, supersedes,
           predecessor: base ? { series: base.series, sop: base.sop } : undefined, now: c.now,
         });
         let record = null;
@@ -610,11 +672,27 @@
         } catch (error) {
           record = null;
         }
+        // The PDF of this report (the measurements the SR holds), in the same store.
+        const skipped = [];
+        let pdf = null;
+        if (wantsPdf()) {
+          const inSr = new Set(record ? record.measurementIds : []);
+          try {
+            pdf = buildPdf(c, f, requested.filter((m) => m && inSr.has(String(m.id))), { sop: built.sopInstanceUid, sopClass: SR_CLASS });
+          } catch (error) {
+            if (root.console) root.console.warn("[save] the report PDF could not be made:", error);
+            skipped.push({ reason: "pdf_failed" });
+          }
+        }
         return {
-          objects: [built],
-          skipped: [],
+          objects: pdf ? [built, pdf] : [built],
+          skipped,
           onStored(result) {
-            if (!result.stored.includes(built.sopInstanceUid) || !record) return;
+            if (pdf && result.stored.includes(pdf.sopInstanceUid)) storedPdf = { sop: pdf.sopInstanceUid, sr: built.sopInstanceUid, savedAt: c.now.toISOString() };
+            if (!result.stored.includes(built.sopInstanceUid) || !record) {
+              refresh();
+              return;
+            }
             stored = { sop: built.sopInstanceUid, series: built.seriesInstanceUid, savedAt: c.now.toISOString(), record };
             knownSop = stored.sop;
             priorBase = stored;

@@ -9,7 +9,8 @@
  *
  * The page's elements (app/index.html): #sidebar-tab-report (hidden until init shows it), #sidebar-pane-report with
  * #dv-report-findings, #dv-report-impression (textareas), #dv-report-measurements (a checkbox per measurement of the study
- * drawn on an image; the user's own are ticked until a report or the user chooses), #dv-report-pdf, #dv-report-save
+ * drawn on an image; the user's own are ticked until a report or the user chooses), #dv-report-pdf ("Also save a PDF": the same save adds
+ * the report as an Encapsulated PDF; its label is hidden when the sink can't store one), #dv-report-save
  * ("Save report": DVStudySave.save({only: ["report"]}), so measurements and key images are not stored unasked) and
  * #dv-report-state ("Saved 14:02 by Ana" / "Unsaved changes").
  *
@@ -124,6 +125,9 @@
       }
       return out;
     },
+    wantsPdf() {
+      return !!(ctx.els.pdf && ctx.els.pdf.checked && !ctx.els.pdfLabel.hidden);
+    },
     refresh,
   };
 
@@ -183,9 +187,11 @@
     if (!tab || !pane) return false;
     ctx = {
       studyUid, studyStore, part: null, checked: null, offs: [],
-      els: { tab, pane, findings: get("dv-report-findings"), impression: get("dv-report-impression"), list: get("dv-report-measurements"), save: get("dv-report-save"), state: get("dv-report-state") },
+      els: { tab, pane, findings: get("dv-report-findings"), impression: get("dv-report-impression"), list: get("dv-report-measurements"), save: get("dv-report-save"), state: get("dv-report-state"), pdf: get("dv-report-pdf") },
     };
     const c = ctx;
+    c.els.pdfLabel = c.els.pdf ? c.els.pdf.closest("label") || c.els.pdf : { hidden: true };
+    if (c.els.pdf) c.els.pdfLabel.hidden = !SS.can("pdf");
     const on = (el, type, fn) => {
       if (!el) return;
       el.addEventListener(type, fn);
@@ -197,6 +203,7 @@
     };
     on(c.els.findings, "input", changed);
     on(c.els.impression, "input", changed);
+    on(c.els.pdf, "change", changed);
     on(c.els.list, "change", (event) => {
       const box = event.target && event.target.closest ? event.target.closest("[data-report-measurement]") : null;
       if (!box) return;
