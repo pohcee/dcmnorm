@@ -349,6 +349,7 @@ export class WasmStudySource {
     this._index = null;
     this._patient = null;
     this._loaded = new Map();
+    this._wsiLayoutsInflight = new Map(); // `${study uid}\n${series uid}` -> the one layout job running
     this._wsiLayouts = new Map(); // study uid -> Map(series uid -> {layout, sopByInputIndex}) (studies.wsiLayout)
     this._readyFired = false;
     this._lru = createTextureLru({ maxBytes: opts.textureCacheBytes });
@@ -1188,6 +1189,25 @@ export class WasmStudySource {
     if (!studyUid || !seriesUid) throw new Error("Missing studyInstanceUID or seriesInstanceUID");
     const cached = (this._wsiLayouts.get(studyUid) || new Map()).get(seriesUid);
     if (cached) return cached;
+    // A concurrent first call for the series joins the running one (and runs its own if that one was cancelled).
+    const key = `${studyUid}\n${seriesUid}`;
+    const running = this._wsiLayoutsInflight.get(key);
+    if (running) {
+      try {
+        return await running;
+      } catch (error) {
+        if (!error || error.code !== "CANCELLED" || entry.cancelled) throw error;
+        return this._wsiLayout(entry, payload);
+      }
+    }
+    const start = this._describeSlide(entry, studyUid, seriesUid);
+    this._wsiLayoutsInflight.set(key, start);
+    const forget = () => this._wsiLayoutsInflight.get(key) === start && this._wsiLayoutsInflight.delete(key);
+    start.then(forget, forget);
+    return start;
+  }
+
+  async _describeSlide(entry, studyUid, seriesUid) {
     const loaded = this._load(studyUid);
     const series = (loaded.metadata.series || []).find((s) => String(s.SeriesInstanceUID) === seriesUid);
     if (!series) throw new Error("Requested series is not present in study metadata");
@@ -1207,7 +1227,7 @@ export class WasmStudySource {
   // One tile (frame `frameIndex` of the slide instance `sopInstanceUID`) as a texture, the optical path's ICC profile applied
   // once by the frame op (icc "apply", the route studies.imageTexture takes). No texture LRU: the viewer's TileCache owns the
   // tiles. No colour-passthrough refusal: a JPEG tile is decoded here like any other. The frame job is shared with a concurrent
-  // request for the same tile, so `dataBytes` is read-only for the caller until it has uploaded it.
+  // request for the same tile, so an uncompressed payload is handed out as the caller's own copy (the viewer may rebias it in place).
   async _wsiTile(entry, payload) {
     const { studyUid, sopUid, instance, file } = this._instance(payload);
     this._checkDecodable(instance, sopUid);
@@ -1218,7 +1238,7 @@ export class WasmStudySource {
       throw coded("LOCAL_FRAME_OUT_OF_RANGE", `frame ${payload.frameIndex} is not one of the ${numberOfFrames} frames of SOP instance ${sopUid}`);
     }
     const result = await this._frame(entry, file, frameIndex, { output: "texture", icc: "apply" });
-    return { studyInstanceUID: studyUid, sopInstanceUID: sopUid, seriesInstanceUID: instance.seriesUid, frameIndex, texture: { ...result.texture }, dataBytes: result.dataBytes };
+    return { studyInstanceUID: studyUid, sopInstanceUID: sopUid, seriesInstanceUID: instance.seriesUid, frameIndex, texture: { ...result.texture }, dataBytes: result.texture.compression === "none" ? result.dataBytes.slice() : result.dataBytes };
   }
 
   // render-server computeHistogram: one entry per frame (three for colour), over the modality values.

@@ -647,6 +647,7 @@ function rgbOf(px) {
   return out;
 }
 
+const SLIDE_ALPHA = { patientId: "SYN-SLIDE", patientName: "SYNTHETIC^SLIDE" };
 export const SLIDE_STUDY = "1.2.826.0.1.3680043.10.1512.20";
 const SLIDE_SERIES = `${SLIDE_STUDY}.1`;
 const WSI_SOP_CLASS = "1.2.840.10008.5.1.4.1.1.77.1.6";
@@ -757,7 +758,7 @@ export function syntheticSlide(
     const down = Math.ceil(d.rows / tile);
     const imageType = level === 0 ? ["ORIGINAL", "PRIMARY", "VOLUME", "NONE"] : ["DERIVED", "PRIMARY", "VOLUME", "RESAMPLED"];
     const holes = new Set(level === 0 ? sparseHoles.map(([c, r]) => `${c},${r}`) : []);
-    const common = { sop, imageType, cols: d.cols, rowsOfLevel: d.rows, tileCols: tile, tileRows: tile };
+    const base = { sop, imageType, cols: d.cols, rowsOfLevel: d.rows, tileCols: tile, tileRows: tile };
     if (level === 0 && sparseHoles.length) {
       const frames = [];
       for (let path = 0; path < opticalPaths; path += 1) {
@@ -770,7 +771,7 @@ export function syntheticSlide(
         el(0x0048021a, "SQ", [[el(0x0048021e, "SL", c * tile + 1), el(0x0048021f, "SL", r * tile + 1), el(0x0040074a, "DS", num(plane * 0.001))]]),
       ].sort((a, b) => a.tag - b.tag));
       const fill = flat(frames.length, tile * tile, (f) => colourOf(0, frames[f].c, frames[f].r, frames[f].path, frames[f].plane));
-      add(`SLIDE/L${level}`, instance(n, { ...common, frameCount: frames.length, organization: "TILED_SPARSE", fill, perFrame }), sop);
+      add(`SLIDE/L${level}`, instance(n, { ...base, frameCount: frames.length, organization: "TILED_SPARSE", fill, perFrame }), sop);
       return;
     }
     const frameCount = opticalPaths * focalPlanes * down * across;
@@ -781,7 +782,7 @@ export function syntheticSlide(
       const path = Math.floor(f / (across * down * focalPlanes));
       return colourOf(level, c, r, path, plane);
     });
-    add(`SLIDE/L${level}`, instance(n, { ...common, frameCount, organization: "TILED_FULL", fill }), sop);
+    add(`SLIDE/L${level}`, instance(n, { ...base, frameCount, organization: "TILED_FULL", fill }), sop);
   });
   if (thumbnail) {
     n += 1;
@@ -803,8 +804,6 @@ export function syntheticSlide(
   }
   return out;
 }
-
-const SLIDE_ALPHA = { patientId: "SYN-SLIDE", patientName: "SYNTHETIC^SLIDE" };
 
 /**
  * `bytes` (a Part 10 file in Explicit VR Little Endian) without its preamble and File Meta: the dataset alone, as a

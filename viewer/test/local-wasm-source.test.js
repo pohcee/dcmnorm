@@ -1359,13 +1359,31 @@ test("studies.wsiLayout describes a slide series from headers and studies.wsiTil
   source.close();
 });
 
-test("studies.wsiLayout is cached per series and refused for a series or tile that is not there", async () => {
-  const source = await openSlide(F.syntheticSlide(wasm, { columns: 512, rows: 512, tile: 256, levels: [1, 2] }));
-  const first = await slideLayoutOf(source);
-  const decodes = source.stats.decodes;
-  const again = await slideLayoutOf(source);
-  assert.equal(again.layout, first.layout);
-  assert.equal(source.stats.decodes, decodes, "the second call is answered from the cache");
+test("studies.wsiLayout is cached per series (one worker op, also for concurrent first calls) and refused for a series or tile that is not there", async () => {
+  const slide = F.syntheticSlide(wasm, { columns: 512, rows: 512, tile: 256, levels: [1, 2] });
+  const { source, log } = openLogged(slide.map((f) => ({ path: f.name, bytes: f.bytes })));
+  const { patients } = await source.ready;
+  source.selectPatient(patients[0].patientKey);
+  const layoutOps = () => log.filter((j) => j.op === "wsiLayout").length;
+  const series = await slideSeriesOf(source, F.SLIDE_STUDY);
+  const ask = () => source.wsRequest("studies.wsiLayout", { studyInstanceUID: F.SLIDE_STUDY, seriesInstanceUID: series.SeriesInstanceUID });
+  const [first, joined] = await Promise.all([ask(), ask()]);
+  assert.equal(layoutOps(), 1, "concurrent first calls share one op");
+  assert.equal(joined.layout, first.layout);
+  assert.equal((await ask()).layout, first.layout);
+  assert.equal(layoutOps(), 1, "the later call is answered from the cache");
+  // A cancelled first caller leaves the other one its answer.
+  const other = openLogged(slide.map((f) => ({ path: f.name, bytes: f.bytes })));
+  const o = other.source;
+  o.selectPatient((await o.ready).patients[0].patientKey);
+  const askOther = () => o.wsRequest("studies.wsiLayout", { studyInstanceUID: F.SLIDE_STUDY, seriesInstanceUID: series.SeriesInstanceUID });
+  const a = askOther();
+  const b = askOther();
+  const aRejected = assert.rejects(a, { code: "CANCELLED" });
+  o.cancel([a.requestId]);
+  await aRejected;
+  assert.equal((await b).layout.levels.length, 2);
+  o.close();
   await assert.rejects(source.wsRequest("studies.wsiLayout", { studyInstanceUID: F.SLIDE_STUDY, seriesInstanceUID: "9.9.9" }), /series is not present/);
   await assert.rejects(source.wsRequest("studies.wsiLayout", { studyInstanceUID: F.SLIDE_STUDY }), /Missing/);
   const base = first.layout.levels[0].level.sopInstanceUid;
@@ -1373,6 +1391,14 @@ test("studies.wsiLayout is cached per series and refused for a series or tile th
     await assert.rejects(source.wsRequest("studies.wsiTile", { studyInstanceUID: F.SLIDE_STUDY, sopInstanceUID: base, frameIndex }), { code: "LOCAL_FRAME_OUT_OF_RANGE" }, String(frameIndex));
   }
   source.close();
+});
+
+test("the worker's wsiLayout refuses files it can't describe as one slide with WSI_LAYOUT_INVALID", async () => {
+  const files = ["wsi.dcm", "wsi_synth/pyramid_l0_jpeg.dcm"].map((name, i) => ({ id: `f${i}`, readable: { kind: "bytes", bytes: F.repoFile(name) }, pixelDataOffset: null }));
+  await assert.rejects(frameHandler().handle("wsiLayout", { files }), { code: "WSI_LAYOUT_INVALID" });
+  const one = await frameHandler().handle("wsiLayout", { files: [files[0]] });
+  assert.equal(one.result.wholeRead, true);
+  assert.ok(one.result.levels.length >= 1);
 });
 
 test("studies.wsiLayout and studies.wsiTile of a sparse, two-path, two-plane slide with a THUMBNAIL and a skewed level", async () => {
@@ -1467,5 +1493,51 @@ test("frame jobs for the same frame with another icc mode are not shared", async
   const [applied, ignored] = await Promise.all([source._frame(entry(), { id: record.id }, 0, { icc: "apply" }), source._frame(entry(), { id: record.id }, 0, { icc: "ignore" })]);
   assert.equal(source.stats.decodes, 2, "two jobs, not one shared");
   assert.notEqual(applied, ignored);
+  source.close();
+});
+
+test("concurrent studies.wsiTile requests for one tile share a decode but each gets its own bytes; one cancel leaves the other, both drop the job", async () => {
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const slide = F.syntheticSlide(wasm, { columns: 1024, rows: 768, tile: 256, levels: [1] });
+  const { source, frames } = openLogged(slide.map((f) => ({ path: f.name, bytes: f.bytes })), { gate: () => held });
+  source.selectPatient((await source.ready).patients[0].patientKey);
+  const { series } = await slideLayoutOf(source);
+  const sop = series.instances[0].SOPInstanceUID;
+  const ask = (frameIndex) => source.wsRequest("studies.wsiTile", { studyInstanceUID: F.SLIDE_STUDY, sopInstanceUID: sop, frameIndex });
+  const waitFor = async (n) => {
+    for (let i = 0; i < 100 && frames().length < n; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+  const blocker = ask(0); // the pool's one worker holds it
+  await waitFor(1);
+  // Tile 5 twice: one job, queued. Cancel one holder; the other still gets its tile.
+  const x = ask(5);
+  const y = ask(5);
+  const xRejected = assert.rejects(x, { code: "CANCELLED" });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  source.cancel([x.requestId]);
+  await xRejected;
+  // Tile 6 twice, both cancelled: the job is dropped before it reaches the worker.
+  const p = ask(6);
+  const q = ask(6);
+  const rejected = [assert.rejects(p, { code: "CANCELLED" }), assert.rejects(q, { code: "CANCELLED" })];
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  source.cancel([p.requestId, q.requestId]);
+  await Promise.all(rejected);
+  release();
+  await blocker;
+  assert.deepEqual(F.tileColour(await y), F.slideTileColour(0, 1, 1));
+  assert.deepEqual(frames(), [0, 5]);
+  assert.equal(source._frameJobs.size, 0);
+  assert.equal(source._inflight.size, 0);
+  // Two live holders: one decode, two separate buffers with the same bytes.
+  const [m, n] = await Promise.all([ask(7), ask(7)]);
+  assert.deepEqual(frames(), [0, 5, 7]);
+  assert.equal(m.texture.compression, "none");
+  assert.notEqual(m.dataBytes, n.dataBytes);
+  assert.notEqual(m.dataBytes.buffer, n.dataBytes.buffer);
+  F.assertBytesEqual(m.dataBytes, n.dataBytes, "same tile");
+  m.dataBytes.fill(0);
+  assert.deepEqual(F.tileColour(n), F.slideTileColour(0, 3, 1));
   source.close();
 });

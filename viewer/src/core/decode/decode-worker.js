@@ -323,7 +323,14 @@ export function createDecodeHandler(env) {
     // `files` as volumePlan; wasm.describeWsiLayout). The layout's inputIndex is the file's place in `files`.
     wsiLayout(msg) {
       const { headers, wholeReads } = headersOf(msg);
-      const layout = wasm.describeWsiLayout(headers);
+      let layout;
+      try {
+        layout = wasm.describeWsiLayout(headers);
+      } catch (error) {
+        // dcmnorm refuses a series it can't describe (several series, no instances): permanent for these files.
+        if (error && !error.code) error.code = "WSI_LAYOUT_INVALID";
+        throw error;
+      }
       return { result: wholeReads ? { ...layout, wholeRead: true, wholeReads } : layout };
     },
     // Stored layers with their own rescale, as one texture (packStoredLayers: the export's quantization).
