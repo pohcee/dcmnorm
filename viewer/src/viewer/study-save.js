@@ -62,13 +62,16 @@
  *     This file registers "measurements" and, when key images are active, "keyImages"; the Report tab registers reportPart.
  *
  * Drafts: DVHooks onMeasurementsChanged / onKeyImagesChanged and changed() debounce 500 ms into sink.saveDraft(studyUid,
- * {v: 1, user, parts: {name: part.draft()}}) with every part that has dirt (none: saveDraft(uid, null)); `user` is the key
- * of whoever's work it is. A DV_DRAFT_TOO_LARGE or DV_DRAFT_QUOTA rejection is put on the status line and in lastError
- * (kind "draft"); the work stays in memory. At init the draft (sink.loadDraft) goes to each part's restore, as its user's
- * work: when the identity names someone else (the name changed between sessions), that is a name change away from the
- * draft's user, except that nothing of theirs is taken over: their measurements (the draft's unsaved ones too) go
- * read-only, their key image list and report text are dropped (onUser(key, previous, {fromDraft: true})), and the status
- * line says so.
+ * {v: 2, users: {"<user key>": {parts: {name: part.draft()}, downloaded?}}}): one draft per study with each user's work
+ * under their own key ("" for work made before any name was known), the current user's entry holding every part that has
+ * dirt (none: their entry is removed; no entry left: saveDraft(uid, null)). A DV_DRAFT_TOO_LARGE or DV_DRAFT_QUOTA
+ * rejection is put on the status line and in lastError (kind "draft"); the work stays in memory. At init the current
+ * user's own entry (else the "" entry, and a v1 draft {v: 1, user?, parts} is read as its user's entry) goes to each
+ * part's restore; another user's entry is never restored, never saved under this user's name and never dropped. A name
+ * change writes the previous user's entry first, then their measurements (and those restored from their draft) go
+ * read-only. Nobody known at open: only the ""
+ * entry is restored; an earlier entry of the user named later is kept unless this session's own work replaces it (the
+ * status line says so).
  *
  * What this session stored counts as stored even when the study's metadata doesn't list it (a host source without
  * addObjects): each part remembers its last save, so the part is clean afterwards and the next save supersedes it.
@@ -207,35 +210,27 @@
 
   // The user is `key` from now on. When that is news, the read-only records hydrated as someone else's that are this
   // user's become editable (no change event, gsps kept), and their GSPS are known: before anything is planned.
-  // A different user than before (the name changed from the Save menu): the previous user's records go back to read-only
-  // first, so their work is never saved again under the new name.
-  // A user taken from a restored draft (its `user`, c.meFromDraft) and never confirmed by the identity: switching away from
-  // them is the draft's work meeting another user (the name changed between sessions). Their measurements go read-only
-  // as on any name change, and their key image list and report text are not taken over (onUser's {fromDraft}): nothing of
-  // theirs is saved under the new name. The status line says so.
+  // A different user than before (the name changed from the Save menu): the previous user's work is written to their own
+  // draft first (it stays theirs, under their key), then their records go back to read-only, so their work is never saved
+  // again under the new name.
   function becomeUser(c, key) {
-    if (!key) return;
-    if (key === c.me) {
-      c.meFromDraft = false;
-      return;
-    }
+    if (!key || key === c.me) return;
     const MS = measurementSave();
     const previous = c.me;
-    const fromDraft = !!(previous && c.meFromDraft);
-    c.meFromDraft = false;
-    // From a draft: its unsaved records (no owner yet) are the previous user's too.
-    if (c.me && MS && typeof MS.releaseOwn === "function") MS.releaseOwn(c.me, fromDraft ? c.draftRecordIds : undefined);
+    if (previous && canDraft(c) && !c.restoring) queueDraft(c, draftSnapshot(c));
+    // The records restored from the previous user's own draft are theirs too (records drawn in this session stay with
+    // whoever is at the keyboard).
+    const restoredIds = c.draft && c.draft.user === previous ? c.draftRecordIds : undefined;
+    if (c.me && MS && typeof MS.releaseOwn === "function") MS.releaseOwn(c.me, restoredIds);
     c.me = key;
     for (const p of parts.values()) {
       if (typeof p.onUser !== "function") continue;
       try {
-        p.onUser(key, previous, { fromDraft });
+        p.onUser(key, previous);
       } catch (error) {
         if (root.console) root.console.warn(`[save] the ${p.name} part could not take the new user:`, error);
       }
     }
-    if (fromDraft) c.draftDropped = true;
-    if (fromDraft) setStatus(`Unsaved work left here under the name "${previous}" is not saved as yours: its measurements are read-only`);
     if (!MS || typeof MS.claimOwn !== "function") return;
     for (const sop of MS.claimOwn(key)) c.knownSops.add(sop);
   }
@@ -588,21 +583,9 @@
         if (!KI.title()) KI.setTitle({ value: DEFAULT_KOS_TITLE });
       },
       // The user became known (or changed). Their own stored key images join the list, never another user's.
-      onUser(key, previous, opts) {
+      onUser(key, previous) {
         const KI = keyImagesApi();
         const metadata = currentMetadata();
-        if (previous && opts && opts.fromDraft) {
-          // Another user's draft: their list is not taken over; the new user's stored one comes in (now or at hydrate()).
-          stored = null;
-          knownSop = null;
-          priorBase = null;
-          draftPending = false;
-          KI.setItems([]);
-          KI.setStored({});
-          KI.setTitle({ value: DEFAULT_KOS_TITLE });
-          if (metadata) sync(metadata, key);
-          return;
-        }
         if (!metadata) return; // hydrate() reads them once the study is loaded
         if (previous) {
           // The previous user's list: replaced when unchanged, else kept (and saved under the new user).
@@ -836,19 +819,8 @@
       },
       // The user became known (or changed): their own stored report. Another user's report never fills the fields; an
       // unchanged one of the previous user is replaced, one with changes is kept (and saved under the new user).
-      onUser(key, previous, opts) {
+      onUser(key, previous) {
         const metadata = currentMetadata();
-        if (previous && opts && opts.fromDraft) {
-          // Another user's draft: their text is not taken over; the new user's stored report fills the fields.
-          stored = null;
-          knownSop = null;
-          priorBase = null;
-          draftPending = false;
-          view.fill(null);
-          if (metadata) sync(metadata, key);
-          refresh();
-          return;
-        }
         if (!metadata) return; // hydrate() reads it once the study is loaded
         if (previous) {
           const clean = !differs(fields(), baseline(metadata, previous));
@@ -870,8 +842,8 @@
       if (typeof part[fn] !== "function") throw new TypeError(`save part ${part.name} needs ${fn}()`);
     }
     parts.set(part.name, part);
-    // A draft that was another user's (left for the name now given) is not restored into a part registered later.
-    if (ctx && ctx.draft && !ctx.draftDropped && !ctx.restored.has(part.name) && ctx.draft.parts[part.name] !== undefined) restorePart(part);
+    // The restored draft (the current user's own) reaches a part registered later too.
+    if (ctx && ctx.draft && !ctx.restored.has(part.name) && ctx.draft.parts[part.name] !== undefined) restorePart(part);
     return part;
   }
 
@@ -905,14 +877,32 @@
     else setStatus(`Unsaved work could not be kept as a draft (${msg(error)}); save it to the study`);
   }
 
-  // Writes the draft now: every part with dirt, or null when none has any.
-  async function writeDraft() {
-    const c = ctx;
-    if (!canDraft(c)) return;
-    if (c.draftTimer) {
-      cancel(c.draftTimer);
-      c.draftTimer = null;
+  // The draft is one per study with every user's work under their own key (the identity key; "" for work made before any
+  // name was known): {v: 2, users: {"<key>": {parts, downloaded?}}}. A session reads and writes only its current user's
+  // entry, so another user's unsaved work is never restored here, never saved under this user's name and never dropped.
+  // A v1 draft ({v: 1, user?, parts, downloaded?}, one per study) reads as its user's entry ("" without a user).
+  function draftEntries(raw) {
+    const out = {};
+    if (!isObj(raw)) return out;
+    if (raw.v === 1 && isObj(raw.parts)) {
+      out[typeof raw.user === "string" ? raw.user.toLowerCase() : ""] = { parts: raw.parts, ...(raw.downloaded ? { downloaded: true } : {}) };
+    } else if (raw.v === 2 && isObj(raw.users)) {
+      for (const [key, e] of Object.entries(raw.users)) if (isObj(e) && isObj(e.parts)) out[key] = e;
     }
+    return out;
+  }
+
+  async function readDraftEntries(c) {
+    if (!c.sink || typeof c.sink.loadDraft !== "function") return {};
+    try {
+      return draftEntries(await c.sink.loadDraft(c.studyUid));
+    } catch (error) {
+      return {};
+    }
+  }
+
+  // The current user's draft as it stands now: {key, entry} (entry null when no part has dirt and nothing was downloaded).
+  function draftSnapshot(c) {
     const out = {};
     let any = false;
     for (const p of parts.values()) {
@@ -925,12 +915,48 @@
         if (root.console) root.console.warn(`[save] the ${p.name} draft could not be made:`, error);
       }
     }
+    return { key: c.me || "", entry: any || c.downloaded ? { parts: out, ...(c.downloaded ? { downloaded: true } : {}) } : null };
+  }
+
+  // Writes one snapshot into the study's draft: the entry of its user only (read again first, so what another tab or user
+  // wrote is kept). Work made before the name was known ("") becomes the user's once they are known. An earlier draft of
+  // this user that this session did not restore (the name was not known at open) is never cleared, and is replaced only by
+  // work of this session (the status line says so).
+  async function persistDraft(c, snap) {
+    const entries = await readDraftEntries(c);
+    if (c.untouched.has(snap.key)) {
+      if (!snap.entry) return;
+      c.untouched.delete(snap.key);
+      setStatus("An earlier unsaved draft under your name was replaced by this session's unsaved work");
+    }
+    if (snap.entry) entries[snap.key] = snap.entry;
+    else delete entries[snap.key];
+    if (c.draftKey === "" && snap.key !== "") delete entries[""];
+    c.draftKey = snap.key;
     try {
-      await c.sink.saveDraft(c.studyUid, any || c.downloaded ? { v: 1, ...(c.me ? { user: c.me } : {}), parts: out, ...(c.downloaded ? { downloaded: true } : {}) } : null);
+      await c.sink.saveDraft(c.studyUid, Object.keys(entries).length ? { v: 2, users: entries } : null);
       if (c.lastError && c.lastError.kind === "draft") c.lastError = null;
     } catch (error) {
-      draftProblem(c, error, !any);
+      draftProblem(c, error, !snap.entry);
     }
+  }
+
+  // Draft writes run one after another (each reads the stored draft before writing it).
+  function queueDraft(c, snap) {
+    c.draftChain = c.draftChain.then(() => persistDraft(c, snap)).catch((error) => {
+      if (root.console) root.console.warn("[save] the draft could not be written:", error);
+    });
+    return c.draftChain;
+  }
+
+  // Writes the current user's draft now: every part with dirt, or none (their entry removed) when no part has any.
+  function writeDraft(c = ctx) {
+    if (!canDraft(c)) return Promise.resolve();
+    if (c.draftTimer) {
+      cancel(c.draftTimer);
+      c.draftTimer = null;
+    }
+    return queueDraft(c, draftSnapshot(c));
   }
 
   function scheduleDraft() {
@@ -1008,35 +1034,28 @@
   }
 
   async function start(c) {
-    let draft = null;
-    if (c.sink && typeof c.sink.loadDraft === "function") {
-      try {
-        draft = await c.sink.loadDraft(c.studyUid);
-      } catch (error) {
-        draft = null;
-      }
-    }
+    const entries = await readDraftEntries(c);
     if (ctx !== c) return;
-    c.draft = isObj(draft) && draft.v === 1 && isObj(draft.parts) ? draft : null;
+    const me = await currentUserKey(c);
+    if (ctx !== c) return;
+    // The current user's own entry; else the work made before any name was known ("", and a v1 draft without a user),
+    // taken as theirs. Nobody known yet: only that "" entry. Every other user's entry stays as it is, unread.
+    const key = me && entries[me] ? me : entries[""] ? "" : null;
+    c.untouched = new Set(Object.keys(entries).filter((k) => k !== key));
+    c.draft = key === null ? null : { ...entries[key], user: key || me };
+    c.draftKey = key;
     c.downloaded = !!(c.draft && c.draft.downloaded);
     if (c.draft) {
+      const m = c.draft.parts.measurements;
+      c.draftRecordIds = isObj(m) && Array.isArray(m.records) ? m.records.filter(isObj).map((r) => String(r.id)) : [];
       c.restoring = true;
       try {
         for (const p of parts.values()) if (c.draft.parts[p.name] !== undefined) restorePart(p);
-        // The draft is its writer's work: theirs until the identity says who is here now (a draft without `user`, from
-        // before drafts recorded it, is taken as the current user's).
-        const owner = typeof c.draft.user === "string" ? c.draft.user.toLowerCase() : "";
-        if (owner) {
-          const m = c.draft.parts.measurements;
-          c.draftRecordIds = isObj(m) && Array.isArray(m.records) ? m.records.filter(isObj).map((r) => String(r.id)) : [];
-          becomeUser(c, owner);
-          c.meFromDraft = true;
-        }
       } finally {
         c.restoring = false;
       }
     }
-    becomeUser(c, await currentUserKey(c));
+    becomeUser(c, me);
     const metadata = await whenLoaded(c);
     if (ctx !== c || !metadata) return;
     c.started = true;
@@ -1151,23 +1170,8 @@
 
   async function finishDraft(c) {
     if (ctx !== c || !canDraft(c)) return; // closed meanwhile: the closed study's draft stays
-    // Downloaded objects are not in the study's folder: the draft stays (flagged) until they are.
-    if (c.downloaded) return writeDraft();
-    let left = false;
-    for (const p of parts.values()) {
-      const d = dirtyOf(p);
-      if (d.savable || d.unsavable) left = true;
-    }
-    if (left) return writeDraft();
-    if (c.draftTimer) {
-      cancel(c.draftTimer);
-      c.draftTimer = null;
-    }
-    try {
-      await c.sink.saveDraft(c.studyUid, null);
-    } catch (error) {
-      draftProblem(c, error, true);
-    }
+    // What is left (downloaded objects are not in the study's folder: flagged until they are), or the user's entry cleared.
+    await writeDraft(c);
   }
 
   async function runSave(c, only) {
@@ -1646,12 +1650,14 @@
       setStatus: typeof status === "function" ? status : defaultSetStatus,
       debounceMs: Number.isFinite(d.debounceMs) ? d.debounceMs : DEBOUNCE_MS,
       me: "",
-      meFromDraft: false,
-      draftRecordIds: [],
       regStored: new Map(), // "<user>\n<set>" -> the REG this session stored last
       knownSops: new Set(),
       restored: new Set(),
-      draft: null,
+      draft: null, // the restored draft entry: {user, parts, downloaded?}
+      draftRecordIds: [], // the measurement ids the restored draft brought back
+      draftKey: null, // the draft entry this session restored or last wrote ("": before any name was known)
+      untouched: new Set(), // other draft entries at open, never restored here
+      draftChain: Promise.resolve(),
       draftTimer: null,
       restoring: false,
       started: false,
