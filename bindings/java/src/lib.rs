@@ -65,6 +65,7 @@ use dcmnorm::dicom_io::{
 const EXCEPTION_CLASS: &str = "com/pohcee/dcmnorm/DcmnormException";
 
 mod dataset;
+mod frames;
 use dataset::throw_api_error;
 use dcmnorm::dicom_io::{
     catch_api_panic, transcode_source_to_path, ApiError, ApiErrorKind, DicomSource,

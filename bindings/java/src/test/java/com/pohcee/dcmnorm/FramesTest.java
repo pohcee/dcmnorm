@@ -1,0 +1,277 @@
+package com.pohcee.dcmnorm;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+
+import com.pohcee.dcmnorm.internal.Json;
+
+/**
+ * Tests of the frame APIs (indexFrames, decodeFrame, FrameDecoder, frameDecoderSupport,
+ * singleFrameObject) against {@code test/frames/expected.json} - the wasm build's index and
+ * decoded bytes for the same fixtures, which {@code bindings/wasm/test/frames-parity.mjs} keeps
+ * equal to the Node binding's - and of writeSpatialRegistration / readSpatialRegistration. Plain
+ * {@code main()} like the other test classes here; {@link Smoke} runs it, and it runs alone with
+ * the same classpath and {@code -Djava.library.path}: {@code java ... com.pohcee.dcmnorm.FramesTest
+ * <test/files>}.
+ */
+public final class FramesTest {
+    private static Path fixtures;
+
+    private static void check(boolean condition, String message) {
+        if (!condition) {
+            throw new AssertionError(message);
+        }
+    }
+
+    private static void checkEquals(Object expected, Object actual, String message) {
+        if (expected == null ? actual != null : !expected.equals(actual)) {
+            throw new AssertionError(message + ": expected <" + expected + "> but was <" + actual + ">");
+        }
+    }
+
+    private interface Call {
+        void run() throws Exception;
+    }
+
+    private static FrameException expectCode(String code, Call call) throws Exception {
+        try {
+            call.run();
+        } catch (FrameException error) {
+            checkEquals(code, error.getCode(), "FrameException code (" + error.getMessage() + ")");
+            return error;
+        }
+        throw new AssertionError("expected FrameException " + code);
+    }
+
+    private static String sha256(byte[] data) throws Exception {
+        StringBuilder hex = new StringBuilder();
+        for (byte b : MessageDigest.getInstance("SHA-256").digest(data)) {
+            hex.append(String.format("%02x", b));
+        }
+        return hex.toString();
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (args.length < 1) {
+            System.err.println("usage: FramesTest <fixtures-dir>");
+            System.exit(2);
+        }
+        run(Path.of(args[0]));
+    }
+
+    static void run(Path fixturesDir) throws Exception {
+        fixtures = fixturesDir;
+        testExpectedFiles();
+        testOptionsAndValues();
+        testErrors();
+        testSingleFrameObject();
+        testSpatialRegistration();
+        System.out.println("frame and registration tests passed");
+    }
+
+    private static Path fixture(String name) {
+        return fixtures.resolve(name);
+    }
+
+    /** The index in expected.json's shape (numbers as doubles, as Json.parse gives them). */
+    private static void checkIndex(Map<String, Object> want, FrameIndex index, String name) throws Exception {
+        checkEquals(want.get("method"), index.getMethod(), name + ": method");
+        checkEquals(want.get("complete"), index.isComplete(), name + ": complete");
+        checkEquals(Json.asInt(want.get("fragments")), index.getFragments(), name + ": fragments");
+        checkEquals(want.get("unsupported"), index.getUnsupported(), name + ": unsupported");
+        checkEquals(Json.asLong(want.get("pixelDataOffset")), index.getPixelDataOffset(), name + ": pixelDataOffset");
+        checkEquals(Json.asLong(want.get("valueOffset")), index.getValueOffset(), name + ": valueOffset");
+        checkEquals(Json.asLong(want.get("valueLength")), index.getValueLength(), name + ": valueLength");
+        if (want.get("pixel") == null) {
+            check(index.getPixel() == null, name + ": no pixel facts");
+        } else {
+            checkEquals(new PixelFacts(Json.asMap(want.get("pixel"))), index.getPixel(), name + ": pixel");
+        }
+        if (want.get("spans") == null) {
+            check(index.getSpans() == null, name + ": no spans");
+        } else {
+            List<Object> spans = Json.asList(want.get("spans"));
+            long[] expected = new long[spans.size()];
+            for (int i = 0; i < expected.length; i++) {
+                expected[i] = Json.asLong(spans.get(i));
+            }
+            check(Arrays.equals(expected, index.getSpans()), name + ": spans");
+        }
+    }
+
+    private static void testExpectedFiles() throws Exception {
+        Map<String, Object> expected = Json.asMap(Json.parse(
+            Files.readString(fixtures.getParent().resolve("frames").resolve("expected.json"))));
+        List<Object> files = Json.asList(expected.get("files"));
+        check(files.size() >= 10, "expected.json lists the fixtures");
+        for (Object item : files) {
+            Map<String, Object> entry = Json.asMap(item);
+            String name = Json.asString(entry.get("file"));
+            byte[] data = Files.readAllBytes(fixture(name));
+            FrameIndex index = Dcmnorm.indexFrames(fixture(name));
+            checkIndex(entry, index, name);
+            checkIndex(entry, Dcmnorm.indexFrames(data), name + " (bytes)");
+            checkEquals(1, index.getVersion(), name + ": version");
+            checkEquals(Json.asString(entry.get("headerSha256")), sha256(index.getHeader()), name + ": header");
+            String decoderName = Json.asString(entry.get("decoder"));
+            if (entry.get("frames") == null) {
+                checkEquals(decoderName, "unsupported:" + Dcmnorm.frameDecoderSupport(index.getPixel()), name);
+                expectCode(decoderName, () -> new FrameDecoder(index.getPixel()).close());
+                expectCode(decoderName, () -> Dcmnorm.decodeFrame(fixture(name), 0));
+                continue;
+            }
+            check(Dcmnorm.frameDecoderSupport(index.getPixel()) == null, name + ": supported");
+            try (FrameDecoder decoder = new FrameDecoder(index.getPixel())) {
+                checkEquals(decoderName, decoder.getSampleFormat(), name + ": sampleFormat");
+                checkEquals(index.getPixel().getColumns(), decoder.getWidth(), name + ": width");
+                checkEquals(decoder.getWidth() * decoder.getHeight() * ("rgba8".equals(decoderName) ? 4 : 2),
+                    decoder.getFrameBytes(), name + ": frameBytes");
+                for (Object frameItem : Json.asList(entry.get("frames"))) {
+                    Map<String, Object> want = Json.asMap(frameItem);
+                    int frame = Json.asInt(want.get("frame"));
+                    String hash = Json.asString(want.get("sha256"));
+                    int offset = (int) index.getSpanOffset(frame);
+                    byte[] span = Arrays.copyOfRange(data, offset, offset + (int) index.getSpanLength(frame));
+                    checkEquals(hash, sha256(decoder.decode(span)), name + ": decode " + frame);
+                    byte[] out = new byte[decoder.getFrameBytes()];
+                    decoder.decodeInto(span, out);
+                    checkEquals(hash, sha256(out), name + ": decodeInto " + frame);
+                    DecodedFrame fromPath = Dcmnorm.decodeFrame(fixture(name), frame, index);
+                    checkEquals(hash, sha256(fromPath.getData()), name + ": decodeFrame(path) " + frame);
+                    checkEquals(decoderName, fromPath.getSampleFormat(), name + ": decodeFrame format");
+                    DecodedFrame fromBytes = Dcmnorm.decodeFrame(data, frame, null);
+                    checkEquals(hash, sha256(fromBytes.getData()), name + ": decodeFrame(bytes) " + frame);
+                }
+            }
+        }
+    }
+
+    private static void testOptionsAndValues() throws Exception {
+        FrameIndex bot = Dcmnorm.indexFrames(fixture("ct.dcm"));
+        FrameIndex scan = Dcmnorm.indexFrames(fixture("ct.dcm"), new IndexFramesOptions().useOffsetTables(false).window(4096));
+        checkEquals("bot", bot.getMethod(), "ct method");
+        checkEquals("scan", scan.getMethod(), "ct scan method");
+        check(Arrays.equals(bot.getSpans(), scan.getSpans()), "scan finds the BOT's spans");
+        expectCode("DV_FRAME_ARGUMENT", () -> Dcmnorm.indexFrames(fixture("ct.dcm"), new IndexFramesOptions().window(0)));
+        checkEquals(-1000.0, bot.getValues().getIntercept()[0], "ct intercept");
+        FrameIndex us2 = Dcmnorm.indexFrames(fixture("us2.dcm"));
+        checkEquals(227, us2.getFrameCount(), "us2 frames");
+        checkEquals(227, us2.getValues().getSlope().length, "us2 slopes");
+        check(Dcmnorm.indexFrames(fixture("sc_jpeg_baseline.dcm")).getValues() == null, "colour has no values");
+        FrameIndex sr = Dcmnorm.indexFrames(fixture("sr.dcm"));
+        check(sr.getPixel() == null && sr.getSpans() == null && sr.getPixelDataOffset() == -1, "sr has no pixels");
+        checkEquals("no_pixel_data", sr.getUnsupported(), "sr unsupported");
+        expectCode("unsupported:no_pixel_data", () -> Dcmnorm.decodeFrame(fixture("sr.dcm"), 0));
+        // A window absent from the file is NaN.
+        FrameIndex mr = Dcmnorm.indexFrames(fixture("mr_small.dcm"));
+        check(mr.getValues().getWindowCenter().length == 1, "mr_small window entries");
+        PixelFacts facts = PixelFacts.fromJson(us2.getPixel().toJson());
+        checkEquals(us2.getPixel(), facts, "PixelFacts JSON round trip");
+    }
+
+    private static void testErrors() throws Exception {
+        FrameException invalid = expectCode("DV_FRAMES_INVALID", () -> Dcmnorm.indexFrames(fixture("notdicom.txt")));
+        checkEquals(DcmnormException.Kind.INVALID_DICOM, invalid.getKind(), "kind");
+        expectCode("DV_FRAMES_INVALID", () -> Dcmnorm.indexFrames(fixture("deflated.dcm")));
+        expectCode("DV_FRAMES_IMPOSSIBLE", () -> Dcmnorm.indexFrames(fixture("nested_private_sq.dcm")));
+        expectCode("DV_FRAMES_IO", () -> Dcmnorm.indexFrames(fixture("does-not-exist.dcm")));
+        expectCode("DV_FRAME_ARGUMENT", () -> Dcmnorm.decodeFrame(fixture("us2.dcm"), 227));
+        expectCode("DV_FRAME_ARGUMENT", () -> Dcmnorm.decodeFrame(fixture("us2.dcm"), -1));
+
+        FrameIndex index = Dcmnorm.indexFrames(fixture("sc_jpeg_baseline.dcm"));
+        byte[] data = Files.readAllBytes(fixture("sc_jpeg_baseline.dcm"));
+        int offset = (int) index.getSpanOffset(0);
+        byte[] span = Arrays.copyOfRange(data, offset, offset + (int) index.getSpanLength(0));
+        try (FrameDecoder decoder = new FrameDecoder(index.getPixel())) {
+            expectCode("output_size", () -> decoder.decodeInto(span, new byte[decoder.getFrameBytes() - 1]));
+            expectCode("bad_span", () -> decoder.decode("not a fragment item".getBytes("US-ASCII")));
+            byte[] broken = span.clone();
+            Arrays.fill(broken, 10, broken.length, (byte) 0x55);
+            expectCode("codec", () -> decoder.decode(broken));
+            decoder.close();
+            try {
+                decoder.decode(span);
+                throw new AssertionError("a closed decoder must refuse");
+            } catch (IllegalStateException expected) {
+                // closed
+            }
+        }
+        String json = index.getPixel().toJson().replace("1.2.840.10008.1.2.4.50", "1.2.3.4");
+        PixelFacts other = PixelFacts.fromJson(json);
+        expectCode("unsupported:transfer_syntax", () -> new FrameDecoder(other));
+        checkEquals("transfer_syntax", Dcmnorm.frameDecoderSupport(other), "support reason");
+        expectCode("DV_FRAME_ARGUMENT", () -> Dcmnorm.frameDecoderSupport(PixelFacts.fromJson(
+            index.getPixel().toJson().replace("\"rows\":100", "\"rows\":70000"))));
+    }
+
+    private static void testSingleFrameObject() throws Exception {
+        FrameIndex index = Dcmnorm.indexFrames(fixture("us2.dcm"));
+        byte[] data = Files.readAllBytes(fixture("us2.dcm"));
+        int offset = (int) index.getSpanOffset(100);
+        byte[] span = Arrays.copyOfRange(data, offset, offset + (int) index.getSpanLength(100));
+        byte[] single = Dcmnorm.singleFrameObject(index.getHeader(), 100, span, index.getPixel());
+        checkEquals(1L, Dcmnorm.indexFrames(single).getPixel().getNumberOfFrames(), "one frame");
+        byte[] alone = Dcmnorm.decodeFrame(single, 0, null).getData();
+        byte[] inPlace = Dcmnorm.decodeFrame(fixture("us2.dcm"), 100, index).getData();
+        check(Arrays.equals(alone, inPlace), "the single-frame object decodes to the same frame");
+        expectCode("bad_span", () -> Dcmnorm.singleFrameObject("junk".getBytes("US-ASCII"), 0, span, index.getPixel()));
+    }
+
+    private static String registrationSpec(String movingFrameOfReference, String uids) {
+        double c = Math.cos(0.1);
+        double s = Math.sin(0.1);
+        return "{\"matrix\":[" + c + "," + (-s) + ",0,12.5," + s + "," + c + ",0,-3.25,0,0,1,7,0,0,0,1],"
+            + "\"registrationType\":\"manual\"," + uids
+            + "\"fixed\":{\"frameOfReferenceUid\":\"2.25.111111111111111111111111111111111111\","
+            + "\"studyInstanceUid\":\"2.25.3001\",\"seriesInstanceUid\":\"2.25.5001\","
+            + "\"instances\":[{\"sopClassUid\":\"1.2.840.10008.5.1.4.1.1.2\",\"sopInstanceUid\":\"2.25.5001001\"}]},"
+            + "\"moving\":{\"frameOfReferenceUid\":\"" + movingFrameOfReference + "\","
+            + "\"studyInstanceUid\":\"2.25.3001\",\"seriesInstanceUid\":\"2.25.6001\","
+            + "\"instances\":[{\"sopClassUid\":\"1.2.840.10008.5.1.4.1.1.2\",\"sopInstanceUid\":\"2.25.6001001\"}]},"
+            + "\"patient\":{\"patientName\":\"SYNTHETIC^PATIENT\",\"patientId\":\"SYN-REG-JAVA\"}}";
+    }
+
+    private static void testSpatialRegistration() throws Exception {
+        String moving = "2.25.222222222222222222222222222222222222";
+        WrittenSpatialRegistration written = Dcmnorm.writeSpatialRegistration(registrationSpec(moving, ""));
+        check(written.getSopInstanceUid().startsWith("2.25."), "generated SOP Instance UID");
+        check(written.getData() != null && written.getData().length > 132, "the Part 10 bytes");
+        checkEquals("DICM", new String(written.getData(), 128, 4, "US-ASCII"), "DICM prefix");
+        Map<String, Object> dataset = Json.asMap(Json.parse(written.getDataset()));
+        checkEquals("1.2.840.10008.5.1.4.1.1.66.1",
+            Json.asList(Json.asMap(dataset.get("00080016")).get("Value")).get(0), "SOP Class");
+        Map<String, Object> reg = Json.asMap(Json.parse(written.getJson()));
+        List<Object> items = Json.asList(reg.get("registrations"));
+        checkEquals(2, items.size(), "two registration items");
+        checkEquals(moving, Json.asMap(items.get(1)).get("frameOfReferenceUid"), "moving frame");
+
+        Path dir = Files.createTempDirectory("dcmnorm-java-reg-");
+        Path out = dir.resolve("reg.dcm");
+        WrittenSpatialRegistration toFile = Dcmnorm.writeSpatialRegistration(
+            registrationSpec(moving, "\"sopInstanceUid\":\"2.25.7001\",\"seriesInstanceUid\":\"2.25.7002\","),
+            out.toString());
+        check(toFile.getData() == null, "no bytes when written to a file");
+        checkEquals("2.25.7001", toFile.getSopInstanceUid(), "given SOP Instance UID");
+        Map<String, Object> read = Json.asMap(Json.parse(Dcmnorm.readSpatialRegistration(out.toString())));
+        checkEquals("2.25.7001", read.get("sopInstanceUid"), "read back");
+        Files.delete(out);
+        Files.delete(dir);
+
+        try {
+            Dcmnorm.writeSpatialRegistration(registrationSpec("2.25.111111111111111111111111111111111111", ""));
+            throw new AssertionError("same Frame of Reference must be refused");
+        } catch (DcmnormException error) {
+            check(error.getMessage().contains("already registered"), error.getMessage());
+        }
+        try {
+            Dcmnorm.readSpatialRegistration(fixture("mr.dcm").toString());
+            throw new AssertionError("a CT/MR image is not a registration");
+        } catch (DcmnormException expected) {
+            // refused
+        }
+    }
+}

@@ -316,6 +316,73 @@ round-tripping to the server per interaction. Mirrors the CLI's `--output-type t
   getters carry no meaning for `contentKind: "framestack"` - only `"volume"` makes a real
   spatial claim.
 
+### Frames: index and decode single frames
+
+Where every frame of a file is, and one frame decoded without reading the rest of the file: the
+index and decoder of the Node, Python and WebAssembly bindings (same spans, same decoded bytes,
+same error codes; `FramesTest` checks them against `test/frames/expected.json`, the wasm build's
+result).
+
+```java
+FrameIndex index = Dcmnorm.indexFrames(Path.of("cine.dcm"));
+DecodedFrame frame = Dcmnorm.decodeFrame(Path.of("cine.dcm"), 100, index);
+ShortBuffer samples = ByteBuffer.wrap(frame.getData()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer(); // "uint16"
+```
+
+- `indexFrames(Path | String | byte[] [, IndexFramesOptions]) -> FrameIndex` - reads the header
+  and, for encapsulated Pixel Data, the Extended / Basic Offset Table when it validates, else
+  windows (`IndexFramesOptions.window`, default 4 MiB) of the fragment item headers: a file's
+  pixel data is never read. `useOffsetTables(false)` always scans (the recovery path when a span
+  from an offset table turned out wrong). `FrameIndex`: `getPixel()` (`PixelFacts`, or null
+  without Pixel Data), `getPixelDataOffset()` (-1 without), `getValueOffset()`,
+  `getValueLength()`, `isComplete()`, `getMethod()` (`"native"`, `"eot"`, `"bot"`, `"scan"` or
+  null), `getSpans()` (`[offset0, length0, ...]`, absolute file offsets, or null), with
+  `getFrameCount()`, `getSpanOffset(i)` and `getSpanLength(i)`, `getFragments()`,
+  `getUnsupported()` (why there are no spans: `"bitpacked"`, `"byteswapped"`,
+  `"fragments_ambiguous"`, `"no_pixel_data"`), `getValues()` (grey only: per-frame slope,
+  intercept, window center and width, NaN = absent, and invert) and `getHeader()` (the bytes
+  before Pixel Data).
+- `decodeFrame(Path | byte[], int frame[, FrameIndex]) -> DecodedFrame` - the frame (0-based) as
+  stored samples (`"uint16"` / `"int16"` grey, little-endian, masked to BitsStored and
+  sign-extended; no rescale or window applied) or `"rgba8"`: `getWidth()`, `getHeight()`,
+  `getSampleFormat()`, `getData()`. Reads only that frame's span of a file. Pass the index to
+  decode many frames without re-indexing; without it, a `bad_span` from offset-table spans
+  re-indexes by scanning once.
+- `new FrameDecoder(PixelFacts)` - `getSampleFormat()`, `getFrameBytes()`, `decode(span)` and
+  `decodeInto(span, out)`, `span` being the bytes of one index span. Keeps its scratch buffer
+  between frames; holds native memory, so close it (try-with-resources), like
+  `DicomVolumeHandle`.
+- `frameDecoderSupport(PixelFacts) -> String` - null when `FrameDecoder` handles the layout, else
+  why not (`"bits_allocated"`, `"samples_per_pixel"`, `"photometric"`, `"transfer_syntax"`).
+- `singleFrameObject(header, frameIndex, span, PixelFacts) -> byte[]` - one frame as its own
+  1-frame Part 10 object (the header with only that frame's per-frame item, NumberOfFrames 1),
+  for `renderFrame` and the other whole-object calls.
+- `PixelFacts.toJson()` / `PixelFacts.fromJson(json)` - the facts in the other bindings' JSON
+  shape (`transferSyntaxUid`, `rows`, `columns`, ...).
+
+Failures throw `FrameException` (a `DcmnormException`) whose `getCode()` is one of
+`DV_FRAMES_IMPOSSIBLE` (a NumberOfFrames the Pixel Data can't hold), `DV_FRAMES_IO` (reading the
+file failed), `DV_FRAMES_INVALID` (not a readable Part 10 file, or a deflated one),
+`DV_FRAME_ARGUMENT` (a bad option or frame number), `unsupported:<reason>` (a layout the decoder
+leaves to `renderFrame`, e.g. 32-bit RT Dose, or `unsupported:codestream_mismatch`), `bad_span`
+(not one frame's bytes), `output_size` (`decodeInto`'s `out` has the wrong length) and `codec`
+(the codec failed).
+
+### Spatial Registration
+
+- `writeSpatialRegistration(String specJson[, String outputPath]) -> WrittenSpatialRegistration`
+  - builds a DICOM Spatial Registration instance (PS3.3 A.39) from the Node binding's
+  `writeSpatialRegistration` spec (`matrix` moving -> fixed, row-major; `fixed` / `moving` with
+  `frameOfReferenceUid`, `studyInstanceUid`, `seriesInstanceUid`, `instances`; optional
+  `copyPatientStudyFrom`, `patient`, `study`, UIDs and descriptive attributes - see the method's
+  Javadoc). The REG goes in the fixed study. Writes `outputPath`, or returns the Part 10 bytes
+  as `getData()`. The result also has `getJson()` (`readSpatialRegistration`'s form),
+  `getDataset()` (standard DICOM JSON, hex keys), `getSopInstanceUid()` and
+  `getSeriesInstanceUid()`. A spec that would not make a conformant object throws.
+- `readSpatialRegistration(String filePath) -> String` - a Spatial Registration object's JSON
+  form: its Frame of Reference, one entry per Registration Sequence item with the composed
+  matrix, type and referenced images, and `warnings`.
+
 ### DIMSE (network)
 
 Every `*Scu` method accepts an `Options` object with `callingAeTitle` (default `"DCMNORM"`),

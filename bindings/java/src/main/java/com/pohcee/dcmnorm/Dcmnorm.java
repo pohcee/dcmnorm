@@ -659,6 +659,196 @@ public final class Dcmnorm {
     }
 
     // -----------------------------------------------------------------------------------------
+    // Frames: indexFrames / decodeFrame / FrameDecoder / frameDecoderSupport / singleFrameObject -
+    // the index and decoder of the Node, Python and WebAssembly bindings (FrameException codes)
+    // -----------------------------------------------------------------------------------------
+
+    /** {@link #indexFrames(Path, IndexFramesOptions)} with the default options. */
+    public static FrameIndex indexFrames(Path file) throws FrameException {
+        return indexFrames(file, new IndexFramesOptions());
+    }
+
+    /**
+     * Where every frame of a Part 10 file is, reading only its header and, for encapsulated Pixel
+     * Data, the Extended / Basic Offset Table when it validates, else bounded windows of the
+     * fragment item headers: the pixel data is never read.
+     *
+     * @throws FrameException {@code DV_FRAMES_IMPOSSIBLE}, {@code DV_FRAMES_IO}, {@code
+     *     DV_FRAMES_INVALID} or {@code DV_FRAME_ARGUMENT}
+     */
+    public static FrameIndex indexFrames(Path file, IndexFramesOptions options) throws FrameException {
+        return nativeIndexFrames(file.toString(), null, options.toJson());
+    }
+
+    /** {@link #indexFrames(Path)} for a path string. */
+    public static FrameIndex indexFrames(String filePath) throws FrameException {
+        return indexFrames(Path.of(filePath));
+    }
+
+    /** {@link #indexFrames(Path)} over a Part 10 object in memory. */
+    public static FrameIndex indexFrames(byte[] data) throws FrameException {
+        return indexFrames(data, new IndexFramesOptions());
+    }
+
+    /** {@link #indexFrames(Path, IndexFramesOptions)} over a Part 10 object in memory. */
+    public static FrameIndex indexFrames(byte[] data, IndexFramesOptions options) throws FrameException {
+        return nativeIndexFrames(null, Objects.requireNonNull(data, "data"), options.toJson());
+    }
+
+    /** {@link #decodeFrame(Path, int, FrameIndex)}, indexing the file first. */
+    public static DecodedFrame decodeFrame(Path file, int frame) throws FrameException {
+        return decodeFrame(file, frame, null);
+    }
+
+    /**
+     * Frame {@code frame} (0-based) of a file decoded to stored samples or RGBA8 (see {@link
+     * DecodedFrame}), reading only that frame's span. Pass {@code index} ({@link
+     * #indexFrames(Path)} of the same file) to decode many frames without re-indexing; with
+     * {@code null}, the file is indexed first and a {@code bad_span} from offset-table spans
+     * re-indexes by scanning once.
+     *
+     * @throws FrameException {@code unsupported:<reason>} for a layout the decoder leaves to
+     *     {@link #renderFrame}, {@code DV_FRAME_ARGUMENT} for a frame out of range, and the
+     *     codes of {@link #indexFrames(Path)} and {@link FrameDecoder#decode}
+     */
+    public static DecodedFrame decodeFrame(Path file, int frame, FrameIndex index) throws FrameException {
+        Objects.requireNonNull(file, "file");
+        return decodeFrame(file, null, frame, index);
+    }
+
+    /** {@link #decodeFrame(Path, int, FrameIndex)} over a Part 10 object in memory. */
+    public static DecodedFrame decodeFrame(byte[] data, int frame, FrameIndex index) throws FrameException {
+        return decodeFrame(null, Objects.requireNonNull(data, "data"), frame, index);
+    }
+
+    private static DecodedFrame decodeFrame(Path file, byte[] data, int frame, FrameIndex given)
+        throws FrameException {
+        String path = file == null ? null : file.toString();
+        FrameIndex index = given != null ? given : nativeIndexFrames(path, data, "");
+        try {
+            return decodeFrameWith(file, data, frame, index);
+        } catch (FrameException error) {
+            boolean fromTable = "eot".equals(index.getMethod()) || "bot".equals(index.getMethod());
+            if (given != null || !fromTable || !"bad_span".equals(error.getCode())) {
+                throw error;
+            }
+            FrameIndex scanned = nativeIndexFrames(path, data, new IndexFramesOptions().useOffsetTables(false).toJson());
+            return decodeFrameWith(file, data, frame, scanned);
+        }
+    }
+
+    private static DecodedFrame decodeFrameWith(Path file, byte[] data, int frame, FrameIndex index)
+        throws FrameException {
+        if (index.getPixel() == null || index.getSpans() == null) {
+            String reason = index.getUnsupported() == null ? "no_pixel_data" : index.getUnsupported();
+            throw new FrameException("unsupported: " + reason, "unsupported:" + reason);
+        }
+        if (frame < 0 || frame >= index.getFrameCount()) {
+            throw new FrameException("frame " + frame + " is out of range (the source has " + index.getFrameCount()
+                + ")", "DV_FRAME_ARGUMENT");
+        }
+        long offset = index.getSpanOffset(frame);
+        long length = index.getSpanLength(frame);
+        try (FrameDecoder decoder = new FrameDecoder(index.getPixel())) {
+            byte[] span = readSpan(file, data, offset, length);
+            return new DecodedFrame(decoder.getWidth(), decoder.getHeight(), decoder.getSampleFormat(),
+                decoder.decode(span));
+        }
+    }
+
+    private static byte[] readSpan(Path file, byte[] data, long offset, long length) throws FrameException {
+        String past = "bad frame span: " + offset + "+" + length + " is past the end of the source";
+        if (data != null) {
+            if (offset < 0 || length < 0 || offset + length > data.length) {
+                throw new FrameException(past, "bad_span");
+            }
+            return java.util.Arrays.copyOfRange(data, (int) offset, (int) (offset + length));
+        }
+        try (java.nio.channels.FileChannel channel = java.nio.channels.FileChannel.open(file)) {
+            if (offset + length > channel.size() || length > Integer.MAX_VALUE) {
+                throw new FrameException(past, "bad_span");
+            }
+            java.nio.ByteBuffer buffer = java.nio.ByteBuffer.allocate((int) length);
+            while (buffer.hasRemaining()) {
+                if (channel.read(buffer, offset + buffer.position()) < 0) {
+                    throw new FrameException(past, "bad_span");
+                }
+            }
+            return buffer.array();
+        } catch (java.io.IOException error) {
+            throw new FrameException(file + ": " + error.getMessage(), "DV_FRAMES_IO");
+        }
+    }
+
+    /**
+     * {@code null} when {@link FrameDecoder} handles frames with these facts, else why not
+     * ({@code "bits_allocated"}, {@code "samples_per_pixel"}, {@code "photometric"}, {@code
+     * "transfer_syntax"}). A J2K / HTJ2K codestream that disagrees with the facts is only found by
+     * decoding ({@code unsupported:codestream_mismatch}).
+     */
+    public static String frameDecoderSupport(PixelFacts pixel) throws FrameException {
+        return nativeFrameDecoderSupport(Objects.requireNonNull(pixel, "pixel").toJson());
+    }
+
+    /**
+     * One frame as its own 1-frame Part 10 object: {@code header} ({@link FrameIndex#getHeader()})
+     * with only the per-frame group item {@code frameIndex}, NumberOfFrames 1 and {@code span}
+     * as its Pixel Data, for {@link #renderFrame} and the other whole-object calls.
+     *
+     * @throws FrameException {@code bad_span} for a header that doesn't parse or has no
+     *     per-frame item for that frame
+     */
+    public static byte[] singleFrameObject(byte[] header, int frameIndex, byte[] span, PixelFacts pixel)
+        throws FrameException {
+        return nativeSingleFrameObject(Objects.requireNonNull(header, "header"), frameIndex,
+            Objects.requireNonNull(span, "span"), Objects.requireNonNull(pixel, "pixel").toJson());
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Spatial Registration: readSpatialRegistration / writeSpatialRegistration
+    // -----------------------------------------------------------------------------------------
+
+    /**
+     * Reads a DICOM Spatial Registration object (1.2.840.10008.5.1.4.1.1.66.1; for a Deformable
+     * one, .66.3, only its pre/post-deformation matrices) as JSON: the REG's own Frame of
+     * Reference, one entry per Registration Sequence item with its Frame of Reference, the
+     * composed item -&gt; REG matrix (row-major), its type and referenced images, and {@code
+     * warnings}. Throws for anything that is not a registration.
+     */
+    public static String readSpatialRegistration(String filePath) throws DcmnormException {
+        return nativeReadSpatialRegistration(Objects.requireNonNull(filePath, "filePath"));
+    }
+
+    /** {@link #writeSpatialRegistration(String, String)} returning the bytes ({@link
+     * WrittenSpatialRegistration#getData()}). */
+    public static WrittenSpatialRegistration writeSpatialRegistration(String specJson) throws DcmnormException {
+        return writeSpatialRegistration(specJson, null);
+    }
+
+    /**
+     * Builds a DICOM Spatial Registration instance from {@code specJson} - the Node binding's
+     * {@code writeSpatialRegistration} spec - and writes it to {@code outputPath}, or returns its
+     * bytes when {@code outputPath} is {@code null}. The REG goes in the FIXED study and Frame of
+     * Reference: item 1 maps the fixed frame with the identity, item 2 the moving frame with
+     * {@code matrix} (moving -&gt; fixed, row-major).
+     *
+     * <p>spec: {@code {matrix: [16 numbers], matrixType?: "RIGID" (default) | "RIGID_SCALE" |
+     * "AFFINE", registrationType?: "auto" | "manual" | "identity", fixed: {frameOfReferenceUid,
+     * studyInstanceUid, seriesInstanceUid, instances?: [{sopClassUid, sopInstanceUid}]}, moving:
+     * {...same}, copyPatientStudyFrom?: path to one fixed-study DICOM file, patient?:
+     * {patientName, patientId, patientBirthDate, patientSex}, study?: {studyDate, studyTime,
+     * accessionNumber, referringPhysicianName, studyId, studyDescription}, sopInstanceUid?,
+     * seriesInstanceUid?, seriesNumber?, seriesDescription?, instanceNumber?, contentLabel?,
+     * contentDescription?, contentCreatorName?, manufacturer?, comment?}}. Throws for a spec that
+     * would not make a conformant object (missing UIDs, a non-rigid RIGID matrix, fixed and
+     * moving in one Frame of Reference, ...).
+     */
+    public static WrittenSpatialRegistration writeSpatialRegistration(String specJson, String outputPath)
+        throws DcmnormException {
+        return nativeWriteSpatialRegistration(Objects.requireNonNull(specJson, "specJson"), outputPath);
+    }
+
+    // -----------------------------------------------------------------------------------------
     // Native method declarations - implemented in bindings/java/src/lib.rs. Package-private
     // (rather than private) so DicomVolumeHandle can call the volume-handle natives directly.
     // -----------------------------------------------------------------------------------------
@@ -754,4 +944,29 @@ public final class Dcmnorm {
 
     private static native TextureExportResult nativeExportFrameStackTexture(String sourcesJson, String optionsJson)
         throws DcmnormException;
+
+    static native FrameIndex nativeIndexFrames(String filePath, byte[] data, String optionsJson)
+        throws FrameException;
+
+    static native String nativeFrameDecoderSupport(String factsJson) throws FrameException;
+
+    static native long nativeFrameDecoderNew(String factsJson) throws FrameException;
+
+    static native void nativeFrameDecoderFree(long handle);
+
+    static native String nativeFrameDecoderSampleFormat(long handle);
+
+    static native int nativeFrameDecoderFrameBytes(long handle);
+
+    static native byte[] nativeFrameDecoderDecode(long handle, byte[] span) throws FrameException;
+
+    static native void nativeFrameDecoderDecodeInto(long handle, byte[] span, byte[] out) throws FrameException;
+
+    static native byte[] nativeSingleFrameObject(byte[] header, int frameIndex, byte[] span, String factsJson)
+        throws FrameException;
+
+    private static native String nativeReadSpatialRegistration(String filePath) throws DcmnormException;
+
+    private static native WrittenSpatialRegistration nativeWriteSpatialRegistration(String specJson,
+        String outputPath) throws DcmnormException;
 }
