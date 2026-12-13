@@ -1582,16 +1582,21 @@
     // Another tab of this browser may update the same draft: its read-modify-write and this one never interleave.
     let ran = false;
     try {
-      return await locks.request(`dv-draft-v2:${c.studyUid}`, { mode: "exclusive" }, () => {
+      // Never waited on for ever (a write in another tab that never settles): after 10 s it is written without the lock.
+      const options = { mode: "exclusive" };
+      if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") options.signal = AbortSignal.timeout(LOCK_WAIT_MS);
+      return await locks.request(`dv-draft-v2:${c.studyUid}`, options, () => {
         ran = true;
         return persistDraftNow(c, snap, opts);
       });
     } catch (error) {
       if (ran) throw error;
-      // The lock itself was refused (an opaque origin, say): written as without Web Locks.
+      // The lock itself was refused (an opaque origin, say) or not granted in time: written as without Web Locks.
       return persistDraftNow(c, snap, opts);
     }
   }
+
+  const LOCK_WAIT_MS = 10000;
 
   // The browser's Web Locks (deps.locks for tests; null: none), or null where there are none: no lock then.
   function draftLocks(c) {
@@ -1656,7 +1661,17 @@
       await c.sink.saveDraft(c.studyUid, Object.keys(entries).length ? { v: 2, users: entries } : null);
       // Only once written: a failed write leaves the unnamed entry to be moved (and removed) by the next one.
       c.draftKey = snap.key;
-      if (own) c.ownBase.set(snap.key, JSON.parse(JSON.stringify(own)));
+      // The base is this tab's own content: a stale part's carried-over copy may hold another tab's work, so that part
+      // keeps the base it had (none: none), never the copy.
+      const prior = c.ownBase.get(snap.key);
+      let base = own ? JSON.parse(JSON.stringify(own)) : null;
+      for (const n of snap.stale || []) {
+        if (!base || !base.parts || base.parts[n] === undefined) continue;
+        const was = prior && isObj(prior.parts) ? prior.parts[n] : undefined;
+        if (was === undefined) delete base.parts[n];
+        else base.parts[n] = JSON.parse(JSON.stringify(was));
+      }
+      if (base) c.ownBase.set(snap.key, base);
       else c.ownBase.delete(snap.key);
       if (c.lastError && c.lastError.kind === "draft") c.lastError = null;
       if (held.size && ctx === c) heldWritten(c, held);

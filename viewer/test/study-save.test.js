@@ -3451,6 +3451,7 @@ test("4903411873: two tabs of different users writing at once both keep their en
   const ana = await viewer({ sink: sinkFor(), identity: { current: () => ({ name: "Ana" }) }, locks });
   const bo = await viewer({ sink: sinkFor(), identity: { current: () => ({ name: "Bo" }) }, locks });
   await tick(20);
+  shared.inside.length = 0; // from here on: only the draft writes' own reads and writes
   ana.add({ id: "a", sop: sop.ct1, series: ser.ct });
   bo.add({ id: "b", sop: sop.mr, series: ser.mr });
   await Promise.all([ana.SS.flushDraft(), bo.SS.flushDraft()]);
@@ -3460,8 +3461,8 @@ test("4903411873: two tabs of different users writing at once both keep their en
   assert.ok(entryOf(shared.draft, "bo"), "Bo's entry");
   assert.ok(locks.requests.length > 0);
   for (const r of locks.requests) assert.deepEqual(r, { name: `dv-draft-v2:${F.STUDY_A1}`, mode: "exclusive" });
-  const writes = shared.inside.slice(-4);
-  assert.ok(writes.length && writes.every(Boolean), "the draft writes' reads and writes run inside the lock");
+  assert.ok(shared.inside.length >= 4, `every flush read and wrote (${shared.inside.length} calls)`);
+  assert.ok(shared.inside.every(Boolean), "every read and write of the flushes ran inside the lock");
   ana.close();
   bo.close();
 });
@@ -3494,6 +3495,80 @@ test("without navigator.locks a draft write is made as before (no lock)", async 
   const sop = SOP();
   const ser = SER();
   const v = await viewer({ locks: null });
+  await tick(20);
+  v.add({ id: "a", sop: sop.ct1, series: ser.ct });
+  await v.SS.flushDraft();
+  assert.ok(entryOf(v.sink.draft, "ana").parts.measurements);
+  v.close();
+});
+
+// Review E1 (RR10): a stale part's carried-over copy is not this tab's own: another tab's work in it stays in the draft.
+test("RR10: another tab's key image in a carried-over stale copy stays in the draft once this tab's draft() works again", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const { shared, sinkFor } = sharedDrafts();
+  const locks = fakeLocks(shared);
+  const KI1 = throwingTitle(fakeKeyImages());
+  const KI2 = fakeKeyImages();
+  const t1 = await viewer({ sink: sinkFor(), locks, keyImages: KI1 });
+  const t2 = await viewer({ sink: sinkFor(), locks, keyImages: KI2 });
+  await tick(20);
+  const items = () => kiSops(entryOf(shared.draft, "ana").parts.keyImages.items).sort();
+  KI1.setItems([kiRef(sop.ct1, ser.ct)]); // A
+  t1.SS.changed();
+  await t1.SS.flushDraft();
+  KI2.setItems([kiRef(sop.ct2, ser.ct)]); // X
+  t2.SS.changed();
+  await t2.SS.flushDraft();
+  assert.deepEqual(items(), [sop.ct1, sop.ct2].sort());
+  KI1.failTitle = true;
+  t1.add({ id: "m", sop: sop.mr, series: ser.mr });
+  await t1.SS.flushDraft(); // the stale copy {A, X} is carried over
+  assert.deepEqual(items(), [sop.ct1, sop.ct2].sort());
+  KI1.failTitle = false;
+  t1.SS.changed();
+  await t1.SS.flushDraft();
+  assert.ok(items().includes(sop.ct2), "tab 2's X stays in the draft");
+  t1.close();
+  t2.close();
+});
+
+// Review E2: a lock that is never granted does not stop the draft: after the timeout it is written without the lock.
+test("a Web Lock that is never granted times out and the draft is written unlocked", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const realTimeout = AbortSignal.timeout;
+  AbortSignal.timeout = () => AbortSignal.abort(new DOMException("timed out", "TimeoutError")); // the 10 s, at once
+  try {
+    const seen = [];
+    const locks = {
+      request(name, options, fn) {
+        seen.push(options);
+        return new Promise((resolve, reject) => {
+          const s = options.signal;
+          if (s && s.aborted) return reject(s.reason);
+          if (s) s.addEventListener("abort", () => reject(s.reason));
+        }); // never granted
+      },
+    };
+    const v = await viewer({ locks });
+    await tick(20);
+    v.add({ id: "a", sop: sop.ct1, series: ser.ct });
+    await v.SS.flushDraft();
+    assert.ok(seen.length && seen.every((o) => o.mode === "exclusive" && o.signal), "asked with a timeout signal");
+    assert.ok(entryOf(v.sink.draft, "ana").parts.measurements, "written unlocked");
+    v.close();
+  } finally {
+    AbortSignal.timeout = realTimeout;
+  }
+});
+
+// Review E5: a lock request that is refused outright: the draft is written unlocked.
+test("a Web Lock request that rejects lets the draft be written unlocked", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const locks = { request: () => Promise.reject(new DOMException("denied", "SecurityError")) };
+  const v = await viewer({ locks });
   await tick(20);
   v.add({ id: "a", sop: sop.ct1, series: ser.ct });
   await v.SS.flushDraft();
