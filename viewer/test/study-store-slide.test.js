@@ -60,3 +60,39 @@ test("ImageType may be an array and levels without ImageType count as levels", (
   const e = S.buildSeriesList(metadata([bare]))[0];
   assert.equal(e.slide.levels.length, 1);
 });
+
+test("reloadStudyMetadata updates a slide entry when an OVERVIEW and a level arrive", async () => {
+  const metas = [
+    metadata([inst("9.2", "VOLUME", 40000, 30000)]),
+    metadata([inst("9.2", "VOLUME", 40000, 30000), inst("9.3", "OVERVIEW", 1200, 400), inst("9.4", "VOLUME", 10000, 7500)]),
+  ];
+  let n = 0;
+  const source = { wsReady: true, wsRequest: async () => ({ metadata: metas[Math.min(n++, 1)] }), can: () => false };
+  const prevDoc = globalThis.document;
+  globalThis.document = { dispatchEvent: () => {} };
+  globalThis.$ = () => ({ length: 0 });
+  try {
+    const store = new S.StudyStore(source, {});
+    const entry = await store.getOrLoadStudy("1.2.3");
+    const slide = entry.seriesList[0];
+    assert.equal(slide.slide.levels.length, 1);
+    assert.equal(slide.slide.overview, null);
+    await store.reloadStudyMetadata("1.2.3");
+    assert.equal(entry.seriesList[0], slide, "the entry keeps its object");
+    assert.deepEqual(slide.slide.levels.map((i) => i.sopInstanceUID), ["9.2", "9.4"]);
+    assert.equal(slide.slide.overview.sopInstanceUID, "9.3");
+    assert.equal(slide.representative.sopInstanceUID, "9.3");
+  } finally {
+    globalThis.document = prevDoc;
+    delete globalThis.$;
+  }
+});
+
+test("non-WSI multiframe plus stills still split into clips", () => {
+  const ct = "1.2.840.10008.5.1.4.1.1.2";
+  const rec = (sop, frames) => ({ SOPInstanceUID: sop, SOPClassUID: ct, Rows: 8, Columns: 8, NumberOfFrames: frames, InstanceNumber: sop.slice(-1) });
+  const list = S.buildSeriesList(metadata([rec("8.1", 1), rec("8.2", 1), rec("8.3", 10)]));
+  assert.equal(list.length, 2);
+  assert.ok(list.every((e) => e.slide === undefined));
+  assert.ok(list.some((e) => e.virtual.kind === "multiframe" && e.imageCount === 1));
+});

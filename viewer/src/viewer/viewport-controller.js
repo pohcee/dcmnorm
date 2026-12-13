@@ -5576,7 +5576,8 @@ class ViewportController {
         setStatusText(error.message || "Presentation State load failed");
       });
     } else if (this.selectedSeries.slide && !this.selectedSeries.slide.levels.length) {
-      // Only a LABEL and/or OVERVIEW: nothing to open, and the label is never shown.
+      // Only a LABEL and/or OVERVIEW: nothing to open, and the label is never shown. clearViewport above already
+      // stopped playback and hid the PDF, SR and image panes; only the message is set here.
       this.$root.find(".viewer-image").hide();
       this.$root.find(".viewer-placeholder").text("No slide image in this series").show();
     } else {

@@ -118,6 +118,7 @@ function groupSlideSeries(instances) {
     previous = entry.size;
     levels.push(entry.inst);
   }
+  // A lone THUMBNAIL series makes the thumbnail its own base level.
   const thumbnailLevel = levels.filter((inst) => wsiImageTypeValue3(inst) === "THUMBNAIL").pop() || null;
   const thumbnail = overview || thumbnailLevel || (levels.length ? levels[levels.length - 1] : null);
   return { levels, label, overview, thumbnail };
@@ -1921,7 +1922,12 @@ class StudyStore {
     const response = await this.source.wsRequest("studies.metadata", { studyInstanceUID, ...(this.priorityClass ? { priority: this.priorityClass } : {}) });
     const oldList = entry.seriesList;
     const oldById = new Map(oldList.map((series) => [series.id, series]));
-    const sig = (series) => (series.instances || []).map((inst) => inst.sopInstanceUID).join("|");
+    // A slide entry lists only its base level in `instances`: its other levels, LABEL and OVERVIEW count too.
+    const sig = (series) => {
+      const g = series.slide;
+      const slideUids = g ? [...g.levels, g.label, g.overview].map((inst) => (inst ? inst.sopInstanceUID : "-")).join(",") : "";
+      return `${(series.instances || []).map((inst) => inst.sopInstanceUID).join("|")}#${slideUids}`;
+    };
     const unchanged = new Set();
     const fresh = [];
     const newList = buildSeriesList(response.metadata).map((series) => {
@@ -1934,6 +1940,7 @@ class StudyStore {
         unchanged.add(old.id);
         return old;
       }
+      delete old.slide; // a slide that stopped being one must not keep its group
       Object.assign(old, series);
       fresh.push(old);
       return old;
