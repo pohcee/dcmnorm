@@ -254,10 +254,7 @@ pub fn index_frames<R: Read + Seek + ?Sized>(
             value_offset,
             limit,
             defined_end,
-            keep: frames
-                .saturating_mul(64)
-                .max(65_536)
-                .min(MAX_SCAN_FRAGMENTS),
+            keep: frames.saturating_mul(64).clamp(65_536, MAX_SCAN_FRAGMENTS),
             start_markers: has_start_markers(&pixel.transfer_syntax_uid),
         };
         let eot = extended_offset_table(&object, frames);
