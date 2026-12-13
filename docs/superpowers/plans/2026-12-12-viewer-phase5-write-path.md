@@ -49,8 +49,9 @@ UID rule), §5.4 (plugins), §6 (objects), §7 item 5 (`writeSpatialRegistration
   marker is `{v: 1, user, set, supersedes: [SOP UIDs], savedAt, empty?: true}`.
 - **UIDs:** new UIDs are `2.25.<decimal of a random 128-bit value>`, from `crypto.getRandomValues`. No derived/SHA-1 UIDs.
 - **Writes:** DirectorySink writes only `<opened folder>/dcmnorm-viewer/<SeriesInstanceUID>/<SOPInstanceUID>.dcm`.
-  - Each UID segment must match `^[0-9.]{1,64}$` and must not be `.` or `..` (exactly the spec rule; no stricter rule,
-    F26). Anything else fails that object; it is never rewritten.
+  - Each UID segment must match `^[0-9]+(\.[0-9]+)*$` and be at most 64 characters: digit components joined by single
+    dots, so never `.` or `..` (amended from `^[0-9.]{1,64}$`, which let a trailing or doubled dot through). Anything
+    else fails that object; it is never rewritten.
   - An existing file is never overwritten, and nothing is ever deleted.
 - **Dates and text:** objects carry the source's TimezoneOffsetFromUTC when it has one, with their own DA/TM in that
   offset; without one, no offset and local DA/TM (superseded the original "UTC with `+0000`", which relabelled the copied
@@ -106,8 +107,8 @@ UID rule), §5.4 (plugins), §6 (objects), §7 item 5 (`writeSpatialRegistration
 
 **Interfaces:**
 - Produces (`sinks/path.js`):
-  - `safeUidSegment(uid: string): string | null`. It returns null unless the UID matches `^[0-9.]{1,64}$` and isn't `.` or
-    `..`.
+  - `safeUidSegment(uid: string): string | null`. It returns null unless the UID matches `^[0-9]+(\.[0-9]+)*$` and is at
+    most 64 characters.
   - `objectPath({seriesUid, sopInstanceUid}): {dir: ["dcmnorm-viewer", series], name: sop + ".dcm", path: string} | {error:
     "unsafe UID: <which>"}`.
 - Produces (`common.js`):

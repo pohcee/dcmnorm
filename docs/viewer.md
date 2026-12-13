@@ -261,8 +261,8 @@ re-opens it as editable work.
   failed, and the Save menu offers "Download instead".
 
 **The path rule.** The UIDs come from study metadata, so they are not trusted. A UID used as a path segment may hold only
-`[0-9.]`, is 1 to 64 characters long, and is not `.` or `..`; anything else is rejected (that object fails to store),
-never rewritten. Only those
+digits in components joined by single dots (`^[0-9]+(\.[0-9]+)*$`: no leading, trailing or doubled dot, so never `.` or
+`..`) and is 1 to 64 characters long; anything else is rejected (that object fails to store), never rewritten. Only those
 two segments come from the data. An existing file is never overwritten; the one exception is an empty (0-byte) file,
 which is not a DICOM file and is what a failed earlier write can leave.
 
