@@ -238,6 +238,7 @@
     let unkept = null;
     if (previous) {
       const snap = draftSnapshot(c);
+      let wrote = null; // the entry last written for them
       if (snap.entry && !c.restoring) {
         if (!canDraft(c)) unkept = "this page keeps no drafts";
         else {
@@ -251,6 +252,7 @@
               break;
             }
             if (ctx !== c || c.me !== previous) return {};
+            wrote = written.entry;
             const now = draftSnapshot(c);
             if (JSON.stringify(now.entry) === JSON.stringify(written.entry)) {
               unkept = null;
@@ -261,27 +263,57 @@
         }
         if (ctx !== c || c.me !== previous) return {};
       }
-      if (unkept !== null) {
-        const others = ["keyImages", "report"].filter((n) => parts.has(n) && dirtyOf(parts.get(n)).savable);
-        const prevName = nameOf(c, previous);
-        if (others.length && refuseUnkept) {
-          setStatus(`The name was not changed: ${prevName}'s unsaved ${partsText(others)} could not be kept as a draft (${unkept}); save them first`);
-          return { refused: true };
-        }
-        // Their key images and report stay in the fields, held for them: while someone else is the user they are not
-        // that user's unsaved work (never built, never in that user's draft).
-        for (const n of others) {
+      const prevName = nameOf(c, previous);
+      // Their key images and report stay in the fields, held for them: while someone else is the user they are not
+      // that user's unsaved work (never built, never in that user's draft).
+      const hold = (names) => {
+        for (const n of names) {
           if (c.held.has(n)) continue;
           // Their work as it is now (its base: their stored object), frozen: what their draft gets, and what their page
-          // shows when they are back. Edits to the held fields meanwhile (read-only in the UI) are never theirs.
+          // shows when they are back. Edits to the held fields meanwhile (read-only in the UI) are never theirs. When the
+          // copy can't be made (the part's draft() throws) the hold is still set, with no copy: nothing goes to their
+          // draft for it, the fields stay as they are, and only their return or Discard ends it.
           let draft = null;
           try {
             draft = JSON.parse(JSON.stringify(parts.get(n).draft()));
           } catch (error) {
+            if (root.console) root.console.warn(`[save] the ${n} part's held copy could not be made:`, error);
             draft = null;
           }
-          if (draft) c.held.set(n, { key: previous, name: prevName, draft });
+          const held = { key: previous, name: prevName, draft };
+          // No copy: the report's ticks are still frozen (resolved now, while the records are still theirs).
+          if (!draft && typeof parts.get(n).heldTicks === "function") {
+            try {
+              held.ticks = parts.get(n).heldTicks();
+            } catch (error) {
+              held.ticks = null;
+            }
+          }
+          c.held.set(n, held);
         }
+      };
+      // Dirty key images or report missing from what was written (their draft() threw, so the snapshot left them out):
+      // not kept either. Held as the unkept ones are, or the change refused.
+      const dropped = unkept === null && !c.restoring
+        ? ["keyImages", "report"].filter((n) => parts.has(n) && !c.held.has(n) && dirtyOf(parts.get(n)).savable &&
+          !(wrote && wrote.parts && wrote.parts[n] !== undefined))
+        : [];
+      if (dropped.length) {
+        const why = "its draft could not be made";
+        if (refuseUnkept) {
+          setStatus(`The name was not changed: ${prevName}'s unsaved ${partsText(dropped)} could not be kept as a draft (${why}); save them first`);
+          return { refused: true };
+        }
+        hold(dropped);
+        setStatus(`${prevName}'s unsaved ${partsText(dropped)} could not be kept as a draft (${why}): they stay on the page, held for ${prevName} and not saved as yours; ${keepText(prevName)}`);
+      }
+      if (unkept !== null) {
+        const others = ["keyImages", "report"].filter((n) => parts.has(n) && dirtyOf(parts.get(n)).savable);
+        if (others.length && refuseUnkept) {
+          setStatus(`The name was not changed: ${prevName}'s unsaved ${partsText(others)} could not be kept as a draft (${unkept}); save them first`);
+          return { refused: true };
+        }
+        hold(others);
         // Kept on the page instead: every record of theirs read-only under their name (never saved as the next user's).
         const measured = parts.has("measurements") && dirtyOf(parts.get("measurements")).savable > 0;
         if (MS && typeof MS.releaseOwn === "function") MS.releaseOwn(previous, MS.ownRecords().map((r) => r.id));
@@ -307,6 +339,9 @@
       c.downloadedHere = false;
     }
     c.me = key;
+    // Parts held without a copy that come back with their owner: their fields are the owner's newest work, never put
+    // under an older copy from her draft (adoptEntry below).
+    const liveBack = new Set();
     for (const p of parts.values()) {
       if (typeof p.onUser !== "function") continue;
       try {
@@ -316,11 +351,12 @@
         // Held for someone else: the fields stay as they are, never synced with this user's stored work (endHold does that).
         if (hold && hold.key !== key) continue;
         if (hold) c.held.delete(p.name);
+        if (hold && hold.key === key && !hold.draft) liveBack.add(p.name);
         // A part not held is clean (a dirty one was held above), so it always resets to the new user: what this session
         // saved for the previous user is never the new user's base, nor superseded as theirs.
         p.onUser(key, hold ? undefined : previous);
         // Their held work back as it was when the hold began.
-        if (hold && hold.key === key) {
+        if (hold && hold.key === key && hold.draft) {
           c.restoring = true;
           try {
             p.restore(JSON.parse(JSON.stringify(hold.draft)));
@@ -347,7 +383,7 @@
     }
     // Written back at once when there is something to merge or move ("" goes); else it stays as stored until a change.
     const write = !!draftSnapshot(c).entry || c.draftKey === "";
-    const brought = adoptEntry(c, entries[key], key);
+    const brought = adoptEntry(c, entries[key], key, liveBack);
     if (write && canDraft(c)) await writeDraft(c);
     if (ctx !== c) return {};
     const said = broughtText(brought);
@@ -568,7 +604,8 @@
 
   // A stored entry of the user merged into the session's work: the parts it has are restored as merged.
   // -> {measurements, keyImages, report, reportKept}: what it brought in.
-  function adoptEntry(c, stored, key) {
+  // `keepLive`: part names whose fields stay as they are (newer than the entry's copy, though the snapshot can't show it).
+  function adoptEntry(c, stored, key, keepLive = new Set()) {
     // The session's side: its parts with dirt, and every record of its own (a stored one too: the restore keeps only the
     // records it lists).
     const live = draftSnapshot(c).entry || { parts: {}, changedAt: c.changedAt || 0 };
@@ -589,12 +626,17 @@
     c.previousReport = Array.isArray(merged.previousReport) ? merged.previousReport : [];
     c.restoring = true;
     try {
-      for (const p of parts.values()) if (stored.parts && stored.parts[p.name] !== undefined && !heldOf(p)) restorePart(p);
+      for (const p of parts.values()) if (stored.parts && stored.parts[p.name] !== undefined && !heldOf(p) && !keepLive.has(p.name)) restorePart(p);
     } finally {
       c.restoring = false;
     }
     notify();
-    return { measurements: info.fromB.length, keyImages: info.keyImages, report: info.report, reportKept: info.reportKept };
+    return {
+      measurements: info.fromB.length,
+      keyImages: keepLive.has("keyImages") ? 0 : info.keyImages,
+      report: keepLive.has("report") ? false : info.report,
+      reportKept: keepLive.has("report") ? false : info.reportKept,
+    };
   }
 
   function objectsReady(c) {
@@ -1262,11 +1304,24 @@
           const d = hold.draft;
           view.fill({ findings: str(d.findings), impression: str(d.impression), measurementIds: Array.isArray(d.measurementIds) ? d.measurementIds.map(String) : [] });
           lastSig = editSig(); // not an edit
+        } else if (hold && Array.isArray(hold.ticks)) {
+          // No copy: the text stays as it is; the ticks are the ones frozen when the hold began.
+          try {
+            const f = fields();
+            view.fill({ findings: str(f.findings), impression: str(f.impression), measurementIds: hold.ticks.map(String) });
+            lastSig = editSig();
+          } catch (error) {
+            if (root.console) root.console.warn("[save] the held report's ticks could not be shown:", error);
+          }
         }
         refresh();
       },
       onChanged() {
         noteEdit();
+      },
+      // The ticks as resolved now (the default selection included): frozen by a hold that has no copy of the report.
+      heldTicks() {
+        return (fields().measurementIds || []).map(String);
       },
       // The user became known (or changed): their own stored report. Another user's report never fills the fields; the
       // previous user's (kept in their own draft entry) leaves.
@@ -1402,7 +1457,8 @@
     const out = new Map();
     for (const p of parts.values()) {
       const hold = heldOf(p);
-      if (!hold) continue;
+      // No frozen copy (it could not be made): nothing to write, and the hold stays until its owner is back or Discard.
+      if (!hold || !hold.draft) continue;
       const part = JSON.parse(JSON.stringify(hold.draft)); // as it was when the hold began
       const h = out.get(hold.key) || { name: hold.name, hold, entry: { parts: {}, changedAt: Date.now() }, parts: [] };
       h.entry.parts[p.name] = part;
