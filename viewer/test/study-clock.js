@@ -3,6 +3,10 @@
 // when it has one, else in local time with no offset. `ds` is a builder's dataset (hex keys).
 const assert = require("node:assert/strict");
 
+// Local time is pinned to a zone away from UTC, so a builder that wrote UTC (or dropped the study's facts) can't pass as
+// "local" on a UTC host (a CI runner).
+process.env.TZ = "America/Chicago";
+
 const pad = (n) => String(n).padStart(2, "0");
 
 function expected(now, tz) {
