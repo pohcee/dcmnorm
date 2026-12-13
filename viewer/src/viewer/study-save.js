@@ -57,21 +57,22 @@
  *     by the display name (the report record's `by`, shown as "Saved ... by <name>").
  *     optional: hydrate(metadata, {first}) (the study's metadata is loaded or changed; first: the first load) and onUser(key,
  *     previous) (the user became known or changed).
- *     Key images have no per-item author: on a name change a key image list with unsaved changes is kept and saved under the new
- *     user (unlike measurements, which go read-only); an unchanged list is replaced by the new user's stored one.
+ *     On a name change the previous user's unsaved work (measurements, key image list, report) goes to their own draft
+ *     entry and leaves the session; the new user's stored work, and their own draft entry, come in.
  *     This file registers "measurements" and, when key images are active, "keyImages"; the Report tab registers reportPart.
  *
  * Drafts: DVHooks onMeasurementsChanged / onKeyImagesChanged and changed() debounce 500 ms into sink.saveDraft(studyUid,
- * {v: 2, users: {"<user key>": {parts: {name: part.draft()}, downloaded?}}}): one draft per study with each user's work
- * under their own key ("" for work made before any name was known), the current user's entry holding every part that has
- * dirt (none: their entry is removed; no entry left: saveDraft(uid, null)). A DV_DRAFT_TOO_LARGE or DV_DRAFT_QUOTA
- * rejection is put on the status line and in lastError (kind "draft"); the work stays in memory. At init the current
- * user's own entry (else the "" entry, and a v1 draft {v: 1, user?, parts} is read as its user's entry) goes to each
- * part's restore; another user's entry is never restored, never saved under this user's name and never dropped. A name
- * change writes the previous user's entry first, then their measurements (and those restored from their draft) go
- * read-only. Nobody known at open: only the ""
- * entry is restored; an earlier entry of the user named later is kept unless this session's own work replaces it (the
- * status line says so).
+ * {v: 2, users: {"<user key>": {parts: {name: part.draft()}, changedAt, downloaded?}}}): one draft per study with each
+ * user's work under their own key ("" for work made before any name was known), the current user's entry holding every
+ * part that has dirt (none: their entry is removed; no entry left: saveDraft(uid, null)). A DV_DRAFT_TOO_LARGE or
+ * DV_DRAFT_QUOTA rejection is put on the status line and in lastError (kind "draft"); the work stays in memory.
+ * Unsaved work is never copied across users and never overwritten. At init the "" entry (and a v1 draft {v: 1, user?,
+ * parts} without a user) is restored; once the user is known (at init, or named later) that work is theirs: it moves into
+ * their entry, the "" entry goes, and their own entry is merged in (measurements: the union by record id, the same id
+ * taking the copy of the entry changed last (changedAt); key images: the union of the lists; the report: the entry
+ * changed last). Another user's entry is never restored, never saved under this user's name and never dropped. A name
+ * change writes the previous user's entry, takes their work out of the session (their unsaved records are removed, their
+ * stored ones go read-only) and restores the new user's own entry.
  *
  * What this session stored counts as stored even when the study's metadata doesn't list it (a host source without
  * addObjects): each part remembers its last save, so the part is clean afterwards and the next save supersedes it.
@@ -214,18 +215,30 @@
 
   // The user is `key` from now on. When that is news, the read-only records hydrated as someone else's that are this
   // user's become editable (no change event, gsps kept), and their GSPS are known: before anything is planned.
-  // A different user than before (the name changed from the Save menu): the previous user's work is written to their own
-  // draft first (it stays theirs, under their key), then their records go back to read-only, so their work is never saved
-  // again under the new name.
-  function becomeUser(c, key) {
+  // Unsaved work is never copied across users and never overwritten:
+  //   - work made before any name was known ("") is this user's: it moves into their entry, and an earlier entry of theirs
+  //     this session had not read is merged into it (adoptEntry);
+  //   - a different user than before (the name changed from the Save menu): the previous user's work is written to their
+  //     own entry, then it leaves the session (their unsaved records are removed, their saved ones go read-only, the key
+  //     image list and the report go back to the new user's stored ones), and the new user's own entry is restored.
+  async function becomeUser(c, key) {
     if (!key || key === c.me) return;
     const MS = measurementSave();
     const previous = c.me;
-    if (previous && canDraft(c) && !c.restoring) queueDraft(c, draftSnapshot(c));
-    // The records restored from the previous user's own draft are theirs too (records drawn in this session stay with
-    // whoever is at the keyboard).
-    const restoredIds = c.draft && c.draft.user === previous ? c.draftRecordIds : undefined;
-    if (c.me && MS && typeof MS.releaseOwn === "function") MS.releaseOwn(c.me, restoredIds);
+    if (previous) {
+      if (canDraft(c) && !c.restoring) queueDraft(c, draftSnapshot(c));
+      // Records never saved (no GSPS, no owner) leave the session; the rest (stored, or stored and edited since) go
+      // read-only under the previous user's name.
+      if (MS && typeof MS.ownRecords === "function" && typeof MS.applyRecords === "function") {
+        const kept = new Set(MS.ownRecords().filter((r) => r.gsps || r.owner).map((r) => r.id));
+        MS.applyRecords(MS.workspaceRecords().filter((w) => kept.has(w.id)));
+      }
+      if (MS && typeof MS.releaseOwn === "function") MS.releaseOwn(previous);
+      c.draft = null;
+      c.changedAt = 0;
+      c.downloaded = false;
+      c.downloadedHere = false;
+    }
     c.me = key;
     for (const p of parts.values()) {
       if (typeof p.onUser !== "function") continue;
@@ -235,8 +248,103 @@
         if (root.console) root.console.warn(`[save] the ${p.name} part could not take the new user:`, error);
       }
     }
-    if (!MS || typeof MS.claimOwn !== "function") return;
-    for (const sop of MS.claimOwn(key)) c.knownSops.add(sop);
+    if (MS && typeof MS.claimOwn === "function") for (const sop of MS.claimOwn(key)) c.knownSops.add(sop);
+    // The user's own entry (from an earlier session, or written here before a name change): merged into the session's work.
+    if (!c.sink || typeof c.sink.loadDraft !== "function") return;
+    await c.draftChain;
+    const entries = await readDraftEntries(c);
+    if (ctx !== c || c.me !== key) return;
+    c.untouched.delete(key);
+    if (entries[key]) {
+      // Written back at once when there is something to merge or move ("" goes); else it stays as stored until a change.
+      const write = !!draftSnapshot(c).entry || c.draftKey === "";
+      adoptEntry(c, entries[key], key);
+      if (write && canDraft(c)) await writeDraft(c);
+    }
+  }
+
+  // ---- merging drafts ----
+
+  const entryTime = (e) => (isObj(e) && Number.isFinite(e.changedAt) ? e.changedAt : 0);
+  const kiKey = (r) => {
+    const api = keyImagesApi();
+    return api && typeof api.refKey === "function" ? api.refKey(r) : JSON.stringify([r && r.sop, r && r.frame]);
+  };
+
+  // One part of two entries merged: measurements are the union by record id (the same id: the newer entry's copy), key
+  // images the union of the lists (the newer's title), anything else (the report) the newer entry's.
+  function mergePart(name, newer, older) {
+    if (!isObj(newer)) return older;
+    if (!isObj(older)) return newer;
+    if (name === "measurements") {
+      const records = new Map();
+      const gsps = {};
+      for (const side of [older, newer]) {
+        for (const r of Array.isArray(side.records) ? side.records : []) {
+          if (!isObj(r)) continue;
+          records.set(String(r.id), r);
+          const sop = isObj(side.gsps) ? side.gsps[r.id] : undefined;
+          if (sop) gsps[r.id] = sop;
+          else delete gsps[r.id];
+        }
+      }
+      const carry = {};
+      for (const side of [older, newer]) {
+        if (!isObj(side.carry)) continue;
+        for (const [series, sops] of Object.entries(side.carry)) if (Array.isArray(sops)) carry[series] = [...new Set([...(carry[series] || []), ...sops])];
+      }
+      const knownSops = [...new Set([...(older.knownSops || []), ...(newer.knownSops || [])])];
+      return { records: [...records.values()], gsps, knownSops, ...(Object.keys(carry).length ? { carry } : {}) };
+    }
+    if (name === "keyImages") {
+      const items = [];
+      const seen = new Set();
+      for (const r of [...(Array.isArray(newer.items) ? newer.items : []), ...(Array.isArray(older.items) ? older.items : [])]) {
+        const k = kiKey(r);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        items.push(r);
+      }
+      return { items, title: newer.title || older.title, base: newer.base || older.base || null };
+    }
+    return newer;
+  }
+
+  // Two entries merged (`a` wins a tie: the session's own).
+  function mergeEntries(a, b) {
+    const [newer, older] = entryTime(b) > entryTime(a) ? [b, a] : [a, b];
+    const out = {};
+    for (const name of new Set([...Object.keys(older.parts || {}), ...Object.keys(newer.parts || {})])) {
+      out[name] = mergePart(name, (newer.parts || {})[name], (older.parts || {})[name]);
+    }
+    return { parts: out, changedAt: Math.max(entryTime(a), entryTime(b)), ...(a.downloaded || b.downloaded ? { downloaded: true } : {}) };
+  }
+
+  // A stored entry of the user merged into the session's work: the parts it has are restored as merged.
+  function adoptEntry(c, stored, key) {
+    // The session's side: its parts with dirt, and every record of its own (a stored one too: the restore keeps only the
+    // records it lists).
+    const live = draftSnapshot(c).entry || { parts: {}, changedAt: c.changedAt || 0 };
+    const mp = parts.get("measurements");
+    if (mp && live.parts.measurements === undefined) live.parts.measurements = mp.draft();
+    const merged = mergeEntries(live, stored);
+    const MS = measurementSave();
+    // A record in both whose stored copy is newer: the session's copy goes first, so the restore brings the stored one.
+    const m = stored.parts && stored.parts.measurements;
+    if (MS && isObj(m) && Array.isArray(m.records) && entryTime(stored) > entryTime(live)) {
+      const replace = new Set(m.records.filter(isObj).map((r) => String(r.id)));
+      MS.applyRecords(MS.workspaceRecords().filter((w) => !replace.has(String(w.id))));
+    }
+    c.draft = { ...merged, user: key };
+    c.changedAt = merged.changedAt;
+    c.downloaded = !!merged.downloaded;
+    c.restoring = true;
+    try {
+      for (const p of parts.values()) if (stored.parts && stored.parts[p.name] !== undefined) restorePart(p);
+    } finally {
+      c.restoring = false;
+    }
+    notify();
   }
 
   function objectsReady(c) {
@@ -602,23 +710,19 @@
       onUser(key, previous) {
         const KI = keyImagesApi();
         const metadata = currentMetadata();
-        if (!metadata) return; // hydrate() reads them once the study is loaded
         if (previous) {
-          // The previous user's list: replaced when unchanged, else kept (and saved under the new user).
-          const clean = !isDirty(metadata, previous);
+          // The previous user's list (kept in their own draft entry) leaves: the new user's stored one comes in.
           stored = null;
           knownSop = null;
           priorBase = null;
-          if (clean) {
-            KI.setItems([]);
-            KI.setStored({});
-          } else {
-            KI.setStored({});
-          }
+          KI.setItems([]);
+          KI.setStored({});
           draftPending = false;
+          if (!metadata) return;
           sync(metadata, key);
           return;
         }
+        if (!metadata) return; // hydrate() reads them once the study is loaded
         sync(metadata, key);
         if (!KI.title()) KI.setTitle({ value: DEFAULT_KOS_TITLE });
       },
@@ -833,19 +937,18 @@
         sync(metadata, ctx.me);
         refresh();
       },
-      // The user became known (or changed): their own stored report. Another user's report never fills the fields; an
-      // unchanged one of the previous user is replaced, one with changes is kept (and saved under the new user).
+      // The user became known (or changed): their own stored report. Another user's report never fills the fields; the
+      // previous user's (kept in their own draft entry) leaves.
       onUser(key, previous) {
         const metadata = currentMetadata();
-        if (!metadata) return; // hydrate() reads it once the study is loaded
         if (previous) {
-          const clean = !differs(fields(), baseline(metadata, previous));
           stored = null;
           knownSop = null;
           priorBase = null;
           draftPending = false;
-          if (clean) view.fill(null);
+          view.fill(null);
         }
+        if (!metadata) return; // hydrate() reads it once the study is loaded
         sync(metadata, key);
         refresh();
       },
@@ -918,6 +1021,7 @@
   }
 
   // The current user's draft as it stands now: {key, entry} (entry null when no part has dirt and nothing was downloaded).
+  // entry.changedAt: when the work last changed (ms).
   function draftSnapshot(c) {
     const out = {};
     let any = false;
@@ -931,21 +1035,18 @@
         if (root.console) root.console.warn(`[save] the ${p.name} draft could not be made:`, error);
       }
     }
-    return { key: c.me || "", entry: any || c.downloaded ? { parts: out, ...(c.downloaded ? { downloaded: true } : {}) } : null };
+    const entry = any || c.downloaded ? { parts: out, changedAt: c.changedAt || 0, ...(c.downloaded ? { downloaded: true } : {}) } : null;
+    return { key: c.me || "", entry };
   }
 
   // Writes one snapshot into the study's draft: the entry of its user only (read again first, so what another tab or user
-  // wrote is kept). Work made before the name was known ("") becomes the user's once they are known. An earlier draft of
-  // this user that this session did not restore (the name was not known at open) is never cleared, and is replaced only by
-  // work of this session (the status line says so).
+  // wrote is kept). Work made before the name was known ("") is the user's once they are known: that entry goes, whatever
+  // else is written. An entry of this user that this session has not read yet is never cleared or replaced: merged.
   async function persistDraft(c, snap) {
     const entries = await readDraftEntries(c);
-    if (c.untouched.has(snap.key)) {
-      if (!snap.entry) return;
-      c.untouched.delete(snap.key);
-      setStatus("An earlier unsaved draft under your name was replaced by this session's unsaved work");
-    }
-    if (snap.entry) entries[snap.key] = snap.entry;
+    if (c.untouched.has(snap.key) && entries[snap.key]) {
+      if (snap.entry) entries[snap.key] = mergeEntries(snap.entry, entries[snap.key]);
+    } else if (snap.entry) entries[snap.key] = snap.entry;
     else delete entries[snap.key];
     if (c.draftKey === "" && snap.key !== "") delete entries[""];
     c.draftKey = snap.key;
@@ -975,8 +1076,10 @@
     return queueDraft(c, draftSnapshot(c));
   }
 
-  function scheduleDraft() {
+  // `touched`: the user changed their work (not a sync with what is stored): the session's work is the newer from now.
+  function scheduleDraft(touched) {
     const c = ctx;
+    if (c && touched && !c.restoring) c.changedAt = Date.now();
     if (!canDraft(c) || c.restoring) return;
     if (c.draftTimer) cancel(c.draftTimer);
     c.draftTimer = later(() => {
@@ -1003,7 +1106,8 @@
       // An identity that resolved late (a host's, or a name given since): claim before hydrating.
       const key = await currentUserKey(c);
       if (ctx !== c) return;
-      becomeUser(c, key);
+      await becomeUser(c, key);
+      if (ctx !== c) return;
     }
     for (const p of parts.values()) {
       if (typeof p.hydrate !== "function") continue;
@@ -1054,16 +1158,14 @@
     if (ctx !== c) return;
     const me = await currentUserKey(c);
     if (ctx !== c) return;
-    // The current user's own entry; else the work made before any name was known ("", and a v1 draft without a user),
-    // taken as theirs. Nobody known yet: only that "" entry. Every other user's entry stays as it is, unread.
-    const key = me && entries[me] ? me : entries[""] ? "" : null;
-    c.untouched = new Set(Object.keys(entries).filter((k) => k !== key));
-    c.draft = key === null ? null : { ...entries[key], user: key || me };
-    c.draftKey = key;
-    c.downloaded = !!(c.draft && c.draft.downloaded);
-    if (c.draft) {
-      const m = c.draft.parts.measurements;
-      c.draftRecordIds = isObj(m) && Array.isArray(m.records) ? m.records.filter(isObj).map((r) => String(r.id)) : [];
+    // The work made before any name was known ("", and a v1 draft without a user) is restored; then the current user's
+    // own entry is merged into it (becomeUser). Every other user's entry stays as it is, unread.
+    c.untouched = new Set(Object.keys(entries).filter((k) => k !== ""));
+    c.draftKey = entries[""] ? "" : null;
+    if (entries[""]) {
+      c.draft = { ...entries[""], user: me };
+      c.changedAt = entryTime(entries[""]);
+      c.downloaded = !!entries[""].downloaded;
       c.restoring = true;
       try {
         for (const p of parts.values()) if (c.draft.parts[p.name] !== undefined) restorePart(p);
@@ -1071,7 +1173,7 @@
         c.restoring = false;
       }
     }
-    becomeUser(c, me);
+    await becomeUser(c, me);
     const metadata = await whenLoaded(c);
     if (ctx !== c || !metadata) return;
     c.started = true;
@@ -1213,7 +1315,8 @@
       return emptyResult();
     }
     if (ctx !== c) return emptyResult();
-    becomeUser(c, who.key);
+    await becomeUser(c, who.key);
+    if (ctx !== c) return emptyResult();
 
     let metadata;
     try {
@@ -1428,7 +1531,8 @@
       throw error;
     }
     if (ctx !== c) return emptyResult();
-    becomeUser(c, who.key);
+    await becomeUser(c, who.key);
+    if (ctx !== c) return emptyResult();
     await objectsReady(c);
     const e = entry();
     if (e && e.loadPromise) await e.loadPromise;
@@ -1486,7 +1590,8 @@
       throw error;
     }
     if (ctx !== c) return false;
-    becomeUser(c, who.key);
+    await becomeUser(c, who.key);
+    if (ctx !== c) return false;
     await objectsReady(c);
     const e = entry();
     if (e && e.loadPromise) await e.loadPromise;
@@ -1564,7 +1669,8 @@
     if (ctx !== c) return null;
     await whenIdle(c); // a save started while the modal was open (the host API) stores the old user's records first
     if (ctx !== c) return null;
-    becomeUser(c, who.key);
+    await becomeUser(c, who.key);
+    if (ctx !== c) return null;
     scheduleDraft();
     notify();
     return who;
@@ -1694,7 +1800,7 @@
       knownSops: new Set(),
       restored: new Set(),
       draft: null, // the restored draft entry: {user, parts, downloaded?}
-      draftRecordIds: [], // the measurement ids the restored draft brought back
+      changedAt: 0, // when the session's work last changed (ms; 0: as restored, or nothing yet)
       draftKey: null, // the draft entry this session restored or last wrote ("": before any name was known)
       untouched: new Set(), // other draft entries at open, never restored here
       draftChain: Promise.resolve(),
@@ -1726,7 +1832,7 @@
     if (KI && typeof KI.isActive === "function" && KI.isActive() && typeof KI.fromMetadata === "function") register(keyImagesPart());
     const hooks = hooksApi();
     if (hooks && typeof hooks.add === "function") {
-      for (const name of ["onMeasurementsChanged", "onKeyImagesChanged"]) ctx.offs.push(hooks.add(name, () => { scheduleDraft(); notify(); }));
+      for (const name of ["onMeasurementsChanged", "onKeyImagesChanged"]) ctx.offs.push(hooks.add(name, () => { scheduleDraft(true); notify(); }));
     }
     const doc = d.doc || root.document;
     if (doc && typeof doc.addEventListener === "function") {

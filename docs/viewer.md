@@ -263,16 +263,25 @@ never rewritten. Only those
 two segments come from the data. An existing file is never overwritten; the one exception is an empty (0-byte) file,
 which is not a DICOM file and is what a failed earlier write can leave.
 
-**Drafts.** Work not saved yet is kept in localStorage under `dv-draft-v1:<StudyInstanceUID>` and restored when the same
-study opens again. Each user's work is kept under their own name (`{v: 2, users: {<name>: {parts, downloaded?}}}`), so
-several people can leave unsaved work on one study in the same browser. A draft holds, per part: your measurements (with the
+**Drafts.** Work not saved yet is kept in localStorage under `dv-draft-v2:<StudyInstanceUID>` and restored when the same
+study opens again. Each user's work is kept under their own name (`{v: 2, users: {<name>: {parts, changedAt, downloaded?}}}`),
+so several people can leave unsaved work on one study in the same browser. A draft holds, per part: your measurements (with the
 objects they were saved in), the key image list and its title, and the Report tab's text, measurement choice and PDF box;
 plus `downloaded: true` after a download. Your part of it is removed once everything is saved into the study. A draft over
 about 2 million characters, or one the browser's storage can't take, is not kept and the status line says so; the work
 stays on the page. You only ever see your own draft: another user's unsaved work is not shown, never saved under your name,
-and stays for them. Changing the name in the Save menu keeps the previous name's unsaved work in that name's draft. Work
-done before any name is known is kept apart and becomes the work of the name given next. A draft written before drafts
-were kept per user is read as the work of the user it names (or, naming nobody, of whoever opens the study next).
+and stays for them. Unsaved work is never copied from one name to another and never overwritten:
+- Changing the name in the Save menu moves the previous name's unsaved work into that name's draft and takes it off the
+  page (their saved measurements stay, read-only). The new name's own draft, if any, comes back.
+- Work done before any name is known is kept apart (under `""`). When a name is given, it moves into that name's draft and
+  the unnamed draft is removed.
+- If that name already has a draft, the two are merged, not replaced: measurements are combined by their id (a measurement
+  in both keeps the copy that was changed last), the key image lists are combined, and the report text is the one changed
+  last.
+
+A draft written before drafts were kept per user (`dv-draft-v1:<StudyInstanceUID>`) is still read, as the work of the
+user it names (or, naming nobody, of whoever opens the study next), and moves to the new key on the next write. An older
+viewer tab still open reads and writes only that old key, so it can't replace or remove the per-user drafts.
 
 **Who saved it.** Each object carries the user's name (see Identity above) in the private block that DICOM keeps for the
 writer: creator `DCMNORM VIEWER` at `(0099,0020)`, so the records are at `(0099,2010)` and the supersede marker at

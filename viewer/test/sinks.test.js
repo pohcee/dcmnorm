@@ -276,11 +276,34 @@ test("zip writer: crc32 and an empty archive", () => {
   assert.equal(Z.writeZip([]).length, 22);
 });
 
+test("localDrafts: per-user drafts live under their own key; a v1 draft is read, folded in and never wipes them", async () => {
+  const st = memStorage();
+  const d = S.localDrafts(st);
+  const v2 = { v: 2, users: { ana: { parts: { m: 1 } } } };
+  await d.saveDraft("1.2", v2);
+  assert.ok(st.m.has("dv-draft-v2:1.2"));
+  assert.ok(!st.m.has("dv-draft-v1:1.2"));
+  // An older tab writes and clears its v1 draft: the v2 one is untouched.
+  st.setItem("dv-draft-v1:1.2", JSON.stringify({ v: 1, user: "Bo", parts: { m: 2 } }));
+  assert.deepEqual(await d.loadDraft("1.2"), { v: 2, users: { ana: { parts: { m: 1 } }, bo: { parts: { m: 2 } } } });
+  st.removeItem("dv-draft-v1:1.2");
+  assert.deepEqual(await d.loadDraft("1.2"), v2);
+  // Only a v1 draft: read as it is; the first v2 write takes its place.
+  const st1 = memStorage();
+  st1.setItem("dv-draft-v1:1.3", JSON.stringify({ v: 1, parts: { m: 3 } }));
+  const d1 = S.localDrafts(st1);
+  assert.deepEqual(await d1.loadDraft("1.3"), { v: 1, parts: { m: 3 } });
+  await d1.saveDraft("1.3", { v: 2, users: { "": { parts: { m: 3 } } } });
+  assert.ok(!st1.m.has("dv-draft-v1:1.3"));
+  await d1.saveDraft("1.3", null);
+  assert.equal(st1.m.size, 0);
+});
+
 test("localDrafts", async () => {
   const st = memStorage();
   const d = S.localDrafts(st);
   await d.saveDraft("1.2", { x: [1] });
-  assert.ok(st.m.has("dv-draft-v1:1.2"));
+  assert.ok(st.m.has("dv-draft-v2:1.2"));
   assert.deepEqual(await d.loadDraft("1.2"), { x: [1] });
   await d.saveDraft("1.2", null);
   assert.equal(await d.loadDraft("1.2"), null);
