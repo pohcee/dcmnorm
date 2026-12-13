@@ -3161,3 +3161,59 @@ test("T: Change... is refused when a dirty part's draft() throws", async () => {
   assert.deepEqual(kiSops(KI.items()), [sop.ct1]);
   v.close();
 });
+
+// CodeRabbit 4905333586: a part held without a copy comes back with its owner while its draft() still throws: her live
+// fields are newer than her stored draft, and the adoption of that draft never puts the older copy over them.
+test("CR 4905333586: an owner back while her copy-less held part's draft() still throws keeps her newer fields", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const o = hostViewerOpts("Ana Lee");
+  const KI = throwingTitle(fakeKeyImages());
+  const v = await viewer({ sink: o.sink, identity: o.identity, identityApi: o.identityApi, keyImages: KI });
+  await tick(20);
+  KI.setItems([kiRef(sop.ct1, ser.ct)]); // A, in her draft
+  v.SS.changed();
+  await v.SS.flushDraft();
+  assert.deepEqual(kiSops(entryOf(o.sink.draft, "ana lee").parts.keyImages.items), [sop.ct1]);
+  KI.setItems([kiRef(sop.ct2, ser.ct)]); // B, on the page only
+  KI.failTitle = true;
+  o.name = "Bo";
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.equal(v.SS.state().held.keyImages, "Ana Lee");
+  o.name = "Ana Lee"; // back while the title still fails
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.equal(v.SS.user(), "ana lee");
+  assert.deepEqual(kiSops(KI.items()), [sop.ct2], "B stays: her older draft A is not put over it");
+  v.close();
+});
+
+// CodeRabbit 4905333577: a report held without a copy keeps its owner's ticks while her records leave.
+test("CR 4905333577: a copy-less held report keeps the owner's resolved ticks", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const o = hostViewerOpts("Ana Lee");
+  const v = await viewer({ sink: o.sink, identity: o.identity, identityApi: o.identityApi });
+  const view = fakeReportView(v);
+  let failPdf = false;
+  view.wantsPdf = () => {
+    if (failPdf) throw new Error("the host's report API failed");
+    return false;
+  };
+  v.SS.register(v.SS.reportPart(view));
+  await tick(20);
+  v.add({ id: "a", sop: sop.ct1, series: ser.ct });
+  view.findings = "Ana's";
+  v.SS.changed();
+  await v.SS.flushDraft();
+  failPdf = true;
+  o.name = "Bo";
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.equal(v.SS.user(), "bo");
+  assert.ok(entryOf(o.sink.draft, "ana lee").parts.measurements, "her measurements were written");
+  assert.equal(v.SS.state().held.report, "Ana Lee", "held without a copy");
+  assert.deepEqual(view.fields().measurementIds, ["a"], "her tick, not the next user's default");
+  v.close();
+});
