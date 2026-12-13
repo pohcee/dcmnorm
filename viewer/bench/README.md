@@ -8,7 +8,8 @@ pool of workers (`worker.js`) that use the vendored dcmnorm-wasm build, and the 
 root, on 127.0.0.1 only: the page is `/bench/index.html`, the wasm `/app/vendor/dcmnorm-wasm/`, and the page and
 workers import the viewer's modules from `/src/`.
 Recorded results are in `results/` (`2026-12-11-full.json`, `2026-12-11-followup.json`; phase 3:
-`2026-12-13-phase3.json` and its gates, [below](#phase-3-results)).
+`2026-12-13-phase3.json` and its gates, and the tomo re-run after the final-review fixes,
+`2026-12-13-phase3-final-fixes.json` and its gates, [below](#phase-3-results)).
 
 ## Setup
 
@@ -152,6 +153,8 @@ the software GL. The owner may re-run on the laptop (`BENCH_MACHINE="reference l
 | G5 | `3DHISTECH-1` `pipe_frs_imagedecoder_cold` all | ~145 ms | <= 180 ms | 223 ms | FAIL |
 | G6 | `tomo_htj2k.dcm` `source_cold` first / all | 0.6 s / 5.5 s | <= 121 / <= 2,000 ms | 109 / 1,161 ms | PASS |
 | G7 | `tomo_raw.dcm` `source_cold` first / all | 65 / 300 ms | <= 100 / <= 600 ms | 32.2 / 810 ms | FAIL (all) |
+| G6 | 2026-12-13, after final-review fixes: `tomo_htj2k.dcm` `source_cold` first / all | 0.6 s / 5.5 s | <= 121 / <= 2,000 ms | 117 / 1,009 ms | PASS |
+| G7 | 2026-12-13, after final-review fixes: `tomo_raw.dcm` `source_cold` first / all | 65 / 300 ms | <= 100 / <= 600 ms | 43.7 / 520 ms | PASS |
 | G8 | `CMU-1-JP2K-RCT-v2` `decode_framedecoder.mean` | 9 ms | <= 9 ms | 4.9 ms | PASS |
 | R1 | `tomo_j2k.dcm` decode mean, `source_cold` first / all | 1,107 ms / 15 s | recorded | 576 ms; 623 / 5,234 ms | REC |
 
@@ -164,6 +167,12 @@ Notes on the misses (findings for the owner; no code was tuned to pass):
 - **G7** (`tomo_raw.dcm` all, 810 ms against 600): the first frame is 32 ms; the whole 981 MB stack comes in 20
   slabs of 3 frames (the stack is over the source's 768 MiB stack limit, so it can't be asked for whole). The 2026-12-11
   value (334 ms) was a whole-file read on the old path.
+- **After the final-review fixes** (the two "after final-review fixes" rows; tomo stages only, same machine:
+  `results/2026-12-13-phase3-final-fixes.json` and `-gates.txt`): the decode worker sends each frame's stored min/max,
+  so the page no longer rescans every layer for the stack's window, and the texture cache copies a stack only on a hit.
+  G7 all 810 -> 520 ms (PASS); G6 all 1,161 -> 1,009 ms. The first frames (G7 32 -> 44 ms, G6 109 -> 117 ms) now
+  include the worker's min/max scan of the frame and stay within their gates. The remaining page-side cost is the
+  stack's assembly into one buffer, which removing needs per-layer uploads in the renderer (phase 4).
 - The WSI source numbers come through the source's internal `_frame` op for the two JPEG slides (`via: "frame"`: their
   tiles are `COLOR_PASSTHROUGH_ELIGIBLE` for `imageTexture`): 3DHISTECH-2 first / all 3.0 / 30.8 ms, 3DHISTECH-1
   9.2 / 46.4 ms. CMU-1-JP2K-RCT-v2 goes through `imageTexture` (`via: "imageTexture"`), 17.3 / 85.3 ms, all 60 tiles on
