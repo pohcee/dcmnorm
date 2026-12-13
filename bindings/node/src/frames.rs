@@ -382,7 +382,7 @@ fn index_source(source: &Source, options: &DcmIndexFramesOptions) -> StdResult<F
 }
 
 pub enum Output {
-    Index(FrameIndex),
+    Index(Box<FrameIndex>),
     Frame {
         data: Vec<u8>,
         format: FrameSampleFormat,
@@ -422,7 +422,7 @@ impl Task for FramesTask {
                     message: error.message,
                 })
             }
-            Ok(Output::Index(index)) => result.index = Some(index_to_js(index)),
+            Ok(Output::Index(index)) => result.index = Some(index_to_js(*index)),
             Ok(Output::Frame {
                 data,
                 format,
@@ -456,7 +456,7 @@ pub fn frames_index(
     let prepared = parse_options(options).and_then(|o| Ok((o, Source::new(path, bytes)?)));
     task(move || {
         let (options, source) = prepared?;
-        index_source(&source, &options).map(Output::Index)
+        index_source(&source, &options).map(|index| Output::Index(Box::new(index)))
     })
 }
 
@@ -472,7 +472,7 @@ pub fn frames_decode(
 ) -> AsyncTask<FramesTask> {
     let prepared = Source::new(path, bytes).and_then(|source| {
         let whole = |v: f64, name: &str| {
-            if v.is_finite() && v.fract() == 0.0 && v >= 0.0 && v <= 9_007_199_254_740_991.0 {
+            if v.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(&v) {
                 Ok(v as u64)
             } else {
                 Err(Coded::argument(format!(
