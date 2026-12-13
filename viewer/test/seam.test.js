@@ -559,6 +559,42 @@ test("remote-capable source drives gated paths", async (t) => {
     inner.close();
   });
 
+  // A reload of the selected series' volume that fails is not retried on every draw: after a few seconds, or on the
+  // next explicit action (a view change).
+  await t.test("a failing volume reload backs off instead of retrying on every interaction", async () => {
+    const inner = await openWasm();
+    const { pane, entry } = await loadPane(inner, { seriesNumber: 6, mpr: true });
+    const m = pane.mprController;
+    const other = entry.seriesList.find((x) => String(x.seriesNumber) === "1");
+    m.gpuRenderer = { volumeMeta: { series: other.seriesInstanceUID }, drawPlane() {}, resize() {} };
+    Object.assign(m, { active: true, gpuMode: true, _residentVolumeSeriesUid: other.seriesInstanceUID });
+    let loads = 0;
+    m._loadGpuVolume = async () => {
+      loads += 1;
+      throw new Error("render-server went away");
+    };
+    m._drawGpuPlane();
+    for (let i = 0; i < 5; i += 1) await tick();
+    assert.equal(loads, 1);
+    m._drawGpuPlane();
+    m._drawGpuPlane();
+    for (let i = 0; i < 5; i += 1) await tick();
+    assert.equal(loads, 1, "no retry per interaction");
+    m._volumeReloadFailedAt -= 60000; // a while later
+    m._drawGpuPlane();
+    for (let i = 0; i < 5; i += 1) await tick();
+    assert.equal(loads, 2, "retried after the back-off");
+    m._drawGpuPlane();
+    for (let i = 0; i < 5; i += 1) await tick();
+    assert.equal(loads, 2);
+    m._clearVolumeReloadBackoff(); // what an explicit action (a view change) does
+    m._drawGpuPlane();
+    for (let i = 0; i < 5; i += 1) await tick();
+    assert.equal(loads, 3, "retried on the next explicit action");
+    m.active = false;
+    inner.close();
+  });
+
   await t.test("a source with neither the GPU volume nor mprReformat never enters MPR", async () => {
     const inner = await openWasm();
     const asked = recorded(inner);

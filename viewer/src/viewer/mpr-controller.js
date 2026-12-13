@@ -112,6 +112,8 @@ const MPR_MAX_REQUESTS_PER_SECOND = 24;
 // the orientation labels are MPR's own. While dragging, the image is rendered at this fraction of the pane's pixels
 // with twice the ray step, and redrawn at full quality on release / after MPR_IDLE_SETTLE_MS without input.
 const MPR_VOLUME_VIEW = "3d";
+// How long a failed reload of the selected series' GPU volume waits before a draw tries it again (ms).
+const MPR_VOLUME_RELOAD_BACKOFF_MS = 5000;
 // The standard planes a pane can show (MprController.setView), besides "oblique" (a rotated plane) and "3d".
 const MPR_PLANE_VIEWS = Object.freeze(["axial", "coronal", "sagittal"]);
 // The uncropped box (volume-view.js vrFullCrop; here too so a page without that module can construct the controller).
@@ -196,8 +198,11 @@ class MprController {
     this._coarseVolume = false;
     // The series that downsampled volume is of: the fast path back to 3D draws it only for that series.
     this._coarseSeriesUid = null;
-    // The series whose volume _reloadSelectedVolume is loading (one at a time), or null.
+    // The series whose volume _reloadSelectedVolume is loading (one at a time), or null; and the last one that failed,
+    // and when (it backs off).
     this._volumeReload = null;
+    this._volumeReloadFailedUid = null;
+    this._volumeReloadFailedAt = 0;
     // The switch to 3D being timed for viewer_sessions (requestedAt, whether the first / full frame were reported).
     this._vrTiming = null;
     // When this pane's MPR plane last moved (MprController._moveSeq): a 3D pane's clip plane follows the latest.
@@ -903,6 +908,7 @@ class MprController {
     // activation once its own fetch resolves.
     this._activationToken += 1;
     const activationToken = this._activationToken;
+    this._clearVolumeReloadBackoff();
 
     const geometry = this.checkGeometry(seriesInfo);
     if (!geometry) {
@@ -1223,6 +1229,7 @@ class MprController {
       this.controller.paintToolbar();
       return entering;
     }
+    this._clearVolumeReloadBackoff(); // an explicit action: a failed volume reload may be tried again
     const wasVolume = this.isVolumeRendering();
     this._leaveVolumeRendering();
     if (wasVolume && (!this.gpuMode || this._coarseVolume)) {
@@ -1663,14 +1670,28 @@ class MprController {
   }
 
   // Nothing drawn: the selected series' volume is loaded (once at a time) and drawn when it lands.
+  // A reload that failed is not tried again on every draw: after VOLUME_RELOAD_BACKOFF_MS, or on the next explicit
+  // action (activate, a view change: _clearVolumeReloadBackoff).
   _reloadSelectedVolume() {
     const series = this.controller.selectedSeries;
     if (!this.active || !series || this._volumeReload === series.seriesInstanceUID) return;
     const uid = series.seriesInstanceUID;
+    if (this._volumeReloadFailedUid === uid && mprNow() - this._volumeReloadFailedAt < MPR_VOLUME_RELOAD_BACKOFF_MS) return;
     this._volumeReload = uid;
-    this._loadGpuVolume(series).catch((error) => console.warn("[mpr] the series' GPU volume did not reload", error)).finally(() => {
+    this._loadGpuVolume(series).then(() => {
+      if (this._volumeReloadFailedUid === uid) this._clearVolumeReloadBackoff();
+    }, (error) => {
+      console.warn("[mpr] the series' GPU volume did not reload", error);
+      this._volumeReloadFailedUid = uid;
+      this._volumeReloadFailedAt = mprNow();
+    }).finally(() => {
       if (this._volumeReload === uid) this._volumeReload = null;
     });
+  }
+
+  _clearVolumeReloadBackoff() {
+    this._volumeReloadFailedUid = null;
+    this._volumeReloadFailedAt = 0;
   }
 
   // The pane's colour map / fused overlay (fusion.js PaneFusion) for a plane draw, or null (a plain plane).
