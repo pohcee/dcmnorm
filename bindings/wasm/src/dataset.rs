@@ -177,10 +177,29 @@ fn js_error_message(error: &JsValue) -> String {
 /// library made of the I/O error it caused.
 pub(crate) type Failure = Rc<RefCell<Option<String>>>;
 
+thread_local! {
+    /// What the last failed `source.read` threw, for the reported error's `cause`.
+    static READ_CAUSE: RefCell<Option<JsValue>> = const { RefCell::new(None) };
+}
+
+/// Takes (and clears) what the last failed `source.read` threw.
+pub(crate) fn take_read_cause() -> Option<JsValue> {
+    READ_CAUSE.with(|cause| cause.borrow_mut().take())
+}
+
+/// Sets `error.cause` to what the last failed `source.read` threw, if one did.
+pub(crate) fn with_read_cause(error: JsValue) -> JsValue {
+    if let Some(cause) = take_read_cause() {
+        let _ = Reflect::set(&error, &"cause".into(), &cause);
+    }
+    error
+}
+
 pub(crate) fn finish<T>(result: Result<T, ApiError>, failure: &Failure) -> Result<T, JsValue> {
     if let Some(message) = failure.borrow_mut().take() {
-        return Err(api_error(ApiError::io(message)));
+        return Err(with_read_cause(api_error(ApiError::io(message))));
     }
+    take_read_cause();
     result.map_err(api_error)
 }
 
@@ -217,10 +236,12 @@ impl JsRandomAccess {
                 &JsValue::from_f64(length as f64),
             )
             .map_err(|error| {
-                self.fail(format!(
+                let message = format!(
                     "source.read({offset}, {length}) threw: {}",
                     js_error_message(&error)
-                ))
+                );
+                READ_CAUSE.with(|cause| *cause.borrow_mut() = Some(error));
+                self.fail(message)
             })?;
         let array = if let Some(array) = value.dyn_ref::<Uint8Array>() {
             array.clone()

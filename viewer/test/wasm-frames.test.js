@@ -69,7 +69,15 @@ test("indexFrames: header equals the source prefix; no Pixel Data; error codes",
   assert.throws(() => wasm.indexFrames(lying), (e) => e.code === "DV_FRAMES_IMPOSSIBLE" && /frames/i.test(e.message));
   assert.throws(() => wasm.indexFrames(new Uint8Array(10)), (e) => e.code === "DV_FRAMES_INVALID");
   const broken = { size: 1000, read() { throw new Error("boom"); } };
-  assert.throws(() => wasm.indexFrames(broken), (e) => e.code === "DV_FRAMES_IO" && /boom/.test(e.message));
+  assert.throws(() => wasm.indexFrames(broken), (e) => e.code === "DV_FRAMES_IO" && /boom/.test(e.message) && e.cause instanceof Error && e.cause.message === "boom");
+  // A read that answers with a Promise (an async read) can't be awaited inside the synchronous index: refused, as I/O.
+  const later = { size: bytes.length, read: async (o, n) => bytes.subarray(o, o + n) };
+  assert.throws(() => wasm.indexFrames(later), (e) => e.code === "DV_FRAMES_IO" && /synchronously/.test(e.message));
+  // useOffsetTables: false on a file with a Basic Offset Table: scanned, the same frames.
+  const scanned = wasm.indexFrames(bytes, { useOffsetTables: false });
+  assert.equal(index.method, "bot");
+  assert.equal(scanned.method, "scan");
+  assert.deepEqual([...scanned.spans], [...index.spans]);
   assert.throws(() => wasm.indexFrames(bytes, { window: -1 }), (e) => e.code === "DV_FRAME_ARGUMENT");
   // "1 to 16 MiB", both ends inclusive.
   assert.equal(wasm.indexFrames(bytes, { window: 1 }).method, index.method);
