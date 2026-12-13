@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
+const { repoFile, openFolder, openFiles } = require("./write-helpers");
 
 // The local viewer (docs/viewer.md): app/index.html opens studies from files on
 // this computer with dcmnorm-wasm (WasmSource), with no sign-in, no API, no render-server and no network. The page is
@@ -21,8 +22,6 @@ const STUDY_A2 = "1.2.826.0.1.3680043.10.1512.2";
 
 let tmp;
 const folder = (name) => path.join(tmp, name);
-// The repo's test files are handed to the page from their repo paths (setInputFiles), not served.
-const repoFile = (name) => path.join(__dirname, "../../../test/files", name);
 // The JPEG colour fixtures and the route each frame takes in Chromium (frame-route.js, browser-jpeg.js):
 //   sc_jpeg_baseline  RGB without an Adobe transform-0 marker: the browser would read it as YCbCr -> wasm;
 //   cr, s4            4:4:4 -> ImageDecoder;  n2, s2: 4:2:2 (h 2, v 1) -> ImageDecoder;
@@ -151,7 +150,7 @@ test.describe("local viewer", () => {
 
   test("two patients bring up the chooser; the chosen one opens with its prior, the other patient never shows", async ({ page, context }) => {
     const requests = await openLocal(page, context);
-    await page.locator("#local-input-folder").setInputFiles(folder("both"));
+    await openFolder(page, folder("both"));
     const chooser = page.locator("#local-patient-chooser");
     await expect(chooser).toBeVisible({ timeout: 30000 });
     const patients = chooser.locator(".local-patient");
@@ -180,7 +179,7 @@ test.describe("local viewer", () => {
     // The MPEG-2 instance has no decoder in the browser: its thumbnail says so (LOCAL_UNSUPPORTED_VIDEO), the rest opens.
     consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|video \(1\.2\.840\.10008\.1\.2\.4\.100\)/);
     const requests = await openLocal(page, context);
-    await page.locator("#local-input-folder").setInputFiles(folder("alpha"));
+    await openFolder(page, folder("alpha"));
     await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
     await expect(page.locator("#local-btn-open")).toBeVisible();
     await expect(page.locator("#patient-info-meta")).toContainText("SYN-A");
@@ -230,7 +229,7 @@ test.describe("local viewer", () => {
     consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|video \(1\.2\.840\.10008\.1\.2\.4\.100\)/);
     await logSourceRequests(page);
     const requests = await openLocal(page, context);
-    await page.locator("#local-input-folder").setInputFiles(folder("alpha"));
+    await openFolder(page, folder("alpha"));
     await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
     expect(await page.evaluate(() => studySource.can("textureFirst"))).toBe(true);
     const pane = page.locator("#viewport-grid .viewport-pane").first();
@@ -277,7 +276,7 @@ test.describe("local viewer", () => {
     test.setTimeout(180000);
     consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|video \(1\.2\.840\.10008\.1\.2\.4\.100\)/);
     const requests = await openLocal(page, context);
-    await page.locator("#local-input-folder").setInputFiles(folder("both"));
+    await openFolder(page, folder("both"));
     const patients = page.locator("#local-patient-chooser .local-patient");
     await expect(patients).toHaveCount(2, { timeout: 30000 });
     await patients.nth(0).click();
@@ -368,7 +367,7 @@ test.describe("local viewer", () => {
     }
     expect(await page.evaluate(() => ["DVReading", "DVReadingStation", "ReadingBar", "ReportPanel", "ViewerReporting", "DVStudyNotes", "DVStudyWorkspace", "ViewerMetrics", "DVViewerWarm", "DVSourceSync", "DVAssetVersion"].filter((name) => name in window))).toEqual([]);
 
-    await page.locator("#local-input-folder").setInputFiles(folder("alpha"));
+    await openFolder(page, folder("alpha"));
     await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
     const phantomThumb = page.locator(`.thumb-item[data-study-uid="${STUDY_A1}"]`, { has: page.locator(".thumb-title", { hasText: /^Series 6$/ }) });
     await expect(phantomThumb).toBeVisible({ timeout: 30000 });
@@ -466,7 +465,7 @@ test.describe("local viewer", () => {
       });
     });
     const requests = await openLocal(page, context);
-    await page.locator("#local-input-folder").setInputFiles(folder("alpha"));
+    await openFolder(page, folder("alpha"));
     await expect(page.locator(`.thumb-item[data-study-uid="${STUDY_A1}"]`).first()).toBeVisible({ timeout: 30000 });
     const live = await page.evaluate(() => window.__dvDecodePool.liveWorkers);
     expect(live).toBeGreaterThan(0);
@@ -474,7 +473,7 @@ test.describe("local viewer", () => {
     await Promise.all([page.waitForEvent("load"), page.locator("#local-btn-open").click()]);
     expect(await page.evaluate(() => sessionStorage.getItem("dv-test-live-at-unload"))).toBe("0");
     await expect(page.locator("#local-start-choose")).toBeVisible();
-    await page.locator("#local-input-folder").setInputFiles(folder("both"));
+    await openFolder(page, folder("both"));
     const patients = page.locator("#local-patient-chooser .local-patient");
     await expect(patients).toHaveCount(2, { timeout: 30000 });
     await patients.nth(1).click();
@@ -791,7 +790,7 @@ test.describe("frame APIs in Chromium", () => {
   test("JPEG baseline decodes in the browser with the right colours", async ({ page, context }) => {
     test.setTimeout(90000);
     const requests = await openLocal(page, context);
-    await page.locator("#local-input-files").setInputFiles(JPEG_COLOUR.map(([name]) => repoFile(name)));
+    await openFiles(page, JPEG_COLOUR.map(([name]) => repoFile(name)));
     await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
     await expect(page.locator(".hud-quality").first()).toHaveText(/lossless|lossy/i, { timeout: 30000 });
 
@@ -858,7 +857,7 @@ test.describe("frame APIs in Chromium", () => {
 
     // Grey 8-bit: the browser's decode (its R channel as stored u16) within 1 of the texture export's stored values.
     const greyRequests = await openLocal(page, context);
-    await page.locator("#local-input-files").setInputFiles([greyJpeg.path]);
+    await openFiles(page, [greyJpeg.path]);
     await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
     await expect(page.locator(".hud-quality").first()).toHaveText(/lossless|lossy/i, { timeout: 30000 });
     const grey = await page.evaluate(async ({ sop, b64 }) => {

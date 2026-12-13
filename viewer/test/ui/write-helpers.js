@@ -10,7 +10,26 @@
 //   opfsFiles(page, folderName)           the paths under <folderName>/dcmnorm-viewer, sorted
 //   readStored(page, path)                a stored file of OPFS read with dcmnorm-wasm's readJson (standard format, hex keys)
 //   openFindings(page)                    the sidebar's Findings tab
+//   repoFile(name)                        the path of a file of the repo's test/files
+//   openFolder(page, dir)                 hands a folder on disk to the local viewer's folder picker
+//   openFiles(page, files)                hands files on disk to the local viewer's file picker
+//   openKind(page, kind, {panes})         opens the synthetic study in the local viewer with pane 0 in `kind`
+//                                         (stack, mpr, 3d or document); panes: 2 puts a CT stack in pane 1
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const { expect } = require("@playwright/test");
+
+// The repo's test files are handed to the page from their repo paths (setInputFiles), not served.
+const repoFile = (name) => path.join(__dirname, "../../../test/files", name);
+
+async function openFolder(page, dir) {
+  await page.locator("#local-input-folder").setInputFiles(dir);
+}
+
+async function openFiles(page, files) {
+  await page.locator("#local-input-files").setInputFiles(files);
+}
 
 async function initPage(page, { name = "Ana" } = {}) {
   await page.addInitScript((who) => {
@@ -138,4 +157,64 @@ async function openFindings(page) {
   await expect(page.locator("#sidebar-pane-findings")).toBeVisible();
 }
 
-module.exports = { initPage, opfsStudy, startOnOpfs, addLength, opfsFiles, readStored, openFindings };
+// Study A1 of patient A (test/fixtures.mjs makeViewerFixtures) without the MPEG-2 series (no decoder in the browser, so
+// its thumbnail logs an error): series 1 CT stack (3 images), 2 multi-frame MR, 3 RGB US, 5 PDF, 6 12-slice CT phantom.
+let kindFolder = null;
+async function kindFixtureFolder() {
+  if (kindFolder) return kindFolder;
+  const F = await import(path.join(__dirname, "../fixtures.mjs"));
+  const wasm = await F.loadWasm();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dv-kinds-"));
+  for (const f of F.makeViewerFixtures(wasm, { patient: "A" })) {
+    if (/A1S4\//.test(f.path) || /A2S1\//.test(f.path)) continue;
+    const out = path.join(dir, f.path);
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.writeFileSync(out, f.bytes);
+  }
+  process.on("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
+  kindFolder = dir;
+  return dir;
+}
+
+const STUDY_A1 = "1.2.826.0.1.3680043.10.1512.1";
+const seriesThumb = (page, n) => page.locator(`.thumb-item[data-study-uid="${STUDY_A1}"]`, { has: page.locator(".thumb-title", { hasText: new RegExp(`^Series ${n}$`) }) });
+
+// Opens the synthetic local study and puts pane 0 in `kind`. { panes: 2 }: kind in pane 0, a CT stack in pane 1
+// (pane 0 stays the active one). Task 11 adds "slide", Task 16 "tiles".
+async function openKind(page, kind, { panes = 1 } = {}) {
+  if (!["stack", "mpr", "3d", "document"].includes(kind)) throw new Error(`openKind: unsupported kind ${kind}`);
+  await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+  await openFolder(page, await kindFixtureFolder());
+  await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
+  await expect(seriesThumb(page, 6)).toBeVisible({ timeout: 30000 });
+  await expect(page.locator(".hud-quality").first()).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+  if (panes === 2) {
+    await page.evaluate(() => { viewportGrid.setLayout("1x2"); viewportGrid.setActiveIndex(1); });
+    await seriesThumb(page, 1).click();
+    await expect.poll(() => page.evaluate(() => viewportGrid.controllers.length === 2 && viewportGrid.controllers[1].isImageSelectionActive())).toBe(true);
+    await page.evaluate(() => viewportGrid.setActiveIndex(0));
+  }
+  const hud = () => page.locator(".viewport-hud .hud-title").first();
+  if (kind === "stack") {
+    await seriesThumb(page, 1).click();
+    await expect(hud()).toHaveText("Series 1");
+  } else if (kind === "document") {
+    await seriesThumb(page, 5).click();
+    await expect(page.locator(".viewer-pdf .viewer-pdf-page canvas").first()).toBeVisible({ timeout: 30000 });
+  } else {
+    await seriesThumb(page, 6).click();
+    await expect(hud()).toHaveText("Series 6");
+    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
+    await page.evaluate(() => viewportGrid.controllers[0].setMprView("coronal"));
+    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].mprController.active), { timeout: 30000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => !viewportGrid.controllers[0].mprController.buildingVolume), { timeout: 60000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].mprController.gpuMode), { timeout: 30000 }).toBeTruthy();
+    if (kind === "3d") {
+      await page.evaluate(() => viewportGrid.controllers[0].toggleVolumeRendering());
+      await expect(page.locator(".viewport-hud .hud-subtitle").first()).toHaveText(/^3D · /, { timeout: 90000 });
+      await expect(page.locator(".viewer-mpr-building").first()).toBeHidden({ timeout: 90000 });
+    }
+  }
+}
+
+module.exports = { repoFile, openFolder, openFiles, openKind, initPage, opfsStudy, startOnOpfs, addLength, opfsFiles, readStored, openFindings };

@@ -382,6 +382,45 @@ Saving never tries them again by itself.
 - The report PDF is written by the viewer's own small PDF writer in the base-14 Helvetica fonts. Its character widths are
   the glyph widths of Adobe's Core14 AFM files (Helvetica, Helvetica-Bold). Text outside Latin-1 prints as `?`.
 
+## Tools by viewport kind
+
+The toolbar follows the active viewport. Tools that can't apply to that viewport's kind are hidden, not greyed out;
+tools that apply but aren't usable right now stay greyed out (for example, Previous instance on the first image).
+Shortcuts for a hidden tool do nothing in that viewport. The table is `viewer/src/viewer/viewport-kinds.js`
+(`TOOLS_BY_KIND`); `viewer/test/ui/toolbar-kinds.spec.js` checks that today's toolbar shows exactly these tools for a
+stack, MPR, 3D and a document. Tile mode and the slide viewport are not built yet: their columns are the design's, and
+nothing hides a tool yet, so the toolbar is as it was.
+
+"✓" is shown, "–" is hidden. A "(...)" says when the page shows the tool only if the open data allows it.
+
+| Tool | Stack | Tiles | Slide | MPR | 3D | Document |
+|---|---|---|---|---|---|---|
+| Series, instance and frame navigation | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Scroll (S) | ✓ | ✓ | – | – | – | ✓ |
+| Rotate (the MPR plane) | – | – | – | ✓ | ✓ | – |
+| Window/Level (W) | ✓ | ✓ | ✓ (monochrome slides) | ✓ | ✓ | – |
+| Zoom (Z), including Fit and 1x | ✓ | ✓ | ✓ | ✓ | ✓ (no Fit or 1x) | – |
+| Pan (P) | ✓ | ✓ | ✓ | ✓ | ✓ | – |
+| Measure: length, angle, ellipse, rectangle, freehand (M G E X F) | ✓ | ✓ | ✓ | ✓ | – | – |
+| Measure: Cobb angle, arrow, text (O Q T) | ✓ | ✓ | – | ✓ | – | – |
+| Cine controls | ✓ (multi-frame) | – | – | – | – | – |
+| Transform | ✓ | ✓ | ✓ | – | – | – |
+| MPR / 3D (V) | ✓ (a volume) | – | – | ✓ | ✓ | – |
+| Crosshair (C) | ✓ | – | – | ✓ | – | – |
+| Link | ✓ | ✓ | – | ✓ | ✓ | ✓ |
+| Overlay (fusion; H [ ]) | ✓ (a fusion series) | – | – | ✓ (a fusion series) | – | – |
+| Info: Metadata | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Info: Histogram | ✓ | – | – | – | – | – |
+| Save Image, Save as DICOM | ✓ | – | – | ✓ | ✓ | – |
+| Save Movie | ✓ (multi-frame, a source that can) | – | – | – | – | – |
+| Key image (K) | ✓ | ✓ | ✓ | – | – | – |
+| Layout, Protocol | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+
+The audit found no control that is shown but greyed out in every MPR and 3D state because it can never apply there
+(the greyed controls it saw depend on the state: Previous instance on the first image, Crosshair in a pane that is not
+linked), so no tool is marked as greyed out today and due to be hidden. Scroll is shown, and greyed out, on a
+document that is the only instance of its series.
+
 ## What the viewer reads
 
 Measurements and key-image objects the viewer saved: measurements are GSPS objects with private creator
