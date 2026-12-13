@@ -8,9 +8,10 @@
  *   TOOLS_BY_KIND              { kind: Set<id> } the controls that CAN apply to the kind. Ids are toolbar controls, the
  *                              zoom panel's "btn-zoom-fit" and "btn-zoom-native-100", "measure:<tool>" for each
  *                              measuring tool (DVMeasurements.TOOLS) and "key-image" (the K key and the pane's star)
- *   DATA_DEPENDENT             controls the page shows only when the open data allows them (MPR needs a volume, cine a
- *                              multi-frame image, Save Movie a source that can, Overlay a fusion-capable series); a
- *                              kind that allows them has them in TOOLS_BY_KIND, and the audit does not expect them shown
+ *   DATA_DEPENDENT             { kind: Set<id> } controls of the kind that the page shows only when the open data allows
+ *                              them (a stack: MPR needs a volume, cine a multi-frame image, Save Movie a source that can,
+ *                              Overlay a fusion-capable series; MPR: Overlay). They are in TOOLS_BY_KIND, and the audit
+ *                              does not expect them shown. A control not listed for the kind must be shown in it
  *   NEVER_USABLE               { mpr, "3d" } controls that are shown but greyed out in every MPR / 3D state because they
  *                              can never apply there. The audit found none (every greyed control it saw is state:
  *                              "Previous instance" on the first image, Crosshair without a link), so both are empty.
@@ -57,7 +58,14 @@
     "btn-protocol-select",
   ]);
 
-  const DATA_DEPENDENT = Object.freeze(["multiframe-controls", "btn-mpr-select", "btn-overlay-select", "btn-save-movie"]);
+  const DATA_DEPENDENT = Object.freeze({
+    stack: new Set(["multiframe-controls", "btn-mpr-select", "btn-overlay-select", "btn-save-movie"]),
+    tiles: new Set(),
+    slide: new Set(),
+    mpr: new Set(["btn-overlay-select"]),
+    "3d": new Set(),
+    document: new Set(),
+  });
 
   // Every measuring tool of DVMeasurements.TOOLS (measurements.js); a slide offers the first five (annotations and Cobb
   // are not saved on a slide, and it has no use for them).
@@ -110,6 +118,9 @@
     f: "measure:freehand",
     q: "measure:arrow",
     t: "measure:text",
+    a: "btn-tool-window-group", // auto window
+    ...Object.fromEntries("0123456789".split("").map((digit) => [digit, "btn-tool-window-group"])), // window presets
+    l: "btn-link-select", // cycle the pane's link group
     k: "key-image",
     h: "btn-overlay-select",
     "[": "btn-overlay-select",

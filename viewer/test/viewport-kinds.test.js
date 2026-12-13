@@ -24,7 +24,6 @@ test("a slide offers length, angle and area tools only; stack and tiles every me
 });
 test("every measuring key and every kind is covered; document and 3D have no measuring, scroll or pan shortcut where hidden", () => {
   assert.deepEqual([...K.KINDS], ["stack", "tiles", "slide", "mpr", "3d", "document"]);
-  for (const [key, id] of Object.entries(K.SHORTCUT_CONTROL)) assert.ok(typeof id === "string" && id, key);
   assert.equal(K.shortcutAllowed("document", "w"), false);
   assert.equal(K.shortcutAllowed("3d", "m"), false);
   assert.equal(K.shortcutAllowed("3d", "v"), true);
@@ -40,4 +39,39 @@ test("viewportKindOf reads the controller's modes", () => {
   assert.equal(K.viewportKindOf(mpr(true, true)), "3d");
   assert.equal(K.viewportKindOf(mpr(false, false)), "stack");
   assert.equal(K.viewportKindOf({ isImageSelectionActive: () => false }), "document");
+});
+
+test("every SHORTCUT_CONTROL value is a toolbar control, a measuring tool of DVMeasurements.TOOL_KEYS, or key-image", () => {
+  const M = require("../src/viewer/measurements.js");
+  const measuring = new Set(Object.values(M.TOOL_KEYS).map((tool) => `measure:${tool}`));
+  for (const [key, id] of Object.entries(K.SHORTCUT_CONTROL)) {
+    assert.ok(K.TOOLBAR_CONTROLS.includes(id) || measuring.has(id) || id === "key-image", `${key} -> ${id}`);
+  }
+  for (const [key, tool] of Object.entries(M.TOOL_KEYS)) assert.equal(K.SHORTCUT_CONTROL[key], `measure:${tool}`, key);
+});
+test("window, auto window, presets and link-group keys follow their controls", () => {
+  assert.equal(K.shortcutAllowed("slide", "l"), false);
+  assert.equal(K.shortcutAllowed("document", "a"), false);
+  assert.equal(K.shortcutAllowed("document", "5"), false);
+  assert.equal(K.shortcutAllowed("stack", "0"), true);
+  assert.equal(K.shortcutAllowed("tiles", "l"), true);
+  assert.equal(K.shortcutAllowed("slide", "a"), true);
+});
+test("every letter and digit key the viewport-grid handler recognises has a SHORTCUT_CONTROL entry", () => {
+  const fs = require("node:fs");
+  const src = fs.readFileSync(require.resolve("../src/viewer/viewport-grid.js"), "utf8");
+  const handler = src.slice(src.indexOf("_wireKeyboardShortcuts()"), src.indexOf("get activeController()"));
+  const keys = new Set();
+  const hotkeys = handler.match(/const TOOL_HOTKEYS = \{([^}]*)\}/);
+  assert.ok(hotkeys, "TOOL_HOTKEYS found");
+  for (const m of hotkeys[1].matchAll(/^\s*(\w+):/gm)) keys.add(m[1]);
+  for (const m of handler.matchAll(/event\.key\.toLowerCase\(\) === "(\w)"/g)) keys.add(m[1]);
+  if (/event\.key >= "0" && event\.key <= "9"/.test(handler)) "0123456789".split("").forEach((d) => keys.add(d));
+  for (const key of "wspczlakv") assert.ok(keys.has(key), `the handler parse found ${key}`);
+  assert.ok(keys.has("5"), "the handler parse found the digits");
+  // PaneFusion.handleKey (fusion.js) is called from the handler: its keys are mapped too.
+  const fusion = fs.readFileSync(require.resolve("../src/viewer/fusion.js"), "utf8");
+  const handleKey = fusion.slice(fusion.indexOf("key === \"h\""), fusion.indexOf("key === \"h\"") + 400);
+  for (const m of handleKey.matchAll(/key === "(.)"/g)) keys.add(m[1].toLowerCase());
+  for (const key of keys) assert.ok(K.SHORTCUT_CONTROL[key], `key ${key} is in the handler but not in SHORTCUT_CONTROL`);
 });
