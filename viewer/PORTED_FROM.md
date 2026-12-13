@@ -94,6 +94,30 @@ WorkerReadable, `src/core/providers/worker-readable.js`) here, and its import en
 `src/core/providers/collected.js`. `local-shell.js`'s `start()` is `open()` here (`start` is kept), started by
 `src/start.js` (`DcmnormViewer.start`) rather than by `viewer-main.js`.
 
+## Write path objects (phase 5)
+
+The object builders were ported from SafeBridge's server builders at the same commit, under
+`src/api/sb-api/shared-server/reporting/render/` (not part of the site import above). They emit standard DICOM JSON, which
+dcmnorm-wasm `writeJson` turns into Part 10 bytes in the browser. Everywhere: SB names became DV names (creator
+`DCMNORM VIEWER`, ContentLabel `DV_MEASURE`, layer "DV MEASUREMENTS", private codes `99DV` / `DV-*`), the SHA-1-derived
+UIDs (`derivedUid`, server idempotency) became random `2.25.` UIDs, and the server's `study` document became `facts` read
+from the open study's metadata.
+
+| SafeBridge (`reporting/render/`) | Here (`src/core/objects/`) | Trimmed |
+| --- | --- | --- |
+| `dicom-common.js` | `common.js` | `crypto` and `derivedUid`; `getOverrides` (study overrides live on the server); the report tags (`privateReportTags`, report id, version, hash). Added: the readers of the viewer's own objects, found through the creator (`markerOf`, `recordsOf`, `latestOwn`). |
+| `gsps.js` (the measurement part, about lines 300-584) | `gsps.js` | The snapshot GSPS (`buildSnapshotGsps`, view matrices, `annotationsFrom`). PresentationPixelAspectRatio comes from the image (PixelSpacing, else PixelAspectRatio) instead of a fixed `1\1`. |
+| `kos.js` | `kos.js` | The report, version and `derivedUid` paths; `referencedRequest(study, procedure)` keeps the accession number only. Added: `resolveKosReferences` against the study's metadata, the tombstone. |
+| `sc.js` | `sc.js` | Report snapshots (`planSnapshots`, `snapshotRow`, `storeOf`, the PNG placeholders): the pixels are the rendered viewport (`captureRgb`). LossyImageCompression follows the shown image instead of a fixed `00`. |
+| `sr.js` | `sr.js` | Versions, signing, addenda, the canonical-text renderer (`text.js`), rich-text sections, figures and snapshots, the NPI observer code: one unsigned TID 2000 document plus `buildMeasurementGroup` / `scoordOf` and their unit and concept tables. |
+| `pdf.js` (render), `pdf-wrap.js` (Encapsulated PDF) | `pdf.js`, `pdf-writer.js` | **pdfkit replaced by `pdf-writer.js`**, the viewer's own minimal PDF 1.4 writer (base-14 Helvetica, WinAnsiEncoding; widths from Adobe's Core14 AFM files). The embedded Liberation fonts, figures, banners and signature lines are gone: findings, impression and a measurements table. The PDF bytes are the dataset's OB bulk value, not a placeholder an edge fills in. |
+| (`viewer/registrations.js`) | `reg.js` | Not a port: the dataset is built in Rust (`build_spatial_registration_in`, `src/dicom_io/spatial_registration.rs`) through dcmnorm-wasm's `writeSpatialRegistration`. |
+
+**`writeSpatialRegistration` signature (spec section 7.5).** The spec sketches `writeSpatialRegistration(spec, sourceJson)`.
+The export is `writeSpatialRegistration(specJson: string, copyFrom?: Uint8Array)`: `copyFrom` is the DICOM bytes of one
+instance of the fixed study (the Rust builder takes a DICOM object, not JSON), and it must have a StudyInstanceUID. It
+returns `{dataset, sopInstanceUid, seriesInstanceUid}`, `dataset` being standard DICOM JSON for `writeJson`.
+
 ## Files imported (`viewer/app/`, SafeBridge paths; see the layout map for where each is now)
 
 ```

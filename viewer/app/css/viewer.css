@@ -20,14 +20,6 @@ body.embedded-viewer nav.navbar {
   display: none;
 }
 
-#rb-account {
-  display: none;
-}
-
-body.reading-chromeless #rb-account {
-  display: inline-block;
-}
-
 .viewer-shell {
   display: grid;
   grid-template-columns: 180px 1fr;
@@ -641,53 +633,6 @@ body.embedded-viewer .viewer-shell {
   min-height: 0;
 }
 
-/* Reading bar: part of the patient-info bar's one row, only shown when a host's reading bar is
-   active (reading worklist enabled), which sets body.rb-inline. No box of its own (display: contents): its state and
-   actions are flex items of #patient-info-bar, in the order identity, reading state, tools, reading actions. */
-.reading-bar { display: none; }
-body.rb-inline .reading-bar, body.rb-inline .reading-bar .rb-row { display: contents; }
-body.rb-inline .patient-info-meta { order: 1; }
-body.rb-inline .patient-info-toolbar { order: 3; }
-.reading-bar .rb-title { display: none; }
-.reading-bar .rb-info { order: 2; display: flex; flex-wrap: nowrap; align-items: center; gap: 4px 8px; flex: 0 0 auto; white-space: nowrap; }
-.reading-bar .rb-info:empty { display: none; }
-.reading-bar .rb-actions { order: 4; display: flex; flex-wrap: nowrap; gap: 4px; flex: 0 0 auto; }
-.reading-bar .rb-badge { padding: 2px 8px; border-radius: 10px; font-size: 13px; font-weight: 600; background: var(--border-color); color: #fff; }
-.reading-bar .rb-prio-0 { background: #c0392b; }
-.reading-bar .rb-prio-1 { background: #d9822b; }
-.reading-bar .rb-sla-warn { background: #b8860b; }
-.reading-bar .rb-sla-late { background: #c0392b; }
-/* Someone else holds the claim: never compacted away. */
-.reading-bar .rb-claim-other { background: #c0392b; display: inline-block; max-width: 170px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
-.reading-bar .rb-state, .reading-bar .rb-pos, .reading-bar .rb-presence { color: var(--text-muted); }
-/* Prelim, Release, Skip, Hold, Notes: the icon on the row, the words in the title, aria-label and the More tools menu. */
-.reading-bar .rb-icon { padding-left: 7px; padding-right: 7px; }
-.reading-bar .rb-icon .rb-label { display: none; }
-.reading-bar .rb-btn[disabled] { opacity: 0.4; }
-/* The bar's messages float below the row, as #link-tool-panel does, in the width of the Studies column: the image
-   area never moves and nothing covers an image. The column makes room for them (--rb-notice-h, set by
-   ReadingBar.render), so its list is not covered either. The buttons and links in them act as usual. */
-.reading-bar .rb-notices {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  width: 180px;
-  z-index: 21;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 2px;
-}
-.reading-bar .rb-notices:empty { display: none; }
-.viewer-card-series { padding-top: var(--rb-notice-h, 0px); }
-.reading-bar .rb-notice { padding: 4px 8px; border-radius: 3px; border: 1px solid #3f7fbf; background: #17324d; color: #fff; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45); }
-.reading-bar .rb-notice-warn { background: #7a4a12; border-color: #f0ad4e; }
-.reading-bar .rb-notice-danger { background: #7f2318; border-color: #e74c3c; }
-.reading-bar .rb-notice-success { background: #1c5a2b; border-color: #28a745; }
-.reading-bar .rb-notice a { color: #fff; text-decoration: underline; }
-.reading-bar .rb-notice .btn { margin-top: 4px; }
-.rb-quick-row .btn { margin: 0 4px 4px 0; }
-
 /* One row: src/viewer/toolbar-overflow.js moves what does not fit into More tools. data-tb-wrap is its answer
    to a bar too narrow for that: the patient details take their own row. */
 .patient-info-bar {
@@ -806,8 +751,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
 }
 
 /* In the menu a control says what it is. */
-.patient-info-bar [data-tb-over] .btn-label,
-.patient-info-bar [data-tb-over] .rb-label {
+.patient-info-bar [data-tb-over] .btn-label {
   display: inline;
 }
 
@@ -854,12 +798,7 @@ body.rb-inline .patient-info-toolbar { order: 3; }
     gap: 4px 10px;
   }
 
-  .reading-bar .rb-badge {
-    font-size: 12px;
-  }
-
-  .patient-info-bar .btn-sm,
-  .reading-bar .rb-icon {
+  .patient-info-bar .btn-sm {
     padding-left: 6px;
     padding-right: 6px;
   }

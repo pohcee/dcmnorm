@@ -29,6 +29,23 @@ test("no old product names outside read-compat lines", () => {
   assert.deepEqual(bad, []);
 });
 
+// The product's own identifiers too: its SB_ labels and its private code scheme and codes appear only on compat lines (the viewer
+// writes DV_MEASURE, DCMNORM VIEWER and 99DV / DV- codes). The reader hand-off note lives in docs/, not here.
+test("no old product identifiers outside read-compat lines, and no hand-off note under viewer/", () => {
+  const IDS = /\bSB_[A-Z]|\b99SB\b|\bSB-[A-Z]/;
+  const bad = [];
+  const files = [].concat(walk(path.join(root, "app"), []), walk(path.join(root, "src"), []), walk(path.join(root, "test"), []));
+  for (const f of files) {
+    fs.readFileSync(f, "utf8").split("\n").forEach((line, i) => {
+      if (IDS.test(line) && !/compat: Safe[B]ridge/.test(line)) bad.push(path.relative(root, f) + ":" + (i + 1) + ": " + line.trim().slice(0, 100));
+    });
+  }
+  assert.deepEqual(bad, []);
+  const notes = fs.readdirSync(root).filter((name) => /hand-?off/i.test(name));
+  assert.deepEqual(notes, [], "the hand-off note is docs/viewer-" + "safe" + "bridge-handoff.md");
+  assert.ok(fs.existsSync(path.join(root, "..", "docs", "viewer-" + "safe" + "bridge-handoff.md")), "the hand-off note exists in docs/");
+});
+
 const { applyBranding, Branding } = require("../src/viewer/branding.js");
 
 function fakeDoc(kinds) {

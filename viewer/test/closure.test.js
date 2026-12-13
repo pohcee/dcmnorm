@@ -67,3 +67,16 @@ test("no deleted module is referenced", async () => {
   }
   assert.deepEqual(offenders, []);
 });
+
+// The write path (phase 5): the object builders, the sinks and the save UI are loaded by the page.
+test("write path modules are in the page closure", async () => {
+  const { collectAppFiles } = await import("../scripts/closure.mjs");
+  const closure = new Set(collectAppFiles());
+  const want = [
+    ...["index", "common", "encode", "gsps", "kos", "sc", "reg", "sr", "pdf", "pdf-writer"].map((n) => `src/core/objects/${n}.js`),
+    ...["index", "path", "directory", "download", "zip-writer", "drafts"].map((n) => `src/core/sinks/${n}.js`),
+    ...["identity", "study-save", "report-tab"].map((n) => `src/viewer/${n}.js`),
+  ];
+  assert.deepEqual(want.filter((f) => !closure.has(f)), [], "missing from the page closure");
+  assert.ok(DELETED.includes("report-panel.js"), "report-panel.js stays deleted");
+});

@@ -31,7 +31,8 @@ export const EDIT_VR = Object.freeze({
   "00100040": "CS",
 });
 
-// Transfer syntaxes whose pixels were lossy-compressed on the source (a scan warning).
+// Transfer syntaxes whose pixels were lossy-compressed on the source: the scan warning, and the Secondary Capture's
+// LossyImageCompression "01" (objects/sc.js) when the shown image has one of them.
 export const LOSSY_TS = new Set([
   "1.2.840.10008.1.2.4.50",
   "1.2.840.10008.1.2.4.51",

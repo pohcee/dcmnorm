@@ -7,9 +7,9 @@
 // study to open. A host opens its own StudySource through the same session: DcmnormViewer.start({ source }) (a
 // StudySource, or { kind, options } of a kind it registered with DVStudySource.register, study-source.js), so its plugins,
 // sink and branding apply; it does not call startViewer itself.
-// The client config is VIEWER_CLIENT_CONFIG (view only) unless the host sets its own; the priors are the source's other
-// studies of the open patient (source.studies()); the caches are memory only (src/viewer/lib/cache-manager.js). What a
-// source cannot do is off by its capabilities.
+// The client config is VIEWER_CLIENT_CONFIG (view only, plus key images when the session's sink can store a KOS) unless the
+// host sets its own; the priors are the source's other studies of the open patient (source.studies()); the caches are
+// memory only (src/viewer/lib/cache-manager.js). What a source cannot do is off by its capabilities.
 
 // The client config: view only (no write action needs a server here). A host may set clientConfig before startViewer.
 const VIEWER_CLIENT_CONFIG = Object.freeze({ Permissions: Object.freeze(["study.view"]), Local: true });
@@ -23,8 +23,11 @@ function viewerClientConfig(sink) {
 let openStudyUid = "";
 
 // Every module reads through this StudySource (study-source.js), injected as `source`; features a source may not
-// have check studySourceCan(...) at their entry point. The host's feature plugins (spec section 5.4: protocolStore,
-// registrationStore, reporting, identity) gate the same way: DcmnormViewer.can(name) is whether the host gave one.
+// have check studySourceCan(...) at their entry point. The host's feature plugins (spec section 5.4) gate the same way:
+// DcmnormViewer.can(name) is whether the host gave one, and each has its consumer: protocolStore the hanging-protocol
+// store (below), registrationStore the registration save (registration-controller.js), reporting hides the Report tab
+// (report-tab.js), identity is who saves (identity.js DVIdentity.forSession). Saving itself goes through the session's
+// sink (DcmnormViewer.sink(), study-save.js); none hides every save action.
 let studySource = null;
 function studySourceCan(capability) {
   if (window.DcmnormViewer && window.DcmnormViewer.PLUGINS.includes(capability)) return window.DcmnormViewer.can(capability);
