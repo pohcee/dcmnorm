@@ -268,3 +268,187 @@ fn a_sparse_level_with_truncated_per_frame_items_is_skipped_and_the_rest_describ
     };
     assert_eq!(frames.len(), 13);
 }
+
+// Fixtures for test/wsi_layout/expected.json: the shapes the real and synthetic slides never
+// reach (extras, a skipped instance, two optical paths with a description). They are headers of
+// the wsi_synth files with a few bytes of pixel data, so each is a few KB. Regenerate with
+// DCMNORM_WRITE_WSI_LAYOUT_FIXTURES=1 cargo test --lib wsi_layout_fixtures; without it the test
+// checks the committed files are exactly what the generator writes.
+fn small_pixel_data(object: &mut DefaultDicomObject) {
+    object.put(DataElement::new(
+        tags::PIXEL_DATA,
+        VR::OB,
+        PrimitiveValue::from(vec![0_u8; 4]),
+    ));
+}
+
+fn layout_fixtures() -> Vec<(&'static str, DefaultDicomObject)> {
+    let mut label = open("pyramid_l2_native.dcm");
+    retype(&mut label, "LABEL", "2.25.4001");
+    small_pixel_data(&mut label);
+    let mut overview = open("pyramid_l1_jpeg.dcm");
+    retype(&mut overview, "OVERVIEW", "2.25.4002");
+    small_pixel_data(&mut overview);
+    // A level candidate that can't be described: no TotalPixelMatrixColumns.
+    let mut skipped = open("pyramid_l1_jpeg.dcm");
+    skipped.remove_element(tags::TOTAL_PIXEL_MATRIX_COLUMNS);
+    skipped.put(DataElement::new(
+        tags::SOP_INSTANCE_UID,
+        VR::UI,
+        PrimitiveValue::from("2.25.4003"),
+    ));
+    small_pixel_data(&mut skipped);
+    // full_mono_2planes relabelled as 1 focal plane x 2 optical paths; the second path has a
+    // description and no objective power.
+    let mut two = open("full_mono_2planes.dcm");
+    two.put(DataElement::new(
+        tags::TOTAL_PIXEL_MATRIX_FOCAL_PLANES,
+        VR::UL,
+        PrimitiveValue::from(1_u32),
+    ));
+    two.put(DataElement::new(
+        tags::NUMBER_OF_OPTICAL_PATHS,
+        VR::UL,
+        PrimitiveValue::from(2_u32),
+    ));
+    let path = |id: &str, power: Option<&str>, description: Option<&str>| {
+        let mut item = InMemDicomObject::new_empty();
+        item.put(DataElement::new(
+            tags::OPTICAL_PATH_IDENTIFIER,
+            VR::SH,
+            PrimitiveValue::from(id),
+        ));
+        if let Some(p) = power {
+            item.put(DataElement::new(
+                tags::OBJECTIVE_LENS_POWER,
+                VR::DS,
+                PrimitiveValue::from(p),
+            ));
+        }
+        if let Some(d) = description {
+            item.put(DataElement::new(
+                tags::OPTICAL_PATH_DESCRIPTION,
+                VR::ST,
+                PrimitiveValue::from(d),
+            ));
+        }
+        item
+    };
+    two.put(DataElement::new(
+        tags::OPTICAL_PATH_SEQUENCE,
+        VR::SQ,
+        dcmnorm_core::value::DataSetSequence::from(vec![
+            path("1", Some("20"), None),
+            path("2", None, Some("Fluorescence DAPI")),
+        ]),
+    ));
+    small_pixel_data(&mut two);
+    vec![
+        ("layout_label_small.dcm", label),
+        ("layout_overview_small.dcm", overview),
+        ("layout_skipped_no_matrix_small.dcm", skipped),
+        ("layout_two_paths_small.dcm", two),
+    ]
+}
+
+#[test]
+fn wsi_layout_fixtures_are_what_the_generator_writes() {
+    let write = std::env::var("DCMNORM_WRITE_WSI_LAYOUT_FIXTURES").as_deref() == Ok("1");
+    for (name, mut object) in layout_fixtures() {
+        let bytes = super::io::write_dicom_bytes(&mut object).unwrap();
+        if write {
+            std::fs::write(synth(name), &bytes).unwrap();
+        } else {
+            assert_eq!(
+                std::fs::read(synth(name)).unwrap(),
+                bytes,
+                "{name} differs from the generator: DCMNORM_WRITE_WSI_LAYOUT_FIXTURES=1 rewrites it"
+            );
+        }
+    }
+}
+
+#[test]
+fn wsi_layout_json_has_exactly_the_documented_keys() {
+    use serde_json::Value;
+    fn keys(value: &Value) -> Vec<&str> {
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        keys
+    }
+    let l0 = open("pyramid_l0_jpeg.dcm");
+    let mut label = open("pyramid_l2_native.dcm");
+    retype(&mut label, "LABEL", "2.25.5001");
+    let mut broken = open("pyramid_l1_jpeg.dcm");
+    broken.remove_element(tags::TOTAL_PIXEL_MATRIX_COLUMNS);
+    let full = super::wsi::wsi_layout_json(&describe_wsi_layout(&[&l0, &label, &broken]).unwrap());
+    assert_eq!(keys(&full), ["extras", "levels", "opticalPaths", "skipped"]);
+    assert_eq!(keys(&full["levels"][0]), ["level", "tiles"]);
+    assert_eq!(
+        keys(&full["levels"][0]["level"]),
+        [
+            "dimensionOrganization",
+            "downsample",
+            "focalPlanes",
+            "imageType",
+            "index",
+            "inputIndex",
+            "numberOfFrames",
+            "opticalPaths",
+            "photometricInterpretation",
+            "pixelSpacingMm",
+            "samplesPerPixel",
+            "seriesInstanceUid",
+            "sopInstanceUid",
+            "tileColumns",
+            "tileRows",
+            "totalColumns",
+            "totalRows",
+            "transferSyntaxUid",
+        ]
+    );
+    assert_eq!(
+        keys(&full["levels"][0]["tiles"]),
+        ["frameOrder", "kind", "tilesAcross", "tilesDown"]
+    );
+    assert_eq!(full["levels"][0]["tiles"]["kind"], "full");
+    assert_eq!(
+        keys(&full["extras"][0]),
+        ["columns", "inputIndex", "kind", "rows", "sopInstanceUid"]
+    );
+    assert_eq!(full["extras"][0]["kind"], "LABEL");
+    assert_eq!(
+        keys(&full["skipped"][0]),
+        ["inputIndex", "reason", "sopInstanceUid"]
+    );
+    assert_eq!(
+        keys(&full["opticalPaths"][0]),
+        ["hasIccProfile", "identifier"]
+    );
+
+    let sparse = open("sparse_native.dcm");
+    let sparse = super::wsi::wsi_layout_json(&describe_wsi_layout(&[&sparse]).unwrap());
+    assert_eq!(sparse["levels"][0]["tiles"]["kind"], "sparse");
+    assert_eq!(keys(&sparse["levels"][0]["tiles"]), ["frames", "kind"]);
+    assert_eq!(
+        keys(&sparse["levels"][0]["tiles"]["frames"][0]),
+        ["columnPx", "focalPlane", "frame", "opticalPath", "rowPx"]
+    );
+
+    // The optional keys when present: description and objectiveLensPower.
+    let two = layout_fixtures().remove(3).1;
+    let two = super::wsi::wsi_layout_json(&describe_wsi_layout(&[&two]).unwrap());
+    assert_eq!(
+        keys(&two["opticalPaths"][0]),
+        ["hasIccProfile", "identifier", "objectiveLensPower"]
+    );
+    assert_eq!(
+        keys(&two["opticalPaths"][1]),
+        ["description", "hasIccProfile", "identifier"]
+    );
+}

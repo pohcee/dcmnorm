@@ -6,22 +6,21 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import init, * as wasm from "../pkg/dcmnorm_wasm.js";
 import { loadNodeAddon } from "./node-addon.mjs";
+import { CASES } from "./wsi-layout-cases.mjs";
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..", "..");
 await init({ module_or_path: readFileSync(join(here, "..", "pkg", "dcmnorm_wasm_bg.wasm")) });
 const files = (names) => names.map((n) => join(root, "test/files", n));
-export const CASES = [
-  { name: "pyramid", files: ["wsi_synth/pyramid_l2_native.dcm", "wsi_synth/pyramid_l0_jpeg.dcm", "wsi_synth/pyramid_l1_jpeg.dcm"] },
-  { name: "sparse", files: ["wsi_synth/sparse_native.dcm"] },
-  { name: "mono-2-planes", files: ["wsi_synth/full_mono_2planes.dcm"] },
-  { name: "wsi", files: ["wsi.dcm"] },
-  { name: "wsi-ybr", files: ["wsi_ybr.dcm"] },
-];
-const header = (path) => { const bytes = readFileSync(path); const index = wasm.indexFrames(bytes); return bytes.subarray(0, index.pixelDataOffset); };
+// The bytes before Pixel Data, as the viewer passes them. The small layout_* fixtures carry a
+// few bytes of pixel data that indexFrames rejects (DV_FRAMES_IMPOSSIBLE); they are passed whole.
+const header = (path) => {
+  const bytes = readFileSync(path);
+  try { return bytes.subarray(0, wasm.indexFrames(bytes).pixelDataOffset); } catch (e) { if (e?.code === "DV_FRAMES_IMPOSSIBLE") return bytes; throw e; }
+};
 const actual = CASES.map((c) => ({ name: c.name, files: c.files, layout: wasm.describeWsiLayout(files(c.files).map(header)) }));
 const expectedPath = join(root, "test/wsi_layout/expected.json");
 if (process.env.DCMNORM_UPDATE_WSI_LAYOUT_EXPECTED === "1") {
-  writeFileSync(expectedPath, JSON.stringify({ comment: "describeWsiLayout of each case; regenerate with DCMNORM_UPDATE_WSI_LAYOUT_EXPECTED=1 node bindings/wasm/test/wsi-layout-parity.mjs", cases: actual }, null, 2) + "\n");
+  writeFileSync(expectedPath, JSON.stringify({ comment: "describeWsiLayout of each case (compare parsed JSON, not text; cases in bindings/wasm/test/wsi-layout-cases.mjs); regenerate with DCMNORM_UPDATE_WSI_LAYOUT_EXPECTED=1 node bindings/wasm/test/wsi-layout-parity.mjs", cases: actual }, null, 2) + "\n");
 }
 const expected = JSON.parse(readFileSync(expectedPath, "utf8")).cases;
 assert.deepEqual(JSON.parse(JSON.stringify(actual)), expected);

@@ -1,5 +1,5 @@
 {
-  "comment": "describeWsiLayout of each case; regenerate with DCMNORM_UPDATE_WSI_LAYOUT_EXPECTED=1 node bindings/wasm/test/wsi-layout-parity.mjs",
+  "comment": "describeWsiLayout of each case (compare parsed JSON, not text; cases in bindings/wasm/test/wsi-layout-cases.mjs); regenerate with DCMNORM_UPDATE_WSI_LAYOUT_EXPECTED=1 node bindings/wasm/test/wsi-layout-parity.mjs",
   "cases": [
     {
       "name": "pyramid",
@@ -432,6 +432,198 @@
             "hasIccProfile": true,
             "identifier": "1",
             "objectiveLensPower": 40
+          }
+        ],
+        "skipped": []
+      }
+    },
+    {
+      "name": "extras",
+      "files": [
+        "wsi_synth/layout_overview_small.dcm",
+        "wsi_synth/pyramid_l0_jpeg.dcm",
+        "wsi_synth/layout_label_small.dcm"
+      ],
+      "layout": {
+        "extras": [
+          {
+            "columns": 256,
+            "inputIndex": 0,
+            "kind": "OVERVIEW",
+            "rows": 256,
+            "sopInstanceUid": "2.25.4002"
+          },
+          {
+            "columns": 128,
+            "inputIndex": 2,
+            "kind": "LABEL",
+            "rows": 128,
+            "sopInstanceUid": "2.25.4001"
+          }
+        ],
+        "levels": [
+          {
+            "level": {
+              "dimensionOrganization": "TILED_FULL",
+              "downsample": 1,
+              "focalPlanes": 1,
+              "imageType": [
+                "ORIGINAL",
+                "PRIMARY",
+                "VOLUME",
+                "NONE"
+              ],
+              "index": 0,
+              "inputIndex": 1,
+              "numberOfFrames": 12,
+              "opticalPaths": 1,
+              "photometricInterpretation": "YBR_FULL_422",
+              "pixelSpacingMm": [
+                0.0005,
+                0.0005
+              ],
+              "samplesPerPixel": 3,
+              "seriesInstanceUid": "2.25.4242424242.2",
+              "sopInstanceUid": "2.25.4242424242.10.0",
+              "tileColumns": 256,
+              "tileRows": 256,
+              "totalColumns": 1000,
+              "totalRows": 750,
+              "transferSyntaxUid": "1.2.840.10008.1.2.4.50"
+            },
+            "tiles": {
+              "frameOrder": "((opticalPath*focalPlanes+focalPlane)*tilesDown+row)*tilesAcross+column",
+              "kind": "full",
+              "tilesAcross": 4,
+              "tilesDown": 3
+            }
+          }
+        ],
+        "opticalPaths": [
+          {
+            "hasIccProfile": false,
+            "identifier": "1"
+          }
+        ],
+        "skipped": []
+      }
+    },
+    {
+      "name": "skipped",
+      "files": [
+        "wsi_synth/pyramid_l0_jpeg.dcm",
+        "wsi_synth/layout_skipped_no_matrix_small.dcm"
+      ],
+      "layout": {
+        "extras": [],
+        "levels": [
+          {
+            "level": {
+              "dimensionOrganization": "TILED_FULL",
+              "downsample": 1,
+              "focalPlanes": 1,
+              "imageType": [
+                "ORIGINAL",
+                "PRIMARY",
+                "VOLUME",
+                "NONE"
+              ],
+              "index": 0,
+              "inputIndex": 0,
+              "numberOfFrames": 12,
+              "opticalPaths": 1,
+              "photometricInterpretation": "YBR_FULL_422",
+              "pixelSpacingMm": [
+                0.0005,
+                0.0005
+              ],
+              "samplesPerPixel": 3,
+              "seriesInstanceUid": "2.25.4242424242.2",
+              "sopInstanceUid": "2.25.4242424242.10.0",
+              "tileColumns": 256,
+              "tileRows": 256,
+              "totalColumns": 1000,
+              "totalRows": 750,
+              "transferSyntaxUid": "1.2.840.10008.1.2.4.50"
+            },
+            "tiles": {
+              "frameOrder": "((opticalPath*focalPlanes+focalPlane)*tilesDown+row)*tilesAcross+column",
+              "kind": "full",
+              "tilesAcross": 4,
+              "tilesDown": 3
+            }
+          }
+        ],
+        "opticalPaths": [
+          {
+            "hasIccProfile": false,
+            "identifier": "1"
+          }
+        ],
+        "skipped": [
+          {
+            "inputIndex": 1,
+            "reason": "2.25.4003 has 4 frames but no TotalPixelMatrixColumns",
+            "sopInstanceUid": "2.25.4003"
+          }
+        ]
+      }
+    },
+    {
+      "name": "two-paths",
+      "files": [
+        "wsi_synth/layout_two_paths_small.dcm"
+      ],
+      "layout": {
+        "extras": [],
+        "levels": [
+          {
+            "level": {
+              "dimensionOrganization": "TILED_FULL",
+              "downsample": 1,
+              "focalPlanes": 1,
+              "imageType": [
+                "ORIGINAL",
+                "PRIMARY",
+                "VOLUME",
+                "NONE"
+              ],
+              "index": 0,
+              "inputIndex": 0,
+              "numberOfFrames": 40,
+              "opticalPaths": 2,
+              "photometricInterpretation": "MONOCHROME2",
+              "pixelSpacingMm": [
+                0.0005,
+                0.0005
+              ],
+              "samplesPerPixel": 1,
+              "seriesInstanceUid": "2.25.4242424242.31",
+              "sopInstanceUid": "2.25.4242424242.30",
+              "tileColumns": 64,
+              "tileRows": 64,
+              "totalColumns": 300,
+              "totalRows": 200,
+              "transferSyntaxUid": "1.2.840.10008.1.2.1"
+            },
+            "tiles": {
+              "frameOrder": "((opticalPath*focalPlanes+focalPlane)*tilesDown+row)*tilesAcross+column",
+              "kind": "full",
+              "tilesAcross": 5,
+              "tilesDown": 4
+            }
+          }
+        ],
+        "opticalPaths": [
+          {
+            "hasIccProfile": false,
+            "identifier": "1",
+            "objectiveLensPower": 20
+          },
+          {
+            "description": "Fluorescence DAPI",
+            "hasIccProfile": false,
+            "identifier": "2"
           }
         ],
         "skipped": []
