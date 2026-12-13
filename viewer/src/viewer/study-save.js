@@ -930,7 +930,10 @@
     if (src && typeof src.can === "function" && src.can("addObjects") && typeof src.addObjects === "function") {
       try {
         const r = await src.addObjects(stored);
-        if (r && Array.isArray(r.failed) && r.failed.length) note = "; not all are shown in the study yet";
+        // A stored object the source files under another study or patient is never shown with this one: say so.
+        const elsewhere = r && Array.isArray(r.skipped) ? r.skipped.filter((s) => s && s.reason === "other_study").length : 0;
+        if (elsewhere) note = `; ${plural(elsewhere, "object")} not shown in this study (the source files it under another study or patient)`;
+        else if (r && Array.isArray(r.failed) && r.failed.length) note = "; not all are shown in the study yet";
       } catch (error) {
         note = "; not shown in the study yet";
       }

@@ -67,8 +67,22 @@ export const st = (v) => Array.from(String(v === undefined || v === null ? "" : 
 // UT: keep newlines, drop other controls.
 // eslint-disable-next-line no-control-regex
 export const ut = (v) => String(v === undefined || v === null ? "" : v).replace(/[\u0000-\u0008\u000b\u000e-\u001f\u007f]/g, " ");
-// PN: one component group of at most 64 characters; "^" separates components and is kept.
+// PN of a name the viewer writes itself (the user's): one component group of at most 64 characters; "^" separates
+// components and is kept.
 export const pn = (v) => clip(v, 64).replace(/=/g, "-");
+
+// A value of the flat viewer metadata as one string, the way the index reads a header (dicom.js flat()): several values
+// joined by "\", a PN's component groups (Alphabetic=Ideographic=Phonetic) joined by "=" (trailing empty groups dropped).
+// A string is taken as it is (dcmnorm's flat readJson already has that form); an array or a DICOM JSON PN object is joined.
+function flatValue(v) {
+  const one = (x) => {
+    if (x === undefined || x === null) return "";
+    if (typeof x === "object") return [x.Alphabetic, x.Ideographic, x.Phonetic].map((g) => (g == null ? "" : String(g))).join("=").replace(/=+$/, "");
+    return String(x);
+  };
+  const values = Array.isArray(v) ? v : [v];
+  return values.map((x) => one(x).replace(/\0+$/, "").trim()).join("\\").trim();
+}
 
 function single(v) {
   const x = Array.isArray(v) ? v[0] : v;
@@ -76,6 +90,24 @@ function single(v) {
   if (typeof x === "object") return x.Alphabetic !== undefined ? String(x.Alphabetic) : "";
   return String(x);
 }
+
+// A flat PN ("A^B=C^D=E^F\\G^H") as DICOM JSON values: [{Alphabetic, Ideographic?, Phonetic?}] (empty groups left out).
+// `group` maps each component group (identity for the patient's name: copied exactly).
+export function pnValues(flatPn, group = (g) => g) {
+  return String(flatPn).split("\\").map((value) => {
+    const [a, i, p] = value.split("=");
+    const out = {};
+    if (a) out.Alphabetic = group(a);
+    if (i) out.Ideographic = group(i);
+    if (p) out.Phonetic = group(p);
+    return out;
+  });
+}
+
+// The patient's identity is what the index files a study under (file-index.js patientKeyOf: PatientID, PatientName and
+// IssuerOfPatientID as read): copied exactly, every value and every PN component group, never clipped or rewritten, so
+// a saved object is read back under the same patient as its source.
+const IDENTITY_TAGS = new Set(["00100010", "00100020", "00100021"]);
 
 // [tag, VR, type] of the patient and study attributes copied to every object. Type 2 ones are written empty when unknown.
 const STUDY_TAGS = [
@@ -89,13 +121,15 @@ const PATIENT_TAGS = [
 
 /**
  * The patient and study facts of one source instance's flat viewer metadata: {studyUid, values: {<tag>: string}}.
- * PN values may be a string or `{Alphabetic}`.
+ * PN values may be a string ("A=B=C" groups) or DICOM JSON `{Alphabetic, Ideographic, Phonetic}`. PNs and the patient's
+ * identity (PatientName, PatientID, IssuerOfPatientID) keep every value ("\\"-joined) and every group ("="-joined);
+ * the other attributes keep their first value.
  */
 export function studyFacts(instanceMetadata) {
   const m = instanceMetadata || {};
   const studyUid = single(m.StudyInstanceUID);
   const values = {};
-  for (const [tag, , , keyword] of [...STUDY_TAGS, ...PATIENT_TAGS]) values[tag] = single(m[keyword]);
+  for (const [tag, vr, , keyword] of [...STUDY_TAGS, ...PATIENT_TAGS]) values[tag] = IDENTITY_TAGS.has(tag) || vr === "PN" ? flatValue(m[keyword]) : single(m[keyword]);
   return { studyUid, values };
 }
 
@@ -130,10 +164,31 @@ export function baseDataset({ facts, sopClass, sopInstanceUid, seriesInstanceUid
   };
   for (const [tag, vr, type] of [...STUDY_TAGS, ...PATIENT_TAGS]) {
     const v = facts.values[tag];
-    if (v) ds[tag] = el(vr, vr === "PN" ? pn(v) : vr === "LO" ? lo(v) : vr === "SH" ? sh(v) : vr === "CS" ? cs(v) : v);
+    if (IDENTITY_TAGS.has(tag)) {
+      const id = identityElement(tag, vr, v);
+      if (id) ds[tag] = id;
+      else if (type === 2) ds[tag] = empty(vr);
+    } else if (v) ds[tag] = vr === "PN" ? { vr, Value: pnValues(v, pn) } : el(vr, vr === "LO" ? lo(v) : vr === "SH" ? sh(v) : vr === "CS" ? cs(v) : v);
     else if (type === 2) ds[tag] = empty(vr);
   }
   return ds;
+}
+
+// One of the patient's identity attributes copied exactly from the facts' flat value (null when it has none).
+function identityElement(tag, vr, v) {
+  if (v === undefined || v === null || v === "") return null;
+  return vr === "PN" ? { vr, Value: pnValues(v) } : { vr, Value: String(v).split("\\") };
+}
+
+/** The patient's identity elements of `facts` (PatientName, PatientID, IssuerOfPatientID), copied exactly: {<tag>: element}. */
+export function patientIdentity(facts) {
+  const out = {};
+  for (const [tag, vr] of PATIENT_TAGS) {
+    if (!IDENTITY_TAGS.has(tag)) continue;
+    const e = identityElement(tag, vr, facts && facts.values && facts.values[tag]);
+    if (e) out[tag] = e;
+  }
+  return out;
 }
 
 /** The private record JSON at (0099,2010), under creator DCMNORM VIEWER. */

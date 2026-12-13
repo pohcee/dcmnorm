@@ -1511,3 +1511,18 @@ test("report part: a reopened study fills the fields from the stored report; a d
   assert.equal(x.SS.state().dirty.report, true);
   x.close();
 });
+
+// ---- final review fixes --------------------------------------------------------------------------------------------
+
+test("a stored object the source files under another study or patient is named on the status line", async () => {
+  const v = await viewer();
+  const add = v.source.addObjects;
+  v.source.addObjects = async (objects) => {
+    await add(objects);
+    return { added: [], skipped: objects.map((o) => ({ sopInstanceUid: o.sopInstanceUid, reason: "other_study" })), failed: [] };
+  };
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  await v.SS.save();
+  assert.match(v.status.at(-1), /^Saved 1 object; 1 object not shown in this study/);
+  v.close();
+});

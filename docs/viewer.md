@@ -233,6 +233,9 @@ Saving never tries them again by itself.
 **Details of the objects.**
 - Dates and times are UTC, with TimezoneOffsetFromUTC `+0000`. SpecificCharacterSet is `ISO_IR 192` (UTF-8), so names
   such as `Müller^Jörg` or `山田^太郎` are kept; a `\` in a copied description becomes `/`.
+- The patient's identity (PatientName, PatientID, IssuerOfPatientID) is copied exactly from the study: every value, and
+  every component group of a name such as `Yamada^Tarou=山田^太郎=やまだ^たろう`, never clipped or rewritten. A reader
+  that files objects by patient (this viewer does) puts the saved objects with their study.
 - New UIDs are `2.25.` plus a random 128-bit number.
 - A Secondary Capture holds the screen pixels as shown, so no Pixel Spacing is copied. Its LossyImageCompression is `01`
   when the shown image was lossy: its own `(0028,2110)` is `01`, or its transfer syntax is one of the lossy ones the scan

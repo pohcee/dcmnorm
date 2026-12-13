@@ -13,20 +13,18 @@
 // The REG belongs to the fixed study and frame of reference (the open study). Its marker set is "reg:<moving FoR>|<fixed FoR>".
 // The dates are the wasm builder's own (UTC, now); `now` is the marker's savedAt.
 import { wasm } from "../import/dicom.js";
-import { SERIES, EQUIPMENT_DEFAULT, el, privateMarker, lo, sh, cs, pn, isUid, randomUid, seriesUidFor, nextInstanceNumber } from "./common.js";
+import { SERIES, EQUIPMENT_DEFAULT, el, privateMarker, lo, sh, cs, pn, pnValues, patientIdentity, isUid, randomUid, seriesUidFor, nextInstanceNumber } from "./common.js";
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
-// facts.values tag -> [spec group, spec key, clip].
+// facts.values tag -> [spec group, spec key, clip]. The patient's name and ID are not given to the Rust builder: they are
+// set on its dataset afterwards, copied exactly (common.js patientIdentity), as every other object kind copies them.
 const FACT_FIELDS = [
-  ["00100010", "patient", "patientName", pn],
-  ["00100020", "patient", "patientId", lo],
   ["00100030", "patient", "patientBirthDate", String],
   ["00100040", "patient", "patientSex", cs],
   ["00080020", "study", "studyDate", String],
   ["00080030", "study", "studyTime", String],
   ["00080050", "study", "accessionNumber", sh],
-  ["00080090", "study", "referringPhysicianName", pn],
   ["00200010", "study", "studyId", sh],
   ["00081030", "study", "studyDescription", lo],
 ];
@@ -91,8 +89,12 @@ export function buildRegistration({ facts, metadata, record, fixedInstances, mov
   const ds = JSON.parse(written.dataset);
   ds["00080201"] = el("SH", "+0000"); // TimezoneOffsetFromUTC: the builder's dates are UTC
   ds["00081090"] = el("LO", lo(EQUIPMENT_DEFAULT.model));
-  const issuer = facts.values && facts.values["00100021"];
-  if (issuer) ds["00100021"] = el("LO", lo(issuer));
+  // The patient's identity exactly as the source has it (every PN group, every value): the index files the REG under the
+  // same patient as its study only then. ReferringPhysicianName keeps its component groups too.
+  Object.assign(ds, patientIdentity(facts));
+  for (const [tag, vr] of [["00100010", "PN"], ["00100020", "LO"]]) if (!ds[tag]) ds[tag] = { vr };
+  const referring = facts.values && facts.values["00080090"];
+  ds["00080090"] = referring ? { vr: "PN", Value: pnValues(referring, pn) } : { vr: "PN" };
 
   const inStudy = studySops(metadata);
   const replaced = (Array.isArray(supersedes) ? supersedes : []).filter((s) => typeof s === "string" && inStudy.has(s));
