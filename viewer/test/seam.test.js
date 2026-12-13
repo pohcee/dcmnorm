@@ -340,6 +340,32 @@ test("remote-capable source drives gated paths", async (t) => {
     inner.close();
   });
 
+  // N4: a downsampled 3D volume still on the GPU when the series changes is never drawn under the next series.
+  await t.test("3D on the next series never draws the previous series' downsampled volume", async () => {
+    const inner = await openWasm();
+    const { pane, entry } = await loadPane(inner, { seriesNumber: 1, mpr: true, vr: true });
+    const m = pane.mprController;
+    // Series 1 in 3D, its downsampled first frame on the GPU, the full volume still loading.
+    Object.assign(m, { active: true, currentView: "3d", gpuMode: true, _coarseVolume: true, _fullVolumeLoad: new Promise(() => {}) });
+    m.gpuRenderer = { volumeMeta: { width: 32, height: 32, depth: 3 }, resize() {}, dispose() {} };
+    const events = [];
+    m._drawGpuVolume = () => events.push("draw");
+    m._loadGpuVolume = async (series) => {
+      events.push(`load ${series.seriesInstanceUID}`);
+      return null;
+    };
+    m._showDownsampledFirstFrame = async () => false;
+    for (const fn of ["clearPresentationStateAnnotations", "setCrosshairOverlay", "_hidePixelProbe", "_hidePdfDocument"]) pane[fn] = () => {};
+    pane.clearViewport();
+    const next = entry.seriesList.find((x) => String(x.seriesNumber) === "6");
+    pane.selectedSeries = next;
+    pane.seriesIndex = entry.seriesList.indexOf(next);
+    await m.activate("3d");
+    assert.ok(events.length > 0 && events[0] === `load ${next.seriesInstanceUID}`, `the new series' volume is loaded first, not drawn from the old one: ${events.join(", ")}`);
+    assert.ok(!events.includes("draw"), "the old volume is never drawn");
+    inner.close();
+  });
+
   await t.test("a source with neither the GPU volume nor mprReformat never enters MPR", async () => {
     const inner = await openWasm();
     const asked = recorded(inner);

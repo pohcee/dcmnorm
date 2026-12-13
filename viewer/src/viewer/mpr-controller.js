@@ -194,6 +194,8 @@ class MprController {
     // Fast switch to 3D: true while this pane's renderer holds a downsampled volume drawn as the first 3D frame
     // while the full one loads. Never "resident" (isResidentVolumeFor): 2D, MPR planes and the probe wait for the full.
     this._coarseVolume = false;
+    // The series that downsampled volume is of: the fast path back to 3D draws it only for that series.
+    this._coarseSeriesUid = null;
     // The switch to 3D being timed for viewer_sessions (requestedAt, whether the first / full frame were reported).
     this._vrTiming = null;
     // When this pane's MPR plane last moved (MprController._moveSeq): a 3D pane's clip plane follows the latest.
@@ -271,7 +273,8 @@ class MprController {
       return true;
     }
     // Back to 3D while the downsampled first frame is still the one on the GPU: draw it, the full one is on its way.
-    if (this._coarseVolume && this.gpuRenderer && this.gpuRenderer.volumeMeta && this._fullVolumeLoad) {
+    if (this._coarseVolume && this.gpuRenderer && this.gpuRenderer.volumeMeta && this._fullVolumeLoad &&
+        seriesInfo && this._coarseSeriesUid === seriesInfo.seriesInstanceUID) {
       this.gpuMode = true;
       this._drawGpuVolume("full");
       this._reportVolumeFrame("downsampled", false);
@@ -387,6 +390,7 @@ class MprController {
     renderer.resize();
     this.gpuMode = true;
     this._coarseVolume = true;
+    this._coarseSeriesUid = seriesInfo.seriesInstanceUID;
     this._residentVolumeSeriesUid = null;
     this._drawGpuVolume("full");
     this.controller.updateQualityHud(classifyDisplayQuality({
@@ -1103,6 +1107,7 @@ class MprController {
     this.buildingVolume = false;
     this.gpuMode = false;
     this._activationToken += 1;
+    this._forgetCoarseVolume();
     this.controller.$root.find(".viewer-mpr-building").css("display", "none");
     this._setAwaitingPlane(false);
     this._clearSettleTimer();
@@ -1124,6 +1129,14 @@ class MprController {
     }
   }
 
+  // A downsampled 3D first frame is never drawn again once its 3D session ends (a series switch, leaving MPR): the next
+  // switch to 3D loads its series' volume. Its full load in flight is dropped by the activation token.
+  _forgetCoarseVolume() {
+    this._coarseVolume = false;
+    this._coarseSeriesUid = null;
+    this._fullVolumeLoad = null;
+  }
+
   deactivate() {
     if (!this.active) return;
     this.active = false;
@@ -1133,6 +1146,7 @@ class MprController {
     // Invalidates a progressive-loading background full-res fetch still in flight (see
     // _loadGpuVolume) - it must not upload into this pane's texture once MPR is no longer active.
     this._activationToken += 1;
+    this._forgetCoarseVolume();
     this.controller.$root.find(".viewer-mpr-building").css("display", "none");
     this._setAwaitingPlane(false);
     this._clearSettleTimer();
@@ -1575,7 +1589,7 @@ class MprController {
   _handleGpuContextLost() {
     const controller = this.controller;
     this._residentVolumeSeriesUid = null;
-    this._coarseVolume = false;
+    this._forgetCoarseVolume();
     this.gpuMode = false;
     controller._gpuFrameTextureKey = null;
     controller._stackTextureKey = null;
@@ -1692,6 +1706,7 @@ class MprController {
     this.gpuMode = true;
     // The full volume replaced a downsampled 3D first frame: planes, 2D and the probe may use it now.
     this._coarseVolume = false;
+    this._coarseSeriesUid = null;
     // Which series' volume is actually resident right now - checked by
     // ViewportController.renderCurrentSeriesImage (via isResidentVolumeFor) to decide whether
     // plain 2D browsing can redraw locally instead of re-fetching a per-instance texture. Set
