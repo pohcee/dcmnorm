@@ -1,12 +1,61 @@
-/* dcmnorm Viewer wordmark. The logo is one image (img/dv-logo.svg: mark and wordmark), sized by --dv-logo-size.
+/* dcmnorm Viewer brand, as on the dcmnorm site (https://pohcee.com/dcmnorm/): the project icon, the name, pills to the
+   GitHub repository and the toolkit site, and a one-line subtitle.
 
-   <a class="dv-logo" href="./"><img data-dv-brand="logo" src="../img/dv-logo.svg" alt="dcmnorm Viewer" /></a> */
-.dv-logo {
-  --dv-logo-size: 26px;
+   <div class="dv-brand"><a class="dv-brand-home" ...><img class="dv-brand-icon" data-dv-brand="logo" ...></a>
+     <div class="dv-brand-text"><div class="dv-brand-row"><a class="dv-brand-name">...</a><a class="dv-pill">...</a></div>
+     <span class="dv-brand-subtitle">...</span></div></div> */
+.dv-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.dv-brand-home { display: inline-flex; flex: none; }
+.dv-brand-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  display: block;
+}
+.dv-brand-text { display: flex; flex-direction: column; min-width: 0; }
+.dv-brand-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dv-brand-name,
+.dv-brand-name:hover,
+.dv-brand-name:focus {
+  color: #fff;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.dv-pill {
   display: inline-flex;
   align-items: center;
-  line-height: 1;
+  gap: 5px;
+  padding: 2px 9px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+  color: #c9d1d9;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.dv-pill:hover,
+.dv-pill:focus {
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.4);
   text-decoration: none;
 }
-.dv-logo:hover, .dv-logo:focus { text-decoration: none; }
-.dv-logo img { height: var(--dv-logo-size); width: auto; display: block; }
+.dv-pill-icon { flex: none; }
+.dv-brand-subtitle {
+  color: var(--text-muted, #8b949e);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 900px) {
+  .dv-brand-subtitle, .dv-pill { display: none; }
+}

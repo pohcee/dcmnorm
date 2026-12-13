@@ -14,7 +14,16 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <meta name="dv-service-worker" content="" />
 
-  <link rel="icon" href="img/dv-mark.svg" type="image/svg+xml" />
+  <meta name="description" content="Open DICOM studies from your computer in the browser: series, MPR, measurements, key images and reports. Part of the open-source dcmnorm toolkit. Nothing is uploaded. Not for diagnostic use." />
+  <link rel="canonical" href="https://pohcee.com/dcmnorm/viewer/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="dcmnorm" />
+  <meta property="og:title" content="dcmnorm Viewer: DICOM studies in your browser" />
+  <meta property="og:description" content="Open-source DICOM viewer built on the dcmnorm Rust toolkit compiled to WebAssembly. Open folders, discs and files locally; nothing is uploaded." />
+  <meta property="og:url" content="https://pohcee.com/dcmnorm/viewer/" />
+  <meta property="og:image" content="https://pohcee.com/dcmnorm/og-image.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="icon" href="img/dcmnorm-icon.png" type="image/png" />
   <link rel="stylesheet" href="vendor/bootstrap-3.3.6/css/bootstrap.min.css"
     integrity="sha256-7s5uDGW3AHqw6xtJmNNtr+OBRJUlgkNJEo78P4b0yRw=" crossorigin="anonymous" />
   <link rel="stylesheet" href="vendor/fontawesome-free-5.0.6/css/all.css" />
@@ -31,8 +40,20 @@
   <script src="../src/viewer/viewer-chrome.js"></script>
   <nav role="navigation" class="navbar navbar-default navbar-fixed-top">
     <div class="container-fluid local-topbar">
-      <a href="./" class="navbar-brand" title="dcmnorm Viewer"><span class="dv-logo" style="--dv-logo-size: 22px"><img data-dv-brand="logo" src="img/dv-logo.svg" alt="dcmnorm Viewer" /></span></a>
-      <span class="local-topbar-mode">local files</span>
+      <!-- Brand, as on the dcmnorm site (https://pohcee.com/dcmnorm/): the project icon and name link to the GitHub repository. -->
+      <div class="dv-brand">
+        <a class="dv-brand-home" href="https://github.com/pohcee/dcmnorm" data-dv-brand="home" target="_blank" rel="noopener noreferrer" title="dcmnorm on GitHub">
+          <img class="dv-brand-icon" data-dv-brand="logo" src="img/dcmnorm-icon.png" alt="dcmnorm Viewer" width="34" height="34" />
+        </a>
+        <div class="dv-brand-text">
+          <div class="dv-brand-row">
+            <a class="dv-brand-name" href="https://github.com/pohcee/dcmnorm" data-dv-brand="home" target="_blank" rel="noopener noreferrer"><span data-dv-brand="name">dcmnorm Viewer</span></a>
+            <a class="dv-pill" href="https://github.com/pohcee/dcmnorm" data-dv-brand="home" target="_blank" rel="noopener noreferrer" title="Source code on GitHub"><svg class="dv-pill-icon" viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg> GitHub</a>
+            <a class="dv-pill" href="https://pohcee.com/dcmnorm/" target="_blank" rel="noopener noreferrer" title="The dcmnorm toolkit and its in-browser demo">dcmnorm toolkit</a>
+          </div>
+          <span class="dv-brand-subtitle">DICOM studies from your computer, in your browser &middot; nothing is uploaded</span>
+        </div>
+      </div>
       <span class="local-not-diagnostic" id="local-topbar-notice" data-dv-brand="notice">Not for diagnostic use</span>
       <a href="https://github.com/pohcee/dcmnorm/blob/main/docs/viewer.md" data-dv-brand="help" target="_blank" rel="noopener noreferrer" class="local-topbar-help" id="local-help-link" title="How this viewer works (opens the dcmnorm docs)"><span class="glyphicon glyphicon-question-sign"></span> Help</a>
       <!-- Save (src/viewer/study-save.js shows it once a study opens with a sink; DcmnormViewer.sink() null keeps it hidden). -->

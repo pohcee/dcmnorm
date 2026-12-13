@@ -49,7 +49,8 @@ test("no absolute URLs", async () => {
   const { out, hash } = await build();
   try {
     const html = fs.readFileSync(path.join(out, "index.html"), "utf8").replace(/<!--[\s\S]*?-->/g, "");
-    const refs = [...html.matchAll(/\s(?:src|href)="([^"]+)"/g)].map((m) => m[1]).filter((r) => !r.includes("github.com/pohcee"));
+    const refs = [...html.matchAll(/\s(?:src|href)="([^"]+)"/g)].map((m) => m[1])// Links to the project's own pages (GitHub, the dcmnorm site) are navigation, not resources the page loads.
+      .filter((r) => !r.includes("github.com/pohcee") && !r.startsWith("https://pohcee.com/dcmnorm/"));
     assert.ok(refs.length > 10);
     for (const r of refs) {
       assert.ok(!r.startsWith("/") && !r.startsWith("http"), `absolute ref ${r}`);
