@@ -20,7 +20,7 @@ npx playwright install chromium        # once
 
 Environment: `BENCH_DATA` (inputs, default `bench/data`), `BENCH_OUT` (browser profile, logs, smoke
 output, default `bench/out`; both gitignored). Optional `BENCH_LOG` overrides the log path. `BENCH_MACHINE` labels the
-machine in the results' `machine` (beside the CPU model, cores, memory, OS and Node version, read by `run.mjs`).
+machine in the results' `machine` (beside the CPU model, cores, memory, platform and Node version, read by `run.mjs`).
 
 Data: `bench/fetch-slides.sh` downloads three OpenSlide whole-slide images (3DHISTECH-1, 3DHISTECH-2,
 CMU-1-JP2K-RCT-v2; several GB, sha256-verified) into `$BENCH_DATA/slides/<name>/`.
@@ -38,7 +38,8 @@ node bench/followup.mjs out.json path/to/slide.dcm ...        # follow-up experi
 
 A directory argument benches the largest file in it (archives skipped) and names the dataset after
 the directory (`3DHISTECH-2`); a file argument is named by its basename (`tomo_htj2k.dcm`). Each
-dataset's result records `{dataset, file, bytes}` beside its stages.
+dataset's result records `{dataset, file, bytes}` beside its stages; `file` is the input's path relative to
+`BENCH_DATA` (`tomo/tomo_htj2k.dcm`), else its basename, never an absolute path (`--smoke` checks it).
 
 Single-frame decode in Node (`indexFrames`, then `FrameDecoder.decodeInto` on frames 1-5, or 1-n
 with `--frames n`, after a warm-up), one JSON line per file with `outSha256`, the hash of the

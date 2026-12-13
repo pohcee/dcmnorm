@@ -3,7 +3,7 @@
 // viewer's modules at /src/...), cache eviction, and the in-page call helper.
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
-import { join, extname, dirname, normalize, sep } from "node:path";
+import { join, extname, dirname, normalize, sep, resolve, relative, isAbsolute, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 
@@ -12,6 +12,12 @@ export const VIEWER = join(HERE, "..");
 export const REPO = join(VIEWER, "..");
 export const DATA = process.env.BENCH_DATA || join(HERE, "data");
 export const OUT = process.env.BENCH_OUT || join(HERE, "out");
+// How a results file names an input: its path relative to BENCH_DATA when it is under it (slides/3DHISTECH-2/4_1,
+// tomo/tomo_htj2k.dcm), else its basename. Never absolute: committed results carry no local paths.
+export function recordedPath(path, data = DATA) {
+  const rel = relative(resolve(data), resolve(path));
+  return rel && !rel.startsWith("..") && !isAbsolute(rel) ? rel.split(sep).join("/") : basename(path);
+}
 export const WASM_DIR = join(VIEWER, "app", "vendor", "dcmnorm-wasm");
 export const GPU_ARGS = ["--use-angle=gl", "--enable-gpu", "--ignore-gpu-blocklist"];
 

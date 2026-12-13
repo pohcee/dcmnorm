@@ -241,8 +241,8 @@ Ported from SafeBridge's server builders (`sb-api/shared-server/reporting/render
    - Frames made of several fragments are grouped by codec start markers (JPEG SOI, J2K SOC).
    - Reuses `from_reader_until_pixel_data`. EOT and BOT give spans directly, with spot checks of the item tags.
 2. **`FrameDecoder`**
-   - Built once from `PixelFacts` (part of the `indexFrames` result), not from a header. `decodeInto(span, out)` writes stored u16/i16 (grey) or RGBA8 (colour) straight into a
-     caller buffer.
+   - Built once from `PixelFacts` (part of the `indexFrames` result), not from a header. `decodeInto(span, out)`
+     writes stored u16/i16 (grey) or RGBA8 (colour) straight into a caller buffer.
    - No f64/f32 intermediates and no gzip. Applies YBR→RGB and the J2K MCT check as `normalize_decoded_render_attributes`
      does.
    - Target: tomo HTJ2K/JPEG-LS frame ≤ 120 ms (from 333/358), measured by `bench/`.
@@ -252,15 +252,16 @@ Ported from SafeBridge's server builders (`sb-api/shared-server/reporting/render
    - Reuses `build_pyramid` and `tile_positions`.
 4. **`iccLut3d(header, opticalPath, size = 33)`**: an RGBA8 3D LUT from the ICC profile, using moxcms, for the shader.
 5. **`writeSpatialRegistration(spec, sourceJson)`**: a wasm export of `build_spatial_registration`.
-   Also added in phase 3, beside `indexFrames` and `FrameDecoder`:
-   - `frameDecoderSupport(pixel)`: whether `FrameDecoder` takes these pixel facts, and the reason when not.
-   - `singleFrameObject(header, frameIndex, span, pixel)`: a 1-frame Part 10 object, for the legacy route.
-   - `planVolume(headers)`: `build_volume`'s geometry and slice order from compact headers only.
-   - `packStoredLayers(samples, layers, opts)`: stored layers packed as a frame-stack or volume texture, no f32 copy.
-   - `finishVolume(samples, plan, layers, opts)`: deshear and/or downsample a stored volume, as `pack_volume_texture`.
 6. **Measured experiment, not a commitment:** a second wasm bundle built with `opt-level=3` and `+simd128`, loaded when
    supported. Today the `platform_independent` feature deliberately compiles out JPEG SIMD for identical output. The
    bundle ships only if it wins clearly, and its output differences are documented.
+
+Also added in phase 3, beside `indexFrames` and `FrameDecoder`:
+- `frameDecoderSupport(pixel)`: whether `FrameDecoder` takes these pixel facts, and the reason when not.
+- `singleFrameObject(header, frameIndex, span, pixel)`: a 1-frame Part 10 object, for the legacy route.
+- `planVolume(headers)`: `build_volume`'s geometry and slice order from compact headers only.
+- `packStoredLayers(samples, layers, opts)`: stored layers packed as a frame-stack or volume texture, no f32 copy.
+- `finishVolume(samples, plan, layers, opts)`: deshear and/or downsample a stored volume, as `pack_volume_texture`.
 
 Each addition gets Rust unit tests, a wasm-bindgen test or Node test, and a `bench/` case.
 

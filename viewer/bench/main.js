@@ -199,6 +199,8 @@ const bench = {
       } else {
         // As the viewer asks (study-store.js): a stack of at least source.stackSlabMinBytes comes in slabs of
         // floor(stackSlabBytes / frameBytes) frames (frameStart + frameCount), here all at once; a smaller one whole.
+        // All slabs are asked at once from slab 0, without the viewer's priority order or its GPU-limit branches: the best
+        // case for allMs.
         const frameBytes = (Number(md.Rows) || 0) * (Number(md.Columns) || 0) * (isColorInstance(md) ? source.colorTextureBytesPerPixel : 2);
         if (frameBytes > 0 && frameBytes * n >= source.stackSlabMinBytes) {
           const per = Math.max(1, Math.floor(source.stackSlabBytes / frameBytes));

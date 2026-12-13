@@ -7,9 +7,9 @@
 // BENCH_MACHINE (a label for the machine, recorded in the results' `machine` beside its CPU, cores and memory).
 import { chromium } from "@playwright/test";
 import { writeFileSync, statSync, readdirSync, appendFileSync, mkdirSync } from "node:fs";
-import { join, basename, resolve } from "node:path";
-import { cpus, totalmem, platform, release } from "node:os";
-import { OUT, REPO, GPU_ARGS, PAGE, serve, evict, caller, allFinite } from "./lib.mjs";
+import { join, basename, resolve, isAbsolute } from "node:path";
+import { cpus, totalmem, platform } from "node:os";
+import { OUT, REPO, GPU_ARGS, PAGE, serve, evict, caller, allFinite, recordedPath } from "./lib.mjs";
 
 // The keys every smoke dataset must have (besides every number being finite).
 const SMOKE_KEYS = ["indexCold", "indexFrames_4m_cold", "decode_framedecoder", "pipe_frs_framedecoder_cold", "source_cold"];
@@ -61,7 +61,7 @@ const B = caller(page, 180000, (fn, a) => say("start", fn, JSON.stringify(a).sli
 const sizes = await B("setFiles", datasets.map((d) => d.name));
 for (const d of datasets) if (sizes[d.name] !== statSync(d.path).size) throw new Error(`the page's ${d.name} is not ${d.path}`);
 // The machine: BENCH_MACHINE labels it (for example "reference laptop"); the rest is read here.
-const machine = { label: process.env.BENCH_MACHINE || null, cpu: cpus()[0]?.model || null, cores: cpus().length, memGB: Math.round(totalmem() / 1024 ** 3), os: `${platform()} ${release()}`, node: process.version };
+const machine = { label: process.env.BENCH_MACHINE || null, cpu: cpus()[0]?.model || null, cores: cpus().length, memGB: Math.round(totalmem() / 1024 ** 3), os: platform(), node: process.version };
 const results = { machine, renderer: await B("renderer"), limits: await B("limits"), datasets: {} };
 say(results.renderer, JSON.stringify(results.limits));
 if (!smoke) await B("opfsClear");
@@ -73,7 +73,7 @@ const JPEG = "1.2.840.10008.1.2.4.50";
 const tryStage = async (log, key, fn) => { if (smoke) return log(key, await fn()); try { log(key, await fn()); } catch (e) { log(key, { error: String(e).slice(0, 300) }); } };
 
 for (const { name, path } of datasets) { try {
-  const r = (results.datasets[name] = { dataset: name, file: path, bytes: statSync(path).size });
+  const r = (results.datasets[name] = { dataset: name, file: recordedPath(path), bytes: statSync(path).size });
   const log = (k, v) => { r[k] = v; say(name, k, JSON.stringify(v)); };
 
   maybeEvict([path]);
@@ -151,7 +151,7 @@ for (const { name, path } of datasets) { try {
 } catch (e) {
   say("DATASET FAILED", path, String(e).slice(0, 400));
   // A dataset that threw: its gates fail (gates.mjs), they are not missing.
-  results.datasets[name] = { ...(results.datasets[name] || { dataset: name, file: path }), error: String(e).slice(0, 400) };
+  results.datasets[name] = { ...(results.datasets[name] || { dataset: name, file: recordedPath(path) }), error: String(e).slice(0, 400) };
   if (smoke) { console.error("smoke: dataset failed:", path, e); process.exitCode = 1; break; }
   try { await B("opfsClear"); } catch {}
 } if (!smoke) writeFileSync(out, JSON.stringify(results, null, 2)); }
@@ -169,6 +169,11 @@ if (smoke) {
   for (const { name } of datasets) {
     const r = results.datasets[name] || {};
     for (const k of SMOKE_KEYS) if (!(k in r)) bad.push(`${name}: missing ${k}`);
+    if (typeof r.file !== "string" || isAbsolute(r.file)) bad.push(`${name}: file is not a relative path (${r.file})`);
+  }
+  // recordedPath: under BENCH_DATA -> relative; elsewhere -> basename; never absolute.
+  for (const [p, d, want] of [["/d/slides/X/4_1", "/d", "slides/X/4_1"], ["/elsewhere/t.dcm", "/d", "t.dcm"], ["/d/../e/t.dcm", "/d", "t.dcm"]]) {
+    if (recordedPath(p, d) !== want) bad.push(`recordedPath(${p}, ${d}) = ${recordedPath(p, d)}, want ${want}`);
   }
   if (bad.length) { console.error("smoke: missing keys, or non-finite or errored values at:", bad.join(", ")); process.exitCode = 1; }
   else if (!process.exitCode) console.log("smoke ok");
