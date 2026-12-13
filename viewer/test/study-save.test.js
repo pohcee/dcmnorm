@@ -1707,3 +1707,58 @@ test("a host source without addObjects: a save is clean afterwards, and the next
   assert.deepEqual(markerOfObj(v.sink.calls.at(-1).objects[0]).supersedes, [r1.sopInstanceUid]);
   v.close();
 });
+
+test("a Save-state refresh does not read the private blocks of unchanged metadata again; a reload does", async () => {
+  const PT = globalThis.DVPrivateTags;
+  const real = PT.privateText;
+  let reads = 0;
+  PT.privateText = (...args) => {
+    reads += 1;
+    return real(...args);
+  };
+  try {
+    const ki = fakeKeyImages();
+    const v = await viewer({ keyImages: ki });
+    v.SS.register(v.SS.reportPart(fakeReportView(v)));
+    v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+    await v.SS.save();
+    v.SS.state();
+    reads = 0;
+    for (let i = 0; i < 5; i += 1) v.SS.state();
+    assert.equal(reads, 0, "unchanged metadata: nothing read again");
+    // A reload (a new metadata object, dv:study-metadata-changed): read once more, then cached again.
+    await v.studyStore.reloadStudyMetadata();
+    await tick(20);
+    v.SS.state();
+    assert.ok(reads > 0, "the reloaded metadata is read");
+    reads = 0;
+    v.SS.state();
+    assert.equal(reads, 0);
+    v.close();
+  } finally {
+    PT.privateText = real;
+  }
+});
+
+test("latestOwn on a 3000-instance study: the first call scans, a repeat is cached (perf guard)", () => {
+  const C = DVObjects;
+  const series = [];
+  for (let s = 0; s < 6; s += 1) {
+    const uid = `2.25.77${s}`;
+    series.push({ SeriesInstanceUID: uid, instances: Array.from({ length: 500 }, (_, i) => ({ SOPInstanceUID: `${uid}.${i + 1}`, SOPClassUID: "1.2.840.10008.5.1.4.1.1.2", InstanceNumber: i + 1, Rows: 512, Columns: 512, PatientName: "SYNTHETIC^ALPHA", ImageType: "ORIGINAL\\PRIMARY\\AXIAL", "00090010": { vr: "LO", Value: ["OTHER VENDOR"] } })) });
+  }
+  const own = { SOPInstanceUID: "2.25.9001", InstanceNumber: 1, "00990020": { vr: "LO", Value: ["DCMNORM VIEWER"] }, "00992011": { vr: "UT", Value: [JSON.stringify({ v: 1, user: "ana", set: "kos", supersedes: [], savedAt: "2026-12-12T00:00:00Z" })] } };
+  series.push({ SeriesInstanceUID: "2.25.9000", instances: [own] });
+  const md = { series };
+  let t = process.hrtime.bigint();
+  assert.deepEqual(C.latestOwn(md, "ana", "kos").map((o) => o.sop), ["2.25.9001"]);
+  const first = Number(process.hrtime.bigint() - t) / 1e6;
+  t = process.hrtime.bigint();
+  for (let i = 0; i < 100; i += 1) C.latestOwn(md, "ana", "kos");
+  const repeat = Number(process.hrtime.bigint() - t) / 1e6 / 100;
+  assert.ok(first < 500, `first scan ${first.toFixed(1)} ms`);
+  assert.ok(repeat < 1, `a repeat ${repeat.toFixed(3)} ms`);
+  // A change in place (an instance added to a series) is seen.
+  series[6].instances.push({ ...own, SOPInstanceUID: "2.25.9002", InstanceNumber: 2, "00992011": { vr: "UT", Value: [JSON.stringify({ v: 1, user: "ana", set: "kos", supersedes: ["2.25.9001"], savedAt: "2026-12-13T00:00:00Z" })] } });
+  assert.deepEqual(C.latestOwn(md, "ana", "kos").map((o) => o.sop), ["2.25.9002"]);
+});

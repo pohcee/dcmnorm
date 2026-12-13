@@ -1500,8 +1500,26 @@
 
   const DOWNLOADED_NOTE = "Downloaded \u2014 add the files to the study folder to keep them with it";
 
+  // The Save button's redraw, at most once a frame: a keystroke in the Report tab, a measurement commit and a key image
+  // toggle each call it, and a redraw asks every part for its state. A save starting or ending redraws at once: the
+  // buttons are aria-disabled from the click on.
   function notify() {
-    if (ctx && ctx.ui) ctx.ui.refresh();
+    const c = ctx;
+    if (!c || !c.ui) return;
+    if (c.shownSaving !== !!c.saving) {
+      c.shownSaving = !!c.saving;
+      c.ui.refresh();
+      return;
+    }
+    if (c.notifyPending) return;
+    c.notifyPending = true;
+    const run = () => {
+      c.notifyPending = false;
+      if (ctx === c && c.ui) c.ui.refresh();
+    };
+    const frame = c.deps.requestAnimationFrame || root.requestAnimationFrame;
+    if (typeof frame === "function") frame(run);
+    else later(run, 0);
   }
 
   function bindUi(c, doc) {
@@ -1637,7 +1655,11 @@
     if (doc && typeof doc.addEventListener === "function") {
       const c = ctx;
       const onChanged = (event) => {
-        if (ctx !== c || !c.started || !event || !event.detail || event.detail.studyInstanceUID !== c.studyUid) return;
+        if (ctx !== c || !event || !event.detail || event.detail.studyInstanceUID !== c.studyUid) return;
+        // The study changed: its cached marker scan (DVObjects.latestOwn) is read again.
+        const O = objectsApi();
+        if (O && typeof O.forgetScan === "function") O.forgetScan(currentMetadata());
+        if (!c.started) return;
         hydrate(c, false).catch(() => {});
       };
       doc.addEventListener("dv:study-metadata-changed", onChanged);

@@ -1,6 +1,6 @@
 // The objects module bridge: registers globalThis.DVObjects for the classic scripts. Later tasks add their builders here.
 import { initObjects, encodeObject } from "./encode.js";
-import { studyFacts, latestOwn, markerOf, recordsOf, seriesUidFor, nextInstanceNumber } from "./common.js";
+import { studyFacts, latestOwn, forgetScan, markerOf, recordsOf, seriesUidFor, nextInstanceNumber } from "./common.js";
 import { planMeasurementGsps, measurementGspsSkip } from "./gsps.js";
 import { buildKos, resolveKosReferences } from "./kos.js";
 import { buildSecondaryCapture } from "./sc.js";
@@ -8,6 +8,6 @@ import { buildRegistration, regSetOf } from "./reg.js";
 import { buildReportSr } from "./sr.js";
 import { renderReportPdf, buildEncapsulatedPdf } from "./pdf.js";
 
-globalThis.DVObjects = { initObjects, encodeObject, studyFacts, latestOwn, markerOf, recordsOf, seriesUidFor, nextInstanceNumber, planMeasurementGsps, measurementGspsSkip, buildKos, resolveKosReferences, buildSecondaryCapture, buildRegistration, regSetOf, buildReportSr, renderReportPdf, buildEncapsulatedPdf };
+globalThis.DVObjects = { initObjects, encodeObject, studyFacts, latestOwn, forgetScan, markerOf, recordsOf, seriesUidFor, nextInstanceNumber, planMeasurementGsps, measurementGspsSkip, buildKos, resolveKosReferences, buildSecondaryCapture, buildRegistration, regSetOf, buildReportSr, renderReportPdf, buildEncapsulatedPdf };
 
-export { initObjects, encodeObject, studyFacts, latestOwn, markerOf, recordsOf, seriesUidFor, nextInstanceNumber, planMeasurementGsps, measurementGspsSkip, buildKos, resolveKosReferences, buildSecondaryCapture, buildRegistration, regSetOf, buildReportSr, renderReportPdf, buildEncapsulatedPdf };
+export { initObjects, encodeObject, studyFacts, latestOwn, forgetScan, markerOf, recordsOf, seriesUidFor, nextInstanceNumber, planMeasurementGsps, measurementGspsSkip, buildKos, resolveKosReferences, buildSecondaryCapture, buildRegistration, regSetOf, buildReportSr, renderReportPdf, buildEncapsulatedPdf };

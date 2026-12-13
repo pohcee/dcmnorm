@@ -300,30 +300,71 @@ const instanceNumberOf = (inst) => {
   return Number.isFinite(n) ? n : 0;
 };
 
+// The scan of one metadata object, kept per object (WeakMap): every instance with a marker of ours, in metadata order,
+// the superseded set and latestOwn's answers. Reading every instance's private block is the costly part (a Save-button
+// refresh asks several times per keystroke), and the metadata does not change between refreshes: StudyStore replaces
+// entry.metadata on a reload (dv:study-metadata-changed), and a change in place of the series list or of a series'
+// instance count is seen too (the fingerprint). forgetScan(metadata) drops it.
+const scans = new WeakMap();
+
+function fingerprint(metadata) {
+  const series = (metadata && metadata.series) || [];
+  let print = String(series.length);
+  for (const s of series) print += `,${s && s.instances ? s.instances.length : 0}`;
+  return print;
+}
+
+function scanOf(metadata) {
+  if (!metadata || typeof metadata !== "object") return { marked: [], memo: new Map(), hidden: null, metadata };
+  const print = fingerprint(metadata);
+  const cached = scans.get(metadata);
+  if (cached && cached.print === print && cached.seriesRef === metadata.series) return cached;
+  const scan = { print, seriesRef: metadata.series, marked: [], memo: new Map(), hidden: null, metadata };
+  for (const series of metadata.series || []) {
+    for (const instance of (series && series.instances) || []) {
+      const sop = instance && instance.SOPInstanceUID;
+      if (!sop) continue;
+      const marker = markerOf(instance);
+      if (marker) scan.marked.push({ sop, series: series.SeriesInstanceUID, instance, marker });
+    }
+  }
+  scans.set(metadata, scan);
+  return scan;
+}
+
+/** Drops the cached scan of `metadata` (the next latestOwn / seriesUidFor reads it again). */
+export function forgetScan(metadata) {
+  if (metadata && typeof metadata === "object") scans.delete(metadata);
+}
+
 /**
  * Every own object of the newest save of each set whose name starts with `setPrefix`: [{sop, series, set, instance,
  * marker, records}]. "Own": the marker's user equals `user` (lower-case). Newest: greatest marker savedAt, ties by the
  * greater InstanceNumber. One save can write several objects of a set (a series split into presentation groups): every
  * object with the newest one's savedAt and records saveId is returned (objects without a saveId are never grouped).
  * A set whose newest object is a tombstone has no entry; a superseded object is left out.
+ * Answers are kept with the metadata's scan: the same call on unchanged metadata reads nothing again.
  */
 export function latestOwn(metadata, user, setPrefix) {
   const me = String(user || "").toLowerCase();
+  const scan = scanOf(metadata);
+  const key = `${me}\n${setPrefix}`;
+  if (!scan.memo.has(key)) scan.memo.set(key, computeLatestOwn(scan, me, String(setPrefix)));
+  return scan.memo.get(key).slice();
+}
+
+function computeLatestOwn(scan, me, setPrefix) {
   const bySet = new Map(); // set -> candidates
-  for (const series of (metadata && metadata.series) || []) {
-    for (const instance of (series && series.instances) || []) {
-      const sop = instance && instance.SOPInstanceUID;
-      if (!sop) continue;
-      const marker = markerOf(instance);
-      if (!marker || String(marker.user || "").toLowerCase() !== me) continue;
-      const set = String(marker.set || "");
-      if (!set.startsWith(setPrefix)) continue;
-      if (!bySet.has(set)) bySet.set(set, []);
-      bySet.get(set).push({ sop, series: series.SeriesInstanceUID, set, instance, marker, records: recordsOf(instance) });
-    }
+  for (const { sop, series, instance, marker } of scan.marked) {
+    if (String(marker.user || "").toLowerCase() !== me) continue;
+    const set = String(marker.set || "");
+    if (!set.startsWith(setPrefix)) continue;
+    if (!bySet.has(set)) bySet.set(set, []);
+    bySet.get(set).push({ sop, series, set, instance, marker, records: recordsOf(instance) });
   }
   if (!bySet.size) return [];
-  const hidden = superseded(metadata);
+  if (!scan.hidden) scan.hidden = superseded(scan.metadata);
+  const hidden = scan.hidden;
   const saveIdOf = (c) => (c.records && typeof c.records.saveId === "string" && c.records.saveId ? c.records.saveId : null);
   const out = [];
   for (const cands of bySet.values()) {
@@ -347,12 +388,7 @@ export function latestOwn(metadata, user, setPrefix) {
 /** The SeriesInstanceUID of an instance whose marker set is of `kind` ("gsps" is "measurements"), or null. */
 export function seriesUidFor(metadata, kind) {
   const want = kindOfSet(kind);
-  for (const series of (metadata && metadata.series) || []) {
-    for (const instance of (series && series.instances) || []) {
-      const marker = markerOf(instance);
-      if (marker && kindOfSet(marker.set) === want) return series.SeriesInstanceUID || null;
-    }
-  }
+  for (const { series, marker } of scanOf(metadata).marked) if (kindOfSet(marker.set) === want) return series || null;
   return null;
 }
 

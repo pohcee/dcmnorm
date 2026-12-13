@@ -200,9 +200,17 @@
       el.addEventListener(type, fn);
       c.offs.push(() => el.removeEventListener(type, fn));
     };
+    // Typing redraws the saved state once a frame, not once a keystroke.
     const changed = () => {
       SS.changed();
-      refresh();
+      if (c.refreshPending) return;
+      c.refreshPending = true;
+      const run = () => {
+        c.refreshPending = false;
+        if (ctx === c) refresh();
+      };
+      if (typeof root.requestAnimationFrame === "function") root.requestAnimationFrame(run);
+      else setTimeout(run, 0);
     };
     on(c.els.findings, "input", changed);
     on(c.els.impression, "input", changed);
