@@ -1,0 +1,259 @@
+"""Tests of the frame APIs (index_frames, decode_frame, FrameDecoder, frame_decoder_support,
+single_frame_object) against test/frames/expected.json - the wasm build's index and decoded
+bytes for the same fixtures, which bindings/wasm/test/frames-parity.mjs keeps equal to the Node
+binding's - and of write_spatial_registration / read_spatial_registration. Plain asserts, run
+as a script like smoke.py (which also runs it)."""
+import hashlib
+import json
+import math
+import os
+import tempfile
+
+import dcmnorm
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")
+FIXTURES = os.path.join(ROOT, "test", "files")
+with open(os.path.join(ROOT, "test", "frames", "expected.json")) as _f:
+    EXPECTED = json.load(_f)
+
+
+def fixture(name):
+    return os.path.join(FIXTURES, name)
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def expect_code(code, call):
+    try:
+        call()
+    except dcmnorm.FrameError as error:
+        assert isinstance(error, dcmnorm.DcmnormError)
+        assert error.code == code, (error.code, code, str(error))
+        return error
+    raise AssertionError("expected FrameError %s" % code)
+
+
+FACT_KEYS = {
+    "transferSyntaxUid": "transfer_syntax_uid",
+    "rows": "rows",
+    "columns": "columns",
+    "samplesPerPixel": "samples_per_pixel",
+    "bitsAllocated": "bits_allocated",
+    "bitsStored": "bits_stored",
+    "highBit": "high_bit",
+    "pixelRepresentation": "pixel_representation",
+    "photometricInterpretation": "photometric_interpretation",
+    "planarConfiguration": "planar_configuration",
+    "numberOfFrames": "number_of_frames",
+    "encapsulated": "encapsulated",
+    "hasIccProfile": "has_icc_profile",
+    "hasModalityLutSequence": "has_modality_lut_sequence",
+    "byteSwapped": "byte_swapped",
+}
+
+
+def as_expected(index):
+    """The index in expected.json's (camelCase) shape."""
+    return {
+        "method": index.method,
+        "complete": index.complete,
+        "fragments": index.fragments,
+        "unsupported": index.unsupported,
+        "pixelDataOffset": index.pixel_data_offset,
+        "valueOffset": index.value_offset,
+        "valueLength": index.value_length,
+        "pixel": None
+        if index.pixel is None
+        else {key: getattr(index.pixel, attr) for key, attr in FACT_KEYS.items()},
+        "spans": None if index.spans is None else [n for span in index.spans for n in span],
+    }
+
+
+def test_expected_files():
+    for entry in EXPECTED["files"]:
+        name = entry["file"]
+        want = {key: entry[key] for key in as_expected_keys()}
+        with open(fixture(name), "rb") as f:
+            data = f.read()
+        for source in (fixture(name), data, memoryview(data)):
+            index = dcmnorm.index_frames(source)
+            assert index.version == 1
+            assert as_expected(index) == want, name
+            assert sha256(index.header) == entry["headerSha256"], name
+        index = dcmnorm.index_frames(fixture(name))
+        if "frames" not in entry:
+            reason = dcmnorm.frame_decoder_support(index.pixel)
+            assert entry["decoder"] == "unsupported:%s" % reason, name
+            expect_code(entry["decoder"], lambda: dcmnorm.FrameDecoder(index.pixel))
+            expect_code(entry["decoder"], lambda: dcmnorm.decode_frame(fixture(name)))
+            continue
+        assert dcmnorm.frame_decoder_support(index.pixel) is None
+        decoder = dcmnorm.FrameDecoder(index.pixel)
+        assert decoder.sample_format == entry["decoder"]
+        assert (decoder.width, decoder.height) == (index.pixel.columns, index.pixel.rows)
+        assert decoder.frame_bytes == decoder.width * decoder.height * (4 if decoder.sample_format == "rgba8" else 2)
+        for frame in entry["frames"]:
+            offset, length = index.spans[frame["frame"]]
+            assert sha256(decoder.decode(data[offset : offset + length])) == frame["sha256"], name
+            from_path = dcmnorm.decode_frame(fixture(name), frame["frame"], index=index)
+            assert sha256(from_path.data) == frame["sha256"], name
+            assert from_path.sample_format == entry["decoder"]
+            assert (from_path.width, from_path.height) == (decoder.width, decoder.height)
+            from_bytes = dcmnorm.decode_frame(data, frame["frame"])
+            assert sha256(from_bytes.data) == frame["sha256"], name
+
+
+def as_expected_keys():
+    return ("method", "complete", "fragments", "unsupported", "pixelDataOffset", "valueOffset", "valueLength", "pixel", "spans")
+
+
+def test_options_and_values():
+    bot = dcmnorm.index_frames(fixture("ct.dcm"))
+    scan = dcmnorm.index_frames(fixture("ct.dcm"), use_offset_tables=False, window=4096)
+    assert (bot.method, scan.method) == ("bot", "scan")
+    assert scan.spans == bot.spans
+    expect_code("DV_FRAME_ARGUMENT", lambda: dcmnorm.index_frames(fixture("ct.dcm"), window=0))
+    us2 = dcmnorm.index_frames(fixture("us2.dcm"))
+    assert len(us2.values.slope) == 227 and len(us2.values.window_center) == 227
+    assert all(isinstance(v, float) for v in us2.values.slope)
+    assert dcmnorm.index_frames(fixture("sc_jpeg_baseline.dcm")).values is None
+    sr = dcmnorm.index_frames(fixture("sr.dcm"))
+    assert sr.pixel is None and sr.spans is None and sr.pixel_data_offset == -1
+    assert sr.unsupported == "no_pixel_data"
+    expect_code("unsupported:no_pixel_data", lambda: dcmnorm.decode_frame(fixture("sr.dcm")))
+    mr = dcmnorm.index_frames(fixture("mr.dcm"))
+    assert all(math.isfinite(v) for v in mr.values.slope)
+
+
+def test_errors():
+    expect_code("DV_FRAMES_INVALID", lambda: dcmnorm.index_frames(fixture("notdicom.txt")))
+    expect_code("DV_FRAMES_INVALID", lambda: dcmnorm.index_frames(fixture("deflated.dcm")))
+    expect_code("DV_FRAMES_IMPOSSIBLE", lambda: dcmnorm.index_frames(fixture("nested_private_sq.dcm")))
+    expect_code("DV_FRAMES_IO", lambda: dcmnorm.index_frames(fixture("does-not-exist.dcm")))
+    expect_code("DV_FRAME_ARGUMENT", lambda: dcmnorm.decode_frame(fixture("us2.dcm"), 227))
+    expect_code("DV_FRAME_ARGUMENT", lambda: dcmnorm.decode_frame(fixture("us2.dcm"), -1))
+    try:
+        dcmnorm.index_frames(12345)
+    except TypeError:
+        pass
+    else:
+        raise AssertionError("expected TypeError")
+
+    index = dcmnorm.index_frames(fixture("sc_jpeg_baseline.dcm"))
+    decoder = dcmnorm.FrameDecoder(index.pixel)
+    with open(fixture("sc_jpeg_baseline.dcm"), "rb") as f:
+        data = f.read()
+    offset, length = index.spans[0]
+    span = data[offset : offset + length]
+    expect_code("bad_span", lambda: decoder.decode(b"not a fragment item"))
+    broken = span[:10] + b"\x55" * (len(span) - 10)
+    expect_code("codec", lambda: decoder.decode(broken))
+    p = index.pixel
+    other = dcmnorm.PixelFacts(
+        transfer_syntax_uid="1.2.3.4",
+        rows=p.rows,
+        columns=p.columns,
+        samples_per_pixel=p.samples_per_pixel,
+        bits_allocated=p.bits_allocated,
+        bits_stored=p.bits_stored,
+        high_bit=p.high_bit,
+        pixel_representation=p.pixel_representation,
+        photometric_interpretation=p.photometric_interpretation,
+        encapsulated=True,
+    )
+    expect_code("unsupported:transfer_syntax", lambda: dcmnorm.FrameDecoder(other))
+    assert dcmnorm.frame_decoder_support(other) == "transfer_syntax"
+    assert other != p
+
+
+def test_single_frame_object():
+    index = dcmnorm.index_frames(fixture("us2.dcm"))
+    with open(fixture("us2.dcm"), "rb") as f:
+        data = f.read()
+    offset, length = index.spans[100]
+    single = dcmnorm.single_frame_object(index.header, 100, data[offset : offset + length], index.pixel)
+    assert dcmnorm.read(single).number_of_frames == 1
+    alone = dcmnorm.decode_frame(single, 0)
+    in_place = dcmnorm.decode_frame(fixture("us2.dcm"), 100, index=index)
+    assert alone.data == in_place.data
+    expect_code("bad_span", lambda: dcmnorm.single_frame_object(b"junk", 0, data[offset : offset + length], index.pixel))
+
+
+CT = "1.2.840.10008.5.1.4.1.1.2"
+FIXED_FOR = "2.25.111111111111111111111111111111111111"
+MOVING_FOR = "2.25.222222222222222222222222222222222222"
+
+
+def registration_spec():
+    c, s = math.cos(0.1), math.sin(0.1)
+    return {
+        "matrix": [c, -s, 0, 12.5, s, c, 0, -3.25, 0, 0, 1, 7, 0, 0, 0, 1],
+        "registrationType": "manual",
+        "fixed": {
+            "frameOfReferenceUid": FIXED_FOR,
+            "studyInstanceUid": "2.25.3001",
+            "seriesInstanceUid": "2.25.5001",
+            "instances": [{"sopClassUid": CT, "sopInstanceUid": "2.25.5001001"}],
+        },
+        "moving": {
+            "frameOfReferenceUid": MOVING_FOR,
+            "studyInstanceUid": "2.25.3001",
+            "seriesInstanceUid": "2.25.6001",
+            "instances": [{"sopClassUid": CT, "sopInstanceUid": "2.25.6001001"}],
+        },
+        "patient": {"patientName": "SYNTHETIC^PATIENT", "patientId": "SYN-REG-PY"},
+    }
+
+
+def test_spatial_registration():
+    spec = registration_spec()
+    written = dcmnorm.write_spatial_registration(spec)
+    assert written.sop_instance_uid.startswith("2.25.") and written.series_instance_uid.startswith("2.25.")
+    assert written.data[128:132] == b"DICM"
+    dataset = json.loads(written.dataset)
+    assert dataset["00080016"]["Value"][0] == "1.2.840.10008.5.1.4.1.1.66.1"
+    assert dataset["00100020"]["Value"][0] == "SYN-REG-PY"
+    reg = json.loads(written.json)
+    items = reg["registrations"]
+    assert len(items) == 2 and items[0]["isIdentity"] and items[1]["frameOfReferenceUid"] == MOVING_FOR
+    for got, want in zip(items[1]["matrix"], spec["matrix"]):
+        assert abs(got - want) < 1e-9
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = os.path.join(tmp, "reg.dcm")
+        spec["sopInstanceUid"] = "2.25.7001"
+        spec["seriesInstanceUid"] = "2.25.7002"
+        written = dcmnorm.write_spatial_registration(json.dumps(spec), out)
+        assert written.data is None and written.sop_instance_uid == "2.25.7001"
+        read = json.loads(dcmnorm.read_spatial_registration(out))
+        assert read["sopInstanceUid"] == "2.25.7001"
+        assert read["registrations"][1]["frameOfReferenceUid"] == MOVING_FOR
+
+    same = registration_spec()
+    same["moving"]["frameOfReferenceUid"] = FIXED_FOR
+    for bad, words in (("{not json", "not valid JSON"), (same, "already registered")):
+        try:
+            dcmnorm.write_spatial_registration(bad)
+        except dcmnorm.DcmnormError as error:
+            assert words in str(error), str(error)
+        else:
+            raise AssertionError("expected DcmnormError")
+    try:
+        dcmnorm.read_spatial_registration(fixture("mr.dcm"))
+    except dcmnorm.DcmnormError:
+        pass
+    else:
+        raise AssertionError("expected DcmnormError")
+
+
+def main():
+    for name, test in sorted(globals().items()):
+        if name.startswith("test_") and callable(test):
+            test()
+    print("frame and registration tests passed")
+
+
+if __name__ == "__main__":
+    main()
