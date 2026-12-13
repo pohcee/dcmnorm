@@ -48,7 +48,8 @@ test("lo truncates by code point, never splitting a surrogate pair", () => {
 
 test("safeUidSegment and objectPath", () => {
   assert.equal(P.safeUidSegment("1.2.840.10008"), "1.2.840.10008");
-  for (const bad of ["..", ".", "", "1.2/3", "..\\x", "1.2\u00003", "1a.2", " 1.2", "1".repeat(65), null, 5]) {
+  // Trailing, leading and doubled dots too: a trailing dot is dropped from file names on some systems (two UIDs, one file).
+  for (const bad of ["..", ".", "", "1.2/3", "..\\x", "1.2\u00003", "1a.2", " 1.2", "1".repeat(65), null, 5, "1.2.", ".1.2", "1..2", "1.2..", "..."]) {
     assert.equal(P.safeUidSegment(bad), null, JSON.stringify(bad));
   }
   assert.deepEqual(P.objectPath({ seriesUid: "1.2", sopInstanceUid: "3.4" }), { dir: ["dcmnorm-viewer", "1.2"], name: "3.4.dcm", path: "dcmnorm-viewer/1.2/3.4.dcm" });
