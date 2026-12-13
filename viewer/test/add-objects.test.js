@@ -93,14 +93,14 @@ test("no id collision with the open index", async () => {
   await source.addObjects([obj]);
   source._lru.clear();
   const after = await read();
-  for (const key of Object.keys(before)) assert.deepEqual(Buffer.from(after[key].dataBytes), Buffer.from(before[key].dataBytes), `${key} still decodes its own bytes`);
+  for (const key of Object.keys(before)) assert.ok(Buffer.compare(Buffer.from(after[key].dataBytes), Buffer.from(before[key].dataBytes)) === 0, `${key} still decodes its own bytes`);
   // the added instance reads its own bytes, once, through the merged index
   const meta = await source.wsRequest("studies.metadata", { studyInstanceUID: F.STUDY_A1 });
   assert.ok(sopsOf(meta.metadata).includes(sop));
   const added = source._index.studies.get(F.STUDY_A1).instances.filter((i) => i.sop === sop);
   assert.equal(added.length, 1);
   assert.match(added[0].id, /^added-1-/);
-  assert.deepEqual(Buffer.from(added[0].readable.file.bytes), Buffer.from(obj.bytes));
+  assert.ok(Buffer.compare(Buffer.from(added[0].readable.file.bytes), Buffer.from(obj.bytes)) === 0, "bytes differ");
   const ids = source._index.studies.get(F.STUDY_A1).instances.map((i) => i.id);
   assert.equal(new Set(ids).size, ids.length, "instance ids are unique");
   source.close();

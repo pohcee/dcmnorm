@@ -159,7 +159,7 @@ test("studies.pdf: the Encapsulated Document's bytes", async () => {
   const source = await openAlpha();
   const response = await source.wsRequest("studies.pdf", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("5.1") });
   assert.equal(response.mimeType, "application/pdf");
-  assert.deepEqual(Buffer.from(response.dataBytes).subarray(0, F.PDF.length), Buffer.from(F.PDF));
+  assert.ok(Buffer.compare(Buffer.from(response.dataBytes).subarray(0, F.PDF.length), Buffer.from(F.PDF)) === 0, "bytes differ");
   await assert.rejects(source.wsRequest("studies.pdf", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("1.1") }), /not a DICOM PDF/);
   source.close();
 });
@@ -244,12 +244,12 @@ test("studies.imageTexture (RGB US): exportFrameTextureRgb's colours as RGBA8; f
   const expectedColor = textureOf(wasm.exportFrameTextureRgb(bytesOf(A1("3.1")), { frameIndex: 0, compression: "none" }));
   assert.equal(color.texture.sampleFormat, "rgba8");
   assert.deepEqual([color.texture.width, color.texture.height, color.texture.compression], [16, 16, "none"]);
-  assert.deepEqual(Buffer.from(color.dataBytes), rgbaOf(expectedColor.dataBytes));
+  assert.ok(Buffer.compare(Buffer.from(color.dataBytes), rgbaOf(expectedColor.dataBytes)) === 0, "bytes differ");
   const frame = await source.wsRequest("studies.imageTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("2.1"), frameIndex: 2 });
   const expectedFrame = textureOf(wasm.exportFrameTexture(bytesOf(A1("2.1")), { frameIndex: 2, compression: "none" }));
   assert.equal(frame.frameIndex, 2);
   assert.deepEqual(frame.texture, expectedFrame.texture);
-  assert.deepEqual(Buffer.from(frame.dataBytes), Buffer.from(expectedFrame.dataBytes));
+  assert.ok(Buffer.compare(Buffer.from(frame.dataBytes), Buffer.from(expectedFrame.dataBytes)) === 0, "bytes differ");
   source.close();
 });
 
@@ -260,13 +260,13 @@ test("studies.imageStackTexture: a multi-frame instance, a slab of it, and a ser
   const expectedWhole = textureOf(wasm.exportFrameStackTexture([{ source: mf, frameIndices: [0, 1, 2] }], { compression: "none" }));
   assert.equal(whole.frameCount, 3);
   assert.deepEqual(whole.texture, expectedWhole.texture);
-  assert.deepEqual(Buffer.from(whole.dataBytes), Buffer.from(expectedWhole.dataBytes));
+  assert.ok(Buffer.compare(Buffer.from(whole.dataBytes), Buffer.from(expectedWhole.dataBytes)) === 0, "bytes differ");
 
   const slab = await source.wsRequest("studies.imageStackTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("2.1"), frameStart: 1, frameCount: 2 });
   const expectedSlab = textureOf(wasm.exportFrameStackTexture([{ source: mf, frameIndices: [1, 2] }], { compression: "none" }));
   assert.deepEqual([slab.frameStart, slab.frameCount, slab.totalFrames], [1, 2, 3]);
   assert.deepEqual(slab.texture, expectedSlab.texture);
-  assert.deepEqual(Buffer.from(slab.dataBytes), Buffer.from(expectedSlab.dataBytes));
+  assert.ok(Buffer.compare(Buffer.from(slab.dataBytes), Buffer.from(expectedSlab.dataBytes)) === 0, "bytes differ");
   await assert.rejects(source.wsRequest("studies.imageStackTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("2.1"), frameStart: 2, frameCount: 2 }), { code: "STACK_SLAB_INVALID" });
 
   const sops = [A1("1.3"), A1("1.1")];
@@ -318,7 +318,7 @@ test("textures are kept in the LRU: the same request twice decodes once", async 
   const decodes = source.stats.decodes;
   const second = await source.wsRequest("studies.imageTexture", { ...payload, priority: "prefetch" });
   assert.equal(source.stats.decodes, decodes);
-  assert.deepEqual(Buffer.from(second.dataBytes), Buffer.from(first.dataBytes));
+  assert.ok(Buffer.compare(Buffer.from(second.dataBytes), Buffer.from(first.dataBytes)) === 0, "bytes differ");
   source.close();
 });
 
@@ -578,7 +578,7 @@ test("frame op routes JPEG baseline to decodeJpeg", async () => {
   assert.equal(result.sampleFormat, "rgba8");
   assert.equal(result.frameIndex, 0);
   assert.deepEqual([result.width, result.height], [index.pixel.columns, index.pixel.rows]);
-  assert.deepEqual(Buffer.from(result.dataBytes), Buffer.from(rgba(index.pixel.columns, index.pixel.rows)));
+  assert.ok(Buffer.compare(Buffer.from(result.dataBytes), Buffer.from(rgba(index.pixel.columns, index.pixel.rows))) === 0, "bytes differ");
   assert.equal(result.texture.sampleFormat, "rgba8");
   assert.equal(result.texture.contentKind, "image2d");
   assert.ok(result.readMs >= 0 && result.decodeMs >= 0);
@@ -609,7 +609,7 @@ test("a decodeJpeg failure falls back to wasm", async () => {
     assert.equal(got.route, "wasm", name);
     const plain = (await frameHandler().handle("frame", frameJob(bytes, 0).msg)).result;
     assert.equal(plain.route, "wasm", name);
-    assert.deepEqual(Buffer.from(got.dataBytes), Buffer.from(plain.dataBytes), name);
+    assert.ok(Buffer.compare(Buffer.from(got.dataBytes), Buffer.from(plain.dataBytes)) === 0, name);
     // A size the header doesn't declare is a failure too.
     const wrongSize = frameHandler({ decodeJpeg: async () => ({ rgba: new Uint8Array(4), route: "imagedecoder" }) });
     assert.equal((await wrongSize.handle("frame", frameJob(bytes, 0).msg)).result.route, "wasm", name);
@@ -683,7 +683,7 @@ test("PALETTE / ICC / modality LUT take the legacy route", async () => {
     const want = Worker.toTextureResponse(legacyOf(bytes));
     if (format) assert.equal(result.sampleFormat, format, name);
     assert.deepEqual(result.texture, want.texture, name);
-    assert.deepEqual(Buffer.from(result.dataBytes), Buffer.from(want.dataBytes), name);
+    assert.ok(Buffer.compare(Buffer.from(result.dataBytes), Buffer.from(want.dataBytes)) === 0, name);
     assert.equal(result.wholeRead, undefined, name);
     // Only the header and the one frame were read.
     assert.ok(reads.every(([offset, length]) => (offset === 0 && length === index.pixelDataOffset) || (offset === index.spans[0] && length === index.spans[1])), `${name}: ${JSON.stringify(reads)}`);
@@ -706,7 +706,7 @@ test("frame op without a frame index: the no-span path, wholeRead and LOCAL_FILE
   assert.equal(result.route, "legacy");
   assert.equal(result.frameIndex, 2);
   assert.deepEqual(result.texture, want.texture);
-  assert.deepEqual(Buffer.from(result.dataBytes), Buffer.from(want.dataBytes));
+  assert.ok(Buffer.compare(Buffer.from(result.dataBytes), Buffer.from(want.dataBytes)) === 0, "bytes differ");
   // A file with no File Meta is read whole: counted, and refused past the bound.
   const nometa = F.repoFile("nometa.dcm");
   const whole = { ...msg, file: { id: "n", readable: { kind: "bytes", bytes: nometa }, size: nometa.length }, frameIndex: 0 };
@@ -719,7 +719,7 @@ test("frame op without a frame index: the no-span path, wholeRead and LOCAL_FILE
   const pal = (await frameHandler().handle("frame", { ...msg, file: { id: "p", readable: { kind: "bytes", bytes: palette }, size: palette.length }, frameIndex: 0 })).result;
   const palWant = Worker.toTextureResponse(wasm.exportFrameTextureRgb(palette, { frameIndex: 0, compression: "none" }));
   assert.equal(pal.sampleFormat, "rgb8");
-  assert.deepEqual(Buffer.from(pal.dataBytes), Buffer.from(palWant.dataBytes));
+  assert.ok(Buffer.compare(Buffer.from(pal.dataBytes), Buffer.from(palWant.dataBytes)) === 0, "bytes differ");
   // A `color: false` hint still decides it.
   assert.equal((await frameHandler().handle("frame", { ...msg, file: { id: "p", readable: { kind: "bytes", bytes: palette }, size: palette.length }, frameIndex: 0, color: false })).result.sampleFormat, "uint16");
   // Colour without an index.
@@ -786,7 +786,7 @@ test("frame op: a bad span is FRAME_SPAN_INVALID; a codestream mismatch retries 
   const { result } = await frameHandler().handle("frame", { ...job.msg, pixel: { ...job.msg.pixel, bitsStored: 8 } });
   assert.equal(result.route, "legacy");
   const want = Worker.toTextureResponse(wasm.exportFrameTexture(j2k, { frameIndex: 1, compression: "none" }));
-  assert.deepEqual(Buffer.from(result.dataBytes), Buffer.from(want.dataBytes));
+  assert.ok(Buffer.compare(Buffer.from(result.dataBytes), Buffer.from(want.dataBytes)) === 0, "bytes differ");
 });
 
 test("frame op: FrameDecoders are kept per pixel facts (at most 32, oldest freed first) and freed on dispose", async () => {
@@ -964,10 +964,10 @@ test("texture cache: a stack or volume miss hands out its assembly uncopied; onl
     const hit = await source.wsRequest(action, { ...payload, priority: "prefetch" });
     assert.equal(source.stats.decodes, decodes, `${action}: a hit`);
     assert.notEqual(hit.dataBytes.buffer, first.dataBytes.buffer);
-    assert.deepEqual(Buffer.from(hit.dataBytes), pristine, `${action}: the hit is the original answer`);
+    assert.ok(Buffer.compare(Buffer.from(hit.dataBytes), pristine) === 0, `${action}: the hit is the original answer`);
     hit.dataBytes.fill(0);
     const again = await source.wsRequest(action, { ...payload, priority: "prefetch" });
-    assert.deepEqual(Buffer.from(again.dataBytes), pristine, `${action}: each hit a fresh copy`);
+    assert.ok(Buffer.compare(Buffer.from(again.dataBytes), pristine) === 0, `${action}: each hit a fresh copy`);
     assert.deepEqual(again.texture, first.texture);
   }
   source.close();
@@ -1002,7 +1002,7 @@ test("imageTexture and stack share an in-flight frame", async () => {
   assert.equal(frames().filter((k) => k === 0).length, 1, "one frame job for frame 0");
   assert.deepEqual(frames().sort(), [0, 1, 2]);
   assert.deepEqual(modalityOf(image), modalityOf(textureOf(wasm.exportFrameTexture(bytesOf(A1("2.1")), { frameIndex: 0, compression: "none" }))));
-  assert.deepEqual(Buffer.from(stack.dataBytes.subarray(0, 24 * 20 * 2)), Buffer.from(image.dataBytes));
+  assert.ok(Buffer.compare(Buffer.from(stack.dataBytes.subarray(0, 24 * 20 * 2)), Buffer.from(image.dataBytes)) === 0, "bytes differ");
   // Cancelling one of two requests sharing a job leaves the other's answer coming.
   const a = source.wsRequest("studies.histogram", { ...MR, frameIndex: 1, binCount: 4 });
   const b = source.wsRequest("studies.histogram", { ...MR, frameIndex: 1, binCount: 4 });
@@ -1047,7 +1047,7 @@ test("no whole read for a multi-frame encapsulated file", async () => {
   assert.deepEqual([render.frameIndex, render.span.length, render.wholeReadMaxBytes], [2, 2, 1000]);
   // The render of the frame as its own object is the whole file's render of that frame.
   const whole = wasm.renderFrame(bytes, { ...render.options, frameIndex: 2 });
-  assert.deepEqual(Buffer.from(rendered.dataBytes), Buffer.from(whole.data));
+  assert.ok(Buffer.compare(Buffer.from(rendered.dataBytes), Buffer.from(whole.data)) === 0, "bytes differ");
   source.close();
 });
 
@@ -1116,7 +1116,7 @@ test("mixed-rescale volume and stack", async () => {
   const volume = await source.wsRequest("studies.mprVolumeTexture", enhancedPayload(e));
   const expectedVolume = textureOf(wasm.exportVolumeTexture([e.bytes], { compression: "none" }));
   assert.deepEqual(volume.texture, expectedVolume.texture);
-  assert.deepEqual(Buffer.from(volume.dataBytes), Buffer.from(expectedVolume.dataBytes));
+  assert.ok(Buffer.compare(Buffer.from(volume.dataBytes), Buffer.from(expectedVolume.dataBytes)) === 0, "bytes differ");
   assert.ok(ops(log).includes("stackPack"));
   assert.equal(log.find((j) => j.op === "stackPack").msg.contentKind, "volume");
   log.length = 0;
@@ -1124,7 +1124,7 @@ test("mixed-rescale volume and stack", async () => {
   const expectedStack = textureOf(wasm.exportFrameStackTexture([{ source: e.bytes, frameIndices: Array.from({ length: 12 }, (_, k) => k) }], { compression: "none" }));
   assert.equal(stack.frameCount, 12);
   assert.deepEqual(stack.texture, expectedStack.texture);
-  assert.deepEqual(Buffer.from(stack.dataBytes), Buffer.from(expectedStack.dataBytes));
+  assert.ok(Buffer.compare(Buffer.from(stack.dataBytes), Buffer.from(expectedStack.dataBytes)) === 0, "bytes differ");
   assert.equal(log.find((j) => j.op === "stackPack").msg.contentKind, "framestack");
   assert.equal(source.stats.wholeReads, 0);
   source.close();
@@ -1135,7 +1135,7 @@ test("mixed-rescale volume and stack", async () => {
   const pair = await m.wsRequest("studies.imageStackTexture", { studyInstanceUID: F.STUDY_MIXED, sopInstanceUIDs: mixed.map((f) => f.sop) });
   const expectedPair = textureOf(wasm.exportFrameStackTexture(mixed.map((f) => ({ source: f.bytes })), { compression: "none" }));
   assert.deepEqual(pair.texture, expectedPair.texture);
-  assert.deepEqual(Buffer.from(pair.dataBytes), Buffer.from(expectedPair.dataBytes));
+  assert.ok(Buffer.compare(Buffer.from(pair.dataBytes), Buffer.from(expectedPair.dataBytes)) === 0, "bytes differ");
   m.close();
 });
 
@@ -1146,7 +1146,7 @@ test("downsampled volume", async () => {
   const response = await source.wsRequest("studies.mprVolumeTexture", enhancedPayload(e, { targetMaxDim: 32 }));
   const expected = textureOf(wasm.exportVolumeTexture([e.bytes], { compression: "none", targetMaxDim: 32 }));
   assert.deepEqual(response.texture, expected.texture);
-  assert.deepEqual(Buffer.from(response.dataBytes), Buffer.from(expected.dataBytes));
+  assert.ok(Buffer.compare(Buffer.from(response.dataBytes), Buffer.from(expected.dataBytes)) === 0, "bytes differ");
   assert.equal(response.texture.downsampled, true);
   const finish = log.find((j) => j.op === "volumeFinish").msg;
   assert.equal(finish.targetMaxDim, 32);
@@ -1157,7 +1157,7 @@ test("downsampled volume", async () => {
   const desheared = await t.source.wsRequest("studies.mprVolumeTexture", enhancedPayload(tilted));
   const expectedTilt = textureOf(wasm.exportVolumeTexture([tilted.bytes], { compression: "none" }));
   assert.deepEqual(desheared.texture, expectedTilt.texture);
-  assert.deepEqual(Buffer.from(desheared.dataBytes), Buffer.from(expectedTilt.dataBytes));
+  assert.ok(Buffer.compare(Buffer.from(desheared.dataBytes), Buffer.from(expectedTilt.dataBytes)) === 0, "bytes differ");
   assert.ok(ops(t.log).includes("volumeFinish"));
   t.source.close();
   source.close();
@@ -1227,7 +1227,7 @@ test("a stack of uint16 and int16 layers is packed, not refused", async () => {
   const stack = await source.wsRequest("studies.imageStackTexture", { studyInstanceUID: F.STUDY_MIXED, sopInstanceUIDs: mixed.map((f) => f.sop) });
   const expected = textureOf(wasm.exportFrameStackTexture(mixed.map((f) => ({ source: f.bytes })), { compression: "none" }));
   assert.deepEqual(stack.texture, expected.texture);
-  assert.deepEqual(Buffer.from(stack.dataBytes), Buffer.from(expected.dataBytes));
+  assert.ok(Buffer.compare(Buffer.from(stack.dataBytes), Buffer.from(expected.dataBytes)) === 0, "bytes differ");
   assert.deepEqual(ops(log), ["frame", "frame", "stackPack"]);
   assert.equal(log.find((j) => j.op === "stackPack").msg.layers.signed.join(), "false,true");
   source.close();

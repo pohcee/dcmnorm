@@ -2022,14 +2022,36 @@ pub(crate) fn decode_frame_texture_rgb_values(
         let mut frame_options = options.clone();
         frame_options.frame_index = 0;
         let rendered = render_single_frame(&frame_object, &metadata, &frame_options)?;
-        return Ok((metadata, rendered.bytes));
+        return Ok((
+            metadata,
+            with_optical_path_profile(object, frame_index, rendered.bytes),
+        ));
     }
 
     let working = ensure_native_render_object(object)?;
     let metadata = read_render_metadata(working.as_ref())?;
     assert_is_color(&metadata)?;
     let rendered = render_single_frame(working.as_ref(), &metadata, &options)?;
-    Ok((metadata, rendered.bytes))
+    Ok((
+        metadata,
+        with_optical_path_profile(object, frame_index, rendered.bytes),
+    ))
+}
+
+/// A whole slide image keeps its ICC profile in its optical paths, so the render above (which applies a
+/// top-level profile only) leaves it out: apply the profile of the optical path `frame_index` belongs to, as a
+/// lone frame (`single_frame_part10`) does.
+fn with_optical_path_profile(
+    object: &DefaultDicomObject,
+    frame_index: usize,
+    mut bytes: Vec<u8>,
+) -> Vec<u8> {
+    if let Some(profile) = super::wsi::wsi_frame_icc_profile(object, frame_index) {
+        if let Some(transform) = icc_profile_to_srgb_transform(&profile) {
+            let _ = transform.transform(&mut bytes);
+        }
+    }
+    bytes
 }
 
 fn assert_is_color(metadata: &RenderMetadata) -> Result<(), RenderError> {

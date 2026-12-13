@@ -452,3 +452,28 @@ fn wsi_layout_json_has_exactly_the_documented_keys() {
         ["description", "hasIccProfile", "identifier"]
     );
 }
+
+/// A whole-file texture export of a slide frame applies the frame's optical-path ICC profile, the same bytes the lone
+/// frame (`single_frame_part10`, profile promoted to the top level) decodes to.
+#[test]
+fn whole_file_rgb_texture_applies_the_optical_path_profile() {
+    use super::render::decode_frame_texture_rgb_values;
+    use super::wsi::wsi_frame_icc_profile;
+
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test/files/wsi.dcm");
+    let object = read_dicom_file(path).unwrap();
+    let profile = wsi_frame_icc_profile(&object, 0).expect("wsi.dcm has an optical path profile");
+    let (_, whole) = decode_frame_texture_rgb_values(&object, 0).unwrap();
+
+    let mut promoted = object.clone();
+    promoted.put(DataElement::new(
+        tags::ICC_PROFILE,
+        VR::OB,
+        PrimitiveValue::U8(profile.into()),
+    ));
+    let (_, lone) = decode_frame_texture_rgb_values(&promoted, 0).unwrap();
+    assert!(
+        whole == lone,
+        "whole-file bytes differ from the lone frame's"
+    );
+}

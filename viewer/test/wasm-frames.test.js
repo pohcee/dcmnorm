@@ -152,6 +152,14 @@ for (const name of ["sc_jpeg_baseline.dcm", "wsi.dcm"]) {
     decoder.decodeInto(frameSpan(bytes, index, 0), out);
     const texture = wasm.exportFrameTextureRgb(bytes, { frameIndex: 0, compression: "none" });
     assert.equal(out.length / 4 * 3, texture.payload.length);
+    if (index.pixel.hasIccProfile) {
+      // The decoder is raw; the export applies the slide's optical-path profile (the worker routes this to the legacy route).
+      let differing = 0;
+      for (let p = 0; p < out.length / 4; p += 1) if (out[4 * p] !== texture.payload[3 * p]) differing += 1;
+      assert.ok(differing > 0, `${name}: the export applies the ICC profile`);
+      decoder.free();
+      return;
+    }
     for (let p = 0; p < out.length / 4; p += 1) {
       for (let c = 0; c < 3; c += 1) assert.equal(out[4 * p + c], texture.payload[3 * p + c], `${name} pixel ${p}`);
       assert.equal(out[4 * p + 3], 255);
@@ -199,7 +207,7 @@ test("singleFrameObject renders frame k", async () => {
     const one = wasm.singleFrameObject(index.header, 1, frameSpan(bytes, index, 1), index.pixel);
     const got = wasm.renderFrame(one, { frameIndex: 0 });
     const want = wasm.renderFrame(bytes, { frameIndex: 1 });
-    assert.deepEqual(Buffer.from(got.data), Buffer.from(want.data));
+    assert.ok(Buffer.compare(Buffer.from(got.data), Buffer.from(want.data)) === 0, "bytes differ");
   }
   const index = wasm.indexFrames(F.transcodedMultiframe(wasm, "1.2.840.10008.1.2.1"));
   assert.throws(() => wasm.singleFrameObject(new Uint8Array(20), 0, new Uint8Array(4), index.pixel), (e) => e.code === "bad_span");
@@ -245,22 +253,22 @@ test("planVolume / packStoredLayers / finishVolume equal exportVolumeTexture and
   const volume = wasm.exportVolumeTexture([e.bytes], { compression: "none" });
   const finished = wasm.finishVolume(samples, plan, layers, {});
   assert.deepEqual(withoutPayload(finished), withoutPayload(volume));
-  assert.deepEqual(Buffer.from(finished.payload), Buffer.from(volume.payload));
+  assert.ok(Buffer.compare(Buffer.from(finished.payload), Buffer.from(volume.payload)) === 0, "bytes differ");
   const small = wasm.finishVolume(samples, plan, layers, { targetMaxDim: 8, windowCenter: 10, windowWidth: 100 });
   const smallExport = wasm.exportVolumeTexture([e.bytes], { compression: "none", targetMaxDim: 8, windowCenter: 10, windowWidth: 100 });
   assert.deepEqual(withoutPayload(small), withoutPayload(smallExport));
-  assert.deepEqual(Buffer.from(small.payload), Buffer.from(smallExport.payload));
+  assert.ok(Buffer.compare(Buffer.from(small.payload), Buffer.from(smallExport.payload)) === 0, "bytes differ");
 
   // The stack in file order, and as a volume (identity geometry: the caller copies the plan's in).
   const fileOrder = Array.from({ length: 10 }, (_, k) => k);
   const stack = storedLayersOf(wasm, e.bytes, index, fileOrder);
   const packed = wasm.packStoredLayers(stack.samples, stack.layers, { contentKind: "framestack" });
   const stackExport = wasm.exportFrameStackTexture([{ source: e.bytes, frameIndices: fileOrder }], { compression: "none" });
-  assert.deepEqual(Buffer.from(packed.payload), Buffer.from(stackExport.payload));
+  assert.ok(Buffer.compare(Buffer.from(packed.payload), Buffer.from(stackExport.payload)) === 0, "bytes differ");
   for (const key of ["sampleFormat", "rescaleSlope", "rescaleIntercept", "lossless", "width", "height", "depth", "defaultWindowCenter", "defaultWindowWidth"]) assert.equal(packed[key], stackExport[key], key);
   const asVolume = wasm.packStoredLayers(samples, layers, { contentKind: "volume" });
   assert.equal(asVolume.contentKind, "volume");
-  assert.deepEqual(Buffer.from(asVolume.payload), Buffer.from(volume.payload));
+  assert.ok(Buffer.compare(Buffer.from(asVolume.payload), Buffer.from(volume.payload)) === 0, "bytes differ");
   // Per-layer signedness: a u16 layer and an i16 layer.
   const mixed = new Uint8Array([...new Uint8Array(new Uint16Array([7, 65000]).buffer), ...new Uint8Array(new Int16Array([-5, 12]).buffer)]);
   const both = wasm.packStoredLayers(mixed, { width: 2, height: 1, depth: 2, signed: [false, true], slopes: [1, 1], intercepts: [0, 0] }, { contentKind: "framestack" });
