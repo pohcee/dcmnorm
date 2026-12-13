@@ -310,7 +310,7 @@ function counter() {
  *   signal       AbortSignal, passed to provider.list
  *   progress(event)
  * Returns {patients: [{patientKey, name, id, issuer, birthDate, studies: [studyUid]}], studies: Map(studyUid -> {studyUid,
- * patientKey, facts, modalities, instances: [{id, path, readable, size, sop, series, frames, ts, metadata, frameIndex}]}), files:
+ * patientKey, facts, modalities, instances: [{id, path, readable, size, sop, series, frames, ts, metadata, frameIndex, lastModified}]}), files:
  * Map(id -> readable), unreadable: [{path, reason}], skipped: {byKind}, warnings: [{code, count}], dicomdir: null |
  * {listed, missing, unlisted}}.
  */
@@ -346,6 +346,7 @@ export async function indexFiles(input, opts = {}) {
   const results = [...dirResults, ...(await opts.readHeaders(rest))];
 
   const files = new Map(items.map((item) => [item.id, item.readable]));
+  const lastModifiedOf = new Map(items.map((item) => [item.id, item.lastModified]));
   const studies = new Map();
   const patients = new Map();
   const sops = new Set();
@@ -391,7 +392,7 @@ export async function indexFiles(input, opts = {}) {
       patient.studies.push(f.study);
     }
     if (f.modality && !study.modalities.has(f.modality)) study.modalities.add(f.modality);
-    study.instances.push({ id: r.id, path: r.path, readable: files.get(r.id), size: r.size, sop: f.sop, series: f.series, frames: f.frames, ts: f.ts, metadata: r.metadata, frameIndex: r.frameIndex || null });
+    study.instances.push({ id: r.id, path: r.path, readable: files.get(r.id), size: r.size, sop: f.sop, series: f.series, frames: f.frames, ts: f.ts, metadata: r.metadata, frameIndex: r.frameIndex || null, lastModified: lastModifiedOf.get(r.id) });
   }
 
   const byDate = (a, b) => (studies.get(b).facts.studyDate || "").localeCompare(studies.get(a).facts.studyDate || "") || (a < b ? -1 : 1);

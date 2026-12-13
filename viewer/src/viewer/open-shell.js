@@ -353,6 +353,26 @@
     if (source && typeof source.close === "function") source.close();
   }
 
+  // Debug handle (browser tests), beside window.__dvDecodePool: window.__dvSource over the source this shell made last.
+  //   stats                                   that source's stats (WasmSource: decodes, frameIndex, routes), or null
+  //   decodeForTest(sopInstanceUid, frameIndex) -> Promise<FrameResult>: that frame through the decode worker's frame op
+  //                                           (output "pixels", icc "apply"), as the source's _frame gives it
+  var debugSource = null;
+  if (typeof window !== "undefined" && !Object.prototype.hasOwnProperty.call(window, "__dvSource")) {
+    Object.defineProperty(window, "__dvSource", {
+      configurable: true,
+      value: Object.freeze({
+        get stats() {
+          return debugSource && debugSource.stats ? debugSource.stats : null;
+        },
+        decodeForTest: function (sopInstanceUid, frameIndex) {
+          if (!debugSource || typeof debugSource._decodeForTest !== "function") return Promise.reject(new Error("no local source is open"));
+          return debugSource._decodeForTest(sopInstanceUid, frameIndex);
+        },
+      }),
+    });
+  }
+
   // The WasmSource's options from the host's: frameIndexCache (a FrameIndexCache, or false) when given.
   function wasmOptions(opts, base) {
     if (opts.frameIndexCache !== undefined) base.frameIndexCache = opts.frameIndexCache;
@@ -506,6 +526,7 @@
           return;
         }
         current = source;
+        debugSource = source;
         if (typeof source.on === "function") source.on("progress", function (p) {
           if (!p) return;
           if (p.phase === "index" && p.total) progress.textContent = "Reading the files... " + Math.round((100 * (p.done || 0)) / p.total) + "%";

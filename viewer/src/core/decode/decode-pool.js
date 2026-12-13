@@ -1,7 +1,8 @@
-// The local viewer's decode workers (docs/local-viewer.md section 2 "Worker pool"): min(hardwareConcurrency - 1, 4)
-// workers (at least 1), each with its own dcmnorm-wasm (decode-worker.js). Jobs run in the viewer's priority order
-// (interactive first, then thumbnail, texture, prefetch, background: render-server's work-scheduler ranks, RenderSocket's
-// PRIORITY_RANK), oldest first within one. A job with an `affinity` key (a multi-frame file's id) always runs on the same
+// The local viewer's decode workers (docs/local-viewer.md section 2 "Worker pool"; spec section 5.2):
+// min(hardwareConcurrency - 2, 8) workers (at least 1), each with its own dcmnorm-wasm (decode-worker.js). Jobs run in the
+// viewer's priority order (interactive first, then thumbnail, texture, prefetch, background: render-server's work-scheduler
+// ranks, RenderSocket's PRIORITY_RANK), oldest first within one. Frame jobs have no affinity (each reads only its own
+// span); a job with an `affinity` key (a file's id: the whole-file stack and volume exports) always runs on the same
 // worker, which keeps that file's bytes in its own small cache.
 //
 // Worker protocol: post {id, op, ...msg} -> {id, ok: true, result} | {id, ok: false, error: {code, message}}.
@@ -24,10 +25,10 @@ if (typeof globalThis !== "undefined" && !globalThis.__dvDecodePool) {
 
 export const PRIORITY_RANK = Object.freeze({ interactive: 0, thumbnail: 1, texture: 2, prefetch: 3, background: 4 });
 
-/** min(hardwareConcurrency - 1, 4), at least 1. */
+/** min(hardwareConcurrency - 2, 8), at least 1 (unknown: 1). */
 export function defaultWorkerCount(hardwareConcurrency) {
   const n = Number(hardwareConcurrency) > 0 ? Math.floor(Number(hardwareConcurrency)) : 2;
-  return Math.max(1, Math.min(n - 1, 4));
+  return Math.max(1, Math.min(n - 2, 8));
 }
 
 function hash(text) {

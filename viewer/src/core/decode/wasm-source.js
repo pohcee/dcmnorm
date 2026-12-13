@@ -10,14 +10,26 @@
 //   studies.histogram          {histograms: [dcmnorm FrameHistogram]}
 //   studies.cancel, ping       no-ops (cancel drops the named requests)
 // Which instance goes to which tier (colour passthrough, overlays, frame-stack limits, slabs, default window, texture size)
-// is viewer-core's rule (src/core/viewer-core, the same module render-server requires); the pixels are dcmnorm's texture
-// export (no JS texture packing). Texture payloads are gzip (TextureMeta.compression), as render-server sends them.
+// is viewer-core's rule (src/core/viewer-core, the same module render-server requires).
+//
+// Frames: every instance record carries its frame index (file-index.js, from the header pass). A texture, a frame stack, a
+// histogram and a render are decoded frame by frame with the worker's `frame` op (render: its `render` op over the one
+// frame): each job reads only the header and that frame's span, never the whole file, and has no worker affinity. A stack
+// queues the displayed frame first, then outward. Jobs for the same frame (file, frame, output, targetMaxDim) in flight
+// at once are shared (_frame). Textures are never gzipped here (TextureMeta.compression "none"). The worker's pixels are
+// stored values (or RGBA8) with slope/intercept/window in TextureMeta (frame-texture.js). An instance with no frame index
+// (no File Meta, deflated, frames indexFrames can't locate) takes the no-span path, which reads its file whole (bounded by
+// wholeReadMaxBytes). A frame span the file no longer matches (FRAME_SPAN_INVALID: the file changed since its index was
+// cached) re-indexes that file once, by a scan, and the job is retried. `stats.routes` counts the decodes per route.
+// The MPR volume and a stack with a layer the frame op gives no stored values for (a Modality LUT Sequence, an ICC
+// profile, a frame FrameDecoder can't take) are still dcmnorm's whole-file texture exports.
 //
 // Local errors (error.code): LOCAL_UNSUPPORTED_VIDEO (an MPEG-2/4 or HEVC instance: no decode in the browser),
-// LOCAL_FILE_TOO_LARGE (a file over wholeReadMaxBytes, default 1 GiB, for an action that reads it whole; a single-frame
-// texture reads only the header and the frame), LOCAL_PATIENT_NOT_SELECTED / LOCAL_STUDY_NOT_FOUND / LOCAL_PATIENT_NOT_FOUND,
-// LOCAL_UNSUPPORTED_ACTION; and render-server's own (GPU_VOLUME_TOO_LARGE, STACK_SLAB_INVALID, VOLUME_UNSUPPORTED,
-// FRAME_DIMENSION_MISMATCH, FRAME_STACK_MIXED, COLOR_PASSTHROUGH_ELIGIBLE, CANCELLED).
+// LOCAL_FILE_TOO_LARGE (a file over wholeReadMaxBytes, default 1 GiB, that has to be read whole: no frame index, or the
+// whole-file stack and volume exports), FRAME_SPAN_INVALID (a frame span still wrong after the re-index),
+// LOCAL_PATIENT_NOT_SELECTED / LOCAL_STUDY_NOT_FOUND / LOCAL_PATIENT_NOT_FOUND, LOCAL_UNSUPPORTED_ACTION; and
+// render-server's own (GPU_VOLUME_TOO_LARGE, STACK_SLAB_INVALID, VOLUME_UNSUPPORTED, FRAME_DIMENSION_MISMATCH,
+// FRAME_STACK_MIXED (also: a stack whose layers' rescale differs), COLOR_PASSTHROUGH_ELIGIBLE, CANCELLED).
 //
 // Decoded textures live in memory only, in an LRU (texture-lru.js). The one thing stored across visits is each file's frame
 // index (frame-index-cache.js, IndexedDB: byte offsets and pixel layout, keyed by a hash; never header bytes or metadata),
@@ -32,6 +44,8 @@ import { indexFiles, summarize, studySummary, wholeReadLimit } from "../index/fi
 import { createFrameIndexCache, frameIndexKey, isCacheable, availableIndexedDB } from "../index/frame-index-cache.js";
 import { createDecodePool } from "./decode-pool.js";
 import { createTextureLru } from "./texture-lru.js";
+import { chooseRoute } from "./frame-route.js";
+import { assembleStack, sharedRescale, stackMeta, withAskedWindow } from "./frame-texture.js";
 import { readRange } from "../providers/worker-readable.js";
 
 const VC = viewerCore;
@@ -122,6 +136,106 @@ function sliceFrameStackSources(sources, start, count) {
   return out;
 }
 
+// The frame op's routes, as stats.routes counts them.
+const FRAME_ROUTES = Object.freeze(["imagedecoder", "bitmap", "wasm", "legacy"]);
+
+// A file as a worker job carries it.
+const wireFile = (i) => ({ id: i.id, readable: i.readable, size: i.size, frames: i.frames });
+
+// One frame's values out of a frame index's FrameValues (arrays indexed by frame; NaN = absent).
+function frameValuesAt(values, k) {
+  if (!values) return null;
+  const at = (v) => (v != null && typeof v === "object" && "length" in v ? v[k] : v);
+  return { slope: at(values.slope), intercept: at(values.intercept), windowCenter: at(values.windowCenter), windowWidth: at(values.windowWidth), invert: !!values.invert };
+}
+
+// Whether the header says colour (true), grey (false) or neither (null): the no-span path's `color` hint.
+function colorHint(metadata) {
+  const photometric = String((metadata && metadata.PhotometricInterpretation) || "").trim().toUpperCase();
+  if (photometric.startsWith("MONOCHROME")) return false;
+  if (photometric === "PALETTE COLOR" || photometric === "RGB" || photometric.startsWith("YBR") || Number(metadata && metadata.SamplesPerPixel) === 3) return true;
+  return null;
+}
+
+// The frame's span and pixel facts out of a frame index, or null (no index, or frames it couldn't locate).
+function spanOf(frameIndex, k) {
+  if (!frameIndex || !frameIndex.pixel || !frameIndex.spans || 2 * k + 1 >= frameIndex.spans.length) return null;
+  return [frameIndex.spans[2 * k], frameIndex.spans[2 * k + 1]];
+}
+
+// Layer order for a stack: `start` first, then outward (start + 1, start - 1, start + 2, ...).
+function outward(start, count) {
+  const order = [start];
+  for (let d = 1; order.length < count; d += 1) {
+    if (start + d < count) order.push(start + d);
+    if (start - d >= 0) order.push(start - d);
+  }
+  return order;
+}
+
+// render-server's dcmnorm histogram (histogram.rs histogram_from_values), over one frame's values: modality values for
+// grayscale, 0-255 per channel for colour.
+function histogramFromValues(frameIndex, channel, values, { binCount, minValue, maxValue }) {
+  const bins = Math.max(1, Math.floor(binCount) || 256);
+  const n = values.length;
+  let min = Infinity;
+  let max = -Infinity;
+  let sum = 0;
+  for (let i = 0; i < n; i += 1) {
+    const v = values[i];
+    if (v < min) min = v;
+    if (v > max) max = v;
+    sum += v;
+  }
+  if (n === 0) min = max = 0;
+  const mean = n === 0 ? 0 : sum / n;
+  let sq = 0;
+  for (let i = 0; i < n; i += 1) sq += (values[i] - mean) ** 2;
+  const rangeMin = minValue ?? min;
+  let rangeMax = maxValue ?? max;
+  if (rangeMax <= rangeMin) rangeMax = rangeMin + 1;
+  const binWidth = (rangeMax - rangeMin) / bins;
+  const counts = new Array(bins).fill(0);
+  for (let i = 0; i < n; i += 1) counts[Math.min(bins - 1, Math.max(0, Math.trunc((values[i] - rangeMin) / binWidth)))] += 1;
+  return { frameIndex, channel, binCount: bins, rangeMin, rangeMax, binWidth, counts, pixelCount: n, minValue: min, maxValue: max, mean, stdDev: n === 0 ? 0 : Math.sqrt(sq / n) };
+}
+
+// One frame result's histograms: grey, its stored values through the frame's slope/intercept (the legacy route's: its
+// export's own); colour, R/G/B over 0-255 unless a range is asked for (histogram.rs rgb_channel_histograms).
+function frameHistograms(result, frameIndex, values, opts) {
+  const bytes = result.dataBytes;
+  if (result.sampleFormat === "rgba8" || result.sampleFormat === "rgb8") {
+    const stride = result.sampleFormat === "rgba8" ? 4 : 3;
+    const n = Math.floor(bytes.length / stride);
+    const channels = [new Float64Array(n), new Float64Array(n), new Float64Array(n)];
+    for (let p = 0, i = 0; p < n; p += 1, i += stride) {
+      channels[0][p] = bytes[i];
+      channels[1][p] = bytes[i + 1];
+      channels[2][p] = bytes[i + 2];
+    }
+    const range = { binCount: opts.binCount, minValue: opts.minValue ?? 0, maxValue: opts.maxValue ?? 255 };
+    return ["red", "green", "blue"].map((name, c) => histogramFromValues(frameIndex, name, channels[c], range));
+  }
+  let slope;
+  let intercept;
+  if (result.route === "legacy" && result.texture) {
+    slope = result.texture.rescaleSlope;
+    intercept = result.texture.rescaleIntercept;
+  } else {
+    const v = frameValuesAt(values, frameIndex) || {};
+    slope = Number.isFinite(v.slope) ? v.slope : 1;
+    intercept = Number.isFinite(v.intercept) ? v.intercept : 0;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const count = bytes.byteLength >> 1;
+  const signed = result.sampleFormat === "int16";
+  const out = new Float64Array(count);
+  for (let i = 0; i < count; i += 1) out[i] = (signed ? view.getInt16(i * 2, true) : view.getUint16(i * 2, true)) * slope + intercept;
+  return [histogramFromValues(frameIndex, null, out, opts)];
+}
+
+const cancelledError = () => coded("CANCELLED", "Request cancelled by the client before it finished");
+
 const frameCountOf = (metadata) => Math.max(1, Math.floor(Number(metadata && metadata.NumberOfFrames) || 1));
 const studyUidOf = (payload) => String(payload.studyInstanceUID || payload.studyUid || "").trim();
 
@@ -144,7 +258,8 @@ export class WasmStudySource {
    * opts: provider (a StudyFileProvider, spec section 5.1: src/core/providers/), or files (File[] with webkitRelativePath |
    * FileSystemDirectoryHandle | one .zip/.tar/.tgz File, wrapped by providerFor) with paths? (a dropped folder's paths);
    * signal? (aborts the listing); workers?, wholeReadMaxBytes? (1 GiB; maxInMemoryBytes is its alias, wholeReadMaxBytes wins),
-   * maxVolumeBytes? (1 GiB of f32 voxels), textureCacheBytes?, compression? ("gzip"), createWorker? (tests), wasmModuleUrl? /
+   * maxVolumeBytes? (1 GiB of f32 voxels), textureCacheBytes?, compression? ("none"; "gzip" only reaches the whole-file stack
+   * and volume exports: frame textures are never gzipped), createWorker? (tests), wasmModuleUrl? /
    * wasmModule? (the worker's dcmnorm-wasm), frameIndexCache? (a FrameIndexCache, or false; default createFrameIndexCache()
    * where IndexedDB exists, else false).
    */
@@ -158,12 +273,16 @@ export class WasmStudySource {
     this.pingLatencySamplesMs = [];
     this.stackSlabBytes = VC.DEFAULT_STACK_SLAB_TARGET_BYTES;
     this.stackSlabMinBytes = STACK_SLAB_MIN_STACK_BYTES;
-    this.stats = { decodes: 0, frameIndex: { cached: 0, scanned: 0 } };
+    this.stats = { decodes: 0, frameIndex: { cached: 0, scanned: 0 }, routes: Object.fromEntries(FRAME_ROUTES.map((r) => [r, 0])) };
     this.wholeReadMaxBytes = wholeReadLimit(opts);
     this._frameIndexCache = opts.frameIndexCache === false ? null : opts.frameIndexCache || (availableIndexedDB() ? createFrameIndexCache() : null);
     this._wasmVersion = null;
     this.maxVolumeBytes = Number(opts.maxVolumeBytes) > 0 ? Number(opts.maxVolumeBytes) : DEFAULT_MAX_VOLUME_BYTES;
-    this.compression = opts.compression === "none" ? "none" : "gzip";
+    this.compression = opts.compression === "gzip" ? "gzip" : "none";
+    this._records = new Map(); // file id -> instance record (its frameIndex)
+    this._inflight = new Map(); // _frame key -> shared frame job
+    this._frameJobs = new Map(); // pool job id -> shared frame job
+    this._reindexing = new Map(); // file id -> the one re-index of that file (FRAME_SPAN_INVALID)
     this._listeners = new Map();
     this._observers = [];
     this._pending = new Map();
@@ -381,7 +500,147 @@ export class WasmStudySource {
   }
 
   _checkInMemory(file) {
-    if (file.size > this.maxInMemoryBytes) throw coded("LOCAL_FILE_TOO_LARGE", `a ${file.size}-byte file is too large to open here (limit ${this.maxInMemoryBytes} bytes)`);
+    if (file.size > this.wholeReadMaxBytes) throw coded("LOCAL_FILE_TOO_LARGE", `a ${file.size}-byte file is too large to open here (limit ${this.wholeReadMaxBytes} bytes)`);
+  }
+
+  // The instance record of a file id (its frameIndex is replaced in place by a re-index).
+  _recordOf(id) {
+    let record = this._records.get(id);
+    if (!record && this._index) {
+      for (const study of this._index.studies.values()) for (const i of study.instances) this._records.set(i.id, i);
+      record = this._records.get(id);
+    }
+    if (!record) throw new Error("Cached file path not found for this instance");
+    return record;
+  }
+
+  // ---- frames -----------------------------------------------------------------------------------------------------------
+
+  // A `frame` job's message for frame k of an instance record.
+  _frameMsg(record, k, { output, targetMaxDim, icc }) {
+    const index = record.frameIndex;
+    const span = spanOf(index, k);
+    const msg = {
+      file: wireFile(record),
+      frameIndex: k,
+      span,
+      pixel: span ? index.pixel : null,
+      values: span ? frameValuesAt(index.values, k) : null,
+      output,
+      icc,
+      pixelDataOffset: index && Number.isFinite(index.pixelDataOffset) ? index.pixelDataOffset : -1,
+      wholeReadMaxBytes: this.wholeReadMaxBytes,
+    };
+    if (targetMaxDim != null) msg.targetMaxDim = targetMaxDim;
+    if (!span) {
+      const color = colorHint(record.metadata);
+      if (color != null) msg.color = color;
+    }
+    return msg;
+  }
+
+  // The shared job for one frame: started once, joined by every request asking for the same frame while it runs.
+  _frameJob(entry, record, k, opts) {
+    if (entry.cancelled) throw cancelledError();
+    const key = `${record.id}:${k}:${opts.output}:${opts.targetMaxDim ?? ""}`;
+    let job = this._inflight.get(key);
+    if (!job) {
+      const run = this._pool.run("frame", this._frameMsg(record, k, opts), { priority: entry.priority });
+      job = { key, id: run.jobId, index: record.frameIndex, holders: new Set(), promise: null };
+      const forget = () => {
+        if (this._inflight.get(key) === job) this._inflight.delete(key);
+        this._frameJobs.delete(job.id);
+      };
+      job.promise = run.then(
+        (result) => {
+          forget();
+          if (result && Object.hasOwn(this.stats.routes, result.route)) this.stats.routes[result.route] += 1;
+          return result;
+        },
+        (error) => {
+          forget();
+          throw error;
+        }
+      );
+      this._inflight.set(key, job);
+      this._frameJobs.set(job.id, job);
+      this.stats.decodes += 1;
+    }
+    job.holders.add(entry);
+    entry.jobs.push(job.id);
+    return job;
+  }
+
+  // A request lets go of a job: a shared frame job still wanted by another request keeps running.
+  _dropJob(entry, jobId) {
+    const job = this._frameJobs.get(jobId);
+    if (job) {
+      job.holders.delete(entry);
+      if ([...job.holders].some((e) => !e.cancelled)) return;
+      if (this._inflight.get(job.key) === job) this._inflight.delete(job.key);
+      this._frameJobs.delete(jobId);
+    }
+    this._pool.cancel(jobId);
+  }
+
+  // Re-indexes the file once (a scan: no offset tables, no cached index; the cache entry is replaced) when its frame
+  // index is still `used`. True when the record now holds another index (worth one retry).
+  async _reindexOnce(record, used) {
+    let pending = this._reindexing.get(record.id);
+    if (!pending) {
+      if (record.frameIndex !== used) return true;
+      const item = { id: record.id, path: record.path, readable: record.readable, size: record.size, lastModified: record.lastModified };
+      pending = this._readHeaders([item], { useOffsetTables: false, ignoreCache: true }).then(([r]) => {
+        record.frameIndex = r && r.kind === "dicom" ? r.frameIndex || null : null;
+      });
+      this._reindexing.set(record.id, pending);
+    }
+    try {
+      await pending;
+    } catch {
+      return false;
+    }
+    return record.frameIndex !== used;
+  }
+
+  // Runs start() -> {promise, index (the frame index it used)}; on FRAME_SPAN_INVALID re-indexes the file (once per file)
+  // and runs it once more. A second failure rejects with the code.
+  async _withReindex(record, start) {
+    for (let attempt = 0; ; attempt += 1) {
+      const { promise, index } = start();
+      try {
+        return await promise;
+      } catch (error) {
+        if (!error || error.code !== "FRAME_SPAN_INVALID" || attempt > 0 || !(await this._reindexOnce(record, index))) throw error;
+      }
+    }
+  }
+
+  /**
+   * One frame of `file` (an instance's file, _file) through the worker's `frame` op -> FrameResult. opts: {output
+   * ("texture" | "pixels"), targetMaxDim?, icc ("apply")}. Jobs in flight for the same `${file.id}:${frameIndex}:${output}:
+   * ${targetMaxDim}` are shared; the result is shared too (never changed in place). A window is not the worker's: the
+   * caller sets its own (withAskedWindow / stackMeta).
+   */
+  _frame(entry, file, frameIndex, { output = "texture", targetMaxDim, icc = "apply" } = {}) {
+    const record = this._recordOf(file.id);
+    // A targetMaxDim the frame already fits changes nothing: left out, so the job is the one other requests share.
+    const meta = record.metadata || {};
+    const fits = targetMaxDim != null && targetMaxDim >= Math.max(Number(meta.Rows) || Infinity, Number(meta.Columns) || Infinity);
+    const opts = { output, targetMaxDim: targetMaxDim == null || fits ? undefined : targetMaxDim, icc };
+    return this._withReindex(record, () => {
+      const job = this._frameJob(entry, record, frameIndex, opts);
+      return { promise: job.promise, index: job.index };
+    });
+  }
+
+  /** Debug (window.__dvSource.decodeForTest): frame `frameIndex` of the instance `sopInstanceUid`, output "pixels". */
+  async _decodeForTest(sopInstanceUid, frameIndex = 0) {
+    const index = await this.ready.then(() => this._requireIndex());
+    let record = null;
+    for (const study of index.studies.values()) record = record || study.instances.find((i) => i.sop === sopInstanceUid) || null;
+    if (!record) throw new Error(`SOP instance ${sopInstanceUid} is not in the opened files`);
+    return this._frame({ id: "debug", priority: "interactive", jobs: [], cancelled: false }, wireFile(record), Number(frameIndex) || 0, { output: "pixels" });
   }
 
   // ---- requests ---------------------------------------------------------------------------------------------------------
@@ -432,13 +691,13 @@ export class WasmStudySource {
       const entry = this._pending.get(id);
       if (!entry || entry.cancelled) continue;
       entry.cancelled = true;
-      for (const jobId of entry.jobs) this._pool.cancel(jobId);
-      entry.reject(coded("CANCELLED", "Request cancelled by the client before it finished"));
+      for (const jobId of entry.jobs) this._dropJob(entry, jobId);
+      entry.reject(cancelledError());
     }
   }
 
   _job(entry, op, msg, { affinity } = {}) {
-    if (entry.cancelled) throw coded("CANCELLED", "Request cancelled by the client before it finished");
+    if (entry.cancelled) throw cancelledError();
     const promise = this._pool.run(op, msg, { priority: entry.priority, affinity });
     entry.jobs.push(promise.jobId);
     this.stats.decodes += 1;
@@ -491,7 +750,6 @@ export class WasmStudySource {
       throw new Error("Selected SOP instance is not image-renderable (missing pixel data)");
     }
     this._checkDecodable(instance, sopUid);
-    this._checkInMemory(file);
     const format = String(payload.format || "jpeg").toLowerCase() === "png" ? "png" : "jpeg";
     const numberOfFrames = frameCountOf(instance.metadata);
     const frameIndex = clampFrameIndex(payload.frameIndex, numberOfFrames);
@@ -508,12 +766,15 @@ export class WasmStudySource {
       windowWidth = VC.parseOptionalFiniteNumber(instance.metadata.WindowWidth);
     }
     const startedAt = Date.now();
-    const rendered = await this._job(
-      entry,
-      "render",
-      { file, options: { format, outputWidth: width, outputHeight: height, frameIndex, ...(windowCenter != null && windowWidth != null ? { windowCenter, windowWidth } : {}) } },
-      { affinity: numberOfFrames > 1 ? file.id : undefined }
-    );
+    const options = { format, outputWidth: width, outputHeight: height, ...(windowCenter != null && windowWidth != null ? { windowCenter, windowWidth } : {}) };
+    // The one frame as its own object (only the header and its span read); no frame index: the file read whole.
+    const record = this._recordOf(file.id);
+    const rendered = await this._withReindex(record, () => {
+      const index = record.frameIndex;
+      const span = spanOf(index, frameIndex);
+      const msg = { file, frameIndex, span, pixel: span ? index.pixel : null, pixelDataOffset: index && Number.isFinite(index.pixelDataOffset) ? index.pixelDataOffset : -1, options, wholeReadMaxBytes: this.wholeReadMaxBytes };
+      return { promise: this._job(entry, "render", msg), index };
+    });
     return {
       mimeType: rendered.mimeType,
       dataBytes: rendered.dataBytes,
@@ -564,9 +825,10 @@ export class WasmStudySource {
     }
     const window = color ? {} : VC.resolveDefaultWindowOptions(payload, instance.metadata);
     const key = JSON.stringify(["image", studyUid, sopUid, frameIndex, targetMaxDim ?? null, window]);
-    const out = await this._texture(entry, key, () =>
-      this._job(entry, "frameTexture", { file, frameIndex, color, targetMaxDim, window, compression: this.compression }, { affinity: numberOfFrames > 1 ? file.id : undefined })
-    );
+    const out = await this._texture(entry, key, async () => {
+      const result = await this._frame(entry, file, frameIndex, { output: "texture", targetMaxDim, icc: "apply" });
+      return { texture: withAskedWindow(result.texture, window), dataBytes: result.dataBytes };
+    });
     return { studyInstanceUID: studyUid, sopInstanceUID: sopUid, seriesInstanceUID: instance.seriesUid, frameIndex, ...out };
   }
 
@@ -588,6 +850,7 @@ export class WasmStudySource {
     let seriesInstanceUID = null;
     let representative;
     let affinity;
+    let shown = 0; // the displayed layer (of the whole stack), decoded first
     if (sopInstanceUIDs) {
       sources = [];
       let first = null;
@@ -609,6 +872,7 @@ export class WasmStudySource {
         if (!seriesInstanceUID) seriesInstanceUID = instance.seriesUid;
       }
       representative = bySop.get(sopInstanceUIDs[0]).metadata;
+      shown = Math.max(0, sopInstanceUIDs.indexOf(String(payload.sopInstanceUID || "")));
     } else {
       const { sopUid, instance, file } = this._instance(payload);
       this._checkDecodable(instance, sopUid);
@@ -618,6 +882,7 @@ export class WasmStudySource {
       seriesInstanceUID = instance.seriesUid;
       representative = instance.metadata;
       affinity = file.id;
+      shown = payload.frameIndex != null ? clampFrameIndex(payload.frameIndex, n) : 0;
     }
 
     const color = VC.isColorInstance(representative);
@@ -634,13 +899,18 @@ export class WasmStudySource {
     } else if (frameBytes > 0 && frameBytes * totalFrames > limit) {
       throw VC.frameStackTooLargeError(totalFrames, cols, rows, limit);
     }
-    // A stack export reads each of its files whole.
-    for (const s of sources) this._checkInMemory(s.file);
     const window = color ? {} : VC.resolveDefaultWindowOptions(payload, representative);
+    // The layers, in stack order: each source's frames (a source without frameIndices: its frame 0).
+    const layers = sources.flatMap((s) => (s.frameIndices || [0]).map((frameIndex) => ({ file: s.file, record: this._recordOf(s.file.id), frameIndex })));
+    const first = slab ? shown - slab.start : shown;
     const key = JSON.stringify(["stack", studyUid, sopInstanceUIDs || String(payload.sopInstanceUID || ""), slab, window]);
-    const out = await this._texture(entry, key, () =>
-      this._job(entry, "stackTexture", { sources, color, window, compression: this.compression }, { affinity })
-    );
+    const out = await this._texture(entry, key, async () => {
+      const framed = await this._stackFromFrames(entry, layers, { window, first: first >= 0 && first < layers.length ? first : 0 });
+      if (framed) return framed;
+      // A layer the frame op gives no stored values for: dcmnorm's stack export, which reads each file whole.
+      for (const s of sources) this._checkInMemory(s.file);
+      return this._job(entry, "stackTexture", { sources, color, window, compression: this.compression }, { affinity });
+    });
     return {
       studyInstanceUID: studyUid,
       ...(seriesInstanceUID ? { seriesInstanceUID } : {}),
@@ -648,6 +918,43 @@ export class WasmStudySource {
       ...(slab ? { frameStart: slab.start, totalFrames } : {}),
       ...out,
     };
+  }
+
+  /**
+   * A frame stack from one `frame` job per layer, the displayed layer (`first`) queued first and then outward; null when
+   * a layer's frame op would not give stored values (no frame index, or the legacy route) - the caller's whole-file
+   * export then makes it. Layers whose rescale differs: FRAME_STACK_MIXED.
+   */
+  async _stackFromFrames(entry, layers, { window, first }) {
+    const framed = (l) => {
+      const index = l.record.frameIndex;
+      return !!spanOf(index, l.frameIndex) && chooseRoute(index.pixel, { icc: "apply" }) !== "legacy";
+    };
+    if (!layers.length || !layers.every(framed)) return null;
+    // One FrameValues for one instance's frames; one per layer when the layers come from several instances.
+    const records = [...new Set(layers.map((l) => l.record))];
+    const values = records.length === 1 ? records[0].frameIndex.values : layers.map((l) => l.record.frameIndex.values);
+    const frameIndices = layers.map((l) => l.frameIndex);
+    if (!sharedRescale(values, frameIndices)) {
+      throw coded("FRAME_STACK_MIXED", "Frame stack layers do not share one rescale slope/intercept - cannot build a shared frame-stack texture here");
+    }
+    const jobs = new Array(layers.length);
+    for (const i of outward(first, layers.length)) jobs[i] = this._frame(entry, layers[i].file, layers[i].frameIndex, { output: "texture" });
+    let results;
+    try {
+      results = await Promise.all(jobs);
+    } catch (error) {
+      if (!entry.cancelled) for (const jobId of entry.jobs) this._dropJob(entry, jobId);
+      throw error;
+    }
+    if (results.some((r) => r.route === "legacy")) return null;
+    if (results.some((r) => r.sampleFormat !== results[0].sampleFormat)) {
+      throw coded("FRAME_STACK_MIXED", "Frame stack sources mix color and grayscale frames - cannot build a shared frame-stack texture");
+    }
+    // Per-layer values as the frames were decoded (a re-index may have replaced an index).
+    const decodedValues = records.length === 1 ? records[0].frameIndex && records[0].frameIndex.values : layers.map((l) => l.record.frameIndex && l.record.frameIndex.values);
+    if (!sharedRescale(decodedValues, frameIndices)) throw coded("FRAME_STACK_MIXED", "Frame stack layers do not share one rescale slope/intercept - cannot build a shared frame-stack texture here");
+    return { texture: stackMeta(results, { values: decodedValues, frameIndices, window }), dataBytes: assembleStack(results) };
   }
 
   // render-server exportVolumeTexture over getOrBuildVolume's files (the series' image instances, in metadata order).
@@ -666,7 +973,7 @@ export class WasmStudySource {
     const files = images.map((instance) => this._file(loaded, instance.filePath));
     const voxelBytes = (Number(images[0].Rows) || 0) * (Number(images[0].Columns) || 0) * sliceCount * 4;
     const fileBytes = files.reduce((sum, f) => sum + f.size, 0);
-    if (voxelBytes > this.maxVolumeBytes || fileBytes > this.maxInMemoryBytes) {
+    if (voxelBytes > this.maxVolumeBytes || fileBytes > this.wholeReadMaxBytes) {
       throw coded("VOLUME_UNSUPPORTED", `volume too large to open here: ${Math.round(voxelBytes / 1048576)} MB of voxels from ${Math.round(fileBytes / 1048576)} MB of files`);
     }
     const window = VC.resolveDefaultWindowOptions(payload, series.instances[0] || null);
@@ -683,20 +990,16 @@ export class WasmStudySource {
     if (!VC.isRenderableImageInstance(instance)) throw new Error("Selected SOP instance is not image-renderable (missing pixel data)");
     const numberOfFrames = frameCountOf(instance.metadata);
     const frameIndices = payload.frameIndex != null ? [clampFrameIndex(payload.frameIndex, numberOfFrames)] : Array.from({ length: numberOfFrames }, (_, i) => i);
-    const result = await this._job(
-      entry,
-      "histogram",
-      {
-        file,
-        frameIndices,
-        color: VC.isColorInstance(instance.metadata),
-        binCount: Number(payload.binCount) || 256,
-        minValue: VC.parseOptionalFiniteNumber(payload.minValue) ?? undefined,
-        maxValue: VC.parseOptionalFiniteNumber(payload.maxValue) ?? undefined,
-      },
-      { affinity: numberOfFrames > 1 ? file.id : undefined }
-    );
-    return { studyInstanceUID: studyUid, sopInstanceUID: sopUid, seriesInstanceUID: instance.seriesUid, histograms: result.histograms };
+    const opts = {
+      binCount: Number(payload.binCount) || 256,
+      minValue: VC.parseOptionalFiniteNumber(payload.minValue) ?? undefined,
+      maxValue: VC.parseOptionalFiniteNumber(payload.maxValue) ?? undefined,
+    };
+    // The frames' raw values (the legacy route: its export's, over the frame as its own 1-frame object), binned here.
+    const results = await Promise.all(frameIndices.map((k) => this._frame(entry, file, k, { output: "pixels" })));
+    const index = this._recordOf(file.id).frameIndex;
+    const histograms = results.flatMap((result, i) => frameHistograms(result, frameIndices[i], index && index.values, opts));
+    return { studyInstanceUID: studyUid, sopInstanceUID: sopUid, seriesInstanceUID: instance.seriesUid, histograms };
   }
 }
 

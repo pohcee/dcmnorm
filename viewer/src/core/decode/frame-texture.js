@@ -120,6 +120,17 @@ export function image2dMeta(result, { values, frameIndex = 0, window } = {}) {
   return withWindow(meta, chosen);
 }
 
+/**
+ * `meta` (a grey image2d TextureMeta) with its default window replaced by `window` when both its numbers are finite;
+ * else `meta` unchanged. Colour metas have no window.
+ */
+export function withAskedWindow(meta, window) {
+  const asked = askedWindow(window);
+  if (!asked || isColour(meta.sampleFormat)) return meta;
+  if ("defaultWindowCenter" in meta) return { ...meta, defaultWindowCenter: asked[0], defaultWindowWidth: asked[1] };
+  return withWindow(meta, asked);
+}
+
 // `values` for layer i: an array of per-layer values (layers of several instances), or one FrameValues for all.
 const layerValues = (values, i) => (Array.isArray(values) ? values[i] : values);
 

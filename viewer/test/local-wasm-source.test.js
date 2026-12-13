@@ -50,6 +50,20 @@ const textureOf = (exported) => {
   return { texture, dataBytes: payload };
 };
 const A1 = (n) => `${"1.2.826.0.1.3680043.10.1512.1"}.${n}`;
+// RGB8 bytes as RGBA8 (alpha 255).
+const rgbaOf = (rgb) => {
+  const out = Buffer.alloc((rgb.length / 3) * 4, 255);
+  for (let p = 0, i = 0; i < rgb.length; p += 4, i += 3) rgb.copy ? rgb.copy(out, p, i, i + 3) : out.set(rgb.subarray(i, i + 3), p);
+  return out;
+};
+// A TextureMeta without its rescale (stored values against the export's rescaled samples).
+const withoutRescale = ({ rescaleSlope, rescaleIntercept, ...rest }) => rest;
+// A grey texture response's modality values (stored * slope + intercept).
+const modalityOf = ({ texture, dataBytes }) => {
+  const view = new DataView(dataBytes.buffer, dataBytes.byteOffset, dataBytes.byteLength);
+  const signed = texture.sampleFormat === "int16";
+  return Array.from({ length: dataBytes.byteLength / 2 }, (_, i) => (signed ? view.getInt16(2 * i, true) : view.getUint16(2 * i, true)) * texture.rescaleSlope + texture.rescaleIntercept);
+};
 
 // ---- the source's surface -----------------------------------------------------------------------------------------
 
@@ -161,11 +175,21 @@ test("a video instance: LOCAL_UNSUPPORTED_VIDEO, and the rest of the study still
   source.close();
 });
 
-test("a file over maxInMemoryBytes for an action that reads it whole: LOCAL_FILE_TOO_LARGE", async () => {
-  const source = await openAlpha({ maxInMemoryBytes: 1000 });
-  await assert.rejects(source.wsRequest("studies.render", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("1.1") }), { code: "LOCAL_FILE_TOO_LARGE" });
-  await assert.rejects(source.wsRequest("studies.imageStackTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("2.1") }), { code: "LOCAL_FILE_TOO_LARGE" });
+test("a file over wholeReadMaxBytes: render and the stack decode frame by frame; a mixed-rescale stack is FRAME_STACK_MIXED", async () => {
+  const source = await openAlpha({ wholeReadMaxBytes: 1000 });
+  assert.ok(bytesOf(A1("2.1")).length > 1000);
+  const rendered = await source.wsRequest("studies.render", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("2.1"), frameIndex: 1, format: "png" });
+  assert.equal(rendered.mimeType, "image/png");
+  assert.ok(rendered.dataBytes.length > 0);
+  const stack = await source.wsRequest("studies.imageStackTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("2.1") });
+  assert.equal(stack.frameCount, 3);
   source.close();
+  // Two MR images, RescaleSlope 1 and 2: the stack's layers can't share one rescale (Task 8 packs them with stackPack).
+  const mixed = F.mixedSlopeStack(wasm);
+  const m = W.createWasmSource({ files: mixed.map((f) => new F.MemFile(f.bytes, f.path)), workers: 1, createWorker: inProcessWorker(), frameIndexCache: false, wholeReadMaxBytes: 1000 });
+  await m.ready;
+  await assert.rejects(m.wsRequest("studies.imageStackTexture", { studyInstanceUID: F.STUDY_MIXED, sopInstanceUIDs: mixed.map((f) => f.sop) }), { code: "FRAME_STACK_MIXED" });
+  m.close();
 });
 
 test("unknown and server-only actions are refused; studies.cancel and ping are no-ops; observers see every request", async () => {
@@ -198,24 +222,30 @@ test("cancel: a queued request rejects CANCELLED", async () => {
 test("studies.imageTexture (CT): exactly dcmnorm-wasm's exportFrameTexture, window from the tags (viewer-core)", async () => {
   const source = await openAlpha();
   const response = await source.wsRequest("studies.imageTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("1.2") });
-  const expected = textureOf(wasm.exportFrameTexture(bytesOf(A1("1.2")), { frameIndex: 0, compression: "gzip", windowCenter: 40, windowWidth: 400 }));
-  assert.deepEqual(response.texture, expected.texture);
-  assert.deepEqual(Buffer.from(response.dataBytes), Buffer.from(expected.dataBytes));
-  assert.equal(response.texture.compression, "gzip");
+  const expected = textureOf(wasm.exportFrameTexture(bytesOf(A1("1.2")), { frameIndex: 0, compression: "none", windowCenter: 40, windowWidth: 400 }));
+  // Stored values with the rescale in the meta (the export's samples are already rescaled): the same modality values.
+  assert.deepEqual(withoutRescale(response.texture), withoutRescale(expected.texture));
+  assert.deepEqual(modalityOf(response), modalityOf(expected));
+  assert.deepEqual([response.texture.rescaleSlope, response.texture.rescaleIntercept], [1, -1024]);
+  assert.equal(response.texture.compression, "none");
+  // A window the request asks for.
+  const asked = await source.wsRequest("studies.imageTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("1.2"), windowCenter: 10, windowWidth: 20 });
+  assert.deepEqual([asked.texture.defaultWindowCenter, asked.texture.defaultWindowWidth], [10, 20]);
   assert.equal(response.sopInstanceUID, A1("1.2"));
   assert.equal(response.seriesInstanceUID, A1(1));
   assert.equal(response.frameIndex, 0);
   source.close();
 });
 
-test("studies.imageTexture (RGB US): exportFrameTextureRgb; frame of a multi-frame MR: that frame", async () => {
+test("studies.imageTexture (RGB US): exportFrameTextureRgb's colours as RGBA8; frame of a multi-frame MR: that frame", async () => {
   const source = await openAlpha();
   const color = await source.wsRequest("studies.imageTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("3.1") });
-  const expectedColor = textureOf(wasm.exportFrameTextureRgb(bytesOf(A1("3.1")), { frameIndex: 0, compression: "gzip" }));
-  assert.deepEqual(color.texture, expectedColor.texture);
-  assert.deepEqual(Buffer.from(color.dataBytes), Buffer.from(expectedColor.dataBytes));
+  const expectedColor = textureOf(wasm.exportFrameTextureRgb(bytesOf(A1("3.1")), { frameIndex: 0, compression: "none" }));
+  assert.equal(color.texture.sampleFormat, "rgba8");
+  assert.deepEqual([color.texture.width, color.texture.height, color.texture.compression], [16, 16, "none"]);
+  assert.deepEqual(Buffer.from(color.dataBytes), rgbaOf(expectedColor.dataBytes));
   const frame = await source.wsRequest("studies.imageTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("2.1"), frameIndex: 2 });
-  const expectedFrame = textureOf(wasm.exportFrameTexture(bytesOf(A1("2.1")), { frameIndex: 2, compression: "gzip" }));
+  const expectedFrame = textureOf(wasm.exportFrameTexture(bytesOf(A1("2.1")), { frameIndex: 2, compression: "none" }));
   assert.equal(frame.frameIndex, 2);
   assert.deepEqual(frame.texture, expectedFrame.texture);
   assert.deepEqual(Buffer.from(frame.dataBytes), Buffer.from(expectedFrame.dataBytes));
@@ -226,23 +256,24 @@ test("studies.imageStackTexture: a multi-frame instance, a slab of it, and a ser
   const source = await openAlpha();
   const mf = bytesOf(A1("2.1"));
   const whole = await source.wsRequest("studies.imageStackTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("2.1") });
-  const expectedWhole = textureOf(wasm.exportFrameStackTexture([{ source: mf, frameIndices: [0, 1, 2] }], { compression: "gzip" }));
+  const expectedWhole = textureOf(wasm.exportFrameStackTexture([{ source: mf, frameIndices: [0, 1, 2] }], { compression: "none" }));
   assert.equal(whole.frameCount, 3);
   assert.deepEqual(whole.texture, expectedWhole.texture);
   assert.deepEqual(Buffer.from(whole.dataBytes), Buffer.from(expectedWhole.dataBytes));
 
   const slab = await source.wsRequest("studies.imageStackTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("2.1"), frameStart: 1, frameCount: 2 });
-  const expectedSlab = textureOf(wasm.exportFrameStackTexture([{ source: mf, frameIndices: [1, 2] }], { compression: "gzip" }));
+  const expectedSlab = textureOf(wasm.exportFrameStackTexture([{ source: mf, frameIndices: [1, 2] }], { compression: "none" }));
   assert.deepEqual([slab.frameStart, slab.frameCount, slab.totalFrames], [1, 2, 3]);
   assert.deepEqual(slab.texture, expectedSlab.texture);
+  assert.deepEqual(Buffer.from(slab.dataBytes), Buffer.from(expectedSlab.dataBytes));
   await assert.rejects(source.wsRequest("studies.imageStackTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("2.1"), frameStart: 2, frameCount: 2 }), { code: "STACK_SLAB_INVALID" });
 
   const sops = [A1("1.3"), A1("1.1")];
   const series = await source.wsRequest("studies.imageStackTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUIDs: sops });
-  const expectedSeries = textureOf(wasm.exportFrameStackTexture(sops.map((sop) => ({ source: bytesOf(sop) })), { compression: "gzip", windowCenter: 40, windowWidth: 400 }));
+  const expectedSeries = textureOf(wasm.exportFrameStackTexture(sops.map((sop) => ({ source: bytesOf(sop) })), { compression: "none", windowCenter: 40, windowWidth: 400 }));
   assert.equal(series.seriesInstanceUID, A1(1));
-  assert.deepEqual(series.texture, expectedSeries.texture);
-  assert.deepEqual(Buffer.from(series.dataBytes), Buffer.from(expectedSeries.dataBytes));
+  assert.deepEqual(withoutRescale(series.texture), withoutRescale(expectedSeries.texture));
+  assert.deepEqual(modalityOf(series), modalityOf(expectedSeries));
   await assert.rejects(source.wsRequest("studies.imageStackTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUIDs: [A1("1.1"), A1("2.1")] }), { code: "FRAME_DIMENSION_MISMATCH" });
   source.close();
 });
@@ -251,7 +282,7 @@ test("studies.mprVolumeTexture: exactly exportVolumeTexture over the series' fil
   const source = await openAlpha();
   const response = await source.wsRequest("studies.mprVolumeTexture", { studyInstanceUID: F.STUDY_A1, seriesInstanceUID: A1(1) });
   const sops = [A1("1.1"), A1("1.2"), A1("1.3")];
-  const expected = textureOf(wasm.exportVolumeTexture(sops.map(bytesOf), { compression: "gzip", windowCenter: 40, windowWidth: 400 }));
+  const expected = textureOf(wasm.exportVolumeTexture(sops.map(bytesOf), { compression: "none", windowCenter: 40, windowWidth: 400 }));
   assert.deepEqual(response.texture, expected.texture);
   assert.deepEqual(Buffer.from(response.dataBytes), Buffer.from(expected.dataBytes));
   assert.equal(response.seriesInstanceUID, A1(1));
@@ -290,10 +321,10 @@ test("textures are kept in the LRU: the same request twice decodes once", async 
 
 // ---- pool and LRU ---------------------------------------------------------------------------------------------------
 
-test("pool size: min(hardwareConcurrency - 1, 4), at least 1", () => {
-  assert.equal(Pool.defaultWorkerCount(8), 4);
-  assert.equal(Pool.defaultWorkerCount(3), 2);
-  assert.equal(Pool.defaultWorkerCount(1), 1);
+test("defaultWorkerCount: min(hardwareConcurrency - 2, 8), at least 1", () => {
+  assert.equal(Pool.defaultWorkerCount(22), 8);
+  assert.equal(Pool.defaultWorkerCount(4), 2);
+  assert.equal(Pool.defaultWorkerCount(2), 1);
   assert.equal(Pool.defaultWorkerCount(undefined), 1);
 });
 
@@ -725,4 +756,214 @@ test("in-process worker terminate disposes its handler", async () => {
   const worker = Worker.createInProcessWorker({ handle: async () => ({ result: 1 }), dispose: () => (disposed += 1) });
   worker.terminate();
   assert.equal(disposed, 1);
+});
+
+// ---- WasmSource on the frame op (phase 3) ---------------------------------------------------------------------------
+
+// A source over `entries` ([{path, bytes}]) whose in-process workers log every job ({op, msg}) before running it; a frame
+// job waits for `gate()` when one is given.
+function openLogged(entries, { workers = 1, env = {}, gate, ...opts } = {}) {
+  const log = [];
+  const createWorker = () => {
+    const handler = Worker.createDecodeHandler({ ...F.memEnv(wasm), ...env });
+    return Worker.createInProcessWorker({
+      async handle(op, msg) {
+        log.push({ op, msg });
+        if (gate && op === "frame") await gate();
+        return handler.handle(op, msg);
+      },
+      dispose: () => handler.dispose(),
+    });
+  };
+  const source = W.createWasmSource({ files: entries.map((f) => new F.MemFile(f.bytes, f.path)), workers, createWorker, frameIndexCache: false, ...opts });
+  return { source, log, frames: () => log.filter((j) => j.op === "frame").map((j) => j.msg.frameIndex) };
+}
+
+async function openLoggedAlpha(opts) {
+  const out = openLogged(files, opts);
+  const { patients } = await out.source.ready;
+  out.source.selectPatient(patients.find((p) => p.id === "SYN-A").patientKey);
+  return out;
+}
+
+const MR = { studyInstanceUID: "1.2.826.0.1.3680043.10.1512.1", sopInstanceUID: A1("2.1") }; // F.STUDY_A1 (F loads in test.before)
+// The 3-frame MR as RLE Lossless (the wasm build has no RLE encoder): literal runs only, one segment per byte plane
+// (high bytes, then low), one fragment per frame.
+function rleMultiframe() {
+  const document = wasm.datasetRead(bytesOf(A1("2.1")));
+  const raw = Uint8Array.from(document.dataset.find((e) => e.tag === 0x7fe00010).value);
+  const frameBytes = 24 * 20 * 2;
+  const literal = (plane) => {
+    const out = [];
+    for (let at = 0; at < plane.length; at += 128) {
+      const run = plane.subarray(at, Math.min(plane.length, at + 128));
+      out.push(run.length - 1, ...run);
+    }
+    if (out.length % 2) out.push(0x80); // pad: a no-op packet
+    return out;
+  };
+  const fragments = [0, 1, 2].map((k) => {
+    const frame = raw.subarray(k * frameBytes, (k + 1) * frameBytes);
+    const high = literal(frame.filter((_, i) => i % 2 === 1));
+    const low = literal(frame.filter((_, i) => i % 2 === 0));
+    const header = new Uint32Array(16);
+    header[0] = 2;
+    header[1] = 64;
+    header[2] = 64 + high.length;
+    return Uint8Array.from([...new Uint8Array(header.buffer), ...high, ...low]);
+  });
+  const dataset = document.dataset.map((e) => (e.tag === 0x7fe00010 ? { tag: e.tag, vr: "OB", value: { offsetTable: [], fragments } } : e));
+  return wasm.datasetWrite({ transferSyntaxUid: "1.2.840.10008.1.2.5", pixelDataElementOffset: null, fileMeta: [], dataset }, {});
+}
+
+const TRANSCODES = [
+  ["native", "1.2.840.10008.1.2.1"],
+  ["RLE", "1.2.840.10008.1.2.5"],
+  ["JPEG-LS", "1.2.840.10008.1.2.4.80"],
+  ["J2K", "1.2.840.10008.1.2.4.90"],
+  ["HTJ2K", "1.2.840.10008.1.2.4.201"],
+];
+
+test("imageTexture equals the old export", async () => {
+  for (const [name, ts] of TRANSCODES) {
+    const bytes = name === "RLE" ? rleMultiframe() : F.transcodedMultiframe(wasm, ts);
+    const { source, log } = openLogged([{ path: "MR/I1", bytes }]);
+    await source.ready;
+    for (const k of [0, 1, 2]) {
+      const response = await source.wsRequest("studies.imageTexture", { ...MR, frameIndex: k });
+      const old = textureOf(wasm.exportFrameTexture(bytes, { frameIndex: k, compression: "none" }));
+      assert.equal(response.texture.compression, "none", name);
+      assert.equal(response.frameIndex, k, name);
+      assert.deepEqual(modalityOf(response), modalityOf(old), `${name} frame ${k}`);
+    }
+    assert.deepEqual(log.filter((j) => j.op === "frame").map((j) => j.msg.wholeReadMaxBytes), [1024 ** 3, 1024 ** 3, 1024 ** 3], name);
+    assert.equal(source.stats.routes.wasm, 3, name);
+    assert.deepEqual(Object.keys(source.stats.routes), ["imagedecoder", "bitmap", "wasm", "legacy"]);
+    source.close();
+  }
+});
+
+test("stack fans out per frame, requested frame first", async () => {
+  const { source, log, frames } = await openLoggedAlpha({ workers: 1 });
+  const stack = await source.wsRequest("studies.imageStackTexture", { ...MR, frameIndex: 2 });
+  assert.deepEqual(frames(), [2, 1, 0]);
+  assert.equal(stack.frameCount, 3);
+  assert.equal(stack.dataBytes.length, 3 * 24 * 20 * 2);
+  assert.equal(stack.texture.compression, "none");
+  assert.ok(log.filter((j) => j.op === "frame").every((j) => j.msg.span && j.msg.pixel), "every layer from its span");
+  // A slab: its first layer first.
+  log.length = 0;
+  await source.wsRequest("studies.imageStackTexture", { ...MR, frameStart: 1, frameCount: 2 });
+  assert.deepEqual(frames(), [1, 2]);
+  source.close();
+});
+
+test("cancelling a stack drops its queued frame jobs", async () => {
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const { source, log } = await openLoggedAlpha({ workers: 1, gate: () => held });
+  const promise = source.wsRequest("studies.imageStackTexture", MR);
+  for (let i = 0; !log.some((j) => j.op === "frame"); i += 1) {
+    if (i > 200) assert.fail("no frame job was queued");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  assert.ok(source._pool.pendingCount() >= 3);
+  source.cancel([promise.requestId]);
+  assert.equal(source._pool.pendingCount(), 0);
+  await assert.rejects(promise, { code: "CANCELLED" });
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(log.filter((j) => j.op === "frame").length, 1, "the queued frames never ran");
+  source.close();
+});
+
+test("imageTexture and stack share an in-flight frame", async () => {
+  const { source, frames } = await openLoggedAlpha({ workers: 2 });
+  const [image, stack] = await Promise.all([
+    // A targetMaxDim the frame fits (24x20) is no different job.
+    source.wsRequest("studies.imageTexture", { ...MR, frameIndex: 0, targetMaxDim: 512 }),
+    source.wsRequest("studies.imageStackTexture", { ...MR, frameIndex: 0 }),
+  ]);
+  assert.equal(frames().filter((k) => k === 0).length, 1, "one frame job for frame 0");
+  assert.deepEqual(frames().sort(), [0, 1, 2]);
+  assert.deepEqual(modalityOf(image), modalityOf(textureOf(wasm.exportFrameTexture(bytesOf(A1("2.1")), { frameIndex: 0, compression: "none" }))));
+  assert.deepEqual(Buffer.from(stack.dataBytes.subarray(0, 24 * 20 * 2)), Buffer.from(image.dataBytes));
+  // Cancelling one of two requests sharing a job leaves the other's answer coming.
+  const a = source.wsRequest("studies.histogram", { ...MR, frameIndex: 1, binCount: 4 });
+  const b = source.wsRequest("studies.histogram", { ...MR, frameIndex: 1, binCount: 4 });
+  await Promise.resolve();
+  await Promise.resolve();
+  source.cancel([a.requestId]);
+  await assert.rejects(a, { code: "CANCELLED" });
+  assert.equal((await b).histograms[0].pixelCount, 24 * 20);
+  source.close();
+});
+
+test("histogram unchanged", async () => {
+  // Recorded from the whole-file histogram op before the frame op took it over.
+  const MR_FRAME_1 = [{ frameIndex: 1, channel: null, binCount: 32, rangeMin: 9, rangeMax: 2999, binWidth: 93.4375, counts: [15, 15, 18, 21, 22, 15, 14, 14, 14, 15, 15, 14, 14, 14, 15, 14, 15, 14, 14, 14, 15, 15, 14, 14, 14, 15, 15, 14, 14, 14, 15, 15], pixelCount: 480, minValue: 9, maxValue: 2999, mean: 1459.75, stdDev: 877.6548889892123 }];
+  const CT_1 = [{ frameIndex: 0, channel: null, binCount: 8, rangeMin: -1224, rangeMax: 1174, binWidth: 299.75, counts: [128, 129, 130, 129, 130, 129, 127, 122], pixelCount: 1024, minValue: -1224, maxValue: 1174, mean: -33.4375, stdDev: 687.2334000132342 }];
+  const US = [
+    { frameIndex: 0, channel: "red", binCount: 8, rangeMin: 0, rangeMax: 255, binWidth: 31.875, counts: [34, 34, 33, 32, 32, 32, 32, 27], pixelCount: 256, minValue: 0, maxValue: 250, mean: 123.37890625, stdDev: 72.77781486348509 },
+    { frameIndex: 0, channel: "green", binCount: 8, rangeMin: 0, rangeMax: 255, binWidth: 31.875, counts: [34, 33, 34, 32, 32, 32, 32, 27], pixelCount: 256, minValue: 0, maxValue: 250, mean: 123.515625, stdDev: 72.63123729401403 },
+    { frameIndex: 0, channel: "blue", binCount: 8, rangeMin: 0, rangeMax: 255, binWidth: 31.875, counts: [33, 34, 33, 33, 32, 32, 32, 27], pixelCount: 256, minValue: 0, maxValue: 250, mean: 123.65234375, stdDev: 72.49730756298358 },
+  ];
+  const { source, log } = await openLoggedAlpha();
+  assert.deepEqual((await source.wsRequest("studies.histogram", { ...MR, frameIndex: 1, binCount: 32 })).histograms, MR_FRAME_1);
+  assert.deepEqual((await source.wsRequest("studies.histogram", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("1.1"), binCount: 8 })).histograms, CT_1);
+  assert.deepEqual((await source.wsRequest("studies.histogram", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("3.1"), binCount: 8 })).histograms, US);
+  assert.ok(log.filter((j) => j.op !== "header").every((j) => j.op === "frame" && j.msg.output === "pixels"));
+  source.close();
+});
+
+test("no whole read for a multi-frame encapsulated file", async () => {
+  const bytes = F.transcodedMultiframe(wasm, "1.2.840.10008.1.2.4.201");
+  const { source, log } = openLogged([{ path: "MR/I1", bytes }], { workers: 2, env: { readWhole: () => assert.fail("a whole-file read") }, wholeReadMaxBytes: 1000 });
+  await source.ready;
+  const image = await source.wsRequest("studies.imageTexture", { ...MR, frameIndex: 1 });
+  assert.deepEqual(modalityOf(image), modalityOf(textureOf(wasm.exportFrameTexture(bytes, { frameIndex: 1, compression: "none" }))));
+  const stack = await source.wsRequest("studies.imageStackTexture", MR);
+  assert.equal(stack.frameCount, 3);
+  const histogram = await source.wsRequest("studies.histogram", MR);
+  assert.equal(histogram.histograms.length, 3);
+  const rendered = await source.wsRequest("studies.render", { ...MR, frameIndex: 2, format: "png" });
+  assert.equal(rendered.mimeType, "image/png");
+  const render = log.find((j) => j.op === "render").msg;
+  assert.deepEqual([render.frameIndex, render.span.length, render.wholeReadMaxBytes], [2, 2, 1000]);
+  // The render of the frame as its own object is the whole file's render of that frame.
+  const whole = wasm.renderFrame(bytes, { ...render.options, frameIndex: 2 });
+  assert.deepEqual(Buffer.from(rendered.dataBytes), Buffer.from(whole.data));
+  source.close();
+});
+
+test("a stale span is re-indexed once", async () => {
+  const C = await import(path.join(__dirname, "../src/core/index/frame-index-cache.js"));
+  const backend = C.memoryBackend();
+  const cache = C.createFrameIndexCache({ backend });
+  const bytes = F.transcodedMultiframe(wasm, "1.2.840.10008.1.2.4.201");
+  const { source, log } = openLogged([{ path: "MR/I1", bytes }], { frameIndexCache: cache });
+  await source.ready;
+  await cache.idle();
+  const [key] = await backend.keys();
+  assert.equal((await cache.get(key)).method, "bot");
+  const instance = source._index.studies.get(F.STUDY_A1).instances[0];
+  const good = instance.frameIndex;
+  const shifted = (index) => ({ ...index, spans: Float64Array.from(index.spans, (v, i) => (i % 2 === 0 ? v + 2 : v)) });
+  instance.frameIndex = shifted(good);
+  const headers = () => log.filter((j) => j.op === "header");
+  const before = headers().length;
+  const response = await source.wsRequest("studies.imageTexture", { ...MR, frameIndex: 1 });
+  assert.deepEqual(modalityOf(response), modalityOf(textureOf(wasm.exportFrameTexture(bytes, { frameIndex: 1, compression: "none" }))));
+  assert.equal(headers().length, before + 1, "the header op ran once more");
+  const again = headers()[before].msg;
+  assert.deepEqual([again.useOffsetTables, again.ignoreCache, again.items.length, again.items[0].cachedIndex], [false, true, 1, undefined]);
+  assert.equal(instance.frameIndex.method, "scan");
+  assert.deepEqual(Array.from(instance.frameIndex.spans), Array.from(good.spans));
+  await cache.idle();
+  assert.equal((await cache.get(key)).method, "scan", "the cache entry is replaced");
+  // Once per file: a span gone stale again is not re-indexed a second time.
+  instance.frameIndex = shifted(instance.frameIndex);
+  await assert.rejects(source.wsRequest("studies.imageTexture", { ...MR, frameIndex: 2 }), { code: "FRAME_SPAN_INVALID" });
+  assert.equal(headers().length, before + 1);
+  source.close();
 });

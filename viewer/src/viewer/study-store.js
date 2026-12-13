@@ -123,7 +123,9 @@ function getSeriesRank(seriesInfo) {
 
 // Server codes meaning "these images can never share one frame-stack texture" (render-server's
 // exportFrameStackTexture): permanent, so the series goes to per-image textures and never asks again.
-const STACK_UNSUPPORTED_CODES = new Set(["FRAME_DIMENSION_MISMATCH", "FRAME_STACK_MIXED", "COLOR_PASSTHROUGH_ELIGIBLE"]);
+// LOCAL_FILE_TOO_LARGE: the local source's stack export would read a file whole past its bound (each image then
+// decodes frame by frame).
+const STACK_UNSUPPORTED_CODES = new Set(["FRAME_DIMENSION_MISMATCH", "FRAME_STACK_MIXED", "COLOR_PASSTHROUGH_ELIGIBLE", "LOCAL_FILE_TOO_LARGE"]);
 
 // True when a multi-image series can be one frame-stack texture: every image shares Rows/Columns,
 // none carries a burned-in overlay or is JPEG-Baseline color (those stay on the passthrough/server

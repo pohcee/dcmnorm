@@ -1,7 +1,8 @@
 // The local viewer's decode worker (docs/local-viewer.md section 2 "Worker pool"): a module worker with its own
 // dcmnorm-wasm, started by wasm-source.js through decode-pool.js. It runs dcmnorm over local files and nothing else: which
 // instance, which tier, which window and every size check are decided on the page (wasm-source.js, with viewer-core's rules),
-// so this file holds no rendering rule. Pixels come from dcmnorm's texture export only (no JS texture packing).
+// so this file holds no rendering rule. A frame's pixels come from FrameDecoder or the browser's JPEG decoder (raw stored
+// values / RGBA8, frame-texture.js builds their TextureMeta), else from dcmnorm's texture export over that one frame.
 //
 // Protocol (decode-pool.js): {op: "init", wasmModuleUrl?, wasmModule?} first (no answer; a failure fails every later job), then
 // {id, op, ...} -> {id, ok, result | error: {code, message}}. A file is {id, readable, size, frames}, `readable` a
@@ -13,11 +14,13 @@
 //   frame         {file, frameIndex, span: [offset, length] | null, pixel | null, values, window?, output, icc,
 //                 targetMaxDim?, pixelDataOffset, wholeReadMaxBytes?, color? (no-span hint)}
 //                                                                      -> FrameResult (see frameOp below)
-//   frameTexture  {file, frameIndex, color, targetMaxDim?, window, compression} -> {texture, dataBytes}
 //   stackTexture  {sources: [{file, frameIndices?}], color, window, compression} -> {texture, dataBytes}
-//   volumeTexture {files, targetMaxDim?, window, compression}          -> {texture, dataBytes}
-//   render        {file, options}                                      -> {mimeType, width, height, dataBytes}
-//   histogram     {file, frameIndices, color, binCount, minValue?, maxValue?} -> {histograms}
+//                 (whole-file reads: only for a stack with a layer the frame op can't give as stored values)
+//   volumeTexture {files, targetMaxDim?, window, compression}          -> {texture, dataBytes}  (whole-file reads)
+//   render        {file, frameIndex, span: [offset, length] | null, pixel | null, pixelDataOffset, options,
+//                 wholeReadMaxBytes?}                                  -> {mimeType, width, height, dataBytes, wholeRead?}
+//                 (with a span: the frame as its own 1-frame object, frame 0 of it; without: the file read whole,
+//                 bounded by wholeReadMaxBytes)
 //   dispose       {}  (no answer) frees what the handler holds in wasm memory (its FrameDecoders). Nothing sends it today:
 //                 the pool's terminate() drops the module worker's whole wasm heap, and the in-process worker disposes its
 //                 handler on terminate(). It is kept for a host that ends a worker's work without terminating it.
@@ -38,7 +41,7 @@ export const GRAYSCALE_IN_COLOR_PATH_RE = /unsupported SamplesPerPixel value for
 // dcmnorm's volume errors that are for good (render-server study-service.js PERMANENT_VOLUME_ERROR_RE): VOLUME_UNSUPPORTED.
 const PERMANENT_VOLUME_ERROR_RE = /^(no files given to build a volume|not enough slices to build a volume|missing or unparseable .* MPR requires full slice geometry|inconsistent slice geometry|slices in this series do not all share the same Rows\/Columns|unsupported PhotometricInterpretation for volume building)/i;
 
-// A multi-frame file's bytes stay in its worker (the pool sends its jobs to one worker) for the next frame's export.
+// The whole-file stack export: a multi-frame file's bytes stay in its worker (the pool sends those jobs to one worker).
 const FILE_CACHE_MAX_BYTES = 512 * 1024 * 1024;
 const FILE_CACHE_FILE_MAX_BYTES = 256 * 1024 * 1024;
 // FrameDecoders kept per worker, keyed by their pixel facts; the oldest is freed past this many.
@@ -59,45 +62,6 @@ export function toTextureResponse(exported) {
   return { texture, dataBytes: payload || data };
 }
 
-// render-server's dcmnorm histogram (histogram.rs histogram_from_values), over the values one frame's lossless texture
-// export holds: modality values for grayscale, 0-255 per channel for colour.
-function histogramFromValues(frameIndex, channel, values, { binCount, minValue, maxValue }) {
-  const bins = Math.max(1, Math.floor(binCount) || 256);
-  const n = values.length;
-  let min = Infinity;
-  let max = -Infinity;
-  let sum = 0;
-  for (let i = 0; i < n; i += 1) {
-    const v = values[i];
-    if (v < min) min = v;
-    if (v > max) max = v;
-    sum += v;
-  }
-  if (n === 0) min = max = 0;
-  const mean = n === 0 ? 0 : sum / n;
-  let sq = 0;
-  for (let i = 0; i < n; i += 1) sq += (values[i] - mean) ** 2;
-  const rangeMin = minValue ?? min;
-  let rangeMax = maxValue ?? max;
-  if (rangeMax <= rangeMin) rangeMax = rangeMin + 1;
-  const binWidth = (rangeMax - rangeMin) / bins;
-  const counts = new Array(bins).fill(0);
-  for (let i = 0; i < n; i += 1) counts[Math.min(bins - 1, Math.max(0, Math.trunc((values[i] - rangeMin) / binWidth)))] += 1;
-  return { frameIndex, channel, binCount: bins, rangeMin, rangeMax, binWidth, counts, pixelCount: n, minValue: min, maxValue: max, mean, stdDev: n === 0 ? 0 : Math.sqrt(sq / n) };
-}
-
-function textureValues(exported) {
-  const bytes = exported.payload || exported.data;
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const count = bytes.byteLength / 2;
-  const out = new Float64Array(count);
-  const signed = exported.sampleFormat === "int16";
-  const slope = exported.rescaleSlope;
-  const intercept = exported.rescaleIntercept;
-  for (let i = 0; i < count; i += 1) out[i] = (signed ? view.getInt16(i * 2, true) : view.getUint16(i * 2, true)) * slope + intercept;
-  return out;
-}
-
 /**
  * The worker's logic. env: {wasm (loaded dcmnorm-wasm), syncSource(readable) -> {size, read}, readWhole(readable) ->
  * Uint8Array}.
@@ -105,7 +69,7 @@ function textureValues(exported) {
  */
 export function createDecodeHandler(env) {
   const { wasm } = env;
-  const cache = new Map(); // file id -> bytes (multi-frame files), oldest first
+  const cache = new Map(); // file id -> bytes (multi-frame files of the whole-file stack export), oldest first
   let cachedBytes = 0;
   // env.decodeJpeg(codestream, {width, height}) -> {rgba, route}: the browser's JPEG decoder (browser-jpeg.js) where
   // this scope has one; null sends every frame to wasm.
@@ -159,13 +123,8 @@ export function createDecodeHandler(env) {
     return bytes;
   }
 
-  // exportFrameTexture takes a random-access source (only the header and the frame are read): a file's bytes when this
-  // worker holds them, else its source.
-  const frameSource = (file) => cache.get(file.id) || ((file.frames || 1) > 1 && file.size <= FILE_CACHE_FILE_MAX_BYTES ? wholeBytes(file) : env.syncSource(file.readable));
-
-  // `source` (a frame's own 1-frame object, or a counted source) instead of the file's when given.
-  function exportFrame(file, { source: given, frameIndex, color, targetMaxDim, window, compression }) {
-    const source = given || frameSource(file);
+  // The texture export of one frame of `source` (a frame's own 1-frame object, or a file's counted source).
+  function exportFrame({ source, frameIndex, color, targetMaxDim, window, compression }) {
     const gray = () => wasm.exportFrameTexture(source, { frameIndex, ...(targetMaxDim != null ? { targetMaxDim } : {}), compression, ...window });
     if (!color) return gray();
     try {
@@ -196,7 +155,7 @@ export function createDecodeHandler(env) {
       throw spanInvalid(error);
     }
     const color = pixel.samplesPerPixel === 3 || /^PALETTE/i.test(pixel.photometricInterpretation || "");
-    return exportFrame(null, { source: one, frameIndex: 0, color, targetMaxDim: msg.targetMaxDim, window: msg.window || {}, compression: "none" });
+    return exportFrame({ source: one, frameIndex: 0, color, targetMaxDim: msg.targetMaxDim, window: msg.window || {}, compression: "none" });
   }
 
   // A file without a frame index: the texture export over its source, as before. Such a file is one a whole read is
@@ -218,7 +177,7 @@ export function createDecodeHandler(env) {
     // No facts to say colour or grey (the protocol sends none): colour first, since the grey export would take a PALETTE
     // COLOR image's indices for grey values; exportFrame falls back to grey when the colour export refuses one sample.
     // A `color` hint, when given, decides it.
-    const exported = exportFrame(null, { ...opts, color: msg.color == null ? true : !!msg.color });
+    const exported = exportFrame({ ...opts, color: msg.color == null ? true : !!msg.color });
     // Whether the reads covered the whole file.
     ranges.sort((a, b) => a[0] - b[0]);
     let covered = 0;
@@ -320,9 +279,6 @@ export function createDecodeHandler(env) {
     version() {
       return { result: { wasmVersion: wasm.version() } };
     },
-    frameTexture(msg) {
-      return textureResult(exportFrame(msg.file, msg));
-    },
     stackTexture(msg) {
       const sources = msg.sources.map((s) => ({ source: wholeBytes(s.file), ...(s.frameIndices ? { frameIndices: s.frameIndices } : {}) }));
       try {
@@ -351,30 +307,32 @@ export function createDecodeHandler(env) {
         throw error;
       }
     },
+    // The classic tier's render of one frame: with a span, that frame as its own 1-frame object (only the header and the
+    // span read); without one (no frame index), the file read whole, bounded by wholeReadMaxBytes.
     render(msg) {
-      const rendered = wasm.renderFrame(env.readWhole(msg.file.readable), msg.options);
-      return { result: { mimeType: rendered.mimeType, width: rendered.width, height: rendered.height, dataBytes: rendered.data }, transfer: transferOf(rendered.data) };
-    },
-    histogram(msg) {
-      const histograms = [];
-      for (const frameIndex of msg.frameIndices) {
-        const exported = exportFrame(msg.file, { frameIndex, color: msg.color, window: {}, compression: "none" });
-        if (exported.sampleFormat === "rgb8") {
-          const bytes = exported.payload || exported.data;
-          const channels = [new Float64Array(bytes.length / 3), new Float64Array(bytes.length / 3), new Float64Array(bytes.length / 3)];
-          for (let i = 0, p = 0; i + 2 < bytes.length; i += 3, p += 1) {
-            channels[0][p] = bytes[i];
-            channels[1][p] = bytes[i + 1];
-            channels[2][p] = bytes[i + 2];
-          }
-          // Colour channels bin over their full 0-255 domain unless a range is asked for (histogram.rs rgb_channel_histograms).
-          const range = { binCount: msg.binCount, minValue: msg.minValue ?? 0, maxValue: msg.maxValue ?? 255 };
-          ["red", "green", "blue"].forEach((name, c) => histograms.push(histogramFromValues(frameIndex, name, channels[c], range)));
-        } else {
-          histograms.push(histogramFromValues(frameIndex, null, textureValues(exported), msg));
+      const frameIndex = msg.frameIndex || 0;
+      const source = env.syncSource(msg.file.readable);
+      let bytes;
+      let wholeRead = false;
+      if (msg.span && msg.pixel) {
+        const [offset, length] = msg.span;
+        const span = source.read(offset, length);
+        if (span.length !== length) throw coded("FRAME_SPAN_INVALID", `bad frame span: ${span.length} of ${length} bytes at ${offset} (the file is shorter)`);
+        try {
+          bytes = wasm.singleFrameObject(source.read(0, msg.pixelDataOffset), frameIndex, span, msg.pixel);
+        } catch (error) {
+          throw spanInvalid(error);
         }
+      } else {
+        const limit = wholeReadLimit(msg);
+        if (source.size > limit) throw coded("LOCAL_FILE_TOO_LARGE", `a ${source.size}-byte file is too large to open here (limit ${limit} bytes)`);
+        bytes = env.readWhole(msg.file.readable);
+        wholeRead = true;
       }
-      return { result: { histograms } };
+      const rendered = wasm.renderFrame(bytes, { ...msg.options, frameIndex: msg.span && msg.pixel ? 0 : frameIndex });
+      const result = { mimeType: rendered.mimeType, width: rendered.width, height: rendered.height, dataBytes: rendered.data };
+      if (wholeRead) result.wholeRead = true;
+      return { result, transfer: transferOf(rendered.data) };
     },
   };
 

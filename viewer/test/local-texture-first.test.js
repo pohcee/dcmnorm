@@ -224,3 +224,25 @@ test("lossy prefetch: none for images drawn from textures on a textureFirst sour
   }
   assert.deepStrictEqual(counts, { textureFirst: 0, "textureFirst+overlay": 4, remote: 4, "remote+overlay": 4 });
 });
+
+test("a series stack the local source refuses with LOCAL_FILE_TOO_LARGE goes per image and is never asked for again", async () => {
+  const metadata = {
+    StudyInstanceUID: "1.2",
+    series: [{ SeriesInstanceUID: "ct", SeriesNumber: 1, Modality: "CT", instances: Array.from({ length: 3 }, (_, i) => ctImage(`s${i}`, i + 1)) }],
+  };
+  const store = new ss.StudyStore({ wsReady: true, wsRequest: async () => ({ metadata }) }, { headless: true });
+  const entry = await store.getOrLoadStudy("1.2");
+  const series = entry.seriesList[0];
+  const fallback = [];
+  store._runLosslessStackTask = async () => {
+    const error = new Error("a file is too large to open here");
+    error.code = "LOCAL_FILE_TOO_LARGE";
+    throw error;
+  };
+  store._enqueuePerImageLosslessFallback = (e, s) => fallback.push(s.id);
+  const cacheKey = ss.getGpuStackCacheKey("series", "1.2", series.id, null);
+  await store._runLosslessTask({ type: "stack-series", studyEntry: entry, seriesInfo: series, seriesIndex: 0, cacheKey });
+  assert.deepStrictEqual(fallback, [series.id]);
+  assert.strictEqual(series.stackEligible, false);
+  assert.ok(store.losslessUnavailableKeys.has(cacheKey));
+});
