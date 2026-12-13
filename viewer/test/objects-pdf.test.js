@@ -4,6 +4,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { expectStudyClock, withTz } = require("./study-clock.js");
 const path = require("node:path");
 
 globalThis.DVPrivateTags = require("../src/viewer/private-tags.js");
@@ -100,6 +101,28 @@ test("300 paragraphs break into pages; the first page's footer reads Page 1 of N
   }
 });
 
+test("a table row taller than a page is split across pages, every line above the bottom margin, the header repeated", () => {
+  const long = Array.from({ length: 900 }, (_, i) => `word${i}`).join(" ");
+  const blocks = [{ table: [["Label", "Value"], ["L1", long], ["L2", "short"]] }];
+  const text = latin1(PW.writePdf(doc({ blocks })));
+  const n = Number(/\/Count (\d+)/.exec(text)[1]);
+  assert.ok(n > 1, `${n} pages`);
+  const streams = contentStreams(text);
+  const footerY = 50 - 18;
+  for (const s of streams) {
+    for (const m of s.matchAll(/Tf ([\d.]+) ([\d.-]+) Td \(([^)]*)\)/g)) {
+      if (/^Not for diagnostic use/.test(m[3])) continue; // the footer
+      assert.ok(Number(m[2]) >= 50, `"${m[3]}" at y ${m[2]} is below the bottom margin`);
+      assert.ok(Number(m[2]) > footerY);
+    }
+  }
+  for (const s of streams) assert.ok(s.includes("(Label)"), "the table header on every page");
+  // A continued row says so where it carries on.
+  for (const s of streams.slice(1).filter((x) => /\(word\d|word\d+\)/.test(x))) assert.ok(s.includes("(\\(continued\\))"), "the continuation cue");
+  assert.ok(streams[0].includes("(word0") || streams[0].includes("word0 "));
+  assert.ok(streams[n - 1].includes("(L2)"));
+});
+
 test("characters outside WinAnsi become ?, Latin-1 stays, and nothing throws", () => {
   assert.deepEqual(PW.winAnsi("山田"), [0x3f, 0x3f]);
   assert.deepEqual(PW.winAnsi("Müller€–\t(x)"), [77, 0xfc, 108, 108, 101, 114, 0x80, 0x96, 32, 40, 120, 41]);
@@ -129,9 +152,16 @@ test("renderReportPdf: header, sections, the measurement table and the footer", 
   const s = contentStreams(latin1(bytes))[0];
   for (const want of ["(M\\374ller, J\\366rg     ID: P-7     Born: 1970-01-02     Sex: M)", "(Accession: ACC1     Study date: 2026-12-01     CT Chest)",
     "(Diagnostic Imaging Report)", "(FINDINGS)", "(Two nodules.)", "(No effusion.)", "(IMPRESSION)", "(Stable. ??)", "(MEASUREMENTS)", "(Nodule)", "(5.00 mm)",
-    "(Series 2 Axial)", "(Image 14)", "(Saved by Ana on 2026-12-12 10:00 UTC. Not verified.)", "(Not for diagnostic use \\267 Acme View \\267 Page 1 of 1)"]) {
+    "(Series 2 Axial)", "(Image 14)", "(Not for diagnostic use \\267 Acme View \\267 Page 1 of 1)"]) {
     assert.ok(s.includes(want), `has ${want}`);
   }
+  // The saved time in the study's convention, as the DICOM header has it: local time without an offset of its own.
+  const pad = (n) => String(n).padStart(2, "0");
+  const local = `${NOW.getFullYear()}-${pad(NOW.getMonth() + 1)}-${pad(NOW.getDate())} ${pad(NOW.getHours())}:${pad(NOW.getMinutes())}`;
+  assert.ok(s.includes(`(Saved by Ana on ${local}. Not verified.)`), s.match(/\(Saved[^)]*\)/)?.[0]);
+  assert.ok(!/UTC/.test(s));
+  const zoned = contentStreams(latin1(P.renderReportPdf({ facts: { ...facts, values: { ...facts.values, "00080201": "-0300" } }, report: { findings: "x" }, by: "Ana", savedAt: NOW.toISOString(), branding: { name: "Acme View" } })))[0];
+  assert.ok(zoned.includes("(Saved by Ana on 2026-12-12 07:00 -0300. Not verified.)"), zoned.match(/\(Saved[^)]*\)/)?.[0]);
   assert.equal((s.match(/\(Measurement\)/g) || []).length, 1);
   assert.ok(!s.includes("(Text)"));
 });
@@ -222,4 +252,12 @@ test("an Encapsulated PDF round-trips: the document bytes, the true length (odd 
 test("buildEncapsulatedPdf refuses an empty PDF and a study without a UID", () => {
   assert.throws(() => P.buildEncapsulatedPdf({ facts: { studyUid: "1.2", values: {} }, pdf: new Uint8Array(0), by: "a" }), /non-empty/);
   assert.throws(() => P.buildEncapsulatedPdf({ facts: { values: {} }, pdf: new Uint8Array(4), by: "a" }), /StudyInstanceUID/);
+});
+
+test("dates and times: in the source's TimezoneOffsetFromUTC (copied) when it has one, else local time with no offset", async () => {
+  const s = await open();
+  const facts = C.studyFacts(s.md.series[0].instances[0]);
+  const pdf = PW.writePdf(doc());
+  expectStudyClock(P.buildEncapsulatedPdf({ facts, metadata: s.md, pdf, title: "Report", by: "Ana", user: "ana", now: NOW }).dataset, NOW, "");
+  expectStudyClock(P.buildEncapsulatedPdf({ facts: withTz(facts, "+0530"), metadata: s.md, pdf, title: "Report", by: "Ana", user: "ana", now: NOW }).dataset, NOW, "+0530");
 });

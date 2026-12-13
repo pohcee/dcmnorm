@@ -112,6 +112,8 @@ const MPR_MAX_REQUESTS_PER_SECOND = 24;
 // the orientation labels are MPR's own. While dragging, the image is rendered at this fraction of the pane's pixels
 // with twice the ray step, and redrawn at full quality on release / after MPR_IDLE_SETTLE_MS without input.
 const MPR_VOLUME_VIEW = "3d";
+// How long a failed reload of the selected series' GPU volume waits before a draw tries it again (ms).
+const MPR_VOLUME_RELOAD_BACKOFF_MS = 5000;
 // The standard planes a pane can show (MprController.setView), besides "oblique" (a rotated plane) and "3d".
 const MPR_PLANE_VIEWS = Object.freeze(["axial", "coronal", "sagittal"]);
 // The uncropped box (volume-view.js vrFullCrop; here too so a page without that module can construct the controller).
@@ -156,6 +158,8 @@ class MprController {
     // see _requestReformat's own comment for why this must NOT be conflated with
     // controller.currentRenderedImageSrc (which may be a cached 2D render's URL).
     this._lastBlobUrl = null;
+    // The plane the server-tier image shows ({rowDir, colDir, view}): its labels are shown until the next plane arrives.
+    this._shownPlane = null;
     // Snapshot of the 2D viewerImageState saved by activate(), restored by deactivate() - see
     // both for why this exists.
     this._preMprViewerImageState = null;
@@ -192,6 +196,13 @@ class MprController {
     // Fast switch to 3D: true while this pane's renderer holds a downsampled volume drawn as the first 3D frame
     // while the full one loads. Never "resident" (isResidentVolumeFor): 2D, MPR planes and the probe wait for the full.
     this._coarseVolume = false;
+    // The series that downsampled volume is of: the fast path back to 3D draws it only for that series.
+    this._coarseSeriesUid = null;
+    // The series whose volume _reloadSelectedVolume is loading (one at a time), or null; and the last one that failed,
+    // and when (it backs off).
+    this._volumeReload = null;
+    this._volumeReloadFailedUid = null;
+    this._volumeReloadFailedAt = 0;
     // The switch to 3D being timed for viewer_sessions (requestedAt, whether the first / full frame were reported).
     this._vrTiming = null;
     // When this pane's MPR plane last moved (MprController._moveSeq): a 3D pane's clip plane follows the latest.
@@ -269,7 +280,8 @@ class MprController {
       return true;
     }
     // Back to 3D while the downsampled first frame is still the one on the GPU: draw it, the full one is on its way.
-    if (this._coarseVolume && this.gpuRenderer && this.gpuRenderer.volumeMeta && this._fullVolumeLoad) {
+    if (this._coarseVolume && this.gpuRenderer && this.gpuRenderer.volumeMeta && this._fullVolumeLoad &&
+        seriesInfo && this._coarseSeriesUid === seriesInfo.seriesInstanceUID) {
       this.gpuMode = true;
       this._drawGpuVolume("full");
       this._reportVolumeFrame("downsampled", false);
@@ -278,6 +290,8 @@ class MprController {
     const activationToken = this._activationToken;
     this.buildingVolume = true;
     controller.$root.find(".viewer-mpr-building").css("display", "flex");
+    // The stack frame (or the last plane) stays under the 3D camera's labels until the volume draws: hidden meanwhile.
+    this._setAwaitingPlane(true);
     try {
       // Another pane's texture or the browser cache: as fast as resident (no network).
       let meta = await this._loadGpuVolume(seriesInfo, { cacheOnly: true });
@@ -299,13 +313,19 @@ class MprController {
     } catch (error) {
       if (activationToken !== this._activationToken) return false;
       console.warn("[mpr] 3D: the GPU volume did not load", error);
-      setStatusText("3D could not load this series' volume");
+      if (error && error.code === "VOLUME_UNSUPPORTED") {
+        this._markVolumeUnsupported(seriesInfo);
+        setStatusText(`3D is not available for this series: ${error.message || "its volume cannot be built"}`);
+      } else {
+        setStatusText("3D could not load this series' volume");
+      }
       this._leaveVolumeRendering();
       return false;
     } finally {
       if (activationToken === this._activationToken) {
         this.buildingVolume = false;
         controller.$root.find(".viewer-mpr-building").css("display", "none");
+        this._setAwaitingPlane(false);
       }
     }
   }
@@ -368,7 +388,8 @@ class MprController {
     const renderer = this.ensureGpuRenderer();
     // Unkeyed: never shared with another pane, never cached, replaced (and freed) by the full upload.
     try {
-      await renderer.uploadVolumeTexture(response.texture, response.dataBytes);
+      const meta = await renderer.uploadVolumeTexture(response.texture, response.dataBytes, { isWanted: () => stillHere() && this.isVolumeRendering() });
+      if (!meta) return false;
     } catch (error) {
       if (stillHere()) console.warn("[mpr] 3D: the downsampled first frame did not upload, loading the full volume", error);
       return false;
@@ -377,6 +398,7 @@ class MprController {
     renderer.resize();
     this.gpuMode = true;
     this._coarseVolume = true;
+    this._coarseSeriesUid = seriesInfo.seriesInstanceUID;
     this._residentVolumeSeriesUid = null;
     this._drawGpuVolume("full");
     this.controller.updateQualityHud(classifyDisplayQuality({
@@ -635,7 +657,7 @@ class MprController {
 
   _refreshOrientation() {
     const controller = this.controller;
-    if (controller.orientationCube) controller.orientationCube.render(this.rowDir, this.colDir, this._orientationCubeDepthFraction());
+    this._renderCube();
     controller._updateOrientationHud();
     controller._updateMprDepthHud();
   }
@@ -643,6 +665,7 @@ class MprController {
   _drawGpuVolume(quality) {
     const renderer = this.gpuRenderer;
     if (!renderer || !renderer.volumeMeta || !this.vrPreset) return;
+    if (!this._holdsSelectedVolume()) return this._reloadSelectedVolume();
     const preset = this.vrPreset;
     const interactive = quality === "interactive";
     const windowCenter = this.windowCenter != null ? this.windowCenter : renderer.volumeMeta.defaultWindowCenter;
@@ -885,6 +908,7 @@ class MprController {
     // activation once its own fetch resolves.
     this._activationToken += 1;
     const activationToken = this._activationToken;
+    this._clearVolumeReloadBackoff();
 
     const geometry = this.checkGeometry(seriesInfo);
     if (!geometry) {
@@ -917,6 +941,13 @@ class MprController {
     this.slabProjection = "mip";
 
     this.nativeSpacingMm = this._estimateSpacingMm(seriesInfo);
+
+    // A plane needs the GPU volume or the server reformat: a source with neither (the local viewer without WebGL2)
+    // never enters MPR, so the pane never shows a plane's labels over the stack's frame.
+    if (view !== MPR_VOLUME_VIEW && !this._canDrawPlanes()) {
+      setStatusText("MPR needs GPU rendering (WebGL2), which this browser or device does not offer");
+      return false;
+    }
 
     const resolvedView = view === MPR_VOLUME_VIEW ? "coronal" : (view || "axial");
     this.currentView = resolvedView;
@@ -961,7 +992,10 @@ class MprController {
     // 3D: straight to the GPU volume, no server-rendered first paint.
     if (view === MPR_VOLUME_VIEW) {
       const shown = await this._enterVolumeRendering();
-      if (!shown && this.active && activationToken === this._activationToken) this.deactivate();
+      if (!shown && this.active && activationToken === this._activationToken) {
+        this.deactivate();
+        controller.paintToolbar();
+      }
       return shown;
     }
 
@@ -1004,6 +1038,8 @@ class MprController {
     // falls straight through to the existing reformat-then-background-upgrade path, unchanged.
     if (gpuEligible) {
       const volumeMeta = await this._loadGpuVolume(seriesInfo, { cacheOnly: true });
+      // The pane moved on (a series switch or deactivate) while the cache was read: this activation sets nothing.
+      if (activationToken !== this._activationToken || !this.active) return false;
       if (volumeMeta) {
         console.log("[mpr] volume already cached locally for this series - instant GPU activation from OPFS, zero network");
         return true;
@@ -1024,27 +1060,44 @@ class MprController {
     if (renderModeOverride === true || storedVolumeFirst) {
       this.buildingVolume = true;
       controller.$root.find(".viewer-mpr-building").css("display", "flex");
+      this._setAwaitingPlane(true);
       try {
         await this._loadGpuVolume(seriesInfo);
       } catch (error) {
+        // A volume refused for good (VOLUME_UNSUPPORTED), or any failure with no server reformat to fall back to:
+        // back to the stack, labelled as the stack, with the reason on the status line.
+        if ((error && error.code === "VOLUME_UNSUPPORTED") || !this._sourceCanReformat()) {
+          console.warn("[mpr] the GPU volume did not load, back to the stack", error);
+          this._refuseVolume(seriesInfo, error, activationToken);
+          return false;
+        }
         console.warn("[mpr] ?render=client forced GPU volume load failed, falling back to server-side reformat", error);
         this.gpuMode = false;
         await this._requestReformat({ interpolation: "trilinear", settled: true });
       } finally {
-        this.buildingVolume = false;
-        controller.$root.find(".viewer-mpr-building").css("display", "none");
+        if (activationToken === this._activationToken) {
+          this.buildingVolume = false;
+          controller.$root.find(".viewer-mpr-building").css("display", "none");
+          this._setAwaitingPlane(false);
+        }
       }
       return true;
     }
 
     this.buildingVolume = true;
     controller.$root.find(".viewer-mpr-building").css("display", "flex");
+    this._setAwaitingPlane(true);
     try {
       await this._requestReformat({ interpolation: "trilinear", settled: true });
     } finally {
-      this.buildingVolume = false;
-      controller.$root.find(".viewer-mpr-building").css("display", "none");
+      if (activationToken === this._activationToken) {
+        this.buildingVolume = false;
+        controller.$root.find(".viewer-mpr-building").css("display", "none");
+        this._setAwaitingPlane(false);
+      }
     }
+    // The first plane was refused (_requestReformat went back to the stack): nothing more to load.
+    if (!this.active || activationToken !== this._activationToken) return false;
 
     if (gpuEligible) {
       // Background upgrade - never blocks, never surfaces an error: the user is already looking
@@ -1058,15 +1111,56 @@ class MprController {
     return true;
   }
 
+  // The pane's series is being replaced (ViewportController.clearViewport): MPR ends without redrawing the old series
+  // (a new one is about to load), and whatever it was still building is stale: its late answer, or failure, is dropped.
+  abandon() {
+    if (!this.active && !this.buildingVolume) return;
+    this.active = false;
+    this.buildingVolume = false;
+    this.gpuMode = false;
+    this._activationToken += 1;
+    this._forgetCoarseVolume();
+    this.controller.$root.find(".viewer-mpr-building").css("display", "none");
+    this._setAwaitingPlane(false);
+    this._clearSettleTimer();
+    this._shownPlane = null;
+    if (this.currentView === MPR_VOLUME_VIEW) this.currentView = "axial";
+    this.vrPreset = null;
+    this._vrLookupTable = null;
+    this._windowBeforeVolume = null;
+    this.vrCrop = mprFullCrop();
+    this.vrClip = { follow: false, flip: false };
+    this._vrTiming = null;
+    this._planeMovedAt = 0;
+    this._planeKey = null;
+    this._preMprViewerImageState = null;
+    if (this.controller.orientationCube) this.controller.orientationCube.hide();
+    if (this._lastBlobUrl) {
+      URL.revokeObjectURL(this._lastBlobUrl);
+      this._lastBlobUrl = null;
+    }
+  }
+
+  // A downsampled 3D first frame is never drawn again once its 3D session ends (a series switch, leaving MPR): the next
+  // switch to 3D loads its series' volume. Its full load in flight is dropped by the activation token.
+  _forgetCoarseVolume() {
+    this._coarseVolume = false;
+    this._coarseSeriesUid = null;
+    this._fullVolumeLoad = null;
+  }
+
   deactivate() {
     if (!this.active) return;
     this.active = false;
+    this._shownPlane = null;
     this.buildingVolume = false;
     this.gpuMode = false;
     // Invalidates a progressive-loading background full-res fetch still in flight (see
     // _loadGpuVolume) - it must not upload into this pane's texture once MPR is no longer active.
     this._activationToken += 1;
+    this._forgetCoarseVolume();
     this.controller.$root.find(".viewer-mpr-building").css("display", "none");
+    this._setAwaitingPlane(false);
     this._clearSettleTimer();
     if (this.currentView === MPR_VOLUME_VIEW) this.currentView = "axial";
     this.vrPreset = null;
@@ -1122,7 +1216,12 @@ class MprController {
       if (this.isVolumeRendering()) return Promise.resolve(true);
       // Resolves with whether 3D shows (applyViewState waits for it).
       const entering = this._enterVolumeRendering().then((shown) => {
-        if (!shown && this.active && !this.isVolumeRendering()) this.setView("axial");
+        if (!shown && this.active && !this.isVolumeRendering()) {
+          // A plane can only come back from the GPU volume (still resident) or the server reformat; with neither
+          // (the volume was refused), the pane goes back to the stack rather than label a plane it cannot draw.
+          if (this._canRedrawPlane() && MprController.isMprAvailable(this.controller.selectedSeries, (series, sop) => this.controller.findInstanceMetadataBySop(series, sop))) this.setView("axial");
+          else this.deactivate();
+        }
         this.controller.paintToolbar();
         return shown;
       }).catch((error) => {
@@ -1132,6 +1231,7 @@ class MprController {
       this.controller.paintToolbar();
       return entering;
     }
+    this._clearVolumeReloadBackoff(); // an explicit action: a failed volume reload may be tried again
     const wasVolume = this.isVolumeRendering();
     this._leaveVolumeRendering();
     if (wasVolume && (!this.gpuMode || this._coarseVolume)) {
@@ -1140,6 +1240,9 @@ class MprController {
       this.gpuMode = false;
       this.buildingVolume = false;
       this.controller.$root.find(".viewer-mpr-building").css("display", "none");
+      // The 3D render stays on the canvas until the server's plane arrives: hidden meanwhile (cleared when it draws,
+      // or the pane goes back to the stack if it fails).
+      if (this._sourceCanReformat()) this._setAwaitingPlane(true);
     }
     this.currentView = view;
     if (MPR_PLANE_VIEWS.includes(view)) this.baseView = view;
@@ -1152,7 +1255,7 @@ class MprController {
     // different physical width/height than axial's, so the spacing that filled the viewport for
     // one won't for the other.
     this.spacingMm = this._computeFitSpacingMm(this.rowDir, this.colDir) || this.spacingMm;
-    if (this.controller.orientationCube) this.controller.orientationCube.render(this.rowDir, this.colDir, this._orientationCubeDepthFraction());
+    this._renderCube();
     this.controller._updateOrientationHud();
     this.controller._updateMprDepthHud();
     this._redrawOrRequest({ interpolation: "trilinear", settled: true });
@@ -1249,7 +1352,7 @@ class MprController {
     this.rowDir = mprNormalize(mprRotateAboutAxis(this.rowDir, this.colDir, yawDeg));
     this.colDir = mprNormalize(mprRotateAboutAxis(this.colDir, this.rowDir, pitchDeg));
     if (!this.isVolumeRendering()) this.currentView = "oblique";
-    if (this.controller.orientationCube) this.controller.orientationCube.render(this.rowDir, this.colDir, this._orientationCubeDepthFraction());
+    this._renderCube();
     this.controller._updateOrientationHud();
     this.controller._updateMprDepthHud();
     this._redrawOrRequest({ interpolation: "nearest" });
@@ -1280,7 +1383,7 @@ class MprController {
     }
     this.origin = candidateOrigin;
     this.controller._updateMprDepthHud();
-    if (this.controller.orientationCube) this.controller.orientationCube.render(this.rowDir, this.colDir, this._orientationCubeDepthFraction());
+    this._renderCube();
     this._redrawOrRequest({ interpolation: "trilinear", settled: true });
   }
 
@@ -1316,7 +1419,7 @@ class MprController {
     }
     this.origin = candidateOrigin;
     this.controller._updateMprDepthHud();
-    if (this.controller.orientationCube) this.controller.orientationCube.render(this.rowDir, this.colDir, this._orientationCubeDepthFraction());
+    this._renderCube();
     this._redrawOrRequest({ interpolation: "trilinear", settled: true });
     return true;
   }
@@ -1333,7 +1436,7 @@ class MprController {
     this.origin = origin;
     this.currentView = "oblique";
     this.spacingMm = this._computeFitSpacingMm(this.rowDir, this.colDir) || this.spacingMm;
-    if (this.controller.orientationCube) this.controller.orientationCube.render(this.rowDir, this.colDir, this._orientationCubeDepthFraction());
+    this._renderCube();
     this.controller._updateOrientationHud();
     this.controller._updateMprDepthHud();
     this._redrawOrRequest({ interpolation: "trilinear", settled: true });
@@ -1357,14 +1460,14 @@ class MprController {
     const currentDepth = mprDot(this.origin, normal);
     this.origin = mprAdd(this.origin, mprScale(normal, targetDepth - currentDepth));
     this.controller._updateMprDepthHud();
-    if (this.controller.orientationCube) this.controller.orientationCube.render(this.rowDir, this.colDir, this._orientationCubeDepthFraction());
+    this._renderCube();
     this._redrawOrRequest({ interpolation: "trilinear", settled: true });
   }
 
   // -1 (one volume boundary along the current plane's normal) .. 0 (center) .. +1 (the other
   // boundary) - see OrientationCube.render's own depthFraction param.
   _orientationCubeDepthFraction() {
-    const depth = this.getDepthPosition();
+    const depth = this.getDepthPosition({ shown: true });
     return depth ? (depth.percent / 100) * 2 - 1 : 0;
   }
 
@@ -1375,12 +1478,15 @@ class MprController {
   // center, plus that offset as a percent of the volume's full extent along the same normal
   // (clamped to [0,100] - an oblique/rotated plane's own origin can end up slightly outside the
   // axis-aligned bounding box this is measured against without actually leaving the volume).
-  getDepthPosition() {
-    if (!this.rowDir || !this.colDir || !this.origin || !this._centerOrigin) return null;
-    const normal = mprNormalize(mprCross(this.rowDir, this.colDir));
+  // `shown`: of the plane drawn (the HUD, the cube: with the server reformat, the last plane that arrived), else of the
+  // plane asked for (linked scrolling follows that one at once).
+  getDepthPosition({ shown = false } = {}) {
+    const { rowDir, colDir, origin } = shown ? this._labelPlane() : this;
+    if (!rowDir || !colDir || !origin || !this._centerOrigin) return null;
+    const normal = mprNormalize(mprCross(rowDir, colDir));
     const extentMm = this._projectedExtentMm(normal);
     if (!(extentMm > 0)) return null;
-    const offsetMm = mprDot(mprSub(this.origin, this._centerOrigin), normal);
+    const offsetMm = mprDot(mprSub(origin, this._centerOrigin), normal);
     const percent = Math.max(0, Math.min(100, (offsetMm / extentMm + 0.5) * 100));
     return { offsetMm, extentMm, percent };
   }
@@ -1389,14 +1495,35 @@ class MprController {
   // path's vcComputeOrientationLabels already uses, applied directly to the plane's own
   // rowDir/colDir (MPR has no CSS rotate/flip transform to additionally account for).
   getOrientationLabels() {
-    if (!this.rowDir || !this.colDir) return null;
+    const { rowDir, colDir } = this._labelPlane();
+    if (!rowDir || !colDir) return null;
     const negate = (v) => v.map((n) => -n);
     return {
-      top: vcOrientationLabelForVector(negate(this.colDir)),
-      right: vcOrientationLabelForVector(this.rowDir),
-      bottom: vcOrientationLabelForVector(this.colDir),
-      left: vcOrientationLabelForVector(negate(this.rowDir)),
+      top: vcOrientationLabelForVector(negate(colDir)),
+      right: vcOrientationLabelForVector(rowDir),
+      bottom: vcOrientationLabelForVector(colDir),
+      left: vcOrientationLabelForVector(negate(rowDir)),
     };
+  }
+
+  // The plane the labels describe: the one drawn. On the GPU (and in 3D) that is the current one, drawn at once; with
+  // the server reformat it is the last plane that arrived (a view change, rotation or linked move is labelled when its
+  // plane comes, never over the previous one).
+  _labelPlane() {
+    if (this.gpuMode || this.isVolumeRendering() || !this._shownPlane) return { rowDir: this.rowDir, colDir: this.colDir, view: this.currentView, origin: this.origin };
+    return this._shownPlane;
+  }
+
+  // The view the pane shows ("axial", ... or "3d"): the HUD's and the menu's.
+  labelView() {
+    return this.isVolumeRendering() ? MPR_VOLUME_VIEW : this._labelPlane().view;
+  }
+
+  _renderCube() {
+    const cube = this.controller.orientationCube;
+    if (!cube) return;
+    const { rowDir, colDir } = this._labelPlane();
+    cube.render(rowDir, colDir, this._orientationCubeDepthFraction());
   }
 
   // ---- Network ----
@@ -1481,7 +1608,7 @@ class MprController {
   _handleGpuContextLost() {
     const controller = this.controller;
     this._residentVolumeSeriesUid = null;
-    this._coarseVolume = false;
+    this._forgetCoarseVolume();
     this.gpuMode = false;
     controller._gpuFrameTextureKey = null;
     controller._stackTextureKey = null;
@@ -1503,10 +1630,10 @@ class MprController {
   // A texture another pane of this window already has (the shared registry; ready, or being uploaded - then
   // waited for) taken into this pane's renderer -> its meta, or null. Never creates a renderer or a context unless the
   // window's shared context already holds the key, so a pane that has drawn nothing on the GPU still has no renderer.
-  async adoptSharedGpuTexture(kind, key) {
+  async adoptSharedGpuTexture(kind, key, isWanted) {
     const shared = typeof GpuSharedContext !== "undefined" ? GpuSharedContext.existingFor(this.controller.getGpuCanvasElement()) : null;
     if (!shared || !shared.registry.get(key)) return null;
-    return this.ensureGpuRenderer().adoptSharedTexture(kind, key);
+    return this.ensureGpuRenderer().adoptSharedTexture(kind, key, { isWanted });
   }
 
   // Draws the current plane state and THEN reveals the canvas - never the other way around, so
@@ -1516,6 +1643,7 @@ class MprController {
   // canvas is normally already visible by then, so showGpuCanvas() is just a harmless no-op.
   _drawGpuPlane() {
     if (!this.gpuRenderer) return;
+    if (!this._holdsSelectedVolume()) return this._reloadSelectedVolume();
     if (this.isVolumeRendering()) {
       this._drawGpuVolume("full");
       return;
@@ -1532,6 +1660,40 @@ class MprController {
       fusion: this._fusionParams(),
     });
     this.controller.showGpuCanvas();
+  }
+
+  // Whether the renderer's one volume is the selected series' (the full one, or 3D's downsampled first frame): a draw
+  // of any other would show that series' anatomy under this series' title, letters and cube.
+  _holdsSelectedVolume() {
+    const series = this.controller.selectedSeries;
+    const uid = series && series.seriesInstanceUID;
+    if (!uid) return false;
+    return this._coarseVolume ? this._coarseSeriesUid === uid : this._residentVolumeSeriesUid === uid;
+  }
+
+  // Nothing drawn: the selected series' volume is loaded (once at a time) and drawn when it lands.
+  // A reload that failed is not tried again on every draw: after VOLUME_RELOAD_BACKOFF_MS, or on the next explicit
+  // action (activate, a view change: _clearVolumeReloadBackoff).
+  _reloadSelectedVolume() {
+    const series = this.controller.selectedSeries;
+    if (!this.active || !series || this._volumeReload === series.seriesInstanceUID) return;
+    const uid = series.seriesInstanceUID;
+    if (this._volumeReloadFailedUid === uid && mprNow() - this._volumeReloadFailedAt < MPR_VOLUME_RELOAD_BACKOFF_MS) return;
+    this._volumeReload = uid;
+    this._loadGpuVolume(series).then(() => {
+      if (this._volumeReloadFailedUid === uid) this._clearVolumeReloadBackoff();
+    }, (error) => {
+      console.warn("[mpr] the series' GPU volume did not reload", error);
+      this._volumeReloadFailedUid = uid;
+      this._volumeReloadFailedAt = mprNow();
+    }).finally(() => {
+      if (this._volumeReload === uid) this._volumeReload = null;
+    });
+  }
+
+  _clearVolumeReloadBackoff() {
+    this._volumeReloadFailedUid = null;
+    this._volumeReloadFailedAt = 0;
   }
 
   // The pane's colour map / fused overlay (fusion.js PaneFusion) for a plane draw, or null (a plain plane).
@@ -1574,7 +1736,10 @@ class MprController {
   // background-upgrade path (ViewportController._performGpuUpgrade) is NOT an MPR session - it
   // passes its own callback (drawInstanceAsPlaneFromVolume) instead, since this.origin/rowDir/
   // colDir may be stale or never set at all if MPR was never activated this pane's lifetime.
-  async _applyGpuVolumeTexture(seriesInfo, response, draw) {
+  // `stillRelevant` (from _loadGpuVolume): checked again once the upload is done; when the pane moved on meanwhile (a
+  // series switch, MPR left) the volume stays in the renderer, known as its series', but nothing is drawn, GPU mode
+  // and the HUD are left alone, and it returns null.
+  async _applyGpuVolumeTexture(seriesInfo, response, draw, stillRelevant) {
     const controller = this.controller;
     // Reflects "the client now has this series' lossless volume available" - unconditional, not
     // gated on response.volumeBuilt (which only means "the SERVER just built it fresh this
@@ -1591,13 +1756,19 @@ class MprController {
     // `response.adopted`: the volume another pane of this window holds, already in this renderer.
     const volumeMeta = response.adopted || await renderer.uploadVolumeTexture(response.texture, response.dataBytes, {
       textureKey: cacheKey,
+      isWanted: stillRelevant,
       onDecoded: (samples, effectiveIntercept) =>
         this._cacheDecodedGpuVolumeTexture(cacheKey, response.texture, samples, effectiveIntercept),
     });
-    renderer.resize();
-    this.gpuMode = true;
+    // Not taken (the pane moved on before it was bound): the renderer still holds what it had.
+    if (!volumeMeta) return null;
     // The full volume replaced a downsampled 3D first frame: planes, 2D and the probe may use it now.
     this._coarseVolume = false;
+    this._coarseSeriesUid = null;
+    this._residentVolumeSeriesUid = seriesInfo.seriesInstanceUID;
+    if (stillRelevant && !stillRelevant()) return null;
+    renderer.resize();
+    this.gpuMode = true;
     // Which series' volume is actually resident right now - checked by
     // ViewportController.renderCurrentSeriesImage (via isResidentVolumeFor) to decide whether
     // plain 2D browsing can redraw locally instead of re-fetching a per-instance texture. Set
@@ -1620,6 +1791,11 @@ class MprController {
     }
 
     (draw || (() => this._drawGpuPlane()))();
+    if (this.active) {
+      this._setAwaitingPlane(false);
+      // The GPU plane is now the one shown: the labels, cube and depth follow it, not a server plane still pending.
+      this._refreshOrientation();
+    }
     // In MPR the reader may switch to 3D next: compile the ray caster while the browser is idle, so the switch
     // does not wait for it.
     if (this.active && !this.isVolumeRendering() && typeof renderer.prepareVolumeRender === "function") {
@@ -1798,14 +1974,14 @@ class MprController {
     const cacheKey = this._gpuVolumeCacheKey(seriesInfo);
 
     // Another pane of this window has the volume (MPR quad, a mirrored layout): no OPFS read, no decode, no upload.
-    const adopted = await this.adoptSharedGpuTexture("volume", cacheKey);
+    const adopted = await this.adoptSharedGpuTexture("volume", cacheKey, stillRelevant);
     if (!stillRelevant()) return null;
-    if (adopted) return this._applyGpuVolumeTexture(seriesInfo, { adopted }, draw);
+    if (adopted) return this._applyGpuVolumeTexture(seriesInfo, { adopted }, draw, stillRelevant);
 
     const cached = await this._getCachedGpuVolumeTexture(cacheKey, seriesInfo);
     if (!stillRelevant()) return null;
     if (cached) {
-      return this._applyGpuVolumeTexture(seriesInfo, { texture: cached.meta, dataBytes: cached.dataBytes }, draw);
+      return this._applyGpuVolumeTexture(seriesInfo, { texture: cached.meta, dataBytes: cached.dataBytes }, draw, stillRelevant);
     }
     if (cacheOnly) return null;
 
@@ -1819,7 +1995,7 @@ class MprController {
       (response) => this._cacheGpuVolumeTexture(cacheKey, response),
     );
     if (!stillRelevant()) return null;
-    return this._applyGpuVolumeTexture(seriesInfo, fullResponse, draw);
+    return this._applyGpuVolumeTexture(seriesInfo, fullResponse, draw, stillRelevant);
   }
 
   // Called from ViewportController.destroy() - releases the WebGL2 context, if this pane ever
@@ -1848,6 +2024,8 @@ class MprController {
     if (!seriesInfo || !controller.studyEntry) return;
 
     const sequence = ++this._requestSeq;
+    const activationToken = this._activationToken;
+    const plane = { rowDir: this.rowDir, colDir: this.colDir, view: this.currentView, origin: this.origin };
     const viewportSize = controller.getViewportSize();
 
     const payload = {
@@ -1875,9 +2053,11 @@ class MprController {
       const requestStartedAt = performance.now();
       const response = await controller.source.wsRequest("studies.mprReformat", payload);
       const waitMs = Math.round(performance.now() - requestStartedAt);
-      // A newer request (or exiting MPR entirely) already superseded this one - drop the
-      // stale response rather than clobbering a more recent rotate/scroll/window-level frame.
-      if (sequence !== this._requestSeq || !this.active) return;
+      // A newer request (or exiting MPR entirely, or another series) already superseded this one - drop the
+      // stale response rather than clobbering a more recent rotate/scroll/window-level frame. Once the GPU volume
+      // landed the pane draws its planes itself: a server plane arriving after that is older than what it shows.
+      if (sequence !== this._requestSeq || !this.active || activationToken !== this._activationToken ||
+          controller.selectedSeries !== seriesInfo || this.gpuMode) return;
 
       if (response.volumeBuilt) {
         controller.studyStore.setSeriesVolumeBuilt(seriesInfo, response.volumeBuildMs);
@@ -1894,10 +2074,75 @@ class MprController {
       controller.setViewerImageSource(url, response.mimeType, { paintSource: "server" });
       if (this._lastBlobUrl) URL.revokeObjectURL(this._lastBlobUrl);
       this._lastBlobUrl = url;
+      // The labels now describe this plane.
+      this._shownPlane = plane;
+      this._setAwaitingPlane(false);
+      this._refreshOrientation();
     } catch (error) {
-      if (sequence !== this._requestSeq) return;
-      console.error("[mpr] reformat failed", error);
-      setStatusText(error.message || "MPR reformat failed");
+      if (sequence !== this._requestSeq || !this.active || activationToken !== this._activationToken) return;
+      // The pane can't show the plane it was asked for (refused for good, the first plane never came, or a later one
+      // failed): back to the stack, labelled as the stack, with the reason on the status line, rather than leave
+      // labels over a plane they do not describe. On the GPU the plane is drawn locally: nothing to undo.
+      if (this.gpuMode && !(error && error.code === "VOLUME_UNSUPPORTED")) {
+        console.error("[mpr] reformat failed", error);
+        return;
+      }
+      console.warn("[mpr] reformat failed, back to the stack", error);
+      this._refuseVolume(seriesInfo, error, activationToken, { reformat: !!this._lastBlobUrl });
     }
+  }
+
+  // ---- Refusals ----
+
+  // While the first plane is being built, the pane still holds the stack's frame under the plane's labels: hidden
+  // (the image, its presentation-state overlay and the orientation letters, viewer.css .mpr-awaiting-plane) until
+  // the plane draws or the pane goes back to the stack, so no label ever sits over a plane it does not describe.
+  _setAwaitingPlane(on) {
+    const $root = this.controller.$root;
+    if ($root && typeof $root.toggleClass === "function") $root.toggleClass("mpr-awaiting-plane", !!on);
+  }
+
+  _sourceCanReformat() {
+    return typeof this.controller.sourceCan !== "function" || this.controller.sourceCan("mprReformat");
+  }
+
+  _sourceCanLoadVolume() {
+    return resolveGpuRenderMode() && (typeof this.controller.sourceCan !== "function" || this.controller.sourceCan("mprVolumeTexture"));
+  }
+
+  // Whether this pane can draw an MPR plane at all: the GPU volume tier or the server reformat.
+  _canDrawPlanes() {
+    return this._sourceCanLoadVolume() || this._sourceCanReformat();
+  }
+
+  // Whether a plane can be drawn now, without a new volume load: the volume is on the GPU, or the server reformats.
+  _canRedrawPlane() {
+    return (this.gpuMode && !this._coarseVolume) || this._sourceCanReformat();
+  }
+
+  // VOLUME_UNSUPPORTED: the series has no volume (StudyStore.markVolumeUnsupported: MPR / 3D no longer offered for it,
+  // its stack tiers queued instead).
+  _markVolumeUnsupported(seriesInfo) {
+    const controller = this.controller;
+    if (!seriesInfo || !controller.studyStore || typeof controller.studyStore.markVolumeUnsupported !== "function" || !controller.studyEntry) return;
+    controller.studyStore.markVolumeUnsupported(controller.studyEntry, seriesInfo, (controller.studyEntry.seriesList || []).indexOf(seriesInfo));
+  }
+
+  // The volume (or the first plane) could not be had: the series is marked volume-unsupported when it was refused for
+  // good, the pane goes back to the stack (its own labels, the stored frame), the toolbar stops offering MPR, and the
+  // status line says why. A no-op for a stale activation.
+  // reformat: a plane after the first failed (the status line says so).
+  _refuseVolume(seriesInfo, error, activationToken, { reformat = false } = {}) {
+    if (activationToken !== this._activationToken) return;
+    const unsupported = !!(error && error.code === "VOLUME_UNSUPPORTED");
+    if (unsupported) this._markVolumeUnsupported(seriesInfo);
+    this.deactivate();
+    if (typeof this.controller.paintToolbar === "function") this.controller.paintToolbar();
+    const reason = (error && error.message) || "";
+    setStatusText(unsupported
+      ? `MPR is not available for this series: ${reason || "its volume cannot be built"}`
+      : reformat
+        ? `The MPR plane could not be drawn, back to the stack${reason ? `: ${reason}` : ""}`
+        : `MPR could not load this series' volume${reason ? `: ${reason}` : ""}`);
   }
 }

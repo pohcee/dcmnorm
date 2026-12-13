@@ -505,6 +505,12 @@ async function main() {
     const today = new Date().toISOString().slice(0, 10).replaceAll("-", "");
     assert.ok(Math.abs(Number(regJson["00080023"].Value[0]) - Number(today)) <= 1, "ContentDate is today (UTC)");
     assert.ok(!Object.keys(regJson).some((k) => parseInt(k.slice(0, 4), 16) % 2 === 1), "no private elements");
+    // The caller's date and time: every DA/TM the builder writes.
+    const dated = JSON.parse(writeSpatialRegistration(JSON.stringify(regSpec), undefined, "20260102", "030405").dataset);
+    for (const [da, tm] of [["00080012", "00080013"], ["00080021", "00080031"], ["00080023", "00080033"]]) {
+      assert.deepStrictEqual([dated[da].Value[0], dated[tm].Value[0]], ["20260102", "030405"]);
+    }
+    assert.throws(() => writeSpatialRegistration(JSON.stringify(regSpec), undefined, "2026-01-02", "030405"));
     const sameFrame = structuredClone(regSpec);
     sameFrame.moving.frameOfReferenceUid = sameFrame.fixed.frameOfReferenceUid;
     assert.throws(() => writeSpatialRegistration(JSON.stringify(sameFrame)), (e) => e instanceof Error && /already registered/.test(e.message));

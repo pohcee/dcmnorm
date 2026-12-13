@@ -199,8 +199,9 @@ interface StudySink {
   - Writes go to `<study folder>/dcmnorm-viewer/<SeriesUID>/<SOPInstanceUID>.dcm`, and each new file is added to the
     index straight away, so the viewer shows it immediately and on reopen.
   - The UIDs come from study metadata, so they are untrusted. DirectorySink sanitises them, and any other
-    metadata-derived name, before using them as path segments: a UID segment may hold only `[0-9.]` (and is not `.` or
-    `..`), and anything else is rejected (that object fails to store), never rewritten.
+    metadata-derived name, before using them as path segments: a UID segment must be digit components joined by single
+    dots (`^[0-9]+(\.[0-9]+)*$`, at most 64 characters, so never `.` or `..`), and anything else is rejected (that object
+    fails to store), never rewritten.
 - **DownloadSink (Firefox, Safari, or files picked without a folder):** downloads the `.dcm` files, or a zip when
   there are several. Reopening the study together with them shows them.
 - Objects are built in the browser (section 6), so a sink only stores bytes. SafeBridge's sink can post bytes (new

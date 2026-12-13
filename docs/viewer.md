@@ -119,7 +119,7 @@ interface StoredObject {
 interface StudySink {
   kind: string;             // "directory" | "download" | the host's own
   capabilities: ReadonlySet<StoredObject["kind"] | "draft">;
-  store(objects: StoredObject[], opts?: { supersedes?: string[]; signal?: AbortSignal })
+  store(objects: StoredObject[], opts?: { supersedes?: string[]; signal?: AbortSignal; sameSave?: boolean })
     : Promise<{ stored: string[]; failed: { sopInstanceUid: string; error: string }[] }>;
   saveDraft?(studyUid: string, draft: unknown | null): Promise<void>;   // null removes it
   loadDraft?(studyUid: string): Promise<unknown | null>;
@@ -134,8 +134,14 @@ interface StudySink {
 - `supersedes` is the union of the supersede lists in the markers of every object in that one call. A sink that acts on it
   (hides or retires the old objects) must apply it only for the objects it actually stored: a failed object supersedes
   nothing. The built-in sinks ignore it, since the markers inside the objects carry it.
+- `sameSave: true` marks a later `store()` call of the same save (a deferred measurement group, below). A sink that asks
+  for permission gives it the first call's answer and does not ask again: the request would be outside the user's click.
 - A `kind` of `"download"` tells the viewer the objects are not next to the study: it keeps the draft until a later session
-  finds them part of the study.
+  finds them part of the study. A save gives such a sink everything in one call, so the save is one download. One call
+  is not all or nothing: the built-in DownloadSink reports an object whose file path it refuses (a UID that can't make
+  a path) as failed and still downloads the others, and its result lists both. The path is made from the series and SOP
+  UIDs, which for the viewer's own objects are UIDs it makes (or a series UID already in the study), so in practice they
+  all pass that check.
 - Without `saveDraft` / `loadDraft` no draft is kept; the work lasts only for the page.
 
 **Identity.** Who saves is the identity plugin's `current()`: `{name, id?}`, `null`, or a Promise of either. The key the
@@ -258,18 +264,49 @@ re-opens it as editable work.
   failed, and the Save menu offers "Download instead".
 
 **The path rule.** The UIDs come from study metadata, so they are not trusted. A UID used as a path segment may hold only
-`[0-9.]`, is 1 to 64 characters long, and is not `.` or `..`; anything else is rejected (that object fails to store),
-never rewritten. Only those
+digits in components joined by single dots (`^[0-9]+(\.[0-9]+)*$`: no leading, trailing or doubled dot, so never `.` or
+`..`) and is 1 to 64 characters long; anything else is rejected (that object fails to store), never rewritten. Only those
 two segments come from the data. An existing file is never overwritten; the one exception is an empty (0-byte) file,
 which is not a DICOM file and is what a failed earlier write can leave.
 
-**Drafts.** Work not saved yet is kept in localStorage under `dv-draft-v1:<StudyInstanceUID>` and restored when the same
-study opens again. A draft holds, per part: your measurements (with the objects they were saved in), the key image list
-and its title, and the Report tab's text, measurement choice and PDF box; plus `downloaded: true` after a download. It is
-removed once everything is saved into the study. A draft over about 2 million characters, or one the browser's storage
-can't take, is not kept and the status line says so; the work stays on the page. A draft records whose work it is. If the
-study is opened under another name (the name was changed in between), that work is not taken over: its measurements are
-shown read-only, its key image list and report text are not restored, and nothing of it is saved under the new name.
+**Drafts.** Work not saved yet is kept in localStorage under `dv-draft-v2:<StudyInstanceUID>` and restored when the same
+study opens again. Each user's work is kept under their own name (`{v: 2, users: {<user key>: {parts, changedAt, previousReport?, downloaded?}}}`,
+where `<user key>` is the identity's `(id || name).toLowerCase()`: an identity with an `id` is kept under its id),
+so several people can leave unsaved work on one study in the same browser. A draft holds, per part: your measurements (with the
+objects they were saved in), the key image list and its title, and the Report tab's text, measurement choice and PDF box;
+plus `downloaded: true` after a download. Your part of it is removed once everything is saved into the study. A draft over
+about 2 million characters, or one the browser's storage can't take, is not kept and the status line says so; the work
+stays on the page. You only ever see your own draft: another user's unsaved work is not shown, never saved under your name,
+and stays for them. Unsaved work is never copied from one name to another and never overwritten:
+- Changing the name in the Save menu moves the previous name's unsaved work into that name's draft and takes it off the
+  page (their saved measurements stay, read-only), but only once that draft has been written. If it can't be written (no
+  draft storage, storage full, the draft too large), their measurements stay on the page, read-only, and the status line
+  says so; while their unsaved key images or report can't be kept, the name change is refused until they are saved. The
+  new name's own draft, if any, comes back.
+- A name the host changes can't be refused: then the previous user's unsaved key images and report stay on the page,
+  held for them. While someone else is the user they are not that user's work: never saved, never in that user's draft,
+  and a Save with nothing else to store is refused. The held work is kept as it was when the hold began, and the held
+  fields (the report's text and ticks, the key image list and its title) are read-only meanwhile, so nothing typed there
+  is lost or credited to its owner. The Report tab and the Key images section say so ("Ana's unsaved report: held, not
+  yours") in place of the saved line, the key image tiles show it (no saved tick), the Save badge shows "held" (apart from the user's own count),
+  and the status line names whose they are and how to keep them: switch back to that name and save. **Discard held work**
+  in either notice (confirmed first) drops them and shows the current user's own stored or drafted work again. As soon
+  as a draft can be written again, the held work (as it was when the hold began) goes into its owner's draft, the hold
+  ends and the fields show the current user's work, with a status line saying so. When the owner is back, their held
+  work comes back to the page as they left it.
+- Work done before any name is known is kept apart (under `""`). When a name is given, it moves into that name's draft and
+  the unnamed draft is removed.
+- If that name already has a draft, the two are merged, not replaced. Measurements are merged one by one, by id: an unsaved
+  edit always beats an unedited copy of the same measurement, and of two unsaved edits the one changed last wins. The key
+  image lists are combined. The report text is the one whose report was edited last (every edit, typing included, counts);
+  if the two unsaved texts differ, the other is kept in the draft as `previousReport` and the status line says an earlier
+  unsaved version was kept. When earlier unsaved work is brought in, the status line says how much; a Save that brings it
+  in stores nothing, so it can be checked first, and the next Save stores it.
+
+A draft written before drafts were kept per user (`dv-draft-v1:<StudyInstanceUID>`) is still read, as the work of the
+user it names (or, naming nobody, of whoever opens the study next), and moves to the new key on the next write. If that user
+already has a per-user draft, the two are merged as above. An older
+viewer tab still open reads and writes only that old key, so it can't replace or remove the per-user drafts.
 
 **Who saved it.** Each object carries the user's name (see Identity above) in the private block that DICOM keeps for the
 writer: creator `DCMNORM VIEWER` at `(0099,0020)`, so the records are at `(0099,2010)` and the supersede marker at
@@ -281,6 +318,14 @@ again under the new name; a name confirmed while a save runs takes effect when t
 supersedes your previous one through the marker: the old file stays in the folder, and the viewer (and any reader that
 honours the marker) stops showing it. Removing every measurement of a series saves an empty "tombstone" object over the
 old one. Only your own objects are superseded, never another user's.
+- A series whose images need different Modality LUTs is saved as one object per group. An old object is superseded only
+  when every new object holding its records was stored: if one fails, the old one stays shown, its records stay unsaved,
+  and the next save supersedes it. An old object whose records now fall into several groups is superseded by one of those
+  groups' objects, stored in a second call after the others, and only once all of them are stored. When the first call
+  stores nothing, there is no second call: those records stay unsaved too. A download is one call, so for a download
+  that object goes in the same call and the save is one download; it supersedes the old object only when every other
+  group's object encoded. That relies on the download taking every object of the save, which holds for the viewer's own
+  objects (see the sink's `kind` above).
 - A REG you saved shows as the saved registration. Editing the pair again enables Save, and the next save stores a new REG
   that supersedes it. Reset on your own REG hides it for this session only: it comes back the next time the study opens
   (nothing deletes the file).
@@ -296,9 +341,12 @@ A key image the study doesn't have is reported the same way. The Save badge coun
 Saving never tries them again by itself.
 
 **Details of the objects.**
-- Dates and times are UTC, with TimezoneOffsetFromUTC `+0000`. Known limitation: the offset covers every date and time
-  in the object, so the StudyDate and StudyTime copied from the study (the source's local time) are labelled `+0000`
-  too; a reader that applies the offset may show the study time of a saved object shifted from its study's. SpecificCharacterSet is `ISO_IR 192` (UTF-8), so names
+- Dates and times follow the study's own convention, since the StudyDate and StudyTime copied from it are in it and one
+  TimezoneOffsetFromUTC covers every date and time of an object: when the study's instance has a TimezoneOffsetFromUTC,
+  it is copied and the object's own dates and times (instance creation, series, content) are written in that offset;
+  when it has none, the object has none either and its own dates and times are the browser's local time. Only a valid
+  offset (`+HHMM` or `-HHMM`, from -1200 to +1400) is honoured: a malformed one (`0100`, `+01:00`) counts as none, since
+  guessing what it meant could shift every time by hours. SpecificCharacterSet is `ISO_IR 192` (UTF-8), so names
   such as `Müller^Jörg` or `山田^太郎` are kept; a `\` in a copied description becomes `/`.
 - The patient's identity (PatientName, PatientID, IssuerOfPatientID) is copied exactly from the study: every value, and
   every component group of a name such as `Yamada^Tarou=山田^太郎=やまだ^たろう`, never clipped or rewritten. A reader
@@ -341,8 +389,7 @@ only). It never overwrites a `dv-*` key.
 ## Current limits
 
 - **Saving.** See [Saving](#saving) for what can't be saved (MPR and colour measurements, images of unknown class or
-  size). A host source without `addObjects` shows saved objects only after a reopen. Copied study dates and times are
-  labelled `+0000` (see "Details of the objects").
+  size). A host source without `addObjects` shows saved objects only after a reopen.
 - **Multi-window.** There is no multi-window reading station. See `viewer/PORTED_FROM.md`.
 - **No WSI view yet.**
 - **One study per page.** "Open..." and `close()` do not make the page reusable for another study: "Open..." reloads the

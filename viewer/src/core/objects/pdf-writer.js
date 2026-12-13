@@ -9,7 +9,8 @@
 // header        string[]: lines at the top of every page (the first bold), under them a rule
 // footer        (i, n) => string: the line at the bottom of page i of n (1-based)
 // title         the document's title: the Info dictionary's /Title (UTF-16) and a bold line on the first page
-// creationDate  a Date: /CreationDate (UTC). The output is the same bytes for the same input; /ID is an FNV-1a hash of it.
+// creationDate  a Date: /CreationDate (UTC). The output is the same bytes for the same input; /ID is four 32-bit FNV-1a
+//               hashes of it (different bases), a file identifier, not a 128-bit-strong hash.
 // Text: characters outside WinAnsiEncoding become "?"; a tab is a space, other controls are dropped.
 
 // Widths (1/1000 em) of WinAnsi codes 32..255; 0: no glyph. The numbers are the glyph widths (WX) of Adobe's Core14 AFM
@@ -210,9 +211,23 @@ export function writePdf({ pages = "a4", title = "", blocks = [], header = [], f
     room(head.h + STYLE.cell.lead + 4);
     y -= 4;
     put(head);
+    const fits = (h) => y - h >= bottom;
+    const rowOf = (cells) => ({ cells, h: Math.max(...cells.map((ls) => ls.length)) * STYLE.cell.lead + 3, bold: false });
     for (const r of body.slice(1)) {
-      const row = drawRow(r, false);
-      if (y - row.h < bottom) {
+      let row = drawRow(r, false);
+      // A row that fits on a fresh page moves there whole; a taller one starts here (when a line fits) and continues on
+      // the next pages, as many lines on each as fit.
+      const fresh = topOfBody - head.h - bottom;
+      if (!fits(row.h) && (row.h <= fresh || !fits(STYLE.cell.lead + 3))) {
+        newPage();
+        put(head);
+      }
+      // Where a row carries on, its first cell says so: "(continued)", wrapped to the column.
+      const cue = wrap(winAnsi("(continued)"), false, STYLE.cell.size, colW[0] - 2 * pad);
+      while (!fits(row.h)) {
+        const n = Math.max(1, Math.floor((y - bottom - 3) / STYLE.cell.lead));
+        put(rowOf(row.cells.map((ls) => ls.slice(0, n))));
+        row = rowOf(row.cells.map((ls, c) => (c === 0 ? [...cue, ...ls.slice(n)] : ls.slice(n))));
         newPage();
         put(head);
       }

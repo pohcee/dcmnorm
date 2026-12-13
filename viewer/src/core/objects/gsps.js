@@ -2,7 +2,7 @@
 // the records themselves kept in the private block so this viewer re-opens them as editable measurements
 // (src/viewer/measurement-save.js recordsFromMetadata).
 //
-//   planMeasurementGsps({facts, metadata, saveId, plan, by, user, now?}) -> {objects, skipped: [{id, reason}]}
+//   planMeasurementGsps({facts, metadata, saveId, plan, by, user, now?}) -> {objects, skipped: [{id, reason}], later}
 //   buildMeasurementGsps({...}) -> one object: {kind: "gsps", dataset, sopInstanceUid, seriesInstanceUid, imageSeriesUid}
 //
 // plan is the save plan (SeriesPlan): {[imageSeriesUid]: {measurements: RequestMeasurement[], supersedesSops: string[],
@@ -320,39 +320,46 @@ const usableImage = (i) => isObj(i) && isUid(i.sop) && isUid(i.sopClass) && isOb
 
 // A series split into presentation groups: which group's object supersedes which old object. Each old object goes to the
 // group holding most of its records (none: the first group), so a group whose object fails to store leaves the old
-// objects it replaces current: a marker never supersedes an object whose replacement failed. Without supersedesIds
-// ({oldSop: [record ids]}) or with one group, every object supersedes them all.
+// objects it replaces current: a marker never supersedes an object whose replacement failed. An old object whose records
+// are in two or more groups ("spanning") goes to no group here: it is superseded only once every group holding its records
+// stored (planMeasurementGsps `later`). Without supersedesIds ({oldSop: [record ids]}) or with one group, every object
+// supersedes them all. -> {share: [sops per group], spanning: [{sop, holders: [group indexes]}]}
 function supersedesByGroup(supersedes, idsBySop, groups) {
-  if (groups.length < 2 || !isObj(idsBySop)) return groups.map(() => supersedes.slice());
+  if (groups.length < 2 || !isObj(idsBySop)) return { share: groups.map(() => supersedes.slice()), spanning: [] };
   const groupIds = groups.map((list) => new Set(list.map((m) => String(m.id))));
   const share = groups.map(() => []);
+  const spanning = [];
   for (const sop of supersedes) {
     const ids = Array.isArray(idsBySop[sop]) ? idsBySop[sop].map(String) : [];
-    let best = 0;
-    let most = 0;
-    groupIds.forEach((set, i) => {
-      const n = ids.filter((id) => set.has(id)).length;
-      if (n > most) {
-        most = n;
-        best = i;
-      }
-    });
-    share[best].push(sop);
+    const counts = groupIds.map((set) => ids.filter((id) => set.has(id)).length);
+    const holders = counts.map((n, i) => (n > 0 ? i : -1)).filter((i) => i >= 0);
+    if (holders.length > 1) {
+      spanning.push({ sop, holders });
+      continue;
+    }
+    share[holders.length ? holders[0] : 0].push(sop);
   }
-  return share;
+  return { share, spanning };
 }
 
 /**
  * Every GSPS one save writes: per image series of `plan` (in its order), then per presentation group, in first-seen order.
  * All objects of a save share one SeriesInstanceUID: the study's existing measurement series, else a new one.
+ * An old object whose records are in several groups of a series (supersedesByGroup's "spanning") must only be superseded
+ * once every group holding its records is stored: the series' first group is then left out of `objects` and comes from
+ * `later` instead, which the caller runs after storing `objects`, with the SOP Instance UIDs that were stored: its marker
+ * supersedes such an old object only when every other group holding its records was stored (and, being in its marker,
+ * only when it is stored itself).
  * @returns {{objects: Array<{kind: "gsps", dataset, sopInstanceUid, seriesInstanceUid, imageSeriesUid}>,
- *            skipped: Array<{id: string, reason: string}>}}
+ *            skipped: Array<{id: string, reason: string}>,
+ *            later: Array<(stored: Set<string>) => {object, kept: string[]}>}}   kept: the spanning old objects it leaves current
  */
 export function planMeasurementGsps({ facts, metadata, saveId, plan, by, user, now }) {
   const when = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
   const savedAt = when.toISOString();
   const skipped = [];
   const objects = [];
+  const later = [];
   let seriesInstanceUid = null;
   let instanceStart = 1;
   const target = () => {
@@ -380,12 +387,25 @@ export function planMeasurementGsps({ facts, metadata, saveId, plan, by, user, n
       groups.get(key).push(m);
     }
     if (groups.size) {
-      const share = supersedesByGroup(supersedes, entry && entry.supersedesIds, [...groups.values()]);
-      let g = 0;
-      for (const measurements of groups.values()) {
+      const lists = [...groups.values()];
+      const { share, spanning } = supersedesByGroup(supersedes, entry && entry.supersedesIds, lists);
+      const built = lists.map((measurements, g) => {
+        if (spanning.length && g === 0) return null; // the deferred group: built by `later`
         const s = target();
-        objects.push(buildMeasurementGsps({ ...common, seriesInstanceUid: s, measurements, instanceNumber: instanceStart + objects.length, marker: { ...marker, supersedes: share[g] } }));
-        g += 1;
+        const object = buildMeasurementGsps({ ...common, seriesInstanceUid: s, measurements, instanceNumber: instanceStart + objects.length, marker: { ...marker, supersedes: share[g] } });
+        objects.push(object);
+        return object;
+      });
+      if (spanning.length) {
+        const s = target();
+        const slot = later.length;
+        later.push((stored) => {
+          const done = (g) => g === 0 || (built[g] && stored.has(built[g].sopInstanceUid));
+          const take = spanning.filter((x) => x.holders.every(done)).map((x) => x.sop);
+          const kept = spanning.map((x) => x.sop).filter((sop) => !take.includes(sop));
+          const object = buildMeasurementGsps({ ...common, seriesInstanceUid: s, measurements: lists[0], instanceNumber: instanceStart + objects.length + slot, marker: { ...marker, supersedes: [...share[0], ...take] } });
+          return { object, kept };
+        });
       }
     } else if (supersedes.length) {
       // Nothing drawable is left on the series (none at all, or every one skipped: those are reported in `skipped` and stay
@@ -400,6 +420,6 @@ export function planMeasurementGsps({ facts, metadata, saveId, plan, by, user, n
       objects.push(buildMeasurementGsps({ ...common, seriesInstanceUid: s, measurements: [], emptyImages, instanceNumber: instanceStart + objects.length, marker: { ...marker, empty: true } }));
     }
   }
-  return { objects, skipped };
+  return { objects, skipped, later };
 }
 

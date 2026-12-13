@@ -1037,6 +1037,8 @@ test.describe("frame APIs in Chromium", () => {
     await expect.poll(() => page.evaluate(() => !viewportGrid.controllers[0].mprController.buildingVolume), { timeout: 60000 }).toBe(true);
     await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].mprController.gpuMode), { timeout: 30000 }).toBeTruthy();
     await expect.poll(() => lastDraw(page), { timeout: 30000 }).toBe("drawPlane");
+    // The plane drew: the stack frame hidden while it was built is gone, the plane and its labels show.
+    expect(await page.evaluate(() => viewportGrid.controllers[0].$root.hasClass("mpr-awaiting-plane"))).toBe(false);
     await expect.poll(async () => (await shotColours(page, firstPaneArea(page))).drawn, { timeout: 30000 }).toBeGreaterThan(1000);
     const ops = await page.evaluate(() => window.__dvOps);
     expect(ops).toContain("volumePlan");
@@ -1074,21 +1076,33 @@ test.describe("frame APIs in Chromium", () => {
       });
       expect(asked).toMatchObject({ ok: false, code: "VOLUME_UNSUPPORTED" });
       // What the user sees on asking for MPR: the volume build is refused (the GPU tier stays off, nothing keeps
-      // "building"), the local source has no server reformat to fall back to, and the pane keeps drawing the series'
-      // stored frames from their texture. The refusal is a console warning, never an error.
-      // Known gap (pre-existing, follow-up for the owner): after the refusal the pane stays in MPR mode, labelled
-      // "Coronal" while it draws the axial stored frame, and MPR is still offered, with no message to the user. This
-      // test pins the refusal and the drawing, not that label.
-      const warnings = [];
-      page.on("console", (msg) => {
-        if (msg.type() === "warning") warnings.push(msg.text());
+      // "building"), and the local source has no server reformat to fall back to. The pane goes back to the series'
+      // stack with the stack's own labels (never "Coronal" over an axial frame), the series is marked volume-unsupported
+      // (MPR no longer offered for it), and the status line says why. The refusal is a console warning, never an error.
+      const hud = () => page.evaluate(() => {
+        const $r = viewportGrid.controllers[0].$root;
+        const t = (sel) => $r.find(sel).first().text();
+        return {
+          subtitle: t(".hud-subtitle"),
+          orientation: [t(".hud-orientation-top"), t(".hud-orientation-right"), t(".hud-orientation-bottom"), t(".hud-orientation-left")],
+        };
       });
+      const before = await hud();
+      expect(before.subtitle).not.toMatch(/Axial|Coronal|Sagittal/);
       await page.evaluate(() => viewportGrid.controllers[0].setMprView("coronal"));
-      await expect.poll(() => warnings.some((w) => /GPU volume load failed/.test(w)), { timeout: 30000 }).toBe(true);
+      await expect.poll(() => page.evaluate(() => $("#status-text").text()), { timeout: 30000 }).toMatch(/^MPR is not available for this series: /);
+      expect(await page.evaluate(() => $("#status-text").text())).toMatch(new RegExp(message.source.replace(/^\^/, "")));
       expect(await page.evaluate(() => {
-        const mpr = viewportGrid.controllers[0].mprController;
-        return { building: mpr.buildingVolume, gpuMode: !!mpr.gpuMode, mprReformat: studySource.can("mprReformat") };
-      })).toEqual({ building: false, gpuMode: false, mprReformat: false });
+        const c = viewportGrid.controllers[0];
+        const mpr = c.mprController;
+        return { active: mpr.active, building: mpr.buildingVolume, gpuMode: !!mpr.gpuMode, mprReformat: studySource.can("mprReformat"), offered: c.isMprAvailable(), cube: !!(c.orientationCube && c.orientationCube.canvas.style.display === "block") };
+      })).toEqual({ active: false, building: false, gpuMode: false, mprReformat: false, offered: false, cube: false });
+      await expect.poll(hud, { timeout: 30000 }).toEqual(before);
+      expect(await page.evaluate(() => viewportGrid.controllers[0].$root.hasClass("mpr-awaiting-plane"))).toBe(false);
+      // Asked again (pane menu, toolbar, keyboard): not offered, nothing changes.
+      await page.evaluate(() => viewportGrid.controllers[0].setMprView("sagittal"));
+      expect(await page.evaluate(() => viewportGrid.controllers[0].mprController.active)).toBe(false);
+      expect(await hud()).toEqual(before);
       expect(await lastDraw(page)).toMatch(/^draw(Stack)?Frame$/);
       await expect.poll(async () => (await shotColours(page, firstPaneArea(page))).drawn, { timeout: 30000 }).toBeGreaterThan(1000);
       expect(consoleErrors.all, "console errors").toEqual([]);
@@ -1097,4 +1111,88 @@ test.describe("frame APIs in Chromium", () => {
       expectOnlySelf(requests);
     });
   }
+
+  // 3D on a refused volume: no 3D labels over the stack frame while it builds; refused, the pane is the stack again.
+  test("3D on a volume refused at plan time: hidden while it builds, then back to the stack with its own labels", async ({ page, context, consoleErrors }) => {
+    test.setTimeout(90000);
+    await page.addInitScript(() => {
+      window.DV_AUTOSTART = false;
+    });
+    const requests = await openLocal(page, context);
+    await startOn(page, "drift");
+    await expect(page.locator(".viewport-hud .hud-title").first()).toBeVisible({ timeout: 30000 });
+    const hud = () => page.evaluate(() => {
+      const $r = viewportGrid.controllers[0].$root;
+      const t = (sel) => $r.find(sel).first().text();
+      return [t(".hud-subtitle"), t(".hud-orientation-top"), t(".hud-orientation-right"), t(".hud-orientation-bottom"), t(".hud-orientation-left")];
+    });
+    const before = await hud();
+    // Watch the pane while the volume loads.
+    await page.evaluate(() => {
+      const c = viewportGrid.controllers[0];
+      const mpr = c.mprController;
+      const load = mpr._loadGpuVolume.bind(mpr);
+      window.__hiddenWhileLoading = null;
+      mpr._loadGpuVolume = (...args) => {
+        if (window.__hiddenWhileLoading === null) window.__hiddenWhileLoading = c.$root.hasClass("mpr-awaiting-plane");
+        return load(...args);
+      };
+    });
+    await page.evaluate(() => viewportGrid.controllers[0].setMprView("3d"));
+    await expect.poll(() => page.evaluate(() => $("#status-text").text()), { timeout: 30000 }).toMatch(/^3D is not available for this series: inconsistent slice geometry/);
+    expect(await page.evaluate(() => window.__hiddenWhileLoading)).toBe(true);
+    expect(await page.evaluate(() => {
+      const c = viewportGrid.controllers[0];
+      return { active: c.mprController.active, awaiting: c.$root.hasClass("mpr-awaiting-plane") };
+    })).toEqual({ active: false, awaiting: false });
+    await expect.poll(hud, { timeout: 30000 }).toEqual(before);
+    expect(consoleErrors.all, "console errors").toEqual([]);
+    await page.evaluate(() => window.__hostSession.close());
+    expectOnlySelf(requests);
+  });
+
+  // The series is chosen again while its MPR volume builds: the pane is not left hidden, and the old build's failure is
+  // not put on the status line.
+  test("a series switch while MPR builds: the pane is not left hidden and the old build reports nothing", async ({ page, context, consoleErrors }) => {
+    test.setTimeout(90000);
+    await page.addInitScript(() => {
+      window.DV_AUTOSTART = false;
+    });
+    const requests = await openLocal(page, context);
+    await startOn(page, "drift");
+    await expect(page.locator(".viewport-hud .hud-title").first()).toBeVisible({ timeout: 30000 });
+    await page.evaluate(() => {
+      const mpr = viewportGrid.controllers[0].mprController;
+      const load = mpr._loadGpuVolume.bind(mpr);
+      // The real build (not the cache look-up before it) is in flight until the test refuses it: the same pending load
+      // rejects with VOLUME_UNSUPPORTED after the switch, so the stale activation's refusal path runs.
+      mpr._loadGpuVolume = (...args) => (args[1] && args[1].cacheOnly ? load(...args) : new Promise((resolve, reject) => {
+        window.__releaseVolume = () => {
+          const error = new Error("the volume cannot be built");
+          error.code = "VOLUME_UNSUPPORTED";
+          reject(error);
+        };
+      }));
+      $("#status-text").text("");
+    });
+    await page.evaluate(() => { viewportGrid.controllers[0].setMprView("coronal"); });
+    await expect.poll(() => page.evaluate(() => typeof window.__releaseVolume), { timeout: 30000 }).toBe("function");
+    expect(await page.evaluate(() => viewportGrid.controllers[0].$root.hasClass("mpr-awaiting-plane"))).toBe(true);
+    await page.evaluate(() => {
+      const c = viewportGrid.controllers[0];
+      return c._selectSeriesIndex(c.seriesIndex);
+    });
+    expect(await page.evaluate(() => {
+      const c = viewportGrid.controllers[0];
+      return { active: c.mprController.active, building: c.mprController.buildingVolume, awaiting: c.$root.hasClass("mpr-awaiting-plane") };
+    })).toEqual({ active: false, building: false, awaiting: false });
+    // The old build now fails (the volume is refused): nothing about it on the status line.
+    await page.evaluate(() => window.__releaseVolume());
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => $("#status-text").text())).not.toMatch(/MPR/);
+    await expect.poll(async () => (await shotColours(page, firstPaneArea(page))).drawn, { timeout: 30000 }).toBeGreaterThan(1000);
+    expect(consoleErrors.all, "console errors").toEqual([]);
+    await page.evaluate(() => window.__hostSession.close());
+    expectOnlySelf(requests);
+  });
 });

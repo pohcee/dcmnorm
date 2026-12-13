@@ -17,7 +17,7 @@
 // de-duplicated; the study's metadata need not list them, as for the SR).
 import {
   SOP_CLASS, SERIES, EQUIPMENT_DEFAULT, el, empty, seq, codeSeq, baseDataset, privateRecords, privateMarker, daOf, tmOf, lo, st,
-  isUid, randomUid, seriesUidFor, nextInstanceNumber,
+  isUid, randomUid, seriesUidFor, nextInstanceNumber, studyTzOf,
 } from "./common.js";
 import { writePdf } from "./pdf-writer.js";
 import { paragraphs, valueOf } from "./sr.js";
@@ -36,10 +36,15 @@ function nameText(v) {
   const rest = p.slice(1).filter(Boolean).join(" ");
   return p[0] && rest ? `${p[0]}, ${rest}` : p[0] || rest;
 }
-// ISO -> "2026-12-12 10:00 UTC".
-function whenText(iso) {
+// ISO -> "2026-12-12 07:00 -0300": in the study's convention, as the object's DICOM dates (common.js daOf/tmOf): the
+// source's TimezoneOffsetFromUTC, named, when it has one, else local time with no offset named.
+function whenText(iso, facts) {
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? "" : `${d.toISOString().slice(0, 10)} ${d.toISOString().slice(11, 16)} UTC`;
+  if (Number.isNaN(d.getTime())) return "";
+  const da = daOf(d, facts);
+  const tm = tmOf(d, facts);
+  const tz = studyTzOf(facts);
+  return `${da.slice(0, 4)}-${da.slice(4, 6)}-${da.slice(6, 8)} ${tm.slice(0, 2)}:${tm.slice(2, 4)}${tz ? ` ${tz}` : ""}`;
 }
 
 const UNIT_TEXT = { mm: "mm", px: "px", deg: "°", mm2: "mm²", px2: "px²" };
@@ -113,7 +118,7 @@ export function renderReportPdf({ facts, report, measurements = [], by, savedAt,
   }
   if (!blocks.length) blocks.push({ p: "No findings were entered." });
   const who = str(by);
-  const at = whenText(savedAt);
+  const at = whenText(savedAt, facts);
   if (who || at) blocks.push({ p: `\nSaved${who ? ` by ${who}` : ""}${at ? ` on ${at}` : ""}. Not verified.` });
 
   const b = { ...DEFAULT_BRANDING, ...Object.fromEntries(Object.entries(isObj(branding) ? branding : {}).filter(([, x]) => str(x))) };
@@ -149,8 +154,8 @@ export function buildEncapsulatedPdf({ facts, metadata, pdf, title, by, user, su
   ds["00181016"] = el("LO", lo(EQUIPMENT_DEFAULT.manufacturer)); // SecondaryCaptureDeviceManufacturer
   ds["00181018"] = el("LO", lo(EQUIPMENT_DEFAULT.model)); // SecondaryCaptureDeviceManufacturerModelName
   // Encapsulated Document
-  ds["00080023"] = el("DA", daOf(when)); // ContentDate
-  ds["00080033"] = el("TM", tmOf(when));
+  ds["00080023"] = el("DA", daOf(when, facts)); // ContentDate
+  ds["00080033"] = el("TM", tmOf(when, facts));
   ds["0008002A"] = empty("DT"); // AcquisitionDateTime (2)
   ds["00280301"] = el("CS", "YES"); // BurnedInAnnotation: the PDF names the patient
   const name = st(title || REPORT_TITLE).replace(/[\r\n\t\f]+/g, " ").trim();

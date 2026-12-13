@@ -10,7 +10,7 @@
  *   ready() -> Promise       the draft restored and the first hydration started (tests wait for it)
  *   state() -> {dirty: {measurements: number, keyImages: boolean, report: boolean}, unsavable, saving,
  *               lastError: {kind, error} | null, downloadFallback, downloaded, status, statusSeq}
- *     statusSeq: counts the status lines set (a caller tells whether a call of its own set one).
+ *     statusSeq: counts the status lines set, over the page's life (a caller tells whether a call of its own set one).
  *     dirty.measurements: the savable-unsaved changes plus the records that can't be saved (the badge number).
  *     downloaded: objects were downloaded (a DownloadSink, or Download instead), so they are not in the study's folder:
  *     the draft is kept, flagged `downloaded: true`, and cleared once a later session finds them part of the study.
@@ -57,18 +57,25 @@
  *     by the display name (the report record's `by`, shown as "Saved ... by <name>").
  *     optional: hydrate(metadata, {first}) (the study's metadata is loaded or changed; first: the first load) and onUser(key,
  *     previous) (the user became known or changed).
- *     Key images have no per-item author: on a name change a key image list with unsaved changes is kept and saved under the new
- *     user (unlike measurements, which go read-only); an unchanged list is replaced by the new user's stored one.
+ *     On a name change the previous user's unsaved work (measurements, key image list, report) goes to their own draft
+ *     entry and leaves the session; the new user's stored work, and their own draft entry, come in.
  *     This file registers "measurements" and, when key images are active, "keyImages"; the Report tab registers reportPart.
  *
  * Drafts: DVHooks onMeasurementsChanged / onKeyImagesChanged and changed() debounce 500 ms into sink.saveDraft(studyUid,
- * {v: 1, user, parts: {name: part.draft()}}) with every part that has dirt (none: saveDraft(uid, null)); `user` is the key
- * of whoever's work it is. A DV_DRAFT_TOO_LARGE or DV_DRAFT_QUOTA rejection is put on the status line and in lastError
- * (kind "draft"); the work stays in memory. At init the draft (sink.loadDraft) goes to each part's restore, as its user's
- * work: when the identity names someone else (the name changed between sessions), that is a name change away from the
- * draft's user, except that nothing of theirs is taken over: their measurements (the draft's unsaved ones too) go
- * read-only, their key image list and report text are dropped (onUser(key, previous, {fromDraft: true})), and the status
- * line says so.
+ * {v: 2, users: {"<user key>": {parts: {name: part.draft()}, changedAt, downloaded?}}}): one draft per study with each
+ * user's work under their own key ("" for work made before any name was known), the current user's entry holding every
+ * part that has dirt (none: their entry is removed; no entry left: saveDraft(uid, null)). A DV_DRAFT_TOO_LARGE or
+ * DV_DRAFT_QUOTA rejection is put on the status line and in lastError (kind "draft"); the work stays in memory.
+ * Unsaved work is never copied across users and never overwritten. At init the "" entry (and a v1 draft {v: 1, user?,
+ * parts} without a user) is restored; once the user is known (at init, or named later) that work is theirs: it moves into
+ * their entry, the "" entry goes, and their own entry is merged in (measurements per record id: an unsaved edit beats a
+ * clean copy, two unsaved edits go by the record's own changedAt; key images: the union of the lists; the report: by the
+ * report part's own changedAt, set by every edit, the differing loser kept in the entry's previousReport). Another user's
+ * entry is never restored, never saved under this user's name and never dropped. A name change writes the previous
+ * user's entry and only once that write succeeded takes their work out of the session (their unsaved records are
+ * removed, their stored ones go read-only); if it can't be written their work stays on the page, read-only, and a name
+ * change from the Save menu is refused while their unsaved key images or report would be lost (a host's change, which
+ * can't be refused, holds them for that user instead: c.held, see heldOf). Then the new user's own entry is restored.
  *
  * What this session stored counts as stored even when the study's metadata doesn't list it (a host source without
  * addObjects): each part remembers its last save, so the part is clean afterwards and the next save supersedes it.
@@ -114,6 +121,9 @@
 
   const parts = new Map();
   let ctx = null;
+  // Status lines set, over the page's life: never reset by a close() and init() (a caller comparing it across a store
+  // that outlived its controller must not see it go back).
+  let statusCount = 0;
 
   const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
   const num = (v) => (v === true ? 1 : typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
@@ -139,7 +149,8 @@
   function setStatus(text) {
     if (!ctx) return;
     ctx.status = text;
-    ctx.statusSeq = (ctx.statusSeq || 0) + 1;
+    statusCount += 1;
+    ctx.statusSeq = statusCount;
     try {
       ctx.setStatus(text);
     } catch (error) {
@@ -199,7 +210,10 @@
   async function currentUserKey(c) {
     try {
       const who = c.identity && typeof c.identity.current === "function" ? await c.identity.current() : null;
-      return who && who.name ? String(who.id || who.name).toLowerCase() : "";
+      if (!who || !who.name) return "";
+      const key = String(who.id || who.name).toLowerCase();
+      c.names.set(key, String(who.name));
+      return key;
     } catch (error) {
       return "";
     }
@@ -207,37 +221,380 @@
 
   // The user is `key` from now on. When that is news, the read-only records hydrated as someone else's that are this
   // user's become editable (no change event, gsps kept), and their GSPS are known: before anything is planned.
-  // A different user than before (the name changed from the Save menu): the previous user's records go back to read-only
-  // first, so their work is never saved again under the new name.
-  // A user taken from a restored draft (its `user`, c.meFromDraft) and never confirmed by the identity: switching away from
-  // them is the draft's work meeting another user (the name changed between sessions). Their measurements go read-only
-  // as on any name change, and their key image list and report text are not taken over (onUser's {fromDraft}): nothing of
-  // theirs is saved under the new name. The status line says so.
-  function becomeUser(c, key) {
-    if (!key) return;
-    if (key === c.me) {
-      c.meFromDraft = false;
-      return;
-    }
+  // Unsaved work is never copied across users and never overwritten:
+  //   - work made before any name was known ("") is this user's: it moves into their entry, and an earlier entry of theirs
+  //     is merged into it (adoptEntry);
+  //   - a different user than before (the name changed from the Save menu): the previous user's work is written to their
+  //     own entry and, once that write succeeded, leaves the session (their unsaved records are removed, their saved ones go
+  //     read-only, the key image list and the report go back to the new user's stored ones); then the new user's own
+  //     entry is restored. When it can't be kept (no drafts, storage full or blocked), their measurements stay on the page,
+  //     read-only under their name; with unsaved key images or report text, `refuseUnkept` (the Save menu's Change...)
+  //     refuses the change instead.
+  // -> {refused?: true, brought?: {measurements, keyImages, report}} (what a merge brought into the session).
+  async function becomeUser(c, key, { refuseUnkept = false } = {}) {
+    if (!key || key === c.me) return {};
     const MS = measurementSave();
     const previous = c.me;
-    const fromDraft = !!(previous && c.meFromDraft);
-    c.meFromDraft = false;
-    // From a draft: its unsaved records (no owner yet) are the previous user's too.
-    if (c.me && MS && typeof MS.releaseOwn === "function") MS.releaseOwn(c.me, fromDraft ? c.draftRecordIds : undefined);
+    let unkept = null;
+    if (previous) {
+      const snap = draftSnapshot(c);
+      if (snap.entry && !c.restoring) {
+        if (!canDraft(c)) unkept = "this page keeps no drafts";
+        else {
+          // Written again while the user changed their work during the write (until it holds what is on the page).
+          // Still changing after the last round: not all of it is in the draft, so it is held on the page instead.
+          let written = snap;
+          unkept = "it kept changing while it was written";
+          for (let i = 0; i < 5; i += 1) {
+            if (!(await queueDraft(c, written, { quiet: true }))) {
+              unkept = draftReason(c.lastDraftError);
+              break;
+            }
+            if (ctx !== c || c.me !== previous) return {};
+            const now = draftSnapshot(c);
+            if (JSON.stringify(now.entry) === JSON.stringify(written.entry)) {
+              unkept = null;
+              break;
+            }
+            written = now;
+          }
+        }
+        if (ctx !== c || c.me !== previous) return {};
+      }
+      if (unkept !== null) {
+        const others = ["keyImages", "report"].filter((n) => parts.has(n) && dirtyOf(parts.get(n)).savable);
+        const prevName = nameOf(c, previous);
+        if (others.length && refuseUnkept) {
+          setStatus(`The name was not changed: ${prevName}'s unsaved ${partsText(others)} could not be kept as a draft (${unkept}); save them first`);
+          return { refused: true };
+        }
+        // Their key images and report stay in the fields, held for them: while someone else is the user they are not
+        // that user's unsaved work (never built, never in that user's draft).
+        for (const n of others) {
+          if (c.held.has(n)) continue;
+          // Their work as it is now (its base: their stored object), frozen: what their draft gets, and what their page
+          // shows when they are back. Edits to the held fields meanwhile (read-only in the UI) are never theirs.
+          let draft = null;
+          try {
+            draft = JSON.parse(JSON.stringify(parts.get(n).draft()));
+          } catch (error) {
+            draft = null;
+          }
+          if (draft) c.held.set(n, { key: previous, name: prevName, draft });
+        }
+        // Kept on the page instead: every record of theirs read-only under their name (never saved as the next user's).
+        const measured = parts.has("measurements") && dirtyOf(parts.get("measurements")).savable > 0;
+        if (MS && typeof MS.releaseOwn === "function") MS.releaseOwn(previous, MS.ownRecords().map((r) => r.id));
+        const said = [];
+        if (measured) said.push(`${prevName}'s unsaved measurements could not be kept as a draft (${unkept}): they stay on the page, read-only`);
+        if (others.length) {
+          said.push(`${prevName}'s unsaved ${partsText(others)} could not be kept as a draft (${unkept}): they stay on the page, held for ${prevName} and not saved as yours; ${keepText(prevName)}`);
+        }
+        if (said.length) setStatus(said.join("; "));
+      } else {
+        // Records never saved (no GSPS, no owner) leave the session; the rest (stored, or stored and edited since) go
+        // read-only under the previous user's name.
+        if (MS && typeof MS.ownRecords === "function" && typeof MS.applyRecords === "function") {
+          const kept = new Set(MS.ownRecords().filter((r) => r.gsps || r.owner).map((r) => r.id));
+          MS.applyRecords(MS.workspaceRecords().filter((w) => kept.has(w.id)));
+        }
+        if (MS && typeof MS.releaseOwn === "function") MS.releaseOwn(previous);
+      }
+      c.draft = null;
+      c.changedAt = 0;
+      c.previousReport = [];
+      c.downloaded = false;
+      c.downloadedHere = false;
+    }
     c.me = key;
     for (const p of parts.values()) {
       if (typeof p.onUser !== "function") continue;
       try {
-        p.onUser(key, previous, { fromDraft });
+        // A held part keeps its fields (its user's work): held from this change on, or held earlier for someone else, or
+        // its user back (the hold ends: theirs again).
+        const hold = c.held.get(p.name);
+        // Held for someone else: the fields stay as they are, never synced with this user's stored work (endHold does that).
+        if (hold && hold.key !== key) continue;
+        if (hold) c.held.delete(p.name);
+        // A part not held is clean (a dirty one was held above), so it always resets to the new user: what this session
+        // saved for the previous user is never the new user's base, nor superseded as theirs.
+        p.onUser(key, hold ? undefined : previous);
+        // Their held work back as it was when the hold began.
+        if (hold && hold.key === key) {
+          c.restoring = true;
+          try {
+            p.restore(JSON.parse(JSON.stringify(hold.draft)));
+          } finally {
+            c.restoring = false;
+          }
+        }
       } catch (error) {
         if (root.console) root.console.warn(`[save] the ${p.name} part could not take the new user:`, error);
       }
     }
-    if (fromDraft) c.draftDropped = true;
-    if (fromDraft) setStatus(`Unsaved work left here under the name "${previous}" is not saved as yours: its measurements are read-only`);
-    if (!MS || typeof MS.claimOwn !== "function") return;
-    for (const sop of MS.claimOwn(key)) c.knownSops.add(sop);
+    heldChanged(c);
+    if (MS && typeof MS.claimOwn === "function") for (const sop of MS.claimOwn(key)) c.knownSops.add(sop);
+    // The user's own entry (from an earlier session, or written here before a name change): merged into the session's work.
+    if (!c.sink || typeof c.sink.loadDraft !== "function") return {};
+    await c.draftChain;
+    const entries = (await readDraftEntries(c)) || dict();
+    if (ctx !== c || c.me !== key) return {};
+    c.untouched.delete(key);
+    if (!entries[key]) {
+      // The work made before the name moves now (the "" entry goes), not only at the next change.
+      if (c.draftKey === "" && canDraft(c)) await writeDraft(c);
+      return {};
+    }
+    // Written back at once when there is something to merge or move ("" goes); else it stays as stored until a change.
+    const write = !!draftSnapshot(c).entry || c.draftKey === "";
+    const brought = adoptEntry(c, entries[key], key);
+    if (write && canDraft(c)) await writeDraft(c);
+    if (ctx !== c) return {};
+    const said = broughtText(brought);
+    if (said) setStatus(`Your earlier unsaved work was brought in: ${said}`);
+    if (brought.reportKept) setStatus("An earlier unsaved report version was kept in your draft; the newer one is on the page");
+    return { brought: said ? brought : null };
+  }
+
+  const nameOf = (c, key) => (c.names.get(key) || key);
+  const partsText = (names) => (names.length > 1 ? "key images and report" : names[0] === "report" ? "report" : "key images");
+
+  // The hold on a part's fields when it is another user's (see becomeUser): {key, name, draft} or null. A hold ends when
+  // its user is back, with Discard held work, or once its frozen draft is written into its user's draft entry.
+  function heldOf(p) {
+    const c = ctx;
+    const hold = c && c.held && c.held.get(p.name);
+    if (!hold) return null;
+    if (hold.key === c.me) {
+      c.held.delete(p.name);
+      return null;
+    }
+    return hold;
+  }
+
+  // The status line for held work among `list` (parts), or "".
+  function heldText(list) {
+    const byUser = new Map();
+    for (const p of list) {
+      const hold = heldOf(p);
+      if (hold) byUser.set(hold.name, [...(byUser.get(hold.name) || []), p.name]);
+    }
+    return [...byUser].map(([who, names]) => `${who}'s unsaved ${partsText(names)} are held on the page, not saved as yours; ${keepText(who)}`).join("; ");
+  }
+
+  const keepText = (who) => `to keep them, switch back to ${who} and save; to drop them, use Discard held work`;
+
+  // The held parts with work, by part name -> the display name of whose it is (state().held).
+  function heldNow() {
+    const out = {};
+    for (const p of parts.values()) {
+      const hold = heldOf(p);
+      if (hold) out[p.name] = hold.name;
+    }
+    return out;
+  }
+
+  // Each part is told its hold (onHeld(hold | null): the Report tab's and key image panel's notice); the Save button redraws.
+  function heldChanged(c) {
+    if (!c || ctx !== c) return;
+    for (const p of parts.values()) {
+      if (typeof p.onHeld !== "function") continue;
+      const hold = heldOf(p);
+      try {
+        p.onHeld(hold || null);
+      } catch (error) {
+        if (root.console) root.console.warn(`[save] the ${p.name} part could not show its hold:`, error);
+      }
+    }
+    notify();
+  }
+
+  // A hold ended (discarded, or written into its owner's draft): the part shows the current user's own work again, their
+  // stored one and their own draft of it.
+  function endHold(c, p, hold) {
+    c.held.delete(p.name);
+    try {
+      if (typeof p.onUser === "function") p.onUser(c.me, hold.key);
+    } catch (error) {
+      if (root.console) root.console.warn(`[save] the ${p.name} part could not end its hold:`, error);
+    }
+    if (c.draft && c.draft.parts && c.draft.parts[p.name] != null) {
+      c.restoring = true;
+      try {
+        restorePart(p);
+      } finally {
+        c.restoring = false;
+      }
+    }
+  }
+
+  // "Ana's unsaved report was" / "key images and report were".
+  const heldSaid = (who, names) => `${who}'s unsaved ${partsText(names)} ${names.length > 1 || names[0] === "keyImages" ? "were" : "was"}`;
+
+  // Discard held work (the Report tab's and key image panel's notice; the UI confirms first): the parts named (all when
+  // none are) drop the other user's held work and show the current user's own again. -> whether anything was discarded.
+  function discardHeld(names) {
+    const c = ctx;
+    if (!c) return false;
+    const byUser = new Map();
+    for (const p of [...parts.values()]) {
+      if (Array.isArray(names) && !names.includes(p.name)) continue;
+      const hold = heldOf(p);
+      if (!hold) continue;
+      endHold(c, p, hold);
+      byUser.set(hold.name, [...(byUser.get(hold.name) || []), p.name]);
+    }
+    if (!byUser.size) return false;
+    setStatus([...byUser].map(([who, n]) => `${heldSaid(who, n.sort())} discarded`).join("; "));
+    heldChanged(c);
+    return true;
+  }
+
+  // "2 measurements, 1 key image, the report" for what a merge brought into the session, or "".
+  function broughtText(b) {
+    const out = [];
+    if (b.measurements) out.push(plural(b.measurements, "measurement"));
+    if (b.keyImages) out.push(plural(b.keyImages, "key image"));
+    if (b.report) out.push("the report");
+    return out.join(", ");
+  }
+
+  // ---- merging drafts ----
+
+  const entryTime = (e) => (isObj(e) && Number.isFinite(e.changedAt) ? e.changedAt : 0);
+  const kiKey = (r) => {
+    const api = keyImagesApi();
+    return api && typeof api.refKey === "function" ? api.refKey(r) : JSON.stringify([r && r.sop, r && r.frame]);
+  };
+
+  const timeOf = (side, id) => (isObj(side.changedAt) && Number.isFinite(side.changedAt[id]) ? side.changedAt[id] : 0);
+  const partTime = (part) => (isObj(part) && Number.isFinite(part.changedAt) ? part.changedAt : 0);
+  const reportSig = (r) => JSON.stringify([String(r.findings || ""), String(r.impression || ""), r.chosen ? r.measurementIds || [] : null]);
+
+  // The measurements of two entries merged, record by record (`a` the session's, `b` the stored entry's): an unsaved edit
+  // beats a clean copy (stored, unedited: in its side's gsps); between two unsaved edits the record changed last wins
+  // (its own changedAt); a tie, the session's. -> {part, fromB: ids whose copy came from `b`}
+  function mergeMeasurements(a, b) {
+    const clean = (side, id) => !!(isObj(side.gsps) && side.gsps[id]);
+    const listOf = (side) => new Map((Array.isArray(side.records) ? side.records : []).filter(isObj).map((r) => [String(r.id), r]));
+    const ra = listOf(a);
+    const rb = listOf(b);
+    const records = [];
+    const gsps = {};
+    const changedAt = {};
+    const fromB = [];
+    for (const id of new Set([...ra.keys(), ...rb.keys()])) {
+      let useB;
+      if (!ra.has(id)) useB = true;
+      else if (!rb.has(id)) useB = false;
+      else if (clean(a, id) !== clean(b, id)) useB = clean(a, id);
+      else useB = !clean(a, id) && timeOf(b, id) > timeOf(a, id);
+      const side = useB ? b : a;
+      records.push((useB ? rb : ra).get(id));
+      if (clean(side, id)) gsps[id] = side.gsps[id];
+      if (timeOf(side, id)) changedAt[id] = timeOf(side, id);
+      if (useB) fromB.push(id);
+    }
+    const carry = {};
+    const carryIds = {};
+    for (const side of [b, a]) {
+      if (isObj(side.carry)) {
+        for (const [series, sops] of Object.entries(side.carry)) if (Array.isArray(sops)) carry[series] = [...new Set([...(carry[series] || []), ...sops])];
+      }
+      if (isObj(side.carryIds)) {
+        for (const [sop, ids] of Object.entries(side.carryIds)) if (Array.isArray(ids)) carryIds[sop] = [...new Set([...(carryIds[sop] || []), ...ids.map(String)])];
+      }
+    }
+    const knownSops = [...new Set([...(b.knownSops || []), ...(a.knownSops || [])])];
+    return { part: { records, gsps, knownSops, changedAt, ...(Object.keys(carry).length ? { carry } : {}), ...(Object.keys(carryIds).length ? { carryIds } : {}) }, fromB };
+  }
+
+  // Two entries merged (`a` the session's or the newer write, `b` the stored entry): measurements record by record, key
+  // images the union of the lists (the newer entry's title), the report the one edited last, the other kept in
+  // `previousReport` when the two texts differ (never dropped). -> entry with `_merge` {fromB, keyImages, report, reportKept}
+  function mergeEntries(a, b) {
+    const pa = (a && a.parts) || {};
+    const pb = (b && b.parts) || {};
+    const bNewer = entryTime(b) > entryTime(a);
+    const out = {};
+    const info = { fromB: [], keyImages: 0, report: false, reportKept: false };
+    const previousReport = [...(Array.isArray(a.previousReport) ? a.previousReport : []), ...(Array.isArray(b.previousReport) ? b.previousReport : [])];
+    for (const name of new Set([...Object.keys(pa), ...Object.keys(pb)])) {
+      const x = pa[name];
+      const y = pb[name];
+      if (!isObj(y)) out[name] = x;
+      else if (!isObj(x)) {
+        out[name] = y;
+        if (name === "report") info.report = true;
+        if (name === "keyImages") info.keyImages = Array.isArray(y.items) ? y.items.length : 0;
+        if (name === "measurements") info.fromB = (Array.isArray(y.records) ? y.records : []).filter(isObj).map((r) => String(r.id));
+      } else if (name === "measurements") {
+        const m = mergeMeasurements(x, y);
+        out[name] = m.part;
+        info.fromB = m.fromB;
+      } else if (name === "keyImages") {
+        const items = [];
+        const seen = new Set();
+        for (const r of [...(Array.isArray(x.items) ? x.items : []), ...(Array.isArray(y.items) ? y.items : [])]) {
+          const k = kiKey(r);
+          if (seen.has(k)) continue;
+          seen.add(k);
+          items.push(r);
+        }
+        info.keyImages = items.length - new Set((Array.isArray(x.items) ? x.items : []).map(kiKey)).size;
+        const [newer, older] = bNewer ? [y, x] : [x, y];
+        out[name] = { items, title: newer.title || older.title, base: newer.base || older.base || null };
+      } else if (name === "report") {
+        const useB = partTime(y) > partTime(x);
+        out[name] = useB ? y : x;
+        if (useB) info.report = true;
+        if (reportSig(x) !== reportSig(y)) {
+          const other = useB ? x : y;
+          previousReport.push({ findings: String(other.findings || ""), impression: String(other.impression || ""), changedAt: partTime(other) });
+          info.reportKept = true;
+        }
+      } else {
+        out[name] = bNewer ? y : x;
+      }
+    }
+    return {
+      parts: out,
+      changedAt: Math.max(entryTime(a), entryTime(b)),
+      ...(previousReport.length ? { previousReport } : {}),
+      ...(a.downloaded || b.downloaded ? { downloaded: true } : {}),
+      _merge: info,
+    };
+  }
+
+  // A stored entry of the user merged into the session's work: the parts it has are restored as merged.
+  // -> {measurements, keyImages, report, reportKept}: what it brought in.
+  function adoptEntry(c, stored, key) {
+    // The session's side: its parts with dirt, and every record of its own (a stored one too: the restore keeps only the
+    // records it lists).
+    const live = draftSnapshot(c).entry || { parts: {}, changedAt: c.changedAt || 0 };
+    const mp = parts.get("measurements");
+    if (mp && live.parts.measurements === undefined) live.parts.measurements = mp.draft();
+    const merged = mergeEntries(live, stored);
+    const info = merged._merge;
+    delete merged._merge;
+    const MS = measurementSave();
+    // The records whose stored copy won and that the session has too: the session's copy goes first, so the restore
+    // brings the stored one.
+    const liveIds = new Set(((live.parts.measurements && live.parts.measurements.records) || []).filter(isObj).map((r) => String(r.id)));
+    const replace = new Set(info.fromB.filter((id) => liveIds.has(id)));
+    if (MS && replace.size) MS.applyRecords(MS.workspaceRecords().filter((w) => !replace.has(String(w.id))));
+    c.draft = { ...merged, user: key };
+    c.changedAt = merged.changedAt;
+    c.downloaded = !!merged.downloaded;
+    c.previousReport = Array.isArray(merged.previousReport) ? merged.previousReport : [];
+    c.restoring = true;
+    try {
+      for (const p of parts.values()) if (stored.parts && stored.parts[p.name] !== undefined && !heldOf(p)) restorePart(p);
+    } finally {
+      c.restoring = false;
+    }
+    notify();
+    return { measurements: info.fromB.length, keyImages: info.keyImages, report: info.report, reportKept: info.reportKept };
   }
 
   function objectsReady(c) {
@@ -284,13 +641,19 @@
 
   // ---- parts ----
 
-  function dirtyOf(p) {
+  function rawDirty(p) {
     try {
       const d = p.dirty() || {};
       return { savable: num(d.savable), unsavable: num(d.unsavable) };
     } catch (error) {
       return { savable: 0, unsavable: 0 };
     }
+  }
+
+  // A part's unsaved work of the current user: a part held for another user has none (see heldOf).
+  function dirtyOf(p) {
+    if (heldOf(p)) return { savable: 0, unsavable: 0 }; // ends only with its user back, Discard held work or their draft
+    return rawDirty(p);
   }
 
   function skippedOf(p) {
@@ -306,12 +669,29 @@
   const recordSig = (r) => JSON.stringify([r.type, r.points, r.text, r.sopUid, r.seriesUid, r.frameIndex, r.cal, r.space]);
 
   function measurementPart() {
+    // Each own record's last change (ms), for the record-by-record draft merge: found by comparing its signature with the
+    // last one seen (a stored record first seen is not a change; a new one is).
+    const recSigs = new Map();
+    const recTimes = new Map();
+    const stampRecords = (MS) => {
+      const now = Date.now();
+      for (const r of MS.ownRecords()) {
+        const id = String(r.id);
+        const sig = recordSig(r);
+        if (recSigs.get(id) === sig) continue;
+        if (recSigs.has(id) || !r.gsps) recTimes.set(id, now);
+        recSigs.set(id, sig);
+      }
+    };
     // What this session stored, per user and image series: {savedAt, latest: [{sop, set, records}]} (latestOwn's shape; []
     // after a tombstone). It counts as stored whether or not the study's metadata lists it (a host source without
     // addObjects never does), until the metadata shows a newer save of that series: so a save is clean afterwards, and the
     // next one supersedes it.
     const session = new Map(); // user -> Map(image series -> save)
     const carry = new Map(); // user -> Map(image series -> [old SOPs a failed group object left current])
+    // The record ids each carried old object holds (old SOP -> ids): a carried object whose records span groups stays
+    // spanning on the next save (superseded only once every group holding them is stored), not given to one group.
+    const carryIds = new Map(); // user -> Map(old SOP -> [record ids])
     function withSession(fromStudy, user) {
       const mine = session.get(user);
       if (!mine || !mine.size) return fromStudy;
@@ -331,7 +711,8 @@
       const metadataFor = (sop) => index.get(sop) || null;
       const latest = user ? withSession(metadata ? O.latestOwn(metadata, user, "gsps:") : [], user) : [];
       // Old objects a partly failed save did not replace (their group's object failed): superseded by the next save.
-      const carried = [...((carry.get(user) || new Map()).entries())].flatMap(([series, sops]) => sops.map((sop) => ({ sop, series, ids: [], images: [] })));
+      const idsOf = carryIds.get(user) || new Map();
+      const carried = [...((carry.get(user) || new Map()).entries())].flatMap(([series, sops]) => sops.map((sop) => ({ sop, series, ids: idsOf.get(sop) || [], images: [] })));
       const storedOwn = [...MS.storedOwnFrom(latest, { metadataFor }), ...carried];
       // A record of the user's own stored GSPS that is still read-only in the store (hydrated before the user was known)
       // is the user's: it counts as present, so it is never dropped from a supersede nor taken for a delete.
@@ -362,13 +743,27 @@
         const p = planNow(c.metadata, c.user);
         const built = objectsApi().planMeasurementGsps({ facts: c.facts, metadata: c.metadata, saveId: c.saveId, plan: p.plan, by: c.by, user: c.user, now: c.now });
         const sigs = new Map(MS.ownRecords().map((r) => [String(r.id), recordSig(r)]));
-        const made = built.objects.map((o) => {
+        const madeOf = (o) => {
           const marker = markerJson(o) || {};
           return { sop: o.sopInstanceUid, series: o.imageSeriesUid, ids: recordIds(o), records: recordsJson(o), empty: !!marker.empty, supersedes: Array.isArray(marker.supersedes) ? marker.supersedes : [] };
+        };
+        const made = built.objects.map(madeOf);
+        // Old objects a deferred group left current (their records' other groups were not all stored): carried.
+        const keptBySeries = new Map();
+        const later = Array.isArray(built.later) ? built.later : [];
+        const deferred = (stored) => later.map((fn) => {
+          const { object, kept } = fn(stored);
+          made.push(madeOf(object));
+          if (kept.length) keptBySeries.set(object.imageSeriesUid, kept);
+          return object;
         });
         return {
           objects: built.objects,
           skipped: [...p.unsavable, ...built.skipped],
+          // A series' group whose marker supersedes an old object spanning several groups: built once the others were
+          // stored (gsps.js planMeasurementGsps `later`), and stored in a second call; for a sink that stores all or
+          // nothing (a download), built once the others were encoded, and stored in the same call.
+          more: later.length ? deferred : undefined,
           onStored(result) {
             const stored = new Set(result.stored);
             const seriesStored = new Set(made.filter((m) => stored.has(m.sop)).map((m) => m.series));
@@ -390,13 +785,18 @@
             // This session's newest save of each series it stored into, and the old objects a failed group left current.
             if (!session.has(c.user)) session.set(c.user, new Map());
             if (!carry.has(c.user)) carry.set(c.user, new Map());
+            if (!carryIds.has(c.user)) carryIds.set(c.user, new Map());
             const mine = session.get(c.user);
             const left = carry.get(c.user);
+            const leftIds = carryIds.get(c.user);
             for (const series of seriesStored) {
               const latest = made.filter((m) => m.series === series && stored.has(m.sop) && !m.empty).map((m) => ({ sop: m.sop, set: `gsps:${series}`, records: m.records }));
               mine.set(series, { savedAt: c.now.toISOString(), latest });
               const replaced = new Set(made.filter((m) => m.series === series && stored.has(m.sop)).flatMap((m) => m.supersedes));
-              const current = made.filter((m) => m.series === series && !stored.has(m.sop)).flatMap((m) => m.supersedes).filter((sop) => !replaced.has(sop));
+              const current = [...made.filter((m) => m.series === series && !stored.has(m.sop)).flatMap((m) => m.supersedes), ...(keptBySeries.get(series) || [])].filter((sop) => !replaced.has(sop));
+              const idsBySop = (p.plan[series] && p.plan[series].supersedesIds) || {};
+              for (const sop of replaced) leftIds.delete(sop);
+              for (const sop of current) if (Array.isArray(idsBySop[sop]) && idsBySop[sop].length) leftIds.set(sop, idsBySop[sop].map(String));
               if (current.length) left.set(series, [...new Set(current)]);
               else left.delete(series);
             }
@@ -405,18 +805,31 @@
       },
       draft() {
         const MS = measurementSave();
+        stampRecords(MS);
         const gsps = {};
-        for (const r of MS.ownRecords()) if (r.gsps) gsps[r.id] = r.gsps;
+        const changedAt = {};
+        for (const r of MS.ownRecords()) {
+          if (r.gsps) gsps[r.id] = r.gsps;
+          if (recTimes.has(String(r.id))) changedAt[r.id] = recTimes.get(String(r.id));
+        }
         const known = new Set(ctx.knownSops);
         for (const sop of Object.values(gsps)) known.add(sop);
         const left = carry.get(ctx.me);
-        return { records: MS.workspaceRecords(), gsps, knownSops: [...known], ...(left && left.size ? { carry: Object.fromEntries(left) } : {}) };
+        const leftIds = carryIds.get(ctx.me);
+        return {
+          records: MS.workspaceRecords(), gsps, knownSops: [...known], changedAt,
+          ...(left && left.size ? { carry: Object.fromEntries(left) } : {}),
+          ...(left && left.size && leftIds && leftIds.size ? { carryIds: Object.fromEntries(leftIds) } : {}),
+        };
       },
       restore(d) {
         if (!isObj(d)) return;
         const MS = measurementSave();
         MS.applyRecords(Array.isArray(d.records) ? d.records : []);
         if (isObj(d.gsps)) MS.applyStored(d.gsps);
+        // Each record's own change time, as the draft has it; what is restored now is not a change.
+        if (isObj(d.changedAt)) for (const [id, t] of Object.entries(d.changedAt)) if (Number.isFinite(t)) recTimes.set(String(id), t);
+        for (const r of MS.ownRecords()) recSigs.set(String(r.id), recordSig(r));
         for (const sop of Array.isArray(d.knownSops) ? d.knownSops : []) if (typeof sop === "string") ctx.knownSops.add(sop);
         // The draft's user's old objects still to supersede.
         const owner = String((ctx.draft && ctx.draft.user) || ctx.me || "").toLowerCase();
@@ -424,6 +837,9 @@
           const left = new Map();
           for (const [series, sops] of Object.entries(d.carry)) if (Array.isArray(sops)) left.set(series, sops.filter((x) => typeof x === "string"));
           carry.set(owner, left);
+          const ids = new Map();
+          if (isObj(d.carryIds)) for (const [sop, list] of Object.entries(d.carryIds)) if (Array.isArray(list)) ids.set(sop, list.map(String));
+          carryIds.set(owner, ids);
         }
       },
     };
@@ -587,39 +1003,28 @@
         sync(metadata, ctx.me);
         if (!KI.title()) KI.setTitle({ value: DEFAULT_KOS_TITLE });
       },
+      // Held for another user (see becomeUser): the panel says whose they are and offers Discard held work.
+      onHeld(hold) {
+        const KI = keyImagesApi();
+        if (KI && typeof KI.setHeld === "function") KI.setHeld(hold ? { name: hold.name, discard: () => discardHeld(["keyImages"]) } : null);
+      },
       // The user became known (or changed). Their own stored key images join the list, never another user's.
-      onUser(key, previous, opts) {
+      onUser(key, previous) {
         const KI = keyImagesApi();
         const metadata = currentMetadata();
-        if (previous && opts && opts.fromDraft) {
-          // Another user's draft: their list is not taken over; the new user's stored one comes in (now or at hydrate()).
+        if (previous) {
+          // The previous user's list (kept in their own draft entry) leaves: the new user's stored one comes in.
           stored = null;
           knownSop = null;
           priorBase = null;
-          draftPending = false;
           KI.setItems([]);
           KI.setStored({});
-          KI.setTitle({ value: DEFAULT_KOS_TITLE });
-          if (metadata) sync(metadata, key);
-          return;
-        }
-        if (!metadata) return; // hydrate() reads them once the study is loaded
-        if (previous) {
-          // The previous user's list: replaced when unchanged, else kept (and saved under the new user).
-          const clean = !isDirty(metadata, previous);
-          stored = null;
-          knownSop = null;
-          priorBase = null;
-          if (clean) {
-            KI.setItems([]);
-            KI.setStored({});
-          } else {
-            KI.setStored({});
-          }
           draftPending = false;
+          if (!metadata) return;
           sync(metadata, key);
           return;
         }
+        if (!metadata) return; // hydrate() reads them once the study is loaded
         sync(metadata, key);
         if (!KI.title()) KI.setTitle({ value: DEFAULT_KOS_TITLE });
       },
@@ -655,6 +1060,17 @@
     let knownSop = null; // the newest own report the fields were last in step with
     let priorBase = null;
     let draftPending = false;
+    let editedAt = 0; // when the text, the ticks or the PDF choice last changed (ms), for the draft merge
+    let lastSig = reportSig({});
+    const pdfOf = () => typeof view.wantsPdf === "function" && !!view.wantsPdf();
+    // The edit's signature: the report and the PDF choice.
+    const editSig = () => JSON.stringify([reportSig(fields()), pdfOf()]);
+    lastSig = JSON.stringify([lastSig, false]);
+    const noteEdit = () => {
+      const sig = editSig();
+      if (sig !== lastSig) editedAt = Date.now();
+      lastSig = sig;
+    };
     const str = (v) => (typeof v === "string" ? v : "");
     const recordOf = (r) => (isObj(r) && r.kind === "report"
       ? { findings: str(r.findings), impression: str(r.impression), measurementIds: (Array.isArray(r.measurementIds) ? r.measurementIds : []).map(String), savedAt: str(r.savedAt), by: str(r.by) }
@@ -820,7 +1236,9 @@
         };
       },
       draft() {
-        return { ...fields(), base: knownSop, pdf: typeof view.wantsPdf === "function" && !!view.wantsPdf() };
+        const f = fields();
+        noteEdit(); // a change the tab did not report through changed()
+        return { ...f, base: knownSop, pdf: pdfOf(), changedAt: editedAt };
       },
       restore(d) {
         if (!isObj(d)) return;
@@ -828,36 +1246,40 @@
         draftPending = true;
         if (typeof d.pdf === "boolean" && typeof view.setPdf === "function") view.setPdf(d.pdf);
         view.fill({ findings: str(d.findings), impression: str(d.impression), measurementIds: d.chosen && Array.isArray(d.measurementIds) ? d.measurementIds.map(String) : null });
+        editedAt = Number.isFinite(d.changedAt) ? d.changedAt : 0;
+        lastSig = editSig();
         refresh();
       },
       hydrate(metadata) {
         sync(metadata, ctx.me);
         refresh();
       },
-      // The user became known (or changed): their own stored report. Another user's report never fills the fields; an
-      // unchanged one of the previous user is replaced, one with changes is kept (and saved under the new user).
-      onUser(key, previous, opts) {
+      // Held for another user: the tab's state line says so (state().held) instead of this user's saved line.
+      // Held: the fields show the owner's frozen report, with the measurements she ticked (her default selection
+      // resolved when the hold began: her records are read-only now, so the default would be the next user's).
+      onHeld(hold) {
+        if (hold && hold.draft) {
+          const d = hold.draft;
+          view.fill({ findings: str(d.findings), impression: str(d.impression), measurementIds: Array.isArray(d.measurementIds) ? d.measurementIds.map(String) : [] });
+          lastSig = editSig(); // not an edit
+        }
+        refresh();
+      },
+      onChanged() {
+        noteEdit();
+      },
+      // The user became known (or changed): their own stored report. Another user's report never fills the fields; the
+      // previous user's (kept in their own draft entry) leaves.
+      onUser(key, previous) {
         const metadata = currentMetadata();
-        if (previous && opts && opts.fromDraft) {
-          // Another user's draft: their text is not taken over; the new user's stored report fills the fields.
+        if (previous) {
           stored = null;
           knownSop = null;
           priorBase = null;
           draftPending = false;
           view.fill(null);
-          if (metadata) sync(metadata, key);
-          refresh();
-          return;
         }
         if (!metadata) return; // hydrate() reads it once the study is loaded
-        if (previous) {
-          const clean = !differs(fields(), baseline(metadata, previous));
-          stored = null;
-          knownSop = null;
-          priorBase = null;
-          draftPending = false;
-          if (clean) view.fill(null);
-        }
         sync(metadata, key);
         refresh();
       },
@@ -870,8 +1292,8 @@
       if (typeof part[fn] !== "function") throw new TypeError(`save part ${part.name} needs ${fn}()`);
     }
     parts.set(part.name, part);
-    // A draft that was another user's (left for the name now given) is not restored into a part registered later.
-    if (ctx && ctx.draft && !ctx.draftDropped && !ctx.restored.has(part.name) && ctx.draft.parts[part.name] !== undefined) restorePart(part);
+    // The restored draft (the current user's own) reaches a part registered later too.
+    if (ctx && ctx.draft && !ctx.restored.has(part.name) && ctx.draft.parts[part.name] !== undefined) restorePart(part);
     return part;
   }
 
@@ -886,7 +1308,8 @@
 
   // ---- drafts ----
 
-  const canDraft = (c) => !!(c && c.sink && typeof c.sink.saveDraft === "function");
+  // Both: a draft written that can never be read back would take work off the page for good.
+  const canDraft = (c) => !!(c && c.sink && typeof c.sink.saveDraft === "function" && typeof c.sink.loadDraft === "function");
 
   function draftProblem(c, error, clearing) {
     const code = error && error.code;
@@ -905,17 +1328,61 @@
     else setStatus(`Unsaved work could not be kept as a draft (${msg(error)}); save it to the study`);
   }
 
-  // Writes the draft now: every part with dirt, or null when none has any.
-  async function writeDraft() {
-    const c = ctx;
-    if (!canDraft(c)) return;
-    if (c.draftTimer) {
-      cancel(c.draftTimer);
-      c.draftTimer = null;
+  // The draft is one per study with every user's work under their own key (the identity key; "" for work made before any
+  // name was known): {v: 2, users: {"<key>": {parts, downloaded?}}}. A session reads and writes only its current user's
+  // entry, so another user's unsaved work is never restored here, never saved under this user's name and never dropped.
+  // A v1 draft ({v: 1, user?, parts, downloaded?}, one per study) reads as its user's entry ("" without a user).
+  // A dictionary of user key -> entry without inherited keys: a user named "__proto__" is an entry like any other.
+  const dict = () => Object.create(null);
+
+  function draftEntries(raw) {
+    const out = dict();
+    if (!isObj(raw)) return out;
+    if (raw.v === 1 && isObj(raw.parts)) {
+      out[typeof raw.user === "string" ? raw.user.toLowerCase() : ""] = { parts: raw.parts, ...(raw.downloaded ? { downloaded: true } : {}) };
+    } else if (raw.v === 2 && isObj(raw.users)) {
+      for (const [key, e] of Object.entries(raw.users)) if (isObj(e) && isObj(e.parts)) out[key] = e;
+      // A v1 draft an older tab wrote for a user with an entry here (drafts.js `legacy`): merged into it, not dropped.
+      const old = raw.legacy;
+      if (isObj(old) && old.v === 1 && isObj(old.parts)) {
+        const key = typeof old.user === "string" ? old.user.toLowerCase() : "";
+        const e = { parts: old.parts, ...(old.downloaded ? { downloaded: true } : {}) };
+        if (out[key]) {
+          const merged = mergeEntries(out[key], e);
+          delete merged._merge;
+          out[key] = merged;
+        } else out[key] = e;
+      }
     }
+    return out;
+  }
+
+  // -> the stored entries, or null when the read failed (not an empty draft: nothing may be written over it then).
+  async function readDraftEntries(c) {
+    if (!c.sink || typeof c.sink.loadDraft !== "function") return dict();
+    try {
+      return draftEntries(await c.sink.loadDraft(c.studyUid));
+    } catch (error) {
+      c.lastDraftReadError = error;
+      return null;
+    }
+  }
+
+  // The current user's draft as it stands now: {key, entry} (entry null when no part has dirt and nothing was downloaded).
+  // entry.changedAt: when the work last changed (ms).
+  function draftSnapshot(c) {
     const out = {};
     let any = false;
     for (const p of parts.values()) {
+      if (heldOf(p)) {
+        // The fields are another user's: this user's own draft of the part (if any) is kept as it was.
+        const own = c.draft && c.draft.parts && c.draft.parts[p.name];
+        if (own != null) {
+          out[p.name] = own;
+          any = true;
+        }
+        continue;
+      }
       const d = dirtyOf(p);
       if (!d.savable && !d.unsavable && !c.downloaded) continue;
       try {
@@ -925,16 +1392,130 @@
         if (root.console) root.console.warn(`[save] the ${p.name} draft could not be made:`, error);
       }
     }
+    const kept = Array.isArray(c.previousReport) && c.previousReport.length ? { previousReport: c.previousReport } : {};
+    const entry = any || c.downloaded || kept.previousReport ? { parts: out, changedAt: c.changedAt || 0, ...kept, ...(c.downloaded ? { downloaded: true } : {}) } : null;
+    return { key: c.me || "", entry };
+  }
+
+  // The held parts' work as their owners' entries: owner key -> {name, entry, parts: [part]}.
+  function heldEntries(c) {
+    const out = new Map();
+    for (const p of parts.values()) {
+      const hold = heldOf(p);
+      if (!hold) continue;
+      const part = JSON.parse(JSON.stringify(hold.draft)); // as it was when the hold began
+      const h = out.get(hold.key) || { name: hold.name, hold, entry: { parts: {}, changedAt: Date.now() }, parts: [] };
+      h.entry.parts[p.name] = part;
+      h.parts.push(p);
+      out.set(hold.key, h);
+    }
+    return out;
+  }
+
+  // The held work is in its owners' drafts: the holds end, the fields show the current user's own work again.
+  function heldWritten(c, held) {
+    const said = [];
+    for (const h of held.values()) {
+      const names = [];
+      for (const p of h.parts) {
+        const hold = heldOf(p);
+        if (!hold || hold.key !== h.hold.key) continue;
+        endHold(c, p, hold);
+        names.push(p.name);
+      }
+      if (names.length) said.push(`${heldSaid(h.name, names.sort())} kept in ${h.name}'s draft; the page shows your own work again`);
+    }
+    if (said.length) setStatus(said.join("; "));
+    heldChanged(c);
+  }
+
+  // Writes one snapshot into the study's draft: the entry of its user only (read again first, so what another tab or user
+  // wrote is kept). Work made before the name was known ("") is the user's once they are known: that entry goes, whatever
+  // else is written. An entry of this user that this session has not read yet is never cleared or replaced: merged.
+  // -> true once written; false when the write failed (c.lastDraftError; `quiet`: no status line, the caller says it).
+  async function persistDraft(c, snap, { quiet = false } = {}) {
+    const entries = await readDraftEntries(c);
+    if (!entries) {
+      // The stored draft could not be read: writing would replace every other user's entry. The work stays in memory.
+      const error = Object.assign(new Error(`the stored draft could not be read (${msg(c.lastDraftReadError)})`), { code: "DV_DRAFT_READ" });
+      c.lastDraftError = error;
+      if (!quiet) draftProblem(c, error, !snap.entry);
+      return false;
+    }
+    if (c.entriesUnread) {
+      // The first read that works since the one at open failed. The current user's own entry is brought into the
+      // session once, as the open would have done, and replaced from then on (merging it into every write would bring
+      // back what they removed or saved since). The other entries were never read here: merged into, never replaced.
+      c.entriesUnread = false;
+      for (const k of Object.keys(entries)) if (k !== "" && k !== c.me) c.untouched.add(k);
+      if (c.me && entries[c.me] && !c.restoring) {
+        const brought = adoptEntry(c, entries[c.me], c.me);
+        const said = broughtText(brought);
+        if (said) setStatus(`Your earlier unsaved work was brought in: ${said}`);
+        if (snap.key === c.me) snap = draftSnapshot(c);
+      }
+    }
+    if (c.untouched.has(snap.key) && entries[snap.key]) {
+      if (snap.entry) entries[snap.key] = mergeEntries(snap.entry, entries[snap.key]);
+    } else if (snap.entry) entries[snap.key] = snap.entry;
+    else delete entries[snap.key];
+    if (c.draftKey === "" && snap.key !== "") delete entries[""];
+    // Work held for another user (their draft could not be written when the user changed) goes into their own entry now.
+    const held = heldEntries(c);
+    for (const [owner, h] of held) {
+      const merged = entries[owner] ? mergeEntries(h.entry, entries[owner]) : h.entry;
+      delete merged._merge;
+      entries[owner] = merged;
+    }
     try {
-      await c.sink.saveDraft(c.studyUid, any || c.downloaded ? { v: 1, ...(c.me ? { user: c.me } : {}), parts: out, ...(c.downloaded ? { downloaded: true } : {}) } : null);
+      await c.sink.saveDraft(c.studyUid, Object.keys(entries).length ? { v: 2, users: entries } : null);
+      // Only once written: a failed write leaves the unnamed entry to be moved (and removed) by the next one.
+      c.draftKey = snap.key;
       if (c.lastError && c.lastError.kind === "draft") c.lastError = null;
+      if (held.size && ctx === c) heldWritten(c, held);
+      return true;
     } catch (error) {
-      draftProblem(c, error, !any);
+      c.lastDraftError = error;
+      if (!quiet) draftProblem(c, error, !snap.entry);
+      return false;
     }
   }
 
-  function scheduleDraft() {
+  // Why a draft write failed, for a status line.
+  function draftReason(error) {
+    const code = error && error.code;
+    if (code === "DV_DRAFT_QUOTA") return "browser storage is full";
+    if (code === "DV_DRAFT_TOO_LARGE") return "it is too large";
+    if (code === "DV_DRAFTS_UNAVAILABLE") return /UID/.test(msg(error)) ? "this study's UID makes no draft key" : "browser storage is blocked";
+    if (code === "DV_DRAFT_READ") return "the stored draft could not be read";
+    return msg(error);
+  }
+
+  // Draft writes run one after another (each reads the stored draft before writing it).
+  // -> Promise<boolean>: whether this snapshot was written.
+  function queueDraft(c, snap, opts) {
+    c.draftChain = c.draftChain.then(() => persistDraft(c, snap, opts)).catch((error) => {
+      if (root.console) root.console.warn("[save] the draft could not be written:", error);
+      c.lastDraftError = error;
+      return false;
+    });
+    return c.draftChain;
+  }
+
+  // Writes the current user's draft now: every part with dirt, or none (their entry removed) when no part has any.
+  function writeDraft(c = ctx) {
+    if (!canDraft(c)) return Promise.resolve();
+    if (c.draftTimer) {
+      cancel(c.draftTimer);
+      c.draftTimer = null;
+    }
+    return queueDraft(c, draftSnapshot(c));
+  }
+
+  // `touched`: the user changed their work (not a sync with what is stored): the session's work is the newer from now.
+  function scheduleDraft(touched) {
     const c = ctx;
+    if (c && touched && !c.restoring) c.changedAt = Date.now();
     if (!canDraft(c) || c.restoring) return;
     if (c.draftTimer) cancel(c.draftTimer);
     c.draftTimer = later(() => {
@@ -961,10 +1542,11 @@
       // An identity that resolved late (a host's, or a name given since): claim before hydrating.
       const key = await currentUserKey(c);
       if (ctx !== c) return;
-      becomeUser(c, key);
+      await becomeUser(c, key);
+      if (ctx !== c) return;
     }
     for (const p of parts.values()) {
-      if (typeof p.hydrate !== "function") continue;
+      if (typeof p.hydrate !== "function" || heldOf(p)) continue; // a held part is synced when its hold ends
       try {
         p.hydrate(currentMetadata(), { first });
       } catch (error) {
@@ -1008,35 +1590,30 @@
   }
 
   async function start(c) {
-    let draft = null;
-    if (c.sink && typeof c.sink.loadDraft === "function") {
-      try {
-        draft = await c.sink.loadDraft(c.studyUid);
-      } catch (error) {
-        draft = null;
-      }
-    }
+    const read = await readDraftEntries(c);
+    // Unread at open: the first write that can read brings the user's own entry in (once) and merges into the others.
+    c.entriesUnread = !read;
+    const entries = read || dict();
     if (ctx !== c) return;
-    c.draft = isObj(draft) && draft.v === 1 && isObj(draft.parts) ? draft : null;
-    c.downloaded = !!(c.draft && c.draft.downloaded);
-    if (c.draft) {
+    const me = await currentUserKey(c);
+    if (ctx !== c) return;
+    // The work made before any name was known ("", and a v1 draft without a user) is restored; then the current user's
+    // own entry is merged into it (becomeUser). Every other user's entry stays as it is, unread.
+    c.untouched = new Set(Object.keys(entries).filter((k) => k !== ""));
+    c.draftKey = entries[""] ? "" : null;
+    if (entries[""]) {
+      c.draft = { ...entries[""], user: me };
+      c.changedAt = entryTime(entries[""]);
+      c.previousReport = Array.isArray(entries[""].previousReport) ? entries[""].previousReport : [];
+      c.downloaded = !!entries[""].downloaded;
       c.restoring = true;
       try {
         for (const p of parts.values()) if (c.draft.parts[p.name] !== undefined) restorePart(p);
-        // The draft is its writer's work: theirs until the identity says who is here now (a draft without `user`, from
-        // before drafts recorded it, is taken as the current user's).
-        const owner = typeof c.draft.user === "string" ? c.draft.user.toLowerCase() : "";
-        if (owner) {
-          const m = c.draft.parts.measurements;
-          c.draftRecordIds = isObj(m) && Array.isArray(m.records) ? m.records.filter(isObj).map((r) => String(r.id)) : [];
-          becomeUser(c, owner);
-          c.meFromDraft = true;
-        }
       } finally {
         c.restoring = false;
       }
     }
-    becomeUser(c, await currentUserKey(c));
+    await becomeUser(c, me);
     const metadata = await whenLoaded(c);
     if (ctx !== c || !metadata) return;
     c.started = true;
@@ -1112,10 +1689,11 @@
   }
 
   // sink.store, which never rejects; a sink that does anyway fails every object.
-  async function storeThrough(sink, objects, supersedes) {
+  // sameSave: a later call of the same save (the sink reuses the permission answer the first call had).
+  async function storeThrough(sink, objects, supersedes, extra) {
     let res;
     try {
-      res = await sink.store(objects, { supersedes });
+      res = await sink.store(objects, { supersedes, ...(extra || {}) });
     } catch (error) {
       res = { stored: [], failed: objects.map((o) => ({ sopInstanceUid: o.sopInstanceUid, error: msg(error) })) };
     }
@@ -1151,29 +1729,22 @@
 
   async function finishDraft(c) {
     if (ctx !== c || !canDraft(c)) return; // closed meanwhile: the closed study's draft stays
-    // Downloaded objects are not in the study's folder: the draft stays (flagged) until they are.
-    if (c.downloaded) return writeDraft();
-    let left = false;
-    for (const p of parts.values()) {
-      const d = dirtyOf(p);
-      if (d.savable || d.unsavable) left = true;
-    }
-    if (left) return writeDraft();
-    if (c.draftTimer) {
-      cancel(c.draftTimer);
-      c.draftTimer = null;
-    }
-    try {
-      await c.sink.saveDraft(c.studyUid, null);
-    } catch (error) {
-      draftProblem(c, error, true);
-    }
+    // What is left (downloaded objects are not in the study's folder: flagged until they are), or the user's entry cleared.
+    await writeDraft(c);
   }
 
   async function runSave(c, only) {
     const selected = [...parts.values()].filter((p) => !only || only.includes(p.name));
-    const toBuild = selected.filter((p) => dirtyOf(p).savable);
-    if (!toBuild.length) {
+    let toBuild = selected.filter((p) => dirtyOf(p).savable);
+    // Only another user's held work: refused (never stored as this user's).
+    const heldOnly = () => {
+      const held = heldText(selected);
+      if (!held) return null;
+      setStatus(`Not saved: ${held}`);
+      return emptyResult({ cancelled: true });
+    };
+    // Held work goes on to the identity: the user may be its owner again.
+    if (!toBuild.length && !heldText(selected)) {
       const result = emptyResult({ skipped: selected.flatMap((p) => (dirtyOf(p).unsavable ? skippedOf(p) : [])) });
       setStatus(describe(c, result, verbOf(c.sink)));
       await finishDraft(c);
@@ -1193,7 +1764,24 @@
       return emptyResult();
     }
     if (ctx !== c) return emptyResult();
-    becomeUser(c, who.key);
+    c.names.set(who.key, String(who.name));
+    const became = await becomeUser(c, who.key);
+    if (ctx !== c) return emptyResult();
+    // Naming oneself brought earlier unsaved work in (a merge): nothing is stored by this click, so none of it is stored
+    // unseen; the user checks it and saves again.
+    if (became.brought) {
+      setStatus(`Not saved yet: your earlier unsaved work was brought in (${broughtText(became.brought)}); check it and save again`);
+      return emptyResult({ cancelled: true });
+    }
+    // The user may have changed (the host's identity): what is theirs to save, again.
+    toBuild = selected.filter((p) => dirtyOf(p).savable);
+    if (!toBuild.length) {
+      const refused = heldOnly();
+      if (refused) return refused;
+      setStatus(describe(c, emptyResult(), verbOf(c.sink)));
+      await finishDraft(c);
+      return emptyResult();
+    }
 
     let metadata;
     try {
@@ -1207,12 +1795,19 @@
       setStatus(`Not saved: ${msg(error)}`);
       return emptyResult();
     }
+    // The user changed while this save waited (the host's identity, picked up by a metadata change): the fields are
+    // theirs now, so nothing is built under the name this save started with.
+    if (ctx !== c) return emptyResult();
+    if (c.me !== who.key) {
+      setStatus("Not saved: the user changed while saving; save again");
+      return emptyResult({ cancelled: true });
+    }
 
     const now = new Date();
     const build = { facts: factsOf(metadata), metadata, user: who.key, by: who.name, now, saveId: newSaveId(now) };
     const skipped = selected.filter((p) => !toBuild.includes(p) && dirtyOf(p).unsavable).flatMap(skippedOf);
     const handlers = [];
-    const encoded = [];
+    let encoded = [];
     const failed = [];
     let buildError = null;
     for (const p of toBuild) {
@@ -1227,11 +1822,59 @@
       const enc = encodeAll(b.objects);
       encoded.push(...enc.encoded);
       failed.push(...enc.failed);
-      handlers.push({ name: p.name, onStored: b.onStored, sops: (b.objects || []).map((o) => o.sopInstanceUid) });
+      handlers.push({ name: p.name, onStored: b.onStored, more: b.more, sops: (b.objects || []).map((o) => o.sopInstanceUid) });
     }
 
-    const supersedes = supersedesOf(encoded);
+    // A sink that stores all or nothing (a download) gets everything in one call: the deferred groups are built from what
+    // encoded (a group that failed to encode keeps the spanning old object current), before that one call.
+    const oneStore = c.sink.kind === "download";
+    if (oneStore) {
+      const ok = new Set(encoded.map((o) => o.sopInstanceUid));
+      for (const h of handlers) {
+        if (typeof h.more !== "function") continue;
+        let objs = [];
+        try {
+          objs = h.more(ok) || [];
+        } catch (error) {
+          buildError = buildError || { kind: h.name, error };
+          continue;
+        }
+        const enc = encodeAll(objs);
+        encoded.push(...enc.encoded);
+        failed.push(...enc.failed);
+        h.sops.push(...objs.map((o) => o.sopInstanceUid));
+      }
+    }
+    let supersedes = supersedesOf(encoded);
     const res = encoded.length ? await storeThrough(c.sink, encoded, supersedes) : { stored: [], failed: [] };
+    // A second call for what a part builds from the first one's result (handler.more: measurement-save's deferred groups),
+    // only when the first stored something: else there is nothing for it to wait on (a refused permission, a full disk)
+    // and its records stay unsaved, as the others.
+    const moreEncoded = [];
+    // Nothing stored: the deferred groups wait, built only if Download instead takes this save (see downloadInstead).
+    if (!res.stored.length && !oneStore) for (const h of handlers) if (typeof h.more === "function") h.morePending = true;
+    for (const h of res.stored.length && !oneStore ? handlers : []) {
+      if (typeof h.more !== "function") continue;
+      let objs = [];
+      try {
+        objs = h.more(new Set(res.stored)) || [];
+      } catch (error) {
+        buildError = buildError || { kind: h.name, error };
+        continue;
+      }
+      const enc = encodeAll(objs);
+      moreEncoded.push(...enc.encoded);
+      failed.push(...enc.failed);
+      h.sops.push(...objs.map((o) => o.sopInstanceUid));
+    }
+    if (moreEncoded.length && ctx === c) {
+      const moreSupersedes = supersedesOf(moreEncoded);
+      const res2 = await storeThrough(c.sink, moreEncoded, moreSupersedes, { sameSave: true });
+      res.stored.push(...res2.stored);
+      res.failed.push(...res2.failed);
+      encoded = [...encoded, ...moreEncoded]; // a new list: the sink may hold the first call's
+      supersedes = [...new Set([...supersedes, ...moreSupersedes])];
+    }
     failed.push(...res.failed);
     if (ctx !== c) return { stored: res.stored, failed, skipped }; // closed meanwhile: nothing more to tell
     if (res.stored.length && c.sink.kind === "download") c.downloaded = c.downloadedHere = true;
@@ -1384,7 +2027,8 @@
       throw error;
     }
     if (ctx !== c) return emptyResult();
-    becomeUser(c, who.key);
+    await becomeUser(c, who.key);
+    if (ctx !== c) return emptyResult();
     await objectsReady(c);
     const e = entry();
     if (e && e.loadPromise) await e.loadPromise;
@@ -1442,7 +2086,8 @@
       throw error;
     }
     if (ctx !== c) return false;
-    becomeUser(c, who.key);
+    await becomeUser(c, who.key);
+    if (ctx !== c) return false;
     await objectsReady(c);
     const e = entry();
     if (e && e.loadPromise) await e.loadPromise;
@@ -1472,7 +2117,30 @@
     const c = ctx;
     const Download = downloadSinkClass();
     if (!c || !c.lastFailed || !Download) return { stored: [], failed: [] };
-    const { objects, supersedes, handlers } = c.lastFailed;
+    let { objects, supersedes } = c.lastFailed;
+    const { handlers } = c.lastFailed;
+    // A download stores all it is given in one call: the deferred groups the refused save never built go in it too, built
+    // from what is downloaded (as a save to a download sink does).
+    const ok = new Set(objects.map((o) => o.sopInstanceUid));
+    const more = [];
+    for (const h of handlers) {
+      if (!h.morePending || typeof h.more !== "function") continue;
+      h.morePending = false;
+      let objs = [];
+      try {
+        objs = h.more(ok) || [];
+      } catch (error) {
+        if (root.console) root.console.warn(`[save] the ${h.name} deferred objects could not be built:`, error);
+        continue;
+      }
+      const enc = encodeAll(objs);
+      more.push(...enc.encoded);
+      h.sops.push(...objs.map((o) => o.sopInstanceUid));
+    }
+    if (more.length) {
+      objects = [...objects, ...more];
+      supersedes = [...new Set([...supersedes, ...supersedesOf(more)])];
+    }
     const sink = new Download({ doc: root.document });
     const res = await storeThrough(sink, objects, supersedes);
     if (ctx !== c) return res;
@@ -1520,7 +2188,19 @@
     if (ctx !== c) return null;
     await whenIdle(c); // a save started while the modal was open (the host API) stores the old user's records first
     if (ctx !== c) return null;
-    becomeUser(c, who.key);
+    const became = await becomeUser(c, who.key, { refuseUnkept: true });
+    if (ctx !== c) return null;
+    if (became.refused) {
+      // The previous name back (the modal already set the new one).
+      if (prefill) {
+        try {
+          await c.identity.set(prefill);
+        } catch (error) {
+          if (root.console) root.console.warn("[save] the previous name could not be put back:", error);
+        }
+      }
+      return null;
+    }
     scheduleDraft();
     notify();
     return who;
@@ -1572,7 +2252,14 @@
       if (ctx !== c) return;
       const st = state();
       const total = st.dirty.measurements + (st.dirty.keyImages ? 1 : 0) + (st.dirty.report ? 1 : 0);
-      if (badge) badge.textContent = total ? String(total) : "";
+      // Another user's held work is not this user's to save: told apart from the count ("held"), and in the title.
+      const heldBy = [...new Set(Object.values(st.held || {}))];
+      const heldNote = heldBy.length ? `; ${heldBy.join(", ")}'s unsaved work is held on the page, not yours` : "";
+      if (badge) {
+        badge.textContent = total ? String(total) : heldBy.length ? "held" : "";
+        badge.classList.toggle("dv-save-held", !!heldBy.length);
+        badge.title = heldBy.length ? `${heldBy.join(", ")}'s unsaved work is held on the page, not yours` : "";
+      }
       // aria-disabled, not disabled: a focused button keeps its focus through a save.
       button.setAttribute("aria-disabled", st.saving ? "true" : "false");
       button.classList.toggle("disabled", st.saving);
@@ -1586,7 +2273,7 @@
         const png = get("btn-save-image");
         image.style.display = !(png && png.style.display !== "none" && can("sc")) ? "none" : "";
       }
-      button.title = st.saving ? "Saving..." : total ? `Save ${plural(total, "change")} to the study` : "Save your work to the study";
+      button.title = (st.saving ? "Saving..." : total ? `Save ${plural(total, "change")} to the study` : "Save your work to the study") + heldNote;
       setHidden(downloadItem, !st.downloadFallback);
       if (note) {
         note.textContent = st.downloaded ? DOWNLOADED_NOTE : "";
@@ -1646,12 +2333,18 @@
       setStatus: typeof status === "function" ? status : defaultSetStatus,
       debounceMs: Number.isFinite(d.debounceMs) ? d.debounceMs : DEBOUNCE_MS,
       me: "",
-      meFromDraft: false,
-      draftRecordIds: [],
       regStored: new Map(), // "<user>\n<set>" -> the REG this session stored last
       knownSops: new Set(),
       restored: new Set(),
-      draft: null,
+      draft: null, // the restored draft entry: {user, parts, downloaded?}
+      changedAt: 0, // when the session's work last changed (ms; 0: as restored, or nothing yet)
+      previousReport: [], // earlier unsaved report versions a merge kept (the draft's previousReport)
+      lastDraftError: null,
+      names: new Map(), // user key -> display name, as the identity gave it
+      held: new Map(), // part name -> {key, name}: its fields hold that user's unkept work (becomeUser)
+      draftKey: null, // the draft entry this session restored or last wrote ("": before any name was known)
+      untouched: new Set(), // other draft entries at open, never restored here
+      draftChain: Promise.resolve(),
       draftTimer: null,
       restoring: false,
       started: false,
@@ -1668,7 +2361,7 @@
       downloadedHere: false,
       followOnly: null,
       status: "",
-      statusSeq: 0,
+      statusSeq: statusCount,
       offs: [],
       ui: null,
     };
@@ -1680,7 +2373,7 @@
     if (KI && typeof KI.isActive === "function" && KI.isActive() && typeof KI.fromMetadata === "function") register(keyImagesPart());
     const hooks = hooksApi();
     if (hooks && typeof hooks.add === "function") {
-      for (const name of ["onMeasurementsChanged", "onKeyImagesChanged"]) ctx.offs.push(hooks.add(name, () => { scheduleDraft(); notify(); }));
+      for (const name of ["onMeasurementsChanged", "onKeyImagesChanged"]) ctx.offs.push(hooks.add(name, () => { scheduleDraft(true); notify(); }));
     }
     const doc = d.doc || root.document;
     if (doc && typeof doc.addEventListener === "function") {
@@ -1723,7 +2416,9 @@
       downloadFallback: !!(c && c.downloadFallback),
       downloaded: !!(c && c.downloaded),
       status: c ? c.status : "",
-      statusSeq: c ? c.statusSeq || 0 : 0,
+      statusSeq: statusCount,
+      // Another user's unsaved work held on the page (not this user's, never saved as theirs): part name -> whose.
+      held: c ? heldNow() : {},
     };
   }
 
@@ -1759,10 +2454,20 @@
     register,
     part: (name) => parts.get(name) || null,
     changed: () => {
-      scheduleDraft();
+      // A part's own change, when it happens (the report's change time is the edit's, not the draft write's).
+      for (const p of parts.values()) {
+        if (typeof p.onChanged !== "function") continue;
+        try {
+          p.onChanged();
+        } catch (error) {
+          if (root.console) root.console.warn(`[save] the ${p.name} part could not note its change:`, error);
+        }
+      }
+      scheduleDraft(true);
       notify();
     },
     reportPart,
+    discardHeld,
     flushDraft: () => writeDraft(),
     close,
     isActive: () => !!ctx,

@@ -43,36 +43,43 @@ export class DirectorySink {
   /**
    * Asks for write permission now: call it synchronously in the click that saves (before any await), so the browser's
    * prompt counts it as the user's gesture. The answer is what the next store() uses (a refusal once; a grant for good).
-   * -> Promise<boolean>
+   * A refusal no store() used (the click's save stopped before storing, e.g. the name dialog was cancelled) is not handed
+   * to a later click: that click asks again. -> Promise<boolean>
    */
   requestWritePermission() {
     if (this._permission === true) return Promise.resolve(true);
-    if (!this._request || this._request.used) {
-      const req = { used: false, promise: null };
-      req.promise = this._ask().then((ok) => {
-        if (ok) this._permission = true;
-        return ok;
-      });
-      this._request = req;
-    }
+    const req = this._request;
+    if (!req || req.used || req.refused) this._newRequest();
     return this._request.promise;
   }
 
-  // store()'s permission: granted for good, else the answer of the request made for this save (the click's), else asked now.
-  async _granted() {
+  _newRequest() {
+    const req = { used: false, refused: false, promise: null };
+    req.promise = this._ask().then((ok) => {
+      if (ok) this._permission = true;
+      else req.refused = true;
+      return ok;
+    });
+    this._request = req;
+    return req;
+  }
+
+  // store()'s permission: granted for good, else the answer of the request made for this save (the click's, refused or
+  // not), else asked now. A later call of the same save (sameSave) has its first call's answer: never asked again.
+  async _granted(sameSave) {
     if (this._permission === true) return true;
-    this.requestWritePermission();
-    const req = this._request;
+    if (sameSave && this._request) return this._request.promise;
+    const req = !this._request || this._request.used ? this._newRequest() : this._request;
     req.used = true;
     return req.promise;
   }
 
   /** @returns {Promise<{stored: string[], failed: {sopInstanceUid: string, error: string}[]}>} never rejects. */
-  async store(objects, { signal } = {}) {
+  async store(objects, { signal, sameSave } = {}) {
     const stored = [];
     const failed = [];
     const list = Array.from(objects || []);
-    const granted = list.length ? await this._granted() : true;
+    const granted = list.length ? await this._granted(!!sameSave) : true;
     for (const obj of list) {
       const sop = obj && obj.sopInstanceUid;
       const fail = (error) => failed.push({ sopInstanceUid: sop, error });

@@ -1,10 +1,20 @@
-// Drafts in localStorage: unsaved annotation work, per study. Only a safe UID makes a key.
+// Drafts in localStorage: unsaved annotation work, per study. Only a UID of digits and dots makes a key.
 // Errors carry a `code`: DV_DRAFT_TOO_LARGE (over MAX_DRAFT_CHARS), DV_DRAFT_QUOTA (the browser's storage is full),
-// DV_DRAFTS_UNAVAILABLE (storage is blocked or missing). loadDraft never rejects: it gives null when it cannot read.
-import { safeUidSegment } from "./path.js";
+// DV_DRAFTS_UNAVAILABLE (storage is blocked or missing, or the study's UID makes no key). loadDraft never rejects: it gives
+// null when it cannot read.
 
-export const DRAFT_PREFIX = "dv-draft-v1:";
+// Per-user drafts ({v: 2, users}) have their own key, so an older viewer tab (which reads and writes only v1 drafts, and
+// clears its key after a save) never replaces or removes them. A v1 draft is still read: alone, as it is; next to a v2
+// one, folded in as its user's entry when that user has none, else handed along as `legacy` (the viewer merges it). A v2
+// write removes the v1 key (its work is in the v2 draft) when it still holds what the last read gave.
+export const DRAFT_PREFIX = "dv-draft-v2:";
+export const DRAFT_PREFIX_V1 = "dv-draft-v1:";
 export const MAX_DRAFT_CHARS = 2000000;
+
+// A draft's key is a localStorage key, not a path: the UID rule it has always had (digits and dots, 1-64 characters, not "."
+// or ".."), so a draft written under it stays readable. Path segments have the stricter rule (path.js safeUidSegment).
+const KEY_UID = /^[0-9.]{1,64}$/;
+const draftUid = (uid) => (typeof uid === "string" && KEY_UID.test(uid) && uid !== "." && uid !== ".." ? uid : null);
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const isQuota = (e) => !!e && (e.name === "QuotaExceededError" || e.name === "NS_ERROR_DOM_QUOTA_REACHED" || e.code === 22 || e.code === 1014);
@@ -21,11 +31,16 @@ function resolve(storage) {
 
 /** {saveDraft(studyUid, draft), loadDraft(studyUid)} over a Storage (default: localStorage, looked up on use). saveDraft(uid, null) removes. */
 export function localDrafts(storage) {
+  // The v1 draft each study's last loadDraft read (its raw text): a v2 write removes the v1 key only while it still holds
+  // that, so what an older tab wrote after the read is never removed unread.
+  const v1Read = new Map();
   return {
     async saveDraft(studyUid, draft) {
-      const uid = safeUidSegment(studyUid);
-      if (uid === null) return;
+      const uid = draftUid(studyUid);
+      // Not kept (never a silent no-op: a caller that hears "written" would let the work go).
+      if (uid === null) throw fail("DV_DRAFTS_UNAVAILABLE", "drafts are unavailable for this study (its UID can't make a key)");
       const key = DRAFT_PREFIX + uid;
+      const keyV1 = DRAFT_PREFIX_V1 + uid;
       const json = draft === null || draft === undefined ? null : JSON.stringify(draft);
       if (json !== null && json.length > MAX_DRAFT_CHARS) throw fail("DV_DRAFT_TOO_LARGE", "draft is too large to keep");
       const s = resolve(storage);
@@ -33,18 +48,43 @@ export function localDrafts(storage) {
       try {
         if (json === null) s.removeItem(key);
         else s.setItem(key, json);
+        const v1 = s.getItem(keyV1);
+        if (v1 !== null && v1 !== undefined && v1 === v1Read.get(uid)) s.removeItem(keyV1);
       } catch (e) {
         if (isQuota(e)) throw fail("DV_DRAFT_QUOTA", "browser storage is full; the draft was not kept");
         throw fail("DV_DRAFTS_UNAVAILABLE", "drafts are unavailable: browser storage is blocked");
       }
     },
     async loadDraft(studyUid) {
-      const uid = safeUidSegment(studyUid);
+      const uid = draftUid(studyUid);
       if (uid === null) return null;
       try {
         const s = resolve(storage);
-        const raw = s ? s.getItem(DRAFT_PREFIX + uid) : null;
-        return raw === null || raw === undefined ? null : JSON.parse(raw);
+        if (!s) return null;
+        const read = (key) => {
+          try {
+            const raw = s.getItem(key);
+            return raw === null || raw === undefined ? null : JSON.parse(raw);
+          } catch {
+            return null;
+          }
+        };
+        const draft = read(DRAFT_PREFIX + uid);
+        let rawV1 = null;
+        try {
+          rawV1 = s.getItem(DRAFT_PREFIX_V1 + uid);
+        } catch {
+          rawV1 = null;
+        }
+        v1Read.set(uid, rawV1);
+        const old = read(DRAFT_PREFIX_V1 + uid);
+        if (!old) return draft;
+        if (!draft) return old;
+        const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+        if (!isObj(draft.users) || old.v !== 1 || !isObj(old.parts)) return draft;
+        const user = typeof old.user === "string" ? old.user.toLowerCase() : "";
+        if (draft.users[user]) return { ...draft, legacy: old }; // merged into that user's entry by the viewer
+        return { ...draft, users: { ...draft.users, [user]: { parts: old.parts, ...(old.downloaded ? { downloaded: true } : {}) } } };
       } catch {
         return null;
       }

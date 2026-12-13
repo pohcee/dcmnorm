@@ -142,9 +142,11 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
 - GPU texture export (as the Node binding's): `exportFrameTexture`, `exportFrameTextureRgb`,
   `exportFrameStackTexture`, `exportFrameStackTextureRgb`, `exportVolumeTexture`. See below.
 - DICOMDIR (as the Node binding's): `buildDicomdir`, `assignFileIds`. See below.
-- `writeSpatialRegistration(specJson: string, copyFrom?: Uint8Array): WrittenSpatialRegistration` —
+- `writeSpatialRegistration(specJson: string, copyFrom?: Uint8Array, date?: string, time?: string): WrittenSpatialRegistration` —
   builds a Spatial Registration instance (PS3.3 A.39) from the Node binding's
-  `writeSpatialRegistration` spec, dated now (UTC). The spec must carry `sopInstanceUid` and
+  `writeSpatialRegistration` spec, dated `date` (`YYYYMMDD`) and `time` (`HHMMSS`) when given (the
+  caller's convention: the browser viewer gives the study's TimezoneOffsetFromUTC, else local time),
+  else now (UTC). The spec must carry `sopInstanceUid` and
   `seriesInstanceUid` (there is no UID generator here). Returns `{ dataset, sopInstanceUid,
   seriesInstanceUid }`, `dataset` being standard DICOM JSON (hex keys) for
   `writeJson(dataset, { format: "standard" })`; no private elements are added. A spec that would

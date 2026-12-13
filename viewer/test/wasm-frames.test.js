@@ -69,7 +69,21 @@ test("indexFrames: header equals the source prefix; no Pixel Data; error codes",
   assert.throws(() => wasm.indexFrames(lying), (e) => e.code === "DV_FRAMES_IMPOSSIBLE" && /frames/i.test(e.message));
   assert.throws(() => wasm.indexFrames(new Uint8Array(10)), (e) => e.code === "DV_FRAMES_INVALID");
   const broken = { size: 1000, read() { throw new Error("boom"); } };
-  assert.throws(() => wasm.indexFrames(broken), (e) => e.code === "DV_FRAMES_IO" && /boom/.test(e.message));
+  assert.throws(() => wasm.indexFrames(broken), (e) => e.code === "DV_FRAMES_IO" && /boom/.test(e.message) && e.cause instanceof Error && e.cause.message === "boom");
+  // Every read fails, each with its own error: the cause is the one the message names (the first).
+  let n = 0;
+  const failing = { size: bytes.length, read() { n += 1; throw new Error(`boom ${n}`); } };
+  assert.throws(() => wasm.indexFrames(failing), (e) => e.code === "DV_FRAMES_IO" && e.cause instanceof Error && e.message.includes(e.cause.message));
+  // A later failure of another kind carries no stale cause.
+  assert.throws(() => wasm.indexFrames(new Uint8Array(10)), (e) => e.cause === undefined);
+  // A read that answers with a Promise (an async read) can't be awaited inside the synchronous index: refused, as I/O.
+  const later = { size: bytes.length, read: async (o, n) => bytes.subarray(o, o + n) };
+  assert.throws(() => wasm.indexFrames(later), (e) => e.code === "DV_FRAMES_IO" && /synchronously/.test(e.message));
+  // useOffsetTables: false on a file with a Basic Offset Table: scanned, the same frames.
+  const scanned = wasm.indexFrames(bytes, { useOffsetTables: false });
+  assert.equal(index.method, "bot");
+  assert.equal(scanned.method, "scan");
+  assert.deepEqual([...scanned.spans], [...index.spans]);
   assert.throws(() => wasm.indexFrames(bytes, { window: -1 }), (e) => e.code === "DV_FRAME_ARGUMENT");
   // "1 to 16 MiB", both ends inclusive.
   assert.equal(wasm.indexFrames(bytes, { window: 1 }).method, index.method);
@@ -273,4 +287,33 @@ test("DV_WASM_DIR points the wasm tests at another bundle", async () => {
     if (saved === undefined) delete process.env.DV_WASM_DIR;
     else process.env.DV_WASM_DIR = saved;
   }
+});
+
+// CodeRabbit 6f130c0a: a nested wasm call made from inside a source's read keeps the outer call's read cause.
+test("a wasm call made inside a failing read does not clear the outer call's cause", async () => {
+  const F = await fixtures();
+  const wasm = await F.loadWasm();
+  let n = 0;
+  const source = {
+    size: 1000,
+    read(offset, length) {
+      n += 1;
+      if (n === 1) return new Uint8Array(Math.min(128, length));
+      if (n === 2) return new Uint8Array(Math.min(4, length));
+      if (n === 3) throw new Error("outer");
+      try {
+        wasm.indexFrames(new Uint8Array(10));
+      } catch {
+        // the nested call's own failure
+      }
+      throw new Error(`outer${n - 2}`);
+    },
+  };
+  assert.throws(() => wasm.datasetRead(source), (e) => {
+    assert.ok(n >= 4, `the source was read ${n} times`);
+    assert.match(e.message, /outer/);
+    assert.ok(e.cause instanceof Error, "the outer error keeps a cause");
+    assert.ok(e.message.includes(e.cause.message), `cause ${e.cause && e.cause.message} matches ${e.message}`);
+    return true;
+  });
 });
