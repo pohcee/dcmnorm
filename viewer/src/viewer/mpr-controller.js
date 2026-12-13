@@ -1227,6 +1227,9 @@ class MprController {
       this.gpuMode = false;
       this.buildingVolume = false;
       this.controller.$root.find(".viewer-mpr-building").css("display", "none");
+      // The 3D render stays on the canvas until the server's plane arrives: hidden meanwhile (cleared when it draws,
+      // or the pane goes back to the stack if it fails).
+      if (this._sourceCanReformat()) this._setAwaitingPlane(true);
     }
     this.currentView = view;
     if (MPR_PLANE_VIEWS.includes(view)) this.baseView = view;
@@ -1451,7 +1454,7 @@ class MprController {
   // -1 (one volume boundary along the current plane's normal) .. 0 (center) .. +1 (the other
   // boundary) - see OrientationCube.render's own depthFraction param.
   _orientationCubeDepthFraction() {
-    const depth = this.getDepthPosition();
+    const depth = this.getDepthPosition({ shown: true });
     return depth ? (depth.percent / 100) * 2 - 1 : 0;
   }
 
@@ -1462,12 +1465,15 @@ class MprController {
   // center, plus that offset as a percent of the volume's full extent along the same normal
   // (clamped to [0,100] - an oblique/rotated plane's own origin can end up slightly outside the
   // axis-aligned bounding box this is measured against without actually leaving the volume).
-  getDepthPosition() {
-    if (!this.rowDir || !this.colDir || !this.origin || !this._centerOrigin) return null;
-    const normal = mprNormalize(mprCross(this.rowDir, this.colDir));
+  // `shown`: of the plane drawn (the HUD, the cube: with the server reformat, the last plane that arrived), else of the
+  // plane asked for (linked scrolling follows that one at once).
+  getDepthPosition({ shown = false } = {}) {
+    const { rowDir, colDir, origin } = shown ? this._labelPlane() : this;
+    if (!rowDir || !colDir || !origin || !this._centerOrigin) return null;
+    const normal = mprNormalize(mprCross(rowDir, colDir));
     const extentMm = this._projectedExtentMm(normal);
     if (!(extentMm > 0)) return null;
-    const offsetMm = mprDot(mprSub(this.origin, this._centerOrigin), normal);
+    const offsetMm = mprDot(mprSub(origin, this._centerOrigin), normal);
     const percent = Math.max(0, Math.min(100, (offsetMm / extentMm + 0.5) * 100));
     return { offsetMm, extentMm, percent };
   }
@@ -1491,7 +1497,7 @@ class MprController {
   // the server reformat it is the last plane that arrived (a view change, rotation or linked move is labelled when its
   // plane comes, never over the previous one).
   _labelPlane() {
-    if (this.gpuMode || this.isVolumeRendering() || !this._shownPlane) return { rowDir: this.rowDir, colDir: this.colDir, view: this.currentView };
+    if (this.gpuMode || this.isVolumeRendering() || !this._shownPlane) return { rowDir: this.rowDir, colDir: this.colDir, view: this.currentView, origin: this.origin };
     return this._shownPlane;
   }
 
@@ -1736,6 +1742,7 @@ class MprController {
     }
 
     (draw || (() => this._drawGpuPlane()))();
+    if (this.active) this._setAwaitingPlane(false);
     // In MPR the reader may switch to 3D next: compile the ray caster while the browser is idle, so the switch
     // does not wait for it.
     if (this.active && !this.isVolumeRendering() && typeof renderer.prepareVolumeRender === "function") {
@@ -1965,7 +1972,7 @@ class MprController {
 
     const sequence = ++this._requestSeq;
     const activationToken = this._activationToken;
-    const plane = { rowDir: this.rowDir, colDir: this.colDir, view: this.currentView };
+    const plane = { rowDir: this.rowDir, colDir: this.colDir, view: this.currentView, origin: this.origin };
     const viewportSize = controller.getViewportSize();
 
     const payload = {
@@ -2015,10 +2022,9 @@ class MprController {
       if (this._lastBlobUrl) URL.revokeObjectURL(this._lastBlobUrl);
       this._lastBlobUrl = url;
       // The labels now describe this plane.
-      if (!this.gpuMode) {
-        this._shownPlane = plane;
-        this._refreshOrientation();
-      }
+      this._shownPlane = plane;
+      this._setAwaitingPlane(false);
+      this._refreshOrientation();
     } catch (error) {
       if (sequence !== this._requestSeq || !this.active || activationToken !== this._activationToken) return;
       // The pane can't show the plane it was asked for (refused for good, the first plane never came, or a later one

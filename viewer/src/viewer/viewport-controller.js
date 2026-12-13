@@ -981,7 +981,8 @@ class ViewportController {
     if (typeof ViewportContextMenu !== "undefined") {
       line = ViewportContextMenu.mprHudLine(ViewportContextMenu.readMpr(this));
     } else {
-      const viewLabel = { axial: "Axial", coronal: "Coronal", sagittal: "Sagittal", oblique: "Oblique", "3d": "3D" }[this.mprController.currentView] || "";
+      const m = this.mprController;
+      const viewLabel = { axial: "Axial", coronal: "Coronal", sagittal: "Sagittal", oblique: "Oblique", "3d": "3D" }[typeof m.labelView === "function" ? m.labelView() : m.currentView] || "";
       line = { text: viewLabel, title: "" };
     }
     const subtitle = line ? line.text : "";

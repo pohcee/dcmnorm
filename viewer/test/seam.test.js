@@ -434,6 +434,72 @@ test("remote-capable source drives gated paths", async (t) => {
     inner.close();
   });
 
+  // m4: with the server reformat, the HUD's view and depth and the cube's depth describe the plane drawn, not the one
+  // asked for, until it arrives.
+  await t.test("server-tier MPR: the HUD view and depth follow the drawn plane", async () => {
+    const inner = await openWasm();
+    const remote = new FakeRemoteSource(inner, { without: ["mprVolumeTexture"] });
+    const reformat = remote._reformat.bind(remote);
+    let gate = null;
+    remote._reformat = async (payload) => {
+      if (gate) await gate;
+      return reformat(payload);
+    };
+    const { pane } = await loadPane(remote, { seriesNumber: 6, mpr: true });
+    const m = pane.mprController;
+    assert.equal(await m.activate("axial"), true);
+    let subtitle = null;
+    const find = pane.$root.find;
+    pane.$root.find = (sel) => (sel === ".hud-subtitle" ? { text: (t) => (subtitle = t), attr: () => undefined } : find(sel));
+    pane._renderMeasurements = () => {};
+    delete pane._updateMprDepthHud; // the real one (the harness stubs it)
+    const depthShown = m.getDepthPosition({ shown: true }).percent;
+    const cubeAt = [];
+    pane.orientationCube = { render: (r, c, fraction) => cubeAt.push(fraction), hide() {} };
+    let open;
+    gate = new Promise((r) => (open = r));
+    m.setDepthFromFraction(0.95);
+    assert.equal(m.getDepthPosition({ shown: true }).percent, depthShown, "the depth of the plane still drawn");
+    assert.ok(Math.abs(cubeAt.at(-1) - ((depthShown / 100) * 2 - 1)) < 1e-9, "the cube at the drawn plane's depth");
+    m.setView("sagittal");
+    assert.equal(subtitle, "Axial", "the HUD names the plane still drawn");
+    open();
+    gate = null;
+    for (let i = 0; i < 200 && m.labelView() !== "sagittal"; i += 1) await new Promise((r) => setTimeout(r, 5));
+    pane._updateMprDepthHud();
+    assert.equal(subtitle, "Sagittal");
+    m.deactivate();
+    inner.close();
+  });
+
+  // m4: leaving 3D for a plane the server draws: the 3D render is hidden until that plane arrives.
+  await t.test("3D to a server plane: the pane is hidden until the plane arrives", async () => {
+    const inner = await openWasm();
+    const remote = new FakeRemoteSource(inner, { without: ["mprVolumeTexture"] });
+    const reformat = remote._reformat.bind(remote);
+    let gate = null;
+    remote._reformat = async (payload) => {
+      if (gate) await gate;
+      return reformat(payload);
+    };
+    const { pane } = await loadPane(remote, { seriesNumber: 6, mpr: true, vr: true });
+    const m = pane.mprController;
+    assert.equal(await m.activate("axial"), true);
+    // As if 3D showed a downsampled volume (the full one still loading).
+    Object.assign(m, { currentView: "3d", gpuMode: true, _coarseVolume: true });
+    let open;
+    gate = new Promise((r) => (open = r));
+    m.setView("coronal");
+    assert.ok(pane.$root.hasClass("mpr-awaiting-plane"), "the 3D render is hidden while the plane is built");
+    open();
+    gate = null;
+    for (let i = 0; i < 200 && pane.$root.hasClass("mpr-awaiting-plane"); i += 1) await new Promise((r) => setTimeout(r, 5));
+    assert.ok(!pane.$root.hasClass("mpr-awaiting-plane"), "shown once the plane arrived");
+    assert.equal(m.labelView(), "coronal");
+    m.deactivate();
+    inner.close();
+  });
+
   await t.test("a source with neither the GPU volume nor mprReformat never enters MPR", async () => {
     const inner = await openWasm();
     const asked = recorded(inner);
