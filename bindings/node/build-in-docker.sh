@@ -81,6 +81,7 @@ docker run --rm -v "$SCRIPT_DIR/../..":/repo -w /repo/bindings/node \
     # load-check.js also round-trips a file through MPEG-2, which fails without FFmpeg linked in.
     node test/smoke.js
     node test/registration.js
+    node test/frames.js
     node test/dicomdir.js
     node load-check.js
 
