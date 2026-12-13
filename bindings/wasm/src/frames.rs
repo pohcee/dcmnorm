@@ -41,6 +41,8 @@ export interface PixelFacts {
   bitsAllocated: number; bitsStored: number; highBit: number; pixelRepresentation: 0 | 1;
   photometricInterpretation: string; planarConfiguration: 0 | 1; numberOfFrames: number;
   encapsulated: boolean; hasIccProfile: boolean; hasModalityLutSequence: boolean;
+  /** Native 8-bit OW in Explicit VR Big Endian: bytes swapped within 16-bit words (absent = false). */
+  byteSwapped?: boolean;
 }
 
 /** Grey only; one entry per frame; NaN = absent. */
@@ -70,7 +72,7 @@ export interface FrameIndex {
   /** Encapsulated fragment count (excluding the BOT item); 0 native. */
   fragments: number;
   /** Why spans is null. */
-  unsupported: 'bitpacked' | 'fragments_ambiguous' | 'no_pixel_data' | null;
+  unsupported: 'bitpacked' | 'byteswapped' | 'fragments_ambiguous' | 'no_pixel_data' | null;
   /** null for colour. */
   values: FrameValues | null;
   /** Source bytes [0, pixelDataOffset): the compact header (a copy). */
@@ -166,6 +168,8 @@ struct FactsJs {
     encapsulated: bool,
     has_icc_profile: bool,
     has_modality_lut_sequence: bool,
+    #[serde(default)]
+    byte_swapped: bool,
 }
 
 impl From<&PixelFacts> for FactsJs {
@@ -185,6 +189,7 @@ impl From<&PixelFacts> for FactsJs {
             encapsulated: f.encapsulated,
             has_icc_profile: f.has_icc_profile,
             has_modality_lut_sequence: f.has_modality_lut_sequence,
+            byte_swapped: f.byte_swapped,
         }
     }
 }
@@ -206,6 +211,7 @@ impl From<FactsJs> for PixelFacts {
             encapsulated: f.encapsulated,
             has_icc_profile: f.has_icc_profile,
             has_modality_lut_sequence: f.has_modality_lut_sequence,
+            byte_swapped: f.byte_swapped,
         }
     }
 }

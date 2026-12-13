@@ -799,3 +799,165 @@ fn single_frame_part10_keeps_every_item_of_the_span() {
         read_dicom_bytes(std::fs::read(fixture("sc_jpeg_baseline.dcm")).unwrap()).unwrap();
     assert!(png(&read_dicom_bytes(&single).unwrap(), &options) == png(&original, &options));
 }
+
+/// sc.dcm as a PALETTE COLOR object (asymmetric 16-bit LUTs), for the legacy route.
+fn palette_sc() -> Vec<u8> {
+    let mut object = read_dicom_bytes(std::fs::read(fixture("sc.dcm")).unwrap()).unwrap();
+    object.put(DataElement::new(
+        tags::PHOTOMETRIC_INTERPRETATION,
+        VR::CS,
+        PrimitiveValue::from("PALETTE COLOR"),
+    ));
+    type Entry = fn(u16) -> u16;
+    let channels: [(_, _, Entry); 3] = [
+        (
+            tags::RED_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR,
+            tags::RED_PALETTE_COLOR_LOOKUP_TABLE_DATA,
+            |i| i * 257,
+        ),
+        (
+            tags::GREEN_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR,
+            tags::GREEN_PALETTE_COLOR_LOOKUP_TABLE_DATA,
+            |i| (255 - i) * 257,
+        ),
+        (
+            tags::BLUE_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR,
+            tags::BLUE_PALETTE_COLOR_LOOKUP_TABLE_DATA,
+            |i| (i * 7 % 256) * 257,
+        ),
+    ];
+    for (descriptor, data, entry) in channels {
+        object.put(DataElement::new(
+            descriptor,
+            VR::US,
+            PrimitiveValue::U16(vec![256, 0, 16].into()),
+        ));
+        object.put(DataElement::new(
+            data,
+            VR::OW,
+            PrimitiveValue::U16((0..256u16).map(entry).collect::<Vec<_>>().into()),
+        ));
+    }
+    write_dicom_bytes(&mut object).unwrap()
+}
+
+/// The same object with its native Pixel Data element written as OW (same bytes).
+fn pixel_data_as_ow(bytes: &[u8]) -> Vec<u8> {
+    let mut object = read_dicom_bytes(bytes).unwrap();
+    let samples = object
+        .element(tags::PIXEL_DATA)
+        .unwrap()
+        .to_bytes()
+        .unwrap()
+        .to_vec();
+    object.put(DataElement::new(
+        tags::PIXEL_DATA,
+        VR::OW,
+        PrimitiveValue::U8(samples.into()),
+    ));
+    write_dicom_bytes(&mut object).unwrap()
+}
+
+fn png_of(object: &DefaultDicomObject, frame_index: usize) -> Vec<u8> {
+    let options = RenderPipelineOptions {
+        frame_index,
+        ..Default::default()
+    };
+    render_dicom_frame(object, RenderOutputFormat::Png, &options)
+        .unwrap()
+        .bytes
+}
+
+/// Explicit VR Big Endian stores 8-bit Pixel Data as OW: bytes swapped within each 16-bit word
+/// (dcmnorm's transcoder writes it so). The frame routes must undo the swap, as the whole-file
+/// path does: every frame byte-for-byte equal to the little-endian source's.
+#[test]
+fn big_endian_8bit_ow_matches_little_endian() {
+    for name in ["sc.dcm", "rgb_interleaved.dcm", "us.dcm", "us2.dcm"] {
+        // us2.dcm (multi-frame) stores OB; as OW its big-endian transcode swaps too.
+        let source = pixel_data_as_ow(&std::fs::read(fixture(name)).unwrap());
+        let bytes = transcode_dicom_bytes(&source, EXPLICIT_VR_BIG_ENDIAN).unwrap();
+        assert_explicit_vr_big_endian(&bytes);
+        let index = index_of(&bytes);
+        let at = index.pixel_data_offset.unwrap() as usize;
+        assert_eq!(&bytes[at + 4..at + 6], b"OW", "{name}");
+        let facts = index.pixel.as_ref().unwrap();
+        assert!(facts.byte_swapped, "{name}");
+        assert!(!index_of(&source).pixel.unwrap().byte_swapped, "{name}");
+        let source_index = index_of(&source);
+        let frames = index.spans.as_ref().unwrap().len();
+        for frame in [0, frames - 1] {
+            let (_, expected) = decode(&source, &source_index, frame);
+            let (_, actual) = decode(&bytes, &index, frame);
+            assert!(actual == expected, "{name} frame {frame}");
+        }
+        if facts.samples_per_pixel == 1 {
+            assert_grey_matches(&format!("{name} big-endian"), &bytes);
+        } else {
+            assert_rgb_matches(&format!("{name} big-endian"), &bytes);
+        }
+
+        // The legacy route: the last frame as its own object renders as the source's.
+        let last = frames - 1;
+        let single = single_frame_part10(
+            &index.header,
+            last,
+            &span_bytes(&bytes, &index, last),
+            facts,
+        )
+        .unwrap();
+        let single_object = read_dicom_bytes(&single).unwrap();
+        let original = read_dicom_bytes(&source).unwrap();
+        assert!(
+            png_of(&single_object, 0) == png_of(&original, last),
+            "{name}: single frame object renders differently"
+        );
+    }
+}
+
+/// PALETTE COLOR takes the legacy route: a big-endian OW frame as its own object maps the same
+/// indices through the palette as the little-endian source.
+#[test]
+fn big_endian_8bit_ow_palette_legacy_route() {
+    let source = palette_sc();
+    let bytes = transcode_dicom_bytes(&source, EXPLICIT_VR_BIG_ENDIAN).unwrap();
+    let index = index_of(&bytes);
+    let facts = index.pixel.as_ref().unwrap();
+    assert!(facts.byte_swapped);
+    assert_eq!(unsupported(facts), "photometric");
+    let single =
+        single_frame_part10(&index.header, 0, &span_bytes(&bytes, &index, 0), facts).unwrap();
+    let original = read_dicom_bytes(&source).unwrap();
+    assert!(png_of(&read_dicom_bytes(&single).unwrap(), 0) == png_of(&original, 0));
+    assert!(png_of(&read_dicom_bytes(&bytes).unwrap(), 0) == png_of(&original, 0));
+}
+
+/// explicit_vr_be.dcm stores its 8-bit Pixel Data as OB: nothing is swapped.
+#[test]
+fn big_endian_8bit_ob_is_not_swapped() {
+    let bytes = std::fs::read(fixture("explicit_vr_be.dcm")).unwrap();
+    let index = index_of(&bytes);
+    let at = index.pixel_data_offset.unwrap() as usize;
+    assert_eq!(&bytes[at + 4..at + 6], b"OB");
+    let facts = index.pixel.as_ref().unwrap();
+    assert!(!facts.byte_swapped);
+    assert_rgb_matches("explicit_vr_be.dcm", &bytes);
+    let single =
+        single_frame_part10(&index.header, 0, &span_bytes(&bytes, &index, 0), facts).unwrap();
+    let whole = read_dicom_bytes(&bytes).unwrap();
+    assert!(png_of(&read_dicom_bytes(&single).unwrap(), 0) == png_of(&whole, 0));
+}
+
+/// A byte-swapped frame of an odd byte count has its last sample in the next word: no spans,
+/// the whole-read path.
+#[test]
+fn big_endian_8bit_ow_odd_frames_are_unsupported() {
+    let source = std::fs::read(fixture("sc_odd_length.dcm")).unwrap();
+    let bytes = transcode_dicom_bytes(&source, EXPLICIT_VR_BIG_ENDIAN).unwrap();
+    let index = index_of(&bytes);
+    let facts = index.pixel.as_ref().unwrap();
+    assert!(facts.byte_swapped);
+    assert_eq!(index.unsupported, Some("byteswapped"));
+    assert!(index.spans.is_none());
+    assert_eq!(unsupported(facts), "byteswapped");
+}

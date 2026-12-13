@@ -12,7 +12,7 @@
 
 use std::io::{BufReader, Read, Seek, SeekFrom};
 
-use dcmnorm_core::Tag;
+use dcmnorm_core::{Tag, VR};
 use dcmnorm_dictionary::tags;
 use dcmnorm_encoding::transfer_syntax::{Endianness, TransferSyntaxIndex};
 use dcmnorm_object::{DefaultDicomObject, FileMetaTable, OpenFileOptions, ReadPreamble};
@@ -66,6 +66,9 @@ pub struct PixelFacts {
     pub encapsulated: bool,
     pub has_icc_profile: bool,
     pub has_modality_lut_sequence: bool,
+    /// Native 8-bit Pixel Data stored as OW in Explicit VR Big Endian: each 16-bit word's two
+    /// bytes are swapped (samples 0 and 1 stored as `[s1, s0]`). The decoders undo it.
+    pub byte_swapped: bool,
 }
 
 /// Per-frame grey values: one entry per frame; NaN for an absent window.
@@ -100,7 +103,9 @@ pub struct FrameIndex {
     /// the offset table modes, which don't walk the fragments, count one per frame plus the
     /// last frame's extra fragments.
     pub fragments: u32,
-    /// Why `spans` is `None`: `"bitpacked"`, `"fragments_ambiguous"` or `"no_pixel_data"`.
+    /// Why `spans` is `None`: `"bitpacked"`, `"byteswapped"` (a byte-swapped 8-bit frame of an
+    /// odd byte count, whose last sample sits in the next frame's word), `"fragments_ambiguous"`
+    /// or `"no_pixel_data"`.
     pub unsupported: Option<&'static str>,
     /// Grey only (`SamplesPerPixel` 1).
     pub values: Option<FrameValues>,
@@ -207,7 +212,13 @@ pub fn index_frames<R: Read + Seek + ?Sized>(
     }
     header.truncate(pixel_data_offset as usize);
 
-    let pixel = pixel_facts(&object, uid, encapsulated);
+    let mut pixel = pixel_facts(&object, uid, encapsulated);
+    pixel.byte_swapped = !encapsulated
+        && big_endian
+        && pixel.bits_allocated == 8
+        && object
+            .get(tags::PIXEL_DATA)
+            .is_some_and(|element| element.vr() == VR::OW);
     let frames = pixel.number_of_frames.max(1) as usize;
     let defined_end = location
         .defined_length()
@@ -336,6 +347,10 @@ fn index_native(
         return;
     }
     let frame_len = native_frame_bits(pixel).unwrap_or(0) / 8;
+    if pixel.byte_swapped && frame_len % 2 == 1 {
+        index.unsupported = Some("byteswapped");
+        return;
+    }
     index.spans = Some(
         (0..frames as u64)
             .map(|i| {
@@ -807,6 +822,7 @@ fn pixel_facts(object: &DefaultDicomObject, uid: String, encapsulated: bool) -> 
         encapsulated,
         has_icc_profile: has_bytes(object.get(tags::ICC_PROFILE)) || optical_path_icc,
         has_modality_lut_sequence: object.get(tags::MODALITY_LUT_SEQUENCE).is_some(),
+        byte_swapped: false,
     }
 }
 

@@ -48,7 +48,8 @@ pub enum FrameSampleFormat {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FrameDecodeError {
     /// The decoder doesn't handle this layout; the caller takes the legacy route. One of
-    /// `"bits_allocated"`, `"samples_per_pixel"`, `"photometric"`, `"transfer_syntax"` or (from
+    /// `"bits_allocated"`, `"samples_per_pixel"`, `"photometric"`, `"transfer_syntax"`,
+    /// `"byteswapped"` (an odd-sized byte-swapped 8-bit frame) or (from
     /// `decode_into`) `"codestream_mismatch"`.
     Unsupported(&'static str),
     /// The span isn't one frame's bytes.
@@ -212,6 +213,14 @@ pub fn frame_decoder_support(facts: &PixelFacts) -> Result<(), &'static str> {
         }
         _ => return Err("samples_per_pixel"),
     }
+    if facts.byte_swapped
+        && (u64::from(facts.rows) * u64::from(facts.columns) * u64::from(facts.samples_per_pixel))
+            % 2
+            == 1
+    {
+        // The frame's last sample shares a word with the next frame's (or the padding).
+        return Err("byteswapped");
+    }
     match kind(&facts.transfer_syntax_uid) {
         Some(Kind::Native { .. }) if facts.encapsulated => Err("transfer_syntax"),
         Some(_) => Ok(()),
@@ -233,6 +242,8 @@ pub struct FrameDecoder {
     grey: GreyFix,
     is_jpeg2000: bool,
     is_rle: bool,
+    /// Native 8-bit samples swapped within 16-bit words ([`PixelFacts::byte_swapped`]).
+    byte_swapped: bool,
     scratch: Vec<u8>,
 }
 
@@ -308,6 +319,7 @@ impl FrameDecoder {
             grey: GreyFix::new(bits_stored, signed),
             is_jpeg2000: is_jpeg2000_transfer_syntax(&uid),
             is_rle: uid == dcmnorm_dictionary::uids::RLE_LOSSLESS,
+            byte_swapped: facts.byte_swapped && matches!(kind, Kind::Native { .. }),
             meta: FrameDecodeMeta {
                 transfer_syntax_uid: uid,
                 rows: facts.rows,
@@ -365,6 +377,18 @@ impl FrameDecoder {
                 self.native_len
             )));
         }
+        if self.byte_swapped {
+            // Undo the OW word swap into the scratch copy, then decode that.
+            let mut scratch = std::mem::take(&mut self.scratch);
+            scratch.clear();
+            scratch.extend_from_slice(span);
+            for word in scratch.as_chunks_mut::<2>().0 {
+                word.swap(0, 1);
+            }
+            let result = self.decode_native_samples(&mut scratch, big_endian, out);
+            self.scratch = scratch;
+            return result;
+        }
         if !self.colour() {
             return write_grey(span, self.meta.bits_allocated, big_endian, self.grey, out);
         }
@@ -385,6 +409,25 @@ impl FrameDecoder {
             self.planar_configuration,
             out,
         )
+    }
+
+    /// A native frame already in a mutable buffer (the byte-swap copy).
+    fn decode_native_samples(
+        &self,
+        samples: &mut [u8],
+        big_endian: bool,
+        out: &mut [u8],
+    ) -> Result<(), FrameDecodeError> {
+        if !self.colour() {
+            return write_grey(
+                samples,
+                self.meta.bits_allocated,
+                big_endian,
+                self.grey,
+                out,
+            );
+        }
+        self.write_colour(samples, &self.photometric, self.planar_configuration, out)
     }
 
     fn decode_encapsulated(&mut self, span: &[u8], out: &mut [u8]) -> Result<(), FrameDecodeError> {
@@ -716,7 +759,8 @@ pub fn single_frame_part10(
             PixelFragmentSequence::new(Vec::<u32>::new(), fragments),
         ));
     } else {
-        let vr = if facts.bits_allocated > 8 {
+        // A byte-swapped span keeps OW, so its reader undoes the swap as it did in the source.
+        let vr = if facts.bits_allocated > 8 || facts.byte_swapped {
             VR::OW
         } else {
             VR::OB
