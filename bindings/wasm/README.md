@@ -2,7 +2,8 @@
 
 WebAssembly bindings for `dcmnorm`, built with [wasm-bindgen](https://rustwasm.github.io/wasm-bindgen/) for browsers, bundlers (Vite/Webpack/esbuild), and Node.js. Runs 100% in-memory on `Uint8Array` buffers using pure-Rust DICOM transfer syntax codecs and ICC color management (`moxcms`) — with **no** bulky native libraries (no FFmpeg, Kakadu, OpenJPEG C, or LittleCMS C).
 
-- **Live interactive demo:** [https://pohcee.github.io/dcmnorm/](https://pohcee.github.io/dcmnorm/)
+- **Live interactive demo:** [https://pohcee.com/dcmnorm/](https://pohcee.com/dcmnorm/)
+- **Built on it:** the [dcmnorm Viewer](https://pohcee.com/dcmnorm/viewer/) for whole studies ([docs](../../docs/viewer.md))
 - **npm package:** `npm install dcmnorm-wasm`
 
 ## Supported Transfer Syntax Codecs

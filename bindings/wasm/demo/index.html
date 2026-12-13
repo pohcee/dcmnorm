@@ -21,7 +21,7 @@
   <meta name="twitter:description" content="Open-source Rust DICOM toolkit compiled to WebAssembly. Radiology and pathology, 100% client-side, zero uploads." />
   <meta name="twitter:image" content="https://pohcee.com/dcmnorm/og-image.png" />
   <link rel="icon" type="image/png" href="./favicon.png" />
-  <link rel="stylesheet" href="./style.css?v=20261203" />
+  <link rel="stylesheet" href="./style.css?v=20261213" />
 </head>
 <body>
   <header class="topbar">
@@ -37,6 +37,10 @@
               <a class="pill pill-link" href="https://github.com/pohcee/dcmnorm" target="_blank" rel="noopener noreferrer" title="View source code on GitHub">
                 <svg class="pill-icon" viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
                 GitHub
+              </a>
+              <a class="pill pill-link pill-viewer" href="./viewer/" title="Open whole studies in the dcmnorm Viewer">
+                <svg class="pill-icon" viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M1 3.5A1.5 1.5 0 0 1 2.5 2h11A1.5 1.5 0 0 1 15 3.5v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 12.5v-9ZM2.5 3a.5.5 0 0 0-.5.5V7h5.5V3h-5Zm6 0v4H14V3.5a.5.5 0 0 0-.5-.5h-5ZM14 8H8.5v5h5a.5.5 0 0 0 .5-.5V8Zm-6.5 5V8H2v4.5a.5.5 0 0 0 .5.5h5Z"/></svg>
+                Viewer
               </a>
               <a class="pill pill-link" href="https://www.npmjs.com/package/dcmnorm-wasm" target="_blank" rel="noopener noreferrer" title="View dcmnorm-wasm package on npm">
                 <svg class="pill-icon" viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M0 5v6h4.5v1.5h3V11H16V5H0zm4.5 5H3V7.5H2V10H1V6h3.5v4zm4-4v4H7V7.5H6V11H5V6h3.5zm6.5 4h-1V7.5h-1V10h-1V7.5h-1V10h-1V6h5v4z"/></svg>
@@ -93,6 +97,18 @@
       </div>
 
       <div id="global-error" class="alert alert-error hidden" role="alert"></div>
+    </section>
+
+    <!-- The dcmnorm Viewer: whole studies, for a deeper look than this one-file demo. -->
+    <section class="card viewer-callout" aria-labelledby="viewer-callout-title">
+      <div class="viewer-callout-text">
+        <h2 id="viewer-callout-title">Need a deeper look? Open the whole study in the dcmnorm Viewer</h2>
+        <p>This page works on one file at a time. The <a class="ext-link" href="./viewer/">dcmnorm Viewer</a> opens folders,
+          patient discs (DICOMDIR) and <code>.zip</code>/<code>.tgz</code> files: every series and the patient's prior studies
+          side by side, stack scrolling, MPR and 3D, fusion, measurements, key images and reports. It runs on the same WebAssembly build, locally in your browser, with
+          nothing uploaded. Not for diagnostic use.</p>
+      </div>
+      <a class="btn btn-primary viewer-callout-btn" href="./viewer/">Open the Viewer →</a>
     </section>
 
     <!-- Navigation Tabs -->
@@ -604,6 +620,8 @@ npm run demo</code></pre>
     </p>
     <p class="footer-links">
       <a class="ext-link" href="https://github.com/pohcee/dcmnorm" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
+      <span aria-hidden="true">·</span>
+      <a class="ext-link" href="./viewer/">dcmnorm Viewer</a>
       <span aria-hidden="true">·</span>
       <a class="ext-link" href="https://www.npmjs.com/package/dcmnorm-wasm" target="_blank" rel="noopener noreferrer">npm (dcmnorm-wasm)</a>
       <span aria-hidden="true">·</span>

@@ -80,13 +80,13 @@ The files were moved from SafeBridge's site layout to the spec's (section 5). Sa
 | `js/viewer/local/{wasm-source,decode-pool,decode-worker,texture-lru}.js` | `src/core/decode/` |
 | `js/viewer/*.js` | `src/viewer/*.js` |
 | `js/{utils,html-escape,cache-manager}.js` | `src/viewer/lib/` |
-| images (`favicon.svg`, `android-chrome-*.png`) | gone: replaced in Task 4 by `app/img/` (`dv-logo.svg`, `dv-mark.svg`, `icon-192.png`, `icon-512.png`) |
+| images (`favicon.svg`, `android-chrome-*.png`) | gone: replaced in Task 4 by `app/img/` (`dcmnorm-icon.png`, the project icon, and `icon-192.png`, `icon-512.png`) |
 
 The ES-module marker `package.json` files are one, `src/core/package.json`. Code edits the moves forced (relative URLs
 computed in code): `DCMNORM_WASM_MODULE` in `src/core/decode/decode-worker.js` and the wasm import in
 `src/core/import/dicom.js` (`../../../app/vendor/dcmnorm-wasm/dcmnorm_wasm.js`); pdf.js's base URL in
 `src/viewer/pdf-document.js` (`../../app/vendor/pdfjs-<ver>/`, from the script's own URL); the default logo in
-`src/viewer/branding.js` (now from the script's own URL, `../../app/img/dv-logo.svg`).
+`src/viewer/branding.js` (now from the script's own URL, `../../app/img/dcmnorm-icon.png`).
 
 Also in Task 6, outside the port proper: the index pass and the decode worker read through the read seam (spec section
 5.1). A SafeBridge change to `file-index.js` or `decode-worker.js` that touches `blob` applies to `readable` (a

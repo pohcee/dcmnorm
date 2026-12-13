@@ -61,6 +61,15 @@ test("default Branding", () => {
   assert.equal(Branding.notice, "Not for diagnostic use");
   assert.equal(Branding.helpUrl, "https://github.com/pohcee/dcmnorm/blob/main/docs/viewer.md");
   assert.ok(Branding.logoUrl);
+  assert.equal(Branding.homeUrl, "https://github.com/pohcee/dcmnorm");
+});
+
+test("applyBranding points every home link at homeUrl", () => {
+  const doc = fakeDoc(["home"]);
+  applyBranding(doc, { homeUrl: "https://x.test/home" });
+  assert.equal(doc.els.home.attrs.href, "https://x.test/home");
+  applyBranding(doc, {});
+  assert.equal(doc.els.home.attrs.href, "https://github.com/pohcee/dcmnorm");
 });
 
 test("applyBranding sets name/notice/help/logo", () => {

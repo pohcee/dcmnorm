@@ -10,7 +10,7 @@ block the JS event loop.
 ## Browser demo
 
 Want to try `dcmnorm` in a browser without running a Node server? Use the 100% client-side
-[WebAssembly demo](https://pohcee.github.io/dcmnorm/) (powered by [`dcmnorm-wasm`](../wasm/README.md)).
+[WebAssembly demo](https://pohcee.com/dcmnorm/) (powered by [`dcmnorm-wasm`](../wasm/README.md)).
 
 ## Install
 

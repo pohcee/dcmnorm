@@ -12,13 +12,19 @@ Ships as a CLI, a Rust library, and Node.js/Python/Java/WebAssembly bindings.
 [![npm wasm](https://img.shields.io/npm/v/dcmnorm-wasm?label=wasm)](https://www.npmjs.com/package/dcmnorm-wasm)
 [![crates.io](https://img.shields.io/crates/v/dcmnorm?label=crates.io)](https://crates.io/crates/dcmnorm)
 [![Maven Central](https://img.shields.io/maven-central/v/com.pohcee/dcmnorm?label=maven%20central)](https://central.sonatype.com/artifact/com.pohcee/dcmnorm)
-[![Live demo](https://img.shields.io/badge/live%20demo-in--browser%20WASM-brightgreen)](https://pohcee.github.io/dcmnorm/)
+[![Live demo](https://img.shields.io/badge/live%20demo-in--browser%20WASM-brightgreen)](https://pohcee.com/dcmnorm/)
+[![Viewer](https://img.shields.io/badge/viewer-open%20a%20study-blue)](https://pohcee.com/dcmnorm/viewer/)
 
 <!-- TODO: add a hero image, e.g. a rendered WSI tile next to an MPR reformat:
 <p align="center"><img src="docs/images/hero.png" alt="dcmnorm renders: WSI tile and coronal MPR" width="800"></p>
 -->
 
-**🔗 Live demo:** try `dcmnorm-wasm` directly in your [browser](https://pohcee.github.io/dcmnorm/) — parse, render, edit/anonymize, and transcode DICOM files 100% client-side with pure-Rust codecs and zero uploads.
+**🔗 Live demo:** try `dcmnorm-wasm` directly in your [browser](https://pohcee.com/dcmnorm/) — parse, render, edit/anonymize, and transcode DICOM files 100% client-side with pure-Rust codecs and zero uploads.
+
+**🩻 dcmnorm Viewer:** to look deeper at a whole study, open a folder, patient disc or `.zip` in the
+[dcmnorm Viewer](https://pohcee.com/dcmnorm/viewer/): every series and the patient's prior studies side by side, MPR
+and 3D, fusion, measurements, key images and reports, saved back as DICOM. It runs on the same WebAssembly build,
+locally in your browser, with nothing uploaded. Not for diagnostic use. See [docs/viewer.md](docs/viewer.md).
 
 ## Install
 
@@ -170,7 +176,8 @@ common workflow to its dcm4che idiom.
 - [`bindings/python`](bindings/python/): Python bindings (`import dcmnorm`, in the `dcmnorm` PyPI package) that call the library in-process via PyO3 — see that package's own README for its API
 - [`bindings/java`](bindings/java/): Java bindings (`com.pohcee:dcmnorm` + `com.pohcee:dcmnorm-natives` on Maven Central; `dcmnorm-java` / `dcmnorm-java-natives` up to 0.13.x, now relocated) that call the library in-process via the [jni](https://docs.rs/jni) crate — see that package's own README for its API
 - [`bindings/wasm`](bindings/wasm/): WebAssembly bindings (`npm i dcmnorm-wasm`) compiled with `wasm-bindgen --target web` using pure-Rust transfer syntax codecs (Uncompressed, Deflated, JPEG, JPEG-LS, RLE, JPEG 2000/HTJ2K via `j2k`, JPEG-XL) and pure-Rust ICC profiles (`moxcms`) with no FFmpeg
-  - [`bindings/wasm/demo`](bindings/wasm/demo/): zero-build static interactive demo site deployed automatically to [GitHub Pages](https://pohcee.github.io/dcmnorm/) on release tags
+  - [`bindings/wasm/demo`](bindings/wasm/demo/): zero-build static interactive demo site deployed automatically to [GitHub Pages](https://pohcee.com/dcmnorm/) on release tags
+- [`viewer`](viewer/): the dcmnorm Viewer, a browser DICOM viewer for whole studies built on `dcmnorm-wasm`, deployed with the demo site to [pohcee.com/dcmnorm/viewer](https://pohcee.com/dcmnorm/viewer/) on release tags ([docs](docs/viewer.md))
 
 ## Documentation
 
@@ -180,6 +187,7 @@ common workflow to its dcm4che idiom.
   histograms, editing, rendering, texture export, MPR and volume export, overlays, batch mode,
   transcoding, video, JPEG 2000 codec selection, DICOMDIR, registration
 - [dcmtalk CLI](docs/dcmtalk.md): C-ECHO, C-STORE, C-FIND, C-MOVE and a storage SCP
+- [dcmnorm Viewer](docs/viewer.md): the browser viewer - opening studies, saving, embedding it in a host page
 - Bindings: [Node.js](bindings/node/README.md), [WebAssembly](bindings/wasm/README.md),
   [Python](bindings/python/README.md), [Java](bindings/java/README.md) and the
   [Java guide for dcm4che users](bindings/java/GUIDE.md)

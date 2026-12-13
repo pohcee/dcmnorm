@@ -34,7 +34,8 @@ One GitHub Actions workflow, [`.github/workflows/release.yml`](../.github/workfl
       `dcmnorm-java-natives`. The GitHub release carries the addons, wheels and natives jars too.
       Setup for each registry: [packaging/README.md](../packaging/README.md).
     - the static WebAssembly demo site (`bindings/wasm/demo/`) deployed to GitHub Pages
-      (`https://pohcee.github.io/dcmnorm/`).
+      (`https://pohcee.com/dcmnorm/`), with the dcmnorm Viewer (`viewer/`) built into it at
+      `https://pohcee.com/dcmnorm/viewer/`.
     - the `claude-plugin` branch, rebuilt from this release's `plugin/` folder
       (`scripts/update-plugin-branch.sh`): the Claude plugin directory tracks that branch, since it
       downloads a whole ref and this repository is over its size limit.
