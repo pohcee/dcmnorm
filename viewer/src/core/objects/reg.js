@@ -51,13 +51,14 @@ function side(name, ref, instances) {
  * @param {object} args see the header
  * @returns {{kind: "reg", dataset: object, sopInstanceUid: string, seriesInstanceUid: string}}
  */
-export function buildRegistration({ facts, metadata, record, fixedInstances, movingInstances, by, user, supersedes = [], now }) {
+// wasmModule (tests): another dcmnorm-wasm (an older one, that ignores the date and time arguments).
+export function buildRegistration({ facts, metadata, record, fixedInstances, movingInstances, by, user, supersedes = [], now, wasmModule = wasm }) {
   if (!facts || !facts.studyUid) throw new Error("source has no StudyInstanceUID");
   if (!isObj(record) || !Array.isArray(record.matrix) || record.matrix.length !== 16) throw new Error("buildRegistration: no registration matrix");
   const fixed = side("fixed", record.fixed, fixedInstances);
   const moving = side("moving", record.moving, movingInstances);
   if (fixed.studyInstanceUid !== facts.studyUid) throw new Error("buildRegistration: the fixed series is not of this study");
-  if (typeof wasm.writeSpatialRegistration !== "function") throw new Error("this dcmnorm-wasm has no writeSpatialRegistration");
+  if (typeof wasmModule.writeSpatialRegistration !== "function") throw new Error("this dcmnorm-wasm has no writeSpatialRegistration");
   const when = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
 
   const seriesInstanceUid = seriesUidFor(metadata, "reg") || randomUid();
@@ -81,8 +82,16 @@ export function buildRegistration({ facts, metadata, record, fixedInstances, mov
     const v = facts.values && facts.values[tag];
     if (v) spec[group][key] = clip(v);
   }
-  const written = wasm.writeSpatialRegistration(JSON.stringify(spec), undefined, daOf(when, facts), tmOf(when, facts));
+  const written = wasmModule.writeSpatialRegistration(JSON.stringify(spec), undefined, daOf(when, facts), tmOf(when, facts));
   const ds = JSON.parse(written.dataset);
+  // The dates and times in the study's convention, whatever the wasm wrote: an older dcmnorm-wasm ignores the date and
+  // time arguments and writes its own UTC clock, which the offset below would then mislabel.
+  const da = daOf(when, facts);
+  const tm = tmOf(when, facts);
+  for (const [daTag, tmTag] of [["00080012", "00080013"], ["00080021", "00080031"], ["00080023", "00080033"]]) {
+    if (ds[daTag]) ds[daTag] = el("DA", da);
+    if (ds[tmTag]) ds[tmTag] = el("TM", tm);
+  }
   const tz = studyTzOf(facts);
   if (tz) ds["00080201"] = el("SH", tz); // TimezoneOffsetFromUTC: the source's, copied
   else delete ds["00080201"];

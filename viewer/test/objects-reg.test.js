@@ -128,3 +128,11 @@ test("dates and times: the marker's instant, in the source's TimezoneOffsetFromU
   assert.equal(C.markerOf(flat(zoned)).savedAt, NOW.toISOString());
   assert.equal(flat(zoned).TimezoneOffsetFromUTC, "-0300");
 });
+
+test("dates and times: an older dcmnorm-wasm that ignores the date and time it is given (writes its own UTC now) is corrected", () => {
+  const metadata = { series: imageSeries() };
+  const args = { metadata, record: record(), fixedInstances, movingInstances, by: "Ana", user: "ana", now: NOW };
+  const older = { writeSpatialRegistration: (spec) => wasm.writeSpatialRegistration(spec) };
+  expectStudyClock(R.buildRegistration({ ...args, facts: facts(), wasmModule: older }).dataset, NOW, "");
+  expectStudyClock(R.buildRegistration({ ...args, facts: withTz(facts(), "+0930"), wasmModule: older }).dataset, NOW, "+0930");
+});
