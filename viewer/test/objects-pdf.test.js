@@ -101,6 +101,26 @@ test("300 paragraphs break into pages; the first page's footer reads Page 1 of N
   }
 });
 
+test("a table row taller than a page is split across pages, every line above the bottom margin, the header repeated", () => {
+  const long = Array.from({ length: 900 }, (_, i) => `word${i}`).join(" ");
+  const blocks = [{ table: [["Label", "Value"], ["L1", long], ["L2", "short"]] }];
+  const text = latin1(PW.writePdf(doc({ blocks })));
+  const n = Number(/\/Count (\d+)/.exec(text)[1]);
+  assert.ok(n > 1, `${n} pages`);
+  const streams = contentStreams(text);
+  const footerY = 50 - 18;
+  for (const s of streams) {
+    for (const m of s.matchAll(/Tf ([\d.]+) ([\d.-]+) Td \(([^)]*)\)/g)) {
+      if (/^Not for diagnostic use/.test(m[3])) continue; // the footer
+      assert.ok(Number(m[2]) >= 50, `"${m[3]}" at y ${m[2]} is below the bottom margin`);
+      assert.ok(Number(m[2]) > footerY);
+    }
+  }
+  for (const s of streams) assert.ok(s.includes("(Label)"), "the table header on every page");
+  assert.ok(streams[0].includes("(word0") || streams[0].includes("word0 "));
+  assert.ok(streams[n - 1].includes("(L2)"));
+});
+
 test("characters outside WinAnsi become ?, Latin-1 stays, and nothing throws", () => {
   assert.deepEqual(PW.winAnsi("山田"), [0x3f, 0x3f]);
   assert.deepEqual(PW.winAnsi("Müller€–\t(x)"), [77, 0xfc, 108, 108, 101, 114, 0x80, 0x96, 32, 40, 120, 41]);

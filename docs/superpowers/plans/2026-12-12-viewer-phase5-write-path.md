@@ -914,7 +914,8 @@ UID rule), §5.4 (plugins), §6 (objects), §7 item 5 (`writeSpatialRegistration
 **Interfaces:**
 - Produces: `writePdf({pages: "a4" | "letter", title, blocks: ({h: string} | {p: string} | {table: string[][]})[], header:
   string[], footer: (i, n) => string, creationDate: Date}) -> Uint8Array`.
-  - It is deterministic for the same input. `/ID` is an FNV-1a hash of the content.
+  - It is deterministic for the same input. `/ID` is four 32-bit FNV-1a hashes of the content (different bases): a file
+    identifier, not a 128-bit-strong hash.
   - Characters outside WinAnsi become `?`.
 - Produces: `renderReportPdf({facts, report, measurements, by, savedAt, branding}) -> Uint8Array`.
   - The header is patient name, ID, DOB and sex, then accession, study date and description.
