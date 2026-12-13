@@ -3217,3 +3217,145 @@ test("CR 4905333577: a copy-less held report keeps the owner's resolved ticks", 
   assert.deepEqual(view.fields().measurementIds, ["a"], "her tick, not the next user's default");
   v.close();
 });
+
+// ---- Draft edge cases (review T2, T3, C1, C2, C3) ----
+
+test("T2: a report whose dirty() and draft() both throw at a host user change is held, not reset", async () => {
+  const o = hostViewerOpts("Ana Lee");
+  const v = await viewer({ sink: o.sink, identity: o.identity, identityApi: o.identityApi });
+  const view = fakeReportView(v);
+  const fields = view.fields;
+  let fail = false;
+  view.fields = () => {
+    if (fail) throw new Error("the host's report API failed");
+    return fields();
+  };
+  v.SS.register(v.SS.reportPart(view));
+  await tick(20);
+  view.findings = "Ana's";
+  v.SS.changed();
+  await v.SS.flushDraft();
+  fail = true;
+  o.name = "Bo";
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.equal(v.SS.user(), "bo");
+  assert.equal(v.SS.state().held.report, "Ana Lee", "held: an error is not clean");
+  assert.equal(view.findings, "Ana's", "her text stays");
+  v.close();
+});
+
+test("T3: while a part's draft() throws, draft writes keep its last stored copy", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const KI = throwingTitle(fakeKeyImages());
+  const v = await viewer({ keyImages: KI });
+  await tick(20);
+  KI.setItems([kiRef(sop.ct1, ser.ct)]);
+  v.SS.changed();
+  await v.SS.flushDraft();
+  KI.setItems([kiRef(sop.ct2, ser.ct)]);
+  KI.failTitle = true;
+  v.SS.changed();
+  await v.SS.flushDraft(); // the only dirty part fails: the entry is not removed
+  assert.deepEqual(kiSops(entryOf(v.sink.draft, "ana").parts.keyImages.items), [sop.ct1], "A kept (alone)");
+  v.add({ id: "m", sop: sop.mr, series: ser.mr });
+  await v.SS.flushDraft(); // another part written
+  const e = entryOf(v.sink.draft, "ana");
+  assert.ok(e.parts.measurements);
+  assert.deepEqual(kiSops(e.parts.keyImages.items), [sop.ct1], "A kept (with the others)");
+  KI.failTitle = false;
+  v.SS.changed();
+  await v.SS.flushDraft();
+  assert.deepEqual(kiSops(entryOf(v.sink.draft, "ana").parts.keyImages.items), [sop.ct2], "B once it can be made");
+  v.close();
+});
+
+test("C1: a carried-over stale copy does not count as kept: the newer fields are held, the old copy stays in her draft", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const o = hostViewerOpts("Ana Lee");
+  const KI = throwingTitle(fakeKeyImages());
+  const v = await viewer({ sink: o.sink, identity: o.identity, identityApi: o.identityApi, keyImages: KI });
+  await tick(20);
+  KI.setItems([kiRef(sop.ct1, ser.ct)]);
+  v.SS.changed();
+  await v.SS.flushDraft();
+  KI.setItems([kiRef(sop.ct2, ser.ct)]);
+  v.add({ id: "m", sop: sop.mr, series: ser.mr });
+  KI.failTitle = true;
+  o.name = "Bo";
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.equal(v.SS.user(), "bo");
+  assert.equal(v.SS.state().held.keyImages, "Ana Lee", "B held");
+  assert.deepEqual(kiSops(KI.items()), [sop.ct2]);
+  const ana = entryOf(o.sink.draft, "ana lee");
+  assert.ok(ana.parts.measurements);
+  assert.deepEqual(kiSops(ana.parts.keyImages.items), [sop.ct1], "A stays in her draft");
+  v.close();
+});
+
+test("C2: a copy-less held report with the default ticks goes back to the default selection on the owner's return", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const o = hostViewerOpts("Ana Lee");
+  const v = await viewer({ sink: o.sink, identity: o.identity, identityApi: o.identityApi });
+  const view = fakeReportView(v);
+  let failPdf = false;
+  view.wantsPdf = () => {
+    if (failPdf) throw new Error("the host's report API failed");
+    return false;
+  };
+  v.SS.register(v.SS.reportPart(view));
+  await tick(20);
+  v.add({ id: "a", sop: sop.ct1, series: ser.ct });
+  view.findings = "Ana's";
+  v.SS.changed();
+  await v.SS.flushDraft();
+  failPdf = true;
+  o.name = "Bo";
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.deepEqual(view.fields().measurementIds, ["a"]);
+  failPdf = false;
+  o.name = "Ana Lee";
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.equal(v.SS.user(), "ana lee");
+  v.add({ id: "b", sop: sop.ct2, series: ser.ct });
+  const f = view.fields();
+  assert.equal(f.chosen, false, "the default selection again");
+  assert.ok(f.measurementIds.includes("b"), "a measurement added after the return is ticked by default");
+  v.close();
+});
+
+test("C3: a copy-less part whose draft() works again on return is merged with a newer stored copy", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const o = hostViewerOpts("Ana Lee");
+  const KI = throwingTitle(fakeKeyImages());
+  const v = await viewer({ sink: o.sink, identity: o.identity, identityApi: o.identityApi, keyImages: KI });
+  await tick(20);
+  KI.setItems([kiRef(sop.ct1, ser.ct)]);
+  v.SS.changed();
+  await v.SS.flushDraft();
+  KI.setItems([kiRef(sop.ct2, ser.ct)]);
+  KI.failTitle = true;
+  o.name = "Bo";
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.equal(v.SS.state().held.keyImages, "Ana Lee");
+  // Another tab of hers writes newer work meanwhile.
+  const d = JSON.parse(JSON.stringify(o.sink.draft));
+  d.users["ana lee"].parts.keyImages.items = [kiRef(sop.mr, ser.mr)];
+  d.users["ana lee"].changedAt = Date.now() + 1000;
+  o.sink.draft = d;
+  KI.failTitle = false;
+  o.name = "Ana Lee";
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.equal(v.SS.user(), "ana lee");
+  assert.deepEqual(kiSops(KI.items()).sort(), [sop.ct2, sop.mr].sort(), "B and the other tab's C, merged");
+  v.close();
+});

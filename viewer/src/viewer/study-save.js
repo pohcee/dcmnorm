@@ -295,7 +295,7 @@
       // Dirty key images or report missing from what was written (their draft() threw, so the snapshot left them out):
       // not kept either. Held as the unkept ones are, or the change refused.
       const dropped = unkept === null && !c.restoring
-        ? ["keyImages", "report"].filter((n) => parts.has(n) && !c.held.has(n) && dirtyOf(parts.get(n)).savable &&
+        ? ["keyImages", "report"].filter((n) => parts.has(n) && !c.held.has(n) && savableOrUnknown(parts.get(n)) &&
           !(wrote && wrote.parts && wrote.parts[n] !== undefined))
         : [];
       if (dropped.length) {
@@ -308,7 +308,7 @@
         setStatus(`${prevName}'s unsaved ${partsText(dropped)} could not be kept as a draft (${why}): they stay on the page, held for ${prevName} and not saved as yours; ${keepText(prevName)}`);
       }
       if (unkept !== null) {
-        const others = ["keyImages", "report"].filter((n) => parts.has(n) && dirtyOf(parts.get(n)).savable);
+        const others = ["keyImages", "report"].filter((n) => parts.has(n) && savableOrUnknown(parts.get(n)));
         if (others.length && refuseUnkept) {
           setStatus(`The name was not changed: ${prevName}'s unsaved ${partsText(others)} could not be kept as a draft (${unkept}); save them first`);
           return { refused: true };
@@ -355,6 +355,7 @@
         // A part not held is clean (a dirty one was held above), so it always resets to the new user: what this session
         // saved for the previous user is never the new user's base, nor superseded as theirs.
         p.onUser(key, hold ? undefined : previous);
+        if (hold && hold.key === key && !hold.draft && hold.ticks && typeof p.heldTicksBack === "function") p.heldTicksBack(hold.ticks);
         // Their held work back as it was when the hold began.
         if (hold && hold.key === key && hold.draft) {
           c.restoring = true;
@@ -609,6 +610,8 @@
     // The session's side: its parts with dirt, and every record of its own (a stored one too: the restore keeps only the
     // records it lists).
     const live = draftSnapshot(c).entry || { parts: {}, changedAt: c.changedAt || 0 };
+    // Kept live only while the snapshot can't show the part (its draft still fails); else the merge decides.
+    keepLive = new Set([...keepLive].filter((n) => live.parts[n] === undefined));
     const mp = parts.get("measurements");
     if (mp && live.parts.measurements === undefined) live.parts.measurements = mp.draft();
     const merged = mergeEntries(live, stored);
@@ -688,9 +691,16 @@
       const d = p.dirty() || {};
       return { savable: num(d.savable), unsavable: num(d.unsavable) };
     } catch (error) {
-      return { savable: 0, unsavable: 0 };
+      // Unknown: counted as clean for the badge, but `error` lets a user change (and the draft) treat it as not clean.
+      return { savable: 0, unsavable: 0, error: true };
     }
   }
+
+  // Unsaved and savable, failing closed: a part whose dirty() throws counts as dirty (a user change never resets it).
+  const savableOrUnknown = (p) => {
+    const d = dirtyOf(p);
+    return !!(d.savable || d.error);
+  };
 
   // A part's unsaved work of the current user: a part held for another user has none (see heldOf).
   function dirtyOf(p) {
@@ -1304,11 +1314,11 @@
           const d = hold.draft;
           view.fill({ findings: str(d.findings), impression: str(d.impression), measurementIds: Array.isArray(d.measurementIds) ? d.measurementIds.map(String) : [] });
           lastSig = editSig(); // not an edit
-        } else if (hold && Array.isArray(hold.ticks)) {
+        } else if (hold && hold.ticks && Array.isArray(hold.ticks.ids)) {
           // No copy: the text stays as it is; the ticks are the ones frozen when the hold began.
           try {
             const f = fields();
-            view.fill({ findings: str(f.findings), impression: str(f.impression), measurementIds: hold.ticks.map(String) });
+            view.fill({ findings: str(f.findings), impression: str(f.impression), measurementIds: hold.ticks.ids.map(String) });
             lastSig = editSig();
           } catch (error) {
             if (root.console) root.console.warn("[save] the held report's ticks could not be shown:", error);
@@ -1321,7 +1331,19 @@
       },
       // The ticks as resolved now (the default selection included): frozen by a hold that has no copy of the report.
       heldTicks() {
-        return (fields().measurementIds || []).map(String);
+        const f = fields();
+        return { ids: (f.measurementIds || []).map(String), chosen: !!f.chosen };
+      },
+      // Its owner is back after a hold with no copy: ticks that were her default selection are the default again.
+      heldTicksBack(ticks) {
+        if (!ticks || ticks.chosen) return;
+        try {
+          const f = fields();
+          view.fill({ findings: str(f.findings), impression: str(f.impression), measurementIds: null });
+          lastSig = editSig();
+        } catch (error) {
+          if (root.console) root.console.warn("[save] the report's default ticks could not be restored:", error);
+        }
       },
       // The user became known (or changed): their own stored report. Another user's report never fills the fields; the
       // previous user's (kept in their own draft entry) leaves.
@@ -1425,8 +1447,10 @@
 
   // The current user's draft as it stands now: {key, entry} (entry null when no part has dirt and nothing was downloaded).
   // entry.changedAt: when the work last changed (ms).
+  // stale: the parts whose draft could not be made (dirty() or draft() threw): a write keeps their last stored copy.
   function draftSnapshot(c) {
     const out = {};
+    const stale = [];
     let any = false;
     for (const p of parts.values()) {
       if (heldOf(p)) {
@@ -1439,17 +1463,22 @@
         continue;
       }
       const d = dirtyOf(p);
+      if (d.error) {
+        stale.push(p.name);
+        continue;
+      }
       if (!d.savable && !d.unsavable && !c.downloaded) continue;
       try {
         out[p.name] = p.draft();
         any = true;
       } catch (error) {
+        stale.push(p.name);
         if (root.console) root.console.warn(`[save] the ${p.name} draft could not be made:`, error);
       }
     }
     const kept = Array.isArray(c.previousReport) && c.previousReport.length ? { previousReport: c.previousReport } : {};
     const entry = any || c.downloaded || kept.previousReport ? { parts: out, changedAt: c.changedAt || 0, ...kept, ...(c.downloaded ? { downloaded: true } : {}) } : null;
-    return { key: c.me || "", entry };
+    return { key: c.me || "", entry, stale };
   }
 
   // The held parts' work as their owners' entries: owner key -> {name, entry, parts: [part]}.
@@ -1511,10 +1540,17 @@
         if (snap.key === c.me) snap = draftSnapshot(c);
       }
     }
+    const before = entries[snap.key];
     if (c.untouched.has(snap.key) && entries[snap.key]) {
       if (snap.entry) entries[snap.key] = mergeEntries(snap.entry, entries[snap.key]);
     } else if (snap.entry) entries[snap.key] = snap.entry;
     else delete entries[snap.key];
+    // A part whose draft could not be made keeps its last stored copy (older, but theirs) instead of leaving the entry.
+    for (const n of snap.stale || []) {
+      if (!before || !isObj(before.parts) || before.parts[n] === undefined) continue;
+      const e = entries[snap.key] || (entries[snap.key] = { parts: {}, changedAt: entryTime(before) });
+      if (e.parts[n] === undefined) e.parts = { ...e.parts, [n]: before.parts[n] };
+    }
     if (c.draftKey === "" && snap.key !== "") delete entries[""];
     // Work held for another user (their draft could not be written when the user changed) goes into their own entry now.
     const held = heldEntries(c);
