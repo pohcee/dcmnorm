@@ -240,7 +240,11 @@ impl JsRandomAccess {
                     "source.read({offset}, {length}) threw: {}",
                     js_error_message(&error)
                 );
-                READ_CAUSE.with(|cause| *cause.borrow_mut() = Some(error));
+                // The cause is the read the message names: the call's first failure (`fail` keeps the first
+                // message). Set then, it also replaces any cause an earlier call left behind.
+                if self.failure.borrow().is_none() {
+                    READ_CAUSE.with(|cause| *cause.borrow_mut() = Some(error));
+                }
                 self.fail(message)
             })?;
         let array = if let Some(array) = value.dyn_ref::<Uint8Array>() {

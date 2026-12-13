@@ -70,6 +70,12 @@ test("indexFrames: header equals the source prefix; no Pixel Data; error codes",
   assert.throws(() => wasm.indexFrames(new Uint8Array(10)), (e) => e.code === "DV_FRAMES_INVALID");
   const broken = { size: 1000, read() { throw new Error("boom"); } };
   assert.throws(() => wasm.indexFrames(broken), (e) => e.code === "DV_FRAMES_IO" && /boom/.test(e.message) && e.cause instanceof Error && e.cause.message === "boom");
+  // Every read fails, each with its own error: the cause is the one the message names (the first).
+  let n = 0;
+  const failing = { size: bytes.length, read() { n += 1; throw new Error(`boom ${n}`); } };
+  assert.throws(() => wasm.indexFrames(failing), (e) => e.code === "DV_FRAMES_IO" && e.cause instanceof Error && e.message.includes(e.cause.message));
+  // A later failure of another kind carries no stale cause.
+  assert.throws(() => wasm.indexFrames(new Uint8Array(10)), (e) => e.cause === undefined);
   // A read that answers with a Promise (an async read) can't be awaited inside the synchronous index: refused, as I/O.
   const later = { size: bytes.length, read: async (o, n) => bytes.subarray(o, o + n) };
   assert.throws(() => wasm.indexFrames(later), (e) => e.code === "DV_FRAMES_IO" && /synchronously/.test(e.message));
