@@ -124,11 +124,14 @@ fn caught<T>(code: &str, f: impl FnOnce() -> Result<T, Coded>) -> Result<T, Code
     }
 }
 
-/// A decoder for `facts`, refusing a frame over `MAX_NATIVE_FRAME_BYTES` (2 GiB - 1, the most a
-/// `byte[]` holds: `codec`, "frame too large") before its buffer is allocated.
+/// The longest `byte[]` the JVM reliably creates: `Integer.MAX_VALUE - 8` (HotSpot refuses the
+/// last few lengths with an OutOfMemoryError). `Dcmnorm.readSpan` uses the same limit.
+const MAX_JAVA_ARRAY: usize = i32::MAX as usize - 8;
+
+/// A decoder for `facts`, refusing a frame over `MAX_JAVA_ARRAY` bytes (`codec`, "frame too
+/// large") before its buffer is allocated.
 fn new_decoder(facts: &PixelFacts) -> Result<FrameDecoder, Coded> {
-    FrameDecoder::with_max_frame_bytes(facts, FrameDecoder::MAX_NATIVE_FRAME_BYTES)
-        .map_err(|e| decode_error(&e))
+    FrameDecoder::with_max_frame_bytes(facts, MAX_JAVA_ARRAY).map_err(|e| decode_error(&e))
 }
 
 /// `len` zero bytes, or `codec` "frame too large" when they can't be allocated (instead of
@@ -277,12 +280,13 @@ fn optional_string(env: &mut JNIEnv, value: &JString) -> Result<Option<String>, 
 }
 
 fn byte_array(env: &mut JNIEnv, data: &[u8]) -> Result<jbyteArray, Coded> {
-    // jni's byte_array_from_slice casts the length to i32: refuse rather than truncate.
-    if i32::try_from(data.len()).is_err() {
+    // jni's byte_array_from_slice casts the length to i32, and the JVM refuses the last few
+    // lengths below i32::MAX: refuse rather than truncate or report an IO failure.
+    if data.len() > MAX_JAVA_ARRAY {
         return Err(Coded::new(
             "codec",
             format!(
-                "frame too large: {} bytes; a Java byte[] holds at most 2 GiB - 1",
+                "frame too large: {} bytes; a Java byte[] holds at most {MAX_JAVA_ARRAY}",
                 data.len()
             ),
         ));
@@ -441,7 +445,7 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeFrameDecoderFrameBy
     _class: JClass<'local>,
     handle: jlong,
 ) -> jint {
-    // At most MAX_NATIVE_FRAME_BYTES (i32::MAX): nativeFrameDecoderNew refuses larger frames.
+    // At most MAX_JAVA_ARRAY: nativeFrameDecoderNew refuses larger frames.
     jint::try_from(unsafe { decoder(handle) }.frame_bytes()).unwrap_or(jint::MAX)
 }
 

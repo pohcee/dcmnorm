@@ -367,9 +367,9 @@ file failed), `DV_FRAMES_INVALID` (not a readable Part 10 file, or a deflated on
 `DV_FRAME_ARGUMENT` (a bad option or frame number), `unsupported:<reason>` (a layout the decoder
 leaves to `renderFrame`, e.g. 32-bit RT Dose, or `unsupported:codestream_mismatch`), `bad_span`
 (not one frame's bytes), `output_size` (`decodeInto`'s `out` has the wrong length) and `codec`
-(the codec failed, or "frame too large": a frame decodes to at most 2 GiB - 1 bytes, the most a
-`byte[]` holds, so a header claiming e.g. 65535 x 65535 RGB is refused before anything is
-allocated; a span over 2 GiB is `codec`, "frame span too large", not `bad_span`, since
+(the codec failed, or "frame too large": a frame decodes to at most `Integer.MAX_VALUE - 8`
+bytes, the longest `byte[]`, so a header claiming e.g. 65535 x 65535 RGB is refused before
+anything is allocated; a span over 2 GiB is `codec`, "frame span too large", not `bad_span`, since
 re-indexing can't help).
 
 ### Spatial Registration

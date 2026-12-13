@@ -227,6 +227,21 @@ public final class FramesTest {
             check(grey.getFrameBytes() > 0, "frameBytes is positive");
         }
 
+        // The JVM's array limit, Integer.MAX_VALUE - 8: 55245 x 9718 RGBA is MAX_VALUE - 7 bytes
+        // (refused), 36291 x 29587 16-bit grey is MAX_VALUE - 13 (accepted; nothing is
+        // allocated until a decode).
+        PixelFacts justOver = PixelFacts.fromJson(index.getPixel().toJson()
+            .replaceAll("\"rows\":\\d+", "\"rows\":55245")
+            .replaceAll("\"columns\":\\d+", "\"columns\":9718"));
+        FrameException over = expectCode("codec", () -> new FrameDecoder(justOver));
+        check(over.getMessage().contains("frame too large"), over.getMessage());
+        PixelFacts justUnder = PixelFacts.fromJson(Dcmnorm.indexFrames(fixture("ct.dcm")).getPixel().toJson()
+            .replaceAll("\"rows\":\\d+", "\"rows\":36291")
+            .replaceAll("\"columns\":\\d+", "\"columns\":29587"));
+        try (FrameDecoder under = new FrameDecoder(justUnder)) {
+            checkEquals(Integer.MAX_VALUE - 13, under.getFrameBytes(), "frameBytes just under the limit");
+        }
+
         // A span a byte[] can't hold is its own terminal error, not bad_span (re-indexing
         // wouldn't help). A sparse file stands in for a 3 GiB one.
         Path dir = Files.createTempDirectory("dcmnorm-frames-");

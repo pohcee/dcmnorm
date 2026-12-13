@@ -22,7 +22,8 @@ public final class FrameDecoder implements AutoCloseable {
     /**
      * @throws FrameException {@code unsupported:<reason>} for a layout this decoder doesn't
      *     handle (render those frames instead), or {@code codec}, "frame too large": a frame
-     *     decodes to at most 2 GiB - 1 bytes (a {@code byte[]}), so a header claiming more is
+     *     decodes to at most {@code Integer.MAX_VALUE - 8} bytes (the longest {@code byte[]}), so
+     *     a header claiming more is
      *     refused before anything is allocated
      */
     public FrameDecoder(PixelFacts pixel) throws FrameException {
@@ -60,7 +61,8 @@ public final class FrameDecoder implements AutoCloseable {
         return sampleFormat;
     }
 
-    /** {@code width * height * (2 | 4)}: a decoded frame's length (at most 2 GiB - 1). */
+    /** {@code width * height * (2 | 4)}: a decoded frame's length (at most {@code
+     * Integer.MAX_VALUE - 8}). */
     public int getFrameBytes() {
         return frameBytes;
     }
