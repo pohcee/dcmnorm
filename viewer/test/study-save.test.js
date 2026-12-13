@@ -552,6 +552,75 @@ test("storeRegistration writes a REG through the sink; the next save of the pair
   v.close();
 });
 
+// One path end to end: the pane's registration controller (registration-controller.js, the page store) -> this
+// controller's storeRegistration -> the sink -> the study's metadata, where DVObjects.latestOwn finds the user's REG.
+test("Save registration to study from the pane controller: the REG lands in the study and latestOwn finds it", async () => {
+  const FR = require("../src/viewer/frame-registry.js");
+  const { PaneRegistration } = require("../src/viewer/registration-controller.js");
+  const v = await viewer();
+  v.sink.capabilities.add("reg");
+  const globals = {
+    ...FR,
+    getSeriesImageInstances: (series) => series.instances,
+    plgText: (x) => (Array.isArray(x) ? String(x[0]) : x == null ? "" : String(x)),
+    DVStudySave: v.SS,
+    window: { DcmnormViewer: { can: () => false, plugins: () => ({}), sink: () => v.sink } },
+  };
+  const saved = {};
+  for (const [k, val] of Object.entries(globals)) {
+    saved[k] = Object.prototype.hasOwnProperty.call(globalThis, k) ? globalThis[k] : undefined;
+    globalThis[k] = val;
+  }
+  try {
+    const FIXED = "2.25.811";
+    const MOVING = "2.25.822";
+    const sopClassOf = (sop) => v.entry.metadata.series.flatMap((x) => x.instances).find((i) => i.SOPInstanceUID === sop).SOPClassUID;
+    const paneOf = (key, series, sop) => ({
+      key,
+      descriptor: { studyInstanceUID: F.STUDY_A1, seriesInstanceUID: series },
+      basis: { mode: "mpr", origin: [0, 0, 0], normal: [0, 0, 1], rowDir: [1, 0, 0], colDir: [0, 1, 0] },
+      controller: {
+        selectedSeries: { instances: [{ seriesInstanceUID: series, sopInstanceUID: sop }] },
+        findInstanceMetadataBySop: (_series, s) => ({ SOPClassUID: sopClassOf(s) }),
+      },
+    });
+    const registry = new FR.FrameRegistry();
+    const link = { enabled: true, registry, grid: { studyStore: v.studyStore, controllers: [] }, refreshOverlays() {} };
+    const registration = new PaneRegistration(link);
+    const moving = paneOf(MOVING, SER().mr, SOP().mr);
+    const fixed = paneOf(FIXED, SER().ct, SOP().ct1);
+    const pairKey = FR.frPairKey(MOVING, FIXED);
+    Object.assign(registration, {
+      _panes: () => [moving, fixed],
+      _pane: (c) => [moving, fixed].find((p) => p.controller === c) || null,
+      _volumetric: () => true,
+      _pairFor: (c) => (c === moving.controller ? { moving, fixed, pairKey } : null),
+      _readingPane: () => fixed,
+      _bestPaneOfFrame: (panes, key) => [moving, fixed].find((p) => p.key === key) || null,
+      _renderAll() {},
+      setStatus() {},
+    });
+    registration.frames.set(MOVING, { studyUid: F.STUDY_A1, seriesUid: SER().mr, forUid: MOVING });
+    registration.frames.set(FIXED, { studyUid: F.STUDY_A1, seriesUid: SER().ct, forUid: FIXED });
+    registry.setEdge({ moving: MOVING, fixed: FIXED, matrix: FR.frTranslation([4, 0, 0]), source: "manual" });
+    const res = await registration.saveToStudy(moving.controller);
+    assert.equal(res.status, 200);
+    assert.equal(v.sink.calls.length, 1);
+    const reg = v.sink.calls[0].objects[0];
+    assert.equal(reg.kind, "reg");
+    const own = DVObjects.latestOwn(v.entry.metadata, "ana", `reg:${MOVING}|${FIXED}`);
+    assert.deepEqual(own.map((o) => o.sop), [reg.sopInstanceUid], "the user's newest REG of the pair");
+    const j = JSON.parse(wasm.readJson(reg.bytes));
+    assert.deepEqual(j.RegistrationSequence[1].MatrixRegistrationSequence[0].MatrixSequence[0].FrameOfReferenceTransformationMatrix.split("\\").map(Number).slice(0, 4), [1, 0, 0, 4]);
+  } finally {
+    for (const [k, val] of Object.entries(saved)) {
+      if (val === undefined) delete globalThis[k];
+      else globalThis[k] = val;
+    }
+    v.close();
+  }
+});
+
 test("identity cancelled: nothing is stored and the draft is unchanged", async () => {
   const abort = Object.assign(new Error("no name was given"), { name: "AbortError" });
   const identityApi = { ensure: () => Promise.reject(abort) };
