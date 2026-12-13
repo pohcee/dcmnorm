@@ -94,6 +94,12 @@ WorkerReadable, `src/core/providers/worker-readable.js`) here, and its import en
 `src/core/providers/collected.js`. `local-shell.js`'s `start()` is `open()` here (`start` is kept), started by
 `src/start.js` (`DcmnormViewer.start`) rather than by `viewer-main.js`.
 
+**The decode path is no longer SafeBridge's (phase 3).** `src/core/decode/decode-worker.js` and
+`src/core/decode/wasm-source.js` were rewritten around the wasm frame APIs: every file gets a frame index (`indexFrames`,
+cached in IndexedDB by `src/core/index/frame-index-cache.js`), and the worker decodes one frame span per job (the browser's
+`ImageDecoder` for 8-bit JPEG, `FrameDecoder` otherwise) instead of exporting textures from whole-file reads. A SafeBridge
+change to either file can't be ported by diff any more; port its intent by hand.
+
 ## Write path objects (phase 5)
 
 The object builders were ported from SafeBridge's server builders at the same commit, under

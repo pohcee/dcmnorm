@@ -1,4 +1,4 @@
-// The local viewer's index pass (docs/local-viewer.md section 2 "Index pass"): what a set of local files holds, by
+// The local viewer's index pass (docs/viewer.md; spec section 4): what a set of local files holds, by
 // patient > study > series, with each instance's flat metadata (the rows render-server feeds buildStudyMetadata).
 //
 // - Candidates come from a StudyFileProvider (spec section 5.1, src/core/providers/): its list() and a WorkerReadable per

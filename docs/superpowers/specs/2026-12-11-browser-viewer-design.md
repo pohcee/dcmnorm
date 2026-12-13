@@ -64,7 +64,7 @@ Data:
 | End to end, 60 tiles, read `File` vs OPFS | Same within noise (decode and upload dominate) | Read from the user's files. |
 | Index scan, no BOT, 25k fragments: 8-byte reads | 6.5 s | Unacceptable. |
 | Same with 64 KB / 1 MB / **4 MB** windows | 4.0 s / 1.2 s / **0.75 s** | Windowed scan, cached in IndexedDB, coarse levels first. |
-| Header with 25k PerFrameFunctionalGroups items | 430 ms | Acceptable. Done once and cached. |
+| Header with 25k PerFrameFunctionalGroups items | 430 ms | Acceptable. Done once per open. |
 | JPEG tile decode, 512 px: `ImageDecoder` / `createImageBitmap` / wasm | 0.5 / 1.7 / 3.9 ms | The browser decodes JPEG 3-8× faster than wasm. |
 | Upload to GPU per 512 px tile: VideoFrame / ImageBitmap / raw RGBA / raw RGB | 1.6 / 0.8 / 0.35 / 0.12 ms | Upload raw bytes, not image objects. |
 | **60 tiles end to end** (512 px), best of each path | `ImageDecoder` → `copyTo` RGBA in worker → raw upload: **~60 ms**, first tile 17 ms; bitmap 66-73; wasm 92-128; VideoFrame upload 110 | **Winner: ImageDecoder + copyTo.** |
@@ -90,8 +90,8 @@ Observations that shape the design
 
 Reading large studies
 1. **Read the user's files in place, with a frame index (chosen).** The user picks files or a folder. A windowed scan
-   builds a per-file frame index (EOT, else BOT, else a fragment scan), cached in IndexedDB by
-   `(name, size, lastModified)`. Workers read exact frame bytes. Fastest to first image and no extra disk. The
+   builds a per-file frame index (EOT, else BOT, else a fragment scan), cached in IndexedDB (key and contents: section
+   5.2). Workers read exact frame bytes. Fastest to first image and no extra disk. The
    measurements show OPFS reads gain under 1 ms per tile, which decode time swamps.
 2. *Always copy into OPFS.* Uniform storage that persists in every browser. It costs about 1 s per GB before the first
    image, doubles disk use, and leaves patient data on the machine. Rejected as a default. OPFS stays a **provider**:
@@ -166,12 +166,18 @@ Per frame:
   - **JPEG baseline/extended, 8-bit, colour or grey:** `ImageDecoder` → `VideoFrame.copyTo` RGBA → transfer.
     - Fallbacks: `createImageBitmap`, then wasm.
     - Forced to wasm when the photometric/marker combination would decode with the wrong colours (RGB without an Adobe
-      transform marker), or when an ICC profile can't be applied in the shader.
+      transform marker).
+    - An ICC profile in the 2D viewer sends colour frames (any codec) to the legacy single-frame route (the texture
+      export, which applies it), not just to wasm. WSI ignores ICC on this path; phase 4 applies it in the shader.
   - **Everything else:** dcmnorm-wasm `FrameDecoder` (section 7) into a buffer the worker owns. That is RGBA8 for colour
     and raw stored u16/i16 for grey, with slope/intercept/VOI applied in shaders as today.
 - The page uploads raw buffers with `texSubImage3D` into texture arrays.
 - Priority: the visible frame or tile first, then neighbours. A request that is no longer visible is cancelled before
   decode. The worker count is `min(hardwareConcurrency - 2, 8)`.
+- The frame index cache in IndexedDB holds only byte offsets, pixel layout and per-frame rescale/window numbers, keyed by
+  SHA-256 of `[version, wasmVersion, relative path, size, lastModified]`. Headers and metadata are never stored, so a
+  header is parsed on every open (about 430-900 ms for a 25k-item PerFrameFunctionalGroups header: `indexFrames` and
+  `readJson` each parse it once).
 
 ### 5.3 Write seam
 
@@ -233,9 +239,9 @@ Ported from SafeBridge's server builders (`sb-api/shared-server/reporting/render
    - Returns header facts, a compact header, and per-frame `[offset, length]` spans, from the EOT, else the BOT, else a
      windowed fragment scan (default 4 MB windows).
    - Frames made of several fragments are grouped by codec start markers (JPEG SOI, J2K SOC).
-   - Reuses `from_reader_deferring` and `compute_frame_fragment_ranges`.
+   - Reuses `from_reader_until_pixel_data`. EOT and BOT give spans directly, with spot checks of the item tags.
 2. **`FrameDecoder`**
-   - Built once from that header. `decodeInto(span, out)` writes stored u16/i16 (grey) or RGBA8 (colour) straight into a
+   - Built once from `PixelFacts` (part of the `indexFrames` result), not from a header. `decodeInto(span, out)` writes stored u16/i16 (grey) or RGBA8 (colour) straight into a
      caller buffer.
    - No f64/f32 intermediates and no gzip. Applies YBR→RGB and the J2K MCT check as `normalize_decoded_render_attributes`
      does.
@@ -246,6 +252,12 @@ Ported from SafeBridge's server builders (`sb-api/shared-server/reporting/render
    - Reuses `build_pyramid` and `tile_positions`.
 4. **`iccLut3d(header, opticalPath, size = 33)`**: an RGBA8 3D LUT from the ICC profile, using moxcms, for the shader.
 5. **`writeSpatialRegistration(spec, sourceJson)`**: a wasm export of `build_spatial_registration`.
+   Also added in phase 3, beside `indexFrames` and `FrameDecoder`:
+   - `frameDecoderSupport(pixel)`: whether `FrameDecoder` takes these pixel facts, and the reason when not.
+   - `singleFrameObject(header, frameIndex, span, pixel)`: a 1-frame Part 10 object, for the legacy route.
+   - `planVolume(headers)`: `build_volume`'s geometry and slice order from compact headers only.
+   - `packStoredLayers(samples, layers, opts)`: stored layers packed as a frame-stack or volume texture, no f32 copy.
+   - `finishVolume(samples, plan, layers, opts)`: deshear and/or downsample a stored volume, as `pack_volume_texture`.
 6. **Measured experiment, not a commitment:** a second wasm bundle built with `opt-level=3` and `+simd128`, loaded when
    supported. Today the `platform_independent` feature deliberately compiles out JPEG SIMD for identical output. The
    bundle ships only if it wins clearly, and its output differences are documented.
@@ -324,7 +336,8 @@ Each phase ends green (Rust tests, Node tests, Playwright) and is usable.
 2. **Port:** the SafeBridge local viewer moved and genericised on the existing decode path. Parity with SafeBridge local
    mode on the ported tests. Pages shows the viewer.
 3. **wasm frame APIs:** `indexFrames`, `FrameDecoder`. The decode worker moves onto them, with the `ImageDecoder` route,
-   the IndexedDB index cache, and the 1 GiB ceiling removed. Benchmarks recorded against section 3.
+   the IndexedDB index cache, and the 1 GiB ceiling removed, except for files dcmnorm must read whole: no File Meta,
+   deflated, no Pixel Data, frames that can't be located (`wholeReadMaxBytes`). Benchmarks recorded against section 3.
 4. **WSI view:** `describeWsiHeaders`, `iccLut3d`, renderer, scheduler, tools.
 5. **Write path:** sinks, identity, the GSPS and KOS builders and their re-read; then SC, REG (with the wasm export), and
    the SR report panel; the PDF last.
@@ -361,6 +374,7 @@ SafeBridge adopting the package is follow-on work in the SafeBridge repo.
 - **Performance gates:** the section 3 targets are checked with `viewer/bench/` on the reference laptop, using the OpenSlide
   slides (downloaded and verified by a script) and the synthetic tomo generator. CI runs correctness and a small-fixture
   bench smoke test, not the multi-GB runs.
+  - For phase 3, G1/G2 (tomo HTJ2K / JPEG-LS frame decode ≤ 120 ms) are recorded, not blocking.
 - **Porting while SafeBridge keeps changing (owner's decision):** the port starts from SafeBridge commit
   `b7e3ed3dd339`, recorded in `viewer/PORTED_FROM.md`. SafeBridge's viewer keeps being developed. Viewer changes
   made there before it switches over are ported across by hand, diffing from that commit, and the recorded commit is

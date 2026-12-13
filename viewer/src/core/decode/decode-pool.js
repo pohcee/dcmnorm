@@ -1,4 +1,4 @@
-// The local viewer's decode workers (docs/local-viewer.md section 2 "Worker pool"; spec section 5.2):
+// The local viewer's decode workers (docs/viewer.md; spec section 5.2):
 // min(hardwareConcurrency - 2, 8) workers (at least 1), each with its own dcmnorm-wasm (decode-worker.js). Jobs run in the
 // viewer's priority order (interactive first, then thumbnail, texture, prefetch, background: render-server's work-scheduler
 // ranks, RenderSocket's PRIORITY_RANK), oldest first within one. The viewer's jobs have no affinity (each reads only its

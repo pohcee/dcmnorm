@@ -1,4 +1,4 @@
-// The local viewer's decode worker (docs/local-viewer.md section 2 "Worker pool"): a module worker with its own
+// The local viewer's decode worker (docs/viewer.md; spec section 5.2): a module worker with its own
 // dcmnorm-wasm, started by wasm-source.js through decode-pool.js. It runs dcmnorm over local files and nothing else: which
 // instance, which tier, which window and every size check are decided on the page (wasm-source.js, with viewer-core's rules),
 // so this file holds no rendering rule. A frame's pixels come from FrameDecoder or the browser's JPEG decoder (raw stored

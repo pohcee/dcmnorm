@@ -7,7 +7,8 @@ pool of workers (`worker.js`) that use the vendored dcmnorm-wasm build, and the 
 `--use-angle=gl --enable-gpu --ignore-gpu-blocklist`) runs it. `lib.mjs` serves `viewer/` as the
 root, on 127.0.0.1 only: the page is `/bench/index.html`, the wasm `/app/vendor/dcmnorm-wasm/`, and the page and
 workers import the viewer's modules from `/src/`.
-Recorded results are in `results/` (`2026-12-11-full.json`, `2026-12-11-followup.json`).
+Recorded results are in `results/` (`2026-12-11-full.json`, `2026-12-11-followup.json`; phase 3:
+`2026-12-13-phase3.json` and its gates, [below](#phase-3-results)).
 
 ## Setup
 
@@ -18,7 +19,8 @@ npx playwright install chromium        # once
 ```
 
 Environment: `BENCH_DATA` (inputs, default `bench/data`), `BENCH_OUT` (browser profile, logs, smoke
-output, default `bench/out`; both gitignored). Optional `BENCH_LOG` overrides the log path.
+output, default `bench/out`; both gitignored). Optional `BENCH_LOG` overrides the log path. `BENCH_MACHINE` labels the
+machine in the results' `machine` (beside the CPU model, cores, memory, OS and Node version, read by `run.mjs`).
 
 Data: `bench/fetch-slides.sh` downloads three OpenSlide whole-slide images (3DHISTECH-1, 3DHISTECH-2,
 CMU-1-JP2K-RCT-v2; several GB, sha256-verified) into `$BENCH_DATA/slides/<name>/`.
@@ -73,7 +75,7 @@ warm pipelines, and exits non-zero unless every stage returns finite numbers and
 | `decode_framedecoder` | `FrameDecoder.decodeInto` over spans already in memory, one worker: `{n, mean, p50, p95}` |
 | `decode_framedecoder_copy` | JPEG baseline only: the span's codestream through `ImageDecoder` + `copyTo` RGBA (the viewer worker's browser route) |
 | `pipe_frs_framedecoder_{cold,warm}` | As `pipe_*`: the pool reads each span (`FileReaderSync`), `FrameDecoder` decodes it, `texSubImage3D` uploads it |
-| `source_{cold,warm}` | The real viewer path: `createWasmSource({provider})` over the one file. `readyMs` (workers, header pass, frame index), `firstMs` (`studies.imageTexture` of frame 0; a WSI: its centre tile), `allMs` (`studies.imageStackTexture` of every frame; a WSI: 60 centre tiles at once), `routes` (the stage's `stats.routes` delta), `decodes`, `wholeReads`, `frameIndex`. Cold: page cache evicted and an empty in-memory frame-index cache; warm: that cache (the index comes from it), file cached. A JPEG-baseline colour WSI is `COLOR_PASSTHROUGH_ELIGIBLE` for `imageTexture`, so its tiles go through the source's frame op as WSI tile requests (`icc: "ignore"`), `via: "frame"` (decided before timing). A WSI's centre tile (`firstMs`) is also one of the `allMs` tiles, and is decoded again there |
+| `source_{cold,warm}` | The real viewer path: `createWasmSource({provider})` over the one file. `readyMs` (workers, header pass, frame index), `firstMs` (`studies.imageTexture` of frame 0; a WSI: its centre tile), `allMs` (`studies.imageStackTexture` of every frame; a stack of at least `source.stackSlabMinBytes` (256 MiB) in slabs of `floor(stackSlabBytes / frameBytes)` frames, all asked at once, as the viewer asks for it; `slabs` is their count, 0 for one whole-stack request; a WSI: 60 centre tiles at once), `routes` (the stage's `stats.routes` delta), `decodes`, `wholeReads`, `frameIndex`. Cold: page cache evicted and an empty in-memory frame-index cache; warm: that cache (the index comes from it), file cached. A JPEG-baseline colour WSI is `COLOR_PASSTHROUGH_ELIGIBLE` for `imageTexture`, so its tiles go through the source's frame op as WSI tile requests (`icc: "ignore"`), `via: "frame"` (decided before timing). A WSI's centre tile (`firstMs`) is also one of the `allMs` tiles, and is decoded again there |
 | `volume` | CT-like volume upload: R16UI staging to an R16F 3D texture on the GPU vs a CPU half-float LUT. `volume.wasm`: `packStoredLayers` (`contentKind: "volume"`) and `finishVolume` (`targetMaxDim` 256) over a synthetic 512x512x400 stored-u16 volume whose rescale differs slice to slice |
 
 `followup.mjs` additionally compares chunked-scan window sizes (64 KiB, 1 MiB, 4 MiB) and the
@@ -128,3 +130,50 @@ The gates hold on the reference laptop; elsewhere the numbers are informative on
 under `$BENCH_OUT/profile/Default/File System`) through `python3 -I`. This needs no root, but only
 drops clean pages, so the numbers are meaningful for local disks on Linux. Warm runs repeat a stage
 immediately without eviction.
+
+## Phase 3 results
+
+Recorded 2026-12-13: `results/2026-12-13-phase3.json` (`run.mjs`) and `results/2026-12-13-phase3-gates.txt` (`gates.mjs
+--baseline results/2026-12-11-full.json`).
+
+**Machine: claude-dev, not the reference laptop.** A VM with 12 of the 16 cores of an AMD Ryzen 9 9950X (lscpu model
+name) and 24 GB, Linux, Node v22.24.0, headless Chromium with no GPU: WebGL is ANGLE on SwiftShader (software). The
+section 3 values (and the 2026-12-11 baseline) are the reference laptop's (Intel Meteor Lake, Mesa GPU), so the verdicts
+below are read against section 3 with that caveat: decode-bound numbers compare fairly, upload-bound ones (G5) carry
+the software GL. The owner may re-run on the laptop (`BENCH_MACHINE="reference laptop" node bench/run.mjs ...`).
+
+| Gate | Dataset, measure | Section 3 | Gate | Measured (claude-dev) | Verdict |
+|---|---|---|---|---|---|
+| G1 | `tomo_htj2k.dcm` `decode_framedecoder.mean` | 333 ms | <= 120 ms | 70.8 ms | PASS |
+| G2 | `tomo_jls.dcm` `decode_framedecoder.mean` | 358 ms | <= 120 ms | 125 ms | FAIL (recorded, not blocking) |
+| G3 | `3DHISTECH-2` `indexFrames_4m_cold.ms` | 750 ms | <= 1,000 ms | 42.3 ms | PASS |
+| G4 | `3DHISTECH-2` `pipe_frs_imagedecoder_cold` first / all | 17 / ~60 ms | <= 25 / <= 75 ms | 22.1 / 57.9 ms | PASS |
+| G5 | `3DHISTECH-1` `pipe_frs_imagedecoder_cold` all | ~145 ms | <= 180 ms | 223 ms | FAIL |
+| G6 | `tomo_htj2k.dcm` `source_cold` first / all | 0.6 s / 5.5 s | <= 121 / <= 2,000 ms | 109 / 1,161 ms | PASS |
+| G7 | `tomo_raw.dcm` `source_cold` first / all | 65 / 300 ms | <= 100 / <= 600 ms | 32.2 / 810 ms | FAIL (all) |
+| G8 | `CMU-1-JP2K-RCT-v2` `decode_framedecoder.mean` | 9 ms | <= 9 ms | 4.9 ms | PASS |
+| R1 | `tomo_j2k.dcm` decode mean, `source_cold` first / all | 1,107 ms / 15 s | recorded | 576 ms; 623 / 5,234 ms | REC |
+
+Notes on the misses (findings for the owner; no code was tuned to pass):
+- **G2** (JPEG-LS, 125 ms against 120): the phase 3 ruling makes G1/G2 recorded, not blocking. JPEG-LS went from 358 ms
+  (section 3, the old `exportFrameTexture` path) to 125 ms; the Task 4 and Task 11 numbers below are what remains.
+- **G5** (3DHISTECH-1, 1024 px tiles, 223 ms against 180): the decodes take 1.6 ms a tile; `uploadCallMsTotal` is
+  160 ms of the 223, the 60 RGBA `texSubImage3D` calls on SwiftShader. The same stage's upload on the laptop's GPU is the
+  number the gate was set from; this machine can't measure it.
+- **G7** (`tomo_raw.dcm` all, 810 ms against 600): the first frame is 32 ms; the whole 981 MB stack comes in 20
+  slabs of 3 frames (the stack is over the source's 768 MiB stack limit, so it can't be asked for whole). The 2026-12-11
+  value (334 ms) was a whole-file read on the old path.
+- The WSI source numbers come through the source's internal `_frame` op for the two JPEG slides (`via: "frame"`: their
+  tiles are `COLOR_PASSTHROUGH_ELIGIBLE` for `imageTexture`): 3DHISTECH-2 first / all 3.0 / 30.8 ms, 3DHISTECH-1
+  9.2 / 46.4 ms. CMU-1-JP2K-RCT-v2 goes through `imageTexture` (`via: "imageTexture"`), 17.3 / 85.3 ms, all 60 tiles on
+  the `legacy` route (the slide has an ICC profile, which the 2D viewer applies through the legacy route).
+- Every file was read frame by frame: `wholeReads` is 0 in every source stage.
+
+Decisions this phase's numbers rest on:
+- **Task 4 (wasm optimisation level):** the codec crates and the dcmnorm frame path at `opt-level = 3` in the
+  `wasm-release` profile (the rest of the wasm stays at `s`), and `wasm-opt -O3` in `bindings/wasm/build.sh` (was `-Os`): HTJ2K 179 -> 127 ms in Node (about 114-117 ms in Chromium), JPEG-LS
+  213 -> 200 ms (about 190 ms), gzipped .wasm +9% (rule: <= 115%), on the reference laptop under load
+  (`results/2026-12-12-phase3-codec.json`). The JPEG-LS lookup table is kept for <= 8-bit data.
+- **Task 11 (simd128 bundle):** not shipped: HTJ2K 78.7 -> 56.0 ms (-28.9%), JPEG-LS 122.9 -> 120.8 ms (-1.7%); the
+  rule needs -20% on both (claude-dev, `results/2026-12-13-phase3-simd.json`).
+

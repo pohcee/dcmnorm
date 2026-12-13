@@ -4,7 +4,9 @@ The dcmnorm Viewer is a DICOM viewer that runs entirely in the browser on
 [dcmnorm-wasm](../bindings/wasm). You open a folder, some files or a `.zip`/`.tgz` of a study. The files are read and
 decoded in the page's own workers. Nothing is uploaded. What you save (measurements, key images, a snapshot, a
 registration, a report) is written as DICOM files next to the study, or downloaded (see [Saving](#saving)). Apart from
-that, the only thing about the study the browser keeps is a draft of work you have not saved yet.
+that, the browser keeps a draft of work you have not saved yet, and, in IndexedDB, a frame index for each file opened: byte
+offsets, pixel layout and per-frame rescale/window numbers. A frame index holds no UIDs, names, dates, paths, or any header
+text or bytes, and it is keyed by a SHA-256 hash (see [Frame indexes and large files](#frame-indexes-and-large-files)).
 
 It shows:
 - 2D stacks and multi-frame images, MPR and 3D;
@@ -71,6 +73,8 @@ const session = await DcmnormViewer.start({
   // as is (nothing is read from that key; the modal appears only if current() gives no name).
   plugins,       // { protocolStore?, registrationStore?, reporting?, identity? }
   branding,      // { name?, logoUrl?, helpUrl?, notice? }
+  frameIndexCache,    // the built-in local source's frame-index cache: a FrameIndexCache, or false for none (default: IndexedDB)
+  wholeReadMaxBytes,  // the largest file the built-in local source reads whole (default 1 GiB; see below)
 });
 await session.opened;   // { studyUid } once a study is open
 await session.close();  // closes the open screen and the viewer (decode workers terminated, listeners removed)
@@ -166,6 +170,47 @@ again under the new name. After a download the bar says to add the files to the 
 - Only one session runs at a time. `start()` while one is running rejects, so `close()` it first.
 - `DcmnormViewer.clearFrameIndexCache()` forgets every stored frame index. It is not immediate while a study is open:
   that session may still write a few entries under the old salt, which is harmless, since no later key can reach them.
+
+### Frame indexes and large files
+
+The built-in local source reads only the bytes of the frames it shows, whatever the file's size. When a file is opened,
+its header is parsed and its frames are located (`indexFrames`); the decode workers then read one frame's bytes per job.
+
+**`frameIndexCache`.** The frame index of each file (byte offsets, pixel layout and per-frame rescale/window numbers;
+never the header, UIDs, names, dates or paths) is kept so that the next open skips the scan. The default is an IndexedDB
+store (`dcmnorm-viewer` / `frame-index`), keyed by SHA-256 of `[version, wasmVersion, relative path, size,
+lastModified]` with a per-browser salt; only complete indexes of files with a `lastModified` are stored, so objects the
+viewer saves during the session are indexed but never cached. A host passes its own cache
+(`createFrameIndexCache({backend})` from `src/core/index/frame-index-cache.js`, with `memoryBackend()` or
+`idbBackend({dbName, store})`), or `false` for none. `DcmnormViewer.clearFrameIndexCache()` empties the default store and
+the running session's cache. The header itself is parsed again on every open.
+
+**`wholeReadMaxBytes`.** Some files have to be read whole, because their frames can't be located in place:
+- files with no File Meta, deflated files, and files with no Pixel Data (header and render reads);
+- files whose frames `indexFrames` can't locate (bit-packed pixels, or fragments it can't assign to frames).
+
+Each such read is bounded by `wholeReadMaxBytes` (default 1 GiB; `maxInMemoryBytes` is accepted as an alias). A file
+over it fails with `LOCAL_FILE_TOO_LARGE` and is listed unreadable; every other file, of any size, opens. A host on a
+small-memory device lowers it. Volumes (MPR, 3D) and frame stacks are assembled frame by frame, so a multi-GB
+multi-frame file opens in MPR too.
+
+**Counters** (`window.__dvSource.stats` for debugging, the source's `stats`):
+- `stats.frameIndex`: `{cached, scanned}`, the files whose index came from the cache or from a scan. Objects added
+  through `addObjects` (saved objects) count as `scanned`.
+- `stats.routes`: the frame jobs by the route that decoded them (`imagedecoder`, `bitmap`, `wasm`, `legacy`).
+- `stats.wholeReads`: the whole-file reads of decode jobs (frames, volume plans, renders). Whole reads in the open-time
+  header pass are not counted here.
+
+**A host that bundles the decode worker** (`src/core/decode/decode-worker.js`) into its own build must rebuild that
+bundle against this version: the worker protocol changed (the `frame`, `volumePlan`, `stackPack` and `volumeFinish` ops
+replace the whole-file `frameTexture`, `stackTexture` and `volumeTexture`), and so did the dcmnorm-wasm exports it calls.
+
+**Interfaces added in phase 3**, beyond the spec's (additive; nothing was renamed or removed):
+- `planVolume(...)` results carry `irregularSpacing` (the slices are unevenly spaced: `finishVolume` resamples them);
+- `StoredLayers` carries `signed` (the layers hold i16 rather than u16);
+- the worker's `stackPack` op takes `contentKind` (`"framestack"` or `"volume"`);
+- the local source has `colorTextureBytesPerPixel` (4: colour frames are RGBA8);
+- the Rust `TextureExportError` gains a `Volume(VolumeError)` variant (a volume plan refused at pack time).
 
 ### Errors
 
@@ -299,6 +344,9 @@ only). It never overwrites a `dv-*` key.
   page, even under a host's provider.
 - **Archives.** A compressed `.zip` or `.tgz` entry is held in memory, with no size cap yet. A multi-GB deflated
   archive can exhaust the tab. Stored (uncompressed) zips are read in place.
+- **Files read whole.** Files with no File Meta, deflated files, files with no Pixel Data, and files whose frames can't
+  be located (bit-packed, or fragments that can't be assigned to frames) are read whole, up to `wholeReadMaxBytes`
+  (default 1 GiB). Past it they are listed unreadable. Every other file is read frame by frame, whatever its size.
 - **Host readables.**
   - A `{kind: "bytes"}` readable is copied into every decode job, so it suits small files only.
   - `{kind: "opfs"}` needs Chromium 121 or later (read-only sync access handles).

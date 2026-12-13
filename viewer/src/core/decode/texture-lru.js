@@ -1,4 +1,4 @@
-// The local viewer's decoded-texture cache (docs/local-viewer.md section 2 "Memory"): an in-memory LRU bounded by
+// The local viewer's decoded-texture cache (docs/viewer.md): an in-memory LRU bounded by
 // bytes. An evicted texture is decoded again from the file, which is local and cheap. Memory only: local mode keeps no copy
 // of study data in OPFS, IndexedDB or a service worker.
 

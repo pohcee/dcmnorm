@@ -1,4 +1,4 @@
-// WasmSource (docs/local-viewer.md section 2): the viewer's StudySource over local files. It answers the source actions
+// WasmSource (docs/viewer.md; spec section 5.1): the viewer's StudySource over local files. It answers the source actions
 // the local viewer offers from files the user opened, with dcmnorm-wasm in decode workers, in the shapes render-server answers
 // them (render-server ws/study-service.js + studies-handler.js), so the viewer's decoders take them unchanged:
 //   studies.metadata           {studyInstanceUID, metadata, fromCache, generatedAt}  (viewer-core buildStudyMetadata)

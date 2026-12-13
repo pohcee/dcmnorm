@@ -1,0 +1,2166 @@
+{
+  "machine": {
+    "label": "claude-dev (VM: 12 of 16 cores of an AMD Ryzen 9 9950X, 24 GB; software GL, SwiftShader; not the reference laptop)",
+    "cpu": "AMD Ryzen 9 9950X 16-Core Processor",
+    "cores": 12,
+    "memGB": 24,
+    "os": "linux",
+    "node": "v22.24.0"
+  },
+  "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+  "limits": {
+    "max3d": 2048,
+    "maxLayers": 2048,
+    "max2d": 8192
+  },
+  "datasets": {
+    "3DHISTECH-1": {
+      "dataset": "3DHISTECH-1",
+      "file": "slides/3DHISTECH-1/000005.dcm",
+      "bytes": 283389672,
+      "indexCold": {
+        "info": {
+          "rows": 1024,
+          "cols": 1024,
+          "nFrames": 3304,
+          "spp": 3,
+          "photometric": "YBR_FULL_422",
+          "bitsAllocated": 8,
+          "ts": "1.2.840.10008.1.2.4.50",
+          "totalCols": 57344,
+          "totalRows": 60416,
+          "pixelDataOffset": 69028,
+          "size": 283389672,
+          "encapsulated": true,
+          "fragments": 3304,
+          "botEntries": 0
+        },
+        "headerMs": 6.5,
+        "headerReads": 2,
+        "scanMs": 430.40000000037253,
+        "scanReads": 3306,
+        "headerBytesSlim": 68790
+      },
+      "read_frs_cold": {
+        "method": "frs",
+        "concurrency": 1,
+        "n": 300,
+        "mean": 0.26,
+        "p50": 0.2000000011175871,
+        "p95": 0.40000000037252903,
+        "max": 1.099999999627471,
+        "totalMs": 78,
+        "MBps": 310.81696045704376,
+        "avgKB": 82.75190755208334
+      },
+      "read_frs_warm": {
+        "method": "frs",
+        "concurrency": 1,
+        "n": 300,
+        "mean": 0.12433333333581686,
+        "p50": 0.09999999962747097,
+        "p95": 0.2000000011175871,
+        "max": 0.30000000074505806,
+        "totalMs": 37.40000000037253,
+        "MBps": 648.2278854387147,
+        "avgKB": 82.75190755208334
+      },
+      "read_async_cold": {
+        "method": "async",
+        "concurrency": 1,
+        "n": 300,
+        "mean": 0.3630000000012418,
+        "p50": 0.2999999988824129,
+        "p95": 0.40000000037252903,
+        "max": 19.299999998882413,
+        "totalMs": 108.90000000037253,
+        "MBps": 222.6237182329337,
+        "avgKB": 82.75190755208334
+      },
+      "read_async_warm": {
+        "method": "async",
+        "concurrency": 1,
+        "n": 300,
+        "mean": 0.12800000000124176,
+        "p50": 0.09999999962747097,
+        "p95": 0.2000000011175871,
+        "max": 0.40000000037252903,
+        "totalMs": 38.40000000037253,
+        "MBps": 631.3469509222452,
+        "avgKB": 82.75190755208334
+      },
+      "read_async_cold_c16": {
+        "method": "async",
+        "concurrency": 16,
+        "n": 300,
+        "mean": 1.5559999999962748,
+        "p50": 1.099999999627471,
+        "p95": 6.799999998882413,
+        "max": 9.900000000372529,
+        "totalMs": 29.800000000745058,
+        "MBps": 813.5477488269555,
+        "avgKB": 82.75190755208334
+      },
+      "opfsCopy": {
+        "ms": 148.09999999962747,
+        "MBps": 1824.857877932959,
+        "quotaGB": 11.020808084,
+        "usageGB": 0.283389844
+      },
+      "read_opfs_cold": {
+        "method": "opfs",
+        "concurrency": 1,
+        "n": 300,
+        "mean": 0.11900000000372529,
+        "p50": 0.09999999962747097,
+        "p95": 0.2999999988824129,
+        "max": 0.8000000007450581,
+        "totalMs": 36,
+        "MBps": 673.4367476569282,
+        "avgKB": 82.75190755208334
+      },
+      "read_opfs_warm": {
+        "method": "opfs",
+        "concurrency": 1,
+        "n": 300,
+        "mean": 0.01966666666790843,
+        "p50": 0,
+        "p95": 0.09999999962747097,
+        "max": 0.10000000149011612,
+        "totalMs": 6,
+        "MBps": 4040.620485941569,
+        "avgKB": 82.75190755208334
+      },
+      "decode_bitmap": {
+        "method": "bitmap",
+        "n": 100,
+        "mean": 2.794000000022352,
+        "p50": 2.700000001117587,
+        "p95": 3.699999999254942,
+        "max": 4.400000000372529,
+        "outMBperTile": 4
+      },
+      "decode_imagedecoder": {
+        "method": "imagedecoder",
+        "n": 100,
+        "mean": 1.4230000000074505,
+        "p50": 1.300000000745058,
+        "p95": 2.100000001490116,
+        "max": 2.200000001117587,
+        "outMBperTile": 4
+      },
+      "decode_wasm-rgb": {
+        "method": "wasm-rgb",
+        "n": 100,
+        "mean": 7.923000000007451,
+        "p50": 7.5,
+        "p95": 10,
+        "max": 19.90000000037253,
+        "outMBperTile": 3
+      },
+      "pipe_frs_bitmap_cold": {
+        "read": "frs",
+        "method": "bitmap",
+        "n": 60,
+        "firstMs": 69.09999999962747,
+        "allMs": 172.5,
+        "perItemMs": 2.875,
+        "uploadCallMsTotal": 86.89999999292195,
+        "readMeanMs": 0.8466666666790843,
+        "decodeMeanMs": 4.213333333283662
+      },
+      "pipe_opfs_bitmap_cold": {
+        "read": "opfs",
+        "method": "bitmap",
+        "n": 60,
+        "firstMs": 53.69999999925494,
+        "allMs": 154.19999999925494,
+        "perItemMs": 2.569999999987582,
+        "uploadCallMsTotal": 75.00000000186265,
+        "readMeanMs": 0.3,
+        "decodeMeanMs": 4.736666666654249
+      },
+      "pipe_frs_bitmap_warm": {
+        "read": "frs",
+        "method": "bitmap",
+        "n": 60,
+        "firstMs": 56.69999999925494,
+        "allMs": 164.7999999988824,
+        "perItemMs": 2.74666666664804,
+        "uploadCallMsTotal": 84.70000000111759,
+        "readMeanMs": 0.9433333333271245,
+        "decodeMeanMs": 3.9899999999751645
+      },
+      "pipe_frs_imagedecoder_cold": {
+        "read": "frs",
+        "method": "imagedecoder",
+        "n": 60,
+        "firstMs": 53.5,
+        "allMs": 223,
+        "perItemMs": 3.716666666666667,
+        "uploadCallMsTotal": 160.49999999813735,
+        "readMeanMs": 0.6549999998261531,
+        "decodeMeanMs": 1.6283333332277834
+      },
+      "pipe_opfs_imagedecoder_cold": {
+        "read": "opfs",
+        "method": "imagedecoder",
+        "n": 60,
+        "firstMs": 51.69999999925494,
+        "allMs": 221.5,
+        "perItemMs": 3.691666666666667,
+        "uploadCallMsTotal": 163.09999999403954,
+        "readMeanMs": 0.31833333351338905,
+        "decodeMeanMs": 1.6466666665238638
+      },
+      "pipe_frs_imagedecoder_warm": {
+        "read": "frs",
+        "method": "imagedecoder",
+        "n": 60,
+        "firstMs": 49.90000000037253,
+        "allMs": 234.40000000037253,
+        "perItemMs": 3.9066666666728755,
+        "uploadCallMsTotal": 180.10000000149012,
+        "readMeanMs": 0.9466666667411725,
+        "decodeMeanMs": 1.6116666665300727
+      },
+      "pipe_frs_wasm-rgb_cold": {
+        "read": "frs",
+        "method": "wasm-rgb",
+        "n": 60,
+        "firstMs": 59.09999999962747,
+        "allMs": 176.7999999988824,
+        "perItemMs": 2.9466666666480403,
+        "uploadCallMsTotal": 35.100000005215406,
+        "readMeanMs": 2.359999999962747,
+        "decodeMeanMs": 11.4
+      },
+      "pipe_opfs_wasm-rgb_cold": {
+        "read": "opfs",
+        "method": "wasm-rgb",
+        "n": 60,
+        "firstMs": 62.70000000111759,
+        "allMs": 169.90000000037253,
+        "perItemMs": 2.8316666666728754,
+        "uploadCallMsTotal": 38.90000000409782,
+        "readMeanMs": 0.3766666667535901,
+        "decodeMeanMs": 10.701666666629414
+      },
+      "pipe_frs_wasm-rgb_warm": {
+        "read": "frs",
+        "method": "wasm-rgb",
+        "n": 60,
+        "firstMs": 57.79999999888241,
+        "allMs": 176.7999999988824,
+        "perItemMs": 2.9466666666480403,
+        "uploadCallMsTotal": 29.599999997764826,
+        "readMeanMs": 1.2783333332588276,
+        "decodeMeanMs": 10.148333333432674
+      },
+      "indexFrames_64k_cold": {
+        "window": 65536,
+        "ms": 464.19999999925494,
+        "reads": 2153,
+        "fragments": 3304,
+        "method": "scan",
+        "frames": 3304,
+        "unsupported": null,
+        "decoder": {
+          "sampleFormat": "rgba8",
+          "width": 1024,
+          "height": 1024
+        }
+      },
+      "indexFrames_1m_cold": {
+        "window": 1048576,
+        "ms": 181.09999999962747,
+        "reads": 258,
+        "fragments": 3304,
+        "method": "scan",
+        "frames": 3304,
+        "unsupported": null,
+        "decoder": {
+          "sampleFormat": "rgba8",
+          "width": 1024,
+          "height": 1024
+        }
+      },
+      "indexFrames_4m_cold": {
+        "window": 4194304,
+        "ms": 118.40000000037253,
+        "reads": 70,
+        "fragments": 3304,
+        "method": "scan",
+        "frames": 3304,
+        "unsupported": null,
+        "decoder": {
+          "sampleFormat": "rgba8",
+          "width": 1024,
+          "height": 1024
+        }
+      },
+      "decode_framedecoder": {
+        "method": "framedecoder",
+        "n": 100,
+        "mean": 8.248000000007451,
+        "p50": 8,
+        "p95": 10.199999999254942,
+        "max": 13.099999999627471,
+        "outMBperTile": 4
+      },
+      "decode_framedecoder_copy": {
+        "method": "framedecoder-copy",
+        "n": 100,
+        "mean": 2.3790000000037255,
+        "p50": 2.299999998882413,
+        "p95": 3.599999999627471,
+        "max": 4.299999998882413,
+        "outMBperTile": 4
+      },
+      "pipe_frs_framedecoder_cold": {
+        "read": "frs",
+        "method": "framedecoder",
+        "n": 60,
+        "firstMs": 62.90000000037253,
+        "allMs": 199,
+        "perItemMs": 3.316666666666667,
+        "uploadCallMsTotal": 38.000000001862645,
+        "readMeanMs": 2.0783333333519596,
+        "decodeMeanMs": 14.401666666629414
+      },
+      "pipe_frs_framedecoder_warm": {
+        "read": "frs",
+        "method": "framedecoder",
+        "n": 60,
+        "firstMs": 55.90000000037253,
+        "allMs": 190.5,
+        "perItemMs": 3.175,
+        "uploadCallMsTotal": 47.29999999701977,
+        "readMeanMs": 1.5716666667411725,
+        "decodeMeanMs": 14.644999999987583
+      },
+      "source_cold": {
+        "warm": false,
+        "readyMs": 217.2000000011176,
+        "firstMs": 9.199999999254942,
+        "allMs": 46.40000000037253,
+        "frames": 3304,
+        "count": 60,
+        "slabs": 0,
+        "wsi": true,
+        "via": "frame",
+        "routes": {
+          "imagedecoder": 61,
+          "bitmap": 0,
+          "wasm": 0,
+          "legacy": 0
+        },
+        "decodes": 61,
+        "wholeReads": 0,
+        "frameIndex": {
+          "cached": 0,
+          "scanned": 1
+        }
+      },
+      "source_warm": {
+        "warm": true,
+        "readyMs": 62.29999999888241,
+        "firstMs": 9.099999999627471,
+        "allMs": 67.70000000111759,
+        "frames": 3304,
+        "count": 60,
+        "slabs": 0,
+        "wsi": true,
+        "via": "frame",
+        "routes": {
+          "imagedecoder": 61,
+          "bitmap": 0,
+          "wasm": 0,
+          "legacy": 0
+        },
+        "decodes": 61,
+        "wholeReads": 0,
+        "frameIndex": {
+          "cached": 1,
+          "scanned": 0
+        }
+      }
+    },
+    "3DHISTECH-2": {
+      "dataset": "3DHISTECH-2",
+      "file": "slides/3DHISTECH-2/4_1",
+      "bytes": 1020405320,
+      "indexCold": {
+        "info": {
+          "rows": 512,
+          "cols": 512,
+          "nFrames": 25264,
+          "spp": 3,
+          "photometric": "YBR_FULL_422",
+          "bitsAllocated": 8,
+          "ts": "1.2.840.10008.1.2.4.50",
+          "totalCols": 267776,
+          "totalRows": 370688,
+          "pixelDataOffset": 2438892,
+          "size": 1020405320,
+          "encapsulated": true,
+          "fragments": 25264,
+          "botEntries": 25264
+        },
+        "headerMs": 248.09999999962747,
+        "headerReads": 38,
+        "scanMs": 3135.800000000745,
+        "scanReads": 25266,
+        "headerBytesSlim": 66188
+      },
+      "read_frs_cold": {
+        "method": "frs",
+        "concurrency": 1,
+        "n": 300,
+        "mean": 0.2076666666691502,
+        "p50": 0.19999999925494194,
+        "p95": 0.40000000037252903,
+        "max": 1,
+        "totalMs": 62.40000000037253,
+        "MBps": 186.05244465252255,
+        "avgKB": 39.627682291666666
+      },
+      "read_frs_warm": {
+        "method": "frs",
+        "concurrency": 1,
+        "n": 300,
+        "mean": 0.10033333333209157,
+        "p50": 0.09999999962747097,
+        "p95": 0.2000000011175871,
+        "max": 0.2000000011175871,
+        "totalMs": 30.199999999254942,
+        "MBps": 384.4262432673225,
+        "avgKB": 39.627682291666666
+      },
+      "read_async_cold": {
+        "method": "async",
+        "concurrency": 1,
+        "n": 300,
+        "mean": 1.0480000000012417,
+        "p50": 0.19999999925494194,
+        "p95": 0.40000000037252903,
+        "max": 188.7999999988824,
+        "totalMs": 314.40000000037253,
+        "MBps": 36.926439396860566,
+        "avgKB": 39.627682291666666
+      },
+      "read_async_warm": {
+        "method": "async",
+        "concurrency": 1,
+        "n": 300,
+        "mean": 0.10333333333333333,
+        "p50": 0.09999999962747097,
+        "p95": 0.2000000011175871,
+        "max": 0.2000000011175871,
+        "totalMs": 31,
+        "MBps": 374.5055660124748,
+        "avgKB": 39.627682291666666
+      },
+      "read_async_cold_c16": {
+        "method": "async",
+        "concurrency": 16,
+        "n": 300,
+        "mean": 0.9723333333308498,
+        "p50": 1,
+        "p95": 1.199999999254942,
+        "max": 1.300000000745058,
+        "totalMs": 18.90000000037253,
+        "MBps": 614.2683886856024,
+        "avgKB": 39.627682291666666
+      },
+      "opfsCopy": {
+        "ms": 517.7999999988824,
+        "MBps": 1879.3633565283917,
+        "quotaGB": 11.757823732,
+        "usageGB": 1.020405492
+      },
+      "read_opfs_cold": {
+        "method": "opfs",
+        "concurrency": 1,
+        "n": 300,
+        "mean": 0.08366666667163372,
+        "p50": 0.09999999962747097,
+        "p95": 0.19999999925494194,
+        "max": 1.200000001117587,
+        "totalMs": 25.100000001490116,
+        "MBps": 462.53675480866474,
+        "avgKB": 39.627682291666666
+      },
+      "read_opfs_warm": {
+        "method": "opfs",
+        "concurrency": 1,
+        "n": 300,
+        "mean": 0.00966666666790843,
+        "p50": 0,
+        "p95": 0.09999999962747097,
+        "max": 0.10000000149011612,
+        "totalMs": 3,
+        "MBps": 3869.8908487955728,
+        "avgKB": 39.627682291666666
+      },
+      "decode_bitmap": {
+        "method": "bitmap",
+        "n": 100,
+        "mean": 0.9399999999813735,
+        "p50": 0.900000000372529,
+        "p95": 1.300000000745058,
+        "max": 1.400000000372529,
+        "outMBperTile": 1
+      },
+      "decode_imagedecoder": {
+        "method": "imagedecoder",
+        "n": 100,
+        "mean": 0.34800000000745057,
+        "p50": 0.30000000074505806,
+        "p95": 0.6999999992549419,
+        "max": 0.7000000011175871,
+        "outMBperTile": 1
+      },
+      "decode_wasm-rgb": {
+        "method": "wasm-rgb",
+        "n": 100,
+        "mean": 2.249000000003725,
+        "p50": 2,
+        "p95": 3.099999999627471,
+        "max": 4.299999998882413,
+        "outMBperTile": 0.75
+      },
+      "pipe_frs_bitmap_cold": {
+        "read": "frs",
+        "method": "bitmap",
+        "n": 60,
+        "firstMs": 26.5,
+        "allMs": 59.40000000037253,
+        "perItemMs": 0.9900000000062088,
+        "uploadCallMsTotal": 15.900000000372529,
+        "readMeanMs": 2.273333333215366,
+        "decodeMeanMs": 1.611666666623205
+      },
+      "pipe_opfs_bitmap_cold": {
+        "read": "opfs",
+        "method": "bitmap",
+        "n": 60,
+        "firstMs": 15.199999999254942,
+        "allMs": 43.79999999888241,
+        "perItemMs": 0.7299999999813735,
+        "uploadCallMsTotal": 15.499999994412065,
+        "readMeanMs": 0.46333333319053055,
+        "decodeMeanMs": 1.8600000000558794
+      },
+      "pipe_frs_bitmap_warm": {
+        "read": "frs",
+        "method": "bitmap",
+        "n": 60,
+        "firstMs": 15.5,
+        "allMs": 44.40000000037253,
+        "perItemMs": 0.7400000000062088,
+        "uploadCallMsTotal": 17.39999999664724,
+        "readMeanMs": 0.784999999962747,
+        "decodeMeanMs": 1.5366666667473814
+      },
+      "pipe_frs_imagedecoder_cold": {
+        "read": "frs",
+        "method": "imagedecoder",
+        "n": 60,
+        "firstMs": 22.09999999962747,
+        "allMs": 57.90000000037253,
+        "perItemMs": 0.9650000000062088,
+        "uploadCallMsTotal": 37.80000000074506,
+        "readMeanMs": 0.5649999999441206,
+        "decodeMeanMs": 0.5100000001800556
+      },
+      "pipe_opfs_imagedecoder_cold": {
+        "read": "opfs",
+        "method": "imagedecoder",
+        "n": 60,
+        "firstMs": 15,
+        "allMs": 62.59999999962747,
+        "perItemMs": 1.0433333333271244,
+        "uploadCallMsTotal": 42.499999998137355,
+        "readMeanMs": 0.24499999998758237,
+        "decodeMeanMs": 0.5000000001241763
+      },
+      "pipe_frs_imagedecoder_warm": {
+        "read": "frs",
+        "method": "imagedecoder",
+        "n": 60,
+        "firstMs": 16.300000000745058,
+        "allMs": 64.70000000111759,
+        "perItemMs": 1.0783333333519598,
+        "uploadCallMsTotal": 41.1999999973923,
+        "readMeanMs": 0.5999999999068677,
+        "decodeMeanMs": 0.5100000001490116
+      },
+      "pipe_frs_wasm-rgb_cold": {
+        "read": "frs",
+        "method": "wasm-rgb",
+        "n": 60,
+        "firstMs": 16.199999999254942,
+        "allMs": 64.59999999962747,
+        "perItemMs": 1.0766666666604578,
+        "uploadCallMsTotal": 3.400000002235174,
+        "readMeanMs": 1.7683333333892126,
+        "decodeMeanMs": 3.7666666666356226
+      },
+      "pipe_opfs_wasm-rgb_cold": {
+        "read": "opfs",
+        "method": "wasm-rgb",
+        "n": 60,
+        "firstMs": 16.90000000037253,
+        "allMs": 51.59999999962747,
+        "perItemMs": 0.8599999999937912,
+        "uploadCallMsTotal": 3.700000001117587,
+        "readMeanMs": 0.32833333322778346,
+        "decodeMeanMs": 3.1000000000931323
+      },
+      "pipe_frs_wasm-rgb_warm": {
+        "read": "frs",
+        "method": "wasm-rgb",
+        "n": 60,
+        "firstMs": 17.5,
+        "allMs": 55.09999999962747,
+        "perItemMs": 0.9183333333271245,
+        "uploadCallMsTotal": 3.799999998882413,
+        "readMeanMs": 1.3783333332277834,
+        "decodeMeanMs": 3.055000000136594
+      },
+      "indexFrames_64k_cold": {
+        "window": 65536,
+        "ms": 44.69999999925494,
+        "reads": 42,
+        "fragments": 25264,
+        "method": "bot",
+        "frames": 25264,
+        "unsupported": null,
+        "decoder": {
+          "sampleFormat": "rgba8",
+          "width": 512,
+          "height": 512
+        }
+      },
+      "indexFrames_1m_cold": {
+        "window": 1048576,
+        "ms": 43,
+        "reads": 42,
+        "fragments": 25264,
+        "method": "bot",
+        "frames": 25264,
+        "unsupported": null,
+        "decoder": {
+          "sampleFormat": "rgba8",
+          "width": 512,
+          "height": 512
+        }
+      },
+      "indexFrames_4m_cold": {
+        "window": 4194304,
+        "ms": 42.30000000074506,
+        "reads": 42,
+        "fragments": 25264,
+        "method": "bot",
+        "frames": 25264,
+        "unsupported": null,
+        "decoder": {
+          "sampleFormat": "rgba8",
+          "width": 512,
+          "height": 512
+        }
+      },
+      "decode_framedecoder": {
+        "method": "framedecoder",
+        "n": 100,
+        "mean": 2.31,
+        "p50": 2.099999999627471,
+        "p95": 3.099999999627471,
+        "max": 4.700000001117587,
+        "outMBperTile": 1
+      },
+      "decode_framedecoder_copy": {
+        "method": "framedecoder-copy",
+        "n": 100,
+        "mean": 0.64,
+        "p50": 0.5,
+        "p95": 1,
+        "max": 2.799999998882413,
+        "outMBperTile": 1
+      },
+      "pipe_frs_framedecoder_cold": {
+        "read": "frs",
+        "method": "framedecoder",
+        "n": 60,
+        "firstMs": 21.59999999962747,
+        "allMs": 59.79999999888241,
+        "perItemMs": 0.9966666666480403,
+        "uploadCallMsTotal": 4.300000000745058,
+        "readMeanMs": 1.4033333332277835,
+        "decodeMeanMs": 3.890000000099341
+      },
+      "pipe_frs_framedecoder_warm": {
+        "read": "frs",
+        "method": "framedecoder",
+        "n": 60,
+        "firstMs": 20.5,
+        "allMs": 59.20000000111759,
+        "perItemMs": 0.9866666666852931,
+        "uploadCallMsTotal": 4.7000000067055225,
+        "readMeanMs": 0.9649999997889002,
+        "decodeMeanMs": 3.6050000000434617
+      },
+      "source_cold": {
+        "warm": false,
+        "readyMs": 212,
+        "firstMs": 3,
+        "allMs": 30.800000000745058,
+        "frames": 25264,
+        "count": 60,
+        "slabs": 0,
+        "wsi": true,
+        "via": "frame",
+        "routes": {
+          "imagedecoder": 61,
+          "bitmap": 0,
+          "wasm": 0,
+          "legacy": 0
+        },
+        "decodes": 61,
+        "wholeReads": 0,
+        "frameIndex": {
+          "cached": 0,
+          "scanned": 1
+        }
+      },
+      "source_warm": {
+        "warm": true,
+        "readyMs": 170,
+        "firstMs": 3,
+        "allMs": 24.59999999962747,
+        "frames": 25264,
+        "count": 60,
+        "slabs": 0,
+        "wsi": true,
+        "via": "frame",
+        "routes": {
+          "imagedecoder": 61,
+          "bitmap": 0,
+          "wasm": 0,
+          "legacy": 0
+        },
+        "decodes": 61,
+        "wholeReads": 0,
+        "frameIndex": {
+          "cached": 1,
+          "scanned": 0
+        }
+      }
+    },
+    "CMU-1-JP2K-RCT-v2": {
+      "dataset": "CMU-1-JP2K-RCT-v2",
+      "file": "slides/CMU-1-JP2K-RCT-v2/DCM_0.dcm",
+      "bytes": 714784216,
+      "indexCold": {
+        "info": {
+          "rows": 256,
+          "cols": 256,
+          "nFrames": 23220,
+          "spp": 3,
+          "photometric": "YBR_RCT",
+          "bitsAllocated": 8,
+          "ts": "1.2.840.10008.1.2.4.90",
+          "totalCols": 46000,
+          "totalRows": 32914,
+          "pixelDataOffset": 147848,
+          "size": 714784216,
+          "encapsulated": true,
+          "fragments": 23220,
+          "botEntries": 0
+        },
+        "headerMs": 1.799999998882413,
+        "headerReads": 2,
+        "scanMs": 2284.0999999996275,
+        "scanReads": 23222,
+        "headerBytesSlim": 147686
+      },
+      "read_frs_cold": {
+        "method": "frs",
+        "concurrency": 1,
+        "n": 300,
+        "mean": 0.1926666666691502,
+        "p50": 0.19999999925494194,
+        "p95": 0.40000000037252903,
+        "max": 1,
+        "totalMs": 57.80000000074506,
+        "MBps": 157.70139991002586,
+        "avgKB": 31.113014322916666
+      },
+      "read_frs_warm": {
+        "method": "frs",
+        "concurrency": 1,
+        "n": 300,
+        "mean": 0.09999999999379118,
+        "p50": 0.09999999962747097,
+        "p95": 0.2000000011175871,
+        "max": 0.2000000011175871,
+        "totalMs": 30.09999999962747,
+        "MBps": 302.8286018282327,
+        "avgKB": 31.113014322916666
+      },
+      "read_async_cold": {
+        "method": "async",
+        "concurrency": 1,
+        "n": 300,
+        "mean": 0.185,
+        "p50": 0.19999999925494194,
+        "p95": 0.40000000037252903,
+        "max": 1.200000001117587,
+        "totalMs": 55.69999999925494,
+        "MBps": 163.64705412996264,
+        "avgKB": 31.113014322916666
+      },
+      "read_async_warm": {
+        "method": "async",
+        "concurrency": 1,
+        "n": 300,
+        "mean": 0.10033333333830038,
+        "p50": 0.09999999962747097,
+        "p95": 0.2000000011175871,
+        "max": 0.30000000074505806,
+        "totalMs": 30.200000001117587,
+        "MBps": 301.82585809866475,
+        "avgKB": 31.113014322916666
+      },
+      "read_async_cold_c16": {
+        "method": "async",
+        "concurrency": 16,
+        "n": 300,
+        "mean": 1.0176666666691503,
+        "p50": 1,
+        "p95": 1.300000000745058,
+        "max": 1.700000001117587,
+        "totalMs": 19.90000000037253,
+        "MBps": 458.0472821480581,
+        "avgKB": 31.113014322916666
+      },
+      "opfsCopy": {
+        "ms": 367.30000000074506,
+        "MBps": 1855.8980358573228,
+        "quotaGB": 11.45220264,
+        "usageGB": 0.7147844
+      },
+      "read_opfs_cold": {
+        "method": "opfs",
+        "concurrency": 1,
+        "n": 300,
+        "mean": 0.07766666666915019,
+        "p50": 0.09999999962747097,
+        "p95": 0.2000000011175871,
+        "max": 0.900000000372529,
+        "totalMs": 23.40000000037253,
+        "MBps": 389.53593652871274,
+        "avgKB": 31.113014322916666
+      },
+      "read_opfs_warm": {
+        "method": "opfs",
+        "concurrency": 1,
+        "n": 300,
+        "mean": 0.008333333333333333,
+        "p50": 0,
+        "p95": 0.09999999962747097,
+        "max": 0.10000000149011612,
+        "totalMs": 2.5,
+        "MBps": 3646.056365966797,
+        "avgKB": 31.113014322916666
+      },
+      "decode_wasm-rgb": {
+        "method": "wasm-rgb",
+        "n": 100,
+        "mean": 5.27,
+        "p50": 3.400000000372529,
+        "p95": 12.300000000745058,
+        "max": 19.699999999254942,
+        "outMBperTile": 0.1875
+      },
+      "pipe_frs_wasm-rgb_cold": {
+        "read": "frs",
+        "method": "wasm-rgb",
+        "n": 60,
+        "firstMs": 13.200000001117587,
+        "allMs": 76.5,
+        "perItemMs": 1.275,
+        "uploadCallMsTotal": 1.299999998882413,
+        "readMeanMs": 1.3800000000745059,
+        "decodeMeanMs": 6.663333333345751
+      },
+      "pipe_opfs_wasm-rgb_cold": {
+        "read": "opfs",
+        "method": "wasm-rgb",
+        "n": 60,
+        "firstMs": 8,
+        "allMs": 57.90000000037253,
+        "perItemMs": 0.9650000000062088,
+        "uploadCallMsTotal": 1.1999999973922968,
+        "readMeanMs": 0.1600000001800557,
+        "decodeMeanMs": 5.80333333335196
+      },
+      "pipe_frs_wasm-rgb_warm": {
+        "read": "frs",
+        "method": "wasm-rgb",
+        "n": 60,
+        "firstMs": 12.900000000372529,
+        "allMs": 65.29999999888241,
+        "perItemMs": 1.088333333314707,
+        "uploadCallMsTotal": 1.400000000372529,
+        "readMeanMs": 0.8433333334513009,
+        "decodeMeanMs": 5.724999999813735
+      },
+      "indexFrames_64k_cold": {
+        "window": 65536,
+        "ms": 1037.9000000003725,
+        "reads": 6798,
+        "fragments": 23220,
+        "method": "scan",
+        "frames": 23220,
+        "unsupported": null,
+        "decoder": {
+          "sampleFormat": "rgba8",
+          "width": 256,
+          "height": 256
+        }
+      },
+      "indexFrames_1m_cold": {
+        "window": 1048576,
+        "ms": 433.7999999988824,
+        "reads": 654,
+        "fragments": 23220,
+        "method": "scan",
+        "frames": 23220,
+        "unsupported": null,
+        "decoder": {
+          "sampleFormat": "rgba8",
+          "width": 256,
+          "height": 256
+        }
+      },
+      "indexFrames_4m_cold": {
+        "window": 4194304,
+        "ms": 292.09999999962747,
+        "reads": 173,
+        "fragments": 23220,
+        "method": "scan",
+        "frames": 23220,
+        "unsupported": null,
+        "decoder": {
+          "sampleFormat": "rgba8",
+          "width": 256,
+          "height": 256
+        }
+      },
+      "decode_framedecoder": {
+        "method": "framedecoder",
+        "n": 100,
+        "mean": 4.94,
+        "p50": 3.300000000745058,
+        "p95": 12.100000001490116,
+        "max": 12.400000000372529,
+        "outMBperTile": 0.25
+      },
+      "pipe_frs_framedecoder_cold": {
+        "read": "frs",
+        "method": "framedecoder",
+        "n": 60,
+        "firstMs": 21.40000000037253,
+        "allMs": 79.5,
+        "perItemMs": 1.325,
+        "uploadCallMsTotal": 1.4999999981373549,
+        "readMeanMs": 2.298333333370586,
+        "decodeMeanMs": 6.088333333252619
+      },
+      "pipe_frs_framedecoder_warm": {
+        "read": "frs",
+        "method": "framedecoder",
+        "n": 60,
+        "firstMs": 11.400000000372529,
+        "allMs": 58.100000001490116,
+        "perItemMs": 0.9683333333581686,
+        "uploadCallMsTotal": 1.8000000026077032,
+        "readMeanMs": 0.4433333330787718,
+        "decodeMeanMs": 5.805000000136594
+      },
+      "source_cold": {
+        "warm": false,
+        "readyMs": 377.30000000074506,
+        "firstMs": 17.299999998882413,
+        "allMs": 85.30000000074506,
+        "frames": 23220,
+        "count": 60,
+        "slabs": 0,
+        "wsi": true,
+        "via": "imageTexture",
+        "routes": {
+          "imagedecoder": 0,
+          "bitmap": 0,
+          "wasm": 0,
+          "legacy": 60
+        },
+        "decodes": 60,
+        "wholeReads": 0,
+        "frameIndex": {
+          "cached": 0,
+          "scanned": 1
+        }
+      },
+      "source_warm": {
+        "warm": true,
+        "readyMs": 56.5,
+        "firstMs": 7.900000000372529,
+        "allMs": 81.29999999888241,
+        "frames": 23220,
+        "count": 60,
+        "slabs": 0,
+        "wsi": true,
+        "via": "imageTexture",
+        "routes": {
+          "imagedecoder": 0,
+          "bitmap": 0,
+          "wasm": 0,
+          "legacy": 60
+        },
+        "decodes": 60,
+        "wholeReads": 0,
+        "frameIndex": {
+          "cached": 1,
+          "scanned": 0
+        }
+      }
+    },
+    "tomo_htj2k.dcm": {
+      "dataset": "tomo_htj2k.dcm",
+      "file": "tomo/tomo_htj2k.dcm",
+      "bytes": 499883448,
+      "indexCold": {
+        "info": {
+          "rows": 3328,
+          "cols": 2457,
+          "nFrames": 60,
+          "spp": 1,
+          "photometric": "MONOCHROME2",
+          "bitsAllocated": 16,
+          "ts": "1.2.840.10008.1.2.4.201",
+          "pixelDataOffset": 754,
+          "size": 499883448,
+          "encapsulated": true,
+          "fragments": 60,
+          "botEntries": 60
+        },
+        "headerMs": 1.799999998882413,
+        "headerReads": 1,
+        "scanMs": 8.400000000372529,
+        "scanReads": 62,
+        "headerBytesSlim": 770
+      },
+      "read_frs_cold": {
+        "method": "frs",
+        "concurrency": 1,
+        "n": 60,
+        "mean": 2.7083333333333335,
+        "p50": 2.699999999254942,
+        "p95": 3.099999999627471,
+        "max": 3.299999998882413,
+        "totalMs": 162.5,
+        "MBps": 2933.689680833083,
+        "avgKB": 8136.099381510417
+      },
+      "read_frs_warm": {
+        "method": "frs",
+        "concurrency": 1,
+        "n": 60,
+        "mean": 1.8316666666728756,
+        "p50": 1.800000000745058,
+        "p95": 2,
+        "max": 2.099999999627471,
+        "totalMs": 110,
+        "MBps": 4333.859755776145,
+        "avgKB": 8136.099381510417
+      },
+      "read_async_cold": {
+        "method": "async",
+        "concurrency": 1,
+        "n": 60,
+        "mean": 2.841666666666667,
+        "p50": 2.699999999254942,
+        "p95": 3,
+        "max": 11.900000000372529,
+        "totalMs": 170.5,
+        "MBps": 2796.038552113642,
+        "avgKB": 8136.099381510417
+      },
+      "read_async_warm": {
+        "method": "async",
+        "concurrency": 1,
+        "n": 60,
+        "mean": 1.913333333314707,
+        "p50": 1.900000000372529,
+        "p95": 2.099999999627471,
+        "max": 2.100000001490116,
+        "totalMs": 114.79999999888241,
+        "MBps": 4152.653076132552,
+        "avgKB": 8136.099381510417
+      },
+      "read_async_cold_c16": {
+        "method": "async",
+        "concurrency": 16,
+        "n": 60,
+        "mean": 40.68666666668529,
+        "p50": 34.90000000037253,
+        "p95": 68.80000000074506,
+        "max": 68.90000000037253,
+        "totalMs": 159.30000000074506,
+        "MBps": 2992.621300270849,
+        "avgKB": 8136.099381510417
+      },
+      "opfsCopy": {
+        "ms": 213,
+        "MBps": 2238.1502608178366,
+        "quotaGB": 11.237301866,
+        "usageGB": 0.499883626
+      },
+      "read_opfs_cold": {
+        "method": "opfs",
+        "concurrency": 1,
+        "n": 60,
+        "mean": 2.290000000006209,
+        "p50": 2.299999998882413,
+        "p95": 2.900000000372529,
+        "max": 3.599999999627471,
+        "totalMs": 137.40000000037253,
+        "MBps": 3469.6111581811024,
+        "avgKB": 8136.099381510417
+      },
+      "read_opfs_warm": {
+        "method": "opfs",
+        "concurrency": 1,
+        "n": 60,
+        "mean": 1.7916666666666667,
+        "p50": 1.400000000372529,
+        "p95": 2.100000001490116,
+        "max": 18.09999999962747,
+        "totalMs": 107.5,
+        "MBps": 4434.647191956986,
+        "avgKB": 8136.099381510417
+      },
+      "decode_wasm-gray": {
+        "method": "wasm-gray",
+        "n": 60,
+        "mean": 128.77833333332092,
+        "p50": 126.69999999925494,
+        "p95": 128.5,
+        "max": 224.30000000074506,
+        "outMBperTile": 15.59619140625
+      },
+      "pipe_frs_wasm-gray_cold": {
+        "read": "frs",
+        "method": "wasm-gray",
+        "n": 60,
+        "firstMs": 1807.4000000003725,
+        "allMs": 3064.9000000003725,
+        "perItemMs": 51.081666666672874,
+        "uploadCallMsTotal": 175.09999999962747,
+        "readMeanMs": 13.21666666691502,
+        "decodeMeanMs": 171.29166666666666
+      },
+      "pipe_opfs_wasm-gray_cold": {
+        "read": "opfs",
+        "method": "wasm-gray",
+        "n": 60,
+        "firstMs": 1822.9000000003725,
+        "allMs": 3055.5,
+        "perItemMs": 50.925,
+        "uploadCallMsTotal": 170.30000000447035,
+        "readMeanMs": 7.148333333432674,
+        "decodeMeanMs": 168.53333333317812
+      },
+      "pipe_frs_wasm-gray_warm": {
+        "read": "frs",
+        "method": "wasm-gray",
+        "n": 60,
+        "firstMs": 1820.5,
+        "allMs": 3071.300000000745,
+        "perItemMs": 51.18833333334575,
+        "uploadCallMsTotal": 184.10000000335276,
+        "readMeanMs": 11.030000000291814,
+        "decodeMeanMs": 168.26499999988204
+      },
+      "indexFrames_64k_cold": {
+        "window": 65536,
+        "ms": 10.599999999627471,
+        "reads": 4,
+        "fragments": 60,
+        "method": "bot",
+        "frames": 60,
+        "unsupported": null,
+        "decoder": {
+          "sampleFormat": "uint16",
+          "width": 2457,
+          "height": 3328
+        }
+      },
+      "indexFrames_1m_cold": {
+        "window": 1048576,
+        "ms": 1.900000000372529,
+        "reads": 4,
+        "fragments": 60,
+        "method": "bot",
+        "frames": 60,
+        "unsupported": null,
+        "decoder": {
+          "sampleFormat": "uint16",
+          "width": 2457,
+          "height": 3328
+        }
+      },
+      "indexFrames_4m_cold": {
+        "window": 4194304,
+        "ms": 1.099999999627471,
+        "reads": 4,
+        "fragments": 60,
+        "method": "bot",
+        "frames": 60,
+        "unsupported": null,
+        "decoder": {
+          "sampleFormat": "uint16",
+          "width": 2457,
+          "height": 3328
+        }
+      },
+      "decode_framedecoder": {
+        "method": "framedecoder",
+        "n": 60,
+        "mean": 70.78833333331471,
+        "p50": 70.80000000074506,
+        "p95": 71.69999999925494,
+        "max": 73.5,
+        "outMBperTile": 15.59619140625
+      },
+      "pipe_frs_framedecoder_cold": {
+        "read": "frs",
+        "method": "framedecoder",
+        "n": 60,
+        "firstMs": 1742.9000000003725,
+        "allMs": 2593.699999999255,
+        "perItemMs": 43.22833333332092,
+        "uploadCallMsTotal": 207.59999999590218,
+        "readMeanMs": 11.02833333319674,
+        "decodeMeanMs": 105.21333333334574
+      },
+      "pipe_frs_framedecoder_warm": {
+        "read": "frs",
+        "method": "framedecoder",
+        "n": 60,
+        "firstMs": 1769.9000000003725,
+        "allMs": 2619.0999999996275,
+        "perItemMs": 43.65166666666046,
+        "uploadCallMsTotal": 155.80000001005828,
+        "readMeanMs": 8.77666666675359,
+        "decodeMeanMs": 106.94333333326503
+      },
+      "source_cold": {
+        "warm": false,
+        "readyMs": 68.90000000037253,
+        "firstMs": 108.59999999962747,
+        "allMs": 1160.5,
+        "frames": 60,
+        "count": 60,
+        "slabs": 20,
+        "wsi": false,
+        "via": "imageTexture",
+        "routes": {
+          "imagedecoder": 0,
+          "bitmap": 0,
+          "wasm": 61,
+          "legacy": 0
+        },
+        "decodes": 61,
+        "wholeReads": 0,
+        "frameIndex": {
+          "cached": 0,
+          "scanned": 1
+        }
+      },
+      "source_warm": {
+        "warm": true,
+        "readyMs": 57.30000000074506,
+        "firstMs": 111.30000000074506,
+        "allMs": 1124.5,
+        "frames": 60,
+        "count": 60,
+        "slabs": 20,
+        "wsi": false,
+        "via": "imageTexture",
+        "routes": {
+          "imagedecoder": 0,
+          "bitmap": 0,
+          "wasm": 61,
+          "legacy": 0
+        },
+        "decodes": 61,
+        "wholeReads": 0,
+        "frameIndex": {
+          "cached": 1,
+          "scanned": 0
+        }
+      }
+    },
+    "tomo_j2k.dcm": {
+      "dataset": "tomo_j2k.dcm",
+      "file": "tomo/tomo_j2k.dcm",
+      "bytes": 477092728,
+      "indexCold": {
+        "info": {
+          "rows": 3328,
+          "cols": 2457,
+          "nFrames": 60,
+          "spp": 1,
+          "photometric": "MONOCHROME2",
+          "bitsAllocated": 16,
+          "ts": "1.2.840.10008.1.2.4.90",
+          "pixelDataOffset": 752,
+          "size": 477092728,
+          "encapsulated": true,
+          "fragments": 60,
+          "botEntries": 60
+        },
+        "headerMs": 0.7000000011175871,
+        "headerReads": 1,
+        "scanMs": 8.799999998882413,
+        "scanReads": 62,
+        "headerBytesSlim": 768
+      },
+      "read_frs_cold": {
+        "method": "frs",
+        "concurrency": 1,
+        "n": 60,
+        "mean": 2.555000000012418,
+        "p50": 2.5,
+        "p95": 2.900000000372529,
+        "max": 3.100000001490116,
+        "totalMs": 153.40000000037253,
+        "MBps": 2966.0342289779237,
+        "avgKB": 7765.156705729167
+      },
+      "read_frs_warm": {
+        "method": "frs",
+        "concurrency": 1,
+        "n": 60,
+        "mean": 1.7016666666604578,
+        "p50": 1.699999999254942,
+        "p95": 1.900000000372529,
+        "max": 1.900000000372529,
+        "totalMs": 102.09999999962747,
+        "MBps": 4456.313915063452,
+        "avgKB": 7765.156705729167
+      },
+      "read_async_cold": {
+        "method": "async",
+        "concurrency": 1,
+        "n": 60,
+        "mean": 3.326666666660458,
+        "p50": 2.599999999627471,
+        "p95": 3.200000001117587,
+        "max": 36.09999999962747,
+        "totalMs": 199.59999999962747,
+        "MBps": 2279.507268172182,
+        "avgKB": 7765.156705729167
+      },
+      "read_async_warm": {
+        "method": "async",
+        "concurrency": 1,
+        "n": 60,
+        "mean": 1.7216666666790843,
+        "p50": 1.700000001117587,
+        "p95": 1.900000000372529,
+        "max": 1.900000000372529,
+        "totalMs": 103.40000000037253,
+        "MBps": 4400.286757492061,
+        "avgKB": 7765.156705729167
+      },
+      "read_async_cold_c16": {
+        "method": "async",
+        "concurrency": 16,
+        "n": 60,
+        "mean": 28.88000000001242,
+        "p50": 27.200000001117587,
+        "p95": 36.5,
+        "max": 37.59999999962747,
+        "totalMs": 116,
+        "MBps": 3922.324575226882,
+        "avgKB": 7765.156705729167
+      },
+      "opfsCopy": {
+        "ms": 217.59999999962747,
+        "MBps": 2090.9516601037312,
+        "quotaGB": 11.214511142,
+        "usageGB": 0.477092902
+      },
+      "read_opfs_cold": {
+        "method": "opfs",
+        "concurrency": 1,
+        "n": 60,
+        "mean": 2.511666666654249,
+        "p50": 2.199999999254942,
+        "p95": 3,
+        "max": 19.90000000037253,
+        "totalMs": 150.7999999988824,
+        "MBps": 3017.1727501968853,
+        "avgKB": 7765.156705729167
+      },
+      "read_opfs_warm": {
+        "method": "opfs",
+        "concurrency": 1,
+        "n": 60,
+        "mean": 1.448333333339542,
+        "p50": 1.400000000372529,
+        "p95": 1.799999998882413,
+        "max": 4.899999998509884,
+        "totalMs": 86.90000000037253,
+        "MBps": 5235.784243088238,
+        "avgKB": 7765.156705729167
+      },
+      "decode_wasm-gray": {
+        "method": "wasm-gray",
+        "n": 60,
+        "mean": 633.1483333333396,
+        "p50": 633,
+        "p95": 637.6999999992549,
+        "max": 641.0999999996275,
+        "outMBperTile": 15.59619140625
+      },
+      "pipe_frs_wasm-gray_cold": {
+        "read": "frs",
+        "method": "wasm-gray",
+        "n": 60,
+        "firstMs": 2387,
+        "allMs": 7272,
+        "perItemMs": 121.2,
+        "uploadCallMsTotal": 173.3999999947846,
+        "readMeanMs": 12.24333333329608,
+        "decodeMeanMs": 682.4049999999503
+      },
+      "pipe_opfs_wasm-gray_cold": {
+        "read": "opfs",
+        "method": "wasm-gray",
+        "n": 60,
+        "firstMs": 2376.2000000011176,
+        "allMs": 7204.700000001118,
+        "perItemMs": 120.07833333335196,
+        "uploadCallMsTotal": 221.29999999329448,
+        "readMeanMs": 7.6883333332526185,
+        "decodeMeanMs": 679.2366666666543
+      },
+      "pipe_frs_wasm-gray_warm": {
+        "read": "frs",
+        "method": "wasm-gray",
+        "n": 60,
+        "firstMs": 2365.300000000745,
+        "allMs": 7228.199999999255,
+        "perItemMs": 120.46999999998758,
+        "uploadCallMsTotal": 156.80000000447035,
+        "readMeanMs": 13.495000000204891,
+        "decodeMeanMs": 680.5783333332898
+      },
+      "indexFrames_64k_cold": {
+        "window": 65536,
+        "ms": 2,
+        "reads": 4,
+        "fragments": 60,
+        "method": "bot",
+        "frames": 60,
+        "unsupported": null,
+        "decoder": {
+          "sampleFormat": "uint16",
+          "width": 2457,
+          "height": 3328
+        }
+      },
+      "indexFrames_1m_cold": {
+        "window": 1048576,
+        "ms": 1.800000000745058,
+        "reads": 4,
+        "fragments": 60,
+        "method": "bot",
+        "frames": 60,
+        "unsupported": null,
+        "decoder": {
+          "sampleFormat": "uint16",
+          "width": 2457,
+          "height": 3328
+        }
+      },
+      "indexFrames_4m_cold": {
+        "window": 4194304,
+        "ms": 0.8000000007450581,
+        "reads": 4,
+        "fragments": 60,
+        "method": "bot",
+        "frames": 60,
+        "unsupported": null,
+        "decoder": {
+          "sampleFormat": "uint16",
+          "width": 2457,
+          "height": 3328
+        }
+      },
+      "decode_framedecoder": {
+        "method": "framedecoder",
+        "n": 60,
+        "mean": 575.8949999999876,
+        "p50": 574,
+        "p95": 582.6000000014901,
+        "max": 586.8000000007451,
+        "outMBperTile": 15.59619140625
+      },
+      "pipe_frs_framedecoder_cold": {
+        "read": "frs",
+        "method": "framedecoder",
+        "n": 60,
+        "firstMs": 2274.2000000011176,
+        "allMs": 6711.300000000745,
+        "perItemMs": 111.85500000001242,
+        "uploadCallMsTotal": 142.59999999962747,
+        "readMeanMs": 10.511666666685294,
+        "decodeMeanMs": 628.6416666666667
+      },
+      "pipe_frs_framedecoder_warm": {
+        "read": "frs",
+        "method": "framedecoder",
+        "n": 60,
+        "firstMs": 2276.199999999255,
+        "allMs": 6707.5999999996275,
+        "perItemMs": 111.79333333332713,
+        "uploadCallMsTotal": 124.59999999776483,
+        "readMeanMs": 6.118333333513389,
+        "decodeMeanMs": 623.8400000000372
+      },
+      "source_cold": {
+        "warm": false,
+        "readyMs": 79.60000000149012,
+        "firstMs": 622.6999999992549,
+        "allMs": 5234,
+        "frames": 60,
+        "count": 60,
+        "slabs": 20,
+        "wsi": false,
+        "via": "imageTexture",
+        "routes": {
+          "imagedecoder": 0,
+          "bitmap": 0,
+          "wasm": 61,
+          "legacy": 0
+        },
+        "decodes": 61,
+        "wholeReads": 0,
+        "frameIndex": {
+          "cached": 0,
+          "scanned": 1
+        }
+      },
+      "source_warm": {
+        "warm": true,
+        "readyMs": 78.40000000037253,
+        "firstMs": 627.6999999992549,
+        "allMs": 5213.4000000003725,
+        "frames": 60,
+        "count": 60,
+        "slabs": 20,
+        "wsi": false,
+        "via": "imageTexture",
+        "routes": {
+          "imagedecoder": 0,
+          "bitmap": 0,
+          "wasm": 61,
+          "legacy": 0
+        },
+        "decodes": 61,
+        "wholeReads": 0,
+        "frameIndex": {
+          "cached": 1,
+          "scanned": 0
+        }
+      }
+    },
+    "tomo_jls.dcm": {
+      "dataset": "tomo_jls.dcm",
+      "file": "tomo/tomo_jls.dcm",
+      "bytes": 473394784,
+      "indexCold": {
+        "info": {
+          "rows": 3328,
+          "cols": 2457,
+          "nFrames": 60,
+          "spp": 1,
+          "photometric": "MONOCHROME2",
+          "bitsAllocated": 16,
+          "ts": "1.2.840.10008.1.2.4.80",
+          "pixelDataOffset": 752,
+          "size": 473394784,
+          "encapsulated": true,
+          "fragments": 60,
+          "botEntries": 60
+        },
+        "headerMs": 7,
+        "headerReads": 1,
+        "scanMs": 10.300000000745058,
+        "scanReads": 62,
+        "headerBytesSlim": 768
+      },
+      "read_frs_cold": {
+        "method": "frs",
+        "concurrency": 1,
+        "n": 60,
+        "mean": 2.6350000000248355,
+        "p50": 2.5,
+        "p95": 3,
+        "max": 6.800000000745058,
+        "totalMs": 158.10000000149012,
+        "MBps": 2855.553551586051,
+        "avgKB": 7704.968815104166
+      },
+      "read_frs_warm": {
+        "method": "frs",
+        "concurrency": 1,
+        "n": 60,
+        "mean": 1.9749999999689558,
+        "p50": 1.799999998882413,
+        "p95": 2,
+        "max": 13.599999999627471,
+        "totalMs": 118.59999999962747,
+        "MBps": 3806.602162828228,
+        "avgKB": 7704.968815104166
+      },
+      "read_async_cold": {
+        "method": "async",
+        "concurrency": 1,
+        "n": 60,
+        "mean": 3.0650000000062088,
+        "p50": 2.5,
+        "p95": 2.799999998882413,
+        "max": 25.299999998882413,
+        "totalMs": 183.90000000037253,
+        "MBps": 2454.9375557862713,
+        "avgKB": 7704.968815104166
+      },
+      "read_async_warm": {
+        "method": "async",
+        "concurrency": 1,
+        "n": 60,
+        "mean": 1.7799999999813736,
+        "p50": 1.799999998882413,
+        "p95": 1.900000000372529,
+        "max": 2,
+        "totalMs": 106.79999999888241,
+        "MBps": 4227.181802572416,
+        "avgKB": 7704.968815104166
+      },
+      "read_async_cold_c16": {
+        "method": "async",
+        "concurrency": 16,
+        "n": 60,
+        "mean": 34.69499999998758,
+        "p50": 34,
+        "p95": 51.29999999888241,
+        "max": 51.40000000037253,
+        "totalMs": 136.40000000037253,
+        "MBps": 3309.846162087806,
+        "avgKB": 7704.968815104166
+      },
+      "opfsCopy": {
+        "ms": 214.69999999925494,
+        "MBps": 2102.76873322334,
+        "quotaGB": 11.210813198,
+        "usageGB": 0.473394958
+      },
+      "read_opfs_cold": {
+        "method": "opfs",
+        "concurrency": 1,
+        "n": 60,
+        "mean": 2.538333333345751,
+        "p50": 2.200000001117587,
+        "p95": 3.800000000745058,
+        "max": 4.200000001117587,
+        "totalMs": 152.30000000074506,
+        "MBps": 2964.3008306487272,
+        "avgKB": 7704.968815104166
+      },
+      "read_opfs_warm": {
+        "method": "opfs",
+        "concurrency": 1,
+        "n": 60,
+        "mean": 1.6566666666728755,
+        "p50": 1.400000000372529,
+        "p95": 1.700000001117587,
+        "max": 15.899999998509884,
+        "totalMs": 99.5,
+        "MBps": 4537.316748844319,
+        "avgKB": 7704.968815104166
+      },
+      "decode_wasm-gray": {
+        "method": "wasm-gray",
+        "n": 60,
+        "mean": 182.6050000000124,
+        "p50": 181.7000000011176,
+        "p95": 183.7000000011176,
+        "max": 227.69999999925494,
+        "outMBperTile": 15.59619140625
+      },
+      "pipe_frs_wasm-gray_cold": {
+        "read": "frs",
+        "method": "wasm-gray",
+        "n": 60,
+        "firstMs": 1899.5999999996275,
+        "allMs": 3396.7999999988824,
+        "perItemMs": 56.613333333314706,
+        "uploadCallMsTotal": 183.19999998807907,
+        "readMeanMs": 9.304999999857197,
+        "decodeMeanMs": 209.02333333337057
+      },
+      "pipe_opfs_wasm-gray_cold": {
+        "read": "opfs",
+        "method": "wasm-gray",
+        "n": 60,
+        "firstMs": 1858.199999999255,
+        "allMs": 3365.800000000745,
+        "perItemMs": 56.096666666679084,
+        "uploadCallMsTotal": 182.79999999329448,
+        "readMeanMs": 6.548333333277454,
+        "decodeMeanMs": 205.75333333325884
+      },
+      "pipe_frs_wasm-gray_warm": {
+        "read": "frs",
+        "method": "wasm-gray",
+        "n": 60,
+        "firstMs": 1920.199999999255,
+        "allMs": 3469.699999999255,
+        "perItemMs": 57.82833333332091,
+        "uploadCallMsTotal": 187.5,
+        "readMeanMs": 11.534999999993792,
+        "decodeMeanMs": 205.61333333340784
+      },
+      "indexFrames_64k_cold": {
+        "window": 65536,
+        "ms": 2.099999999627471,
+        "reads": 4,
+        "fragments": 60,
+        "method": "bot",
+        "frames": 60,
+        "unsupported": null,
+        "decoder": {
+          "sampleFormat": "uint16",
+          "width": 2457,
+          "height": 3328
+        }
+      },
+      "indexFrames_1m_cold": {
+        "window": 1048576,
+        "ms": 1.700000001117587,
+        "reads": 4,
+        "fragments": 60,
+        "method": "bot",
+        "frames": 60,
+        "unsupported": null,
+        "decoder": {
+          "sampleFormat": "uint16",
+          "width": 2457,
+          "height": 3328
+        }
+      },
+      "indexFrames_4m_cold": {
+        "window": 4194304,
+        "ms": 0.7000000011175871,
+        "reads": 4,
+        "fragments": 60,
+        "method": "bot",
+        "frames": 60,
+        "unsupported": null,
+        "decoder": {
+          "sampleFormat": "uint16",
+          "width": 2457,
+          "height": 3328
+        }
+      },
+      "decode_framedecoder": {
+        "method": "framedecoder",
+        "n": 60,
+        "mean": 124.98833333331471,
+        "p50": 124.80000000074506,
+        "p95": 126.09999999962747,
+        "max": 126.40000000037253,
+        "outMBperTile": 15.59619140625
+      },
+      "pipe_frs_framedecoder_cold": {
+        "read": "frs",
+        "method": "framedecoder",
+        "n": 60,
+        "firstMs": 1818.5,
+        "allMs": 2973.5999999996275,
+        "perItemMs": 49.55999999999379,
+        "uploadCallMsTotal": 152.2000000104308,
+        "readMeanMs": 10.354999999888241,
+        "decodeMeanMs": 151.83000000010554
+      },
+      "pipe_frs_framedecoder_warm": {
+        "read": "frs",
+        "method": "framedecoder",
+        "n": 60,
+        "firstMs": 1863.300000000745,
+        "allMs": 2951.7000000011176,
+        "perItemMs": 49.195000000018624,
+        "uploadCallMsTotal": 130.60000001080334,
+        "readMeanMs": 5.959999999931703,
+        "decodeMeanMs": 150.95833333339542
+      },
+      "source_cold": {
+        "warm": false,
+        "readyMs": 72.79999999888241,
+        "firstMs": 152.30000000074506,
+        "allMs": 1415.800000000745,
+        "frames": 60,
+        "count": 60,
+        "slabs": 20,
+        "wsi": false,
+        "via": "imageTexture",
+        "routes": {
+          "imagedecoder": 0,
+          "bitmap": 0,
+          "wasm": 61,
+          "legacy": 0
+        },
+        "decodes": 61,
+        "wholeReads": 0,
+        "frameIndex": {
+          "cached": 0,
+          "scanned": 1
+        }
+      },
+      "source_warm": {
+        "warm": true,
+        "readyMs": 73.09999999962747,
+        "firstMs": 158.5,
+        "allMs": 1439.0999999996275,
+        "frames": 60,
+        "count": 60,
+        "slabs": 20,
+        "wsi": false,
+        "via": "imageTexture",
+        "routes": {
+          "imagedecoder": 0,
+          "bitmap": 0,
+          "wasm": 61,
+          "legacy": 0
+        },
+        "decodes": 61,
+        "wholeReads": 0,
+        "frameIndex": {
+          "cached": 1,
+          "scanned": 0
+        }
+      }
+    },
+    "tomo_raw.dcm": {
+      "dataset": "tomo_raw.dcm",
+      "file": "tomo/tomo_raw.dcm",
+      "bytes": 981228282,
+      "indexCold": {
+        "info": {
+          "rows": 3328,
+          "cols": 2457,
+          "nFrames": 60,
+          "spp": 1,
+          "photometric": "MONOCHROME2",
+          "bitsAllocated": 16,
+          "ts": "1.2.840.10008.1.2.1",
+          "pixelDataOffset": 750,
+          "size": 981228282,
+          "encapsulated": false,
+          "fragments": 60,
+          "botEntries": 0
+        },
+        "headerMs": 0.7999999988824129,
+        "headerReads": 1,
+        "scanMs": 0.40000000037252903,
+        "scanReads": 0,
+        "headerBytesSlim": 766
+      },
+      "read_frs_cold": {
+        "method": "frs",
+        "concurrency": 1,
+        "n": 20,
+        "mean": 4.7700000000186265,
+        "p50": 4.5,
+        "p95": 6.5,
+        "max": 6.5,
+        "totalMs": 95.40000000037253,
+        "MBps": 3269.6418042325154,
+        "avgKB": 15970.5
+      },
+      "read_frs_warm": {
+        "method": "frs",
+        "concurrency": 1,
+        "n": 20,
+        "mean": 2.9549999999813736,
+        "p50": 2.900000000372529,
+        "p95": 3.199999999254942,
+        "max": 3.199999999254942,
+        "totalMs": 59.09999999962747,
+        "MBps": 5277.898953078954,
+        "avgKB": 15970.5
+      },
+      "read_async_cold": {
+        "method": "async",
+        "concurrency": 1,
+        "n": 20,
+        "mean": 4.620000000018626,
+        "p50": 4.599999999627471,
+        "p95": 6.199999999254942,
+        "max": 6.199999999254942,
+        "totalMs": 92.40000000037253,
+        "MBps": 3375.799005668208,
+        "avgKB": 15970.5
+      },
+      "read_async_warm": {
+        "method": "async",
+        "concurrency": 1,
+        "n": 20,
+        "mean": 3.6300000000745056,
+        "p50": 3.099999999627471,
+        "p95": 14.300000000745058,
+        "max": 14.300000000745058,
+        "totalMs": 72.60000000149012,
+        "MBps": 4296.471461688675,
+        "avgKB": 15970.5
+      },
+      "read_async_cold_c16": {
+        "method": "async",
+        "concurrency": 16,
+        "n": 20,
+        "mean": 45.174999999906866,
+        "p50": 53,
+        "p95": 54.59999999962747,
+        "max": 54.59999999962747,
+        "totalMs": 66.39999999850988,
+        "MBps": 4697.648014036145,
+        "avgKB": 15970.5
+      },
+      "opfsCopy": {
+        "ms": 513.9000000003725,
+        "MBps": 1820.9227691655008,
+        "quotaGB": 11.718646696,
+        "usageGB": 0.981228456
+      },
+      "read_opfs_cold": {
+        "method": "opfs",
+        "concurrency": 1,
+        "n": 20,
+        "mean": 4.4799999999813735,
+        "p50": 4.300000000745058,
+        "p95": 6.299999998882413,
+        "max": 6.299999998882413,
+        "totalMs": 89.59999999962747,
+        "MBps": 3481.2927246238487,
+        "avgKB": 15970.5
+      },
+      "read_opfs_warm": {
+        "method": "opfs",
+        "concurrency": 1,
+        "n": 20,
+        "mean": 2.834999999962747,
+        "p50": 2.800000000745058,
+        "p95": 3.400000000372529,
+        "max": 3.400000000372529,
+        "totalMs": 56.69999999925494,
+        "MBps": 5501.302083405622,
+        "avgKB": 15970.5
+      },
+      "decode_raw": {
+        "method": "raw",
+        "n": 6,
+        "mean": 0,
+        "p50": 0,
+        "p95": 0,
+        "max": 0,
+        "outMBperTile": 15.59619140625
+      },
+      "pipe_frs_raw_cold": {
+        "read": "frs",
+        "method": "raw",
+        "n": 60,
+        "firstMs": 1652.2000000011176,
+        "allMs": 1808,
+        "perItemMs": 30.133333333333333,
+        "uploadCallMsTotal": 1.699999999254942,
+        "readMeanMs": 19.643333333544433,
+        "decodeMeanMs": 0.003333333320915699
+      },
+      "pipe_opfs_raw_cold": {
+        "read": "opfs",
+        "method": "raw",
+        "n": 60,
+        "firstMs": 1639.800000000745,
+        "allMs": 1770.300000000745,
+        "perItemMs": 29.50500000001242,
+        "uploadCallMsTotal": 1.1999999973922968,
+        "readMeanMs": 16.495000000018628,
+        "decodeMeanMs": 0.005000000012417635
+      },
+      "pipe_frs_raw_warm": {
+        "read": "frs",
+        "method": "raw",
+        "n": 60,
+        "firstMs": 1646.5,
+        "allMs": 1787.9000000003725,
+        "perItemMs": 29.798333333339542,
+        "uploadCallMsTotal": 1.0999999977648258,
+        "readMeanMs": 18.071666666772217,
+        "decodeMeanMs": 0.005000000012417635
+      },
+      "indexFrames_64k_cold": {
+        "window": 65536,
+        "ms": 1.200000001117587,
+        "reads": 1,
+        "fragments": 0,
+        "method": "native",
+        "frames": 60,
+        "unsupported": null,
+        "decoder": {
+          "sampleFormat": "uint16",
+          "width": 2457,
+          "height": 3328
+        }
+      },
+      "indexFrames_1m_cold": {
+        "window": 1048576,
+        "ms": 0.30000000074505806,
+        "reads": 1,
+        "fragments": 0,
+        "method": "native",
+        "frames": 60,
+        "unsupported": null,
+        "decoder": {
+          "sampleFormat": "uint16",
+          "width": 2457,
+          "height": 3328
+        }
+      },
+      "indexFrames_4m_cold": {
+        "window": 4194304,
+        "ms": 0.19999999925494194,
+        "reads": 1,
+        "fragments": 0,
+        "method": "native",
+        "frames": 60,
+        "unsupported": null,
+        "decoder": {
+          "sampleFormat": "uint16",
+          "width": 2457,
+          "height": 3328
+        }
+      },
+      "decode_framedecoder": {
+        "method": "framedecoder",
+        "n": 6,
+        "mean": 7.1333333331470685,
+        "p50": 7.099999999627471,
+        "p95": 7.900000000372529,
+        "max": 7.900000000372529,
+        "outMBperTile": 15.59619140625
+      },
+      "pipe_frs_framedecoder_cold": {
+        "read": "frs",
+        "method": "framedecoder",
+        "n": 60,
+        "firstMs": 1684.5,
+        "allMs": 2214.9000000003725,
+        "perItemMs": 36.91500000000621,
+        "uploadCallMsTotal": 329.29999999143183,
+        "readMeanMs": 14.351666666660458,
+        "decodeMeanMs": 24.621666666585952
+      },
+      "pipe_frs_framedecoder_warm": {
+        "read": "frs",
+        "method": "framedecoder",
+        "n": 60,
+        "firstMs": 1735.5999999996275,
+        "allMs": 2180.7999999988824,
+        "perItemMs": 36.34666666664804,
+        "uploadCallMsTotal": 320.60000000335276,
+        "readMeanMs": 9.738333333469928,
+        "decodeMeanMs": 22.65499999988824
+      },
+      "source_cold": {
+        "warm": false,
+        "readyMs": 85.30000000074506,
+        "firstMs": 32.19999999925494,
+        "allMs": 809.8000000007451,
+        "frames": 60,
+        "count": 60,
+        "slabs": 20,
+        "wsi": false,
+        "via": "imageTexture",
+        "routes": {
+          "imagedecoder": 0,
+          "bitmap": 0,
+          "wasm": 61,
+          "legacy": 0
+        },
+        "decodes": 61,
+        "wholeReads": 0,
+        "frameIndex": {
+          "cached": 0,
+          "scanned": 1
+        }
+      },
+      "source_warm": {
+        "warm": true,
+        "readyMs": 79.70000000111759,
+        "firstMs": 39.899999998509884,
+        "allMs": 803.8000000007451,
+        "frames": 60,
+        "count": 60,
+        "slabs": 20,
+        "wsi": false,
+        "via": "imageTexture",
+        "routes": {
+          "imagedecoder": 0,
+          "bitmap": 0,
+          "wasm": 61,
+          "legacy": 0
+        },
+        "decodes": 61,
+        "wholeReads": 0,
+        "frameIndex": {
+          "cached": 1,
+          "scanned": 0
+        }
+      }
+    }
+  },
+  "volume": {
+    "gpuConvertMs": 439.69999999925494,
+    "complete": true,
+    "cpuConvertMs": 74.09999999962747,
+    "cpuTotalMs": 328.90000000037253,
+    "r16uiUploadMs": 416.30000000074506,
+    "voxels": "512x512x400",
+    "wasm": {
+      "voxels": "512x512x400",
+      "packStoredLayersMs": 1940.5999999996275,
+      "packedMB": 200,
+      "finishVolumeMs": 298.59999999962747,
+      "finishTargetMaxDim": 256,
+      "finished": "256x256x200",
+      "finishedMB": 25
+    }
+  }
+}

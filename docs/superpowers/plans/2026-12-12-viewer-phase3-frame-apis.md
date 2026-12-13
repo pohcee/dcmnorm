@@ -202,6 +202,11 @@ marked "+":
 - Instance records (`_index.studies.get(uid).instances[]`) gain + `frameIndex` (a `CachedFrameIndex` or null).
   - An instance without one is decoded through the no-span path.
   - `addObjects` should index new files through the same `header` op, so that they get a frame index.
+- Added during the phase (Tasks 8 and 10; additive, recorded in Task 12):
+  - members: + `colorTextureBytesPerPixel` (4, RGBA8); + `addObjects` (phase 5, merged); the internal `_frame` (used by
+    the bench's WSI source stage, `via: "frame"`) joins the stable internals;
+  - `VolumePlan` + `irregularSpacing: boolean`; `StoredLayers` + `signed: boolean`; the `stackPack` op + `contentKind`;
+  - Rust `TextureExportError` + `Volume(VolumeError)`.
 
 ---
 
