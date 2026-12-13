@@ -530,7 +530,17 @@ fn push_item(bytes: &mut Vec<u8>, group: u16, element: u16, value: &[u8]) {
 /// `eot`, an Extended Offset Table (+ lengths: each frame's summed fragment value lengths).
 /// Nothing is decoded: the fragment bytes are whatever the test passes.
 pub(crate) fn encapsulated_part10(frames: &[Vec<Vec<u8>>], bot: BotMode, eot: bool) -> Vec<u8> {
-    let mut bytes = pixel_header_part10(uids::JPEG_BASELINE8_BIT, 8, 8, 8, frames.len());
+    encapsulated_part10_ts(uids::JPEG_BASELINE8_BIT, frames, bot, eot)
+}
+
+/// [`encapsulated_part10`] in `transfer_syntax`.
+pub(crate) fn encapsulated_part10_ts(
+    transfer_syntax: &str,
+    frames: &[Vec<Vec<u8>>],
+    bot: BotMode,
+    eot: bool,
+) -> Vec<u8> {
+    let mut bytes = pixel_header_part10(transfer_syntax, 8, 8, 8, frames.len());
 
     let mut items = Vec::new();
     let mut offsets = Vec::new();

@@ -6,7 +6,8 @@ use std::io::{Cursor, Read, Seek, SeekFrom};
 
 use super::frame_index::{index_frames, FrameIndex, FrameIndexMethod, IndexFramesOptions};
 use super::test_support::{
-    encapsulated_part10, native_part10, write_synthetic_enhanced, BotMode, SyntheticStack,
+    encapsulated_part10, encapsulated_part10_ts, native_part10, write_synthetic_enhanced, BotMode,
+    SyntheticStack,
 };
 
 fn index(bytes: &[u8], options: &IndexFramesOptions) -> FrameIndex {
@@ -737,7 +738,42 @@ fn item_aligned_wrong_starts_fall_back_to_scan() {
         "1.2.840.10008.1.2.4.80",
         "1.2.840.10008.1.2.4.90",
         "1.2.840.10008.1.2.4.201",
+        "1.2.840.10008.1.2.4.110",
+        "1.2.840.10008.1.2.4.112",
     ] {
         assert!(super::frame_index::has_start_markers(uid), "{uid}");
+    }
+}
+
+/// JPEG XL frames (a bare codestream or the container box) are grouped by their signature.
+#[test]
+fn scan_groups_jpeg_xl_frames() {
+    let signatures: [&[u8]; 2] = [
+        &[0xFF, 0x0A],
+        &[0x00, 0x00, 0x00, 0x0C, 0x4A, 0x58, 0x4C, 0x20],
+    ];
+    for signature in signatures {
+        let frames: Vec<Vec<Vec<u8>>> = (0..3)
+            .map(|f| {
+                (0..2)
+                    .map(|k| {
+                        let mut value = vec![f as u8 + 1; 24 + 2 * k];
+                        if k == 0 {
+                            value[..signature.len()].copy_from_slice(signature);
+                        } else {
+                            value[0] = 0x01;
+                        }
+                        value
+                    })
+                    .collect()
+            })
+            .collect();
+        for uid in ["1.2.840.10008.1.2.4.110", "1.2.840.10008.1.2.4.112"] {
+            let bytes = encapsulated_part10_ts(uid, &frames, BotMode::Empty, false);
+            let index = index_default(&bytes);
+            assert_eq!(index.method, Some(FrameIndexMethod::Scan), "{uid}");
+            assert_eq!(index.fragments, 6, "{uid}");
+            check_encapsulated_spans(&bytes, &index, 3);
+        }
     }
 }

@@ -20,7 +20,7 @@ use dcmnorm_transcode::TransferSyntaxRegistry;
 
 use super::io::{
     is_htj2k_transfer_syntax, is_jpeg2000_transfer_syntax, is_jpeg_ls_transfer_syntax,
-    normalize_transfer_syntax_uid,
+    is_jpeg_xl_transfer_syntax, normalize_transfer_syntax_uid,
 };
 use super::render::{resolve_default_window, resolve_grayscale_invert, resolve_rescale};
 use super::types::ReadError;
@@ -466,9 +466,9 @@ fn index_encapsulated<R: Read + Seek + ?Sized>(
     Ok(())
 }
 
-/// SOI (JPEG family), SOC + SIZ (a raw J2K / HTJ2K codestream) or the JP2 signature box.
 /// Transfer syntaxes whose every frame starts with a marker [`starts_frame`] recognises: the
-/// JPEG processes (.50-.70) and JPEG-LS (SOI), JPEG 2000 and HTJ2K (SOC SIZ, or a JP2 box).
+/// JPEG processes (.50-.70) and JPEG-LS (SOI), JPEG 2000 and HTJ2K (SOC SIZ, or a JP2 box) and
+/// JPEG XL (a bare codestream signature, or the JXL container box).
 pub(crate) fn has_start_markers(uid: &str) -> bool {
     let uid = normalize_transfer_syntax_uid(uid);
     let jpeg = uid
@@ -478,12 +478,17 @@ pub(crate) fn has_start_markers(uid: &str) -> bool {
     jpeg || is_jpeg_ls_transfer_syntax(uid)
         || is_jpeg2000_transfer_syntax(uid)
         || is_htj2k_transfer_syntax(uid)
+        || is_jpeg_xl_transfer_syntax(uid)
 }
 
+/// SOI (JPEG family), SOC + SIZ (a raw J2K / HTJ2K codestream), the JP2 signature box, or the
+/// JPEG XL signature (FF 0A for a bare codestream, the `JXL ` box for the container).
 fn starts_frame(head: &[u8; 8]) -> bool {
     head[..2] == [0xFF, 0xD8]
         || head[..4] == [0xFF, 0x4F, 0xFF, 0x51]
+        || head[..2] == [0xFF, 0x0A]
         || *head == [0x00, 0x00, 0x00, 0x0C, 0x6A, 0x50, 0x20, 0x20]
+        || *head == [0x00, 0x00, 0x00, 0x0C, 0x4A, 0x58, 0x4C, 0x20]
 }
 
 /// Frame starts from an offset table, plus what the tail walk found.
