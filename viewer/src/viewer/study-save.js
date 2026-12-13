@@ -556,7 +556,12 @@
     const bNewer = entryTime(b) > entryTime(a);
     const out = {};
     const info = { fromB: [], keyImages: 0, report: false, reportKept: false };
-    const previousReport = [...(Array.isArray(a.previousReport) ? a.previousReport : []), ...(Array.isArray(b.previousReport) ? b.previousReport : [])];
+    // Each distinct earlier report version once (a conflict merged again on every write adds nothing new).
+    const previousReport = [];
+    const addVersion = (v) => {
+      if (!previousReport.some((y) => JSON.stringify(y) === JSON.stringify(v))) previousReport.push(v);
+    };
+    for (const v of [...(Array.isArray(a.previousReport) ? a.previousReport : []), ...(Array.isArray(b.previousReport) ? b.previousReport : [])]) addVersion(v);
     for (const name of new Set([...Object.keys(pa), ...Object.keys(pb)])) {
       const x = pa[name];
       const y = pb[name];
@@ -588,7 +593,7 @@
         if (useB) info.report = true;
         if (reportSig(x) !== reportSig(y)) {
           const other = useB ? x : y;
-          previousReport.push({ findings: String(other.findings || ""), impression: String(other.impression || ""), changedAt: partTime(other) });
+          addVersion({ findings: String(other.findings || ""), impression: String(other.impression || ""), changedAt: partTime(other) });
           info.reportKept = true;
         }
       } else {
@@ -1500,8 +1505,9 @@
 
   // What another tab wrote into an entry since this tab last wrote or brought it in (`base`; none: all of it): the
   // records, key images and other parts that base lacks or has otherwise. -> an entry, or null when there is nothing.
-  function foreignOf(stored, base) {
+  function foreignOf(stored, base, removed) {
     if (!isObj(stored) || !isObj(stored.parts)) return null;
+    const gone = removed || { records: new Map(), items: new Set() };
     const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
     const bp = isObj(base) && isObj(base.parts) ? base.parts : {};
     const out = {};
@@ -1514,6 +1520,8 @@
         const at = (m, id) => (isObj(m) ? m[id] : undefined);
         const records = (Array.isArray(part.records) ? part.records : []).filter(isObj).filter((r) => {
           const id = String(r.id);
+          // An unchanged copy of a record this tab removed is stale: it stays removed.
+          if (gone.records.has(id) && gone.records.get(id) === draftRecordSig(part, r)) return false;
           const o = baseRecs.get(id);
           return !o || !same(o, r) || !same(at(bm.gsps, id), at(part.gsps, id)) || !same(at(bm.changedAt, id), at(part.changedAt, id));
         });
@@ -1523,7 +1531,7 @@
         out[name] = { ...part, records, gsps: pick(part.gsps), changedAt: pick(part.changedAt) };
       } else if (name === "keyImages" && isObj(part)) {
         const have = new Set((isObj(b) && Array.isArray(b.items) ? b.items : []).map(kiKey));
-        const items = (Array.isArray(part.items) ? part.items : []).filter((r) => !have.has(kiKey(r)));
+        const items = (Array.isArray(part.items) ? part.items : []).filter((r) => !have.has(kiKey(r)) && !gone.items.has(kiKey(r)));
         if (!items.length) continue;
         out[name] = { ...part, items };
       } else out[name] = part;
@@ -1537,6 +1545,68 @@
       ...(prev.length ? { previousReport: prev } : {}),
       ...(stored.downloaded && !(isObj(base) && base.downloaded) ? { downloaded: true } : {}),
     };
+  }
+
+  // A measurement record with what decides its merge (its GSPS and change time), as one comparable string.
+  function draftRecordSig(part, r) {
+    const id = String(r.id);
+    const at = (m) => (isObj(m) ? m[id] : undefined);
+    return JSON.stringify([r, at(part.gsps), at(part.changedAt)]);
+  }
+
+  // What this tab removed from an entry between two of its writes (`prior` -> `next`, its own content), remembered for
+  // foreignOf; what it has again is forgotten.
+  function noteRemoved(c, key, prior, next) {
+    const r = c.ownRemoved.get(key) || { records: new Map(), items: new Set() };
+    const pm = prior && isObj(prior.parts) && isObj(prior.parts.measurements) ? prior.parts.measurements : null;
+    const nm = next && isObj(next.parts) && isObj(next.parts.measurements) ? next.parts.measurements : null;
+    const nextIds = new Set((nm && Array.isArray(nm.records) ? nm.records : []).filter(isObj).map((x) => String(x.id)));
+    for (const id of nextIds) r.records.delete(id);
+    for (const x of (pm && Array.isArray(pm.records) ? pm.records : []).filter(isObj)) {
+      if (!nextIds.has(String(x.id))) r.records.set(String(x.id), draftRecordSig(pm, x));
+    }
+    const pk = prior && isObj(prior.parts) && isObj(prior.parts.keyImages) ? prior.parts.keyImages : null;
+    const nk = next && isObj(next.parts) && isObj(next.parts.keyImages) ? next.parts.keyImages : null;
+    const nextKeys = new Set((nk && Array.isArray(nk.items) ? nk.items : []).map(kiKey));
+    for (const k of nextKeys) r.items.delete(k);
+    for (const x of pk && Array.isArray(pk.items) ? pk.items : []) if (!nextKeys.has(kiKey(x))) r.items.add(kiKey(x));
+    c.ownRemoved.set(key, r);
+  }
+
+  // `own` without what another tab removed from the stored entry since this tab's base, when this tab's copy is
+  // unchanged from that base (then it is not this tab's work, only its copy of what is gone).
+  function withoutRemovedElsewhere(own, base, stored) {
+    const op = isObj(own.parts) ? own.parts : {};
+    const bp = isObj(base.parts) ? base.parts : {};
+    const sp = isObj(stored.parts) ? stored.parts : {};
+    let parts = op;
+    const om = op.measurements;
+    const bm = bp.measurements;
+    if (isObj(om) && isObj(bm) && Array.isArray(om.records)) {
+      const storedIds = new Set((isObj(sp.measurements) && Array.isArray(sp.measurements.records) ? sp.measurements.records : []).filter(isObj).map((x) => String(x.id)));
+      const baseRecs = new Map((Array.isArray(bm.records) ? bm.records : []).filter(isObj).map((x) => [String(x.id), x]));
+      const gone = new Set(om.records.filter(isObj).filter((x) => {
+        const id = String(x.id);
+        const b = baseRecs.get(id);
+        return b && !storedIds.has(id) && draftRecordSig(om, x) === draftRecordSig(bm, b);
+      }).map((x) => String(x.id)));
+      if (gone.size) {
+        const omit = (m) => (isObj(m) ? Object.fromEntries(Object.entries(m).filter(([id]) => !gone.has(id))) : m);
+        parts = { ...parts, measurements: { ...om, records: om.records.filter((x) => !(isObj(x) && gone.has(String(x.id)))), gsps: omit(om.gsps), changedAt: omit(om.changedAt) } };
+      }
+    }
+    const ok = op.keyImages;
+    const bk = bp.keyImages;
+    if (isObj(ok) && isObj(bk) && Array.isArray(ok.items)) {
+      const storedKeys = new Set((isObj(sp.keyImages) && Array.isArray(sp.keyImages.items) ? sp.keyImages.items : []).map(kiKey));
+      const baseItems = new Map((Array.isArray(bk.items) ? bk.items : []).map((x) => [kiKey(x), x]));
+      const items = ok.items.filter((x) => {
+        const b = baseItems.get(kiKey(x));
+        return !(b && !storedKeys.has(kiKey(x)) && JSON.stringify(b) === JSON.stringify(x));
+      });
+      if (items.length !== ok.items.length) parts = { ...parts, keyImages: { ...ok, items } };
+    }
+    return parts === op ? own : { ...own, parts };
   }
 
   // The held parts' work as their owners' entries: owner key -> {name, entry, parts: [part]}.
@@ -1579,21 +1649,45 @@
   async function persistDraft(c, snap, opts) {
     const locks = draftLocks(c);
     if (!locks) return persistDraftNow(c, snap, opts);
-    // Another tab of this browser may update the same draft: its read-modify-write and this one never interleave.
-    let ran = false;
-    try {
-      // Never waited on for ever (a write in another tab that never settles): after 10 s it is written without the lock.
-      const options = { mode: "exclusive" };
-      if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") options.signal = AbortSignal.timeout(LOCK_WAIT_MS);
-      return await locks.request(`dv-draft-v2:${c.studyUid}`, options, () => {
-        ran = true;
-        return persistDraftNow(c, snap, opts);
-      });
-    } catch (error) {
-      if (ran) throw error;
-      // The lock itself was refused (an opaque origin, say) or not granted in time: written as without Web Locks.
-      return persistDraftNow(c, snap, opts);
-    }
+    // Another tab of this browser may update the same draft: its read-modify-write and this one never interleave. The
+    // wait has a deadline (a write in another tab that never settles), by our own timer, so it holds where
+    // AbortSignal.timeout is missing or the lock manager ignores the signal: then the draft is written without the lock,
+    // and a lock granted after that writes nothing (one write per draft, never two).
+    const wait = Number.isFinite(c.deps && c.deps.lockWaitMs) ? c.deps.lockWaitMs : LOCK_WAIT_MS;
+    const abort = typeof AbortController === "function" ? new AbortController() : null;
+    let state = "waiting"; // -> "locked" (the callback runs) or "unlocked" (given up: written without the lock)
+    return new Promise((resolve, reject) => {
+      let timer = null;
+      const giveUp = () => {
+        if (state !== "waiting") return;
+        state = "unlocked";
+        if (timer !== null) clearTimeout(timer);
+        if (abort) abort.abort();
+        persistDraftNow(c, snap, opts).then(resolve, reject);
+      };
+      timer = setTimeout(giveUp, wait);
+      let request;
+      try {
+        request = locks.request(`dv-draft-v2:${c.studyUid}`, { mode: "exclusive", ...(abort ? { signal: abort.signal } : {}) }, () => {
+          if (state !== "waiting") return undefined; // given up already: that write was made
+          state = "locked";
+          clearTimeout(timer);
+          return persistDraftNow(c, snap, opts);
+        });
+      } catch (error) {
+        giveUp(); // refused outright
+        return;
+      }
+      Promise.resolve(request).then(
+        (result) => {
+          if (state === "locked") resolve(result);
+        },
+        (error) => {
+          if (state === "locked") reject(error);
+          else giveUp(); // refused (an opaque origin, say) or aborted: written as without Web Locks
+        },
+      );
+    });
   }
 
   const LOCK_WAIT_MS = 10000;
@@ -1643,9 +1737,12 @@
     } else {
       // What another tab wrote into the entry since this one last wrote it is kept, merged record by record (an unsaved
       // edit beats a clean copy, the newer edit wins); what this tab removed since stays removed.
-      const foreign = before ? foreignOf(before, c.ownBase.get(snap.key)) : null;
-      if (own && foreign) entries[snap.key] = mergeEntries(own, foreign);
-      else if (own || foreign) entries[snap.key] = own || foreign;
+      const base0 = c.ownBase.get(snap.key);
+      const foreign = before ? foreignOf(before, base0, c.ownRemoved.get(snap.key)) : null;
+      // What another tab removed since this one last wrote, and this one still has unchanged, is not written back.
+      const mine = own && before && base0 ? withoutRemovedElsewhere(own, base0, before) : own;
+      if (mine && foreign) entries[snap.key] = mergeEntries(mine, foreign);
+      else if (mine || foreign) entries[snap.key] = mine || foreign;
       else delete entries[snap.key];
     }
     if (entries[snap.key]) delete entries[snap.key]._merge;
@@ -1671,6 +1768,7 @@
         if (was === undefined) delete base.parts[n];
         else base.parts[n] = JSON.parse(JSON.stringify(was));
       }
+      noteRemoved(c, snap.key, prior, base);
       if (base) c.ownBase.set(snap.key, base);
       else c.ownBase.delete(snap.key);
       if (c.lastError && c.lastError.kind === "draft") c.lastError = null;
@@ -2550,6 +2648,9 @@
       // user key -> this tab's own content of that entry as it last wrote it or brought it in: what another tab wrote
       // since is told from it, record by record (see foreignOf)
       ownBase: new Map(),
+      // user key -> what this tab removed from that entry since: {records: Map id -> sig, items: Set kiKey}. Another
+      // tab's unchanged copy of it is stale, not new work (foreignOf).
+      ownRemoved: new Map(),
       draftChain: Promise.resolve(),
       draftTimer: null,
       restoring: false,

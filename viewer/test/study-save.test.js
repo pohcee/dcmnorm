@@ -161,6 +161,7 @@ async function viewer(opts = {}) {
       doc,
       debounceMs: 5,
       ...(opts.locks !== undefined ? { locks: opts.locks } : {}),
+      ...(opts.lockWaitMs !== undefined ? { lockWaitMs: opts.lockWaitMs } : {}),
     },
   });
   await SS.ready();
@@ -3537,9 +3538,7 @@ test("RR10: another tab's key image in a carried-over stale copy stays in the dr
 test("a Web Lock that is never granted times out and the draft is written unlocked", async () => {
   const sop = SOP();
   const ser = SER();
-  const realTimeout = AbortSignal.timeout;
-  AbortSignal.timeout = () => AbortSignal.abort(new DOMException("timed out", "TimeoutError")); // the 10 s, at once
-  try {
+  {
     const seen = [];
     const locks = {
       request(name, options, fn) {
@@ -3551,15 +3550,14 @@ test("a Web Lock that is never granted times out and the draft is written unlock
         }); // never granted
       },
     };
-    const v = await viewer({ locks });
+    const v = await viewer({ locks, lockWaitMs: 30 }); // the 10 s, shortened
     await tick(20);
     v.add({ id: "a", sop: sop.ct1, series: ser.ct });
     await v.SS.flushDraft();
-    assert.ok(seen.length && seen.every((o) => o.mode === "exclusive" && o.signal), "asked with a timeout signal");
+    assert.ok(seen.length && seen.every((o) => o.mode === "exclusive" && o.signal), "asked with a signal that ends the wait");
+    assert.ok(seen.every((o) => o.signal.aborted), "the wait was ended");
     assert.ok(entryOf(v.sink.draft, "ana").parts.measurements, "written unlocked");
     v.close();
-  } finally {
-    AbortSignal.timeout = realTimeout;
   }
 });
 
@@ -3574,4 +3572,142 @@ test("a Web Lock request that rejects lets the draft be written unlocked", async
   await v.SS.flushDraft();
   assert.ok(entryOf(v.sink.draft, "ana").parts.measurements);
   v.close();
+});
+
+// CodeRabbit 4905878436: no AbortSignal.timeout (nor a lock that honours a signal): the wait still ends, and a lock
+// granted after the unlocked write never writes again.
+test("CR 4905878436: a lock wait ends without AbortSignal.timeout, and a lock granted later does not write twice", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const realTimeout = AbortSignal.timeout;
+  AbortSignal.timeout = undefined;
+  try {
+    const grants = [];
+    const locks = {
+      request(name, options, fn) {
+        // Ignores the signal; granted only much later.
+        return new Promise((resolve) => setTimeout(() => {
+          grants.push(true);
+          resolve(fn({ name }));
+        }, 80));
+      },
+    };
+    let writes = 0;
+    const sink = fakeSink({ saveDraft: async () => { writes += 1; } });
+    const v = await viewer({ sink, locks, lockWaitMs: 20 });
+    await tick(20);
+    writes = 0;
+    v.add({ id: "a", sop: sop.ct1, series: ser.ct });
+    const started = Date.now();
+    await v.SS.flushDraft();
+    assert.ok(Date.now() - started < 75, "not held up until the lock comes");
+    assert.ok(entryOf(v.sink.draft, "ana").parts.measurements, "written unlocked");
+    const after = writes;
+    await tick(150); // the lock is granted now
+    assert.ok(grants.length >= 1);
+    assert.equal(writes, after, "the late lock writes nothing");
+    v.close();
+  } finally {
+    AbortSignal.timeout = realTimeout;
+  }
+});
+
+// CodeRabbit 4905878453: a record one tab removed is not brought back by another tab's unchanged copy of it.
+test("CR 4905878453: a measurement one tab removed stays removed when another tab rewrites its unchanged copy", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const { shared, sinkFor } = sharedDrafts();
+  const locks = fakeLocks(shared);
+  const t0 = await viewer({ sink: sinkFor(), locks });
+  await tick(20);
+  t0.add({ id: "x", sop: sop.ct1, series: ser.ct });
+  t0.add({ id: "y", sop: sop.mr, series: ser.mr });
+  await t0.SS.flushDraft();
+  t0.close();
+  const ids = () => (entryOf(shared.draft, "ana").parts.measurements.records || []).map((r) => r.id).sort();
+  const a = await viewer({ sink: sinkFor(), locks });
+  const b = await viewer({ sink: sinkFor(), locks });
+  await tick(20);
+  assert.ok(a.record("x") && b.record("x"), "both tabs brought x and y in");
+  a.store.remove("x");
+  await a.SS.flushDraft();
+  assert.deepEqual(ids(), ["y"]);
+  b.SS.changed();
+  await b.SS.flushDraft(); // its unchanged [x, y]
+  assert.deepEqual(ids(), ["y"], "b's unchanged x is not written back");
+  a.SS.changed();
+  await a.SS.flushDraft();
+  assert.deepEqual(ids(), ["y"], "a's next write keeps x removed");
+  // A real edit of x in b is b's work: kept.
+  b.store.update ? b.store.update("x", { text: "edited" }) : (b.record("x").text = "edited");
+  b.SS.changed();
+  await b.SS.flushDraft();
+  a.SS.changed();
+  await a.SS.flushDraft();
+  assert.deepEqual(ids(), ["x", "y"], "an edited x from b is kept (nothing lost)");
+  a.close();
+  b.close();
+});
+
+// CodeRabbit 4905878457: a report conflict seen on every flush keeps the losing version once.
+test("CR 4905878457: a losing report version is kept once in previousReport, however often the conflict is merged", async () => {
+  const { shared, sinkFor } = sharedDrafts();
+  const locks = fakeLocks(shared);
+  const a = await viewer({ sink: sinkFor(), locks });
+  const b = await viewer({ sink: sinkFor(), locks });
+  const va = fakeReportView(a);
+  const vb = fakeReportView(b);
+  a.SS.register(a.SS.reportPart(va));
+  b.SS.register(b.SS.reportPart(vb));
+  await tick(20);
+  va.findings = "RA";
+  a.SS.changed();
+  await a.SS.flushDraft();
+  await tick(5);
+  vb.findings = "RB";
+  b.SS.changed();
+  await b.SS.flushDraft();
+  for (let i = 0; i < 4; i += 1) {
+    a.SS.changed();
+    await a.SS.flushDraft();
+  }
+  const e = entryOf(shared.draft, "ana");
+  const sigs = (e.previousReport || []).map((r) => `${r.findings}|${r.impression}|${r.changedAt}`);
+  assert.equal(new Set(sigs).size, sigs.length, `no version twice: ${JSON.stringify(sigs)}`);
+  assert.ok(e.parts.report.findings === "RB" || sigs.some((x) => x.startsWith("RB|")), "RB kept");
+  assert.ok(e.parts.report.findings === "RA" || sigs.some((x) => x.startsWith("RA|")), "RA kept");
+  a.close();
+  b.close();
+});
+
+test("CR 4905878453: a key image one tab removed stays removed when another tab rewrites its unchanged list", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const { shared, sinkFor } = sharedDrafts();
+  const locks = fakeLocks(shared);
+  const K0 = fakeKeyImages();
+  const t0 = await viewer({ sink: sinkFor(), locks, keyImages: K0 });
+  await tick(20);
+  K0.setItems([kiRef(sop.ct1, ser.ct), kiRef(sop.ct2, ser.ct)]);
+  t0.SS.changed();
+  await t0.SS.flushDraft();
+  t0.close();
+  const items = () => kiSops(entryOf(shared.draft, "ana").parts.keyImages.items).sort();
+  const KA = fakeKeyImages();
+  const KB = fakeKeyImages();
+  const a = await viewer({ sink: sinkFor(), locks, keyImages: KA });
+  const b = await viewer({ sink: sinkFor(), locks, keyImages: KB });
+  await tick(20);
+  assert.equal(KA.items().length, 2);
+  assert.equal(KB.items().length, 2);
+  KA.setItems([kiRef(sop.ct2, ser.ct)]);
+  a.SS.changed();
+  await a.SS.flushDraft();
+  b.SS.changed();
+  await b.SS.flushDraft();
+  a.SS.changed();
+  await a.SS.flushDraft();
+  assert.deepEqual(items(), [sop.ct2], "ct1 stays removed");
+  a.close();
+  b.close();
 });

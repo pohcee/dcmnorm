@@ -314,7 +314,9 @@ and stays for them. Unsaved work is never copied from one name to another and ne
 - Two tabs of the same browser may have the study open. Each draft write reads the stored draft, merges and writes it
   under an exclusive Web Lock (`navigator.locks`) named `dv-draft-v2:<StudyInstanceUID>`, so two writes never interleave.
   What another tab wrote into your entry since this tab last wrote it is merged in record by record, as above; what
-  this tab removed since stays removed. Without Web Locks, or when the lock is refused or not granted within 10 seconds
+  this tab removed since stays removed, and another tab's unchanged copy of it does not bring it back (an edited copy is
+  that tab's work and is kept). An earlier report version is kept in `previousReport` once, however often the same
+  conflict is merged. Without Web Locks, or when the lock is refused or not granted within 10 seconds
   (another tab's write that never finishes), the draft is written as before, without a lock.
 
 A draft written before drafts were kept per user (`dv-draft-v1:<StudyInstanceUID>`) is still read, as the work of the
