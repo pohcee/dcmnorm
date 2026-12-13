@@ -1438,8 +1438,17 @@
       return false;
     }
     if (c.entriesUnread) {
+      // The first read that works since the one at open failed. The current user's own entry is brought into the
+      // session once, as the open would have done, and replaced from then on (merging it into every write would bring
+      // back what they removed or saved since). The other entries were never read here: merged into, never replaced.
       c.entriesUnread = false;
-      for (const k of Object.keys(entries)) if (k !== "") c.untouched.add(k);
+      for (const k of Object.keys(entries)) if (k !== "" && k !== c.me) c.untouched.add(k);
+      if (c.me && entries[c.me] && !c.restoring) {
+        const brought = adoptEntry(c, entries[c.me], c.me);
+        const said = broughtText(brought);
+        if (said) setStatus(`Your earlier unsaved work was brought in: ${said}`);
+        if (snap.key === c.me) snap = draftSnapshot(c);
+      }
     }
     if (c.untouched.has(snap.key) && entries[snap.key]) {
       if (snap.entry) entries[snap.key] = mergeEntries(snap.entry, entries[snap.key]);
@@ -1577,7 +1586,7 @@
 
   async function start(c) {
     const read = await readDraftEntries(c);
-    // Unread at open: the entries found by the first write that can read are each merged into, never replaced.
+    // Unread at open: the first write that can read brings the user's own entry in (once) and merges into the others.
     c.entriesUnread = !read;
     const entries = read || dict();
     if (ctx !== c) return;

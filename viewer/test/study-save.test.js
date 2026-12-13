@@ -2563,6 +2563,44 @@ test("CR 4903411871: a draft read that fails is not taken for an empty draft: no
   v.close();
 });
 
+// Re-review minor: after a read that failed at open, the user's stored entry is brought in once, then replaced as usual.
+test("a draft unread at open is brought in once: a key image removed afterwards does not come back", async () => {
+  const sop = SOP();
+  const ser = SER();
+  // Bo's earlier session left an unsaved key image list [ct1].
+  const KI0 = fakeKeyImages();
+  const v0 = await viewer({ identity: { current: () => ({ name: "Bo" }) }, keyImages: KI0 });
+  await tick(20);
+  KI0.setItems([kiRef(sop.ct1, ser.ct)]);
+  v0.SS.changed();
+  await v0.SS.flushDraft();
+  const stored = JSON.parse(JSON.stringify(v0.sink.draft));
+  v0.close();
+  assert.ok(entryOf(stored, "bo"));
+
+  const sink = fakeSink({ draft: stored });
+  let failing = true;
+  const load = sink.loadDraft;
+  sink.loadDraft = async (uid) => {
+    if (failing) throw new Error("read failed");
+    return load(uid);
+  };
+  const KI = fakeKeyImages();
+  const v = await viewer({ sink, identity: { current: () => ({ name: "Bo" }) }, keyImages: KI });
+  await tick(20);
+  assert.deepEqual(KI.items(), [], "unread at open");
+  failing = false;
+  KI.setItems([kiRef(sop.ct2, ser.ct)]);
+  v.SS.changed();
+  await v.SS.flushDraft();
+  assert.deepEqual(kiSops(KI.items()).sort(), [sop.ct1, sop.ct2].sort(), "the stored list is brought in once read");
+  KI.setItems([kiRef(sop.ct2, ser.ct)]); // Bo removes ct1
+  v.SS.changed();
+  await v.SS.flushDraft();
+  assert.deepEqual(kiSops(entryOf(v.sink.draft, "bo").parts.keyImages.items), [sop.ct2], "ct1 stays removed");
+  v.close();
+});
+
 test("CR 4903411874: the unnamed entry goes once the named write succeeds, after one that failed", async () => {
   const sop = SOP();
   const ser = SER();
