@@ -29,6 +29,12 @@
  *     added to the source and the metadata reloaded, like a save.
  *   saveImage(controller) -> Promise<{stored, failed, skipped}>   the controller's shown image (controller.captureRgb) as a
  *     Secondary Capture through storeObjects; refused (empty result) while a save runs and when the sink has no "sc".
+ *   storeRegistration(record, {fixedInstances, movingInstances}) -> Promise<boolean>   a frame pair's stored registration
+ *     (registration-controller.js: {fixed, moving: {studyUid, seriesUid, forUid}, matrix, source}) as a Spatial Registration
+ *     (DVObjects.buildRegistration: registrationType "manual" for a manual or captured one, "auto" for a rigid or automatic
+ *     one) through storeObjects. It supersedes the user's previous REG of the pair (DVObjects.latestOwn, set
+ *     "reg:<moving FoR>|<fixed FoR>"). false: not stored (no "reg" in the sink, a save running, no name given, a failure).
+ *   user() -> string   the current user key ("" while nobody is known)
  *   can(capability) -> boolean   whether the session's sink has it ("sc": the Save as DICOM buttons show)
  *   downloadInstead() -> Promise<{stored, failed}>   the last failed objects again, through a new DVSinks.DownloadSink;
  *     what downloads counts as stored (as with a DownloadSink session: the user keeps the files next to the study).
@@ -1005,6 +1011,56 @@
     return { stored: res.stored, failed: res.failed, skipped: [] };
   }
 
+  // A frame pair's registration saved as a REG. A save that runs is waited for; another one-off save running refuses it.
+  async function storeRegistration(record, { fixedInstances, movingInstances } = {}) {
+    const c = ctx;
+    if (!c || !c.sink || !c.sink.capabilities || !c.sink.capabilities.has("reg") || !isObj(record)) return false;
+    if (c.running) await c.running.catch(() => {});
+    if (ctx !== c || c.saving) return false;
+    c.saving = true;
+    notify();
+    try {
+      return await storeRegistrationNow(c, record, fixedInstances, movingInstances);
+    } catch (error) {
+      c.lastError = { kind: "reg", error };
+      setStatus(`Not saved: ${msg(error)}`);
+      return false;
+    } finally {
+      c.saving = false;
+      if (ctx === c) notify();
+    }
+  }
+
+  async function storeRegistrationNow(c, record, fixedInstances, movingInstances) {
+    let who;
+    try {
+      who = await identityApi().ensure(c.identity, { doc: root.document });
+    } catch (error) {
+      if (error && error.name === "AbortError") {
+        setStatus("Not saved: no name was given");
+        return false;
+      }
+      throw error;
+    }
+    if (ctx !== c) return false;
+    becomeUser(c, who.key);
+    await objectsReady(c);
+    const e = entry();
+    if (e && e.loadPromise) await e.loadPromise;
+    const metadata = currentMetadata();
+    if (!metadata) throw new Error("the study is not loaded yet");
+    const O = objectsApi();
+    const set = O.regSetOf(record.moving && record.moving.forUid, record.fixed && record.fixed.forUid);
+    const supersedes = O.latestOwn(metadata, who.key, set).filter((o) => o.set === set).map((o) => o.sop);
+    const built = O.buildRegistration({
+      facts: factsOf(metadata), metadata, record, fixedInstances: fixedInstances || [], movingInstances: movingInstances || [],
+      by: who.name, user: who.key, supersedes, now: new Date(),
+    });
+    const res = await storeObjects([built], { supersedes });
+    if (res.stored.length) await finishDraft(c); // a download is kept in the draft: the files are not in the study folder yet
+    return res.stored.includes(built.sopInstanceUid);
+  }
+
   function can(capability) {
     const caps = ctx && ctx.sink && ctx.sink.capabilities;
     return !!(caps && typeof caps.has === "function" && caps.has(capability));
@@ -1261,6 +1317,8 @@
     save,
     storeObjects,
     saveImage,
+    storeRegistration,
+    user: () => (ctx ? ctx.me : ""),
     can,
     downloadInstead,
     changeName,

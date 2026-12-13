@@ -488,6 +488,55 @@ test("saveImage: no sc in the sink, nothing shown, and a refused capture store n
   v.close();
 });
 
+// ---- storeRegistration (Save registration to study through the sink) ----------------------------------------------
+
+const regRecord = (dx, source = "manual") => ({
+  id: "local-reg-1", version: 1, source,
+  fixed: { studyUid: F.STUDY_A1, seriesUid: SER().ct, forUid: "2.25.811" },
+  moving: { studyUid: F.STUDY_A1, seriesUid: SER().mr, forUid: "2.25.822" },
+  matrix: [1, 0, 0, dx, 0, 1, 0, 2, 0, 0, 1, 3, 0, 0, 0, 1],
+});
+const regInstances = () => ({
+  fixedInstances: [{ sopClassUid: "1.2.840.10008.5.1.4.1.1.2", sopInstanceUid: SOP().ct1 }],
+  movingInstances: [{ sopClassUid: "1.2.840.10008.5.1.4.1.1.4", sopInstanceUid: SOP().mr }],
+});
+
+test("storeRegistration writes a REG through the sink; the next save of the pair supersedes it", async () => {
+  const none = await viewer();
+  assert.equal(await none.SS.storeRegistration(regRecord(5), regInstances()), false, "no reg in the sink");
+  assert.equal(none.sink.calls.length, 0);
+  none.close();
+  const v = await viewer();
+  v.sink.capabilities.add("reg");
+  assert.equal(v.SS.user(), "ana");
+  assert.equal(await v.SS.storeRegistration(regRecord(5), regInstances()), true);
+  const first = v.sink.calls[0].objects[0];
+  assert.equal(first.kind, "reg");
+  assert.deepEqual(v.sink.calls[0].opts.supersedes, []);
+  assert.equal(markerOfObj(first).set, "reg:2.25.822|2.25.811");
+  assert.equal(markerOfObj(first).user, "ana");
+  const j = JSON.parse(wasm.readJson(first.bytes));
+  assert.equal(j.SOPClassUID, "1.2.840.10008.5.1.4.1.1.66.1");
+  assert.equal(j.ContentCreatorName, "Ana");
+  assert.equal(j.RegistrationSequence[1].MatrixRegistrationSequence[0].RegistrationTypeCodeSequence[0].CodeValue, "125025", "manual: visual alignment");
+  assert.match(v.status[v.status.length - 1], /Saved 1 object/);
+  assert.ok(v.entry.metadata.series.some((s) => s.instances.some((i) => i.SOPInstanceUID === first.sopInstanceUid)), "it joined the study");
+  // A later edit of the pair: a new REG that supersedes the first, in the same series.
+  assert.equal(await v.SS.storeRegistration(regRecord(9, "rigid"), regInstances()), true);
+  const second = v.sink.calls[1].objects[0];
+  assert.deepEqual(v.sink.calls[1].opts.supersedes, [first.sopInstanceUid]);
+  assert.deepEqual(markerOfObj(second).supersedes, [first.sopInstanceUid]);
+  assert.equal(second.seriesUid, first.seriesUid);
+  const k = JSON.parse(wasm.readJson(second.bytes));
+  assert.equal(k.RegistrationSequence[1].MatrixRegistrationSequence[0].RegistrationTypeCodeSequence[0].CodeValue, "125024", "rigid: image content-based");
+  assert.ok(globalThis.supersededSopUids(v.entry.metadata).has(first.sopInstanceUid));
+  // A failed store: false, and the kind is named.
+  v.sink.store = async (objects) => ({ stored: [], failed: objects.map((o) => ({ sopInstanceUid: o.sopInstanceUid, error: "disk full" })) });
+  assert.equal(await v.SS.storeRegistration(regRecord(11), regInstances()), false);
+  assert.equal(v.SS.state().lastError.kind, "reg");
+  v.close();
+});
+
 test("identity cancelled: nothing is stored and the draft is unchanged", async () => {
   const abort = Object.assign(new Error("no name was given"), { name: "AbortError" });
   const identityApi = { ensure: () => Promise.reject(abort) };
