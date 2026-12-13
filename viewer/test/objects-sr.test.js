@@ -273,3 +273,17 @@ test("dates and times: in the source's TimezoneOffsetFromUTC (copied) when it ha
   expectStudyClock(build(s).dataset, NOW, "");
   expectStudyClock(build(s, { facts: withTz(factsOf(s), "-0800") }).dataset, NOW, "-0800");
 });
+
+test("the private scheme 99DV is identified (CodingSchemeIdentificationSequence) when the content uses it, and only then", async () => {
+  const s = await open();
+  const plain = build(s).dataset;
+  assert.equal(plain["00080110"], undefined, "a length only: SCT and UCUM");
+  const angle = { ...ctLength(s), id: "a", type: "angle", points: [[0, 10], [10, 10], [10, 0]], label: "90.0°" };
+  const ds = build(s, { measurements: [angle] }).dataset;
+  const ids = ds["00080110"].Value;
+  assert.equal(ids.length, 1);
+  assert.equal(ids[0]["00080102"].Value[0], "99DV");
+  assert.ok(ids[0]["00080115"].Value[0]);
+  const j = JSON.parse(wasm.readJson(E.encodeObject(build(s, { measurements: [angle] })).bytes));
+  assert.equal(items(j.CodingSchemeIdentificationSequence)[0].CodingSchemeDesignator, "99DV");
+});

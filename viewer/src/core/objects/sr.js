@@ -315,6 +315,14 @@ export function buildReportSr({ facts, metadata, report, measurements = [], by, 
   ds["0040A050"] = el("CS", "SEPARATE");
   ds["0040A504"] = seq({ "00080105": el("CS", "DCMR"), "0040DB00": el("CS", "2000") }); // ContentTemplateSequence
   ds["0040A730"] = seq(...content);
+  // The private scheme 99DV (angles, Cobb angles, raw pixel values) identified for readers (PS3.3 C.12.1.1.4).
+  if (JSON.stringify(content).includes('"99DV"')) {
+    ds["00080110"] = seq({
+      "00080102": el("SH", "99DV"), // CodingSchemeDesignator
+      "00080115": el("ST", "dcmnorm viewer measurement concepts"), // CodingSchemeName
+      "00080116": el("ST", "dcmnorm"), // CodingSchemeResponsibleOrganization
+    });
+  }
 
   const savedAt = when.toISOString();
   privateRecords(ds, { v: RECORDS_VERSION, kind: "report", findings: findingsText, impression: impressionText, measurementIds, savedAt, by: String(by || user || "") });
