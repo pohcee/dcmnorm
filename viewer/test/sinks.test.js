@@ -295,6 +295,9 @@ test("localDrafts: per-user drafts live under their own key; a v1 draft is read,
   // An older tab writes and clears its v1 draft: the v2 one is untouched.
   st.setItem("dv-draft-v1:1.2", JSON.stringify({ v: 1, user: "Bo", parts: { m: 2 } }));
   assert.deepEqual(await d.loadDraft("1.2"), { v: 2, users: { ana: { parts: { m: 1 } }, bo: { parts: { m: 2 } } } });
+  // The same user in both: the v1 draft comes along (`legacy`), for the viewer to merge into that entry.
+  st.setItem("dv-draft-v1:1.2", JSON.stringify({ v: 1, user: "Ana", parts: { m: 3 } }));
+  assert.deepEqual(await d.loadDraft("1.2"), { ...v2, legacy: { v: 1, user: "Ana", parts: { m: 3 } } });
   st.removeItem("dv-draft-v1:1.2");
   assert.deepEqual(await d.loadDraft("1.2"), v2);
   // Only a v1 draft: read as it is; the first v2 write takes its place.

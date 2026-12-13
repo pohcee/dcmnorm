@@ -5,7 +5,8 @@ import { safeUidSegment } from "./path.js";
 
 // Per-user drafts ({v: 2, users}) have their own key, so an older viewer tab (which reads and writes only v1 drafts, and
 // clears its key after a save) never replaces or removes them. A v1 draft is still read: alone, as it is; next to a v2
-// one, folded in as its user's entry when that user has none. A v2 write removes the v1 key (its work is in the v2 draft).
+// one, folded in as its user's entry when that user has none, else handed along as `legacy` (the viewer merges it). A v2
+// write removes the v1 key (its work is in the v2 draft).
 export const DRAFT_PREFIX = "dv-draft-v2:";
 export const DRAFT_PREFIX_V1 = "dv-draft-v1:";
 export const MAX_DRAFT_CHARS = 2000000;
@@ -65,7 +66,7 @@ export function localDrafts(storage) {
         const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
         if (!isObj(draft.users) || old.v !== 1 || !isObj(old.parts)) return draft;
         const user = typeof old.user === "string" ? old.user.toLowerCase() : "";
-        if (draft.users[user]) return draft;
+        if (draft.users[user]) return { ...draft, legacy: old }; // merged into that user's entry by the viewer
         return { ...draft, users: { ...draft.users, [user]: { parts: old.parts, ...(old.downloaded ? { downloaded: true } : {}) } } };
       } catch {
         return null;

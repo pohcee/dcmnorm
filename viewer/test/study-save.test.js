@@ -2022,6 +2022,11 @@ test("C1: work made before the name is moved to the named user's entry; once sav
   v2.add({ id: "n", sop: sop.mr, series: ser.mr });
   await v2.SS.flushDraft();
   assert.ok(entryOf(sink.draft, ""));
+  // The Save that names her brings her earlier unsaved work in and stops, so nothing unseen is stored; the next stores.
+  const first = await v2.SS.save({ only: ["measurements"] });
+  assert.equal(v2.sink.calls.length, 0, "nothing stored by the click that merged");
+  assert.equal(first.stored.length, 0);
+  assert.ok(v2.status.some((t) => /earlier unsaved work.*1 measurement/.test(t)), v2.status.join(" | "));
   await v2.SS.save({ only: ["measurements"] });
   await v2.SS.flushDraft();
   const users = (sink.draft && sink.draft.users) || {};
@@ -2074,6 +2079,7 @@ test("I5: a user named late gets their earlier draft merged with this session's 
   assert.ok(!v.record("x").readOnly, "her earlier work is editable in the session");
   assert.equal(view.findings, "Ana's earlier findings");
   assert.ok(!v.status.some((t) => /replaced/.test(t)));
+  assert.ok(v.status.some((t) => /earlier unsaved work.*1 measurement.*1 key image/.test(t)), v.status.join(" | "));
   v.close();
 });
 
@@ -2088,8 +2094,9 @@ test("I5: the same record in two entries: the newer entry's copy is kept", async
   await v1.SS.flushDraft();
   const newer = JSON.parse(JSON.stringify(entryOf(v1.sink.draft)));
   v1.close();
-  older.changedAt = 1000;
-  newer.changedAt = 2000;
+  // Both unsaved: the record's own change time decides.
+  older.parts.measurements.changedAt = { x: 1000 };
+  newer.parts.measurements.changedAt = { x: 2000 };
   for (const [unnamed, ana, want] of [[older, newer, [[2, 2], [5, 5]]], [newer, older, [[2, 2], [5, 5]]]]) {
     let name = null;
     const identity = { current: () => (name ? { name } : null), set: (n) => (name = n) };
@@ -2102,6 +2109,164 @@ test("I5: the same record in two entries: the newer entry's copy is kept", async
     assert.deepEqual(entryOf(v.sink.draft).parts.measurements.records.map((r) => r.id), ["x"]);
     v.close();
   }
+});
+
+test("N1: two unsaved reports that differ: the newer stays on the page, the other is kept as previousReport, and the Save that merged stores nothing", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const v1 = await viewer();
+  const view1 = fakeReportView(v1);
+  v1.SS.register(v1.SS.reportPart(view1));
+  v1.add({ id: "x", sop: sop.ct2, series: ser.ct });
+  view1.findings = "OLD findings";
+  v1.SS.changed();
+  await v1.SS.flushDraft();
+  const anaEntry = JSON.parse(JSON.stringify(entryOf(v1.sink.draft)));
+  v1.close();
+  await tick(5);
+  // Today, unnamed: she types new findings; the Save names her.
+  const sink = fakeSink({ draft: { v: 2, users: { ana: anaEntry } } });
+  const v = await viewer({ sink, identity: { current: () => null }, identityApi: { ensure: async () => ({ name: "Ana", key: "ana" }) } });
+  const view = fakeReportView(v);
+  v.SS.register(v.SS.reportPart(view));
+  await tick(20);
+  view.findings = "NEW findings typed today";
+  v.SS.changed();
+  await v.SS.flushDraft();
+  await v.SS.save();
+  assert.equal(v.sink.calls.length, 0, "the click that merged stores nothing");
+  assert.equal(view.findings, "NEW findings typed today", "the newer text stays on the page");
+  await v.SS.flushDraft();
+  const e = entryOf(sink.draft);
+  assert.deepEqual(e.previousReport.map((r) => r.findings), ["OLD findings"], "the other is kept");
+  assert.ok(v.status.some((t) => /earlier unsaved report version was kept/.test(t)), v.status.join(" | "));
+  await v.SS.save();
+  assert.equal(srObjects(v)[0] && recordsOfObj(srObjects(v)[0]).findings, "NEW findings typed today");
+  v.close();
+});
+
+test("N2: an unsaved edit of a stored measurement beats its clean stored copy, whatever the entry times", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const v1 = await viewer();
+  v1.add({ id: "x", sop: sop.ct1, series: ser.ct });
+  await v1.SS.save();
+  const stored = v1.sink.calls[0].objects;
+  v1.store.update("x", { points: [[3, 3], [7, 7]] });
+  await v1.SS.flushDraft();
+  const anaEntry = JSON.parse(JSON.stringify(entryOf(v1.sink.draft)));
+  v1.close();
+  await tick(5);
+  let name = null;
+  const identity = { current: () => (name ? { name } : null), set: (n) => (name = n) };
+  const identityApi = { ensure: async (idn) => { if (idn.current() == null) idn.set("Ana"); return { name: "Ana", key: "ana" }; } };
+  const sink = fakeSink({ draft: { v: 2, users: { ana: anaEntry } } });
+  const v = await viewer({ sink, identity, identityApi, preload: stored });
+  await tick(20);
+  v.add({ id: "y", sop: sop.mr, series: ser.mr }); // the session is newer than her entry
+  await v.SS.flushDraft();
+  await v.SS.changeName();
+  assert.deepEqual(v.record("x").points, [[3, 3], [7, 7]], "her unsaved edit");
+  await v.SS.flushDraft();
+  const x = entryOf(sink.draft).parts.measurements.records.find((r) => r.id === "x");
+  assert.deepEqual(x.points, [[3, 3], [7, 7]]);
+  v.close();
+});
+
+test("N2: two unsaved edits of one record: the one changed last wins", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const v1 = await viewer();
+  v1.add({ id: "x", sop: sop.ct1, series: ser.ct });
+  await v1.SS.flushDraft();
+  const e1 = JSON.parse(JSON.stringify(entryOf(v1.sink.draft)));
+  v1.close();
+  const edit = (e, points, at) => {
+    const out = JSON.parse(JSON.stringify(e));
+    out.parts.measurements.records[0].points = points;
+    out.parts.measurements.changedAt = { x: at };
+    out.changedAt = 5000 - at; // entry times disagree with the record's
+    return out;
+  };
+  for (const [unnamed, ana, want] of [
+    [edit(e1, [[2, 2], [5, 5]], 1000), edit(e1, [[4, 4], [6, 6]], 2000), [[4, 4], [6, 6]]],
+    [edit(e1, [[2, 2], [5, 5]], 2000), edit(e1, [[4, 4], [6, 6]], 1000), [[2, 2], [5, 5]]],
+  ]) {
+    let name = null;
+    const identity = { current: () => (name ? { name } : null), set: (n) => (name = n) };
+    const identityApi = { ensure: async (idn) => { if (idn.current() == null) idn.set("Ana"); return { name: "Ana", key: "ana" }; } };
+    const v = await viewer({ sink: fakeSink({ draft: { v: 2, users: { "": unnamed, ana } } }), identity, identityApi });
+    await tick(20);
+    await v.SS.changeName();
+    assert.deepEqual(v.record("x").points, want);
+    v.close();
+  }
+});
+
+for (const [label, setup] of [
+  ["no saveDraft", (sink) => { delete sink.saveDraft; }],
+  ["storage full", (sink) => { sink.saveDraft = async () => { throw Object.assign(new Error("full"), { code: "DV_DRAFT_QUOTA" }); }; }],
+]) {
+  test(`N3: a name change whose previous user's draft can't be kept (${label}) leaves their measurements on the page, read-only`, async () => {
+    const sop = SOP();
+    const ser = SER();
+    let name = "Ana";
+    const identity = { current: () => ({ name }), set: (n) => (name = n) };
+    const identityApi = { ensure: async (idn) => { if (idn.current() == null) idn.set("Bo"); const who = identity.current(); return { name: who.name, key: who.name.toLowerCase() }; } };
+    const sink = fakeSink();
+    setup(sink);
+    const v = await viewer({ sink, identity, identityApi });
+    await tick(20);
+    v.add({ id: "y", sop: sop.mr, series: ser.mr });
+    await v.SS.changeName();
+    assert.equal(v.SS.user(), "bo");
+    assert.ok(v.record("y"), "still on the page");
+    assert.equal(v.record("y").readOnly, true);
+    assert.equal(v.record("y").owner, "ana");
+    assert.equal(v.SS.state().dirty.measurements, 0, "not Bo's to save");
+    const said = v.status.join(" | ");
+    assert.match(said, /could not be kept as a draft/);
+    assert.match(said, /stay on the page, read-only/);
+    assert.ok(!/save (it|them) to the study/.test(v.status.slice(-2).join(" | ")), said);
+    v.close();
+  });
+}
+
+test("N3: a name change is refused while the previous user's unsaved report or key images can't be kept", async () => {
+  let name = "Ana";
+  const identity = { current: () => ({ name }), set: (n) => (name = n) };
+  const identityApi = { ensure: async (idn) => { if (idn.current() == null) idn.set("Bo"); const who = identity.current(); return { name: who.name, key: who.name.toLowerCase() }; } };
+  const sink = fakeSink();
+  delete sink.saveDraft;
+  const v = await viewer({ sink, identity, identityApi });
+  const view = fakeReportView(v);
+  v.SS.register(v.SS.reportPart(view));
+  await tick(20);
+  view.findings = "Ana's findings";
+  v.SS.changed();
+  assert.equal(await v.SS.changeName(), null);
+  assert.equal(v.SS.user(), "ana");
+  assert.equal(name, "Ana", "the name is put back");
+  assert.equal(view.findings, "Ana's findings");
+  assert.match(v.status.at(-1), /name was not changed/);
+  v.close();
+});
+
+test("m3: a v1 draft written next to a v2 entry of the same user is merged into it, not dropped", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const v1 = await viewer();
+  v1.add({ id: "x", sop: sop.ct1, series: ser.ct });
+  v1.add({ id: "z", sop: sop.mr, series: ser.mr });
+  await v1.SS.flushDraft();
+  const m = entryOf(v1.sink.draft).parts.measurements;
+  v1.close();
+  const only = (id) => ({ ...m, records: m.records.filter((r) => r.id === id) });
+  const draft = { v: 2, users: { ana: { parts: { measurements: only("x") } } }, legacy: { v: 1, user: "Ana", parts: { measurements: only("z") } } };
+  const v = await viewer({ sink: fakeSink({ draft }) });
+  await tick(20);
+  assert.ok(v.record("x") && v.record("z"), "both");
+  v.close();
 });
 
 test("I4: a name change leaves the previous user's unsaved work in their entry only; the new user gets none of it", async () => {
