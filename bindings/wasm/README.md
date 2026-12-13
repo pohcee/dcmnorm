@@ -149,6 +149,11 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   `writeJson(dataset, { format: "standard" })`; no private elements are added. A spec that would
   not make a conformant object throws. The signature differs from the design sketch
   `(spec, sourceJson)`: it takes the spec JSON and optional DICOM bytes of a fixed-study instance.
+- C-FIND matching (as the Node binding's): `findMatches(identifierJson: string, candidatesJson:
+  string[], options?: { caseInsensitivePersonNames?: boolean; caseInsensitiveText?: boolean }):
+  string[]` returns each candidate that matches a C-FIND Identifier (PS3.4 C.2.2.2), pruned to
+  the keys it asked for. Both are standard DICOM JSON. Useful to filter a worklist or study list
+  kept in the browser the way a DICOM archive would.
 
 ## GPU texture export
 

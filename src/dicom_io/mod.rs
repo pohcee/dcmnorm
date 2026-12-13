@@ -10,6 +10,7 @@ mod dicomdir;
 #[cfg(not(target_arch = "wasm32"))]
 mod dimse;
 mod filter;
+mod find_matching;
 mod flat_json;
 mod frame_decoder;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -84,13 +85,18 @@ pub use dicomdir::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use dimse::{
-    echo_scu, find_scu, move_scu, store_scu, CancelMode, CancelSignal, DimseError, DimseLogger,
-    EchoScuOptions, FindScuOptions, MoveScuOptions, MoveScuResult, QueryRetrieveLevel,
-    StoreScuOptions, StoreScuResult,
+    echo_scu, find_scu, find_scu_dataset, move_scu, store_scu, CancelMode, CancelSignal,
+    DimseError, DimseLogger, EchoScuOptions, FindInformationModel, FindScuOptions, MoveScuOptions,
+    MoveScuResult, QueryRetrieveLevel, StoreScuOptions, StoreScuResult,
 };
 pub use filter::{
     apply_filter_to_object, next_tag, parse_filter_requests, read_dcmnorm_bytes_for_filter,
     read_dcmnorm_object_for_filter, FilterRequest,
+};
+pub use find_matching::{
+    dataset_from_standard_json, dataset_to_standard_json, find_matches, find_matches_json,
+    find_query_key_paths, identifier_from_query_keys, identifier_matches, prune_to_requested_keys,
+    tag_keyword, FindMatchError, FindMatchJsonError, FindMatchOptions,
 };
 pub use frame_decoder::{
     frame_decoder_support, single_frame_part10, FrameDecodeError, FrameDecoder, FrameSampleFormat,
@@ -136,7 +142,10 @@ pub use render::{
     RenderOutputFormat, RenderPipelineOptions,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use scp::{start_scp, DicomScp, ScpError, ScpHandlers, ScpOptions};
+pub use scp::{
+    find_outcome_from_json, find_request_json, start_scp, DicomScp, FindJsonNaming, FindOutcome,
+    FindRequest, FindRequestEnded, ScpError, ScpHandlers, ScpOptions,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use secondary_capture::{write_reformatted_dicom_slice, SecondaryCaptureError, SliceGeometry};
 #[cfg(not(target_arch = "wasm32"))]

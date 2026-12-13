@@ -902,10 +902,11 @@ jobs:
           cargo build --release --locked -p dcmnorm-node --no-default-features
           --features jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode
 
-      - name: Smoke and texture parity tests
+      - name: Smoke, texture and C-FIND matching parity tests
         run: |
           node bindings/wasm/test/smoke.mjs
           node bindings/wasm/test/texture-parity.mjs
+          node bindings/wasm/test/find-matches-parity.mjs
 
       - name: Install the independent DICOMDIR readers (pydicom, dcmtk)
         run: |

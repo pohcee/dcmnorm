@@ -9,6 +9,8 @@ public final class FindScuOptions {
     private Integer maxPduLength;
     private Integer timeoutMs;
     private DimseLogger onLog;
+    private String informationModel;
+    private String identifierJson;
 
     /** Defaults to {@code "DCMNORM"}. */
     public FindScuOptions callingAeTitle(String callingAeTitle) {
@@ -27,6 +29,7 @@ public final class FindScuOptions {
         return this;
     }
 
+    /** Bounds the whole exchange, association release included. */
     public FindScuOptions timeoutMs(int timeoutMs) {
         this.timeoutMs = timeoutMs;
         return this;
@@ -40,12 +43,28 @@ public final class FindScuOptions {
         return this;
     }
 
+    /** {@code "study"} (default), {@code "patient"} or {@code "worklist"} (Modality Worklist).
+     * Anything but {@code "study"} needs {@link #identifierJson}. */
+    public FindScuOptions informationModel(String informationModel) {
+        this.informationModel = informationModel;
+        return this;
+    }
+
+    /** The whole Identifier as standard DICOM JSON (PS3.18 F.2, hex keys), sequences included.
+     * When given, {@code query} is ignored and each match comes back as standard (not flat) DICOM
+     * JSON. */
+    public FindScuOptions identifierJson(String identifierJson) {
+        this.identifierJson = identifierJson;
+        return this;
+    }
+
     DimseLogger getOnLog() {
         return onLog;
     }
 
     String toJson() {
         return Json.object().put("callingAeTitle", callingAeTitle).put("calledAeTitle", calledAeTitle)
-            .put("maxPduLength", maxPduLength).put("timeoutMs", timeoutMs).build();
+            .put("maxPduLength", maxPduLength).put("timeoutMs", timeoutMs)
+            .put("informationModel", informationModel).put("identifierJson", identifierJson).build();
     }
 }

@@ -55,6 +55,22 @@ match), repeatable. Matches print as one DICOM JSON line per study to stdout:
 dcmtalk findscu somepacs.example.com:11112 -k PatientID=12345 -k StudyDate
 ```
 
+### C-FIND: query a Modality Worklist
+
+`-W`/`--worklist` queries Modality Worklist (1.2.840.10008.5.1.4.31) instead of Study Root, the
+way a modality asks a RIS for its scheduled procedures. Keys can reach into a sequence, written
+`Sequence>Keyword` or dcmtk's `(gggg,eeee)[0].(gggg,eeee)` (item 0 only); keys into the same
+sequence share its one item, and a bare sequence key asks for the whole sequence. Each scheduled
+procedure step prints as one standard DICOM JSON line (PS3.18 F.2, hex keys), sequences included:
+
+```bash
+dcmtalk findscu ris.example.com:11112 -W -k PatientName -k PatientID -k AccessionNumber \
+  -k "ScheduledProcedureStepSequence>Modality=CT" \
+  -k "ScheduledProcedureStepSequence>ScheduledStationAETitle=CT_ROOM_1" \
+  -k "(0040,0100)[0].(0040,0002)=20261114" \
+  -k "ScheduledProcedureStepSequence>ScheduledProtocolCodeSequence"
+```
+
 ### C-MOVE: retrieve a study
 
 Asks the peer to push a study to another AE title it already knows how to reach:
