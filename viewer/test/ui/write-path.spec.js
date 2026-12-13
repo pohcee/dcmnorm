@@ -480,6 +480,19 @@ test.describe("write path: report", () => {
     await expect(srThumbs(page)).toHaveCount(1);
   });
 
+  test("the measurement list keeps the focused checkbox when it is drawn again (a store change)", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    const first = await addLength(page);
+    await reportTab(page).click();
+    const box = page.locator(`#dv-report-measurements input[data-report-measurement="${first.id}"]`);
+    await box.focus();
+    await expect(box).toBeFocused();
+    await addLength(page, { index: 1 }); // the store changes: the list is drawn again
+    await expect(page.locator("#dv-report-measurements input[type=checkbox]")).toHaveCount(2);
+    await expect(box).toBeFocused();
+  });
+
   test("report with PDF: Also save a PDF adds a Report PDF series that pdf.js draws", async ({ page, consoleErrors }) => {
     const pdfThumbs = (page) => page.locator(".thumb-item", { hasText: "Report PDF" });
     await open(page, consoleErrors);

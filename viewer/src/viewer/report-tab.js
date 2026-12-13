@@ -147,6 +147,9 @@
     const ticked = new Set(tickedIds());
     const M = Ms();
     const FP = root.DVFindingsPanel;
+    // The checkbox with the keyboard focus keeps it through the redraw (a store change while the user is in the list).
+    const active = host.ownerDocument && host.ownerDocument.activeElement;
+    const focusedId = active && typeof host.contains === "function" && host.contains(active) && active.getAttribute ? active.getAttribute("data-report-measurement") : null;
     host.innerHTML = list
       .map((r) => {
         const id = String(r.id);
@@ -157,6 +160,10 @@
           + `<span class="report-tab-mtext">${esc(text)}${esc(owner)}</span><span class="report-tab-mwhere">${esc(where)}</span></label>`;
       })
       .join("");
+    if (focusedId !== null && typeof host.querySelectorAll === "function") {
+      const again = Array.from(host.querySelectorAll("input[data-report-measurement]")).find((el) => el.getAttribute("data-report-measurement") === focusedId);
+      if (again && typeof again.focus === "function") again.focus();
+    }
   }
 
   function refresh() {
