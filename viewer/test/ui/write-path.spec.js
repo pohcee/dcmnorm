@@ -140,6 +140,53 @@ test.describe("write path: Save", () => {
     expect(await page.evaluate(() => localStorage.getItem("dv-identity-name"))).toBe("Bo");
   });
 
+  test("the name prompt asked again while the last one is still fading out stays open", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors, { name: null });
+    const asked = await page.evaluate(async () => {
+      // A host page's modal may fade (Bootstrap's .fade): its hidden.bs.modal comes ~300 ms after the hide.
+      document.getElementById("dv-identity-modal").classList.add("fade");
+      const none = { current: () => null, set() {} };
+      const first = DVIdentity.ensure(none).catch((e) => e.name);
+      await new Promise((r) => setTimeout(r, 400)); // shown
+      document.getElementById("dv-identity-cancel").click(); // its hide fades for ~300 ms
+      const firstResult = await first;
+      window.__second = DVIdentity.ensure(none).then((who) => who.name, (e) => e.name);
+      const early = await Promise.race([window.__second, new Promise((r) => setTimeout(() => r("pending"), 800))]);
+      return { firstResult, early };
+    });
+    expect(asked).toEqual({ firstResult: "AbortError", early: "pending" });
+    await expect(page.locator("#dv-identity-modal")).toBeVisible();
+    await page.locator("#dv-identity-name").fill("Bo");
+    await page.locator("#dv-identity-save").click();
+    expect(await page.evaluate(() => window.__second)).toBe("Bo");
+    await expect(page.locator("#dv-identity-modal")).toBeHidden();
+  });
+
+  // CodeRabbit e7d00f63: Bootstrap hides a fading modal before its backdrop fades and hidden.bs.modal fires.
+  test("the name prompt asked again after the modal hid but while its backdrop fades stays open", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors, { name: null });
+    const asked = await page.evaluate(async () => {
+      const modal = document.getElementById("dv-identity-modal");
+      modal.classList.add("fade");
+      const none = { current: () => null, set() {} };
+      const first = DVIdentity.ensure(none).catch((e) => e.name);
+      await new Promise((r) => setTimeout(r, 400)); // shown
+      document.getElementById("dv-identity-cancel").click();
+      const firstResult = await first;
+      // The modal element is hidden first; the backdrop is still there, and hidden.bs.modal still to come.
+      for (let i = 0; i < 200 && $(modal).is(":visible"); i += 1) await new Promise((r) => setTimeout(r, 5));
+      const inBackdropPhase = !$(modal).is(":visible") && !!$(modal).data("bs.modal").$backdrop;
+      window.__second = DVIdentity.ensure(none).then((who) => who.name, (e) => e.name);
+      const early = await Promise.race([window.__second, new Promise((r) => setTimeout(() => r("pending"), 800))]);
+      return { firstResult, inBackdropPhase, early };
+    });
+    expect(asked).toEqual({ firstResult: "AbortError", inBackdropPhase: true, early: "pending" });
+    await expect(page.locator("#dv-identity-modal")).toBeVisible();
+    await page.locator("#dv-identity-name").fill("Bo");
+    await page.locator("#dv-identity-save").click();
+    expect(await page.evaluate(() => window.__second)).toBe("Bo");
+  });
+
   test("Esc on the name prompt cancels the save", async ({ page, consoleErrors }) => {
     await open(page, consoleErrors, { name: null });
     await startOnOpfs(page, FOLDER);
@@ -456,6 +503,77 @@ test.describe("write path: report", () => {
     await expect(page.locator("#dv-report-impression")).toHaveValue("Stable.");
     await expect(page.locator("#dv-report-state")).toHaveText(/^Saved \d\d:\d\d by Ana$/);
     await expect(srThumbs(page)).toHaveCount(1);
+  });
+
+  // The name changes elsewhere (another tab: no refusal possible) while drafts can't be written: the previous user's report
+  // and key images are held for them, read-only, never saved as the new user's; Discard held work (confirmed) drops them.
+  test("a report and key images held for another user are read-only, and Discard held work drops them", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await openFindings(page);
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await page.keyboard.press("k");
+    await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(1);
+    await reportTab(page).click();
+    await page.locator("#dv-report-findings").fill("Ana's findings");
+    await page.evaluate(() => {
+      const set = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (k, v) {
+        if (String(k).startsWith("dv-draft")) throw new DOMException("full", "QuotaExceededError");
+        return set.call(this, k, v);
+      };
+      set.call(window.localStorage, "dv-identity-name", "Bo");
+    });
+    await saveButton(page).click();
+    await expect(page.locator("#status-text")).toContainText("Not saved: Ana's unsaved key images and report are held");
+    expect(await opfsFiles(page, FOLDER)).toHaveLength(0);
+    await expect(page.locator("#dv-report-state")).toHaveText("Ana's unsaved report: held, not yours");
+    await expect(page.locator("#dv-report-findings")).toHaveJSProperty("readOnly", true);
+    await expect(badge(page)).toHaveText("held");
+
+    await openFindings(page);
+    await expect(page.locator("#key-images-strip .kis-held")).toContainText("Ana's unsaved key images: held, not yours");
+    await expect(page.locator("#key-images-strip .kis-tile.is-held")).toHaveCount(1);
+    await expect(page.locator("#key-images-strip .kis-tile.is-stored")).toHaveCount(0);
+    await expect(page.locator("#key-images-strip .kis-remove")).toHaveCount(0);
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await page.keyboard.press("k"); // read-only: not unmarked
+    await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(1);
+
+    await page.evaluate(() => {
+      window.__asked = [];
+      window.confirm = (text) => {
+        window.__asked.push(text);
+        return true;
+      };
+    });
+    await page.locator("#key-images-strip .kis-discard-held").click();
+    await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(0);
+    await expect(page.locator("#key-images-strip .kis-held")).toBeHidden();
+    await reportTab(page).click();
+    await page.locator(".report-tab-discard-held").click();
+    await expect(page.locator("#dv-report-findings")).toHaveValue("");
+    await expect(page.locator("#dv-report-findings")).toHaveJSProperty("readOnly", false);
+    await expect(page.locator("#dv-report-state")).toHaveText("");
+    await expect(page.locator(".report-tab-discard-held")).toBeHidden();
+    await expect(badge(page)).toHaveText("");
+    const asked = await page.evaluate(() => window.__asked);
+    expect(asked).toHaveLength(2);
+    expect(asked[0]).toContain("Discard Ana's unsaved key images?");
+    expect(asked[1]).toContain("Discard Ana's unsaved report?");
+  });
+
+  test("the measurement list keeps the focused checkbox when it is drawn again (a store change)", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    const first = await addLength(page);
+    await reportTab(page).click();
+    const box = page.locator(`#dv-report-measurements input[data-report-measurement="${first.id}"]`);
+    await box.focus();
+    await expect(box).toBeFocused();
+    await addLength(page, { index: 1 }); // the store changes: the list is drawn again
+    await expect(page.locator("#dv-report-measurements input[type=checkbox]")).toHaveCount(2);
+    await expect(box).toBeFocused();
   });
 
   test("report with PDF: Also save a PDF adds a Report PDF series that pdf.js draws", async ({ page, consoleErrors }) => {

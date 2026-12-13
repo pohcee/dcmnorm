@@ -144,6 +144,34 @@ test("requestWritePermission (the save click) asks before the store; that store 
   assert.equal(h.calls.request, 2);
 });
 
+test("a later store call of the same save (sameSave) reuses the click's answer: never a second prompt outside the click", async () => {
+  const h = askingDirectory(["denied", "granted"]);
+  const sink = new S.DirectorySink(h);
+  assert.equal(await sink.requestWritePermission(), false);
+  assert.deepEqual((await sink.store([obj("1.2.8")])).failed.map((f) => f.error), ["permission"]);
+  assert.deepEqual((await sink.store([obj("1.2.9")], { sameSave: true })).failed.map((f) => f.error), ["permission"]);
+  assert.equal(h.calls.request, 1, "asked once");
+});
+
+test("a click's refusal no store used (the name dialog cancelled) is not handed to the next click: it asks again", async () => {
+  const h = askingDirectory(["denied", "granted"]);
+  const sink = new S.DirectorySink(h);
+  assert.equal(await sink.requestWritePermission(), false); // click 1: refused, then no store (cancelled)
+  assert.equal(await sink.requestWritePermission(), true, "click 2 asks again"); // click 2
+  assert.equal(h.calls.request, 2);
+  assert.deepEqual((await sink.store([obj("1.2.8")])).stored, ["1.2.8"]);
+  assert.equal(h.calls.request, 2);
+});
+
+test("one click asked twice before its answer shares the request", async () => {
+  const h = askingDirectory(["granted"]);
+  const sink = new S.DirectorySink(h);
+  const a = sink.requestWritePermission();
+  const b = sink.requestWritePermission();
+  assert.deepEqual([await a, await b], [true, true]);
+  assert.equal(h.calls.request, 1);
+});
+
 test("no permission methods = granted", async () => {
   const h = fake.fakeDirectory();
   assert.equal(h.queryPermission, undefined);
@@ -257,18 +285,73 @@ test("zip writer: crc32 and an empty archive", () => {
   assert.equal(Z.writeZip([]).length, 22);
 });
 
+test("localDrafts: per-user drafts live under their own key; a v1 draft is read, folded in and never wipes them", async () => {
+  const st = memStorage();
+  const d = S.localDrafts(st);
+  const v2 = { v: 2, users: { ana: { parts: { m: 1 } } } };
+  await d.saveDraft("1.2", v2);
+  assert.ok(st.m.has("dv-draft-v2:1.2"));
+  assert.ok(!st.m.has("dv-draft-v1:1.2"));
+  // An older tab writes and clears its v1 draft: the v2 one is untouched.
+  st.setItem("dv-draft-v1:1.2", JSON.stringify({ v: 1, user: "Bo", parts: { m: 2 } }));
+  assert.deepEqual(await d.loadDraft("1.2"), { v: 2, users: { ana: { parts: { m: 1 } }, bo: { parts: { m: 2 } } } });
+  // The same user in both: the v1 draft comes along (`legacy`), for the viewer to merge into that entry.
+  st.setItem("dv-draft-v1:1.2", JSON.stringify({ v: 1, user: "Ana", parts: { m: 3 } }));
+  assert.deepEqual(await d.loadDraft("1.2"), { ...v2, legacy: { v: 1, user: "Ana", parts: { m: 3 } } });
+  st.removeItem("dv-draft-v1:1.2");
+  assert.deepEqual(await d.loadDraft("1.2"), v2);
+  // Only a v1 draft: read as it is; the first v2 write takes its place.
+  const st1 = memStorage();
+  st1.setItem("dv-draft-v1:1.3", JSON.stringify({ v: 1, parts: { m: 3 } }));
+  const d1 = S.localDrafts(st1);
+  assert.deepEqual(await d1.loadDraft("1.3"), { v: 1, parts: { m: 3 } });
+  await d1.saveDraft("1.3", { v: 2, users: { "": { parts: { m: 3 } } } });
+  assert.ok(!st1.m.has("dv-draft-v1:1.3"));
+  await d1.saveDraft("1.3", null);
+  assert.equal(st1.m.size, 0);
+});
+
 test("localDrafts", async () => {
   const st = memStorage();
   const d = S.localDrafts(st);
   await d.saveDraft("1.2", { x: [1] });
-  assert.ok(st.m.has("dv-draft-v1:1.2"));
+  assert.ok(st.m.has("dv-draft-v2:1.2"));
   assert.deepEqual(await d.loadDraft("1.2"), { x: [1] });
   await d.saveDraft("1.2", null);
   assert.equal(await d.loadDraft("1.2"), null);
   await assert.rejects(d.saveDraft("1.2", { big: "x".repeat(2000001) }), (e) => e.code === "DV_DRAFT_TOO_LARGE");
-  await d.saveDraft("../x", { a: 1 });
+  // A UID that can't make a key: the write fails (the caller keeps the work), never a silent no-op.
+  await assert.rejects(d.saveDraft("../x", { a: 1 }), (e) => e.code === "DV_DRAFTS_UNAVAILABLE");
   assert.equal(st.m.size, 0);
   assert.equal(await d.loadDraft("../x"), null);
+});
+
+test("localDrafts: a draft key takes any UID of digits and dots (a doubled dot too), as before the path rule was tightened", async () => {
+  const st = memStorage();
+  st.setItem("dv-draft-v1:1..2", JSON.stringify({ v: 1, parts: { m: 1 } }));
+  const d = S.localDrafts(st);
+  assert.deepEqual(await d.loadDraft("1..2"), { v: 1, parts: { m: 1 } }, "an older draft stays readable");
+  await d.saveDraft("1..2", { v: 2, users: { ana: { parts: {} } } });
+  assert.ok(st.m.has("dv-draft-v2:1..2"));
+  await assert.rejects(d.saveDraft("..", { a: 1 }), (e) => e.code === "DV_DRAFTS_UNAVAILABLE");
+});
+
+test("localDrafts: a v2 write removes the v1 draft only when it is the one last read (an older tab may have written since)", async () => {
+  const st = memStorage();
+  const d = S.localDrafts(st);
+  st.setItem("dv-draft-v1:1.2", JSON.stringify({ v: 1, user: "Ana", parts: { m: 1 } }));
+  await d.loadDraft("1.2");
+  st.setItem("dv-draft-v1:1.2", JSON.stringify({ v: 1, user: "Ana", parts: { m: 2 } })); // the older tab, after the read
+  await d.saveDraft("1.2", { v: 2, users: { ana: { parts: { m: 1 } } } });
+  assert.ok(st.m.has("dv-draft-v1:1.2"), "the newer v1 draft is kept");
+  await d.loadDraft("1.2"); // read again: now it is in what is written next
+  await d.saveDraft("1.2", { v: 2, users: { ana: { parts: { m: 2 } } } });
+  assert.ok(!st.m.has("dv-draft-v1:1.2"), "removed once read");
+  // Never read: kept.
+  const st2 = memStorage();
+  st2.setItem("dv-draft-v1:1.3", JSON.stringify({ v: 1, parts: { m: 3 } }));
+  await S.localDrafts(st2).saveDraft("1.3", { v: 2, users: {} });
+  assert.ok(st2.m.has("dv-draft-v1:1.3"));
 });
 
 test("sinks construct and store when localStorage access throws; drafts report DV_DRAFTS_UNAVAILABLE", async () => {

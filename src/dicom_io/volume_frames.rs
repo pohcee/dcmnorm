@@ -320,13 +320,24 @@ pub fn finish_volume(
     default_window: Option<(f64, f64)>,
 ) -> Result<PackedTexture, TextureExportError> {
     let plane = layers.check(samples)?;
-    if (layers.width, layers.height, layers.depth) != (plan.width, plan.height, plan.depth)
-        || plan.positions.len() != plan.depth as usize
-    {
+    if (layers.width, layers.height) != (plan.width, plan.height) {
         return Err(TextureExportError::FrameDimensionMismatch {
             expected: (plan.width, plan.height),
             found: (layers.width, layers.height),
         });
+    }
+    if layers.depth != plan.depth || plan.positions.len() != plan.depth as usize {
+        // The caller's layers and plan disagree (a pipeline error, not a property of the series): not a VolumeError,
+        // whose geometry messages read as a refusal of the series for good.
+        return Err(TextureExportError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "the stored layers hold {} slices and the plan {} positions ({} expected)",
+                layers.depth,
+                plan.positions.len(),
+                plan.depth
+            ),
+        )));
     }
     let mut values = vec![0f32; samples.len() / 2];
     let fill = |(k, (out, bytes)): (usize, (&mut [f32], &[u8]))| {

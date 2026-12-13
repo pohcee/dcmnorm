@@ -12,7 +12,7 @@
 //! | code | thrown by | meaning |
 //! |---|---|---|
 //! | `DV_FRAMES_IMPOSSIBLE` | `indexFrames` | NumberOfFrames the Pixel Data can't hold |
-//! | `DV_FRAMES_IO` | `indexFrames` | the source's `read` failed (or any I/O error) |
+//! | `DV_FRAMES_IO` | `indexFrames` | the source's `read` failed (or any I/O error); `cause` is what it threw |
 //! | `DV_FRAMES_INVALID` | `indexFrames` | not a readable Part 10 source |
 //! | `DV_FRAME_ARGUMENT` | all | a bad argument (facts, options) |
 //! | `unsupported:<reason>` | `new FrameDecoder`, `decodeInto` | use the legacy route |
@@ -248,8 +248,8 @@ fn float_array(values: &[f64]) -> Float64Array {
 }
 
 fn index_error(error: &ReadError, failure: &Failure) -> JsValue {
-    if let Some(message) = failure.borrow_mut().take() {
-        return coded("DV_FRAMES_IO", &message);
+    if let Some(error) = failure.take_error(|message| coded("DV_FRAMES_IO", message)) {
+        return error;
     }
     let code = match error {
         ReadError::ImpossibleNumberOfFrames { .. } => "DV_FRAMES_IMPOSSIBLE",
@@ -370,8 +370,8 @@ pub fn index_frames_js(
         .map_err(|error| coded("DV_FRAME_ARGUMENT", &message_of(&error)))?;
     let index = index_frames(&mut *input.reader(), &parsed)
         .map_err(|error| index_error(&error, &failure))?;
-    if let Some(message) = failure.borrow_mut().take() {
-        return Err(coded("DV_FRAMES_IO", &message));
+    if let Some(error) = failure.take_error(|message| coded("DV_FRAMES_IO", message)) {
+        return Err(error);
     }
     Ok(index_to_js(index)?.unchecked_into())
 }

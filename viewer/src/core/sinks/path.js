@@ -2,11 +2,13 @@
 // <opened folder>/dcmnorm-viewer/<SeriesInstanceUID>/<SOPInstanceUID>.dcm.
 
 export const ROOT_DIR = "dcmnorm-viewer";
-const SEGMENT = /^[0-9.]{1,64}$/;
+// Components of digits joined by single dots: no leading, trailing or doubled dot (a trailing dot is dropped from file
+// names on some systems, so two UIDs could name one file), so never "." or "..".
+const SEGMENT = /^[0-9]+(\.[0-9]+)*$/;
 
-/** The UID if it is safe as one path segment, else null: digits and dots, 1-64 characters, not "." or "..". */
+/** The UID if it is safe as one path segment, else null: digit components joined by single dots, 1-64 characters. */
 export function safeUidSegment(uid) {
-  if (typeof uid !== "string" || !SEGMENT.test(uid) || uid === "." || uid === "..") return null;
+  if (typeof uid !== "string" || uid.length > 64 || !SEGMENT.test(uid)) return null;
   return uid;
 }
 

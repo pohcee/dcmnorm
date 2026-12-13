@@ -1,6 +1,6 @@
 // The sinks module bridge: registers globalThis.DVSinks for the classic scripts.
-// The sink contract (spec section 5.3; docs/viewer.md "Sinks"): store(objects, {signal?, supersedes?}) never rejects and
-// gives {stored, failed}. `supersedes` is the union of every object's marker supersedes in that call (study-save.js); a
+// The sink contract (spec section 5.3; docs/viewer.md "Sinks"): store(objects, {signal?, supersedes?, sameSave?}) never
+// rejects and gives {stored, failed}. sameSave: a later call of one save (reuse the first call's permission answer). `supersedes` is the union of every object's marker supersedes in that call (study-save.js); a
 // sink that acts on it must apply it only for the objects it actually stored. The sinks here write files and ignore it:
 // the markers inside the objects carry it.
 import { DirectorySink } from "./directory.js";

@@ -74,8 +74,8 @@ export function buildSecondaryCapture({ facts, metadata, rgb, width, height, sou
   ds["00181018"] = el("LO", lo(EQUIPMENT_DEFAULT.model)); // SecondaryCaptureDeviceManufacturerModelName
   // General Image
   ds["00080008"] = el("CS", "DERIVED", "SECONDARY"); // ImageType
-  ds["00080023"] = el("DA", daOf(when)); // ContentDate
-  ds["00080033"] = el("TM", tmOf(when));
+  ds["00080023"] = el("DA", daOf(when, facts)); // ContentDate
+  ds["00080033"] = el("TM", tmOf(when, facts));
   ds["00200020"] = empty("CS"); // PatientOrientation (type 2C: this IOD has no Image Plane module)
   ds["00082111"] = el("ST", st(DESCRIPTION)); // DerivationDescription
   const shown = shownImage(metadata, facts.studyUid, source);
@@ -88,8 +88,8 @@ export function buildSecondaryCapture({ facts, metadata, rgb, width, height, sou
   if (lossy.ratio.length) ds["00282112"] = el("DS", ...lossy.ratio); // LossyImageCompressionRatio
   if (lossy.method.length) ds["00282114"] = el("CS", ...lossy.method); // LossyImageCompressionMethod
   // SC Image
-  ds["00181012"] = el("DA", daOf(when)); // DateOfSecondaryCapture
-  ds["00181014"] = el("TM", tmOf(when));
+  ds["00181012"] = el("DA", daOf(when, facts)); // DateOfSecondaryCapture
+  ds["00181014"] = el("TM", tmOf(when, facts));
   // Image Pixel
   ds["00280002"] = el("US", 3);
   ds["00280004"] = el("CS", "RGB");

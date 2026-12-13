@@ -337,6 +337,35 @@ fn finish_volume_matches_deshear_and_downsample() {
 }
 
 #[test]
+fn finish_volume_names_a_slice_count_mismatch() {
+    let files = read_all(&write_synthetic_stack(&stack(8, 6, 5, 0.0), phantom));
+    let plan = plan_of(&files);
+    let (samples, mut layers) = layers_for(&files, &plan);
+    // One slice short: the layers hold four of the plan's five.
+    let plane = (layers.width * layers.height) as usize;
+    layers.depth -= 1;
+    layers.slopes.pop();
+    layers.intercepts.pop();
+    if !layers.layer_signed.is_empty() {
+        layers.layer_signed.pop();
+    }
+    let short = &samples[..samples.len() - plane * 2];
+    let message = finish_volume(short, &plan, &layers, None, None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        message.contains("4 slices") && message.contains("5 expected"),
+        "{message}"
+    );
+    // A pipeline inconsistency, not a property of the series: not worded as a permanent volume refusal (the viewer's
+    // decode worker codes "inconsistent slice geometry..." VOLUME_UNSUPPORTED and stops offering MPR for the series).
+    assert!(
+        !message.starts_with("inconsistent slice geometry"),
+        "{message}"
+    );
+}
+
+#[test]
 fn plan_errors_keep_their_messages() {
     let a = read_all(&write_synthetic_stack(&stack(24, 20, 3, 0.0), phantom));
     let b = read_all(&write_synthetic_stack(&stack(20, 20, 3, 0.0), phantom));

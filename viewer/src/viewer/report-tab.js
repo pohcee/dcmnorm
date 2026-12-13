@@ -34,7 +34,9 @@
     return Number.isNaN(d.getTime()) ? "" : `${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
 
-  function stateText({ dirty, saved } = {}) {
+  // `held`: the display name of another user whose unsaved report the fields hold (DVStudySave state().held.report).
+  function stateText({ dirty, saved, held } = {}) {
+    if (held) return `${held}'s unsaved report: held, not yours`;
     if (dirty) return "Unsaved changes";
     if (!saved) return "";
     const at = clockTime(saved.savedAt);
@@ -147,16 +149,23 @@
     const ticked = new Set(tickedIds());
     const M = Ms();
     const FP = root.DVFindingsPanel;
+    // The checkbox with the keyboard focus keeps it through the redraw (a store change while the user is in the list).
+    const active = host.ownerDocument && host.ownerDocument.activeElement;
+    const focusedId = active && typeof host.contains === "function" && host.contains(active) && active.getAttribute ? active.getAttribute("data-report-measurement") : null;
     host.innerHTML = list
       .map((r) => {
         const id = String(r.id);
         const text = (M && M.describe(r).short) || (M && M.TOOLS[r.type] ? M.TOOLS[r.type].label : r.type);
         const where = FP && typeof FP.imageLabel === "function" ? FP.imageLabel(r) : "";
         const owner = r.readOnly && r.owner ? ` (${r.owner})` : "";
-        return `<label class="report-tab-measurement"><input type="checkbox" data-report-measurement="${esc(id)}"${ticked.has(id) ? " checked" : ""}>`
+        return `<label class="report-tab-measurement"><input type="checkbox" data-report-measurement="${esc(id)}"${ticked.has(id) ? " checked" : ""}${ctx.held ? " disabled" : ""}>`
           + `<span class="report-tab-mtext">${esc(text)}${esc(owner)}</span><span class="report-tab-mwhere">${esc(where)}</span></label>`;
       })
       .join("");
+    if (focusedId !== null && typeof host.querySelectorAll === "function") {
+      const again = Array.from(host.querySelectorAll("input[data-report-measurement]")).find((el) => el.getAttribute("data-report-measurement") === focusedId);
+      if (again && typeof again.focus === "function") again.focus();
+    }
   }
 
   function refresh() {
@@ -170,11 +179,56 @@
     } catch (error) {
       saved = null;
     }
-    if (c.els.state) c.els.state.textContent = stateText({ dirty: !!st.dirty.report, saved });
+    const held = st.held && st.held.report ? String(st.held.report) : "";
+    if (c.els.state) c.els.state.textContent = stateText({ dirty: !!st.dirty.report, saved, held });
+    showDiscard(c, held);
+    // Another user's held report is read-only: nothing typed here could be lost or credited to them.
+    if (!!c.held !== !!held) {
+      c.held = held;
+      for (const el of [c.els.findings, c.els.impression]) if (el) el.readOnly = !!held;
+      if (c.els.pdf) c.els.pdf.disabled = !!held;
+      renderList();
+    }
     if (c.els.save) {
       c.els.save.setAttribute("aria-disabled", st.saving ? "true" : "false");
       c.els.save.classList.toggle("disabled", !!st.saving);
     }
+  }
+
+  // The held notice's action: Discard held work (confirmed first), next to the state line while a report is held.
+  function showDiscard(c, held) {
+    const state = c.els.state;
+    if (!state || !state.parentNode) return;
+    if (!held) {
+      // display too: a .btn's own display wins over [hidden]
+      if (c.els.discard) {
+        c.els.discard.hidden = true;
+        c.els.discard.style.display = "none";
+      }
+      return;
+    }
+    if (!c.els.discard) {
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.className = "btn btn-default btn-xs report-tab-discard-held";
+      button.textContent = "Discard held work";
+      const onClick = (event) => {
+        event.preventDefault();
+        const SS = saveApi();
+        const who = button.getAttribute("data-held") || "another user";
+        const ok = typeof root.confirm === "function" ? root.confirm(`Discard ${who}'s unsaved report? It is not kept anywhere else and can't be brought back.`) : false;
+        if (ok && SS && typeof SS.discardHeld === "function") SS.discardHeld(["report"]);
+        if (ctx === c) refresh();
+      };
+      button.addEventListener("click", onClick);
+      c.offs.push(() => button.removeEventListener("click", onClick));
+      state.parentNode.insertBefore(button, state.nextSibling);
+      c.els.discard = button;
+    }
+    c.els.discard.setAttribute("data-held", held);
+    c.els.discard.title = `Drop ${held}'s unsaved report and show your own`;
+    c.els.discard.hidden = false;
+    c.els.discard.style.display = "";
   }
 
   // ---- lifecycle ----

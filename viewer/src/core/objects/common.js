@@ -47,9 +47,44 @@ export const code = (value, scheme, meaning) => ({
 export const codeSeq = (value, scheme, meaning) => seq(code(value, scheme, meaning));
 
 const pad = (n, w = 2) => String(n).padStart(w, "0");
-export const daOf = (d) => `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}`;
-export const tmOf = (d) => `${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}`;
-export const dtOf = (d) => `${daOf(d)}${tmOf(d)}`;
+
+// The dates and times we write follow the study's own convention, since the StudyDate/StudyTime we copy are in it and one
+// TimezoneOffsetFromUTC (0008,0201) covers every DA/TM/DT of an instance: the source's offset when it has one (copied, and
+// our own dates and times written in it), else no offset and our own dates and times in local time (the browser's).
+const TZ_TAG = "00080201";
+/** A valid TimezoneOffsetFromUTC ("+HHMM" / "-HHMM", -1200..+1400), or "". */
+// A malformed value ("0100", "+01:00", "+2500") is treated as absent, not normalised: its meaning is a guess (is "0100"
+// east or west of UTC?), and a wrong guess would put every date and time we write hours off under a label that claims to
+// be the study's. Absent, our times are local and unlabelled, which a reader can't mistake for the study's offset.
+export function tzOffsetOf(v) {
+  const x = String(Array.isArray(v) ? v[0] : v === undefined || v === null ? "" : v).trim();
+  const m = /^([+-])(\d\d)([0-5]\d)$/.exec(x);
+  if (!m) return "";
+  const minutes = (Number(m[2]) * 60 + Number(m[3])) * (m[1] === "-" ? -1 : 1);
+  return minutes >= -720 && minutes <= 840 ? x : "";
+}
+/** The study's offset in `facts` (studyFacts keeps the source's TimezoneOffsetFromUTC), or "". */
+export const studyTzOf = (facts) => tzOffsetOf(facts && facts.values ? facts.values[TZ_TAG] : "");
+// `d`'s calendar fields in `tz` ("+HHMM"), or in local time without one.
+function fieldsOf(d, tz) {
+  if (tz) {
+    const minutes = (Number(tz.slice(1, 3)) * 60 + Number(tz.slice(3, 5))) * (tz[0] === "-" ? -1 : 1);
+    const t = new Date(d.getTime() + minutes * 60000);
+    return [t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate(), t.getUTCHours(), t.getUTCMinutes(), t.getUTCSeconds()];
+  }
+  return [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()];
+}
+/** DA of `d` in the study's convention (`facts`: its TimezoneOffsetFromUTC, else local time). */
+export const daOf = (d, facts) => {
+  const [y, mo, day] = fieldsOf(d, studyTzOf(facts));
+  return `${pad(y, 4)}${pad(mo)}${pad(day)}`;
+};
+/** TM of `d` in the study's convention. */
+export const tmOf = (d, facts) => {
+  const [, , , h, mi, sec] = fieldsOf(d, studyTzOf(facts));
+  return `${pad(h)}${pad(mi)}${pad(sec)}`;
+};
+export const dtOf = (d, facts) => `${daOf(d, facts)}${tmOf(d, facts)}`;
 
 // VR-safe strings: DICOM forbids "\" (the value separator) in single values and control characters outside the text
 // VRs; lengths are the VR maxima in characters (we write UTF-8, ISO_IR 192).
@@ -130,6 +165,9 @@ export function studyFacts(instanceMetadata) {
   const studyUid = single(m.StudyInstanceUID);
   const values = {};
   for (const [tag, vr, , keyword] of [...STUDY_TAGS, ...PATIENT_TAGS]) values[tag] = IDENTITY_TAGS.has(tag) || vr === "PN" ? flatValue(m[keyword]) : single(m[keyword]);
+  // The source's TimezoneOffsetFromUTC: the convention of its StudyDate/StudyTime (and of the dates we write).
+  const tz = tzOffsetOf(single(m.TimezoneOffsetFromUTC));
+  if (tz) values[TZ_TAG] = tz;
   return { studyUid, values };
 }
 
@@ -145,15 +183,14 @@ export function baseDataset({ facts, sopClass, sopInstanceUid, seriesInstanceUid
     "00020002": el("UI", sopClass),
     "00020003": el("UI", sopInstanceUid),
     "00080005": el("CS", "ISO_IR 192"),
-    "00080012": el("DA", daOf(now)), // InstanceCreationDate
-    "00080013": el("TM", tmOf(now)),
+    "00080012": el("DA", daOf(now, facts)), // InstanceCreationDate
+    "00080013": el("TM", tmOf(now, facts)),
     "00080016": el("UI", sopClass),
     "00080018": el("UI", sopInstanceUid),
-    "00080021": el("DA", daOf(now)), // SeriesDate
-    "00080031": el("TM", tmOf(now)),
+    "00080021": el("DA", daOf(now, facts)), // SeriesDate
+    "00080031": el("TM", tmOf(now, facts)),
     "00080060": el("CS", series.modality),
     "00080070": el("LO", lo(eq.manufacturer)),
-    "00080201": el("SH", "+0000"), // TimezoneOffsetFromUTC: every DA/TM/DT we write is UTC
     "0008103E": el("LO", series.description),
     "00081090": el("LO", lo(eq.model)),
     "00081111": empty("SQ"), // ReferencedPerformedProcedureStepSequence (type 2 in the SR/KO/PR/DOC series modules)
@@ -162,6 +199,9 @@ export function baseDataset({ facts, sopClass, sopInstanceUid, seriesInstanceUid
     "00200011": el("IS", series.number),
     "00200013": el("IS", instanceNumber),
   };
+  // TimezoneOffsetFromUTC only when the source has one (copied); none: local times, as the source's.
+  const tz = studyTzOf(facts);
+  if (tz) ds[TZ_TAG] = el("SH", tz);
   for (const [tag, vr, type] of [...STUDY_TAGS, ...PATIENT_TAGS]) {
     const v = facts.values[tag];
     if (IDENTITY_TAGS.has(tag)) {

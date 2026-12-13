@@ -2,6 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { expectStudyClock, withTz } = require("./study-clock.js");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -211,12 +212,20 @@ test("a Secondary Capture added with the frame-index cache on gets a frame index
   assert.equal(rec.frameIndex.method, "native");
   const routes = () => Object.values(source.stats.routes).reduce((a, b) => a + b, 0);
   const routesBefore = routes();
+  const wasmBefore = source.stats.routes.wasm;
   const px = await source._decodeForTest(enc.sopInstanceUid, 0);
   assert.deepEqual([px.width, px.height, px.sampleFormat], [3, 2, "rgba8"]);
   assert.deepEqual(Array.from(px.dataBytes.slice(0, 4)), [RAMP[0], RAMP[1], RAMP[2], 255]);
   assert.equal(routes(), routesBefore + 1, "decoded through the frame op");
+  assert.equal(source.stats.routes.wasm, wasmBefore + 1, "the frame op's wasm route");
   assert.equal(px.wholeRead, undefined);
   await cache.idle();
   assert.deepEqual((await backend.keys()).sort(), keysBefore, "no cache entry for the saved object");
   source.close();
+});
+
+test("dates and times: in the source's TimezoneOffsetFromUTC (copied) when it has one, else local time with no offset", async () => {
+  const s = await open();
+  expectStudyClock(build(s).dataset, NOW, "");
+  expectStudyClock(build(s, { facts: withTz(factsOf(s), "+0930") }).dataset, NOW, "+0930");
 });

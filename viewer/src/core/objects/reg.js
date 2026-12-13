@@ -12,9 +12,10 @@
 // supersedes       SOP Instance UIDs of the user's earlier REG of this pair (valid UIDs only; the study's metadata need not
 //                  list them: this session's last REG, under a host source without addObjects)
 // The REG belongs to the fixed study and frame of reference (the open study). Its marker set is "reg:<moving FoR>|<fixed FoR>".
-// The dates are the wasm builder's own (UTC, now); `now` is the marker's savedAt.
+// Its dates and times are `now` (the marker's savedAt, the same instant) in the study's convention (common.js daOf): the
+// source's TimezoneOffsetFromUTC, copied, when it has one, else local time and no offset.
 import { wasm } from "../import/dicom.js";
-import { SERIES, EQUIPMENT_DEFAULT, el, privateMarker, lo, sh, cs, pn, pnValues, patientIdentity, isUid, randomUid, seriesUidFor, nextInstanceNumber } from "./common.js";
+import { SERIES, EQUIPMENT_DEFAULT, el, privateMarker, lo, sh, cs, pn, pnValues, patientIdentity, isUid, randomUid, seriesUidFor, nextInstanceNumber, daOf, tmOf, studyTzOf } from "./common.js";
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
@@ -50,13 +51,14 @@ function side(name, ref, instances) {
  * @param {object} args see the header
  * @returns {{kind: "reg", dataset: object, sopInstanceUid: string, seriesInstanceUid: string}}
  */
-export function buildRegistration({ facts, metadata, record, fixedInstances, movingInstances, by, user, supersedes = [], now }) {
+// wasmModule (tests): another dcmnorm-wasm (an older one, that ignores the date and time arguments).
+export function buildRegistration({ facts, metadata, record, fixedInstances, movingInstances, by, user, supersedes = [], now, wasmModule = wasm }) {
   if (!facts || !facts.studyUid) throw new Error("source has no StudyInstanceUID");
   if (!isObj(record) || !Array.isArray(record.matrix) || record.matrix.length !== 16) throw new Error("buildRegistration: no registration matrix");
   const fixed = side("fixed", record.fixed, fixedInstances);
   const moving = side("moving", record.moving, movingInstances);
   if (fixed.studyInstanceUid !== facts.studyUid) throw new Error("buildRegistration: the fixed series is not of this study");
-  if (typeof wasm.writeSpatialRegistration !== "function") throw new Error("this dcmnorm-wasm has no writeSpatialRegistration");
+  if (typeof wasmModule.writeSpatialRegistration !== "function") throw new Error("this dcmnorm-wasm has no writeSpatialRegistration");
   const when = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
 
   const seriesInstanceUid = seriesUidFor(metadata, "reg") || randomUid();
@@ -80,9 +82,19 @@ export function buildRegistration({ facts, metadata, record, fixedInstances, mov
     const v = facts.values && facts.values[tag];
     if (v) spec[group][key] = clip(v);
   }
-  const written = wasm.writeSpatialRegistration(JSON.stringify(spec));
+  const written = wasmModule.writeSpatialRegistration(JSON.stringify(spec), undefined, daOf(when, facts), tmOf(when, facts));
   const ds = JSON.parse(written.dataset);
-  ds["00080201"] = el("SH", "+0000"); // TimezoneOffsetFromUTC: the builder's dates are UTC
+  // The dates and times in the study's convention, whatever the wasm wrote: an older dcmnorm-wasm ignores the date and
+  // time arguments and writes its own UTC clock, which the offset below would then mislabel.
+  const da = daOf(when, facts);
+  const tm = tmOf(when, facts);
+  for (const [daTag, tmTag] of [["00080012", "00080013"], ["00080021", "00080031"], ["00080023", "00080033"]]) {
+    if (ds[daTag]) ds[daTag] = el("DA", da);
+    if (ds[tmTag]) ds[tmTag] = el("TM", tm);
+  }
+  const tz = studyTzOf(facts);
+  if (tz) ds["00080201"] = el("SH", tz); // TimezoneOffsetFromUTC: the source's, copied
+  else delete ds["00080201"];
   ds["00081090"] = el("LO", lo(EQUIPMENT_DEFAULT.model));
   // The patient's identity exactly as the source has it (every PN group, every value): the index files the REG under the
   // same patient as its study only then. ReferringPhysicianName keeps its component groups too.

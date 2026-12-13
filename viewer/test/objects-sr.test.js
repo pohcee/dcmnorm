@@ -3,6 +3,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { expectStudyClock, withTz } = require("./study-clock.js");
 const path = require("node:path");
 
 globalThis.DVPrivateTags = require("../src/viewer/private-tags.js");
@@ -265,4 +266,27 @@ test("no AuthorObserverSequence with empty required-if attributes: the observer 
   const observer = items(j.ContentSequence).find((c) => concept(c) === "121008");
   assert.equal(one(observer.PersonName), "Ana");
   s.source.close();
+});
+
+test("dates and times: in the source's TimezoneOffsetFromUTC (copied) when it has one, else local time with no offset", async () => {
+  const s = await open();
+  expectStudyClock(build(s).dataset, NOW, "");
+  expectStudyClock(build(s, { facts: withTz(factsOf(s), "-0800") }).dataset, NOW, "-0800");
+});
+
+test("the private scheme 99DV is identified (CodingSchemeIdentificationSequence) when the content uses it, and only then", async () => {
+  const s = await open();
+  const plain = build(s).dataset;
+  assert.equal(plain["00080110"], undefined, "a length only: SCT and UCUM");
+  // Text that reads "99DV" (a label, the findings) is not a code of that scheme.
+  const texty = build(s, { report: { findings: "99DV", impression: "" }, measurements: [{ ...ctLength(s), label: "99DV" }] }).dataset;
+  assert.equal(texty["00080110"], undefined, "no 99DV code in the content");
+  const angle = { ...ctLength(s), id: "a", type: "angle", points: [[0, 10], [10, 10], [10, 0]], label: "90.0°" };
+  const ds = build(s, { measurements: [angle] }).dataset;
+  const ids = ds["00080110"].Value;
+  assert.equal(ids.length, 1);
+  assert.equal(ids[0]["00080102"].Value[0], "99DV");
+  assert.ok(ids[0]["00080115"].Value[0]);
+  const j = JSON.parse(wasm.readJson(E.encodeObject(build(s, { measurements: [angle] })).bytes));
+  assert.equal(items(j.CodingSchemeIdentificationSequence)[0].CodingSchemeDesignator, "99DV");
 });
