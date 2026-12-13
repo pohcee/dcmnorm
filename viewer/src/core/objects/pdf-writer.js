@@ -222,10 +222,12 @@ export function writePdf({ pages = "a4", title = "", blocks = [], header = [], f
         newPage();
         put(head);
       }
+      // Where a row carries on, its first cell says so: "(continued)", wrapped to the column.
+      const cue = wrap(winAnsi("(continued)"), false, STYLE.cell.size, colW[0] - 2 * pad);
       while (!fits(row.h)) {
         const n = Math.max(1, Math.floor((y - bottom - 3) / STYLE.cell.lead));
         put(rowOf(row.cells.map((ls) => ls.slice(0, n))));
-        row = rowOf(row.cells.map((ls) => ls.slice(n)));
+        row = rowOf(row.cells.map((ls, c) => (c === 0 ? [...cue, ...ls.slice(n)] : ls.slice(n))));
         newPage();
         put(head);
       }

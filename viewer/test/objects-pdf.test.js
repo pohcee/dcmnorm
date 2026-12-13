@@ -117,6 +117,8 @@ test("a table row taller than a page is split across pages, every line above the
     }
   }
   for (const s of streams) assert.ok(s.includes("(Label)"), "the table header on every page");
+  // A continued row says so where it carries on.
+  for (const s of streams.slice(1).filter((x) => /\(word\d|word\d+\)/.test(x))) assert.ok(s.includes("(\\(continued\\))"), "the continuation cue");
   assert.ok(streams[0].includes("(word0") || streams[0].includes("word0 "));
   assert.ok(streams[n - 1].includes("(L2)"));
 });
@@ -150,9 +152,16 @@ test("renderReportPdf: header, sections, the measurement table and the footer", 
   const s = contentStreams(latin1(bytes))[0];
   for (const want of ["(M\\374ller, J\\366rg     ID: P-7     Born: 1970-01-02     Sex: M)", "(Accession: ACC1     Study date: 2026-12-01     CT Chest)",
     "(Diagnostic Imaging Report)", "(FINDINGS)", "(Two nodules.)", "(No effusion.)", "(IMPRESSION)", "(Stable. ??)", "(MEASUREMENTS)", "(Nodule)", "(5.00 mm)",
-    "(Series 2 Axial)", "(Image 14)", "(Saved by Ana on 2026-12-12 10:00 UTC. Not verified.)", "(Not for diagnostic use \\267 Acme View \\267 Page 1 of 1)"]) {
+    "(Series 2 Axial)", "(Image 14)", "(Not for diagnostic use \\267 Acme View \\267 Page 1 of 1)"]) {
     assert.ok(s.includes(want), `has ${want}`);
   }
+  // The saved time in the study's convention, as the DICOM header has it: local time without an offset of its own.
+  const pad = (n) => String(n).padStart(2, "0");
+  const local = `${NOW.getFullYear()}-${pad(NOW.getMonth() + 1)}-${pad(NOW.getDate())} ${pad(NOW.getHours())}:${pad(NOW.getMinutes())}`;
+  assert.ok(s.includes(`(Saved by Ana on ${local}. Not verified.)`), s.match(/\(Saved[^)]*\)/)?.[0]);
+  assert.ok(!/UTC/.test(s));
+  const zoned = contentStreams(latin1(P.renderReportPdf({ facts: { ...facts, values: { ...facts.values, "00080201": "-0300" } }, report: { findings: "x" }, by: "Ana", savedAt: NOW.toISOString(), branding: { name: "Acme View" } })))[0];
+  assert.ok(zoned.includes("(Saved by Ana on 2026-12-12 07:00 -0300. Not verified.)"), zoned.match(/\(Saved[^)]*\)/)?.[0]);
   assert.equal((s.match(/\(Measurement\)/g) || []).length, 1);
   assert.ok(!s.includes("(Text)"));
 });
