@@ -996,3 +996,35 @@ fn max_frame_bytes_refuses_a_frame_over_the_limit() {
         Err(FrameDecodeError::Unsupported("bits_allocated"))
     ));
 }
+
+#[test]
+fn single_frame_part10_promotes_the_frames_optical_path_icc_profile() {
+    let name = "wsi.dcm"; // ICC only in OpticalPathSequence
+    let bytes = std::fs::read(fixture(name)).unwrap();
+    let index = index_of(&bytes);
+    let facts = index.pixel.as_ref().unwrap();
+    let one = single_frame_part10(&index.header, 0, &span_bytes(&bytes, &index, 0), facts).unwrap();
+    let object = read_dicom_bytes(&one).unwrap();
+    let source = read_dicom_bytes(&bytes).unwrap();
+    assert!(source.get(tags::ICC_PROFILE).is_none());
+    let expected = source
+        .get(tags::OPTICAL_PATH_SEQUENCE)
+        .unwrap()
+        .items()
+        .unwrap()[0]
+        .get(tags::ICC_PROFILE)
+        .unwrap()
+        .to_bytes()
+        .unwrap()
+        .to_vec();
+    assert!(!expected.is_empty());
+    assert_eq!(
+        object
+            .get(tags::ICC_PROFILE)
+            .unwrap()
+            .to_bytes()
+            .unwrap()
+            .to_vec(),
+        expected
+    );
+}

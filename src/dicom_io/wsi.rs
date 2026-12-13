@@ -549,6 +549,53 @@ fn frame_optical_path(object: &InMemDicomObject, frame_index: usize) -> Option<S
         .or_else(|| first_item(object, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE).and_then(lookup))
 }
 
+/// The ICC profile of the optical path that frame `frame_index` of a whole slide image belongs
+/// to: TILED_FULL frames are ordered path, focal plane, row, column, so the path is
+/// `frame / (focal planes * tiles across * tiles down)`; a TILED_SPARSE frame names its path by
+/// identifier. `None` when the object is not a whole slide image, has a top-level profile of its
+/// own, or the path has none.
+pub(crate) fn wsi_frame_icc_profile(
+    object: &InMemDicomObject,
+    frame_index: usize,
+) -> Option<Vec<u8>> {
+    let sop_class = text(object, tags::SOP_CLASS_UID)?;
+    if sop_class.trim_end_matches(['\0', ' ']) != uids::VL_WHOLE_SLIDE_MICROSCOPY_IMAGE_STORAGE
+        || object.get(tags::ICC_PROFILE).is_some()
+    {
+        return None;
+    }
+    let paths = items(object, tags::OPTICAL_PATH_SEQUENCE);
+    let path = match dimension_organization(object) {
+        WsiDimensionOrganization::TiledFull => {
+            let tile_columns = uint(object, tags::COLUMNS)?.max(1);
+            let tile_rows = uint(object, tags::ROWS)?.max(1);
+            let across = uint(object, tags::TOTAL_PIXEL_MATRIX_COLUMNS)
+                .unwrap_or(tile_columns)
+                .div_ceil(tile_columns);
+            let down = uint(object, tags::TOTAL_PIXEL_MATRIX_ROWS)
+                .unwrap_or(tile_rows)
+                .div_ceil(tile_rows);
+            let planes = uint(object, tags::TOTAL_PIXEL_MATRIX_FOCAL_PLANES)
+                .unwrap_or(1)
+                .max(1);
+            let per_path = planes.checked_mul(across)?.checked_mul(down)?;
+            usize::try_from(u64::try_from(frame_index).ok()? / per_path).ok()?
+        }
+        WsiDimensionOrganization::TiledSparse => {
+            if paths.len() < 2 {
+                0
+            } else {
+                let actual = frame_optical_path(object, frame_index)?;
+                optical_path_identifiers(object)
+                    .iter()
+                    .position(|id| !id.is_empty() && *id == actual)?
+            }
+        }
+    };
+    let profile = paths.get(path)?.get(tags::ICC_PROFILE)?;
+    profile.to_bytes().ok().map(|bytes| bytes.to_vec())
+}
+
 /// One frame's 0-based (column, row) position and Z offset from its per-frame
 /// PlanePositionSlideSequence.
 fn sparse_position(item: &InMemDicomObject) -> Option<(i64, i64, Option<f64>)> {

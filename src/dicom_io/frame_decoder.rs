@@ -761,6 +761,15 @@ pub fn single_frame_part10(
             DataSetSequence::new(vec![item], Length::UNDEFINED),
         ));
     }
+    // A slide's ICC profile lives in its optical paths; a frame on its own is colour managed
+    // by the top-level one.
+    if let Some(profile) = super::wsi::wsi_frame_icc_profile(&object, frame_index) {
+        object.put(DataElement::new(
+            tags::ICC_PROFILE,
+            VR::OB,
+            PrimitiveValue::U8(profile.into()),
+        ));
+    }
     object.put(DataElement::new(
         tags::NUMBER_OF_FRAMES,
         VR::IS,
