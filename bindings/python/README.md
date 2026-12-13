@@ -311,11 +311,14 @@ samples = memoryview(frame.data).cast("H")                  # sample_format 'uin
   never read. `use_offset_tables=False` always scans (the recovery path when a span from an
   offset table turned out wrong). `FrameIndex`: `version` (1), `pixel` (`PixelFacts` or None
   without Pixel Data), `pixel_data_offset` (-1 without), `value_offset`, `value_length`,
-  `complete`, `method` (`'native'`, `'eot'`, `'bot'`, `'scan'` or None), `spans` (a list of
-  `(offset, length)` per frame, absolute file offsets, or None), `fragments`, `unsupported` (why
-  `spans` is None: `'bitpacked'`, `'byteswapped'`, `'fragments_ambiguous'`, `'no_pixel_data'`),
-  `values` (grey only: `FrameValues` with per-frame `slope`, `intercept`, `window_center`,
-  `window_width` lists, NaN = absent, and `invert`) and `header` (the bytes before Pixel Data).
+  `complete`, `method` (`'native'`, `'eot'`, `'bot'`, `'scan'` or None), `spans` (a tuple of
+  `(offset, length)` per frame, absolute file offsets, or None), `frame_count` (0 without
+  spans), `span(i)` (one `(offset, length)`; IndexError out of range), `fragments`,
+  `unsupported` (why `spans` is None: `'bitpacked'`, `'byteswapped'`, `'fragments_ambiguous'`,
+  `'no_pixel_data'`), `values` (grey only: `FrameValues` with per-frame `slope`, `intercept`,
+  `window_center`, `window_width` tuples, NaN = absent, and `invert`) and `header` (the bytes
+  before Pixel Data). The index is immutable and built once: `spans` and `values` are the same
+  objects on every read, so `index.spans[i]` in a loop over 100k frames costs nothing extra.
 - `decode_frame(source, frame=0, *, index=None) -> DecodedFrame` - frame `frame` (0-based) as
   stored samples (`'uint16'` / `'int16'` grey, little-endian, masked to BitsStored and
   sign-extended; no rescale or window applied) or `'rgba8'`: `width`, `height`, `sample_format`,
@@ -341,7 +344,8 @@ NumberOfFrames the Pixel Data can't hold), `DV_FRAMES_IO` (reading the file fail
 `DV_FRAMES_INVALID` (not a readable Part 10 file, or a deflated one), `DV_FRAME_ARGUMENT` (a bad
 option or frame number), `unsupported:<reason>` (a layout the decoder leaves to `render_frame`,
 e.g. 32-bit RT Dose, or `unsupported:codestream_mismatch`), `bad_span` (not one frame's bytes)
-and `codec` (the codec failed).
+and `codec` (the codec failed, or "frame too large": a frame decodes to at most 2 GiB - 1
+bytes, so a header claiming e.g. 65535 x 65535 RGB is refused before anything is allocated).
 
 ### Spatial Registration
 

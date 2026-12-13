@@ -12,7 +12,10 @@
 //! | `DV_FRAME_ARGUMENT` | all | a bad argument (facts, options, frame number) |
 //! | `unsupported:<reason>` | `FrameDecoder`, `decode_frame` | not handled here: render the frame |
 //! | `bad_span` | `decode`, `decode_frame`, `single_frame_object` | not one frame's bytes |
-//! | `codec` | `FrameDecoder`, `decode`, `decode_frame` | the codec failed |
+//! | `codec` | `FrameDecoder`, `decode`, `decode_frame` | the codec failed, or "frame too large" |
+//!
+//! A frame decodes to at most `MAX_NATIVE_FRAME_BYTES` (2 GiB - 1) bytes: a header claiming more
+//! is refused with `codec` before anything is allocated.
 //!
 //! Also `write_spatial_registration` / `read_spatial_registration`, the Node binding's
 //! functions of the same names.
@@ -23,10 +26,10 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 
 use pyo3::create_exception;
-use pyo3::exceptions::PyTypeError;
+use pyo3::exceptions::{PyIndexError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
-use pyo3::types::{PyBytes, PyString};
+use pyo3::types::{PyBytes, PyString, PyTuple};
 
 use ::dcmnorm::dicom_io::{
     build_spatial_registration, frame_decoder_support as dcm_frame_decoder_support,
@@ -97,8 +100,9 @@ fn index_error(error: &ReadError) -> Coded {
     Coded::new(code, error.to_string())
 }
 
-/// Runs `f`, turning a panic into a `codec` failure (a malformed codestream is the likely cause).
-fn caught<T>(f: impl FnOnce() -> Result<T, Coded>) -> Result<T, Coded> {
+/// Runs `f`, turning a panic into a failure with `code`: `codec` while decoding (a malformed
+/// codestream is the likely cause), `DV_FRAMES_INVALID` while indexing.
+fn caught<T>(code: &str, f: impl FnOnce() -> Result<T, Coded>) -> Result<T, Coded> {
     match panic::catch_unwind(AssertUnwindSafe(f)) {
         Ok(result) => result,
         Err(payload) => {
@@ -107,12 +111,30 @@ fn caught<T>(f: impl FnOnce() -> Result<T, Coded>) -> Result<T, Coded> {
                 .map(|s| s.to_string())
                 .or_else(|| payload.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "dcmnorm panicked while processing this file".to_string());
-            Err(Coded::new(
-                "codec",
-                format!("dcmnorm internal error: {message}"),
-            ))
+            Err(Coded::new(code, format!("dcmnorm internal error: {message}")))
         }
     }
+}
+
+/// A decoder for `facts`, refusing a frame over `MAX_NATIVE_FRAME_BYTES` (`codec`, "frame too
+/// large") before its buffer is allocated.
+fn new_decoder(facts: &DcmPixelFacts) -> Result<DcmFrameDecoder, Coded> {
+    DcmFrameDecoder::with_max_frame_bytes(facts, DcmFrameDecoder::MAX_NATIVE_FRAME_BYTES)
+        .map_err(|e| decode_error(&e))
+}
+
+/// `len` zero bytes, or `codec` "frame too large" when they can't be allocated (instead of
+/// aborting the process).
+fn zeroed(len: usize) -> Result<Vec<u8>, Coded> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(len).map_err(|_| {
+        Coded::new(
+            "codec",
+            format!("frame too large: {len} bytes could not be allocated"),
+        )
+    })?;
+    out.resize(len, 0);
+    Ok(out)
 }
 
 // -------------------------------------------------------------------------------------------
@@ -243,49 +265,92 @@ impl From<&PixelFacts> for DcmPixelFacts {
     }
 }
 
-/// Per-frame grey values: one entry per frame; NaN = absent.
-#[pyclass(get_all, module = "dcmnorm")]
-#[derive(Clone)]
+/// Per-frame grey values: a tuple of floats per field, one entry per frame; NaN = absent. Built
+/// once: every read returns the same tuple.
+#[pyclass(get_all, frozen, module = "dcmnorm")]
 pub struct FrameValues {
-    slope: Vec<f64>,
-    intercept: Vec<f64>,
-    window_center: Vec<f64>,
-    window_width: Vec<f64>,
+    slope: Py<PyTuple>,
+    intercept: Py<PyTuple>,
+    window_center: Py<PyTuple>,
+    window_width: Py<PyTuple>,
     invert: bool,
 }
 
-/// Where every frame's bytes are. Offsets are absolute byte offsets into the source.
-#[pyclass(get_all, module = "dcmnorm")]
+/// Where every frame's bytes are. Offsets are absolute byte offsets into the source. Built once:
+/// `spans` and `values` return the same objects on every read, so a loop over the frames costs
+/// nothing per read.
+#[pyclass(frozen, module = "dcmnorm")]
 pub struct FrameIndex {
     /// Always 1.
+    #[pyo3(get)]
     version: u32,
     /// None: no Pixel Data.
+    #[pyo3(get)]
     pixel: Option<PixelFacts>,
     /// Offset of the (7FE0,0010) element header; -1 without Pixel Data.
+    #[pyo3(get)]
     pixel_data_offset: i64,
     /// First byte of Pixel Data's value.
+    #[pyo3(get)]
     value_offset: u64,
     /// Native: the declared length; encapsulated: through the end of the delimiter item.
+    #[pyo3(get)]
     value_length: u64,
     /// False: the source ends inside Pixel Data.
+    #[pyo3(get)]
     complete: bool,
     /// 'native', 'eot', 'bot', 'scan', or None without spans.
+    #[pyo3(get)]
     method: Option<String>,
-    /// [(offset, length)] per frame, or None (see `unsupported`). Native: the frame's raw bytes.
-    /// Encapsulated: from the first fragment's item tag through the end of its last fragment.
-    spans: Option<Vec<(u64, u64)>>,
+    /// A tuple of (offset, length) per frame, or None (see `unsupported`). Native: the frame's
+    /// raw bytes. Encapsulated: from the first fragment's item tag through the end of its last
+    /// fragment.
+    #[pyo3(get)]
+    spans: Option<Py<PyTuple>>,
+    /// The same spans, for `span(i)` and `decode_frame` without touching Python objects.
+    frames: Option<Vec<(u64, u64)>>,
     /// Encapsulated fragments (excluding the BOT item); 0 native.
+    #[pyo3(get)]
     fragments: u32,
     /// Why `spans` is None: 'bitpacked', 'byteswapped', 'fragments_ambiguous', 'no_pixel_data'.
+    #[pyo3(get)]
     unsupported: Option<String>,
     /// Grey only; None for colour.
-    values: Option<FrameValues>,
+    #[pyo3(get)]
+    values: Option<Py<FrameValues>>,
     /// The source bytes before Pixel Data (the compact header).
+    #[pyo3(get)]
     header: Py<PyBytes>,
 }
 
 #[pymethods]
 impl FrameIndex {
+    /// The number of frames with spans; 0 when `spans` is None.
+    #[getter]
+    fn frame_count(&self) -> usize {
+        self.frames.as_ref().map_or(0, Vec::len)
+    }
+
+    /// Frame `i`'s (offset, length); a negative `i` counts from the end, as for `spans[i]`.
+    /// Raises IndexError when out of range or there are no spans.
+    fn span(&self, i: i64) -> PyResult<(u64, u64)> {
+        let frames = self.frames.as_deref().ok_or_else(|| {
+            PyIndexError::new_err(format!(
+                "no frame spans ({})",
+                self.unsupported.as_deref().unwrap_or("no_pixel_data")
+            ))
+        })?;
+        let count = frames.len() as i64;
+        let at = if i < 0 { i + count } else { i };
+        usize::try_from(at)
+            .ok()
+            .and_then(|at| frames.get(at))
+            .copied()
+            .ok_or_else(|| {
+                PyIndexError::new_err(format!("frame {i} is out of range (the source has {count})"))
+            })
+    }
+
     fn __repr__(&self) -> String {
         let text = |value: &Option<String>| {
             value
@@ -295,7 +360,7 @@ impl FrameIndex {
         format!(
             "FrameIndex(method={}, frames={}, complete={}, unsupported={})",
             text(&self.method),
-            self.spans.as_ref().map_or(0, Vec::len),
+            self.frame_count(),
             if self.complete { "True" } else { "False" },
             text(&self.unsupported)
         )
@@ -319,8 +384,30 @@ fn format_name(format: FrameSampleFormat) -> &'static str {
     }
 }
 
-fn index_to_py(py: Python<'_>, index: DcmFrameIndex) -> FrameIndex {
-    FrameIndex {
+fn index_to_py(py: Python<'_>, index: DcmFrameIndex) -> PyResult<FrameIndex> {
+    let spans = index
+        .spans
+        .as_ref()
+        .map(|spans| PyTuple::new(py, spans.iter().copied()).map(Bound::unbind))
+        .transpose()?;
+    let floats = |values: &[f64]| PyTuple::new(py, values.iter().copied()).map(Bound::unbind);
+    let values = index
+        .values
+        .as_ref()
+        .map(|v| -> PyResult<Py<FrameValues>> {
+            Py::new(
+                py,
+                FrameValues {
+                    slope: floats(&v.slope)?,
+                    intercept: floats(&v.intercept)?,
+                    window_center: floats(&v.window_center)?,
+                    window_width: floats(&v.window_width)?,
+                    invert: v.invert,
+                },
+            )
+        })
+        .transpose()?;
+    Ok(FrameIndex {
         version: 1,
         pixel: index.pixel.as_ref().map(PixelFacts::from),
         pixel_data_offset: index.pixel_data_offset.map_or(-1, |o| o as i64),
@@ -328,18 +415,13 @@ fn index_to_py(py: Python<'_>, index: DcmFrameIndex) -> FrameIndex {
         value_length: index.value_length,
         complete: index.complete,
         method: index.method.map(|m| method_name(m).to_owned()),
-        spans: index.spans,
+        spans,
+        frames: index.spans,
         fragments: index.fragments,
         unsupported: index.unsupported.map(str::to_owned),
-        values: index.values.map(|v| FrameValues {
-            slope: v.slope,
-            intercept: v.intercept,
-            window_center: v.window_center,
-            window_width: v.window_width,
-            invert: v.invert,
-        }),
+        values,
         header: PyBytes::new(py, &index.header).unbind(),
-    }
+    })
 }
 
 /// A decoded frame: stored samples ('uint16' / 'int16', little-endian) or 'rgba8'.
@@ -389,6 +471,10 @@ fn source_from(value: &Bound<'_, PyAny>) -> PyResult<Source> {
 
 impl Source {
     fn index(&self, options: &IndexFramesOptions) -> Result<DcmFrameIndex, Coded> {
+        caught("DV_FRAMES_INVALID", || self.index_unguarded(options))
+    }
+
+    fn index_unguarded(&self, options: &IndexFramesOptions) -> Result<DcmFrameIndex, Coded> {
         match self {
             Source::Path(path) => {
                 let mut file = File::open(path)
@@ -474,9 +560,56 @@ fn index_frames(
     let source = source_from(source)?;
     let options = index_options(window, use_offset_tables).map_err(|e| e.into_py(py))?;
     let index = py
-        .allow_threads(|| caught(|| source.index(&options)))
+        .allow_threads(|| source.index(&options))
         .map_err(|e| e.into_py(py))?;
-    Ok(index_to_py(py, index))
+    index_to_py(py, index)
+}
+
+/// The facts and span of frame `frame`, or why there are none.
+fn pick_frame(
+    pixel: Option<DcmPixelFacts>,
+    spans: Option<&[(u64, u64)]>,
+    unsupported: Option<&str>,
+    frame: i64,
+) -> Result<(DcmPixelFacts, u64, u64), Coded> {
+    let (Some(pixel), Some(spans)) = (pixel, spans) else {
+        let reason = unsupported.unwrap_or("no_pixel_data");
+        return Err(Coded::new(
+            format!("unsupported:{reason}"),
+            format!("unsupported: {reason}"),
+        ));
+    };
+    let &(offset, length) = usize::try_from(frame)
+        .ok()
+        .and_then(|f| spans.get(f))
+        .ok_or_else(|| {
+            Coded::argument(format!(
+                "frame {frame} is out of range (the source has {})",
+                spans.len()
+            ))
+        })?;
+    Ok((pixel, offset, length))
+}
+
+/// Reads `[offset, offset + length)` of `source` and decodes it.
+fn decode_span(
+    source: &Source,
+    (facts, offset, length): (DcmPixelFacts, u64, u64),
+) -> Result<(Vec<u8>, FrameSampleFormat, u32, u32), Coded> {
+    caught("codec", || {
+        let mut decoder = new_decoder(&facts)?;
+        let span = source.read_span(offset, length)?;
+        let mut data = zeroed(decoder.frame_bytes())?;
+        decoder
+            .decode_into(&span, &mut data)
+            .map_err(|e| decode_error(&e))?;
+        Ok((
+            data,
+            decoder.sample_format(),
+            u32::from(facts.columns),
+            u32::from(facts.rows),
+        ))
+    })
 }
 
 /// Frame `frame` (0-based) of `source` (a path, or bytes-like) decoded to stored samples
@@ -493,77 +626,41 @@ fn decode_frame(
     index: Option<PyRef<'_, FrameIndex>>,
 ) -> PyResult<DecodedFrame> {
     let source = source_from(source)?;
+    // A given index: only this frame's facts and span cross into the decode.
     let given = index.map(|i| {
-        (
-            i.pixel.clone(),
-            i.spans.clone(),
-            i.unsupported.clone(),
-            i.method.clone(),
+        pick_frame(
+            i.pixel.as_ref().map(DcmPixelFacts::from),
+            i.frames.as_deref(),
+            i.unsupported.as_deref(),
+            frame,
         )
     });
-    let result = py.allow_threads(|| {
-        caught(|| {
-            let index_with = |use_offset_tables: bool| -> Result<_, Coded> {
-                let options = index_options(None, use_offset_tables)?;
-                let index = source.index(&options)?;
-                Ok((
-                    index.pixel.as_ref().map(PixelFacts::from),
-                    index.spans,
-                    index.unsupported.map(str::to_owned),
-                    index.method.map(|m| method_name(m).to_owned()),
-                ))
+    let result = py.allow_threads(|| match given {
+        Some(picked) => decode_span(&source, picked?),
+        None => {
+            let pick = |index: &DcmFrameIndex| {
+                pick_frame(
+                    index.pixel.clone(),
+                    index.spans.as_deref(),
+                    index.unsupported,
+                    frame,
+                )
             };
-            let retry_allowed = given.is_none();
-            let (pixel, spans, unsupported, method) = match given {
-                Some(given) => given,
-                None => index_with(true)?,
-            };
-            let decode = |pixel: &Option<PixelFacts>,
-                          spans: &Option<Vec<(u64, u64)>>,
-                          unsupported: &Option<String>|
-             -> Result<(Vec<u8>, FrameSampleFormat, u32, u32), Coded> {
-                let (Some(pixel), Some(spans)) = (pixel, spans) else {
-                    let reason = unsupported.as_deref().unwrap_or("no_pixel_data");
-                    return Err(Coded::new(
-                        format!("unsupported:{reason}"),
-                        format!("unsupported: {reason}"),
-                    ));
-                };
-                let &(offset, length) = usize::try_from(frame)
-                    .ok()
-                    .and_then(|f| spans.get(f))
-                    .ok_or_else(|| {
-                        Coded::argument(format!(
-                            "frame {frame} is out of range (the source has {})",
-                            spans.len()
-                        ))
-                    })?;
-                let facts = DcmPixelFacts::from(pixel);
-                let mut decoder = DcmFrameDecoder::new(&facts).map_err(|e| decode_error(&e))?;
-                let span = source.read_span(offset, length)?;
-                let mut data = vec![0u8; decoder.frame_bytes()];
-                decoder
-                    .decode_into(&span, &mut data)
-                    .map_err(|e| decode_error(&e))?;
-                Ok((
-                    data,
-                    decoder.sample_format(),
-                    u32::from(facts.columns),
-                    u32::from(facts.rows),
-                ))
-            };
-            match decode(&pixel, &spans, &unsupported) {
+            let index = source.index(&index_options(None, true)?)?;
+            match decode_span(&source, pick(&index)?) {
                 Err(error)
                     if error.code == "bad_span"
-                        && retry_allowed
-                        && matches!(method.as_deref(), Some("eot" | "bot")) =>
+                        && matches!(
+                            index.method,
+                            Some(FrameIndexMethod::Eot | FrameIndexMethod::Bot)
+                        ) =>
                 {
-                    let (pixel, spans, unsupported, _) = index_with(false)?;
-                    decode(&pixel, &spans, &unsupported)
+                    let scanned = source.index(&index_options(None, false)?)?;
+                    decode_span(&source, pick(&scanned)?)
                 }
                 other => other,
             }
-        })
+        }
     });
     let (data, format, width, height) = result.map_err(|e| e.into_py(py))?;
     Ok(DecodedFrame {
@@ -598,7 +695,7 @@ impl FrameDecoder {
     #[new]
     fn new(py: Python<'_>, pixel: PyRef<'_, PixelFacts>) -> PyResult<Self> {
         let facts = DcmPixelFacts::from(&*pixel);
-        let inner = DcmFrameDecoder::new(&facts).map_err(|e| decode_error(&e).into_py(py))?;
+        let inner = new_decoder(&facts).map_err(|e| e.into_py(py))?;
         Ok(FrameDecoder {
             inner,
             width: u32::from(facts.columns),
@@ -622,7 +719,8 @@ impl FrameDecoder {
         format_name(self.inner.sample_format())
     }
 
-    /// width * height * (2 | 4): the length of a decoded frame.
+    /// width * height * (2 | 4): the length of a decoded frame; at most 2 GiB - 1 (the
+    /// constructor refuses a larger frame).
     #[getter]
     fn frame_bytes(&self) -> usize {
         self.inner.frame_bytes()
@@ -639,8 +737,8 @@ impl FrameDecoder {
         let inner = &mut self.inner;
         let data = py
             .allow_threads(|| {
-                caught(|| {
-                    let mut out = vec![0u8; inner.frame_bytes()];
+                caught("codec", || {
+                    let mut out = zeroed(inner.frame_bytes())?;
                     inner
                         .decode_into(&span, &mut out)
                         .map_err(|e| decode_error(&e))?;
@@ -667,7 +765,7 @@ fn single_frame_object<'py>(
     let facts = DcmPixelFacts::from(&*pixel);
     let bytes = py
         .allow_threads(|| {
-            caught(|| {
+            caught("codec", || {
                 single_frame_part10(&header, frame_index, &span, &facts)
                     .map_err(|e| decode_error(&e))
             })

@@ -95,7 +95,7 @@ def test_expected_files():
         assert (decoder.width, decoder.height) == (index.pixel.columns, index.pixel.rows)
         assert decoder.frame_bytes == decoder.width * decoder.height * (4 if decoder.sample_format == "rgba8" else 2)
         for frame in entry["frames"]:
-            offset, length = index.spans[frame["frame"]]
+            offset, length = index.span(frame["frame"])
             assert sha256(decoder.decode(data[offset : offset + length])) == frame["sha256"], name
             from_path = dcmnorm.decode_frame(fixture(name), frame["frame"], index=index)
             assert sha256(from_path.data) == frame["sha256"], name
@@ -145,7 +145,7 @@ def test_errors():
     decoder = dcmnorm.FrameDecoder(index.pixel)
     with open(fixture("sc_jpeg_baseline.dcm"), "rb") as f:
         data = f.read()
-    offset, length = index.spans[0]
+    offset, length = index.span(0)
     span = data[offset : offset + length]
     expect_code("bad_span", lambda: decoder.decode(b"not a fragment item"))
     broken = span[:10] + b"\x55" * (len(span) - 10)
@@ -168,11 +168,60 @@ def test_errors():
     assert other != p
 
 
+def test_index_attributes_are_built_once():
+    # Reading `spans` / `values` must not rebuild them: a loop over a 100k-frame WSI would be
+    # quadratic. The same object on every read shows nothing is copied.
+    us2 = dcmnorm.index_frames(fixture("us2.dcm"))
+    assert us2.spans is us2.spans
+    assert us2.values is us2.values
+    assert us2.values.slope is us2.values.slope
+    assert us2.values.window_center is us2.values.window_center
+    assert isinstance(us2.spans, tuple) and isinstance(us2.values.slope, tuple)
+    assert us2.frame_count == len(us2.spans) == 227
+    assert all(us2.span(i) == us2.spans[i] for i in range(us2.frame_count))
+    assert us2.span(-1) == us2.spans[-1]
+    for bad in (227, -228):
+        try:
+            us2.span(bad)
+        except IndexError:
+            pass
+        else:
+            raise AssertionError("expected IndexError for span(%d)" % bad)
+    sr = dcmnorm.index_frames(fixture("sr.dcm"))
+    assert sr.frame_count == 0
+    try:
+        sr.span(0)
+    except IndexError:
+        pass
+    else:
+        raise AssertionError("expected IndexError without spans")
+
+
+def test_frame_too_large():
+    # A header can claim 65535 x 65535 RGB (17 GB of RGBA): refused before allocating.
+    p = dcmnorm.index_frames(fixture("sc_jpeg_baseline.dcm")).pixel
+    huge = dcmnorm.PixelFacts(
+        transfer_syntax_uid=p.transfer_syntax_uid,
+        rows=65535,
+        columns=65535,
+        samples_per_pixel=p.samples_per_pixel,
+        bits_allocated=p.bits_allocated,
+        bits_stored=p.bits_stored,
+        high_bit=p.high_bit,
+        pixel_representation=p.pixel_representation,
+        photometric_interpretation=p.photometric_interpretation,
+        encapsulated=True,
+    )
+    assert dcmnorm.frame_decoder_support(huge) is None
+    error = expect_code("codec", lambda: dcmnorm.FrameDecoder(huge))
+    assert "frame too large" in str(error), str(error)
+
+
 def test_single_frame_object():
     index = dcmnorm.index_frames(fixture("us2.dcm"))
     with open(fixture("us2.dcm"), "rb") as f:
         data = f.read()
-    offset, length = index.spans[100]
+    offset, length = index.span(100)
     single = dcmnorm.single_frame_object(index.header, 100, data[offset : offset + length], index.pixel)
     assert dcmnorm.read(single).number_of_frames == 1
     alone = dcmnorm.decode_frame(single, 0)
