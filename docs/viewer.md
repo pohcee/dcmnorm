@@ -279,6 +279,10 @@ and stays for them. Unsaved work is never copied from one name to another and ne
   draft storage, storage full, the draft too large), their measurements stay on the page, read-only, and the status line
   says so; while their unsaved key images or report can't be kept, the name change is refused until they are saved. The
   new name's own draft, if any, comes back.
+- A name the host changes can't be refused: then the previous user's unsaved key images and report stay on the page,
+  held for them. While someone else is the user they are not that user's work: never saved, never in that user's draft,
+  and a Save with nothing else to store is refused. The status line names whose they are and how to keep them: switch
+  back to that name and save, or clear them (the hold ends either way).
 - Work done before any name is known is kept apart (under `""`). When a name is given, it moves into that name's draft and
   the unnamed draft is removed.
 - If that name already has a draft, the two are merged, not replaced. Measurements are merged one by one, by id: an unsaved

@@ -2273,6 +2273,65 @@ test("N3: a name change is refused while the previous user's unsaved report or k
   v.close();
 });
 
+// A: the host's identity changes while the previous user's key images and report can't be kept as a draft: they are held
+// for that user, never saved or drafted as the new user's.
+for (const how of ["no drafts", "storage full"]) {
+  test(`A: a host identity change with unkept key images and report holds them for their user (${how})`, async () => {
+    const sop = SOP();
+    const ser = SER();
+    let name = "Ana Lee";
+    const identity = { current: () => ({ name }), set: (n) => (name = n) };
+    const identityApi = { ensure: async () => ({ name, key: name.toLowerCase() }) };
+    let full = false;
+    const sink = fakeSink({
+      saveDraft: async () => {
+        if (full) throw Object.assign(new Error("full"), { code: "DV_DRAFT_QUOTA" });
+      },
+    });
+    if (how === "no drafts") delete sink.saveDraft;
+    const KI = fakeKeyImages();
+    const v = await viewer({ sink, identity, identityApi, keyImages: KI });
+    const view = fakeReportView(v);
+    v.SS.register(v.SS.reportPart(view));
+    await tick(20);
+    assert.equal(v.SS.user(), "ana lee");
+    full = true;
+    KI.setItems([kiRef(sop.ct1, ser.ct)]);
+    view.findings = "Ana's findings";
+    v.SS.changed();
+    name = "Bo"; // the host's identity changed
+    await v.SS.save();
+    assert.equal(v.SS.user(), "bo");
+    assert.equal(v.sink.calls.length, 0, "nothing of Ana's is stored as Bo's");
+    const said = v.status.join("\n");
+    assert.match(said, /Ana Lee's unsaved key images and report/, "the display name, and what is held");
+    assert.ok(!/ana lee's/.test(said), "never the key");
+    assert.ok(!/Ana Lee's unsaved measurements/.test(said), "not called measurements");
+    assert.match(v.status.at(-1), /switch back to Ana Lee and save/);
+    assert.match(v.status.at(-1), /^Not saved: /, "the click is refused");
+    assert.equal(view.findings, "Ana's findings", "held on the page");
+    assert.deepEqual(kiSops(KI.items()), [sop.ct1]);
+    // Bo's own work is saved alone; Ana's stays held, out of Bo's draft.
+    v.add({ id: "m", sop: sop.mr, series: ser.mr });
+    full = false;
+    await v.SS.flushDraft();
+    if (how !== "no drafts") {
+      const bo = entryOf(v.sink.draft, "bo");
+      assert.ok(bo && bo.parts.measurements, "Bo's draft has Bo's measurement");
+      assert.equal(bo.parts.report, undefined, "and not Ana's report");
+      assert.equal(bo.parts.keyImages, undefined, "nor Ana's key images");
+    }
+    await v.SS.save();
+    assert.deepEqual(v.sink.calls.flatMap((c) => c.objects).map((o) => o.kind), ["gsps"], "only Bo's measurement");
+    // Back to Ana: her held work is hers again, and saves under her name.
+    name = "Ana Lee";
+    await v.SS.save();
+    const kinds = v.sink.calls.slice(1).flatMap((c) => c.objects).map((o) => o.kind).sort();
+    assert.deepEqual(kinds, ["kos", "sr"]);
+    v.close();
+  });
+}
+
 test("m3: a v1 draft written next to a v2 entry of the same user is merged into it, not dropped", async () => {
   const sop = SOP();
   const ser = SER();
