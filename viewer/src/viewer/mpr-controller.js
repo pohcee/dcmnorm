@@ -1682,7 +1682,10 @@ class MprController {
   // background-upgrade path (ViewportController._performGpuUpgrade) is NOT an MPR session - it
   // passes its own callback (drawInstanceAsPlaneFromVolume) instead, since this.origin/rowDir/
   // colDir may be stale or never set at all if MPR was never activated this pane's lifetime.
-  async _applyGpuVolumeTexture(seriesInfo, response, draw) {
+  // `stillRelevant` (from _loadGpuVolume): checked again once the upload is done; when the pane moved on meanwhile (a
+  // series switch, MPR left) the volume stays in the renderer, known as its series', but nothing is drawn, GPU mode
+  // and the HUD are left alone, and it returns null.
+  async _applyGpuVolumeTexture(seriesInfo, response, draw, stillRelevant) {
     const controller = this.controller;
     // Reflects "the client now has this series' lossless volume available" - unconditional, not
     // gated on response.volumeBuilt (which only means "the SERVER just built it fresh this
@@ -1702,11 +1705,15 @@ class MprController {
       onDecoded: (samples, effectiveIntercept) =>
         this._cacheDecodedGpuVolumeTexture(cacheKey, response.texture, samples, effectiveIntercept),
     });
-    renderer.resize();
-    this.gpuMode = true;
     // The full volume replaced a downsampled 3D first frame: planes, 2D and the probe may use it now.
     this._coarseVolume = false;
     this._coarseSeriesUid = null;
+    if (stillRelevant && !stillRelevant()) {
+      this._residentVolumeSeriesUid = seriesInfo.seriesInstanceUID;
+      return null;
+    }
+    renderer.resize();
+    this.gpuMode = true;
     // Which series' volume is actually resident right now - checked by
     // ViewportController.renderCurrentSeriesImage (via isResidentVolumeFor) to decide whether
     // plain 2D browsing can redraw locally instead of re-fetching a per-instance texture. Set
@@ -1909,12 +1916,12 @@ class MprController {
     // Another pane of this window has the volume (MPR quad, a mirrored layout): no OPFS read, no decode, no upload.
     const adopted = await this.adoptSharedGpuTexture("volume", cacheKey);
     if (!stillRelevant()) return null;
-    if (adopted) return this._applyGpuVolumeTexture(seriesInfo, { adopted }, draw);
+    if (adopted) return this._applyGpuVolumeTexture(seriesInfo, { adopted }, draw, stillRelevant);
 
     const cached = await this._getCachedGpuVolumeTexture(cacheKey, seriesInfo);
     if (!stillRelevant()) return null;
     if (cached) {
-      return this._applyGpuVolumeTexture(seriesInfo, { texture: cached.meta, dataBytes: cached.dataBytes }, draw);
+      return this._applyGpuVolumeTexture(seriesInfo, { texture: cached.meta, dataBytes: cached.dataBytes }, draw, stillRelevant);
     }
     if (cacheOnly) return null;
 
@@ -1928,7 +1935,7 @@ class MprController {
       (response) => this._cacheGpuVolumeTexture(cacheKey, response),
     );
     if (!stillRelevant()) return null;
-    return this._applyGpuVolumeTexture(seriesInfo, fullResponse, draw);
+    return this._applyGpuVolumeTexture(seriesInfo, fullResponse, draw, stillRelevant);
   }
 
   // Called from ViewportController.destroy() - releases the WebGL2 context, if this pane ever
@@ -1986,9 +1993,11 @@ class MprController {
       const requestStartedAt = performance.now();
       const response = await controller.source.wsRequest("studies.mprReformat", payload);
       const waitMs = Math.round(performance.now() - requestStartedAt);
-      // A newer request (or exiting MPR entirely) already superseded this one - drop the
-      // stale response rather than clobbering a more recent rotate/scroll/window-level frame.
-      if (sequence !== this._requestSeq || !this.active || activationToken !== this._activationToken) return;
+      // A newer request (or exiting MPR entirely, or another series) already superseded this one - drop the
+      // stale response rather than clobbering a more recent rotate/scroll/window-level frame. Once the GPU volume
+      // landed the pane draws its planes itself: a server plane arriving after that is older than what it shows.
+      if (sequence !== this._requestSeq || !this.active || activationToken !== this._activationToken ||
+          controller.selectedSeries !== seriesInfo || this.gpuMode) return;
 
       if (response.volumeBuilt) {
         controller.studyStore.setSeriesVolumeBuilt(seriesInfo, response.volumeBuildMs);

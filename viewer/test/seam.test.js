@@ -366,6 +366,74 @@ test("remote-capable source drives gated paths", async (t) => {
     inner.close();
   });
 
+  // N5: a volume whose upload finishes after the series changed is not drawn over the next series.
+  await t.test("a GPU volume upload that lands after a series switch draws nothing", async () => {
+    const inner = await openWasm();
+    const { pane } = await loadPane(inner, { seriesNumber: 6, mpr: true });
+    const m = pane.mprController;
+    let release;
+    let uploading = false;
+    const renderer = {
+      volumeMeta: null,
+      async uploadVolumeTexture() {
+        uploading = true;
+        await new Promise((r) => (release = r));
+        this.volumeMeta = { width: 64, height: 64, depth: 8, lossless: true, defaultWindowCenter: 40, defaultWindowWidth: 400 };
+        return this.volumeMeta;
+      },
+      resize() {},
+    };
+    m.ensureGpuRenderer = () => renderer;
+    m.adoptSharedGpuTexture = async () => null;
+    m._getCachedGpuVolumeTexture = async () => ({ meta: {}, dataBytes: new Uint8Array(1) });
+    const drawn = [];
+    m._drawGpuPlane = () => drawn.push("plane");
+    let hud = 0;
+    pane.updateQualityHud = () => (hud += 1);
+    m.active = true;
+    const loading = m._loadGpuVolume(pane.selectedSeries);
+    for (let i = 0; i < 100 && !uploading; i += 1) await tick();
+    assert.ok(uploading, "the upload started");
+    for (const fn of ["clearPresentationStateAnnotations", "setCrosshairOverlay", "_hidePixelProbe", "_hidePdfDocument"]) pane[fn] = () => {};
+    pane.clearViewport();
+    hud = 0; // clearing the pane resets it
+    release();
+    await loading;
+    assert.deepEqual(drawn, [], "nothing drawn over the next series");
+    assert.equal(m.gpuMode, false, "the pane is not put in GPU mode");
+    assert.equal(hud, 0, "the quality HUD is not changed");
+    inner.close();
+  });
+
+  // m5: a server plane that arrives once the pane draws its planes on the GPU is dropped (the GPU plane is newer).
+  await t.test("a server reformat answered after the GPU volume landed does not replace the GPU plane", async () => {
+    const inner = await openWasm();
+    const remote = new FakeRemoteSource(inner, { without: ["mprVolumeTexture"] });
+    const reformat = remote._reformat.bind(remote);
+    let gate = null;
+    remote._reformat = async (payload) => {
+      if (gate) await gate;
+      return reformat(payload);
+    };
+    const { pane } = await loadPane(remote, { seriesNumber: 6, mpr: true });
+    const m = pane.mprController;
+    assert.equal(await m.activate("axial"), true);
+    const painted = [];
+    pane.setViewerImageSource = (url) => painted.push(url);
+    let open;
+    gate = new Promise((r) => (open = r));
+    let answered = false;
+    const asked = m._requestReformat({ interpolation: "trilinear", settled: true }).then(() => (answered = true));
+    m.gpuMode = true; // the GPU volume landed meanwhile and drew the plane
+    open();
+    await asked;
+    assert.ok(answered);
+    assert.deepEqual(painted, [], "the late server plane is not painted over the GPU one");
+    m.gpuMode = false;
+    m.deactivate();
+    inner.close();
+  });
+
   await t.test("a source with neither the GPU volume nor mprReformat never enters MPR", async () => {
     const inner = await openWasm();
     const asked = recorded(inner);
