@@ -476,27 +476,67 @@ fn wsi_layout_json_has_exactly_the_documented_keys() {
     );
 }
 
-/// A whole-file texture export of a slide frame applies the frame's optical-path ICC profile, the same bytes the lone
-/// frame (`single_frame_part10`, profile promoted to the top level) decodes to.
+/// Every output for one frame of a slide agrees on colour: the public frame render, the whole-file texture export
+/// and the lone-frame route (`single_frame_part10`, the optical path's profile promoted to the top level) all apply
+/// the frame's optical-path ICC profile; with ICC off the frame render is raw.
 #[test]
-fn whole_file_rgb_texture_applies_the_optical_path_profile() {
-    use super::render::decode_frame_texture_rgb_values;
-    use super::wsi::wsi_frame_icc_profile;
+fn slide_frame_colour_agrees_across_routes() {
+    use super::frame_decoder::single_frame_part10;
+    use super::frame_index::{index_frames, IndexFramesOptions};
+    use super::io::read_dicom_bytes;
+    use super::render::{
+        decode_frame_texture_rgb_values, render_dicom_frame_pixels, RenderPipelineOptions,
+    };
 
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test/files/wsi.dcm");
-    let object = read_dicom_file(path).unwrap();
-    let profile = wsi_frame_icc_profile(&object, 0).expect("wsi.dcm has an optical path profile");
-    let (_, whole) = decode_frame_texture_rgb_values(&object, 0).unwrap();
+    let file = std::fs::read(&path).unwrap();
+    let object = read_dicom_bytes(&file).unwrap();
+    let render = |object: &DefaultDicomObject, apply_icc_profile: bool| {
+        render_dicom_frame_pixels(
+            object,
+            &RenderPipelineOptions {
+                apply_icc_profile,
+                show_overlays: false,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .bytes
+    };
+    for frame in [0_usize, 33] {
+        let options = |apply_icc_profile| RenderPipelineOptions {
+            frame_index: frame,
+            apply_icc_profile,
+            show_overlays: false,
+            ..Default::default()
+        };
+        let rendered = render_dicom_frame_pixels(&object, &options(true))
+            .unwrap()
+            .bytes;
+        let raw = render_dicom_frame_pixels(&object, &options(false))
+            .unwrap()
+            .bytes;
+        assert!(rendered != raw, "frame {frame}: the profile changes colour");
+        let texture = {
+            let (_, bytes) = decode_frame_texture_rgb_values(&object, frame).unwrap();
+            bytes
+        };
+        assert!(texture == rendered, "frame {frame}: texture export");
 
-    let mut promoted = object.clone();
-    promoted.put(DataElement::new(
-        tags::ICC_PROFILE,
-        VR::OB,
-        PrimitiveValue::U8(profile.into()),
-    ));
-    let (_, lone) = decode_frame_texture_rgb_values(&promoted, 0).unwrap();
-    assert!(
-        whole == lone,
-        "whole-file bytes differ from the lone frame's"
-    );
+        let index = index_frames(
+            &mut std::io::Cursor::new(&file),
+            &IndexFramesOptions::default(),
+        )
+        .unwrap();
+        let (offset, length) = index.spans.as_ref().unwrap()[frame];
+        let lone = single_frame_part10(
+            &index.header,
+            frame,
+            &file[offset as usize..(offset + length) as usize],
+            index.pixel.as_ref().unwrap(),
+        )
+        .unwrap();
+        let lone = render(&read_dicom_bytes(&lone).unwrap(), true);
+        assert!(lone == rendered, "frame {frame}: lone-frame route");
+    }
 }

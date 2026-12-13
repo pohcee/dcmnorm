@@ -208,8 +208,8 @@ multi-frame file opens in MPR too.
 **Multi-GB slides.** A multi-GB file (a whole slide image of several GiB) is indexed in bounded windows and never read
 whole: the fragment scan reads 4 MiB at a time, so memory stays bounded and no read is larger than the window. Offsets
 and lengths are 64-bit, so a frame past 4 GiB is located exactly. The cached index holds spans only. The header (the
-bytes before Pixel Data) is read again when the slide layout is needed. `test/large_file_tests` (Rust) and
-`viewer/test/large-file-header.test.js` guard this with generated 5 and 6 GiB files.
+bytes before Pixel Data) is read again when the slide layout is needed. `src/dicom_io/large_file_tests.rs` (Rust) and
+`viewer/test/large-file-header.test.js` guard this with virtual 5 and 6 GiB sources, generated on demand and never stored.
 
 **Counters** (`window.__dvSource.stats` for debugging, the source's `stats`):
 - `stats.frameIndex`: `{cached, scanned}`, the files whose index came from the cache or from a scan. Objects added

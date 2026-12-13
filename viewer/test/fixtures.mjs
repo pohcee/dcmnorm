@@ -15,6 +15,7 @@
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import assert from "node:assert/strict";
 
 export const STUDY_A1 = "1.2.826.0.1.3680043.10.1512.1";
 export const STUDY_A2 = "1.2.826.0.1.3680043.10.1512.2";
@@ -659,4 +660,22 @@ export function stripMeta(bytes) {
     at += long ? 12 + view.getUint32(at + 8, true) : 8 + view.getUint16(at + 6, true);
   }
   return bytes.slice(at);
+}
+
+/**
+ * Asserts two byte arrays are equal without printing them: a failure names the lengths and the first differing offset
+ * (a large texture in a deepEqual diff can exhaust memory).
+ */
+export function assertBytesEqual(actual, expected, message = "bytes differ") {
+  const view = (bytes) => (ArrayBuffer.isView(bytes) ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) : new Uint8Array(bytes));
+  const a = view(actual);
+  const b = view(expected);
+  const shared = Math.min(a.length, b.length);
+  let at = 0;
+  while (at < shared && a[at] === b[at]) at += 1;
+  if (a.length === b.length && at === shared) return;
+  throw new assert.AssertionError({
+    message: `${message}: lengths ${a.length} / ${b.length}, first difference at byte ${at}${at < shared ? ` (${a[at]} vs ${b[at]})` : ""}`,
+    stackStartFn: assertBytesEqual,
+  });
 }

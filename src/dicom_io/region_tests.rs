@@ -611,6 +611,8 @@ fn wsi_tiles_are_identical_to_their_frames_in_a_real_slide() {
             &RenderPipelineOptions {
                 frame_index,
                 show_overlays: false,
+                // Raw: the stitcher below applies the optical path's profile itself.
+                apply_icc_profile: false,
                 ..Default::default()
             },
         )

@@ -265,7 +265,13 @@ fn render_dicom_frames_impl(
         }
 
         let selected_overlay = resolve_selected_overlay(options, &overlays);
-        let mut frame = render_single_frame(&frame_object, &metadata, &frame_options)?;
+        let slide_icc = slide_icc_profile(object, options);
+        let mut frame = render_single_frame(
+            &frame_object,
+            &metadata,
+            &frame_options,
+            slide_icc.as_deref(),
+        )?;
         if let Some(index) = selected_overlay {
             composite_overlay(
                 &mut frame,
@@ -312,7 +318,9 @@ fn render_dicom_frames_impl(
     }
 
     let selected_overlay = resolve_selected_overlay(options, &overlays);
-    let mut frame = render_single_frame(working.as_ref(), &metadata, options)?;
+    let slide_icc = slide_icc_profile(object, options);
+    let mut frame =
+        render_single_frame(working.as_ref(), &metadata, options, slide_icc.as_deref())?;
     if let Some(index) = selected_overlay {
         composite_overlay(
             &mut frame,
@@ -733,7 +741,8 @@ fn render_all_frames(
     let render_one = |frame_index| {
         let mut frame_options = options.clone();
         frame_options.frame_index = frame_index;
-        render_single_frame(object, metadata, &frame_options)
+        let slide_icc = slide_icc_profile(object, &frame_options);
+        render_single_frame(object, metadata, &frame_options, slide_icc.as_deref())
     };
     #[cfg(not(target_arch = "wasm32"))]
     let results = (0..metadata.number_of_frames)
@@ -929,10 +938,26 @@ fn set_bit_sample(bytes: &mut [u8], pixel_index: usize, value: bool) {
     }
 }
 
+/// The ICC profile of the optical path a whole slide image frame belongs to, when ICC application is on and
+/// the object has no top-level profile of its own (see [`super::wsi::wsi_frame_icc_profile`]). A slide keeps its
+/// profile in its optical paths, so it is treated like a top-level one by every frame render.
+fn slide_icc_profile(
+    object: &DefaultDicomObject,
+    options: &RenderPipelineOptions,
+) -> Option<Vec<u8>> {
+    if !options.apply_icc_profile {
+        return None;
+    }
+    super::wsi::wsi_frame_icc_profile(object, options.frame_index)
+}
+
+/// `slide_icc`: the optical-path profile of a slide frame (the caller reads it from the whole object, since
+/// `object` may be a lone frame whose index is 0); used when `object` has no ICC profile of its own.
 fn render_single_frame(
     object: &DefaultDicomObject,
     metadata: &RenderMetadata,
     options: &RenderPipelineOptions,
+    slide_icc: Option<&[u8]>,
 ) -> Result<RenderedFramePixels, RenderError> {
     let _scope = perf::scope("render.render_single_frame");
     if options.frame_index >= metadata.number_of_frames {
@@ -949,25 +974,30 @@ fn render_single_frame(
     }?;
 
     if options.apply_icc_profile && rendered.samples_per_pixel == 3 {
-        apply_embedded_icc_profile(object, &mut rendered.bytes);
+        if let Some(profile) = read_icc_profile_bytes(object).as_deref().or(slide_icc) {
+            apply_icc_profile_bytes(profile, &mut rendered.bytes);
+        }
     }
 
     Ok(rendered)
 }
 
+#[cfg(test)]
 fn apply_embedded_icc_profile(object: &DefaultDicomObject, rgb_bytes: &mut [u8]) {
+    if let Some(icc_profile_bytes) = read_icc_profile_bytes(object) {
+        apply_icc_profile_bytes(&icc_profile_bytes, rgb_bytes);
+    }
+}
+
+/// Converts interleaved 8-bit RGB in place from the profile to sRGB. A buffer that isn't whole pixels, or a
+/// profile that can't be parsed or applied, leaves the pixels as they are.
+fn apply_icc_profile_bytes(icc_profile_bytes: &[u8], rgb_bytes: &mut [u8]) {
     if rgb_bytes.is_empty() || !rgb_bytes.len().is_multiple_of(3) {
         return;
     }
-
-    let Some(icc_profile_bytes) = read_icc_profile_bytes(object) else {
+    let Some(transform) = icc_profile_to_srgb_transform(icc_profile_bytes) else {
         return;
     };
-
-    let Some(transform) = icc_profile_to_srgb_transform(&icc_profile_bytes) else {
-        return;
-    };
-
     let _ = transform.transform(rgb_bytes);
 }
 
@@ -2021,37 +2051,23 @@ pub(crate) fn decode_frame_texture_rgb_values(
         assert_is_color(&metadata)?;
         let mut frame_options = options.clone();
         frame_options.frame_index = 0;
-        let rendered = render_single_frame(&frame_object, &metadata, &frame_options)?;
-        return Ok((
-            metadata,
-            with_optical_path_profile(object, frame_index, rendered.bytes),
-        ));
+        let slide_icc = slide_icc_profile(object, &options);
+        let rendered = render_single_frame(
+            &frame_object,
+            &metadata,
+            &frame_options,
+            slide_icc.as_deref(),
+        )?;
+        return Ok((metadata, rendered.bytes));
     }
 
     let working = ensure_native_render_object(object)?;
     let metadata = read_render_metadata(working.as_ref())?;
     assert_is_color(&metadata)?;
-    let rendered = render_single_frame(working.as_ref(), &metadata, &options)?;
-    Ok((
-        metadata,
-        with_optical_path_profile(object, frame_index, rendered.bytes),
-    ))
-}
-
-/// A whole slide image keeps its ICC profile in its optical paths, so the render above (which applies a
-/// top-level profile only) leaves it out: apply the profile of the optical path `frame_index` belongs to, as a
-/// lone frame (`single_frame_part10`) does.
-fn with_optical_path_profile(
-    object: &DefaultDicomObject,
-    frame_index: usize,
-    mut bytes: Vec<u8>,
-) -> Vec<u8> {
-    if let Some(profile) = super::wsi::wsi_frame_icc_profile(object, frame_index) {
-        if let Some(transform) = icc_profile_to_srgb_transform(&profile) {
-            let _ = transform.transform(&mut bytes);
-        }
-    }
-    bytes
+    let slide_icc = slide_icc_profile(object, &options);
+    let rendered =
+        render_single_frame(working.as_ref(), &metadata, &options, slide_icc.as_deref())?;
+    Ok((metadata, rendered.bytes))
 }
 
 fn assert_is_color(metadata: &RenderMetadata) -> Result<(), RenderError> {
