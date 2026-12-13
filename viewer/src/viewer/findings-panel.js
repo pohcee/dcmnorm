@@ -14,9 +14,11 @@
  *
  * Global `DVFindingsPanel` (classic script, after measurements.js, view-state.js and key-images.js):
  *   DVFindingsPanel.init({config, studyUid, grid, studyStore}) -> boolean
- *   DVFindingsPanel.showTab("series" | "findings") / currentTab / showMeasurements
+ *   DVFindingsPanel.showTab("series" | "findings" | "report") / currentTab / showMeasurements
+ *   DVFindingsPanel.enableTab("report"): the Report tab (src/viewer/report-tab.js) is there; until then "report" is not a tab
+ *     (a remembered one reads as Series, the arrow keys skip it)
  * Pure helpers (node tests): imageLabel(record), seriesHeading(info), groupMeasurements(records, seriesInfo), findingsCount,
- *   normalizeTab, TAB_KEY.
+ *   normalizeTab, tabs(), enableTab, TAB_KEY.
  */
 (function (root, factory) {
   if (typeof module === "object" && module.exports) module.exports = factory();
@@ -25,8 +27,12 @@
   "use strict";
 
   const TAB_KEY = "dv-viewer-sidebar-tab";
-  const TABS = ["series", "findings"];
-  const normalizeTab = (v) => (TABS.includes(v) ? v : "series");
+  // The tabs there are, in order: Series and Findings always, the others only once enabled (enableTab: the Report tab,
+  // src/viewer/report-tab.js, when the session can save a report). A remembered tab that isn't there reads as Series.
+  const OPTIONAL_TABS = ["report"];
+  const enabled = new Set();
+  const tabs = () => ["series", "findings", ...OPTIONAL_TABS.filter((t) => enabled.has(t))];
+  const normalizeTab = (v) => (tabs().includes(v) ? v : "series");
 
   const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
   const num = (v) => {
@@ -96,7 +102,16 @@
 
   const findingsCount = ({ keyImages = 0, measurements = 0 } = {}) => (Number(keyImages) || 0) + (Number(measurements) || 0);
 
-  const api = { TAB_KEY, normalizeTab, imageLabel, seriesHeading, groupMeasurements, findingsCount };
+  // Makes an optional tab available (its button is the caller's to show). In the page, a tab remembered from an earlier
+  // session that is this one is shown again.
+  let onEnable = null;
+  function enableTab(name) {
+    if (!OPTIONAL_TABS.includes(name) || enabled.has(name)) return;
+    enabled.add(name);
+    if (onEnable) onEnable(name);
+  }
+
+  const api = { TAB_KEY, normalizeTab, tabs, enableTab, imageLabel, seriesHeading, groupMeasurements, findingsCount };
 
   if (typeof window === "undefined" || typeof document === "undefined") return api;
 
@@ -145,13 +160,14 @@
     (document.head || document.documentElement).appendChild(el);
   }
 
-  function readTab() {
+  function rememberedTab() {
     try {
-      return normalizeTab(window.localStorage.getItem(TAB_KEY));
+      return window.localStorage.getItem(TAB_KEY);
     } catch (err) {
-      return "series";
+      return null;
     }
   }
+  const readTab = () => normalizeTab(rememberedTab());
   function writeTab(value) {
     try {
       window.localStorage.setItem(TAB_KEY, value);
@@ -162,7 +178,7 @@
 
   function showTab(name, { remember = true } = {}) {
     tab = normalizeTab(name);
-    for (const t of TABS) {
+    for (const t of ["series", "findings", ...OPTIONAL_TABS]) {
       const btn = document.getElementById(`sidebar-tab-${t}`);
       const pane = document.getElementById(`sidebar-pane-${t}`);
       const on = t === tab;
@@ -334,7 +350,8 @@
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
         event.preventDefault();
         event.stopPropagation(); // not the viewer's image navigation
-        const next = TABS[(TABS.indexOf(tab) + (event.key === "ArrowRight" ? 1 : TABS.length - 1)) % TABS.length];
+        const list = tabs();
+        const next = list[(list.indexOf(tab) + (event.key === "ArrowRight" ? 1 : list.length - 1)) % list.length];
         showTab(next);
         const btn = document.getElementById(`sidebar-tab-${next}`);
         if (btn) btn.focus();
@@ -368,6 +385,9 @@
     }, 1000);
 
     showTab(readTab(), { remember: false });
+    onEnable = (name) => {
+      if (ctx && rememberedTab() === name) showTab(name, { remember: false });
+    };
     render();
     return true;
   }

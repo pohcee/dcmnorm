@@ -349,6 +349,13 @@ function initStudyTools() {
   } catch (error) {
     console.error("Error initializing saving:", error);
   }
+  // The sidebar's Report tab (src/viewer/report-tab.js): after saving; only when the sink can store an SR and the host
+  // has no reporting plugin.
+  try {
+    if (window.DVReportTab) DVReportTab.init({ studyUid: getStudyUid(), studyStore });
+  } catch (error) {
+    console.error("Error initializing the report tab:", error);
+  }
 }
 
 // The WasmSource: no connection; the status label says where the images come from.
@@ -444,6 +451,7 @@ function startViewer(source, studyUid) {
     pageLeaving = true;
     window.removeEventListener("beforeunload", onLeaving, { capture: true });
     window.removeEventListener("pagehide", onLeaving);
+    if (window.DVReportTab) DVReportTab.close();
     if (window.DVStudySave) DVStudySave.close();
     if (source && typeof source.close === "function") source.close();
     try {

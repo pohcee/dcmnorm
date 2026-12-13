@@ -5,7 +5,8 @@ import { planMeasurementGsps, measurementGspsSkip } from "./gsps.js";
 import { buildKos, resolveKosReferences } from "./kos.js";
 import { buildSecondaryCapture } from "./sc.js";
 import { buildRegistration, regSetOf } from "./reg.js";
+import { buildReportSr } from "./sr.js";
 
-globalThis.DVObjects = { initObjects, encodeObject, studyFacts, latestOwn, markerOf, recordsOf, seriesUidFor, nextInstanceNumber, planMeasurementGsps, measurementGspsSkip, buildKos, resolveKosReferences, buildSecondaryCapture, buildRegistration, regSetOf };
+globalThis.DVObjects = { initObjects, encodeObject, studyFacts, latestOwn, markerOf, recordsOf, seriesUidFor, nextInstanceNumber, planMeasurementGsps, measurementGspsSkip, buildKos, resolveKosReferences, buildSecondaryCapture, buildRegistration, regSetOf, buildReportSr };
 
-export { initObjects, encodeObject, studyFacts, latestOwn, markerOf, recordsOf, seriesUidFor, nextInstanceNumber, planMeasurementGsps, measurementGspsSkip, buildKos, resolveKosReferences, buildSecondaryCapture, buildRegistration, regSetOf };
+export { initObjects, encodeObject, studyFacts, latestOwn, markerOf, recordsOf, seriesUidFor, nextInstanceNumber, planMeasurementGsps, measurementGspsSkip, buildKos, resolveKosReferences, buildSecondaryCapture, buildRegistration, regSetOf, buildReportSr };

@@ -1,0 +1,255 @@
+/**
+ * The sidebar's Report tab: a basic report (Findings, Impression and a choice of the study's measurements) saved to the
+ * study as a Comprehensive SR through the session's sink (DVStudySave's "report" part, DVObjects.buildReportSr). The
+ * user's newest stored report fills it when the study opens and whenever the study's metadata changes, unless the tab
+ * holds changes of its own or a draft; unsaved changes are kept in the study's draft like the other parts'.
+ *
+ * Shown only when saving is on (DVStudySave), the sink can store an SR (capability "sr") and the host gave no `reporting`
+ * plugin (DcmnormViewer.can("reporting"): the host's own reporting replaces it).
+ *
+ * The page's elements (app/index.html): #sidebar-tab-report (hidden until init shows it), #sidebar-pane-report with
+ * #dv-report-findings, #dv-report-impression (textareas), #dv-report-measurements (a checkbox per measurement of the study
+ * drawn on an image; the user's own are ticked until a report or the user chooses), #dv-report-pdf, #dv-report-save
+ * ("Save report": DVStudySave.save({only: ["report"]}), so measurements and key images are not stored unasked) and
+ * #dv-report-state ("Saved 14:02 by Ana" / "Unsaved changes").
+ *
+ * Global `DVReportTab` (classic script, after study-save.js; module.exports in node):
+ *   init({studyUid, studyStore}) -> boolean   whether the tab is shown
+ *   close()
+ * Pure helpers (node tests): stateText({dirty, saved: {savedAt, by} | null}), clockTime(iso)
+ */
+(function (root, factory) {
+  const api = factory(root);
+  if (typeof module === "object" && module.exports) module.exports = api;
+  else root.DVReportTab = api;
+})(typeof globalThis !== "undefined" ? globalThis : this, function (root) {
+  "use strict";
+
+  const pad = (n) => String(n).padStart(2, "0");
+
+  // "14:02" in the browser's own time zone; "" for a time that doesn't parse.
+  function clockTime(iso) {
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? "" : `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function stateText({ dirty, saved } = {}) {
+    if (dirty) return "Unsaved changes";
+    if (!saved) return "";
+    const at = clockTime(saved.savedAt);
+    const by = String(saved.by || "").trim();
+    return `Saved${at ? ` ${at}` : ""}${by ? ` by ${by}` : ""}`;
+  }
+
+  const api = { stateText, clockTime };
+  if (!root || !root.document) return Object.assign(api, { init: () => false, close() {} });
+
+  // ---------------------------------------------------------------- browser UI
+  const doc = root.document;
+  let ctx = null; // {studyUid, studyStore, part, checked: Set | null, offs: [], els}
+
+  const get = (id) => doc.getElementById(id);
+  const esc = (s) =>
+    String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const Ms = () => root.DVMeasurements || null;
+  const saveApi = () => root.DVStudySave || null;
+
+  function measurementStore() {
+    return ctx && typeof ctx.studyStore.getMeasurementStore === "function" ? ctx.studyStore.getMeasurementStore() : null;
+  }
+
+  function currentMetadata() {
+    const e = ctx && typeof ctx.studyStore.getEntry === "function" ? ctx.studyStore.getEntry(ctx.studyUid) : null;
+    return e && e.metadata ? e.metadata : null;
+  }
+
+  // The study's measurements a report can hold: those with a value, drawn on an image.
+  function listed() {
+    const s = measurementStore();
+    const M = Ms();
+    if (!s || !M) return [];
+    return s.list({ studyUid: ctx.studyUid }).filter((r) => r && r.space !== "patient" && r.sopUid && typeof M.isMeasurable === "function" && M.isMeasurable(r.type));
+  }
+
+  const ownIds = () => listed().filter((r) => !r.readOnly).map((r) => String(r.id));
+
+  // The ticked ids: the user's (or the stored report's) choice, else every own measurement; listed ones first, in order.
+  function tickedIds() {
+    if (!ctx.checked) return ownIds();
+    const order = listed().map((r) => String(r.id)).filter((id) => ctx.checked.has(id));
+    return [...order, ...[...ctx.checked].filter((id) => !order.includes(id))];
+  }
+
+  // ---- the part's view ----
+
+  const view = {
+    fields() {
+      return {
+        findings: ctx.els.findings ? ctx.els.findings.value : "",
+        impression: ctx.els.impression ? ctx.els.impression.value : "",
+        measurementIds: tickedIds(),
+        chosen: !!ctx.checked,
+      };
+    },
+    fill(record) {
+      const set = (el, v) => {
+        if (el && el.value !== v) el.value = v;
+      };
+      set(ctx.els.findings, record ? String(record.findings || "") : "");
+      set(ctx.els.impression, record ? String(record.impression || "") : "");
+      ctx.checked = record && Array.isArray(record.measurementIds) ? new Set(record.measurementIds.map(String)) : null;
+      renderList();
+    },
+    // Request measurements for the builder: the store records' image facts, value and ROI statistics.
+    measurements(ids, metadata) {
+      const MS = root.DVMeasurementSave;
+      const M = Ms();
+      const s = measurementStore();
+      if (!MS || !s) return [];
+      const index = MS.sopIndex(metadata);
+      const out = [];
+      for (const id of ids || []) {
+        const r = s.get(id);
+        if (!r || r.studyUid !== ctx.studyUid) continue;
+        const q = MS.toRequestMeasurement(r, index.get(r.sopUid) || null);
+        if (!q) continue;
+        const v = M && typeof M.computeValues === "function" ? M.computeValues(r) : null;
+        if (v && Number.isFinite(v.value)) {
+          q.value = v.value;
+          q.unit = v.unit;
+        }
+        const st = r.stats;
+        if (st && Number.isFinite(st.mean)) q.stats = { mean: st.mean, sd: st.sd, min: st.min, max: st.max, ...(st.unit ? { unit: st.unit } : {}) };
+        out.push(q);
+      }
+      return out;
+    },
+    refresh,
+  };
+
+  // ---- drawing ----
+
+  function renderList() {
+    const host = ctx && ctx.els.list;
+    if (!host) return;
+    const list = listed();
+    if (!list.length) {
+      host.innerHTML = '<div class="report-tab-hint">No measurements in this study.</div>';
+      return;
+    }
+    const ticked = new Set(tickedIds());
+    const M = Ms();
+    const FP = root.DVFindingsPanel;
+    host.innerHTML = list
+      .map((r) => {
+        const id = String(r.id);
+        const text = (M && M.describe(r).short) || (M && M.TOOLS[r.type] ? M.TOOLS[r.type].label : r.type);
+        const where = FP && typeof FP.imageLabel === "function" ? FP.imageLabel(r) : "";
+        const owner = r.readOnly && r.owner ? ` (${r.owner})` : "";
+        return `<label class="report-tab-measurement"><input type="checkbox" data-report-measurement="${esc(id)}"${ticked.has(id) ? " checked" : ""}>`
+          + `<span class="report-tab-mtext">${esc(text)}${esc(owner)}</span><span class="report-tab-mwhere">${esc(where)}</span></label>`;
+      })
+      .join("");
+  }
+
+  function refresh() {
+    const c = ctx;
+    const SS = saveApi();
+    if (!c || !SS) return;
+    const st = SS.state();
+    let saved = null;
+    try {
+      saved = c.part && typeof c.part.stored === "function" ? c.part.stored() : null;
+    } catch (error) {
+      saved = null;
+    }
+    if (c.els.state) c.els.state.textContent = stateText({ dirty: !!st.dirty.report, saved });
+    if (c.els.save) {
+      c.els.save.setAttribute("aria-disabled", st.saving ? "true" : "false");
+      c.els.save.classList.toggle("disabled", !!st.saving);
+    }
+  }
+
+  // ---- lifecycle ----
+
+  function init({ studyUid, studyStore } = {}) {
+    if (ctx) return true;
+    const SS = saveApi();
+    const DV = root.DcmnormViewer;
+    if (!studyUid || !studyStore || !SS || typeof SS.isActive !== "function" || !SS.isActive() || !SS.can("sr")) return false;
+    if (DV && typeof DV.can === "function" && DV.can("reporting")) return false;
+    const tab = get("sidebar-tab-report");
+    const pane = get("sidebar-pane-report");
+    if (!tab || !pane) return false;
+    ctx = {
+      studyUid, studyStore, part: null, checked: null, offs: [],
+      els: { tab, pane, findings: get("dv-report-findings"), impression: get("dv-report-impression"), list: get("dv-report-measurements"), save: get("dv-report-save"), state: get("dv-report-state") },
+    };
+    const c = ctx;
+    const on = (el, type, fn) => {
+      if (!el) return;
+      el.addEventListener(type, fn);
+      c.offs.push(() => el.removeEventListener(type, fn));
+    };
+    const changed = () => {
+      SS.changed();
+      refresh();
+    };
+    on(c.els.findings, "input", changed);
+    on(c.els.impression, "input", changed);
+    on(c.els.list, "change", (event) => {
+      const box = event.target && event.target.closest ? event.target.closest("[data-report-measurement]") : null;
+      if (!box) return;
+      if (!c.checked) c.checked = new Set(tickedIds());
+      const id = box.getAttribute("data-report-measurement");
+      if (box.checked) c.checked.add(id);
+      else c.checked.delete(id);
+      changed();
+    });
+    on(c.els.save, "click", (event) => {
+      event.preventDefault();
+      if (SS.state().saving) return;
+      const done = SS.save({ only: ["report"] }).then(refresh, refresh);
+      refresh();
+      return done;
+    });
+    on(doc, "dv:study-metadata-changed", (event) => {
+      if (ctx !== c || !event || !event.detail || event.detail.studyInstanceUID !== c.studyUid) return;
+      renderList();
+      refresh();
+    });
+    const s = measurementStore();
+    if (s && typeof s.on === "function") {
+      const off = s.on(() => {
+        if (ctx !== c) return;
+        renderList();
+        refresh();
+      });
+      if (typeof off === "function") c.offs.push(off);
+    }
+
+    c.part = SS.register(SS.reportPart(view));
+    tab.hidden = false;
+    if (root.DVFindingsPanel && typeof root.DVFindingsPanel.enableTab === "function") root.DVFindingsPanel.enableTab("report");
+    renderList();
+    refresh();
+    return true;
+  }
+
+  function close() {
+    const c = ctx;
+    if (!c) return;
+    for (const off of c.offs) {
+      try {
+        off();
+      } catch (error) {
+        /* already gone */
+      }
+    }
+    c.els.tab.hidden = true;
+    c.els.pane.hidden = true;
+    ctx = null;
+  }
+
+  return Object.assign(api, { init, close, isActive: () => !!ctx });
+});

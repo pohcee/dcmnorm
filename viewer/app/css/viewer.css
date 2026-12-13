@@ -110,6 +110,84 @@ body.embedded-viewer .viewer-shell {
   overflow-y: auto;
 }
 
+.sidebar-tabs .btn[hidden] {
+  display: none;
+}
+
+/* Report (src/viewer/report-tab.js): a basic report saved to the study as an SR. */
+.report-tab {
+  overflow-y: auto;
+  padding: 4px 8px 8px;
+  font-size: 12px;
+  gap: 2px;
+}
+
+.report-tab-heading {
+  display: block;
+  margin: 6px 0 2px;
+  font-weight: 600;
+}
+
+.report-tab textarea {
+  width: 100%;
+  resize: vertical;
+  font-size: 12px;
+}
+
+.report-tab-measurements {
+  display: flex;
+  flex-direction: column;
+}
+
+.report-tab-measurement {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  padding: 2px 0;
+  font-weight: normal;
+}
+
+.report-tab-measurement input {
+  margin: 0;
+}
+
+.report-tab-mtext {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.report-tab-mwhere,
+.report-tab-hint,
+.report-tab-state {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.report-tab-check {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 8px 0 0;
+  font-weight: normal;
+}
+
+.report-tab-check[hidden] {
+  display: none;
+}
+
+.report-tab-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 /* HL7 report panel (not part of this viewer): a third column while open, an overlay when narrow. */
 .viewer-card-report {
   display: none;

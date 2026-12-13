@@ -45,8 +45,8 @@ function observerContext(name) {
   ];
 }
 
-// The Referenced Request (the order the document belongs to): only the accession number is known here.
-function referencedRequest(facts) {
+// The Referenced Request (the order the document belongs to; the report SR uses it too): only the accession number is known here.
+export function referencedRequest(facts) {
   const accession = sh(facts.values["00080050"]);
   if (!accession) return null;
   return {

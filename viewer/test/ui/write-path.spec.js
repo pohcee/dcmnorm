@@ -381,6 +381,59 @@ test.describe("write path: save image as DICOM", () => {
 
 // Files picked without a folder open through a FileListProvider with no handle, so the page's sink is a DownloadSink: Save
 // downloads a zip, and the zip re-opens together with the source files (the FileListProvider reads an archive among the picks).
+test.describe("write path: report", () => {
+  const srThumbs = (page) => page.locator(".thumb-item", { has: page.locator(".thumb-modality", { hasText: /^SR$/ }) });
+  const reportTab = (page) => page.locator("#sidebar-tab-report");
+
+  test("report saves as SR and re-opens in the tab", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await addLength(page);
+    await expect(badge(page)).toHaveText("1");
+    await expect(reportTab(page)).toBeVisible();
+    await reportTab(page).click();
+    await expect(page.locator("#sidebar-pane-report")).toBeVisible();
+    await expect(page.locator("#dv-report-measurements input[type=checkbox]")).toHaveCount(1);
+    await expect(page.locator("#dv-report-measurements input[type=checkbox]")).toBeChecked(); // own: ticked
+    await page.locator("#dv-report-findings").fill("Two nodules.\n\nNo effusion.");
+    await page.locator("#dv-report-impression").fill("Stable.");
+    await expect(page.locator("#dv-report-state")).toHaveText("Unsaved changes");
+    await expect(badge(page)).toHaveText("2");
+    await expect(srThumbs(page)).toHaveCount(0);
+
+    await page.locator("#dv-report-save").click();
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await expect(page.locator("#dv-report-state")).toHaveText(/^Saved \d\d:\d\d by Ana$/);
+    await expect(badge(page)).toHaveText("1"); // the length is still unsaved: only the report was saved
+    await expect(srThumbs(page)).toHaveCount(1);
+    const files = await opfsFiles(page, FOLDER);
+    expect(files).toHaveLength(1); // no GSPS
+    const json = await readStored(page, FOLDER, files[0]);
+    expect(json["00080016"].Value[0]).toBe("1.2.840.10008.5.1.4.1.1.88.33");
+
+    // The viewer's SR display shows it. (The Series tab also holds the thumbnail the helper waits for after the reload.)
+    await page.locator("#sidebar-tab-series").click();
+    await srThumbs(page).first().click();
+    await expect(page.locator(".viewer-sr:visible").first()).toContainText("No effusion.");
+
+    await reload(page);
+    await startOnOpfs(page, FOLDER);
+    await reportTab(page).click();
+    await expect(page.locator("#dv-report-findings")).toHaveValue("Two nodules.\n\nNo effusion.");
+    await expect(page.locator("#dv-report-impression")).toHaveValue("Stable.");
+    await expect(page.locator("#dv-report-state")).toHaveText(/^Saved \d\d:\d\d by Ana$/);
+    await expect(srThumbs(page)).toHaveCount(1);
+  });
+
+  test("a sink without sr keeps the Report tab hidden", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER, { sink: "fails" });
+    await expect(page.locator("#dv-btn-save")).toBeVisible();
+    await expect(reportTab(page)).toBeHidden();
+    expect(await page.evaluate(() => DVFindingsPanel.normalizeTab("report"))).toBe("series");
+  });
+});
+
 test.describe("write path: DownloadSink", () => {
   const koThumbs = (page) => page.locator(".thumb-item .thumb-modality", { hasText: /^KO$/ });
   const sourceFiles = () => {

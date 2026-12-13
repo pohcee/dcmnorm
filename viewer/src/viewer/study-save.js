@@ -42,7 +42,10 @@
  *     what downloads counts as stored (as with a DownloadSink session: the user keeps the files next to the study).
  *   changeName() -> Promise<{name, key} | null>   the name modal again (the Save menu's Change...); the previous user's records go
  *     read-only, the new user's become editable; null when cancelled or the identity can't be set
- *   register(part) | part(name) | changed() (a part's own change: rewrite the draft) | flushDraft() | close()
+ *   register(part) | part(name) | changed() (a part's own change: rewrite the draft, redraw the badge) | flushDraft() | close()
+ *   reportPart(view) -> the "report" part over the Report tab (src/viewer/report-tab.js registers it): one Comprehensive SR
+ *     (DVObjects.buildReportSr) per save, superseding the user's previous report SR (marker set "sr") and naming it as the
+ *     predecessor; the tab's "Save report" saves it alone (save({only: ["report"]})). Its stored() is the saved state.
  *   part = {name, dirty() -> {savable: boolean | number, unsavable?: number}, build(ctx) -> {objects, skipped, onStored(
  *     {stored: [sop], failed: [{sopInstanceUid, error}]})}, draft() -> unknown, restore(draft), skipped?() -> [{id, reason}]}
  *     ctx = {facts, metadata, user, by, now, saveId}; user is the identity key (marker user, records `by`), by the name.
@@ -50,7 +53,7 @@
  *     previous) (the user became known or changed).
  *     Key images have no per-item author: on a name change a key image list with unsaved changes is kept and saved under the new
  *     user (unlike measurements, which go read-only); an unchanged list is replaced by the new user's stored one.
- *     This file registers "measurements" and, when key images are active, "keyImages"; the report adds its own.
+ *     This file registers "measurements" and, when key images are active, "keyImages"; the Report tab registers reportPart.
  *
  * Drafts: DVHooks onMeasurementsChanged / onKeyImagesChanged and changed() debounce 500 ms into sink.saveDraft(studyUid,
  * {v: 1, parts: {name: part.draft()}}) with every part that has dirt (none: saveDraft(uid, null)). A DV_DRAFT_TOO_LARGE or
@@ -512,6 +515,145 @@
         }
         sync(metadata, key);
         if (!KI.title()) KI.setTitle({ value: DEFAULT_KOS_TITLE });
+      },
+    };
+  }
+
+  // The report (the Report tab, src/viewer/report-tab.js) as one Comprehensive SR per save. `view` is the tab:
+  //   fields() -> {findings, impression, measurementIds: string[], chosen: boolean}   chosen: the ticked measurements were
+  //     chosen (by the user, a stored report or a draft), not the default (the user's own)
+  //   fill(record | null)   shows {findings, impression, measurementIds | null (the default)}; null: an empty report
+  //   measurements(ids, metadata) -> request measurements (DVObjects.buildReportSr)
+  //   refresh()   redraws the tab's saved state
+  // Dirty: the text or the ticked measurements differ from the user's newest stored report (or from what this session
+  // stored last, until the study's metadata shows it); with none stored, any text or a chosen measurement. The fields are
+  // filled from the stored report when the study is (re)loaded, unless they hold changes of their own or a draft.
+  function reportPart(view) {
+    let stored = null; // what this session stored last: {sop, series, savedAt, record}
+    let knownSop = null; // the newest own report the fields were last in step with
+    let priorBase = null;
+    let draftPending = false;
+    const str = (v) => (typeof v === "string" ? v : "");
+    const recordOf = (r) => (isObj(r) && r.kind === "report"
+      ? { findings: str(r.findings), impression: str(r.impression), measurementIds: (Array.isArray(r.measurementIds) ? r.measurementIds : []).map(String), savedAt: str(r.savedAt), by: str(r.by) }
+      : null);
+    const sameIds = (a, b) => a.length === b.length && a.every((x) => b.includes(x)) && b.every((x) => a.includes(x));
+    const ownReports = (metadata, user) => (metadata && user ? objectsApi().latestOwn(metadata, user, "sr").filter((o) => o.set === "sr") : []);
+
+    // The user's newest report: the metadata's, unless this session stored a newer one the metadata doesn't show.
+    function baseline(metadata, user) {
+      const own = ownReports(metadata, user)[0];
+      const record = own ? recordOf(own.records) : null;
+      const fromStudy = record ? { sop: own.sop, series: own.series, savedAt: String(own.marker.savedAt || ""), record } : null;
+      if (stored && (!fromStudy || stored.savedAt > fromStudy.savedAt)) return stored;
+      return fromStudy;
+    }
+
+    function differs(f, base) {
+      if (!base) return !!(f.findings.trim() || f.impression.trim() || (f.chosen && f.measurementIds.length));
+      const r = base.record;
+      return f.findings !== r.findings || f.impression !== r.impression || !sameIds(f.measurementIds, r.measurementIds);
+    }
+
+    function fields() {
+      const f = view.fields() || {};
+      return { findings: str(f.findings), impression: str(f.impression), measurementIds: (Array.isArray(f.measurementIds) ? f.measurementIds : []).map(String), chosen: !!f.chosen };
+    }
+
+    const refresh = () => {
+      if (typeof view.refresh === "function") view.refresh();
+    };
+
+    // Brings the fields in step with the user's newest stored report when that is one they did not know (the first read, a
+    // name given late, another tab's save). Fields without changes of their own (and no draft) take it.
+    function sync(metadata, key) {
+      if (!metadata || !key) return;
+      const own = ownReports(metadata, key)[0];
+      const ownSop = own ? own.sop : null;
+      const behind = !!stored && knownSop === stored.sop && (!own || String(own.marker.savedAt || "") <= stored.savedAt);
+      if (ownSop === knownSop || behind) {
+        draftPending = false;
+        return;
+      }
+      const clean = !draftPending && !differs(fields(), priorBase);
+      draftPending = false;
+      knownSop = ownSop;
+      const base = baseline(metadata, key);
+      if (clean) view.fill(base ? base.record : null);
+      priorBase = base;
+    }
+
+    return {
+      name: "report",
+      dirty() {
+        return { savable: differs(fields(), baseline(currentMetadata(), ctx.me)) ? 1 : 0 };
+      },
+      // The saved state the tab shows: {savedAt, by} of the user's newest report, or null.
+      stored() {
+        const base = baseline(currentMetadata(), ctx && ctx.me);
+        return base ? { savedAt: base.record.savedAt || base.savedAt, by: base.record.by } : null;
+      },
+      build(c) {
+        const O = objectsApi();
+        const f = fields();
+        const base = baseline(c.metadata, c.user);
+        const supersedes = [...new Set([...ownReports(c.metadata, c.user).map((o) => o.sop), ...(base ? [base.sop] : [])])];
+        const built = O.buildReportSr({
+          facts: c.facts, metadata: c.metadata, report: { findings: f.findings, impression: f.impression },
+          measurements: view.measurements(f.measurementIds, c.metadata) || [], by: c.by, user: c.user, supersedes,
+          predecessor: base ? { series: base.series, sop: base.sop } : undefined, now: c.now,
+        });
+        let record = null;
+        try {
+          record = recordOf(JSON.parse(built.dataset[RECORDS_TAG].Value[0]));
+        } catch (error) {
+          record = null;
+        }
+        return {
+          objects: [built],
+          skipped: [],
+          onStored(result) {
+            if (!result.stored.includes(built.sopInstanceUid) || !record) return;
+            stored = { sop: built.sopInstanceUid, series: built.seriesInstanceUid, savedAt: c.now.toISOString(), record };
+            knownSop = stored.sop;
+            priorBase = stored;
+            // Unchanged since it was built: the ticks become what the report holds (a measurement it could not take is
+            // no longer ticked, so the report is not dirty for it).
+            const now = fields();
+            if (now.findings === f.findings && now.impression === f.impression && sameIds(now.measurementIds, f.measurementIds)) view.fill(record);
+            refresh();
+          },
+        };
+      },
+      draft() {
+        return { ...fields(), base: knownSop };
+      },
+      restore(d) {
+        if (!isObj(d)) return;
+        knownSop = typeof d.base === "string" ? d.base : null;
+        draftPending = true;
+        view.fill({ findings: str(d.findings), impression: str(d.impression), measurementIds: d.chosen && Array.isArray(d.measurementIds) ? d.measurementIds.map(String) : null });
+        refresh();
+      },
+      hydrate(metadata) {
+        sync(metadata, ctx.me);
+        refresh();
+      },
+      // The user became known (or changed): their own stored report. Another user's report never fills the fields; an
+      // unchanged one of the previous user is replaced, one with changes is kept (and saved under the new user).
+      onUser(key, previous) {
+        const metadata = currentMetadata();
+        if (!metadata) return; // hydrate() reads it once the study is loaded
+        if (previous) {
+          const clean = !differs(fields(), baseline(metadata, previous));
+          stored = null;
+          knownSop = null;
+          priorBase = null;
+          draftPending = false;
+          if (clean) view.fill(null);
+        }
+        sync(metadata, key);
+        refresh();
       },
     };
   }
@@ -1333,7 +1475,11 @@
     changeName,
     register,
     part: (name) => parts.get(name) || null,
-    changed: () => scheduleDraft(),
+    changed: () => {
+      scheduleDraft();
+      notify();
+    },
+    reportPart,
     flushDraft: () => writeDraft(),
     close,
     isActive: () => !!ctx,

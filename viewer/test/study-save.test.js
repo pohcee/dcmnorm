@@ -1223,3 +1223,94 @@ test("the Downloaded note goes when the downloaded files turn up in the study", 
   assert.equal(els["dv-save-note"].hidden, true);
   v.close();
 });
+
+// ---- the report part (reportPart over a fake Report tab) -------------------------------------------------------------
+
+// The Report tab's fields: text and the ticked measurement ids (`ids` null: the default, every own measurement).
+function fakeReportView(v) {
+  const view = {
+    findings: "",
+    impression: "",
+    ids: null,
+    fills: 0,
+    fields: () => ({
+      findings: view.findings, impression: view.impression, chosen: view.ids !== null,
+      measurementIds: view.ids !== null ? view.ids : v.MS.ownRecords().map((r) => r.id),
+    }),
+    fill(r) {
+      view.fills += 1;
+      view.findings = r ? r.findings : "";
+      view.impression = r ? r.impression : "";
+      view.ids = r && Array.isArray(r.measurementIds) ? r.measurementIds.slice() : null;
+    },
+    measurements: (ids, metadata) => {
+      const index = v.MS.sopIndex(metadata);
+      return ids.map((id) => v.record(id)).filter(Boolean).map((r) => v.MS.toRequestMeasurement(r, index.get(r.sopUid)));
+    },
+    refresh() {},
+  };
+  return view;
+}
+const srObjects = (v) => v.sink.calls.flatMap((c) => c.objects).filter((o) => o.kind === "sr");
+
+test("report part: Save report stores one SR (not the dirty measurement); the next one supersedes it and names it", async () => {
+  const v = await viewer();
+  const view = fakeReportView(v);
+  v.SS.register(v.SS.reportPart(view));
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  assert.equal(v.SS.state().dirty.report, false, "an own measurement alone does not make a report");
+  view.findings = "Two nodules.";
+  assert.equal(v.SS.state().dirty.report, true);
+  const res = await v.SS.save({ only: ["report"] });
+  assert.equal(res.stored.length, 1);
+  assert.equal(v.sink.calls.flatMap((c) => c.objects).filter((o) => o.kind === "gsps").length, 0, "no GSPS written");
+  assert.equal(v.SS.state().dirty.measurements, 1);
+  assert.equal(v.SS.state().dirty.report, false);
+  const [first] = srObjects(v);
+  assert.deepEqual(recordsOfObj(first).measurementIds, ["a"]);
+  assert.equal(recordsOfObj(first).by, "Ana");
+  assert.equal(v.SS.part("report").stored().by, "Ana");
+  view.impression = "Stable.";
+  assert.equal(v.SS.state().dirty.report, true);
+  await v.SS.save({ only: ["report"] });
+  const second = srObjects(v)[1];
+  assert.deepEqual(markerOfObj(second).supersedes, [first.sopInstanceUid]);
+  assert.equal(markerOfObj(second).set, "sr");
+  assert.equal(second.dataset["0040A360"].Value[0]["00081115"].Value[0]["00081199"].Value[0]["00081155"].Value[0], first.sopInstanceUid);
+  assert.equal(v.SS.state().dirty.report, false);
+  view.ids = [];
+  assert.equal(v.SS.state().dirty.report, true, "unticking a measurement is a change");
+  v.close();
+});
+
+test("report part: a reopened study fills the fields from the stored report; a draft wins over it", async () => {
+  const v = await viewer();
+  const view = fakeReportView(v);
+  v.SS.register(v.SS.reportPart(view));
+  view.findings = "Müller";
+  view.ids = [];
+  await v.SS.save({ only: ["report"] });
+  const objects = srObjects(v);
+  v.close();
+
+  const w = await viewer({ preload: objects });
+  const view2 = fakeReportView(w);
+  w.SS.register(w.SS.reportPart(view2));
+  await w.studyStore.reloadStudyMetadata(); // the part registered after the first hydrate: the next one fills it
+  await tick(10);
+  assert.equal(view2.findings, "Müller");
+  assert.deepEqual(view2.ids, []);
+  assert.equal(w.SS.state().dirty.report, false);
+  assert.ok(w.SS.part("report").stored().savedAt);
+  w.close();
+
+  const sink = fakeSink({ draft: { v: 1, parts: { report: { findings: "Draft text", impression: "", measurementIds: [], chosen: true, base: null } } } });
+  const x = await viewer({ preload: objects, sink });
+  const view3 = fakeReportView(x);
+  x.SS.register(x.SS.reportPart(view3)); // a part registered late still gets its draft
+  await x.studyStore.reloadStudyMetadata();
+  await tick(10);
+  assert.equal(view3.findings, "Draft text", "the stored report does not replace the draft");
+  assert.equal(x.SS.state().dirty.report, true);
+  x.close();
+});

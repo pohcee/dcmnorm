@@ -331,6 +331,9 @@
         <button type="button" class="btn btn-default btn-sm" role="tab" id="sidebar-tab-findings" data-sidebar-tab="findings"
           aria-selected="false" aria-controls="sidebar-pane-findings" tabindex="-1"
           title="Key images and measurements of this study">Findings <span class="sidebar-tab-count">(0)</span></button>
+        <button type="button" class="btn btn-default btn-sm" role="tab" id="sidebar-tab-report" data-sidebar-tab="report"
+          aria-selected="false" aria-controls="sidebar-pane-report" tabindex="-1"
+          title="A basic report, saved to the study" hidden>Report</button>
       </div>
       <div class="sidebar-pane" id="sidebar-pane-series" role="tabpanel" aria-labelledby="sidebar-tab-series">
         <div class="card-header">
@@ -346,6 +349,21 @@
         <div id="key-images-strip" class="findings-section" hidden></div>
         <!-- Every measurement of the study, by series (src/viewer/findings-panel.js). -->
         <div id="findings-measurements" class="findings-section"></div>
+      </div>
+      <!-- Report (src/viewer/report-tab.js): shown when the session can save an SR and the host has no reporting of its own. -->
+      <div class="sidebar-pane report-tab" id="sidebar-pane-report" role="tabpanel" aria-labelledby="sidebar-tab-report" hidden>
+        <label class="report-tab-heading" for="dv-report-findings">Findings</label>
+        <textarea id="dv-report-findings" class="form-control input-sm" rows="8" spellcheck="true"></textarea>
+        <label class="report-tab-heading" for="dv-report-impression">Impression</label>
+        <textarea id="dv-report-impression" class="form-control input-sm" rows="4" spellcheck="true"></textarea>
+        <div class="report-tab-heading" id="dv-report-measurements-label">Measurements</div>
+        <div id="dv-report-measurements" class="report-tab-measurements" role="group" aria-labelledby="dv-report-measurements-label"></div>
+        <!-- The PDF copy is wired by the report's PDF option; hidden until then. -->
+        <label class="report-tab-check" hidden><input type="checkbox" id="dv-report-pdf"> Also save a PDF</label>
+        <div class="report-tab-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="dv-report-save" aria-disabled="false">Save report</button>
+          <span id="dv-report-state" class="report-tab-state" aria-live="polite"></span>
+        </div>
       </div>
     </section>
 
@@ -628,6 +646,7 @@
   <script src="../src/viewer/key-images.js"></script>
   <script src="../src/viewer/findings-panel.js"></script>
   <script src="../src/viewer/study-save.js"></script>
+  <script src="../src/viewer/report-tab.js"></script>
   <script src="../src/viewer/hanging-protocol.js"></script>
   <script src="../src/viewer/hanging-protocol-client.js"></script>
   <script src="../src/viewer/hanging-dialogs.js"></script>
