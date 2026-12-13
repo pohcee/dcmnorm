@@ -388,7 +388,8 @@
     if (write && canDraft(c)) await writeDraft(c);
     if (ctx !== c) return {};
     const said = broughtText(brought);
-    if (said) setStatus(`Your earlier unsaved work was brought in: ${said}`);
+    const over = kiOverNow();
+    if (said || over) setStatus([said && `Your earlier unsaved work was brought in: ${said}`, over].filter(Boolean).join("; "));
     if (brought.reportKept) setStatus("An earlier unsaved report version was kept in your draft; the newer one is on the page");
     return { brought: said ? brought : null };
   }
@@ -903,6 +904,17 @@
   // Key images as one KOS per save. Dirty: the key images that can be written (those the study has) or the title differ from
   // the user's newest stored KOS (or from what this session stored last, until the study's metadata shows it). An empty set
   // over an earlier own KOS is a change too: a tombstone replaces it. Only the user's own KOS is ever read or superseded.
+  // "201 key images, more than 200: ..." when the list is over the KOS limit, else "".
+  function kiOverText(n) {
+    const KI = keyImagesApi();
+    if (KI && typeof KI.overText === "function") return KI.overText(n);
+    return n > 200 ? `${n} key images, more than 200: remove ${n - 200} to save them (a save is refused until there are at most 200)` : "";
+  }
+  const kiOverNow = () => {
+    const KI = parts.has("keyImages") ? keyImagesApi() : null;
+    return KI ? kiOverText(KI.items().length) : "";
+  };
+
   function keyImagesPart() {
     let stored = null; // what this session stored last: {sop, savedAt, keys: Set, title, empty}
     let loaded = false; // the study's own key images were read (or a draft stands for them): an empty list then means "cleared"
@@ -1005,6 +1017,9 @@
         const KI = keyImagesApi();
         const O = objectsApi();
         const items = KI.items();
+        // Over the limit (a merge kept every item): refused until the list is at most the limit, nothing dropped.
+        const over = kiOverText(items.length);
+        if (over) throw new Error(over);
         const { groups, skipped } = resolve(c.metadata, items);
         const own = c.user ? O.latestOwn(c.metadata, c.user, "kos") : [];
         // This session's last KOS is superseded too, whether or not the study's metadata lists it (a host source without
@@ -1536,7 +1551,8 @@
       if (c.me && entries[c.me] && !c.restoring) {
         const brought = adoptEntry(c, entries[c.me], c.me);
         const said = broughtText(brought);
-        if (said) setStatus(`Your earlier unsaved work was brought in: ${said}`);
+        const over = kiOverNow();
+        if (said || over) setStatus([said && `Your earlier unsaved work was brought in: ${said}`, over].filter(Boolean).join("; "));
         if (snap.key === c.me) snap = draftSnapshot(c);
       }
     }

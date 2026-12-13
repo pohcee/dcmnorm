@@ -107,9 +107,11 @@
       clear() {
         items = [];
       },
-      /** The list as the working set has it (a bad entry is dropped, at most MAX_ITEMS). */
+      /** The list as the working set has it (a bad entry is dropped). Never cut to MAX_ITEMS: a merged or restored list
+       *  over it is kept whole (overText says so, and a save is refused until it is at most MAX_ITEMS); only toggle()
+       *  refuses to add past it. */
       set(list) {
-        items = (Array.isArray(list) ? list : []).filter((r) => r && typeof r.sop === "string" && typeof r.series === "string").slice(0, MAX_ITEMS).map(slimRef);
+        items = (Array.isArray(list) ? list : []).filter((r) => r && typeof r.sop === "string" && typeof r.series === "string").map(slimRef);
       },
     };
   }
@@ -189,8 +191,11 @@
 
   // The notice while the list is another user's held unsaved work.
   const heldText = (name) => `${name}'s unsaved key images: held, not yours`;
+  // The notice while the list is over MAX_ITEMS (a merge of two lists can be): nothing is dropped, a save is refused.
+  const overText = (n) =>
+    n > MAX_ITEMS ? `${n} key images, more than ${MAX_ITEMS}: remove ${n - MAX_ITEMS} to save them (a save is refused until there are at most ${MAX_ITEMS})` : "";
 
-  const api = { MAX_ITEMS, KOS_TITLES, refKey, createItemStore, shortLabel, noteTitle, fromMetadata, heldText };
+  const api = { MAX_ITEMS, KOS_TITLES, refKey, createItemStore, shortLabel, noteTitle, fromMetadata, heldText, overText };
 
   if (typeof window === "undefined" || typeof document === "undefined") return api;
 
@@ -222,6 +227,8 @@
     .kis-hint { color: var(--text-muted, #999); margin-top: 6px; line-height: 1.4; }
     .kis-held { margin-top: 6px; padding: 4px 6px; border: 1px solid #ffb547; border-radius: 3px; color: #ffd28a; line-height: 1.4; }
     .kis-held[hidden] { display: none; }
+    .kis-over { margin-top: 6px; padding: 4px 6px; border: 1px solid #ff7a6b; border-radius: 3px; color: #ffb3aa; line-height: 1.4; }
+    .kis-over[hidden] { display: none; }
     .kis-held button { margin-left: 6px; border: 1px solid #ffb547; background: none; color: #ffd28a; border-radius: 3px; font-size: 11px; padding: 0 6px; }
     .kis-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 6px 0 0; }
     .kis-tile { position: relative; min-width: 0; cursor: pointer; color: #ddd; border-radius: 3px; outline: none; }
@@ -456,12 +463,15 @@
           </span>
         </div>
         <div class="kis-held" role="status" hidden><span class="kis-held-text"></span><button type="button" class="kis-discard-held">Discard held work</button></div>
+        <div class="kis-over" role="status" hidden></div>
         <div class="kis-body"></div>`);
     }
     const $held = $strip.children(".kis-held");
     $held.prop("hidden", !ctx.held);
     if (ctx.held) $held.find(".kis-held-text").text(heldText(ctx.held.name));
     $strip.find(".kis-count").text(String(items.length));
+    const over = overText(items.length);
+    $strip.children(".kis-over").prop("hidden", !over).text(over);
     const held = ctx.held;
     $strip.find(".kis-more-btn").prop("hidden", !items.length || !!held);
     const $note = $strip.find(".kis-note");

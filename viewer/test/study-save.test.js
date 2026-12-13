@@ -3359,3 +3359,39 @@ test("C3: a copy-less part whose draft() works again on return is merged with a 
   assert.deepEqual(kiSops(KI.items()).sort(), [sop.ct2, sop.mr].sort(), "B and the other tab's C, merged");
   v.close();
 });
+
+// ---- More than 200 key images (CodeRabbit 4903411864, owner ruling): never truncated, a save refused until <= 200 ----
+
+// The key image API over the real item store (its set() is where a cap could drop items).
+function realItemKeyImages() {
+  const KI = fakeKeyImages();
+  const s = RealKeyImages.createItemStore();
+  KI.items = () => s.items();
+  KI.setItems = (list) => s.set(list);
+  return KI;
+}
+
+test("4903411864: a merge over 200 key images keeps every one in the list and the draft, and a save is refused until <= 200", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const many = Array.from({ length: 200 }, (_, i) => kiRef(sop.ct1, ser.ct, i + 1));
+  const draft = { v: 2, users: {
+    "": { parts: { keyImages: { items: many, title: null, base: null } }, changedAt: 1 },
+    ana: { parts: { keyImages: { items: [kiRef(sop.ct2, ser.ct)], title: null, base: null } }, changedAt: 2 },
+  } };
+  const KI = realItemKeyImages();
+  const v = await viewer({ sink: fakeSink({ draft }), keyImages: KI });
+  await tick(20);
+  assert.equal(KI.items().length, 201, "nothing dropped");
+  await v.SS.flushDraft();
+  assert.equal(entryOf(v.sink.draft, "ana").parts.keyImages.items.length, 201, "her entry is never a truncated list");
+  assert.ok(v.status.some((t) => /201 key images/.test(t) && /200/.test(t)), "the status line says so");
+  await v.SS.save();
+  assert.equal(kosObjects(v).length, 0, "no KOS while over the limit");
+  assert.match(v.status.at(-1), /201 key images/);
+  KI.setItems(KI.items().slice(1));
+  v.SS.changed();
+  await v.SS.save();
+  assert.equal(kosObjects(v).length, 1, "saved once at most 200");
+  v.close();
+});

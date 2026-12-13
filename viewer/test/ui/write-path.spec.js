@@ -505,6 +505,26 @@ test.describe("write path: report", () => {
     await expect(srThumbs(page)).toHaveCount(1);
   });
 
+  // CodeRabbit 4903411864 (owner ruling): a list over 200 key images keeps every item and the panel says so.
+  test("a key image list over 200 is kept whole and the panel says a save is refused until it has at most 200", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await openFindings(page);
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await page.keyboard.press("k");
+    await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(1);
+    const count = await page.evaluate(() => {
+      const [one] = KeyImages.items();
+      KeyImages.setItems(Array.from({ length: 201 }, (_, i) => ({ ...one, id: `r${i}`, frame: i + 1 })));
+      return KeyImages.items().length;
+    });
+    expect(count).toBe(201);
+    await expect(page.locator("#key-images-strip .kis-over")).toContainText("201 key images, more than 200");
+    await expect(page.locator("#key-images-strip .kis-count")).toHaveText("201");
+    await page.evaluate(() => KeyImages.setItems(KeyImages.items().slice(1)));
+    await expect(page.locator("#key-images-strip .kis-over")).toBeHidden();
+  });
+
   // The name changes elsewhere (another tab: no refusal possible) while drafts can't be written: the previous user's report
   // and key images are held for them, read-only, never saved as the new user's; Discard held work (confirmed) drops them.
   test("a report and key images held for another user are read-only, and Discard held work drops them", async ({ page, consoleErrors }) => {
