@@ -267,3 +267,20 @@ test("idbBackend: a VersionError (another tab upgraded first) reopens versionles
   assert.equal(await backend.count(), 0);
   assert.deepEqual(idb.opens, [undefined, 3, undefined]);
 });
+
+test("the key carries KEY_VERSION (2 since the byte-swapped / fragment-ceiling / start-marker index changes)", async () => {
+  assert.equal(C.KEY_VERSION, 2);
+  const hash = async (version) => {
+    const data = new TextEncoder().encode(JSON.stringify([version, "0.26.0", entry.path, entry.size, entry.lastModified, ""]));
+    return Buffer.from(await globalThis.crypto.subtle.digest("SHA-256", data)).toString("hex");
+  };
+  const key = await C.frameIndexKey(entry, "0.26.0");
+  assert.equal(key, await hash(2));
+  assert.notEqual(key, await hash(1), "a record cached under the old version is a miss");
+});
+
+test("toCachedFrameIndex keeps PixelFacts.byteSwapped", () => {
+  const swapped = index(0);
+  swapped.pixel = { ...swapped.pixel, bitsAllocated: 8, bitsStored: 8, highBit: 7, transferSyntaxUid: "1.2.840.10008.1.2.2", byteSwapped: true };
+  assert.equal(C.toCachedFrameIndex(swapped, "0.26.0").pixel.byteSwapped, true);
+});

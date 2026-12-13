@@ -4,9 +4,9 @@
 //
 // Privacy: the one thing the viewer stores about opened files. A record is {usedAt (last-used time, for eviction), value:
 // a CachedFrameIndex}: byte offsets, the pixel layout and per-frame rescale/window numbers (CACHED_FIELDS, enforced here on
-// every put). Never header bytes, metadata, UIDs, names, dates or paths. Its key is a SHA-256 of [1, wasmVersion, path,
-// size, lastModified, salt], the salt 32 random bytes made once per browser profile and kept beside the records: the path
-// goes into the hash, never into the store, and a key can't be recomputed from a path elsewhere. A file with no usable
+// every put). Never header bytes, metadata, UIDs, names, dates or paths. Its key is a SHA-256 of [KEY_VERSION,
+// wasmVersion, path, size, lastModified, salt], the salt 32 random bytes made once per browser profile and kept beside the
+// records: the path goes into the hash, never into the store, and a key can't be recomputed from a path elsewhere. A file with no usable
 // mtime (an archive entry spooled in memory) has no key and is never cached. No salt (storage refused): no cache.
 //
 //   frameIndexKey(entry: {path, size, lastModified}, wasmVersion, salt?: Uint8Array) -> Promise<string (64 hex) | null>
@@ -32,7 +32,11 @@ export const FRAME_INDEX_META_STORE = "meta";
 // that (a VersionError would turn the cache off for good in that profile). Bounded, so a racing tab can't loop us.
 const MAX_OPEN_ATTEMPTS = 4;
 const DEFAULT_MAX_ENTRIES = 5000;
-const KEY_VERSION = 1;
+// Part of every key. Bump it whenever indexFrames' output changes meaning (a field added or read differently, spans
+// located differently, a file newly refused or newly indexed) without a dcmnorm-wasm version bump, as in dev builds:
+// the old records then miss instead of being trusted. 2: PixelFacts.byteSwapped (big-endian 8-bit OW), the scan's
+// absolute fragment ceiling, and offset-table starts checked for a frame marker.
+export const KEY_VERSION = 2;
 const SALT_BYTES = 32;
 const SALT_KEY = "salt";
 // A hit refreshes its record's recency at most this often (not a write per hit).
@@ -40,7 +44,7 @@ const TOUCH_MS = 60 * 1000;
 
 /** The fields of a CachedFrameIndex: indexFrames' FrameIndex minus `header`, plus `wasmVersion`. Nothing else is stored. */
 export const CACHED_FIELDS = Object.freeze(["version", "wasmVersion", "pixel", "pixelDataOffset", "valueOffset", "valueLength", "complete", "method", "spans", "fragments", "unsupported", "values"]);
-const PIXEL_FIELDS = ["transferSyntaxUid", "rows", "columns", "samplesPerPixel", "bitsAllocated", "bitsStored", "highBit", "pixelRepresentation", "photometricInterpretation", "planarConfiguration", "numberOfFrames", "encapsulated", "hasIccProfile", "hasModalityLutSequence"];
+const PIXEL_FIELDS = ["transferSyntaxUid", "rows", "columns", "samplesPerPixel", "bitsAllocated", "bitsStored", "highBit", "pixelRepresentation", "photometricInterpretation", "planarConfiguration", "numberOfFrames", "encapsulated", "hasIccProfile", "hasModalityLutSequence", "byteSwapped"];
 const VALUES_FIELDS = ["slope", "intercept", "windowCenter", "windowWidth", "invert"];
 
 const pick = (object, fields) => {
