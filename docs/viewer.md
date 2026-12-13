@@ -284,6 +284,10 @@ again under the new name; a name confirmed while a save runs takes effect when t
 supersedes your previous one through the marker: the old file stays in the folder, and the viewer (and any reader that
 honours the marker) stops showing it. Removing every measurement of a series saves an empty "tombstone" object over the
 old one. Only your own objects are superseded, never another user's.
+- A series whose images need different Modality LUTs is saved as one object per group. An old object is superseded only
+  when every new object holding its records was stored: if one fails, the old one stays shown, its records stay unsaved,
+  and the next save supersedes it. An old object whose records now fall into several groups is superseded by a second
+  store after the first one, once all of those groups are stored.
 - A REG you saved shows as the saved registration. Editing the pair again enables Save, and the next save stores a new REG
   that supersedes it. Reset on your own REG hides it for this session only: it comes back the next time the study opens
   (nothing deletes the file).

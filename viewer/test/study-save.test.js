@@ -668,6 +668,55 @@ test("a split series whose second group fails to store: the stored group never s
   v.close();
 });
 
+// An old object whose records are in both groups of a now-split series: superseded only when both groups are stored.
+for (const failSecond of [true, false]) {
+  test(`an old object spanning two presentation groups is superseded ${failSecond ? "not while one of them fails; the next save does" : "once both are stored"}`, async () => {
+    const ser = SER();
+    const sop = SOP();
+    let split = false; // ct2 gets another Modality LUT after the first save: its records move to a group of their own
+    const patch = (md) => {
+      if (split) for (const s of md.series) for (const i of s.instances) if (i.SOPInstanceUID === sop.ct2) i.RescaleIntercept = -1000;
+      return md;
+    };
+    let failB = false;
+    const holdsB = (o) => recordsOfObj(o).measurements.some((m) => m.id === "b");
+    const sink = fakeSink({ fail: (o) => (failB && o.kind === "gsps" && holdsB(o) ? "disk full" : null) });
+    const v = await viewer({ patch, sink });
+    v.add({ id: "a", sop: sop.ct1, series: ser.ct });
+    v.add({ id: "b", sop: sop.ct2, series: ser.ct });
+    await v.SS.save();
+    const [old] = v.sink.calls[0].objects;
+    assert.equal(v.sink.calls[0].objects.length, 1, "one group at first: one object holding a and b");
+
+    split = true;
+    await v.studyStore.reloadStudyMetadata();
+    failB = failSecond;
+    v.store.update("a", { points: [[3, 3], [7, 7]] });
+    v.store.update("b", { points: [[4, 4], [8, 8]] });
+    await v.SS.save();
+    const written = v.sink.calls.slice(1).flatMap((c) => c.objects);
+    assert.equal(written.length, 2, "two groups now");
+    const hidden = globalThis.supersededSopUids(v.entry.metadata);
+    if (failSecond) {
+      assert.ok(!hidden.has(old.sopInstanceUid), "b's group failed: the old object holding b stays current");
+      assert.ok(!written.some((o) => markerOfObj(o).supersedes.includes(old.sopInstanceUid)));
+      assert.equal(v.record("b").gsps, null, "b is unsaved");
+      await v.SS.flushDraft();
+      assert.deepEqual(entryOf(v.sink.draft).parts.measurements.carry, { [ser.ct]: [old.sopInstanceUid] });
+      failB = false;
+      const before = v.sink.calls.length;
+      await v.SS.save();
+      const again = v.sink.calls.slice(before).flatMap((c) => c.objects);
+      assert.ok(again.some((o) => markerOfObj(o).supersedes.includes(old.sopInstanceUid)), "the next save supersedes it");
+      assert.ok(globalThis.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid));
+    } else {
+      assert.ok(hidden.has(old.sopInstanceUid), "both groups stored: superseded");
+    }
+    assert.equal(v.SS.state().dirty.measurements, 0);
+    v.close();
+  });
+}
+
 test("a draft is restored at init: unsaved edits come back, a deleted saved record is not brought back", async () => {
   const ser = SER();
   const sop = SOP();

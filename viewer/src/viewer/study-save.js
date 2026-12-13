@@ -357,13 +357,25 @@
         const p = planNow(c.metadata, c.user);
         const built = objectsApi().planMeasurementGsps({ facts: c.facts, metadata: c.metadata, saveId: c.saveId, plan: p.plan, by: c.by, user: c.user, now: c.now });
         const sigs = new Map(MS.ownRecords().map((r) => [String(r.id), recordSig(r)]));
-        const made = built.objects.map((o) => {
+        const madeOf = (o) => {
           const marker = markerJson(o) || {};
           return { sop: o.sopInstanceUid, series: o.imageSeriesUid, ids: recordIds(o), records: recordsJson(o), empty: !!marker.empty, supersedes: Array.isArray(marker.supersedes) ? marker.supersedes : [] };
-        });
+        };
+        const made = built.objects.map(madeOf);
+        // Old objects a deferred group left current (their records' other groups were not all stored): carried.
+        const keptBySeries = new Map();
+        const later = Array.isArray(built.later) ? built.later : [];
         return {
           objects: built.objects,
           skipped: [...p.unsavable, ...built.skipped],
+          // A series' group whose marker supersedes an old object spanning several groups: built once the others were
+          // stored (gsps.js planMeasurementGsps `later`), and stored in a second call.
+          more: later.length ? (stored) => later.map((fn) => {
+            const { object, kept } = fn(stored);
+            made.push(madeOf(object));
+            if (kept.length) keptBySeries.set(object.imageSeriesUid, kept);
+            return object;
+          }) : undefined,
           onStored(result) {
             const stored = new Set(result.stored);
             const seriesStored = new Set(made.filter((m) => stored.has(m.sop)).map((m) => m.series));
@@ -391,7 +403,7 @@
               const latest = made.filter((m) => m.series === series && stored.has(m.sop) && !m.empty).map((m) => ({ sop: m.sop, set: `gsps:${series}`, records: m.records }));
               mine.set(series, { savedAt: c.now.toISOString(), latest });
               const replaced = new Set(made.filter((m) => m.series === series && stored.has(m.sop)).flatMap((m) => m.supersedes));
-              const current = made.filter((m) => m.series === series && !stored.has(m.sop)).flatMap((m) => m.supersedes).filter((sop) => !replaced.has(sop));
+              const current = [...made.filter((m) => m.series === series && !stored.has(m.sop)).flatMap((m) => m.supersedes), ...(keptBySeries.get(series) || [])].filter((sop) => !replaced.has(sop));
               if (current.length) left.set(series, [...new Set(current)]);
               else left.delete(series);
             }
@@ -1216,7 +1228,7 @@
     const build = { facts: factsOf(metadata), metadata, user: who.key, by: who.name, now, saveId: newSaveId(now) };
     const skipped = selected.filter((p) => !toBuild.includes(p) && dirtyOf(p).unsavable).flatMap(skippedOf);
     const handlers = [];
-    const encoded = [];
+    let encoded = [];
     const failed = [];
     let buildError = null;
     for (const p of toBuild) {
@@ -1231,11 +1243,35 @@
       const enc = encodeAll(b.objects);
       encoded.push(...enc.encoded);
       failed.push(...enc.failed);
-      handlers.push({ name: p.name, onStored: b.onStored, sops: (b.objects || []).map((o) => o.sopInstanceUid) });
+      handlers.push({ name: p.name, onStored: b.onStored, more: b.more, sops: (b.objects || []).map((o) => o.sopInstanceUid) });
     }
 
-    const supersedes = supersedesOf(encoded);
+    let supersedes = supersedesOf(encoded);
     const res = encoded.length ? await storeThrough(c.sink, encoded, supersedes) : { stored: [], failed: [] };
+    // A second call for what a part builds from the first one's result (handler.more: measurement-save's deferred groups).
+    const moreEncoded = [];
+    for (const h of handlers) {
+      if (typeof h.more !== "function") continue;
+      let objs = [];
+      try {
+        objs = h.more(new Set(res.stored)) || [];
+      } catch (error) {
+        buildError = buildError || { kind: h.name, error };
+        continue;
+      }
+      const enc = encodeAll(objs);
+      moreEncoded.push(...enc.encoded);
+      failed.push(...enc.failed);
+      h.sops.push(...objs.map((o) => o.sopInstanceUid));
+    }
+    if (moreEncoded.length && ctx === c) {
+      const moreSupersedes = supersedesOf(moreEncoded);
+      const res2 = await storeThrough(c.sink, moreEncoded, moreSupersedes);
+      res.stored.push(...res2.stored);
+      res.failed.push(...res2.failed);
+      encoded = [...encoded, ...moreEncoded]; // a new list: the sink may hold the first call's
+      supersedes = [...new Set([...supersedes, ...moreSupersedes])];
+    }
     failed.push(...res.failed);
     if (ctx !== c) return { stored: res.stored, failed, skipped }; // closed meanwhile: nothing more to tell
     if (res.stored.length && c.sink.kind === "download") c.downloaded = c.downloadedHere = true;
