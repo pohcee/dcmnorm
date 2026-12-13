@@ -417,6 +417,8 @@ pub mod jpeg_xl_impl {
     }
 }
 
+// The fragment decoder is only used by the streaming transcoder, which the wasm32 build leaves out.
+#[allow(unused_imports)]
 pub use jpeg_xl_impl::{decode_jpeg_xl_fragment_into, decode_jpeg_xl_pixel_data};
 
 #[cfg(all(test, feature = "jpeg-xl-codec"))]

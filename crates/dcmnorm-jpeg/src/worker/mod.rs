@@ -1,5 +1,6 @@
 mod high_precision;
 mod immediate;
+#[cfg(not(target_arch = "wasm32"))]
 mod multithreaded;
 
 use crate::decoder::{choose_color_convert_func, ColorTransform};
