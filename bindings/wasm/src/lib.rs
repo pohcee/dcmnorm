@@ -3,8 +3,9 @@ use std::collections::HashMap;
 mod dataset;
 mod dicomdir;
 mod registration;
-pub use registration::{write_spatial_registration_impl, WrittenRegistration};
 mod texture;
+
+pub use registration::{write_spatial_registration_impl, WrittenRegistration};
 
 use dcmnorm::dicom_io::{
     apply_filter_to_object, build_volume_from_bytes, build_volume_from_objects,

@@ -41,7 +41,8 @@
  *   downloadInstead() -> Promise<{stored, failed}>   the last failed objects again, through a new DVSinks.DownloadSink;
  *     what downloads counts as stored (as with a DownloadSink session: the user keeps the files next to the study).
  *   changeName() -> Promise<{name, key} | null>   the name modal again (the Save menu's Change...); the previous user's records go
- *     read-only, the new user's become editable; null when cancelled or the identity can't be set
+ *     read-only, the new user's become editable; null when cancelled or the identity can't be set. A name confirmed while a
+ *     save runs (one started through the API while the modal was open) takes effect when that save is done.
  *   register(part) | part(name) | changed() (a part's own change: rewrite the draft, redraw the badge) | flushDraft() | close()
  *   reportPart(view) -> the "report" part over the Report tab (src/viewer/report-tab.js registers it): one Comprehensive SR
  *     (DVObjects.buildReportSr) per save, superseding the user's previous report SR (marker set "sr") and naming it as the
@@ -1130,6 +1131,17 @@
     return false;
   }
 
+  // Every save path ends through settle(c): it clears `saving` and wakes whenIdle() callers (a name change confirmed while
+  // a save ran waits there, so records are never released under a save that is storing them).
+  function settle(c) {
+    c.saving = false;
+    for (const wake of c.idleWaiters.splice(0)) wake();
+  }
+
+  async function whenIdle(c) {
+    while (c.saving && ctx === c) await new Promise((wake) => c.idleWaiters.push(wake));
+  }
+
   function save(opts = {}) {
     const c = ctx;
     if (!c) return Promise.resolve(emptyResult());
@@ -1158,8 +1170,8 @@
         return emptyResult();
       })
       .finally(() => {
-        c.saving = false;
         c.running = null;
+        settle(c);
         if (ctx === c) notify();
       });
     return c.running;
@@ -1211,7 +1223,7 @@
       setStatus(`Not saved: ${msg(error)}`);
       return emptyResult();
     } finally {
-      c.saving = false;
+      settle(c);
       if (ctx === c) notify();
     }
   }
@@ -1268,7 +1280,7 @@
       setStatus(`Not saved: ${msg(error)}`);
       return false;
     } finally {
-      c.saving = false;
+      settle(c);
       if (ctx === c) notify();
     }
   }
@@ -1358,6 +1370,8 @@
       return null;
     }
     if (ctx !== c) return null;
+    await whenIdle(c); // a save started while the modal was open (the host API) stores the old user's records first
+    if (ctx !== c) return null;
     becomeUser(c, who.key);
     scheduleDraft();
     notify();
@@ -1397,6 +1411,7 @@
       button.setAttribute("aria-disabled", st.saving ? "true" : "false");
       button.classList.toggle("disabled", st.saving);
       for (const item of [nameItem, downloadItem]) if (item) item.classList.toggle("disabled", st.saving);
+      if (downloadItem) downloadItem.setAttribute("aria-disabled", st.saving ? "true" : "false");
       const image = get("btn-save-image-dicom");
       if (image) {
         image.setAttribute("aria-disabled", st.saving ? "true" : "false");
@@ -1474,6 +1489,7 @@
       running: null,
       follow: null,
       saving: false,
+      idleWaiters: [],
       objectsReady: null,
       lastError: null,
       lastFailed: null,
@@ -1551,6 +1567,7 @@
     }
     if (c.ui) c.ui.off();
     ctx = null;
+    for (const wake of c.idleWaiters.splice(0)) wake(); // a name change waiting on a save gives up
     parts.clear();
   }
 

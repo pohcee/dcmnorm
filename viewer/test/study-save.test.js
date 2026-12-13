@@ -960,6 +960,53 @@ test("a record saved this session, then edited, is still its saver's after a nam
   v.close();
 });
 
+test("a name change confirmed while an API-started save runs waits for that save before releasing records", async () => {
+  const ser = SER();
+  const sop = SOP();
+  const identity = { n: "Bob", current() { return { name: this.n }; }, set(n) { this.n = n; } };
+  let confirm;
+  const asked = new Promise((r) => (confirm = r));
+  const identityApi = {
+    ensure: async (idn) => {
+      if (idn.current() == null) {
+        await asked; // the rename modal stays open until the test confirms it
+        idn.set("Ana");
+      }
+      const who = identity.current();
+      return { name: who.name, key: who.name.toLowerCase() };
+    },
+  };
+  const v = await viewer({ identity, identityApi });
+  v.add({ id: "e", sop: sop.ct1, series: ser.ct });
+  await v.SS.save(); // Bob is known and owns "e"
+  v.add({ id: "f", sop: sop.ct2, series: ser.ct });
+  const renaming = v.SS.changeName(); // the modal opens before the save
+  await tick(10);
+  let open;
+  v.sink.gate = new Promise((r) => (open = r));
+  const saving = v.SS.save(); // started by the host API, not the button
+  await tick(20);
+  assert.equal(v.SS.state().saving, true);
+  confirm(); // Ana is confirmed while Bob's save is still in the sink
+  await tick(20);
+  assert.ok(!v.record("e").readOnly, "Bob's records are not released mid-save");
+  assert.ok(!v.record("f").readOnly);
+  open();
+  await saving;
+  const who = await renaming;
+  assert.equal(who.name, "Ana");
+  const objs = v.sink.calls.at(-1).objects;
+  assert.deepEqual(objs.map((o) => markerOfObj(o).user), ["bob"], "the running save stays Bob's");
+  assert.deepEqual(recordsOfObj(objs[0]).measurements.map((m) => m.id).sort(), ["e", "f"]);
+  assert.equal(v.record("f").readOnly, true, "released to Ana after the save");
+  assert.equal(v.record("f").owner, "bob");
+  assert.equal(v.SS.state().dirty.measurements, 0);
+  const calls = v.sink.calls.length;
+  await v.SS.save();
+  assert.equal(v.sink.calls.length, calls, "nothing re-saved as Ana");
+  v.close();
+});
+
 // ---- the keyImages part ---------------------------------------------------------------------------------------------
 
 const RealKeyImages = require("../src/viewer/key-images.js");
@@ -1224,6 +1271,33 @@ test("the Downloaded note goes when the downloaded files turn up in the study", 
   v.close();
 });
 
+test("while a save runs the Save menu's items are aria-disabled, Download instead included", async () => {
+  const els = {};
+  const element = () => {
+    const attrs = {};
+    return Object.assign(new EventTarget(), {
+      hidden: false, textContent: "", attrs, classList: { toggle() {} }, setAttribute: (k, val) => (attrs[k] = String(val)),
+      contains: () => false,
+    });
+  };
+  for (const id of ["dv-save-group", "dv-btn-save", "dv-save-badge", "dv-save-name", "dv-save-download", "dv-save-note"]) els[id] = element();
+  const doc = Object.assign(new EventTarget(), { getElementById: (id) => els[id] || null });
+  const v = await viewer({ doc });
+  await tick(20);
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  let open;
+  v.sink.gate = new Promise((r) => (open = r));
+  const run = v.SS.save();
+  await tick(20);
+  assert.equal(els["dv-btn-save"].attrs["aria-disabled"], "true");
+  assert.equal(els["dv-save-download"].attrs["aria-disabled"], "true");
+  open();
+  await run;
+  await tick(20);
+  assert.equal(els["dv-save-download"].attrs["aria-disabled"], "false");
+  v.close();
+});
+
 // ---- the report part (reportPart over a fake Report tab) -------------------------------------------------------------
 
 // The Report tab's fields: text and the ticked measurement ids (`ids` null: the default, every own measurement).
@@ -1331,7 +1405,10 @@ test("report part: Also save a PDF stores the SR and its PDF in one store; the n
   assert.deepEqual(sink.calls[3].objects.map((o) => o.kind), ["pdf"]);
   const pdf4 = sink.calls[3].objects[0];
   assert.equal(recordsOfObj(pdf4).sr, sr3.sopInstanceUid);
-  assert.ok(markerOfObj(pdf4).supersedes.every((sop) => sop === pdf2.sopInstanceUid), "nothing but the already hidden PDF");
+  // pdf2 is already hidden by sr3's marker, so the PDF of the stored report supersedes nothing (exactly: an every() here
+  // would pass on any list of pdf2s, and on an empty one).
+  assert.deepEqual(markerOfObj(pdf4).supersedes, [], "nothing: the old PDF was hidden by the report saved without one");
+  assert.deepEqual(sink.calls[3].opts.supersedes, []);
   assert.equal(v.SS.state().dirty.report, false);
   v.close();
 

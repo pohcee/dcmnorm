@@ -240,5 +240,14 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("copyFrom"), "{error}");
+        // A few bytes read as an empty dataset: refused for having no study, not used as a blank source.
+        let error = write_spatial_registration_impl(
+            &spec().to_string(),
+            Some(b"abc"),
+            "20261212",
+            "101500",
+        )
+        .unwrap_err();
+        assert!(error.contains("StudyInstanceUID"), "{error}");
     }
 }

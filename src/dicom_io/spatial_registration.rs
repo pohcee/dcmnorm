@@ -1160,6 +1160,13 @@ pub fn build_spatial_registration_in(
 
     // Patient, General Study, Patient Study: copied, then explicit overrides.
     if let Some(source) = copy_from {
+        // A source with no study (e.g. a few junk bytes read as an empty dataset) would copy
+        // nothing and skip the study check below.
+        if text_of(source, tags::STUDY_INSTANCE_UID).is_none() {
+            return Err(invalid(
+                "copyPatientStudyFrom has no StudyInstanceUID: it must be an instance of the fixed study".into(),
+            ));
+        }
         for &(tag, vr) in COPIED_ATTRIBUTES {
             if let Some(value) = text_of(source, tag) {
                 put_str(&mut object, tag, vr, &value);

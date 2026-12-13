@@ -341,6 +341,41 @@ test.describe("write path: save image as DICOM", () => {
     expect(await thumbs(page).count()).toBeGreaterThan(1);
   });
 
+  test("a save session that starts after the toolbar painted shows the button then", async ({ page, consoleErrors }) => {
+    // DVStudySave.init is held back until the test releases it, so the viewport paints its toolbar with no session.
+    await page.addInitScript(() => {
+      let real = null;
+      let held = null;
+      window.__activateSave = () => (held ? real.init(held) : false);
+      Object.defineProperty(window, "DVStudySave", {
+        configurable: true,
+        get: () => real,
+        set: (value) => {
+          real = value;
+          const init = value.init;
+          value.init = (args) => {
+            held = args;
+            window.__activateSave = () => init(held);
+            return true;
+          };
+        },
+      });
+    });
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await expect(page.locator("#btn-save-image")).toBeVisible();
+    expect(await page.evaluate(() => DVStudySave.isActive())).toBe(false);
+    await expect(dicomButton(page)).toBeHidden();
+    // The toolbar does not paint again: the session's own refresh has to show the button.
+    await page.evaluate(() => {
+      for (const c of viewportGrid.controllers) c._showSaveImageDicom = () => {}; // eslint-disable-line no-undef
+    });
+    expect(await page.evaluate(() => window.__activateSave())).toBe(true);
+    await expect(dicomButton(page)).toBeVisible();
+    await expect(dicomButton(page)).toHaveAttribute("aria-disabled", "false");
+  });
+
   test("the buttons are aria-disabled while it saves, and a second click does nothing", async ({ page, consoleErrors }) => {
     await open(page, consoleErrors);
     await startOnOpfs(page, FOLDER);

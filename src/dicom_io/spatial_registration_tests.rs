@@ -746,3 +746,23 @@ fn build_matches_build_in() {
         strip(read_spatial_registration(&injected).unwrap())
     );
 }
+
+#[test]
+fn a_copy_from_source_without_a_study_is_refused() {
+    // A few junk bytes read back as an empty dataset (the reader falls back to a meta-less
+    // parse). Copying from it would leave the REG with blank patient and study attributes and
+    // skip the study-mismatch guard, so a copy source must name its study.
+    let empty = read_dicom_bytes(b"abc").expect("short bytes read as an empty dataset");
+    let error = build_spatial_registration_in(
+        &spec_with_uids(),
+        Some(&empty),
+        &fixed_env("20261212", "101500"),
+    )
+    .unwrap_err();
+    match error {
+        SpatialRegistrationError::InvalidSpec(message) => {
+            assert!(message.contains("StudyInstanceUID"), "{message}")
+        }
+        other => panic!("expected InvalidSpec, got {other:?}"),
+    }
+}
