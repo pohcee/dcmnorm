@@ -99,11 +99,12 @@
 
   // A Bootstrap modal still fading out from an earlier hide (a .fade modal: its hidden.bs.modal comes ~300 ms later):
   // resolves once it is hidden, so that late event is never taken for a dismissal of the next prompt (nor hides it).
+  // Bootstrap hides the element first and then fades the backdrop: a backdrop still there is a hide still going on.
   function whenHidden(modal) {
     var $ = root && root.jQuery;
     if (!$ || !$.fn || typeof $.fn.modal !== "function") return Promise.resolve();
     var data = $(modal).data("bs.modal");
-    if (!data || data.isShown || !$(modal).is(":visible")) return Promise.resolve();
+    if (!data || data.isShown || (!$(modal).is(":visible") && !data.$backdrop)) return Promise.resolve();
     return new Promise(function (resolve) {
       var timer = null;
       function go() {

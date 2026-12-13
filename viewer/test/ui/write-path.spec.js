@@ -162,6 +162,31 @@ test.describe("write path: Save", () => {
     await expect(page.locator("#dv-identity-modal")).toBeHidden();
   });
 
+  // CodeRabbit e7d00f63: Bootstrap hides a fading modal before its backdrop fades and hidden.bs.modal fires.
+  test("the name prompt asked again after the modal hid but while its backdrop fades stays open", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors, { name: null });
+    const asked = await page.evaluate(async () => {
+      const modal = document.getElementById("dv-identity-modal");
+      modal.classList.add("fade");
+      const none = { current: () => null, set() {} };
+      const first = DVIdentity.ensure(none).catch((e) => e.name);
+      await new Promise((r) => setTimeout(r, 400)); // shown
+      document.getElementById("dv-identity-cancel").click();
+      const firstResult = await first;
+      // The modal element is hidden first; the backdrop is still there, and hidden.bs.modal still to come.
+      for (let i = 0; i < 200 && $(modal).is(":visible"); i += 1) await new Promise((r) => setTimeout(r, 5));
+      const inBackdropPhase = !$(modal).is(":visible") && !!$(modal).data("bs.modal").$backdrop;
+      window.__second = DVIdentity.ensure(none).then((who) => who.name, (e) => e.name);
+      const early = await Promise.race([window.__second, new Promise((r) => setTimeout(() => r("pending"), 800))]);
+      return { firstResult, inBackdropPhase, early };
+    });
+    expect(asked).toEqual({ firstResult: "AbortError", inBackdropPhase: true, early: "pending" });
+    await expect(page.locator("#dv-identity-modal")).toBeVisible();
+    await page.locator("#dv-identity-name").fill("Bo");
+    await page.locator("#dv-identity-save").click();
+    expect(await page.evaluate(() => window.__second)).toBe("Bo");
+  });
+
   test("Esc on the name prompt cancels the save", async ({ page, consoleErrors }) => {
     await open(page, consoleErrors, { name: null });
     await startOnOpfs(page, FOLDER);
