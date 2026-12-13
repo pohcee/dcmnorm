@@ -97,12 +97,37 @@
     return function () { modal.removeEventListener("keydown", key); };
   }
 
+  // A Bootstrap modal still fading out from an earlier hide (a .fade modal: its hidden.bs.modal comes ~300 ms later):
+  // resolves once it is hidden, so that late event is never taken for a dismissal of the next prompt (nor hides it).
+  function whenHidden(modal) {
+    var $ = root && root.jQuery;
+    if (!$ || !$.fn || typeof $.fn.modal !== "function") return Promise.resolve();
+    var data = $(modal).data("bs.modal");
+    if (!data || data.isShown || !$(modal).is(":visible")) return Promise.resolve();
+    return new Promise(function (resolve) {
+      var timer = null;
+      function go() {
+        $(modal).off("hidden.bs.modal", go);
+        if (timer !== null) root.clearTimeout(timer);
+        resolve();
+      }
+      $(modal).on("hidden.bs.modal", go);
+      timer = root.setTimeout(go, 1000); // a transition that never ends
+    });
+  }
+
   function ask(doc, prefill) {
     var modal = doc && doc.getElementById("dv-identity-modal");
     var input = doc && doc.getElementById("dv-identity-name");
     var save = doc && doc.getElementById("dv-identity-save");
     var cancel = doc && doc.getElementById("dv-identity-cancel");
     if (!modal || !input || !save || !cancel) return Promise.reject(new Error("the page has no #dv-identity-modal"));
+    return whenHidden(modal).then(function () {
+      return prompt(modal, input, save, cancel, prefill);
+    });
+  }
+
+  function prompt(modal, input, save, cancel, prefill) {
     return new Promise(function (resolve, reject) {
       var stopWatching = null;
       function done() {

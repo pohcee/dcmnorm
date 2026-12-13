@@ -140,6 +140,28 @@ test.describe("write path: Save", () => {
     expect(await page.evaluate(() => localStorage.getItem("dv-identity-name"))).toBe("Bo");
   });
 
+  test("the name prompt asked again while the last one is still fading out stays open", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors, { name: null });
+    const asked = await page.evaluate(async () => {
+      // A host page's modal may fade (Bootstrap's .fade): its hidden.bs.modal comes ~300 ms after the hide.
+      document.getElementById("dv-identity-modal").classList.add("fade");
+      const none = { current: () => null, set() {} };
+      const first = DVIdentity.ensure(none).catch((e) => e.name);
+      await new Promise((r) => setTimeout(r, 400)); // shown
+      document.getElementById("dv-identity-cancel").click(); // its hide fades for ~300 ms
+      const firstResult = await first;
+      window.__second = DVIdentity.ensure(none).then((who) => who.name, (e) => e.name);
+      const early = await Promise.race([window.__second, new Promise((r) => setTimeout(() => r("pending"), 800))]);
+      return { firstResult, early };
+    });
+    expect(asked).toEqual({ firstResult: "AbortError", early: "pending" });
+    await expect(page.locator("#dv-identity-modal")).toBeVisible();
+    await page.locator("#dv-identity-name").fill("Bo");
+    await page.locator("#dv-identity-save").click();
+    expect(await page.evaluate(() => window.__second)).toBe("Bo");
+    await expect(page.locator("#dv-identity-modal")).toBeHidden();
+  });
+
   test("Esc on the name prompt cancels the save", async ({ page, consoleErrors }) => {
     await open(page, consoleErrors, { name: null });
     await startOnOpfs(page, FOLDER);
