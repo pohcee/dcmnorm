@@ -38,15 +38,22 @@ A directory argument benches the largest file in it (archives skipped) and names
 the directory (`3DHISTECH-2`); a file argument is named by its basename (`tomo_htj2k.dcm`). Each
 dataset's result records `{dataset, file, bytes}` beside its stages.
 
-Single-frame decode in Node (`indexFrames`, then `FrameDecoder.decodeInto` on frames 1-5 after a
-warm-up), one JSON line per file; `--dump` writes each file's frame-0 codestream instead:
+Single-frame decode in Node (`indexFrames`, then `FrameDecoder.decodeInto` on frames 1-5, or 1-n
+with `--frames n`, after a warm-up), one JSON line per file with `outSha256`, the hash of the
+decoded frames (to compare two bundles byte for byte); `--dump` writes each file's frame-0
+codestream instead:
 
 ```sh
 node bench/frame-node.mjs app/vendor/dcmnorm-wasm $BENCH_DATA/tomo/tomo_*.dcm
+node bench/frame-node.mjs --frames 100 ../bindings/wasm/pkg-simd $BENCH_DATA/slides/CMU-1-JP2K-RCT-v2/<largest>.dcm
 node bench/frame-node.mjs --dump out/ app/vendor/dcmnorm-wasm $BENCH_DATA/tomo/tomo_jls.dcm
 ```
 
 `results/2026-12-12-phase3-codec.json` records the wasm optimisation-level comparison made with it.
+
+simd128 bundle (`bindings/wasm/build.sh --simd`, spec section 7.6): not shipped: HTJ2K 78.7 -> 56.0 ms
+(-28.9%), JPEG-LS 122.9 -> 120.8 ms (-1.7%, the rule needs -20% on both), outputs byte-identical, gzipped
+.wasm +0.5% (claude-dev, `results/2026-12-13-phase3-simd.json`).
 
 `--smoke` uses only `test/files/wsi.dcm` and `test/files/ct.dcm`, skips cache eviction, OPFS and the
 warm pipelines, and exits non-zero unless every stage returns finite numbers and each dataset has

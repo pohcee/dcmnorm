@@ -257,3 +257,20 @@ test("planVolume / packStoredLayers / finishVolume equal exportVolumeTexture and
   assert.throws(() => wasm.planVolume([]), /no files given to build a volume/);
   assert.throws(() => wasm.packStoredLayers(samples, layers, { contentKind: "cube" }), /contentKind/);
 });
+
+test("DV_WASM_DIR points the wasm tests at another bundle", async () => {
+  const F = await fixtures();
+  const path = require("node:path");
+  const saved = process.env.DV_WASM_DIR;
+  try {
+    process.env.DV_WASM_DIR = "/abs/pkg-simd";
+    assert.equal(await F.vendoredWasmDir(), "/abs/pkg-simd");
+    process.env.DV_WASM_DIR = "bindings/wasm/pkg-simd"; // not under viewer/: taken from the repo root
+    assert.equal(await F.vendoredWasmDir(), path.resolve(__dirname, "../../bindings/wasm/pkg-simd"));
+    delete process.env.DV_WASM_DIR;
+    assert.equal(await F.vendoredWasmDir(), path.resolve(__dirname, "../app/vendor/dcmnorm-wasm"));
+  } finally {
+    if (saved === undefined) delete process.env.DV_WASM_DIR;
+    else process.env.DV_WASM_DIR = saved;
+  }
+});

@@ -165,6 +165,13 @@ opt-level = 3
 [profile.wasm-release.package.dcmnorm]
 opt-level = 3
 
+# bindings/wasm/build.sh --simd: the whole wasm at opt-level 3, built with
+# RUSTFLAGS="-C target-feature=+simd128" (the spec's section 7.6 experiment, recorded in
+# viewer/bench/results/2026-12-13-phase3-simd.json).
+[profile.wasm-release-simd]
+inherits = "wasm-release"
+opt-level = 3
+
 [dev-dependencies]
 openjph-core = "0.1.0"
 

@@ -1,23 +1,25 @@
 // Times the wasm frame path in Node: indexFrames, then FrameDecoder.decodeInto on single frames.
 //
-//   node bench/frame-node.mjs <wasm dir> <file.dcm>...
+//   node bench/frame-node.mjs [--frames <n>] <wasm dir> <file.dcm>...
 //   node bench/frame-node.mjs --dump <out dir> <wasm dir> <file.dcm>...
 //
 // <wasm dir> holds wasm-bindgen --target web output (dcmnorm_wasm.js, dcmnorm_wasm_bg.wasm), e.g.
 // app/vendor/dcmnorm-wasm or bindings/wasm/pkg. Prints one JSON line per file:
-//   {file, ts, indexMs, decodeMs: {mean, p50, p95}, wasmBytes, wasmGzipBytes}
-// decodeMs covers decodeInto alone (frames 1..5 after a warm-up on frame 0); reading the span is not
-// timed. --dump writes each file's frame-0 codestream (fragment item headers removed) to
-// <out dir>/<basename>.f0.bin and times nothing.
+//   {file, ts, indexMs, frames, decodeMs: {mean, p50, p95}, outSha256, wasmBytes, wasmGzipBytes}
+// decodeMs covers decodeInto alone (frames 1..n, default 5, wrapping, after a warm-up on frame 0);
+// reading the span is not timed. outSha256 hashes the timed frames' decoded bytes in order (untimed),
+// so two bundles' outputs can be compared byte for byte. --dump writes each file's frame-0
+// codestream (fragment item headers removed) to <out dir>/<basename>.f0.bin and times nothing.
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
+import crypto from "node:crypto";
 import { pathToFileURL } from "node:url";
 
-const RUNS = 5;
+let RUNS = 5;
 
 function usage() {
-  console.error("usage: node bench/frame-node.mjs [--dump <out dir>] <wasm dir> <file.dcm>...");
+  console.error("usage: node bench/frame-node.mjs [--frames <n> | --dump <out dir>] <wasm dir> <file.dcm>...");
   process.exit(2);
 }
 
@@ -78,6 +80,10 @@ async function main() {
   if (args[0] === "--dump") {
     dumpDir = args[1];
     args.splice(0, 2);
+  } else if (args[0] === "--frames") {
+    RUNS = Number(args[1]);
+    if (!Number.isInteger(RUNS) || RUNS < 1) usage();
+    args.splice(0, 2);
   }
   if (args.length < 2) usage();
   const [wasmDir, ...files] = args;
@@ -109,11 +115,13 @@ async function main() {
         const out = new Uint8Array(decoder.frameBytes);
         decoder.decodeInto(readSpan(source, index, 0), out); // warm-up
         const times = [];
+        const hash = crypto.createHash("sha256");
         for (let i = 0; i < RUNS; i++) {
           const span = readSpan(source, index, (1 + i) % frames);
           const t = performance.now();
           decoder.decodeInto(span, out);
           times.push(performance.now() - t);
+          hash.update(out);
         }
         const sorted = [...times].sort((a, b) => a - b);
         const mean = times.reduce((a, b) => a + b, 0) / times.length;
@@ -122,7 +130,9 @@ async function main() {
             file,
             ts: pixel.transferSyntaxUid,
             indexMs: round(indexMs),
+            frames: RUNS,
             decodeMs: { mean: round(mean), p50: round(quantile(sorted, 0.5)), p95: round(quantile(sorted, 0.95)) },
+            outSha256: hash.digest("hex"),
             wasmBytes: wasmBytes.length,
             wasmGzipBytes,
           }),

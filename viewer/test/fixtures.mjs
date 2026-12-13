@@ -358,10 +358,22 @@ export function memEnv(wasm) {
 /**
  * The vendored dcmnorm-wasm directory (absolute): the one the decode worker loads, from its DCMNORM_WASM_MODULE, so a
  * bump names the version in decode-worker.js only.
+ *
+ * DV_WASM_DIR overrides it with another wasm-bindgen --target web directory, e.g.
+ * `DV_WASM_DIR=bindings/wasm/pkg-simd node --test test/wasm-frames.test.js`. A relative path is taken from the
+ * current directory when it exists there, else from the repo root.
  */
 export async function vendoredWasmDir() {
   const path = await import("node:path");
   const { fileURLToPath } = await import("node:url");
+  const override = process.env.DV_WASM_DIR;
+  if (override) {
+    const { existsSync } = await import("node:fs");
+    if (path.isAbsolute(override)) return override;
+    const fromCwd = path.resolve(override);
+    if (existsSync(fromCwd)) return fromCwd;
+    return path.resolve(fileURLToPath(new URL("../../", import.meta.url)), override);
+  }
   const workerUrl = new URL("../src/core/decode/decode-worker.js", import.meta.url);
   const { DCMNORM_WASM_MODULE } = await import(workerUrl.href);
   return path.dirname(fileURLToPath(new URL(DCMNORM_WASM_MODULE, workerUrl)));
