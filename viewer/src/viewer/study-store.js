@@ -1295,7 +1295,7 @@ async function losslessTextureCached(cacheKey) {
   return false;
 }
 
-const GPU_TEXTURE_BYTES_PER_SAMPLE = Object.freeze({ uint16: 2, int16: 2, rgb8: 3 });
+const GPU_TEXTURE_BYTES_PER_SAMPLE = Object.freeze({ uint16: 2, int16: 2, rgb8: 3, rgba8: 4 });
 
 // A slab stack's failures that are for good: the stack goes per frame / per image instead.
 const SLAB_STACK_PERMANENT_CODES = new Set(["GPU_VOLUME_TOO_LARGE", "STACK_SLAB_INVALID", "STACK_SLAB_INCOMPATIBLE", "COLOR_PASSTHROUGH_ELIGIBLE", "FRAME_STACK_MIXED"]);

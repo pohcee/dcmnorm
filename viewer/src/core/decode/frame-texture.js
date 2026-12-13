@@ -1,0 +1,188 @@
+// TextureMeta for raw frames (FrameDecoder's or the browser's JPEG decode), in the shape dcmnorm's texture export gives
+// (texture_export.rs pack_frame_texture / pack_dicom_frame_stack_texture), so the renderer takes either. Samples stay
+// stored values: the frame's own slope/intercept travel as rescaleSlope/rescaleIntercept, VOI and invert as the default
+// window, and the shaders apply them. Uncompressed, lossless, no geometry (as the export's image2d/framestack).
+//
+// `values` is a frame index's FrameValues ({slope, intercept, windowCenter, windowWidth: Float64Array, invert}, NaN =
+// absent), indexed by frame, or one frame's values as plain numbers; null for colour.
+
+const finite = (n) => typeof n === "number" && Number.isFinite(n);
+
+// One frame's slope/intercept/VOI/invert out of FrameValues (arrays) or a frame's own values (numbers).
+function frameValues(values, frameIndex) {
+  if (!values) return { slope: 1, intercept: 0, windowCenter: NaN, windowWidth: NaN, invert: false };
+  const at = (v) => (v != null && typeof v === "object" && "length" in v ? v[frameIndex] : v);
+  const slope = at(values.slope);
+  const intercept = at(values.intercept);
+  return {
+    slope: finite(slope) ? slope : 1,
+    intercept: finite(intercept) ? intercept : 0,
+    windowCenter: at(values.windowCenter),
+    windowWidth: at(values.windowWidth),
+    invert: !!values.invert,
+  };
+}
+
+const askedWindow = (window) => (window && finite(window.windowCenter) && finite(window.windowWidth) ? [window.windowCenter, window.windowWidth] : null);
+const voiWindow = (v) => (finite(v.windowCenter) && finite(v.windowWidth) ? [v.windowCenter, v.windowWidth] : null);
+
+// Min/max of one frame's stored samples.
+function storedRange(result) {
+  const bytes = result.dataBytes;
+  const n = bytes.byteLength >> 1;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const signed = result.sampleFormat === "int16";
+  let min = Infinity;
+  let max = -Infinity;
+  for (let i = 0; i < n; i += 1) {
+    const s = signed ? view.getInt16(2 * i, true) : view.getUint16(2 * i, true);
+    if (s < min) min = s;
+    if (s > max) max = s;
+  }
+  return { min, max };
+}
+
+// The modality-value span of stored [min, max] under one slope/intercept, as the export sees it: each value is
+// `stored * slope + intercept` rounded to f32 (decode_frame_grayscale_values' values `as f32`); f32 rounding is
+// monotonic, so the span's ends are the rounded ends.
+function modalitySpan({ min, max }, slope, intercept) {
+  if (!(min <= max)) return { min: Infinity, max: -Infinity };
+  const a = Math.fround(min * slope + intercept);
+  const b = Math.fround(max * slope + intercept);
+  return { min: Math.min(a, b), max: Math.max(a, b) };
+}
+
+// texture_export.rs window_from_stats.
+function windowFromStats({ min, max }) {
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return [0, 1];
+  return [(min + max) / 2, Math.max(max - min, 1)];
+}
+
+const isColour = (sampleFormat) => sampleFormat === "rgba8" || sampleFormat === "rgb8";
+
+function baseMeta(contentKind, { sampleFormat, width, height, depth, bytes }) {
+  return {
+    contentKind,
+    sampleFormat,
+    compression: "none",
+    lossless: true,
+    width,
+    height,
+    depth,
+    rescaleSlope: 1,
+    rescaleIntercept: 0,
+    rowSpacingMm: 1,
+    colSpacingMm: 1,
+    sliceSpacingMm: 0,
+    origin: [0, 0, 0],
+    rowDir: [1, 0, 0],
+    colDir: [0, 1, 0],
+    normalDir: [0, 0, 1],
+    invert: false,
+    layerWindowCenters: [],
+    layerWindowWidths: [],
+    layerInvert: [],
+    nativeWidth: width,
+    nativeHeight: height,
+    nativeDepth: depth,
+    downsampled: false,
+    payloadBytesRaw: bytes,
+    payloadBytesStored: bytes,
+  };
+}
+
+// Key order as the export's (defaultWindow* after normalDir), so a meta prints like the export's.
+function withWindow(meta, window) {
+  const out = {};
+  for (const [key, value] of Object.entries(meta)) {
+    if (key === "invert" && window) {
+      out.defaultWindowCenter = window[0];
+      out.defaultWindowWidth = window[1];
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
+/**
+ * TextureMeta (contentKind "image2d") for one raw frame result {width, height, sampleFormat, dataBytes}. Grey: the
+ * frame's slope/intercept; window: `window` if asked, else the frame's VOI, else window_from_stats over the frame's
+ * modality values (so the meta always carries one, as the export's does). Colour: no window, no rescale.
+ */
+export function image2dMeta(result, { values, frameIndex = 0, window } = {}) {
+  const meta = baseMeta("image2d", { sampleFormat: result.sampleFormat, width: result.width, height: result.height, depth: 1, bytes: result.dataBytes.byteLength });
+  if (isColour(result.sampleFormat)) return meta;
+  const v = frameValues(values, frameIndex);
+  meta.rescaleSlope = v.slope;
+  meta.rescaleIntercept = v.intercept;
+  meta.invert = v.invert;
+  const chosen = askedWindow(window) || voiWindow(v) || windowFromStats(modalitySpan(storedRange(result), v.slope, v.intercept));
+  return withWindow(meta, chosen);
+}
+
+// `values` for layer i: an array of per-layer values (layers of several instances), or one FrameValues for all.
+const layerValues = (values, i) => (Array.isArray(values) ? values[i] : values);
+
+/** {slope, intercept} every layer shares, or null when the layers' rescale differs (those go to stackPack). */
+export function sharedRescale(values, frameIndices) {
+  let shared = null;
+  for (let i = 0; i < frameIndices.length; i += 1) {
+    const v = frameValues(layerValues(values, i), frameIndices[i]);
+    if (!shared) shared = { slope: v.slope, intercept: v.intercept };
+    else if (shared.slope !== v.slope || shared.intercept !== v.intercept) return null;
+  }
+  return shared || { slope: 1, intercept: 0 };
+}
+
+/** The layers' samples in order, one buffer. */
+export function assembleStack(results) {
+  const total = results.reduce((n, r) => n + r.dataBytes.byteLength, 0);
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const r of results) {
+    out.set(r.dataBytes, at);
+    at += r.dataBytes.byteLength;
+  }
+  return out;
+}
+
+/**
+ * TextureMeta (contentKind "framestack") for same-sized layers (assembleStack's buffer), as
+ * pack_dicom_frame_stack_texture gives it: the stack's window is `window`, else the first layer's VOI, else the span
+ * of every layer; each layer's own window is its VOI, else the span of every layer of its instance (one stable window
+ * for an untagged cine loop). Layers must share one rescale (sharedRescale); throws otherwise.
+ */
+export function stackMeta(results, { values, frameIndices, window } = {}) {
+  const first = results[0];
+  if (!first) throw new Error("stackMeta: no layers");
+  for (const r of results) {
+    if (r.width !== first.width || r.height !== first.height || r.sampleFormat !== first.sampleFormat) throw new Error("stackMeta: layers differ in size or sample format");
+  }
+  const indices = frameIndices || results.map((r) => r.frameIndex);
+  const bytes = results.reduce((n, r) => n + r.dataBytes.byteLength, 0);
+  const meta = baseMeta("framestack", { sampleFormat: first.sampleFormat, width: first.width, height: first.height, depth: results.length, bytes });
+  if (isColour(first.sampleFormat)) return meta;
+  const rescale = sharedRescale(values, indices);
+  if (!rescale) throw new Error("stackMeta: the layers' rescale differs (pack them with stackPack)");
+  meta.rescaleSlope = rescale.slope;
+  meta.rescaleIntercept = rescale.intercept;
+  const perLayer = indices.map((frameIndex, i) => frameValues(layerValues(values, i), frameIndex));
+  const spans = results.map((r) => modalitySpan(storedRange(r), rescale.slope, rescale.intercept));
+  const spanOf = (list) => list.reduce((acc, s) => ({ min: Math.min(acc.min, s.min), max: Math.max(acc.max, s.max) }), { min: Infinity, max: -Infinity });
+  // Per instance: layers sharing one values object (or all of them, with one FrameValues).
+  const instanceWindow = new Map();
+  const instanceOf = (i) => layerValues(values, i) || null;
+  const layerWindows = perLayer.map((v, i) => {
+    const own = voiWindow(v);
+    if (own) return own;
+    const key = instanceOf(i);
+    if (!instanceWindow.has(key)) instanceWindow.set(key, windowFromStats(spanOf(spans.filter((_, j) => instanceOf(j) === key))));
+    return instanceWindow.get(key);
+  });
+  meta.invert = perLayer[0].invert;
+  meta.layerWindowCenters = layerWindows.map((w) => w[0]);
+  meta.layerWindowWidths = layerWindows.map((w) => w[1]);
+  meta.layerInvert = perLayer.map((v) => v.invert);
+  const chosen = askedWindow(window) || voiWindow(perLayer[0]) || windowFromStats(spanOf(spans));
+  return withWindow(meta, chosen);
+}

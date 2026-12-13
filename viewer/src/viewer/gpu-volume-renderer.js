@@ -298,9 +298,9 @@ class GpuVolumeRenderer {
   }
 
   /**
-   * Color counterpart to _decodeSamples - decompresses (if needed) an `rgb8` texture payload into
-   * a Uint8Array ready for gl.texImage2D/3D. No reinterpretation/rebias needed (unlike the
-   * grayscale int16->uint16 path): RGB8 bytes are used exactly as delivered.
+   * Color counterpart to _decodeSamples - decompresses (if needed) an `rgb8` or `rgba8` texture
+   * payload into a Uint8Array ready for gl.texImage2D/3D. No reinterpretation/rebias needed (unlike
+   * the grayscale int16->uint16 path): the bytes are used exactly as delivered.
    */
   async _decodeRgbSamples(meta, rawBytes) {
     let bytes = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
@@ -309,7 +309,7 @@ class GpuVolumeRenderer {
     } else if (meta.compression && meta.compression !== "none") {
       throw new Error(`Unsupported texture compression: ${meta.compression}`);
     }
-    if (meta.sampleFormat !== "rgb8") {
+    if (!gpuIsColorSampleFormat(meta.sampleFormat)) {
       throw new Error(`Unsupported texture sampleFormat for color upload: ${meta.sampleFormat}`);
     }
     return bytes;
@@ -595,7 +595,8 @@ class GpuVolumeRenderer {
     const gl = this.gl;
     const rgb = await this._decodeRgbSamples(meta, rawBytes);
     this._assertLive(epoch);
-    const expected = meta.width * meta.height * 3;
+    const color = gpuColorFormat(gl, meta.sampleFormat);
+    const expected = meta.width * meta.height * color.bytes;
     if (rgb.length !== expected) {
       throw new Error(`Frame texture RGB byte count (${rgb.length}) does not match declared dims (${expected} expected)`);
     }
@@ -603,7 +604,7 @@ class GpuVolumeRenderer {
     const texture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB8, meta.width, meta.height, 0, gl.RGB, gl.UNSIGNED_BYTE, rgb);
+    gl.texImage2D(gl.TEXTURE_2D, 0, color.internalFormat, meta.width, meta.height, 0, color.format, gl.UNSIGNED_BYTE, rgb);
     // RGB8 is a normalized (non-integer) format, unlike the grayscale R16UI path - ordinary
     // hardware LINEAR filtering works directly, no manual texelFetch bilinear needed (see
     // FRAME_COLOR_FS below).
@@ -622,7 +623,7 @@ class GpuVolumeRenderer {
       downsampled: meta.downsampled,
       nativeWidth: meta.nativeWidth,
       nativeHeight: meta.nativeHeight,
-    }, meta.width * meta.height * 3, keyed);
+    }, meta.width * meta.height * color.bytes, keyed);
     return this.frameMeta;
   }
 
@@ -641,7 +642,7 @@ class GpuVolumeRenderer {
     const keyed = await this._beginKeyedUpload("frame", options.textureKey);
     if (keyed && keyed.meta) return keyed.meta;
     try {
-      if (meta.sampleFormat === "rgb8") return await this.uploadFrameTextureRgb(meta, rawBytes, { keyed });
+      if (gpuIsColorSampleFormat(meta.sampleFormat)) return await this.uploadFrameTextureRgb(meta, rawBytes, { keyed });
       return await this.uploadFrameTexture(meta, rawBytes, { ...options, keyed });
     } catch (error) {
       if (keyed) keyed.fail();
@@ -801,8 +802,9 @@ class GpuVolumeRenderer {
     const adopted = this.adoptSharedStack(textureKey, onResident);
     if (adopted) return adopted;
     const token = this._beginStackUpload();
-    const expected = meta.width * meta.height * meta.depth * 3;
-    const layerLength = meta.width * meta.height * 3;
+    const color = gpuColorFormat(this.gl, meta.sampleFormat);
+    const expected = meta.width * meta.height * meta.depth * color.bytes;
+    const layerLength = meta.width * meta.height * color.bytes;
     // A slab source, as in uploadStackTexture.
     const slabSource = gpuIsSlabSource(rawBytes) ? rawBytes : null;
     // The cached entry's File: layers read by byte range as they go up, as in uploadStackTexture.
@@ -819,7 +821,7 @@ class GpuVolumeRenderer {
     // RGB8 is a normalized (non-integer) format: hardware LINEAR filtering works directly.
     const gl = this.gl;
     await this._uploadStackLayersChunked(meta, {
-      token, firstLayer, isStillRelevant, onResident, textureKey, internalFormat: gl.RGB8, format: gl.RGB, type: gl.UNSIGNED_BYTE,
+      token, firstLayer, isStillRelevant, onResident, textureKey, internalFormat: color.internalFormat, format: color.format, type: gl.UNSIGNED_BYTE,
       alignment: 1, filter: gl.LINEAR, slots: slabSource ? slabSource.slots : null,
       stackMeta: {
         width: meta.width,
@@ -953,7 +955,7 @@ class GpuVolumeRenderer {
     if (gl.getError() === gl.OUT_OF_MEMORY) {
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
       gl.deleteTexture(texture);
-      throw stackOutOfMemoryError(allocated, internalFormat === gl.RGB8 ? 3 : 2);
+      throw stackOutOfMemoryError(allocated, gpuTexelBytes(gl, internalFormat));
     }
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, filter);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, filter);
@@ -965,7 +967,7 @@ class GpuVolumeRenderer {
     const dataFor = reader ? (layer) => reader.take(layer) : layerData;
     // Registered while it is built so the key is taken; other panes adopt it once complete (markReady below).
     const entry = this._holdTexture("stack", texture, stackMeta, {
-      key: textureKey, bytes: meta.width * meta.height * schedule.slots * (internalFormat === gl.RGB8 ? 3 : 2), building: true,
+      key: textureKey, bytes: meta.width * meta.height * schedule.slots * (gpuTexelBytes(gl, internalFormat)), building: true,
     });
     this.stackMeta = stackMeta;
     this._stackSchedule = schedule;
@@ -1005,7 +1007,7 @@ class GpuVolumeRenderer {
       // memory still owns it.
       if (this.stackTexture === texture && !this.disposed) this._dropStack();
       this._assertLive();
-      if (outOfMemory && token === this._stackUploadToken) throw stackOutOfMemoryError(allocated, internalFormat === gl.RGB8 ? 3 : 2);
+      if (outOfMemory && token === this._stackUploadToken) throw stackOutOfMemoryError(allocated, gpuTexelBytes(gl, internalFormat));
       throw stackUploadCancelledError();
     }
     if (entry) this._registry.markReady(entry);
@@ -1042,7 +1044,7 @@ class GpuVolumeRenderer {
    * frame-stack counterpart to uploadFrameTextureAuto, same reasoning.
    */
   async uploadStackTextureAuto(meta, rawBytes, options) {
-    if (meta.sampleFormat === "rgb8") {
+    if (gpuIsColorSampleFormat(meta.sampleFormat)) {
       return this.uploadStackTextureRgb(meta, rawBytes, options);
     }
     return this.uploadStackTexture(meta, rawBytes, options);
@@ -2385,6 +2387,22 @@ function gpuScaledSize(target, scale = 1) {
   return { width: Math.max(1, Math.round(target.width * s)), height: Math.max(1, Math.round(target.height * s)) };
 }
 
+// Colour textures: "rgb8" (3 bytes a texel, the texture export's) or "rgba8" (4, FrameDecoder's and the browser's JPEG
+// decode, alpha 255).
+function gpuIsColorSampleFormat(sampleFormat) {
+  return sampleFormat === "rgb8" || sampleFormat === "rgba8";
+}
+
+function gpuColorFormat(gl, sampleFormat) {
+  return sampleFormat === "rgba8" ? { internalFormat: gl.RGBA8, format: gl.RGBA, bytes: 4 } : { internalFormat: gl.RGB8, format: gl.RGB, bytes: 3 };
+}
+
+// Bytes a texel of a stack texture's storage takes (byte accounting, out-of-memory reports).
+function gpuTexelBytes(gl, internalFormat) {
+  if (internalFormat === gl.RGBA8) return 4;
+  return internalFormat === gl.RGB8 ? 3 : 2;
+}
+
 function gpuIsBlob(value) {
   return typeof Blob !== "undefined" && value instanceof Blob;
 }
@@ -2394,7 +2412,7 @@ function gpuIsBlob(value) {
 // write that predates storing stacks decoded) are read whole and decoded as before.
 function gpuStackTextureRangeReadable(meta, byteLength) {
   if (!meta || (meta.compression && meta.compression !== "none")) return false;
-  const bytesPerSample = { uint16: 2, int16: 2, rgb8: 3 }[meta.sampleFormat];
+  const bytesPerSample = { uint16: 2, int16: 2, rgb8: 3, rgba8: 4 }[meta.sampleFormat];
   if (!bytesPerSample) return false;
   const dims = [meta.width, meta.height, meta.depth];
   if (!dims.every((d) => Number.isInteger(d) && d > 0)) return false;
@@ -2611,13 +2629,14 @@ function gpuConvertGraySlab(stackMeta, response, range, layerLength) {
   return { layer: (i) => samples.subarray(i * layerLength, (i + 1) * layerLength) };
 }
 
-// RGB8 counterpart: no rescale, only the shape is checked.
+// RGB8 / RGBA8 counterpart: no rescale, only the shape is checked (the slab's sampleFormat must be the stack's).
 function gpuConvertRgbSlab(meta, response, range, layerLength) {
   const texture = (response && response.texture) || {};
   const bytes = response && response.dataBytes;
-  if (texture.width !== meta.width || texture.height !== meta.height || texture.depth !== range.count || texture.sampleFormat !== "rgb8"
+  const sampleFormat = gpuIsColorSampleFormat(meta.sampleFormat) ? meta.sampleFormat : "rgb8";
+  if (texture.width !== meta.width || texture.height !== meta.height || texture.depth !== range.count || texture.sampleFormat !== sampleFormat
     || (texture.compression && texture.compression !== "none") || !gpuIsByteArray(bytes) || bytes.length !== layerLength * range.count) {
-    throw stackSlabIncompatibleError(`frame stack slab ${range.start}+${range.count} is not an uncompressed rgb8 texture of the stack's size`);
+    throw stackSlabIncompatibleError(`frame stack slab ${range.start}+${range.count} is not an uncompressed ${sampleFormat} texture of the stack's size`);
   }
   return { layer: (i) => bytes.subarray(i * layerLength, (i + 1) * layerLength) };
 }
@@ -3519,7 +3538,7 @@ if (typeof module !== "undefined" && module.exports) {
     GpuVolumeRenderer, GpuStackLayerSchedule, gpuRunChunkedLayerUpload, GpuBlobLayerReader, gpuStackTextureRangeReadable,
     gpuFloatToHalfBits, gpuHalfBitsToFloat, gpuHalfSortKey, gpuHalfSortKeyToBits, gpuConvertSamplesToHalf,
     gpuRebiasedLayerRescale, gpuVolumeConversionPlan, gpuAutoWindowFromHistogram,
-    GpuSlabLayerReader, gpuIsSlabSource, gpuConvertGraySlab, gpuConvertRgbSlab,
+    GpuSlabLayerReader, gpuIsSlabSource, gpuConvertGraySlab, gpuConvertRgbSlab, gpuColorFormat, gpuIsColorSampleFormat,
     GpuTextureRegistry, GpuSharedContext, gpuParseSharedSwitch, gpuScaledSize, VOLUME_RENDER_FS, VOLUME_RENDER_MODE_CODES, gpuSharedContextEnabled, gpuPaneContextsShared, GPU_CONTEXT_STATS,
     _resetGpuSharedSwitchForTests: () => { gpuSharedSwitchMemo = null; },
   };
