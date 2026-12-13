@@ -278,6 +278,9 @@ test("the private scheme 99DV is identified (CodingSchemeIdentificationSequence)
   const s = await open();
   const plain = build(s).dataset;
   assert.equal(plain["00080110"], undefined, "a length only: SCT and UCUM");
+  // Text that reads "99DV" (a label, the findings) is not a code of that scheme.
+  const texty = build(s, { report: { findings: "99DV", impression: "" }, measurements: [{ ...ctLength(s), label: "99DV" }] }).dataset;
+  assert.equal(texty["00080110"], undefined, "no 99DV code in the content");
   const angle = { ...ctLength(s), id: "a", type: "angle", points: [[0, 10], [10, 10], [10, 0]], label: "90.0°" };
   const ds = build(s, { measurements: [angle] }).dataset;
   const ids = ds["00080110"].Value;

@@ -241,6 +241,26 @@ const ownerOf = (user, by) => String(user || by || "");
  * @param {object} args see the header
  * @returns {{kind: "sr", dataset: object, sopInstanceUid: string, seriesInstanceUid: string}}
  */
+// The coding schemes the content's codes use: every CodingSchemeDesignator (0008,0102) in its items, walked as data (a
+// text value that reads "99DV" is no code).
+function codingSchemesOf(items) {
+  const out = new Set();
+  const walk = (node) => {
+    if (Array.isArray(node)) {
+      for (const x of node) walk(x);
+      return;
+    }
+    if (!node || typeof node !== "object") return;
+    for (const [tag, element] of Object.entries(node)) {
+      if (!element || typeof element !== "object" || !Array.isArray(element.Value)) continue;
+      if (tag === "00080102") for (const v of element.Value) out.add(String(v));
+      else if (element.vr === "SQ") walk(element.Value);
+    }
+  };
+  walk(items);
+  return out;
+}
+
 export function buildReportSr({ facts, metadata, report, measurements = [], by, user, supersedes = [], predecessor, now, lang = "en-US" }) {
   if (!facts || !facts.studyUid) throw new Error("source has no StudyInstanceUID");
   const when = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
@@ -316,7 +336,7 @@ export function buildReportSr({ facts, metadata, report, measurements = [], by, 
   ds["0040A504"] = seq({ "00080105": el("CS", "DCMR"), "0040DB00": el("CS", "2000") }); // ContentTemplateSequence
   ds["0040A730"] = seq(...content);
   // The private scheme 99DV (angles, Cobb angles, raw pixel values) identified for readers (PS3.3 C.12.1.1.4).
-  if (JSON.stringify(content).includes('"99DV"')) {
+  if (codingSchemesOf(content).has("99DV")) {
     ds["00080110"] = seq({
       "00080102": el("SH", "99DV"), // CodingSchemeDesignator
       "00080115": el("ST", "dcmnorm viewer measurement concepts"), // CodingSchemeName
