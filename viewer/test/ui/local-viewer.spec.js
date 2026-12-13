@@ -37,6 +37,8 @@ const JPEG_COLOUR = [
   ["sc_jpeg_dcmtk_ybr_s4.dcm", "imagedecoder"],
 ];
 const jpegSops = {};
+// Grey 8-bit JPEG baseline: sc.dcm (1024x1024 MONOCHROME2) transcoded to .50 in beforeAll (path, SOP).
+const greyJpeg = {};
 
 test.beforeAll(async () => {
   const F = await import(path.join(TEST_DIR, "fixtures.mjs"));
@@ -60,6 +62,10 @@ test.beforeAll(async () => {
   write("irregular", [F.enhancedVolume(wasm, { frames: 24, rows: 32, cols: 32, ts: "1.2.840.10008.1.2.4.201", zs: Array.from({ length: 24 }, (_, k) => k + (k >= 12 ? 3 : 0)) })]);
   write("drift", [F.enhancedVolume(wasm, { frames: 48, rows: 16, cols: 16, tilt: 70 })]);
   write("colourvol", [F.enhancedVolume(wasm, { frames: 12, rows: 32, cols: 32, rgb: true })]);
+  greyJpeg.path = path.join(tmp, "greyjpeg", "sc_jpeg_grey.dcm");
+  fs.mkdirSync(path.dirname(greyJpeg.path), { recursive: true });
+  fs.writeFileSync(greyJpeg.path, wasm.transcode(new Uint8Array(fs.readFileSync(repoFile("sc.dcm"))), "1.2.840.10008.1.2.4.50"));
+  greyJpeg.sop = JSON.parse(wasm.readTags(new Uint8Array(fs.readFileSync(greyJpeg.path)), ["SOPInstanceUID"]))["00080018"];
   for (const name of JPEG_COLOUR.map(([n]) => n)) {
     const tags = JSON.parse(wasm.readTags(new Uint8Array(fs.readFileSync(repoFile(name))), ["SOPInstanceUID"]));
     jpegSops[name] = tags["00080018"];
@@ -863,6 +869,37 @@ test.describe("frame APIs in Chromium", () => {
     }
     expect([...seen].sort()).toEqual(Object.values(jpegSops).sort());
     expectOnlySelf(requests);
+
+    // Grey 8-bit: the browser's decode (its R channel as stored u16) within 1 of the texture export's stored values.
+    const greyRequests = await openLocal(page, context);
+    await page.locator("#local-input-files").setInputFiles([greyJpeg.path]);
+    await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
+    await expect(page.locator(".hud-quality").first()).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+    const grey = await page.evaluate(async ({ sop, b64 }) => {
+      const jquery = document.querySelector('script[src*="vendor/jquery"]').src;
+      const wasm = await import(jquery.replace(/jquery-[^/]+\/jquery\.min\.js.*$/, "dcmnorm-wasm/dcmnorm_wasm.js"));
+      await wasm.default();
+      const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+      const exported = wasm.exportFrameTexture(bytes, { frameIndex: 0, compression: "none" });
+      const got = await window.__dvSource.decodeForTest(sop, 0);
+      const ours = new DataView(got.dataBytes.buffer, got.dataBytes.byteOffset, got.dataBytes.byteLength);
+      const theirs = new DataView(exported.payload.buffer, exported.payload.byteOffset, exported.payload.byteLength);
+      const theirSigned = exported.sampleFormat === "int16";
+      const n = got.width * got.height;
+      const row = { route: got.route, sampleFormat: got.sampleFormat, width: got.width, height: got.height, exportFormat: exported.sampleFormat, exportBytes: exported.payload.byteLength, maxDiff: 0, overOne: 0 };
+      for (let p = 0; p < n; p += 1) {
+        const want = (theirSigned ? theirs.getInt16(2 * p, true) : theirs.getUint16(2 * p, true)) * exported.rescaleSlope + exported.rescaleIntercept;
+        const d = Math.abs(ours.getUint16(2 * p, true) - want);
+        if (d > row.maxDiff) row.maxDiff = d;
+        if (d > 1) row.overOne += 1;
+      }
+      return row;
+    }, { sop: greyJpeg.sop, b64: fs.readFileSync(greyJpeg.path).toString("base64") });
+    test.info().annotations.push({ type: "jpeg grey", description: JSON.stringify(grey) });
+    expect(grey).toMatchObject({ sampleFormat: "uint16", width: 1024, height: 1024, exportBytes: 1024 * 1024 * 2 });
+    expect(["imagedecoder", "bitmap"], "a browser route").toContain(grey.route);
+    expect(grey.maxDiff, "grey 8-bit: max difference").toBeLessThanOrEqual(1);
+    expectOnlySelf(greyRequests);
   });
 
   test("a reopen uses the frame index cache", async ({ page, context }) => {
