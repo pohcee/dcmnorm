@@ -3,7 +3,7 @@
 import { createWasmSource } from "../src/core/decode/wasm-source.js";
 import { FileListProvider } from "../src/core/providers/file-list.js";
 import { createFrameIndexCache, memoryBackend } from "../src/core/index/frame-index-cache.js";
-import { isColorPassthroughEligible } from "../src/core/viewer-core/index.js";
+import { isColorPassthroughEligible, isColorInstance } from "../src/core/viewer-core/index.js";
 
 const POOL = 8;
 let seq = 0;
@@ -157,7 +157,8 @@ const bench = {
   // The real viewer path: a WasmStudySource over the one file (its own decode workers, frame index, routes). `warm`
   // reuses the frame-index cache of this dataset's last cold run (an in-memory one: the profile's IndexedDB is left
   // alone). readyMs: the open (workers up, header pass, frame index). firstMs: studies.imageTexture of frame 0 (a WSI:
-  // its centre tile). allMs: studies.imageStackTexture of every frame (a WSI: `tiles` centre tiles at once). A
+  // its centre tile). allMs: studies.imageStackTexture of every frame, in slabs (all requested at once) when the stack
+  // is at least stackSlabMinBytes, as the viewer asks (a WSI: `tiles` centre tiles at once). A
   // JPEG-baseline colour WSI is COLOR_PASSTHROUGH_ELIGIBLE for imageTexture, so its tiles go through the source's frame
   // op as a WSI tile request (icc "ignore", output "texture"), `via: "frame"`.
   async source(name, { warm = false, tiles = 60 } = {}) {
@@ -188,6 +189,7 @@ const bench = {
       await one(wsi ? centre : 0);
       const firstMs = performance.now() - t;
       let count;
+      let slabs = 0; // 0: one whole-stack request
       t = performance.now();
       if (wsi) {
         // The centre tile (firstMs) is also the first of these: decoded again (frame jobs are shared only in flight).
@@ -195,14 +197,25 @@ const bench = {
         await Promise.all(ks.map((k) => one(k)));
         count = ks.length;
       } else {
-        const r = await source.wsRequest("studies.imageStackTexture", ask);
-        count = r.frameCount ?? n;
+        // As the viewer asks (study-store.js): a stack of at least source.stackSlabMinBytes comes in slabs of
+        // floor(stackSlabBytes / frameBytes) frames (frameStart + frameCount), here all at once; a smaller one whole.
+        const frameBytes = (Number(md.Rows) || 0) * (Number(md.Columns) || 0) * (isColorInstance(md) ? source.colorTextureBytesPerPixel : 2);
+        if (frameBytes > 0 && frameBytes * n >= source.stackSlabMinBytes) {
+          const per = Math.max(1, Math.floor(source.stackSlabBytes / frameBytes));
+          const starts = Array.from({ length: Math.ceil(n / per) }, (_, i) => i * per);
+          const rs = await Promise.all(starts.map((s) => source.wsRequest("studies.imageStackTexture", { ...ask, frameStart: s, frameCount: Math.min(per, n - s) })));
+          count = rs.reduce((a, r) => a + (r.texture?.depth ?? 0), 0);
+          slabs = rs.length;
+        } else {
+          const r = await source.wsRequest("studies.imageStackTexture", ask);
+          count = r.frameCount ?? n;
+        }
       }
       const allMs = performance.now() - t;
       const after = source.stats;
       const routes = Object.fromEntries(Object.entries(after.routes).map(([k, v]) => [k, v - (before.routes[k] || 0)]));
       return {
-        warm, readyMs, firstMs, allMs, frames: n, count, wsi, via, routes,
+        warm, readyMs, firstMs, allMs, frames: n, count, slabs, wsi, via, routes,
         decodes: after.decodes - before.decodes, wholeReads: after.wholeReads, frameIndex: after.frameIndex,
       };
     } finally {

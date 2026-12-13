@@ -3,10 +3,12 @@
 //   node bench/run.mjs --smoke                          quick check on test/files/{wsi,ct}.dcm, no eviction/OPFS
 // A directory argument benches the largest file in it (recursively) and names the dataset after the directory (a slide
 // from fetch-slides.sh: 3DHISTECH-2); a file is named by its basename (tomo_htj2k.dcm). Each dataset records
-// {dataset, file, bytes}. Env: BENCH_DATA (default bench/data), BENCH_OUT (default bench/out; browser profile and log).
+// {dataset, file, bytes}. Env: BENCH_DATA (default bench/data), BENCH_OUT (default bench/out; browser profile and log),
+// BENCH_MACHINE (a label for the machine, recorded in the results' `machine` beside its CPU, cores and memory).
 import { chromium } from "@playwright/test";
 import { writeFileSync, statSync, readdirSync, appendFileSync, mkdirSync } from "node:fs";
 import { join, basename, resolve } from "node:path";
+import { cpus, totalmem, platform, release } from "node:os";
 import { OUT, REPO, GPU_ARGS, PAGE, serve, evict, caller, allFinite } from "./lib.mjs";
 
 // The keys every smoke dataset must have (besides every number being finite).
@@ -58,7 +60,9 @@ await page.setInputFiles("#files", paths);
 const B = caller(page, 180000, (fn, a) => say("start", fn, JSON.stringify(a).slice(0, 80)));
 const sizes = await B("setFiles", datasets.map((d) => d.name));
 for (const d of datasets) if (sizes[d.name] !== statSync(d.path).size) throw new Error(`the page's ${d.name} is not ${d.path}`);
-const results = { renderer: await B("renderer"), limits: await B("limits"), datasets: {} };
+// The machine: BENCH_MACHINE labels it (for example "reference laptop"); the rest is read here.
+const machine = { label: process.env.BENCH_MACHINE || null, cpu: cpus()[0]?.model || null, cores: cpus().length, memGB: Math.round(totalmem() / 1024 ** 3), os: `${platform()} ${release()}`, node: process.version };
+const results = { machine, renderer: await B("renderer"), limits: await B("limits"), datasets: {} };
 say(results.renderer, JSON.stringify(results.limits));
 if (!smoke) await B("opfsClear");
 
