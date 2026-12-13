@@ -342,13 +342,14 @@ ShortBuffer samples = ByteBuffer.wrap(frame.getData()).order(ByteOrder.LITTLE_EN
   `"fragments_ambiguous"`, `"no_pixel_data"`), `getValues()` (grey only: per-frame slope,
   intercept, window center and width, NaN = absent, and invert) and `getHeader()` (the bytes
   before Pixel Data).
-- `decodeFrame(Path | byte[], int frame[, FrameIndex]) -> DecodedFrame` - the frame (0-based) as
+- `decodeFrame(Path | String | byte[], int frame[, FrameIndex]) -> DecodedFrame` - the frame (0-based) as
   stored samples (`"uint16"` / `"int16"` grey, little-endian, masked to BitsStored and
   sign-extended; no rescale or window applied) or `"rgba8"`: `getWidth()`, `getHeight()`,
   `getSampleFormat()`, `getData()`. Reads only that frame's span of a file. Pass the index to
   decode many frames without re-indexing; without it, a `bad_span` from offset-table spans
   re-indexes by scanning once.
-- `new FrameDecoder(PixelFacts)` - `getSampleFormat()`, `getFrameBytes()`, `decode(span)` and
+- `new FrameDecoder(PixelFacts)` - `getWidth()`, `getHeight()`, `getSampleFormat()`,
+  `getFrameBytes()`, `decode(span)` and
   `decodeInto(span, out)`, `span` being the bytes of one index span. Keeps its scratch buffer
   between frames; holds native memory, so close it (try-with-resources), like
   `DicomVolumeHandle`.
@@ -366,7 +367,10 @@ file failed), `DV_FRAMES_INVALID` (not a readable Part 10 file, or a deflated on
 `DV_FRAME_ARGUMENT` (a bad option or frame number), `unsupported:<reason>` (a layout the decoder
 leaves to `renderFrame`, e.g. 32-bit RT Dose, or `unsupported:codestream_mismatch`), `bad_span`
 (not one frame's bytes), `output_size` (`decodeInto`'s `out` has the wrong length) and `codec`
-(the codec failed).
+(the codec failed, or "frame too large": a frame decodes to at most 2 GiB - 1 bytes, the most a
+`byte[]` holds, so a header claiming e.g. 65535 x 65535 RGB is refused before anything is
+allocated; a span over 2 GiB is `codec`, "frame span too large", not `bad_span`, since
+re-indexing can't help).
 
 ### Spatial Registration
 
@@ -379,7 +383,7 @@ leaves to `renderFrame`, e.g. 32-bit RT Dose, or `unsupported:codestream_mismatc
   as `getData()`. The result also has `getJson()` (`readSpatialRegistration`'s form),
   `getDataset()` (standard DICOM JSON, hex keys), `getSopInstanceUid()` and
   `getSeriesInstanceUid()`. A spec that would not make a conformant object throws.
-- `readSpatialRegistration(String filePath) -> String` - a Spatial Registration object's JSON
+- `readSpatialRegistration(String filePath | Path) -> String` - a Spatial Registration object's JSON
   form: its Frame of Reference, one entry per Registration Sequence item with the composed
   matrix, type and referenced images, and `warnings`.
 

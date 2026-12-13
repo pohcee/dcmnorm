@@ -21,15 +21,23 @@ public final class FrameDecoder implements AutoCloseable {
 
     /**
      * @throws FrameException {@code unsupported:<reason>} for a layout this decoder doesn't
-     *     handle (render those frames instead), or {@code codec} (a frame too large)
+     *     handle (render those frames instead), or {@code codec}, "frame too large": a frame
+     *     decodes to at most 2 GiB - 1 bytes (a {@code byte[]}), so a header claiming more is
+     *     refused before anything is allocated
      */
     public FrameDecoder(PixelFacts pixel) throws FrameException {
         Objects.requireNonNull(pixel, "pixel");
-        this.nativeHandle = Dcmnorm.nativeFrameDecoderNew(pixel.toJson());
+        long handle = Dcmnorm.nativeFrameDecoderNew(pixel.toJson());
+        try {
+            this.sampleFormat = Dcmnorm.nativeFrameDecoderSampleFormat(handle);
+            this.frameBytes = Dcmnorm.nativeFrameDecoderFrameBytes(handle);
+        } catch (Throwable error) {
+            Dcmnorm.nativeFrameDecoderFree(handle);
+            throw error;
+        }
+        this.nativeHandle = handle;
         this.width = pixel.getColumns();
         this.height = pixel.getRows();
-        this.sampleFormat = Dcmnorm.nativeFrameDecoderSampleFormat(nativeHandle);
-        this.frameBytes = Dcmnorm.nativeFrameDecoderFrameBytes(nativeHandle);
     }
 
     private long checkOpen() {
@@ -52,7 +60,7 @@ public final class FrameDecoder implements AutoCloseable {
         return sampleFormat;
     }
 
-    /** {@code width * height * (2 | 4)}: a decoded frame's length. */
+    /** {@code width * height * (2 | 4)}: a decoded frame's length (at most 2 GiB - 1). */
     public int getFrameBytes() {
         return frameBytes;
     }

@@ -105,8 +105,9 @@ fn index_error(error: &ReadError) -> Coded {
     Coded::new(code, error.to_string())
 }
 
-/// Runs `f`, turning a panic into a `codec` failure (a malformed codestream is the likely cause).
-fn caught<T>(f: impl FnOnce() -> Result<T, Coded>) -> Result<T, Coded> {
+/// Runs `f`, turning a panic into a failure with `code`: `codec` while decoding (a malformed
+/// codestream is the likely cause), `DV_FRAMES_INVALID` while indexing.
+fn caught<T>(code: &str, f: impl FnOnce() -> Result<T, Coded>) -> Result<T, Coded> {
     match panic::catch_unwind(AssertUnwindSafe(f)) {
         Ok(result) => result,
         Err(payload) => {
@@ -116,11 +117,32 @@ fn caught<T>(f: impl FnOnce() -> Result<T, Coded>) -> Result<T, Coded> {
                 .or_else(|| payload.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "dcmnorm panicked while processing this call".to_string());
             Err(Coded::new(
-                "codec",
+                code,
                 format!("dcmnorm internal error: {message}"),
             ))
         }
     }
+}
+
+/// A decoder for `facts`, refusing a frame over `MAX_NATIVE_FRAME_BYTES` (2 GiB - 1, the most a
+/// `byte[]` holds: `codec`, "frame too large") before its buffer is allocated.
+fn new_decoder(facts: &PixelFacts) -> Result<FrameDecoder, Coded> {
+    FrameDecoder::with_max_frame_bytes(facts, FrameDecoder::MAX_NATIVE_FRAME_BYTES)
+        .map_err(|e| decode_error(&e))
+}
+
+/// `len` zero bytes, or `codec` "frame too large" when they can't be allocated (instead of
+/// aborting the JVM).
+fn zeroed(len: usize) -> Result<Vec<u8>, Coded> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(len).map_err(|_| {
+        Coded::new(
+            "codec",
+            format!("frame too large: {len} bytes could not be allocated"),
+        )
+    })?;
+    out.resize(len, 0);
+    Ok(out)
 }
 
 /// `PixelFacts` as JSON (camelCase), as `PixelFacts.toJson()` writes it.
@@ -255,6 +277,16 @@ fn optional_string(env: &mut JNIEnv, value: &JString) -> Result<Option<String>, 
 }
 
 fn byte_array(env: &mut JNIEnv, data: &[u8]) -> Result<jbyteArray, Coded> {
+    // jni's byte_array_from_slice casts the length to i32: refuse rather than truncate.
+    if i32::try_from(data.len()).is_err() {
+        return Err(Coded::new(
+            "codec",
+            format!(
+                "frame too large: {} bytes; a Java byte[] holds at most 2 GiB - 1",
+                data.len()
+            ),
+        ));
+    }
     env.byte_array_from_slice(data)
         .map(|array| array.into_raw())
         .map_err(|error| Coded::new("DV_FRAMES_IO", error.to_string()))
@@ -302,7 +334,7 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeIndexFrames<'local>
         Ok((path, data, parsed))
     })();
     let result = prepared.and_then(|(path, data, options)| {
-        caught(|| match (path, data) {
+        caught("DV_FRAMES_INVALID", || match (path, data) {
             (Some(path), _) => {
                 let path = PathBuf::from(path);
                 let mut file = std::fs::File::open(&path)
@@ -361,7 +393,7 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeFrameDecoderNew<'lo
 ) -> jlong {
     let result = string(&mut env, &facts_json)
         .and_then(|json| parse_facts(&json))
-        .and_then(|facts| caught(|| FrameDecoder::new(&facts).map_err(|e| decode_error(&e))));
+        .and_then(|facts| caught("codec", || new_decoder(&facts)));
     match result {
         Ok(decoder) => Box::into_raw(Box::new(decoder)) as jlong,
         Err(error) => throw_coded(&mut env, error),
@@ -409,7 +441,8 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeFrameDecoderFrameBy
     _class: JClass<'local>,
     handle: jlong,
 ) -> jint {
-    unsafe { decoder(handle) }.frame_bytes() as jint
+    // At most MAX_NATIVE_FRAME_BYTES (i32::MAX): nativeFrameDecoderNew refuses larger frames.
+    jint::try_from(unsafe { decoder(handle) }.frame_bytes()).unwrap_or(jint::MAX)
 }
 
 /// Decodes `span` into a new `byte[]` of `frameBytes`.
@@ -422,8 +455,8 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeFrameDecoderDecode<
 ) -> jbyteArray {
     let result = bytes(&mut env, &span, "span").and_then(|span| {
         let decoder = unsafe { decoder(handle) };
-        caught(|| {
-            let mut out = vec![0u8; decoder.frame_bytes()];
+        caught("codec", || {
+            let mut out = zeroed(decoder.frame_bytes())?;
             decoder
                 .decode_into(&span, &mut out)
                 .map_err(|e| decode_error(&e))?;
@@ -454,8 +487,14 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeFrameDecoderDecodeI
             .get_array_length(&out)
             .map_err(|error| Coded::argument(error.to_string()))? as usize;
         let decoder = unsafe { decoder(handle) };
-        let mut decoded = vec![0u8; length];
-        caught(|| {
+        if length != decoder.frame_bytes() {
+            return Err(decode_error(&FrameDecodeError::OutputSize {
+                expected: decoder.frame_bytes(),
+                actual: length,
+            }));
+        }
+        let mut decoded = zeroed(length)?;
+        caught("codec", || {
             decoder
                 .decode_into(&span, &mut decoded)
                 .map_err(|e| decode_error(&e))
@@ -487,7 +526,9 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeSingleFrameObject<'
         let facts = parse_facts(&string(&mut env, &facts_json)?)?;
         let frame = usize::try_from(frame_index)
             .map_err(|_| Coded::argument(format!("frameIndex {frame_index} is negative")))?;
-        caught(|| single_frame_part10(&header, frame, &span, &facts).map_err(|e| decode_error(&e)))
+        caught("codec", || {
+            single_frame_part10(&header, frame, &span, &facts).map_err(|e| decode_error(&e))
+        })
     })();
     match result.and_then(|out| byte_array(&mut env, &out)) {
         Ok(array) => array,

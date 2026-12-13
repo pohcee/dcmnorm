@@ -716,6 +716,16 @@ public final class Dcmnorm {
         return decodeFrame(file, null, frame, index);
     }
 
+    /** {@link #decodeFrame(Path, int)} for a path string. */
+    public static DecodedFrame decodeFrame(String filePath, int frame) throws FrameException {
+        return decodeFrame(Path.of(filePath), frame, null);
+    }
+
+    /** {@link #decodeFrame(Path, int, FrameIndex)} for a path string. */
+    public static DecodedFrame decodeFrame(String filePath, int frame, FrameIndex index) throws FrameException {
+        return decodeFrame(Path.of(filePath), frame, index);
+    }
+
     /** {@link #decodeFrame(Path, int, FrameIndex)} over a Part 10 object in memory. */
     public static DecodedFrame decodeFrame(byte[] data, int frame, FrameIndex index) throws FrameException {
         return decodeFrame(null, Objects.requireNonNull(data, "data"), frame, index);
@@ -756,8 +766,20 @@ public final class Dcmnorm {
         }
     }
 
-    private static byte[] readSpan(Path file, byte[] data, long offset, long length) throws FrameException {
+    /**
+     * {@code length} bytes at {@code offset} of {@code data}, else of {@code file}. A span past
+     * the end is {@code bad_span} (re-indexing may help); one longer than a {@code byte[]} holds
+     * is {@code codec}, "frame span too large" (terminal). Package-private for FramesTest.
+     */
+    static byte[] readSpan(Path file, byte[] data, long offset, long length) throws FrameException {
         String past = "bad frame span: " + offset + "+" + length + " is past the end of the source";
+        if (length > Integer.MAX_VALUE - 8) {
+            throw new FrameException("frame span too large: " + length
+                + " bytes; a Java byte[] holds at most 2 GiB", "codec");
+        }
+        if (offset < 0 || length < 0) {
+            throw new FrameException(past, "bad_span");
+        }
         if (data != null) {
             if (offset < 0 || length < 0 || offset + length > data.length) {
                 throw new FrameException(past, "bad_span");
@@ -765,7 +787,7 @@ public final class Dcmnorm {
             return java.util.Arrays.copyOfRange(data, (int) offset, (int) (offset + length));
         }
         try (java.nio.channels.FileChannel channel = java.nio.channels.FileChannel.open(file)) {
-            if (offset + length > channel.size() || length > Integer.MAX_VALUE) {
+            if (offset + length > channel.size()) {
                 throw new FrameException(past, "bad_span");
             }
             java.nio.ByteBuffer buffer = java.nio.ByteBuffer.allocate((int) length);
@@ -817,6 +839,11 @@ public final class Dcmnorm {
      */
     public static String readSpatialRegistration(String filePath) throws DcmnormException {
         return nativeReadSpatialRegistration(Objects.requireNonNull(filePath, "filePath"));
+    }
+
+    /** {@link #readSpatialRegistration(String)} for a {@link Path}. */
+    public static String readSpatialRegistration(Path file) throws DcmnormException {
+        return readSpatialRegistration(Objects.requireNonNull(file, "file").toString());
     }
 
     /** {@link #writeSpatialRegistration(String, String)} returning the bytes ({@link

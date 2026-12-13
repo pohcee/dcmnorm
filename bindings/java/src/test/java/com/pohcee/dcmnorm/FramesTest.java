@@ -68,6 +68,7 @@ public final class FramesTest {
         testExpectedFiles();
         testOptionsAndValues();
         testErrors();
+        testLimits();
         testSingleFrameObject();
         testSpatialRegistration();
         System.out.println("frame and registration tests passed");
@@ -208,6 +209,47 @@ public final class FramesTest {
             index.getPixel().toJson().replace("\"rows\":100", "\"rows\":70000"))));
     }
 
+    private static void testLimits() throws Exception {
+        // A header can claim 65535 x 65535 RGB (17 GB of RGBA): refused before allocating, and
+        // never truncated to an int.
+        FrameIndex index = Dcmnorm.indexFrames(fixture("sc_jpeg_baseline.dcm"));
+        PixelFacts huge = PixelFacts.fromJson(index.getPixel().toJson()
+            .replaceAll("\"rows\":\\d+", "\"rows\":65535")
+            .replaceAll("\"columns\":\\d+", "\"columns\":65535"));
+        checkEquals(65535, huge.getRows(), "crafted rows");
+        check(Dcmnorm.frameDecoderSupport(huge) == null, "the layout itself is supported");
+        FrameException tooLarge = expectCode("codec", () -> new FrameDecoder(huge));
+        check(tooLarge.getMessage().contains("frame too large"), tooLarge.getMessage());
+        // 16-bit grey just under the limit is fine to construct (nothing is allocated yet).
+        try (FrameDecoder grey = new FrameDecoder(Dcmnorm.indexFrames(fixture("ct.dcm")).getPixel())) {
+            check(grey.getFrameBytes() > 0, "frameBytes is positive");
+        }
+
+        // A span a byte[] can't hold is its own terminal error, not bad_span (re-indexing
+        // wouldn't help). A sparse file stands in for a 3 GiB one.
+        Path dir = Files.createTempDirectory("dcmnorm-frames-");
+        Path big = dir.resolve("sparse.bin");
+        try (java.io.RandomAccessFile file = new java.io.RandomAccessFile(big.toFile(), "rw")) {
+            file.setLength(3L << 30);
+        }
+        try {
+            FrameException span = expectCode("codec", () -> Dcmnorm.readSpan(big, null, 0, (3L << 30) - 16));
+            check(span.getMessage().contains("too large"), span.getMessage());
+            expectCode("bad_span", () -> Dcmnorm.readSpan(big, null, 3L << 30, 16));
+        } finally {
+            Files.delete(big);
+            Files.delete(dir);
+        }
+
+        // String path overloads.
+        String path = fixture("sc_jpeg_baseline.dcm").toString();
+        byte[] viaString = Dcmnorm.decodeFrame(path, 0).getData();
+        byte[] viaIndex = Dcmnorm.decodeFrame(path, 0, index).getData();
+        check(Arrays.equals(viaString, Dcmnorm.decodeFrame(fixture("sc_jpeg_baseline.dcm"), 0).getData()),
+            "decodeFrame(String)");
+        check(Arrays.equals(viaString, viaIndex), "decodeFrame(String, int, FrameIndex)");
+    }
+
     private static void testSingleFrameObject() throws Exception {
         FrameIndex index = Dcmnorm.indexFrames(fixture("us2.dcm"));
         byte[] data = Files.readAllBytes(fixture("us2.dcm"));
@@ -258,6 +300,8 @@ public final class FramesTest {
         checkEquals("2.25.7001", toFile.getSopInstanceUid(), "given SOP Instance UID");
         Map<String, Object> read = Json.asMap(Json.parse(Dcmnorm.readSpatialRegistration(out.toString())));
         checkEquals("2.25.7001", read.get("sopInstanceUid"), "read back");
+        checkEquals(Dcmnorm.readSpatialRegistration(out.toString()), Dcmnorm.readSpatialRegistration(out),
+            "readSpatialRegistration(Path)");
         Files.delete(out);
         Files.delete(dir);
 
