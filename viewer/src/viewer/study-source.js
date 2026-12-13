@@ -1,5 +1,5 @@
 /**
- * StudySource (the viewer spec, docs/superpowers/specs/2026-12-11-browser-viewer-design.md section 5.1) - the one
+ * StudySource - the one
  * object the viewer reads a study through. Every caller in the browser viewer (StudyStore, ViewportGrid and its
  * ViewportControllers, MprController, PaneFusion, the histogram panel, PaneRegistration, SurfaceManager) holds a source,
  * never a transport. viewer-main.js's

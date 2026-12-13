@@ -447,10 +447,9 @@ fn handle_association(
                 // != Acceptance` and a bogus placeholder transfer_syntax - not actually usable by
                 // the peer for that context, even though it's still present in this list. Every
                 // context is logged with its real outcome so that's visible up front, instead of
-                // silently matching production incident 2026-07-28 (sb-st98vv4a-1): a peer
-                // proposing several presentation contexts, releasing without ever sending a
-                // C-STORE, and this line alone giving no hint that most of them may have actually
-                // been rejected.
+                // silently hiding a failure mode: a peer proposing several presentation
+                // contexts, releasing without ever sending a C-STORE, and this line alone
+                // giving no hint that most of them may have actually been rejected.
                 let accepted_count = contexts
                     .iter()
                     .filter(|pc| pc.reason == PresentationContextResultReason::Acceptance)

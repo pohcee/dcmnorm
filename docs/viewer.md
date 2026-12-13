@@ -356,41 +356,28 @@ Saving never tries them again by itself.
   when the shown image was lossy: its own `(0028,2110)` is `01`, or its transfer syntax is one of the lossy ones the scan
   warning uses (`LOSSY_TS` in `viewer/src/core/import/dicom.js`).
 - The report's measurement concepts the DCM and SNOMED codes don't cover use the viewer's private scheme `99DV`
-  (`DV-...` codes). SafeBridge writes `99SB` / `SB-...` for the same measurements; nothing reads either, so they don't
-  need to match.
+  (`DV-...` codes); nothing reads them back.
 - The report PDF is written by the viewer's own small PDF writer in the base-14 Helvetica fonts. Its character widths are
   the glyph widths of Adobe's Core14 AFM files (Helvetica, Helvetica-Bold). Text outside Latin-1 prints as `?`.
 
-## SafeBridge compatibility
+## What the viewer reads
 
-The viewer was ported from SafeBridge's local viewer. [`viewer/PORTED_FROM.md`](../viewer/PORTED_FROM.md) records the
-commit it came from and the layout map.
+Measurements and key-image objects the viewer saved: measurements are GSPS objects with private creator
+`DCMNORM VIEWER` and ContentLabel `DV_MEASURE` (creator at `(0099,0020)`, records at `(0099,2010)`, marker at
+`(0099,2011)`; the creator is found in whichever private block holds it). Objects with another creator or label are
+ignored.
 
-**What the viewer reads from SafeBridge:**
-- Measurements (GSPS) SafeBridge saved: private creator `SAFEBRIDGE`, ContentLabel `SB_MEASURE`.
-- SafeBridge's key-image objects (KOS).
-
-**What it writes:** measurements use creator `DCMNORM VIEWER` and ContentLabel `DV_MEASURE`, in the same private element
-slots (`(0099,0020)` creator, records at `(0099,2010)`, marker at `(0099,2011)`). SafeBridge's reader at `b7e3ed3dd339`
-accepts only `SB_MEASURE`, so it does not show these objects yet. The change it needs, with the sink and identity a
-SafeBridge host gives the viewer, is in [`viewer-safebridge-handoff.md`](viewer-safebridge-handoff.md).
-
-**Settings carried over:** on first load, the viewer copies SafeBridge's `sb-*` localStorage keys to `dv-*` (same origin
-only). It never overwrites a `dv-*` key.
-
-**Host StudySource:** SafeBridge's remote source plugs in through `DVStudySource.register("remote", factory)` and
+**Host StudySource:** a host's remote source plugs in through `DVStudySource.register("remote", factory)` and
 `DcmnormViewer.start({ source: { kind: "remote", options } })`. The viewer keeps the capability-gated remote paths:
 - lossy render first;
 - `mprReformat`;
 - movie.
 
-**Not carried over:** SafeBridge's patient-disc pages (`SB_DISC_*`).
-
 ## Current limits
 
 - **Saving.** See [Saving](#saving) for what can't be saved (MPR and colour measurements, images of unknown class or
   size). A host source without `addObjects` shows saved objects only after a reopen.
-- **Multi-window.** There is no multi-window reading station. See `viewer/PORTED_FROM.md`.
+- **Multi-window.** There is no multi-window reading station.
 - **No WSI view yet.**
 - **One study per page.** "Open..." and `close()` do not make the page reusable for another study: "Open..." reloads the
   page, even under a host's provider.

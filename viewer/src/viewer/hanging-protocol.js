@@ -12,8 +12,7 @@
  * A protocol holds rules, never UIDs, dates or patient data, so it is safe to cache and works on any study.
  */
 
-// ---- Copied from src/api/sb-api/shared-server/reading/prior-prefetch.js. test/hanging-protocol.test.js fails
-// when these drift from that file. ----
+// ---- Modality families and prior-matching helpers, shared with the server-side prior prefetch. ----
 
 const MODALITY_FAMILIES = {
   CT: /\b(CT|CAT SCAN|COMPUTED TOMOGRAPHY|CTA)\b/,
@@ -574,7 +573,7 @@ const hpIntersects = (a, b) => [...a].some((value) => b.has(value));
 
 // The prior to hang next to `current`, or null. Rows: { studyInstanceUID, studyDate, studyTime, studyDescription,
 // modalities, accessionNumber } (optionally bodyParts). The date filter and order are SurfaceManager.pickPriors'.
-// Stricter than prior-prefetch.js, which fails open: an unknown modality family on either side is no match, because
+// Stricter than the server-side prior prefetch, which fails open: an unknown modality family on either side is no match, because
 // showing a knee beside a chest misleads where pulling one only costs a little.
 function selectPrior(current, related) {
   const study = current || {};

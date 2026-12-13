@@ -10,8 +10,6 @@
 // <hash> is the content hash (paths and bytes) of the closure, the page, the manifest, the sw.js template and this
 // script itself: a change to any input of the build (the page's markup included, though it is not in the closure) is a
 // new hash, so a new sw.js, so the browser installs a new worker. The same sources give the same tree, byte for byte.
-// Ported from SafeBridge's scripts/build-local-viewer.mjs at b7e3ed3dd339 (see PORTED_FROM.md), without its
-// generated-page note checks.
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";

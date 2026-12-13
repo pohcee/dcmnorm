@@ -1,6 +1,5 @@
 // The closure of the viewer page: every file the page loads, found by reading the page, its manifest, and (recursively)
-// the JS and CSS it names. Ported from SafeBridge's scripts/build-local-viewer.mjs (collectAppFiles and its helpers) at
-// b7e3ed3dd339; see PORTED_FROM.md. A missing file the page or a module names throws.
+// the JS and CSS it names. A missing file the page or a module names throws.
 //
 //   collectAppFiles(root = "viewer", page = "app/index.html") -> sorted root-relative paths
 //

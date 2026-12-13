@@ -1,4 +1,4 @@
-// cleanDicom: the one part of the storage-v2 header format (header-format.js, see PORTED_FROM.md) the import engine uses (dicom.js
+// cleanDicom: the one part of the storage-v2 header format (header-format.js) the import engine uses (dicom.js
 // lineDicom). Inlined here so the viewer carries none of storage-v2 (spec section 10).
 //
 // Returns {dicom, omitted}: a copy without `Keyword` and `VM` at any level, where an `InlineBinary` over 1 KB (decoded size,
