@@ -1615,6 +1615,39 @@ test("a DirectorySink is asked for write permission inside the save call; a refu
   v.close();
 });
 
+test("a Save whose name dialog is cancelled after a refused prompt: the next Save asks again", async () => {
+  const S = await import(path.join(__dirname, "../src/core/sinks/index.js"));
+  const fake = require("./fake-fs-handle.js");
+  const h = fake.fakeDirectory({ permission: "prompt" });
+  const answers = ["denied", "granted"];
+  let state = "prompt";
+  h.queryPermission = async () => state;
+  h.requestPermission = async () => {
+    h.calls.request += 1;
+    const a = answers.shift();
+    if (a === "granted") state = "granted";
+    return a;
+  };
+  const sink = new S.DirectorySink(h, { drafts: { saveDraft: async () => {}, loadDraft: async () => null } });
+  let cancel = true;
+  const identityApi = {
+    ensure: async () => {
+      if (cancel) throw Object.assign(new Error("cancelled"), { name: "AbortError" });
+      return { name: "Ana", key: "ana" };
+    },
+  };
+  const v = await viewer({ sink, identityApi, identity: { current: () => null } });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  const r1 = await v.SS.save(); // the prompt refused, then the name dialog cancelled: no store
+  assert.equal(r1.cancelled, true);
+  assert.equal(h.calls.request, 1);
+  cancel = false;
+  const r2 = await v.SS.save();
+  assert.equal(h.calls.request, 2, "asked again, not handed the first click's refusal");
+  assert.equal(r2.stored.length, 1);
+  v.close();
+});
+
 test("drafts are per user: another user's draft is never restored or saved under this name, and is kept for them", async () => {
   const ser = SER();
   const sop = SOP();

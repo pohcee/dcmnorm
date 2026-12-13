@@ -144,6 +144,25 @@ test("requestWritePermission (the save click) asks before the store; that store 
   assert.equal(h.calls.request, 2);
 });
 
+test("a click's refusal no store used (the name dialog cancelled) is not handed to the next click: it asks again", async () => {
+  const h = askingDirectory(["denied", "granted"]);
+  const sink = new S.DirectorySink(h);
+  assert.equal(await sink.requestWritePermission(), false); // click 1: refused, then no store (cancelled)
+  assert.equal(await sink.requestWritePermission(), true, "click 2 asks again"); // click 2
+  assert.equal(h.calls.request, 2);
+  assert.deepEqual((await sink.store([obj("1.2.8")])).stored, ["1.2.8"]);
+  assert.equal(h.calls.request, 2);
+});
+
+test("one click asked twice before its answer shares the request", async () => {
+  const h = askingDirectory(["granted"]);
+  const sink = new S.DirectorySink(h);
+  const a = sink.requestWritePermission();
+  const b = sink.requestWritePermission();
+  assert.deepEqual([await a, await b], [true, true]);
+  assert.equal(h.calls.request, 1);
+});
+
 test("no permission methods = granted", async () => {
   const h = fake.fakeDirectory();
   assert.equal(h.queryPermission, undefined);
