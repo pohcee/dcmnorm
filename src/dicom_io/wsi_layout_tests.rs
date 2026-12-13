@@ -274,7 +274,30 @@ fn a_sparse_level_with_truncated_per_frame_items_is_skipped_and_the_rest_describ
 // the wsi_synth files with a few bytes of pixel data, so each is a few KB. Regenerate with
 // DCMNORM_WRITE_WSI_LAYOUT_FIXTURES=1 cargo test --lib wsi_layout_fixtures; without it the test
 // checks the committed files are exactly what the generator writes.
+/// A few bytes of Pixel Data that are valid for the object's transfer syntax: native bytes, or (PS3.5 A.4) one
+/// small non-empty fragment per frame when the syntax is encapsulated.
 fn small_pixel_data(object: &mut DefaultDicomObject) {
+    let encapsulated = object
+        .meta()
+        .transfer_syntax()
+        .trim_end_matches(['\0', ' '])
+        .starts_with("1.2.840.10008.1.2.4.");
+    if encapsulated {
+        let frames = object
+            .get(tags::NUMBER_OF_FRAMES)
+            .and_then(|e| e.to_int::<usize>().ok())
+            .unwrap_or(1)
+            .max(1);
+        object.put(DataElement::new(
+            tags::PIXEL_DATA,
+            VR::OB,
+            dcmnorm_core::value::PixelFragmentSequence::new(
+                Vec::<u32>::new(),
+                vec![vec![0_u8; 4]; frames],
+            ),
+        ));
+        return;
+    }
     object.put(DataElement::new(
         tags::PIXEL_DATA,
         VR::OB,

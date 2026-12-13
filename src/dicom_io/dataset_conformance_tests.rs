@@ -813,6 +813,8 @@ fn dicom_json_round_trips_every_file() {
                     "us2.dcm",
                     "voi_lut_sequence.dcm",
                     "wsi_synth/full_mono_2planes.dcm",
+                    "wsi_synth/layout_label_small.dcm",
+                    "wsi_synth/layout_two_paths_small.dcm",
                     "wsi_synth/pyramid_l2_native.dcm",
                     "wsi_synth/sparse_native.dcm",
                 ]
