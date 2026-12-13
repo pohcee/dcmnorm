@@ -257,14 +257,15 @@
         // that user's unsaved work (never built, never in that user's draft).
         for (const n of others) {
           if (c.held.has(n)) continue;
-          // What the part's draft calls its base (the user's stored object it started from) is theirs, kept for their draft.
-          let base = null;
+          // Their work as it is now (its base: their stored object), frozen: what their draft gets, and what their page
+          // shows when they are back. Edits to the held fields meanwhile (read-only in the UI) are never theirs.
+          let draft = null;
           try {
-            base = parts.get(n).draft().base;
+            draft = JSON.parse(JSON.stringify(parts.get(n).draft()));
           } catch (error) {
-            base = null;
+            draft = null;
           }
-          c.held.set(n, { key: previous, name: prevName, base: base === undefined ? null : base });
+          if (draft) c.held.set(n, { key: previous, name: prevName, draft });
         }
         const said = [];
         if (measured) said.push(`${prevName}'s unsaved measurements could not be kept as a draft (${unkept}): they stay on the page, read-only`);
@@ -296,6 +297,15 @@
         const hold = c.held.get(p.name);
         if (hold && hold.key === key) c.held.delete(p.name);
         p.onUser(key, unkept === null && !hold ? previous : undefined);
+        // Their held work back as it was when the hold began.
+        if (hold && hold.key === key) {
+          c.restoring = true;
+          try {
+            p.restore(JSON.parse(JSON.stringify(hold.draft)));
+          } finally {
+            c.restoring = false;
+          }
+        }
       } catch (error) {
         if (root.console) root.console.warn(`[save] the ${p.name} part could not take the new user:`, error);
       }
@@ -327,8 +337,8 @@
   const nameOf = (c, key) => (c.names.get(key) || key);
   const partsText = (names) => (names.length > 1 ? "key images and report" : names[0] === "report" ? "report" : "key images");
 
-  // The hold on a part's fields when it is another user's (see becomeUser): {key, name} or null. A hold ends once the
-  // fields have nothing unsaved (cleared) or its user is back.
+  // The hold on a part's fields when it is another user's (see becomeUser): {key, name, draft} or null. A hold ends when
+  // its user is back, with Discard held work, or once its frozen draft is written into its user's draft entry.
   function heldOf(p) {
     const c = ctx;
     const hold = c && c.held && c.held.get(p.name);
@@ -345,7 +355,7 @@
     const byUser = new Map();
     for (const p of list) {
       const hold = heldOf(p);
-      if (hold && rawDirty(p).savable) byUser.set(hold.name, [...(byUser.get(hold.name) || []), p.name]);
+      if (hold) byUser.set(hold.name, [...(byUser.get(hold.name) || []), p.name]);
     }
     return [...byUser].map(([who, names]) => `${who}'s unsaved ${partsText(names)} are held on the page, not saved as yours; ${keepText(who)}`).join("; ");
   }
@@ -357,9 +367,7 @@
     const out = {};
     for (const p of parts.values()) {
       const hold = heldOf(p);
-      if (!hold) continue;
-      const d = rawDirty(p);
-      if (d.savable || d.unsavable) out[p.name] = hold.name;
+      if (hold) out[p.name] = hold.name;
     }
     return out;
   }
@@ -370,9 +378,8 @@
     for (const p of parts.values()) {
       if (typeof p.onHeld !== "function") continue;
       const hold = heldOf(p);
-      const d = hold ? rawDirty(p) : null;
       try {
-        p.onHeld(hold && (d.savable || d.unsavable) ? hold : null);
+        p.onHeld(hold || null);
       } catch (error) {
         if (root.console) root.console.warn(`[save] the ${p.name} part could not show its hold:`, error);
       }
@@ -618,16 +625,8 @@
 
   // A part's unsaved work of the current user: a part held for another user has none (see heldOf).
   function dirtyOf(p) {
-    const d = rawDirty(p);
-    const hold = heldOf(p);
-    if (!hold) return d;
-    if (!d.savable && !d.unsavable) {
-      const c = ctx;
-      c.held.delete(p.name); // cleared: the hold ends
-      later(() => heldChanged(c), 0);
-      return d;
-    }
-    return { savable: 0, unsavable: 0 };
+    if (heldOf(p)) return { savable: 0, unsavable: 0 }; // ends only with its user back, Discard held work or their draft
+    return rawDirty(p);
   }
 
   function skippedOf(p) {
@@ -1337,14 +1336,7 @@
     for (const p of parts.values()) {
       const hold = heldOf(p);
       if (!hold) continue;
-      const d = rawDirty(p);
-      if (!d.savable && !d.unsavable) continue;
-      let part;
-      try {
-        part = { ...p.draft(), base: hold.base };
-      } catch (error) {
-        continue;
-      }
+      const part = JSON.parse(JSON.stringify(hold.draft)); // as it was when the hold began
       const h = out.get(hold.key) || { name: hold.name, hold, entry: { parts: {}, changedAt: Date.now() }, parts: [] };
       h.entry.parts[p.name] = part;
       h.parts.push(p);

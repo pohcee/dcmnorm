@@ -2438,6 +2438,56 @@ test("C: held work goes into its owner's draft at the next draft write that succ
   v.close();
 });
 
+// D: what the owner's draft gets, or her page when she is back, is her held work as it was when the hold began: edits
+// made to the held fields meanwhile are never hers.
+for (const how of ["draft", "back"]) {
+  test(`D: edits to held fields never reach the owner (${how === "draft" ? "her draft" : "her page when she is back"})`, async () => {
+    const sop = SOP();
+    const ser = SER();
+    let name = "Ana Lee";
+    const identity = { current: () => ({ name }), set: (n) => (name = n) };
+    const identityApi = { ensure: async () => ({ name, key: name.toLowerCase() }) };
+    let full = false;
+    const sink = fakeSink({
+      saveDraft: async () => {
+        if (full) throw Object.assign(new Error("full"), { code: "DV_DRAFT_QUOTA" });
+      },
+    });
+    const KI = fakeKeyImages();
+    const v = await viewer({ sink, identity, identityApi, keyImages: KI });
+    const view = fakeReportView(v);
+    v.SS.register(v.SS.reportPart(view));
+    await tick(20);
+    full = true;
+    KI.setItems([kiRef(sop.ct1, ser.ct)]);
+    view.findings = "Ana's findings";
+    v.SS.changed();
+    name = "Bo";
+    await v.SS.save();
+    assert.deepEqual(v.SS.state().held, { keyImages: "Ana Lee", report: "Ana Lee" });
+    // Edits that get past the read-only fields (or a host writing into them).
+    view.findings += " + typed by Bo";
+    KI.setItems([kiRef(sop.ct1, ser.ct), kiRef(sop.ct2, ser.ct)]);
+    v.SS.changed();
+    if (how === "draft") {
+      full = false;
+      v.add({ id: "m", sop: sop.mr, series: ser.mr });
+      await v.SS.flushDraft();
+      const ana = entryOf(v.sink.draft, "ana lee");
+      assert.equal(ana.parts.report.findings, "Ana's findings", "exactly her report");
+      assert.deepEqual(kiSops(ana.parts.keyImages.items), [sop.ct1], "exactly her key images");
+    } else {
+      name = "Ana Lee";
+      await v.SS.save(); // her held work saves under her name
+      assert.equal(view.findings, "Ana's findings", "her report as she left it");
+      assert.deepEqual(kiSops(KI.items()), [sop.ct1]);
+      const sr = srObjects(v).at(-1);
+      assert.ok(sr && !JSON.stringify(sr.dataset).includes("typed by Bo"));
+    }
+    v.close();
+  });
+}
+
 test("m3: a v1 draft written next to a v2 entry of the same user is merged into it, not dropped", async () => {
   const sop = SOP();
   const ser = SER();

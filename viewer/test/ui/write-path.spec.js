@@ -480,6 +480,64 @@ test.describe("write path: report", () => {
     await expect(srThumbs(page)).toHaveCount(1);
   });
 
+  // The name changes elsewhere (another tab: no refusal possible) while drafts can't be written: the previous user's report
+  // and key images are held for them, read-only, never saved as the new user's; Discard held work (confirmed) drops them.
+  test("a report and key images held for another user are read-only, and Discard held work drops them", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await startOnOpfs(page, FOLDER);
+    await openFindings(page);
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await page.keyboard.press("k");
+    await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(1);
+    await reportTab(page).click();
+    await page.locator("#dv-report-findings").fill("Ana's findings");
+    await page.evaluate(() => {
+      const set = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (k, v) {
+        if (String(k).startsWith("dv-draft")) throw new DOMException("full", "QuotaExceededError");
+        return set.call(this, k, v);
+      };
+      set.call(window.localStorage, "dv-identity-name", "Bo");
+    });
+    await saveButton(page).click();
+    await expect(page.locator("#status-text")).toContainText("Not saved: Ana's unsaved key images and report are held");
+    expect(await opfsFiles(page, FOLDER)).toHaveLength(0);
+    await expect(page.locator("#dv-report-state")).toHaveText("Ana's unsaved report: held, not yours");
+    await expect(page.locator("#dv-report-findings")).toHaveJSProperty("readOnly", true);
+    await expect(badge(page)).toHaveText("held");
+
+    await openFindings(page);
+    await expect(page.locator("#key-images-strip .kis-held")).toContainText("Ana's unsaved key images: held, not yours");
+    await expect(page.locator("#key-images-strip .kis-tile.is-held")).toHaveCount(1);
+    await expect(page.locator("#key-images-strip .kis-tile.is-stored")).toHaveCount(0);
+    await expect(page.locator("#key-images-strip .kis-remove")).toHaveCount(0);
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await page.keyboard.press("k"); // read-only: not unmarked
+    await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(1);
+
+    await page.evaluate(() => {
+      window.__asked = [];
+      window.confirm = (text) => {
+        window.__asked.push(text);
+        return true;
+      };
+    });
+    await page.locator("#key-images-strip .kis-discard-held").click();
+    await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(0);
+    await expect(page.locator("#key-images-strip .kis-held")).toBeHidden();
+    await reportTab(page).click();
+    await page.locator(".report-tab-discard-held").click();
+    await expect(page.locator("#dv-report-findings")).toHaveValue("");
+    await expect(page.locator("#dv-report-findings")).toHaveJSProperty("readOnly", false);
+    await expect(page.locator("#dv-report-state")).toHaveText("");
+    await expect(page.locator(".report-tab-discard-held")).toBeHidden();
+    await expect(badge(page)).toHaveText("");
+    const asked = await page.evaluate(() => window.__asked);
+    expect(asked).toHaveLength(2);
+    expect(asked[0]).toContain("Discard Ana's unsaved key images?");
+    expect(asked[1]).toContain("Discard Ana's unsaved report?");
+  });
+
   test("the measurement list keeps the focused checkbox when it is drawn again (a store change)", async ({ page, consoleErrors }) => {
     await open(page, consoleErrors);
     await startOnOpfs(page, FOLDER);

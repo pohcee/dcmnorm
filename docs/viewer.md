@@ -281,12 +281,15 @@ and stays for them. Unsaved work is never copied from one name to another and ne
   new name's own draft, if any, comes back.
 - A name the host changes can't be refused: then the previous user's unsaved key images and report stay on the page,
   held for them. While someone else is the user they are not that user's work: never saved, never in that user's draft,
-  and a Save with nothing else to store is refused. The Report tab and the Key images section say so ("Ana's unsaved
-  report: held, not yours") in place of the saved line, the Save badge shows "held" (apart from the user's own count),
+  and a Save with nothing else to store is refused. The held work is kept as it was when the hold began, and the held
+  fields (the report's text and ticks, the key image list and its title) are read-only meanwhile, so nothing typed there
+  is lost or credited to its owner. The Report tab and the Key images section say so ("Ana's unsaved report: held, not
+  yours") in place of the saved line, the key image tiles show it (no saved tick), the Save badge shows "held" (apart from the user's own count),
   and the status line names whose they are and how to keep them: switch back to that name and save. **Discard held work**
   in either notice (confirmed first) drops them and shows the current user's own stored or drafted work again. As soon
-  as a draft can be written again, the held work goes into its owner's draft, the hold ends and the fields show the
-  current user's work, with a status line saying so.
+  as a draft can be written again, the held work (as it was when the hold began) goes into its owner's draft, the hold
+  ends and the fields show the current user's work, with a status line saying so. When the owner is back, their held
+  work comes back to the page as they left it.
 - Work done before any name is known is kept apart (under `""`). When a name is given, it moves into that name's draft and
   the unnamed draft is removed.
 - If that name already has a draft, the two are merged, not replaced. Measurements are merged one by one, by id: an unsaved

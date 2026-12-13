@@ -158,7 +158,7 @@
         const text = (M && M.describe(r).short) || (M && M.TOOLS[r.type] ? M.TOOLS[r.type].label : r.type);
         const where = FP && typeof FP.imageLabel === "function" ? FP.imageLabel(r) : "";
         const owner = r.readOnly && r.owner ? ` (${r.owner})` : "";
-        return `<label class="report-tab-measurement"><input type="checkbox" data-report-measurement="${esc(id)}"${ticked.has(id) ? " checked" : ""}>`
+        return `<label class="report-tab-measurement"><input type="checkbox" data-report-measurement="${esc(id)}"${ticked.has(id) ? " checked" : ""}${ctx.held ? " disabled" : ""}>`
           + `<span class="report-tab-mtext">${esc(text)}${esc(owner)}</span><span class="report-tab-mwhere">${esc(where)}</span></label>`;
       })
       .join("");
@@ -182,6 +182,13 @@
     const held = st.held && st.held.report ? String(st.held.report) : "";
     if (c.els.state) c.els.state.textContent = stateText({ dirty: !!st.dirty.report, saved, held });
     showDiscard(c, held);
+    // Another user's held report is read-only: nothing typed here could be lost or credited to them.
+    if (!!c.held !== !!held) {
+      c.held = held;
+      for (const el of [c.els.findings, c.els.impression]) if (el) el.readOnly = !!held;
+      if (c.els.pdf) c.els.pdf.disabled = !!held;
+      renderList();
+    }
     if (c.els.save) {
       c.els.save.setAttribute("aria-disabled", st.saving ? "true" : "false");
       c.els.save.classList.toggle("disabled", !!st.saving);
@@ -193,7 +200,11 @@
     const state = c.els.state;
     if (!state || !state.parentNode) return;
     if (!held) {
-      if (c.els.discard) c.els.discard.hidden = true;
+      // display too: a .btn's own display wins over [hidden]
+      if (c.els.discard) {
+        c.els.discard.hidden = true;
+        c.els.discard.style.display = "none";
+      }
       return;
     }
     if (!c.els.discard) {
@@ -217,6 +228,7 @@
     c.els.discard.setAttribute("data-held", held);
     c.els.discard.title = `Drop ${held}'s unsaved report and show your own`;
     c.els.discard.hidden = false;
+    c.els.discard.style.display = "";
   }
 
   // ---- lifecycle ----

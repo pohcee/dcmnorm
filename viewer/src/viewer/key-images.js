@@ -233,7 +233,8 @@
       color: var(--text-muted, #aaa); font-variant-numeric: tabular-nums; }
     .kis-mark { position: absolute; top: 2px; left: 3px; font-size: 11px; line-height: 1; text-shadow: 0 0 2px #000; }
     .kis-tile.is-stored .kis-mark { color: #7ad27a; }
-    .kis-tile:not(.is-stored) .kis-mark { top: 5px; left: 5px; width: 7px; height: 7px; border-radius: 50%; background: #ffb547; box-shadow: 0 0 0 1px rgba(0,0,0,.6); }
+    .kis-tile.is-held .kis-pic { border-style: dashed; border-color: #ffb547; }
+    .kis-tile:not(.is-stored):not(.is-held) .kis-mark { top: 5px; left: 5px; width: 7px; height: 7px; border-radius: 50%; background: #ffb547; box-shadow: 0 0 0 1px rgba(0,0,0,.6); }
     .kis-remove { position: absolute; top: 2px; right: 2px; border: 0; border-radius: 3px; background: rgba(0,0,0,.75); color: #fff; font-size: 12px; line-height: 1;
       padding: 1px 4px; cursor: pointer; opacity: 0; }
     .kis-tile:hover .kis-remove, .kis-tile:focus-within .kis-remove { opacity: 1; }
@@ -306,7 +307,15 @@
     keyImagesChanged();
   }
 
+  // While the list is another user's held work it is read-only: nothing changed here could be lost or credited to them.
+  function heldRefuses() {
+    if (!ctx || !ctx.held) return false;
+    status(`These key images are ${ctx.held.name}'s held unsaved work and can't be changed; use Discard held work to drop them`);
+    return true;
+  }
+
   function removeItems(keys) {
+    if (heldRefuses()) return;
     const removed = ctx.store.items().filter((r) => keys.includes(refKey(r)));
     for (const k of keys) {
       ctx.store.remove(k);
@@ -318,6 +327,7 @@
   }
 
   function toggleRef(ref, { thumbFrom, thumbUrl } = {}) {
+    if (heldRefuses()) return false;
     let added;
     try {
       added = ctx.store.toggle(ref);
@@ -452,9 +462,11 @@
     $held.prop("hidden", !ctx.held);
     if (ctx.held) $held.find(".kis-held-text").text(heldText(ctx.held.name));
     $strip.find(".kis-count").text(String(items.length));
-    $strip.find(".kis-more-btn").prop("hidden", !items.length);
+    const held = ctx.held;
+    $strip.find(".kis-more-btn").prop("hidden", !items.length || !!held);
     const $note = $strip.find(".kis-note");
     $note.prop("hidden", !items.length || !ctx.title);
+    $note.find("select").prop("disabled", !!held);
     if (ctx.title) $note.find("select").val(ctx.title.value);
     let missing = 0;
     const tiles = items
@@ -463,15 +475,17 @@
         const thumb = thumbFor(r);
         if (!thumb) missing += 1;
         const label = shortLabel(r);
-        const stored = !!ctx.stored[k];
-        return `<div class="kis-tile${stored ? " is-stored" : ""}${thumb ? "" : " no-pic"}" role="button" tabindex="0" data-key="${esc(k)}" data-index="${i}"
-          title="${esc(`Show ${r.label || label}${stored ? " (in the study)" : " (not in the study yet)"}`)}">
+        // Held: another user's unsaved list, neither saved nor this user's (no tick, no dot, no remove).
+        const stored = !held && !!ctx.stored[k];
+        const state = held ? ` (${held.name}'s held unsaved work)` : stored ? " (in the study)" : " (not in the study yet)";
+        return `<div class="kis-tile${stored ? " is-stored" : ""}${held ? " is-held" : ""}${thumb ? "" : " no-pic"}" role="button" tabindex="0" data-key="${esc(k)}" data-index="${i}"
+          title="${esc(`Show ${r.label || label}${state}`)}">
           <div class="kis-pic" ${thumb ? `style="${esc(picStyle(thumb))}"` : ""}>
             ${thumb ? "" : '<span class="glyphicon glyphicon-picture kis-placeholder" aria-hidden="true"></span>'}
             <span class="kis-mark" aria-hidden="true">${stored ? "&#10003;" : ""}</span>
           </div>
           <span class="kis-label">${esc(label)}</span>
-          <button type="button" class="kis-remove" data-key="${esc(k)}" aria-label="Remove ${esc(label)}" title="Remove">&times;</button>
+          ${held ? "" : `<button type="button" class="kis-remove" data-key="${esc(k)}" aria-label="Remove ${esc(label)}" title="Remove">&times;</button>`}
         </div>`;
       })
       .join("");
@@ -589,6 +603,10 @@
       pickedByPointer = false;
     });
     $strip.on("change", ".kis-note select", (event) => {
+      if (heldRefuses()) {
+        if (ctx.title) event.currentTarget.value = ctx.title.value;
+        return;
+      }
       const title = noteTitle(event.currentTarget.value);
       if (!title) return;
       ctx.title = title;
