@@ -160,6 +160,7 @@ async function viewer(opts = {}) {
       DownloadSink: FakeDownloadSink,
       doc,
       debounceMs: 5,
+      ...(opts.locks !== undefined ? { locks: opts.locks } : {}),
     },
   });
   await SS.ready();
@@ -3393,5 +3394,109 @@ test("4903411864: a merge over 200 key images keeps every one in the list and th
   v.SS.changed();
   await v.SS.save();
   assert.equal(kosObjects(v).length, 1, "saved once at most 200");
+  v.close();
+});
+
+// ---- Two tabs on one study (CodeRabbit 4903411873, owner ruling): the draft's read-modify-write runs under a Web Lock ----
+
+// One browser storage seen by two tabs: every read takes a moment (so two unlocked writes interleave).
+function sharedDrafts() {
+  const shared = { draft: null, writes: 0, inside: [] };
+  const sinkFor = () => {
+    const sink = fakeSink();
+    sink.loadDraft = async () => {
+      shared.inside.push(shared.held > 0);
+      await tick(5);
+      return shared.draft ? JSON.parse(JSON.stringify(shared.draft)) : null;
+    };
+    sink.saveDraft = async (uid, d) => {
+      shared.inside.push(shared.held > 0);
+      shared.writes += 1;
+      shared.draft = d ? JSON.parse(JSON.stringify(d)) : null;
+      sink.draft = shared.draft;
+    };
+    return sink;
+  };
+  return { shared, sinkFor };
+}
+
+// A Web Locks stand-in: exclusive locks by name, granted in order.
+function fakeLocks(shared) {
+  const tails = new Map();
+  const requests = [];
+  return {
+    requests,
+    request(name, options, fn) {
+      requests.push({ name, mode: options && options.mode });
+      const prev = tails.get(name) || Promise.resolve();
+      const run = prev.then(async () => {
+        shared.held = (shared.held || 0) + 1;
+        try {
+          return await fn({ name, mode: options.mode });
+        } finally {
+          shared.held -= 1;
+        }
+      });
+      tails.set(name, run.catch(() => {}));
+      return run;
+    },
+  };
+}
+
+test("4903411873: two tabs of different users writing at once both keep their entries (one Web Lock per draft key)", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const { shared, sinkFor } = sharedDrafts();
+  const locks = fakeLocks(shared);
+  const ana = await viewer({ sink: sinkFor(), identity: { current: () => ({ name: "Ana" }) }, locks });
+  const bo = await viewer({ sink: sinkFor(), identity: { current: () => ({ name: "Bo" }) }, locks });
+  await tick(20);
+  ana.add({ id: "a", sop: sop.ct1, series: ser.ct });
+  bo.add({ id: "b", sop: sop.mr, series: ser.mr });
+  await Promise.all([ana.SS.flushDraft(), bo.SS.flushDraft()]);
+  await tick(30);
+  await Promise.all([ana.SS.flushDraft(), bo.SS.flushDraft()]);
+  assert.ok(entryOf(shared.draft, "ana"), "Ana's entry");
+  assert.ok(entryOf(shared.draft, "bo"), "Bo's entry");
+  assert.ok(locks.requests.length > 0);
+  for (const r of locks.requests) assert.deepEqual(r, { name: `dv-draft-v2:${F.STUDY_A1}`, mode: "exclusive" });
+  const writes = shared.inside.slice(-4);
+  assert.ok(writes.length && writes.every(Boolean), "the draft writes' reads and writes run inside the lock");
+  ana.close();
+  bo.close();
+});
+
+test("4903411873: two tabs of the same user lose neither tab's records; a record one tab removes stays removed", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const { shared, sinkFor } = sharedDrafts();
+  const locks = fakeLocks(shared);
+  const t1 = await viewer({ sink: sinkFor(), locks });
+  const t2 = await viewer({ sink: sinkFor(), locks });
+  await tick(20);
+  const ids = () => (entryOf(shared.draft, "ana").parts.measurements.records || []).map((r) => r.id).sort();
+  t1.add({ id: "a", sop: sop.ct1, series: ser.ct });
+  await t1.SS.flushDraft();
+  t2.add({ id: "b", sop: sop.mr, series: ser.mr });
+  await t2.SS.flushDraft();
+  assert.deepEqual(ids(), ["a", "b"], "tab 2 kept tab 1's record");
+  t1.add({ id: "c", sop: sop.ct2, series: ser.ct });
+  await t1.SS.flushDraft();
+  assert.deepEqual(ids(), ["a", "b", "c"], "tab 1 kept tab 2's record");
+  t1.store.remove("a");
+  await t1.SS.flushDraft();
+  assert.deepEqual(ids(), ["b", "c"], "a removed in tab 1 stays removed");
+  t1.close();
+  t2.close();
+});
+
+test("without navigator.locks a draft write is made as before (no lock)", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const v = await viewer({ locks: null });
+  await tick(20);
+  v.add({ id: "a", sop: sop.ct1, series: ser.ct });
+  await v.SS.flushDraft();
+  assert.ok(entryOf(v.sink.draft, "ana").parts.measurements);
   v.close();
 });
