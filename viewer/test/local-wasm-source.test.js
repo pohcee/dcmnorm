@@ -1083,3 +1083,130 @@ test("a no-meta series still builds a volume", async () => {
   assert.equal(source.stats.wholeReads, 2 * 3);
   source.close();
 });
+
+// ---- carried from Task 7's review ------------------------------------------------------------------------------------
+
+test("colour stacks are counted at RGBA8: the source's estimate and the page's slab planner", async () => {
+  const ss = require("../src/viewer/study-store.js");
+  const source = await openAlpha();
+  assert.equal(source.colorTextureBytesPerPixel, 4);
+  // One 16x16 RGB US layer: 768 bytes at RGB8, 1024 as the frame op gives it.
+  const US = { studyInstanceUID: F.STUDY_A1, sopInstanceUIDs: [A1("3.1")] };
+  await assert.rejects(source.wsRequest("studies.imageStackTexture", { ...US, maxStackBytes: 16 * 16 * 3 }), { code: "GPU_VOLUME_TOO_LARGE" });
+  const stack = await source.wsRequest("studies.imageStackTexture", { ...US, maxStackBytes: 16 * 16 * 4 });
+  assert.equal(stack.dataBytes.length, 16 * 16 * 4);
+  source.close();
+  // The page's planner counts what its source says (render-server's RGB8 otherwise).
+  const settings = { slabBytes: 4000, minStackBytes: 0 };
+  const store = (src) => new ss.StudyStore({ wsReady: true, wsRequest: async () => ({}), ...src }, { headless: true });
+  store({ colorTextureBytesPerPixel: 4 });
+  assert.equal(ss.stackColorBytesPerPixel(), 4);
+  assert.deepEqual([ss.planFrameStackSlabs(10, 10, 30, true, settings, 1e9).frameBytes, ss.planFrameStackSlabs(10, 10, 30, true, settings, 1e9).slabFrames], [400, 10]);
+  assert.equal(ss.planFrameStackSlabs(10, 10, 30, false, settings, 1e9).frameBytes, 200);
+  store({});
+  assert.equal(ss.stackColorBytesPerPixel(), 3);
+  assert.equal(ss.planFrameStackSlabs(10, 10, 30, true, settings, 1e9).frameBytes, 300);
+});
+
+test("a stack of uint16 and int16 layers is packed, not refused", async () => {
+  const mixed = F.mixedSlopeStack(wasm, { slopes: [1, 1], signed: [false, true] });
+  const { source, log } = openLogged(mixed);
+  await source.ready;
+  const stack = await source.wsRequest("studies.imageStackTexture", { studyInstanceUID: F.STUDY_MIXED, sopInstanceUIDs: mixed.map((f) => f.sop) });
+  const expected = textureOf(wasm.exportFrameStackTexture(mixed.map((f) => ({ source: f.bytes })), { compression: "none" }));
+  assert.deepEqual(stack.texture, expected.texture);
+  assert.deepEqual(Buffer.from(stack.dataBytes), Buffer.from(expected.dataBytes));
+  assert.deepEqual(ops(log), ["frame", "frame", "stackPack"]);
+  assert.equal(log.find((j) => j.op === "stackPack").msg.layers.signed.join(), "false,true");
+  source.close();
+});
+
+test("a legacy layer joins the stack's per-frame path: no second pass", async () => {
+  // Study A1's CT series with its middle slice stripped of File Meta (no frame index: the no-span, legacy route).
+  const cts = [1, 2, 3].map((i) => files.find((f) => f.sop === A1(`1.${i}`)));
+  const { source, log } = openLogged(cts.map((f, i) => ({ path: f.path, bytes: i === 1 ? F.stripMeta(f.bytes) : f.bytes })));
+  const { patients } = await source.ready;
+  if (!source.selectedPatientKey) source.selectPatient(patients[0].patientKey);
+  const sops = cts.map((f) => f.sop);
+  const stack = await source.wsRequest("studies.imageStackTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUIDs: sops });
+  const expected = textureOf(wasm.exportFrameStackTexture(cts.map((f) => ({ source: f.bytes })), { compression: "none", windowCenter: 40, windowWidth: 400 }));
+  assert.deepEqual(modalityOf(stack), modalityOf(expected));
+  assert.deepEqual(ops(log), ["frame", "frame", "frame", "stackPack"], "one frame job per layer, then the pack (the legacy layer's samples are its export's)");
+  assert.deepEqual([source.stats.routes.legacy, source.stats.routes.wasm, source.stats.wholeReads], [1, 2, 1]);
+  source.close();
+});
+
+test("pool: a queued job's priority can be raised", async () => {
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  const order = [];
+  const pool = Pool.createDecodePool({
+    workers: 1,
+    createWorker: () =>
+      Worker.createInProcessWorker({
+        async handle(op, msg) {
+          if (msg.tag === "block") await gate;
+          order.push(msg.tag);
+          return { result: msg.tag };
+        },
+      }),
+  });
+  const block = pool.run("x", { tag: "block" }, { priority: "texture" });
+  const background = pool.run("x", { tag: "background" }, { priority: "background" });
+  const texture = pool.run("x", { tag: "texture" }, { priority: "texture" });
+  assert.equal(pool.raise(background.jobId, "interactive"), true);
+  assert.equal(pool.raise(background.jobId, "prefetch"), false, "never lowered");
+  assert.equal(pool.raise(block.jobId, "interactive"), false, "a running job stays as it is");
+  assert.equal(pool.raise(9999, "interactive"), false);
+  assert.equal(pool.pendingCount((job) => job.priority === "interactive"), 1);
+  release();
+  await Promise.all([block, background, texture]);
+  assert.deepEqual(order, ["block", "background", "texture"]);
+  pool.terminate();
+});
+
+test("the displayed frame joining a background stack layer raises its job", async () => {
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const { source, log } = await openLoggedAlpha({ workers: 1, gate: () => held });
+  const stack = source.wsRequest("studies.imageStackTexture", { ...MR, frameIndex: 0, priority: "background" });
+  for (let i = 0; !log.some((j) => j.op === "frame"); i += 1) {
+    if (i > 200) assert.fail("no frame job was queued");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  assert.equal(source._pool.pendingCount((job) => job.priority === "background"), 3);
+  const image = source.wsRequest("studies.imageTexture", { ...MR, frameIndex: 2, priority: "interactive" });
+  for (let i = 0; source._pool.pendingCount((job) => job.priority === "interactive") === 0; i += 1) {
+    if (i > 200) assert.fail("the shared job was not raised");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  assert.equal(source._pool.pendingCount((job) => job.priority === "background"), 2);
+  release();
+  await Promise.all([stack, image]);
+  // Frame 0 was running; frame 2 (raised) ran before frame 1.
+  assert.deepEqual(log.filter((j) => j.op === "frame").map((j) => j.msg.frameIndex), [0, 2, 1]);
+  source.close();
+});
+
+test("histogram: the legacy route's grey values and its RGB8 colour", async () => {
+  // Study A1's CT and RGB US without File Meta: no frame index, so the no-span legacy route (exportFrameTexture /
+  // exportFrameTextureRgb, RGB8). Their histograms equal the with-meta files' (the wasm route's).
+  const pick = (sop) => files.find((f) => f.sop === sop);
+  const { source: withMeta } = await openLoggedAlpha();
+  const asked = [
+    { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("1.1"), binCount: 8 },
+    { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("3.1"), binCount: 8 },
+    { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("3.1"), binCount: 4, minValue: 10, maxValue: 200 },
+  ];
+  const expected = [];
+  for (const payload of asked) expected.push((await withMeta.wsRequest("studies.histogram", payload)).histograms);
+  withMeta.close();
+  const { source, log } = openLogged([A1("1.1"), A1("3.1")].map((sop) => ({ path: pick(sop).path, bytes: F.stripMeta(pick(sop).bytes) })));
+  const { patients } = await source.ready;
+  if (!source.selectedPatientKey) source.selectPatient(patients[0].patientKey);
+  for (let i = 0; i < asked.length; i += 1) assert.deepEqual((await source.wsRequest("studies.histogram", asked[i])).histograms, expected[i], JSON.stringify(asked[i]));
+  assert.equal(source.stats.routes.legacy, 3);
+  const results = log.filter((j) => j.op === "frame");
+  assert.ok(results.every((j) => j.msg.span === null && j.msg.output === "pixels"));
+  source.close();
+});

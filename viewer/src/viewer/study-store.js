@@ -203,14 +203,21 @@ function resetGpuMaxStackBytes() {
   gpuMaxStackBytesCache = null;
 }
 
+// Bytes a colour pixel of a stack layer takes from the source: its own colorTextureBytesPerPixel
+// (the local WasmSource's RGBA8: 4), else render-server's RGB8 (3).
+function stackColorBytesPerPixel(source = stackSlabSource) {
+  const n = Number(source && source.colorTextureBytesPerPixel);
+  return n > 0 ? n : 3;
+}
+
 // The server's own estimate: Rows x Columns x frames, 2 bytes a sample for grayscale (uint16
-// worst case), 3 for RGB8, before compression - against this workstation's limit. Unknown
-// dimensions: not decided here (the server skips its check too).
+// worst case), stackColorBytesPerPixel for colour, before compression - against this
+// workstation's limit. Unknown dimensions: not decided here (the server skips its check too).
 function frameStackExceedsLimit(rows, columns, frameCount, isColor) {
   const r = Number(rows) || 0;
   const c = Number(columns) || 0;
   if (!(r > 0) || !(c > 0)) return false;
-  return r * c * frameCount * (isColor ? 3 : 2) > gpuMaxStackBytes();
+  return r * c * frameCount * (isColor ? stackColorBytesPerPixel() : 2) > gpuMaxStackBytes();
 }
 
 // A multiframe instance's own frames over the limit (a full-field tomosynthesis object): straight
@@ -251,7 +258,7 @@ function planFrameStackSlabs(rows, columns, frameCount, isColor, settings = stac
   const c = Number(columns) || 0;
   const frames = Math.floor(Number(frameCount) || 0);
   if (!(r > 0) || !(c > 0) || frames < 2) return null;
-  const frameBytes = r * c * (isColor ? 3 : 2);
+  const frameBytes = r * c * (isColor ? stackColorBytesPerPixel() : 2);
   const stackBytes = frameBytes * frames;
   if (stackBytes <= gpuLimit && stackBytes < settings.minStackBytes) return null;
   const slabFrames = Math.max(1, Math.floor(settings.slabBytes / frameBytes));
@@ -3740,7 +3747,7 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     buildSeriesList, supersededSopUids, splitIntoVirtualSeries, getSeriesDisplayLabel, findSeriesIndexForInstance,
     findContributingSeriesForReferences, findImageInstanceInStudy, getGpuStackCacheKey, decodeGpuStackTextureResponse, losslessTextureCached,
-    planFrameStackSlabs, stackSlabRange, getGpuStackSlabCacheKey, stackSlabSettings, readCachedGpuTexture, SLAB_STACK_PERMANENT_CODES,
+    planFrameStackSlabs, stackColorBytesPerPixel, stackSlabRange, getGpuStackSlabCacheKey, stackSlabSettings, readCachedGpuTexture, SLAB_STACK_PERMANENT_CODES,
     getGpuVolumeCacheKey, getGpuFrameCacheKey, gpuCacheKeySeries, losslessTaskSeriesKey, getSeriesImageInstances, heldTextureKey, indexHeldTextures, FRAME_STACK_DEFAULT_BYTES, FRAME_STACK_CEILING_BYTES, frameStackExceedsLimit, isFrameStackEligible,
     classifyGpuRenderer, gpuMaxStackBytes, lowerGpuMaxStackBytes, resetGpuMaxStackBytes, getSeriesPdfInstances, getFrameCountForInstance, StudyStore,
     getPresentationStateGroupKey, getDisplayablePresentationStateInstances, resolvePresentationStateForSeries,

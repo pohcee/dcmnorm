@@ -520,13 +520,15 @@ export const STUDY_MIXED = "1.2.826.0.1.3680043.10.1512.4";
 /**
  * Two single-frame 24x20 MR files in one series (patient SYN-A, study STUDY_MIXED), RescaleSlope 1 and 2 (intercept 0):
  * a frame stack whose layers' rescale differs. [{path, bytes, kind, sop, study, series, patient}].
+ * opts: slopes (default [1, 2]); signed: per file, PixelRepresentation 1 with negative values (default [false, false]):
+ * a stack of uint16 and int16 layers.
  */
-export function mixedSlopeStack(wasm) {
+export function mixedSlopeStack(wasm, { slopes = [1, 2], signed = [false, false] } = {}) {
   const series = `${STUDY_MIXED}.1`;
   const base = { ...ALPHA, study: STUDY_MIXED, series, date: "20261102", description: "MR SYNTHETIC" };
-  return [1, 2].map((slope, i) => {
+  return slopes.map((slope, i) => {
     const sop = `${series}.${i + 1}`;
-    const px = new Uint16Array(20 * 24).map((_, j) => (j * 11 + i * 7) % 2000);
+    const px = signed[i] ? new Int16Array(20 * 24).map((_, j) => ((j * 11 + i * 7) % 2000) - 1000) : new Uint16Array(20 * 24).map((_, j) => (j * 11 + i * 7) % 2000);
     const document = doc([
       ...common({ ...base, sop, sopClass: "1.2.840.10008.5.1.4.1.1.4", modality: "MR", number: i + 1, seriesNumber: 1 }),
       el(0x00280002, "US", 1),
@@ -536,7 +538,7 @@ export function mixedSlopeStack(wasm) {
       el(0x00280100, "US", 16),
       el(0x00280101, "US", 12),
       el(0x00280102, "US", 11),
-      el(0x00280103, "US", 0),
+      el(0x00280103, "US", signed[i] ? 1 : 0),
       el(0x00281052, "DS", "0"),
       el(0x00281053, "DS", String(slope)),
       el(0x7fe00010, "OW", new Uint8Array(px.buffer)),

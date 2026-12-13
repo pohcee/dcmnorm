@@ -4,6 +4,9 @@
 // ranks, RenderSocket's PRIORITY_RANK), oldest first within one. The viewer's jobs have no affinity (each reads only its
 // own span or header); a job with an `affinity` key always runs on the same worker (kept for a host's own jobs).
 //
+// A queued job's priority can be raised (raise): a request of higher priority that joins a job already queued (a shared
+// frame job) moves it up.
+//
 // Worker protocol: post {id, op, ...msg} -> {id, ok: true, result} | {id, ok: false, error: {code, message}}.
 // A worker is anything with postMessage, addEventListener("message" | "error") and terminate(): a module Worker in the
 // browser, decode-worker.js createInProcessWorker in the tests.
@@ -53,8 +56,8 @@ function toError(payload) {
 }
 
 /**
- * {run(op, msg, {priority, affinity, transfer}) -> Promise (with .jobId), cancel(jobId) -> boolean, pendingCount(),
- * size, terminate()}. `createWorker(index)` makes one worker (called `workers` times, up front).
+ * {run(op, msg, {priority, affinity, transfer}) -> Promise (with .jobId), cancel(jobId) -> boolean,
+ * raise(jobId, priority) -> boolean, pendingCount(), size, terminate()}. `createWorker(index)` makes one worker (called `workers` times, up front).
  */
 export function createDecodePool({ workers, createWorker } = {}) {
   const count = Number(workers) > 0 ? Math.floor(Number(workers)) : defaultWorkerCount(typeof navigator !== "undefined" ? navigator.hardwareConcurrency : undefined);
@@ -142,6 +145,16 @@ export function createDecodePool({ workers, createWorker } = {}) {
       else shared.push(job);
       dispatch();
       return promise;
+    },
+    // A queued job takes `priority` when that ranks higher than its own (it keeps its place among equals: its seq). False
+    // when the job is unknown, already running or already at least that high.
+    raise(id, priority) {
+      const job = jobs.get(id);
+      if (!job || job.cancelled || !Object.hasOwn(PRIORITY_RANK, priority) || PRIORITY_RANK[priority] >= job.rank) return false;
+      if (slots.some((s) => s.current === job)) return false;
+      job.rank = PRIORITY_RANK[priority];
+      job.priority = priority;
+      return true;
     },
     // A queued job is dropped; a running one finishes in its worker, but its caller is told CANCELLED now.
     cancel(id) {

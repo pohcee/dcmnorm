@@ -84,6 +84,9 @@ export const VIDEO_TRANSFER_SYNTAXES = Object.freeze(
 // What the ready frame says about slabs (render-server's defaults, DV_STACK_SLAB_MB / DV_STACK_SLAB_MIN_MB).
 const STACK_SLAB_MIN_STACK_BYTES = 256 * 1024 * 1024;
 const DEFAULT_MAX_VOLUME_BYTES = 1024 ** 3;
+// Bytes a pixel of a colour frame-stack layer: the frame op's RGBA8 (the slab planner, study-store.js, reads it from
+// the source as colorTextureBytesPerPixel; render-server's RGB8 is 3).
+const COLOR_TEXTURE_BYTES_PER_PIXEL = 4;
 
 function coded(code, message) {
   const error = new Error(message);
@@ -320,6 +323,7 @@ export class WasmStudySource {
     this.stackSlabBytes = VC.DEFAULT_STACK_SLAB_TARGET_BYTES;
     this.stackSlabMinBytes = STACK_SLAB_MIN_STACK_BYTES;
     this.stats = { decodes: 0, frameIndex: { cached: 0, scanned: 0 }, routes: Object.fromEntries(FRAME_ROUTES.map((r) => [r, 0])), wholeReads: 0 };
+    this.colorTextureBytesPerPixel = COLOR_TEXTURE_BYTES_PER_PIXEL;
     this.wholeReadMaxBytes = wholeReadLimit(opts);
     this._frameIndexCache = opts.frameIndexCache === false ? null : opts.frameIndexCache || (availableIndexedDB() ? createFrameIndexCache() : null);
     this._wasmVersion = null;
@@ -608,6 +612,9 @@ export class WasmStudySource {
       this._inflight.set(key, job);
       this._frameJobs.set(job.id, job);
       this.stats.decodes += 1;
+    } else {
+      // A caller of higher priority joining a queued job (the displayed frame joining a background stack layer) raises it.
+      this._pool.raise(job.id, entry.priority);
     }
     job.holders.add(entry);
     entry.jobs.push(job.id);
@@ -896,8 +903,13 @@ export class WasmStudySource {
     const slab = VC.resolveSlabRange(payload);
     const limit = VC.resolveMaxStackBytes(payload);
     const estimate = VC.estimateFrameStackSize(bySop, payload);
-    if (slab && estimate) VC.checkSlabRange(slab, estimate.frameCount, estimate.bytes / estimate.frameCount, limit, slabOpts);
-    else if (estimate && estimate.bytes > limit) throw VC.frameStackTooLargeError(estimate.frameCount, estimate.cols, estimate.rows, limit);
+    if (estimate) {
+      // viewer-core counts colour at RGB8's 3 bytes; the frame op's colour layers are RGBA8.
+      const first = bySop.get(Array.isArray(payload.sopInstanceUIDs) && payload.sopInstanceUIDs.length > 0 ? String(payload.sopInstanceUIDs[0]) : String(payload.sopInstanceUID || "").trim());
+      const layerBytes = estimate.rows * estimate.cols * (first && VC.isColorInstance(first.metadata) ? this.colorTextureBytesPerPixel : 2);
+      if (slab) VC.checkSlabRange(slab, estimate.frameCount, layerBytes, limit, slabOpts);
+      else if (layerBytes * estimate.frameCount > limit) throw VC.frameStackTooLargeError(estimate.frameCount, estimate.cols, estimate.rows, limit);
+    }
 
     const sopInstanceUIDs = Array.isArray(payload.sopInstanceUIDs) && payload.sopInstanceUIDs.length > 0 ? payload.sopInstanceUIDs.map(String) : null;
     let sources;
@@ -944,7 +956,7 @@ export class WasmStudySource {
     const totalFrames = sources.reduce((total, s) => total + (s.frameIndices ? s.frameIndices.length : 1), 0);
     const rows = Number(representative.Rows) || 0;
     const cols = Number(representative.Columns) || 0;
-    const frameBytes = rows > 0 && cols > 0 ? rows * cols * (color ? 3 : 2) : 0;
+    const frameBytes = rows > 0 && cols > 0 ? rows * cols * (color ? this.colorTextureBytesPerPixel : 2) : 0;
     if (slab) {
       VC.checkSlabRange(slab, totalFrames, frameBytes, limit, slabOpts);
       sources = sliceFrameStackSources(sources, slab.start, slab.count);
