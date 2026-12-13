@@ -655,6 +655,14 @@ test("frame op without a frame index: the no-span path, wholeRead and LOCAL_FILE
   assert.equal(read.wholeRead, true);
   assert.equal(read.route, "legacy");
   await assert.rejects(frameHandler().handle("frame", { ...whole, wholeReadMaxBytes: 100 }), { code: "LOCAL_FILE_TOO_LARGE" });
+  // PALETTE COLOR without an index: colour, not its indices as grey (the protocol carries no colour hint).
+  const palette = paletteFile();
+  const pal = (await frameHandler().handle("frame", { ...msg, file: { id: "p", readable: { kind: "bytes", bytes: palette }, size: palette.length }, frameIndex: 0 })).result;
+  const palWant = Worker.toTextureResponse(wasm.exportFrameTextureRgb(palette, { frameIndex: 0, compression: "none" }));
+  assert.equal(pal.sampleFormat, "rgb8");
+  assert.deepEqual(Buffer.from(pal.dataBytes), Buffer.from(palWant.dataBytes));
+  // A `color: false` hint still decides it.
+  assert.equal((await frameHandler().handle("frame", { ...msg, file: { id: "p", readable: { kind: "bytes", bytes: palette }, size: palette.length }, frameIndex: 0, color: false })).result.sampleFormat, "uint16");
   // Colour without an index.
   const us = files.find((f) => f.path === "DISC/DICOM/A1S3/I1").bytes;
   const rgb = (await frameHandler().handle("frame", { ...msg, file: { id: "u", readable: { kind: "bytes", bytes: us }, size: us.length }, frameIndex: 0 })).result;

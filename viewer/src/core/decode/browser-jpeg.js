@@ -3,6 +3,8 @@
 // createImageBitmap (Firefox, Safari), found by feature detection. No colour-space conversion: an ICC profile that
 // must be applied sends the frame to the legacy route before it gets here.
 
+import { jpegVerticalChromaSubsampled } from "./frame-route.js";
+
 function sizeError(width, height, want) {
   const error = new Error(`browser JPEG decode gave ${width}x${height}, the header says ${want.width}x${want.height}`);
   error.code = "BROWSER_JPEG_SIZE";
@@ -11,6 +13,8 @@ function sizeError(width, height, want) {
 
 // 4:2:0 chroma: Chromium's VideoFrame-to-RGB conversion upsamples it differently from libjpeg's (and dcmnorm's) fancy
 // upsampling, up to ~74 levels apart at colour edges (sc_jpeg_dcmtk_ybr_n1/np); createImageBitmap decodes those within 2.
+// Such codestreams are found from their SOF before decoding (jpegVerticalChromaSubsampled); the frame format check
+// stays as a safety net.
 const UNFAITHFUL_FRAME_FORMATS = new Set(["I420", "I420A"]);
 
 // RGBA of an image source (VideoFrame or ImageBitmap) through a 2D canvas.
@@ -71,7 +75,8 @@ export function browserJpegAvailable(scope = globalThis) {
  */
 export async function decodeJpegRgba(codestream, { width, height }) {
   const want = { width, height };
-  if (typeof ImageDecoder === "function") { // eslint-disable-line no-undef
+  const imageDecoderFaithful = !jpegVerticalChromaSubsampled(codestream);
+  if (imageDecoderFaithful && typeof ImageDecoder === "function") { // eslint-disable-line no-undef
     let supported = true;
     try {
       supported = typeof ImageDecoder.isTypeSupported !== "function" || (await ImageDecoder.isTypeSupported("image/jpeg")); // eslint-disable-line no-undef

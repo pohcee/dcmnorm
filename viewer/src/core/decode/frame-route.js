@@ -34,44 +34,67 @@ export function chooseRoute(pixel, { icc = "apply", targetMaxDim, codestream, su
   return "wasm";
 }
 
+// A codestream's marker segments up to SOS: {sof: {marker, precision, factors: [{h, v}]}, adobeTransform} or null when
+// it isn't a well-formed JPEG header (no SOI, cut short, no SOF, two SOFs, no SOS).
+function scanJpeg(b) {
+  if (!b || b.length < 4 || b[0] !== 0xff || b[1] !== 0xd8) return null;
+  let adobeTransform = null;
+  let sof = null;
+  let at = 2;
+  while (at < b.length) {
+    if (b[at] !== 0xff) return null;
+    // Fill bytes: a run of 0xFF before the marker.
+    while (at < b.length && b[at] === 0xff) at += 1;
+    if (at >= b.length) return null;
+    const marker = b[at];
+    at += 1;
+    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue; // no length
+    if (marker === 0xd9) return null; // EOI before SOS
+    if (at + 2 > b.length) return null;
+    const length = (b[at] << 8) | b[at + 1];
+    if (length < 2 || at + length > b.length) return null;
+    const body = at + 2;
+    if (marker === 0xda) return sof ? { sof, adobeTransform } : null;
+    if (marker === 0xee && length >= 14 && b[body] === 0x41 && b[body + 1] === 0x64 && b[body + 2] === 0x6f && b[body + 3] === 0x62 && b[body + 4] === 0x65) {
+      adobeTransform = b[body + 11];
+    } else if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      if (sof !== null) return null;
+      const count = length >= 8 ? b[body + 5] : 0;
+      if (length < 8 + 3 * count) return null;
+      const factors = [];
+      for (let c = 0; c < count; c += 1) factors.push({ h: b[body + 7 + 3 * c] >> 4, v: b[body + 7 + 3 * c] & 15 });
+      sof = { marker, precision: b[body], factors };
+    }
+    at += length;
+  }
+  return null; // no SOS
+}
+
 /**
  * Whether the browser's JPEG decoder gives a colour codestream the colours DICOM means: an 8-bit SOF0/SOF1/SOF2, and
  * for RGB an Adobe APP14 segment saying "no transform" (without it a browser converts from YCbCr); for YBR_FULL and
  * YBR_FULL_422 anything but that marker. Markers are scanned up to SOS.
  */
 export function jpegColourSafe(codestream, photometric) {
-  const b = codestream;
-  if (!b || b.length < 4 || b[0] !== 0xff || b[1] !== 0xd8) return false;
-  let adobeTransform = null;
-  let sof = null;
-  let at = 2;
-  while (at < b.length) {
-    if (b[at] !== 0xff) return false;
-    // Fill bytes: a run of 0xFF before the marker.
-    while (at < b.length && b[at] === 0xff) at += 1;
-    if (at >= b.length) return false;
-    const marker = b[at];
-    at += 1;
-    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue; // no length
-    if (marker === 0xd9) return false; // EOI before SOS
-    if (at + 2 > b.length) return false;
-    const length = (b[at] << 8) | b[at + 1];
-    if (length < 2 || at + length > b.length) return false;
-    const body = at + 2;
-    if (marker === 0xda) break;
-    if (marker === 0xee && length >= 14 && b[body] === 0x41 && b[body + 1] === 0x64 && b[body + 2] === 0x6f && b[body + 3] === 0x62 && b[body + 4] === 0x65) {
-      adobeTransform = b[body + 11];
-    } else if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-      if (sof !== null) return false;
-      sof = { marker, precision: b[body] };
-    }
-    at += length;
-  }
-  if (at >= b.length) return false; // no SOS
-  if (!sof || sof.precision !== 8 || (sof.marker !== 0xc0 && sof.marker !== 0xc1 && sof.marker !== 0xc2)) return false;
+  const scan = scanJpeg(codestream);
+  if (!scan) return false;
+  const { sof, adobeTransform } = scan;
+  if (sof.precision !== 8 || (sof.marker !== 0xc0 && sof.marker !== 0xc1 && sof.marker !== 0xc2)) return false;
   if (photometric === "RGB") return adobeTransform === 0;
   if (photometric === "YBR_FULL" || photometric === "YBR_FULL_422") return adobeTransform !== 0;
   return false;
+}
+
+/**
+ * Whether a colour codestream's components differ in vertical sampling (4:2:0 and the like: Chromium's ImageDecoder
+ * gives those as I420 frames whose conversion to RGB isn't libjpeg's upsampling, so browser-jpeg.js decodes them with
+ * createImageBitmap instead). False for one component, 4:4:4 and 4:2:2, and for anything scanJpeg can't read.
+ */
+export function jpegVerticalChromaSubsampled(codestream) {
+  const scan = scanJpeg(codestream);
+  if (!scan || scan.sof.factors.length < 2) return false;
+  const v = scan.sof.factors.map((f) => f.v);
+  return Math.max(...v) !== Math.min(...v);
 }
 
 /**

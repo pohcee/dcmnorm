@@ -173,3 +173,25 @@ test("codestreamOf: one item is a view, several are joined, a bad span throws FR
   undefinedLength.set([0xff, 0xff, 0xff, 0xff], 4);
   bad(undefinedLength);
 });
+
+test("jpegVerticalChromaSubsampled: 4:2:0 fixtures true, 4:4:4 / 4:2:2 / grey false", () => {
+  const want = {
+    "sc_jpeg_dcmtk_ybr_n1.dcm": true, // 22 11 11
+    "sc_jpeg_dcmtk_ybr_np.dcm": true, // 22 11 11
+    "sc_jpeg_baseline.dcm": true, // 22 11 11
+    "sc_jpeg_dcmtk_ybr_s4.dcm": false, // 11 11 11
+    "sc_jpeg_dcmtk_cr.dcm": false, // 11 11 11
+    "sc_jpeg_dcmtk_ybr_n2.dcm": false, // 21 11 11 (4:2:2)
+    "sc_jpeg_dcmtk_ybr_s2.dcm": false,
+  };
+  for (const [name, subsampled] of Object.entries(want)) {
+    const bytes = F.repoFile(name);
+    const index = wasm.indexFrames(bytes);
+    const codestream = R.codestreamOf(bytes.subarray(index.spans[0], index.spans[0] + index.spans[1]), true);
+    assert.equal(R.jpegVerticalChromaSubsampled(codestream), subsampled, name);
+  }
+  const grey = wasm.transcode(F.repoFile("sc.dcm"), "1.2.840.10008.1.2.4.50");
+  const gi = wasm.indexFrames(grey);
+  assert.equal(R.jpegVerticalChromaSubsampled(R.codestreamOf(grey.subarray(gi.spans[0], gi.spans[0] + gi.spans[1]), true)), false, "grey");
+  assert.equal(R.jpegVerticalChromaSubsampled(new Uint8Array([1, 2, 3])), false, "not a JPEG");
+});

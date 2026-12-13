@@ -18,7 +18,9 @@
 //   volumeTexture {files, targetMaxDim?, window, compression}          -> {texture, dataBytes}
 //   render        {file, options}                                      -> {mimeType, width, height, dataBytes}
 //   histogram     {file, frameIndices, color, binCount, minValue?, maxValue?} -> {histograms}
-//   dispose       {}  (no answer) frees what the handler holds in wasm memory (its FrameDecoders) before the worker goes
+//   dispose       {}  (no answer) frees what the handler holds in wasm memory (its FrameDecoders). Nothing sends it today:
+//                 the pool's terminate() drops the module worker's whole wasm heap, and the in-process worker disposes its
+//                 handler on terminate(). It is kept for a host that ends a worker's work without terminating it.
 //
 // createDecodeHandler is also what the Node tests run in-process (createInProcessWorker), over the same code.
 
@@ -213,21 +215,10 @@ export function createDecodeHandler(env) {
       },
     };
     const opts = { source, frameIndex: msg.frameIndex || 0, targetMaxDim: msg.targetMaxDim, window: msg.window || {}, compression: "none" };
-    let exported;
-    if (msg.color != null) {
-      exported = exportFrame(null, { ...opts, color: !!msg.color });
-    } else {
-      // No facts to say colour or grey: grey first, colour when grey refuses it.
-      try {
-        exported = exportFrame(null, { ...opts, color: false });
-      } catch (greyError) {
-        try {
-          exported = exportFrame(null, { ...opts, color: true });
-        } catch {
-          throw greyError;
-        }
-      }
-    }
+    // No facts to say colour or grey (the protocol sends none): colour first, since the grey export would take a PALETTE
+    // COLOR image's indices for grey values; exportFrame falls back to grey when the colour export refuses one sample.
+    // A `color` hint, when given, decides it.
+    const exported = exportFrame(null, { ...opts, color: msg.color == null ? true : !!msg.color });
     // Whether the reads covered the whole file.
     ranges.sort((a, b) => a[0] - b[0]);
     let covered = 0;
