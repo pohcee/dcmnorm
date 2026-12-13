@@ -174,32 +174,41 @@ fn js_error_message(error: &JsValue) -> String {
 }
 
 /// The first failure of a JS callback during a call: reported as the call's error, whatever the
-/// library made of the I/O error it caused.
-pub(crate) type Failure = Rc<RefCell<Option<String>>>;
+/// library made of the I/O error it caused. It keeps that failure's message and, for a `source.read`
+/// that threw, what it threw (the reported error's `cause`) together, per call: a wasm call made
+/// from inside a callback has its own and can't clear or replace this one's.
+#[derive(Clone, Default)]
+pub(crate) struct Failure(Rc<RefCell<Option<Failed>>>);
 
-thread_local! {
-    /// What the last failed `source.read` threw, for the reported error's `cause`.
-    static READ_CAUSE: RefCell<Option<JsValue>> = const { RefCell::new(None) };
-}
+/// A failure's message and what the callback threw, if it threw.
+type Failed = (String, Option<JsValue>);
 
-/// Takes (and clears) what the last failed `source.read` threw.
-pub(crate) fn take_read_cause() -> Option<JsValue> {
-    READ_CAUSE.with(|cause| cause.borrow_mut().take())
-}
-
-/// Sets `error.cause` to what the last failed `source.read` threw, if one did.
-pub(crate) fn with_read_cause(error: JsValue) -> JsValue {
-    if let Some(cause) = take_read_cause() {
-        let _ = Reflect::set(&error, &"cause".into(), &cause);
+impl Failure {
+    /// Records `message` unless the call already failed (the first failure is the one reported).
+    pub(crate) fn note(&self, message: String) {
+        self.note_with_cause(message, None);
     }
-    error
+
+    /// As [`Failure::note`], with what the callback threw.
+    pub(crate) fn note_with_cause(&self, message: String, cause: Option<JsValue>) {
+        self.0.borrow_mut().get_or_insert((message, cause));
+    }
+
+    /// Takes the call's failure as the JS error `make` builds from its message, `cause` set when it has one.
+    pub(crate) fn take_error(&self, make: impl FnOnce(&str) -> JsValue) -> Option<JsValue> {
+        let (message, cause) = self.0.borrow_mut().take()?;
+        let error = make(&message);
+        if let Some(cause) = cause {
+            let _ = Reflect::set(&error, &"cause".into(), &cause);
+        }
+        Some(error)
+    }
 }
 
 pub(crate) fn finish<T>(result: Result<T, ApiError>, failure: &Failure) -> Result<T, JsValue> {
-    if let Some(message) = failure.borrow_mut().take() {
-        return Err(with_read_cause(api_error(ApiError::io(message))));
+    if let Some(error) = failure.take_error(|message| api_error(ApiError::io(message.to_owned()))) {
+        return Err(error);
     }
-    take_read_cause();
     result.map_err(api_error)
 }
 
@@ -220,7 +229,11 @@ pub(crate) struct JsRandomAccess {
 
 impl JsRandomAccess {
     fn fail(&self, message: String) -> std::io::Error {
-        self.failure.borrow_mut().get_or_insert(message.clone());
+        self.fail_with_cause(message, None)
+    }
+
+    fn fail_with_cause(&self, message: String, cause: Option<JsValue>) -> std::io::Error {
+        self.failure.note_with_cause(message.clone(), cause);
         std::io::Error::other(message)
     }
 
@@ -240,12 +253,8 @@ impl JsRandomAccess {
                     "source.read({offset}, {length}) threw: {}",
                     js_error_message(&error)
                 );
-                // The cause is the read the message names: the call's first failure (`fail` keeps the first
-                // message). Set then, it also replaces any cause an earlier call left behind.
-                if self.failure.borrow().is_none() {
-                    READ_CAUSE.with(|cause| *cause.borrow_mut() = Some(error));
-                }
-                self.fail(message)
+                // The cause goes with the message it explains: only the call's first failure is kept.
+                self.fail_with_cause(message, Some(error))
             })?;
         let array = if let Some(array) = value.dyn_ref::<Uint8Array>() {
             array.clone()
@@ -983,13 +992,11 @@ pub fn dataset_to_json(
         );
         match builder.call1(&JsValue::NULL, &reference) {
             Ok(uri) => uri.as_string().unwrap_or_else(|| {
-                failure
-                    .borrow_mut()
-                    .get_or_insert("bulkDataUriBuilder must return a string".to_owned());
+                failure.note("bulkDataUriBuilder must return a string".to_owned());
                 String::new()
             }),
             Err(error) => {
-                failure.borrow_mut().get_or_insert(format!(
+                failure.note(format!(
                     "bulkDataUriBuilder threw: {}",
                     js_error_message(&error)
                 ));

@@ -288,3 +288,32 @@ test("DV_WASM_DIR points the wasm tests at another bundle", async () => {
     else process.env.DV_WASM_DIR = saved;
   }
 });
+
+// CodeRabbit 6f130c0a: a nested wasm call made from inside a source's read keeps the outer call's read cause.
+test("a wasm call made inside a failing read does not clear the outer call's cause", async () => {
+  const F = await fixtures();
+  const wasm = await F.loadWasm();
+  let n = 0;
+  const source = {
+    size: 1000,
+    read(offset, length) {
+      n += 1;
+      if (n === 1) return new Uint8Array(Math.min(128, length));
+      if (n === 2) return new Uint8Array(Math.min(4, length));
+      if (n === 3) throw new Error("outer");
+      try {
+        wasm.indexFrames(new Uint8Array(10));
+      } catch {
+        // the nested call's own failure
+      }
+      throw new Error(`outer${n - 2}`);
+    },
+  };
+  assert.throws(() => wasm.datasetRead(source), (e) => {
+    assert.ok(n >= 4, `the source was read ${n} times`);
+    assert.match(e.message, /outer/);
+    assert.ok(e.cause instanceof Error, "the outer error keeps a cause");
+    assert.ok(e.message.includes(e.cause.message), `cause ${e.cause && e.cause.message} matches ${e.message}`);
+    return true;
+  });
+});

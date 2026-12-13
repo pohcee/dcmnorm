@@ -30,9 +30,7 @@ use js_sys::{Array, Float64Array, Object, Reflect, Uint8Array};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
-use crate::dataset::{
-    argument_error, get, get_string, take_read_cause, with_read_cause, Failure, SourceInput,
-};
+use crate::dataset::{argument_error, get, get_string, Failure, SourceInput};
 use crate::texture::{get_default_window, get_u32, texture_result, JsTextureExportResult};
 
 #[wasm_bindgen(typescript_custom_section)]
@@ -250,8 +248,8 @@ fn float_array(values: &[f64]) -> Float64Array {
 }
 
 fn index_error(error: &ReadError, failure: &Failure) -> JsValue {
-    if let Some(message) = failure.borrow_mut().take() {
-        return with_read_cause(coded("DV_FRAMES_IO", &message));
+    if let Some(error) = failure.take_error(|message| coded("DV_FRAMES_IO", message)) {
+        return error;
     }
     let code = match error {
         ReadError::ImpossibleNumberOfFrames { .. } => "DV_FRAMES_IMPOSSIBLE",
@@ -368,13 +366,12 @@ pub fn index_frames_js(
         })?;
     }
     let failure = Failure::default();
-    take_read_cause(); // nothing left over from an earlier call
     let mut input = SourceInput::parse(&source.into(), &failure, "source")
         .map_err(|error| coded("DV_FRAME_ARGUMENT", &message_of(&error)))?;
     let index = index_frames(&mut *input.reader(), &parsed)
         .map_err(|error| index_error(&error, &failure))?;
-    if let Some(message) = failure.borrow_mut().take() {
-        return Err(with_read_cause(coded("DV_FRAMES_IO", &message)));
+    if let Some(error) = failure.take_error(|message| coded("DV_FRAMES_IO", message)) {
+        return Err(error);
     }
     Ok(index_to_js(index)?.unchecked_into())
 }
