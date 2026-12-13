@@ -320,7 +320,9 @@ Saving never tries them again by itself.
 - Dates and times follow the study's own convention, since the StudyDate and StudyTime copied from it are in it and one
   TimezoneOffsetFromUTC covers every date and time of an object: when the study's instance has a TimezoneOffsetFromUTC,
   it is copied and the object's own dates and times (instance creation, series, content) are written in that offset;
-  when it has none, the object has none either and its own dates and times are the browser's local time. SpecificCharacterSet is `ISO_IR 192` (UTF-8), so names
+  when it has none, the object has none either and its own dates and times are the browser's local time. Only a valid
+  offset (`+HHMM` or `-HHMM`, from -1200 to +1400) is honoured: a malformed one (`0100`, `+01:00`) counts as none, since
+  guessing what it meant could shift every time by hours. SpecificCharacterSet is `ISO_IR 192` (UTF-8), so names
   such as `Müller^Jörg` or `山田^太郎` are kept; a `\` in a copied description becomes `/`.
 - The patient's identity (PatientName, PatientID, IssuerOfPatientID) is copied exactly from the study: every value, and
   every component group of a name such as `Yamada^Tarou=山田^太郎=やまだ^たろう`, never clipped or rewritten. A reader

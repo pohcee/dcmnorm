@@ -53,6 +53,9 @@ const pad = (n, w = 2) => String(n).padStart(w, "0");
 // our own dates and times written in it), else no offset and our own dates and times in local time (the browser's).
 const TZ_TAG = "00080201";
 /** A valid TimezoneOffsetFromUTC ("+HHMM" / "-HHMM", -1200..+1400), or "". */
+// A malformed value ("0100", "+01:00", "+2500") is treated as absent, not normalised: its meaning is a guess (is "0100"
+// east or west of UTC?), and a wrong guess would put every date and time we write hours off under a label that claims to
+// be the study's. Absent, our times are local and unlabelled, which a reader can't mistake for the study's offset.
 export function tzOffsetOf(v) {
   const x = String(Array.isArray(v) ? v[0] : v === undefined || v === null ? "" : v).trim();
   const m = /^([+-])(\d\d)([0-5]\d)$/.exec(x);
