@@ -19,7 +19,8 @@ const MIME = { ".js": "text/javascript", ".mjs": "text/javascript", ".html": "te
 // The bench page's path under the server's root (viewer/).
 export const PAGE = "/bench/index.html";
 
-export function serve() {
+// Resolves once the server listens (binding a host makes listen() asynchronous).
+export async function serve() {
   const server = createServer((req, res) => {
     try {
       const url = decodeURIComponent(new URL(req.url, "http://x").pathname);
@@ -29,7 +30,8 @@ export function serve() {
       res.writeHead(200, { "content-type": MIME[extname(p)] || "application/octet-stream" });
       res.end(body);
     } catch { res.writeHead(404); res.end(); }
-  }).listen(0);
+  });
+  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve)); // loopback only: the root is all of viewer/
   return { server, port: server.address().port };
 }
 
@@ -49,13 +51,13 @@ export const caller = (page, timeoutMs = 180000, onStart = () => {}) => (fn, ...
   ]).finally(() => clearTimeout(timer));
 };
 
-// True when every number in the value is finite and no `error` key appears.
+// The paths of non-finite numbers and of `error` / `skipped` keys in the value (empty: all good).
 export function allFinite(v, path = "") {
   const bad = [];
   (function walk(x, p) {
     if (typeof x === "number") { if (!Number.isFinite(x)) bad.push(p); }
     else if (Array.isArray(x)) x.forEach((e, i) => walk(e, `${p}[${i}]`));
-    else if (x && typeof x === "object") for (const [k, e] of Object.entries(x)) { if (k === "error") bad.push(`${p}.${k}`); walk(e, `${p}.${k}`); }
+    else if (x && typeof x === "object") for (const [k, e] of Object.entries(x)) { if (k === "error" || k === "skipped") bad.push(`${p}.${k}`); walk(e, `${p}.${k}`); }
   })(v, path);
   return bad;
 }

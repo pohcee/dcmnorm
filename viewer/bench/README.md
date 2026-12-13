@@ -5,7 +5,7 @@ reading frame bytes, decoding, and uploading to the GPU. The page (`index.html`,
 pool of workers (`worker.js`) that use the vendored dcmnorm-wasm build, and the viewer's own
 `WasmStudySource` (the real viewer path). Playwright (headless Chromium with GPU flags
 `--use-angle=gl --enable-gpu --ignore-gpu-blocklist`) runs it. `lib.mjs` serves `viewer/` as the
-root: the page is `/bench/index.html`, the wasm `/app/vendor/dcmnorm-wasm/`, and the page and
+root, on 127.0.0.1 only: the page is `/bench/index.html`, the wasm `/app/vendor/dcmnorm-wasm/`, and the page and
 workers import the viewer's modules from `/src/`.
 Recorded results are in `results/` (`2026-12-11-full.json`, `2026-12-11-followup.json`).
 
@@ -66,7 +66,7 @@ warm pipelines, and exits non-zero unless every stage returns finite numbers and
 | `decode_framedecoder` | `FrameDecoder.decodeInto` over spans already in memory, one worker: `{n, mean, p50, p95}` |
 | `decode_framedecoder_copy` | JPEG baseline only: the span's codestream through `ImageDecoder` + `copyTo` RGBA (the viewer worker's browser route) |
 | `pipe_frs_framedecoder_{cold,warm}` | As `pipe_*`: the pool reads each span (`FileReaderSync`), `FrameDecoder` decodes it, `texSubImage3D` uploads it |
-| `source_{cold,warm}` | The real viewer path: `createWasmSource({provider})` over the one file. `readyMs` (workers, header pass, frame index), `firstMs` (`studies.imageTexture` of frame 0; a WSI: its centre tile), `allMs` (`studies.imageStackTexture` of every frame; a WSI: 60 centre tiles at once), `routes` (the stage's `stats.routes` delta), `decodes`, `wholeReads`, `frameIndex`. Cold: page cache evicted and an empty in-memory frame-index cache; warm: that cache (the index comes from it), file cached. A JPEG-baseline colour WSI is `COLOR_PASSTHROUGH_ELIGIBLE` for `imageTexture`, so its tiles go through the source's frame op as WSI tile requests (`icc: "ignore"`), `via: "frame"` |
+| `source_{cold,warm}` | The real viewer path: `createWasmSource({provider})` over the one file. `readyMs` (workers, header pass, frame index), `firstMs` (`studies.imageTexture` of frame 0; a WSI: its centre tile), `allMs` (`studies.imageStackTexture` of every frame; a WSI: 60 centre tiles at once), `routes` (the stage's `stats.routes` delta), `decodes`, `wholeReads`, `frameIndex`. Cold: page cache evicted and an empty in-memory frame-index cache; warm: that cache (the index comes from it), file cached. A JPEG-baseline colour WSI is `COLOR_PASSTHROUGH_ELIGIBLE` for `imageTexture`, so its tiles go through the source's frame op as WSI tile requests (`icc: "ignore"`), `via: "frame"` (decided before timing). A WSI's centre tile (`firstMs`) is also one of the `allMs` tiles, and is decoded again there |
 | `volume` | CT-like volume upload: R16UI staging to an R16F 3D texture on the GPU vs a CPU half-float LUT. `volume.wasm`: `packStoredLayers` (`contentKind: "volume"`) and `finishVolume` (`targetMaxDim` 256) over a synthetic 512x512x400 stored-u16 volume whose rescale differs slice to slice |
 
 `followup.mjs` additionally compares chunked-scan window sizes (64 KiB, 1 MiB, 4 MiB) and the
@@ -80,15 +80,19 @@ The source stages read the `WasmStudySource` counters (`src/core/decode/wasm-sou
   `volumePlan`, `stackPack` and `volumeFinish` jobs. It is not the sum of `stats.routes`.
 - `stats.wholeReads`: the files those jobs read whole. Whole reads in the open-time header pass are
   not counted here (that pass is in `stats.frameIndex`, `{cached, scanned}`).
-- A frame result's `readMs` is the time in the file's reads, `decodeMs` the rest; on the no-span
-  path (no frame index) the export's reads are timed one by one.
+- A frame result's `readMs` is the time in the file's reads, `decodeMs` the rest. On the no-span
+  path (no frame index) the export's reads are timed one by one; on the legacy route the header
+  read for the 1-frame object is in `readMs`.
 
 ## Gates
 
 `gates.mjs` checks a results file against the spec's section 13 gates. It prints one line per gate:
 `PASS`, `FAIL` or `MISSING`, the measured value, the gate, and the section 3 value (a constant in
-`gates.mjs`). It exits 1 on any `FAIL`; `MISSING` (a dataset or stage the run did not have) is not a
-failure, and a stage that recorded an error is a `FAIL`. R1 is recorded only (`REC`). The datasets
+`gates.mjs`). It exits 1 on any `FAIL`. `MISSING` means the run did not have the dataset, and is not
+a failure. A dataset the run has fails a gate whose measure it lacks: the dataset threw (run.mjs
+records its `error`), or the stage errored, was skipped (`{skipped, reason}`: indexFrames failed
+or `FrameDecoder` refused the frames) or is absent. R1 is recorded only: `REC`, or `ERR` when it
+could not be measured, which does not change the exit code. The datasets
 are run.mjs's names: the slide directories from `fetch-slides.sh` and the tomo basenames from
 `make_tomo.py`. `--baseline` adds the 2026-12-11 measured values of the tomo datasets, through a
 fixed alias map (`tomo_raw.dcm` is `native.dcm`, `tomo_htj2k.dcm` is

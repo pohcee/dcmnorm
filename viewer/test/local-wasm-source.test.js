@@ -728,6 +728,26 @@ test("frame op without a frame index: the file's reads are timed in readMs, not 
   assert.ok(result.readMs >= SLOW_MS * 0.9, `readMs ${result.readMs}`);
   // The read time is not counted twice: decodeMs holds the export alone.
   assert.ok(result.decodeMs < SLOW_MS * 0.9, `decodeMs ${result.decodeMs}`);
+
+  // The legacy route with a span: its header read (for singleFrameObject) is timed in readMs too.
+  const lut = F.repoFile("modality_lut_sequence.dcm");
+  const { msg: legacyMsg } = frameJob(lut, 0);
+  const legacyHandler = frameHandler({
+    syncSource: (readable) => {
+      const source = env.syncSource(readable);
+      return {
+        size: source.size,
+        read: (offset, length) => {
+          if (offset === 0) Atomics.wait(pause, 0, 0, SLOW_MS); // the header read is the slow one
+          return source.read(offset, length);
+        },
+      };
+    },
+  });
+  const legacy = (await legacyHandler.handle("frame", legacyMsg)).result;
+  assert.equal(legacy.route, "legacy");
+  assert.ok(legacy.readMs >= SLOW_MS * 0.9, `legacy readMs ${legacy.readMs}`);
+  assert.ok(legacy.decodeMs < SLOW_MS * 0.9, `legacy decodeMs ${legacy.decodeMs}`);
 });
 
 test("frame op: a bad span is FRAME_SPAN_INVALID; a codestream mismatch retries on the legacy route", async () => {

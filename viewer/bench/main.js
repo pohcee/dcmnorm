@@ -3,6 +3,7 @@
 import { createWasmSource } from "../src/core/decode/wasm-source.js";
 import { FileListProvider } from "../src/core/providers/file-list.js";
 import { createFrameIndexCache, memoryBackend } from "../src/core/index/frame-index-cache.js";
+import { isColorPassthroughEligible } from "../src/core/viewer-core/index.js";
 
 const POOL = 8;
 let seq = 0;
@@ -175,20 +176,12 @@ const bench = {
       const n = Math.max(1, Math.floor(Number(record.frames || md.NumberOfFrames) || 1));
       const wsi = md.TotalPixelMatrixColumns != null || md.SOPClassUID === "1.2.840.10008.5.1.4.1.1.77.1.6";
       const ask = { studyInstanceUID: summary.studyUid, sopInstanceUID: record.sop };
-      let via = "imageTexture";
-      const viaFrame = (k) => {
+      // Decided before timing, so firstMs never holds a refused imageTexture attempt.
+      const via = wsi && isColorPassthroughEligible(md) ? "frame" : "imageTexture";
+      const one = (k) => {
+        if (via === "imageTexture") return source.wsRequest("studies.imageTexture", { ...ask, frameIndex: k });
         const { file } = source._instance(ask);
         return source._frame({ id: "bench", priority: "texture", jobs: [], cancelled: false }, file, k, { output: "texture", icc: "ignore" });
-      };
-      const one = async (k) => {
-        if (via === "frame") return viaFrame(k);
-        try {
-          return await source.wsRequest("studies.imageTexture", { ...ask, frameIndex: k });
-        } catch (e) {
-          if (!wsi || e.code !== "COLOR_PASSTHROUGH_ELIGIBLE") throw e;
-          via = "frame";
-          return viaFrame(k);
-        }
       };
       const centre = Math.floor(n / 2);
       let t = performance.now();
@@ -197,6 +190,7 @@ const bench = {
       let count;
       t = performance.now();
       if (wsi) {
+        // The centre tile (firstMs) is also the first of these: decoded again (frame jobs are shared only in flight).
         const ks = Array.from({ length: Math.min(n, tiles) }, (_, i) => centre + i).filter((k) => k < n);
         await Promise.all(ks.map((k) => one(k)));
         count = ks.length;

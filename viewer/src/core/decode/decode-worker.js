@@ -135,16 +135,20 @@ export function createDecodeHandler(env) {
   const spanInvalid = (error) => (error && error.code === "bad_span" ? coded("FRAME_SPAN_INVALID", error.message) : error);
 
   // The legacy route: the texture export over the frame as its own 1-frame object (only its header and span read).
+  // -> {exported, readMs}: readMs is the header read's time.
   function legacyExport(msg, source, span) {
     const { pixel } = msg;
+    const readAt = now();
+    const header = source.read(0, msg.pixelDataOffset);
+    const readMs = now() - readAt;
     let one;
     try {
-      one = wasm.singleFrameObject(source.read(0, msg.pixelDataOffset), msg.frameIndex || 0, span, pixel);
+      one = wasm.singleFrameObject(header, msg.frameIndex || 0, span, pixel);
     } catch (error) {
       throw spanInvalid(error);
     }
     const color = pixel.samplesPerPixel === 3 || /^PALETTE/i.test(pixel.photometricInterpretation || "");
-    return exportFrame({ source: one, frameIndex: 0, color, targetMaxDim: msg.targetMaxDim, window: msg.window || {}, compression: "none" });
+    return { exported: exportFrame({ source: one, frameIndex: 0, color, targetMaxDim: msg.targetMaxDim, window: msg.window || {}, compression: "none" }), readMs };
   }
 
   // A file without a frame index: the texture export over its source, as before. Such a file is one a whole read is
@@ -256,7 +260,11 @@ export function createDecodeHandler(env) {
       }
     }
 
-    if (route === "legacy") return legacyResult(legacyExport(msg, source, span), readMs, decodeStartedAt);
+    if (route === "legacy") {
+      // The header read happens inside the route: readMs gains it, decodeMs is the rest.
+      const legacy = legacyExport(msg, source, span);
+      return legacyResult(legacy.exported, readMs + legacy.readMs, decodeStartedAt + legacy.readMs);
+    }
 
     const result = { frameIndex, route: raw.route, width, height, sampleFormat: raw.sampleFormat, dataBytes: raw.dataBytes, readMs, decodeMs: now() - decodeStartedAt };
     if (wantTexture) result.texture = image2dMeta(result, { values: msg.values, frameIndex, window: msg.window });

@@ -7,10 +7,10 @@ import { GPU_ARGS, PAGE, serve, evict, caller } from "./lib.mjs";
 
 const [out, ...paths] = process.argv.slice(2);
 if (!out || !paths.length) { console.error("usage: followup.mjs <out.json> <file>..."); process.exit(2); }
-const { server, port } = serve();
+const { server, port } = await serve();
 const browser = await chromium.launch({ headless: true, args: GPU_ARGS });
 const page = await browser.newPage();
-await page.goto(`http://localhost:${port}${PAGE}`);
+await page.goto(`http://127.0.0.1:${port}${PAGE}`);
 await page.waitForFunction(() => window.benchReady);
 await page.setInputFiles("#files", paths);
 const B = caller(page);

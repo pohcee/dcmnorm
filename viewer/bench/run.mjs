@@ -44,7 +44,7 @@ const dup = datasets.map((d) => d.name).find((n, i, all) => all.indexOf(n) !== i
 if (dup) { console.error(`two datasets are named ${dup}`); process.exit(2); }
 const paths = datasets.map((d) => d.path);
 
-const { server, port } = serve();
+const { server, port } = await serve();
 const opfsFiles = () => { try { return walk(join(PROFILE, "Default", "File System")).filter((f) => statSync(f).size > 1e6); } catch { return []; } };
 const maybeEvict = (files) => { if (!smoke) evict(files); };
 
@@ -52,7 +52,7 @@ const ctx = await chromium.launchPersistentContext(PROFILE, { headless: true, ar
 const page = await ctx.newPage();
 page.on("console", (m) => { if (m.type() === "error") say("[page]", m.text().slice(0, 300)); });
 page.on("pageerror", (e) => say("[pageerror]", String(e).slice(0, 300)));
-await page.goto(`http://localhost:${port}${PAGE}`);
+await page.goto(`http://127.0.0.1:${port}${PAGE}`);
 await page.waitForFunction(() => window.benchReady);
 await page.setInputFiles("#files", paths);
 const B = caller(page, 180000, (fn, a) => say("start", fn, JSON.stringify(a).slice(0, 80)));
@@ -131,7 +131,11 @@ for (const { name, path } of datasets) { try {
     maybeEvict([path]);
     await tryStage(log, "pipe_frs_framedecoder_cold", () => B("pipeline", name, fpIdx, "frs", "framedecoder", fopts));
     if (!smoke) await tryStage(log, "pipe_frs_framedecoder_warm", () => B("pipeline", name, fpIdx, "frs", "framedecoder", fopts));
-  } else say(name, "frame-API stages skipped:", JSON.stringify(fx));
+  } else {
+    // Recorded, so the gates read a skip as a failure, not as data that was never asked for.
+    const reason = !fx ? "indexFrames_4m_cold did not run" : fx.error ? `indexFrames failed: ${fx.error}` : fx.unsupported ? `indexFrames: unsupported ${fx.unsupported}` : nf === 0 ? "indexFrames found no frames" : `FrameDecoder: ${(fx.decoder && fx.decoder.unsupported) || "no decoder"}`;
+    for (const k of ["decode_framedecoder", "pipe_frs_framedecoder_cold"]) log(k, { skipped: true, reason });
+  }
 
   // The real viewer path: WasmStudySource over the file (cold: page cache evicted, empty frame-index cache; warm: the
   // cold run's frame index, file in the page cache).
@@ -142,6 +146,8 @@ for (const { name, path } of datasets) { try {
   if (!smoke) await B("opfsClear");
 } catch (e) {
   say("DATASET FAILED", path, String(e).slice(0, 400));
+  // A dataset that threw: its gates fail (gates.mjs), they are not missing.
+  results.datasets[name] = { ...(results.datasets[name] || { dataset: name, file: path }), error: String(e).slice(0, 400) };
   if (smoke) { console.error("smoke: dataset failed:", path, e); process.exitCode = 1; break; }
   try { await B("opfsClear"); } catch {}
 } if (!smoke) writeFileSync(out, JSON.stringify(results, null, 2)); }

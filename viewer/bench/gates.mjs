@@ -2,8 +2,9 @@
 //   node bench/gates.mjs <results.json> [--baseline results/2026-12-11-full.json]
 //   node bench/gates.mjs --self-test
 // Prints one line per gate: PASS / FAIL / MISSING, the measured value, the gate and the section 3 value (and, with
-// --baseline, the 2026-12-11 measured value of the tomo datasets). Exits 1 on any FAIL; MISSING (a dataset or stage the
-// results do not have) is not a failure. A stage that recorded an error is a FAIL. R1 is recorded, never gated (REC).
+// --baseline, the 2026-12-11 measured value of the tomo datasets). Exits 1 on any FAIL. MISSING is a dataset the run did
+// not have, and is not a failure; a dataset the run has fails a gate whose measure it lacks (the dataset threw, or the
+// stage errored, was skipped or is absent). R1 is recorded, never gated: REC, or ERR (no exit code) when it could not be.
 // Dataset names are run.mjs's: slide directories from fetch-slides.sh, tomo basenames from make_tomo.py.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -58,31 +59,44 @@ const fmt = (v) => (v == null ? "?" : Number.isFinite(v) ? (Math.abs(v) >= 100 ?
 export function evaluate(gate, results, baseline = null) {
   const r = (results && results.datasets && results.datasets[gate.dataset]) || null;
   const b = baseline && baseline.datasets ? baseline.datasets[BASELINE_ALIASES[gate.dataset]] || null : null;
-  let status = gate.record ? "REC" : "PASS";
-  let missing = false;
-  let failed = false;
   const values = [];
   const limits = [];
   const baselines = [];
+  // broken: the dataset is in the run but a measure could not be had (the dataset threw, a stage errored, was skipped,
+  // is absent, or G6's limit has no decode mean); over: a measure past its limit.
+  let broken = false;
+  let over = false;
   for (const c of gate.checks) {
     const stage = r ? r[c.stage] : undefined;
     const limit = typeof c.max === "function" ? c.max(r) : c.max;
     limits.push(limit);
     baselines.push(b && c.baseline ? c.baseline(b) : undefined);
-    if (stage && stage.error) {
-      failed = true;
-      values.push(`error: ${String(stage.error).slice(0, 80)}`);
+    if (!r) {
+      values.push(undefined);
       continue;
     }
-    const v = stage ? stage[c.field] : undefined;
-    values.push(Number.isFinite(v) ? v : undefined);
-    if (!Number.isFinite(v)) missing = true;
-    else if (limit === undefined && !gate.record) missing = true; // G6's limit needs the same dataset's decode mean
-    else if (Number.isFinite(limit) && v > limit) failed = true;
+    const why = r.error ? `dataset error: ${r.error}` : !stage ? `${c.stage} absent` : stage.error ? `error: ${stage.error}` : stage.skipped ? `skipped: ${stage.reason || "?"}` : null;
+    if (why) {
+      broken = true;
+      values.push(String(why).slice(0, 100));
+      continue;
+    }
+    const v = stage[c.field];
+    if (!Number.isFinite(v)) {
+      broken = true;
+      values.push(`${c.stage}.${c.field} not a number`);
+      continue;
+    }
+    values.push(v);
+    if (gate.record) continue;
+    if (limit === undefined) broken = true; // G6's limit needs the same dataset's decode mean
+    else if (Number.isFinite(limit) && v > limit) over = true;
   }
-  if (gate.record) status = failed ? "FAIL" : missing && values.every((v) => v === undefined) ? "MISSING" : "REC";
-  else if (failed) status = "FAIL";
-  else if (missing) status = "MISSING";
+  // Only an absent dataset is MISSING. A recorded measure (R1) never fails: an error there prints ERR.
+  let status;
+  if (!r) status = "MISSING";
+  else if (gate.record) status = broken ? "ERR" : "REC";
+  else status = broken || over ? "FAIL" : "PASS";
   const computed = gate.checks.some((c) => typeof c.max === "function");
   return { id: gate.id, dataset: gate.dataset, measure: gate.measure, status, values, limits, computed, baselines, gate: gate.gate, section3: gate.section3 };
 }
@@ -111,7 +125,7 @@ async function selfTest() {
       "tomo_jls.dcm": { decode_framedecoder: stage({ mean: 10 }) },
       "tomo_raw.dcm": { source_cold: stage({ firstMs: 90, allMs: 700 }) },
       "3DHISTECH-2": { indexFrames_4m_cold: stage({ ms: 600 }), pipe_frs_imagedecoder_cold: { error: "boom" } },
-      "tomo_j2k.dcm": { decode_framedecoder: stage({ mean: 900 }) },
+      "tomo_j2k.dcm": { decode_framedecoder: stage({ mean: 900 }), source_cold: stage({ firstMs: 950, allMs: 9000 }) },
     },
   };
   const baseline = {
@@ -135,8 +149,25 @@ async function selfTest() {
   assert.equal(by.G6.status, "PASS");
   const slower = check({ datasets: { ...results.datasets, "tomo_htj2k.dcm": { ...results.datasets["tomo_htj2k.dcm"], source_cold: { firstMs: 131, allMs: 1500 } } } }).rows.find((r) => r.id === "G6");
   assert.equal(slower.status, "FAIL");
-  const noDecode = check({ datasets: { "tomo_htj2k.dcm": { source_cold: { firstMs: 1, allMs: 1 } } } }).rows.find((r) => r.id === "G6");
-  assert.equal(noDecode.status, "MISSING", "G6 without its dataset's decode mean");
+  const noDecode = check({ datasets: { "tomo_htj2k.dcm": { source_cold: { firstMs: 1, allMs: 1 } } } }).rows;
+  assert.equal(noDecode.find((r) => r.id === "G6").status, "FAIL", "G6 without its dataset's decode mean");
+  assert.equal(noDecode.find((r) => r.id === "G1").status, "FAIL", "a present dataset without the stage");
+  // A skipped stage (FrameDecoder refused the codec) fails its gates, and G6's, whose limit it is.
+  const skipped = check({ datasets: { "tomo_htj2k.dcm": { decode_framedecoder: { skipped: true, reason: "FrameDecoder: unsupported:transfer_syntax" }, source_cold: { firstMs: 1, allMs: 1 } } } });
+  const skippedBy = Object.fromEntries(skipped.rows.map((r) => [r.id, r]));
+  assert.equal(skippedBy.G1.status, "FAIL");
+  assert.match(skippedBy.G1.values[0], /skipped: FrameDecoder/);
+  assert.equal(skippedBy.G6.status, "FAIL");
+  assert.equal(skipped.exitCode, 1);
+  // A dataset that threw fails every gate on it.
+  const threw = check({ datasets: { "CMU-1-JP2K-RCT-v2": { dataset: "CMU-1-JP2K-RCT-v2", error: "Error: boom" } } });
+  assert.equal(threw.rows.find((r) => r.id === "G8").status, "FAIL");
+  assert.match(threw.rows.find((r) => r.id === "G8").values[0], /dataset error: Error: boom/);
+  assert.equal(threw.exitCode, 1);
+  // A recorded measure that errored prints ERR and leaves the exit code alone.
+  const recErr = check({ datasets: { "tomo_j2k.dcm": { decode_framedecoder: { error: "boom" }, source_cold: { firstMs: 1, allMs: 1 } } } });
+  assert.equal(recErr.rows.find((r) => r.id === "R1").status, "ERR");
+  assert.equal(recErr.exitCode, 0);
   assert.equal(by.G7.status, "FAIL"); // 700 > 600
   assert.equal(by.G8.status, "MISSING");
   assert.equal(by.R1.status, "REC");
