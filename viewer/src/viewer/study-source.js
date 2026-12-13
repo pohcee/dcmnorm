@@ -25,8 +25,8 @@
  *   wsReady, requestCount, lastRequestId, stackSlabBytes, stackSlabMinBytes, bytesReceived, pingLatencySamplesMs
  *                                    (read-only, live)
  *   kind                             "wasm" (local files; capabilities metadata, render, imageTexture, imageStackTexture,
- *                                    mprVolumeTexture, pdf, histogram, textureFirst; also ready, selectPatient, studies,
- *                                    priors, close), or a registered kind such as "remote"
+ *                                    mprVolumeTexture, pdf, histogram, textureFirst, addObjects, wsi; also ready, selectPatient,
+ *                                    studies, priors, close), or a registered kind such as "remote"
  *   addObjects(objects)              optional, gated on can("addObjects") (the WasmSource has it): StoredObjects (src/core/
  *                                    objects) just saved join the open study -> Promise<{added, skipped, failed}>: added [sop]; skipped [{sopInstanceUid,
  *                                    reason: "present" | "other_study" | "duplicate"}] (a SOP already there, or an object of another patient or
@@ -35,10 +35,21 @@
  *   capabilities / can(capability)   the frozen list of what the source can do; can of an unknown one is false
  *
  * Capabilities (DV_SOURCE_CAPABILITIES): metadata, render, imageTexture, imageStackTexture, mprVolumeTexture,
- * mprReformat, pdf, histogram, movie, register, warm, and `server` (an API-backed feature of a host). A remote source has
+ * mprReformat, pdf, histogram, movie, register, warm, wsi, and `server` (an API-backed feature of a host). A remote source has
  * the remote ones; the viewer keeps their capability-gated paths (lossy render first, studies.mprReformat, Save Movie),
  * so a host's remote source plugs straight in. `warm`: no viewer consumer — a host that sets it brings its own warmer. Callers check a capability at a feature's entry point (hide the UI
  * or skip the call), never scattered through its code.
+ * `wsi`: the slide viewport's two actions (the slide viewport and tile layer read them only when can("wsi")):
+ *   studies.wsiLayout { studyInstanceUID, seriesInstanceUID }
+ *       -> { layout, sopByInputIndex }: layout is dcmnorm-wasm's describeWsiLayout (levels with their tile layouts, LABEL/OVERVIEW
+ *          extras, skipped instances, optical paths; the shape of test/wsi_layout/expected.json) over the series' instances;
+ *          sopByInputIndex[i] is the SOP instance UID of the layout's inputIndex i. Priority "interactive". Cached per series.
+ *   studies.wsiTile { studyInstanceUID, sopInstanceUID, frameIndex, priority? }
+ *       -> { sopInstanceUID, frameIndex, texture, dataBytes }: that one frame as a texture (the TextureMeta shape of
+ *          studies.imageTexture), colour-managed with the selected optical path's ICC profile exactly once. Default priority
+ *          "texture"; the caller cancels it with cancel([promise.requestId]) and keeps the tile in its own cache (the source
+ *          keeps none). A remote source that can serve one frame of a stored instance by index can implement both: the
+ *          layout from the instances' headers, the tile as the frame's decoded texture.
  * DV_LOCAL_ONLY_CAPABILITIES are what a remote source never has: `textureFirst` (the WasmSource: the files are
  * here, so a pane draws the stored image from its texture first and only - no lossy render, no lossy prefetch;
  * study-store.js studySourceDrawsStoredImage, which is false for a source without can).
@@ -58,6 +69,7 @@ const DV_SOURCE_CAPABILITIES = Object.freeze([
   "movie",
   "register",
   "warm",
+  "wsi",
   "server",
 ]);
 

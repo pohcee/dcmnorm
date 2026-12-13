@@ -1322,3 +1322,150 @@ test("histogram: the legacy route's grey values and its RGB8 colour", async () =
   assert.ok(results.every((j) => j.msg.span === null && j.msg.output === "pixels"));
   source.close();
 });
+
+// ---- slides: studies.wsiLayout and studies.wsiTile ----------------------------------------------------------------------------
+
+// A source over the in-memory slide files (patient selected), as the viewer opens a slide folder.
+async function openSlide(slideFiles) {
+  const source = open({ files: slideFiles.map((f) => new F.MemFile(f.bytes, f.name)) });
+  const { patients } = await source.ready;
+  source.selectPatient(patients[0].patientKey);
+  return source;
+}
+const slideSeriesOf = async (source, studyUid) => (await source.wsRequest("studies.metadata", { studyInstanceUID: studyUid })).metadata.series[0];
+const slideLayoutOf = async (source) => {
+  const series = await slideSeriesOf(source, F.SLIDE_STUDY);
+  return { series, ...(await source.wsRequest("studies.wsiLayout", { studyInstanceUID: F.SLIDE_STUDY, seriesInstanceUID: series.SeriesInstanceUID })) };
+};
+
+test("studies.wsiLayout describes a slide series from headers and studies.wsiTile decodes one tile", async () => {
+  const slide = F.syntheticSlide(wasm, { columns: 1024, rows: 768, tile: 256, levels: [1, 4], extras: ["LABEL", "OVERVIEW"] });
+  const source = await openSlide(slide);
+  assert.ok(source.capabilities.includes("wsi"));
+  assert.ok(source.can("wsi"));
+  const { layout, sopByInputIndex } = await slideLayoutOf(source);
+  assert.deepEqual(layout.levels.map((l) => l.level.totalColumns), [1024, 256]);
+  assert.deepEqual(layout.levels[0].tiles, { kind: "full", tilesAcross: 4, tilesDown: 3, frameOrder: layout.levels[0].tiles.frameOrder });
+  assert.deepEqual(layout.extras.map((e) => e.kind), ["LABEL", "OVERVIEW"]);
+  // inputIndex says which instance a level or extra is: sopByInputIndex maps it back.
+  for (const entry of [...layout.levels.map((l) => l.level), ...layout.extras]) assert.equal(sopByInputIndex[entry.inputIndex], entry.sopInstanceUid);
+  const base = layout.levels[0].level.sopInstanceUid;
+  const tile = await source.wsRequest("studies.wsiTile", { studyInstanceUID: F.SLIDE_STUDY, sopInstanceUID: base, frameIndex: 5 });
+  assert.equal(tile.texture.width, 256);
+  assert.equal(tile.frameIndex, 5);
+  assert.deepEqual(F.tileColour(tile), F.slideTileColour(0, 1, 1)); // frame 5 = column 1, row 1
+  const coarse = layout.levels[1].level.sopInstanceUid;
+  assert.deepEqual(F.tileColour(await source.wsRequest("studies.wsiTile", { studyInstanceUID: F.SLIDE_STUDY, sopInstanceUID: coarse, frameIndex: 0 })), F.slideTileColour(1, 0, 0));
+  source.close();
+});
+
+test("studies.wsiLayout is cached per series and refused for a series or tile that is not there", async () => {
+  const source = await openSlide(F.syntheticSlide(wasm, { columns: 512, rows: 512, tile: 256, levels: [1, 2] }));
+  const first = await slideLayoutOf(source);
+  const decodes = source.stats.decodes;
+  const again = await slideLayoutOf(source);
+  assert.equal(again.layout, first.layout);
+  assert.equal(source.stats.decodes, decodes, "the second call is answered from the cache");
+  await assert.rejects(source.wsRequest("studies.wsiLayout", { studyInstanceUID: F.SLIDE_STUDY, seriesInstanceUID: "9.9.9" }), /series is not present/);
+  await assert.rejects(source.wsRequest("studies.wsiLayout", { studyInstanceUID: F.SLIDE_STUDY }), /Missing/);
+  const base = first.layout.levels[0].level.sopInstanceUid;
+  for (const frameIndex of [-1, 4, 1.5, "x"]) {
+    await assert.rejects(source.wsRequest("studies.wsiTile", { studyInstanceUID: F.SLIDE_STUDY, sopInstanceUID: base, frameIndex }), { code: "LOCAL_FRAME_OUT_OF_RANGE" }, String(frameIndex));
+  }
+  source.close();
+});
+
+test("studies.wsiLayout and studies.wsiTile of a sparse, two-path, two-plane slide with a THUMBNAIL and a skewed level", async () => {
+  const slide = F.syntheticSlide(wasm, { columns: 768, rows: 512, tile: 256, levels: [1, 2, 4], thumbnail: true, opticalPaths: 2, focalPlanes: 2, sparseHoles: [[1, 0]], aspectSkew: { level: 2, rows: 100 }, objectiveLensPower: 20, pixelSpacingMm: 0.00025 });
+  const source = await openSlide(slide);
+  const { layout, sopByInputIndex } = await slideLayoutOf(source);
+  assert.deepEqual(layout.opticalPaths.map((p) => [p.identifier, p.objectiveLensPower ?? null]), [["1", 20], ["2", 20]]);
+  assert.equal(layout.opticalPaths[1].description, "Second path");
+  const [base, half, quarter, thumb] = layout.levels;
+  assert.equal(base.level.dimensionOrganization, "TILED_SPARSE");
+  assert.equal(base.tiles.kind, "sparse");
+  // 3 x 2 cells less the hole, for 2 planes and 2 paths.
+  assert.equal(base.tiles.frames.length, 5 * 2 * 2);
+  assert.ok(!base.tiles.frames.some((f) => f.columnPx === 256 && f.rowPx === 0));
+  assert.deepEqual(base.level.pixelSpacingMm, [0.00025, 0.00025]);
+  assert.deepEqual(half.level.pixelSpacingMm, [0.0005, 0.0005]);
+  assert.equal(half.tiles.kind, "full");
+  assert.equal(half.level.focalPlanes, 2);
+  assert.equal(half.level.opticalPaths, 2);
+  assert.equal(quarter.level.totalRows, 100);
+  assert.ok(Math.abs(quarter.level.pixelSpacingMm[0] / quarter.level.pixelSpacingMm[1] - 512 / 100 / 4) < 1e-6, "per-axis spacing");
+  assert.equal(thumb.level.imageType[2], "THUMBNAIL");
+  assert.equal(thumb.level.numberOfFrames, 1);
+  const tileOf = async (level, frameIndex) => F.tileColour(await source.wsRequest("studies.wsiTile", { studyInstanceUID: F.SLIDE_STUDY, sopInstanceUID: level.level.sopInstanceUid, frameIndex }));
+  // Sparse: the frame says which tile it is (path 2, plane 1, cell (2, 1)).
+  const frame = base.tiles.frames.find((f) => f.opticalPath === 1 && f.focalPlane === 1 && f.columnPx === 512 && f.rowPx === 256);
+  assert.deepEqual(await tileOf(base, frame.frame), F.slideTileColour(0, 2, 1, 1, 1));
+  // Full: ((path * planes + plane) * down + row) * across + column.
+  assert.deepEqual(await tileOf(half, ((1 * 2 + 1) * 1 + 0) * 2 + 1), F.slideTileColour(1, 1, 0, 1, 1));
+  assert.deepEqual(await tileOf(thumb, 0), F.slideTileColour(3, 0, 0));
+  assert.equal(sopByInputIndex.length, 4);
+  source.close();
+});
+
+test("a cancelled studies.wsiTile rejects with the cancelled error and drops its decode job", async () => {
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const slide = F.syntheticSlide(wasm, { columns: 1024, rows: 768, tile: 256, levels: [1] });
+  const { source, log, frames } = openLogged(slide.map((f) => ({ path: f.name, bytes: f.bytes })), { gate: () => held });
+  const { patients } = await source.ready;
+  source.selectPatient(patients[0].patientKey);
+  const { series } = await slideLayoutOf(source);
+  const sop = series.instances[0].SOPInstanceUID;
+  const ask = (frameIndex) => source.wsRequest("studies.wsiTile", { studyInstanceUID: F.SLIDE_STUDY, sopInstanceUID: sop, frameIndex });
+  // The pool's one worker holds tile 0; tile 1 waits in the queue and is cancelled there.
+  const running = ask(0);
+  const queued = ask(1);
+  const rejected = assert.rejects(queued, { code: "CANCELLED" });
+  for (let i = 0; i < 100 && frames().length < 1; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+  source.cancel([queued.requestId]);
+  await rejected;
+  release();
+  assert.deepEqual(F.tileColour(await running), F.slideTileColour(0, 0, 0));
+  assert.deepEqual(frames(), [0], "the cancelled tile never reached the worker");
+  assert.equal(source._frameJobs.size, 0);
+  assert.equal(source._inflight.size, 0);
+  // Cancelled before it started: nothing is queued at all.
+  const early = ask(2);
+  source.cancel([early.requestId]);
+  await assert.rejects(early, { code: "CANCELLED" });
+  assert.deepEqual(F.tileColour(await ask(3)), F.slideTileColour(0, 3, 0));
+  assert.deepEqual(frames(), [0, 3]);
+  assert.ok(log.every((j) => j.op !== "frame" || j.msg.icc === "apply"));
+  source.close();
+});
+
+test("studies.wsiTile applies the optical path's ICC profile exactly once: it equals the lone-frame route's bytes", async () => {
+  const bytes = F.repoFile("wsi.dcm");
+  const source = await openSlide([{ name: "wsi.dcm", bytes }]);
+  const [study] = source.studies();
+  const series = await slideSeriesOf(source, study.studyUid);
+  const sop = series.instances[0].SOPInstanceUID;
+  const tile = await source.wsRequest("studies.wsiTile", { studyInstanceUID: study.studyUid, sopInstanceUID: sop, frameIndex: 0 });
+  // The whole-file texture export of the same frame: the optical path's profile applied in one pass.
+  const want = Worker.toTextureResponse(wasm.exportFrameTextureRgb(bytes, { frameIndex: 0, compression: "none" }));
+  assert.deepEqual(tile.texture, want.texture);
+  F.assertBytesEqual(tile.dataBytes, want.dataBytes, "wsiTile vs exportFrameTextureRgb");
+  // (studies.imageTexture refuses this JPEG colour slide for the passthrough route; wsiTile has no such refusal.)
+  await assert.rejects(source.wsRequest("studies.imageTexture", { studyInstanceUID: study.studyUid, sopInstanceUID: sop, frameIndex: 0 }), { code: "COLOR_PASSTHROUGH_ELIGIBLE" });
+  // The profile does something here (else equality proves nothing): the frame with icc "ignore" is another picture, and a second
+  // pass of the profile over the applied one would be a third.
+  const ignored = (await frameHandler().handle("frame", frameJob(bytes, 0, { icc: "ignore" }).msg)).result;
+  assert.ok(Buffer.compare(Buffer.from(ignored.dataBytes), Buffer.from(tile.dataBytes)) !== 0, "the profile changes this frame's colours");
+  source.close();
+});
+
+test("frame jobs for the same frame with another icc mode are not shared", async () => {
+  const bytes = F.repoFile("wsi.dcm");
+  const source = await openSlide([{ name: "wsi.dcm", bytes }]);
+  const record = [...source._index.studies.values()][0].instances[0];
+  const entry = () => ({ id: "t", priority: "texture", jobs: [], cancelled: false });
+  const [applied, ignored] = await Promise.all([source._frame(entry(), { id: record.id }, 0, { icc: "apply" }), source._frame(entry(), { id: record.id }, 0, { icc: "ignore" })]);
+  assert.equal(source.stats.decodes, 2, "two jobs, not one shared");
+  assert.notEqual(applied, ignored);
+  source.close();
+});

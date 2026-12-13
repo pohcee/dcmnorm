@@ -64,7 +64,7 @@ const VC = viewerCore;
 
 // textureFirst: the files are here, so the viewer draws each stored image from its texture first and only (no
 // lossy render before it, no lossy prefetch); a remote source never has it (study-source.js DV_LOCAL_ONLY_CAPABILITIES).
-export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "textureFirst", "addObjects"]);
+export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "textureFirst", "addObjects", "wsi"]);
 
 // The interactive actions (render-server's RenderSocket.INTERACTIVE_ACTIONS).
 const INTERACTIVE_ACTIONS = Object.freeze(["studies.render", "studies.pdf", "studies.histogram", "studies.mprReformat"]);
@@ -76,6 +76,8 @@ const DEFAULT_PRIORITY = Object.freeze({
   "studies.imageTexture": "texture",
   "studies.imageStackTexture": "texture",
   "studies.mprVolumeTexture": "texture",
+  "studies.wsiLayout": "interactive",
+  "studies.wsiTile": "texture",
 });
 
 // MPEG-2, MPEG-4 AVC/H.264 and HEVC/H.265: dcmnorm decodes them with ffmpeg, which the browser has not.
@@ -347,6 +349,7 @@ export class WasmStudySource {
     this._index = null;
     this._patient = null;
     this._loaded = new Map();
+    this._wsiLayouts = new Map(); // study uid -> Map(series uid -> {layout, sopByInputIndex}) (studies.wsiLayout)
     this._readyFired = false;
     this._lru = createTextureLru({ maxBytes: opts.textureCacheBytes });
     // close() stops a listing still running (and a caller's own signal does too).
@@ -451,7 +454,10 @@ export class WasmStudySource {
       const open = index.studies.get(studyUid);
       const mine = open && this._patient && open.patientKey === this._patient.patientKey && study.patientKey === open.patientKey;
       const merged = mine ? this._mergeIndex(open, study, run, known) : [];
-      if (merged.length) this._loaded.delete(studyUid);
+      if (merged.length) {
+        this._loaded.delete(studyUid);
+        this._wsiLayouts.delete(studyUid);
+      }
       for (const inst of study.instances) {
         seen.add(inst.path);
         if (merged.includes(inst.sop)) added.push(inst.sop);
@@ -545,6 +551,7 @@ export class WasmStudySource {
     this._pool.terminate();
     this._lru.clear();
     this._loaded.clear();
+    this._wsiLayouts.clear();
   }
 
   // ---- patients and studies -------------------------------------------------------------------------------------------
@@ -657,7 +664,7 @@ export class WasmStudySource {
   // The shared job for one frame: started once, joined by every request asking for the same frame while it runs.
   _frameJob(entry, record, k, opts) {
     if (entry.cancelled) throw cancelledError();
-    const key = `${record.id}:${k}:${opts.output}:${opts.targetMaxDim ?? ""}`;
+    const key = `${record.id}:${k}:${opts.output}:${opts.targetMaxDim ?? ""}:${opts.icc}`;
     let job = this._inflight.get(key);
     if (!job) {
       const run = this._pool.run("frame", this._frameMsg(record, k, opts), { priority: entry.priority });
@@ -850,6 +857,8 @@ export class WasmStudySource {
       "studies.imageStackTexture": this._imageStackTexture,
       "studies.mprVolumeTexture": this._volumeTexture,
       "studies.histogram": this._histogram,
+      "studies.wsiLayout": this._wsiLayout,
+      "studies.wsiTile": this._wsiTile,
     }[action];
     if (!handler) throw coded("LOCAL_UNSUPPORTED_ACTION", `${action} is not available for local files`);
     await this.ready;
@@ -1168,6 +1177,48 @@ export class WasmStudySource {
     });
     const { volumeBuildMs, ...texture } = out;
     return { studyInstanceUID: studyUid, seriesInstanceUID: seriesUid, ...texture, volumeBuilt: true, volumeBuildMs: volumeBuildMs || 0 };
+  }
+
+  // A slide series' layout (levels, tile layouts, LABEL/OVERVIEW, optical paths) from the compact headers of its instances
+  // (the worker's wsiLayout op, the files' bytes before Pixel Data), cached per series until the study gains an instance.
+  // sopByInputIndex[i] is the SOP instance UID of the layout's inputIndex i.
+  async _wsiLayout(entry, payload) {
+    const studyUid = studyUidOf(payload);
+    const seriesUid = String(payload.seriesInstanceUID || "").trim();
+    if (!studyUid || !seriesUid) throw new Error("Missing studyInstanceUID or seriesInstanceUID");
+    const cached = (this._wsiLayouts.get(studyUid) || new Map()).get(seriesUid);
+    if (cached) return cached;
+    const loaded = this._load(studyUid);
+    const series = (loaded.metadata.series || []).find((s) => String(s.SeriesInstanceUID) === seriesUid);
+    if (!series) throw new Error("Requested series is not present in study metadata");
+    const instances = series.instances || [];
+    const records = instances.map((instance) => this._recordOf(this._file(loaded, instance.filePath).id));
+    const files = records.map((r) => {
+      const offset = r.frameIndex && Number(r.frameIndex.pixelDataOffset);
+      return { id: r.id, readable: r.readable, pixelDataOffset: offset > 0 ? offset : null };
+    });
+    const { wholeRead, wholeReads, ...layout } = await this._job(entry, "wsiLayout", { files, wholeReadMaxBytes: this.wholeReadMaxBytes });
+    const answer = { layout, sopByInputIndex: instances.map((instance) => String(instance.SOPInstanceUID)) };
+    if (!this._wsiLayouts.has(studyUid)) this._wsiLayouts.set(studyUid, new Map());
+    this._wsiLayouts.get(studyUid).set(seriesUid, answer);
+    return answer;
+  }
+
+  // One tile (frame `frameIndex` of the slide instance `sopInstanceUID`) as a texture, the optical path's ICC profile applied
+  // once by the frame op (icc "apply", the route studies.imageTexture takes). No texture LRU: the viewer's TileCache owns the
+  // tiles. No colour-passthrough refusal: a JPEG tile is decoded here like any other. The frame job is shared with a concurrent
+  // request for the same tile, so `dataBytes` is read-only for the caller until it has uploaded it.
+  async _wsiTile(entry, payload) {
+    const { studyUid, sopUid, instance, file } = this._instance(payload);
+    this._checkDecodable(instance, sopUid);
+    if (!VC.isRenderableImageInstance(instance)) throw new Error("Selected SOP instance is not image-renderable (missing pixel data)");
+    const frameIndex = Number(payload.frameIndex);
+    const numberOfFrames = frameCountOf(instance.metadata);
+    if (!Number.isInteger(frameIndex) || frameIndex < 0 || frameIndex >= numberOfFrames) {
+      throw coded("LOCAL_FRAME_OUT_OF_RANGE", `frame ${payload.frameIndex} is not one of the ${numberOfFrames} frames of SOP instance ${sopUid}`);
+    }
+    const result = await this._frame(entry, file, frameIndex, { output: "texture", icc: "apply" });
+    return { studyInstanceUID: studyUid, sopInstanceUID: sopUid, seriesInstanceUID: instance.seriesUid, frameIndex, texture: { ...result.texture }, dataBytes: result.dataBytes };
   }
 
   // render-server computeHistogram: one entry per frame (three for colour), over the modality values.
