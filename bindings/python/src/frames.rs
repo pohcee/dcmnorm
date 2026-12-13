@@ -111,7 +111,10 @@ fn caught<T>(code: &str, f: impl FnOnce() -> Result<T, Coded>) -> Result<T, Code
                 .map(|s| s.to_string())
                 .or_else(|| payload.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "dcmnorm panicked while processing this file".to_string());
-            Err(Coded::new(code, format!("dcmnorm internal error: {message}")))
+            Err(Coded::new(
+                code,
+                format!("dcmnorm internal error: {message}"),
+            ))
         }
     }
 }
@@ -347,7 +350,9 @@ impl FrameIndex {
             .and_then(|at| frames.get(at))
             .copied()
             .ok_or_else(|| {
-                PyIndexError::new_err(format!("frame {i} is out of range (the source has {count})"))
+                PyIndexError::new_err(format!(
+                    "frame {i} is out of range (the source has {count})"
+                ))
             })
     }
 

@@ -98,7 +98,10 @@ fn guarded<T>(code: &str, f: impl FnOnce() -> StdResult<T, Coded>) -> StdResult<
                 .map(|s| s.to_string())
                 .or_else(|| payload.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "dcmnorm panicked while processing this file".to_string());
-            Err(Coded::new(code, format!("dcmnorm internal error: {message}")))
+            Err(Coded::new(
+                code,
+                format!("dcmnorm internal error: {message}"),
+            ))
         }
     }
 }
