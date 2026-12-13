@@ -1283,6 +1283,7 @@ class ViewportGrid {
 
   destroy() {
     this._destroyed = true;
+    if (this.paneLink && typeof this.paneLink.destroy === "function") this.paneLink.destroy();
     this.controllers.forEach((controller) => this._destroyController(controller));
     this.controllers = [];
     for (const surface of this.surfaces.values()) surface.controllers = [];

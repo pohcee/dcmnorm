@@ -530,6 +530,17 @@ test("storeRegistration writes a REG through the sink; the next save of the pair
   const k = JSON.parse(wasm.readJson(second.bytes));
   assert.equal(k.RegistrationSequence[1].MatrixRegistrationSequence[0].RegistrationTypeCodeSequence[0].CodeValue, "125024", "rigid: image content-based");
   assert.ok(globalThis.supersededSopUids(v.entry.metadata).has(first.sopInstanceUid));
+  // Another one-off save running (Save as DICOM image): refused, and the status line says so.
+  let release;
+  v.sink.gate = new Promise((r) => { release = r; });
+  const image = v.SS.saveImage({ captureRgb: async () => shot() });
+  const seq = v.SS.state().statusSeq;
+  assert.equal(await v.SS.storeRegistration(regRecord(7), regInstances()), false);
+  assert.match(v.status[v.status.length - 1], /registration was not saved: another save is running/);
+  assert.ok(v.SS.state().statusSeq > seq, "the controller can tell this call set it");
+  release();
+  await image;
+  v.sink.gate = null;
   // A failed store: false, and the kind is named.
   v.sink.store = async (objects) => ({ stored: [], failed: objects.map((o) => ({ sopInstanceUid: o.sopInstanceUid, error: "disk full" })) });
   assert.equal(await v.SS.storeRegistration(regRecord(11), regInstances()), false);

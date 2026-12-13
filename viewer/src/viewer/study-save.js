@@ -9,7 +9,8 @@
  *   init({studyUid, studyStore, grid, source, sink, identity?, setStatus?, deps?}) -> boolean   false without a sink
  *   ready() -> Promise       the draft restored and the first hydration started (tests wait for it)
  *   state() -> {dirty: {measurements: number, keyImages: boolean, report: boolean}, unsavable, saving,
- *               lastError: {kind, error} | null, downloadFallback, downloaded, status}
+ *               lastError: {kind, error} | null, downloadFallback, downloaded, status, statusSeq}
+ *     statusSeq: counts the status lines set (a caller tells whether a call of its own set one).
  *     dirty.measurements: the savable-unsaved changes plus the records that can't be saved (the badge number).
  *     downloaded: objects were downloaded (a DownloadSink, or Download instead), so they are not in the study's folder:
  *     the draft is kept, flagged `downloaded: true`, and cleared once a later session finds them part of the study.
@@ -33,7 +34,8 @@
  *     (registration-controller.js: {fixed, moving: {studyUid, seriesUid, forUid}, matrix, source}) as a Spatial Registration
  *     (DVObjects.buildRegistration: registrationType "manual" for a manual or captured one, "auto" for a rigid or automatic
  *     one) through storeObjects. It supersedes the user's previous REG of the pair (DVObjects.latestOwn, set
- *     "reg:<moving FoR>|<fixed FoR>"). false: not stored (no "reg" in the sink, a save running, no name given, a failure).
+ *     "reg:<moving FoR>|<fixed FoR>"). false: not stored (no "reg" in the sink, another one-off save running, no name
+ *     given, a failure); every one of these but the first sets the status line.
  *   user() -> string   the current user key ("" while nobody is known)
  *   can(capability) -> boolean   whether the session's sink has it ("sc": the Save as DICOM buttons show)
  *   downloadInstead() -> Promise<{stored, failed}>   the last failed objects again, through a new DVSinks.DownloadSink;
@@ -116,6 +118,7 @@
   function setStatus(text) {
     if (!ctx) return;
     ctx.status = text;
+    ctx.statusSeq = (ctx.statusSeq || 0) + 1;
     try {
       ctx.setStatus(text);
     } catch (error) {
@@ -1016,7 +1019,11 @@
     const c = ctx;
     if (!c || !c.sink || !c.sink.capabilities || !c.sink.capabilities.has("reg") || !isObj(record)) return false;
     if (c.running) await c.running.catch(() => {});
-    if (ctx !== c || c.saving) return false;
+    if (ctx !== c) return false;
+    if (c.saving) {
+      setStatus("The registration was not saved: another save is running. Try again when it is done.");
+      return false;
+    }
     c.saving = true;
     notify();
     try {
@@ -1241,6 +1248,7 @@
       downloadedHere: false,
       followOnly: null,
       status: "",
+      statusSeq: 0,
       offs: [],
       ui: null,
     };
@@ -1291,6 +1299,7 @@
       downloadFallback: !!(c && c.downloadFallback),
       downloaded: !!(c && c.downloaded),
       status: c ? c.status : "",
+      statusSeq: c ? c.statusSeq || 0 : 0,
     };
   }
 

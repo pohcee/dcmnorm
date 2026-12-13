@@ -65,6 +65,11 @@ class PaneLinkController {
     });
   }
 
+  // The grid is going away (ViewportGrid.destroy).
+  destroy() {
+    if (this.registration && typeof this.registration.close === "function") this.registration.close();
+  }
+
   setEnabled(enabled) {
     this.enabled = !!enabled;
     if (!this.enabled) this.crosshairs = [];

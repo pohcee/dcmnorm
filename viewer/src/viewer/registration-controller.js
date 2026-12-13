@@ -121,13 +121,13 @@ function frStudySave() {
   return (typeof globalThis !== "undefined" && globalThis.DVStudySave) || null;
 }
 
-// The save controller's last status line, "" when none.
-function frStudySaveStatus() {
+// How many status lines the save controller has set (state().statusSeq), 0 when it has none.
+function frStudySaveStatusSeq() {
   const save = frStudySave();
   try {
-    return save && typeof save.state === "function" ? String(save.state().status || "") : "";
+    return save && typeof save.state === "function" ? Number(save.state().statusSeq) || 0 : 0;
   } catch (error) {
-    return "";
+    return 0;
   }
 }
 
@@ -231,17 +231,23 @@ class PaneRegistration {
     this._regSeen = new Set(); // REG SOP Instance UIDs already put into the graph
     this._edited = new Set(); // pairKeys the reader edited since their last save to the study
     this._storing = new Set(); // pairKeys whose REG is being stored
-    // A saved object joined a study: its REG objects are read again (a new own REG shows as the saved one).
-    if (typeof document !== "undefined" && typeof document.addEventListener === "function") { // eslint-disable-line no-undef
-      document.addEventListener("dv:study-metadata-changed", () => { // eslint-disable-line no-undef
-        if (this.link.enabled && this.grid && typeof this.link.refreshOverlays === "function") this.link.refreshOverlays();
-      });
-    }
+    // A saved object joined a study: its REG objects are read again (a new own REG shows as the saved one). close() removes it.
+    this._doc = typeof document !== "undefined" && typeof document.addEventListener === "function" ? document : null; // eslint-disable-line no-undef
+    this._onMetadataChanged = () => {
+      if (this.link.enabled && this.grid && typeof this.link.refreshOverlays === "function") this.link.refreshOverlays();
+    };
+    if (this._doc) this._doc.addEventListener("dv:study-metadata-changed", this._onMetadataChanged);
     this._storedRequests = new Map(); // sorted study set -> "pending" | "loaded" | "failed"
   }
 
   get grid() {
     return this.link.grid;
+  }
+
+  // The grid is going away (PaneLinkController.destroy): the document listener goes with it.
+  close() {
+    if (this._doc) this._doc.removeEventListener("dv:study-metadata-changed", this._onMetadataChanged);
+    this._doc = null;
   }
 
   // Whether the grid's StudySource can do `capability` (study-source.js); none, or one without can, can.
@@ -372,7 +378,7 @@ class PaneRegistration {
             source: "dicom-reg",
             type: edge.matrixType === "RIGID" ? (frRotationAngleDeg(edge.matrix) > 1e-6 ? "rigid" : "translation") : edge.matrixType.toLowerCase(),
             stored: true,
-            meta: { studyUid, sopInstanceUid: reg.sopInstanceUid, seriesUid: reg.seriesInstanceUid, label: reg.contentLabel, deformable: reg.deformable, user, own },
+            meta: { studyUid, sopInstanceUid: reg.sopInstanceUid, seriesUid: reg.seriesInstanceUid, label: reg.contentLabel, deformable: reg.deformable, user },
           });
         });
       }));
@@ -518,10 +524,9 @@ class PaneRegistration {
     });
   }
 
-  // The current user's own saved REG (its marker's user; the user may have become known after it was read).
+  // The current user's own saved REG: its marker's user is the current user, asked each time (the name can change).
   _isOwn(edge) {
     if (!edge || edge.source !== "dicom-reg" || !edge.meta) return false;
-    if (edge.meta.own) return true;
     const me = frCurrentUser();
     return !!(me && edge.meta.user && edge.meta.user === me);
   }
@@ -879,6 +884,7 @@ class PaneRegistration {
       return { sopClassUid: plgText(md.SOPClassUID), sopInstanceUid: image.sopInstanceUID };
     }).filter((i) => i.sopClassUid && i.sopInstanceUid);
     const fixedPane = this._bestPaneOfFrame(panes, readingKey, pair.moving) || pair.fixed;
+    const seq = frStudySaveStatusSeq();
     const res = await this.api.store(record.id, { version: record.version, fixedInstances: instances(fixedPane), movingInstances: instances(pair.moving) });
     if (res.status === 200 && res.body) {
       this._adoptRecord(res.body, { force: true });
@@ -893,8 +899,8 @@ class PaneRegistration {
       this.setStatus("This registration cannot be saved to the study: a series without a frame of reference.");
     } else if (res.status === 403) {
       this.setStatus("You do not have permission to save to the study.");
-    } else if (!(this._sinkStore && frStudySaveStatus())) {
-      // Through the sink the save controller has already said why (and offers Download instead).
+    } else if (!(this._sinkStore && frStudySaveStatusSeq() !== seq)) {
+      // Through the sink the save controller said why during this store (a refusal, a failure with Download instead): kept.
       this.setStatus("The registration could not be saved to the study.");
     }
     return res;
