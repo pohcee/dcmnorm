@@ -1,0 +1,6 @@
+node_modules/
+app/vendor/dcmnorm-wasm/
+dist/
+bench/out/
+bench/data/
+test/ui/artifacts/

@@ -55,6 +55,9 @@ PYPI_VERSION = r"\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?"  # the PyPI form the skill ins
 NODE_PACKAGE_JSON = REPO_ROOT / "bindings" / "node" / "package.json"
 NODE_INDEX_JS = REPO_ROOT / "bindings" / "node" / "index.js"
 WASM_PACKAGE_JSON = REPO_ROOT / "bindings" / "wasm" / "package.json"
+# The browser viewer is not published, but its version follows the release (viewer/test/package.test.js).
+VIEWER_PACKAGE_JSON = REPO_ROOT / "viewer" / "package.json"
+VIEWER_PACKAGE_LOCK = REPO_ROOT / "viewer" / "package-lock.json"
 PYPROJECT = REPO_ROOT / "bindings" / "python" / "pyproject.toml"
 JAVA_DIR = REPO_ROOT / "bindings" / "java"
 # Each POM with the number of versions it pins: its own project version, and for a relocation POM
@@ -162,6 +165,11 @@ def binding_pins() -> list:
     pins.extend((NODE_INDEX_JS, found, "semver") for found in sorted(found_index))
     wasm = json.loads(WASM_PACKAGE_JSON.read_text(encoding="utf-8"))
     pins.append((WASM_PACKAGE_JSON, wasm["version"], "semver"))
+    viewer = json.loads(VIEWER_PACKAGE_JSON.read_text(encoding="utf-8"))
+    pins.append((VIEWER_PACKAGE_JSON, viewer["version"], "semver"))
+    lock = json.loads(VIEWER_PACKAGE_LOCK.read_text(encoding="utf-8"))
+    pins.append((VIEWER_PACKAGE_LOCK, lock["version"], "semver"))
+    pins.append((VIEWER_PACKAGE_LOCK, f'{lock["packages"][""]["version"]} (packages[""])', "semver"))
     match = PYPROJECT_VERSION.search(PYPROJECT.read_text(encoding="utf-8"))
     if not match:
         sys.exit(f"no [project] version in {PYPROJECT}")
@@ -187,6 +195,13 @@ def set_binding_versions(version: str) -> None:
     wasm = json.loads(WASM_PACKAGE_JSON.read_text(encoding="utf-8"))
     wasm["version"] = version
     WASM_PACKAGE_JSON.write_text(json.dumps(wasm, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    viewer = json.loads(VIEWER_PACKAGE_JSON.read_text(encoding="utf-8"))
+    viewer["version"] = version
+    VIEWER_PACKAGE_JSON.write_text(json.dumps(viewer, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    lock = json.loads(VIEWER_PACKAGE_LOCK.read_text(encoding="utf-8"))
+    lock["version"] = version
+    lock["packages"][""]["version"] = version
+    VIEWER_PACKAGE_LOCK.write_text(json.dumps(lock, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     text = PYPROJECT.read_text(encoding="utf-8")
     PYPROJECT.write_text(PYPROJECT_VERSION.sub(rf"\g<1>{pypi_version(version)}\g<3>", text, count=1), encoding="utf-8")
     for pom, count in POMS:

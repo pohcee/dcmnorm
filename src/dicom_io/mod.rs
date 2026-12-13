@@ -12,6 +12,12 @@ mod dimse;
 mod filter;
 mod find_matching;
 mod flat_json;
+mod frame_decoder;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod frame_decoder_tests;
+mod frame_index;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod frame_index_tests;
 mod histogram;
 mod io;
 mod jpeg2000_openjpeg;
@@ -32,7 +38,6 @@ mod render;
 mod scp;
 #[cfg(not(target_arch = "wasm32"))]
 mod secondary_capture;
-#[cfg(not(target_arch = "wasm32"))]
 mod spatial_registration;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod spatial_registration_tests;
@@ -48,6 +53,9 @@ mod types;
 mod volume;
 #[cfg(not(target_arch = "wasm32"))]
 mod volume_export;
+mod volume_frames;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod volume_frames_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod volume_geometry_tests;
 mod volume_render;
@@ -89,6 +97,12 @@ pub use find_matching::{
     dataset_from_standard_json, dataset_to_standard_json, find_matches, find_matches_json,
     find_query_key_paths, identifier_from_query_keys, identifier_matches, prune_to_requested_keys,
     tag_keyword, FindMatchError, FindMatchJsonError, FindMatchOptions,
+};
+pub use frame_decoder::{
+    frame_decoder_support, single_frame_part10, FrameDecodeError, FrameDecoder, FrameSampleFormat,
+};
+pub use frame_index::{
+    index_frames, FrameIndex, FrameIndexMethod, FrameValues, IndexFramesOptions, PixelFacts,
 };
 pub use histogram::{
     compute_frame_histogram, compute_instance_histograms, FrameHistogram, HistogramOptions,
@@ -135,10 +149,12 @@ pub use scp::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use secondary_capture::{write_reformatted_dicom_slice, SecondaryCaptureError, SliceGeometry};
 #[cfg(not(target_arch = "wasm32"))]
+pub use spatial_registration::build_spatial_registration;
 pub use spatial_registration::{
-    build_spatial_registration, format_ds, is_spatial_registration_sop_class,
-    read_spatial_registration, validate_spatial_registration, SpatialRegistrationError,
-    DEFORMABLE_SPATIAL_REGISTRATION_SOP_CLASS_UID, SPATIAL_REGISTRATION_SOP_CLASS_UID,
+    build_spatial_registration_in, format_ds, is_spatial_registration_sop_class,
+    read_spatial_registration, validate_spatial_registration, RegistrationBuildEnv,
+    SpatialRegistrationError, DEFORMABLE_SPATIAL_REGISTRATION_SOP_CLASS_UID,
+    SPATIAL_REGISTRATION_SOP_CLASS_UID,
 };
 pub use texture_export::{
     pack_dicom_frame_stack_texture, pack_dicom_frame_texture, pack_dicom_rgb_frame_stack_texture,
@@ -161,6 +177,10 @@ pub use volume::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use volume_export::{generate_uid, write_nifti, write_nrrd, VolumeExportError, VolumeGeometry};
+pub use volume_frames::{
+    finish_volume, pack_stored_layers, plan_volume_from_headers_bytes, StoredLayers,
+    VolumeFramePlan,
+};
 pub use volume_render::{
     orbit_basis, parse_on_off, render_volume, render_volume_pixels, render_volume_values,
     resolve_turntable_volume_render_params, resolve_volume_render_params,

@@ -1,0 +1,963 @@
+//! `FrameDecoder` against today's whole-object path: for every grey fixture (and HTJ2K / J2K
+//! transcodes), stored values times the frame's rescale equal `decode_frame_grayscale_values`;
+//! colour frames equal `decode_frame_texture_rgb_values` with alpha 255. Plus the unsupported
+//! reasons, span checks, a frame split over fragments, and `single_frame_part10`.
+
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+
+use dcmnorm_core::value::PixelFragmentSequence;
+use dcmnorm_core::{DataElement, PrimitiveValue, VR};
+use dcmnorm_dictionary::{tags, uids};
+use dcmnorm_encoding::transfer_syntax::TransferSyntaxIndex;
+use dcmnorm_object::DefaultDicomObject;
+
+use super::frame_decoder::{
+    frame_decoder_support, single_frame_part10, FrameDecodeError, FrameDecoder, FrameSampleFormat,
+};
+use dcmnorm_jpeg2000::codestream as j2k_codestream;
+use dcmnorm_jpeg2000::htj2k::{self, DecodeIntoError};
+
+use super::frame_index::{index_frames, FrameIndex, IndexFramesOptions, PixelFacts};
+use super::io::{read_dicom_bytes, transcode_dicom_bytes, write_dicom_bytes};
+use super::render::{
+    decode_frame_grayscale_values, decode_frame_rgb_values, decode_frame_texture_rgb_values,
+    render_dicom_frame, RenderOutputFormat, RenderPipelineOptions,
+};
+use super::test_support::{
+    native_part10, write_synthetic_enhanced, SyntheticStack, EXPLICIT_VR_BIG_ENDIAN,
+};
+
+const HTJ2K: &str = "1.2.840.10008.1.2.4.201";
+const J2K: &str = "1.2.840.10008.1.2.4.90";
+const JPEG_LS_LOSSLESS: &str = "1.2.840.10008.1.2.4.80";
+const JPEG_LOSSLESS_SV1: &str = "1.2.840.10008.1.2.4.70";
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("test/files")
+        .join(name)
+}
+
+/// Every `.dcm` file in test/files, sorted.
+fn dcm_fixtures() -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(fixture(""))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "dcm"))
+        .collect();
+    paths.sort();
+    paths
+}
+
+fn index_of(bytes: &[u8]) -> FrameIndex {
+    index_frames(&mut Cursor::new(bytes), &IndexFramesOptions::default()).unwrap()
+}
+
+fn span_bytes(bytes: &[u8], index: &FrameIndex, frame: usize) -> Vec<u8> {
+    let (offset, length) = index.spans.as_ref().unwrap()[frame];
+    bytes[offset as usize..(offset + length) as usize].to_vec()
+}
+
+/// The decoder's output for `frame`, as a fresh buffer.
+fn decode(bytes: &[u8], index: &FrameIndex, frame: usize) -> (FrameDecoder, Vec<u8>) {
+    let facts = index.pixel.as_ref().unwrap();
+    let mut decoder = FrameDecoder::new(facts).unwrap();
+    let mut out = vec![0u8; decoder.frame_bytes()];
+    decoder
+        .decode_into(&span_bytes(bytes, index, frame), &mut out)
+        .unwrap();
+    (decoder, out)
+}
+
+/// Stored values times the frame's rescale, as `decode_frame_grayscale_values` has them.
+fn grey_values(bytes: &[u8], index: &FrameIndex, frame: usize) -> Vec<f64> {
+    let (decoder, out) = decode(bytes, index, frame);
+    let values = index.values.as_ref().unwrap();
+    let (slope, intercept) = (values.slope[frame], values.intercept[frame]);
+    let signed = match decoder.sample_format() {
+        FrameSampleFormat::Uint16 => false,
+        FrameSampleFormat::Int16 => true,
+        FrameSampleFormat::Rgba8 => panic!("grey decodes to stored values"),
+    };
+    out.chunks_exact(2)
+        .map(|c| {
+            let stored = if signed {
+                f64::from(i16::from_le_bytes([c[0], c[1]]))
+            } else {
+                f64::from(u16::from_le_bytes([c[0], c[1]]))
+            };
+            if slope == 1.0 && intercept == 0.0 {
+                stored
+            } else {
+                stored * slope + intercept
+            }
+        })
+        .collect()
+}
+
+fn assert_grey_matches(name: &str, bytes: &[u8]) {
+    let index = index_of(bytes);
+    let object = read_dicom_bytes(bytes).unwrap();
+    let frames = index.spans.as_ref().unwrap().len();
+    for frame in [0, frames - 1] {
+        let expected = decode_frame_grayscale_values(&object, frame).unwrap().1;
+        let actual = grey_values(bytes, &index, frame);
+        assert_eq!(actual.len(), expected.len(), "{name} frame {frame}");
+        for (i, (a, e)) in actual.iter().zip(&expected).enumerate() {
+            assert!(
+                a.to_bits() == e.to_bits(),
+                "{name} frame {frame} sample {i}: {a} != {e}"
+            );
+        }
+    }
+}
+
+/// Whether `decode_into` turns frame 0 down as `codestream_mismatch`.
+fn codestream_mismatch(bytes: &[u8], index: &FrameIndex) -> bool {
+    let mut decoder = FrameDecoder::new(index.pixel.as_ref().unwrap()).unwrap();
+    let mut out = vec![0u8; decoder.frame_bytes()];
+    matches!(
+        decoder.decode_into(&span_bytes(bytes, index, 0), &mut out),
+        Err(FrameDecodeError::Unsupported("codestream_mismatch"))
+    )
+}
+
+#[test]
+fn matches_legacy_grayscale() {
+    let required = [
+        "ct.dcm",
+        "mr.dcm",
+        "mr_jpegls_lossless.dcm",
+        "mr_rle.dcm",
+        "mr_jpeg2000_lossless.dcm",
+        "jpeg_extended_12bit.dcm",
+        "dx.dcm",
+    ];
+    let mut checked = Vec::new();
+    let mut lut_skipped = Vec::new();
+    let mut mismatched = Vec::new();
+    for path in dcm_fixtures() {
+        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+        let bytes = std::fs::read(&path).unwrap();
+        let Ok(index) = index_frames(&mut Cursor::new(&bytes), &IndexFramesOptions::default())
+        else {
+            continue;
+        };
+        let Some(facts) = index.pixel.as_ref() else {
+            continue;
+        };
+        if facts.samples_per_pixel != 1
+            || index.spans.is_none()
+            || !index.complete
+            || frame_decoder_support(facts).is_err()
+        {
+            continue;
+        }
+        if facts.has_modality_lut_sequence {
+            lut_skipped.push(name);
+            continue;
+        }
+        let object = read_dicom_bytes(&bytes).unwrap();
+        if decode_frame_grayscale_values(&object, 0).is_err() {
+            // Today's path can't decode it either (a damaged fixture).
+            continue;
+        }
+        if codestream_mismatch(&bytes, &index) {
+            // The legacy route corrects the attributes first (dx2.dcm: BitsStored 14 over a
+            // wider codestream).
+            mismatched.push(name);
+            continue;
+        }
+        assert_grey_matches(&name, &bytes);
+        checked.push(name);
+    }
+    for name in required {
+        assert!(checked.iter().any(|c| c == name), "{name} not checked");
+    }
+    assert!(
+        lut_skipped.iter().any(|n| n == "modality_lut_sequence.dcm"),
+        "{lut_skipped:?}"
+    );
+    assert_eq!(mismatched, ["dx2.dcm"]);
+
+    for name in ["mr.dcm", "ct.dcm"] {
+        let source = std::fs::read(fixture(name)).unwrap();
+        // explicit_vr_be.dcm is RGB (matches_legacy_rgb), so big-endian grey comes from here.
+        for uid in [HTJ2K, J2K, EXPLICIT_VR_BIG_ENDIAN] {
+            let bytes = transcode_dicom_bytes(&source, uid).unwrap();
+            if uid == EXPLICIT_VR_BIG_ENDIAN {
+                assert_explicit_vr_big_endian(&bytes);
+            }
+            assert_grey_matches(&format!("{name} as {uid}"), &bytes);
+        }
+    }
+
+    // 8-bit grey through HTJ2K's decode_into (one byte per sample).
+    let bytes = transcode_dicom_bytes(grey8(false), HTJ2K).unwrap();
+    let index = index_of(&bytes);
+    assert_eq!(index.pixel.as_ref().unwrap().bits_allocated, 8);
+    assert_grey_matches("8-bit grey as HTJ2K", &bytes);
+}
+
+/// The file's transfer syntax is Explicit VR Big Endian, and its Pixel Data element header is
+/// written that way (big-endian tag, explicit VR).
+fn assert_explicit_vr_big_endian(bytes: &[u8]) {
+    let index = index_of(bytes);
+    assert_eq!(
+        index.pixel.as_ref().unwrap().transfer_syntax_uid,
+        EXPLICIT_VR_BIG_ENDIAN
+    );
+    let at = index.pixel_data_offset.unwrap() as usize;
+    assert_eq!(&bytes[at..at + 4], &[0x7F, 0xE0, 0x00, 0x10]);
+    assert!(matches!(&bytes[at + 4..at + 6], b"OW" | b"OB"));
+}
+
+/// A native 2-frame 16x12 8-bit grey object, unsigned or signed (BitsStored 8), with every byte
+/// value present.
+fn grey8(signed: bool) -> Vec<u8> {
+    let mut object = read_dicom_bytes(native_part10(12, 16, 8, 2)).unwrap();
+    if signed {
+        object.put(DataElement::new(
+            tags::PIXEL_REPRESENTATION,
+            VR::US,
+            PrimitiveValue::U16(vec![1].into()),
+        ));
+    }
+    let samples: Vec<u8> = (0..2 * 12 * 16).map(|i| (i * 7 % 256) as u8).collect();
+    object.put(DataElement::new(
+        tags::PIXEL_DATA,
+        VR::OB,
+        PrimitiveValue::U8(samples.into()),
+    ));
+    write_dicom_bytes(&mut object).unwrap()
+}
+
+#[test]
+fn native_signed_8bit_matches_legacy() {
+    let bytes = grey8(true);
+    let index = index_of(&bytes);
+    let (decoder, _) = decode(&bytes, &index, 0);
+    assert_eq!(decoder.sample_format(), FrameSampleFormat::Int16);
+    assert_grey_matches("signed 8-bit", &bytes);
+    let values = grey_values(&bytes, &index, 1);
+    assert!(values.iter().any(|&v| v < 0.0) && values.iter().any(|&v| v > 0.0));
+}
+
+#[test]
+fn dx2_takes_the_legacy_route() {
+    // dx2.dcm declares BitsStored 14 over a wider JPEG 2000 codestream: decode_into turns it
+    // down, and the frame as its own object renders as the whole file's frame does.
+    let bytes = std::fs::read(fixture("dx2.dcm")).unwrap();
+    let index = index_of(&bytes);
+    assert!(codestream_mismatch(&bytes, &index));
+    let facts = index.pixel.as_ref().unwrap();
+    let single =
+        single_frame_part10(&index.header, 0, &span_bytes(&bytes, &index, 0), facts).unwrap();
+    let options = RenderPipelineOptions::default();
+    let render = |object: &DefaultDicomObject| {
+        render_dicom_frame(object, RenderOutputFormat::Png, &options)
+            .unwrap()
+            .bytes
+    };
+    assert!(
+        render(&read_dicom_bytes(&single).unwrap()) == render(&read_dicom_bytes(&bytes).unwrap())
+    );
+}
+
+/// `rgb_interleaved.dcm` relabelled YBR_FULL (native), and that as RLE (which keeps YBR).
+fn ybr_sources() -> Vec<(String, Vec<u8>)> {
+    let mut object =
+        read_dicom_bytes(std::fs::read(fixture("rgb_interleaved.dcm")).unwrap()).unwrap();
+    object.put(DataElement::new(
+        tags::PHOTOMETRIC_INTERPRETATION,
+        VR::CS,
+        PrimitiveValue::from("YBR_FULL"),
+    ));
+    let native = write_dicom_bytes(&mut object).unwrap();
+
+    // This build has no RLE encoder: one literal-run segment per sample plane.
+    let samples = object
+        .element(tags::PIXEL_DATA)
+        .unwrap()
+        .to_bytes()
+        .unwrap();
+    let mut rle = vec![0u8; 64];
+    rle[..4].copy_from_slice(&3u32.to_le_bytes());
+    for plane in 0..3 {
+        let offset = rle.len() as u32;
+        rle[4 + plane * 4..8 + plane * 4].copy_from_slice(&offset.to_le_bytes());
+        let bytes: Vec<u8> = samples.iter().skip(plane).step_by(3).copied().collect();
+        for run in bytes.chunks(128) {
+            rle.push((run.len() - 1) as u8);
+            rle.extend_from_slice(run);
+        }
+    }
+    if rle.len() % 2 == 1 {
+        rle.push(0);
+    }
+    object.put(DataElement::new(
+        tags::PIXEL_DATA,
+        VR::OB,
+        PixelFragmentSequence::new(Vec::<u32>::new(), vec![rle]),
+    ));
+    object.meta_mut().set_transfer_syntax(
+        dcmnorm_transcode::TransferSyntaxRegistry
+            .get(uids::RLE_LOSSLESS)
+            .unwrap(),
+    );
+    let rle = write_dicom_bytes(&mut object).unwrap();
+
+    let mut planar = read_dicom_bytes(std::fs::read(fixture("rgb_planar.dcm")).unwrap()).unwrap();
+    planar.put(DataElement::new(
+        tags::PHOTOMETRIC_INTERPRETATION,
+        VR::CS,
+        PrimitiveValue::from("YBR_FULL"),
+    ));
+    let planar = write_dicom_bytes(&mut planar).unwrap();
+
+    // JPEG 2000 (HTJ2K) of YBR_FULL samples without the MCT: the decoder hands back YBR.
+    // This build's encoders always apply the MCT, so openjph-core writes it.
+    let (no_mct_htj2k, no_mct_j2k) = no_mct_ybr(&native);
+    vec![
+        ("native YBR_FULL".to_owned(), native),
+        ("RLE YBR_FULL".to_owned(), rle),
+        ("native planar YBR_FULL".to_owned(), planar),
+        ("HTJ2K YBR_FULL, no MCT".to_owned(), no_mct_htj2k),
+        ("J2K-labelled YBR_FULL, no MCT".to_owned(), no_mct_j2k),
+    ]
+}
+
+/// `native` (8-bit, three samples, interleaved, YBR_FULL) as a reversible 3-component JPEG 2000
+/// codestream without the MCT, labelled HTJ2K and (same codestream) JPEG 2000 Lossless.
+fn no_mct_ybr(native: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    use openjph_core::codestream::Codestream;
+    use openjph_core::file::MemOutfile;
+    use openjph_core::types::{Point, Size};
+
+    let mut object = read_dicom_bytes(native).unwrap();
+    let rows = u32::from(object.element(tags::ROWS).unwrap().uint16().unwrap());
+    let cols = u32::from(object.element(tags::COLUMNS).unwrap().uint16().unwrap());
+    let samples = object
+        .element(tags::PIXEL_DATA)
+        .unwrap()
+        .to_bytes()
+        .unwrap()
+        .into_owned();
+    let mut cs = Codestream::new();
+    cs.access_siz_mut().set_image_extent(Point::new(cols, rows));
+    cs.access_siz_mut().set_num_components(3);
+    for c in 0..3 {
+        cs.access_siz_mut()
+            .set_comp_info(c, Point::new(1, 1), 8, false);
+    }
+    cs.access_siz_mut().set_tile_size(Size::new(cols, rows));
+    cs.access_cod_mut().set_num_decomposition(0);
+    cs.access_cod_mut().set_reversible(true);
+    cs.access_cod_mut().set_color_transform(false);
+    cs.set_planar(0);
+    let mut outfile = MemOutfile::new();
+    cs.write_headers(&mut outfile, &[]).unwrap();
+    let cols = cols as usize;
+    for row in samples.chunks_exact(cols * 3).take(rows as usize) {
+        for c in 0..3 {
+            let line: Vec<i32> = row
+                .iter()
+                .skip(c)
+                .step_by(3)
+                .map(|&v| i32::from(v))
+                .collect();
+            cs.exchange(&line, c as u32).unwrap();
+        }
+    }
+    cs.flush(&mut outfile).unwrap();
+    let mut encoded = outfile.get_data().to_vec();
+    assert_eq!(j2k_codestream::uses_mct(&encoded), Some(false));
+    if encoded.len() % 2 == 1 {
+        encoded.push(0);
+    }
+    object.put(DataElement::new(
+        tags::PIXEL_DATA,
+        VR::OB,
+        PixelFragmentSequence::new(Vec::<u32>::new(), vec![encoded]),
+    ));
+    let mut labelled = |uid: &str| {
+        object
+            .meta_mut()
+            .set_transfer_syntax(dcmnorm_transcode::TransferSyntaxRegistry.get(uid).unwrap());
+        write_dicom_bytes(&mut object).unwrap()
+    };
+    (labelled(HTJ2K), labelled(J2K))
+}
+
+fn assert_rgb_matches(name: &str, bytes: &[u8]) {
+    let index = index_of(bytes);
+    let facts = index.pixel.as_ref().unwrap();
+    let object = read_dicom_bytes(bytes).unwrap();
+    let frames = index.spans.as_ref().unwrap().len();
+    for frame in [0, frames - 1] {
+        let (decoder, out) = decode(bytes, &index, frame);
+        assert_eq!(decoder.sample_format(), FrameSampleFormat::Rgba8, "{name}");
+        // ICC is the router's job: with a profile, compare with the same decode before it.
+        let expected = if facts.has_icc_profile {
+            decode_frame_rgb_values(&object, frame).unwrap().1
+        } else {
+            decode_frame_texture_rgb_values(&object, frame).unwrap().1
+        };
+        assert_eq!(out.len() / 4 * 3, expected.len(), "{name} frame {frame}");
+        assert!(out.chunks_exact(4).all(|p| p[3] == 255), "{name} alpha");
+        let rgb: Vec<u8> = out
+            .chunks_exact(4)
+            .flat_map(|p| [p[0], p[1], p[2]])
+            .collect();
+        assert!(rgb == expected, "{name} frame {frame}: RGB differs");
+    }
+}
+
+#[test]
+fn matches_legacy_rgb() {
+    let required = [
+        "rgb_interleaved.dcm",
+        "rgb_planar.dcm",
+        "explicit_vr_be.dcm",
+        "sc_jpeg_baseline.dcm",
+        "sc_jpeg_lossless.dcm",
+        "us.dcm",
+        "wsi.dcm",
+        "wsi_ybr.dcm",
+    ];
+    let mut checked = Vec::new();
+    let mut icc = Vec::new();
+    for path in dcm_fixtures() {
+        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+        let bytes = std::fs::read(&path).unwrap();
+        let Ok(index) = index_frames(&mut Cursor::new(&bytes), &IndexFramesOptions::default())
+        else {
+            continue;
+        };
+        let Some(facts) = index.pixel.as_ref() else {
+            continue;
+        };
+        if facts.samples_per_pixel != 3
+            || index.spans.is_none()
+            || !index.complete
+            || frame_decoder_support(facts).is_err()
+        {
+            continue;
+        }
+        let object = read_dicom_bytes(&bytes).unwrap();
+        if decode_frame_texture_rgb_values(&object, 0).is_err() {
+            // Today's path can't decode it either (a damaged fixture).
+            continue;
+        }
+        if facts.has_icc_profile {
+            icc.push(name.clone());
+        }
+        assert_rgb_matches(&name, &bytes);
+        checked.push(name);
+    }
+    for name in required {
+        assert!(
+            checked.iter().any(|c| c == name),
+            "{name} not checked: {checked:?}"
+        );
+    }
+    let dcmtk_ybr = checked
+        .iter()
+        .filter(|n| n.starts_with("sc_jpeg_dcmtk_ybr_"))
+        .count();
+    assert!(dcmtk_ybr >= 5, "{checked:?}");
+    // Both carry ICC profiles; compared with the decode before ICC is applied.
+    assert_eq!(icc, ["wsi.dcm", "wsi_ybr.dcm"]);
+    // JPEG Lossless SV1 comes from the fixture: this build has no encoder for it.
+    assert_eq!(
+        facts_of("sc_jpeg_lossless.dcm").transfer_syntax_uid,
+        JPEG_LOSSLESS_SV1
+    );
+
+    for (name, bytes) in ybr_sources() {
+        assert_rgb_matches(&name, &bytes);
+    }
+    let rgb = std::fs::read(fixture("rgb_interleaved.dcm")).unwrap();
+    for uid in [HTJ2K, J2K, JPEG_LS_LOSSLESS] {
+        let bytes = transcode_dicom_bytes(&rgb, uid).unwrap();
+        assert_eq!(index_of(&bytes).pixel.unwrap().transfer_syntax_uid, uid);
+        assert_rgb_matches(&format!("rgb_interleaved.dcm as {uid}"), &bytes);
+    }
+}
+
+/// A native signed 4x4 frame, BitsStored 12, positive samples with bit 15 set.
+fn signed_12bit() -> Vec<u8> {
+    let mut object = read_dicom_bytes(native_part10(4, 4, 16, 1)).unwrap();
+    let us = |v: u16| PrimitiveValue::U16(vec![v].into());
+    object.put(DataElement::new(tags::BITS_STORED, VR::US, us(12)));
+    object.put(DataElement::new(tags::HIGH_BIT, VR::US, us(11)));
+    object.put(DataElement::new(tags::PIXEL_REPRESENTATION, VR::US, us(1)));
+    let samples: Vec<u16> = (0..16u16)
+        .map(|i| match i % 4 {
+            0 => 0x8000 | (i * 100), // positive, stray bit 15
+            1 => 0xF000 | (i * 50),  // positive, stray high nibble
+            2 => 0x0800 | i,         // negative in 12 bits
+            _ => 0xFFFF,             // -1
+        })
+        .collect();
+    object.put(DataElement::new(
+        tags::PIXEL_DATA,
+        VR::OW,
+        PrimitiveValue::U16(samples.into()),
+    ));
+    write_dicom_bytes(&mut object).unwrap()
+}
+
+#[test]
+fn signed_12bit_high_bits_masked() {
+    let bytes = signed_12bit();
+    let index = index_of(&bytes);
+    let (decoder, _) = decode(&bytes, &index, 0);
+    assert_eq!(decoder.sample_format(), FrameSampleFormat::Int16);
+    let object = read_dicom_bytes(&bytes).unwrap();
+    let expected = decode_frame_grayscale_values(&object, 0).unwrap().1;
+    assert_eq!(grey_values(&bytes, &index, 0), expected);
+    assert!(expected.iter().any(|&v| v < 0.0) && expected.iter().any(|&v| v > 0.0));
+}
+
+fn facts_of(name: &str) -> PixelFacts {
+    index_of(&std::fs::read(fixture(name)).unwrap())
+        .pixel
+        .unwrap()
+}
+
+fn unsupported(facts: &PixelFacts) -> &'static str {
+    let reason = frame_decoder_support(facts).unwrap_err();
+    match FrameDecoder::new(facts) {
+        Err(FrameDecodeError::Unsupported(r)) => assert_eq!(r, reason),
+        Err(other) => panic!("expected Unsupported, got {other:?}"),
+        Ok(_) => panic!("expected Unsupported"),
+    }
+    reason
+}
+
+#[test]
+fn unsupported_reasons() {
+    assert_eq!(unsupported(&facts_of("rtdose.dcm")), "bits_allocated");
+
+    let mut palette = facts_of("mr.dcm");
+    palette.photometric_interpretation = "PALETTE COLOR".to_owned();
+    assert_eq!(unsupported(&palette), "photometric");
+
+    let mut deflated = facts_of("mr.dcm");
+    deflated.transfer_syntax_uid = uids::DEFLATED_EXPLICIT_VR_LITTLE_ENDIAN.to_owned();
+    assert_eq!(unsupported(&deflated), "transfer_syntax");
+    assert_eq!(
+        FrameDecodeError::Unsupported("transfer_syntax").to_string(),
+        "unsupported: transfer_syntax"
+    );
+
+    // YBR_FULL_422 only from codecs that convert to RGB; RLE and JPEG 2000 (no MCT) keep the
+    // subsampled YBR, so they go the legacy route from the start.
+    let mut ybr_422 = facts_of("sc_jpeg_baseline.dcm");
+    ybr_422.photometric_interpretation = "YBR_FULL_422".to_owned();
+    assert!(frame_decoder_support(&ybr_422).is_ok());
+    for uid in [uids::RLE_LOSSLESS, J2K, HTJ2K] {
+        let mut kept = ybr_422.clone();
+        kept.transfer_syntax_uid = uid.to_owned();
+        assert_eq!(unsupported(&kept), "photometric", "{uid}");
+    }
+
+    // An 8-bit grey HTJ2K frame whose facts claim three samples.
+    let bytes = transcode_dicom_bytes(native_part10(8, 8, 8, 1), HTJ2K).unwrap();
+    let index = index_of(&bytes);
+    let mut facts = index.pixel.clone().unwrap();
+    facts.samples_per_pixel = 3;
+    facts.photometric_interpretation = "RGB".to_owned();
+    let mut decoder = FrameDecoder::new(&facts).unwrap();
+    let mut out = vec![0u8; decoder.frame_bytes()];
+    match decoder.decode_into(&span_bytes(&bytes, &index, 0), &mut out) {
+        Err(FrameDecodeError::Unsupported("codestream_mismatch")) => {}
+        other => panic!("expected codestream_mismatch, got {other:?}"),
+    }
+}
+
+#[test]
+fn htj2k_layout_mismatch_falls_back_to_the_registry() {
+    // HTJ2K grey whose SIZ disagrees with the facts in a way the SIZ check doesn't catch (a
+    // width other than Columns): decode_into reports LayoutMismatch and the registry reader
+    // decodes, as the legacy route does with the same attributes.
+    let source = transcode_dicom_bytes(std::fs::read(fixture("mr.dcm")).unwrap(), HTJ2K).unwrap();
+    let mut object = read_dicom_bytes(&source).unwrap();
+    let columns = object.element(tags::COLUMNS).unwrap().uint16().unwrap();
+    object.put(DataElement::new(
+        tags::COLUMNS,
+        VR::US,
+        PrimitiveValue::U16(vec![columns / 2].into()),
+    ));
+    let bytes = write_dicom_bytes(&mut object).unwrap();
+    let index = index_of(&bytes);
+    let facts = index.pixel.as_ref().unwrap();
+    let span = span_bytes(&bytes, &index, 0);
+    let located = j2k_codestream::locate(&span[8..]).unwrap();
+    let mut probe = vec![0u8; usize::from(facts.rows) * usize::from(facts.columns) * 2];
+    assert!(matches!(
+        htj2k::decode_into(
+            located.codestream,
+            &mut probe,
+            2,
+            1,
+            u32::from(columns / 2),
+            u32::from(facts.rows)
+        ),
+        Err(DecodeIntoError::LayoutMismatch { width, .. }) if width == u32::from(columns)
+    ));
+    let mut decoder = FrameDecoder::new(facts).unwrap();
+    let mut out = vec![0u8; decoder.frame_bytes()];
+    decoder.decode_into(&span, &mut out).unwrap();
+    let expected = decode_frame_grayscale_values(&read_dicom_bytes(&bytes).unwrap(), 0)
+        .unwrap()
+        .1;
+    assert_eq!(grey_values(&bytes, &index, 0), expected);
+}
+
+#[test]
+fn bad_span_rejected() {
+    let bytes = std::fs::read(fixture("sc_jpeg_baseline.dcm")).unwrap();
+    let index = index_of(&bytes);
+    let facts = index.pixel.as_ref().unwrap();
+    let mut decoder = FrameDecoder::new(facts).unwrap();
+    let (offset, length) = index.spans.as_ref().unwrap()[0];
+    let mut out = vec![0u8; decoder.frame_bytes()];
+
+    let late = &bytes[offset as usize + 2..(offset + length) as usize];
+    let error = decoder.decode_into(late, &mut out).unwrap_err();
+    assert!(matches!(error, FrameDecodeError::BadSpan(_)), "{error:?}");
+    assert!(error.to_string().starts_with("bad frame span: "), "{error}");
+
+    let span = &bytes[offset as usize..(offset + length) as usize];
+    let mut short = vec![0u8; decoder.frame_bytes() - 4];
+    let error = decoder.decode_into(span, &mut short).unwrap_err();
+    assert_eq!(
+        error,
+        FrameDecodeError::OutputSize {
+            expected: decoder.frame_bytes(),
+            actual: decoder.frame_bytes() - 4,
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "output size {}, expected {}",
+            decoder.frame_bytes() - 4,
+            decoder.frame_bytes()
+        )
+    );
+
+    // A native span must be exactly one frame.
+    let bytes = std::fs::read(fixture("mr.dcm")).unwrap();
+    let index = index_of(&bytes);
+    let mut decoder = FrameDecoder::new(index.pixel.as_ref().unwrap()).unwrap();
+    let span = span_bytes(&bytes, &index, 0);
+    let mut out = vec![0u8; decoder.frame_bytes()];
+    let error = decoder
+        .decode_into(&span[..span.len() - 2], &mut out)
+        .unwrap_err();
+    assert!(matches!(error, FrameDecodeError::BadSpan(_)), "{error:?}");
+}
+
+/// The scan_groups_by_soi shape (three frames of two fragments, an empty BOT) with real JPEG:
+/// sc_jpeg_baseline's frame split in two.
+fn split_fragments() -> Vec<u8> {
+    let bytes = std::fs::read(fixture("sc_jpeg_baseline.dcm")).unwrap();
+    let mut object = read_dicom_bytes(&bytes).unwrap();
+    let fragment = object
+        .element(tags::PIXEL_DATA)
+        .unwrap()
+        .fragments()
+        .unwrap()[0]
+        .clone();
+    let mut split = (fragment.len() / 2) & !1;
+    while fragment[split..].starts_with(&[0xFF, 0xD8]) {
+        split += 2;
+    }
+    let (head, tail) = fragment.split_at(split);
+    let fragments: Vec<Vec<u8>> = (0..3)
+        .flat_map(|_| [head.to_vec(), tail.to_vec()])
+        .collect();
+    object.put(DataElement::new(
+        tags::NUMBER_OF_FRAMES,
+        VR::IS,
+        PrimitiveValue::from("3"),
+    ));
+    object.put(DataElement::new(
+        tags::PIXEL_DATA,
+        VR::OB,
+        PixelFragmentSequence::new(Vec::<u32>::new(), fragments),
+    ));
+    write_dicom_bytes(&mut object).unwrap()
+}
+
+#[test]
+fn multi_fragment_frame_decodes() {
+    let bytes = std::fs::read(fixture("sc_jpeg_baseline.dcm")).unwrap();
+    let split_bytes = split_fragments();
+    let split_index = index_of(&split_bytes);
+    assert_eq!(split_index.fragments, 6);
+
+    let (_, whole) = decode(&bytes, &index_of(&bytes), 0);
+    for frame in 0..3 {
+        let (_, out) = decode(&split_bytes, &split_index, frame);
+        assert!(out == whole, "frame {frame}");
+    }
+}
+
+fn enhanced_bytes() -> Vec<u8> {
+    let stack = SyntheticStack {
+        rows: 6,
+        cols: 7,
+        row_vector: [1.0, 0.0, 0.0],
+        col_vector: [0.0, 1.0, 0.0],
+        pixel_spacing: [1.0, 1.0],
+        positions: (0..4).map(|k| [0.0, 0.0, k as f64]).collect(),
+        modality: "CT",
+        frame_of_reference_uid: "1.2.3.4".to_owned(),
+        study_instance_uid: "1.2.3.5".to_owned(),
+        series_instance_uid: "1.2.3.6".to_owned(),
+    };
+    let path = write_synthetic_enhanced(&stack, &[0, 1, 2, 3], |p| {
+        40.0 * p[0] - 30.0 * p[1] + 100.0 * p[2] - 120.0
+    });
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    bytes
+}
+
+#[test]
+fn single_frame_part10_renders_the_same() {
+    let enhanced = enhanced_bytes();
+    let big_endian = transcode_dicom_bytes(&enhanced, EXPLICIT_VR_BIG_ENDIAN).unwrap();
+    assert_explicit_vr_big_endian(&big_endian);
+    for bytes in [
+        enhanced.clone(),
+        transcode_dicom_bytes(&enhanced, HTJ2K).unwrap(),
+        big_endian,
+    ] {
+        let index = index_of(&bytes);
+        let facts = index.pixel.as_ref().unwrap();
+        let single =
+            single_frame_part10(&index.header, 2, &span_bytes(&bytes, &index, 2), facts).unwrap();
+        let single_object: DefaultDicomObject = read_dicom_bytes(&single).unwrap();
+        assert_eq!(
+            index_of(&single).pixel.unwrap().transfer_syntax_uid,
+            facts.transfer_syntax_uid
+        );
+        let whole_object = read_dicom_bytes(&bytes).unwrap();
+        let render = |object: &DefaultDicomObject, frame_index| {
+            let options = RenderPipelineOptions {
+                frame_index,
+                ..Default::default()
+            };
+            render_dicom_frame(object, RenderOutputFormat::Png, &options)
+                .unwrap()
+                .bytes
+        };
+        assert!(
+            render(&single_object, 0) == render(&whole_object, 2),
+            "{}",
+            facts.transfer_syntax_uid
+        );
+        // And the decoded values (per-frame rescale from the kept item).
+        let single_index = index_of(&single);
+        assert_eq!(single_index.spans.as_ref().unwrap().len(), 1);
+        assert_eq!(
+            grey_values(&single, &single_index, 0),
+            decode_frame_grayscale_values(&whole_object, 2).unwrap().1
+        );
+    }
+}
+
+#[test]
+fn single_frame_part10_keeps_every_item_of_the_span() {
+    let bytes = split_fragments();
+    let index = index_of(&bytes);
+    let facts = index.pixel.as_ref().unwrap();
+    let span = span_bytes(&bytes, &index, 1);
+    let single = single_frame_part10(&index.header, 1, &span, facts).unwrap();
+    let single_index = index_of(&single);
+    assert_eq!(single_index.pixel.as_ref().unwrap().number_of_frames, 1);
+    assert_eq!(single_index.fragments, 2);
+    assert_eq!(span_bytes(&single, &single_index, 0), span);
+    let (_, expected) = decode(&bytes, &index, 1);
+    let (_, actual) = decode(&single, &single_index, 0);
+    assert!(actual == expected);
+    let options = RenderPipelineOptions::default();
+    let png = |object: &DefaultDicomObject, options: &RenderPipelineOptions| {
+        render_dicom_frame(object, RenderOutputFormat::Png, options)
+            .unwrap()
+            .bytes
+    };
+    // Today's path can't render the split file (no offsets for frames past 0); every frame of
+    // it is sc_jpeg_baseline's one frame.
+    let original =
+        read_dicom_bytes(std::fs::read(fixture("sc_jpeg_baseline.dcm")).unwrap()).unwrap();
+    assert!(png(&read_dicom_bytes(&single).unwrap(), &options) == png(&original, &options));
+}
+
+/// sc.dcm as a PALETTE COLOR object (asymmetric 16-bit LUTs), for the legacy route.
+fn palette_sc() -> Vec<u8> {
+    let mut object = read_dicom_bytes(std::fs::read(fixture("sc.dcm")).unwrap()).unwrap();
+    object.put(DataElement::new(
+        tags::PHOTOMETRIC_INTERPRETATION,
+        VR::CS,
+        PrimitiveValue::from("PALETTE COLOR"),
+    ));
+    type Entry = fn(u16) -> u16;
+    let channels: [(_, _, Entry); 3] = [
+        (
+            tags::RED_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR,
+            tags::RED_PALETTE_COLOR_LOOKUP_TABLE_DATA,
+            |i| i * 257,
+        ),
+        (
+            tags::GREEN_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR,
+            tags::GREEN_PALETTE_COLOR_LOOKUP_TABLE_DATA,
+            |i| (255 - i) * 257,
+        ),
+        (
+            tags::BLUE_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR,
+            tags::BLUE_PALETTE_COLOR_LOOKUP_TABLE_DATA,
+            |i| (i * 7 % 256) * 257,
+        ),
+    ];
+    for (descriptor, data, entry) in channels {
+        object.put(DataElement::new(
+            descriptor,
+            VR::US,
+            PrimitiveValue::U16(vec![256, 0, 16].into()),
+        ));
+        object.put(DataElement::new(
+            data,
+            VR::OW,
+            PrimitiveValue::U16((0..256u16).map(entry).collect::<Vec<_>>().into()),
+        ));
+    }
+    write_dicom_bytes(&mut object).unwrap()
+}
+
+/// The same object with its native Pixel Data element written as OW (same bytes).
+fn pixel_data_as_ow(bytes: &[u8]) -> Vec<u8> {
+    let mut object = read_dicom_bytes(bytes).unwrap();
+    let samples = object
+        .element(tags::PIXEL_DATA)
+        .unwrap()
+        .to_bytes()
+        .unwrap()
+        .to_vec();
+    object.put(DataElement::new(
+        tags::PIXEL_DATA,
+        VR::OW,
+        PrimitiveValue::U8(samples.into()),
+    ));
+    write_dicom_bytes(&mut object).unwrap()
+}
+
+fn png_of(object: &DefaultDicomObject, frame_index: usize) -> Vec<u8> {
+    let options = RenderPipelineOptions {
+        frame_index,
+        ..Default::default()
+    };
+    render_dicom_frame(object, RenderOutputFormat::Png, &options)
+        .unwrap()
+        .bytes
+}
+
+/// Explicit VR Big Endian stores 8-bit Pixel Data as OW: bytes swapped within each 16-bit word
+/// (dcmnorm's transcoder writes it so). The frame routes must undo the swap, as the whole-file
+/// path does: every frame byte-for-byte equal to the little-endian source's.
+#[test]
+fn big_endian_8bit_ow_matches_little_endian() {
+    for name in ["sc.dcm", "rgb_interleaved.dcm", "us.dcm", "us2.dcm"] {
+        // us2.dcm (multi-frame) stores OB; as OW its big-endian transcode swaps too.
+        let source = pixel_data_as_ow(&std::fs::read(fixture(name)).unwrap());
+        let bytes = transcode_dicom_bytes(&source, EXPLICIT_VR_BIG_ENDIAN).unwrap();
+        assert_explicit_vr_big_endian(&bytes);
+        let index = index_of(&bytes);
+        let at = index.pixel_data_offset.unwrap() as usize;
+        assert_eq!(&bytes[at + 4..at + 6], b"OW", "{name}");
+        let facts = index.pixel.as_ref().unwrap();
+        assert!(facts.byte_swapped, "{name}");
+        assert!(!index_of(&source).pixel.unwrap().byte_swapped, "{name}");
+        let source_index = index_of(&source);
+        let frames = index.spans.as_ref().unwrap().len();
+        for frame in [0, frames - 1] {
+            let (_, expected) = decode(&source, &source_index, frame);
+            let (_, actual) = decode(&bytes, &index, frame);
+            assert!(actual == expected, "{name} frame {frame}");
+        }
+        if facts.samples_per_pixel == 1 {
+            assert_grey_matches(&format!("{name} big-endian"), &bytes);
+        } else {
+            assert_rgb_matches(&format!("{name} big-endian"), &bytes);
+        }
+
+        // The legacy route: the last frame as its own object renders as the source's.
+        let last = frames - 1;
+        let single = single_frame_part10(
+            &index.header,
+            last,
+            &span_bytes(&bytes, &index, last),
+            facts,
+        )
+        .unwrap();
+        let single_object = read_dicom_bytes(&single).unwrap();
+        let original = read_dicom_bytes(&source).unwrap();
+        assert!(
+            png_of(&single_object, 0) == png_of(&original, last),
+            "{name}: single frame object renders differently"
+        );
+    }
+}
+
+/// PALETTE COLOR takes the legacy route: a big-endian OW frame as its own object maps the same
+/// indices through the palette as the little-endian source.
+#[test]
+fn big_endian_8bit_ow_palette_legacy_route() {
+    let source = palette_sc();
+    let bytes = transcode_dicom_bytes(&source, EXPLICIT_VR_BIG_ENDIAN).unwrap();
+    let index = index_of(&bytes);
+    let facts = index.pixel.as_ref().unwrap();
+    assert!(facts.byte_swapped);
+    assert_eq!(unsupported(facts), "photometric");
+    let single =
+        single_frame_part10(&index.header, 0, &span_bytes(&bytes, &index, 0), facts).unwrap();
+    let original = read_dicom_bytes(&source).unwrap();
+    assert!(png_of(&read_dicom_bytes(&single).unwrap(), 0) == png_of(&original, 0));
+    assert!(png_of(&read_dicom_bytes(&bytes).unwrap(), 0) == png_of(&original, 0));
+}
+
+/// explicit_vr_be.dcm stores its 8-bit Pixel Data as OB: nothing is swapped.
+#[test]
+fn big_endian_8bit_ob_is_not_swapped() {
+    let bytes = std::fs::read(fixture("explicit_vr_be.dcm")).unwrap();
+    let index = index_of(&bytes);
+    let at = index.pixel_data_offset.unwrap() as usize;
+    assert_eq!(&bytes[at + 4..at + 6], b"OB");
+    let facts = index.pixel.as_ref().unwrap();
+    assert!(!facts.byte_swapped);
+    assert_rgb_matches("explicit_vr_be.dcm", &bytes);
+    let single =
+        single_frame_part10(&index.header, 0, &span_bytes(&bytes, &index, 0), facts).unwrap();
+    let whole = read_dicom_bytes(&bytes).unwrap();
+    assert!(png_of(&read_dicom_bytes(&single).unwrap(), 0) == png_of(&whole, 0));
+}
+
+/// A byte-swapped frame of an odd byte count has its last sample in the next word: no spans,
+/// the whole-read path.
+#[test]
+fn big_endian_8bit_ow_odd_frames_are_unsupported() {
+    let source = std::fs::read(fixture("sc_odd_length.dcm")).unwrap();
+    let bytes = transcode_dicom_bytes(&source, EXPLICIT_VR_BIG_ENDIAN).unwrap();
+    let index = index_of(&bytes);
+    let facts = index.pixel.as_ref().unwrap();
+    assert!(facts.byte_swapped);
+    assert_eq!(index.unsupported, Some("byteswapped"));
+    assert!(index.spans.is_none());
+    assert_eq!(unsupported(facts), "byteswapped");
+}

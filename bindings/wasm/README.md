@@ -141,6 +141,14 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
 - GPU texture export (as the Node binding's): `exportFrameTexture`, `exportFrameTextureRgb`,
   `exportFrameStackTexture`, `exportFrameStackTextureRgb`, `exportVolumeTexture`. See below.
 - DICOMDIR (as the Node binding's): `buildDicomdir`, `assignFileIds`. See below.
+- `writeSpatialRegistration(specJson: string, copyFrom?: Uint8Array): WrittenSpatialRegistration` —
+  builds a Spatial Registration instance (PS3.3 A.39) from the Node binding's
+  `writeSpatialRegistration` spec, dated now (UTC). The spec must carry `sopInstanceUid` and
+  `seriesInstanceUid` (there is no UID generator here). Returns `{ dataset, sopInstanceUid,
+  seriesInstanceUid }`, `dataset` being standard DICOM JSON (hex keys) for
+  `writeJson(dataset, { format: "standard" })`; no private elements are added. A spec that would
+  not make a conformant object throws. The signature differs from the design sketch
+  `(spec, sourceJson)`: it takes the spec JSON and optional DICOM bytes of a fixed-study instance.
 - C-FIND matching (as the Node binding's): `findMatches(identifierJson: string, candidatesJson:
   string[], options?: { caseInsensitivePersonNames?: boolean; caseInsensitiveText?: boolean }):
   string[]` returns each candidate that matches a C-FIND Identifier (PS3.4 C.2.2.2), pruned to

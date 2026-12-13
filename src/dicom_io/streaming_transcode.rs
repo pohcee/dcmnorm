@@ -14,7 +14,6 @@
 //! pre-PixelData attributes depend on post-encode compressed sizes such as JPEG Baseline)
 //! returns `Ok(false)` so the caller falls back cleanly to the in-memory transcoder.
 
-use std::borrow::Cow;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
@@ -24,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dcmnorm_core::header::{DataElementHeader, Length};
 use dcmnorm_core::VR;
 use dcmnorm_dictionary::{tags, uids};
-use dcmnorm_encoding::adapters::{PixelDataObject, PixelDataReader, RawPixelData};
+use dcmnorm_encoding::adapters::PixelDataReader;
 use dcmnorm_encoding::transfer_syntax::{Codec, TransferSyntax, TransferSyntaxIndex};
 use dcmnorm_object::{
     DataSetWriter, DataToken, DefaultDicomObject, DeferredPixelData, FileMetaTableBuilder,
@@ -36,6 +35,7 @@ use rayon::prelude::*;
 
 use crate::perf;
 
+use super::frame_decoder::{FrameDecodeMeta, SingleFramePixelDataObject};
 use super::io::{
     apply_jpeg2000_component_correction, apply_jpeg2000_precision_correction,
     codestream_component_count, codestream_precision, codestream_uses_mct, encode_htj2k_frame,
@@ -791,16 +791,6 @@ enum SourceMode<'a> {
     },
 }
 
-struct FrameDecodeMeta {
-    transfer_syntax_uid: String,
-    rows: u16,
-    cols: u16,
-    samples_per_pixel: u16,
-    bits_allocated: u16,
-    bits_stored: u16,
-    photometric_interpretation: Option<String>,
-}
-
 struct FrameEncodeMeta {
     rows: u16,
     cols: u16,
@@ -810,55 +800,6 @@ struct FrameEncodeMeta {
     is_signed: bool,
     planar: bool,
     planar_configuration: u16,
-}
-
-/// Lightweight single-frame view implementing [`PixelDataObject`] for registry adapters so a
-/// single frame's codestream can be decoded without materializing the full multi-frame object.
-struct SingleFramePixelDataObject<'a> {
-    meta: &'a FrameDecodeMeta,
-    codestream: &'a [u8],
-}
-
-impl PixelDataObject for SingleFramePixelDataObject<'_> {
-    fn transfer_syntax_uid(&self) -> &str {
-        &self.meta.transfer_syntax_uid
-    }
-    fn rows(&self) -> Option<u16> {
-        Some(self.meta.rows)
-    }
-    fn cols(&self) -> Option<u16> {
-        Some(self.meta.cols)
-    }
-    fn samples_per_pixel(&self) -> Option<u16> {
-        Some(self.meta.samples_per_pixel)
-    }
-    fn bits_allocated(&self) -> Option<u16> {
-        Some(self.meta.bits_allocated)
-    }
-    fn bits_stored(&self) -> Option<u16> {
-        Some(self.meta.bits_stored)
-    }
-    fn photometric_interpretation(&self) -> Option<&str> {
-        self.meta.photometric_interpretation.as_deref()
-    }
-    fn number_of_frames(&self) -> Option<u32> {
-        Some(1)
-    }
-    fn number_of_fragments(&self) -> Option<u32> {
-        Some(1)
-    }
-    fn fragment(&self, fragment: usize) -> Option<Cow<'_, [u8]>> {
-        (fragment == 0).then_some(Cow::Borrowed(self.codestream))
-    }
-    fn offset_table(&self) -> Option<Cow<'_, [u32]>> {
-        Some(Cow::Borrowed(&[0]))
-    }
-    fn raw_pixel_data(&self) -> Option<RawPixelData> {
-        Some(RawPixelData {
-            fragments: std::iter::once(self.codestream.to_vec()).collect(),
-            offset_table: std::iter::once(0).collect(),
-        })
-    }
 }
 
 fn choose_batch_size(

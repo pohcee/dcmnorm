@@ -1,0 +1,550 @@
+{
+ "date": "2026-12-13",
+ "experiment": "spec section 7.6: the simd128 bundle (bindings/wasm/build.sh --simd) against the plain bundle (build.sh)",
+ "machine": "claude-dev: AMD Ryzen 9 9950X 16-Core Processor (lscpu model name), 12 cores, 24 GB, Linux; Node v22.24.0. Not the reference laptop; both bundles measured on this machine, alternating, 3 rounds each; 1-minute load average 0.2-1.6",
+ "builds": {
+  "plain": "profile wasm-release (opt-level s, codecs + dcmnorm at 3), wasm-opt v134 -O3; vendored by npm run sync-wasm (app/vendor/dcmnorm-wasm)",
+  "simd": "profile wasm-release-simd (inherits wasm-release, opt-level 3), RUSTFLAGS=\"-C target-feature=+simd128\", wasm-opt v134 -O3 --enable-simd (bindings/wasm/pkg-simd); dcmnorm-jpeg keeps platform_independent; 129,310 SIMD instructions in the module (0 in the plain one)",
+  "wasmBindgen": "0.2.129"
+ },
+ "data": "BENCH_DATA=<bench data dir>: bench/make_tomo.py series (60 frames 3328x2457, 12 bits stored; raw/HTJ2K/J2K/JPEG-LS, RLE not made) and fetch-slides.sh slides; slide file = the largest in each directory (3DHISTECH-1/000005.dcm, 3DHISTECH-2/4_1, CMU-1-JP2K-RCT-v2/DCM_0.dcm)",
+ "tool": "node bench/frame-node.mjs [--frames 100] <wasm dir> <files>: decodeInto on frames 1-5 (tomo) or tiles 1-100 (slides) after a warm-up on frame 0; outSha256 hashes the decoded bytes",
+ "sizes": {
+  "plain": {
+   "wasmBytes": 7087032,
+   "wasmGzipBytes": 2573401
+  },
+  "simd": {
+   "wasmBytes": 7400547,
+   "wasmGzipBytes": 2585559
+  },
+  "gzipNote": "Python gzip level 9",
+  "simdGzipVsPlain": "+0.5%"
+ },
+ "comparison": {
+  "tomo_raw.dcm": {
+   "plainMs": 3.77,
+   "simdMs": 2.8,
+   "change": "-25.7%",
+   "outputsIdentical": true
+  },
+  "tomo_htj2k.dcm": {
+   "plainMs": 78.7,
+   "simdMs": 55.97,
+   "change": "-28.9%",
+   "outputsIdentical": true
+  },
+  "tomo_jls.dcm": {
+   "plainMs": 122.93,
+   "simdMs": 120.83,
+   "change": "-1.7%",
+   "outputsIdentical": true
+  },
+  "tomo_j2k.dcm": {
+   "plainMs": 600.3,
+   "simdMs": 591.67,
+   "change": "-1.4%",
+   "outputsIdentical": true
+  },
+  "3DHISTECH-1": {
+   "plainMs": 6.6,
+   "simdMs": 6.23,
+   "change": "-5.6%",
+   "outputsIdentical": true
+  },
+  "3DHISTECH-2": {
+   "plainMs": 1.7,
+   "simdMs": 1.7,
+   "change": "+0.0%",
+   "outputsIdentical": true
+  },
+  "CMU-1-JP2K-RCT-v2": {
+   "plainMs": 3.2,
+   "simdMs": 2.77,
+   "change": "-13.4%",
+   "outputsIdentical": true
+  }
+ },
+ "equivalence": {
+  "wasmFramesTests": {
+   "command": "DV_WASM_DIR=bindings/wasm/pkg-simd node --test test/wasm-frames.test.js (from viewer/)",
+   "plain": "13/13 pass",
+   "simd": "13/13 pass"
+  },
+  "npmTestWithSimd": "151/152 pass; the one failure is 'decode worker: one configurable dcmnorm-wasm module path, the vendored copy that exists', which checks for the VERSION file sync-wasm writes into the vendored copy (absent from a raw pkg dir), not a decode result",
+  "crossBundleBytes": {
+   "tomoAndSlides": "outSha256 identical for every dataset (above)",
+   "repoFixtures": "35/35 test/files/*.dcm that frame-node decodes (--frames 3) give identical outSha256; transfer syntaxes .1.2, .1.2.1, .1.2.2, .4.50, .4.51, .4.70, .4.80, .4.90, .4.91, .5"
+  },
+  "allByteIdentical": true
+ },
+ "rule": "ship only if the HTJ2K and JPEG-LS frame means are each >= 20% lower and every equivalence test passes byte-identically",
+ "decision": {
+  "shipped": false,
+  "htj2k": "-28.9%",
+  "jpegLs": "-1.7%",
+  "reason": "HTJ2K 78.7 -> 55.97 ms (-28.9%) passes, but JPEG-LS 122.93 -> 120.83 ms (-1.7%) does not reach -20%; outputs are byte-identical. Kept: the build.sh --simd flag and this file"
+ },
+ "bundles": {
+  "plain": {
+   "wasmBytes": 7087032,
+   "wasmGzipBytes": 2573401,
+   "datasets": {
+    "tomo_raw.dcm": {
+     "ts": "1.2.840.10008.1.2.1",
+     "frames": 5,
+     "runs": [
+      {
+       "indexMs": 3.3,
+       "decodeMs": {
+        "mean": 3.9,
+        "p50": 3.9,
+        "p95": 4.1
+       }
+      },
+      {
+       "indexMs": 3.1,
+       "decodeMs": {
+        "mean": 3.7,
+        "p50": 3.6,
+        "p95": 4
+       }
+      },
+      {
+       "indexMs": 3.1,
+       "decodeMs": {
+        "mean": 3.7,
+        "p50": 3.5,
+        "p95": 4
+       }
+      }
+     ],
+     "outSha256": "af1ffac84224f2a3a2f4afc3b2e9ee11ed09e2bad39110ba140ac95d83e0f2aa",
+     "meanOfRunMeans": 3.77
+    },
+    "tomo_htj2k.dcm": {
+     "ts": "1.2.840.10008.1.2.4.201",
+     "frames": 5,
+     "runs": [
+      {
+       "indexMs": 1.2,
+       "decodeMs": {
+        "mean": 78.6,
+        "p50": 78.4,
+        "p95": 79.6
+       }
+      },
+      {
+       "indexMs": 1.3,
+       "decodeMs": {
+        "mean": 78.8,
+        "p50": 78.6,
+        "p95": 79.5
+       }
+      },
+      {
+       "indexMs": 1.2,
+       "decodeMs": {
+        "mean": 78.7,
+        "p50": 78.6,
+        "p95": 79
+       }
+      }
+     ],
+     "outSha256": "af1ffac84224f2a3a2f4afc3b2e9ee11ed09e2bad39110ba140ac95d83e0f2aa",
+     "meanOfRunMeans": 78.7
+    },
+    "tomo_jls.dcm": {
+     "ts": "1.2.840.10008.1.2.4.80",
+     "frames": 5,
+     "runs": [
+      {
+       "indexMs": 0.2,
+       "decodeMs": {
+        "mean": 122.7,
+        "p50": 122.6,
+        "p95": 122.8
+       }
+      },
+      {
+       "indexMs": 0.2,
+       "decodeMs": {
+        "mean": 123.4,
+        "p50": 123,
+        "p95": 124.6
+       }
+      },
+      {
+       "indexMs": 0.2,
+       "decodeMs": {
+        "mean": 122.7,
+        "p50": 122.7,
+        "p95": 122.8
+       }
+      }
+     ],
+     "outSha256": "af1ffac84224f2a3a2f4afc3b2e9ee11ed09e2bad39110ba140ac95d83e0f2aa",
+     "meanOfRunMeans": 122.93
+    },
+    "tomo_j2k.dcm": {
+     "ts": "1.2.840.10008.1.2.4.90",
+     "frames": 5,
+     "runs": [
+      {
+       "indexMs": 0.3,
+       "decodeMs": {
+        "mean": 599.6,
+        "p50": 599.5,
+        "p95": 601.1
+       }
+      },
+      {
+       "indexMs": 0.3,
+       "decodeMs": {
+        "mean": 598.9,
+        "p50": 598.6,
+        "p95": 600.1
+       }
+      },
+      {
+       "indexMs": 0.3,
+       "decodeMs": {
+        "mean": 602.4,
+        "p50": 602.4,
+        "p95": 604.7
+       }
+      }
+     ],
+     "outSha256": "af1ffac84224f2a3a2f4afc3b2e9ee11ed09e2bad39110ba140ac95d83e0f2aa",
+     "meanOfRunMeans": 600.3
+    },
+    "3DHISTECH-1": {
+     "ts": "1.2.840.10008.1.2.4.50",
+     "frames": 100,
+     "runs": [
+      {
+       "indexMs": 64.8,
+       "decodeMs": {
+        "mean": 6.6,
+        "p50": 6.2,
+        "p95": 8.1
+       }
+      },
+      {
+       "indexMs": 55.3,
+       "decodeMs": {
+        "mean": 6.6,
+        "p50": 6.2,
+        "p95": 8.1
+       }
+      },
+      {
+       "indexMs": 60.5,
+       "decodeMs": {
+        "mean": 6.6,
+        "p50": 6.1,
+        "p95": 8
+       }
+      }
+     ],
+     "outSha256": "75f7a7d1479cabfeda4e9cebb3edce629ada006252092db2dc42b94634098b1a",
+     "meanOfRunMeans": 6.6
+    },
+    "3DHISTECH-2": {
+     "ts": "1.2.840.10008.1.2.4.50",
+     "frames": 100,
+     "runs": [
+      {
+       "indexMs": 46.2,
+       "decodeMs": {
+        "mean": 1.7,
+        "p50": 1.7,
+        "p95": 2
+       }
+      },
+      {
+       "indexMs": 46.3,
+       "decodeMs": {
+        "mean": 1.7,
+        "p50": 1.7,
+        "p95": 2
+       }
+      },
+      {
+       "indexMs": 46.4,
+       "decodeMs": {
+        "mean": 1.7,
+        "p50": 1.7,
+        "p95": 2
+       }
+      }
+     ],
+     "outSha256": "5ec4c42e1ea8d2cfc2dc60a8141648665b40ab7ae1c5c17f269b5ec32b528926",
+     "meanOfRunMeans": 1.7
+    },
+    "CMU-1-JP2K-RCT-v2": {
+     "ts": "1.2.840.10008.1.2.4.90",
+     "frames": 100,
+     "runs": [
+      {
+       "indexMs": 70.3,
+       "decodeMs": {
+        "mean": 3.2,
+        "p50": 3.2,
+        "p95": 4.5
+       }
+      },
+      {
+       "indexMs": 71,
+       "decodeMs": {
+        "mean": 3.2,
+        "p50": 3.1,
+        "p95": 4.5
+       }
+      },
+      {
+       "indexMs": 71.2,
+       "decodeMs": {
+        "mean": 3.2,
+        "p50": 3.1,
+        "p95": 4.5
+       }
+      }
+     ],
+     "outSha256": "b8cd8c8af982cf0d0c7af7591fd41907dcc892ee881d4643ace4ee0a35c9a625",
+     "meanOfRunMeans": 3.2
+    }
+   }
+  },
+  "simd": {
+   "wasmBytes": 7400547,
+   "wasmGzipBytes": 2585559,
+   "datasets": {
+    "tomo_raw.dcm": {
+     "ts": "1.2.840.10008.1.2.1",
+     "frames": 5,
+     "runs": [
+      {
+       "indexMs": 3.3,
+       "decodeMs": {
+        "mean": 2.8,
+        "p50": 2.7,
+        "p95": 3.1
+       }
+      },
+      {
+       "indexMs": 3.3,
+       "decodeMs": {
+        "mean": 2.8,
+        "p50": 2.8,
+        "p95": 3.2
+       }
+      },
+      {
+       "indexMs": 3.3,
+       "decodeMs": {
+        "mean": 2.8,
+        "p50": 2.8,
+        "p95": 3.2
+       }
+      }
+     ],
+     "outSha256": "af1ffac84224f2a3a2f4afc3b2e9ee11ed09e2bad39110ba140ac95d83e0f2aa",
+     "meanOfRunMeans": 2.8
+    },
+    "tomo_htj2k.dcm": {
+     "ts": "1.2.840.10008.1.2.4.201",
+     "frames": 5,
+     "runs": [
+      {
+       "indexMs": 1.1,
+       "decodeMs": {
+        "mean": 56.1,
+        "p50": 56,
+        "p95": 56.6
+       }
+      },
+      {
+       "indexMs": 1.3,
+       "decodeMs": {
+        "mean": 55.8,
+        "p50": 55.7,
+        "p95": 56.5
+       }
+      },
+      {
+       "indexMs": 1.2,
+       "decodeMs": {
+        "mean": 56,
+        "p50": 56,
+        "p95": 56.5
+       }
+      }
+     ],
+     "outSha256": "af1ffac84224f2a3a2f4afc3b2e9ee11ed09e2bad39110ba140ac95d83e0f2aa",
+     "meanOfRunMeans": 55.97
+    },
+    "tomo_jls.dcm": {
+     "ts": "1.2.840.10008.1.2.4.80",
+     "frames": 5,
+     "runs": [
+      {
+       "indexMs": 0.2,
+       "decodeMs": {
+        "mean": 121.1,
+        "p50": 121,
+        "p95": 121.3
+       }
+      },
+      {
+       "indexMs": 0.2,
+       "decodeMs": {
+        "mean": 120.7,
+        "p50": 120.7,
+        "p95": 120.8
+       }
+      },
+      {
+       "indexMs": 0.2,
+       "decodeMs": {
+        "mean": 120.7,
+        "p50": 120.7,
+        "p95": 120.9
+       }
+      }
+     ],
+     "outSha256": "af1ffac84224f2a3a2f4afc3b2e9ee11ed09e2bad39110ba140ac95d83e0f2aa",
+     "meanOfRunMeans": 120.83
+    },
+    "tomo_j2k.dcm": {
+     "ts": "1.2.840.10008.1.2.4.90",
+     "frames": 5,
+     "runs": [
+      {
+       "indexMs": 0.3,
+       "decodeMs": {
+        "mean": 591.7,
+        "p50": 591.7,
+        "p95": 592.2
+       }
+      },
+      {
+       "indexMs": 0.3,
+       "decodeMs": {
+        "mean": 595.2,
+        "p50": 595.4,
+        "p95": 595.9
+       }
+      },
+      {
+       "indexMs": 0.3,
+       "decodeMs": {
+        "mean": 588.1,
+        "p50": 588,
+        "p95": 588.7
+       }
+      }
+     ],
+     "outSha256": "af1ffac84224f2a3a2f4afc3b2e9ee11ed09e2bad39110ba140ac95d83e0f2aa",
+     "meanOfRunMeans": 591.67
+    },
+    "3DHISTECH-1": {
+     "ts": "1.2.840.10008.1.2.4.50",
+     "frames": 100,
+     "runs": [
+      {
+       "indexMs": 62.5,
+       "decodeMs": {
+        "mean": 6.2,
+        "p50": 6.1,
+        "p95": 7.8
+       }
+      },
+      {
+       "indexMs": 66,
+       "decodeMs": {
+        "mean": 6.3,
+        "p50": 6.2,
+        "p95": 8
+       }
+      },
+      {
+       "indexMs": 55.7,
+       "decodeMs": {
+        "mean": 6.2,
+        "p50": 6.1,
+        "p95": 7.8
+       }
+      }
+     ],
+     "outSha256": "75f7a7d1479cabfeda4e9cebb3edce629ada006252092db2dc42b94634098b1a",
+     "meanOfRunMeans": 6.23
+    },
+    "3DHISTECH-2": {
+     "ts": "1.2.840.10008.1.2.4.50",
+     "frames": 100,
+     "runs": [
+      {
+       "indexMs": 25.4,
+       "decodeMs": {
+        "mean": 1.7,
+        "p50": 1.7,
+        "p95": 1.9
+       }
+      },
+      {
+       "indexMs": 26.3,
+       "decodeMs": {
+        "mean": 1.7,
+        "p50": 1.7,
+        "p95": 2
+       }
+      },
+      {
+       "indexMs": 25.5,
+       "decodeMs": {
+        "mean": 1.7,
+        "p50": 1.7,
+        "p95": 1.9
+       }
+      }
+     ],
+     "outSha256": "5ec4c42e1ea8d2cfc2dc60a8141648665b40ab7ae1c5c17f269b5ec32b528926",
+     "meanOfRunMeans": 1.7
+    },
+    "CMU-1-JP2K-RCT-v2": {
+     "ts": "1.2.840.10008.1.2.4.90",
+     "frames": 100,
+     "runs": [
+      {
+       "indexMs": 70.9,
+       "decodeMs": {
+        "mean": 2.7,
+        "p50": 2.6,
+        "p95": 4.1
+       }
+      },
+      {
+       "indexMs": 75.1,
+       "decodeMs": {
+        "mean": 2.8,
+        "p50": 2.6,
+        "p95": 4.1
+       }
+      },
+      {
+       "indexMs": 70.8,
+       "decodeMs": {
+        "mean": 2.8,
+        "p50": 2.6,
+        "p95": 4.1
+       }
+      }
+     ],
+     "outSha256": "b8cd8c8af982cf0d0c7af7591fd41907dcc892ee881d4643ace4ee0a35c9a625",
+     "meanOfRunMeans": 2.77
+    }
+   }
+  }
+ }
+}

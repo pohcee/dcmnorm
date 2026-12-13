@@ -1,0 +1,375 @@
+//! `volume_frames` against today's whole-file path: the plan from compact headers equals
+//! `build_volume_from_bytes`'s geometry and order, and the textures from stored layers
+//! (`FrameDecoder`'s output, one frame at a time) equal `pack_volume_texture` /
+//! `pack_frame_stack_texture` over the whole files, meta and payload byte for byte.
+
+use std::io::Cursor;
+use std::path::PathBuf;
+
+use super::frame_decoder::{FrameDecoder, FrameSampleFormat};
+use super::frame_index::{index_frames, FrameIndex, IndexFramesOptions};
+use super::io::read_dicom_bytes;
+use super::render::decode_frame_grayscale_values;
+use super::test_support::{
+    remove_stack, write_synthetic_enhanced, write_synthetic_stack, SyntheticStack, Vec3,
+};
+use super::texture_export::{
+    pack_frame_stack_texture, pack_volume_texture, ContentKind, DecodedFrame, PackedTexture,
+    TextureCompression,
+};
+use super::volume::build_volume_from_bytes;
+use super::volume_frames::{
+    finish_volume, pack_stored_layers, plan_volume_from_headers_bytes, StoredLayers,
+    VolumeFramePlan,
+};
+
+/// The message `PERMANENT_VOLUME_ERROR_RE` (decode-worker.js) maps to VOLUME_UNSUPPORTED.
+const PERMANENT_VOLUME_ERROR_PREFIXES: [&str; 6] = [
+    "no files given to build a volume",
+    "not enough slices to build a volume",
+    "missing or unparseable ",
+    "inconsistent slice geometry",
+    "slices in this series do not all share the same Rows/Columns",
+    "unsupported PhotometricInterpretation for volume building",
+];
+
+fn phantom(p: Vec3) -> f64 {
+    1000.0 * (-((p[0] - 5.0).powi(2) + (p[1] + 8.0).powi(2)) / 32.0).exp() + 0.5 * p[2] - 40.0
+}
+
+/// An axial stack tilted `tilt_deg` about L-R (a gantry tilt when > 0), `count` slices 2 mm
+/// apart along the table.
+fn stack(rows: u16, cols: u16, count: usize, tilt_deg: f64) -> SyntheticStack {
+    let t = tilt_deg.to_radians();
+    SyntheticStack {
+        rows,
+        cols,
+        row_vector: [1.0, 0.0, 0.0],
+        col_vector: [0.0, t.cos(), -t.sin()],
+        pixel_spacing: [1.0, 1.0],
+        positions: (0..count)
+            .map(|k| [-16.0, -20.0, -10.0 + 2.0 * k as f64])
+            .collect(),
+        modality: "CT",
+        frame_of_reference_uid: "2.25.2001".into(),
+        study_instance_uid: "2.25.2002".into(),
+        series_instance_uid: "2.25.2003".into(),
+    }
+}
+
+fn read_all(paths: &[PathBuf]) -> Vec<Vec<u8>> {
+    let bytes = paths.iter().map(|p| std::fs::read(p).unwrap()).collect();
+    remove_stack(paths);
+    bytes
+}
+
+/// A fixed shuffle (a stride permutation), so the plan's sort is exercised.
+fn shuffled<T: Clone>(items: &[T]) -> Vec<T> {
+    let n = items.len();
+    (0..n).map(|i| items[(i * 7 + 3) % n].clone()).collect()
+}
+
+fn index_of(bytes: &[u8]) -> FrameIndex {
+    index_frames(&mut Cursor::new(bytes), &IndexFramesOptions::default()).unwrap()
+}
+
+/// One frame's stored samples, as FrameDecoder gives them, and whether they're signed.
+fn stored(bytes: &[u8], index: &FrameIndex, frame: usize) -> (Vec<u8>, bool) {
+    let mut decoder = FrameDecoder::new(index.pixel.as_ref().unwrap()).unwrap();
+    let (offset, length) = index.spans.as_ref().unwrap()[frame];
+    let mut out = vec![0u8; decoder.frame_bytes()];
+    decoder
+        .decode_into(
+            &bytes[offset as usize..(offset + length) as usize],
+            &mut out,
+        )
+        .unwrap();
+    let signed = match decoder.sample_format() {
+        FrameSampleFormat::Int16 => true,
+        FrameSampleFormat::Uint16 => false,
+        FrameSampleFormat::Rgba8 => panic!("grey only"),
+    };
+    (out, signed)
+}
+
+/// The plan's slices as stored layers, in plan order, each frame decoded by itself.
+fn layers_for(files: &[Vec<u8>], plan: &VolumeFramePlan) -> (Vec<u8>, StoredLayers) {
+    let indexes: Vec<FrameIndex> = files.iter().map(|b| index_of(b)).collect();
+    let mut samples = Vec::new();
+    let mut layers = StoredLayers {
+        width: plan.width,
+        height: plan.height,
+        depth: plan.depth,
+        signed: false,
+        slopes: Vec::new(),
+        intercepts: Vec::new(),
+        layer_signed: Vec::new(),
+    };
+    for &(file, frame) in &plan.slices {
+        let index = &indexes[file];
+        let (bytes, signed) = stored(&files[file], index, frame);
+        samples.extend_from_slice(&bytes);
+        let values = index.values.as_ref().unwrap();
+        layers.slopes.push(values.slope[frame]);
+        layers.intercepts.push(values.intercept[frame]);
+        layers.layer_signed.push(signed);
+    }
+    layers.signed = layers.layer_signed[0];
+    (samples, layers)
+}
+
+fn headers(files: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    files.iter().map(|b| index_of(b).header).collect()
+}
+
+fn plan_of(files: &[Vec<u8>]) -> VolumeFramePlan {
+    let headers = headers(files);
+    let refs: Vec<&[u8]> = headers.iter().map(Vec::as_slice).collect();
+    plan_volume_from_headers_bytes(&refs).unwrap()
+}
+
+fn assert_same_texture(name: &str, actual: &PackedTexture, expected: &PackedTexture) {
+    assert_eq!(
+        actual.meta.to_json(),
+        expected.meta.to_json(),
+        "{name}: TextureMeta"
+    );
+    assert!(actual.payload == expected.payload, "{name}: payload bytes");
+}
+
+fn whole_volume_texture(files: &[Vec<u8>], target_max_dim: Option<u32>) -> PackedTexture {
+    let refs: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    let volume = build_volume_from_bytes(&refs).unwrap();
+    pack_volume_texture(&volume, target_max_dim, None, TextureCompression::None).unwrap()
+}
+
+fn assert_plan_matches(name: &str, files: &[Vec<u8>]) -> VolumeFramePlan {
+    let plan = plan_of(files);
+    let refs: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    let volume = build_volume_from_bytes(&refs).unwrap();
+    assert_eq!(
+        (plan.width, plan.height, plan.depth),
+        (volume.cols, volume.rows, volume.num_slices),
+        "{name}: dims"
+    );
+    assert_eq!(plan.origin, volume.origin, "{name}: origin");
+    assert_eq!(plan.row_dir, volume.row_vector, "{name}: row dir");
+    assert_eq!(plan.col_dir, volume.col_vector, "{name}: col dir");
+    assert_eq!(plan.normal_dir, volume.slice_normal, "{name}: normal");
+    assert_eq!(plan.row_spacing_mm, volume.row_spacing_mm, "{name}");
+    assert_eq!(plan.col_spacing_mm, volume.col_spacing_mm, "{name}");
+    assert_eq!(
+        plan.slice_spacing_mm,
+        volume.nominal_slice_spacing_mm(),
+        "{name}: slice spacing"
+    );
+    assert!(!plan.needs_deshear && !volume.desheared, "{name}");
+    // Slice order: each planned slice is the volume's plane at that index.
+    let (samples, layers) = layers_for(files, &plan);
+    let plane = (plan.width * plan.height) as usize;
+    for (k, &(file, frame)) in plan.slices.iter().enumerate() {
+        let object = read_dicom_bytes(&files[file]).unwrap();
+        let expected: Vec<f32> = decode_frame_grayscale_values(&object, frame)
+            .unwrap()
+            .1
+            .into_iter()
+            .map(|v| v as f32)
+            .collect();
+        assert_eq!(
+            &volume.samples[k * plane..(k + 1) * plane],
+            expected.as_slice(),
+            "{name}: slice {k} is file {file} frame {frame}"
+        );
+    }
+    let packed = finish_volume(&samples, &plan, &layers, None, None).unwrap();
+    assert_same_texture(name, &packed, &whole_volume_texture(files, None));
+    plan
+}
+
+#[test]
+fn plan_matches_build_volume() {
+    let files = shuffled(&read_all(&write_synthetic_stack(
+        &stack(24, 20, 40, 0.0),
+        phantom,
+    )));
+    let plan = assert_plan_matches("40-file stack", &files);
+    assert_eq!(plan.slices.len(), 40);
+    assert!(plan.slices.iter().all(|&(_, frame)| frame == 0));
+
+    let enhanced_stack = stack(16, 12, 9, 0.0);
+    let order = [4, 0, 8, 2, 6, 1, 7, 3, 5];
+    let path = write_synthetic_enhanced(&enhanced_stack, &order, phantom);
+    let files = vec![std::fs::read(&path).unwrap()];
+    std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    let plan = assert_plan_matches("enhanced", &files);
+    // Frame k of the file holds stack.positions[order[k]]: the plan sorts them back.
+    let frames: Vec<usize> = plan.slices.iter().map(|&(_, frame)| frame).collect();
+    let mut expected: Vec<usize> = (0..9).collect();
+    expected.sort_by_key(|&k| order[k]);
+    assert_eq!(frames, expected);
+}
+
+#[test]
+fn pack_stored_layers_matches_quantize() {
+    let path = write_synthetic_enhanced(
+        &stack(16, 12, 9, 0.0),
+        &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+        phantom,
+    );
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    let index = index_of(&bytes);
+    let object = read_dicom_bytes(&bytes).unwrap();
+    let values = index.values.as_ref().unwrap();
+    let mut samples = Vec::new();
+    let mut frames = Vec::new();
+    let mut signed = false;
+    for frame in 0..9 {
+        let (out, s) = stored(&bytes, &index, frame);
+        signed = s;
+        samples.extend_from_slice(&out);
+        let (metadata, decoded) = decode_frame_grayscale_values(&object, frame).unwrap();
+        frames.push(DecodedFrame {
+            values: decoded.into_iter().map(|v| v as f32).collect(),
+            width: metadata.cols as u32,
+            height: metadata.rows as u32,
+        });
+    }
+    // Already mixed: slope 1 + k/8, intercept -50k.
+    assert!(values.slope.windows(2).all(|p| p[0] != p[1]));
+    let layers = StoredLayers {
+        width: 12,
+        height: 16,
+        depth: 9,
+        signed,
+        slopes: values.slope.clone(),
+        intercepts: values.intercept.clone(),
+        layer_signed: Vec::new(),
+    };
+    for window in [None, Some((40.0, 400.0))] {
+        let packed =
+            pack_stored_layers(&samples, &layers, ContentKind::FrameStack, window).unwrap();
+        let expected =
+            pack_frame_stack_texture(&frames, window, TextureCompression::None, false).unwrap();
+        assert_same_texture("framestack", &packed, &expected);
+    }
+
+    // Mixed u16 and i16 layers: per-layer signedness.
+    let unsigned_layer: Vec<u8> = [7u16, 65000, 3, 9]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let signed_layer: Vec<u8> = [-5i16, 12, 0, -300]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let mixed = [unsigned_layer, signed_layer].concat();
+    let layers = StoredLayers {
+        width: 2,
+        height: 2,
+        depth: 2,
+        signed: false,
+        slopes: vec![1.0, 1.0],
+        intercepts: vec![0.0, 0.0],
+        layer_signed: vec![false, true],
+    };
+    let packed = pack_stored_layers(&mixed, &layers, ContentKind::FrameStack, None).unwrap();
+    let as_frames = vec![
+        DecodedFrame {
+            values: vec![7.0, 65000.0, 3.0, 9.0],
+            width: 2,
+            height: 2,
+        },
+        DecodedFrame {
+            values: vec![-5.0, 12.0, 0.0, -300.0],
+            width: 2,
+            height: 2,
+        },
+    ];
+    let expected =
+        pack_frame_stack_texture(&as_frames, None, TextureCompression::None, false).unwrap();
+    assert_same_texture("mixed u16/i16", &packed, &expected);
+    assert!(packed.meta.lossless);
+}
+
+#[test]
+fn finish_volume_matches_deshear_and_downsample() {
+    let tilted = shuffled(&read_all(&write_synthetic_stack(
+        &stack(24, 20, 30, 20.0),
+        phantom,
+    )));
+    let plan = plan_of(&tilted);
+    assert!(plan.needs_deshear, "a 20 degree tilt needs a deshear");
+    let (samples, layers) = layers_for(&tilted, &plan);
+    for target in [None, Some(16)] {
+        let packed = finish_volume(&samples, &plan, &layers, target, None).unwrap();
+        assert_same_texture(
+            &format!("tilted, target {target:?}"),
+            &packed,
+            &whole_volume_texture(&tilted, target),
+        );
+    }
+    // The desheared grid covers every slice's footprint: more rows than one slice.
+    let packed = finish_volume(&samples, &plan, &layers, None, None).unwrap();
+    assert!(packed.meta.height > 24, "{}", packed.meta.height);
+
+    let path = write_synthetic_enhanced(
+        &stack(24, 20, 12, 0.0),
+        &[5, 0, 11, 3, 8, 1, 10, 2, 7, 4, 9, 6],
+        phantom,
+    );
+    let enhanced = vec![std::fs::read(&path).unwrap()];
+    std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    let plan = plan_of(&enhanced);
+    let (samples, layers) = layers_for(&enhanced, &plan);
+    let packed = finish_volume(&samples, &plan, &layers, Some(16), Some((10.0, 300.0))).unwrap();
+    let refs: Vec<&[u8]> = enhanced.iter().map(Vec::as_slice).collect();
+    let volume = build_volume_from_bytes(&refs).unwrap();
+    let expected = pack_volume_texture(
+        &volume,
+        Some(16),
+        Some((10.0, 300.0)),
+        TextureCompression::None,
+    )
+    .unwrap();
+    assert_same_texture("enhanced, target 16", &packed, &expected);
+    assert!(packed.meta.downsampled);
+}
+
+#[test]
+fn plan_errors_keep_their_messages() {
+    let a = read_all(&write_synthetic_stack(&stack(24, 20, 3, 0.0), phantom));
+    let b = read_all(&write_synthetic_stack(&stack(20, 20, 3, 0.0), phantom));
+    let files = vec![a[0].clone(), a[1].clone(), b[0].clone()];
+    let headers = headers(&files);
+    let refs: Vec<&[u8]> = headers.iter().map(Vec::as_slice).collect();
+    let whole: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    let message = plan_volume_from_headers_bytes(&refs)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        message,
+        build_volume_from_bytes(&whole).unwrap_err().to_string()
+    );
+    assert!(
+        PERMANENT_VOLUME_ERROR_PREFIXES
+            .iter()
+            .any(|prefix| message.starts_with(prefix)),
+        "{message}"
+    );
+    assert!(message.starts_with("slices in this series do not all share the same Rows/Columns"));
+
+    // One slice, and no slices.
+    let one = plan_volume_from_headers_bytes(&refs[..1])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        one.starts_with("not enough slices to build a volume"),
+        "{one}"
+    );
+    let none = plan_volume_from_headers_bytes(&[]).unwrap_err().to_string();
+    assert!(
+        none.starts_with("no files given to build a volume"),
+        "{none}"
+    );
+}

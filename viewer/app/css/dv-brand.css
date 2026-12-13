@@ -1,0 +1,12 @@
+/* dcmnorm Viewer wordmark. The logo is one image (img/dv-logo.svg: mark and wordmark), sized by --dv-logo-size.
+
+   <a class="dv-logo" href="./"><img data-dv-brand="logo" src="../img/dv-logo.svg" alt="dcmnorm Viewer" /></a> */
+.dv-logo {
+  --dv-logo-size: 26px;
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+  text-decoration: none;
+}
+.dv-logo:hover, .dv-logo:focus { text-decoration: none; }
+.dv-logo img { height: var(--dv-logo-size); width: auto; display: block; }

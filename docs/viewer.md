@@ -1,0 +1,357 @@
+# dcmnorm Viewer
+
+The dcmnorm Viewer is a DICOM viewer that runs entirely in the browser on
+[dcmnorm-wasm](../bindings/wasm). You open a folder, some files or a `.zip`/`.tgz` of a study. The files are read and
+decoded in the page's own workers. Nothing is uploaded. What you save (measurements, key images, a snapshot, a
+registration, a report) is written as DICOM files next to the study, or downloaded (see [Saving](#saving)). Apart from
+that, the browser keeps a draft of work you have not saved yet, and, in IndexedDB, a frame index for each file opened: byte
+offsets, pixel layout and per-frame rescale/window numbers. A frame index holds no UIDs, names, dates, paths, or any header
+text or bytes, and it is keyed by a SHA-256 hash (see [Frame indexes and large files](#frame-indexes-and-large-files)).
+
+It shows:
+- 2D stacks and multi-frame images, MPR and 3D;
+- fusion, hanging protocols and measurements;
+- key images, SR, KOS and PDF documents;
+- the patient's prior studies from the same files.
+
+It is **not for diagnostic use**.
+
+The code is in [`viewer/`](../viewer). Each release publishes it to the project's GitHub Pages site under `/viewer/`, as
+an installable app.
+
+## Run it locally
+
+```sh
+bindings/wasm/build.sh          # from the repo root; writes bindings/wasm/pkg/
+cd viewer
+npm ci
+npm run sync-wasm               # copies pkg/ into app/vendor/dcmnorm-wasm/
+python3 -m http.server 8000     # any static server whose root is viewer/
+```
+
+Then open <http://localhost:8000/app/index.html>. The page loads `../src/...`, so the server's root must be `viewer/`,
+not `viewer/app/`.
+
+`node scripts/build-site.mjs --out dist/site` builds the static site as it is published: the page, the manifest, a
+service worker and a content-hashed copy of every file the page loads. Serve `dist/site/` and open `index.html`.
+
+Tests:
+- `npm test`: the node tests.
+- `npm run test:ui`: the Playwright tests, in Chromium.
+- `DV_UITEST_SITE=dist/site npm run test:ui`: the Playwright tests against a built site.
+
+## Browser requirements
+
+The viewer needs WebGL 2, module workers (`new Worker(url, {type: "module"})`) and WebAssembly. It checks for each one
+by feature detection, not by user agent. A browser without one gets a "this browser can't run the viewer" screen
+instead of the viewer.
+
+Opening a folder through the folder picker, and drag-and-drop of folders, work best in Chromium. Other browsers fall
+back to `<input webkitdirectory>`.
+
+Storage (localStorage) is optional. Where it is blocked (cookies turned off, a sandboxed iframe), the viewer still opens
+and saves; the name you give lasts for the page, and unsaved work is not kept as a draft (the status line says so).
+
+## Embedding: the host API
+
+A host page has the same markup and scripts as `viewer/app/index.html`. By default that page starts the viewer on its
+own, showing the open screen. To start it yourself, turn autostart off before the DOM is ready, in either of two ways:
+- set `data-dv-autostart="false"` on `<html>` or `<body>`;
+- set `window.DV_AUTOSTART = false`.
+
+Then call:
+
+```js
+const session = await DcmnormViewer.start({
+  provider,      // a StudyFileProvider: the host's files, opened without the pick screen
+  // or
+  source,        // a StudySource instance, or { kind, options } for a kind registered with DVStudySource.register
+  studyUid,      // with a source: the study to open (default: the newest of source.studies())
+  sink,          // the write seam's StudySink (DcmnormViewer.sink()): an object is yours, null is none; left out, an opened provider gets DVSinks.defaultSinkFor(provider) (folder writes, else downloads) and a host source gets none
+  // identity: the viewer keeps the name the user gives (asked once, in #dv-identity-modal) in localStorage under
+  // "dv-identity-name". plugins.identity ({ current(): {name, id?} | null | Promise }) replaces it: the host's identity is used
+  // as is (nothing is read from that key; the modal appears only if current() gives no name).
+  plugins,       // { protocolStore?, registrationStore?, reporting?, identity? }
+  branding,      // { name?, logoUrl?, helpUrl?, notice? }
+  frameIndexCache,    // the built-in local source's frame-index cache: a FrameIndexCache, or false for none (default: IndexedDB)
+  wholeReadMaxBytes,  // the largest file the built-in local source reads whole (default 1 GiB; see below)
+});
+await session.opened;   // { studyUid } once a study is open
+await session.close();  // closes the open screen and the viewer (decode workers terminated, listeners removed)
+```
+
+**What to open.** Pass at most one of these:
+- `provider`: built-in providers are `DVProviders.FileListProvider(files)`, `DirectoryProvider(handle)` and
+  `ZipProvider(file)`, or `DVProviders.providerFor(...)`. A host can write its own, with `list()` and `readable(id)`;
+  see `viewer/src/core/providers/`.
+- `source`: replaces the built-in local-files source with the host's own, for example a remote one. Its optional
+  `ready` promise is awaited. Once passed to `start()` the source belongs to the session: `close()` (or a failed open) calls
+  the source's own `close()`, so pass a fresh source to each `start()` rather than reusing one across sessions.
+- Neither: the open screen is shown, with the pickers, drag and drop, and files launched with the installed app.
+
+**Plugins.**
+- `DcmnormViewer.can(name)` is true for each plugin the host gave. A feature whose plugin is missing hides its UI.
+- `protocolStore` replaces the localStorage hanging-protocol store. It implements the methods of
+  `DVHangingProtocols.createStore()`.
+- `reporting` is the host's own reporting. It replaces the built-in Report tab: with it, the Report tab is not shown and
+  the viewer saves no report SR or PDF.
+- `registrationStore` replaces the in-memory registration store. It also turns on "Save registration to study".
+  Without it, a sink with `reg` turns that on too: the registration is written as a DICOM Spatial Registration (REG)
+  through the sink. After the save the pane shows the saved REG; a later edit of the pair enables Save again, and the next
+  REG supersedes the previous one.
+
+**Sinks.** Which sink a session gets:
+- `sink` left out: an opened provider gets `DVSinks.defaultSinkFor(provider)`, a DirectorySink when the provider has a
+  folder handle and the browser can write files (`FileSystemFileHandle.prototype.createWritable`), else a DownloadSink. A
+  host `source` without a `sink` gets none.
+- `sink: null`: none. Every save action is hidden.
+- `sink: yourSink`: the host's own, for example one that posts the bytes to its server.
+
+`DcmnormViewer.sink()` is the session's sink, or `null`. A sink implements the `StudySink` contract (spec section 5.3):
+
+```ts
+interface StoredObject {
+  kind: "gsps" | "kos" | "reg" | "sr" | "sc" | "pdf";
+  sopInstanceUid: string; studyUid: string; seriesUid: string;
+  bytes: Uint8Array;        // a DICOM Part 10 file, built in the browser
+  suggestedPath: string;    // "dcmnorm-viewer/<SeriesInstanceUID>/<SOPInstanceUID>.dcm"; "" for an unsafe UID
+}
+interface StudySink {
+  kind: string;             // "directory" | "download" | the host's own
+  capabilities: ReadonlySet<StoredObject["kind"] | "draft">;
+  store(objects: StoredObject[], opts?: { supersedes?: string[]; signal?: AbortSignal })
+    : Promise<{ stored: string[]; failed: { sopInstanceUid: string; error: string }[] }>;
+  saveDraft?(studyUid: string, draft: unknown | null): Promise<void>;   // null removes it
+  loadDraft?(studyUid: string): Promise<unknown | null>;
+}
+```
+
+- `store()` never rejects. Each object is either in `stored` (its SOP Instance UID) or in `failed`, with a reason the
+  status line shows.
+- `capabilities` is a set, tested with `sink.capabilities.has("kos")`. A kind the sink lacks hides its UI: no `kos`, no
+  key images; no `sc`, no Save as DICOM; no `reg`, no "Save registration to study" (unless the host has a
+  `registrationStore`); no `sr`, no Report tab; no `pdf`, no "Also save a PDF".
+- `supersedes` is the union of the supersede lists in the markers of every object in that one call. A sink that acts on it
+  (hides or retires the old objects) must apply it only for the objects it actually stored: a failed object supersedes
+  nothing. The built-in sinks ignore it, since the markers inside the objects carry it.
+- A `kind` of `"download"` tells the viewer the objects are not next to the study: it keeps the draft until a later session
+  finds them part of the study.
+- Without `saveDraft` / `loadDraft` no draft is kept; the work lasts only for the page.
+
+**Identity.** Who saves is the identity plugin's `current()`: `{name, id?}`, `null`, or a Promise of either. The key the
+viewer writes (a marker's `user`, a measurement record's `by`) is `(id || name).toLowerCase()`; the display name goes into
+the objects (such as the GSPS's ContentCreatorName and OperatorsName, the report's author) and the "Saving as" line. When `current()` gives no
+name, the viewer asks once in `#dv-identity-modal`. Give `set(name)` too and the Save menu offers "Change…". Without the
+plugin the viewer keeps the name the user types in localStorage (`dv-identity-name`).
+
+**The source after a save.** The viewer hands what it stored to the source through `source.addObjects(storedObjects)`
+when `source.can("addObjects")` (the built-in local source does), then re-reads the study's metadata, so the new objects
+show at once. `addObjects` resolves to `{added: [sop], skipped: [{sopInstanceUid, reason}], failed: [{sopInstanceUid,
+reason}]}`; a stored object it skips as `other_study` is named on the status line. A host source without it shows the
+objects the next time the study is opened. Saving still works meanwhile: the viewer remembers what it stored in the
+session, so the Save button settles after a save and the next save supersedes the previous one.
+
+**Hooks.** `DVHooks` is where the viewer hands over what the user made, on every change:
+`onMeasurementsChanged(records)` and `onKeyImagesChanged(list)`. Add a listener with `DVHooks.add(name, fn)`, which
+returns an `off()`; run them with `DVHooks.call(name, ...args)`. A host may still assign `DVHooks.onMeasurementsChanged =
+fn`: that replaces the one assigned listener and keeps the added ones. Don't read an assigned hook back and call it
+directly, though: the function you read is the assigned one alone, so a direct call skips every listener added with
+`add()`. Use `DVHooks.call`.
+
+**Save button.** With a sink, the top bar shows Save with a count of unsaved changes (see [Saving](#saving)). Its menu
+shows who is saving ("Saving as Ana · Change…", asked in the name dialog; no "Change…" for a host `identity` plugin
+without `set()`) and, after a refused save to a folder, "Download instead". While a save runs, the button and the menu's
+items are `aria-disabled`. Changing the name makes the previous user's saved records read-only, so they are never saved
+again under the new name. After a download the bar says to add the files to the study folder. With `sink: null`, or a host
+`source` without a `sink`, the button is not shown.
+
+**Other calls.**
+- `DcmnormViewer.session` is the running session, or `null`.
+- Only one session runs at a time. `start()` while one is running rejects, so `close()` it first.
+- `DcmnormViewer.clearFrameIndexCache()` forgets every stored frame index. It is not immediate while a study is open:
+  that session may still write a few entries under the old salt, which is harmless, since no later key can reach them.
+
+### Frame indexes and large files
+
+The built-in local source reads only the bytes of the frames it shows, whatever the file's size. When a file is opened,
+its header is parsed and its frames are located (`indexFrames`); the decode workers then read one frame's bytes per job.
+
+**`frameIndexCache`.** The frame index of each file (byte offsets, pixel layout and per-frame rescale/window numbers;
+never the header, UIDs, names, dates or paths) is kept so that the next open skips the scan. The default is an IndexedDB
+store (`dcmnorm-viewer` / `frame-index`), keyed by SHA-256 of `[version, wasmVersion, relative path, size,
+lastModified]` with a per-browser salt; only complete indexes of files with a `lastModified` are stored, so objects the
+viewer saves during the session are indexed but never cached. A host passes its own cache
+(`createFrameIndexCache({backend})` from `src/core/index/frame-index-cache.js`, with `memoryBackend()` or
+`idbBackend({dbName, store})`), or `false` for none. `DcmnormViewer.clearFrameIndexCache()` empties the default store and
+the running session's cache. The header itself is parsed again on every open.
+
+**`wholeReadMaxBytes`.** Some files have to be read whole, because their frames can't be located in place:
+- files with no File Meta, deflated files, and files with no Pixel Data (header and render reads);
+- files whose frames `indexFrames` can't locate (bit-packed pixels, fragments it can't assign to frames, big-endian
+  8-bit frames of an odd byte count), or that it refused.
+
+Each such read is bounded by `wholeReadMaxBytes` (default 1 GiB; `maxInMemoryBytes` is accepted as an alias). Over it:
+- a file of the first kind is listed unreadable (`too_big`) when the folder is opened;
+- a file of the second kind still opens and is listed, since its header is read in place; each of its frames then fails
+  with `LOCAL_FILE_TOO_LARGE` when it is shown.
+
+Every other file, of any size, opens. A host on a
+small-memory device lowers it. Volumes (MPR, 3D) and frame stacks are assembled frame by frame, so a multi-GB
+multi-frame file opens in MPR too.
+
+**Counters** (`window.__dvSource.stats` for debugging, the source's `stats`):
+- `stats.frameIndex`: `{cached, scanned}`, the files whose index came from the cache or from a scan. Objects added
+  through `addObjects` (saved objects) count as `scanned`.
+- `stats.routes`: the frame jobs by the route that decoded them (`imagedecoder`, `bitmap`, `wasm`, `legacy`).
+- `stats.wholeReads`: the whole-file reads of decode jobs (frames, volume plans, renders). Whole reads in the open-time
+  header pass are not counted here.
+
+**A host that bundles the decode worker** (`src/core/decode/decode-worker.js`) into its own build must rebuild that
+bundle against this version: the worker protocol changed (the `frame`, `volumePlan`, `stackPack` and `volumeFinish` ops
+replace the whole-file `frameTexture`, `stackTexture` and `volumeTexture`), and so did the dcmnorm-wasm exports it calls.
+
+**Interfaces added in phase 3**, beyond the spec's (additive; nothing was renamed or removed):
+- `planVolume(...)` results carry `irregularSpacing` (the slices are unevenly spaced: `finishVolume` resamples them);
+- `StoredLayers` carries `signed` (the layers hold i16 rather than u16);
+- the worker's `stackPack` op takes `contentKind` (`"framestack"` or `"volume"`);
+- the local source has `colorTextureBytesPerPixel` (4: colour frames are RGBA8);
+- the Rust `TextureExportError` gains a `Volume(VolumeError)` variant (a volume plan refused at pack time).
+
+### Errors
+
+| What happens | How it is reported |
+| --- | --- |
+| Both `provider` and `source`, a `source` of neither shape, or an unregistered kind | `start()` rejects with a `TypeError`. |
+| `start()` while a session runs | `start()` rejects with an `Error` ("already started"). |
+| No study in the provider or source could be opened | `opened` rejects with `code: "DV_NO_STUDIES"`. |
+| The provider's `list()`/`readable()` threw, reading failed, the source's factory threw, or its `ready` rejected | `opened` rejects with `code: "DV_PROVIDER_FAILED"`; `cause` is the original error. |
+| `close()` before a study opened | `opened` rejects with an `AbortError`. |
+| The browser lacks a required feature | `session.supported` is `false`, and `opened` rejects. |
+
+On a coded failure the page also shows the message, and the pickers stay hidden. The session stays current until
+`close()`.
+
+## Saving
+
+Everything the viewer saves is a standard DICOM object built in the browser. Any DICOM viewer shows it, and this viewer
+re-opens it as editable work.
+
+| What | Object | Series (number, description) |
+| --- | --- | --- |
+| Measurements | Grayscale Softcopy Presentation State, ContentLabel `DV_MEASURE`; one per image series per save | 9907 "Measurements" |
+| Key images | Key Object Selection (TID 2010) | the series of a key image object this viewer saved before (one carrying its marker), else a new 9903 "Key Images"; never another key image series of the study |
+| Save as DICOM (the shown image) | Secondary Capture, RGB | 9904 "Saved Images" |
+| A registration | Spatial Registration (REG) | 9908 "Registration" |
+| The Report tab | Comprehensive SR (TID 2000) | 9902 "Report" |
+| "Also save a PDF" | Encapsulated PDF of the report | 9906 "Report PDF" |
+
+**Where the files go.**
+- **DirectorySink** (Chromium, a folder opened through the folder picker or dropped as a folder): each object is written to
+  `<opened folder>/dcmnorm-viewer/<SeriesInstanceUID>/<SOPInstanceUID>.dcm`. The browser asks for write permission when
+  you click Save the first time. If you refuse or dismiss the prompt, that save fails ("Download instead" is offered) and
+  the next Save asks again; once granted, it is not asked again for the session.
+  The new files join the open study straight away, and are there when the folder is opened again.
+- **DownloadSink** (Firefox, Safari, or files picked without a folder): one object downloads as `<SOPInstanceUID>.dcm`,
+  several as one `dcmnorm-viewer-<time>.zip` of the same paths. Put them in the study's folder (or open them together
+  with it) and the viewer shows them; until then the bar says so and the draft is kept.
+- If a write to the folder is refused or fails, the objects that failed stay unsaved, the status line says which kind
+  failed, and the Save menu offers "Download instead".
+
+**The path rule.** The UIDs come from study metadata, so they are not trusted. A UID used as a path segment may hold only
+`[0-9.]`, is 1 to 64 characters long, and is not `.` or `..`; anything else is rejected (that object fails to store),
+never rewritten. Only those
+two segments come from the data. An existing file is never overwritten; the one exception is an empty (0-byte) file,
+which is not a DICOM file and is what a failed earlier write can leave.
+
+**Drafts.** Work not saved yet is kept in localStorage under `dv-draft-v1:<StudyInstanceUID>` and restored when the same
+study opens again. A draft holds, per part: your measurements (with the objects they were saved in), the key image list
+and its title, and the Report tab's text, measurement choice and PDF box; plus `downloaded: true` after a download. It is
+removed once everything is saved into the study. A draft over about 2 million characters, or one the browser's storage
+can't take, is not kept and the status line says so; the work stays on the page. A draft records whose work it is. If the
+study is opened under another name (the name was changed in between), that work is not taken over: its measurements are
+shown read-only, its key image list and report text are not restored, and nothing of it is saved under the new name.
+
+**Who saved it.** Each object carries the user's name (see Identity above) in the private block that DICOM keeps for the
+writer: creator `DCMNORM VIEWER` at `(0099,0020)`, so the records are at `(0099,2010)` and the supersede marker at
+`(0099,2011)`, both UT JSON. Readers find the block through the creator, never by slot. Measurements of other users are
+shown read-only. Changing the name in the Save menu makes the previous user's records read-only, so they are never saved
+again under the new name; a name confirmed while a save runs takes effect when that save is done.
+
+**Supersession. Nothing is ever deleted.** A new save of the same kind (and, for measurements, the same image series)
+supersedes your previous one through the marker: the old file stays in the folder, and the viewer (and any reader that
+honours the marker) stops showing it. Removing every measurement of a series saves an empty "tombstone" object over the
+old one. Only your own objects are superseded, never another user's.
+- A REG you saved shows as the saved registration. Editing the pair again enables Save, and the next save stores a new REG
+  that supersedes it. Reset on your own REG hides it for this session only: it comes back the next time the study opens
+  (nothing deletes the file).
+- The report SR supersedes your previous report SR. With "Also save a PDF", the same save adds the PDF, which supersedes
+  your previous PDF; a report saved without the PDF supersedes your current PDF, since an older PDF would misrepresent the
+  report.
+- The report and its PDF go out in one `store()`. If the SR fails and the PDF is stored, the report stays unsaved, and
+  the next save supersedes that PDF.
+
+**What can't be saved.** Measurements on an MPR or 3D view (no source image), on colour images (no grayscale pipeline
+for a GSPS), on an image of unknown SOP class, and on an image whose size (Rows, Columns) is unknown stay in the draft.
+A key image the study doesn't have is reported the same way. The Save badge counts them and the status line says how many weren't saved and why.
+Saving never tries them again by itself.
+
+**Details of the objects.**
+- Dates and times are UTC, with TimezoneOffsetFromUTC `+0000`. Known limitation: the offset covers every date and time
+  in the object, so the StudyDate and StudyTime copied from the study (the source's local time) are labelled `+0000`
+  too; a reader that applies the offset may show the study time of a saved object shifted from its study's. SpecificCharacterSet is `ISO_IR 192` (UTF-8), so names
+  such as `Müller^Jörg` or `山田^太郎` are kept; a `\` in a copied description becomes `/`.
+- The patient's identity (PatientName, PatientID, IssuerOfPatientID) is copied exactly from the study: every value, and
+  every component group of a name such as `Yamada^Tarou=山田^太郎=やまだ^たろう`, never clipped or rewritten. A reader
+  that files objects by patient (this viewer does) puts the saved objects with their study.
+- New UIDs are `2.25.` plus a random 128-bit number.
+- A Secondary Capture holds the screen pixels as shown, so no Pixel Spacing is copied. Its LossyImageCompression is `01`
+  when the shown image was lossy: its own `(0028,2110)` is `01`, or its transfer syntax is one of the lossy ones the scan
+  warning uses (`LOSSY_TS` in `viewer/src/core/import/dicom.js`).
+- The report's measurement concepts the DCM and SNOMED codes don't cover use the viewer's private scheme `99DV`
+  (`DV-...` codes). SafeBridge writes `99SB` / `SB-...` for the same measurements; nothing reads either, so they don't
+  need to match.
+- The report PDF is written by the viewer's own small PDF writer in the base-14 Helvetica fonts. Its character widths are
+  the glyph widths of Adobe's Core14 AFM files (Helvetica, Helvetica-Bold). Text outside Latin-1 prints as `?`.
+
+## SafeBridge compatibility
+
+The viewer was ported from SafeBridge's local viewer. [`viewer/PORTED_FROM.md`](../viewer/PORTED_FROM.md) records the
+commit it came from and the layout map.
+
+**What the viewer reads from SafeBridge:**
+- Measurements (GSPS) SafeBridge saved: private creator `SAFEBRIDGE`, ContentLabel `SB_MEASURE`.
+- SafeBridge's key-image objects (KOS).
+
+**What it writes:** measurements use creator `DCMNORM VIEWER` and ContentLabel `DV_MEASURE`, in the same private element
+slots (`(0099,0020)` creator, records at `(0099,2010)`, marker at `(0099,2011)`). SafeBridge's reader at `b7e3ed3dd339`
+accepts only `SB_MEASURE`, so it does not show these objects yet. The change it needs, with the sink and identity a
+SafeBridge host gives the viewer, is in [`viewer-safebridge-handoff.md`](viewer-safebridge-handoff.md).
+
+**Settings carried over:** on first load, the viewer copies SafeBridge's `sb-*` localStorage keys to `dv-*` (same origin
+only). It never overwrites a `dv-*` key.
+
+**Host StudySource:** SafeBridge's remote source plugs in through `DVStudySource.register("remote", factory)` and
+`DcmnormViewer.start({ source: { kind: "remote", options } })`. The viewer keeps the capability-gated remote paths:
+- lossy render first;
+- `mprReformat`;
+- movie.
+
+**Not carried over:** SafeBridge's patient-disc pages (`SB_DISC_*`).
+
+## Current limits
+
+- **Saving.** See [Saving](#saving) for what can't be saved (MPR and colour measurements, images of unknown class or
+  size). A host source without `addObjects` shows saved objects only after a reopen. Copied study dates and times are
+  labelled `+0000` (see "Details of the objects").
+- **Multi-window.** There is no multi-window reading station. See `viewer/PORTED_FROM.md`.
+- **No WSI view yet.**
+- **One study per page.** "Open..." and `close()` do not make the page reusable for another study: "Open..." reloads the
+  page, even under a host's provider.
+- **Archives.** A compressed `.zip` or `.tgz` entry is held in memory, with no size cap yet. A multi-GB deflated
+  archive can exhaust the tab. Stored (uncompressed) zips are read in place.
+- **Files read whole.** Files with no File Meta, deflated files, files with no Pixel Data, and files whose frames can't
+  be located (bit-packed, or fragments that can't be assigned to frames) are read whole, up to `wholeReadMaxBytes`
+  (default 1 GiB). Past it they are listed unreadable. Every other file is read frame by frame, whatever its size.
+- **Host readables.**
+  - A `{kind: "bytes"}` readable is copied into every decode job, so it suits small files only.
+  - `{kind: "opfs"}` needs Chromium 121 or later (read-only sync access handles).

@@ -1,0 +1,189 @@
+# Viewer benchmark harness
+
+Measures the browser-side pipeline the dcmnorm Viewer depends on: indexing large DICOM files,
+reading frame bytes, decoding, and uploading to the GPU. The page (`index.html`, `main.js`) drives a
+pool of workers (`worker.js`) that use the vendored dcmnorm-wasm build, and the viewer's own
+`WasmStudySource` (the real viewer path). Playwright (headless Chromium with GPU flags
+`--use-angle=gl --enable-gpu --ignore-gpu-blocklist`) runs it. `lib.mjs` serves `viewer/` as the
+root, on 127.0.0.1 only: the page is `/bench/index.html`, the wasm `/app/vendor/dcmnorm-wasm/`, and the page and
+workers import the viewer's modules from `/src/`.
+Recorded results are in `results/` (`2026-12-11-full.json`, `2026-12-11-followup.json`; phase 3:
+`2026-12-13-phase3.json` and its gates, and the tomo re-run after the final-review fixes,
+`2026-12-13-phase3-final-fixes.json` and its gates, [below](#phase-3-results)).
+
+## Setup
+
+```sh
+bindings/wasm/build.sh                 # repo root
+cd viewer && npm ci && npm run sync-wasm
+npx playwright install chromium        # once
+```
+
+Environment: `BENCH_DATA` (inputs, default `bench/data`), `BENCH_OUT` (browser profile, logs, smoke
+output, default `bench/out`; both gitignored). Optional `BENCH_LOG` overrides the log path. `BENCH_MACHINE` labels the
+machine in the results' `machine` (beside the CPU model, cores, memory, platform and Node version, read by `run.mjs`).
+
+Data: `bench/fetch-slides.sh` downloads three OpenSlide whole-slide images (3DHISTECH-1, 3DHISTECH-2,
+CMU-1-JP2K-RCT-v2; several GB, sha256-verified) into `$BENCH_DATA/slides/<name>/`.
+`python3 bench/make_tomo.py` writes a synthetic 60-frame tomosynthesis series into `$BENCH_DATA/tomo/`
+and transcodes it with `dcmnorm --transfer-syntax` (RLE with pydicom; needs numpy, pydicom, `dcmnorm` on PATH).
+
+## Running
+
+```sh
+node bench/run.mjs out.json $BENCH_DATA/slides/3DHISTECH-2 $BENCH_DATA/tomo/tomo_htj2k.dcm ...   # full run
+node bench/run.mjs --smoke                                    # quick sanity check
+node bench/gates.mjs out.json [--baseline bench/results/2026-12-11-full.json]   # gates (below)
+node bench/followup.mjs out.json path/to/slide.dcm ...        # follow-up experiments
+```
+
+A directory argument benches the largest file in it (archives skipped) and names the dataset after
+the directory (`3DHISTECH-2`); a file argument is named by its basename (`tomo_htj2k.dcm`). Each
+dataset's result records `{dataset, file, bytes}` beside its stages; `file` is the input's path relative to
+`BENCH_DATA` (`tomo/tomo_htj2k.dcm`), else its basename, never an absolute path (`--smoke` checks it).
+
+Single-frame decode in Node (`indexFrames`, then `FrameDecoder.decodeInto` on frames 1-5, or 1-n
+with `--frames n`, after a warm-up), one JSON line per file with `outSha256`, the hash of the
+decoded frames (to compare two bundles byte for byte); `--dump` writes each file's frame-0
+codestream instead:
+
+```sh
+node bench/frame-node.mjs app/vendor/dcmnorm-wasm $BENCH_DATA/tomo/tomo_*.dcm
+node bench/frame-node.mjs --frames 100 ../bindings/wasm/pkg-simd $BENCH_DATA/slides/CMU-1-JP2K-RCT-v2/<largest>.dcm
+node bench/frame-node.mjs --dump out/ app/vendor/dcmnorm-wasm $BENCH_DATA/tomo/tomo_jls.dcm
+```
+
+`results/2026-12-12-phase3-codec.json` records the wasm optimisation-level comparison made with it.
+
+simd128 bundle (`bindings/wasm/build.sh --simd`, spec section 7.6): not shipped: HTJ2K 78.7 -> 56.0 ms
+(-28.9%), JPEG-LS 122.9 -> 120.8 ms (-1.7%, the rule needs -20% on both), outputs byte-identical, gzipped
+.wasm +0.5% (claude-dev, `results/2026-12-13-phase3-simd.json`).
+
+`--smoke` uses only `test/files/wsi.dcm` and `test/files/ct.dcm`, skips cache eviction, OPFS and the
+warm pipelines, and exits non-zero unless every stage returns finite numbers and each dataset has
+`indexCold`, `indexFrames_4m_cold`, `decode_framedecoder`, `pipe_frs_framedecoder_cold` and
+`source_cold`. It writes `$BENCH_OUT/smoke.json`; CI runs only this.
+
+## Stages (per file, in `run.mjs`)
+
+| Stage | Measures |
+|---|---|
+| `indexCold` | Scanning the file to find the pixel data and fragment offsets, from a cold cache |
+| `read_frs_*`, `read_async_*` | Random frame reads via synchronous `FileReaderSync` vs async `Blob.slice`, cold and warm; `_c16` is 16-way concurrency |
+| `opfsCopy`, `read_opfs_*` | Copying the file into the Origin Private File System and reading frames from it with sync access handles |
+| `decode_*` | Single-worker decode of frames already in memory: `bitmap` (createImageBitmap), `imagedecoder` (WebCodecs), `wasm-rgb` / `wasm-gray` (dcmnorm-wasm), or `raw` |
+| `pipe_<read>_<decode>_{cold,warm}` | End to end through the worker pool into a WebGL2 texture: time to first frame, time for all, decode mean, upload call time |
+| `indexFrames_{64k,1m,4m}_cold` | `wasm.indexFrames` over a counting source with 64 KiB / 1 MiB / 4 MiB windows, cold: `{ms, reads, fragments, method, frames}` (and the `FrameDecoder` the frames take) |
+| `decode_framedecoder` | `FrameDecoder.decodeInto` over spans already in memory, one worker: `{n, mean, p50, p95}` |
+| `decode_framedecoder_copy` | JPEG baseline only: the span's codestream through `ImageDecoder` + `copyTo` RGBA (the viewer worker's browser route) |
+| `pipe_frs_framedecoder_{cold,warm}` | As `pipe_*`: the pool reads each span (`FileReaderSync`), `FrameDecoder` decodes it, `texSubImage3D` uploads it |
+| `source_{cold,warm}` | The real viewer path: `createWasmSource({provider})` over the one file. `readyMs` (workers, header pass, frame index), `firstMs` (`studies.imageTexture` of frame 0; a WSI: its centre tile), `allMs` (`studies.imageStackTexture` of every frame; a stack of at least `source.stackSlabMinBytes` (256 MiB) in slabs of `floor(stackSlabBytes / frameBytes)` frames, all asked at once, as the viewer asks for it; `slabs` is their count, 0 for one whole-stack request; a WSI: 60 centre tiles at once), `routes` (the stage's `stats.routes` delta), `decodes`, `wholeReads`, `frameIndex`. Cold: page cache evicted and an empty in-memory frame-index cache; warm: that cache (the index comes from it), file cached. A JPEG-baseline colour WSI is `COLOR_PASSTHROUGH_ELIGIBLE` for `imageTexture`, so its tiles go through the source's frame op as WSI tile requests (`icc: "ignore"`), `via: "frame"` (decided before timing). A WSI's centre tile (`firstMs`) is also one of the `allMs` tiles, and is decoded again there |
+| `volume` | CT-like volume upload: R16UI staging to an R16F 3D texture on the GPU vs a CPU half-float LUT. `volume.wasm`: `packStoredLayers` (`contentKind: "volume"`) and `finishVolume` (`targetMaxDim` 256) over a synthetic 512x512x400 stored-u16 volume whose rescale differs slice to slice |
+
+`followup.mjs` additionally compares chunked-scan window sizes (64 KiB, 1 MiB, 4 MiB) and the
+JPEG decode variants (`*-copy` forces a copy into an RGBA buffer).
+
+The source stages read the `WasmStudySource` counters (`src/core/decode/wasm-source.js`):
+
+- `stats.routes`: the `frame` jobs by the route that decoded them (`imagedecoder`, `bitmap`, `wasm`,
+  `legacy`), one per job (a job shared by several requests counts once).
+- `stats.decodes`: every worker job the source started: the frame jobs and also its `render`,
+  `volumePlan`, `stackPack` and `volumeFinish` jobs. It is not the sum of `stats.routes`.
+- `stats.wholeReads`: the files those jobs read whole. Whole reads in the open-time header pass are
+  not counted here (that pass is in `stats.frameIndex`, `{cached, scanned}`).
+- A frame result's `readMs` is the time in the file's reads, `decodeMs` the rest. On the no-span
+  path (no frame index) the export's reads are timed one by one; on the legacy route the header
+  read for the 1-frame object is in `readMs`.
+
+## Gates
+
+`gates.mjs` checks a results file against the spec's section 13 gates. It prints one line per gate:
+`PASS`, `FAIL` or `MISSING`, the measured value, the gate, and the section 3 value (a constant in
+`gates.mjs`). It exits 1 on any `FAIL`. `MISSING` means the run did not have the dataset, and is not
+a failure. A dataset the run has fails a gate whose measure it lacks: the dataset threw (run.mjs
+records its `error`), or the stage errored, was skipped (`{skipped, reason}`: indexFrames failed
+or `FrameDecoder` refused the frames) or is absent. R1 is recorded only: `REC`, or `ERR` when it
+could not be measured, which does not change the exit code. The datasets
+are run.mjs's names: the slide directories from `fetch-slides.sh` and the tomo basenames from
+`make_tomo.py`. `--baseline` adds the 2026-12-11 measured values of the tomo datasets, through a
+fixed alias map (`tomo_raw.dcm` is `native.dcm`, `tomo_htj2k.dcm` is
+`tomo_1.2.840.10008.1.2.4.201.dcm`, `tomo_jls.dcm` is `...4.80.dcm`, `tomo_j2k.dcm` is
+`...4.90.dcm`); that run's slide keys are level basenames that are not unique, so slides are not
+mapped. `node bench/gates.mjs --self-test` checks the gate logic on a hand-written results object.
+
+| Id | Dataset | Measure | Gate | Section 3 |
+|---|---|---|---|---|
+| G1 | `tomo_htj2k.dcm` | `decode_framedecoder.mean` | <= 120 ms | 333 ms |
+| G2 | `tomo_jls.dcm` | `decode_framedecoder.mean` | <= 120 ms | 358 ms |
+| G3 | `3DHISTECH-2` | `indexFrames_4m_cold.ms` | <= 1,000 ms | 750 ms |
+| G4 | `3DHISTECH-2` | `pipe_frs_imagedecoder_cold` first / all | <= 25 / <= 75 ms | 17 / ~60 ms |
+| G5 | `3DHISTECH-1` | `pipe_frs_imagedecoder_cold` all | <= 180 ms | ~145 ms |
+| G6 | `tomo_htj2k.dcm` | `source_cold` first / all | <= the same dataset's `decode_framedecoder.mean` + 50 ms / <= 2,000 ms | 0.6 s / 5.5 s |
+| G7 | `tomo_raw.dcm` | `source_cold` first / all | <= 100 / <= 600 ms | 65 / 300 ms |
+| G8 | `CMU-1-JP2K-RCT-v2` | `decode_framedecoder.mean` | <= 9 ms | 9 ms |
+| R1 | `tomo_j2k.dcm` | `decode_framedecoder.mean`, `source_cold` | recorded, no gate | 1,107 ms / 15 s |
+
+The gates hold on the reference laptop; elsewhere the numbers are informative only.
+
+## Cold-cache eviction
+
+"Cold" means the OS page cache holds none of the file. Before each cold stage `lib.mjs` calls
+`posix_fadvise(POSIX_FADV_DONTNEED)` on the input (and on the browser profile's OPFS files, found
+under `$BENCH_OUT/profile/Default/File System`) through `python3 -I`. This needs no root, but only
+drops clean pages, so the numbers are meaningful for local disks on Linux. Warm runs repeat a stage
+immediately without eviction.
+
+## Phase 3 results
+
+Recorded 2026-12-13: `results/2026-12-13-phase3.json` (`run.mjs`) and `results/2026-12-13-phase3-gates.txt` (`gates.mjs
+--baseline results/2026-12-11-full.json`).
+
+**Machine: claude-dev, not the reference laptop.** A VM with 12 of the 16 cores of an AMD Ryzen 9 9950X (lscpu model
+name) and 24 GB, Linux, Node v22.24.0, headless Chromium with no GPU: WebGL is ANGLE on SwiftShader (software). The
+section 3 values (and the 2026-12-11 baseline) are the reference laptop's (Intel Meteor Lake, Mesa GPU), so the verdicts
+below are read against section 3 with that caveat: decode-bound numbers compare fairly, upload-bound ones (G5) carry
+the software GL. The owner may re-run on the laptop (`BENCH_MACHINE="reference laptop" node bench/run.mjs ...`).
+
+| Gate | Dataset, measure | Section 3 | Gate | Measured (claude-dev) | Verdict |
+|---|---|---|---|---|---|
+| G1 | `tomo_htj2k.dcm` `decode_framedecoder.mean` | 333 ms | <= 120 ms | 70.8 ms | PASS |
+| G2 | `tomo_jls.dcm` `decode_framedecoder.mean` | 358 ms | <= 120 ms | 125 ms | FAIL (recorded, not blocking) |
+| G3 | `3DHISTECH-2` `indexFrames_4m_cold.ms` | 750 ms | <= 1,000 ms | 42.3 ms | PASS |
+| G4 | `3DHISTECH-2` `pipe_frs_imagedecoder_cold` first / all | 17 / ~60 ms | <= 25 / <= 75 ms | 22.1 / 57.9 ms | PASS |
+| G5 | `3DHISTECH-1` `pipe_frs_imagedecoder_cold` all | ~145 ms | <= 180 ms | 223 ms | FAIL |
+| G6 | `tomo_htj2k.dcm` `source_cold` first / all | 0.6 s / 5.5 s | <= 121 / <= 2,000 ms | 109 / 1,161 ms | PASS |
+| G7 | `tomo_raw.dcm` `source_cold` first / all | 65 / 300 ms | <= 100 / <= 600 ms | 32.2 / 810 ms | FAIL (all) |
+| G6 | 2026-12-13, after final-review fixes: `tomo_htj2k.dcm` `source_cold` first / all | 0.6 s / 5.5 s | <= 121 / <= 2,000 ms | 117 / 1,009 ms | PASS |
+| G7 | 2026-12-13, after final-review fixes: `tomo_raw.dcm` `source_cold` first / all | 65 / 300 ms | <= 100 / <= 600 ms | 43.7 / 520 ms | PASS |
+| G8 | `CMU-1-JP2K-RCT-v2` `decode_framedecoder.mean` | 9 ms | <= 9 ms | 4.9 ms | PASS |
+| R1 | `tomo_j2k.dcm` decode mean, `source_cold` first / all | 1,107 ms / 15 s | recorded | 576 ms; 623 / 5,234 ms | REC |
+
+Notes on the misses (findings for the owner; no code was tuned to pass):
+- **G2** (JPEG-LS, 125 ms against 120): the phase 3 ruling makes G1/G2 recorded, not blocking. JPEG-LS went from 358 ms
+  (section 3, the old `exportFrameTexture` path) to 125 ms; the Task 4 and Task 11 numbers below are what remains.
+- **G5** (3DHISTECH-1, 1024 px tiles, 223 ms against 180): the decodes take 1.6 ms a tile; `uploadCallMsTotal` is
+  160 ms of the 223, the 60 RGBA `texSubImage3D` calls on SwiftShader. The same stage's upload on the laptop's GPU is the
+  number the gate was set from; this machine can't measure it.
+- **G7** (`tomo_raw.dcm` all, 810 ms against 600): the first frame is 32 ms; the whole 981 MB stack comes in 20
+  slabs of 3 frames (the stack is over the source's 768 MiB stack limit, so it can't be asked for whole). The 2026-12-11
+  value (334 ms) was a whole-file read on the old path.
+- **After the final-review fixes** (the two "after final-review fixes" rows; tomo stages only, same machine:
+  `results/2026-12-13-phase3-final-fixes.json` and `-gates.txt`): the decode worker sends each frame's stored min/max,
+  so the page no longer rescans every layer for the stack's window, and the texture cache copies a stack only on a hit.
+  G7 all 810 -> 520 ms (PASS); G6 all 1,161 -> 1,009 ms. The first frames (G7 32 -> 44 ms, G6 109 -> 117 ms) now
+  include the worker's min/max scan of the frame and stay within their gates. The remaining page-side cost is the
+  stack's assembly into one buffer, which removing needs per-layer uploads in the renderer (phase 4).
+- The WSI source numbers come through the source's internal `_frame` op for the two JPEG slides (`via: "frame"`: their
+  tiles are `COLOR_PASSTHROUGH_ELIGIBLE` for `imageTexture`): 3DHISTECH-2 first / all 3.0 / 30.8 ms, 3DHISTECH-1
+  9.2 / 46.4 ms. CMU-1-JP2K-RCT-v2 goes through `imageTexture` (`via: "imageTexture"`), 17.3 / 85.3 ms, all 60 tiles on
+  the `legacy` route (the slide has an ICC profile, which the 2D viewer applies through the legacy route).
+- Every file was read frame by frame: `wholeReads` is 0 in every source stage.
+
+Decisions this phase's numbers rest on:
+- **Task 4 (wasm optimisation level):** the codec crates and the dcmnorm frame path at `opt-level = 3` in the
+  `wasm-release` profile (the rest of the wasm stays at `s`), and `wasm-opt -O3` in `bindings/wasm/build.sh` (was `-Os`): HTJ2K 179 -> 127 ms in Node (about 114-117 ms in Chromium), JPEG-LS
+  213 -> 200 ms (about 190 ms), gzipped .wasm +9% (rule: <= 115%), on the reference laptop under load
+  (`results/2026-12-12-phase3-codec.json`). The JPEG-LS lookup table is kept for <= 8-bit data.
+- **Task 11 (simd128 bundle):** not shipped: HTJ2K 78.7 -> 56.0 ms (-28.9%), JPEG-LS 122.9 -> 120.8 ms (-1.7%); the
+  rule needs -20% on both (claude-dev, `results/2026-12-13-phase3-simd.json`).
+

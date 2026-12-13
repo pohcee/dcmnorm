@@ -231,8 +231,14 @@ impl<'a> BitReader<'a> {
     /// Read and unmap a regular-mode length-limited Golomb-Rice error (T.87 A.5.3 + A.5.2).
     ///
     /// Returns the unmapped signed error with `correction == 0` (the caller XORs with
-    /// `correction` when `k == 0 && LOSSLESS`). In regular mode `escape >= 17 >= 8` always,
-    /// so any 8-bit LUT hit is guaranteed non-escaped and has `|err| <= 64`.
+    /// `correction` when `k == 0 && LOSSLESS`), and whether it came from the 8-bit LUT. In
+    /// regular mode `escape >= 17 >= 8` always, so any 8-bit LUT hit is guaranteed non-escaped
+    /// and has `|err| <= 64`.
+    ///
+    /// The LUT is used only for samples of at most 8 bits (`qbpp <= 8`). Measured natively
+    /// (viewer/bench/results/2026-12-12-phase3-codec.json, `jpegls`): without it 8-bit grey and
+    /// RGB decode about 3-5% slower, while a 12-bit radiograph (dx.dcm) decodes about 10% faster
+    /// with it off, its longer codes making the hit/miss branch mispredict.
     #[inline(always)]
     pub fn read_regular_error(
         &mut self,
@@ -243,7 +249,7 @@ impl<'a> BitReader<'a> {
         if self.n_bits < 32 {
             self.refill();
         }
-        if (k as u32) < 8 {
+        if qbpp <= 8 && (k as u32) < 8 {
             let entry = REGULAR_GOLOMB_LUT[k as usize][(self.bits >> 56) as usize];
             if (entry.len as u32).wrapping_sub(1) < (self.n_bits as u32) {
                 self.bits <<= entry.len;

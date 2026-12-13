@@ -1,0 +1,357 @@
+//! Volumes and frame stacks assembled from frames decoded one at a time (`FrameDecoder`, or a
+//! page's own JPEG decoder), so no whole file is read and no f32 copy of a stack is made just to
+//! quantize it:
+//!
+//! - [`plan_volume_from_headers_bytes`]: `build_volume`'s slice order and geometry from each
+//!   file's compact header (the bytes before Pixel Data), with its checks and error messages;
+//! - [`pack_stored_layers`]: same-sized layers of stored values, each with its own rescale, packed
+//!   with the exact quantization rule of `pack_frame_stack_texture` / `pack_volume_texture`;
+//! - [`finish_volume`]: the f32 `Volume` built from stored layers, desheared and/or downsampled,
+//!   then `pack_volume_texture` - what `build_volume_from_bytes` + `pack_volume_texture` give.
+//!
+//! A layer's modality value is `stored * slope + intercept` rounded to f32, exactly as
+//! `decode_frame_grayscale_values` (then `as f32`) gives it, so the textures are byte-equal.
+
+#[cfg(not(target_arch = "wasm32"))]
+use rayon::prelude::*;
+
+use dcmnorm_dictionary::tags;
+
+use super::io::read_dicom_bytes;
+use super::texture_export::{
+    pack_volume_texture, window_from_stats, ContentKind, PackedTexture, QuantizeRule, SampleStats,
+    TextureCompression, TextureExportError, TextureMeta,
+};
+use super::volume::{
+    deshear_grid, deshear_if_needed, dot3, extract_file_header, plan_volume_from_headers, Volume,
+    VolumeError,
+};
+
+type Vec3 = [f64; 3];
+
+/// Same-sized layers of stored grey samples (little-endian `u16`, or `i16` when signed), layer
+/// after layer, each with its own rescale.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredLayers {
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
+    /// Whether the samples are `i16` (every layer, unless `layer_signed` says per layer).
+    pub signed: bool,
+    pub slopes: Vec<f64>,
+    pub intercepts: Vec<f64>,
+    /// Per layer, when the layers mix `u16` and `i16` samples; empty: every layer is `signed`.
+    pub layer_signed: Vec<bool>,
+}
+
+impl StoredLayers {
+    fn layer_is_signed(&self, layer: usize) -> bool {
+        self.layer_signed.get(layer).copied().unwrap_or(self.signed)
+    }
+
+    /// The plane length, after checking the layers against `samples`.
+    fn check(&self, samples: &[u8]) -> Result<usize, TextureExportError> {
+        if self.width == 0 || self.height == 0 || self.depth == 0 {
+            return Err(TextureExportError::InvalidDimensions);
+        }
+        let plane = self.width as usize * self.height as usize;
+        let expected = plane * self.depth as usize;
+        if samples.len() != expected * 2 {
+            return Err(TextureExportError::SampleCountMismatch {
+                expected,
+                found: samples.len() / 2,
+            });
+        }
+        let depth = self.depth as usize;
+        for found in [self.slopes.len(), self.intercepts.len()] {
+            if found != depth {
+                return Err(TextureExportError::SampleCountMismatch {
+                    expected: depth,
+                    found,
+                });
+            }
+        }
+        if !self.layer_signed.is_empty() && self.layer_signed.len() != depth {
+            return Err(TextureExportError::SampleCountMismatch {
+                expected: depth,
+                found: self.layer_signed.len(),
+            });
+        }
+        Ok(plane)
+    }
+
+    /// Layer `k`'s modality values (f32), in sample order.
+    fn layer_values<'a>(&self, layer: usize, bytes: &'a [u8]) -> impl Iterator<Item = f32> + 'a {
+        let signed = self.layer_is_signed(layer);
+        let (slope, intercept) = (self.slopes[layer], self.intercepts[layer]);
+        bytes.chunks_exact(2).map(move |pair| {
+            let stored = if signed {
+                f64::from(i16::from_le_bytes([pair[0], pair[1]]))
+            } else {
+                f64::from(u16::from_le_bytes([pair[0], pair[1]]))
+            };
+            (stored * slope + intercept) as f32
+        })
+    }
+}
+
+/// `build_volume`'s slice order and geometry, from compact headers only.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VolumeFramePlan {
+    /// `(file, frame)` per volume slice, in slice order; `file` indexes the headers given.
+    pub slices: Vec<(usize, usize)>,
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
+    pub row_spacing_mm: f64,
+    pub col_spacing_mm: f64,
+    /// The nominal spacing (`Volume::nominal_slice_spacing_mm`).
+    pub slice_spacing_mm: f64,
+    pub origin: Vec3,
+    pub row_dir: Vec3,
+    pub col_dir: Vec3,
+    pub normal_dir: Vec3,
+    /// Gantry tilt: [`finish_volume`] must resample in-plane.
+    pub needs_deshear: bool,
+    /// Slice gaps differ (`Volume::has_irregular_spacing`): `pack_volume_texture` resamples by
+    /// position, so [`finish_volume`] is needed for a uniform lattice.
+    pub irregular_spacing: bool,
+    /// Each slice's `ImagePositionPatient`, for the deshear.
+    pub positions: Vec<Vec3>,
+}
+
+impl VolumeFramePlan {
+    /// The plan's geometry as a `Volume` holding `samples`.
+    fn volume(&self, samples: Vec<f32>) -> Volume {
+        let slice_zs = self
+            .positions
+            .iter()
+            .map(|&position| dot3(position, self.normal_dir))
+            .collect();
+        Volume {
+            samples,
+            rows: self.height,
+            cols: self.width,
+            num_slices: self.depth,
+            origin: self.origin,
+            row_vector: self.row_dir,
+            col_vector: self.col_dir,
+            slice_normal: self.normal_dir,
+            col_spacing_mm: self.col_spacing_mm,
+            row_spacing_mm: self.row_spacing_mm,
+            slice_zs,
+            modality: None,
+            frame_of_reference_uid: None,
+            series_instance_uid: None,
+            study_instance_uid: None,
+            gantry_tilt_deg: 0.0,
+            desheared: false,
+        }
+    }
+}
+
+/// `build_volume_from_bytes`'s plan from each file's compact header (`FrameIndex::header`, the
+/// bytes before Pixel Data; a whole file is fine too, also one with no File Meta). The same
+/// checks with the same messages: consistent Rows/Columns, parallel orientation, at least two
+/// distinct positions, a deshear that fits. A header that names a colour
+/// PhotometricInterpretation is refused as the decode would refuse it.
+pub fn plan_volume_from_headers_bytes(headers: &[&[u8]]) -> Result<VolumeFramePlan, VolumeError> {
+    if headers.is_empty() {
+        return Err(VolumeError::Empty);
+    }
+    let objects = headers
+        .iter()
+        .map(read_dicom_bytes)
+        .collect::<Result<Vec<_>, _>>()?;
+    let file_headers = objects
+        .iter()
+        .enumerate()
+        .map(|(file, object)| extract_file_header(object, file))
+        .collect::<Result<Vec<_>, _>>()?;
+    let plan = plan_volume_from_headers(&file_headers)?;
+    for &index in &plan.kept {
+        let object = &objects[plan.frames[index].file];
+        let photometric = object
+            .get(tags::PHOTOMETRIC_INTERPRETATION)
+            .and_then(|element| element.to_str().ok())
+            .map(|text| text.trim().to_owned());
+        if let Some(value) = photometric {
+            if !matches!(value.as_str(), "MONOCHROME1" | "MONOCHROME2") {
+                return Err(VolumeError::UnsupportedPhotometricInterpretation(value));
+            }
+        }
+    }
+    let first = plan.frames[plan.kept[0]];
+    let positions: Vec<Vec3> = plan
+        .kept
+        .iter()
+        .map(|&index| plan.frames[index].position)
+        .collect();
+    let mut out = VolumeFramePlan {
+        slices: plan
+            .kept
+            .iter()
+            .map(|&index| (plan.frames[index].file, plan.frames[index].frame))
+            .collect(),
+        width: u32::from(plan.cols),
+        height: u32::from(plan.rows),
+        depth: plan.kept.len() as u32,
+        row_spacing_mm: first.row_spacing_mm,
+        col_spacing_mm: first.col_spacing_mm,
+        slice_spacing_mm: 0.0,
+        origin: first.position,
+        row_dir: plan.row_vector,
+        col_dir: plan.col_vector,
+        normal_dir: plan.slice_normal,
+        needs_deshear: false,
+        irregular_spacing: false,
+        positions,
+    };
+    // Geometry only: a Volume with no samples answers the spacing and shear questions.
+    let geometry = out.volume(Vec::new());
+    out.slice_spacing_mm = geometry.nominal_slice_spacing_mm();
+    out.irregular_spacing = geometry.has_irregular_spacing();
+    out.needs_deshear = deshear_grid(&geometry, &out.positions)?.is_some();
+    Ok(out)
+}
+
+/// Min/max/integrality of every layer's modality values: one pass, in parallel by layer.
+fn layer_stats(samples: &[u8], layers: &StoredLayers, plane: usize) -> SampleStats {
+    let stats_of = |(k, bytes): (usize, &[u8])| {
+        let mut stats = SampleStats::empty();
+        for value in layers.layer_values(k, bytes) {
+            stats.push(value);
+        }
+        stats
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let stats = samples
+        .par_chunks(plane * 2)
+        .enumerate()
+        .map(stats_of)
+        .reduce(SampleStats::empty, SampleStats::combine);
+    #[cfg(target_arch = "wasm32")]
+    let stats = samples
+        .chunks(plane * 2)
+        .enumerate()
+        .map(stats_of)
+        .fold(SampleStats::empty(), SampleStats::combine);
+    stats
+}
+
+/// Packs same-sized layers of stored values, each with its own slope/intercept, as one
+/// `kind` texture: the quantization rule of `pack_frame_stack_texture` over the layers'
+/// modality values (two passes over the stored values: stats, then quantize; no f32 copy).
+/// `FrameStack`: the meta `pack_frame_stack_texture` gives (no geometry, no invert, no
+/// per-layer windows: the caller adds those). `Volume`: identity geometry, which the caller
+/// replaces with the plan's. Uncompressed. The default window is `default_window`, else the
+/// span of every value (`window_from_stats`).
+pub fn pack_stored_layers(
+    samples: &[u8],
+    layers: &StoredLayers,
+    kind: ContentKind,
+    default_window: Option<(f64, f64)>,
+) -> Result<PackedTexture, TextureExportError> {
+    let plane = layers.check(samples)?;
+    let stats = layer_stats(samples, layers, plane);
+    let rule = QuantizeRule::for_stats(&stats);
+    let mut payload = vec![0u8; samples.len()];
+    let encode = |(k, (out, bytes)): (usize, (&mut [u8], &[u8]))| {
+        for (dst, value) in out.chunks_exact_mut(2).zip(layers.layer_values(k, bytes)) {
+            dst.copy_from_slice(&rule.encode(value));
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    payload
+        .par_chunks_mut(plane * 2)
+        .zip(samples.par_chunks(plane * 2))
+        .enumerate()
+        .for_each(encode);
+    #[cfg(target_arch = "wasm32")]
+    payload
+        .chunks_mut(plane * 2)
+        .zip(samples.chunks(plane * 2))
+        .enumerate()
+        .for_each(encode);
+    let (sample_format, rescale_slope, rescale_intercept, lossless) = rule.output();
+    let default_window = default_window.or_else(|| Some(window_from_stats(&stats)));
+    let bytes = payload.len() as u64;
+    let native_dims = (layers.width, layers.height, layers.depth);
+    let meta = TextureMeta {
+        content_kind: kind,
+        sample_format,
+        compression: TextureCompression::None,
+        lossless,
+        width: layers.width,
+        height: layers.height,
+        depth: layers.depth,
+        rescale_slope,
+        rescale_intercept,
+        row_spacing_mm: 1.0,
+        col_spacing_mm: 1.0,
+        slice_spacing_mm: 0.0,
+        origin: [0.0, 0.0, 0.0],
+        row_dir: [1.0, 0.0, 0.0],
+        col_dir: [0.0, 1.0, 0.0],
+        normal_dir: [0.0, 0.0, 1.0],
+        default_window_center: default_window.map(|(center, _)| center),
+        default_window_width: default_window.map(|(_, width)| width),
+        invert: false,
+        layer_default_windows: Vec::new(),
+        layer_invert: Vec::new(),
+        native_dims,
+        downsampled: false,
+        payload_bytes_raw: bytes,
+        payload_bytes_stored: bytes,
+    };
+    Ok(PackedTexture { meta, payload })
+}
+
+/// The volume texture of `plan`'s slices from their stored layers (in plan order): the f32
+/// `Volume` with each layer's rescale, desheared when the plan says so, then
+/// `pack_volume_texture` (downsampled to `target_max_dim`, resampled by position when the
+/// spacing is irregular), uncompressed - the texture `build_volume_from_bytes` +
+/// `pack_volume_texture` give for the same files.
+pub fn finish_volume(
+    samples: &[u8],
+    plan: &VolumeFramePlan,
+    layers: &StoredLayers,
+    target_max_dim: Option<u32>,
+    default_window: Option<(f64, f64)>,
+) -> Result<PackedTexture, TextureExportError> {
+    let plane = layers.check(samples)?;
+    if (layers.width, layers.height, layers.depth) != (plan.width, plan.height, plan.depth)
+        || plan.positions.len() != plan.depth as usize
+    {
+        return Err(TextureExportError::FrameDimensionMismatch {
+            expected: (plan.width, plan.height),
+            found: (layers.width, layers.height),
+        });
+    }
+    let mut values = vec![0f32; samples.len() / 2];
+    let fill = |(k, (out, bytes)): (usize, (&mut [f32], &[u8]))| {
+        for (dst, value) in out.iter_mut().zip(layers.layer_values(k, bytes)) {
+            *dst = value;
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    values
+        .par_chunks_mut(plane)
+        .zip(samples.par_chunks(plane * 2))
+        .enumerate()
+        .for_each(fill);
+    #[cfg(target_arch = "wasm32")]
+    values
+        .chunks_mut(plane)
+        .zip(samples.chunks(plane * 2))
+        .enumerate()
+        .for_each(fill);
+    let mut volume = plan.volume(values);
+    deshear_if_needed(&mut volume, &plan.positions).map_err(TextureExportError::Volume)?;
+    pack_volume_texture(
+        &volume,
+        target_max_dim,
+        default_window,
+        TextureCompression::None,
+    )
+}

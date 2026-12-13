@@ -170,7 +170,7 @@ fn to_index(value: &JsValue, what: &str) -> Result<u32, JsValue> {
         .ok_or_else(|| argument_error(format!("{what} must be a whole number from 0")))
 }
 
-fn get_u32(options: &JsValue, key: &str) -> Result<Option<u32>, JsValue> {
+pub(crate) fn get_u32(options: &JsValue, key: &str) -> Result<Option<u32>, JsValue> {
     match get(options, key)? {
         None => Ok(None),
         Some(value) => to_index(&value, &format!("options.{key}")).map(Some),
@@ -188,7 +188,7 @@ fn get_compression(options: &JsValue) -> Result<TextureCompression, JsValue> {
 }
 
 /// `(windowCenter, windowWidth)` when both are given, as the Node binding takes them.
-fn get_default_window(options: &JsValue) -> Result<Option<(f64, f64)>, JsValue> {
+pub(crate) fn get_default_window(options: &JsValue) -> Result<Option<(f64, f64)>, JsValue> {
     Ok(
         match (
             get_f64(options, "windowCenter")?,
@@ -232,7 +232,7 @@ fn numbers(values: &[f64]) -> JsValue {
 
 /// The Node binding's `TextureExportResult`, field for field, plus `payload` (the same
 /// `Uint8Array` as `data`).
-fn texture_result(packed: PackedTexture) -> JsTextureExportResult {
+pub(crate) fn texture_result(packed: PackedTexture) -> JsTextureExportResult {
     let meta = &packed.meta;
     let object = Object::new();
     let content_kind = match meta.content_kind {

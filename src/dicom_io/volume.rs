@@ -42,7 +42,7 @@ const ORIENTATION_EPSILON: f64 = 1e-3;
 /// any other acquisition whose `ImagePositionPatient` step is not parallel to the row x column
 /// normal) and is desheared while building. Well below anything visible (a twentieth of a pixel)
 /// but far above the rounding noise of DS-encoded positions.
-const SHEAR_TOLERANCE_PX: f64 = 0.05;
+pub(crate) const SHEAR_TOLERANCE_PX: f64 = 0.05;
 
 /// Largest growth of the slice plane a deshear may cause (the desheared grid covers the union of
 /// every slice's footprint): beyond this the "stack" is not one tilted acquisition but positions
@@ -338,7 +338,7 @@ impl Volume {
 
 type Vec3 = [f64; 3];
 
-fn dot3(a: Vec3, b: Vec3) -> f64 {
+pub(crate) fn dot3(a: Vec3, b: Vec3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
@@ -738,7 +738,7 @@ fn multi_f64_in(item: &dcmnorm_object::InMemDicomObject, tag: Tag) -> Option<Vec
 /// Geometry of one frame: the Plane Position / Plane Orientation / Pixel Measures functional
 /// groups (per-frame first, then shared), falling back to the top-level attributes a classic or
 /// legacy multi-frame object carries.
-fn frame_geometry(
+pub(crate) fn frame_geometry(
     object: &DefaultDicomObject,
     frame_index: usize,
 ) -> Result<(Vec3, Vec3, Vec3, f64, f64), VolumeError> {
@@ -817,18 +817,18 @@ fn frame_geometry(
     Ok((row_vector, col_vector, position, spacing[0], spacing[1]))
 }
 
-struct FrameSource {
-    file: usize,
-    frame: usize,
-    row_vector: Vec3,
-    col_vector: Vec3,
-    position: Vec3,
-    row_spacing_mm: f64,
-    col_spacing_mm: f64,
+pub(crate) struct FrameSource {
+    pub(crate) file: usize,
+    pub(crate) frame: usize,
+    pub(crate) row_vector: Vec3,
+    pub(crate) col_vector: Vec3,
+    pub(crate) position: Vec3,
+    pub(crate) row_spacing_mm: f64,
+    pub(crate) col_spacing_mm: f64,
 }
 
-struct FileHeader {
-    frames: Vec<FrameSource>,
+pub(crate) struct FileHeader {
+    pub(crate) frames: Vec<FrameSource>,
     rows: u16,
     cols: u16,
     modality: Option<String>,
@@ -837,7 +837,7 @@ struct FileHeader {
     study_instance_uid: Option<String>,
 }
 
-fn extract_file_header(
+pub(crate) fn extract_file_header(
     object: &DefaultDicomObject,
     file: usize,
 ) -> Result<FileHeader, VolumeError> {
@@ -883,18 +883,20 @@ fn read_file_header(path: &Path, file: usize) -> Result<FileHeader, VolumeError>
     extract_file_header(&object, file)
 }
 
-struct VolumePlan<'a> {
-    rows: u16,
-    cols: u16,
-    row_vector: Vec3,
-    col_vector: Vec3,
-    slice_normal: Vec3,
-    frames: Vec<&'a FrameSource>,
-    kept: Vec<usize>,
-    slice_zs: Vec<f64>,
+pub(crate) struct VolumePlan<'a> {
+    pub(crate) rows: u16,
+    pub(crate) cols: u16,
+    pub(crate) row_vector: Vec3,
+    pub(crate) col_vector: Vec3,
+    pub(crate) slice_normal: Vec3,
+    pub(crate) frames: Vec<&'a FrameSource>,
+    pub(crate) kept: Vec<usize>,
+    pub(crate) slice_zs: Vec<f64>,
 }
 
-fn plan_volume_from_headers(headers: &[FileHeader]) -> Result<VolumePlan<'_>, VolumeError> {
+pub(crate) fn plan_volume_from_headers(
+    headers: &[FileHeader],
+) -> Result<VolumePlan<'_>, VolumeError> {
     if headers.is_empty() {
         return Err(VolumeError::Empty);
     }
@@ -1264,7 +1266,7 @@ fn build_volume_from_frames<P: AsRef<Path> + Sync>(
 /// part of `position_k - position_0` that lies in the slice plane instead of along the normal.
 /// All zeros for an ordinary stack; for a gantry-tilted CT it grows by `spacing * tan(tilt)` per
 /// slice along the tilt direction.
-fn in_plane_offsets_px(volume: &Volume, positions: &[Vec3]) -> Vec<(f64, f64)> {
+pub(crate) fn in_plane_offsets_px(volume: &Volume, positions: &[Vec3]) -> Vec<(f64, f64)> {
     let first = positions[0];
     positions
         .iter()
@@ -1278,25 +1280,30 @@ fn in_plane_offsets_px(volume: &Volume, positions: &[Vec3]) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// Gantry tilt (and any other stack whose `ImagePositionPatient` step leaves the slice normal):
-/// the slices are parallel planes, but each one's origin drifts within the plane, so placing
-/// slice k at `origin + z_k * normal` (what every sampler assumes) shears the volume. This
-/// resamples every slice in-plane (bilinear, a pure 2D shift - each slice already lies in its
-/// true plane, so no interpolation across slices is involved) onto one orthogonal grid spanned
-/// by `row_vector`, `col_vector` and `slice_normal`, covering the union of every slice's
-/// footprint. Afterwards the volume is an exact orthogonal lattice and the reformat, texture
-/// export and registration code paths need no shear awareness.
-///
-/// Memory: a desheared volume briefly holds both the source planes and the (possibly larger)
-/// desheared grid; ordinary stacks never allocate here.
-fn deshear_if_needed(volume: &mut Volume, positions: &[Vec3]) -> Result<(), VolumeError> {
+/// The orthogonal grid `deshear_if_needed` resamples a sheared stack onto.
+pub(crate) struct DeshearGrid {
+    offsets: Vec<(f64, f64)>,
+    gantry_tilt_deg: f64,
+    start_u: f64,
+    start_v: f64,
+    new_cols: usize,
+    new_rows: usize,
+}
+
+/// `deshear_if_needed`'s grid, from the geometry alone (`volume.samples` is not read): `None`
+/// when the stack isn't sheared. Fails when the slices drift too far within their plane for one
+/// tilted acquisition.
+pub(crate) fn deshear_grid(
+    volume: &Volume,
+    positions: &[Vec3],
+) -> Result<Option<DeshearGrid>, VolumeError> {
     let offsets = in_plane_offsets_px(volume, positions);
     let max_offset = offsets
         .iter()
         .map(|&(du, dv)| du.abs().max(dv.abs()))
         .fold(0.0, f64::max);
     if max_offset <= SHEAR_TOLERANCE_PX {
-        return Ok(());
+        return Ok(None);
     }
 
     let n = positions.len();
@@ -1305,7 +1312,7 @@ fn deshear_if_needed(volume: &mut Volume, positions: &[Vec3]) -> Result<(), Volu
         sub3(positions[n - 1], positions[0]),
         scale3(volume.slice_normal, along),
     );
-    volume.gantry_tilt_deg = norm3(drift).atan2(along.abs()).to_degrees();
+    let gantry_tilt_deg = norm3(drift).atan2(along.abs()).to_degrees();
 
     let min_du = offsets.iter().map(|o| o.0).fold(f64::INFINITY, f64::min);
     let max_du = offsets
@@ -1333,6 +1340,46 @@ fn deshear_if_needed(volume: &mut Volume, positions: &[Vec3]) -> Result<(), Volu
             "slice positions drift {max_offset:.0} pixels within the slice plane - too far for one tilted acquisition"
         )));
     }
+    Ok(Some(DeshearGrid {
+        offsets,
+        gantry_tilt_deg,
+        start_u,
+        start_v,
+        new_cols,
+        new_rows,
+    }))
+}
+
+/// Gantry tilt (and any other stack whose `ImagePositionPatient` step leaves the slice normal):
+/// the slices are parallel planes, but each one's origin drifts within the plane, so placing
+/// slice k at `origin + z_k * normal` (what every sampler assumes) shears the volume. This
+/// resamples every slice in-plane (bilinear, a pure 2D shift - each slice already lies in its
+/// true plane, so no interpolation across slices is involved) onto one orthogonal grid spanned
+/// by `row_vector`, `col_vector` and `slice_normal`, covering the union of every slice's
+/// footprint. Afterwards the volume is an exact orthogonal lattice and the reformat, texture
+/// export and registration code paths need no shear awareness.
+///
+/// Memory: a desheared volume briefly holds both the source planes and the (possibly larger)
+/// desheared grid; ordinary stacks never allocate here.
+pub(crate) fn deshear_if_needed(
+    volume: &mut Volume,
+    positions: &[Vec3],
+) -> Result<(), VolumeError> {
+    let Some(grid) = deshear_grid(volume, positions)? else {
+        return Ok(());
+    };
+    let DeshearGrid {
+        offsets,
+        gantry_tilt_deg,
+        start_u,
+        start_v,
+        new_cols,
+        new_rows,
+    } = grid;
+    volume.gantry_tilt_deg = gantry_tilt_deg;
+    let n = positions.len();
+    let old_cols = volume.cols as usize;
+    let old_rows = volume.rows as usize;
 
     let background = volume.samples.iter().copied().fold(f32::INFINITY, f32::min);
     let background = if background.is_finite() {

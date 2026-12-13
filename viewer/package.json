@@ -1,0 +1,23 @@
+{
+  "name": "dcmnorm-viewer",
+  "version": "0.27.0",
+  "description": "Browser-side DICOM viewer built on dcmnorm-wasm",
+  "license": "Apache-2.0",
+  "type": "commonjs",
+  "scripts": {
+    "sync-wasm": "node scripts/sync-wasm.mjs",
+    "test": "node --test test/*.test.js",
+    "test:ui": "playwright test",
+    "bench": "node bench/run.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.1"
+  },
+  "files": [
+    "app/",
+    "src/",
+    "LICENSE",
+    "NOTICE",
+    "README.md"
+  ]
+}

@@ -1,0 +1,96 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const tree = (dir, rel = "") =>
+  fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).flatMap((e) => {
+    const r = rel ? `${rel}/${e.name}` : e.name;
+    return e.isDirectory() ? tree(dir, r) : [[r, fs.readFileSync(path.join(dir, r)).toString("base64")]];
+  });
+
+async function build() {
+  const { buildSite } = await import("../scripts/build-site.mjs");
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), "dv-site-"));
+  return { out, ...buildSite({ out }) };
+}
+
+test("build is deterministic", async () => {
+  const a = await build();
+  const b = await build();
+  try {
+    assert.equal(a.hash, b.hash);
+    assert.match(a.hash, /^[0-9a-f]{12}$/);
+    assert.deepEqual(tree(a.out), tree(b.out));
+    assert.ok(fs.existsSync(path.join(a.out, `app-${a.hash}`, "app", "vendor", "dcmnorm-wasm", "dcmnorm_wasm_bg.wasm")));
+  } finally {
+    fs.rmSync(a.out, { recursive: true, force: true });
+    fs.rmSync(b.out, { recursive: true, force: true });
+  }
+});
+
+test("precache lists every app file", async () => {
+  const { out, hash, files } = await build();
+  try {
+    const sw = fs.readFileSync(path.join(out, "sw.js"), "utf8");
+    assert.ok(sw.includes(`const BUILD = "${hash}";`));
+    const m = /const PRECACHE = (\[[\s\S]*?\]);/.exec(sw);
+    assert.deepEqual(JSON.parse(m[1].replace(/,\s*\]$/, "]")), ["index.html", "manifest.webmanifest", ...files]);
+    assert.ok(files.some((f) => f.startsWith(`app-${hash}/src/`)), "src/ files are precached too");
+    for (const f of files) assert.ok(fs.statSync(path.join(out, f)).isFile(), f);
+    assert.ok(fs.readFileSync(path.join(out, "index.html"), "utf8").includes('<meta name="dv-service-worker" content="sw.js"'));
+  } finally {
+    fs.rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test("no absolute URLs", async () => {
+  const { out, hash } = await build();
+  try {
+    const html = fs.readFileSync(path.join(out, "index.html"), "utf8").replace(/<!--[\s\S]*?-->/g, "");
+    const refs = [...html.matchAll(/\s(?:src|href)="([^"]+)"/g)].map((m) => m[1]).filter((r) => !r.includes("github.com/pohcee"));
+    assert.ok(refs.length > 10);
+    for (const r of refs) {
+      assert.ok(!r.startsWith("/") && !r.startsWith("http"), `absolute ref ${r}`);
+      if (r !== "./" && !r.startsWith("#") && r !== "manifest.webmanifest") assert.ok(r.startsWith(`app-${hash}/`), `${r} is under app-${hash}/`);
+    }
+    const manifest = JSON.parse(fs.readFileSync(path.join(out, "manifest.webmanifest"), "utf8"));
+    for (const i of manifest.icons) assert.ok(fs.statSync(path.join(out, i.src)).isFile(), i.src);
+  } finally {
+    fs.rmSync(out, { recursive: true, force: true });
+  }
+});
+
+// The page, the manifest and the sw.js template are not in the closure, but a change to any of them is a new build:
+// otherwise the old service worker keeps serving the old page (cache-first) and never updates.
+test("a change to only index.html, the manifest or the sw.js template changes the build", async () => {
+  const { buildSite } = await import("../scripts/build-site.mjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dv-root-"));
+  const outs = [];
+  const buildAt = () => {
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), "dv-site-"));
+    outs.push(out);
+    const r = buildSite({ root, out });
+    return { hash: r.hash, sw: fs.readFileSync(path.join(out, "sw.js"), "utf8") };
+  };
+  try {
+    for (const d of ["app", "src"]) fs.cpSync(path.join(__dirname, "..", d), path.join(root, d), { recursive: true });
+    const base = buildAt();
+    const seen = new Set([base.hash]);
+    for (const [file, edit] of [
+      ["app/index.html", (s) => s.replace("</body>", "<!-- changed -->\n</body>")],
+      ["app/manifest.webmanifest", (s) => s.replace('"name"', '"description": "changed", "name"')],
+      ["app/sw.js", (s) => s + "\n// changed\n"],
+    ]) {
+      const p = path.join(root, file);
+      fs.writeFileSync(p, edit(fs.readFileSync(p, "utf8")));
+      const next = buildAt();
+      assert.ok(!seen.has(next.hash), `${file} changed the build hash`);
+      assert.notEqual(next.sw, base.sw, `${file} changed sw.js`);
+      seen.add(next.hash);
+    }
+  } finally {
+    for (const d of [root, ...outs]) fs.rmSync(d, { recursive: true, force: true });
+  }
+});

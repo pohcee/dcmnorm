@@ -1042,6 +1042,15 @@ jobs:
             _site/index.html
           touch _site/.nojekyll
 
+      - name: Build the viewer into the GitHub Pages site (/viewer/)
+        shell: bash
+        working-directory: viewer
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run sync-wasm
+          node scripts/build-site.mjs --out ../_site/viewer
+
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:

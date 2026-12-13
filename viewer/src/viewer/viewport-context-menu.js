@@ -1,0 +1,964 @@
+/**
+ * ViewportContextMenu (docs/workstation-architecture.md "Pane maximize and context menu") - the right-click
+ * menu of a viewport pane: the tools, Measure and Transform submenus, Auto W/L, Reset view, key image, MPR, Maximize /
+ * Restore layout, Metadata and Save image.
+ *
+ * The menu does not own any tool logic. A tool item acts through the owner page's toolbar control (a click on the
+ * same element, like the S/W/Z/P/C hotkeys in ViewportGrid._wireKeyboardShortcuts), so the availability guard, the
+ * dispatch to the active pane and the toolbar repaint are the toolbar's. What an item shows comes from that control
+ * too: hidden or disabled there -> disabled here (a few that only exist in one mode are left out instead), `.active`
+ * there -> checked here. The right-clicked pane is made the active pane before the menu opens, so "the active pane"
+ * the toolbar acts on is the one under the cursor.
+ *
+ * buildItems(state) is pure (the item model from a plain state object; test/viewport-context-menu.test.js). open
+ * reads that state from the toolbar and renders the menu in the pane's own document (a secondary screen's window
+ * too): one menu at a time, closed by Escape, an outside press, a wheel/scroll, a resize, the window losing focus or
+ * the grid's panes changing (ViewportGrid._afterPanesChanged).
+ *
+ * The pane's HUD values open parts of it on their own (open({ only })): the registration line its Registration
+ * menu, the image line its navigation menu (scroll tool, first/last, cine, link group), the link chip the link menu,
+ * the W/L readout the W/L menu (W/L tool, Default/Auto and the presets the toolbar's Preset list has, invert, linked
+ * W/L for this pane) and the zoom readout the zoom menu (zoom/pan tools, fit, native multiples, true size, reset,
+ * linked zoom/pan for this pane), the fusion line and colour bar the layer's menu (colour map, opacity, W/L layer,
+ * reset window, hide/show, remove). Each is a pure builder too (windowLevelItems, zoomItems, navigationItems,
+ * linkItems) over the same state, and acts through the same controller methods and toolbar controls.
+ *
+ * Three surfaces (docs/workstation-architecture.md "Three surfaces"): every per-pane setting is reachable from
+ * the toolbar, this menu and the pane's HUD. The MPR / 3D settings are mprItems: the image line of an MPR or 3D pane
+ * opens them (open({ only: "mpr" }), with the rotate tool and the link group), this menu has them as its
+ * "MPR / 3D" submenu, the toolbar's MPR / 3D panel has the same controls; all three call the same ViewportController
+ * methods (setMprView, setMprSlabThickness, ..., ViewportController "MPR / 3D settings"). mprHudLine is that image
+ * line's text. Submenus nest (a submenu's row can open another). test/viewport-parity.test.js holds the matrix.
+ *
+ * UMD: `ViewportContextMenu` in the browser (load after viewport-grid.js), CommonJS under node.
+ */
+(function (root, factory) {
+  if (typeof module === "object" && module.exports) module.exports = factory(root);
+  else root.ViewportContextMenu = factory(root);
+})(typeof globalThis !== "undefined" ? globalThis : this, function (root) {
+  "use strict";
+
+  // Toolbar controls the menu reads (and, for click actions, acts through), by state key. `presence` is the element
+  // whose visibility decides whether the item exists at all / is usable (a button's group when the group is what the
+  // toolbar hides).
+  const CONTROLS = Object.freeze({
+    scroll: { selector: "#btn-tool-scroll" },
+    rotate: { selector: "#btn-tool-mpr-rotate" },
+    window: { selector: "#btn-tool-window" },
+    zoom: { selector: "#btn-tool-zoom" },
+    pan: { selector: "#btn-tool-pan" },
+    crosshair: { selector: "#btn-tool-crosshair", presence: "#btn-tool-crosshair-group" },
+    measure: { selector: "#btn-tool-measure", presence: "#btn-tool-measure-group" },
+    transform: { selector: "#btn-transform-select" },
+    mpr: { selector: "#btn-tool-mpr", presence: "#btn-mpr-select" },
+    metadata: { selector: "#btn-show-metadata" },
+    saveImage: { selector: "#btn-save-image" },
+    saveImageDicom: { selector: "#btn-save-image-dicom" },
+  });
+
+  const TOOL_ITEMS = Object.freeze([
+    { id: "scroll", label: "Scroll", key: "S", icon: "resize-vertical" },
+    { id: "rotate", label: "Rotate", key: "", icon: "refresh", omitWhenHidden: true },
+    { id: "window", label: "Window/Level", key: "W", icon: "adjust" },
+    { id: "zoom", label: "Zoom", key: "Z", icon: "zoom-in" },
+    { id: "pan", label: "Pan", key: "P", icon: "move" },
+    { id: "crosshair", label: "Crosshair", key: "C", icon: "screenshot", omitWhenHidden: true },
+  ]);
+
+  const TRANSFORM_ITEMS = Object.freeze([
+    { id: "rotate-cw", label: "Rotate 90° clockwise", selector: "#btn-transform-rotate-cw" },
+    { id: "rotate-ccw", label: "Rotate 90° counterclockwise", selector: "#btn-transform-rotate-ccw" },
+    { id: "rotate-180", label: "Rotate 180°", selector: "#btn-transform-rotate-180" },
+    { separator: true },
+    { id: "flip-h", label: "Flip horizontal", selector: "#btn-transform-flip-h" },
+    { id: "flip-v", label: "Flip vertical", selector: "#btn-transform-flip-v" },
+    { separator: true },
+    { id: "reset-transform", label: "Reset transform", selector: "#btn-transform-reset" },
+  ]);
+
+  const usable = (control) => !!(control && control.shown && !control.disabled);
+
+  // Joins non-empty groups with separators.
+  function joinGroups(groups) {
+    const out = [];
+    groups.filter((g) => g.length).forEach((g, i) => {
+      if (i > 0) out.push({ type: "separator" });
+      out.push(...g);
+    });
+    return out;
+  }
+
+  /**
+   * state: {
+   *   controls: { [CONTROLS key]: { shown, disabled, active } },
+   *   measureTools: [{ name, label, key }], measureMode: tool name or null, measureAvailable,
+   *   imageActive, mprActive, vrAvailable, vrActive (3D), keyImage: null (key images off) | { shown, marked }, paneCount, maximized,
+   *   registration: null | { items: [{ id, label, disabled, checkable?, checked? } | { separator: true }] },
+   *   fusion: null | { items: [same shape] } (fusion.js PaneFusion.menuState)
+   *   fusionLayer: null | { items: [same shape, `items` = a submenu] } (PaneFusion.layerMenuState: the fusion line's menu)
+   * }
+   * -> [{ type: "item", id, label, key, icon, checkable, checked, disabled, action } | { type: "separator" }
+   *     | { type: "submenu", id, label, icon, disabled, items }]
+   * action: { click: selector } | { measure: tool } | { run: "autoWindowLevel" | "resetView" | "keyImage" | "maximize" | "toggleVolumeRendering" }
+   */
+  function buildItems(state) {
+    const s = state || {};
+    const controls = s.controls || {};
+    const control = (id) => controls[id] || { shown: false, disabled: true, active: false };
+
+    const tools = [];
+    TOOL_ITEMS.forEach((t) => {
+      const c = control(t.id);
+      if (t.omitWhenHidden && !c.shown) return;
+      tools.push({
+        type: "item", id: t.id, label: t.label, key: t.key, icon: t.icon, checkable: true, checked: !!c.active,
+        disabled: !usable(c), action: { click: CONTROLS[t.id].selector },
+      });
+    });
+    if (control("measure").shown) {
+      const measureDisabled = !usable(control("measure")) || s.measureAvailable === false;
+      tools.push({
+        type: "submenu", id: "measure", label: "Measure", icon: null, disabled: measureDisabled,
+        items: (s.measureTools || []).map((t) => ({
+          type: "item", id: `measure-${t.name}`, label: t.label, key: t.key, checkable: true,
+          checked: s.measureMode === t.name, disabled: measureDisabled, action: { measure: t.name },
+        })),
+      });
+    }
+
+    const transformDisabled = !usable(control("transform"));
+    const view = [
+      {
+        type: "submenu", id: "transform", label: "Transform", icon: "repeat", disabled: transformDisabled,
+        items: transformItems(transformDisabled),
+      },
+      { type: "item", id: "auto-wl", label: "Auto window/level", key: "A", icon: "flash", checkable: false, checked: false, disabled: !s.imageActive, action: { run: "autoWindowLevel" } },
+      { type: "item", id: "reset-view", label: "Reset view", key: "", icon: "fullscreen", checkable: false, checked: false, disabled: !(s.imageActive || s.mprActive), action: { run: "resetView" } },
+    ];
+    // The HUD values' own menus as submenus here too: W/L presets + invert, zoom, image navigation.
+    // Their tool items are the tools above, linked W/L / zoom are in Link group, Auto is the item above.
+    const wl = windowLevelItems(s, { tool: false, linked: false }).filter((x) => x.id !== "wl-auto");
+    if (s.windowLevel && s.windowLevel.hasWindow) view.push({ type: "submenu", id: "window-level", label: "Window/level", icon: "adjust", disabled: !s.imageActive, items: trimSeparators(wl) });
+    if (s.imageActive && !s.vrActive && s.zoom) {
+      view.push({ type: "submenu", id: "zoom-options", label: "Zoom", icon: "zoom-in", disabled: false, items: trimSeparators(zoomItems(s, { tools: false, reset: false, linked: false, transform: false })) });
+    }
+    const nav = imageNavigationItems(s);
+    if (nav.length) view.push({ type: "submenu", id: "navigation", label: "Image", icon: "film", disabled: false, items: nav });
+
+    const extra = [];
+    if (s.keyImage) {
+      extra.push({
+        type: "item", id: "key-image", label: s.keyImage.marked ? "Unmark key image" : "Mark key image", key: "K", icon: "star",
+        checkable: false, checked: false, disabled: !s.keyImage.shown, action: { run: "keyImage" },
+      });
+    }
+    if (s.registration && s.registration.items && s.registration.items.length) {
+      extra.push({ type: "submenu", id: "registration", label: "Registration", icon: "link", disabled: false, items: registrationItems(s.registration) });
+    }
+    if (s.fusion && s.fusion.items && s.fusion.items.length) {
+      extra.push({ type: "submenu", id: "fusion", label: "Fusion & colour", icon: "tint", disabled: false, items: fusionItems(s.fusion) });
+    }
+    const link = linkItems(s, { aspects: true });
+    if (link.length) extra.push({ type: "submenu", id: "link", label: "Link group", icon: "link", disabled: false, items: link });
+    // MPR / 3D: the views (3D included, V), and on an MPR or 3D pane its settings - the same items as its HUD
+    // image line and the toolbar's MPR / 3D panel.
+    if (control("mpr").shown) {
+      const m = mprState(s);
+      const items = mprItems(s, { hud: false });
+      extra.push({ type: "submenu", id: "mpr", label: m.active ? (m.vr ? "3D" : "MPR") : "MPR / 3D", icon: "globe", disabled: !items.length || (!m.active && !usable(control("mpr"))), items });
+    }
+
+    const layout = [];
+    if ((s.paneCount || 0) > 1) {
+      layout.push({
+        type: "item", id: "maximize", label: s.maximized ? "Restore layout" : "Maximize pane", key: "Double-click",
+        icon: s.maximized ? "resize-small" : "resize-full", checkable: false, checked: false, disabled: false, action: { run: "maximize" },
+      });
+    }
+
+    // Listed only when the session's sink can store a Secondary Capture (state.canSaveDicom); disabled while the button is hidden.
+    const info = [
+      { type: "item", id: "metadata", label: "Metadata", key: "", icon: "info-sign", checkable: false, checked: false, disabled: !usable(control("metadata")), action: { click: CONTROLS.metadata.selector } },
+      { type: "item", id: "save-image", label: "Save image", key: "", icon: "download-alt", checkable: false, checked: false, disabled: !usable(control("saveImage")), action: { click: CONTROLS.saveImage.selector } },
+    ];
+    if (s.canSaveDicom) {
+      info.push({ type: "item", id: "save-image-dicom", label: "Save as DICOM", key: "", icon: "floppy-disk", checkable: false, checked: false, disabled: !usable(control("saveImageDicom")), action: { click: CONTROLS.saveImageDicom.selector } });
+    }
+
+    return joinGroups([tools, view, extra, layout, info]);
+  }
+
+  // The pane's Registration menu (PaneRegistration.menuState): action { registration: id }.
+  function registrationItems(registration) {
+    return registration.items.map((r) => (r.separator ? { type: "separator" } : {
+      type: "item", id: `registration-${r.id}`, label: r.label, key: "", icon: null, checkable: !!r.checkable, checked: !!r.checked,
+      disabled: !!r.disabled, action: { registration: r.id },
+    }));
+  }
+
+  // The pane's Fusion & colour menu (PaneFusion.menuState) and the fusion line's own menu (
+  // PaneFusion.layerMenuState): action { fusion: id }; an entry with `items` is a submenu.
+  function fusionItems(fusion) {
+    return fusion.items.map((r) => (r.separator ? { type: "separator" } : r.items ? {
+      type: "submenu", id: `fusion-${r.id}`, label: r.label, icon: null, disabled: !!r.disabled, items: fusionItems({ items: r.items }),
+    } : {
+      type: "item", id: `fusion-${r.id}`, label: r.label, key: r.key || "", icon: null, checkable: !!r.checkable, checked: !!r.checked,
+      disabled: !!r.disabled, action: { fusion: r.id },
+    }));
+  }
+
+  // ---- HUD value menus ----
+
+  const item = (id, label, { key = "", icon = null, checkable = false, checked = false, disabled = false, action }) => ({
+    type: "item", id, label, key, icon, checkable, checked: checkable && !!checked, disabled: !!disabled, action,
+  });
+
+  // A toolbar tool as a menu item, exactly as buildItems makes it (null when the tool is left out in this mode).
+  function toolItem(s, id) {
+    const t = TOOL_ITEMS.find((x) => x.id === id);
+    const c = (s.controls || {})[id] || { shown: false, disabled: true, active: false };
+    if (!t || (t.omitWhenHidden && !c.shown)) return null;
+    return item(id, `${t.label} tool`, { key: t.key, icon: t.icon, checkable: true, checked: c.active, disabled: !usable(c), action: { click: CONTROLS[id].selector } });
+  }
+
+  // "This pane follows linked W/L / zoom": only meaningful with Link on, the aspect on for every pane, and the pane in
+  // a link group.
+  function paneAspectItem(s, name, id, label) {
+    const link = s.link;
+    if (!link || (link.paneCount || 0) < 2) return [];
+    const aspect = (link.aspects || {})[name] || { all: false, pane: false };
+    const usableHere = link.enabled && aspect.all && link.group != null;
+    const why = !link.enabled ? " (Link is off)" : !aspect.all ? " (off for all panes)" : link.group == null ? " (pane not linked)" : "";
+    return [item(id, `${label}${why}`, { icon: "link", checkable: true, checked: usableHere && aspect.pane, disabled: !usableHere, action: { paneAspect: name } })];
+  }
+
+  // The pane's link group: A/B/C/not linked, then every pane together or one group per plane. Nothing for a
+  // single pane. Choosing a group turns Link on. aspects (the link chip and the pane menu): this pane's linked
+  // W/L and zoom/pan too.
+  function linkItems(state, { aspects = false } = {}) {
+    const link = state && state.link;
+    if (!link || (link.paneCount || 0) < 2) return [];
+    const groups = (link.groups || []).map((g) => item(`link-group-${g}`, `Link group ${g}`, {
+      checkable: true, checked: link.enabled && link.group === g, action: { linkGroup: g },
+    }));
+    groups.push(item("link-group-none", "Not linked", { checkable: true, checked: link.enabled && link.group == null, action: { linkGroup: null } }));
+    return joinGroups([groups, [
+      item("link-all", "Link all panes", { icon: "link", action: { linkPanes: "all" } }),
+      item("link-by-plane", "Link by plane", { icon: "th-large", action: { linkPanes: "plane" } }),
+    ], aspects ? [
+      ...paneAspectItem(state, "linkWindowLevel", "wl-linked", "Linked W/L for this pane"),
+      ...paneAspectItem(state, "linkZoomPan", "zoom-linked", "Linked zoom/pan for this pane"),
+    ] : []]);
+  }
+
+  // A list without leading, trailing or doubled separators (a builder's group filtered away).
+  function trimSeparators(items) {
+    const out = [];
+    items.forEach((x) => {
+      if (x.type === "separator" && (!out.length || out[out.length - 1].type === "separator")) return;
+      out.push(x);
+    });
+    while (out.length && out[out.length - 1].type === "separator") out.pop();
+    return out;
+  }
+
+  // The W/L readout: the tool, the toolbar Preset list's entries (Default = reset, Auto, the image's presets with
+  // their 1-9 keys, the modality's standard ones), invert, linked W/L for this pane.
+  // tool / linked false: without the W/L tool item / the linked-W/L item (the pane menu has those elsewhere).
+  function windowLevelItems(state, { tool = true, linked = true } = {}) {
+    const s = state || {};
+    const wl = s.windowLevel || {};
+    // A colour image has no window (no readout, so no menu either); a pane without an image neither.
+    const can = !!s.imageActive && !!wl.hasWindow;
+    const presets = [
+      item("wl-default", "Reset to default", { key: "0", checkable: true, checked: wl.activeIndex === -1, disabled: !can, action: { wlPreset: -1 } }),
+      item("wl-auto", "Auto", { key: "A", checkable: true, checked: wl.activeIndex === -3, disabled: !can, action: { wlPreset: -3 } }),
+    ];
+    const own = [];
+    const standard = [];
+    (wl.presets || []).forEach((p) => {
+      (p.standard ? standard : own).push(item(`wl-preset-${p.index}`, p.label, {
+        key: p.index <= 8 ? String(p.index + 1) : "", checkable: true, checked: wl.activeIndex === p.index, disabled: !can, action: { wlPreset: p.index },
+      }));
+    });
+    return joinGroups([
+      tool ? [toolItem(s, "window")].filter(Boolean) : [],
+      presets, own, standard,
+      [item("wl-invert", "Invert", { icon: "adjust", checkable: true, checked: wl.invert, disabled: !s.imageActive || s.mprActive, action: { run: "invert" } })],
+      linked ? paneAspectItem(s, "linkWindowLevel", "wl-linked", "Linked W/L for this pane") : [],
+    ]);
+  }
+
+  // The Transform submenu's items (rotate / flip / reset, through the toolbar's Transform list).
+  function transformItems(disabled) {
+    return TRANSFORM_ITEMS.map((t) => (t.separator ? { type: "separator" } : {
+      type: "item", id: t.id, label: t.label, key: "", icon: null, checkable: false, checked: false, disabled: !!disabled,
+      action: { click: t.selector },
+    }));
+  }
+
+  // The zoom readout: zoom and pan tools, fit, the native-resolution multiples and true size of the toolbar's zoom
+  // panel, reset view, the Transform submenu, linked zoom/pan for this pane. 3D has only its own zoom: tool,
+  // reset. The pane menu leaves out the parts it has elsewhere (tools, reset, transform, linked).
+  function zoomItems(state, { tools = true, reset = true, linked = true, transform = true } = {}) {
+    const s = state || {};
+    const z = s.zoom || {};
+    const flat = !!s.imageActive && !s.vrActive;
+    const native = flat && !!z.native;
+    const multiple = (id, m, label) => item(id, label, { checkable: true, checked: z.nativeMultiple === m, disabled: !native, action: { nativeZoom: m } });
+    const transformControl = (s.controls || {}).transform;
+    return joinGroups([
+      tools ? [toolItem(s, "zoom"), toolItem(s, "pan")].filter(Boolean) : [],
+      [
+        item("zoom-fit", "Fit to pane", { checkable: true, checked: z.fit, disabled: !flat, action: { run: "fit" } }),
+        multiple("zoom-native-050", 0.5, "50% of native"),
+        multiple("zoom-native-100", 1, "1:1 native pixels"),
+        multiple("zoom-native-200", 2, "200% of native"),
+        item("zoom-true-size", "True size", { icon: "resize-horizontal", disabled: !flat || !z.trueSize, action: { run: "trueSize" } }),
+      ],
+      [
+        ...(reset ? [item("zoom-reset", s.vrActive ? "Reset camera" : "Reset view", { icon: "refresh", disabled: !(s.imageActive || s.mprActive), action: { run: "resetView" } })] : []),
+        ...(transform && transformControl && transformControl.shown && !s.mprActive
+          ? [{ type: "submenu", id: "zoom-transform", label: "Transform", icon: "repeat", disabled: !usable(transformControl), items: transformItems(!usable(transformControl)) }]
+          : []),
+      ],
+      linked ? paneAspectItem(s, "linkZoomPan", "zoom-linked", "Linked zoom/pan for this pane") : [],
+    ]);
+  }
+
+  // First / last image and cine of a stack (the image line's moves; the pane menu's Image submenu). Nothing on an
+  // MPR / 3D pane (its plane has a depth, not an image index) or a single image.
+  function imageNavigationItems(state, { always = false } = {}) {
+    const s = state || {};
+    const n = s.navigation || {};
+    const stack = !!n.stack && !s.mprActive;
+    if (!stack && !always) return [];
+    const moves = [
+      item("nav-first", "First image", { key: "Home", icon: "step-backward", disabled: !stack || n.atFirst, action: { imageEdge: "first" } }),
+      item("nav-last", "Last image", { key: "End", icon: "step-forward", disabled: !stack || n.atLast, action: { imageEdge: "last" } }),
+    ];
+    if (n.multiframe && !s.mprActive) {
+      moves.push(item("nav-cine", n.playing ? "Stop cine" : "Play cine", { icon: n.playing ? "stop" : "play", action: { run: "cine" } }));
+    }
+    return moves;
+  }
+
+  // The image line of a stack ("Series 3 · Image 20/117"): scroll tool, first/last image, cine for a multi-frame image,
+  // MPR / 3D (open the series in a view), the pane's link group. An MPR / 3D pane's image line opens mprItems.
+  function navigationItems(state) {
+    const s = state || {};
+    if (s.mprActive) return mprItems(s, { hud: true });
+    const tools = [toolItem(s, "scroll")].filter(Boolean);
+    const views = mprViewItems(mprState(s));
+    return joinGroups([
+      tools,
+      imageNavigationItems(s, { always: true }),
+      views.length ? [{ type: "submenu", id: "nav-mpr", label: "MPR / 3D", icon: "globe", disabled: false, items: views }] : [],
+      linkItems(s),
+    ]);
+  }
+
+  // ---- MPR / 3D ----
+
+  const MPR_VIEW_LABELS = Object.freeze({ axial: "Axial", coronal: "Coronal", sagittal: "Sagittal", oblique: "Oblique", "3d": "3D" });
+  // Slab thickness presets (mm; the toolbar's slider goes 0..50 in 1 mm steps).
+  const MPR_SLAB_PRESETS = Object.freeze([0, 2, 5, 10, 20, 40]);
+  const MPR_PROJECTIONS = Object.freeze([
+    Object.freeze({ id: "mip", label: "Maximum intensity (MIP)", short: "MIP" }),
+    Object.freeze({ id: "minip", label: "Minimum intensity (MinIP)", short: "MinIP" }),
+    Object.freeze({ id: "average", label: "Average (AvgIP)", short: "AvgIP" }),
+  ]);
+  // The 3D camera's standard views (volume-view.js VR_CAMERA_SIDES; the toolbar's A/P/L/R/S/I buttons).
+  const VR_SIDES = Object.freeze([
+    Object.freeze({ id: "anterior", label: "Anterior (front)", short: "A" }),
+    Object.freeze({ id: "posterior", label: "Posterior (back)", short: "P" }),
+    Object.freeze({ id: "left", label: "Patient left", short: "L" }),
+    Object.freeze({ id: "right", label: "Patient right", short: "R" }),
+    Object.freeze({ id: "superior", label: "Superior (head)", short: "S" }),
+    Object.freeze({ id: "inferior", label: "Inferior (feet)", short: "I" }),
+  ]);
+
+  // The MPR / 3D part of a state: state.mpr (readMpr), else what the older state keys say (mprActive, vrActive, ...).
+  function mprState(s) {
+    if (s && s.mpr) return s.mpr;
+    const c = ((s && s.controls) || {}).mpr;
+    return { available: usable(c), vrAvailable: !!(s && s.vrAvailable), active: !!(s && s.mprActive), vr: !!(s && s.vrActive) };
+  }
+
+  // The views: Axial / Coronal / Sagittal (a plane, or into MPR from the stack), 3D (V), back to the stack.
+  function mprViewItems(m) {
+    if (!m || (!m.available && !m.active)) return [];
+    const views = ["axial", "coronal", "sagittal"].map((v) => item(`mpr-view-${v}`, MPR_VIEW_LABELS[v], {
+      checkable: true, checked: m.active && !m.vr && m.view === v, action: { mprView: v },
+    }));
+    if (m.vrAvailable || m.vr) views.push(item("mpr-view-3d", "3D", { key: "V", checkable: true, checked: m.active && m.vr, action: { mprView: "3d" } }));
+    if (m.active) views.push(item("mpr-exit", "Back to the stack", { icon: "th-list", action: { run: "exitMpr" } }));
+    return views;
+  }
+
+  // An MPR plane: slab thickness and projection, reset plane.
+  function mprPlaneItems(m) {
+    const busy = !!m.building;
+    const slab = Math.round(Number(m.slabMm) || 0);
+    const projection = MPR_PROJECTIONS.find((p) => p.id === m.projection) || MPR_PROJECTIONS[0];
+    return [
+      {
+        type: "submenu", id: "mpr-slab", label: `Slab: ${slab > 0 ? `${slab} mm` : "thin"}`, icon: "align-justify", disabled: busy,
+        items: MPR_SLAB_PRESETS.map((mm) => item(`mpr-slab-${mm}`, mm ? `${mm} mm` : "Thin plane (0 mm)", {
+          checkable: true, checked: slab === mm, disabled: busy, action: { mprSlab: mm },
+        })),
+      },
+      {
+        type: "submenu", id: "mpr-projection", label: slab > 0 ? `Projection: ${projection.short}` : "Projection (needs a slab)", icon: "filter",
+        disabled: busy || slab <= 0,
+        items: MPR_PROJECTIONS.map((p) => item(`mpr-projection-${p.id}`, p.label, {
+          checkable: true, checked: p.id === projection.id, disabled: busy || slab <= 0, action: { mprProjection: p.id },
+        })),
+      },
+      item("mpr-reset-plane", "Reset plane", { icon: "refresh", disabled: busy, action: { run: "mprResetPlane" } }),
+    ];
+  }
+
+  // A 3D pane: preset (transfer functions, then the projections), shading, view from, crop, clip, reset camera.
+  function mprVolumeItems(m) {
+    const busy = !!m.building;
+    const presets = m.presets || [];
+    const preset = presets.find((p) => p.id === m.presetId);
+    const presetItem = (p) => item(`vr-preset-${p.id}`, p.label, { checkable: true, checked: p.id === m.presetId, disabled: busy, action: { vrPreset: p.id } });
+    const composite = presets.filter((p) => p.mode === "composite").map(presetItem);
+    const projections = presets.filter((p) => p.mode !== "composite").map(presetItem);
+    const side = VR_SIDES.find((x) => x.id === m.side);
+    const clip = m.clip || {};
+    return [
+      { type: "submenu", id: "vr-preset", label: `Preset: ${preset ? preset.label : "none"}`, icon: "tint", disabled: busy || !presets.length, items: joinGroups([composite, projections]) },
+      item("vr-shading", "Shading", { icon: "certificate", checkable: true, checked: !!m.composite && !!m.shading, disabled: busy || !m.composite, action: { run: "vrShading" } }),
+      {
+        type: "submenu", id: "vr-camera", label: `View from: ${side ? side.short : "rotated"}`, icon: "eye-open", disabled: busy,
+        items: VR_SIDES.map((x) => item(`vr-camera-${x.id}`, x.label, { checkable: true, checked: x.id === m.side, disabled: busy, action: { vrCamera: x.id } })),
+      },
+      { type: "separator" },
+      item("vr-crop-edit", "Crop box…", { icon: "scissors", disabled: busy, action: { run: "openMprPanel" } }),
+      item("vr-crop-reset", "Reset crop", { disabled: busy || !m.cropped, action: { run: "vrCropReset" } }),
+      item("vr-clip", clip.follow && !clip.source ? "Clip at the MPR plane (no MPR pane)" : "Clip at the MPR plane", {
+        checkable: true, checked: !!clip.follow, disabled: busy, action: { run: "vrClip" },
+      }),
+      item("vr-clip-flip", "Flip clip side", { checkable: true, checked: !!clip.follow && !!clip.flip, disabled: busy || !clip.follow, action: { run: "vrClipFlip" } }),
+      { type: "separator" },
+      item("vr-reset-camera", "Reset camera", { icon: "refresh", disabled: busy, action: { run: "resetView" } }),
+    ];
+  }
+
+  // The MPR / 3D menu. hud (the image line of an MPR / 3D pane): with the rotate tool and the link group, as
+  // that line's menu had them; the pane menu has those elsewhere.
+  function mprItems(state, { hud = false } = {}) {
+    const s = state || {};
+    const m = mprState(s);
+    const views = mprViewItems(m);
+    if (!m.active) return views;
+    // MPR's own tool is Rotate (its wheel moves the plane); the toolbar's Scroll is disabled on an MPR / 3D pane.
+    const tools = hud ? [toolItem(s, "rotate")].filter(Boolean) : [];
+    const settings = m.vr ? mprVolumeItems(m) : mprPlaneItems(m);
+    return joinGroups([views, tools, trimSeparators(settings), hud ? linkItems(s) : []]);
+  }
+
+  const MPR_DEPTH = (d) => `${d.offsetMm >= 0 ? "+" : ""}${d.offsetMm.toFixed(1)}mm · ${Math.round(d.percent)}%`;
+
+  // The image line of an MPR / 3D pane (readMpr's state): "Axial · Slab 5 mm MIP · +12.0mm · 45%" or
+  // "3D · CT Bone · Shaded · Crop · Clip". What sets the view comes first, so a narrow pane's ellipsis cuts the depth.
+  // -> { text, title } (null when the pane is not in MPR).
+  function mprHudLine(m) {
+    if (!m || !m.active) return null;
+    const view = MPR_VIEW_LABELS[m.view] || "";
+    const parts = [view];
+    if (m.vr) {
+      if (m.presetLabel) parts.push(m.presetLabel);
+      if (m.composite && m.shading) parts.push("Shaded");
+      if (m.cropped) parts.push("Crop");
+      if (m.clip && m.clip.follow) parts.push("Clip");
+    } else {
+      const slab = Math.round(Number(m.slabMm) || 0);
+      if (slab > 0) {
+        const projection = MPR_PROJECTIONS.find((p) => p.id === m.projection) || MPR_PROJECTIONS[0];
+        parts.push(`Slab ${slab} mm ${projection.short}`);
+      }
+      if (m.depth) parts.push(MPR_DEPTH(m.depth));
+    }
+    const text = parts.filter(Boolean).join(" · ");
+    const what = m.vr
+      ? "3D: view, preset, shading, view from, crop, clip, reset camera"
+      : "MPR: view, slab thickness and projection, reset plane";
+    return { text, title: `${text}\n${what} (click)` };
+  }
+
+  const ONLY = Object.freeze({
+    registration: (state) => (state.registration ? registrationItems(state.registration) : []),
+    windowLevel: windowLevelItems,
+    zoom: zoomItems,
+    navigation: navigationItems,
+    mpr: (state) => mprItems(state, { hud: true }),
+    link: (state) => linkItems(state, { aspects: true }),
+    fusion: (state) => (state.fusionLayer ? fusionItems(state.fusionLayer) : []),
+  });
+
+  // ---- DOM ----------------------------------------------------------------------------------------------------------
+
+  // The toolbar shows/hides controls with jQuery (inline display) and toolbar-overflow.js may tuck one into More tools
+  // (data-tb-over, not inline), so `:visible` says nothing about availability: hidden = an inline display:none on the
+  // element or an ancestor up to the toolbar row.
+  function isHiddenInline(el) {
+    for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
+      if (node.style && node.style.display === "none") return true;
+      if (node.id === "patient-info-bar") break;
+    }
+    return false;
+  }
+
+  function readControl(doc, spec) {
+    const el = doc.querySelector(spec.selector);
+    const presence = spec.presence ? doc.querySelector(spec.presence) : el;
+    if (!el || !presence) return { shown: false, disabled: true, active: false };
+    const li = el.parentElement && el.parentElement.tagName === "LI" ? el.parentElement : null;
+    return {
+      shown: !isHiddenInline(el) && !isHiddenInline(presence),
+      disabled: !!el.disabled || el.classList.contains("disabled") || !!(li && li.classList.contains("disabled")),
+      active: el.classList.contains("active"),
+    };
+  }
+
+  // What the HUD value menus need from the pane itself; every read guarded, a fake pane in a test has little.
+  const call = (obj, name, ...args) => (obj && typeof obj[name] === "function" ? obj[name](...args) : undefined);
+
+  function readWindowLevel(controller) {
+    const presets = Array.isArray(controller.windowLevelPresets) ? controller.windowLevelPresets : [];
+    return {
+      presets: presets.map((p, index) => ({ index, label: p.label, standard: !!p.standard })),
+      activeIndex: controller.windowLevelPresetActiveIndex,
+      invert: !!(controller.viewerImageState && controller.viewerImageState.invert),
+      hasWindow: controller.currentWindowCenter != null && controller.currentWindowWidth != null,
+    };
+  }
+
+  function readZoom(controller) {
+    const info = call(controller, "getNativeZoomInfo");
+    const state = controller.viewerImageState || {};
+    const near = (m) => !!info && Math.abs(state.zoom - m / info.fitScale) < 0.005;
+    const nativeMultiple = [0.5, 1, 2].find(near);
+    return {
+      native: !!info,
+      nativeMultiple: nativeMultiple == null ? null : nativeMultiple,
+      fit: state.zoom === 1 && !state.panX && !state.panY,
+      trueSize: !!call(controller, "canShowTrueSize"),
+    };
+  }
+
+  function readNavigation(controller) {
+    if (!call(controller, "isImageSelectionActive")) return { stack: false };
+    const images = typeof root.getSeriesImageInstances === "function" ? root.getSeriesImageInstances(controller.selectedSeries) : [];
+    const frames = Number(call(controller, "getSelectedImageFrameCount")) || 1;
+    const lastImage = images.length - 1;
+    const lastFrame = typeof root.getFrameCountForInstance === "function" && images[lastImage] ? root.getFrameCountForInstance(images[lastImage]) - 1 : 0;
+    return {
+      stack: images.length > 1 || frames > 1,
+      atFirst: controller.selectedSeriesImageIndex === 0 && !(controller.selectedFrameIndex > 0),
+      atLast: controller.selectedSeriesImageIndex === lastImage && (controller.selectedFrameIndex || 0) >= lastFrame,
+      multiframe: frames > 1,
+      playing: !!controller.playbackTimer,
+    };
+  }
+
+  // The pane's MPR / 3D state: what mprItems and mprHudLine show.
+  function readMpr(controller) {
+    const m = controller && controller.mprController;
+    const out = {
+      available: !!call(controller, "isMprAvailable"),
+      vrAvailable: !!call(controller, "isVolumeRenderingAvailable"),
+      active: !!(m && m.active),
+    };
+    if (!out.active) return out;
+    out.vr = !!call(m, "isVolumeRendering");
+    out.view = out.vr ? "3d" : m.currentView;
+    out.building = !!m.buildingVolume;
+    if (!out.vr) {
+      out.slabMm = Number(m.slabThicknessMm) || 0;
+      out.projection = m.slabProjection || "mip";
+      const depth = call(m, "getDepthPosition");
+      if (depth) out.depth = { offsetMm: depth.offsetMm, percent: depth.percent };
+      return out;
+    }
+    out.presets = (call(m, "getVolumePresets") || []).map((p) => ({ id: p.id, label: p.label, mode: p.mode }));
+    out.presetId = m.vrPreset ? m.vrPreset.id : null;
+    out.presetLabel = m.vrPreset ? m.vrPreset.label : null;
+    out.composite = !!(m.vrPreset && m.vrPreset.mode === "composite");
+    out.shading = !!m.vrShading;
+    out.side = typeof root.vrStandardViewOf === "function" ? root.vrStandardViewOf(m.rowDir, m.colDir) : null;
+    out.cropped = typeof root.vrIsFullCrop === "function" ? !root.vrIsFullCrop(m.vrCrop) : false;
+    const follow = !!(m.vrClip && m.vrClip.follow);
+    out.clip = { follow, flip: !!(m.vrClip && m.vrClip.flip), source: follow && !!call(m, "getVolumeClipSource") };
+    return out;
+  }
+
+  function readState({ grid, controller, ownerDoc }) {
+    const doc = ownerDoc || root.document;
+    const controls = {};
+    Object.keys(CONTROLS).forEach((id) => { controls[id] = readControl(doc, CONTROLS[id]); });
+    const M = root.DVMeasurements;
+    const mode = typeof controller.viewerToolMode === "string" && controller.viewerToolMode.startsWith("measure-") ? controller.viewerToolMode.slice(8) : null;
+    let keyImage = null;
+    if (typeof root.KeyImages !== "undefined" && root.KeyImages.isActive()) {
+      // The pane's HUD star (key-images.js refreshStars) already says whether this image can be marked and is.
+      const star = controller.$root && controller.$root.find(".hud-key")[0];
+      keyImage = { shown: !!star && star.style.display !== "none", marked: !!star && star.classList.contains("is-key") };
+    }
+    const surface = grid.surfaces && grid.surfaces.get(controller.surfaceId);
+    const registration = grid.paneLink && grid.paneLink.registration ? grid.paneLink.registration.menuState(controller) : null;
+    const fusion = typeof root.PaneFusion !== "undefined" && controller.selectedSeries ? root.PaneFusion.menuState(grid, controller) : null;
+    const fusionLayer = typeof root.PaneFusion !== "undefined" && typeof root.PaneFusion.layerMenuState === "function" ? root.PaneFusion.layerMenuState(controller) : null;
+    const link = grid.paneLink && typeof grid.paneLink.linkState === "function" ? grid.paneLink.linkState(controller) : null;
+    return {
+      registration,
+      fusion,
+      fusionLayer,
+      link,
+      mpr: readMpr(controller),
+      windowLevel: readWindowLevel(controller),
+      zoom: readZoom(controller),
+      navigation: readNavigation(controller),
+      controls,
+      measureTools: M ? M.TOOL_NAMES.map((name) => ({ name, label: M.TOOLS[name].label, key: M.TOOLS[name].key })) : [],
+      measureMode: mode,
+      measureAvailable: typeof controller.isMeasureToolAvailable === "function" ? controller.isMeasureToolAvailable() : false,
+      imageActive: typeof controller.isImageSelectionActive === "function" && controller.isImageSelectionActive(),
+      mprActive: !!(controller.mprController && controller.mprController.active),
+      vrAvailable: typeof controller.isVolumeRenderingAvailable === "function" && controller.isVolumeRenderingAvailable(),
+      vrActive: !!(controller.mprController && typeof controller.mprController.isVolumeRendering === "function" && controller.mprController.isVolumeRendering()),
+      keyImage,
+      canSaveDicom: typeof root.DVStudySave !== "undefined" && root.DVStudySave.isActive() && root.DVStudySave.can("sc"),
+      paneCount: surface ? surface.controllers.length : 1,
+      maximized: !!(surface && surface.maximized === controller),
+    };
+  }
+
+  function perform(action, { grid, controller }) {
+    // The menu closed first; if the panes changed meanwhile, the right-clicked pane is no longer the one to act on.
+    if (!controller || controller.destroyed || grid.activeController !== controller) return;
+    if (action.click) {
+      // The toolbar lives on the owner page, also for a menu opened on another screen.
+      root.$(action.click).trigger("click");
+    } else if (action.measure) {
+      // Like the measure panel's tool list: choose, never toggle off.
+      if (controller.viewerToolMode !== `measure-${action.measure}`) controller.toggleMeasureTool(action.measure);
+    } else if (action.run === "toggleVolumeRendering") {
+      if (typeof controller.toggleVolumeRendering === "function") controller.toggleVolumeRendering().catch(() => {});
+    } else if (action.run === "autoWindowLevel") {
+      if (controller.isImageSelectionActive()) controller.selectWindowLevelPreset(VC_WINDOW_LEVEL_AUTO_INDEX); // eslint-disable-line no-undef
+    } else if (action.run === "resetView") {
+      controller.resetView();
+    } else if (action.run === "keyImage") {
+      if (typeof root.KeyImages !== "undefined") root.KeyImages.toggleActive();
+    } else if (action.run === "maximize") {
+      grid.toggleMaximize(controller);
+    } else if (action.fusion) {
+      if (typeof root.PaneFusion !== "undefined") {
+        Promise.resolve(root.PaneFusion.perform(action.fusion, grid, controller)).catch((error) => console.error(error));
+      }
+    } else if (action.wlPreset != null) {
+      controller.selectWindowLevelPreset(action.wlPreset);
+    } else if (action.run === "invert") {
+      // Through the toolbar's Invert checkbox, so it and the pane stay in step.
+      const box = root.$ ? root.$("#viewer-invert-toggle") : null;
+      if (box && box.length) box.prop("checked", !(controller.viewerImageState && controller.viewerImageState.invert)).trigger("change");
+      else controller.toggleViewerImageInvert();
+    } else if (action.run === "fit") {
+      controller.fitToPane();
+    } else if (action.nativeZoom) {
+      controller.setZoomToNativeMultiple(action.nativeZoom);
+    } else if (action.run === "trueSize") {
+      controller.setTrueSize();
+    } else if (action.imageEdge) {
+      controller.goToImageEdge(action.imageEdge);
+    } else if (action.run === "cine") {
+      controller.toggleMultiframePlayback();
+    } else if (Object.prototype.hasOwnProperty.call(action, "linkGroup")) {
+      grid.setPaneLinkGroup(controller, action.linkGroup);
+    } else if (action.linkPanes) {
+      grid.linkPanesBy(action.linkPanes);
+    } else if (action.paneAspect) {
+      const link = grid.paneLink;
+      if (link) link.setPaneAspect(controller, action.paneAspect, !link.paneAspect(controller, action.paneAspect));
+    } else if (action.mprView) {
+      Promise.resolve(controller.setMprView(action.mprView)).catch((error) => console.error(error));
+    } else if (action.run === "exitMpr") {
+      controller.exitMpr();
+    } else if (action.mprSlab != null) {
+      controller.setMprSlabThickness(action.mprSlab);
+    } else if (action.mprProjection) {
+      controller.setMprSlabProjection(action.mprProjection);
+    } else if (action.run === "mprResetPlane") {
+      controller.resetMprPlane();
+    } else if (action.vrPreset) {
+      controller.setVolumePreset(action.vrPreset);
+    } else if (action.run === "vrShading") {
+      controller.setVolumeShading(!controller.mprController.vrShading);
+    } else if (action.vrCamera) {
+      controller.setVolumeCameraSide(action.vrCamera);
+    } else if (action.run === "vrCropReset") {
+      controller.resetVolumeCrop();
+    } else if (action.run === "openMprPanel") {
+      controller.openMprPanel();
+    } else if (action.run === "vrClip") {
+      controller.setVolumeClip({ follow: !controller.mprController.vrClip.follow });
+    } else if (action.run === "vrClipFlip") {
+      controller.setVolumeClip({ flip: !controller.mprController.vrClip.flip });
+    } else if (action.registration) {
+      if (grid.paneLink && grid.paneLink.registration) {
+        Promise.resolve(grid.paneLink.registration.perform(action.registration, controller)).catch((error) => console.error(error));
+      }
+    }
+  }
+
+  // subs: the open submenus, outermost first ({ menu, parent row }); a submenu's row can open the next level.
+  let current = null; // { doc, win, menu, subs, ctx, cleanup, opener }
+
+  function isOpen() {
+    return !!current;
+  }
+
+  function close() {
+    if (!current) return;
+    const c = current;
+    current = null;
+    c.cleanup.forEach((fn) => { try { fn(); } catch (_) { /* a closed window */ } });
+    if (c.menu && c.menu.parentNode) c.menu.parentNode.removeChild(c.menu);
+    c.subs.forEach((sub) => { if (sub.menu.parentNode) sub.menu.parentNode.removeChild(sub.menu); });
+  }
+
+  function enabledItems(menu) {
+    return Array.from(menu.querySelectorAll(":scope > .vp-ctx-item:not([aria-disabled='true'])"));
+  }
+
+  function el(doc, tag, className, text) {
+    const node = doc.createElement(tag);
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+
+  function renderMenu(doc, items, { submenu = false } = {}) {
+    const menu = el(doc, "div", submenu ? "vp-ctx-menu vp-ctx-submenu" : "vp-ctx-menu");
+    menu.setAttribute("role", "menu");
+    items.forEach((item) => {
+      if (item.type === "separator") {
+        const sep = el(doc, "div", "vp-ctx-sep");
+        sep.setAttribute("role", "separator");
+        menu.appendChild(sep);
+        return;
+      }
+      const row = el(doc, "div", "vp-ctx-item");
+      row.tabIndex = -1;
+      row.setAttribute("role", item.checkable ? "menuitemcheckbox" : "menuitem");
+      if (item.checkable) row.setAttribute("aria-checked", String(!!item.checked));
+      if (item.disabled) row.setAttribute("aria-disabled", "true");
+      const mark = el(doc, "span", "vp-ctx-mark");
+      if (item.checked) mark.appendChild(el(doc, "span", "glyphicon glyphicon-ok"));
+      else if (item.icon) mark.appendChild(el(doc, "span", `glyphicon glyphicon-${item.icon}`));
+      mark.setAttribute("aria-hidden", "true");
+      row.appendChild(mark);
+      row.appendChild(el(doc, "span", "vp-ctx-label", item.label));
+      if (item.type === "submenu") {
+        row.setAttribute("aria-haspopup", "menu");
+        row.setAttribute("aria-expanded", "false");
+        const caret = el(doc, "span", "vp-ctx-key glyphicon glyphicon-triangle-right");
+        caret.setAttribute("aria-hidden", "true");
+        row.appendChild(caret);
+      } else if (item.key) {
+        row.appendChild(el(doc, "span", "vp-ctx-key", item.key));
+      }
+      row._vpItem = item;
+      menu.appendChild(row);
+    });
+    return menu;
+  }
+
+  // Fixed at (x, y), moved back inside the window when it would run off an edge.
+  function place(menu, win, x, y) {
+    const rect = menu.getBoundingClientRect();
+    const maxX = Math.max(0, win.innerWidth - rect.width - 4);
+    const maxY = Math.max(0, win.innerHeight - rect.height - 4);
+    menu.style.left = `${Math.max(0, Math.min(x, maxX))}px`;
+    menu.style.top = `${Math.max(0, Math.min(y, maxY))}px`;
+  }
+
+  // How deep `menu` is: 0 the menu itself, n the n-th open submenu, -1 not open.
+  function menuLevel(menu) {
+    if (!current) return -1;
+    if (menu === current.menu) return 0;
+    const at = current.subs.findIndex((sub) => sub.menu === menu);
+    return at < 0 ? -1 : at + 1;
+  }
+
+  // Closes the submenus deeper than `level` (0 = every submenu); focusParent: the row that opened the outermost one
+  // closed gets the focus back.
+  function closeSubmenusBelow(level, { focusParent = false } = {}) {
+    if (!current) return;
+    let parent = null;
+    while (current.subs.length > level) {
+      const sub = current.subs.pop();
+      if (sub.menu.parentNode) sub.menu.parentNode.removeChild(sub.menu);
+      sub.parent.setAttribute("aria-expanded", "false");
+      sub.parent.classList.remove("vp-ctx-open");
+      parent = sub.parent;
+    }
+    if (focusParent && parent) parent.focus();
+  }
+
+  function openSubmenu(row, { focusFirst = false } = {}) {
+    if (!current) return;
+    const item = row._vpItem;
+    if (!item || item.type !== "submenu" || item.disabled) return;
+    const level = menuLevel(row.parentNode);
+    if (level < 0) return;
+    const open = current.subs[level];
+    if (open && open.parent === row) {
+      if (focusFirst) { const first = enabledItems(open.menu)[0]; if (first) first.focus(); }
+      return;
+    }
+    closeSubmenusBelow(level);
+    const sub = renderMenu(current.doc, item.items, { submenu: true });
+    wireMenu(sub);
+    current.doc.body.appendChild(sub);
+    current.subs.push({ menu: sub, parent: row });
+    row.setAttribute("aria-expanded", "true");
+    row.classList.add("vp-ctx-open");
+    // To the right of the parent row, or to its left when there is no room on the right.
+    const r = row.getBoundingClientRect();
+    const w = sub.getBoundingClientRect().width;
+    const x = r.right + w + 4 > current.win.innerWidth ? r.left - w : r.right;
+    place(sub, current.win, x, r.top - 3);
+    if (focusFirst) { const first = enabledItems(sub)[0]; if (first) first.focus(); }
+  }
+
+  function activate(row) {
+    if (!current || !row || !row._vpItem) return;
+    const item = row._vpItem;
+    if (item.disabled) return;
+    if (item.type === "submenu") return openSubmenu(row, { focusFirst: true });
+    const ctx = current.ctx;
+    close();
+    perform(item.action, ctx);
+  }
+
+  function moveFocus(menu, delta) {
+    const list = enabledItems(menu);
+    if (!list.length) return;
+    const at = list.indexOf(menu.ownerDocument.activeElement);
+    const next = at < 0 ? (delta > 0 ? 0 : list.length - 1) : (at + delta + list.length) % list.length;
+    list[next].focus();
+  }
+
+  function wireMenu(menu) {
+    const isSub = menu.classList.contains("vp-ctx-submenu");
+    menu.addEventListener("mousedown", (event) => {
+      // Keeps focus in the menu and stops the press reaching the pane (a tool drag) or the outside-press close.
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    menu.addEventListener("contextmenu", (event) => event.preventDefault());
+    menu.addEventListener("click", (event) => {
+      const row = event.target.closest(".vp-ctx-item");
+      if (row) activate(row);
+    });
+    menu.addEventListener("mouseover", (event) => {
+      const row = event.target.closest(".vp-ctx-item");
+      if (!row || !current) return;
+      if (row.getAttribute("aria-disabled") !== "true") row.focus();
+      // A submenu row opens its submenu; any other row closes what this menu's rows opened.
+      if (row._vpItem && row._vpItem.type === "submenu") openSubmenu(row);
+      else closeSubmenusBelow(Math.max(0, menuLevel(menu)));
+    });
+    menu.addEventListener("keydown", (event) => {
+      // Handled here and stopped: the viewer's document-level shortcuts (arrows step images, Esc cancels a drawing)
+      // must not also act while the menu has the keyboard.
+      const row = event.target.closest(".vp-ctx-item");
+      let handled = true;
+      if (event.key === "ArrowDown") moveFocus(menu, 1);
+      else if (event.key === "ArrowUp") moveFocus(menu, -1);
+      else if (event.key === "Home" || event.key === "End") {
+        const list = enabledItems(menu);
+        if (list.length) list[event.key === "Home" ? 0 : list.length - 1].focus();
+      }
+      else if (event.key === "ArrowRight") { if (row && row._vpItem && row._vpItem.type === "submenu") openSubmenu(row, { focusFirst: true }); }
+      else if (event.key === "ArrowLeft") { if (isSub) closeSubmenusBelow(menuLevel(menu) - 1, { focusParent: true }); }
+      else if (event.key === "Escape") {
+        if (isSub) closeSubmenusBelow(menuLevel(menu) - 1, { focusParent: true });
+        else {
+          // A menu opened from a HUD value gives the keyboard back to it.
+          const opener = current && current.opener;
+          close();
+          if (opener && opener.isConnected && typeof opener.focus === "function") opener.focus();
+        }
+      }
+      else if (event.key === "Enter" || event.key === " ") { if (row) activate(row); }
+      else if (event.key === "Tab") close();
+      else handled = false;
+      if (handled) {
+        event.preventDefault();
+        event.stopPropagation();
+      } else {
+        // Any other key (a tool hotkey) goes on to the viewer; the menu would be stale after it.
+        close();
+      }
+    });
+  }
+
+  /**
+   * Opens the menu for `controller` (already the grid's active pane) at the cursor, in the pane's own document.
+   * Returns false when there is nothing to show.
+   */
+  // only: "registration" opens just the pane's Registration menu (a click on its HUD line); "windowLevel",
+  // "zoom", "navigation" and "link" the menu of that HUD value. opener: the HUD button (Escape focuses it
+  // again); anchor "above": the menu's bottom edge at clientY (a value at the pane's bottom edge); alignRight: its right
+  // edge at anchorRight.
+  function open({ grid, controller, clientX, clientY, only, opener = null, anchor = "below", alignRight = false, anchorRight = null }) {
+    close();
+    if (!grid || !controller) return false;
+    const doc = controller.doc || root.document;
+    const win = controller.win || doc.defaultView || root;
+    // The thumbnails' key-image menu (key-images.js) is the other custom menu: only one shows.
+    if (root.$) root.$(".kis-menu").remove();
+    const state = readState({ grid, controller, ownerDoc: root.document });
+    const items = only ? (ONLY[only] ? ONLY[only](state) : []) : buildItems(state);
+    if (!items.length) return false;
+
+    const menu = renderMenu(doc, items);
+    current = { doc, win, menu, subs: [], ctx: { grid, controller }, cleanup: [], opener };
+    wireMenu(menu);
+    doc.body.appendChild(menu);
+    const size = menu.getBoundingClientRect();
+    const x = alignRight && Number.isFinite(anchorRight) ? anchorRight - size.width : clientX;
+    const y = anchor === "above" ? clientY - size.height : clientY;
+    place(menu, win, x, y);
+
+    const listen = (target, type, fn, opts) => {
+      target.addEventListener(type, fn, opts);
+      current.cleanup.push(() => target.removeEventListener(type, fn, opts));
+    };
+    const inside = (target) => !!(target && target.closest && target.closest(".vp-ctx-menu"));
+    listen(doc, "mousedown", (event) => { if (!inside(event.target)) close(); }, true);
+    listen(doc, "wheel", (event) => { if (!inside(event.target)) close(); }, { capture: true, passive: true });
+    listen(doc, "scroll", (event) => { if (!inside(event.target)) close(); }, true);
+    listen(win, "resize", () => close());
+    listen(win, "blur", () => close());
+
+    const first = enabledItems(menu)[0];
+    if (first) first.focus();
+    return true;
+  }
+
+  return {
+    CONTROLS, buildItems, registrationItems, windowLevelItems, zoomItems, navigationItems, linkItems, fusionItems, readState, perform, isHiddenInline,
+    mprItems, mprHudLine, readMpr, imageNavigationItems, MPR_SLAB_PRESETS,
+    open, close, isOpen,
+    // What open({ only }) shows for a HUD value, from a state (tests).
+    onlyItems: (only, state) => (ONLY[only] ? ONLY[only](state || {}) : []),
+  };
+});

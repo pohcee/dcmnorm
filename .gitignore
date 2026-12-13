@@ -39,6 +39,7 @@ __pycache__/
 /bindings/java/target/
 /bindings/python/LICENSE
 /bindings/wasm/pkg/
+/bindings/wasm/pkg-simd/
 /bindings/wasm/node_modules/
 /bindings/wasm/package-lock.json
 /bindings/wasm/LICENSE

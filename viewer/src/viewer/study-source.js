@@ -1,0 +1,113 @@
+/**
+ * StudySource (the viewer spec, docs/superpowers/specs/2026-12-11-browser-viewer-design.md section 5.1) - the one
+ * object the viewer reads a study through. Every caller in the browser viewer (StudyStore, ViewportGrid and its
+ * ViewportControllers, MprController, PaneFusion, the histogram panel, PaneRegistration, SurfaceManager) holds a source,
+ * never a transport. viewer-main.js's
+ * startViewer(source) takes it once and injects it into each constructor as `source`; modules reach it as `this.source` /
+ * `controller.source` / `grid.source`.
+ *
+ * Kinds: a source is made by a factory registered for its kind. "wasm" is built in (DVStudySource.wasm,
+ * src/core/decode/wasm-source.js: local files). A host registers its own, e.g. a remote source from its own repo, and
+ * opens it with DcmnormViewer.start({ source: { kind, options } }) (src/start.js):
+ *   DVStudySource.register(kind, factory)   factory(opts) -> a StudySource; a later register of the same kind replaces it
+ *   DVStudySource.create(kind, opts)        -> factory(opts); throws for a kind nobody registered
+ *   DVStudySource.kinds                   -> the registered kinds
+ *
+ * Interface (what callers use; every source implements it):
+ *   wsRequest(action, payload, opts) -> Promise (`.requestId` on it is kept)
+ *   on(event, fn)                    "status" | "ready" | "ping" | "session-ended"
+ *   onRequestComplete(fn)            every finished request: { action, payload, ms, bytes, ok, response, errorCode }
+ *   cancel(requestIds)               ids from a wsRequest promise's requestId
+ *   hasPendingInteractive          a pane's own render still waiting
+ *   isInteractiveRequest(action, payload), and the same as a static on the class (StudyStore reads
+ *                                    source.constructor.isInteractiveRequest)
+ *   connect(opts), teardownForUnload, watchActivity(win), unwatchActivity(win), getAveragePingLatencyMs
+ *   wsReady, requestCount, lastRequestId, stackSlabBytes, stackSlabMinBytes, bytesReceived, pingLatencySamplesMs
+ *                                    (read-only, live)
+ *   kind                             "wasm" (local files; capabilities metadata, render, imageTexture, imageStackTexture,
+ *                                    mprVolumeTexture, pdf, histogram, textureFirst; also ready, selectPatient, studies,
+ *                                    priors, close), or a registered kind such as "remote"
+ *   addObjects(objects)              optional, gated on can("addObjects") (the WasmSource has it): StoredObjects (src/core/
+ *                                    objects) just saved join the open study -> Promise<{added, skipped, failed}>: added [sop]; skipped [{sopInstanceUid,
+ *                                    reason: "present" | "other_study" | "duplicate"}] (a SOP already there, or an object of another patient or
+ *                                    study); failed [{sopInstanceUid, reason}] (could not be indexed: broken or not DICOM). The caller then asks the
+ *                                    StudyStore to reloadStudyMetadata(studyUid).
+ *   capabilities / can(capability)   the frozen list of what the source can do; can of an unknown one is false
+ *
+ * Capabilities (DV_SOURCE_CAPABILITIES): metadata, render, imageTexture, imageStackTexture, mprVolumeTexture,
+ * mprReformat, pdf, histogram, movie, register, warm, and `server` (an API-backed feature of a host). A remote source has
+ * the remote ones; the viewer keeps their capability-gated paths (lossy render first, studies.mprReformat, Save Movie),
+ * so a host's remote source plugs straight in. `warm`: no viewer consumer — a host that sets it brings its own warmer. Callers check a capability at a feature's entry point (hide the UI
+ * or skip the call), never scattered through its code.
+ * DV_LOCAL_ONLY_CAPABILITIES are what a remote source never has: `textureFirst` (the WasmSource: the files are
+ * here, so a pane draws the stored image from its texture first and only - no lossy render, no lossy prefetch;
+ * study-store.js studySourceDrawsStoredImage, which is false for a source without can).
+ *
+ * Plain global (classic script) like the other viewer modules; module.exports under node for tests.
+ */
+
+const DV_SOURCE_CAPABILITIES = Object.freeze([
+  "metadata",
+  "render",
+  "imageTexture",
+  "imageStackTexture",
+  "mprVolumeTexture",
+  "mprReformat",
+  "pdf",
+  "histogram",
+  "movie",
+  "register",
+  "warm",
+  "server",
+]);
+
+// Never a remote source's (see above): a remote source keeps the lossy-first strategy.
+const DV_LOCAL_ONLY_CAPABILITIES = Object.freeze(["textureFirst"]);
+
+// Whether `source` can do `capability`. Anything without can() (a test's fake socket) can do everything, as before.
+function dvSourceCan(source, capability) {
+  return !source || typeof source.can !== "function" || source.can(capability);
+}
+
+// DVStudySource.wasm(opts): a WasmSource over local files, from src/core/decode/wasm-source.js. That file is an ES
+// module (its decode workers are module workers), loaded as a module script before this is called; it registers
+// globalThis.DVWasmStudySource. opts: {provider: a StudyFileProvider (src/core/providers/)} or {files: File[] |
+// FileSystemDirectoryHandle | one .zip/.tgz File}, workers?, ....
+function createWasmStudySource(opts) {
+  const impl = typeof globalThis !== "undefined" ? globalThis.DVWasmStudySource : undefined;
+  if (!impl || typeof impl.createWasmSource !== "function") {
+    throw new Error("DVStudySource.wasm needs src/core/decode/wasm-source.js (a module script) loaded first");
+  }
+  return impl.createWasmSource(opts);
+}
+
+// kind -> factory(opts). "wasm" is built in; a host registers its own (e.g. "remote").
+const dvSourceFactories = new Map([["wasm", createWasmStudySource]]);
+
+function registerStudySource(kind, factory) {
+  if (typeof kind !== "string" || !kind.trim()) throw new Error("DVStudySource.register needs a kind (a non-empty string)");
+  if (typeof factory !== "function") throw new Error(`DVStudySource.register("${kind}") needs a factory function`);
+  dvSourceFactories.set(kind, factory);
+}
+
+function createStudySource(kind, opts) {
+  const factory = dvSourceFactories.get(kind);
+  if (!factory) throw new Error(`no StudySource registered for "${kind}"`);
+  return factory(opts);
+}
+
+const DVStudySource = Object.freeze({
+  CAPABILITIES: DV_SOURCE_CAPABILITIES,
+  LOCAL_ONLY_CAPABILITIES: DV_LOCAL_ONLY_CAPABILITIES,
+  register: registerStudySource,
+  create: createStudySource,
+  kinds: () => [...dvSourceFactories.keys()],
+  wasm: (opts) => createStudySource("wasm", opts),
+  can: dvSourceCan,
+});
+
+if (typeof window !== "undefined") window.DVStudySource = DVStudySource;
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = { DVStudySource, DV_SOURCE_CAPABILITIES, DV_LOCAL_ONLY_CAPABILITIES, dvSourceCan };
+}

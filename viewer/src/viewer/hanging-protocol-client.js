@@ -1,0 +1,123 @@
+/**
+ * Hanging protocols: the viewer's copy of the user's own protocols. Design: docs/hanging-protocols.md, section 4.
+ *
+ * A protocol holds rules only (no PHI), so the list is kept in this browser's localStorage (key LOCAL_CACHE_KEY, personal
+ * protocols; ids "local-..."). No request at all: Organisation protocols and an API client are not part of this
+ * viewer. The built-ins come from hanging-protocol.js. Blocked or full storage keeps the list for this page only.
+ *
+ * Global `DVHangingProtocols` (classic script); module.exports for node tests.
+ *   createStore({ storage? }) -> { load, refresh, list, save, update, remove, reorder, on }
+ *   load / refresh resolve the list and never reject.
+ *   reorder(scope, ids): the whole group's ids in their new order; resolves the new list.
+ *   save/update/remove reject with an Error { status, code, message, errors?, protocol? }. errorMessage(err) -> display text.
+ */
+(function (root, factory) {
+  if (typeof module === "object" && module.exports) module.exports = factory();
+  else root.DVHangingProtocols = factory();
+})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+  "use strict";
+
+  const CACHE_PREFIX = "dv-hanging-protocols:";
+
+  // What a stored list may hold: anything else (an older format, a damaged entry) is dropped, not shown.
+  function cleanList(value) {
+    if (!Array.isArray(value)) return null;
+    return value.filter((p) => p && typeof p === "object" && p.id && typeof p.layout === "string" && Array.isArray(p.panes) && p.panes.length > 0);
+  }
+
+  function errorMessage(error) {
+    const e = error || {};
+    if (e.code === "name_taken" || e.code === "too_many_protocols") return e.message;
+    if (e.code === "invalid_protocol") return (e.errors || []).join("; ") || "The protocol is not valid.";
+    if (e.code === "stale" && e.protocols) return "The protocols changed in another window. The list was reloaded; try again.";
+    if (e.code === "stale") return "This protocol changed in another window. Check it and try again.";
+    if (e.status === 0) return "Could not reach the server. Try again.";
+    if (e.status === 403) return "You do not have permission to do that.";
+    if (e.status === 404) return "This server cannot store that protocol.";
+    return "That did not work. Try again.";
+  }
+
+  const LOCAL_CACHE_KEY = `${CACHE_PREFIX}local`;
+
+  // The store: what a protocol server would do for a personal protocol (id, scope, version, order), in this browser.
+  function createLocalStore(opts) {
+    const storage = () => (opts.storage !== undefined ? opts.storage : (typeof localStorage !== "undefined" ? localStorage : null)); // eslint-disable-line no-undef
+    const listeners = [];
+    let current = null;
+    const read = () => {
+      try {
+        const stored = storage();
+        const text = stored ? stored.getItem(LOCAL_CACHE_KEY) : null;
+        return (text && cleanList(JSON.parse(text))) || [];
+      } catch (error) {
+        return [];
+      }
+    };
+    const list = () => {
+      if (!current) current = read();
+      return current.slice();
+    };
+    const set = (next) => {
+      current = next;
+      try {
+        const stored = storage();
+        if (stored) stored.setItem(LOCAL_CACHE_KEY, JSON.stringify(next));
+      } catch (error) {
+        /* blocked or full: kept for this page only */
+      }
+      listeners.forEach((listener) => {
+        try {
+          listener(next.slice());
+        } catch (error) {
+          console.warn("[hanging] protocol list listener failed", error);
+        }
+      });
+      return next.slice();
+    };
+    const fail = (status, code, message) => Object.assign(new Error(message), { status, code, errors: null, protocol: null, protocols: null });
+    const newId = () => `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const KEYS = ["name", "enabled", "auto", "match", "layout", "link", "panes", "screens", "fold"];
+    const content = (input) => KEYS.reduce((out, k) => (input[k] !== undefined ? { ...out, [k]: input[k] } : out), {});
+    return {
+      load: () => Promise.resolve(list()),
+      refresh: () => Promise.resolve(list()),
+      list,
+      save(protocol) {
+        const all = list();
+        const body = content(protocol || {});
+        if (!body.name || typeof body.layout !== "string" || !Array.isArray(body.panes) || !body.panes.length) return Promise.reject(fail(400, "invalid_protocol", "The protocol is not valid."));
+        if (all.some((p) => p.name === body.name)) return Promise.reject(fail(409, "name_taken", `A protocol named "${body.name}" already exists`));
+        const saved = { id: newId(), scope: "personal", enabled: true, auto: true, match: {}, link: false, ...body, version: 1, order: null };
+        set([saved, ...all]);
+        return Promise.resolve(saved);
+      },
+      update(id, changes) {
+        const all = list();
+        const at = all.findIndex((p) => p.id === id);
+        if (at < 0) return Promise.reject(fail(404, null, "Not found"));
+        if (changes && Number.isInteger(changes.version) && changes.version !== all[at].version) return Promise.reject(fail(409, "stale", "stale"));
+        const next = all.slice();
+        next[at] = { ...all[at], ...content(changes || {}), version: all[at].version + 1 };
+        set(next);
+        return Promise.resolve(next[at]);
+      },
+      remove(id) {
+        set(list().filter((p) => p.id !== id));
+        return Promise.resolve();
+      },
+      reorder(scope, ids) {
+        const all = list();
+        const rank = new Map((ids || []).map((id, i) => [id, i]));
+        const mine = all.filter((p) => p.scope === scope).sort((a, b) => (rank.has(a.id) ? rank.get(a.id) : 1e9) - (rank.has(b.id) ? rank.get(b.id) : 1e9));
+        return Promise.resolve(set([...mine, ...all.filter((p) => p.scope !== scope)]));
+      },
+      on: (listener) => listeners.push(listener),
+    };
+  }
+
+  function createStore(options) {
+    return createLocalStore(options || {});
+  }
+
+  return { createStore, cleanList, errorMessage, CACHE_PREFIX, LOCAL_CACHE_KEY };
+});

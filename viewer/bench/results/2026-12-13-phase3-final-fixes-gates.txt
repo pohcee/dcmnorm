@@ -1,0 +1,9 @@
+G1  PASS    tomo_htj2k.dcm decode_framedecoder.mean = 70.7 ms  gate <= 120 ms  section 3: 333 ms  2026-12-11: 333 ms
+G2  FAIL    tomo_jls.dcm decode_framedecoder.mean = 125 ms  gate <= 120 ms  section 3: 358 ms  2026-12-11: 358 ms
+G3  MISSING 3DHISTECH-2 indexFrames_4m_cold.ms = ? ms  gate <= 1,000 ms  section 3: 750 ms
+G4  MISSING 3DHISTECH-2 pipe_frs_imagedecoder_cold first / all = ? / ? ms  gate <= 25 / <= 75 ms  section 3: 17 / ~60 ms
+G5  MISSING 3DHISTECH-1 pipe_frs_imagedecoder_cold all = ? ms  gate <= 180 ms  section 3: ~145 ms
+G6  PASS    tomo_htj2k.dcm source_cold first / all = 117 / 1009 ms  gate <= decode_framedecoder.mean + 50 / <= 2,000 ms (here 121 / 2000 ms)  section 3: 0.6 s / 5.5 s  2026-12-11: 627 / 5594 ms
+G7  PASS    tomo_raw.dcm source_cold first / all = 43.7 / 520 ms  gate <= 100 / <= 600 ms  section 3: 65 / 300 ms  2026-12-11: 64.8 / 334 ms
+G8  MISSING CMU-1-JP2K-RCT-v2 decode_framedecoder.mean = ? ms  gate <= 9 ms  section 3: 9 ms
+R1  REC     tomo_j2k.dcm decode_framedecoder.mean, source_cold first / all = 576 / 635 / 5162 ms  gate recorded, no gate  section 3: 1,107 ms / 15 s  2026-12-11: 1107 / 1825 / 15626 ms

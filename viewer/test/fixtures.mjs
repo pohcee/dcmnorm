@@ -1,0 +1,657 @@
+// Synthetic DICOM for the local viewer's tests: no real person, written with dcmnorm-wasm's datasetWrite.
+//
+//   makeLocalFixtures(wasm) -> [{path, bytes, kind, sop?, study?, series?, patient?}]
+//     patient SYN-A "SYNTHETIC^ALPHA"
+//       study A1 (2026-11-01): series 1: 3 CT, signed, rescale -1024, WindowCenter/Width 40/400 (32x32)
+//                              series 2: one multi-frame MR, 3 frames (unsigned, 24x20)
+//                              series 3: one RGB US (explicit VR LE, 16x16)
+//                              series 4: one MPEG-2 video instance (encapsulated, never decoded)
+//                              series 5: one encapsulated PDF
+//       study A2 (2025-11-01): series 1: 2 CT
+//     patient SYN-B "SYNTHETIC^BRAVO"
+//       study B1 (2026-10-01): series 1: 2 CT, plus a third CT cut short in its Pixel Data (truncated)
+//     DICOMDIR listing only study A1's series 1 and 2 (half the DICOM files) and a file that isn't there;
+//     AUTORUN.INF, VIEWER.EXE, README.TXT next to it.
+
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+export const STUDY_A1 = "1.2.826.0.1.3680043.10.1512.1";
+export const STUDY_A2 = "1.2.826.0.1.3680043.10.1512.2";
+export const STUDY_B1 = "1.2.826.0.1.3680043.10.1512.3";
+export const MPEG2 = "1.2.840.10008.1.2.4.100";
+export const PDF = new TextEncoder().encode("%PDF-1.4\n% synthetic\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n");
+
+const el = (tag, vr, value) => ({ tag, vr, value });
+const doc = (dataset, transferSyntaxUid = "1.2.840.10008.1.2.1") => ({ transferSyntaxUid, pixelDataElementOffset: null, fileMeta: [], dataset: dataset.sort((a, b) => a.tag - b.tag) });
+
+const ALPHA = { patientId: "SYN-A", patientName: "SYNTHETIC^ALPHA" };
+const BRAVO = { patientId: "SYN-B", patientName: "SYNTHETIC^BRAVO" };
+
+function common({ study, series, sop, sopClass, modality, number, seriesNumber, patientId, patientName, date, description }) {
+  return [
+    el(0x00080016, "UI", sopClass),
+    el(0x00080018, "UI", sop),
+    el(0x00080020, "DA", date),
+    el(0x00080030, "TM", "101500"),
+    el(0x00080050, "SH", "ACC-LOCAL"),
+    el(0x00080060, "CS", modality),
+    el(0x00081030, "LO", description),
+    el(0x0008103e, "LO", `Series ${seriesNumber}`),
+    el(0x00100010, "PN", patientName),
+    el(0x00100020, "LO", patientId),
+    el(0x00100030, "DA", "19700101"),
+    el(0x00100040, "CS", "O"),
+    el(0x0020000d, "UI", study),
+    el(0x0020000e, "UI", series),
+    el(0x00200011, "IS", String(seriesNumber)),
+    el(0x00200013, "IS", String(number)),
+  ];
+}
+
+function ctPixels(rows, cols, seed) {
+  const px = new Int16Array(rows * cols);
+  for (let i = 0; i < px.length; i += 1) px[i] = ((i * 37 + seed * 101) % 2400) - 200;
+  return new Uint8Array(px.buffer);
+}
+
+function ct(opts) {
+  const rows = opts.size || 32;
+  const cols = opts.size || 32;
+  return doc([
+    ...common({ sopClass: "1.2.840.10008.5.1.4.1.1.2", modality: "CT", description: "CT CHEST SYNTHETIC", ...opts }),
+    el(0x00180050, "DS", "2.5"),
+    el(0x00200032, "DS", ["-40", "-40", String(opts.number * 2.5)]),
+    el(0x00200037, "DS", ["1", "0", "0", "0", "1", "0"]),
+    el(0x00280002, "US", 1),
+    el(0x00280004, "CS", "MONOCHROME2"),
+    el(0x00280010, "US", rows),
+    el(0x00280011, "US", cols),
+    el(0x00280030, "DS", ["2.5", "2.5"]),
+    el(0x00280100, "US", 16),
+    el(0x00280101, "US", 16),
+    el(0x00280102, "US", 15),
+    el(0x00280103, "US", 1),
+    el(0x00281050, "DS", "40"),
+    el(0x00281051, "DS", "400"),
+    el(0x00281052, "DS", "-1024"),
+    el(0x00281053, "DS", "1"),
+    el(0x7fe00010, "OW", (opts.pixels || ctPixels)(rows, cols, opts.seed || opts.number)),
+  ]);
+}
+
+function mrMultiframe(opts) {
+  const rows = 20;
+  const cols = 24;
+  const frames = 3;
+  const px = new Uint16Array(rows * cols * frames);
+  for (let i = 0; i < px.length; i += 1) px[i] = (i * 13) % 3000;
+  return doc([
+    ...common({ sopClass: "1.2.840.10008.5.1.4.1.1.4", modality: "MR", description: "CT CHEST SYNTHETIC", ...opts }),
+    el(0x00280002, "US", 1),
+    el(0x00280004, "CS", "MONOCHROME2"),
+    el(0x00280008, "IS", String(frames)),
+    el(0x00280010, "US", rows),
+    el(0x00280011, "US", cols),
+    el(0x00280100, "US", 16),
+    el(0x00280101, "US", 12),
+    el(0x00280102, "US", 11),
+    el(0x00280103, "US", 0),
+    el(0x7fe00010, "OW", new Uint8Array(px.buffer)),
+  ]);
+}
+
+function usRgb(opts) {
+  const px = new Uint8Array(16 * 16 * 3).map((_, i) => (i * 7) % 251);
+  return doc([
+    ...common({ sopClass: "1.2.840.10008.5.1.4.1.1.6.1", modality: "US", description: "CT CHEST SYNTHETIC", ...opts }),
+    el(0x00280002, "US", 3),
+    el(0x00280004, "CS", "RGB"),
+    el(0x00280006, "US", 0),
+    el(0x00280010, "US", 16),
+    el(0x00280011, "US", 16),
+    el(0x00280100, "US", 8),
+    el(0x00280101, "US", 8),
+    el(0x00280102, "US", 7),
+    el(0x00280103, "US", 0),
+    el(0x7fe00010, "OB", px),
+  ]);
+}
+
+function video(opts) {
+  return doc(
+    [
+      ...common({ sopClass: "1.2.840.10008.5.1.4.1.1.77.1.4.1", modality: "XC", description: "CT CHEST SYNTHETIC", ...opts }),
+      el(0x00280002, "US", 3),
+      el(0x00280004, "CS", "YBR_PARTIAL_420"),
+      el(0x00280006, "US", 0),
+      el(0x00280008, "IS", "2"),
+      el(0x00280010, "US", 16),
+      el(0x00280011, "US", 16),
+      el(0x00280100, "US", 8),
+      el(0x00280101, "US", 8),
+      el(0x00280102, "US", 7),
+      el(0x00280103, "US", 0),
+      el(0x7fe00010, "OB", { offsetTable: [], fragments: [new Uint8Array([0, 0, 1, 0xb3, 1, 2, 3, 4])] }),
+    ],
+    MPEG2
+  );
+}
+
+function pdf(opts) {
+  return doc([
+    ...common({ sopClass: "1.2.840.10008.5.1.4.1.1.104.1", modality: "DOC", description: "CT CHEST SYNTHETIC", ...opts }),
+    el(0x00280301, "CS", "NO"),
+    el(0x00420010, "ST", "Synthetic report"),
+    el(0x00420011, "OB", opts.pdfBytes || PDF),
+    el(0x00420012, "LO", "application/pdf"),
+  ]);
+}
+
+export function makeLocalFixtures(wasm) {
+  const out = [];
+  const add = (path, document, meta) => out.push({ path, bytes: wasm.datasetWrite(document, {}), kind: "dicom", ...meta });
+  const a1 = (n) => `${STUDY_A1}.${n}`;
+  const A1 = { ...ALPHA, study: STUDY_A1, date: "20261101", description: "CT CHEST SYNTHETIC" };
+  for (let i = 1; i <= 3; i += 1) {
+    add(`DISC/DICOM/A1S1/I${i}`, ct({ ...A1, series: a1(1), sop: `${a1(1)}.${i}`, number: i, seriesNumber: 1 }), { sop: `${a1(1)}.${i}`, study: STUDY_A1, series: a1(1), patient: "A" });
+  }
+  add("DISC/DICOM/A1S2/I1", mrMultiframe({ ...A1, series: a1(2), sop: `${a1(2)}.1`, number: 1, seriesNumber: 2 }), { sop: `${a1(2)}.1`, study: STUDY_A1, series: a1(2), patient: "A" });
+  add("DISC/DICOM/A1S3/I1", usRgb({ ...A1, series: a1(3), sop: `${a1(3)}.1`, number: 1, seriesNumber: 3 }), { sop: `${a1(3)}.1`, study: STUDY_A1, series: a1(3), patient: "A" });
+  add("DISC/DICOM/A1S4/I1", video({ ...A1, series: a1(4), sop: `${a1(4)}.1`, number: 1, seriesNumber: 4 }), { sop: `${a1(4)}.1`, study: STUDY_A1, series: a1(4), patient: "A", video: true });
+  add("DISC/DICOM/A1S5/I1", pdf({ ...A1, series: a1(5), sop: `${a1(5)}.1`, number: 1, seriesNumber: 5 }), { sop: `${a1(5)}.1`, study: STUDY_A1, series: a1(5), patient: "A", pdf: true });
+
+  const a2 = `${STUDY_A2}.1`;
+  const A2 = { ...ALPHA, study: STUDY_A2, date: "20251101", description: "CT CHEST PRIOR SYNTHETIC" };
+  for (let i = 1; i <= 2; i += 1) add(`DISC/DICOM/A2S1/I${i}`, ct({ ...A2, series: a2, sop: `${a2}.${i}`, number: i, seriesNumber: 1 }), { sop: `${a2}.${i}`, study: STUDY_A2, series: a2, patient: "A" });
+
+  const b1 = `${STUDY_B1}.1`;
+  const B1 = { ...BRAVO, study: STUDY_B1, date: "20261001", description: "CT HEAD SYNTHETIC" };
+  for (let i = 1; i <= 2; i += 1) add(`DISC/DICOM/B1S1/I${i}`, ct({ ...B1, series: b1, sop: `${b1}.${i}`, number: i, seriesNumber: 1 }), { sop: `${b1}.${i}`, study: STUDY_B1, series: b1, patient: "B" });
+  const whole = wasm.datasetWrite(ct({ ...B1, series: b1, sop: `${b1}.3`, number: 3, seriesNumber: 1 }), {});
+  out.push({ path: "DISC/DICOM/B1S1/I3", bytes: whole.slice(0, whole.length - 600), kind: "truncated", sop: `${b1}.3`, study: STUDY_B1 });
+
+  const record = (parts) => [el(0x00041430, "CS", "IMAGE"), el(0x00041500, "CS", parts)];
+  const dicomdir = doc([
+    el(0x00041130, "CS", "SYNTHETIC"),
+    el(0x00041220, "SQ", [
+      record(["DICOM", "A1S1", "I1"]),
+      record(["DICOM", "A1S1", "I2"]),
+      record(["DICOM", "A1S1", "I3"]),
+      record(["DICOM", "A1S2", "I1"]),
+      record(["DICOM", "GONE", "I9"]),
+    ]),
+    el(0x00080016, "UI", "1.2.840.10008.1.3.10"),
+    el(0x00080018, "UI", `${STUDY_A1}.999`),
+  ]);
+  out.push({ path: "DISC/DICOMDIR", bytes: wasm.datasetWrite(dicomdir, {}), kind: "dicomdir" });
+  const text = (s) => new TextEncoder().encode(s);
+  out.push({ path: "DISC/AUTORUN.INF", bytes: text("[autorun]\nopen=VIEWER.EXE\n"), kind: "viewer" });
+  const exe = new Uint8Array(512);
+  exe.set(text("MZ synthetic viewer stub"));
+  out.push({ path: "DISC/VIEWER.EXE", bytes: exe, kind: "viewer" });
+  out.push({ path: "DISC/README.TXT", bytes: text("Synthetic test disc.\n"), kind: "other" });
+  return out;
+}
+
+export const STUDY_P1 = "1.2.826.0.1.3680043.10.1512.9";
+
+/**
+ * One study of two CTs (series `${STUDY_P1}.1`, SOPs `.1.1` and `.1.2`, UTF-8) for a patient with the given PatientName and
+ * PatientID as written (a multi-group name "A=I=P", a multi-valued ID "X\\Y"): the patient identity round trips.
+ */
+export function makePatientFixtures(wasm, { patientName, patientId }) {
+  const series = `${STUDY_P1}.1`;
+  const out = [];
+  for (let i = 1; i <= 2; i += 1) {
+    const sop = `${series}.${i}`;
+    const d = ct({ study: STUDY_P1, series, sop, number: i, seriesNumber: 1, patientId, patientName, date: "20261201", description: "CT IDENTITY SYNTHETIC" });
+    d.dataset.push(el(0x00080005, "CS", "ISO_IR 192"));
+    d.dataset.sort((a, b) => a.tag - b.tag);
+    out.push({ path: `P/CT${i}`, bytes: wasm.datasetWrite(d, {}), kind: "dicom", sop, study: STUDY_P1, series });
+  }
+  return out;
+}
+
+// A one-page PDF with a line of text (pdf.js draws it), built with a correct xref table.
+export function onePagePdf(text = "SYNTHETIC REPORT") {
+  const content = `BT /F1 24 Tf 40 100 Td (${text}) Tj ET`;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  let body = "%PDF-1.4\n";
+  const offsets = [];
+  objects.forEach((o, i) => {
+    offsets.push(body.length);
+    body += `${i + 1} 0 obj\n${o}\nendobj\n`;
+  });
+  const xref = body.length;
+  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const at of offsets) body += `${String(at).padStart(10, "0")} 00000 n \n`;
+  body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return new TextEncoder().encode(body);
+}
+
+// A round phantom for the viewer's UI tests: air outside, water body, a bright rod whose radius changes with the slice
+// (so MPR shows something), stored values = HU + 1024 (rescale -1024).
+function phantomPixels(rows, cols, slice) {
+  const px = new Int16Array(rows * cols);
+  const cx = (cols - 1) / 2;
+  const cy = (rows - 1) / 2;
+  for (let y = 0; y < rows; y += 1) {
+    for (let x = 0; x < cols; x += 1) {
+      const r = Math.hypot(x - cx, y - cy);
+      let hu = -1000;
+      if (r < cols * 0.42) hu = 40;
+      if (Math.hypot(x - cx - cols * 0.12, y - cy) < 3 + (slice % 6)) hu = 900;
+      px[y * cols + x] = hu + 1024;
+    }
+  }
+  return new Uint8Array(px.buffer);
+}
+
+/**
+ * The local viewer's UI test set: makeLocalFixtures' disc (two patients, DICOMDIR, viewer files, a truncated file,
+ * video, a PDF, here with a real page) plus, in patient SYN-A's study A1, a 12-slice 64x64 CT phantom (series 6, MPR-eligible).
+ * `patient`: "A" or "B" keeps one patient's files (and the non-DICOM ones).
+ */
+export function makeViewerFixtures(wasm, { patient } = {}) {
+  const out = makeLocalFixtures(wasm);
+  const series = `${STUDY_A1}.6`;
+  const A1 = { ...ALPHA, study: STUDY_A1, date: "20261101", description: "CT CHEST SYNTHETIC" };
+  // The PDF instance with a real page (makeLocalFixtures' is only a header).
+  const pdfAt = out.findIndex((f) => f.pdf);
+  const pdfSop = out[pdfAt].sop;
+  out[pdfAt] = { ...out[pdfAt], bytes: wasm.datasetWrite(pdf({ ...A1, series: `${STUDY_A1}.5`, sop: pdfSop, number: 1, seriesNumber: 5, pdfBytes: onePagePdf() }), {}) };
+  for (let i = 1; i <= 12; i += 1) {
+    const sop = `${series}.${i}`;
+    const dataset = ct({ ...A1, series, sop, number: i, seriesNumber: 6, size: 64, seed: i, pixels: (r, c) => phantomPixels(r, c, i) });
+    out.push({ path: `DISC/DICOM/A1S6/I${String(i).padStart(2, "0")}`, bytes: wasm.datasetWrite(dataset, {}), kind: "dicom", sop, study: STUDY_A1, series, patient: "A", phantom: true });
+  }
+  return patient ? out.filter((f) => !f.patient || f.patient === patient || (f.kind !== "dicom" && f.kind !== "truncated")) : out;
+}
+
+/**
+ * A patient disc's DICOM part, laid out as a disc writer lays it out (docs/patient-disc.md D6): patient SYN-A's DICOM files of
+ * makeViewerFixtures (both studies: CTs, MR, US, the MPEG-2 video as received, the PDF, the CT phantom) at
+ * `DICOM/ST000001/SE000001/IM000001` (counters in study, series, instance order) and a DICOMDIR listing every one of them
+ * (Referenced File IDs, a listing only: no record offsets). Paths are relative to the disc's root.
+ */
+export function makeDiscFixtures(wasm) {
+  const dicom = makeViewerFixtures(wasm, { patient: "A" }).filter((f) => f.kind === "dicom");
+  const studies = [...new Set(dicom.map((f) => f.study))];
+  const out = [];
+  const records = [];
+  const pad = (n) => String(n).padStart(6, "0");
+  studies.forEach((study, s) => {
+    const series = [...new Set(dicom.filter((f) => f.study === study).map((f) => f.series))];
+    series.forEach((uid, e) => {
+      dicom.filter((f) => f.series === uid).forEach((f, i) => {
+        const parts = ["DICOM", `ST${pad(s + 1)}`, `SE${pad(e + 1)}`, `IM${pad(i + 1)}`];
+        out.push({ ...f, path: parts.join("/") });
+        records.push([el(0x00041430, "CS", "IMAGE"), el(0x00041500, "CS", parts)]);
+      });
+    });
+  });
+  const dicomdir = doc([
+    el(0x00041130, "CS", "DVTESTDISC"),
+    el(0x00041220, "SQ", records),
+    el(0x00080016, "UI", "1.2.840.10008.1.3.10"),
+    el(0x00080018, "UI", `${STUDY_A1}.998`),
+  ]);
+  out.push({ path: "DICOMDIR", bytes: wasm.datasetWrite(dicomdir, {}), kind: "dicomdir" });
+  return out;
+}
+
+/** A File that keeps its bytes, so the Node env reads it synchronously (the worker uses FileReaderSync). */
+export class MemFile extends File {
+  constructor(bytes, path) {
+    super([bytes], path.split("/").pop());
+    this.bytes = bytes;
+    Object.defineProperty(this, "webkitRelativePath", { value: path });
+  }
+
+  slice(start = 0, end = this.bytes.length) {
+    return new MemBlob(this.bytes.subarray(start, end));
+  }
+}
+
+export class MemBlob extends Blob {
+  constructor(bytes) {
+    super([bytes]);
+    this.bytes = bytes;
+  }
+
+  slice(start = 0, end = this.bytes.length) {
+    return new MemBlob(this.bytes.subarray(start, end));
+  }
+}
+
+/** The index pass's archive spool for the Node tests: entries as MemBlobs. */
+export function memSpool() {
+  return {
+    writer: async () => {
+      const parts = [];
+      return {
+        write: (b) => parts.push(Uint8Array.from(b)),
+        close: async () => {
+          const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+          let at = 0;
+          for (const p of parts) out.set(p, (at += p.length) - p.length);
+          return new MemBlob(out);
+        },
+        abort: async () => {},
+      };
+    },
+  };
+}
+
+/**
+ * The decode env over WorkerReadables of MemFile/MemBlob bytes, or "bytes" readables (the worker's is toSyncSource:
+ * FileReaderSync over the File). A `{kind: "test-virtual", source}` readable (virtualNative, virtualEncapsulated) is read
+ * through its own `{size, read}` only: a whole read of it throws.
+ */
+export function memEnv(wasm) {
+  const bytesOf = (readable) => {
+    if (readable && readable.kind === "test-virtual") throw new Error("whole read of a virtual file");
+    if (readable && readable.kind === "bytes") return readable.bytes;
+    const blob = readable && readable.kind === "file" ? readable.file : null;
+    if (!blob || !(blob.bytes instanceof Uint8Array)) throw new Error("test env reads MemFile/MemBlob/bytes readables only");
+    return blob.bytes;
+  };
+  return {
+    wasm,
+    syncSource: (readable) => {
+      if (readable && readable.kind === "test-virtual") return readable.source;
+      const bytes = bytesOf(readable);
+      return { size: bytes.length, read: (offset, length) => bytes.subarray(offset, Math.min(bytes.length, offset + length)) };
+    },
+    readWhole: (readable) => bytesOf(readable),
+  };
+}
+
+/**
+ * The vendored dcmnorm-wasm directory (absolute): the one the decode worker loads, from its DCMNORM_WASM_MODULE, so a
+ * bump names the version in decode-worker.js only.
+ *
+ * DV_WASM_DIR overrides it with another wasm-bindgen --target web directory, e.g.
+ * `DV_WASM_DIR=bindings/wasm/pkg-simd node --test test/wasm-frames.test.js`. A relative path is taken from the
+ * current directory when it exists there, else from the repo root.
+ */
+export async function vendoredWasmDir() {
+  const path = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const override = process.env.DV_WASM_DIR;
+  if (override) {
+    const { existsSync } = await import("node:fs");
+    if (path.isAbsolute(override)) return override;
+    const fromCwd = path.resolve(override);
+    if (existsSync(fromCwd)) return fromCwd;
+    return path.resolve(fileURLToPath(new URL("../../", import.meta.url)), override);
+  }
+  const workerUrl = new URL("../src/core/decode/decode-worker.js", import.meta.url);
+  const { DCMNORM_WASM_MODULE } = await import(workerUrl.href);
+  return path.dirname(fileURLToPath(new URL(DCMNORM_WASM_MODULE, workerUrl)));
+}
+
+/** Loads the vendored dcmnorm-wasm (vendoredWasmDir) for a test, with initSync. */
+export async function loadWasm() {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const dir = await vendoredWasmDir();
+  const wasm = await import(path.join(dir, "dcmnorm_wasm.js"));
+  wasm.initSync({ module: fs.readFileSync(path.join(dir, "dcmnorm_wasm_bg.wasm")) });
+  return wasm;
+}
+
+/** The 3-frame synthetic MR instance of makeLocalFixtures (24x20, 12 bits stored, unsigned), transcoded to `ts`. */
+export function transcodedMultiframe(wasm, ts) {
+  const mr = makeLocalFixtures(wasm).find((f) => f.path === "DISC/DICOM/A1S2/I1");
+  return wasm.transcode(mr.bytes, ts);
+}
+
+/** The bytes of the repo's test/files/<name>, resolved from this file. */
+export function repoFile(name) {
+  const path = fileURLToPath(new URL(`../../test/files/${name}`, import.meta.url));
+  return new Uint8Array(readFileSync(path));
+}
+
+const explicit = (group, element, vr, value) => {
+  const long = vr === "OB" || vr === "OW";
+  const head = new Uint8Array(long ? 12 : 8);
+  const view = new DataView(head.buffer);
+  view.setUint16(0, group, true);
+  view.setUint16(2, element, true);
+  head[4] = vr.charCodeAt(0);
+  head[5] = vr.charCodeAt(1);
+  if (long) view.setUint32(8, value.length, true);
+  else view.setUint16(6, value.length, true);
+  const out = new Uint8Array(head.length + value.length);
+  out.set(head);
+  out.set(value, head.length);
+  return out;
+};
+const us = (n) => new Uint8Array([n & 255, (n >> 8) & 255]);
+const text = (s, pad = " ") => new TextEncoder().encode(s.length % 2 ? `${s}${pad}` : s);
+const concat = (parts) => {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+};
+
+/**
+ * A `{size, read(offset, length)}` source that synthesizes, on demand, a Part 10 file (JPEG baseline, 8-bit grey, 8x8,
+ * NumberOfFrames `frames`) whose encapsulated Pixel Data has an empty Basic Offset Table and `fragments` fragments of
+ * `fragmentBytes` bytes (each starting with an SOI marker), without allocating the whole file. `.prefix` is the bytes before
+ * Pixel Data's value (Task 5 reuses this).
+ */
+export function virtualEncapsulated({ fragments, fragmentBytes, frames }) {
+  const ts = "1.2.840.10008.1.2.4.50";
+  const meta = concat([explicit(2, 16, "UI", text(ts, "\0"))]);
+  const metaGroup = concat([explicit(2, 0, "UL", new Uint8Array(new Uint32Array([meta.length]).buffer)), meta]);
+  const dataset = concat([
+    explicit(0x28, 0x2, "US", us(1)),
+    explicit(0x28, 0x4, "CS", text("MONOCHROME2")),
+    explicit(0x28, 0x8, "IS", text(String(frames))),
+    explicit(0x28, 0x10, "US", us(8)),
+    explicit(0x28, 0x11, "US", us(8)),
+    explicit(0x28, 0x100, "US", us(8)),
+    explicit(0x28, 0x101, "US", us(8)),
+    explicit(0x28, 0x102, "US", us(7)),
+    explicit(0x28, 0x103, "US", us(0)),
+  ]);
+  const pixelHeader = new Uint8Array([0xe0, 0x7f, 0x10, 0x00, 0x4f, 0x42, 0, 0, 0xff, 0xff, 0xff, 0xff]);
+  const item = (tag, length) => new Uint8Array([0xfe, 0xff, tag & 255, tag >> 8, length & 255, (length >> 8) & 255, (length >> 16) & 255, (length >>> 24) & 255]);
+  const prefix = concat([new Uint8Array(128), text("DICM"), metaGroup, dataset, pixelHeader, item(0xe000, 0)]);
+  const fragmentSize = 8 + fragmentBytes;
+  const total = prefix.length + fragments * fragmentSize + 8;
+  const tail = item(0xe0dd, 0);
+  return {
+    prefix,
+    size: total,
+    read(offset, length) {
+      const end = Math.min(total, offset + length);
+      const out = new Uint8Array(Math.max(0, end - offset));
+      const fill = (bytes, at) => {
+        const from = Math.max(offset, at);
+        const to = Math.min(end, at + bytes.length);
+        if (to > from) out.set(bytes.subarray(from - at, to - at), from - offset);
+      };
+      fill(prefix, 0);
+      const first = Math.max(0, Math.floor((offset - prefix.length) / fragmentSize));
+      for (let k = first; k < fragments; k += 1) {
+        const at = prefix.length + k * fragmentSize;
+        if (at >= end) break;
+        fill(item(0xe000, fragmentBytes), at);
+        fill(new Uint8Array([0xff, 0xd8]), at + 8);
+      }
+      fill(tail, total - 8);
+      return out;
+    },
+  };
+}
+
+/**
+ * A `{size, read(offset, length)}` source that synthesizes, on demand, a Part 10 file (explicit VR little endian, grey,
+ * `rows` x `cols`, `bitsAllocated` 8 or 16, NumberOfFrames `frames`, synthetic UIDs and patient) whose native Pixel Data is
+ * zeros, without allocating the whole file (Task 5: a file far past the whole-read bound). `.prefix` is the bytes before
+ * Pixel Data's value.
+ */
+export function virtualNative({ frames, rows, cols, bitsAllocated }) {
+  const ts = "1.2.840.10008.1.2.1";
+  const uid = "1.2.826.0.1.3680043.10.1512.9";
+  const meta = concat([explicit(2, 2, "UI", text("1.2.840.10008.5.1.4.1.1.7", "\0")), explicit(2, 3, "UI", text(`${uid}.1.1`, "\0")), explicit(2, 16, "UI", text(ts, "\0"))]);
+  const metaGroup = concat([explicit(2, 0, "UL", new Uint8Array(new Uint32Array([meta.length]).buffer)), meta]);
+  const dataset = concat([
+    explicit(0x8, 0x16, "UI", text("1.2.840.10008.5.1.4.1.1.7", "\0")),
+    explicit(0x8, 0x18, "UI", text(`${uid}.1.1`, "\0")),
+    explicit(0x8, 0x60, "CS", text("OT")),
+    explicit(0x10, 0x10, "PN", text("SYNTHETIC^VIRTUAL")),
+    explicit(0x10, 0x20, "LO", text("SYN-V")),
+    explicit(0x20, 0xd, "UI", text(uid, "\0")),
+    explicit(0x20, 0xe, "UI", text(`${uid}.1`, "\0")),
+    explicit(0x28, 0x2, "US", us(1)),
+    explicit(0x28, 0x4, "CS", text("MONOCHROME2")),
+    explicit(0x28, 0x8, "IS", text(String(frames))),
+    explicit(0x28, 0x10, "US", us(rows)),
+    explicit(0x28, 0x11, "US", us(cols)),
+    explicit(0x28, 0x100, "US", us(bitsAllocated)),
+    explicit(0x28, 0x101, "US", us(bitsAllocated)),
+    explicit(0x28, 0x102, "US", us(bitsAllocated - 1)),
+    explicit(0x28, 0x103, "US", us(0)),
+  ]);
+  const length = frames * rows * cols * (bitsAllocated / 8);
+  const pixelHeader = new Uint8Array(12);
+  pixelHeader.set([0xe0, 0x7f, 0x10, 0x00, 0x4f, bitsAllocated > 8 ? 0x57 : 0x42]);
+  new DataView(pixelHeader.buffer).setUint32(8, length, true);
+  const prefix = concat([new Uint8Array(128), text("DICM"), metaGroup, dataset, pixelHeader]);
+  const total = prefix.length + length;
+  return {
+    prefix,
+    size: total,
+    read(offset, length) {
+      const end = Math.min(total, offset + length);
+      const out = new Uint8Array(Math.max(0, end - offset));
+      if (offset < prefix.length) out.set(prefix.subarray(offset, Math.min(prefix.length, end)));
+      return out;
+    },
+  };
+}
+
+export const STUDY_MIXED = "1.2.826.0.1.3680043.10.1512.4";
+
+/**
+ * Two single-frame 24x20 MR files in one series (patient SYN-A, study STUDY_MIXED), RescaleSlope 1 and 2 (intercept 0):
+ * a frame stack whose layers' rescale differs. [{path, bytes, kind, sop, study, series, patient}].
+ * opts: slopes (default [1, 2]); signed: per file, PixelRepresentation 1 with negative values (default [false, false]):
+ * a stack of uint16 and int16 layers.
+ */
+export function mixedSlopeStack(wasm, { slopes = [1, 2], signed = [false, false] } = {}) {
+  const series = `${STUDY_MIXED}.1`;
+  const base = { ...ALPHA, study: STUDY_MIXED, series, date: "20261102", description: "MR SYNTHETIC" };
+  return slopes.map((slope, i) => {
+    const sop = `${series}.${i + 1}`;
+    const px = signed[i] ? new Int16Array(20 * 24).map((_, j) => ((j * 11 + i * 7) % 2000) - 1000) : new Uint16Array(20 * 24).map((_, j) => (j * 11 + i * 7) % 2000);
+    const document = doc([
+      ...common({ ...base, sop, sopClass: "1.2.840.10008.5.1.4.1.1.4", modality: "MR", number: i + 1, seriesNumber: 1 }),
+      el(0x00280002, "US", 1),
+      el(0x00280004, "CS", "MONOCHROME2"),
+      el(0x00280010, "US", 20),
+      el(0x00280011, "US", 24),
+      el(0x00280100, "US", 16),
+      el(0x00280101, "US", 12),
+      el(0x00280102, "US", 11),
+      el(0x00280103, "US", signed[i] ? 1 : 0),
+      el(0x00281052, "DS", "0"),
+      el(0x00281053, "DS", String(slope)),
+      el(0x7fe00010, "OW", new Uint8Array(px.buffer)),
+    ]);
+    return { path: `MIXED/I${i + 1}`, bytes: wasm.datasetWrite(document, {}), kind: "dicom", sop, study: STUDY_MIXED, series, patient: "A" };
+  });
+}
+
+export const STUDY_ENHANCED = "1.2.826.0.1.3680043.10.1512.5";
+
+/**
+ * An Enhanced CT-like multi-frame (patient SYN-A, study STUDY_ENHANCED, one series): `frames` frames of rows x cols,
+ * signed 16-bit (a smooth phantom, -1000..about 1500). Shared Functional Groups: Pixel Measures (0.8 mm) and Plane
+ * Orientation (identity, or rotated about x by `tilt` degrees: a gantry tilt, since the positions stay on z). Per-frame
+ * Functional Groups: Plane Position (z = k mm) and, with `slopes`, Pixel Value Transformation (slope slopes[k % n],
+ * intercept 0; the stored values are the phantom over that slope). Written native, then transcoded to `ts`.
+ * `zs`: each frame's z (default k: 1 mm apart; uneven values make an irregularly spaced stack). `rgb`: 8-bit RGB
+ * (the phantom's grey in every channel, 0..255) instead of signed 16-bit grey: a colour series with volume geometry.
+ * {path, bytes, kind, sop, study, series, patient}.
+ */
+export function enhancedVolume(wasm, { frames, rows, cols, ts = "1.2.840.10008.1.2.1", slopes = null, tilt = 0, zs = null, rgb = false }) {
+  const series = `${STUDY_ENHANCED}.1`;
+  const sop = `${series}.1`;
+  const t = (tilt * Math.PI) / 180;
+  const iop = [1, 0, 0, 0, Math.cos(t), -Math.sin(t)].map((v) => String(Number(v.toFixed(6))));
+  const px = new Int16Array(rows * cols * frames);
+  const perFrame = [];
+  for (let k = 0; k < frames; k += 1) {
+    const slope = slopes ? slopes[k % slopes.length] : 1;
+    for (let r = 0; r < rows; r += 1) {
+      for (let c = 0; c < cols; c += 1) {
+        const d = Math.hypot(r - rows / 2, c - cols / 2, (k - frames / 2) * 2);
+        const value = Math.round(1500 * Math.exp(-(d * d) / (rows * cols * 0.05)) - 1000 + ((r * 7 + c * 3 + k * 5) % 40));
+        px[(k * rows + r) * cols + c] = Math.round(value / slope);
+      }
+    }
+    const item = [el(0x00209113, "SQ", [[el(0x00200032, "DS", ["-50", "-50", String(zs ? zs[k] : k)])]])];
+    if (slopes) item.push(el(0x00289145, "SQ", [[el(0x00281052, "DS", "0"), el(0x00281053, "DS", String(slope)), el(0x00281054, "LO", "HU")]]));
+    perFrame.push(item);
+  }
+  const shared = [
+    el(0x00209116, "SQ", [[el(0x00200037, "DS", iop)]]),
+    el(0x00289110, "SQ", [[el(0x00180050, "DS", "1"), el(0x00280030, "DS", ["0.8", "0.8"])]]),
+  ];
+  const base = { ...ALPHA, study: STUDY_ENHANCED, series, sop, date: "20261103", description: "CT ENHANCED SYNTHETIC" };
+  const document = doc([
+    ...common({ ...base, sopClass: "1.2.840.10008.5.1.4.1.1.2.1", modality: "CT", number: 1, seriesNumber: 1 }),
+    el(0x00200052, "UI", `${STUDY_ENHANCED}.9`),
+    ...(rgb ? [el(0x00280002, "US", 3), el(0x00280004, "CS", "RGB"), el(0x00280006, "US", 0)] : [el(0x00280002, "US", 1), el(0x00280004, "CS", "MONOCHROME2")]),
+    el(0x00280008, "IS", String(frames)),
+    el(0x00280010, "US", rows),
+    el(0x00280011, "US", cols),
+    ...(rgb
+      ? [el(0x00280100, "US", 8), el(0x00280101, "US", 8), el(0x00280102, "US", 7), el(0x00280103, "US", 0)]
+      : [el(0x00280100, "US", 16), el(0x00280101, "US", 16), el(0x00280102, "US", 15), el(0x00280103, "US", 1)]),
+    el(0x52009229, "SQ", [shared]),
+    el(0x52009230, "SQ", perFrame),
+    el(0x7fe00010, rgb ? "OB" : "OW", rgb ? rgbOf(px) : new Uint8Array(px.buffer)),
+  ]);
+  const native = wasm.datasetWrite(document, {});
+  const bytes = ts === "1.2.840.10008.1.2.1" ? native : wasm.transcode(native, ts);
+  return { path: "ENHANCED/I1", bytes, kind: "dicom", sop, study: STUDY_ENHANCED, series, patient: "A" };
+}
+
+// Signed grey (-1000..about 1500) as 8-bit RGB, the same level in each channel.
+function rgbOf(px) {
+  const out = new Uint8Array(px.length * 3);
+  for (let i = 0; i < px.length; i += 1) out.fill(Math.max(0, Math.min(255, Math.round(((px[i] + 1000) * 255) / 2600))), 3 * i, 3 * i + 3);
+  return out;
+}
+
+/**
+ * `bytes` (a Part 10 file in Explicit VR Little Endian) without its preamble and File Meta: the dataset alone, as a
+ * file with no File Meta (nometa_explicit_le.dcm-style), which indexFrames can't take (no frame index: the no-span path).
+ */
+export function stripMeta(bytes) {
+  let at = 132;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  while (at < bytes.length && view.getUint16(at, true) === 0x0002) {
+    const vr = String.fromCharCode(bytes[at + 4], bytes[at + 5]);
+    const long = ["OB", "OW", "OF", "SQ", "UT", "UN", "UC", "UR", "OD", "OL", "OV", "SV", "UV"].includes(vr);
+    at += long ? 12 + view.getUint32(at + 8, true) : 8 + view.getUint16(at + 6, true);
+  }
+  return bytes.slice(at);
+}
