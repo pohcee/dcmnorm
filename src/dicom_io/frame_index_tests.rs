@@ -593,3 +593,151 @@ fn eot_length_too_long_falls_back_to_bot() {
     assert_eq!(index.method, Some(FrameIndexMethod::Bot));
     check_encapsulated_spans(&bytes, &index, 3);
 }
+
+/// `prefix` (a Part 10 header through an empty BOT item), then `fragments` 8-byte fragments,
+/// every `per_frame`-th SOI-led, then the sequence delimiter: made up on read, never held.
+struct ManyFragments {
+    prefix: Vec<u8>,
+    fragments: u64,
+    per_frame: u64,
+    pos: u64,
+}
+
+impl ManyFragments {
+    fn len(&self) -> u64 {
+        self.prefix.len() as u64 + self.fragments * 16 + 8
+    }
+
+    fn byte_at(&self, pos: u64) -> u8 {
+        const ITEM: [u8; 8] = [0xFE, 0xFF, 0x00, 0xE0, 8, 0, 0, 0];
+        const SOI: [u8; 8] = [0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0, 0];
+        const DELIMITER: [u8; 8] = [0xFE, 0xFF, 0xDD, 0xE0, 0, 0, 0, 0];
+        let Some(rel) = pos.checked_sub(self.prefix.len() as u64) else {
+            return self.prefix[pos as usize];
+        };
+        let body = self.fragments * 16;
+        if rel >= body {
+            return DELIMITER[(rel - body) as usize];
+        }
+        let (k, at) = ((rel / 16), (rel % 16) as usize);
+        match at {
+            0..8 => ITEM[at],
+            _ if k % self.per_frame == 0 => SOI[at - 8],
+            _ => 0,
+        }
+    }
+}
+
+impl Read for ManyFragments {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = (self.len().saturating_sub(self.pos)).min(buf.len() as u64) as usize;
+        for (i, byte) in buf[..n].iter_mut().enumerate() {
+            *byte = self.byte_at(self.pos + i as u64);
+        }
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for ManyFragments {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.pos = match pos {
+            SeekFrom::Start(at) => at,
+            SeekFrom::End(delta) => self.len().saturating_add_signed(delta),
+            SeekFrom::Current(delta) => self.pos.saturating_add_signed(delta),
+        };
+        Ok(self.pos)
+    }
+}
+
+#[test]
+fn scan_fragment_ceiling_is_absolute() {
+    // 2^17 frames of 33 fragments: 4,325,376 fragments, past the 2^22 kept whatever the frame
+    // count (64 x 2^17 would keep 2^23, and group them into exactly 2^17 frames by SOI). Past
+    // the ceiling the scan only counts: memory stays bounded however many frames are declared.
+    let frames: u64 = 1 << 17;
+    let per_frame = 33;
+    let base = encapsulated_part10(&[vec![vec![0xFF, 0xD8]]], BotMode::Empty, false);
+    let base = with_header(&base, |object| {
+        set_number_of_frames(object, &frames.to_string())
+    });
+    // Pixel Data closes the object: header, empty BOT, one 2-byte item, delimiter.
+    let pdo = base.len() - (12 + 8 + 10 + 8);
+    assert_eq!(&base[pdo..pdo + 4], &[0xE0, 0x7F, 0x10, 0x00]);
+    let mut source = ManyFragments {
+        prefix: base[..pdo + 12 + 8].to_vec(),
+        fragments: frames * per_frame,
+        per_frame,
+        pos: 0,
+    };
+    assert!(source.fragments > super::frame_index::MAX_SCAN_FRAGMENTS as u64);
+    let index = index_frames(&mut source, &IndexFramesOptions::default()).unwrap();
+    assert_eq!(index.method, Some(FrameIndexMethod::Scan));
+    assert_eq!(u64::from(index.fragments), frames * per_frame);
+    assert!(index.complete);
+    assert_eq!(index.spans, None);
+    assert_eq!(index.unsupported, Some("fragments_ambiguous"));
+
+    // Under the ceiling the same layout groups by SOI.
+    let mut source = ManyFragments {
+        fragments: frames * 3,
+        per_frame: 3,
+        pos: 0,
+        ..source
+    };
+    let index = index_frames(&mut source, &IndexFramesOptions::default()).unwrap();
+    assert_eq!(index.spans.as_ref().map(Vec::len), Some(frames as usize));
+}
+
+#[test]
+fn item_aligned_wrong_starts_fall_back_to_scan() {
+    // 3 frames of 2 fragments. Frame 1's table start is moved to its second fragment: still on
+    // an item tag, but not a frame's first fragment (no SOI). Both tables fall back to the scan.
+    let frames = jpeg_frames(3, 2);
+    let first_fragment = (8 + frames[1][0].len()) as u64;
+
+    // The BOT.
+    let mut bytes = encapsulated_part10(&frames, BotMode::Correct, false);
+    let correct = index_default(&bytes);
+    assert_eq!(correct.method, Some(FrameIndexMethod::Bot));
+    let at = (correct.value_offset + 8 + 4) as usize;
+    let entry = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    bytes[at..at + 4].copy_from_slice(&(entry + first_fragment as u32).to_le_bytes());
+    let moved = correct.spans.as_ref().unwrap()[1].0 + first_fragment;
+    assert_eq!(
+        &bytes[moved as usize..moved as usize + 4],
+        &[0xFE, 0xFF, 0x00, 0xE0]
+    );
+    let index = index_default(&bytes);
+    assert_eq!(index.method, Some(FrameIndexMethod::Scan));
+    assert_eq!(index.spans, correct.spans);
+
+    // The EOT (frame 1's length shrunk to fit the moved start).
+    let mut bytes = encapsulated_part10(&frames, BotMode::Empty, true);
+    let correct = index_default(&bytes);
+    assert_eq!(correct.method, Some(FrameIndexMethod::Eot));
+    let offsets = [0xE0, 0x7F, 0x01, 0x00, b'O', b'V'];
+    let at = bytes.windows(6).position(|w| w == offsets).unwrap() + 12 + 8;
+    let entry = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    bytes[at..at + 8].copy_from_slice(&(entry + first_fragment).to_le_bytes());
+    let lengths = [0xE0, 0x7F, 0x02, 0x00, b'O', b'V'];
+    let at = bytes.windows(6).position(|w| w == lengths).unwrap() + 12 + 8;
+    bytes[at..at + 8].copy_from_slice(&(frames[1][1].len() as u64).to_le_bytes());
+    let index = index_default(&bytes);
+    assert_eq!(index.method, Some(FrameIndexMethod::Scan));
+    assert_eq!(index.spans, correct.spans);
+
+    // A codec without start markers (RLE) keeps trusting an item-aligned table.
+    assert!(!super::frame_index::has_start_markers(
+        "1.2.840.10008.1.2.5"
+    ));
+    for uid in [
+        "1.2.840.10008.1.2.4.50",
+        "1.2.840.10008.1.2.4.70",
+        "1.2.840.10008.1.2.4.80",
+        "1.2.840.10008.1.2.4.90",
+        "1.2.840.10008.1.2.4.201",
+    ] {
+        assert!(super::frame_index::has_start_markers(uid), "{uid}");
+    }
+}

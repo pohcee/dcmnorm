@@ -18,6 +18,10 @@ use dcmnorm_encoding::transfer_syntax::{Endianness, TransferSyntaxIndex};
 use dcmnorm_object::{DefaultDicomObject, FileMetaTable, OpenFileOptions, ReadPreamble};
 use dcmnorm_transcode::TransferSyntaxRegistry;
 
+use super::io::{
+    is_htj2k_transfer_syntax, is_jpeg2000_transfer_syntax, is_jpeg_ls_transfer_syntax,
+    normalize_transfer_syntax_uid,
+};
 use super::render::{resolve_default_window, resolve_grayscale_invert, resolve_rescale};
 use super::types::ReadError;
 
@@ -134,8 +138,9 @@ fn io_error(source: std::io::Error, context: &'static str) -> ReadError {
 ///
 /// Encapsulated Pixel Data with a defined length (non-conformant, but seen) is walked only to
 /// the value's end, never into the elements after it. The scan keeps at most
-/// `max(64 * frames, 65536)` fragments for grouping; past that it only counts them and reports
-/// `fragments_ambiguous`, so its memory doesn't grow with a file of tiny fragments.
+/// `min(max(64 * frames, 65536), MAX_SCAN_FRAGMENTS)` fragments for grouping; past that it only
+/// counts them and reports `fragments_ambiguous`, so its memory doesn't grow with a file of tiny
+/// fragments, whatever NumberOfFrames says.
 pub fn index_frames<R: Read + Seek + ?Sized>(
     source: &mut R,
     options: &IndexFramesOptions,
@@ -249,7 +254,11 @@ pub fn index_frames<R: Read + Seek + ?Sized>(
             value_offset,
             limit,
             defined_end,
-            keep: frames.saturating_mul(64).max(65_536),
+            keep: frames
+                .saturating_mul(64)
+                .max(65_536)
+                .min(MAX_SCAN_FRAGMENTS),
+            start_markers: has_start_markers(&pixel.transfer_syntax_uid),
         };
         let eot = extended_offset_table(&object, frames);
         index_encapsulated(source, eot, extent, frames, options, &mut index)?;
@@ -272,6 +281,13 @@ pub fn index_frames<R: Read + Seek + ?Sized>(
 /// whole-slide level (about 25,000 tiles), breast tomosynthesis and 4D cine (a few thousand
 /// frames) all fit with two orders of magnitude to spare.
 pub(crate) const MAX_FRAMES: usize = 1 << 22;
+
+/// The most fragments the scan keeps for grouping, whatever the frame count: 2^22, about
+/// 100 MB of 24-byte records. Without it a crafted file declaring [`MAX_FRAMES`] frames over
+/// tens of millions of tiny fragments exhausts wasm32's 4 GB (a trap, not an error). Past it
+/// the scan only counts and reports `fragments_ambiguous` (the bounded whole-read path); at
+/// most one fragment per frame of a `MAX_FRAMES` file still fits.
+pub(crate) const MAX_SCAN_FRAGMENTS: usize = 1 << 22;
 
 /// Rejects a NumberOfFrames (with the pixel layout) that needs more bytes than the Pixel Data
 /// value can hold, or that passes [`MAX_FRAMES`], before anything is allocated per frame:
@@ -372,6 +388,9 @@ struct Extent {
     defined_end: Option<u64>,
     /// Fragments the scan stores before giving up on grouping them (it still counts the rest).
     keep: usize,
+    /// Every frame's codestream opens with a marker [`starts_frame`] knows (the JPEG family,
+    /// JPEG-LS, JPEG 2000 and HTJ2K): offset-table starts are checked for it.
+    start_markers: bool,
 }
 
 impl Extent {
@@ -451,6 +470,19 @@ fn index_encapsulated<R: Read + Seek + ?Sized>(
 }
 
 /// SOI (JPEG family), SOC + SIZ (a raw J2K / HTJ2K codestream) or the JP2 signature box.
+/// Transfer syntaxes whose every frame starts with a marker [`starts_frame`] recognises: the
+/// JPEG processes (.50-.70) and JPEG-LS (SOI), JPEG 2000 and HTJ2K (SOC SIZ, or a JP2 box).
+pub(crate) fn has_start_markers(uid: &str) -> bool {
+    let uid = normalize_transfer_syntax_uid(uid);
+    let jpeg = uid
+        .strip_prefix("1.2.840.10008.1.2.4.")
+        .and_then(|process| process.parse::<u32>().ok())
+        .is_some_and(|process| (50..=70).contains(&process));
+    jpeg || is_jpeg_ls_transfer_syntax(uid)
+        || is_jpeg2000_transfer_syntax(uid)
+        || is_htj2k_transfer_syntax(uid)
+}
+
 fn starts_frame(head: &[u8; 8]) -> bool {
     head[..2] == [0xFF, 0xD8]
         || head[..4] == [0xFF, 0x4F, 0xFF, 0x51]
@@ -577,8 +609,10 @@ fn extended_offset_table(
     ))
 }
 
-/// Strictly increasing starts inside the value, item tags at the first, middle and last, and a
-/// walk of the last frame's items that ends at the delimiter (or the end of a truncated source).
+/// Strictly increasing starts inside the value, item tags at the first, middle and last (each
+/// followed by a frame start marker, for codecs that have one: an item-aligned start that isn't
+/// a frame's first fragment would otherwise pass, and fail later as a codec error), and a walk
+/// of the last frame's items that ends at the delimiter (or the end of a truncated source).
 /// `None` when any check fails.
 fn validate_starts<R: Read + Seek + ?Sized>(
     source: &mut R,
@@ -590,9 +624,18 @@ fn validate_starts<R: Read + Seek + ?Sized>(
         return Ok(None);
     }
     for i in [0, n / 2, n - 1] {
-        let bytes = read_at(source, extent.limit, starts[i], 8)?;
+        let bytes = read_at(source, extent.limit, starts[i], 16)?;
         if !matches!(parse_item_header(&bytes), Some((ITEM, _))) {
             return Ok(None);
+        }
+        if extent.start_markers {
+            let marked = bytes
+                .get(8..16)
+                .and_then(|head| <&[u8; 8]>::try_from(head).ok())
+                .is_some_and(starts_frame);
+            if !marked {
+                return Ok(None);
+            }
         }
     }
     let mut walker = Walker::new(source, extent, SMALL_REFILL);
