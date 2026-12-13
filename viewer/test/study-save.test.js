@@ -2488,6 +2488,71 @@ for (const how of ["draft", "back"]) {
   });
 }
 
+// CodeRabbit #98: the draft read and write.
+test("CR 4903411870: a user named __proto__ gets their own draft entry (no inherited keys)", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const v = await viewer({ identity: { current: () => ({ name: "__proto__" }) } });
+  await tick(20);
+  v.add({ id: "a", sop: sop.ct1, series: ser.ct });
+  await v.SS.flushDraft();
+  const users = JSON.parse(JSON.stringify(v.sink.draft)).users;
+  assert.ok(Object.prototype.hasOwnProperty.call(users, "__proto__"), "written as an entry");
+  assert.deepEqual(users.__proto__.parts.measurements.records.map((r) => r.id), ["a"]);
+  v.close();
+});
+
+test("CR 4903411871: a draft read that fails is not taken for an empty draft: nothing is written over it", async () => {
+  const sop = SOP();
+  const ser = SER();
+  const draft = { v: 2, users: { ana: { parts: { report: { findings: "Ana's", impression: "" } }, changedAt: 1 } } };
+  const sink = fakeSink({ draft });
+  let failing = false;
+  const load = sink.loadDraft;
+  sink.loadDraft = async (uid) => {
+    if (failing) throw new Error("read failed");
+    return load(uid);
+  };
+  const v = await viewer({ sink, identity: { current: () => ({ name: "Bo" }) } });
+  await tick(20);
+  failing = true;
+  v.add({ id: "b", sop: sop.ct1, series: ser.ct });
+  await v.SS.flushDraft();
+  assert.ok(entryOf(v.sink.draft, "ana"), "Ana's entry is still there");
+  assert.match(v.status.at(-1), /draft/i, "the status line says the draft was not kept");
+  failing = false;
+  await v.SS.flushDraft();
+  assert.ok(entryOf(v.sink.draft, "ana") && entryOf(v.sink.draft, "bo"), "both, once the read works");
+  v.close();
+});
+
+test("CR 4903411874: the unnamed entry goes once the named write succeeds, after one that failed", async () => {
+  const sop = SOP();
+  const ser = SER();
+  let name = null;
+  let full = false;
+  const sink = fakeSink({
+    saveDraft: async () => {
+      if (full) throw Object.assign(new Error("full"), { code: "DV_DRAFT_QUOTA" });
+    },
+  });
+  const v = await viewer({ sink, identity: { current: () => (name ? { name } : null) } });
+  await tick(20);
+  v.add({ id: "a", sop: sop.ct1, series: ser.ct });
+  await v.SS.flushDraft();
+  assert.ok(entryOf(v.sink.draft, ""), "the unnamed entry");
+  full = true;
+  name = "Ana";
+  await v.studyStore.reloadStudyMetadata(); // the name is known now: the move fails (storage full)
+  await tick(20);
+  assert.equal(v.SS.user(), "ana");
+  full = false;
+  await v.SS.flushDraft();
+  assert.ok(entryOf(v.sink.draft, "ana"), "Ana's entry");
+  assert.equal(entryOf(v.sink.draft, ""), null, "the unnamed one is gone");
+  v.close();
+});
+
 test("m3: a v1 draft written next to a v2 entry of the same user is merged into it, not dropped", async () => {
   const sop = SOP();
   const ser = SER();

@@ -315,7 +315,7 @@
     // The user's own entry (from an earlier session, or written here before a name change): merged into the session's work.
     if (!c.sink || typeof c.sink.loadDraft !== "function") return {};
     await c.draftChain;
-    const entries = await readDraftEntries(c);
+    const entries = (await readDraftEntries(c)) || dict();
     if (ctx !== c || c.me !== key) return {};
     c.untouched.delete(key);
     if (!entries[key]) {
@@ -1270,8 +1270,11 @@
   // name was known): {v: 2, users: {"<key>": {parts, downloaded?}}}. A session reads and writes only its current user's
   // entry, so another user's unsaved work is never restored here, never saved under this user's name and never dropped.
   // A v1 draft ({v: 1, user?, parts, downloaded?}, one per study) reads as its user's entry ("" without a user).
+  // A dictionary of user key -> entry without inherited keys: a user named "__proto__" is an entry like any other.
+  const dict = () => Object.create(null);
+
   function draftEntries(raw) {
-    const out = {};
+    const out = dict();
     if (!isObj(raw)) return out;
     if (raw.v === 1 && isObj(raw.parts)) {
       out[typeof raw.user === "string" ? raw.user.toLowerCase() : ""] = { parts: raw.parts, ...(raw.downloaded ? { downloaded: true } : {}) };
@@ -1292,12 +1295,14 @@
     return out;
   }
 
+  // -> the stored entries, or null when the read failed (not an empty draft: nothing may be written over it then).
   async function readDraftEntries(c) {
-    if (!c.sink || typeof c.sink.loadDraft !== "function") return {};
+    if (!c.sink || typeof c.sink.loadDraft !== "function") return dict();
     try {
       return draftEntries(await c.sink.loadDraft(c.studyUid));
     } catch (error) {
-      return {};
+      c.lastDraftReadError = error;
+      return null;
     }
   }
 
@@ -1368,12 +1373,22 @@
   // -> true once written; false when the write failed (c.lastDraftError; `quiet`: no status line, the caller says it).
   async function persistDraft(c, snap, { quiet = false } = {}) {
     const entries = await readDraftEntries(c);
+    if (!entries) {
+      // The stored draft could not be read: writing would replace every other user's entry. The work stays in memory.
+      const error = Object.assign(new Error(`the stored draft could not be read (${msg(c.lastDraftReadError)})`), { code: "DV_DRAFT_READ" });
+      c.lastDraftError = error;
+      if (!quiet) draftProblem(c, error, !snap.entry);
+      return false;
+    }
+    if (c.entriesUnread) {
+      c.entriesUnread = false;
+      for (const k of Object.keys(entries)) if (k !== "") c.untouched.add(k);
+    }
     if (c.untouched.has(snap.key) && entries[snap.key]) {
       if (snap.entry) entries[snap.key] = mergeEntries(snap.entry, entries[snap.key]);
     } else if (snap.entry) entries[snap.key] = snap.entry;
     else delete entries[snap.key];
     if (c.draftKey === "" && snap.key !== "") delete entries[""];
-    c.draftKey = snap.key;
     // Work held for another user (their draft could not be written when the user changed) goes into their own entry now.
     const held = heldEntries(c);
     for (const [owner, h] of held) {
@@ -1383,6 +1398,8 @@
     }
     try {
       await c.sink.saveDraft(c.studyUid, Object.keys(entries).length ? { v: 2, users: entries } : null);
+      // Only once written: a failed write leaves the unnamed entry to be moved (and removed) by the next one.
+      c.draftKey = snap.key;
       if (c.lastError && c.lastError.kind === "draft") c.lastError = null;
       if (held.size && ctx === c) heldWritten(c, held);
       return true;
@@ -1398,7 +1415,8 @@
     const code = error && error.code;
     if (code === "DV_DRAFT_QUOTA") return "browser storage is full";
     if (code === "DV_DRAFT_TOO_LARGE") return "it is too large";
-    if (code === "DV_DRAFTS_UNAVAILABLE") return "browser storage is blocked";
+    if (code === "DV_DRAFTS_UNAVAILABLE") return /UID/.test(msg(error)) ? "this study's UID makes no draft key" : "browser storage is blocked";
+    if (code === "DV_DRAFT_READ") return "the stored draft could not be read";
     return msg(error);
   }
 
@@ -1501,7 +1519,10 @@
   }
 
   async function start(c) {
-    const entries = await readDraftEntries(c);
+    const read = await readDraftEntries(c);
+    // Unread at open: the entries found by the first write that can read are each merged into, never replaced.
+    c.entriesUnread = !read;
+    const entries = read || dict();
     if (ctx !== c) return;
     const me = await currentUserKey(c);
     if (ctx !== c) return;

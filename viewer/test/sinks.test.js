@@ -320,9 +320,38 @@ test("localDrafts", async () => {
   await d.saveDraft("1.2", null);
   assert.equal(await d.loadDraft("1.2"), null);
   await assert.rejects(d.saveDraft("1.2", { big: "x".repeat(2000001) }), (e) => e.code === "DV_DRAFT_TOO_LARGE");
-  await d.saveDraft("../x", { a: 1 });
+  // A UID that can't make a key: the write fails (the caller keeps the work), never a silent no-op.
+  await assert.rejects(d.saveDraft("../x", { a: 1 }), (e) => e.code === "DV_DRAFTS_UNAVAILABLE");
   assert.equal(st.m.size, 0);
   assert.equal(await d.loadDraft("../x"), null);
+});
+
+test("localDrafts: a draft key takes any UID of digits and dots (a doubled dot too), as before the path rule was tightened", async () => {
+  const st = memStorage();
+  st.setItem("dv-draft-v1:1..2", JSON.stringify({ v: 1, parts: { m: 1 } }));
+  const d = S.localDrafts(st);
+  assert.deepEqual(await d.loadDraft("1..2"), { v: 1, parts: { m: 1 } }, "an older draft stays readable");
+  await d.saveDraft("1..2", { v: 2, users: { ana: { parts: {} } } });
+  assert.ok(st.m.has("dv-draft-v2:1..2"));
+  await assert.rejects(d.saveDraft("..", { a: 1 }), (e) => e.code === "DV_DRAFTS_UNAVAILABLE");
+});
+
+test("localDrafts: a v2 write removes the v1 draft only when it is the one last read (an older tab may have written since)", async () => {
+  const st = memStorage();
+  const d = S.localDrafts(st);
+  st.setItem("dv-draft-v1:1.2", JSON.stringify({ v: 1, user: "Ana", parts: { m: 1 } }));
+  await d.loadDraft("1.2");
+  st.setItem("dv-draft-v1:1.2", JSON.stringify({ v: 1, user: "Ana", parts: { m: 2 } })); // the older tab, after the read
+  await d.saveDraft("1.2", { v: 2, users: { ana: { parts: { m: 1 } } } });
+  assert.ok(st.m.has("dv-draft-v1:1.2"), "the newer v1 draft is kept");
+  await d.loadDraft("1.2"); // read again: now it is in what is written next
+  await d.saveDraft("1.2", { v: 2, users: { ana: { parts: { m: 2 } } } });
+  assert.ok(!st.m.has("dv-draft-v1:1.2"), "removed once read");
+  // Never read: kept.
+  const st2 = memStorage();
+  st2.setItem("dv-draft-v1:1.3", JSON.stringify({ v: 1, parts: { m: 3 } }));
+  await S.localDrafts(st2).saveDraft("1.3", { v: 2, users: {} });
+  assert.ok(st2.m.has("dv-draft-v1:1.3"));
 });
 
 test("sinks construct and store when localStorage access throws; drafts report DV_DRAFTS_UNAVAILABLE", async () => {
