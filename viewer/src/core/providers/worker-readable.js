@@ -78,10 +78,27 @@ export function readAll(r) {
   return source.read(0, source.size);
 }
 
-/** Opens what an "opfs" readable needs to be read synchronously (workers only); any other readable is returned as is. */
+/**
+ * Opens what an "opfs" readable needs to be read synchronously (workers only); any other readable is returned as is.
+ * Rejects with {code: "LOCAL_OPFS_UNSUPPORTED"} where the browser can't open a read-only access handle.
+ */
 export async function openReadable(r) {
   if (!r || r.kind !== "opfs" || r.access) return r;
-  const access = await r.handle.createSyncAccessHandle({ mode: "read-only" });
+  let access;
+  try {
+    access = await r.handle.createSyncAccessHandle({ mode: "read-only" });
+  } catch (error) {
+    // createSyncAccessHandle's options ({mode: "read-only"}, which lets several workers read one file at once) came in
+    // Chromium 121; an older one throws a TypeError for them. Without "read-only" a second worker's handle on the same
+    // file would fail, so the readable is refused in plain words instead.
+    if (error instanceof TypeError) {
+      const unsupported = new Error("OPFS read-only access needs Chromium 121 or later");
+      unsupported.code = "LOCAL_OPFS_UNSUPPORTED";
+      unsupported.cause = error;
+      throw unsupported;
+    }
+    throw error;
+  }
   return { ...r, access };
 }
 

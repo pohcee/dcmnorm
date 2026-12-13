@@ -72,6 +72,25 @@ test("toSyncSource refuses an unknown kind, and an opfs readable that was not op
   assert.throws(() => WR.toSyncSource({ kind: "opfs", handle: {} }), /openReadable/);
 });
 
+// Chromium before 121 has createSyncAccessHandle but not its options: {mode: "read-only"} throws a TypeError. Pre-121
+// Chromium can't be had in CI, so this is the only check of that mapping.
+test("openReadable maps TypeError from createSyncAccessHandle to LOCAL_OPFS_UNSUPPORTED", async () => {
+  const handle = {
+    kind: "file",
+    createSyncAccessHandle: async () => {
+      throw new TypeError("Failed to execute 'createSyncAccessHandle': mode is not supported");
+    },
+  };
+  await assert.rejects(WR.openReadable({ kind: "opfs", handle }), (e) => {
+    assert.equal(e.code, "LOCAL_OPFS_UNSUPPORTED");
+    assert.equal(e.message, "OPFS read-only access needs Chromium 121 or later");
+    return true;
+  });
+  // Any other failure (the file is gone, another tab holds a writer) is passed on as it is.
+  const busy = { kind: "file", createSyncAccessHandle: async () => { throw Object.assign(new Error("locked"), { name: "NoModificationAllowedError" }); } };
+  await assert.rejects(WR.openReadable({ kind: "opfs", handle: busy }), { name: "NoModificationAllowedError", message: "locked" });
+});
+
 test("readRange (page side) reads a range of every kind", async () => {
   assert.deepEqual([...(await WR.readRange({ kind: "bytes", bytes: bytes("abcdef") }, 1, 3))], [...bytes("bcd")]);
   assert.deepEqual([...(await WR.readRange({ kind: "file", file: new File([bytes("abcdef")], "f") }, 2, 2))], [...bytes("cd")]);

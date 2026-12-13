@@ -21,6 +21,22 @@ const STUDY_A2 = "1.2.826.0.1.3680043.10.1512.2";
 
 let tmp;
 const folder = (name) => path.join(tmp, name);
+// The repo's test files are handed to the page from their repo paths (setInputFiles), not served.
+const repoFile = (name) => path.join(__dirname, "../../../test/files", name);
+// The JPEG colour fixtures and the route each frame takes in Chromium (frame-route.js, browser-jpeg.js):
+//   sc_jpeg_baseline  RGB without an Adobe transform-0 marker: the browser would read it as YCbCr -> wasm;
+//   cr, s4            4:4:4 -> ImageDecoder;  n2, s2: 4:2:2 (h 2, v 1) -> ImageDecoder;
+//   n1, np            4:2:0 (vertical subsampling) -> createImageBitmap ("bitmap").
+const JPEG_COLOUR = [
+  ["sc_jpeg_baseline.dcm", "wasm"],
+  ["sc_jpeg_dcmtk_cr.dcm", "imagedecoder"],
+  ["sc_jpeg_dcmtk_ybr_n1.dcm", "bitmap"],
+  ["sc_jpeg_dcmtk_ybr_n2.dcm", "imagedecoder"],
+  ["sc_jpeg_dcmtk_ybr_np.dcm", "bitmap"],
+  ["sc_jpeg_dcmtk_ybr_s2.dcm", "imagedecoder"],
+  ["sc_jpeg_dcmtk_ybr_s4.dcm", "imagedecoder"],
+];
+const jpegSops = {};
 
 test.beforeAll(async () => {
   const F = await import(path.join(TEST_DIR, "fixtures.mjs"));
@@ -38,6 +54,16 @@ test.beforeAll(async () => {
   write("nodicom", [{ path: "README.TXT", bytes: Buffer.from("not DICOM") }, { path: "notes/a.txt", bytes: Buffer.from("nor this") }]);
   // One Enhanced CT-like multi-frame, 64 frames of 128x128 in HTJ2K (~0.7 MB): over a 64 KiB whole-read ceiling.
   write("enhanced", [F.enhancedVolume(wasm, { frames: 64, rows: 128, cols: 128, ts: "1.2.840.10008.1.2.4.201" })]);
+  // Volumes the plan resamples or refuses (Task 8): a 3 mm gap after frame 12 (irregular spacing: volumeFinish), slices
+  // drifting 55 pixels within a 16-pixel plane (a 70 degree "tilt": the deshear is refused), and an RGB series with
+  // volume geometry (colour: refused).
+  write("irregular", [F.enhancedVolume(wasm, { frames: 24, rows: 32, cols: 32, ts: "1.2.840.10008.1.2.4.201", zs: Array.from({ length: 24 }, (_, k) => k + (k >= 12 ? 3 : 0)) })]);
+  write("drift", [F.enhancedVolume(wasm, { frames: 48, rows: 16, cols: 16, tilt: 70 })]);
+  write("colourvol", [F.enhancedVolume(wasm, { frames: 12, rows: 32, cols: 32, rgb: true })]);
+  for (const name of JPEG_COLOUR.map(([n]) => n)) {
+    const tags = JSON.parse(wasm.readTags(new Uint8Array(fs.readFileSync(repoFile(name))), ["SOPInstanceUID"]));
+    jpegSops[name] = tags["00080018"];
+  }
 });
 
 test.afterAll(() => {
@@ -664,4 +690,345 @@ test.describe("local viewer", () => {
     })).toEqual([null, 0]);
     expectOnlySelf(requests);
   });
+});
+
+// Phase 3 (wasm frame APIs) in Chromium: the browser's own JPEG decoders against dcmnorm-wasm, the IndexedDB frame-index
+// cache, OPFS readables, and the volume paths that are resampled or refused at plan time.
+test.describe("frame APIs in Chromium", () => {
+  // The renderer draw the first pane shows now ("drawFrame", "drawStackFrame", "drawPlane", ...), or null.
+  const lastDraw = (page) =>
+    page.evaluate(() => {
+      const mpr = viewportGrid.controllers[0].mprController;
+      const r = mpr && mpr.gpuRenderer;
+      return r && r._lastDraw ? r._lastDraw.method : null;
+    });
+  const firstPaneArea = (page) => page.locator("#viewport-grid .viewport-pane .viewport-area").first();
+
+  // A screenshot of `locator` (what is on screen, whatever the tier: a WebGL canvas's buffer is gone after compositing),
+  // read back in the page over its middle half (clear of the HUD's corners and edge labels): {drawn: pixels unlike the
+  // pane's background (its top-left pixel), coloured: pixels whose channels are more than 24 apart}.
+  async function shotColours(page, locator) {
+    const png = (await locator.screenshot()).toString("base64");
+    return page.evaluate(async (b64) => {
+      const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0))], { type: "image/png" }));
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(bitmap, 0, 0);
+      const bg = ctx.getImageData(0, 0, 1, 1).data;
+      const [x0, y0, w, h] = [Math.floor(bitmap.width / 4), Math.floor(bitmap.height / 4), Math.ceil(bitmap.width / 2), Math.ceil(bitmap.height / 2)];
+      const px = ctx.getImageData(x0, y0, w, h).data;
+      let drawn = 0;
+      let coloured = 0;
+      for (let i = 0; i < px.length; i += 4) {
+        if (Math.abs(px[i] - bg[0]) + Math.abs(px[i + 1] - bg[1]) + Math.abs(px[i + 2] - bg[2]) > 24) drawn += 1;
+        if (Math.max(px[i], px[i + 1], px[i + 2]) - Math.min(px[i], px[i + 1], px[i + 2]) > 24) coloured += 1;
+      }
+      return { drawn, coloured };
+    }, png);
+  }
+
+  // DcmnormViewer.start on the files of `folderName` (a FileListProvider; the page's pickers are not used).
+  async function startOn(page, folderName, opts = {}) {
+    await page.evaluate(() => {
+      document.getElementById("host-input")?.remove();
+      const input = document.createElement("input");
+      input.type = "file";
+      input.id = "host-input";
+      input.multiple = true;
+      input.webkitdirectory = true;
+      input.hidden = true;
+      document.body.appendChild(input);
+    });
+    await page.locator("#host-input").setInputFiles(folder(folderName));
+    await page.evaluate(async (o) => {
+      const files = Array.from(document.getElementById("host-input").files);
+      window.__hostSession = await window.DcmnormViewer.start({ provider: new window.DVProviders.FileListProvider(files), ...o });
+      await window.__hostSession.opened;
+    }, opts);
+  }
+
+  // Every record of dcmnorm-viewer/frame-index, as JSON (typed arrays as arrays).
+  const frameIndexRecords = (page) =>
+    page.evaluate(
+      () =>
+        new Promise((resolve, reject) => {
+          const open = indexedDB.open("dcmnorm-viewer");
+          open.onerror = () => reject(open.error);
+          open.onsuccess = () => {
+            const db = open.result;
+            if (!db.objectStoreNames.contains("frame-index")) {
+              db.close();
+              resolve([]);
+              return;
+            }
+            const all = db.transaction("frame-index", "readonly").objectStore("frame-index").getAll();
+            all.onerror = () => reject(all.error);
+            all.onsuccess = () => {
+              db.close();
+              resolve(all.result.map((record) => JSON.stringify(record, (key, value) => (ArrayBuffer.isView(value) ? Array.from(value) : value))));
+            };
+          };
+        })
+    );
+
+  test("JPEG baseline decodes in the browser with the right colours", async ({ page, context }) => {
+    test.setTimeout(90000);
+    const requests = await openLocal(page, context);
+    await page.locator("#local-input-files").setInputFiles(JPEG_COLOUR.map(([name]) => repoFile(name)));
+    await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
+    await expect(page.locator(".hud-quality").first()).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+
+    // Each frame through the decode worker's frame op (the viewer's own path: worker scope), against the texture export
+    // over the same file's bytes, run here with the vendored dcmnorm-wasm.
+    const items = JPEG_COLOUR.map(([name]) => ({ name, sop: jpegSops[name], b64: fs.readFileSync(repoFile(name)).toString("base64") }));
+    const compared = await page.evaluate(async (list) => {
+      const jquery = document.querySelector('script[src*="vendor/jquery"]').src;
+      const wasm = await import(jquery.replace(/jquery-[^/]+\/jquery\.min\.js.*$/, "dcmnorm-wasm/dcmnorm_wasm.js"));
+      await wasm.default();
+      const out = [];
+      for (const { name, sop, b64 } of list) {
+        const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+        const want = wasm.exportFrameTextureRgb(bytes, { frameIndex: 0, compression: "none" }).payload;
+        const got = await window.__dvSource.decodeForTest(sop, 0);
+        const a = got.dataBytes;
+        const n = got.width * got.height;
+        const row = { name, route: got.route, sampleFormat: got.sampleFormat, width: got.width, height: got.height, maxDiff: null, overOne: 0, overTwo: 0, alpha255: true };
+        if (got.sampleFormat === "rgba8" && a.length === 4 * n && want.length === 3 * n) {
+          row.maxDiff = 0;
+          for (let p = 0; p < n; p += 1) {
+            for (let c = 0; c < 3; c += 1) {
+              const d = Math.abs(a[4 * p + c] - want[3 * p + c]);
+              if (d > row.maxDiff) row.maxDiff = d;
+              if (d > 1) row.overOne += 1;
+              if (d > 2) row.overTwo += 1;
+            }
+            if (a[4 * p + 3] !== 255) row.alpha255 = false;
+          }
+        }
+        out.push(row);
+      }
+      return out;
+    }, items);
+    test.info().annotations.push({ type: "jpeg colour", description: JSON.stringify(compared.map(({ name, route, maxDiff, overOne }) => ({ name, route, maxDiff, overOne }))) });
+    for (const [name, route] of JPEG_COLOUR) {
+      const row = compared.find((r) => r.name === name);
+      expect(row, name).toMatchObject({ route, sampleFormat: "rgba8", width: 100, height: 100, alpha255: true, overTwo: 0 });
+      expect(row.maxDiff, `${name}: max channel difference`).toBeLessThanOrEqual(2);
+      // 4:2:2 stays on ImageDecoder only while it is within 1 of dcmnorm (the I420 safety net doesn't cover I422).
+      if (/_(n2|s2)\.dcm$/.test(name)) expect(row.maxDiff, `${name}: 4:2:2 on ImageDecoder`).toBeLessThanOrEqual(1);
+    }
+    // Every route the frames took is counted.
+    const routes = await page.evaluate(() => window.__dvSource.stats.routes);
+    for (const route of new Set(JPEG_COLOUR.map(([, r]) => r))) {
+      expect(routes[route], `stats.routes.${route}`).toBeGreaterThanOrEqual(JPEG_COLOUR.filter(([, r]) => r === route).length);
+    }
+
+    // One check per image of what the pane shows (not a blank viewport). A colour JPEG baseline frame is shown as the
+    // browser draws its JPEG (the passthrough tier, "LOSSY (SRC)"), not from a GPU texture, so the pane is read from a
+    // screenshot: the colour bars of the fixture are there (pixels whose channels are more than 24 apart).
+    const pane = page.locator("#viewport-grid .viewport-pane").first();
+    const seen = new Set();
+    await page.evaluate(() => viewportGrid.controllers[0].goToImageEdge("first"));
+    for (let i = 0; i < JPEG_COLOUR.length; i += 1) {
+      if (i > 0) expect(await page.evaluate(() => viewportGrid.controllers[0].navigateSeriesImages(1))).toBe(true);
+      const sop = await page.evaluate(() => viewportGrid.controllers[0].getSelectedImageInstance().sopInstanceUID);
+      await expect(pane.locator(".hud-subtitle")).toContainText(`Image ${i + 1}/${JPEG_COLOUR.length}`, { timeout: 30000 });
+      await expect.poll(async () => (await shotColours(page, firstPaneArea(page))).coloured, { timeout: 30000, message: `image ${sop} drawn` }).toBeGreaterThan(1000);
+      seen.add(sop);
+    }
+    expect([...seen].sort()).toEqual(Object.values(jpegSops).sort());
+    expectOnlySelf(requests);
+  });
+
+  test("a reopen uses the frame index cache", async ({ page, context }) => {
+    test.setTimeout(90000);
+    await page.addInitScript(() => {
+      window.DV_AUTOSTART = false;
+    });
+    const requests = await openLocal(page, context);
+    await startOn(page, "enhanced");
+    expect((await page.evaluate(() => window.__dvSource.stats.frameIndex)).scanned).toBeGreaterThanOrEqual(1);
+    // The scanned index is written in the background (the open does not wait for it).
+    await expect.poll(() => frameIndexRecords(page).then((r) => r.length), { timeout: 15000 }).toBeGreaterThan(0);
+
+    await page.reload();
+    await startOn(page, "enhanced");
+    const reopened = await page.evaluate(() => window.__dvSource.stats.frameIndex);
+    expect(reopened.cached).toBeGreaterThanOrEqual(1);
+    expect(reopened.scanned).toBe(0);
+    await expect(page.locator(".viewport-hud .hud-title").first()).toBeVisible({ timeout: 30000 });
+
+    await page.evaluate(() => window.DcmnormViewer.clearFrameIndexCache());
+    expect(await frameIndexRecords(page)).toEqual([]);
+    await page.reload();
+    await startOn(page, "enhanced");
+    expect((await page.evaluate(() => window.__dvSource.stats.frameIndex)).scanned).toBeGreaterThanOrEqual(1);
+    expectOnlySelf(requests);
+  });
+
+  test("IndexedDB holds no patient data", async ({ page, context, consoleErrors }) => {
+    consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|video \(1\.2\.840\.10008\.1\.2\.4\.100\)/);
+    await page.addInitScript(() => {
+      window.DV_AUTOSTART = false;
+    });
+    const requests = await openLocal(page, context);
+    await startOn(page, "alpha");
+    await expect(page.locator(`.thumb-item[data-study-uid="${STUDY_A1}"]`).first()).toBeVisible({ timeout: 30000 });
+    await expect.poll(() => frameIndexRecords(page).then((r) => r.length), { timeout: 15000 }).toBeGreaterThan(5);
+    const records = await frameIndexRecords(page);
+    const text = records.join("\n");
+    // The files' own paths, relative (as the provider lists them) and absolute.
+    const paths = [];
+    const walk = (dir) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) walk(full);
+        else paths.push(full, path.relative(folder("alpha"), full), path.join("alpha", path.relative(folder("alpha"), full)));
+      }
+    };
+    walk(folder("alpha"));
+    const forbidden = ["SYNTHETIC^ALPHA", "SYNTHETIC", "ALPHA", "SYN-A", STUDY_A1, STUDY_A2, tmp, ...paths];
+    expect(forbidden.filter((needle) => text.includes(needle)), "patient data in the frame-index store").toEqual([]);
+    // What a record does hold: offsets and pixel layout.
+    expect(JSON.parse(records[0]).value).toHaveProperty("spans");
+    expectOnlySelf(requests);
+  });
+
+  test("an OPFS readable opens", async ({ page, context }) => {
+    const ct = fs.readFileSync(repoFile("ct.dcm")).toString("base64");
+    await page.addInitScript((b64) => {
+      window.DV_AUTOSTART = false;
+      // The CT fixture, written into this origin's private file system before the page runs.
+      window.__opfsCt = (async () => {
+        const root = await navigator.storage.getDirectory();
+        const handle = await root.getFileHandle("ct.dcm", { create: true });
+        const writable = await handle.createWritable();
+        await writable.write(Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0)));
+        await writable.close();
+        return handle;
+      })();
+    }, ct);
+    const requests = await openLocal(page, context);
+    await page.evaluate(async () => {
+      const handle = await window.__opfsCt;
+      const file = await handle.getFile();
+      const provider = {
+        kind: "opfs",
+        async *list() {
+          yield { id: "ct", path: "ct.dcm", size: file.size, lastModified: file.lastModified };
+        },
+        readable() {
+          return { kind: "opfs", handle };
+        },
+      };
+      window.__hostSession = await window.DcmnormViewer.start({ provider });
+      await window.__hostSession.opened;
+    });
+    await expect(page.locator("#local-start")).toBeHidden();
+    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
+    expect(await lastDraw(page)).toMatch(/^draw(Stack)?Frame$/);
+    await expect.poll(async () => (await shotColours(page, firstPaneArea(page))).drawn, { timeout: 30000 }).toBeGreaterThan(1000);
+    const stats = await page.evaluate(() => window.__dvSource.stats);
+    expect(stats.frameIndex.scanned).toBe(1);
+    expect(Object.values(stats.routes).reduce((a, b) => a + b, 0)).toBeGreaterThan(0);
+    expect(stats.wholeReads).toBe(0);
+    await page.evaluate(() => window.__hostSession.close());
+    expectOnlySelf(requests);
+  });
+
+  // Logs the decode pool's ops (studySource._pool.run), as window.__dvOps.
+  const logOps = (page) =>
+    page.evaluate(() => {
+      window.__dvOps = [];
+      const pool = studySource._pool;
+      const run = pool.run.bind(pool);
+      pool.run = (op, msg, opts) => {
+        window.__dvOps.push(op);
+        return run(op, msg, opts);
+      };
+    });
+
+  // The instance record of the opened enhanced file, for a volumePlan job of the test's own.
+  const planOf = (page) =>
+    page.evaluate(async () => {
+      const record = [...studySource._index.studies.values()].flatMap((s) => s.instances)[0];
+      const files = [{ id: record.id, readable: record.readable, pixelDataOffset: record.frameIndex ? record.frameIndex.pixelDataOffset : null }];
+      return studySource._pool.run("volumePlan", { files }, { priority: "interactive" }).then(
+        (plan) => ({ ok: true, irregularSpacing: plan.irregularSpacing, needsDeshear: plan.needsDeshear, depth: plan.depth }),
+        (e) => ({ ok: false, code: e.code, message: e.message })
+      );
+    });
+
+  test("an irregularly spaced volume is resampled (volumeFinish) and opens in MPR", async ({ page, context }) => {
+    test.setTimeout(90000);
+    await page.addInitScript(() => {
+      window.DV_AUTOSTART = false;
+    });
+    const requests = await openLocal(page, context);
+    await startOn(page, "irregular");
+    await expect(page.locator(".viewport-hud .hud-title").first()).toBeVisible({ timeout: 30000 });
+    expect(await planOf(page)).toEqual({ ok: true, irregularSpacing: true, needsDeshear: false, depth: 24 });
+    await logOps(page);
+    await page.evaluate(() => viewportGrid.controllers[0].setMprView("coronal"));
+    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].mprController.active), { timeout: 30000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => !viewportGrid.controllers[0].mprController.buildingVolume), { timeout: 60000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].mprController.gpuMode), { timeout: 30000 }).toBeTruthy();
+    await expect.poll(() => lastDraw(page), { timeout: 30000 }).toBe("drawPlane");
+    await expect.poll(async () => (await shotColours(page, firstPaneArea(page))).drawn, { timeout: 30000 }).toBeGreaterThan(1000);
+    const ops = await page.evaluate(() => window.__dvOps);
+    expect(ops).toContain("volumePlan");
+    expect(ops).toContain("volumeFinish");
+    expect(await page.evaluate(() => window.__dvSource.stats.wholeReads)).toBe(0);
+    await page.evaluate(() => window.__hostSession.close());
+    expectOnlySelf(requests);
+  });
+
+  // A plan-time refusal (VOLUME_UNSUPPORTED): the decode worker's plan and the source's volume request both refuse with
+  // the code, and the viewer stays on the series' frames.
+  for (const [folderName, message] of [
+    ["drift", /^inconsistent slice geometry: slice positions drift \d+ pixels within the slice plane/],
+    ["colourvol", /^unsupported PhotometricInterpretation for volume building/],
+  ]) {
+    test(`a volume refused at plan time (${folderName}): VOLUME_UNSUPPORTED, no console error, the frames still draw`, async ({ page, context, consoleErrors }) => {
+      test.setTimeout(90000);
+      await page.addInitScript(() => {
+        window.DV_AUTOSTART = false;
+      });
+      const requests = await openLocal(page, context);
+      await startOn(page, folderName);
+      await expect(page.locator(".viewport-hud .hud-title").first()).toBeVisible({ timeout: 30000 });
+      // The plan itself, from the file's compact header in the decode worker.
+      const plan = await planOf(page);
+      expect(plan).toMatchObject({ ok: false, code: "VOLUME_UNSUPPORTED" });
+      expect(plan.message).toMatch(message);
+      // What the viewer asks for: refused with the same code.
+      const asked = await page.evaluate(async () => {
+        const c = viewportGrid.controllers[0];
+        const inst = c.getSelectedImageInstance();
+        return studySource
+          .wsRequest("studies.mprVolumeTexture", { studyInstanceUID: c.selectedSeries.studyInstanceUID || inst.studyInstanceUID, seriesInstanceUID: inst.seriesInstanceUID })
+          .then(() => ({ ok: true }), (e) => ({ ok: false, code: e.code, message: e.message }));
+      });
+      expect(asked).toMatchObject({ ok: false, code: "VOLUME_UNSUPPORTED" });
+      // What the user sees on asking for MPR: the volume build is refused (the GPU tier stays off, nothing keeps
+      // "building"), the local source has no server reformat to fall back to, and the pane keeps drawing the series'
+      // stored frames from their texture. The refusal is a console warning, never an error.
+      const warnings = [];
+      page.on("console", (msg) => {
+        if (msg.type() === "warning") warnings.push(msg.text());
+      });
+      await page.evaluate(() => viewportGrid.controllers[0].setMprView("coronal"));
+      await expect.poll(() => warnings.some((w) => /GPU volume load failed/.test(w)), { timeout: 30000 }).toBe(true);
+      expect(await page.evaluate(() => {
+        const mpr = viewportGrid.controllers[0].mprController;
+        return { building: mpr.buildingVolume, gpuMode: !!mpr.gpuMode, mprReformat: studySource.can("mprReformat") };
+      })).toEqual({ building: false, gpuMode: false, mprReformat: false });
+      expect(await lastDraw(page)).toMatch(/^draw(Stack)?Frame$/);
+      await expect.poll(async () => (await shotColours(page, firstPaneArea(page))).drawn, { timeout: 30000 }).toBeGreaterThan(1000);
+      expect(consoleErrors.all, "console errors").toEqual([]);
+      expect(await page.evaluate(() => window.__dvSource.stats.wholeReads)).toBe(0);
+      await page.evaluate(() => window.__hostSession.close());
+      expectOnlySelf(requests);
+    });
+  }
 });
