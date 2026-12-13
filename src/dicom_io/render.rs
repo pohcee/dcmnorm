@@ -2783,10 +2783,11 @@ fn decode_overlay_data_bits(
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_modality_lut, apply_voi_lut, apply_voi_window, clamped_box, mpeg4_input_pixel_format, mpeg4_muxer_name,
-        mpeg4_video_filter, normalize_decoded_render_attributes, read_lut_from_sequence,
-        render_dicom_frame, try_extract_passthrough_jpeg_frame, ybr_rct_to_rgb, ybr_to_rgb,
-        BoundingBox, BoxLength, Lut, RenderFrameOutput, RenderOutputFormat, RenderPipelineOptions,
+        apply_modality_lut, apply_voi_lut, apply_voi_window, clamped_box, mpeg4_input_pixel_format,
+        mpeg4_muxer_name, mpeg4_video_filter, normalize_decoded_render_attributes,
+        read_lut_from_sequence, render_dicom_frame, try_extract_passthrough_jpeg_frame,
+        ybr_rct_to_rgb, ybr_to_rgb, BoundingBox, BoxLength, Lut, RenderFrameOutput,
+        RenderOutputFormat, RenderPipelineOptions,
     };
     use crate::dicom_io::read_dicom_file;
     use dcmnorm_core::{DataElement, PrimitiveValue, Tag, VR};
@@ -3144,7 +3145,11 @@ mod tests {
         values.push(736.0);
         let rendered = apply_voi_window(&values, Some(50.0), Some(350.0));
         assert_eq!(rendered[0], 0);
-        let body_mean = rendered[100..1000].iter().map(|v| f64::from(*v)).sum::<f64>() / 900.0;
+        let body_mean = rendered[100..1000]
+            .iter()
+            .map(|v| f64::from(*v))
+            .sum::<f64>()
+            / 900.0;
         assert!((120.0..200.0).contains(&body_mean), "body mean {body_mean}");
     }
 
