@@ -42,9 +42,11 @@ use ::dcmnorm::dicom_io::{
 };
 use ::dcmnorm::dicom_io::{
     describe_wsi_files as dcm_describe_wsi_files,
+    describe_wsi_layout_files as dcm_describe_wsi_layout_files,
     plane_params_for_region as dcm_plane_params_for_region, render_volume as dcm_render_volume,
     render_volume_pixels as dcm_render_volume_pixels, render_wsi_files as dcm_render_wsi_files,
-    resolve_volume_render_params as dcm_resolve_volume_render_params, Region as DcmRegion,
+    resolve_volume_render_params as dcm_resolve_volume_render_params,
+    wsi_layout_json as dcm_wsi_layout_json, Region as DcmRegion,
     VolumeRenderOptions as DcmVolumeRenderOptions, WsiLevelInfo as DcmWsiLevelInfo,
     WsiRenderOptions as DcmWsiRenderOptions, DEFAULT_WSI_MAX_OUTPUT_PIXELS,
 };
@@ -1624,6 +1626,25 @@ fn describe_wsi(py: Python<'_>, file_paths: Vec<String>) -> PyResult<Vec<WsiLeve
     Ok(levels.into_iter().map(WsiLevel::from).collect())
 }
 
+/// The tile layout of a whole slide image from `file_paths` (any of its instances, in any order:
+/// pyramid levels, LABEL, OVERVIEW; only headers are read), as a dict with camelCase keys - the
+/// JSON of the wasm and Node `describeWsiLayout` and `dcmnorm --wsi-layout`:
+/// `{"levels": [{"level", "tiles"}], "extras", "skipped", "opticalPaths"}`. A level's `tiles` is
+/// `{"kind": "full", "tilesAcross", "tilesDown", "frameOrder"}` (TILED_FULL) or
+/// `{"kind": "sparse", "frames": [{"frame", "columnPx", "rowPx", "focalPlane", "opticalPath"}]}`
+/// (TILED_SPARSE). See docs/cli.md (`--wsi-layout`) for the rules.
+#[pyfunction]
+fn describe_wsi_layout(py: Python<'_>, file_paths: Vec<String>) -> PyResult<PyObject> {
+    let paths: Vec<PathBuf> = file_paths.into_iter().map(PathBuf::from).collect();
+    let json = py.allow_threads(|| {
+        guarded(|| {
+            let layout = dcm_describe_wsi_layout_files(&paths).map_err(to_py_err)?;
+            Ok(dcm_wsi_layout_json(&layout).to_string())
+        })
+    })?;
+    Ok(py.import("json")?.call_method1("loads", (json,))?.unbind())
+}
+
 /// Stitches the tiles of a whole slide image into one JPEG/PNG: the whole slide, or
 /// `region=(x, y, width, height)` in BASE level pixels (clamped to the slide). `file_paths` are
 /// the pyramid levels of one slide (one file works too); the coarsest level that still covers
@@ -2577,6 +2598,7 @@ fn dcmnorm(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<OverlaySummary>()?;
 
     module.add_function(wrap_pyfunction!(describe_wsi, module)?)?;
+    module.add_function(wrap_pyfunction!(describe_wsi_layout, module)?)?;
     module.add_function(wrap_pyfunction!(render_wsi, module)?)?;
     module.add_class::<WsiLevel>()?;
     module.add_class::<RenderedWsi>()?;

@@ -163,6 +163,7 @@ Frames (see [Index the frames of a file](#index-the-frames-of-a-file-with---inde
 
 - `--index-frames`
 - `--index-frames-scan`
+- `--wsi-layout` (see [Describe a slide's tile layout](#describe-a-slides-tile-layout-with---wsi-layout))
 
 ### JSON conversion defaults
 
@@ -439,6 +440,71 @@ dcmnorm --index-frames --index-frames-scan ct.dcm         # ignore the offset ta
 
 A file that isn't Part 10 DICOM (no File Meta), is deflated, or declares more frames than its
 Pixel Data can hold is an error.
+
+### Describe a slide's tile layout with `--wsi-layout`
+
+`dcmnorm --wsi-layout FILES... [OUTPUT]` prints the tile layout of a whole slide image (VL Whole
+Slide Microscopy) as JSON, to `OUTPUT` or stdout. `FILES` are the slide's instances: its pyramid
+levels and any LABEL or OVERVIEW image, in any order (the levels must share one series).
+`OUTPUT` is the last path when it ends in
+`.json`; an `OUTPUT` that is one of the inputs is refused. Only each file's header is read, so a
+slide of tens of thousands of tiles per level is described in milliseconds. This is what the
+bindings' `describeWsiLayout` / `describe_wsi_layout` return, and what the browser viewer draws a
+slide from. `--wsi-layout` can't be combined with the other modes (`--index-frames`, `--wsi`,
+`--register`, ...).
+
+```bash
+dcmnorm --wsi-layout slide/*.dcm                 # to stdout
+dcmnorm --wsi-layout slide/*.dcm layout.json     # into a file
+```
+
+```json
+{
+  "levels": [
+    {
+      "level": {
+        "index": 0, "inputIndex": 1, "totalColumns": 1000, "totalRows": 750,
+        "tileColumns": 256, "tileRows": 256, "numberOfFrames": 12,
+        "dimensionOrganization": "TILED_FULL", "focalPlanes": 1, "opticalPaths": 1,
+        "samplesPerPixel": 3, "photometricInterpretation": "YBR_FULL_422",
+        "transferSyntaxUid": "1.2.840.10008.1.2.4.50",
+        "imageType": ["ORIGINAL", "PRIMARY", "VOLUME", "NONE"],
+        "sopInstanceUid": "2.25.4242424242.10.0", "seriesInstanceUid": "2.25.4242424242.2",
+        "pixelSpacingMm": [0.0005, 0.0005], "downsample": 1.0
+      },
+      "tiles": {
+        "kind": "full", "tilesAcross": 4, "tilesDown": 3,
+        "frameOrder": "((opticalPath*focalPlanes+focalPlane)*tilesDown+row)*tilesAcross+column"
+      }
+    }
+  ],
+  "extras": [{ "kind": "LABEL", "inputIndex": 2, "sopInstanceUid": "2.25.4001", "columns": 128, "rows": 128 }],
+  "skipped": [],
+  "opticalPaths": [{ "identifier": "1", "objectiveLensPower": 20.0, "hasIccProfile": false }]
+}
+```
+
+(The keys come out in alphabetical order.)
+
+- `levels`: the pyramid levels (every instance that isn't a LABEL or OVERVIEW), base (largest)
+  first. `inputIndex` is the
+  instance's position in `FILES`; `downsample` is base `totalColumns` / this level's.
+  `sopInstanceUid`, `seriesInstanceUid` and `pixelSpacingMm` are left out when the file has none.
+- `tiles.kind: "full"` (TILED_FULL): no frame is listed. The frame (0-based) of the tile at
+  `column`, `row` of focal plane `focalPlane` and optical path `opticalPath` is `frameOrder`:
+  `((opticalPath * focalPlanes + focalPlane) * tilesDown + row) * tilesAcross + column`, with
+  `tilesAcross` = ceil(totalColumns / tileColumns) and `tilesDown` = ceil(totalRows / tileRows).
+  Tile (`column`, `row`) is at (`column` x `tileColumns`, `row` x `tileRows`).
+- `tiles.kind: "sparse"` (TILED_SPARSE): `frames` lists every frame, in frame order, with its
+  top-left `columnPx` / `rowPx` in the level's pixels (0-based) and its `focalPlane` and
+  `opticalPath`. A position need not be on the tile grid, and a position no frame covers has no
+  tile.
+- `extras`: the LABEL and OVERVIEW images (ImageType value 3), with their size, in input order.
+  A LABEL or OVERVIEW given alone gives a layout with no levels.
+- `skipped`: level candidates that couldn't be described (a missing total pixel matrix, sparse
+  frames that can't be placed), each with its `reason`, in input order.
+- `opticalPaths`: the base level's optical paths in order, with `description` and
+  `objectiveLensPower` when present and whether the path has an ICC profile.
 
 ### Override type detection with `--input-type` / `--output-type`
 

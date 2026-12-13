@@ -768,6 +768,15 @@ struct Cli {
     #[arg(
         long,
         action = ArgAction::SetTrue,
+        help = "Print the tile layout of a whole slide image as JSON, instead of the default DICOM/JSON conversion: the paths are the slide's FILES (its pyramid levels, LABEL and OVERVIEW images) and an optional OUTPUT, the last path when it ends in .json (else stdout). Lists each level (base first) with its tile grid (TILED_FULL: tiles across and down plus the frame order rule) or every frame's position (TILED_SPARSE), the LABEL/OVERVIEW extras, the instances left out and why, and the optical paths. Reads only each file's header",
+        help_heading = "Frames",
+        display_order = 77
+    )]
+    wsi_layout: bool,
+
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
         help = "Validate INPUT's DICOM metadata for internal consistency (bits/samples/photometric relationships, pixel data length, transfer-syntax-vs-actual-bytes, UID sanity, geometry) instead of the default DICOM/JSON conversion. Prints OK/WARN/FAIL per file; add --output-type json for a structured report",
         help_heading = "Validation",
         display_order = 81
@@ -1776,6 +1785,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if cli.index_frames {
         return run_index_frames(&cli);
+    }
+    if cli.wsi_layout {
+        return run_wsi_layout(&cli);
     }
 
     if cli.check_dicom {
@@ -4965,12 +4977,13 @@ fn validate_check_dicom_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Error
     Ok(())
 }
 
-/// `--register`, `--write-registration` and `--index-frames` each run alone: all three are
-/// checked before any of them is dispatched.
+/// `--register`, `--write-registration`, `--index-frames` and `--wsi-layout` each run alone: all
+/// four are checked before any of them is dispatched.
 fn validate_frame_and_registration_modes(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     validate_register_flags(cli)?;
     validate_write_registration_flags(cli)?;
-    validate_index_frames_flags(cli)
+    validate_index_frames_flags(cli)?;
+    validate_wsi_layout_flags(cli)
 }
 
 /// Refuses an OUTPUT that is the INPUT (under any spelling), which writing would destroy.
@@ -5090,6 +5103,65 @@ fn run_index_frames(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     }
     let text = serde_json::to_string_pretty(&frame_index_json(input, cli.index_frames_scan)?)?;
     match cli.paths.get(1) {
+        Some(path) => fs::write(path, text + "\n")?,
+        None => println!("{text}"),
+    }
+    Ok(())
+}
+
+fn validate_wsi_layout_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let invalid = |message: &str| -> Result<(), Box<dyn std::error::Error>> {
+        Err(io::Error::new(ErrorKind::InvalidInput, message.to_owned()).into())
+    };
+    if !cli.wsi_layout {
+        return Ok(());
+    }
+    if cli.register
+        || cli.write_registration
+        || cli.index_frames
+        || cli.wsi
+        || cli.mpr_requested()
+        || cli.vr_requested()
+        || cli.histogram
+        || cli.check_dicom
+        || cli.check_dicom_logic
+    {
+        return invalid(
+            "--wsi-layout can't be combined with --register, --write-registration, --index-frames, --wsi, --mpr, --vr, --histogram, --check-dicom or --check-dicom-logic",
+        );
+    }
+    if cli.stdin_paths || wsi_layout_paths(cli).0.is_empty() {
+        return invalid("--wsi-layout takes FILES... [OUTPUT]");
+    }
+    Ok(())
+}
+
+/// `--wsi-layout`'s paths: the slide's files, and OUTPUT when the last of 2+ paths ends in .json.
+fn wsi_layout_paths(cli: &Cli) -> (&[PathBuf], Option<&Path>) {
+    let is_json = |path: &Path| {
+        path.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+    };
+    match cli.paths.split_last() {
+        Some((last, inputs)) if is_json(last) => (inputs, Some(last)),
+        _ => (&cli.paths, None),
+    }
+}
+
+/// `dcmnorm --wsi-layout FILES... [OUTPUT]`: the slide's layout, as the bindings'
+/// `describeWsiLayout` returns it, pretty-printed to OUTPUT or stdout.
+fn run_wsi_layout(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+    use dcmnorm::dicom_io::{describe_wsi_layout_files, wsi_layout_json};
+    let (inputs, output) = wsi_layout_paths(cli);
+    if let Some(output) = output {
+        for input in inputs {
+            refuse_output_over_input(input, output, "--wsi-layout")?;
+        }
+    }
+    let layout = describe_wsi_layout_files(inputs)?;
+    let text = serde_json::to_string_pretty(&wsi_layout_json(&layout))?;
+    match output {
         Some(path) => fs::write(path, text + "\n")?,
         None => println!("{text}"),
     }
@@ -5623,6 +5695,7 @@ mod tests {
             register_levels: None,
             index_frames: false,
             index_frames_scan: false,
+            wsi_layout: false,
             write_registration: false,
         }
     }
@@ -7714,6 +7787,89 @@ mod tests {
                 "{name}: headerLength"
             );
         }
+    }
+
+    /// `value` with every number as an f64, so a layout compares as parsed JSON does in the
+    /// bindings (the snapshot's `1` and dcmnorm's `1.0` are the same number).
+    fn json_numbers_as_f64(value: &serde_json::Value) -> serde_json::Value {
+        use serde_json::Value;
+        match value {
+            Value::Number(n) => serde_json::json!(n.as_f64().unwrap()),
+            Value::Array(items) => Value::Array(items.iter().map(json_numbers_as_f64).collect()),
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .map(|(k, v)| (k.clone(), json_numbers_as_f64(v)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+
+    #[test]
+    fn wsi_layout_matches_the_bindings_snapshot() {
+        // test/wsi_layout/expected.json: the wasm build's describeWsiLayout of each case, which
+        // the Node, Python and Java bindings are checked against too.
+        let expected: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(repo_root().join("test/wsi_layout/expected.json")).unwrap(),
+        )
+        .unwrap();
+        let cases = expected["cases"].as_array().unwrap();
+        assert!(cases.len() >= 8);
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let output = temp_output_path("wsi-layout").with_extension("json");
+            let mut args = vec!["dcmnorm".to_owned(), "--wsi-layout".to_owned()];
+            for file in case["files"].as_array().unwrap() {
+                args.push(
+                    fixture_path(file.as_str().unwrap())
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+            args.push(output.to_string_lossy().into_owned());
+            let cli = Cli::try_parse_from(&args).unwrap().finalize();
+            super::validate_frame_and_registration_modes(&cli).unwrap();
+            super::run_wsi_layout(&cli).unwrap();
+            let got: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&output).unwrap()).unwrap();
+            let _ = fs::remove_file(&output);
+            assert_eq!(
+                json_numbers_as_f64(&got),
+                json_numbers_as_f64(&case["layout"]),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn wsi_layout_flags_are_validated() {
+        let with = |paths: &[&str], f: fn(&mut Cli)| {
+            let mut cli = Cli {
+                paths: paths.iter().map(PathBuf::from).collect(),
+                ..base_cli()
+            };
+            cli.wsi_layout = true;
+            f(&mut cli);
+            super::validate_frame_and_registration_modes(&cli)
+        };
+        assert!(with(&["a.dcm"], |_| {}).is_ok());
+        assert!(with(&["a.dcm", "b.dcm", "c.dcm", "out.json"], |_| {}).is_ok());
+        assert!(with(&[], |_| {}).is_err());
+        assert!(with(&["out.json"], |_| {}).is_err());
+        assert!(with(&["a.dcm"], |c| c.index_frames = true).is_err());
+        assert!(with(&["a.dcm"], |c| c.histogram = true).is_err());
+        assert!(with(&["a.dcm"], |c| c.stdin_paths = true).is_err());
+        // An OUTPUT that is one of the inputs is refused before anything is written.
+        let input = temp_output_path("wsi-layout-input").with_extension("json");
+        fs::copy(fixture_path("wsi_synth/sparse_native.dcm"), &input).unwrap();
+        let cli = Cli {
+            paths: vec![input.clone(), input.clone()],
+            wsi_layout: true,
+            ..base_cli()
+        };
+        let error = super::run_wsi_layout(&cli).unwrap_err().to_string();
+        let _ = fs::remove_file(&input);
+        assert!(error.contains("is the input"), "{error}");
     }
 
     #[test]

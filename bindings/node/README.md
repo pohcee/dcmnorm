@@ -185,6 +185,12 @@ const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO,
   `focalPlane`, `opticalPath`, `maxOutputPixels` (default 100 million; larger outputs reject),
   `windowCenter`/`windowWidth` (monochrome slides). `RenderedWsi` is `{ mimeType, width, height,
   data, level: WsiLevel, region, levelRegion, tilesDecoded }`. Mirrors the CLI's `--wsi`.
+- `describeWsiLayout(filePaths: string[]): Promise<WsiSlideLayout>` — the slide's tile layout
+  from any of its files (levels, LABEL, OVERVIEW; headers only): `{ levels: [{ level, tiles }],
+  extras, skipped, opticalPaths }`, where `tiles` is `{ kind: "full", tilesAcross, tilesDown,
+  frameOrder }` or `{ kind: "sparse", frames: [{ frame, columnPx, rowPx, focalPlane,
+  opticalPath }] }`. The same JSON as the wasm package's `describeWsiLayout` and the CLI's
+  `--wsi-layout` ([docs/cli.md](../../docs/cli.md)).
 - `describeWsi(filePaths: string[]): Promise<WsiLevel[]>` — the pyramid those files form, base
   level first, from their headers alone: `{ index, inputIndex, totalColumns, totalRows,
   tileColumns, tileRows, numberOfFrames, dimensionOrganization, focalPlanes, opticalPaths,

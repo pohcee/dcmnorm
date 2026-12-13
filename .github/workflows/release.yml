@@ -932,10 +932,11 @@ jobs:
           node bindings/wasm/test/dicomdir-parity.mjs
           DCMNORM_DICOMDIR_ORACLE=1 node bindings/node/test/dicomdir.js
 
-      - name: Frame API tests (wasm == Node == test/frames/expected.json)
+      - name: Frame API tests (wasm == Node == test/frames/expected.json and test/wsi_layout/expected.json)
         run: |
           cp target/release/libdcmnorm_node.so bindings/node/dcmnorm-node.linux-x64-gnu.node
           node bindings/wasm/test/frames-parity.mjs
+          node bindings/wasm/test/wsi-layout-parity.mjs
           node bindings/node/test/frames.js
 
   build-wasm:

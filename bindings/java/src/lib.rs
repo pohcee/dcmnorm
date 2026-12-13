@@ -50,9 +50,11 @@ use dcmnorm::dicom_io::{
     TextureCompression as DcmTextureCompression, Volume as DcmVolume,
 };
 use dcmnorm::dicom_io::{
-    describe_wsi_files as dcm_describe_wsi_files, plane_params_for_region,
-    render_wsi_files as dcm_render_wsi_files, Region as DcmRegion, WsiLevelInfo as DcmWsiLevelInfo,
-    WsiRenderOptions as DcmWsiRenderOptions, DEFAULT_WSI_MAX_OUTPUT_PIXELS,
+    describe_wsi_files as dcm_describe_wsi_files,
+    describe_wsi_layout_files as dcm_describe_wsi_layout_files, plane_params_for_region,
+    render_wsi_files as dcm_render_wsi_files, wsi_layout_json as dcm_wsi_layout_json,
+    Region as DcmRegion, WsiLevelInfo as DcmWsiLevelInfo, WsiRenderOptions as DcmWsiRenderOptions,
+    DEFAULT_WSI_MAX_OUTPUT_PIXELS,
 };
 
 // Volume rendering (renderVolume / renderVolumePixels), kept in its own import list.
@@ -2103,6 +2105,36 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeDescribeWsi<'local>
             .map_err(|error| ApiError::invalid_argument(format!("invalid file paths: {error}")))?;
         let levels = dcm_describe_wsi_files(&paths)?;
         Ok(serde_json::Value::Array(levels.iter().map(wsi_level_json).collect()).to_string())
+    });
+
+    match result {
+        Ok(json) => match env.new_string(json) {
+            Ok(value) => value.into_raw(),
+            Err(error) => throw(&mut env, error.to_string()),
+        },
+        Err(error) => throw_api_error(&mut env, &error),
+    }
+}
+
+/// The tile layout of a whole slide image from its files (any of its instances; only headers
+/// are read), as the JSON string of `wsi_layout_json` - the shape the wasm and Node
+/// `describeWsiLayout` and `dcmnorm --wsi-layout` give.
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeDescribeWsiLayout<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    file_paths_json: JString<'local>,
+) -> jstring {
+    let file_paths_json = match get_string(&mut env, &file_paths_json) {
+        Ok(value) => value,
+        Err(message) => return throw(&mut env, message),
+    };
+
+    let result = catch_api_panic(|| {
+        let paths: Vec<String> = serde_json::from_str(&file_paths_json)
+            .map_err(|error| ApiError::invalid_argument(format!("invalid file paths: {error}")))?;
+        let layout = dcm_describe_wsi_layout_files(&paths)?;
+        Ok(dcm_wsi_layout_json(&layout).to_string())
     });
 
     match result {
