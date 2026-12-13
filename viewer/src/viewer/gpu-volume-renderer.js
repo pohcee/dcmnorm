@@ -162,10 +162,12 @@ class GpuVolumeRenderer {
 
   // Takes the registry's ready texture for `key` into slot `kind` (waiting for one another pane is uploading) ->
   // its meta, or null when there is none (no registry, no such key, a stack still being built, a failed upload).
-  async adoptSharedTexture(kind, key) {
+  // `isWanted` (optional): asked once the wait is over; false leaves the slot as it is (the caller moved on) -> null.
+  async adoptSharedTexture(kind, key, { isWanted } = {}) {
     if (!this._registry || !key) return null;
     const entry = this._registry.get(key);
     if (entry && entry.state === "pending") await entry.ready;
+    if (isWanted && !isWanted()) return null;
     return this._adoptReadyTexture(kind, key);
   }
 
@@ -193,13 +195,14 @@ class GpuVolumeRenderer {
   // A keyed volume/frame upload: another pane's texture for the same key is taken as it is (no decode, no
   // upload), else this one is registered as pending first so a pane asking meanwhile waits for it instead of
   // uploading its own copy. -> { meta } when adopted, else { finish(texture, meta, bytes), fail() }.
-  async _beginKeyedUpload(kind, key) {
+  async _beginKeyedUpload(kind, key, isWanted) {
     if (!this._registry || !key) return null;
     // Synchronous unless another pane's upload of the key is pending: two panes starting together must not both miss.
     for (let entry = this._registry.get(key); entry && entry.state === "pending"; entry = this._registry.get(key)) {
       await entry.ready;
       this._assertLive();
     }
+    if (isWanted && !isWanted()) return { unwanted: true };
     const adopted = this._adoptReadyTexture(kind, key);
     if (adopted) return { meta: adopted };
     if (this._registry.get(key)) return null; // a stack being built under this key: upload unshared
@@ -337,19 +340,23 @@ class GpuVolumeRenderer {
   // The texture is R16F physical values (this class's doc): `samples` stays the decoded
   // uint16 form (what the OPFS cache keeps), converted slab by slab while uploading - never in
   // place, since the caller's cache write may still be reading `samples`.
-  async uploadVolumeTexture(meta, rawBytes, { onDecoded, textureKey } = {}) {
+  // `isWanted` (optional): asked right before the texture would take the volume slot (after the wait, the decode and
+  // the upload); false: the slot keeps the volume it had (this pane moved on to another series) and this returns null.
+  // The slot holds one volume, so an upload that lands late must never replace the one the pane now shows.
+  async uploadVolumeTexture(meta, rawBytes, { onDecoded, textureKey, isWanted } = {}) {
     this._assertLive();
-    const keyed = await this._beginKeyedUpload("volume", textureKey);
+    const keyed = await this._beginKeyedUpload("volume", textureKey, isWanted);
+    if (keyed && keyed.unwanted) return null;
     if (keyed && keyed.meta) return keyed.meta;
     try {
-      return await this._uploadVolumeTexture(meta, rawBytes, onDecoded, keyed);
+      return await this._uploadVolumeTexture(meta, rawBytes, onDecoded, keyed, isWanted);
     } catch (error) {
       if (keyed) keyed.fail();
       throw error;
     }
   }
 
-  async _uploadVolumeTexture(meta, rawBytes, onDecoded, keyed) {
+  async _uploadVolumeTexture(meta, rawBytes, onDecoded, keyed, isWanted) {
     this._assertLive();
     const epoch = this._contextEpoch();
     const gl = this.gl;
@@ -431,6 +438,12 @@ class GpuVolumeRenderer {
       invert: !!meta.invert,
     };
     const bytes = meta.width * meta.height * meta.depth * 2;
+    if (isWanted && !isWanted()) {
+      // Not bound: the slot keeps what it has. Another pane waiting on the key uploads its own.
+      if (keyed) keyed.fail();
+      gl.deleteTexture(texture);
+      return null;
+    }
     if (keyed) keyed.finish(texture, volumeMeta, bytes);
     else this._holdTexture("volume", texture, volumeMeta, { bytes });
     this.volumeMeta = volumeMeta;

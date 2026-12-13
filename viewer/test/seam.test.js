@@ -500,6 +500,65 @@ test("remote-capable source drives gated paths", async (t) => {
     inner.close();
   });
 
+  // B: the renderer holds one volume: an old series' upload that finishes after the switch never becomes the drawn volume.
+  await t.test("an old series' volume upload finishing after a switch never replaces or draws over the new series' volume", async () => {
+    const inner = await openWasm();
+    const { pane, entry } = await loadPane(inner, { seriesNumber: 6, mpr: true });
+    const m = pane.mprController;
+    const oldSeries = pane.selectedSeries;
+    const newSeries = entry.seriesList.find((x) => String(x.seriesNumber) === "1");
+    let release;
+    let uploading = false;
+    const renderer = {
+      volumeMeta: null,
+      drawn: [],
+      // One slot, as GpuVolumeRenderer: an upload binds its volume unless the caller no longer wants it.
+      async uploadVolumeTexture(meta, bytes, { isWanted } = {}) {
+        uploading = true;
+        await new Promise((r) => (release = r));
+        if (isWanted && !isWanted()) return null;
+        this.volumeMeta = { ...meta };
+        return this.volumeMeta;
+      },
+      drawPlane() {
+        this.drawn.push(this.volumeMeta.series);
+      },
+      resize() {},
+    };
+    m.gpuRenderer = renderer;
+    m.ensureGpuRenderer = () => renderer;
+    m.adoptSharedGpuTexture = async () => null;
+    m._getCachedGpuVolumeTexture = async (key, series) => ({ meta: { series: series.seriesInstanceUID, width: 8, height: 8, depth: 8 }, dataBytes: new Uint8Array(1) });
+    pane.showGpuCanvas = () => {};
+    m.active = true;
+    const loadingOld = m._loadGpuVolume(oldSeries);
+    for (let i = 0; i < 100 && !uploading; i += 1) await tick();
+    assert.ok(uploading);
+    for (const fn of ["clearPresentationStateAnnotations", "setCrosshairOverlay", "_hidePixelProbe", "_hidePdfDocument"]) pane[fn] = () => {};
+    pane.clearViewport();
+    // The new series is selected and its volume is in the renderer (another pane's, adopted at once).
+    pane.selectedSeries = newSeries;
+    Object.assign(m, { active: true, gpuMode: true, _residentVolumeSeriesUid: newSeries.seriesInstanceUID });
+    renderer.volumeMeta = { series: newSeries.seriesInstanceUID };
+    release();
+    await loadingOld;
+    assert.equal(renderer.volumeMeta.series, newSeries.seriesInstanceUID, "the old upload did not replace the new series' volume");
+    m._drawGpuPlane(); // the next wheel / rotate
+    assert.deepEqual(renderer.drawn, [newSeries.seriesInstanceUID]);
+    // And should the old series' volume be in the slot anyway, it is never drawn under the new series: reloaded.
+    renderer.volumeMeta = { series: oldSeries.seriesInstanceUID };
+    m._residentVolumeSeriesUid = oldSeries.seriesInstanceUID;
+    const reloads = [];
+    m._loadGpuVolume = async (series) => {
+      reloads.push(series.seriesInstanceUID);
+      return null;
+    };
+    m._drawGpuPlane();
+    assert.deepEqual(renderer.drawn, [newSeries.seriesInstanceUID], "the old volume is not drawn");
+    assert.deepEqual(reloads, [newSeries.seriesInstanceUID], "the new series' volume is loaded instead");
+    inner.close();
+  });
+
   await t.test("a source with neither the GPU volume nor mprReformat never enters MPR", async () => {
     const inner = await openWasm();
     const asked = recorded(inner);

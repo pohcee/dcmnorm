@@ -196,6 +196,8 @@ class MprController {
     this._coarseVolume = false;
     // The series that downsampled volume is of: the fast path back to 3D draws it only for that series.
     this._coarseSeriesUid = null;
+    // The series whose volume _reloadSelectedVolume is loading (one at a time), or null.
+    this._volumeReload = null;
     // The switch to 3D being timed for viewer_sessions (requestedAt, whether the first / full frame were reported).
     this._vrTiming = null;
     // When this pane's MPR plane last moved (MprController._moveSeq): a 3D pane's clip plane follows the latest.
@@ -381,7 +383,8 @@ class MprController {
     const renderer = this.ensureGpuRenderer();
     // Unkeyed: never shared with another pane, never cached, replaced (and freed) by the full upload.
     try {
-      await renderer.uploadVolumeTexture(response.texture, response.dataBytes);
+      const meta = await renderer.uploadVolumeTexture(response.texture, response.dataBytes, { isWanted: () => stillHere() && this.isVolumeRendering() });
+      if (!meta) return false;
     } catch (error) {
       if (stillHere()) console.warn("[mpr] 3D: the downsampled first frame did not upload, loading the full volume", error);
       return false;
@@ -657,6 +660,7 @@ class MprController {
   _drawGpuVolume(quality) {
     const renderer = this.gpuRenderer;
     if (!renderer || !renderer.volumeMeta || !this.vrPreset) return;
+    if (!this._holdsSelectedVolume()) return this._reloadSelectedVolume();
     const preset = this.vrPreset;
     const interactive = quality === "interactive";
     const windowCenter = this.windowCenter != null ? this.windowCenter : renderer.volumeMeta.defaultWindowCenter;
@@ -1617,10 +1621,10 @@ class MprController {
   // A texture another pane of this window already has (the shared registry; ready, or being uploaded - then
   // waited for) taken into this pane's renderer -> its meta, or null. Never creates a renderer or a context unless the
   // window's shared context already holds the key, so a pane that has drawn nothing on the GPU still has no renderer.
-  async adoptSharedGpuTexture(kind, key) {
+  async adoptSharedGpuTexture(kind, key, isWanted) {
     const shared = typeof GpuSharedContext !== "undefined" ? GpuSharedContext.existingFor(this.controller.getGpuCanvasElement()) : null;
     if (!shared || !shared.registry.get(key)) return null;
-    return this.ensureGpuRenderer().adoptSharedTexture(kind, key);
+    return this.ensureGpuRenderer().adoptSharedTexture(kind, key, { isWanted });
   }
 
   // Draws the current plane state and THEN reveals the canvas - never the other way around, so
@@ -1630,6 +1634,7 @@ class MprController {
   // canvas is normally already visible by then, so showGpuCanvas() is just a harmless no-op.
   _drawGpuPlane() {
     if (!this.gpuRenderer) return;
+    if (!this._holdsSelectedVolume()) return this._reloadSelectedVolume();
     if (this.isVolumeRendering()) {
       this._drawGpuVolume("full");
       return;
@@ -1646,6 +1651,26 @@ class MprController {
       fusion: this._fusionParams(),
     });
     this.controller.showGpuCanvas();
+  }
+
+  // Whether the renderer's one volume is the selected series' (the full one, or 3D's downsampled first frame): a draw
+  // of any other would show that series' anatomy under this series' title, letters and cube.
+  _holdsSelectedVolume() {
+    const series = this.controller.selectedSeries;
+    const uid = series && series.seriesInstanceUID;
+    if (!uid) return false;
+    return this._coarseVolume ? this._coarseSeriesUid === uid : this._residentVolumeSeriesUid === uid;
+  }
+
+  // Nothing drawn: the selected series' volume is loaded (once at a time) and drawn when it lands.
+  _reloadSelectedVolume() {
+    const series = this.controller.selectedSeries;
+    if (!this.active || !series || this._volumeReload === series.seriesInstanceUID) return;
+    const uid = series.seriesInstanceUID;
+    this._volumeReload = uid;
+    this._loadGpuVolume(series).catch((error) => console.warn("[mpr] the series' GPU volume did not reload", error)).finally(() => {
+      if (this._volumeReload === uid) this._volumeReload = null;
+    });
   }
 
   // The pane's colour map / fused overlay (fusion.js PaneFusion) for a plane draw, or null (a plain plane).
@@ -1708,16 +1733,17 @@ class MprController {
     // `response.adopted`: the volume another pane of this window holds, already in this renderer.
     const volumeMeta = response.adopted || await renderer.uploadVolumeTexture(response.texture, response.dataBytes, {
       textureKey: cacheKey,
+      isWanted: stillRelevant,
       onDecoded: (samples, effectiveIntercept) =>
         this._cacheDecodedGpuVolumeTexture(cacheKey, response.texture, samples, effectiveIntercept),
     });
+    // Not taken (the pane moved on before it was bound): the renderer still holds what it had.
+    if (!volumeMeta) return null;
     // The full volume replaced a downsampled 3D first frame: planes, 2D and the probe may use it now.
     this._coarseVolume = false;
     this._coarseSeriesUid = null;
-    if (stillRelevant && !stillRelevant()) {
-      this._residentVolumeSeriesUid = seriesInfo.seriesInstanceUID;
-      return null;
-    }
+    this._residentVolumeSeriesUid = seriesInfo.seriesInstanceUID;
+    if (stillRelevant && !stillRelevant()) return null;
     renderer.resize();
     this.gpuMode = true;
     // Which series' volume is actually resident right now - checked by
@@ -1921,7 +1947,7 @@ class MprController {
     const cacheKey = this._gpuVolumeCacheKey(seriesInfo);
 
     // Another pane of this window has the volume (MPR quad, a mirrored layout): no OPFS read, no decode, no upload.
-    const adopted = await this.adoptSharedGpuTexture("volume", cacheKey);
+    const adopted = await this.adoptSharedGpuTexture("volume", cacheKey, stillRelevant);
     if (!stillRelevant()) return null;
     if (adopted) return this._applyGpuVolumeTexture(seriesInfo, { adopted }, draw, stillRelevant);
 
