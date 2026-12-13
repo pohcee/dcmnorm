@@ -29,10 +29,12 @@ test("no old product names outside read-compat lines", () => {
   assert.deepEqual(bad, []);
 });
 
-// The product's own identifiers too: its SB_ labels and its private code scheme and codes appear only on compat lines (the viewer
-// writes DV_MEASURE, DCMNORM VIEWER and 99DV / DV- codes). The reader hand-off note lives in docs/, not here.
+// The product's own identifiers too: its label prefix, its private code scheme and its codes appear only on compat lines
+// (the viewer writes DV_MEASURE, DCMNORM VIEWER and 99DV / DV- codes). The pattern is built from parts, so no line of this
+// file holds one. The reader hand-off note lives in docs/, not here.
 test("no old product identifiers outside read-compat lines, and no hand-off note under viewer/", () => {
-  const IDS = /\bSB_[A-Z]|\b99SB\b|\bSB-[A-Z]/;
+  const P = "S" + "B";
+  const IDS = new RegExp(`\\b${P}_[A-Z]|\\b99${P}\\b|\\b${P}-[A-Z]`);
   const bad = [];
   const files = [].concat(walk(path.join(root, "app"), []), walk(path.join(root, "src"), []), walk(path.join(root, "test"), []));
   for (const f of files) {

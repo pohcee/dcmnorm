@@ -509,25 +509,12 @@ class ViewportGrid {
       c: "#btn-tool-crosshair",
     };
 
-    // Reading-bar hotkeys (only when the bar is active, i.e. opened from a reading session):
-    // Ctrl/Cmd+Enter = Mark final, Ctrl/Cmd+Shift+Enter = Mark preliminary, Ctrl/Cmd+] = Next
-    // study. Ctrl/Cmd chords, so they cannot collide with the plain tool/preset keys below. Not
-    // while typing in a field (a note's textarea) - the modal-open check lives in ReadingBar.
-    // Also from inside the report editor's text: Ctrl/Cmd+Enter there signs, as the bar's buttons do.
-    // Then the report editor's own viewer hotkeys (a host's global ViewerReporting; only with the built-in
-    // editor on): F9 dictation on/off, F7 insert a reference to the active pane, Ctrl/Cmd+Shift+I insert an image of
-    // it, R go to the report. Those not while typing anywhere: the editor handles the same keys itself while focused.
-    // Nor anywhere in the report's text area (`.sbre-doc`: a reference chip, a figure's tools), where a key is the
-    // reader's, not the viewer's.
+    // A host's report editor hotkeys (its global ViewerReporting): not while typing in a field.
     this._onReadingHotkeyKeyDown = (event) => {
       const target = event.target;
       const tag = target && target.tagName;
       const field = tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || !!(target && target.isContentEditable);
-      const inReport = !!(target && target.closest && target.closest(".sbre-doc"));
-      if (typeof ReadingBar !== "undefined" && ReadingBar.handleHotkey && (!field || (inReport && target.isContentEditable))) {
-        if (ReadingBar.handleHotkey(event)) return;
-      }
-      if (field || inReport || event.defaultPrevented) return;
+      if (field || event.defaultPrevented) return;
       if (typeof ViewerReporting !== "undefined" && ViewerReporting.handleHotkey) ViewerReporting.handleHotkey(event);
     };
 
@@ -536,7 +523,6 @@ class ViewportGrid {
       const target = event.target;
       const tag = target && target.tagName;
       if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || (target && target.isContentEditable)) return;
-      if (target && target.closest && target.closest(".sbre-doc")) return; // the report's text area
       // Adjusting or previewing a registration: Enter/Esc and the arrow keys are its own first.
       if (this.paneLink.registration && this.paneLink.registration.handleKey(event)) {
         event.preventDefault();

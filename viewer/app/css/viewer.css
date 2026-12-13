@@ -180,50 +180,6 @@ body.embedded-viewer .viewer-shell {
   margin-top: 8px;
 }
 
-/* HL7 report panel (not part of this viewer): a third column while open, an overlay when narrow. */
-.viewer-card-report {
-  display: none;
-  grid-row: 2;
-  grid-column: 3;
-  border-left: 1px solid var(--border-color);
-}
-
-.viewer-shell.report-open {
-  grid-template-columns: 180px 1fr minmax(280px, 26vw);
-}
-
-.viewer-shell.report-open .viewer-card-report {
-  display: flex;
-}
-
-.report-panel-body {
-  overflow: auto;
-  padding: 10px;
-  flex: 1 1 auto;
-  min-height: 0;
-}
-
-/* The built-in report editor in this column (not part of this viewer): a wider column, the
-   editor (css/report-editor.css, loaded only then) fills it and scrolls itself. */
-.viewer-shell.report-editor-on.report-open {
-  grid-template-columns: 180px 1fr minmax(340px, 34vw);
-}
-
-.viewer-shell.report-editor-on .viewer-card-report > .card-header {
-  display: none;
-}
-
-.report-panel-body.report-editor-host {
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.report-panel-body.report-editor-host > .sbre {
-  flex: 1 1 auto;
-  min-height: 0;
-}
-
 /* Save to study and its status line (working set; not part of this viewer). */
 #btn-save-study .badge {
   margin-left: 4px;
@@ -2877,22 +2833,6 @@ body.station-viewer .surface-bar {
     grid-column: 1;
   }
 
-  /* Narrow screens: the report slides over the viewports instead of taking a column. */
-  .viewer-shell.report-open,
-  .viewer-shell.report-editor-on.report-open {
-    grid-template-columns: 1fr;
-  }
-
-  .viewer-shell.report-open .viewer-card-report {
-    position: fixed;
-    z-index: 1500;
-    top: 60px;
-    right: 0;
-    bottom: 30px;
-    width: min(94vw, 480px);
-    background: var(--card-bg);
-    box-shadow: -4px 0 12px rgba(0, 0, 0, .5);
-  }
 
   .cache-progress-details {
     right: -6px;
