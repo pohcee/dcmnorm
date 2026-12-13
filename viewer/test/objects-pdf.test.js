@@ -111,6 +111,13 @@ test("characters outside WinAnsi become ?, Latin-1 stays, and nothing throws", (
   assert.ok(contentStreams(long)[0].split("\n").filter((l) => /\(x+\) Tj/.test(l)).length >= 2);
 });
 
+test("glyph widths are Adobe's Core14 AFM widths (spot checks, including the guillemets and mu)", () => {
+  const regular = { 0x20: 278, 0x27: 191, 0x41: 667, 0x57: 944, 0x69: 222, 0xab: 556, 0xbb: 556, 0xb5: 556, 0x8b: 333, 0x9b: 333, 0xb0: 400, 0xb7: 278, 0x80: 556, 0x7f: 0 };
+  const bold = { 0x22: 474, 0x27: 238, 0x40: 975, 0x41: 722, 0x69: 278, 0xab: 556, 0xbb: 556, 0xb5: 611, 0x8b: 333, 0x9b: 333 };
+  for (const [code, w] of Object.entries(regular)) assert.equal(PW.glyphWidth(Number(code), false), w, `Helvetica ${Number(code).toString(16)}`);
+  for (const [code, w] of Object.entries(bold)) assert.equal(PW.glyphWidth(Number(code), true), w, `Helvetica-Bold ${Number(code).toString(16)}`);
+});
+
 test("renderReportPdf: header, sections, the measurement table and the footer", () => {
   const facts = { studyUid: "1.2.3", values: { "00100010": "Müller^Jörg", "00100020": "P-7", "00100030": "19700102", "00100040": "M", "00080050": "ACC1", "00080020": "20261201", "00081030": "CT Chest" } };
   const metadata = { series: [{ SeriesInstanceUID: "1.2.3.1", SeriesNumber: 2, SeriesDescription: "Axial", instances: [{ SOPInstanceUID: "1.2.3.1.1", InstanceNumber: 14 }] }] };

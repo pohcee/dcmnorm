@@ -450,6 +450,17 @@ test.describe("write path: report", () => {
     await expect(page.locator(".viewer-pdf .viewer-pdf-page canvas").first()).toBeVisible({ timeout: 30000 });
     await expect(page.locator(".viewer-pdf-failed")).toHaveCount(0);
     if (process.env.DV_UITEST_SHOT) await page.locator(".viewer-pdf:visible").first().screenshot({ path: process.env.DV_UITEST_SHOT });
+
+    // A later report saved without the PDF hides the old PDF (the file stays).
+    await reportTab(page).click();
+    await page.locator("#dv-report-pdf").uncheck();
+    await page.locator("#dv-report-impression").fill("Stable, unchanged.");
+    await page.locator("#dv-report-save").click();
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    expect(await opfsFiles(page, FOLDER)).toHaveLength(3);
+    await page.locator("#sidebar-tab-series").click();
+    await expect(pdfThumbs(page)).toHaveCount(0);
+    await expect(srThumbs(page)).toHaveCount(1);
   });
 
   test("a sink without sr keeps the Report tab hidden", async ({ page, consoleErrors }) => {

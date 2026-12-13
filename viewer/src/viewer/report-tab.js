@@ -128,6 +128,9 @@
     wantsPdf() {
       return !!(ctx.els.pdf && ctx.els.pdf.checked && !ctx.els.pdfLabel.hidden);
     },
+    setPdf(on) {
+      if (ctx.els.pdf) ctx.els.pdf.checked = !!on;
+    },
     refresh,
   };
 

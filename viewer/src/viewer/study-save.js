@@ -48,6 +48,7 @@
  *     predecessor; the tab's "Save report" saves it alone (save({only: ["report"]})). Its stored() is the saved state.
  *     With "Also save a PDF" ticked (and a sink with "pdf") the same save adds the report as an Encapsulated PDF
  *     (DVObjects.renderReportPdf + buildEncapsulatedPdf, series "Report PDF"), superseding the user's previous one (set "pdf").
+ *     Unticked, the SR supersedes the user's current report PDF instead (an older PDF would misrepresent the report).
  *   part = {name, dirty() -> {savable: boolean | number, unsavable?: number}, build(ctx) -> {objects, skipped, onStored(
  *     {stored: [sop], failed: [{sopInstanceUid, error}]})}, draft() -> unknown, restore(draft), skipped?() -> [{id, reason}]}
  *     ctx = {facts, metadata, user, by, now, saveId}; user is the identity key (the marker's user, and the GSPS records' `by`),
@@ -530,11 +531,20 @@
   //   measurements(ids, metadata) -> request measurements (DVObjects.buildReportSr)
   //   refresh()   redraws the tab's saved state
   //   wantsPdf() -> boolean   "Also save a PDF" is ticked (optional; the PDF is made only when the sink can store one)
+  //   setPdf(boolean)         ticks or unticks it (optional; a restored draft)
   // Dirty: the text or the ticked measurements differ from the user's newest stored report (or from what this session
   // stored last, until the study's metadata shows it); with none stored, any text or a chosen measurement. The fields are
   // filled from the stored report when the study is (re)loaded, unless they hold changes of their own or a draft.
   // PDF: with "Also save a PDF" ticked, the save also stores the report as an Encapsulated PDF (DVObjects.renderReportPdf,
   // buildEncapsulatedPdf), superseding the user's previous report PDF (marker set "pdf") as the SR does the previous SR.
+  // Unticked, the SR's own marker supersedes the user's current report PDF (and this session's last one): a PDF older than
+  // the newest report would misrepresent it (the file stays; it is only hidden).
+  // The SR and its PDF go out in one sink.store (one download, one zip, for a DownloadSink), so their order can't be relied
+  // on: when the SR fails to store and the PDF is stored, that PDF names an SR that isn't there and has superseded the
+  // previous PDF. It is short-lived: the report stays dirty (its SR is still the old one) and the next save supersedes that
+  // PDF too (it is this session's last PDF), with or without a new one. Storing the PDF only after its SR would need a
+  // second store, so a second download.
+  // The box's state is kept in the draft (`pdf`).
   // Ticked, the report is also dirty while the user's newest PDF is not of their newest report; a save then makes only the
   // PDF (of the stored report) when the text and the ticks are unchanged.
   function reportPart(view) {
@@ -659,7 +669,9 @@
             },
           };
         }
-        const supersedes = [...new Set([...ownReports(c.metadata, c.user).map((o) => o.sop), ...(base ? [base.sop] : [])])];
+        // Unticked: the user's current PDF is of an older report, so the SR hides it.
+        const stalePdfs = wantsPdf() ? [] : [...ownPdfs(c.metadata, c.user).map((o) => o.sop), ...(storedPdf ? [storedPdf.sop] : [])];
+        const supersedes = [...new Set([...ownReports(c.metadata, c.user).map((o) => o.sop), ...(base ? [base.sop] : []), ...stalePdfs])];
         const requested = view.measurements(f.measurementIds, c.metadata) || [];
         const built = O.buildReportSr({
           facts: c.facts, metadata: c.metadata, report: { findings: f.findings, impression: f.impression },
@@ -689,6 +701,7 @@
           skipped,
           onStored(result) {
             if (pdf && result.stored.includes(pdf.sopInstanceUid)) storedPdf = { sop: pdf.sopInstanceUid, sr: built.sopInstanceUid, savedAt: c.now.toISOString() };
+            else if (!pdf && stalePdfs.length && result.stored.includes(built.sopInstanceUid)) storedPdf = null; // superseded by the SR
             if (!result.stored.includes(built.sopInstanceUid) || !record) {
               refresh();
               return;
@@ -705,12 +718,13 @@
         };
       },
       draft() {
-        return { ...fields(), base: knownSop };
+        return { ...fields(), base: knownSop, pdf: typeof view.wantsPdf === "function" && !!view.wantsPdf() };
       },
       restore(d) {
         if (!isObj(d)) return;
         knownSop = typeof d.base === "string" ? d.base : null;
         draftPending = true;
+        if (typeof d.pdf === "boolean" && typeof view.setPdf === "function") view.setPdf(d.pdf);
         view.fill({ findings: str(d.findings), impression: str(d.impression), measurementIds: d.chosen && Array.isArray(d.measurementIds) ? d.measurementIds.map(String) : null });
         refresh();
       },

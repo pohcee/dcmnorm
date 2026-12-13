@@ -1322,6 +1322,8 @@ test("report part: Also save a PDF stores the SR and its PDF in one store; the n
   await v.SS.save({ only: ["report"] });
   assert.deepEqual(sink.calls[2].objects.map((o) => o.kind), ["sr"]);
   const sr3 = sink.calls[2].objects[0];
+  assert.deepEqual(markerOfObj(sr3).supersedes.sort(), [sr2.sopInstanceUid, pdf2.sopInstanceUid].sort(), "a report without a PDF hides the old PDF");
+  assert.ok(sink.calls[2].opts.supersedes.includes(pdf2.sopInstanceUid));
   assert.equal(v.SS.state().dirty.report, false);
   view.pdf = true;
   assert.equal(v.SS.state().dirty.report, true, "ticked: the newest report has no PDF yet");
@@ -1329,7 +1331,7 @@ test("report part: Also save a PDF stores the SR and its PDF in one store; the n
   assert.deepEqual(sink.calls[3].objects.map((o) => o.kind), ["pdf"]);
   const pdf4 = sink.calls[3].objects[0];
   assert.equal(recordsOfObj(pdf4).sr, sr3.sopInstanceUid);
-  assert.deepEqual(markerOfObj(pdf4).supersedes, [pdf2.sopInstanceUid]);
+  assert.ok(markerOfObj(pdf4).supersedes.every((sop) => sop === pdf2.sopInstanceUid), "nothing but the already hidden PDF");
   assert.equal(v.SS.state().dirty.report, false);
   v.close();
 
@@ -1344,6 +1346,61 @@ test("report part: Also save a PDF stores the SR and its PDF in one store; the n
   await w.SS.save({ only: ["report"] });
   assert.deepEqual(plain.calls[0].objects.map((o) => o.kind), ["sr"]);
   w.close();
+});
+
+test("report part: the PDF box is kept in the draft and restored", async () => {
+  const sink = fakeSink();
+  sink.capabilities.add("sr");
+  sink.capabilities.add("pdf");
+  const v = await viewer({ sink });
+  const view = fakeReportView(v);
+  view.pdf = true;
+  view.wantsPdf = () => view.pdf;
+  view.setPdf = (on) => { view.pdf = on; };
+  v.SS.register(v.SS.reportPart(view));
+  assert.equal(v.SS.part("report").draft().pdf, true);
+  view.pdf = false;
+  assert.equal(v.SS.part("report").draft().pdf, false);
+  v.close();
+
+  const d = { v: 1, parts: { report: { findings: "Draft", impression: "", measurementIds: [], chosen: true, base: null, pdf: true } } };
+  const w = await viewer({ sink: Object.assign(fakeSink({ draft: d }), {}) });
+  w.sink.capabilities.add("sr");
+  w.sink.capabilities.add("pdf");
+  const view2 = fakeReportView(w);
+  view2.pdf = false;
+  view2.wantsPdf = () => view2.pdf;
+  view2.setPdf = (on) => { view2.pdf = on; };
+  w.SS.register(w.SS.reportPart(view2));
+  assert.equal(view2.pdf, true, "restored ticked");
+  assert.equal(view2.findings, "Draft");
+  await w.SS.save({ only: ["report"] });
+  assert.deepEqual(w.sink.calls[0].objects.map((o) => o.kind), ["sr", "pdf"]);
+  w.close();
+});
+
+test("report part: an SR that fails to store while its PDF is stored: the report stays dirty and the next save supersedes that PDF", async () => {
+  let failSr = true;
+  const sink = fakeSink({ fail: (o) => (failSr && o.kind === "sr" ? "quota" : null) });
+  sink.capabilities.add("sr");
+  sink.capabilities.add("pdf");
+  const v = await viewer({ sink });
+  const view = fakeReportView(v);
+  view.pdf = true;
+  view.wantsPdf = () => view.pdf;
+  v.SS.register(v.SS.reportPart(view));
+  view.findings = "Two nodules.";
+  const res = await v.SS.save({ only: ["report"] });
+  const [, orphan] = sink.calls[0].objects;
+  assert.deepEqual(res.stored, [orphan.sopInstanceUid]);
+  assert.equal(v.SS.state().dirty.report, true, "the SR is not stored: still dirty");
+  failSr = false;
+  view.pdf = false; // even without a new PDF, the orphan is hidden
+  await v.SS.save({ only: ["report"] });
+  const [sr] = sink.calls.at(-1).objects;
+  assert.ok(markerOfObj(sr).supersedes.includes(orphan.sopInstanceUid));
+  assert.equal(v.SS.state().dirty.report, false);
+  v.close();
 });
 
 test("report part: a reopened study fills the fields from the stored report; a draft wins over it", async () => {
