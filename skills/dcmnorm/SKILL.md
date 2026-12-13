@@ -9,14 +9,14 @@ description: Read, inspect, edit, anonymize, convert, transcode, and render DICO
 
 ## Setup
 
-This skill is written for **dcmnorm 0.28.0**. Before the first `dcmnorm` or `dcmtalk` command in a session, run `dcmnorm --version` (it prints e.g. `dcmnorm 0.7.2-<build id>`).
+This skill is written for **dcmnorm 0.29.0**. Before the first `dcmnorm` or `dcmtalk` command in a session, run `dcmnorm --version` (it prints e.g. `dcmnorm 0.7.2-<build id>`).
 
-- **Found, version 0.28.0 or newer:** go ahead.
+- **Found, version 0.29.0 or newer:** go ahead.
 - **Not found, or older:** tell the user you're installing the dcmnorm command-line tools (native binaries from PyPI, nothing runs in Python), then install the pinned version with the first of these that's available:
   ```bash
-  uv tool install --force dcmnorm==0.28.0
-  pipx install --force dcmnorm==0.28.0
-  python3 -m pip install dcmnorm==0.28.0
+  uv tool install --force dcmnorm==0.29.0
+  pipx install --force dcmnorm==0.29.0
+  python3 -m pip install dcmnorm==0.29.0
   ```
   If pip refuses with `externally-managed-environment`: on the user's own machine, install uv or pipx instead; in a disposable sandbox, add `--user --break-system-packages`.
   This installs both `dcmnorm` and `dcmtalk`. Run `dcmnorm --version` again; if the command still isn't found, the installer's scripts directory isn't on `PATH` (uv/pipx print it; for pip it's `python3 -m site --user-base` plus `/bin`), so call the binary by its full path.
@@ -262,6 +262,17 @@ dcmnorm --mpr axial series_dir/*.dcm volume.gputex --texture-compression none  #
 ```
 
 `--texture-max-dim <N>` caps the longest axis (proportional downsample), for both a single-frame export and a `--mpr` volume export. A frame-stack variant (independent frames packed as a texture array, e.g. a cine loop's frames or one file per series instance, no resampling/physical geometry) exists only via each binding's own `exportFrameStackTexture`/`export_frame_stack_texture` (Node, Python, Java) — no CLI flag for it yet.
+
+## Frame layout (`--index-frames`)
+
+`--index-frames` prints where every frame of a file is, without reading the pixel data (fast even on multi-gigabyte multi-frame files): the transfer syntax and pixel layout, each frame's byte `offset`/`length`, how they were found (`native`, offset table `eot`/`bot`, or fragment `scan`) and per-frame rescale/window values:
+
+```bash
+dcmnorm --index-frames cine.dcm                 # JSON to stdout ("frames": [{"offset", "length"}, ...])
+dcmnorm --index-frames cine.dcm index.json
+```
+
+Useful to count frames, check a truncated file (`"complete": false`) or find why a file's frames can't be split (`"unsupported"`). The bindings' `indexFrames`/`index_frames` plus their frame decoders decode a single frame from it.
 
 ## DICOM media (DICOMDIR)
 
