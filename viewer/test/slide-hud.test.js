@@ -48,3 +48,18 @@ test("slide menu items are checkboxes like every other ticked list in the menu",
     for (const i of CM.onlyItems(only, state)) assert.equal(i.checkable, true, `${only} ${i.label}`);
   }
 });
+
+test("a colour slide's pane menu offers Invert on its own, ticked from the slide; a monochrome one keeps it under Window/level", () => {
+  const flat = (items) => items.flatMap((i) => (i.items ? flat(i.items) : [i]));
+  const slide = { levels: [{ scaleX: 1 }], pinnedLevel: null, focalPlanes: 1, focalPlane: 0, opticalPaths: [{ identifier: "1" }], opticalPath: 0 };
+  const colour = { imageActive: true, controls: {}, slide, windowLevel: { presets: [], activeIndex: -1, invert: true, hasWindow: false } };
+  const top = CM.buildItems(colour);
+  const invert = flat(top).filter((i) => i.action && i.action.run === "invert");
+  assert.equal(invert.length, 1);
+  assert.equal(invert[0].checked, true);
+  assert.equal(invert[0].disabled, false);
+  assert.ok(!top.some((i) => i.id === "window-level"));
+  const mono = { ...colour, windowLevel: { ...colour.windowLevel, hasWindow: true } };
+  assert.equal(flat(CM.buildItems(mono)).filter((i) => i.action && i.action.run === "invert").length, 1);
+  assert.ok(CM.buildItems(mono).some((i) => i.id === "window-level"));
+});

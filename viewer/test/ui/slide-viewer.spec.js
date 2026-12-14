@@ -825,6 +825,20 @@ test("a snapshot of a slide whose coarsest level is not cached is the series thu
   expect(shot.type).toBe("image/png");
   expect(Math.max(shot.w, shot.h)).toBeLessThanOrEqual(112);
   expect(shot.requested).toBe(0);
+  // Opened from a KOS the pane's series is a copy of the slide's entry (not in the series list): the owning slide's
+  // thumbnail is still found, by the base SOP.
+  const viaKos = await page.evaluate(async () => {
+    const c = viewportGrid.activeController;
+    const real = c.selectedSeries;
+    c.selectedSeries = { ...real };
+    try {
+      const out = await c.captureSnapshot({ maxDim: 112 });
+      return out ? { w: out.width, h: out.height } : null;
+    } finally {
+      c.selectedSeries = real;
+    }
+  });
+  expect(viaKos).toEqual({ w: shot.w, h: shot.h });
 });
 
 // A KOS from elsewhere may reference any instance of the pyramid.
@@ -1212,4 +1226,34 @@ test("K and the star on a slide use the level the slide opened as its base, when
   await expect(page.locator(".hud-key.is-key")).toHaveCount(1);
   await page.keyboard.press("k");
   await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(0);
+});
+
+test("the Zoom panel on a slide has Fit and 1x but no slider or 2D size readout", async ({ page }) => {
+  await openFolder(page, folder("slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  const openZoomPanel = () => page.evaluate(() => {
+    const c = viewportGrid.activeController;
+    c.setViewerToolMode("zoom");
+    c.zoomPanelOpen = true;
+    c.updateToolSettingsVisibility();
+    c.updateViewerToolControls();
+  });
+  await openZoomPanel();
+  await expect(page.locator("#btn-zoom-fit")).toBeVisible();
+  await expect(page.locator("#btn-zoom-native-100")).toBeVisible();
+  await expect(page.locator("#viewer-zoom-range")).toBeHidden();
+  await expect(page.locator("#viewer-zoom-displayed-size")).toBeHidden();
+  // An input on the (hidden) slider leaves the slide camera and the 2D zoom alone.
+  const before = await page.evaluate(() => { const c = viewportGrid.activeController; return [c.slideViewport.camera.scale, c.viewerImageState.zoom]; });
+  await page.evaluate(() => { const r = document.getElementById("viewer-zoom-range"); r.value = r.max; r.dispatchEvent(new Event("input", { bubbles: true })); });
+  expect(await page.evaluate(() => { const c = viewportGrid.activeController; return [c.slideViewport.camera.scale, c.viewerImageState.zoom]; })).toEqual(before);
+});
+
+test("Auto on a loaded monochrome slide does not say it waits for a full-quality image", async ({ page }) => {
+  await openFolder(page, folder("mono-slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await page.evaluate(() => viewportGrid.activeController.slideViewport._idleForTest());
+  await page.evaluate(() => { setStatusText("before"); viewportGrid.activeController.selectWindowLevelPreset(-3); });
+  await expect(page.locator("#status-text")).not.toHaveText(/full-quality/);
+  expect(await page.evaluate(() => viewportGrid.activeController.windowLevelPresetActiveIndex)).toBe(-3);
 });

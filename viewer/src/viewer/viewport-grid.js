@@ -385,6 +385,7 @@ class ViewportGrid {
     }));
 
     $("#viewer-zoom-range").on("input", (event) => dispatch((c) => {
+      if (c.slideViewport && c.slideViewport.active) return;
       const nativeInfo = c.getNativeZoomInfo();
       const minPercent = c.zoomToNativePercent(c.zoomBounds.min, nativeInfo);
       const maxPercent = c.zoomToNativePercent(c.zoomBounds.max, nativeInfo);

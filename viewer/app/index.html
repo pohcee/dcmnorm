@@ -390,7 +390,8 @@
     <section class="viewer-card viewer-card-viewport">
       <div class="viewer-tool-settings" id="viewer-tool-settings">
         <div class="viewer-tool-panel" id="zoom-tool-panel" style="flex-direction:column;align-items:stretch;gap:6px;">
-          <div style="display:flex;align-items:center;gap:8px;">
+          <!-- hidden on a slide: its camera is not the 2D zoom (Fit and 1x work on it). -->
+          <div id="viewer-zoom-range-row" style="display:flex;align-items:center;gap:8px;">
             <label for="viewer-zoom-range" style="white-space:nowrap;">Zoom</label>
             <input type="range" id="viewer-zoom-range" min="25" max="300" value="100" />
             <span class="mono" id="viewer-zoom-value">100%</span>

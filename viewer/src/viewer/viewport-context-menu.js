@@ -139,6 +139,9 @@
     // Their tool items are the tools above, linked W/L / zoom are in Link group, Auto is the item above.
     const wl = windowLevelItems(s, { tool: false, linked: false }).filter((x) => x.id !== "wl-auto");
     if (s.windowLevel && s.windowLevel.hasWindow) view.push({ type: "submenu", id: "window-level", label: "Window/level", icon: "adjust", disabled: !s.imageActive, items: trimSeparators(wl) });
+    // A colour slide has no window, so no Window/level submenu (nor the toolbar's W/L panel): Invert, which works on it, is
+    // offered on its own.
+    else if (s.slide && s.windowLevel) view.push(item("wl-invert", "Invert", { icon: "adjust", checkable: true, checked: !!s.windowLevel.invert, disabled: !s.imageActive, action: { run: "invert" } }));
     if (s.imageActive && !s.vrActive && s.zoom) {
       view.push({ type: "submenu", id: "zoom-options", label: "Zoom", icon: "zoom-in", disabled: false, items: trimSeparators(zoomItems(s, { tools: false, reset: false, linked: false, transform: false })) });
     }
@@ -693,15 +696,16 @@
     return { offered: on || !!call(controller, "tileGridAvailable"), grid: on ? tiles.grid : "1x1" };
   }
 
-  // tileCell: in tile mode, the tile the menu was opened on (-1: none, the first tile).
-  function readState({ grid, controller, ownerDoc, tileCell = -1 }) {
+  // tileCell: in tile mode, the tile the menu was opened on (-1: none, the first tile). tileMiss: opened in tile mode on no
+  // tile (an empty cell or a gap): there is no image to mark, so no key image item (the HUD star still marks the first tile).
+  function readState({ grid, controller, ownerDoc, tileCell = -1, tileMiss = false }) {
     const doc = ownerDoc || root.document;
     const controls = {};
     Object.keys(CONTROLS).forEach((id) => { controls[id] = readControl(doc, CONTROLS[id]); });
     const M = root.DVMeasurements;
     const mode = typeof controller.viewerToolMode === "string" && controller.viewerToolMode.startsWith("measure-") ? controller.viewerToolMode.slice(8) : null;
     let keyImage = null;
-    if (typeof root.KeyImages !== "undefined" && root.KeyImages.isActive()) {
+    if (typeof root.KeyImages !== "undefined" && root.KeyImages.isActive() && !tileMiss) {
       if (tileCell >= 0 && typeof root.KeyImages.markState === "function") {
         // A tile right-clicked: that tile's image (the HUD star is the first tile's).
         keyImage = root.KeyImages.markState(controller, { cell: tileCell });
@@ -1046,7 +1050,8 @@
     // The pane menu on a tile (a right-click in tile mode) acts on that tile: its key image item marks the tile's image.
     const tiles = controller.tileMode;
     const tileCell = !only && tiles && tiles.active && typeof tiles.cellAtClient === "function" ? tiles.cellAtClient(clientX, clientY) : -1;
-    const state = readState({ grid, controller, ownerDoc: root.document, tileCell });
+    const tileMiss = !only && !!(tiles && tiles.active) && tileCell < 0;
+    const state = readState({ grid, controller, ownerDoc: root.document, tileCell, tileMiss });
     const items = only ? (ONLY[only] ? ONLY[only](state) : []) : buildItems(state);
     if (!items.length) return false;
 

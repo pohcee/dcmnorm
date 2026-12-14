@@ -2004,6 +2004,10 @@ class ViewportController {
     this._updateOrientationHud();
     if (!this.isActivePane) return;
 
+    // A slide's camera is not the 2D zoom: no slider or displayed size for it (Fit and 1x act on the slide).
+    const slide = !!(this.slideViewport && this.slideViewport.active);
+    $("#viewer-zoom-range-row").css("display", slide ? "none" : "flex");
+    $("#viewer-zoom-displayed-size").toggle(!slide);
     const zoomPercent = Math.round(this.zoomToNativePercent(this.viewerImageState.zoom, nativeInfo));
     $("#viewer-zoom-range").val(zoomPercent);
     $("#viewer-zoom-value").text(`${zoomPercent}%`);
@@ -3082,7 +3086,10 @@ class ViewportController {
       if (blob) return { blob, width: canvas.width, height: canvas.height };
     }
     // Not all of the coarsest level is cached (or it is too large to count): the series thumbnail, which is never the label.
-    const index = this.studyEntry ? this.studyEntry.seriesList.indexOf(this.selectedSeries) : -1;
+    // By the base SOP when the pane's series is not in the list (a slide opened from a KOS is a copy of its entry).
+    const list = this.studyEntry ? this.studyEntry.seriesList : [];
+    let index = list.indexOf(this.selectedSeries);
+    if (index < 0) index = list.findIndex((s) => slideOwnsSop(s, base.sop));
     const uid = this.studyEntry ? this.studyEntry.studyInstanceUID : "";
     const img = index < 0 ? null : document.querySelector(`#studies-accordion .thumb-item[data-study-uid="${String(uid).replace(/["\\]/g, "")}"][data-index="${index}"] .series-thumb-media img`);
     if (!img || !img.complete || !img.naturalWidth) return null;
@@ -3421,7 +3428,8 @@ class ViewportController {
       if (auto) {
         // Recompute from scratch - picking Auto again is how a user asks for a fresh window.
         this._autoWindowCache.clear();
-        if (!this._resolveGpuProbeSource()) setStatusText("Auto Window/Level applies once the full-quality image has loaded");
+        // (A slide's Auto is its first tile's window, below: it waits for no full-quality image.)
+        if (!this._openSlideViewport() && !this._resolveGpuProbeSource()) setStatusText("Auto Window/Level applies once the full-quality image has loaded");
       }
       this.windowLevelPresetActiveIndex = index;
       this.updateWindowLevelPresetToolbar();

@@ -571,6 +571,26 @@ test("the pane menu's Mark key image on a right-clicked tile marks that tile's i
   await expect(page.getByRole("menuitem", { name: /^Mark key image/ })).toBeVisible();
 });
 
+test("the pane menu opened between tiles offers no key image item, so it cannot mark the first tile", async ({ page }) => {
+  await openPhantom(page);
+  await page.evaluate(() => viewportGrid.activeController.setTileGrid("2x2"));
+  await expect.poll(() => tiles(page, () => viewportGrid.activeController.tileMode._idleForTest().then(() => true)), { timeout: 30000 }).toBe(true);
+  const rects = await cellRects(page);
+  const box = await areaBox(page);
+  // In the gap between tiles 0 and 1: on no tile.
+  const x = box.x + rects[0].x + rects[0].w + 1;
+  const y = box.y + rects[0].y + rects[0].h / 2;
+  expect(await page.evaluate(([cx, cy]) => viewportGrid.activeController.tileMode.cellAtClient(cx, cy), [x, y])).toBe(-1);
+  await page.mouse.click(x, y, { button: "right" });
+  await expect(page.getByRole("menuitem", { name: /Fit|Reset/ }).first()).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: /key image/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  // The HUD star still marks the first tile.
+  await page.locator(".viewport-pane.active .hud-key").click();
+  await expect.poll(() => page.evaluate(() => KeyImages.items().length)).toBe(1);
+  expect((await page.evaluate(() => KeyImages.items()[0])).sop).toBe(await imageSop(page, 0));
+});
+
 test("an ROI drawn in a tile says its statistics are in 1x1, and has them there", async ({ page }) => {
   await openPhantom(page);
   await page.evaluate(() => viewportGrid.activeController.setTileGrid("2x2"));
