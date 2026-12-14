@@ -6,6 +6,8 @@
  *   positionsFor(seriesInfo, selected)    [{ imageIndex, frameIndex }] in scroll order: every frame of `selected` when it
  *                                         is a multi-frame image, else the series' images (kind "image"), frame 0.
  *                                         imageIndex counts the series' images, as getSeriesImageInstances does
+ *   positionList(seriesInfo, selected)    the same positions as { length, at(i), indexOf(imageIndex, frameIndex) }, none
+ *                                         of them built until asked for
  *   isFrames(seriesInfo, selected)        whether positionsFor lists frames
  *   clampFirst(first, count, grid)        0..max(0, count - rows*cols): the last page is always full
  *   stepRows(first, count, grid, rows)    `first` moved by `rows` rows (rows * cols positions), clamped: ±1 for the wheel
@@ -51,6 +53,28 @@
     return images.map((_, imageIndex) => ({ imageIndex, frameIndex: 0 }));
   }
 
+  // The positions positionsFor lists, without listing them (a multi-frame instance can have a million frames):
+  // { length, at(i) -> { imageIndex, frameIndex } | null, indexOf(imageIndex, frameIndex) -> index | -1 }. In a grid of
+  // images, indexOf finds the frame's image.
+  function positionList(seriesInfo, selected) {
+    const images = imagesOf(seriesInfo);
+    if (isFrames(seriesInfo, selected)) {
+      const imageIndex = images.indexOf(selected);
+      const length = frameCount(selected);
+      return {
+        length,
+        at: (i) => (Number.isInteger(i) && i >= 0 && i < length ? { imageIndex, frameIndex: i } : null),
+        indexOf: (image, frame) => (image === imageIndex && Number.isInteger(frame) && frame >= 0 && frame < length ? frame : -1),
+      };
+    }
+    const length = images.length;
+    return {
+      length,
+      at: (i) => (Number.isInteger(i) && i >= 0 && i < length ? { imageIndex: i, frameIndex: 0 } : null),
+      indexOf: (image) => (Number.isInteger(image) && image >= 0 && image < length ? image : -1),
+    };
+  }
+
   const perPage = (grid) => grid[0] * grid[1];
 
   function clampFirst(first, count, grid) {
@@ -85,5 +109,5 @@
     return rects.findIndex((r) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
   }
 
-  return Object.freeze({ GRIDS, positionsFor, isFrames, clampFirst, stepRows, rangeLabel, cellRects, cellAt });
+  return Object.freeze({ GRIDS, positionsFor, positionList, isFrames, clampFirst, stepRows, rangeLabel, cellRects, cellAt });
 });

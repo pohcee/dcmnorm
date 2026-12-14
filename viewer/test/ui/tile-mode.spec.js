@@ -750,3 +750,32 @@ test("the quality badge of tiles drawn from the source's JPEG render is 8-bit, a
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a linked move to an image a grid of frames does not hold is left to the caller, and a frame in it is taken", async ({ page }) => {
+  await openA1Series(page, 2); // the synthetic multi-frame MR: a grid of its frames
+  expect(await page.evaluate(() => viewportGrid.activeController.setTileGrid("1x2"))).toBe(true);
+  const r = await page.evaluate(() => {
+    const c = viewportGrid.activeController;
+    return { other: c._applyLinkedTileFirst(1, 0), frame: c._applyLinkedTileFirst(0, 1), first: c.tileMode.first };
+  });
+  expect(r).toEqual({ other: false, frame: true, first: 1 });
+});
+
+test("frame and image steppers stop at a tile grid's last full page, and their Next buttons say so", async ({ page }) => {
+  await openA1Series(page, 2); // the multi-frame MR
+  expect(await page.evaluate(() => viewportGrid.activeController.setTileGrid("1x2"))).toBe(true);
+  const frames = await page.evaluate(() => viewportGrid.activeController.getSelectedImageFrameCount());
+  const step = () => page.evaluate(() => viewportGrid.activeController.navigateSelectedImageFrames(1));
+  for (let i = 0; i < frames - 2; i++) expect(await step()).toBe(true);
+  expect(await page.evaluate(() => viewportGrid.activeController.tileMode.first)).toBe(frames - 2);
+  await expect(page.locator("#btn-nav-frame-next")).toBeDisabled();
+  expect(await step()).toBe(false);
+  await expect(page.locator("#btn-nav-frame-prev")).toBeEnabled();
+  // A grid of images (the 12-slice phantom, 2x2): Instance Next is off on the last page.
+  await openPhantom(page);
+  await page.evaluate(() => viewportGrid.activeController.setTileGrid("2x2"));
+  await page.keyboard.press("End");
+  await expect(page.locator(".viewport-pane.active .hud-subtitle")).toContainText("Images 9–12 / 12");
+  await expect(page.locator("#btn-nav-instance-next")).toBeDisabled();
+  await expect(page.locator("#btn-nav-instance-prev")).toBeEnabled();
+});

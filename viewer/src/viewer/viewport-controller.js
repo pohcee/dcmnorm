@@ -775,14 +775,25 @@ class ViewportController {
         instanceIndex = this.activeContainerInstanceIndex;
       }
     }
+    // In tile mode the selection is the first tile, which stops at the last full page of what the grid lists.
+    const lastFirst = (count) => Math.max(0, count - DVTileGrid.GRIDS[this.tileMode.grid].reduce((a, b) => a * b, 1));
+    const instanceLast = this._tileGridLists("images") ? lastFirst(instanceCount) : instanceCount - 1;
     $("#btn-nav-instance-prev").prop("disabled", instanceIndex <= 0);
-    $("#btn-nav-instance-next").prop("disabled", instanceIndex < 0 || instanceIndex >= instanceCount - 1);
+    $("#btn-nav-instance-next").prop("disabled", instanceIndex < 0 || instanceIndex >= instanceLast);
 
     const frameCount = this.getSelectedImageFrameCount();
+    const frameLast = this._tileGridLists("frames") ? lastFirst(frameCount) : frameCount - 1;
     $("#btn-nav-frame-prev").prop("disabled", frameCount <= 1 || this.selectedFrameIndex <= 0);
-    $("#btn-nav-frame-next").prop("disabled", frameCount <= 1 || this.selectedFrameIndex >= frameCount - 1);
+    $("#btn-nav-frame-next").prop("disabled", frameCount <= 1 || this.selectedFrameIndex >= frameLast);
     // A slide (also while it loads, before its kind hides them): no frame or instance to step to.
     if (this._slideOwnsPane()) $("#btn-nav-instance-prev, #btn-nav-instance-next, #btn-nav-frame-prev, #btn-nav-frame-next").prop("disabled", true);
+  }
+
+  // Whether tile mode is on and its grid lists `what` ("frames" of the selected image, or the series' "images").
+  _tileGridLists(what) {
+    if (!this.tileMode || !this.tileMode.active || !this.isImageSelectionActive()) return false;
+    const frames = DVTileGrid.isFrames(this.selectedSeries, this.getSelectedImageInstance());
+    return what === "frames" ? frames : !frames;
   }
 
   getViewportSize() {
@@ -1452,10 +1463,11 @@ class ViewportController {
   // the grid by one image, not a row (TileMode.setFirst, clamped). -> whether tile mode took it.
   _applyLinkedTileFirst(imageIndex, frameIndex) {
     if (!this.tileMode || !this.tileMode.active) return false;
-    const positions = this.tileMode.positions;
-    let target = positions.findIndex((p) => p.imageIndex === imageIndex && p.frameIndex === frameIndex);
-    if (target < 0) target = positions.findIndex((p) => p.imageIndex === imageIndex); // a grid of images: the frame's image
-    if (target >= 0) this.tileMode.setFirst(target);
+    // A grid of images finds the frame's image. An image the grid does not hold (a grid of another image's frames) is
+    // not taken: the caller selects it, and the grid is built again for it.
+    const target = this.tileMode.positions.indexOf(imageIndex, frameIndex);
+    if (target < 0) return false;
+    this.tileMode.setFirst(target);
     return true;
   }
 
@@ -5619,6 +5631,12 @@ class ViewportController {
     if (this._slideOwnsPane()) return false; // a slide's frames are its tiles: nothing to step through
     const frameCount = this.getSelectedImageFrameCount();
     if (frameCount <= 1) return false;
+    // A grid of frames: the first tile moves, and stops at the last full page (setFirst says whether it moved).
+    if (this._tileGridLists("frames")) {
+      if (!this.tileMode.setFirst(this.tileMode.first + delta)) return false;
+      this.paintToolbar();
+      return true;
+    }
     const newIndex = this.selectedFrameIndex + delta;
     if (newIndex < 0 || newIndex >= frameCount) return false;
     this.selectedFrameIndex = newIndex;
@@ -6057,7 +6075,7 @@ class ViewportController {
     const tiles = this.tileMode;
     const positions = tiles.positions;
     const first = tiles.first;
-    const at = positions[first];
+    const at = positions.at(first);
     if (at) {
       this.selectedSeriesImageIndex = at.imageIndex;
       this.selectedFrameIndex = at.frameIndex;

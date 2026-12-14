@@ -47,3 +47,22 @@ test("one image shown reads in the singular, and a multi-frame instance's frames
   assert.equal(G.clampFirst(0, 0, g), 0);
   assert.equal(G.isFrames(series, series.instances[2]), true);
 });
+
+test("positionList reads a million-frame instance's positions without listing them, and finds a position", () => {
+  const huge = { instances: [{ kind: "image", numberOfFrames: 1000000, sopInstanceUID: "h" }] };
+  const list = G.positionList(huge, huge.instances[0]);
+  assert.equal(list.length, 1000000);
+  assert.deepEqual(list.at(999999), { imageIndex: 0, frameIndex: 999999 });
+  assert.equal(list.at(1000000), null);
+  assert.equal(list.at(-1), null);
+  assert.equal(list.indexOf(0, 12345), 12345);
+  assert.equal(list.indexOf(1, 0), -1); // an image the grid of frames does not hold
+  const single = { instances: [1, 2, 3].map((i) => ({ kind: "image", numberOfFrames: 1, sopInstanceUID: `s${i}` })) };
+  const images = G.positionList(single, single.instances[1]);
+  assert.equal(images.length, 3);
+  assert.deepEqual(images.at(2), { imageIndex: 2, frameIndex: 0 });
+  assert.equal(images.indexOf(2, 0), 2);
+  assert.equal(images.indexOf(2, 3), 2); // a grid of images: the frame's image
+  assert.equal(images.indexOf(5, 0), -1);
+  assert.equal(G.positionList(null, null).length, 0);
+});

@@ -17,7 +17,7 @@
  *       cache        the document's TileCache (DVSlideViewport.sharedCache): entries { gpuKey, layer, owner, bytes,
  *                    width, height, window }, keyed `tiles<id>/<sop>:<frame>` (a windowed render: `...@<c>,<w>` or
  *                    `...@default`), the cells on screen pinned
- *   active, grid ("1x1" when off), first (the first tile's index into positions), positions (DVTileGrid.positionsFor)
+ *   active, grid ("1x1" when off), first (the first tile's index into positions), positions (DVTileGrid.positionList)
  *   setGrid(name)            "1x1" closes; another grid shows the tile canvas and draws. -> false for an unknown name
  *   setFirst(index)          the first tile moves there, clamped (the last page is full). -> whether it moved
  *   stepRows(n)              by n rows (±1 the wheel and a drag step, ±rows Page Up / Down). -> whether it moved
@@ -94,9 +94,10 @@
 
     get active() { return this._grid !== "1x1"; }
     get grid() { return this._grid; }
+    // DVTileGrid.positionList: { length, at(i), indexOf(imageIndex, frameIndex) }, nothing built per frame.
     get positions() {
       const c = this.controller;
-      return G().positionsFor(c.selectedSeries, c.getSelectedImageInstance());
+      return G().positionList(c.selectedSeries, c.getSelectedImageInstance());
     }
     get first() {
       return this._firstOf(this.positions);
@@ -132,7 +133,7 @@
       if (!positions.length) return false;
       const target = G().clampFirst(index, positions.length, G().GRIDS[this._grid]);
       if (target === this._firstOf(positions)) return false;
-      this.controller._showTilePosition(positions[target]);
+      this.controller._showTilePosition(positions.at(target));
       return true;
     }
 
@@ -147,7 +148,7 @@
       const [rows, cols] = G().GRIDS[this._grid];
       if (!(cellIndex >= 0 && cellIndex < rows * cols)) return null;
       const positions = this.positions;
-      return positions[this._firstOf(positions) + cellIndex] || null;
+      return positions.at(this._firstOf(positions) + cellIndex);
     }
 
     cellRects() {
@@ -323,7 +324,7 @@
         this._windowChangedAt = Date.now();
       }
       rects.forEach((rect, i) => {
-        const position = positions[first + i];
+        const position = positions.at(first + i);
         if (!position) return;
         const instance = images[position.imageIndex];
         if (!instance) return;

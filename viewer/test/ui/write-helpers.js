@@ -18,7 +18,8 @@
 //                                         (slide: a 3-level synthetic slide, with panes: 2 a CT of the slide's study;
 //                                         tiles: the 12-slice phantom in a 2x2 tile grid)
 //   openPhantom(page)                     the synthetic study A1 with its 12-slice CT phantom (Series 6) in the active pane
-//   openA1Series(page, n)                 the same study with its Series n in the active pane (3: the RGB US)
+//   openA1Series(page, n)                 the same study with its image Series n in the active pane (3: the RGB US); it waits
+//                                         for the quality label, so it refuses Series 5 (the PDF)
 //   openSecondaryScreen(page, context)    a second window with a ToolbarMirror of the page's toolbar row and tool settings,
 //                                         as SurfaceManager gives each secondary screen (the local viewer has no reading
 //                                         station to open one); -> the window's Page. It stays until the test's context closes
@@ -317,6 +318,8 @@ async function openPhantomInTwoLinkedPanes(page) {
 }
 
 async function openA1Series(page, n) {
+  // It waits for an image's quality label, which a document never gets: an image series only (not 5, the PDF).
+  if (n === 5) throw new Error("openA1Series opens image series only: Series 5 is a PDF (use openKind(page, \"document\"))");
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   await openFolder(page, await kindFixtureFolder());
   await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
