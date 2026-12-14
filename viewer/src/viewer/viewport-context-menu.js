@@ -1,7 +1,7 @@
 /**
  * ViewportContextMenu (docs/workstation-architecture.md "Pane maximize and context menu") - the right-click
- * menu of a viewport pane: the tools, Measure and Transform submenus, Auto W/L, Reset view, key image, MPR, Maximize /
- * Restore layout, Metadata and Save image.
+ * menu of a viewport pane: the tools, Measure and Transform submenus, Auto W/L, Reset view, Tiles (tile mode's grid),
+ * key image, MPR, Maximize / Restore layout, Metadata and Save image.
  *
  * The menu does not own any tool logic. A tool item acts through the owner page's toolbar control (a click on the
  * same element, like the S/W/Z/P/C hotkeys in ViewportGrid._wireKeyboardShortcuts), so the availability guard, the
@@ -16,7 +16,7 @@
  * the grid's panes changing (ViewportGrid._afterPanesChanged).
  *
  * The pane's HUD values open parts of it on their own (open({ only })): the registration line its Registration
- * menu, the image line its navigation menu (scroll tool, first/last, cine, link group), the link chip the link menu,
+ * menu, the image line its navigation menu (scroll tool, first/last, cine, Tiles, link group), the link chip the link menu,
  * the W/L readout the W/L menu (W/L tool, Default/Auto and the presets the toolbar's Preset list has, invert, linked
  * W/L for this pane) and the zoom readout the zoom menu (zoom/pan tools, fit, native multiples, true size, reset,
  * linked zoom/pan for this pane), the fusion line and colour bar the layer's menu (colour map, opacity, W/L layer,
@@ -144,6 +144,7 @@
     }
     const nav = imageNavigationItems(s);
     if (nav.length) view.push({ type: "submenu", id: "navigation", label: "Image", icon: "film", disabled: false, items: nav });
+    view.push(...tilesSubmenu(s));
 
     const extra = [];
     if (s.keyImage) {
@@ -354,8 +355,33 @@
       tools,
       imageNavigationItems(s, { always: true }),
       views.length ? [{ type: "submenu", id: "nav-mpr", label: "MPR / 3D", icon: "globe", disabled: false, items: views }] : [],
+      tilesSubmenu(s),
       linkItems(s),
     ]);
+  }
+
+  // ---- Tile mode (tile-mode.js): the grid of the pane, in the pane menu and the image line's menu ----
+  // state.tiles: { offered (a 2D image pane: not a slide, MPR, 3D or fusion), grid ("1x1" when off) }. Each grid is a
+  // checkbox item, ticked on the current one.
+  const TILE_GRIDS = Object.freeze([
+    { id: "1x1", label: "1×1 (off)" },
+    { id: "1x2", label: "1×2" },
+    { id: "2x2", label: "2×2" },
+    { id: "3x3", label: "3×3" },
+    { id: "4x4", label: "4×4" },
+  ]);
+
+  function tileItems(state) {
+    const tiles = (state && state.tiles) || null;
+    if (!tiles || !tiles.offered) return [];
+    const current = tiles.grid || "1x1";
+    return TILE_GRIDS.map((g) => item(`tiles-${g.id}`, g.label, { checkable: true, checked: current === g.id, action: { tileGrid: g.id } }));
+  }
+
+  // The "Tiles" submenu, or nothing where tile mode is not offered.
+  function tilesSubmenu(state) {
+    const items = tileItems(state);
+    return items.length ? [{ type: "submenu", id: "tiles", label: "Tiles", icon: "th", disabled: false, items }] : [];
   }
 
   // ---- MPR / 3D ----
@@ -539,6 +565,7 @@
     slideLevel: slideLevelItems,
     slideFocal: slideFocalItems,
     slidePath: slidePathItems,
+    tiles: tileItems,
   });
 
   // ---- DOM ----------------------------------------------------------------------------------------------------------
@@ -654,6 +681,13 @@
     };
   }
 
+  // The pane's tile mode: offered where a grid can be shown (or one is on), and the grid in use.
+  function readTiles(controller) {
+    const tiles = controller && controller.tileMode;
+    const on = !!(tiles && tiles.active);
+    return { offered: on || !!call(controller, "tileGridAvailable"), grid: on ? tiles.grid : "1x1" };
+  }
+
   function readState({ grid, controller, ownerDoc }) {
     const doc = ownerDoc || root.document;
     const controls = {};
@@ -681,6 +715,7 @@
       zoom: readZoom(controller),
       navigation: readNavigation(controller),
       slide: readSlide(controller),
+      tiles: readTiles(controller),
       controls,
       // A tool the measure panel hides for the pane's kind (ViewportKinds.applyToolbarKind) is not offered here either.
       measureTools: M ? M.TOOL_NAMES.filter((name) => {
@@ -713,6 +748,8 @@
       if (typeof controller.toggleVolumeRendering === "function") controller.toggleVolumeRendering().catch(() => {});
     } else if (action.run === "autoWindowLevel") {
       if (controller.isImageSelectionActive()) controller.selectWindowLevelPreset(VC_WINDOW_LEVEL_AUTO_INDEX); // eslint-disable-line no-undef
+    } else if (action.tileGrid) {
+      controller.setTileGrid(action.tileGrid);
     } else if (action.run === "slidePinLevel") {
       if (controller.slideViewport) controller.slideViewport.setPinnedLevel(action.level);
     } else if (action.run === "slideFocalPlane") {

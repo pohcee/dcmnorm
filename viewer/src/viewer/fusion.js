@@ -420,6 +420,8 @@ class PaneFusion {
   // ---- layers ----
 
   setBaseColormap(id) {
+    // Fusion and colour maps are never tiled: tile mode goes off first.
+    if (id && typeof this.controller.setTileGrid === "function") this.controller.setTileGrid("1x1");
     this.baseColormap = id && cmFindColormap(id) ? id : null;
     this._baseLut = this.baseColormap ? cmBuildLookupTable(this.baseColormap) : null;
     this._sync();
@@ -437,6 +439,7 @@ class PaneFusion {
       return this._refuse(`${getSeriesDisplayLabel(seriesInfo)} is in another frame of reference and not registered to this series. ` +
         "Turn on Link with both series on screen to register it (pane menu > Registration), then fuse.");
     }
+    if (typeof c.setTileGrid === "function") c.setTileGrid("1x1"); // fusion is never tiled
     this.removeOverlay({ quiet: true });
     // Unconfirmed: the overlay loads but stays hidden until the reader aligns the pair; say how now.
     const unconfirmed = fsnUnconfirmedMessage(transform);

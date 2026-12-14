@@ -14,8 +14,10 @@
 //   openFolder(page, dir)                 hands a folder on disk to the local viewer's folder picker
 //   openFiles(page, files)                hands files on disk to the local viewer's file picker
 //   openKind(page, kind, {panes})         opens the synthetic study in the local viewer with pane 0 in `kind`
-//                                         (stack, mpr, 3d, document or slide); panes: 2 puts a CT stack in pane 1
-//                                         (slide: a 3-level synthetic slide, with panes: 2 a CT of the slide's study)
+//                                         (stack, tiles, mpr, 3d, document or slide); panes: 2 puts a CT stack in pane 1
+//                                         (slide: a 3-level synthetic slide, with panes: 2 a CT of the slide's study;
+//                                         tiles: the 12-slice phantom in a 2x2 tile grid)
+//   openPhantom(page)                     the synthetic study A1 with its 12-slice CT phantom (Series 6) in the active pane
 //   openSecondaryScreen(page, context)    a second window with a ToolbarMirror of the page's toolbar row and tool settings,
 //                                         as SurfaceManager gives each secondary screen (the local viewer has no reading
 //                                         station to open one); -> the window's Page. It stays until the test's context closes
@@ -233,10 +235,10 @@ const slideActiveIn = (page, index) => page.evaluate((i) => {
 }, index);
 
 // Opens the synthetic local study and puts pane 0 in `kind`. { panes: 2 }: kind in pane 0, a CT stack in pane 1
-// (pane 0 stays the active one). "slide" opens a synthetic slide (with panes: 2, in a study that also has a CT). Task 16
-// adds "tiles".
+// (pane 0 stays the active one). "slide" opens a synthetic slide (with panes: 2, in a study that also has a CT); "tiles"
+// the 12-slice phantom in a 2x2 tile grid.
 async function openKind(page, kind, { panes = 1 } = {}) {
-  if (!["stack", "mpr", "3d", "document", "slide"].includes(kind)) throw new Error(`openKind: unsupported kind ${kind}`);
+  if (!["stack", "tiles", "mpr", "3d", "document", "slide"].includes(kind)) throw new Error(`openKind: unsupported kind ${kind}`);
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   if (kind === "slide") {
     await openFolder(page, panes === 2 ? await slideCtFixtureFolder() : await slideFixtureFolder());
@@ -272,6 +274,12 @@ async function openKind(page, kind, { panes = 1 } = {}) {
   if (kind === "stack") {
     await seriesThumb(page, 1).click();
     await expect(hud()).toHaveText("Series 1");
+  } else if (kind === "tiles") {
+    await seriesThumb(page, 6).click();
+    await expect(hud()).toHaveText("Series 6");
+    await expect(page.locator(".viewport-pane").first().locator(".hud-quality")).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+    expect(await page.evaluate(() => viewportGrid.controllers[0].setTileGrid("2x2"))).toBe(true);
+    await expect(page.locator(".viewport-pane").first().locator(".tile-labels .tile-label")).toHaveCount(4, { timeout: 30000 });
   } else if (kind === "document") {
     await seriesThumb(page, 5).click();
     await expect(page.locator(".viewer-pdf .viewer-pdf-page canvas").first()).toBeVisible({ timeout: 30000 });
@@ -289,6 +297,17 @@ async function openKind(page, kind, { panes = 1 } = {}) {
       await expect(page.locator(".viewer-mpr-building").first()).toBeHidden({ timeout: 90000 });
     }
   }
+}
+
+async function openPhantom(page) {
+  await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+  await openFolder(page, await kindFixtureFolder());
+  await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
+  await expect(seriesThumb(page, 6)).toBeVisible({ timeout: 30000 });
+  await seriesThumb(page, 6).click();
+  const pane = page.locator(".viewport-pane.active");
+  await expect(pane.locator(".hud-title")).toHaveText("Series 6");
+  await expect(pane.locator(".hud-quality")).toHaveText(/lossless|lossy/i, { timeout: 30000 });
 }
 
 async function openSecondaryScreen(page, context) {
@@ -310,4 +329,4 @@ async function openSecondaryScreen(page, context) {
   return popup;
 }
 
-module.exports = { repoFile, openSecondaryScreen, openFolder, openFiles, openKind, writeSlideFolder, initPage, opfsStudy, startOnOpfs, addLength, opfsFiles, readStored, openFindings };
+module.exports = { repoFile, openPhantom, openSecondaryScreen, openFolder, openFiles, openKind, writeSlideFolder, initPage, opfsStudy, startOnOpfs, addLength, opfsFiles, readStored, openFindings };

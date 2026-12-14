@@ -607,6 +607,8 @@
         <canvas class="viewer-gpu-canvas"></canvas>
         <!-- Slide viewport and tile mode (src/viewer/tile-layer.js): tiles drawn as textured quads. -->
         <canvas class="viewer-tile-canvas hidden"></canvas>
+        <!-- Tile mode (src/viewer/tile-mode.js): each cell's image or frame number. -->
+        <div class="tile-labels hidden" aria-hidden="true"></div>
         <!-- Slide overlay (src/viewer/slide-hud.js): magnification, level, focal plane / optical path, scale bar, overview inset, LABEL / OVERVIEW. -->
         <div class="slide-hud hidden">
           <div class="slide-hud-lines">
@@ -660,6 +662,8 @@
   <script src="../src/viewer/slide-model.js"></script>
   <script src="../src/viewer/slide-viewport.js"></script>
   <script src="../src/viewer/slide-hud.js"></script>
+  <script src="../src/viewer/tile-grid.js"></script>
+  <script src="../src/viewer/tile-mode.js"></script>
   <script src="../src/viewer/gpu-fusion.js"></script>
   <script src="../src/viewer/study-store.js"></script>
   <script src="../src/viewer/series-panel.js"></script>

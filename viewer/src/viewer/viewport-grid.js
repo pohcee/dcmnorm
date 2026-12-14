@@ -571,6 +571,12 @@ class ViewportGrid {
         return;
       }
 
+      // Tile mode: Page Up / Page Down move a page of tiles (the arrows still move a row).
+      if ((event.key === "PageUp" || event.key === "PageDown") && this.activeController && this.activeController.tileMode && this.activeController.tileMode.active) {
+        dispatch((c) => c.stepTilePage(event.key === "PageDown" ? 1 : -1));
+        event.preventDefault();
+        return;
+      }
       if (event.key === "PageUp" || event.key === "ArrowUp") {
         dispatch((c) => c.stepImageSelection(-1));
         event.preventDefault();

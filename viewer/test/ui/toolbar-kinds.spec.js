@@ -4,7 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { openKind, openFolder, openSecondaryScreen } = require("./write-helpers");
 // Pins what each viewport kind's toolbar shows. stack/mpr/3d/document are today's toolbar (Task 6 audit); the slide's is
-// what ViewportKinds.applyToolbarKind leaves (Task 15), tiles are added by Task 16. NEVER_USABLE controls of mpr/3d (none
+// what ViewportKinds.applyToolbarKind leaves (Task 15), and so is tiles' (the phantom in a 2x2 tile grid). NEVER_USABLE controls of mpr/3d (none
 // were found) are hidden too.
 // Only controls of the toolbar row (ViewportKinds.TOOLBAR_CONTROLS) are audited here: the table also holds the zoom panel's
 // buttons, "measure:<tool>" and "key-image", which are not toolbar elements. A control the page shows only when the open data
@@ -17,7 +17,7 @@ const shownControls = (page) => page.evaluate(() => ViewportKinds.TOOLBAR_CONTRO
   return !!document.getElementById(id);
 }));
 
-for (const kind of ["stack", "mpr", "3d", "document", "slide"]) {
+for (const kind of ["stack", "tiles", "mpr", "3d", "document", "slide"]) {
   test(`toolbar for a ${kind} viewport shows exactly its kind's tools`, async ({ page }) => {
     test.setTimeout(120000);
     await openKind(page, kind); // ui/write-helpers.js: opens the fixture and switches mode
@@ -42,7 +42,7 @@ test("two panes: each pane has its own kind, the document in pane 0 and the CT s
 
 test("viewportKindOf names each kind the page opens", async ({ page }) => {
   test.setTimeout(120000);
-  for (const kind of ["stack", "mpr", "3d", "document", "slide"]) {
+  for (const kind of ["stack", "tiles", "mpr", "3d", "document", "slide"]) {
     await openKind(page, kind);
     expect(await page.evaluate(() => ViewportKinds.viewportKindOf(viewportGrid.controllers[0])), kind).toBe(kind);
   }

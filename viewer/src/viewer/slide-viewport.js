@@ -35,6 +35,9 @@
  *
  * camera is DVSlideModel's: { centerX, centerY, scale (CSS px per base px), rotation (radians), flipH, flipV }.
  *
+ * sharedCache(doc) is the document's TileCache; pinFor(cache, owner, keys) pins `owner`'s keys there, keeping every
+ * other owner's (slide viewports and tile modes share the cache, and TileCache.pin alone replaces the pinned set).
+ *
  * Requests. Every view change computes the needed tiles: the coarsest level's (all of them when it has at most
  * PLACEHOLDER_PRELOAD_MAX_TILES, else those in view) and the chosen level's in view, coarsest level first, then nearest
  * the view centre first. At most MAX_IN_FLIGHT_TILES are in flight; one no longer needed is cancelled
@@ -91,7 +94,8 @@
     return cache;
   }
 
-  // TileCache.pin replaces the pinned set: with several viewports on one cache, each one's set is kept and the union pinned.
+  // TileCache.pin replaces the pinned set: with several viewports on one cache (slide viewports and tile modes), each one's
+  // set is kept and the union pinned.
   function pinFor(cache, owner, keys) {
     if (!cache._pinsByOwner) cache._pinsByOwner = new Map();
     if (keys && keys.length) cache._pinsByOwner.set(owner, keys);
@@ -780,5 +784,5 @@
 
   SlideViewport.MAX_IN_FLIGHT_TILES = MAX_IN_FLIGHT_TILES;
 
-  return Object.freeze({ MAX_IN_FLIGHT_TILES, SlideViewport, sharedCache });
+  return Object.freeze({ MAX_IN_FLIGHT_TILES, SlideViewport, sharedCache, pinFor });
 });

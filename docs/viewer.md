@@ -388,7 +388,7 @@ The toolbar follows the active viewport. Tools that can't apply to that viewport
 tools that apply but aren't usable right now stay greyed out (for example, Previous instance on the first image).
 Shortcuts for a hidden tool do nothing in that viewport. The table is `viewer/src/viewer/viewport-kinds.js`
 (`TOOLS_BY_KIND`); `viewer/test/ui/toolbar-kinds.spec.js` checks that the toolbar shows exactly these tools for a
-stack, a slide, MPR, 3D and a document. Tile mode is not built yet: its column is the design's.
+stack, tile mode, a slide, MPR, 3D and a document.
 
 - Switching the active pane swaps the toolbar both ways, for example between a slide and a CT.
 - A secondary screen's toolbar shows the same tools, and so does the pane's right-click menu (its Measure list too).
@@ -427,6 +427,24 @@ The audit found no control that is shown but greyed out in every MPR and 3D stat
 (the greyed controls it saw depend on the state: Previous instance on the first image, Crosshair in a pane that is not
 linked), so no MPR or 3D tool is hidden beyond the table: those columns have no greyed-out-forever entries ("–"). Scroll is shown, and greyed out, on a
 document that is the only instance of its series.
+
+## Tile mode
+
+A viewport can show consecutive images of its series, or the frames of its multi-frame image, as a grid: "Tiles" in the
+pane's menu and in its image line's menu offers 1×1 (off), 1×2, 2×2, 3×3 and 4×4.
+
+- The image line reads like "Images 9–17 / 117". The last page is always full: 3×3 on 117 images ends on 109–117.
+- The wheel and a Scroll drag move a row; Page Up / Page Down move a page; Home / End go to the first / last page.
+- W/L, zoom, pan, rotation, flips and invert are the pane's and apply to every tile. Each tile shows its image number.
+- The pane's position (for linking, the HUD and prefetch) is its first tile's image.
+- Only the tiles on screen are requested; a tile scrolled away is cancelled. A tile that can't be shown is marked red
+  and the status bar names its image.
+- Tile mode is not offered on a slide, in MPR or 3D, or with fusion; turning any of those on turns it off. Choosing
+  another series turns it off too.
+- Tiles are drawn by the slide viewport's tile layer, which samples texel-centred; the 1×1 view's frame shader does
+  not, so a tile can sit half a source pixel off the same image in 1×1.
+- Measurements, double-click and the per-tile key image are not in tile mode yet: the 1×1 view's measurements are hidden
+  while tiles show.
 
 ## What the viewer reads
 

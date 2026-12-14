@@ -683,6 +683,9 @@ class ViewportController {
     this.slideViewport = null;
     // Its overlay (src/viewer/slide-hud.js): made with an open slide, gone with it.
     this.slideHud = null;
+    // Tile mode (src/viewer/tile-mode.js), made when this pane first shows a grid (setTileGrid). The window every gray
+    // cell is drawn with is this.tileMode.window: the reader's, else null (each image's own default).
+    this.tileMode = null;
 
     this._wireEvents();
     this._resizeObserver = new this.win.ResizeObserver((entries) => {
@@ -871,6 +874,7 @@ class ViewportController {
     if (this.mprController) this.mprController.disposeGpuRenderer();
     if (this.slideHud) this.slideHud.destroy();
     if (this.slideViewport) this.slideViewport.destroy(); // its tiles, requests and tile layer
+    if (this.tileMode) this.tileMode.destroy(); // the same for tile mode
     if (this.measureOverlay) this.measureOverlay.destroy();
     $(this.win).off(this._eventNamespace);
     if (this.orientationCube) this.orientationCube.destroy();
@@ -934,7 +938,7 @@ class ViewportController {
   // Deferred a microtask so it never re-enters the render call that is reporting the landing;
   // the re-render finds the cached window and so does not loop.
   _maybeApplyAutoWindowLevel() {
-    if (!this.autoWindowLevelActive || this.mprController.active) return;
+    if (!this.autoWindowLevelActive || this.mprController.active || (this.tileMode && this.tileMode.active)) return;
     const selected = this.getSelectedImageInstance();
     if (!selected || this._autoWindowCache.has(this._autoWindowCacheKey(selected))) return;
     const source = this._resolveGpuProbeSource();
@@ -1069,7 +1073,8 @@ class ViewportController {
   }
 
   _updatePixelProbe(clientX, clientY) {
-    if (!this.isImageSelectionActive()) {
+    // Tile mode: the probe reads the 1x1 view's texture, which is not what is under the pointer.
+    if (!this.isImageSelectionActive() || (this.tileMode && this.tileMode.active)) {
       this._hidePixelProbe();
       return;
     }
@@ -1118,6 +1123,8 @@ class ViewportController {
       this.slideHud = null;
     }
     if (this.slideViewport) this.slideViewport.close();
+    // Another series (or none): back to one image.
+    this._closeTileMode();
     this.currentRenderedImageSrc = "";
     this.currentRenderedMimeType = "";
     this._gpuFrameTextureKey = null;
@@ -1616,8 +1623,13 @@ class ViewportController {
   }
 
   async activateMpr(view) {
+    // MPR and 3D are never tiled: tile mode goes off first (MPR draws the pane itself; if it can't, the 1x1 image).
+    const tiled = this._closeTileMode();
     const activated = await this.mprController.activate(view);
-    if (!activated) return;
+    if (!activated) {
+      if (tiled) this._afterTileModeChange();
+      return;
+    }
     this.paintToolbar();
   }
 
@@ -2020,6 +2032,8 @@ class ViewportController {
     // pane-link-geometry.js's getScreenCTM-based coordinate conversions correctly account for
     // this pane's own pan/zoom/rotate/flip, exactly like .viewer-pr-annotations already does.
     this.$root.find(".viewport-crosshair-overlay").css({ transform });
+    // Tile mode: the same view (zoom, pan, rotation, flips, invert) for every cell, drawn by its layer.
+    if (this.tileMode && this.tileMode.active) this.tileMode.render();
     this.updateViewerToolControls();
     // Measurements are drawn in pane pixels (upright text), so they are re-projected rather than CSS-transformed.
     this._renderMeasurements();
@@ -3477,6 +3491,22 @@ class ViewportController {
     return this.selectedSeries && this.selectedSeries.isKosReference ? "Key Image" : "Image";
   }
 
+  // The W/L presets of the selected image (its own windows, then the modality's), once per image.
+  _refreshWindowLevelPresets(selected) {
+    if (this.windowLevelPresetSopInstanceUID === selected.sopInstanceUID) return;
+    this.windowLevelPresetSopInstanceUID = selected.sopInstanceUID;
+    const instanceMetadata = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
+    this.windowLevelPresets = vcGetWindowLevelPresets(instanceMetadata);
+    if (this.autoWindowLevelActive) {
+      this.windowLevelPresetActiveIndex = VC_WINDOW_LEVEL_AUTO_INDEX;
+    } else if (this.seriesWindowLevelOverride && this.seriesWindowLevelOverrideSeriesUid === selected.seriesInstanceUID) {
+      this.windowLevelPresetActiveIndex = this.findMatchingPresetIndex(this.seriesWindowLevelOverride.center, this.seriesWindowLevelOverride.width);
+    } else {
+      this.windowLevelPresetActiveIndex = this.windowLevelPresets.length > 0 ? 0 : -1;
+    }
+    this.updateWindowLevelPresetToolbar();
+  }
+
   // A pane torn down while a render was in flight (layout change, a reading-station window closing)
   // ends quietly: no render for a destroyed pane, and a GPU renderer disposed mid-upload (rendererDisposed)
   // is not an error for any of the callers that log a failed render.
@@ -3485,6 +3515,11 @@ class ViewportController {
     // A slide draws itself (a resize, or any other repaint of this pane): what the new view needs is requested too.
     if (this.slideViewport && this.slideViewport.active) {
       this.slideViewport.relayout();
+      return;
+    }
+    // Tile mode draws its own cells; the ordinary 1x1 render below is untouched by it.
+    if (this.tileMode && this.tileMode.active) {
+      this._renderTileMode(overrideWindowCenter, overrideWindowWidth);
       return;
     }
     try {
@@ -3548,19 +3583,7 @@ class ViewportController {
       this.overlayOverrideSopInstanceUID = selected.sopInstanceUID;
     }
 
-    if (this.windowLevelPresetSopInstanceUID !== selected.sopInstanceUID) {
-      this.windowLevelPresetSopInstanceUID = selected.sopInstanceUID;
-      const instanceMetadata = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
-      this.windowLevelPresets = vcGetWindowLevelPresets(instanceMetadata);
-      if (this.autoWindowLevelActive) {
-        this.windowLevelPresetActiveIndex = VC_WINDOW_LEVEL_AUTO_INDEX;
-      } else if (this.seriesWindowLevelOverride && this.seriesWindowLevelOverrideSeriesUid === selected.seriesInstanceUID) {
-        this.windowLevelPresetActiveIndex = this.findMatchingPresetIndex(this.seriesWindowLevelOverride.center, this.seriesWindowLevelOverride.width);
-      } else {
-        this.windowLevelPresetActiveIndex = this.windowLevelPresets.length > 0 ? 0 : -1;
-      }
-      this.updateWindowLevelPresetToolbar();
-    }
+    this._refreshWindowLevelPresets(selected);
 
     let effectiveWindowCenter = overrideWindowCenter;
     let effectiveWindowWidth = overrideWindowWidth;
@@ -5444,6 +5467,8 @@ class ViewportController {
   // this (and navigateSelectedImageFrames) are both exhausted.
   navigateSeriesImages(delta) {
     if (!this.selectedSeries) return false;
+    // Tile mode: a row (cols images) per step.
+    if (this.tileMode && this.tileMode.active) return this.tileMode.stepRows(Math.sign(delta));
     const images = getSeriesImageInstances(this.selectedSeries);
     if (images.length <= 1) return false;
     const newIndex = this.selectedSeriesImageIndex + delta;
@@ -5584,6 +5609,12 @@ class ViewportController {
 
   stepImageSelection(direction) {
     if (!this.selectedSeries) return false;
+    // Tile mode: the wheel and a scroll drag move a row (cols images or frames) per step.
+    if (this.tileMode && this.tileMode.active) {
+      if (!this.tileMode.stepRows(direction)) return false;
+      this._notifyLinkInteraction("scroll");
+      return true;
+    }
     if (this.isImageSelectionActive()) {
       if (this.navigateSelectedImageFrames(direction)) {
         // A stack of frames (an enhanced tomosynthesis) links like a stack of images.
@@ -5715,6 +5746,7 @@ class ViewportController {
   // the "wsi" capability says so in the pane.
   async _openSlide() {
     const series = this.selectedSeries;
+    this._closeTileMode(); // a slide is never tiled
     if (!dvSourceCan(this.source, "wsi")) {
       this.showLoadFailure("This source can't show whole slide images");
       return;
@@ -5742,6 +5774,150 @@ class ViewportController {
     // also in a pane that is not active: its first drag pans.
     this._applyToolFallback();
     this.paintToolbar();
+  }
+
+  // ---- Tile mode (src/viewer/tile-mode.js, docs/viewer.md "Tile mode") ----
+  // A grid of consecutive images (or frames of a multi-frame image) in this pane. selectedSeriesImageIndex /
+  // selectedFrameIndex stay the FIRST tile's, so scroll and position linking, the HUD and prefetch work as in 1x1; the
+  // shared viewerImageState (zoom, pan, rotation, flips, invert) and the window apply to every cell.
+
+  // "1x1" turns tile mode off; "1x2", "2x2", "3x3", "4x4" turn it on. Refused (false, nothing changes) for an unknown
+  // grid and, for a grid, on a slide, MPR, 3D, fusion or a pane without an image (tileGridAvailable).
+  setTileGrid(name) {
+    if (typeof DVTileGrid === "undefined" || !Object.prototype.hasOwnProperty.call(DVTileGrid.GRIDS, name)) return false;
+    if (name === "1x1") {
+      if (this._closeTileMode()) this._afterTileModeChange();
+      return true;
+    }
+    if (!this.tileGridAvailable()) return false;
+    if (!this.tileMode) {
+      this.tileMode = new DVTileMode.TileMode({
+        controller: this,
+        area: this.$root.find(".viewport-area")[0],
+        canvas: this.$root.find(".viewer-tile-canvas")[0],
+        layer: null,
+        cache: DVSlideViewport.sharedCache(this.doc),
+      });
+    }
+    if (name === this.tileMode.grid) return true;
+    this.stopMultiframePlayback();
+    try {
+      this.tileMode.setGrid(name);
+    } catch (error) {
+      console.warn("[viewer] tile mode could not start", error);
+      this.tileMode.close();
+      setStatusText("Tile mode needs WebGL2, which is not available here");
+      return false;
+    }
+    // The 1x1 view's canvas, image and overlays hide while the tiles show (viewer.css .tile-mode-on).
+    this.$root.addClass("tile-mode-on");
+    this._afterTileModeChange();
+    return true;
+  }
+
+  // Whether a tile grid can be shown here: an image series in 2D, not a slide, MPR, 3D or fusion.
+  tileGridAvailable() {
+    if (typeof DVTileMode === "undefined" || !this.isImageSelectionActive()) return false;
+    if ((this.slideViewport && this.slideViewport.active) || (this.selectedSeries && this.selectedSeries.slide)) return false;
+    if (this.mprController && (this.mprController.active || this.mprController.buildingVolume)) return false;
+    return !(this._fusion && this._fusion.active);
+  }
+
+  // Turns tile mode off without redrawing. -> whether it was on.
+  _closeTileMode() {
+    if (!this.tileMode || !this.tileMode.active) return false;
+    this.tileMode.close();
+    this.$root.removeClass("tile-mode-on");
+    return true;
+  }
+
+  // Tile mode went on, off or changed its grid: the pane, its toolbar (the "tiles" kind) and its overlays.
+  _afterTileModeChange() {
+    this.renderCurrentSeriesImage().catch((error) => {
+      console.error(error);
+      setStatusText(error.message || "Render failed");
+    });
+    this.paintToolbar();
+    this._renderMeasurements();
+  }
+
+  // Page Up / Page Down in tile mode: a page (rows rows). -> whether it moved.
+  stepTilePage(direction) {
+    if (!this.tileMode || !this.tileMode.active) return false;
+    const rows = DVTileGrid.GRIDS[this.tileMode.grid][0];
+    if (!this.tileMode.stepRows((direction < 0 ? -1 : 1) * rows)) return false;
+    this._notifyLinkInteraction("scroll");
+    return true;
+  }
+
+  // TileMode's hooks: the first tile moved to `position` ({ imageIndex, frameIndex }) ...
+  _showTilePosition(position) {
+    this.stopMultiframePlayback();
+    this.selectedSeriesImageIndex = position.imageIndex;
+    this.selectedFrameIndex = position.frameIndex;
+    this.renderCurrentSeriesImage().catch((error) => {
+      console.error(error);
+      setStatusText(error.message || "Image navigation failed");
+    });
+    this.updateNavToolbar();
+  }
+
+  // ... a cell of a colour image the source sends as it is (JPEG Baseline) is drawn from that render, as in 1x1 ...
+  _tileUsesBitmap(instance) {
+    return vcColorPassthroughEligible(this.findInstanceMetadataBySop(instance.seriesInstanceUID, instance.sopInstanceUID));
+  }
+
+  // ... and after a draw, the window shown (the reader's, else the first cell's own) is the HUD's and a W/L drag's start.
+  _onTileModeDrawn({ firstWindow }) {
+    const w = (this.tileMode && this.tileMode.window) || firstWindow;
+    const center = w ? w.center : null;
+    const width = w ? w.width : null;
+    if (center === this.currentWindowCenter && width === this.currentWindowWidth) return;
+    this.currentWindowCenter = center;
+    this.currentWindowWidth = width;
+    this._updateHudReadouts();
+  }
+
+  // renderCurrentSeriesImage in tile mode: the selection clamped to a full last page, the window (the given one, else the
+  // reader's for this series, else each image's own), the cells drawn, and the image line's range.
+  _renderTileMode(overrideWindowCenter, overrideWindowWidth) {
+    if (!this.selectedSeries) return;
+    const images = getSeriesImageInstances(this.selectedSeries);
+    if (!images.length) return;
+    const tiles = this.tileMode;
+    const positions = tiles.positions;
+    const first = tiles.first;
+    const at = positions[first];
+    if (at) {
+      this.selectedSeriesImageIndex = at.imageIndex;
+      this.selectedFrameIndex = at.frameIndex;
+    }
+    const selected = this.getSelectedImageInstance();
+    if (!selected) return;
+    this._refreshWindowLevelPresets(selected);
+    if (this.studyEntry && this.isActivePane) {
+      this.studyStore.slidePrefetchWindow(this.studyEntry.studyInstanceUID, this.seriesIndex, this.selectedSeriesImageIndex, this.selectedFrameIndex);
+    }
+    let center = overrideWindowCenter;
+    let width = overrideWindowWidth;
+    if (center == null && width == null && this.seriesWindowLevelOverride && this.seriesWindowLevelOverrideSeriesUid === selected.seriesInstanceUID) {
+      center = this.seriesWindowLevelOverride.center;
+      width = this.seriesWindowLevelOverride.width;
+    }
+    tiles.window = center != null && width != null ? { center, width } : null;
+    tiles.render();
+
+    const frames = DVTileGrid.isFrames(this.selectedSeries, selected);
+    const range = DVTileGrid.rangeLabel(first, positions.length, DVTileGrid.GRIDS[tiles.grid], frames ? "Frames" : "Images");
+    const kind = this.getSeriesSubtitleKindLabel() || `Series ${this.selectedSeries.seriesNumber || this.seriesIndex + 1}`;
+    this._setHud(getSeriesDisplayLabel(this.selectedSeries), `${kind} · ${range}`);
+    const metadata = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
+    const transferSyntax = metadata && metadata.TransferSyntaxUID;
+    this.updateQualityHud(classifyDisplayQuality({
+      mode: "client", lossless: true, downsampled: false, sourceIsLossy: isLossyTransferSyntax(transferSyntax), sourceTransferSyntaxUid: transferSyntax,
+    }));
+    this._updateOrientationHud();
+    this.updateNavToolbar();
   }
 
   // Same reconciliation the old public clearActivePresentationState() did, minus the final
