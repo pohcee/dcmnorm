@@ -1726,7 +1726,8 @@ class StudyStore {
 
     // Shared across every study: SOP-Instance-UID-keyed, so no cross-study collisions.
     this.seriesImageCache = {};
-    this.thumbnailCache = new Map(); // "thumb|<seriesId>" -> {imageSrc, mimeType} | null
+    this.thumbnailCache = new Map(); // "thumb|<seriesId>|<sop>:<frame>:<window>" -> {imageSrc, mimeType} | null
+    this.thumbnailKeyBySeries = new Map(); // seriesId -> the thumbnailCache key it last asked for
     this.thumbnailInFlightPromises = new Map();
 
     // Cache-progress bookkeeping. Keys already embed studyInstanceUID
@@ -3629,7 +3630,12 @@ class StudyStore {
     }
     if (!ref) return Promise.resolve(null);
 
-    const cacheKey = `thumb|${seriesInfo.id}`;
+    // Keyed by what it shows too: a series whose representative changes (a reload adding a slide's THUMBNAIL) asks for its
+    // new picture, and an older one still in flight fills only its own, no longer asked-for, entry.
+    const cacheKey = `thumb|${seriesInfo.id}|${ref.sopInstanceUID}:${ref.frameIndex || 0}:${ref.windowCenter},${ref.windowWidth}`;
+    const previousKey = this.thumbnailKeyBySeries.get(seriesInfo.id);
+    if (previousKey && previousKey !== cacheKey) this.thumbnailCache.delete(previousKey);
+    this.thumbnailKeyBySeries.set(seriesInfo.id, cacheKey);
     if (this.thumbnailCache.has(cacheKey)) return Promise.resolve(this.thumbnailCache.get(cacheKey));
     if (this.thumbnailInFlightPromises.has(cacheKey)) return this.thumbnailInFlightPromises.get(cacheKey);
 
@@ -3701,7 +3707,8 @@ class StudyStore {
           this.markThumbnailFailed(seriesInfo);
         }
       }
-      if (!this.headless) this.thumbnailCache.set(task.cacheKey, result);
+      // Not when the series has asked for another picture meanwhile (its representative changed).
+      if (!this.headless && this.thumbnailKeyBySeries.get(seriesInfo.id) === task.cacheKey) this.thumbnailCache.set(task.cacheKey, result);
       task.deferred.resolve(result);
     } catch (error) {
       this.markThumbnailFailed(seriesInfo);

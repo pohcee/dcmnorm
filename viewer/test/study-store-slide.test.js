@@ -170,3 +170,51 @@ test("reloadStudyMetadata picks up a same-size instance that arrives later as pa
     delete globalThis.$;
   }
 });
+
+test("a slide's cached thumbnail follows its representative: a same-size THUMBNAIL added later is the one shown", async () => {
+  const metas = [
+    metadata([inst("9.8", "VOLUME", 4000, 3000), inst("9.9", "VOLUME", 1000, 750)]),
+    metadata([inst("9.8", "VOLUME", 4000, 3000), inst("9.9", "VOLUME", 1000, 750), inst("9.5", "THUMBNAIL", 1000, 750)]),
+  ];
+  let n = 0;
+  const rendered = [];
+  let releaseFirst = null;
+  const source = {
+    wsReady: true,
+    can: () => false,
+    wsRequest: async (action, payload) => {
+      if (action === "studies.metadata") return { metadata: metas[Math.min(n++, 1)] };
+      if (action === "studies.render") {
+        rendered.push(payload.sopInstanceUID);
+        if (payload.sopInstanceUID === "9.9" && releaseFirst === null) await new Promise((resolve) => { releaseFirst = resolve; });
+        return { dataBytes: new TextEncoder().encode(payload.sopInstanceUID), mimeType: "image/jpeg" };
+      }
+      return {};
+    },
+  };
+  const prevDoc = globalThis.document;
+  globalThis.document = { dispatchEvent: () => {} };
+  globalThis.$ = () => ({ length: 0 });
+  const text = async (thumb) => (thumb ? Buffer.from(await (await fetch(thumb.imageSrc)).arrayBuffer()).toString() : null);
+  try {
+    const store = new S.StudyStore(source, {});
+    const entry = await store.getOrLoadStudy("1.2.3");
+    const slide = entry.seriesList[0];
+    assert.equal(slide.representative.sopInstanceUID, "9.9");
+    // The first thumbnail is still in flight when the THUMBNAIL arrives.
+    const stale = store.loadThumbnail(entry, slide);
+    await new Promise((resolve) => setImmediate(resolve));
+    await store.reloadStudyMetadata("1.2.3");
+    assert.equal(slide.representative.sopInstanceUID, "9.5");
+    const fresh = store.loadThumbnail(entry, slide);
+    releaseFirst();
+    assert.equal(await text(await stale), "9.9");
+    assert.equal(await text(await fresh), "9.5");
+    // Asked again (a panel rebuild): the THUMBNAIL's, never the older in-flight one's.
+    assert.equal(await text(await store.loadThumbnail(entry, slide)), "9.5");
+    assert.deepEqual(rendered, ["9.9", "9.5"]);
+  } finally {
+    globalThis.document = prevDoc;
+    delete globalThis.$;
+  }
+});
