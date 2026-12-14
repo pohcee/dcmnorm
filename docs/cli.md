@@ -422,7 +422,8 @@ dcmnorm --index-frames --index-frames-scan ct.dcm         # ignore the offset ta
 }
 ```
 
-(The keys come out in alphabetical order.)
+The output itself has every object's keys in alphabetical order (the example above groups them
+for reading). Compare layouts as parsed JSON, not as text.
 
 - `method`: `native` (uncompressed: arithmetic), `eot` (Extended Offset Table), `bot` (Basic
   Offset Table) or `scan` (fragment item headers).
@@ -447,7 +448,8 @@ Pixel Data can hold is an error.
 Slide Microscopy) as JSON, to `OUTPUT` or stdout. `FILES` are the slide's instances: its pyramid
 levels and any LABEL or OVERVIEW image, in any order (the levels must share one series).
 `OUTPUT` is the last path when it ends in
-`.json`; an `OUTPUT` that is one of the inputs is refused. An `OUTPUT` that already exists is
+`.json` (a lone `.json` path is therefore `OUTPUT` with no `FILES`, and is refused); an `OUTPUT`
+that is one of the inputs is refused. An `OUTPUT` that already exists is
 replaced only when it is a previous layout (a JSON object with `levels` and `opticalPaths`);
 any other file is refused and left as it is. This guards a shell glob over a folder of DICOM
 files without extensions that also holds a `.json` file (`dcmnorm --wsi-layout slide/*` would
@@ -456,19 +458,23 @@ new file. Only each file's header is read, so a
 slide of tens of thousands of tiles per level is described in milliseconds. This is what the
 bindings' `describeWsiLayout` / `describe_wsi_layout` return, and what the browser viewer draws a
 slide from. `--wsi-layout` can't be combined with the other modes (`--index-frames`, `--wsi`,
-`--register`, ...).
+`--register`, ...). The layout is always JSON: `--output-type json` is accepted, and any other
+`--output-type` is refused.
 
 ```bash
 dcmnorm --wsi-layout slide/*.dcm                 # to stdout
 dcmnorm --wsi-layout slide/*.dcm layout.json     # into a file
 ```
 
+For a slide whose `FILES` are its one level and then its LABEL image (keys in a readable order
+here; see below):
+
 ```json
 {
   "levels": [
     {
       "level": {
-        "index": 0, "inputIndex": 1, "totalColumns": 1000, "totalRows": 750,
+        "index": 0, "inputIndex": 0, "totalColumns": 1000, "totalRows": 750,
         "tileColumns": 256, "tileRows": 256, "numberOfFrames": 12,
         "dimensionOrganization": "TILED_FULL", "focalPlanes": 1, "opticalPaths": 1,
         "samplesPerPixel": 3, "photometricInterpretation": "YBR_FULL_422",
@@ -483,13 +489,14 @@ dcmnorm --wsi-layout slide/*.dcm layout.json     # into a file
       }
     }
   ],
-  "extras": [{ "kind": "LABEL", "inputIndex": 2, "sopInstanceUid": "2.25.4001", "columns": 128, "rows": 128 }],
+  "extras": [{ "kind": "LABEL", "inputIndex": 1, "sopInstanceUid": "2.25.4001", "columns": 128, "rows": 128 }],
   "skipped": [],
   "opticalPaths": [{ "identifier": "1", "objectiveLensPower": 20.0, "hasIccProfile": false }]
 }
 ```
 
-(The keys come out in alphabetical order.)
+The output itself has every object's keys in alphabetical order (the example above groups them
+for reading). Compare layouts as parsed JSON, not as text.
 
 - `levels`: the pyramid levels (the instances that aren't a LABEL or OVERVIEW), base (largest)
   first. Of two instances with the same total pixel matrix only the first in `FILES` that fits the
