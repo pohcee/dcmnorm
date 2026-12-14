@@ -649,7 +649,6 @@ function rgbOf(px) {
 
 const SLIDE_ALPHA = { patientId: "SYN-SLIDE", patientName: "SYNTHETIC^SLIDE" };
 export const SLIDE_STUDY = "1.2.826.0.1.3680043.10.1512.20";
-const SLIDE_SERIES = `${SLIDE_STUDY}.1`;
 const WSI_SOP_CLASS = "1.2.840.10008.5.1.4.1.1.77.1.6";
 
 /**

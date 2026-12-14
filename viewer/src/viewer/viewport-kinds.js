@@ -19,7 +19,8 @@
  *                              Home/End stand for "image-nav", frame and instance navigation; Shift+Up/Down, series
  *                              navigation, is "shift+arrowup"/"shift+arrowdown" and has no entry)
  *   IMAGE_NAV, IMAGE_NAV_BUTTONS  "image-nav" (in every kind's set but the slide's) and the four steppers that follow it
- *   viewportKindOf(controller) the kind of a ViewportController
+ *   viewportKindOf(controller) the kind of a ViewportController; no controller (no active pane) is "document", so the
+ *                              shortcuts only a viewer pane can use do nothing
  *   controlAllowed(kind, id, {monochrome})  whether a control applies: in the kind's set, not NEVER_USABLE, and not
  *                              the W/L group of a colour slide (monochrome false)
  *   shortcutAllowed(kind, key, {monochrome})  false only for a key that stands for a control the kind can't use
