@@ -2376,15 +2376,10 @@ fn apply_voi_window(values: &[f64], center: Option<f64>, width: Option<f64>) -> 
 
     // Some instances carry window settings that barely intersect their pixel domain,
     // which tends to white-out the image. Fall back to robust min/max normalization.
+    // "Barely" is counted in pixels, not as a share of the value range: padding far outside
+    // the body (a CT's stored 0 at -8192 HU) stretches the range so a proper narrow window,
+    // such as a topogram's 50/350, covers only a few percent of it.
     if upper <= min_value || lower >= max_value {
-        return normalize_to_u8(values);
-    }
-
-    let data_span = (max_value - min_value).max(1.0);
-    let overlap_low = lower.max(min_value);
-    let overlap_high = upper.min(max_value);
-    let overlap_span = (overlap_high - overlap_low).max(0.0);
-    if overlap_span / data_span < 0.05 {
         return normalize_to_u8(values);
     }
 
@@ -2826,10 +2821,11 @@ fn decode_overlay_data_bits(
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_modality_lut, apply_voi_lut, clamped_box, mpeg4_input_pixel_format, mpeg4_muxer_name,
-        mpeg4_video_filter, normalize_decoded_render_attributes, read_lut_from_sequence,
-        render_dicom_frame, try_extract_passthrough_jpeg_frame, ybr_rct_to_rgb, ybr_to_rgb,
-        BoundingBox, BoxLength, Lut, RenderFrameOutput, RenderOutputFormat, RenderPipelineOptions,
+        apply_modality_lut, apply_voi_lut, apply_voi_window, clamped_box, mpeg4_input_pixel_format,
+        mpeg4_muxer_name, mpeg4_video_filter, normalize_decoded_render_attributes,
+        read_lut_from_sequence, render_dicom_frame, try_extract_passthrough_jpeg_frame,
+        ybr_rct_to_rgb, ybr_to_rgb, BoundingBox, BoxLength, Lut, RenderFrameOutput,
+        RenderOutputFormat, RenderPipelineOptions,
     };
     use crate::dicom_io::read_dicom_file;
     use dcmnorm_core::{DataElement, PrimitiveValue, Tag, VR};
@@ -3175,6 +3171,35 @@ mod tests {
         // above the descriptor's range: clamps to the last entry
         assert_eq!(lut.lookup(14.0), 250);
         assert_eq!(lut.lookup(1000.0), 250);
+    }
+
+    #[test]
+    fn apply_voi_window_keeps_a_narrow_window_when_padding_stretches_the_value_range() {
+        // A CT topogram: padding rows at -8192 HU (stored 0, intercept -8192) and the body around
+        // 0..200 HU. Its own window 50/350 spans under 5% of -8192..736 but holds most pixels, so it
+        // must be applied as given - not min/max-normalized, which leaves the body near-white.
+        let mut values = vec![-8192.0; 100];
+        values.extend((0..900).map(|i| f64::from(i % 200)));
+        values.push(736.0);
+        let rendered = apply_voi_window(&values, Some(50.0), Some(350.0));
+        assert_eq!(rendered[0], 0);
+        let body_mean = rendered[100..1000]
+            .iter()
+            .map(|v| f64::from(*v))
+            .sum::<f64>()
+            / 900.0;
+        assert!((120.0..200.0).contains(&body_mean), "body mean {body_mean}");
+    }
+
+    #[test]
+    fn apply_voi_window_falls_back_when_almost_no_pixel_is_inside_the_window() {
+        let mut values: Vec<f64> = (0..1000).map(f64::from).collect();
+        values.push(5000.0);
+        // Only 5000.0 lies inside 4000..6000: under 1% of pixels, so min/max normalization.
+        let rendered = apply_voi_window(&values, Some(5000.0), Some(2000.0));
+        assert_eq!(rendered[0], 0);
+        assert_eq!(rendered[1000], 255);
+        assert_eq!(rendered[999], 50);
     }
 
     #[test]

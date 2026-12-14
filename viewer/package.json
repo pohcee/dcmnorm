@@ -1,6 +1,6 @@
 {
   "name": "dcmnorm-viewer",
-  "version": "0.29.1",
+  "version": "0.29.2",
   "description": "Browser-side DICOM viewer built on dcmnorm-wasm",
   "license": "Apache-2.0",
   "type": "commonjs",
