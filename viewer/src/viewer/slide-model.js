@@ -269,17 +269,54 @@
     const level = slide.levels[levelIndex];
     const r = level && level.sparse && levelRect(level, viewRectBase);
     if (!r) return [];
-    // A cell is covered when any tile rectangle intersects it, which is what the bucket index records.
-    const buckets = level.sparse.cellIndex[planePathKey(focalPlane || 0, opticalPath || 0)];
+    // A cell no tile touches is a hole; one that tiles touch (the bucket index) has a hole wherever their rectangles
+    // leave it uncovered (an off-grid tile covers only part of a cell).
+    const key = planePathKey(focalPlane || 0, opticalPath || 0);
+    const buckets = level.sparse.cellIndex[key];
+    const tiles = level.sparse.byPlanePath[key] || [];
     const out = [];
     const c1 = Math.ceil(r.x1 / level.tileWidth) - 1;
     const r1 = Math.ceil(r.y1 / level.tileHeight) - 1;
     for (let row = Math.floor(r.y0 / level.tileHeight); row <= r1; row++) {
       for (let column = Math.floor(r.x0 / level.tileWidth); column <= c1; column++) {
-        if (buckets && buckets.has(column + row * level.sparse.cellsAcross)) continue;
         const entry = tileEntry(level, column, row, column * level.tileWidth, row * level.tileHeight, null);
-        if (entry) out.push({ column, row, baseRect: entry.baseRect });
+        if (!entry) continue;
+        const bucket = buckets && buckets.get(column + row * level.sparse.cellsAcross);
+        if (!bucket) {
+          out.push({ column, row, baseRect: entry.baseRect });
+          continue;
+        }
+        const cell = { x0: column * level.tileWidth, y0: row * level.tileHeight };
+        cell.x1 = Math.min(level.columns, cell.x0 + level.tileWidth);
+        cell.y1 = Math.min(level.rows, cell.y0 + level.tileHeight);
+        const rects = bucket.map((position) => {
+          const t = tiles[position];
+          return { x0: Math.max(cell.x0, t.x), y0: Math.max(cell.y0, t.y), x1: Math.min(cell.x1, t.x + level.tileWidth), y1: Math.min(cell.y1, t.y + level.tileHeight) };
+        }).filter((q) => q.x1 > q.x0 && q.y1 > q.y0);
+        for (const g of uncovered(cell, rects)) {
+          out.push({ column, row, baseRect: { x: g.x0 * level.scaleX, y: g.y0 * level.scaleY, w: (g.x1 - g.x0) * level.scaleX, h: (g.y1 - g.y0) * level.scaleY } });
+        }
       }
+    }
+    return out;
+  }
+
+  /** The parts of `cell` (x0, y0, x1, y1) that none of `rects` (inside it) covers, as rectangles: one per vertical strip
+   * between the rectangles' x edges, one per gap in that strip. */
+  function uncovered(cell, rects) {
+    if (rects.some((q) => q.x0 <= cell.x0 && q.y0 <= cell.y0 && q.x1 >= cell.x1 && q.y1 >= cell.y1)) return [];
+    const xs = [...new Set([cell.x0, cell.x1, ...rects.flatMap((q) => [q.x0, q.x1])])].sort((a, b) => a - b);
+    const out = [];
+    for (let i = 0; i + 1 < xs.length; i++) {
+      const x0 = xs[i];
+      const x1 = xs[i + 1];
+      const spans = rects.filter((q) => q.x0 <= x0 && q.x1 >= x1).map((q) => [q.y0, q.y1]).sort((a, b) => a[0] - b[0]);
+      let y = cell.y0;
+      for (const [a, b] of spans) {
+        if (a > y) out.push({ x0, y0: y, x1, y1: a });
+        y = Math.max(y, b);
+      }
+      if (y < cell.y1) out.push({ x0, y0: y, x1, y1: cell.y1 });
     }
     return out;
   }

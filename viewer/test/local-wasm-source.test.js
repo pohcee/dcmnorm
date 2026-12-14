@@ -1541,3 +1541,16 @@ test("concurrent studies.wsiTile requests for one tile share a decode but each g
   assert.deepEqual(F.tileColour(n), F.slideTileColour(0, 3, 1));
   source.close();
 });
+
+test("a cached slide layout is not answered once another patient is selected", async () => {
+  const slide = F.syntheticSlide(wasm, { columns: 512, rows: 512, tile: 256, levels: [1, 2] });
+  const source = open({ files: [...files.map((f) => new F.MemFile(f.bytes, f.path)), ...slide.map((f) => new F.MemFile(f.bytes, f.name))] });
+  const { patients } = await source.ready;
+  source.selectPatient(patients.find((p) => p.id === "SYN-SLIDE").patientKey);
+  const series = await slideSeriesOf(source, F.SLIDE_STUDY);
+  const ask = () => source.wsRequest("studies.wsiLayout", { studyInstanceUID: F.SLIDE_STUDY, seriesInstanceUID: series.SeriesInstanceUID });
+  assert.equal((await ask()).layout.levels.length, 2);
+  source.selectPatient(patients.find((p) => p.id === "SYN-A").patientKey);
+  await assert.rejects(ask(), { code: "LOCAL_STUDY_NOT_FOUND" });
+  source.close();
+});

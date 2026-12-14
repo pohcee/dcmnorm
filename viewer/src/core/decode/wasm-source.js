@@ -1210,6 +1210,7 @@ export class WasmStudySource {
     const studyUid = studyUidOf(payload);
     const seriesUid = String(payload.seriesInstanceUID || "").trim();
     if (!studyUid || !seriesUid) throw new Error("Missing studyInstanceUID or seriesInstanceUID");
+    this._study(studyUid); // the selected patient's study, before a cached or running answer is handed out
     const cached = (this._wsiLayouts.get(studyUid) || new Map()).get(seriesUid);
     if (cached) return cached;
     // A concurrent first call for the series joins the running one (and runs its own if that one was cancelled).

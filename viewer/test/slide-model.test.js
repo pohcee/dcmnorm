@@ -171,3 +171,12 @@ test("the level chosen has the focal plane and optical path asked for, auto or p
   assert.equal(M.chooseLevel(s, 0.25, 1, 1, 0), 0); // a pin on a level without the plane falls back to one that has it
   assert.equal(M.chooseLevel(s, 0.25, 1, 0, 0), 1);
 });
+test("missingCells lists the parts of a cell an off-grid tile leaves uncovered, and nothing a tile covers", () => {
+  // 512 x 256 at 256 px tiles; the only tile is at (128, 0): x 0-128 and 384-512 have no tile.
+  const s = M.buildSlide({ levels: [{ ...level("sp", 512, 256, 256), tiles: { kind: "sparse", frames: [{ frame: 0, columnPx: 128, rowPx: 0, focalPlane: 0, opticalPath: 0 }] } }], extras: [], skipped: [], opticalPaths: [] });
+  const holes = M.missingCells(s, 0, { x: 0, y: 0, w: 512, h: 256 }, 0, 0).map((h) => h.baseRect).sort((a, b) => a.x - b.x);
+  assert.deepEqual(holes, [{ x: 0, y: 0, w: 128, h: 256 }, { x: 384, y: 0, w: 128, h: 256 }]);
+  // A cell an on-grid tile fills is not a hole.
+  const grid = M.buildSlide({ levels: [{ ...level("sp", 512, 256, 256), tiles: { kind: "sparse", frames: [{ frame: 0, columnPx: 0, rowPx: 0, focalPlane: 0, opticalPath: 0 }] } }], extras: [], skipped: [], opticalPaths: [] });
+  assert.deepEqual(M.missingCells(grid, 0, { x: 0, y: 0, w: 512, h: 256 }, 0, 0).map((h) => h.baseRect), [{ x: 256, y: 0, w: 256, h: 256 }]);
+});

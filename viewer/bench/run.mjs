@@ -19,7 +19,9 @@ const SMOKE_KEYS = ["indexCold", "indexFrames_4m_cold", "decode_framedecoder", "
 // The smoke's slide: slideOpenMs (the files chosen until the viewer shows the slide), slideTileRequests (the tiles the
 // viewer asked the source for while opening it and zooming to the base level, which must stay under SLIDE_MAX_TILE_REQUESTS:
 // only the visible tiles are fetched) and slideHeapMb (the page's JS heap, reported, not gated).
-const SMOKE_SLIDE_KEYS = ["slideOpenMs", "slideTileRequests", "slideHeapMb", "slideLevelAtEnd"];
+// slideBaseTiles (the base level's tiles decoded and uploaded at the end) and slideTileErrors (tiles that failed) say the
+// slide was actually shown: requests are counted before decoding, and the level is the camera's choice, not its content.
+const SMOKE_SLIDE_KEYS = ["slideOpenMs", "slideTileRequests", "slideHeapMb", "slideLevelAtEnd", "slideBaseTiles", "slideTileErrors"];
 const SLIDE_MAX_TILE_REQUESTS = 200;
 const SLIDE_FILES = [0, 1, 2, 3, 4].map((level) => `slide_l${level}.dcm`);
 
@@ -65,6 +67,8 @@ async function slideSmoke(ctx, port, files) {
       return {
         slideTileRequests: window.__dvSource.requestLog.filter((r) => r.action === "studies.wsiTile").length,
         slideLevelAtEnd: s.levelIndex, slideHeapMb: memory / 1048576,
+        slideBaseTiles: [...s._ownKeys].filter((k) => { const e = s.cache.get(k); return e && e.level === 0; }).length,
+        slideTileErrors: s._errors.size,
       };
     });
     return { slideOpenMs, ...out };
@@ -231,6 +235,8 @@ if (smoke) {
   for (const k of SMOKE_SLIDE_KEYS) if (!(k in slide)) bad.push(`slide: missing ${k}${slide.error ? ` (${slide.error})` : ""}`);
   if (!(slide.slideTileRequests > 0 && slide.slideTileRequests < SLIDE_MAX_TILE_REQUESTS)) bad.push(`slide tile requests ${slide.slideTileRequests} (want 1..${SLIDE_MAX_TILE_REQUESTS - 1})`);
   if (slide.slideLevelAtEnd !== 0) bad.push(`slide level at the end ${slide.slideLevelAtEnd}, want 0 (zoomed to the base level)`);
+  if (!(slide.slideBaseTiles > 0)) bad.push(`slide base tiles shown ${slide.slideBaseTiles}, want at least 1`);
+  if (slide.slideTileErrors !== 0) bad.push(`slide tiles that failed ${slide.slideTileErrors}, want 0`);
   // recordedPath: under BENCH_DATA -> relative; elsewhere -> basename; never absolute.
   for (const [p, d, want] of [["/d/slides/X/4_1", "/d", "slides/X/4_1"], ["/elsewhere/t.dcm", "/d", "t.dcm"], ["/d/../e/t.dcm", "/d", "t.dcm"]]) {
     if (recordedPath(p, d) !== want) bad.push(`recordedPath(${p}, ${d}) = ${recordedPath(p, d)}, want ${want}`);

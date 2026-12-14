@@ -1,7 +1,7 @@
 // Synthetic huge whole slide image for the bench smoke (and for trying the viewer on a slide the size of a real one).
 //   node bench/make_slide.mjs OUT_DIR [--size 100000] [--tile 256]
-// Writes slide_l0.dcm (size x size, JPEG baseline, TILED_FULL, ceil(size/tile)^2 frames: 152,881 for 100000 and 256, with a
-// Basic Offset Table and an Extended Offset Table) and slide_l1.dcm .. slide_l4.dcm (downsamples 4, 16, 64, 256). A frame is
+// Writes slide_l0.dcm (size x size, JPEG baseline, TILED_FULL, ceil(size/tile)^2 frames: 152,881 for 100000 and 256, with an
+// Extended Offset Table and so an empty Basic Offset Table) and slide_l1.dcm .. slide_l4.dcm (downsamples 4, 16, 64, 256). A frame is
 // one of four real JPEG tiles (about 2 KB each), repeated, so the base level is about 350 MB, not the tens of GB of
 // a slide of that size. Every UID is synthetic (under 2.25). The headers are written by the vendored wasm
 // (datasetWrite); the pixel data is streamed with fs.createWriteStream, never held as one buffer.
@@ -77,7 +77,7 @@ async function writeLevel(wasm, file, { n, columns, rows, tile, spacingMm, base 
     return { bytes: Buffer.concat([item(0xe000, padded.length), padded]) };
   });
   const variantOf = (f) => ((f % across) + Math.floor(f / across)) % VARIANTS;
-  // The offsets run from the first frame's item header, as the Basic and Extended Offset Tables define them.
+  // The offsets run from the first frame's item header, as the Extended Offset Table defines them.
   const offsets = new Array(frames);
   const lengths = new Array(frames);
   let at = 0;
@@ -87,8 +87,6 @@ async function writeLevel(wasm, file, { n, columns, rows, tile, spacingMm, base 
     lengths[f] = it.length - 8;
     at += it.length;
   }
-  const framesBytes = at;
-  if (framesBytes >= 2 ** 32) throw new Error("the level is too large for a Basic Offset Table");
   const sop = `${SERIES}.${n}`;
   const doc = {
     transferSyntaxUid: JPEG_BASELINE, pixelDataElementOffset: null, fileMeta: [],
@@ -116,7 +114,7 @@ async function writeLevel(wasm, file, { n, columns, rows, tile, spacingMm, base 
   const put = async (buf) => { written += buf.length; await write(buf); };
   await put(header);
   await put(Buffer.from([0xe0, 0x7f, 0x10, 0x00, 0x4f, 0x42, 0, 0, 0xff, 0xff, 0xff, 0xff]));
-  await put(Buffer.concat([item(0xe000, frames * 4), ...offsets.map(u32)]));
+  await put(item(0xe000, 0)); // with an Extended Offset Table the Basic Offset Table is empty (PS3.5 A.4)
   const BATCH = 4096;
   for (let from = 0; from < frames; from += BATCH) {
     const parts = [];
