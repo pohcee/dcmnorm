@@ -71,7 +71,7 @@
     const s = measurementStore();
     const M = Ms();
     if (!s || !M) return [];
-    return s.list({ studyUid: ctx.studyUid }).filter((r) => r && r.space !== "patient" && r.sopUid && typeof M.isMeasurable === "function" && M.isMeasurable(r.type));
+    return s.list({ studyUid: ctx.studyUid }).filter((r) => r && r.space !== "patient" && r.space !== "slide" && r.sopUid && typeof M.isMeasurable === "function" && M.isMeasurable(r.type));
   }
 
   const ownIds = () => listed().filter((r) => !r.readOnly).map((r) => String(r.id));

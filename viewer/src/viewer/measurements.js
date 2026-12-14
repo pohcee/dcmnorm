@@ -287,10 +287,16 @@
     const { pts, cal } = measurePoints(record);
     const calibrated = !!cal.calibrated;
     const base = { calibrated, detector: !!cal.detector, cal };
+    // A slide's lengths and areas are shown in µm (a calibrated slide), from base-level pixels and the base spacing.
+    const slide = record.space === "slide" && calibrated;
+    const lengthUnit = slide ? "um" : calibrated ? "mm" : "px";
+    const areaUnit = slide ? "um2" : calibrated ? "mm2" : "px2";
+    const lengthScale = slide ? 1000 : 1;
+    const areaScale = slide ? 1e6 : 1;
     switch (record.type) {
       case "length":
         if (pts.length < 2) return null;
-        return { ...base, value: distance(pts[0], pts[1], cal), unit: calibrated ? "mm" : "px" };
+        return { ...base, value: distance(pts[0], pts[1], cal) * lengthScale, unit: lengthUnit };
       case "angle": {
         const deg = pts.length >= 3 ? angleAt(pts[0], pts[1], pts[2], cal) : null;
         return deg == null ? null : { ...base, value: deg, unit: "deg" };
@@ -305,11 +311,11 @@
         const w = Math.abs(pts[1][0] - pts[0][0]) * cal.colMm;
         const h = Math.abs(pts[1][1] - pts[0][1]) * cal.rowMm;
         const area = record.type === "rect" ? w * h : (Math.PI * w * h) / 4;
-        return { ...base, value: area, unit: calibrated ? "mm2" : "px2" };
+        return { ...base, value: area * areaScale, unit: areaUnit };
       }
       case "freehand":
         if (pts.length < 3) return null;
-        return { ...base, value: polygonArea(pts) * cal.colMm * cal.rowMm, unit: calibrated ? "mm2" : "px2" };
+        return { ...base, value: polygonArea(pts) * cal.colMm * cal.rowMm * areaScale, unit: areaUnit };
       default:
         return null;
     }
@@ -318,10 +324,12 @@
   // ---- formatting ---------------------------------------------------------------------------------------------------
 
   function formatLength(v, unit) {
+    if (unit === "um") return v < 1000 ? `${v < 10 ? v.toFixed(1) : Math.round(v)} µm` : `${(v / 1000).toFixed(2)} mm`;
     if (unit === "px") return `${v.toFixed(1)} px`;
     return v < 10 ? `${v.toFixed(1)} mm` : `${(v / 10).toFixed(1)} cm`;
   }
   function formatArea(v, unit) {
+    if (unit === "um2") return v < 1e6 ? `${Math.round(v)} µm²` : `${(v / 1e6).toFixed(2)} mm²`;
     if (unit === "px2") return `${Math.round(v)} px²`;
     return v < 100 ? `${v.toFixed(1)} mm²` : `${(v / 100).toFixed(2)} cm²`;
   }
@@ -333,7 +341,7 @@
   function formatValue(values) {
     if (!values) return "";
     if (values.unit === "deg") return formatAngle(values.value);
-    if (values.unit === "mm2" || values.unit === "px2") return formatArea(values.value, values.unit);
+    if (values.unit === "mm2" || values.unit === "um2" || values.unit === "px2") return formatArea(values.value, values.unit);
     return formatLength(values.value, values.unit);
   }
   function qualifier(values) {
@@ -1023,6 +1031,25 @@
       const rect = this.area.getBoundingClientRect();
       if (!(rect.width > 0) || !(rect.height > 0)) return null;
       const st = c.viewerImageState;
+      const sv = c.slideViewport;
+      if (sv && sv.active && sv.slide && sv.slide.base) {
+        // A slide: points are base-level pixels, mapped to the pane by the slide viewport's camera (whatever level is drawn).
+        const slide = sv.slide;
+        const sp = slide.pixelSpacingMm;
+        return {
+          mode: "slide",
+          rect,
+          studyUid: sv._study || c.studyEntry.studyInstanceUID,
+          seriesUid: c.selectedSeries.seriesInstanceUID,
+          sopUid: slide.base.sop,
+          imageWidth: slide.base.columns,
+          imageHeight: slide.base.rows,
+          projection: { toScreen: (p) => sv.baseToScreen(p), toImage: (q) => sv.screenToBase(q), scale: sv.camera.scale },
+          calibration: sp ? { rowMm: sp[0], colMm: sp[1], calibrated: true, source: "slide" } : null,
+          toImage: (p) => p,
+          fromImage: (q) => [q[0], q[1]],
+        };
+      }
       const view = { areaWidth: rect.width, areaHeight: rect.height, zoom: st.zoom, panX: st.panX, panY: st.panY, rotation: st.rotation, flipH: st.flipH, flipV: st.flipV };
       const studyUid = c.studyEntry.studyInstanceUID;
       const inst = c.getSelectedImageInstance();
@@ -1082,8 +1109,9 @@
     visibleRecords(ctx) {
       const store = this.store();
       if (!store || !ctx) return [];
+      if (ctx.mode === "slide") return store.forImage(ctx.studyUid, ctx.sopUid, null).filter((r) => r.space === "slide");
       if (ctx.mode === "2d") {
-        const list = store.forImage(ctx.studyUid, ctx.sopUid, ctx.frameIndex);
+        const list = store.forImage(ctx.studyUid, ctx.sopUid, ctx.frameIndex).filter((r) => r.space !== "slide");
         // A presentation state shown in the pane (e.g. the measurement GSPS a save wrote) draws the saved
         // records itself: only the ones changed since are drawn here.
         const pr = !!(this.c.selectedSeries && this.c.selectedSeries.isPresentationStateReference);
@@ -1094,12 +1122,14 @@
 
     _sameTarget(record, ctx) {
       if (!record || !ctx || record.studyUid !== ctx.studyUid) return false;
-      if (ctx.mode === "2d") return record.space !== "patient" && record.sopUid === ctx.sopUid && (record.frameIndex || 0) === ctx.frameIndex;
+      if (ctx.mode === "slide") return record.space === "slide" && record.sopUid === ctx.sopUid;
+      if (ctx.mode === "2d") return record.space !== "patient" && record.space !== "slide" && record.sopUid === ctx.sopUid && (record.frameIndex || 0) === ctx.frameIndex;
       return record.space === "patient" && record.seriesUid === ctx.seriesUid && isSamePlane(record.plane, ctx.basis);
     }
 
     // Calibration for image points of a 2D record (the ultrasound rule depends on where the points are).
     _calibrate(ctx, imgPts) {
+      if (ctx.mode === "slide") return ctx.calibration ? { ...ctx.calibration } : null;
       return ctx.mode === "2d" ? resolveCalibration(ctx.metadata, { frameIndex: ctx.frameIndex, points: imgPts }) : null;
     }
 
@@ -1107,7 +1137,7 @@
       const c = this.c;
       let view = null;
       try {
-        view = c.getViewState({});
+        view = ctx.mode === "slide" ? null : c.getViewState({});
       } catch (err) {
         view = null;
       }
@@ -1118,7 +1148,7 @@
         seriesUid: ctx.seriesUid,
         seriesNumber: ctx.seriesNumber,
         modality: ctx.modality,
-        space: ctx.mode === "mpr" ? "patient" : "image",
+        space: ctx.mode === "mpr" ? "patient" : ctx.mode === "slide" ? "slide" : "image",
         points: imgPts.map(ctx.fromImage),
         text: "",
         view,
@@ -1127,7 +1157,9 @@
         statsSig: null,
         geom: 1,
       };
-      if (ctx.mode === "2d") {
+      if (ctx.mode === "slide") {
+        Object.assign(record, { sopUid: ctx.sopUid, frameIndex: 0, cal: this._calibrate(ctx, imgPts) });
+      } else if (ctx.mode === "2d") {
         Object.assign(record, { sopUid: ctx.sopUid, sopClass: ctx.sopClass, frameIndex: ctx.frameIndex, frameCount: ctx.frameCount, instanceNumber: ctx.instanceNumber, cal: this._calibrate(ctx, imgPts) });
       } else {
         const b = ctx.basis;
@@ -1151,7 +1183,8 @@
       if (this.pending && this.pending.record && !this._sameTarget(this.pending.record, ctx)) this.pending = null;
       if (this.drag && !this._sameTarget(this.drag.record, ctx)) this.drag = null;
       const records = this.visibleRecords(ctx);
-      if (!this.drag && !this.pending) this._ensureStats(ctx, records);
+      // A slide has no pixel read-back: its ROIs show the area only.
+      if (!this.drag && !this.pending && ctx.mode !== "slide") this._ensureStats(ctx, records);
       const entries = records.map((r) => {
         const record = this.drag && this.drag.id === r.id ? this.drag.record : r;
         return { record, imgPts: record.points.map(ctx.toImage) };
@@ -1260,6 +1293,20 @@
       return out;
     }
 
+    // The slide in the pane closed: its measurements go with it (they are never saved), and nothing half-drawn stays.
+    clearSlide(studyUid, sopUid) {
+      const store = this.store();
+      if (store) {
+        for (const r of store.list({ studyUid })) {
+          if (r.space === "slide" && r.sopUid === sopUid) store.remove(r.id, { silent: true });
+        }
+      }
+      this.pending = null;
+      this.drag = null;
+      this.selectedId = null;
+      this._closeTextInput();
+    }
+
     // ---- selection, list panel, announcements ----
 
     select(id) {
@@ -1302,7 +1349,7 @@
       if (!records.length) {
         const li = listDoc.createElement("li");
         li.className = "measure-list-empty";
-        li.textContent = ctx.mode === "mpr" ? "No measurements on this plane." : "No measurements on this image.";
+        li.textContent = ctx.mode === "mpr" ? "No measurements on this plane." : ctx.mode === "slide" ? "No measurements on this slide." : "No measurements on this image.";
         list.appendChild(li);
       }
       for (const r of records) {
@@ -1456,7 +1503,7 @@
       const pts = p.tool === "cobb" && p.fixed.length === 2 ? p.fixed.slice() : p.fixed.concat([p.cursor]);
       if (!p.record) p.record = this._newRecord(ctx, p.tool, pts);
       p.record.points = pts.map(ctx.fromImage);
-      if (ctx.mode === "2d") p.record.cal = this._calibrate(ctx, pts);
+      if (ctx.mode !== "mpr") p.record.cal = this._calibrate(ctx, pts);
     }
 
     _fixPendingPoint(ctx, img, s) {
@@ -1486,7 +1533,7 @@
         const d = this.drag;
         const pts = d.handle >= 0 ? applyHandleEdit(d.record.type, d.orig, d.handle, img) : translatePoints(d.orig, img[0] - d.start[0], img[1] - d.start[1]);
         d.record.points = pts.map(ctx.fromImage);
-        if (ctx.mode === "2d") d.record.cal = this._calibrate(ctx, pts);
+        if (ctx.mode !== "mpr") d.record.cal = this._calibrate(ctx, pts);
         d.moved = true;
         this.render();
         return;
@@ -1501,7 +1548,7 @@
         p.lastScreen = s;
         p.imgPts.push(img);
         p.record.points = p.imgPts.map(ctx.fromImage);
-        if (ctx.mode === "2d") p.record.cal = this._calibrate(ctx, p.imgPts);
+        if (ctx.mode !== "mpr") p.record.cal = this._calibrate(ctx, p.imgPts);
         this.render();
         return;
       }
@@ -1561,7 +1608,7 @@
       if (p.freehand) {
         const pts = simplifyPath(p.imgPts);
         record.points = pts.map(ctx.fromImage);
-        if (ctx.mode === "2d") record.cal = this._calibrate(ctx, pts);
+        if (ctx.mode !== "mpr") record.cal = this._calibrate(ctx, pts);
       }
       // Degenerate shapes (a click without a size, a two-point freehand) are dropped.
       const imgPts = record.points.map(ctx.toImage);

@@ -2399,7 +2399,7 @@ class ViewportController {
   isMeasureToolAvailable() {
     // Not in 3D: a rendered pixel has no single position to measure from; measure on an MPR plane.
     if (this._isVolumeRendering()) return false;
-    return !!this.measureOverlay && (this.isImageSelectionActive() || !!(this.mprController && this.mprController.active));
+    return !!this.measureOverlay && (this.isImageSelectionActive() || !!(this.slideViewport && this.slideViewport.active) || !!(this.mprController && this.mprController.active));
   }
 
   // Selects measuring tool `type` (DVMeasurements.TOOLS); selecting the active one again goes back to the default tool.
@@ -5795,8 +5795,8 @@ class ViewportController {
       // Only the left button uses a tool: the right one opens the pane's menu, the middle one is the browser's.
       // The pane still becomes active for any button (root mousedown above).
       if (event.button !== 0) return;
-      // A slide takes its own drags (slide-viewport.js); measuring on a slide is not wired yet.
-      if (this.slideViewport && this.slideViewport.active) return;
+      // A slide takes its own drags (slide-viewport.js); a measuring tool is the overlay's, as on any image.
+      if (this.slideViewport && this.slideViewport.active && !this.isMeasureToolMode()) return;
       // A PDF's pages take no tool: a drag there must not step through the series' documents.
       if (event.target && event.target.closest && event.target.closest(".viewer-pdf")) return;
       // A measuring tool takes the press: draw, select, move or edit (src/viewer/measurements.js).

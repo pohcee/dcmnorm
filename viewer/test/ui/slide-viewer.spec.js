@@ -501,3 +501,117 @@ test("a slide opened while the cache is full and small still draws its inset", a
     return JSON.stringify([d[0], d[1], d[2]]) === JSON.stringify(window.__dvTest.slideTileColour(s.slide.levels.length - 1, 0, 0));
   }), { timeout: 20000 }).toBe(true);
 });
+
+// ---- measurements (Task 13) ----
+
+const PYRAMID = ["wsi_synth/pyramid_l0_jpeg.dcm", "wsi_synth/pyramid_l1_jpeg.dcm", "wsi_synth/pyramid_l2_native.dcm"];
+
+// Review focus 5, through the viewport: the same screen clicks give the same base points and the same µm at level 2 (pinned,
+// rows ratio 750/188 = 3.989, not 4) and at base. The length is vertical, so the per-axis rows scale is what is exercised.
+const clickBase = async (page, points) => {
+  const box = await page.locator(".viewport-pane.active .viewport-area").boundingBox();
+  for (const p of points) {
+    const s = await page.evaluate((q) => viewportGrid.activeController.slideViewport.baseToScreen(q), p);
+    await page.mouse.click(box.x + s[0], box.y + s[1]);
+  }
+};
+const lastMeasurement = (page) => page.evaluate(() => {
+  const o = viewportGrid.activeController.measureOverlay;
+  const r = o.store().list().filter((x) => x.space === "slide").at(-1);
+  return r ? { points: r.points, space: r.space, text: o.svg.querySelector("text:last-of-type")?.textContent || "" } : null;
+});
+const measureVertical = async (page, level) => {
+  await page.evaluate((lv) => {
+    const s = viewportGrid.activeController.slideViewport;
+    s.setPinnedLevel(lv);
+    s.applySlideView({ ...s.getSlideView(), centerX: 500, centerY: 375, scale: 0.5, level: lv });
+  }, level);
+  await clickBase(page, [[500, 100], [500, 500]]);
+  return lastMeasurement(page);
+};
+const openPyramid = async (page) => {
+  await openFiles(page, PYRAMID.map(repoFile));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await page.keyboard.press("m");
+};
+
+test("a length measured on a pinned coarser level equals the same length at base, in µm", async ({ page }) => {
+  await openPyramid(page);
+  const coarse = await measureVertical(page, 2);
+  expect(coarse.space).toBe("slide");
+  for (const [p, q] of [[coarse.points[0], [500, 100]], [coarse.points[1], [500, 500]]]) {
+    // The browser rounds a click to a whole CSS pixel: half a pixel is one base pixel at scale 0.5.
+    expect(Math.abs(p[0] - q[0])).toBeLessThanOrEqual(1.01);
+    expect(Math.abs(p[1] - q[1])).toBeLessThanOrEqual(1.01);
+  }
+  expect(coarse.text).toBe("200 µm");
+  const base = await measureVertical(page, 0);
+  expect(base.text).toBe(coarse.text);
+});
+
+test("a slide measurement stays on its tissue after pan, zoom, rotate and flip", async ({ page }) => {
+  await openPyramid(page);
+  await measureVertical(page, 0);
+  const shot = () => page.evaluate(() => {
+    const o = viewportGrid.activeController.measureOverlay;
+    const s = viewportGrid.activeController.slideViewport;
+    const r = o.store().list().filter((x) => x.space === "slide").at(-1);
+    const g = o.groups[0];
+    return { points: r.points, screen: r.points.map((p) => s.baseToScreen(p)), drawn: g ? g.polylines?.[0]?.pts || null : null };
+  });
+  const before = await shot();
+  await page.evaluate(() => {
+    const s = viewportGrid.activeController.slideViewport;
+    s.centerOn(300, 300);
+    s.rotate(90);
+    s.flip("h");
+    s.applySlideView({ ...s.getSlideView(), scale: s.camera.scale * 1.5 });
+  });
+  const after = await shot();
+  expect(after.points).toEqual(before.points);
+  expect(after.screen).not.toEqual(before.screen);
+  // The line on screen ends where the base points now project.
+  const drawn = await page.evaluate(() => {
+    const line = document.querySelector(".viewport-pane.active svg.viewer-measurements line, .viewport-pane.active svg.viewer-measurements polyline");
+    return line ? (line.tagName === "line" ? [[+line.getAttribute("x1"), +line.getAttribute("y1")], [+line.getAttribute("x2"), +line.getAttribute("y2")]] : line.getAttribute("points")) : null;
+  });
+  expect(drawn).not.toBeNull();
+  if (Array.isArray(drawn)) {
+    for (let i = 0; i < 2; i++) {
+      expect(Math.abs(drawn[i][0] - after.screen[i][0])).toBeLessThan(1);
+      expect(Math.abs(drawn[i][1] - after.screen[i][1])).toBeLessThan(1);
+    }
+  }
+  expect((await lastMeasurement(page)).text).toBe("200 µm");
+});
+
+test("a slide without PixelSpacing measures in pixels, never in µm", async ({ page }) => {
+  await openFolder(page, folder("no-spacing"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await page.keyboard.press("m");
+  await clickBase(page, [[100, 100], [100, 300]]);
+  const m = await lastMeasurement(page);
+  expect(m.text).toMatch(/px/);
+  expect(m.text).not.toMatch(/µm|mm/);
+});
+
+test("slide measurements are never saved, cleared when the slide closes, and not carried to the next slide", async ({ page }) => {
+  await openFolder(page, folder("pair"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await openSeries(page, 1);
+  await page.keyboard.press("m");
+  await clickBase(page, [[100, 100], [100, 300]]);
+  const state = await page.evaluate(() => ({
+    all: viewportGrid.activeController.measureOverlay.store().list().filter((r) => r.space === "slide").length,
+    workspace: DVMeasurementSave.workspaceRecords().length,
+    own: DVMeasurementSave.ownRecords().length,
+  }));
+  expect(state).toEqual({ all: 1, workspace: 0, own: 0 });
+  await openSeries(page, 2);
+  await page.evaluate(async () => { await viewportGrid.activeController.slideViewport._idleForTest(); });
+  const after = await page.evaluate(() => ({
+    all: viewportGrid.activeController.measureOverlay.store().list().filter((r) => r.space === "slide").length,
+    drawn: viewportGrid.activeController.measureOverlay.svg.querySelectorAll("line, polyline, text").length,
+  }));
+  expect(after).toEqual({ all: 0, drawn: 0 });
+});

@@ -193,6 +193,7 @@
 
     close() {
       this._generation++;
+      this._clearMeasurements();
       if (this._layoutRequestId) this.source.cancel([this._layoutRequestId]);
       const ids = [...this._inflight.values()].map((r) => r.requestId).filter(Boolean);
       if (ids.length) this.source.cancel(ids);
@@ -209,6 +210,13 @@
       const waiters = this._idleWaiters || [];
       this._idleWaiters = [];
       for (const resolve of waiters) resolve();
+    }
+
+    // The slide's measurements live as long as the slide is open (never saved).
+    _clearMeasurements() {
+      const overlay = this.controller && this.controller.measureOverlay;
+      if (!overlay || !this._slide || !this._slide.base) return;
+      overlay.clearSlide(this._study, this._slide.base.sop);
     }
 
     destroy() {
@@ -600,6 +608,9 @@
         background: BACKGROUND,
       });
       this._lastDrawWindow = drawWindow ? { ...drawWindow } : null;
+      // The measurements follow the camera.
+      const overlay = this.controller && this.controller.measureOverlay;
+      if (overlay) overlay.render();
       for (const callback of [...this._listeners]) {
         try {
           callback(this);
