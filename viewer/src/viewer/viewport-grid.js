@@ -631,7 +631,10 @@ class ViewportGrid {
       }
 
       // K: mark/unmark the active pane's image as a key image (src/viewer/key-images.js; only with study.key_images).
-      if (event.key.toLowerCase() === "k" && typeof KeyImages !== "undefined" && KeyImages.isActive()) return void (KeyImages.toggleActive(), event.preventDefault());
+      // In tile mode K marks the tile under the pointer, else the first tile.
+      if (event.key.toLowerCase() === "k" && typeof KeyImages !== "undefined" && KeyImages.isActive()) {
+        return void (KeyImages.toggleActive({ cell: ViewportGrid.tileUnderPointer(this.activeController) }), event.preventDefault());
+      }
       // Measurements: Delete/Backspace removes the selected one, Esc cancels drawing or deselects, and
       // M G O E X F Q T pick a measuring tool (again: back to the default tool). Not A (auto W/L), R (report),
       // K (key image), S/W/Z/P/C (tools).
@@ -761,6 +764,15 @@ class ViewportGrid {
     if (overlay && (overlay.pending || overlay.textInput)) return true;
     const target = event && event.target;
     return !!(target && target.closest && target.closest("button, input, select, textarea, a, [contenteditable], .viewport-hud-top-right, .viewer-sr"));
+  }
+
+  // Tile mode: the tile under the pointer's last position over the pane (_tilePointer), or -1 (off the pane, a gap, not
+  // in tile mode).
+  static tileUnderPointer(controller) {
+    const tiles = controller && controller.tileMode;
+    const at = controller && controller._tilePointer;
+    if (!tiles || !tiles.active || !at) return -1;
+    return tiles.cellAtClient(at.clientX, at.clientY);
   }
 
   // Whether a pane container's document has left its window (the window closed, or navigated away). Something
@@ -895,10 +907,21 @@ class ViewportGrid {
     // The lower part of a pane is a fusion drop target while a thumbnail is dragged over it (fusion.js).
     if (typeof PaneFusion !== "undefined") PaneFusion.attachDropZone(this, controller);
 
-    // Double-click maximizes the pane within its own window, and again restores the layout.
+    // Where the pointer is over the pane, for K on a tile (tileUnderPointer).
+    viewportArea.on("mousemove", (event) => {
+      controller._tilePointer = { clientX: event.clientX, clientY: event.clientY };
+    });
+    viewportArea.on("mouseleave", () => {
+      controller._tilePointer = null;
+    });
+
+    // Double-click maximizes the pane within its own window, and again restores the layout. In tile mode a double-click on
+    // a tile shows that tile's image in 1x1 instead.
     viewportArea.on("dblclick", (event) => {
       if (ViewportGrid.isPaneDoubleClickIgnored(controller, event)) return;
-      if (!this.toggleMaximize(controller)) return;
+      const tiles = controller.tileMode;
+      const cell = tiles && tiles.active ? tiles.cellAtClient(event.clientX, event.clientY) : -1;
+      if (cell >= 0 ? !controller.showTileCell(cell) : !this.toggleMaximize(controller)) return;
       event.preventDefault();
       // A double-click also selects the word under it (a HUD label); nothing was meant to be selected.
       try {

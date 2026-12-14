@@ -1436,12 +1436,25 @@ class ViewportController {
     this._setLinkOutOfRange(!!nearest.outside);
     if (nearest.outside) return;
     if (nearest.imageIndex === this.selectedSeriesImageIndex && (nearest.frameIndex || 0) === (this.selectedFrameIndex || 0)) return;
+    // Tile mode: the grid's first tile goes to that image (or frame), clamped so the last page is full.
+    if (this._applyLinkedTileFirst(nearest.imageIndex, nearest.frameIndex || 0)) return;
     this.selectedSeriesImageIndex = nearest.imageIndex;
     this.selectedFrameIndex = nearest.frameIndex || 0;
     this.renderCurrentSeriesImage().catch((error) => {
       console.error(error);
       setStatusText(error.message || "Linked navigation failed");
     });
+  }
+
+  // A linked scroll in tile mode: the first tile goes to (imageIndex, frameIndex) - a one-image step of the source moves
+  // the grid by one image, not a row (TileMode.setFirst, clamped). -> whether tile mode took it.
+  _applyLinkedTileFirst(imageIndex, frameIndex) {
+    if (!this.tileMode || !this.tileMode.active) return false;
+    const positions = this.tileMode.positions;
+    let target = positions.findIndex((p) => p.imageIndex === imageIndex && p.frameIndex === frameIndex);
+    if (target < 0) target = positions.findIndex((p) => p.imageIndex === imageIndex); // a grid of images: the frame's image
+    if (target >= 0) this.tileMode.setFirst(target);
+    return true;
   }
 
   _setLinkOutOfRange(outside) {
@@ -1548,6 +1561,7 @@ class ViewportController {
       const frameCount = getFrameCountForInstance(images[0]);
       const frameIndex = Math.round(Math.max(0, Math.min(1, fraction)) * (frameCount - 1));
       if (frameCount <= 1 || frameIndex === this.selectedFrameIndex) return;
+      if (this._applyLinkedTileFirst(0, frameIndex)) return;
       this.selectedFrameIndex = frameIndex;
       this.renderCurrentSeriesImage().catch((error) => {
         console.error(error);
@@ -1559,6 +1573,7 @@ class ViewportController {
     if (images.length <= 1) return;
     const targetIndex = Math.round(fraction * (images.length - 1));
     if (targetIndex === this.selectedSeriesImageIndex) return;
+    if (this._applyLinkedTileFirst(targetIndex, 0)) return;
     this.selectedSeriesImageIndex = targetIndex;
     this.selectedFrameIndex = 0;
     this.renderCurrentSeriesImage().catch((error) => {
@@ -5946,6 +5961,33 @@ class ViewportController {
     }));
     this._updateOrientationHud();
     this.updateNavToolbar();
+    // Each cell's measurements, on the images the cells show now.
+    this._renderMeasurements();
+  }
+
+  // A double-click on tile `cellIndex`: back to 1x1 at that cell's image or frame. -> whether it did.
+  showTileCell(cellIndex) {
+    if (!this.tileMode || !this.tileMode.active) return false;
+    const position = this.tileMode.cellPosition(cellIndex);
+    if (!position) return false;
+    this.selectedSeriesImageIndex = position.imageIndex;
+    this.selectedFrameIndex = position.frameIndex;
+    return this.setTileGrid("1x1");
+  }
+
+  // A reference to tile `cellIndex`'s image or frame, as getActiveReference makes one for the 1x1 view (key images: K
+  // on a tile marks the tile's image). null outside tile mode or for an empty cell.
+  getTileCellReference(cellIndex, { layout } = {}) {
+    if (!this.tileMode || !this.tileMode.active || !this.studyEntry) return null;
+    const position = this.tileMode.cellPosition(cellIndex);
+    const inst = position && getSeriesImageInstances(this.selectedSeries)[position.imageIndex];
+    if (!inst) return null;
+    const home = this._seriesEntryForInstance(inst);
+    return DVViewState.buildReference({
+      studyUid: this.studyEntry.studyInstanceUID, seriesUid: inst.seriesInstanceUID, sopUid: inst.sopInstanceUID, sopClass: inst.sopClassUID,
+      frameIndex: position.frameIndex, frameCount: getFrameCountForInstance(inst),
+      seriesNumber: home ? home.seriesNumber : this.selectedSeries.seriesNumber, instanceNumber: inst.InstanceNumber, view: this.getViewState({ layout }),
+    });
   }
 
   // Same reconciliation the old public clearActivePresentationState() did, minus the final

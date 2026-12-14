@@ -1,5 +1,5 @@
 const { test, expect } = require("./fixtures");
-const { openPhantom, openKind } = require("./write-helpers");
+const { openPhantom, openKind, openPhantomInTwoLinkedPanes, openFindings } = require("./write-helpers");
 // Tile mode (src/viewer/tile-mode.js, tile-grid.js) on the synthetic study A1's 12-slice CT phantom (Series 6).
 // The page's global viewportGrid is the debug hook (no window.__dvGrid, see slide-viewer.spec.js).
 const line = (page) => page.locator(".viewport-pane.active .hud-subtitle");
@@ -344,4 +344,175 @@ test("a pane's slide viewport and tile mode draw with the pane's one tile layer"
     const c = viewportGrid.controllers[1];
     return c.tileMode.active === false && c.slideViewport._layer === c.tileMode._layer && c.slideViewport._layer === c._tileLayer;
   })).toBe(true);
+});
+
+// ---- Task 17: measurements per tile, double-click, linking, K ----
+
+const cellRects = (page) => page.evaluate(() => viewportGrid.activeController.tileMode._cellRectsForTest());
+const areaBox = (page) => page.locator(".viewport-pane.active .viewport-area").boundingBox();
+const imageSop = (page, imageIndex) => page.evaluate((i) => viewportGrid.activeController.selectedSeries.instances.filter((x) => x.kind === "image")[i].sopInstanceUID, imageIndex);
+const lastRecord = (page) => page.evaluate(() => viewportGrid.activeController.measureOverlay.store().list().at(-1));
+// The bounding box of the pane's measurement shapes (their lines), in the area's CSS px.
+const shapesBox = (page) => page.evaluate(() => {
+  const c = viewportGrid.activeController;
+  const area = c.$root.find(".viewport-area")[0].getBoundingClientRect();
+  const lines = [...c.measureOverlay.svg.querySelectorAll(".measure-line")];
+  if (!lines.length) return null;
+  const boxes = lines.map((el) => el.getBoundingClientRect());
+  return { x0: Math.min(...boxes.map((b) => b.left)) - area.left, y0: Math.min(...boxes.map((b) => b.top)) - area.top, x1: Math.max(...boxes.map((b) => b.right)) - area.left, y1: Math.max(...boxes.map((b) => b.bottom)) - area.top };
+});
+const inside = (box, r) => box.x0 >= r.x - 1 && box.x1 <= r.x + r.w + 1 && box.y0 >= r.y - 1 && box.y1 <= r.y + r.h + 1;
+
+test("a length drawn in the second tile belongs to that tile's image and is saved as today", async ({ page }) => {
+  await openPhantom(page);
+  await page.evaluate(() => viewportGrid.activeController.setTileGrid("1x2"));
+  const rects = await cellRects(page);
+  const box = await areaBox(page);
+  await page.keyboard.press("m");
+  await page.mouse.click(box.x + rects[1].x + 20, box.y + rects[1].y + 20);
+  await page.mouse.click(box.x + rects[1].x + 80, box.y + rects[1].y + 20);
+  const rec = await lastRecord(page);
+  const second = await page.evaluate(() => viewportGrid.activeController.tileMode.cellPosition(1));
+  expect(rec.sopUid).toBe(await imageSop(page, second.imageIndex));
+  expect(rec.space).toBe("image");
+  expect(rec.frameIndex).toBe(0);
+  // Saved as a 1x1 measurement is: the working set (the draft and the GSPS save) takes it, on its own image (a slide's never is).
+  const saved = await page.evaluate((id) => DVMeasurementSave.workspaceRecords().find((w) => w.id === id) || null, rec.id);
+  expect(saved).toMatchObject({ sop: rec.sopUid, points: rec.points.map((p) => [Math.round(p[0] * 1000) / 1000, Math.round(p[1] * 1000) / 1000]) });
+});
+
+test("a length drawn in cell 3 shows in that cell, and in 1x1 on that image with the same image points and value", async ({ page }) => {
+  await openPhantom(page);
+  await page.evaluate(() => viewportGrid.activeController.setTileGrid("2x2"));
+  const rects = await cellRects(page);
+  const box = await areaBox(page);
+  await page.keyboard.press("m");
+  await page.mouse.click(box.x + rects[2].x + 30, box.y + rects[2].y + 40);
+  await page.mouse.click(box.x + rects[2].x + 110, box.y + rects[2].y + 70);
+  const rec = await lastRecord(page);
+  expect(rec.sopUid).toBe(await imageSop(page, 2));
+  const pane = page.locator(".viewport-pane.active");
+  await expect(pane.locator(".viewer-measurements")).toBeVisible();
+  expect(inside(await shapesBox(page), rects[2])).toBe(true);
+  const tileLabel = await pane.locator(".viewer-measurements .measure-label").textContent();
+  // The clicks land on the image points the cell's projection gives them.
+  const expected = await page.evaluate(([x, y]) => viewportGrid.activeController.measureOverlay.context({ cell: 2 }).projection.toImage([x, y]), [rects[2].x + 30, rects[2].y + 40]);
+  expect(rec.points[0][0]).toBeCloseTo(expected[0], 6);
+  expect(rec.points[0][1]).toBeCloseTo(expected[1], 6);
+  await page.keyboard.press("m"); // the measuring tool off: a double-click is the pane's again
+  await page.mouse.dblclick(box.x + rects[2].x + 5, box.y + rects[2].y + rects[2].h - 5);
+  await expect(pane.locator(".hud-subtitle")).toContainText("3/12");
+  const shown = await page.evaluate(() => {
+    const o = viewportGrid.activeController.measureOverlay;
+    return o.visibleRecords(o.context()).map((r) => ({ id: r.id, points: r.points }));
+  });
+  expect(shown).toEqual([{ id: rec.id, points: rec.points }]);
+  await expect(pane.locator(".viewer-measurements .measure-label")).toHaveText(tileLabel);
+});
+
+test("a measurement goes with its image when the tiles scroll, and through the grid's zoom", async ({ page }) => {
+  await openPhantom(page);
+  await page.evaluate(() => viewportGrid.activeController.setTileGrid("2x2"));
+  const rects = await cellRects(page);
+  const box = await areaBox(page);
+  await page.keyboard.press("m");
+  await page.mouse.click(box.x + rects[2].x + rects[2].w / 2 - 20, box.y + rects[2].y + rects[2].h / 2);
+  await page.mouse.click(box.x + rects[2].x + rects[2].w / 2 + 20, box.y + rects[2].y + rects[2].h / 2);
+  expect(inside(await shapesBox(page), rects[2])).toBe(true);
+  // One row on: image 3 is now the first cell's, and its length is drawn there.
+  await page.evaluate(() => viewportGrid.activeController.tileMode.stepRows(1));
+  await expect(page.locator(".viewport-pane.active .hud-subtitle")).toContainText("Images 3–6 / 12");
+  await expect.poll(async () => inside(await shapesBox(page), rects[0])).toBe(true);
+  // The grid's zoom applies to it in its cell: twice as long on screen, still about the cell's centre.
+  const before = await shapesBox(page);
+  await page.evaluate(() => { const c = viewportGrid.activeController; c.viewerImageState.zoom = 2; c.applyViewerImageState(); });
+  await expect.poll(async () => { const b = await shapesBox(page); return Math.round((b.x1 - b.x0) / (before.x1 - before.x0) * 10) / 10; }).toBeGreaterThan(1.7);
+  expect(inside(await shapesBox(page), rects[0])).toBe(true);
+  // A cell scrolled off: nothing drawn for the image that left.
+  await page.evaluate(() => viewportGrid.activeController.tileMode.stepRows(2));
+  await expect.poll(() => shapesBox(page)).toBe(null);
+});
+
+test("a drawing that starts in one tile and drags into another stays in its starting tile", async ({ page }) => {
+  await openPhantom(page);
+  await page.evaluate(() => viewportGrid.activeController.setTileGrid("1x2"));
+  const rects = await cellRects(page);
+  const box = await areaBox(page);
+  await page.keyboard.press("m");
+  await page.mouse.move(box.x + rects[0].x + rects[0].w / 2, box.y + rects[0].y + rects[0].h / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + rects[1].x + rects[1].w / 2, box.y + rects[1].y + rects[1].h / 2, { steps: 8 });
+  await page.mouse.up();
+  const rec = await lastRecord(page);
+  expect(rec.sopUid).toBe(await imageSop(page, 0));
+  const end = await page.evaluate((p) => viewportGrid.activeController.measureOverlay.context({ cell: 0 }).projection.toScreen(p), rec.points[1]);
+  expect(end[0]).toBeLessThanOrEqual(rects[0].x + rects[0].w + 0.01);
+  expect(inside(await shapesBox(page), rects[0])).toBe(true);
+});
+
+test("double-clicking a tile returns to 1x1 at that image", async ({ page }) => {
+  await openPhantom(page);
+  await page.evaluate(() => viewportGrid.activeController.setTileGrid("2x2"));
+  const rects = await cellRects(page);
+  const box = await areaBox(page);
+  await page.mouse.dblclick(box.x + rects[3].x + 10, box.y + rects[3].y + 10);
+  expect(await page.evaluate(() => viewportGrid.activeController.tileMode.active)).toBe(false);
+  await expect(page.locator(".viewport-pane.active .hud-subtitle")).toContainText("4/12");
+  // Not also maximized: the double-click was the tile's.
+  await expect(page.locator(".viewport-pane-maximized")).toHaveCount(0);
+});
+
+test("a linked 1x1 viewport stepping one image moves the grid by one image", async ({ page }) => {
+  await openPhantomInTwoLinkedPanes(page); // ui/write-helpers.js: 1x2 layout, both panes the phantom, both in link group A
+  expect(await page.evaluate(() => viewportGrid.controllers[1].setTileGrid("2x2"))).toBe(true);
+  expect(await page.evaluate(() => viewportGrid.paneLink.groupOf(viewportGrid.controllers[1]))).toBe("A");
+  await page.evaluate(() => viewportGrid.setActiveIndex(0));
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator(".viewport-pane").nth(0).locator(".hud-subtitle")).toContainText("2/12");
+  await expect(page.locator(".viewport-pane").nth(1).locator(".hud-subtitle")).toContainText("Images 2–5 / 12");
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator(".viewport-pane").nth(1).locator(".hud-subtitle")).toContainText("Images 3–6 / 12");
+});
+
+test("K in tile mode marks the tile under the pointer, else the first tile", async ({ page }) => {
+  await openPhantom(page);
+  await page.evaluate(() => viewportGrid.activeController.setTileGrid("2x2"));
+  await expect.poll(() => tiles(page, () => viewportGrid.activeController.tileMode._idleForTest().then(() => true)), { timeout: 30000 }).toBe(true);
+  const rects = await cellRects(page);
+  const box = await areaBox(page);
+  await page.mouse.move(box.x + rects[3].x + rects[3].w / 2, box.y + rects[3].y + rects[3].h / 2);
+  await page.keyboard.press("k");
+  await openFindings(page);
+  await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(1);
+  expect((await page.evaluate(() => KeyImages.items()[0])).sop).toBe(await imageSop(page, 3));
+  // Its picture is that tile's, not the grid's.
+  await expect(page.locator("#key-images-strip .kis-tile").first()).not.toHaveClass(/no-pic/);
+  // The star is the first tile's: not marked.
+  await expect(page.locator(".viewport-pane.active .hud-key")).not.toHaveClass(/is-key/);
+  // Pointer off the pane: the first tile.
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height + 40);
+  await page.evaluate(() => viewportGrid.activeController.$root.find(".viewport-area").trigger("mouseleave"));
+  await page.keyboard.press("k");
+  await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(2);
+  expect((await page.evaluate(() => KeyImages.items()[1])).sop).toBe(await imageSop(page, 0));
+  await expect(page.locator(".viewport-pane.active .hud-key")).toHaveClass(/is-key/);
+});
+
+test("a tile's measurement projection is the tile's own image transform, rotated, flipped, zoomed and panned", async ({ page }) => {
+  await openPhantom(page);
+  await page.evaluate(() => viewportGrid.activeController.setTileGrid("2x2"));
+  const out = await page.evaluate(() => {
+    const c = viewportGrid.activeController;
+    Object.assign(c.viewerImageState, { zoom: 1.5, panX: 17, panY: -9, rotation: 90, flipH: true });
+    c.applyViewerImageState();
+    const t = c.tileMode;
+    const ctx = c.measureOverlay.context({ cell: 3 });
+    const m = t._cellMatrix(t.cellRects()[3], { width: ctx.imageWidth, height: ctx.imageHeight }, c.viewerImageState, 1);
+    const quad = (u, v) => [m[0] * u + m[2] * v + m[4], m[1] * u + m[3] * v + m[5]];
+    return { a: ctx.projection.toScreen([0, 0]), b: ctx.projection.toScreen([ctx.imageWidth, ctx.imageHeight]), qa: quad(0, 0), qb: quad(1, 1) };
+  });
+  for (const k of [0, 1]) {
+    expect(out.a[k]).toBeCloseTo(out.qa[k], 2);
+    expect(out.b[k]).toBeCloseTo(out.qb[k], 2);
+  }
 });

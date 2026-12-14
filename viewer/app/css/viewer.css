@@ -1883,13 +1883,12 @@ body.embedded-viewer .viewer-shell {
 }
 
 /* Tile mode (src/viewer/tile-mode.js): the 1x1 view's image, canvas and overlays hide while the tile canvas shows the
-   grid (its measurements are the 1x1 view's, not a cell's). Each cell's number sits at its top-right corner (the pane's
-   HUD title is top-left). */
+   grid. The measurement overlay stays: it draws each cell's measurements, clipped to the cell (measurements.js). Each
+   cell's number sits at its top-right corner (the pane's HUD title is top-left). */
 .tile-mode-on .viewer-image,
 .tile-mode-on .viewer-gpu-canvas,
 .tile-mode-on .viewer-pr-annotations,
-.tile-mode-on .viewport-crosshair-overlay,
-.tile-mode-on .viewer-measurements {
+.tile-mode-on .viewport-crosshair-overlay {
   visibility: hidden;
 }
 

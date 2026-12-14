@@ -9,6 +9,13 @@
  * autosaves them and Save to study or a sign writes the 2D ones into the study as GSPS (MPR ones stay working copies and in
  * report references). A record of another user (readOnly, from a stored GSPS) is shown but cannot be edited or deleted.
  *
+ * Tile mode (tile-mode.js): every cell is measured as its own image. context({ cell }) gives that cell's image or frame
+ * a "2d" context whose projection is the cell's (the image fitted in the cell, the grid's shared zoom/pan/rotation/flips,
+ * offset by the cell's origin), so a record drawn in a cell is the same image-space record a 1x1 pane draws and saves.
+ * The overlay draws one clipped <g> per cell, each cell's records on it; a drawing stays in the cell it started in
+ * (points clamped to it) and follows its image when the grid scrolls. ROI statistics are read in 1x1 only (the probe
+ * texture is the 1x1 view's).
+ *
  * Coordinates
  *   2D record:  points are image pixel coordinates [column, row], continuous, (0,0) the top-left corner of the first
  *               pixel (the DICOM GSPS/SCOORD convention; a pixel's centre is +0.5).
@@ -786,6 +793,19 @@
     });
   }
 
+  // A display list moved by (dx, dy): a cell's groups, built in the cell's own px, placed in the pane's.
+  function offsetGroups(groups, dx, dy) {
+    const at = (p) => [p[0] + dx, p[1] + dy];
+    return groups.map((g) => ({
+      ...g,
+      polys: g.polys.map((poly) => ({ ...poly, pts: poly.pts.map(at) })),
+      ticks: g.ticks.map((t) => t.map(at)),
+      heads: g.heads.map((h) => h.map(at)),
+      label: g.label ? { ...g.label, x: g.label.x + dx, y: g.label.y + dy } : null,
+      handles: g.handles.map(at),
+    }));
+  }
+
   function segmentDistance(p, a, b) {
     const dx = b[0] - a[0];
     const dy = b[1] - a[1];
@@ -967,6 +987,7 @@
 
   // ---- the per-pane overlay (browser only) --------------------------------------------------------------------------
 
+  let overlaySeq = 0; // unique clip-path ids per overlay (tile mode)
   const globalFn = (name) => (root && typeof root[name] === "function" ? root[name] : null);
 
   class MeasurementOverlay {
@@ -1034,8 +1055,15 @@
       return typeof mode === "string" && mode.startsWith("measure-") && TOOLS[mode.slice(8)] ? mode.slice(8) : null;
     }
 
+    // The pane's tile mode while it shows a grid, else null.
+    _tiles() {
+      const t = this.c.tileMode;
+      return t && t.active ? t : null;
+    }
+
     // What the pane shows, in measurement terms, or null (nothing measurable: no image, PDF/SR/KOS document, ...).
-    context() {
+    // In tile mode, cell `cell`'s image (default: the cell a drawing or drag is on, else the first tile).
+    context({ cell } = {}) {
       const c = this.c;
       if (!c.studyEntry || !c.selectedSeries) return null;
       const rect = this.area.getBoundingClientRect();
@@ -1092,6 +1120,8 @@
         };
       }
       if (!inst || !c.isImageSelectionActive()) return null;
+      const tiles = this._tiles();
+      if (tiles) return this._cellContext(tiles, cell != null ? cell : this._editCell(tiles), rect, st);
       const width = Number(md.Columns);
       const height = Number(md.Rows);
       if (!(width > 0) || !(height > 0)) return null;
@@ -1114,6 +1144,77 @@
         toImage: (p) => p,
         fromImage: (q) => [q[0], q[1]],
       };
+    }
+
+    // Tile mode: cell `index`'s image or frame as a "2d" context, its projection the cell's, in the area's px.
+    _cellContext(tiles, index, rect, st) {
+      const c = this.c;
+      const position = tiles.cellPosition(index);
+      const r = tiles.cellRects()[index];
+      if (!position || !r) return null;
+      const inst = ((c.selectedSeries && c.selectedSeries.instances) || []).filter((i) => i && i.kind === "image")[position.imageIndex];
+      if (!inst) return null;
+      const md = c.findInstanceMetadataBySop(inst.seriesInstanceUID, inst.sopInstanceUID) || {};
+      const width = Number(md.Columns);
+      const height = Number(md.Rows);
+      if (!(width > 0) || !(height > 0)) return null;
+      const home = c._seriesEntryForInstance(inst);
+      const local = makeProjection({ areaWidth: r.w, areaHeight: r.h, zoom: st.zoom, panX: st.panX, panY: st.panY, rotation: st.rotation, flipH: st.flipH, flipV: st.flipV, imageWidth: width, imageHeight: height });
+      return {
+        mode: "2d",
+        rect,
+        cell: { index, x: r.x, y: r.y, w: r.w, h: r.h },
+        studyUid: c.studyEntry.studyInstanceUID,
+        seriesUid: inst.seriesInstanceUID,
+        sopUid: inst.sopInstanceUID,
+        sopClass: inst.sopClassUID,
+        frameIndex: position.frameIndex || 0,
+        frameCount: typeof getFrameCountForInstance === "function" ? getFrameCountForInstance(inst) : 1, // eslint-disable-line no-undef
+        instanceNumber: inst.InstanceNumber,
+        seriesNumber: home ? home.seriesNumber : c.selectedSeries.seriesNumber,
+        modality: String(inst.modality || md.Modality || "").trim().toUpperCase(),
+        metadata: md,
+        imageWidth: width,
+        imageHeight: height,
+        projection: {
+          scale: local.scale,
+          toScreen: (p) => {
+            const q = local.toScreen(p);
+            return [q[0] + r.x, q[1] + r.y];
+          },
+          toImage: (q) => local.toImage([q[0] - r.x, q[1] - r.y]),
+        },
+        toImage: (p) => p,
+        fromImage: (q) => [q[0], q[1]],
+      };
+    }
+
+    // Tile mode: the context of every cell showing an image, in cell order.
+    _cellContexts(tiles) {
+      const rect = this.area.getBoundingClientRect();
+      const st = this.c.viewerImageState;
+      return tiles.cellRects().map((_, i) => this._cellContext(tiles, i, rect, st)).filter(Boolean);
+    }
+
+    // Tile mode: what a drawing, drag or text field in progress is on ({ sopUid, frameIndex }), or null.
+    _editTargetNow() {
+      if (!this.pending && !this.drag && !this.textInput) return null;
+      return this._editTarget || null;
+    }
+
+    // Tile mode: the cell showing the image a drawing or drag is on (it moves with its image), else the first tile.
+    _editCell(tiles) {
+      const target = this._editTargetNow();
+      if (!target) return 0;
+      const ctx = this._cellContexts(tiles).find((x) => x.sopUid === target.sopUid && x.frameIndex === target.frameIndex);
+      return ctx ? ctx.cell.index : -1;
+    }
+
+    // A point kept inside the context's cell (tile mode): a drawing never leaves the tile it started in.
+    _clampToCell(ctx, s) {
+      const r = ctx && ctx.cell;
+      if (!r) return s;
+      return [Math.max(r.x, Math.min(r.x + r.w, s[0])), Math.max(r.y, Math.min(r.y + r.h, s[1]))];
     }
 
     visibleRecords(ctx) {
@@ -1181,6 +1282,11 @@
     // ---- painting ----
 
     render() {
+      const tiles = this._tiles();
+      if (tiles && this.c.studyEntry && this.c.selectedSeries && this.c.isImageSelectionActive()) {
+        this._renderCells(tiles);
+        return;
+      }
       const ctx = this.context();
       this.ctx = ctx;
       if (!ctx) {
@@ -1205,8 +1311,74 @@
       this._paintPanel(ctx, records);
     }
 
+    // Tile mode: each cell's records (and the drawing or drag on its image) in the cell's own <g>, clipped to the cell.
+    // this.ctx is the cell a drawing or drag is on, else the first tile's; this.groups every cell's groups, tagged `cell`.
+    _renderCells(tiles) {
+      const ctxs = this._cellContexts(tiles);
+      const target = this._editTargetNow();
+      const editCtx = target ? ctxs.find((x) => x.sopUid === target.sopUid && x.frameIndex === target.frameIndex) || null : null;
+      // A drawing or drag whose image scrolled out of the grid is dropped, as scrolling away drops it in 1x1.
+      if (target && !editCtx) {
+        this.pending = null;
+        this.drag = null;
+      }
+      this.ctx = editCtx || ctxs[0] || null;
+      while (this.svg.firstChild) this.svg.removeChild(this.svg.firstChild);
+      const defs = svgEl(this.doc, "defs");
+      this.svg.appendChild(defs);
+      const all = [];
+      const shown = [];
+      if (!this._clipId) this._clipId = `measure-cell-${++overlaySeq}`;
+      for (const ctx of ctxs) {
+        const records = this.visibleRecords(ctx);
+        shown.push(...records);
+        const entries = records.map((r) => {
+          const record = this.drag && this.drag.id === r.id ? this.drag.record : r;
+          return { record, imgPts: record.points.map(ctx.toImage) };
+        });
+        if (this.pending && this.pending.record && ctx === editCtx) entries.push({ record: this.pending.record, imgPts: this.pending.record.points.map(ctx.toImage) });
+        if (!entries.length) continue;
+        const groups = this._cellGroups(ctx, entries, this.selectedId);
+        groups.forEach((g) => { g.cell = ctx.cell.index; });
+        all.push(...groups);
+        const id = `${this._clipId}-${ctx.cell.index}`;
+        const clip = svgEl(this.doc, "clipPath", { id });
+        clip.appendChild(svgEl(this.doc, "rect", { x: ctx.cell.x, y: ctx.cell.y, width: ctx.cell.w, height: ctx.cell.h }));
+        defs.appendChild(clip);
+        const g = svgEl(this.doc, "g", { class: "measure-cell", "data-cell": ctx.cell.index, "clip-path": `url(#${id})` });
+        this.svg.appendChild(g);
+        drawGroupsSvg(g, groups);
+      }
+      this.groups = all;
+      this._paintPanel(ctxs[0] || null, shown);
+    }
+
+    // A cell's display list: laid out in the cell's own px (labels kept inside it), then placed at the cell's origin.
+    _cellGroups(ctx, entries, selectedId) {
+      const { x, y, w, h } = ctx.cell;
+      const project = (p) => {
+        const q = ctx.projection.toScreen(p);
+        return [q[0] - x, q[1] - y];
+      };
+      return offsetGroups(buildDisplayList(entries, { project, areaWidth: w, areaHeight: h, selectedId }), x, y);
+    }
+
     // Snapshot / Save Image: the committed measurements of what the pane shows, no handles or half-drawn shapes.
     drawToCanvas(ctx2d) {
+      const tiles = this._tiles();
+      if (tiles) {
+        for (const ctx of this._cellContexts(tiles)) {
+          const entries = this.visibleRecords(ctx).map((record) => ({ record, imgPts: record.points.map(ctx.toImage) }));
+          if (!entries.length) continue;
+          ctx2d.save();
+          ctx2d.beginPath();
+          ctx2d.rect(ctx.cell.x, ctx.cell.y, ctx.cell.w, ctx.cell.h);
+          ctx2d.clip();
+          drawGroupsCanvas(ctx2d, this._cellGroups(ctx, entries, null));
+          ctx2d.restore();
+        }
+        return;
+      }
       const ctx = this.context();
       if (!ctx) return;
       const entries = this.visibleRecords(ctx).map((record) => ({ record, imgPts: record.points.map(ctx.toImage) }));
@@ -1402,12 +1574,20 @@
 
     // ---- editing API (toolbar, keys, list) ----
 
+    // What the pane shows: every cell's context in tile mode, else its one context (none: []).
+    _shownContexts() {
+      const tiles = this._tiles();
+      if (tiles) return this.c.isImageSelectionActive() ? this._cellContexts(tiles) : [];
+      const ctx = this.context();
+      return ctx ? [ctx] : [];
+    }
+
     // Delete key: only a selected measurement the pane is showing.
     deleteSelected() {
       const store = this.store();
       if (!store || !this.selectedId || !store.get(this.selectedId)) return false;
       const r = store.get(this.selectedId);
-      if (r.readOnly || !this._sameTarget(r, this.context())) return false;
+      if (r.readOnly || !this._shownContexts().some((ctx) => this._sameTarget(r, ctx))) return false;
       this.selectedId = null;
       store.remove(r.id);
       this.announce(`${TOOLS[r.type].label} deleted`);
@@ -1426,7 +1606,7 @@
 
     deleteAllVisible() {
       const store = this.store();
-      const records = this.visibleRecords(this.context()).filter((r) => !r.readOnly);
+      const records = this._shownContexts().flatMap((ctx) => this.visibleRecords(ctx)).filter((r) => !r.readOnly);
       if (!store || !records.length) return 0;
       this.selectedId = null;
       records.forEach((r) => store.remove(r.id));
@@ -1473,11 +1653,21 @@
     onMouseDown(event) {
       const tool = this.tool();
       if (!tool || event.button !== 0) return false;
-      const ctx = this.context();
-      if (!ctx) return false;
+      const tiles = this._tiles();
+      let s = this._local(event);
+      // Tile mode: the cell under the pointer, or for the next point of a drawing, the cell it started in.
+      const continuing = !!(this.pending && !this.pending.freehand && !this.textInput);
+      const cell = tiles ? (continuing ? this._editCell(tiles) : tiles.cellAt(s)) : null;
+      const ctx = tiles && cell < 0 ? null : this.context({ cell });
+      if (!ctx) {
+        if (!tiles) return false;
+        // A gap between tiles: the measuring tool still owns the press, it draws nothing.
+        event.preventDefault();
+        return true;
+      }
       this.ctx = ctx;
       event.preventDefault();
-      const s = this._local(event);
+      if (continuing) s = this._clampToCell(ctx, s);
       const img = ctx.projection.toImage(s);
       if (this.textInput) {
         this._commitText();
@@ -1487,7 +1677,8 @@
         this._fixPendingPoint(ctx, img, s);
         return true;
       }
-      const hit = hitTest(this.groups, s[0], s[1]);
+      this._editTarget = tiles ? { sopUid: ctx.sopUid, frameIndex: ctx.frameIndex } : null;
+      const hit = hitTest(tiles ? this.groups.filter((g) => g.cell === cell) : this.groups, s[0], s[1]);
       const store = this.store();
       if (hit && store && store.get(hit.id) && !store.get(hit.id).readOnly) {
         const record = store.get(hit.id);
@@ -1538,7 +1729,7 @@
       if (!this.pending && !this.drag) return;
       const ctx = this.ctx || this.context();
       if (!ctx) return;
-      const s = this._local(event);
+      const s = this._clampToCell(ctx, this._local(event));
       const img = ctx.projection.toImage(s);
       if (this.drag) {
         if (event.buttons === 0) {
@@ -1584,7 +1775,7 @@
         this._commitPending(ctx);
         return;
       }
-      const s = this._local(event);
+      const s = this._clampToCell(ctx, this._local(event));
       if (Math.hypot(s[0] - p.downScreen[0], s[1] - p.downScreen[1]) >= MIN_DRAG_PX) this._fixPendingPoint(ctx, ctx.projection.toImage(s), s);
     }
 
@@ -1703,12 +1894,17 @@
     _handleDblClick(event) {
       if (!this.tool() || !this.ctx) return;
       const s = this._local(event);
-      const hit = hitTest(this.groups, s[0], s[1]);
+      const tiles = this._tiles();
+      const cell = tiles ? tiles.cellAt(s) : null;
+      const ctx = tiles ? (cell >= 0 ? this.context({ cell }) : null) : this.ctx;
+      if (!ctx) return;
+      const hit = hitTest(tiles ? this.groups.filter((g) => g.cell === cell) : this.groups, s[0], s[1]);
       const store = this.store();
       const r = hit && store ? store.get(hit.id) : null;
       if (!r || r.type !== "text" || r.readOnly) return;
       event.preventDefault();
-      this._openTextInput(this.ctx, this.ctx.projection.toScreen(r.points.map(this.ctx.toImage)[0]), null, r.id);
+      if (tiles) this._editTarget = { sopUid: ctx.sopUid, frameIndex: ctx.frameIndex };
+      this._openTextInput(ctx, ctx.projection.toScreen(r.points.map(ctx.toImage)[0]), null, r.id);
     }
   }
   // Every live overlay: panes showing one slide share its measurements (clearSlide).

@@ -304,6 +304,18 @@ async function openPhantom(page) {
   await openA1Series(page, 6);
 }
 
+// The phantom (study A1, Series 6) in both panes of a 1x2 layout, Link on, both panes in link group A; pane 0 active.
+async function openPhantomInTwoLinkedPanes(page) {
+  await openPhantom(page);
+  await page.evaluate(() => { viewportGrid.setLayout("1x2"); viewportGrid.setActiveIndex(1); });
+  await seriesThumb(page, 6).click();
+  const second = page.locator(".viewport-pane").nth(1);
+  await expect(second.locator(".hud-title")).toHaveText("Series 6", { timeout: 30000 });
+  await expect(second.locator(".hud-quality")).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+  await page.evaluate(() => { viewportGrid.setLinkEnabled(true); viewportGrid.setActiveIndex(0); });
+  expect(await page.evaluate(() => viewportGrid.controllers.map((c) => viewportGrid.paneLink.groupOf(c)))).toEqual(["A", "A"]);
+}
+
 async function openA1Series(page, n) {
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   await openFolder(page, await kindFixtureFolder());
@@ -334,4 +346,4 @@ async function openSecondaryScreen(page, context) {
   return popup;
 }
 
-module.exports = { repoFile, openPhantom, openA1Series, openSecondaryScreen, openFolder, openFiles, openKind, writeSlideFolder, initPage, opfsStudy, startOnOpfs, addLength, opfsFiles, readStored, openFindings };
+module.exports = { repoFile, openPhantom, openPhantomInTwoLinkedPanes, openA1Series, openSecondaryScreen, openFolder, openFiles, openKind, writeSlideFolder, initPage, opfsStudy, startOnOpfs, addLength, opfsFiles, readStored, openFindings };

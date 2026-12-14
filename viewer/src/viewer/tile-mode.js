@@ -22,6 +22,11 @@
  *   setFirst(index)          the first tile moves there, clamped (the last page is full). -> whether it moved
  *   stepRows(n)              by n rows (±1 the wheel and a drag step, ±rows Page Up / Down). -> whether it moved
  *   cellPosition(i)          the { imageIndex, frameIndex } cell i shows, or null
+ *   cellRects()              the cells' rects [{ x, y, w, h }] in the area's CSS px, for its size now (as _draw lays them out)
+ *   cellAt([x, y])           the cell at area point (x, y) that shows an image, or -1 (a gap, outside, an empty cell)
+ *   cellAtClient(cx, cy)     the same for a client (viewport) point
+ *   cellThumbnail(i, maxDim) a data: URL of cell i as drawn (its image, the grid's view and window), at most maxDim px a
+ *                            side, or null (key images' picture of a marked tile)
  *   window                   { center, width } to draw every gray cell with, or null for each image's own default
  *   render()                 one draw on the next animation frame
  *   close()                  cancels every request, drops this mode's textures from the cache (released), unpins, hides
@@ -143,6 +148,42 @@
       if (!(cellIndex >= 0 && cellIndex < rows * cols)) return null;
       const positions = this.positions;
       return positions[this._firstOf(positions) + cellIndex] || null;
+    }
+
+    cellRects() {
+      if (!this.active) return [];
+      return G().cellRects(Math.max(0, this.area.clientWidth || 0), Math.max(0, this.area.clientHeight || 0), G().GRIDS[this._grid], GAP_PX);
+    }
+
+    cellAt(point) {
+      if (!this.active || !point) return -1;
+      const index = G().cellAt(this.cellRects(), point[0], point[1]);
+      return index >= 0 && this.cellPosition(index) ? index : -1;
+    }
+
+    cellAtClient(clientX, clientY) {
+      if (!this.active || !this.area) return -1;
+      const box = this.area.getBoundingClientRect();
+      return this.cellAt([clientX - box.left, clientY - box.top]);
+    }
+
+    cellThumbnail(cellIndex, maxDim = 112) {
+      const rect = this.cellRects()[cellIndex];
+      if (!rect || !this.cellPosition(cellIndex) || !this._layer) return null;
+      try {
+        // Drawn now and copied in the same task: a WebGL canvas's buffer is only readable until it is presented.
+        this._draw();
+        const dpr = this._dpr();
+        const scale = Math.min(1, maxDim / Math.max(rect.w, rect.h));
+        const out = this.canvas.ownerDocument.createElement("canvas");
+        out.width = Math.max(1, Math.round(rect.w * scale));
+        out.height = Math.max(1, Math.round(rect.h * scale));
+        out.getContext("2d").drawImage(this.canvas, rect.x * dpr, rect.y * dpr, rect.w * dpr, rect.h * dpr, 0, 0, out.width, out.height);
+        return out.toDataURL("image/png");
+      } catch (error) {
+        console.warn("[tile-mode] no picture of the tile", error);
+        return null;
+      }
     }
 
     close() {

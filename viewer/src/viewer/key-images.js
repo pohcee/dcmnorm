@@ -19,7 +19,8 @@
  *
  * Global `KeyImages` (classic script, needs utils.js hasPerm and view-state.js DVViewState in the browser):
  *   KeyImages.init({config, studyUid, grid, studyStore}) -> boolean (false: no permission, nothing shown)
- *   KeyImages.toggleActive -> boolean          the K hotkey: (un)marks the active pane's image/frame
+ *   KeyImages.toggleActive({ cell }?) -> boolean the K hotkey: (un)marks the active pane's image/frame (tile mode: tile
+ *                                              `cell`, the one under the pointer, else the first tile)
  *   KeyImages.list(studyUid?) -> ref[]           the marked ones as SBR-1 references
  *   KeyImages.items / setItems(list) / addItems(list) / setStored({"sop:frame": kosSop})   for a save sink
  *   KeyImages.title / setTitle({value, scheme, meaning} | null)   for a save sink (null until it has answered: no dropdown)
@@ -267,13 +268,17 @@
   }
 
   // The key-image reference for what pane `c` shows, or null (nothing, a document, an MPR plane, another study).
-  function paneRef(c) {
+  // In tile mode, tile `cell`'s image (the first tile's when none is given, which is what the pane's star shows).
+  function paneRef(c, cell = 0) {
     if (!ctx || !c || !c.studyEntry || c.studyEntry.studyInstanceUID !== ctx.studyUid) return null;
     if (typeof c.isImageSelectionActive !== "function" || !c.isImageSelectionActive()) return null;
     if (c.mprController && c.mprController.active) return null;
-    const ref = c.getActiveReference({ layout: ctx.grid.layout || "1x1" });
+    const layout = ctx.grid.layout || "1x1";
+    const ref = tileModeOn(c) ? c.getTileCellReference(cell >= 0 ? cell : 0, { layout }) : c.getActiveReference({ layout });
     return ref && ref.sop && ref.series ? ref : null;
   }
+
+  const tileModeOn = (c) => !!(c && c.tileMode && c.tileMode.active && typeof c.getTileCellReference === "function");
 
   // Cheap form of paneRef for the star poll: {sop, frame?} of what the pane shows, without serialising its view.
   function paneKeyRef(c) {
@@ -362,19 +367,22 @@
     return true;
   }
 
-  function toggleController(c) {
+  // { cell }: in tile mode, the tile to mark (K under the pointer); else, and by default, the first tile. A tile's picture is
+  // that tile as drawn, not the whole grid.
+  function toggleController(c, { cell = 0 } = {}) {
     if (!ctx) return false;
-    const ref = paneRef(c);
+    const ref = paneRef(c, cell);
     if (!ref) {
       status(c && c.mprController && c.mprController.active ? "Key images mark an image, not an MPR plane" : "No image of this study to mark in this pane");
       return false;
     }
+    if (tileModeOn(c)) return toggleRef(ref, { thumbUrl: c.tileMode.cellThumbnail(cell >= 0 ? cell : 0) || undefined });
     return toggleRef(ref, { thumbFrom: c });
   }
 
-  function toggleActive() {
+  function toggleActive(options) {
     if (!ctx) return false;
-    return toggleController(ctx.grid.activeController);
+    return toggleController(ctx.grid.activeController, options);
   }
 
   // The star on every pane's HUD (top right, above the reset button); filled when what the pane shows is marked.
