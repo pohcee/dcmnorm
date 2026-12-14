@@ -679,6 +679,8 @@ class ViewportController {
     // the StudyStore. Optional so a page without measurements.js still works.
     this.measurePanelOpen = false;
     this.measureOverlay = typeof DVMeasurements !== "undefined" ? new DVMeasurements.MeasurementOverlay(this) : null;
+    // The whole slide viewport (src/viewer/slide-viewport.js), made when this pane first opens a slide.
+    this.slideViewport = null;
 
     this._wireEvents();
     this._resizeObserver = new this.win.ResizeObserver((entries) => {
@@ -845,6 +847,7 @@ class ViewportController {
     // context per pane (?gpuShared=0), the WebGL2 context - browsers cap the number of live contexts
     // a page may hold, so it is freed deterministically on pane teardown, not by garbage collection.
     if (this.mprController) this.mprController.disposeGpuRenderer();
+    if (this.slideViewport) this.slideViewport.destroy(); // its tiles, requests and tile layer
     if (this.measureOverlay) this.measureOverlay.destroy();
     $(this.win).off(this._eventNamespace);
     if (this.orientationCube) this.orientationCube.destroy();
@@ -1085,6 +1088,7 @@ class ViewportController {
       }
     }
     this.stopMultiframePlayback();
+    if (this.slideViewport) this.slideViewport.close();
     this.currentRenderedImageSrc = "";
     this.currentRenderedMimeType = "";
     this._gpuFrameTextureKey = null;
@@ -1281,6 +1285,7 @@ class ViewportController {
   // it actually checks. The authoritative per-instance geometry check runs once, in
   // activateMpr(), not on every toolbar repaint.
   isMprAvailable() {
+    if (this.selectedSeries && this.selectedSeries.slide) return false;
     return MprController.isMprAvailable(this.selectedSeries, (series, sop) => this.findInstanceMetadataBySop(series, sop));
   }
 
@@ -3375,6 +3380,11 @@ class ViewportController {
   // is not an error for any of the callers that log a failed render.
   async renderCurrentSeriesImage(overrideWindowCenter, overrideWindowWidth) {
     if (this.destroyed) return;
+    // A slide draws itself (a resize, or any other repaint of this pane).
+    if (this.slideViewport && this.slideViewport.active) {
+      this.slideViewport.render();
+      return;
+    }
     try {
       return await this._renderCurrentSeriesImage(overrideWindowCenter, overrideWindowWidth);
     } catch (error) {
@@ -5534,7 +5544,14 @@ class ViewportController {
     const kosCount = getSeriesKosInstances(this.selectedSeries).length;
     const prCount = getSeriesPrInstances(this.selectedSeries).length;
     let renderPromise = Promise.resolve();
-    if (imageCount > 0) {
+    if (this.selectedSeries.slide && this.selectedSeries.slide.levels.length) {
+      renderPromise = this._openSlide().catch((error) => {
+        if (this._loadAbandoned(error) || (error && error.code === "CANCELLED")) return;
+        console.warn("[viewer] slide open failed", error);
+        this.showLoadFailure(`This slide could not be shown: ${(error && error.message) || error}`);
+        setStatusText((error && error.message) || "Slide load failed");
+      });
+    } else if (imageCount > 0) {
       renderPromise = this.renderCurrentSeriesImage().catch((error) => {
         if (this._loadAbandoned(error)) return; // its window closed, or the page is being left: nothing to report there
         // A local file the viewer can't show is said in the pane and the status bar: not a fault of the page.
@@ -5575,7 +5592,8 @@ class ViewportController {
         console.error(error);
         setStatusText(error.message || "Presentation State load failed");
       });
-    } else if (this.selectedSeries.slide && !this.selectedSeries.slide.levels.length) {
+    } else if (this.selectedSeries.slide && !this.selectedSeries.slide.levels.length && getSeriesOtherInstances(this.selectedSeries).length === 0) {
+      // (A LABEL/OVERVIEW series with other, non-image instances shows the metadata-only message below instead.)
       // Only a LABEL and/or OVERVIEW: nothing to open, and the label is never shown. clearViewport above already
       // stopped playback and hid the PDF, SR and image panes; only the message is set here.
       this.$root.find(".viewer-image").hide();
@@ -5589,6 +5607,33 @@ class ViewportController {
     this.onSelectionChanged();
     this.paintToolbar();
     return renderPromise;
+  }
+
+  // Opens the selected slide series in this pane's whole slide viewport (src/viewer/slide-viewport.js). A source without
+  // the "wsi" capability says so in the pane.
+  async _openSlide() {
+    const series = this.selectedSeries;
+    if (!dvSourceCan(this.source, "wsi")) {
+      this.showLoadFailure("This source can't show whole slide images");
+      return;
+    }
+    if (!this.slideViewport) {
+      const canvas = this.$root.find(".viewer-tile-canvas")[0];
+      this.slideViewport = new DVSlideViewport.SlideViewport({
+        controller: this,
+        area: this.$root.find(".viewport-area")[0],
+        canvas,
+        source: this.source,
+        cache: DVSlideViewport.sharedCache(this.doc),
+      });
+    }
+    const opened = await this.slideViewport.open(series);
+    if (!opened || this.selectedSeries !== series || this.destroyed) return;
+    this.$root.find(".viewer-placeholder").hide();
+    this._setHud(getSeriesDisplayLabel(series), `Slide · ${this.slideViewport.slide.levels.length} levels`);
+    // A slide has no scroll, crosshair or MPR tool: anything but its own tools becomes Pan.
+    if (!["pan", "zoom", "window"].includes(this.viewerToolMode) && !this.isMeasureToolMode()) this.setViewerToolMode("pan");
+    this.paintToolbar();
   }
 
   // Same reconciliation the old public clearActivePresentationState() did, minus the final
@@ -5691,6 +5736,7 @@ class ViewportController {
 
     viewportArea.on("wheel", (event) => {
       if (!this.selectedSeries) return;
+      if (this.slideViewport && this.slideViewport.active) return; // the slide viewport's own listener zooms
       // Over a PDF the wheel scrolls its pages (the box's own scrolling); ←/→ and the steppers go to the next PDF.
       if (event.target && event.target.closest && event.target.closest(".viewer-pdf")) return;
       const deltaY = event.originalEvent && event.originalEvent.deltaY ? event.originalEvent.deltaY : 0;
@@ -5733,6 +5779,8 @@ class ViewportController {
       // Only the left button uses a tool: the right one opens the pane's menu, the middle one is the browser's.
       // The pane still becomes active for any button (root mousedown above).
       if (event.button !== 0) return;
+      // A slide takes its own drags (slide-viewport.js); measuring on a slide is not wired yet.
+      if (this.slideViewport && this.slideViewport.active) return;
       // A PDF's pages take no tool: a drag there must not step through the series' documents.
       if (event.target && event.target.closest && event.target.closest(".viewer-pdf")) return;
       // A measuring tool takes the press: draw, select, move or edit (src/viewer/measurements.js).

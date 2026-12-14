@@ -1870,6 +1870,18 @@ body.embedded-viewer .viewer-shell {
   user-select: none;
 }
 
+/* Slide viewport and tile mode (src/viewer/slide-viewport.js, tile-layer.js): the same full-pane surface as
+   .viewer-gpu-canvas, shown by removing Bootstrap's .hidden. Never CSS-filtered: the tile layer windows and inverts in
+   its shader. */
+.viewer-tile-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+}
+
 .viewer-pr-annotations {
   position: absolute;
   top: 0;

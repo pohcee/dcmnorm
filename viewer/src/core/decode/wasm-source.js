@@ -68,6 +68,8 @@ export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTex
 
 // The interactive actions (render-server's RenderSocket.INTERACTIVE_ACTIONS).
 const INTERACTIVE_ACTIONS = Object.freeze(["studies.render", "studies.pdf", "studies.histogram", "studies.mprReformat"]);
+// The most requests the debug requestLog keeps (the first ones).
+const REQUEST_LOG_MAX = 10000;
 // render-server studies-handler.js DEFAULT_PRIORITY.
 const DEFAULT_PRIORITY = Object.freeze({
   "studies.render": "interactive",
@@ -351,6 +353,9 @@ export class WasmStudySource {
     this._loaded = new Map();
     this._wsiLayoutsInflight = new Map(); // `${study uid}\n${series uid}` -> the one layout job running
     this._wsiLayouts = new Map(); // study uid -> Map(series uid -> {layout, sopByInputIndex}) (studies.wsiLayout)
+    // Debug (window.__dvSource.requestLog): null until the page's debug hook turns it on with []; then every request, in
+    // order, as { action, sopInstanceUID, frameIndex } (null when the payload has none), up to REQUEST_LOG_MAX entries.
+    this.requestLog = null;
     this._readyFired = false;
     this._lru = createTextureLru({ maxBytes: opts.textureCacheBytes });
     // close() stops a listing still running (and a caller's own signal does too).
@@ -780,6 +785,9 @@ export class WasmStudySource {
     const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
     const priority = (payload && payload.priority) || DEFAULT_PRIORITY[action] || "texture";
     const entry = { id, action, priority, interactive: this.isInteractiveRequest(action, payload), jobs: [], cancelled: false, reject: null };
+    if (Array.isArray(this.requestLog) && this.requestLog.length < REQUEST_LOG_MAX) {
+      this.requestLog.push({ action, sopInstanceUID: payload && payload.sopInstanceUID != null ? String(payload.sopInstanceUID) : null, frameIndex: payload && payload.frameIndex != null ? Number(payload.frameIndex) : null });
+    }
     const promise = new Promise((resolve, reject) => {
       entry.reject = reject;
       this._run(entry, action, payload || {}).then(

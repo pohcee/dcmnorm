@@ -1,0 +1,696 @@
+/**
+ * DVSlideViewport - the whole slide viewport (docs/viewer.md): one slide in one camera, drawn from its tiles through the
+ * pane's GpuTileLayer (tile-layer.js) into `.viewer-tile-canvas`. Only the tiles in view are fetched and decoded
+ * (studies.wsiTile, one frame each), a coarser level is always drawn underneath, and a sparse level's holes are white.
+ * The maths (levels, level choice, visible and missing tiles, camera) is slide-model.js's (DVSlideModel).
+ *
+ *   new SlideViewport({ controller, area, canvas, source, cache })
+ *       controller   the pane's ViewportController (its viewerToolMode, studyEntry, showLoadFailure)
+ *       area         the pane's .viewport-area (input, size)
+ *       canvas       the pane's .viewer-tile-canvas (shown by removing Bootstrap's .hidden; never CSS-filtered: the
+ *                    tile layer windows and inverts in its shader)
+ *       source       the StudySource (can("wsi"))
+ *       cache        the document's TileCache (sharedCache(doc)); entries { gpuKey, layer, owner, bytes, level, window }
+ *   open(seriesInfo, { slideView })  studies.wsiLayout -> DVSlideModel.buildSlide; the fitted camera (or slideView);
+ *                                    requests the placeholder level. -> Promise<true>, false when closed meanwhile.
+ *   close()                          cancels every request, drops this viewport's tiles (their textures released),
+ *                                    unpins, hides the canvas, detaches its listeners
+ *   destroy()                        close() and dispose of the pane's tile layer
+ *   active, slide, camera, levelIndex, pinnedLevel, monochrome
+ *   setPinnedLevel(indexOrNull), setFocalPlane(i), setOpticalPath(i)
+ *   zoomTo("fit" | "1:1" | number), rotate(deg), flip("h" | "v"), resetView()
+ *   setWindow(center, width)         monochrome only: one window for the whole slide, every level
+ *   getSlideView() / applySlideView(view)
+ *       view = { centerX, centerY, scale, level: "auto" | index, focalPlane, opticalPath, rotation (degrees, clockwise),
+ *                flipH, flipV }
+ *   screenToBase([sx, sy]) / baseToScreen([x, y])   CSS px of the canvas <-> base-level pixels
+ *   render()                         one draw on the next animation frame
+ *   onChange(callback) -> unsubscribe   after every draw (HUD, measurement overlay)
+ *
+ * camera is DVSlideModel's: { centerX, centerY, scale (CSS px per base px), rotation (radians), flipH, flipV }.
+ *
+ * Requests. Every view change computes the needed tiles: the coarsest level's (all of them when it has at most
+ * PLACEHOLDER_PRELOAD_MAX_TILES, else those in view) and the chosen level's in view, coarsest level first, then nearest
+ * the view centre first. At most MAX_IN_FLIGHT_TILES are in flight; one no longer needed is cancelled
+ * (source.cancel([requestId])). A tile's key is `${sop}:${frame}`. Arrivals go through layer.uploadAsync (it gunzips)
+ * into the TileCache; each upload has its own GPU key, so a stale upload (its tile no longer wanted, or the slide closed)
+ * is released by that key without touching a newer one. A decode or upload failure shows the pane's load-failure
+ * message: never a silent blank tile.
+ *
+ * Drawing, in one camera: a white quad over the matrix; the placeholder levels coarsest first (cached tiles only);
+ * white quads over the chosen level's missing cells; the chosen level's cached tiles. The tiles drawn are pinned in the
+ * TileCache (per viewport: a document's cache pins the union of its viewports'). Monochrome: the window of the first
+ * tile that arrives, whatever its level, holds for every tile until setWindow.
+ *
+ * Input: wheel (and pinch, ctrl+wheel) zooms about the pointer by Math.exp(-deltaY * 0.0015); a primary drag pans in
+ * the pan tool, zooms about the press point in the zoom tool and sets the window in the window tool (monochrome).
+ */
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === "object" && module.exports) module.exports = api;
+  else root.DVSlideViewport = api;
+})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+  "use strict";
+
+  const MAX_IN_FLIGHT_TILES = 8;
+  const WHEEL_ZOOM_RATE = 0.0015;
+  const DRAG_ZOOM_RATE = 0.005;
+  // Zoom limits: a quarter of the fitted scale out, 32 CSS px per base pixel in.
+  const MIN_FIT_FRACTION = 0.25;
+  const MAX_SCALE = 32;
+  const WHITE = [255, 255, 255];
+  const BACKGROUND = [0, 0, 0];
+
+  const model = () => globalThis.DVSlideModel;
+  const isCancelled = (error) => !!(error && (error.code === "CANCELLED" || error.name === "AbortError"));
+
+  // ---- the document's tile cache ----
+
+  const CACHES = typeof WeakMap !== "undefined" ? new WeakMap() : null;
+
+  /** The document's TileCache: an evicted entry's texture is released from the layer that holds it. */
+  function sharedCache(doc) {
+    let cache = CACHES.get(doc);
+    if (!cache) {
+      cache = new globalThis.DVTileLayer.TileCache({
+        onEvict: (key, value) => {
+          if (!value) return;
+          if (value.layer) value.layer.release(value.gpuKey);
+          if (value.owner) value.owner._ownKeys.delete(key);
+        },
+      });
+      cache._pinsByOwner = new Map();
+      CACHES.set(doc, cache);
+    }
+    return cache;
+  }
+
+  // TileCache.pin replaces the pinned set: with several viewports on one cache, each one's set is kept and the union pinned.
+  function pinFor(cache, owner, keys) {
+    if (!cache._pinsByOwner) cache._pinsByOwner = new Map();
+    if (keys && keys.length) cache._pinsByOwner.set(owner, keys);
+    else cache._pinsByOwner.delete(owner);
+    const all = [];
+    for (const list of cache._pinsByOwner.values()) for (const key of list) all.push(key);
+    cache.pin(all);
+  }
+
+  let viewportSeq = 0;
+  let uploadSeq = 0;
+
+  class SlideViewport {
+    constructor({ controller, area, canvas, source, cache }) {
+      this.controller = controller;
+      this.area = area;
+      this.canvas = canvas;
+      this.source = source;
+      this.cache = cache;
+      this.win = (canvas && canvas.ownerDocument && canvas.ownerDocument.defaultView) || globalThis;
+      this._id = ++viewportSeq;
+      this._ownKeys = new Set(); // this viewport's cache keys
+      this._layer = null;
+      this._listeners = new Set();
+      this._resetState();
+      this._generation = 0;
+      this._cancelled = 0;
+      this._onWheel = (event) => this._handleWheel(event);
+      this._onMouseDown = (event) => this._handleMouseDown(event);
+      this._onMouseMove = (event) => this._handleMouseMove(event);
+      this._onMouseUp = () => this._endDrag();
+    }
+
+    _resetState() {
+      this._active = false;
+      this._slide = null;
+      this._camera = null;
+      this._pinned = null;
+      this._focalPlane = 0;
+      this._opticalPath = 0;
+      this._window = null;
+      this._firstWindow = null;
+      this._firstKey = null;
+      this._lastDrawWindow = null;
+      this._inflight = new Map(); // tile key -> { requestId, item }
+      this._queue = [];
+      this._layoutRequestId = null;
+      this._error = null;
+      this._drag = null;
+      this._raf = 0;
+      this._study = null;
+    }
+
+    get active() { return this._active; }
+    get slide() { return this._slide; }
+    get camera() { return this._camera ? { ...this._camera } : null; }
+    get pinnedLevel() { return this._pinned; }
+    get monochrome() { return !!(this._slide && this._slide.base && this._slide.base.monochrome); }
+    get levelIndex() {
+      return this._slide ? model().chooseLevel(this._slide, this._camera.scale, this._pinned) : null;
+    }
+
+    async open(seriesInfo, { slideView = null } = {}) {
+      if (this._active || this._layoutRequestId) this.close();
+      const generation = ++this._generation;
+      const instance = ((seriesInfo && seriesInfo.instances) || []).find((inst) => inst && inst.studyInstanceUID);
+      const studyUid = (instance && instance.studyInstanceUID) || (this.controller && this.controller.studyEntry && this.controller.studyEntry.studyInstanceUID);
+      const request = this.source.wsRequest("studies.wsiLayout", { studyInstanceUID: studyUid, seriesInstanceUID: seriesInfo.seriesInstanceUID });
+      this._layoutRequestId = request.requestId || null;
+      let answer;
+      try {
+        answer = await request;
+      } finally {
+        if (generation === this._generation) this._layoutRequestId = null;
+      }
+      if (generation !== this._generation) return false;
+      const slide = model().buildSlide(answer && answer.layout, { warn: (message) => console.warn(message) });
+      if (!slide.levels.length) throw new Error("No slide image in this series");
+      this._study = studyUid;
+      this._slide = slide;
+      this._ensureLayer();
+      this.canvas.classList.remove("hidden");
+      this._active = true;
+      this._attach();
+      const size = this._cssSize();
+      this._camera = model().fitCamera(slide, size.width, size.height);
+      if (slideView) this.applySlideView(slideView);
+      else this._viewChanged();
+      return true;
+    }
+
+    close() {
+      this._generation++;
+      if (this._layoutRequestId) this.source.cancel([this._layoutRequestId]);
+      const ids = [...this._inflight.values()].map((r) => r.requestId).filter(Boolean);
+      if (ids.length) this.source.cancel(ids);
+      if (this._raf) this.win.cancelAnimationFrame(this._raf);
+      this._endDrag();
+      this._detach();
+      if (this.cache) {
+        pinFor(this.cache, this, []);
+        for (const key of [...this._ownKeys]) this.cache.delete(key);
+      }
+      this._ownKeys.clear();
+      if (this.canvas) this.canvas.classList.add("hidden");
+      this._resetState();
+      const waiters = this._idleWaiters || [];
+      this._idleWaiters = [];
+      for (const resolve of waiters) resolve();
+    }
+
+    destroy() {
+      this.close();
+      if (this._layer) this._layer.dispose();
+      this._layer = null;
+      this._listeners.clear();
+    }
+
+    _ensureLayer() {
+      if (this._layer && !this._layer.disposed) return this._layer;
+      const layer = new globalThis.DVTileLayer.GpuTileLayer(this.canvas);
+      // Every texture went with the context: forget this viewport's tiles, and fetch what is in view again once it is back.
+      layer.onContextLost = () => {
+        for (const key of [...this._ownKeys]) this.cache.delete(key);
+        this._ownKeys.clear();
+      };
+      layer.onContextRestored = () => this._viewChanged();
+      this._layer = layer;
+      return layer;
+    }
+
+    _attach() {
+      this.area.addEventListener("wheel", this._onWheel, { passive: false });
+      this.area.addEventListener("mousedown", this._onMouseDown);
+    }
+
+    _detach() {
+      if (!this.area) return;
+      this.area.removeEventListener("wheel", this._onWheel, { passive: false });
+      this.area.removeEventListener("mousedown", this._onMouseDown);
+    }
+
+    // ---- view ----
+
+    _cssSize() {
+      const el = this.area || this.canvas;
+      return { width: Math.max(1, el.clientWidth || 0), height: Math.max(1, el.clientHeight || 0) };
+    }
+
+    _dpr() {
+      return Number(this.win.devicePixelRatio) > 0 ? Number(this.win.devicePixelRatio) : 1;
+    }
+
+    _clampScale(scale) {
+      const size = this._cssSize();
+      const fit = model().fitCamera(this._slide, size.width, size.height).scale;
+      return Math.min(MAX_SCALE, Math.max(fit * MIN_FIT_FRACTION, scale));
+    }
+
+    _setCamera(camera) {
+      this._camera = { ...camera, scale: this._clampScale(camera.scale) };
+      this._viewChanged();
+    }
+
+    _viewChanged() {
+      if (!this._active) return;
+      this._updateRequests();
+      this.render();
+    }
+
+    setPinnedLevel(index) {
+      if (!this._active) return;
+      this._pinned = index == null || !this._slide.levels[index] ? null : Number(index);
+      this._viewChanged();
+    }
+
+    setFocalPlane(i) {
+      if (!this._active) return;
+      const n = Number(i) || 0;
+      this._focalPlane = Math.max(0, Math.min((this._slide.focalPlanes || 1) - 1, n));
+      this._viewChanged();
+    }
+
+    setOpticalPath(i) {
+      if (!this._active) return;
+      const n = Number(i) || 0;
+      this._opticalPath = Math.max(0, Math.min((this._slide.base.opticalPaths || 1) - 1, n));
+      this._viewChanged();
+    }
+
+    zoomTo(target) {
+      if (!this._active) return;
+      const size = this._cssSize();
+      if (target === "fit") {
+        const fit = model().fitCamera(this._slide, size.width, size.height);
+        this._setCamera({ ...this._camera, centerX: fit.centerX, centerY: fit.centerY, scale: fit.scale });
+      } else {
+        const scale = target === "1:1" ? 1 / this._dpr() : Number(target);
+        if (!(scale > 0)) return;
+        this._setCamera({ ...this._camera, scale });
+      }
+    }
+
+    rotate(deg) {
+      if (!this._active) return;
+      this._setCamera({ ...this._camera, rotation: (this._camera.rotation || 0) + ((Number(deg) || 0) * Math.PI) / 180 });
+    }
+
+    flip(axis) {
+      if (!this._active) return;
+      if (axis === "h") this._setCamera({ ...this._camera, flipH: !this._camera.flipH });
+      else if (axis === "v") this._setCamera({ ...this._camera, flipV: !this._camera.flipV });
+    }
+
+    resetView() {
+      if (!this._active) return;
+      const size = this._cssSize();
+      this._pinned = null;
+      this._window = null;
+      this._camera = model().fitCamera(this._slide, size.width, size.height);
+      this._viewChanged();
+    }
+
+    setWindow(center, width) {
+      if (!this._active || !this.monochrome) return;
+      const c = Number(center);
+      const w = Number(width);
+      if (!Number.isFinite(c) || !(w > 0)) return;
+      this._window = { center: c, width: w };
+      this.render();
+    }
+
+    getSlideView() {
+      if (!this._active) return null;
+      const c = this._camera;
+      return {
+        centerX: c.centerX,
+        centerY: c.centerY,
+        scale: c.scale,
+        level: this._pinned == null ? "auto" : this._pinned,
+        focalPlane: this._focalPlane,
+        opticalPath: this._opticalPath,
+        rotation: ((c.rotation || 0) * 180) / Math.PI,
+        flipH: !!c.flipH,
+        flipV: !!c.flipV,
+      };
+    }
+
+    applySlideView(view) {
+      if (!this._active || !view) return;
+      const c = this._camera;
+      const num = (v, fallback) => (Number.isFinite(Number(v)) && v !== null && v !== "" ? Number(v) : fallback);
+      const level = view.level;
+      this._pinned = level == null || level === "auto" || !this._slide.levels[Number(level)] ? null : Number(level);
+      this._focalPlane = Math.max(0, Math.min((this._slide.focalPlanes || 1) - 1, num(view.focalPlane, this._focalPlane)));
+      this._opticalPath = Math.max(0, Math.min((this._slide.base.opticalPaths || 1) - 1, num(view.opticalPath, this._opticalPath)));
+      const scale = num(view.scale, c.scale);
+      this._setCamera({
+        centerX: num(view.centerX, c.centerX),
+        centerY: num(view.centerY, c.centerY),
+        scale: scale > 0 ? scale : c.scale,
+        rotation: view.rotation == null ? c.rotation : (num(view.rotation, 0) * Math.PI) / 180,
+        flipH: view.flipH == null ? c.flipH : !!view.flipH,
+        flipV: view.flipV == null ? c.flipV : !!view.flipV,
+      });
+    }
+
+    screenToBase(point) {
+      const size = this._cssSize();
+      return model().screenToBase(this._camera, point, size.width, size.height);
+    }
+
+    baseToScreen(point) {
+      const size = this._cssSize();
+      return model().baseToScreen(this._camera, point, size.width, size.height);
+    }
+
+    onChange(callback) {
+      if (typeof callback !== "function") return () => {};
+      this._listeners.add(callback);
+      return () => this._listeners.delete(callback);
+    }
+
+    // ---- requests ----
+
+    _tileKey(sop, frame) {
+      return `${sop}:${frame}`;
+    }
+
+    _cacheKey(tileKey) {
+      return `slide${this._id}/${tileKey}`;
+    }
+
+    // Tiles a level has on the current focal plane and optical path, without listing them.
+    _tileCount(level) {
+      if (level.sparse) {
+        const list = level.sparse.byPlanePath[`${this._focalPlane}|${this._opticalPath}`];
+        return list ? list.length : 0;
+      }
+      const across = level.tiles && level.tiles.tilesAcross ? level.tiles.tilesAcross : Math.ceil(level.columns / level.tileWidth);
+      const down = level.tiles && level.tiles.tilesDown ? level.tiles.tilesDown : Math.ceil(level.rows / level.tileHeight);
+      return across * down;
+    }
+
+    _updateRequests() {
+      if (!this._active || this._error) return;
+      const M = model();
+      const slide = this._slide;
+      const size = this._cssSize();
+      const view = M.viewRect(this._camera, size.width, size.height);
+      const chosen = this.levelIndex;
+      const coarsest = slide.levels.length - 1;
+      const cx = this._camera.centerX;
+      const cy = this._camera.centerY;
+      const needed = [];
+      const seen = new Set();
+      const add = (levelIndex, tiles) => {
+        const level = slide.levels[levelIndex];
+        for (const t of tiles) {
+          const key = this._tileKey(level.sop, t.frame);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const dx = t.baseRect.x + t.baseRect.w / 2 - cx;
+          const dy = t.baseRect.y + t.baseRect.h / 2 - cy;
+          needed.push({ key, level: levelIndex, sop: level.sop, frame: t.frame, distance: dx * dx + dy * dy });
+        }
+      };
+      const whole = { x: 0, y: 0, w: slide.base.columns, h: slide.base.rows };
+      const preloadAll = this._tileCount(slide.levels[coarsest]) <= M.PLACEHOLDER_PRELOAD_MAX_TILES;
+      add(coarsest, M.visibleTiles(slide, coarsest, preloadAll ? whole : view, this._focalPlane, this._opticalPath));
+      if (chosen !== coarsest) add(chosen, M.visibleTiles(slide, chosen, view, this._focalPlane, this._opticalPath));
+      needed.sort((a, b) => (b.level - a.level) || (a.distance - b.distance));
+      // A tile in flight that the view no longer needs is cancelled.
+      const cancel = [];
+      for (const [key, request] of this._inflight) {
+        if (seen.has(key)) continue;
+        this._inflight.delete(key);
+        if (request.requestId) cancel.push(request.requestId);
+        this._cancelled++;
+      }
+      if (cancel.length) this.source.cancel(cancel);
+      this._queue = needed.filter((item) => !this._inflight.has(item.key) && !this.cache.has(this._cacheKey(item.key)));
+      this._pump();
+    }
+
+    _pump() {
+      while (this._active && !this._error && this._inflight.size < MAX_IN_FLIGHT_TILES && this._queue.length) {
+        const item = this._queue.shift();
+        if (this._inflight.has(item.key) || this.cache.has(this._cacheKey(item.key))) continue;
+        this._request(item);
+      }
+      this._checkIdle();
+    }
+
+    _request(item) {
+      const generation = this._generation;
+      const promise = this.source.wsRequest("studies.wsiTile", { studyInstanceUID: this._study, sopInstanceUID: item.sop, frameIndex: item.frame });
+      const request = { requestId: promise.requestId || null, item };
+      this._inflight.set(item.key, request);
+      const current = () => generation === this._generation && this._inflight.get(item.key) === request;
+      const settle = () => {
+        if (this._inflight.get(item.key) === request) this._inflight.delete(item.key);
+        if (generation === this._generation) this._pump();
+      };
+      promise.then(
+        async (response) => {
+          if (!current()) return settle(); // dropped before it arrived: nothing was uploaded
+          const layer = this._layer;
+          const gpuKey = `${this._cacheKey(item.key)}#${++uploadSeq}`;
+          let bytes;
+          try {
+            bytes = await layer.uploadAsync(gpuKey, response);
+          } catch (error) {
+            layer.release(gpuKey);
+            if (!current() || (error && error.rendererDisposed)) return settle();
+            settle();
+            return this._fail(error);
+          }
+          // release(key) does not stop an upload in flight: an upload no longer wanted is released here, by its own key.
+          if (!current()) {
+            layer.release(gpuKey);
+            return settle();
+          }
+          const cacheKey = this._cacheKey(item.key);
+          if (this.cache.has(cacheKey)) {
+            layer.release(gpuKey);
+          } else {
+            const meta = (response && response.texture) || {};
+            const tileWindow = meta.defaultWindowCenter != null && meta.defaultWindowWidth != null ? { center: Number(meta.defaultWindowCenter), width: Number(meta.defaultWindowWidth) } : null;
+            if (tileWindow && !this._firstWindow) {
+              this._firstWindow = tileWindow;
+              this._firstKey = cacheKey;
+            }
+            this._ownKeys.add(cacheKey);
+            this.cache.set(cacheKey, { gpuKey, layer, owner: this, bytes, level: item.level, window: tileWindow }, bytes);
+          }
+          settle();
+          this.render();
+        },
+        (error) => {
+          const wanted = current();
+          settle();
+          if (!wanted || isCancelled(error)) return;
+          this._fail(error);
+        }
+      );
+    }
+
+    // A tile that can't be shown fails the slide: the pane says so (never a blank tile).
+    _fail(error) {
+      if (this._error || !this._active) return;
+      this._error = error || new Error("tile failed");
+      const ids = [...this._inflight.values()].map((r) => r.requestId).filter(Boolean);
+      this._inflight.clear();
+      this._queue = [];
+      if (ids.length) this.source.cancel(ids);
+      console.warn("[slide-viewport] a tile could not be shown", error);
+      this.canvas.classList.add("hidden");
+      const message = `This slide could not be shown: ${(error && error.message) || error}`;
+      if (this.controller && typeof this.controller.showLoadFailure === "function") this.controller.showLoadFailure(message);
+      this._checkIdle();
+    }
+
+    _checkIdle() {
+      if (this._queue.length || this._inflight.size || !this._idleWaiters || !this._idleWaiters.length) return;
+      const waiters = this._idleWaiters;
+      this._idleWaiters = [];
+      this._draw();
+      for (const resolve of waiters) resolve();
+    }
+
+    // ---- drawing ----
+
+    render() {
+      if (!this._active || this._raf) return;
+      this._raf = this.win.requestAnimationFrame(() => {
+        this._raf = 0;
+        this._draw();
+      });
+    }
+
+    _draw() {
+      if (!this._active || this._error || !this._layer) return;
+      const M = model();
+      const T = globalThis.DVTileLayer;
+      const slide = this._slide;
+      const size = this._cssSize();
+      const dpr = this._dpr();
+      const width = Math.max(1, Math.round(size.width * dpr));
+      const height = Math.max(1, Math.round(size.height * dpr));
+      if (this.canvas.width !== width) this.canvas.width = width;
+      if (this.canvas.height !== height) this.canvas.height = height;
+      const c = this._camera;
+      const view = {
+        centerX: c.centerX, centerY: c.centerY, scale: c.scale * dpr, rotation: ((c.rotation || 0) * 180) / Math.PI,
+        flipH: !!c.flipH, flipV: !!c.flipV, canvasWidth: width, canvasHeight: height,
+      };
+      const rect = M.viewRect(c, size.width, size.height);
+      const chosen = this.levelIndex;
+      const quads = [{ fill: WHITE, matrix: T.quadMatrix({ x: 0, y: 0, w: slide.base.columns, h: slide.base.rows }, view), uv: [1, 1] }];
+      const drawn = [];
+      const addLevel = (levelIndex) => {
+        const level = slide.levels[levelIndex];
+        for (const t of M.visibleTiles(slide, levelIndex, rect, this._focalPlane, this._opticalPath)) {
+          const key = this._cacheKey(this._tileKey(level.sop, t.frame));
+          const entry = this.cache.get(key);
+          if (!entry) continue;
+          quads.push({ key: entry.gpuKey, matrix: T.quadMatrix(t.baseRect, view), uv: t.uv });
+          drawn.push(key);
+        }
+      };
+      for (const levelIndex of M.placeholderLevels(slide, chosen)) addLevel(levelIndex);
+      for (const cell of M.missingCells(slide, chosen, rect, this._focalPlane, this._opticalPath)) {
+        quads.push({ fill: WHITE, matrix: T.quadMatrix(cell.baseRect, view), uv: [1, 1] });
+      }
+      addLevel(chosen);
+      pinFor(this.cache, this, drawn);
+      const drawWindow = this.monochrome ? this._window || this._firstWindow : null;
+      this._layer.draw({
+        quads,
+        windowCenter: drawWindow ? drawWindow.center : null,
+        windowWidth: drawWindow ? drawWindow.width : null,
+        invert: false,
+        background: BACKGROUND,
+      });
+      this._lastDrawWindow = drawWindow ? { ...drawWindow } : null;
+      for (const callback of [...this._listeners]) {
+        try {
+          callback(this);
+        } catch (error) {
+          console.warn("[slide-viewport] change listener failed", error);
+        }
+      }
+    }
+
+    // ---- input ----
+
+    _pointer(event) {
+      const r = this.canvas.getBoundingClientRect();
+      return [event.clientX - r.left, event.clientY - r.top];
+    }
+
+    _handleWheel(event) {
+      if (!this._active) return;
+      event.preventDefault();
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this._cssSize().height : 1;
+      this._zoomAbout(Math.exp(-(Number(event.deltaY) || 0) * unit * WHEEL_ZOOM_RATE), this._pointer(event));
+    }
+
+    _zoomAbout(factor, point) {
+      const size = this._cssSize();
+      const scale = this._clampScale(this._camera.scale * factor);
+      this._setCamera(model().zoomAbout(this._camera, scale / this._camera.scale, point, size.width, size.height));
+    }
+
+    _handleMouseDown(event) {
+      if (!this._active || event.button !== 0) return;
+      const mode = this.controller ? this.controller.viewerToolMode : "pan";
+      if (mode !== "pan" && mode !== "zoom" && !(mode === "window" && this.monochrome)) return;
+      const startWindow = this._window || this._firstWindow;
+      if (mode === "window" && !startWindow) return;
+      event.preventDefault();
+      this._drag = { mode, x: event.clientX, y: event.clientY, start: this._pointer(event), startX: event.clientX, startY: event.clientY, window: startWindow };
+      this.win.addEventListener("mousemove", this._onMouseMove);
+      this.win.addEventListener("mouseup", this._onMouseUp);
+    }
+
+    _handleMouseMove(event) {
+      const drag = this._drag;
+      if (!drag || !this._active) return;
+      if (event.buttons === 0) return this._endDrag();
+      const dx = event.clientX - drag.x;
+      const dy = event.clientY - drag.y;
+      drag.x = event.clientX;
+      drag.y = event.clientY;
+      if (drag.mode === "pan") {
+        this._setCamera(model().panBy(this._camera, dx, dy));
+      } else if (drag.mode === "zoom") {
+        this._zoomAbout(Math.exp(-dy * DRAG_ZOOM_RATE), drag.start);
+      } else if (drag.mode === "window") {
+        const units = Math.max(0.5, drag.window.width / 400);
+        this.setWindow(drag.window.center - (event.clientY - drag.startY) * units, Math.max(1, drag.window.width + (event.clientX - drag.startX) * units));
+      }
+    }
+
+    _endDrag() {
+      if (!this._drag) return;
+      this._drag = null;
+      this.win.removeEventListener("mousemove", this._onMouseMove);
+      this.win.removeEventListener("mouseup", this._onMouseUp);
+    }
+
+    // ---- test hooks (browser tests) ----
+
+    _canvasCssSizeForTest() {
+      return this._cssSize();
+    }
+
+    _canvasCentreForTest() {
+      const size = this._cssSize();
+      return [size.width / 2, size.height / 2];
+    }
+
+    /** The colour [r, g, b] at the canvas centre, drawn now. */
+    _readPixelForTest() {
+      this._draw();
+      const ctx = this.canvas.getContext("2d");
+      if (!ctx) return null;
+      const d = ctx.getImageData(Math.floor(this.canvas.width / 2), Math.floor(this.canvas.height / 2), 1, 1).data;
+      return [d[0], d[1], d[2]];
+    }
+
+    /** Resolves (after a draw) when no tile is queued or in flight. */
+    _idleForTest() {
+      return new Promise((resolve) => {
+        this._idleWaiters = this._idleWaiters || [];
+        this._idleWaiters.push(resolve);
+        this._checkIdle();
+      });
+    }
+
+    get _lastDrawWindowForTest() {
+      return this._lastDrawWindow;
+    }
+
+    get _firstTileWindowForTest() {
+      return this._firstWindow;
+    }
+
+    get _cancelledForTest() {
+      return this._cancelled;
+    }
+
+    /** The decoded default window of a cached tile of `level` (not the first tile that arrived), or null. */
+    _tileWindowForTest(level) {
+      for (const key of this._ownKeys) {
+        if (key === this._firstKey) continue;
+        const entry = this.cache.has(key) ? this.cache.get(key) : null;
+        if (entry && entry.level === level && entry.window) return entry.window;
+      }
+      return null;
+    }
+  }
+
+  SlideViewport.MAX_IN_FLIGHT_TILES = MAX_IN_FLIGHT_TILES;
+
+  return Object.freeze({ MAX_IN_FLIGHT_TILES, SlideViewport, sharedCache });
+});

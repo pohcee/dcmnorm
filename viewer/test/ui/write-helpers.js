@@ -14,7 +14,10 @@
 //   openFolder(page, dir)                 hands a folder on disk to the local viewer's folder picker
 //   openFiles(page, files)                hands files on disk to the local viewer's file picker
 //   openKind(page, kind, {panes})         opens the synthetic study in the local viewer with pane 0 in `kind`
-//                                         (stack, mpr, 3d or document); panes: 2 puts a CT stack in pane 1
+//                                         (stack, mpr, 3d, document or slide); panes: 2 puts a CT stack in pane 1
+//                                         (slide: a 3-level synthetic slide alone, one pane)
+//   writeSlideFolder(wasm, dir, name, opts)  writes test/fixtures.mjs syntheticSlide(wasm, opts) under <dir>/<name>;
+//                                         -> Promise<that folder>
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -179,11 +182,44 @@ async function kindFixtureFolder() {
 const STUDY_A1 = "1.2.826.0.1.3680043.10.1512.1";
 const seriesThumb = (page, n) => page.locator(`.thumb-item[data-study-uid="${STUDY_A1}"]`, { has: page.locator(".thumb-title", { hasText: new RegExp(`^Series ${n}$`) }) });
 
+async function writeSlideFolder(wasm, dir, name, opts) {
+  const F = await import(path.join(__dirname, "../fixtures.mjs"));
+  return writeSlideFiles(dir, name, F.syntheticSlide(wasm, opts));
+}
+
+function writeSlideFiles(dir, name, files) {
+  const out = path.join(dir, name);
+  for (const f of files) {
+    const file = path.join(out, f.name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, f.bytes);
+  }
+  return out;
+}
+
+// The 3-level synthetic slide openKind("slide") opens (4096 x 3072, 256 px tiles, levels 1, 4 and 16, LABEL and OVERVIEW).
+let slideFolder = null;
+async function slideFixtureFolder() {
+  if (slideFolder) return slideFolder;
+  const F = await import(path.join(__dirname, "../fixtures.mjs"));
+  const wasm = await F.loadWasm();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dv-slide-kind-"));
+  process.on("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
+  slideFolder = writeSlideFiles(dir, "slide", F.syntheticSlide(wasm, { columns: 4096, rows: 3072, tile: 256, levels: [1, 4, 16], extras: ["LABEL", "OVERVIEW"], objectiveLensPower: 40 }));
+  return slideFolder;
+}
+
 // Opens the synthetic local study and puts pane 0 in `kind`. { panes: 2 }: kind in pane 0, a CT stack in pane 1
-// (pane 0 stays the active one). Task 11 adds "slide", Task 16 "tiles".
+// (pane 0 stays the active one). "slide" opens a synthetic slide alone (panes is ignored). Task 16 adds "tiles".
 async function openKind(page, kind, { panes = 1 } = {}) {
-  if (!["stack", "mpr", "3d", "document"].includes(kind)) throw new Error(`openKind: unsupported kind ${kind}`);
+  if (!["stack", "mpr", "3d", "document", "slide"].includes(kind)) throw new Error(`openKind: unsupported kind ${kind}`);
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+  if (kind === "slide") {
+    await openFolder(page, await slideFixtureFolder());
+    await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
+    await expect.poll(() => page.evaluate(() => { const c = window.__dvGrid && window.__dvGrid.activeController; return !!(c && c.slideViewport && c.slideViewport.active); }), { timeout: 30000 }).toBe(true);
+    return;
+  }
   await openFolder(page, await kindFixtureFolder());
   await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
   await expect(seriesThumb(page, 6)).toBeVisible({ timeout: 30000 });
@@ -217,4 +253,4 @@ async function openKind(page, kind, { panes = 1 } = {}) {
   }
 }
 
-module.exports = { repoFile, openFolder, openFiles, openKind, initPage, opfsStudy, startOnOpfs, addLength, opfsFiles, readStored, openFindings };
+module.exports = { repoFile, openFolder, openFiles, openKind, writeSlideFolder, initPage, opfsStudy, startOnOpfs, addLength, opfsFiles, readStored, openFindings };

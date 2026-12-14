@@ -399,6 +399,10 @@ function startViewer(source, studyUid) {
     source: studySource,
     seriesPanel,
   });
+  // Debug handle (browser tests): window.__dvGrid is the page's ViewportGrid (its activeController, controllers).
+  if (!Object.prototype.hasOwnProperty.call(window, "__dvGrid")) {
+    Object.defineProperty(window, "__dvGrid", { configurable: true, get: () => viewportGrid });
+  }
   // Built-in protocols + the user's own: the host's protocolStore plugin, else localStorage.
   const plugins = window.DcmnormViewer ? window.DcmnormViewer.plugins() : {};
   const hangingStore = plugins.protocolStore || DVHangingProtocols.createStore();

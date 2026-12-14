@@ -358,13 +358,20 @@
   //   stats                                   that source's stats (WasmSource: decodes, frameIndex, routes), or null
   //   decodeForTest(sopInstanceUid, frameIndex) -> Promise<FrameResult>: that frame through the decode worker's frame op
   //                                           (output "pixels", icc "apply"), as the source's _frame gives it
+  //   requestLog                              that source's requests in order, { action, sopInstanceUID, frameIndex }
+  //                                           (WasmSource.requestLog, turned on here), or []
   var debugSource = null;
+  var debugHook = false;
   if (typeof window !== "undefined" && !Object.prototype.hasOwnProperty.call(window, "__dvSource")) {
+    debugHook = true;
     Object.defineProperty(window, "__dvSource", {
       configurable: true,
       value: Object.freeze({
         get stats() {
           return debugSource && debugSource.stats ? debugSource.stats : null;
+        },
+        get requestLog() {
+          return debugSource && Array.isArray(debugSource.requestLog) ? debugSource.requestLog : [];
         },
         decodeForTest: function (sopInstanceUid, frameIndex) {
           if (!debugSource || typeof debugSource._decodeForTest !== "function") return Promise.reject(new Error("no local source is open"));
@@ -538,6 +545,7 @@
         }
         current = source;
         debugSource = source;
+        if (debugHook && source && source.requestLog === null) source.requestLog = [];
         if (typeof source.on === "function") source.on("progress", function (p) {
           if (!p) return;
           if (p.phase === "index" && p.total) progress.textContent = "Reading the files... " + Math.round((100 * (p.done || 0)) / p.total) + "%";
