@@ -384,6 +384,9 @@
       short = `${main}, mean ${formatStat(s.mean)}${u}`;
     } else if (record.statsState === "unavailable") {
       lines.push("No pixel statistics");
+    } else if (record.statsState === "tiles") {
+      // Tile mode reads no pixels (the probe texture is the 1x1 view's): shown on the label only, never stored.
+      lines.push("Statistics in 1×1");
     }
     return { short, lines, aria: `${tool.label} ${lines.join(", ")}` };
   }
@@ -1122,21 +1125,30 @@
       if (!inst || !c.isImageSelectionActive()) return null;
       const tiles = this._tiles();
       if (tiles) return this._cellContext(tiles, cell != null ? cell : this._editCell(tiles), rect, st);
+      return this._imageContext(inst, c.selectedFrameIndex || 0, view, rect);
+    }
+
+    // A "2d" context for image `inst`, frame `frameIndex`, drawn with `view` (makeProjection's area and view): the 1x1
+    // pane's, and each tile's (_cellContext). null without Columns/Rows.
+    _imageContext(inst, frameIndex, view, rect) {
+      const c = this.c;
+      const md = c.findInstanceMetadataBySop(inst.seriesInstanceUID, inst.sopInstanceUID) || {};
       const width = Number(md.Columns);
       const height = Number(md.Rows);
       if (!(width > 0) || !(height > 0)) return null;
+      const home = c._seriesEntryForInstance(inst);
       return {
         mode: "2d",
         rect,
-        studyUid,
+        studyUid: c.studyEntry.studyInstanceUID,
         seriesUid: inst.seriesInstanceUID,
         sopUid: inst.sopInstanceUID,
         sopClass: inst.sopClassUID,
-        frameIndex: c.selectedFrameIndex || 0,
+        frameIndex,
         frameCount: typeof getFrameCountForInstance === "function" ? getFrameCountForInstance(inst) : 1, // eslint-disable-line no-undef
         instanceNumber: inst.InstanceNumber,
-        seriesNumber,
-        modality,
+        seriesNumber: home ? home.seriesNumber : c.selectedSeries.seriesNumber,
+        modality: String(inst.modality || md.Modality || "").trim().toUpperCase(),
         metadata: md,
         imageWidth: width,
         imageHeight: height,
@@ -1146,47 +1158,29 @@
       };
     }
 
-    // Tile mode: cell `index`'s image or frame as a "2d" context, its projection the cell's, in the area's px.
+    // Tile mode: cell `index`'s image or frame as a "2d" context (_imageContext with the cell as the area), its
+    // projection offset by the cell's origin into the area's px; `cell` is the cell's rect.
     _cellContext(tiles, index, rect, st) {
       const c = this.c;
       const position = tiles.cellPosition(index);
       const r = tiles.cellRects()[index];
       if (!position || !r) return null;
-      const inst = ((c.selectedSeries && c.selectedSeries.instances) || []).filter((i) => i && i.kind === "image")[position.imageIndex];
+      const inst = getSeriesImageInstances(c.selectedSeries)[position.imageIndex]; // eslint-disable-line no-undef
       if (!inst) return null;
-      const md = c.findInstanceMetadataBySop(inst.seriesInstanceUID, inst.sopInstanceUID) || {};
-      const width = Number(md.Columns);
-      const height = Number(md.Rows);
-      if (!(width > 0) || !(height > 0)) return null;
-      const home = c._seriesEntryForInstance(inst);
-      const local = makeProjection({ areaWidth: r.w, areaHeight: r.h, zoom: st.zoom, panX: st.panX, panY: st.panY, rotation: st.rotation, flipH: st.flipH, flipV: st.flipV, imageWidth: width, imageHeight: height });
-      return {
-        mode: "2d",
-        rect,
-        cell: { index, x: r.x, y: r.y, w: r.w, h: r.h },
-        studyUid: c.studyEntry.studyInstanceUID,
-        seriesUid: inst.seriesInstanceUID,
-        sopUid: inst.sopInstanceUID,
-        sopClass: inst.sopClassUID,
-        frameIndex: position.frameIndex || 0,
-        frameCount: typeof getFrameCountForInstance === "function" ? getFrameCountForInstance(inst) : 1, // eslint-disable-line no-undef
-        instanceNumber: inst.InstanceNumber,
-        seriesNumber: home ? home.seriesNumber : c.selectedSeries.seriesNumber,
-        modality: String(inst.modality || md.Modality || "").trim().toUpperCase(),
-        metadata: md,
-        imageWidth: width,
-        imageHeight: height,
-        projection: {
-          scale: local.scale,
-          toScreen: (p) => {
-            const q = local.toScreen(p);
-            return [q[0] + r.x, q[1] + r.y];
-          },
-          toImage: (q) => local.toImage([q[0] - r.x, q[1] - r.y]),
+      const view = { areaWidth: r.w, areaHeight: r.h, zoom: st.zoom, panX: st.panX, panY: st.panY, rotation: st.rotation, flipH: st.flipH, flipV: st.flipV };
+      const ctx = this._imageContext(inst, position.frameIndex || 0, view, rect);
+      if (!ctx) return null;
+      const local = ctx.projection;
+      ctx.cell = { index, x: r.x, y: r.y, w: r.w, h: r.h };
+      ctx.projection = {
+        scale: local.scale,
+        toScreen: (p) => {
+          const q = local.toScreen(p);
+          return [q[0] + r.x, q[1] + r.y];
         },
-        toImage: (p) => p,
-        fromImage: (q) => [q[0], q[1]],
+        toImage: (q) => local.toImage([q[0] - r.x, q[1] - r.y]),
       };
+      return ctx;
     }
 
     // Tile mode: the context of every cell showing an image, in cell order.
@@ -1353,9 +1347,15 @@
       this._paintPanel(ctxs[0] || null, shown);
     }
 
-    // A cell's display list: laid out in the cell's own px (labels kept inside it), then placed at the cell's origin.
+    // A cell's display list: laid out in the cell's own px (labels kept inside it), then placed at the cell's origin. An ROI
+    // with no statistics yet says where they are read ("Statistics in 1×1").
     _cellGroups(ctx, entries, selectedId) {
       const { x, y, w, h } = ctx.cell;
+      entries = entries.map((e) => {
+        const r = e.record;
+        const pending = isRoi(r.type) && !(r.stats && Number.isFinite(r.stats.mean)) && r.statsState !== "unavailable";
+        return pending ? { ...e, record: { ...r, statsState: "tiles" } } : e;
+      });
       const project = (p) => {
         const q = ctx.projection.toScreen(p);
         return [q[0] - x, q[1] - y];
@@ -1661,8 +1661,10 @@
       const ctx = tiles && cell < 0 ? null : this.context({ cell });
       if (!ctx) {
         if (!tiles) return false;
-        // A gap between tiles: the measuring tool still owns the press, it draws nothing.
+        // A gap between tiles: the measuring tool still owns the press, it draws nothing (an open text field is placed,
+        // as a press anywhere else places it).
         event.preventDefault();
+        if (this.textInput) this._commitText();
         return true;
       }
       this.ctx = ctx;

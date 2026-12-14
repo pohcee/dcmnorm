@@ -490,8 +490,7 @@ test("K in tile mode marks the tile under the pointer, else the first tile", asy
   // The star is the first tile's: not marked.
   await expect(page.locator(".viewport-pane.active .hud-key")).not.toHaveClass(/is-key/);
   // Pointer off the pane: the first tile.
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height + 40);
-  await page.evaluate(() => viewportGrid.activeController.$root.find(".viewport-area").trigger("mouseleave"));
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height + 40); // a real mouseleave
   await page.keyboard.press("k");
   await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(2);
   expect((await page.evaluate(() => KeyImages.items()[1])).sop).toBe(await imageSop(page, 0));
@@ -501,18 +500,149 @@ test("K in tile mode marks the tile under the pointer, else the first tile", asy
 test("a tile's measurement projection is the tile's own image transform, rotated, flipped, zoomed and panned", async ({ page }) => {
   await openPhantom(page);
   await page.evaluate(() => viewportGrid.activeController.setTileGrid("2x2"));
+  await expect.poll(() => tiles(page, () => viewportGrid.activeController.tileMode._idleForTest().then(() => true)), { timeout: 30000 }).toBe(true);
   const out = await page.evaluate(() => {
     const c = viewportGrid.activeController;
     Object.assign(c.viewerImageState, { zoom: 1.5, panX: 17, panY: -9, rotation: 90, flipH: true });
     c.applyViewerImageState();
     const t = c.tileMode;
     const ctx = c.measureOverlay.context({ cell: 3 });
-    const m = t._cellMatrix(t.cellRects()[3], { width: ctx.imageWidth, height: ctx.imageHeight }, c.viewerImageState, 1);
+    // The texture the tile is actually drawn with (its own size, not the image's Columns/Rows).
+    const entry = t._held(t._cacheKey(`${ctx.sopUid}:${ctx.frameIndex}`));
+    if (!entry) return null;
+    const m = t._cellMatrix(t.cellRects()[3], entry, c.viewerImageState, 1);
     const quad = (u, v) => [m[0] * u + m[2] * v + m[4], m[1] * u + m[3] * v + m[5]];
     return { a: ctx.projection.toScreen([0, 0]), b: ctx.projection.toScreen([ctx.imageWidth, ctx.imageHeight]), qa: quad(0, 0), qb: quad(1, 1) };
   });
+  expect(out).not.toBe(null);
   for (const k of [0, 1]) {
     expect(out.a[k]).toBeCloseTo(out.qa[k], 2);
     expect(out.b[k]).toBeCloseTo(out.qb[k], 2);
   }
+});
+
+// ---- Task 17 fix round 1 ----
+
+test("the pane menu's Mark key image on a right-clicked tile marks that tile's image", async ({ page }) => {
+  await openPhantom(page);
+  await page.evaluate(() => viewportGrid.activeController.setTileGrid("2x2"));
+  await expect.poll(() => tiles(page, () => viewportGrid.activeController.tileMode._idleForTest().then(() => true)), { timeout: 30000 }).toBe(true);
+  const rects = await cellRects(page);
+  const box = await areaBox(page);
+  await page.mouse.click(box.x + rects[3].x + rects[3].w / 2, box.y + rects[3].y + rects[3].h / 2, { button: "right" });
+  await page.getByRole("menuitem", { name: /Mark key image/ }).click();
+  await expect.poll(() => page.evaluate(() => KeyImages.items().length)).toBe(1);
+  expect((await page.evaluate(() => KeyImages.items()[0])).sop).toBe(await imageSop(page, 3));
+  // On that tile again the item says Unmark (the first tile, the star's, is not marked).
+  await page.mouse.click(box.x + rects[3].x + rects[3].w / 2, box.y + rects[3].y + rects[3].h / 2, { button: "right" });
+  await expect(page.getByRole("menuitem", { name: /Unmark key image/ })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.mouse.click(box.x + rects[0].x + rects[0].w / 2, box.y + rects[0].y + rects[0].h / 2, { button: "right" });
+  await expect(page.getByRole("menuitem", { name: /^Mark key image/ })).toBeVisible();
+});
+
+test("an ROI drawn in a tile says its statistics are in 1x1, and has them there", async ({ page }) => {
+  await openPhantom(page);
+  await page.evaluate(() => viewportGrid.activeController.setTileGrid("2x2"));
+  const rects = await cellRects(page);
+  const box = await areaBox(page);
+  await page.keyboard.press("e");
+  await page.mouse.click(box.x + rects[1].x + rects[1].w / 2 - 30, box.y + rects[1].y + rects[1].h / 2 - 20);
+  await page.mouse.click(box.x + rects[1].x + rects[1].w / 2 + 30, box.y + rects[1].y + rects[1].h / 2 + 20);
+  const pane = page.locator(".viewport-pane.active");
+  await expect(pane.locator(".viewer-measurements .measure-label")).toContainText("Statistics in 1×1");
+  const rec = await lastRecord(page);
+  expect(rec.statsState).toBe(null); // the hint is the label's, never stored
+  await page.keyboard.press("e");
+  await page.mouse.dblclick(box.x + rects[1].x + 5, box.y + rects[1].y + 5);
+  await expect(pane.locator(".hud-subtitle")).toContainText("2/12");
+  await expect(pane.locator(".viewer-measurements .measure-label")).not.toContainText("Statistics in 1×1");
+  await expect(pane.locator(".viewer-measurements .measure-label")).toContainText(/Mean|No pixel statistics/, { timeout: 30000 });
+});
+
+test("a key image marked on a tile stores no zoom or pan and opens fitted in 1x1, even from a tile grid", async ({ page }) => {
+  await openPhantom(page);
+  await page.evaluate(() => viewportGrid.activeController.setTileGrid("2x2"));
+  await page.evaluate(() => { const c = viewportGrid.activeController; Object.assign(c.viewerImageState, { zoom: 2, panX: 30, panY: -12, rotation: 90, invert: true }); c.applyViewerImageState(); });
+  await expect.poll(() => tiles(page, () => viewportGrid.activeController.tileMode._idleForTest().then(() => true)), { timeout: 30000 }).toBe(true);
+  const rects = await cellRects(page);
+  const box = await areaBox(page);
+  await page.mouse.move(box.x + rects[3].x + rects[3].w / 2, box.y + rects[3].y + rects[3].h / 2);
+  await page.keyboard.press("k");
+  await expect.poll(() => page.evaluate(() => KeyImages.items().length)).toBe(1);
+  const ref = await page.evaluate(() => KeyImages.items()[0]);
+  expect(ref.view).toMatchObject({ zoom: 1, pan: [0, 0], rotation: 90, invert: true });
+  // Opened from the panel while the pane shows a grid: tile mode goes off, image 4 shows fitted.
+  await openFindings(page);
+  await page.locator("#key-images-strip .kis-tile").first().click();
+  await expect.poll(() => page.evaluate(() => viewportGrid.activeController.tileMode.active)).toBe(false);
+  await expect(page.locator(".viewport-pane.active .hud-subtitle")).toContainText("4/12");
+  expect(await page.evaluate(() => { const s = viewportGrid.activeController.viewerImageState; return [s.zoom, s.panX, s.panY, s.rotation]; })).toEqual([1, 0, 0, 90]);
+});
+
+test("unmarking a tile with K does not draw a picture of it", async ({ page }) => {
+  await openPhantom(page);
+  await page.evaluate(() => viewportGrid.activeController.setTileGrid("2x2"));
+  await expect.poll(() => tiles(page, () => viewportGrid.activeController.tileMode._idleForTest().then(() => true)), { timeout: 30000 }).toBe(true);
+  await page.evaluate(() => {
+    const t = viewportGrid.activeController.tileMode;
+    const real = t.cellThumbnail.bind(t);
+    window.__thumbs = 0;
+    t.cellThumbnail = (...args) => { window.__thumbs++; return real(...args); };
+  });
+  const rects = await cellRects(page);
+  const box = await areaBox(page);
+  await page.mouse.move(box.x + rects[2].x + rects[2].w / 2, box.y + rects[2].y + rects[2].h / 2);
+  await page.keyboard.press("k");
+  await expect.poll(() => page.evaluate(() => KeyImages.items().length)).toBe(1);
+  await page.keyboard.press("k");
+  await expect.poll(() => page.evaluate(() => KeyImages.items().length)).toBe(0);
+  expect(await page.evaluate(() => window.__thumbs)).toBe(1);
+});
+
+test("a double-click on a tile moves the linked panes to that image", async ({ page }) => {
+  await openPhantomInTwoLinkedPanes(page);
+  await page.evaluate(() => { viewportGrid.setActiveIndex(1); viewportGrid.controllers[1].setTileGrid("2x2"); });
+  const rects = await cellRects(page);
+  const box = await areaBox(page);
+  await page.mouse.dblclick(box.x + rects[3].x + 10, box.y + rects[3].y + 10);
+  await expect(page.locator(".viewport-pane").nth(1).locator(".hud-subtitle")).toContainText("4/12");
+  await expect(page.locator(".viewport-pane").nth(0).locator(".hud-subtitle")).toContainText("4/12");
+});
+
+test("a press on the gap between tiles places an open text annotation", async ({ page }) => {
+  await openPhantom(page);
+  await page.evaluate(() => viewportGrid.activeController.setTileGrid("1x2"));
+  const rects = await cellRects(page);
+  const box = await areaBox(page);
+  await page.keyboard.press("t");
+  await page.mouse.click(box.x + rects[0].x + 40, box.y + rects[0].y + 40);
+  await page.keyboard.type("note");
+  await page.mouse.click(box.x + rects[0].x + rects[0].w + 1, box.y + rects[0].y + rects[0].h / 2); // the 2 px gap
+  await expect(page.locator(".viewer-measure-text-input")).toHaveCount(0);
+  const rec = await lastRecord(page);
+  expect(rec.text).toBe("note");
+  expect(rec.sopUid).toBe(await imageSop(page, 0));
+});
+
+test("a linked scroll by stack fraction moves a tile grid's first image (panes without a shared frame)", async ({ page }) => {
+  await openPhantomInTwoLinkedPanes(page);
+  // No shared frame of reference: link by stack fraction (pane-link-controller.js's fallback).
+  await page.evaluate(() => {
+    window.plgPanesComparable = () => ({ mode: "fraction", matrix: null });
+    const c = viewportGrid.controllers[1];
+    const real = c.applyLinkedScrollFraction.bind(c);
+    window.__fractions = 0;
+    c.applyLinkedScrollFraction = (f) => { window.__fractions++; return real(f); };
+  });
+  await page.evaluate(() => viewportGrid.controllers[1].setTileGrid("2x2"));
+  await page.evaluate(() => viewportGrid.setActiveIndex(0));
+  const second = page.locator(".viewport-pane").nth(1).locator(".hud-subtitle");
+  await page.keyboard.press("ArrowDown");
+  await expect(second).toContainText("Images 2–5 / 12");
+  await page.keyboard.press("End");
+  await expect(second).toContainText("Images 9–12 / 12");
+  await page.keyboard.press("Home");
+  await expect(second).toContainText("Images 1–4 / 12");
+  expect(await page.evaluate(() => window.__fractions)).toBe(3);
 });

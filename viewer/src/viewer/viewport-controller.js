@@ -5965,18 +5965,22 @@ class ViewportController {
     this._renderMeasurements();
   }
 
-  // A double-click on tile `cellIndex`: back to 1x1 at that cell's image or frame. -> whether it did.
+  // A double-click on tile `cellIndex`: back to 1x1 at that cell's image or frame; linked panes follow it as a scroll.
+  // -> whether it did.
   showTileCell(cellIndex) {
     if (!this.tileMode || !this.tileMode.active) return false;
     const position = this.tileMode.cellPosition(cellIndex);
     if (!position) return false;
     this.selectedSeriesImageIndex = position.imageIndex;
     this.selectedFrameIndex = position.frameIndex;
-    return this.setTileGrid("1x1");
+    if (!this.setTileGrid("1x1")) return false;
+    this._notifyLinkInteraction("scroll");
+    return true;
   }
 
   // A reference to tile `cellIndex`'s image or frame, as getActiveReference makes one for the 1x1 view (key images: K
-  // on a tile marks the tile's image). null outside tile mode or for an empty cell.
+  // on a tile marks the tile's image). null outside tile mode or for an empty cell. Its view keeps the window, rotation,
+  // flips and invert but no zoom or pan (those are relative to a tile): it reopens fitted in 1x1.
   getTileCellReference(cellIndex, { layout } = {}) {
     if (!this.tileMode || !this.tileMode.active || !this.studyEntry) return null;
     const position = this.tileMode.cellPosition(cellIndex);
@@ -5986,8 +5990,17 @@ class ViewportController {
     return DVViewState.buildReference({
       studyUid: this.studyEntry.studyInstanceUID, seriesUid: inst.seriesInstanceUID, sopUid: inst.sopInstanceUID, sopClass: inst.sopClassUID,
       frameIndex: position.frameIndex, frameCount: getFrameCountForInstance(inst),
-      seriesNumber: home ? home.seriesNumber : this.selectedSeries.seriesNumber, instanceNumber: inst.InstanceNumber, view: this.getViewState({ layout }),
+      seriesNumber: home ? home.seriesNumber : this.selectedSeries.seriesNumber, instanceNumber: inst.InstanceNumber, view: this._tileCellView(layout),
     });
+  }
+
+  _tileCellView(layout) {
+    const view = this.getViewState({ layout });
+    if (view) {
+      view.zoom = 1;
+      view.pan = [0, 0];
+    }
+    return view;
   }
 
   // Same reconciliation the old public clearActivePresentationState() did, minus the final

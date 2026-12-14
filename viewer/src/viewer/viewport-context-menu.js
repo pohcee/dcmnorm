@@ -688,7 +688,8 @@
     return { offered: on || !!call(controller, "tileGridAvailable"), grid: on ? tiles.grid : "1x1" };
   }
 
-  function readState({ grid, controller, ownerDoc }) {
+  // tileCell: in tile mode, the tile the menu was opened on (-1: none, the first tile).
+  function readState({ grid, controller, ownerDoc, tileCell = -1 }) {
     const doc = ownerDoc || root.document;
     const controls = {};
     Object.keys(CONTROLS).forEach((id) => { controls[id] = readControl(doc, CONTROLS[id]); });
@@ -696,9 +697,14 @@
     const mode = typeof controller.viewerToolMode === "string" && controller.viewerToolMode.startsWith("measure-") ? controller.viewerToolMode.slice(8) : null;
     let keyImage = null;
     if (typeof root.KeyImages !== "undefined" && root.KeyImages.isActive()) {
-      // The pane's HUD star (key-images.js refreshStars) already says whether this image can be marked and is.
-      const star = controller.$root && controller.$root.find(".hud-key")[0];
-      keyImage = { shown: !!star && star.style.display !== "none", marked: !!star && star.classList.contains("is-key") };
+      if (tileCell >= 0 && typeof root.KeyImages.markState === "function") {
+        // A tile right-clicked: that tile's image (the HUD star is the first tile's).
+        keyImage = root.KeyImages.markState(controller, { cell: tileCell });
+      } else {
+        // The pane's HUD star (key-images.js refreshStars) already says whether this image can be marked and is.
+        const star = controller.$root && controller.$root.find(".hud-key")[0];
+        keyImage = { shown: !!star && star.style.display !== "none", marked: !!star && star.classList.contains("is-key") };
+      }
     }
     const surface = grid.surfaces && grid.surfaces.get(controller.surfaceId);
     const registration = grid.paneLink && grid.paneLink.registration ? grid.paneLink.registration.menuState(controller) : null;
@@ -735,7 +741,7 @@
     };
   }
 
-  function perform(action, { grid, controller }) {
+  function perform(action, { grid, controller, tileCell = -1 }) {
     // The menu closed first; if the panes changed meanwhile, the right-clicked pane is no longer the one to act on.
     if (!controller || controller.destroyed || grid.activeController !== controller) return;
     if (action.click) {
@@ -759,7 +765,7 @@
     } else if (action.run === "resetView") {
       controller.resetView();
     } else if (action.run === "keyImage") {
-      if (typeof root.KeyImages !== "undefined") root.KeyImages.toggleActive();
+      if (typeof root.KeyImages !== "undefined") root.KeyImages.toggleActive({ cell: tileCell });
     } else if (action.run === "maximize") {
       grid.toggleMaximize(controller);
     } else if (action.fusion) {
@@ -1030,12 +1036,15 @@
     const win = controller.win || doc.defaultView || root;
     // The thumbnails' key-image menu (key-images.js) is the other custom menu: only one shows.
     if (root.$) root.$(".kis-menu").remove();
-    const state = readState({ grid, controller, ownerDoc: root.document });
+    // The pane menu on a tile (a right-click in tile mode) acts on that tile: its key image item marks the tile's image.
+    const tiles = controller.tileMode;
+    const tileCell = !only && tiles && tiles.active && typeof tiles.cellAtClient === "function" ? tiles.cellAtClient(clientX, clientY) : -1;
+    const state = readState({ grid, controller, ownerDoc: root.document, tileCell });
     const items = only ? (ONLY[only] ? ONLY[only](state) : []) : buildItems(state);
     if (!items.length) return false;
 
     const menu = renderMenu(doc, items);
-    current = { doc, win, menu, subs: [], ctx: { grid, controller }, cleanup: [], opener };
+    current = { doc, win, menu, subs: [], ctx: { grid, controller, tileCell }, cleanup: [], opener };
     wireMenu(menu);
     doc.body.appendChild(menu);
     const size = menu.getBoundingClientRect();

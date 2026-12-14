@@ -21,6 +21,7 @@
  *   KeyImages.init({config, studyUid, grid, studyStore}) -> boolean (false: no permission, nothing shown)
  *   KeyImages.toggleActive({ cell }?) -> boolean the K hotkey: (un)marks the active pane's image/frame (tile mode: tile
  *                                              `cell`, the one under the pointer, else the first tile)
+ *   KeyImages.markState(controller, { cell }?) -> { shown, marked } | null   what toggleActive would (un)mark there
  *   KeyImages.list(studyUid?) -> ref[]           the marked ones as SBR-1 references
  *   KeyImages.items / setItems(list) / addItems(list) / setStored({"sop:frame": kosSop})   for a save sink
  *   KeyImages.title / setTitle({value, scheme, meaning} | null)   for a save sink (null until it has answered: no dropdown)
@@ -343,7 +344,8 @@
     for (const r of removed) notify("remove", r);
   }
 
-  function toggleRef(ref, { thumbFrom, thumbUrl } = {}) {
+  // thumbOf: a function giving the picture's URL, called only when the ref is added.
+  function toggleRef(ref, { thumbFrom, thumbUrl, thumbOf } = {}) {
     if (heldRefuses()) return false;
     let added;
     try {
@@ -354,7 +356,8 @@
     }
     const key = refKey(ref);
     if (added) {
-      if (thumbUrl) ctx.thumbs.set(key, thumbUrl);
+      const url = thumbUrl || (thumbOf ? thumbOf() : null);
+      if (url) ctx.thumbs.set(key, url);
       else if (thumbFrom) thumbFromPane(thumbFrom, key);
       status(`Key image added (${ctx.store.count()})`);
     } else {
@@ -376,8 +379,16 @@
       status(c && c.mprController && c.mprController.active ? "Key images mark an image, not an MPR plane" : "No image of this study to mark in this pane");
       return false;
     }
-    if (tileModeOn(c)) return toggleRef(ref, { thumbUrl: c.tileMode.cellThumbnail(cell >= 0 ? cell : 0) || undefined });
+    if (tileModeOn(c)) return toggleRef(ref, { thumbOf: () => c.tileMode.cellThumbnail(cell >= 0 ? cell : 0) });
     return toggleRef(ref, { thumbFrom: c });
+  }
+
+  // { shown, marked } for what K (or the pane menu's key image item) would mark in pane `c`: tile `cell` in tile mode,
+  // else the pane's image. null when key images are off.
+  function markState(c, { cell = 0 } = {}) {
+    if (!ctx) return null;
+    const ref = paneRef(c, cell);
+    return { shown: !!ref, marked: !!ref && ctx.store.has(ref) };
   }
 
   function toggleActive(options) {
@@ -550,6 +561,8 @@
         const index = (entry.seriesList || []).findIndex((s) => (s.instances || []).some((i) => i.sopInstanceUID === ref.sop) || (typeof slideOwnsSop === "function" && slideOwnsSop(s, ref.sop))); // eslint-disable-line no-undef
         await ctx.grid.activateSeriesInPane(ctx.grid.activeIndex, ctx.studyUid, Math.max(0, index));
       }
+      // A key image always opens in 1x1 (a tile grid's zoom and pan are not the image's view).
+      if (c.tileMode && c.tileMode.active) c.setTileGrid("1x1");
       const shown = await c.applyViewState(ref);
       // Restored without its own picture (a reload, another workstation): take it now from the pane.
       if (shown && ctx && !ctx.thumbs.has(key)) thumbFromPane(c, key);
@@ -671,6 +684,7 @@
   return Object.assign(api, {
     init,
     toggleActive,
+    markState,
     list,
     items: () => (ctx ? ctx.store.items() : []),
     setItems(list) {
