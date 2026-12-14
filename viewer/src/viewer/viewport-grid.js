@@ -85,13 +85,18 @@ class ViewportGrid {
 
   // Tools by viewport kind: the active pane's paintToolbar hides what its kind can't use (ViewportController
   // _applyToolbarKind), but the content-driven paint also runs on its own later (a frame drawn, cine, the save menu
-  // learning what it can save) and may show such a control again. Any inline style change on the toolbar row or the
-  // tool settings re-applies the active pane's kind; it settles at once (a second pass changes nothing).
+  // learning what it can save) and may show such a control again. An inline style change on one of the controls the
+  // table covers (ViewportKinds.isKindControl; a pane repaints its toolbar on every image, mostly other elements, which
+  // are skipped) re-applies the active pane's kind. It settles at once: applyToolbarKind writes only a control whose
+  // visibility must flip, so with nothing to change ToolbarOverflow and ToolbarMirror see no mutation.
+  // Task 16: a paint that shows a control its kind hides (tile mode: cine, histogram) on every image costs a show,
+  // this hide and a ToolbarOverflow relayout per image; have such a paint ask ViewportKinds.controlAllowed instead.
   _watchToolbarKind() {
     if (typeof MutationObserver === "undefined" || typeof document === "undefined") return;
     const roots = ["patient-info-bar", "viewer-tool-settings"].map((id) => document.getElementById(id)).filter(Boolean);
     if (!roots.length) return;
-    this._kindObserver = new MutationObserver(() => {
+    this._kindObserver = new MutationObserver((records) => {
+      if (typeof ViewportKinds === "undefined" || !records.some((record) => ViewportKinds.isKindControl(record.target))) return;
       const controller = this.activeController;
       if (controller && !this._destroyed && typeof controller._applyToolbarKind === "function") controller._applyToolbarKind();
     });
@@ -543,9 +548,7 @@ class ViewportGrid {
       // does nothing there, before any tool, measuring, key image or navigation dispatch below.
       if (typeof ViewportKinds !== "undefined") {
         const active = this.activeController;
-        const kind = ViewportKinds.viewportKindOf(active);
-        const monochrome = !(kind === "slide" && active && active.slideViewport && !active.slideViewport.monochrome);
-        if (!ViewportKinds.shortcutAllowed(kind, event.key, { monochrome })) return;
+        if (!ViewportKinds.shortcutAllowed(ViewportKinds.viewportKindOf(active), event.key, ViewportKinds.kindOptionsOf(active))) return;
       }
       // Adjusting or previewing a registration: Enter/Esc and the arrow keys are its own first.
       if (this.paneLink.registration && this.paneLink.registration.handleKey(event)) {

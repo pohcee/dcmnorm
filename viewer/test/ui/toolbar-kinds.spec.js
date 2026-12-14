@@ -10,6 +10,7 @@ const { openKind, openFolder, openSecondaryScreen } = require("./write-helpers")
 // buttons, "measure:<tool>" and "key-image", which are not toolbar elements. A control the page shows only when the open data
 // allows it (ViewportKinds.DATA_DEPENDENT[kind]: MPR needs a volume, cine a multi-frame image, ...) may be absent from the fixture's
 // shown set; every other control of the kind must be shown, and nothing outside the kind may be.
+
 // The controls of the toolbar row shown (no inline display: none up to the row) in the owner page.
 const shownControls = (page) => page.evaluate(() => ViewportKinds.TOOLBAR_CONTROLS.filter((id) => {
   for (let el = document.getElementById(id); el && el.id !== "patient-info-bar"; el = el.parentElement) if (el.style.display === "none") return false;
@@ -20,10 +21,7 @@ for (const kind of ["stack", "mpr", "3d", "document", "slide"]) {
   test(`toolbar for a ${kind} viewport shows exactly its kind's tools`, async ({ page }) => {
     test.setTimeout(120000);
     await openKind(page, kind); // ui/write-helpers.js: opens the fixture and switches mode
-    const shown = await page.evaluate(() => ViewportKinds.TOOLBAR_CONTROLS.filter((id) => {
-      for (let el = document.getElementById(id); el && el.id !== "patient-info-bar"; el = el.parentElement) if (el.style.display === "none") return false;
-      return !!document.getElementById(id);
-    }));
+    const shown = await shownControls(page);
     const { allowed, dataDependent } = await page.evaluate((k) => ({
       // The synthetic slide is RGB: no W/L group on it (ViewportKinds.controlAllowed).
       allowed: [...ViewportKinds.TOOLS_BY_KIND[k]].filter((id) => ViewportKinds.TOOLBAR_CONTROLS.includes(id) && ViewportKinds.controlAllowed(k, id, { monochrome: k !== "slide" })),
@@ -44,13 +42,7 @@ test("two panes: each pane has its own kind, the document in pane 0 and the CT s
 
 test("viewportKindOf names each kind the page opens", async ({ page }) => {
   test.setTimeout(120000);
-  // The controls of the toolbar row shown (no inline display: none up to the row) in the owner page.
-const shownControls = (page) => page.evaluate(() => ViewportKinds.TOOLBAR_CONTROLS.filter((id) => {
-  for (let el = document.getElementById(id); el && el.id !== "patient-info-bar"; el = el.parentElement) if (el.style.display === "none") return false;
-  return !!document.getElementById(id);
-}));
-
-for (const kind of ["stack", "mpr", "3d", "document", "slide"]) {
+  for (const kind of ["stack", "mpr", "3d", "document", "slide"]) {
     await openKind(page, kind);
     expect(await page.evaluate(() => ViewportKinds.viewportKindOf(viewportGrid.controllers[0])), kind).toBe(kind);
   }
@@ -114,11 +106,20 @@ test("a hidden tool's shortcut does nothing on a slide", async ({ page }) => {
   const before = await page.evaluate(() => viewportGrid.activeController.viewerToolMode);
   expect(before).toBe("pan"); // a slide opens in Pan (ViewportKinds.toolFallback)
   await page.locator(".viewport-pane.active .viewport-area").click();
+  // W/L presets and auto window go through selectWindowLevelPreset: count its calls.
+  await page.evaluate(() => {
+    const c = viewportGrid.activeController;
+    window.__presetCalls = 0;
+    const original = c.selectWindowLevelPreset.bind(c);
+    c.selectWindowLevelPreset = (...args) => { window.__presetCalls += 1; return original(...args); };
+  });
   await page.keyboard.press("s"); // scroll is not a slide tool
   await page.keyboard.press("w"); // no W/L on an RGB slide
   await page.keyboard.press("o"); // Cobb is not a slide tool
-  await page.keyboard.press("5"); // a W/L preset
+  await page.keyboard.press("5"); // a W/L preset: no W/L on an RGB slide
+  await page.keyboard.press("a"); // auto window: the same
   expect(await page.evaluate(() => viewportGrid.activeController.viewerToolMode)).toBe(before);
+  expect(await page.evaluate(() => window.__presetCalls)).toBe(0);
   await page.keyboard.press("l"); // a slide is never in a link group
   expect(await page.evaluate(() => viewportGrid.paneLink.groupOf(viewportGrid.activeController))).toBe(null);
   await page.keyboard.press("z"); // a slide tool still works
@@ -131,16 +132,46 @@ test("a secondary window's toolbar mirror follows the active viewport's kind", a
   test.setTimeout(120000);
   await openKind(page, "slide", { panes: 2 });
   const popup = await openSecondaryScreen(page, context); // ui/write-helpers.js
-  await expect(popup.locator("#btn-mpr-select")).toBeHidden();
-  await expect(popup.locator("#btn-tool-scroll")).toBeHidden();
-  await expect(popup.locator("#btn-tool-pan")).toBeVisible();
-  await page.evaluate(() => viewportGrid.setActiveIndex(1)); // a CT stack pane
-  await expect(popup.locator("#btn-tool-scroll")).toBeVisible();
-  await expect(popup.locator("#btn-tool-window-group")).toBeVisible();
-  await page.evaluate(() => viewportGrid.setActiveIndex(0));
-  await expect(popup.locator("#btn-tool-scroll")).toBeHidden();
-  await page.evaluate(() => window.__dvTestMirror.destroy());
-  await popup.close();
+  try {
+    await expect(popup.locator("#btn-mpr-select")).toBeHidden();
+    await expect(popup.locator("#btn-tool-scroll")).toBeHidden();
+    await expect(popup.locator("#btn-tool-pan")).toBeVisible();
+    await page.evaluate(() => viewportGrid.setActiveIndex(1)); // a CT stack pane
+    await expect(popup.locator("#btn-tool-scroll")).toBeVisible();
+    await expect(popup.locator("#btn-tool-window-group")).toBeVisible();
+    await page.evaluate(() => viewportGrid.setActiveIndex(0));
+    await expect(popup.locator("#btn-tool-scroll")).toBeHidden();
+  } finally {
+    await page.evaluate(() => window.__dvTestMirror && window.__dvTestMirror.destroy());
+    await popup.close();
+  }
+});
+
+// A slide opened into a pane that is not active pans on its first drag: the press reaches the slide viewport before it
+// makes the pane active, so the pane's tool must already be a slide tool.
+test("a slide opened in a pane that is not active pans on the first drag", async ({ page }) => {
+  test.setTimeout(120000);
+  await openKind(page, "slide", { panes: 2 }); // pane 0 the slide (active), pane 1 a CT in Scroll
+  expect(await page.evaluate(() => viewportGrid.controllers[1].viewerToolMode)).toBe("scroll");
+  await page.evaluate(() => {
+    const c = viewportGrid.controllers[0];
+    const index = c.studyEntry.seriesList.indexOf(c.selectedSeries);
+    return viewportGrid.activateSeriesInPane(1, c.studyEntry.studyInstanceUID, index);
+  });
+  await expect.poll(() => page.evaluate(() => { const s = viewportGrid.controllers[1].slideViewport; return !!(s && s.active); }), { timeout: 30000 }).toBe(true);
+  expect(await page.evaluate(() => viewportGrid.activeIndex)).toBe(0);
+  expect(await page.evaluate(() => viewportGrid.controllers[1].viewerToolMode)).toBe("pan");
+  const pane = page.locator(".viewport-pane").nth(1);
+  expect(await pane.locator(".viewport-area").getAttribute("data-tool-cursor")).not.toBe("scroll");
+  const before = await page.evaluate(() => viewportGrid.controllers[1].slideViewport.camera);
+  const box = await pane.locator(".viewport-area").boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 100, box.y + box.height / 2, { steps: 5 });
+  await page.mouse.up();
+  const after = await page.evaluate(() => viewportGrid.controllers[1].slideViewport.camera);
+  expect(after.scale).toBe(before.scale);
+  expect(after.centerX).toBeCloseTo(before.centerX - 100 / before.scale, 3);
 });
 
 test("maximize keeps the active slide viewport's toolbar", async ({ page }) => {
@@ -161,6 +192,8 @@ test("fit and 1:1 zoom a slide through its viewport", async ({ page }) => {
   const fit = await scale();
   await page.evaluate(() => viewportGrid.activeController.setZoomToNativeMultiple(1));
   expect(await scale()).toBeCloseTo(await page.evaluate(() => 1 / window.devicePixelRatio), 6);
+  await page.evaluate(() => viewportGrid.activeController.setZoomToNativeMultiple(2));
+  expect(await scale()).toBeCloseTo(await page.evaluate(() => 2 / window.devicePixelRatio), 6);
   await page.evaluate(() => viewportGrid.activeController.fitToPane());
   expect(await scale()).toBeCloseTo(fit, 6);
 });

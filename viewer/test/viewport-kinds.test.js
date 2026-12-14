@@ -155,3 +155,16 @@ test("a control hidden by the kind and shown again by the page is hidden again; 
   assert.equal(els.get("btn-tool-scroll").style.display, "block", "the display it had when hidden");
   assert.equal([...els.values()].filter((e) => e.hasAttribute("data-kind-hidden")).length, 0);
 });
+test("kindOptionsOf: monochrome is false only for a pane showing a colour slide", () => {
+  assert.deepEqual(K.kindOptionsOf(null), { monochrome: true });
+  assert.deepEqual(K.kindOptionsOf({ slideViewport: { active: true, monochrome: false } }), { monochrome: false });
+  assert.deepEqual(K.kindOptionsOf({ slideViewport: { active: true, monochrome: true } }), { monochrome: true });
+  assert.deepEqual(K.kindOptionsOf({ slideViewport: { active: false, monochrome: false } }), { monochrome: true });
+});
+test("isKindControl: a toolbar control or a measure button, nothing else", () => {
+  const el = (attrs) => ({ getAttribute: (k) => (k in attrs ? attrs[k] : null) });
+  assert.equal(K.isKindControl(el({ id: "btn-tool-scroll" })), true);
+  assert.equal(K.isKindControl(el({ "data-measure-tool": "cobb" })), true);
+  assert.equal(K.isKindControl(el({ id: "viewer-zoom-range" })), false);
+  assert.equal(K.isKindControl(null), false);
+});

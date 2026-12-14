@@ -159,6 +159,8 @@
     get focalPlane() { return this._focalPlane; }
     get opticalPath() { return this._opticalPath; }
     get monochrome() { return !!(this._slide && this._slide.base && this._slide.base.monochrome); }
+    /** The camera scale of 1:1 (one base-level pixel per device pixel), what zoomTo("1:1") sets. */
+    get nativeScale() { return 1 / this._dpr(); }
     get levelIndex() {
       return this._slide ? model().chooseLevel(this._slide, this._camera.scale, this._pinned) : null;
     }
@@ -316,7 +318,7 @@
         const fit = model().fitCamera(this._slide, size.width, size.height);
         this._setCamera({ ...this._camera, centerX: fit.centerX, centerY: fit.centerY, scale: fit.scale });
       } else {
-        const scale = target === "1:1" ? 1 / this._dpr() : Number(target);
+        const scale = target === "1:1" ? this.nativeScale : Number(target);
         if (!(scale > 0)) return;
         this._setCamera({ ...this._camera, scale });
       }

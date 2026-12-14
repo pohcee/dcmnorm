@@ -24,6 +24,8 @@
  *                              kind can't use and shows again only what it hid; the measure submenu's
  *                              [data-measure-tool=x] buttons follow "measure:x". ViewportController's toolbar paint calls
  *                              it, so ToolbarMirror (secondary screens) and the context menu (isHiddenInline) follow
+ *   kindOptionsOf(controller)  { monochrome }: false only for a pane showing a colour slide
+ *   isKindControl(el)          whether el is a control applyToolbarKind reads (a TOOLBAR_CONTROLS id or a measure button)
  *   clearToolbarKind(doc)      shows again everything applyToolbarKind hid (before a full repaint of the toolbar)
  *   toolFallback(kind, mode, {monochrome})  the tool mode to switch to when `mode`'s control is hidden in the kind
  *
@@ -194,6 +196,20 @@
     });
   }
 
+  // The options of controlAllowed / applyToolbarKind / toolFallback / shortcutAllowed for a ViewportController:
+  // monochrome is false only for a pane showing a colour slide.
+  function kindOptionsOf(controller) {
+    const slide = controller && controller.slideViewport;
+    return { monochrome: !(slide && slide.active && !slide.monochrome) };
+  }
+
+  // Whether a style change on `el` can change what applyToolbarKind decides: only a control's own inline display is read.
+  const CONTROL_IDS = new Set(TOOLBAR_CONTROLS);
+  function isKindControl(el) {
+    if (!el || !el.getAttribute) return false;
+    return CONTROL_IDS.has(el.getAttribute("id")) || el.getAttribute("data-measure-tool") !== null;
+  }
+
   // Shows again every control applyToolbarKind hid, so the page's own paint starts from its own state.
   function clearToolbarKind(doc) {
     applyToolbarKind(doc, null);
@@ -221,6 +237,6 @@
 
   return Object.freeze({
     KINDS, TOOLBAR_CONTROLS, TOOLS_BY_KIND, DATA_DEPENDENT, NEVER_USABLE, SHORTCUT_CONTROL,
-    viewportKindOf, controlAllowed, shortcutAllowed, applyToolbarKind, clearToolbarKind, toolFallback,
+    viewportKindOf, kindOptionsOf, isKindControl, controlAllowed, shortcutAllowed, applyToolbarKind, clearToolbarKind, toolFallback,
   });
 });

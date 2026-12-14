@@ -728,9 +728,15 @@ class ViewportController {
   _applyToolbarKind() {
     if (!this.isActivePane || typeof ViewportKinds === "undefined") return;
     const kind = ViewportKinds.viewportKindOf(this);
-    const options = { monochrome: !(kind === "slide" && this.slideViewport && !this.slideViewport.monochrome) };
-    ViewportKinds.applyToolbarKind(document, kind, options);
-    const mode = ViewportKinds.toolFallback(kind, this.viewerToolMode, options);
+    ViewportKinds.applyToolbarKind(document, kind, ViewportKinds.kindOptionsOf(this));
+    this._applyToolFallback();
+  }
+
+  // A tool mode this pane's kind can't use becomes that kind's fallback (ViewportKinds.toolFallback). Active or not: a
+  // pane's tool decides what its first drag does, before a press makes it active.
+  _applyToolFallback() {
+    if (typeof ViewportKinds === "undefined") return;
+    const mode = ViewportKinds.toolFallback(ViewportKinds.viewportKindOf(this), this.viewerToolMode, ViewportKinds.kindOptionsOf(this));
     if (mode !== this.viewerToolMode) this.setViewerToolMode(mode);
   }
 
@@ -1353,6 +1359,7 @@ class ViewportController {
   // default (Rotate) while MPR is active, since Scroll (series navigation) doesn't apply to a
   // reformatted plane. Mirrored by viewport-grid.js's own defaultToolMode for toolbar clicks.
   getDefaultToolMode() {
+    if (this.slideViewport && this.slideViewport.active) return "pan";
     return this.mprController.active ? "mpr-rotate" : "scroll";
   }
 
@@ -1866,8 +1873,7 @@ class ViewportController {
   setZoomToNativeMultiple(multiple) {
     // A slide: 1:1 is one base pixel per device pixel (SlideViewport.zoomTo), the other multiples scale from it.
     if (this.slideViewport && this.slideViewport.active) {
-      this.slideViewport.zoomTo("1:1");
-      if (multiple !== 1 && multiple > 0) this.slideViewport.zoomTo(this.slideViewport.camera.scale * multiple);
+      if (multiple > 0) this.slideViewport.zoomTo(multiple === 1 ? "1:1" : this.slideViewport.nativeScale * multiple);
       return;
     }
     const zoom = this.zoomForNativeMultiple(multiple);
@@ -5732,8 +5738,9 @@ class ViewportController {
       studyUid: this.studyEntry && this.studyEntry.studyInstanceUID, seriesUid: series.seriesInstanceUID,
     });
     this._setHud(getSeriesDisplayLabel(series), `Slide · ${this.slideViewport.slide.levels.length} levels`);
-    // A tool a slide can't use (scroll, crosshair, W/L on a colour slide, ...) becomes Pan: paintToolbar's
-    // _applyToolbarKind (ViewportKinds.toolFallback).
+    // A tool a slide can't use (scroll, crosshair, W/L on a colour slide, ...) becomes Pan (ViewportKinds.toolFallback),
+    // also in a pane that is not active: its first drag pans.
+    this._applyToolFallback();
     this.paintToolbar();
   }
 
