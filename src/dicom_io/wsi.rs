@@ -36,7 +36,8 @@
 //! (both go through the same helpers). A level candidate that can't be described - a header
 //! that isn't a tiled whole slide level, or a TILED_SPARSE level whose frames can't be placed
 //! (too few PerFrameFunctionalGroupsSequence items, a frame with no position or one before the
-//! origin, a frame with no path identifier on a slide with several paths) - is reported in
+//! origin, a frame with no path identifier on a slide with several paths, or several paths none
+//! of which has an identifier) - is reported in
 //! `skipped` with the reason, instead of failing the call; this happens before same-size
 //! duplicates are dropped, so a broken instance never displaces a good one. Only a
 //! SeriesInstanceUID mismatch among the level candidates fails the whole call.
@@ -236,9 +237,10 @@ pub struct WsiLevelLayout {
 
 impl WsiLevelLayout {
     /// The frame holding grid cell (`column`, `row`) of the given focal plane and optical path,
-    /// or `None` when the level has no such tile. For a sparse level this is the first frame
-    /// (in frame order) placed exactly at the cell's top-left corner: an off-grid frame is
-    /// never returned (it is listed in [`WsiTileLayout::Sparse`] at its own position).
+    /// or `None` when the level has no such tile. For a sparse level this is the last frame
+    /// (in frame order) placed exactly at the cell's top-left corner, the one `render_wsi` draws
+    /// on top (and the viewer shows): an off-grid frame is never returned (it is listed in
+    /// [`WsiTileLayout::Sparse`] at its own position). A sparse lookup scans the level's frames.
     pub fn frame_at(
         &self,
         column: u32,
@@ -279,6 +281,7 @@ impl WsiLevelLayout {
                 let row_px = u64::from(row) * u64::from(level.tile_rows);
                 frames
                     .iter()
+                    .rev()
                     .find(|tile| {
                         u64::from(tile.column_px) == column_px
                             && u64::from(tile.row_px) == row_px
@@ -1023,6 +1026,15 @@ fn sparse_tiles(
     let planes = sorted_focal_planes(object);
     let path_ids = optical_path_identifiers(object);
     let several_paths = level.optical_paths > 1 || path_ids.len() > 1;
+    // With no identifier at all no frame can be given a path (render_wsi refuses every path):
+    // the level fails, so it is skipped, rather than described with no tile.
+    if several_paths && path_ids.iter().all(|id| id.is_empty()) {
+        return Err(wsi_error(format!(
+            "TILED_SPARSE level has {} optical paths but no OpticalPathSequence item has an OpticalPathIdentifier, \
+             so its frames can't be assigned to a path",
+            level.optical_paths.max(path_ids.len())
+        )));
+    }
     let mut tiles = Vec::with_capacity(level.number_of_frames);
     for (frame_index, item) in per_frame.iter().take(level.number_of_frames).enumerate() {
         let (column, row, z) = sparse_position(item).ok_or_else(|| {

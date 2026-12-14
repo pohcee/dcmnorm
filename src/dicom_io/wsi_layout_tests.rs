@@ -540,3 +540,71 @@ fn slide_frame_colour_agrees_across_routes() {
         assert!(lone == rendered, "frame {frame}: lone-frame route");
     }
 }
+
+/// sparse_native with frame `to`'s position replaced by frame `from`'s: two frames at one cell.
+fn sparse_with_frame_moved(from: usize, to: usize) -> DefaultDicomObject {
+    let mut sparse = open("sparse_native.dcm");
+    let mut per_frame: Vec<InMemDicomObject> = sparse
+        .get(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)
+        .unwrap()
+        .value()
+        .items()
+        .unwrap()
+        .to_vec();
+    let position = per_frame[from]
+        .get(tags::PLANE_POSITION_SLIDE_SEQUENCE)
+        .unwrap()
+        .clone();
+    per_frame[to].put(position);
+    sparse.put(DataElement::new(
+        tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE,
+        VR::SQ,
+        dcmnorm_core::value::DataSetSequence::from(per_frame),
+    ));
+    sparse
+}
+
+#[test]
+fn a_sparse_cell_covered_twice_is_the_later_frame_as_render_wsi_and_the_viewer_draw_it() {
+    // Frame 0 sits at column 385, row 129 (1-based): cell (3, 1) of the 128 px grid. Frame 5 is moved onto it.
+    let sparse = sparse_with_frame_moved(0, 5);
+    let level = &describe_wsi_layout(&[&sparse]).unwrap().levels[0];
+    let WsiTileLayout::Sparse { frames } = &level.tiles else {
+        panic!("expected sparse, got {:?}", level.tiles)
+    };
+    let at_cell: Vec<u32> = frames
+        .iter()
+        .filter(|t| (t.column_px, t.row_px) == (384, 128))
+        .map(|t| t.frame)
+        .collect();
+    assert_eq!(at_cell, vec![0, 5]);
+    assert_eq!(level.frame_at(3, 1, 0, 0), Some(5));
+}
+
+#[test]
+fn a_multi_path_sparse_level_whose_paths_have_no_identifier_is_skipped_not_empty() {
+    // Two optical paths, neither with an OpticalPathIdentifier: no frame can be assigned to a path, as render_wsi
+    // refuses it. The level is skipped, never described as a level with no tile (an all-white slide).
+    let mut sparse = open("sparse_native.dcm");
+    sparse.put(DataElement::new(
+        tags::NUMBER_OF_OPTICAL_PATHS,
+        VR::UL,
+        PrimitiveValue::from(2_u32),
+    ));
+    sparse.put(DataElement::new(
+        tags::OPTICAL_PATH_SEQUENCE,
+        VR::SQ,
+        dcmnorm_core::value::DataSetSequence::from(vec![
+            InMemDicomObject::new_empty(),
+            InMemDicomObject::new_empty(),
+        ]),
+    ));
+    let layout = describe_wsi_layout(&[&sparse]).unwrap();
+    assert!(layout.levels.is_empty(), "{:?}", layout.levels);
+    assert_eq!(layout.skipped.len(), 1);
+    assert!(
+        layout.skipped[0].reason.contains("OpticalPathIdentifier"),
+        "{}",
+        layout.skipped[0].reason
+    );
+}
