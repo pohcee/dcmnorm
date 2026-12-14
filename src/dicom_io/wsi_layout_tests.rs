@@ -643,7 +643,10 @@ fn a_nonfinite_objective_lens_power_is_left_out() {
 #[test]
 fn icc_lookup_of_a_tiled_full_header_with_an_empty_matrix_is_none() {
     // TotalPixelMatrixColumns/Rows = 0 gives a zero-tile grid; the lookup must not divide by it.
-    for tag in [tags::TOTAL_PIXEL_MATRIX_COLUMNS, tags::TOTAL_PIXEL_MATRIX_ROWS] {
+    for tag in [
+        tags::TOTAL_PIXEL_MATRIX_COLUMNS,
+        tags::TOTAL_PIXEL_MATRIX_ROWS,
+    ] {
         let mut slide = open("full_mono_2planes.dcm");
         slide.put(DataElement::new(tag, VR::UL, PrimitiveValue::from(0_u32)));
         assert_eq!(super::wsi::wsi_frame_icc_profile(&slide, 0), None);

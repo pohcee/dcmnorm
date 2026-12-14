@@ -386,7 +386,9 @@ pub fn describe_wsi_layout(objects: &[&DefaultDicomObject]) -> Result<WsiSlideLa
         let mut kept: Vec<WsiLevelLayout> = Vec::with_capacity(levels.len());
         for layout in levels {
             let ids = path_ids(layout.level.input_index);
-            if kept.is_empty() || (ids.len() <= base_ids.len() && ids.iter().zip(&base_ids).all(|(a, b)| a == b)) {
+            if kept.is_empty()
+                || (ids.len() <= base_ids.len() && ids.iter().zip(&base_ids).all(|(a, b)| a == b))
+            {
                 kept.push(layout);
             } else {
                 skipped.push(WsiSkippedInstance {
