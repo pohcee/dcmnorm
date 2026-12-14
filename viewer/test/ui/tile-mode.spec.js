@@ -646,3 +646,107 @@ test("a linked scroll by stack fraction moves a tile grid's first image (panes w
   await expect(second).toContainText("Images 1–4 / 12");
   expect(await page.evaluate(() => window.__fractions)).toBe(3);
 });
+
+test("the measure panel's Delete all names the visible tiles in tile mode and the image in 1x1", async ({ page }) => {
+  await openPhantom(page);
+  await page.keyboard.press("m");
+  await expect(page.locator("#measure-delete-all")).toHaveText("Delete all on this image");
+  await expect(page.locator("#measure-list-label")).toHaveText("On this image");
+  await page.evaluate(() => viewportGrid.activeController.setTileGrid("2x2"));
+  await expect(page.locator("#measure-delete-all")).toHaveText("Delete all in visible tiles");
+  await expect(page.locator("#measure-list-label")).toHaveText("In visible tiles");
+  await page.evaluate(() => viewportGrid.activeController.setTileGrid("1x1"));
+  await expect(page.locator("#measure-delete-all")).toHaveText("Delete all on this image");
+  await expect(page.locator("#measure-list-label")).toHaveText("On this image");
+});
+
+test("an open text annotation closes, unplaced, when its tile scrolls out of the grid, and moves with a tile that stays", async ({ page }) => {
+  await openPhantom(page);
+  await page.evaluate(() => viewportGrid.activeController.setTileGrid("2x2"));
+  const rects = await cellRects(page);
+  const box = await areaBox(page);
+  const count = () => page.evaluate(() => viewportGrid.activeController.measureOverlay.store().list().filter((r) => r.type === "text").length);
+  await page.keyboard.press("t");
+  // Image 3 (cell 2, second row): it moves to cell 0 after one row, and the field goes with it.
+  await page.mouse.click(box.x + rects[2].x + 40, box.y + rects[2].y + 40);
+  await page.keyboard.type("stays");
+  const input = page.locator(".viewer-measure-text-input");
+  const top0 = await input.evaluate((el) => parseFloat(el.style.top));
+  await page.mouse.move(box.x + rects[1].x + 30, box.y + rects[1].y + 30);
+  await page.mouse.wheel(0, 120);
+  await expect(page.locator(".viewport-pane.active .hud-subtitle")).toContainText("Images 3–6 / 12");
+  await expect(input).toHaveCount(1);
+  expect(Math.round(await input.evaluate((el) => parseFloat(el.style.top)))).toBe(Math.round(top0 - (rects[2].y - rects[0].y)));
+  await page.keyboard.press("Escape");
+  await expect(input).toHaveCount(0);
+  // Image 3 again (now cell 0): one more row and it leaves the grid. The field closes and Enter adds nothing.
+  await page.mouse.click(box.x + rects[0].x + 40, box.y + rects[0].y + 40);
+  await page.keyboard.type("gone");
+  await page.mouse.move(box.x + rects[1].x + 30, box.y + rects[1].y + 30);
+  await page.mouse.wheel(0, 120);
+  await expect(page.locator(".viewport-pane.active .hud-subtitle")).toContainText("Images 5–8 / 12");
+  await expect(input).toHaveCount(0);
+  await page.keyboard.press("Enter");
+  expect(await count()).toBe(0);
+});
+
+test("a rendered tile keeps its image's own geometry when the render's bitmap has another shape", async ({ page }) => {
+  const F = await import(path.join(__dirname, "../fixtures.mjs"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dv-tile-geometry-"));
+  try {
+    for (const f of F.overlayCtStack(await F.loadWasm())) {
+      fs.mkdirSync(path.join(dir, path.dirname(f.name)), { recursive: true });
+      fs.writeFileSync(path.join(dir, f.name), f.bytes);
+    }
+    await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+    await openFolder(page, dir);
+    await expect(page.locator(".viewport-pane.active .hud-quality")).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+    // The source's render comes back 64 x 128 (as a 64 px floor can make it): the image is still 64 x 64.
+    await page.evaluate(() => {
+      const source = viewportGrid.activeController.source;
+      const original = source.wsRequest.bind(source);
+      source.wsRequest = (action, payload) => {
+        if (action !== "studies.render") return original(action, payload);
+        return Promise.resolve(original(action, payload)).then(async (r) => {
+          const bitmap = await createImageBitmap(new Blob([r.dataBytes], { type: r.mimeType }));
+          const canvas = new OffscreenCanvas(64, 128);
+          canvas.getContext("2d").drawImage(bitmap, 0, 0, 64, 128);
+          const blob = await canvas.convertToBlob({ type: "image/png" });
+          return { ...r, mimeType: "image/png", dataBytes: new Uint8Array(await blob.arrayBuffer()) };
+        });
+      };
+    });
+    expect(await page.evaluate(() => viewportGrid.activeController.setTileGrid("1x2"))).toBe(true);
+    await page.evaluate(() => viewportGrid.activeController.tileMode._idleForTest());
+    const sizes = await page.evaluate(() => {
+      const t = viewportGrid.activeController.tileMode;
+      return [...t._ownKeys].map((k) => t.cache.get(k)).filter(Boolean).map((e) => [e.width, e.height]);
+    });
+    expect(sizes.length).toBe(2);
+    sizes.forEach((s) => expect(s).toEqual([64, 64]));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the quality badge of tiles drawn from the source's JPEG render is 8-bit, and of full textures lossless", async ({ page }) => {
+  await openPhantom(page);
+  await page.evaluate(() => viewportGrid.activeController.setTileGrid("2x2"));
+  await expect(page.locator(".viewport-pane.active .hud-quality")).toHaveText(/^lossless/i);
+  const F = await import(path.join(__dirname, "../fixtures.mjs"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dv-tile-quality-"));
+  try {
+    for (const f of F.overlayCtStack(await F.loadWasm())) {
+      fs.mkdirSync(path.join(dir, path.dirname(f.name)), { recursive: true });
+      fs.writeFileSync(path.join(dir, f.name), f.bytes);
+    }
+    await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+    await openFolder(page, dir);
+    await expect(page.locator(".viewport-pane.active .hud-quality")).toHaveText("LOSSY (8-BIT)", { timeout: 30000 });
+    expect(await page.evaluate(() => viewportGrid.activeController.setTileGrid("1x2"))).toBe(true);
+    await expect(page.locator(".viewport-pane.active .tile-labels .tile-label")).toHaveCount(2);
+    await expect(page.locator(".viewport-pane.active .hud-quality")).toHaveText("LOSSY (8-BIT)");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

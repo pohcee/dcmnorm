@@ -489,8 +489,13 @@
             layer.release(gpuKey);
           } else {
             const meta = (response && response.texture) || {};
-            const width = bitmap ? imageSize.width : Number(meta.width);
-            const height = bitmap ? imageSize.height : Number(meta.height);
+            // A render's bitmap can have another shape than the image (a 64 px floor per side): the cell's geometry is the
+            // image's own Columns x Rows, as the measurements fit it; the bitmap is only its texture.
+            const nativeW = Number(item.instance && item.instance.columns);
+            const nativeH = Number(item.instance && item.instance.rows);
+            const native = nativeW > 0 && nativeH > 0;
+            const width = bitmap ? (native ? nativeW : imageSize.width) : Number(meta.width);
+            const height = bitmap ? (native ? nativeH : imageSize.height) : Number(meta.height);
             // A texture's own default window; a render says the window it was drawn at.
             const center = bitmap ? response.windowCenter : meta.defaultWindowCenter;
             const span = bitmap ? response.windowWidth : meta.defaultWindowWidth;

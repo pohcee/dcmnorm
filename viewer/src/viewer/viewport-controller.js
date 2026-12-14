@@ -6083,9 +6083,18 @@ class ViewportController {
     this._setHud(getSeriesDisplayLabel(this.selectedSeries), `${kind} · ${range}`);
     const metadata = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
     const transferSyntax = metadata && metadata.TransferSyntaxUID;
-    this.updateQualityHud(classifyDisplayQuality({
-      mode: "client", lossless: true, downsampled: false, sourceIsLossy: isLossyTransferSyntax(transferSyntax), sourceTransferSyntaxUid: transferSyntax,
-    }));
+    // A cell drawn from the source's windowed JPEG render (an overlay plane, a colour passthrough, no GPU) is 8-bit, as
+    // the 1x1 view says of it; full-resolution textures are lossless. The W/L drag stays the tiles' own (mode client).
+    const [gridRows, gridCols] = DVTileGrid.GRIDS[tiles.grid] || [1, 1];
+    let rendered = false;
+    for (let i = 0; i < gridRows * gridCols && !rendered; i++) {
+      const p = tiles.cellPosition(i);
+      if (p && images[p.imageIndex] && this._tileSource(images[p.imageIndex]).render) rendered = true;
+    }
+    const quality = classifyDisplayQuality({
+      mode: rendered ? "server" : "client", lossless: true, downsampled: false, sourceIsLossy: isLossyTransferSyntax(transferSyntax), sourceTransferSyntaxUid: transferSyntax,
+    });
+    this.updateQualityHud({ ...quality, mode: "client" });
     this._updateOrientationHud();
     this.updateNavToolbar();
     // Each cell's measurements, on the images the cells show now.

@@ -1311,10 +1311,17 @@
       const ctxs = this._cellContexts(tiles);
       const target = this._editTargetNow();
       const editCtx = target ? ctxs.find((x) => x.sopUid === target.sopUid && x.frameIndex === target.frameIndex) || null : null;
-      // A drawing or drag whose image scrolled out of the grid is dropped, as scrolling away drops it in 1x1.
+      // A drawing or drag whose image scrolled out of the grid is dropped, as scrolling away drops it in 1x1; so is an
+      // open text field, unplaced. A field whose image moved to another cell moves with it.
       if (target && !editCtx) {
         this.pending = null;
         this.drag = null;
+        this._closeTextInput();
+      } else if (this.textInput && editCtx && this.textInput.ctx && this.textInput.ctx.cell && this.textInput.ctx.cell.index !== editCtx.cell.index) {
+        const t = this.textInput;
+        t.input.style.left = `${Math.round(parseFloat(t.input.style.left) + editCtx.cell.x - t.ctx.cell.x)}px`;
+        t.input.style.top = `${Math.round(parseFloat(t.input.style.top) + editCtx.cell.y - t.ctx.cell.y)}px`;
+        t.ctx = editCtx;
       }
       this.ctx = editCtx || ctxs[0] || null;
       while (this.svg.firstChild) this.svg.removeChild(this.svg.firstChild);
@@ -1515,6 +1522,10 @@
       if (!this.c.isActivePane || typeof $ === "undefined") return; // eslint-disable-line no-undef
       const $list = $("#measure-list"); // eslint-disable-line no-undef
       if (!$list.length) return;
+      // In tile mode the list and Delete all cover every visible tile, not one image.
+      const tiled = !!(this._tiles() && this.c.isImageSelectionActive());
+      $("#measure-list-label").text(tiled ? "In visible tiles" : "On this image"); // eslint-disable-line no-undef
+      $("#measure-delete-all").text(tiled ? "Delete all in visible tiles" : "Delete all on this image"); // eslint-disable-line no-undef
       const tool = this.tool();
       $("[data-measure-tool]").each(function () { // eslint-disable-line no-undef
         this.classList.toggle("active", this.getAttribute("data-measure-tool") === tool);
