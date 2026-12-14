@@ -174,11 +174,16 @@
   function boundedView(level, view, maxCells) {
     let count = viewCellCount(level, view);
     if (count <= maxCells) return view;
-    const cx = view.x + view.w / 2;
-    const cy = view.y + view.h / 2;
-    let w = view.w;
-    let h = view.h;
-    let out = view;
+    // Shrunk about the centre of the part of the slide in view (the camera's centre may be off the slide).
+    const x0 = Math.max(0, view.x);
+    const y0 = Math.max(0, view.y);
+    const x1 = Math.min(level.columns * level.scaleX, view.x + view.w);
+    const y1 = Math.min(level.rows * level.scaleY, view.y + view.h);
+    const cx = (x0 + x1) / 2;
+    const cy = (y0 + y1) / 2;
+    let w = x1 - x0;
+    let h = y1 - y0;
+    let out = { x: x0, y: y0, w, h };
     for (let i = 0; i < 8 && count > maxCells; i++) {
       const f = Math.sqrt(maxCells / count) * 0.95;
       w *= f;
@@ -230,7 +235,10 @@
     return [...found].sort((a, b) => a - b);
   }
 
-  function visibleTiles(slide, levelIndex, viewRectBase, focalPlane, opticalPath) {
+  // maxTiles: on a sparse level, frames stacked on the same cells are bounded too. A frame a later frame at the same position
+  // covers is never listed (the later one is drawn over it), and of the rest only the last maxTiles (in frame order, so the
+  // frames drawn on top) are.
+  function visibleTiles(slide, levelIndex, viewRectBase, focalPlane, opticalPath, maxTiles = Infinity) {
     const level = slide.levels[levelIndex];
     const r = level && levelRect(level, viewRectBase);
     if (!r) return [];
@@ -248,7 +256,11 @@
         const entry = tileEntry(level, Math.floor(t.x / level.tileWidth), Math.floor(t.y / level.tileHeight), t.x, t.y, t.frame);
         if (entry) out.push(entry);
       }
-      return out;
+      // Every frame of a level is one tile size, so a frame is covered only by a later one at its own position.
+      const last = new Map();
+      out.forEach((entry, i) => last.set(`${entry.baseRect.x},${entry.baseRect.y}`, i));
+      const shown = out.filter((entry, i) => last.get(`${entry.baseRect.x},${entry.baseRect.y}`) === i);
+      return shown.length > maxTiles ? shown.slice(shown.length - maxTiles) : shown;
     }
     const c0 = Math.max(0, Math.floor(r.x0 / level.tileWidth));
     const c1 = Math.min(tilesAcross(level) - 1, Math.ceil(r.x1 / level.tileWidth) - 1);

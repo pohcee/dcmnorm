@@ -519,9 +519,8 @@
       };
       const whole = { x: 0, y: 0, w: slide.base.columns, h: slide.base.rows };
       const preloadAll = this._tileCount(slide.levels[coarsest]) <= M.PLACEHOLDER_PRELOAD_MAX_TILES;
-      const bounded = (levelIndex) => M.boundedView(slide.levels[levelIndex], view, MAX_VIEW_TILES);
-      add(coarsest, M.visibleTiles(slide, coarsest, preloadAll ? whole : bounded(coarsest), this._focalPlane, this._opticalPath));
-      if (chosen !== coarsest) add(chosen, M.visibleTiles(slide, chosen, bounded(chosen), this._focalPlane, this._opticalPath));
+      add(coarsest, preloadAll ? M.visibleTiles(slide, coarsest, whole, this._focalPlane, this._opticalPath) : this._viewTiles(coarsest, view));
+      if (chosen !== coarsest) add(chosen, this._viewTiles(chosen, view));
       needed.sort((a, b) => (b.level - a.level) || (a.distance - b.distance));
       // A tile in flight that the view no longer needs is cancelled.
       const cancel = [];
@@ -638,6 +637,13 @@
       for (const resolve of waiters) resolve();
     }
 
+    // The tiles of level `levelIndex` the base-px rect `view` shows, at most MAX_VIEW_TILES: the view's cells are bounded
+    // (boundedView) and so are the frames stacked on them (a sparse level's).
+    _viewTiles(levelIndex, view) {
+      const level = this._slide.levels[levelIndex];
+      return model().visibleTiles(this._slide, levelIndex, model().boundedView(level, view, MAX_VIEW_TILES), this._focalPlane, this._opticalPath, MAX_VIEW_TILES);
+    }
+
     // ---- drawing ----
 
     render() {
@@ -680,7 +686,7 @@
       const addLevel = (levelIndex) => {
         const level = slide.levels[levelIndex];
         const levelFailed = [];
-        for (const t of M.visibleTiles(slide, levelIndex, M.boundedView(level, rect, MAX_VIEW_TILES), this._focalPlane, this._opticalPath)) {
+        for (const t of this._viewTiles(levelIndex, rect)) {
           const tileKey = this._tileKey(level.sop, t.frame);
           const key = this._cacheKey(tileKey);
           const entry = this.cache.get(key);

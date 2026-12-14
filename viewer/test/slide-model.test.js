@@ -180,3 +180,25 @@ test("missingCells lists the parts of a cell an off-grid tile leaves uncovered, 
   const grid = M.buildSlide({ levels: [{ ...level("sp", 512, 256, 256), tiles: { kind: "sparse", frames: [{ frame: 0, columnPx: 0, rowPx: 0, focalPlane: 0, opticalPath: 0 }] } }], extras: [], skipped: [], opticalPaths: [] });
   assert.deepEqual(M.missingCells(grid, 0, { x: 0, y: 0, w: 512, h: 256 }, 0, 0).map((h) => h.baseRect), [{ x: 256, y: 0, w: 256, h: 256 }]);
 });
+test("frames stacked on one cell are bounded: a frame a later one covers is dropped, then at most maxTiles stay, the latest", () => {
+  const stacked = Array.from({ length: 2048 }, (_, i) => ({ frame: i, columnPx: 0, rowPx: 0, focalPlane: 0, opticalPath: 0 }));
+  const s = M.buildSlide({ levels: [{ ...level("st", 256, 256, 256), tiles: { kind: "sparse", frames: stacked } }], extras: [], skipped: [], opticalPaths: [] });
+  const view = { x: 0, y: 0, w: 256, h: 256 };
+  assert.deepEqual(M.visibleTiles(s, 0, view, 0, 0, 1024).map((t) => t.frame), [2047]);
+  // 2048 frames at distinct offsets inside a few cells: none covers another, so only the bound applies (later frames win).
+  const shifted = Array.from({ length: 2048 }, (_, i) => ({ frame: i, columnPx: i, rowPx: 0, focalPlane: 0, opticalPath: 0 }));
+  const t = M.buildSlide({ levels: [{ ...level("sh", 2304, 256, 256), tiles: { kind: "sparse", frames: shifted } }], extras: [], skipped: [], opticalPaths: [] });
+  const tiles = M.visibleTiles(t, 0, { x: 0, y: 0, w: 2304, h: 256 }, 0, 0, 1024);
+  assert.equal(tiles.length, 1024);
+  assert.equal(tiles[0].frame, 1024);
+  assert.equal(tiles.at(-1).frame, 2047);
+  // No bound given: every uncovered frame.
+  assert.equal(M.visibleTiles(t, 0, { x: 0, y: 0, w: 2304, h: 256 }, 0, 0).length, 2048);
+});
+test("a bounded view of a camera centred off the slide keeps the visible part of the slide", () => {
+  const s = M.buildSlide({ levels: [level("huge", 100000, 100000, 256)], extras: [], skipped: [], opticalPaths: [] });
+  const view = M.viewRect({ centerX: -50000, centerY: 50000, scale: 0.0108, rotation: 0, flipH: false, flipV: false }, 1920, 1080);
+  const bounded = M.boundedView(s.levels[0], view, 1024);
+  assert.ok(M.viewCellCount(s.levels[0], bounded) <= 1024);
+  assert.ok(M.visibleTiles(s, 0, bounded, 0, 0).length > 0);
+});

@@ -75,3 +75,15 @@ test("a fine level zoomed far out never lists more than MAX_VIEW_TILES tiles: a 
   // A view that fits is returned as it is.
   assert.equal(M.boundedView(pyramid.levels[2], view, V.SlideViewport.MAX_VIEW_TILES), view);
 });
+
+test("the tiles a view lists are bounded by MAX_VIEW_TILES even when a sparse level stacks frames on few cells", () => {
+  const frames = Array.from({ length: 2048 }, (_, i) => ({ frame: i, columnPx: i, rowPx: 0, focalPlane: 0, opticalPath: 0 }));
+  const s = M.buildSlide({ levels: [{ ...level("st", 2304, 256, 256), tiles: { kind: "sparse", frames } }], extras: [], opticalPaths: [] });
+  const win = { devicePixelRatio: 1 };
+  const canvas = { ownerDocument: { defaultView: win }, classList: { add() {}, remove() {} } };
+  const v = new V.SlideViewport({ controller: null, area: null, canvas, source: null, cache: null });
+  v._slide = s;
+  const tiles = v._viewTiles(0, { x: 0, y: 0, w: 2304, h: 256 });
+  assert.equal(tiles.length, V.SlideViewport.MAX_VIEW_TILES);
+  assert.equal(tiles.at(-1).frame, 2047);
+});
