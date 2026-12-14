@@ -1194,3 +1194,22 @@ test("the Overview pop-over stays inside a narrow pane, and shows keyboard focus
   expect(boxes.pop[1]).toBeLessThanOrEqual(boxes.hud[1] + 0.5);
   expect(await pop.evaluate((el) => el === document.activeElement && getComputedStyle(el).outlineStyle)).toBe("solid");
 });
+
+test("K and the star on a slide use the level the slide opened as its base, when the layout left out the largest", async ({ page }) => {
+  await openFolder(page, folder("slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  // As if the layout had skipped the largest instance: the slide's base is the next level.
+  const base = await page.evaluate(() => {
+    const s = viewportGrid.activeController.slideViewport;
+    s._slide.base = s._slide.levels[1];
+    return s._slide.base.sop;
+  });
+  expect(base).not.toBe(await page.evaluate(() => viewportGrid.activeController.getSelectedImageInstance().sopInstanceUID));
+  await page.keyboard.press("k");
+  await openFindings(page);
+  await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(1);
+  expect(await page.evaluate(() => KeyImages.items()[0].sop)).toBe(base);
+  await expect(page.locator(".hud-key.is-key")).toHaveCount(1);
+  await page.keyboard.press("k");
+  await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(0);
+});

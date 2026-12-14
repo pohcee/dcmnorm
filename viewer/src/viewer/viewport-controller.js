@@ -789,6 +789,17 @@ class ViewportController {
     if (this._slideOwnsPane()) $("#btn-nav-instance-prev, #btn-nav-instance-next, #btn-nav-frame-prev, #btn-nav-frame-next").prop("disabled", true);
   }
 
+  // The instance record of the level the open slide uses as its base: the layout can leave out the largest instance (its
+  // frames can't be placed), so this is not always the series' own image. null when no slide is open.
+  slideBaseInstance() {
+    const sv = this.slideViewport;
+    if (!sv || !sv.active || !sv.slide || !sv.slide.base) return null;
+    const g = this.selectedSeries && this.selectedSeries.slide;
+    const sop = sv.slide.base.sop;
+    const found = g ? [...g.levels, ...(g.members || [])].find((inst) => inst && inst.sopInstanceUID === sop) : null;
+    return found || this.getSelectedImageInstance();
+  }
+
   // Whether tile mode is on and its grid lists `what` ("frames" of the selected image, or the series' "images").
   _tileGridLists(what) {
     if (!this.tileMode || !this.tileMode.active || !this.isImageSelectionActive()) return false;
@@ -2969,7 +2980,7 @@ class ViewportController {
     // A slide is its base level: the KOS references that instance with no frame, and the view it was marked at (centre,
     // zoom, level, plane, path) rides along as slideView, kept in the viewer's draft only.
     if (this.slideViewport && this.slideViewport.active && this.isImageSelectionActive()) {
-      const inst = this.getSelectedImageInstance();
+      const inst = this.slideBaseInstance();
       const slideView = this.slideViewport.getSlideView();
       if (!inst || !slideView) return null;
       const home = this._seriesEntryForInstance(inst);
@@ -3138,7 +3149,7 @@ class ViewportController {
       const targetSlide = seriesList[seriesIndex] && seriesList[seriesIndex].slide;
       const openSv = this.slideViewport;
       const sameSlide = !!(targetSlide && targetSlide.levels.length && this.selectedSeries && this.selectedSeries.slide
-        && openSv && openSv.active && openSv.slide && openSv.slide.base && openSv.slide.base.sop === targetSlide.levels[0].sopInstanceUID);
+        && openSv && openSv.active && openSv.slide && openSv.slide.base && slideOwnsSop(seriesList[seriesIndex], openSv.slide.base.sop));
       if (!sameSlide) {
         const selecting = this._selectSeriesIndex(seriesIndex);
         const attempt = this._seriesSelectionCount;

@@ -48,3 +48,17 @@ test("a slide pane is never in a link group", () => {
   const links = new PLC({ controllers: [] });
   assert.equal(links.groupOf(fakePane({ slideViewport: { active: true } })), null);
 });
+
+test("a pane whose series is a slide is out of link groups while the slide loads or after it failed, and keeps its stored group", () => {
+  const PLC = loadPaneLinkController();
+  const links = new PLC({ controllers: [] });
+  const pane = fakePane({ slideViewport: { active: false }, _slideOwnsPane: () => pane.slide });
+  pane.slide = false;
+  links.setPaneGroup(pane, "B");
+  assert.equal(links.groupOf(pane), "B");
+  pane.slide = true; // a slide selected, its layout still loading (or refused)
+  assert.equal(links.groupOf(pane), null);
+  links.setPaneGroup(pane, "C"); // a link-group choice does not apply to a slide: the stored group stays
+  pane.slide = false; // back to ordinary images: its own group again
+  assert.equal(links.groupOf(pane), "B");
+});

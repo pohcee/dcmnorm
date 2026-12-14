@@ -86,9 +86,15 @@ class PaneLinkController {
 
   // ---- Link groups ----
 
-  // A slide pane is never in a link group (docs/viewer.md "Whole slide images"): null while it shows a slide.
+  // A slide pane is never in a link group (docs/viewer.md "Whole slide images"): null while it shows a slide, and while
+  // its selected series is one whose slide is still loading or could not open. Its stored group is kept for when it
+  // shows ordinary images again.
+  _slidePane(controller) {
+    return !!(controller && ((controller.slideViewport && controller.slideViewport.active) || (typeof controller._slideOwnsPane === "function" && controller._slideOwnsPane())));
+  }
+
   groupOf(controller) {
-    if (controller && controller.slideViewport && controller.slideViewport.active) return null;
+    if (this._slidePane(controller)) return null;
     return this.paneGroups.has(controller) ? this.paneGroups.get(controller) : PLC_LINK_GROUPS[0];
   }
 
@@ -101,6 +107,7 @@ class PaneLinkController {
   setPaneGroup(controller, group) {
     const next = group == null ? null : PLC_LINK_GROUPS.includes(group) ? group : null;
     if (group != null && next == null) return;
+    if (this._slidePane(controller)) return; // not for a slide: its stored group stays as it is
     if (this.groupOf(controller) === next) return;
     this.paneGroups.set(controller, next);
     this.crosshairs = this.crosshairs.filter((entry) => entry.source !== controller);

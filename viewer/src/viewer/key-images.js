@@ -288,7 +288,11 @@
     if (c.mprController && c.mprController.active) return null;
     const inst = c.getSelectedImageInstance();
     if (!inst || !inst.sopInstanceUID) return null;
-    if (c.slideViewport && c.slideViewport.active) return { sop: inst.sopInstanceUID }; // a slide is its base level, no frame
+    // A slide is the level it uses as its base (not always the series' own image), with no frame.
+    if (c.slideViewport && c.slideViewport.active) {
+      const base = typeof c.slideBaseInstance === "function" ? c.slideBaseInstance() : inst;
+      return { sop: (base || inst).sopInstanceUID };
+    }
     const frames = typeof c.getSelectedImageFrameCount === "function" ? c.getSelectedImageFrameCount() : 1;
     return frames > 1 ? { sop: inst.sopInstanceUID, frame: (c.selectedFrameIndex || 0) + 1 } : { sop: inst.sopInstanceUID };
   }

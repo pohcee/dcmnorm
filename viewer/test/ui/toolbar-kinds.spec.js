@@ -11,10 +11,17 @@ const { openKind, openFolder, openSecondaryScreen } = require("./write-helpers")
 // allows it (ViewportKinds.DATA_DEPENDENT[kind]: MPR needs a volume, cine a multi-frame image, ...) may be absent from the fixture's
 // shown set; every other control of the kind must be shown, and nothing outside the kind may be.
 
-// The controls of the toolbar row shown (no inline display: none up to the row) in the owner page.
+// The controls of the toolbar row the user can see in the owner page: rendered (no display: none from an inline style, a
+// stylesheet or the hidden attribute, up the tree) and not visibility: hidden. An item of a dropdown menu (closed, so never
+// rendered) counts when nothing hides it inside its menu and the menu's own toggle is rendered.
 const shownControls = (page) => page.evaluate(() => ViewportKinds.TOOLBAR_CONTROLS.filter((id) => {
-  for (let el = document.getElementById(id); el && el.id !== "patient-info-bar"; el = el.parentElement) if (el.style.display === "none") return false;
-  return !!document.getElementById(id);
+  const el = document.getElementById(id);
+  if (!el) return false;
+  const menu = el.closest(".dropdown-menu");
+  if (!menu) return el.checkVisibility({ visibilityProperty: true });
+  for (let e = el; e && e !== menu; e = e.parentElement) if (e.hidden || e.style.display === "none") return false;
+  const toggle = menu.parentElement && menu.parentElement.querySelector(":scope > [data-toggle='dropdown'], :scope > .dropdown-toggle");
+  return !!toggle && toggle.checkVisibility({ visibilityProperty: true });
 }));
 
 for (const kind of ["stack", "tiles", "mpr", "3d", "document", "slide"]) {
@@ -112,6 +119,10 @@ test("a hidden tool's shortcut does nothing on a slide", async ({ page }) => {
     window.__presetCalls = 0;
     const original = c.selectWindowLevelPreset.bind(c);
     c.selectWindowLevelPreset = (...args) => { window.__presetCalls += 1; return original(...args); };
+    // L goes through setPaneLinkGroup: count its calls too (its one-pane guard would leave the group null anyway).
+    window.__linkCalls = 0;
+    const link = viewportGrid.setPaneLinkGroup.bind(viewportGrid);
+    viewportGrid.setPaneLinkGroup = (...args) => { window.__linkCalls += 1; return link(...args); };
   });
   await page.keyboard.press("s"); // scroll is not a slide tool
   await page.keyboard.press("w"); // no W/L on an RGB slide
@@ -122,6 +133,7 @@ test("a hidden tool's shortcut does nothing on a slide", async ({ page }) => {
   expect(await page.evaluate(() => window.__presetCalls)).toBe(0);
   await page.keyboard.press("l"); // a slide is never in a link group
   expect(await page.evaluate(() => viewportGrid.paneLink.groupOf(viewportGrid.activeController))).toBe(null);
+  expect(await page.evaluate(() => window.__linkCalls)).toBe(0);
   await page.keyboard.press("z"); // a slide tool still works
   expect(await page.evaluate(() => viewportGrid.activeController.viewerToolMode)).toBe("zoom");
   await page.keyboard.press("m");
@@ -196,4 +208,12 @@ test("fit and 1:1 zoom a slide through its viewport", async ({ page }) => {
   expect(await scale()).toBeCloseTo(await page.evaluate(() => 2 / window.devicePixelRatio), 6);
   await page.evaluate(() => viewportGrid.activeController.fitToPane());
   expect(await scale()).toBeCloseTo(fit, 6);
+});
+
+test("a slide pane's menu offers no link group, also in a layout of two panes", async ({ page }) => {
+  test.setTimeout(120000);
+  await openKind(page, "slide", { panes: 2 });
+  const ids = (index) => page.evaluate((i) => ViewportContextMenu.buildItems(ViewportContextMenu.readState({ grid: viewportGrid, controller: viewportGrid.controllers[i] })).map((item) => item.id), index);
+  expect(await ids(0)).not.toContain("link");
+  expect(await ids(1)).toContain("link"); // the CT stack beside it
 });

@@ -715,7 +715,9 @@
     const registration = grid.paneLink && grid.paneLink.registration ? grid.paneLink.registration.menuState(controller) : null;
     const fusion = typeof root.PaneFusion !== "undefined" && controller.selectedSeries ? root.PaneFusion.menuState(grid, controller) : null;
     const fusionLayer = typeof root.PaneFusion !== "undefined" && typeof root.PaneFusion.layerMenuState === "function" ? root.PaneFusion.layerMenuState(controller) : null;
-    const link = grid.paneLink && typeof grid.paneLink.linkState === "function" ? grid.paneLink.linkState(controller) : null;
+    // A slide is never in a link group: its menu offers no link-group choice (one would only set its next stack's group).
+    const slidePane = typeof controller._slideOwnsPane === "function" ? controller._slideOwnsPane() : !!(controller.slideViewport && controller.slideViewport.active);
+    const link = !slidePane && grid.paneLink && typeof grid.paneLink.linkState === "function" ? grid.paneLink.linkState(controller) : null;
     return {
       registration,
       fusion,
