@@ -28,7 +28,7 @@
  *                                                  the stored ticks; false (nothing changed) when the user has none
  *   KeyImages.setHeld({name, discard} | null)   the list is another user's held unsaved work (DVStudySave): a notice says
  *                                                  whose, with Discard held work (confirmed, then discard())
- * Pure helpers (node tests): createItemStore({onChange?}), refKey, shortLabel, noteTitle, heldText, KOS_TITLES,
+ * Pure helpers (node tests): createItemStore({onChange?}), refKey, slimRef, shortLabel, noteTitle, heldText, KOS_TITLES,
  * fromMetadata(metadata, user, {latestOwn?}) -> {items: ref[], title, kosSop} | null: the user's own newest KOS of the study (not a
  * tombstone, not superseded) as key image references, in the KOS's order, one per (instance, frame), only of instances the
  * study has; `title` is its document title. null: none, or no user.
@@ -69,6 +69,8 @@
     return ref && ref.sop ? `${ref.sop}:${Number.isInteger(ref.frame) ? ref.frame : 0}` : "";
   }
 
+  const MAX_SLIDE_VIEW_CHARS = 512;
+
   // What is kept of a reference: what the KOS needs plus what re-opens it (the view) and labels it.
   function slimRef(ref) {
     const out = { id: ref.id, kind: ref.kind, study: ref.study, series: ref.series, sop: ref.sop };
@@ -77,6 +79,8 @@
     if (ref.seriesNumber != null) out.seriesNumber = ref.seriesNumber;
     if (ref.instanceNumber != null) out.instanceNumber = ref.instanceNumber;
     if (ref.view) out.view = ref.view;
+    // A slide's view (centre, zoom, level, plane, path): draft only, the KOS has no place for it; kept when small.
+    if (ref.slideView && typeof ref.slideView === "object" && JSON.stringify(ref.slideView).length <= MAX_SLIDE_VIEW_CHARS) out.slideView = ref.slideView;
     if (ref.label) out.label = ref.label;
     return out;
   }
@@ -195,7 +199,7 @@
   const overText = (n) =>
     n > MAX_ITEMS ? `${n} key images, more than ${MAX_ITEMS}: remove ${n - MAX_ITEMS} to save them (a save is refused until there are at most ${MAX_ITEMS})` : "";
 
-  const api = { MAX_ITEMS, KOS_TITLES, refKey, createItemStore, shortLabel, noteTitle, fromMetadata, heldText, overText };
+  const api = { MAX_ITEMS, KOS_TITLES, refKey, slimRef, createItemStore, shortLabel, noteTitle, fromMetadata, heldText, overText };
 
   if (typeof window === "undefined" || typeof document === "undefined") return api;
 
@@ -278,6 +282,7 @@
     if (c.mprController && c.mprController.active) return null;
     const inst = c.getSelectedImageInstance();
     if (!inst || !inst.sopInstanceUID) return null;
+    if (c.slideViewport && c.slideViewport.active) return { sop: inst.sopInstanceUID }; // a slide is its base level, no frame
     const frames = typeof c.getSelectedImageFrameCount === "function" ? c.getSelectedImageFrameCount() : 1;
     return frames > 1 ? { sop: inst.sopInstanceUID, frame: (c.selectedFrameIndex || 0) + 1 } : { sop: inst.sopInstanceUID };
   }

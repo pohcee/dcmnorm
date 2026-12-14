@@ -2,7 +2,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
-const { openFolder, openFiles, repoFile, writeSlideFolder } = require("./write-helpers");
+const { openFolder, openFiles, repoFile, writeSlideFolder, openFindings } = require("./write-helpers");
 
 // The whole slide viewport (src/viewer/slide-viewport.js) in the local viewer: synthetic slides (test/fixtures.mjs
 // syntheticSlide, every tile one flat colour that names its level, column and row) and the repo's sparse_native.dcm.
@@ -663,4 +663,71 @@ test("two panes on one slide share its measurements until the last one leaves it
   });
   await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].measureOverlay.store().list().filter((r) => r.space === "slide").length)).toBe(0);
   expect(await page.evaluate(() => viewportGrid.controllers[1].measureOverlay.svg.querySelectorAll(".measure-line").length)).toBe(0);
+});
+
+test("K on a slide marks the base instance and reopening the key image restores the view", async ({ page }) => {
+  await openFolder(page, folder("slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await page.evaluate(() => { const s = viewportGrid.activeController.slideViewport; s.applySlideView({ ...s.getSlideView(), centerX: 3000, centerY: 2000, scale: 0.5 }); });
+  await page.keyboard.press("k");
+  await openFindings(page);
+  await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(1);
+  const ref = await page.evaluate(() => KeyImages.items()[0]);
+  const base = await page.evaluate(() => viewportGrid.activeController.slideViewport.slide.base.sop);
+  expect(ref.sop).toBe(base);
+  expect(ref.frame).toBeUndefined();
+  expect(ref.view).toBeUndefined();
+  expect(ref.slideView).toMatchObject({ centerX: 3000, centerY: 2000, scale: 0.5, level: "auto" });
+  // The star shows it as marked, and K again unmarks it.
+  await expect(page.locator(".hud-key.is-key")).toHaveCount(1);
+  await page.evaluate(() => viewportGrid.activeController.slideViewport.resetView());
+  await expect.poll(() => page.evaluate(() => Math.round(viewportGrid.activeController.slideViewport.camera.centerX))).not.toBe(3000);
+  await page.locator("#key-images-strip .kis-tile").first().click();
+  await expect.poll(() => page.evaluate(() => Math.round(viewportGrid.activeController.slideViewport.camera.centerX))).toBe(3000);
+  expect(await page.evaluate(() => Math.round(viewportGrid.activeController.slideViewport.camera.centerY))).toBe(2000);
+  await page.keyboard.press("k");
+  await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(0);
+});
+
+test("a slide key image shows the slide's thumbnail, and never the label", async ({ page }) => {
+  await openFolder(page, folder("slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await expect.poll(() => page.evaluate(() => { const s = viewportGrid.activeController.slideViewport; return s.drawOverview(document.createElement("canvas")); })).toBeGreaterThan(0);
+  const before = await page.evaluate(() => window.__dvSource.requestLog.length);
+  const shot = await page.evaluate(async () => {
+    const c = viewportGrid.activeController;
+    const out = await c.captureSnapshot({ maxDim: 112 });
+    if (!out) return null;
+    const bmp = await createImageBitmap(out.blob);
+    const canvas = document.createElement("canvas");
+    canvas.width = bmp.width; canvas.height = bmp.height;
+    const g = canvas.getContext("2d");
+    g.drawImage(bmp, 0, 0);
+    return { w: out.width, h: out.height, px: Array.from(g.getImageData(Math.floor(bmp.width / 2), Math.floor(bmp.height / 2), 1, 1).data) };
+  });
+  expect(shot).not.toBeNull();
+  expect(Math.max(shot.w, shot.h)).toBeLessThanOrEqual(112);
+  // Not the LABEL's flat colour (200, 20, 20), and no tile was requested for it.
+  expect(shot.px.slice(0, 3)).not.toEqual([200, 20, 20]);
+  expect(await page.evaluate(() => window.__dvSource.requestLog.length)).toBe(before);
+});
+
+test("a saved slide view whose level, plane or path is not on this slide opens it auto, plane 0, path 0", async ({ page }) => {
+  await openFolder(page, folder("pair"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  // Series 1 has one level, one plane, one path: a view from the richer slide of series 2 must not throw.
+  await openSeries(page, 1);
+  await expect.poll(() => slideActive(page)).toBe(true);
+  const result = await page.evaluate(async () => {
+    const c = viewportGrid.activeController;
+    const seriesUid = c.selectedSeries.seriesInstanceUID;
+    const ref = { id: "k", kind: "image", study: c.studyEntry.studyInstanceUID, series: seriesUid, sop: c.selectedSeries.instances.find((i) => i.kind === "image").sopInstanceUID,
+      slideView: { centerX: 100, centerY: 100, scale: 1, level: 3, focalPlane: 1, opticalPath: 1, rotation: 0, flipH: false, flipV: false } };
+    let threw = null;
+    let shown = null;
+    try { shown = await c.applyViewState(ref); } catch (e) { threw = String(e); }
+    const v = c.slideViewport.getSlideView();
+    return { threw, shown, level: v.level, focalPlane: v.focalPlane, opticalPath: v.opticalPath, centerX: Math.round(v.centerX) };
+  });
+  expect(result).toEqual({ threw: null, shown: true, level: "auto", focalPlane: 0, opticalPath: 0, centerX: 100 });
 });

@@ -19,7 +19,7 @@
  *   active, slide, camera, levelIndex, pinnedLevel, monochrome
  *   setPinnedLevel(indexOrNull), setFocalPlane(i), setOpticalPath(i)   focalPlane, opticalPath: the selection
  *   centerOn(baseX, baseY)           the camera's centre moves there (scale, level and rotation kept)
- *   drawOverview(canvas)             the whole slide into `canvas` (the HUD's inset) from the tiles of the coarsest level
+ *   drawOverview(canvas[, {complete}]) the whole slide into `canvas` (the HUD's inset) from the tiles of the coarsest level
  *                                    that are cached already: nothing is requested. -> number of those tiles, or -1 when
  *                                    nothing could be drawn (no shared GPU context, the layer is gone, or the coarsest
  *                                    level has more than PLACEHOLDER_PRELOAD_MAX_TILES tiles)
@@ -627,7 +627,7 @@
     // The overview inset: the matrix fitted into `canvas` (its own pixel size), white under the missing, then the coarsest
     // level's tiles that are in the cache. Only cache.get: a tile that is not here yet is not requested for the inset (the
     // viewport already preloads that level), the inset is drawn again as the viewport draws.
-    drawOverview(canvas) {
+    drawOverview(canvas, { complete = false } = {}) {
       if (!this._active || this._error || !this._layer || !canvas) return -1;
       const M = model();
       const T = globalThis.DVTileLayer;
@@ -651,6 +651,8 @@
         quads.push({ key: entry.gpuKey, matrix: T.quadMatrix(t.baseRect, view), uv: t.uv });
         tiles++;
       }
+      // `complete`: only when every tile of that level is in the cache (a snapshot must not show holes).
+      if (complete && tiles < this._tileCount(level)) return -1;
       const drawWindow = this.monochrome ? this._window || this._firstWindow : null;
       const ok = this._layer.draw({
         quads, target: canvas, windowCenter: drawWindow ? drawWindow.center : null, windowWidth: drawWindow ? drawWindow.width : null, invert: false, background: BACKGROUND,

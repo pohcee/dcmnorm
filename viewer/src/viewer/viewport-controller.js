@@ -2837,8 +2837,22 @@ class ViewportController {
   // "kos" (a KOS's referenced images, once shown, are referenced as the images themselves).
   getActiveReference({ id, label, layout } = {}) {
     if (!this.studyEntry || !this.selectedSeries) return null;
-    const view = this.getViewState({ layout });
     const studyUid = this.studyEntry.studyInstanceUID;
+    // A slide is its base level: the KOS references that instance with no frame, and the view it was marked at (centre,
+    // zoom, level, plane, path) rides along as slideView, kept in the viewer's draft only.
+    if (this.slideViewport && this.slideViewport.active && this.isImageSelectionActive()) {
+      const inst = this.getSelectedImageInstance();
+      const slideView = this.slideViewport.getSlideView();
+      if (!inst || !slideView) return null;
+      const home = this._seriesEntryForInstance(inst);
+      const ref = DVViewState.buildReference({
+        kind: "image", id, label, studyUid, seriesUid: inst.seriesInstanceUID, sopUid: inst.sopInstanceUID, sopClass: inst.sopClassUID,
+        seriesNumber: home ? home.seriesNumber : this.selectedSeries.seriesNumber, instanceNumber: inst.InstanceNumber,
+      });
+      ref.slideView = slideView;
+      return ref;
+    }
+    const view = this.getViewState({ layout });
     if (this.isImageSelectionActive()) {
       const inst = this.getSelectedImageInstance();
       if (!inst) return null;
@@ -2902,6 +2916,9 @@ class ViewportController {
   // the pane's device pixels, capped at maxDim on the long side (10.3). -> {blob, width, height},
   // or null for a pane without an image (PDF, SR, empty).
   async captureSnapshot({ maxDim = 2048 } = {}) {
+    // A slide: its coarsest level from the tiles already cached (no new request), else the series panel's thumbnail. Never
+    // the LABEL, and never composed from the 2D image path.
+    if (this.slideViewport && this.slideViewport.active) return this._captureSlideSnapshot(maxDim);
     if (!this._getActiveViewportImageSource()) return null;
     const rect = this.$root.find(".viewport-area")[0].getBoundingClientRect();
     const scale = DVViewState.snapshotScale(Math.round(rect.width), Math.round(rect.height), this.win.devicePixelRatio, maxDim);
@@ -2909,6 +2926,34 @@ class ViewportController {
     if (!composed) return null;
     const blob = await new Promise((resolve) => composed.canvas.toBlob(resolve, "image/png"));
     return blob ? { blob, width: composed.width, height: composed.height } : null;
+  }
+
+  async _captureSlideSnapshot(maxDim) {
+    const toBlob = (canvas) => new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    const limit = Math.max(1, Math.min(Number(maxDim) || 2048, 2048));
+    const sv = this.slideViewport;
+    const base = sv.slide.base;
+    const fit = Math.min(limit / base.columns, limit / base.rows, 1);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(base.columns * fit));
+    canvas.height = Math.max(1, Math.round(base.rows * fit));
+    const coarsest = sv.drawOverview(canvas, { complete: true });
+    if (coarsest > 0) {
+      const blob = await toBlob(canvas);
+      if (blob) return { blob, width: canvas.width, height: canvas.height };
+    }
+    // Not all of the coarsest level is cached (or it is too large to count): the series thumbnail, which is never the label.
+    const index = this.studyEntry ? this.studyEntry.seriesList.indexOf(this.selectedSeries) : -1;
+    const uid = this.studyEntry ? this.studyEntry.studyInstanceUID : "";
+    const img = index < 0 ? null : document.querySelector(`#studies-accordion .thumb-item[data-study-uid="${String(uid).replace(/["\\]/g, "")}"][data-index="${index}"] .series-thumb-media img`);
+    if (!img || !img.complete || !img.naturalWidth) return null;
+    const k = Math.min(limit / img.naturalWidth, limit / img.naturalHeight, 1);
+    const out = document.createElement("canvas");
+    out.width = Math.max(1, Math.round(img.naturalWidth * k));
+    out.height = Math.max(1, Math.round(img.naturalHeight * k));
+    out.getContext("2d").drawImage(img, 0, 0, out.width, out.height);
+    const blob = await toBlob(out);
+    return blob ? { blob, width: out.width, height: out.height } : null;
   }
 
   // Index into seriesList of the PR series holding `prSop`, and which displayable group it is in.
@@ -2986,6 +3031,16 @@ class ViewportController {
             if (render) await render();
           }
         }
+      }
+
+      // A slide (its base level is the one image): its saved view, else fitted. The 2D view state below does not apply.
+      if (this.selectedSeries && this.selectedSeries.slide) {
+        const sv = this.slideViewport;
+        if (!sv || !sv.active) return false;
+        if (ref.slideView) sv.applySlideView(ref.slideView);
+        else sv.resetView();
+        this.paintToolbar();
+        return true;
       }
 
       if (target.mpr && target.mpr.plane === "3d" && this.isVolumeRenderingAvailable()) {
