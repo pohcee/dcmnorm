@@ -1,0 +1,110 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const M = require("../src/viewer/slide-model.js");
+const level = (sop, columns, rows, tile, extra = {}) => ({ level: { sopInstanceUid: sop, totalColumns: columns, totalRows: rows, tileColumns: tile, tileRows: tile,
+  focalPlanes: 1, opticalPaths: 1, samplesPerPixel: 3, photometricInterpretation: "RGB", imageType: ["ORIGINAL", "PRIMARY", "VOLUME"], pixelSpacingMm: [0.00025 * columns / 1000 * 4, 0.00025 * columns / 1000 * 4], ...extra },
+  tiles: { kind: "full", tilesAcross: Math.ceil(columns / tile), tilesDown: Math.ceil(rows / tile) } });
+const pyramid = () => M.buildSlide({ levels: [level("l0", 1000, 750, 256, { pixelSpacingMm: [0.0005, 0.0005] }), level("l1", 500, 375, 256), level("l2", 250, 188, 128)], extras: [], skipped: [], opticalPaths: [{ identifier: "1" }] });
+
+test("per-axis mapping uses each axis's own ratio", () => {
+  const s = pyramid();
+  const l2 = s.levels[2];
+  assert.equal(l2.scaleX, 4);
+  assert.ok(Math.abs(l2.scaleY - 750 / 188) < 1e-12);
+  assert.deepEqual(M.levelToBase(l2, [250, 188]), [1000, 750]);   // bottom-right corner maps to the base's exactly
+  assert.deepEqual(M.baseToLevel(l2, [1000, 750]), [250, 188]);
+});
+test("auto level choice: smallest level whose pixels are not bigger than screen pixels, else base; a pin wins", () => {
+  const s = pyramid();
+  assert.equal(M.chooseLevel(s, 0.3, null), 1);    // 1/0.3 = 3.33: l1 (2) fits, l2 (4) would be magnified
+  assert.equal(M.chooseLevel(s, 0.25, null), 2);
+  assert.equal(M.chooseLevel(s, 2, null), 0);
+  assert.equal(M.chooseLevel(s, 2, 2), 2);
+});
+test("a level whose aspect differs by more than 1% is left out with a warning", () => {
+  const warnings = [];
+  const s = M.buildSlide({ levels: [level("l0", 1000, 750, 256), level("bad", 500, 400, 256), level("ok", 250, 188, 128)], extras: [], skipped: [], opticalPaths: [] }, { warn: (m) => warnings.push(m) });
+  assert.deepEqual(s.levels.map((l) => l.sop), ["l0", "ok"]);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /bad/);
+});
+test("visibleTiles crops edge tiles to the matrix and follows the frame order", () => {
+  const s = pyramid();
+  const tiles = M.visibleTiles(s, 0, { x: 700, y: 500, w: 1000, h: 1000 }, 0, 0);
+  assert.deepEqual(tiles.map((t) => [t.column, t.row, t.frame]), [[2, 1, 6], [3, 1, 7], [2, 2, 10], [3, 2, 11]]);
+  const corner = tiles.find((t) => t.column === 3 && t.row === 2);
+  assert.deepEqual(corner.baseRect, { x: 768, y: 512, w: 232, h: 238 });
+  assert.deepEqual(corner.uv, [232 / 256, 238 / 256]);
+});
+const sparseFrames = (withOffGrid) => {
+  const frames = [];
+  let f = 0;
+  for (let r = 0; r < 3; r++) for (let c = 0; c < 5; c++) if (!["1,1", "4,0", "2,2"].includes(`${c},${r}`)) frames.push({ frame: f++, columnPx: c * 128, rowPx: r * 128, focalPlane: 0, opticalPath: 0 });
+  if (withOffGrid) frames.push({ frame: f, columnPx: 192, rowPx: 0, focalPlane: 0, opticalPath: 0 });
+  return frames;
+};
+test("missingCells lists sparse holes and visibleTiles never returns them", () => {
+  const s = M.buildSlide({ levels: [{ ...level("sp", 520, 330, 128), tiles: { kind: "sparse", frames: sparseFrames(false) } }], extras: [], skipped: [], opticalPaths: [] });
+  const all = { x: 0, y: 0, w: 520, h: 330 };
+  const cells = M.visibleTiles(s, 0, all, 0, 0).map((t) => `${t.column},${t.row}`);
+  for (const hole of ["1,1", "4,0", "2,2"]) assert.ok(!cells.includes(hole), hole);
+  assert.deepEqual(M.missingCells(s, 0, all, 0, 0).map((t) => `${t.column},${t.row}`).sort(), ["1,1", "2,2", "4,0"]);
+});
+test("a sparse tile off the grid is placed at its own pixel position, in frame order", () => {
+  // sparse_native.dcm: 12 grid tiles plus frame 12 at (192, 0), overlapping cells (1,0) and (2,0).
+  const s = M.buildSlide({ levels: [{ ...level("sp", 520, 330, 128), tiles: { kind: "sparse", frames: sparseFrames(true) } }], extras: [], skipped: [], opticalPaths: [] });
+  const tiles = M.visibleTiles(s, 0, { x: 0, y: 0, w: 520, h: 128 }, 0, 0);
+  const off = tiles.find((t) => t.frame === 12);
+  assert.deepEqual(off.baseRect, { x: 192, y: 0, w: 128, h: 128 });
+  assert.equal(tiles.at(-1).frame, 12, "drawn last, over the grid tiles it overlaps");
+  assert.equal(M.frameFor(s.levels[0], 1, 0, 0, 0), 1, "the on-grid tile of cell (1,0) is still frame 1");
+  assert.equal(M.frameFor(s.levels[0], 4, 0, 0, 0), null);
+  assert.equal(M.missingCells(s, 0, { x: 0, y: 0, w: 520, h: 128 }, 0, 0).length, 1, "only hole (4,0); the cells under the off-grid tile are covered");
+});
+test("visibleTiles of a 100k slide at fit is bounded by the coarsest level", () => {
+  const levels = [1, 4, 16, 64].map((d) => level(`d${d}`, Math.ceil(100000 / d), Math.ceil(100000 / d), 256));
+  const s = M.buildSlide({ levels, extras: [], skipped: [], opticalPaths: [] });
+  const cam = M.fitCamera(s, 1920, 1080);
+  const li = M.chooseLevel(s, cam.scale, null);
+  assert.equal(li, 3);
+  assert.ok(M.visibleTiles(s, li, M.viewRect(cam, 1920, 1080), 0, 0).length <= 49);
+  assert.ok(M.visibleTiles(s, li, M.viewRect(cam, 1920, 1080), 0, 0).length + M.visibleTiles(s, 0, M.viewRect(M.zoomAbout(cam, 200, [960, 540], 1920, 1080), 1920, 1080), 0, 0).length < 200);
+});
+test("magnification and scale bar: 0.25 µm per screen px is 40×", () => {
+  const s = pyramid(); // base spacing 0.0005 mm = 0.5 µm
+  const cam = { centerX: 500, centerY: 375, scale: 2, rotation: 0, flipH: false, flipV: false };
+  assert.equal(M.magnification(s, cam), 40);
+  assert.equal(M.magnification(s, cam, 2), 40, "devicePixelRatio does not change the reported magnification");
+  assert.equal(M.formatMagnification(40), "≈ 40×");
+  assert.equal(M.formatMagnification(4.24), "≈ 4.2×");
+  const bar = M.scaleBar(s, cam, 120);
+  assert.deepEqual([bar.lengthUm, bar.px, bar.label], [20, 80, "20 µm"]);
+  assert.equal(M.scaleBar(s, { ...cam, scale: 0.01 }, 120).label, "5 mm");
+  assert.equal(M.scaleBar(s, { ...cam, scale: 0.025 }, 120).label, "2 mm");
+});
+test("no pixel spacing means no magnification and no scale bar", () => {
+  const s = M.buildSlide({ levels: [level("l0", 1000, 750, 256, { pixelSpacingMm: undefined })], extras: [], skipped: [], opticalPaths: [] });
+  const cam = M.fitCamera(s, 800, 600);
+  assert.equal(s.pixelSpacingMm, null);
+  assert.equal(M.magnification(s, cam), null);
+  assert.equal(M.scaleBar(s, cam), null);
+});
+test("zoomAbout keeps the base point under the pointer", () => {
+  const s = pyramid();
+  const cam = M.fitCamera(s, 800, 600);
+  const before = M.screenToBase(cam, [123, 456], 800, 600);
+  const after = M.screenToBase(M.zoomAbout(cam, 3.7, [123, 456], 800, 600), [123, 456], 800, 600);
+  assert.ok(Math.abs(before[0] - after[0]) < 1e-9 && Math.abs(before[1] - after[1]) < 1e-9);
+});
+test("camera round trip, pan, and placeholder levels", () => {
+  const s = pyramid();
+  const cam = { ...M.fitCamera(s, 800, 600), rotation: Math.PI / 2, flipH: true };
+  const p = M.baseToScreen(cam, [300, 200], 800, 600);
+  const b = M.screenToBase(cam, p, 800, 600);
+  assert.ok(Math.abs(b[0] - 300) < 1e-9 && Math.abs(b[1] - 200) < 1e-9);
+  const plain = M.fitCamera(s, 800, 600);
+  const moved = M.panBy(plain, 80, 0);
+  assert.ok(Math.abs(moved.centerX - (plain.centerX - 80 / plain.scale)) < 1e-9, "dragging right moves the centre left");
+  assert.deepEqual(M.placeholderLevels(s, 0), [2, 1]);
+  assert.deepEqual(M.placeholderLevels(s, 2), []);
+});
