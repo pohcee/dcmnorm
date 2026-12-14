@@ -690,3 +690,133 @@ fn a_level_whose_optical_paths_are_not_in_the_base_order_is_skipped() {
         layout.skipped[0].reason
     );
 }
+
+#[test]
+fn an_incompatible_first_candidate_of_a_size_does_not_hide_a_compatible_one() {
+    // Of two same-size candidates, the one whose optical paths are the base's is the level; the
+    // other is skipped (not dropped as a duplicate before the path check).
+    let with_path = |name: &str, id: &str, sop: &str| {
+        let mut object = open(name);
+        let mut item = InMemDicomObject::new_empty();
+        item.put(DataElement::new(
+            tags::OPTICAL_PATH_IDENTIFIER,
+            VR::SH,
+            PrimitiveValue::from(id),
+        ));
+        object.put(DataElement::new(
+            tags::OPTICAL_PATH_SEQUENCE,
+            VR::SQ,
+            dcmnorm_core::value::DataSetSequence::from(vec![item]),
+        ));
+        object.put(DataElement::new(
+            tags::SOP_INSTANCE_UID,
+            VR::UI,
+            PrimitiveValue::from(sop),
+        ));
+        object
+    };
+    let base = with_path("pyramid_l0_jpeg.dcm", "A", "1.2.3.1");
+    let small_b = with_path("pyramid_l1_jpeg.dcm", "B", "1.2.3.2");
+    let small_a = with_path("pyramid_l1_jpeg.dcm", "A", "1.2.3.3");
+    let layout = describe_wsi_layout(&[&base, &small_b, &small_a]).unwrap();
+    let kept: Vec<(usize, usize)> = layout
+        .levels
+        .iter()
+        .map(|l| (l.level.index, l.level.input_index))
+        .collect();
+    assert_eq!(kept, vec![(0, 0), (1, 2)]);
+    let skipped: Vec<usize> = layout.skipped.iter().map(|s| s.input_index).collect();
+    assert_eq!(skipped, vec![1]);
+}
+
+/// sparse_native.dcm with each frame's ZOffsetInSlideCoordinateSystem from `z` (mm) and, when
+/// given, a larger total pixel matrix (every frame stays inside it).
+fn sparse_with_z(
+    total: Option<(u32, u32)>,
+    sop: &str,
+    z: impl Fn(usize) -> f64,
+) -> DefaultDicomObject {
+    let mut sparse = open("sparse_native.dcm");
+    let per_frame: Vec<InMemDicomObject> = sparse
+        .get(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)
+        .unwrap()
+        .value()
+        .items()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(frame, item)| {
+            let mut item = item.clone();
+            let mut position = item
+                .get(tags::PLANE_POSITION_SLIDE_SEQUENCE)
+                .unwrap()
+                .value()
+                .items()
+                .unwrap()[0]
+                .clone();
+            position.put(DataElement::new(
+                tags::Z_OFFSET_IN_SLIDE_COORDINATE_SYSTEM,
+                VR::DS,
+                PrimitiveValue::from(format!("{}", z(frame))),
+            ));
+            item.put(DataElement::new(
+                tags::PLANE_POSITION_SLIDE_SEQUENCE,
+                VR::SQ,
+                dcmnorm_core::value::DataSetSequence::from(vec![position]),
+            ));
+            item
+        })
+        .collect();
+    sparse.put(DataElement::new(
+        tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE,
+        VR::SQ,
+        dcmnorm_core::value::DataSetSequence::from(per_frame),
+    ));
+    if let Some((columns, rows)) = total {
+        sparse.put(DataElement::new(
+            tags::TOTAL_PIXEL_MATRIX_COLUMNS,
+            VR::UL,
+            PrimitiveValue::from(columns),
+        ));
+        sparse.put(DataElement::new(
+            tags::TOTAL_PIXEL_MATRIX_ROWS,
+            VR::UL,
+            PrimitiveValue::from(rows),
+        ));
+    }
+    sparse.put(DataElement::new(
+        tags::SOP_INSTANCE_UID,
+        VR::UI,
+        PrimitiveValue::from(sop),
+    ));
+    sparse
+}
+
+#[test]
+fn a_sparse_level_whose_focal_planes_are_not_the_base_levels_is_skipped() {
+    // Plane index i must be the same Z at every level: base Z [0, 0.001] mm and a coarser level
+    // with only Z 0.001 would show Z 0.001 as plane 0 at its zoom.
+    let base = sparse_with_z(Some((1040, 660)), "1.2.3.1", |frame| {
+        if frame % 2 == 0 {
+            0.0
+        } else {
+            0.001
+        }
+    });
+    let off = sparse_with_z(None, "1.2.3.2", |_| 0.001);
+    let layout = describe_wsi_layout(&[&base, &off]).unwrap();
+    assert_eq!(layout.levels.len(), 1);
+    assert_eq!(layout.levels[0].level.focal_planes, 2);
+    assert_eq!(layout.skipped.len(), 1);
+    assert_eq!(layout.skipped[0].input_index, 1);
+    assert!(
+        layout.skipped[0].reason.contains("focal plane"),
+        "{}",
+        layout.skipped[0].reason
+    );
+    // A coarser level with only the base's first plane keeps plane 0's Z: it stays.
+    let first = sparse_with_z(None, "1.2.3.3", |_| 0.0);
+    let layout = describe_wsi_layout(&[&base, &first]).unwrap();
+    assert_eq!(layout.levels.len(), 2);
+    assert!(layout.skipped.is_empty());
+}

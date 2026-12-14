@@ -492,8 +492,9 @@ dcmnorm --wsi-layout slide/*.dcm layout.json     # into a file
 (The keys come out in alphabetical order.)
 
 - `levels`: the pyramid levels (the instances that aren't a LABEL or OVERVIEW), base (largest)
-  first. Of two instances with the same total pixel matrix only the first in `FILES` is kept; the
-  other is in neither `levels` nor `skipped`. `inputIndex` is the
+  first. Of two instances with the same total pixel matrix only the first in `FILES` that fits the
+  base level (its optical paths and focal planes, see `skipped`) is kept; the other is in neither
+  `levels` nor `skipped`. `inputIndex` is the
   instance's position in `FILES`; `downsample` is base `totalColumns` / this level's.
   `sopInstanceUid`, `seriesInstanceUid` and `pixelSpacingMm` are left out when the file has none.
 - `tiles.kind: "full"` (TILED_FULL): no frame is listed. The frame (0-based) of the tile at
@@ -510,7 +511,8 @@ dcmnorm --wsi-layout slide/*.dcm layout.json     # into a file
   A LABEL or OVERVIEW given alone gives a layout with no levels.
 - `skipped`: level candidates that couldn't be described (a missing total pixel matrix, sparse
   frames that can't be placed, optical paths that aren't the base level's in the base level's
-  order), each with its `reason`, in input order.
+  order, or - a sparse level beside a sparse base - focal planes whose Z offsets aren't the base
+  level's first ones), each with its `reason`, in input order.
 - `opticalPaths`: the base level's optical paths in order, with `description` and
   `objectiveLensPower` when present and whether the path has an ICC profile.
 
