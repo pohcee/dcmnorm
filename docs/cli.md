@@ -491,8 +491,9 @@ dcmnorm --wsi-layout slide/*.dcm layout.json     # into a file
 
 (The keys come out in alphabetical order.)
 
-- `levels`: the pyramid levels (every instance that isn't a LABEL or OVERVIEW), base (largest)
-  first. `inputIndex` is the
+- `levels`: the pyramid levels (the instances that aren't a LABEL or OVERVIEW), base (largest)
+  first. Of two instances with the same total pixel matrix only the first in `FILES` is kept; the
+  other is in neither `levels` nor `skipped`. `inputIndex` is the
   instance's position in `FILES`; `downsample` is base `totalColumns` / this level's.
   `sopInstanceUid`, `seriesInstanceUid` and `pixelSpacingMm` are left out when the file has none.
 - `tiles.kind: "full"` (TILED_FULL): no frame is listed. The frame (0-based) of the tile at
@@ -500,10 +501,11 @@ dcmnorm --wsi-layout slide/*.dcm layout.json     # into a file
   `((opticalPath * focalPlanes + focalPlane) * tilesDown + row) * tilesAcross + column`, with
   `tilesAcross` = ceil(totalColumns / tileColumns) and `tilesDown` = ceil(totalRows / tileRows).
   Tile (`column`, `row`) is at (`column` x `tileColumns`, `row` x `tileRows`).
-- `tiles.kind: "sparse"` (TILED_SPARSE): `frames` lists every frame, in frame order, with its
-  top-left `columnPx` / `rowPx` in the level's pixels (0-based) and its `focalPlane` and
+- `tiles.kind: "sparse"` (TILED_SPARSE): `frames` lists the frames, in frame order, with their
+  top-left `columnPx` / `rowPx` in the level's pixels (0-based) and their `focalPlane` and
   `opticalPath`. A position need not be on the tile grid, and a position no frame covers has no
-  tile.
+  tile. On a level with several optical paths, a frame whose optical path identifier matches none
+  of the declared paths is left out; a frame with no identifier at all makes the level `skipped`.
 - `extras`: the LABEL and OVERVIEW images (ImageType value 3), with their size, in input order.
   A LABEL or OVERVIEW given alone gives a layout with no levels.
 - `skipped`: level candidates that couldn't be described (a missing total pixel matrix, sparse

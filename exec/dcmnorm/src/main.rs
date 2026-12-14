@@ -5154,8 +5154,20 @@ fn wsi_layout_paths(cli: &Cli) -> (&[PathBuf], Option<&Path>) {
 /// overwritten only when it is a previous layout (a JSON object with `levels` and
 /// `opticalPaths`); anything else is refused and left as it is.
 fn refuse_output_over_other_json(output: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let Ok(bytes) = fs::read(output) else {
-        return Ok(()); // a new file (or one that can't be read: the write will say why)
+    let bytes = match fs::read(output) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()), // a new file
+        // One that exists but can't be read can't be shown to be a previous layout.
+        Err(error) => {
+            return Err(io::Error::new(
+                error.kind(),
+                format!(
+                    "--wsi-layout: OUTPUT {} exists and can't be read ({error}), so it was not overwritten",
+                    output.display()
+                ),
+            )
+            .into())
+        }
     };
     let is_layout = serde_json::from_slice::<serde_json::Value>(&bytes)
         .ok()
@@ -7940,6 +7952,33 @@ mod tests {
         .unwrap();
         run(&layout).unwrap();
         assert_eq!(fs::read_to_string(&layout).unwrap(), first);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wsi_layout_refuses_an_existing_output_it_cannot_read() {
+        // A write-only .json can't be checked for being a previous layout, so it is refused.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_output_path("wsi-layout-unreadable");
+        fs::create_dir_all(&dir).unwrap();
+        let slide = dir.join("slide");
+        fs::copy(fixture_path("wsi_synth/sparse_native.dcm"), &slide).unwrap();
+        let output = dir.join("notes.json");
+        fs::write(&output, "keep me\n").unwrap();
+        fs::set_permissions(&output, fs::Permissions::from_mode(0o200)).unwrap();
+        let readable = fs::read(&output).is_ok(); // root reads it anyway
+        let cli = Cli {
+            paths: vec![slide.clone(), output.clone()],
+            wsi_layout: true,
+            ..base_cli()
+        };
+        let result = super::run_wsi_layout(&cli);
+        fs::set_permissions(&output, fs::Permissions::from_mode(0o600)).unwrap();
+        if !readable {
+            assert!(result.is_err());
+            assert_eq!(fs::read_to_string(&output).unwrap(), "keep me\n");
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

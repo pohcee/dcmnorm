@@ -702,7 +702,7 @@ pub(crate) fn wsi_frame_icc_profile(
                 .unwrap_or(1)
                 .max(1);
             let per_path = planes.checked_mul(across)?.checked_mul(down)?;
-            usize::try_from(u64::try_from(frame_index).ok()? / per_path).ok()?
+            usize::try_from(u64::try_from(frame_index).ok()?.checked_div(per_path)?).ok()?
         }
         WsiDimensionOrganization::TiledSparse => {
             if paths.len() < 2 {
@@ -981,7 +981,8 @@ fn optical_path_infos(object: &InMemDicomObject) -> Vec<WsiOpticalPathInfo> {
             identifier: text(item, tags::OPTICAL_PATH_IDENTIFIER)
                 .unwrap_or_else(|| (index + 1).to_string()),
             description: text(item, tags::OPTICAL_PATH_DESCRIPTION),
-            objective_lens_power: float(item, tags::OBJECTIVE_LENS_POWER),
+            objective_lens_power: float(item, tags::OBJECTIVE_LENS_POWER)
+                .filter(|power| power.is_finite()),
             has_icc_profile: item.get(tags::ICC_PROFILE).is_some(),
         })
         .collect()

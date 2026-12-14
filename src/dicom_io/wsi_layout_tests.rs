@@ -608,3 +608,44 @@ fn a_multi_path_sparse_level_whose_paths_have_no_identifier_is_skipped_not_empty
         layout.skipped[0].reason
     );
 }
+
+#[test]
+fn a_nonfinite_objective_lens_power_is_left_out() {
+    // DS text Rust parses as NaN or infinity must not reach the layout (JSON would write null).
+    for text in ["NaN", "1e999"] {
+        let mut slide = open("full_mono_2planes.dcm");
+        let mut item = InMemDicomObject::new_empty();
+        item.put(DataElement::new(
+            tags::OPTICAL_PATH_IDENTIFIER,
+            VR::SH,
+            PrimitiveValue::from("1"),
+        ));
+        item.put(DataElement::new(
+            tags::OBJECTIVE_LENS_POWER,
+            VR::DS,
+            PrimitiveValue::from(text),
+        ));
+        slide.put(DataElement::new(
+            tags::OPTICAL_PATH_SEQUENCE,
+            VR::SQ,
+            dcmnorm_core::value::DataSetSequence::from(vec![item]),
+        ));
+        let layout = describe_wsi_layout(&[&slide]).unwrap();
+        assert_eq!(layout.optical_paths[0].objective_lens_power, None, "{text}");
+        let json = super::wsi::wsi_layout_json(&layout);
+        assert!(
+            json["opticalPaths"][0].get("objectiveLensPower").is_none(),
+            "{text}: {json}"
+        );
+    }
+}
+
+#[test]
+fn icc_lookup_of_a_tiled_full_header_with_an_empty_matrix_is_none() {
+    // TotalPixelMatrixColumns/Rows = 0 gives a zero-tile grid; the lookup must not divide by it.
+    for tag in [tags::TOTAL_PIXEL_MATRIX_COLUMNS, tags::TOTAL_PIXEL_MATRIX_ROWS] {
+        let mut slide = open("full_mono_2planes.dcm");
+        slide.put(DataElement::new(tag, VR::UL, PrimitiveValue::from(0_u32)));
+        assert_eq!(super::wsi::wsi_frame_icc_profile(&slide, 0), None);
+    }
+}
