@@ -270,7 +270,8 @@ fn a_sparse_level_with_truncated_per_frame_items_is_skipped_and_the_rest_describ
 }
 
 // Fixtures for test/wsi_layout/expected.json: the shapes the real and synthetic slides never
-// reach (extras, a skipped instance, two optical paths with a description). They are headers of
+// reach (extras, a skipped instance, two optical paths with a description, a level without pixel
+// spacing or UIDs). They are headers of
 // the wsi_synth files with a few bytes of pixel data, so each is a few KB. Regenerate with
 // DCMNORM_WRITE_WSI_LAYOUT_FIXTURES=1 cargo test --lib wsi_layout_fixtures; without it the test
 // checks the committed files are exactly what the generator writes.
@@ -366,11 +367,19 @@ fn layout_fixtures() -> Vec<(&'static str, DefaultDicomObject)> {
         ]),
     ));
     small_pixel_data(&mut two);
+    // A level with none of the optional values: no pixel spacing (no PixelMeasuresSequence) and no SOP or series
+    // instance UID, so the JSON leaves pixelSpacingMm, sopInstanceUid and seriesInstanceUid out.
+    let mut bare = open("pyramid_l2_native.dcm");
+    bare.remove_element(tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE);
+    bare.remove_element(tags::SOP_INSTANCE_UID);
+    bare.remove_element(tags::SERIES_INSTANCE_UID);
+    small_pixel_data(&mut bare);
     vec![
         ("layout_label_small.dcm", label),
         ("layout_overview_small.dcm", overview),
         ("layout_skipped_no_matrix_small.dcm", skipped),
         ("layout_two_paths_small.dcm", two),
+        ("layout_bare_level_small.dcm", bare),
     ]
 }
 
@@ -462,6 +471,14 @@ fn wsi_layout_json_has_exactly_the_documented_keys() {
         keys(&sparse["levels"][0]["tiles"]["frames"][0]),
         ["columnPx", "focalPlane", "frame", "opticalPath", "rowPx"]
     );
+
+    // A level with no pixel spacing and no UIDs leaves those keys out.
+    let bare = layout_fixtures().remove(4).1;
+    let bare = super::wsi::wsi_layout_json(&describe_wsi_layout(&[&bare]).unwrap());
+    let level_keys = keys(&bare["levels"][0]["level"]);
+    for absent in ["pixelSpacingMm", "seriesInstanceUid", "sopInstanceUid"] {
+        assert!(!level_keys.contains(&absent), "{absent} in {level_keys:?}");
+    }
 
     // The optional keys when present: description and objectiveLensPower.
     let two = layout_fixtures().remove(3).1;

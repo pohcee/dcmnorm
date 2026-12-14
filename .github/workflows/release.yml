@@ -719,7 +719,8 @@ jobs:
         run: python packaging/smoke_test.py bindings/python/dist/*.whl --same-cli-as cli-dist/*.whl
 
       - name: Frame API tests on the wheel
-        # bindings/python/test/test_frames.py against test/frames/expected.json (the wasm build's results).
+        # bindings/python/test/test_frames.py against test/frames/expected.json and
+        # test/wsi_layout/expected.json (the wasm build's results).
         shell: bash
         run: |
           set -euo pipefail

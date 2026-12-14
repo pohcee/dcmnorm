@@ -35,6 +35,98 @@ use wasm_bindgen::prelude::*;
 
 const VL_WHOLE_SLIDE_MICROSCOPY_SOP_CLASS_UID: &str = "1.2.840.10008.5.1.4.1.1.77.1.6";
 
+// describeWsiLayout's result: the same shape as the Node binding's WsiSlideLayout
+// (bindings/node/dcmnorm.d.ts) and `dcmnorm --wsi-layout`.
+#[wasm_bindgen(typescript_custom_section)]
+const TS_WSI_LAYOUT: &'static str = r#"
+/** One pyramid level of a slide. Optional keys are left out when the file has no value. */
+export interface WsiLayoutLevel {
+  index: number;
+  /** Position of this instance in `headers`. */
+  inputIndex: number;
+  totalColumns: number;
+  totalRows: number;
+  tileColumns: number;
+  tileRows: number;
+  numberOfFrames: number;
+  dimensionOrganization: "TILED_FULL" | "TILED_SPARSE";
+  focalPlanes: number;
+  opticalPaths: number;
+  samplesPerPixel: number;
+  photometricInterpretation: string;
+  transferSyntaxUid: string;
+  imageType: string[];
+  sopInstanceUid?: string;
+  seriesInstanceUid?: string;
+  /** Row and column spacing in mm. */
+  pixelSpacingMm?: [number, number];
+  /** Base totalColumns / this level's. */
+  downsample: number;
+}
+
+/**
+ * TILED_FULL: every grid cell has a tile; the frame of cell (column, row) is
+ * `((opticalPath * focalPlanes + focalPlane) * tilesDown + row) * tilesAcross + column`.
+ */
+export interface WsiFullTiles {
+  kind: "full";
+  tilesAcross: number;
+  tilesDown: number;
+  frameOrder: string;
+}
+
+/** One TILED_SPARSE frame: its top-left in the level's pixels (0-based, not always on the grid). */
+export interface WsiSparseFrame {
+  frame: number;
+  columnPx: number;
+  rowPx: number;
+  focalPlane: number;
+  opticalPath: number;
+}
+
+/** TILED_SPARSE: every frame, in frame order. A position no frame covers has no tile. */
+export interface WsiSparseTiles {
+  kind: "sparse";
+  frames: WsiSparseFrame[];
+}
+
+export interface WsiLevelLayout {
+  level: WsiLayoutLevel;
+  tiles: WsiFullTiles | WsiSparseTiles;
+}
+
+/** A LABEL or OVERVIEW image of the slide. */
+export interface WsiExtraImage {
+  kind: "LABEL" | "OVERVIEW";
+  inputIndex: number;
+  sopInstanceUid: string;
+  columns: number;
+  rows: number;
+}
+
+/** A level candidate left out of the layout, and why. */
+export interface WsiSkippedInstance {
+  inputIndex: number;
+  sopInstanceUid: string;
+  reason: string;
+}
+
+export interface WsiOpticalPath {
+  identifier: string;
+  description?: string;
+  objectiveLensPower?: number;
+  hasIccProfile: boolean;
+}
+
+export interface WsiSlideLayout {
+  /** Base (largest) first. */
+  levels: WsiLevelLayout[];
+  extras: WsiExtraImage[];
+  skipped: WsiSkippedInstance[];
+  opticalPaths: WsiOpticalPath[];
+}
+"#;
+
 #[wasm_bindgen(typescript_custom_section)]
 const TS_TYPES: &'static str = r#"
 export interface ReadJsonOptions {
@@ -416,6 +508,9 @@ extern "C" {
 
     #[wasm_bindgen(typescript_type = "WsiLevel[]")]
     pub type JsWsiLevelList;
+
+    #[wasm_bindgen(typescript_type = "WsiSlideLayout")]
+    pub type JsWsiSlideLayout;
 }
 
 fn to_js_err(err: impl std::fmt::Display) -> JsError {
@@ -1691,13 +1786,14 @@ pub fn describe_wsi_files(files: Array) -> Result<JsWsiLevelList, JsError> {
 /// its bytes before Pixel Data (`FrameIndex.header`). The result is plain objects and arrays
 /// (maps are not `Map`s), so `JSON.stringify` of it is the shared `test/wsi_layout` shape.
 #[wasm_bindgen(js_name = describeWsiLayout)]
-pub fn describe_wsi_layout_js(headers: Array) -> Result<JsValue, JsError> {
+pub fn describe_wsi_layout_js(headers: Array) -> Result<JsWsiSlideLayout, JsError> {
     let objects = parse_wsi_files(&headers)?;
     let refs: Vec<&DefaultDicomObject> = objects.iter().collect();
     let layout = describe_wsi_layout(&refs).map_err(to_js_err)?;
-    wsi_layout_json(&layout)
+    let value = wsi_layout_json(&layout)
         .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
-        .map_err(to_js_err)
+        .map_err(to_js_err)?;
+    Ok(value.unchecked_into())
 }
 
 /// Stitches a VL Whole Slide Microscopy image into one JPEG/PNG/raw image: `files` are the

@@ -1,7 +1,9 @@
 """Tests of the frame APIs (index_frames, decode_frame, FrameDecoder, frame_decoder_support,
 single_frame_object) against test/frames/expected.json - the wasm build's index and decoded
 bytes for the same fixtures, which bindings/wasm/test/frames-parity.mjs keeps equal to the Node
-binding's - and of write_spatial_registration / read_spatial_registration. expected.json is a
+binding's - of describe_wsi_layout against test/wsi_layout/expected.json (the wasm build's
+describeWsiLayout, which bindings/wasm/test/wsi-layout-parity.mjs keeps honest), and of
+write_spatial_registration / read_spatial_registration. Each expected.json is a
 regression snapshot of dcmnorm's own output: it shows the bindings agree and don't drift, not
 that the samples match another reader (see bindings/wasm/test/frames-parity.mjs). Plain asserts,
 run as a script like smoke.py (which also runs it)."""
@@ -320,7 +322,7 @@ def main():
     for name, test in sorted(globals().items()):
         if name.startswith("test_") and callable(test):
             test()
-    print("frame and registration tests passed")
+    print("frame, registration and WSI layout tests passed")
 
 
 if __name__ == "__main__":
