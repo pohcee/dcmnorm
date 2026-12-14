@@ -1490,9 +1490,17 @@
     // Panes showing the same slide share its measurements: they go only when no other pane still shows it.
     clearSlide(studyUid, sopUid) {
       const store = this.store();
+      // Another pane of a live controller (a controller whose destroy() threw part-way can leave its overlay registered)
+      // that shows the slide, or whose slide viewport is still asking for the layout of the series that holds it.
+      const holds = (series) => {
+        const g = series && series.slide;
+        return !!(g && [...(g.levels || []), ...(g.members || []), g.label, g.overview].some((inst) => inst && inst.sopInstanceUID === sopUid && (!inst.studyInstanceUID || inst.studyInstanceUID === studyUid)));
+      };
       const shown = Array.from(MeasurementOverlay.instances).some((o) => {
-        const sv = o !== this && o.c && o.c.slideViewport;
-        return !!(sv && sv.active && sv.slide && sv.slide.base && sv.slide.base.sop === sopUid && sv._study === studyUid);
+        const sv = o !== this && o.c && !o.c.destroyed && o.c.slideViewport;
+        if (!sv) return false;
+        if (sv.active && sv.slide && sv.slide.base && sv.slide.base.sop === sopUid && sv._study === studyUid) return true;
+        return !!(sv.loading && holds(o.c.selectedSeries));
       });
       if (store && !shown) {
         for (const r of store.list({ studyUid })) {

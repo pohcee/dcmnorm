@@ -19,6 +19,7 @@
  *                                    unpins, hides the canvas, detaches its listeners
  *   destroy()                        close() and dispose of the tile layer if the viewport made it
  *   active, slide, camera, levelIndex, pinnedLevel, monochrome
+ *   loading                          an open() is waiting for its layout (the slide is not shown yet)
  *   setPinnedLevel(indexOrNull), setFocalPlane(i), setOpticalPath(i)   focalPlane, opticalPath: the selection
  *   centerOn(baseX, baseY)           the camera's centre moves there (scale, level and rotation kept)
  *   drawOverview(canvas[, {complete}]) the whole slide into `canvas` (the HUD's inset) from the tiles of the coarsest level
@@ -157,6 +158,7 @@
       this._inflight = new Map(); // tile key -> { requestId, item }
       this._queue = [];
       this._layoutRequestId = null;
+      this._loading = false;
       this._errors = new Map(); // tile key -> message: tiles that could not be shown (marked, tried again on a view change)
       this._errorReported = false; // the status bar names the first failed tile of this slide only
       this._errorStatus = null; // the status text that report wrote
@@ -168,6 +170,7 @@
     }
 
     get active() { return this._active; }
+    get loading() { return !!this._loading; }
     get slide() { return this._slide; }
     get camera() { return this._camera ? { ...this._camera } : null; }
     get pinnedLevel() { return this._pinned; }
@@ -221,11 +224,15 @@
       const studyUid = (instance && instance.studyInstanceUID) || (this.controller && this.controller.studyEntry && this.controller.studyEntry.studyInstanceUID);
       const request = this.source.wsRequest("studies.wsiLayout", { studyInstanceUID: studyUid, seriesInstanceUID: seriesInfo.seriesInstanceUID });
       this._layoutRequestId = request.requestId || null;
+      this._loading = true;
       let answer;
       try {
         answer = await request;
       } finally {
-        if (generation === this._generation) this._layoutRequestId = null;
+        if (generation === this._generation) {
+          this._layoutRequestId = null;
+          this._loading = false;
+        }
       }
       if (generation !== this._generation) return false;
       const slide = model().buildSlide(answer && answer.layout, { warn: (message) => console.warn(message) });

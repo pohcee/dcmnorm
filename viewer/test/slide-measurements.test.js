@@ -81,3 +81,40 @@ test("a measurement's value stays inside a narrow area when it fits on neither s
   assert.equal(l.label.anchor, "end");
   assert.equal(l.label.x, 92);
 });
+
+test("clearSlide: a pane of a destroyed controller left registered never keeps a slide's measurements; a live pane, or one loading the slide, does", () => {
+  const { MeasurementOverlay } = DVM;
+  const removed = [];
+  const store = { list: () => [{ id: "m1", space: "slide", sopUid: "S" }, { id: "m2", space: "image", sopUid: "S" }], remove: (id) => removed.push(id) };
+  const showing = () => ({ active: true, slide: { base: { sop: "S" } }, _study: "ST" });
+  const closing = { c: {}, store: () => store, _closeTextInput() {} };
+  // A controller whose destroy() threw before its overlay was destroyed: still registered, its slide viewport still active.
+  const ghost = { c: { destroyed: true, slideViewport: showing() } };
+  MeasurementOverlay.instances.add(ghost);
+  try {
+    MeasurementOverlay.prototype.clearSlide.call(closing, "ST", "S");
+    assert.deepEqual(removed, ["m1"], "the slide's measurements go with the last live pane");
+    const live = { c: { slideViewport: showing() } };
+    MeasurementOverlay.instances.add(live);
+    removed.length = 0;
+    MeasurementOverlay.prototype.clearSlide.call(closing, "ST", "S");
+    MeasurementOverlay.instances.delete(live);
+    assert.deepEqual(removed, [], "another live pane still shows the slide");
+    // A pane whose slide viewport is still asking for the same slide's layout (its selected series owns the closing
+    // slide's base) is about to show it: the measurements stay. Once it is no longer loading, it doesn't count.
+    const slideSeries = { slide: { levels: [{ sopInstanceUID: "S", studyInstanceUID: "ST" }], members: [], label: null, overview: null } };
+    const loading = { c: { selectedSeries: slideSeries, slideViewport: { active: false, loading: true } } };
+    MeasurementOverlay.instances.add(loading);
+    MeasurementOverlay.prototype.clearSlide.call(closing, "ST", "S");
+    assert.deepEqual(removed, [], "a pane loading the same slide keeps its measurements");
+    MeasurementOverlay.prototype.clearSlide.call(closing, "OTHER", "S");
+    assert.deepEqual(removed, ["m1"], "a pane loading a slide of another study does not");
+    removed.length = 0;
+    loading.c.slideViewport.loading = false;
+    MeasurementOverlay.prototype.clearSlide.call(closing, "ST", "S");
+    MeasurementOverlay.instances.delete(loading);
+    assert.deepEqual(removed, ["m1"], "a pane that stopped loading and shows nothing does not");
+  } finally {
+    MeasurementOverlay.instances.delete(ghost);
+  }
+});
