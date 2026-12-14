@@ -284,11 +284,31 @@
     // ---- drawing ----
 
     render() {
-      if (!this.active || this._raf) return;
+      if (!this.active) return;
+      this._forgetErrorsOffScreen();
+      if (this._raf) return;
       this._raf = this.win.requestAnimationFrame(() => {
         this._raf = 0;
         this._draw();
       });
+    }
+
+    // A failed cell is tried again once it has left the screen and comes back (or the grid changes). Done on every
+    // render request, not only in the frame's draw: a page away and back within one frame still leaves the screen.
+    _forgetErrorsOffScreen() {
+      if (!this._errors.size) return;
+      const c = this.controller;
+      const positions = this.positions;
+      const first = this._firstOf(positions);
+      const [rows, cols] = G().GRIDS[this._grid];
+      const images = imagesOf(c.selectedSeries);
+      const visible = new Set();
+      for (let i = 0; i < rows * cols; i += 1) {
+        const position = positions.at(first + i);
+        const instance = position && images[position.imageIndex];
+        if (instance) visible.add(`${instance.sopInstanceUID}:${position.frameIndex}`);
+      }
+      for (const key of [...this._errors.keys()]) if (!visible.has(key)) this._errors.delete(key);
     }
 
     _draw() {
