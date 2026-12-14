@@ -359,7 +359,7 @@
   //   decodeForTest(sopInstanceUid, frameIndex) -> Promise<FrameResult>: that frame through the decode worker's frame op
   //                                           (output "pixels", icc "apply"), as the source's _frame gives it
   //   requestLog                              that source's requests in order, { action, sopInstanceUID, frameIndex }
-  //                                           (WasmSource.requestLog, turned on here), or []
+  //                                           (WasmSource.requestLog, turned on here; its last 10000), or []
   var debugSource = null;
   var debugHook = false;
   if (typeof window !== "undefined" && !Object.prototype.hasOwnProperty.call(window, "__dvSource")) {

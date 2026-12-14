@@ -3380,9 +3380,9 @@ class ViewportController {
   // is not an error for any of the callers that log a failed render.
   async renderCurrentSeriesImage(overrideWindowCenter, overrideWindowWidth) {
     if (this.destroyed) return;
-    // A slide draws itself (a resize, or any other repaint of this pane).
+    // A slide draws itself (a resize, or any other repaint of this pane): what the new view needs is requested too.
     if (this.slideViewport && this.slideViewport.active) {
-      this.slideViewport.render();
+      this.slideViewport.relayout();
       return;
     }
     try {
@@ -5631,8 +5631,10 @@ class ViewportController {
     if (!opened || this.selectedSeries !== series || this.destroyed) return;
     this.$root.find(".viewer-placeholder").hide();
     this._setHud(getSeriesDisplayLabel(series), `Slide · ${this.slideViewport.slide.levels.length} levels`);
-    // A slide has no scroll, crosshair or MPR tool: anything but its own tools becomes Pan.
-    if (!["pan", "zoom", "window"].includes(this.viewerToolMode) && !this.isMeasureToolMode()) this.setViewerToolMode("pan");
+    // A slide has no scroll, crosshair or MPR tool, and W/L only on a monochrome slide: anything but its own tools
+    // becomes Pan.
+    const slideTools = this.slideViewport.monochrome ? ["pan", "zoom", "window"] : ["pan", "zoom"];
+    if (!slideTools.includes(this.viewerToolMode) && !this.isMeasureToolMode()) this.setViewerToolMode("pan");
     this.paintToolbar();
   }
 

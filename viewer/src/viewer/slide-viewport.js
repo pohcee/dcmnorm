@@ -25,6 +25,7 @@
  *                flipH, flipV }
  *   screenToBase([sx, sy]) / baseToScreen([x, y])   CSS px of the canvas <-> base-level pixels
  *   render()                         one draw on the next animation frame
+ *   relayout()                       the pane changed size: the tiles the new view needs are requested, then a draw
  *   onChange(callback) -> unsubscribe   after every draw (HUD, measurement overlay)
  *
  * camera is DVSlideModel's: { centerX, centerY, scale (CSS px per base px), rotation (radians), flipH, flipV }.
@@ -66,7 +67,7 @@
 
   // ---- the document's tile cache ----
 
-  const CACHES = typeof WeakMap !== "undefined" ? new WeakMap() : null;
+  const CACHES = new WeakMap();
 
   /** The document's TileCache: an evicted entry's texture is released from the layer that holds it. */
   function sharedCache(doc) {
@@ -110,6 +111,7 @@
       this._ownKeys = new Set(); // this viewport's cache keys
       this._layer = null;
       this._listeners = new Set();
+      this._uploading = 0; // uploadAsync calls under way (across closes: a stale one releases its own texture)
       this._resetState();
       this._generation = 0;
       this._cancelled = 0;
@@ -247,6 +249,11 @@
 
     _setCamera(camera) {
       this._camera = { ...camera, scale: this._clampScale(camera.scale) };
+      this._viewChanged();
+    }
+
+    // The pane was resized: the camera keeps its centre and scale, and the view rect it now covers is requested.
+    relayout() {
       this._viewChanged();
     }
 
@@ -456,6 +463,7 @@
           const layer = this._layer;
           const gpuKey = `${this._cacheKey(item.key)}#${++uploadSeq}`;
           let bytes;
+          this._uploading++;
           try {
             bytes = await layer.uploadAsync(gpuKey, response);
           } catch (error) {
@@ -463,6 +471,8 @@
             if (!current() || (error && error.rendererDisposed)) return settle();
             settle();
             return this._fail(error);
+          } finally {
+            this._uploading--;
           }
           // release(key) does not stop an upload in flight: an upload no longer wanted is released here, by its own key.
           if (!current()) {
@@ -506,6 +516,7 @@
       this.canvas.classList.add("hidden");
       const message = `This slide could not be shown: ${(error && error.message) || error}`;
       if (this.controller && typeof this.controller.showLoadFailure === "function") this.controller.showLoadFailure(message);
+      if (typeof globalThis.setStatusText === "function") globalThis.setStatusText(message);
       this._checkIdle();
     }
 
@@ -649,12 +660,15 @@
       return [size.width / 2, size.height / 2];
     }
 
-    /** The colour [r, g, b] at the canvas centre, drawn now. */
-    _readPixelForTest() {
+    /** The colour [r, g, b] at CSS point `point` of the canvas (default: its centre), drawn now. */
+    _readPixelForTest(point = null) {
       this._draw();
       const ctx = this.canvas.getContext("2d");
       if (!ctx) return null;
-      const d = ctx.getImageData(Math.floor(this.canvas.width / 2), Math.floor(this.canvas.height / 2), 1, 1).data;
+      const dpr = this._dpr();
+      const x = point ? Math.floor(point[0] * dpr) : Math.floor(this.canvas.width / 2);
+      const y = point ? Math.floor(point[1] * dpr) : Math.floor(this.canvas.height / 2);
+      const d = ctx.getImageData(x, y, 1, 1).data;
       return [d[0], d[1], d[2]];
     }
 
@@ -673,6 +687,10 @@
 
     get _firstTileWindowForTest() {
       return this._firstWindow;
+    }
+
+    get _uploadsForTest() {
+      return this._uploading;
     }
 
     get _cancelledForTest() {

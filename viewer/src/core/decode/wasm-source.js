@@ -68,7 +68,7 @@ export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTex
 
 // The interactive actions (render-server's RenderSocket.INTERACTIVE_ACTIONS).
 const INTERACTIVE_ACTIONS = Object.freeze(["studies.render", "studies.pdf", "studies.histogram", "studies.mprReformat"]);
-// The most requests the debug requestLog keeps (the first ones).
+// The most requests the debug requestLog keeps (the most recent ones).
 const REQUEST_LOG_MAX = 10000;
 // render-server studies-handler.js DEFAULT_PRIORITY.
 const DEFAULT_PRIORITY = Object.freeze({
@@ -354,7 +354,7 @@ export class WasmStudySource {
     this._wsiLayoutsInflight = new Map(); // `${study uid}\n${series uid}` -> the one layout job running
     this._wsiLayouts = new Map(); // study uid -> Map(series uid -> {layout, sopByInputIndex}) (studies.wsiLayout)
     // Debug (window.__dvSource.requestLog): null until the page's debug hook turns it on with []; then every request, in
-    // order, as { action, sopInstanceUID, frameIndex } (null when the payload has none), up to REQUEST_LOG_MAX entries.
+    // order, as { action, sopInstanceUID, frameIndex } (null when the payload has none), the last REQUEST_LOG_MAX of them.
     this.requestLog = null;
     this._readyFired = false;
     this._lru = createTextureLru({ maxBytes: opts.textureCacheBytes });
@@ -785,7 +785,8 @@ export class WasmStudySource {
     const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
     const priority = (payload && payload.priority) || DEFAULT_PRIORITY[action] || "texture";
     const entry = { id, action, priority, interactive: this.isInteractiveRequest(action, payload), jobs: [], cancelled: false, reject: null };
-    if (Array.isArray(this.requestLog) && this.requestLog.length < REQUEST_LOG_MAX) {
+    if (Array.isArray(this.requestLog)) {
+      if (this.requestLog.length >= REQUEST_LOG_MAX) this.requestLog.splice(0, this.requestLog.length - REQUEST_LOG_MAX + 1);
       this.requestLog.push({ action, sopInstanceUID: payload && payload.sopInstanceUID != null ? String(payload.sopInstanceUID) : null, frameIndex: payload && payload.frameIndex != null ? Number(payload.frameIndex) : null });
     }
     const promise = new Promise((resolve, reject) => {

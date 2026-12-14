@@ -217,7 +217,7 @@ async function openKind(page, kind, { panes = 1 } = {}) {
   if (kind === "slide") {
     await openFolder(page, await slideFixtureFolder());
     await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
-    await expect.poll(() => page.evaluate(() => { const c = window.__dvGrid && window.__dvGrid.activeController; return !!(c && c.slideViewport && c.slideViewport.active); }), { timeout: 30000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => { const c = typeof viewportGrid !== "undefined" && viewportGrid && viewportGrid.activeController; return !!(c && c.slideViewport && c.slideViewport.active); }), { timeout: 30000 }).toBe(true);
     return;
   }
   await openFolder(page, await kindFixtureFolder());
