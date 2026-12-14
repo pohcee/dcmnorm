@@ -288,6 +288,38 @@ test("an image with an overlay plane shows its overlay in a tile, and is rendere
   }
 });
 
+test("a rendered cell's last render is forgotten once it is off screen and its texture has left the cache", async ({ page }) => {
+  const F = await import(path.join(__dirname, "../fixtures.mjs"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dv-tile-rendered-"));
+  try {
+    for (const f of F.overlayCtStack(await F.loadWasm(), { count: 4 })) {
+      fs.mkdirSync(path.join(dir, path.dirname(f.name)), { recursive: true });
+      fs.writeFileSync(path.join(dir, f.name), f.bytes);
+    }
+    await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+    await openFolder(page, dir);
+    await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
+    await expect(page.locator(".viewport-pane.active .hud-quality")).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+    expect(await page.evaluate(() => viewportGrid.activeController.setTileGrid("1x2"))).toBe(true);
+    await page.evaluate(() => viewportGrid.activeController.tileMode._idleForTest());
+    const first = await page.evaluate(() => [...viewportGrid.activeController.tileMode._rendered.keys()]);
+    expect(first).toHaveLength(2); // images 1 and 2 come from the source's render (an overlay plane)
+    await page.evaluate(() => viewportGrid.activeController.stepTilePage(1));
+    await page.evaluate(() => viewportGrid.activeController.tileMode._idleForTest());
+    await page.evaluate((old) => {
+      const t = viewportGrid.activeController.tileMode;
+      // Images 1 and 2 are off screen; their renders leave the cache (as the LRU would evict them). The next draw forgets them.
+      for (const key of old) t.cache.delete(t._rendered.get(key));
+      t.render();
+    }, first);
+    await expect.poll(() => page.evaluate(() => viewportGrid.activeController.tileMode._rendered.size)).toBe(2);
+    const after = await page.evaluate(() => [...viewportGrid.activeController.tileMode._rendered.keys()]);
+    expect(after.some((key) => first.includes(key))).toBe(false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("requests for tiles scrolled away are cancelled", async ({ page }) => {
   await openPhantom(page);
   // Texture responses are held until the gate opens, so the first page's requests are still in flight when it scrolls away.
@@ -576,6 +608,27 @@ test("the pane menu's Mark key image on a right-clicked tile marks that tile's i
   await expect(page.getByRole("menuitem", { name: /^Mark key image/ })).toBeVisible();
 });
 
+test("the pane menu's Mark key image marks the right-clicked tile's image even after the grid scrolled under the menu", async ({ page }) => {
+  await openPhantom(page);
+  await page.evaluate(() => viewportGrid.activeController.setTileGrid("2x2"));
+  await expect.poll(() => tiles(page, () => viewportGrid.activeController.tileMode._idleForTest().then(() => true)), { timeout: 30000 }).toBe(true);
+  const rects = await cellRects(page);
+  const box = await areaBox(page);
+  await page.mouse.click(box.x + rects[3].x + rects[3].w / 2, box.y + rects[3].y + rects[3].h / 2, { button: "right" });
+  await expect(page.getByRole("menuitem", { name: /Mark key image/ })).toBeVisible();
+  // The grid moves a row while the menu is open: cell 3 now shows image 5, and image 3 is in cell 1.
+  expect(await page.evaluate(() => viewportGrid.activeController.tileMode.stepRows(1))).toBe(true);
+  await page.getByRole("menuitem", { name: /Mark key image/ }).click();
+  await expect.poll(() => page.evaluate(() => KeyImages.items().length)).toBe(1);
+  expect((await page.evaluate(() => KeyImages.items()[0])).sop).toBe(await imageSop(page, 3));
+  // Scrolled off the grid entirely: nothing is marked, and the status line says why.
+  await page.mouse.click(box.x + rects[2].x + rects[2].w / 2, box.y + rects[2].y + rects[2].h / 2, { button: "right" });
+  expect(await page.evaluate(() => viewportGrid.activeController.tileMode.stepRows(2))).toBe(true);
+  await page.getByRole("menuitem", { name: /Mark key image/ }).click();
+  await expect(page.locator("#status-text")).toContainText("no longer on screen");
+  expect(await page.evaluate(() => KeyImages.items().length)).toBe(1);
+});
+
 test("the pane menu opened between tiles offers no key image item, so it cannot mark the first tile", async ({ page }) => {
   await openPhantom(page);
   await page.evaluate(() => viewportGrid.activeController.setTileGrid("2x2"));
@@ -629,10 +682,22 @@ test("a key image marked on a tile stores no zoom or pan and opens fitted in 1x1
   expect(ref.view).toMatchObject({ zoom: 1, pan: [0, 0], rotation: 90, invert: true });
   // Opened from the panel while the pane shows a grid: tile mode goes off, image 4 shows fitted.
   await openFindings(page);
+  await page.evaluate(() => {
+    const c = viewportGrid.activeController;
+    const render = c.renderCurrentSeriesImage.bind(c);
+    window.__renders = [];
+    c.renderCurrentSeriesImage = (...args) => { window.__renders.push(c.selectedSeriesImageIndex); return render(...args); };
+  });
   await page.locator("#key-images-strip .kis-tile").first().click();
   await expect.poll(() => page.evaluate(() => viewportGrid.activeController.tileMode.active)).toBe(false);
   await expect(page.locator(".viewport-pane.active .hud-subtitle")).toContainText("4/12");
   expect(await page.evaluate(() => { const s = viewportGrid.activeController.viewerImageState; return [s.zoom, s.panX, s.panY, s.rotation]; })).toEqual([1, 0, 0, 90]);
+  // The grid's first image is not drawn in 1x1 on the way (only the series selection's own first draw precedes the key
+  // image's), and the toolbar is a stack's again: Save Image, hidden in tile mode, is back.
+  const renders = await page.evaluate(() => window.__renders);
+  expect(renders.length, JSON.stringify(renders)).toBeLessThanOrEqual(2);
+  expect(renders.at(-1)).toBe(3);
+  await expect(page.locator("#btn-save-image")).not.toHaveAttribute("data-kind-hidden", "1");
 });
 
 test("unmarking a tile with K does not draw a picture of it", async ({ page }) => {

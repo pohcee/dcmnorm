@@ -752,7 +752,20 @@
     };
   }
 
-  function perform(action, { grid, controller, tileCell = -1 }) {
+  // The cell of `tiles` that shows `image` ({ imageIndex, frameIndex }) now: `hint` (the right-clicked cell) when it still
+  // does, else another cell after the grid scrolled under the menu, else -1 (the image left the grid).
+  function cellShowing(tiles, image, hint) {
+    const shows = (cell) => {
+      const position = tiles.cellPosition(cell);
+      return !!(position && position.imageIndex === image.imageIndex && position.frameIndex === image.frameIndex);
+    };
+    if (hint >= 0 && shows(hint)) return hint;
+    const count = typeof tiles.cellRects === "function" ? tiles.cellRects().length : 0;
+    for (let cell = 0; cell < count; cell++) if (shows(cell)) return cell;
+    return -1;
+  }
+
+  function perform(action, { grid, controller, tileCell = -1, tileImage = null }) {
     // The menu closed first; if the panes changed meanwhile, the right-clicked pane is no longer the one to act on.
     if (!controller || controller.destroyed || grid.activeController !== controller) return;
     if (action.click) {
@@ -776,7 +789,17 @@
     } else if (action.run === "resetView") {
       controller.resetView();
     } else if (action.run === "keyImage") {
-      if (typeof root.KeyImages !== "undefined") root.KeyImages.toggleActive({ cell: tileCell });
+      // A tile's image, not its cell: the grid may have scrolled while the menu was open.
+      let cell = tileCell;
+      const tiles = controller.tileMode;
+      if (cell >= 0 && tileImage && tiles && tiles.active) {
+        cell = cellShowing(tiles, tileImage, tileCell);
+        if (cell < 0) {
+          if (typeof root.setStatusText === "function") root.setStatusText("The tile's image is no longer on screen: nothing was marked");
+          return;
+        }
+      }
+      if (typeof root.KeyImages !== "undefined") root.KeyImages.toggleActive({ cell });
     } else if (action.run === "maximize") {
       grid.toggleMaximize(controller);
     } else if (action.fusion) {
@@ -1056,7 +1079,9 @@
     if (!items.length) return false;
 
     const menu = renderMenu(doc, items);
-    current = { doc, win, menu, subs: [], ctx: { grid, controller, tileCell }, cleanup: [], opener };
+    // The image of that tile, kept with the cell: the item acts on the image even if the grid scrolls under the menu.
+    const tileImage = tileCell >= 0 ? tiles.cellPosition(tileCell) : null;
+    current = { doc, win, menu, subs: [], ctx: { grid, controller, tileCell, tileImage }, cleanup: [], opener };
     wireMenu(menu);
     doc.body.appendChild(menu);
     const size = menu.getBoundingClientRect();

@@ -383,6 +383,9 @@
       });
       // A failed cell is tried again once it has left the screen and comes back (or the grid changes).
       for (const key of [...this._errors.keys()]) if (!visible.has(key)) this._errors.delete(key);
+      // An off-screen cell's last render is kept only while the cache still holds it (it is shown again, meanwhile, if
+      // the cell comes back at a new window): the map never outgrows the cache.
+      for (const [key, cacheKey] of [...this._rendered]) if (!visible.has(key) && !this.cache.has(cacheKey)) this._rendered.delete(key);
       this._updateRequests(wanted);
       pinFor(this.cache, this, drawn);
       const w = this.window;
