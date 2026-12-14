@@ -5135,11 +5135,11 @@ fn validate_wsi_layout_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Error>
     }
     match wsi_layout_paths(cli) {
         _ if cli.stdin_paths => invalid("--wsi-layout takes FILES... [OUTPUT]"),
-        (inputs, Some(output)) if inputs.is_empty() => invalid(&format!(
+        ([], Some(output)) => invalid(&format!(
             "--wsi-layout takes FILES... [OUTPUT]: {} ends in .json, so it is taken as OUTPUT, and no slide FILES are left",
             output.display()
         )),
-        (inputs, _) if inputs.is_empty() => invalid("--wsi-layout takes FILES... [OUTPUT]"),
+        ([], None) => invalid("--wsi-layout takes FILES... [OUTPUT]"),
         _ => Ok(()),
     }
 }
