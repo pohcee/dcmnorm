@@ -18,16 +18,19 @@
  *                                 canvasHeight} puts image point (centerX, centerY) at the canvas centre, `scale` canvas
  *                                 px per image px, mirrored (flipH/V) before it is rotated `rotation` degrees clockwise
  *                                 (y down), as display-geometry.js does.
- *   GpuTileLayer(canvas)          upload(key, source) -> bytes; release(key); draw({quads, ...}); dispose().
+ *   GpuTileLayer(canvas)          uploadAsync(key, source) -> Promise<bytes>; upload(key, source) -> bytes;
+ *                                 release(key); draw({quads, ...}); dispose().
  *
  * One TileCache per document holds { gpuKey, bytes }; its onEvict calls layer.release(gpuKey).
  *
- * Texture sources of upload: the frame texture shape studies.imageTexture / studies.wsiTile return,
- * { texture: meta, dataBytes } with meta.compression "none" (gray "uint16"/"int16" as R16UI, colour "rgb8"/"rgba8" as
- * RGB8/RGBA8), or { bitmap } (an ImageBitmap, RGBA8). Gray samples go through the same conversion as
- * GpuVolumeRenderer.uploadFrameTexture (gpuGraySamplesFromBytes): an int16 payload is rebiased into a new array, never
- * in place, so the caller's bytes (possibly studies.imageTexture's cached copy) are untouched and an upload of the same
- * bytes again (after an eviction) is never rebiased twice.
+ * Texture sources: the frame texture shape studies.imageTexture / studies.wsiTile return, { texture: meta, dataBytes }
+ * (gray "uint16"/"int16" as R16UI, colour "rgb8"/"rgba8" as RGB8/RGBA8), or { bitmap } (an ImageBitmap, RGBA8).
+ * Callers use uploadAsync for source responses: a remote source may answer compression "gzip", which uploadAsync
+ * gunzips first. The synchronous upload takes only compression "none" (or none given) and refuses anything else with an
+ * error whose code is TILE_UPLOAD_COMPRESSED. Gray samples go through the same conversion as
+ * GpuVolumeRenderer.uploadFrameTexture (gpuGraySamplesFromBytes), missing rescale values read as slope 1, intercept 0:
+ * an int16 payload is rebiased into a new array, never in place, so the caller's bytes (possibly studies.imageTexture's
+ * cached copy) are untouched and an upload of the same bytes again (after an eviction) is never rebiased twice.
  *
  * draw({ quads: [{ key?, fill?: [r, g, b], matrix, uv: [u1, v1], clip?: [x, y, w, h] }], windowCenter, windowWidth,
  *        invert, background: [r, g, b] }):
@@ -172,21 +175,27 @@ uniform float uRescaleIntercept;
 uniform float uWindowCenter;
 uniform float uWindowWidth;
 uniform bool uInvert;
+uniform vec2 uUv;
 in vec2 vUv;
 out vec4 fragColor;
 ${voiGlsl}
-float fetchTexel(ivec2 p, ivec2 dims) {
-  return float(texelFetch(uTex, clamp(p, ivec2(0), dims - ivec2(1)), 0).r);
+// valid: the texels the quad shows (uUv of the texture; a partial edge tile uses only part of it). Sampling is clamped
+// to them, so the padding beyond never bleeds in at the slide's outer edge.
+float fetchTexel(ivec2 p, ivec2 valid) {
+  return float(texelFetch(uTex, clamp(p, ivec2(0), valid - ivec2(1)), 0).r);
 }
 void main() {
   ivec2 dims = textureSize(uTex, 0);
-  // Manual bilinear (R16UI has no hardware filtering), centred on texels.
+  ivec2 valid = max(ivec2(round(uUv * vec2(dims))), ivec2(1));
+  // Manual bilinear (R16UI has no hardware filtering), centred on texels. Each tile is sampled on its own: in the last
+  // half texel at a seam the edge texel is repeated instead of blended with the neighbour tile's, a one-texel step that
+  // shows only past native zoom (accepted; a one-texel gutter would remove it).
   vec2 pos = vUv * vec2(dims) - 0.5;
   vec2 base = floor(pos);
   vec2 t = pos - base;
   ivec2 i0 = ivec2(base);
-  float c0 = mix(fetchTexel(i0, dims), fetchTexel(i0 + ivec2(1, 0), dims), t.x);
-  float c1 = mix(fetchTexel(i0 + ivec2(0, 1), dims), fetchTexel(i0 + ivec2(1, 1), dims), t.x);
+  float c0 = mix(fetchTexel(i0, valid), fetchTexel(i0 + ivec2(1, 0), valid), t.x);
+  float c1 = mix(fetchTexel(i0 + ivec2(0, 1), valid), fetchTexel(i0 + ivec2(1, 1), valid), t.x);
   float value = mix(c0, c1, t.y);
   float intensity = applyVoiWindow(value * uRescaleSlope + uRescaleIntercept, uWindowCenter, uWindowWidth, uInvert);
   fragColor = vec4(intensity, intensity, intensity, 1.0);
@@ -196,10 +205,16 @@ void main() {
   const COLOR_FS = `#version 300 es
 precision highp float;
 uniform sampler2D uTex;
+uniform vec2 uUv;
 in vec2 vUv;
 out vec4 fragColor;
 void main() {
-  fragColor = vec4(texture(uTex, vUv).rgb, 1.0);
+  // Hardware bilinear, kept half a texel inside the valid extent (uUv of the texture) so a partial edge tile's padding
+  // never bleeds in; at seams the same one-texel step as the gray shader past native zoom (accepted).
+  vec2 dims = vec2(textureSize(uTex, 0));
+  vec2 valid = max(round(uUv * dims), vec2(1.0));
+  vec2 uv = clamp(vUv, 0.5 / dims, (valid - 0.5) / dims);
+  fragColor = vec4(texture(uTex, uv).rgb, 1.0);
 }
 `;
 
@@ -263,6 +278,9 @@ void main() {
         if (!gl) throw new Error("WebGL2 is not available for the tile layer");
         this.gl = gl;
         this._ownsContext = true;
+        gpuCountContext("perPane");
+        // Like GpuVolumeRenderer's per-pane context: no webglcontextlost listener of its own, so onContextLost never
+        // fires in this mode (parity with the volume renderer, not a regression).
       }
     }
 
@@ -317,13 +335,28 @@ void main() {
       return entry.bytes;
     }
 
+    // upload for any source response: a gzip payload is gunzipped first (gpuGunzipBytes, as GpuVolumeRenderer does), then
+    // uploaded as compression "none". The layer may be disposed or its context lost meanwhile: upload then throws.
+    async uploadAsync(key, source) {
+      const meta = source && source.texture;
+      if (meta && meta.compression === "gzip" && source.dataBytes) {
+        const dataBytes = await gpuGunzipBytes(source.dataBytes);
+        return this.upload(key, { ...source, texture: { ...meta, compression: "none" }, dataBytes });
+      }
+      return this.upload(key, source);
+    }
+
     // { texture: meta, dataBytes } -> the texImage2D of the bound texture; the entry's kind, bytes and gray rescale.
     _uploadPayload(source) {
       const gl = this.gl;
       const meta = source && source.texture;
       const data = source && source.dataBytes;
       if (!meta || !data) throw new Error("GpuTileLayer.upload needs { texture, dataBytes } or { bitmap }");
-      if (meta.compression && meta.compression !== "none") throw new Error(`GpuTileLayer.upload: unsupported texture compression ${meta.compression}`);
+      if (meta.compression && meta.compression !== "none") {
+        const error = new Error(`GpuTileLayer.upload: a ${meta.compression} texture payload must go through uploadAsync`);
+        error.code = "TILE_UPLOAD_COMPRESSED";
+        throw error;
+      }
       const bytes = data instanceof Uint8Array ? data : new Uint8Array(data.buffer || data, data.byteOffset || 0, data.byteLength);
       const { width, height } = meta;
       if (gpuIsColorSampleFormat(meta.sampleFormat)) {
@@ -333,16 +366,19 @@ void main() {
         gl.texImage2D(gl.TEXTURE_2D, 0, color.internalFormat, width, height, 0, color.format, gl.UNSIGNED_BYTE, bytes);
         return { kind: "color", bytes: width * height * color.bytes };
       }
+      // Missing rescale values are the identity, normalised first so the int16 rebias is always folded into the intercept.
+      const slope = meta.rescaleSlope != null && Number.isFinite(Number(meta.rescaleSlope)) ? Number(meta.rescaleSlope) : 1;
+      const intercept = meta.rescaleIntercept != null && Number.isFinite(Number(meta.rescaleIntercept)) ? Number(meta.rescaleIntercept) : 0;
       // Never deferred and never in place: the caller's bytes stay as they are (this module's doc).
-      const { samples, effectiveIntercept } = gpuGraySamplesFromBytes(meta, bytes);
+      const { samples, effectiveIntercept } = gpuGraySamplesFromBytes({ ...meta, rescaleSlope: slope, rescaleIntercept: intercept }, bytes);
       if (samples.length !== width * height) throw new Error(`Tile texture sample count (${samples.length}) does not match ${width}x${height}`);
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16UI, width, height, 0, gl.RED_INTEGER, gl.UNSIGNED_SHORT, samples);
       return {
         kind: "gray",
         bytes: width * height * 2,
-        rescaleSlope: meta.rescaleSlope != null ? Number(meta.rescaleSlope) : 1,
-        effectiveIntercept: Number(effectiveIntercept) || 0,
+        rescaleSlope: slope,
+        effectiveIntercept,
         invert: !!meta.invert,
         defaultWindowCenter: meta.defaultWindowCenter != null ? meta.defaultWindowCenter : null,
         defaultWindowWidth: meta.defaultWindowWidth != null ? meta.defaultWindowWidth : null,
@@ -440,6 +476,7 @@ void main() {
         PROGRAMS.delete(this.gl);
         const lose = this.gl.getExtension("WEBGL_lose_context");
         if (lose) lose.loseContext();
+        if (this._ownsContext) GPU_CONTEXT_STATS.released++;
       }
       this.gl = null;
       this.disposed = true;

@@ -218,15 +218,7 @@ class GpuVolumeRenderer {
   }
 
   async _gunzipBytes(bytes) {
-    if (!window.DecompressionStream) {
-      throw new Error("DecompressionStream is not available in this browser");
-    }
-    // Piped, not written through a writer whose write()/close() promises nobody awaits: on bytes that are not gzip
-    // those two rejected unhandled ("uncaught: The compressed data was not valid") next to this call's own rejection
-    //. Now a bad payload rejects this call once and the caller decides.
-    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
-    const arrayBuffer = await new Response(stream).arrayBuffer();
-    return new Uint8Array(arrayBuffer);
+    return gpuGunzipBytes(bytes);
   }
 
   /**
@@ -1977,6 +1969,20 @@ function gpuVolumeConversionPlan(meta, effectiveIntercept) {
   return { valueScale, layerRescale: perLayer ? (z) => pairs[z] : () => global };
 }
 
+// A gzip texture payload -> its bytes (GpuVolumeRenderer._decodeSamples/_decodeRgbSamples, and tile-layer.js's
+// uploadAsync). Rejects on bytes that are not gzip, or where the browser has no DecompressionStream.
+async function gpuGunzipBytes(bytes) {
+  if (!window.DecompressionStream) {
+    throw new Error("DecompressionStream is not available in this browser");
+  }
+  // Piped, not written through a writer whose write()/close() promises nobody awaits: on bytes that are not gzip
+  // those two rejected unhandled ("uncaught: The compressed data was not valid") next to this call's own rejection
+  //. Now a bad payload rejects this call once and the caller decides.
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+  const arrayBuffer = await new Response(stream).arrayBuffer();
+  return new Uint8Array(arrayBuffer);
+}
+
 // The grayscale sample conversion of a texture payload already out of gzip (GpuVolumeRenderer._decodeSamples, and
 // tile-layer.js's tile upload): `bytes` -> a Uint16Array ready for an R16UI texture, uint16 as a view, int16 rebiased by
 // +32768 into a new array (the caller's bytes untouched), or with `deferRebias` handed back with `rebias(start, end)`,
@@ -3559,7 +3565,7 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     GpuVolumeRenderer, GpuStackLayerSchedule, gpuRunChunkedLayerUpload, GpuBlobLayerReader, gpuStackTextureRangeReadable,
     gpuFloatToHalfBits, gpuHalfBitsToFloat, gpuHalfSortKey, gpuHalfSortKeyToBits, gpuConvertSamplesToHalf,
-    gpuRebiasedLayerRescale, gpuVolumeConversionPlan, gpuAutoWindowFromHistogram, gpuGraySamplesFromBytes,
+    gpuRebiasedLayerRescale, gpuVolumeConversionPlan, gpuAutoWindowFromHistogram, gpuGraySamplesFromBytes, gpuGunzipBytes,
     GpuSlabLayerReader, gpuIsSlabSource, gpuConvertGraySlab, gpuConvertRgbSlab, gpuColorFormat, gpuIsColorSampleFormat,
     GpuTextureRegistry, GpuSharedContext, gpuParseSharedSwitch, gpuScaledSize, VOLUME_RENDER_FS, VOLUME_RENDER_MODE_CODES, gpuSharedContextEnabled, gpuPaneContextsShared, GPU_CONTEXT_STATS,
     _resetGpuSharedSwitchForTests: () => { gpuSharedSwitchMemo = null; },
