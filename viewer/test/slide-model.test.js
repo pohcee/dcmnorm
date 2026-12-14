@@ -163,3 +163,11 @@ test("levelRatioLabel keeps a level's own ratio and opticalPathsOf numbers undes
   assert.deepEqual(M.opticalPathsOf(slide).map((p) => p.identifier), ["A", "2", "3"]);
   assert.equal(M.opticalPathsOf({ opticalPaths: [], base: { opticalPaths: 1 } }).length, 1);
 });
+test("the level chosen has the focal plane and optical path asked for, auto or pinned; the coarse level stays for plane 0", () => {
+  const s = M.buildSlide({ levels: [level("l0", 4096, 4096, 256, { focalPlanes: 2, opticalPaths: 2 }), level("l1", 2048, 2048, 256)], extras: [], skipped: [], opticalPaths: [{ identifier: "1" }, { identifier: "2" }] });
+  assert.equal(M.chooseLevel(s, 0.25, null, 0, 0), 1);
+  assert.equal(M.chooseLevel(s, 0.25, null, 1, 0), 0);
+  assert.equal(M.chooseLevel(s, 0.25, null, 0, 1), 0);
+  assert.equal(M.chooseLevel(s, 0.25, 1, 1, 0), 0); // a pin on a level without the plane falls back to one that has it
+  assert.equal(M.chooseLevel(s, 0.25, 1, 0, 0), 1);
+});

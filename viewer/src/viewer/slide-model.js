@@ -145,14 +145,48 @@
     return ((path * level.focalPlanes + plane) * down + row) * across + column;
   }
 
-  function chooseLevel(slide, screenPxPerBasePx, pinned) {
-    if (pinned != null && slide.levels[pinned]) return pinned;
+  // Only a level that has focal plane `focalPlane` and optical path `opticalPath` can be drawn: a pin on one that lacks
+  // them falls back to the automatic choice among those that have them (the base always does).
+  function chooseLevel(slide, screenPxPerBasePx, pinned, focalPlane = 0, opticalPath = 0) {
+    const has = (level) => (focalPlane || 0) < (level.focalPlanes || 1) && (opticalPath || 0) < (level.opticalPaths || 1);
+    if (pinned != null && slide.levels[pinned] && has(slide.levels[pinned])) return pinned;
     let best = 0;
     let bestScale = -Infinity;
     for (const level of slide.levels) {
-      if (level.scaleX * screenPxPerBasePx <= 1 + 1e-6 && level.scaleX > bestScale) { best = level.index; bestScale = level.scaleX; }
+      if (has(level) && level.scaleX * screenPxPerBasePx <= 1 + 1e-6 && level.scaleX > bestScale) { best = level.index; bestScale = level.scaleX; }
     }
     return best;
+  }
+
+  /** How many tile cells of `level` the base-pixel rect `view` touches (0 when it misses the matrix). */
+  function viewCellCount(level, view) {
+    const r = levelRect(level, view);
+    if (!r) return 0;
+    const across = Math.ceil(r.x1 / level.tileWidth) - Math.floor(r.x0 / level.tileWidth);
+    const down = Math.ceil(r.y1 / level.tileHeight) - Math.floor(r.y0 / level.tileHeight);
+    return across * down;
+  }
+
+  /**
+   * `view` (base px) when it touches at most `maxCells` tile cells of `level`, else the part of it about its centre that
+   * does: a far zoomed-out view of a fine level never lists, requests or draws more than that many tiles.
+   */
+  function boundedView(level, view, maxCells) {
+    let count = viewCellCount(level, view);
+    if (count <= maxCells) return view;
+    const cx = view.x + view.w / 2;
+    const cy = view.y + view.h / 2;
+    let w = view.w;
+    let h = view.h;
+    let out = view;
+    for (let i = 0; i < 8 && count > maxCells; i++) {
+      const f = Math.sqrt(maxCells / count) * 0.95;
+      w *= f;
+      h *= f;
+      out = { x: cx - w / 2, y: cy - h / 2, w, h };
+      count = viewCellCount(level, out);
+    }
+    return out;
   }
 
   /** The view in level pixels, clamped to the matrix; null when it misses the matrix. */
@@ -371,7 +405,7 @@
 
   return Object.freeze({
     LEVEL_ASPECT_TOLERANCE, PLACEHOLDER_PRELOAD_MAX_TILES,
-    buildSlide, levelToBase, baseToLevel, tilesAcross, tilesDown, frameFor, chooseLevel, visibleTiles, missingCells, placeholderLevels,
+    buildSlide, levelToBase, baseToLevel, tilesAcross, tilesDown, frameFor, chooseLevel, visibleTiles, missingCells, placeholderLevels, viewCellCount, boundedView,
     fitCamera, zoomAbout, panBy, screenToBase, baseToScreen, viewRect,
     magnification, formatMagnification, scaleBar, levelRatioLabel, opticalPathsOf,
   });

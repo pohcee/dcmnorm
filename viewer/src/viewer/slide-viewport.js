@@ -67,6 +67,9 @@
   "use strict";
 
   const MAX_IN_FLIGHT_TILES = 8;
+  // At most this many tiles of one level are listed, requested or drawn for a view (a 4K screen at 1:1 shows about 150
+  // 256 px tiles): a fine level zoomed far out gives way to a coarser one, else only the part about the centre is drawn.
+  const MAX_VIEW_TILES = 1024;
   const WHEEL_ZOOM_RATE = 0.0015;
   const DRAG_ZOOM_RATE = 0.005;
   // Zoom limits: a quarter of the fitted scale out, 32 CSS px per base pixel in.
@@ -181,7 +184,20 @@
     get nativeScale() { return 1 / this._dpr(); }
     /** The level drawn: the coarsest whose pixels are no larger than a DEVICE pixel (camera.scale is per CSS px), or the pin. */
     get levelIndex() {
-      return this._slide ? model().chooseLevel(this._slide, this._camera.scale * this._dpr(), this._pinned) : null;
+      if (!this._slide) return null;
+      const M = model();
+      const slide = this._slide;
+      const chosen = M.chooseLevel(slide, this._camera.scale * this._dpr(), this._pinned, this._focalPlane, this._opticalPath);
+      // A pinned (or only) level with more tiles in view than the screen can show: the finest coarser level that fits.
+      const size = this._cssSize();
+      const view = M.viewRect(this._camera, size.width, size.height);
+      if (M.viewCellCount(slide.levels[chosen], view) <= MAX_VIEW_TILES) return chosen;
+      for (let i = chosen + 1; i < slide.levels.length; i++) {
+        const level = slide.levels[i];
+        if (this._focalPlane >= (level.focalPlanes || 1) || this._opticalPath >= (level.opticalPaths || 1)) continue;
+        if (M.viewCellCount(level, view) <= MAX_VIEW_TILES) return i;
+      }
+      return chosen;
     }
 
     async open(seriesInfo, { slideView = null } = {}) {
@@ -489,8 +505,9 @@
       };
       const whole = { x: 0, y: 0, w: slide.base.columns, h: slide.base.rows };
       const preloadAll = this._tileCount(slide.levels[coarsest]) <= M.PLACEHOLDER_PRELOAD_MAX_TILES;
-      add(coarsest, M.visibleTiles(slide, coarsest, preloadAll ? whole : view, this._focalPlane, this._opticalPath));
-      if (chosen !== coarsest) add(chosen, M.visibleTiles(slide, chosen, view, this._focalPlane, this._opticalPath));
+      const bounded = (levelIndex) => M.boundedView(slide.levels[levelIndex], view, MAX_VIEW_TILES);
+      add(coarsest, M.visibleTiles(slide, coarsest, preloadAll ? whole : bounded(coarsest), this._focalPlane, this._opticalPath));
+      if (chosen !== coarsest) add(chosen, M.visibleTiles(slide, chosen, bounded(chosen), this._focalPlane, this._opticalPath));
       needed.sort((a, b) => (b.level - a.level) || (a.distance - b.distance));
       // A tile in flight that the view no longer needs is cancelled.
       const cancel = [];
@@ -628,7 +645,7 @@
       const failed = [];
       const addLevel = (levelIndex, markFailed = false) => {
         const level = slide.levels[levelIndex];
-        for (const t of M.visibleTiles(slide, levelIndex, rect, this._focalPlane, this._opticalPath)) {
+        for (const t of M.visibleTiles(slide, levelIndex, M.boundedView(level, rect, MAX_VIEW_TILES), this._focalPlane, this._opticalPath)) {
           const tileKey = this._tileKey(level.sop, t.frame);
           const key = this._cacheKey(tileKey);
           const entry = this.cache.get(key);
@@ -641,7 +658,7 @@
         }
       };
       for (const levelIndex of M.placeholderLevels(slide, chosen)) addLevel(levelIndex);
-      for (const cell of M.missingCells(slide, chosen, rect, this._focalPlane, this._opticalPath)) {
+      for (const cell of M.missingCells(slide, chosen, M.boundedView(slide.levels[chosen], rect, MAX_VIEW_TILES), this._focalPlane, this._opticalPath)) {
         quads.push({ fill: WHITE, matrix: T.quadMatrix(cell.baseRect, view), uv: [1, 1] });
       }
       addLevel(chosen, true);
@@ -841,6 +858,7 @@
   }
 
   SlideViewport.MAX_IN_FLIGHT_TILES = MAX_IN_FLIGHT_TILES;
+  SlideViewport.MAX_VIEW_TILES = MAX_VIEW_TILES;
   SlideViewport.ERROR_COLOUR = ERROR_COLOUR;
 
   return Object.freeze({ MAX_IN_FLIGHT_TILES, ERROR_COLOUR, SlideViewport, sharedCache, pinFor });

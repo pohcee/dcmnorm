@@ -649,3 +649,41 @@ fn icc_lookup_of_a_tiled_full_header_with_an_empty_matrix_is_none() {
         assert_eq!(super::wsi::wsi_frame_icc_profile(&slide, 0), None);
     }
 }
+
+#[test]
+fn a_level_whose_optical_paths_are_not_in_the_base_order_is_skipped() {
+    // One optical path index is used at every level, so a level that lists its paths in another
+    // order than the base would draw another path at that zoom: it is skipped instead.
+    let with_path = |name: &str, id: &str| {
+        let mut object = open(name);
+        let mut item = InMemDicomObject::new_empty();
+        item.put(DataElement::new(
+            tags::OPTICAL_PATH_IDENTIFIER,
+            VR::SH,
+            PrimitiveValue::from(id),
+        ));
+        object.put(DataElement::new(
+            tags::OPTICAL_PATH_SEQUENCE,
+            VR::SQ,
+            dcmnorm_core::value::DataSetSequence::from(vec![item]),
+        ));
+        object
+    };
+    let base = with_path("pyramid_l0_jpeg.dcm", "A");
+    let same = with_path("pyramid_l1_jpeg.dcm", "A");
+    let other = with_path("pyramid_l2_native.dcm", "B");
+    let layout = describe_wsi_layout(&[&base, &same, &other]).unwrap();
+    let kept: Vec<(usize, usize)> = layout
+        .levels
+        .iter()
+        .map(|l| (l.level.index, l.level.input_index))
+        .collect();
+    assert_eq!(kept, vec![(0, 0), (1, 1)]);
+    assert_eq!(layout.skipped.len(), 1);
+    assert_eq!(layout.skipped[0].input_index, 2);
+    assert!(
+        layout.skipped[0].reason.contains("optical path"),
+        "{}",
+        layout.skipped[0].reason
+    );
+}

@@ -509,7 +509,8 @@ dcmnorm --wsi-layout slide/*.dcm layout.json     # into a file
 - `extras`: the LABEL and OVERVIEW images (ImageType value 3), with their size, in input order.
   A LABEL or OVERVIEW given alone gives a layout with no levels.
 - `skipped`: level candidates that couldn't be described (a missing total pixel matrix, sparse
-  frames that can't be placed), each with its `reason`, in input order.
+  frames that can't be placed, optical paths that aren't the base level's in the base level's
+  order), each with its `reason`, in input order.
 - `opticalPaths`: the base level's optical paths in order, with `description` and
   `objectiveLensPower` when present and whether the path has an ICC profile.
 

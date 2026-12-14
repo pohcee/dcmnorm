@@ -501,6 +501,11 @@ images, those are shown and the slide opens from its own series.
   nothing at open; a TILED_SPARSE level lists each tile's position.
 - At open, every tile of the coarsest level is requested when it has at most 64 tiles; otherwise only those in view.
   At most 8 tile requests are in flight; a tile that leaves the view is cancelled.
+- A view never lists, requests or draws more than 1,024 tiles of one level. A pinned (or the only) level zoomed out so
+  far that more would be in view gives way to the finest coarser level that fits; with none, only the part of the view
+  about its centre is drawn.
+- The level drawn always has the focal plane and optical path shown: a level without them is passed over, and a pin
+  on one falls back to the automatic choice.
 - A tile that can't be decoded or uploaded is outlined in dark red over its own area, with the coarser level showing
   through, and the status bar names the first one. It is requested again whenever the view changes (and so when it
   comes back into view). Only a slide whose layout can't be read shows an error in place of the slide.
