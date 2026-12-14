@@ -154,3 +154,12 @@ test("a large sparse level answers a small view from its buckets and matches a f
   for (const h of holes) assert.ok((h.column * 7 + h.row * 13) % 50 === 0, `${h.column},${h.row}`);
   assert.ok(holes.length > 0);
 });
+
+test("levelRatioLabel keeps a level's own ratio and opticalPathsOf numbers undescribed paths", () => {
+  assert.equal(M.levelRatioLabel({ scaleX: 4 }), "1/4");
+  assert.equal(M.levelRatioLabel({ scaleX: 3.9894 }), "1/3.99");
+  assert.equal(M.levelRatioLabel(null), "1/1");
+  const slide = { opticalPaths: [{ identifier: "A", description: "d" }], base: { opticalPaths: 3 } };
+  assert.deepEqual(M.opticalPathsOf(slide).map((p) => p.identifier), ["A", "2", "3"]);
+  assert.equal(M.opticalPathsOf({ opticalPaths: [], base: { opticalPaths: 1 } }).length, 1);
+});

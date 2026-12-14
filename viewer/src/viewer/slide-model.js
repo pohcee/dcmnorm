@@ -15,7 +15,7 @@
  *   placeholderLevels                  coarser levels to draw first while a level's tiles load
  *   fitCamera, zoomAbout, panBy, screenToBase, baseToScreen, viewRect
  *                                      camera = { centerX, centerY, scale (CSS px per base px), rotation, flipH, flipV }
- *   magnification, formatMagnification, scaleBar
+ *   magnification, formatMagnification, scaleBar, levelRatioLabel, opticalPathsOf
  *
  * Base pixels are the one measuring space: a level's pixels never leave this module without levelToBase.
  */
@@ -335,6 +335,19 @@
     return `≈ ${Math.round(m)}×`;
   }
 
+  /** "1/4", "1/16", "1/3.99": a level's scale as the HUD line and the level menu show it (its own ratio, not a power of two). */
+  function levelRatioLabel(level) {
+    const n = Number(level && level.scaleX);
+    return `1/${Number.isFinite(n) && n > 0 ? Number(n.toPrecision(3)) : 1}`;
+  }
+
+  /** The slide's optical paths, as many as it has: [{ identifier, description? }] (a path the layout did not describe is only numbered). */
+  function opticalPathsOf(slide) {
+    const listed = slide && Array.isArray(slide.opticalPaths) ? slide.opticalPaths : [];
+    const count = Math.max(listed.length, (slide && slide.base && slide.base.opticalPaths) || 1);
+    return Array.from({ length: count }, (_, i) => listed[i] || { identifier: String(i + 1) });
+  }
+
   const clean = (v) => Number(v.toPrecision(12));
 
   /** The longest 1/2/5 x 10^n µm bar that fits in maxCssPx. */
@@ -359,6 +372,6 @@
     LEVEL_ASPECT_TOLERANCE, PLACEHOLDER_PRELOAD_MAX_TILES,
     buildSlide, levelToBase, baseToLevel, frameFor, chooseLevel, visibleTiles, missingCells, placeholderLevels,
     fitCamera, zoomAbout, panBy, screenToBase, baseToScreen, viewRect,
-    magnification, formatMagnification, scaleBar,
+    magnification, formatMagnification, scaleBar, levelRatioLabel, opticalPathsOf,
   });
 });

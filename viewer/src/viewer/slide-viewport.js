@@ -21,7 +21,8 @@
  *   centerOn(baseX, baseY)           the camera's centre moves there (scale, level and rotation kept)
  *   drawOverview(canvas)             the whole slide into `canvas` (the HUD's inset) from the tiles of the coarsest level
  *                                    that are cached already: nothing is requested. -> number of those tiles, or -1 when
- *                                    nothing could be drawn (no shared GPU context, or the layer is gone)
+ *                                    nothing could be drawn (no shared GPU context, the layer is gone, or the coarsest
+ *                                    level has more than PLACEHOLDER_PRELOAD_MAX_TILES tiles)
  *   zoomTo("fit" | "1:1" | number), rotate(deg), flip("h" | "v"), resetView()
  *   setWindow(center, width)         monochrome only: one window for the whole slide, every level
  *   getSlideView() / applySlideView(view)
@@ -623,10 +624,14 @@
       const quads = [{ fill: WHITE, matrix: T.quadMatrix({ x: 0, y: 0, w: slide.base.columns, h: slide.base.rows }, view), uv: [1, 1] }];
       const coarsest = slide.levels.length - 1;
       const level = slide.levels[coarsest];
+      // A coarsest level with more tiles than the placeholder preload covers is not preloaded either: the inset would only
+      // list every one of its tiles to find the few cached ones.
+      if (this._tileCount(level) > M.PLACEHOLDER_PRELOAD_MAX_TILES) return -1;
       const whole = { x: 0, y: 0, w: slide.base.columns, h: slide.base.rows };
       let tiles = 0;
       for (const t of M.visibleTiles(slide, coarsest, whole, this._focalPlane, this._opticalPath)) {
-        const entry = this.cache.has(this._cacheKey(this._tileKey(level.sop, t.frame))) ? this.cache.get(this._cacheKey(this._tileKey(level.sop, t.frame))) : null;
+        const cacheKey = this._cacheKey(this._tileKey(level.sop, t.frame));
+        const entry = this.cache.has(cacheKey) ? this.cache.get(cacheKey) : null;
         if (!entry || entry.layer !== this._layer) continue;
         quads.push({ key: entry.gpuKey, matrix: T.quadMatrix(t.baseRect, view), uv: t.uv });
         tiles++;

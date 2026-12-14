@@ -492,14 +492,11 @@
 
   // ---- Slide HUD menus (slide-hud.js): the level in use, the focal plane and the optical path of a whole slide ----
   // state.slide: { levels: [{ scaleX }], pinnedLevel (index or null), focalPlanes, focalPlane, opticalPaths: [{ identifier,
-  // description }], opticalPath }. A checked item is ticked but not a checkbox: the menu is a list of choices.
-  const choice = (id, label, checked, action) => ({ type: "item", id, label, key: "", icon: null, checkable: false, checked: !!checked, disabled: false, action });
+  // description }], opticalPath }. A choice is a checkbox item (aria-checked) like every other ticked list here.
+  const choice = (id, label, checked, action) => item(id, label, { checkable: true, checked, action });
 
-  // 1/4, 1/16, 1/3.99 (a level that is not an exact power of two keeps its own ratio).
-  function slideRatio(scale) {
-    const n = Number(scale);
-    return Number.isFinite(n) && n > 0 ? String(Number(n.toPrecision(3))) : "1";
-  }
+  // slide-model.js (the browser's global, or the module under node): the HUD line and this menu share its labels.
+  const slideModel = () => root.DVSlideModel || (typeof require === "function" ? require("./slide-model.js") : null);
 
   function slideLevelItems(state) {
     const slide = (state && state.slide) || null;
@@ -507,7 +504,7 @@
     const pinned = slide.pinnedLevel == null ? null : Number(slide.pinnedLevel);
     return [
       choice("slide-level-auto", "Auto", pinned === null, { run: "slidePinLevel", level: null }),
-      ...slide.levels.map((level, i) => choice(`slide-level-${i}`, `Level ${i + 1} (1/${slideRatio(level.scaleX)})`, pinned === i, { run: "slidePinLevel", level: i })),
+      ...slide.levels.map((level, i) => choice(`slide-level-${i}`, `Level ${i + 1} (${slideModel().levelRatioLabel(level)})`, pinned === i, { run: "slidePinLevel", level: i })),
     ];
   }
 
@@ -646,8 +643,7 @@
     const v = controller && controller.slideViewport;
     if (!v || !v.active || !v.slide) return null;
     const slide = v.slide;
-    const count = Math.max(Array.isArray(slide.opticalPaths) ? slide.opticalPaths.length : 0, (slide.base && slide.base.opticalPaths) || 1);
-    const opticalPaths = Array.from({ length: count }, (_, i) => (slide.opticalPaths && slide.opticalPaths[i]) || { identifier: String(i + 1) });
+    const opticalPaths = slideModel().opticalPathsOf(slide);
     return {
       levels: slide.levels.map((l) => ({ scaleX: l.scaleX })),
       pinnedLevel: v.pinnedLevel,

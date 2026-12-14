@@ -690,7 +690,8 @@ export function tileColour(textureOrResponse, dataBytes = textureOrResponse && t
  *   focalPlanes   1 or 2 (TotalPixelMatrixFocalPlanes; sparse frames carry Z offsets 0 and 0.001 mm)
  *   sparseHoles   [[column, row], ...]: the base level is TILED_SPARSE (in grid order, per-frame positions) without those tiles
  *   aspectSkew    { level, rows }: that level's TotalPixelMatrixRows (an index into `levels`, not 0), so its aspect ratio differs
- *   pixelSpacingMm  the base level's PixelSpacing (both axes, SharedFunctionalGroups PixelMeasures); a level's is that value times
+ *   series        the series number (1 by default): the series UID is SLIDE_STUDY.<series>, so one study can hold several slides
+ *   pixelSpacingMm  null: no PixelSpacing at all; else the base level's PixelSpacing (both axes, SharedFunctionalGroups PixelMeasures); a level's is that value times
  *                   its per-axis scale (rows / level rows for the row spacing, columns / level columns for the column spacing)
  *   objectiveLensPower  written as ObjectiveLensPower in each OpticalPathSequence item
  *   monochrome    one 8-bit grey sample per pixel (MONOCHROME2) instead of RGB
@@ -698,8 +699,9 @@ export function tileColour(textureOrResponse, dataBytes = textureOrResponse && t
  */
 export function syntheticSlide(
   wasm,
-  { columns, rows, tile, levels = [1, 4, 16], extras = [], thumbnail = false, opticalPaths = 1, focalPlanes = 1, sparseHoles = [], aspectSkew = null, pixelSpacingMm = 0.0005, objectiveLensPower = null, monochrome = false }
+  { columns, rows, tile, levels = [1, 4, 16], extras = [], thumbnail = false, opticalPaths = 1, focalPlanes = 1, sparseHoles = [], aspectSkew = null, pixelSpacingMm = 0.0005, objectiveLensPower = null, monochrome = false, series = 1 }
 ) {
+  const seriesUid = `${SLIDE_STUDY}.${series}`;
   const out = [];
   const spp = monochrome ? 1 : 3;
   const num = (v) => String(Number(Number(v).toPrecision(10)));
@@ -712,7 +714,7 @@ export function syntheticSlide(
   const instance = (n, { sop, imageType, cols, rowsOfLevel, tileCols, tileRows, frameCount, organization, fill, perFrame }) => {
     const spacing = (axisTotal, levelTotal) => num(pixelSpacingMm * (axisTotal / levelTotal));
     const document = doc([
-      ...common({ ...SLIDE_ALPHA, study: SLIDE_STUDY, series: SLIDE_SERIES, sop, sopClass: WSI_SOP_CLASS, modality: "SM", number: n, seriesNumber: 1, date: "20261201", description: "SLIDE SYNTHETIC" }),
+      ...common({ ...SLIDE_ALPHA, study: SLIDE_STUDY, series: seriesUid, sop, sopClass: WSI_SOP_CLASS, modality: "SM", number: n, seriesNumber: series, date: "20261201", description: "SLIDE SYNTHETIC" }),
       el(0x00080008, "CS", imageType),
       el(0x00209311, "CS", organization),
       el(0x00280002, "US", spp),
@@ -730,7 +732,7 @@ export function syntheticSlide(
       el(0x00480105, "SQ", opticalPathSequence),
       el(0x00480302, "UL", opticalPaths),
       el(0x00480303, "UL", focalPlanes),
-      el(0x52009229, "SQ", [[el(0x00289110, "SQ", [[el(0x00280030, "DS", [spacing(rows, rowsOfLevel), spacing(columns, cols)])]])]]),
+      ...(pixelSpacingMm == null ? [] : [el(0x52009229, "SQ", [[el(0x00289110, "SQ", [[el(0x00280030, "DS", [spacing(rows, rowsOfLevel), spacing(columns, cols)])]])]])]),
       ...(perFrame ? [el(0x52009230, "SQ", perFrame)] : []),
       el(0x7fe00010, "OB", fill),
     ]);
@@ -753,7 +755,7 @@ export function syntheticSlide(
   const add = (name, bytes, sop) => out.push({ name, bytes, sop, kind: "dicom" });
   dims.forEach((d, level) => {
     n += 1;
-    const sop = `${SLIDE_SERIES}.${n}`;
+    const sop = `${seriesUid}.${n}`;
     const across = Math.ceil(d.cols / tile);
     const down = Math.ceil(d.rows / tile);
     const imageType = level === 0 ? ["ORIGINAL", "PRIMARY", "VOLUME", "NONE"] : ["DERIVED", "PRIMARY", "VOLUME", "RESAMPLED"];
@@ -786,7 +788,7 @@ export function syntheticSlide(
   });
   if (thumbnail) {
     n += 1;
-    const sop = `${SLIDE_SERIES}.${n}`;
+    const sop = `${seriesUid}.${n}`;
     const side = (total) => Math.max(8, Math.floor(total / (Math.max(...levels) * 4)));
     const w = side(columns);
     const h = side(rows);
@@ -795,7 +797,7 @@ export function syntheticSlide(
   }
   for (const kind of extras) {
     n += 1;
-    const sop = `${SLIDE_SERIES}.${n}`;
+    const sop = `${seriesUid}.${n}`;
     const w = kind === "LABEL" ? 32 : 48;
     const h = 32;
     const rgb = SLIDE_EXTRA_COLOUR[kind];

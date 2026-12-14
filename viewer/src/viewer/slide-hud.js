@@ -39,13 +39,6 @@
   const SVG_NS = "http://www.w3.org/2000/svg";
 
   const model = () => globalThis.DVSlideModel;
-  const same = (a, b) => a.length === b.length && a.every((node, i) => node === b[i]);
-
-  // `parent` holds exactly `nodes`, in that order (touched only when it differs: a button the pointer is on stays).
-  function setChildren(parent, nodes) {
-    if (!same(Array.from(parent.children), nodes)) parent.replaceChildren(...nodes);
-  }
-
   class SlideHud {
     constructor({ root, slideViewport, source, studyUid, seriesUid = null }) {
       this.root = root;
@@ -57,7 +50,6 @@
       this.win = this.doc.defaultView || globalThis;
       this.el = root.querySelector(".slide-hud");
       this._pop = null;
-      this._popToken = 0;
       this._insetKey = null;
       this._destroyed = false;
       if (!this.el) throw new Error("SlideHud: the pane has no .slide-hud markup");
@@ -128,54 +120,38 @@
       const mag = M.magnification(slide, camera);
       const magText = mag == null ? "" : M.formatMagnification(mag);
       const objective = slide.objectiveLensPower;
-      const rowNodes = [];
-      if (magText) {
-        this.magEl.textContent = magText;
-        rowNodes.push(this.magEl);
-      }
-      if (objective != null && Number.isFinite(Number(objective))) {
-        this.objectiveEl.textContent = `scanned ${Number(objective)}×`;
-        rowNodes.push(this.objectiveEl);
-      }
-      setChildren(this.magRow, rowNodes);
+      // The pane's markup is never taken out: a node not in use is hidden (the next slide of this pane needs it all).
+      this.magEl.hidden = !magText;
+      if (magText) this.magEl.textContent = magText;
+      const hasObjective = objective != null && Number.isFinite(Number(objective));
+      this.objectiveEl.hidden = !hasObjective;
+      if (hasObjective) this.objectiveEl.textContent = `scanned ${Number(objective)}×`;
+      this.magRow.hidden = !magText && !hasObjective;
       // the level in use
       const levels = slide.levels;
       const pinned = this.sv.pinnedLevel;
       const index = this.sv.levelIndex;
-      const ratio = String(Number(Number(levels[index].scaleX).toPrecision(3)));
-      this.levelEl.textContent = `Level ${index + 1}/${levels.length} (1/${ratio}) · ${pinned == null ? "Auto" : "Pinned"}`;
+      this.levelEl.textContent = `Level ${index + 1}/${levels.length} (${M.levelRatioLabel(levels[index])}) · ${pinned == null ? "Auto" : "Pinned"}`;
       this.levelEl.title = "Level in use: pin a level, or back to automatic";
       // focal plane and optical path
       const planes = slide.focalPlanes || 1;
-      const paths = this._paths();
-      const nodes = [this.magRow, this.levelEl];
+      this.focalEl.hidden = planes <= 1;
       if (planes > 1) {
         this.focalEl.textContent = `Focal plane ${this.sv.focalPlane + 1}/${planes}`;
         this.focalEl.title = "Focal plane: choose another";
-        this.focalEl.hidden = false;
-        nodes.push(this.focalEl);
       }
+      const paths = M.opticalPathsOf(slide);
+      this.pathEl.hidden = paths.length <= 1;
       if (paths.length > 1) {
         const path = paths[this.sv.opticalPath] || {};
         this.pathEl.textContent = `Optical path: ${path.description || path.identifier || this.sv.opticalPath + 1}`;
         this.pathEl.title = "Optical path: choose another";
-        this.pathEl.hidden = false;
-        nodes.push(this.pathEl);
       }
       const extras = this._extraKinds();
-      setChildren(this.extrasEl, this.extraButtons.filter((b) => extras.includes(b.getAttribute("data-extra"))));
-      if (extras.length) nodes.push(this.extrasEl);
-      setChildren(this.lines, nodes);
+      for (const button of this.extraButtons) button.hidden = !extras.includes(button.getAttribute("data-extra"));
+      this.extrasEl.hidden = !extras.length;
       this._updateScaleBar(M, slide, camera);
-      this._updateInset(slide);
-    }
-
-    // The slide's optical paths, as many as it has (a path the layout did not describe is only numbered).
-    _paths() {
-      const slide = this.sv.slide;
-      const listed = Array.isArray(slide.opticalPaths) ? slide.opticalPaths : [];
-      const count = Math.max(listed.length, (slide.base && slide.base.opticalPaths) || 1);
-      return Array.from({ length: count }, (_, i) => listed[i] || { identifier: String(i + 1) });
+      this._updateInset();
     }
 
     _extraKinds() {
@@ -195,13 +171,14 @@
       if (this.scaleEl.textContent !== bar.label) this.scaleEl.textContent = bar.label;
     }
 
-    _updateInset(slide) {
-      // The inset's tiles change when the viewport's cache does (an arrival, an eviction), or when the plane, path or window does.
+    _updateInset() {
+      // The inset's tiles change when the document's cache does (an arrival, an eviction: its version, not its size, which
+      // stays the same while a full cache swaps tiles), or when the plane, path or window does.
       const win = this.sv.window;
-      const key = [this.sv.cache ? this.sv.cache.size : 0, this.sv.focalPlane, this.sv.opticalPath, win ? `${win.center}/${win.width}` : ""].join("|");
+      const key = [this.sv.cache ? this.sv.cache.version : 0, this.sv.focalPlane, this.sv.opticalPath, win ? `${win.center}/${win.width}` : ""].join("|");
       if (key !== this._insetKey) {
         this._insetKey = key;
-        this.sv.drawOverview(this.insetCanvas);
+        if (this.sv.drawOverview(this.insetCanvas) < 0) this._neutralInset();
       }
       const width = this.sv.area.clientWidth;
       const height = this.sv.area.clientHeight;
@@ -215,6 +192,14 @@
         this.insetView.appendChild(polygon);
       }
       if (polygon.getAttribute("points") !== points) polygon.setAttribute("points", points);
+    }
+
+    // No overview could be drawn (no shared GPU context, or a huge coarsest level): a plain grey frame with the outline on it.
+    _neutralInset() {
+      const ctx = this.insetCanvas.getContext("2d");
+      if (!ctx) return;
+      ctx.fillStyle = "#3a4048";
+      ctx.fillRect(0, 0, this.insetCanvas.width, this.insetCanvas.height);
     }
 
     _handleInsetClick(event) {
@@ -243,7 +228,6 @@
       this._closePop();
       const extra = (this.sv.slide.extras || []).find((e) => e && e.kind === kind);
       if (!extra || !extra.sopInstanceUid) return;
-      const token = ++this._popToken;
       const doc = this.doc;
       const node = doc.createElement("div");
       node.className = "slide-extra-pop";
@@ -272,7 +256,7 @@
         }
       });
       this.el.appendChild(node);
-      const pop = { kind, node, token, requestId: null, url: null, image: null };
+      const pop = { kind, node, requestId: null, url: null, image: null };
       this._pop = pop;
       node.focus();
       const request = this.source.wsRequest("studies.render", {
@@ -288,7 +272,7 @@
       pop.requestId = request.requestId || null;
       request.then(
         (response) => {
-          if (this._pop !== pop || pop.token !== this._popToken) return;
+          if (this._pop !== pop) return;
           pop.requestId = null;
           if (!response || !(response.dataBytes instanceof Uint8Array) || !response.dataBytes.length) {
             body.textContent = `The ${EXTRA_LABELS[kind].toLowerCase()} could not be shown`;
@@ -315,7 +299,6 @@
       const pop = this._pop;
       if (!pop) return;
       this._pop = null;
-      this._popToken++;
       if (pop.requestId && this.source && typeof this.source.cancel === "function") this.source.cancel([pop.requestId]);
       if (pop.image) pop.image.removeAttribute("src");
       if (pop.url) this.win.URL.revokeObjectURL(pop.url);

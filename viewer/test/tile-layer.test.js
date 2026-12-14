@@ -106,3 +106,16 @@ test("requiring the module without WebGL is fine, and GpuTileLayer refuses a mis
   assert.equal(typeof T.GpuTileLayer, "function");
   assert.throws(() => new T.GpuTileLayer(null), /canvas/);
 });
+
+test("TileCache version changes on every set, eviction and delete, also when size stays the same", () => {
+  const c = new T.TileCache({ budgetBytes: 200 });
+  const seen = [c.version];
+  c.set("a", 1, 100); seen.push(c.version);
+  c.set("b", 2, 100); seen.push(c.version);
+  const size = c.size;
+  c.set("c", 3, 100); // evicts a: the size is the same, the contents are not
+  seen.push(c.version);
+  assert.equal(c.size, size);
+  c.delete("c"); seen.push(c.version);
+  assert.equal(new Set(seen).size, seen.length);
+});

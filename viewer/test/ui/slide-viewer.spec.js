@@ -21,6 +21,10 @@ test.beforeAll(async () => {
   // One level of 32 x 24 tiles (768, over PLACEHOLDER_PRELOAD_MAX_TILES): only the tiles in view are ever requested.
   await writeSlideFolder(wasm, tmp, "one-level", { columns: 2048, rows: 1536, tile: 64, levels: [1] });
   await writeSlideFolder(wasm, tmp, "two-paths", { columns: 1024, rows: 768, tile: 256, levels: [1, 4], opticalPaths: 2 });
+  // No PixelSpacing, no objective, no extras, one plane and one path; then (a second series of one study) the full kind.
+  await writeSlideFolder(wasm, tmp, "no-spacing", { columns: 1024, rows: 768, tile: 256, levels: [1], pixelSpacingMm: null });
+  await writeSlideFolder(wasm, tmp, "pair/a", { columns: 1024, rows: 768, tile: 256, levels: [1], pixelSpacingMm: null, series: 1 });
+  await writeSlideFolder(wasm, tmp, "pair/b", { columns: 2048, rows: 1536, tile: 256, levels: [1, 4], extras: ["LABEL", "OVERVIEW"], objectiveLensPower: 40, opticalPaths: 2, focalPlanes: 2, series: 2 });
   await writeSlideFolder(wasm, tmp, "mono-slide", { columns: 2048, rows: 1536, tile: 256, levels: [1, 4], monochrome: true });
   // A series of only a LABEL and an OVERVIEW: no level to open. The slide's own files, its levels left out.
   const extrasOnly = F.syntheticSlide(wasm, { columns: 512, rows: 512, tile: 256, levels: [1], extras: ["LABEL", "OVERVIEW"] }).filter((f) => /LABEL|OVERVIEW/.test(f.name));
@@ -170,6 +174,7 @@ test("a tile that can't be uploaded shows the pane's error, not a blank tile", a
   });
   await expect(page.locator(".viewport-pane.active .viewer-placeholder")).toHaveText(/^This slide could not be shown: Tile texture byte count/);
   await expect(page.locator(".viewport-pane.active .viewer-tile-canvas")).toBeHidden();
+  await expect(page.locator("#status-text")).toHaveText(/^This slide could not be shown: Tile texture byte count/);
 });
 
 test("closing a slide while tiles are in flight leaves no texture and no cache entry behind", async ({ page }) => {
@@ -246,7 +251,7 @@ test("the overlay shows magnification, level, scale bar and inset; pinning a lev
   await expect(page.locator(".viewport-pane.active .slide-scalebar")).toHaveText(/^\d+ (µm|mm)$/);
   await expect(page.locator(".viewport-pane.active .slide-inset")).toBeVisible();
   await hud.locator('[data-hud-menu="slideLevel"]').click();
-  await page.getByRole("menuitem", { name: "Level 3 (1/16)" }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Level 3 (1/16)" }).click();
   await expect(hud.locator('[data-hud-menu="slideLevel"]')).toHaveText("Level 3/3 (1/16) · Pinned");
   expect(await page.evaluate(() => viewportGrid.activeController.slideViewport.pinnedLevel)).toBe(2);
   const box = await page.locator(".viewport-pane.active .viewport-area").boundingBox();
@@ -256,7 +261,7 @@ test("the overlay shows magnification, level, scale bar and inset; pinning a lev
   expect(await page.evaluate(() => viewportGrid.activeController.slideViewport.camera.scale)).toBeGreaterThan(1);
   // Auto returns to the automatic choice (at this zoom, the base level).
   await hud.locator('[data-hud-menu="slideLevel"]').click();
-  await page.getByRole("menuitem", { name: "Auto" }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Auto" }).click();
   await expect(hud.locator('[data-hud-menu="slideLevel"]')).toHaveText(/^Level 1\/3 \(1\/1\) · Auto$/);
 });
 
@@ -264,8 +269,8 @@ test("the image line of a slide opens the level menu", async ({ page }) => {
   await openFolder(page, folder("slide"));
   await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
   await page.locator(".viewport-pane.active .hud-subtitle").click();
-  await expect(page.getByRole("menuitem", { name: "Level 3 (1/16)" })).toBeVisible();
-  await expect(page.getByRole("menuitem", { name: "Auto" })).toBeVisible();
+  await expect(page.getByRole("menuitemcheckbox", { name: "Level 3 (1/16)" })).toBeVisible();
+  await expect(page.getByRole("menuitemcheckbox", { name: "Auto" })).toBeVisible();
 });
 
 test("the label is not requested until the LABEL button is pressed, and closing the pop-over drops the image", async ({ page }) => {
@@ -287,13 +292,65 @@ test("the label is not requested until the LABEL button is pressed, and closing 
   expect(await page.locator(".viewport-pane.active .slide-extra-pop img").count()).toBe(0);
 });
 
-test("a slide without LABEL or OVERVIEW has no such buttons; one without PixelSpacing or objective has no magnification", async ({ page }) => {
-  await openFolder(page, folder("one-level"));
+test("a slide without LABEL, OVERVIEW, objective, PixelSpacing, a second plane or path shows none of them", async ({ page }) => {
+  await openFolder(page, folder("no-spacing"));
   await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
-  await expect(page.locator(".viewport-pane.active .slide-extra-btn")).toHaveCount(0);
-  await expect(page.locator(".viewport-pane.active .slide-objective")).toHaveCount(0);
-  await expect(page.locator(".viewport-pane.active .slide-hud [data-hud-menu=slideFocal]")).toBeHidden();
-  await expect(page.locator(".viewport-pane.active .slide-hud [data-hud-menu=slidePath]")).toBeHidden();
+  const hud = page.locator(".viewport-pane.active .slide-hud");
+  await expect(hud.locator('[data-hud-menu="slideLevel"]')).toBeVisible();
+  await expect(hud.locator(".slide-mag")).toBeHidden();
+  await expect(hud.locator(".slide-objective")).toBeHidden();
+  await expect(hud.locator(".slide-scalebar")).toBeHidden();
+  await expect(hud.locator(".slide-extra-btn")).toHaveCount(2);
+  await expect(hud.locator(".slide-extra-btn").first()).toBeHidden();
+  await expect(hud.locator(".slide-extra-btn").last()).toBeHidden();
+  await expect(hud.locator('[data-hud-menu="slideFocal"]')).toBeHidden();
+  await expect(hud.locator('[data-hud-menu="slidePath"]')).toBeHidden();
+});
+
+// The next slide in a pane finds the whole overlay: nothing a slide did not use was taken out of the pane.
+const openSeries = async (page, n) => {
+  await page.evaluate(async (suffix) => {
+    const c = viewportGrid.activeController;
+    await c._selectSeriesIndex(c.studyEntry.seriesList.findIndex((x) => x.seriesInstanceUID.endsWith(suffix)));
+  }, `.${n}`);
+  await expect.poll(() => page.evaluate((suffix) => { const c = viewportGrid.activeController; return !!(c.slideViewport && c.slideViewport.active && c.slideViewport.slide.levels[0].sop.includes(`${suffix}.`)); }, `.${n}`), { timeout: 30000 }).toBe(true);
+};
+
+test("a second slide opened in the same pane has every part of the overlay its own slide needs", async ({ page }) => {
+  await openFolder(page, folder("pair"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  const hud = page.locator(".viewport-pane.active .slide-hud");
+  const level = hud.locator('[data-hud-menu="slideLevel"]');
+  const full = async () => {
+    await expect(level).toHaveText(/^Level \d\/2 \(1\/\d+\) · Auto$/);
+    await expect(hud.locator(".slide-mag")).toHaveText(/^≈ [\d.]+×$/);
+    await expect(hud.locator(".slide-objective")).toHaveText("scanned 40×");
+    await expect(hud.locator('[data-hud-menu="slideFocal"]')).toHaveText(/^Focal plane 1\/2$/);
+    await expect(hud.locator('[data-hud-menu="slidePath"]')).toHaveText("Optical path: 1");
+    await expect(hud.locator('.slide-extra-btn[data-extra="LABEL"]')).toBeVisible();
+    await expect(hud.locator('.slide-extra-btn[data-extra="OVERVIEW"]')).toBeVisible();
+    await expect(hud.locator(".slide-scalebar")).toHaveText(/^\d+ (µm|mm)$/);
+  };
+  const bare = async () => {
+    await expect(level).toHaveText(/^Level 1\/1 \(1\/1\) · Auto$/);
+    for (const sel of [".slide-mag", ".slide-objective", '[data-hud-menu="slideFocal"]', '[data-hud-menu="slidePath"]', ".slide-extra-btn:visible"]) await expect(hud.locator(sel)).toHaveCount(sel.endsWith(":visible") ? 0 : 1);
+    await expect(hud.locator(".slide-mag")).toBeHidden();
+    await expect(hud.locator('[data-hud-menu="slideFocal"]')).toBeHidden();
+  };
+  // whichever of the two opened first, each is shown right after the other, and back
+  const first = await page.evaluate(() => viewportGrid.activeController.slideViewport.slide.levels.length);
+  await openSeries(page, first === 1 ? 2 : 1);
+  await (first === 1 ? full : bare)();
+  await openSeries(page, first === 1 ? 1 : 2);
+  await (first === 1 ? bare : full)();
+  await openSeries(page, first === 1 ? 2 : 1);
+  await (first === 1 ? full : bare)();
+  // and the pickers still work on the second opening
+  if (first === 1) {
+    await hud.locator('[data-hud-menu="slidePath"]').click();
+    await page.getByRole("menuitemcheckbox", { name: /^Optical path 2/ }).click();
+    await expect(hud.locator('[data-hud-menu="slidePath"]')).toHaveText(/^Optical path: Second path$/);
+  }
 });
 
 test("changing the focal plane redraws from that plane's frames", async ({ page }) => {
@@ -303,7 +360,7 @@ test("changing the focal plane redraws from that plane's frames", async ({ page 
   await expect(hud.locator('[data-hud-menu="slideFocal"]')).toHaveText(/Focal plane 1\/2/);
   const planeOf = (frame) => page.evaluate((f) => { const l = viewportGrid.activeController.slideViewport.slide.levels[0]; return f >= (l.tiles.tilesAcross * l.tiles.tilesDown); }, frame);
   await hud.locator('[data-hud-menu="slideFocal"]').click();
-  await page.getByRole("menuitem", { name: /Focal plane 2/ }).click();
+  await page.getByRole("menuitemcheckbox", { name: /Focal plane 2/ }).click();
   await expect(hud.locator('[data-hud-menu="slideFocal"]')).toHaveText(/Focal plane 2\/2/);
   expect(await page.evaluate(() => viewportGrid.activeController.slideViewport.focalPlane)).toBe(1);
   // A frame of the second plane (past the first plane's tiles) is requested.
@@ -360,11 +417,22 @@ test("a slide overlay works in a pane on a secondary screen", async ({ page }) =
     other.body.appendChild(pane);
     const hud = new DVSlideHud.SlideHud({ root: pane, slideViewport: c.slideViewport, source: c.source, studyUid: c.studyEntry.studyInstanceUID, seriesUid: c.selectedSeries.seriesInstanceUID });
     const line = pane.querySelector('.slide-hud [data-hud-menu="slideLevel"]').textContent;
+    // the LABEL pop-over: its <img> is made in that document, with that window's object URL
+    pane.querySelector('.slide-extra-btn[data-extra="LABEL"]').click();
+    let img = null;
+    for (let i = 0; i < 100 && !img; i++) {
+      img = pane.querySelector(".slide-extra-pop img");
+      if (!img) await new Promise((r) => setTimeout(r, 100));
+    }
+    const pop = { inForeignDoc: !!img && img.ownerDocument === other && img.ownerDocument !== document, src: img ? img.src.startsWith("blob:") : false };
     hud.destroy();
+    const left = pane.querySelectorAll(".slide-extra-pop").length;
     frame.remove();
-    return line;
+    return { line, pop, left };
   });
-  expect(text).toMatch(/^Level \d\/3 \(1\/\d+\) · Auto$/);
+  expect(text.line).toMatch(/^Level \d\/3 \(1\/\d+\) · Auto$/);
+  expect(text.pop).toEqual({ inForeignDoc: true, src: true });
+  expect(text.left).toBe(0);
 });
 
 test("changing the optical path requests that path's frames and the line names the path", async ({ page }) => {
@@ -375,7 +443,7 @@ test("changing the optical path requests that path's frames and the line names t
   await expect(hud.locator('[data-hud-menu="slideFocal"]')).toBeHidden();
   const before = await page.evaluate(() => window.__dvSource.requestLog.filter((r) => r.action === "studies.wsiTile").length);
   await hud.locator('[data-hud-menu="slidePath"]').click();
-  await page.getByRole("menuitem", { name: /^Optical path 2/ }).click();
+  await page.getByRole("menuitemcheckbox", { name: /^Optical path 2/ }).click();
   await expect(hud.locator('[data-hud-menu="slidePath"]')).toHaveText(/^Optical path: .+/);
   await expect(hud.locator('[data-hud-menu="slidePath"]')).not.toHaveText("Optical path: 1");
   expect(await page.evaluate(() => viewportGrid.activeController.slideViewport.opticalPath)).toBe(1);
@@ -386,4 +454,50 @@ test("changing the optical path requests that path's frames and the line names t
       const l = levels.find((x) => x.sop === r.sopInstanceUID);
       return l && r.frameIndex >= l.tiles.tilesAcross * l.tiles.tilesDown; }); });
   expect(second).toBe(true);
+});
+
+test("the inset redraws when the cache changes even if its size does not", async ({ page }) => {
+  await openFolder(page, folder("slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  const colour = () => page.evaluate(async () => {
+    const s = viewportGrid.activeController.slideViewport;
+    await s._idleForTest();
+    const canvas = document.querySelector(".viewport-pane.active .slide-inset-canvas");
+    const d = canvas.getContext("2d").getImageData(Math.floor(canvas.width * 0.02), Math.floor(canvas.height * 0.02), 1, 1).data;
+    return { px: [d[0], d[1], d[2]], want: window.__dvTest.slideTileColour(s.slide.levels.length - 1, 0, 0) };
+  });
+  const before = await colour();
+  expect(before.px).toEqual(before.want);
+  const after = await page.evaluate(() => {
+    const s = viewportGrid.activeController.slideViewport;
+    const canvas = document.querySelector(".viewport-pane.active .slide-inset-canvas");
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ff00ff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height); // what a stale inset would still show
+    const size = s.cache.size;
+    s.cache.set("test-extra", {}, 1); // the size ends the same, the cache is not
+    s.cache.delete("test-extra");
+    s.render();
+    return size === s.cache.size;
+  });
+  expect(after).toBe(true);
+  await expect.poll(async () => (await colour()).px).toEqual(before.want);
+});
+
+test("a slide opened while the cache is full and small still draws its inset", async ({ page }) => {
+  await openFolder(page, folder("pair"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await openSeries(page, 2);
+  await page.evaluate(async () => { const s = viewportGrid.activeController.slideViewport; await s._idleForTest(); });
+  // Room for 16 tiles of RGBA (series 1 has 12): the tiles of series 2 are evicted one by one as series 1's arrive.
+  const full = await page.evaluate(() => { const s = viewportGrid.activeController.slideViewport; s.cache.budgetBytes = 16 * 256 * 256 * 4; s.cache.set("test-fill", {}, 16 * 256 * 256 * 4); return s.cache.bytes >= s.cache.budgetBytes; });
+  expect(full).toBe(true);
+  await openSeries(page, 1);
+  await expect.poll(() => page.evaluate(async () => {
+    const s = viewportGrid.activeController.slideViewport;
+    await s._idleForTest();
+    const canvas = document.querySelector(".viewport-pane.active .slide-inset-canvas");
+    const d = canvas.getContext("2d").getImageData(Math.floor(canvas.width * 0.02), Math.floor(canvas.height * 0.02), 1, 1).data;
+    return JSON.stringify([d[0], d[1], d[2]]) === JSON.stringify(window.__dvTest.slideTileColour(s.slide.levels.length - 1, 0, 0));
+  }), { timeout: 20000 }).toBe(true);
 });

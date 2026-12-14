@@ -41,3 +41,10 @@ test("onlyItems serves the three slide HUD menus", () => {
   assert.equal(CM.onlyItems("slideFocal", state).length, 2);
   assert.equal(CM.onlyItems("slidePath", state).length, 2);
 });
+
+test("slide menu items are checkboxes like every other ticked list in the menu", () => {
+  const state = { slide: { levels: [{ scaleX: 1 }, { scaleX: 4 }], pinnedLevel: 0, focalPlanes: 2, focalPlane: 1, opticalPaths: [{ identifier: "1" }, { identifier: "2" }], opticalPath: 0 } };
+  for (const only of ["slideLevel", "slideFocal", "slidePath"]) {
+    for (const i of CM.onlyItems(only, state)) assert.equal(i.checkable, true, `${only} ${i.label}`);
+  }
+});

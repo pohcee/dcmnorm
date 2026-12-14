@@ -63,6 +63,7 @@
       this._entries = new Map(); // key -> { value, bytes }, least recently used first
       this._pinned = new Set();
       this._bytes = 0;
+      this._version = 0;
     }
 
     get(key) {
@@ -86,6 +87,7 @@
       }
       this._entries.set(key, { value, bytes: size });
       this._bytes += size;
+      this._version++;
       this._trim(key);
     }
 
@@ -113,6 +115,12 @@
       return this._entries.size;
     }
 
+    // Counts every change of what is held (a set, an eviction, a delete): size alone stays the same while a full cache
+    // swaps one tile for another.
+    get version() {
+      return this._version;
+    }
+
     // Least recently used first; never a pinned entry, never `keep` (the entry being inserted).
     _trim(keep) {
       if (this._bytes <= this.budgetBytes) return;
@@ -126,6 +134,7 @@
     _remove(key, entry) {
       this._entries.delete(key);
       this._bytes -= entry.bytes;
+      this._version++;
       this.onEvict(key, entry.value);
     }
   }
