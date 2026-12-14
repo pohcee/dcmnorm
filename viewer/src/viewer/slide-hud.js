@@ -68,6 +68,7 @@
       this.insetCanvas = q(".slide-inset-canvas");
       this.insetView = q(".slide-inset-view");
       this._onInsetClick = (event) => this._handleInsetClick(event);
+      this._onInsetKey = (event) => this._handleInsetKey(event);
       this._onInteract = (event) => {
         if (event.target && event.target.closest && event.target.closest("button, .slide-inset, .slide-extra-pop")) event.stopPropagation();
       };
@@ -76,6 +77,7 @@
         if (button) this._toggleExtra(button.getAttribute("data-extra"));
       };
       this.insetEl.addEventListener("click", this._onInsetClick);
+      this.insetEl.addEventListener("keydown", this._onInsetKey);
       this.extrasEl.addEventListener("click", this._onExtraClick);
       // A press on the overlay is not a tool drag on the slide (the same as the pane's other HUD values).
       this.el.addEventListener("mousedown", this._onInteract);
@@ -144,8 +146,11 @@
       this.pathEl.hidden = paths.length <= 1;
       if (paths.length > 1) {
         const path = paths[this.sv.opticalPath] || {};
-        this.pathEl.textContent = `Optical path: ${path.description || path.identifier || this.sv.opticalPath + 1}`;
-        this.pathEl.title = "Optical path: choose another";
+        // A long description is cut short on screen (CSS): its full text is the button's name and tooltip.
+        const text = `Optical path: ${path.description || path.identifier || this.sv.opticalPath + 1}`;
+        this.pathEl.textContent = text;
+        this.pathEl.setAttribute("aria-label", `${text}: choose another`);
+        this.pathEl.title = `${text}: choose another`;
       }
       const extras = this._extraKinds();
       for (const button of this.extraButtons) button.hidden = !extras.includes(button.getAttribute("data-extra"));
@@ -173,9 +178,9 @@
 
     _updateInset() {
       // The inset's tiles change when the document's cache does (an arrival, an eviction: its version, not its size, which
-      // stays the same while a full cache swaps tiles), or when the plane, path or window does.
+      // stays the same while a full cache swaps tiles), or when the plane, path, window or invert does.
       const win = this.sv.window;
-      const key = [this.sv.cache ? this.sv.cache.version : 0, this.sv.focalPlane, this.sv.opticalPath, win ? `${win.center}/${win.width}` : ""].join("|");
+      const key = [this.sv.cache ? this.sv.cache.version : 0, this.sv.focalPlane, this.sv.opticalPath, win ? `${win.center}/${win.width}` : "", this.sv.invert ? "inverted" : ""].join("|");
       if (key !== this._insetKey) {
         this._insetKey = key;
         if (this.sv.drawOverview(this.insetCanvas) < 0) this._neutralInset();
@@ -211,6 +216,20 @@
       const fx = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
       const fy = Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height));
       this.sv.centerOn(fx * base.columns, fy * base.rows);
+    }
+
+    // The inset from the keyboard: an arrow key moves the view a tenth of the slide that way (Shift: a half). The pane's
+    // own arrow keys (image navigation) do not see it.
+    _handleInsetKey(event) {
+      const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+      if (!step || !this.sv.active || event.altKey || event.ctrlKey || event.metaKey) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const base = this.sv.slide.base;
+      const camera = this.sv.camera;
+      const f = event.shiftKey ? 0.5 : 0.1;
+      const clamp = (v, max) => Math.min(max, Math.max(0, v));
+      this.sv.centerOn(clamp(camera.centerX + step[0] * f * base.columns, base.columns), clamp(camera.centerY + step[1] * f * base.rows, base.rows));
     }
 
     // ---- LABEL / OVERVIEW ----
@@ -311,6 +330,7 @@
       this._closePop();
       if (this._unsubscribe) this._unsubscribe();
       this.insetEl.removeEventListener("click", this._onInsetClick);
+      this.insetEl.removeEventListener("keydown", this._onInsetKey);
       this.extrasEl.removeEventListener("click", this._onExtraClick);
       this.el.removeEventListener("mousedown", this._onInteract);
       this.el.removeEventListener("pointerdown", this._onInteract);

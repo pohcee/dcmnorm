@@ -2940,7 +2940,7 @@ body.station-viewer .surface-bar {
   white-space: nowrap;
   cursor: pointer;
 }
-.slide-hud-value { color: #cfd8e6; }
+.slide-hud-value { color: #cfd8e6; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .slide-hud-value:hover, .slide-hud-value:focus-visible, .slide-extra-btn:hover, .slide-extra-btn:focus-visible { text-decoration: underline; }
 .slide-extras { display: flex; gap: 6px; margin-top: 2px; }
 .slide-extra-btn {
@@ -2990,7 +2990,8 @@ body.station-viewer .surface-bar {
 .slide-extra-pop {
   position: absolute;
   top: 40px;
-  right: 170px;
+  /* Clear of the inset on a wide pane; on a narrow one (a 4-column grid) still inside the pane: 45% + max-width 55%. */
+  right: min(170px, 45%);
   max-width: 55%;
   max-height: 80%;
   display: flex;
@@ -3003,6 +3004,8 @@ body.station-viewer .surface-bar {
   text-shadow: none;
   outline: none;
 }
+.slide-extra-pop:focus-visible { outline: 2px solid #ffd54a; outline-offset: 1px; }
+.slide-inset:focus-visible { outline: 2px solid #ffd54a; outline-offset: 1px; }
 .slide-extra-head { display: flex; align-items: center; justify-content: space-between; padding: 3px 6px 3px 8px; gap: 12px; }
 .slide-extra-close { border: none; background: none; color: inherit; font-size: 16px; line-height: 1; cursor: pointer; padding: 0 2px; }
 .slide-extra-body { padding: 4px; overflow: auto; min-height: 24px; }

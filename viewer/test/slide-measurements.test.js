@@ -67,3 +67,17 @@ test("a slide value that rounds to 1000 µm shows in mm", () => {
   assert.equal(DVM.formatLength(999.4, "um"), "999 µm");
   assert.equal(DVM.formatArea(999999.6, "um2"), "1.00 mm²");
 });
+
+test("a measurement's value stays inside a narrow area when it fits on neither side of the shape", () => {
+  // A 150 px tile cell, a length from x 20 to x 146: no room right (past 146) or left (before 20) for its value.
+  const record = { id: "m1", type: "length", space: "image", points: [[20, 50], [146, 50]], cal: { rowMm: 0.1, colMm: 0.1, calibrated: true, source: "pixel" }, sopUid: "s" };
+  const [group] = DVM.buildDisplayList([{ record, imgPts: record.points }], { project: (p) => p, areaWidth: 150, areaHeight: 100 });
+  const width = Math.max(...group.label.lines.map((l) => l.length)) * 12 * 0.6;
+  assert.equal(group.label.anchor, "start");
+  assert.ok(group.label.x >= 4 && group.label.x + width <= 150 - 4 + 1e-9, JSON.stringify(group.label));
+  // With room on the left it goes there, as before.
+  const left = { ...record, points: [[100, 50], [146, 50]] };
+  const [l] = DVM.buildDisplayList([{ record: left, imgPts: left.points }], { project: (p) => p, areaWidth: 150, areaHeight: 100 });
+  assert.equal(l.label.anchor, "end");
+  assert.equal(l.label.x, 92);
+});

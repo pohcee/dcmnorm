@@ -774,9 +774,13 @@
         const width = Math.max(...desc.lines.map((l) => l.length)) * STYLE.fontSize * 0.6;
         let x = b.maxX + 8;
         let anchor = "start";
-        if (x + width > areaWidth - 4 && b.minX - 8 - width >= 4) {
-          x = b.minX - 8;
-          anchor = "end";
+        if (x + width > areaWidth - 4) {
+          if (b.minX - 8 - width >= 4) {
+            x = b.minX - 8;
+            anchor = "end";
+          } else {
+            x = Math.max(4, areaWidth - 4 - width); // neither side has room: inside the area, over the shape
+          }
         }
         let y = isRoi(record.type) ? b.minY : (b.minY + b.maxY) / 2 - ((desc.lines.length - 1) * STYLE.lineHeight) / 2;
         y = Math.max(STYLE.lineHeight, Math.min(y, areaHeight - desc.lines.length * STYLE.lineHeight));

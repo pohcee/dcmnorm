@@ -344,7 +344,12 @@ test("the label is not requested until the LABEL button is pressed, and closing 
   await openFolder(page, folder("slide"));
   await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
   const labelSop = await page.evaluate(() => viewportGrid.activeController.slideViewport.slide.extras.find((e) => e.kind === "LABEL").sopInstanceUid);
-  await page.waitForTimeout(500);
+  // Opened and settled (every tile it wanted has arrived), and the count read when the button is pressed, before its handler.
+  await page.evaluate(() => viewportGrid.activeController.slideViewport._idleForTest());
+  await page.evaluate((sop) => {
+    const button = document.querySelector('.viewport-pane.active .slide-extra-btn[data-extra="LABEL"]');
+    button.addEventListener("click", () => { window.__labelAtPress = window.__dvSource.requestLog.filter((r) => r.sopInstanceUID === sop).length; }, { capture: true, once: true });
+  }, labelSop);
   const touching = () => page.evaluate((sop) => window.__dvSource.requestLog.filter((r) => r.sopInstanceUID === sop).length, labelSop);
   expect(await touching()).toBe(0);
   await expect(page.locator(".viewport-pane.active .slide-extra-pop")).toHaveCount(0);
@@ -353,6 +358,7 @@ test("the label is not requested until the LABEL button is pressed, and closing 
   await page.locator('.viewport-pane.active .slide-extra-btn[data-extra="LABEL"]').click();
   const image = page.locator(".viewport-pane.active .slide-extra-pop img");
   await expect(image).toBeVisible();
+  expect(await page.evaluate(() => window.__labelAtPress)).toBe(0);
   expect(await touching()).toBeGreaterThan(0);
   await page.locator(".viewport-pane.active .slide-extra-close").click();
   await expect(page.locator(".viewport-pane.active .slide-extra-pop")).toHaveCount(0);
@@ -1114,4 +1120,77 @@ test("a key image whose slide is still opening leaves the series selected meanwh
   expect(result.ok).toBe(false);
   expect(result.series.endsWith(".2")).toBe(true);
   expect(result.view).toEqual(before);
+});
+
+test("the overview inset takes keyboard focus and its arrow keys move the view, not the pane's navigation", async ({ page }) => {
+  await openFolder(page, folder("slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await page.evaluate(() => viewportGrid.activeController.slideViewport.zoomTo(1));
+  const inset = page.locator(".viewport-pane.active .slide-inset");
+  await expect(inset).toHaveAttribute("tabindex", "0");
+  await expect(inset).toHaveAccessibleName(/arrow keys/);
+  const centre = () => page.evaluate(() => { const c = viewportGrid.activeController.slideViewport.camera; return [Math.round(c.centerX), Math.round(c.centerY)]; });
+  const [x0, y0] = await centre();
+  await inset.focus();
+  await page.keyboard.press("ArrowRight");
+  expect(await centre()).toEqual([Math.round(x0 + 409.6), y0]);
+  await page.keyboard.press("Shift+ArrowDown");
+  expect(await centre()).toEqual([Math.round(x0 + 409.6), Math.min(3072, y0 + 1536)]);
+  expect(await inset.evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe("none");
+});
+
+test("the overview inset redraws inverted when Invert changes and the view does not", async ({ page }) => {
+  await openFolder(page, folder("mono-slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  // A row of points across the inset (each tile is its own grey).
+  const pixels = () => page.evaluate(async () => {
+    await viewportGrid.activeController.slideViewport._idleForTest();
+    const canvas = document.querySelector(".viewport-pane.active .slide-inset-canvas");
+    const ctx = canvas.getContext("2d");
+    return [0.1, 0.3, 0.5, 0.7, 0.9].map((f) => ctx.getImageData(Math.floor(canvas.width * f), Math.floor(canvas.height / 2), 1, 1).data[0]);
+  });
+  // Each tile's own default window is a flat grey's (width 1): a wide window shows the greys between black and white.
+  await page.evaluate(() => viewportGrid.activeController.updateWindowLevel(128, 256));
+  await expect.poll(async () => (await pixels()).some((v) => v > 0 && v < 255), { timeout: 20000 }).toBe(true);
+  const before = await pixels();
+  await page.evaluate(() => viewportGrid.activeController.toggleViewerImageInvert());
+  await expect.poll(pixels).toEqual(before.map((v) => 255 - v));
+});
+
+test("a long optical path description is cut short inside the overlay and is the button's full name", async ({ page }) => {
+  await openFolder(page, folder("two-paths"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  const long = "Fluorescence channel with a very long description that no pane is wide enough to show on one line at all";
+  // A 160 px wide pane, as a four-column grid on a 640 px wide area gives.
+  await page.evaluate(() => { const hud = document.querySelector(".viewport-pane.active .slide-hud"); hud.style.right = "auto"; hud.style.width = "160px"; });
+  await page.evaluate((d) => { const s = viewportGrid.activeController.slideViewport; s.slide.opticalPaths[1].description = d; s.setOpticalPath(1); }, long);
+  const button = page.locator('.viewport-pane.active .slide-hud [data-hud-menu="slidePath"]');
+  await expect(button).toHaveAccessibleName(new RegExp(long));
+  const boxes = await page.evaluate(() => {
+    const pane = document.querySelector(".viewport-pane.active .slide-hud").getBoundingClientRect();
+    const b = document.querySelector('.viewport-pane.active .slide-hud [data-hud-menu="slidePath"]').getBoundingClientRect();
+    return { pane: [pane.left, pane.right], button: [b.left, b.right] };
+  });
+  expect(boxes.button[0]).toBeGreaterThanOrEqual(boxes.pane[0]);
+  expect(boxes.button[1]).toBeLessThanOrEqual(boxes.pane[1]);
+});
+
+test("the Overview pop-over stays inside a narrow pane, and shows keyboard focus", async ({ page }) => {
+  await openFolder(page, folder("slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  // A 160 px wide pane, as a four-column grid on a 640 px wide area gives.
+  await page.evaluate(() => { const hud = document.querySelector(".viewport-pane.active .slide-hud"); hud.style.right = "auto"; hud.style.width = "160px"; });
+  const button = page.locator('.viewport-pane.active .slide-extra-btn[data-extra="OVERVIEW"]');
+  await button.focus();
+  await page.keyboard.press("Enter");
+  const pop = page.locator(".viewport-pane.active .slide-extra-pop");
+  await expect(pop).toBeVisible();
+  const boxes = await page.evaluate(() => {
+    const hud = document.querySelector(".viewport-pane.active .slide-hud").getBoundingClientRect();
+    const p = document.querySelector(".viewport-pane.active .slide-extra-pop").getBoundingClientRect();
+    return { hud: [hud.left, hud.right], pop: [p.left, p.right] };
+  });
+  expect(boxes.pop[0]).toBeGreaterThanOrEqual(boxes.hud[0] - 0.5);
+  expect(boxes.pop[1]).toBeLessThanOrEqual(boxes.hud[1] + 0.5);
+  expect(await pop.evaluate((el) => el === document.activeElement && getComputedStyle(el).outlineStyle)).toBe("solid");
 });
