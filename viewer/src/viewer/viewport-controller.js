@@ -2993,6 +2993,9 @@ class ViewportController {
         if (seriesIndex < 0 || !(seriesList[seriesIndex].instances || []).some((inst) => inst.sopInstanceUID === ref.sop)) {
           seriesIndex = seriesList.findIndex((s) => (s.instances || []).some((inst) => inst.sopInstanceUID === ref.sop));
         }
+        // Another level, THUMBNAIL, OVERVIEW or LABEL of a slide (a KOS from elsewhere): the slide is the series entry
+        // that owns it, and it opens fitted (or at its slideView). The extra is never shown or fetched for the ref.
+        if (seriesIndex < 0) seriesIndex = seriesList.findIndex((s) => slideOwnsSop(s, ref.sop));
       } else if (ref.series || (target.mpr && target.mpr.seriesUid)) {
         const uid = ref.series || target.mpr.seriesUid;
         seriesIndex = seriesList.findIndex((s) => s.seriesInstanceUID === uid && getSeriesImageInstances(s).length > 0);

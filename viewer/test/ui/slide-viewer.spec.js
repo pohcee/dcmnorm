@@ -571,16 +571,16 @@ test("a slide measurement stays on its tissue after pan, zoom, rotate and flip",
   const after = await shot();
   expect(after.points).toEqual(before.points);
   expect(after.screen).not.toEqual(before.screen);
-  // The drawn line ends where the base points now project.
-  const drawn = await page.evaluate(() => {
-    const line = document.querySelector(".viewport-pane.active svg.viewer-measurements polyline.measure-line");
-    return line ? line.getAttribute("points").trim().split(/\s+/).map((p) => p.split(",").map(Number)) : null;
-  });
-  expect(drawn).not.toBeNull();
-  for (let i = 0; i < 2; i++) {
-    expect(Math.abs(drawn[i][0] - after.screen[i][0])).toBeLessThan(1);
-    expect(Math.abs(drawn[i][1] - after.screen[i][1])).toBeLessThan(1);
-  }
+  // The drawn line ends where the base points now project. The camera redraws on one animation frame and the overlay on the
+  // next, so poll until the line has followed.
+  await expect.poll(async () => {
+    const drawn = await page.evaluate(() => {
+      const line = document.querySelector(".viewport-pane.active svg.viewer-measurements polyline.measure-line");
+      return line ? line.getAttribute("points").trim().split(/\s+/).map((p) => p.split(",").map(Number)) : null;
+    });
+    if (!drawn || drawn.length < 2) return Infinity;
+    return Math.max(...[0, 1].map((i) => Math.max(Math.abs(drawn[i][0] - after.screen[i][0]), Math.abs(drawn[i][1] - after.screen[i][1]))));
+  }).toBeLessThan(1);
   expect((await lastMeasurement(page)).text).toBe("200 µm");
 });
 
@@ -707,8 +707,9 @@ test("a slide key image shows the slide's thumbnail, and never the label", async
   });
   expect(shot).not.toBeNull();
   expect(Math.max(shot.w, shot.h)).toBeLessThanOrEqual(112);
-  // Not the LABEL's flat colour (200, 20, 20), and no tile was requested for it.
-  expect(shot.px.slice(0, 3)).not.toEqual([200, 20, 20]);
+  // The coarsest level's one tile (level 2, column 0, row 0), not the LABEL's flat colour, and no tile was requested for it.
+  const F = await import(path.join(TEST_DIR, "fixtures.mjs"));
+  expect(shot.px.slice(0, 3)).toEqual(F.slideTileColour(2, 0, 0));
   expect(await page.evaluate(() => window.__dvSource.requestLog.length)).toBe(before);
 });
 
@@ -731,3 +732,52 @@ test("a saved slide view whose level, plane or path is not on this slide opens i
   });
   expect(result).toEqual({ threw: null, shown: true, level: "auto", focalPlane: 0, opticalPath: 0, centerX: 100 });
 });
+
+test("a snapshot of a slide whose coarsest level is not cached is the series thumbnail, with no tile requested", async ({ page }) => {
+  await openFolder(page, folder("one-level")); // 768 tiles in its one level: nothing is preloaded for a snapshot
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await expect.poll(() => page.evaluate(() => document.querySelector("#studies-accordion .series-thumb-media img") && document.querySelector("#studies-accordion .series-thumb-media img").complete)).toBe(true);
+  const shot = await page.evaluate(async () => {
+    const c = viewportGrid.activeController;
+    if (c.slideViewport.drawOverview(document.createElement("canvas"), { complete: true }) >= 0) return "composed";
+    const before = window.__dvSource.requestLog.length;
+    const out = await c.captureSnapshot({ maxDim: 112 });
+    return out ? { w: out.width, h: out.height, type: out.blob.type, requested: window.__dvSource.requestLog.length - before } : null;
+  });
+  expect(shot).not.toBe("composed");
+  expect(shot).not.toBeNull();
+  expect(shot.type).toBe("image/png");
+  expect(Math.max(shot.w, shot.h)).toBeLessThanOrEqual(112);
+  expect(shot.requested).toBe(0);
+});
+
+// A KOS from elsewhere may reference any instance of the pyramid.
+const nonBaseRef = (kind) => (page) => page.evaluate((which) => {
+  const c = viewportGrid.activeController;
+  const g = c.selectedSeries.slide;
+  const inst = which === "label" ? g.label : which === "overview" ? g.overview : g.levels[1];
+  return { id: "k", kind: "image", study: c.studyEntry.studyInstanceUID, series: c.selectedSeries.seriesInstanceUID, sop: inst.sopInstanceUID, sopClass: inst.sopClassUID };
+}, kind);
+
+for (const which of ["level", "label"]) {
+  test(`a key image referencing a slide's ${which === "label" ? "LABEL" : "1/4 level"} opens the slide fitted, and the panel shows the slide's thumbnail`, async ({ page }) => {
+    await openFolder(page, folder("slide"));
+    await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+    const ref = await nonBaseRef(which)(page);
+    const labelSop = await page.evaluate(() => viewportGrid.activeController.selectedSeries.slide.label.sopInstanceUID);
+    // Move the view, then add the ref to the panel as a KOS from elsewhere would (no slideView) and open it.
+    await page.evaluate(() => { const s = viewportGrid.activeController.slideViewport; s.applySlideView({ ...s.getSlideView(), centerX: 3000, centerY: 2000, scale: 0.5 }); });
+    await page.evaluate((r) => KeyImages.setItems([r]), ref);
+    await openFindings(page);
+    const tile = page.locator("#key-images-strip .kis-tile");
+    await expect(tile).toHaveCount(1);
+    await expect(tile.locator(".kis-pic")).toHaveAttribute("style", /background-image/); // the series thumbnail, not a placeholder
+    await tile.first().click();
+    await expect.poll(() => page.evaluate(() => { const s = viewportGrid.activeController.slideViewport; return Math.round(s.camera.centerX) === Math.round(s.slide.base.columns / 2) && s.active; })).toBe(true);
+    expect(await page.evaluate(() => viewportGrid.activeController.slideViewport.slide.base.sop)).toBe(await page.evaluate(() => viewportGrid.activeController.selectedSeries.slide.levels[0].sopInstanceUID));
+    // Nothing ever touched the LABEL (or the referenced instance, for a label ref).
+    const touched = await page.evaluate((sop) => window.__dvSource.requestLog.filter((r) => r.sopInstanceUID === sop).length, which === "label" ? labelSop : ref.sop);
+    expect(which === "label" ? touched : 0).toBe(0);
+    expect(await page.evaluate((sop) => window.__dvSource.requestLog.filter((r) => r.sopInstanceUID === sop).length, labelSop)).toBe(0);
+  });
+}

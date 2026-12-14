@@ -72,6 +72,13 @@ test("slimRef keeps a slide's view and no frame", () => {
   assert.equal(out.view, undefined);
 });
 
+test("slimRef keeps a copy of the slide view, not the caller's object", () => {
+  const view = { ...VIEW };
+  const out = KI.slimRef({ id: "k", study: "1", series: "2", sop: "3", slideView: view });
+  view.centerX = 99;
+  assert.equal(out.slideView.centerX, VIEW.centerX);
+});
+
 test("slimRef drops a slide view over 512 characters and keeps the rest of the ref", () => {
   const big = { ...VIEW, level: "x".repeat(600) };
   assert.ok(JSON.stringify(big).length > 512);

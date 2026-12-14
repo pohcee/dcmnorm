@@ -80,7 +80,7 @@
     if (ref.instanceNumber != null) out.instanceNumber = ref.instanceNumber;
     if (ref.view) out.view = ref.view;
     // A slide's view (centre, zoom, level, plane, path): draft only, the KOS has no place for it; kept when small.
-    if (ref.slideView && typeof ref.slideView === "object" && JSON.stringify(ref.slideView).length <= MAX_SLIDE_VIEW_CHARS) out.slideView = ref.slideView;
+    if (ref.slideView && typeof ref.slideView === "object" && JSON.stringify(ref.slideView).length <= MAX_SLIDE_VIEW_CHARS) out.slideView = { ...ref.slideView };
     if (ref.label) out.label = ref.label;
     return out;
   }
@@ -414,6 +414,8 @@
     const entry = ctx.studyStore.getEntry(ctx.studyUid);
     const list = (entry && entry.seriesList) || [];
     let index = list.findIndex((s) => (s.instances || []).some((i) => i.sopInstanceUID === ref.sop));
+    // Any instance of a slide (another level, OVERVIEW, LABEL) shows the slide's own thumbnail, never that instance.
+    if (index < 0 && typeof slideOwnsSop === "function") index = list.findIndex((s) => slideOwnsSop(s, ref.sop)); // eslint-disable-line no-undef
     if (index < 0) index = list.findIndex((s) => s.seriesInstanceUID === ref.series);
     if (index < 0) return null;
     const sel = `#studies-accordion .thumb-item[data-study-uid="${ctx.studyUid.replace(/["\\]/g, "")}"][data-index="${index}"] .series-thumb-media img`;
@@ -537,7 +539,7 @@
     const show = async () => {
       if (!c.studyEntry || c.studyEntry.studyInstanceUID !== ctx.studyUid) {
         const entry = await ctx.studyStore.getOrLoadStudy(ctx.studyUid);
-        const index = (entry.seriesList || []).findIndex((s) => (s.instances || []).some((i) => i.sopInstanceUID === ref.sop));
+        const index = (entry.seriesList || []).findIndex((s) => (s.instances || []).some((i) => i.sopInstanceUID === ref.sop) || (typeof slideOwnsSop === "function" && slideOwnsSop(s, ref.sop))); // eslint-disable-line no-undef
         await ctx.grid.activateSeriesInPane(ctx.grid.activeIndex, ctx.studyUid, Math.max(0, index));
       }
       const shown = await c.applyViewState(ref);

@@ -124,6 +124,12 @@ function groupSlideSeries(instances) {
   return { levels, label, overview, thumbnail };
 }
 
+// True when `sop` is any instance of the series entry's slide: a level, the OVERVIEW or the LABEL.
+function slideOwnsSop(seriesInfo, sop) {
+  const g = seriesInfo && seriesInfo.slide;
+  return !!(g && sop && [...g.levels, g.label, g.overview].some((inst) => inst && inst.sopInstanceUID === sop));
+}
+
 function isSlideSeries(seriesInfo) {
   return !!(seriesInfo && seriesInfo.slide);
 }
@@ -3894,7 +3900,7 @@ class StudyStore {
 // Node (test/virtual-series.test.js); a no-op in the browser, where these are plain globals.
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    buildSeriesList, groupSlideSeries, wsiImageTypeValue3, isSlideSeries, WSI_SOP_CLASS_UID, supersededSopUids, splitIntoVirtualSeries, getSeriesDisplayLabel, findSeriesIndexForInstance,
+    buildSeriesList, groupSlideSeries, slideOwnsSop, wsiImageTypeValue3, isSlideSeries, WSI_SOP_CLASS_UID, supersededSopUids, splitIntoVirtualSeries, getSeriesDisplayLabel, findSeriesIndexForInstance,
     findContributingSeriesForReferences, findImageInstanceInStudy, getGpuStackCacheKey, decodeGpuStackTextureResponse, losslessTextureCached,
     planFrameStackSlabs, stackColorBytesPerPixel, stackSlabRange, getGpuStackSlabCacheKey, stackSlabSettings, readCachedGpuTexture, SLAB_STACK_PERMANENT_CODES,
     getGpuVolumeCacheKey, getGpuFrameCacheKey, gpuCacheKeySeries, losslessTaskSeriesKey, getSeriesImageInstances, heldTextureKey, indexHeldTextures, FRAME_STACK_DEFAULT_BYTES, FRAME_STACK_CEILING_BYTES, frameStackExceedsLimit, isFrameStackEligible,
