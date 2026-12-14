@@ -737,6 +737,11 @@ test("a snapshot of a slide whose coarsest level is not cached is the series thu
   await openFolder(page, folder("one-level")); // 768 tiles in its one level: nothing is preloaded for a snapshot
   await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
   await expect.poll(() => page.evaluate(() => document.querySelector("#studies-accordion .series-thumb-media img") && document.querySelector("#studies-accordion .series-thumb-media img").complete)).toBe(true);
+  // The viewport's own tile fetches settle first (none queued, in flight or pending at the source), so the count below
+  // holds only what the snapshot asks for.
+  await expect.poll(() => page.evaluate(() => { const s = viewportGrid.activeController.slideViewport;
+    const pending = [...s.source._pending.values()].filter((e) => e.action === "studies.wsiTile").length;
+    return pending + s._queue.length + s._inflight.size; }), { timeout: 30000 }).toBe(0);
   const shot = await page.evaluate(async () => {
     const c = viewportGrid.activeController;
     if (c.slideViewport.drawOverview(document.createElement("canvas"), { complete: true }) >= 0) return "composed";
