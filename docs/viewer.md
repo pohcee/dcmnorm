@@ -475,7 +475,8 @@ slide and is hidden; Shift+↑/↓ and the series steppers change series as usua
 
 **Window/Level** works on a monochrome slide: the window comes from the first tile that arrives and holds for every
 level until you change it, with the W/L drag, a preset (the toolbar list, the W/L menu, the 1–9 keys) or a window set
-from elsewhere. Default (0) and Auto (A) both go back to the first tile's window. The presets are the slide's own (its
+from elsewhere. Default (0) and Auto (A) both go back to the first tile's window: there is no histogram pass over a
+slide (it would mean decoding tiles nobody is looking at), so Auto has nothing else to go on. The presets are the slide's own (its
 base level's windows), and the W/L readout shows its window. Invert works on a slide. On a colour slide Window/Level is
 hidden.
 
@@ -493,7 +494,7 @@ restores it. A key image that references any other level, the OVERVIEW or the LA
 shows the label. The key image's picture in the panel is the slide's thumbnail. A key object selection series that
 references a slide (any of its instances) opens that slide in the slide viewport, and its series thumbnail is the
 slide's thumbnail: never one base-level tile as an image, never the LABEL. When such a document also references other
-images, those are shown and the slide opens from its own series.
+images, those are shown and the slide opens from its own series; the status line says so.
 
 **Large slides.**
 - A file of several GB is never read whole (see [Frame indexes and large files](#frame-indexes-and-large-files)).
@@ -507,6 +508,9 @@ images, those are shown and the slide opens from its own series.
   and of frames stacked on the same cells only the last 1,024 are.
 - The level drawn always has the focal plane and optical path shown: a level without them is passed over, and a pin
   on one falls back to the automatic choice.
+- Focal plane i is the same plane at every level. A sparse level beside a sparse base must have the base's first focal
+  planes (by Z offset) or it is left out; a TILED_FULL level (or any level beside a TILED_FULL base) has no per-plane Z
+  to compare, so only its number of focal planes counts: its plane i is taken to be the base's plane i.
 - A tile that can't be decoded or uploaded is outlined in dark red over its own area, with the coarser level showing
   through, and the status bar names the first one. It is requested again whenever the view changes (and so when it
   comes back into view). Only a slide whose layout can't be read shows an error in place of the slide.
@@ -570,8 +574,13 @@ ignored.
 - **Multi-window.** The local viewer has no multi-window reading station. A host that adds secondary screens gets the
   same viewport-kind toolbar and context menu there as in the main window (see
   [Tools by viewport kind](#tools-by-viewport-kind)).
+- **Thumbnails.** When a series' thumbnail is replaced while the page is open (a reload adds a THUMBNAIL level, a
+  key image's picture changes), the earlier picture's object URL is not revoked: an image on the page may still show
+  it. Each is one small JPEG, held until the page closes.
 - **Slides.**
   - Slide measurements aren't saved.
+  - Status messages (a tile that can't be shown, a slide that can't be opened) go to the main window's status line,
+    also for a pane on a secondary screen, as every viewport's messages do.
   - A remote source shows slides only if it serves frames by index (the `wsi` capability, `studies.wsiLayout` and
     `studies.wsiTile`); without it the viewer says it can't show whole slide images.
   - Hanging protocols can't ask for tile mode or slide settings.

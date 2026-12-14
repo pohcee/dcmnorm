@@ -519,7 +519,9 @@ for reading). Compare layouts as parsed JSON, not as text.
 - `skipped`: level candidates that couldn't be described (a missing total pixel matrix, sparse
   frames that can't be placed, optical paths that aren't the base level's in the base level's
   order, or - a sparse level beside a sparse base - focal planes whose Z offsets aren't the base
-  level's first ones), each with its `reason`, in input order.
+  level's first ones), each with its `reason`, in input order. A TILED_FULL level declares no Z
+  offset per plane, so when it or the base is TILED_FULL the focal planes are not compared: plane
+  i is taken to be the base's plane i.
 - `opticalPaths`: the base level's optical paths in order, with `description` and
   `objectiveLensPower` when present and whether the path has an ICC profile.
 
