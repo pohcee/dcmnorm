@@ -824,7 +824,9 @@ class ViewportController {
     if (this._loadFailureShown) {
       this._loadFailureShown = false;
       this.$root.find(".viewer-placeholder").text(this._defaultPlaceholderText);
-      if (typeof setStatusText === "function" && $("#status-text").text() === this._loadFailureMessage) setStatusText("");
+      // Only the status this failure wrote (its message, or the status text it was shown with): never another one.
+      const status = typeof setStatusText === "function" ? $("#status-text").text() : null;
+      if (status != null && (status === this._loadFailureMessage || (this._loadFailureStatus != null && status === this._loadFailureStatus))) setStatusText("");
     }
     this.studyEntry = studyEntry;
     this.selectedPresentationStateSopUid = null;
@@ -867,12 +869,14 @@ class ViewportController {
   }
 
   // A series this pane could not show (the local viewer's video or over-size file): a plain message in the pane's
-  // placeholder, until the next series loads here.
-  showLoadFailure(message) {
+  // placeholder, until the next series loads here. statusText: also written to the status bar, and cleared with the message.
+  showLoadFailure(message, statusText = null) {
     if (this.destroyed) return;
     this._loadFailureShown = true;
     this._loadFailureMessage = String(message == null ? "" : message);
+    this._loadFailureStatus = statusText == null ? null : String(statusText);
     this.$root.find(".viewer-placeholder").text(this._loadFailureMessage).show();
+    if (this._loadFailureStatus != null) setStatusText(this._loadFailureStatus);
   }
 
   get isReserved() {
@@ -2057,6 +2061,9 @@ class ViewportController {
   // True once zoom, pan, or window/level has drifted from the plain default view - with a display rule, from
   // the view the rule gave (what Reset goes back to).
   isViewNonDefault() {
+    // A slide: its own camera, level pin, window and invert (SlideViewport.resetView's defaults).
+    const slide = this._openSlideViewport();
+    if (slide) return !slide.isDefaultView;
     const base = (this.displayRule && this._displayView) || { zoom: 1, panX: 0, panY: 0, rotation: 0, flipH: false, flipV: false };
     const state = this.viewerImageState;
     const zoomIsDefault = Math.abs(state.zoom - base.zoom) < 0.005;
@@ -5845,8 +5852,7 @@ class ViewportController {
       renderPromise = this._openSlide().catch((error) => {
         if (this._loadAbandoned(error) || (error && error.code === "CANCELLED")) return;
         console.warn("[viewer] slide open failed", error);
-        this.showLoadFailure(`This slide could not be shown: ${(error && error.message) || error}`);
-        setStatusText((error && error.message) || "Slide load failed");
+        this.showLoadFailure(`This slide could not be shown: ${(error && error.message) || error}`, (error && error.message) || "Slide load failed");
       });
     } else if (imageCount > 0) {
       renderPromise = this.renderCurrentSeriesImage().catch((error) => {
@@ -5934,7 +5940,10 @@ class ViewportController {
     const base = getSeriesImageInstances(series)[0];
     if (base) this._refreshWindowLevelPresets(base);
     if (this._slideWindowUnsubscribe) this._slideWindowUnsubscribe();
-    this._slideWindowUnsubscribe = this.slideViewport.onChange(() => this._syncSlideWindow());
+    this._slideWindowUnsubscribe = this.slideViewport.onChange(() => {
+      this._syncSlideWindow();
+      this.updateResetViewButton();
+    });
     if (this.slideHud) this.slideHud.destroy();
     this.slideHud = new DVSlideHud.SlideHud({
       root: this.$root[0], slideViewport: this.slideViewport, source: this.source,
@@ -6172,6 +6181,10 @@ class ViewportController {
     if (view) {
       view.zoom = 1;
       view.pan = [0, 0];
+      // The grid's shared window when it has one; else each tile draws with its own default, so none (not the first
+      // tile's, which the pane's readout shows): the image reopens with its own.
+      const w = this.tileMode && this.tileMode.window;
+      view.window = w ? { center: w.center, width: w.width } : null;
     }
     return view;
   }

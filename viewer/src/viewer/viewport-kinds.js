@@ -149,6 +149,9 @@
   function viewportKindOf(controller) {
     if (!controller) return "document";
     if (controller.slideViewport && controller.slideViewport.active) return "slide";
+    // A selected slide whose layout is still loading, or could not be read: still a slide's rules, not its base image's.
+    const series = controller.selectedSeries;
+    if (series && series.slide && series.slide.levels && series.slide.levels.length) return "slide";
     if (controller.tileMode && controller.tileMode.active) return "tiles";
     const mpr = controller.mprController;
     if (mpr && mpr.active) return typeof controller._isVolumeRendering === "function" && controller._isVolumeRendering() ? "3d" : "mpr";

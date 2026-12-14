@@ -188,3 +188,15 @@ test("isKindControl: a toolbar control or a measure button, nothing else", () =>
   assert.equal(K.isKindControl(el({ id: "viewer-zoom-range" })), false);
   assert.equal(K.isKindControl(null), false);
 });
+test("a selected slide whose layout is loading or failed is still the slide kind: no stack tools, no L", () => {
+  const failed = { slideViewport: { active: false }, selectedSeries: { slide: { levels: [{}] } }, isImageSelectionActive: () => true };
+  assert.equal(K.viewportKindOf(failed), "slide");
+  assert.equal(K.shortcutAllowed(K.viewportKindOf(failed), "l"), false);
+  // A series of only a LABEL and an OVERVIEW (no level) is not opened as a slide.
+  assert.equal(K.viewportKindOf({ selectedSeries: { slide: { levels: [] } }, isImageSelectionActive: () => false }), "document");
+});
+test("tiles are exactly the stack's tools minus MPR/3D, crosshair, cine, histogram, single-image saves and the overlay choice (a 1x1 setting)", () => {
+  const excluded = ["btn-mpr-select", "btn-tool-crosshair-group", "multiframe-controls", "btn-save-movie", "btn-tool-histogram", "btn-save-image", "btn-save-image-dicom", "btn-overlay-select"];
+  const want = [...K.TOOLS_BY_KIND.stack].filter((id) => !excluded.includes(id)).sort();
+  assert.deepEqual([...K.TOOLS_BY_KIND.tiles].sort(), want);
+});

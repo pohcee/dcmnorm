@@ -211,6 +211,9 @@ test("a tile that can't be uploaded is outlined in its own area and tried again 
     return { got: s._readPixelForTest(point), want: window.__dvTest.slideTileColour(level, Math.floor(x / l.scaleX / l.tileWidth), Math.floor(y / l.scaleY / l.tileHeight)), level };
   });
   expect(healed.got).toEqual(healed.want);
+  // Every failed tile recovered: the status no longer says one could not be shown, and a later failure can say so again.
+  await expect(page.locator("#status-text")).not.toHaveText(/A slide tile could not be shown/);
+  expect(await page.evaluate(() => viewportGrid.activeController.slideViewport._errorReported)).toBe(false);
 });
 
 test("closing a slide while tiles are in flight leaves no texture and no cache entry behind", async ({ page }) => {
@@ -381,12 +384,18 @@ test("a slide without LABEL, OVERVIEW, objective, PixelSpacing, a second plane o
 });
 
 // The next slide in a pane finds the whole overlay: nothing a slide did not use was taken out of the pane.
+// Whether the active pane shows series `n`'s slide: its exact base SOP (every SOP of the pair shares the study's prefix).
+const showsSeries = (page, n) => page.evaluate((suffix) => {
+  const c = viewportGrid.activeController;
+  const series = c.studyEntry.seriesList.find((x) => x.seriesInstanceUID.endsWith(suffix));
+  return !!(series && c.slideViewport && c.slideViewport.active && c.slideViewport.slide.base.sop === series.slide.levels[0].sopInstanceUID);
+}, `.${n}`);
 const openSeries = async (page, n) => {
   await page.evaluate(async (suffix) => {
     const c = viewportGrid.activeController;
     await c._selectSeriesIndex(c.studyEntry.seriesList.findIndex((x) => x.seriesInstanceUID.endsWith(suffix)));
   }, `.${n}`);
-  await expect.poll(() => page.evaluate((suffix) => { const c = viewportGrid.activeController; return !!(c.slideViewport && c.slideViewport.active && c.slideViewport.slide.levels[0].sop.includes(`${suffix}.`)); }, `.${n}`), { timeout: 30000 }).toBe(true);
+  await expect.poll(() => showsSeries(page, n), { timeout: 30000 }).toBe(true);
 };
 
 test("a second slide opened in the same pane has every part of the overlay its own slide needs", async ({ page }) => {
@@ -591,15 +600,16 @@ const clickBase = async (page, points) => {
 const lastMeasurement = (page) => page.evaluate(() => {
   const o = viewportGrid.activeController.measureOverlay;
   const r = o.store().list().filter((x) => x.space === "slide").at(-1);
-  return r ? { points: r.points, space: r.space, text: DVMeasurements.describe(r).short, shown: [...o.svg.querySelectorAll("text")].map((t) => t.textContent) } : null;
+  return r ? { id: r.id, points: r.points, space: r.space, text: DVMeasurements.describe(r).short, shown: [...o.svg.querySelectorAll("text")].map((t) => t.textContent) } : null;
 });
-const measureVertical = async (page, level) => {
+// x: where across (a second length at the same x would start on the first one's handle and only select it).
+const measureVertical = async (page, level, x = 500) => {
   await page.evaluate((lv) => {
     const s = viewportGrid.activeController.slideViewport;
     s.setPinnedLevel(lv);
     s.applySlideView({ ...s.getSlideView(), centerX: 500, centerY: 375, scale: 0.5, level: lv });
   }, level);
-  await clickBase(page, [[500, 100], [500, 500]]);
+  await clickBase(page, [[x, 100], [x, 500]]);
   return lastMeasurement(page);
 };
 const openPyramid = async (page) => {
@@ -618,7 +628,9 @@ test("a length measured on a pinned coarser level equals the same length at base
     expect(Math.abs(p[1] - q[1])).toBeLessThanOrEqual(1.01);
   }
   expect(coarse.text).toBe("200 µm");
-  const base = await measureVertical(page, 0);
+  const base = await measureVertical(page, 0, 600);
+  expect(base.id).toBeTruthy();
+  expect(base.id).not.toBe(coarse.id); // a second measurement, made at base
   expect(base.text).toBe(coarse.text);
 });
 
@@ -807,7 +819,7 @@ test("a saved slide view whose level, plane or path is not on this slide opens i
 test("a snapshot of a slide whose coarsest level is not cached is the series thumbnail, with no tile requested", async ({ page }) => {
   await openFolder(page, folder("one-level")); // 768 tiles in its one level: nothing is preloaded for a snapshot
   await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
-  await expect.poll(() => page.evaluate(() => document.querySelector("#studies-accordion .series-thumb-media img") && document.querySelector("#studies-accordion .series-thumb-media img").complete)).toBe(true);
+  await expect.poll(() => page.evaluate(() => { const img = document.querySelector("#studies-accordion .series-thumb-media img"); return !!(img && img.complete && img.naturalWidth > 0); })).toBe(true);
   // The viewport's own tile fetches settle first (none queued, in flight or pending at the source), so the count below
   // holds only what the snapshot asks for.
   await expect.poll(() => page.evaluate(() => { const s = viewportGrid.activeController.slideViewport;
@@ -818,13 +830,29 @@ test("a snapshot of a slide whose coarsest level is not cached is the series thu
     if (c.slideViewport.drawOverview(document.createElement("canvas"), { complete: true }) >= 0) return "composed";
     const before = window.__dvSource.requestLog.length;
     const out = await c.captureSnapshot({ maxDim: 112 });
-    return out ? { w: out.width, h: out.height, type: out.blob.type, requested: window.__dvSource.requestLog.length - before } : null;
+    if (!out) return null;
+    const requested = window.__dvSource.requestLog.length - before;
+    // Its pixels are the series thumbnail's, drawn at the same size (not a blank canvas of the right size).
+    const centre = (draw) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = out.width; canvas.height = out.height;
+      const g = canvas.getContext("2d");
+      draw(g);
+      return Array.from(g.getImageData(Math.floor(out.width / 2), Math.floor(out.height / 2), 1, 1).data);
+    };
+    const bitmap = await createImageBitmap(out.blob);
+    const got = centre((g) => g.drawImage(bitmap, 0, 0));
+    const img = document.querySelector("#studies-accordion .series-thumb-media img");
+    const want = centre((g) => g.drawImage(img, 0, 0, out.width, out.height));
+    return { w: out.width, h: out.height, type: out.blob.type, requested, got, want };
   });
   expect(shot).not.toBe("composed");
   expect(shot).not.toBeNull();
   expect(shot.type).toBe("image/png");
   expect(Math.max(shot.w, shot.h)).toBeLessThanOrEqual(112);
   expect(shot.requested).toBe(0);
+  expect(shot.got[3]).toBe(255);
+  expect(shot.got.every((v, i) => Math.abs(v - shot.want[i]) <= 2), `${shot.got} vs ${shot.want}`).toBe(true);
   // Opened from a KOS the pane's series is a copy of the slide's entry (not in the series list): the owning slide's
   // thumbnail is still found, by the base SOP.
   const viaKos = await page.evaluate(async () => {
@@ -1041,8 +1069,9 @@ test("frame and instance navigation do nothing on a slide and their steppers are
   await page.locator(".viewport-pane.active .viewport-area").click();
   for (const key of ["ArrowDown", "ArrowRight", "PageDown", "End"]) await page.keyboard.press(key);
   expect(await page.evaluate(() => { const c = viewportGrid.activeController; return [c.selectedSeriesImageIndex, c.selectedFrameIndex, c.stepImageSelection(1), c.navigateSelectedImageFrames(1)]; })).toEqual([0, 0, false, false]);
+  expect(await showsSeries(page, 1)).toBe(false);
   await page.keyboard.press("Shift+ArrowUp");
-  await expect.poll(() => page.evaluate(() => { const c = viewportGrid.activeController; return c.slideViewport.active && c.slideViewport.slide.levels[0].sop.includes(".1."); })).toBe(true);
+  await expect.poll(() => showsSeries(page, 1)).toBe(true);
 });
 
 test("a key object selection that references a slide opens the slide in the KOS series, and its thumbnail is the slide's", async ({ page }) => {
@@ -1256,4 +1285,83 @@ test("Auto on a loaded monochrome slide does not say it waits for a full-quality
   await page.evaluate(() => { setStatusText("before"); viewportGrid.activeController.selectWindowLevelPreset(-3); });
   await expect(page.locator("#status-text")).not.toHaveText(/full-quality/);
   expect(await page.evaluate(() => viewportGrid.activeController.windowLevelPresetActiveIndex)).toBe(-3);
+});
+
+test("a slide that could not open leaves no error in the status bar once the next series opens", async ({ page }) => {
+  await openFolder(page, folder("pair"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  const indexes = await page.evaluate(() => viewportGrid.activeController.studyEntry.seriesList.map((s, i) => (s.slide ? i : -1)).filter((i) => i >= 0));
+  expect(indexes.length).toBe(2);
+  // The second slide's layout fails.
+  await page.evaluate(async (i) => {
+    const c = viewportGrid.activeController;
+    const src = c.source;
+    const orig = src.wsRequest.bind(src);
+    src.wsRequest = (action, params) => (action === "studies.wsiLayout" ? Promise.reject(new Error("layout broke")) : orig(action, params));
+    try { await c.loadStudySeries(c.studyEntry, i); } finally { src.wsRequest = orig; }
+  }, indexes[1]);
+  await expect(page.locator("#status-text")).toHaveText(/layout broke/);
+  await page.evaluate((i) => { const c = viewportGrid.activeController; return c.loadStudySeries(c.studyEntry, i); }, indexes[0]);
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await expect(page.locator("#status-text")).not.toHaveText(/layout broke/);
+});
+
+test("the HUD Reset View button shows once the slide's camera leaves its fitted view, and resets it", async ({ page }) => {
+  await openFolder(page, folder("slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  const reset = page.locator(".viewport-pane.active .btn-reset-view");
+  await expect(reset).toBeHidden();
+  await page.evaluate(() => viewportGrid.activeController.slideViewport.rotate(90));
+  await expect(reset).toBeVisible();
+  await reset.click();
+  await expect.poll(() => page.evaluate(() => viewportGrid.activeController.slideViewport.camera.rotation)).toBe(0);
+  await expect(reset).toBeHidden();
+  await page.evaluate(() => viewportGrid.activeController.slideViewport.zoomTo("1:1"));
+  await expect(reset).toBeVisible();
+});
+
+test("a coarser tile that fails while the finer one over it is still loading is outlined", async ({ page }) => {
+  await openFolder(page, folder("slide")); // 4096 x 3072: its 1/16 level is one tile over the whole slide
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await page.evaluate(() => viewportGrid.activeController.slideViewport._idleForTest());
+  await page.evaluate(() => {
+    const s = viewportGrid.activeController.slideViewport;
+    const source = s.source;
+    const wsRequest = source.wsRequest.bind(source);
+    const coarsest = s.slide.levels[s.slide.levels.length - 1].sop;
+    // The coarsest level's tile fails; every other tile stays in flight.
+    source.wsRequest = (action, payload) => {
+      if (action !== "studies.wsiTile") return wsRequest(action, payload);
+      return payload.sopInstanceUID === coarsest ? Promise.reject(new Error("coarse tile broke")) : new Promise(() => {});
+    };
+    for (const key of [...s._ownKeys]) s.cache.delete(key);
+    s.applySlideView({ ...s.getSlideView(), centerX: 300, centerY: 1500, scale: 1, level: "auto" });
+  });
+  await expect(page.locator("#status-text")).toHaveText(/coarse tile broke/);
+  const out = await page.evaluate(() => {
+    const s = viewportGrid.activeController.slideViewport;
+    s._draw();
+    const [x, y] = s.baseToScreen([0, 1500]);
+    return { rects: s._failedRectsForTest.length, edge: s._readPixelForTest([x + 1.5, y]), colour: DVSlideViewport.ERROR_COLOUR.slice(), chosen: s.levelIndex };
+  });
+  expect(out.chosen).toBe(0);
+  expect(out.rects).toBeGreaterThan(0);
+  expect(out.edge).toEqual(out.colour);
+});
+
+test("a registration being adjusted gets its arrow keys while a slide pane is active", async ({ page }) => {
+  await openFolder(page, folder("slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  // A stand-in for an adjustment in progress in another pane (registration-controller handleKey acts on its own pane).
+  await page.evaluate(() => {
+    const link = viewportGrid.paneLink;
+    window.__realRegistration = link.registration;
+    window.__regKeys = [];
+    link.registration = { handleKey: (event) => { window.__regKeys.push(event.key); return true; } };
+  });
+  await page.locator(".viewport-pane.active .viewport-area").click();
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowRight");
+  const keys = await page.evaluate(() => { viewportGrid.paneLink.registration = window.__realRegistration; return window.__regKeys; });
+  expect(keys).toEqual(["ArrowLeft", "ArrowRight"]);
 });

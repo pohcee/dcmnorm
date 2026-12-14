@@ -159,6 +159,7 @@
       this._layoutRequestId = null;
       this._errors = new Map(); // tile key -> message: tiles that could not be shown (marked, tried again on a view change)
       this._errorReported = false; // the status bar names the first failed tile of this slide only
+      this._errorStatus = null; // the status text that report wrote
       this._failedRects = [];
       this._drag = null;
       this._raf = 0;
@@ -177,6 +178,19 @@
     }
     /** Whether the slide is drawn inverted (the tile layer's shader inverts; on a colour slide too). */
     get invert() { return this._invert; }
+    /** Whether the view is what resetView gives: fitted to the pane, no rotation, flips, pinned level, window or invert. */
+    get isDefaultView() {
+      if (!this._active || !this._slide || !this._camera) return true;
+      const c = this._camera;
+      const size = this._cssSize();
+      const fit = model().fitCamera(this._slide, size.width, size.height);
+      const turn = ((c.rotation || 0) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
+      const unturned = turn < 1e-6 || 2 * Math.PI - turn < 1e-6;
+      const halfPx = 0.5 / (c.scale > 0 ? c.scale : 1); // half a CSS pixel, in base pixels
+      return this._pinned == null && !this._window && !this._invert && unturned && !c.flipH && !c.flipV
+        && Math.abs(c.scale - fit.scale) <= fit.scale * 0.005
+        && Math.abs(c.centerX - fit.centerX) <= halfPx && Math.abs(c.centerY - fit.centerY) <= halfPx;
+    }
     get focalPlane() { return this._focalPlane; }
     get opticalPath() { return this._opticalPath; }
     get monochrome() { return !!(this._slide && this._slide.base && this._slide.base.monochrome); }
@@ -576,7 +590,7 @@
             this._ownKeys.add(cacheKey);
             this.cache.set(cacheKey, { gpuKey, layer, owner: this, bytes, level: item.level, window: tileWindow }, bytes);
           }
-          this._errors.delete(item.key);
+          this._tileRecovered(item.key);
           settle();
           this.render();
         },
@@ -599,9 +613,21 @@
       this._errors.set(item.key, message);
       if (!this._errorReported) {
         this._errorReported = true;
-        if (typeof globalThis.setStatusText === "function") globalThis.setStatusText(`A slide tile could not be shown (it is outlined and tried again when the view changes): ${message}`);
+        this._errorStatus = `A slide tile could not be shown (it is outlined and tried again when the view changes): ${message}`;
+        if (typeof globalThis.setStatusText === "function") globalThis.setStatusText(this._errorStatus);
       }
       this.render();
+    }
+
+    // A tile shown: no longer failed. Once no failed tile is left, the status this viewport wrote goes (only if it is still
+    // the status bar's) and the next failure is reported again.
+    _tileRecovered(key) {
+      if (!this._errors.delete(key) || this._errors.size || !this._errorReported) return;
+      this._errorReported = false;
+      const doc = globalThis.document; // the status bar is the main page's (setStatusText), whichever screen the pane is on
+      const bar = doc && typeof doc.getElementById === "function" ? doc.getElementById("status-text") : null;
+      if (bar && bar.textContent === this._errorStatus && typeof globalThis.setStatusText === "function") globalThis.setStatusText("");
+      this._errorStatus = null;
     }
 
     _checkIdle() {
@@ -643,32 +669,36 @@
       const quads = [{ fill: WHITE, matrix: T.quadMatrix({ x: 0, y: 0, w: slide.base.columns, h: slide.base.rows }, view), uv: [1, 1] }];
       const drawn = [];
       const failed = [];
-      const addLevel = (levelIndex, markFailed = false) => {
+      // A failed tile: an outline over its area, whatever coarser level shows through underneath. Pushed right after its
+      // own level's tiles, so a finer level's tiles drawn later cover the outline of a failed coarser (fallback) tile.
+      const outline = (r) => {
+        const e = Math.min(ERROR_EDGE_CSS_PX / c.scale, r.w / 2, r.h / 2);
+        for (const edge of [{ x: r.x, y: r.y, w: r.w, h: e }, { x: r.x, y: r.y + r.h - e, w: r.w, h: e }, { x: r.x, y: r.y, w: e, h: r.h }, { x: r.x + r.w - e, y: r.y, w: e, h: r.h }]) {
+          quads.push({ fill: ERROR_COLOUR, matrix: T.quadMatrix(edge, view), uv: [1, 1] });
+        }
+      };
+      const addLevel = (levelIndex) => {
         const level = slide.levels[levelIndex];
+        const levelFailed = [];
         for (const t of M.visibleTiles(slide, levelIndex, M.boundedView(level, rect, MAX_VIEW_TILES), this._focalPlane, this._opticalPath)) {
           const tileKey = this._tileKey(level.sop, t.frame);
           const key = this._cacheKey(tileKey);
           const entry = this.cache.get(key);
           if (!entry) {
-            if (markFailed && this._errors.has(tileKey)) failed.push(t.baseRect);
+            if (this._errors.has(tileKey)) levelFailed.push(t.baseRect);
             continue;
           }
           quads.push({ key: entry.gpuKey, matrix: T.quadMatrix(t.baseRect, view), uv: t.uv });
           drawn.push(key);
         }
+        levelFailed.forEach(outline);
+        failed.push(...levelFailed);
       };
       for (const levelIndex of M.placeholderLevels(slide, chosen)) addLevel(levelIndex);
       for (const cell of M.missingCells(slide, chosen, M.boundedView(slide.levels[chosen], rect, MAX_VIEW_TILES), this._focalPlane, this._opticalPath)) {
         quads.push({ fill: WHITE, matrix: T.quadMatrix(cell.baseRect, view), uv: [1, 1] });
       }
-      addLevel(chosen, true);
-      // A failed tile: an outline over its area, whatever coarser level shows through underneath.
-      for (const r of failed) {
-        const e = Math.min(ERROR_EDGE_CSS_PX / c.scale, r.w / 2, r.h / 2);
-        for (const edge of [{ x: r.x, y: r.y, w: r.w, h: e }, { x: r.x, y: r.y + r.h - e, w: r.w, h: e }, { x: r.x, y: r.y, w: e, h: r.h }, { x: r.x + r.w - e, y: r.y, w: e, h: r.h }]) {
-          quads.push({ fill: ERROR_COLOUR, matrix: T.quadMatrix(edge, view), uv: [1, 1] });
-        }
-      }
+      addLevel(chosen);
       this._failedRects = failed.map((r) => ({ ...r }));
       pinFor(this.cache, this, drawn);
       const drawWindow = this.monochrome ? this._window || this._firstWindow : null;

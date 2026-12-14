@@ -545,6 +545,12 @@ class ViewportGrid {
       const target = event.target;
       const tag = target && target.tagName;
       if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || (target && target.isContentEditable)) return;
+      // Adjusting or previewing a registration: Enter/Esc and the arrow keys are its own first, whatever kind the active
+      // pane is (the adjustment acts on its own pane, not the active one).
+      if (this.paneLink.registration && this.paneLink.registration.handleKey(event)) {
+        event.preventDefault();
+        return;
+      }
       // Tools by viewport kind (viewport-kinds.js): a key that stands for a control the active pane's kind can't use
       // does nothing there, before any tool, measuring, key image or navigation dispatch below.
       if (typeof ViewportKinds !== "undefined") {
@@ -552,11 +558,6 @@ class ViewportGrid {
         // Shift+Up/Down (series navigation) is named apart from the plain arrows (frame / instance navigation).
         const key = event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown") ? `shift+${event.key}` : event.key;
         if (!ViewportKinds.shortcutAllowed(ViewportKinds.viewportKindOf(active), key, ViewportKinds.kindOptionsOf(active))) return;
-      }
-      // Adjusting or previewing a registration: Enter/Esc and the arrow keys are its own first.
-      if (this.paneLink.registration && this.paneLink.registration.handleKey(event)) {
-        event.preventDefault();
-        return;
       }
 
       // Shift+Up/Down changes SERIES (checked before the plain Up/Down handling below, since

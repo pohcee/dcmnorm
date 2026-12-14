@@ -829,3 +829,15 @@ test("frame and image steppers stop at a tile grid's last full page, and their N
   await expect(page.locator("#btn-nav-instance-next")).toBeDisabled();
   await expect(page.locator("#btn-nav-instance-prev")).toBeEnabled();
 });
+
+test("a tile's key image keeps the grid's shared window, or no window when each tile shows its own default", async ({ page }) => {
+  await openPhantom(page);
+  await page.evaluate(() => viewportGrid.activeController.setTileGrid("2x2"));
+  await expect.poll(() => tiles(page, () => viewportGrid.activeController.tileMode._idleForTest().then(() => true)), { timeout: 30000 }).toBe(true);
+  // No shared window: the tile draws with its own default, so the reference names none (not the first tile's readout).
+  expect(await page.evaluate(() => viewportGrid.activeController.tileMode.window)).toBe(null);
+  expect(await page.evaluate(() => viewportGrid.activeController.getTileCellReference(1).view.window)).toBe(null);
+  await page.evaluate(() => viewportGrid.activeController.updateWindowLevel(100, 50));
+  await expect.poll(() => page.evaluate(() => viewportGrid.activeController.tileMode.window)).toEqual({ center: 100, width: 50 });
+  expect(await page.evaluate(() => viewportGrid.activeController.getTileCellReference(1).view.window)).toEqual({ center: 100, width: 50 });
+});
