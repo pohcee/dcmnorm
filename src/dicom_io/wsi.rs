@@ -321,20 +321,25 @@ pub fn describe_wsi_layout(objects: &[&DefaultDicomObject]) -> Result<WsiSlideLa
     let mut extras = Vec::new();
     let mut skipped = Vec::new();
     for (input_index, object) in objects.iter().enumerate() {
-        let value3 = text(object, tags::IMAGE_TYPE)
-            .and_then(|value| value.split('\\').nth(2).map(|v| v.trim().to_uppercase()));
-        let kind = match value3.as_deref() {
-            Some("LABEL") => Some(WsiExtraKind::Label),
-            Some("OVERVIEW") => Some(WsiExtraKind::Overview),
-            _ => None,
-        };
+        let image_type = text(object, tags::IMAGE_TYPE);
+        let kind = extra_kind(
+            image_type
+                .as_deref()
+                .and_then(|value| value.split('\\').nth(2)),
+        );
         if let Some(kind) = kind {
+            // A size that doesn't fit 32 bits is unknown (0), never wrapped.
+            let size = |tag| {
+                uint(object, tag)
+                    .and_then(|value| u32::try_from(value).ok())
+                    .unwrap_or(0)
+            };
             extras.push(WsiExtraImage {
                 kind,
                 input_index,
                 sop_instance_uid: text(object, tags::SOP_INSTANCE_UID).unwrap_or_default(),
-                columns: uint(object, tags::COLUMNS).unwrap_or(0) as u32,
-                rows: uint(object, tags::ROWS).unwrap_or(0) as u32,
+                columns: size(tags::COLUMNS),
+                rows: size(tags::ROWS),
             });
             continue;
         }
@@ -769,8 +774,8 @@ pub(crate) fn wsi_frame_icc_profile(
             let planes = uint(object, tags::TOTAL_PIXEL_MATRIX_FOCAL_PLANES)
                 .unwrap_or(1)
                 .max(1);
-            let per_path = planes.checked_mul(across)?.checked_mul(down)?;
-            usize::try_from(u64::try_from(frame_index).ok()?.checked_div(per_path)?).ok()?
+            let frame = u64::try_from(frame_index).ok()?;
+            usize::try_from(full_frame_path(across, down, planes, frame)?).ok()?
         }
         WsiDimensionOrganization::TiledSparse => {
             if paths.len() < 2 {
@@ -849,10 +854,20 @@ fn level_info(
     let name = sop_instance_uid
         .clone()
         .unwrap_or_else(|| format!("input {input_index}"));
-    let tile_columns = uint(object, tags::COLUMNS)
-        .ok_or_else(|| wsi_error(format!("{name} has no Columns")))? as u32;
+    // Every size is 16 or 32 bits in the standard: a wider value is refused, never wrapped to a
+    // smaller one (which would put the level at the wrong scale).
+    let size = |tag, keyword: &str| -> Result<Option<u32>, RenderError> {
+        uint(object, tag)
+            .map(|value| {
+                u32::try_from(value)
+                    .map_err(|_| wsi_error(format!("{name} has {keyword} {value}, past 32 bits")))
+            })
+            .transpose()
+    };
+    let tile_columns = size(tags::COLUMNS, "Columns")?
+        .ok_or_else(|| wsi_error(format!("{name} has no Columns")))?;
     let tile_rows =
-        uint(object, tags::ROWS).ok_or_else(|| wsi_error(format!("{name} has no Rows")))? as u32;
+        size(tags::ROWS, "Rows")?.ok_or_else(|| wsi_error(format!("{name} has no Rows")))?;
     let number_of_frames = usize::try_from(uint(object, tags::NUMBER_OF_FRAMES).unwrap_or(1))
         .map_err(|_| {
             wsi_error(format!(
@@ -860,12 +875,10 @@ fn level_info(
             ))
         })?;
     // A single-frame image without the tiled attributes is its own (one tile) total matrix.
-    let total_columns = uint(object, tags::TOTAL_PIXEL_MATRIX_COLUMNS)
-        .map(|value| value as u32)
-        .unwrap_or(tile_columns);
-    let total_rows = uint(object, tags::TOTAL_PIXEL_MATRIX_ROWS)
-        .map(|value| value as u32)
-        .unwrap_or(tile_rows);
+    let total_columns =
+        size(tags::TOTAL_PIXEL_MATRIX_COLUMNS, "TotalPixelMatrixColumns")?.unwrap_or(tile_columns);
+    let total_rows =
+        size(tags::TOTAL_PIXEL_MATRIX_ROWS, "TotalPixelMatrixRows")?.unwrap_or(tile_rows);
     if tile_columns == 0 || tile_rows == 0 || total_columns == 0 || total_rows == 0 {
         return Err(wsi_error(format!(
             "{name} has an empty tile or total pixel matrix"
@@ -921,6 +934,16 @@ fn level_info(
     })
 }
 
+/// The extra image kind ImageType value 3 names (trimmed, any case), or `None` for a level.
+/// The one rule for both [`describe_wsi`] and [`describe_wsi_layout`].
+fn extra_kind(value3: Option<&str>) -> Option<WsiExtraKind> {
+    match value3?.trim().to_ascii_uppercase().as_str() {
+        "LABEL" => Some(WsiExtraKind::Label),
+        "OVERVIEW" => Some(WsiExtraKind::Overview),
+        _ => None,
+    }
+}
+
 fn build_pyramid(objects: &[&DefaultDicomObject]) -> Result<Vec<WsiLevelInfo>, RenderError> {
     if objects.is_empty() {
         return Err(wsi_error("no input instances"));
@@ -932,12 +955,7 @@ fn build_pyramid(objects: &[&DefaultDicomObject]) -> Result<Vec<WsiLevelInfo>, R
     if levels.len() > 1 {
         check_one_series(&levels)?;
         // LABEL / OVERVIEW images share the series but aren't pyramid levels.
-        levels.retain(|level| {
-            !matches!(
-                level.image_type.get(2).map(String::as_str),
-                Some("LABEL") | Some("OVERVIEW")
-            )
-        });
+        levels.retain(|level| extra_kind(level.image_type.get(2).map(String::as_str)).is_none());
         if levels.is_empty() {
             return Err(wsi_error(
                 "none of the inputs is a pyramid level (all are LABEL/OVERVIEW images)",
@@ -1073,6 +1091,22 @@ fn full_frame(
         .checked_add(row)?
         .checked_mul(tiles_across)?
         .checked_add(column)
+}
+
+/// The optical path of TILED_FULL frame `frame`: the inverse of [`full_frame`] for the path,
+/// whose frames are the `focal_planes x tiles_down x tiles_across` after the previous path's.
+/// `None` on overflow or an empty grid.
+fn full_frame_path(
+    tiles_across: u64,
+    tiles_down: u64,
+    focal_planes: u64,
+    frame: u64,
+) -> Option<u64> {
+    frame.checked_div(
+        focal_planes
+            .checked_mul(tiles_down)?
+            .checked_mul(tiles_across)?,
+    )
 }
 
 /// Every TILED_SPARSE frame of `object` with its position, focal plane index (ascending Z
@@ -1446,37 +1480,30 @@ impl MonochromeMapping {
 
 /// ICC color conversion for color tiles. A WSI keeps its ICCProfile in each
 /// OpticalPathSequence item rather than at the top level, so the selected optical path's
-/// profile is used when it has one (converted once for every tile); otherwise the frame
-/// renderer applies a top-level ICCProfile as for any other image.
+/// profile is used when it has one, else a top-level ICCProfile. Either is turned into a
+/// transform once for the whole stitch, not looked up and parsed again for every tile.
 struct TileIcc {
-    /// Let the frame renderer apply a top-level ICCProfile.
-    frame_profile: bool,
-    /// The selected optical path's profile (None when absent or unusable).
-    path_transform: Option<IccTransform>,
+    /// None when ICC is off, there is no profile, or it can't be used.
+    transform: Option<IccTransform>,
 }
 
 impl TileIcc {
     fn new(object: &DefaultDicomObject, options: &WsiRenderOptions) -> Self {
         if !options.render.apply_icc_profile {
-            return Self {
-                frame_profile: false,
-                path_transform: None,
-            };
+            return Self { transform: None };
         }
-        let path_profile = items(object, tags::OPTICAL_PATH_SEQUENCE)
+        fn profile_of(owner: &InMemDicomObject) -> Option<std::borrow::Cow<'_, [u8]>> {
+            owner
+                .get(tags::ICC_PROFILE)
+                .and_then(|element| element.to_bytes().ok())
+                .filter(|bytes| !bytes.is_empty())
+        }
+        let profile = items(object, tags::OPTICAL_PATH_SEQUENCE)
             .get(options.optical_path_index)
-            .and_then(|item| item.get(tags::ICC_PROFILE))
-            .and_then(|element| element.to_bytes().ok())
-            .filter(|bytes| !bytes.is_empty());
-        match path_profile {
-            Some(bytes) => Self {
-                frame_profile: false,
-                path_transform: icc_profile_to_srgb_transform(&bytes),
-            },
-            None => Self {
-                frame_profile: true,
-                path_transform: None,
-            },
+            .and_then(profile_of)
+            .or_else(|| profile_of(object));
+        Self {
+            transform: profile.and_then(|bytes| icc_profile_to_srgb_transform(&bytes)),
         }
     }
 }
@@ -1500,13 +1527,14 @@ fn decode_tile(
 ) -> Result<DecodedTile, RenderError> {
     let tile_options = RenderPipelineOptions {
         frame_index,
-        apply_icc_profile: icc.frame_profile,
+        // The profile is applied below, from the transform built once per stitch.
+        apply_icc_profile: false,
         show_overlays: false,
         ..Default::default()
     };
     let Some(mapping) = mono else {
         let mut frame = render_dicom_frame_pixels(object, &tile_options)?;
-        if let Some(transform) = &icc.path_transform {
+        if let Some(transform) = &icc.transform {
             if frame.samples_per_pixel == 3 && frame.bytes.len().is_multiple_of(3) {
                 let _ = transform.transform(&mut frame.bytes);
             }
