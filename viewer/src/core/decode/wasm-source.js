@@ -351,7 +351,7 @@ export class WasmStudySource {
     this._index = null;
     this._patient = null;
     this._loaded = new Map();
-    this._wsiLayoutsInflight = new Map(); // `${study uid}\n${series uid}` -> the one layout job running
+    this._wsiLayoutsInflight = new Map(); // `${study uid}\n${series uid}` -> {promise, jobId} of the one layout job running
     this._wsiLayouts = new Map(); // study uid -> Map(series uid -> {layout, sopByInputIndex}) (studies.wsiLayout)
     // study uid -> generation, bumped when the study gains instances (addObjects) and on close: a layout job started under
     // an older generation answers its own caller but is neither joined nor cached afterwards.
@@ -1217,21 +1217,26 @@ export class WasmStudySource {
     const key = `${studyUid}\n${seriesUid}`;
     const running = this._wsiLayoutsInflight.get(key);
     if (running) {
+      // A caller of higher priority joining a queued job (a slide pane opening while a background caller describes the
+      // series) raises it, as a frame job is.
+      if (running.jobId != null) this._pool.raise(running.jobId, entry.priority);
       try {
-        return await running;
+        return await running.promise;
       } catch (error) {
         if (!error || error.code !== "CANCELLED" || entry.cancelled) throw error;
         return this._wsiLayout(entry, payload);
       }
     }
-    const start = this._describeSlide(entry, studyUid, seriesUid);
-    this._wsiLayoutsInflight.set(key, start);
-    const forget = () => this._wsiLayoutsInflight.get(key) === start && this._wsiLayoutsInflight.delete(key);
-    start.then(forget, forget);
-    return start;
+    const job = { promise: null, jobId: null };
+    job.promise = this._describeSlide(entry, studyUid, seriesUid, job);
+    this._wsiLayoutsInflight.set(key, job);
+    const forget = () => this._wsiLayoutsInflight.get(key) === job && this._wsiLayoutsInflight.delete(key);
+    job.promise.then(forget, forget);
+    return job.promise;
   }
 
-  async _describeSlide(entry, studyUid, seriesUid) {
+  // `job.jobId` is set to the worker job's id as soon as it is queued (before the first await), for joiners to raise.
+  async _describeSlide(entry, studyUid, seriesUid, job = {}) {
     const generation = this._wsiGenerations.get(studyUid) || 0;
     const loaded = this._load(studyUid);
     const series = (loaded.metadata.series || []).find((s) => String(s.SeriesInstanceUID) === seriesUid);
@@ -1242,7 +1247,9 @@ export class WasmStudySource {
       const offset = r.frameIndex && Number(r.frameIndex.pixelDataOffset);
       return { id: r.id, readable: r.readable, pixelDataOffset: offset > 0 ? offset : null };
     });
-    const { wholeRead, wholeReads, ...layout } = await this._job(entry, "wsiLayout", { files, wholeReadMaxBytes: this.wholeReadMaxBytes });
+    const run = this._job(entry, "wsiLayout", { files, wholeReadMaxBytes: this.wholeReadMaxBytes });
+    job.jobId = run.jobId;
+    const { wholeRead, wholeReads, ...layout } = await run;
     const answer = { layout, sopByInputIndex: instances.map((instance) => String(instance.SOPInstanceUID)) };
     // The study gained instances (or the source closed) while this job ran: its answer is its caller's only.
     if (this._wsiClosed || (this._wsiGenerations.get(studyUid) || 0) !== generation) return answer;
