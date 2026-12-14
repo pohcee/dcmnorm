@@ -25,6 +25,8 @@ test.beforeAll(async () => {
   await writeSlideFolder(wasm, tmp, "no-spacing", { columns: 1024, rows: 768, tile: 256, levels: [1], pixelSpacingMm: null });
   await writeSlideFolder(wasm, tmp, "pair/a", { columns: 1024, rows: 768, tile: 256, levels: [1], pixelSpacingMm: null, series: 1 });
   await writeSlideFolder(wasm, tmp, "pair/b", { columns: 2048, rows: 1536, tile: 256, levels: [1, 4], extras: ["LABEL", "OVERVIEW"], objectiveLensPower: 40, opticalPaths: 2, focalPlanes: 2, series: 2 });
+  // Non-square pixels: 0.5 um across (columns), 1 um down (rows).
+  await writeSlideFolder(wasm, tmp, "aniso", { columns: 1024, rows: 768, tile: 256, levels: [1], pixelSpacingMm: [0.001, 0.0005] });
   await writeSlideFolder(wasm, tmp, "mono-slide", { columns: 2048, rows: 1536, tile: 256, levels: [1, 4], monochrome: true });
   // A series of only a LABEL and an OVERVIEW: no level to open. The slide's own files, its levels left out.
   const extrasOnly = F.syntheticSlide(wasm, { columns: 512, rows: 512, tile: 256, levels: [1], extras: ["LABEL", "OVERVIEW"] }).filter((f) => /LABEL|OVERVIEW/.test(f.name));
@@ -518,7 +520,7 @@ const clickBase = async (page, points) => {
 const lastMeasurement = (page) => page.evaluate(() => {
   const o = viewportGrid.activeController.measureOverlay;
   const r = o.store().list().filter((x) => x.space === "slide").at(-1);
-  return r ? { points: r.points, space: r.space, text: o.svg.querySelector("text:last-of-type")?.textContent || "" } : null;
+  return r ? { points: r.points, space: r.space, text: DVMeasurements.describe(r).short, shown: [...o.svg.querySelectorAll("text")].map((t) => t.textContent) } : null;
 });
 const measureVertical = async (page, level) => {
   await page.evaluate((lv) => {
@@ -556,8 +558,7 @@ test("a slide measurement stays on its tissue after pan, zoom, rotate and flip",
     const o = viewportGrid.activeController.measureOverlay;
     const s = viewportGrid.activeController.slideViewport;
     const r = o.store().list().filter((x) => x.space === "slide").at(-1);
-    const g = o.groups[0];
-    return { points: r.points, screen: r.points.map((p) => s.baseToScreen(p)), drawn: g ? g.polylines?.[0]?.pts || null : null };
+    return { points: r.points, screen: r.points.map((p) => s.baseToScreen(p)) };
   });
   const before = await shot();
   await page.evaluate(() => {
@@ -570,17 +571,15 @@ test("a slide measurement stays on its tissue after pan, zoom, rotate and flip",
   const after = await shot();
   expect(after.points).toEqual(before.points);
   expect(after.screen).not.toEqual(before.screen);
-  // The line on screen ends where the base points now project.
+  // The drawn line ends where the base points now project.
   const drawn = await page.evaluate(() => {
-    const line = document.querySelector(".viewport-pane.active svg.viewer-measurements line, .viewport-pane.active svg.viewer-measurements polyline");
-    return line ? (line.tagName === "line" ? [[+line.getAttribute("x1"), +line.getAttribute("y1")], [+line.getAttribute("x2"), +line.getAttribute("y2")]] : line.getAttribute("points")) : null;
+    const line = document.querySelector(".viewport-pane.active svg.viewer-measurements polyline.measure-line");
+    return line ? line.getAttribute("points").trim().split(/\s+/).map((p) => p.split(",").map(Number)) : null;
   });
   expect(drawn).not.toBeNull();
-  if (Array.isArray(drawn)) {
-    for (let i = 0; i < 2; i++) {
-      expect(Math.abs(drawn[i][0] - after.screen[i][0])).toBeLessThan(1);
-      expect(Math.abs(drawn[i][1] - after.screen[i][1])).toBeLessThan(1);
-    }
+  for (let i = 0; i < 2; i++) {
+    expect(Math.abs(drawn[i][0] - after.screen[i][0])).toBeLessThan(1);
+    expect(Math.abs(drawn[i][1] - after.screen[i][1])).toBeLessThan(1);
   }
   expect((await lastMeasurement(page)).text).toBe("200 µm");
 });
@@ -614,4 +613,54 @@ test("slide measurements are never saved, cleared when the slide closes, and not
     drawn: viewportGrid.activeController.measureOverlay.svg.querySelectorAll("line, polyline, text").length,
   }));
   expect(after).toEqual({ all: 0, drawn: 0 });
+});
+
+test("a vertical and a horizontal length on a slide with non-square pixels each use their own spacing", async ({ page }) => {
+  await openFolder(page, folder("aniso"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await page.keyboard.press("m");
+  await clickBase(page, [[100, 100], [500, 100]]); // 400 columns x 0.5 um
+  expect((await lastMeasurement(page)).text).toBe("200 µm");
+  await clickBase(page, [[100, 200], [100, 600]]); // 400 rows x 1 um
+  expect((await lastMeasurement(page)).text).toBe("400 µm");
+});
+
+test("two panes on one slide share its measurements until the last one leaves it", async ({ page }) => {
+  await openFolder(page, folder("pair"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await openSeries(page, 1);
+  await page.evaluate(() => { viewportGrid.setLayout("1x2"); });
+  await expect.poll(() => page.evaluate(() => viewportGrid.controllers.length)).toBe(2);
+  // Pane B shows series 1 as well; pane A is the one that measures and then switches away (the pair's other slide).
+  await page.evaluate(async () => {
+    viewportGrid.setActiveIndex(1);
+    const c = viewportGrid.controllers[1];
+    await c._selectSeriesIndex(c.studyEntry.seriesList.findIndex((x) => x.seriesInstanceUID.endsWith(".1")));
+    viewportGrid.setActiveIndex(0);
+    const a = viewportGrid.controllers[0];
+    await a._selectSeriesIndex(a.studyEntry.seriesList.findIndex((x) => x.seriesInstanceUID.endsWith(".1")));
+  });
+  await expect.poll(() => page.evaluate(() => viewportGrid.controllers.every((c) => c.slideViewport && c.slideViewport.active))).toBe(true);
+  await page.keyboard.press("m");
+  await clickBase(page, [[100, 100], [100, 300]]);
+  const counts = () => page.evaluate(() => viewportGrid.controllers.map((c) => ({
+    store: c.measureOverlay.store().list().filter((r) => r.space === "slide").length,
+    drawn: c.measureOverlay.svg.querySelectorAll(".measure-line").length > 0,
+  })));
+  await expect.poll(counts).toEqual([{ store: 1, drawn: true }, { store: 1, drawn: true }]);
+  // Pane A leaves the slide: B still has it, in the store and on screen.
+  await page.evaluate(async () => {
+    const a = viewportGrid.controllers[0];
+    await a._selectSeriesIndex(a.studyEntry.seriesList.findIndex((x) => x.seriesInstanceUID.endsWith(".2")));
+  });
+  await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].slideViewport.slide.base.sop !== viewportGrid.controllers[1].slideViewport.slide.base.sop)).toBe(true);
+  const b = await page.evaluate(() => ({ store: viewportGrid.controllers[1].measureOverlay.store().list().filter((r) => r.space === "slide").length, drawn: viewportGrid.controllers[1].measureOverlay.svg.querySelectorAll(".measure-line").length > 0 }));
+  expect(b).toEqual({ store: 1, drawn: true });
+  // B leaves too: gone.
+  await page.evaluate(async () => {
+    const c = viewportGrid.controllers[1];
+    await c._selectSeriesIndex(c.studyEntry.seriesList.findIndex((x) => x.seriesInstanceUID.endsWith(".2")));
+  });
+  await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].measureOverlay.store().list().filter((r) => r.space === "slide").length)).toBe(0);
+  expect(await page.evaluate(() => viewportGrid.controllers[1].measureOverlay.svg.querySelectorAll(".measure-line").length)).toBe(0);
 });

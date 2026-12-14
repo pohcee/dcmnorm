@@ -324,12 +324,12 @@
   // ---- formatting ---------------------------------------------------------------------------------------------------
 
   function formatLength(v, unit) {
-    if (unit === "um") return v < 1000 ? `${v < 10 ? v.toFixed(1) : Math.round(v)} µm` : `${(v / 1000).toFixed(2)} mm`;
+    if (unit === "um") return Math.round(v) < 1000 ? `${v < 10 ? v.toFixed(1) : Math.round(v)} µm` : `${(v / 1000).toFixed(2)} mm`;
     if (unit === "px") return `${v.toFixed(1)} px`;
     return v < 10 ? `${v.toFixed(1)} mm` : `${(v / 10).toFixed(1)} cm`;
   }
   function formatArea(v, unit) {
-    if (unit === "um2") return v < 1e6 ? `${Math.round(v)} µm²` : `${(v / 1e6).toFixed(2)} mm²`;
+    if (unit === "um2") return Math.round(v) < 1e6 ? `${Math.round(v)} µm²` : `${(v / 1e6).toFixed(2)} mm²`;
     if (unit === "px2") return `${Math.round(v)} px²`;
     return v < 100 ? `${v.toFixed(1)} mm²` : `${(v / 100).toFixed(2)} cm²`;
   }
@@ -972,6 +972,7 @@
   class MeasurementOverlay {
     constructor(controller) {
       this.c = controller;
+      MeasurementOverlay.instances.add(this);
       this.doc = controller.doc;
       this.win = controller.win;
       this.area = controller.$root.find(".viewport-area")[0];
@@ -1006,7 +1007,16 @@
       this.area.addEventListener("dblclick", this._onDblClick);
     }
 
+    // Whether the store holds a measurement of the slide this pane shows.
+    hasSlideRecords() {
+      const store = this.store();
+      const sv = this.c.slideViewport;
+      if (!store || !sv || !sv.slide || !sv.slide.base) return false;
+      return store.list({ studyUid: sv._study }).some((r) => r.space === "slide" && r.sopUid === sv.slide.base.sop);
+    }
+
     destroy() {
+      MeasurementOverlay.instances.delete(this);
       this._unsubscribe();
       this.win.removeEventListener("mousemove", this._onMove);
       this.win.removeEventListener("mouseup", this._onUp);
@@ -1293,12 +1303,17 @@
       return out;
     }
 
-    // The slide in the pane closed: its measurements go with it (they are never saved), and nothing half-drawn stays.
+    // The slide in the pane closed: nothing half-drawn stays, and its measurements (never saved) go with the last pane showing it.
+    // Panes showing the same slide share its measurements: they go only when no other pane still shows it.
     clearSlide(studyUid, sopUid) {
       const store = this.store();
-      if (store) {
+      const shown = Array.from(MeasurementOverlay.instances).some((o) => {
+        const sv = o !== this && o.c && o.c.slideViewport;
+        return !!(sv && sv.active && sv.slide && sv.slide.base && sv.slide.base.sop === sopUid && sv._study === studyUid);
+      });
+      if (store && !shown) {
         for (const r of store.list({ studyUid })) {
-          if (r.space === "slide" && r.sopUid === sopUid) store.remove(r.id, { silent: true });
+          if (r.space === "slide" && r.sopUid === sopUid) store.remove(r.id);
         }
       }
       this.pending = null;
@@ -1696,6 +1711,8 @@
       this._openTextInput(this.ctx, this.ctx.projection.toScreen(r.points.map(this.ctx.toImage)[0]), null, r.id);
     }
   }
+  // Every live overlay: panes showing one slide share its measurements (clearSlide).
+  MeasurementOverlay.instances = new Set();
 
   return {
     TOOLS,

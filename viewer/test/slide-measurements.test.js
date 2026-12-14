@@ -61,3 +61,9 @@ test("slide measurements are never saved", () => {
   assert.equal(SAVE.toRequestMeasurement(r, {}), null);
   assert.equal(SAVE.toWorkspaceRecord(r, {}), null);
 });
+
+test("a slide value that rounds to 1000 µm shows in mm", () => {
+  assert.equal(DVM.formatLength(999.6, "um"), "1.00 mm");
+  assert.equal(DVM.formatLength(999.4, "um"), "999 µm");
+  assert.equal(DVM.formatArea(999999.6, "um2"), "1.00 mm²");
+});

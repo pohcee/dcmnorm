@@ -144,6 +144,7 @@
       this._drag = null;
       this._raf = 0;
       this._study = null;
+      this._overlayKey = null;
     }
 
     get active() { return this._active; }
@@ -608,9 +609,12 @@
         background: BACKGROUND,
       });
       this._lastDrawWindow = drawWindow ? { ...drawWindow } : null;
-      // The measurements follow the camera.
+      // The measurements follow the camera: redrawn when it (or the pane) changed, or while there is something to draw.
       const overlay = this.controller && this.controller.measureOverlay;
-      if (overlay) overlay.render();
+      const camKey = `${JSON.stringify(this._camera)}|${size.width}x${size.height}`;
+      const moved = camKey !== this._overlayKey;
+      this._overlayKey = camKey;
+      if (overlay && (moved || overlay.pending || overlay.drag || overlay.hasSlideRecords())) overlay.render();
       for (const callback of [...this._listeners]) {
         try {
           callback(this);

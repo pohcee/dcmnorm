@@ -712,7 +712,8 @@ export function syntheticSlide(
     ...(i === 1 ? [el(0x00480107, "LO", "Second path")] : []),
   ].sort((a, b) => a.tag - b.tag));
   const instance = (n, { sop, imageType, cols, rowsOfLevel, tileCols, tileRows, frameCount, organization, fill, perFrame }) => {
-    const spacing = (axisTotal, levelTotal) => num(pixelSpacingMm * (axisTotal / levelTotal));
+    // pixelSpacingMm: one number, or [row, col] (DICOM's order) for non-square pixels.
+    const spacing = (axisTotal, levelTotal, axis) => num((Array.isArray(pixelSpacingMm) ? pixelSpacingMm[axis] : pixelSpacingMm) * (axisTotal / levelTotal));
     const document = doc([
       ...common({ ...SLIDE_ALPHA, study: SLIDE_STUDY, series: seriesUid, sop, sopClass: WSI_SOP_CLASS, modality: "SM", number: n, seriesNumber: series, date: "20261201", description: "SLIDE SYNTHETIC" }),
       el(0x00080008, "CS", imageType),
@@ -732,7 +733,7 @@ export function syntheticSlide(
       el(0x00480105, "SQ", opticalPathSequence),
       el(0x00480302, "UL", opticalPaths),
       el(0x00480303, "UL", focalPlanes),
-      ...(pixelSpacingMm == null ? [] : [el(0x52009229, "SQ", [[el(0x00289110, "SQ", [[el(0x00280030, "DS", [spacing(rows, rowsOfLevel), spacing(columns, cols)])]])]])]),
+      ...(pixelSpacingMm == null ? [] : [el(0x52009229, "SQ", [[el(0x00289110, "SQ", [[el(0x00280030, "DS", [spacing(rows, rowsOfLevel, 0), spacing(columns, cols, 1)])]])]])]),
       ...(perFrame ? [el(0x52009230, "SQ", perFrame)] : []),
       el(0x7fe00010, "OB", fill),
     ]);
