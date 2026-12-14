@@ -9,6 +9,7 @@
  *                                      (groupSlideSeries): largest first, one level per size.
  *   levelToBase / baseToLevel          per-axis mapping; each axis uses its own ratio (a level need not be an exact
  *                                      power-of-two downsample, and rows and columns can round differently).
+ *   tilesAcross / tilesDown            a level's grid size in tiles (a TILED_FULL level's own, else from its matrix)
  *   frameFor                           the frame of a grid cell, or null
  *   chooseLevel                        auto level choice, or a pinned level
  *   visibleTiles / missingCells        the tiles to draw and, for a sparse level, the holes (grid cells nothing covers)
@@ -370,7 +371,7 @@
 
   return Object.freeze({
     LEVEL_ASPECT_TOLERANCE, PLACEHOLDER_PRELOAD_MAX_TILES,
-    buildSlide, levelToBase, baseToLevel, frameFor, chooseLevel, visibleTiles, missingCells, placeholderLevels,
+    buildSlide, levelToBase, baseToLevel, tilesAcross, tilesDown, frameFor, chooseLevel, visibleTiles, missingCells, placeholderLevels,
     fitCamera, zoomAbout, panBy, screenToBase, baseToScreen, viewRect,
     magnification, formatMagnification, scaleBar, levelRatioLabel, opticalPathsOf,
   });

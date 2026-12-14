@@ -157,13 +157,15 @@ test("a LABEL/OVERVIEW series that also holds a metadata-only instance shows the
   expect(await page.evaluate(() => window.__dvSource.requestLog.filter((r) => r.action === "studies.wsiTile" || r.action === "studies.wsiLayout").length)).toBe(0);
 });
 
-test("a tile that can't be uploaded shows the pane's error, not a blank tile", async ({ page }) => {
+test("a tile that can't be uploaded is outlined in its own area and tried again when the view changes; the slide stays", async ({ page }) => {
   await openFolder(page, folder("slide"));
   await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await page.evaluate(() => viewportGrid.activeController.slideViewport._idleForTest()); // the coarsest level is cached
   await page.evaluate(() => {
     const s = viewportGrid.activeController.slideViewport;
     const source = s.source;
     const wsRequest = source.wsRequest.bind(source);
+    window.__restoreTiles = () => { source.wsRequest = wsRequest; };
     // Every tile from here on arrives with too few bytes for its texture: the upload refuses it.
     source.wsRequest = (action, payload) => {
       const p = wsRequest(action, payload);
@@ -172,11 +174,43 @@ test("a tile that can't be uploaded shows the pane's error, not a blank tile", a
       broken.requestId = p.requestId;
       return broken;
     };
+    // Only the coarsest level stays cached: the base level's tiles in the new view are all requested (and fail).
+    const coarsest = s.slide.levels.length - 1;
+    for (const key of [...s._ownKeys]) if (s.cache.get(key).level !== coarsest) s.cache.delete(key);
     s.applySlideView({ ...s.getSlideView(), centerX: 2000, centerY: 1500, scale: 2, level: "auto" });
   });
-  await expect(page.locator(".viewport-pane.active .viewer-placeholder")).toHaveText(/^This slide could not be shown: Tile texture byte count/);
-  await expect(page.locator(".viewport-pane.active .viewer-tile-canvas")).toBeHidden();
-  await expect(page.locator("#status-text")).toHaveText(/^This slide could not be shown: Tile texture byte count/);
+  await expect(page.locator("#status-text")).toHaveText(/^A slide tile could not be shown .*Tile texture byte count/);
+  // The slide is still shown: no pane error, the canvas visible, the failed tiles outlined over the coarser level.
+  await expect(page.locator(".viewport-pane.active .viewer-tile-canvas")).toBeVisible();
+  await expect(page.locator(".viewport-pane.active .viewer-placeholder")).toBeHidden();
+  await expect.poll(() => page.evaluate(() => viewportGrid.activeController.slideViewport._failedRectsForTest.length)).toBeGreaterThan(0);
+  // A point just inside the left edge of a failed tile is the outline's colour; its centre is the coarser level's tile.
+  const probe = () => page.evaluate(() => {
+    const s = viewportGrid.activeController.slideViewport;
+    const r = s._failedRectsForTest.find((rect) => { const [x, y] = s.baseToScreen([rect.x, rect.y]); return x > 5 && y > 5; }) || s._failedRectsForTest[0];
+    if (!r) return null;
+    const [left, middle] = s.baseToScreen([r.x, r.y + r.h / 2]);
+    const centre = s.baseToScreen([r.x + r.w / 2, r.y + r.h / 2]);
+    const level = s.slide.levels.length - 1;
+    const [bx, by] = s.screenToBase(centre);
+    const coarse = s.slide.levels[level];
+    return { edge: s._readPixelForTest([left + 1.5, middle]), centre: s._readPixelForTest(centre), coarse: window.__dvTest.slideTileColour(level, Math.floor(bx / coarse.scaleX / coarse.tileWidth), Math.floor(by / coarse.scaleY / coarse.tileHeight)) };
+  });
+  const marked = await probe();
+  expect(marked.edge).toEqual(await page.evaluate(() => DVSlideViewport.ERROR_COLOUR.slice()));
+  expect(marked.centre).toEqual(marked.coarse);
+  // The tiles load again: the next view change requests them, the outline goes, and the base level shows.
+  await page.evaluate(() => { window.__restoreTiles(); const s = viewportGrid.activeController.slideViewport; s.applySlideView({ ...s.getSlideView(), centerX: 2001 }); });
+  await expect.poll(() => page.evaluate(() => { const s = viewportGrid.activeController.slideViewport; s._draw(); return s._failedRectsForTest.length; }), { timeout: 15000 }).toBe(0);
+  const healed = await page.evaluate(() => {
+    const s = viewportGrid.activeController.slideViewport;
+    const point = s._canvasCentreForTest();
+    const [x, y] = s.screenToBase(point);
+    const level = s.levelIndex;
+    const l = s.slide.levels[level];
+    return { got: s._readPixelForTest(point), want: window.__dvTest.slideTileColour(level, Math.floor(x / l.scaleX / l.tileWidth), Math.floor(y / l.scaleY / l.tileHeight)), level };
+  });
+  expect(healed.got).toEqual(healed.want);
 });
 
 test("closing a slide while tiles are in flight leaves no texture and no cache entry behind", async ({ page }) => {
@@ -817,3 +851,220 @@ for (const which of ["level", "label"]) {
     expect(await page.evaluate((sop) => window.__dvSource.requestLog.filter((r) => r.sopInstanceUID === sop).length, labelSop)).toBe(0);
   });
 }
+
+// ---- every control the slide kind shows acts on the slide ----
+
+const slideView = (page) => page.evaluate(() => { const v = viewportGrid.activeController.slideViewport.getSlideView(); return { rotation: Math.round(v.rotation), flipH: v.flipH, flipV: v.flipV, scale: v.scale }; });
+const fitScale = (page) => page.evaluate(() => { const s = viewportGrid.activeController.slideViewport; const r = s._canvasCssSizeForTest(); return DVSlideModel.fitCamera(s.slide, r.width, r.height).scale; });
+const transform = async (page, id) => {
+  await page.locator("#btn-transform-select > .dropdown-toggle").click();
+  await page.locator(`#${id}`).click();
+};
+
+test("the Transform menu rotates and flips a slide, and Reset Transform and Reset view undo it", async ({ page }) => {
+  await openFolder(page, folder("slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await transform(page, "btn-transform-rotate-cw");
+  await expect.poll(() => slideView(page)).toMatchObject({ rotation: 90, flipH: false, flipV: false });
+  await transform(page, "btn-transform-flip-h");
+  await transform(page, "btn-transform-flip-v");
+  await expect.poll(() => slideView(page)).toMatchObject({ rotation: 90, flipH: true, flipV: true });
+  // The 1x1 view's state is untouched: nothing of the slide's view would follow the pane to its next series.
+  expect(await page.evaluate(() => { const v = viewportGrid.activeController.viewerImageState; return [v.rotation, v.flipH, v.flipV]; })).toEqual([0, false, false]);
+  // What is drawn follows: the pixel at a screen point is the tile under it through the rotated, flipped camera.
+  const drawn = await page.evaluate(async () => {
+    const s = viewportGrid.activeController.slideViewport;
+    await s._idleForTest();
+    const [cx, cy] = s._canvasCentreForTest();
+    const point = [cx + 60, cy + 40]; // on the slide, off its centre (so the rotation and flips matter)
+    const [x, y] = s.screenToBase(point);
+    const level = s.levelIndex;
+    const l = s.slide.levels[level];
+    return { got: s._readPixelForTest(point), want: window.__dvTest.slideTileColour(level, Math.floor(x / l.scaleX / l.tileWidth), Math.floor(y / l.scaleY / l.tileHeight)) };
+  });
+  expect(drawn.got).toEqual(drawn.want);
+  await transform(page, "btn-transform-reset");
+  await expect.poll(() => slideView(page)).toMatchObject({ rotation: 0, flipH: false, flipV: false });
+  // Reset view (the zoom panel's): fitted, unrotated.
+  await transform(page, "btn-transform-rotate-180");
+  await page.evaluate(() => { const s = viewportGrid.activeController.slideViewport; s.applySlideView({ ...s.getSlideView(), scale: 1, centerX: 500 }); });
+  await expect.poll(() => slideView(page)).toMatchObject({ rotation: 180, scale: 1 });
+  await page.locator("#btn-tool-zoom-toggle").click();
+  await page.locator("#btn-zoom-reset").click();
+  const fit = await fitScale(page);
+  await expect.poll(() => slideView(page)).toEqual({ rotation: 0, flipH: false, flipV: false, scale: fit });
+});
+
+test.describe("on a screen with devicePixelRatio 2", () => {
+  test.use({ deviceScaleFactor: 2 });
+
+  test("the level is chosen by device pixels, and the magnification stays per CSS pixel", async ({ page }) => {
+    await openFolder(page, folder("slide")); // levels 1, 1/4, 1/16
+    await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+    expect(await page.evaluate(() => window.devicePixelRatio)).toBe(2);
+    // 0.5x of native: 0.25 CSS px (0.5 device px) per base pixel. The 1/4 level's pixels would be 2 device pixels: too
+    // coarse for this screen, so the base level is drawn.
+    await page.locator("#btn-tool-zoom-toggle").click();
+    await page.locator("#btn-zoom-native-050").click();
+    await expect.poll(() => sv(page)).toEqual({ active: true, level: 0, scale: 0.25 });
+    const shown = await page.evaluate(async () => {
+      const s = viewportGrid.activeController.slideViewport;
+      await s._idleForTest();
+      const point = s._canvasCentreForTest();
+      const [x, y] = s.screenToBase(point);
+      const mag = document.querySelector(".viewport-pane.active .slide-mag").textContent;
+      return { got: s._readPixelForTest(point), want: window.__dvTest.slideTileColour(0, Math.floor(x / 256), Math.floor(y / 256)), mag, cssMag: DVSlideModel.formatMagnification(DVSlideModel.magnification(s.slide, s.camera)) };
+    });
+    expect(shown.got).toEqual(shown.want);
+    // 0.5 um per base px at 0.25 CSS px per base px: 2 um per CSS px, so 5x (per CSS px, whatever the screen's DPR).
+    expect(shown.mag).toBe(shown.cssMag);
+    expect(shown.mag).toMatch(/≈ 5(\.0)?×/);
+  });
+});
+
+test("a slide whose layout is still loading is never drawn as a 1x1 image, whatever repaints the pane", async ({ page }) => {
+  await openFolder(page, folder("pair"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  // The next slide's layout never arrives.
+  await page.evaluate(() => {
+    const source = viewportGrid.activeController.source;
+    const wsRequest = source.wsRequest.bind(source);
+    source.wsRequest = (action, payload) => (action === "studies.wsiLayout" ? new Promise(() => {}) : wsRequest(action, payload));
+  });
+  await page.evaluate(async () => { const c = viewportGrid.activeController; c._selectSeriesIndex(c.studyEntry.seriesList.findIndex((x) => x.seriesInstanceUID.endsWith(".2"))); });
+  await expect.poll(() => page.evaluate(() => viewportGrid.activeController.selectedSeries.seriesInstanceUID.endsWith(".2"))).toBe(true);
+  const base = await page.evaluate(() => viewportGrid.activeController.selectedSeries.instances.find((i) => i.kind === "image").sopInstanceUID);
+  const before = await page.evaluate(() => window.__dvSource.requestLog.length);
+  // A repaint (resize), a W/L preset, Default and a window: none of them reaches the 1x1 path.
+  await page.evaluate(async () => {
+    const c = viewportGrid.activeController;
+    await c.renderCurrentSeriesImage();
+    c.selectWindowLevelPreset(-1);
+    await c.updateWindowLevel(100, 50);
+    viewportGrid.setLayout("1x2");
+  });
+  await page.waitForTimeout(500);
+  const asked = await page.evaluate(({ from, sop }) => window.__dvSource.requestLog.slice(from).filter((r) => r.sopInstanceUID === sop && r.action !== "studies.wsiTile").map((r) => r.action), { from: before, sop: base });
+  expect(asked).toEqual([]);
+  await expect(page.locator(".viewport-pane").first().locator(".viewer-image")).toBeHidden();
+});
+
+test("a slide on a source without the wsi capability keeps its message: a repaint never draws a base tile", async ({ page }) => {
+  await openFolder(page, folder("slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await page.evaluate(() => {
+    const c = viewportGrid.activeController;
+    c.source.can = (capability) => capability !== "wsi";
+    return c._selectSeriesIndex(c.seriesIndex);
+  });
+  const placeholder = page.locator(".viewport-pane.active .viewer-placeholder");
+  await expect(placeholder).toHaveText("This source can't show whole slide images");
+  const base = await page.evaluate(() => viewportGrid.activeController.selectedSeries.instances.find((i) => i.kind === "image").sopInstanceUID);
+  const before = await page.evaluate(() => window.__dvSource.requestLog.length);
+  await page.evaluate(async () => { const c = viewportGrid.activeController; await c.renderCurrentSeriesImage(); await c.updateWindowLevel(100, 50); });
+  await page.locator(".viewport-pane.active .viewport-area").click();
+  await page.keyboard.press("0");
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(({ from, sop }) => window.__dvSource.requestLog.slice(from).filter((r) => r.sopInstanceUID === sop).length, { from: before, sop: base })).toBe(0);
+  await expect(placeholder).toHaveText("This source can't show whole slide images");
+  await expect(page.locator(".viewport-pane.active .viewer-image")).toBeHidden();
+});
+
+test("on a monochrome slide the presets, their keys, Default, updateWindowLevel and Invert act on the slide", async ({ page }) => {
+  await openFolder(page, folder("mono-slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await page.evaluate(() => viewportGrid.activeController.slideViewport._idleForTest());
+  // The presets are the slide's (its base level's), and the readout is its window.
+  const presets = await page.evaluate(() => {
+    const c = viewportGrid.activeController;
+    const base = c.selectedSeries.instances.find((i) => i.kind === "image");
+    return { sop: c.windowLevelPresetSopInstanceUID, base: base.sopInstanceUID, menu: [...document.querySelectorAll("#windowlevel-preset-menu li")].map((li) => li.textContent.trim()) };
+  });
+  expect(presets.sop).toBe(presets.base);
+  expect(presets.menu.slice(0, 2)).toEqual(["Default (0)", "Auto (A)"]);
+  const first = await page.evaluate(() => viewportGrid.activeController.slideViewport._firstTileWindowForTest);
+  await expect(page.locator(".viewport-pane.active .hud-windowlevel")).toHaveText(`WL ${Math.round(first.center)} / WW ${Math.round(first.width)}`);
+  const win = () => page.evaluate(() => viewportGrid.activeController.slideViewport.window);
+  // A window from outside the slide (a linked pane, a preset) through updateWindowLevel.
+  await page.evaluate(() => viewportGrid.activeController.updateWindowLevel(80, 40));
+  await expect.poll(win).toEqual({ center: 80, width: 40 });
+  await expect(page.locator(".viewport-pane.active .hud-windowlevel")).toHaveText("WL 80 / WW 40");
+  // A preset's number key.
+  await page.evaluate(() => { const c = viewportGrid.activeController; c.windowLevelPresets = [{ label: "Narrow", center: 120, width: 30 }]; c.updateWindowLevelPresetToolbar(); });
+  await page.locator(".viewport-pane.active .viewport-area").click();
+  await page.keyboard.press("1");
+  await expect.poll(win).toEqual({ center: 120, width: 30 });
+  // 0: Default, the first tile's window again.
+  await page.keyboard.press("0");
+  await expect.poll(win).toEqual(first);
+  // Invert, through the W/L panel's checkbox: the slide's pixels invert.
+  const centre = () => page.evaluate(() => viewportGrid.activeController.slideViewport._readPixelForTest());
+  const plain = await centre();
+  await page.locator("#btn-tool-window-toggle").click();
+  await page.locator("#viewer-invert-toggle").check();
+  await expect.poll(() => page.evaluate(() => viewportGrid.activeController.slideViewport.invert)).toBe(true);
+  const inverted = await centre();
+  for (let i = 0; i < 3; i++) expect(Math.abs(inverted[i] - (255 - plain[i]))).toBeLessThanOrEqual(1);
+  expect(await page.evaluate(() => viewportGrid.activeController.viewerImageState.invert)).toBe(false);
+  // Reset view: no invert.
+  await page.evaluate(() => viewportGrid.activeController.resetView());
+  await expect.poll(() => page.evaluate(() => viewportGrid.activeController.slideViewport.invert)).toBe(false);
+  await expect(page.locator("#viewer-invert-toggle")).not.toBeChecked();
+});
+
+test("frame and instance navigation do nothing on a slide and their steppers are hidden; series navigation works", async ({ page }) => {
+  await openFolder(page, folder("pair"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await openSeries(page, 2); // levels of 8 x 6 tiles: many base frames to step through
+  for (const id of ["btn-nav-instance-prev", "btn-nav-frame-prev", "btn-nav-frame-next", "btn-nav-instance-next"]) await expect(page.locator(`#${id}`)).toBeHidden();
+  for (const id of ["btn-nav-series-prev", "btn-nav-series-next"]) await expect(page.locator(`#${id}`)).toBeVisible();
+  await page.locator(".viewport-pane.active .viewport-area").click();
+  for (const key of ["ArrowDown", "ArrowRight", "PageDown", "End"]) await page.keyboard.press(key);
+  expect(await page.evaluate(() => { const c = viewportGrid.activeController; return [c.selectedSeriesImageIndex, c.selectedFrameIndex, c.stepImageSelection(1), c.navigateSelectedImageFrames(1)]; })).toEqual([0, 0, false, false]);
+  await page.keyboard.press("Shift+ArrowUp");
+  await expect.poll(() => page.evaluate(() => { const c = viewportGrid.activeController; return c.slideViewport.active && c.slideViewport.slide.levels[0].sop.includes(".1."); })).toBe(true);
+});
+
+test("a key object selection that references a slide opens the slide in the KOS series, and its thumbnail is the slide's", async ({ page }) => {
+  await openFolder(page, folder("slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  const sops = await page.evaluate(() => { const g = viewportGrid.activeController.selectedSeries.slide; return { base: g.levels[0].sopInstanceUID, label: g.label.sopInstanceUID, thumb: g.thumbnail.sopInstanceUID }; });
+  expect(sops.thumb).not.toBe(sops.base);
+  // A KOS stored into the open study (as a save does), referencing the slide's base level.
+  await page.evaluate(async (base) => {
+    const c = viewportGrid.activeController;
+    const studyUid = c.studyEntry.studyInstanceUID;
+    await DVObjects.initObjects();
+    const md = (await c.source.wsRequest("studies.metadata", { studyInstanceUID: studyUid })).metadata;
+    const rec = md.series.flatMap((s) => s.instances).find((i) => i.SOPInstanceUID === base);
+    const kos = DVObjects.buildKos({ facts: DVObjects.studyFacts(rec), metadata: md, title: { value: "113000", scheme: "DCM", meaning: "Of Interest" }, references: [{ sop: base }], by: "Test", user: "test", supersedes: [] });
+    const out = await c.source.addObjects([DVObjects.encodeObject(kos)]);
+    if (out.added.length !== 1) throw new Error(JSON.stringify(out));
+    await c.studyStore.reloadStudyMetadata(studyUid);
+  }, sops.base);
+  const before = await page.evaluate(() => window.__dvSource.requestLog.length);
+  await page.evaluate(() => { const c = viewportGrid.activeController; return c._selectSeriesIndex(c.studyEntry.seriesList.findIndex((s) => s.representative && s.representative.kind === "kos")); });
+  await expect.poll(() => page.evaluate(() => { const c = viewportGrid.activeController; return !!(c.slideViewport.active && c.studyEntry.seriesList[c.seriesIndex].representative.kind === "kos"); }), { timeout: 30000 }).toBe(true);
+  expect(await page.evaluate(() => viewportGrid.activeController.slideViewport.slide.base.sop)).toBe(sops.base);
+  await expect(page.locator(".viewport-pane.active .viewer-image")).toBeHidden();
+  // The KOS series' thumbnail is the slide's own (its thumbnail level), never one base tile or the label.
+  // (Every tile of the synthetic slide is one flat colour naming its level: the thumbnail's centre says which it is.)
+  const thumbCentre = () => page.evaluate(async () => {
+    const c = viewportGrid.activeController;
+    const index = c.studyEntry.seriesList.findIndex((s) => s.representative && s.representative.kind === "kos");
+    const img = document.querySelector(`#studies-accordion .thumb-item[data-index="${index}"] .series-thumb-media img`);
+    if (!img || !img.getAttribute("src") || !img.complete || !img.naturalWidth) return null;
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+    const g = canvas.getContext("2d");
+    g.drawImage(img, 0, 0);
+    return Array.from(g.getImageData(Math.floor(canvas.width / 2), Math.floor(canvas.height / 2), 1, 1).data).slice(0, 3);
+  });
+  await expect.poll(thumbCentre, { timeout: 15000 }).not.toBeNull();
+  const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) <= 6);
+  const got = await thumbCentre();
+  const F = await import(path.join(TEST_DIR, "fixtures.mjs"));
+  expect(near(got, F.slideTileColour(2, 0, 0)), `${got} is the smallest level's tile`).toBe(true);
+  const touched = await page.evaluate(({ from, base, label }) => window.__dvSource.requestLog.slice(from).filter((r) => (r.sopInstanceUID === base && r.action !== "studies.wsiTile") || r.sopInstanceUID === label).map((r) => r.action), { from: before, ...sops });
+  expect(touched).toEqual([]);
+});

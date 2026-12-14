@@ -91,8 +91,10 @@ function wsiImageTypeValue3(instance) {
 // mixed series stays a normal series). Levels are everything but LABEL and OVERVIEW, base first (largest
 // total pixel matrix columns, then rows; stable, so of two same-size instances the first given wins),
 // same-size duplicates dropped - the same order and tie-breaks as the core's pyramid_from. The per-axis
-// aspect filter is not here (slide-model). The thumbnail is the OVERVIEW, else the THUMBNAIL level, else
-// the smallest level, never the label. Known limit: when it is a multi-tile level, the thumbnail is its first tile.
+// aspect filter is not here (slide-model). The thumbnail is the THUMBNAIL level, else the smallest level: never the
+// label, and never the OVERVIEW (a macro image of the whole glass, which often shows the label and so the patient's name;
+// it stays behind its button like the label). A series of only a LABEL and an OVERVIEW has none. Known limit: when it is
+// a multi-tile level, the thumbnail is its first tile.
 function groupSlideSeries(instances) {
   const images = (instances || []).filter((inst) => inst.kind === "image");
   if (images.length === 0 || !images.every((inst) => inst.sopClassUID === WSI_SOP_CLASS_UID)) return null;
@@ -120,7 +122,7 @@ function groupSlideSeries(instances) {
   }
   // A lone THUMBNAIL series makes the thumbnail its own base level.
   const thumbnailLevel = levels.filter((inst) => wsiImageTypeValue3(inst) === "THUMBNAIL").pop() || null;
-  const thumbnail = overview || thumbnailLevel || (levels.length ? levels[levels.length - 1] : null);
+  const thumbnail = thumbnailLevel || (levels.length ? levels[levels.length - 1] : null);
   return { levels, label, overview, thumbnail };
 }
 
@@ -128,6 +130,12 @@ function groupSlideSeries(instances) {
 function slideOwnsSop(seriesInfo, sop) {
   const g = seriesInfo && seriesInfo.slide;
   return !!(g && sop && [...g.levels, g.label, g.overview].some((inst) => inst && inst.sopInstanceUID === sop));
+}
+
+// The slide series entry of `entry` that owns `sop` (any level, its OVERVIEW or its LABEL), or null.
+function findSlideSeriesForSop(entry, sop) {
+  const seriesList = (entry && entry.seriesList) || [];
+  return seriesList.find((series) => slideOwnsSop(series, sop)) || null;
 }
 
 function isSlideSeries(seriesInfo) {
@@ -1177,6 +1185,20 @@ function resolveFirstKosReferenceForSeries(seriesInfo, entry) {
   const refs = [];
   collectSrImageReferences(kosMetadata.ContentSequence, refs);
   if (refs.length === 0) return null;
+  // Any instance of a slide previews the slide's own thumbnail: never one base-level tile, never the LABEL or OVERVIEW.
+  const slideSeries = findSlideSeriesForSop(entry, refs[0].sopInstanceUID);
+  if (slideSeries) {
+    const thumb = slideSeries.slide.thumbnail;
+    if (!thumb) return null;
+    return {
+      studyInstanceUID: thumb.studyInstanceUID,
+      seriesInstanceUID: thumb.seriesInstanceUID,
+      sopInstanceUID: thumb.sopInstanceUID,
+      frameIndex: 0,
+      windowCenter: null,
+      windowWidth: null,
+    };
+  }
   const image = findImageInstanceInStudy(entry, refs[0].sopInstanceUID);
   if (!image) return null;
   return {
@@ -3900,7 +3922,7 @@ class StudyStore {
 // Node (test/virtual-series.test.js); a no-op in the browser, where these are plain globals.
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    buildSeriesList, groupSlideSeries, slideOwnsSop, wsiImageTypeValue3, isSlideSeries, WSI_SOP_CLASS_UID, supersededSopUids, splitIntoVirtualSeries, getSeriesDisplayLabel, findSeriesIndexForInstance,
+    buildSeriesList, groupSlideSeries, slideOwnsSop, findSlideSeriesForSop, wsiImageTypeValue3, isSlideSeries, WSI_SOP_CLASS_UID, supersededSopUids, splitIntoVirtualSeries, getSeriesDisplayLabel, findSeriesIndexForInstance,
     findContributingSeriesForReferences, findImageInstanceInStudy, getGpuStackCacheKey, decodeGpuStackTextureResponse, losslessTextureCached,
     planFrameStackSlabs, stackColorBytesPerPixel, stackSlabRange, getGpuStackSlabCacheKey, stackSlabSettings, readCachedGpuTexture, SLAB_STACK_PERMANENT_CODES,
     getGpuVolumeCacheKey, getGpuFrameCacheKey, gpuCacheKeySeries, losslessTaskSeriesKey, getSeriesImageInstances, heldTextureKey, indexHeldTextures, FRAME_STACK_DEFAULT_BYTES, FRAME_STACK_CEILING_BYTES, frameStackExceedsLimit, isFrameStackEligible,

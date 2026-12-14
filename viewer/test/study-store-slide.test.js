@@ -6,31 +6,35 @@ const inst = (sop, type, cols, rows) => ({ SOPInstanceUID: sop, SOPClassUID: WSI
   TotalPixelMatrixColumns: cols, TotalPixelMatrixRows: rows, NumberOfFrames: 4, InstanceNumber: sop.slice(-1) });
 const metadata = (instances) => ({ StudyInstanceUID: "1.2.3", series: [{ SeriesInstanceUID: "1.2.3.4", Modality: "SM", instances }] });
 
-test("slide series counts one image and never uses the label as thumbnail", () => {
+test("slide series counts one image and never uses the label or the OVERVIEW as thumbnail", () => {
   const list = S.buildSeriesList(metadata([inst("9.1", "LABEL", 800, 300), inst("9.2", "VOLUME", 40000, 30000), inst("9.3", "OVERVIEW", 1200, 400)]));
   assert.equal(list.length, 1);
   const e = list[0];
   assert.ok(e.slide);
   assert.equal(e.imageCount, 1);
   assert.deepEqual(S.getSeriesImageInstances(e).map((i) => i.sopInstanceUID), ["9.2"]);
-  assert.equal(e.representative.sopInstanceUID, "9.3");
+  // The OVERVIEW (a macro image, which often shows the label) is never the thumbnail: the smallest level is.
+  assert.equal(e.representative.sopInstanceUID, "9.2");
+  assert.equal(e.slide.overview.sopInstanceUID, "9.3");
   assert.equal(e.slide.label.sopInstanceUID, "9.1");
   assert.equal(e.stackEligible, false);
   assert.equal(e.parallelStack, false);
   assert.ok(S.isSlideSeries(e));
 });
-test("thumbnail falls back to THUMBNAIL then the smallest level; levels are base first", () => {
+test("the thumbnail is the THUMBNAIL level, else the smallest level, also with an OVERVIEW; levels are base first", () => {
   const e = S.buildSeriesList(metadata([inst("9.4", "VOLUME", 10000, 8000), inst("9.5", "THUMBNAIL", 625, 500), inst("9.6", "VOLUME", 40000, 32000), inst("9.7", "LABEL", 500, 500)]))[0];
   assert.deepEqual(e.slide.levels.map((i) => i.sopInstanceUID), ["9.6", "9.4", "9.5"]);
   assert.equal(e.representative.sopInstanceUID, "9.5");
   const e2 = S.buildSeriesList(metadata([inst("9.8", "VOLUME", 4000, 3000), inst("9.9", "VOLUME", 1000, 750)]))[0];
   assert.equal(e2.representative.sopInstanceUID, "9.9");
+  const e3 = S.buildSeriesList(metadata([inst("9.3", "OVERVIEW", 1200, 400), inst("9.5", "THUMBNAIL", 625, 500), inst("9.6", "VOLUME", 40000, 32000)]))[0];
+  assert.equal(e3.representative.sopInstanceUID, "9.5");
 });
-test("a series of only LABEL/OVERVIEW never shows the label", () => {
+test("a series of only LABEL/OVERVIEW shows neither as its thumbnail", () => {
   const both = S.buildSeriesList(metadata([inst("9.1", "LABEL", 800, 300), inst("9.3", "OVERVIEW", 1200, 400)]))[0];
   assert.equal(both.imageCount, 0);
   assert.deepEqual(S.getSeriesImageInstances(both), []);
-  assert.equal(both.representative.sopInstanceUID, "9.3");
+  assert.equal(both.representative, null);
   assert.equal(both.slide.levels.length, 0);
   const labelOnly = S.buildSeriesList(metadata([inst("9.1", "LABEL", 800, 300)]))[0];
   assert.equal(labelOnly.imageCount, 0);
@@ -81,7 +85,7 @@ test("reloadStudyMetadata updates a slide entry when an OVERVIEW and a level arr
     assert.equal(entry.seriesList[0], slide, "the entry keeps its object");
     assert.deepEqual(slide.slide.levels.map((i) => i.sopInstanceUID), ["9.2", "9.4"]);
     assert.equal(slide.slide.overview.sopInstanceUID, "9.3");
-    assert.equal(slide.representative.sopInstanceUID, "9.3");
+    assert.equal(slide.representative.sopInstanceUID, "9.4"); // the smallest level, never the OVERVIEW
   } finally {
     globalThis.document = prevDoc;
     delete globalThis.$;
@@ -95,4 +99,23 @@ test("non-WSI multiframe plus stills still split into clips", () => {
   assert.equal(list.length, 2);
   assert.ok(list.every((e) => e.slide === undefined));
   assert.ok(list.some((e) => e.virtual.kind === "multiframe" && e.imageCount === 1));
+});
+
+test("a KOS series' thumbnail of a slide reference is the slide's thumbnail, never a base tile or the label", () => {
+  const KOS = "1.2.840.10008.5.1.4.1.1.88.59";
+  const kos = (sop, refs) => ({ SOPInstanceUID: sop, SOPClassUID: KOS, SeriesInstanceUID: "1.2.3.5", InstanceNumber: "1",
+    ContentSequence: refs.map((r) => ({ ValueType: "IMAGE", ReferencedSOPSequence: [{ ReferencedSOPClassUID: WSI, ReferencedSOPInstanceUID: r }] })) });
+  for (const ref of ["9.2", "9.4", "9.1", "9.3"]) { // the base, another level, the LABEL, the OVERVIEW
+    const md = { StudyInstanceUID: "1.2.3", series: [
+      { SeriesInstanceUID: "1.2.3.4", Modality: "SM", instances: [inst("9.1", "LABEL", 800, 300), inst("9.2", "VOLUME", 40000, 30000), inst("9.3", "OVERVIEW", 1200, 400), inst("9.4", "VOLUME", 10000, 7500)] },
+      { SeriesInstanceUID: "1.2.3.5", Modality: "KO", instances: [kos("9.9", [ref])] },
+    ] };
+    const seriesList = S.buildSeriesList(md);
+    const entry = { metadata: md, seriesList };
+    const kosSeries = seriesList.find((s) => s.seriesInstanceUID === "1.2.3.5");
+    const got = S.resolveThumbnailReferenceForSeries(kosSeries, entry);
+    assert.ok(got, ref);
+    assert.equal(got.sopInstanceUID, "9.4", `${ref}: the slide's smallest level`);
+    assert.equal(got.frameIndex, 0);
+  }
 });

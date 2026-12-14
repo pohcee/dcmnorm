@@ -781,6 +781,8 @@ class ViewportController {
     const frameCount = this.getSelectedImageFrameCount();
     $("#btn-nav-frame-prev").prop("disabled", frameCount <= 1 || this.selectedFrameIndex <= 0);
     $("#btn-nav-frame-next").prop("disabled", frameCount <= 1 || this.selectedFrameIndex >= frameCount - 1);
+    // A slide (also while it loads, before its kind hides them): no frame or instance to step to.
+    if (this._slideOwnsPane()) $("#btn-nav-instance-prev, #btn-nav-instance-next, #btn-nav-frame-prev, #btn-nav-frame-next").prop("disabled", true);
   }
 
   getViewportSize() {
@@ -1803,19 +1805,40 @@ class ViewportController {
     this.applyViewerImageState();
   }
 
+  // The whole slide viewport, when this pane shows a slide and it is open: every view action (transform, reset, W/L,
+  // invert) goes to it, never to viewerImageState and the CSS transforms of the 1x1 view.
+  _openSlideViewport() {
+    return this.slideViewport && this.slideViewport.active ? this.slideViewport : null;
+  }
+
+  // This pane's series is a slide (open, still loading, failed, or on a source that can't show it): the 1x1 image
+  // path never draws it, and frame / instance navigation has nothing to move through.
+  _slideOwnsPane() {
+    return !!(this.selectedSeries && this.selectedSeries.slide);
+  }
+
   rotateViewerImage(degrees) {
+    const slide = this._openSlideViewport();
+    if (slide) return void slide.rotate(degrees);
+    if (this._slideOwnsPane()) return;
     this.noteReaderView();
     this.viewerImageState.rotation = ((this.viewerImageState.rotation + degrees) % 360 + 360) % 360;
     this.applyViewerImageState();
   }
 
   flipViewerImageHorizontal() {
+    const slide = this._openSlideViewport();
+    if (slide) return void slide.flip("h");
+    if (this._slideOwnsPane()) return;
     this.noteReaderView();
     this.viewerImageState.flipH = !this.viewerImageState.flipH;
     this.applyViewerImageState();
   }
 
   flipViewerImageVertical() {
+    const slide = this._openSlideViewport();
+    if (slide) return void slide.flip("v");
+    if (this._slideOwnsPane()) return;
     this.noteReaderView();
     this.viewerImageState.flipV = !this.viewerImageState.flipV;
     this.applyViewerImageState();
@@ -1824,6 +1847,9 @@ class ViewportController {
   // With a display rule "reset" means back to the hanging: the rule's orientation, and with it its alignment
   // and size (they depend on the orientation), not an unflipped image.
   resetViewerTransform() {
+    const slide = this._openSlideViewport();
+    if (slide) return void slide.applySlideView({ ...slide.getSlideView(), rotation: 0, flipH: false, flipV: false });
+    if (this._slideOwnsPane()) return;
     this.displayOverridden = false;
     if (this.displayRule && this._applyDisplayRule({ force: true })) return;
     this.viewerImageState.rotation = 0;
@@ -1833,8 +1859,21 @@ class ViewportController {
   }
 
   toggleViewerImageInvert() {
+    const slide = this._openSlideViewport();
+    if (slide) {
+      slide.setInvert(!slide.invert);
+      if (this.isActivePane) $("#viewer-invert-toggle").prop("checked", slide.invert);
+      return;
+    }
+    if (this._slideOwnsPane()) return;
     this.viewerImageState.invert = !this.viewerImageState.invert;
     this.applyViewerImageState();
+  }
+
+  // Whether the pane's image is drawn inverted: the slide's own state on a slide, else viewerImageState's.
+  isViewInverted() {
+    const slide = this._openSlideViewport();
+    return slide ? slide.invert : !!(this.viewerImageState && this.viewerImageState.invert);
   }
 
   // The CSS scale factor at which the current image already fills the viewport (object-fit:
@@ -1985,7 +2024,7 @@ class ViewportController {
       $("#viewer-level-value").text("N/A");
     }
 
-    $("#viewer-invert-toggle").prop("checked", this.viewerImageState.invert);
+    $("#viewer-invert-toggle").prop("checked", this.isViewInverted());
   }
 
   // True once zoom, pan, or window/level has drifted from the plain default view - with a display rule, from
@@ -2020,6 +2059,15 @@ class ViewportController {
       this.mprController.resetVolumeView();
       return;
     }
+    // A slide: fitted, auto level, no rotation, flips or invert, and its first tile's window again.
+    const slide = this._openSlideViewport();
+    if (slide) {
+      slide.resetView();
+      if (this.seriesWindowLevelOverride || this.autoWindowLevelActive) this.selectWindowLevelPreset(VC_WINDOW_LEVEL_DEFAULT_INDEX);
+      if (this.isActivePane) $("#viewer-invert-toggle").prop("checked", false);
+      return;
+    }
+    if (this._slideOwnsPane()) return;
     this.viewerImageState.zoom = 1;
     this.viewerImageState.panX = 0;
     this.viewerImageState.panY = 0;
@@ -3295,7 +3343,7 @@ class ViewportController {
     this.windowLevelPresetActiveIndex = this.findMatchingPresetIndex(newWindowCenter, newWindowWidth);
     this.updateWindowLevelPresetToolbar();
 
-    const activeSeriesId = this.getActiveSeriesIdForOverride();
+    const activeSeriesId = this._slideOwnsPane() ? null : this.getActiveSeriesIdForOverride(); // a slide has no cached renders
     if (activeSeriesId) {
       this.studyStore.refreshCacheStateForWindowLevelChange(activeSeriesId, newWindowCenter, newWindowWidth);
       this.studyStore.prefetchSeriesForWindowLevelChange(this.studyEntry, activeSeriesId, newWindowCenter, newWindowWidth);
@@ -3342,6 +3390,13 @@ class ViewportController {
       }
       this.windowLevelPresetActiveIndex = index;
       this.updateWindowLevelPresetToolbar();
+      // A slide: Default and Auto both go back to the window of its first tile (its stored window, else its pixel range).
+      const slide = this._openSlideViewport();
+      if (slide) {
+        slide.setWindow(null, null);
+        this._syncSlideWindow();
+        return;
+      }
       if (activeSeriesId) {
         this.studyStore.refreshCacheStateForWindowLevelChange(activeSeriesId, null, null);
         this.studyStore.prefetchSeriesForWindowLevelChange(this.studyEntry, activeSeriesId, null, null);
@@ -3531,11 +3586,17 @@ class ViewportController {
   // is not an error for any of the callers that log a failed render.
   async renderCurrentSeriesImage(overrideWindowCenter, overrideWindowWidth) {
     if (this.destroyed) return;
-    // A slide draws itself (a resize, or any other repaint of this pane): what the new view needs is requested too.
-    if (this.slideViewport && this.slideViewport.active) {
-      this.slideViewport.relayout();
+    // A slide draws itself (a resize, or any other repaint of this pane): what the new view needs is requested too. A
+    // window given here (a W/L preset, a number key, linked W/L, updateWindowLevel) is the slide's window from now on.
+    const slide = this._openSlideViewport();
+    if (slide) {
+      if (overrideWindowCenter != null && overrideWindowWidth != null) slide.setWindow(overrideWindowCenter, overrideWindowWidth);
+      slide.relayout();
       return;
     }
+    // A slide series whose viewport is not open (its layout still loading, a layout that failed, a source without
+    // "wsi"): never the 1x1 path, which would draw one base-level tile as the image.
+    if (this._slideOwnsPane()) return;
     // Tile mode draws its own cells; the ordinary 1x1 render below is untouched by it.
     if (this.tileMode && this.tileMode.active) {
       this._renderTileMode(overrideWindowCenter, overrideWindowWidth);
@@ -5304,7 +5365,15 @@ class ViewportController {
     }
     const seenKeys = new Set();
     const resolvedImages = [];
+    // A reference to any instance of a slide (a level, its OVERVIEW or LABEL) is the slide: shown in the slide viewport,
+    // never one base-level tile as a 1x1 image (and never the LABEL).
+    const slides = [];
     referencedRefs.forEach((ref) => {
+      const slideSeries = findSlideSeriesForSop(this.studyEntry, ref.sopInstanceUID);
+      if (slideSeries) {
+        if (!slides.includes(slideSeries)) slides.push(slideSeries);
+        return;
+      }
       const image = this.resolveImageInstanceForSop(ref.sopInstanceUID);
       if (!image) return;
       const key = `${image.sopInstanceUID}:f${ref.frameIndex}`;
@@ -5323,6 +5392,31 @@ class ViewportController {
     this.stopMultiframePlayback();
     this._hidePdfDocument();
     this.$root.find(".viewer-sr").hide().empty();
+    // Another KOS document of the series after one that showed a slide: that slide is closed first.
+    if (this.slideViewport && this.slideViewport.active) {
+      if (this.slideHud) {
+        this.slideHud.destroy();
+        this.slideHud = null;
+      }
+      this.slideViewport.close();
+    }
+
+    // Only slides: the (first) slide opens in this pane's slide viewport, the KOS series still selected.
+    if (resolvedImages.length === 0 && slides.length > 0) {
+      this.selectedSeries = { ...slides[0], kosSlideOf: kosSeriesInfo.seriesInstanceUID };
+      this.selectedSeriesImageIndex = 0;
+      this.selectedFrameIndex = 0;
+      if (slides.length > 1) setStatusText(`This key object selection references ${slides.length} slides: the first is shown, the others open from their own series.`);
+      try {
+        await this._openSlide();
+      } catch (error) {
+        if (this._loadAbandoned(error) || (error && error.code === "CANCELLED")) return;
+        console.warn("[viewer] slide open failed", error);
+        this.showLoadFailure(`This slide could not be shown: ${(error && error.message) || error}`);
+      }
+      return;
+    }
+    if (slides.length > 0) setStatusText("This key object selection also references a slide: it opens from its own series.");
 
     if (resolvedImages.length === 0) {
       this.$root.find(".viewer-image").hide();
@@ -5510,6 +5604,7 @@ class ViewportController {
   // input getting swallowed and stuck at the boundary once a series has multiple multiframe
   // instances.
   navigateSelectedImageFrames(delta) {
+    if (this._slideOwnsPane()) return false; // a slide's frames are its tiles: nothing to step through
     const frameCount = this.getSelectedImageFrameCount();
     if (frameCount <= 1) return false;
     const newIndex = this.selectedFrameIndex + delta;
@@ -5575,7 +5670,7 @@ class ViewportController {
   // - it's the next KOS/PR document, not the next referenced image within the current one; for
   // everything else (PDF/SR/other) it's the same navigateContainerInstances used by scroll.
   navigateInstance(delta) {
-    if (!this.selectedSeries) return;
+    if (!this.selectedSeries || this._slideOwnsPane()) return;
     const isReferencePseudoSeries = this.selectedSeries.isKosReference || this.selectedSeries.isPresentationStateReference;
     if (this.isImageSelectionActive() && !isReferencePseudoSeries) {
       if (this.navigateSeriesImages(delta)) this._notifyLinkInteraction("scroll");
@@ -5607,7 +5702,7 @@ class ViewportController {
   // First or last image of the series (the frames of a single multi-frame image), from the HUD image menu and
   // Home/End. Links like a scroll. -> whether it moved.
   goToImageEdge(edge) {
-    if (!this.isImageSelectionActive() || (this.mprController && this.mprController.active)) return false;
+    if (!this.isImageSelectionActive() || this._slideOwnsPane() || (this.mprController && this.mprController.active)) return false;
     const images = getSeriesImageInstances(this.selectedSeries);
     const last = edge === "last";
     const imageIndex = last ? images.length - 1 : 0;
@@ -5627,7 +5722,7 @@ class ViewportController {
   }
 
   stepImageSelection(direction) {
-    if (!this.selectedSeries) return false;
+    if (!this.selectedSeries || this._slideOwnsPane()) return false;
     // Tile mode: the wheel and a scroll drag move a row (cols images or frames) per step.
     if (this.tileMode && this.tileMode.active) {
       if (!this.tileMode.stepRows(direction)) return false;
@@ -5784,6 +5879,12 @@ class ViewportController {
     const opened = await this.slideViewport.open(series);
     if (!opened || this.selectedSeries !== series || this.destroyed) return;
     this.$root.find(".viewer-placeholder").hide();
+    // The W/L presets are the slide's (Default, Auto and its base level's own windows), not the previous series'; its
+    // readout and the W/L menu follow the slide's window.
+    const base = getSeriesImageInstances(series)[0];
+    if (base) this._refreshWindowLevelPresets(base);
+    if (this._slideWindowUnsubscribe) this._slideWindowUnsubscribe();
+    this._slideWindowUnsubscribe = this.slideViewport.onChange(() => this._syncSlideWindow());
     if (this.slideHud) this.slideHud.destroy();
     this.slideHud = new DVSlideHud.SlideHud({
       root: this.$root[0], slideViewport: this.slideViewport, source: this.source,
@@ -5794,6 +5895,19 @@ class ViewportController {
     // also in a pane that is not active: its first drag pans.
     this._applyToolFallback();
     this.paintToolbar();
+  }
+
+  // The slide's window (monochrome) is the pane's current window: its W/L readout, the W/L menu and the toolbar's sliders.
+  _syncSlideWindow() {
+    const slide = this._openSlideViewport();
+    const w = slide ? slide.window : null;
+    const center = w ? w.center : null;
+    const width = w ? w.width : null;
+    if (center === this.currentWindowCenter && width === this.currentWindowWidth) return;
+    this.currentWindowCenter = center;
+    this.currentWindowWidth = width;
+    this._updateHudReadouts(this.getNativeZoomInfo());
+    if (this.isActivePane) this.updateViewerToolControls();
   }
 
   // ---- Tile mode (src/viewer/tile-mode.js, docs/viewer.md "Tile mode") ----

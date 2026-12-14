@@ -45,9 +45,29 @@ test("every SHORTCUT_CONTROL value is a toolbar control, a measuring tool of DVM
   const M = require("../src/viewer/measurements.js");
   const measuring = new Set(Object.values(M.TOOL_KEYS).map((tool) => `measure:${tool}`));
   for (const [key, id] of Object.entries(K.SHORTCUT_CONTROL)) {
-    assert.ok(K.TOOLBAR_CONTROLS.includes(id) || measuring.has(id) || id === "key-image", `${key} -> ${id}`);
+    assert.ok(K.TOOLBAR_CONTROLS.includes(id) || measuring.has(id) || id === "key-image" || id === "image-nav", `${key} -> ${id}`);
   }
   for (const [key, tool] of Object.entries(M.TOOL_KEYS)) assert.equal(K.SHORTCUT_CONTROL[key], `measure:${tool}`, key);
+});
+test("frame and instance navigation (arrows, Page Up/Down, Home/End and the four steppers) is not a slide's; series navigation is", () => {
+  for (const key of ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End"]) {
+    assert.equal(K.shortcutAllowed("slide", key), false, key);
+    for (const kind of ["stack", "tiles", "mpr", "3d", "document"]) assert.equal(K.shortcutAllowed(kind, key), true, `${kind} ${key}`);
+  }
+  // Shift+Up/Down changes series: allowed on a slide (the grid names the key "shift+ArrowUp").
+  assert.equal(K.shortcutAllowed("slide", "shift+ArrowUp"), true);
+  assert.equal(K.shortcutAllowed("slide", "shift+ArrowDown"), true);
+  assert.equal(K.controlAllowed("slide", "image-nav"), false);
+  assert.equal(K.controlAllowed("stack", "image-nav"), true);
+  // The steppers are hidden on a slide and come back on a stack; the series steppers stay.
+  const ids = ["btn-nav-series-prev", "btn-nav-instance-prev", "btn-nav-frame-prev", "btn-nav-frame-next", "btn-nav-instance-next", "btn-nav-series-next"];
+  const els = new Map([...K.TOOLBAR_CONTROLS, ...ids].map((id) => [id, { id, style: { display: "" }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; }, hasAttribute(k) { return k in this.attrs; }, getAttribute(k) { return k === "id" ? id : (k in this.attrs ? this.attrs[k] : null); } }]));
+  const doc = { getElementById: (id) => els.get(id) || null, querySelectorAll: () => [] };
+  K.applyToolbarKind(doc, "slide");
+  assert.deepEqual(ids.filter((id) => els.get(id).style.display === "none"), ["btn-nav-instance-prev", "btn-nav-frame-prev", "btn-nav-frame-next", "btn-nav-instance-next"]);
+  assert.ok(K.isKindControl(els.get("btn-nav-frame-next")));
+  K.applyToolbarKind(doc, "stack");
+  assert.deepEqual(ids.filter((id) => els.get(id).style.display === "none"), []);
 });
 test("window, auto window, presets and link-group keys follow their controls", () => {
   assert.equal(K.shortcutAllowed("slide", "l"), false);

@@ -26,7 +26,8 @@
  *                                    nothing could be drawn (no shared GPU context, the layer is gone, or the coarsest
  *                                    level has more than PLACEHOLDER_PRELOAD_MAX_TILES tiles)
  *   zoomTo("fit" | "1:1" | number), rotate(deg), flip("h" | "v"), resetView()
- *   setWindow(center, width)         monochrome only: one window for the whole slide, every level
+ *   setWindow(center, width)         monochrome only: one window for the whole slide, every level; (null, null) drops it
+ *   setInvert(on), invert            the slide drawn inverted (in the tile layer's shader)
  *   getSlideView() / applySlideView(view)
  *       view = { centerX, centerY, scale, level: "auto" | index, focalPlane, opticalPath, rotation (degrees, clockwise),
  *                flipH, flipV }
@@ -45,12 +46,14 @@
  * the view centre first. At most MAX_IN_FLIGHT_TILES are in flight; one no longer needed is cancelled
  * (source.cancel([requestId])). A tile's key is `${sop}:${frame}`. Arrivals go through layer.uploadAsync (it gunzips)
  * into the TileCache; each upload has its own GPU key, so a stale upload (its tile no longer wanted, or the slide closed)
- * is released by that key without touching a newer one. A decode or upload failure shows the pane's load-failure
- * message: never a silent blank tile.
+ * is released by that key without touching a newer one. A tile whose decode or upload fails is outlined in its own
+ * area (ERROR_COLOUR, over the coarser level underneath: never a silent blank), the status bar names the first one, and
+ * it is requested again on the next view change. Only a layout that can't be read fails the whole slide.
  *
  * Drawing, in one camera: a white quad over the matrix; the placeholder levels coarsest first (cached tiles only);
  * white quads over the chosen level's missing cells; the chosen level's cached tiles. The tiles drawn are pinned in the
- * TileCache (per viewport: a document's cache pins the union of its viewports'). Monochrome: the window of the first
+ * TileCache (per viewport: a document's cache pins the union of its viewports'). The level is chosen per device pixel
+ * (camera.scale * devicePixelRatio), so a HiDPI screen gets the level its pixels can show. Monochrome: the window of the first
  * tile that arrives, whatever its level, holds for every tile until setWindow.
  *
  * Input: wheel (and pinch, ctrl+wheel) zooms about the pointer by Math.exp(-deltaY * 0.0015); a primary drag pans in
@@ -71,6 +74,9 @@
   const MAX_SCALE = 32;
   const WHITE = [255, 255, 255];
   const BACKGROUND = [0, 0, 0];
+  // A tile that could not be shown is outlined in this colour (tile mode's failed-cell colour), ERROR_EDGE_CSS_PX wide.
+  const ERROR_COLOUR = [128, 0, 0];
+  const ERROR_EDGE_CSS_PX = 3;
 
   const model = () => globalThis.DVSlideModel;
   const isCancelled = (error) => !!(error && (error.code === "CANCELLED" || error.name === "AbortError"));
@@ -141,13 +147,16 @@
       this._focalPlane = 0;
       this._opticalPath = 0;
       this._window = null;
+      this._invert = false;
       this._firstWindow = null;
       this._firstKey = null;
       this._lastDrawWindow = null;
       this._inflight = new Map(); // tile key -> { requestId, item }
       this._queue = [];
       this._layoutRequestId = null;
-      this._error = null;
+      this._errors = new Map(); // tile key -> message: tiles that could not be shown (marked, tried again on a view change)
+      this._errorReported = false; // the status bar names the first failed tile of this slide only
+      this._failedRects = [];
       this._drag = null;
       this._raf = 0;
       this._study = null;
@@ -163,13 +172,16 @@
       const w = this.monochrome ? this._window || this._firstWindow : null;
       return w ? { ...w } : null;
     }
+    /** Whether the slide is drawn inverted (the tile layer's shader inverts; on a colour slide too). */
+    get invert() { return this._invert; }
     get focalPlane() { return this._focalPlane; }
     get opticalPath() { return this._opticalPath; }
     get monochrome() { return !!(this._slide && this._slide.base && this._slide.base.monochrome); }
     /** The camera scale of 1:1 (one base-level pixel per device pixel), what zoomTo("1:1") sets. */
     get nativeScale() { return 1 / this._dpr(); }
+    /** The level drawn: the coarsest whose pixels are no larger than a DEVICE pixel (camera.scale is per CSS px), or the pin. */
     get levelIndex() {
-      return this._slide ? model().chooseLevel(this._slide, this._camera.scale, this._pinned) : null;
+      return this._slide ? model().chooseLevel(this._slide, this._camera.scale * this._dpr(), this._pinned) : null;
     }
 
     async open(seriesInfo, { slideView = null } = {}) {
@@ -354,16 +366,29 @@
       const size = this._cssSize();
       this._pinned = null;
       this._window = null;
+      this._invert = false;
       this._camera = model().fitCamera(this._slide, size.width, size.height);
       this._viewChanged();
     }
 
+    /** setWindow(null, null) drops the user's window: the first tile's holds again (Default, Auto). */
     setWindow(center, width) {
       if (!this._active || !this.monochrome) return;
+      if (center == null && width == null) {
+        this._window = null;
+        this.render();
+        return;
+      }
       const c = Number(center);
       const w = Number(width);
       if (!Number.isFinite(c) || !(w > 0)) return;
       this._window = { center: c, width: w };
+      this.render();
+    }
+
+    setInvert(on) {
+      if (!this._active) return;
+      this._invert = !!on;
       this.render();
     }
 
@@ -434,13 +459,13 @@
         const list = level.sparse.byPlanePath[`${this._focalPlane}|${this._opticalPath}`];
         return list ? list.length : 0;
       }
-      const across = level.tiles && level.tiles.tilesAcross ? level.tiles.tilesAcross : Math.ceil(level.columns / level.tileWidth);
-      const down = level.tiles && level.tiles.tilesDown ? level.tiles.tilesDown : Math.ceil(level.rows / level.tileHeight);
-      return across * down;
+      return model().tilesAcross(level) * model().tilesDown(level);
     }
 
+    // A failed tile still needed is queued again here: it is tried again whenever the view changes (and so when it comes
+    // back into view), never in a loop of its own.
     _updateRequests() {
-      if (!this._active || this._error) return;
+      if (!this._active) return;
       const M = model();
       const slide = this._slide;
       const size = this._cssSize();
@@ -481,7 +506,7 @@
     }
 
     _pump() {
-      while (this._active && !this._error && this._inflight.size < MAX_IN_FLIGHT_TILES && this._queue.length) {
+      while (this._active && this._inflight.size < MAX_IN_FLIGHT_TILES && this._queue.length) {
         const item = this._queue.shift();
         if (this._inflight.has(item.key) || this.cache.has(this._cacheKey(item.key))) continue;
         this._request(item);
@@ -512,7 +537,7 @@
             layer.release(gpuKey);
             if (!current() || (error && error.rendererDisposed)) return settle();
             settle();
-            return this._fail(error);
+            return this._tileFailed(item, error);
           } finally {
             this._uploading--;
           }
@@ -534,6 +559,7 @@
             this._ownKeys.add(cacheKey);
             this.cache.set(cacheKey, { gpuKey, layer, owner: this, bytes, level: item.level, window: tileWindow }, bytes);
           }
+          this._errors.delete(item.key);
           settle();
           this.render();
         },
@@ -541,25 +567,24 @@
           const wanted = current();
           settle();
           if (!wanted || isCancelled(error)) return;
-          this._fail(error);
+          this._tileFailed(item, error);
         }
       );
     }
 
-    // A tile that can't be shown fails the slide: the pane says so (never a blank tile).
-    _fail(error) {
-      if (this._error || !this._active) return;
-      this._error = error || new Error("tile failed");
-      const ids = [...this._inflight.values()].map((r) => r.requestId).filter(Boolean);
-      this._inflight.clear();
-      this._queue = [];
-      if (ids.length) this.source.cancel(ids);
-      console.warn("[slide-viewport] a tile could not be shown", error);
-      this.canvas.classList.add("hidden");
-      const message = `This slide could not be shown: ${(error && error.message) || error}`;
-      if (this.controller && typeof this.controller.showLoadFailure === "function") this.controller.showLoadFailure(message);
-      if (typeof globalThis.setStatusText === "function") globalThis.setStatusText(message);
-      this._checkIdle();
+    // A tile that can't be shown is outlined in its own area (never a silent blank, and the rest of the slide stays) and
+    // tried again on the next view change; the status bar names the first one. Only a layout that can't be read fails the
+    // whole slide (the controller's _openSlide).
+    _tileFailed(item, error) {
+      if (!this._active) return;
+      const message = (error && error.message) || String(error || "failed");
+      if (!this._errors.has(item.key)) console.warn("[slide-viewport] a tile could not be shown", item.key, error);
+      this._errors.set(item.key, message);
+      if (!this._errorReported) {
+        this._errorReported = true;
+        if (typeof globalThis.setStatusText === "function") globalThis.setStatusText(`A slide tile could not be shown (it is outlined and tried again when the view changes): ${message}`);
+      }
+      this.render();
     }
 
     _checkIdle() {
@@ -581,7 +606,7 @@
     }
 
     _draw() {
-      if (!this._active || this._error || !this._layer) return;
+      if (!this._active || !this._layer) return;
       const M = model();
       const T = globalThis.DVTileLayer;
       const slide = this._slide;
@@ -600,12 +625,17 @@
       const chosen = this.levelIndex;
       const quads = [{ fill: WHITE, matrix: T.quadMatrix({ x: 0, y: 0, w: slide.base.columns, h: slide.base.rows }, view), uv: [1, 1] }];
       const drawn = [];
-      const addLevel = (levelIndex) => {
+      const failed = [];
+      const addLevel = (levelIndex, markFailed = false) => {
         const level = slide.levels[levelIndex];
         for (const t of M.visibleTiles(slide, levelIndex, rect, this._focalPlane, this._opticalPath)) {
-          const key = this._cacheKey(this._tileKey(level.sop, t.frame));
+          const tileKey = this._tileKey(level.sop, t.frame);
+          const key = this._cacheKey(tileKey);
           const entry = this.cache.get(key);
-          if (!entry) continue;
+          if (!entry) {
+            if (markFailed && this._errors.has(tileKey)) failed.push(t.baseRect);
+            continue;
+          }
           quads.push({ key: entry.gpuKey, matrix: T.quadMatrix(t.baseRect, view), uv: t.uv });
           drawn.push(key);
         }
@@ -614,14 +644,22 @@
       for (const cell of M.missingCells(slide, chosen, rect, this._focalPlane, this._opticalPath)) {
         quads.push({ fill: WHITE, matrix: T.quadMatrix(cell.baseRect, view), uv: [1, 1] });
       }
-      addLevel(chosen);
+      addLevel(chosen, true);
+      // A failed tile: an outline over its area, whatever coarser level shows through underneath.
+      for (const r of failed) {
+        const e = Math.min(ERROR_EDGE_CSS_PX / c.scale, r.w / 2, r.h / 2);
+        for (const edge of [{ x: r.x, y: r.y, w: r.w, h: e }, { x: r.x, y: r.y + r.h - e, w: r.w, h: e }, { x: r.x, y: r.y, w: e, h: r.h }, { x: r.x + r.w - e, y: r.y, w: e, h: r.h }]) {
+          quads.push({ fill: ERROR_COLOUR, matrix: T.quadMatrix(edge, view), uv: [1, 1] });
+        }
+      }
+      this._failedRects = failed.map((r) => ({ ...r }));
       pinFor(this.cache, this, drawn);
       const drawWindow = this.monochrome ? this._window || this._firstWindow : null;
       this._layer.draw({
         quads,
         windowCenter: drawWindow ? drawWindow.center : null,
         windowWidth: drawWindow ? drawWindow.width : null,
-        invert: false,
+        invert: this._invert,
         background: BACKGROUND,
       });
       this._lastDrawWindow = drawWindow ? { ...drawWindow } : null;
@@ -644,7 +682,7 @@
     // level's tiles that are in the cache. Only cache.get: a tile that is not here yet is not requested for the inset (the
     // viewport already preloads that level), the inset is drawn again as the viewport draws.
     drawOverview(canvas, { complete = false } = {}) {
-      if (!this._active || this._error || !this._layer || !canvas) return -1;
+      if (!this._active || !this._layer || !canvas) return -1;
       const M = model();
       const T = globalThis.DVTileLayer;
       const slide = this._slide;
@@ -671,7 +709,7 @@
       if (complete && tiles < this._tileCount(level)) return -1;
       const drawWindow = this.monochrome ? this._window || this._firstWindow : null;
       const ok = this._layer.draw({
-        quads, target: canvas, windowCenter: drawWindow ? drawWindow.center : null, windowWidth: drawWindow ? drawWindow.width : null, invert: false, background: BACKGROUND,
+        quads, target: canvas, windowCenter: drawWindow ? drawWindow.center : null, windowWidth: drawWindow ? drawWindow.width : null, invert: this._invert, background: BACKGROUND,
       });
       return ok ? tiles : -1;
     }
@@ -722,7 +760,12 @@
         this._zoomAbout(Math.exp(-dy * DRAG_ZOOM_RATE), drag.start);
       } else if (drag.mode === "window") {
         const units = Math.max(0.5, drag.window.width / 400);
-        this.setWindow(drag.window.center - (event.clientY - drag.startY) * units, Math.max(1, drag.window.width + (event.clientX - drag.startX) * units));
+        const center = drag.window.center - (event.clientY - drag.startY) * units;
+        const width = Math.max(1, drag.window.width + (event.clientX - drag.startX) * units);
+        // Through the pane, as a 1x1 drag: its W/L override, preset mark and readout follow (it calls setWindow).
+        const c = this.controller;
+        if (c && typeof c.updateWindowLevel === "function") c.updateWindowLevel(center, width);
+        else this.setWindow(center, width);
       }
     }
 
@@ -781,6 +824,11 @@
       return this._cancelled;
     }
 
+    /** The base-pixel rects of the failed tiles outlined by the last draw. */
+    get _failedRectsForTest() {
+      return this._failedRects.map((r) => ({ ...r }));
+    }
+
     /** The decoded default window of a cached tile of `level` (not the first tile that arrived), or null. */
     _tileWindowForTest(level) {
       for (const key of this._ownKeys) {
@@ -793,6 +841,7 @@
   }
 
   SlideViewport.MAX_IN_FLIGHT_TILES = MAX_IN_FLIGHT_TILES;
+  SlideViewport.ERROR_COLOUR = ERROR_COLOUR;
 
-  return Object.freeze({ MAX_IN_FLIGHT_TILES, SlideViewport, sharedCache, pinFor });
+  return Object.freeze({ MAX_IN_FLIGHT_TILES, ERROR_COLOUR, SlideViewport, sharedCache, pinFor });
 });

@@ -15,7 +15,10 @@
  *   NEVER_USABLE               { mpr, "3d" } controls that are shown but greyed out in every MPR / 3D state because they
  *                              can never apply there. The audit found none (every greyed control it saw is state:
  *                              "Previous instance" on the first image, Crosshair without a link), so both are empty.
- *   SHORTCUT_CONTROL           { key: id } the control a shortcut stands for
+ *   SHORTCUT_CONTROL           { key: id } the control a shortcut stands for (lower case; the arrows, Page Up/Down and
+ *                              Home/End stand for "image-nav", frame and instance navigation; Shift+Up/Down, series
+ *                              navigation, is "shift+arrowup"/"shift+arrowdown" and has no entry)
+ *   IMAGE_NAV, IMAGE_NAV_BUTTONS  "image-nav" (in every kind's set but the slide's) and the four steppers that follow it
  *   viewportKindOf(controller) the kind of a ViewportController
  *   controlAllowed(kind, id, {monochrome})  whether a control applies: in the kind's set, not NEVER_USABLE, and not
  *                              the W/L group of a colour slide (monochrome false)
@@ -83,17 +86,21 @@
   const measure = (tools) => tools.map((tool) => `measure:${tool}`);
 
   const GLOBAL = ["btn-nav-group", "btn-info-select", "btn-show-metadata", "btn-layout-select", "btn-protocol-select"];
+  // Frame and instance navigation: the four inner steppers of #btn-nav-group and the arrow, Page Up/Down and Home/End
+  // keys. Every kind but a slide (its frames are tiles: nothing to step through); the series steppers stay global.
+  const IMAGE_NAV = "image-nav";
+  const IMAGE_NAV_BUTTONS = Object.freeze(["btn-nav-instance-prev", "btn-nav-frame-prev", "btn-nav-frame-next", "btn-nav-instance-next"]);
 
   const TOOLS_BY_KIND = Object.freeze({
     stack: new Set([
       ...GLOBAL, "btn-tool-scroll", "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group",
       "btn-transform-select", "btn-tool-crosshair-group", "btn-link-select", "btn-tool-histogram", "btn-save-image",
       "btn-save-image-dicom", "multiframe-controls", "btn-mpr-select", "btn-overlay-select", "btn-save-movie",
-      "btn-zoom-fit", "btn-zoom-native-100", "key-image", ...measure(MEASURE_TOOLS),
+      "btn-zoom-fit", "btn-zoom-native-100", "key-image", IMAGE_NAV, ...measure(MEASURE_TOOLS),
     ]),
     tiles: new Set([
       ...GLOBAL, "btn-tool-scroll", "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group",
-      "btn-transform-select", "btn-link-select", "btn-zoom-fit", "btn-zoom-native-100", "key-image", ...measure(MEASURE_TOOLS),
+      "btn-transform-select", "btn-link-select", "btn-zoom-fit", "btn-zoom-native-100", "key-image", IMAGE_NAV, ...measure(MEASURE_TOOLS),
     ]),
     slide: new Set([
       ...GLOBAL, "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group", "btn-transform-select",
@@ -102,13 +109,13 @@
     mpr: new Set([
       ...GLOBAL, "btn-tool-mpr-rotate", "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group",
       "btn-mpr-select", "btn-tool-crosshair-group", "btn-link-select", "btn-overlay-select", "btn-save-image", "btn-save-image-dicom",
-      "btn-zoom-fit", "btn-zoom-native-100", ...measure(MEASURE_TOOLS),
+      "btn-zoom-fit", "btn-zoom-native-100", IMAGE_NAV, ...measure(MEASURE_TOOLS),
     ]),
     "3d": new Set([
       ...GLOBAL, "btn-tool-mpr-rotate", "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-mpr-select",
-      "btn-link-select", "btn-save-image", "btn-save-image-dicom",
+      "btn-link-select", "btn-save-image", "btn-save-image-dicom", IMAGE_NAV,
     ]),
-    document: new Set([...GLOBAL, "btn-tool-scroll", "btn-link-select"]),
+    document: new Set([...GLOBAL, "btn-tool-scroll", "btn-link-select", IMAGE_NAV]),
   });
 
   const NEVER_USABLE = Object.freeze({ mpr: new Set(), "3d": new Set() });
@@ -135,6 +142,8 @@
     "[": "btn-overlay-select",
     "]": "btn-overlay-select",
     v: "btn-mpr-select",
+    // Frame / instance navigation (Shift+Up/Down, series navigation, reaches shortcutAllowed as "shift+arrowup": no entry).
+    ...Object.fromEntries(["arrowup", "arrowdown", "arrowleft", "arrowright", "pageup", "pagedown", "home", "end"].map((key) => [key, IMAGE_NAV])),
   });
 
   function viewportKindOf(controller) {
@@ -190,6 +199,7 @@
       }
     };
     TOOLBAR_CONTROLS.forEach((id) => apply(doc.getElementById(id), controlAllowed(kind, id, options)));
+    IMAGE_NAV_BUTTONS.forEach((id) => apply(doc.getElementById(id), controlAllowed(kind, IMAGE_NAV, options)));
     Array.from(doc.querySelectorAll("[data-measure-tool]") || []).forEach((el) => {
       const tool = el.getAttribute("data-measure-tool");
       apply(el, controlAllowed(kind, `measure:${tool}`, options));
@@ -204,7 +214,7 @@
   }
 
   // Whether a style change on `el` can change what applyToolbarKind decides: only a control's own inline display is read.
-  const CONTROL_IDS = new Set(TOOLBAR_CONTROLS);
+  const CONTROL_IDS = new Set([...TOOLBAR_CONTROLS, ...IMAGE_NAV_BUTTONS]);
   function isKindControl(el) {
     if (!el || !el.getAttribute) return false;
     return CONTROL_IDS.has(el.getAttribute("id")) || el.getAttribute("data-measure-tool") !== null;
@@ -236,7 +246,7 @@
   }
 
   return Object.freeze({
-    KINDS, TOOLBAR_CONTROLS, TOOLS_BY_KIND, DATA_DEPENDENT, NEVER_USABLE, SHORTCUT_CONTROL,
+    KINDS, TOOLBAR_CONTROLS, IMAGE_NAV, IMAGE_NAV_BUTTONS, TOOLS_BY_KIND, DATA_DEPENDENT, NEVER_USABLE, SHORTCUT_CONTROL,
     viewportKindOf, kindOptionsOf, isKindControl, controlAllowed, shortcutAllowed, applyToolbarKind, clearToolbarKind, toolFallback,
   });
 });

@@ -397,12 +397,15 @@ stack, tile mode, a slide, MPR, 3D and a document.
 - Window/Level is hidden on a colour slide, with its keys (W, A, 0-9).
 - A slide is never in a link group: L does nothing there, and linked panes never move it.
 - Fit and 1:1 in the zoom panel zoom a slide through its own viewport (1:1 is one base-level pixel per device pixel).
+- On a slide every control the toolbar shows acts on the slide: Transform, Reset view, Fit and 1:1, the W/L presets and
+  their keys, Default and Auto, and Invert.
 
 "✓" is shown, "–" is hidden. A "(...)" says when the page shows the tool only if the open data allows it.
 
 | Tool | Stack | Tiles | Slide | MPR | 3D | Document |
 |---|---|---|---|---|---|---|
-| Series, instance and frame navigation | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Series navigation (Shift+↑/↓, the series steppers) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Instance and frame navigation (←/→, ↑/↓, Page Up/Down, Home/End, the instance and frame steppers) | ✓ | ✓ | – | ✓ | ✓ | ✓ |
 | Scroll (S) | ✓ | ✓ | – | – | – | ✓ |
 | Rotate (the MPR plane) | – | – | – | ✓ | ✓ | – |
 | Window/Level (W) | ✓ | ✓ | ✓ (monochrome slides) | ✓ | ✓ | – |
@@ -436,13 +439,15 @@ as fast as a small one.
 
 **Levels.**
 - The series' VOLUME instances are the pyramid's levels; THUMBNAIL is the smallest level. LABEL and OVERVIEW images are
-  extras, not levels. The series counts as one image, and its panel thumbnail is the smallest level's (a multi-tile
-  smallest level's thumbnail is its first tile), never the label.
+  extras, not levels. The series counts as one image, and its panel thumbnail is the THUMBNAIL level's, else the smallest
+  level's (a multi-tile smallest level's thumbnail is its first tile). It is never the LABEL, and never the OVERVIEW: a
+  macro image of the whole glass often shows the label too, so it stays behind its button. A series of only a LABEL and
+  an OVERVIEW has no thumbnail.
 - A level's scale is per axis: the base level's TotalPixelMatrixColumns over the level's, and the same for rows, so a
   level that is not an exact power-of-two downsample still lines up. A level whose aspect ratio differs from the base
   by more than 1% is left out, with a console warning.
-- The level is automatic by default: the coarsest level whose pixels are no larger than a screen pixel at the current
-  zoom (the base level when none is), with the coarsest level drawn underneath until the tiles of the chosen one arrive. The level line in the
+- The level is automatic by default: the coarsest level whose pixels are no larger than a device pixel at the current
+  zoom (the base level when none is), so a HiDPI screen gets the finer level its pixels can show, with the coarsest level drawn underneath until the tiles of the chosen one arrive. The level line in the
   overlay ("Level 2/4 (1/16) · Auto") opens a menu to pin a level; "Pinned" holds it while zooming, "Auto" returns to the
   automatic choice.
 - A sparse level (TILED_SPARSE) is drawn at each tile's own position; a hole is white.
@@ -462,9 +467,16 @@ its button is pressed, and closing the pop-over drops the image. A series of onl
 no slide image and opens no viewport.
 
 **Navigation.** The wheel (and a pinch) zooms about the pointer; the Pan tool drags; Fit and 1:1 in the zoom panel zoom
-the slide (1:1 is one base-level pixel per device pixel); the Transform controls rotate and flip. Zoom runs from a
-quarter of the fitted scale to 32 CSS pixels per base pixel. Window/Level works on a monochrome slide: the window comes
-from the first tile that arrives and holds for every level until you change it. On a colour slide Window/Level is
+the slide (1:1 is one base-level pixel per device pixel); the Transform controls rotate and flip; Reset view (the zoom
+panel's, the pane menu's and the HUD's) fits the slide again with no rotation, flips or invert. Zoom runs from a
+quarter of the fitted scale to 32 CSS pixels per base pixel. The magnification number is per CSS pixel. Frame and
+instance navigation (the arrow keys, Page Up/Down, Home/End and the frame and instance steppers) does not apply to a
+slide and is hidden; Shift+↑/↓ and the series steppers change series as usual.
+
+**Window/Level** works on a monochrome slide: the window comes from the first tile that arrives and holds for every
+level until you change it, with the W/L drag, a preset (the toolbar list, the W/L menu, the 1–9 keys) or a window set
+from elsewhere. Default (0) and Auto (A) both go back to the first tile's window. The presets are the slide's own (its
+base level's windows), and the W/L readout shows its window. Invert works on a slide. On a colour slide Window/Level is
 hidden.
 
 **Colour.** ICC profiles are applied, using the selected optical path's profile.
@@ -478,7 +490,10 @@ the last pane leaves it.
 **Key images.** K on a slide marks the base-level instance with no frame; the key image object stays standard. The
 view (centre, zoom, level, focal plane and optical path) is kept only in the viewer's draft, and opening the key image
 restores it. A key image that references any other level, the OVERVIEW or the LABEL opens the slide fitted, and never
-shows the label. The key image's picture in the panel is the slide's thumbnail.
+shows the label. The key image's picture in the panel is the slide's thumbnail. A key object selection series that
+references a slide (any of its instances) opens that slide in the slide viewport, and its series thumbnail is the
+slide's thumbnail: never one base-level tile as an image, never the LABEL. When such a document also references other
+images, those are shown and the slide opens from its own series.
 
 **Large slides.**
 - A file of several GB is never read whole (see [Frame indexes and large files](#frame-indexes-and-large-files)).
@@ -486,8 +501,12 @@ shows the label. The key image's picture in the panel is the slide's thumbnail.
   nothing at open; a TILED_SPARSE level lists each tile's position.
 - At open, every tile of the coarsest level is requested when it has at most 64 tiles; otherwise only those in view.
   At most 8 tile requests are in flight; a tile that leaves the view is cancelled.
+- A tile that can't be decoded or uploaded is outlined in dark red over its own area, with the coarser level showing
+  through, and the status bar names the first one. It is requested again whenever the view changes (and so when it
+  comes back into view). Only a slide whose layout can't be read shows an error in place of the slide.
 - Decoded tiles are textures in a cache of 256 MiB per document, evicted least recently used first; the tiles on screen
-  are never evicted.
+  are never evicted. The cache is per viewport within that document: two panes on the same slide decode and hold its
+  tiles separately, and a slide shown again after another series fetches its tiles again.
 - `viewer/bench` has a smoke check on a synthetic 100,000 × 100,000 slide that asserts fewer than 200 tile requests while
   opening it and zooming to the base level (see [`viewer/bench/README.md`](../viewer/bench/README.md)).
 

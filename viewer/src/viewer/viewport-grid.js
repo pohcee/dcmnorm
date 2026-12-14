@@ -548,7 +548,9 @@ class ViewportGrid {
       // does nothing there, before any tool, measuring, key image or navigation dispatch below.
       if (typeof ViewportKinds !== "undefined") {
         const active = this.activeController;
-        if (!ViewportKinds.shortcutAllowed(ViewportKinds.viewportKindOf(active), event.key, ViewportKinds.kindOptionsOf(active))) return;
+        // Shift+Up/Down (series navigation) is named apart from the plain arrows (frame / instance navigation).
+        const key = event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown") ? `shift+${event.key}` : event.key;
+        if (!ViewportKinds.shortcutAllowed(ViewportKinds.viewportKindOf(active), key, ViewportKinds.kindOptionsOf(active))) return;
       }
       // Adjusting or previewing a registration: Enter/Esc and the arrow keys are its own first.
       if (this.paneLink.registration && this.paneLink.registration.handleKey(event)) {

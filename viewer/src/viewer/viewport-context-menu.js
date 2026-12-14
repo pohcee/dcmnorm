@@ -596,12 +596,17 @@
   // What the HUD value menus need from the pane itself; every read guarded, a fake pane in a test has little.
   const call = (obj, name, ...args) => (obj && typeof obj[name] === "function" ? obj[name](...args) : undefined);
 
+  // A slide keeps its own invert (ViewportController.isViewInverted); a fake pane in a test has only viewerImageState.
+  const inverted = (controller) => (typeof controller.isViewInverted === "function"
+    ? !!controller.isViewInverted()
+    : !!(controller.viewerImageState && controller.viewerImageState.invert));
+
   function readWindowLevel(controller) {
     const presets = Array.isArray(controller.windowLevelPresets) ? controller.windowLevelPresets : [];
     return {
       presets: presets.map((p, index) => ({ index, label: p.label, standard: !!p.standard })),
       activeIndex: controller.windowLevelPresetActiveIndex,
-      invert: !!(controller.viewerImageState && controller.viewerImageState.invert),
+      invert: inverted(controller),
       hasWindow: controller.currentWindowCenter != null && controller.currentWindowWidth != null,
     };
   }
@@ -777,7 +782,7 @@
     } else if (action.run === "invert") {
       // Through the toolbar's Invert checkbox, so it and the pane stay in step.
       const box = root.$ ? root.$("#viewer-invert-toggle") : null;
-      if (box && box.length) box.prop("checked", !(controller.viewerImageState && controller.viewerImageState.invert)).trigger("change");
+      if (box && box.length) box.prop("checked", !inverted(controller)).trigger("change");
       else controller.toggleViewerImageInvert();
     } else if (action.run === "fit") {
       controller.fitToPane();
