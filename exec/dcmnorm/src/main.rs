@@ -768,7 +768,7 @@ struct Cli {
     #[arg(
         long,
         action = ArgAction::SetTrue,
-        help = "Print the tile layout of a whole slide image as JSON, instead of the default DICOM/JSON conversion: the paths are the slide's FILES (its pyramid levels, LABEL and OVERVIEW images) and an optional OUTPUT, the last path when it ends in .json (else stdout). Lists each level (base first) with its tile grid (TILED_FULL: tiles across and down plus the frame order rule) or every frame's position (TILED_SPARSE), the LABEL/OVERVIEW extras, the instances left out and why, and the optical paths. Reads only each file's header",
+        help = "Print the tile layout of a whole slide image as JSON, instead of the default DICOM/JSON conversion: the paths are the slide's FILES (its pyramid levels, LABEL and OVERVIEW images) and an optional OUTPUT, the last path when it ends in .json (else stdout); an existing OUTPUT is replaced only when it is a previous layout. Lists each level (base first) with its tile grid (TILED_FULL: tiles across and down plus the frame order rule) or every frame's position (TILED_SPARSE), the LABEL/OVERVIEW extras, the instances left out and why, and the optical paths. Reads only each file's header",
         help_heading = "Frames",
         display_order = 77
     )]
@@ -5149,6 +5149,33 @@ fn wsi_layout_paths(cli: &Cli) -> (&[PathBuf], Option<&Path>) {
     }
 }
 
+/// `--wsi-layout` takes a trailing `.json` path as OUTPUT, so a shell glob over a folder that
+/// holds a `.json` file (a metadata export, notes) would replace that file. An existing OUTPUT is
+/// overwritten only when it is a previous layout (a JSON object with `levels` and
+/// `opticalPaths`); anything else is refused and left as it is.
+fn refuse_output_over_other_json(output: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let Ok(bytes) = fs::read(output) else {
+        return Ok(()); // a new file (or one that can't be read: the write will say why)
+    };
+    let is_layout = serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .and_then(|value| value.as_object().cloned())
+        .is_some_and(|object| object.contains_key("levels") && object.contains_key("opticalPaths"));
+    if is_layout {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        ErrorKind::AlreadyExists,
+        format!(
+            "--wsi-layout: OUTPUT {} already exists and is not a slide layout, so it was not overwritten. \
+             The last path is taken as OUTPUT when it ends in .json (a shell glob can end on one): \
+             give only the slide's files to print to stdout, or name a new .json file",
+            output.display()
+        ),
+    )
+    .into())
+}
+
 /// `dcmnorm --wsi-layout FILES... [OUTPUT]`: the slide's layout, as the bindings'
 /// `describeWsiLayout` returns it, pretty-printed to OUTPUT or stdout.
 fn run_wsi_layout(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
@@ -5158,6 +5185,7 @@ fn run_wsi_layout(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         for input in inputs {
             refuse_output_over_input(input, output, "--wsi-layout")?;
         }
+        refuse_output_over_other_json(output)?;
     }
     let layout = describe_wsi_layout_files(inputs)?;
     let text = serde_json::to_string_pretty(&wsi_layout_json(&layout))?;
@@ -7870,6 +7898,49 @@ mod tests {
         let error = super::run_wsi_layout(&cli).unwrap_err().to_string();
         let _ = fs::remove_file(&input);
         assert!(error.contains("is the input"), "{error}");
+    }
+
+    #[test]
+    fn wsi_layout_never_overwrites_a_json_file_that_is_not_a_layout() {
+        // `dcmnorm --wsi-layout slide/*` in a folder of extensionless DICOM files and one .json
+        // sidecar: the glob's last path is that sidecar, taken as OUTPUT. It is refused, untouched.
+        let dir = temp_output_path("wsi-layout-glob");
+        fs::create_dir_all(&dir).unwrap();
+        let slide = dir.join("slide");
+        fs::copy(fixture_path("wsi_synth/sparse_native.dcm"), &slide).unwrap();
+        let sidecar = dir.join("zz-metadata.json");
+        let original = "{\"PatientName\": \"keep me\"}\n";
+        fs::write(&sidecar, original).unwrap();
+        let run = |output: &Path| {
+            let cli = Cli {
+                paths: vec![slide.clone(), output.to_path_buf()],
+                wsi_layout: true,
+                ..base_cli()
+            };
+            super::run_wsi_layout(&cli)
+        };
+        let error = run(&sidecar).unwrap_err().to_string();
+        assert!(error.contains("zz-metadata.json"), "{error}");
+        assert!(error.contains("not a slide layout"), "{error}");
+        assert_eq!(fs::read_to_string(&sidecar).unwrap(), original);
+        // Not JSON at all: refused too.
+        let binary = dir.join("notes.json");
+        fs::write(&binary, [0xff_u8, 0x00, 0x01]).unwrap();
+        assert!(run(&binary).is_err());
+        assert_eq!(fs::read(&binary).unwrap(), vec![0xff_u8, 0x00, 0x01]);
+        // A new OUTPUT is written, and a previous layout file (an earlier run) is replaced.
+        let layout = dir.join("layout.json");
+        run(&layout).unwrap();
+        let first = fs::read_to_string(&layout).unwrap();
+        assert!(first.contains("\"levels\""), "{first}");
+        fs::write(
+            &layout,
+            first.replace("\"levels\"", "\"levels\" ").as_bytes(),
+        )
+        .unwrap();
+        run(&layout).unwrap();
+        assert_eq!(fs::read_to_string(&layout).unwrap(), first);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

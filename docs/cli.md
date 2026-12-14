@@ -447,7 +447,12 @@ Pixel Data can hold is an error.
 Slide Microscopy) as JSON, to `OUTPUT` or stdout. `FILES` are the slide's instances: its pyramid
 levels and any LABEL or OVERVIEW image, in any order (the levels must share one series).
 `OUTPUT` is the last path when it ends in
-`.json`; an `OUTPUT` that is one of the inputs is refused. Only each file's header is read, so a
+`.json`; an `OUTPUT` that is one of the inputs is refused. An `OUTPUT` that already exists is
+replaced only when it is a previous layout (a JSON object with `levels` and `opticalPaths`);
+any other file is refused and left as it is. This guards a shell glob over a folder of DICOM
+files without extensions that also holds a `.json` file (`dcmnorm --wsi-layout slide/*` would
+otherwise take that file as `OUTPUT`): name the slide's files only to print to stdout, or give a
+new file. Only each file's header is read, so a
 slide of tens of thousands of tiles per level is described in milliseconds. This is what the
 bindings' `describeWsiLayout` / `describe_wsi_layout` return, and what the browser viewer draws a
 slide from. `--wsi-layout` can't be combined with the other modes (`--index-frames`, `--wsi`,
