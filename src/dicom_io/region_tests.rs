@@ -605,19 +605,19 @@ fn wsi_tiles_are_identical_to_their_frames_in_a_real_slide() {
     // wsi.dcm (CPTAC, TILED_FULL JPEG): 3610x1367 in 240px tiles, 16 per row - the last column
     // is 10px wide, the last row 167px tall.
     let object = read_dicom_file(fixture("wsi.dcm")).unwrap();
-    let frame_pixels = |frame_index| {
+    let render_frame = |frame_index, apply_icc_profile| {
         render_dicom_frame_pixels(
             &object,
             &RenderPipelineOptions {
                 frame_index,
                 show_overlays: false,
-                // Raw: the stitcher below applies the optical path's profile itself.
-                apply_icc_profile: false,
+                apply_icc_profile,
                 ..Default::default()
             },
         )
         .unwrap()
     };
+    let frame_pixels = |frame_index| render_frame(frame_index, false);
     let region = |x, y, w, h, apply_icc_profile| WsiRenderOptions {
         render: RenderPipelineOptions {
             apply_icc_profile,
@@ -636,6 +636,8 @@ fn wsi_tiles_are_identical_to_their_frames_in_a_real_slide() {
         color_managed.frame.bytes, stitched.frame.bytes,
         "wsi.dcm OpticalPathSequence Lab LUT ICC profile should be applied"
     );
+    // Applied once: the colour-managed tile is the colour-managed frame render, byte for byte.
+    assert_eq!(color_managed.frame.bytes, render_frame(33, true).bytes);
     // The partial last column of row 0 (frame 15): only its first 10 columns are in the slide.
     let edge = wsi_raw(&[&object], &region(3600, 0, 50, 240, false));
     assert_eq!((edge.frame.width, edge.frame.height), (10, 240));

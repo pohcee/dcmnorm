@@ -1,4 +1,5 @@
-//! index_frames on a virtual 5 GiB encapsulated file: reads stay bounded and offsets past 4 GiB are exact.
+//! index_frames on a virtual 5 GiB encapsulated file: reads stay bounded in size and count, and offsets past 4 GiB
+//! are exact.
 use super::frame_index::{index_frames, IndexFramesOptions};
 use super::test_support::{encapsulated_part10_ts, BotMode};
 use std::io::{Read, Seek, SeekFrom};
@@ -12,6 +13,8 @@ struct VirtualFile {
     count: u64,
     pos: u64,
     largest_read: usize,
+    reads: u64,
+    bytes_read: u64,
 }
 
 impl VirtualFile {
@@ -42,6 +45,8 @@ impl Read for VirtualFile {
         }
         self.pos += n as u64;
         self.largest_read = self.largest_read.max(n);
+        self.reads += 1;
+        self.bytes_read += n as u64;
         Ok(n)
     }
 }
@@ -78,6 +83,8 @@ fn a_five_gib_file_is_indexed_with_bounded_reads_and_exact_offsets() {
         count,
         pos: 0,
         largest_read: 0,
+        reads: 0,
+        bytes_read: 0,
     };
     assert!(source.len() > 5 * (1 << 30));
     let options = IndexFramesOptions::default();
@@ -96,5 +103,19 @@ fn a_five_gib_file_is_indexed_with_bounded_reads_and_exact_offsets() {
         source.largest_read <= WINDOW,
         "a read larger than the 4 MiB window: {}",
         source.largest_read
+    );
+    // The file is streamed once, in whole windows: never re-read, and never in small reads (one per fragment
+    // header would be thousands of tiny reads on a slide with tens of thousands of tiles).
+    assert!(
+        source.bytes_read <= source.len(),
+        "read {} bytes of a {} byte file",
+        source.bytes_read,
+        source.len()
+    );
+    let windows = source.len().div_ceil(WINDOW as u64);
+    assert!(
+        source.reads <= windows + 16,
+        "{} reads for {windows} windows",
+        source.reads
     );
 }

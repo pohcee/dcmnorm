@@ -1069,8 +1069,9 @@ fn slide_with_two_paths(name: &str, focal_planes: Option<u32>) -> DefaultDicomOb
     object
 }
 
-fn promoted_profile(object: &mut DefaultDicomObject, frame: usize) -> Vec<u8> {
-    let bytes = write_dicom_bytes(object).unwrap();
+/// The ICC profile `single_frame_part10` gives frame `frame` of `object` on its own (empty when none).
+fn promoted_profile(object: &DefaultDicomObject, frame: usize) -> Vec<u8> {
+    let bytes = write_dicom_bytes(&mut object.clone()).unwrap();
     let index = index_of(&bytes);
     let facts = index.pixel.as_ref().unwrap();
     let one = single_frame_part10(
@@ -1122,19 +1123,20 @@ fn single_frame_part10_gives_a_sparse_frame_its_own_optical_paths_profile() {
         VR::SQ,
         DataSetSequence::from(tagged),
     ));
-    assert_eq!(promoted_profile(&mut object, 0), b"profile-A!");
-    assert_eq!(promoted_profile(&mut object, 1), b"profile-B!");
-    assert_eq!(promoted_profile(&mut object, 2), b"profile-A!");
-    assert_eq!(promoted_profile(&mut object, 5), b"profile-B!");
+    assert_eq!(promoted_profile(&object, 0), b"profile-A!");
+    assert_eq!(promoted_profile(&object, 1), b"profile-B!");
+    assert_eq!(promoted_profile(&object, 2), b"profile-A!");
+    assert_eq!(promoted_profile(&object, 5), b"profile-B!");
 }
 
 #[test]
 fn single_frame_part10_gives_a_full_frame_of_the_second_path_that_paths_profile() {
     // full_mono_2planes is 40 frames: relabelled as one focal plane and two paths, frames 0-19
-    // are path A and 20-39 path B.
-    let mut object = slide_with_two_paths("full_mono_2planes.dcm", Some(1));
-    assert_eq!(promoted_profile(&mut object, 3), b"profile-A!");
-    assert_eq!(promoted_profile(&mut object, 19), b"profile-A!");
-    assert_eq!(promoted_profile(&mut object, 20), b"profile-B!");
-    assert_eq!(promoted_profile(&mut object, 39), b"profile-B!");
+    // are path A and 20-39 path B. 19 and 20 are the last of A and the first of B, so an
+    // off-by-one in frame / (planes x tiles) fails here; 3 and 39 are inside each path.
+    let object = slide_with_two_paths("full_mono_2planes.dcm", Some(1));
+    assert_eq!(promoted_profile(&object, 3), b"profile-A!");
+    assert_eq!(promoted_profile(&object, 19), b"profile-A!");
+    assert_eq!(promoted_profile(&object, 20), b"profile-B!");
+    assert_eq!(promoted_profile(&object, 39), b"profile-B!");
 }
