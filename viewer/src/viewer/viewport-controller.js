@@ -3121,7 +3121,19 @@ class ViewportController {
         setStatusText("Referenced image was not found in this study.");
         return false;
       }
-      await this._selectSeriesIndex(seriesIndex);
+      // The slide this pane already shows is not reopened: that would close it, and its measurements (never saved)
+      // would go with it when no other pane shows it. Only its view is restored, below.
+      const targetSlide = seriesList[seriesIndex] && seriesList[seriesIndex].slide;
+      const openSv = this.slideViewport;
+      const sameSlide = !!(targetSlide && targetSlide.levels.length && this.selectedSeries && this.selectedSeries.slide
+        && openSv && openSv.active && openSv.slide && openSv.slide.base && openSv.slide.base.sop === targetSlide.levels[0].sopInstanceUID);
+      if (!sameSlide) {
+        const selecting = this._selectSeriesIndex(seriesIndex);
+        const attempt = this._seriesSelectionCount;
+        await selecting;
+        // Another selection replaced this one while it loaded: its view is not put on what the pane shows now.
+        if (attempt !== this._seriesSelectionCount) return false;
+      }
       // _selectSeriesIndex starts every series at its first document; the PR group shown is prLocation's.
       if (prLocation) {
         this.activeContainerInstanceIndex = prLocation.displayableIndex;
@@ -5767,6 +5779,7 @@ class ViewportController {
       this._clearActivePresentationStateInternal();
     }
 
+    this._seriesSelectionCount = (this._seriesSelectionCount || 0) + 1;
     this.seriesIndex = index;
     if (this._fusion && this.selectedSeries !== seriesList[index]) this._fusion.onBaseSeriesChanged();
     this.selectedSeries = seriesList[index];

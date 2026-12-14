@@ -1068,3 +1068,50 @@ test("a key object selection that references a slide opens the slide in the KOS 
   const touched = await page.evaluate(({ from, base, label }) => window.__dvSource.requestLog.slice(from).filter((r) => (r.sopInstanceUID === base && r.action !== "studies.wsiTile") || r.sopInstanceUID === label).map((r) => r.action), { from: before, ...sops });
   expect(touched).toEqual([]);
 });
+
+test("reopening a key image of the slide the pane already shows keeps its measurements", async ({ page }) => {
+  await openFolder(page, folder("slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await page.evaluate(() => { const s = viewportGrid.activeController.slideViewport; s.applySlideView({ ...s.getSlideView(), centerX: 3000, centerY: 2000, scale: 0.5 }); });
+  await page.keyboard.press("k");
+  await page.keyboard.press("m");
+  await clickBase(page, [[2900, 1900], [2900, 2100]]);
+  const count = () => page.evaluate(() => viewportGrid.activeController.measureOverlay.store().list().filter((r) => r.space === "slide").length);
+  expect(await count()).toBe(1);
+  await page.evaluate(() => viewportGrid.activeController.slideViewport.resetView());
+  await openFindings(page);
+  await page.locator("#key-images-strip .kis-tile").first().click();
+  await expect.poll(() => page.evaluate(() => Math.round(viewportGrid.activeController.slideViewport.camera.centerX))).toBe(3000);
+  expect(await count()).toBe(1);
+  await expect.poll(() => page.evaluate(() => viewportGrid.activeController.measureOverlay.svg.querySelectorAll(".measure-line").length)).toBeGreaterThan(0);
+});
+
+test("a key image whose slide is still opening leaves the series selected meanwhile alone and reports false", async ({ page }) => {
+  await openFolder(page, folder("pair"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await openSeries(page, 2);
+  const before = await page.evaluate(() => viewportGrid.activeController.slideViewport.getSlideView());
+  const result = await page.evaluate(async () => {
+    const c = viewportGrid.activeController;
+    const source = c.source;
+    const wsRequest = source.wsRequest.bind(source);
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    let first = true;
+    source.wsRequest = (action, payload) => {
+      if (action === "studies.wsiLayout" && first) { first = false; const answer = wsRequest(action, payload); return held.then(() => answer); }
+      return wsRequest(action, payload);
+    };
+    const list = c.studyEntry.seriesList;
+    const a = list.find((x) => x.seriesInstanceUID.endsWith(".1"));
+    const restoring = c.applyViewState({ study: c.studyEntry.studyInstanceUID, sop: a.slide.levels[0].sopInstanceUID,
+      slideView: { centerX: 10, centerY: 10, scale: 1, level: "auto", focalPlane: 0, opticalPath: 0, rotation: 90, flipH: true, flipV: false } });
+    await c._selectSeriesIndex(list.findIndex((x) => x.seriesInstanceUID.endsWith(".2")));
+    release();
+    const ok = await restoring;
+    return { ok, series: c.selectedSeries.seriesInstanceUID, view: c.slideViewport.getSlideView() };
+  });
+  expect(result.ok).toBe(false);
+  expect(result.series.endsWith(".2")).toBe(true);
+  expect(result.view).toEqual(before);
+});
