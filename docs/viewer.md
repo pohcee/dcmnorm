@@ -387,9 +387,16 @@ Saving never tries them again by itself.
 The toolbar follows the active viewport. Tools that can't apply to that viewport's kind are hidden, not greyed out;
 tools that apply but aren't usable right now stay greyed out (for example, Previous instance on the first image).
 Shortcuts for a hidden tool do nothing in that viewport. The table is `viewer/src/viewer/viewport-kinds.js`
-(`TOOLS_BY_KIND`); `viewer/test/ui/toolbar-kinds.spec.js` checks that today's toolbar shows exactly these tools for a
-stack, MPR, 3D and a document. Tile mode and the slide viewport are not built yet: their columns are the design's, and
-nothing hides a tool yet, so the toolbar is as it was.
+(`TOOLS_BY_KIND`); `viewer/test/ui/toolbar-kinds.spec.js` checks that the toolbar shows exactly these tools for a
+stack, a slide, MPR, 3D and a document. Tile mode is not built yet: its column is the design's.
+
+- Switching the active pane swaps the toolbar both ways, for example between a slide and a CT.
+- A secondary screen's toolbar shows the same tools, and so does the pane's right-click menu (its Measure list too).
+- A tool that was active and is hidden in the new viewport falls back: to Pan on a slide, to Rotate in MPR and 3D,
+  to Scroll elsewhere.
+- Window/Level is hidden on a colour slide, with its keys (W, A, 0-9).
+- A slide is never in a link group: L does nothing there, and linked panes never move it.
+- Fit and 1:1 in the zoom panel zoom a slide through its own viewport (1:1 is one base-level pixel per device pixel).
 
 "✓" is shown, "–" is hidden. A "(...)" says when the page shows the tool only if the open data allows it.
 
@@ -418,7 +425,7 @@ nothing hides a tool yet, so the toolbar is as it was.
 
 The audit found no control that is shown but greyed out in every MPR and 3D state because it can never apply there
 (the greyed controls it saw depend on the state: Previous instance on the first image, Crosshair in a pane that is not
-linked), so no tool is marked as greyed out today and due to be hidden. Scroll is shown, and greyed out, on a
+linked), so no MPR or 3D tool is hidden beyond the table: those columns have no greyed-out-forever entries ("–"). Scroll is shown, and greyed out, on a
 document that is the only instance of its series.
 
 ## What the viewer reads

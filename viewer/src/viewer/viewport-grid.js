@@ -79,7 +79,23 @@ class ViewportGrid {
 
     this._wireGlobalToolbar();
     this._wireKeyboardShortcuts();
+    this._watchToolbarKind();
     this.attachDocument(document);
+  }
+
+  // Tools by viewport kind: the active pane's paintToolbar hides what its kind can't use (ViewportController
+  // _applyToolbarKind), but the content-driven paint also runs on its own later (a frame drawn, cine, the save menu
+  // learning what it can save) and may show such a control again. Any inline style change on the toolbar row or the
+  // tool settings re-applies the active pane's kind; it settles at once (a second pass changes nothing).
+  _watchToolbarKind() {
+    if (typeof MutationObserver === "undefined" || typeof document === "undefined") return;
+    const roots = ["patient-info-bar", "viewer-tool-settings"].map((id) => document.getElementById(id)).filter(Boolean);
+    if (!roots.length) return;
+    this._kindObserver = new MutationObserver(() => {
+      const controller = this.activeController;
+      if (controller && !this._destroyed && typeof controller._applyToolbarKind === "function") controller._applyToolbarKind();
+    });
+    roots.forEach((root) => this._kindObserver.observe(root, { subtree: true, attributes: true, attributeFilter: ["style"] }));
   }
 
   // Binds the grid's document-level handlers on `doc` (idempotent). For a same-origin window
@@ -523,6 +539,14 @@ class ViewportGrid {
       const target = event.target;
       const tag = target && target.tagName;
       if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || (target && target.isContentEditable)) return;
+      // Tools by viewport kind (viewport-kinds.js): a key that stands for a control the active pane's kind can't use
+      // does nothing there, before any tool, measuring, key image or navigation dispatch below.
+      if (typeof ViewportKinds !== "undefined") {
+        const active = this.activeController;
+        const kind = ViewportKinds.viewportKindOf(active);
+        const monochrome = !(kind === "slide" && active && active.slideViewport && !active.slideViewport.monochrome);
+        if (!ViewportKinds.shortcutAllowed(kind, event.key, { monochrome })) return;
+      }
       // Adjusting or previewing a registration: Enter/Esc and the arrow keys are its own first.
       if (this.paneLink.registration && this.paneLink.registration.handleKey(event)) {
         event.preventDefault();
@@ -1269,6 +1293,7 @@ class ViewportGrid {
 
   destroy() {
     this._destroyed = true;
+    if (this._kindObserver) this._kindObserver.disconnect();
     if (this.paneLink && typeof this.paneLink.destroy === "function") this.paneLink.destroy();
     this.controllers.forEach((controller) => this._destroyController(controller));
     this.controllers = [];

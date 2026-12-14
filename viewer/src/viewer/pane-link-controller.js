@@ -86,7 +86,9 @@ class PaneLinkController {
 
   // ---- Link groups ----
 
+  // A slide pane is never in a link group (docs/viewer.md "Whole slide images"): null while it shows a slide.
   groupOf(controller) {
+    if (controller && controller.slideViewport && controller.slideViewport.active) return null;
     return this.paneGroups.has(controller) ? this.paneGroups.get(controller) : PLC_LINK_GROUPS[0];
   }
 

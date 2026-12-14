@@ -60,12 +60,17 @@ test("window, auto window, presets and link-group keys follow their controls", (
 test("every letter and digit key the viewport-grid handler recognises has a SHORTCUT_CONTROL entry", () => {
   const fs = require("node:fs");
   const src = fs.readFileSync(require.resolve("../src/viewer/viewport-grid.js"), "utf8");
-  const handler = src.slice(src.indexOf("_wireKeyboardShortcuts()"), src.indexOf("get activeController()"));
+  const start = src.indexOf("_wireKeyboardShortcuts()");
+  const end = src.indexOf("get activeController()");
+  assert.ok(start >= 0, "the handler's start anchor is found");
+  assert.ok(end > start, "the handler's end anchor is found after its start");
+  const handler = src.slice(start, end);
   const keys = new Set();
   const hotkeys = handler.match(/const TOOL_HOTKEYS = \{([^}]*)\}/);
   assert.ok(hotkeys, "TOOL_HOTKEYS found");
   for (const m of hotkeys[1].matchAll(/^\s*(\w+):/gm)) keys.add(m[1]);
-  for (const m of handler.matchAll(/event\.key\.toLowerCase\(\) === "(\w)"/g)) keys.add(m[1]);
+  for (const m of handler.matchAll(/event\.key(?:\.toLowerCase\(\))? === ["'](\w)["']/g)) keys.add(m[1].toLowerCase());
+  for (const m of handler.matchAll(/case ["'](\w)["']:/g)) keys.add(m[1].toLowerCase());
   if (/event\.key >= "0" && event\.key <= "9"/.test(handler)) "0123456789".split("").forEach((d) => keys.add(d));
   for (const key of "wspczlakv") assert.ok(keys.has(key), `the handler parse found ${key}`);
   assert.ok(keys.has("5"), "the handler parse found the digits");
@@ -74,4 +79,79 @@ test("every letter and digit key the viewport-grid handler recognises has a SHOR
   const handleKey = fusion.slice(fusion.indexOf("key === \"h\""), fusion.indexOf("key === \"h\"") + 400);
   for (const m of handleKey.matchAll(/key === "(.)"/g)) keys.add(m[1].toLowerCase());
   for (const key of keys) assert.ok(K.SHORTCUT_CONTROL[key], `key ${key} is in the handler but not in SHORTCUT_CONTROL`);
+});
+
+// A fake document: the toolbar controls as elements with an inline style and attributes, and the measure submenu's
+// [data-measure-tool=x] buttons for querySelectorAll.
+function fakeToolbar() {
+  const make = (id) => ({ id, style: { display: "" }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; }, hasAttribute(k) { return k in this.attrs; }, getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; } });
+  const els = new Map(K.TOOLBAR_CONTROLS.map((id) => [id, make(id)]));
+  const measure = new Map(["length", "angle", "cobb", "ellipse", "rect", "freehand", "arrow", "text"].map((tool) => {
+    const el = make(`measure-${tool}`);
+    el.attrs["data-measure-tool"] = tool;
+    return [tool, el];
+  }));
+  const doc = { getElementById: (id) => els.get(id) || null, querySelectorAll: (sel) => (sel === "[data-measure-tool]" ? [...measure.values()] : []) };
+  return { els, measure, doc };
+}
+test("applyToolbarKind hides what a kind can't use and restores only what it hid", () => {
+  const els = new Map(K.TOOLBAR_CONTROLS.map((id) => [id, { id, style: { display: "" }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; }, hasAttribute(k) { return k in this.attrs; } }]));
+  els.get("btn-tool-histogram").style.display = "none"; // today's paint hid it for its own reason
+  const doc = { getElementById: (id) => els.get(id) || null, querySelectorAll: () => [] };
+  K.applyToolbarKind(doc, "slide");
+  assert.equal(els.get("btn-mpr-select").style.display, "none");
+  assert.equal(els.get("btn-tool-pan").style.display, "");
+  K.applyToolbarKind(doc, "stack");
+  assert.equal(els.get("btn-mpr-select").style.display, "");
+  assert.equal(els.get("btn-tool-histogram").style.display, "none"); // not ours to show
+  assert.equal(els.get("btn-tool-histogram").hasAttribute("data-kind-hidden"), false, "only what the call hid is marked");
+});
+test("window/level is hidden on a colour slide and shown on a monochrome one", () => {
+  const els = new Map(K.TOOLBAR_CONTROLS.map((id) => [id, { id, style: { display: "" }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; }, hasAttribute(k) { return k in this.attrs; } }]));
+  const doc = { getElementById: (id) => els.get(id) || null, querySelectorAll: () => [] };
+  K.applyToolbarKind(doc, "slide", { monochrome: false });
+  assert.equal(els.get("btn-tool-window-group").style.display, "none");
+  K.applyToolbarKind(doc, "slide", { monochrome: true });
+  assert.equal(els.get("btn-tool-window-group").style.display, "");
+});
+test("the measure submenu's tools a kind can't use are hidden and come back", () => {
+  const { measure, doc } = fakeToolbar();
+  measure.get("text").style.display = "none"; // hidden for another reason: left alone
+  K.applyToolbarKind(doc, "slide");
+  for (const tool of ["cobb", "arrow"]) assert.equal(measure.get(tool).style.display, "none", tool);
+  for (const tool of ["length", "angle", "ellipse", "rect", "freehand"]) assert.equal(measure.get(tool).style.display, "", tool);
+  assert.equal(measure.get("text").hasAttribute("data-kind-hidden"), false);
+  K.applyToolbarKind(doc, "stack");
+  for (const tool of ["cobb", "arrow", "length"]) assert.equal(measure.get(tool).style.display, "", tool);
+  assert.equal(measure.get("text").style.display, "none");
+});
+test("applying the same kind twice changes nothing and a missing control is skipped", () => {
+  const { els, doc } = fakeToolbar();
+  els.delete("btn-save-movie");
+  K.applyToolbarKind(doc, "document");
+  const once = [...els.values()].map((e) => [e.id, e.style.display, e.hasAttribute("data-kind-hidden")]);
+  K.applyToolbarKind(doc, "document");
+  assert.deepEqual([...els.values()].map((e) => [e.id, e.style.display, e.hasAttribute("data-kind-hidden")]), once);
+  assert.equal(els.get("btn-tool-zoom-group").style.display, "none");
+});
+test("an active tool that is hidden for the kind falls back", () => {
+  assert.equal(K.toolFallback("slide", "scroll"), "pan");
+  assert.equal(K.toolFallback("slide", "zoom"), "zoom");
+  assert.equal(K.toolFallback("stack", "scroll"), "scroll");
+  assert.equal(K.toolFallback("slide", "measure-cobb"), "pan");
+  assert.equal(K.toolFallback("slide", "measure-length"), "measure-length");
+  assert.equal(K.toolFallback("slide", "window"), "window");
+  assert.equal(K.toolFallback("slide", "window", { monochrome: false }), "pan");
+  assert.equal(K.toolFallback("document", "window"), "scroll");
+  assert.equal(K.toolFallback("stack", "browse"), "browse"); // not a tool of the table
+});
+test("a control hidden by the kind and shown again by the page is hidden again; clearToolbarKind restores what was hidden", () => {
+  const { els, doc } = fakeToolbar();
+  K.applyToolbarKind(doc, "slide");
+  els.get("btn-tool-scroll").style.display = "block"; // the page's paint showed it again
+  K.applyToolbarKind(doc, "slide");
+  assert.equal(els.get("btn-tool-scroll").style.display, "none");
+  K.clearToolbarKind(doc);
+  assert.equal(els.get("btn-tool-scroll").style.display, "block", "the display it had when hidden");
+  assert.equal([...els.values()].filter((e) => e.hasAttribute("data-kind-hidden")).length, 0);
 });

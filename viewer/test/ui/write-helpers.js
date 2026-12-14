@@ -15,7 +15,10 @@
 //   openFiles(page, files)                hands files on disk to the local viewer's file picker
 //   openKind(page, kind, {panes})         opens the synthetic study in the local viewer with pane 0 in `kind`
 //                                         (stack, mpr, 3d, document or slide); panes: 2 puts a CT stack in pane 1
-//                                         (slide: a 3-level synthetic slide alone, one pane)
+//                                         (slide: a 3-level synthetic slide, with panes: 2 a CT of the slide's study)
+//   openSecondaryScreen(page, context)    a second window with a ToolbarMirror of the page's toolbar row and tool settings,
+//                                         as SurfaceManager gives each secondary screen (the local viewer has no reading
+//                                         station to open one); -> the window's Page. It stays until the test's context closes
 //   writeSlideFolder(wasm, dir, name, opts)  writes test/fixtures.mjs syntheticSlide(wasm, opts) under <dir>/<name>;
 //                                         -> Promise<that folder>
 const fs = require("node:fs");
@@ -209,15 +212,50 @@ async function slideFixtureFolder() {
   return slideFolder;
 }
 
+// The same slide plus a 3-image CT (Series 9) in the slide's study, for a slide and a CT stack side by side.
+let slideCtFolder = null;
+async function slideCtFixtureFolder() {
+  if (slideCtFolder) return slideCtFolder;
+  const F = await import(path.join(__dirname, "../fixtures.mjs"));
+  const wasm = await F.loadWasm();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dv-slide-ct-kind-"));
+  process.on("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
+  slideCtFolder = writeSlideFiles(dir, "slide-ct", [
+    ...F.syntheticSlide(wasm, { columns: 4096, rows: 3072, tile: 256, levels: [1, 4, 16], extras: ["LABEL", "OVERVIEW"], objectiveLensPower: 40 }),
+    ...F.slideStudyCt(wasm, { series: 9 }),
+  ]);
+  return slideCtFolder;
+}
+
+const slideActiveIn = (page, index) => page.evaluate((i) => {
+  const c = typeof viewportGrid !== "undefined" && viewportGrid && viewportGrid.controllers[i];
+  return !!(c && c.slideViewport && c.slideViewport.active);
+}, index);
+
 // Opens the synthetic local study and puts pane 0 in `kind`. { panes: 2 }: kind in pane 0, a CT stack in pane 1
-// (pane 0 stays the active one). "slide" opens a synthetic slide alone (panes is ignored). Task 16 adds "tiles".
+// (pane 0 stays the active one). "slide" opens a synthetic slide (with panes: 2, in a study that also has a CT). Task 16
+// adds "tiles".
 async function openKind(page, kind, { panes = 1 } = {}) {
   if (!["stack", "mpr", "3d", "document", "slide"].includes(kind)) throw new Error(`openKind: unsupported kind ${kind}`);
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   if (kind === "slide") {
-    await openFolder(page, await slideFixtureFolder());
+    await openFolder(page, panes === 2 ? await slideCtFixtureFolder() : await slideFixtureFolder());
     await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
-    await expect.poll(() => page.evaluate(() => { const c = typeof viewportGrid !== "undefined" && viewportGrid && viewportGrid.activeController; return !!(c && c.slideViewport && c.slideViewport.active); }), { timeout: 30000 }).toBe(true);
+    if (panes === 2) {
+      // The study opens on its CT (the slide is not a stack): the slide goes in pane 0, the CT in pane 1.
+      const thumb = (n) => page.locator(".thumb-item", { has: page.locator(".thumb-title", { hasText: new RegExp(`^Series ${n}$`) }) });
+      await expect(thumb(9)).toBeVisible({ timeout: 30000 });
+      await page.evaluate(() => { viewportGrid.setLayout("1x2"); viewportGrid.setActiveIndex(0); });
+      await thumb(1).click();
+      await expect.poll(() => slideActiveIn(page, 0), { timeout: 30000 }).toBe(true);
+      await page.evaluate(() => viewportGrid.setActiveIndex(1));
+      await thumb(9).click();
+      await expect.poll(() => page.evaluate(() => viewportGrid.controllers.length === 2 && ViewportKinds.viewportKindOf(viewportGrid.controllers[1]) === "stack"), { timeout: 30000 }).toBe(true);
+      await expect(page.locator(".viewport-pane").nth(1).locator(".hud-quality")).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+      await page.evaluate(() => viewportGrid.setActiveIndex(0));
+      return;
+    }
+    await expect.poll(() => slideActiveIn(page, 0), { timeout: 30000 }).toBe(true);
     return;
   }
   await openFolder(page, await kindFixtureFolder());
@@ -253,4 +291,23 @@ async function openKind(page, kind, { panes = 1 } = {}) {
   }
 }
 
-module.exports = { repoFile, openFolder, openFiles, openKind, writeSlideFolder, initPage, opfsStudy, startOnOpfs, addLength, opfsFiles, readStored, openFindings };
+async function openSecondaryScreen(page, context) {
+  const [popup] = await Promise.all([
+    context.waitForEvent("page"),
+    page.evaluate(() => {
+      const win = window.open("about:blank", "dv-test-surface-1", "width=1200,height=400");
+      const doc = win.document;
+      doc.body.innerHTML = '<div id="surface-toolbar"></div><div id="surface-tools"></div>';
+      window.__dvTestMirror = new ToolbarMirror({
+        ownerDoc: document,
+        surfaceWin: win,
+        slots: { toolbar: doc.getElementById("surface-toolbar"), tools: doc.getElementById("surface-tools") },
+      });
+      return window.__dvTestMirror.active;
+    }),
+  ]);
+  await expect(popup.locator("#patient-info-bar[data-dv-mirror]")).toHaveCount(1);
+  return popup;
+}
+
+module.exports = { repoFile, openSecondaryScreen, openFolder, openFiles, openKind, writeSlideFolder, initPage, opfsStudy, startOnOpfs, addLength, opfsFiles, readStored, openFindings };

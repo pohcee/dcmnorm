@@ -682,7 +682,11 @@
       navigation: readNavigation(controller),
       slide: readSlide(controller),
       controls,
-      measureTools: M ? M.TOOL_NAMES.map((name) => ({ name, label: M.TOOLS[name].label, key: M.TOOLS[name].key })) : [],
+      // A tool the measure panel hides for the pane's kind (ViewportKinds.applyToolbarKind) is not offered here either.
+      measureTools: M ? M.TOOL_NAMES.filter((name) => {
+        const button = doc.querySelector(`[data-measure-tool="${name}"]`);
+        return !button || button.style.display !== "none"; // its own style: the panel itself is closed most of the time
+      }).map((name) => ({ name, label: M.TOOLS[name].label, key: M.TOOLS[name].key })) : [],
       measureMode: mode,
       measureAvailable: typeof controller.isMeasureToolAvailable === "function" ? controller.isMeasureToolAvailable() : false,
       imageActive: typeof controller.isImageSelectionActive === "function" && controller.isImageSelectionActive(),

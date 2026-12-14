@@ -17,13 +17,20 @@
  *                              "Previous instance" on the first image, Crosshair without a link), so both are empty.
  *   SHORTCUT_CONTROL           { key: id } the control a shortcut stands for
  *   viewportKindOf(controller) the kind of a ViewportController
- *   shortcutAllowed(kind, key) false only for a key that stands for a control the kind does not have
- *   applyToolbarKind(...)      Task 15 (hiding); nothing calls it yet, so the toolbar is as it was
+ *   controlAllowed(kind, id, {monochrome})  whether a control applies: in the kind's set, not NEVER_USABLE, and not
+ *                              the W/L group of a colour slide (monochrome false)
+ *   shortcutAllowed(kind, key, {monochrome})  false only for a key that stands for a control the kind can't use
+ *   applyToolbarKind(doc, kind, {monochrome})  hides (inline display: none, data-kind-hidden="1") the shown controls the
+ *                              kind can't use and shows again only what it hid; the measure submenu's
+ *                              [data-measure-tool=x] buttons follow "measure:x". ViewportController's toolbar paint calls
+ *                              it, so ToolbarMirror (secondary screens) and the context menu (isHiddenInline) follow
+ *   clearToolbarKind(doc)      shows again everything applyToolbarKind hid (before a full repaint of the toolbar)
+ *   toolFallback(kind, mode, {monochrome})  the tool mode to switch to when `mode`'s control is hidden in the kind
  *
  * stack, mpr, 3d and document are today's toolbar, recorded by test/ui/toolbar-kinds.spec.js; slide and tiles are the
  * design's (docs/viewer.md): a slide has no scroll, MPR, crosshair, cine, histogram or link; tiles are a stack's tools
  * without MPR / 3D, crosshair, cine, histogram and the single-image saves. btn-tool-window-group is in the slide set
- * because it applies to a monochrome slide; the colour check (hide it on a colour slide) is Task 15's.
+ * because it applies to a monochrome slide; on a colour slide it is hidden (controlAllowed with monochrome false).
  */
 (function (root, factory) {
   const api = factory();
@@ -138,12 +145,82 @@
     return "stack";
   }
 
-  function shortcutAllowed(kind, key) {
-    const control = SHORTCUT_CONTROL[String(key).toLowerCase()];
-    if (!control) return true;
+  // Whether control `id` can apply to `kind`: in the kind's set, not NEVER_USABLE there, and not the W/L group of a
+  // colour slide (spec: "Window/level only for monochrome slides"). An unknown kind allows everything.
+  function controlAllowed(kind, id, { monochrome = true } = {}) {
     const tools = TOOLS_BY_KIND[kind];
-    return !tools || tools.has(control);
+    if (!tools) return true;
+    if (!tools.has(id)) return false;
+    if (NEVER_USABLE[kind] && NEVER_USABLE[kind].has(id)) return false;
+    if (kind === "slide" && !monochrome && id === "btn-tool-window-group") return false;
+    return true;
   }
 
-  return Object.freeze({ KINDS, TOOLBAR_CONTROLS, TOOLS_BY_KIND, DATA_DEPENDENT, NEVER_USABLE, SHORTCUT_CONTROL, viewportKindOf, shortcutAllowed });
+  function shortcutAllowed(kind, key, options) {
+    const control = SHORTCUT_CONTROL[String(key).toLowerCase()];
+    if (!control) return true;
+    return controlAllowed(kind, control, options);
+  }
+
+  const KIND_HIDDEN = "data-kind-hidden";
+  // The inline display an element had when applyToolbarKind hid it ("flex", "block", ...), put back when it shows it again.
+  const shownDisplay = new WeakMap();
+
+  // Hides (inline display: none, marked data-kind-hidden="1") the shown controls `kind` can't use, and shows again the
+  // ones an earlier call hid that `kind` can use (the page's paint decides the rest). ViewportGrid re-applies it when
+  // the paint changes the row's inline styles. An element hidden by the page's own paint is left alone and not marked,
+  // so what the paint decided stays. The measure submenu's [data-measure-tool=x] buttons follow "measure:x".
+  function applyToolbarKind(doc, kind, options = {}) {
+    const apply = (el, allowed) => {
+      if (!el || !el.style) return;
+      const ours = el.hasAttribute(KIND_HIDDEN);
+      if (!allowed) {
+        // Shown (also one this call hid before that the page's paint has shown again): hidden and marked.
+        if (el.style.display !== "none") {
+          shownDisplay.set(el, el.style.display);
+          el.style.display = "none";
+          if (!ours) el.setAttribute(KIND_HIDDEN, "1");
+        }
+      } else if (ours) {
+        el.style.display = shownDisplay.get(el) || "";
+        shownDisplay.delete(el);
+        el.removeAttribute(KIND_HIDDEN);
+      }
+    };
+    TOOLBAR_CONTROLS.forEach((id) => apply(doc.getElementById(id), controlAllowed(kind, id, options)));
+    Array.from(doc.querySelectorAll("[data-measure-tool]") || []).forEach((el) => {
+      const tool = el.getAttribute("data-measure-tool");
+      apply(el, controlAllowed(kind, `measure:${tool}`, options));
+    });
+  }
+
+  // Shows again every control applyToolbarKind hid, so the page's own paint starts from its own state.
+  function clearToolbarKind(doc) {
+    applyToolbarKind(doc, null);
+  }
+
+  // The control each tool mode of ViewportController.viewerToolMode stands for; a mode not listed ("browse") is left alone.
+  const TOOL_MODE_CONTROL = Object.freeze({
+    scroll: "btn-tool-scroll",
+    "mpr-rotate": "btn-tool-mpr-rotate",
+    window: "btn-tool-window-group",
+    zoom: "btn-tool-zoom-group",
+    pan: "btn-tool-pan",
+    crosshair: "btn-tool-crosshair-group",
+  });
+
+  // The tool mode to use in `kind` when `toolMode`'s control is hidden there: pan on a slide, the default tool of the
+  // kind otherwise (rotate in MPR / 3D, scroll elsewhere). A mode the kind can use comes back unchanged.
+  function toolFallback(kind, toolMode, options) {
+    const mode = String(toolMode || "");
+    const control = mode.startsWith("measure-") ? `measure:${mode.slice(8)}` : TOOL_MODE_CONTROL[mode];
+    if (!control || controlAllowed(kind, control, options)) return toolMode;
+    if (kind === "slide") return "pan";
+    return kind === "mpr" || kind === "3d" ? "mpr-rotate" : "scroll";
+  }
+
+  return Object.freeze({
+    KINDS, TOOLBAR_CONTROLS, TOOLS_BY_KIND, DATA_DEPENDENT, NEVER_USABLE, SHORTCUT_CONTROL,
+    viewportKindOf, controlAllowed, shortcutAllowed, applyToolbarKind, clearToolbarKind, toolFallback,
+  });
 });

@@ -718,6 +718,20 @@ class ViewportController {
     this.updateOverlayToolbar(this.latestOverlays, this._lastSelectedOverlayIndex);
     this.updateViewerToolControls();
     this.updateNavToolbar();
+    this._applyToolbarKind();
+  }
+
+  // Tools by viewport kind (src/viewer/viewport-kinds.js): after the paint above has shown and hidden the toolbar by
+  // content, the controls this pane's kind can't use are hidden too (inline display, so secondary screens' ToolbarMirror
+  // and the context menu follow), and a tool mode whose control is hidden falls back (toolFallback). The toolbar is the
+  // owner page's, also for a pane on another screen.
+  _applyToolbarKind() {
+    if (!this.isActivePane || typeof ViewportKinds === "undefined") return;
+    const kind = ViewportKinds.viewportKindOf(this);
+    const options = { monochrome: !(kind === "slide" && this.slideViewport && !this.slideViewport.monochrome) };
+    ViewportKinds.applyToolbarKind(document, kind, options);
+    const mode = ViewportKinds.toolFallback(kind, this.viewerToolMode, options);
+    if (mode !== this.viewerToolMode) this.setViewerToolMode(mode);
   }
 
   // Enables/disables the shared toolbar's Series/Instance/Frame stepper buttons (#btn-nav-group
@@ -1838,6 +1852,7 @@ class ViewportController {
   // Fit the image to the pane (zoom 1, centred), from the HUD zoom menu; a display rule's size is
   // the hanging's fit, so it is re-applied instead. Links like any other zoom change.
   fitToPane() {
+    if (this.slideViewport && this.slideViewport.active) return void this.slideViewport.zoomTo("fit");
     if (!this.isImageSelectionActive() || this._isVolumeRendering()) return;
     this.noteReaderView();
     this.viewerImageState.zoom = 1;
@@ -1849,6 +1864,12 @@ class ViewportController {
   }
 
   setZoomToNativeMultiple(multiple) {
+    // A slide: 1:1 is one base pixel per device pixel (SlideViewport.zoomTo), the other multiples scale from it.
+    if (this.slideViewport && this.slideViewport.active) {
+      this.slideViewport.zoomTo("1:1");
+      if (multiple !== 1 && multiple > 0) this.slideViewport.zoomTo(this.slideViewport.camera.scale * multiple);
+      return;
+    }
     const zoom = this.zoomForNativeMultiple(multiple);
     if (zoom == null) return;
     this.noteReaderView();
@@ -2416,6 +2437,14 @@ class ViewportController {
   // this pane becomes active without re-deriving mode/flags.
   _syncToolbarForToolMode() {
     if (!this.isActivePane) return;
+    // The content paint below decides from the page's own state, not from what the last kind hid; the kind is applied
+    // again right after, in the same task (nothing is drawn in between).
+    if (typeof ViewportKinds !== "undefined") ViewportKinds.clearToolbarKind(document);
+    this._paintToolModeToolbar();
+    this._applyToolbarKind();
+  }
+
+  _paintToolModeToolbar() {
     if (this.mprController.active) {
       this.showMprToolbar();
       $("#btn-tool-mpr-rotate").toggleClass("active", this.viewerToolMode === "mpr-rotate");
@@ -5703,10 +5732,8 @@ class ViewportController {
       studyUid: this.studyEntry && this.studyEntry.studyInstanceUID, seriesUid: series.seriesInstanceUID,
     });
     this._setHud(getSeriesDisplayLabel(series), `Slide · ${this.slideViewport.slide.levels.length} levels`);
-    // A slide has no scroll, crosshair or MPR tool, and W/L only on a monochrome slide: anything but its own tools
-    // becomes Pan.
-    const slideTools = this.slideViewport.monochrome ? ["pan", "zoom", "window"] : ["pan", "zoom"];
-    if (!slideTools.includes(this.viewerToolMode) && !this.isMeasureToolMode()) this.setViewerToolMode("pan");
+    // A tool a slide can't use (scroll, crosshair, W/L on a colour slide, ...) becomes Pan: paintToolbar's
+    // _applyToolbarKind (ViewportKinds.toolFallback).
     this.paintToolbar();
   }
 

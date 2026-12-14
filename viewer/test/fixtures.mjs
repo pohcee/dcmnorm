@@ -809,6 +809,22 @@ export function syntheticSlide(
 }
 
 /**
+ * A CT stack of `count` images (32x32, as makeLocalFixtures' series 1) in the slide's study and patient (SLIDE_STUDY, series
+ * SLIDE_STUDY.<series>, number `series`), so a slide and a CT open in one study, each in a pane.
+ * -> [{ name: "CT/I<n>", bytes, sop, kind: "dicom" }]
+ */
+export function slideStudyCt(wasm, { count = 3, series = 9 } = {}) {
+  const seriesUid = `${SLIDE_STUDY}.${series}`;
+  const out = [];
+  for (let i = 1; i <= count; i += 1) {
+    const sop = `${seriesUid}.${i}`;
+    const document = ct({ ...SLIDE_ALPHA, study: SLIDE_STUDY, series: seriesUid, sop, number: i, seriesNumber: series, date: "20261201", description: "SLIDE SYNTHETIC" });
+    out.push({ name: `CT/I${i}`, bytes: wasm.datasetWrite(document, {}), sop, kind: "dicom" });
+  }
+  return out;
+}
+
+/**
  * `bytes` (a Part 10 file in Explicit VR Little Endian) without its preamble and File Meta: the dataset alone, as a
  * file with no File Meta (nometa_explicit_le.dcm-style), which indexFrames can't take (no frame index: the no-span path).
  */

@@ -2,14 +2,21 @@ const { test, expect } = require("./fixtures");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { openKind, openFolder } = require("./write-helpers");
-// Pins what each viewport kind's toolbar shows. stack/mpr/3d/document are today's toolbar (Task 6 audit); slide/tiles are
-// added by Tasks 11 and 16; Task 15 hides the NEVER_USABLE controls of mpr/3d (none were found).
+const { openKind, openFolder, openSecondaryScreen } = require("./write-helpers");
+// Pins what each viewport kind's toolbar shows. stack/mpr/3d/document are today's toolbar (Task 6 audit); the slide's is
+// what ViewportKinds.applyToolbarKind leaves (Task 15), tiles are added by Task 16. NEVER_USABLE controls of mpr/3d (none
+// were found) are hidden too.
 // Only controls of the toolbar row (ViewportKinds.TOOLBAR_CONTROLS) are audited here: the table also holds the zoom panel's
 // buttons, "measure:<tool>" and "key-image", which are not toolbar elements. A control the page shows only when the open data
 // allows it (ViewportKinds.DATA_DEPENDENT[kind]: MPR needs a volume, cine a multi-frame image, ...) may be absent from the fixture's
 // shown set; every other control of the kind must be shown, and nothing outside the kind may be.
-for (const kind of ["stack", "mpr", "3d", "document"]) {
+// The controls of the toolbar row shown (no inline display: none up to the row) in the owner page.
+const shownControls = (page) => page.evaluate(() => ViewportKinds.TOOLBAR_CONTROLS.filter((id) => {
+  for (let el = document.getElementById(id); el && el.id !== "patient-info-bar"; el = el.parentElement) if (el.style.display === "none") return false;
+  return !!document.getElementById(id);
+}));
+
+for (const kind of ["stack", "mpr", "3d", "document", "slide"]) {
   test(`toolbar for a ${kind} viewport shows exactly its kind's tools`, async ({ page }) => {
     test.setTimeout(120000);
     await openKind(page, kind); // ui/write-helpers.js: opens the fixture and switches mode
@@ -18,7 +25,8 @@ for (const kind of ["stack", "mpr", "3d", "document"]) {
       return !!document.getElementById(id);
     }));
     const { allowed, dataDependent } = await page.evaluate((k) => ({
-      allowed: [...ViewportKinds.TOOLS_BY_KIND[k], ...(ViewportKinds.NEVER_USABLE[k] || [])].filter((id) => ViewportKinds.TOOLBAR_CONTROLS.includes(id)),
+      // The synthetic slide is RGB: no W/L group on it (ViewportKinds.controlAllowed).
+      allowed: [...ViewportKinds.TOOLS_BY_KIND[k]].filter((id) => ViewportKinds.TOOLBAR_CONTROLS.includes(id) && ViewportKinds.controlAllowed(k, id, { monochrome: k !== "slide" })),
       dataDependent: [...(ViewportKinds.DATA_DEPENDENT[k] || [])],
     }), kind);
     expect(shown.filter((id) => !allowed.includes(id)), "shown but not in the kind's set").toEqual([]);
@@ -36,7 +44,13 @@ test("two panes: each pane has its own kind, the document in pane 0 and the CT s
 
 test("viewportKindOf names each kind the page opens", async ({ page }) => {
   test.setTimeout(120000);
-  for (const kind of ["stack", "mpr", "3d", "document"]) {
+  // The controls of the toolbar row shown (no inline display: none up to the row) in the owner page.
+const shownControls = (page) => page.evaluate(() => ViewportKinds.TOOLBAR_CONTROLS.filter((id) => {
+  for (let el = document.getElementById(id); el && el.id !== "patient-info-bar"; el = el.parentElement) if (el.style.display === "none") return false;
+  return !!document.getElementById(id);
+}));
+
+for (const kind of ["stack", "mpr", "3d", "document", "slide"]) {
     await openKind(page, kind);
     expect(await page.evaluate(() => ViewportKinds.viewportKindOf(viewportGrid.controllers[0])), kind).toBe(kind);
   }
@@ -64,4 +78,89 @@ test("MPR of a multi-frame volume does not show cine or Save Movie", async ({ pa
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// Task 15: the toolbar follows the ACTIVE pane's kind, both ways, on every screen, in the context menu and for shortcuts.
+test("switching the active pane between a slide and a CT swaps the toolbar both ways", async ({ page }) => {
+  test.setTimeout(120000);
+  await openKind(page, "slide", { panes: 2 });
+  await expect(page.locator("#btn-mpr-select")).toBeHidden();
+  await expect(page.locator("#btn-tool-scroll")).toBeHidden();
+  await expect(page.locator("#btn-tool-window-group")).toBeHidden(); // an RGB slide: no W/L
+  await expect(page.locator("#btn-tool-pan")).toBeVisible();
+  // only what applyToolbarKind hid is marked, and nothing outside the slide's set is shown
+  const slideShown = await shownControls(page);
+  expect(slideShown.filter((id) => !["btn-nav-group", "btn-info-select", "btn-show-metadata", "btn-layout-select", "btn-protocol-select", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group", "btn-transform-select"].includes(id))).toEqual([]);
+  await page.evaluate(() => viewportGrid.setActiveIndex(1)); // the CT stack
+  await expect(page.locator("#btn-tool-scroll")).toBeVisible();
+  await expect(page.locator("#btn-tool-window-group")).toBeVisible();
+  await expect(page.locator("#btn-link-select")).toBeVisible();
+  expect(await page.evaluate(() => document.querySelectorAll("#patient-info-bar [data-kind-hidden]").length)).toBe(0);
+  await page.evaluate(() => viewportGrid.setActiveIndex(0)); // back to the slide
+  await expect(page.locator("#btn-tool-scroll")).toBeHidden();
+  await expect(page.locator("#btn-link-select")).toBeHidden();
+  // the measure panel offers a slide's tools only, and so does the context menu
+  const measure = await page.evaluate(() => [...document.querySelectorAll("[data-measure-tool]")].filter((b) => b.style.display !== "none").map((b) => b.getAttribute("data-measure-tool")));
+  expect(measure.sort()).toEqual(["angle", "ellipse", "freehand", "length", "rect"]);
+  const menuTools = await page.evaluate(() => ViewportContextMenu.readState({ grid: viewportGrid, controller: viewportGrid.activeController }).measureTools.map((t) => t.name));
+  expect(menuTools.sort()).toEqual(["angle", "ellipse", "freehand", "length", "rect"]);
+  const scrollItem = await page.evaluate(() => ViewportContextMenu.readState({ grid: viewportGrid, controller: viewportGrid.activeController }).controls.scroll.shown);
+  expect(scrollItem).toBe(false);
+});
+
+test("a hidden tool's shortcut does nothing on a slide", async ({ page }) => {
+  test.setTimeout(120000);
+  await openKind(page, "slide");
+  const before = await page.evaluate(() => viewportGrid.activeController.viewerToolMode);
+  expect(before).toBe("pan"); // a slide opens in Pan (ViewportKinds.toolFallback)
+  await page.locator(".viewport-pane.active .viewport-area").click();
+  await page.keyboard.press("s"); // scroll is not a slide tool
+  await page.keyboard.press("w"); // no W/L on an RGB slide
+  await page.keyboard.press("o"); // Cobb is not a slide tool
+  await page.keyboard.press("5"); // a W/L preset
+  expect(await page.evaluate(() => viewportGrid.activeController.viewerToolMode)).toBe(before);
+  await page.keyboard.press("l"); // a slide is never in a link group
+  expect(await page.evaluate(() => viewportGrid.paneLink.groupOf(viewportGrid.activeController))).toBe(null);
+  await page.keyboard.press("z"); // a slide tool still works
+  expect(await page.evaluate(() => viewportGrid.activeController.viewerToolMode)).toBe("zoom");
+  await page.keyboard.press("m");
+  expect(await page.evaluate(() => viewportGrid.activeController.viewerToolMode)).toBe("measure-length");
+});
+
+test("a secondary window's toolbar mirror follows the active viewport's kind", async ({ page, context }) => {
+  test.setTimeout(120000);
+  await openKind(page, "slide", { panes: 2 });
+  const popup = await openSecondaryScreen(page, context); // ui/write-helpers.js
+  await expect(popup.locator("#btn-mpr-select")).toBeHidden();
+  await expect(popup.locator("#btn-tool-scroll")).toBeHidden();
+  await expect(popup.locator("#btn-tool-pan")).toBeVisible();
+  await page.evaluate(() => viewportGrid.setActiveIndex(1)); // a CT stack pane
+  await expect(popup.locator("#btn-tool-scroll")).toBeVisible();
+  await expect(popup.locator("#btn-tool-window-group")).toBeVisible();
+  await page.evaluate(() => viewportGrid.setActiveIndex(0));
+  await expect(popup.locator("#btn-tool-scroll")).toBeHidden();
+  await page.evaluate(() => window.__dvTestMirror.destroy());
+  await popup.close();
+});
+
+test("maximize keeps the active slide viewport's toolbar", async ({ page }) => {
+  test.setTimeout(120000);
+  await openKind(page, "slide", { panes: 2 });
+  await page.evaluate(() => viewportGrid.setActiveIndex(1));
+  await expect(page.locator("#btn-tool-scroll")).toBeVisible();
+  expect(await page.evaluate(() => viewportGrid.toggleMaximize(viewportGrid.controllers[0]))).toBe(true); // the slide pane becomes active
+  await expect(page.locator("#btn-tool-scroll")).toBeHidden();
+  await expect(page.locator("#btn-mpr-select")).toBeHidden();
+  await expect(page.locator("#btn-tool-pan")).toBeVisible();
+});
+
+test("fit and 1:1 zoom a slide through its viewport", async ({ page }) => {
+  test.setTimeout(120000);
+  await openKind(page, "slide");
+  const scale = () => page.evaluate(() => viewportGrid.activeController.slideViewport.camera.scale);
+  const fit = await scale();
+  await page.evaluate(() => viewportGrid.activeController.setZoomToNativeMultiple(1));
+  expect(await scale()).toBeCloseTo(await page.evaluate(() => 1 / window.devicePixelRatio), 6);
+  await page.evaluate(() => viewportGrid.activeController.fitToPane());
+  expect(await scale()).toBeCloseTo(fit, 6);
 });
