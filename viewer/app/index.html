@@ -607,6 +607,24 @@
         <canvas class="viewer-gpu-canvas"></canvas>
         <!-- Slide viewport and tile mode (src/viewer/tile-layer.js): tiles drawn as textured quads. -->
         <canvas class="viewer-tile-canvas hidden"></canvas>
+        <!-- Slide overlay (src/viewer/slide-hud.js): magnification, level, focal plane / optical path, scale bar, overview inset, LABEL / OVERVIEW. -->
+        <div class="slide-hud hidden">
+          <div class="slide-hud-lines">
+            <div class="slide-hud-mag-row"><span class="slide-mag"></span> <span class="slide-objective"></span></div>
+            <button type="button" class="slide-hud-value" data-hud-menu="slideLevel"></button>
+            <button type="button" class="slide-hud-value" data-hud-menu="slideFocal" hidden></button>
+            <button type="button" class="slide-hud-value" data-hud-menu="slidePath" hidden></button>
+            <div class="slide-extras">
+              <button type="button" class="slide-extra-btn" data-extra="LABEL" title="Show the slide label">Label</button>
+              <button type="button" class="slide-extra-btn" data-extra="OVERVIEW" title="Show the slide overview image">Overview</button>
+            </div>
+          </div>
+          <div class="slide-scalebar" hidden></div>
+          <div class="slide-inset" title="Overview: click to move the view there">
+            <canvas class="slide-inset-canvas"></canvas>
+            <svg class="slide-inset-view" aria-hidden="true"></svg>
+          </div>
+        </div>
         <svg class="viewer-pr-annotations" preserveAspectRatio="xMidYMid meet"></svg>
         <svg class="viewport-crosshair-overlay" preserveAspectRatio="xMidYMid meet"></svg>
         <!-- Measurements and annotations (src/viewer/measurements.js): pane pixels, re-projected on every view change. -->
@@ -641,6 +659,7 @@
   <script src="../src/viewer/tile-layer.js"></script>
   <script src="../src/viewer/slide-model.js"></script>
   <script src="../src/viewer/slide-viewport.js"></script>
+  <script src="../src/viewer/slide-hud.js"></script>
   <script src="../src/viewer/gpu-fusion.js"></script>
   <script src="../src/viewer/study-store.js"></script>
   <script src="../src/viewer/series-panel.js"></script>

@@ -490,6 +490,47 @@
     return { text, title: `${text}\n${what} (click)` };
   }
 
+  // ---- Slide HUD menus (slide-hud.js): the level in use, the focal plane and the optical path of a whole slide ----
+  // state.slide: { levels: [{ scaleX }], pinnedLevel (index or null), focalPlanes, focalPlane, opticalPaths: [{ identifier,
+  // description }], opticalPath }. A checked item is ticked but not a checkbox: the menu is a list of choices.
+  const choice = (id, label, checked, action) => ({ type: "item", id, label, key: "", icon: null, checkable: false, checked: !!checked, disabled: false, action });
+
+  // 1/4, 1/16, 1/3.99 (a level that is not an exact power of two keeps its own ratio).
+  function slideRatio(scale) {
+    const n = Number(scale);
+    return Number.isFinite(n) && n > 0 ? String(Number(n.toPrecision(3))) : "1";
+  }
+
+  function slideLevelItems(state) {
+    const slide = (state && state.slide) || null;
+    if (!slide || !Array.isArray(slide.levels) || !slide.levels.length) return [];
+    const pinned = slide.pinnedLevel == null ? null : Number(slide.pinnedLevel);
+    return [
+      choice("slide-level-auto", "Auto", pinned === null, { run: "slidePinLevel", level: null }),
+      ...slide.levels.map((level, i) => choice(`slide-level-${i}`, `Level ${i + 1} (1/${slideRatio(level.scaleX)})`, pinned === i, { run: "slidePinLevel", level: i })),
+    ];
+  }
+
+  function slideFocalItems(state) {
+    const slide = (state && state.slide) || null;
+    const n = slide ? Number(slide.focalPlanes) || 1 : 1;
+    if (n <= 1) return [];
+    const current = Number(slide.focalPlane) || 0;
+    return Array.from({ length: n }, (_, i) => choice(`slide-focal-${i}`, `Focal plane ${i + 1}/${n}`, current === i, { run: "slideFocalPlane", index: i }));
+  }
+
+  function slidePathItems(state) {
+    const slide = (state && state.slide) || null;
+    const paths = slide && Array.isArray(slide.opticalPaths) ? slide.opticalPaths : [];
+    if (paths.length <= 1) return [];
+    const current = Number(slide.opticalPath) || 0;
+    return paths.map((path, i) => {
+      const id = path && path.identifier != null ? path.identifier : String(i + 1);
+      const label = path && path.description ? `Optical path ${id}: ${path.description}` : `Optical path ${id}`;
+      return choice(`slide-path-${i}`, label, current === i, { run: "slideOpticalPath", index: i });
+    });
+  }
+
   const ONLY = Object.freeze({
     registration: (state) => (state.registration ? registrationItems(state.registration) : []),
     windowLevel: windowLevelItems,
@@ -498,6 +539,9 @@
     mpr: (state) => mprItems(state, { hud: true }),
     link: (state) => linkItems(state, { aspects: true }),
     fusion: (state) => (state.fusionLayer ? fusionItems(state.fusionLayer) : []),
+    slideLevel: slideLevelItems,
+    slideFocal: slideFocalItems,
+    slidePath: slidePathItems,
   });
 
   // ---- DOM ----------------------------------------------------------------------------------------------------------
@@ -597,6 +641,23 @@
     return out;
   }
 
+  // The pane's slide viewport state (slideLevelItems, slideFocalItems, slidePathItems), or null when no slide is open.
+  function readSlide(controller) {
+    const v = controller && controller.slideViewport;
+    if (!v || !v.active || !v.slide) return null;
+    const slide = v.slide;
+    const count = Math.max(Array.isArray(slide.opticalPaths) ? slide.opticalPaths.length : 0, (slide.base && slide.base.opticalPaths) || 1);
+    const opticalPaths = Array.from({ length: count }, (_, i) => (slide.opticalPaths && slide.opticalPaths[i]) || { identifier: String(i + 1) });
+    return {
+      levels: slide.levels.map((l) => ({ scaleX: l.scaleX })),
+      pinnedLevel: v.pinnedLevel,
+      focalPlanes: slide.focalPlanes || 1,
+      focalPlane: v.focalPlane,
+      opticalPaths,
+      opticalPath: v.opticalPath,
+    };
+  }
+
   function readState({ grid, controller, ownerDoc }) {
     const doc = ownerDoc || root.document;
     const controls = {};
@@ -623,6 +684,7 @@
       windowLevel: readWindowLevel(controller),
       zoom: readZoom(controller),
       navigation: readNavigation(controller),
+      slide: readSlide(controller),
       controls,
       measureTools: M ? M.TOOL_NAMES.map((name) => ({ name, label: M.TOOLS[name].label, key: M.TOOLS[name].key })) : [],
       measureMode: mode,
@@ -651,6 +713,12 @@
       if (typeof controller.toggleVolumeRendering === "function") controller.toggleVolumeRendering().catch(() => {});
     } else if (action.run === "autoWindowLevel") {
       if (controller.isImageSelectionActive()) controller.selectWindowLevelPreset(VC_WINDOW_LEVEL_AUTO_INDEX); // eslint-disable-line no-undef
+    } else if (action.run === "slidePinLevel") {
+      if (controller.slideViewport) controller.slideViewport.setPinnedLevel(action.level);
+    } else if (action.run === "slideFocalPlane") {
+      if (controller.slideViewport) controller.slideViewport.setFocalPlane(action.index);
+    } else if (action.run === "slideOpticalPath") {
+      if (controller.slideViewport) controller.slideViewport.setOpticalPath(action.index);
     } else if (action.run === "resetView") {
       controller.resetView();
     } else if (action.run === "keyImage") {
@@ -957,6 +1025,7 @@
   return {
     CONTROLS, buildItems, registrationItems, windowLevelItems, zoomItems, navigationItems, linkItems, fusionItems, readState, perform, isHiddenInline,
     mprItems, mprHudLine, readMpr, imageNavigationItems, MPR_SLAB_PRESETS,
+    slideLevelItems, slideFocalItems, slidePathItems,
     open, close, isOpen,
     // What open({ only }) shows for a HUD value, from a state (tests).
     onlyItems: (only, state) => (ONLY[only] ? ONLY[only](state || {}) : []),

@@ -17,7 +17,11 @@
  *                                    unpins, hides the canvas, detaches its listeners
  *   destroy()                        close() and dispose of the pane's tile layer
  *   active, slide, camera, levelIndex, pinnedLevel, monochrome
- *   setPinnedLevel(indexOrNull), setFocalPlane(i), setOpticalPath(i)
+ *   setPinnedLevel(indexOrNull), setFocalPlane(i), setOpticalPath(i)   focalPlane, opticalPath: the selection
+ *   centerOn(baseX, baseY)           the camera's centre moves there (scale, level and rotation kept)
+ *   drawOverview(canvas)             the whole slide into `canvas` (the HUD's inset) from the tiles of the coarsest level
+ *                                    that are cached already: nothing is requested. -> number of those tiles, or -1 when
+ *                                    nothing could be drawn (no shared GPU context, or the layer is gone)
  *   zoomTo("fit" | "1:1" | number), rotate(deg), flip("h" | "v"), resetView()
  *   setWindow(center, width)         monochrome only: one window for the whole slide, every level
  *   getSlideView() / applySlideView(view)
@@ -145,6 +149,13 @@
     get slide() { return this._slide; }
     get camera() { return this._camera ? { ...this._camera } : null; }
     get pinnedLevel() { return this._pinned; }
+    /** The window in use on a monochrome slide ({ center, width }): the user's, else the first tile's; null otherwise. */
+    get window() {
+      const w = this.monochrome ? this._window || this._firstWindow : null;
+      return w ? { ...w } : null;
+    }
+    get focalPlane() { return this._focalPlane; }
+    get opticalPath() { return this._opticalPath; }
     get monochrome() { return !!(this._slide && this._slide.base && this._slide.base.monochrome); }
     get levelIndex() {
       return this._slide ? model().chooseLevel(this._slide, this._camera.scale, this._pinned) : null;
@@ -281,6 +292,11 @@
       const n = Number(i) || 0;
       this._opticalPath = Math.max(0, Math.min((this._slide.base.opticalPaths || 1) - 1, n));
       this._viewChanged();
+    }
+
+    centerOn(x, y) {
+      if (!this._active || !Number.isFinite(Number(x)) || !Number.isFinite(Number(y))) return;
+      this._setCamera({ ...this._camera, centerX: Number(x), centerY: Number(y) });
     }
 
     zoomTo(target) {
@@ -590,6 +606,36 @@
           console.warn("[slide-viewport] change listener failed", error);
         }
       }
+    }
+
+    // The overview inset: the matrix fitted into `canvas` (its own pixel size), white under the missing, then the coarsest
+    // level's tiles that are in the cache. Only cache.get: a tile that is not here yet is not requested for the inset (the
+    // viewport already preloads that level), the inset is drawn again as the viewport draws.
+    drawOverview(canvas) {
+      if (!this._active || this._error || !this._layer || !canvas) return -1;
+      const M = model();
+      const T = globalThis.DVTileLayer;
+      const slide = this._slide;
+      const width = Math.max(1, canvas.width);
+      const height = Math.max(1, canvas.height);
+      const scale = Math.min(width / slide.base.columns, height / slide.base.rows);
+      const view = { centerX: slide.base.columns / 2, centerY: slide.base.rows / 2, scale, rotation: 0, flipH: false, flipV: false, canvasWidth: width, canvasHeight: height };
+      const quads = [{ fill: WHITE, matrix: T.quadMatrix({ x: 0, y: 0, w: slide.base.columns, h: slide.base.rows }, view), uv: [1, 1] }];
+      const coarsest = slide.levels.length - 1;
+      const level = slide.levels[coarsest];
+      const whole = { x: 0, y: 0, w: slide.base.columns, h: slide.base.rows };
+      let tiles = 0;
+      for (const t of M.visibleTiles(slide, coarsest, whole, this._focalPlane, this._opticalPath)) {
+        const entry = this.cache.has(this._cacheKey(this._tileKey(level.sop, t.frame))) ? this.cache.get(this._cacheKey(this._tileKey(level.sop, t.frame))) : null;
+        if (!entry || entry.layer !== this._layer) continue;
+        quads.push({ key: entry.gpuKey, matrix: T.quadMatrix(t.baseRect, view), uv: t.uv });
+        tiles++;
+      }
+      const drawWindow = this.monochrome ? this._window || this._firstWindow : null;
+      const ok = this._layer.draw({
+        quads, target: canvas, windowCenter: drawWindow ? drawWindow.center : null, windowWidth: drawWindow ? drawWindow.width : null, invert: false, background: BACKGROUND,
+      });
+      return ok ? tiles : -1;
     }
 
     // ---- input ----

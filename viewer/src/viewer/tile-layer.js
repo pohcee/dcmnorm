@@ -33,13 +33,14 @@
  * cached copy) are untouched and an upload of the same bytes again (after an eviction) is never rebiased twice.
  *
  * draw({ quads: [{ key?, fill?: [r, g, b], matrix, uv: [u1, v1], clip?: [x, y, w, h] }], windowCenter, windowWidth,
- *        invert, background: [r, g, b] }):
+ *        invert, background: [r, g, b], target }):
  *   - each quad is two triangles, its unit square mapped by `matrix` (quadMatrix) to canvas px; texture coordinates run
  *     0..u1 across and 0..v1 down (a partial edge tile uses only part of its texture);
  *   - `fill` (0-255 per channel) draws a solid quad, else the texture uploaded under `key` (a key not held is skipped);
  *   - gray textures: rescale (slope, intercept), then the window (the texture's default window when none is given),
  *     inverted when `invert` differs from the texture's own invert (MONOCHROME1); colour textures are drawn as they are;
  *   - `clip` (canvas px, top-left origin) is the quad's scissor rectangle;
+ *   - `target` (a canvas of the same document, shared context only) is drawn into instead of the layer's own canvas;
  *   - `background` (0-255, default black) clears the canvas first. Returns false when nothing could be drawn (context
  *     lost or the layer disposed).
  * Canvas px are the pane canvas' own pixels (canvas.width x canvas.height); the caller sizes the canvas.
@@ -392,10 +393,13 @@ void main() {
       if (this._live()) this.gl.deleteTexture(entry.texture);
     }
 
-    draw({ quads = [], windowCenter = null, windowWidth = null, invert = false, background = [0, 0, 0] } = {}) {
+    draw({ quads = [], windowCenter = null, windowWidth = null, invert = false, background = [0, 0, 0], target = null } = {}) {
       if (!this._live()) return false;
       const gl = this.gl;
-      const canvas = this.canvas;
+      // `target`: another canvas of the same document to present into (the slide HUD's overview inset). Only on the
+      // shared context: a per-pane context draws into its own canvas alone.
+      if (target && target !== this.canvas && !this._shared) return false;
+      const canvas = target || this.canvas;
       if (this._shared) {
         if (!this._shared.beginDraw(canvas)) return false;
       } else {

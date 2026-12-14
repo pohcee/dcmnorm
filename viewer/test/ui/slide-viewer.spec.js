@@ -20,6 +20,7 @@ test.beforeAll(async () => {
   // Monochrome: every tile is its own flat grey, so each tile's own default window differs from every other's.
   // One level of 32 x 24 tiles (768, over PLACEHOLDER_PRELOAD_MAX_TILES): only the tiles in view are ever requested.
   await writeSlideFolder(wasm, tmp, "one-level", { columns: 2048, rows: 1536, tile: 64, levels: [1] });
+  await writeSlideFolder(wasm, tmp, "two-paths", { columns: 1024, rows: 768, tile: 256, levels: [1, 4], opticalPaths: 2 });
   await writeSlideFolder(wasm, tmp, "mono-slide", { columns: 2048, rows: 1536, tile: 256, levels: [1, 4], monochrome: true });
   // A series of only a LABEL and an OVERVIEW: no level to open. The slide's own files, its levels left out.
   const extrasOnly = F.syntheticSlide(wasm, { columns: 512, rows: 512, tile: 256, levels: [1], extras: ["LABEL", "OVERVIEW"] }).filter((f) => /LABEL|OVERVIEW/.test(f.name));
@@ -229,4 +230,160 @@ test("a source without the wsi capability says it can't show whole slide images"
   });
   await expect(page.locator(".viewport-pane.active .viewer-placeholder")).toHaveText("This source can't show whole slide images");
   expect(await slideActive(page)).toBe(false);
+});
+
+// ---- the slide overlay (src/viewer/slide-hud.js) ----
+
+test("the overlay shows magnification, level, scale bar and inset; pinning a level holds it while zooming", async ({ page }) => {
+  await openFolder(page, folder("slide")); // pixelSpacingMm 0.0005 (the default), objectiveLensPower 40
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  const hud = page.locator(".viewport-pane.active .slide-hud");
+  const L = await fitLevel(page); // the level chooseLevel gives at fit for this pane size
+  expect(L).toBeLessThan(2); // so the coarsest level below is never the one in use before pinning
+  await expect(hud.locator('[data-hud-menu="slideLevel"]')).toHaveText(`Level ${L + 1}/3 (1/${4 ** L}) · Auto`);
+  await expect(hud.locator(".slide-mag")).toHaveText(/^≈ [\d.]+×$/);
+  await expect(hud.locator(".slide-objective")).toHaveText("scanned 40×");
+  await expect(page.locator(".viewport-pane.active .slide-scalebar")).toHaveText(/^\d+ (µm|mm)$/);
+  await expect(page.locator(".viewport-pane.active .slide-inset")).toBeVisible();
+  await hud.locator('[data-hud-menu="slideLevel"]').click();
+  await page.getByRole("menuitem", { name: "Level 3 (1/16)" }).click();
+  await expect(hud.locator('[data-hud-menu="slideLevel"]')).toHaveText("Level 3/3 (1/16) · Pinned");
+  expect(await page.evaluate(() => viewportGrid.activeController.slideViewport.pinnedLevel)).toBe(2);
+  const box = await page.locator(".viewport-pane.active .viewport-area").boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  for (let i = 0; i < 15; i++) await page.mouse.wheel(0, -300);
+  await expect(hud.locator('[data-hud-menu="slideLevel"]')).toHaveText(/^Level 3\/3/);
+  expect(await page.evaluate(() => viewportGrid.activeController.slideViewport.camera.scale)).toBeGreaterThan(1);
+  // Auto returns to the automatic choice (at this zoom, the base level).
+  await hud.locator('[data-hud-menu="slideLevel"]').click();
+  await page.getByRole("menuitem", { name: "Auto" }).click();
+  await expect(hud.locator('[data-hud-menu="slideLevel"]')).toHaveText(/^Level 1\/3 \(1\/1\) · Auto$/);
+});
+
+test("the image line of a slide opens the level menu", async ({ page }) => {
+  await openFolder(page, folder("slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await page.locator(".viewport-pane.active .hud-subtitle").click();
+  await expect(page.getByRole("menuitem", { name: "Level 3 (1/16)" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Auto" })).toBeVisible();
+});
+
+test("the label is not requested until the LABEL button is pressed, and closing the pop-over drops the image", async ({ page }) => {
+  await openFolder(page, folder("slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  const labelSop = await page.evaluate(() => viewportGrid.activeController.slideViewport.slide.extras.find((e) => e.kind === "LABEL").sopInstanceUid);
+  await page.waitForTimeout(500);
+  const touching = () => page.evaluate((sop) => window.__dvSource.requestLog.filter((r) => r.sopInstanceUID === sop).length, labelSop);
+  expect(await touching()).toBe(0);
+  await expect(page.locator(".viewport-pane.active .slide-extra-pop")).toHaveCount(0);
+  await expect(page.locator('.viewport-pane.active .slide-extra-btn[data-extra="LABEL"]')).toBeVisible();
+  await expect(page.locator('.viewport-pane.active .slide-extra-btn[data-extra="OVERVIEW"]')).toBeVisible();
+  await page.locator('.viewport-pane.active .slide-extra-btn[data-extra="LABEL"]').click();
+  const image = page.locator(".viewport-pane.active .slide-extra-pop img");
+  await expect(image).toBeVisible();
+  expect(await touching()).toBeGreaterThan(0);
+  await page.locator(".viewport-pane.active .slide-extra-close").click();
+  await expect(page.locator(".viewport-pane.active .slide-extra-pop")).toHaveCount(0);
+  expect(await page.locator(".viewport-pane.active .slide-extra-pop img").count()).toBe(0);
+});
+
+test("a slide without LABEL or OVERVIEW has no such buttons; one without PixelSpacing or objective has no magnification", async ({ page }) => {
+  await openFolder(page, folder("one-level"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await expect(page.locator(".viewport-pane.active .slide-extra-btn")).toHaveCount(0);
+  await expect(page.locator(".viewport-pane.active .slide-objective")).toHaveCount(0);
+  await expect(page.locator(".viewport-pane.active .slide-hud [data-hud-menu=slideFocal]")).toBeHidden();
+  await expect(page.locator(".viewport-pane.active .slide-hud [data-hud-menu=slidePath]")).toBeHidden();
+});
+
+test("changing the focal plane redraws from that plane's frames", async ({ page }) => {
+  await openFiles(page, [repoFile("wsi_synth/full_mono_2planes.dcm")]);
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  const hud = page.locator(".viewport-pane.active .slide-hud");
+  await expect(hud.locator('[data-hud-menu="slideFocal"]')).toHaveText(/Focal plane 1\/2/);
+  const planeOf = (frame) => page.evaluate((f) => { const l = viewportGrid.activeController.slideViewport.slide.levels[0]; return f >= (l.tiles.tilesAcross * l.tiles.tilesDown); }, frame);
+  await hud.locator('[data-hud-menu="slideFocal"]').click();
+  await page.getByRole("menuitem", { name: /Focal plane 2/ }).click();
+  await expect(hud.locator('[data-hud-menu="slideFocal"]')).toHaveText(/Focal plane 2\/2/);
+  expect(await page.evaluate(() => viewportGrid.activeController.slideViewport.focalPlane)).toBe(1);
+  // A frame of the second plane (past the first plane's tiles) is requested.
+  await expect.poll(async () => {
+    const frames = await page.evaluate(() => window.__dvSource.requestLog.filter((r) => r.action === "studies.wsiTile").map((r) => r.frameIndex));
+    for (const f of frames) if (await planeOf(f)) return true;
+    return false;
+  }).toBe(true);
+});
+
+test("a click in the overview inset moves the view there", async ({ page }) => {
+  await openFolder(page, folder("slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await page.evaluate(() => viewportGrid.activeController.slideViewport.zoomTo(1));
+  const inset = await page.locator(".viewport-pane.active .slide-inset").boundingBox();
+  await page.mouse.click(inset.x + inset.width * 0.9, inset.y + inset.height * 0.9);
+  const c = await page.evaluate(() => viewportGrid.activeController.slideViewport.camera);
+  expect(c.centerX).toBeGreaterThan(4096 * 0.8);
+  expect(c.centerY).toBeGreaterThan(3072 * 0.8);
+  expect(c.scale).toBe(1);
+});
+
+test("the overview inset draws the coarsest level's tiles and asks for nothing the viewport did not", async ({ page }) => {
+  await openFolder(page, folder("slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await page.evaluate(() => viewportGrid.activeController.slideViewport._idleForTest());
+  const before = await page.evaluate(() => window.__dvSource.requestLog.length);
+  const out = await page.evaluate(() => {
+    const s = viewportGrid.activeController.slideViewport;
+    const canvas = document.querySelector(".viewport-pane.active .slide-inset-canvas");
+    const tiles = s.drawOverview(canvas);
+    const coarsest = s.slide.levels.length - 1;
+    const l = s.slide.levels[coarsest];
+    const ctx = canvas.getContext("2d");
+    // a point inside the first coarsest tile: its flat colour names (level, column, row)
+    const px = ctx.getImageData(Math.floor((canvas.width * (l.tileWidth / 2)) / l.columns), Math.floor((canvas.height * (l.tileHeight / 2)) / l.rows), 1, 1).data;
+    return { tiles, colour: [px[0], px[1], px[2]], want: window.__dvTest.slideTileColour(coarsest, 0, 0) };
+  });
+  expect(out.tiles).toBeGreaterThan(0);
+  expect(out.colour).toEqual(out.want);
+  expect(await page.evaluate(() => window.__dvSource.requestLog.length)).toBe(before);
+});
+
+test("a slide overlay works in a pane on a secondary screen", async ({ page }) => {
+  await openFolder(page, folder("slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  // The HUD finds its document and window from the pane, not from globals: built in a foreign document it still works.
+  const text = await page.evaluate(async () => {
+    const c = viewportGrid.activeController;
+    const frame = document.createElement("iframe");
+    document.body.appendChild(frame);
+    const other = frame.contentDocument;
+    const pane = other.importNode(c.$root[0], true);
+    other.body.appendChild(pane);
+    const hud = new DVSlideHud.SlideHud({ root: pane, slideViewport: c.slideViewport, source: c.source, studyUid: c.studyEntry.studyInstanceUID, seriesUid: c.selectedSeries.seriesInstanceUID });
+    const line = pane.querySelector('.slide-hud [data-hud-menu="slideLevel"]').textContent;
+    hud.destroy();
+    frame.remove();
+    return line;
+  });
+  expect(text).toMatch(/^Level \d\/3 \(1\/\d+\) · Auto$/);
+});
+
+test("changing the optical path requests that path's frames and the line names the path", async ({ page }) => {
+  await openFolder(page, folder("two-paths"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  const hud = page.locator(".viewport-pane.active .slide-hud");
+  await expect(hud.locator('[data-hud-menu="slidePath"]')).toHaveText("Optical path: 1");
+  await expect(hud.locator('[data-hud-menu="slideFocal"]')).toBeHidden();
+  const before = await page.evaluate(() => window.__dvSource.requestLog.filter((r) => r.action === "studies.wsiTile").length);
+  await hud.locator('[data-hud-menu="slidePath"]').click();
+  await page.getByRole("menuitem", { name: /^Optical path 2/ }).click();
+  await expect(hud.locator('[data-hud-menu="slidePath"]')).toHaveText(/^Optical path: .+/);
+  await expect(hud.locator('[data-hud-menu="slidePath"]')).not.toHaveText("Optical path: 1");
+  expect(await page.evaluate(() => viewportGrid.activeController.slideViewport.opticalPath)).toBe(1);
+  await expect.poll(() => page.evaluate(() => window.__dvSource.requestLog.filter((r) => r.action === "studies.wsiTile").length)).toBeGreaterThan(before);
+  // The frames of path 2 sit past path 1's on a TILED_FULL level: one is requested.
+  const second = await page.evaluate(() => { const levels = viewportGrid.activeController.slideViewport.slide.levels;
+    return window.__dvSource.requestLog.filter((r) => r.action === "studies.wsiTile").some((r) => {
+      const l = levels.find((x) => x.sop === r.sopInstanceUID);
+      return l && r.frameIndex >= l.tiles.tilesAcross * l.tiles.tilesDown; }); });
+  expect(second).toBe(true);
 });

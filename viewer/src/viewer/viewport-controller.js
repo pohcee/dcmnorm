@@ -681,6 +681,8 @@ class ViewportController {
     this.measureOverlay = typeof DVMeasurements !== "undefined" ? new DVMeasurements.MeasurementOverlay(this) : null;
     // The whole slide viewport (src/viewer/slide-viewport.js), made when this pane first opens a slide.
     this.slideViewport = null;
+    // Its overlay (src/viewer/slide-hud.js): made with an open slide, gone with it.
+    this.slideHud = null;
 
     this._wireEvents();
     this._resizeObserver = new this.win.ResizeObserver((entries) => {
@@ -847,6 +849,7 @@ class ViewportController {
     // context per pane (?gpuShared=0), the WebGL2 context - browsers cap the number of live contexts
     // a page may hold, so it is freed deterministically on pane teardown, not by garbage collection.
     if (this.mprController) this.mprController.disposeGpuRenderer();
+    if (this.slideHud) this.slideHud.destroy();
     if (this.slideViewport) this.slideViewport.destroy(); // its tiles, requests and tile layer
     if (this.measureOverlay) this.measureOverlay.destroy();
     $(this.win).off(this._eventNamespace);
@@ -1000,10 +1003,12 @@ class ViewportController {
   // The image line's menu: an MPR / 3D pane's settings ({ title } from mprHudLine), else the stack's navigation.
   _setImageLineMenu(mprLine) {
     const $line = this.$root.find(".hud-subtitle");
-    const menu = mprLine ? "mpr" : "navigation";
+    // A slide has no stack to move through: its image line opens the slide level menu.
+    const slide = !mprLine && this.slideViewport && this.slideViewport.active;
+    const menu = mprLine ? "mpr" : slide ? "slideLevel" : "navigation";
     if ($line.attr("data-hud-menu") === menu && (!mprLine || $line.attr("title") === mprLine.title)) return;
     $line.attr("data-hud-menu", menu);
-    $line.attr("title", mprLine ? mprLine.title : VC_IMAGE_LINE_TITLE);
+    $line.attr("title", mprLine ? mprLine.title : slide ? "Level: pin a level, or back to automatic" : VC_IMAGE_LINE_TITLE);
   }
 
   // ---- Pixel/voxel value probe ----
@@ -1088,6 +1093,10 @@ class ViewportController {
       }
     }
     this.stopMultiframePlayback();
+    if (this.slideHud) {
+      this.slideHud.destroy();
+      this.slideHud = null;
+    }
     if (this.slideViewport) this.slideViewport.close();
     this.currentRenderedImageSrc = "";
     this.currentRenderedMimeType = "";
@@ -5630,6 +5639,11 @@ class ViewportController {
     const opened = await this.slideViewport.open(series);
     if (!opened || this.selectedSeries !== series || this.destroyed) return;
     this.$root.find(".viewer-placeholder").hide();
+    if (this.slideHud) this.slideHud.destroy();
+    this.slideHud = new DVSlideHud.SlideHud({
+      root: this.$root[0], slideViewport: this.slideViewport, source: this.source,
+      studyUid: this.studyEntry && this.studyEntry.studyInstanceUID, seriesUid: series.seriesInstanceUID,
+    });
     this._setHud(getSeriesDisplayLabel(series), `Slide · ${this.slideViewport.slide.levels.length} levels`);
     // A slide has no scroll, crosshair or MPR tool, and W/L only on a monochrome slide: anything but its own tools
     // becomes Pan.
