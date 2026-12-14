@@ -173,3 +173,36 @@ test("an int16 texture without rescale values draws like one with slope 1 and in
   expect(Math.abs(out[0] - 64)).toBeLessThanOrEqual(2);
   expect(out[1]).toBe(out[0]);
 });
+
+test("a texture upload WebGL refuses throws, holds no texture, and an earlier unrelated error does not fail the next upload", async ({ page }) => {
+  await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+  const out = await page.evaluate(() => {
+    const pane = document.getElementById("viewport-pane-template").content.cloneNode(true);
+    const holder = document.createElement("div");
+    holder.appendChild(pane);
+    document.body.appendChild(holder);
+    const canvas = holder.querySelector(".viewer-tile-canvas");
+    const layer = new DVTileLayer.GpuTileLayer(canvas);
+    const gl = layer.gl;
+    const colour = (w, h) => ({ texture: { width: w, height: h, sampleFormat: "rgb8", compression: "none" }, dataBytes: new Uint8Array(w * h * 3) });
+    // A texture bigger than the device allows: texImage2D sets INVALID_VALUE and returns normally.
+    const max = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+    const realTexImage2D = gl.texImage2D.bind(gl);
+    gl.texImage2D = (target, level, internal, w, h, ...rest) => realTexImage2D(target, level, internal, w === 2 ? max + 1 : w, h, ...rest);
+    let refused = null;
+    try { layer.upload("big", colour(2, 2)); } catch (error) { refused = error.message; }
+    gl.texImage2D = realTexImage2D;
+    const heldAfterRefusal = layer._textures.has("big");
+    // A stale error left by someone else's call: the next upload is still good.
+    gl.bindTexture(0x1234, null);
+    let ok = true;
+    try { layer.upload("good", colour(4, 4)); } catch { ok = false; }
+    const held = layer._textures.has("good");
+    layer.dispose();
+    holder.remove();
+    return { refused, heldAfterRefusal, ok, held };
+  });
+  expect(out.refused).toMatch(/GL error/);
+  expect(out.heldAfterRefusal).toBe(false);
+  expect(out).toMatchObject({ ok: true, held: true });
+});

@@ -319,6 +319,9 @@ void main() {
       }
       const gl = this.gl;
       let entry;
+      // texImage2D reports a refused upload (too large, out of memory) only through getError: errors left by earlier
+      // calls are cleared first, so the one read after the upload is this upload's.
+      for (let i = 0; i < 16 && gl.getError() !== gl.NO_ERROR; i++);
       const texture = gl.createTexture();
       try {
         gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -332,6 +335,8 @@ void main() {
         } else {
           entry = this._uploadPayload(source);
         }
+        const glError = gl.getError();
+        if (glError !== gl.NO_ERROR) throw new Error(`Tile texture upload failed (GL error ${glError})`);
         const filter = entry.kind === "color" ? gl.LINEAR : gl.NEAREST;
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);

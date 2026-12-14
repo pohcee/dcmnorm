@@ -4,6 +4,29 @@ const { openPhantom, openKind, openPhantomInTwoLinkedPanes, openFindings } = req
 // The page's global viewportGrid is the debug hook (no window.__dvGrid, see slide-viewer.spec.js).
 const line = (page) => page.locator(".viewport-pane.active .hud-subtitle");
 const tiles = (page, fn, arg) => page.evaluate(fn, arg);
+// Each phantom slice's own signature (test/fixtures.mjs phantomPixels): the rod's radius is 3 + slice % 6, so the
+// width of the rod along image row 32 (in image pixels) tells the slices apart. rodWidths reads it from each cell.
+const expectedRodWidth = (slice) => {
+  let n = 0;
+  for (let x = 0; x < 64; x++) if (Math.hypot(x - (31.5 + 64 * 0.12), 32 - 31.5) < 3 + (slice % 6)) n++;
+  return n;
+};
+const rodWidths = (page) => page.evaluate(() => {
+  const t = viewportGrid.activeController.tileMode;
+  return t._cellRectsForTest().map((r) => {
+    const s = Math.min(r.w, r.h) / 64;
+    const y = r.y + r.h / 2 + 0.5 * s;
+    const row = [];
+    // Image x 29..50 holds every radius's rod (centre 39.18, radius up to 8).
+    for (let x = Math.floor(r.x + r.w / 2 + (29 - 32) * s); x < r.x + r.w / 2 + (50 - 32) * s; x++) row.push(t._readPixelForTest([x, y])[0]);
+    const water = t._readPixelForTest([r.x + r.w / 2 + (24.5 - 32) * s, y])[0];
+    const top = Math.max(...row);
+    if (top <= water + 30) return 0; // no rod: a blank or wrong cell
+    return row.filter((v) => v > (water + top) / 2).length / s;
+  });
+});
+// The widths of two radii differ by 2 image px; the drawn edge (filtered) reads up to about 1 px wider.
+const sameRod = (widths, slices) => widths.map((w, i) => Math.abs(w - expectedRodWidth(slices[i])) < 1);
 
 test("2x2 tiles show consecutive images, the wheel moves a row, Page Down and Page Up a page", async ({ page }) => {
   await openPhantom(page); // ui/write-helpers.js: study A1, the 12-slice phantom in the active pane
@@ -60,6 +83,9 @@ test("each cell draws its own image, labelled with its number, on the tile canva
   });
   expect(centres).toHaveLength(9);
   for (const px of centres) expect(Math.max(...px)).toBeGreaterThan(0); // the phantom's rod, not the empty cell
+  // Each cell is its own image, in order: the rod's radius differs from slice to slice.
+  const widths = await rodWidths(page);
+  expect(sameRod(widths, [1, 2, 3, 4, 5, 6, 7, 8, 9]), JSON.stringify(widths)).toEqual(Array(9).fill(true));
   // invert is shared across the grid: every centre changes
   await page.evaluate(() => viewportGrid.activeController.toggleViewerImageInvert());
   const inverted = await tiles(page, () => {
@@ -327,6 +353,10 @@ test("a failed tile is tried again when it comes back on screen", async ({ page,
   await page.evaluate(() => viewportGrid.activeController.tileMode._idleForTest());
   const [, , third] = await centres(page);
   expect(third).not.toEqual([128, 0, 0]);
+  // Image 3 itself, not a blank or error cell.
+  expect(Math.max(...third)).toBeGreaterThan(0);
+  const widths = await rodWidths(page);
+  expect(sameRod([widths[2]], [3]), JSON.stringify(widths)).toEqual([true]);
 });
 
 test("a pane's slide viewport and tile mode draw with the pane's one tile layer", async ({ page }) => {
