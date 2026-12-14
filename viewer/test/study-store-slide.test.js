@@ -119,3 +119,54 @@ test("a KOS series' thumbnail of a slide reference is the slide's thumbnail, nev
     assert.equal(got.frameIndex, 0);
   }
 });
+
+test("a THUMBNAIL the same size as a level is still the series thumbnail", () => {
+  const e = S.buildSeriesList(metadata([inst("9.1", "VOLUME", 1000, 750), inst("9.2", "THUMBNAIL", 1000, 750), inst("9.3", "VOLUME", 500, 375)]))[0];
+  assert.deepEqual(e.slide.levels.map((i) => i.sopInstanceUID), ["9.1", "9.3"]);
+  assert.equal(e.slide.thumbnail.sopInstanceUID, "9.2");
+  assert.equal(e.representative.sopInstanceUID, "9.2");
+});
+
+test("a same-size instance dropped from the levels still belongs to its slide", () => {
+  const md = metadata([inst("9.1", "VOLUME", 4000, 3000), inst("9.2", "VOLUME", 4000, 3000), inst("9.3", "VOLUME", 1000, 750)]);
+  const seriesList = S.buildSeriesList(md);
+  assert.ok(S.slideOwnsSop(seriesList[0], "9.2"));
+  assert.equal(S.findSlideSeriesForSop({ seriesList }, "9.2"), seriesList[0]);
+});
+
+test("the key-image listing keeps references to a slide's other levels, LABEL and OVERVIEW", () => {
+  const KOS = "1.2.840.10008.5.1.4.1.1.88.59";
+  const kos = { SOPInstanceUID: "9.9", SOPClassUID: KOS, SeriesInstanceUID: "1.2.3.5", InstanceNumber: "1", ConceptNameCodeSequence: [{ CodeMeaning: "Of Interest" }],
+    ContentSequence: ["9.2", "9.4", "9.1", "9.3", "9.5"].map((r) => ({ ValueType: "IMAGE", ReferencedSOPSequence: [{ ReferencedSOPClassUID: WSI, ReferencedSOPInstanceUID: r }] })) };
+  const md = { StudyInstanceUID: "1.2.3", series: [
+    { SeriesInstanceUID: "1.2.3.4", Modality: "SM", SeriesNumber: "3", instances: [inst("9.1", "LABEL", 800, 300), inst("9.2", "VOLUME", 40000, 30000), inst("9.3", "OVERVIEW", 1200, 400), inst("9.4", "VOLUME", 10000, 7500), inst("9.5", "VOLUME", 10000, 7500)] },
+    { SeriesInstanceUID: "1.2.3.5", Modality: "KO", instances: [kos] },
+  ] };
+  const entry = { studyInstanceUID: "1.2.3", metadata: md, seriesList: S.buildSeriesList(md) };
+  const refs = S.collectKeyImageReferences(entry);
+  assert.deepEqual(refs.map((r) => r.sopUid), ["9.2", "9.4", "9.1", "9.3", "9.5"]);
+  assert.ok(refs.every((r) => r.seriesUid === "1.2.3.4" && r.sopClass === WSI && r.kosSop === "9.9"));
+  assert.ok(refs.every((r) => r.seriesNumber != null), JSON.stringify(refs.map((r) => r.seriesNumber)));
+});
+
+test("reloadStudyMetadata picks up a same-size instance that arrives later as part of the slide", async () => {
+  const metas = [
+    metadata([inst("9.2", "VOLUME", 40000, 30000)]),
+    metadata([inst("9.2", "VOLUME", 40000, 30000), inst("9.6", "VOLUME", 40000, 30000)]),
+  ];
+  let n = 0;
+  const source = { wsReady: true, wsRequest: async () => ({ metadata: metas[Math.min(n++, 1)] }), can: () => false };
+  const prevDoc = globalThis.document;
+  globalThis.document = { dispatchEvent: () => {} };
+  globalThis.$ = () => ({ length: 0 });
+  try {
+    const store = new S.StudyStore(source, {});
+    const entry = await store.getOrLoadStudy("1.2.3");
+    assert.equal(S.slideOwnsSop(entry.seriesList[0], "9.6"), false);
+    await store.reloadStudyMetadata("1.2.3");
+    assert.ok(S.slideOwnsSop(entry.seriesList[0], "9.6"));
+  } finally {
+    globalThis.document = prevDoc;
+    delete globalThis.$;
+  }
+});

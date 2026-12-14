@@ -120,16 +120,26 @@ function groupSlideSeries(instances) {
     previous = entry.size;
     levels.push(entry.inst);
   }
-  // A lone THUMBNAIL series makes the thumbnail its own base level.
-  const thumbnailLevel = levels.filter((inst) => wsiImageTypeValue3(inst) === "THUMBNAIL").pop() || null;
+  // A lone THUMBNAIL series makes the thumbnail its own base level. The THUMBNAIL is chosen before same-size
+  // levels are dropped, so one the size of a level is still the thumbnail.
+  const thumbnailLevel = sorted.map((entry) => entry.inst).filter((inst) => wsiImageTypeValue3(inst) === "THUMBNAIL").pop() || null;
   const thumbnail = thumbnailLevel || (levels.length ? levels[levels.length - 1] : null);
-  return { levels, label, overview, thumbnail };
+  // Every instance of the slide, a dropped same-size one included: a reference to any of them is to this slide.
+  return { levels, label, overview, thumbnail, members: images };
 }
 
-// True when `sop` is any instance of the series entry's slide: a level, the OVERVIEW or the LABEL.
+// True when `sop` is any instance of the series entry's slide: a level (or a same-size instance left out of
+// the levels), the OVERVIEW or the LABEL.
 function slideOwnsSop(seriesInfo, sop) {
   const g = seriesInfo && seriesInfo.slide;
-  return !!(g && sop && [...g.levels, g.label, g.overview].some((inst) => inst && inst.sopInstanceUID === sop));
+  return !!(g && sop && [...g.levels, ...(g.members || []), g.label, g.overview].some((inst) => inst && inst.sopInstanceUID === sop));
+}
+
+// The instance record of `sop` when it belongs to a slide in `entry` (any level, its OVERVIEW or its LABEL), or null.
+function findSlideMemberInStudy(entry, sop) {
+  const series = findSlideSeriesForSop(entry, sop);
+  const g = series && series.slide;
+  return g ? [...g.levels, ...(g.members || []), g.label, g.overview].find((inst) => inst && inst.sopInstanceUID === sop) || null : null;
 }
 
 // The slide series entry of `entry` that owns `sop` (any level, its OVERVIEW or its LABEL), or null.
@@ -1640,7 +1650,8 @@ function collectKeyImageReferences(entry) {
       for (const { sopInstanceUID, frameIndex } of refs) {
         const key = `${sopInstanceUID}:${frameIndex}`;
         if (seen.has(key)) continue;
-        const image = findImageInstanceInStudy(entry, sopInstanceUID);
+        // A slide's other levels, OVERVIEW and LABEL are not images of its series entry: still a reference to the slide.
+        const image = findImageInstanceInStudy(entry, sopInstanceUID) || findSlideMemberInStudy(entry, sopInstanceUID);
         if (!image) continue;
         seen.add(key);
         const home = (entry.seriesList || [])[findSeriesIndexForInstance(entry.seriesList, image.seriesInstanceUID, image.sopInstanceUID)];
@@ -1950,10 +1961,10 @@ class StudyStore {
     const response = await this.source.wsRequest("studies.metadata", { studyInstanceUID, ...(this.priorityClass ? { priority: this.priorityClass } : {}) });
     const oldList = entry.seriesList;
     const oldById = new Map(oldList.map((series) => [series.id, series]));
-    // A slide entry lists only its base level in `instances`: its other levels, LABEL and OVERVIEW count too.
+    // A slide entry lists only its base level in `instances`: its other levels (same-size ones too), LABEL and OVERVIEW count too.
     const sig = (series) => {
       const g = series.slide;
-      const slideUids = g ? [...g.levels, g.label, g.overview].map((inst) => (inst ? inst.sopInstanceUID : "-")).join(",") : "";
+      const slideUids = g ? [...g.levels, ...(g.members || []), g.label, g.overview].map((inst) => (inst ? inst.sopInstanceUID : "-")).join(",") : "";
       return `${(series.instances || []).map((inst) => inst.sopInstanceUID).join("|")}#${slideUids}`;
     };
     const unchanged = new Set();
