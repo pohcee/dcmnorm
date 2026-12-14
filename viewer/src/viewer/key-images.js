@@ -19,7 +19,9 @@
  *
  * Global `KeyImages` (classic script, needs utils.js hasPerm and view-state.js DVViewState in the browser):
  *   KeyImages.init({config, studyUid, grid, studyStore}) -> boolean (false: no permission, nothing shown)
- *   KeyImages.toggleActive -> boolean          the K hotkey: (un)marks the active pane's image/frame
+ *   KeyImages.toggleActive({ cell }?) -> boolean the K hotkey: (un)marks the active pane's image/frame (tile mode: tile
+ *                                              `cell`, the one under the pointer, else the first tile)
+ *   KeyImages.markState(controller, { cell }?) -> { shown, marked } | null   what toggleActive would (un)mark there
  *   KeyImages.list(studyUid?) -> ref[]           the marked ones as SBR-1 references
  *   KeyImages.items / setItems(list) / addItems(list) / setStored({"sop:frame": kosSop})   for a save sink
  *   KeyImages.title / setTitle({value, scheme, meaning} | null)   for a save sink (null until it has answered: no dropdown)
@@ -28,7 +30,7 @@
  *                                                  the stored ticks; false (nothing changed) when the user has none
  *   KeyImages.setHeld({name, discard} | null)   the list is another user's held unsaved work (DVStudySave): a notice says
  *                                                  whose, with Discard held work (confirmed, then discard())
- * Pure helpers (node tests): createItemStore({onChange?}), refKey, shortLabel, noteTitle, heldText, KOS_TITLES,
+ * Pure helpers (node tests): createItemStore({onChange?}), refKey, slimRef, shortLabel, noteTitle, heldText, KOS_TITLES,
  * fromMetadata(metadata, user, {latestOwn?}) -> {items: ref[], title, kosSop} | null: the user's own newest KOS of the study (not a
  * tombstone, not superseded) as key image references, in the KOS's order, one per (instance, frame), only of instances the
  * study has; `title` is its document title. null: none, or no user.
@@ -69,6 +71,8 @@
     return ref && ref.sop ? `${ref.sop}:${Number.isInteger(ref.frame) ? ref.frame : 0}` : "";
   }
 
+  const MAX_SLIDE_VIEW_CHARS = 512;
+
   // What is kept of a reference: what the KOS needs plus what re-opens it (the view) and labels it.
   function slimRef(ref) {
     const out = { id: ref.id, kind: ref.kind, study: ref.study, series: ref.series, sop: ref.sop };
@@ -77,6 +81,8 @@
     if (ref.seriesNumber != null) out.seriesNumber = ref.seriesNumber;
     if (ref.instanceNumber != null) out.instanceNumber = ref.instanceNumber;
     if (ref.view) out.view = ref.view;
+    // A slide's view (centre, zoom, level, plane, path): draft only, the KOS has no place for it; kept when small.
+    if (ref.slideView && typeof ref.slideView === "object" && JSON.stringify(ref.slideView).length <= MAX_SLIDE_VIEW_CHARS) out.slideView = { ...ref.slideView };
     if (ref.label) out.label = ref.label;
     return out;
   }
@@ -195,7 +201,7 @@
   const overText = (n) =>
     n > MAX_ITEMS ? `${n} key images, more than ${MAX_ITEMS}: remove ${n - MAX_ITEMS} to save them (a save is refused until there are at most ${MAX_ITEMS})` : "";
 
-  const api = { MAX_ITEMS, KOS_TITLES, refKey, createItemStore, shortLabel, noteTitle, fromMetadata, heldText, overText };
+  const api = { MAX_ITEMS, KOS_TITLES, refKey, slimRef, createItemStore, shortLabel, noteTitle, fromMetadata, heldText, overText };
 
   if (typeof window === "undefined" || typeof document === "undefined") return api;
 
@@ -263,13 +269,17 @@
   }
 
   // The key-image reference for what pane `c` shows, or null (nothing, a document, an MPR plane, another study).
-  function paneRef(c) {
+  // In tile mode, tile `cell`'s image (the first tile's when none is given, which is what the pane's star shows).
+  function paneRef(c, cell = 0) {
     if (!ctx || !c || !c.studyEntry || c.studyEntry.studyInstanceUID !== ctx.studyUid) return null;
     if (typeof c.isImageSelectionActive !== "function" || !c.isImageSelectionActive()) return null;
     if (c.mprController && c.mprController.active) return null;
-    const ref = c.getActiveReference({ layout: ctx.grid.layout || "1x1" });
+    const layout = ctx.grid.layout || "1x1";
+    const ref = tileModeOn(c) ? c.getTileCellReference(cell >= 0 ? cell : 0, { layout }) : c.getActiveReference({ layout });
     return ref && ref.sop && ref.series ? ref : null;
   }
+
+  const tileModeOn = (c) => !!(c && c.tileMode && c.tileMode.active && typeof c.getTileCellReference === "function");
 
   // Cheap form of paneRef for the star poll: {sop, frame?} of what the pane shows, without serialising its view.
   function paneKeyRef(c) {
@@ -278,6 +288,11 @@
     if (c.mprController && c.mprController.active) return null;
     const inst = c.getSelectedImageInstance();
     if (!inst || !inst.sopInstanceUID) return null;
+    // A slide is the level it uses as its base (not always the series' own image), with no frame.
+    if (c.slideViewport && c.slideViewport.active) {
+      const base = typeof c.slideBaseInstance === "function" ? c.slideBaseInstance() : inst;
+      return { sop: (base || inst).sopInstanceUID };
+    }
     const frames = typeof c.getSelectedImageFrameCount === "function" ? c.getSelectedImageFrameCount() : 1;
     return frames > 1 ? { sop: inst.sopInstanceUID, frame: (c.selectedFrameIndex || 0) + 1 } : { sop: inst.sopInstanceUID };
   }
@@ -333,7 +348,8 @@
     for (const r of removed) notify("remove", r);
   }
 
-  function toggleRef(ref, { thumbFrom, thumbUrl } = {}) {
+  // thumbOf: a function giving the picture's URL, called only when the ref is added.
+  function toggleRef(ref, { thumbFrom, thumbUrl, thumbOf } = {}) {
     if (heldRefuses()) return false;
     let added;
     try {
@@ -344,7 +360,8 @@
     }
     const key = refKey(ref);
     if (added) {
-      if (thumbUrl) ctx.thumbs.set(key, thumbUrl);
+      const url = thumbUrl || (thumbOf ? thumbOf() : null);
+      if (url) ctx.thumbs.set(key, url);
       else if (thumbFrom) thumbFromPane(thumbFrom, key);
       status(`Key image added (${ctx.store.count()})`);
     } else {
@@ -357,19 +374,30 @@
     return true;
   }
 
-  function toggleController(c) {
+  // { cell }: in tile mode, the tile to mark (K under the pointer); else, and by default, the first tile. A tile's picture is
+  // that tile as drawn, not the whole grid.
+  function toggleController(c, { cell = 0 } = {}) {
     if (!ctx) return false;
-    const ref = paneRef(c);
+    const ref = paneRef(c, cell);
     if (!ref) {
       status(c && c.mprController && c.mprController.active ? "Key images mark an image, not an MPR plane" : "No image of this study to mark in this pane");
       return false;
     }
+    if (tileModeOn(c)) return toggleRef(ref, { thumbOf: () => c.tileMode.cellThumbnail(cell >= 0 ? cell : 0) });
     return toggleRef(ref, { thumbFrom: c });
   }
 
-  function toggleActive() {
+  // { shown, marked } for what K (or the pane menu's key image item) would mark in pane `c`: tile `cell` in tile mode,
+  // else the pane's image. null when key images are off.
+  function markState(c, { cell = 0 } = {}) {
+    if (!ctx) return null;
+    const ref = paneRef(c, cell);
+    return { shown: !!ref, marked: !!ref && ctx.store.has(ref) };
+  }
+
+  function toggleActive(options) {
     if (!ctx) return false;
-    return toggleController(ctx.grid.activeController);
+    return toggleController(ctx.grid.activeController, options);
   }
 
   // The star on every pane's HUD (top right, above the reset button); filled when what the pane shows is marked.
@@ -409,6 +437,8 @@
     const entry = ctx.studyStore.getEntry(ctx.studyUid);
     const list = (entry && entry.seriesList) || [];
     let index = list.findIndex((s) => (s.instances || []).some((i) => i.sopInstanceUID === ref.sop));
+    // Any instance of a slide (another level, OVERVIEW, LABEL) shows the slide's own thumbnail, never that instance.
+    if (index < 0 && typeof slideOwnsSop === "function") index = list.findIndex((s) => slideOwnsSop(s, ref.sop)); // eslint-disable-line no-undef
     if (index < 0) index = list.findIndex((s) => s.seriesInstanceUID === ref.series);
     if (index < 0) return null;
     const sel = `#studies-accordion .thumb-item[data-study-uid="${ctx.studyUid.replace(/["\\]/g, "")}"][data-index="${index}"] .series-thumb-media img`;
@@ -532,9 +562,11 @@
     const show = async () => {
       if (!c.studyEntry || c.studyEntry.studyInstanceUID !== ctx.studyUid) {
         const entry = await ctx.studyStore.getOrLoadStudy(ctx.studyUid);
-        const index = (entry.seriesList || []).findIndex((s) => (s.instances || []).some((i) => i.sopInstanceUID === ref.sop));
+        const index = (entry.seriesList || []).findIndex((s) => (s.instances || []).some((i) => i.sopInstanceUID === ref.sop) || (typeof slideOwnsSop === "function" && slideOwnsSop(s, ref.sop))); // eslint-disable-line no-undef
         await ctx.grid.activateSeriesInPane(ctx.grid.activeIndex, ctx.studyUid, Math.max(0, index));
       }
+      // A key image always opens in 1x1 (a tile grid's zoom and pan are not the image's view).
+      if (c.tileMode && c.tileMode.active) c.setTileGrid("1x1");
       const shown = await c.applyViewState(ref);
       // Restored without its own picture (a reload, another workstation): take it now from the pane.
       if (shown && ctx && !ctx.thumbs.has(key)) thumbFromPane(c, key);
@@ -656,6 +688,7 @@
   return Object.assign(api, {
     init,
     toggleActive,
+    markState,
     list,
     items: () => (ctx ? ctx.store.items() : []),
     setItems(list) {

@@ -183,6 +183,10 @@ VL Whole Slide Microscopy images (SOP class `1.2.840.10008.5.1.4.1.1.77.1.6`) st
 tiles (frames) of a `TotalPixelMatrixColumns` x `TotalPixelMatrixRows` image, usually as a pyramid
 of instances at decreasing resolution in one series. These stitch the tiles back together.
 
+- `describe_wsi_layout(file_paths: list[str]) -> dict` - the slide's tile layout from any of its
+  files (levels, LABEL, OVERVIEW; headers only), as a dict with the camelCase keys of the wasm
+  and Node `describeWsiLayout` and the CLI's `--wsi-layout` ([docs/cli.md](../../docs/cli.md)):
+  `{"levels": [{"level", "tiles"}], "extras", "skipped", "opticalPaths"}`.
 - `describe_wsi(file_paths: list[str]) -> list[WsiLevel]` - the pyramid formed by `file_paths`
   (one file per level; only headers are read), sorted base (largest) level first. `WsiLevel` is
   `{index, input_index, total_columns, total_rows, tile_columns, tile_rows, number_of_frames,

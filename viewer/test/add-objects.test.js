@@ -93,14 +93,14 @@ test("no id collision with the open index", async () => {
   await source.addObjects([obj]);
   source._lru.clear();
   const after = await read();
-  for (const key of Object.keys(before)) assert.deepEqual(Buffer.from(after[key].dataBytes), Buffer.from(before[key].dataBytes), `${key} still decodes its own bytes`);
+  for (const key of Object.keys(before)) F.assertBytesEqual(Buffer.from(after[key].dataBytes), Buffer.from(before[key].dataBytes), `${key} still decodes its own bytes`);
   // the added instance reads its own bytes, once, through the merged index
   const meta = await source.wsRequest("studies.metadata", { studyInstanceUID: F.STUDY_A1 });
   assert.ok(sopsOf(meta.metadata).includes(sop));
   const added = source._index.studies.get(F.STUDY_A1).instances.filter((i) => i.sop === sop);
   assert.equal(added.length, 1);
   assert.match(added[0].id, /^added-1-/);
-  assert.deepEqual(Buffer.from(added[0].readable.file.bytes), Buffer.from(obj.bytes));
+  F.assertBytesEqual(Buffer.from(added[0].readable.file.bytes), Buffer.from(obj.bytes), "bytes differ");
   const ids = source._index.studies.get(F.STUDY_A1).instances.map((i) => i.id);
   assert.equal(new Set(ids).size, ids.length, "instance ids are unique");
   source.close();
@@ -364,4 +364,44 @@ test("positional holders follow their series after a reload: hanging plans, surf
     globalThis.document = prev;
     delete globalThis.$;
   }
+});
+
+// A slide's layout job started before an addObjects merge must not answer (or be cached) after it: the merge's new level
+// shows at once, and the stale job's answer never lands in the cache.
+test("a slide layout running across an addObjects merge is neither joined nor cached: the new level is described", async () => {
+  const slide = F.syntheticSlide(wasm, { columns: 1024, rows: 768, tile: 256, levels: [1, 4] });
+  const [base, coarse] = slide;
+  let release = null;
+  let held = 0;
+  const gate = () => new Promise((resolve) => { release = resolve; });
+  const source = W.createWasmSource({
+    files: [new F.MemFile(base.bytes, base.name)],
+    workers: 2, // the merge's header read runs on the other worker while the layout job waits
+    createWorker: () => {
+      const handler = Worker.createDecodeHandler({ ...F.memEnv(wasm) });
+      return Worker.createInProcessWorker({
+        async handle(op, msg) {
+          if (op === "wsiLayout" && held++ === 0) await gate(); // the first layout job waits
+          return handler.handle(op, msg);
+        },
+        dispose: () => handler.dispose(),
+      });
+    },
+  });
+  const { patients } = await source.ready;
+  source.selectPatient(patients[0].patientKey);
+  withMemBlobs(source);
+  const seriesUid = `${F.SLIDE_STUDY}.1`;
+  const ask = () => source.wsRequest("studies.wsiLayout", { studyInstanceUID: F.SLIDE_STUDY, seriesInstanceUID: seriesUid });
+  await source.wsRequest("studies.metadata", { studyInstanceUID: F.SLIDE_STUDY });
+  const stale = ask();
+  while (!release) await new Promise((resolve) => setTimeout(resolve, 5));
+  const out = await source.addObjects([{ bytes: coarse.bytes, sopInstanceUid: coarse.sop, suggestedPath: "coarse.dcm" }]);
+  assert.deepEqual(out.added, [coarse.sop]);
+  const fresh = ask(); // after the merge: its own job, not the one still running
+  release();
+  assert.equal((await stale).layout.levels.length, 1, "the stale job answers its own caller");
+  assert.equal((await fresh).layout.levels.length, 2, "a caller after the merge sees the added level");
+  assert.equal((await ask()).layout.levels.length, 2, "the cache holds the post-merge layout, not the stale one");
+  source.close();
 });

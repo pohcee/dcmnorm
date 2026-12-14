@@ -19,6 +19,9 @@
 //                                                                         wholeReads? (each file's header bytes only;
 //                                                                         pixelDataOffset null: that file read whole,
 //                                                                         bounded by wholeReadMaxBytes)
+//   wsiLayout     {files: [{id, readable, pixelDataOffset: number | null}], wholeReadMaxBytes?}
+//                                                                      -> WsiSlideLayoutJs (dcmnorm-wasm describeWsiLayout over the same
+//                                                                         header bytes as volumePlan), wholeRead?, wholeReads?
 //   stackPack     {samples (transferred), layers: StoredLayers, contentKind? ("framestack"), window?}
 //                                                                      -> {texture, dataBytes}  (mixed-rescale layers)
 //   volumeFinish  {samples (transferred), plan, layers, targetMaxDim?, window?} -> {texture, dataBytes}
@@ -274,6 +277,26 @@ export function createDecodeHandler(env) {
     return { result, transfer: [raw.dataBytes.buffer] };
   }
 
+  // The header bytes of msg.files (volumePlan, wsiLayout): the bytes before Pixel Data of a file with a frame index; a file
+  // with none (pixelDataOffset null) is read whole, bounded by wholeReadMaxBytes.
+  function headersOf(msg) {
+    const limit = wholeReadLimit(msg);
+    let wholeReads = 0;
+    const headers = (msg.files || []).map((file) => {
+      const offset = file.pixelDataOffset;
+      const source = env.syncSource(file.readable);
+      if (Number.isFinite(offset) && offset > 0) {
+        const header = source.read(0, offset);
+        if (header.length !== offset) throw coded("FRAME_SPAN_INVALID", `bad header: ${header.length} of ${offset} bytes (the file is shorter)`);
+        return header;
+      }
+      if (source.size > limit) throw coded("LOCAL_FILE_TOO_LARGE", `a ${source.size}-byte file is too large to open here (limit ${limit} bytes)`);
+      wholeReads += 1;
+      return env.readWhole(file.readable);
+    });
+    return { headers, wholeReads };
+  }
+
   const ops = {
     frame: frameOp,
     header(msg) {
@@ -287,20 +310,7 @@ export function createDecodeHandler(env) {
     // A volume's slice order and geometry from each file's compact header (the bytes before Pixel Data); a file with no
     // frame index (pixelDataOffset null) is read whole for it, bounded by wholeReadMaxBytes.
     volumePlan(msg) {
-      const limit = wholeReadLimit(msg);
-      let wholeReads = 0;
-      const headers = (msg.files || []).map((file) => {
-        const offset = file.pixelDataOffset;
-        const source = env.syncSource(file.readable);
-        if (Number.isFinite(offset) && offset > 0) {
-          const header = source.read(0, offset);
-          if (header.length !== offset) throw coded("FRAME_SPAN_INVALID", `bad header: ${header.length} of ${offset} bytes (the file is shorter)`);
-          return header;
-        }
-        if (source.size > limit) throw coded("LOCAL_FILE_TOO_LARGE", `a ${source.size}-byte file is too large to open here (limit ${limit} bytes)`);
-        wholeReads += 1;
-        return env.readWhole(file.readable);
-      });
+      const { headers, wholeReads } = headersOf(msg);
       let plan;
       try {
         plan = wasm.planVolume(headers);
@@ -308,6 +318,20 @@ export function createDecodeHandler(env) {
         throw volumeError(error);
       }
       return { result: wholeReads ? { ...plan, wholeRead: true, wholeReads } : plan };
+    },
+    // A slide's levels, tile layouts, LABEL/OVERVIEW images and optical paths from each file's compact header (the same
+    // `files` as volumePlan; wasm.describeWsiLayout). The layout's inputIndex is the file's place in `files`.
+    wsiLayout(msg) {
+      const { headers, wholeReads } = headersOf(msg);
+      let layout;
+      try {
+        layout = wasm.describeWsiLayout(headers);
+      } catch (error) {
+        // dcmnorm refuses a series it can't describe (several series, no instances): permanent for these files.
+        if (error && !error.code) error.code = "WSI_LAYOUT_INVALID";
+        throw error;
+      }
+      return { result: wholeReads ? { ...layout, wholeRead: true, wholeReads } : layout };
     },
     // Stored layers with their own rescale, as one texture (packStoredLayers: the export's quantization).
     stackPack(msg) {

@@ -579,6 +579,17 @@ public final class Dcmnorm {
         return Collections.unmodifiableList(levels);
     }
 
+    /**
+     * The tile layout of a whole slide image from its files (any of its instances, in any order:
+     * pyramid levels, LABEL, OVERVIEW), reading only each file's header: each level, base first,
+     * with its tile grid (TILED_FULL) or every frame's position (TILED_SPARSE), the LABEL and
+     * OVERVIEW extras, the level candidates left out and why, and the optical paths. The same JSON
+     * as the wasm and Node {@code describeWsiLayout} and {@code dcmnorm --wsi-layout}, parsed.
+     */
+    public static WsiLayout describeWsiLayout(List<String> filePaths) throws DcmnormException {
+        return new WsiLayout(Json.asMap(Json.parse(nativeDescribeWsiLayout(Json.encodeStringArray(filePaths)))));
+    }
+
     public static RenderedWsi renderWsi(List<String> filePaths) throws DcmnormException {
         return renderWsi(filePaths, new RenderWsiOptions());
     }
@@ -940,6 +951,8 @@ public final class Dcmnorm {
     private static native long nativeBuildVolume(String filePathsJson) throws DcmnormException;
 
     private static native String nativeDescribeWsi(String filePathsJson) throws DcmnormException;
+
+    private static native String nativeDescribeWsiLayout(String filePathsJson) throws DcmnormException;
 
     private static native RenderedWsi nativeRenderWsi(String filePathsJson, String optionsJson) throws DcmnormException;
 

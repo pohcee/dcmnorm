@@ -13,8 +13,10 @@ use dcmnorm::dicom_io::{
     build_spatial_registration as dcm_build_spatial_registration, build_volume as dcm_build_volume,
     compute_frame_histogram as dcm_compute_frame_histogram,
     compute_instance_histograms as dcm_compute_instance_histograms, dataset_from_standard_json,
-    describe_wsi_files as dcm_describe_wsi_files, dicom_file_to_json, echo_scu as dcm_echo_scu,
-    estimate_translation as dcm_estimate_translation, find_matches_json as dcm_find_matches_json,
+    describe_wsi_files as dcm_describe_wsi_files,
+    describe_wsi_layout_files as dcm_describe_wsi_layout_files, dicom_file_to_json,
+    echo_scu as dcm_echo_scu, estimate_translation as dcm_estimate_translation,
+    find_matches_json as dcm_find_matches_json,
     find_outcome_from_json as dcm_find_outcome_from_json,
     find_request_json as dcm_find_request_json, find_scu as dcm_find_scu,
     find_scu_dataset as dcm_find_scu_dataset, move_scu as dcm_move_scu,
@@ -34,26 +36,26 @@ use dcmnorm::dicom_io::{
     try_extract_passthrough_jpeg_frame as dcm_try_extract_passthrough_jpeg_frame,
     write_dicom_bytes as dcm_write_dicom_bytes, write_dicom_file, write_dicom_json_with_options,
     write_dicom_video as dcm_write_dicom_video, write_dicomdir as dcm_write_dicomdir,
-    CancelMode as DcmCancelMode, CancelSignal, DicomJsonBulkDataMode, DicomJsonFormat,
-    DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions, DicomScp,
-    DicomdirEntry as DcmDicomdirEntry, DicomdirOptions as DcmDicomdirOptions,
-    DicomdirReport as DcmDicomdirReport, DimseLogger, EchoScuOptions as DcmEchoScuOptions,
-    FileIdInstance as DcmFileIdInstance, FileIdLayout as DcmFileIdLayout,
-    FindInformationModel as DcmFindInformationModel, FindJsonNaming as DcmFindJsonNaming,
-    FindMatchOptions as DcmFindMatchOptions, FindOutcome as DcmFindOutcome,
-    FindRequest as DcmFindRequest, FindRequestEnded as DcmFindRequestEnded,
-    FindScuOptions as DcmFindScuOptions, HistogramOptions as DcmHistogramOptions,
-    Initialization as DcmInitialization, Interpolation as DcmInterpolation,
-    MaskMode as DcmMaskMode, MetricChoice as DcmMetricChoice, MoveScuOptions as DcmMoveScuOptions,
-    OverlaySummary as DcmOverlaySummary, PatientFolders as DcmPatientFolders,
-    PlaneParams as DcmPlaneParams, QueryRetrieveLevel as DcmQueryRetrieveLevel,
-    Region as DcmRegion, RegistrationOptions as DcmRegistrationOptions,
-    RenderOutputFormat as DcmRenderOutputFormat, RenderPipelineOptions as DcmRenderPipelineOptions,
-    ScpHandlers as DcmScpHandlers, ScpOptions as DcmScpOptions,
-    SlabProjection as DcmSlabProjection, StoreScuOptions as DcmStoreScuOptions,
-    TextureCompression as DcmTextureCompression, TextureMeta as DcmTextureMeta,
-    TranslationOptions as DcmTranslationOptions, Volume as DcmVolume,
-    WsiLevelInfo as DcmWsiLevelInfo, WsiRenderOptions as DcmWsiRenderOptions,
+    wsi_layout_json as dcm_wsi_layout_json, CancelMode as DcmCancelMode, CancelSignal,
+    DicomJsonBulkDataMode, DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions,
+    DicomJsonWriteOptions, DicomScp, DicomdirEntry as DcmDicomdirEntry,
+    DicomdirOptions as DcmDicomdirOptions, DicomdirReport as DcmDicomdirReport, DimseLogger,
+    EchoScuOptions as DcmEchoScuOptions, FileIdInstance as DcmFileIdInstance,
+    FileIdLayout as DcmFileIdLayout, FindInformationModel as DcmFindInformationModel,
+    FindJsonNaming as DcmFindJsonNaming, FindMatchOptions as DcmFindMatchOptions,
+    FindOutcome as DcmFindOutcome, FindRequest as DcmFindRequest,
+    FindRequestEnded as DcmFindRequestEnded, FindScuOptions as DcmFindScuOptions,
+    HistogramOptions as DcmHistogramOptions, Initialization as DcmInitialization,
+    Interpolation as DcmInterpolation, MaskMode as DcmMaskMode, MetricChoice as DcmMetricChoice,
+    MoveScuOptions as DcmMoveScuOptions, OverlaySummary as DcmOverlaySummary,
+    PatientFolders as DcmPatientFolders, PlaneParams as DcmPlaneParams,
+    QueryRetrieveLevel as DcmQueryRetrieveLevel, Region as DcmRegion,
+    RegistrationOptions as DcmRegistrationOptions, RenderOutputFormat as DcmRenderOutputFormat,
+    RenderPipelineOptions as DcmRenderPipelineOptions, ScpHandlers as DcmScpHandlers,
+    ScpOptions as DcmScpOptions, SlabProjection as DcmSlabProjection,
+    StoreScuOptions as DcmStoreScuOptions, TextureCompression as DcmTextureCompression,
+    TextureMeta as DcmTextureMeta, TranslationOptions as DcmTranslationOptions,
+    Volume as DcmVolume, WsiLevelInfo as DcmWsiLevelInfo, WsiRenderOptions as DcmWsiRenderOptions,
 };
 // Volume rendering (renderVolume / renderVolumePixels), kept in its own import list.
 use dcmnorm::dicom_io::{
@@ -2199,6 +2201,63 @@ impl Task for DescribeWsiTask {
 #[napi]
 pub fn describe_wsi(file_paths: Vec<String>) -> AsyncTask<DescribeWsiTask> {
     AsyncTask::new(DescribeWsiTask {
+        file_paths: file_paths.into_iter().map(PathBuf::from).collect(),
+    })
+}
+
+/// A JSON document, handed to JS as the value `JSON.parse` gives for it (napi's own
+/// `serde_json::Value` conversion needs a feature this crate doesn't enable, and `Task::JsValue`
+/// needs `TypeName`, which `serde_json::Value` doesn't implement).
+pub struct ParsedJson(String);
+
+impl TypeName for ParsedJson {
+    fn type_name() -> &'static str {
+        "unknown"
+    }
+
+    fn value_type() -> ValueType {
+        ValueType::Unknown
+    }
+}
+
+impl ToNapiValue for ParsedJson {
+    unsafe fn to_napi_value(env: sys::napi_env, value: Self) -> Result<sys::napi_value> {
+        let json: Object = Env::from_raw(env)
+            .get_global()?
+            .get_named_property("JSON")?;
+        let parse: Function<String, Unknown> = json.get_named_property("parse")?;
+        Ok(parse.call(value.0)?.raw())
+    }
+}
+
+pub struct DescribeWsiLayoutTask {
+    file_paths: Vec<PathBuf>,
+}
+
+impl Task for DescribeWsiLayoutTask {
+    type Output = String;
+    type JsValue = ParsedJson;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            let layout = dcm_describe_wsi_layout_files(&self.file_paths).map_err(to_napi_err)?;
+            Ok(dcm_wsi_layout_json(&layout).to_string())
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(ParsedJson(output))
+    }
+}
+
+/// The tile layout of a whole slide image from its files (any of its instances: pyramid levels,
+/// LABEL, OVERVIEW; only headers are read): each level, base first, with its tile grid
+/// (TILED_FULL) or every frame's position (TILED_SPARSE), the LABEL/OVERVIEW extras, the level
+/// candidates left out and why, and the optical paths. The same JSON as the wasm package's
+/// `describeWsiLayout` and `dcmnorm --wsi-layout`.
+#[napi]
+pub fn describe_wsi_layout(file_paths: Vec<String>) -> AsyncTask<DescribeWsiLayoutTask> {
+    AsyncTask::new(DescribeWsiLayoutTask {
         file_paths: file_paths.into_iter().map(PathBuf::from).collect(),
     })
 }

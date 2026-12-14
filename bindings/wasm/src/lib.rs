@@ -21,10 +21,10 @@ use dcmnorm::dicom_io::{
     RenderOutputFormat, RenderPipelineOptions, SlabProjection, Volume,
 };
 use dcmnorm::dicom_io::{
-    describe_wsi, find_matches_json, plane_params_for_region, render_volume as dcm_render_volume,
-    render_volume_pixels, render_wsi, resolve_volume_render_params, FindMatchOptions, Region,
-    VolumeRenderOptions, WsiLevelInfo, WsiRenderOptions, WsiRenderOutput,
-    DEFAULT_WSI_MAX_OUTPUT_PIXELS,
+    describe_wsi, describe_wsi_layout, find_matches_json, plane_params_for_region,
+    render_volume as dcm_render_volume, render_volume_pixels, render_wsi,
+    resolve_volume_render_params, wsi_layout_json, FindMatchOptions, Region, VolumeRenderOptions,
+    WsiLevelInfo, WsiRenderOptions, WsiRenderOutput, DEFAULT_WSI_MAX_OUTPUT_PIXELS,
 };
 use dcmnorm_core::Tag;
 use dcmnorm_dictionary::tags;
@@ -1141,6 +1141,8 @@ fn detect_frame_rate(
     (None, None, None)
 }
 
+/// Superseded by `describeWsiLayout`, which also handles focal planes, optical paths and the
+/// LABEL/OVERVIEW images. Kept for compatibility (`metadata().wsiLayout`).
 fn detect_wsi_layout(
     object: &DefaultDicomObject,
     tile_width: u32,
@@ -1681,6 +1683,21 @@ pub fn describe_wsi_files(files: Array) -> Result<JsWsiLevelList, JsError> {
         .collect();
     let value = serde_wasm_bindgen::to_value(&levels).map_err(to_js_err)?;
     Ok(value.unchecked_into())
+}
+
+/// Describes a slide for a viewer: its levels with their tile layouts (compact for TILED_FULL,
+/// one entry per frame for TILED_SPARSE), its LABEL/OVERVIEW images, the instances left out
+/// and its optical paths. Each entry of `headers` is a `Uint8Array` holding a whole file or just
+/// its bytes before Pixel Data (`FrameIndex.header`). The result is plain objects and arrays
+/// (maps are not `Map`s), so `JSON.stringify` of it is the shared `test/wsi_layout` shape.
+#[wasm_bindgen(js_name = describeWsiLayout)]
+pub fn describe_wsi_layout_js(headers: Array) -> Result<JsValue, JsError> {
+    let objects = parse_wsi_files(&headers)?;
+    let refs: Vec<&DefaultDicomObject> = objects.iter().collect();
+    let layout = describe_wsi_layout(&refs).map_err(to_js_err)?;
+    wsi_layout_json(&layout)
+        .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+        .map_err(to_js_err)
 }
 
 /// Stitches a VL Whole Slide Microscopy image into one JPEG/PNG/raw image: `files` are the

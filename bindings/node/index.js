@@ -856,6 +856,7 @@ module.exports.datasetTranscode = nativeBinding.datasetTranscode
 module.exports.datasetWrite = nativeBinding.datasetWrite
 module.exports.datasetWriteHeader = nativeBinding.datasetWriteHeader
 module.exports.describeWsi = nativeBinding.describeWsi
+module.exports.describeWsiLayout = nativeBinding.describeWsiLayout
 module.exports.echoScu = nativeBinding.echoScu
 module.exports.editTags = nativeBinding.editTags
 module.exports.estimateTranslation = nativeBinding.estimateTranslation

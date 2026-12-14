@@ -79,7 +79,28 @@ class ViewportGrid {
 
     this._wireGlobalToolbar();
     this._wireKeyboardShortcuts();
+    this._watchToolbarKind();
     this.attachDocument(document);
+  }
+
+  // Tools by viewport kind: the active pane's paintToolbar hides what its kind can't use (ViewportController
+  // _applyToolbarKind), but the content-driven paint also runs on its own later (a frame drawn, cine, the save menu
+  // learning what it can save) and may show such a control again. An inline style change on one of the controls the
+  // table covers (ViewportKinds.isKindControl; a pane repaints its toolbar on every image, mostly other elements, which
+  // are skipped) re-applies the active pane's kind. It settles at once: applyToolbarKind writes only a control whose
+  // visibility must flip, so with nothing to change ToolbarOverflow and ToolbarMirror see no mutation.
+  // Task 16: a paint that shows a control its kind hides (tile mode: cine, histogram) on every image costs a show,
+  // this hide and a ToolbarOverflow relayout per image; have such a paint ask ViewportKinds.controlAllowed instead.
+  _watchToolbarKind() {
+    if (typeof MutationObserver === "undefined" || typeof document === "undefined") return;
+    const roots = ["patient-info-bar", "viewer-tool-settings"].map((id) => document.getElementById(id)).filter(Boolean);
+    if (!roots.length) return;
+    this._kindObserver = new MutationObserver((records) => {
+      if (typeof ViewportKinds === "undefined" || !records.some((record) => ViewportKinds.isKindControl(record.target))) return;
+      const controller = this.activeController;
+      if (controller && !this._destroyed && typeof controller._applyToolbarKind === "function") controller._applyToolbarKind();
+    });
+    roots.forEach((root) => this._kindObserver.observe(root, { subtree: true, attributes: true, attributeFilter: ["style"] }));
   }
 
   // Binds the grid's document-level handlers on `doc` (idempotent). For a same-origin window
@@ -364,6 +385,7 @@ class ViewportGrid {
     }));
 
     $("#viewer-zoom-range").on("input", (event) => dispatch((c) => {
+      if (c.slideViewport && c.slideViewport.active) return;
       const nativeInfo = c.getNativeZoomInfo();
       const minPercent = c.zoomToNativePercent(c.zoomBounds.min, nativeInfo);
       const maxPercent = c.zoomToNativePercent(c.zoomBounds.max, nativeInfo);
@@ -523,10 +545,19 @@ class ViewportGrid {
       const target = event.target;
       const tag = target && target.tagName;
       if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || (target && target.isContentEditable)) return;
-      // Adjusting or previewing a registration: Enter/Esc and the arrow keys are its own first.
+      // Adjusting or previewing a registration: Enter/Esc and the arrow keys are its own first, whatever kind the active
+      // pane is (the adjustment acts on its own pane, not the active one).
       if (this.paneLink.registration && this.paneLink.registration.handleKey(event)) {
         event.preventDefault();
         return;
+      }
+      // Tools by viewport kind (viewport-kinds.js): a key that stands for a control the active pane's kind can't use
+      // does nothing there, before any tool, measuring, key image or navigation dispatch below.
+      if (typeof ViewportKinds !== "undefined") {
+        const active = this.activeController;
+        // Shift+Up/Down (series navigation) is named apart from the plain arrows (frame / instance navigation).
+        const key = event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown") ? `shift+${event.key}` : event.key;
+        if (!ViewportKinds.shortcutAllowed(ViewportKinds.viewportKindOf(active), key, ViewportKinds.kindOptionsOf(active))) return;
       }
 
       // Shift+Up/Down changes SERIES (checked before the plain Up/Down handling below, since
@@ -544,6 +575,12 @@ class ViewportGrid {
         return;
       }
 
+      // Tile mode: Page Up / Page Down move a page of tiles (the arrows still move a row).
+      if ((event.key === "PageUp" || event.key === "PageDown") && this.activeController && this.activeController.tileMode && this.activeController.tileMode.active) {
+        dispatch((c) => c.stepTilePage(event.key === "PageDown" ? 1 : -1));
+        event.preventDefault();
+        return;
+      }
       if (event.key === "PageUp" || event.key === "ArrowUp") {
         dispatch((c) => c.stepImageSelection(-1));
         event.preventDefault();
@@ -598,7 +635,10 @@ class ViewportGrid {
       }
 
       // K: mark/unmark the active pane's image as a key image (src/viewer/key-images.js; only with study.key_images).
-      if (event.key.toLowerCase() === "k" && typeof KeyImages !== "undefined" && KeyImages.isActive()) return void (KeyImages.toggleActive(), event.preventDefault());
+      // In tile mode K marks the tile under the pointer, else the first tile.
+      if (event.key.toLowerCase() === "k" && typeof KeyImages !== "undefined" && KeyImages.isActive()) {
+        return void (KeyImages.toggleActive({ cell: ViewportGrid.tileUnderPointer(this.activeController) }), event.preventDefault());
+      }
       // Measurements: Delete/Backspace removes the selected one, Esc cancels drawing or deselects, and
       // M G O E X F Q T pick a measuring tool (again: back to the default tool). Not A (auto W/L), R (report),
       // K (key image), S/W/Z/P/C (tools).
@@ -728,6 +768,15 @@ class ViewportGrid {
     if (overlay && (overlay.pending || overlay.textInput)) return true;
     const target = event && event.target;
     return !!(target && target.closest && target.closest("button, input, select, textarea, a, [contenteditable], .viewport-hud-top-right, .viewer-sr"));
+  }
+
+  // Tile mode: the tile under the pointer's last position over the pane (_tilePointer), or -1 (off the pane, a gap, not
+  // in tile mode).
+  static tileUnderPointer(controller) {
+    const tiles = controller && controller.tileMode;
+    const at = controller && controller._tilePointer;
+    if (!tiles || !tiles.active || !at) return -1;
+    return tiles.cellAtClient(at.clientX, at.clientY);
   }
 
   // Whether a pane container's document has left its window (the window closed, or navigated away). Something
@@ -862,10 +911,21 @@ class ViewportGrid {
     // The lower part of a pane is a fusion drop target while a thumbnail is dragged over it (fusion.js).
     if (typeof PaneFusion !== "undefined") PaneFusion.attachDropZone(this, controller);
 
-    // Double-click maximizes the pane within its own window, and again restores the layout.
+    // Where the pointer is over the pane, for K on a tile (tileUnderPointer).
+    viewportArea.on("mousemove", (event) => {
+      controller._tilePointer = { clientX: event.clientX, clientY: event.clientY };
+    });
+    viewportArea.on("mouseleave", () => {
+      controller._tilePointer = null;
+    });
+
+    // Double-click maximizes the pane within its own window, and again restores the layout. In tile mode a double-click on
+    // a tile shows that tile's image in 1x1 instead.
     viewportArea.on("dblclick", (event) => {
       if (ViewportGrid.isPaneDoubleClickIgnored(controller, event)) return;
-      if (!this.toggleMaximize(controller)) return;
+      const tiles = controller.tileMode;
+      const cell = tiles && tiles.active ? tiles.cellAtClient(event.clientX, event.clientY) : -1;
+      if (cell >= 0 ? !controller.showTileCell(cell) : !this.toggleMaximize(controller)) return;
       event.preventDefault();
       // A double-click also selects the word under it (a HUD label); nothing was meant to be selected.
       try {
@@ -1269,6 +1329,7 @@ class ViewportGrid {
 
   destroy() {
     this._destroyed = true;
+    if (this._kindObserver) this._kindObserver.disconnect();
     if (this.paneLink && typeof this.paneLink.destroy === "function") this.paneLink.destroy();
     this.controllers.forEach((controller) => this._destroyController(controller));
     this.controllers = [];

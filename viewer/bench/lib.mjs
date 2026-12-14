@@ -21,7 +21,7 @@ export function recordedPath(path, data = DATA) {
 export const WASM_DIR = join(VIEWER, "app", "vendor", "dcmnorm-wasm");
 export const GPU_ARGS = ["--use-angle=gl", "--enable-gpu", "--ignore-gpu-blocklist"];
 
-const MIME = { ".js": "text/javascript", ".mjs": "text/javascript", ".html": "text/html", ".wasm": "application/wasm", ".json": "application/json" };
+const MIME = { ".js": "text/javascript", ".mjs": "text/javascript", ".html": "text/html", ".wasm": "application/wasm", ".json": "application/json", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf" };
 // The bench page's path under the server's root (viewer/).
 export const PAGE = "/bench/index.html";
 

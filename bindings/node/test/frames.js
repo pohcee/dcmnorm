@@ -167,13 +167,27 @@ async function singleFrame() {
   throwsWithCode(() => d.singleFrameObject(Buffer.from("junk"), 0, span, index.pixel), "bad_span");
 }
 
+// describeWsiLayout against test/wsi_layout/expected.json (the wasm build's result for the same
+// cases, which bindings/wasm/test/wsi-layout-parity.mjs keeps honest). Parsed JSON, not text.
+async function wsiLayout() {
+  const layoutCases = JSON.parse(fs.readFileSync(path.join(repoRoot, "test", "wsi_layout", "expected.json"), "utf8")).cases;
+  assert.ok(layoutCases.length >= 8);
+  for (const c of layoutCases) {
+    const got = await d.describeWsiLayout(c.files.map((f) => fixture(f)));
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(got)), c.layout, `describeWsiLayout ${c.name}`);
+  }
+  await assert.rejects(d.describeWsiLayout([fixture("does-not-exist.dcm")]));
+  return layoutCases.length;
+}
+
 (async () => {
   await expectedFiles();
   await options();
   await errors();
   await limits();
   await singleFrame();
-  console.log(`frames: ${expected.files.length} expected files, options, errors, limits and singleFrameObject OK`);
+  const layouts = await wsiLayout();
+  console.log(`frames: ${expected.files.length} expected files, options, errors, limits, singleFrameObject and ${layouts} WSI layouts OK`);
 })().catch((error) => {
   console.error(error);
   process.exit(1);

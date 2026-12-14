@@ -24,6 +24,23 @@
 //! Columns`) pixels whichever level renders it; it is mapped to a coarser level by the ratio of
 //! the levels' `TotalPixelMatrixColumns`/`Rows`. A region partly outside the matrix is clamped
 //! to it; one entirely outside is an error.
+//!
+//! Layout ([`describe_wsi_layout`]): what a viewer needs to place tiles, from headers alone.
+//! Every input is classified by ImageType value 3: LABEL and OVERVIEW images are extras, never
+//! levels, whatever the input count; VOLUME, THUMBNAIL (or no value 3) instances are levels,
+//! ordered as for [`describe_wsi`]. A TILED_FULL level is described compactly by its tile grid
+//! (the frame of any tile follows from the ordering rule above, see [`WsiTileLayout::Full`]),
+//! so a 100k x 100k level costs two numbers, not one entry per frame. A TILED_SPARSE level
+//! lists every frame with its own pixel position, focal plane and optical path index: an
+//! off-grid tile keeps its position and is drawn there, exactly as [`render_wsi`] places it
+//! (both go through the same helpers). A level candidate that can't be described - a header
+//! that isn't a tiled whole slide level, or a TILED_SPARSE level whose frames can't be placed
+//! (too few PerFrameFunctionalGroupsSequence items, a frame with no position or one before the
+//! origin, a frame with no path identifier on a slide with several paths, or several paths none
+//! of which has an identifier) - is reported in
+//! `skipped` with the reason, instead of failing the call; this happens before same-size
+//! duplicates are dropped, so a broken instance never displaces a good one. Only a
+//! SeriesInstanceUID mismatch among the level candidates fails the whole call.
 
 use dcmnorm_dictionary::{tags, uids};
 use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
@@ -135,6 +152,434 @@ pub struct WsiRenderOutput {
     pub level_region: Region,
     /// How many tiles (frames) were decoded.
     pub tiles_decoded: usize,
+}
+
+/// A slide image that isn't a pyramid level (ImageType value 3).
+#[derive(Clone, Debug, PartialEq)]
+pub enum WsiExtraKind {
+    Label,
+    Overview,
+}
+
+impl WsiExtraKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Label => "LABEL",
+            Self::Overview => "OVERVIEW",
+        }
+    }
+}
+
+/// A LABEL or OVERVIEW image of the slide.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WsiExtraImage {
+    pub kind: WsiExtraKind,
+    /// Position of this instance in the caller's input list.
+    pub input_index: usize,
+    /// Empty when the instance has none.
+    pub sop_instance_uid: String,
+    /// The image's `Columns` x `Rows` (0 when absent).
+    pub columns: u32,
+    pub rows: u32,
+}
+
+/// A level candidate that couldn't be described (it is left out of the layout).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WsiSkippedInstance {
+    pub input_index: usize,
+    /// Empty when the instance has none.
+    pub sop_instance_uid: String,
+    pub reason: String,
+}
+
+/// One item of the base level's `OpticalPathSequence`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WsiOpticalPathInfo {
+    /// `OpticalPathIdentifier`, else the item's 1-based position.
+    pub identifier: String,
+    pub description: Option<String>,
+    pub objective_lens_power: Option<f64>,
+    /// Whether the item (or, with no `OpticalPathSequence`, the top level) has an ICC profile.
+    pub has_icc_profile: bool,
+}
+
+/// One TILED_SPARSE frame: its 0-based position in the level's total pixel matrix and its
+/// focal plane / optical path indexes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WsiSparseTile {
+    /// 0-based frame index.
+    pub frame: u32,
+    pub column_px: u32,
+    pub row_px: u32,
+    /// Index into the level's focal planes (ascending Z offset).
+    pub focal_plane: u32,
+    /// Index into the `OpticalPathSequence`.
+    pub optical_path: u32,
+}
+
+/// Where a level's tiles are.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WsiTileLayout {
+    /// Every tile of the grid is present; tile (column, row) is at (column x tile_columns,
+    /// row x tile_rows) and its frame is
+    /// frame = ((optical_path * focal_planes + focal_plane) * tiles_down + row) * tiles_across + column
+    Full { tiles_across: u32, tiles_down: u32 },
+    /// Every frame with its own position, in frame order. Positions need not be on the grid.
+    Sparse { frames: Vec<WsiSparseTile> },
+}
+
+/// One pyramid level and its tile layout.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WsiLevelLayout {
+    pub level: WsiLevelInfo,
+    pub tiles: WsiTileLayout,
+}
+
+impl WsiLevelLayout {
+    /// The frame holding grid cell (`column`, `row`) of the given focal plane and optical path,
+    /// or `None` when the level has no such tile. For a sparse level this is the last frame
+    /// (in frame order) placed exactly at the cell's top-left corner, the one `render_wsi` draws
+    /// on top (and the viewer shows): an off-grid frame is never returned (it is listed in
+    /// [`WsiTileLayout::Sparse`] at its own position). A sparse lookup scans the level's frames.
+    pub fn frame_at(
+        &self,
+        column: u32,
+        row: u32,
+        focal_plane: u32,
+        optical_path: u32,
+    ) -> Option<u32> {
+        let level = &self.level;
+        match &self.tiles {
+            WsiTileLayout::Full {
+                tiles_across,
+                tiles_down,
+            } => {
+                if column >= *tiles_across
+                    || row >= *tiles_down
+                    || focal_plane as usize >= level.focal_planes
+                    || optical_path as usize >= level.optical_paths
+                {
+                    return None;
+                }
+                let frame = full_frame(
+                    u64::from(*tiles_across),
+                    u64::from(*tiles_down),
+                    level.focal_planes as u64,
+                    u64::from(optical_path),
+                    u64::from(focal_plane),
+                    u64::from(column),
+                    u64::from(row),
+                )?;
+                // A frame past NumberOfFrames doesn't exist, whatever the grid implies.
+                if frame >= level.number_of_frames as u64 {
+                    return None;
+                }
+                u32::try_from(frame).ok()
+            }
+            WsiTileLayout::Sparse { frames } => {
+                let column_px = u64::from(column) * u64::from(level.tile_columns);
+                let row_px = u64::from(row) * u64::from(level.tile_rows);
+                frames
+                    .iter()
+                    .rev()
+                    .find(|tile| {
+                        u64::from(tile.column_px) == column_px
+                            && u64::from(tile.row_px) == row_px
+                            && tile.focal_plane == focal_plane
+                            && tile.optical_path == optical_path
+                    })
+                    .map(|tile| tile.frame)
+            }
+        }
+    }
+}
+
+/// A slide's levels (base first) with their tile layouts, its LABEL/OVERVIEW images, the level
+/// candidates that were left out and the base level's optical paths.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WsiSlideLayout {
+    pub levels: Vec<WsiLevelLayout>,
+    /// In input order.
+    pub extras: Vec<WsiExtraImage>,
+    /// In input order.
+    pub skipped: Vec<WsiSkippedInstance>,
+    /// Empty when there is no level.
+    pub optical_paths: Vec<WsiOpticalPathInfo>,
+}
+
+/// Describes the slide formed by `objects` (any of its instances; headers are enough - pixel
+/// data isn't read): see the module docs' "Layout". Unlike [`describe_wsi`], LABEL/OVERVIEW
+/// images are always extras (even alone, giving a layout with no levels), and a level candidate
+/// that can't be described (its header, or for TILED_SPARSE its frames' placement) is listed
+/// in `skipped` instead of failing the call. Level candidates must share one
+/// SeriesInstanceUID.
+pub fn describe_wsi_layout(objects: &[&DefaultDicomObject]) -> Result<WsiSlideLayout, RenderError> {
+    if objects.is_empty() {
+        return Err(wsi_error("no input instances"));
+    }
+    let mut candidates = Vec::new();
+    let mut extras = Vec::new();
+    let mut skipped = Vec::new();
+    for (input_index, object) in objects.iter().enumerate() {
+        let value3 = text(object, tags::IMAGE_TYPE)
+            .and_then(|value| value.split('\\').nth(2).map(|v| v.trim().to_uppercase()));
+        let kind = match value3.as_deref() {
+            Some("LABEL") => Some(WsiExtraKind::Label),
+            Some("OVERVIEW") => Some(WsiExtraKind::Overview),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            extras.push(WsiExtraImage {
+                kind,
+                input_index,
+                sop_instance_uid: text(object, tags::SOP_INSTANCE_UID).unwrap_or_default(),
+                columns: uint(object, tags::COLUMNS).unwrap_or(0) as u32,
+                rows: uint(object, tags::ROWS).unwrap_or(0) as u32,
+            });
+            continue;
+        }
+        let described = layout_level_info(object, input_index).and_then(|level| {
+            // The tile layout is built per candidate, before the same-size dedup, so a level
+            // whose frames can't be placed is skipped and can't displace a good one.
+            let tiles = level_tiles(object, &level).map_err(skip_reason)?;
+            Ok((level, tiles))
+        });
+        match described {
+            Ok(candidate) => candidates.push(candidate),
+            Err(reason) => skipped.push(WsiSkippedInstance {
+                input_index,
+                sop_instance_uid: text(object, tags::SOP_INSTANCE_UID).unwrap_or_default(),
+                reason,
+            }),
+        }
+    }
+    let (infos, mut tiles): (Vec<WsiLevelInfo>, Vec<Option<WsiTileLayout>>) = candidates
+        .into_iter()
+        .map(|(level, tiles)| (level, Some(tiles)))
+        .unzip();
+    check_one_series(&infos)?;
+    // `tiles` is in candidate order: a level finds its tiles by its input index.
+    let input_slot: Vec<usize> = infos.iter().map(|level| level.input_index).collect();
+    // A viewer keeps one optical path index and one focal plane index for every level, and a
+    // level's index is its position in its own OpticalPathSequence / its own sorted Z offsets: a
+    // level whose paths aren't the base's in the base's order, or (both sparse) whose planes aren't
+    // the base's first planes, would show another path or plane at its zoom, so it is skipped.
+    // Checked before the same-size dedup, so an incompatible candidate never hides a compatible
+    // one of its size. The base is the largest candidate (the first given of equal size).
+    let path_ids = |input_index: usize| -> Vec<String> {
+        optical_path_infos(objects[input_index])
+            .into_iter()
+            .map(|path| path.identifier)
+            .collect()
+    };
+    let plane_keys = |level: &WsiLevelInfo| -> Option<Vec<i64>> {
+        (level.dimension_organization == WsiDimensionOrganization::TiledSparse)
+            .then(|| sorted_focal_planes(objects[level.input_index]))
+    };
+    let base = infos
+        .iter()
+        .fold(None::<&WsiLevelInfo>, |best, level| match best {
+            Some(b)
+                if (b.total_columns, b.total_rows) >= (level.total_columns, level.total_rows) =>
+            {
+                Some(b)
+            }
+            _ => Some(level),
+        });
+    let infos = if let Some(base) = base.cloned() {
+        let base_ids = path_ids(base.input_index);
+        let base_planes = plane_keys(&base);
+        let mut compatible = Vec::with_capacity(infos.len());
+        for level in infos {
+            let reason = if level.input_index == base.input_index {
+                None
+            } else {
+                let ids = path_ids(level.input_index);
+                let planes = plane_keys(&level);
+                if !(ids.len() <= base_ids.len() && ids.iter().zip(&base_ids).all(|(a, b)| a == b))
+                {
+                    Some(format!(
+                        "its optical paths ({}) are not the base level's ({}) in the same order",
+                        ids.join(", "),
+                        base_ids.join(", ")
+                    ))
+                } else if let (Some(planes), Some(base_planes)) = (&planes, &base_planes) {
+                    (!(planes.len() <= base_planes.len() && planes[..] == base_planes[..planes.len()]))
+                        .then(|| {
+                            "its focal planes (Z offsets) are not the base level's first focal planes"
+                                .to_string()
+                        })
+                } else {
+                    None
+                }
+            };
+            match reason {
+                None => compatible.push(level),
+                Some(reason) => skipped.push(WsiSkippedInstance {
+                    input_index: level.input_index,
+                    sop_instance_uid: level.sop_instance_uid.clone().unwrap_or_default(),
+                    reason,
+                }),
+            }
+        }
+        skipped.sort_by_key(|skip| skip.input_index);
+        compatible
+    } else {
+        infos
+    };
+    let levels: Vec<WsiLevelLayout> = pyramid_from(infos)
+        .into_iter()
+        .map(|level| {
+            let slot = input_slot
+                .iter()
+                .position(|&input| input == level.input_index)
+                .expect("every pyramid level comes from a candidate");
+            let tiles = tiles[slot]
+                .take()
+                .expect("dedup keeps each candidate at most once");
+            WsiLevelLayout { level, tiles }
+        })
+        .collect();
+    let optical_paths = levels
+        .first()
+        .map(|base| optical_path_infos(objects[base.level.input_index]))
+        .unwrap_or_default();
+    Ok(WsiSlideLayout {
+        levels,
+        extras,
+        skipped,
+        optical_paths,
+    })
+}
+
+/// The layout as JSON (camelCase), the one shape every binding and the CLI return:
+/// `{ levels: [{ level, tiles }], extras, skipped, opticalPaths }`. A level's `tiles` is
+/// `{ kind: "full", tilesAcross, tilesDown, frameOrder }` or `{ kind: "sparse", frames }`.
+/// Optional values (`description`, `objectiveLensPower`, a level's UIDs and pixel spacing)
+/// are left out when absent.
+pub fn wsi_layout_json(layout: &WsiSlideLayout) -> serde_json::Value {
+    use serde_json::{json, Map, Value};
+    fn level_json(level: &WsiLevelInfo) -> Value {
+        let mut map = Map::new();
+        map.insert("index".into(), json!(level.index));
+        map.insert("inputIndex".into(), json!(level.input_index));
+        map.insert("totalColumns".into(), json!(level.total_columns));
+        map.insert("totalRows".into(), json!(level.total_rows));
+        map.insert("tileColumns".into(), json!(level.tile_columns));
+        map.insert("tileRows".into(), json!(level.tile_rows));
+        map.insert("numberOfFrames".into(), json!(level.number_of_frames));
+        map.insert(
+            "dimensionOrganization".into(),
+            json!(level.dimension_organization.as_str()),
+        );
+        map.insert("focalPlanes".into(), json!(level.focal_planes));
+        map.insert("opticalPaths".into(), json!(level.optical_paths));
+        map.insert("samplesPerPixel".into(), json!(level.samples_per_pixel));
+        map.insert(
+            "photometricInterpretation".into(),
+            json!(level.photometric_interpretation),
+        );
+        map.insert("transferSyntaxUid".into(), json!(level.transfer_syntax_uid));
+        map.insert("imageType".into(), json!(level.image_type));
+        if let Some(uid) = &level.sop_instance_uid {
+            map.insert("sopInstanceUid".into(), json!(uid));
+        }
+        if let Some(uid) = &level.series_instance_uid {
+            map.insert("seriesInstanceUid".into(), json!(uid));
+        }
+        if let Some(spacing) = level.pixel_spacing_mm {
+            map.insert("pixelSpacingMm".into(), json!(spacing));
+        }
+        map.insert("downsample".into(), json!(level.downsample));
+        Value::Object(map)
+    }
+    let levels: Vec<Value> = layout
+        .levels
+        .iter()
+        .map(|entry| {
+            let tiles = match &entry.tiles {
+                WsiTileLayout::Full {
+                    tiles_across,
+                    tiles_down,
+                } => json!({
+                    "kind": "full",
+                    "tilesAcross": tiles_across,
+                    "tilesDown": tiles_down,
+                    "frameOrder": "((opticalPath*focalPlanes+focalPlane)*tilesDown+row)*tilesAcross+column",
+                }),
+                WsiTileLayout::Sparse { frames } => json!({
+                    "kind": "sparse",
+                    "frames": frames
+                        .iter()
+                        .map(|tile| json!({
+                            "frame": tile.frame,
+                            "columnPx": tile.column_px,
+                            "rowPx": tile.row_px,
+                            "focalPlane": tile.focal_plane,
+                            "opticalPath": tile.optical_path,
+                        }))
+                        .collect::<Vec<_>>(),
+                }),
+            };
+            json!({ "level": level_json(&entry.level), "tiles": tiles })
+        })
+        .collect();
+    let extras: Vec<Value> = layout
+        .extras
+        .iter()
+        .map(|extra| {
+            json!({
+                "kind": extra.kind.as_str(),
+                "inputIndex": extra.input_index,
+                "sopInstanceUid": extra.sop_instance_uid,
+                "columns": extra.columns,
+                "rows": extra.rows,
+            })
+        })
+        .collect();
+    let skipped: Vec<Value> = layout
+        .skipped
+        .iter()
+        .map(|item| {
+            json!({
+                "inputIndex": item.input_index,
+                "sopInstanceUid": item.sop_instance_uid,
+                "reason": item.reason,
+            })
+        })
+        .collect();
+    let optical_paths: Vec<Value> = layout
+        .optical_paths
+        .iter()
+        .map(|path| {
+            let mut map = Map::new();
+            map.insert("identifier".into(), json!(path.identifier));
+            if let Some(description) = &path.description {
+                map.insert("description".into(), json!(description));
+            }
+            if let Some(power) = path.objective_lens_power {
+                map.insert("objectiveLensPower".into(), json!(power));
+            }
+            map.insert("hasIccProfile".into(), json!(path.has_icc_profile));
+            Value::Object(map)
+        })
+        .collect();
+    json!({
+        "levels": levels,
+        "extras": extras,
+        "skipped": skipped,
+        "opticalPaths": optical_paths,
+    })
+}
+
+/// [`describe_wsi_layout`] for files, reading only each file's header (up to PixelData).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn describe_wsi_layout_files<P: AsRef<std::path::Path>>(
+    paths: &[P],
+) -> Result<WsiSlideLayout, RenderError> {
+    let headers = read_headers(paths)?;
+    let refs: Vec<&DefaultDicomObject> = headers.iter().collect();
+    describe_wsi_layout(&refs)
 }
 
 /// Whether `object` is a VL Whole Slide Microscopy Image.
@@ -295,6 +740,53 @@ fn frame_optical_path(object: &InMemDicomObject, frame_index: usize) -> Option<S
         .or_else(|| first_item(object, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE).and_then(lookup))
 }
 
+/// The ICC profile of the optical path that frame `frame_index` of a whole slide image belongs
+/// to: TILED_FULL frames are ordered path, focal plane, row, column, so the path is
+/// `frame / (focal planes * tiles across * tiles down)`; a TILED_SPARSE frame names its path by
+/// identifier. `None` when the object is not a whole slide image, has a top-level profile of its
+/// own, or the path has none.
+pub(crate) fn wsi_frame_icc_profile(
+    object: &InMemDicomObject,
+    frame_index: usize,
+) -> Option<Vec<u8>> {
+    let sop_class = text(object, tags::SOP_CLASS_UID)?;
+    if sop_class.trim_end_matches(['\0', ' ']) != uids::VL_WHOLE_SLIDE_MICROSCOPY_IMAGE_STORAGE
+        || object.get(tags::ICC_PROFILE).is_some()
+    {
+        return None;
+    }
+    let paths = items(object, tags::OPTICAL_PATH_SEQUENCE);
+    let path = match dimension_organization(object) {
+        WsiDimensionOrganization::TiledFull => {
+            let tile_columns = uint(object, tags::COLUMNS)?.max(1);
+            let tile_rows = uint(object, tags::ROWS)?.max(1);
+            let across = uint(object, tags::TOTAL_PIXEL_MATRIX_COLUMNS)
+                .unwrap_or(tile_columns)
+                .div_ceil(tile_columns);
+            let down = uint(object, tags::TOTAL_PIXEL_MATRIX_ROWS)
+                .unwrap_or(tile_rows)
+                .div_ceil(tile_rows);
+            let planes = uint(object, tags::TOTAL_PIXEL_MATRIX_FOCAL_PLANES)
+                .unwrap_or(1)
+                .max(1);
+            let per_path = planes.checked_mul(across)?.checked_mul(down)?;
+            usize::try_from(u64::try_from(frame_index).ok()?.checked_div(per_path)?).ok()?
+        }
+        WsiDimensionOrganization::TiledSparse => {
+            if paths.len() < 2 {
+                0
+            } else {
+                let actual = frame_optical_path(object, frame_index)?;
+                optical_path_identifiers(object)
+                    .iter()
+                    .position(|id| !id.is_empty() && *id == actual)?
+            }
+        }
+    };
+    let profile = paths.get(path)?.get(tags::ICC_PROFILE)?;
+    profile.to_bytes().ok().map(|bytes| bytes.to_vec())
+}
+
 /// One frame's 0-based (column, row) position and Z offset from its per-frame
 /// PlanePositionSlideSequence.
 fn sparse_position(item: &InMemDicomObject) -> Option<(i64, i64, Option<f64>)> {
@@ -438,15 +930,7 @@ fn build_pyramid(objects: &[&DefaultDicomObject]) -> Result<Vec<WsiLevelInfo>, R
         levels.push(level_info(object, input_index)?);
     }
     if levels.len() > 1 {
-        let series = levels[0].series_instance_uid.clone();
-        if levels
-            .iter()
-            .any(|level| level.series_instance_uid != series)
-        {
-            return Err(wsi_error(
-                "the inputs belong to different series; pass the levels of one pyramid",
-            ));
-        }
+        check_one_series(&levels)?;
         // LABEL / OVERVIEW images share the series but aren't pyramid levels.
         levels.retain(|level| {
             !matches!(
@@ -460,15 +944,210 @@ fn build_pyramid(objects: &[&DefaultDicomObject]) -> Result<Vec<WsiLevelInfo>, R
             ));
         }
     }
-    // Base first; stable, so of two same-size instances the first given wins.
+    Ok(pyramid_from(levels))
+}
+
+fn check_one_series(levels: &[WsiLevelInfo]) -> Result<(), RenderError> {
+    let Some(first) = levels.first() else {
+        return Ok(());
+    };
+    if levels
+        .iter()
+        .any(|level| level.series_instance_uid != first.series_instance_uid)
+    {
+        return Err(wsi_error(
+            "the inputs belong to different series; pass the levels of one pyramid",
+        ));
+    }
+    Ok(())
+}
+
+/// Orders levels base first (stable, so of two same-size instances the first given wins),
+/// drops same-size duplicates and sets each level's `index` and `downsample`.
+fn pyramid_from(mut levels: Vec<WsiLevelInfo>) -> Vec<WsiLevelInfo> {
     levels.sort_by_key(|level| std::cmp::Reverse((level.total_columns, level.total_rows)));
     levels.dedup_by(|b, a| a.total_columns == b.total_columns && a.total_rows == b.total_rows);
-    let base_columns = f64::from(levels[0].total_columns);
+    let Some(base_columns) = levels.first().map(|base| f64::from(base.total_columns)) else {
+        return levels;
+    };
     for (index, level) in levels.iter_mut().enumerate() {
         level.index = index;
         level.downsample = base_columns / f64::from(level.total_columns);
     }
-    Ok(levels)
+    levels
+}
+
+/// A level's tile layout: its grid for TILED_FULL, every frame for TILED_SPARSE.
+fn level_tiles(
+    object: &InMemDicomObject,
+    level: &WsiLevelInfo,
+) -> Result<WsiTileLayout, RenderError> {
+    Ok(match level.dimension_organization {
+        WsiDimensionOrganization::TiledFull => WsiTileLayout::Full {
+            tiles_across: level.total_columns.div_ceil(level.tile_columns),
+            tiles_down: level.total_rows.div_ceil(level.tile_rows),
+        },
+        WsiDimensionOrganization::TiledSparse => WsiTileLayout::Sparse {
+            frames: sparse_tiles(object, level)?,
+        },
+    })
+}
+
+/// A [`WsiSkippedInstance::reason`]: the error's message without the "whole slide image"
+/// prefix.
+fn skip_reason(error: RenderError) -> String {
+    match error {
+        RenderError::WholeSlide(message) => message,
+        other => other.to_string(),
+    }
+}
+
+/// [`level_info`] for a layout level candidate, which must also be a whole slide image and,
+/// when it has more than one frame, declare its total pixel matrix (a multi-frame instance
+/// without one can't be tiled; a single-frame one is its own one-tile matrix, as for render).
+fn layout_level_info(
+    object: &DefaultDicomObject,
+    input_index: usize,
+) -> Result<WsiLevelInfo, String> {
+    let name =
+        text(object, tags::SOP_INSTANCE_UID).unwrap_or_else(|| format!("input {input_index}"));
+    if !is_whole_slide_object(object) {
+        return Err(format!("{name} is not a VL Whole Slide Microscopy Image"));
+    }
+    let level = level_info(object, input_index).map_err(skip_reason)?;
+    if level.number_of_frames > 1 {
+        for (tag, keyword) in [
+            (tags::TOTAL_PIXEL_MATRIX_COLUMNS, "TotalPixelMatrixColumns"),
+            (tags::TOTAL_PIXEL_MATRIX_ROWS, "TotalPixelMatrixRows"),
+        ] {
+            if uint(object, tag).is_none() {
+                return Err(format!(
+                    "{name} has {} frames but no {keyword}",
+                    level.number_of_frames
+                ));
+            }
+        }
+    }
+    Ok(level)
+}
+
+/// The `OpticalPathSequence` items of `object` (one path from the top level without one).
+fn optical_path_infos(object: &InMemDicomObject) -> Vec<WsiOpticalPathInfo> {
+    let path_items = items(object, tags::OPTICAL_PATH_SEQUENCE);
+    if path_items.is_empty() {
+        return vec![WsiOpticalPathInfo {
+            identifier: "1".to_owned(),
+            description: None,
+            objective_lens_power: None,
+            has_icc_profile: object.get(tags::ICC_PROFILE).is_some(),
+        }];
+    }
+    path_items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| WsiOpticalPathInfo {
+            identifier: text(item, tags::OPTICAL_PATH_IDENTIFIER)
+                .unwrap_or_else(|| (index + 1).to_string()),
+            description: text(item, tags::OPTICAL_PATH_DESCRIPTION),
+            objective_lens_power: float(item, tags::OBJECTIVE_LENS_POWER)
+                .filter(|power| power.is_finite()),
+            has_icc_profile: item.get(tags::ICC_PROFILE).is_some(),
+        })
+        .collect()
+}
+
+/// The TILED_FULL frame of tile (`column`, `row`) of focal plane `plane` and optical path
+/// `path` (see [`WsiTileLayout::Full`]); `None` on overflow.
+fn full_frame(
+    tiles_across: u64,
+    tiles_down: u64,
+    focal_planes: u64,
+    path: u64,
+    plane: u64,
+    column: u64,
+    row: u64,
+) -> Option<u64> {
+    path.checked_mul(focal_planes)?
+        .checked_add(plane)?
+        .checked_mul(tiles_down)?
+        .checked_add(row)?
+        .checked_mul(tiles_across)?
+        .checked_add(column)
+}
+
+/// Every TILED_SPARSE frame of `object` with its position, focal plane index (ascending Z
+/// offset) and optical path index, in frame order. With one optical path every frame belongs
+/// to it; with more, a frame belongs to the first path whose identifier equals its own, a frame
+/// matching none belongs to no path (it is left out), and a frame with no identifier is an
+/// error. A frame with no position, or one before the matrix's origin, is an error.
+fn sparse_tiles(
+    object: &InMemDicomObject,
+    level: &WsiLevelInfo,
+) -> Result<Vec<WsiSparseTile>, RenderError> {
+    let per_frame = items(object, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE);
+    if per_frame.len() < level.number_of_frames {
+        return Err(wsi_error(format!(
+            "TILED_SPARSE level has {} frames but only {} PerFrameFunctionalGroupsSequence items",
+            level.number_of_frames,
+            per_frame.len()
+        )));
+    }
+    let planes = sorted_focal_planes(object);
+    let path_ids = optical_path_identifiers(object);
+    let several_paths = level.optical_paths > 1 || path_ids.len() > 1;
+    // With no identifier at all no frame can be given a path (render_wsi refuses every path):
+    // the level fails, so it is skipped, rather than described with no tile.
+    if several_paths && path_ids.iter().all(|id| id.is_empty()) {
+        return Err(wsi_error(format!(
+            "TILED_SPARSE level has {} optical paths but no OpticalPathSequence item has an OpticalPathIdentifier, \
+             so its frames can't be assigned to a path",
+            level.optical_paths.max(path_ids.len())
+        )));
+    }
+    let mut tiles = Vec::with_capacity(level.number_of_frames);
+    for (frame_index, item) in per_frame.iter().take(level.number_of_frames).enumerate() {
+        let (column, row, z) = sparse_position(item).ok_or_else(|| {
+            wsi_error(format!(
+                "TILED_SPARSE frame {frame_index} has no PlanePositionSlideSequence column/row position"
+            ))
+        })?;
+        let optical_path = if several_paths {
+            let actual = frame_optical_path(object, frame_index).ok_or_else(|| {
+                wsi_error(format!(
+                    "TILED_SPARSE frame {frame_index} has no OpticalPathIdentificationSequence identifier, \
+                     so it can't be assigned to one of the slide's {} optical paths",
+                    level.optical_paths.max(path_ids.len())
+                ))
+            })?;
+            match path_ids
+                .iter()
+                .position(|id| !id.is_empty() && *id == actual)
+            {
+                Some(index) => index,
+                None => continue,
+            }
+        } else {
+            0
+        };
+        let (Ok(column_px), Ok(row_px)) = (u32::try_from(column), u32::try_from(row)) else {
+            return Err(wsi_error(format!(
+                "TILED_SPARSE frame {frame_index} is at column {} row {} (1-based), outside the total pixel matrix",
+                column + 1,
+                row + 1
+            )));
+        };
+        // `planes` holds every frame's key, so the search always succeeds.
+        let focal_plane = planes.binary_search(&z_key(z)).unwrap_or(0);
+        tiles.push(WsiSparseTile {
+            frame: u32::try_from(frame_index)
+                .map_err(|_| wsi_error("TILED_SPARSE level has more than 2^32 frames"))?,
+            column_px,
+            row_px,
+            focal_plane: focal_plane as u32,
+            optical_path: optical_path as u32,
+        });
+    }
+    Ok(tiles)
 }
 
 struct RenderPlan {
@@ -644,14 +1323,22 @@ fn tile_positions(
         WsiDimensionOrganization::TiledFull => {
             let tiles_x = u64::from(level.total_columns.div_ceil(level.tile_columns));
             let tiles_y = u64::from(level.total_rows.div_ceil(level.tile_rows));
-            let overflow = || wsi_error("TILED_FULL frame offsets overflow");
-            let per_plane = tiles_x.checked_mul(tiles_y).ok_or_else(overflow)?;
-            let plane = (options.optical_path_index as u64)
-                .checked_mul(level.focal_planes as u64)
-                .and_then(|value| value.checked_add(options.focal_plane_index as u64))
-                .ok_or_else(overflow)?;
-            let first = plane.checked_mul(per_plane).ok_or_else(overflow)?;
-            let last = first.checked_add(per_plane).ok_or_else(overflow)?;
+            let frame_of = |tx: u64, ty: u64| {
+                full_frame(
+                    tiles_x,
+                    tiles_y,
+                    level.focal_planes as u64,
+                    options.optical_path_index as u64,
+                    options.focal_plane_index as u64,
+                    tx,
+                    ty,
+                )
+                .ok_or_else(|| wsi_error("TILED_FULL frame offsets overflow"))
+            };
+            // One past the plane's last frame.
+            let last = frame_of(tiles_x - 1, tiles_y - 1)?
+                .checked_add(1)
+                .ok_or_else(|| wsi_error("TILED_FULL frame offsets overflow"))?;
             if last > level.number_of_frames as u64 {
                 return Err(wsi_error(format!(
                     "TILED_FULL level {}x{} with {}x{} tiles needs {} frames for focal plane {} / optical path {}, but NumberOfFrames is {}",
@@ -677,7 +1364,7 @@ fn tile_positions(
             for ty in ty_range {
                 for tx in tx_range.clone() {
                     positions.push((
-                        (first + ty * tiles_x + tx) as usize,
+                        frame_of(tx, ty)? as usize,
                         (tx * u64::from(level.tile_columns)) as i64,
                         (ty * u64::from(level.tile_rows)) as i64,
                     ));
@@ -686,23 +1373,11 @@ fn tile_positions(
             Ok(positions)
         }
         WsiDimensionOrganization::TiledSparse => {
-            let per_frame = items(object, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE);
-            if per_frame.len() < level.number_of_frames {
-                return Err(wsi_error(format!(
-                    "TILED_SPARSE level has {} frames but only {} PerFrameFunctionalGroupsSequence items",
-                    level.number_of_frames,
-                    per_frame.len()
-                )));
-            }
-            let planes = sorted_focal_planes(object);
-            let plane_key = planes[options.focal_plane_index];
-            // With one optical path every frame belongs to it, identified or not. With more, a
-            // frame is the selected path's only on an exact identifier match; a frame naming no
-            // path can't be assigned to one, so the slide is rejected rather than that tile
-            // being drawn into every path.
+            // With more than one optical path the selected one must be identified, or no
+            // frame could be matched to it.
             let path_ids = optical_path_identifiers(object);
-            let wanted_path = if level.optical_paths > 1 || path_ids.len() > 1 {
-                let wanted = path_ids
+            if level.optical_paths > 1 || path_ids.len() > 1 {
+                path_ids
                     .get(options.optical_path_index)
                     .filter(|id| !id.is_empty())
                     .ok_or_else(|| {
@@ -711,35 +1386,24 @@ fn tile_positions(
                             options.optical_path_index
                         ))
                     })?;
-                Some(wanted.as_str())
-            } else {
-                None
-            };
-            let mut positions = Vec::new();
-            for (frame_index, item) in per_frame.iter().take(level.number_of_frames).enumerate() {
-                let (column, row, z) = sparse_position(item).ok_or_else(|| {
-                    wsi_error(format!(
-                        "TILED_SPARSE frame {frame_index} has no PlanePositionSlideSequence column/row position"
-                    ))
-                })?;
-                if let Some(wanted) = wanted_path {
-                    let actual = frame_optical_path(object, frame_index).ok_or_else(|| {
-                        wsi_error(format!(
-                            "TILED_SPARSE frame {frame_index} has no OpticalPathIdentificationSequence identifier, \
-                             so it can't be assigned to one of the slide's {} optical paths",
-                            level.optical_paths.max(path_ids.len())
-                        ))
-                    })?;
-                    if actual != wanted {
-                        continue;
-                    }
-                }
-                if z_key(z) != plane_key || !intersects(column, row) {
-                    continue;
-                }
-                positions.push((frame_index, column, row));
             }
-            Ok(positions)
+            // The same placement the layout reports ([`sparse_tiles`]), filtered to the
+            // selected plane, path and region.
+            Ok(sparse_tiles(object, level)?
+                .into_iter()
+                .filter(|tile| {
+                    tile.focal_plane as usize == options.focal_plane_index
+                        && tile.optical_path as usize == options.optical_path_index
+                        && intersects(i64::from(tile.column_px), i64::from(tile.row_px))
+                })
+                .map(|tile| {
+                    (
+                        tile.frame as usize,
+                        i64::from(tile.column_px),
+                        i64::from(tile.row_px),
+                    )
+                })
+                .collect())
         }
     }
 }

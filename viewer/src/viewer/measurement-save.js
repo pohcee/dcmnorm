@@ -113,7 +113,8 @@
 
   // One store record -> the request's measurement (the GSPS annotations request), or null for an MPR record.
   function toRequestMeasurement(record, md) {
-    if (!record || record.space === "patient" || !record.sopUid || !record.seriesUid) return null;
+    // A slide's measurements (space "slide") stay in the viewer: nothing of them is saved, drafted or reported.
+    if (!record || record.space === "patient" || record.space === "slide" || !record.sopUid || !record.seriesUid) return null;
     const out = { id: record.id, type: record.type, series: record.seriesUid, sop: record.sopUid };
     if (record.sopClass) out.sopClass = record.sopClass;
     const frameCount = int(record.frameCount);
@@ -143,7 +144,7 @@
 
   // One store record -> what the working set keeps (the save hook's record): the GSPS request's fields plus what restores it.
   function toWorkspaceRecord(record, md) {
-    if (!record) return null;
+    if (!record || record.space === "slide") return null;
     if (record.space === "patient") {
       const out = { id: record.id, type: record.type, space: "patient", points: (record.points || []).map((p) => [p[0], p[1], p[2]]), plane: record.plane || undefined };
       if (record.seriesUid) out.series = record.seriesUid;
@@ -389,13 +390,13 @@
 
   const ownRecords = () => {
     const s = store();
-    return s ? s.list({ studyUid: ctx.studyUid }).filter((r) => !r.readOnly) : [];
+    return s ? s.list({ studyUid: ctx.studyUid }).filter((r) => !r.readOnly && r.space !== "slide") : [];
   };
 
   // Every record of the open study in the store, read-only ones (another user's, or not yet known as this user's) too.
   const studyRecords = () => {
     const s = store();
-    return s ? s.list({ studyUid: ctx.studyUid }) : [];
+    return s ? s.list({ studyUid: ctx.studyUid }).filter((r) => r.space !== "slide") : [];
   };
 
   // The user became known (`me`, lower-case): read-only records hydrated as another user's that are `me`'s become editable
@@ -521,7 +522,7 @@
     const s = store();
     if (s) {
       s.on((event, record) => {
-        if (!ctx || ctx.restoring || !record || record.readOnly || record.studyUid !== ctx.studyUid) return;
+        if (!ctx || ctx.restoring || !record || record.readOnly || record.space === "slide" || record.studyUid !== ctx.studyUid) return;
         // An edit makes a stored record unsaved again (its GSPS no longer shows it as it is).
         if (event === "update" && record.gsps) record.gsps = null;
         // The save hook (src/viewer/hooks.js): study-save.js keeps the draft from it.

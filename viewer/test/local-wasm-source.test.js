@@ -159,7 +159,7 @@ test("studies.pdf: the Encapsulated Document's bytes", async () => {
   const source = await openAlpha();
   const response = await source.wsRequest("studies.pdf", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("5.1") });
   assert.equal(response.mimeType, "application/pdf");
-  assert.deepEqual(Buffer.from(response.dataBytes).subarray(0, F.PDF.length), Buffer.from(F.PDF));
+  F.assertBytesEqual(Buffer.from(response.dataBytes).subarray(0, F.PDF.length), Buffer.from(F.PDF), "bytes differ");
   await assert.rejects(source.wsRequest("studies.pdf", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("1.1") }), /not a DICOM PDF/);
   source.close();
 });
@@ -244,12 +244,12 @@ test("studies.imageTexture (RGB US): exportFrameTextureRgb's colours as RGBA8; f
   const expectedColor = textureOf(wasm.exportFrameTextureRgb(bytesOf(A1("3.1")), { frameIndex: 0, compression: "none" }));
   assert.equal(color.texture.sampleFormat, "rgba8");
   assert.deepEqual([color.texture.width, color.texture.height, color.texture.compression], [16, 16, "none"]);
-  assert.deepEqual(Buffer.from(color.dataBytes), rgbaOf(expectedColor.dataBytes));
+  F.assertBytesEqual(Buffer.from(color.dataBytes), rgbaOf(expectedColor.dataBytes), "bytes differ");
   const frame = await source.wsRequest("studies.imageTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("2.1"), frameIndex: 2 });
   const expectedFrame = textureOf(wasm.exportFrameTexture(bytesOf(A1("2.1")), { frameIndex: 2, compression: "none" }));
   assert.equal(frame.frameIndex, 2);
   assert.deepEqual(frame.texture, expectedFrame.texture);
-  assert.deepEqual(Buffer.from(frame.dataBytes), Buffer.from(expectedFrame.dataBytes));
+  F.assertBytesEqual(Buffer.from(frame.dataBytes), Buffer.from(expectedFrame.dataBytes), "bytes differ");
   source.close();
 });
 
@@ -260,13 +260,13 @@ test("studies.imageStackTexture: a multi-frame instance, a slab of it, and a ser
   const expectedWhole = textureOf(wasm.exportFrameStackTexture([{ source: mf, frameIndices: [0, 1, 2] }], { compression: "none" }));
   assert.equal(whole.frameCount, 3);
   assert.deepEqual(whole.texture, expectedWhole.texture);
-  assert.deepEqual(Buffer.from(whole.dataBytes), Buffer.from(expectedWhole.dataBytes));
+  F.assertBytesEqual(Buffer.from(whole.dataBytes), Buffer.from(expectedWhole.dataBytes), "bytes differ");
 
   const slab = await source.wsRequest("studies.imageStackTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("2.1"), frameStart: 1, frameCount: 2 });
   const expectedSlab = textureOf(wasm.exportFrameStackTexture([{ source: mf, frameIndices: [1, 2] }], { compression: "none" }));
   assert.deepEqual([slab.frameStart, slab.frameCount, slab.totalFrames], [1, 2, 3]);
   assert.deepEqual(slab.texture, expectedSlab.texture);
-  assert.deepEqual(Buffer.from(slab.dataBytes), Buffer.from(expectedSlab.dataBytes));
+  F.assertBytesEqual(Buffer.from(slab.dataBytes), Buffer.from(expectedSlab.dataBytes), "bytes differ");
   await assert.rejects(source.wsRequest("studies.imageStackTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("2.1"), frameStart: 2, frameCount: 2 }), { code: "STACK_SLAB_INVALID" });
 
   const sops = [A1("1.3"), A1("1.1")];
@@ -318,7 +318,7 @@ test("textures are kept in the LRU: the same request twice decodes once", async 
   const decodes = source.stats.decodes;
   const second = await source.wsRequest("studies.imageTexture", { ...payload, priority: "prefetch" });
   assert.equal(source.stats.decodes, decodes);
-  assert.deepEqual(Buffer.from(second.dataBytes), Buffer.from(first.dataBytes));
+  F.assertBytesEqual(Buffer.from(second.dataBytes), Buffer.from(first.dataBytes), "bytes differ");
   source.close();
 });
 
@@ -578,7 +578,7 @@ test("frame op routes JPEG baseline to decodeJpeg", async () => {
   assert.equal(result.sampleFormat, "rgba8");
   assert.equal(result.frameIndex, 0);
   assert.deepEqual([result.width, result.height], [index.pixel.columns, index.pixel.rows]);
-  assert.deepEqual(Buffer.from(result.dataBytes), Buffer.from(rgba(index.pixel.columns, index.pixel.rows)));
+  F.assertBytesEqual(Buffer.from(result.dataBytes), Buffer.from(rgba(index.pixel.columns, index.pixel.rows)), "bytes differ");
   assert.equal(result.texture.sampleFormat, "rgba8");
   assert.equal(result.texture.contentKind, "image2d");
   assert.ok(result.readMs >= 0 && result.decodeMs >= 0);
@@ -609,7 +609,7 @@ test("a decodeJpeg failure falls back to wasm", async () => {
     assert.equal(got.route, "wasm", name);
     const plain = (await frameHandler().handle("frame", frameJob(bytes, 0).msg)).result;
     assert.equal(plain.route, "wasm", name);
-    assert.deepEqual(Buffer.from(got.dataBytes), Buffer.from(plain.dataBytes), name);
+    F.assertBytesEqual(Buffer.from(got.dataBytes), Buffer.from(plain.dataBytes), name);
     // A size the header doesn't declare is a failure too.
     const wrongSize = frameHandler({ decodeJpeg: async () => ({ rgba: new Uint8Array(4), route: "imagedecoder" }) });
     assert.equal((await wrongSize.handle("frame", frameJob(bytes, 0).msg)).result.route, "wasm", name);
@@ -683,7 +683,7 @@ test("PALETTE / ICC / modality LUT take the legacy route", async () => {
     const want = Worker.toTextureResponse(legacyOf(bytes));
     if (format) assert.equal(result.sampleFormat, format, name);
     assert.deepEqual(result.texture, want.texture, name);
-    assert.deepEqual(Buffer.from(result.dataBytes), Buffer.from(want.dataBytes), name);
+    F.assertBytesEqual(Buffer.from(result.dataBytes), Buffer.from(want.dataBytes), name);
     assert.equal(result.wholeRead, undefined, name);
     // Only the header and the one frame were read.
     assert.ok(reads.every(([offset, length]) => (offset === 0 && length === index.pixelDataOffset) || (offset === index.spans[0] && length === index.spans[1])), `${name}: ${JSON.stringify(reads)}`);
@@ -706,7 +706,7 @@ test("frame op without a frame index: the no-span path, wholeRead and LOCAL_FILE
   assert.equal(result.route, "legacy");
   assert.equal(result.frameIndex, 2);
   assert.deepEqual(result.texture, want.texture);
-  assert.deepEqual(Buffer.from(result.dataBytes), Buffer.from(want.dataBytes));
+  F.assertBytesEqual(Buffer.from(result.dataBytes), Buffer.from(want.dataBytes), "bytes differ");
   // A file with no File Meta is read whole: counted, and refused past the bound.
   const nometa = F.repoFile("nometa.dcm");
   const whole = { ...msg, file: { id: "n", readable: { kind: "bytes", bytes: nometa }, size: nometa.length }, frameIndex: 0 };
@@ -719,7 +719,7 @@ test("frame op without a frame index: the no-span path, wholeRead and LOCAL_FILE
   const pal = (await frameHandler().handle("frame", { ...msg, file: { id: "p", readable: { kind: "bytes", bytes: palette }, size: palette.length }, frameIndex: 0 })).result;
   const palWant = Worker.toTextureResponse(wasm.exportFrameTextureRgb(palette, { frameIndex: 0, compression: "none" }));
   assert.equal(pal.sampleFormat, "rgb8");
-  assert.deepEqual(Buffer.from(pal.dataBytes), Buffer.from(palWant.dataBytes));
+  F.assertBytesEqual(Buffer.from(pal.dataBytes), Buffer.from(palWant.dataBytes), "bytes differ");
   // A `color: false` hint still decides it.
   assert.equal((await frameHandler().handle("frame", { ...msg, file: { id: "p", readable: { kind: "bytes", bytes: palette }, size: palette.length }, frameIndex: 0, color: false })).result.sampleFormat, "uint16");
   // Colour without an index.
@@ -786,7 +786,7 @@ test("frame op: a bad span is FRAME_SPAN_INVALID; a codestream mismatch retries 
   const { result } = await frameHandler().handle("frame", { ...job.msg, pixel: { ...job.msg.pixel, bitsStored: 8 } });
   assert.equal(result.route, "legacy");
   const want = Worker.toTextureResponse(wasm.exportFrameTexture(j2k, { frameIndex: 1, compression: "none" }));
-  assert.deepEqual(Buffer.from(result.dataBytes), Buffer.from(want.dataBytes));
+  F.assertBytesEqual(Buffer.from(result.dataBytes), Buffer.from(want.dataBytes), "bytes differ");
 });
 
 test("frame op: FrameDecoders are kept per pixel facts (at most 32, oldest freed first) and freed on dispose", async () => {
@@ -964,10 +964,10 @@ test("texture cache: a stack or volume miss hands out its assembly uncopied; onl
     const hit = await source.wsRequest(action, { ...payload, priority: "prefetch" });
     assert.equal(source.stats.decodes, decodes, `${action}: a hit`);
     assert.notEqual(hit.dataBytes.buffer, first.dataBytes.buffer);
-    assert.deepEqual(Buffer.from(hit.dataBytes), pristine, `${action}: the hit is the original answer`);
+    F.assertBytesEqual(Buffer.from(hit.dataBytes), pristine, `${action}: the hit is the original answer`);
     hit.dataBytes.fill(0);
     const again = await source.wsRequest(action, { ...payload, priority: "prefetch" });
-    assert.deepEqual(Buffer.from(again.dataBytes), pristine, `${action}: each hit a fresh copy`);
+    F.assertBytesEqual(Buffer.from(again.dataBytes), pristine, `${action}: each hit a fresh copy`);
     assert.deepEqual(again.texture, first.texture);
   }
   source.close();
@@ -1002,7 +1002,7 @@ test("imageTexture and stack share an in-flight frame", async () => {
   assert.equal(frames().filter((k) => k === 0).length, 1, "one frame job for frame 0");
   assert.deepEqual(frames().sort(), [0, 1, 2]);
   assert.deepEqual(modalityOf(image), modalityOf(textureOf(wasm.exportFrameTexture(bytesOf(A1("2.1")), { frameIndex: 0, compression: "none" }))));
-  assert.deepEqual(Buffer.from(stack.dataBytes.subarray(0, 24 * 20 * 2)), Buffer.from(image.dataBytes));
+  F.assertBytesEqual(Buffer.from(stack.dataBytes.subarray(0, 24 * 20 * 2)), Buffer.from(image.dataBytes), "bytes differ");
   // Cancelling one of two requests sharing a job leaves the other's answer coming.
   const a = source.wsRequest("studies.histogram", { ...MR, frameIndex: 1, binCount: 4 });
   const b = source.wsRequest("studies.histogram", { ...MR, frameIndex: 1, binCount: 4 });
@@ -1047,7 +1047,7 @@ test("no whole read for a multi-frame encapsulated file", async () => {
   assert.deepEqual([render.frameIndex, render.span.length, render.wholeReadMaxBytes], [2, 2, 1000]);
   // The render of the frame as its own object is the whole file's render of that frame.
   const whole = wasm.renderFrame(bytes, { ...render.options, frameIndex: 2 });
-  assert.deepEqual(Buffer.from(rendered.dataBytes), Buffer.from(whole.data));
+  F.assertBytesEqual(Buffer.from(rendered.dataBytes), Buffer.from(whole.data), "bytes differ");
   source.close();
 });
 
@@ -1116,7 +1116,7 @@ test("mixed-rescale volume and stack", async () => {
   const volume = await source.wsRequest("studies.mprVolumeTexture", enhancedPayload(e));
   const expectedVolume = textureOf(wasm.exportVolumeTexture([e.bytes], { compression: "none" }));
   assert.deepEqual(volume.texture, expectedVolume.texture);
-  assert.deepEqual(Buffer.from(volume.dataBytes), Buffer.from(expectedVolume.dataBytes));
+  F.assertBytesEqual(Buffer.from(volume.dataBytes), Buffer.from(expectedVolume.dataBytes), "bytes differ");
   assert.ok(ops(log).includes("stackPack"));
   assert.equal(log.find((j) => j.op === "stackPack").msg.contentKind, "volume");
   log.length = 0;
@@ -1124,7 +1124,7 @@ test("mixed-rescale volume and stack", async () => {
   const expectedStack = textureOf(wasm.exportFrameStackTexture([{ source: e.bytes, frameIndices: Array.from({ length: 12 }, (_, k) => k) }], { compression: "none" }));
   assert.equal(stack.frameCount, 12);
   assert.deepEqual(stack.texture, expectedStack.texture);
-  assert.deepEqual(Buffer.from(stack.dataBytes), Buffer.from(expectedStack.dataBytes));
+  F.assertBytesEqual(Buffer.from(stack.dataBytes), Buffer.from(expectedStack.dataBytes), "bytes differ");
   assert.equal(log.find((j) => j.op === "stackPack").msg.contentKind, "framestack");
   assert.equal(source.stats.wholeReads, 0);
   source.close();
@@ -1135,7 +1135,7 @@ test("mixed-rescale volume and stack", async () => {
   const pair = await m.wsRequest("studies.imageStackTexture", { studyInstanceUID: F.STUDY_MIXED, sopInstanceUIDs: mixed.map((f) => f.sop) });
   const expectedPair = textureOf(wasm.exportFrameStackTexture(mixed.map((f) => ({ source: f.bytes })), { compression: "none" }));
   assert.deepEqual(pair.texture, expectedPair.texture);
-  assert.deepEqual(Buffer.from(pair.dataBytes), Buffer.from(expectedPair.dataBytes));
+  F.assertBytesEqual(Buffer.from(pair.dataBytes), Buffer.from(expectedPair.dataBytes), "bytes differ");
   m.close();
 });
 
@@ -1146,7 +1146,7 @@ test("downsampled volume", async () => {
   const response = await source.wsRequest("studies.mprVolumeTexture", enhancedPayload(e, { targetMaxDim: 32 }));
   const expected = textureOf(wasm.exportVolumeTexture([e.bytes], { compression: "none", targetMaxDim: 32 }));
   assert.deepEqual(response.texture, expected.texture);
-  assert.deepEqual(Buffer.from(response.dataBytes), Buffer.from(expected.dataBytes));
+  F.assertBytesEqual(Buffer.from(response.dataBytes), Buffer.from(expected.dataBytes), "bytes differ");
   assert.equal(response.texture.downsampled, true);
   const finish = log.find((j) => j.op === "volumeFinish").msg;
   assert.equal(finish.targetMaxDim, 32);
@@ -1157,7 +1157,7 @@ test("downsampled volume", async () => {
   const desheared = await t.source.wsRequest("studies.mprVolumeTexture", enhancedPayload(tilted));
   const expectedTilt = textureOf(wasm.exportVolumeTexture([tilted.bytes], { compression: "none" }));
   assert.deepEqual(desheared.texture, expectedTilt.texture);
-  assert.deepEqual(Buffer.from(desheared.dataBytes), Buffer.from(expectedTilt.dataBytes));
+  F.assertBytesEqual(Buffer.from(desheared.dataBytes), Buffer.from(expectedTilt.dataBytes), "bytes differ");
   assert.ok(ops(t.log).includes("volumeFinish"));
   t.source.close();
   source.close();
@@ -1227,7 +1227,7 @@ test("a stack of uint16 and int16 layers is packed, not refused", async () => {
   const stack = await source.wsRequest("studies.imageStackTexture", { studyInstanceUID: F.STUDY_MIXED, sopInstanceUIDs: mixed.map((f) => f.sop) });
   const expected = textureOf(wasm.exportFrameStackTexture(mixed.map((f) => ({ source: f.bytes })), { compression: "none" }));
   assert.deepEqual(stack.texture, expected.texture);
-  assert.deepEqual(Buffer.from(stack.dataBytes), Buffer.from(expected.dataBytes));
+  F.assertBytesEqual(Buffer.from(stack.dataBytes), Buffer.from(expected.dataBytes), "bytes differ");
   assert.deepEqual(ops(log), ["frame", "frame", "stackPack"]);
   assert.equal(log.find((j) => j.op === "stackPack").msg.layers.signed.join(), "false,true");
   source.close();
@@ -1320,5 +1320,237 @@ test("histogram: the legacy route's grey values and its RGB8 colour", async () =
   assert.equal(source.stats.routes.legacy, 3);
   const results = log.filter((j) => j.op === "frame");
   assert.ok(results.every((j) => j.msg.span === null && j.msg.output === "pixels"));
+  source.close();
+});
+
+// ---- slides: studies.wsiLayout and studies.wsiTile ----------------------------------------------------------------------------
+
+// A source over the in-memory slide files (patient selected), as the viewer opens a slide folder.
+async function openSlide(slideFiles) {
+  const source = open({ files: slideFiles.map((f) => new F.MemFile(f.bytes, f.name)) });
+  const { patients } = await source.ready;
+  source.selectPatient(patients[0].patientKey);
+  return source;
+}
+const slideSeriesOf = async (source, studyUid) => (await source.wsRequest("studies.metadata", { studyInstanceUID: studyUid })).metadata.series[0];
+const slideLayoutOf = async (source) => {
+  const series = await slideSeriesOf(source, F.SLIDE_STUDY);
+  return { series, ...(await source.wsRequest("studies.wsiLayout", { studyInstanceUID: F.SLIDE_STUDY, seriesInstanceUID: series.SeriesInstanceUID })) };
+};
+
+test("studies.wsiLayout describes a slide series from headers and studies.wsiTile decodes one tile", async () => {
+  const slide = F.syntheticSlide(wasm, { columns: 1024, rows: 768, tile: 256, levels: [1, 4], extras: ["LABEL", "OVERVIEW"] });
+  const source = await openSlide(slide);
+  assert.ok(source.capabilities.includes("wsi"));
+  assert.ok(source.can("wsi"));
+  const { layout, sopByInputIndex } = await slideLayoutOf(source);
+  assert.deepEqual(layout.levels.map((l) => l.level.totalColumns), [1024, 256]);
+  assert.deepEqual(layout.levels[0].tiles, { kind: "full", tilesAcross: 4, tilesDown: 3, frameOrder: layout.levels[0].tiles.frameOrder });
+  assert.deepEqual(layout.extras.map((e) => e.kind), ["LABEL", "OVERVIEW"]);
+  // inputIndex says which instance a level or extra is: sopByInputIndex maps it back.
+  for (const entry of [...layout.levels.map((l) => l.level), ...layout.extras]) assert.equal(sopByInputIndex[entry.inputIndex], entry.sopInstanceUid);
+  const base = layout.levels[0].level.sopInstanceUid;
+  const tile = await source.wsRequest("studies.wsiTile", { studyInstanceUID: F.SLIDE_STUDY, sopInstanceUID: base, frameIndex: 5 });
+  assert.equal(tile.texture.width, 256);
+  assert.equal(tile.frameIndex, 5);
+  assert.deepEqual(F.tileColour(tile), F.slideTileColour(0, 1, 1)); // frame 5 = column 1, row 1
+  const coarse = layout.levels[1].level.sopInstanceUid;
+  assert.deepEqual(F.tileColour(await source.wsRequest("studies.wsiTile", { studyInstanceUID: F.SLIDE_STUDY, sopInstanceUID: coarse, frameIndex: 0 })), F.slideTileColour(1, 0, 0));
+  source.close();
+});
+
+test("studies.wsiLayout is cached per series (one worker op, also for concurrent first calls) and refused for a series or tile that is not there", async () => {
+  const slide = F.syntheticSlide(wasm, { columns: 512, rows: 512, tile: 256, levels: [1, 2] });
+  const { source, log } = openLogged(slide.map((f) => ({ path: f.name, bytes: f.bytes })));
+  const { patients } = await source.ready;
+  source.selectPatient(patients[0].patientKey);
+  const layoutOps = () => log.filter((j) => j.op === "wsiLayout").length;
+  const series = await slideSeriesOf(source, F.SLIDE_STUDY);
+  const ask = () => source.wsRequest("studies.wsiLayout", { studyInstanceUID: F.SLIDE_STUDY, seriesInstanceUID: series.SeriesInstanceUID });
+  const [first, joined] = await Promise.all([ask(), ask()]);
+  assert.equal(layoutOps(), 1, "concurrent first calls share one op");
+  assert.equal(joined.layout, first.layout);
+  assert.equal((await ask()).layout, first.layout);
+  assert.equal(layoutOps(), 1, "the later call is answered from the cache");
+  // A cancelled first caller leaves the other one its answer.
+  const other = openLogged(slide.map((f) => ({ path: f.name, bytes: f.bytes })));
+  const o = other.source;
+  o.selectPatient((await o.ready).patients[0].patientKey);
+  const askOther = () => o.wsRequest("studies.wsiLayout", { studyInstanceUID: F.SLIDE_STUDY, seriesInstanceUID: series.SeriesInstanceUID });
+  const a = askOther();
+  const b = askOther();
+  const aRejected = assert.rejects(a, { code: "CANCELLED" });
+  o.cancel([a.requestId]);
+  await aRejected;
+  assert.equal((await b).layout.levels.length, 2);
+  o.close();
+  await assert.rejects(source.wsRequest("studies.wsiLayout", { studyInstanceUID: F.SLIDE_STUDY, seriesInstanceUID: "9.9.9" }), /series is not present/);
+  await assert.rejects(source.wsRequest("studies.wsiLayout", { studyInstanceUID: F.SLIDE_STUDY }), /Missing/);
+  const base = first.layout.levels[0].level.sopInstanceUid;
+  for (const frameIndex of [-1, 4, 1.5, "x"]) {
+    await assert.rejects(source.wsRequest("studies.wsiTile", { studyInstanceUID: F.SLIDE_STUDY, sopInstanceUID: base, frameIndex }), { code: "LOCAL_FRAME_OUT_OF_RANGE" }, String(frameIndex));
+  }
+  source.close();
+});
+
+test("the worker's wsiLayout refuses files it can't describe as one slide with WSI_LAYOUT_INVALID", async () => {
+  const files = ["wsi.dcm", "wsi_synth/pyramid_l0_jpeg.dcm"].map((name, i) => ({ id: `f${i}`, readable: { kind: "bytes", bytes: F.repoFile(name) }, pixelDataOffset: null }));
+  await assert.rejects(frameHandler().handle("wsiLayout", { files }), { code: "WSI_LAYOUT_INVALID" });
+  const one = await frameHandler().handle("wsiLayout", { files: [files[0]] });
+  assert.equal(one.result.wholeRead, true);
+  assert.ok(one.result.levels.length >= 1);
+});
+
+test("studies.wsiLayout and studies.wsiTile of a sparse, two-path, two-plane slide with a THUMBNAIL and a skewed level", async () => {
+  const slide = F.syntheticSlide(wasm, { columns: 768, rows: 512, tile: 256, levels: [1, 2, 4], thumbnail: true, opticalPaths: 2, focalPlanes: 2, sparseHoles: [[1, 0]], aspectSkew: { level: 2, rows: 100 }, objectiveLensPower: 20, pixelSpacingMm: 0.00025 });
+  const source = await openSlide(slide);
+  const { layout, sopByInputIndex } = await slideLayoutOf(source);
+  assert.deepEqual(layout.opticalPaths.map((p) => [p.identifier, p.objectiveLensPower ?? null]), [["1", 20], ["2", 20]]);
+  assert.equal(layout.opticalPaths[1].description, "Second path");
+  const [base, half, quarter, thumb] = layout.levels;
+  assert.equal(base.level.dimensionOrganization, "TILED_SPARSE");
+  assert.equal(base.tiles.kind, "sparse");
+  // 3 x 2 cells less the hole, for 2 planes and 2 paths.
+  assert.equal(base.tiles.frames.length, 5 * 2 * 2);
+  assert.ok(!base.tiles.frames.some((f) => f.columnPx === 256 && f.rowPx === 0));
+  assert.deepEqual(base.level.pixelSpacingMm, [0.00025, 0.00025]);
+  assert.deepEqual(half.level.pixelSpacingMm, [0.0005, 0.0005]);
+  assert.equal(half.tiles.kind, "full");
+  assert.equal(half.level.focalPlanes, 2);
+  assert.equal(half.level.opticalPaths, 2);
+  assert.equal(quarter.level.totalRows, 100);
+  assert.ok(Math.abs(quarter.level.pixelSpacingMm[0] / quarter.level.pixelSpacingMm[1] - 512 / 100 / 4) < 1e-6, "per-axis spacing");
+  assert.equal(thumb.level.imageType[2], "THUMBNAIL");
+  assert.equal(thumb.level.numberOfFrames, 1);
+  const tileOf = async (level, frameIndex) => F.tileColour(await source.wsRequest("studies.wsiTile", { studyInstanceUID: F.SLIDE_STUDY, sopInstanceUID: level.level.sopInstanceUid, frameIndex }));
+  // Sparse: the frame says which tile it is (path 2, plane 1, cell (2, 1)).
+  const frame = base.tiles.frames.find((f) => f.opticalPath === 1 && f.focalPlane === 1 && f.columnPx === 512 && f.rowPx === 256);
+  assert.deepEqual(await tileOf(base, frame.frame), F.slideTileColour(0, 2, 1, 1, 1));
+  // Full: ((path * planes + plane) * down + row) * across + column.
+  assert.deepEqual(await tileOf(half, ((1 * 2 + 1) * 1 + 0) * 2 + 1), F.slideTileColour(1, 1, 0, 1, 1));
+  assert.deepEqual(await tileOf(thumb, 0), F.slideTileColour(3, 0, 0));
+  assert.equal(sopByInputIndex.length, 4);
+  source.close();
+});
+
+test("a cancelled studies.wsiTile rejects with the cancelled error and drops its decode job", async () => {
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const slide = F.syntheticSlide(wasm, { columns: 1024, rows: 768, tile: 256, levels: [1] });
+  const { source, log, frames } = openLogged(slide.map((f) => ({ path: f.name, bytes: f.bytes })), { gate: () => held });
+  const { patients } = await source.ready;
+  source.selectPatient(patients[0].patientKey);
+  const { series } = await slideLayoutOf(source);
+  const sop = series.instances[0].SOPInstanceUID;
+  const ask = (frameIndex) => source.wsRequest("studies.wsiTile", { studyInstanceUID: F.SLIDE_STUDY, sopInstanceUID: sop, frameIndex });
+  // The pool's one worker holds tile 0; tile 1 waits in the queue and is cancelled there.
+  const running = ask(0);
+  const queued = ask(1);
+  const rejected = assert.rejects(queued, { code: "CANCELLED" });
+  for (let i = 0; i < 100 && frames().length < 1; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+  source.cancel([queued.requestId]);
+  await rejected;
+  release();
+  assert.deepEqual(F.tileColour(await running), F.slideTileColour(0, 0, 0));
+  assert.deepEqual(frames(), [0], "the cancelled tile never reached the worker");
+  assert.equal(source._frameJobs.size, 0);
+  assert.equal(source._inflight.size, 0);
+  // Cancelled before it started: nothing is queued at all.
+  const early = ask(2);
+  source.cancel([early.requestId]);
+  await assert.rejects(early, { code: "CANCELLED" });
+  assert.deepEqual(F.tileColour(await ask(3)), F.slideTileColour(0, 3, 0));
+  assert.deepEqual(frames(), [0, 3]);
+  assert.ok(log.every((j) => j.op !== "frame" || j.msg.icc === "apply"));
+  source.close();
+});
+
+test("studies.wsiTile applies the optical path's ICC profile exactly once: it equals the lone-frame route's bytes", async () => {
+  const bytes = F.repoFile("wsi.dcm");
+  const source = await openSlide([{ name: "wsi.dcm", bytes }]);
+  const [study] = source.studies();
+  const series = await slideSeriesOf(source, study.studyUid);
+  const sop = series.instances[0].SOPInstanceUID;
+  const tile = await source.wsRequest("studies.wsiTile", { studyInstanceUID: study.studyUid, sopInstanceUID: sop, frameIndex: 0 });
+  // The whole-file texture export of the same frame: the optical path's profile applied in one pass.
+  const want = Worker.toTextureResponse(wasm.exportFrameTextureRgb(bytes, { frameIndex: 0, compression: "none" }));
+  assert.deepEqual(tile.texture, want.texture);
+  F.assertBytesEqual(tile.dataBytes, want.dataBytes, "wsiTile vs exportFrameTextureRgb");
+  // (studies.imageTexture refuses this JPEG colour slide for the passthrough route; wsiTile has no such refusal.)
+  await assert.rejects(source.wsRequest("studies.imageTexture", { studyInstanceUID: study.studyUid, sopInstanceUID: sop, frameIndex: 0 }), { code: "COLOR_PASSTHROUGH_ELIGIBLE" });
+  // The profile does something here (else equality proves nothing): the frame with icc "ignore" is another picture, and a second
+  // pass of the profile over the applied one would be a third.
+  const ignored = (await frameHandler().handle("frame", frameJob(bytes, 0, { icc: "ignore" }).msg)).result;
+  assert.ok(Buffer.compare(Buffer.from(ignored.dataBytes), Buffer.from(tile.dataBytes)) !== 0, "the profile changes this frame's colours");
+  source.close();
+});
+
+test("frame jobs for the same frame with another icc mode are not shared", async () => {
+  const bytes = F.repoFile("wsi.dcm");
+  const source = await openSlide([{ name: "wsi.dcm", bytes }]);
+  const record = [...source._index.studies.values()][0].instances[0];
+  const entry = () => ({ id: "t", priority: "texture", jobs: [], cancelled: false });
+  const [applied, ignored] = await Promise.all([source._frame(entry(), { id: record.id }, 0, { icc: "apply" }), source._frame(entry(), { id: record.id }, 0, { icc: "ignore" })]);
+  assert.equal(source.stats.decodes, 2, "two jobs, not one shared");
+  assert.notEqual(applied, ignored);
+  source.close();
+});
+
+test("concurrent studies.wsiTile requests for one tile share a decode but each gets its own bytes; one cancel leaves the other, both drop the job", async () => {
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const slide = F.syntheticSlide(wasm, { columns: 1024, rows: 768, tile: 256, levels: [1] });
+  const { source, frames } = openLogged(slide.map((f) => ({ path: f.name, bytes: f.bytes })), { gate: () => held });
+  source.selectPatient((await source.ready).patients[0].patientKey);
+  const { series } = await slideLayoutOf(source);
+  const sop = series.instances[0].SOPInstanceUID;
+  const ask = (frameIndex) => source.wsRequest("studies.wsiTile", { studyInstanceUID: F.SLIDE_STUDY, sopInstanceUID: sop, frameIndex });
+  const waitFor = async (n) => {
+    for (let i = 0; i < 100 && frames().length < n; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+  const blocker = ask(0); // the pool's one worker holds it
+  await waitFor(1);
+  // Tile 5 twice: one job, queued. Cancel one holder; the other still gets its tile.
+  const x = ask(5);
+  const y = ask(5);
+  const xRejected = assert.rejects(x, { code: "CANCELLED" });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  source.cancel([x.requestId]);
+  await xRejected;
+  // Tile 6 twice, both cancelled: the job is dropped before it reaches the worker.
+  const p = ask(6);
+  const q = ask(6);
+  const rejected = [assert.rejects(p, { code: "CANCELLED" }), assert.rejects(q, { code: "CANCELLED" })];
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  source.cancel([p.requestId, q.requestId]);
+  await Promise.all(rejected);
+  release();
+  await blocker;
+  assert.deepEqual(F.tileColour(await y), F.slideTileColour(0, 1, 1));
+  assert.deepEqual(frames(), [0, 5]);
+  assert.equal(source._frameJobs.size, 0);
+  assert.equal(source._inflight.size, 0);
+  // Two live holders: one decode, two separate buffers with the same bytes.
+  const [m, n] = await Promise.all([ask(7), ask(7)]);
+  assert.deepEqual(frames(), [0, 5, 7]);
+  assert.equal(m.texture.compression, "none");
+  assert.notEqual(m.dataBytes, n.dataBytes);
+  assert.notEqual(m.dataBytes.buffer, n.dataBytes.buffer);
+  F.assertBytesEqual(m.dataBytes, n.dataBytes, "same tile");
+  m.dataBytes.fill(0);
+  assert.deepEqual(F.tileColour(n), F.slideTileColour(0, 3, 1));
+  source.close();
+});
+
+test("a cached slide layout is not answered once another patient is selected", async () => {
+  const slide = F.syntheticSlide(wasm, { columns: 512, rows: 512, tile: 256, levels: [1, 2] });
+  const source = open({ files: [...files.map((f) => new F.MemFile(f.bytes, f.path)), ...slide.map((f) => new F.MemFile(f.bytes, f.name))] });
+  const { patients } = await source.ready;
+  source.selectPatient(patients.find((p) => p.id === "SYN-SLIDE").patientKey);
+  const series = await slideSeriesOf(source, F.SLIDE_STUDY);
+  const ask = () => source.wsRequest("studies.wsiLayout", { studyInstanceUID: F.SLIDE_STUDY, seriesInstanceUID: series.SeriesInstanceUID });
+  assert.equal((await ask()).layout.levels.length, 2);
+  source.selectPatient(patients.find((p) => p.id === "SYN-A").patientKey);
+  await assert.rejects(ask(), { code: "LOCAL_STUDY_NOT_FOUND" });
   source.close();
 });

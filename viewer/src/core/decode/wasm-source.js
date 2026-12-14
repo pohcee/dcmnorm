@@ -64,10 +64,12 @@ const VC = viewerCore;
 
 // textureFirst: the files are here, so the viewer draws each stored image from its texture first and only (no
 // lossy render before it, no lossy prefetch); a remote source never has it (study-source.js DV_LOCAL_ONLY_CAPABILITIES).
-export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "textureFirst", "addObjects"]);
+export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "textureFirst", "addObjects", "wsi"]);
 
 // The interactive actions (render-server's RenderSocket.INTERACTIVE_ACTIONS).
 const INTERACTIVE_ACTIONS = Object.freeze(["studies.render", "studies.pdf", "studies.histogram", "studies.mprReformat"]);
+// The most requests the debug requestLog keeps (the most recent ones).
+const REQUEST_LOG_MAX = 10000;
 // render-server studies-handler.js DEFAULT_PRIORITY.
 const DEFAULT_PRIORITY = Object.freeze({
   "studies.render": "interactive",
@@ -76,6 +78,8 @@ const DEFAULT_PRIORITY = Object.freeze({
   "studies.imageTexture": "texture",
   "studies.imageStackTexture": "texture",
   "studies.mprVolumeTexture": "texture",
+  "studies.wsiLayout": "interactive",
+  "studies.wsiTile": "texture",
 });
 
 // MPEG-2, MPEG-4 AVC/H.264 and HEVC/H.265: dcmnorm decodes them with ffmpeg, which the browser has not.
@@ -347,6 +351,15 @@ export class WasmStudySource {
     this._index = null;
     this._patient = null;
     this._loaded = new Map();
+    this._wsiLayoutsInflight = new Map(); // `${study uid}\n${series uid}` -> the one layout job running
+    this._wsiLayouts = new Map(); // study uid -> Map(series uid -> {layout, sopByInputIndex}) (studies.wsiLayout)
+    // study uid -> generation, bumped when the study gains instances (addObjects) and on close: a layout job started under
+    // an older generation answers its own caller but is neither joined nor cached afterwards.
+    this._wsiGenerations = new Map();
+    this._wsiClosed = false;
+    // Debug (window.__dvSource.requestLog): null until the page's debug hook turns it on with []; then every request, in
+    // order, as { action, sopInstanceUID, frameIndex } (null when the payload has none), the last REQUEST_LOG_MAX of them.
+    this.requestLog = null;
     this._readyFired = false;
     this._lru = createTextureLru({ maxBytes: opts.textureCacheBytes });
     // close() stops a listing still running (and a caller's own signal does too).
@@ -451,7 +464,10 @@ export class WasmStudySource {
       const open = index.studies.get(studyUid);
       const mine = open && this._patient && open.patientKey === this._patient.patientKey && study.patientKey === open.patientKey;
       const merged = mine ? this._mergeIndex(open, study, run, known) : [];
-      if (merged.length) this._loaded.delete(studyUid);
+      if (merged.length) {
+        this._loaded.delete(studyUid);
+        this._forgetWsiLayouts(studyUid);
+      }
       for (const inst of study.instances) {
         seen.add(inst.path);
         if (merged.includes(inst.sop)) added.push(inst.sop);
@@ -545,6 +561,16 @@ export class WasmStudySource {
     this._pool.terminate();
     this._lru.clear();
     this._loaded.clear();
+    this._wsiClosed = true; // a layout job still running caches nothing
+    this._wsiLayouts.clear();
+    this._wsiLayoutsInflight.clear();
+  }
+
+  // The study's cached slide layouts and the layout jobs running for it are dropped, and its generation moves on.
+  _forgetWsiLayouts(studyUid) {
+    this._wsiGenerations.set(studyUid, (this._wsiGenerations.get(studyUid) || 0) + 1);
+    this._wsiLayouts.delete(studyUid);
+    for (const key of [...this._wsiLayoutsInflight.keys()]) if (key.startsWith(`${studyUid}\n`)) this._wsiLayoutsInflight.delete(key);
   }
 
   // ---- patients and studies -------------------------------------------------------------------------------------------
@@ -657,7 +683,7 @@ export class WasmStudySource {
   // The shared job for one frame: started once, joined by every request asking for the same frame while it runs.
   _frameJob(entry, record, k, opts) {
     if (entry.cancelled) throw cancelledError();
-    const key = `${record.id}:${k}:${opts.output}:${opts.targetMaxDim ?? ""}`;
+    const key = `${record.id}:${k}:${opts.output}:${opts.targetMaxDim ?? ""}:${opts.icc}`;
     let job = this._inflight.get(key);
     if (!job) {
       const run = this._pool.run("frame", this._frameMsg(record, k, opts), { priority: entry.priority });
@@ -772,6 +798,10 @@ export class WasmStudySource {
     const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
     const priority = (payload && payload.priority) || DEFAULT_PRIORITY[action] || "texture";
     const entry = { id, action, priority, interactive: this.isInteractiveRequest(action, payload), jobs: [], cancelled: false, reject: null };
+    if (Array.isArray(this.requestLog)) {
+      if (this.requestLog.length >= REQUEST_LOG_MAX) this.requestLog.splice(0, this.requestLog.length - REQUEST_LOG_MAX + 1);
+      this.requestLog.push({ action, sopInstanceUID: payload && payload.sopInstanceUID != null ? String(payload.sopInstanceUID) : null, frameIndex: payload && payload.frameIndex != null ? Number(payload.frameIndex) : null });
+    }
     const promise = new Promise((resolve, reject) => {
       entry.reject = reject;
       this._run(entry, action, payload || {}).then(
@@ -850,6 +880,8 @@ export class WasmStudySource {
       "studies.imageStackTexture": this._imageStackTexture,
       "studies.mprVolumeTexture": this._volumeTexture,
       "studies.histogram": this._histogram,
+      "studies.wsiLayout": this._wsiLayout,
+      "studies.wsiTile": this._wsiTile,
     }[action];
     if (!handler) throw coded("LOCAL_UNSUPPORTED_ACTION", `${action} is not available for local files`);
     await this.ready;
@@ -1168,6 +1200,72 @@ export class WasmStudySource {
     });
     const { volumeBuildMs, ...texture } = out;
     return { studyInstanceUID: studyUid, seriesInstanceUID: seriesUid, ...texture, volumeBuilt: true, volumeBuildMs: volumeBuildMs || 0 };
+  }
+
+  // A slide series' layout (levels, tile layouts, LABEL/OVERVIEW, optical paths) from the compact headers of its instances
+  // (the worker's wsiLayout op, the files' bytes before Pixel Data), cached per series until the study gains an instance
+  // (_forgetWsiLayouts: a job running then is neither joined by a later caller nor cached).
+  // sopByInputIndex[i] is the SOP instance UID of the layout's inputIndex i.
+  async _wsiLayout(entry, payload) {
+    const studyUid = studyUidOf(payload);
+    const seriesUid = String(payload.seriesInstanceUID || "").trim();
+    if (!studyUid || !seriesUid) throw new Error("Missing studyInstanceUID or seriesInstanceUID");
+    this._study(studyUid); // the selected patient's study, before a cached or running answer is handed out
+    const cached = (this._wsiLayouts.get(studyUid) || new Map()).get(seriesUid);
+    if (cached) return cached;
+    // A concurrent first call for the series joins the running one (and runs its own if that one was cancelled).
+    const key = `${studyUid}\n${seriesUid}`;
+    const running = this._wsiLayoutsInflight.get(key);
+    if (running) {
+      try {
+        return await running;
+      } catch (error) {
+        if (!error || error.code !== "CANCELLED" || entry.cancelled) throw error;
+        return this._wsiLayout(entry, payload);
+      }
+    }
+    const start = this._describeSlide(entry, studyUid, seriesUid);
+    this._wsiLayoutsInflight.set(key, start);
+    const forget = () => this._wsiLayoutsInflight.get(key) === start && this._wsiLayoutsInflight.delete(key);
+    start.then(forget, forget);
+    return start;
+  }
+
+  async _describeSlide(entry, studyUid, seriesUid) {
+    const generation = this._wsiGenerations.get(studyUid) || 0;
+    const loaded = this._load(studyUid);
+    const series = (loaded.metadata.series || []).find((s) => String(s.SeriesInstanceUID) === seriesUid);
+    if (!series) throw new Error("Requested series is not present in study metadata");
+    const instances = series.instances || [];
+    const records = instances.map((instance) => this._recordOf(this._file(loaded, instance.filePath).id));
+    const files = records.map((r) => {
+      const offset = r.frameIndex && Number(r.frameIndex.pixelDataOffset);
+      return { id: r.id, readable: r.readable, pixelDataOffset: offset > 0 ? offset : null };
+    });
+    const { wholeRead, wholeReads, ...layout } = await this._job(entry, "wsiLayout", { files, wholeReadMaxBytes: this.wholeReadMaxBytes });
+    const answer = { layout, sopByInputIndex: instances.map((instance) => String(instance.SOPInstanceUID)) };
+    // The study gained instances (or the source closed) while this job ran: its answer is its caller's only.
+    if (this._wsiClosed || (this._wsiGenerations.get(studyUid) || 0) !== generation) return answer;
+    if (!this._wsiLayouts.has(studyUid)) this._wsiLayouts.set(studyUid, new Map());
+    this._wsiLayouts.get(studyUid).set(seriesUid, answer);
+    return answer;
+  }
+
+  // One tile (frame `frameIndex` of the slide instance `sopInstanceUID`) as a texture, the optical path's ICC profile applied
+  // once by the frame op (icc "apply", the route studies.imageTexture takes). No texture LRU: the viewer's TileCache owns the
+  // tiles. No colour-passthrough refusal: a JPEG tile is decoded here like any other. The frame job is shared with a concurrent
+  // request for the same tile, so an uncompressed payload is handed out as the caller's own copy (the viewer may rebias it in place).
+  async _wsiTile(entry, payload) {
+    const { studyUid, sopUid, instance, file } = this._instance(payload);
+    this._checkDecodable(instance, sopUid);
+    if (!VC.isRenderableImageInstance(instance)) throw new Error("Selected SOP instance is not image-renderable (missing pixel data)");
+    const frameIndex = Number(payload.frameIndex);
+    const numberOfFrames = frameCountOf(instance.metadata);
+    if (!Number.isInteger(frameIndex) || frameIndex < 0 || frameIndex >= numberOfFrames) {
+      throw coded("LOCAL_FRAME_OUT_OF_RANGE", `frame ${payload.frameIndex} is not one of the ${numberOfFrames} frames of SOP instance ${sopUid}`);
+    }
+    const result = await this._frame(entry, file, frameIndex, { output: "texture", icc: "apply" });
+    return { studyInstanceUID: studyUid, sopInstanceUID: sopUid, seriesInstanceUID: instance.seriesUid, frameIndex, texture: { ...result.texture }, dataBytes: result.texture.compression === "none" ? result.dataBytes.slice() : result.dataBytes };
   }
 
   // render-server computeHistogram: one entry per frame (three for colour), over the modality values.

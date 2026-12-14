@@ -679,6 +679,15 @@ class ViewportController {
     // the StudyStore. Optional so a page without measurements.js still works.
     this.measurePanelOpen = false;
     this.measureOverlay = typeof DVMeasurements !== "undefined" ? new DVMeasurements.MeasurementOverlay(this) : null;
+    // The whole slide viewport (src/viewer/slide-viewport.js), made when this pane first opens a slide.
+    this.slideViewport = null;
+    // Its overlay (src/viewer/slide-hud.js): made with an open slide, gone with it.
+    this.slideHud = null;
+    // Tile mode (src/viewer/tile-mode.js), made when this pane first shows a grid (setTileGrid). The window every gray
+    // cell is drawn with is this.tileMode.window: the reader's, else null (each image's own default).
+    this.tileMode = null;
+    // The GpuTileLayer the slide viewport and tile mode share on this pane's .viewer-tile-canvas (_paneTileLayer).
+    this._tileLayer = null;
 
     this._wireEvents();
     this._resizeObserver = new this.win.ResizeObserver((entries) => {
@@ -714,6 +723,26 @@ class ViewportController {
     this.updateOverlayToolbar(this.latestOverlays, this._lastSelectedOverlayIndex);
     this.updateViewerToolControls();
     this.updateNavToolbar();
+    this._applyToolbarKind();
+  }
+
+  // Tools by viewport kind (src/viewer/viewport-kinds.js): after the paint above has shown and hidden the toolbar by
+  // content, the controls this pane's kind can't use are hidden too (inline display, so secondary screens' ToolbarMirror
+  // and the context menu follow), and a tool mode whose control is hidden falls back (toolFallback). The toolbar is the
+  // owner page's, also for a pane on another screen.
+  _applyToolbarKind() {
+    if (!this.isActivePane || typeof ViewportKinds === "undefined") return;
+    const kind = ViewportKinds.viewportKindOf(this);
+    ViewportKinds.applyToolbarKind(document, kind, ViewportKinds.kindOptionsOf(this));
+    this._applyToolFallback();
+  }
+
+  // A tool mode this pane's kind can't use becomes that kind's fallback (ViewportKinds.toolFallback). Active or not: a
+  // pane's tool decides what its first drag does, before a press makes it active.
+  _applyToolFallback() {
+    if (typeof ViewportKinds === "undefined") return;
+    const mode = ViewportKinds.toolFallback(ViewportKinds.viewportKindOf(this), this.viewerToolMode, ViewportKinds.kindOptionsOf(this));
+    if (mode !== this.viewerToolMode) this.setViewerToolMode(mode);
   }
 
   // Enables/disables the shared toolbar's Series/Instance/Frame stepper buttons (#btn-nav-group
@@ -746,12 +775,36 @@ class ViewportController {
         instanceIndex = this.activeContainerInstanceIndex;
       }
     }
+    // In tile mode the selection is the first tile, which stops at the last full page of what the grid lists.
+    const lastFirst = (count) => Math.max(0, count - DVTileGrid.GRIDS[this.tileMode.grid].reduce((a, b) => a * b, 1));
+    const instanceLast = this._tileGridLists("images") ? lastFirst(instanceCount) : instanceCount - 1;
     $("#btn-nav-instance-prev").prop("disabled", instanceIndex <= 0);
-    $("#btn-nav-instance-next").prop("disabled", instanceIndex < 0 || instanceIndex >= instanceCount - 1);
+    $("#btn-nav-instance-next").prop("disabled", instanceIndex < 0 || instanceIndex >= instanceLast);
 
     const frameCount = this.getSelectedImageFrameCount();
+    const frameLast = this._tileGridLists("frames") ? lastFirst(frameCount) : frameCount - 1;
     $("#btn-nav-frame-prev").prop("disabled", frameCount <= 1 || this.selectedFrameIndex <= 0);
-    $("#btn-nav-frame-next").prop("disabled", frameCount <= 1 || this.selectedFrameIndex >= frameCount - 1);
+    $("#btn-nav-frame-next").prop("disabled", frameCount <= 1 || this.selectedFrameIndex >= frameLast);
+    // A slide (also while it loads, before its kind hides them): no frame or instance to step to.
+    if (this._slideOwnsPane()) $("#btn-nav-instance-prev, #btn-nav-instance-next, #btn-nav-frame-prev, #btn-nav-frame-next").prop("disabled", true);
+  }
+
+  // The instance record of the level the open slide uses as its base: the layout can leave out the largest instance (its
+  // frames can't be placed), so this is not always the series' own image. null when no slide is open.
+  slideBaseInstance() {
+    const sv = this.slideViewport;
+    if (!sv || !sv.active || !sv.slide || !sv.slide.base) return null;
+    const g = this.selectedSeries && this.selectedSeries.slide;
+    const sop = sv.slide.base.sop;
+    const found = g ? [...g.levels, ...(g.members || [])].find((inst) => inst && inst.sopInstanceUID === sop) : null;
+    return found || this.getSelectedImageInstance();
+  }
+
+  // Whether tile mode is on and its grid lists `what` ("frames" of the selected image, or the series' "images").
+  _tileGridLists(what) {
+    if (!this.tileMode || !this.tileMode.active || !this.isImageSelectionActive()) return false;
+    const frames = DVTileGrid.isFrames(this.selectedSeries, this.getSelectedImageInstance());
+    return what === "frames" ? frames : !frames;
   }
 
   getViewportSize() {
@@ -768,11 +821,7 @@ class ViewportController {
   // panes - nothing here re-fetches or rebuilds series data.
   async loadStudySeries(studyEntry, seriesIndex) {
     this.clearReserved();
-    if (this._loadFailureShown) {
-      this._loadFailureShown = false;
-      this.$root.find(".viewer-placeholder").text(this._defaultPlaceholderText);
-      if (typeof setStatusText === "function" && $("#status-text").text() === this._loadFailureMessage) setStatusText("");
-    }
+    this._clearLoadFailure();
     this.studyEntry = studyEntry;
     this.selectedPresentationStateSopUid = null;
     this.activePresentationStatePlan = null;
@@ -813,13 +862,28 @@ class ViewportController {
     this.$root.find(".viewer-placeholder").text(this._defaultPlaceholderText);
   }
 
+  // The next series selected (from any route: loadStudySeries, the series panel, Shift+Up/Down) ends a load failure: the
+  // pane's message goes, and so does its status, only while it is still the one the failure wrote (owned by this pane,
+  // or a status equal to its message, which the render's caller writes).
+  _clearLoadFailure() {
+    if (!this._loadFailureShown) return;
+    this._loadFailureShown = false;
+    this.$root.find(".viewer-placeholder").text(this._defaultPlaceholderText);
+    if (this._loadFailureStatus != null && typeof clearStatusTextOf === "function") clearStatusTextOf(this._loadFailureToken);
+    else if (typeof setStatusText === "function" && $("#status-text").text() === this._loadFailureMessage) setStatusText("");
+    this._loadFailureStatus = null;
+  }
+
   // A series this pane could not show (the local viewer's video or over-size file): a plain message in the pane's
-  // placeholder, until the next series loads here.
-  showLoadFailure(message) {
+  // placeholder, until the next series loads here. statusText: also written to the status bar, and cleared with the message.
+  showLoadFailure(message, statusText = null) {
     if (this.destroyed) return;
     this._loadFailureShown = true;
     this._loadFailureMessage = String(message == null ? "" : message);
+    this._loadFailureStatus = statusText == null ? null : String(statusText);
     this.$root.find(".viewer-placeholder").text(this._loadFailureMessage).show();
+    this._loadFailureToken = {}; // this failure's own status (clearStatusTextOf), not any later one
+    if (this._loadFailureStatus != null) setStatusText(this._loadFailureStatus, this._loadFailureToken);
   }
 
   get isReserved() {
@@ -845,6 +909,11 @@ class ViewportController {
     // context per pane (?gpuShared=0), the WebGL2 context - browsers cap the number of live contexts
     // a page may hold, so it is freed deterministically on pane teardown, not by garbage collection.
     if (this.mprController) this.mprController.disposeGpuRenderer();
+    if (this.slideHud) this.slideHud.destroy();
+    if (this.slideViewport) this.slideViewport.destroy(); // its tiles, requests and tile layer
+    if (this.tileMode) this.tileMode.destroy(); // the same for tile mode
+    if (this._tileLayer) this._tileLayer.dispose(); // the layer both drew with
+    this._tileLayer = null;
     if (this.measureOverlay) this.measureOverlay.destroy();
     $(this.win).off(this._eventNamespace);
     if (this.orientationCube) this.orientationCube.destroy();
@@ -908,7 +977,7 @@ class ViewportController {
   // Deferred a microtask so it never re-enters the render call that is reporting the landing;
   // the re-render finds the cached window and so does not loop.
   _maybeApplyAutoWindowLevel() {
-    if (!this.autoWindowLevelActive || this.mprController.active) return;
+    if (!this.autoWindowLevelActive || this.mprController.active || (this.tileMode && this.tileMode.active)) return;
     const selected = this.getSelectedImageInstance();
     if (!selected || this._autoWindowCache.has(this._autoWindowCacheKey(selected))) return;
     const source = this._resolveGpuProbeSource();
@@ -997,10 +1066,12 @@ class ViewportController {
   // The image line's menu: an MPR / 3D pane's settings ({ title } from mprHudLine), else the stack's navigation.
   _setImageLineMenu(mprLine) {
     const $line = this.$root.find(".hud-subtitle");
-    const menu = mprLine ? "mpr" : "navigation";
+    // A slide has no stack to move through: its image line opens the slide level menu.
+    const slide = !mprLine && this.slideViewport && this.slideViewport.active;
+    const menu = mprLine ? "mpr" : slide ? "slideLevel" : "navigation";
     if ($line.attr("data-hud-menu") === menu && (!mprLine || $line.attr("title") === mprLine.title)) return;
     $line.attr("data-hud-menu", menu);
-    $line.attr("title", mprLine ? mprLine.title : VC_IMAGE_LINE_TITLE);
+    $line.attr("title", mprLine ? mprLine.title : slide ? "Level: pin a level, or back to automatic" : VC_IMAGE_LINE_TITLE);
   }
 
   // ---- Pixel/voxel value probe ----
@@ -1041,7 +1112,8 @@ class ViewportController {
   }
 
   _updatePixelProbe(clientX, clientY) {
-    if (!this.isImageSelectionActive()) {
+    // Tile mode: the probe reads the 1x1 view's texture, which is not what is under the pointer.
+    if (!this.isImageSelectionActive() || (this.tileMode && this.tileMode.active)) {
       this._hidePixelProbe();
       return;
     }
@@ -1085,6 +1157,13 @@ class ViewportController {
       }
     }
     this.stopMultiframePlayback();
+    if (this.slideHud) {
+      this.slideHud.destroy();
+      this.slideHud = null;
+    }
+    if (this.slideViewport) this.slideViewport.close();
+    // Another series (or none): back to one image.
+    this._closeTileMode();
     this.currentRenderedImageSrc = "";
     this.currentRenderedMimeType = "";
     this._gpuFrameTextureKey = null;
@@ -1281,6 +1360,7 @@ class ViewportController {
   // it actually checks. The authoritative per-instance geometry check runs once, in
   // activateMpr(), not on every toolbar repaint.
   isMprAvailable() {
+    if (this.selectedSeries && this.selectedSeries.slide) return false;
     return MprController.isMprAvailable(this.selectedSeries, (series, sop) => this.findInstanceMetadataBySop(series, sop));
   }
 
@@ -1325,6 +1405,7 @@ class ViewportController {
   // default (Rotate) while MPR is active, since Scroll (series navigation) doesn't apply to a
   // reformatted plane. Mirrored by viewport-grid.js's own defaultToolMode for toolbar clicks.
   getDefaultToolMode() {
+    if (this.slideViewport && this.slideViewport.active) return "pan";
     return this.mprController.active ? "mpr-rotate" : "scroll";
   }
 
@@ -1390,12 +1471,26 @@ class ViewportController {
     this._setLinkOutOfRange(!!nearest.outside);
     if (nearest.outside) return;
     if (nearest.imageIndex === this.selectedSeriesImageIndex && (nearest.frameIndex || 0) === (this.selectedFrameIndex || 0)) return;
+    // Tile mode: the grid's first tile goes to that image (or frame), clamped so the last page is full.
+    if (this._applyLinkedTileFirst(nearest.imageIndex, nearest.frameIndex || 0)) return;
     this.selectedSeriesImageIndex = nearest.imageIndex;
     this.selectedFrameIndex = nearest.frameIndex || 0;
     this.renderCurrentSeriesImage().catch((error) => {
       console.error(error);
       setStatusText(error.message || "Linked navigation failed");
     });
+  }
+
+  // A linked scroll in tile mode: the first tile goes to (imageIndex, frameIndex) - a one-image step of the source moves
+  // the grid by one image, not a row (TileMode.setFirst, clamped). -> whether tile mode took it.
+  _applyLinkedTileFirst(imageIndex, frameIndex) {
+    if (!this.tileMode || !this.tileMode.active) return false;
+    // A grid of images finds the frame's image. An image the grid does not hold (a grid of another image's frames) is
+    // not taken: the caller selects it, and the grid is built again for it.
+    const target = this.tileMode.positions.indexOf(imageIndex, frameIndex);
+    if (target < 0) return false;
+    this.tileMode.setFirst(target);
+    return true;
   }
 
   _setLinkOutOfRange(outside) {
@@ -1502,6 +1597,7 @@ class ViewportController {
       const frameCount = getFrameCountForInstance(images[0]);
       const frameIndex = Math.round(Math.max(0, Math.min(1, fraction)) * (frameCount - 1));
       if (frameCount <= 1 || frameIndex === this.selectedFrameIndex) return;
+      if (this._applyLinkedTileFirst(0, frameIndex)) return;
       this.selectedFrameIndex = frameIndex;
       this.renderCurrentSeriesImage().catch((error) => {
         console.error(error);
@@ -1513,6 +1609,7 @@ class ViewportController {
     if (images.length <= 1) return;
     const targetIndex = Math.round(fraction * (images.length - 1));
     if (targetIndex === this.selectedSeriesImageIndex) return;
+    if (this._applyLinkedTileFirst(targetIndex, 0)) return;
     this.selectedSeriesImageIndex = targetIndex;
     this.selectedFrameIndex = 0;
     this.renderCurrentSeriesImage().catch((error) => {
@@ -1581,8 +1678,13 @@ class ViewportController {
   }
 
   async activateMpr(view) {
+    // MPR and 3D are never tiled: tile mode goes off first (MPR draws the pane itself; if it can't, the 1x1 image).
+    const tiled = this._closeTileMode();
     const activated = await this.mprController.activate(view);
-    if (!activated) return;
+    if (!activated) {
+      if (tiled) this._afterTileModeChange();
+      return;
+    }
     this.paintToolbar();
   }
 
@@ -1737,19 +1839,40 @@ class ViewportController {
     this.applyViewerImageState();
   }
 
+  // The whole slide viewport, when this pane shows a slide and it is open: every view action (transform, reset, W/L,
+  // invert) goes to it, never to viewerImageState and the CSS transforms of the 1x1 view.
+  _openSlideViewport() {
+    return this.slideViewport && this.slideViewport.active ? this.slideViewport : null;
+  }
+
+  // This pane's series is a slide (open, still loading, failed, or on a source that can't show it): the 1x1 image
+  // path never draws it, and frame / instance navigation has nothing to move through.
+  _slideOwnsPane() {
+    return !!(this.selectedSeries && this.selectedSeries.slide);
+  }
+
   rotateViewerImage(degrees) {
+    const slide = this._openSlideViewport();
+    if (slide) return void slide.rotate(degrees);
+    if (this._slideOwnsPane()) return;
     this.noteReaderView();
     this.viewerImageState.rotation = ((this.viewerImageState.rotation + degrees) % 360 + 360) % 360;
     this.applyViewerImageState();
   }
 
   flipViewerImageHorizontal() {
+    const slide = this._openSlideViewport();
+    if (slide) return void slide.flip("h");
+    if (this._slideOwnsPane()) return;
     this.noteReaderView();
     this.viewerImageState.flipH = !this.viewerImageState.flipH;
     this.applyViewerImageState();
   }
 
   flipViewerImageVertical() {
+    const slide = this._openSlideViewport();
+    if (slide) return void slide.flip("v");
+    if (this._slideOwnsPane()) return;
     this.noteReaderView();
     this.viewerImageState.flipV = !this.viewerImageState.flipV;
     this.applyViewerImageState();
@@ -1758,6 +1881,9 @@ class ViewportController {
   // With a display rule "reset" means back to the hanging: the rule's orientation, and with it its alignment
   // and size (they depend on the orientation), not an unflipped image.
   resetViewerTransform() {
+    const slide = this._openSlideViewport();
+    if (slide) return void slide.applySlideView({ ...slide.getSlideView(), rotation: 0, flipH: false, flipV: false });
+    if (this._slideOwnsPane()) return;
     this.displayOverridden = false;
     if (this.displayRule && this._applyDisplayRule({ force: true })) return;
     this.viewerImageState.rotation = 0;
@@ -1767,8 +1893,21 @@ class ViewportController {
   }
 
   toggleViewerImageInvert() {
+    const slide = this._openSlideViewport();
+    if (slide) {
+      slide.setInvert(!slide.invert);
+      if (this.isActivePane) $("#viewer-invert-toggle").prop("checked", slide.invert);
+      return;
+    }
+    if (this._slideOwnsPane()) return;
     this.viewerImageState.invert = !this.viewerImageState.invert;
     this.applyViewerImageState();
+  }
+
+  // Whether the pane's image is drawn inverted: the slide's own state on a slide, else viewerImageState's.
+  isViewInverted() {
+    const slide = this._openSlideViewport();
+    return slide ? slide.invert : !!(this.viewerImageState && this.viewerImageState.invert);
   }
 
   // The CSS scale factor at which the current image already fills the viewport (object-fit:
@@ -1824,6 +1963,7 @@ class ViewportController {
   // Fit the image to the pane (zoom 1, centred), from the HUD zoom menu; a display rule's size is
   // the hanging's fit, so it is re-applied instead. Links like any other zoom change.
   fitToPane() {
+    if (this.slideViewport && this.slideViewport.active) return void this.slideViewport.zoomTo("fit");
     if (!this.isImageSelectionActive() || this._isVolumeRendering()) return;
     this.noteReaderView();
     this.viewerImageState.zoom = 1;
@@ -1835,6 +1975,11 @@ class ViewportController {
   }
 
   setZoomToNativeMultiple(multiple) {
+    // A slide: 1:1 is one base pixel per device pixel (SlideViewport.zoomTo), the other multiples scale from it.
+    if (this.slideViewport && this.slideViewport.active) {
+      if (multiple > 0) this.slideViewport.zoomTo(multiple === 1 ? "1:1" : this.slideViewport.nativeScale * multiple);
+      return;
+    }
     const zoom = this.zoomForNativeMultiple(multiple);
     if (zoom == null) return;
     this.noteReaderView();
@@ -1870,6 +2015,10 @@ class ViewportController {
     this._updateOrientationHud();
     if (!this.isActivePane) return;
 
+    // A slide's camera is not the 2D zoom: no slider or displayed size for it (Fit and 1x act on the slide).
+    const slide = !!(this.slideViewport && this.slideViewport.active);
+    $("#viewer-zoom-range-row").css("display", slide ? "none" : "flex");
+    $("#viewer-zoom-displayed-size").toggle(!slide);
     const zoomPercent = Math.round(this.zoomToNativePercent(this.viewerImageState.zoom, nativeInfo));
     $("#viewer-zoom-range").val(zoomPercent);
     $("#viewer-zoom-value").text(`${zoomPercent}%`);
@@ -1913,12 +2062,15 @@ class ViewportController {
       $("#viewer-level-value").text("N/A");
     }
 
-    $("#viewer-invert-toggle").prop("checked", this.viewerImageState.invert);
+    $("#viewer-invert-toggle").prop("checked", this.isViewInverted());
   }
 
   // True once zoom, pan, or window/level has drifted from the plain default view - with a display rule, from
   // the view the rule gave (what Reset goes back to).
   isViewNonDefault() {
+    // A slide: its own camera, level pin, window and invert (SlideViewport.resetView's defaults).
+    const slide = this._openSlideViewport();
+    if (slide) return !slide.isDefaultView;
     const base = (this.displayRule && this._displayView) || { zoom: 1, panX: 0, panY: 0, rotation: 0, flipH: false, flipV: false };
     const state = this.viewerImageState;
     const zoomIsDefault = Math.abs(state.zoom - base.zoom) < 0.005;
@@ -1948,6 +2100,17 @@ class ViewportController {
       this.mprController.resetVolumeView();
       return;
     }
+    // A slide: fitted, auto level, no rotation, flips or invert, and its first tile's window again.
+    const slide = this._openSlideViewport();
+    if (slide) {
+      slide.resetView();
+      if (this.seriesWindowLevelOverride || this.autoWindowLevelActive || this.windowLevelPresetActiveIndex !== VC_WINDOW_LEVEL_DEFAULT_INDEX) {
+        this.selectWindowLevelPreset(VC_WINDOW_LEVEL_DEFAULT_INDEX);
+      }
+      if (this.isActivePane) $("#viewer-invert-toggle").prop("checked", false);
+      return;
+    }
+    if (this._slideOwnsPane()) return;
     this.viewerImageState.zoom = 1;
     this.viewerImageState.panX = 0;
     this.viewerImageState.panY = 0;
@@ -1979,6 +2142,8 @@ class ViewportController {
     // pane-link-geometry.js's getScreenCTM-based coordinate conversions correctly account for
     // this pane's own pan/zoom/rotate/flip, exactly like .viewer-pr-annotations already does.
     this.$root.find(".viewport-crosshair-overlay").css({ transform });
+    // Tile mode: the same view (zoom, pan, rotation, flips, invert) for every cell, drawn by its layer.
+    if (this.tileMode && this.tileMode.active) this.tileMode.render();
     this.updateViewerToolControls();
     // Measurements are drawn in pane pixels (upright text), so they are re-projected rather than CSS-transformed.
     this._renderMeasurements();
@@ -2385,7 +2550,7 @@ class ViewportController {
   isMeasureToolAvailable() {
     // Not in 3D: a rendered pixel has no single position to measure from; measure on an MPR plane.
     if (this._isVolumeRendering()) return false;
-    return !!this.measureOverlay && (this.isImageSelectionActive() || !!(this.mprController && this.mprController.active));
+    return !!this.measureOverlay && (this.isImageSelectionActive() || !!(this.slideViewport && this.slideViewport.active) || !!(this.mprController && this.mprController.active));
   }
 
   // Selects measuring tool `type` (DVMeasurements.TOOLS); selecting the active one again goes back to the default tool.
@@ -2402,6 +2567,14 @@ class ViewportController {
   // this pane becomes active without re-deriving mode/flags.
   _syncToolbarForToolMode() {
     if (!this.isActivePane) return;
+    // The content paint below decides from the page's own state, not from what the last kind hid; the kind is applied
+    // again right after, in the same task (nothing is drawn in between).
+    if (typeof ViewportKinds !== "undefined") ViewportKinds.clearToolbarKind(document);
+    this._paintToolModeToolbar();
+    this._applyToolbarKind();
+  }
+
+  _paintToolModeToolbar() {
     if (this.mprController.active) {
       this.showMprToolbar();
       $("#btn-tool-mpr-rotate").toggleClass("active", this.viewerToolMode === "mpr-rotate");
@@ -2823,8 +2996,22 @@ class ViewportController {
   // "kos" (a KOS's referenced images, once shown, are referenced as the images themselves).
   getActiveReference({ id, label, layout } = {}) {
     if (!this.studyEntry || !this.selectedSeries) return null;
-    const view = this.getViewState({ layout });
     const studyUid = this.studyEntry.studyInstanceUID;
+    // A slide is its base level: the KOS references that instance with no frame, and the view it was marked at (centre,
+    // zoom, level, plane, path) rides along as slideView, kept in the viewer's draft only.
+    if (this.slideViewport && this.slideViewport.active && this.isImageSelectionActive()) {
+      const inst = this.slideBaseInstance();
+      const slideView = this.slideViewport.getSlideView();
+      if (!inst || !slideView) return null;
+      const home = this._seriesEntryForInstance(inst);
+      const ref = DVViewState.buildReference({
+        kind: "image", id, label, studyUid, seriesUid: inst.seriesInstanceUID, sopUid: inst.sopInstanceUID, sopClass: inst.sopClassUID,
+        seriesNumber: home ? home.seriesNumber : this.selectedSeries.seriesNumber, instanceNumber: inst.InstanceNumber,
+      });
+      ref.slideView = slideView;
+      return ref;
+    }
+    const view = this.getViewState({ layout });
     if (this.isImageSelectionActive()) {
       const inst = this.getSelectedImageInstance();
       if (!inst) return null;
@@ -2888,6 +3075,9 @@ class ViewportController {
   // the pane's device pixels, capped at maxDim on the long side (10.3). -> {blob, width, height},
   // or null for a pane without an image (PDF, SR, empty).
   async captureSnapshot({ maxDim = 2048 } = {}) {
+    // A slide: its coarsest level from the tiles already cached (no new request), else the series panel's thumbnail. Never
+    // the LABEL, and never composed from the 2D image path.
+    if (this.slideViewport && this.slideViewport.active) return this._captureSlideSnapshot(maxDim);
     if (!this._getActiveViewportImageSource()) return null;
     const rect = this.$root.find(".viewport-area")[0].getBoundingClientRect();
     const scale = DVViewState.snapshotScale(Math.round(rect.width), Math.round(rect.height), this.win.devicePixelRatio, maxDim);
@@ -2895,6 +3085,37 @@ class ViewportController {
     if (!composed) return null;
     const blob = await new Promise((resolve) => composed.canvas.toBlob(resolve, "image/png"));
     return blob ? { blob, width: composed.width, height: composed.height } : null;
+  }
+
+  async _captureSlideSnapshot(maxDim) {
+    const toBlob = (canvas) => new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    const limit = Math.max(1, Math.min(Number(maxDim) || 2048, 2048));
+    const sv = this.slideViewport;
+    const base = sv.slide.base;
+    const fit = Math.min(limit / base.columns, limit / base.rows, 1);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(base.columns * fit));
+    canvas.height = Math.max(1, Math.round(base.rows * fit));
+    const coarsest = sv.drawOverview(canvas, { complete: true });
+    if (coarsest > 0) {
+      const blob = await toBlob(canvas);
+      if (blob) return { blob, width: canvas.width, height: canvas.height };
+    }
+    // Not all of the coarsest level is cached (or it is too large to count): the series thumbnail, which is never the label.
+    // By the base SOP when the pane's series is not in the list (a slide opened from a KOS is a copy of its entry).
+    const list = this.studyEntry ? this.studyEntry.seriesList : [];
+    let index = list.indexOf(this.selectedSeries);
+    if (index < 0) index = list.findIndex((s) => slideOwnsSop(s, base.sop));
+    const uid = this.studyEntry ? this.studyEntry.studyInstanceUID : "";
+    const img = index < 0 ? null : document.querySelector(`#studies-accordion .thumb-item[data-study-uid="${String(uid).replace(/["\\]/g, "")}"][data-index="${index}"] .series-thumb-media img`);
+    if (!img || !img.complete || !img.naturalWidth) return null;
+    const k = Math.min(limit / img.naturalWidth, limit / img.naturalHeight, 1);
+    const out = document.createElement("canvas");
+    out.width = Math.max(1, Math.round(img.naturalWidth * k));
+    out.height = Math.max(1, Math.round(img.naturalHeight * k));
+    out.getContext("2d").drawImage(img, 0, 0, out.width, out.height);
+    const blob = await toBlob(out);
+    return blob ? { blob, width: out.width, height: out.height } : null;
   }
 
   // Index into seriesList of the PR series holding `prSop`, and which displayable group it is in.
@@ -2934,6 +3155,9 @@ class ViewportController {
         if (seriesIndex < 0 || !(seriesList[seriesIndex].instances || []).some((inst) => inst.sopInstanceUID === ref.sop)) {
           seriesIndex = seriesList.findIndex((s) => (s.instances || []).some((inst) => inst.sopInstanceUID === ref.sop));
         }
+        // Another level, THUMBNAIL, OVERVIEW or LABEL of a slide (a KOS from elsewhere): the slide is the series entry
+        // that owns it, and it opens fitted (or at its slideView). The extra is never shown or fetched for the ref.
+        if (seriesIndex < 0) seriesIndex = seriesList.findIndex((s) => slideOwnsSop(s, ref.sop));
       } else if (ref.series || (target.mpr && target.mpr.seriesUid)) {
         const uid = ref.series || target.mpr.seriesUid;
         seriesIndex = seriesList.findIndex((s) => s.seriesInstanceUID === uid && getSeriesImageInstances(s).length > 0);
@@ -2943,7 +3167,19 @@ class ViewportController {
         setStatusText("Referenced image was not found in this study.");
         return false;
       }
-      await this._selectSeriesIndex(seriesIndex);
+      // The slide this pane already shows is not reopened: that would close it, and its measurements (never saved)
+      // would go with it when no other pane shows it. Only its view is restored, below.
+      const targetSlide = seriesList[seriesIndex] && seriesList[seriesIndex].slide;
+      const openSv = this.slideViewport;
+      const sameSlide = !!(targetSlide && targetSlide.levels.length && this.selectedSeries && this.selectedSeries.slide
+        && openSv && openSv.active && openSv.slide && openSv.slide.base && slideOwnsSop(seriesList[seriesIndex], openSv.slide.base.sop));
+      if (!sameSlide) {
+        const selecting = this._selectSeriesIndex(seriesIndex);
+        const attempt = this._seriesSelectionCount;
+        await selecting;
+        // Another selection replaced this one while it loaded: its view is not put on what the pane shows now.
+        if (attempt !== this._seriesSelectionCount) return false;
+      }
       // _selectSeriesIndex starts every series at its first document; the PR group shown is prLocation's.
       if (prLocation) {
         this.activeContainerInstanceIndex = prLocation.displayableIndex;
@@ -2972,6 +3208,18 @@ class ViewportController {
             if (render) await render();
           }
         }
+      }
+
+      // A slide (its base level is the one image): its saved view, else fitted. The 2D view state below does not apply.
+      if (this.selectedSeries && this.selectedSeries.slide) {
+        const sv = this.slideViewport;
+        if (!sv || !sv.active) return false;
+        // No saved view (a key image made from the thumbnail): the pane's own reset, so the window preset goes back to
+        // Default with the slide's window.
+        if (ref.slideView) sv.applySlideView(ref.slideView);
+        else this.resetView();
+        this.paintToolbar();
+        return true;
       }
 
       if (target.mpr && target.mpr.plane === "3d" && this.isVolumeRenderingAvailable()) {
@@ -3155,7 +3403,7 @@ class ViewportController {
     this.windowLevelPresetActiveIndex = this.findMatchingPresetIndex(newWindowCenter, newWindowWidth);
     this.updateWindowLevelPresetToolbar();
 
-    const activeSeriesId = this.getActiveSeriesIdForOverride();
+    const activeSeriesId = this._slideOwnsPane() ? null : this.getActiveSeriesIdForOverride(); // a slide has no cached renders
     if (activeSeriesId) {
       this.studyStore.refreshCacheStateForWindowLevelChange(activeSeriesId, newWindowCenter, newWindowWidth);
       this.studyStore.prefetchSeriesForWindowLevelChange(this.studyEntry, activeSeriesId, newWindowCenter, newWindowWidth);
@@ -3198,10 +3446,18 @@ class ViewportController {
       if (auto) {
         // Recompute from scratch - picking Auto again is how a user asks for a fresh window.
         this._autoWindowCache.clear();
-        if (!this._resolveGpuProbeSource()) setStatusText("Auto Window/Level applies once the full-quality image has loaded");
+        // (A slide's Auto is its first tile's window, below: it waits for no full-quality image.)
+        if (!this._openSlideViewport() && !this._resolveGpuProbeSource()) setStatusText("Auto Window/Level applies once the full-quality image has loaded");
       }
       this.windowLevelPresetActiveIndex = index;
       this.updateWindowLevelPresetToolbar();
+      // A slide: Default and Auto both go back to the window of its first tile (its stored window, else its pixel range).
+      const slide = this._openSlideViewport();
+      if (slide) {
+        slide.setWindow(null, null);
+        this._syncSlideWindow();
+        return;
+      }
       if (activeSeriesId) {
         this.studyStore.refreshCacheStateForWindowLevelChange(activeSeriesId, null, null);
         this.studyStore.prefetchSeriesForWindowLevelChange(this.studyEntry, activeSeriesId, null, null);
@@ -3370,11 +3626,43 @@ class ViewportController {
     return this.selectedSeries && this.selectedSeries.isKosReference ? "Key Image" : "Image";
   }
 
+  // The W/L presets of the selected image (its own windows, then the modality's), once per image.
+  _refreshWindowLevelPresets(selected) {
+    if (this.windowLevelPresetSopInstanceUID === selected.sopInstanceUID) return;
+    this.windowLevelPresetSopInstanceUID = selected.sopInstanceUID;
+    const instanceMetadata = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
+    this.windowLevelPresets = vcGetWindowLevelPresets(instanceMetadata);
+    if (this.autoWindowLevelActive) {
+      this.windowLevelPresetActiveIndex = VC_WINDOW_LEVEL_AUTO_INDEX;
+    } else if (this.seriesWindowLevelOverride && this.seriesWindowLevelOverrideSeriesUid === selected.seriesInstanceUID) {
+      this.windowLevelPresetActiveIndex = this.findMatchingPresetIndex(this.seriesWindowLevelOverride.center, this.seriesWindowLevelOverride.width);
+    } else {
+      this.windowLevelPresetActiveIndex = this.windowLevelPresets.length > 0 ? 0 : -1;
+    }
+    this.updateWindowLevelPresetToolbar();
+  }
+
   // A pane torn down while a render was in flight (layout change, a reading-station window closing)
   // ends quietly: no render for a destroyed pane, and a GPU renderer disposed mid-upload (rendererDisposed)
   // is not an error for any of the callers that log a failed render.
   async renderCurrentSeriesImage(overrideWindowCenter, overrideWindowWidth) {
     if (this.destroyed) return;
+    // A slide draws itself (a resize, or any other repaint of this pane): what the new view needs is requested too. A
+    // window given here (a W/L preset, a number key, linked W/L, updateWindowLevel) is the slide's window from now on.
+    const slide = this._openSlideViewport();
+    if (slide) {
+      if (overrideWindowCenter != null && overrideWindowWidth != null) slide.setWindow(overrideWindowCenter, overrideWindowWidth);
+      slide.relayout();
+      return;
+    }
+    // A slide series whose viewport is not open (its layout still loading, a layout that failed, a source without
+    // "wsi"): never the 1x1 path, which would draw one base-level tile as the image.
+    if (this._slideOwnsPane()) return;
+    // Tile mode draws its own cells; the ordinary 1x1 render below is untouched by it.
+    if (this.tileMode && this.tileMode.active) {
+      this._renderTileMode(overrideWindowCenter, overrideWindowWidth);
+      return;
+    }
     try {
       return await this._renderCurrentSeriesImage(overrideWindowCenter, overrideWindowWidth);
     } catch (error) {
@@ -3436,19 +3724,7 @@ class ViewportController {
       this.overlayOverrideSopInstanceUID = selected.sopInstanceUID;
     }
 
-    if (this.windowLevelPresetSopInstanceUID !== selected.sopInstanceUID) {
-      this.windowLevelPresetSopInstanceUID = selected.sopInstanceUID;
-      const instanceMetadata = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
-      this.windowLevelPresets = vcGetWindowLevelPresets(instanceMetadata);
-      if (this.autoWindowLevelActive) {
-        this.windowLevelPresetActiveIndex = VC_WINDOW_LEVEL_AUTO_INDEX;
-      } else if (this.seriesWindowLevelOverride && this.seriesWindowLevelOverrideSeriesUid === selected.seriesInstanceUID) {
-        this.windowLevelPresetActiveIndex = this.findMatchingPresetIndex(this.seriesWindowLevelOverride.center, this.seriesWindowLevelOverride.width);
-      } else {
-        this.windowLevelPresetActiveIndex = this.windowLevelPresets.length > 0 ? 0 : -1;
-      }
-      this.updateWindowLevelPresetToolbar();
-    }
+    this._refreshWindowLevelPresets(selected);
 
     let effectiveWindowCenter = overrideWindowCenter;
     let effectiveWindowWidth = overrideWindowWidth;
@@ -5150,7 +5426,15 @@ class ViewportController {
     }
     const seenKeys = new Set();
     const resolvedImages = [];
+    // A reference to any instance of a slide (a level, its OVERVIEW or LABEL) is the slide: shown in the slide viewport,
+    // never one base-level tile as a 1x1 image (and never the LABEL).
+    const slides = [];
     referencedRefs.forEach((ref) => {
+      const slideSeries = findSlideSeriesForSop(this.studyEntry, ref.sopInstanceUID);
+      if (slideSeries) {
+        if (!slides.includes(slideSeries)) slides.push(slideSeries);
+        return;
+      }
       const image = this.resolveImageInstanceForSop(ref.sopInstanceUID);
       if (!image) return;
       const key = `${image.sopInstanceUID}:f${ref.frameIndex}`;
@@ -5169,6 +5453,31 @@ class ViewportController {
     this.stopMultiframePlayback();
     this._hidePdfDocument();
     this.$root.find(".viewer-sr").hide().empty();
+    // Another KOS document of the series after one that showed a slide: that slide is closed first.
+    if (this.slideViewport && this.slideViewport.active) {
+      if (this.slideHud) {
+        this.slideHud.destroy();
+        this.slideHud = null;
+      }
+      this.slideViewport.close();
+    }
+
+    // Only slides: the (first) slide opens in this pane's slide viewport, the KOS series still selected.
+    if (resolvedImages.length === 0 && slides.length > 0) {
+      this.selectedSeries = { ...slides[0], kosSlideOf: kosSeriesInfo.seriesInstanceUID };
+      this.selectedSeriesImageIndex = 0;
+      this.selectedFrameIndex = 0;
+      if (slides.length > 1) setStatusText(`This key object selection references ${slides.length} slides: the first is shown, the others open from their own series.`);
+      try {
+        await this._openSlide();
+      } catch (error) {
+        if (this._loadAbandoned(error) || (error && error.code === "CANCELLED")) return;
+        console.warn("[viewer] slide open failed", error);
+        this.showLoadFailure(`This slide could not be shown: ${(error && error.message) || error}`);
+      }
+      return;
+    }
+    if (slides.length > 0) setStatusText("This key object selection also references a slide: it opens from its own series.");
 
     if (resolvedImages.length === 0) {
       this.$root.find(".viewer-image").hide();
@@ -5332,6 +5641,8 @@ class ViewportController {
   // this (and navigateSelectedImageFrames) are both exhausted.
   navigateSeriesImages(delta) {
     if (!this.selectedSeries) return false;
+    // Tile mode: a row (cols images) per step.
+    if (this.tileMode && this.tileMode.active) return this.tileMode.stepRows(Math.sign(delta));
     const images = getSeriesImageInstances(this.selectedSeries);
     if (images.length <= 1) return false;
     const newIndex = this.selectedSeriesImageIndex + delta;
@@ -5354,8 +5665,15 @@ class ViewportController {
   // input getting swallowed and stuck at the boundary once a series has multiple multiframe
   // instances.
   navigateSelectedImageFrames(delta) {
+    if (this._slideOwnsPane()) return false; // a slide's frames are its tiles: nothing to step through
     const frameCount = this.getSelectedImageFrameCount();
     if (frameCount <= 1) return false;
+    // A grid of frames: the first tile moves, and stops at the last full page (setFirst says whether it moved).
+    if (this._tileGridLists("frames")) {
+      if (!this.tileMode.setFirst(this.tileMode.first + delta)) return false;
+      this.paintToolbar();
+      return true;
+    }
     const newIndex = this.selectedFrameIndex + delta;
     if (newIndex < 0 || newIndex >= frameCount) return false;
     this.selectedFrameIndex = newIndex;
@@ -5419,7 +5737,7 @@ class ViewportController {
   // - it's the next KOS/PR document, not the next referenced image within the current one; for
   // everything else (PDF/SR/other) it's the same navigateContainerInstances used by scroll.
   navigateInstance(delta) {
-    if (!this.selectedSeries) return;
+    if (!this.selectedSeries || this._slideOwnsPane()) return;
     const isReferencePseudoSeries = this.selectedSeries.isKosReference || this.selectedSeries.isPresentationStateReference;
     if (this.isImageSelectionActive() && !isReferencePseudoSeries) {
       if (this.navigateSeriesImages(delta)) this._notifyLinkInteraction("scroll");
@@ -5451,7 +5769,7 @@ class ViewportController {
   // First or last image of the series (the frames of a single multi-frame image), from the HUD image menu and
   // Home/End. Links like a scroll. -> whether it moved.
   goToImageEdge(edge) {
-    if (!this.isImageSelectionActive() || (this.mprController && this.mprController.active)) return false;
+    if (!this.isImageSelectionActive() || this._slideOwnsPane() || (this.mprController && this.mprController.active)) return false;
     const images = getSeriesImageInstances(this.selectedSeries);
     const last = edge === "last";
     const imageIndex = last ? images.length - 1 : 0;
@@ -5471,7 +5789,13 @@ class ViewportController {
   }
 
   stepImageSelection(direction) {
-    if (!this.selectedSeries) return false;
+    if (!this.selectedSeries || this._slideOwnsPane()) return false;
+    // Tile mode: the wheel and a scroll drag move a row (cols images or frames) per step.
+    if (this.tileMode && this.tileMode.active) {
+      if (!this.tileMode.stepRows(direction)) return false;
+      this._notifyLinkInteraction("scroll");
+      return true;
+    }
     if (this.isImageSelectionActive()) {
       if (this.navigateSelectedImageFrames(direction)) {
         // A stack of frames (an enhanced tomosynthesis) links like a stack of images.
@@ -5510,6 +5834,8 @@ class ViewportController {
       this._clearActivePresentationStateInternal();
     }
 
+    this._clearLoadFailure();
+    this._seriesSelectionCount = (this._seriesSelectionCount || 0) + 1;
     this.seriesIndex = index;
     if (this._fusion && this.selectedSeries !== seriesList[index]) this._fusion.onBaseSeriesChanged();
     this.selectedSeries = seriesList[index];
@@ -5534,7 +5860,13 @@ class ViewportController {
     const kosCount = getSeriesKosInstances(this.selectedSeries).length;
     const prCount = getSeriesPrInstances(this.selectedSeries).length;
     let renderPromise = Promise.resolve();
-    if (imageCount > 0) {
+    if (this.selectedSeries.slide && this.selectedSeries.slide.levels.length) {
+      renderPromise = this._openSlide().catch((error) => {
+        if (this._loadAbandoned(error) || (error && error.code === "CANCELLED")) return;
+        console.warn("[viewer] slide open failed", error);
+        this.showLoadFailure(`This slide could not be shown: ${(error && error.message) || error}`, (error && error.message) || "Slide load failed");
+      });
+    } else if (imageCount > 0) {
       renderPromise = this.renderCurrentSeriesImage().catch((error) => {
         if (this._loadAbandoned(error)) return; // its window closed, or the page is being left: nothing to report there
         // A local file the viewer can't show is said in the pane and the status bar: not a fault of the page.
@@ -5575,6 +5907,12 @@ class ViewportController {
         console.error(error);
         setStatusText(error.message || "Presentation State load failed");
       });
+    } else if (this.selectedSeries.slide && !this.selectedSeries.slide.levels.length && getSeriesOtherInstances(this.selectedSeries).length === 0) {
+      // (A LABEL/OVERVIEW series with other, non-image instances shows the metadata-only message below instead.)
+      // Only a LABEL and/or OVERVIEW: nothing to open, and the label is never shown. clearViewport above already
+      // stopped playback and hid the PDF, SR and image panes; only the message is set here.
+      this.$root.find(".viewer-image").hide();
+      this.$root.find(".viewer-placeholder").text("No slide image in this series").show();
     } else {
       renderPromise = Promise.resolve().then(() => {
         this.renderFirstSeriesMetadataOnly();
@@ -5584,6 +5922,283 @@ class ViewportController {
     this.onSelectionChanged();
     this.paintToolbar();
     return renderPromise;
+  }
+
+  // Opens the selected slide series in this pane's whole slide viewport (src/viewer/slide-viewport.js). A source without
+  // the "wsi" capability says so in the pane.
+  async _openSlide() {
+    const series = this.selectedSeries;
+    this._closeTileMode(); // a slide is never tiled
+    if (!dvSourceCan(this.source, "wsi")) {
+      this.showLoadFailure("This source can't show whole slide images");
+      return;
+    }
+    if (!this.slideViewport) {
+      const canvas = this.$root.find(".viewer-tile-canvas")[0];
+      this.slideViewport = new DVSlideViewport.SlideViewport({
+        controller: this,
+        area: this.$root.find(".viewport-area")[0],
+        canvas,
+        source: this.source,
+        cache: DVSlideViewport.sharedCache(this.doc),
+        layer: this._paneTileLayer(),
+      });
+    }
+    const opened = await this.slideViewport.open(series);
+    if (!opened || this.selectedSeries !== series || this.destroyed) return;
+    this.$root.find(".viewer-placeholder").hide();
+    // The W/L presets are the slide's (Default, Auto and its base level's own windows), not the previous series'; its
+    // readout and the W/L menu follow the slide's window.
+    const base = getSeriesImageInstances(series)[0];
+    if (base) this._refreshWindowLevelPresets(base);
+    if (this._slideWindowUnsubscribe) this._slideWindowUnsubscribe();
+    this._slideWindowUnsubscribe = this.slideViewport.onChange(() => {
+      this._syncSlideWindow();
+      this.updateResetViewButton();
+    });
+    if (this.slideHud) this.slideHud.destroy();
+    this.slideHud = new DVSlideHud.SlideHud({
+      root: this.$root[0], slideViewport: this.slideViewport, source: this.source,
+      studyUid: this.studyEntry && this.studyEntry.studyInstanceUID, seriesUid: series.seriesInstanceUID,
+    });
+    this._setHud(getSeriesDisplayLabel(series), `Slide · ${this.slideViewport.slide.levels.length} levels`);
+    // A tool a slide can't use (scroll, crosshair, W/L on a colour slide, ...) becomes Pan (ViewportKinds.toolFallback),
+    // also in a pane that is not active: its first drag pans.
+    this._applyToolFallback();
+    this.paintToolbar();
+  }
+
+  // The slide's window (monochrome) is the pane's current window: its W/L readout, the W/L menu and the toolbar's sliders.
+  _syncSlideWindow() {
+    const slide = this._openSlideViewport();
+    const w = slide ? slide.window : null;
+    const center = w ? w.center : null;
+    const width = w ? w.width : null;
+    if (center === this.currentWindowCenter && width === this.currentWindowWidth) return;
+    this.currentWindowCenter = center;
+    this.currentWindowWidth = width;
+    this._updateHudReadouts(this.getNativeZoomInfo());
+    if (this.isActivePane) this.updateViewerToolControls();
+  }
+
+  // ---- Tile mode (src/viewer/tile-mode.js, docs/viewer.md "Tile mode") ----
+  // A grid of consecutive images (or frames of a multi-frame image) in this pane. selectedSeriesImageIndex /
+  // selectedFrameIndex stay the FIRST tile's, so scroll and position linking, the HUD and prefetch work as in 1x1; the
+  // shared viewerImageState (zoom, pan, rotation, flips, invert) and the window apply to every cell.
+
+  // "1x1" turns tile mode off; "1x2", "2x2", "3x3", "4x4" turn it on. Refused (false, nothing changes) for an unknown
+  // grid and, for a grid, on a slide, MPR, 3D, fusion or a pane without an image (tileGridAvailable).
+  setTileGrid(name) {
+    if (typeof DVTileGrid === "undefined" || !Object.prototype.hasOwnProperty.call(DVTileGrid.GRIDS, name)) return false;
+    if (name === "1x1") {
+      if (this._closeTileMode()) this._afterTileModeChange();
+      return true;
+    }
+    if (!this.tileGridAvailable()) return false;
+    if (!this.tileMode) {
+      this.tileMode = new DVTileMode.TileMode({
+        controller: this,
+        area: this.$root.find(".viewport-area")[0],
+        canvas: this.$root.find(".viewer-tile-canvas")[0],
+        layer: null, // the pane's, given below (making it can fail without WebGL2)
+        cache: DVSlideViewport.sharedCache(this.doc),
+      });
+    }
+    if (name === this.tileMode.grid) return true;
+    this.stopMultiframePlayback();
+    try {
+      if (!this.tileMode._layer) this.tileMode._layer = this._paneTileLayer();
+      this.tileMode.setGrid(name);
+    } catch (error) {
+      console.warn("[viewer] tile mode could not start", error);
+      this.tileMode.close();
+      setStatusText("Tile mode needs WebGL2, which is not available here");
+      return false;
+    }
+    // The 1x1 view's canvas, image and overlays hide while the tiles show (viewer.css .tile-mode-on).
+    this.$root.addClass("tile-mode-on");
+    this._afterTileModeChange();
+    return true;
+  }
+
+  // The pane's one GpuTileLayer on its .viewer-tile-canvas, shared by the slide viewport and tile mode (one per canvas: with
+  // a context per pane, ?gpuShared=0, two layers would share and count one context and either's dispose would lose it).
+  // The pane disposes it (destroy) and tells both users when the context is lost or back.
+  _paneTileLayer() {
+    if (this._tileLayer && !this._tileLayer.disposed) return this._tileLayer;
+    const layer = new DVTileLayer.GpuTileLayer(this.$root.find(".viewer-tile-canvas")[0]);
+    layer.onContextLost = () => {
+      if (this.slideViewport) this.slideViewport._onLayerContextLost();
+      if (this.tileMode) this.tileMode._onLayerContextLost();
+    };
+    layer.onContextRestored = () => {
+      if (this.slideViewport) this.slideViewport._onLayerContextRestored();
+      if (this.tileMode) this.tileMode._onLayerContextRestored();
+    };
+    this._tileLayer = layer;
+    return layer;
+  }
+
+  // Whether a tile grid can be shown here: an image series in 2D, not a slide, MPR, 3D or fusion.
+  tileGridAvailable() {
+    if (typeof DVTileMode === "undefined" || !this.isImageSelectionActive()) return false;
+    if ((this.slideViewport && this.slideViewport.active) || (this.selectedSeries && this.selectedSeries.slide)) return false;
+    if (this.mprController && (this.mprController.active || this.mprController.buildingVolume)) return false;
+    return !(this._fusion && this._fusion.active);
+  }
+
+  // Turns tile mode off without redrawing. -> whether it was on.
+  _closeTileMode() {
+    if (!this.tileMode || !this.tileMode.active) return false;
+    this.tileMode.close();
+    this.$root.removeClass("tile-mode-on");
+    return true;
+  }
+
+  // Tile mode went on, off or changed its grid: the pane, its toolbar (the "tiles" kind) and its overlays.
+  _afterTileModeChange() {
+    this.renderCurrentSeriesImage().catch((error) => {
+      console.error(error);
+      setStatusText(error.message || "Render failed");
+    });
+    this.paintToolbar();
+    this._renderMeasurements();
+  }
+
+  // Page Up / Page Down in tile mode: a page (rows rows). -> whether it moved.
+  stepTilePage(direction) {
+    if (!this.tileMode || !this.tileMode.active) return false;
+    const rows = DVTileGrid.GRIDS[this.tileMode.grid][0];
+    if (!this.tileMode.stepRows((direction < 0 ? -1 : 1) * rows)) return false;
+    this._notifyLinkInteraction("scroll");
+    return true;
+  }
+
+  // TileMode's hooks: the first tile moved to `position` ({ imageIndex, frameIndex }) ...
+  _showTilePosition(position) {
+    this.stopMultiframePlayback();
+    this.selectedSeriesImageIndex = position.imageIndex;
+    this.selectedFrameIndex = position.frameIndex;
+    this.renderCurrentSeriesImage().catch((error) => {
+      console.error(error);
+      setStatusText(error.message || "Image navigation failed");
+    });
+    this.updateNavToolbar();
+  }
+
+  // ... how a cell is fetched: { render: true } for an image the 1x1 view keeps on studies.render (the same predicate as
+  // its GPU eligibility: no GPU texture tier, a burned-in overlay plane, or a colour image the source sends as it is),
+  // windowed (rendered at the grid's window) unless it is colour; else { render: false } (studies.imageTexture) ...
+  _tileSource(instance) {
+    const metadata = this.findInstanceMetadataBySop(instance.seriesInstanceUID, instance.sopInstanceUID);
+    const render = !resolveGpuRenderMode() || vcHasOverlayPlane(metadata) || vcColorPassthroughEligible(metadata);
+    return { render, windowed: render && !vcIsColorImage(metadata) };
+  }
+
+  // ... and after a draw, the window shown (the reader's, else the first cell's own) is the HUD's and a W/L drag's start.
+  _onTileModeDrawn({ firstWindow }) {
+    const w = (this.tileMode && this.tileMode.window) || firstWindow;
+    const center = w ? w.center : null;
+    const width = w ? w.width : null;
+    if (center === this.currentWindowCenter && width === this.currentWindowWidth) return;
+    this.currentWindowCenter = center;
+    this.currentWindowWidth = width;
+    this._updateHudReadouts();
+  }
+
+  // renderCurrentSeriesImage in tile mode: the selection clamped to a full last page, the window (the given one, else the
+  // reader's for this series, else each image's own), the cells drawn, and the image line's range.
+  _renderTileMode(overrideWindowCenter, overrideWindowWidth) {
+    if (!this.selectedSeries) return;
+    const images = getSeriesImageInstances(this.selectedSeries);
+    if (!images.length) return;
+    const tiles = this.tileMode;
+    const positions = tiles.positions;
+    const first = tiles.first;
+    const at = positions.at(first);
+    if (at) {
+      this.selectedSeriesImageIndex = at.imageIndex;
+      this.selectedFrameIndex = at.frameIndex;
+    }
+    const selected = this.getSelectedImageInstance();
+    if (!selected) return;
+    this._refreshWindowLevelPresets(selected);
+    if (this.studyEntry && this.isActivePane) {
+      this.studyStore.slidePrefetchWindow(this.studyEntry.studyInstanceUID, this.seriesIndex, this.selectedSeriesImageIndex, this.selectedFrameIndex);
+    }
+    let center = overrideWindowCenter;
+    let width = overrideWindowWidth;
+    if (center == null && width == null && this.seriesWindowLevelOverride && this.seriesWindowLevelOverrideSeriesUid === selected.seriesInstanceUID) {
+      center = this.seriesWindowLevelOverride.center;
+      width = this.seriesWindowLevelOverride.width;
+    }
+    tiles.window = center != null && width != null ? { center, width } : null;
+    tiles.render();
+
+    const frames = DVTileGrid.isFrames(this.selectedSeries, selected);
+    const range = DVTileGrid.rangeLabel(first, positions.length, DVTileGrid.GRIDS[tiles.grid], frames ? "Frames" : "Images");
+    const kind = this.getSeriesSubtitleKindLabel() || `Series ${this.selectedSeries.seriesNumber || this.seriesIndex + 1}`;
+    this._setHud(getSeriesDisplayLabel(this.selectedSeries), `${kind} · ${range}`);
+    const metadata = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
+    const transferSyntax = metadata && metadata.TransferSyntaxUID;
+    // A cell drawn from the source's windowed JPEG render (an overlay plane, a colour passthrough, no GPU) is 8-bit, as
+    // the 1x1 view says of it; full-resolution textures are lossless. The W/L drag stays the tiles' own (mode client).
+    const [gridRows, gridCols] = DVTileGrid.GRIDS[tiles.grid] || [1, 1];
+    let rendered = false;
+    for (let i = 0; i < gridRows * gridCols && !rendered; i++) {
+      const p = tiles.cellPosition(i);
+      if (p && images[p.imageIndex] && this._tileSource(images[p.imageIndex]).render) rendered = true;
+    }
+    const quality = classifyDisplayQuality({
+      mode: rendered ? "server" : "client", lossless: true, downsampled: false, sourceIsLossy: isLossyTransferSyntax(transferSyntax), sourceTransferSyntaxUid: transferSyntax,
+    });
+    this.updateQualityHud({ ...quality, mode: "client" });
+    this._updateOrientationHud();
+    this.updateNavToolbar();
+    // Each cell's measurements, on the images the cells show now.
+    this._renderMeasurements();
+  }
+
+  // A double-click on tile `cellIndex`: back to 1x1 at that cell's image or frame; linked panes follow it as a scroll.
+  // -> whether it did.
+  showTileCell(cellIndex) {
+    if (!this.tileMode || !this.tileMode.active) return false;
+    const position = this.tileMode.cellPosition(cellIndex);
+    if (!position) return false;
+    this.selectedSeriesImageIndex = position.imageIndex;
+    this.selectedFrameIndex = position.frameIndex;
+    if (!this.setTileGrid("1x1")) return false;
+    this._notifyLinkInteraction("scroll");
+    return true;
+  }
+
+  // A reference to tile `cellIndex`'s image or frame, as getActiveReference makes one for the 1x1 view (key images: K
+  // on a tile marks the tile's image). null outside tile mode or for an empty cell. Its view keeps the window, rotation,
+  // flips and invert but no zoom or pan (those are relative to a tile): it reopens fitted in 1x1.
+  getTileCellReference(cellIndex, { layout } = {}) {
+    if (!this.tileMode || !this.tileMode.active || !this.studyEntry) return null;
+    const position = this.tileMode.cellPosition(cellIndex);
+    const inst = position && getSeriesImageInstances(this.selectedSeries)[position.imageIndex];
+    if (!inst) return null;
+    const home = this._seriesEntryForInstance(inst);
+    return DVViewState.buildReference({
+      studyUid: this.studyEntry.studyInstanceUID, seriesUid: inst.seriesInstanceUID, sopUid: inst.sopInstanceUID, sopClass: inst.sopClassUID,
+      frameIndex: position.frameIndex, frameCount: getFrameCountForInstance(inst),
+      seriesNumber: home ? home.seriesNumber : this.selectedSeries.seriesNumber, instanceNumber: inst.InstanceNumber, view: this._tileCellView(layout),
+    });
+  }
+
+  _tileCellView(layout) {
+    const view = this.getViewState({ layout });
+    if (view) {
+      view.zoom = 1;
+      view.pan = [0, 0];
+      // The grid's shared window when it has one; else each tile draws with its own default, so none (not the first
+      // tile's, which the pane's readout shows): the image reopens with its own.
+      const w = this.tileMode && this.tileMode.window;
+      view.window = w ? { center: w.center, width: w.width } : null;
+    }
+    return view;
   }
 
   // Same reconciliation the old public clearActivePresentationState() did, minus the final
@@ -5686,6 +6301,7 @@ class ViewportController {
 
     viewportArea.on("wheel", (event) => {
       if (!this.selectedSeries) return;
+      if (this.slideViewport && this.slideViewport.active) return; // the slide viewport's own listener zooms
       // Over a PDF the wheel scrolls its pages (the box's own scrolling); ←/→ and the steppers go to the next PDF.
       if (event.target && event.target.closest && event.target.closest(".viewer-pdf")) return;
       const deltaY = event.originalEvent && event.originalEvent.deltaY ? event.originalEvent.deltaY : 0;
@@ -5728,6 +6344,8 @@ class ViewportController {
       // Only the left button uses a tool: the right one opens the pane's menu, the middle one is the browser's.
       // The pane still becomes active for any button (root mousedown above).
       if (event.button !== 0) return;
+      // A slide takes its own drags (slide-viewport.js); a measuring tool is the overlay's, as on any image.
+      if (this.slideViewport && this.slideViewport.active && !this.isMeasureToolMode()) return;
       // A PDF's pages take no tool: a drag there must not step through the series' documents.
       if (event.target && event.target.closest && event.target.closest(".viewer-pdf")) return;
       // A measuring tool takes the press: draw, select, move or edit (src/viewer/measurements.js).

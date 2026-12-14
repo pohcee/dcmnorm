@@ -317,6 +317,15 @@ export declare function datasetWriteHeader(document: Buffer, sourcePath: string 
 export declare function describeWsi(filePaths: Array<string>): Promise<unknown>
 
 /**
+ * The tile layout of a whole slide image from its files (any of its instances: pyramid levels,
+ * LABEL, OVERVIEW; only headers are read): each level, base first, with its tile grid
+ * (TILED_FULL) or every frame's position (TILED_SPARSE), the LABEL/OVERVIEW extras, the level
+ * candidates left out and why, and the optical paths. The same JSON as the wasm package's
+ * `describeWsiLayout` and `dcmnorm --wsi-layout`.
+ */
+export declare function describeWsiLayout(filePaths: Array<string>): Promise<unknown>
+
+/**
  * One file of the File-set for `writeDicomdir`: its File ID plus its header, either as DICOM
  * JSON (`json`) or a file to read it from (`path`; pixel data isn't loaded).
  */

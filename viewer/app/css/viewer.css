@@ -1870,6 +1870,54 @@ body.embedded-viewer .viewer-shell {
   user-select: none;
 }
 
+/* Slide viewport and tile mode (src/viewer/slide-viewport.js, tile-layer.js): the same full-pane surface as
+   .viewer-gpu-canvas, shown by removing Bootstrap's .hidden. Never CSS-filtered: the tile layer windows and inverts in
+   its shader. */
+.viewer-tile-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+}
+
+/* Tile mode (src/viewer/tile-mode.js): the 1x1 view's image, canvas and overlays hide while the tile canvas shows the
+   grid. The measurement overlay stays: it draws each cell's measurements, clipped to the cell (measurements.js). Each
+   cell's number sits at its top-right corner (the pane's HUD title is top-left). */
+.tile-mode-on .viewer-image,
+.tile-mode-on .viewer-gpu-canvas,
+.tile-mode-on .viewer-pr-annotations,
+.tile-mode-on .viewport-crosshair-overlay {
+  visibility: hidden;
+}
+
+.tile-labels {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.tile-label {
+  position: absolute;
+  padding: 1px 4px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: #e8e8e8;
+  background: rgba(0, 0, 0, 0.55);
+  border-bottom-left-radius: 3px;
+  transform: translateX(-100%);
+}
+
+.tile-label-error {
+  color: #fff;
+  background: rgba(160, 0, 0, 0.85);
+}
+
 .viewer-pr-annotations {
   position: absolute;
   top: 0;
@@ -2853,3 +2901,112 @@ body.station-viewer .surface-bar {
     grid-template-columns: 1fr;
   }
 }
+
+/* Slide overlay (src/viewer/slide-hud.js): lines top right, scale bar bottom left, overview inset bottom right. The
+   overlay itself takes no pointer; only its buttons, the inset and the pop-over do. */
+.slide-hud {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  font-size: 11px;
+  line-height: 1.35;
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9), 0 0 4px rgba(0, 0, 0, 0.9);
+}
+.slide-hud.hidden { display: none; }
+.slide-hud [hidden] { display: none !important; }
+.slide-hud-lines {
+  position: absolute;
+  top: 34px;
+  right: 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  max-width: 60%;
+}
+.slide-hud-mag-row { white-space: nowrap; }
+.slide-hud-mag-row .slide-mag { font-weight: 600; }
+.slide-hud-mag-row .slide-objective { color: #cfd8e6; }
+.slide-hud-value, .slide-extra-btn {
+  pointer-events: auto;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-shadow: inherit;
+  text-align: right;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.slide-hud-value { color: #cfd8e6; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.slide-hud-value:hover, .slide-hud-value:focus-visible, .slide-extra-btn:hover, .slide-extra-btn:focus-visible { text-decoration: underline; }
+.slide-extras { display: flex; gap: 6px; margin-top: 2px; }
+.slide-extra-btn {
+  padding: 1px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.55);
+  text-decoration: none;
+}
+.slide-scalebar {
+  position: absolute;
+  left: 8px;
+  bottom: 28px;
+  box-sizing: content-box;
+  min-width: 1px;
+  padding-bottom: 2px;
+  border-bottom: 2px solid #fff;
+  font-size: 10px;
+  line-height: 1.2;
+  white-space: nowrap;
+  text-align: center;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+.slide-inset {
+  position: absolute;
+  right: 8px;
+  bottom: 28px;
+  box-sizing: content-box;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  background: #000;
+  pointer-events: auto;
+  cursor: crosshair;
+}
+.slide-inset-canvas, .slide-inset-view {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.slide-inset-rect {
+  fill: rgba(255, 213, 74, 0.12);
+  stroke: #ffd54a;
+  stroke-width: 1.5;
+}
+.slide-extra-pop {
+  position: absolute;
+  top: 40px;
+  /* Clear of the inset on a wide pane; on a narrow one (a 4-column grid) still inside the pane: 45% + max-width 55%. */
+  right: min(170px, 45%);
+  max-width: 55%;
+  max-height: 80%;
+  display: flex;
+  flex-direction: column;
+  pointer-events: auto;
+  background: rgba(16, 20, 26, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 4px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.6);
+  text-shadow: none;
+  outline: none;
+}
+.slide-extra-pop:focus-visible { outline: 2px solid #ffd54a; outline-offset: 1px; }
+.slide-inset:focus-visible { outline: 2px solid #ffd54a; outline-offset: 1px; }
+.slide-extra-head { display: flex; align-items: center; justify-content: space-between; padding: 3px 6px 3px 8px; gap: 12px; }
+.slide-extra-close { border: none; background: none; color: inherit; font-size: 16px; line-height: 1; cursor: pointer; padding: 0 2px; }
+.slide-extra-body { padding: 4px; overflow: auto; min-height: 24px; }
+.slide-extra-body img { display: block; max-width: 100%; max-height: 60vh; background: #fff; }

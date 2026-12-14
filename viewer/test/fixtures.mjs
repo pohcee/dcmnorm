@@ -15,6 +15,7 @@
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import assert from "node:assert/strict";
 
 export const STUDY_A1 = "1.2.826.0.1.3680043.10.1512.1";
 export const STUDY_A2 = "1.2.826.0.1.3680043.10.1512.2";
@@ -455,9 +456,14 @@ const concat = (parts) => {
  */
 export function virtualEncapsulated({ fragments, fragmentBytes, frames }) {
   const ts = "1.2.840.10008.1.2.4.50";
-  const meta = concat([explicit(2, 16, "UI", text(ts, "\0"))]);
+  const uid = "1.2.826.0.1.3680043.10.1512.10";
+  const meta = concat([explicit(2, 2, "UI", text("1.2.840.10008.5.1.4.1.1.7", "\0")), explicit(2, 3, "UI", text(`${uid}.1.1`, "\0")), explicit(2, 16, "UI", text(ts, "\0"))]);
   const metaGroup = concat([explicit(2, 0, "UL", new Uint8Array(new Uint32Array([meta.length]).buffer)), meta]);
   const dataset = concat([
+    explicit(0x8, 0x16, "UI", text("1.2.840.10008.5.1.4.1.1.7", "\0")),
+    explicit(0x8, 0x18, "UI", text(`${uid}.1.1`, "\0")),
+    explicit(0x20, 0xd, "UI", text(uid, "\0")),
+    explicit(0x20, 0xe, "UI", text(`${uid}.1`, "\0")),
     explicit(0x28, 0x2, "US", us(1)),
     explicit(0x28, 0x4, "CS", text("MONOCHROME2")),
     explicit(0x28, 0x8, "IS", text(String(frames))),
@@ -641,6 +647,183 @@ function rgbOf(px) {
   return out;
 }
 
+const SLIDE_ALPHA = { patientId: "SYN-SLIDE", patientName: "SYNTHETIC^SLIDE" };
+export const SLIDE_STUDY = "1.2.826.0.1.3680043.10.1512.20";
+const SLIDE_SERIES = `${SLIDE_STUDY}.1`;
+const WSI_SOP_CLASS = "1.2.840.10008.5.1.4.1.1.77.1.6";
+
+/**
+ * The flat RGB of the tile at (`column`, `row`) of pyramid level `level` (0 = base) on optical path `path` and focal plane
+ * `plane` of a syntheticSlide: R identifies the level, path and plane, G the column and B the row (distinct for columns and rows
+ * below 15 and levels below 7), so a test can tell which tile is drawn.
+ */
+export function slideTileColour(level, column, row, path = 0, plane = 0) {
+  return [8 + level * 32 + plane * 16 + path * 8, (10 + column * 17) % 256, (10 + row * 23) % 256];
+}
+
+/** The 8-bit grey of a monochrome syntheticSlide's tile (the same arguments as slideTileColour). */
+export function slideTileGray(level, column, row, path = 0, plane = 0) {
+  return (40 + level * 53 + column * 29 + row * 47 + plane * 13 + path * 3) % 256;
+}
+
+/** The flat RGB of a syntheticSlide's LABEL and OVERVIEW images. */
+export const SLIDE_EXTRA_COLOUR = Object.freeze({ LABEL: [200, 20, 20], OVERVIEW: [20, 200, 20] });
+
+/**
+ * The first three bytes of a decoded texture's first pixel (a flat tile's colour: RGB, or the R, G and B of RGBA8). Pass a
+ * wsiTile / imageTexture response, or a texture and its bytes.
+ */
+export function tileColour(textureOrResponse, dataBytes = textureOrResponse && textureOrResponse.dataBytes) {
+  assert.ok(dataBytes && dataBytes.length >= 3, "tileColour needs the texture's bytes (pass the whole response)");
+  return [dataBytes[0], dataBytes[1], dataBytes[2]];
+}
+
+/**
+ * A synthetic VL Whole Slide Microscopy series (native 8-bit, patient SYNTHETIC^SLIDE, study SLIDE_STUDY, one series), built
+ * in memory: one instance per level (TILED_FULL, tiles of `tile` x `tile`, frames in the order path, focal plane, row, column),
+ * the base level and then each of `levels` (downsample factors, [1, 4, 16] by default, each a per-axis round(columns / factor)
+ * and round(rows / factor)). Every tile is one flat colour that encodes its level, column and row (slideTileColour, or
+ * slideTileGray when `monochrome`).
+ *   extras        ["LABEL", "OVERVIEW"]: one single-frame instance each, a flat SLIDE_EXTRA_COLOUR
+ *   thumbnail     true: one more, THUMBNAIL, single-tile, smaller than every level (its tile colour is level `levels.length`)
+ *   opticalPaths  1 or 2 (identifiers "1" and "2", the second with a description)
+ *   focalPlanes   1 or 2 (TotalPixelMatrixFocalPlanes; sparse frames carry Z offsets 0 and 0.001 mm)
+ *   sparseHoles   [[column, row], ...]: the base level is TILED_SPARSE (in grid order, per-frame positions) without those tiles
+ *   aspectSkew    { level, rows }: that level's TotalPixelMatrixRows (an index into `levels`, not 0), so its aspect ratio differs
+ *   series        the series number (1 by default): the series UID is SLIDE_STUDY.<series>, so one study can hold several slides
+ *   pixelSpacingMm  null: no PixelSpacing at all; else the base level's PixelSpacing (both axes, SharedFunctionalGroups PixelMeasures); a level's is that value times
+ *                   its per-axis scale (rows / level rows for the row spacing, columns / level columns for the column spacing)
+ *   objectiveLensPower  written as ObjectiveLensPower in each OpticalPathSequence item
+ *   monochrome    one 8-bit grey sample per pixel (MONOCHROME2) instead of RGB
+ * -> [{ name, bytes, sop, kind: "dicom" }], the levels first (base first), then THUMBNAIL, LABEL, OVERVIEW.
+ */
+export function syntheticSlide(
+  wasm,
+  { columns, rows, tile, levels = [1, 4, 16], extras = [], thumbnail = false, opticalPaths = 1, focalPlanes = 1, sparseHoles = [], aspectSkew = null, pixelSpacingMm = 0.0005, objectiveLensPower = null, monochrome = false, series = 1 }
+) {
+  const seriesUid = `${SLIDE_STUDY}.${series}`;
+  const out = [];
+  const spp = monochrome ? 1 : 3;
+  const num = (v) => String(Number(Number(v).toPrecision(10)));
+  const pathIds = Array.from({ length: opticalPaths }, (_, i) => String(i + 1));
+  const opticalPathSequence = pathIds.map((id, i) => [
+    ...(objectiveLensPower != null ? [el(0x00480112, "DS", num(objectiveLensPower))] : []),
+    el(0x00480106, "SH", id),
+    ...(i === 1 ? [el(0x00480107, "LO", "Second path")] : []),
+  ].sort((a, b) => a.tag - b.tag));
+  const instance = (n, { sop, imageType, cols, rowsOfLevel, tileCols, tileRows, frameCount, organization, fill, perFrame }) => {
+    // pixelSpacingMm: one number, or [row, col] (DICOM's order) for non-square pixels.
+    const spacing = (axisTotal, levelTotal, axis) => num((Array.isArray(pixelSpacingMm) ? pixelSpacingMm[axis] : pixelSpacingMm) * (axisTotal / levelTotal));
+    const document = doc([
+      ...common({ ...SLIDE_ALPHA, study: SLIDE_STUDY, series: seriesUid, sop, sopClass: WSI_SOP_CLASS, modality: "SM", number: n, seriesNumber: series, date: "20261201", description: "SLIDE SYNTHETIC" }),
+      el(0x00080008, "CS", imageType),
+      el(0x00209311, "CS", organization),
+      el(0x00280002, "US", spp),
+      el(0x00280004, "CS", monochrome ? "MONOCHROME2" : "RGB"),
+      ...(monochrome ? [] : [el(0x00280006, "US", 0)]),
+      el(0x00280008, "IS", String(frameCount)),
+      el(0x00280010, "US", tileRows),
+      el(0x00280011, "US", tileCols),
+      el(0x00280100, "US", 8),
+      el(0x00280101, "US", 8),
+      el(0x00280102, "US", 7),
+      el(0x00280103, "US", 0),
+      el(0x00480006, "UL", cols),
+      el(0x00480007, "UL", rowsOfLevel),
+      el(0x00480105, "SQ", opticalPathSequence),
+      el(0x00480302, "UL", opticalPaths),
+      el(0x00480303, "UL", focalPlanes),
+      ...(pixelSpacingMm == null ? [] : [el(0x52009229, "SQ", [[el(0x00289110, "SQ", [[el(0x00280030, "DS", [spacing(rows, rowsOfLevel, 0), spacing(columns, cols, 1)])]])]])]),
+      ...(perFrame ? [el(0x52009230, "SQ", perFrame)] : []),
+      el(0x7fe00010, "OB", fill),
+    ]);
+    return wasm.datasetWrite(document, {});
+  };
+  const flat = (frameCount, tilePixels, valueOf) => {
+    const data = new Uint8Array(frameCount * tilePixels * spp);
+    for (let f = 0; f < frameCount; f += 1) {
+      const v = valueOf(f);
+      for (let p = 0; p < tilePixels; p += 1) for (let s = 0; s < spp; s += 1) data[(f * tilePixels + p) * spp + s] = monochrome ? v : v[s];
+    }
+    return data;
+  };
+  const colourOf = (level, c, r, path, plane) => (monochrome ? slideTileGray(level, c, r, path, plane) : slideTileColour(level, c, r, path, plane));
+  const dims = levels.map((factor, i) => {
+    const skew = aspectSkew && aspectSkew.level === i && i > 0;
+    return { cols: Math.max(1, Math.round(columns / factor)), rows: skew ? aspectSkew.rows : Math.max(1, Math.round(rows / factor)) };
+  });
+  let n = 0;
+  const add = (name, bytes, sop) => out.push({ name, bytes, sop, kind: "dicom" });
+  dims.forEach((d, level) => {
+    n += 1;
+    const sop = `${seriesUid}.${n}`;
+    const across = Math.ceil(d.cols / tile);
+    const down = Math.ceil(d.rows / tile);
+    const imageType = level === 0 ? ["ORIGINAL", "PRIMARY", "VOLUME", "NONE"] : ["DERIVED", "PRIMARY", "VOLUME", "RESAMPLED"];
+    const holes = new Set(level === 0 ? sparseHoles.map(([c, r]) => `${c},${r}`) : []);
+    const base = { sop, imageType, cols: d.cols, rowsOfLevel: d.rows, tileCols: tile, tileRows: tile };
+    if (level === 0 && sparseHoles.length) {
+      const frames = [];
+      for (let path = 0; path < opticalPaths; path += 1) {
+        for (let plane = 0; plane < focalPlanes; plane += 1) {
+          for (let r = 0; r < down; r += 1) for (let c = 0; c < across; c += 1) if (!holes.has(`${c},${r}`)) frames.push({ c, r, path, plane });
+        }
+      }
+      const perFrame = frames.map(({ c, r, path, plane }) => [
+        el(0x00480207, "SQ", [[el(0x00480106, "SH", pathIds[path])]]),
+        el(0x0048021a, "SQ", [[el(0x0048021e, "SL", c * tile + 1), el(0x0048021f, "SL", r * tile + 1), el(0x0040074a, "DS", num(plane * 0.001))]]),
+      ].sort((a, b) => a.tag - b.tag));
+      const fill = flat(frames.length, tile * tile, (f) => colourOf(0, frames[f].c, frames[f].r, frames[f].path, frames[f].plane));
+      add(`SLIDE/L${level}`, instance(n, { ...base, frameCount: frames.length, organization: "TILED_SPARSE", fill, perFrame }), sop);
+      return;
+    }
+    const frameCount = opticalPaths * focalPlanes * down * across;
+    const fill = flat(frameCount, tile * tile, (f) => {
+      const c = f % across;
+      const r = Math.floor(f / across) % down;
+      const plane = Math.floor(f / (across * down)) % focalPlanes;
+      const path = Math.floor(f / (across * down * focalPlanes));
+      return colourOf(level, c, r, path, plane);
+    });
+    add(`SLIDE/L${level}`, instance(n, { ...base, frameCount, organization: "TILED_FULL", fill }), sop);
+  });
+  if (thumbnail) {
+    n += 1;
+    const sop = `${seriesUid}.${n}`;
+    const side = (total) => Math.max(8, Math.floor(total / (Math.max(...levels) * 4)));
+    const w = side(columns);
+    const h = side(rows);
+    const fill = flat(1, w * h, () => colourOf(levels.length, 0, 0, 0, 0));
+    add("SLIDE/THUMBNAIL", instance(n, { sop, imageType: ["DERIVED", "PRIMARY", "THUMBNAIL", "RESAMPLED"], cols: w, rowsOfLevel: h, tileCols: w, tileRows: h, frameCount: 1, organization: "TILED_FULL", fill }), sop);
+  }
+  for (const kind of extras) {
+    n += 1;
+    const sop = `${seriesUid}.${n}`;
+    const w = kind === "LABEL" ? 32 : 48;
+    const h = 32;
+    const rgb = SLIDE_EXTRA_COLOUR[kind];
+    const fill = flat(1, w * h, () => (monochrome ? rgb[0] : rgb));
+    add(`SLIDE/${kind}`, instance(n, { sop, imageType: ["ORIGINAL", "PRIMARY", kind, "NONE"], cols: w, rowsOfLevel: h, tileCols: w, tileRows: h, frameCount: 1, organization: "TILED_FULL", fill }), sop);
+  }
+  return out;
+}
+
+/**
+ * A CT stack of `count` images (32x32, as makeLocalFixtures' series 1) in the slide's study and patient (SLIDE_STUDY, series
+ * SLIDE_STUDY.<series>, number `series`), so a slide and a CT open in one study, each in a pane.
+ * -> [{ name: "CT/I<n>", bytes, sop, kind: "dicom" }]
+ */
+export function slideStudyCt(wasm, { count = 3, series = 9 } = {}) {
+  const seriesUid = `${SLIDE_STUDY}.${series}`;
+  const out = [];
+  for (let i = 1; i <= count; i += 1) {
+    const sop = `${seriesUid}.${i}`;
+    const document = ct({ ...SLIDE_ALPHA, study: SLIDE_STUDY, series: seriesUid, sop, number: i, seriesNumber: series, date: "20261201", description: "SLIDE SYNTHETIC" });
+    out.push({ name: `CT/I${i}`, bytes: wasm.datasetWrite(document, {}), sop, kind: "dicom" });
+  }
+  return out;
+}
+
 /**
  * `bytes` (a Part 10 file in Explicit VR Little Endian) without its preamble and File Meta: the dataset alone, as a
  * file with no File Meta (nometa_explicit_le.dcm-style), which indexFrames can't take (no frame index: the no-span path).
@@ -654,4 +837,67 @@ export function stripMeta(bytes) {
     at += long ? 12 + view.getUint32(at + 8, true) : 8 + view.getUint16(at + 6, true);
   }
   return bytes.slice(at);
+}
+
+/**
+ * Asserts two byte arrays are equal without printing them: a failure names the lengths and the first differing offset
+ * (a large texture in a deepEqual diff can exhaust memory).
+ */
+export function assertBytesEqual(actual, expected, message = "bytes differ") {
+  const view = (bytes) => (ArrayBuffer.isView(bytes) ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) : new Uint8Array(bytes));
+  const a = view(actual);
+  const b = view(expected);
+  const shared = Math.min(a.length, b.length);
+  let at = 0;
+  while (at < shared && a[at] === b[at]) at += 1;
+  if (a.length === b.length && at === shared) return;
+  throw new assert.AssertionError({
+    message: `${message}: lengths ${a.length} / ${b.length}, first difference at byte ${at}${at < shared ? ` (${a[at]} vs ${b[at]})` : ""}`,
+    stackStartFn: assertBytesEqual,
+  });
+}
+
+export const STUDY_OVERLAY = "1.2.826.0.1.3680043.10.1512.30";
+// The burned-in overlay square of overlayCtStack: rows and columns OVERLAY_SQUARE.from .. .to - 1 of each 64 x 64 image.
+export const OVERLAY_SQUARE = Object.freeze({ from: 16, to: 48 });
+
+/**
+ * A 2-image 64 x 64 CT series (study STUDY_OVERLAY, series 1, patient SYN-A) whose pixels ramp across the columns, 8 HU
+ * per column from -256 HU at column 0 (rescale -1024, window 40/400), each with one graphic overlay plane (group 6000)
+ * covering OVERLAY_SQUARE: an image the viewer keeps on the source's render, which burns the overlay in.
+ */
+export function overlayCtStack(wasm, { count = 2 } = {}) {
+  const series = `${STUDY_OVERLAY}.1`;
+  const size = 64;
+  const bits = new Uint8Array((size * size) / 8);
+  for (let r = OVERLAY_SQUARE.from; r < OVERLAY_SQUARE.to; r += 1) {
+    for (let c = OVERLAY_SQUARE.from; c < OVERLAY_SQUARE.to; c += 1) {
+      const i = r * size + c;
+      bits[i >> 3] |= 1 << (i & 7);
+    }
+  }
+  const out = [];
+  for (let i = 1; i <= count; i += 1) {
+    const sop = `${series}.${i}`;
+    const document = ct({
+      ...ALPHA, study: STUDY_OVERLAY, series, sop, number: i, seriesNumber: 1, size, date: "20261205", description: "OVERLAY SYNTHETIC",
+      pixels: () => {
+        const px = new Int16Array(size * size);
+        for (let k = 0; k < px.length; k += 1) px[k] = 1024 + ((k % size) - 32) * 8;
+        return new Uint8Array(px.buffer);
+      },
+    });
+    document.dataset.push(
+      el(0x60000010, "US", size),
+      el(0x60000011, "US", size),
+      el(0x60000040, "CS", "G"),
+      el(0x60000050, "SS", [1, 1]),
+      el(0x60000100, "US", 1),
+      el(0x60000102, "US", 0),
+      el(0x60003000, "OW", bits),
+    );
+    document.dataset.sort((a, b) => a.tag - b.tag);
+    out.push({ name: `OVL/I${i}`, bytes: wasm.datasetWrite(document, {}), sop, kind: "dicom" });
+  }
+  return out;
 }

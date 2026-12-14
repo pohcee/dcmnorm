@@ -198,7 +198,8 @@
   }
   function records() {
     const s = store();
-    return s ? s.list({ studyUid: ctx.studyUid }) : [];
+    // A slide's measurements (space "slide") are the pane's own: never listed here, never offered to a report.
+    return s ? s.list({ studyUid: ctx.studyUid }).filter((r) => r.space !== "slide") : [];
   }
 
   function seriesInfo(uid) {

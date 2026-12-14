@@ -1,7 +1,7 @@
 /**
  * ViewportContextMenu (docs/workstation-architecture.md "Pane maximize and context menu") - the right-click
- * menu of a viewport pane: the tools, Measure and Transform submenus, Auto W/L, Reset view, key image, MPR, Maximize /
- * Restore layout, Metadata and Save image.
+ * menu of a viewport pane: the tools, Measure and Transform submenus, Auto W/L, Reset view, Tiles (tile mode's grid),
+ * key image, MPR, Maximize / Restore layout, Metadata and Save image.
  *
  * The menu does not own any tool logic. A tool item acts through the owner page's toolbar control (a click on the
  * same element, like the S/W/Z/P/C hotkeys in ViewportGrid._wireKeyboardShortcuts), so the availability guard, the
@@ -16,7 +16,7 @@
  * the grid's panes changing (ViewportGrid._afterPanesChanged).
  *
  * The pane's HUD values open parts of it on their own (open({ only })): the registration line its Registration
- * menu, the image line its navigation menu (scroll tool, first/last, cine, link group), the link chip the link menu,
+ * menu, the image line its navigation menu (scroll tool, first/last, cine, Tiles, link group), the link chip the link menu,
  * the W/L readout the W/L menu (W/L tool, Default/Auto and the presets the toolbar's Preset list has, invert, linked
  * W/L for this pane) and the zoom readout the zoom menu (zoom/pan tools, fit, native multiples, true size, reset,
  * linked zoom/pan for this pane), the fusion line and colour bar the layer's menu (colour map, opacity, W/L layer,
@@ -139,11 +139,15 @@
     // Their tool items are the tools above, linked W/L / zoom are in Link group, Auto is the item above.
     const wl = windowLevelItems(s, { tool: false, linked: false }).filter((x) => x.id !== "wl-auto");
     if (s.windowLevel && s.windowLevel.hasWindow) view.push({ type: "submenu", id: "window-level", label: "Window/level", icon: "adjust", disabled: !s.imageActive, items: trimSeparators(wl) });
+    // A colour slide has no window, so no Window/level submenu (nor the toolbar's W/L panel): Invert, which works on it, is
+    // offered on its own.
+    else if (s.slide && s.windowLevel) view.push(item("wl-invert", "Invert", { icon: "adjust", checkable: true, checked: !!s.windowLevel.invert, disabled: !s.imageActive, action: { run: "invert" } }));
     if (s.imageActive && !s.vrActive && s.zoom) {
       view.push({ type: "submenu", id: "zoom-options", label: "Zoom", icon: "zoom-in", disabled: false, items: trimSeparators(zoomItems(s, { tools: false, reset: false, linked: false, transform: false })) });
     }
     const nav = imageNavigationItems(s);
     if (nav.length) view.push({ type: "submenu", id: "navigation", label: "Image", icon: "film", disabled: false, items: nav });
+    view.push(...tilesSubmenu(s));
 
     const extra = [];
     if (s.keyImage) {
@@ -354,8 +358,33 @@
       tools,
       imageNavigationItems(s, { always: true }),
       views.length ? [{ type: "submenu", id: "nav-mpr", label: "MPR / 3D", icon: "globe", disabled: false, items: views }] : [],
+      tilesSubmenu(s),
       linkItems(s),
     ]);
+  }
+
+  // ---- Tile mode (tile-mode.js): the grid of the pane, in the pane menu and the image line's menu ----
+  // state.tiles: { offered (a 2D image pane: not a slide, MPR, 3D or fusion), grid ("1x1" when off) }. Each grid is a
+  // checkbox item, ticked on the current one.
+  const TILE_GRIDS = Object.freeze([
+    { id: "1x1", label: "1×1 (off)" },
+    { id: "1x2", label: "1×2" },
+    { id: "2x2", label: "2×2" },
+    { id: "3x3", label: "3×3" },
+    { id: "4x4", label: "4×4" },
+  ]);
+
+  function tileItems(state) {
+    const tiles = (state && state.tiles) || null;
+    if (!tiles || !tiles.offered) return [];
+    const current = tiles.grid || "1x1";
+    return TILE_GRIDS.map((g) => item(`tiles-${g.id}`, g.label, { checkable: true, checked: current === g.id, action: { tileGrid: g.id } }));
+  }
+
+  // The "Tiles" submenu, or nothing where tile mode is not offered.
+  function tilesSubmenu(state) {
+    const items = tileItems(state);
+    return items.length ? [{ type: "submenu", id: "tiles", label: "Tiles", icon: "th", disabled: false, items }] : [];
   }
 
   // ---- MPR / 3D ----
@@ -490,6 +519,44 @@
     return { text, title: `${text}\n${what} (click)` };
   }
 
+  // ---- Slide HUD menus (slide-hud.js): the level in use, the focal plane and the optical path of a whole slide ----
+  // state.slide: { levels: [{ scaleX }], pinnedLevel (index or null), focalPlanes, focalPlane, opticalPaths: [{ identifier,
+  // description }], opticalPath }. A choice is a checkbox item (aria-checked) like every other ticked list here.
+  const choice = (id, label, checked, action) => item(id, label, { checkable: true, checked, action });
+
+  // slide-model.js (the browser's global, or the module under node): the HUD line and this menu share its labels.
+  const slideModel = () => root.DVSlideModel || (typeof require === "function" ? require("./slide-model.js") : null);
+
+  function slideLevelItems(state) {
+    const slide = (state && state.slide) || null;
+    if (!slide || !Array.isArray(slide.levels) || !slide.levels.length) return [];
+    const pinned = slide.pinnedLevel == null ? null : Number(slide.pinnedLevel);
+    return [
+      choice("slide-level-auto", "Auto", pinned === null, { run: "slidePinLevel", level: null }),
+      ...slide.levels.map((level, i) => choice(`slide-level-${i}`, `Level ${i + 1} (${slideModel().levelRatioLabel(level)})`, pinned === i, { run: "slidePinLevel", level: i })),
+    ];
+  }
+
+  function slideFocalItems(state) {
+    const slide = (state && state.slide) || null;
+    const n = slide ? Number(slide.focalPlanes) || 1 : 1;
+    if (n <= 1) return [];
+    const current = Number(slide.focalPlane) || 0;
+    return Array.from({ length: n }, (_, i) => choice(`slide-focal-${i}`, `Focal plane ${i + 1}/${n}`, current === i, { run: "slideFocalPlane", index: i }));
+  }
+
+  function slidePathItems(state) {
+    const slide = (state && state.slide) || null;
+    const paths = slide && Array.isArray(slide.opticalPaths) ? slide.opticalPaths : [];
+    if (paths.length <= 1) return [];
+    const current = Number(slide.opticalPath) || 0;
+    return paths.map((path, i) => {
+      const id = path && path.identifier != null ? path.identifier : String(i + 1);
+      const label = path && path.description ? `Optical path ${id}: ${path.description}` : `Optical path ${id}`;
+      return choice(`slide-path-${i}`, label, current === i, { run: "slideOpticalPath", index: i });
+    });
+  }
+
   const ONLY = Object.freeze({
     registration: (state) => (state.registration ? registrationItems(state.registration) : []),
     windowLevel: windowLevelItems,
@@ -498,6 +565,10 @@
     mpr: (state) => mprItems(state, { hud: true }),
     link: (state) => linkItems(state, { aspects: true }),
     fusion: (state) => (state.fusionLayer ? fusionItems(state.fusionLayer) : []),
+    slideLevel: slideLevelItems,
+    slideFocal: slideFocalItems,
+    slidePath: slidePathItems,
+    tiles: tileItems,
   });
 
   // ---- DOM ----------------------------------------------------------------------------------------------------------
@@ -528,12 +599,17 @@
   // What the HUD value menus need from the pane itself; every read guarded, a fake pane in a test has little.
   const call = (obj, name, ...args) => (obj && typeof obj[name] === "function" ? obj[name](...args) : undefined);
 
+  // A slide keeps its own invert (ViewportController.isViewInverted); a fake pane in a test has only viewerImageState.
+  const inverted = (controller) => (typeof controller.isViewInverted === "function"
+    ? !!controller.isViewInverted()
+    : !!(controller.viewerImageState && controller.viewerImageState.invert));
+
   function readWindowLevel(controller) {
     const presets = Array.isArray(controller.windowLevelPresets) ? controller.windowLevelPresets : [];
     return {
       presets: presets.map((p, index) => ({ index, label: p.label, standard: !!p.standard })),
       activeIndex: controller.windowLevelPresetActiveIndex,
-      invert: !!(controller.viewerImageState && controller.viewerImageState.invert),
+      invert: inverted(controller),
       hasWindow: controller.currentWindowCenter != null && controller.currentWindowWidth != null,
     };
   }
@@ -597,23 +673,55 @@
     return out;
   }
 
-  function readState({ grid, controller, ownerDoc }) {
+  // The pane's slide viewport state (slideLevelItems, slideFocalItems, slidePathItems), or null when no slide is open.
+  function readSlide(controller) {
+    const v = controller && controller.slideViewport;
+    if (!v || !v.active || !v.slide) return null;
+    const slide = v.slide;
+    const opticalPaths = slideModel().opticalPathsOf(slide);
+    return {
+      levels: slide.levels.map((l) => ({ scaleX: l.scaleX })),
+      pinnedLevel: v.pinnedLevel,
+      focalPlanes: slide.focalPlanes || 1,
+      focalPlane: v.focalPlane,
+      opticalPaths,
+      opticalPath: v.opticalPath,
+    };
+  }
+
+  // The pane's tile mode: offered where a grid can be shown (or one is on), and the grid in use.
+  function readTiles(controller) {
+    const tiles = controller && controller.tileMode;
+    const on = !!(tiles && tiles.active);
+    return { offered: on || !!call(controller, "tileGridAvailable"), grid: on ? tiles.grid : "1x1" };
+  }
+
+  // tileCell: in tile mode, the tile the menu was opened on (-1: none, the first tile). tileMiss: opened in tile mode on no
+  // tile (an empty cell or a gap): there is no image to mark, so no key image item (the HUD star still marks the first tile).
+  function readState({ grid, controller, ownerDoc, tileCell = -1, tileMiss = false }) {
     const doc = ownerDoc || root.document;
     const controls = {};
     Object.keys(CONTROLS).forEach((id) => { controls[id] = readControl(doc, CONTROLS[id]); });
     const M = root.DVMeasurements;
     const mode = typeof controller.viewerToolMode === "string" && controller.viewerToolMode.startsWith("measure-") ? controller.viewerToolMode.slice(8) : null;
     let keyImage = null;
-    if (typeof root.KeyImages !== "undefined" && root.KeyImages.isActive()) {
-      // The pane's HUD star (key-images.js refreshStars) already says whether this image can be marked and is.
-      const star = controller.$root && controller.$root.find(".hud-key")[0];
-      keyImage = { shown: !!star && star.style.display !== "none", marked: !!star && star.classList.contains("is-key") };
+    if (typeof root.KeyImages !== "undefined" && root.KeyImages.isActive() && !tileMiss) {
+      if (tileCell >= 0 && typeof root.KeyImages.markState === "function") {
+        // A tile right-clicked: that tile's image (the HUD star is the first tile's).
+        keyImage = root.KeyImages.markState(controller, { cell: tileCell });
+      } else {
+        // The pane's HUD star (key-images.js refreshStars) already says whether this image can be marked and is.
+        const star = controller.$root && controller.$root.find(".hud-key")[0];
+        keyImage = { shown: !!star && star.style.display !== "none", marked: !!star && star.classList.contains("is-key") };
+      }
     }
     const surface = grid.surfaces && grid.surfaces.get(controller.surfaceId);
     const registration = grid.paneLink && grid.paneLink.registration ? grid.paneLink.registration.menuState(controller) : null;
     const fusion = typeof root.PaneFusion !== "undefined" && controller.selectedSeries ? root.PaneFusion.menuState(grid, controller) : null;
     const fusionLayer = typeof root.PaneFusion !== "undefined" && typeof root.PaneFusion.layerMenuState === "function" ? root.PaneFusion.layerMenuState(controller) : null;
-    const link = grid.paneLink && typeof grid.paneLink.linkState === "function" ? grid.paneLink.linkState(controller) : null;
+    // A slide is never in a link group: its menu offers no link-group choice (one would only set its next stack's group).
+    const slidePane = typeof controller._slideOwnsPane === "function" ? controller._slideOwnsPane() : !!(controller.slideViewport && controller.slideViewport.active);
+    const link = !slidePane && grid.paneLink && typeof grid.paneLink.linkState === "function" ? grid.paneLink.linkState(controller) : null;
     return {
       registration,
       fusion,
@@ -623,8 +731,14 @@
       windowLevel: readWindowLevel(controller),
       zoom: readZoom(controller),
       navigation: readNavigation(controller),
+      slide: readSlide(controller),
+      tiles: readTiles(controller),
       controls,
-      measureTools: M ? M.TOOL_NAMES.map((name) => ({ name, label: M.TOOLS[name].label, key: M.TOOLS[name].key })) : [],
+      // A tool the measure panel hides for the pane's kind (ViewportKinds.applyToolbarKind) is not offered here either.
+      measureTools: M ? M.TOOL_NAMES.filter((name) => {
+        const button = doc.querySelector(`[data-measure-tool="${name}"]`);
+        return !button || button.style.display !== "none"; // its own style: the panel itself is closed most of the time
+      }).map((name) => ({ name, label: M.TOOLS[name].label, key: M.TOOLS[name].key })) : [],
       measureMode: mode,
       measureAvailable: typeof controller.isMeasureToolAvailable === "function" ? controller.isMeasureToolAvailable() : false,
       imageActive: typeof controller.isImageSelectionActive === "function" && controller.isImageSelectionActive(),
@@ -638,7 +752,7 @@
     };
   }
 
-  function perform(action, { grid, controller }) {
+  function perform(action, { grid, controller, tileCell = -1 }) {
     // The menu closed first; if the panes changed meanwhile, the right-clicked pane is no longer the one to act on.
     if (!controller || controller.destroyed || grid.activeController !== controller) return;
     if (action.click) {
@@ -651,10 +765,18 @@
       if (typeof controller.toggleVolumeRendering === "function") controller.toggleVolumeRendering().catch(() => {});
     } else if (action.run === "autoWindowLevel") {
       if (controller.isImageSelectionActive()) controller.selectWindowLevelPreset(VC_WINDOW_LEVEL_AUTO_INDEX); // eslint-disable-line no-undef
+    } else if (action.tileGrid) {
+      controller.setTileGrid(action.tileGrid);
+    } else if (action.run === "slidePinLevel") {
+      if (controller.slideViewport) controller.slideViewport.setPinnedLevel(action.level);
+    } else if (action.run === "slideFocalPlane") {
+      if (controller.slideViewport) controller.slideViewport.setFocalPlane(action.index);
+    } else if (action.run === "slideOpticalPath") {
+      if (controller.slideViewport) controller.slideViewport.setOpticalPath(action.index);
     } else if (action.run === "resetView") {
       controller.resetView();
     } else if (action.run === "keyImage") {
-      if (typeof root.KeyImages !== "undefined") root.KeyImages.toggleActive();
+      if (typeof root.KeyImages !== "undefined") root.KeyImages.toggleActive({ cell: tileCell });
     } else if (action.run === "maximize") {
       grid.toggleMaximize(controller);
     } else if (action.fusion) {
@@ -666,7 +788,7 @@
     } else if (action.run === "invert") {
       // Through the toolbar's Invert checkbox, so it and the pane stay in step.
       const box = root.$ ? root.$("#viewer-invert-toggle") : null;
-      if (box && box.length) box.prop("checked", !(controller.viewerImageState && controller.viewerImageState.invert)).trigger("change");
+      if (box && box.length) box.prop("checked", !inverted(controller)).trigger("change");
       else controller.toggleViewerImageInvert();
     } else if (action.run === "fit") {
       controller.fitToPane();
@@ -925,12 +1047,16 @@
     const win = controller.win || doc.defaultView || root;
     // The thumbnails' key-image menu (key-images.js) is the other custom menu: only one shows.
     if (root.$) root.$(".kis-menu").remove();
-    const state = readState({ grid, controller, ownerDoc: root.document });
+    // The pane menu on a tile (a right-click in tile mode) acts on that tile: its key image item marks the tile's image.
+    const tiles = controller.tileMode;
+    const tileCell = !only && tiles && tiles.active && typeof tiles.cellAtClient === "function" ? tiles.cellAtClient(clientX, clientY) : -1;
+    const tileMiss = !only && !!(tiles && tiles.active) && tileCell < 0;
+    const state = readState({ grid, controller, ownerDoc: root.document, tileCell, tileMiss });
     const items = only ? (ONLY[only] ? ONLY[only](state) : []) : buildItems(state);
     if (!items.length) return false;
 
     const menu = renderMenu(doc, items);
-    current = { doc, win, menu, subs: [], ctx: { grid, controller }, cleanup: [], opener };
+    current = { doc, win, menu, subs: [], ctx: { grid, controller, tileCell }, cleanup: [], opener };
     wireMenu(menu);
     doc.body.appendChild(menu);
     const size = menu.getBoundingClientRect();
@@ -957,6 +1083,7 @@
   return {
     CONTROLS, buildItems, registrationItems, windowLevelItems, zoomItems, navigationItems, linkItems, fusionItems, readState, perform, isHiddenInline,
     mprItems, mprHudLine, readMpr, imageNavigationItems, MPR_SLAB_PRESETS,
+    slideLevelItems, slideFocalItems, slidePathItems,
     open, close, isOpen,
     // What open({ only }) shows for a HUD value, from a state (tests).
     onlyItems: (only, state) => (ONLY[only] ? ONLY[only](state || {}) : []),

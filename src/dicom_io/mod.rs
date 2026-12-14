@@ -25,6 +25,8 @@ mod jpeg_ls;
 mod jpeg_xl;
 mod json;
 mod kakadu;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod large_file_tests;
 mod mpeg;
 mod region;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -62,6 +64,8 @@ mod volume_render;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod volume_render_tests;
 mod wsi;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod wsi_layout_tests;
 
 pub use api_error::{catch_api_panic, ApiError, ApiErrorKind};
 pub use consistency::{check_dicom_logic, ConsistencyFinding, ConsistencyReport, Severity};
@@ -190,11 +194,15 @@ pub use volume_render::{
     VOLUME_RENDER_PRESETS,
 };
 pub use wsi::{
-    describe_wsi, is_whole_slide_object, render_wsi, WsiDimensionOrganization, WsiLevelInfo,
-    WsiRenderOptions, WsiRenderOutput, DEFAULT_WSI_MAX_OUTPUT_PIXELS,
+    describe_wsi, describe_wsi_layout, is_whole_slide_object, render_wsi, wsi_layout_json,
+    WsiDimensionOrganization, WsiExtraImage, WsiExtraKind, WsiLevelInfo, WsiLevelLayout,
+    WsiOpticalPathInfo, WsiRenderOptions, WsiRenderOutput, WsiSkippedInstance, WsiSlideLayout,
+    WsiSparseTile, WsiTileLayout, DEFAULT_WSI_MAX_OUTPUT_PIXELS,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use wsi::{describe_wsi_files, is_whole_slide_file, render_wsi_files};
+pub use wsi::{
+    describe_wsi_files, describe_wsi_layout_files, is_whole_slide_file, render_wsi_files,
+};
 pub mod dicom_edit;
 pub use dicom_edit::{
     parse_attribute_override, parse_tag_key, parse_tag_path, remove_attribute,

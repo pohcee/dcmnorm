@@ -299,6 +299,23 @@ def test_spatial_registration():
         raise AssertionError("expected DcmnormError")
 
 
+def test_describe_wsi_layout():
+    # test/wsi_layout/expected.json: the wasm build's describeWsiLayout of each case
+    # (bindings/wasm/test/wsi-layout-parity.mjs keeps it honest). Parsed JSON, not text.
+    with open(os.path.join(ROOT, "test", "wsi_layout", "expected.json")) as f:
+        cases = json.load(f)["cases"]
+    assert len(cases) >= 8
+    for case in cases:
+        got = dcmnorm.describe_wsi_layout([os.path.join(FIXTURES, name) for name in case["files"]])
+        assert got == case["layout"], case["name"]
+    try:
+        dcmnorm.describe_wsi_layout([fixture("does-not-exist.dcm")])
+    except dcmnorm.DcmnormError:
+        pass
+    else:
+        raise AssertionError("expected DcmnormError")
+
+
 def main():
     for name, test in sorted(globals().items()):
         if name.startswith("test_") and callable(test):

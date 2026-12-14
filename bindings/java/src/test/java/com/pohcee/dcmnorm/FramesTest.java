@@ -6,6 +6,7 @@ import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import com.pohcee.dcmnorm.internal.Json;
 
@@ -73,7 +74,36 @@ public final class FramesTest {
         testLimits();
         testSingleFrameObject();
         testSpatialRegistration();
-        System.out.println("frame and registration tests passed");
+        testDescribeWsiLayout();
+        System.out.println("frame, registration and WSI layout tests passed");
+    }
+
+    /**
+     * describeWsiLayout against {@code test/wsi_layout/expected.json}, the wasm build's result for
+     * the same cases ({@code bindings/wasm/test/wsi-layout-parity.mjs} keeps it honest). Parsed
+     * JSON, not text: numbers are doubles on both sides.
+     */
+    @SuppressWarnings("unchecked")
+    private static void testDescribeWsiLayout() throws Exception {
+        List<Object> cases = (List<Object>) ((Map<String, Object>) Json.parse(Files.readString(fixtures.resolve("../wsi_layout/expected.json")))).get("cases");
+        check(cases.size() >= 8, "expected.json has the WSI layout cases");
+        for (Object c : cases) {
+            Map<String, Object> entry = (Map<String, Object>) c;
+            List<String> paths = ((List<Object>) entry.get("files")).stream().map(f -> fixtures.resolve((String) f).toString()).collect(Collectors.toList());
+            WsiLayout layout = Dcmnorm.describeWsiLayout(paths);
+            checkEquals(entry.get("layout"), layout.raw(), "describeWsiLayout " + entry.get("name"));
+            Map<String, Object> want = (Map<String, Object>) entry.get("layout");
+            checkEquals(want.get("levels"), layout.levels(), "levels " + entry.get("name"));
+            checkEquals(want.get("extras"), layout.extras(), "extras " + entry.get("name"));
+            checkEquals(want.get("skipped"), layout.skipped(), "skipped " + entry.get("name"));
+            checkEquals(want.get("opticalPaths"), layout.opticalPaths(), "opticalPaths " + entry.get("name"));
+        }
+        try {
+            Dcmnorm.describeWsiLayout(List.of(fixture("does-not-exist.dcm").toString()));
+            throw new AssertionError("expected DcmnormException");
+        } catch (DcmnormException expected) {
+            // a missing file is an error, as for describeWsi
+        }
     }
 
     private static Path fixture(String name) {
