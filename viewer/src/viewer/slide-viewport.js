@@ -4,18 +4,20 @@
  * (studies.wsiTile, one frame each), a coarser level is always drawn underneath, and a sparse level's holes are white.
  * The maths (levels, level choice, visible and missing tiles, camera) is slide-model.js's (DVSlideModel).
  *
- *   new SlideViewport({ controller, area, canvas, source, cache })
+ *   new SlideViewport({ controller, area, canvas, source, cache, layer })
  *       controller   the pane's ViewportController (its viewerToolMode, studyEntry, showLoadFailure)
  *       area         the pane's .viewport-area (input, size)
  *       canvas       the pane's .viewer-tile-canvas (shown by removing Bootstrap's .hidden; never CSS-filtered: the
  *                    tile layer windows and inverts in its shader)
  *       source       the StudySource (can("wsi"))
  *       cache        the document's TileCache (sharedCache(doc)); entries { gpuKey, layer, owner, bytes, level, window }
+ *       layer        the pane's GpuTileLayer, shared with its tile mode (the pane owns it, disposes it and calls
+ *                    _onLayerContextLost / _onLayerContextRestored), or null: the viewport makes and owns one
  *   open(seriesInfo, { slideView })  studies.wsiLayout -> DVSlideModel.buildSlide; the fitted camera (or slideView);
  *                                    requests the placeholder level. -> Promise<true>, false when closed meanwhile.
  *   close()                          cancels every request, drops this viewport's tiles (their textures released),
  *                                    unpins, hides the canvas, detaches its listeners
- *   destroy()                        close() and dispose of the pane's tile layer
+ *   destroy()                        close() and dispose of the tile layer if the viewport made it
  *   active, slide, camera, levelIndex, pinnedLevel, monochrome
  *   setPinnedLevel(indexOrNull), setFocalPlane(i), setOpticalPath(i)   focalPlane, opticalPath: the selection
  *   centerOn(baseX, baseY)           the camera's centre moves there (scale, level and rotation kept)
@@ -109,7 +111,7 @@
   let uploadSeq = 0;
 
   class SlideViewport {
-    constructor({ controller, area, canvas, source, cache }) {
+    constructor({ controller, area, canvas, source, cache, layer = null }) {
       this.controller = controller;
       this.area = area;
       this.canvas = canvas;
@@ -118,7 +120,8 @@
       this.win = (canvas && canvas.ownerDocument && canvas.ownerDocument.defaultView) || globalThis;
       this._id = ++viewportSeq;
       this._ownKeys = new Set(); // this viewport's cache keys
-      this._layer = null;
+      this._layer = layer;
+      this._ownsLayer = false;
       this._listeners = new Set();
       this._uploading = 0; // uploadAsync calls under way (across closes: a stale one releases its own texture)
       this._resetState();
@@ -228,7 +231,7 @@
 
     destroy() {
       this.close();
-      if (this._layer) this._layer.dispose();
+      if (this._layer && this._ownsLayer) this._layer.dispose();
       this._layer = null;
       this._listeners.clear();
     }
@@ -236,14 +239,21 @@
     _ensureLayer() {
       if (this._layer && !this._layer.disposed) return this._layer;
       const layer = new globalThis.DVTileLayer.GpuTileLayer(this.canvas);
-      // Every texture went with the context: forget this viewport's tiles, and fetch what is in view again once it is back.
-      layer.onContextLost = () => {
-        for (const key of [...this._ownKeys]) this.cache.delete(key);
-        this._ownKeys.clear();
-      };
-      layer.onContextRestored = () => this._viewChanged();
+      layer.onContextLost = () => this._onLayerContextLost();
+      layer.onContextRestored = () => this._onLayerContextRestored();
       this._layer = layer;
+      this._ownsLayer = true;
       return layer;
+    }
+
+    // Every texture went with the context: forget this viewport's tiles, and fetch what is in view again once it is back.
+    _onLayerContextLost() {
+      for (const key of [...this._ownKeys]) this.cache.delete(key);
+      this._ownKeys.clear();
+    }
+
+    _onLayerContextRestored() {
+      this._viewChanged();
     }
 
     _attach() {

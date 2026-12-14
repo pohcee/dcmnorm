@@ -686,6 +686,8 @@ class ViewportController {
     // Tile mode (src/viewer/tile-mode.js), made when this pane first shows a grid (setTileGrid). The window every gray
     // cell is drawn with is this.tileMode.window: the reader's, else null (each image's own default).
     this.tileMode = null;
+    // The GpuTileLayer the slide viewport and tile mode share on this pane's .viewer-tile-canvas (_paneTileLayer).
+    this._tileLayer = null;
 
     this._wireEvents();
     this._resizeObserver = new this.win.ResizeObserver((entries) => {
@@ -875,6 +877,8 @@ class ViewportController {
     if (this.slideHud) this.slideHud.destroy();
     if (this.slideViewport) this.slideViewport.destroy(); // its tiles, requests and tile layer
     if (this.tileMode) this.tileMode.destroy(); // the same for tile mode
+    if (this._tileLayer) this._tileLayer.dispose(); // the layer both drew with
+    this._tileLayer = null;
     if (this.measureOverlay) this.measureOverlay.destroy();
     $(this.win).off(this._eventNamespace);
     if (this.orientationCube) this.orientationCube.destroy();
@@ -5759,6 +5763,7 @@ class ViewportController {
         canvas,
         source: this.source,
         cache: DVSlideViewport.sharedCache(this.doc),
+        layer: this._paneTileLayer(),
       });
     }
     const opened = await this.slideViewport.open(series);
@@ -5795,13 +5800,14 @@ class ViewportController {
         controller: this,
         area: this.$root.find(".viewport-area")[0],
         canvas: this.$root.find(".viewer-tile-canvas")[0],
-        layer: null,
+        layer: null, // the pane's, given below (making it can fail without WebGL2)
         cache: DVSlideViewport.sharedCache(this.doc),
       });
     }
     if (name === this.tileMode.grid) return true;
     this.stopMultiframePlayback();
     try {
+      if (!this.tileMode._layer) this.tileMode._layer = this._paneTileLayer();
       this.tileMode.setGrid(name);
     } catch (error) {
       console.warn("[viewer] tile mode could not start", error);
@@ -5813,6 +5819,24 @@ class ViewportController {
     this.$root.addClass("tile-mode-on");
     this._afterTileModeChange();
     return true;
+  }
+
+  // The pane's one GpuTileLayer on its .viewer-tile-canvas, shared by the slide viewport and tile mode (one per canvas: with
+  // a context per pane, ?gpuShared=0, two layers would share and count one context and either's dispose would lose it).
+  // The pane disposes it (destroy) and tells both users when the context is lost or back.
+  _paneTileLayer() {
+    if (this._tileLayer && !this._tileLayer.disposed) return this._tileLayer;
+    const layer = new DVTileLayer.GpuTileLayer(this.$root.find(".viewer-tile-canvas")[0]);
+    layer.onContextLost = () => {
+      if (this.slideViewport) this.slideViewport._onLayerContextLost();
+      if (this.tileMode) this.tileMode._onLayerContextLost();
+    };
+    layer.onContextRestored = () => {
+      if (this.slideViewport) this.slideViewport._onLayerContextRestored();
+      if (this.tileMode) this.tileMode._onLayerContextRestored();
+    };
+    this._tileLayer = layer;
+    return layer;
   }
 
   // Whether a tile grid can be shown here: an image series in 2D, not a slide, MPR, 3D or fusion.
@@ -5862,9 +5886,13 @@ class ViewportController {
     this.updateNavToolbar();
   }
 
-  // ... a cell of a colour image the source sends as it is (JPEG Baseline) is drawn from that render, as in 1x1 ...
-  _tileUsesBitmap(instance) {
-    return vcColorPassthroughEligible(this.findInstanceMetadataBySop(instance.seriesInstanceUID, instance.sopInstanceUID));
+  // ... how a cell is fetched: { render: true } for an image the 1x1 view keeps on studies.render (the same predicate as
+  // its GPU eligibility: no GPU texture tier, a burned-in overlay plane, or a colour image the source sends as it is),
+  // windowed (rendered at the grid's window) unless it is colour; else { render: false } (studies.imageTexture) ...
+  _tileSource(instance) {
+    const metadata = this.findInstanceMetadataBySop(instance.seriesInstanceUID, instance.sopInstanceUID);
+    const render = !resolveGpuRenderMode() || vcHasOverlayPlane(metadata) || vcColorPassthroughEligible(metadata);
+    return { render, windowed: render && !vcIsColorImage(metadata) };
   }
 
   // ... and after a draw, the window shown (the reader's, else the first cell's own) is the HUD's and a W/L drag's start.

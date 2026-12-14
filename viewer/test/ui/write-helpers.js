@@ -18,6 +18,7 @@
 //                                         (slide: a 3-level synthetic slide, with panes: 2 a CT of the slide's study;
 //                                         tiles: the 12-slice phantom in a 2x2 tile grid)
 //   openPhantom(page)                     the synthetic study A1 with its 12-slice CT phantom (Series 6) in the active pane
+//   openA1Series(page, n)                 the same study with its Series n in the active pane (3: the RGB US)
 //   openSecondaryScreen(page, context)    a second window with a ToolbarMirror of the page's toolbar row and tool settings,
 //                                         as SurfaceManager gives each secondary screen (the local viewer has no reading
 //                                         station to open one); -> the window's Page. It stays until the test's context closes
@@ -300,13 +301,17 @@ async function openKind(page, kind, { panes = 1 } = {}) {
 }
 
 async function openPhantom(page) {
+  await openA1Series(page, 6);
+}
+
+async function openA1Series(page, n) {
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   await openFolder(page, await kindFixtureFolder());
   await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
-  await expect(seriesThumb(page, 6)).toBeVisible({ timeout: 30000 });
-  await seriesThumb(page, 6).click();
+  await expect(seriesThumb(page, n)).toBeVisible({ timeout: 30000 });
+  await seriesThumb(page, n).click();
   const pane = page.locator(".viewport-pane.active");
-  await expect(pane.locator(".hud-title")).toHaveText("Series 6");
+  await expect(pane.locator(".hud-title")).toHaveText(`Series ${n}`);
   await expect(pane.locator(".hud-quality")).toHaveText(/lossless|lossy/i, { timeout: 30000 });
 }
 
@@ -329,4 +334,4 @@ async function openSecondaryScreen(page, context) {
   return popup;
 }
 
-module.exports = { repoFile, openPhantom, openSecondaryScreen, openFolder, openFiles, openKind, writeSlideFolder, initPage, opfsStudy, startOnOpfs, addLength, opfsFiles, readStored, openFindings };
+module.exports = { repoFile, openPhantom, openA1Series, openSecondaryScreen, openFolder, openFiles, openKind, writeSlideFolder, initPage, opfsStudy, startOnOpfs, addLength, opfsFiles, readStored, openFindings };

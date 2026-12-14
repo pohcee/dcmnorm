@@ -62,7 +62,8 @@ test("GpuTileLayer draws colour, windowed gray and fill quads into the pane's ti
   expect(out.first.clipped).toEqual([255, 0, 0]);
   expect(out.first.background).toEqual([0, 0, 255]);
   expect(near(out.inverted.gray, [255 - grayValue, 255 - grayValue, 255 - grayValue]), `inverted ${out.inverted.gray}`).toBe(true);
-  expect(near(out.inverted.colour, [200, 40, 10]), "colour is not inverted").toBe(true);
+  // Invert applies to colour textures too (tile mode's Invert; a slide always draws with invert false).
+  expect(near(out.inverted.colour, [55, 215, 245]), `colour inverted ${out.inverted.colour}`).toBe(true);
   expect(out.again).toEqual(out.first);
 });
 

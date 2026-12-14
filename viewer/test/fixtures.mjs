@@ -856,3 +856,48 @@ export function assertBytesEqual(actual, expected, message = "bytes differ") {
     stackStartFn: assertBytesEqual,
   });
 }
+
+export const STUDY_OVERLAY = "1.2.826.0.1.3680043.10.1512.30";
+// The burned-in overlay square of overlayCtStack: rows and columns OVERLAY_SQUARE.from .. .to - 1 of each 64 x 64 image.
+export const OVERLAY_SQUARE = Object.freeze({ from: 16, to: 48 });
+
+/**
+ * A 2-image 64 x 64 CT series (study STUDY_OVERLAY, series 1, patient SYN-A) whose pixels ramp across the columns, 8 HU
+ * per column from -256 HU at column 0 (rescale -1024, window 40/400), each with one graphic overlay plane (group 6000)
+ * covering OVERLAY_SQUARE: an image the viewer keeps on the source's render, which burns the overlay in.
+ */
+export function overlayCtStack(wasm, { count = 2 } = {}) {
+  const series = `${STUDY_OVERLAY}.1`;
+  const size = 64;
+  const bits = new Uint8Array((size * size) / 8);
+  for (let r = OVERLAY_SQUARE.from; r < OVERLAY_SQUARE.to; r += 1) {
+    for (let c = OVERLAY_SQUARE.from; c < OVERLAY_SQUARE.to; c += 1) {
+      const i = r * size + c;
+      bits[i >> 3] |= 1 << (i & 7);
+    }
+  }
+  const out = [];
+  for (let i = 1; i <= count; i += 1) {
+    const sop = `${series}.${i}`;
+    const document = ct({
+      ...ALPHA, study: STUDY_OVERLAY, series, sop, number: i, seriesNumber: 1, size, date: "20261205", description: "OVERLAY SYNTHETIC",
+      pixels: () => {
+        const px = new Int16Array(size * size);
+        for (let k = 0; k < px.length; k += 1) px[k] = 1024 + ((k % size) - 32) * 8;
+        return new Uint8Array(px.buffer);
+      },
+    });
+    document.dataset.push(
+      el(0x60000010, "US", size),
+      el(0x60000011, "US", size),
+      el(0x60000040, "CS", "G"),
+      el(0x60000050, "SS", [1, 1]),
+      el(0x60000100, "US", 1),
+      el(0x60000102, "US", 0),
+      el(0x60003000, "OW", bits),
+    );
+    document.dataset.sort((a, b) => a.tag - b.tag);
+    out.push({ name: `OVL/I${i}`, bytes: wasm.datasetWrite(document, {}), sop, kind: "dicom" });
+  }
+  return out;
+}

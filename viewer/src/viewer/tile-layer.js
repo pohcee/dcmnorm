@@ -38,7 +38,8 @@
  *     0..u1 across and 0..v1 down (a partial edge tile uses only part of its texture);
  *   - `fill` (0-255 per channel) draws a solid quad, else the texture uploaded under `key` (a key not held is skipped);
  *   - gray textures: rescale (slope, intercept), then the window (the texture's default window when none is given),
- *     inverted when `invert` differs from the texture's own invert (MONOCHROME1); colour textures are drawn as they are;
+ *     inverted when `invert` differs from the texture's own invert (MONOCHROME1); colour textures (and bitmaps) are
+ *     drawn as they are, inverted (1 - rgb) when `invert` is set (tile mode's Invert; a slide never inverts);
  *   - `clip` (canvas px, top-left origin) is the quad's scissor rectangle;
  *   - `target` (a canvas of the same document, shared context only) is drawn into instead of the layer's own canvas;
  *   - `background` (0-255, default black) clears the canvas first. Returns false when nothing could be drawn (context
@@ -216,6 +217,7 @@ void main() {
 precision highp float;
 uniform sampler2D uTex;
 uniform vec2 uUv;
+uniform bool uInvert;
 in vec2 vUv;
 out vec4 fragColor;
 void main() {
@@ -224,7 +226,8 @@ void main() {
   vec2 dims = vec2(textureSize(uTex, 0));
   vec2 valid = max(round(uUv * dims), vec2(1.0));
   vec2 uv = clamp(vUv, 0.5 / dims, (valid - 0.5) / dims);
-  fragColor = vec4(texture(uTex, uv).rgb, 1.0);
+  vec3 rgb = texture(uTex, uv).rgb;
+  fragColor = vec4(uInvert ? vec3(1.0) - rgb : rgb, 1.0);
 }
 `;
 
@@ -240,7 +243,7 @@ void main() {
 
   const COMMON_UNIFORMS = ["uMatrix", "uCanvasSize", "uUv"];
   const GRAY_UNIFORMS = [...COMMON_UNIFORMS, "uTex", "uRescaleSlope", "uRescaleIntercept", "uWindowCenter", "uWindowWidth", "uInvert"];
-  const COLOR_UNIFORMS = [...COMMON_UNIFORMS, "uTex"];
+  const COLOR_UNIFORMS = [...COMMON_UNIFORMS, "uTex", "uInvert"];
   const FILL_UNIFORMS = [...COMMON_UNIFORMS, "uFill"];
 
   // The three programs, once per context (and again after a shared context is restored): gl -> { epoch, programs }.
@@ -451,6 +454,8 @@ void main() {
             gl.uniform1f(u.uWindowCenter, center != null ? center : 0);
             gl.uniform1f(u.uWindowWidth, width != null ? width : 1);
             gl.uniform1i(u.uInvert, !!invert !== entry.invert ? 1 : 0);
+          } else {
+            gl.uniform1i(u.uInvert, invert ? 1 : 0);
           }
         }
         if (quad.clip) {

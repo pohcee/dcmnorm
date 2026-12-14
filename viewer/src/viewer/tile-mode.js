@@ -7,13 +7,16 @@
  *       controller   the pane's ViewportController: selectedSeries, getSelectedImageInstance(), selectedSeriesImageIndex /
  *                    selectedFrameIndex (the FIRST tile's image), viewerImageState (zoom, pan, rotation, flips, invert:
  *                    one view for every cell), source, win, and the hooks _showTilePosition(position) (select it as the
- *                    first tile and redraw), _tileUsesBitmap(instance), _onTileModeDrawn({ firstWindow })
+ *                    first tile and redraw), _tileSource(instance) -> { render, windowed }, _onTileModeDrawn({ firstWindow })
  *       area         the pane's .viewport-area (size; its .tile-labels layer holds the cells' number labels)
  *       canvas       the pane's .viewer-tile-canvas: shown by removing Bootstrap's .hidden, never CSS-filtered (the tile
  *                    layer windows and inverts in its shader)
- *       layer        a GpuTileLayer on that canvas, or null to make one on first use (destroy() disposes one it made)
+ *       layer        the pane's GpuTileLayer on that canvas, shared with its slide viewport (the pane owns it, disposes it
+ *                    and calls _onLayerContextLost / _onLayerContextRestored), or null: tile mode makes one on first use
+ *                    and destroy() disposes it
  *       cache        the document's TileCache (DVSlideViewport.sharedCache): entries { gpuKey, layer, owner, bytes,
- *                    width, height, window }, keyed `tiles<id>/<sop>:<frame>`, the cells on screen pinned
+ *                    width, height, window }, keyed `tiles<id>/<sop>:<frame>` (a windowed render: `...@<c>,<w>` or
+ *                    `...@default`), the cells on screen pinned
  *   active, grid ("1x1" when off), first (the first tile's index into positions), positions (DVTileGrid.positionsFor)
  *   setGrid(name)            "1x1" closes; another grid shows the tile canvas and draws. -> false for an unknown name
  *   setFirst(index)          the first tile moves there, clamped (the last page is full). -> whether it moved
@@ -25,14 +28,18 @@
  *                            the canvas and the labels; grid back to "1x1"
  *   destroy()                close() and dispose of a layer it made
  *
- * Requests: the cells on screen only. A cell's texture is studies.imageTexture, or for a colour image the server sends as
- * it is (COLOR_PASSTHROUGH_ELIGIBLE, controller._tileUsesBitmap) studies.render decoded to an ImageBitmap. Arrivals go
- * through layer.uploadAsync (it gunzips), each upload under its own GPU key, so one that is no longer wanted (scrolled
- * away, the grid changed or closed) is released by that key. A request for a cell scrolled away is cancelled. A cell
- * that can't be shown is filled dark red, its label marked, and the status bar says which image: never a silent blank.
+ * Requests: the cells on screen only. A cell's texture is studies.imageTexture, or, for an image the 1x1 view keeps on the
+ * source's render (controller._tileSource: an overlay plane, a colour image sent as it is, no GPU texture tier),
+ * studies.render decoded to an ImageBitmap - a gray one at the grid's window, asked again when that window changes (once
+ * it has been still for RENDER_SETTLE_MS; the cell shows its last render meanwhile, released when the new one lands).
+ * Arrivals go through layer.uploadAsync (it gunzips), each upload under its own GPU key, so one that is no longer wanted
+ * (scrolled away, the grid changed or closed) is released by that key. A request for a cell scrolled away is cancelled.
+ * A cell that can't be shown is filled dark red, its label marked, and the status bar says which image: never a silent
+ * blank. It is tried again when it comes back on screen or the grid changes.
  *
  * Drawing: the canvas cleared to the gap colour, each cell black, then its texture fitted in the cell (contain) with the
- * pane's zoom, pan, rotation and flips, clipped to the cell. Window and invert are the draw's (one for the grid).
+ * pane's zoom, pan, rotation and flips, clipped to the cell. Window and invert are the draw's (one for the grid; invert
+ * applies to colour and rendered cells too).
  */
 (function (root, factory) {
   const api = factory();
@@ -45,6 +52,8 @@
   const GAP_COLOUR = [40, 40, 40];
   const CELL_COLOUR = [0, 0, 0];
   const ERROR_COLOUR = [128, 0, 0];
+  // A rendered cell's re-render for a new window waits until the window has not changed for this long.
+  const RENDER_SETTLE_MS = 150;
 
   const G = () => globalThis.DVTileGrid;
   const isCancelled = (error) => !!(error && (error.code === "CANCELLED" || error.name === "AbortError"));
@@ -68,7 +77,11 @@
       this._grid = "1x1";
       this._generation = 0;
       this._inflight = new Map(); // `${sop}:${frame}` -> { requestId }
-      this._errors = new Map(); // `${sop}:${frame}` -> message
+      this._errors = new Map(); // `${sop}:${frame}` -> message (cleared when the cell leaves the screen: tried again)
+      this._rendered = new Map(); // `${sop}:${frame}` -> cache key of the cell's last server render (shown while re-rendering)
+      this._lastWindowKey = null;
+      this._windowChangedAt = 0;
+      this._settleTimer = 0;
       this._uploading = 0;
       this._raf = 0;
       this._rects = [];
@@ -100,6 +113,7 @@
       }
       this._ensureLayer();
       this._grid = name;
+      this._errors.clear(); // a new grid tries failed cells again
       this.canvas.classList.remove("hidden");
       const labels = this._labelsEl();
       if (labels) labels.classList.remove("hidden");
@@ -144,6 +158,9 @@
       }
       this._ownKeys.clear();
       this._errors.clear();
+      this._rendered.clear();
+      if (this._settleTimer) this.win.clearTimeout(this._settleTimer);
+      this._settleTimer = 0;
       this._grid = "1x1";
       this._rects = [];
       if (this.canvas) this.canvas.classList.add("hidden");
@@ -164,14 +181,21 @@
       if (this._layer && !this._layer.disposed) return this._layer;
       const layer = new globalThis.DVTileLayer.GpuTileLayer(this.canvas);
       this._ownsLayer = true;
-      // Every texture went with the context: forget them, and request what is on screen again once it is back.
-      layer.onContextLost = () => {
-        for (const key of [...this._ownKeys]) this.cache.delete(key);
-        this._ownKeys.clear();
-      };
-      layer.onContextRestored = () => this.render();
+      layer.onContextLost = () => this._onLayerContextLost();
+      layer.onContextRestored = () => this._onLayerContextRestored();
       this._layer = layer;
       return layer;
+    }
+
+    // Every texture went with the context: forget them, and request what is on screen again once it is back.
+    _onLayerContextLost() {
+      for (const key of [...this._ownKeys]) this.cache.delete(key);
+      this._ownKeys.clear();
+      this._rendered.clear();
+    }
+
+    _onLayerContextRestored() {
+      this.render();
     }
 
     _labelsEl() {
@@ -180,6 +204,35 @@
 
     _cacheKey(key) {
       return `tiles${this._id}/${key}`;
+    }
+
+    // The cache entry under `cacheKey` if it is held and was uploaded to this mode's layer, else null.
+    _held(cacheKey) {
+      if (!cacheKey || !this.cache.has(cacheKey)) return null;
+      const entry = this.cache.get(cacheKey);
+      return entry && entry.layer === this._layer ? entry : null;
+    }
+
+    // { render, windowed }: controller._tileSource(instance), a texture ({ render: false }) when it has no say.
+    _sourceOf(instance) {
+      const c = this.controller;
+      const how = typeof c._tileSource === "function" ? c._tileSource(instance) : null;
+      return how && how.render ? { render: true, windowed: !!how.windowed } : { render: false, windowed: false };
+    }
+
+    // The window a rendered gray cell is asked for: "c,w", or "default" (the image's own).
+    _windowKey() {
+      const w = this.window;
+      return w ? `${w.center},${w.width}` : "default";
+    }
+
+    _settleLater() {
+      if (this._settleTimer) return;
+      const wait = Math.max(0, RENDER_SETTLE_MS - (Date.now() - this._windowChangedAt)) + 5;
+      this._settleTimer = this.win.setTimeout(() => {
+        this._settleTimer = 0;
+        this.render();
+      }, wait);
     }
 
     _dpr() {
@@ -222,6 +275,12 @@
       const wanted = new Map();
       const labels = [];
       let firstWindow = null;
+      const visible = new Set();
+      const windowKey = this._windowKey();
+      if (windowKey !== this._lastWindowKey) {
+        this._lastWindowKey = windowKey;
+        this._windowChangedAt = Date.now();
+      }
       rects.forEach((rect, i) => {
         const position = positions[first + i];
         if (!position) return;
@@ -231,20 +290,36 @@
         const cellPx = [rect.x * dpr, rect.y * dpr, rect.w * dpr, rect.h * dpr];
         const fill = (colour) => ({ fill: colour, matrix: [cellPx[2], 0, 0, cellPx[3], cellPx[0], cellPx[1]], uv: [1, 1] });
         const number = frames ? position.frameIndex + 1 : position.imageIndex + 1;
+        visible.add(key);
         const error = this._errors.get(key);
         quads.push(fill(error ? ERROR_COLOUR : CELL_COLOUR));
-        labels.push({ rect, text: String(number), error: error || null, what: `${frames ? "Frame" : "Image"} ${number}` });
+        const what = `${frames ? "Frame" : "Image"} ${number}`;
+        labels.push({ rect, text: String(number), error: error || null, what });
         if (error) return;
-        const cacheKey = this._cacheKey(key);
-        const entry = this.cache.has(cacheKey) ? this.cache.get(cacheKey) : null;
-        if (!entry || entry.layer !== this._layer) {
-          wanted.set(key, { key, instance, frameIndex: position.frameIndex, what: `${frames ? "Frame" : "Image"} ${number}` });
-          return;
+        // How this cell is fetched (controller._tileSource): a texture, or the source's render (an image the 1x1 view
+        // keeps on studies.render: overlay planes, a colour image sent as it is, no GPU texture tier) - a gray one
+        // rendered at the grid's window, so its request key carries that window.
+        const how = this._sourceOf(instance);
+        const requestKey = how.render && how.windowed ? `${key}@${windowKey}` : key;
+        const own = this._held(this._cacheKey(requestKey));
+        let entry = own;
+        if (!own) {
+          const item = { key: requestKey, cell: key, instance, frameIndex: position.frameIndex, what, how };
+          // A re-render for a new window: the cell keeps its last render meanwhile, and asks only once the window has
+          // stopped changing (a W/L drag asks once at its end, not on every move).
+          const previous = how.render ? this._held(this._rendered.get(key)) : null;
+          entry = previous;
+          if (previous && Date.now() - this._windowChangedAt < RENDER_SETTLE_MS) this._settleLater();
+          else wanted.set(requestKey, item);
         }
+        if (!entry) return;
         if (i === 0) firstWindow = entry.window;
+        const cacheKey = own ? this._cacheKey(requestKey) : this._rendered.get(key);
         drawn.push(cacheKey);
         quads.push({ key: entry.gpuKey, matrix: this._cellMatrix(rect, entry, state, dpr), uv: [1, 1], clip: cellPx });
       });
+      // A failed cell is tried again once it has left the screen and comes back (or the grid changes).
+      for (const key of [...this._errors.keys()]) if (!visible.has(key)) this._errors.delete(key);
       this._updateRequests(wanted);
       pinFor(this.cache, this, drawn);
       const w = this.window;
@@ -311,14 +386,21 @@
       const c = this.controller;
       const inst = item.instance;
       const generation = this._generation;
-      const bitmap = typeof c._tileUsesBitmap === "function" && c._tileUsesBitmap(inst);
+      const bitmap = item.how.render;
       const base = {
         studyInstanceUID: inst.studyInstanceUID, seriesInstanceUID: inst.seriesInstanceUID, sopInstanceUID: inst.sopInstanceUID, frameIndex: item.frameIndex,
       };
       let promise;
       if (bitmap) {
+        // As the 1x1 view asks for it (its overlays burned in), at the pane's size and the grid's window.
         const size = typeof c.getViewportSize === "function" ? c.getViewportSize() : { width: 512, height: 512 };
-        promise = c.source.wsRequest("studies.render", { ...base, viewportWidth: size.width, viewportHeight: size.height, format: "jpeg", priority: "interactive" });
+        const payload = { ...base, viewportWidth: size.width, viewportHeight: size.height, format: "jpeg", priority: "interactive" };
+        const w = this.window;
+        if (item.how.windowed && w) {
+          payload.windowCenter = w.center;
+          payload.windowWidth = w.width;
+        }
+        promise = c.source.wsRequest("studies.render", payload);
       } else {
         promise = c.source.wsRequest("studies.imageTexture", base);
       }
@@ -335,6 +417,7 @@
           const gpuKey = `${this._cacheKey(item.key)}#${++uploadSeq}`;
           let bytes;
           let image = null;
+          let imageSize = null; // read before the bitmap is closed
           this._uploading++;
           try {
             let source = response;
@@ -342,6 +425,7 @@
               if (!response || !(response.dataBytes instanceof Uint8Array) || !response.dataBytes.length) throw new Error("the render had no image data");
               image = await this.win.createImageBitmap(new this.win.Blob([response.dataBytes], { type: response.mimeType || "image/jpeg" }));
               source = { bitmap: image };
+              imageSize = { width: image.width, height: image.height };
             }
             if (!current()) return settle();
             bytes = await layer.uploadAsync(gpuKey, source);
@@ -364,11 +448,20 @@
             layer.release(gpuKey);
           } else {
             const meta = (response && response.texture) || {};
-            const width = bitmap ? image.width : Number(meta.width);
-            const height = bitmap ? image.height : Number(meta.height);
-            const window = meta.defaultWindowCenter != null && meta.defaultWindowWidth != null ? { center: Number(meta.defaultWindowCenter), width: Number(meta.defaultWindowWidth) } : null;
+            const width = bitmap ? imageSize.width : Number(meta.width);
+            const height = bitmap ? imageSize.height : Number(meta.height);
+            // A texture's own default window; a render says the window it was drawn at.
+            const center = bitmap ? response.windowCenter : meta.defaultWindowCenter;
+            const span = bitmap ? response.windowWidth : meta.defaultWindowWidth;
+            const window = center != null && span != null && Number.isFinite(Number(center)) && Number(span) > 0 ? { center: Number(center), width: Number(span) } : null;
             this._ownKeys.add(cacheKey);
             this.cache.set(cacheKey, { gpuKey, layer, owner: this, bytes, width: width || 1, height: height || 1, window }, bytes);
+          }
+          if (bitmap) {
+            // The cell's newest render replaces the one it showed meanwhile: that texture is released now.
+            const previous = this._rendered.get(item.cell);
+            this._rendered.set(item.cell, cacheKey);
+            if (previous && previous !== cacheKey) this.cache.delete(previous);
           }
           settle();
           this.render();
@@ -386,7 +479,7 @@
     _fail(item, error) {
       if (!this.active) return;
       const message = (error && error.message) || String(error || "failed");
-      this._errors.set(item.key, message);
+      this._errors.set(item.cell, message);
       console.warn(`[tile-mode] ${item.what} could not be shown`, error);
       if (typeof globalThis.setStatusText === "function") globalThis.setStatusText(`${item.what} could not be shown: ${message}`);
       this.render();

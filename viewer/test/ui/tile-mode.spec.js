@@ -163,3 +163,185 @@ test("a colour map (fusion) turns tile mode off, and the pane menu then offers n
   expect((await items()).some((item) => item.id === "tiles")).toBe(false);
   expect(await page.evaluate(() => viewportGrid.activeController.setTileGrid("2x2"))).toBe(false);
 });
+
+// ---- Fix round 1 ----
+
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { openA1Series, openFolder } = require("./write-helpers");
+const centres = (page) => page.evaluate(() => {
+  const t = viewportGrid.activeController.tileMode;
+  return t._cellRectsForTest().map((r) => t._readPixelForTest([r.x + r.w / 2, r.y + r.h / 2]));
+});
+
+test("a colour image's tile inverts with the pane's Invert", async ({ page }) => {
+  await openA1Series(page, 3); // the synthetic RGB US
+  expect(await page.evaluate(() => viewportGrid.activeController.setTileGrid("1x2"))).toBe(true);
+  await expect(page.locator(".viewport-pane.active .tile-labels .tile-label")).toHaveCount(1);
+  await page.evaluate(() => viewportGrid.activeController.tileMode._idleForTest());
+  const [before] = await centres(page);
+  await page.evaluate(() => viewportGrid.activeController.toggleViewerImageInvert());
+  const [after] = await centres(page);
+  expect(after).toEqual(before.map((v) => 255 - v));
+});
+
+test("an image with an overlay plane shows its overlay in a tile, and is rendered again for a new window", async ({ page }) => {
+  const F = await import(path.join(__dirname, "../fixtures.mjs"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dv-tile-overlay-"));
+  try {
+    for (const f of F.overlayCtStack(await F.loadWasm())) {
+      fs.mkdirSync(path.join(dir, path.dirname(f.name)), { recursive: true });
+      fs.writeFileSync(path.join(dir, f.name), f.bytes);
+    }
+    await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+    await openFolder(page, dir);
+    await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
+    await expect(page.locator(".viewport-pane.active .hud-quality")).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+    await page.evaluate(() => {
+      window.__asked = [];
+      const source = viewportGrid.activeController.source;
+      const original = source.wsRequest.bind(source);
+      source.wsRequest = (action, payload) => {
+        if (action === "studies.render" || action === "studies.imageTexture") window.__asked.push({ action, sop: payload.sopInstanceUID, center: payload.windowCenter });
+        return original(action, payload);
+      };
+    });
+    // Image points: the middle of the overlay square (0 HU under it), and a point above it (column 24, row 8: -64 HU).
+    const inside = [32, 32];
+    const outside = [24, 8];
+    // What the source's own render (the 1x1 view's) has at those points, at a window.
+    const direct = (window) => page.evaluate(async ({ points, w }) => {
+      const c = viewportGrid.activeController;
+      const inst = getSeriesImageInstances(c.selectedSeries)[0]; // eslint-disable-line no-undef
+      const r = await c.source.wsRequest("studies.render", {
+        studyInstanceUID: inst.studyInstanceUID, seriesInstanceUID: inst.seriesInstanceUID, sopInstanceUID: inst.sopInstanceUID,
+        frameIndex: 0, viewportWidth: 64, viewportHeight: 64, format: "png", ...(w ? { windowCenter: w[0], windowWidth: w[1] } : {}),
+      });
+      const bitmap = await createImageBitmap(new Blob([r.dataBytes], { type: r.mimeType }));
+      const ctx = new OffscreenCanvas(64, 64).getContext("2d");
+      ctx.drawImage(bitmap, 0, 0);
+      return points.map(([x, y]) => ctx.getImageData(x, y, 1, 1).data[0]);
+    }, { points: [inside, outside], w: window });
+    // The same image points in each tile (the image fitted in its cell).
+    const tiled = () => page.evaluate((points) => {
+      const t = viewportGrid.activeController.tileMode;
+      return t._cellRectsForTest().map((r) => {
+        const s = Math.min(r.w, r.h) / 64;
+        return points.map(([x, y]) => t._readPixelForTest([r.x + r.w / 2 + (x + 0.5 - 32) * s, r.y + r.h / 2 + (y + 0.5 - 32) * s])[0]);
+      });
+    }, [inside, outside]);
+    const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) <= 12);
+
+    const expected = await direct(null);
+    expect(Math.abs(expected[0] - expected[1])).toBeGreaterThan(40); // the overlay stands out where it is drawn
+    await page.evaluate(() => { window.__asked = []; });
+    expect(await page.evaluate(() => viewportGrid.activeController.setTileGrid("1x2"))).toBe(true);
+    await expect(page.locator(".viewport-pane.active .tile-labels .tile-label")).toHaveCount(2);
+    await page.evaluate(() => viewportGrid.activeController.tileMode._idleForTest());
+    const shown = await tiled();
+    expect(shown).toHaveLength(2);
+    shown.forEach((cell) => expect(near(cell, expected), `${cell} vs ${expected}`).toBe(true));
+    const asked = await page.evaluate(() => window.__asked.map((r) => r.action));
+    expect(asked.filter((a) => a === "studies.imageTexture")).toEqual([]); // the 1x1 view's route: never a bare texture
+    expect(asked.filter((a) => a === "studies.render").length).toBe(2);
+
+    // A new window: both cells are rendered again at it, the overlay still burned in.
+    const windowed = await direct([0, 100]);
+    expect(Math.abs(windowed[1] - expected[1])).toBeGreaterThan(40);
+    await page.evaluate(() => { window.__asked = []; viewportGrid.activeController.updateWindowLevel(0, 100); });
+    await expect.poll(async () => (await tiled()).map((cell) => near(cell, windowed)), { timeout: 10000 }).toEqual([true, true]);
+    const again = await page.evaluate(() => window.__asked.filter((r) => r.action === "studies.render"));
+    expect(new Set(again.map((r) => r.sop)).size).toBe(2);
+    expect(again.every((r) => r.center === 0)).toBe(true);
+    // the old renders were released: one texture per cell
+    await page.evaluate(() => viewportGrid.activeController.tileMode._idleForTest());
+    expect(await page.evaluate(() => viewportGrid.activeController.tileMode._textureCountForTest())).toBe(2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("requests for tiles scrolled away are cancelled", async ({ page }) => {
+  await openPhantom(page);
+  // Texture responses are held until the gate opens, so the first page's requests are still in flight when it scrolls away.
+  await page.evaluate(() => {
+    const source = viewportGrid.activeController.source;
+    const original = source.wsRequest.bind(source);
+    const originalCancel = source.cancel.bind(source);
+    let open;
+    window.__gate = new Promise((resolve) => { open = resolve; });
+    window.__openGate = open;
+    window.__idsBySop = {};
+    window.__cancelled = [];
+    source.wsRequest = (action, payload) => {
+      const request = original(action, payload);
+      if (action !== "studies.imageTexture") return request;
+      const held = new Promise((resolve, reject) => { window.__gate.then(() => request.then(resolve, reject)); });
+      held.requestId = request.requestId;
+      window.__idsBySop[payload.sopInstanceUID] = request.requestId;
+      return held;
+    };
+    source.cancel = (ids) => { window.__cancelled.push(...ids); return originalCancel(ids); };
+  });
+  await page.evaluate(() => viewportGrid.activeController.setTileGrid("2x2"));
+  await expect(line(page)).toContainText("Images 1–4 / 12");
+  await expect.poll(() => page.evaluate(() => Object.keys(window.__idsBySop).length)).toBe(4);
+  await page.keyboard.press("PageDown");
+  await expect(line(page)).toContainText("Images 5–8 / 12");
+  const firstPage = await page.evaluate(() => getSeriesImageInstances(viewportGrid.activeController.selectedSeries).slice(0, 4).map((i) => window.__idsBySop[i.sopInstanceUID])); // eslint-disable-line no-undef
+  expect(firstPage.every((id) => id != null)).toBe(true);
+  await expect.poll(() => page.evaluate((ids) => ids.filter((id) => window.__cancelled.includes(id)).length, firstPage)).toBe(4);
+  await page.evaluate(() => window.__openGate());
+  // the second page draws, and the cancelled first page left no textures behind
+  await page.evaluate(() => viewportGrid.activeController.tileMode._idleForTest());
+  expect(await page.evaluate(() => viewportGrid.activeController.tileMode._textureCountForTest())).toBe(4);
+});
+
+test("a failed tile is tried again when it comes back on screen", async ({ page, consoleErrors }) => {
+  consoleErrors.allow(/tile-mode/);
+  await openPhantom(page);
+  await page.evaluate(() => {
+    const c = viewportGrid.activeController;
+    const third = getSeriesImageInstances(c.selectedSeries)[2].sopInstanceUID; // eslint-disable-line no-undef
+    const original = c.source.wsRequest.bind(c.source);
+    window.__failThird = true;
+    c.source.wsRequest = (action, payload) => {
+      if (window.__failThird && action === "studies.imageTexture" && payload && payload.sopInstanceUID === third) {
+        const p = Promise.reject(new Error("decode failed once (test)"));
+        p.requestId = null;
+        return p;
+      }
+      return original(action, payload);
+    };
+  });
+  await page.evaluate(() => viewportGrid.activeController.setTileGrid("2x2"));
+  const label = page.locator(".viewport-pane.active .tile-labels .tile-label").nth(2);
+  await expect(label).toHaveClass(/tile-label-error/, { timeout: 30000 });
+  await page.evaluate(() => { window.__failThird = false; });
+  await page.keyboard.press("PageDown"); // image 3 leaves the screen
+  await expect(line(page)).toContainText("Images 5–8 / 12");
+  await page.keyboard.press("PageUp"); // and comes back
+  await expect(line(page)).toContainText("Images 1–4 / 12");
+  await expect(label).not.toHaveClass(/tile-label-error/, { timeout: 30000 });
+  await page.evaluate(() => viewportGrid.activeController.tileMode._idleForTest());
+  const [, , third] = await centres(page);
+  expect(third).not.toEqual([128, 0, 0]);
+});
+
+test("a pane's slide viewport and tile mode draw with the pane's one tile layer", async ({ page }) => {
+  test.setTimeout(120000);
+  await openKind(page, "slide", { panes: 2 }); // pane 0 the slide, pane 1 a CT
+  await page.evaluate(() => viewportGrid.setActiveIndex(1));
+  expect(await page.evaluate(() => viewportGrid.controllers[1].setTileGrid("2x2"))).toBe(true);
+  await page.evaluate(() => {
+    const slide = viewportGrid.controllers[0];
+    const index = slide.studyEntry.seriesList.indexOf(slide.selectedSeries);
+    return viewportGrid.activateSeriesInPane(1, slide.studyEntry.studyInstanceUID, index);
+  });
+  await expect.poll(() => page.evaluate(() => { const s = viewportGrid.controllers[1].slideViewport; return !!(s && s.active); }), { timeout: 30000 }).toBe(true);
+  expect(await page.evaluate(() => {
+    const c = viewportGrid.controllers[1];
+    return c.tileMode.active === false && c.slideViewport._layer === c.tileMode._layer && c.slideViewport._layer === c._tileLayer;
+  })).toBe(true);
+});
