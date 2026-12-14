@@ -267,6 +267,37 @@ test("the overlay shows magnification, level, scale bar and inset; pinning a lev
   await expect(hud.locator('[data-hud-menu="slideLevel"]')).toHaveText(/^Level 1\/3 \(1\/1\) · Auto$/);
 });
 
+test("zooming from fit to 1:1 passes through the levels with growing magnification", async ({ page }) => {
+  await openFolder(page, folder("slide")); // 4096 x 3072, levels 1, 1/4, 1/16, 0.5 um
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  const hud = page.locator(".viewport-pane.active .slide-hud");
+  const fit = await page.evaluate(() => { const s = viewportGrid.activeController.slideViewport; const r = s._canvasCssSizeForTest();
+    return DVSlideModel.fitCamera(s.slide, r.width, r.height).scale; });
+  const scales = [];
+  for (let v = fit; v < 0.7; v *= 2) scales.push(v); // the last step to 1 is a clear step too
+  scales.push(1);
+  expect(scales.length).toBeGreaterThan(2);
+  const levels = [];
+  const mags = [];
+  const bars = new Set();
+  for (const scale of scales) {
+    await page.evaluate((v) => viewportGrid.activeController.slideViewport.zoomTo(v), scale);
+    // The level the model gives for the camera the viewport now has, computed in the page.
+    const want = await page.evaluate(() => { const s = viewportGrid.activeController.slideViewport; return DVSlideModel.chooseLevel(s.slide, s.camera.scale, null); });
+    await expect.poll(() => page.evaluate(() => viewportGrid.activeController.slideViewport.levelIndex)).toBe(want);
+    // The overlay redraws on the next frame: wait for the magnification to change from the last step's.
+    if (mags.length) await expect(hud.locator(".slide-mag")).not.toHaveText(`≈ ${mags[mags.length - 1].text}`);
+    const text = (await hud.locator(".slide-mag").innerText()).replace(/^≈\s*/, "");
+    mags.push({ text, value: Number.parseFloat(text) });
+    levels.push(want);
+    bars.add(await page.locator(".viewport-pane.active .slide-scalebar").innerText());
+  }
+  for (let i = 1; i < levels.length; i += 1) expect(levels[i], `level at step ${i}: ${levels}`).toBeLessThanOrEqual(levels[i - 1]);
+  expect(levels[levels.length - 1]).toBe(0);
+  for (let i = 1; i < mags.length; i += 1) expect(mags[i].value, `magnification at step ${i}: ${mags.map((m) => m.text)}`).toBeGreaterThan(mags[i - 1].value);
+  expect(bars.size, `scale bar labels: ${[...bars]}`).toBeGreaterThan(1);
+});
+
 test("the image line of a slide opens the level menu", async ({ page }) => {
   await openFolder(page, folder("slide"));
   await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);

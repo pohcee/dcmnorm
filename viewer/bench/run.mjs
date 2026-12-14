@@ -1,18 +1,27 @@
 // Benchmark runner.
 //   node bench/run.mjs <out.json> <file.dcm | dir>...   full run (cold-cache eviction, OPFS, pipeline, volume)
-//   node bench/run.mjs --smoke                          quick check on test/files/{wsi,ct}.dcm, no eviction/OPFS
+//   node bench/run.mjs --smoke                          quick check on test/files/{wsi,ct}.dcm, no eviction/OPFS, then a
+//                                                       synthetic 100000 x 100000 slide (make_slide.mjs) opened in the viewer
 // A directory argument benches the largest file in it (recursively) and names the dataset after the directory (a slide
 // from fetch-slides.sh: 3DHISTECH-2); a file is named by its basename (tomo_htj2k.dcm). Each dataset records
 // {dataset, file, bytes}. Env: BENCH_DATA (default bench/data), BENCH_OUT (default bench/out; browser profile and log),
 // BENCH_MACHINE (a label for the machine, recorded in the results' `machine` beside its CPU, cores and memory).
 import { chromium } from "@playwright/test";
-import { writeFileSync, statSync, readdirSync, appendFileSync, mkdirSync } from "node:fs";
+import { writeFileSync, statSync, readdirSync, appendFileSync, mkdirSync, existsSync, rmSync } from "node:fs";
 import { join, basename, resolve, isAbsolute } from "node:path";
-import { cpus, totalmem, platform } from "node:os";
+import { cpus, totalmem, platform, tmpdir } from "node:os";
 import { OUT, REPO, GPU_ARGS, PAGE, serve, evict, caller, allFinite, recordedPath } from "./lib.mjs";
+import { makeSlide } from "./make_slide.mjs";
 
 // The keys every smoke dataset must have (besides every number being finite).
 const SMOKE_KEYS = ["indexCold", "indexFrames_4m_cold", "decode_framedecoder", "pipe_frs_framedecoder_cold", "source_cold"];
+
+// The smoke's slide: slideOpenMs (the files chosen until the viewer shows the slide), slideTileRequests (the tiles the
+// viewer asked the source for while opening it and zooming to the base level, which must stay under SLIDE_MAX_TILE_REQUESTS:
+// only the visible tiles are fetched) and slideHeapMb (the page's JS heap, reported, not gated).
+const SMOKE_SLIDE_KEYS = ["slideOpenMs", "slideTileRequests", "slideHeapMb", "slideLevelAtEnd"];
+const SLIDE_MAX_TILE_REQUESTS = 200;
+const SLIDE_FILES = [0, 1, 2, 3, 4].map((level) => `slide_l${level}.dcm`);
 
 const args = process.argv.slice(2);
 const smoke = args[0] === "--smoke";
@@ -20,6 +29,49 @@ mkdirSync(OUT, { recursive: true });
 const LOG = process.env.BENCH_LOG || join(OUT, "bench.log");
 const say = (...a) => appendFileSync(LOG, new Date().toISOString().slice(11, 19) + " " + a.join(" ") + "\n");
 const PROFILE = join(OUT, "profile");
+
+// The slide (about 300 MB) is written once, outside the repository: under BENCH_OUT when it is set, else the OS temp
+// directory. Delete it when done (it is never committed).
+const SLIDE_DIR = process.env.BENCH_OUT ? join(OUT, "slide") : join(tmpdir(), "dcmnorm-bench-slide");
+async function ensureSlide() {
+  const done = join(SLIDE_DIR, ".complete");
+  if (!existsSync(done)) {
+    rmSync(SLIDE_DIR, { recursive: true, force: true });
+    say("make_slide", SLIDE_DIR);
+    await makeSlide(SLIDE_DIR);
+    writeFileSync(done, "");
+  }
+  return SLIDE_FILES.map((f) => join(SLIDE_DIR, f));
+}
+
+// Opens the slide in the viewer page itself (the real slide viewport), zooms to the base level at the centre, waits for the
+// tiles, and counts the wsiTile requests the source saw. -> the SMOKE_SLIDE_KEYS.
+async function slideSmoke(ctx, port, files) {
+  const page = await ctx.newPage();
+  try {
+    page.on("pageerror", (e) => say("[slide pageerror]", String(e).slice(0, 300)));
+    await page.goto(`http://127.0.0.1:${port}/app/index.html`);
+    const t0 = Date.now();
+    await page.locator("#local-input-files").setInputFiles(files);
+    const active = () => { const c = typeof viewportGrid !== "undefined" && viewportGrid && viewportGrid.activeController; return !!(c && c.slideViewport && c.slideViewport.active); };
+    await page.waitForFunction(active, null, { timeout: 120000 });
+    const slideOpenMs = Date.now() - t0;
+    await page.evaluate(() => viewportGrid.activeController.slideViewport._idleForTest());
+    await page.evaluate(() => viewportGrid.activeController.slideViewport.zoomTo("1:1"));
+    await page.evaluate(() => viewportGrid.activeController.slideViewport._idleForTest());
+    const out = await page.evaluate(() => {
+      const s = viewportGrid.activeController.slideViewport;
+      const memory = performance.memory ? performance.memory.usedJSHeapSize : 0;
+      return {
+        slideTileRequests: window.__dvSource.requestLog.filter((r) => r.action === "studies.wsiTile").length,
+        slideLevelAtEnd: s.levelIndex, slideHeapMb: memory / 1048576,
+      };
+    });
+    return { slideOpenMs, ...out };
+  } finally {
+    await page.close();
+  }
+}
 
 const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]));
 // A dataset argument -> {name, path}: a directory's largest file under the directory's name, a file under its own.
@@ -160,6 +212,10 @@ results.volume = await B("volume", smoke ? { w: 64, h: 64, d: 16 } : {});
 // packStoredLayers / finishVolume (targetMaxDim 256) over a 512x512x400 stored-u16 volume, mixed per-slice rescale.
 Object.assign(results.volume, { wasm: await B("volumeWasm", smoke ? { w: 64, h: 64, d: 16, targetMaxDim: 32 } : { targetMaxDim: 256 }) });
 console.log("volume", JSON.stringify(results.volume));
+if (smoke) {
+  try { results.slide = await slideSmoke(ctx, port, await ensureSlide()); say("slide", JSON.stringify(results.slide)); }
+  catch (e) { say("SLIDE FAILED", String(e).slice(0, 400)); results.slide = { error: String(e).slice(0, 400) }; }
+}
 writeFileSync(out, JSON.stringify(results, null, 2));
 await ctx.close();
 server.close();
@@ -171,6 +227,10 @@ if (smoke) {
     for (const k of SMOKE_KEYS) if (!(k in r)) bad.push(`${name}: missing ${k}`);
     if (typeof r.file !== "string" || isAbsolute(r.file)) bad.push(`${name}: file is not a relative path (${r.file})`);
   }
+  const slide = results.slide || {};
+  for (const k of SMOKE_SLIDE_KEYS) if (!(k in slide)) bad.push(`slide: missing ${k}${slide.error ? ` (${slide.error})` : ""}`);
+  if (!(slide.slideTileRequests > 0 && slide.slideTileRequests < SLIDE_MAX_TILE_REQUESTS)) bad.push(`slide tile requests ${slide.slideTileRequests} (want 1..${SLIDE_MAX_TILE_REQUESTS - 1})`);
+  if (slide.slideLevelAtEnd !== 0) bad.push(`slide level at the end ${slide.slideLevelAtEnd}, want 0 (zoomed to the base level)`);
   // recordedPath: under BENCH_DATA -> relative; elsewhere -> basename; never absolute.
   for (const [p, d, want] of [["/d/slides/X/4_1", "/d", "slides/X/4_1"], ["/elsewhere/t.dcm", "/d", "t.dcm"], ["/d/../e/t.dcm", "/d", "t.dcm"]]) {
     if (recordedPath(p, d) !== want) bad.push(`recordedPath(${p}, ${d}) = ${recordedPath(p, d)}, want ${want}`);

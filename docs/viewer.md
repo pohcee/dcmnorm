@@ -428,6 +428,71 @@ The audit found no control that is shown but greyed out in every MPR and 3D stat
 linked), so no MPR or 3D tool is hidden beyond the table: those columns have no greyed-out-forever entries ("–"). Scroll is shown, and greyed out, on a
 document that is the only instance of its series.
 
+## Whole slide images
+
+A VL Whole Slide Microscopy series (SOP class 1.2.840.10008.5.1.4.1.1.77.1.6) opens as one slide in a deep-zoom viewport,
+not as a stack of tiles: only the tiles in view are fetched and decoded, so a slide of 100,000 × 100,000 pixels opens
+as fast as a small one.
+
+**Levels.**
+- The series' VOLUME instances are the pyramid's levels; THUMBNAIL is the smallest level. LABEL and OVERVIEW images are
+  extras, not levels. The series counts as one image, and its panel thumbnail is the smallest level's (a multi-tile
+  smallest level's thumbnail is its first tile), never the label.
+- A level's scale is per axis: the base level's TotalPixelMatrixColumns over the level's, and the same for rows, so a
+  level that is not an exact power-of-two downsample still lines up. A level whose aspect ratio differs from the base
+  by more than 1% is left out, with a console warning.
+- The level is automatic by default: the coarsest level whose pixels are no larger than a screen pixel at the current
+  zoom (the base level when none is), with the coarsest level drawn underneath until the tiles of the chosen one arrive. The level line in the
+  overlay ("Level 2/4 (1/16) · Auto") opens a menu to pin a level; "Pinned" holds it while zooming, "Auto" returns to the
+  automatic choice.
+- A sparse level (TILED_SPARSE) is drawn at each tile's own position; a hole is white.
+
+**The overlay** (top right and bottom right of the pane):
+- the magnification, "≈ 12×", is 10 / (µm per screen pixel), so 40× is 0.25 µm per pixel and 10× is 1 µm; "scanned 40×" is
+  the ObjectiveLensPower when the slide has one. Both need PixelSpacing;
+- the level line, and, when the slide has more than one, pickers for the focal plane and the optical path (one optical
+  path is shown at a time);
+- a scale bar in µm or mm, 1, 2 or 5 × 10ⁿ, the longest that fits in 120 CSS pixels;
+- an overview inset: the coarsest level drawn small with the view as an outline. A click in it moves the view there. It
+  is drawn from tiles the viewport already has and never requests any;
+- LABEL and OVERVIEW buttons, for each one the slide has.
+
+**Label privacy.** A label can carry a patient's name or a barcode. The LABEL is never fetched, rendered or cached until
+its button is pressed, and closing the pop-over drops the image. A series of only a LABEL and an OVERVIEW says there is
+no slide image and opens no viewport.
+
+**Navigation.** The wheel (and a pinch) zooms about the pointer; the Pan tool drags; Fit and 1:1 in the zoom panel zoom
+the slide (1:1 is one base-level pixel per device pixel); the Transform controls rotate and flip. Zoom runs from a
+quarter of the fitted scale to 32 CSS pixels per base pixel. Window/Level works on a monochrome slide: the window comes
+from the first tile that arrives and holds for every level until you change it. On a colour slide Window/Level is
+hidden.
+
+**Colour.** ICC profiles are applied, using the selected optical path's profile.
+
+**Measurements.** Length, angle, ellipse, rectangle and freehand work on a slide. They are always computed in base-level
+pixels and the base level's pixel spacing, whatever level is on screen, and shown in µm or mm (in pixels when the slide
+has no PixelSpacing). They stay on their tissue through pan, zoom, rotation and flips. Slide measurements are never
+saved: the measurement save does not include them. They are shared by the panes showing the same slide and cleared when
+the last pane leaves it.
+
+**Key images.** K on a slide marks the base-level instance with no frame; the key image object stays standard. The
+view (centre, zoom, level, focal plane and optical path) is kept only in the viewer's draft, and opening the key image
+restores it. A key image that references any other level, the OVERVIEW or the LABEL opens the slide fitted, and never
+shows the label. The key image's picture in the panel is the slide's thumbnail.
+
+**Large slides.**
+- A file of several GB is never read whole (see [Frame indexes and large files](#frame-indexes-and-large-files)).
+- A TILED_FULL level is described compactly (its grid and its ordering rule), so 153,000 tiles in the base level cost
+  nothing at open; a TILED_SPARSE level lists each tile's position.
+- At open, every tile of the coarsest level is requested when it has at most 64 tiles; otherwise only those in view.
+  At most 8 tile requests are in flight; a tile that leaves the view is cancelled.
+- Decoded tiles are textures in a cache of 256 MiB per document, evicted least recently used first; the tiles on screen
+  are never evicted.
+- `viewer/bench` has a smoke check on a synthetic 100,000 × 100,000 slide that asserts fewer than 200 tile requests while
+  opening it and zooming to the base level (see [`viewer/bench/README.md`](../viewer/bench/README.md)).
+
+A slide is never in a link group, and tile mode is not offered on one.
+
 ## Tile mode
 
 A viewport can show consecutive images of its series, or the frames of its multi-frame image, as a grid: "Tiles" in the
@@ -449,8 +514,16 @@ pane's menu and in its image line's menu offers 1×1 (off), 1×2, 2×2, 3×3 and
   another series turns it off too.
 - Tiles are drawn by the slide viewport's tile layer, which samples texel-centred; the 1×1 view's frame shader does
   not, so a tile can sit half a source pixel off the same image in 1×1.
-- Measurements, double-click and the per-tile key image are not in tile mode yet: the 1×1 view's measurements are hidden
-  while tiles show.
+- Overlays: each tile shows its image's overlays as the source draws them (a graphic overlay plane is burned into that
+  image's render). Hiding an overlay, or choosing which to show, is a 1×1 setting.
+- Measurements belong to the tile they are drawn on and are saved as in 1×1. ROI statistics are read in 1×1 only: a
+  tile's ROI shows "Statistics in 1×1".
+- A double-click on a tile returns to 1×1 on that image; linked panes follow it.
+- K, and the pane menu's key image item, mark the tile under the pointer. A key image marked on a tile reopens fitted in
+  1×1: the grid's zoom and pan are not stored (they are relative to a cell), while W/L, rotation, flips and invert are.
+  Opening a key image from the panel always shows 1×1.
+- Linking: a tile viewport's position is its first image; scroll linking moves that image, position linking syncs it,
+  and W/L and zoom linking apply to the whole grid. Turning tile mode on keeps the link group.
 
 ## What the viewer reads
 
@@ -469,8 +542,16 @@ ignored.
 
 - **Saving.** See [Saving](#saving) for what can't be saved (MPR and colour measurements, images of unknown class or
   size). A host source without `addObjects` shows saved objects only after a reopen.
-- **Multi-window.** There is no multi-window reading station.
-- **No WSI view yet.**
+- **Multi-window.** The local viewer has no multi-window reading station. A host that adds secondary screens gets the
+  same viewport-kind toolbar and context menu there as in the main window (see
+  [Tools by viewport kind](#tools-by-viewport-kind)).
+- **Slides.**
+  - Slide measurements aren't saved.
+  - A remote source shows slides only if it serves frames by index (the `wsi` capability, `studies.wsiLayout` and
+    `studies.wsiTile`); without it the viewer says it can't show whole slide images.
+  - Hanging protocols can't ask for tile mode or slide settings.
+  - A multi-tile smallest level's series thumbnail is its first tile.
+  - The legacy wasm `metadata().wsiLayout` is superseded by `describeWsiLayout`.
 - **One study per page.** "Open..." and `close()` do not make the page reusable for another study: "Open..." reloads the
   page, even under a host's provider.
 - **Archives.** A compressed `.zip` or `.tgz` entry is held in memory, with no size cap yet. A multi-GB deflated

@@ -62,7 +62,38 @@ simd128 bundle (`bindings/wasm/build.sh --simd`, spec section 7.6): not shipped:
 `--smoke` uses only `test/files/wsi.dcm` and `test/files/ct.dcm`, skips cache eviction, OPFS and the
 warm pipelines, and exits non-zero unless every stage returns finite numbers and each dataset has
 `indexCold`, `indexFrames_4m_cold`, `decode_framedecoder`, `pipe_frs_framedecoder_cold` and
-`source_cold`. It writes `$BENCH_OUT/smoke.json`; CI runs only this.
+`source_cold`. It then opens a synthetic 100000 x 100000 slide (below) in the viewer page and checks the
+visible-tiles-only rule. It writes `$BENCH_OUT/smoke.json`; CI runs only this.
+
+### The huge-slide smoke
+
+`make_slide.mjs` writes a synthetic whole slide image the size of a large real one:
+
+```sh
+node bench/make_slide.mjs OUT_DIR [--size 100000] [--tile 256]
+```
+
+- `slide_l0.dcm` is `size` x `size`, JPEG baseline, TILED_FULL (152,881 frames at the defaults), with a Basic Offset
+  Table and an Extended Offset Table; `slide_l1.dcm` to `slide_l4.dcm` are downsamples of 4, 16, 64 and 256.
+- A frame is one of four real JPEG tiles (about 2 KB each), repeated, so the base level is about 350 MB (all five files
+  about 370 MB) instead of tens of GB. Every UID is synthetic (under 2.25). The headers come from the vendored wasm's
+  `datasetWrite`; the pixel data is streamed to disk, never held as one buffer.
+
+`--smoke` writes it once, to `$BENCH_OUT/slide` when `BENCH_OUT` is set and else to `dcmnorm-bench-slide` in the OS
+temp directory, and reuses it (a `.complete` marker). It is never written inside the repository and never committed:
+delete the directory when you are done. The smoke then opens the five files in the viewer page (`app/index.html`, the
+real slide viewport), waits for the tiles, zooms to the base level at the centre (`zoomTo("1:1")`), waits again, and
+records in `smoke.json`'s `slide`:
+
+| Key | Meaning |
+|---|---|
+| `slideOpenMs` | From choosing the files until the viewer shows the slide |
+| `slideTileRequests` | The `studies.wsiTile` requests the source saw. The smoke fails unless it is 1 to 199 |
+| `slideLevelAtEnd` | The level in use after zooming to the base level. The smoke fails unless it is 0 |
+| `slideHeapMb` | The page's used JS heap at the end (reported, not gated) |
+
+Under a memory cap (`systemd-run --user --scope -q -p MemoryMax=4G -p MemorySwapMax=0 npm run bench -- --smoke`) the
+run's cgroup peak was about 1.5 GB, counting the page cache of the 370 MB the browser read.
 
 ## Stages (per file, in `run.mjs`)
 
