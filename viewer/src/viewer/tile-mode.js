@@ -83,6 +83,7 @@
       this._generation = 0;
       this._inflight = new Map(); // `${sop}:${frame}` -> { requestId }
       this._errors = new Map(); // `${sop}:${frame}` -> message (cleared when the cell leaves the screen: tried again)
+      this._statusCell = null; // the `${sop}:${frame}` whose failure the status bar names (this tile mode's status)
       this._rendered = new Map(); // `${sop}:${frame}` -> cache key of the cell's last server render (shown while re-rendering)
       this._lastWindowKey = null;
       this._windowChangedAt = 0;
@@ -530,6 +531,11 @@
             this._rendered.set(item.cell, cacheKey);
             if (previous && previous !== cacheKey) this.cache.delete(previous);
           }
+          // The cell the status bar names as failed is shown now: that status goes, if it is still the one written.
+          if (this._statusCell != null && this._statusCell === item.cell) {
+            this._statusCell = null;
+            if (typeof globalThis.clearStatusTextOf === "function") globalThis.clearStatusTextOf(this);
+          }
           settle();
           this.render();
         },
@@ -548,7 +554,8 @@
       const message = (error && error.message) || String(error || "failed");
       this._errors.set(item.cell, message);
       console.warn(`[tile-mode] ${item.what} could not be shown`, error);
-      if (typeof globalThis.setStatusText === "function") globalThis.setStatusText(`${item.what} could not be shown: ${message}`);
+      this._statusCell = item.cell; // the cell whose failure the status bar names (owned by this tile mode)
+      if (typeof globalThis.setStatusText === "function") globalThis.setStatusText(`${item.what} could not be shown: ${message}`, this);
       this.render();
     }
 

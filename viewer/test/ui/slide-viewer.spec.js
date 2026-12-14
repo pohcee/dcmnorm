@@ -1365,3 +1365,81 @@ test("a registration being adjusted gets its arrow keys while a slide pane is ac
   const keys = await page.evaluate(() => { viewportGrid.paneLink.registration = window.__realRegistration; return window.__regKeys; });
   expect(keys).toEqual(["ArrowLeft", "ArrowRight"]);
 });
+
+test("one slide pane's tile recovery leaves another pane's same tile error in the status bar", async ({ page }) => {
+  await openFolder(page, folder("pair"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await page.evaluate(() => { viewportGrid.setLayout("1x2"); });
+  await expect.poll(() => page.evaluate(() => viewportGrid.controllers.length)).toBe(2);
+  await page.evaluate(async () => {
+    for (const i of [1, 0]) {
+      viewportGrid.setActiveIndex(i);
+      const c = viewportGrid.controllers[i];
+      await c._selectSeriesIndex(c.studyEntry.seriesList.findIndex((x) => x.seriesInstanceUID.endsWith(".1")));
+    }
+  });
+  await expect.poll(() => page.evaluate(() => viewportGrid.controllers.every((c) => c.slideViewport && c.slideViewport.active)), { timeout: 30000 }).toBe(true);
+  const out = await page.evaluate(() => {
+    const [a, b] = viewportGrid.controllers.map((c) => c.slideViewport);
+    const error = new Error("the same tile error");
+    a._tileFailed({ key: "x:1" }, error);
+    b._tileFailed({ key: "x:1" }, error);
+    const shown = document.getElementById("status-text").textContent;
+    a._tileRecovered("x:1"); // A recovers: B's report (the same words) is B's, and stays
+    return { shown, after: document.getElementById("status-text").textContent, b: b._errorReported };
+  });
+  expect(out.shown).toMatch(/the same tile error/);
+  expect(out.after).toBe(out.shown);
+  expect(out.b).toBe(true);
+  // B recovers: its status goes.
+  await page.evaluate(() => viewportGrid.controllers[1].slideViewport._tileRecovered("x:1"));
+  await expect(page.locator("#status-text")).toHaveText("");
+});
+
+test("a slide that could not open leaves no error in the status bar once Shift+ArrowUp opens another series", async ({ page }) => {
+  await openFolder(page, folder("pair"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await openSeries(page, 1);
+  // Series 2's layout fails.
+  await page.evaluate(async () => {
+    const c = viewportGrid.activeController;
+    const src = c.source;
+    const orig = src.wsRequest.bind(src);
+    src.wsRequest = (action, params) => (action === "studies.wsiLayout" ? Promise.reject(new Error("layout broke")) : orig(action, params));
+    try { await c._selectSeriesIndex(c.studyEntry.seriesList.findIndex((x) => x.seriesInstanceUID.endsWith(".2"))); } finally { src.wsRequest = orig; }
+  });
+  await expect(page.locator("#status-text")).toHaveText(/layout broke/);
+  await page.locator(".viewport-pane.active .viewport-area").click();
+  await page.keyboard.press("Shift+ArrowUp");
+  await expect.poll(() => showsSeries(page, 1), { timeout: 30000 }).toBe(true);
+  await expect(page.locator("#status-text")).not.toHaveText(/layout broke/);
+});
+
+test("reopening a view-less key image of the open monochrome slide resets its preset with its window", async ({ page }) => {
+  await openFolder(page, folder("mono-slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await page.evaluate(() => viewportGrid.activeController.slideViewport._idleForTest());
+  const first = await page.evaluate(() => viewportGrid.activeController.slideViewport.window);
+  await page.evaluate(() => {
+    const c = viewportGrid.activeController;
+    c.windowLevelPresets = [{ label: "Narrow", center: 120, width: 30 }];
+    c.updateWindowLevelPresetToolbar();
+    c.selectWindowLevelPreset(0);
+  });
+  const preset = await page.evaluate(() => { const c = viewportGrid.activeController; return { index: c.windowLevelPresetActiveIndex, window: c.slideViewport.window }; });
+  expect(preset.index).toBe(0);
+  expect(preset.window).not.toEqual(first);
+  // A key image made from the thumbnail: the base level, no view.
+  const ref = await page.evaluate(() => {
+    const c = viewportGrid.activeController;
+    const base = c.selectedSeries.slide.levels[0];
+    return { id: "k", kind: "image", study: c.studyEntry.studyInstanceUID, series: c.selectedSeries.seriesInstanceUID, sop: base.sopInstanceUID, sopClass: base.sopClassUID };
+  });
+  await page.evaluate((r) => KeyImages.setItems([r]), ref);
+  await openFindings(page);
+  await page.locator("#key-images-strip .kis-tile").first().click();
+  await expect.poll(() => page.evaluate(() => viewportGrid.activeController.slideViewport.window)).toEqual(first);
+  const after = await page.evaluate(() => { const c = viewportGrid.activeController; return { index: c.windowLevelPresetActiveIndex, override: c.seriesWindowLevelOverride }; });
+  expect(after.index).not.toBe(0);
+  expect(after.override).toBe(null);
+});

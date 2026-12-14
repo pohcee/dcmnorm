@@ -42,8 +42,16 @@ let surfaceManager = null;
 let hangingController = null;
 let cacheProgressPinnedOpen = false;
 
-function setStatusText(message) {
+// owner: whoever wrote this status (any object), so it can take back only its own (clearStatusTextOf); any other write,
+// owned or not, makes the status no longer theirs.
+let statusTextOwner = null;
+function setStatusText(message, owner = null) {
   $("#status-text").text(message).attr("title", message);
+  statusTextOwner = owner;
+}
+// Clears the status only while it is still the one `owner` wrote.
+function clearStatusTextOf(owner) {
+  if (owner != null && statusTextOwner === owner) setStatusText("");
 }
 
 // a study opens without the instances the source couldn't read (a truncated or corrupt file); this says how many

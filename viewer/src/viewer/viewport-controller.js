@@ -821,13 +821,7 @@ class ViewportController {
   // panes - nothing here re-fetches or rebuilds series data.
   async loadStudySeries(studyEntry, seriesIndex) {
     this.clearReserved();
-    if (this._loadFailureShown) {
-      this._loadFailureShown = false;
-      this.$root.find(".viewer-placeholder").text(this._defaultPlaceholderText);
-      // Only the status this failure wrote (its message, or the status text it was shown with): never another one.
-      const status = typeof setStatusText === "function" ? $("#status-text").text() : null;
-      if (status != null && (status === this._loadFailureMessage || (this._loadFailureStatus != null && status === this._loadFailureStatus))) setStatusText("");
-    }
+    this._clearLoadFailure();
     this.studyEntry = studyEntry;
     this.selectedPresentationStateSopUid = null;
     this.activePresentationStatePlan = null;
@@ -868,6 +862,18 @@ class ViewportController {
     this.$root.find(".viewer-placeholder").text(this._defaultPlaceholderText);
   }
 
+  // The next series selected (from any route: loadStudySeries, the series panel, Shift+Up/Down) ends a load failure: the
+  // pane's message goes, and so does its status, only while it is still the one the failure wrote (owned by this pane,
+  // or a status equal to its message, which the render's caller writes).
+  _clearLoadFailure() {
+    if (!this._loadFailureShown) return;
+    this._loadFailureShown = false;
+    this.$root.find(".viewer-placeholder").text(this._defaultPlaceholderText);
+    if (this._loadFailureStatus != null && typeof clearStatusTextOf === "function") clearStatusTextOf(this._loadFailureToken);
+    else if (typeof setStatusText === "function" && $("#status-text").text() === this._loadFailureMessage) setStatusText("");
+    this._loadFailureStatus = null;
+  }
+
   // A series this pane could not show (the local viewer's video or over-size file): a plain message in the pane's
   // placeholder, until the next series loads here. statusText: also written to the status bar, and cleared with the message.
   showLoadFailure(message, statusText = null) {
@@ -876,7 +882,8 @@ class ViewportController {
     this._loadFailureMessage = String(message == null ? "" : message);
     this._loadFailureStatus = statusText == null ? null : String(statusText);
     this.$root.find(".viewer-placeholder").text(this._loadFailureMessage).show();
-    if (this._loadFailureStatus != null) setStatusText(this._loadFailureStatus);
+    this._loadFailureToken = {}; // this failure's own status (clearStatusTextOf), not any later one
+    if (this._loadFailureStatus != null) setStatusText(this._loadFailureStatus, this._loadFailureToken);
   }
 
   get isReserved() {
@@ -2097,7 +2104,9 @@ class ViewportController {
     const slide = this._openSlideViewport();
     if (slide) {
       slide.resetView();
-      if (this.seriesWindowLevelOverride || this.autoWindowLevelActive) this.selectWindowLevelPreset(VC_WINDOW_LEVEL_DEFAULT_INDEX);
+      if (this.seriesWindowLevelOverride || this.autoWindowLevelActive || this.windowLevelPresetActiveIndex !== VC_WINDOW_LEVEL_DEFAULT_INDEX) {
+        this.selectWindowLevelPreset(VC_WINDOW_LEVEL_DEFAULT_INDEX);
+      }
       if (this.isActivePane) $("#viewer-invert-toggle").prop("checked", false);
       return;
     }
@@ -3205,8 +3214,10 @@ class ViewportController {
       if (this.selectedSeries && this.selectedSeries.slide) {
         const sv = this.slideViewport;
         if (!sv || !sv.active) return false;
+        // No saved view (a key image made from the thumbnail): the pane's own reset, so the window preset goes back to
+        // Default with the slide's window.
         if (ref.slideView) sv.applySlideView(ref.slideView);
-        else sv.resetView();
+        else this.resetView();
         this.paintToolbar();
         return true;
       }
@@ -5823,6 +5834,7 @@ class ViewportController {
       this._clearActivePresentationStateInternal();
     }
 
+    this._clearLoadFailure();
     this._seriesSelectionCount = (this._seriesSelectionCount || 0) + 1;
     this.seriesIndex = index;
     if (this._fusion && this.selectedSeries !== seriesList[index]) this._fusion.onBaseSeriesChanged();

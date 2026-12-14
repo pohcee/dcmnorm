@@ -346,6 +346,7 @@ test("a failed tile is tried again when it comes back on screen", async ({ page,
   await page.evaluate(() => viewportGrid.activeController.setTileGrid("2x2"));
   const label = page.locator(".viewport-pane.active .tile-labels .tile-label").nth(2);
   await expect(label).toHaveClass(/tile-label-error/, { timeout: 30000 });
+  await expect(page.locator("#status-text")).toContainText("could not be shown: decode failed once");
   await page.evaluate(() => { window.__failThird = false; });
   await page.keyboard.press("PageDown"); // image 3 leaves the screen
   await expect(line(page)).toContainText("Images 5–8 / 12");
@@ -359,6 +360,8 @@ test("a failed tile is tried again when it comes back on screen", async ({ page,
   expect(Math.max(...third)).toBeGreaterThan(0);
   const widths = await rodWidths(page);
   expect(sameRod([widths[2]], [3]), JSON.stringify(widths)).toEqual([true]);
+  // Recovered: the failure's status is gone.
+  await expect(page.locator("#status-text")).not.toContainText("could not be shown");
 });
 
 test("a pane's slide viewport and tile mode draw with the pane's one tile layer", async ({ page }) => {

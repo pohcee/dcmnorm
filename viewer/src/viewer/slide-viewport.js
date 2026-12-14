@@ -613,7 +613,7 @@
       if (!this._errorReported) {
         this._errorReported = true;
         this._errorStatus = `A slide tile could not be shown (it is outlined and tried again when the view changes): ${message}`;
-        if (typeof globalThis.setStatusText === "function") globalThis.setStatusText(this._errorStatus);
+        if (typeof globalThis.setStatusText === "function") globalThis.setStatusText(this._errorStatus, this);
       }
       this.render();
     }
@@ -623,9 +623,7 @@
     _tileRecovered(key) {
       if (!this._errors.delete(key) || this._errors.size || !this._errorReported) return;
       this._errorReported = false;
-      const doc = globalThis.document; // the status bar is the main page's (setStatusText), whichever screen the pane is on
-      const bar = doc && typeof doc.getElementById === "function" ? doc.getElementById("status-text") : null;
-      if (bar && bar.textContent === this._errorStatus && typeof globalThis.setStatusText === "function") globalThis.setStatusText("");
+      if (typeof globalThis.clearStatusTextOf === "function") globalThis.clearStatusTextOf(this);
       this._errorStatus = null;
     }
 
