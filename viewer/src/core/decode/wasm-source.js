@@ -353,6 +353,10 @@ export class WasmStudySource {
     this._loaded = new Map();
     this._wsiLayoutsInflight = new Map(); // `${study uid}\n${series uid}` -> the one layout job running
     this._wsiLayouts = new Map(); // study uid -> Map(series uid -> {layout, sopByInputIndex}) (studies.wsiLayout)
+    // study uid -> generation, bumped when the study gains instances (addObjects) and on close: a layout job started under
+    // an older generation answers its own caller but is neither joined nor cached afterwards.
+    this._wsiGenerations = new Map();
+    this._wsiClosed = false;
     // Debug (window.__dvSource.requestLog): null until the page's debug hook turns it on with []; then every request, in
     // order, as { action, sopInstanceUID, frameIndex } (null when the payload has none), the last REQUEST_LOG_MAX of them.
     this.requestLog = null;
@@ -462,7 +466,7 @@ export class WasmStudySource {
       const merged = mine ? this._mergeIndex(open, study, run, known) : [];
       if (merged.length) {
         this._loaded.delete(studyUid);
-        this._wsiLayouts.delete(studyUid);
+        this._forgetWsiLayouts(studyUid);
       }
       for (const inst of study.instances) {
         seen.add(inst.path);
@@ -557,7 +561,16 @@ export class WasmStudySource {
     this._pool.terminate();
     this._lru.clear();
     this._loaded.clear();
+    this._wsiClosed = true; // a layout job still running caches nothing
     this._wsiLayouts.clear();
+    this._wsiLayoutsInflight.clear();
+  }
+
+  // The study's cached slide layouts and the layout jobs running for it are dropped, and its generation moves on.
+  _forgetWsiLayouts(studyUid) {
+    this._wsiGenerations.set(studyUid, (this._wsiGenerations.get(studyUid) || 0) + 1);
+    this._wsiLayouts.delete(studyUid);
+    for (const key of [...this._wsiLayoutsInflight.keys()]) if (key.startsWith(`${studyUid}\n`)) this._wsiLayoutsInflight.delete(key);
   }
 
   // ---- patients and studies -------------------------------------------------------------------------------------------
@@ -1190,7 +1203,8 @@ export class WasmStudySource {
   }
 
   // A slide series' layout (levels, tile layouts, LABEL/OVERVIEW, optical paths) from the compact headers of its instances
-  // (the worker's wsiLayout op, the files' bytes before Pixel Data), cached per series until the study gains an instance.
+  // (the worker's wsiLayout op, the files' bytes before Pixel Data), cached per series until the study gains an instance
+  // (_forgetWsiLayouts: a job running then is neither joined by a later caller nor cached).
   // sopByInputIndex[i] is the SOP instance UID of the layout's inputIndex i.
   async _wsiLayout(entry, payload) {
     const studyUid = studyUidOf(payload);
@@ -1217,6 +1231,7 @@ export class WasmStudySource {
   }
 
   async _describeSlide(entry, studyUid, seriesUid) {
+    const generation = this._wsiGenerations.get(studyUid) || 0;
     const loaded = this._load(studyUid);
     const series = (loaded.metadata.series || []).find((s) => String(s.SeriesInstanceUID) === seriesUid);
     if (!series) throw new Error("Requested series is not present in study metadata");
@@ -1228,6 +1243,8 @@ export class WasmStudySource {
     });
     const { wholeRead, wholeReads, ...layout } = await this._job(entry, "wsiLayout", { files, wholeReadMaxBytes: this.wholeReadMaxBytes });
     const answer = { layout, sopByInputIndex: instances.map((instance) => String(instance.SOPInstanceUID)) };
+    // The study gained instances (or the source closed) while this job ran: its answer is its caller's only.
+    if (this._wsiClosed || (this._wsiGenerations.get(studyUid) || 0) !== generation) return answer;
     if (!this._wsiLayouts.has(studyUid)) this._wsiLayouts.set(studyUid, new Map());
     this._wsiLayouts.get(studyUid).set(seriesUid, answer);
     return answer;
