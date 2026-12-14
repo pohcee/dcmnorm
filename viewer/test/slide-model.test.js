@@ -108,3 +108,49 @@ test("camera round trip, pan, and placeholder levels", () => {
   assert.deepEqual(M.placeholderLevels(s, 0), [2, 1]);
   assert.deepEqual(M.placeholderLevels(s, 2), []);
 });
+test("fitCamera of an empty layout is a neutral camera, not a throw", () => {
+  const s = M.buildSlide({ levels: [], extras: [], skipped: [], opticalPaths: [] });
+  assert.equal(s.base, null);
+  assert.deepEqual(M.fitCamera(s, 800, 600), { centerX: 0, centerY: 0, scale: 1, rotation: 0, flipH: false, flipV: false });
+});
+test("viewRect covers all four canvas corners under rotation", () => {
+  const s = pyramid();
+  for (const rotation of [Math.PI / 2, Math.PI / 6, 2.4]) {
+    const cam = { ...M.fitCamera(s, 800, 600), rotation, flipV: rotation > 2 };
+    const r = M.viewRect(cam, 800, 600);
+    for (const corner of [[0, 0], [800, 0], [0, 600], [800, 600]]) {
+      const [x, y] = M.screenToBase(cam, corner, 800, 600);
+      assert.ok(x >= r.x - 1e-9 && x <= r.x + r.w + 1e-9 && y >= r.y - 1e-9 && y <= r.y + r.h + 1e-9, `${rotation} ${corner}`);
+    }
+  }
+});
+test("visibleTiles on the non-square l2 level with an off-centre view", () => {
+  const s = pyramid();
+  const l2 = s.levels[2]; // 250 x 188, tile 128: 2 x 2 cells; base rows per level row 750/188
+  const tiles = M.visibleTiles(s, 2, { x: 600, y: 520, w: 300, h: 180 }, 0, 0);
+  assert.deepEqual(tiles.map((t) => [t.column, t.row, t.frame]), [[1, 1, 3]]);
+  const t = tiles[0];
+  assert.ok(Math.abs(t.baseRect.x - 128 * 4) < 1e-9 && Math.abs(t.baseRect.y - 128 * l2.scaleY) < 1e-9);
+  assert.ok(Math.abs(t.baseRect.x + t.baseRect.w - 1000) < 1e-9 && Math.abs(t.baseRect.y + t.baseRect.h - 750) < 1e-9, "the edge tile ends exactly at the base corner");
+  assert.deepEqual(t.uv, [(250 - 128) / 128, (188 - 128) / 128]);
+});
+test("a large sparse level answers a small view from its buckets and matches a full scan", () => {
+  const across = 400;
+  const down = 250; // 100k tiles
+  const frames = [];
+  let f = 0;
+  for (let r = 0; r < down; r++) for (let c = 0; c < across; c++) if ((c * 7 + r * 13) % 50 !== 0) frames.push({ frame: f++, columnPx: c * 256, rowPx: r * 256, focalPlane: 0, opticalPath: 0 });
+  frames.push({ frame: f, columnPx: 256 * 201 + 100, rowPx: 256 * 101 + 40, focalPlane: 0, opticalPath: 0 }); // off grid, last
+  const s = M.buildSlide({ levels: [{ ...level("big", across * 256, down * 256, 256), tiles: { kind: "sparse", frames } }], extras: [], skipped: [], opticalPaths: [] });
+  const view = { x: 256 * 198 + 10, y: 256 * 99 + 10, w: 256 * 4, h: 256 * 3 };
+  assert.ok([198, 199, 200, 201, 202].some((c) => [99, 100, 101, 102].some((r) => (c * 7 + r * 13) % 50 === 0)), "the view contains a hole");
+  const start = Date.now();
+  let tiles; let holes;
+  for (let i = 0; i < 200; i++) { tiles = M.visibleTiles(s, 0, view, 0, 0); holes = M.missingCells(s, 0, view, 0, 0); }
+  assert.ok(Date.now() - start < 2000, "200 calls on a 100k-tile level are fast");
+  const expected = frames.filter((t) => t.columnPx < view.x + view.w && t.rowPx < view.y + view.h && t.columnPx + 256 > view.x && t.rowPx + 256 > view.y).map((t) => t.frame);
+  assert.deepEqual(tiles.map((t) => t.frame), expected, "same tiles, in frame order, the off-grid one last");
+  assert.equal(tiles.at(-1).frame, f);
+  for (const h of holes) assert.ok((h.column * 7 + h.row * 13) % 50 === 0, `${h.column},${h.row}`);
+  assert.ok(holes.length > 0);
+});

@@ -30,20 +30,41 @@
   const PLACEHOLDER_PRELOAD_MAX_TILES = 64;
   const planePathKey = (plane, path) => `${plane}|${path}`;
 
-  function indexSparse(frames) {
+  /**
+   * A sparse level's frames by plane and path (frame order), the on-grid frame of each cell, and a bucket index per plane and
+   * path: cellIndex[key] maps a grid cell (column + row * cellsAcross) to the positions, in byPlanePath[key], of the tiles
+   * whose rectangle (cropped to the matrix) touches that cell. visibleTiles and missingCells read only the cells in view.
+   */
+  function indexSparse(frames, level) {
     const byPlanePath = {};
     const onGrid = {};
+    const cellIndex = {};
+    const cellsAcross = Math.ceil(level.columns / level.tileWidth);
     const sorted = (frames || []).slice().sort((a, b) => a.frame - b.frame);
-    return { sorted, byPlanePath, onGrid, fill(level) {
-      for (const f of sorted) {
-        const key = planePathKey(f.focalPlane || 0, f.opticalPath || 0);
-        (byPlanePath[key] || (byPlanePath[key] = [])).push({ frame: f.frame, x: f.columnPx, y: f.rowPx });
-        if (f.columnPx % level.tileWidth === 0 && f.rowPx % level.tileHeight === 0) {
-          // A later frame is drawn over an earlier one, so it is the one a cell shows.
-          onGrid[`${f.columnPx / level.tileWidth},${f.rowPx / level.tileHeight}|${key}`] = f.frame;
+    for (const f of sorted) {
+      const key = planePathKey(f.focalPlane || 0, f.opticalPath || 0);
+      const list = byPlanePath[key] || (byPlanePath[key] = []);
+      const buckets = cellIndex[key] || (cellIndex[key] = new Map());
+      const position = list.length;
+      list.push({ frame: f.frame, x: f.columnPx, y: f.rowPx });
+      if (f.columnPx % level.tileWidth === 0 && f.rowPx % level.tileHeight === 0) {
+        // A later frame is drawn over an earlier one, so it is the one a cell shows.
+        onGrid[`${f.columnPx / level.tileWidth},${f.rowPx / level.tileHeight}|${key}`] = f.frame;
+      }
+      const x1 = Math.min(level.columns, f.columnPx + level.tileWidth);
+      const y1 = Math.min(level.rows, f.rowPx + level.tileHeight);
+      if (f.columnPx < 0 || f.rowPx < 0 || f.columnPx >= x1 || f.rowPx >= y1) continue;
+      const c1 = Math.ceil(x1 / level.tileWidth) - 1;
+      const r1 = Math.ceil(y1 / level.tileHeight) - 1;
+      for (let row = Math.floor(f.rowPx / level.tileHeight); row <= r1; row++) {
+        for (let column = Math.floor(f.columnPx / level.tileWidth); column <= c1; column++) {
+          const cell = column + row * cellsAcross;
+          const bucket = buckets.get(cell);
+          if (bucket) bucket.push(position); else buckets.set(cell, [position]);
         }
       }
-    } };
+    }
+    return { byPlanePath, onGrid, cellIndex, cellsAcross };
   }
 
   function buildSlide(layout, { warn = console.warn } = {}) {
@@ -57,8 +78,10 @@
       const info = entry.level;
       const scaleX = baseEntry.level.totalColumns / info.totalColumns;
       const scaleY = baseEntry.level.totalRows / info.totalRows;
-      if (entry !== baseEntry && Math.abs(scaleX / scaleY - 1) > LEVEL_ASPECT_TOLERANCE) {
-        warn(`[viewer] slide level ${info.sopInstanceUid} left out: aspect ${(info.totalColumns / info.totalRows).toFixed(4)} differs from the base's ${(baseEntry.level.totalColumns / baseEntry.level.totalRows).toFixed(4)} by more than ${LEVEL_ASPECT_TOLERANCE * 100}%`);
+      const aspect = info.totalColumns / info.totalRows;
+      const baseAspect = baseEntry.level.totalColumns / baseEntry.level.totalRows;
+      if (entry !== baseEntry && Math.abs(aspect / baseAspect - 1) > LEVEL_ASPECT_TOLERANCE) {
+        warn(`[viewer] slide level ${info.sopInstanceUid} left out: aspect ${aspect.toFixed(4)} differs from the base's ${baseAspect.toFixed(4)} by more than ${LEVEL_ASPECT_TOLERANCE * 100}%`);
         continue;
       }
       const level = {
@@ -78,9 +101,7 @@
         sparse: null,
       };
       if (entry.tiles && entry.tiles.kind === "sparse") {
-        const idx = indexSparse(entry.tiles.frames);
-        idx.fill(level);
-        level.sparse = { byPlanePath: idx.byPlanePath, onGrid: idx.onGrid };
+        level.sparse = indexSparse(entry.tiles.frames, level);
       }
       levels.push(level);
     }
@@ -154,6 +175,26 @@
     };
   }
 
+  /** Positions (ascending, so frame order) of the sparse tiles that may intersect the level rect r: those in its cells. */
+  function candidatePositions(level, key, r) {
+    const tiles = level.sparse.byPlanePath[key] || [];
+    const buckets = level.sparse.cellIndex[key];
+    if (!buckets) return [];
+    const c0 = Math.floor(r.x0 / level.tileWidth);
+    const c1 = Math.ceil(r.x1 / level.tileWidth) - 1;
+    const r0 = Math.floor(r.y0 / level.tileHeight);
+    const r1 = Math.ceil(r.y1 / level.tileHeight) - 1;
+    if ((c1 - c0 + 1) * (r1 - r0 + 1) > tiles.length) return tiles.map((_, i) => i); // a view of most of the level
+    const found = new Set();
+    for (let row = r0; row <= r1; row++) {
+      for (let column = c0; column <= c1; column++) {
+        const bucket = buckets.get(column + row * level.sparse.cellsAcross);
+        if (bucket) for (const position of bucket) found.add(position);
+      }
+    }
+    return [...found].sort((a, b) => a - b);
+  }
+
   function visibleTiles(slide, levelIndex, viewRectBase, focalPlane, opticalPath) {
     const level = slide.levels[levelIndex];
     const r = level && levelRect(level, viewRectBase);
@@ -162,8 +203,10 @@
     const path = opticalPath || 0;
     const out = [];
     if (level.sparse) {
-      const tiles = level.sparse.byPlanePath[planePathKey(plane, path)] || [];
-      for (const t of tiles) {
+      const key = planePathKey(plane, path);
+      const tiles = level.sparse.byPlanePath[key] || [];
+      for (const position of candidatePositions(level, key, r)) {
+        const t = tiles[position];
         const x1 = Math.min(level.columns, t.x + level.tileWidth);
         const y1 = Math.min(level.rows, t.y + level.tileHeight);
         if (t.x >= r.x1 || t.y >= r.y1 || x1 <= r.x0 || y1 <= r.y0) continue;
@@ -191,22 +234,14 @@
     const level = slide.levels[levelIndex];
     const r = level && level.sparse && levelRect(level, viewRectBase);
     if (!r) return [];
-    const tiles = level.sparse.byPlanePath[planePathKey(focalPlane || 0, opticalPath || 0)] || [];
-    // A cell is covered when any tile rectangle intersects it; mark the cells each tile touches.
-    const covered = new Set();
-    for (const t of tiles) {
-      const cEnd = Math.ceil((t.x + level.tileWidth) / level.tileWidth) - 1;
-      const rEnd = Math.ceil((t.y + level.tileHeight) / level.tileHeight) - 1;
-      for (let row = Math.floor(t.y / level.tileHeight); row <= rEnd; row++) {
-        for (let column = Math.floor(t.x / level.tileWidth); column <= cEnd; column++) covered.add(`${column},${row}`);
-      }
-    }
+    // A cell is covered when any tile rectangle intersects it, which is what the bucket index records.
+    const buckets = level.sparse.cellIndex[planePathKey(focalPlane || 0, opticalPath || 0)];
     const out = [];
     const c1 = Math.ceil(r.x1 / level.tileWidth) - 1;
     const r1 = Math.ceil(r.y1 / level.tileHeight) - 1;
     for (let row = Math.floor(r.y0 / level.tileHeight); row <= r1; row++) {
       for (let column = Math.floor(r.x0 / level.tileWidth); column <= c1; column++) {
-        if (covered.has(`${column},${row}`)) continue;
+        if (buckets && buckets.has(column + row * level.sparse.cellsAcross)) continue;
         const entry = tileEntry(level, column, row, column * level.tileWidth, row * level.tileHeight, null);
         if (entry) out.push({ column, row, baseRect: entry.baseRect });
       }
@@ -222,8 +257,10 @@
 
   // ---- camera ----------------------------------------------------------------------------------------------------
 
+  /** The camera that fits the whole base level; a neutral camera (scale 1, centre 0,0) for a slide with no levels. */
   function fitCamera(slide, canvasW, canvasH) {
     const base = slide.base;
+    if (!base) return { centerX: 0, centerY: 0, scale: 1, rotation: 0, flipH: false, flipV: false };
     return { centerX: base.columns / 2, centerY: base.rows / 2, scale: Math.min(canvasW / base.columns, canvasH / base.rows), rotation: 0, flipH: false, flipV: false };
   }
 
@@ -287,7 +324,7 @@
    * 10 / (µm per CSS px): 40x is 0.25 µm, 10x is 1 µm. devicePixelRatio is accepted for API compatibility and unused: the
    * number is per CSS pixel (what the user sees), so it does not change with the display's pixel density.
    */
-  function magnification(slide, camera, devicePixelRatio = 1) { // eslint-disable-line no-unused-vars
+  function magnification(slide, camera, _devicePixelRatio = 1) {
     const um = umPerCssPx(slide, camera);
     return um === null ? null : 10 / um;
   }
