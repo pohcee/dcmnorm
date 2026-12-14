@@ -257,47 +257,7 @@ class GpuVolumeRenderer {
       throw new Error(`Unsupported texture compression: ${meta.compression}`);
     }
 
-    // bytes.byteOffset must be even for a Uint16Array/Int16Array view - true here since gunzip
-    // output and a fresh Uint8Array both start at offset 0, but guard explicitly rather than
-    // silently misaligning if that ever changes upstream.
-    if (bytes.byteOffset % 2 !== 0) {
-      bytes = bytes.slice();
-      ownsBytes = true;
-    }
-
-    if (meta.sampleFormat === "uint16") {
-      return {
-        samples: new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2),
-        effectiveIntercept: meta.rescaleIntercept,
-        decodeWasFree,
-      };
-    }
-    if (meta.sampleFormat === "int16" && deferRebias) {
-      const source = new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2);
-      const samples = ownsBytes ? source : new Uint16Array(source.length);
-      return {
-        samples,
-        // XOR 0x8000 on the raw bits is the same +32768 rebias as the loop below.
-        rebias: (start, end) => {
-          for (let i = start; i < end; i++) samples[i] = source[i] ^ 0x8000;
-        },
-        effectiveIntercept: meta.rescaleIntercept - 32768 * meta.rescaleSlope,
-        decodeWasFree: false,
-      };
-    }
-    if (meta.sampleFormat === "int16") {
-      const signed = new Int16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2);
-      const rebiased = new Uint16Array(signed.length);
-      for (let i = 0; i < signed.length; i++) {
-        rebiased[i] = signed[i] + 32768;
-      }
-      return {
-        samples: rebiased,
-        effectiveIntercept: meta.rescaleIntercept - 32768 * meta.rescaleSlope,
-        decodeWasFree: false,
-      };
-    }
-    throw new Error(`Unsupported texture sampleFormat: ${meta.sampleFormat}`);
+    return gpuGraySamplesFromBytes(meta, bytes, { deferRebias, ownsBytes, decodeWasFree });
   }
 
   /**
@@ -2017,6 +1977,54 @@ function gpuVolumeConversionPlan(meta, effectiveIntercept) {
   return { valueScale, layerRescale: perLayer ? (z) => pairs[z] : () => global };
 }
 
+// The grayscale sample conversion of a texture payload already out of gzip (GpuVolumeRenderer._decodeSamples, and
+// tile-layer.js's tile upload): `bytes` -> a Uint16Array ready for an R16UI texture, uint16 as a view, int16 rebiased by
+// +32768 into a new array (the caller's bytes untouched), or with `deferRebias` handed back with `rebias(start, end)`,
+// in place only when `ownsBytes`. `effectiveIntercept` folds the rebias into the rescale intercept.
+function gpuGraySamplesFromBytes(meta, bytes, { deferRebias = false, ownsBytes = false, decodeWasFree = true } = {}) {
+  // bytes.byteOffset must be even for a Uint16Array/Int16Array view - true here since gunzip
+  // output and a fresh Uint8Array both start at offset 0, but guard explicitly rather than
+  // silently misaligning if that ever changes upstream.
+  if (bytes.byteOffset % 2 !== 0) {
+    bytes = bytes.slice();
+    ownsBytes = true;
+  }
+
+  if (meta.sampleFormat === "uint16") {
+    return {
+      samples: new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2),
+      effectiveIntercept: meta.rescaleIntercept,
+      decodeWasFree,
+    };
+  }
+  if (meta.sampleFormat === "int16" && deferRebias) {
+    const source = new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2);
+    const samples = ownsBytes ? source : new Uint16Array(source.length);
+    return {
+      samples,
+      // XOR 0x8000 on the raw bits is the same +32768 rebias as the loop below.
+      rebias: (start, end) => {
+        for (let i = start; i < end; i++) samples[i] = source[i] ^ 0x8000;
+      },
+      effectiveIntercept: meta.rescaleIntercept - 32768 * meta.rescaleSlope,
+      decodeWasFree: false,
+    };
+  }
+  if (meta.sampleFormat === "int16") {
+    const signed = new Int16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2);
+    const rebiased = new Uint16Array(signed.length);
+    for (let i = 0; i < signed.length; i++) {
+      rebiased[i] = signed[i] + 32768;
+    }
+    return {
+      samples: rebiased,
+      effectiveIntercept: meta.rescaleIntercept - 32768 * meta.rescaleSlope,
+      decodeWasFree: false,
+    };
+  }
+  throw new Error(`Unsupported texture sampleFormat: ${meta.sampleFormat}`);
+}
+
 // ---- One WebGL2 context per window ----
 
 // What each kind of texture slot is drawn with (a replaced texture forgets that draw, see redrawLast).
@@ -3551,7 +3559,7 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     GpuVolumeRenderer, GpuStackLayerSchedule, gpuRunChunkedLayerUpload, GpuBlobLayerReader, gpuStackTextureRangeReadable,
     gpuFloatToHalfBits, gpuHalfBitsToFloat, gpuHalfSortKey, gpuHalfSortKeyToBits, gpuConvertSamplesToHalf,
-    gpuRebiasedLayerRescale, gpuVolumeConversionPlan, gpuAutoWindowFromHistogram,
+    gpuRebiasedLayerRescale, gpuVolumeConversionPlan, gpuAutoWindowFromHistogram, gpuGraySamplesFromBytes,
     GpuSlabLayerReader, gpuIsSlabSource, gpuConvertGraySlab, gpuConvertRgbSlab, gpuColorFormat, gpuIsColorSampleFormat,
     GpuTextureRegistry, GpuSharedContext, gpuParseSharedSwitch, gpuScaledSize, VOLUME_RENDER_FS, VOLUME_RENDER_MODE_CODES, gpuSharedContextEnabled, gpuPaneContextsShared, GPU_CONTEXT_STATS,
     _resetGpuSharedSwitchForTests: () => { gpuSharedSwitchMemo = null; },
