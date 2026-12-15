@@ -1,0 +1,19 @@
+[package]
+name = "dcmnorm-video"
+version.workspace = true
+authors = ["The dcmnorm Developers"]
+description = "Pure-Rust video decoding and encoding for dcmnorm: frames, colour conversion and the video codecs (no FFmpeg, no unsafe, no DICOM types)."
+edition = "2021"
+license = "MIT OR Apache-2.0"
+keywords = ["video", "mpeg2", "h264", "dicom", "codec"]
+categories = ["multimedia::video", "encoding"]
+readme = "README.md"
+repository.workspace = true
+include = ["/src/**", "/README.md", "/LICENSE-APACHE", "/LICENSE-MIT"]
+
+[lib]
+name = "dcmnorm_video"
+path = "src/lib.rs"
+
+[dependencies]
+thiserror = "2"

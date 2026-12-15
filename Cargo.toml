@@ -26,6 +26,7 @@ members = [
 	"crates/dcmnorm-jpeg",
 	"crates/dcmnorm-jpegls",
 	"crates/dcmnorm-jpeg2000",
+	"crates/dcmnorm-video",
 	"crates/dcmnorm-codegen",
 	"exec/dcmnorm",
 	"exec/dcmtalk",
