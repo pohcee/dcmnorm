@@ -150,8 +150,14 @@ than crashing the JVM - every entry point runs the actual dcmnorm call through R
 - `Dcmnorm.editTags(filePath[, EditTagsOptions])` - set/remove attributes; writes back in place
   unless `EditTagsOptions.outputPath` is given.
 - `Dcmnorm.transcode(filePath, outputPath, transferSyntaxUid)`.
-  Converting a video corrects NumberOfFrames to the frames that are there, without a warning, so
-  compare its value before and after if you need to know about missing frames.
+  Converting a video corrects NumberOfFrames to the frames that are there, without a warning;
+  ask `videoFrameCountNote` about the file first if you need to know about missing frames.
+- `Dcmnorm.videoFrameCountNote(filePath) -> String` - what to know before relying on the frames of
+  a video: that NumberOfFrames is not the number the video stream holds (the one that counts when
+  converting or rendering), that per-frame attributes are for another number, or that the video is
+  incomplete. `null` if there is nothing to say, the file is no video, or its stream can't be
+  read; an unreadable file throws `DcmnormException`. H.264 and HEVC are decoded in full to count
+  their frames, so it can take time for them; MPEG-2 is counted without decoding.
 - `Dcmnorm.checkDicom(filePath) -> boolean`.
 - `Dcmnorm.writeDicomdir(List<DicomdirEntry> entries, outputPath[, WriteDicomdirOptions]) -> WriteDicomdirResult`
   - writes a DICOMDIR (Media Storage Directory, Explicit VR Little Endian) for a File-set, the

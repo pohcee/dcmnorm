@@ -114,8 +114,14 @@ unless it's caught at the FFI boundary.
 - `edit_tags(file_path, output_path=None, set: dict[str,str]=None, remove: list[str]=None, remove_private_tags: bool=None) -> None`
   - set/remove attributes; writes back in place unless `output_path` is given.
 - `transcode(file_path, output_path, transfer_syntax_uid) -> None`.
-  Converting a video corrects NumberOfFrames to the frames that are there, without a warning, so
-  compare its value before and after if you need to know about missing frames.
+  Converting a video corrects NumberOfFrames to the frames that are there, without a warning;
+  ask `video_frame_count_note` about the file first if you need to know about missing frames.
+- `video_frame_count_note(file_path) -> str | None` — what to know before relying on the frames of
+  a video: that NumberOfFrames is not the number the video stream holds (the one that counts when
+  converting or rendering), that per-frame attributes are for another number, or that the video is
+  incomplete. `None` if there is nothing to say, the file is no video, or its stream can't be
+  read; an unreadable file raises `DcmnormError`. H.264 and HEVC are decoded in full to count
+  their frames, so it can take time for them; MPEG-2 is counted without decoding.
 - `check_dicom(file_path) -> bool`.
 - `write_dicomdir(entries: list[DicomdirEntry | dict], output_path, file_set_id=None, sop_instance_uid=None) -> WriteDicomdirResult`
   - writes a DICOMDIR (Media Storage Directory, Explicit VR Little Endian) for a File-set, the

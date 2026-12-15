@@ -384,6 +384,20 @@ const tagsJson = await binding.readTags(fixture, ["StudyInstanceUID", "SOPInstan
   }
   assert.ok(histogramRangeRejected, "an out-of-range frameIndex should reject");
 
+  // --- videoFrameCountNote: nothing for a healthy video or a still image, the numbers for a video
+  // whose NumberOfFrames is wrong (made here by editing it)
+  const clip = path.join(__dirname, "..", "..", "..", "test", "files", "video", "mpeg2", "ipb_closed.dcm");
+  assert.strictEqual(await binding.videoFrameCountNote(clip), null, "a healthy video has no note");
+  assert.strictEqual(await binding.videoFrameCountNote(fixture), null, "a DICOM file that is no video has no note");
+  assert.strictEqual(await binding.videoFrameCountNote(ctFixture), null, "a CT image has no note");
+  const held = JSON.parse(await binding.readTags(clip, ["NumberOfFrames"]))["00280008"];
+  const wrongCount = path.join(tmpDir, "wrong_count.dcm");
+  await binding.editTags(clip, { outputPath: wrongCount, set: { NumberOfFrames: "999" } });
+  const note = await binding.videoFrameCountNote(wrongCount);
+  assert.strictEqual(typeof note, "string", "a wrong NumberOfFrames should give a note");
+  assert.ok(note.includes("999") && note.includes(String(held)), `the note should name both counts: ${note}`);
+  await assert.rejects(binding.videoFrameCountNote(path.join(tmpDir, "missing.dcm")), "an unreadable file rejects");
+
   fs.rmSync(tmpDir, { recursive: true, force: true });
   console.log("smoke test passed");
 }

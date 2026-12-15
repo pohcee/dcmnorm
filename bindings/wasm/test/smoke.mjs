@@ -20,6 +20,7 @@ import init, {
   renderWsi,
   transcode,
   version,
+  videoFrameCountNote,
   writeJson,
   writeSpatialRegistration,
 } from "../pkg/dcmnorm_wasm.js";
@@ -543,6 +544,23 @@ async function main() {
     assert.deepStrictEqual(fromUs["00080020"].Value, ["19000101"]);
     assert.deepStrictEqual(fromUs["00100040"].Value, ["M"]);
     assert.strictEqual(fromUs["0020000D"].Value[0], usJson["0020000D"].Value[0]);
+  }
+
+  // videoFrameCountNote (MPEG-2; H.264 and HEVC can't be counted in wasm): nothing for a healthy
+  // video or a file that is no video, the numbers for a wrong NumberOfFrames (made by editing it).
+  {
+    const clip = readFixture("video/mpeg2/ipb_closed.dcm");
+    assert.strictEqual(videoFrameCountNote(clip), undefined, "a healthy video has no note");
+    assert.strictEqual(new DicomInstance(clip).videoFrameCountNote(), undefined);
+    assert.strictEqual(videoFrameCountNote(usBytes), undefined, "a file that is no video has no note");
+    assert.strictEqual(videoFrameCountNote(ctBytes), undefined);
+    const held = JSON.parse(readTags(clip, ["NumberOfFrames"]))["00280008"];
+    const wrong = editTags(clip, { set: { NumberOfFrames: "999" } });
+    const note = videoFrameCountNote(wrong);
+    assert.strictEqual(typeof note, "string", "a wrong NumberOfFrames should give a note");
+    assert.ok(note.includes("999") && note.includes(String(held)), `the note should name both counts: ${note}`);
+    assert.strictEqual(new DicomInstance(wrong).videoFrameCountNote(), note);
+    assert.throws(() => videoFrameCountNote(notDicom), /preamble/, "bytes that can't be read as DICOM throw");
   }
 
   console.log(

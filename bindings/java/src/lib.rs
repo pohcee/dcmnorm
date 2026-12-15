@@ -37,7 +37,8 @@ use dcmnorm::dicom_io::{
     read_dcmnorm_object_for_filter, read_dicom_file, read_dicom_json_with_options,
     reformat_plane as dcm_reformat_plane, remove_attribute, remove_private_tags_inplace,
     render_dicom_frame as dcm_render_dicom_frame, set_attribute, store_scu as dcm_store_scu,
-    write_dicom_file, write_dicom_json_with_options, write_dicom_video as dcm_write_dicom_video,
+    video_frame_count_note as dcm_video_frame_count_note, write_dicom_file,
+    write_dicom_json_with_options, write_dicom_video as dcm_write_dicom_video,
     write_dicomdir as dcm_write_dicomdir, CancelMode as DcmCancelMode, DicomJsonBulkDataMode,
     DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions,
     DicomdirEntry as DcmDicomdirEntry, DicomdirOptions as DcmDicomdirOptions, DimseLogger,
@@ -769,6 +770,32 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeCheckDicom<'local>(
     .and_then(|result| result.ok())
     .unwrap_or(false);
     jboolean::from(is_dicom)
+}
+
+/// The note on a video's frame count (`video_frame_count_note`), or null if there is none.
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeVideoFrameCountNote<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    file_path: JString<'local>,
+) -> jstring {
+    let file_path = match get_string(&mut env, &file_path) {
+        Ok(value) => value,
+        Err(message) => return throw(&mut env, message),
+    };
+    let result = guarded(|| {
+        let object =
+            read_dicom_file(PathBuf::from(file_path)).map_err(|error| error.to_string())?;
+        Ok(dcm_video_frame_count_note(&object))
+    });
+    match result {
+        Ok(None) => std::ptr::null_mut(),
+        Ok(Some(note)) => match env.new_string(note) {
+            Ok(value) => value.into_raw(),
+            Err(error) => throw(&mut env, error.to_string()),
+        },
+        Err(message) => throw(&mut env, message),
+    }
 }
 
 // -------------------------------------------------------------------------------------------

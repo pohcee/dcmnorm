@@ -1555,6 +1555,18 @@ export interface VolumeRenderOptions {
   jpegQuality?: number
 }
 
+/**
+ * What to know before relying on the frames of a video file: that NumberOfFrames is not the
+ * number of frames the video stream holds (the number that counts when the video is converted or
+ * rendered), that per-frame attributes describe another number, or that the video is incomplete.
+ * Resolves to the text, or `null` if there is nothing to say, the file is no video, or its video
+ * stream can't be read. An unreadable file rejects.
+ *
+ * H.264 and HEVC are decoded in full to count their frames with FFmpeg, so this can
+ * take time for them; MPEG-2 is counted without decoding.
+ */
+export declare function videoFrameCountNote(filePath: string): Promise<unknown>
+
 /** The dictionary VR of a tag, or null. */
 export declare function vrOf(tag: number): string | null
 

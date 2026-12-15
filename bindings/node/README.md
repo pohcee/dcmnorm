@@ -126,8 +126,14 @@ const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO,
 - `editTags(filePath, options?: { outputPath?, set?: Record<string,string>, remove?: string[], removePrivateTags?: boolean }): Promise<void>`
   — set/remove attributes; writes back in place unless `outputPath` is given.
 - `transcode(filePath, outputPath, transferSyntaxUid): Promise<void>`.
-  Converting a video corrects NumberOfFrames to the frames that are there, without a warning, so
-  compare its value before and after if you need to know about missing frames.
+  Converting a video corrects NumberOfFrames to the frames that are there, without a warning;
+  ask `videoFrameCountNote` about the file first if you need to know about missing frames.
+- `videoFrameCountNote(filePath): Promise<string | null>` — what to know before relying on the
+  frames of a video: that NumberOfFrames is not the number the video stream holds (the one that
+  counts when converting or rendering), that per-frame attributes are for another number, or that
+  the video is incomplete. `null` if there is nothing to say, the file is no video, or its stream
+  can't be read; an unreadable file rejects. H.264 and HEVC are decoded in full to count their
+  frames, so it can take time for them; MPEG-2 is counted without decoding.
 - `checkDicom(filePath): Promise<boolean>`.
 - `writeDicomdir(entries: { fileId: string[], json?: string, format?: 'flat'|'standard', path?: string, transferSyntaxUid?: string }[], outputPath, options?: { fileSetId?, sopInstanceUid?, creationDate? }): Promise<{ records, recordTypes: { recordType, count }[], synthesized: { recordType, entity, attribute, value, source? }[], warnings: string[] }>`
   — writes a DICOMDIR (Media Storage Directory, Explicit VR Little Endian) for a File-set, the

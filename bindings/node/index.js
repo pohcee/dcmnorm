@@ -887,6 +887,7 @@ module.exports.storeScu = nativeBinding.storeScu
 module.exports.tagForKeyword = nativeBinding.tagForKeyword
 module.exports.transcode = nativeBinding.transcode
 module.exports.transferSyntaxSupport = nativeBinding.transferSyntaxSupport
+module.exports.videoFrameCountNote = nativeBinding.videoFrameCountNote
 module.exports.vrOf = nativeBinding.vrOf
 module.exports.writeDicomdir = nativeBinding.writeDicomdir
 module.exports.writeJson = nativeBinding.writeJson

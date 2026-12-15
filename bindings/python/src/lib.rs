@@ -23,7 +23,8 @@ use ::dcmnorm::dicom_io::{
     read_dcmnorm_object_for_filter, read_dicom_file, read_dicom_json_with_options,
     reformat_plane as dcm_reformat_plane, remove_attribute, remove_private_tags_inplace,
     render_dicom_frame as dcm_render_dicom_frame, set_attribute, start_scp as dcm_start_scp,
-    store_scu as dcm_store_scu, transcode_dicom_file, write_dicom_file,
+    store_scu as dcm_store_scu, transcode_dicom_file,
+    video_frame_count_note as dcm_video_frame_count_note, write_dicom_file,
     write_dicom_json_with_options, write_dicom_video as dcm_write_dicom_video,
     write_dicomdir as dcm_write_dicomdir, CancelMode as DcmCancelMode, CancelSignal,
     DicomJsonBulkDataMode, DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions,
@@ -434,6 +435,24 @@ fn check_dicom(py: Python<'_>, file_path: String) -> bool {
         .ok()
         .and_then(|result| result.ok())
         .unwrap_or(false)
+    })
+}
+
+/// What to know before relying on the frames of a video file: that NumberOfFrames is not the number
+/// of frames the video stream holds (the number that counts when the video is converted or
+/// rendered), that per-frame attributes describe another number, or that the video is incomplete.
+/// Returns the text, or `None` if there is nothing to say, the file is no video, or its video
+/// stream can't be read. An unreadable file raises `DcmnormError`.
+///
+/// H.264 and HEVC are decoded in full to count their frames with FFmpeg, so this can take time
+/// for them; MPEG-2 is counted without decoding.
+#[pyfunction]
+fn video_frame_count_note(py: Python<'_>, file_path: String) -> PyResult<Option<String>> {
+    py.allow_threads(|| {
+        guarded(|| {
+            let object = read_dicom_file(&PathBuf::from(file_path)).map_err(to_py_err)?;
+            Ok(dcm_video_frame_count_note(&object))
+        })
     })
 }
 
@@ -2569,6 +2588,7 @@ fn dcmnorm(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(edit_tags, module)?)?;
     module.add_function(wrap_pyfunction!(transcode, module)?)?;
     module.add_function(wrap_pyfunction!(check_dicom, module)?)?;
+    module.add_function(wrap_pyfunction!(video_frame_count_note, module)?)?;
 
     module.add_function(wrap_pyfunction!(write_dicomdir, module)?)?;
     module.add_class::<DicomdirEntry>()?;

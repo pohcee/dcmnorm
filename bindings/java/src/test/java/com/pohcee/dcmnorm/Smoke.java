@@ -113,6 +113,25 @@ public final class Smoke {
             check(error.getMessage().contains("invalid --filter key"), "unexpected error message: " + error.getMessage());
         }
 
+        // videoFrameCountNote: nothing for a healthy video or a file that is no video, the numbers
+        // for a video whose NumberOfFrames is wrong (made here by editing it)
+        String clip = fixtures.resolve("video/mpeg2/ipb_closed.dcm").toString();
+        check(Dcmnorm.videoFrameCountNote(clip) == null, "a healthy video has no note");
+        check(Dcmnorm.videoFrameCountNote(fixture) == null, "a DICOM file that is no video has no note");
+        check(Dcmnorm.videoFrameCountNote(fixtures.resolve("ct.dcm").toString()) == null, "a CT image has no note");
+        Object held = Json.asMap(Json.parse(Dcmnorm.readTags(clip, List.of("NumberOfFrames")))).get("00280008");
+        Path wrongCount = tempDir.resolve("wrong_count.dcm");
+        Dcmnorm.editTags(clip, new EditTagsOptions().outputPath(wrongCount.toString()).set(Map.of("NumberOfFrames", "999")));
+        String note = Dcmnorm.videoFrameCountNote(wrongCount.toString());
+        check(note != null, "a wrong NumberOfFrames should give a note");
+        check(note.contains("999") && note.contains(String.valueOf(held)), "the note should name both counts: " + note);
+        try {
+            Dcmnorm.videoFrameCountNote(tempDir.resolve("missing.dcm").toString());
+            throw new AssertionError("videoFrameCountNote should raise for an unreadable file");
+        } catch (DcmnormException expected) {
+            // an unreadable file is an error, as for the other functions
+        }
+
         System.out.println("core: OK");
     }
 

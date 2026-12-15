@@ -34,6 +34,7 @@ use dcmnorm::dicom_io::{
     render_wsi_files as dcm_render_wsi_files, set_attribute, start_scp as dcm_start_scp,
     store_scu as dcm_store_scu, transcode_dicom_file,
     try_extract_passthrough_jpeg_frame as dcm_try_extract_passthrough_jpeg_frame,
+    video_frame_count_note as dcm_video_frame_count_note,
     write_dicom_bytes as dcm_write_dicom_bytes, write_dicom_file, write_dicom_json_with_options,
     write_dicom_video as dcm_write_dicom_video, write_dicomdir as dcm_write_dicomdir,
     wsi_layout_json as dcm_wsi_layout_json, CancelMode as DcmCancelMode, CancelSignal,
@@ -470,6 +471,41 @@ impl Task for CheckDicomTask {
 #[napi]
 pub fn check_dicom(file_path: String) -> AsyncTask<CheckDicomTask> {
     AsyncTask::new(CheckDicomTask {
+        file_path: PathBuf::from(file_path),
+    })
+}
+
+pub struct VideoFrameCountNoteTask {
+    file_path: PathBuf,
+}
+
+impl Task for VideoFrameCountNoteTask {
+    type Output = Option<String>;
+    type JsValue = Option<String>;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            let object = read_dicom_file(&self.file_path).map_err(to_napi_err)?;
+            Ok(dcm_video_frame_count_note(&object))
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+/// What to know before relying on the frames of a video file: that NumberOfFrames is not the
+/// number of frames the video stream holds (the number that counts when the video is converted or
+/// rendered), that per-frame attributes describe another number, or that the video is incomplete.
+/// Resolves to the text, or `null` if there is nothing to say, the file is no video, or its video
+/// stream can't be read. An unreadable file rejects.
+///
+/// H.264 and HEVC are decoded in full to count their frames with FFmpeg, so this can
+/// take time for them; MPEG-2 is counted without decoding.
+#[napi]
+pub fn video_frame_count_note(file_path: String) -> AsyncTask<VideoFrameCountNoteTask> {
+    AsyncTask::new(VideoFrameCountNoteTask {
         file_path: PathBuf::from(file_path),
     })
 }
