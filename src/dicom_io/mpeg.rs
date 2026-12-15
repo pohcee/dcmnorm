@@ -432,6 +432,14 @@ pub(crate) fn frames_to_encode(
     }
     let declared = DeclaredFrames::of(object);
     let wanted = declared.count.unwrap_or(1).max(1);
+    // PixelData of odd length is padded with one byte, which with frames of one byte would be taken
+    // for a frame.
+    let whole = frame_len.saturating_mul(wanted);
+    let length = if whole % 2 == 1 && length == whole.saturating_add(1) {
+        whole
+    } else {
+        length
+    };
     let held = length / frame_len;
     if held < wanted {
         return Err(format!(
@@ -1554,6 +1562,22 @@ mod tests {
         assert_eq!(count(Some("3"), 300), Ok(3));
         assert_eq!(count(Some("3"), 399), Ok(3), "padding");
         assert_eq!(count(None, 100), Ok(1));
+        // A frame of one byte: the pad byte of odd-length PixelData is no second frame, but a
+        // second frame is one. (A pad byte comes only after an odd length.)
+        let one = |declared, length| {
+            let object = empty_object_with_transfer_syntax("1.2.840.10008.1.2.1");
+            super::frames_to_encode(&with_number_of_frames(object, declared), 1, length)
+        };
+        assert_eq!(one(Some("1"), 2), Ok(1), "padding");
+        assert_eq!(one(None, 2), Ok(1), "padding");
+        assert_eq!(one(Some("3"), 4), Ok(3), "padding");
+        assert!(one(Some("1"), 3).is_err(), "two frames more");
+        assert!(
+            one(Some("2"), 3).is_err(),
+            "the frames are even in number: no pad"
+        );
+        assert!(one(Some("2"), 4).is_err(), "two frames too many");
+        assert!(one(Some("1"), 4).is_err());
         assert_eq!(count(Some("0"), 101), Ok(1));
         for (declared, length, named) in [
             (Some("3"), 400, ["NumberOfFrames is 3", "4 frames"]),
