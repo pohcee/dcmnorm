@@ -903,7 +903,9 @@ fn level_info(
                 .split('\\')
                 .filter_map(|part| part.trim().parse::<f64>().ok())
                 .collect();
-            (parts.len() == 2).then(|| [parts[0], parts[1]])
+            // NaN or infinite spacing (DS text such as "NaN") is no spacing: absent, as without PixelSpacing.
+            (parts.len() == 2 && parts.iter().all(|part| part.is_finite()))
+                .then(|| [parts[0], parts[1]])
         });
     Ok(WsiLevelInfo {
         index: 0,

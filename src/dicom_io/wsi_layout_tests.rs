@@ -1015,3 +1015,44 @@ fn describe_wsi_and_the_layout_agree_on_which_instances_are_label_or_overview() 
     let columns: Vec<u32> = levels.iter().map(|l| l.total_columns).collect();
     assert_eq!(columns, vec![1000]);
 }
+
+#[test]
+fn a_non_finite_pixel_spacing_is_left_out_and_a_finite_one_kept() {
+    // DS text Rust parses as NaN or infinity must not reach the layout: JSON would write [null, null].
+    let with_spacing = |spacing: &str| {
+        let mut object = open("pyramid_l0_jpeg.dcm");
+        let mut measures = InMemDicomObject::new_empty();
+        measures.put(DataElement::new(
+            tags::PIXEL_SPACING,
+            VR::DS,
+            PrimitiveValue::from(spacing),
+        ));
+        let mut group = InMemDicomObject::new_empty();
+        group.put(DataElement::new(
+            tags::PIXEL_MEASURES_SEQUENCE,
+            VR::SQ,
+            dcmnorm_core::value::DataSetSequence::from(vec![measures]),
+        ));
+        object.put(DataElement::new(
+            tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE,
+            VR::SQ,
+            dcmnorm_core::value::DataSetSequence::from(vec![group]),
+        ));
+        describe_wsi_layout(&[&object]).unwrap()
+    };
+    for bad in ["NaN\\NaN", "inf\\0.0005", "0.0005\\-inf"] {
+        let layout = with_spacing(bad);
+        assert_eq!(layout.levels[0].level.pixel_spacing_mm, None, "{bad}");
+        let json = super::wsi::wsi_layout_json(&layout);
+        assert!(
+            json["levels"][0]["level"].get("pixelSpacingMm").is_none(),
+            "{bad}: {}",
+            json["levels"][0]["level"]
+        );
+    }
+    let good = with_spacing("0.00025\\0.0005");
+    assert_eq!(
+        good.levels[0].level.pixel_spacing_mm,
+        Some([0.00025, 0.0005])
+    );
+}
