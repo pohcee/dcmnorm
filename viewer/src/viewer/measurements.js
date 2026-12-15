@@ -1500,7 +1500,7 @@
         const sv = o !== this && o.c && !o.c.destroyed && o.c.slideViewport;
         if (!sv) return false;
         if (sv.active && sv.slide && sv.slide.base && sv.slide.base.sop === sopUid && sv._study === studyUid) return true;
-        return !!(sv.loading && holds(o.c.selectedSeries));
+        return !!(sv.loading && holds(sv.pendingSeries || o.c.selectedSeries));
       });
       if (store && !shown) {
         for (const r of store.list({ studyUid })) {

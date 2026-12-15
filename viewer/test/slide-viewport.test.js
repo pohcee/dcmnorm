@@ -87,3 +87,79 @@ test("the tiles a view lists are bounded by MAX_VIEW_TILES even when a sparse le
   assert.equal(tiles.length, V.SlideViewport.MAX_VIEW_TILES);
   assert.equal(tiles.at(-1).frame, 2047);
 });
+
+test("a pane that was loading a slide another pane closed clears its measurements when its load is cancelled, superseded or fails, unless it opens the slide or another pane holds it", async () => {
+  const { MeasurementOverlay } = require("../src/viewer/measurements.js");
+  const layout = { levels: [level("S", 4000, 3000, 256)], extras: [], opticalPaths: [] };
+  const seriesOf = (sop, study) => ({ seriesInstanceUID: "SER-" + sop, instances: [{ studyInstanceUID: study, sopInstanceUID: sop }],
+    slide: { levels: [{ sopInstanceUID: sop, studyInstanceUID: study }], members: [], label: null, overview: null } });
+  const removed = [];
+  let records;
+  const store = { list: ({ studyUid }) => records.filter((r) => r.studyUid === studyUid), remove: (id) => { removed.push(id); records = records.filter((r) => r.id !== id); } };
+  const overlayOf = (controller) => Object.assign(Object.create(MeasurementOverlay.prototype), { c: controller, store: () => store, _closeTextInput() {} });
+  // Pane B: a slide viewport whose layout requests answer only when the test says so.
+  const pending = [];
+  const source = {
+    wsRequest() { let settle; const p = new Promise((resolve, reject) => { settle = { resolve, reject }; }); p.requestId = "r" + pending.length; pending.push(settle); return p; },
+    cancel() {},
+  };
+  const win = { devicePixelRatio: 1, cancelAnimationFrame() {} };
+  const canvas = { ownerDocument: { defaultView: win }, classList: { add() {}, remove() {} } };
+  const controllerB = {};
+  const vB = new V.SlideViewport({ controller: controllerB, area: null, canvas, source, cache: null });
+  Object.assign(vB, { _ensureLayer() {}, _attach() {}, _detach() {}, _viewChanged() {}, _cssSize: () => ({ width: 400, height: 300 }) });
+  controllerB.slideViewport = vB;
+  controllerB.measureOverlay = overlayOf(controllerB);
+  MeasurementOverlay.instances.add(controllerB.measureOverlay);
+  // Pane A showed slide S of study ST and closes it while B is loading S: the measurements stay for B.
+  const closingA = overlayOf({});
+  const series = seriesOf("S", "ST");
+  const startB = () => {
+    records = [{ id: "m1", space: "slide", sopUid: "S", studyUid: "ST" }];
+    removed.length = 0;
+    controllerB.selectedSeries = series;
+    const opened = vB.open(series);
+    MeasurementOverlay.prototype.clearSlide.call(closingA, "ST", "S");
+    assert.deepEqual(removed, [], "a pane loading the slide keeps its measurements");
+    return opened;
+  };
+  try {
+    startB();
+    vB.close();
+    assert.deepEqual(removed, ["m1"], "cancelled: no pane holds the slide, its measurements go");
+
+    startB();
+    const other = seriesOf("T", "ST");
+    controllerB.selectedSeries = other;
+    vB.open(other);
+    assert.deepEqual(removed, ["m1"], "superseded by another series: the measurements go");
+    vB.close();
+
+    const failed = startB();
+    pending.at(-1).reject(new Error("layout failed"));
+    await assert.rejects(failed);
+    assert.deepEqual(removed, ["m1"], "the layout request failed: the measurements go");
+
+    const empty = startB();
+    pending.at(-1).resolve({ layout: { levels: [], extras: [], opticalPaths: [] } });
+    await assert.rejects(empty, /No slide image/);
+    assert.deepEqual(removed, ["m1"], "the series has no slide image: the measurements go");
+
+    // Another pane still showing S keeps them when B is cancelled.
+    const showing = { c: { slideViewport: { active: true, slide: { base: { sop: "S" } }, _study: "ST" } } };
+    MeasurementOverlay.instances.add(showing);
+    startB();
+    vB.close();
+    MeasurementOverlay.instances.delete(showing);
+    assert.deepEqual(removed, [], "another pane holds the slide: the measurements stay");
+
+    const opened = startB();
+    pending.at(-1).resolve({ layout });
+    assert.equal(await opened, true);
+    assert.deepEqual(removed, [], "B opened the slide: the measurements stay");
+    vB.close();
+    assert.deepEqual(removed, ["m1"], "and go once B closes it");
+  } finally {
+    MeasurementOverlay.instances.delete(controllerB.measureOverlay);
+  }
+});

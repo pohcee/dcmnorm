@@ -486,7 +486,8 @@ hidden.
 pixels and the base level's pixel spacing, whatever level is on screen, and shown in µm or mm (in pixels when the slide
 has no PixelSpacing). They stay on their tissue through pan, zoom, rotation and flips. Slide measurements are never
 saved: the measurement save does not include them. They are shared by the panes showing the same slide and cleared when
-the last pane leaves it.
+the last pane leaves it. A pane still loading the slide counts as showing it; if that load is cancelled, replaced or fails,
+the measurements are cleared then, unless another pane holds the slide.
 
 **Key images.** K on a slide marks the base-level instance with no frame; the key image object stays standard. The
 view (centre, zoom, level, focal plane and optical path) is kept only in the viewer's draft, and opening the key image
