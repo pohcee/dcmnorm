@@ -97,8 +97,7 @@ fn push(
 // ---- shared tag-reading helpers -------------------------------------------------------------
 //
 // These deliberately read values the same way the rest of this crate's CLI/rendering code
-// already does (`to_str()` + manual backslash split for multi-valued DS/IS text, see
-// `numeric_values_tag` in exec/dcmnorm/src/main.rs) rather than `to_multi_float64` - that keeps a
+// already does (`to_str()` + manual backslash split for multi-valued DS/IS text) rather than `to_multi_float64` - that keeps a
 // malformed numeric component from turning into a hard read error, which matters here since the
 // whole point is inspecting possibly-broken files.
 

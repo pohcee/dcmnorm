@@ -51,6 +51,7 @@ mod test_support;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 mod texture_export;
+mod timing;
 mod types;
 #[cfg(feature = "video-codec")]
 mod video;
@@ -172,6 +173,7 @@ pub use texture_export::{
     resample_frame_2d, resample_rgb_frame_2d, ContentKind, DecodedFrame, DecodedRgbFrame,
     PackedTexture, SampleFormat, TextureCompression, TextureExportError, TextureMeta,
 };
+pub use timing::{display_frame_rate, frame_time_vector};
 pub use types::{
     BulkDataUriBuilder, BulkDataUriRequest, DicomIoError, DicomJsonBulkDataMode, DicomJsonError,
     DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions, ReadError,

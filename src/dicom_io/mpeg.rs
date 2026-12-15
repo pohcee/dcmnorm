@@ -11,6 +11,7 @@ use dcmnorm_transcode::TransferSyntaxRegistry;
 use super::io::{
     is_mpeg_transfer_syntax, normalize_transfer_syntax_uid, replace_with_decoded_video,
 };
+use super::timing;
 use super::types::TranscodeError;
 #[cfg(feature = "video-codec")]
 use super::video;
@@ -308,22 +309,8 @@ fn mark_as_lossy(object: &mut DefaultDicomObject, uid: &str, ratio: f64) {
         "1.2.840.10008.1.2.4.107" | "1.2.840.10008.1.2.4.108" => "ISO_23008_2",
         _ => "ISO_14496_10",
     };
-    let earlier = |tag| -> Vec<String> {
-        // A value held as UN (a reader that did not know the VR) is bytes of the same text.
-        let text = object.get(tag).and_then(|e| match e.value().primitive() {
-            Some(PrimitiveValue::U8(bytes)) => {
-                Some(String::from_utf8_lossy(bytes).into_owned().into())
-            }
-            _ => e.to_str().ok(),
-        });
-        text.map(|text| text.trim_matches([' ', '\0']).to_owned())
-            .filter(|text| !text.is_empty())
-            .map_or(Vec::new(), |text| {
-                text.split('\\').map(str::to_owned).collect()
-            })
-    };
-    let mut ratios = earlier(tags::LOSSY_IMAGE_COMPRESSION_RATIO);
-    let mut methods = earlier(tags::LOSSY_IMAGE_COMPRESSION_METHOD);
+    let mut ratios = timing::values(object, tags::LOSSY_IMAGE_COMPRESSION_RATIO);
+    let mut methods = timing::values(object, tags::LOSSY_IMAGE_COMPRESSION_METHOD);
     // Value n of one belongs to value n of the other, and files often have only one of the two (our
     // JPEG encoder writes no method). Empty values stand for what they do not say.
     let steps = ratios.len().max(methods.len());
@@ -420,8 +407,11 @@ impl std::fmt::Display for DeclaredFrames {
 }
 
 /// How many frames of `frame_len` bytes to encode from PixelData of `length` bytes. An error if it
-/// has fewer than NumberOfFrames says, or more, which would be lost without a word. What is no whole
-/// frame is padding.
+/// has fewer than NumberOfFrames says, or more, which would be lost without a word.
+///
+/// Bytes after the last frame that make no whole frame are left out on purpose, however many they
+/// are: real files have them (more padding than DICOM asks for, trailers of old systems), and no
+/// image is lost with them.
 pub(crate) fn frames_to_encode(
     object: &DefaultDicomObject,
     frame_len: u64,
@@ -481,11 +471,7 @@ impl VideoFrameClaim {
         {
             return None;
         }
-        let times = object
-            .get(tags::FRAME_TIME_VECTOR)
-            .and_then(|e| e.to_str().ok())
-            .filter(|text| !text.trim().is_empty())
-            .map_or(0, |text| text.split('\\').count());
+        let times = timing::values(object, tags::FRAME_TIME_VECTOR).len();
         let groups = object
             .get(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)
             .and_then(|e| e.items())
@@ -671,30 +657,10 @@ pub fn prepare_video_for_rendering(
     Ok((object, note))
 }
 
-/// The frame rate that the file records, in frames a second: CineRate, else FrameTime, else the mean
-/// of FrameTimeVector (both in milliseconds a frame).
-pub(crate) fn recorded_frame_rate(object: &DefaultDicomObject) -> Option<f64> {
-    let positive = |tag| -> Vec<f64> {
-        let text = object.get(tag).and_then(|e| e.to_str().ok());
-        text.iter()
-            .flat_map(|text| text.split('\\'))
-            .filter_map(|value| value.trim().parse().ok())
-            .filter(|value: &f64| value.is_finite() && *value > 0.0)
-            .collect()
-    };
-    let first = |tag| positive(tag).first().copied();
-    first(tags::CINE_RATE)
-        .or_else(|| first(tags::FRAME_TIME).map(|ms| 1000.0 / ms))
-        .or_else(|| {
-            let times = positive(tags::FRAME_TIME_VECTOR);
-            (!times.is_empty()).then(|| 1000.0 * times.len() as f64 / times.iter().sum::<f64>())
-        })
-}
-
 /// Frames per second for FFmpeg to encode at. Real-world cine loops nearly always record one; the
 /// default only matters for synthetic inputs.
 fn frames_per_second(object: &DefaultDicomObject) -> f64 {
-    recorded_frame_rate(object).unwrap_or(30.0)
+    timing::recorded_frame_rate(object).unwrap_or(30.0)
 }
 
 #[cfg(feature = "ffmpeg-codec-linked")]
@@ -1560,7 +1526,11 @@ mod tests {
             super::frames_to_encode(&with_number_of_frames(object, declared), 100, length)
         };
         assert_eq!(count(Some("3"), 300), Ok(3));
-        assert_eq!(count(Some("3"), 399), Ok(3), "padding");
+        // Real files have more behind the last frame than the one byte of padding: no whole frame,
+        // so no image, and accepted on purpose.
+        for length in [301, 302, 399] {
+            assert_eq!(count(Some("3"), length), Ok(3), "{length}");
+        }
         assert_eq!(count(None, 100), Ok(1));
         // A frame of one byte: the pad byte of odd-length PixelData is no second frame, but a
         // second frame is one. (A pad byte comes only after an odd length.)

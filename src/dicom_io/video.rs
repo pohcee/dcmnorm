@@ -17,6 +17,7 @@ use dcmnorm_video::{
 
 use super::io::{interleave_planar_frame, is_planar, normalize_transfer_syntax_uid};
 use super::mpeg::{self, Shape};
+use super::timing;
 
 const MAIN_LEVEL: &str = "1.2.840.10008.1.2.4.100";
 const HIGH_LEVEL: &str = "1.2.840.10008.1.2.4.101";
@@ -274,6 +275,7 @@ pub(crate) fn label(
 }
 
 /// `label` for a file whose rates are known as written.
+#[cfg(test)]
 pub(crate) fn label_written(
     uid: &str,
     width: u32,
@@ -283,20 +285,92 @@ pub(crate) fn label_written(
     written: &[Written],
     h264: bool,
 ) -> Result<Rational, String> {
-    rate_for(uid, width, height, samples, fps, written).map_err(|broken| {
+    let video = Candidate {
+        width,
+        height,
+        samples,
+        fps,
+        written,
+        oblong: None,
+    };
+    label_video(uid, &video, h264)
+}
+
+/// What decides which label a video may have.
+#[derive(Clone, Copy)]
+struct Candidate<'a> {
+    width: u32,
+    height: u32,
+    samples: u16,
+    fps: f64,
+    /// What `fps` is from, and whatever else the file says about its rate.
+    written: &'a [Written],
+    /// PixelAspectRatio, where the pixels are not square.
+    oblong: Option<(u32, u32)>,
+}
+
+/// A rule of the standard that a video breaks.
+struct Broken {
+    message: String,
+    /// It is about the frame rate, not the image.
+    rate: bool,
+    /// The attributes that cannot all be right.
+    contradictory: Vec<&'static str>,
+}
+
+impl Broken {
+    fn image(message: String) -> Self {
+        Broken {
+            message,
+            rate: false,
+            contradictory: Vec::new(),
+        }
+    }
+
+    fn rate(message: String) -> Self {
+        Broken {
+            message,
+            rate: true,
+            contradictory: Vec::new(),
+        }
+    }
+}
+
+fn label_video(uid: &str, video: &Candidate<'_>, h264: bool) -> Result<Rational, String> {
+    rate_for(uid, video).map_err(|broken| {
         if let Some(reason) = mpeg::refuse_fragmentable(uid) {
             return reason;
         }
-        if !matches!(samples, 1 | 3) || width == 0 || height == 0 {
-            return broken;
+        let Broken {
+            message,
+            rate,
+            mut contradictory,
+        } = broken;
+        if !matches!(video.samples, 1 | 3) || video.width == 0 || video.height == 0 {
+            return message;
+        }
+        if contradictory.is_empty() {
+            contradictory = names_in_conflict(video.written);
         }
         let other = [MAIN_LEVEL, HIGH_LEVEL]
             .into_iter()
-            .find(|other| rate_for(other, width, height, samples, fps, written).is_ok());
-        let advice = match (other, h264_for(width, height, fps)) {
+            .find(|other| rate_for(other, video).is_ok());
+        let advice = match (other, h264_for(video.width, video.height, video.fps)) {
+            // Every video syntax would signal one of them and contradict the other. (Where the
+            // image fits none of them, correcting does not help.)
+            (other, target)
+                if !contradictory.is_empty() && (rate || other.is_some() || target.is_some()) =>
+            {
+                format!(
+                    "Correct {} first, which contradict each other, or use {LOSSLESS}, which has \
+                     no frame rate of its own.",
+                    contradictory.join(" and ")
+                )
+            }
             (Some(other), _) => format!("Use {other} instead."),
-            // H.264 keeps the rate, and lossless HTJ2K keeps the pixels too.
-            (None, Some(target)) if h264 && broken.contains(RATE_RULE) => {
+            // H.264 takes the rate and the shape of the pixels, and lossless HTJ2K keeps the
+            // pixels too.
+            (None, Some(target)) if h264 && (rate || video.oblong.is_some()) => {
                 format!("Use {target} (H.264) or {LOSSLESS} instead.")
             }
             (None, Some(target)) if h264 => format!("Use {target} (H.264) instead."),
@@ -305,7 +379,7 @@ pub(crate) fn label_written(
                 format!("No video transfer syntax that dcmnorm writes allows it; use {LOSSLESS}.")
             }
         };
-        format!("{broken}. {advice}")
+        format!("{message}. {advice}")
     })
 }
 
@@ -327,38 +401,55 @@ fn no_h264_here() -> String {
     }
 }
 
+/// A rate that is refused, to three decimals, or more where it would look like one of `allowed`.
+fn shown(fps: f64, allowed: &[Rational]) -> String {
+    let rounded = |value: f64, decimals| {
+        let unit = 10f64.powi(decimals);
+        (value * unit).round() / unit
+    };
+    (3..10)
+        .map(|decimals| (decimals, rounded(fps, decimals)))
+        .find(|&(decimals, value)| {
+            let same = |r: &Rational| rounded(f64::from(r.num) / f64::from(r.den), decimals);
+            !allowed.iter().any(|r| same(r) == value)
+        })
+        .map_or(fps, |(_, value)| value)
+        .to_string()
+}
+
 /// The rate to signal, or the rule of PS3.5 8.2.5 and 8.2.6 that the video breaks.
-fn rate_for(
-    uid: &str,
-    width: u32,
-    height: u32,
-    samples: u16,
-    fps: f64,
-    written: &[Written],
-) -> Result<Rational, String> {
+fn rate_for(uid: &str, video: &Candidate<'_>) -> Result<Rational, Broken> {
+    let &Candidate {
+        width,
+        height,
+        samples,
+        fps,
+        written,
+        oblong,
+    } = video;
     let whole = |num| Rational { num, den: 1 };
-    let shown = (fps * 10.0).round() / 10.0;
     if !matches!(samples, 1 | 3) {
-        return Err(format!(
+        return Err(Broken::image(format!(
             "video has 1 or 3 samples per pixel, and SamplesPerPixel is {samples}"
-        ));
+        )));
     }
     match uid {
         MAIN_LEVEL => {
             const NAME: &str = "1.2.840.10008.1.2.4.100 (MPEG-2 Main Profile at Main Level)";
             if width == 0 || height == 0 || width > 720 || height > 576 {
-                return Err(format!(
+                return Err(Broken::image(format!(
                     "{NAME} allows images of up to 720x480 or 720x576, not {width}x{height}"
-                ));
+                )));
             }
             // Main Level has more than 480 lines at exactly 25 frames a second only.
             let tall = height > 480;
             let (lines, most) = if tall { (576, 25) } else { (480, 30) };
             if fps.round() > f64::from(most) {
-                return Err(format!(
+                return Err(Broken::rate(format!(
                     "{NAME} allows up to {most} frames a second for images of up to 720x{lines}, \
-                     not {shown} for {width}x{height}"
-                ));
+                     not {} for {width}x{height}",
+                    shown(fps, &[whole(most)])
+                )));
             }
             Ok(if tall {
                 whole(25)
@@ -383,11 +474,16 @@ fn rate_for(
                 (1280, 720) => (&rates[..], "25, 29.97, 30, 50, 59.94 and 60"),
                 (1920, 1080) => (&rates[..3], "25, 29.97 and 30"),
                 _ => {
-                    return Err(format!(
+                    return Err(Broken::image(format!(
                         "{NAME} allows images of 1280x720 and 1920x1080 only, not {width}x{height}"
-                    ))
+                    )))
                 }
             };
+            if let Some((down, across)) = oblong {
+                return Err(Broken::image(format!(
+                    "{NAME} allows square pixels only, and PixelAspectRatio is {down}\\{across}"
+                )));
+            }
             // A file without a rate is at the default one, which it writes as a CineRate.
             let default = [Written::CineRate(fps.to_string())];
             let written = if written.is_empty() {
@@ -412,40 +508,34 @@ fn rate_for(
                     .filter(|other| *other != w && !w.overlaps(other))
                     .map(|other| format!(", and it disagrees with {}", other.describe()))
                     .collect();
-                return Err(format!(
+                return Err(Broken::rate(format!(
                     "{NAME} allows {named} frames a second for {width}x{height} ({RATE_RULE}, \
                      PS3.5 8.2.6), but {} ({} frames a second), which is none of them{conflicts}",
                     w.describe(),
-                    (w.approx_fps() * 10.0).round() / 10.0,
-                ));
+                    shown(w.approx_fps(), rates),
+                )));
             }
             let mut candidates = rates.to_vec();
             for fits in &fitting {
                 candidates.retain(|r| fits.contains(r));
             }
             if candidates.is_empty() {
-                let pair = (0..written.len())
-                    .flat_map(|i| (i + 1..written.len()).map(move |j| (i, j)))
-                    .find(|&(i, j)| !written[i].overlaps(&written[j]));
-                let conflict = match pair {
-                    Some((i, j)) => format!(
-                        "{} and {} disagree: no frame rate fits both",
-                        written[i].describe(),
-                        written[j].describe()
+                let mut at_odds = in_conflict(written);
+                if at_odds.is_empty() {
+                    // Any two of them could mean one rate, but not one of the table.
+                    at_odds = written.iter().collect();
+                }
+                let said: Vec<String> = at_odds.iter().map(|w| w.describe()).collect();
+                return Err(Broken {
+                    message: format!(
+                        "{NAME} cannot signal one frame rate for {width}x{height} that agrees with \
+                         the attributes ({RATE_RULE}, PS3.5 8.2.6): {} disagree, and no frame rate \
+                         fits all of them",
+                        said.join(" and ")
                     ),
-                    None => format!(
-                        "no rate of the table fits all of {}",
-                        written
-                            .iter()
-                            .map(Written::describe)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                };
-                return Err(format!(
-                    "{NAME} cannot signal one frame rate for {width}x{height} that agrees with \
-                     the attributes ({RATE_RULE}, PS3.5 8.2.6): {conflict}"
-                ));
+                    rate: true,
+                    contradictory: at_odds.iter().map(|w| w.name()).collect(),
+                });
             }
             // Of several that fit (30 and 29.97 for a 33 ms, say) the one nearest to the first.
             let target = written.first().map_or(fps, Written::approx_fps);
@@ -455,7 +545,9 @@ fn rate_for(
             });
             Ok(*nearest.expect("a rate fits"))
         }
-        _ => Err(format!("{uid} is not an MPEG-2 transfer syntax")),
+        _ => Err(Broken::image(format!(
+            "{uid} is not an MPEG-2 transfer syntax"
+        ))),
     }
 }
 
@@ -533,8 +625,9 @@ impl Frac {
 }
 
 /// `text` as written: digits with an optional point and exponent. Devices pad and overshoot, so
-/// the unit is that of the last digit after the point that is not 0 (33.330000 is as 33.33, 33.0
-/// as 33, 40 is 40), never less than 0.0001, and digits after the ninth are cut off.
+/// zeros at either end say nothing (33.330000 is as 33.33, 33.0 as 33, 0000000000000040 as 40),
+/// digits after the ninth decimal are cut off, and the unit is that of the last digit that is left
+/// after the point, never less than 0.0001.
 fn decimal(text: &str) -> Option<Decimal> {
     let text = text.trim();
     let text = text.strip_prefix('+').unwrap_or(text);
@@ -543,25 +636,47 @@ fn decimal(text: &str) -> Option<Decimal> {
         None => (text, 0),
     };
     let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
-    let fraction = fraction.get(..9).unwrap_or(fraction);
-    let digits = format!("{whole}{fraction}");
-    if digits.is_empty()
-        || digits.len() > 15
-        || !digits.bytes().all(|b| b.is_ascii_digit())
-        || exponent.unsigned_abs() > 30
-    {
+    let all = format!("{whole}{fraction}");
+    if all.is_empty() || !all.bytes().all(|b| b.is_ascii_digit()) || exponent.unsigned_abs() > 30 {
         return None;
     }
-    let written = i32::try_from(fraction.trim_end_matches('0').len()).ok()?;
-    let cut = i32::try_from(fraction.len()).ok()?;
+    let mut digits = all.trim_start_matches('0');
+    let mut s = exponent.checked_sub(i32::try_from(fraction.len()).ok()?)?;
+    while s < 0 && (s < -9 || digits.ends_with('0')) && !digits.is_empty() {
+        digits = &digits[..digits.len() - 1];
+        s += 1;
+    }
     Some(Decimal {
-        m: digits.parse().ok()?,
-        s: exponent - cut,
-        unit: (exponent - written).clamp(-4, 0),
+        // What is too long to count with is no fit, as everywhere here.
+        m: if digits.is_empty() {
+            0
+        } else {
+            digits.parse().ok()?
+        },
+        s,
+        unit: s.clamp(-4, 0),
     })
 }
 
+/// Those of the attributes that contradict another one: no single rate fits both.
+fn in_conflict(written: &[Written]) -> Vec<&Written> {
+    let conflicts = |w: &&Written| written.iter().any(|other| !w.overlaps(other));
+    written.iter().filter(conflicts).collect()
+}
+
+fn names_in_conflict(written: &[Written]) -> Vec<&'static str> {
+    in_conflict(written).iter().map(|w| w.name()).collect()
+}
+
 impl Written {
+    fn name(&self) -> &'static str {
+        match self {
+            Written::CineRate(_) => "CineRate",
+            Written::FrameTime(_) => "FrameTime",
+            Written::FrameTimeVector(_) => "FrameTimeVector",
+        }
+    }
+
     /// The attribute and what it says, for a message.
     fn describe(&self) -> String {
         match self {
@@ -685,35 +800,16 @@ impl Written {
 }
 
 /// The rates that the file records, as written, each usable one of CineRate, FrameTime and
-/// FrameTimeVector. What `mpeg::recorded_frame_rate` takes the first of.
+/// FrameTimeVector. What `timing::recorded_frame_rate` takes the first of.
 fn written_rates(object: &DefaultDicomObject) -> Vec<Written> {
-    let usable = |tag| -> Vec<String> {
-        let text = object.get(tag).and_then(|e| e.to_str().ok());
-        text.iter()
-            .flat_map(|text| text.split('\\'))
-            .map(str::trim)
-            .filter(|value| {
-                value
-                    .parse::<f64>()
-                    .is_ok_and(|number| number.is_finite() && number > 0.0)
-            })
-            .map(str::to_owned)
-            .collect()
+    let usable = |tag| {
+        let values = timing::positive_values(object, tag).into_iter();
+        values.map(|(text, _)| text)
     };
     let mut rates = Vec::new();
-    rates.extend(
-        usable(tags::CINE_RATE)
-            .into_iter()
-            .next()
-            .map(Written::CineRate),
-    );
-    rates.extend(
-        usable(tags::FRAME_TIME)
-            .into_iter()
-            .next()
-            .map(Written::FrameTime),
-    );
-    let vector = usable(tags::FRAME_TIME_VECTOR);
+    rates.extend(usable(tags::CINE_RATE).next().map(Written::CineRate));
+    rates.extend(usable(tags::FRAME_TIME).next().map(Written::FrameTime));
+    let vector: Vec<String> = usable(tags::FRAME_TIME_VECTOR).collect();
     if !vector.is_empty() {
         rates.push(Written::FrameTimeVector(vector));
     }
@@ -893,15 +989,12 @@ impl<'a> Source<'a> {
 /// The native frames of `object` as one MPEG-2 stream that may be labelled `uid`.
 pub(crate) fn encode(object: &DefaultDicomObject, uid: &str) -> Result<Vec<u8>, String> {
     let shape = Shape::of(object)?;
-    if uid == HIGH_LEVEL {
-        refuse_oblong_pixels(object)?;
-    }
     let source = Source::of(object, &shape)?;
     // A file without timing is taken to be at 25 frames a second, the one rate that every size may
     // have: the attributes say nothing, so the stream disagrees with none. A recorded rate that the
     // label cannot signal is refused (PS3.5 8.2.5 and 8.2.6); for Main Level the stream still
     // names the nearest rate.
-    let recorded = mpeg::recorded_frame_rate(object).filter(|_| source.frames > 1);
+    let recorded = timing::recorded_frame_rate(object).filter(|_| source.frames > 1);
     let fps = recorded.unwrap_or(25.0);
     // Main Level still signals the nearest rate, but a refusal is advised by what High Level takes.
     let written = if recorded.is_some() {
@@ -909,17 +1002,20 @@ pub(crate) fn encode(object: &DefaultDicomObject, uid: &str) -> Result<Vec<u8>, 
     } else {
         Vec::new()
     };
-    let (width, height) = (u32::from(shape.columns), u32::from(shape.rows));
-    let samples = shape.samples_per_pixel;
-    let frame_rate = label_written(uid, width, height, samples, fps, &written, true)
+    let video = Candidate {
+        width: u32::from(shape.columns),
+        height: u32::from(shape.rows),
+        samples: shape.samples_per_pixel,
+        fps,
+        written: &written,
+        oblong: oblong_pixels(object),
+    };
+    let frame_rate = label_video(uid, &video, true)
         // Only a refusal needs to know about FFmpeg.
-        .or_else(|_| {
-            let h264 = mpeg::can_write_h264();
-            label_written(uid, width, height, samples, fps, &written, h264)
-        })?;
+        .or_else(|_| label_video(uid, &video, mpeg::can_write_h264()))?;
     let config = Mpeg2Config {
-        width,
-        height,
+        width: video.width,
+        height: video.height,
         frame_rate,
         quantiser: DEFAULT_QUANTISER,
     };
@@ -927,22 +1023,16 @@ pub(crate) fn encode(object: &DefaultDicomObject, uid: &str) -> Result<Vec<u8>, 
         .map_err(|e| format!("{e}; use {LOSSLESS}"))
 }
 
-/// High Level has square pixels only (PS3.5 8.2.6).
-fn refuse_oblong_pixels(object: &DefaultDicomObject) -> Result<(), String> {
-    let text = object
-        .get(tags::PIXEL_ASPECT_RATIO)
-        .and_then(|e| e.to_str().ok())
-        .unwrap_or_default();
-    let ratio: Vec<u32> = text
-        .split('\\')
-        .filter_map(|value| value.trim().parse().ok())
+/// PixelAspectRatio where it says that the pixels are not square, which High Level does not allow
+/// (PS3.5 8.2.6).
+fn oblong_pixels(object: &DefaultDicomObject) -> Option<(u32, u32)> {
+    let ratio: Vec<u32> = timing::values(object, tags::PIXEL_ASPECT_RATIO)
+        .iter()
+        .filter_map(|value| value.parse().ok())
         .collect();
     match ratio[..] {
-        [down, across] if down != across => Err(format!(
-            "{HIGH_LEVEL} (MPEG-2 Main Profile at High Level) allows square pixels only, and \
-             PixelAspectRatio is {down}\\{across}; use {LOSSLESS}"
-        )),
-        _ => Ok(()),
+        [down, across] if down != across => Some((down, across)),
+        _ => None,
     }
 }
 

@@ -1159,15 +1159,22 @@ output is identical on every platform and for any number of threads.
   59 and 61 are not 50 and 60). A `FrameTime` is the frame time of a table rate rounded or cut off
   at its last digit: 33, 33.3 and 33.33 ms are 30 fps, 17 and 16 ms are 60, and 33.8, 20.4, 19, 21
   and 41.67 (24 fps) are refused. `FrameTimeVector` is judged by its mean, at the digits of its
-  coarsest value. A value is read to its last digit after the decimal point that is not 0 (33.330000
-  is as 33.33, 33.0 as 33, 40 is 40), never finer than 0.0001, and digits after the ninth are cut
-  off. Every one of the three that is recorded must fit the one rate that the stream
+  coarsest value. Values that are 0, negative or not a number are left out of the mean: the first
+  increment is always 0, so `0\40\40` has a mean of 40 ms, not 26.67. A vector of more than 65,534
+  bytes, which is UN in a file of explicit VR, is read like any other.
+  A value is read to its last digit after the decimal point that is not 0 (33.330000
+  is as 33.33, 33.0 as 33, 0000000000000040 as 40), never finer than 0.0001, and digits after the
+  ninth are cut off. Every one of the three that is recorded must fit the one rate that the stream
   signals: `CineRate` 30 with `FrameTime` 33.37 is 29.97, but `CineRate` 30 with `FrameTime` 100 is
-  refused, naming both. `.100` still writes the nearest rate it can into the stream, from the
+  refused, naming both. Attributes that contradict each other are to be corrected first: an H.264
+  stream would contradict one of them as well, so the message offers only that or `.201`. `.101` also
+  has square pixels only, and is not offered for a `PixelAspectRatio` such as `4\3`. `.100` still writes the nearest rate it can into the stream, from the
   first recorded one only, and keeps the recorded values in the attributes.
   Video outside these limits is refused with a message that names a transfer syntax that does
   allow it (the other MPEG-2 syntax, else an H.264 one, which needs FFmpeg), or `.201` (lossless
-  HTJ2K) when no video syntax does. Only 8-bit MONOCHROME2, RGB, YBR_FULL and YBR_FULL_422 (even columns) data is encoded. The fragmentable
+  HTJ2K) when no video syntax does. Only 8-bit MONOCHROME2, RGB, YBR_FULL and YBR_FULL_422 (even
+  columns) data is encoded. PixelData must hold as many frames as NumberOfFrames says; bytes after
+  the last one that make no whole frame are ignored, because real files have them. The fragmentable
   variants (`.100.1`, `.101.1`) are read but not written.
 - NumberOfFrames that disagrees with the stream: the stream's count wins, the attribute is
   corrected, and `dcmnorm` prints a `warning:` line on stderr with both numbers (and names

@@ -13,7 +13,8 @@ use dcmnorm_encoding::transfer_syntax::TransferSyntaxIndex;
 
 use super::io::{
     can_encode_transfer_syntax, is_mpeg_transfer_syntax, list_transfer_syntax_support,
-    read_dicom_file, transcode_dcmnorm_object, video_engine_name_for,
+    read_dicom_bytes, read_dicom_file, transcode_dcmnorm_object, video_engine_name_for,
+    write_dicom_bytes,
 };
 use super::mpeg;
 use super::render::{
@@ -425,7 +426,14 @@ fn label_rules() {
             10.0,
             vec!["8.2.6", "10", "25", H264, HTJ2K],
         ),
-        (HIGH, 1280, 720, 1, 23.976, vec!["8.2.6", "24", H264, HTJ2K]),
+        (
+            HIGH,
+            1280,
+            720,
+            1,
+            23.976,
+            vec!["8.2.6", "23.976", H264, HTJ2K],
+        ),
         (
             HIGH,
             1280,
@@ -552,6 +560,24 @@ fn high_level_judges_the_written_rates() {
             rate(30, 1),
         ),
         (vec![time("20")], rate(50, 1)),
+        // Zeros in front, up to the 16 bytes of a DS, and exponents.
+        (vec![time("0000000000000040")], rate(25, 1)),
+        (vec![time("+000000000000040")], rate(25, 1)),
+        (vec![time("00000000000033.3")], rate(30, 1)),
+        (vec![time("040.000000000000")], rate(25, 1)),
+        (vec![time("40.0000000000000")], rate(25, 1)),
+        (vec![time("33.3333333333333")], rate(30, 1)),
+        (vec![time("40000000000E-9")], rate(25, 1)),
+        (vec![time("33000E-3")], rate(30, 1)),
+        (vec![time("3333E-2")], rate(30, 1)),
+        (vec![time("0.000000000033E12")], rate(30, 1)),
+        (vec![time(".04E3")], rate(25, 1)),
+        (vec![time("4.E1")], rate(25, 1)),
+        (vec![cine("000000000025")], rate(25, 1)),
+        (
+            vec![vector(&["0000000000000040", "0000000000000040"])],
+            rate(25, 1),
+        ),
         // Rounded or cut off.
         (vec![time("17")], rate(60000, 1001)),
         (vec![time("16")], rate(60, 1)),
@@ -592,6 +618,10 @@ fn high_level_judges_the_written_rates() {
         vec![time("19.000")],
         vec![time("33.800000")],
         vec![time("41.670000")],
+        vec![time("0000000000000041")],
+        vec![time("00000000000020.4")],
+        vec![time("33800E-3")],
+        vec![time("9999999999999999")],
         vec![cine("49.0")],
         vec![cine("61.000")],
         vec![vector(&["100", "100"])],
@@ -661,6 +691,187 @@ fn a_refusal_names_the_disagreement_that_there_is() {
     );
 }
 
+/// The rate in a refusal is not rounded to one that would have been allowed.
+#[test]
+fn a_refused_rate_is_shown_as_it_is() {
+    use super::video::{label_written, Written};
+    let time = |text: &str| [Written::FrameTime(text.to_owned())];
+    for (text, shown) in [
+        ("33.35", "29.985"),
+        ("41.67", "23.998"),
+        ("100", "10"),
+        // To three decimals these are 30, 29.97 and 25.
+        ("33.3334", "29.9999"),
+        ("33.3671", "29.9696"),
+        ("39.9999", "25.0001"),
+    ] {
+        let message = label_written(HIGH, 1280, 720, 3, 25.0, &time(text), true).expect_err(text);
+        assert!(
+            message.contains(&format!("({shown} frames a second), which is none of them")),
+            "{text}: {message}"
+        );
+    }
+    let message = check_label(MAIN, 320, 240, 1, 30.5).unwrap_err();
+    assert!(message.contains("not 30.5 for"), "{message}");
+}
+
+/// Where the attributes contradict each other, every video syntax would signal one of them and
+/// leave the other as it is: they are to be corrected first, whichever label was asked for.
+#[test]
+fn contradicting_attributes_are_to_be_corrected_first() {
+    use super::video::{label_written, Written};
+    let cine = |text: &str| Written::CineRate(text.to_owned());
+    let time = |text: &str| Written::FrameTime(text.to_owned());
+    let vector = |text: &str| Written::FrameTimeVector(vec![text.to_owned(); 2]);
+    let refused = |uid, (width, height), fps, written: &[Written], h264| {
+        label_written(uid, width, height, 3, fps, written, h264).unwrap_err()
+    };
+    let hd = (1280, 720);
+    for (uid, size, fps, written, names) in [
+        (
+            HIGH,
+            hd,
+            25.0,
+            vec![cine("25"), time("100")],
+            "CineRate and FrameTime",
+        ),
+        (
+            HIGH,
+            hd,
+            25.0,
+            vec![cine("25"), time("33.33")],
+            "CineRate and FrameTime",
+        ),
+        (
+            HIGH,
+            hd,
+            100.0,
+            vec![cine("100"), time("40")],
+            "CineRate and FrameTime",
+        ),
+        // Beyond H.264, too.
+        (
+            HIGH,
+            hd,
+            900.0,
+            vec![cine("900"), time("40")],
+            "CineRate and FrameTime",
+        ),
+        (
+            HIGH,
+            hd,
+            30.0,
+            vec![time("33.3"), vector("40")],
+            "FrameTime and FrameTimeVector",
+        ),
+        (
+            HIGH,
+            hd,
+            25.0,
+            vec![cine("25"), time("100"), vector("33.3")],
+            "CineRate and FrameTime and FrameTimeVector",
+        ),
+        // Refused for its size or its rate, and no other label would do.
+        (
+            MAIN,
+            hd,
+            25.0,
+            vec![cine("25"), time("100")],
+            "CineRate and FrameTime",
+        ),
+        (
+            MAIN,
+            (320, 240),
+            60.0,
+            vec![cine("60"), time("100")],
+            "CineRate and FrameTime",
+        ),
+        (
+            HIGH,
+            (1024, 768),
+            25.0,
+            vec![cine("25"), time("100")],
+            "CineRate and FrameTime",
+        ),
+        (
+            HIGH,
+            (640, 480),
+            25.0,
+            vec![cine("25"), time("100")],
+            "CineRate and FrameTime",
+        ),
+    ] {
+        for h264 in [true, false] {
+            let message = refused(uid, size, fps, &written, h264);
+            assert!(
+                message.contains(&format!("Correct {names} first")) && message.contains(HTJ2K),
+                "{written:?}: {message}"
+            );
+            assert!(
+                !message.contains("H.264") && !message.contains("FFmpeg"),
+                "{written:?}: {message}"
+            );
+        }
+    }
+    // Timing that only `.101` cannot signal still has H.264 to go to.
+    for written in [
+        vec![cine("24")],
+        vec![cine("24"), time("41.67")],
+        vec![cine("10"), time("100"), vector("100")],
+    ] {
+        let message = refused(HIGH, hd, 24.0, &written, true);
+        assert!(
+            message.contains(H264) && message.contains(HTJ2K) && !message.contains("Correct"),
+            "{written:?}: {message}"
+        );
+    }
+    // An image that no video syntax takes is none after a correction either.
+    let message = refused(MAIN, (1023, 767), 25.0, &[cine("25"), time("100")], true);
+    assert!(
+        message.contains(HTJ2K) && !message.contains("Correct"),
+        "{message}"
+    );
+}
+
+/// FrameTimeVector of more than 65,534 bytes is UN in a file of explicit VR (PS3.3 C.7.6.5).
+#[test]
+fn a_frame_time_vector_stored_as_un_is_read() {
+    let un = |object: &mut DefaultDicomObject, increment: &str, count: usize| {
+        let text = format!("0{}", format!("\\{increment}").repeat(count - 1));
+        object.put(DataElement::new(
+            tags::FRAME_TIME_VECTOR,
+            VR::UN,
+            PrimitiveValue::from(text.into_bytes()),
+        ));
+    };
+    for (increment, rate) in [
+        ("40", (25, 1)),
+        ("33.33", (30, 1)),
+        ("33.37", (30000, 1001)),
+    ] {
+        let mut source = cine(1280, 720, 1, 2);
+        un(&mut source, increment, 30_000);
+        // As it comes from a file.
+        let source = read_dicom_bytes(write_dicom_bytes(&mut source).unwrap()).unwrap();
+        assert_eq!(source.get(tags::FRAME_TIME_VECTOR).unwrap().vr(), VR::UN);
+        assert_eq!(signalled_rate(&to(&source, HIGH)), rate, "{increment}");
+    }
+    let mut source = cine(1280, 720, 1, 2);
+    un(&mut source, "100", 30_000);
+    let message = refusal(&source, HIGH);
+    assert!(
+        message.contains("FrameTimeVector (29999 values") && message.contains("is 100\\100"),
+        "{message}"
+    );
+    // It is counted in values, not in bytes.
+    let mut object = clip("ipb_closed");
+    un(&mut object, "40", 36);
+    assert_eq!(video_frame_count_note(&object), None);
+    un(&mut object, "40", 30_000);
+    let note = video_frame_count_note(&object).unwrap();
+    assert!(note.contains("still describes 30000 frames"), "{note}");
+}
+
 /// A refused `.100` is told to use `.101` where the attributes fit it, as before: High Level takes
 /// the rate as the attributes write it, so does the advice.
 #[test]
@@ -679,6 +890,22 @@ fn a_refusal_of_main_level_advises_high_level_by_the_attributes() {
     }
     let message = refusal(&attributes(Some("30"), "100"), MAIN);
     assert!(!message.contains(HIGH), "{message}");
+
+    // `.101` has square pixels only, so it is no advice for others.
+    for (ratio, square) in [
+        ("1\\1", true),
+        ("2\\2", true),
+        ("4\\3", false),
+        ("1\\2", false),
+    ] {
+        for rate in ["40", "33.33"] {
+            let mut source = attributes(None, rate);
+            put_text(&mut source, tags::PIXEL_ASPECT_RATIO, VR::IS, ratio);
+            let message = refusal(&source, MAIN);
+            assert_eq!(message.contains(HIGH), square, "{ratio}: {message}");
+            assert_eq!(message.contains(HTJ2K), !square, "{ratio}: {message}");
+        }
+    }
 }
 
 /// What comes of the attributes of a file, all of them: `.101` signals the one rate that every one
@@ -763,15 +990,15 @@ fn high_level_without_a_rate_signals_25() {
 /// 60 a second is too fast for `.100`, also when only FrameTime or FrameTimeVector says so.
 #[test]
 fn the_recorded_rate_decides() {
-    for (tag, vr, value) in [
-        (tags::CINE_RATE, VR::IS, "60"),
-        (tags::FRAME_TIME, VR::DS, "16.67"),
-        (tags::FRAME_TIME_VECTOR, VR::DS, "0\\16.67\\16.66"),
+    for (tag, vr, value, shown) in [
+        (tags::CINE_RATE, VR::IS, "60", "60"),
+        (tags::FRAME_TIME, VR::DS, "16.67", "59.988"),
+        (tags::FRAME_TIME_VECTOR, VR::DS, "0\\16.67\\16.66", "60.006"),
     ] {
         let mut source = cine(320, 240, 1, 3);
         put_text(&mut source, tag, vr, value);
         let message = refusal(&source, MAIN);
-        assert!(message.contains("60"), "{message}");
+        assert!(message.contains(&format!("not {shown} for")), "{message}");
         assert!(message.contains(H264), "{message}");
     }
 }
@@ -1211,7 +1438,18 @@ fn frames_beyond_number_of_frames_are_not_dropped() {
         assert!(message.contains(declared.unwrap_or("no ")), "{message}");
     }
 
-    // What is no whole frame is padding.
+    // Bytes after the last frame that make no whole frame are left out on purpose, also where they
+    // are more than the one byte that DICOM pads with: real files have them.
+    let exact = cine(16, 16, 1, 2);
+    let expected = fragments(&to(&exact, MAIN));
+    for length in [513, 514, 767] {
+        let mut longer = exact.clone();
+        let mut data = pixels(&exact);
+        data.truncate(512);
+        data.resize(length, 0xAA);
+        put_pixels(&mut longer, data);
+        assert!(fragments(&to(&longer, MAIN)) == expected, "{length}");
+    }
     let mut padded = source.clone();
     let mut data = pixels(&source);
     data.resize(5 * 320 * 240 - 2, 0);

@@ -335,7 +335,15 @@ class DicomDataset {
 
   get numberOfFrames() { return Math.max(1, this.getInt(constants.Tag.NumberOfFrames, 1)); }
   get frameTimeMillis() { return this.getNumber(constants.Tag.FrameTime, null); }
-  get frameTimeVector() { return this.has(constants.Tag.FrameTimeVector) ? this.getNumbers(constants.Tag.FrameTimeVector) : null; }
+  get frameTimeVector() {
+    const e = this._elements.get(constants.Tag.FrameTimeVector);
+    if (e && e.type === "bytes") {
+      // In Explicit VR a value of more than 65,534 bytes is UN: the bytes of the same text.
+      const text = Buffer.from(e.value).toString("latin1").replace(/[ \0]+$/, "");
+      return text ? text.split("\\").map(Number) : [];
+    }
+    return this.getNumbers(constants.Tag.FrameTimeVector);
+  }
 
   /** Vertical / horizontal pixel size: PixelAspectRatio, else the PixelSpacing ratio, else 1. */
   get pixelAspectRatio() {

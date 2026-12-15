@@ -448,7 +448,15 @@ public final class DicomDataset implements Iterable<DicomElement> {
     /** FrameTimeVector (0018,1065): milliseconds from the previous frame, per frame; {@code null}
      * if absent. */
     public double[] frameTimeVector() {
-        return contains(Tag.FrameTimeVector) ? getDoubles(Tag.FrameTimeVector) : null;
+        DicomElement element = elements.get(Tag.FrameTimeVector);
+        if (element == null || element.getValueType() != DicomElement.ValueType.BYTES) {
+            return getDoubles(Tag.FrameTimeVector);
+        }
+        // In Explicit VR a value of more than 65,534 bytes is UN: the bytes of the same text.
+        String text = new String((byte[]) element.rawValue(), java.nio.charset.StandardCharsets.ISO_8859_1);
+        text = text.replace('\0', ' ').trim();
+        return text.isEmpty() ? new double[0]
+            : Arrays.stream(text.split("\\\\")).mapToDouble(s -> Double.parseDouble(s.trim())).toArray();
     }
 
     /** The frame rate in frames per second: CineRate, else RecommendedDisplayFrameRate, else

@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 use clap::{ArgAction, CommandFactory, FromArgMatches, Parser, ValueEnum};
 use dcmnorm::dicom_io::{
     apply_filter_to_object, assign_file_ids, build_volume, canonical_view_basis, check_dicom_logic,
-    collect_dicomdir_entries, compute_frame_histogram, compute_instance_histograms, generate_uid,
-    is_whole_slide_file, is_whole_slide_object, jpeg2000_codec_summary, jpeg2000_engine_name_for,
-    kakadu_ffi_enabled, list_transfer_syntax_support, pack_dicom_frame_texture,
-    pack_volume_texture, parse_attribute_override, parse_filter_requests, plane_params_for_region,
+    collect_dicomdir_entries, compute_frame_histogram, compute_instance_histograms,
+    display_frame_rate, generate_uid, is_whole_slide_file, is_whole_slide_object,
+    jpeg2000_codec_summary, jpeg2000_engine_name_for, kakadu_ffi_enabled,
+    list_transfer_syntax_support, pack_dicom_frame_texture, pack_volume_texture,
+    parse_attribute_override, parse_filter_requests, plane_params_for_region,
     prepare_video_for_rendering, probe_dicom_file_for_sop_class_uid,
     read_dcmnorm_object_for_filter, read_dicom_bytes, read_dicom_file,
     read_dicom_file_deferring_bulk_data, read_dicom_file_for_frame, read_dicom_json_with_options,
@@ -3125,7 +3126,7 @@ fn run_dicom_to_render_with_object(
 
         let fps = cli
             .render_fps
-            .or_else(|| default_render_fps_from_dicom(&object))
+            .or_else(|| display_frame_rate(&object).map(|(rate, _)| rate))
             .unwrap_or(24.0);
 
         verbose_log(cli, format!("Using MPEG4 frame rate: {fps}"));
@@ -5583,64 +5584,6 @@ fn frame_output_path(
 fn verbose_log(cli: &Cli, message: impl AsRef<str>) {
     if cli.verbose {
         eprintln!("[dcmnorm] {}", message.as_ref());
-    }
-}
-
-fn default_render_fps_from_dicom(object: &dcmnorm_object::DefaultDicomObject) -> Option<f64> {
-    first_numeric_tag(object, tags::RECOMMENDED_DISPLAY_FRAME_RATE_IN_FLOAT)
-        .or_else(|| first_numeric_tag(object, tags::RECOMMENDED_DISPLAY_FRAME_RATE))
-        .or_else(|| first_numeric_tag(object, tags::CINE_RATE))
-        .or_else(|| {
-            first_numeric_tag(object, tags::FRAME_TIME)
-                .filter(|frame_time_ms| *frame_time_ms > 0.0)
-                .map(|frame_time_ms| 1000.0 / frame_time_ms)
-        })
-        .or_else(|| {
-            numeric_values_tag(object, tags::FRAME_TIME_VECTOR).and_then(|values| {
-                let valid = values
-                    .into_iter()
-                    .filter(|value| value.is_finite() && *value > 0.0)
-                    .collect::<Vec<_>>();
-
-                if valid.is_empty() {
-                    return None;
-                }
-
-                let mean_ms = valid.iter().sum::<f64>() / valid.len() as f64;
-                Some(1000.0 / mean_ms)
-            })
-        })
-        .filter(|fps| fps.is_finite() && *fps > 0.0)
-}
-
-fn first_numeric_tag(
-    object: &dcmnorm_object::DefaultDicomObject,
-    tag: dcmnorm_core::Tag,
-) -> Option<f64> {
-    object
-        .get(tag)
-        .and_then(|element| element.to_str().ok())
-        .and_then(|text| {
-            text.split('\\')
-                .next()
-                .and_then(|part| part.trim().parse::<f64>().ok())
-        })
-}
-
-fn numeric_values_tag(
-    object: &dcmnorm_object::DefaultDicomObject,
-    tag: dcmnorm_core::Tag,
-) -> Option<Vec<f64>> {
-    let text = object.get(tag).and_then(|element| element.to_str().ok())?;
-    let values = text
-        .split('\\')
-        .filter_map(|part| part.trim().parse::<f64>().ok())
-        .collect::<Vec<_>>();
-
-    if values.is_empty() {
-        None
-    } else {
-        Some(values)
     }
 }
 
