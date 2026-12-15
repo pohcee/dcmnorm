@@ -5,7 +5,7 @@ mod headers;
 use headers::{
     extension_id, frame_rate, parse_display_ext, parse_picture, parse_picture_ext_structure,
     parse_sequence, parse_sequence_ext, PictureType, Sequence, SequenceExt, StartCodes, EXTENSION,
-    GROUP, PICTURE, SEQUENCE, SEQUENCE_END,
+    GROUP, PICTURE, SEQUENCE, SEQUENCE_END, USER_DATA,
 };
 
 use crate::segment::{plan, AccessUnit};
@@ -25,6 +25,7 @@ struct Pic {
     /// Where its bytes start, including any sequence or GOP header in front of it.
     start: usize,
     kind: PictureType,
+    temporal_reference: u32,
     /// 1 top field, 2 bottom field, 3 frame.
     structure: u32,
     /// A sequence or GOP header came right before: a new frame starts here.
@@ -35,15 +36,39 @@ struct Pic {
 struct OpenPic {
     start: usize,
     kind: PictureType,
+    temporal_reference: u32,
     after_header: bool,
+}
+
+/// What followed a sequence header.
+enum Following {
+    /// Something other than a sequence extension: an MPEG-1 stream, or one that lost it.
+    Nothing,
+    /// A sequence extension that cannot be read (damaged).
+    Unreadable,
+    Extension(SequenceExt),
+}
+
+/// Which headers may legally have extensions after them; scalable extensions count only there.
+#[derive(PartialEq)]
+enum After {
+    Other,
+    Sequence,
+    Picture,
 }
 
 fn finish_sequence(
     first: &mut Option<Info>,
     seq: Sequence,
-    ext: Option<SequenceExt>,
+    following: Following,
     limits: &Limits,
 ) -> Result<(), VideoError> {
+    let ext = match following {
+        Following::Extension(e) => Some(e),
+        // A damaged header says nothing; a later repeat may be good.
+        Following::Unreadable => return Ok(()),
+        Following::Nothing => None,
+    };
     let width = seq.width | ext.map_or(0, |e| e.width_ext << 12);
     let height = seq.height | ext.map_or(0, |e| e.height_ext << 12);
     match first {
@@ -78,6 +103,11 @@ fn finish_sequence(
                     "a change of frame size within a stream".into(),
                 ));
             }
+            if ext.is_some_and(|e| e.progressive != info.progressive) {
+                return Err(VideoError::Unsupported(
+                    "a change of progressive_sequence within a stream".into(),
+                ));
+            }
             if ext.is_some_and(|e| e.chroma != info.chroma) {
                 return Err(VideoError::Unsupported(
                     "a change of chroma format within a stream".into(),
@@ -99,12 +129,14 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
     // Start of the sequence or GOP header that begins the next picture's unit.
     let mut pending: Option<usize> = None;
     let mut sequence_end: Option<usize> = None;
+    let mut after = After::Other;
 
     let flush_pic = |open: Option<OpenPic>, structure: u32, pics: &mut Vec<Pic>| {
         if let Some(o) = open {
             pics.push(Pic {
                 start: o.start,
                 kind: o.kind,
+                temporal_reference: o.temporal_reference,
                 structure,
                 after_header: o.after_header,
             });
@@ -118,12 +150,12 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
         let is_ext = code == EXTENSION;
 
         if let Some(seq) = open_seq.take() {
-            let ext = if is_ext && extension_id(body) == Some(1) {
-                parse_sequence_ext(body)
+            let following = if is_ext && extension_id(body) == Some(1) {
+                parse_sequence_ext(body).map_or(Following::Unreadable, Following::Extension)
             } else {
-                None
+                Following::Nothing
             };
-            finish_sequence(&mut info, seq, ext, limits)?;
+            finish_sequence(&mut info, seq, following, limits)?;
         }
         if open_pic.is_some() {
             let structure = if is_ext {
@@ -132,7 +164,6 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
                 3
             };
             flush_pic(open_pic.take(), structure, &mut pics);
-            sequence_end = None;
         }
 
         match code {
@@ -144,18 +175,20 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
                 pending.get_or_insert(pos);
             }
             EXTENSION => match extension_id(body) {
-                Some(2) if color.is_none() => color = parse_display_ext(body),
-                Some(5) => {
+                Some(2) if color.is_none() && after == After::Sequence => {
+                    color = parse_display_ext(body)
+                }
+                Some(5) if after == After::Sequence => {
                     return Err(VideoError::Unsupported(
                         "MPEG-2 scalable video (sequence scalable extension)".into(),
                     ))
                 }
-                Some(9) => {
+                Some(9) if after == After::Picture => {
                     return Err(VideoError::Unsupported(
                         "MPEG-2 scalable video (spatial scalability)".into(),
                     ))
                 }
-                Some(10) => {
+                Some(10) if after == After::Picture => {
                     return Err(VideoError::Unsupported(
                         "MPEG-2 scalable video (temporal scalability)".into(),
                     ))
@@ -173,17 +206,26 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
                     open_pic = Some(OpenPic {
                         start: pending.unwrap_or(pos),
                         kind: h.kind,
+                        temporal_reference: h.temporal_reference,
                         after_header: pending.is_some(),
                     });
                     pending = None;
+                    sequence_end = None;
                 }
             }
             SEQUENCE_END => sequence_end = Some(pos),
             _ => {}
         }
+        // User data and extensions keep the context; any other code (a slice, GOP) ends it.
+        match code {
+            SEQUENCE => after = After::Sequence,
+            PICTURE => after = After::Picture,
+            EXTENSION | USER_DATA => {}
+            _ => after = After::Other,
+        }
     }
     if let Some(seq) = open_seq.take() {
-        finish_sequence(&mut info, seq, None, limits)?;
+        finish_sequence(&mut info, seq, Following::Nothing, limits)?;
     }
     flush_pic(open_pic.take(), 3, &mut pics);
 
@@ -206,8 +248,8 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
     })
 }
 
-/// Two fields are one unit when they are neighbours of opposite parity with no sequence or GOP
-/// header between them and types that can belong to one frame (the second field of an I picture
+/// Two fields are one unit when they are neighbours of opposite parity, with the same
+/// temporal_reference, no sequence or GOP header between them and types that can belong to one frame (the second field of an I picture
 /// may be P). Anything else stands alone, so a cut file never pairs fields of different frames.
 fn pairs(first: &Pic, second: &Pic) -> bool {
     let opposite = matches!((first.structure, second.structure), (1, 2) | (2, 1));
@@ -215,7 +257,10 @@ fn pairs(first: &Pic, second: &Pic) -> bool {
         PictureType::I => matches!(second.kind, PictureType::I | PictureType::P),
         k => k == second.kind,
     };
-    opposite && types && !second.after_header
+    // Both fields of a frame carry one temporal_reference. Comparing it keeps one lost field
+    // from pairing every later field with the wrong frame; a damaged value splits one frame.
+    let same_frame = first.temporal_reference == second.temporal_reference;
+    opposite && types && same_frame && !second.after_header
 }
 
 fn build_units(pics: &[Pic], stream_end: usize) -> Result<Vec<AccessUnit>, VideoError> {

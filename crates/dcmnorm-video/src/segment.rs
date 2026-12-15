@@ -9,6 +9,10 @@ use std::ops::Range;
 /// sequence, GOP and extension headers directly in front of it, so the bytes of a run of units
 /// can be decoded on their own once the stream's sequence header is known. The bytes of unit `n`
 /// end where unit `n + 1` begins.
+///
+/// A segment's bytes may hold no sequence header at all (it is only repeated when the encoder
+/// chose to). The one in force is the latest before the segment, not the first of the stream:
+/// a repeat can change the quantiser matrices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AccessUnit {
     pub offset: usize,

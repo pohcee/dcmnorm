@@ -15,7 +15,8 @@ impl<'a> BitReader<'a> {
     pub(crate) fn read(&mut self, n: u32) -> Option<u32> {
         debug_assert!(n <= 32);
         let end = self.pos.checked_add(n as usize)?;
-        if end > self.data.len() * 8 {
+        // Without `len * 8`, which overflows a 32-bit usize for a 512 MB body.
+        if end.div_ceil(8) > self.data.len() {
             return None;
         }
         let mut value = 0u64;
@@ -33,7 +34,8 @@ impl<'a> BitReader<'a> {
 
     pub(crate) fn skip(&mut self, n: usize) -> Option<()> {
         let end = self.pos.checked_add(n)?;
-        if end > self.data.len() * 8 {
+        // Without `len * 8`, which overflows a 32-bit usize for a 512 MB body.
+        if end.div_ceil(8) > self.data.len() {
             return None;
         }
         self.pos = end;

@@ -7,6 +7,7 @@ use crate::{ColorInfo, Matrix, Rational};
 pub(crate) const PICTURE: u8 = 0x00;
 pub(crate) const SEQUENCE: u8 = 0xB3;
 pub(crate) const EXTENSION: u8 = 0xB5;
+pub(crate) const USER_DATA: u8 = 0xB2;
 pub(crate) const SEQUENCE_END: u8 = 0xB7;
 pub(crate) const GROUP: u8 = 0xB8;
 
@@ -175,12 +176,14 @@ pub(crate) enum PictureType {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PictureHeader {
+    /// 10 bits; the two fields of a frame carry the same value.
+    pub temporal_reference: u32,
     pub kind: PictureType,
 }
 
 pub(crate) fn parse_picture(payload: &[u8]) -> Option<PictureHeader> {
     let mut r = BitReader::new(payload);
-    r.skip(10)?;
+    let temporal_reference = r.read(10)?;
     let kind = match r.read(3)? {
         1 => PictureType::I,
         2 => PictureType::P,
@@ -188,7 +191,10 @@ pub(crate) fn parse_picture(payload: &[u8]) -> Option<PictureHeader> {
         _ => return None,
     };
     r.skip(16)?;
-    Some(PictureHeader { kind })
+    Some(PictureHeader {
+        temporal_reference,
+        kind,
+    })
 }
 
 /// 1 = top field, 2 = bottom field, 3 = frame.
