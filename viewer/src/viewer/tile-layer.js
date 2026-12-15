@@ -22,6 +22,9 @@
  *                                 release(key); draw({quads, ...}); dispose().
  *
  * One TileCache per document holds { gpuKey, bytes }; its onEvict calls layer.release(gpuKey).
+ * release(key) does not cancel an uploadAsync of that key still under way (a gzip payload being gunzipped): the upload
+ * stores its texture when it finishes. So callers (slide-viewport.js, tile-mode.js) upload each response under a key of
+ * its own (`${cacheKey}#${seq}`) and release that key themselves when the result is no longer wanted.
  *
  * Texture sources: the frame texture shape studies.imageTexture / studies.wsiTile return, { texture: meta, dataBytes }
  * (gray "uint16"/"int16" as R16UI, colour "rgb8"/"rgba8" as RGB8/RGBA8), or { bitmap } (an ImageBitmap, RGBA8).

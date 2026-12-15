@@ -5130,13 +5130,22 @@ fn validate_wsi_layout_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Error>
             "--wsi-layout can't be combined with --register, --write-registration, --index-frames, --wsi, --mpr, --vr, --histogram, --check-dicom or --check-dicom-logic",
         );
     }
-    if cli.stdin_paths || wsi_layout_paths(cli).0.is_empty() {
-        return invalid("--wsi-layout takes FILES... [OUTPUT]");
+    if matches!(cli.output_type, Some(output_type) if output_type != OutputType::Json) {
+        return invalid("--wsi-layout always writes JSON; omit --output-type (or give json)");
     }
-    Ok(())
+    match wsi_layout_paths(cli) {
+        _ if cli.stdin_paths => invalid("--wsi-layout takes FILES... [OUTPUT]"),
+        ([], Some(output)) => invalid(&format!(
+            "--wsi-layout takes FILES... [OUTPUT]: {} ends in .json, so it is taken as OUTPUT, and no slide FILES are left",
+            output.display()
+        )),
+        ([], None) => invalid("--wsi-layout takes FILES... [OUTPUT]"),
+        _ => Ok(()),
+    }
 }
 
-/// `--wsi-layout`'s paths: the slide's files, and OUTPUT when the last of 2+ paths ends in .json.
+/// `--wsi-layout`'s paths: the slide's files, and OUTPUT when the last path ends in .json (a lone
+/// .json path is OUTPUT with no files, which [`validate_wsi_layout_flags`] refuses).
 fn wsi_layout_paths(cli: &Cli) -> (&[PathBuf], Option<&Path>) {
     let is_json = |path: &Path| {
         path.extension()
@@ -7895,7 +7904,16 @@ mod tests {
         assert!(with(&["a.dcm"], |_| {}).is_ok());
         assert!(with(&["a.dcm", "b.dcm", "c.dcm", "out.json"], |_| {}).is_ok());
         assert!(with(&[], |_| {}).is_err());
-        assert!(with(&["out.json"], |_| {}).is_err());
+        // A lone .json path is OUTPUT with no slide FILES; the message says so.
+        let lone = with(&["out.json"], |_| {}).unwrap_err().to_string();
+        assert!(
+            lone.contains("out.json") && lone.contains("OUTPUT"),
+            "{lone}"
+        );
+        // The layout is always JSON: --output-type json is accepted, any other type is refused.
+        assert!(with(&["a.dcm"], |c| c.output_type = Some(OutputType::Json)).is_ok());
+        let typed = with(&["a.dcm"], |c| c.output_type = Some(OutputType::Png)).unwrap_err();
+        assert!(typed.to_string().contains("--output-type"), "{typed}");
         assert!(with(&["a.dcm"], |c| c.index_frames = true).is_err());
         assert!(with(&["a.dcm"], |c| c.histogram = true).is_err());
         assert!(with(&["a.dcm"], |c| c.stdin_paths = true).is_err());

@@ -565,9 +565,12 @@
         const index = (entry.seriesList || []).findIndex((s) => (s.instances || []).some((i) => i.sopInstanceUID === ref.sop) || (typeof slideOwnsSop === "function" && slideOwnsSop(s, ref.sop))); // eslint-disable-line no-undef
         await ctx.grid.activateSeriesInPane(ctx.grid.activeIndex, ctx.studyUid, Math.max(0, index));
       }
-      // A key image always opens in 1x1 (a tile grid's zoom and pan are not the image's view).
-      if (c.tileMode && c.tileMode.active) c.setTileGrid("1x1");
+      // A key image always opens in 1x1 (a tile grid's zoom and pan are not the image's view). Tile mode goes off without
+      // drawing the grid's first image in 1x1: applyViewState draws the key image. Only if it shows nothing is the pane
+      // redrawn as tile mode's own way off does.
+      const untiled = c._closeTileMode();
       const shown = await c.applyViewState(ref);
+      if (untiled && !shown) c._afterTileModeChange();
       // Restored without its own picture (a reload, another workstation): take it now from the pane.
       if (shown && ctx && !ctx.thumbs.has(key)) thumbFromPane(c, key);
       return shown;

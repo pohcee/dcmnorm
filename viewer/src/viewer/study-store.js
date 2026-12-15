@@ -1726,7 +1726,9 @@ class StudyStore {
 
     // Shared across every study: SOP-Instance-UID-keyed, so no cross-study collisions.
     this.seriesImageCache = {};
-    this.thumbnailCache = new Map(); // "thumb|<seriesId>|<sop>:<frame>:<window>" -> {imageSrc, mimeType} | null
+    // "thumb|<seriesId>|<sop>:<frame>:<window>" -> {imageSrc, mimeType} | null. An entry a series no longer uses (its
+    // picture changed) keeps its object URL unrevoked: an <img> on the page may still show it (docs/viewer.md limits).
+    this.thumbnailCache = new Map();
     this.thumbnailKeyBySeries = new Map(); // seriesId -> the thumbnailCache key it last asked for
     this.thumbnailInFlightPromises = new Map();
 

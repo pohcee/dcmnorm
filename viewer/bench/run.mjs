@@ -7,7 +7,9 @@
 // {dataset, file, bytes}. Env: BENCH_DATA (default bench/data), BENCH_OUT (default bench/out; browser profile and log),
 // BENCH_MACHINE (a label for the machine, recorded in the results' `machine` beside its CPU, cores and memory).
 import { chromium } from "@playwright/test";
-import { writeFileSync, statSync, readdirSync, appendFileSync, mkdirSync, existsSync, rmSync } from "node:fs";
+import { writeFileSync, statSync, readdirSync, appendFileSync, mkdirSync, existsSync, rmSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { join, basename, resolve, isAbsolute } from "node:path";
 import { cpus, totalmem, platform, tmpdir } from "node:os";
 import { OUT, REPO, GPU_ARGS, PAGE, serve, evict, caller, allFinite, recordedPath } from "./lib.mjs";
@@ -32,16 +34,21 @@ const LOG = process.env.BENCH_LOG || join(OUT, "bench.log");
 const say = (...a) => appendFileSync(LOG, new Date().toISOString().slice(11, 19) + " " + a.join(" ") + "\n");
 const PROFILE = join(OUT, "profile");
 
-// The slide (about 300 MB) is written once, outside the repository: under BENCH_OUT when it is set, else the OS temp
-// directory. Delete it when done (it is never committed).
+// The slide (about 370 MB, five files) is written once, outside the repository: under BENCH_OUT when it is set, else the
+// OS temp directory. Delete it when done (it is never committed). Its .complete marker records what wrote it (the options,
+// the files and a hash of make_slide.mjs): a slide written with other options or by another generator is written again.
 const SLIDE_DIR = process.env.BENCH_OUT ? join(OUT, "slide") : join(tmpdir(), "dcmnorm-bench-slide");
+const SLIDE_OPTIONS = { size: 100000, tile: 256 };
 async function ensureSlide() {
   const done = join(SLIDE_DIR, ".complete");
-  if (!existsSync(done)) {
+  const generator = createHash("sha256").update(readFileSync(fileURLToPath(new URL("./make_slide.mjs", import.meta.url)))).digest("hex");
+  const marker = JSON.stringify({ ...SLIDE_OPTIONS, files: SLIDE_FILES, generator }) + "\n";
+  const current = existsSync(done) && readFileSync(done, "utf8") === marker && SLIDE_FILES.every((f) => existsSync(join(SLIDE_DIR, f)));
+  if (!current) {
     rmSync(SLIDE_DIR, { recursive: true, force: true });
     say("make_slide", SLIDE_DIR);
-    await makeSlide(SLIDE_DIR);
-    writeFileSync(done, "");
+    await makeSlide(SLIDE_DIR, SLIDE_OPTIONS);
+    writeFileSync(done, marker);
   }
   return SLIDE_FILES.map((f) => join(SLIDE_DIR, f));
 }
@@ -218,7 +225,12 @@ Object.assign(results.volume, { wasm: await B("volumeWasm", smoke ? { w: 64, h: 
 console.log("volume", JSON.stringify(results.volume));
 if (smoke) {
   try { results.slide = await slideSmoke(ctx, port, await ensureSlide()); say("slide", JSON.stringify(results.slide)); }
-  catch (e) { say("SLIDE FAILED", String(e).slice(0, 400)); results.slide = { error: String(e).slice(0, 400) }; }
+  catch (e) {
+    // On the console too (a timeout waiting for the slide included), as a failed dataset is: the log file is not CI's output.
+    say("SLIDE FAILED", String(e).slice(0, 400));
+    console.error("smoke: slide failed:", e);
+    results.slide = { error: String(e).slice(0, 400) };
+  }
 }
 writeFileSync(out, JSON.stringify(results, null, 2));
 await ctx.close();

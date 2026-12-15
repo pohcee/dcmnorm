@@ -134,6 +134,14 @@ test("a same-size instance dropped from the levels still belongs to its slide", 
   assert.equal(S.findSlideSeriesForSop({ seriesList }, "9.2"), seriesList[0]);
 });
 
+test("a second LABEL or OVERVIEW belongs to its slide too, though only the first is behind the button", () => {
+  const md = metadata([inst("9.1", "VOLUME", 4000, 3000), inst("9.2", "LABEL", 800, 300), inst("9.3", "LABEL", 800, 300), inst("9.4", "OVERVIEW", 1200, 400), inst("9.5", "OVERVIEW", 1200, 400)]);
+  const [series] = S.buildSeriesList(md);
+  assert.equal(series.slide.label.sopInstanceUID, "9.2");
+  assert.equal(series.slide.overview.sopInstanceUID, "9.4");
+  for (const sop of ["9.3", "9.5"]) assert.ok(S.slideOwnsSop(series, sop), sop);
+});
+
 test("the key-image listing keeps references to a slide's other levels, LABEL and OVERVIEW", () => {
   const KOS = "1.2.840.10008.5.1.4.1.1.88.59";
   const kos = { SOPInstanceUID: "9.9", SOPClassUID: KOS, SeriesInstanceUID: "1.2.3.5", InstanceNumber: "1", ConceptNameCodeSequence: [{ CodeMeaning: "Of Interest" }],

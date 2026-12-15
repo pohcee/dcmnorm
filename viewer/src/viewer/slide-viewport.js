@@ -19,6 +19,11 @@
  *                                    unpins, hides the canvas, detaches its listeners
  *   destroy()                        close() and dispose of the tile layer if the viewport made it
  *   active, slide, camera, levelIndex, pinnedLevel, monochrome
+ *   loading                          an open() is waiting for its layout (the slide is not shown yet)
+ *   pendingSeries                    the series that open() is loading, while it loads (else null). A load that ends
+ *                                    without opening it (closed, superseded, failed) clears that slide's measurements
+ *                                    as a close of it would, unless another pane shows or loads it; a load that
+ *                                    opens it with another base level clears those kept on its other levels the same way
  *   setPinnedLevel(indexOrNull), setFocalPlane(i), setOpticalPath(i)   focalPlane, opticalPath: the selection
  *   centerOn(baseX, baseY)           the camera's centre moves there (scale, level and rotation kept)
  *   drawOverview(canvas[, {complete}]) the whole slide into `canvas` (the HUD's inset) from the tiles of the coarsest level
@@ -157,6 +162,9 @@
       this._inflight = new Map(); // tile key -> { requestId, item }
       this._queue = [];
       this._layoutRequestId = null;
+      this._loading = false;
+      this._pendingSeries = null;
+      this._pendingStudy = null;
       this._errors = new Map(); // tile key -> message: tiles that could not be shown (marked, tried again on a view change)
       this._errorReported = false; // the status bar names the first failed tile of this slide only
       this._errorStatus = null; // the status text that report wrote
@@ -168,6 +176,8 @@
     }
 
     get active() { return this._active; }
+    get loading() { return !!this._loading; }
+    get pendingSeries() { return this._pendingSeries; }
     get slide() { return this._slide; }
     get camera() { return this._camera ? { ...this._camera } : null; }
     get pinnedLevel() { return this._pinned; }
@@ -215,21 +225,42 @@
     }
 
     async open(seriesInfo, { slideView = null } = {}) {
-      if (this._active || this._layoutRequestId) this.close();
+      if (this._active || this._layoutRequestId || this._loading) this.close();
       const generation = ++this._generation;
       const instance = ((seriesInfo && seriesInfo.instances) || []).find((inst) => inst && inst.studyInstanceUID);
       const studyUid = (instance && instance.studyInstanceUID) || (this.controller && this.controller.studyEntry && this.controller.studyEntry.studyInstanceUID);
       const request = this.source.wsRequest("studies.wsiLayout", { studyInstanceUID: studyUid, seriesInstanceUID: seriesInfo.seriesInstanceUID });
       this._layoutRequestId = request.requestId || null;
-      let answer;
+      this._loading = true;
+      this._pendingSeries = seriesInfo;
+      this._pendingStudy = studyUid;
+      let slide;
       try {
-        answer = await request;
-      } finally {
-        if (generation === this._generation) this._layoutRequestId = null;
+        let answer;
+        try {
+          answer = await request;
+        } finally {
+          if (generation === this._generation) {
+            this._layoutRequestId = null;
+            this._loading = false;
+          }
+        }
+        if (generation !== this._generation) return false; // close() cleared the pending slide's measurements
+        slide = model().buildSlide(answer && answer.layout, { warn: (message) => console.warn(message) });
+        if (!slide.levels.length) throw new Error("No slide image in this series");
+      } catch (error) {
+        if (generation === this._generation) {
+          this._clearMeasurements();
+          this._pendingSeries = null;
+          this._pendingStudy = null;
+        }
+        throw error;
       }
-      if (generation !== this._generation) return false;
-      const slide = model().buildSlide(answer && answer.layout, { warn: (message) => console.warn(message) });
-      if (!slide.levels.length) throw new Error("No slide image in this series");
+      // The layout may make another level the base (a larger one added since another pane opened the slide): the
+      // measurements kept on the old base for this load go unless another pane still holds it.
+      this._clearPendingMeasurements(slide.base && slide.base.sop);
+      this._pendingSeries = null;
+      this._pendingStudy = null;
       this._study = studyUid;
       this._slide = slide;
       this._ensureLayer();
@@ -264,11 +295,29 @@
       for (const resolve of waiters) resolve();
     }
 
-    // The slide's measurements live as long as the slide is open (never saved).
+    // The slide's measurements live as long as the slide is open (never saved). A load that ends without opening its
+    // slide clears them too: another pane may have closed that slide, keeping them only because this one was loading it.
+    // Its base level is not known before the layout, so every instance of the slide's series is cleared.
     _clearMeasurements() {
       const overlay = this.controller && this.controller.measureOverlay;
-      if (!overlay || !this._slide || !this._slide.base) return;
-      overlay.clearSlide(this._study, this._slide.base.sop);
+      if (!overlay) return;
+      if (this._slide && this._slide.base) {
+        overlay.clearSlide(this._study, this._slide.base.sop);
+        return;
+      }
+      this._clearPendingMeasurements(null);
+    }
+
+    // clearSlide for every instance of the series being loaded but `keepSop` (the base it opened with, if any).
+    _clearPendingMeasurements(keepSop) {
+      const overlay = this.controller && this.controller.measureOverlay;
+      const series = this._pendingSeries;
+      if (!overlay || !series) return;
+      const g = series.slide;
+      const instances = g ? [...(g.levels || []), ...(g.members || []), g.label, g.overview] : series.instances || [];
+      const sops = new Set(instances.map((inst) => inst && inst.sopInstanceUID).filter(Boolean));
+      sops.delete(keepSop);
+      for (const sop of sops) overlay.clearSlide(this._pendingStudy, sop);
     }
 
     destroy() {

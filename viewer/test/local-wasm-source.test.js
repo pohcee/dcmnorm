@@ -1393,9 +1393,45 @@ test("studies.wsiLayout is cached per series (one worker op, also for concurrent
   source.close();
 });
 
+test("an interactive studies.wsiLayout joining a queued background one raises its job", async () => {
+  const slide = F.syntheticSlide(wasm, { columns: 512, rows: 512, tile: 256, levels: [1, 2] });
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const { source, log } = openLogged(slide.map((f) => ({ path: f.name, bytes: f.bytes })), { gate: () => held });
+  source.selectPatient((await source.ready).patients[0].patientKey);
+  const series = await slideSeriesOf(source, F.SLIDE_STUDY);
+  // The one worker is busy with a tile (frame jobs wait on the gate), so the layout job stays queued.
+  const busy = source.wsRequest("studies.wsiTile", { studyInstanceUID: F.SLIDE_STUDY, sopInstanceUID: series.instances[0].SOPInstanceUID, frameIndex: 0 });
+  for (let i = 0; !log.some((j) => j.op === "frame"); i += 1) {
+    if (i > 200) assert.fail("no frame job started");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  const ask = (extra) => source.wsRequest("studies.wsiLayout", { studyInstanceUID: F.SLIDE_STUDY, seriesInstanceUID: series.SeriesInstanceUID, ...extra });
+  const background = ask({ priority: "background" });
+  for (let i = 0; source._pool.pendingCount((job) => job.priority === "background") === 0; i += 1) {
+    if (i > 200) assert.fail("the background layout job was not queued");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  const interactive = ask();
+  for (let i = 0; source._pool.pendingCount((job) => job.priority === "interactive") === 0; i += 1) {
+    if (i > 200) assert.fail("the joined layout job was not raised");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  assert.equal(source._pool.pendingCount((job) => job.priority === "background"), 0);
+  release();
+  const [, a, b] = await Promise.all([busy, background, interactive]);
+  assert.equal(a.layout, b.layout, "one layout job, shared");
+  assert.equal(log.filter((j) => j.op === "wsiLayout").length, 1);
+  source.close();
+});
+
 test("the worker's wsiLayout refuses files it can't describe as one slide with WSI_LAYOUT_INVALID", async () => {
   const files = ["wsi.dcm", "wsi_synth/pyramid_l0_jpeg.dcm"].map((name, i) => ({ id: `f${i}`, readable: { kind: "bytes", bytes: F.repoFile(name) }, pixelDataOffset: null }));
   await assert.rejects(frameHandler().handle("wsiLayout", { files }), { code: "WSI_LAYOUT_INVALID" });
+  // A thrown value that isn't an Error (a string) still comes back as WSI_LAYOUT_INVALID with its text, not as a
+  // TypeError from setting a code on a primitive.
+  const primitive = frameHandler({ wasm: { ...wasm, describeWsiLayout() { throw "no slide here"; } } });
+  await assert.rejects(primitive.handle("wsiLayout", { files: [files[0]] }), { code: "WSI_LAYOUT_INVALID", message: "no slide here" });
   const one = await frameHandler().handle("wsiLayout", { files: [files[0]] });
   assert.equal(one.result.wholeRead, true);
   assert.ok(one.result.levels.length >= 1);

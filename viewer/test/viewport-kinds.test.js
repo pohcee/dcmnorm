@@ -39,6 +39,10 @@ test("viewportKindOf reads the controller's modes", () => {
   assert.equal(K.viewportKindOf(mpr(true, true)), "3d");
   assert.equal(K.viewportKindOf(mpr(false, false)), "stack");
   assert.equal(K.viewportKindOf({ isImageSelectionActive: () => false }), "document");
+  // No active pane: a document's rules, so a measuring or W/L key does nothing.
+  assert.equal(K.viewportKindOf(null), "document");
+  assert.equal(K.viewportKindOf(undefined), "document");
+  assert.equal(K.shortcutAllowed(K.viewportKindOf(null), "m"), false);
 });
 
 test("every SHORTCUT_CONTROL value is a toolbar control, a measuring tool of DVMeasurements.TOOL_KEYS, or key-image", () => {
@@ -89,15 +93,27 @@ test("every letter and digit key the viewport-grid handler recognises has a SHOR
   const hotkeys = handler.match(/const TOOL_HOTKEYS = \{([^}]*)\}/);
   assert.ok(hotkeys, "TOOL_HOTKEYS found");
   for (const m of hotkeys[1].matchAll(/^\s*(\w+):/gm)) keys.add(m[1]);
-  for (const m of handler.matchAll(/event\.key(?:\.toLowerCase\(\))? === ["'](\w)["']/g)) keys.add(m[1].toLowerCase());
-  for (const m of handler.matchAll(/case ["'](\w)["']:/g)) keys.add(m[1].toLowerCase());
+  // Every key the handler compares, single characters and named keys alike (either quote, with or without
+  // toLowerCase()). Delete, Backspace and Escape edit the selected measurement; they stand for no toolbar control.
+  const NOT_A_CONTROL = new Set(["delete", "backspace", "escape"]);
+  const add = (key) => { if (!NOT_A_CONTROL.has(key.toLowerCase())) keys.add(key.toLowerCase()); };
+  for (const m of handler.matchAll(/event\.key(?:\.toLowerCase\(\))?\s*===\s*["']([^"']+)["']/g)) add(m[1]);
+  for (const m of handler.matchAll(/case\s+["']([^"']+)["']\s*:/g)) add(m[1]);
   if (/event\.key >= "0" && event\.key <= "9"/.test(handler)) "0123456789".split("").forEach((d) => keys.add(d));
   for (const key of "wspczlakv") assert.ok(keys.has(key), `the handler parse found ${key}`);
   assert.ok(keys.has("5"), "the handler parse found the digits");
-  // PaneFusion.handleKey (fusion.js) is called from the handler: its keys are mapped too.
+  for (const key of ["pageup", "arrowleft", "home"]) assert.ok(keys.has(key), `the handler parse found ${key}`);
+  // PaneFusion.handleKey (fusion.js) is called from the handler: its keys are mapped too. The whole method, from its
+  // signature to the next static method; both anchors must be found.
   const fusion = fs.readFileSync(require.resolve("../src/viewer/fusion.js"), "utf8");
-  const handleKey = fusion.slice(fusion.indexOf("key === \"h\""), fusion.indexOf("key === \"h\"") + 400);
-  for (const m of handleKey.matchAll(/key === "(.)"/g)) keys.add(m[1].toLowerCase());
+  const fusionStart = fusion.indexOf("static handleKey(");
+  const fusionEnd = fusion.indexOf("\n  static ", fusionStart + 1);
+  assert.ok(fusionStart >= 0, "PaneFusion.handleKey is found");
+  assert.ok(fusionEnd > fusionStart, "the end of PaneFusion.handleKey is found");
+  const handleKey = fusion.slice(fusionStart, fusionEnd);
+  const fusionKeys = [...handleKey.matchAll(/key\s*===\s*["']([^"']+)["']/g)].map((m) => m[1].toLowerCase());
+  for (const key of ["h", "[", "]"]) assert.ok(fusionKeys.includes(key), `the fusion parse found ${key}`);
+  fusionKeys.forEach(add);
   for (const key of keys) assert.ok(K.SHORTCUT_CONTROL[key], `key ${key} is in the handler but not in SHORTCUT_CONTROL`);
 });
 

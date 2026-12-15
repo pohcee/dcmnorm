@@ -129,7 +129,7 @@ export function createDecodeHandler(env) {
   };
   // A volume error dcmnorm throws for good: VOLUME_UNSUPPORTED.
   const volumeError = (error) => {
-    if (error && !error.code && PERMANENT_VOLUME_ERROR_RE.test(String(error.message || ""))) error.code = "VOLUME_UNSUPPORTED";
+    if (error && typeof error === "object" && !error.code && PERMANENT_VOLUME_ERROR_RE.test(String(error.message || ""))) error.code = "VOLUME_UNSUPPORTED";
     return error;
   };
   const windowOpts = (window) => (window && Number.isFinite(window.windowCenter) && Number.isFinite(window.windowWidth) ? { windowCenter: window.windowCenter, windowWidth: window.windowWidth } : {});
@@ -327,8 +327,10 @@ export function createDecodeHandler(env) {
       try {
         layout = wasm.describeWsiLayout(headers);
       } catch (error) {
-        // dcmnorm refuses a series it can't describe (several series, no instances): permanent for these files.
-        if (error && !error.code) error.code = "WSI_LAYOUT_INVALID";
+        // dcmnorm refuses a series it can't describe (several series, no instances): permanent for these files. A
+        // thrown value that isn't an object can't carry a code: it becomes an Error with its text.
+        if (!error || typeof error !== "object") throw coded("WSI_LAYOUT_INVALID", String(error));
+        if (!error.code) error.code = "WSI_LAYOUT_INVALID";
         throw error;
       }
       return { result: wholeReads ? { ...layout, wholeRead: true, wholeReads } : layout };

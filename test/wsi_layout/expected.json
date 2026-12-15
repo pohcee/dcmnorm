@@ -628,6 +628,54 @@
         ],
         "skipped": []
       }
+    },
+    {
+      "name": "bare-level",
+      "files": [
+        "wsi_synth/layout_bare_level_small.dcm"
+      ],
+      "layout": {
+        "extras": [],
+        "levels": [
+          {
+            "level": {
+              "dimensionOrganization": "TILED_FULL",
+              "downsample": 1,
+              "focalPlanes": 1,
+              "imageType": [
+                "DERIVED",
+                "PRIMARY",
+                "VOLUME",
+                "RESAMPLED"
+              ],
+              "index": 0,
+              "inputIndex": 0,
+              "numberOfFrames": 4,
+              "opticalPaths": 1,
+              "photometricInterpretation": "RGB",
+              "samplesPerPixel": 3,
+              "tileColumns": 128,
+              "tileRows": 128,
+              "totalColumns": 250,
+              "totalRows": 188,
+              "transferSyntaxUid": "1.2.840.10008.1.2.1"
+            },
+            "tiles": {
+              "frameOrder": "((opticalPath*focalPlanes+focalPlane)*tilesDown+row)*tilesAcross+column",
+              "kind": "full",
+              "tilesAcross": 2,
+              "tilesDown": 2
+            }
+          }
+        ],
+        "opticalPaths": [
+          {
+            "hasIccProfile": false,
+            "identifier": "1"
+          }
+        ],
+        "skipped": []
+      }
     }
   ]
 }

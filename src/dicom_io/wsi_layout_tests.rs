@@ -270,7 +270,8 @@ fn a_sparse_level_with_truncated_per_frame_items_is_skipped_and_the_rest_describ
 }
 
 // Fixtures for test/wsi_layout/expected.json: the shapes the real and synthetic slides never
-// reach (extras, a skipped instance, two optical paths with a description). They are headers of
+// reach (extras, a skipped instance, two optical paths with a description, a level without pixel
+// spacing or UIDs). They are headers of
 // the wsi_synth files with a few bytes of pixel data, so each is a few KB. Regenerate with
 // DCMNORM_WRITE_WSI_LAYOUT_FIXTURES=1 cargo test --lib wsi_layout_fixtures; without it the test
 // checks the committed files are exactly what the generator writes.
@@ -366,11 +367,19 @@ fn layout_fixtures() -> Vec<(&'static str, DefaultDicomObject)> {
         ]),
     ));
     small_pixel_data(&mut two);
+    // A level with none of the optional values: no pixel spacing (no PixelMeasuresSequence) and no SOP or series
+    // instance UID, so the JSON leaves pixelSpacingMm, sopInstanceUid and seriesInstanceUid out.
+    let mut bare = open("pyramid_l2_native.dcm");
+    bare.remove_element(tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE);
+    bare.remove_element(tags::SOP_INSTANCE_UID);
+    bare.remove_element(tags::SERIES_INSTANCE_UID);
+    small_pixel_data(&mut bare);
     vec![
         ("layout_label_small.dcm", label),
         ("layout_overview_small.dcm", overview),
         ("layout_skipped_no_matrix_small.dcm", skipped),
         ("layout_two_paths_small.dcm", two),
+        ("layout_bare_level_small.dcm", bare),
     ]
 }
 
@@ -462,6 +471,14 @@ fn wsi_layout_json_has_exactly_the_documented_keys() {
         keys(&sparse["levels"][0]["tiles"]["frames"][0]),
         ["columnPx", "focalPlane", "frame", "opticalPath", "rowPx"]
     );
+
+    // A level with no pixel spacing and no UIDs leaves those keys out.
+    let bare = layout_fixtures().remove(4).1;
+    let bare = super::wsi::wsi_layout_json(&describe_wsi_layout(&[&bare]).unwrap());
+    let level_keys = keys(&bare["levels"][0]["level"]);
+    for absent in ["pixelSpacingMm", "seriesInstanceUid", "sopInstanceUid"] {
+        assert!(!level_keys.contains(&absent), "{absent} in {level_keys:?}");
+    }
 
     // The optional keys when present: description and objectiveLensPower.
     let two = layout_fixtures().remove(3).1;
@@ -819,4 +836,223 @@ fn a_sparse_level_whose_focal_planes_are_not_the_base_levels_is_skipped() {
     let layout = describe_wsi_layout(&[&base, &first]).unwrap();
     assert_eq!(layout.levels.len(), 2);
     assert!(layout.skipped.is_empty());
+}
+
+#[test]
+fn an_instance_that_is_not_a_whole_slide_image_is_skipped_with_the_reason() {
+    let l0 = open("pyramid_l0_jpeg.dcm");
+    let mut ct = open("pyramid_l1_jpeg.dcm");
+    ct.put(DataElement::new(
+        tags::SOP_CLASS_UID,
+        VR::UI,
+        PrimitiveValue::from("1.2.840.10008.5.1.4.1.1.2"),
+    ));
+    let layout = describe_wsi_layout(&[&l0, &ct]).unwrap();
+    assert_eq!(layout.levels.len(), 1);
+    assert_eq!(layout.skipped.len(), 1);
+    assert_eq!(layout.skipped[0].input_index, 1);
+    assert!(
+        layout.skipped[0]
+            .reason
+            .contains("is not a VL Whole Slide Microscopy Image"),
+        "{}",
+        layout.skipped[0].reason
+    );
+}
+
+#[test]
+fn optical_path_description_icc_and_a_missing_identifier_fall_back_to_the_1_based_index() {
+    // TILED_FULL needs no identifier to place frames, so a path without one is still a path, named by its 1-based
+    // position in the OpticalPathSequence.
+    let mut two = open("full_mono_2planes.dcm");
+    two.put(DataElement::new(
+        tags::TOTAL_PIXEL_MATRIX_FOCAL_PLANES,
+        VR::UL,
+        PrimitiveValue::from(1_u32),
+    ));
+    two.put(DataElement::new(
+        tags::NUMBER_OF_OPTICAL_PATHS,
+        VR::UL,
+        PrimitiveValue::from(2_u32),
+    ));
+    let mut first = InMemDicomObject::new_empty();
+    first.put(DataElement::new(
+        tags::OPTICAL_PATH_IDENTIFIER,
+        VR::SH,
+        PrimitiveValue::from("A"),
+    ));
+    first.put(DataElement::new(
+        tags::OPTICAL_PATH_DESCRIPTION,
+        VR::ST,
+        PrimitiveValue::from("Brightfield"),
+    ));
+    first.put(DataElement::new(
+        tags::ICC_PROFILE,
+        VR::OB,
+        PrimitiveValue::U8(vec![1, 2, 3].into()),
+    ));
+    let second = InMemDicomObject::new_empty();
+    two.put(DataElement::new(
+        tags::OPTICAL_PATH_SEQUENCE,
+        VR::SQ,
+        dcmnorm_core::value::DataSetSequence::from(vec![first, second]),
+    ));
+    let paths = describe_wsi_layout(&[&two]).unwrap().optical_paths;
+    assert_eq!(paths.len(), 2);
+    assert_eq!(paths[0].identifier, "A");
+    assert_eq!(paths[0].description.as_deref(), Some("Brightfield"));
+    assert!(paths[0].has_icc_profile);
+    assert_eq!(paths[1].identifier, "2");
+    assert_eq!(paths[1].description, None);
+    assert!(!paths[1].has_icc_profile);
+
+    // With no OpticalPathSequence the slide has one path, "1", whose profile is the top-level one.
+    let mut none = open("pyramid_l0_jpeg.dcm");
+    none.remove_element(tags::OPTICAL_PATH_SEQUENCE);
+    none.put(DataElement::new(
+        tags::ICC_PROFILE,
+        VR::OB,
+        PrimitiveValue::U8(vec![1, 2, 3].into()),
+    ));
+    let paths = describe_wsi_layout(&[&none]).unwrap().optical_paths;
+    assert_eq!(paths.len(), 1);
+    assert_eq!(paths[0].identifier, "1");
+    assert!(paths[0].has_icc_profile);
+}
+
+#[test]
+fn a_sparse_frame_before_the_matrix_origin_skips_the_level() {
+    // Positions are 1-based: column 0 is one pixel left of the matrix.
+    let mut sparse = open("sparse_native.dcm");
+    let mut per_frame: Vec<InMemDicomObject> = sparse
+        .get(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)
+        .unwrap()
+        .value()
+        .items()
+        .unwrap()
+        .to_vec();
+    let mut position = per_frame[2]
+        .get(tags::PLANE_POSITION_SLIDE_SEQUENCE)
+        .unwrap()
+        .value()
+        .items()
+        .unwrap()[0]
+        .clone();
+    position.put(DataElement::new(
+        tags::COLUMN_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX,
+        VR::SL,
+        PrimitiveValue::from(0_i32),
+    ));
+    per_frame[2].put(DataElement::new(
+        tags::PLANE_POSITION_SLIDE_SEQUENCE,
+        VR::SQ,
+        dcmnorm_core::value::DataSetSequence::from(vec![position]),
+    ));
+    sparse.put(DataElement::new(
+        tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE,
+        VR::SQ,
+        dcmnorm_core::value::DataSetSequence::from(per_frame),
+    ));
+    let layout = describe_wsi_layout(&[&sparse]).unwrap();
+    assert!(layout.levels.is_empty(), "{:?}", layout.levels);
+    assert_eq!(layout.skipped.len(), 1);
+    assert!(
+        layout.skipped[0].reason.contains("frame 2")
+            && layout.skipped[0]
+                .reason
+                .contains("outside the total pixel matrix"),
+        "{}",
+        layout.skipped[0].reason
+    );
+}
+
+#[test]
+fn dimensions_past_32_bits_are_never_truncated() {
+    // Columns, Rows and the total pixel matrix are 16/32-bit in the standard; a value stored with a wider VR
+    // must not wrap to a small number (a level at the wrong scale, an extra with a bogus size).
+    let huge = || {
+        DataElement::new(
+            tags::COLUMNS,
+            VR::UV,
+            PrimitiveValue::from((1_u64 << 32) + 7),
+        )
+    };
+    let l0 = open("pyramid_l0_jpeg.dcm");
+    let mut label = open("pyramid_l2_native.dcm");
+    retype(&mut label, "LABEL", "2.25.102");
+    label.put(huge());
+    let mut level = open("pyramid_l1_jpeg.dcm");
+    level.put(DataElement::new(
+        tags::TOTAL_PIXEL_MATRIX_COLUMNS,
+        VR::UV,
+        PrimitiveValue::from((1_u64 << 32) + 500),
+    ));
+    let layout = describe_wsi_layout(&[&l0, &label, &level]).unwrap();
+    assert_eq!(layout.extras.len(), 1);
+    assert_eq!(layout.extras[0].columns, 0, "unknown, not wrapped");
+    assert_eq!(layout.levels.len(), 1);
+    assert_eq!(layout.skipped.len(), 1);
+    assert_eq!(layout.skipped[0].input_index, 2);
+    assert!(
+        layout.skipped[0].reason.contains("TotalPixelMatrixColumns"),
+        "{}",
+        layout.skipped[0].reason
+    );
+}
+
+#[test]
+fn describe_wsi_and_the_layout_agree_on_which_instances_are_label_or_overview() {
+    // ImageType value 3 is matched the same way by both: trimmed, any case.
+    let l0 = open("pyramid_l0_jpeg.dcm");
+    let mut label = open("pyramid_l2_native.dcm");
+    retype(&mut label, " label ", "2.25.102");
+    let mut overview = open("pyramid_l1_jpeg.dcm");
+    retype(&mut overview, "Overview", "2.25.103");
+    let layout = describe_wsi_layout(&[&l0, &label, &overview]).unwrap();
+    assert_eq!(layout.levels.len(), 1);
+    assert_eq!(layout.extras.len(), 2);
+    let levels = super::wsi::describe_wsi(&[&l0, &label, &overview]).unwrap();
+    let columns: Vec<u32> = levels.iter().map(|l| l.total_columns).collect();
+    assert_eq!(columns, vec![1000]);
+}
+
+#[test]
+fn a_non_finite_pixel_spacing_is_left_out_and_a_finite_one_kept() {
+    // DS text Rust parses as NaN or infinity must not reach the layout: JSON would write [null, null].
+    let with_spacing = |spacing: &str| {
+        let mut object = open("pyramid_l0_jpeg.dcm");
+        let mut measures = InMemDicomObject::new_empty();
+        measures.put(DataElement::new(
+            tags::PIXEL_SPACING,
+            VR::DS,
+            PrimitiveValue::from(spacing),
+        ));
+        let mut group = InMemDicomObject::new_empty();
+        group.put(DataElement::new(
+            tags::PIXEL_MEASURES_SEQUENCE,
+            VR::SQ,
+            dcmnorm_core::value::DataSetSequence::from(vec![measures]),
+        ));
+        object.put(DataElement::new(
+            tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE,
+            VR::SQ,
+            dcmnorm_core::value::DataSetSequence::from(vec![group]),
+        ));
+        describe_wsi_layout(&[&object]).unwrap()
+    };
+    for bad in ["NaN\\NaN", "inf\\0.0005", "0.0005\\-inf"] {
+        let layout = with_spacing(bad);
+        assert_eq!(layout.levels[0].level.pixel_spacing_mm, None, "{bad}");
+        let json = super::wsi::wsi_layout_json(&layout);
+        assert!(
+            json["levels"][0]["level"].get("pixelSpacingMm").is_none(),
+            "{bad}: {}",
+            json["levels"][0]["level"]
+        );
+    }
+    let good = with_spacing("0.00025\\0.0005");
+    assert_eq!(
+        good.levels[0].level.pixel_spacing_mm,
+        Some([0.00025, 0.0005])
+    );
 }

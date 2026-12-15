@@ -80,7 +80,8 @@ node bench/make_slide.mjs OUT_DIR [--size 100000] [--tile 256]
   `datasetWrite`; the pixel data is streamed to disk, never held as one buffer.
 
 `--smoke` writes it once, to `$BENCH_OUT/slide` when `BENCH_OUT` is set and else to `dcmnorm-bench-slide` in the OS
-temp directory, and reuses it (a `.complete` marker). It is never written inside the repository and never committed:
+temp directory, and reuses it while its `.complete` marker matches (the size and tile options, the file names and a
+hash of `make_slide.mjs`; otherwise it is written again). It is never written inside the repository and never committed:
 delete the directory when you are done. The smoke then opens the five files in the viewer page (`app/index.html`, the
 real slide viewport), waits for the tiles, zooms to the base level at the centre (`zoomTo("1:1")`), waits again, and
 records in `smoke.json`'s `slide`:
