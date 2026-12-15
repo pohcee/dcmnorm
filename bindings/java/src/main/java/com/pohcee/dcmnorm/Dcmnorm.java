@@ -460,7 +460,8 @@ public final class Dcmnorm {
      * {@link StoreScuResult} per file that could be read and sent - a non-zero status is just
      * data in the result (the peer rejected that instance), not a raised error; this only raises
      * if the association itself could not be established, or none of {@code files} could be
-     * read as DICOM at all.
+     * read as DICOM at all. A file that cannot be read as DICOM gets no result at all, so fewer
+     * results than files means some were unreadable.
      */
     public static List<StoreScuResult> storeScu(String destination, List<String> files, StoreScuOptions options)
         throws DcmnormException {

@@ -47,8 +47,11 @@ dcmtalk storescu somepacs.example.com:11112 test/files/ --max-pdu 65536
 ```
 
 A video is never compressed again with loss. One that is too long to send uncompressed (over 4 GiB)
-goes out losslessly compressed if the receiver accepts that; otherwise it is reported as failed with
-the reason, and the other files are still sent.
+goes out in a lossless compressed transfer syntax only when the batch makes `dcmtalk` propose one
+(another file in it that has such a syntax) and the receiver accepts it: the fallback proposal
+holds Explicit and Implicit VR Little Endian only, which cannot carry it. Otherwise it is
+reported as failed with the reason, and the other files are still sent. The same goes for a video
+that the receiver takes in no form that keeps its pixels.
 
 ### C-FIND: query studies
 

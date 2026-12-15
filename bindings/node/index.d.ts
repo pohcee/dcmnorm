@@ -1361,7 +1361,8 @@ export declare function startStoreScu(destination: string, files: Array<string>,
  * `{sopInstanceUid, status}` per file that could be read and sent - a non-zero Status is just
  * data in the result (the peer rejected that instance), not a rejected Promise; this only
  * rejects if the association itself could not be established, or none of `files` could be read
- * as DICOM at all. `onLog`, if given, is called (synchronously, no return value expected) with a
+ * as DICOM at all. A file that cannot be read as DICOM gets no result at all, so fewer
+ * results than files means some were unreadable. `onLog`, if given, is called (synchronously, no return value expected) with a
  * debug line for each notable DIMSE event - association open/close, and each C-STORE-RQ/RSP.
  */
 export declare function storeScu(destination: string, files: Array<string>, options?: StoreScuOptions | undefined | null, onLog?: (((err: Error | null, arg: string) => any)) | undefined | null): Promise<unknown>

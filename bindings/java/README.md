@@ -417,7 +417,8 @@ association open/close, each request/response, release/abort). `destination` is 
   status is just data in the result (the peer rejected that instance), not a raised error.
   `error` says why a file was not sent at all (status 0x0110), and is null otherwise: a video is
   never compressed again with loss, so one that the receiver takes in no suitable form fails, and
-  the other files still go out.
+  the other files still go out. A file that cannot be read as DICOM gets no result at all, so
+  fewer results than files means some were unreadable.
   `neverTranscode(true)` means only each file's own transfer syntax is proposed.
 - `Dcmnorm.findScu(destination, Map<String,String> query[, FindScuOptions]) -> List<String>` -
   performs a C-FIND (Study Root Query/Retrieve), blocking until it completes. `query` values: an

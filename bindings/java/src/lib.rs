@@ -1003,7 +1003,8 @@ struct StoreScuOptionsIn {
 /// ("host:port"). Returns a JSON array of `{"sopInstanceUid", "status", "error"}` objects, one per file
 /// that could be read and sent - a non-zero status is just data in the result (the peer rejected
 /// that instance), not a raised error; this only raises if the association itself could not be
-/// established, or none of the files could be read as DICOM at all.
+/// established, or none of the files could be read as DICOM at all. A file that cannot be read as
+/// DICOM gets no result at all, so fewer results than files means some were unreadable.
 #[no_mangle]
 pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeStoreScu<'local>(
     mut env: JNIEnv<'local>,

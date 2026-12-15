@@ -966,7 +966,8 @@ fn map_store_results(results: Vec<::dcmnorm::dicom_io::StoreScuResult>) -> Vec<S
 /// `StoreScuResult` per file that could be read and sent - a non-zero status is just data in the
 /// result (the peer rejected that instance), not a raised error; this only raises if the
 /// association itself could not be established, or none of `files` could be read as DICOM at
-/// all. `on_log`, if given, is called (synchronously) with a debug line for each notable DIMSE
+/// all. A file that cannot be read as DICOM gets no result at all, so fewer results than files
+/// means some were unreadable. `on_log`, if given, is called (synchronously) with a debug line for each notable DIMSE
 /// event.
 #[pyfunction]
 #[pyo3(signature = (destination, files, calling_ae_title=None, called_ae_title=None, max_pdu_length=None, never_transcode=None, timeout_ms=None, on_log=None))]

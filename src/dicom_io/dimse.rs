@@ -831,7 +831,8 @@ fn probe_store_file(path: &Path) -> Result<StoreFile, DimseError> {
 /// openjpeg/kakadu/jpeg-ls/ffmpeg) can transcode a strictly wider set of source transfer syntaxes
 /// than the storescu CLI's uncompressed-only fallback did.
 ///
-/// Returns one [`StoreScuResult`] per file that could be probed and sent; only association-level
+/// Returns one [`StoreScuResult`] per file that could be probed and sent (a file that cannot be read
+/// as DICOM gets none, so fewer results than files means some were unreadable); only association-level
 /// failure (can't connect, no acceptable presentation context at all) is a hard `Err` - a
 /// per-file non-success Status is just data in the result, not a thrown error, since the caller
 /// is in a better position to decide which statuses are retryable/fatal. A video that fits no

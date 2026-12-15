@@ -3215,7 +3215,11 @@ fn store_scu_leaves_a_video_without_context_behind() {
     let first = fixture_path("video/mpeg2/ipb_closed.dcm");
     let second = fixture_path("video/h264/h264_small.dcm");
     let stored = store_to_peer(&[first, second], &[H264], 1);
-    let received: Vec<&str> = stored.received.iter().map(|(uid, _)| uid.as_str()).collect();
+    let received: Vec<&str> = stored
+        .received
+        .iter()
+        .map(|(uid, _)| uid.as_str())
+        .collect();
     assert_eq!(received, [H264]);
     let [failed, sent] = &stored.results[..] else {
         panic!("{:?}", stored.results);
