@@ -23,22 +23,28 @@ files, and writing `.mp4`/`.mov` movies. Replace it with Rust code we own, so th
 - WebAssembly has no video. The viewer refuses it (`LOCAL_UNSUPPORTED_VIDEO`,
   `VIDEO_TRANSFER_SYNTAXES` in `viewer/src/core/decode/wasm-source.js`), and its local source has
   no `movie` capability, so Save Movie is hidden.
+- Pixel data is treated as a bare stream, read and written. PS3.5 requires H.264 and HEVC
+  (8.2.7 onwards) to be in an MPEG-TS or MP4 container, and leaves MPEG-2's unconstrained, so
+  conformant files probably don't read today and the ones we write aren't conformant.
 - Releases compile FFmpeg from source (Linux, macOS) or through vcpkg (Windows).
 
 ## Goals
 
 1. Decode MPEG-2 (`.100`, `.101`), H.264 (`.102` to `.106`) and HEVC (`.107`, `.108`) on every
-   target, including wasm32.
+   target, including wasm32, whether the stream is bare or in MPEG-TS, MPEG-PS or MP4.
 2. Encode MPEG-2 and H.264 DICOM, and H.264 in MP4/MOV, on every target.
 3. The same input gives the same bytes on every platform.
 4. The viewer opens and plays video instances and can save movies, locally.
-5. FFmpeg is gone from features, dependencies, build scripts, workflows, images, packages, docs.
+5. Use the fact that the whole video is at hand (in the browser or on disk): index it up front and
+   work on its parts in parallel. The owner asked for this.
+6. FFmpeg is gone from features, dependencies, build scripts, workflows, images, packages, docs.
 
 ## Non-goals
 
 - Encoding HEVC. The CLI loses this conversion; it fails with a clear "not supported" message.
 - Audio. Video DICOM audio, if present, is ignored, as today.
-- Importing `.mp4`/`.mov` files. Nothing does this today.
+- Importing `.mp4`/`.mov` files as DICOM. Nothing does this today; tests wrap clips themselves.
+- Live or progressive streaming: the complete stream is always available.
 - Matching x264 on compression, or FFmpeg's hand-written assembly on speed.
 - Hardware or browser (WebCodecs) decoding: pixels would differ between machines.
 - MVC's second view in stereo `.106`: the base view is decoded, as FFmpeg does.
@@ -66,8 +72,8 @@ and then owned.
 ### One crate: `crates/dcmnorm-video`
 
 One crate rather than one per codec, because each new crates.io name needs its own one-time
-publishing setup (call). It knows nothing about DICOM: elementary streams and planar frames in and
-out. No `unsafe` (`#![forbid(unsafe_code)]`), no C, no platform-specific code paths.
+publishing setup (call). It knows nothing about DICOM: video bytes and planar frames in and out.
+No `unsafe` (`#![forbid(unsafe_code)]`), no C, no platform-specific code paths.
 
 | Module | Origin |
 |---|---|
@@ -75,7 +81,7 @@ out. No `unsafe` (`#![forbid(unsafe_code)]`), no C, no platform-specific code pa
 | `hevc::decode` | Fork of `rust_h265` 0.4.1 (MIT OR Apache-2.0) |
 | `mpeg2::{decode, encode}` | Ours |
 | `h264::encode` | Ours |
-| `mp4` | Ours: MP4 and MOV writer |
+| `container` | Ours: MPEG-TS, MPEG-PS and MP4 video-track readers, MP4/MOV writer |
 | `color` | Ours: YUV to and from RGB and grey, chroma scaling |
 
 `rusty_h264-encoder` (BSD-2-Clause) and `filmcraft-mpeg2v` (MIT OR Apache-2.0) may be studied.
@@ -86,16 +92,31 @@ crate.
 what DICOM's profiles cannot contain where that simplifies the code, but keep interlaced H.264
 (field pictures and MBAFF), which the standard allows. Record every change in the README.
 
-**Interface.** All decoders share one streaming interface: push elementary stream bytes, take
-frames in display order, flush, reset. A frame has planes, dimensions after cropping, bit depth,
-chroma format and colour description. An index function scans a stream without decoding it and
-returns the access units (offset, length), the random-access points and display order. A limit on
-frame dimensions is checked before anything is allocated.
+**Interface.** All decoders share one interface, built around having the whole video:
+
+1. *Index.* Detect the container by content, find the video track, and scan without decoding:
+   access units (offset, length), display order, keyframes, dimensions, frame count.
+2. *Segments.* The index splits the video at points where decoding can start cleanly (IDR or closed
+   GOP; an open GOP's leading pictures are assigned so that none is lost or decoded wrongly).
+3. *Decode a segment*, or one frame of it, independently of every other segment. Pictures that the
+   wanted frame doesn't depend on are skipped.
+
+A frame has planes, cropped dimensions, bit depth, chroma format, colour description and a status:
+good, or damaged with a reason. Frame dimensions are checked against a limit before allocation.
 
 **Arithmetic.** Integer only wherever a value affects pixels or encoded bytes, so all targets
 agree. For MPEG-2 this means an integer IDCT meeting IEEE 1180 accuracy.
 
-**Threads.** Native builds may use threads if the output is identical. wasm32 is single-threaded.
+**Parallelism.** Segments run in parallel: on threads natively, across the existing decode worker
+pool in the viewer. Output is identical whatever the thread count. A video with a single keyframe
+can't be split and decodes in order; native builds may also thread inside a segment.
+
+**Damage.** Forked decoders conceal errors; ours must report them. Reading one good frame works even
+if another is damaged. Anything converting or exporting a whole video fails, naming the first
+damaged frame. The viewer shows the good frames and says which are damaged (call).
+
+**Frame count.** The stream's own count wins over NumberOfFrames. Conversion corrects the attribute
+and warns (call).
 
 ### Colour
 
@@ -115,51 +136,62 @@ as today, and use stream cropping in DICOM.
 
 **MPEG-2:** progressive I and P frames, Main Profile, a keyframe at least every second.
 
-**What each may be labelled as (call).** FFmpeg's output is labelled today without checking
-limits. We check them:
+Both choose keyframes first, then encode the segments between them in parallel. Keyframe choice
+never depends on the thread count, so neither does the output. The MP4 index is written before the
+video data, so movies start playing without being read to the end.
 
-| Target | Rule |
-|---|---|
-| `.100`, `.101` | Must fit Main Level / High Level and an MPEG-2 frame rate |
-| `.102`, `.104` | Must fit H.264 level 4.1 / 4.2 |
-| `.103`, `.105`, `.106` | Decode only: Blu-ray structure and 3D/stereo video are not what we produce |
-| `.107`, `.108` | Decode only |
+**What each may be labelled as (call).** FFmpeg's output is labelled today without checking the
+standard's rules. We check them:
 
-A refusal says which limit was exceeded and, when one exists, which target would work. MP4 output
-picks whatever H.264 level the video needs. `--list-transfer-syntaxes` and
-`can_encode_transfer_syntax` report exactly this table.
+| Target | Rule (PS3.5) | Pixel data |
+|---|---|---|
+| `.100` | Up to 720x480 at 30 fps or 720x576 at 25 fps; grey or colour | Bare stream |
+| `.101` | Exactly 1280x720 or 1920x1080; grey or colour | Bare stream |
+| `.102`, `.104` | H.264 level 4.1 / 4.2; colour only | MP4 |
+| `.103`, `.105`, `.106` | Decode only: Blu-ray structure and 3D/stereo are not what we produce | |
+| `.107`, `.108` | Decode only | |
+
+A refusal says which rule was broken and, when one exists, which target would work. Movies pick
+whatever H.264 level the video needs. `--list-transfer-syntaxes` and `can_encode_transfer_syntax`
+report exactly this table. When the source frame rate isn't one MPEG-2 can signal, the stream
+carries the nearest allowed rate and the DICOM timing attributes keep the real one (call).
+
+**Grey images to H.264 (call, owner to confirm).** The standard allows only three-sample colour
+there. Grey frames are converted, so the result looks the same but is no longer grey data that can
+be windowed. `.100` keeps grey as grey.
 
 Encoded DICOM gets the attributes the standard requires for video (PhotometricInterpretation
-`YBR_PARTIAL_420`, PlanarConfiguration, frame timing), and decoding sets them back (call).
+`YBR_PARTIAL_420` or `MONOCHROME2`, PlanarConfiguration, frame timing), and decoding sets them back
+(call).
 
 ### Changes in dcmnorm
 
 - `mpeg.rs` keeps its public functions and calls the new crate. Both FFmpeg backends go.
 - A new function renders frames to movie bytes in memory, streaming frames through the encoder.
   `write_dicom_video`, the turntable movie and every `renderMovie` use it. Temp files go.
-- Rendering one frame decodes only from the nearest random-access point and keeps only that frame.
-  Converting a whole video still holds it in memory, as today.
-- The Fragmentable variants (`.100.1` to `.106.1`) become readable: fragments are joined, which the
-  code already does (call). They are not written.
+- Rendering one frame decodes only what that frame needs, and keeps only that frame. Converting a whole video still holds it in memory, as today.
+- The Fragmentable variants (`.100.1` to `.106.1`) become readable: the joining code exists, but these
+  UIDs must be added to `is_mpeg_transfer_syntax` and its callers (call). They are not written.
 - Engine names: `video_engine_name_for` returns `builtin`.
-- Video support is a default feature, `video-codec`, enabled in every binding. `ffmpeg-codec` and
-  `ffmpeg-codec-linked` stay as empty aliases so downstream builds don't break, as was done for
-  `jpeg2000-openjpeg-encode` (call).
+- Video support is a default feature, `video-codec`, enabled in every binding. After stage 6,
+  `ffmpeg-codec` and `ffmpeg-codec-linked` stay as aliases that enable `video-codec`, so downstream
+  `--no-default-features` builds keep video (call).
 
 ### Bindings
 
 Node, Python and Java keep their signatures. WebAssembly gains `DicomInstance.renderMovie(options)`
-returning `{ mimeType, data }` like Node's, and a stateful `VideoDecoder`: built from pixel facts,
-fed stream bytes, giving RGBA8 or grey frames by index.
+returning `{ mimeType, data }` like Node's, plus the two operations the viewer needs: index a
+video, and decode a segment (or one frame) to RGBA8 or grey.
 
 ### Viewer
 
 - The frame index describes a video as one stream plus its access units, instead of one byte span
   per frame.
-- A decode worker owns a video's decoder for as long as it is shown. Seeking restarts from the
-  previous keyframe; playback decodes forward.
-- Videos that fit the existing frame-stack limits use that path unchanged. Longer ones keep a
-  bounded window of decoded frames around the current one, so length doesn't decide memory use.
+- Segments are decode jobs for the existing worker pool, the shown frame's segment first and then
+  outward, like frames today. Seeking, reverse playback and looping need nothing special.
+- Videos that fit the existing frame-stack limits are decoded whole and use that path unchanged.
+  Longer ones keep a bounded window of segments around the current frame, held as compact 4:2:0
+  where that helps, so length doesn't decide memory use.
 - If decoding can't keep up, playback drops displayed frames rather than slowing down or stalling
   the page.
 - The local source gains the `movie` capability, so Save Movie works.
@@ -169,36 +201,47 @@ fed stream bytes, giving RGBA8 or grey frames by index.
 ## Proving it
 
 FFmpeg is a test reference only, on developer machines and in one CI job. Ordinary tests don't need
-it: small streams we generate with it are committed with checksums of their decoded frames.
+it.
+
+**Test set, committed under `test/files/video/`** (the owner asked for it to be persisted):
+
+- *Synthetic clips* made by a committed script: moving patterns, ultrasound-like and endoscopy-like
+  motion, frame-number markers that prove order. Encoded with FFmpeg to cover each format, bare and
+  in each container, B-frames, open and closed GOPs, interlaced, a single keyframe, odd sizes, grey,
+  10-bit HEVC, several slices, and damaged or truncated copies.
+- *Real clips* that are freely licensed for redistribution, cut short, medical where we can find
+  them. Source and licence are recorded beside each file.
+- Both are wrapped as DICOM by the script, following the standard, with checksums of every decoded
+  frame. No patient data. At most 15 MB in total (call; `test/files` is 47 MB today).
+
+Conformance streams are downloaded by a script with pinned checksums, not committed, since their
+redistribution terms aren't clear.
 
 | Part | Passes when |
 |---|---|
 | H.264, HEVC decode | Planes are bit-exact on the public conformance streams for the supported profiles, and against FFmpeg on generated streams |
 | MPEG-2 decode | IDCT meets IEEE 1180; at least 50 dB PSNR against FFmpeg on generated streams, interlaced included |
 | Colour | At least 40 dB PSNR against FFmpeg's RGB |
-| Encoders | FFmpeg and our own decoder both decode the output to exactly the encoder's reconstruction |
+| Encoders | Our decoder reproduces the encoder's reconstruction exactly. FFmpeg does too for H.264; for MPEG-2, whose IDCT isn't exact by definition, within 50 dB PSNR or better |
 | H.264 size | At most 2x x264's default at equal PSNR, on ultrasound-like and endoscopy-like clips |
 | Movies | FFmpeg, Chrome and Firefox play the MP4 and MOV |
-| Robustness | Truncated and mutated streams give errors or partial frames, never a panic or hang |
-| Same bytes everywhere | The wasm parity job covers video decode and encode |
-| Viewer speed | 1024x768 H.264 at 30 fps plays in real time in Chrome; 1080p is measured and reported |
-
-Conformance streams are downloaded by a script with pinned checksums, not committed.
-
-There are no real video DICOM files in the repository. Generated streams and the conformance suites
-stand in, and real files should be tested before FFmpeg is removed.
+| Containers | Every clip decodes to the same frames bare, in MPEG-TS, MPEG-PS and MP4 where valid |
+| Robustness | Truncated and mutated input gives errors or frames marked damaged, never a panic, a hang or an unmarked bad frame that FFmpeg would flag |
+| Same bytes everywhere | The wasm parity job covers video decode and encode; one thread and many give the same output |
+| Viewer speed | 1024x768 H.264 at 30 fps plays in real time in Chrome; 1080p at 30 fps is the target on 4 or more cores, measured and reported |
 
 ## Order of work
 
-FFmpeg stays usable until the last stage, and each stage is mergeable on its own.
+Each stage is mergeable on its own. A native codec becomes the default in the stage where it passes
+its bar, with no switch back; formats not yet replaced keep using FFmpeg until theirs lands.
 
-1. Crate, colour, MPEG-2 decode and encode, test harness.
+1. Crate, test set, colour, container readers, MPEG-2 decode and encode.
 2. H.264 decode.
-3. H.264 encode, MP4/MOV, all movie paths, `renderMovie` in every binding.
+3. H.264 encode, MP4/MOV writing, all movie paths, `renderMovie` in every binding.
 4. HEVC decode.
-5. WebAssembly `VideoDecoder` and the viewer.
-6. Remove FFmpeg: dependencies, `build.rs` links, vcpkg action, `portable-cc` and `macos-link.py`
-   if nothing else needs them, release jobs and their "links FFmpeg" checks, Dockerfiles, the
+5. WebAssembly video operations and the viewer.
+6. Remove FFmpeg once every bar above passes on the committed test set: HEVC encoding,
+   dependencies, `build.rs` links, vcpkg action, `portable-cc` and `macos-link.py` if nothing else needs them, release jobs and their "links FFmpeg" checks, Dockerfiles, the
    packages' `ffmpeg` dependency, install scripts, docs, READMEs. The plugin and skill text changes
    in both identical copies and must pass `check-plugin-text.py`.
 
@@ -206,8 +249,10 @@ If a fork or encoder misses its bar, stop and bring it to the owner with the mea
 
 ## Risks
 
-- **H.264 speed in the browser.** No hand-written SIMD, one thread. Fallback: the existing
+- **Speed in the browser.** No hand-written SIMD, and videos with one keyframe use one worker. Fallback: the existing
   `--simd` wasm build, whose output must be identical.
+- **No real video DICOM files.** Wrapped clips follow the standard, but real devices may not. Files
+  that fail later become new test cases.
 - **Upstream fixes.** Fixes to the forked crates have to be carried over by hand.
 - **Codec patents.** H.264 and HEVC have patent pools. Today the bindings ship FFmpeg's decoders,
   while the CLI uses the user's own FFmpeg. After this, every package ships H.264 and HEVC
