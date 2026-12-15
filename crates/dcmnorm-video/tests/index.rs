@@ -184,10 +184,7 @@ fn too_large_is_refused() {
         .position(|w| w == [0, 0, 1, 0xB3])
         .unwrap();
     stream[at + 4..at + 7].copy_from_slice(&[0xFF, 0xFF, 0xFF]);
-    let limits = Limits {
-        max_width: 1024,
-        max_height: 1024,
-    };
+    let limits = Limits::with_max_size(1024, 1024);
     assert_eq!(
         index(&stream, VideoCodec::Mpeg2, &limits).unwrap_err(),
         VideoError::TooLarge {

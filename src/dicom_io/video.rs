@@ -126,11 +126,11 @@ impl DicomVideo<'_> {
             });
         }
         let (width, height) = (usize::from(self.columns), usize::from(self.rows));
-        Ok(if self.samples_per_pixel == 1 {
+        if self.samples_per_pixel == 1 {
             to_grey8(frame, width, height)
         } else {
             to_rgb8(frame, width, height)
-        })
+        }
     }
 }
 
@@ -499,7 +499,7 @@ impl<'a> Source<'a> {
                 .collect(),
             status: FrameStatus::Good,
         };
-        from_rgb8(&to_rgb8(&full, width, height), width, height)
+        from_rgb8(&to_rgb8(&full, width, height)?, width, height)
     }
 }
 

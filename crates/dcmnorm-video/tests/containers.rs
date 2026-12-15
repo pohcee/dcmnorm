@@ -723,7 +723,7 @@ fn damaged_containers_do_not_panic() {
     }
 }
 
-// ---- review fixes ---------------------------------------------------------------------------
+// ---- damaged, joined and unusual containers --------------------------------------------------
 
 fn video_ts(bare: &[u8], f: impl FnOnce(&mut TsWriter)) -> TsWriter {
     let mut ts = TsWriter::new(false);
@@ -1162,7 +1162,7 @@ fn faststart_mp4_cut_short_keeps_the_samples_it_has() {
     assert!(stream(&whole[..mdat_at], VideoCodec::H264).is_err());
 }
 
-// ---- review fixes, round 2 -----------------------------------------------------------------
+// ---- program streams without a map; joins and gaps in transport streams ---------------------
 
 #[test]
 fn scrambled_program_stream_without_a_map_is_refused_not_misread() {
@@ -1312,7 +1312,7 @@ fn program_stream_cut_inside_a_packet_is_incomplete_but_padding_is_not() {
     assert!(t.stream.len() < 9000 && t.stream.len() > 5000);
 }
 
-// ---- review fixes, round 3 -----------------------------------------------------------------
+// ---- a join or a loss: transport streams where the two look alike ----------------------------
 
 #[test]
 fn join_with_the_same_pat_counter_on_both_sides_is_not_a_loss() {

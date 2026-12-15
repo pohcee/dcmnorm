@@ -15,6 +15,7 @@ use crate::{VideoCodec, VideoError};
 
 /// What wraps the video stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Container {
     Bare,
     MpegTs,

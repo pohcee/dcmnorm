@@ -45,8 +45,9 @@ pub struct Segment {
 
 /// Splits `units` into segments. `display_index` must be a permutation of `0..units.len()`.
 ///
-/// A segment starts at every keyframe; the first starts at unit 0 whatever that unit is, so a
-/// stream that does not begin with a keyframe, or has none, is still fully covered.
+/// A segment starts at every keyframe that is shown after all units before it, which in a legal
+/// stream is every one. The first starts at unit 0 whatever that unit is, so a stream that does not
+/// begin with a keyframe, or has none, is still fully covered.
 pub(crate) fn plan(units: &[AccessUnit]) -> Vec<Segment> {
     let Ok(count) = u32::try_from(units.len()) else {
         return Vec::new();
@@ -62,12 +63,16 @@ pub(crate) fn plan(units: &[AccessUnit]) -> Vec<Segment> {
         }
     }
 
-    // Segment starts: unit 0, then every other keyframe.
+    // Segment starts: unit 0, then every other keyframe that shows after all units before it. One
+    // that does not is against the standards, but a hostile stream may have it; a segment from
+    // there would lack frames.
     let mut starts: Vec<u32> = vec![0];
+    let mut latest = units[0].display_index;
     for (i, u) in units.iter().enumerate().skip(1) {
-        if u.keyframe {
+        if u.keyframe && u.display_index > latest {
             starts.push(i as u32);
         }
+        latest = latest.max(u.display_index);
     }
 
     let mut segments = Vec::with_capacity(starts.len());
@@ -237,6 +242,51 @@ mod tests {
                 frames: 0..4
             }]
         );
+    }
+
+    /// Not legal, but a stream can say so.
+    #[test]
+    fn a_keyframe_shown_before_the_previous_one_starts_no_segment() {
+        // I0 I4 I2 P1 P3 P5 P6
+        let u = units(&[
+            (0, true),
+            (4, true),
+            (2, true),
+            (1, false),
+            (3, false),
+            (5, false),
+            (6, false),
+        ]);
+        let s = plan(&u);
+        check_cover(&s, 7);
+        check_units(&s, &u);
+
+        // Every order of five frames, with every choice of keyframes.
+        for code in 0..3125u32 {
+            let order: Vec<u32> = (0..5).map(|i| code / 5u32.pow(i) % 5).collect();
+            if (0..5).any(|d| !order.contains(&d)) {
+                continue;
+            }
+            for keys in 0..32 {
+                let spec: Vec<_> = (0..5).map(|i| (order[i], keys >> i & 1 == 1)).collect();
+                let u = units(&spec);
+                let s = plan(&u);
+                check_cover(&s, 5);
+                check_units(&s, &u);
+            }
+        }
+    }
+
+    /// Each segment's units hold those of all its frames, and start with a keyframe or the stream.
+    fn check_units(segments: &[Segment], units: &[AccessUnit]) {
+        for s in segments {
+            assert!(s.units.start == 0 || units[s.units.start as usize].keyframe);
+            for (i, u) in units.iter().enumerate() {
+                if s.frames.contains(&u.display_index) {
+                    assert!(s.units.contains(&(i as u32)), "{s:?} without unit {i}");
+                }
+            }
+        }
     }
 
     #[test]

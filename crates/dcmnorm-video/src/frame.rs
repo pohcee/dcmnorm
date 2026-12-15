@@ -44,6 +44,7 @@ impl ChromaFormat {
 
 /// The YCbCr to RGB matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Matrix {
     Bt601,
     Bt709,
@@ -128,7 +129,7 @@ pub enum FrameStatus {
 
 /// A decoded picture. Interlaced pictures are stored woven (both fields in one
 /// frame). `planes` holds Y, then Cb and Cr unless `chroma` is `Grey`;
-/// `bit_depth` 8 uses `Samples::U8`, 9 to 16 uses `Samples::U16`.
+/// `bit_depth` is 8 to 12; 8 uses `Samples::U8`, more uses `Samples::U16`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
     pub width: usize,

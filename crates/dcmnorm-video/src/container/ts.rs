@@ -475,7 +475,8 @@ pub(crate) fn extract(
             let joined = pkt.pusi && fresh_pat && first_video_cc == Some(pkt.cc);
             if pkt.cc != (last + 1) & 15 && !pkt.discontinuity && !joined {
                 note_loss(&mut incomplete, || {
-                    "the transport stream lost packets on the video PID".into()
+                    "the transport stream has lost packets or joined recordings on the video PID"
+                        .into()
                 });
             }
         }

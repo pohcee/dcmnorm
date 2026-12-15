@@ -21,6 +21,7 @@ use thiserror::Error;
 
 /// The video codecs dcmnorm handles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum VideoCodec {
     Mpeg2,
     H264,
@@ -29,6 +30,7 @@ pub enum VideoCodec {
 
 /// Why a video operation failed.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum VideoError {
     /// The stream uses a tool or format this crate does not implement; the text names it.
     #[error("unsupported video feature: {0}")]
@@ -52,9 +54,22 @@ pub enum VideoError {
 
 /// The largest frame `index` accepts, checked before anything sized by the frame is allocated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Limits {
     pub max_width: u32,
     pub max_height: u32,
+}
+
+impl Limits {
+    /// Frames of up to `max_width` x `max_height`, and the defaults for everything else.
+    #[allow(clippy::needless_update)] // There is nothing else yet.
+    pub fn with_max_size(max_width: u32, max_height: u32) -> Self {
+        Limits {
+            max_width,
+            max_height,
+            ..Limits::default()
+        }
+    }
 }
 
 impl Default for Limits {
@@ -107,6 +122,11 @@ pub fn index(stream: &[u8], codec: VideoCodec, limits: &Limits) -> Result<VideoI
         VideoCodec::Hevc => Err(VideoError::Unsupported("HEVC indexing".into())),
     }
 }
+
+/// Compiles the example in the README.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
 
 /// How many bytes of decoded frames `decode_frames` may hold while it runs segments in parallel.
 /// Segments that do not fit are decoded one at a time, each frame going to the sink as soon as it
@@ -280,15 +300,27 @@ fn decode_batch(
 mod tests {
     use super::*;
 
-    fn intra_clip() -> Vec<u8> {
-        let path = "/../../test/files/video/mpeg2/intra.m2v";
-        std::fs::read(format!("{}{path}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    /// 24 key frames, each a segment of its own. Made here, because the published crate comes
+    /// without the test clips, and this test needs functions that `tests/` cannot see.
+    fn key_frames() -> Vec<u8> {
+        let config = mpeg2::Mpeg2Config {
+            width: 352,
+            height: 288,
+            frame_rate: Rational { num: 25, den: 1 },
+            quantiser: 8,
+        };
+        let one = |n: u32| {
+            let grey: Vec<u8> = (0..352 * 288).map(|i| (i / 99 + 9 * n) as u8).collect();
+            mpeg2::encode(&config, 1, &|_| from_grey8(&grey, 352, 288)).unwrap()
+        };
+        (0..24).flat_map(one).collect()
     }
 
     #[test]
     fn the_budget_changes_the_batches_but_not_the_frames() {
-        let data = intra_clip();
+        let data = key_frames();
         let ix = index(&data, VideoCodec::Mpeg2, &Limits::default()).unwrap();
+        assert_eq!(ix.segments.len(), 24);
         let frame = 352 * 288 * 3 / 2;
         let pool = rayon::ThreadPoolBuilder::new().num_threads(4);
         pool.build().unwrap().install(|| {

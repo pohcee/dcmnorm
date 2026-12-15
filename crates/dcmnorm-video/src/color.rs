@@ -6,9 +6,8 @@
 //! vertically centred between luma rows.
 //!
 //! A malformed `Frame` (wrong plane count or size, short or mistyped samples,
-//! bit depth outside 8..=12, zero size) never panics: `to_rgb8` and
-//! `to_grey8` return black at the requested size, or an empty vector when
-//! either requested dimension is zero or the size overflows.
+//! bit depth outside 8..=12, zero size) never panics: it is `InvalidInput`, and
+//! so is a requested size that is zero or overflows.
 
 use crate::frame::{ChromaFormat, ColorInfo, Frame, FrameStatus, Matrix, Plane, Samples};
 use crate::VideoError;
@@ -287,40 +286,55 @@ fn output_len(width: usize, height: usize, ch: usize) -> Option<usize> {
     width.checked_mul(height)?.checked_mul(ch)
 }
 
-fn render(frame: &Frame, width: usize, height: usize, ch: usize) -> Vec<u8> {
-    let Some(len) = output_len(width, height, ch) else {
-        return Vec::new();
-    };
-    let Some(c) = check(frame) else {
-        return vec![0; len];
-    };
+fn render(frame: &Frame, width: usize, height: usize, ch: usize) -> Result<Vec<u8>, VideoError> {
+    if output_len(width, height, ch).is_none() {
+        return Err(bad_size(width, height));
+    }
+    let c = check(frame).ok_or_else(|| {
+        VideoError::InvalidInput(format!(
+            "a {}x{} frame of {} bits ({:?}) whose planes do not fit or whose depth is not 8 to 12",
+            frame.width, frame.height, frame.bit_depth, frame.chroma
+        ))
+    })?;
     let native = if ch == 3 {
         convert_rgb(&c)
     } else {
         convert_grey(&c)
     };
-    if (width, height) == (frame.width, frame.height) {
+    Ok(if (width, height) == (frame.width, frame.height) {
         native
     } else {
         scale(&native, frame.width, frame.height, width, height, ch)
-    }
+    })
 }
 
 /// Converts a frame to interleaved 8-bit RGB of `width` x `height`, bilinearly
 /// scaled when that differs from the frame's size. Grey frames replicate luma.
-pub fn to_rgb8(frame: &Frame, width: usize, height: usize) -> Vec<u8> {
+///
+/// This ignores `Frame::status`: a damaged frame is converted like any other, so check that first.
+/// It allocates `width * height * 3` bytes whatever the frame's size is, so check a size that comes
+/// from a file.
+///
+/// `InvalidInput` if a frame not made by this crate is inconsistent, or the size is zero.
+pub fn to_rgb8(frame: &Frame, width: usize, height: usize) -> Result<Vec<u8>, VideoError> {
     render(frame, width, height, 3)
 }
 
 /// Converts a frame to 8-bit grey of `width` x `height`: the luma, expanded to
 /// full range per the frame's range flag, scaled bilinearly if needed.
-pub fn to_grey8(frame: &Frame, width: usize, height: usize) -> Vec<u8> {
+///
+/// As [`to_rgb8`], it ignores `Frame::status`, allocates the size it is asked for (`width * height`
+/// bytes) and refuses what is inconsistent.
+pub fn to_grey8(frame: &Frame, width: usize, height: usize) -> Result<Vec<u8>, VideoError> {
     render(frame, width, height, 1)
 }
 
+fn bad_size(width: usize, height: usize) -> VideoError {
+    VideoError::InvalidInput(format!("bad image size {width}x{height}"))
+}
+
 fn check_input(len: usize, width: usize, height: usize, ch: usize) -> Result<(), VideoError> {
-    let expected = output_len(width, height, ch)
-        .ok_or_else(|| VideoError::InvalidInput(format!("bad image size {width}x{height}")))?;
+    let expected = output_len(width, height, ch).ok_or_else(|| bad_size(width, height))?;
     if len != expected {
         return Err(VideoError::InvalidInput(format!(
             "expected {expected} bytes for {width}x{height}, got {len}"

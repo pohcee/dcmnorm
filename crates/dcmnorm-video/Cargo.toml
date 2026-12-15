@@ -2,10 +2,10 @@
 name = "dcmnorm-video"
 version.workspace = true
 authors = ["The dcmnorm Developers"]
-description = "Pure-Rust video decoding and encoding for dcmnorm: frames, colour conversion and the video codecs (no FFmpeg, no unsafe, no DICOM types)."
+description = "Pure-Rust MPEG-2 video decoding and encoding for dcmnorm, with container readers and colour conversion (no FFmpeg, no unsafe, no DICOM types)."
 edition = "2021"
 license = "MIT OR Apache-2.0"
-keywords = ["video", "mpeg2", "h264", "dicom", "codec"]
+keywords = ["video", "mpeg2", "decoder", "dicom", "codec"]
 categories = ["multimedia::video", "encoding"]
 readme = "README.md"
 repository.workspace = true

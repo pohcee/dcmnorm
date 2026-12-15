@@ -1,4 +1,20 @@
 //! Looks for reference pictures that are missing from a stream, by what its headers count.
+//!
+//! What shows it, and what is then in doubt: the earlier and the later of the two reference
+//! pictures that the frames from there on may use, until other ones take their places. "Break" is a
+//! broken link, the end of a sequence, or a time code that jumps. "Gap" is whether pictures count
+//! as missing right there, which also puts the quantiser matrices in doubt ([`Missing`]).
+//!
+//! | In the stream | References in doubt | Gap |
+//! |---|---|---|
+//! | A picture whose header is unreadable | both | no |
+//! | A P picture whose number leaves room for frames that do not follow | both | yes |
+//! | The same at the end of a recording, when the step is not longer than usual | later, for what follows | no |
+//! | A P picture right behind a GOP header or a break | both | yes, unless a broken link says so |
+//! | A B picture whose number is not between those of its references | both | yes |
+//! | An I picture whose first B picture is not the next number | earlier | yes |
+//! | An I picture behind a break | earlier | if B pictures follow: yes, or for a closed GOP only if they use it |
+//! | Slices that go back up: the next picture has lost its header | both, for what follows | yes, behind it |
 
 use super::headers::{PictureType, TimeCode};
 use super::Pic;

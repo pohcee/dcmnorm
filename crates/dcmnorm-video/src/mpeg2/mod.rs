@@ -479,7 +479,7 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
         let checked = check_units(stream, &index);
         let is_gap = |n: usize| {
             let leading = || {
-                let behind = index.units.iter().zip(&checked).skip(n + 1);
+                let behind = index.units[n + 1..].iter().zip(&checked[n + 1..]);
                 behind.take_while(|(unit, _)| !unit.reference)
             };
             n > 0 && checked[n - 1].damaged
@@ -552,7 +552,8 @@ fn pairs(first: &Pic, second: &Pic) -> bool {
 }
 
 /// Whether a picture is shown before the reference picture last decoded. Its type says so; without
-/// one, a temporal_reference (10 bits, so it wraps) just below that of `last` in the same GOP does.
+/// one, a temporal_reference (10 bits, so it wraps) just below that of `last` in the same GOP
+/// does.
 fn shown_before(pic: &Pic, last: Option<&Pic>) -> bool {
     if pic.kind.is_some() {
         return pic.kind == Some(PictureType::B);
