@@ -1,0 +1,646 @@
+//! The variable-length codes of ISO/IEC 13818-2 Annex B that intra pictures use. The tables are
+//! written as the standard prints them and turned into lookup tables at compile time.
+
+use crate::bits::BitReader;
+
+/// The outcome of reading slice data; the error says what is wrong with it.
+pub(crate) type Syntax<T> = Result<T, &'static str>;
+
+/// What the bits at the reader stand for. `len` 0 means that no code starts with them.
+#[derive(Clone, Copy)]
+struct Entry {
+    value: u16,
+    len: u8,
+}
+
+type Code = (&'static str, u16);
+
+/// Adds `codes` to a table indexed by the bits that follow `skipped` leading zeros.
+/// Codes that are too long for it, or that fit a table without `skipped`, are left out.
+const fn add<const SIZE: usize>(
+    mut table: [Entry; SIZE],
+    codes: &[Code],
+    skipped: u32,
+) -> [Entry; SIZE] {
+    let width = skipped + SIZE.trailing_zeros();
+    let mut i = 0;
+    while i < codes.len() {
+        let (bits, len) = parse(codes[i].0);
+        let here = if skipped == 0 {
+            len <= width
+        } else {
+            len > FAST_BITS
+        };
+        if here {
+            let first = (bits << (width - len)) as usize;
+            let mut n = 0;
+            while n < 1 << (width - len) {
+                table[first + n] = Entry {
+                    value: codes[i].1,
+                    len: len as u8,
+                };
+                n += 1;
+            }
+        }
+        i += 1;
+    }
+    table
+}
+
+const fn table<const SIZE: usize>(codes: &[Code]) -> [Entry; SIZE] {
+    add([Entry { value: 0, len: 0 }; SIZE], codes, 0)
+}
+
+/// The value and length of a code written as in the standard, with spaces between groups.
+const fn parse(code: &str) -> (u32, u32) {
+    let text = code.as_bytes();
+    let (mut bits, mut len, mut i) = (0, 0, 0);
+    while i < text.len() {
+        if text[i] != b' ' {
+            bits = bits << 1 | (text[i] - b'0') as u32;
+            len += 1;
+        }
+        i += 1;
+    }
+    (bits, len)
+}
+
+fn lookup<const SIZE: usize>(r: &mut BitReader, table: &[Entry; SIZE]) -> Option<u16> {
+    let entry = table[r.peek(SIZE.trailing_zeros()) as usize];
+    if entry.len == 0 {
+        return None;
+    }
+    r.skip(entry.len.into())?;
+    Some(entry.value)
+}
+
+const MACROBLOCK_ESCAPE: u16 = 0;
+
+/// Table B.1.
+const ADDRESS_INCREMENT: [Code; 34] = [
+    ("1", 1),
+    ("011", 2),
+    ("010", 3),
+    ("0011", 4),
+    ("0010", 5),
+    ("0001 1", 6),
+    ("0001 0", 7),
+    ("0000 111", 8),
+    ("0000 110", 9),
+    ("0000 1011", 10),
+    ("0000 1010", 11),
+    ("0000 1001", 12),
+    ("0000 1000", 13),
+    ("0000 0111", 14),
+    ("0000 0110", 15),
+    ("0000 0101 11", 16),
+    ("0000 0101 10", 17),
+    ("0000 0101 01", 18),
+    ("0000 0101 00", 19),
+    ("0000 0100 11", 20),
+    ("0000 0100 10", 21),
+    ("0000 0100 011", 22),
+    ("0000 0100 010", 23),
+    ("0000 0100 001", 24),
+    ("0000 0100 000", 25),
+    ("0000 0011 111", 26),
+    ("0000 0011 110", 27),
+    ("0000 0011 101", 28),
+    ("0000 0011 100", 29),
+    ("0000 0011 011", 30),
+    ("0000 0011 010", 31),
+    ("0000 0011 001", 32),
+    ("0000 0011 000", 33),
+    ("0000 0001 000", MACROBLOCK_ESCAPE),
+];
+
+/// Table B.10, magnitudes only: a sign bit follows every code but 0's.
+const MOTION_CODE: [Code; 17] = [
+    ("1", 0),
+    ("01", 1),
+    ("001", 2),
+    ("0001", 3),
+    ("0000 11", 4),
+    ("0000 101", 5),
+    ("0000 100", 6),
+    ("0000 011", 7),
+    ("0000 0101 1", 8),
+    ("0000 0101 0", 9),
+    ("0000 0100 1", 10),
+    ("0000 0100 01", 11),
+    ("0000 0100 00", 12),
+    ("0000 0011 11", 13),
+    ("0000 0011 10", 14),
+    ("0000 0011 01", 15),
+    ("0000 0011 00", 16),
+];
+
+/// Table B.12.
+const DC_SIZE_LUMINANCE: [Code; 12] = [
+    ("100", 0),
+    ("00", 1),
+    ("01", 2),
+    ("101", 3),
+    ("110", 4),
+    ("1110", 5),
+    ("1111 0", 6),
+    ("1111 10", 7),
+    ("1111 110", 8),
+    ("1111 1110", 9),
+    ("1111 1111 0", 10),
+    ("1111 1111 1", 11),
+];
+
+/// Table B.13.
+const DC_SIZE_CHROMINANCE: [Code; 12] = [
+    ("00", 0),
+    ("01", 1),
+    ("10", 2),
+    ("110", 3),
+    ("1110", 4),
+    ("1111 0", 5),
+    ("1111 10", 6),
+    ("1111 110", 7),
+    ("1111 1110", 8),
+    ("1111 1111 0", 9),
+    ("1111 1111 10", 10),
+    ("1111 1111 11", 11),
+];
+
+/// A run of zeros and the level after it, as a table value. Levels start at 1.
+const fn rl(run: u16, level: u16) -> u16 {
+    run << 8 | level
+}
+const END_OF_BLOCK: u16 = 0;
+const ESCAPE: u16 = u16::MAX;
+
+/// Table B.14 without the codes it shares with B.15. A sign bit follows every run and level.
+/// The code for run 0, level 1 is the one for any coefficient but a non-intra block's first.
+const COEFFICIENTS_ZERO: [Code; 53] = [
+    ("10", END_OF_BLOCK),
+    ("11", rl(0, 1)),
+    ("011", rl(1, 1)),
+    ("0100", rl(0, 2)),
+    ("0101", rl(2, 1)),
+    ("0010 1", rl(0, 3)),
+    ("0011 1", rl(3, 1)),
+    ("0011 0", rl(4, 1)),
+    ("0001 10", rl(1, 2)),
+    ("0001 11", rl(5, 1)),
+    ("0001 01", rl(6, 1)),
+    ("0001 00", rl(7, 1)),
+    ("0000 110", rl(0, 4)),
+    ("0000 100", rl(2, 2)),
+    ("0000 111", rl(8, 1)),
+    ("0000 101", rl(9, 1)),
+    ("0000 01", ESCAPE),
+    ("0010 0110", rl(0, 5)),
+    ("0010 0001", rl(0, 6)),
+    ("0010 0101", rl(1, 3)),
+    ("0010 0100", rl(3, 2)),
+    ("0010 0111", rl(10, 1)),
+    ("0010 0011", rl(11, 1)),
+    ("0010 0010", rl(12, 1)),
+    ("0010 0000", rl(13, 1)),
+    ("0000 0010 10", rl(0, 7)),
+    ("0000 0011 00", rl(1, 4)),
+    ("0000 0010 11", rl(2, 3)),
+    ("0000 0011 11", rl(4, 2)),
+    ("0000 0010 01", rl(5, 2)),
+    ("0000 0011 10", rl(14, 1)),
+    ("0000 0011 01", rl(15, 1)),
+    ("0000 0010 00", rl(16, 1)),
+    ("0000 0001 1101", rl(0, 8)),
+    ("0000 0001 1000", rl(0, 9)),
+    ("0000 0001 0011", rl(0, 10)),
+    ("0000 0001 0000", rl(0, 11)),
+    ("0000 0001 1011", rl(1, 5)),
+    ("0000 0001 0100", rl(2, 4)),
+    ("0000 0000 1101 0", rl(0, 12)),
+    ("0000 0000 1100 1", rl(0, 13)),
+    ("0000 0000 1100 0", rl(0, 14)),
+    ("0000 0000 1011 1", rl(0, 15)),
+    ("0000 0001 1100", rl(3, 3)),
+    ("0000 0001 0010", rl(4, 3)),
+    ("0000 0001 1110", rl(6, 2)),
+    ("0000 0001 0101", rl(7, 2)),
+    ("0000 0001 0001", rl(8, 2)),
+    ("0000 0001 1111", rl(17, 1)),
+    ("0000 0001 1010", rl(18, 1)),
+    ("0000 0001 1001", rl(19, 1)),
+    ("0000 0001 0111", rl(20, 1)),
+    ("0000 0001 0110", rl(21, 1)),
+];
+
+/// Table B.15 without the codes it shares with B.14.
+const COEFFICIENTS_ONE: [Code; 53] = [
+    ("0110", END_OF_BLOCK),
+    ("10", rl(0, 1)),
+    ("010", rl(1, 1)),
+    ("110", rl(0, 2)),
+    ("0010 1", rl(2, 1)),
+    ("0111", rl(0, 3)),
+    ("0011 1", rl(3, 1)),
+    ("0001 10", rl(4, 1)),
+    ("0011 0", rl(1, 2)),
+    ("0001 11", rl(5, 1)),
+    ("0000 110", rl(6, 1)),
+    ("0000 100", rl(7, 1)),
+    ("1110 0", rl(0, 4)),
+    ("0000 111", rl(2, 2)),
+    ("0000 101", rl(8, 1)),
+    ("1111 000", rl(9, 1)),
+    ("0000 01", ESCAPE),
+    ("1110 1", rl(0, 5)),
+    ("0001 01", rl(0, 6)),
+    ("1111 001", rl(1, 3)),
+    ("0010 0110", rl(3, 2)),
+    ("1111 010", rl(10, 1)),
+    ("0010 0001", rl(11, 1)),
+    ("0010 0101", rl(12, 1)),
+    ("0010 0100", rl(13, 1)),
+    ("0001 00", rl(0, 7)),
+    ("0010 0111", rl(1, 4)),
+    ("1111 1100", rl(2, 3)),
+    ("1111 1101", rl(4, 2)),
+    ("0000 0010 0", rl(5, 2)),
+    ("0000 0010 1", rl(14, 1)),
+    ("0000 0011 1", rl(15, 1)),
+    ("0000 0011 01", rl(16, 1)),
+    ("1111 011", rl(0, 8)),
+    ("1111 100", rl(0, 9)),
+    ("0010 0011", rl(0, 10)),
+    ("0010 0010", rl(0, 11)),
+    ("0010 0000", rl(1, 5)),
+    ("0000 0011 00", rl(2, 4)),
+    ("0000 0001 1100", rl(3, 3)),
+    ("0000 0001 0010", rl(4, 3)),
+    ("0000 0001 1110", rl(6, 2)),
+    ("0000 0001 0101", rl(7, 2)),
+    ("0000 0001 0001", rl(8, 2)),
+    ("0000 0001 1111", rl(17, 1)),
+    ("0000 0001 1010", rl(18, 1)),
+    ("0000 0001 1001", rl(19, 1)),
+    ("0000 0001 0111", rl(20, 1)),
+    ("0000 0001 0110", rl(21, 1)),
+    ("1111 1010", rl(0, 12)),
+    ("1111 1011", rl(0, 13)),
+    ("1111 1110", rl(0, 14)),
+    ("1111 1111", rl(0, 15)),
+];
+
+/// The long codes that tables B.14 and B.15 have in common.
+const COEFFICIENTS_SHARED: [Code; 60] = [
+    ("0000 0000 1011 0", rl(1, 6)),
+    ("0000 0000 1010 1", rl(1, 7)),
+    ("0000 0000 1010 0", rl(2, 5)),
+    ("0000 0000 1001 1", rl(3, 4)),
+    ("0000 0000 1001 0", rl(5, 3)),
+    ("0000 0000 1000 1", rl(9, 2)),
+    ("0000 0000 1000 0", rl(10, 2)),
+    ("0000 0000 1111 1", rl(22, 1)),
+    ("0000 0000 1111 0", rl(23, 1)),
+    ("0000 0000 1110 1", rl(24, 1)),
+    ("0000 0000 1110 0", rl(25, 1)),
+    ("0000 0000 1101 1", rl(26, 1)),
+    ("0000 0000 0111 11", rl(0, 16)),
+    ("0000 0000 0111 10", rl(0, 17)),
+    ("0000 0000 0111 01", rl(0, 18)),
+    ("0000 0000 0111 00", rl(0, 19)),
+    ("0000 0000 0110 11", rl(0, 20)),
+    ("0000 0000 0110 10", rl(0, 21)),
+    ("0000 0000 0110 01", rl(0, 22)),
+    ("0000 0000 0110 00", rl(0, 23)),
+    ("0000 0000 0101 11", rl(0, 24)),
+    ("0000 0000 0101 10", rl(0, 25)),
+    ("0000 0000 0101 01", rl(0, 26)),
+    ("0000 0000 0101 00", rl(0, 27)),
+    ("0000 0000 0100 11", rl(0, 28)),
+    ("0000 0000 0100 10", rl(0, 29)),
+    ("0000 0000 0100 01", rl(0, 30)),
+    ("0000 0000 0100 00", rl(0, 31)),
+    ("0000 0000 0011 000", rl(0, 32)),
+    ("0000 0000 0010 111", rl(0, 33)),
+    ("0000 0000 0010 110", rl(0, 34)),
+    ("0000 0000 0010 101", rl(0, 35)),
+    ("0000 0000 0010 100", rl(0, 36)),
+    ("0000 0000 0010 011", rl(0, 37)),
+    ("0000 0000 0010 010", rl(0, 38)),
+    ("0000 0000 0010 001", rl(0, 39)),
+    ("0000 0000 0010 000", rl(0, 40)),
+    ("0000 0000 0011 111", rl(1, 8)),
+    ("0000 0000 0011 110", rl(1, 9)),
+    ("0000 0000 0011 101", rl(1, 10)),
+    ("0000 0000 0011 100", rl(1, 11)),
+    ("0000 0000 0011 011", rl(1, 12)),
+    ("0000 0000 0011 010", rl(1, 13)),
+    ("0000 0000 0011 001", rl(1, 14)),
+    ("0000 0000 0001 0011", rl(1, 15)),
+    ("0000 0000 0001 0010", rl(1, 16)),
+    ("0000 0000 0001 0001", rl(1, 17)),
+    ("0000 0000 0001 0000", rl(1, 18)),
+    ("0000 0000 0001 0100", rl(6, 3)),
+    ("0000 0000 0001 1010", rl(11, 2)),
+    ("0000 0000 0001 1001", rl(12, 2)),
+    ("0000 0000 0001 1000", rl(13, 2)),
+    ("0000 0000 0001 0111", rl(14, 2)),
+    ("0000 0000 0001 0110", rl(15, 2)),
+    ("0000 0000 0001 0101", rl(16, 2)),
+    ("0000 0000 0001 1111", rl(27, 1)),
+    ("0000 0000 0001 1110", rl(28, 1)),
+    ("0000 0000 0001 1101", rl(29, 1)),
+    ("0000 0000 0001 1100", rl(30, 1)),
+    ("0000 0000 0001 1011", rl(31, 1)),
+];
+
+/// A coefficient table in two parts, to keep it small: codes of up to `FAST_BITS` bits, and the
+/// longer ones, which all start with `SLOW_ZEROS` zeros and have at most 16 bits.
+pub(crate) struct CoefficientTable {
+    fast: [Entry; 1 << FAST_BITS],
+    slow: [Entry; 1 << (16 - SLOW_ZEROS)],
+}
+const FAST_BITS: u32 = 12;
+const SLOW_ZEROS: u32 = 8;
+
+const fn coefficient_table(own: &[Code]) -> CoefficientTable {
+    CoefficientTable {
+        fast: table(own),
+        slow: add(
+            add(table(&[]), own, SLOW_ZEROS),
+            &COEFFICIENTS_SHARED,
+            SLOW_ZEROS,
+        ),
+    }
+}
+
+static ADDRESS_INCREMENT_TABLE: [Entry; 1 << 11] = table(&ADDRESS_INCREMENT);
+static MOTION_CODE_TABLE: [Entry; 1 << 10] = table(&MOTION_CODE);
+static DC_LUMINANCE_TABLE: [Entry; 1 << 9] = table(&DC_SIZE_LUMINANCE);
+static DC_CHROMINANCE_TABLE: [Entry; 1 << 10] = table(&DC_SIZE_CHROMINANCE);
+/// Table B.14, "DCT coefficients table zero".
+pub(crate) static TABLE_ZERO: CoefficientTable = coefficient_table(&COEFFICIENTS_ZERO);
+/// Table B.15, "DCT coefficients table one".
+pub(crate) static TABLE_ONE: CoefficientTable = coefficient_table(&COEFFICIENTS_ONE);
+
+/// How far the next macroblock is from the last one, escapes added up.
+pub(crate) fn macroblock_address_increment(r: &mut BitReader) -> Syntax<usize> {
+    let mut total = 0usize;
+    loop {
+        let code = lookup(r, &ADDRESS_INCREMENT_TABLE);
+        match code.ok_or("invalid macroblock address code")? {
+            MACROBLOCK_ESCAPE => total = total.saturating_add(33),
+            n => return Ok(total.saturating_add(n.into())),
+        }
+    }
+}
+
+/// Table B.10 with its sign.
+pub(crate) fn motion_code(r: &mut BitReader) -> Syntax<i32> {
+    const INVALID: &str = "invalid motion code";
+    let magnitude = i32::from(lookup(r, &MOTION_CODE_TABLE).ok_or(INVALID)?);
+    let negative = magnitude != 0 && r.flag().ok_or(INVALID)?;
+    Ok(if negative { -magnitude } else { magnitude })
+}
+
+/// The difference between a block's DC value and its predictor (7.2.1).
+pub(crate) fn dc_difference(r: &mut BitReader, luma: bool) -> Syntax<i32> {
+    const INVALID: &str = "invalid DC coefficient code";
+    let size = if luma {
+        lookup(r, &DC_LUMINANCE_TABLE)
+    } else {
+        lookup(r, &DC_CHROMINANCE_TABLE)
+    };
+    let size = u32::from(size.ok_or(INVALID)?);
+    if size == 0 {
+        return Ok(0);
+    }
+    let value = r.read(size).ok_or(INVALID)? as i32;
+    // The lower half of the range stands for the negative values.
+    let negative = value < 1 << (size - 1);
+    Ok(if negative {
+        value + 1 - (1 << size)
+    } else {
+        value
+    })
+}
+
+/// The next run of zeros and the level after it, or `None` at the end of the block.
+#[inline]
+pub(crate) fn coefficient(
+    r: &mut BitReader,
+    table: &CoefficientTable,
+) -> Syntax<Option<(usize, i32)>> {
+    const INVALID: &str = "invalid DCT coefficient code";
+    let bits = r.peek(16) as usize;
+    let mut entry = table.fast[bits >> (16 - FAST_BITS)];
+    if entry.len == 0 && bits < table.slow.len() {
+        entry = table.slow[bits];
+    }
+    if entry.len == 0 {
+        return Err(INVALID);
+    }
+    r.skip(entry.len.into()).ok_or(INVALID)?;
+    match entry.value {
+        END_OF_BLOCK => Ok(None),
+        ESCAPE => {
+            let run = r.read(6).ok_or(INVALID)? as usize;
+            let level = r.read(12).ok_or(INVALID)? as i32;
+            match level {
+                0 | 2048 => Err("forbidden DCT coefficient level"),
+                2049.. => Ok(Some((run, level - 4096))),
+                _ => Ok(Some((run, level))),
+            }
+        }
+        value => {
+            let level = i32::from(value & 0xFF);
+            let negative = r.flag().ok_or(INVALID)?;
+            let run = usize::from(value >> 8);
+            Ok(Some((run, if negative { -level } else { level })))
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    /// Collects bits written as text, spaces ignored, for slices made by hand.
+    #[derive(Default)]
+    pub(crate) struct Bits(String);
+
+    impl Bits {
+        pub(crate) fn put(&mut self, bits: &str) -> &mut Self {
+            self.0.extend(bits.chars().filter(|c| *c != ' '));
+            self
+        }
+
+        pub(crate) fn number(&mut self, value: u32, len: usize) -> &mut Self {
+            self.put(&format!("{value:0len$b}"))
+        }
+
+        pub(crate) fn bytes(&self) -> Vec<u8> {
+            let chunks = self.0.as_bytes().chunks(8);
+            chunks
+                .map(|c| (0..8).fold(0, |v, i| v << 1 | u8::from(c.get(i) == Some(&b'1'))))
+                .collect()
+        }
+    }
+
+    /// Checks that no code starts another one, and that the prefixes no code starts with are
+    /// exactly `unused` (the codes the standard leaves out). Together: the table is complete.
+    fn check(name: &str, codes: &[Code], unused: &[&str]) {
+        let all = codes.iter().map(|c| c.0).chain(unused.iter().copied());
+        let all: Vec<String> = all.map(|c| c.replace(' ', "")).collect();
+        for (i, a) in all.iter().enumerate() {
+            for (j, b) in all.iter().enumerate() {
+                assert!(i == j || !b.starts_with(a.as_str()), "{name}: {a} and {b}");
+            }
+        }
+        // Prefix-free codes that fill the whole code space leave nothing undefined.
+        let filled: u32 = all.iter().map(|c| 1 << (16 - c.len())).sum();
+        assert_eq!(filled, 1 << 16, "{name}");
+    }
+
+    fn both(own: &[Code]) -> Vec<Code> {
+        [own, &COEFFICIENTS_SHARED].concat()
+    }
+
+    #[test]
+    fn tables_are_complete_and_prefix_free() {
+        check(
+            "B.1",
+            &ADDRESS_INCREMENT,
+            // Includes MPEG-1's macroblock stuffing, 0000 0001 111.
+            &[
+                "0000 0000",
+                "0000 0001 1",
+                "0000 0001 01",
+                "0000 0001 001",
+                "0000 0010",
+            ],
+        );
+        check("B.10", &MOTION_CODE, &["0000 000", "0000 0010"]);
+        check("B.12", &DC_SIZE_LUMINANCE, &[]);
+        check("B.13", &DC_SIZE_CHROMINANCE, &[]);
+        check("B.14", &both(&COEFFICIENTS_ZERO), &["0000 0000 0000"]);
+        check(
+            "B.15",
+            &both(&COEFFICIENTS_ONE),
+            &[
+                "0000 0000 0000",
+                "0000 0000 1011 1",
+                "0000 0000 1100",
+                "0000 0000 1101 0",
+                "0000 0001 0000",
+                "0000 0001 0011",
+                "0000 0001 0100",
+                "0000 0001 1000",
+                "0000 0001 1011",
+                "0000 0001 1101",
+            ],
+        );
+    }
+
+    #[test]
+    fn tables_hold_every_value_once() {
+        let values = |codes: &[Code]| {
+            let set: BTreeSet<u16> = codes.iter().map(|c| c.1).collect();
+            assert_eq!(set.len(), codes.len());
+            set
+        };
+        assert_eq!(values(&ADDRESS_INCREMENT), (0..=33).collect());
+        assert_eq!(values(&MOTION_CODE), (0..=16).collect());
+        assert_eq!(values(&DC_SIZE_LUMINANCE), (0..=11).collect());
+        assert_eq!(values(&DC_SIZE_CHROMINANCE), (0..=11).collect());
+
+        // Both coefficient tables cover the same runs, each up to the same level.
+        let mut pairs: BTreeSet<u16> = [END_OF_BLOCK, ESCAPE].into();
+        for run in 0..=31 {
+            let top = match run {
+                0 => 40,
+                1 => 18,
+                2 => 5,
+                3 => 4,
+                4..=6 => 3,
+                7..=16 => 2,
+                _ => 1,
+            };
+            pairs.extend((1..=top).map(|level| rl(run, level)));
+        }
+        assert_eq!(values(&both(&COEFFICIENTS_ZERO)), pairs);
+        assert_eq!(values(&both(&COEFFICIENTS_ONE)), pairs);
+    }
+
+    #[test]
+    fn every_coefficient_code_is_read_back() {
+        for (table, own) in [
+            (&TABLE_ZERO, &COEFFICIENTS_ZERO),
+            (&TABLE_ONE, &COEFFICIENTS_ONE),
+        ] {
+            for (code, value) in both(own) {
+                let r = |rest: &str| {
+                    let data = Bits::default().put(code).put(rest).put("1").bytes();
+                    coefficient(&mut BitReader::new(&data), table)
+                };
+                let (run, level) = ((value >> 8) as usize, i32::from(value & 0xFF));
+                match value {
+                    END_OF_BLOCK => assert_eq!(r(""), Ok(None)),
+                    ESCAPE => {
+                        assert_eq!(r("111110 000000000001"), Ok(Some((62, 1))));
+                        assert_eq!(r("000000 011111111111"), Ok(Some((0, 2047))));
+                        assert_eq!(r("000001 100000000001"), Ok(Some((1, -2047))));
+                        assert_eq!(r("000001 111111111111"), Ok(Some((1, -1))));
+                        assert!(r("000001 100000000000").is_err());
+                        assert!(r("000001 000000000000").is_err());
+                    }
+                    _ => {
+                        assert_eq!(r("0"), Ok(Some((run, level))), "{code}");
+                        assert_eq!(r("1"), Ok(Some((run, -level))), "{code}");
+                    }
+                }
+            }
+            assert!(coefficient(&mut BitReader::new(&[0, 0, 0]), table).is_err());
+            assert!(coefficient(&mut BitReader::new(&[]), table).is_err());
+        }
+    }
+
+    #[test]
+    fn other_codes_are_read_back() {
+        for (code, value) in ADDRESS_INCREMENT {
+            let data = Bits::default()
+                .put("0000 0001 000")
+                .put(code)
+                .put("1")
+                .bytes();
+            let expected = if value == MACROBLOCK_ESCAPE {
+                33 + 33 + 1
+            } else {
+                33 + usize::from(value)
+            };
+            let read = macroblock_address_increment(&mut BitReader::new(&data));
+            assert_eq!(read, Ok(expected));
+        }
+        for (code, value) in MOTION_CODE.into_iter().skip(1) {
+            let data = Bits::default().put(code).put("1").bytes();
+            let read = motion_code(&mut BitReader::new(&data));
+            assert_eq!(read, Ok(-i32::from(value)));
+        }
+        for (codes, luma) in [(DC_SIZE_LUMINANCE, true), (DC_SIZE_CHROMINANCE, false)] {
+            for (code, size) in codes.into_iter().skip(1) {
+                let top = 1 << (size - 1);
+                for (bits, expected) in [
+                    (0, 1 - 2 * top),
+                    (top - 1, -top),
+                    (top, top),
+                    (2 * top - 1, 2 * top - 1),
+                ] {
+                    let mut data = Bits::default();
+                    data.put(code).number(bits as u32, size.into());
+                    let read = dc_difference(&mut BitReader::new(&data.bytes()), luma);
+                    assert_eq!(read, Ok(expected), "size {size}");
+                }
+            }
+        }
+    }
+}

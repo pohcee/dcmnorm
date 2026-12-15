@@ -1,11 +1,16 @@
 //! MPEG-2 video (ISO/IEC 13818-2).
 
+mod decode;
 mod headers;
+mod idct;
+mod vlc;
+
+pub(crate) use decode::SegmentDecoder;
 
 use headers::{
-    extension_id, frame_rate, parse_display_ext, parse_picture, parse_picture_ext_structure,
-    parse_sequence, parse_sequence_ext, PictureType, Sequence, SequenceExt, StartCodes, EXTENSION,
-    GROUP, PICTURE, SEQUENCE, SEQUENCE_END, USER_DATA,
+    extension_id, frame_rate, parse_display_ext, parse_picture, parse_picture_coding,
+    parse_quant_matrix_ext, parse_sequence, parse_sequence_ext, PictureType, Sequence, SequenceExt,
+    StartCodes, EXTENSION, GROUP, PICTURE, SEQUENCE, SEQUENCE_END, USER_DATA,
 };
 
 use crate::segment::{plan, AccessUnit};
@@ -18,6 +23,18 @@ struct Info {
     chroma: u32,
     progressive: bool,
     rate: Option<Rational>,
+}
+
+/// Which headers are in force for the slices after `at`, until the next entry. A picture's headers
+/// can lie far before it, so the index lists them once and the decoder never searches backwards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HeadersInForce {
+    /// Position of the header that made the change.
+    at: usize,
+    /// Position of the latest sequence header.
+    sequence: usize,
+    /// Position of the latest quant matrix extension since then that loads an intra matrix.
+    intra_matrix: Option<usize>,
 }
 
 /// A coded picture, field or frame, before fields are paired.
@@ -57,65 +74,71 @@ enum After {
     Picture,
 }
 
+/// Takes in a sequence header whose extension, if any, is known. False when it is to be ignored.
 fn finish_sequence(
     first: &mut Option<Info>,
-    seq: Sequence,
+    seq: &Sequence,
     following: Following,
     limits: &Limits,
-) -> Result<(), VideoError> {
+) -> Result<bool, VideoError> {
     let ext = match following {
         Following::Extension(e) => Some(e),
         // A damaged header says nothing; a later repeat may be good.
-        Following::Unreadable => return Ok(()),
+        Following::Unreadable => return Ok(false),
         Following::Nothing => None,
     };
-    let width = seq.width | ext.map_or(0, |e| e.width_ext << 12);
-    let height = seq.height | ext.map_or(0, |e| e.height_ext << 12);
-    match first {
-        None => {
-            // MPEG-1 has no sequence extension.
-            let ext = ext.ok_or_else(|| VideoError::Unsupported("MPEG-1 video".into()))?;
-            if width > limits.max_width || height > limits.max_height {
-                return Err(VideoError::TooLarge { width, height });
-            }
-            match ext.chroma {
-                1 => {}
-                2 => return Err(VideoError::Unsupported("MPEG-2 4:2:2 chroma format".into())),
-                _ => return Err(VideoError::Unsupported("MPEG-2 4:4:4 chroma format".into())),
-            }
-            *first = Some(Info {
-                width,
-                height,
-                chroma: ext.chroma,
-                progressive: ext.progressive,
-                rate: frame_rate(seq.frame_rate_code, ext.rate_n, ext.rate_d),
-            });
-        }
-        Some(info) => {
-            // Without an extension only the low 12 bits of the size are known.
-            let (iw, ih) = if ext.is_some() {
-                (info.width, info.height)
-            } else {
-                (info.width & 0xFFF, info.height & 0xFFF)
-            };
-            if (width, height) != (iw, ih) {
-                return Err(VideoError::Unsupported(
-                    "a change of frame size within a stream".into(),
-                ));
-            }
-            if ext.is_some_and(|e| e.progressive != info.progressive) {
-                return Err(VideoError::Unsupported(
-                    "a change of progressive_sequence within a stream".into(),
-                ));
-            }
-            if ext.is_some_and(|e| e.chroma != info.chroma) {
-                return Err(VideoError::Unsupported(
-                    "a change of chroma format within a stream".into(),
-                ));
-            }
-        }
+    if let Some(info) = first {
+        check_repeat(info, seq, ext.as_ref())?;
+        return Ok(true);
     }
-    Ok(())
+    // MPEG-1 has no sequence extension.
+    let ext = ext.ok_or_else(|| VideoError::Unsupported("MPEG-1 video".into()))?;
+    let (width, height) = full_size(seq, Some(&ext));
+    if width > limits.max_width || height > limits.max_height {
+        return Err(VideoError::TooLarge { width, height });
+    }
+    match ext.chroma {
+        1 => {}
+        2 => return Err(VideoError::Unsupported("MPEG-2 4:2:2 chroma format".into())),
+        _ => return Err(VideoError::Unsupported("MPEG-2 4:4:4 chroma format".into())),
+    }
+    *first = Some(Info {
+        width,
+        height,
+        chroma: ext.chroma,
+        progressive: ext.progressive,
+        rate: frame_rate(seq.frame_rate_code, ext.rate_n, ext.rate_d),
+    });
+    Ok(true)
+}
+
+fn full_size(seq: &Sequence, ext: Option<&SequenceExt>) -> (u32, u32) {
+    (
+        seq.width | ext.map_or(0, |e| e.width_ext << 12),
+        seq.height | ext.map_or(0, |e| e.height_ext << 12),
+    )
+}
+
+/// A repeated sequence header must describe the same pictures as the first.
+fn check_repeat(info: &Info, seq: &Sequence, ext: Option<&SequenceExt>) -> Result<(), VideoError> {
+    // Without an extension only the low 12 bits of the size are known.
+    let expected = if ext.is_some() {
+        (info.width, info.height)
+    } else {
+        (info.width & 0xFFF, info.height & 0xFFF)
+    };
+    let changed = if full_size(seq, ext) != expected {
+        "frame size"
+    } else if ext.is_some_and(|e| e.progressive != info.progressive) {
+        "progressive_sequence"
+    } else if ext.is_some_and(|e| e.chroma != info.chroma) {
+        "chroma format"
+    } else {
+        return Ok(());
+    };
+    Err(VideoError::Unsupported(format!(
+        "a change of {changed} within a stream"
+    )))
 }
 
 pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoError> {
@@ -124,7 +147,8 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
     let mut color: Option<ColorInfo> = None;
     let mut pics: Vec<Pic> = Vec::new();
     // A sequence header waits for the start code after it, which must be its extension.
-    let mut open_seq: Option<Sequence> = None;
+    let mut open_seq: Option<(usize, Sequence)> = None;
+    let mut headers: Vec<HeadersInForce> = Vec::new();
     let mut open_pic: Option<OpenPic> = None;
     // Start of the sequence or GOP header that begins the next picture's unit.
     let mut pending: Option<usize> = None;
@@ -149,17 +173,23 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
         let body = stream.get(pos + 4..end).unwrap_or(&[]);
         let is_ext = code == EXTENSION;
 
-        if let Some(seq) = open_seq.take() {
+        if let Some((at, seq)) = open_seq.take() {
             let following = if is_ext && extension_id(body) == Some(1) {
                 parse_sequence_ext(body).map_or(Following::Unreadable, Following::Extension)
             } else {
                 Following::Nothing
             };
-            finish_sequence(&mut info, seq, following, limits)?;
+            if finish_sequence(&mut info, &seq, following, limits)? {
+                headers.push(HeadersInForce {
+                    at,
+                    sequence: at,
+                    intra_matrix: None,
+                });
+            }
         }
         if open_pic.is_some() {
             let structure = if is_ext {
-                parse_picture_ext_structure(body).unwrap_or(3)
+                parse_picture_coding(body).map_or(3, |c| c.structure)
             } else {
                 3
             };
@@ -169,7 +199,7 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
         match code {
             SEQUENCE => {
                 pending.get_or_insert(pos);
-                open_seq = parse_sequence(body);
+                open_seq = parse_sequence(body).map(|seq| (pos, seq));
             }
             GROUP => {
                 pending.get_or_insert(pos);
@@ -177,6 +207,16 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
             EXTENSION => match extension_id(body) {
                 Some(2) if color.is_none() && after == After::Sequence => {
                     color = parse_display_ext(body)
+                }
+                Some(3) if after == After::Picture => {
+                    let loads = matches!(parse_quant_matrix_ext(body), Some(Some(_)));
+                    if let (true, Some(&last)) = (loads, headers.last()) {
+                        headers.push(HeadersInForce {
+                            at: pos,
+                            intra_matrix: Some(pos),
+                            ..last
+                        });
+                    }
                 }
                 Some(5) if after == After::Sequence => {
                     return Err(VideoError::Unsupported(
@@ -224,8 +264,8 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
             _ => after = After::Other,
         }
     }
-    if let Some(seq) = open_seq.take() {
-        finish_sequence(&mut info, seq, Following::Nothing, limits)?;
+    if let Some((_, seq)) = open_seq.take() {
+        finish_sequence(&mut info, &seq, Following::Nothing, limits)?;
     }
     flush_pic(open_pic.take(), 3, &mut pics);
 
@@ -245,6 +285,7 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
         interlaced: !info.progressive,
         units,
         segments,
+        headers,
     })
 }
 

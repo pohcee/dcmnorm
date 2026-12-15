@@ -15,6 +15,8 @@ pub use frame::{ChromaFormat, ColorInfo, Frame, FrameStatus, Matrix, Plane, Rati
 
 pub use segment::{AccessUnit, Segment};
 
+use std::ops::Range;
+
 use thiserror::Error;
 
 /// The video codecs dcmnorm handles.
@@ -76,6 +78,8 @@ pub struct VideoIndex {
     /// One per frame, in decode order.
     pub units: Vec<AccessUnit>,
     pub segments: Vec<Segment>,
+    /// In stream order: where the headers that pictures depend on are.
+    headers: Vec<mpeg2::HeadersInForce>,
 }
 
 impl VideoIndex {
@@ -101,5 +105,201 @@ pub fn index(stream: &[u8], codec: VideoCodec, limits: &Limits) -> Result<VideoI
         VideoCodec::Mpeg2 => mpeg2::index(stream, limits),
         VideoCodec::H264 => Err(VideoError::Unsupported("H.264 indexing".into())),
         VideoCodec::Hevc => Err(VideoError::Unsupported("HEVC indexing".into())),
+    }
+}
+
+/// How many bytes of decoded frames `decode_frames` may hold while it runs segments in parallel.
+/// Segments that do not fit are decoded one at a time, each frame going to the sink as soon as it
+/// is ready. 512 MiB holds about 160 frames of 1920x1080, so ordinary clips keep every core busy.
+const PARALLEL_BYTES: u64 = 512 << 20;
+
+/// Frames of `wanted` that belong to `segment`, in display order. Skips pictures none of them needs.
+///
+/// A frame whose data is damaged is still returned, marked `FrameStatus::Damaged`. A `wanted` that
+/// reaches past the last frame is `InvalidInput`.
+pub fn decode_segment(
+    stream: &[u8],
+    index: &VideoIndex,
+    segment: usize,
+    wanted: Range<u32>,
+) -> Result<Vec<Frame>, VideoError> {
+    if check_wanted(index, &wanted)? {
+        return Ok(Vec::new());
+    }
+    segment_frames(stream, index, segment, &wanted)?
+        .map(|item| item.map(|(_, frame)| frame))
+        .collect()
+}
+
+/// Frames of `wanted`, segments in parallel on native builds; calls `sink` in display order.
+///
+/// The first error, from the stream or from `sink`, ends the run; the frames before it have been
+/// passed on by then. Memory stays bounded however long the video or its segments are.
+pub fn decode_frames(
+    stream: &[u8],
+    index: &VideoIndex,
+    wanted: Range<u32>,
+    sink: &mut dyn FnMut(u32, Frame) -> Result<(), VideoError>,
+) -> Result<(), VideoError> {
+    decode_frames_within(stream, index, wanted, PARALLEL_BYTES, sink)
+}
+
+fn decode_frames_within(
+    stream: &[u8],
+    index: &VideoIndex,
+    wanted: Range<u32>,
+    budget: u64,
+    sink: &mut dyn FnMut(u32, Frame) -> Result<(), VideoError>,
+) -> Result<(), VideoError> {
+    if check_wanted(index, &wanted)? {
+        return Ok(());
+    }
+    let segment_of = |frame| {
+        let segment = index.segment_of(frame);
+        segment.ok_or_else(|| VideoError::InvalidInput(format!("no segment holds frame {frame}")))
+    };
+    let mut next = segment_of(wanted.start)?;
+    let end = segment_of(wanted.end - 1)? + 1;
+    while next < end {
+        let batch = next..next + batch_len(index, next..end, &wanted, budget);
+        if batch.len() > 1 {
+            for (frames, result) in decode_batch(stream, index, batch.clone(), &wanted) {
+                for (n, frame) in frames {
+                    sink(n, frame)?;
+                }
+                result?;
+            }
+        } else {
+            for item in segment_frames(stream, index, next, &wanted)? {
+                let (n, frame) = item?;
+                sink(n, frame)?;
+            }
+        }
+        next = batch.end;
+    }
+    Ok(())
+}
+
+/// Whether `wanted` is empty; an error if it reaches past the last frame.
+fn check_wanted(index: &VideoIndex, wanted: &Range<u32>) -> Result<bool, VideoError> {
+    if !wanted.is_empty() && wanted.end > index.frame_count() {
+        return Err(VideoError::InvalidInput(format!(
+            "frames {} to {} of a video of {}",
+            wanted.start,
+            wanted.end - 1,
+            index.frame_count()
+        )));
+    }
+    Ok(wanted.is_empty())
+}
+
+/// Decodes one segment frame by frame, each with its number.
+fn segment_frames<'a>(
+    stream: &'a [u8],
+    index: &'a VideoIndex,
+    segment: usize,
+    wanted: &Range<u32>,
+) -> Result<mpeg2::SegmentDecoder<'a>, VideoError> {
+    let segment = index
+        .segments
+        .get(segment)
+        .ok_or_else(|| VideoError::InvalidInput(format!("there is no segment {segment}")))?;
+    match index.codec {
+        VideoCodec::Mpeg2 => mpeg2::SegmentDecoder::new(stream, index, segment, wanted),
+        VideoCodec::H264 => Err(VideoError::Unsupported("H.264 decoding".into())),
+        VideoCodec::Hevc => Err(VideoError::Unsupported("HEVC decoding".into())),
+    }
+}
+
+/// How many of `segments` (at least 1), from the first on, to decode at once.
+fn batch_len(
+    index: &VideoIndex,
+    segments: Range<usize>,
+    wanted: &Range<u32>,
+    budget: u64,
+) -> usize {
+    #[cfg(not(target_arch = "wasm32"))]
+    let threads = rayon::current_num_threads();
+    #[cfg(target_arch = "wasm32")]
+    let threads = 1;
+    if threads == 1 {
+        return 1;
+    }
+    // Three planes of 4:2:0.
+    let frame_bytes = u64::from(index.width) * u64::from(index.height) * 3 / 2;
+    let mut held = 0u64;
+    let fitting = index.segments[segments]
+        .iter()
+        .take(2 * threads)
+        .take_while(|s| {
+            let end = s.frames.end.min(wanted.end);
+            let frames = end.saturating_sub(s.frames.start.max(wanted.start));
+            held = held.saturating_add(u64::from(frames).saturating_mul(frame_bytes));
+            held <= budget
+        });
+    fitting.count().max(1)
+}
+
+/// The numbered frames of a segment up to its end or its first error.
+type SegmentResult = (Vec<(u32, Frame)>, Result<(), VideoError>);
+
+/// Decodes `segments` side by side. The frames before an error are kept, so that the caller passes
+/// on the same frames as when it decodes one segment at a time.
+fn decode_batch(
+    stream: &[u8],
+    index: &VideoIndex,
+    segments: Range<usize>,
+    wanted: &Range<u32>,
+) -> Vec<SegmentResult> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let segments = rayon::iter::IntoParallelIterator::into_par_iter(segments);
+    #[cfg(not(target_arch = "wasm32"))]
+    use rayon::iter::ParallelIterator;
+
+    let decode = |segment| {
+        let mut frames = Vec::new();
+        let result = segment_frames(stream, index, segment, wanted).and_then(|items| {
+            for item in items {
+                frames.push(item?);
+            }
+            Ok(())
+        });
+        (frames, result)
+    };
+    segments.map(decode).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn intra_clip() -> Vec<u8> {
+        let path = "/../../test/files/video/mpeg2/intra.m2v";
+        std::fs::read(format!("{}{path}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    }
+
+    #[test]
+    fn the_budget_changes_the_batches_but_not_the_frames() {
+        let data = intra_clip();
+        let ix = index(&data, VideoCodec::Mpeg2, &Limits::default()).unwrap();
+        let frame = 352 * 288 * 3 / 2;
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(4);
+        pool.build().unwrap().install(|| {
+            let run = |budget| {
+                let mut out = Vec::new();
+                decode_frames_within(&data, &ix, 2..24, budget, &mut |n, f| {
+                    out.push((n, f));
+                    Ok(())
+                })
+                .unwrap();
+                out
+            };
+            let streamed = run(0);
+            assert_eq!(streamed.len(), 22);
+            for (budget, batch) in [(0, 1), (frame, 1), (3 * frame, 3), (u64::MAX, 8)] {
+                assert_eq!(batch_len(&ix, 2..24, &(2..24), budget), batch);
+                assert!(run(budget) == streamed, "budget {budget}");
+            }
+        });
     }
 }
