@@ -134,7 +134,7 @@
       const pinned = this.sv.pinnedLevel;
       const index = this.sv.levelIndex;
       this.levelEl.textContent = `Level ${index + 1}/${levels.length} (${M.levelRatioLabel(levels[index])}) · ${pinned == null ? "Auto" : "Pinned"}`;
-      this.levelEl.title = "Level in use: pin a level, or back to automatic";
+      this.levelEl.title = "Level in use: show a level at its own resolution and keep it, or back to automatic";
       // focal plane and optical path
       const planes = slide.focalPlanes || 1;
       this.focalEl.hidden = planes <= 1;

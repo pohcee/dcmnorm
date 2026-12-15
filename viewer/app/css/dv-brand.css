@@ -2,7 +2,7 @@
    GitHub repository and the toolkit site, and a one-line subtitle.
 
    <div class="dv-brand"><a class="dv-brand-home" ...><img class="dv-brand-icon" data-dv-brand="logo" ...></a>
-     <div class="dv-brand-text"><div class="dv-brand-row"><a class="dv-brand-name">...</a><a class="dv-pill">...</a></div>
+     <div class="dv-brand-text"><div class="dv-brand-row"><a class="dv-brand-name">...</a><span class="dv-brand-version">...</span><a class="dv-pill">...</a></div>
      <span class="dv-brand-subtitle">...</span></div></div> */
 .dv-brand {
   display: flex;
@@ -27,6 +27,11 @@
   font-weight: 700;
   letter-spacing: -0.01em;
   text-decoration: none;
+  white-space: nowrap;
+}
+.dv-brand-version {
+  color: var(--text-muted, #8b949e);
+  font-size: 12px;
   white-space: nowrap;
 }
 .dv-pill {
