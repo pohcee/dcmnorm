@@ -24,6 +24,7 @@
  *                                    without opening it (closed, superseded, failed) clears that slide's measurements
  *                                    as a close of it would, unless another pane shows or loads it; a load that
  *                                    opens it with another base level clears those kept on its other levels the same way
+ *   showLevel(indexOrNull)           pins the level and zooms to its own resolution (the level menu); null: automatic again
  *   setPinnedLevel(indexOrNull), setFocalPlane(i), setOpticalPath(i)   focalPlane, opticalPath: the selection
  *   centerOn(baseX, baseY)           the camera's centre moves there (scale, level and rotation kept)
  *   drawOverview(canvas[, {complete}]) the whole slide into `canvas` (the HUD's inset) from the tiles of the coarsest level
@@ -188,24 +189,31 @@
     }
     /** Whether the slide is drawn inverted (the tile layer's shader inverts; on a colour slide too). */
     get invert() { return this._invert; }
-    /** Whether the view is what resetView gives: fitted to the pane, no rotation, flips, pinned level, window or invert. */
-    get isDefaultView() {
+    /** Whether the whole slide is fitted to the pane and centred (whatever its rotation and flips): what zoomTo("fit") gives. */
+    get isFitted() {
       if (!this._active || !this._slide || !this._camera) return true;
       const c = this._camera;
       const size = this._cssSize();
       const fit = model().fitCamera(this._slide, size.width, size.height);
+      const halfPx = 0.5 / (c.scale > 0 ? c.scale : 1); // half a CSS pixel, in base pixels
+      return Math.abs(c.scale - fit.scale) <= fit.scale * 0.005
+        && Math.abs(c.centerX - fit.centerX) <= halfPx && Math.abs(c.centerY - fit.centerY) <= halfPx;
+    }
+    /** Whether the view is what resetView gives: fitted to the pane, no rotation, flips, pinned level, window or invert. */
+    get isDefaultView() {
+      if (!this._active || !this._slide || !this._camera) return true;
+      const c = this._camera;
       const turn = ((c.rotation || 0) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
       const unturned = turn < 1e-6 || 2 * Math.PI - turn < 1e-6;
-      const halfPx = 0.5 / (c.scale > 0 ? c.scale : 1); // half a CSS pixel, in base pixels
-      return this._pinned == null && !this._window && !this._invert && unturned && !c.flipH && !c.flipV
-        && Math.abs(c.scale - fit.scale) <= fit.scale * 0.005
-        && Math.abs(c.centerX - fit.centerX) <= halfPx && Math.abs(c.centerY - fit.centerY) <= halfPx;
+      return this._pinned == null && !this._window && !this._invert && unturned && !c.flipH && !c.flipV && this.isFitted;
     }
     get focalPlane() { return this._focalPlane; }
     get opticalPath() { return this._opticalPath; }
     get monochrome() { return !!(this._slide && this._slide.base && this._slide.base.monochrome); }
     /** The camera scale of 1:1 (one base-level pixel per device pixel), what zoomTo("1:1") sets. */
     get nativeScale() { return 1 / this._dpr(); }
+    /** The zoom as a multiple of 1:1 (1 is 100%), or null when no slide is open. */
+    get nativeMultiple() { return this._active && this._camera ? this._camera.scale / this.nativeScale : null; }
     /** The level drawn: the coarsest whose pixels are no larger than a DEVICE pixel (camera.scale is per CSS px), or the pin. */
     get levelIndex() {
       if (!this._slide) return null;
@@ -395,6 +403,20 @@
       if (!this._active) return;
       this._pinned = index == null || !this._slide.levels[index] ? null : Number(index);
       this._viewChanged();
+    }
+
+    // The reader's choice of a level: pinned, and shown at its own resolution (one of its pixels per device pixel) about
+    // the same centre, so the choice is seen. A level coarser than the fitted view needs shows the whole slide, fitted.
+    // null: back to the automatic choice, the view as it is.
+    showLevel(index) {
+      if (!this._active) return;
+      const level = index == null ? null : this._slide.levels[index];
+      this._pinned = level ? Number(index) : null;
+      if (!level) return this._viewChanged();
+      const size = this._cssSize();
+      const fit = model().fitCamera(this._slide, size.width, size.height).scale;
+      const scale = this.nativeScale / level.scaleX;
+      this.zoomTo(scale > fit ? scale : "fit");
     }
 
     setFocalPlane(i) {

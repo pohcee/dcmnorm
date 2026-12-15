@@ -617,12 +617,16 @@
   function readZoom(controller) {
     const info = call(controller, "getNativeZoomInfo");
     const state = controller.viewerImageState || {};
-    const near = (m) => !!info && Math.abs(state.zoom - m / info.fitScale) < 0.005;
+    // A slide's zoom is its camera's, not the pane's 2D state.
+    const slide = controller.slideViewport && controller.slideViewport.active ? controller.slideViewport : null;
+    const near = slide
+      ? (m) => Math.abs(slide.nativeMultiple - m) < 0.005 * m
+      : (m) => !!info && Math.abs(state.zoom - m / info.fitScale) < 0.005;
     const nativeMultiple = [0.5, 1, 2].find(near);
     return {
-      native: !!info,
+      native: !!slide || !!info,
       nativeMultiple: nativeMultiple == null ? null : nativeMultiple,
-      fit: state.zoom === 1 && !state.panX && !state.panY,
+      fit: slide ? slide.isFitted : state.zoom === 1 && !state.panX && !state.panY,
       trueSize: !!call(controller, "canShowTrueSize"),
     };
   }
@@ -781,7 +785,7 @@
     } else if (action.tileGrid) {
       controller.setTileGrid(action.tileGrid);
     } else if (action.run === "slidePinLevel") {
-      if (controller.slideViewport) controller.slideViewport.setPinnedLevel(action.level);
+      if (controller.slideViewport) controller.slideViewport.showLevel(action.level);
     } else if (action.run === "slideFocalPlane") {
       if (controller.slideViewport) controller.slideViewport.setFocalPlane(action.index);
     } else if (action.run === "slideOpticalPath") {

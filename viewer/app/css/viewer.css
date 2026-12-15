@@ -2902,7 +2902,7 @@ body.station-viewer .surface-bar {
   }
 }
 
-/* Slide overlay (src/viewer/slide-hud.js): lines top right, scale bar bottom left, overview inset bottom right. The
+/* Slide overlay (src/viewer/slide-hud.js): lines top right (left of the key image and reset buttons), scale bar bottom left, overview inset bottom right. The
    overlay itself takes no pointer; only its buttons, the inset and the pop-over do. */
 .slide-hud {
   position: absolute;
@@ -2918,12 +2918,14 @@ body.station-viewer .surface-bar {
 .slide-hud [hidden] { display: none !important; }
 .slide-hud-lines {
   position: absolute;
-  top: 34px;
-  right: 6px;
+  top: 4px;
+  /* Beside .viewport-hud-top-right's column of 24px buttons (6px from the edge), however many of them show. */
+  right: 38px;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  max-width: 60%;
+  /* The other side of the pane is the title's (.viewport-hud-top-left, 42%). */
+  max-width: calc(58% - 50px);
 }
 .slide-hud-mag-row { white-space: nowrap; }
 .slide-hud-mag-row .slide-mag { font-weight: 600; }
@@ -2991,7 +2993,7 @@ body.station-viewer .surface-bar {
   position: absolute;
   top: 40px;
   /* Clear of the inset on a wide pane; on a narrow one (a 4-column grid) still inside the pane: 45% + max-width 55%. */
-  right: min(170px, 45%);
+  right: min(202px, 45%);
   max-width: 55%;
   max-height: 80%;
   display: flex;

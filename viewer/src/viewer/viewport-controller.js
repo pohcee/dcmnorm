@@ -997,14 +997,15 @@ class ViewportController {
   _updateHudReadouts(nativeInfo) {
     // 3D: the zoom is the camera's, so the readout always comes from it.
     if (nativeInfo == null && this._isVolumeRendering()) nativeInfo = this.getNativeZoomInfo();
-    const hasImage = this.isImageSelectionActive();
-    if (hasImage) {
+    // None on a slide: its overlay's magnification and scale bar say it, and the 2D zoom is not its camera's.
+    const hasZoom = this.isImageSelectionActive() && !this._slideOwnsPane();
+    if (hasZoom) {
       const zoomPercent = Math.round(this.zoomToNativePercent(this.viewerImageState.zoom, nativeInfo));
       this.$root.find(".hud-zoom").text(`${zoomPercent}%`);
     } else {
       this.$root.find(".hud-zoom").text("");
     }
-    this.$root.find(".viewport-hud-bottom-right").toggleClass("has-content", hasImage);
+    this.$root.find(".viewport-hud-bottom-right").toggleClass("has-content", hasZoom);
 
     const hasWindowLevel = this.currentWindowCenter != null && this.currentWindowWidth != null;
     if (hasWindowLevel) {
@@ -1066,12 +1067,10 @@ class ViewportController {
   // The image line's menu: an MPR / 3D pane's settings ({ title } from mprHudLine), else the stack's navigation.
   _setImageLineMenu(mprLine) {
     const $line = this.$root.find(".hud-subtitle");
-    // A slide has no stack to move through: its image line opens the slide level menu.
-    const slide = !mprLine && this.slideViewport && this.slideViewport.active;
-    const menu = mprLine ? "mpr" : slide ? "slideLevel" : "navigation";
+    const menu = mprLine ? "mpr" : "navigation";
     if ($line.attr("data-hud-menu") === menu && (!mprLine || $line.attr("title") === mprLine.title)) return;
     $line.attr("data-hud-menu", menu);
-    $line.attr("title", mprLine ? mprLine.title : slide ? "Level: pin a level, or back to automatic" : VC_IMAGE_LINE_TITLE);
+    $line.attr("title", mprLine ? mprLine.title : VC_IMAGE_LINE_TITLE);
   }
 
   // ---- Pixel/voxel value probe ----
@@ -2023,7 +2022,12 @@ class ViewportController {
     $("#viewer-zoom-range").val(zoomPercent);
     $("#viewer-zoom-value").text(`${zoomPercent}%`);
 
-    if (nativeInfo) {
+    if (slide) {
+      const isNearMultiple = (multiple) => Math.abs(this.slideViewport.nativeMultiple - multiple) < 0.005 * multiple;
+      $("#btn-zoom-native-050").toggleClass("active", isNearMultiple(0.5));
+      $("#btn-zoom-native-100").toggleClass("active", isNearMultiple(1));
+      $("#btn-zoom-native-200").toggleClass("active", isNearMultiple(2));
+    } else if (nativeInfo) {
       const displayedWidth = Math.round(nativeInfo.nativeColumns * nativeInfo.fitScale * this.viewerImageState.zoom);
       const displayedHeight = Math.round(nativeInfo.nativeRows * nativeInfo.fitScale * this.viewerImageState.zoom);
       $("#viewer-zoom-displayed-size").text(`${displayedWidth} × ${displayedHeight} px`);
@@ -5929,6 +5933,7 @@ class ViewportController {
   async _openSlide() {
     const series = this.selectedSeries;
     this._closeTileMode(); // a slide is never tiled
+    this._updateHudReadouts(null); // the previous image's zoom readout goes (a slide has none)
     if (!dvSourceCan(this.source, "wsi")) {
       this.showLoadFailure("This source can't show whole slide images");
       return;
@@ -5952,16 +5957,22 @@ class ViewportController {
     const base = getSeriesImageInstances(series)[0];
     if (base) this._refreshWindowLevelPresets(base);
     if (this._slideWindowUnsubscribe) this._slideWindowUnsubscribe();
-    this._slideWindowUnsubscribe = this.slideViewport.onChange(() => {
+    let shownZoom = null;
+    this._slideWindowUnsubscribe = this.slideViewport.onChange((sv) => {
       this._syncSlideWindow();
       this.updateResetViewButton();
+      // The zoom panel's 50% / 1x / 200% marks follow the slide's camera.
+      if (sv.nativeMultiple === shownZoom) return;
+      shownZoom = sv.nativeMultiple;
+      if (this.isActivePane) this.updateViewerToolControls();
     });
     if (this.slideHud) this.slideHud.destroy();
     this.slideHud = new DVSlideHud.SlideHud({
       root: this.$root[0], slideViewport: this.slideViewport, source: this.source,
       studyUid: this.studyEntry && this.studyEntry.studyInstanceUID, seriesUid: series.seriesInstanceUID,
     });
-    this._setHud(getSeriesDisplayLabel(series), `Slide · ${this.slideViewport.slide.levels.length} levels`);
+    // No image line: a slide has no stack to move through, and its level line is the overlay's (slide-hud.js).
+    this._setHud(getSeriesDisplayLabel(series), "");
     // A tool a slide can't use (scroll, crosshair, W/L on a colour slide, ...) becomes Pan (ViewportKinds.toolFallback),
     // also in a pane that is not active: its first drag pans.
     this._applyToolFallback();

@@ -448,8 +448,9 @@ as fast as a small one.
   by more than 1% is left out, with a console warning.
 - The level is automatic by default: the coarsest level whose pixels are no larger than a device pixel at the current
   zoom (the base level when none is), so a HiDPI screen gets the finer level its pixels can show, with the coarsest level drawn underneath until the tiles of the chosen one arrive. The level line in the
-  overlay ("Level 2/4 (1/16) · Auto") opens a menu to pin a level; "Pinned" holds it while zooming, "Auto" returns to the
-  automatic choice.
+  overlay ("Level 2/4 (1/16) · Auto") opens a menu to choose a level: the view zooms to that level's own resolution (one of its
+  pixels per device pixel) about the same centre, or to the whole slide when the level is coarser than the fitted view
+  needs. "Pinned" holds the level while zooming; "Auto" returns to the automatic choice and leaves the view as it is.
 - A sparse level (TILED_SPARSE) is drawn at each tile's own position; a hole is white.
 
 **The overlay** (top right and bottom right of the pane):
@@ -469,7 +470,8 @@ no slide image and opens no viewport.
 **Navigation.** The wheel (and a pinch) zooms about the pointer; the Pan tool drags; Fit and 1:1 in the zoom panel zoom
 the slide (1:1 is one base-level pixel per device pixel); the Transform controls rotate and flip; Reset view (the zoom
 panel's, the pane menu's and the HUD's) fits the slide again with no rotation, flips or invert. Zoom runs from a
-quarter of the fitted scale to 32 CSS pixels per base pixel. The magnification number is per CSS pixel. Frame and
+quarter of the fitted scale to 32 CSS pixels per base pixel. The magnification number is per CSS pixel;
+the percentage readout of other images is not shown on a slide. Frame and
 instance navigation (the arrow keys, Page Up/Down, Home/End and the frame and instance steppers) does not apply to a
 slide and is hidden; Shift+↑/↓ and the series steppers change series as usual.
 
