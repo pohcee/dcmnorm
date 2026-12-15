@@ -4,9 +4,6 @@
 use super::{be16, codec_name, codec_of_stream_type, note_distinct, note_loss};
 use crate::{VideoCodec, VideoError};
 
-/// Payload bytes of each video stream kept to tell its codec from the first start codes.
-const SNIFF: usize = 4096;
-
 /// Next `00 00 01 xx` at or after `from` with xx >= 0xB9. Those codes are the system layer's;
 /// video elementary streams only use 0x00-0xB8, so this also finds the end of a PES packet whose
 /// length is 0. Each byte is looked at once.
@@ -87,56 +84,134 @@ fn pes_payload(body: &[u8]) -> Option<(usize, bool)> {
     (i <= body.len()).then_some((i, false))
 }
 
-/// The codec of a stream from its first start codes (no stream map to ask).
-fn sniff_codec(bytes: &[u8]) -> Option<VideoCodec> {
-    let mut i = 0;
-    while i + 3 < bytes.len() {
-        if bytes[i..i + 3] == [0, 0, 1] {
-            let b = bytes[i + 3];
-            // MPEG-1/2 sequence header; H.264 SPS (nal_ref_idc is never 0 for it); HEVC VPS
-            // or SPS.
-            if b == 0xB3 {
-                return Some(VideoCodec::Mpeg2);
-            }
-            if b < 0x80 && b & 0x1F == 7 && b & 0x60 != 0 {
-                return Some(VideoCodec::H264);
-            }
-            if b < 0x80 && matches!((b >> 1) & 0x3F, 32 | 33) {
-                return Some(VideoCodec::Hevc);
-            }
-            i += 3;
-        } else {
-            i += 1;
+/// Tells a stream's codec from its start codes when no stream map names it. Bytes are fed in
+/// order, across packet boundaries, and nothing is stored: the whole stream is looked at.
+///
+/// Program streams are only allowed for MPEG-2 (PS3.5), so MPEG-1/2 is the answer unless the
+/// stream shows H.264 or HEVC. A stream may start in the middle of a GOP, so a single start
+/// code byte proves little: MPEG-2 slice codes 0x27 and 0x40-0x43 look like an H.264 SPS or
+/// HEVC parameter sets.
+#[derive(Default)]
+struct Sniffer {
+    zeros: u8,
+    stage: Stage,
+    previous_code: Option<u8>,
+    sps_seen: bool,
+    mpeg: bool,
+    hevc: bool,
+    h264: bool,
+}
+
+#[derive(Default, Clone, Copy)]
+enum Stage {
+    #[default]
+    Scan,
+    /// The byte after `00 00 01`.
+    Code,
+    /// After code 0x40 or 0x42: HEVC's NAL header continues with 0x01.
+    HevcSecond,
+    /// After a possible H.264 SPS code: its profile_idc.
+    Profile,
+}
+
+/// profile_idc values H.264 defines.
+const H264_PROFILES: [u8; 16] = [
+    44, 66, 77, 83, 86, 88, 100, 110, 118, 122, 128, 134, 135, 138, 139, 244,
+];
+
+impl Sniffer {
+    fn feed(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.push(b);
         }
     }
-    None
+
+    fn push(&mut self, b: u8) {
+        match self.stage {
+            Stage::Scan => {
+                if b == 1 && self.zeros >= 2 {
+                    self.stage = Stage::Code;
+                    self.zeros = 0;
+                } else {
+                    self.zeros = if b == 0 { (self.zeros + 1).min(2) } else { 0 };
+                }
+            }
+            Stage::Code => {
+                self.stage = Stage::Scan;
+                self.zeros = u8::from(b == 0);
+                self.code(b);
+            }
+            Stage::HevcSecond => {
+                self.stage = Stage::Scan;
+                self.zeros = u8::from(b == 0);
+                self.hevc |= b == 1;
+            }
+            Stage::Profile => {
+                self.stage = Stage::Scan;
+                self.zeros = u8::from(b == 0);
+                self.sps_seen = H264_PROFILES.contains(&b);
+            }
+        }
+    }
+
+    fn code(&mut self, b: u8) {
+        // A plausible SPS must be followed by a PPS (nal_unit_type 8).
+        if self.sps_seen && b < 0x80 && b & 0x1F == 8 {
+            self.h264 = true;
+        }
+        self.sps_seen = false;
+        // Sequence header, extension, GOP header; or a picture followed by a slice.
+        if matches!(b, 0xB3 | 0xB5 | 0xB8) || (self.previous_code == Some(0) && b == 1) {
+            self.mpeg = true;
+        }
+        self.previous_code = Some(b);
+        if b == 0x40 || b == 0x42 {
+            self.stage = Stage::HevcSecond;
+        } else if b < 0x80 && b & 0x1F == 7 && b & 0x60 != 0 {
+            self.stage = Stage::Profile;
+        }
+    }
+
+    fn codec(&self) -> VideoCodec {
+        if self.mpeg {
+            VideoCodec::Mpeg2
+        } else if self.hevc {
+            VideoCodec::Hevc
+        } else if self.h264 {
+            VideoCodec::H264
+        } else {
+            VideoCodec::Mpeg2
+        }
+    }
 }
 
 enum Kind {
     Known(VideoCodec),
     UnknownType(u8),
-    Unidentified,
 }
 
 pub(crate) fn extract(
     data: &[u8],
     codec: VideoCodec,
 ) -> Result<(Vec<u8>, Option<String>), VideoError> {
-    // Pass 1: the stream map and, for each video stream in order of appearance, its first bytes.
+    // Pass 1: the stream map and, for each video stream in order of appearance, a sniffer over
+    // its payload and whether it is scrambled.
     let mut map: Vec<(u8, u8)> = Vec::new(); // (stream_id, stream_type)
-    let mut streams: Vec<(u8, Vec<u8>)> = Vec::new();
+    let mut streams: Vec<(u8, Sniffer, bool)> = Vec::new();
     walk(data, |code, body, _| {
         if code == 0xBC {
             read_stream_map(body, &mut map);
         } else if (0xE0..=0xEF).contains(&code) {
             let at = streams.iter().position(|s| s.0 == code).unwrap_or_else(|| {
-                streams.push((code, Vec::new()));
+                streams.push((code, Sniffer::default(), false));
                 streams.len() - 1
             });
-            let sniff = &mut streams[at].1;
-            if let (true, Some((off, _))) = (sniff.len() < SNIFF, pes_payload(body)) {
-                let room = SNIFF - sniff.len();
-                sniff.extend_from_slice(&body[off..(off + room).min(body.len())]);
+            if let Some((off, scrambled)) = pes_payload(body) {
+                streams[at].2 |= scrambled;
+                // Ciphertext says nothing about the codec.
+                if !scrambled {
+                    streams[at].1.feed(&body[off..]);
+                }
             }
         }
     });
@@ -149,10 +224,13 @@ pub(crate) fn extract(
     // The stream map is authoritative when it names the stream.
     let mut chosen = None;
     let (mut others, mut unknown) = (Vec::new(), None);
-    for (id, sniff) in &streams {
+    for (id, sniffer, scrambled) in &streams {
+        if *scrambled {
+            return Err(VideoError::Unsupported("scrambled program stream".into()));
+        }
         let kind = match map.iter().find(|m| m.0 == *id) {
             Some(&(_, t)) => codec_of_stream_type(t).map_or(Kind::UnknownType(t), Kind::Known),
-            None => sniff_codec(sniff).map_or(Kind::Unidentified, Kind::Known),
+            None => Kind::Known(sniffer.codec()),
         };
         match kind {
             Kind::Known(c) if c == codec => {
@@ -161,14 +239,11 @@ pub(crate) fn extract(
             }
             Kind::Known(c) => note_distinct(&mut others, codec_name(c)),
             Kind::UnknownType(t) => unknown = unknown.or(Some(t)),
-            Kind::Unidentified => {}
         }
     }
     let Some(chosen) = chosen else {
         return Err(if let Some(t) = unknown.filter(|_| others.is_empty()) {
             VideoError::Unsupported(format!("program stream video of type 0x{t:02X}"))
-        } else if others.is_empty() {
-            VideoError::NotVideo("the codec of the program stream's video is not recognised".into())
         } else {
             VideoError::NotVideo(format!(
                 "the program stream holds {} video, not {}",
@@ -186,12 +261,17 @@ pub(crate) fn extract(
         if code != chosen {
             return;
         }
+        if clipped {
+            note_loss(&mut incomplete, || {
+                "the program stream ends inside a video packet".into()
+            });
+        }
         match pes_payload(body) {
             Some((off, s)) => {
                 scrambled |= s;
                 out.extend_from_slice(&body[off..]);
             }
-            // The file ending inside the header is just a cut; anything else is damage.
+            // A header cut by the end of the file is already reported above.
             None if clipped => {}
             None => note_loss(&mut incomplete, || {
                 "a program stream video packet has a damaged header".into()

@@ -169,7 +169,7 @@ fn annex_b(nals: &[&[u8]]) -> Vec<u8> {
         .collect()
 }
 
-const SPS: &[u8] = &[0x67, 1, 2, 3];
+const SPS: &[u8] = &[0x67, 100, 2, 3]; // a known profile_idc, so it sniffs as an SPS
 const PPS: &[u8] = &[0x68, 9];
 const IDR: &[u8] = &[0x65, 1, 2, 3, 4];
 
@@ -1160,4 +1160,154 @@ fn faststart_mp4_cut_short_keeps_the_samples_it_has() {
     assert!(t.incomplete.unwrap().contains("sample 3 of 6"));
     // Nothing of the samples at all is an error.
     assert!(stream(&whole[..mdat_at], VideoCodec::H264).is_err());
+}
+
+// ---- review fixes, round 2 -----------------------------------------------------------------
+
+#[test]
+fn scrambled_program_stream_without_a_map_is_refused_not_misread() {
+    // Ciphertext looks like nothing: the codec cannot be told, and that must not hide the flag.
+    let mut state = 0x1234_5678_9ABC_DEF1u64;
+    let noise: Vec<u8> = (0..3000).map(|_| xorshift(&mut state) as u8).collect();
+    let mut ps = ps_pack(0);
+    let mut pes = ps_pes(0xE0, &noise, true);
+    pes[6] |= 0x10;
+    ps.extend(pes);
+    for codec in [VideoCodec::Mpeg2, VideoCodec::H264, VideoCodec::Hevc] {
+        match stream(&ps, codec) {
+            Err(VideoError::Unsupported(t)) => assert!(t.contains("scrambled"), "{t}"),
+            r => panic!("{codec:?}: {r:?}"),
+        }
+    }
+}
+
+fn ps_of_chunks(chunks: &[&[u8]]) -> Vec<u8> {
+    let mut ps = Vec::new();
+    for c in chunks {
+        ps.extend(ps_pack(0));
+        ps.extend(ps_pes(0xE0, c, true));
+    }
+    ps
+}
+
+#[test]
+fn program_stream_cut_mid_gop_is_still_mpeg2() {
+    let hd = clip("mpeg2/hd.m2v").data;
+    let chunks: Vec<&[u8]> = hd.chunks(3001).collect();
+    for cut in [1, 2, 5, 9, 15] {
+        let ps = ps_of_chunks(&chunks[cut..]);
+        assert_eq!(mpeg2(&ps).unwrap(), chunks[cut..].concat(), "cut {cut}");
+        for codec in [VideoCodec::H264, VideoCodec::Hevc] {
+            assert!(
+                matches!(stream(&ps, codec), Err(VideoError::NotVideo(_))),
+                "cut {cut} as {codec:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn mpeg2_slice_codes_are_not_taken_for_h264_or_hevc_headers() {
+    // Slice codes 0x27 and 0x40..0x43 look like an SPS and HEVC parameter sets; a picture
+    // start code followed by a slice shows what the stream is.
+    let payload = [
+        0, 0, 1, 0x00, 0x00, 0x0F, 0xFF, 0xF8, 0, 0, 1, 0x01, 9, 9, 0, 0, 1, 0x27, 0x64, 0, 0, 0,
+        0, 1, 0x41, 1, 0, 0, 1, 0x42, 1, 5, 0, 0, 1, 0x40, 1, 5,
+    ];
+    let ps = ps_of_chunks(&[&payload]);
+    assert_eq!(mpeg2(&ps).unwrap(), payload);
+    assert!(stream(&ps, VideoCodec::H264).is_err());
+    assert!(stream(&ps, VideoCodec::Hevc).is_err());
+}
+
+#[test]
+fn program_stream_codecs_found_late_in_the_stream() {
+    // The parameter sets come after plenty of data that is not evidence of anything.
+    let filler = vec![0x55u8; 20_000];
+    let sps = [0x67u8, 100, 0, 0x1F, 0xAC];
+    let h264 = [
+        annex_b(&[&[0x41u8, 1, 2, 3][..]]),
+        filler.clone(),
+        annex_b(&[&sps[..], PPS, IDR]),
+    ]
+    .concat();
+    let ps = ps_of_chunks(&[&h264[..10_000], &h264[10_000..]]);
+    assert_eq!(stream(&ps, VideoCodec::H264).unwrap(), h264);
+    assert!(mpeg2(&ps).is_err());
+
+    let hevc = [
+        filler,
+        annex_b(&[
+            &[0x40u8, 1, 0xC][..],
+            &[0x42, 1, 1][..],
+            &[0x44, 1, 0xC0][..],
+        ]),
+    ]
+    .concat();
+    let ps = ps_of_chunks(&[&hevc]);
+    assert_eq!(stream(&ps, VideoCodec::Hevc).unwrap(), hevc);
+    assert!(mpeg2(&ps).is_err());
+    // An SPS-looking byte with an unknown profile, and no PPS after it, is not H.264.
+    let fake = annex_b(&[&[0x67u8, 1, 2, 3][..], IDR]);
+    assert!(stream(&ps_of_chunks(&[&fake]), VideoCodec::H264).is_err());
+}
+
+#[test]
+fn discontinuity_on_an_adaptation_only_packet_is_announced_for_the_next_payload() {
+    let bare = bare_clip();
+    let clean = video_ts(&bare[..8000], |_| {});
+    let all = packets_of(&clean.out);
+    let video: Vec<usize> = (0..all.len())
+        .filter(|&i| pid_of(&all[i]) == 0x101)
+        .collect();
+    let victim = video[video.len() - 4];
+    let mut edited: Vec<Vec<u8>> = Vec::new();
+    for (i, p) in all.iter().enumerate() {
+        if i == victim {
+            continue; // lost
+        }
+        if i == victim + 1 {
+            // An adaptation-only packet announcing the break; it carries the counter the
+            // payload packet after it will follow.
+            let mut a = vec![
+                0x47,
+                p[1] & 0x1F,
+                p[2],
+                0x20 | ((p[3] & 15).wrapping_sub(1) & 15),
+                183,
+                0x80,
+            ];
+            a[1] = p[1] & 0x1F;
+            a.resize(188, 0xFF);
+            edited.push(a);
+        }
+        edited.push(p.clone());
+    }
+    let joined = edited.concat();
+    let t = track(&joined, VideoCodec::Mpeg2).unwrap();
+    assert_eq!(t.incomplete, None);
+}
+
+#[test]
+fn joined_transport_streams_are_not_reported_as_losses() {
+    let one = clip(TS).data;
+    let joined = [one.clone(), one.clone()].concat();
+    let t = track(&joined, VideoCodec::Mpeg2).unwrap();
+    assert_eq!(t.incomplete, None);
+    let single = mpeg2(&one).unwrap();
+    assert_eq!(&*t.stream, &[single.clone(), single].concat()[..]);
+}
+
+#[test]
+fn program_stream_cut_inside_a_packet_is_incomplete_but_padding_is_not() {
+    let bare = bare_clip();
+    let ps = ps_of_chunks(&[&bare[..5000], &bare[5000..9000]]);
+    let t = track(&ps, VideoCodec::Mpeg2).unwrap();
+    assert_eq!(t.incomplete, None);
+    let padded = [ps.clone(), vec![0]].concat();
+    assert_eq!(track(&padded, VideoCodec::Mpeg2).unwrap().incomplete, None);
+    let cut = &ps[..ps.len() - 700];
+    let t = track(cut, VideoCodec::Mpeg2).unwrap();
+    assert!(t.incomplete.is_some());
+    assert!(t.stream.len() < 9000 && t.stream.len() > 5000);
 }

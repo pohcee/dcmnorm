@@ -419,7 +419,17 @@ pub(crate) fn extract(
     let mut pmt_reader = Sections::default();
     let mut previous: Option<(u8, &[u8])> = None;
     let mut last_cc: Option<u8> = None;
+    // The PAT's counter: a restart of it with the video's own jump means the file was joined
+    // from two transport streams, not that packets were lost.
+    let mut pat_cc: Option<u8> = None;
+    let mut pat_restarted = false;
     for pkt in packets(data, layout) {
+        if pkt.pid == 0 && pkt.has_payload && !pkt.error {
+            if pat_cc.is_some_and(|c| pkt.cc != c && pkt.cc != (c + 1) & 15) {
+                pat_restarted = true;
+            }
+            pat_cc = Some(pkt.cc);
+        }
         // A later PMT of the same program may move the video to another PID: follow it.
         if pkt.pid == choice.pmt_pid && pkt.has_payload && !pkt.error {
             let mut moved = None;
@@ -448,6 +458,11 @@ pub(crate) fn extract(
             return Err(VideoError::Unsupported("scrambled transport stream".into()));
         }
         if !pkt.has_payload {
+            if pkt.discontinuity {
+                // The counter of the next payload packet follows this one's.
+                last_cc = Some(pkt.cc);
+                previous = None;
+            }
             continue;
         }
         // A packet may legally be sent twice in a row (the copy's adaptation field may differ);
@@ -457,13 +472,15 @@ pub(crate) fn extract(
         }
         previous = Some((pkt.cc, pkt.payload));
         if let Some(last) = last_cc {
-            if pkt.cc != (last + 1) & 15 && !pkt.discontinuity {
+            let joined = pkt.pusi && pat_restarted;
+            if pkt.cc != (last + 1) & 15 && !pkt.discontinuity && !joined {
                 note_loss(&mut incomplete, || {
                     "the transport stream lost packets on the video PID".into()
                 });
             }
         }
         last_cc = Some(pkt.cc);
+        pat_restarted = false;
         pes.push(pkt.pusi, pkt.payload, &mut out);
         if pes.scrambled {
             return Err(VideoError::Unsupported(

@@ -97,7 +97,9 @@ pub(super) fn read_samples(
     if sample_count == 0 || runs == 0 {
         return Err(damaged("MP4: video track has no samples"));
     }
-    // All three counts are backed by table bytes, so they fit usize.
+    // Chunk and run counts are backed by table bytes, so they fit usize. The sample count is
+    // backed by them only for a per-sample size table; for a constant size it is just a number,
+    // and the bytes taken are counted against the file as the samples are read.
     let (sample_count, chunks, runs) = (sample_count as usize, chunks as usize, runs as usize);
     let mut previous_first = 0;
     for i in 0..runs {
