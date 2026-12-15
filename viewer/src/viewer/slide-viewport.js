@@ -22,7 +22,8 @@
  *   loading                          an open() is waiting for its layout (the slide is not shown yet)
  *   pendingSeries                    the series that open() is loading, while it loads (else null). A load that ends
  *                                    without opening it (closed, superseded, failed) clears that slide's measurements
- *                                    as a close of it would, unless another pane shows or loads it
+ *                                    as a close of it would, unless another pane shows or loads it; a load that
+ *                                    opens it with another base level clears those kept on its other levels the same way
  *   setPinnedLevel(indexOrNull), setFocalPlane(i), setOpticalPath(i)   focalPlane, opticalPath: the selection
  *   centerOn(baseX, baseY)           the camera's centre moves there (scale, level and rotation kept)
  *   drawOverview(canvas[, {complete}]) the whole slide into `canvas` (the HUD's inset) from the tiles of the coarsest level
@@ -255,6 +256,9 @@
         }
         throw error;
       }
+      // The layout may make another level the base (a larger one added since another pane opened the slide): the
+      // measurements kept on the old base for this load go unless another pane still holds it.
+      this._clearPendingMeasurements(slide.base && slide.base.sop);
       this._pendingSeries = null;
       this._pendingStudy = null;
       this._study = studyUid;
@@ -301,11 +305,18 @@
         overlay.clearSlide(this._study, this._slide.base.sop);
         return;
       }
+      this._clearPendingMeasurements(null);
+    }
+
+    // clearSlide for every instance of the series being loaded but `keepSop` (the base it opened with, if any).
+    _clearPendingMeasurements(keepSop) {
+      const overlay = this.controller && this.controller.measureOverlay;
       const series = this._pendingSeries;
-      if (!series) return;
+      if (!overlay || !series) return;
       const g = series.slide;
       const instances = g ? [...(g.levels || []), ...(g.members || []), g.label, g.overview] : series.instances || [];
       const sops = new Set(instances.map((inst) => inst && inst.sopInstanceUID).filter(Boolean));
+      sops.delete(keepSop);
       for (const sop of sops) overlay.clearSlide(this._pendingStudy, sop);
     }
 

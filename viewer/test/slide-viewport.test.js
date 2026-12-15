@@ -163,3 +163,54 @@ test("a pane that was loading a slide another pane closed clears its measurement
     MeasurementOverlay.instances.delete(controllerB.measureOverlay);
   }
 });
+
+test("a pane whose load opens the slide with another base level clears the measurements kept on the old base, unless another pane holds it", async () => {
+  const { MeasurementOverlay } = require("../src/viewer/measurements.js");
+  // The series gained a larger level T after pane A opened it with base S: B's layout makes T the base.
+  const layout = { levels: [level("T", 8000, 6000, 256), level("S", 4000, 3000, 256)], extras: [], opticalPaths: [] };
+  const series = { seriesInstanceUID: "SER", instances: [{ studyInstanceUID: "ST", sopInstanceUID: "S" }, { studyInstanceUID: "ST", sopInstanceUID: "T" }],
+    slide: { levels: [{ sopInstanceUID: "T", studyInstanceUID: "ST" }, { sopInstanceUID: "S", studyInstanceUID: "ST" }], members: [], label: null, overview: null } };
+  const removed = [];
+  let records;
+  const store = { list: ({ studyUid }) => records.filter((r) => r.studyUid === studyUid), remove: (id) => { removed.push(id); records = records.filter((r) => r.id !== id); } };
+  const overlayOf = (controller) => Object.assign(Object.create(MeasurementOverlay.prototype), { c: controller, store: () => store, _closeTextInput() {} });
+  const pending = [];
+  const source = {
+    wsRequest() { let settle; const p = new Promise((resolve, reject) => { settle = { resolve, reject }; }); p.requestId = "r" + pending.length; pending.push(settle); return p; },
+    cancel() {},
+  };
+  const win = { devicePixelRatio: 1, cancelAnimationFrame() {} };
+  const canvas = { ownerDocument: { defaultView: win }, classList: { add() {}, remove() {} } };
+  const controllerB = { selectedSeries: series };
+  const vB = new V.SlideViewport({ controller: controllerB, area: null, canvas, source, cache: null });
+  Object.assign(vB, { _ensureLayer() {}, _attach() {}, _detach() {}, _viewChanged() {}, _cssSize: () => ({ width: 400, height: 300 }) });
+  controllerB.slideViewport = vB;
+  controllerB.measureOverlay = overlayOf(controllerB);
+  MeasurementOverlay.instances.add(controllerB.measureOverlay);
+  const closingA = overlayOf({});
+  const loadB = async () => {
+    records = [{ id: "m1", space: "slide", sopUid: "S", studyUid: "ST" }];
+    removed.length = 0;
+    const opened = vB.open(series);
+    MeasurementOverlay.prototype.clearSlide.call(closingA, "ST", "S"); // A closes slide S while B loads the series
+    assert.deepEqual(removed, [], "kept while B loads the slide");
+    pending.at(-1).resolve({ layout });
+    assert.equal(await opened, true);
+    assert.equal(vB.slide.base.sop, "T");
+  };
+  try {
+    await loadB();
+    assert.deepEqual(removed, ["m1"], "B opened the slide with base T: the measurements on S go");
+    vB.close();
+
+    // A pane still showing the slide with base S keeps them.
+    const showing = { c: { slideViewport: { active: true, slide: { base: { sop: "S" } }, _study: "ST" } } };
+    MeasurementOverlay.instances.add(showing);
+    await loadB();
+    MeasurementOverlay.instances.delete(showing);
+    assert.deepEqual(removed, [], "another pane shows base S: the measurements stay");
+    vB.close();
+  } finally {
+    MeasurementOverlay.instances.delete(controllerB.measureOverlay);
+  }
+});
