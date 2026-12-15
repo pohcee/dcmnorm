@@ -956,8 +956,10 @@ jobs:
     name: Video decoder against FFmpeg
     # FFmpeg runs only in the Docker image that makes the test clips; the ordinary tests compare
     # with the hashes this job checks. It runs when the video crate, the clips or the script change
-    # (and on tags and by hand). The paths are looked at in a step, not in `on:`, so the job is
-    # never skipped: a skipped job in a `needs:` list would hold back or cancel the release jobs.
+    # (and on branch runs by hand). It is not in any `needs:` list and does not run on tags: its
+    # image is an unpinned Debian with whatever FFmpeg ships that day, which must not be able to
+    # stop a release. The paths are looked at in a step, not in `on:`, because `on: paths` would
+    # apply to the whole workflow.
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -982,7 +984,12 @@ jobs:
           elif [ "$EVENT" = "push" ] && [ "$GITHUB_REF_TYPE" = "branch" ]; then
             base="$BEFORE_SHA"
           fi
-          # Tags, runs by hand, a new branch and a base that is gone: run.
+          # Tags never run it (see the comment on the job).
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Runs by hand, a new branch and a base that is gone: run.
           if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -1154,7 +1161,7 @@ jobs:
   github-release:
     name: Publish GitHub release
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [test, packages, crates, cli, macos, build-node, build-python, build-java, build-wasm, wasm-parity, video-reference]
+    needs: [test, packages, crates, cli, macos, build-node, build-python, build-java, build-wasm, wasm-parity]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -1262,7 +1269,7 @@ jobs:
   npm:
     name: Publish to npm
     if: startsWith(github.ref, 'refs/tags/') && vars.NPM_PUBLISH == 'true'
-    needs: [test, packages, crates, cli, macos, build-node, build-python, build-java, build-wasm, wasm-parity, video-reference]
+    needs: [test, packages, crates, cli, macos, build-node, build-python, build-java, build-wasm, wasm-parity]
     runs-on: ubuntu-24.04
     environment:
       name: npm

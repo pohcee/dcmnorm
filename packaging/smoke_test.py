@@ -9,13 +9,14 @@ Both kinds of wheel: checks that the installer put both binaries on the venv's P
 executables, that they report the wheel's version, and that dcmnorm converts a test file to JSON
 and renders it to PNG. The abi3 wheel also holds the extension module: `import dcmnorm` must work
 and report the wheel's version, read the test file, round-trip a file through MPEG-2 in process
-(built in, no FFmpeg needed) and decode a small H.264 file (which fails unless FFmpeg is linked
-into the module). With --same-cli-as, the wheel's
+(built in, no FFmpeg needed) and decode a small H.264 file with no `ffmpeg` command on PATH
+(which fails unless FFmpeg is linked into the module). With --same-cli-as, the wheel's
 CLI binaries must be byte-identical to those in the given (CLI-only) wheel.
 """
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -29,7 +30,25 @@ TEST_FILE = REPO_ROOT / "test" / "files" / "ct.dcm"
 
 def run(*args: str) -> str:
     print("+", " ".join(args), flush=True)
-    return subprocess.run(args, check=True, capture_output=True, text=True).stdout
+    try:
+        return subprocess.run(args, check=True, capture_output=True, text=True).stdout
+    except subprocess.CalledProcessError as error:
+        sys.stderr.write(f"{error.stdout or ''}{error.stderr or ''}")
+        raise
+
+
+def path_without_ffmpeg() -> str:
+    """PATH without the directories that hold an `ffmpeg` command.
+
+    The library falls back to that command when FFmpeg is not linked in, which would let the
+    H.264 check pass. Only those directories are removed: on Windows an empty PATH can also hide
+    DLLs that a process needs.
+    """
+    keep = [
+        d for d in os.environ.get("PATH", "").split(os.pathsep)
+        if not d or not any(os.path.exists(os.path.join(d, name)) for name in ("ffmpeg", "ffmpeg.exe"))
+    ]
+    return os.pathsep.join(keep)
 
 
 MODULE_CHECK = """
@@ -45,7 +64,8 @@ with tempfile.TemporaryDirectory() as tmp:
     dcmnorm.transcode(fixture, mpeg, mpeg2)
     dcmnorm.transcode(mpeg, back, explicit_le)
     assert json.loads(dcmnorm.read_json(back))["TransferSyntaxUID"] == explicit_le, "MPEG-2 round trip"
-    # H.264 is still decoded by FFmpeg, so this is what proves FFmpeg is linked in.
+    # H.264 is decoded by the linked FFmpeg (this process has no `ffmpeg` command in reach, see
+    # path_without_ffmpeg), so this is what proves FFmpeg is linked in.
     h264_back = os.path.join(tmp, "h264-back.dcm")
     dcmnorm.transcode(h264, h264_back, explicit_le)
     decoded = json.loads(dcmnorm.read_json(h264_back))
@@ -107,7 +127,14 @@ def main() -> None:
             sys.exit("dcmnorm did not write a PNG")
 
         if has_module:
-            print(run(str(bin_dir / f"python{exe}"), "-c", MODULE_CHECK, version, str(US_FILE), str(H264_FILE)).strip())
+            command = [str(bin_dir / f"python{exe}"), "-c", MODULE_CHECK, version, str(US_FILE), str(H264_FILE)]
+            print("+", " ".join(command), flush=True)
+            done = subprocess.run(
+                command, capture_output=True, text=True, env={**os.environ, "PATH": path_without_ffmpeg()}
+            )
+            if done.returncode:
+                sys.exit(f"module check failed ({done.returncode}):\n{done.stdout}{done.stderr}")
+            print(done.stdout.strip())
 
     print(f"ok: {wheel.name}")
 

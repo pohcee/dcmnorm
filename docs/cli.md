@@ -1142,10 +1142,11 @@ output is identical on every platform and for any number of threads.
 - Encoding follows PS3.5 8.2.5 and 8.2.6. `.100` takes images of up to 720x480 at up to 30 frames a
   second, or up to 720x576 at 25. `.101` takes exactly 1280x720 (up to 60 frames a second) or
   1920x1080 (up to 30). The rate is `CineRate`, else `FrameTime`, else the mean of `FrameTimeVector`
-  (30 when none is recorded), compared as whole numbers (a `FrameTime` of 33 ms means 30 fps).
+  (25 when none is recorded, and for a file of one frame, whose recorded rate is ignored),
+  compared as whole numbers (a `FrameTime` of 33 ms means 30 fps).
   Video outside these limits is refused with a message that names a transfer syntax that does
   allow it (the other MPEG-2 syntax, else an H.264 one, which needs FFmpeg), or `.201` (lossless
-  HTJ2K) when no video syntax does. Only 8-bit MONOCHROME2, RGB and YBR_FULL data is encoded. The fragmentable
+  HTJ2K) when no video syntax does. Only 8-bit MONOCHROME2, RGB, YBR_FULL and YBR_FULL_422 (even columns) data is encoded. The fragmentable
   variants (`.100.1`, `.101.1`) are read but not written.
 - NumberOfFrames that disagrees with the stream: the stream's count wins, the attribute is
   corrected, and `dcmnorm` prints a `warning:` line on stderr with both numbers (and names

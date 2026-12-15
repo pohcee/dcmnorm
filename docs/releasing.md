@@ -12,8 +12,12 @@ One GitHub Actions workflow, [`.github/workflows/release.yml`](../.github/workfl
   built only for a tag or a manual run; the WebAssembly bundle and a Node addon without FFmpeg
   are built on every run too, to check that the wasm texture exports, MPEG-2 decoder and DICOMDIR
   writer return the Node binding's bytes (`bindings/wasm/test/texture-parity.mjs`,
-  `bindings/wasm/test/video-parity.mjs`, `bindings/wasm/test/dicomdir-parity.mjs`), and that pydicom and dcmtk read the DICOMDIR it
-  writes as intended (`bindings/node/test/dicomdir.js` with `test/dicomdir/oracle.py`).
+  `bindings/wasm/test/video-parity.mjs`, `bindings/wasm/test/dicomdir-parity.mjs`), and that
+  pydicom and dcmtk read the DICOMDIR it writes as intended (`bindings/node/test/dicomdir.js` with
+  `test/dicomdir/oracle.py`). When the video crate, the test clips or `scripts/video-reference.py`
+  change, the `video-reference` job also decodes every clip with FFmpeg in Docker and checks that
+  dcmnorm's pixels match (and that FFmpeg decodes what dcmnorm encodes). It is not part of a
+  release: no publishing job waits for it, and it does not run on tags.
 - **On a pushed `v*.*.*` tag**, it also builds the native bindings for the same five platforms plus
   the WebAssembly bundle (`dcmnorm-wasm`), and after the tests and every build pass, publishes:
     - a GitHub release with, for each of `dcmnorm` and `dcmtalk` and each platform
@@ -39,6 +43,15 @@ One GitHub Actions workflow, [`.github/workflows/release.yml`](../.github/workfl
     - the `claude-plugin` branch, rebuilt from this release's `plugin/` folder
       (`scripts/update-plugin-branch.sh`): the Claude plugin directory tracks that branch, since it
       downloads a whole ref and this repository is over its size limit.
+
+### Before the next release: `dcmnorm-video` is a new crate
+
+`dcmnorm-video` (the MPEG-2 codec) is not on crates.io yet. Trusted publishing works only for a
+crate that exists, so the crates.io job of the first release that contains it fails unless the
+owner prepares it. Use the steps the repository already has for a new crate
+([packaging/README.md](../packaging/README.md), "crates.io"): add the `CARGO_REGISTRY_TOKEN`
+secret (a token with the `publish-new` and `publish-update` scopes), release, add the trusted
+publisher for `dcmnorm-video` on crates.io, then remove the token and revoke it.
 
 The Linux CLIs are built in a manylinux_2_28 container and run on any glibc 2.28+ distribution;
 the same binaries go into the archives, the `.deb` packages and the wheels.

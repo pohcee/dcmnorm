@@ -514,7 +514,7 @@ fallback to a smaller one):
   FFmpeg DLL.
 
 Every wheel then goes through `packaging/smoke_test.py` in a fresh venv: both CLIs on `PATH` and
-working, `import dcmnorm`, a parse, an in-process MPEG-2 round trip and an H.264 decode (which proves FFmpeg is linked in). The local equivalent, for
+working, `import dcmnorm`, a parse, an in-process MPEG-2 round trip and an H.264 decode with no `ffmpeg` command on `PATH` (which proves FFmpeg is linked in). The local equivalent, for
 Linux x86_64:
 
 ```sh

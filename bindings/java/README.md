@@ -544,7 +544,9 @@ fallback to a smaller one; nothing native is committed):
 
 `check-natives.sh <classifier> [<dcmtalk>]` then packages the API jar and that classifier's natives
 jar and runs, with nothing on `java.library.path`, `NativeLoaderTest`, `LoadCheck` (a parse, an
-MPEG-2 round trip and an H.264 decode from the jar's library; the decode proves FFmpeg is linked in) and, on Linux, the full `Smoke` test against `dcmtalk`.
+MPEG-2 round trip and an H.264 decode from the jar's library, run with the directories that hold
+an `ffmpeg` command taken off `PATH`, so the decode proves FFmpeg is linked in) and, on Linux, the
+full `Smoke` test against `dcmtalk`.
 Locally, for Linux x86_64 (Docker, a JDK 11+ and Maven; `Smoke` also needs the `ffmpeg` command):
 
 ```sh

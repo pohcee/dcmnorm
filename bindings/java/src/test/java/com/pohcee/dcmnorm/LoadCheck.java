@@ -14,8 +14,9 @@ import java.nio.file.Path;
  * </pre>
  *
  * Parses a DICOM fixture, round-trips it through MPEG-2 (built in, no FFmpeg needed) and back to
- * Explicit VR Little Endian, then decodes a small H.264 file, which fails unless FFmpeg is linked
- * in (H.264 is still decoded by FFmpeg).
+ * Explicit VR Little Endian, then decodes a small H.264 file. H.264 is decoded by the linked
+ * FFmpeg, or else by an {@code ffmpeg} command on PATH, so check-natives.sh starts this class
+ * with that command out of reach; only then does the decode prove FFmpeg is linked in.
  */
 public final class LoadCheck {
     private static final String MPEG2_MP_ML = "1.2.840.10008.1.2.4.100";
@@ -45,6 +46,9 @@ public final class LoadCheck {
         if (!json.contains("\"" + EXPLICIT_VR_LE + "\"")) {
             throw new AssertionError("H.264 did not decode to Explicit VR Little Endian");
         }
-        System.out.println("ok: parse + MPEG-2 round trip (built in) + H.264 decode (FFmpeg)");
+        if (!json.matches("(?s).*\"NumberOfFrames\"\\s*:\\s*\"?5\"?\\s*[,}].*")) {
+            throw new AssertionError("h264_small should decode to its 5 frames: " + json);
+        }
+        System.out.println("ok: parse + MPEG-2 round trip (built in) + H.264 decode (linked FFmpeg)");
     }
 }

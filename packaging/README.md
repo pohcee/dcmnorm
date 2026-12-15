@@ -44,7 +44,8 @@ codec set everywhere (the crates' default features, MPEG-2 (`video-codec`) among
 Each build checks that no FFmpeg shared library is linked (`objdump`/manylinux policy, `otool -L`,
 `check-windows-deps.ps1`) and loads the result: Node `load-check.js` (and `test/smoke.js` on
 Linux), Python `smoke_test.py`, Java `check-natives.sh` (`LoadCheck`, plus `Smoke` on Linux). Each
-does a parse and an MPEG-2 round trip, which fails without FFmpeg. Nothing native is committed to
+does a parse, an MPEG-2 round trip (built in) and an H.264 decode, run with the directories that
+hold an `ffmpeg` command taken off `PATH`: the decode fails unless FFmpeg is linked in. Nothing native is committed to
 the repository; the builds' outputs are `.gitignore`d.
 
 ## macOS runners
@@ -84,7 +85,8 @@ same commit; don't cut a new tag for it.
   (and the LICENSE next to `pyproject.toml`) for the abi3 wheel.
 - `smoke_test.py <wheel> [--same-cli-as <CLI wheel>]` installs a wheel into a fresh virtual
   environment and runs both CLIs from it (version, DICOM to JSON, DICOM to PNG); for the abi3
-  wheel also `import dcmnorm` with an in-process MPEG-2 round trip, and, with `--same-cli-as`,
+  wheel also `import dcmnorm` with an in-process MPEG-2 round trip and an H.264 decode (which proves FFmpeg is linked in; the
+  `ffmpeg` command is taken off `PATH` for it), and, with `--same-cli-as`,
   checks its CLI binaries are byte-identical to the CLI wheel's.
 - `macos-link.py` is the linker for the macOS binding builds: it drops the GNU-only
   `-Wl,--no-as-needed` and the `-framework` arguments for frameworks the SDK no longer has that

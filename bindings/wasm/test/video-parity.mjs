@@ -66,15 +66,11 @@ for (const clip of clips) {
     if (bad.has(frame)) {
       assert.ok(wasm.error, `${label}: a damaged frame must give an error`);
       damaged += 1;
-    } else if (bad.size === 0) {
+    } else {
+      // Not listed as damaged: it must decode, also in a clip that has damaged frames.
       assert.ok(!wasm.error, `${label}: ${wasm.error}`);
       assert.ok(wasm.ok.length > 8 && wasm.ok.subarray(1, 4).toString() === "PNG", `${label}: not a PNG`);
       good += 1;
-    } else if (!wasm.error) {
-      good += 1;
-    } else {
-      // After the damage, in a clip that has some: allowed to fail, but then the same way in both.
-      damaged += 1;
     }
   }
 }
