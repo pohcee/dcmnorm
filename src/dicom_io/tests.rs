@@ -3280,8 +3280,8 @@ fn store_scu_tells_the_truth_about_a_video_that_stays_behind() {
             assert_eq!((sent.status, &sent.error), (0, &None), "{uid}");
             assert_eq!(failed.status, 0x0110, "{uid}");
             let error = failed.error.as_ref().unwrap();
-            assert!(error.contains("offered and accepted"), "{error}");
-            for false_claim in ["lossy step", "accepted no lossless", "4 GiB"] {
+            assert!(error.contains("the receiver accepted none"), "{error}");
+            for false_claim in ["lossy step", "no lossless", "4 GiB"] {
                 assert!(!error.contains(false_claim), "{uid}: {error}");
             }
             assert_eq!(
@@ -3303,6 +3303,209 @@ fn store_scu_tells_the_truth_about_a_video_that_stays_behind() {
         assert_eq!(sent, [uid, uid]);
         assert!(stored.results.iter().all(|r| r.error.is_none()), "{uid}");
     }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Every kind of video that cannot be sent stays behind with its cause, with good files before and
+/// after it, whether it is found out in reading, in checking or in converting.
+#[cfg(feature = "video-codec")]
+#[test]
+fn store_scu_leaves_every_video_that_cannot_be_sent_behind() {
+    use dcmnorm_core::value::{DataSetSequence, PixelFragmentSequence};
+    const MPEG_2: &str = "1.2.840.10008.1.2.4.100";
+    let explicit = uids::EXPLICIT_VR_LITTLE_ENDIAN;
+    let dir = std::env::temp_dir().join(format!("dcmnorm-store-bad-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let good = fixture_path("video/mpeg2/ipb_closed.dcm");
+    let whole = fs::read(&good).unwrap();
+
+    // The pixel data destroyed in the middle: the header and the structure still read.
+    let mut damaged = whole.clone();
+    let (from, to) = (damaged.len() / 2, damaged.len() * 3 / 4);
+    damaged[from..to].fill(0x55);
+    let damaged_path = dir.join("damaged.dcm");
+    fs::write(&damaged_path, damaged).unwrap();
+    // Cut off inside the pixel data.
+    let cut_path = dir.join("cut.dcm");
+    fs::write(&cut_path, &whole[..whole.len() * 3 / 5]).unwrap();
+    // A compressed icon image, which the conversion does not take.
+    let mut object = read_dicom_file(&good).unwrap();
+    let icon = InMemDicomObject::from_element_iter([
+        DataElement::new(tags::ROWS, VR::US, dicom_value!(U16, [4])),
+        DataElement::new(tags::COLUMNS, VR::US, dicom_value!(U16, [4])),
+        DataElement::new(tags::SAMPLES_PER_PIXEL, VR::US, dicom_value!(U16, [1])),
+        DataElement::new(tags::BITS_ALLOCATED, VR::US, dicom_value!(U16, [8])),
+        DataElement::new(tags::BITS_STORED, VR::US, dicom_value!(U16, [8])),
+        DataElement::new(tags::HIGH_BIT, VR::US, dicom_value!(U16, [7])),
+        DataElement::new(tags::PIXEL_REPRESENTATION, VR::US, dicom_value!(U16, [0])),
+        DataElement::new(
+            tags::PHOTOMETRIC_INTERPRETATION,
+            VR::CS,
+            dicom_value!(Str, "MONOCHROME2"),
+        ),
+        DataElement::new(
+            tags::PIXEL_DATA,
+            VR::OB,
+            PixelFragmentSequence::new(Vec::new(), vec![vec![0xFF, 0xD8, 0xFF, 0xD9]]),
+        ),
+    ]);
+    object.put(DataElement::new(
+        tags::ICON_IMAGE_SEQUENCE,
+        VR::SQ,
+        DataSetSequence::from(vec![icon]),
+    ));
+    let icon_path = dir.join("icon.dcm");
+    write_dicom_file(&mut object, &icon_path).unwrap();
+
+    for (name, bad, accepted) in [
+        ("damaged", &damaged_path, vec![explicit]),
+        ("cut", &cut_path, vec![explicit]),
+        // Its own syntax accepted: the check before the bytes go out.
+        ("cut, as it is", &cut_path, vec![MPEG_2, explicit]),
+        ("damaged, as it is", &damaged_path, vec![MPEG_2, explicit]),
+        ("icon", &icon_path, vec![explicit]),
+        ("icon, as it is", &icon_path, vec![MPEG_2, explicit]),
+    ] {
+        let files = [good.clone(), bad.clone(), good.clone()];
+        // A file that is only damaged inside goes out as it is when the peer takes its syntax:
+        // that is the peer's to judge.
+        let as_it_is = name == "damaged, as it is" || name == "icon, as it is";
+        let arriving = if as_it_is { 3 } else { 2 };
+        let stored = store_to_peer(&files, &accepted, arriving);
+        assert_eq!(stored.received.len(), arriving, "{name}");
+        let [before, behind, after] = &stored.results[..] else {
+            panic!("{name}: {:?}", stored.results);
+        };
+        for sent in [before, after] {
+            assert_eq!((sent.status, &sent.error), (0, &None), "{name}");
+        }
+        if as_it_is {
+            continue;
+        }
+        assert_eq!(behind.status, 0x0110, "{name}");
+        assert!(behind.error.is_some(), "{name}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A limit of the call that is reached while a video is being got ready is still the call's: it
+/// ends, and is not reported as a video that stays behind.
+#[cfg(feature = "video-codec")]
+#[test]
+fn a_limit_reached_while_a_video_is_got_ready_ends_the_call() {
+    let explicit = uids::EXPLICIT_VR_LITTLE_ENDIAN;
+    let dir = std::env::temp_dir().join(format!("dcmnorm-store-limit-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let good = fixture_path("video/mpeg2/ipb_closed.dcm");
+    let mut bytes = fs::read(&good).unwrap();
+    let (from, to) = (bytes.len() / 2, bytes.len() * 3 / 4);
+    bytes[from..to].fill(0x55);
+    let broken = dir.join("broken.dcm");
+    fs::write(&broken, bytes).unwrap();
+    // The peer comes to accept HTJ2K through a neighbour; the video is made too long for the
+    // other, so that it is converted to that.
+    const HTJ2K: &str = "1.2.840.10008.1.2.4.201";
+    let good = neighbour(&dir, "htj2k.dcm", HTJ2K);
+    super::mpeg::LONGEST_NATIVE.set(100_000);
+
+    let peer = |sop_class: String| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let scp = dcmnorm_dimse::association::server::ServerAssociationOptions::new()
+            .ae_title("MOCK-SCP")
+            .with_abstract_syntax(sop_class)
+            .with_transfer_syntax(HTJ2K.to_owned())
+            .with_transfer_syntax(explicit.to_owned());
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut association = scp.establish(stream).unwrap();
+            // Takes the first file, and then waits for the end of the call.
+            let (pc_id, request, _) = dimse_recv_command_with_data(&mut association);
+            let response = InMemDicomObject::command_from_element_iter([
+                DataElement::new(tags::COMMAND_FIELD, VR::US, dicom_value!(U16, [0x8001])),
+                DataElement::new(
+                    tags::MESSAGE_ID_BEING_RESPONDED_TO,
+                    VR::US,
+                    dicom_value!(U16, [dimse_message_id(&request)]),
+                ),
+                DataElement::new(
+                    tags::COMMAND_DATA_SET_TYPE,
+                    VR::US,
+                    dicom_value!(U16, [0x0101]),
+                ),
+                DataElement::new(tags::STATUS, VR::US, dicom_value!(U16, [0x0000])),
+            ]);
+            dimse_send_command(&mut association, pc_id, &response);
+            while association.receive().is_ok() {}
+        });
+        (handle, addr)
+    };
+    let sop_class = read_dicom_file(&good)
+        .unwrap()
+        .meta()
+        .media_storage_sop_class_uid()
+        .trim_end_matches(['\0', ' '])
+        .to_owned();
+
+    /// Acts when the conversion of the video begins, after the last check before it.
+    struct AtFirstAnswer(Box<dyn Fn() + Send + Sync>, std::sync::Once);
+    impl DimseLogger for AtFirstAnswer {
+        fn log(&self, message: String) {
+            if message.contains("too long to send uncompressed") {
+                self.1.call_once(|| (self.0)());
+            }
+        }
+    }
+
+    // Cancelled.
+    let (handle, addr) = peer(sop_class.clone());
+    let cancel = CancelSignal::new();
+    let setter = cancel.clone();
+    let result = store_scu(
+        &addr.to_string(),
+        &[good.clone(), broken.clone()],
+        StoreScuOptions {
+            calling_ae_title: "TEST-SCU".to_owned(),
+            called_ae_title: Some("MOCK-SCP".to_owned()),
+            max_pdu_length: 16384,
+            never_transcode: false,
+            timeout: None,
+            on_log: Some(Box::new(AtFirstAnswer(
+                Box::new(move || setter.request(CancelMode::Release)),
+                std::sync::Once::new(),
+            ))),
+            cancel: Some(cancel),
+        },
+    );
+    assert!(
+        matches!(result, Err(DimseError::Cancelled(_))),
+        "{result:?}"
+    );
+    handle.join().unwrap();
+
+    // Out of time.
+    let (handle, addr) = peer(sop_class);
+    let result = store_scu(
+        &addr.to_string(),
+        &[good, broken],
+        StoreScuOptions {
+            calling_ae_title: "TEST-SCU".to_owned(),
+            called_ae_title: Some("MOCK-SCP".to_owned()),
+            max_pdu_length: 16384,
+            never_transcode: false,
+            timeout: Some(std::time::Duration::from_millis(800)),
+            on_log: Some(Box::new(AtFirstAnswer(
+                Box::new(|| std::thread::sleep(std::time::Duration::from_millis(1000))),
+                std::sync::Once::new(),
+            ))),
+            cancel: None,
+        },
+    );
+    assert!(
+        matches!(result, Err(DimseError::AbsoluteTimeout)),
+        "{result:?}"
+    );
+    handle.join().unwrap();
     fs::remove_dir_all(&dir).unwrap();
 }
 
