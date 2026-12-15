@@ -119,18 +119,22 @@ def cropped(frames: bytes, entry: dict, width: int, height: int) -> bytes:
     out, start = [], 0
     for _ in range(entry["frames"]):
         for from_width, from_height, to_width, to_height in sizes:
-            out += [frames[start + y * from_width :][:to_width] for y in range(to_height)]
+            rows = range(start, start + to_height * from_width, from_width)
+            out += [frames[row : row + to_width] for row in rows]
             start += from_width * from_height
     return b"".join(out)
 
 
 def patterns(clips: dict) -> list[tuple[dict, bytes]]:
     """What to encode besides the clips themselves, given the frames of those."""
-    entry, frames = clips["mpeg2/ipb_closed.m2v"]
-    made = [({**entry, "file": f"quantiser {q}", "quantiser": q}, frames) for q in (1, 31)]
-    for width, height in [(1, 1), (17, 33), (16, 200)]:
-        small = {**entry, "file": f"{width}x{height}", "width": width, "height": height}
-        made.append((small, cropped(frames, entry, width, height)))
+    made = []
+    # Without it, its own failure is already reported.
+    if seed := clips.get("mpeg2/ipb_closed.m2v"):
+        entry, frames = seed
+        made = [({**entry, "file": f"quantiser {q}", "quantiser": q}, frames) for q in (1, 31)]
+        for width, height in [(1, 1), (17, 33), (16, 200)]:
+            small = {**entry, "file": f"{width}x{height}", "width": width, "height": height}
+            made.append((small, cropped(frames, entry, width, height)))
     # Too much for Main Level at the default quantiser.
     noise = {"file": "noise", "width": 720, "height": 576, "fps": [25, 1], "frames": 6}
     samples = random.Random(1).randbytes(720 * 576 * 3 // 2 * noise["frames"])

@@ -40,7 +40,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let data = fs::read(input)?;
     let half = (width.div_ceil(2), height.div_ceil(2));
     let sizes = [(width, height), half, half];
-    let frame_len: usize = sizes.iter().map(|(w, h)| w * h).sum();
+    let frame_len = sizes
+        .iter()
+        .try_fold(0usize, |sum, (w, h)| sum.checked_add(w.checked_mul(*h)?))
+        .ok_or("the frames are too large")?;
     if frame_len == 0 || data.len() % frame_len != 0 {
         return Err("IN does not hold whole frames of this size".into());
     }

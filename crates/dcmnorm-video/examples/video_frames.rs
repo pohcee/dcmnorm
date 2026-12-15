@@ -4,9 +4,10 @@
 //! cargo run --release -p dcmnorm-video --example video_frames -- CLIP CODEC --planes OUT
 //! ```
 //!
-//! CODEC is `mpeg2`, `h264` or `hevc`; the container is found out. OUT gets every frame in display
-//! order, each as its planes one after another without padding. `WIDTH HEIGHT FRAMES` goes to
-//! standard output, and one line per damaged frame to standard error.
+//! CODEC is `mpeg2`, `h264` or `hevc`, though the library refuses to decode the last two for now; the
+//! container is found out. OUT gets every frame in display order, each as its planes one after
+//! another without padding. `WIDTH HEIGHT FRAMES` goes to standard output, and one line per damaged
+//! frame to standard error.
 
 use std::error::Error;
 use std::fs::{self, File};

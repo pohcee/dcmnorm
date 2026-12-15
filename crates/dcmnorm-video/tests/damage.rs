@@ -715,8 +715,15 @@ fn mutations_never_panic_or_hang() {
             };
             frames.fetch_add(all, Ordering::Relaxed);
             damaged.fetch_add(bad, Ordering::Relaxed);
+            // The watchdog below only sees what is still running when it looks.
+            let time = begun.elapsed();
+            assert!(
+                time <= LIMIT,
+                "{}",
+                failed(number, "it took longer than 2 seconds")
+            );
             let mut slowest = slowest.lock().unwrap();
-            *slowest = (*slowest).max((begun.elapsed(), number));
+            *slowest = (*slowest).max((time, number));
         })
     };
     std::thread::scope(|scope| {

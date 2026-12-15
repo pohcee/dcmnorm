@@ -46,7 +46,7 @@ def path_without_ffmpeg() -> str:
     """
     keep = [
         d for d in os.environ.get("PATH", "").split(os.pathsep)
-        if not d or not any(os.path.exists(os.path.join(d, name)) for name in ("ffmpeg", "ffmpeg.exe"))
+        if not any(os.path.exists(os.path.join(d, name)) for name in ("ffmpeg", "ffmpeg.exe"))
     ]
     return os.pathsep.join(keep)
 

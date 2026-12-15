@@ -224,7 +224,7 @@ pub(crate) fn idct(block: &mut [i32; 64]);          // mpeg2::idct
 `tests/common/mod.rs` provides `clip(name) -> Clip { data, entry }` and `read_marker(&Frame) -> u16`.
 
 - [ ] **Step 1:** Write a unit test in `idct.rs`, `meets_ieee_1180`: the standard's procedure (10,000 blocks, ranges 256, 5 and 300, both signs) with peak error at most 1, mean square error at most 0.06 per coefficient and 0.02 overall, mean error at most 0.015 per coefficient and 0.0015 overall, and all-zero input giving all zeros. Write `intra_frames_have_their_markers` for `intra` and `grey`: frame `n` reads marker `n`.
-- [ ] **Step 2:** Run `cargo test -p dcmnorm-video mpeg2 idct`. Expected: FAIL.
+- [ ] **Step 2:** Run `cargo test -p dcmnorm-video`. Expected: FAIL.
 - [ ] **Step 3:** Implement slices, both intra VLC tables, both scans, linear and non-linear quantiser scales, loaded matrices, DC precision 8 to 11 bits, mismatch control, and the integer IDCT. `decode_frames` holds at most `2 * threads` decoded segments at once.
 - [ ] **Step 4:** Run the tests. Expected: PASS.
 - [ ] **Step 5:** Commit: `feat(video): decode MPEG-2 intra pictures`.

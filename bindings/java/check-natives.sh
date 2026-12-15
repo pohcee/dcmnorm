@@ -62,7 +62,8 @@ JAVA_BIN="$(command -v java)"
 PATH_NO_FFMPEG=""
 IFS=: read -r -a path_dirs <<< "$PATH"
 for dir in "${path_dirs[@]}"; do
-  if [ -x "$dir/ffmpeg" ] || [ -x "$dir/ffmpeg.exe" ]; then continue; fi
+  # An empty entry is the current directory.
+  if [ -x "${dir:-.}/ffmpeg" ] || [ -x "${dir:-.}/ffmpeg.exe" ]; then continue; fi
   PATH_NO_FFMPEG="${PATH_NO_FFMPEG:+$PATH_NO_FFMPEG:}$dir"
 done
 PATH="$PATH_NO_FFMPEG" "$JAVA_BIN" -Ddcmnorm.cache.dir="$(native_path "$CACHE")" -cp "$CP$SEP$NATIVES_JAR" com.pohcee.dcmnorm.LoadCheck "$FIXTURES"
