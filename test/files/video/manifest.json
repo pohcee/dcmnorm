@@ -1,0 +1,306 @@
+[
+  {
+    "file": "mpeg2/intra.m2v",
+    "codec": "mpeg2",
+    "container": "bare",
+    "transfer_syntax": "1.2.840.10008.1.2.4.100",
+    "dicom": "mpeg2/intra.dcm",
+    "width": 352,
+    "height": 288,
+    "frames": 24,
+    "fps": [
+      25,
+      1
+    ],
+    "interlaced": false,
+    "grey": false,
+    "markers": true,
+    "damaged_frames": [],
+    "kind": "synthetic",
+    "decoded_sha256": null
+  },
+  {
+    "file": "mpeg2/ipb_closed.m2v",
+    "codec": "mpeg2",
+    "container": "bare",
+    "transfer_syntax": "1.2.840.10008.1.2.4.100",
+    "dicom": "mpeg2/ipb_closed.dcm",
+    "width": 352,
+    "height": 288,
+    "frames": 36,
+    "fps": [
+      25,
+      1
+    ],
+    "interlaced": false,
+    "grey": false,
+    "markers": true,
+    "damaged_frames": [],
+    "kind": "synthetic",
+    "decoded_sha256": null
+  },
+  {
+    "file": "mpeg2/ipb_open.m2v",
+    "codec": "mpeg2",
+    "container": "bare",
+    "transfer_syntax": "1.2.840.10008.1.2.4.100",
+    "dicom": "mpeg2/ipb_open.dcm",
+    "width": 352,
+    "height": 288,
+    "frames": 36,
+    "fps": [
+      25,
+      1
+    ],
+    "interlaced": false,
+    "grey": false,
+    "markers": true,
+    "damaged_frames": [],
+    "kind": "synthetic",
+    "decoded_sha256": null
+  },
+  {
+    "file": "mpeg2/one_keyframe.m2v",
+    "codec": "mpeg2",
+    "container": "bare",
+    "transfer_syntax": "1.2.840.10008.1.2.4.100",
+    "dicom": "mpeg2/one_keyframe.dcm",
+    "width": 352,
+    "height": 288,
+    "frames": 36,
+    "fps": [
+      25,
+      1
+    ],
+    "interlaced": false,
+    "grey": false,
+    "markers": true,
+    "damaged_frames": [],
+    "kind": "synthetic",
+    "decoded_sha256": null
+  },
+  {
+    "file": "mpeg2/interlaced_frame.m2v",
+    "codec": "mpeg2",
+    "container": "bare",
+    "transfer_syntax": "1.2.840.10008.1.2.4.100",
+    "dicom": "mpeg2/interlaced_frame.dcm",
+    "width": 352,
+    "height": 288,
+    "frames": 36,
+    "fps": [
+      25,
+      1
+    ],
+    "interlaced": true,
+    "grey": false,
+    "markers": true,
+    "damaged_frames": [],
+    "kind": "synthetic",
+    "decoded_sha256": null
+  },
+  {
+    "file": "mpeg2/grey.m2v",
+    "codec": "mpeg2",
+    "container": "bare",
+    "transfer_syntax": "1.2.840.10008.1.2.4.100",
+    "dicom": "mpeg2/grey.dcm",
+    "width": 352,
+    "height": 288,
+    "frames": 36,
+    "fps": [
+      25,
+      1
+    ],
+    "interlaced": false,
+    "grey": true,
+    "markers": true,
+    "damaged_frames": [],
+    "kind": "synthetic",
+    "decoded_sha256": null
+  },
+  {
+    "file": "mpeg2/odd_size.m2v",
+    "codec": "mpeg2",
+    "container": "bare",
+    "transfer_syntax": "1.2.840.10008.1.2.4.100",
+    "dicom": "mpeg2/odd_size.dcm",
+    "width": 355,
+    "height": 287,
+    "frames": 36,
+    "fps": [
+      25,
+      1
+    ],
+    "interlaced": false,
+    "grey": false,
+    "markers": true,
+    "damaged_frames": [],
+    "kind": "synthetic",
+    "decoded_sha256": null
+  },
+  {
+    "file": "mpeg2/hd.m2v",
+    "codec": "mpeg2",
+    "container": "bare",
+    "transfer_syntax": "1.2.840.10008.1.2.4.101",
+    "dicom": "mpeg2/hd.dcm",
+    "width": 1280,
+    "height": 720,
+    "frames": 10,
+    "fps": [
+      25,
+      1
+    ],
+    "interlaced": false,
+    "grey": false,
+    "markers": true,
+    "damaged_frames": [],
+    "kind": "synthetic",
+    "decoded_sha256": null
+  },
+  {
+    "file": "mpeg2/ipb_closed_ts.ts",
+    "codec": "mpeg2",
+    "container": "ts",
+    "transfer_syntax": "1.2.840.10008.1.2.4.100",
+    "dicom": "mpeg2/ipb_closed_ts.dcm",
+    "width": 352,
+    "height": 288,
+    "frames": 36,
+    "fps": [
+      25,
+      1
+    ],
+    "interlaced": false,
+    "grey": false,
+    "markers": true,
+    "damaged_frames": [],
+    "kind": "synthetic",
+    "decoded_sha256": null
+  },
+  {
+    "file": "mpeg2/ipb_closed_ps.mpg",
+    "codec": "mpeg2",
+    "container": "ps",
+    "transfer_syntax": "1.2.840.10008.1.2.4.100",
+    "dicom": "mpeg2/ipb_closed_ps.dcm",
+    "width": 352,
+    "height": 288,
+    "frames": 36,
+    "fps": [
+      25,
+      1
+    ],
+    "interlaced": false,
+    "grey": false,
+    "markers": true,
+    "damaged_frames": [],
+    "kind": "synthetic",
+    "decoded_sha256": null
+  },
+  {
+    "file": "mpeg2/ipb_closed_mp4.mp4",
+    "codec": "mpeg2",
+    "container": "mp4",
+    "transfer_syntax": "1.2.840.10008.1.2.4.100",
+    "dicom": "mpeg2/ipb_closed_mp4.dcm",
+    "width": 352,
+    "height": 288,
+    "frames": 36,
+    "fps": [
+      25,
+      1
+    ],
+    "interlaced": false,
+    "grey": false,
+    "markers": true,
+    "damaged_frames": [],
+    "kind": "synthetic",
+    "decoded_sha256": null
+  },
+  {
+    "file": "mpeg2/truncated.m2v",
+    "codec": "mpeg2",
+    "container": "bare",
+    "transfer_syntax": "1.2.840.10008.1.2.4.100",
+    "dicom": "mpeg2/truncated.dcm",
+    "width": 352,
+    "height": 288,
+    "frames": 21,
+    "fps": [
+      25,
+      1
+    ],
+    "interlaced": false,
+    "grey": false,
+    "markers": true,
+    "damaged_frames": [
+      20
+    ],
+    "kind": "synthetic",
+    "decoded_sha256": null
+  },
+  {
+    "file": "mpeg2/flipped.m2v",
+    "codec": "mpeg2",
+    "container": "bare",
+    "transfer_syntax": "1.2.840.10008.1.2.4.100",
+    "dicom": "mpeg2/flipped.dcm",
+    "width": 352,
+    "height": 288,
+    "frames": 36,
+    "fps": [
+      25,
+      1
+    ],
+    "interlaced": false,
+    "grey": false,
+    "markers": true,
+    "damaged_frames": [
+      11
+    ],
+    "kind": "synthetic",
+    "decoded_sha256": null
+  },
+  {
+    "file": "h264/h264_small.mp4",
+    "codec": "h264",
+    "container": "mp4",
+    "transfer_syntax": "1.2.840.10008.1.2.4.102",
+    "dicom": "h264/h264_small.dcm",
+    "width": 64,
+    "height": 64,
+    "frames": 5,
+    "fps": [
+      25,
+      1
+    ],
+    "interlaced": false,
+    "grey": false,
+    "markers": true,
+    "damaged_frames": [],
+    "kind": "synthetic",
+    "decoded_sha256": null
+  },
+  {
+    "file": "mpeg2/real_us_phantom.m2v",
+    "codec": "mpeg2",
+    "container": "bare",
+    "transfer_syntax": "1.2.840.10008.1.2.4.100",
+    "dicom": "mpeg2/real_us_phantom.dcm",
+    "width": 640,
+    "height": 308,
+    "frames": 60,
+    "fps": [
+      30,
+      1
+    ],
+    "interlaced": false,
+    "grey": false,
+    "markers": false,
+    "damaged_frames": [],
+    "kind": "real",
+    "decoded_sha256": null
+  }
+]
