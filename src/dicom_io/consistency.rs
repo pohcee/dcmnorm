@@ -497,7 +497,7 @@ fn check_pixel_structure(object: &DefaultDicomObject, findings: &mut Vec<Consist
                 );
             }
             let uid = normalize_transfer_syntax_uid(object.meta().transfer_syntax());
-            if is_video && fragments.len() > 1 && mpeg::without_fragmentable(uid) == uid {
+            if is_video && fragments.len() > 1 && !mpeg::allows_fragments(uid) {
                 push(
                     findings,
                     Severity::Error,

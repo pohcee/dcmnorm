@@ -156,6 +156,13 @@ pub(crate) fn decode_video_frame(
     Ok((found.map(<[u8]>::to_vec), decoded.len() / frame_len))
 }
 
+/// Whether a video of this transfer syntax may lie in more than one fragment. HEVC has no
+/// fragmentable syntaxes of its own: the two it has allow it (PS3.5 8.2.10 and 8.2.11).
+pub(crate) fn allows_fragments(uid: &str) -> bool {
+    without_fragmentable(uid) != uid
+        || matches!(uid, "1.2.840.10008.1.2.4.107" | "1.2.840.10008.1.2.4.108")
+}
+
 /// Whether the video, decoded, fits into a file. Says nothing where only decoding would tell.
 pub(crate) fn check_fits_native(object: &DefaultDicomObject) -> Result<(), String> {
     #[cfg(feature = "video-codec")]

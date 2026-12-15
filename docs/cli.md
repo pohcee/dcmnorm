@@ -318,7 +318,8 @@ doesn't look for damaged frames. An MPEG-2 stream that can't be read at all (not
 damaged beyond indexing) is reported as `pixel/video-stream-unreadable` (an error, also for MPEG-1 or another codec's
 stream); valid MPEG-2 that uses something dcmnorm does not read, such as 4:2:2 chroma, is a
 warning. A video in more than one fragment is an error (`pixel/video-fragmented`) unless its
-transfer syntax is a fragmentable one.
+transfer syntax allows that: the HEVC ones (`.107` and `.108`) and the fragmentable ones, such as
+`1.2.840.10008.1.2.4.100.1`.
 
 ```bash
 dcmnorm --check-dicom-logic --verbose test/files/dx.dcm

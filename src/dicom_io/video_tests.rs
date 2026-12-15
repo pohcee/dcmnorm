@@ -1496,3 +1496,14 @@ fn the_logic_check_finds_a_video_in_pieces() {
     set_transfer_syntax(&mut object, "1.2.840.10008.1.2.4.100.1");
     assert_eq!(logic(&object), []);
 }
+
+    // PS3.5 8.2.10 and 8.2.11 allow several fragments for HEVC, in the one syntax that it has.
+    let mut object = read("video/h264/h264_small.dcm");
+    let whole = fragments(&object).concat();
+    let (first, second) = whole.split_at(1000);
+    set_fragments(&mut object, vec![], vec![first.to_vec(), second.to_vec()]);
+    for last in 102..=108 {
+        set_transfer_syntax(&mut object, &format!("1.2.840.10008.1.2.4.{last}"));
+        let reported = logic(&object).contains(&("pixel/video-fragmented", true));
+        assert_eq!(reported, last < 107, "{last}");
+    }
