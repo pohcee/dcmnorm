@@ -60,9 +60,18 @@ fn color_of(headers: &[HeadersInForce], stream: &[u8], unit: &AccessUnit) -> Col
     let unit_bytes = stream
         .get(unit.offset..end.min(stream.len()))
         .unwrap_or(&[]);
-    let picture = StartCodes::new(unit_bytes)
-        .find(|&(_, code)| code == PICTURE)
-        .map(|(at, _)| unit.offset + at);
+    // The first picture header that reads: one that does not is no picture, and a sequence header
+    // between it and the next is in force for that one.
+    let mut codes = StartCodes::new(unit_bytes).peekable();
+    let mut picture = None;
+    while let Some((at, code)) = codes.next() {
+        let to = codes.peek().map_or(unit_bytes.len(), |&(next, _)| next);
+        let body = unit_bytes.get(at + 4..to).unwrap_or(&[]);
+        if code == PICTURE && parse_picture(body).is_some() {
+            picture = Some(unit.offset + at);
+            break;
+        }
+    }
     // A unit with no readable picture header is not decoded; its colour is the old guess.
     let before = picture.unwrap_or(end);
     let i = headers.partition_point(|h| h.at < before);

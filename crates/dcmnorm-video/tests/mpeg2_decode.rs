@@ -938,3 +938,19 @@ fn a_trailing_sequence_header_does_not_recolour_the_last_picture() {
         assert!(one(&stream, &ix, last) == frames[last as usize]);
     }
 }
+
+/// A picture header that cannot be read is no picture: the sequence header after it is in force
+/// for the picture that follows.
+#[test]
+fn a_broken_picture_header_does_not_hold_back_the_colour() {
+    let bt709 = with_colour(1);
+    let bt601 = with_colour(5);
+    // The second sequence header of the 601 clip with the picture start code before it cut short,
+    // so that the picture header is too short to read.
+    let head = |data: &[u8]| data[find_codes(data, 0xB3)[0]..find_codes(data, 0xB8)[0]].to_vec();
+    let broken_picture = [0, 0, 1, 0x00, 0x00];
+    let stream = [head(&bt601), broken_picture.to_vec(), bt709.clone()].concat();
+    let frames = all_frames(&stream);
+    assert_eq!(frames[0].color.matrix, Matrix::Bt709);
+    assert_eq!(index_of(&stream).color.matrix, Matrix::Bt709);
+}
