@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod color;
+pub mod container;
 mod frame;
 
 pub use color::{from_grey8, from_rgb8, to_grey8, to_rgb8};
