@@ -6,7 +6,7 @@
 //! vertically centred between luma rows.
 //!
 //! A malformed `Frame` (wrong plane count or size, short or mistyped samples,
-//! bit depth outside 8..=16, zero size) never panics: `to_rgb8` and
+//! bit depth outside 8..=12, zero size) never panics: `to_rgb8` and
 //! `to_grey8` return black at the requested size, or an empty vector when
 //! either requested dimension is zero or the size overflows.
 
@@ -43,7 +43,7 @@ struct Checked<'a> {
 }
 
 fn check(frame: &Frame) -> Option<Checked<'_>> {
-    if frame.width == 0 || frame.height == 0 || !(8..=16).contains(&frame.bit_depth) {
+    if frame.width == 0 || frame.height == 0 || !(8..=12).contains(&frame.bit_depth) {
         return None;
     }
     if frame.planes.len() != frame.chroma.plane_count() {
@@ -71,8 +71,10 @@ fn check(frame: &Frame) -> Option<Checked<'_>> {
     })
 }
 
-/// Copies row `y` of a plane into `dst` (length = plane width) as i32.
-fn load_row(plane: &Plane, y: usize, dst: &mut [i32]) {
+/// Copies row `y` of a plane into `dst` (length = plane width) as i32, clamped to `max`
+/// (the largest value the bit depth allows). Depths stop at 12 bits and samples are
+/// clamped so the products below stay inside i32.
+fn load_row(plane: &Plane, y: usize, dst: &mut [i32], max: i32) {
     let w = plane.width;
     match &plane.samples {
         Samples::U8(s) => {
@@ -82,10 +84,14 @@ fn load_row(plane: &Plane, y: usize, dst: &mut [i32]) {
         }
         Samples::U16(s) => {
             for (d, &v) in dst.iter_mut().zip(&s[y * w..(y + 1) * w]) {
-                *d = i32::from(v);
+                *d = i32::from(v).min(max);
             }
         }
     }
+}
+
+fn max_sample(frame: &Frame) -> i32 {
+    (1 << frame.bit_depth) - 1
 }
 
 fn clamp8(v: i32) -> u8 {
@@ -103,6 +109,7 @@ struct ChromaRows<'a> {
     chroma: &'a [Plane],
     format: ChromaFormat,
     width: usize,
+    max: i32,
     rows: [Vec<i32>; 2],
     vert: Vec<i32>,
 }
@@ -117,6 +124,7 @@ impl<'a> ChromaRows<'a> {
             chroma: &frame.planes[1..],
             format: frame.chroma,
             width: frame.width,
+            max: max_sample(frame),
             rows: [vec![0; cw], vec![0; cw]],
             vert: vec![0; cw],
         }
@@ -128,10 +136,12 @@ impl<'a> ChromaRows<'a> {
         let cw = plane.width;
         match self.format {
             ChromaFormat::Yuv444 => {
-                load_row(plane, y, out);
+                load_row(plane, y, out, self.max);
                 return;
             }
-            ChromaFormat::Yuv422 | ChromaFormat::Grey => load_row(plane, y, &mut self.vert),
+            ChromaFormat::Yuv422 | ChromaFormat::Grey => {
+                load_row(plane, y, &mut self.vert, self.max)
+            }
             ChromaFormat::Yuv420 => {
                 // Chroma row j sits half a luma row below luma row 2j: the nearer
                 // chroma row gets weight 3/4, the next one in that direction 1/4.
@@ -142,8 +152,8 @@ impl<'a> ChromaRows<'a> {
                     (j + 1).min(plane.height - 1)
                 };
                 let [near, far] = &mut self.rows;
-                load_row(plane, j, near);
-                load_row(plane, other, far);
+                load_row(plane, j, near, self.max);
+                load_row(plane, other, far, self.max);
                 for ((d, &a), &b) in self.vert.iter_mut().zip(near.iter()).zip(far.iter()) {
                     *d = (3 * a + b + 2) >> 2;
                 }
@@ -164,7 +174,7 @@ impl<'a> ChromaRows<'a> {
 
 /// Expands luma row `y` to 8-bit full range (limited-range luma 16..=235 becomes 0..=255).
 fn grey_row(c: &Checked, y: usize, luma: &mut [i32], out: &mut [u8]) {
-    load_row(&c.frame.planes[0], y, luma);
+    load_row(&c.frame.planes[0], y, luma, max_sample(c.frame));
     let k = coeffs(c.frame.color).ky;
     let off = if c.frame.color.full_range {
         0
@@ -199,7 +209,7 @@ fn convert_rgb(c: &Checked) -> Vec<u8> {
     let mut rows = ChromaRows::new(f);
     let (mut cb, mut cr) = (vec![0i32; w], vec![0i32; w]);
     for (y, row) in out.chunks_exact_mut(w * 3).enumerate() {
-        load_row(&f.planes[0], y, &mut luma);
+        load_row(&f.planes[0], y, &mut luma, max_sample(f));
         rows.row(0, y, &mut cb);
         rows.row(1, y, &mut cr);
         for (((px, &l), &u), &v) in row

@@ -249,8 +249,8 @@ publishes with an API token:
 2. On GitHub, create the `crates-io` environment (Settings > Environments). Optionally limit it
    to `v*` tags.
 3. Set `CRATES_PUBLISH` to `true` and release (or re-run the workflow for the current tag). The
-   job publishes all thirteen crates.
-4. For each of the thirteen crates, add a trusted publisher on crates.io (crate Settings > Trusted
+   job publishes all fourteen crates.
+4. For each of the fourteen crates, add a trusted publisher on crates.io (crate Settings > Trusted
    Publishing): owner `pohcee`, repository `dcmnorm`, workflow `release.yml`, environment
    `crates-io`.
 5. Delete the `CARGO_REGISTRY_TOKEN` secret and revoke the token. From then on the job

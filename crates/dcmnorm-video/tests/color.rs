@@ -204,3 +204,178 @@ fn error_messages_are_readable() {
     };
     assert_eq!(e.to_string(), "damaged video data: bad slice");
 }
+
+fn frame_depth(bit_depth: u8, y: u16, cb: u16, cr: u16, color: ColorInfo) -> Frame {
+    frame444(bit_depth, y, cb, cr, color)
+}
+
+fn near(a: &[u8], b: &[u8]) {
+    assert_eq!(a.len(), b.len());
+    for (x, y) in a.iter().zip(b) {
+        assert!(x.abs_diff(*y) <= 1, "{a:?} vs {b:?}");
+    }
+}
+
+#[test]
+fn high_bit_depth_extremes_do_not_overflow() {
+    for bd in [10u8, 12] {
+        let max = (1u32 << bd) - 1;
+        let s = bd - 8;
+        for matrix in [Matrix::Bt601, Matrix::Bt709, Matrix::Bt2020] {
+            for full_range in [false, true] {
+                let color = ColorInfo { matrix, full_range };
+                let (white, black) = if full_range {
+                    (max as u16, 0)
+                } else {
+                    (235u16 << s, 16u16 << s)
+                };
+                let mid = 128u16 << s;
+                let w = to_rgb8(&frame_depth(bd, white, mid, mid, color), 4, 4);
+                assert!(w.iter().all(|&v| v == 255), "{bd} {matrix:?} {full_range}");
+                let b = to_rgb8(&frame_depth(bd, black, mid, mid, color), 4, 4);
+                assert!(b.iter().all(|&v| v == 0), "{bd} {matrix:?} {full_range}");
+                // Saturated chroma at both ends and every luma extreme must not panic.
+                for luma in [0u16, max as u16, white, black] {
+                    for chroma in [0u16, max as u16] {
+                        let out = to_rgb8(&frame_depth(bd, luma, chroma, chroma, color), 4, 4);
+                        assert_eq!(out.len(), 48);
+                        let g = to_grey8(&frame_depth(bd, luma, chroma, chroma, color), 4, 4);
+                        assert_eq!(g.len(), 16);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn samples_above_the_bit_depth_are_clamped() {
+    let ten = ColorInfo::default();
+    let over = to_rgb8(&frame_depth(10, 65535, 65535, 65535, ten), 4, 4);
+    let top = to_rgb8(&frame_depth(10, 1023, 1023, 1023, ten), 4, 4);
+    assert_eq!(over, top);
+    assert_eq!(
+        to_grey8(&frame_depth(10, 65535, 512, 512, ten), 4, 4),
+        to_grey8(&frame_depth(10, 1023, 512, 512, ten), 4, 4)
+    );
+}
+
+#[test]
+fn bit_depths_above_twelve_are_refused_as_malformed() {
+    for bd in [13u8, 14, 16] {
+        let f = frame_depth(bd, 60160, 32768, 32768, ColorInfo::default());
+        assert_eq!(to_rgb8(&f, 4, 4), vec![0; 48]);
+        assert_eq!(to_grey8(&f, 4, 4), vec![0; 16]);
+    }
+}
+
+#[test]
+fn bt2020_and_full_range_known_values() {
+    // Pure BT.2020 red in limited range is (74, 97, 240).
+    let red = to_rgb8(
+        &frame444(
+            8,
+            74,
+            97,
+            240,
+            ColorInfo {
+                matrix: Matrix::Bt2020,
+                full_range: false,
+            },
+        ),
+        4,
+        4,
+    );
+    assert_eq!(red[0], 255);
+    assert!(red[1] <= 3 && red[2] <= 3, "{red:?}");
+    // Full range BT.601 (100, 200, 60), worked out by hand from the matrix.
+    let full = to_rgb8(
+        &frame444(
+            8,
+            100,
+            200,
+            60,
+            ColorInfo {
+                matrix: Matrix::Bt601,
+                full_range: true,
+            },
+        ),
+        4,
+        4,
+    );
+    near(&full[..3], &[5, 124, 228]);
+}
+
+fn planes_frame(
+    w: usize,
+    h: usize,
+    chroma: ChromaFormat,
+    cb: (usize, usize, Vec<u8>),
+    cr: Vec<u8>,
+) -> Frame {
+    let (cw, ch, cbv) = cb;
+    Frame {
+        width: w,
+        height: h,
+        bit_depth: 8,
+        chroma,
+        color: ColorInfo::default(),
+        planes: vec![
+            Plane {
+                width: w,
+                height: h,
+                samples: Samples::U8(vec![120; w * h]),
+            },
+            Plane {
+                width: cw,
+                height: ch,
+                samples: Samples::U8(cbv),
+            },
+            Plane {
+                width: cw,
+                height: ch,
+                samples: Samples::U8(cr),
+            },
+        ],
+        status: FrameStatus::Good,
+    }
+}
+
+fn flat_px(cr: u16) -> [u8; 3] {
+    let o = to_rgb8(&frame444(8, 120, 90, cr, ColorInfo::default()), 4, 4);
+    [o[0], o[1], o[2]]
+}
+
+#[test]
+fn yuv420_odd_height() {
+    // 4x3 luma, 2x2 chroma; Cr is 200 on the top chroma row and 100 on the bottom.
+    let f = planes_frame(
+        4,
+        3,
+        ChromaFormat::Yuv420,
+        (2, 2, vec![90; 4]),
+        vec![200, 200, 100, 100],
+    );
+    let out = to_rgb8(&f, 4, 3);
+    near(&out[0..3], &flat_px(200));
+    near(&out[4 * 3..4 * 3 + 3], &flat_px(175)); // 3/4 of 200 plus 1/4 of 100
+    near(&out[8 * 3..8 * 3 + 3], &flat_px(125)); // 3/4 of 100 plus 1/4 of the row above
+    near(&flat_px(200), &[236, 77, 44]);
+}
+
+#[test]
+fn yuv422() {
+    // 5x2 luma, 3x2 chroma, Cr 200,100,200 across: odd columns average their neighbours.
+    let f = planes_frame(
+        5,
+        2,
+        ChromaFormat::Yuv422,
+        (3, 2, vec![90; 6]),
+        vec![200, 100, 200, 200, 100, 200],
+    );
+    let out = to_rgb8(&f, 5, 2);
+    for (x, cr) in [(0, 200), (1, 150), (2, 100), (3, 150), (4, 200)] {
+        near(&out[x * 3..x * 3 + 3], &flat_px(cr));
+        near(&out[(5 + x) * 3..(5 + x) * 3 + 3], &flat_px(cr));
+    }
+}
