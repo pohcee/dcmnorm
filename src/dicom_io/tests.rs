@@ -6145,6 +6145,132 @@ fn encapsulated_offset_table_and_fragment_offsets(bytes: &[u8]) -> (Vec<u32>, Ve
     (bot, fragments)
 }
 
+/// `frames` native 8-bit frames of `columns` by one pixels.
+fn native_rows(columns: u16, frames: &[Vec<u8>]) -> dcmnorm_object::DefaultDicomObject {
+    let mut object = read_dicom_file(fixture_path("us2.dcm")).unwrap();
+    for tag in [tags::FRAME_INCREMENT_POINTER, tags::PLANAR_CONFIGURATION] {
+        object.remove_element(tag);
+    }
+    for (tag, value) in [
+        (tags::ROWS, 1),
+        (tags::COLUMNS, columns),
+        (tags::SAMPLES_PER_PIXEL, 1),
+    ] {
+        object.put(DataElement::new(tag, VR::US, PrimitiveValue::from(value)));
+    }
+    object.put(DataElement::new(
+        tags::PHOTOMETRIC_INTERPRETATION,
+        VR::CS,
+        PrimitiveValue::from("MONOCHROME2"),
+    ));
+    object.put(DataElement::new(
+        tags::NUMBER_OF_FRAMES,
+        VR::IS,
+        PrimitiveValue::from(frames.len().to_string()),
+    ));
+    object.put(DataElement::new(
+        tags::PIXEL_DATA,
+        VR::OB,
+        PrimitiveValue::from(frames.concat()),
+    ));
+    object
+}
+
+/// In a file of encapsulated frames the Items, the Basic Offset Table and (7FE0,0003) are about the
+/// same bytes: every Item is even, and the total leaves out the padding of the last one only. Frames
+/// of odd size come back as they were.
+#[test]
+fn items_offsets_and_total_length_agree_for_odd_frames() {
+    const FRAMES_AS_THEY_ARE: &str = uids::ENCAPSULATED_UNCOMPRESSED_EXPLICIT_VR_LITTLE_ENDIAN;
+    const DEFLATED_FRAMES: &str = "1.2.840.10008.1.2.8.1";
+    let deflated = |frame: &Vec<u8>| -> usize {
+        use std::io::Write;
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(frame).unwrap();
+        encoder.finish().unwrap().len()
+    };
+    // 1, 2, 3... so that no two frames are alike.
+    let counting = |columns: u16, frames: u8| -> Vec<Vec<u8>> {
+        (0..frames)
+            .map(|frame| (0..columns).map(|n| n as u8 + 10 * frame + 1).collect())
+            .collect()
+    };
+    let mut odd_ends = 0;
+    for columns in [1u16, 3, 4, 5, 8] {
+        for count in [1u8, 2, 3] {
+            let frames = counting(columns, count);
+            let mut source = native_rows(columns, &frames);
+            // Of another encoding: it would be wrong here.
+            source.put(DataElement::new(
+                tags::EXTENDED_OFFSET_TABLE,
+                VR::OV,
+                PrimitiveValue::U64(vec![0u64; frames.len()].into()),
+            ));
+            for uid in [FRAMES_AS_THEY_ARE, DEFLATED_FRAMES] {
+                let what = format!("{uid}: {count} of {columns}");
+                let lengths: Vec<usize> = frames
+                    .iter()
+                    .map(|frame| match uid {
+                        DEFLATED_FRAMES => deflated(frame),
+                        _ => frame.len(),
+                    })
+                    .collect();
+                odd_ends +=
+                    usize::from(uid == DEFLATED_FRAMES && lengths[frames.len() - 1] % 2 == 1);
+                let mut encoded = transcode_dcmnorm_object(&source, uid).unwrap();
+                let bytes = write_dicom_bytes(&mut encoded).unwrap();
+                let (table, items) = encapsulated_offset_table_and_fragment_offsets(&bytes);
+
+                let padded = |length: &usize| length.next_multiple_of(2);
+                let mut at = 0;
+                let expected: Vec<u32> = lengths
+                    .iter()
+                    .map(|length| {
+                        let offset = at;
+                        at += 8 + padded(length);
+                        offset as u32
+                    })
+                    .collect();
+                assert_eq!(items, expected, "{what}");
+                assert_eq!(table, expected, "{what}");
+
+                let read = read_dicom_bytes(&bytes).unwrap();
+                let held = read.element(tags::PIXEL_DATA).unwrap();
+                let held: Vec<usize> = held.fragments().unwrap().iter().map(Vec::len).collect();
+                assert_eq!(
+                    held,
+                    lengths.iter().map(padded).collect::<Vec<_>>(),
+                    "{what}"
+                );
+                let (last, others) = lengths.split_last().unwrap();
+                let total = read.element(Tag(0x7FE0, 0x0003)).unwrap();
+                assert_eq!(
+                    total.to_int::<usize>().unwrap(),
+                    others.iter().map(padded).sum::<usize>() + last,
+                    "{what}"
+                );
+                assert!(read.get(tags::EXTENDED_OFFSET_TABLE).is_none(), "{what}");
+
+                let back = transcode_dcmnorm_object(&read, uids::EXPLICIT_VR_LITTLE_ENDIAN)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                let back = back.element(tags::PIXEL_DATA).unwrap().to_bytes().unwrap();
+                assert_eq!(*back, frames.concat(), "{what}");
+                for (number, frame) in frames.iter().enumerate() {
+                    let options = RenderPipelineOptions {
+                        frame_index: number,
+                        ..Default::default()
+                    };
+                    let raw = render_dicom_frame(&read, RenderOutputFormat::Raw, &options)
+                        .unwrap_or_else(|e| panic!("{what}: {e}"));
+                    assert_eq!(&raw.bytes, frame, "{what}");
+                }
+            }
+        }
+    }
+    assert!(odd_ends > 2, "a padded last frame is among them");
+}
+
 #[test]
 fn transcoding_a_multi_frame_object_to_jpeg_baseline_writes_a_correct_basic_offset_table() {
     // us2.dcm: 227 frames of 8-bit ultrasound. The JPEG frames come out at odd lengths often

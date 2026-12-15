@@ -17,6 +17,20 @@ use dcmnorm_encoding::{
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct UncompressedAdapter;
 
+/// The bytes of one frame, without the one byte that pads a frame of odd length to a fragment.
+fn without_padding<'a>(src: &dyn PixelDataObject, frame: &'a [u8]) -> &'a [u8] {
+    let length = || {
+        usize::from(src.rows()?)
+            .checked_mul(usize::from(src.cols()?))?
+            .checked_mul(usize::from(src.samples_per_pixel()?))?
+            .checked_mul(usize::from(src.bits_allocated()? / 8))
+    };
+    match length() {
+        Some(length) if length % 2 == 1 && frame.len() == length + 1 => &frame[..length],
+        _ => frame,
+    }
+}
+
 impl PixelDataReader for UncompressedAdapter {
     fn decode(&self, src: &dyn PixelDataObject, dst: &mut Vec<u8>) -> DecodeResult<()> {
         // just flatten all fragments into the output vector
@@ -24,8 +38,9 @@ impl PixelDataReader for UncompressedAdapter {
             .raw_pixel_data()
             .context(decode_error::MissingAttributeSnafu { name: "Pixel Data" })?;
 
+        // A fragment is a whole frame (PS3.5 A.4.11), so that is what may be padded.
         for fragment in pixeldata.fragments {
-            dst.extend_from_slice(&fragment);
+            dst.extend_from_slice(without_padding(src, &fragment));
         }
 
         Ok(())
@@ -47,7 +62,7 @@ impl PixelDataReader for UncompressedAdapter {
             .fragment(frame as usize)
             .context(decode_error::FrameRangeOutOfBoundsSnafu)?;
 
-        dst.extend_from_slice(&fragment);
+        dst.extend_from_slice(without_padding(src, &fragment));
 
         Ok(())
     }
