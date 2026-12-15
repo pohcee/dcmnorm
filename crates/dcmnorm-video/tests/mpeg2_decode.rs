@@ -1,69 +1,23 @@
 mod common;
 
-use std::ops::Range;
-
 use sha2::{Digest, Sha256};
 
-use common::{clip, manifest, read_marker};
+use common::{
+    all_frames, assert_damaged, assert_good_means_good, clip, cut, find_codes, first_slice,
+    index_of, insert, intra_matrix_ext, is_damaged, manifest, one, one_sequence_header,
+    read_marker, run, unit_bytes, with_sequence_matrix,
+};
 use dcmnorm_video::container::elementary_stream;
 use dcmnorm_video::{
     decode_frames, decode_segment, index, AccessUnit, Frame, FrameStatus, Limits, Rational,
     Samples, VideoCodec, VideoError, VideoIndex,
 };
 
-fn index_of(stream: &[u8]) -> VideoIndex {
-    index(stream, VideoCodec::Mpeg2, &Limits::default()).unwrap()
-}
-
-/// What `decode_frames` passes to its sink, and how it ended.
-fn run(
-    stream: &[u8],
-    ix: &VideoIndex,
-    wanted: Range<u32>,
-) -> (Vec<(u32, Frame)>, Result<(), VideoError>) {
-    let mut out = Vec::new();
-    let result = decode_frames(stream, ix, wanted, &mut |n, f| {
-        out.push((n, f));
-        Ok(())
-    });
-    (out, result)
-}
-
-fn all_frames(stream: &[u8]) -> Vec<Frame> {
-    let ix = index_of(stream);
-    let (out, result) = run(stream, &ix, 0..ix.frame_count());
-    result.unwrap();
-    assert_eq!(out.len(), ix.units.len());
-    out.into_iter()
-        .enumerate()
-        .map(|(n, (i, f))| {
-            assert_eq!(n, i as usize, "frames must come in display order");
-            f
-        })
-        .collect()
-}
-
-fn one(stream: &[u8], ix: &VideoIndex, frame: u32) -> Frame {
-    let segment = ix.segment_of(frame).unwrap();
-    let mut frames = decode_segment(stream, ix, segment, frame..frame + 1).unwrap();
-    assert_eq!(frames.len(), 1);
-    frames.remove(0)
-}
-
 fn bytes(frame: &Frame, plane: usize) -> &[u8] {
     match &frame.planes[plane].samples {
         Samples::U8(v) => v,
         Samples::U16(_) => panic!("MPEG-2 is 8-bit"),
     }
-}
-
-/// Positions of every `00 00 01 code`.
-fn find_codes(stream: &[u8], code: u8) -> Vec<usize> {
-    let found = stream.windows(4).enumerate();
-    found
-        .filter(|(_, w)| **w == [0, 0, 1, code])
-        .map(|(i, _)| i)
-        .collect()
 }
 
 /// The bare MPEG-2 stream of every clip that is not damaged, with its manifest entry.
@@ -235,46 +189,6 @@ fn an_error_from_the_sink_stops_decoding() {
 
 // ---- headers that reach past their own segment ------------------------------------------------
 
-/// `intra` with only its first sequence header (and that header's extensions) left.
-fn one_sequence_header() -> Vec<u8> {
-    let data = clip("mpeg2/intra.m2v").data;
-    let mut out = Vec::new();
-    let mut from = 0;
-    for s in find_codes(&data, 0xB3).into_iter().skip(1) {
-        out.extend_from_slice(&data[from..s]);
-        from = s + data[s..]
-            .windows(4)
-            .position(|w| w == [0, 0, 1, 0xB8])
-            .unwrap();
-    }
-    out.extend_from_slice(&data[from..]);
-    assert_eq!(find_codes(&out, 0xB3).len(), 1);
-    out
-}
-
-/// Where picture `n`'s slices start, which is also the end of its extensions.
-fn first_slice(data: &[u8], n: usize) -> usize {
-    let picture = find_codes(data, 0)[n];
-    let slices = find_codes(data, 1);
-    slices.into_iter().find(|&s| s > picture).unwrap()
-}
-
-/// A quant matrix extension that loads an intra matrix: 8, then `value` everywhere else.
-fn intra_matrix_ext(value: u8) -> Vec<u8> {
-    // Id 3, the load flag, and the matrix from the next bit on.
-    let mut bits = vec![0b0011_1000];
-    let matrix: Vec<u8> = [8].into_iter().chain([value; 63]).collect();
-    for i in 0..64 {
-        let next = matrix.get(i + 1).copied().unwrap_or(0);
-        bits.push(matrix[i] << 3 | next >> 5);
-    }
-    [&[0, 0, 1, 0xB5][..], &bits].concat()
-}
-
-fn insert(data: &[u8], at: usize, what: &[u8]) -> Vec<u8> {
-    [&data[..at], what, &data[at..]].concat()
-}
-
 #[test]
 fn a_stream_may_carry_its_sequence_header_once() {
     let stripped = one_sequence_header();
@@ -307,21 +221,6 @@ fn a_matrix_extension_lasts_until_the_next_sequence_header() {
     }
 }
 
-/// Gives sequence header `n` an intra matrix: 8, then `value` everywhere else.
-fn with_sequence_matrix(data: &[u8], n: usize, value: u8) -> Vec<u8> {
-    // The flag is the second lowest bit of byte 11. The matrix starts with that byte's last bit.
-    let at = find_codes(data, 0xB3)[n];
-    let matrix: Vec<u8> = [8].into_iter().chain([value; 63]).collect();
-    let mut header = data[at..at + 12].to_vec();
-    assert_eq!(header[11] & 3, 0);
-    header[11] |= 2 | matrix[0] >> 7;
-    for i in 0..64 {
-        let next = matrix.get(i + 1).map_or(0, |m| m >> 7);
-        header.push(matrix[i] << 1 | next);
-    }
-    [&data[..at], &header, &data[at + 12..]].concat()
-}
-
 #[test]
 fn the_latest_sequence_header_is_in_force() {
     let data = clip("mpeg2/intra.m2v").data;
@@ -332,22 +231,6 @@ fn the_latest_sequence_header_is_in_force() {
         let frame = one(&changed, &ix, n);
         assert_eq!(frame.status, FrameStatus::Good);
         assert_eq!(frame == plain[n as usize], n != 3, "frame {n}");
-    }
-}
-
-fn is_damaged(frame: &Frame) -> bool {
-    matches!(frame.status, FrameStatus::Damaged(_))
-}
-
-/// Checks that the frames for which `damaged` holds say so, and that all others are right.
-fn assert_damaged(what: &str, stream: &[u8], plain: &[Frame], damaged: impl Fn(usize) -> bool) {
-    let ix = index_of(stream);
-    let frames = all_frames(stream);
-    assert_eq!(frames.len(), plain.len(), "{what}");
-    for (n, frame) in frames.iter().enumerate() {
-        assert_eq!(is_damaged(frame), damaged(n), "{what}: {n}");
-        assert!(damaged(n) || *frame == plain[n], "{what}: frame {n}");
-        assert!(one(stream, &ix, n as u32) == *frame, "{what}: {n} alone");
     }
 }
 
@@ -619,34 +502,6 @@ fn random_damage_never_panics() {
 }
 
 // ---- lost and damaged references -------------------------------------------------------------
-
-fn cut(stream: &[u8], range: Range<usize>) -> Vec<u8> {
-    [&stream[..range.start], &stream[range.end..]].concat()
-}
-
-/// Where the bytes of unit `n` (in decode order) are.
-fn unit_bytes(ix: &VideoIndex, n: usize) -> Range<usize> {
-    ix.units[n].offset..ix.units[n].offset + ix.units[n].len
-}
-
-/// Checks that every frame that claims to be good has the pixels of a frame of `plain`, in order,
-/// and that frames come out the same when decoded alone (some of them, or this takes minutes).
-/// Returns which are damaged.
-fn assert_good_means_good(what: &str, stream: &[u8], plain: &[Frame]) -> Vec<bool> {
-    let ix = index_of(stream);
-    let frames = all_frames(stream);
-    let mut from = 0;
-    for (n, frame) in frames.iter().enumerate() {
-        if !is_damaged(frame) {
-            let found = plain[from..].iter().position(|p| p.planes == frame.planes);
-            from += 1 + found.unwrap_or_else(|| panic!("{what}: frame {n} is wrong but good"));
-        }
-        if n % 8 == stream.len() % 8 {
-            assert!(one(stream, &ix, n as u32) == *frame, "{what}: {n} alone");
-        }
-    }
-    frames.iter().map(is_damaged).collect()
-}
 
 #[test]
 fn damage_spreads_through_the_frames_predicted_from_it() {

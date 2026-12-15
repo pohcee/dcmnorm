@@ -1,6 +1,6 @@
 mod common;
 
-use common::clip;
+use common::{assert_frames_cover, assert_index_holds, assert_references_inside, clip, code, pack};
 use dcmnorm_video::container::elementary_stream;
 use dcmnorm_video::{index, Limits, Rational, VideoCodec, VideoError, VideoIndex};
 
@@ -87,44 +87,12 @@ fn damaged_clips_still_index() {
 }
 
 #[test]
-fn display_order_is_a_permutation() {
-    for name in ALL {
-        let (ix, _) = index_clip(name);
-        let mut seen = vec![false; ix.units.len()];
-        for u in &ix.units {
-            let d = u.display_index as usize;
-            assert!(d < seen.len() && !seen[d], "{name}: display index {d}");
-            seen[d] = true;
-        }
-    }
-}
-
-#[test]
-fn units_tile_the_stream_in_order() {
+fn every_clip_has_a_sound_index() {
     for name in ALL {
         let (stream, _) = stream_of(name);
         let ix = index(&stream, VideoCodec::Mpeg2, &Limits::default()).unwrap();
-        for w in ix.units.windows(2) {
-            assert_eq!(w[0].offset + w[0].len, w[1].offset, "{name}");
-        }
-        let last = ix.units.last().unwrap();
-        assert!(last.offset + last.len <= stream.len());
+        assert_index_holds(&ix, stream.len());
     }
-}
-
-fn assert_frames_cover(ix: &VideoIndex) {
-    let mut next = 0;
-    for s in &ix.segments {
-        assert_eq!(s.frames.start, next);
-        assert!(s.frames.end > s.frames.start);
-        next = s.frames.end;
-    }
-    assert_eq!(next, ix.frame_count());
-    for f in 0..ix.frame_count() {
-        let k = ix.segment_of(f).unwrap();
-        assert!(ix.segments[k].frames.contains(&f));
-    }
-    assert_eq!(ix.segment_of(ix.frame_count()), None);
 }
 
 #[test]
@@ -164,34 +132,6 @@ fn open_gops_cover_every_frame_once() {
                 unit.display_index,
                 s.frames
             );
-        }
-    }
-}
-
-/// Every frame of a segment has its units, and the references they predict from (the last
-/// reference before a P, the last two before a B), inside the segment's `units`.
-fn assert_references_inside(ix: &VideoIndex) {
-    for seg in &ix.segments {
-        for u in seg.units.clone() {
-            let unit = &ix.units[u as usize];
-            if !seg.frames.contains(&unit.display_index) {
-                continue;
-            }
-            let refs: Vec<usize> = (0..u as usize)
-                .rev()
-                .filter(|&i| ix.units[i].reference)
-                .collect();
-            let need = if unit.reference { 1 } else { 2 };
-            if unit.keyframe {
-                continue;
-            }
-            for &r in refs.iter().take(need) {
-                assert!(
-                    r as u32 >= seg.units.start,
-                    "unit {u} needs reference {r} before its segment {:?}",
-                    seg.units
-                );
-            }
         }
     }
 }
@@ -284,27 +224,6 @@ fn h264_and_hevc_are_unsupported() {
 }
 
 // ---- header-only streams built here -----------------------------------------------------
-
-/// Packs (value, bit count) pairs, zero-padding the last byte.
-fn pack(fields: &[(u64, u32)]) -> Vec<u8> {
-    let mut bits = Vec::new();
-    for &(v, n) in fields {
-        for i in (0..n).rev() {
-            bits.push(((v >> i) & 1) as u8);
-        }
-    }
-    bits.chunks(8)
-        .map(|c| {
-            c.iter()
-                .enumerate()
-                .fold(0u8, |a, (i, b)| a | (b << (7 - i)))
-        })
-        .collect()
-}
-
-fn code(c: u8, payload: &[u8]) -> Vec<u8> {
-    [&[0, 0, 1, c][..], payload].concat()
-}
 
 fn seq(w: u64, h: u64) -> Vec<u8> {
     seq_rate(w, h, 3)

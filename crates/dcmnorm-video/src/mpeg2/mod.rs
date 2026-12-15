@@ -10,10 +10,11 @@ mod vlc;
 pub(crate) use decode::SegmentDecoder;
 
 use headers::{
-    extension_id, frame_rate, parse_display_ext, parse_group, parse_picture, parse_picture_coding,
-    parse_quant_matrix_ext, parse_sequence, parse_sequence_ext, parse_temporal_reference,
-    PictureType, Sequence, SequenceExt, StartCodes, TimeCode, EXTENSION, FIRST_SLICE, GROUP,
-    LAST_SLICE, PICTURE, SEQUENCE, SEQUENCE_END, USER_DATA,
+    extension_id, frame_rate, is_matrix_ext_in_disguise, matrix_ext_has_rest, may_hide_matrix_ext,
+    parse_display_ext, parse_group, parse_picture, parse_picture_coding, parse_quant_matrix_ext,
+    parse_sequence, parse_sequence_ext, parse_temporal_reference, sequence_has_rest, PictureType,
+    Sequence, SequenceExt, StartCodes, TimeCode, EXTENSION, FIRST_SLICE, GROUP, LAST_SLICE,
+    PICTURE, SEQUENCE, SEQUENCE_END, USER_DATA,
 };
 
 use crate::segment::{plan, AccessUnit};
@@ -107,11 +108,13 @@ enum Following {
 }
 
 /// Which headers may legally have extensions after them; scalable extensions count only there.
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum After {
     Other,
     Sequence,
     Picture,
+    /// A picture's header and its coding extension, or the latter alone when the header is lost.
+    PictureCoding,
 }
 
 /// Takes in a sequence header whose extension, if any, is known. False when it is to be ignored.
@@ -218,11 +221,19 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
                 Following::Nothing
             };
             if finish_sequence(&mut info, &seq, following, limits)? {
+                let has_rest = stream
+                    .get(at + 4..pos)
+                    .is_some_and(|body| sequence_has_rest(body, &seq.matrices));
+                let source = if has_rest {
+                    MatrixSource::Unknown
+                } else {
+                    MatrixSource::Sequence
+                };
                 headers.push(HeadersInForce {
                     at,
                     sequence: at,
                     sequence_ext: (is_ext && extension_id(body) == Some(1)).then_some(pos),
-                    matrices: [MatrixSource::Sequence; 2],
+                    matrices: [source; 2],
                 });
             } else {
                 change_matrices(&mut headers, at, [true; 2], MatrixSource::Unknown);
@@ -240,6 +251,16 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
                 };
             }
             pics.push(pic);
+        }
+        let in_picture = if code == PICTURE {
+            // The matrix comes after the coding extension, so if that follows, nothing is hidden.
+            let next = codes.peek().filter(|&&(_, c)| c == EXTENSION);
+            next.and_then(|&(p, _)| extension_id(stream.get(p + 4..)?)) != Some(8)
+        } else {
+            matches!(after, After::Picture | After::PictureCoding) && !is_slice(code)
+        };
+        if in_picture && may_hide_matrix_ext(code, body) || is_matrix_ext_in_disguise(code, body) {
+            change_matrices(&mut headers, pos, [true; 2], MatrixSource::Unknown);
         }
 
         match code {
@@ -267,10 +288,13 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
                 Some(2) if color.is_none() && after == After::Sequence => {
                     color = parse_display_ext(body)
                 }
-                Some(3) if after == After::Picture => {
+                // Also where none belongs: a whole one means that the header before it is lost.
+                Some(3) => {
                     let (loaded, source) = match parse_quant_matrix_ext(body) {
-                        Some(m) => (m.map(|m| m.is_some()), MatrixSource::Extension(pos)),
-                        None => ([true; 2], MatrixSource::Unknown),
+                        Some(m) if !matrix_ext_has_rest(body) => {
+                            (m.map(|m| m.is_some()), MatrixSource::Extension(pos))
+                        }
+                        _ => ([true; 2], MatrixSource::Unknown),
                     };
                     change_matrices(&mut headers, pos, loaded, source);
                 }
@@ -284,6 +308,7 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
                         if let Some(pic) = headless.as_mut().or(last) {
                             pic.structure = coding.structure;
                         }
+                        after = After::PictureCoding;
                     }
                 }
                 Some(5) if after == After::Sequence => {
@@ -291,12 +316,12 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
                         "MPEG-2 scalable video (sequence scalable extension)".into(),
                     ))
                 }
-                Some(9) if after == After::Picture => {
+                Some(9) if after == After::PictureCoding => {
                     return Err(VideoError::Unsupported(
                         "MPEG-2 scalable video (spatial scalability)".into(),
                     ))
                 }
-                Some(10) if after == After::Picture => {
+                Some(10) if after == After::PictureCoding => {
                     return Err(VideoError::Unsupported(
                         "MPEG-2 scalable video (temporal scalability)".into(),
                     ))
@@ -415,6 +440,10 @@ fn headless_pic(
         extra_fields: 0,
         overfull: false,
     }
+}
+
+fn is_slice(code: u8) -> bool {
+    (FIRST_SLICE..=LAST_SLICE).contains(&code)
 }
 
 /// The macroblock row of a slice, from its start code and, in `tall` pictures, its first bits.

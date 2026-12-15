@@ -298,6 +298,71 @@ pub(crate) fn parse_quant_matrix_ext(payload: &[u8]) -> Option<Matrices> {
     read_matrices(&mut r)
 }
 
+/// The most bytes that extensions can have: camera parameters (id 11), a picture coding extension,
+/// and any other one of a picture, which is a picture display extension with three offsets.
+const CAMERA_PARAMETERS_BYTES: usize = 48;
+const PICTURE_CODING_BYTES: usize = 7;
+const PICTURE_DISPLAY_BYTES: usize = 14;
+const SEQUENCE_EXT_BYTES: usize = 6;
+/// Of a picture header, without the extra information that no encoder may send yet.
+const PICTURE_BYTES: usize = 5;
+const START_CODE_BYTES: usize = 4;
+
+/// The length of what a start code announces, without the zeros that may follow anything.
+fn content_len(payload: &[u8]) -> usize {
+    payload.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1)
+}
+
+/// Whether a readable sequence header is followed by more than belongs to it. Then the flag of a
+/// matrix may be damaged, so that the matrix was not read. Its extension without a start code is
+/// no such sign.
+pub(crate) fn sequence_has_rest(payload: &[u8], matrices: &Matrices) -> bool {
+    let own = 8 + 64 * matrices.iter().flatten().count();
+    content_len(payload) > own + START_CODE_BYTES + SEQUENCE_EXT_BYTES
+}
+
+/// Whether what follows a picture header, an extension or another start code between a picture
+/// header and its first slice may hide a quant matrix extension. Either that extension's own code
+/// or id is damaged, or its start code is gone, and then its bytes look like the end of the header
+/// in front of it. User data and the ITU-T extension (id 12) can hold anything, so there it goes
+/// unnoticed.
+pub(crate) fn may_hide_matrix_ext(code: u8, payload: &[u8]) -> bool {
+    let longest = match (code, extension_id(payload)) {
+        (USER_DATA, _) | (EXTENSION, Some(3 | 12)) => return false,
+        // Its own extension without a start code is no such sign.
+        (PICTURE, _) => PICTURE_BYTES + START_CODE_BYTES + PICTURE_CODING_BYTES,
+        (EXTENSION, Some(8)) => PICTURE_CODING_BYTES,
+        (EXTENSION, Some(11)) => CAMERA_PARAMETERS_BYTES,
+        // Reserved and misplaced ids too: a short extension that is damaged loads no matrix.
+        _ => PICTURE_DISPLAY_BYTES,
+    };
+    content_len(payload) > longest
+}
+
+/// Whether behind another start code there is all of a quant matrix extension that loads something,
+/// and nothing else. Then that code is damaged. Three bits make it user data, which is taken at its
+/// word.
+pub(crate) fn is_matrix_ext_in_disguise(code: u8, payload: &[u8]) -> bool {
+    !matches!(code, EXTENSION | USER_DATA)
+        && extension_id(payload) == Some(3)
+        && matrix_ext_len(payload).is_some_and(|len| len > 64 && len >= content_len(payload))
+}
+
+fn matrix_ext_len(payload: &[u8]) -> Option<usize> {
+    let mut r = BitReader::new(payload);
+    r.skip(4)?;
+    read_matrices(&mut r)?;
+    // Those for chroma, which 4:2:0 does not have.
+    read_matrices(&mut r)?;
+    Some(r.bytes_read())
+}
+
+/// Whether a quant matrix extension is followed by more than belongs to it, so that one of its
+/// flags or the start code after it is damaged.
+pub(crate) fn matrix_ext_has_rest(payload: &[u8]) -> bool {
+    matrix_ext_len(payload).is_none_or(|len| content_len(payload) > len)
+}
+
 /// The picture coding extension: how this picture's slices are to be read.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PictureCoding {

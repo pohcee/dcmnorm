@@ -8,7 +8,9 @@ use super::headers::{
     GROUP, LAST_SLICE, PICTURE, SEQUENCE,
 };
 use super::idct::idct;
-use super::motion::{opposite_parity, Lines, Part, Planes, Prediction, Predictors, Source, Vector};
+use super::motion::{
+    opposite_parity, Lines, Part, Planes, Prediction, Predictors, Source, Vector, BLACK,
+};
 use super::vlc::{
     coded_block_pattern, coefficient, dc_difference, first_coefficient, macroblock,
     macroblock_address_increment, macroblock_type, CoefficientTable, Syntax, TABLE_ONE, TABLE_ZERO,
@@ -71,7 +73,8 @@ pub(crate) struct SegmentDecoder<'a> {
 /// A picture with all its slices decoded.
 struct Decoded {
     display_index: u32,
-    planes: Planes,
+    /// `None` when none of it can be read; it counts as black.
+    planes: Option<Planes>,
     damage: Damage,
 }
 
@@ -134,12 +137,24 @@ impl<'a> SegmentDecoder<'a> {
             .and_then(|end| self.stream.get(unit.offset..end))
             .ok_or_else(wrong_index)?;
 
+        let (mb_width, mb_height) = size_in_macroblocks(self.index);
+        let unreadable = if unit.headless {
+            Some("its picture header is lost or cannot be read")
+        } else if unit.len < least_bytes(mb_width, mb_height) {
+            // Without this a small file could ask for minutes of work on huge, empty pictures.
+            Some("it has too few bytes for a picture of its size")
+        } else {
+            None
+        };
+        if let Some(reason) = unreadable {
+            return Ok(Decoded {
+                display_index: unit.display_index,
+                planes: None,
+                damage: Damage(Some(reason.into())),
+            });
+        }
         let mut picture = Picture::new(self.index);
         let mut damage = Damage(None);
-        if unit.headless {
-            damage.note(|| "its picture header is lost or cannot be read".into());
-            return Ok(picture.finish(unit, damage));
-        }
         // The picture whose slices come next, and the lines of the one before it in this unit.
         let mut coding: Option<PictureCoding> = None;
         let mut kind = PictureType::I;
@@ -223,7 +238,11 @@ impl<'a> SegmentDecoder<'a> {
             let all = picture.decoded.len();
             damage.note(|| format!("{missing} of {all} macroblocks are missing"));
         }
-        Ok(picture.finish(unit, damage))
+        Ok(Decoded {
+            display_index: unit.display_index,
+            planes: Some(picture.planes),
+            damage,
+        })
     }
 
     /// What a picture of `kind` in `unit` is predicted from (7.6.2). `before` is the field of the
@@ -375,11 +394,17 @@ impl Decoded {
         let sizes = [(width, height), half, half];
         let planes = sizes.into_iter().enumerate().map(|(plane, size)| {
             let (width, height) = size;
-            let rows = self.planes.samples[plane].chunks_exact(self.planes.stride_of(plane));
-            let mut cropped = Vec::with_capacity(width * height);
-            for row in rows.take(height) {
-                cropped.extend_from_slice(&row[..width]);
-            }
+            let cropped = match &self.planes {
+                Some(planes) => {
+                    let rows = planes.samples[plane].chunks_exact(planes.stride_of(plane));
+                    let mut cropped = Vec::with_capacity(width * height);
+                    for row in rows.take(height) {
+                        cropped.extend_from_slice(&row[..width]);
+                    }
+                    cropped
+                }
+                None => vec![BLACK[plane]; width * height],
+            };
             Plane {
                 width,
                 height,
@@ -445,6 +470,24 @@ struct Used {
     outside: bool,
 }
 
+/// The width and height of the pictures in macroblocks.
+fn size_in_macroblocks(index: &VideoIndex) -> (usize, usize) {
+    let mb_height = if index.interlaced {
+        // An interlaced sequence has whole macroblocks in each field (6.3.3).
+        2 * index.height.div_ceil(32)
+    } else {
+        index.height.div_ceil(16)
+    };
+    (index.width.div_ceil(16) as usize, mb_height as usize)
+}
+
+/// No picture with all its macroblocks is smaller. Every row has at least one slice: a start code,
+/// 6 bits of header, 3 bits for the shortest macroblock and the address increments, which take 11
+/// bits for 33 macroblocks at best.
+fn least_bytes(mb_width: usize, mb_height: usize) -> usize {
+    mb_height * (4 + (9 + mb_width / 3) / 8)
+}
+
 /// A picture being decoded.
 struct Picture {
     mb_width: usize,
@@ -460,13 +503,7 @@ struct Picture {
 impl Picture {
     /// All black until macroblocks arrive.
     fn new(index: &VideoIndex) -> Self {
-        let mb_width = index.width.div_ceil(16) as usize;
-        // An interlaced sequence has whole macroblocks in each field (6.3.3).
-        let mb_height = if index.interlaced {
-            2 * index.height.div_ceil(32) as usize
-        } else {
-            index.height.div_ceil(16) as usize
-        };
+        let (mb_width, mb_height) = size_in_macroblocks(index);
         Picture {
             mb_width,
             mb_height,
@@ -474,14 +511,6 @@ impl Picture {
             planes: Planes::black(mb_width, mb_height),
             decoded: vec![false; mb_width * mb_height],
             used: Used::default(),
-        }
-    }
-
-    fn finish(self, unit: &AccessUnit, damage: Damage) -> Decoded {
-        Decoded {
-            display_index: unit.display_index,
-            planes: self.planes,
-            damage,
         }
     }
 
@@ -843,7 +872,7 @@ impl<'a> Slice<'a> {
         } else {
             picture.used.references[block.direction] = true;
             let source = &self.references.sources[block.direction];
-            source.picture.map(|p| &p.planes)
+            source.picture.and_then(|p| p.planes.as_ref())
         };
         let y = match block.part {
             Part::Whole => row * 16,

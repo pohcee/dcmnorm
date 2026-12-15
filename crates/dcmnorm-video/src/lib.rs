@@ -133,8 +133,13 @@ pub fn decode_segment(
 
 /// Frames of `wanted`, segments in parallel on native builds; calls `sink` in display order.
 ///
+/// Damage is no error: such frames arrive marked, and the others are as good as `FrameStatus` says,
+/// which does not cover frames that are missing: compare `VideoIndex::frame_count` with the number
+/// that the file claims.
+///
 /// The first error, from the stream or from `sink`, ends the run; the frames before it have been
-/// passed on by then. Memory stays bounded however long the video or its segments are.
+/// passed on by then. A caller with no use for damaged frames should end it at the first one: a
+/// small hostile file can hold thousands of huge, empty pictures. Memory stays bounded however long the video or its segments are.
 pub fn decode_frames(
     stream: &[u8],
     index: &VideoIndex,

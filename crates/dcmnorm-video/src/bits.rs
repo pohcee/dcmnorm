@@ -42,6 +42,11 @@ impl<'a> BitReader<'a> {
         self.read(1).map(|b| b == 1)
     }
 
+    /// How many bytes have been read, counting one that was begun as a whole one.
+    pub(crate) fn bytes_read(&self) -> usize {
+        self.pos.div_ceil(8)
+    }
+
     pub(crate) fn skip(&mut self, n: usize) -> Option<()> {
         let end = self.pos.checked_add(n)?;
         // Without `len * 8`, which overflows a 32-bit usize for a 512 MB body.

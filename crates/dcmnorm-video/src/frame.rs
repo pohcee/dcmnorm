@@ -97,6 +97,20 @@ pub struct Plane {
 }
 
 /// Whether the decoder trusts a frame's pixels.
+///
+/// `Good` means that the frame's data is complete and obeys the standard, and so does that of every
+/// frame it is predicted from. A video stream has no checksums, so it does not mean:
+///
+/// - that no bit has changed. Many changed bits still read as valid data, as other samples or
+///   motion, and about half of all single changed bits are such.
+/// - that no frame is missing. A cut between two pictures leaves no trace, nor does one whose
+///   surrounding pictures happen to have numbers that fit; after a long one the frames up to the
+///   next keyframe may then be predicted from the wrong picture.
+/// - that the frame is one picture. A cut from inside one picture to the same place in the next
+///   joins them to a frame that looks whole.
+///
+/// The last two change the number of frames, so callers that know how many there should be must
+/// compare. What the container knows to be lost is in `Track::incomplete`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FrameStatus {
     Good,

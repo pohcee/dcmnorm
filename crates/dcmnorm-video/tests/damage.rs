@@ -1,0 +1,550 @@
+//! What damaged and incomplete files decode to. tests/mpeg2_decode.rs has the single kinds of
+//! damage; here are the damaged clips, whole files with their containers, and random damage.
+
+mod common;
+
+use std::io::Write;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use common::{
+    all_frames, assert_damaged, assert_good_means_good, assert_index_holds, clip, code, find_codes,
+    first_slice, index_of, insert, intra_matrix_ext, is_damaged, manifest, one,
+    one_sequence_header, pack, run, unit_bytes, with_sequence_matrix,
+};
+use dcmnorm_video::container::elementary_stream;
+use dcmnorm_video::{index, Frame, FrameStatus, Limits, VideoCodec};
+
+const TS: &str = "mpeg2/ipb_closed_ts.ts";
+
+/// The frames of the clip that the damaged ones were made from.
+fn closed() -> Vec<Frame> {
+    all_frames(&clip("mpeg2/ipb_closed.m2v").data)
+}
+
+/// The manifest's `damaged_frames` of a clip.
+fn listed_as_damaged(entry: &serde_json::Value) -> Vec<usize> {
+    let listed = entry["damaged_frames"].as_array().unwrap().iter();
+    listed.map(|n| n.as_u64().unwrap() as usize).collect()
+}
+
+#[test]
+fn damage_stays_where_it_is() {
+    let flipped = clip("mpeg2/flipped.m2v");
+    let damaged = listed_as_damaged(&flipped.entry);
+    assert_eq!(damaged.len(), 1);
+    assert_damaged("flipped", &flipped.data, &closed(), |n| {
+        damaged.contains(&n)
+    });
+}
+
+#[test]
+fn truncation_marks_the_cut_frame() {
+    let truncated = clip("mpeg2/truncated.m2v");
+    let count = truncated.entry["frames"].as_u64().unwrap() as usize;
+    assert_eq!(listed_as_damaged(&truncated.entry), [count - 1]);
+    let plain = &closed()[..count];
+    assert_damaged("truncated", &truncated.data, plain, |n| n == count - 1);
+}
+
+#[test]
+fn trailing_padding_is_not_damage() {
+    let bare = clip("mpeg2/ipb_closed.m2v").data;
+    let plain = closed();
+    for zeros in [1, 4096] {
+        let padded = [&bare[..], &vec![0; zeros]].concat();
+        assert_damaged(&format!("{zeros} zeros"), &padded, &plain, |_| false);
+        // In front of a sequence end code, and behind it.
+        let ended = [&padded[..], &[0, 0, 1, 0xB7], &vec![0; zeros]].concat();
+        assert_damaged(&format!("{zeros} zeros, end"), &ended, &plain, |_| false);
+    }
+
+    let mut null = [0xFF; 188];
+    null[..4].copy_from_slice(&[0x47, 0x1F, 0xFF, 0x10]);
+    let mut ts = clip(TS).data;
+    ts.extend_from_slice(&null.repeat(10));
+    let track = elementary_stream(&ts, VideoCodec::Mpeg2).unwrap();
+    assert_eq!(track.incomplete, None);
+    assert_damaged("null packets", &track.stream, &plain, |_| false);
+}
+
+#[test]
+fn a_cut_transport_stream_marks_its_last_picture() {
+    let ts = clip(TS).data;
+    let bare = clip("mpeg2/ipb_closed.m2v").data;
+    let plain = all_frames(&bare);
+    let whole = index_of(&bare);
+    let mut whole_at_the_end = 0;
+    // From the first GOP's last pictures on. (Cut right behind I0 P3, nothing tells whether the
+    // gap between those two is where B pictures were cut off.)
+    for (n, packet) in (100..ts.len() / 188).step_by(7).enumerate() {
+        // Between packets, or in the middle of one.
+        let end = packet * 188 + [0, 1, 100, 187][n % 4];
+        let track = elementary_stream(&ts[..end], VideoCodec::Mpeg2).unwrap();
+        assert_eq!(track.incomplete, None, "the container cannot tell");
+        let units = index_of(&track.stream).units;
+        let last = whole.units[units.len() - 1];
+        let cut = track.stream.len() < last.offset + last.len;
+        let what = format!("cut at {end}");
+        let damaged = assert_good_means_good(&what, &track.stream, &plain);
+        let shown = units[units.len() - 1].display_index as usize;
+        for (n, damaged) in damaged.into_iter().enumerate() {
+            assert_eq!(damaged, cut && n == shown, "{what}: frame {n}");
+        }
+        whole_at_the_end += u32::from(!cut);
+    }
+    assert!((1..20).contains(&whole_at_the_end), "{whole_at_the_end}");
+}
+
+#[test]
+fn a_burst_that_the_packet_counter_misses_shows_in_the_frames() {
+    // The counter has 4 bits, so it goes on as before when a multiple of 16 video packets is lost.
+    let ts = clip(TS).data;
+    let plain = all_frames(&clip("mpeg2/ipb_closed.m2v").data);
+    let packets = ts.len() / 188;
+    let mut missed = 0;
+    for lost in [16, 32, 48, 64] {
+        // Behind the first packets, which have the tables and the first sequence header.
+        for at in (8..packets - lost).step_by(9) {
+            let stream = [&ts[..at * 188], &ts[(at + lost) * 188..]].concat();
+            let track = elementary_stream(&stream, VideoCodec::Mpeg2).unwrap();
+            if track.incomplete.is_none() {
+                let what = format!("{lost} packets lost at {at}");
+                assert_good_means_good(&what, &track.stream, &plain);
+                missed += 1;
+            }
+        }
+    }
+    assert!(missed > 60, "{missed}");
+}
+
+// ---- lost quantiser matrices ------------------------------------------------------------------
+
+/// A quant matrix extension that loads both matrices: 8 and `intra`, and `other` throughout.
+fn both_matrices_ext(intra: u64, other: u64) -> Vec<u8> {
+    let mut fields = vec![(3, 4), (1, 1), (8, 8)];
+    fields.extend([(intra, 8); 63]);
+    fields.push((1, 1));
+    fields.extend([(other, 8); 64]);
+    // No matrices for chroma.
+    fields.push((0, 2));
+    code(0xB5, &pack(&fields))
+}
+
+/// A picture display extension with `offsets` frame centre offsets.
+fn picture_display_ext(offsets: usize) -> Vec<u8> {
+    let offset = [(0xFFFF, 16), (1, 1), (0x7FFF, 16), (1, 1)];
+    code(
+        0xB5,
+        &pack(&[&[(7, 4)], &offset.repeat(offsets)[..]].concat()),
+    )
+}
+
+fn flip_bit(data: &[u8], bit: usize) -> Vec<u8> {
+    let mut data = data.to_vec();
+    data[bit / 8] ^= 0x80 >> (bit % 8);
+    data
+}
+
+#[test]
+fn a_damaged_matrix_extension_is_never_ignored() {
+    // Picture 4 loads a matrix for all later ones; or the first P picture, up to the next GOP's
+    // sequence header.
+    let intra = one_sequence_header();
+    let closed = clip("mpeg2/ipb_closed.m2v").data;
+    let p3 = unit_bytes(&index_of(&closed), 1);
+    let p3 = p3.start + find_codes(&closed[p3], 1)[0];
+    for (what, data, at, ext, affected) in [
+        (
+            "one",
+            &intra,
+            first_slice(&intra, 4),
+            intra_matrix_ext(60),
+            4..24,
+        ),
+        ("both", &closed, p3, both_matrices_ext(40, 30), 1..10),
+    ] {
+        for before in [vec![], picture_display_ext(1)] {
+            let whole = insert(data, at, &[&before[..], &ext].concat());
+            let expected = all_frames(&whole);
+            assert!(!expected.iter().any(is_damaged));
+            // Its start code, its id and the flags that say which matrices follow.
+            let first = (at + before.len()) * 8;
+            for bit in (0..37).chain([37 + 512]) {
+                let what = format!("{what}, {} bytes before, bit {bit}", before.len());
+                let stream = flip_bit(&whole, first + bit);
+                assert_damaged(&what, &stream, &expected, |n| affected.contains(&n));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_damaged_code_of_a_coding_extension_costs_only_its_frame() {
+    let data = one_sequence_header();
+    let plain = all_frames(&data);
+    let ext = find_codes(&data, 0)[4] + 8;
+    assert_eq!(data[ext..ext + 4], [0, 0, 1, 0xB5]);
+    // Its start code and its id, which can turn into that of a scalable stream.
+    for bit in 0..36 {
+        let stream = flip_bit(&data, ext * 8 + bit);
+        assert_damaged(&format!("bit {bit}"), &stream, &plain, |n| n == 4);
+    }
+}
+
+#[test]
+fn a_damaged_flag_of_a_sequence_header_does_not_hide_its_matrix() {
+    let data = with_sequence_matrix(&one_sequence_header(), 0, 60);
+    let plain = all_frames(&data);
+    assert!(!plain.iter().any(is_damaged));
+    let mut stream = data.clone();
+    stream[11] &= !2;
+    assert_damaged("flag lost", &stream, &plain, |_| true);
+}
+
+#[test]
+fn a_matrix_outlives_the_header_of_its_picture() {
+    let data = one_sequence_header();
+    let stream = insert(&data, first_slice(&data, 4), &intra_matrix_ext(60));
+    let plain = all_frames(&stream);
+    let picture = find_codes(&stream, 0)[4];
+    for (byte, value) in [(2, 0x41), (3, 0x20)] {
+        let mut stream = stream.clone();
+        stream[picture + byte] = value;
+        let what = format!("byte {byte} of the picture header");
+        let frames = all_frames(&stream);
+        // With its start code goes the place where the picture starts, so it joins the one before.
+        let gone = plain.len() - frames.len();
+        assert!(gone <= 1, "{what}");
+        assert!(frames[..3] == plain[..3], "{what}");
+        assert!(frames[4 - gone..5 - gone].iter().all(is_damaged), "{what}");
+        assert!(frames[5 - gone..] == plain[5..], "{what}");
+    }
+}
+
+#[test]
+fn legal_headers_and_stuffing_are_not_damage() {
+    let data = one_sequence_header();
+    let plain = all_frames(&data);
+    let at = first_slice(&data, 4);
+    let user_data = code(0xB2, &[0x55; 300]);
+    let looks_like_a_matrix = code(0xB2, &intra_matrix_ext(60)[4..]);
+    let copyright = [
+        (4, 4),
+        (1, 1),
+        (7, 8),
+        (1, 1),
+        (0, 7),
+        (1, 1),
+        (0xFFFFF, 20),
+        (1, 1),
+    ];
+    let copyright = [&copyright[..], &[(0x3FFFFF, 22), (1, 1), (0x3FFFFF, 22)]].concat();
+    let copyright = code(0xB5, &pack(&copyright));
+    // Id 11 and 373 bits; any contents will do.
+    let camera = code(0xB5, &[&[0xBF][..], &[0x7F; 47]].concat());
+    let itu_t = code(0xB5, &[&[0xCF][..], &[0x7F; 200]].concat());
+    let loads_nothing = code(0xB5, &[0x30]);
+    for (what, headers) in [
+        ("user data", user_data.clone()),
+        ("user data with a matrix", looks_like_a_matrix),
+        ("display, 1 offset", picture_display_ext(1)),
+        ("display, 3 offsets", picture_display_ext(3)),
+        ("copyright", copyright.clone()),
+        ("camera parameters", camera),
+        ("ITU-T", itu_t),
+        ("no matrices", loads_nothing),
+        (
+            "several",
+            [picture_display_ext(2), copyright, user_data].concat(),
+        ),
+    ] {
+        for zeros in [0, 1, 5000] {
+            let headers = [&vec![0; zeros][..], &headers, &vec![0; zeros]].concat();
+            let stream = insert(&data, at, &headers);
+            let what = format!("{what}, {zeros} zeros");
+            assert_damaged(&what, &stream, &plain, |_| false);
+        }
+    }
+
+    // Extra information in a picture header: after 29 bits, bytes with a 1 in front of each.
+    let picture = find_codes(&data, 0)[4];
+    let header = u32::from_be_bytes(data[picture + 4..picture + 8].try_into().unwrap());
+    let mut fields = vec![(u64::from(header >> 3), 29)];
+    fields.extend([(1, 1), (0x99, 8)].repeat(40));
+    fields.push((0, 1));
+    let stream = [
+        &data[..picture],
+        &code(0, &pack(&fields)),
+        &data[picture + 8..],
+    ]
+    .concat();
+    assert_damaged("extra information", &stream, &plain, |_| false);
+
+    // Zeros in front of every start code, of a stream with matrices in both places.
+    let data = with_sequence_matrix(&data, 0, 40);
+    let data = insert(&data, first_slice(&data, 4), &both_matrices_ext(50, 20));
+    let mut starts: Vec<usize> = (0..=255).flat_map(|c| find_codes(&data, c)).collect();
+    starts.sort_unstable();
+    let mut stuffed = Vec::new();
+    for (n, pair) in starts.windows(2).enumerate() {
+        stuffed.extend(vec![0; n % 40]);
+        stuffed.extend_from_slice(&data[pair[0]..pair[1]]);
+    }
+    stuffed.extend_from_slice(&data[starts[starts.len() - 1]..]);
+    assert_damaged("stuffing", &stuffed, &all_frames(&data), |_| false);
+}
+
+// ---- huge pictures from little data -----------------------------------------------------------
+
+/// The sequence headers of a progressive stream.
+fn sequence(width: u64, height: u64) -> Vec<u8> {
+    let header = [(width & 0xFFF, 12), (height & 0xFFF, 12), (1, 4), (3, 4)];
+    let rest = [(1, 18), (1, 1), (0, 10), (0, 3)];
+    let ext = [(1, 4), (0x44, 8), (1, 1), (1, 2), (width >> 12, 2)];
+    let ext_rest = [(height >> 12, 2), (0, 12), (1, 1), (0, 8), (0, 8)];
+    let header = code(0xB3, &pack(&[header, rest].concat()));
+    [header, code(0xB5, &pack(&[ext, ext_rest].concat()))].concat()
+}
+
+/// The headers of an I (1) or P (2) picture, with frame prediction and f_code 1 throughout.
+fn picture(number: u64, kind: u64) -> Vec<u8> {
+    let mut header = vec![(number % 1024, 10), (kind, 3), (0xFFFF, 16)];
+    if kind == 2 {
+        header.push((0b0111, 4));
+    }
+    header.push((0, 1));
+    let coding = [
+        (8, 4),
+        (0x1111, 16),
+        (0, 2),
+        (3, 2),
+        (0b0100_0000, 8),
+        (0b110, 3),
+    ];
+    [code(0, &pack(&header)), code(0xB5, &pack(&coding))].concat()
+}
+
+#[test]
+fn the_smallest_legal_pictures_are_not_damage() {
+    // 35 macroblocks by 20, all grey, then pictures that skip all but the ends of each row.
+    let mut stream = sequence(35 * 16, 20 * 16);
+    let grey = [
+        (0b11, 2),
+        (0b10010, 5),
+        (0b10010, 5),
+        (0b10010, 5),
+        (0b10010, 5),
+        (0b0010, 4),
+        (0b0010, 4),
+    ];
+    let intra = [&[(1, 5), (0, 1)][..], &grey.repeat(35)].concat();
+    // Both have the type "motion, not coded" and a zero vector; an escape is 33 macroblocks.
+    let skipped = [
+        (1, 5),
+        (0, 1),
+        (1, 1),
+        (0b00111, 5),
+        (0b1000, 11),
+        (1, 1),
+        (0b00111, 5),
+    ];
+    for (number, kind, row) in [(0, 1, &intra[..]), (1, 2, &skipped), (2, 2, &skipped)] {
+        stream.extend(picture(number, kind));
+        for n in 1..=20 {
+            stream.extend(code(n, &pack(row)));
+        }
+    }
+    let frames = all_frames(&stream);
+    assert_eq!(frames.len(), 3);
+    for (n, frame) in frames.iter().enumerate() {
+        assert_eq!(frame.status, FrameStatus::Good, "frame {n}");
+        assert_eq!(frame.planes, frames[0].planes);
+    }
+}
+
+#[test]
+fn a_small_file_of_huge_pictures_does_not_take_minutes() {
+    // 8191x8191, 100 MB each, and every one is predicted from the one before.
+    let mut stream = sequence(8191, 8191);
+    stream.extend(picture(0, 1));
+    for number in 1.. {
+        if stream.len() > 300_000 {
+            break;
+        }
+        stream.extend(picture(number, 2));
+        stream.extend(code(1, &[0x0B, 0xFF]));
+    }
+    let ix = index_of(&stream);
+    assert!(ix.frame_count() > 10_000);
+    let start = Instant::now();
+    assert!(is_damaged(&one(&stream, &ix, ix.frame_count() - 1)));
+    assert!(start.elapsed() < LIMIT, "{:?}", start.elapsed());
+}
+
+// ---- random damage ---------------------------------------------------------------------------
+
+const SEED: u64 = 0x6463_6D6E_6F72_6D07;
+const MUTATIONS: u32 = 5000;
+const LIMIT: Duration = Duration::from_secs(2);
+
+/// A small generator whose state depends on the seed and the mutation's number alone, so that one
+/// mutation can be repeated without those before it.
+struct Random(u64);
+
+impl Random {
+    fn new(seed: u64, number: u32) -> Self {
+        // Not the constant below, or each mutation would repeat the numbers of the one before.
+        Random(seed ^ u64::from(number).wrapping_mul(0xD6E8_FEB8_6659_FD93))
+    }
+
+    /// The next number below `limit` (SplitMix64).
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) % limit as u64) as usize
+    }
+}
+
+/// One to four changes: up to 8 bytes overwritten, a run removed or a run sent twice.
+fn mutate(data: &mut Vec<u8>, random: &mut Random) {
+    for _ in 0..1 + random.below(4) {
+        let at = random.below(data.len());
+        // Runs of all lengths from one byte to 16 KB; short ones are as likely as long ones.
+        let longest = 1 << random.below(15);
+        let end = (at + 1 + random.below(longest)).min(data.len());
+        match random.below(3) {
+            0 => {
+                for _ in 0..1 + random.below(8) {
+                    let at = random.below(data.len());
+                    data[at] = random.below(256) as u8;
+                }
+            }
+            1 if end - at < data.len() => drop(data.drain(at..end)),
+            _ => {
+                let run = data[at..end].to_vec();
+                data.splice(end..end, run);
+            }
+        }
+    }
+}
+
+/// Decodes mutation `number` and checks what must hold for any input. Returns how many frames came
+/// out, and how many of them damaged.
+fn try_mutation(clips: &[(VideoCodec, Vec<u8>)], number: u32) -> (u32, u32) {
+    let mut random = Random::new(SEED, number);
+    let (codec, clean) = &clips[number as usize % clips.len()];
+    let mut data = clean.clone();
+    mutate(&mut data, &mut random);
+
+    let Ok(track) = elementary_stream(&data, *codec) else {
+        return (0, 0);
+    };
+    let Ok(ix) = index(&track.stream, *codec, &Limits::default()) else {
+        return (0, 0);
+    };
+    assert_index_holds(&ix, track.stream.len());
+    let (frames, result) = run(&track.stream, &ix, 0..ix.frame_count());
+    result.unwrap();
+    assert_eq!(frames.len(), ix.units.len());
+    for _ in 0..2 {
+        let (n, frame) = &frames[random.below(frames.len())];
+        assert!(one(&track.stream, &ix, *n) == *frame, "frame {n} alone");
+    }
+    let damaged = frames.iter().filter(|(_, f)| is_damaged(f)).count();
+    (ix.frame_count(), damaged as u32)
+}
+
+/// Set MUTATION to a number from a failure message to run that mutation alone.
+#[test]
+fn mutations_never_panic_or_hang() {
+    let clips: Vec<(VideoCodec, Vec<u8>)> = manifest()
+        .iter()
+        .map(|entry| {
+            let codec = match entry["codec"].as_str().unwrap() {
+                "mpeg2" => VideoCodec::Mpeg2,
+                "h264" => VideoCodec::H264,
+                _ => VideoCodec::Hevc,
+            };
+            (codec, clip(entry["file"].as_str().unwrap()).data)
+        })
+        .collect();
+    let numbers = match std::env::var("MUTATION") {
+        Ok(number) => {
+            let number = number.parse().unwrap();
+            number..number + 1
+        }
+        Err(_) => 0..MUTATIONS,
+    };
+
+    let start = Instant::now();
+    let next = AtomicU32::new(numbers.start);
+    let (frames, damaged) = (AtomicU32::new(0), AtomicU32::new(0));
+    let slowest = Mutex::new((Duration::ZERO, 0));
+    let failed = |number: u32, why: &str| {
+        format!("{why}: seed {SEED:#x}, mutation {number}; MUTATION={number} repeats it")
+    };
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+    // What each worker is busy with, so that a hang can be told from a slow machine.
+    let busy: Vec<Mutex<Option<(u32, Instant)>>> = (0..workers).map(|_| Mutex::default()).collect();
+    let work = |slot: &Mutex<Option<(u32, Instant)>>| {
+        // One thread each, or a mutation would be charged for work it helps others with.
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build();
+        pool.unwrap().install(|| loop {
+            let number = next.fetch_add(1, Ordering::Relaxed);
+            if !numbers.contains(&number) {
+                return;
+            }
+            let begun = Instant::now();
+            *slot.lock().unwrap() = Some((number, begun));
+            let outcome = std::panic::catch_unwind(|| try_mutation(&clips, number));
+            *slot.lock().unwrap() = None;
+            let Ok((all, bad)) = outcome else {
+                panic!(
+                    "{}",
+                    failed(number, "a check failed or the decoder panicked")
+                );
+            };
+            frames.fetch_add(all, Ordering::Relaxed);
+            damaged.fetch_add(bad, Ordering::Relaxed);
+            let mut slowest = slowest.lock().unwrap();
+            *slowest = (*slowest).max((begun.elapsed(), number));
+        })
+    };
+    std::thread::scope(|scope| {
+        let work = &work;
+        let running: Vec<_> = busy.iter().map(|b| scope.spawn(move || work(b))).collect();
+        while running.iter().any(|w| !w.is_finished()) {
+            std::thread::sleep(Duration::from_millis(20));
+            for slot in &busy {
+                let Some((number, begun)) = *slot.lock().unwrap() else {
+                    continue;
+                };
+                if begun.elapsed() > LIMIT {
+                    // A thread that hangs cannot be stopped, so end the whole run.
+                    let why = failed(number, "it takes longer than 2 seconds");
+                    let _ = writeln!(std::io::stderr(), "{why}");
+                    std::process::exit(101);
+                }
+            }
+        }
+    });
+    let (time, number) = *slowest.lock().unwrap();
+    let (frames, damaged) = (frames.into_inner(), damaged.into_inner());
+    println!(
+        "{} mutations in {:.1?}, slowest {time:.1?} (mutation {number}), {damaged} of {frames} frames damaged",
+        numbers.len(),
+        start.elapsed()
+    );
+    if numbers.len() > 1 {
+        // Otherwise most of them never reached the decoder, or did nothing to it.
+        assert!(frames > 20 * MUTATIONS, "{frames}");
+        assert!(
+            damaged > frames / 20 && damaged < frames,
+            "{damaged} of {frames}"
+        );
+    }
+}
