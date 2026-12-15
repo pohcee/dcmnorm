@@ -44,13 +44,49 @@ pub fn detect(data: &[u8]) -> Container {
     Container::Bare
 }
 
+/// The bare stream of a video track, and what the container is known to have lost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Track<'a> {
+    pub stream: Cow<'a, [u8]>,
+    /// What the container lost (packets, samples), if anything. The frames that are there must
+    /// still decode; this lets the caller report the loss.
+    pub incomplete: Option<String>,
+}
+
 /// The first video track of `codec` as a bare stream. Borrowed when the input is already bare.
-pub fn elementary_stream(data: &[u8], codec: VideoCodec) -> Result<Cow<'_, [u8]>, VideoError> {
+pub fn elementary_stream(data: &[u8], codec: VideoCodec) -> Result<Track<'_>, VideoError> {
+    let owned = |(stream, incomplete): (Vec<u8>, Option<String>)| Track {
+        stream: Cow::Owned(stream),
+        incomplete,
+    };
     match detect(data) {
-        Container::Bare => Ok(Cow::Borrowed(data)),
-        Container::MpegTs => ts::extract(data, codec).map(Cow::Owned),
-        Container::MpegPs => ps::extract(data, codec).map(Cow::Owned),
-        Container::Mp4 => mp4::extract(data, codec).map(Cow::Owned),
+        Container::Bare if ts::is_204(data) => Err(VideoError::Unsupported(
+            "204-byte transport stream packets".into(),
+        )),
+        Container::Bare => Ok(Track {
+            stream: Cow::Borrowed(data),
+            incomplete: None,
+        }),
+        Container::MpegTs => ts::extract(data, codec).map(owned),
+        Container::MpegPs => ps::extract(data, codec).map(owned),
+        Container::Mp4 => mp4::extract(data, codec).map(owned),
+    }
+}
+
+/// Adds `item` to a short list of distinct names for an error message; the list stays small
+/// however hostile the input.
+pub(crate) fn note_distinct(list: &mut Vec<String>, item: impl Into<String>) {
+    const MAX: usize = 8;
+    let item = item.into();
+    if list.len() < MAX && !list.contains(&item) {
+        list.push(item);
+    }
+}
+
+/// Records the first thing a container lost.
+pub(crate) fn note_loss(slot: &mut Option<String>, why: impl FnOnce() -> String) {
+    if slot.is_none() {
+        *slot = Some(why());
     }
 }
 
