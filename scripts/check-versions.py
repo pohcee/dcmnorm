@@ -12,7 +12,7 @@ path dependency and the crates release together; those pins are checked and set 
 The pins: the plugin's version in each of its manifests (Claude: plugin/.claude-plugin/plugin.json
 and its marketplace entry in .claude-plugin/marketplace.json; Gemini CLI:
 plugin/gemini-extension.json; Antigravity: plugin/.antigravity-plugin/plugin.json) and the version
-the skill installs and names in its Setup section (plugin/skills/dcmnorm/SKILL.md). The skill installs `dcmnorm==<pin>` from PyPI, so it
+the skill names in its Setup section (plugin/skills/dcmnorm/SKILL.md) as the oldest dcmnorm it works with, so it
 must name a version that is (or, at release time, is about to be) published.
 
 The binding packages publish with the release version too (packaging/README.md): the npm packages
