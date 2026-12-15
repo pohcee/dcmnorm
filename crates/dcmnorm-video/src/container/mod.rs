@@ -34,8 +34,15 @@ pub fn detect(data: &[u8]) -> Container {
         return Container::Bare;
     }
     // Packs, or video PES packets on their own (MPEG-PES). No bare stream starts with those codes.
+    // An MP4 whose first box is 442 or 480 to 495 bytes long starts with them too, as its size:
+    // it is one only where a box of a known type is framed by that size, which a pack or packet
+    // does not do by chance.
     if let Some([0, 0, 1, 0xBA | 0xE0..=0xEF]) = data.get(..4) {
-        return Container::MpegPs;
+        return if mp4::first_box_is_framed(data) {
+            Container::Mp4
+        } else {
+            Container::MpegPs
+        };
     }
     if mp4::looks_like_mp4(data) {
         return Container::Mp4;

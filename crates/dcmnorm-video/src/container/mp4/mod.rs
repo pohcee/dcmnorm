@@ -107,6 +107,18 @@ pub(crate) fn looks_like_mp4(data: &[u8]) -> bool {
     ) && (size <= 1 || size >= 8)
 }
 
+/// A first box of a known type that ends at the end of the data, or where another box of a known
+/// type begins.
+pub(crate) fn first_box_is_framed(data: &[u8]) -> bool {
+    if !looks_like_mp4(data) {
+        return false;
+    }
+    let Some(size) = be32(data, 0).map(|size| size as usize) else {
+        return false;
+    };
+    size == data.len() || looks_like_mp4(data.get(size..).unwrap_or_default())
+}
+
 pub(crate) fn extract(
     data: &[u8],
     codec: VideoCodec,

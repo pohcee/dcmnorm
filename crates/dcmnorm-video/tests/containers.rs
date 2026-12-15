@@ -329,6 +329,50 @@ fn bare_stream_is_borrowed_and_detected_bare() {
     assert_eq!(detect(&clip(H264_MP4).data), Container::Mp4);
 }
 
+/// A box of 442 bytes starts 00 00 01 BA, one of 480 to 495 starts 00 00 01 E0..EF: those are the
+/// start codes of packs and video PES packets. The box types and the next box tell them apart.
+#[test]
+fn an_mp4_whose_first_box_looks_like_a_start_code_is_an_mp4() {
+    let boxed = |size: usize, kind: &[u8; 4]| {
+        let mut b = (size as u32).to_be_bytes().to_vec();
+        b.extend_from_slice(kind);
+        b.resize(size, 0);
+        b
+    };
+    for size in [442, 480, 487, 495] {
+        for kind in [b"free", b"moov", b"mdat", b"ftyp", b"wide"] {
+            let mut mp4 = boxed(size, kind);
+            mp4.extend(boxed(16, b"mdat"));
+            assert_eq!(detect(&mp4), Container::Mp4, "{size} {kind:?}");
+            // Nothing after it, as in a file that is only that box.
+            assert_eq!(
+                detect(&boxed(size, kind)),
+                Container::Mp4,
+                "{size} {kind:?}"
+            );
+        }
+    }
+    // Packs and PES packets that happen to have a box type in bytes 4 to 8 are still program
+    // streams: no box follows where the size says.
+    for start in [[0, 0, 1, 0xBA], [0, 0, 1, 0xE0], [0, 0, 1, 0xEF]] {
+        for kind in [b"free", b"moov", b"mdat"] {
+            let mut data = start.to_vec();
+            data.extend_from_slice(kind);
+            data.resize(600, 0x55);
+            assert_eq!(detect(&data), Container::MpegPs, "{start:?} {kind:?}");
+        }
+    }
+    // The ordinary ones.
+    assert_eq!(
+        detect(&[0, 0, 1, 0xBA, 0x44, 0, 4, 0, 4, 1, 0, 0, 3, 0xF8]),
+        Container::MpegPs
+    );
+    assert_eq!(
+        detect(&[0, 0, 1, 0xE0, 0, 0, 0x80, 0, 0]),
+        Container::MpegPs
+    );
+}
+
 #[test]
 fn unknown_and_awkward_content_is_bare() {
     assert_eq!(detect(&[]), Container::Bare);
