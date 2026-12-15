@@ -321,6 +321,7 @@ impl InMemDicomObject {
                     }
                 }
                 Value::PixelSequence(pixels) => {
+                    value_length(element.tag(), pixels.offset_table().len() * 4)?;
                     for fragment in pixels.fragments() {
                         value_length(element.tag(), fragment.len())?;
                     }
@@ -1286,7 +1287,10 @@ pub(crate) fn write_element_tokens<W: Write>(
             let offset_table = pix.offset_table();
             writer
                 .write(DataToken::ItemStart {
-                    len: dcmnorm_core::header::Length::defined((offset_table.len() * 4) as u32),
+                    len: dcmnorm_core::header::Length::defined(value_length(
+                        element.tag(),
+                        offset_table.len() * 4,
+                    )?),
                 })
                 .map_err(|source| WriteError::Dataset { source })?;
             if !offset_table.is_empty() {
@@ -1387,13 +1391,18 @@ mod tests {
             VR::OB,
             PixelFragmentSequence::new(Vec::new(), vec![vec![1u8; 1001]]),
         )]);
+        let offsets = InMemDicomObject::from_element_iter([DataElement::new(
+            PIXEL_DATA,
+            VR::OB,
+            PixelFragmentSequence::new(vec![0; 251], vec![vec![1u8; 2]]),
+        )]);
 
         VALUE_LENGTH_LIMIT.set(1000);
         native(1000)
             .write_dataset_with_ts(Vec::new(), ts)
             .expect("within the limit");
         // An odd length is padded, so 999 is the last odd one.
-        for object in [native(1001), native(1002), nested, fragment] {
+        for object in [native(1001), native(1002), nested, fragment, offsets] {
             let mut out = Vec::new();
             let message = object
                 .write_dataset_with_ts(&mut out, ts)
