@@ -414,7 +414,7 @@ fn rate_for(
                     .collect();
                 return Err(format!(
                     "{NAME} allows {named} frames a second for {width}x{height} ({RATE_RULE}, \
-                     PS3.5 8.2.6), but {} ({} frames a second) is none of them{conflicts}",
+                     PS3.5 8.2.6), but {} ({} frames a second), which is none of them{conflicts}",
                     w.describe(),
                     (w.approx_fps() * 10.0).round() / 10.0,
                 ));

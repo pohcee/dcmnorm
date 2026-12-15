@@ -665,24 +665,19 @@ fn a_refusal_names_the_disagreement_that_there_is() {
 /// the rate as the attributes write it, so does the advice.
 #[test]
 fn a_refusal_of_main_level_advises_high_level_by_the_attributes() {
-    let attributes = |pairs: &[(&dyn Fn() -> (dcmnorm_core::Tag, VR), &str)]| {
+    let attributes = |cine_rate: Option<&str>, frame_time: &str| {
         let mut source = cine(1280, 720, 1, 2);
-        for (tag, value) in pairs {
-            let (tag, vr) = tag();
-            put_text(&mut source, tag, vr, value);
+        if let Some(rate) = cine_rate {
+            put_text(&mut source, tags::CINE_RATE, VR::IS, rate);
         }
+        put_text(&mut source, tags::FRAME_TIME, VR::DS, frame_time);
         source
     };
-    let frame_time = || (tags::FRAME_TIME, VR::DS);
-    let cine_rate = || (tags::CINE_RATE, VR::IS);
     for value in ["33.33", "16.67"] {
-        let message = refusal(&attributes(&[(&frame_time, value)]), MAIN);
+        let message = refusal(&attributes(None, value), MAIN);
         assert!(message.contains(HIGH), "{value}: {message}");
     }
-    let message = refusal(
-        &attributes(&[(&cine_rate, "30"), (&frame_time, "100")]),
-        MAIN,
-    );
+    let message = refusal(&attributes(Some("30"), "100"), MAIN);
     assert!(!message.contains(HIGH), "{message}");
 }
 
