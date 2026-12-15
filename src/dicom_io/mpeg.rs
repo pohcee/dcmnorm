@@ -480,6 +480,8 @@ pub(super) struct QuickNote {
     pub(super) rule: &'static str,
     pub(super) message: String,
     pub(super) is_error: bool,
+    /// The attributes the finding is about.
+    pub(super) elements: Vec<dcmnorm_core::Tag>,
 }
 
 /// The note for `--check-dicom-logic`. A stream that can't be read is a finding too: nothing else
@@ -493,22 +495,21 @@ pub(super) fn quick_frame_count_note(object: &DefaultDicomObject) -> Option<Quic
     {
         let video = match video::open_typed(object) {
             Ok(video) => video,
-            Err(error) => {
+            // A fault in Rows, Columns or SamplesPerPixel is for the rules on those, not this one.
+            Err(video::OpenError::Other(_)) => return None,
+            Err(video::OpenError::Video(error)) => {
                 use dcmnorm_video::VideoError;
-                // Valid MPEG-2 that uses something we don't read is no fault of the file.
+                // Only valid MPEG-2 that uses something we don't read is no fault of the file.
+                // Another codec (MPEG-1 included), junk and damage are.
                 let is_error = !matches!(
                     error,
-                    video::OpenError::Video(
-                        VideoError::Unsupported(_) | VideoError::TooLarge { .. }
-                    )
+                    VideoError::Unsupported(_) | VideoError::TooLarge { .. }
                 );
                 return Some(QuickNote {
                     rule: "pixel/video-stream-unreadable",
-                    message: format!(
-                        "the MPEG-2 video stream can't be read: {}",
-                        String::from(error)
-                    ),
+                    message: format!("the MPEG-2 video stream can't be read: {error}"),
                     is_error,
+                    elements: vec![tags::PIXEL_DATA],
                 });
             }
         };
@@ -518,6 +519,7 @@ pub(super) fn quick_frame_count_note(object: &DefaultDicomObject) -> Option<Quic
             rule: "pixel/video-frame-count-mismatch",
             message: claim.note(held, incomplete)?,
             is_error: frames_wrong,
+            elements: vec![tags::NUMBER_OF_FRAMES, tags::PIXEL_DATA],
         })
     }
     #[cfg(not(feature = "video-codec"))]

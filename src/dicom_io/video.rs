@@ -117,7 +117,7 @@ pub(crate) fn open_typed(object: &DefaultDicomObject) -> Result<DicomVideo<'_>, 
     let (stream, incomplete) = stream_of(object, codec)?;
     let index = index(&stream, codec, &Limits::default())?;
     if index.frame_count() == 0 {
-        return Err("the video stream holds no frames".to_owned().into());
+        return Err(VideoError::NotVideo("the video stream holds no frames".into()).into());
     }
     Ok(DicomVideo {
         stream,

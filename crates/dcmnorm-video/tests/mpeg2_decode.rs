@@ -449,7 +449,10 @@ fn bit_flips_up_to_a_picture_header_are_reported_or_harmless() {
             Ok(ix) => ix,
             Err(e) => {
                 // Another size or format in the sequence header.
-                assert!(!in_picture && matches!(e, VideoError::Unsupported(_)));
+                assert!(
+                    !in_picture
+                        && matches!(e, VideoError::Unsupported(_) | VideoError::WrongCodec(_))
+                );
                 continue;
             }
         };

@@ -502,7 +502,7 @@ fn unsupported_tools_are_named() {
     // MPEG-1: a sequence header with no extension.
     let s = build(&[seq(64, 48), gop(1), pic(0, 1, 3)]);
     match idx(&s).unwrap_err() {
-        VideoError::Unsupported(m) => assert!(m.contains("MPEG-1"), "{m}"),
+        VideoError::WrongCodec(m) => assert!(m.contains("MPEG-1"), "{m}"),
         e => panic!("{e}"),
     }
     // Sequence scalable extension (id 5).

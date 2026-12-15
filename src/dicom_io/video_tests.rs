@@ -1340,6 +1340,28 @@ fn the_logic_check_reports_a_stream_that_cannot_be_read() {
     stream[at + 5] = (stream[at + 5] & !0x06) | 0x04;
     assert_eq!(logic(&with_stream(stream)), [(UNREADABLE, false)]);
 
+    // MPEG-1 (no sequence extension: here the extensions become user data) is another codec, not
+    // MPEG-2 that is not read.
+    let mut mpeg1 = fragments(&clip("ipb_closed")).concat();
+    let mut turned = 0;
+    for at in 0..mpeg1.len() - 4 {
+        if mpeg1[at..at + 4] == [0, 0, 1, 0xB5] {
+            mpeg1[at + 3] = 0xB2;
+            turned += 1;
+        }
+    }
+    assert!(turned > 0);
+    let mpeg1 = with_stream(mpeg1);
+    assert_eq!(logic(&mpeg1), [(UNREADABLE, true)]);
+    let message = &super::check_dicom_logic(&mpeg1).findings[0].message;
+    assert!(message.contains("MPEG-1"), "{message}");
+    // The finding is about the stream, not NumberOfFrames.
+    let finding = &super::check_dicom_logic(&mpeg1).findings[0];
+    assert_eq!(finding.tags, vec![tags::PIXEL_DATA]);
+    // Still refused when converting, with a message that names MPEG-1.
+    let said = refusal(&mpeg1, EXPLICIT);
+    assert!(said.contains("MPEG-1"), "{said}");
+
     // What is healthy stays silent.
     assert_eq!(logic(&clip("ipb_closed")), []);
 }

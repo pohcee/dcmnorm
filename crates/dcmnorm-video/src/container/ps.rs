@@ -243,7 +243,10 @@ pub(crate) fn extract(
     }
     let Some(chosen) = chosen else {
         return Err(if let Some(t) = unknown.filter(|_| others.is_empty()) {
-            VideoError::Unsupported(format!("program stream video of type 0x{t:02X}"))
+            VideoError::WrongCodec(format!(
+                "program stream video of type 0x{t:02X}, not {}",
+                codec_name(codec)
+            ))
         } else {
             VideoError::NotVideo(format!(
                 "the program stream holds {} video, not {}",

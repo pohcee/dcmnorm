@@ -172,7 +172,7 @@ fn finish_sequence(
         return Ok(true);
     }
     // MPEG-1 has no sequence extension.
-    let ext = ext.ok_or_else(|| VideoError::Unsupported("MPEG-1 video".into()))?;
+    let ext = ext.ok_or_else(|| VideoError::WrongCodec("MPEG-1 video, not MPEG-2".into()))?;
     let (width, height) = full_size(seq, Some(&ext));
     if width > limits.max_width || height > limits.max_height {
         return Err(VideoError::TooLarge { width, height });

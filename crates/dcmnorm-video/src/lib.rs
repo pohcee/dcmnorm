@@ -44,6 +44,10 @@ pub enum VideoError {
     /// The data is not a video stream or container we recognise.
     #[error("not a video stream: {0}")]
     NotVideo(String),
+    /// The stream is valid video of another codec than the one asked for (MPEG-1 for MPEG-2, a
+    /// program stream of another video type, a track that mixes codecs); the text says what.
+    #[error("not the expected video codec: {0}")]
+    WrongCodec(String),
     /// The frame size is beyond what is accepted.
     #[error("video frames of {width}x{height} are too large")]
     TooLarge { width: u32, height: u32 },

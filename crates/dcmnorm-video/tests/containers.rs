@@ -1015,7 +1015,7 @@ fn program_stream_codec_comes_from_the_map_or_the_first_start_codes() {
     ]);
     ps.extend(ps_pes(0xE0, &mpeg[..4000], true));
     match mpeg2(&ps) {
-        Err(VideoError::Unsupported(t)) => assert!(t.contains("0x10"), "{t}"),
+        Err(VideoError::WrongCodec(t)) => assert!(t.contains("0x10"), "{t}"),
         r => panic!("{r:?}"),
     }
 }

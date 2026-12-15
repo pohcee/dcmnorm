@@ -508,7 +508,7 @@ fn check_pixel_structure(object: &DefaultDicomObject, findings: &mut Vec<Consist
                     },
                     note.rule,
                     note.message,
-                    vec![tags::NUMBER_OF_FRAMES, tags::PIXEL_DATA],
+                    note.elements,
                 );
             }
 

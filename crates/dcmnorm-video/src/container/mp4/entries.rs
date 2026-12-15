@@ -90,7 +90,7 @@ pub(super) fn read(
     }
     if !others.is_empty() && !found.is_empty() {
         // One track whose samples switch codec cannot be one stream.
-        return Err(VideoError::Unsupported(
+        return Err(VideoError::WrongCodec(
             "MP4 video track mixing codecs".into(),
         ));
     }
