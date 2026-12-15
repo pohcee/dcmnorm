@@ -1,0 +1,222 @@
+//! MPEG-2 start codes and the headers the index needs. Every parser returns `None` for a header
+//! that is too short or has a forbidden value, so damaged data is skipped, never trusted.
+
+use crate::bits::BitReader;
+use crate::{ColorInfo, Matrix, Rational};
+
+pub(crate) const PICTURE: u8 = 0x00;
+pub(crate) const SEQUENCE: u8 = 0xB3;
+pub(crate) const EXTENSION: u8 = 0xB5;
+pub(crate) const SEQUENCE_END: u8 = 0xB7;
+pub(crate) const GROUP: u8 = 0xB8;
+
+/// Walks the `00 00 01 xx` start codes of a stream in one pass, yielding the position of the
+/// first zero and the code byte. Cost is linear in the stream length.
+pub(crate) struct StartCodes<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> StartCodes<'a> {
+    pub(crate) fn new(data: &'a [u8]) -> Self {
+        StartCodes { data, pos: 0 }
+    }
+}
+
+impl Iterator for StartCodes<'_> {
+    type Item = (usize, u8);
+
+    fn next(&mut self) -> Option<(usize, u8)> {
+        let d = self.data;
+        let mut i = self.pos;
+        // Look at the third byte: it rules out a start code at i, i+1 and i+2 unless it is 0 or 1.
+        while i + 4 <= d.len() {
+            match d[i + 2] {
+                0 => i += 1,
+                1 if d[i] == 0 && d[i + 1] == 0 => {
+                    self.pos = i + 3;
+                    return Some((i, d[i + 3]));
+                }
+                _ => i += 3,
+            }
+        }
+        self.pos = d.len();
+        None
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Sequence {
+    pub width: u32,
+    pub height: u32,
+    pub frame_rate_code: u32,
+}
+
+/// `payload` is what follows the start code.
+pub(crate) fn parse_sequence(payload: &[u8]) -> Option<Sequence> {
+    let mut r = BitReader::new(payload);
+    let width = r.read(12)?;
+    let height = r.read(12)?;
+    let aspect = r.read(4)?;
+    let frame_rate_code = r.read(4)?;
+    r.skip(18)?;
+    // The marker bit is always 1; a header without it is noise.
+    if !r.flag()? {
+        return None;
+    }
+    r.skip(10 + 1)?;
+    for _ in 0..2 {
+        // A quantiser matrix follows when its flag is set.
+        if r.flag()? {
+            r.skip(64 * 8)?;
+        }
+    }
+    (width != 0 && height != 0 && aspect != 0 && frame_rate_code != 0).then_some(Sequence {
+        width,
+        height,
+        frame_rate_code,
+    })
+}
+
+/// The extension's id, the top four bits of its first byte.
+pub(crate) fn extension_id(payload: &[u8]) -> Option<u8> {
+    payload.first().map(|b| b >> 4)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SequenceExt {
+    pub progressive: bool,
+    /// 1 = 4:2:0, 2 = 4:2:2, 3 = 4:4:4.
+    pub chroma: u32,
+    pub width_ext: u32,
+    pub height_ext: u32,
+    pub rate_n: u32,
+    pub rate_d: u32,
+}
+
+pub(crate) fn parse_sequence_ext(payload: &[u8]) -> Option<SequenceExt> {
+    let mut r = BitReader::new(payload);
+    if r.read(4)? != 1 {
+        return None;
+    }
+    r.skip(8)?;
+    let progressive = r.flag()?;
+    let chroma = r.read(2)?;
+    let width_ext = r.read(2)?;
+    let height_ext = r.read(2)?;
+    r.skip(12 + 1 + 8 + 1)?;
+    let rate_n = r.read(2)?;
+    let rate_d = r.read(5)?;
+    (chroma != 0).then_some(SequenceExt {
+        progressive,
+        chroma,
+        width_ext,
+        height_ext,
+        rate_n,
+        rate_d,
+    })
+}
+
+/// The matrix named by a sequence display extension, as colour information. Everything that is
+/// unspecified or not handled stays at the default (BT.601 limited).
+pub(crate) fn parse_display_ext(payload: &[u8]) -> Option<ColorInfo> {
+    let mut r = BitReader::new(payload);
+    if r.read(4)? != 2 {
+        return None;
+    }
+    r.skip(3)?;
+    let mut color = ColorInfo::default();
+    if r.flag()? {
+        r.skip(16)?;
+        color.matrix = match r.read(8)? {
+            1 => Matrix::Bt709,
+            9 => Matrix::Bt2020,
+            _ => Matrix::Bt601,
+        };
+    }
+    Some(color)
+}
+
+/// The frame rate for a code and the extension's multiplier, reduced.
+pub(crate) fn frame_rate(code: u32, n: u32, d: u32) -> Option<Rational> {
+    let (num, den) = match code {
+        1 => (24000, 1001),
+        2 => (24, 1),
+        3 => (25, 1),
+        4 => (30000, 1001),
+        5 => (30, 1),
+        6 => (50, 1),
+        7 => (60000, 1001),
+        8 => (60, 1),
+        _ => return None,
+    };
+    let (num, den) = (num * (n + 1), den * (d + 1));
+    let g = gcd(num, den);
+    Some(Rational {
+        num: num / g,
+        den: den / g,
+    })
+}
+
+fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 {
+        a
+    } else {
+        gcd(b, a % b)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PictureType {
+    I,
+    P,
+    B,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PictureHeader {
+    pub kind: PictureType,
+}
+
+pub(crate) fn parse_picture(payload: &[u8]) -> Option<PictureHeader> {
+    let mut r = BitReader::new(payload);
+    r.skip(10)?;
+    let kind = match r.read(3)? {
+        1 => PictureType::I,
+        2 => PictureType::P,
+        3 => PictureType::B,
+        _ => return None,
+    };
+    r.skip(16)?;
+    Some(PictureHeader { kind })
+}
+
+/// 1 = top field, 2 = bottom field, 3 = frame.
+pub(crate) fn parse_picture_ext_structure(payload: &[u8]) -> Option<u32> {
+    let mut r = BitReader::new(payload);
+    if r.read(4)? != 8 {
+        return None;
+    }
+    r.skip(16 + 2)?;
+    let structure = r.read(2)?;
+    // The rest of the extension must be there for the header to count as read.
+    r.skip(8 + 2)?;
+    (structure != 0).then_some(structure)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_start_codes_however_the_zeros_fall() {
+        let d = [5, 0, 0, 0, 0, 1, 0xB3, 9, 0, 0, 1, 0, 0, 0, 1, 0xB8];
+        let found: Vec<_> = StartCodes::new(&d).collect();
+        assert_eq!(found, vec![(3, 0xB3), (8, 0), (12, 0xB8)]);
+    }
+
+    #[test]
+    fn a_start_code_with_no_code_byte_is_not_one() {
+        assert_eq!(StartCodes::new(&[0, 0, 1]).count(), 0);
+    }
+}
