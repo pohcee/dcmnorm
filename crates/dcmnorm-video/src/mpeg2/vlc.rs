@@ -2,7 +2,7 @@
 //! and of chroma formats other than 4:2:0. The tables are written as the standard prints them and turned into lookup tables at compile time.
 
 use super::headers::PictureType;
-use crate::bits::BitReader;
+use crate::bits::{BitReader, BitWriter};
 
 /// The outcome of reading slice data; the error says what is wrong with it.
 pub(crate) type Syntax<T> = Result<T, &'static str>;
@@ -611,6 +611,165 @@ pub(crate) fn coefficient(
     }
 }
 
+/// A code to write; `len` 0 means that the table has none for the value.
+#[derive(Clone, Copy)]
+struct Word {
+    bits: u16,
+    len: u8,
+}
+
+/// `codes` indexed by value, for writing.
+const fn words<const SIZE: usize>(codes: &[Code]) -> [Word; SIZE] {
+    let mut words = [Word { bits: 0, len: 0 }; SIZE];
+    let mut i = 0;
+    while i < codes.len() {
+        let (bits, len) = parse(codes[i].0);
+        words[codes[i].1 as usize] = Word {
+            bits: bits as u16,
+            len: len as u8,
+        };
+        i += 1;
+    }
+    words
+}
+
+impl BitWriter {
+    #[inline]
+    fn word(&mut self, word: Word) {
+        debug_assert!(word.len > 0, "a value without a code");
+        self.put(word.bits.into(), word.len.into());
+    }
+}
+
+/// The longest run and the highest level that tables B.14 and B.15 have codes for.
+const RUNS: usize = 32;
+const LEVELS: usize = 40;
+
+/// One of the coefficient tables for writing, by run and level.
+pub(crate) struct CoefficientWords {
+    levels: [[Word; LEVELS + 1]; RUNS],
+    end_of_block: Word,
+    escape: Word,
+}
+
+const fn coefficient_words(own: &[Code]) -> CoefficientWords {
+    const NONE: Word = Word { bits: 0, len: 0 };
+    let mut words = CoefficientWords {
+        levels: [[NONE; LEVELS + 1]; RUNS],
+        end_of_block: NONE,
+        escape: NONE,
+    };
+    let mut i = 0;
+    while i < own.len() + COEFFICIENTS_SHARED.len() {
+        let (code, value) = if i < own.len() {
+            own[i]
+        } else {
+            COEFFICIENTS_SHARED[i - own.len()]
+        };
+        let (bits, len) = parse(code);
+        let word = Word {
+            bits: bits as u16,
+            len: len as u8,
+        };
+        match value {
+            END_OF_BLOCK => words.end_of_block = word,
+            ESCAPE => words.escape = word,
+            _ => words.levels[(value >> 8) as usize][(value & 0xFF) as usize] = word,
+        }
+        i += 1;
+    }
+    words
+}
+
+static ADDRESS_INCREMENT_WORDS: [Word; 34] = words(&ADDRESS_INCREMENT);
+static MACROBLOCK_TYPE_I_WORDS: [Word; 32] = words(&MACROBLOCK_TYPE_I);
+static MACROBLOCK_TYPE_P_WORDS: [Word; 32] = words(&MACROBLOCK_TYPE_P);
+static CODED_BLOCK_PATTERN_WORDS: [Word; 64] = words(&CODED_BLOCK_PATTERN);
+static MOTION_CODE_WORDS: [Word; 17] = words(&MOTION_CODE);
+static DC_LUMINANCE_WORDS: [Word; 12] = words(&DC_SIZE_LUMINANCE);
+static DC_CHROMINANCE_WORDS: [Word; 12] = words(&DC_SIZE_CHROMINANCE);
+/// Table B.14 for writing.
+pub(crate) static WORDS_ZERO: CoefficientWords = coefficient_words(&COEFFICIENTS_ZERO);
+/// Table B.15 for writing.
+pub(crate) static WORDS_ONE: CoefficientWords = coefficient_words(&COEFFICIENTS_ONE);
+
+/// The counterparts of the functions above. They write what those read.
+pub(crate) fn write_address_increment(w: &mut BitWriter, mut increment: usize) {
+    while increment > 33 {
+        w.word(ADDRESS_INCREMENT_WORDS[MACROBLOCK_ESCAPE as usize]);
+        increment -= 33;
+    }
+    w.word(ADDRESS_INCREMENT_WORDS[increment]);
+}
+
+/// Not for B pictures, which the encoder does not make.
+pub(crate) fn write_macroblock_type(w: &mut BitWriter, intra_picture: bool, flags: u16) {
+    let words = if intra_picture {
+        &MACROBLOCK_TYPE_I_WORDS
+    } else {
+        &MACROBLOCK_TYPE_P_WORDS
+    };
+    w.word(words[usize::from(flags)]);
+}
+
+pub(crate) fn write_coded_block_pattern(w: &mut BitWriter, pattern: usize) {
+    w.word(CODED_BLOCK_PATTERN_WORDS[pattern]);
+}
+
+pub(crate) fn write_motion_code(w: &mut BitWriter, code: i32) {
+    w.word(MOTION_CODE_WORDS[code.unsigned_abs() as usize]);
+    if code != 0 {
+        w.put((code < 0).into(), 1);
+    }
+}
+
+pub(crate) fn write_dc_difference(w: &mut BitWriter, luma: bool, difference: i32) {
+    let size = 32 - difference.unsigned_abs().leading_zeros();
+    let words = if luma {
+        &DC_LUMINANCE_WORDS
+    } else {
+        &DC_CHROMINANCE_WORDS
+    };
+    w.word(words[size as usize]);
+    let value = if difference < 0 {
+        difference + (1 << size) - 1
+    } else {
+        difference
+    };
+    w.put(value as u32, size);
+}
+
+/// `level` is -2047 to 2047 and not 0. `first` is for the first one of a block that is not intra.
+#[inline]
+pub(crate) fn write_coefficient(
+    w: &mut BitWriter,
+    words: &CoefficientWords,
+    first: bool,
+    run: usize,
+    level: i32,
+) {
+    debug_assert!(level != 0 && level.abs() < 2048 && run < 64);
+    let sign = u32::from(level < 0);
+    let magnitude = level.unsigned_abs() as usize;
+    if first && run == 0 && magnitude == 1 {
+        return w.put(0b10 | sign, 2);
+    }
+    let word = words.levels.get(run).and_then(|l| l.get(magnitude));
+    match word {
+        Some(word) if word.len > 0 => {
+            w.put(u32::from(word.bits) << 1 | sign, u32::from(word.len) + 1);
+        }
+        _ => {
+            w.word(words.escape);
+            w.put((run as u32) << 12 | (level & 0xFFF) as u32, 18);
+        }
+    }
+}
+
+pub(crate) fn write_end_of_block(w: &mut BitWriter, words: &CoefficientWords) {
+    w.word(words.end_of_block);
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -854,6 +1013,79 @@ pub(crate) mod tests {
                     let read = dc_difference(&mut BitReader::new(&data.bytes()), luma);
                     assert_eq!(read, Ok(expected), "size {size}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_written_is_read_back() {
+        /// Checks that `read` gives `value` and reads exactly what `write` wrote.
+        fn check<T: PartialEq + std::fmt::Debug>(
+            value: T,
+            write: impl Fn(&mut BitWriter),
+            read: impl Fn(&mut BitReader) -> Syntax<T>,
+        ) {
+            let mut w = BitWriter::default();
+            write(&mut w);
+            let len = w.len();
+            w.put(0xABCD, 16);
+            let data = w.finish();
+            let mut r = BitReader::new(&data);
+            assert_eq!(read(&mut r), Ok(value));
+            assert_eq!(r.read(16), Some(0xABCD));
+            assert!(r.bytes_read() as u64 == (len + 16).div_ceil(8));
+        }
+        for n in 1..=300 {
+            check(
+                n,
+                |w| write_address_increment(w, n),
+                macroblock_address_increment,
+            );
+        }
+        for (intra, codes, kind) in [
+            (true, &MACROBLOCK_TYPE_I[..], PictureType::I),
+            (false, &MACROBLOCK_TYPE_P, PictureType::P),
+        ] {
+            for &(_, flags) in codes {
+                let read = |r: &mut BitReader| macroblock_type(r, kind);
+                check(flags, |w| write_macroblock_type(w, intra, flags), read);
+            }
+        }
+        for n in 1..64 {
+            check(
+                n as u16,
+                |w| write_coded_block_pattern(w, n),
+                coded_block_pattern,
+            );
+        }
+        for code in -16..=16 {
+            check(code, |w| write_motion_code(w, code), motion_code);
+        }
+        for luma in [true, false] {
+            for d in -2047..=2047 {
+                let read = |r: &mut BitReader| dc_difference(r, luma);
+                check(d, |w| write_dc_difference(w, luma, d), read);
+            }
+        }
+        for (words, table) in [(&WORDS_ZERO, &TABLE_ZERO), (&WORDS_ONE, &TABLE_ONE)] {
+            check(
+                None,
+                |w| write_end_of_block(w, words),
+                |r| coefficient(r, table),
+            );
+            for run in 0..64 {
+                for level in (-2047..=2047).filter(|&l| l != 0) {
+                    let value = Some((run, level));
+                    let write = |w: &mut BitWriter| write_coefficient(w, words, false, run, level);
+                    check(value, write, |r| coefficient(r, table));
+                }
+            }
+        }
+        for level in [-2047, -40, -2, -1, 1, 2, 3, 41] {
+            for run in [0, 1, 31, 32, 63] {
+                let write = |w: &mut BitWriter| write_coefficient(w, &WORDS_ZERO, true, run, level);
+                let read = |r: &mut BitReader| first_coefficient(r, &TABLE_ZERO);
+                check(Some((run, level)), write, read);
             }
         }
     }

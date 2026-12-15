@@ -1,6 +1,7 @@
 //! MPEG-2 video (ISO/IEC 13818-2).
 
 mod decode;
+mod encode;
 mod headers;
 mod idct;
 mod lost;
@@ -8,6 +9,9 @@ mod motion;
 mod vlc;
 
 pub(crate) use decode::SegmentDecoder;
+#[doc(hidden)]
+pub use encode::encode_with_reconstruction;
+pub use encode::{encode, nearest_frame_rate, Mpeg2Config, DEFAULT_QUANTISER};
 
 use decode::check_units;
 use headers::{

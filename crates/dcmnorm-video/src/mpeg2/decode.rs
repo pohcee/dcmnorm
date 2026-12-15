@@ -22,7 +22,7 @@ use crate::{
 };
 
 /// The scan orders of 7.3: the place in a block (row by row) of each coefficient as it is sent.
-const ZIGZAG: [u8; 64] = [
+pub(super) const ZIGZAG: [u8; 64] = [
     0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
     13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59,
     52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
@@ -34,7 +34,7 @@ const ALTERNATE: [u8; 64] = [
 ];
 
 /// The intra matrix of 6.3.11 when none is sent, row by row. The non-intra one is 16 throughout.
-const DEFAULT_INTRA_MATRIX: [u8; 64] = [
+pub(super) const DEFAULT_INTRA_MATRIX: [u8; 64] = [
     8, 16, 19, 22, 26, 27, 29, 34, //
     16, 16, 22, 24, 27, 29, 34, 37, //
     19, 22, 26, 27, 29, 34, 34, 38, //
@@ -460,14 +460,7 @@ impl Decoded {
         let planes = sizes.into_iter().enumerate().map(|(plane, size)| {
             let (width, height) = size;
             let cropped = match &self.planes {
-                Some(planes) => {
-                    let rows = planes.samples[plane].chunks_exact(planes.stride_of(plane));
-                    let mut cropped = Vec::with_capacity(width * height);
-                    for row in rows.take(height) {
-                        cropped.extend_from_slice(&row[..width]);
-                    }
-                    cropped
-                }
+                Some(planes) => planes.cropped(plane, width, height),
                 None => vec![BLACK[plane]; width * height],
             };
             Plane {
@@ -1013,10 +1006,8 @@ impl<'a> Slice<'a> {
         let mut place = 1;
         while let Some((run, level)) = coefficient(&mut self.r, self.intra_table)? {
             let i = self.place(&mut place, run)?;
-            // The standard's 2 * level * matrix * scale / 32, which rounds towards zero.
             let weight = i32::from(self.matrices.values[0][i]);
-            let value = level * weight * self.quantiser_scale / 16;
-            block[i] = value.clamp(-2048, 2047);
+            block[i] = intra_value(level, weight * self.quantiser_scale);
         }
         Ok(block)
     }
@@ -1029,8 +1020,7 @@ impl<'a> Slice<'a> {
         while let Some((run, level)) = next {
             let i = self.place(&mut place, run)?;
             let weight = i32::from(self.matrices.values[1][i]);
-            let value = (2 * level + level.signum()) * weight * self.quantiser_scale / 32;
-            block[i] = value.clamp(-2048, 2047);
+            block[i] = other_value(level, weight * self.quantiser_scale);
             next = coefficient(&mut self.r, &TABLE_ZERO)?;
         }
         Ok(block)
@@ -1070,8 +1060,19 @@ fn first_dc(coding: &PictureCoding) -> [i32; 3] {
     [1 << (7 + coding.intra_dc_precision); 3]
 }
 
+/// What a level of an intra block stands for (7.4.2.3), but for its DC coefficient. `step` is the
+/// matrix entry times the quantiser scale. The division rounds towards zero, as the standard's does.
+pub(super) fn intra_value(level: i32, step: i32) -> i32 {
+    (level * step / 16).clamp(-2048, 2047)
+}
+
+/// The same for a block that is added to a prediction.
+pub(super) fn other_value(level: i32, step: i32) -> i32 {
+    ((2 * level + level.signum()) * step / 32).clamp(-2048, 2047)
+}
+
 /// Mismatch control (7.4.4), then the transform.
-fn transformed(mut block: [i32; 64]) -> [i32; 64] {
+pub(super) fn transformed(mut block: [i32; 64]) -> [i32; 64] {
     // An even sum flips the lowest bit of the last coefficient.
     if block.iter().sum::<i32>() & 1 == 0 {
         block[63] ^= 1;

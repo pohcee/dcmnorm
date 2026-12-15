@@ -1,7 +1,7 @@
 //! Motion vectors (7.6.3) and the predictions made with them (7.6.4 to 7.6.7).
 
-use super::vlc::{dmvector, motion_code, Syntax};
-use crate::bits::BitReader;
+use super::vlc::{dmvector, motion_code, write_motion_code, Syntax};
+use crate::bits::{BitReader, BitWriter};
 
 /// A picture's samples in 4:2:0 planes that hold whole macroblocks.
 pub(crate) struct Planes {
@@ -29,6 +29,16 @@ impl Planes {
 
     pub(crate) fn stride_of(&self, plane: usize) -> usize {
         self.stride / if plane == 0 { 1 } else { 2 }
+    }
+
+    /// The top left `width` x `height` samples of a plane.
+    pub(crate) fn cropped(&self, plane: usize, width: usize, height: usize) -> Vec<u8> {
+        let rows = self.samples[plane].chunks_exact(self.stride_of(plane));
+        let mut cropped = Vec::with_capacity(width * height);
+        for row in rows.take(height) {
+            cropped.extend_from_slice(&row[..width]);
+        }
+        cropped
     }
 }
 
@@ -196,6 +206,14 @@ fn predict<const W: usize>(
     }
 }
 
+/// The luma of `Prediction::add` alone, for a whole macroblock.
+pub(crate) fn predict_luma(source: &Source, vector: Vector) -> [u8; 256] {
+    let mut luma = [0; 256];
+    let rows = Part::Whole.rows(16);
+    predict::<16>(source, 0, vector, rows, &mut luma, false);
+    luma
+}
+
 /// The average, halves rounded up.
 fn mean(a: u8, b: u8) -> u8 {
     ((u16::from(a) + u16::from(b) + 1) >> 1) as u8
@@ -267,6 +285,25 @@ fn read_component(r: &mut BitReader, f_code: u32, prediction: i32) -> Syntax<i32
         return Err("a motion vector is out of range");
     }
     Ok(vector)
+}
+
+/// The counterpart of `read_component`. Both `vector` and `prediction` are in the range of `f_code`.
+pub(crate) fn write_component(w: &mut BitWriter, f_code: u32, prediction: i32, vector: i32) {
+    let r_size = f_code - 1;
+    let range = 32 << r_size;
+    let mut delta = vector - prediction;
+    // A difference that is out of range stands for the same vector after a turn.
+    if delta < -range / 2 {
+        delta += range;
+    } else if delta >= range / 2 {
+        delta -= range;
+    }
+    if delta == 0 {
+        return write_motion_code(w, 0);
+    }
+    let magnitude = delta.abs() - 1;
+    write_motion_code(w, delta.signum() * ((magnitude >> r_size) + 1));
+    w.put((magnitude & ((1 << r_size) - 1)) as u32, r_size);
 }
 
 /// 7.6.3.6: the dual prime vector from `sent`, which is for the field of the same parity, to the
@@ -446,6 +483,25 @@ mod tests {
         assert!(read_component(&mut BitReader::new(&data), 1, 90).is_err());
         for f_code in [0, 10, 15] {
             assert!(read_component(&mut BitReader::new(&data), f_code, 0).is_err());
+        }
+    }
+
+    #[test]
+    fn written_vectors_are_read_back() {
+        for f_code in 1..=5 {
+            let half = 16 << (f_code - 1);
+            for prediction in [-half, -half / 2 - 1, -1, 0, 1, half / 3, half - 1] {
+                for vector in -half..half {
+                    let mut w = BitWriter::default();
+                    write_component(&mut w, f_code, prediction, vector);
+                    let len = w.len();
+                    let data = w.finish();
+                    let mut r = BitReader::new(&data);
+                    let read = read_component(&mut r, f_code, prediction);
+                    assert_eq!(read, Ok(vector), "{f_code} {prediction}");
+                    assert_eq!(r.bytes_read() as u64, len.div_ceil(8));
+                }
+            }
         }
     }
 

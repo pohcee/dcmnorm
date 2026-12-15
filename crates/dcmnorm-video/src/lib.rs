@@ -1,5 +1,5 @@
-//! Native video support for dcmnorm: frames, colour conversion and (in later
-//! stages) the codecs. DICOM-free, no C, no unsafe.
+//! Native video support for dcmnorm: frames, colour conversion and the codecs
+//! (MPEG-2 so far). DICOM-free, no C, no unsafe.
 
 #![forbid(unsafe_code)]
 
@@ -7,7 +7,7 @@ mod bits;
 mod color;
 pub mod container;
 mod frame;
-mod mpeg2;
+pub mod mpeg2;
 mod segment;
 
 pub use color::{from_grey8, from_rgb8, to_grey8, to_rgb8};

@@ -1,5 +1,6 @@
 //! The 8x8 inverse DCT in integers: the same result on every target, within the error bounds of
-//! IEEE 1180 that ISO/IEC 13818-2 Annex A asks for.
+//! IEEE 1180 that ISO/IEC 13818-2 Annex A asks for. And the forward one for the encoder, of which the
+//! standard asks nothing.
 
 /// Fraction bits of the constants below.
 const CONST_BITS: u32 = 24;
@@ -60,6 +61,57 @@ pub(crate) fn idct(block: &mut [i32; 64]) {
         for (r, v) in column.into_iter().enumerate() {
             let sample = (v + (1 << (COLUMN_SHIFT - 1))) >> COLUMN_SHIFT;
             block[r * 8 + c] = sample.clamp(-256, 255) as i32;
+        }
+    }
+}
+
+/// Fraction bits of the coefficients that `fdct` gives.
+pub(crate) const FDCT_BITS: u32 = 4;
+
+/// Turns samples (each -255 to 255, row by row) into coefficients, in 1 / 2^FDCT_BITS.
+pub(crate) fn fdct(block: &mut [i32; 64]) {
+    // The constants above with fewer bits, so that all fits 32: one pass grows a value at most 2.83
+    // times, so 255 gives at most 255 * 2.83 * 2.83 * 2^(4 + 14) < 2^30.
+    const BITS: u32 = 14;
+    const fn short(c: i64) -> i32 {
+        ((c + (1 << (CONST_BITS - BITS - 1))) >> (CONST_BITS - BITS)) as i32
+    }
+    const K: [i32; 8] = [
+        0,
+        short(C1),
+        short(C2),
+        short(C3),
+        short(C4),
+        short(C5),
+        short(C6),
+        short(C7),
+    ];
+    #[inline(always)]
+    fn pass(x: [i32; 8], shift: u32) -> [i32; 8] {
+        let [s0, s1, s2, s3] = std::array::from_fn(|i| x[i] + x[7 - i]);
+        let [d0, d1, d2, d3] = std::array::from_fn(|i| x[i] - x[7 - i]);
+        let (outer, inner) = (s0 + s3, s1 + s2);
+        let (outer_diff, inner_diff) = (s0 - s3, s1 - s2);
+        let out = [
+            K[4] * (outer + inner),
+            K[1] * d0 + K[3] * d1 + K[5] * d2 + K[7] * d3,
+            K[2] * outer_diff + K[6] * inner_diff,
+            K[3] * d0 - K[7] * d1 - K[1] * d2 - K[5] * d3,
+            K[4] * (outer - inner),
+            K[5] * d0 - K[1] * d1 + K[7] * d2 + K[3] * d3,
+            K[6] * outer_diff - K[2] * inner_diff,
+            K[7] * d0 - K[5] * d1 + K[3] * d2 - K[1] * d3,
+        ];
+        out.map(|v| (v + (1 << (shift - 1))) >> shift)
+    }
+    for r in 0..8 {
+        let row = pass(std::array::from_fn(|c| block[r * 8 + c]), BITS - FDCT_BITS);
+        block[r * 8..r * 8 + 8].copy_from_slice(&row);
+    }
+    for c in 0..8 {
+        let column = pass(std::array::from_fn(|r| block[r * 8 + c]), BITS);
+        for (r, v) in column.into_iter().enumerate() {
+            block[r * 8 + c] = v;
         }
     }
 }
@@ -166,6 +218,42 @@ mod tests {
                     idct(&mut block);
                     assert_eq!(block, reference);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn the_forward_transform_is_exact_to_a_fraction() {
+        let t = basis();
+        let check = |samples: [i32; 64]| {
+            let mut out = samples;
+            fdct(&mut out);
+            for (n, got) in out.into_iter().enumerate() {
+                let exact: f64 = (0..64)
+                    .map(|i| t[n / 8][i / 8] * t[n % 8][i % 8] * f64::from(samples[i]))
+                    .sum();
+                let got = f64::from(got) / f64::from(1 << FDCT_BITS);
+                // Half a unit of rounding in either pass, and what the short constants lose.
+                assert!((got - exact).abs() < 0.35, "{n}: {got} for {exact}");
+            }
+        };
+        let mut random = Random(1);
+        for high in [3, 60, 255] {
+            for _ in 0..2000 {
+                check(std::array::from_fn(|_| random.next(high, high)));
+            }
+        }
+        // The signs that make each coefficient as large as it gets.
+        for n in 0..64 {
+            for flip in [1.0, -1.0] {
+                check(std::array::from_fn(|i| {
+                    let positive = t[n / 8][i / 8] * t[n % 8][i % 8] * flip >= 0.0;
+                    if positive {
+                        255
+                    } else {
+                        -255
+                    }
+                }));
             }
         }
     }
