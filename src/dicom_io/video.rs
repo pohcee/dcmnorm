@@ -279,6 +279,10 @@ pub(crate) fn label(
             .find(|other| rate_for(other, width, height, samples, fps).is_ok());
         let advice = match (other, h264_for(width, height, fps)) {
             (Some(other), _) => format!("Use {other} instead."),
+            // H.264 keeps the rate, and lossless HTJ2K keeps the pixels too.
+            (None, Some(target)) if h264 && broken.contains(RATE_RULE) => {
+                format!("Use {target} (H.264) or {LOSSLESS} instead.")
+            }
             (None, Some(target)) if h264 => format!("Use {target} (H.264) instead."),
             (None, Some(target)) => format!("{target} (H.264) allows it. {}", no_h264_here()),
             (None, None) => {
@@ -288,6 +292,9 @@ pub(crate) fn label(
         format!("{broken}. {advice}")
     })
 }
+
+/// Why a stream may not name a rate other than the one recorded.
+const RATE_RULE: &str = "Cine Rate and Frame Time are to agree with the stream";
 
 /// What to do when H.264 would be the answer but cannot be written.
 fn no_h264_here() -> String {
@@ -355,25 +362,33 @@ fn rate_for(
                 ntsc(60000),
                 whole(60),
             ];
-            let (rates, most) = match (width, height) {
-                (1280, 720) => (&rates[..], 60),
-                (1920, 1080) => (&rates[..3], 30),
+            let (rates, named) = match (width, height) {
+                (1280, 720) => (&rates[..], "25, 29.97, 30, 50, 59.94 and 60"),
+                (1920, 1080) => (&rates[..3], "25, 29.97 and 30"),
                 _ => {
                     return Err(format!(
                         "{NAME} allows images of 1280x720 and 1920x1080 only, not {width}x{height}"
                     ))
                 }
             };
-            if fps.round() > f64::from(most) {
-                return Err(format!(
-                    "{NAME} allows up to {most} frames a second for {width}x{height}, not {shown}"
-                ));
-            }
-            let distance = |r: &Rational| (f64::from(r.num) / f64::from(r.den) - fps).abs();
+            // The rate is recorded as CineRate or FrameTime, which are rounded: 30 for 29.97, 33 or
+            // 33.33 ms for 30. A recorded rate is taken to be a rate of the table when its frame
+            // time is within half a millisecond of the table's, the most that rounding to whole
+            // milliseconds can move it. That passes 33 ms and 17 ms, and refuses 24 fps (41.67 ms,
+            // 1.7 ms from 25) and 10 fps. The table's rates differ by more than this, but for 30
+            // and 29.97, or 60 and 59.94, which cannot be told apart: the nearer one is signalled.
+            let millis = |r: &Rational| 1000.0 * f64::from(r.den) / f64::from(r.num);
+            let off = |r: &Rational| (millis(r) - 1000.0 / fps).abs();
             let nearest = rates
                 .iter()
-                .min_by(|a, b| distance(a).total_cmp(&distance(b)));
-            Ok(*nearest.expect("there are rates"))
+                .filter(|r| off(r) <= 0.5)
+                .min_by(|a, b| off(a).total_cmp(&off(b)));
+            nearest.copied().ok_or_else(|| {
+                format!(
+                    "{NAME} allows {named} frames a second for {width}x{height} ({RATE_RULE}, \
+                     PS3.5 8.2.6), not {shown}"
+                )
+            })
         }
         _ => Err(format!("{uid} is not an MPEG-2 transfer syntax")),
     }
@@ -557,7 +572,9 @@ pub(crate) fn encode(object: &DefaultDicomObject, uid: &str) -> Result<Vec<u8>, 
     }
     let source = Source::of(object, &shape)?;
     // A file without timing is taken to be at 25 frames a second, the one rate that every size may
-    // have. The stream only names a rate: the DICOM attributes keep saying what is true.
+    // have: the attributes say nothing, so the stream disagrees with none. A recorded rate that the
+    // label cannot signal is refused (PS3.5 8.2.5 and 8.2.6); for Main Level the stream still
+    // names the nearest rate.
     let recorded = mpeg::recorded_frame_rate(object).filter(|_| source.frames > 1);
     let fps = recorded.unwrap_or(25.0);
     let (width, height) = (u32::from(shape.columns), u32::from(shape.rows));

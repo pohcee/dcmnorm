@@ -154,8 +154,11 @@ standard's rules. We check them:
 
 A refusal says which rule was broken and, when one exists, which target would work. Movies pick
 whatever H.264 level the video needs. `--list-transfer-syntaxes` and `can_encode_transfer_syntax`
-report exactly this table. When the source frame rate isn't one MPEG-2 can signal, the stream
-carries the nearest allowed rate and the DICOM timing attributes keep the real one (call).
+report exactly this table. When the source frame rate isn't one MPEG-2 can signal, `.100` signals
+the nearest allowed rate and the DICOM timing attributes keep the real one (call). `.101` refuses
+it (owner's decision): PS3.5 8.2.6 says Cine Rate and Frame Time shall be consistent with table 8-2.
+A recorded rate within half a millisecond of a table rate, in frame time, passes (rounded
+attributes); a file with no recorded rate is signalled at 25.
 
 **Grey images to H.264 (owner's decision).** The standard allows only three-sample colour
 there. Grey frames are converted, so the result looks the same but is no longer grey data that can

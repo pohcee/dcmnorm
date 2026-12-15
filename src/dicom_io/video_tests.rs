@@ -381,17 +381,21 @@ fn label_rules() {
         // FrameTime is often rounded: 33.3 ms and 33 ms both mean 30 a second.
         (MAIN, 720, 480, 3, 1000.0 / 33.3, rate(30, 1)),
         (MAIN, 720, 480, 3, 1000.0 / 33.0, rate(30, 1)),
-        // PS3.5 table 8-2 has no 24 and no 23.976.
+        // PS3.5 table 8-2: the rates of the table, as they are rounded in the attributes.
         (HIGH, 1920, 1080, 3, 25.0, rate(25, 1)),
-        (HIGH, 1920, 1080, 3, 10.0, rate(25, 1)),
-        (HIGH, 1920, 1080, 3, 24.0, rate(25, 1)),
-        (HIGH, 1920, 1080, 1, 23.976, rate(25, 1)),
         (HIGH, 1920, 1080, 3, 29.97, rate(30000, 1001)),
         (HIGH, 1920, 1080, 3, 30.0, rate(30, 1)),
-        (HIGH, 1280, 720, 3, 48.0, rate(50, 1)),
+        (HIGH, 1920, 1080, 1, 1000.0 / 33.367, rate(30000, 1001)),
+        (HIGH, 1920, 1080, 3, 1000.0 / 33.33, rate(30, 1)),
+        (HIGH, 1920, 1080, 3, 1000.0 / 33.0, rate(30, 1)),
+        (HIGH, 1920, 1080, 3, 1000.0 / 40.0, rate(25, 1)),
+        (HIGH, 1280, 720, 3, 50.0, rate(50, 1)),
         (HIGH, 1280, 720, 3, 59.94, rate(60000, 1001)),
         (HIGH, 1280, 720, 3, 60.0, rate(60, 1)),
         (HIGH, 1280, 720, 3, 1000.0 / 16.6, rate(60, 1)),
+        (HIGH, 1280, 720, 3, 1000.0 / 16.67, rate(60, 1)),
+        (HIGH, 1280, 720, 3, 1000.0 / 17.0, rate(60000, 1001)),
+        (HIGH, 1280, 720, 3, 1000.0 / 20.0, rate(50, 1)),
     ] {
         let what = format!("{uid} {width}x{height} at {fps}");
         assert_eq!(
@@ -413,6 +417,35 @@ fn label_rules() {
         // Above 60 in general, above 30 for 1080 lines.
         (HIGH, 1280, 720, 3, 62.5, vec!["60", "62.5", H264]),
         (HIGH, 1920, 1080, 3, 50.0, vec!["30", "50", H264_42]),
+        // Rates that table 8-2 does not have are refused, not written as the nearest one.
+        (
+            HIGH,
+            1920,
+            1080,
+            3,
+            24.0,
+            vec!["8.2.6", "24", "25", H264, HTJ2K],
+        ),
+        (
+            HIGH,
+            1280,
+            720,
+            3,
+            10.0,
+            vec!["8.2.6", "10", "25", H264, HTJ2K],
+        ),
+        (HIGH, 1280, 720, 1, 23.976, vec!["8.2.6", "24", H264, HTJ2K]),
+        (
+            HIGH,
+            1280,
+            720,
+            3,
+            48.0,
+            vec!["8.2.6", "48", "50", H264, HTJ2K],
+        ),
+        (HIGH, 1280, 720, 3, 1000.0 / 41.67, vec!["24", HTJ2K]),
+        (HIGH, 1280, 720, 3, 1000.0 / 16.0, vec!["62.5", HTJ2K]),
+        (HIGH, 1280, 720, 3, 35.0, vec!["35", HTJ2K]),
         // Odd sizes, and what is beyond H.264's levels, have no video syntax to go to.
         (MAIN, 1023, 767, 3, 25.0, vec!["1023x767", HTJ2K]),
         (MAIN, 6000, 4000, 1, 25.0, vec!["6000x4000", HTJ2K]),
@@ -472,9 +505,61 @@ fn ten_fps_keeps_its_timing() {
     assert_eq!(signalled_rate(&encoded), (24000, 1001));
     assert!(psnr(&pixels(&source), &pixels(&back)) >= 35.0);
 
+    // High Level has no 10 fps: it is refused, not written as 25 beside a FrameTime of 100.
     let mut high = cine(1280, 720, 1, 2);
     put_text(&mut high, tags::FRAME_TIME, VR::DS, "100");
-    assert_eq!(signalled_rate(&to(&high, HIGH)), (25, 1));
+    let message = refusal(&high, HIGH);
+    assert!(
+        message.contains("8.2.6") && message.contains(HTJ2K),
+        "{message}"
+    );
+}
+
+/// What the attributes of a file may say for High Level, rounded as they usually are.
+#[test]
+fn high_level_takes_the_rounded_rates_of_its_table() {
+    for (tag, vr, value, signalled) in [
+        (tags::CINE_RATE, VR::IS, "30", (30, 1)),
+        (tags::CINE_RATE, VR::IS, "60", (60, 1)),
+        (tags::CINE_RATE, VR::IS, "29.97", (30000, 1001)),
+        (tags::FRAME_TIME, VR::DS, "33.33", (30, 1)),
+        (tags::FRAME_TIME, VR::DS, "33", (30, 1)),
+        (tags::FRAME_TIME, VR::DS, "40", (25, 1)),
+        (tags::FRAME_TIME, VR::DS, "16.67", (60, 1)),
+    ] {
+        let mut source = cine(1280, 720, 1, 2);
+        put_text(&mut source, tag, vr, value);
+        let encoded = to(&source, HIGH);
+        assert_eq!(signalled_rate(&encoded), signalled, "{value}");
+        // The attributes keep what they said.
+        assert_eq!(text(&encoded, tag).as_deref(), Some(value));
+    }
+    for (tag, vr, value) in [
+        (tags::CINE_RATE, VR::IS, "24"),
+        (tags::CINE_RATE, VR::IS, "10"),
+        (tags::FRAME_TIME, VR::DS, "41.67"),
+        (tags::FRAME_TIME_VECTOR, VR::DS, "0\\100"),
+    ] {
+        let mut source = cine(1280, 720, 1, 2);
+        put_text(&mut source, tag, vr, value);
+        let message = refusal(&source, HIGH);
+        assert!(message.contains("8.2.6"), "{value}: {message}");
+    }
+}
+
+/// Without a recorded rate nothing disagrees with the 25 in the stream, so High Level takes the
+/// file as it does Main Level.
+#[test]
+fn high_level_without_a_rate_signals_25() {
+    let source = cine(1280, 720, 1, 2);
+    let encoded = to(&source, HIGH);
+    assert_eq!(signalled_rate(&encoded), (25, 1));
+    assert_eq!(text(&encoded, tags::CINE_RATE), None);
+    assert_eq!(text(&encoded, tags::FRAME_TIME), None);
+    // One image has no rate to disagree with.
+    let mut still = cine(1280, 720, 1, 1);
+    put_text(&mut still, tags::CINE_RATE, VR::IS, "10");
+    assert_eq!(signalled_rate(&to(&still, HIGH)), (25, 1));
 }
 
 /// 60 a second is too fast for `.100`, also when only FrameTime or FrameTimeVector says so.
