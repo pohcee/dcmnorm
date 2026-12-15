@@ -51,20 +51,48 @@ pub(crate) struct DicomVideo<'a> {
     samples_per_pixel: u16,
 }
 
+/// Why a video could not be opened. The logic check tells apart a stream that is no video of the
+/// codec from one it only does not read; everything else just wants the text.
+pub(crate) enum OpenError {
+    Video(VideoError),
+    Other(String),
+}
+
+impl From<String> for OpenError {
+    fn from(text: String) -> Self {
+        OpenError::Other(text)
+    }
+}
+
+impl From<VideoError> for OpenError {
+    fn from(error: VideoError) -> Self {
+        OpenError::Video(error)
+    }
+}
+
+impl From<OpenError> for String {
+    fn from(error: OpenError) -> Self {
+        match error {
+            OpenError::Video(error) => error.to_string(),
+            OpenError::Other(text) => text,
+        }
+    }
+}
+
 /// The bare video stream in the object's pixel data, and what its container lost.
 pub(crate) fn stream_of(
     object: &DefaultDicomObject,
     codec: VideoCodec,
-) -> Result<(Cow<'_, [u8]>, Option<String>), String> {
+) -> Result<(Cow<'_, [u8]>, Option<String>), OpenError> {
     // The Basic Offset Table is not one of these, and padding at the end is no harm to a stream.
     match mpeg::video_fragments(object)? {
         [whole] => {
-            let track = container::elementary_stream(whole, codec).map_err(|e| e.to_string())?;
+            let track = container::elementary_stream(whole, codec)?;
             Ok((track.stream, track.incomplete))
         }
         parts => {
             let joined = parts.concat();
-            let track = container::elementary_stream(&joined, codec).map_err(|e| e.to_string())?;
+            let track = container::elementary_stream(&joined, codec)?;
             let incomplete = track.incomplete;
             let unwrapped = match track.stream {
                 Cow::Owned(stream) => Some(stream),
@@ -77,14 +105,19 @@ pub(crate) fn stream_of(
 }
 
 pub(crate) fn open(object: &DefaultDicomObject) -> Result<DicomVideo<'_>, String> {
+    open_typed(object).map_err(String::from)
+}
+
+/// [`open`], with the kind of failure kept.
+pub(crate) fn open_typed(object: &DefaultDicomObject) -> Result<DicomVideo<'_>, OpenError> {
     let uid = object.meta().transfer_syntax();
     let codec =
         video_codec_of(uid).ok_or_else(|| format!("unsupported video transfer syntax: {uid}"))?;
     let shape = Shape::of(object)?;
     let (stream, incomplete) = stream_of(object, codec)?;
-    let index = index(&stream, codec, &Limits::default()).map_err(|e| e.to_string())?;
+    let index = index(&stream, codec, &Limits::default())?;
     if index.frame_count() == 0 {
-        return Err("the video stream holds no frames".to_owned());
+        return Err("the video stream holds no frames".to_owned().into());
     }
     Ok(DicomVideo {
         stream,

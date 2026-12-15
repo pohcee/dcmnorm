@@ -1311,3 +1311,35 @@ fn a_fragmentable_target_is_refused_at_once() {
 fn mpeg_engine_works() -> bool {
     cfg!(feature = "ffmpeg-codec-linked") || super::io::ffmpeg_available()
 }
+
+/// Bytes that are no MPEG-2, or valid MPEG-2 that is not read, are not silent in the logic check.
+#[test]
+fn the_logic_check_reports_a_stream_that_cannot_be_read() {
+    const UNREADABLE: &str = "pixel/video-stream-unreadable";
+    let with_stream = |stream: Vec<u8>| {
+        let mut object = clip("ipb_closed");
+        set_fragments(&mut object, vec![], vec![stream]);
+        object
+    };
+    let junk = with_stream(vec![0x55; 4000]);
+    assert_eq!(logic(&junk), [(UNREADABLE, true)]);
+    let message = &super::check_dicom_logic(&junk).findings[0].message;
+    assert!(message.contains("can't be read"), "{message}");
+
+    // Another codec's stream under an MPEG-2 transfer syntax.
+    let h264 = fragments(&read("video/h264/h264_small.dcm")).concat();
+    assert_eq!(logic(&with_stream(h264)), [(UNREADABLE, true)]);
+
+    // Valid, but 4:2:2 (chroma_format 2 in the sequence extension), which is not read.
+    let mut stream = fragments(&clip("ipb_closed")).concat();
+    let at = stream
+        .windows(4)
+        .position(|w| w == [0, 0, 1, 0xB5])
+        .unwrap();
+    assert_eq!(stream[at + 4] >> 4, 1, "a sequence extension");
+    stream[at + 5] = (stream[at + 5] & !0x06) | 0x04;
+    assert_eq!(logic(&with_stream(stream)), [(UNREADABLE, false)]);
+
+    // What is healthy stays silent.
+    assert_eq!(logic(&clip("ipb_closed")), []);
+}

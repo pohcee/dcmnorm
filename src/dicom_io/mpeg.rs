@@ -474,17 +474,57 @@ pub fn video_frame_count_note(object: &DefaultDicomObject) -> Option<String> {
     claim.note(held, incomplete)
 }
 
-/// The note for `--check-dicom-logic`, and whether it is about the frames themselves and not only
-/// about attributes for each of them. For video that is counted without decoding it or calling
+/// What `--check-dicom-logic` says about a video that is counted without decoding it or calling
 /// FFmpeg: MPEG-2.
-pub(super) fn quick_frame_count_note(object: &DefaultDicomObject) -> Option<(String, bool)> {
+pub(super) struct QuickNote {
+    pub(super) rule: &'static str,
+    pub(super) message: String,
+    pub(super) is_error: bool,
+}
+
+/// The note for `--check-dicom-logic`. A stream that can't be read is a finding too: nothing else
+/// about its frames can be checked, and the file would not convert or render.
+pub(super) fn quick_frame_count_note(object: &DefaultDicomObject) -> Option<QuickNote> {
     if !is_native_video(transfer_syntax_uid(object)) {
         return None;
     }
     let claim = VideoFrameClaim::of(object)?;
-    let (held, incomplete) = count_frames(object).ok()?;
-    let frames_wrong = claim.number_of_frames.count != Some(held) || incomplete.is_some();
-    Some((claim.note(held, incomplete)?, frames_wrong))
+    #[cfg(feature = "video-codec")]
+    {
+        let video = match video::open_typed(object) {
+            Ok(video) => video,
+            Err(error) => {
+                use dcmnorm_video::VideoError;
+                // Valid MPEG-2 that uses something we don't read is no fault of the file.
+                let is_error = !matches!(
+                    error,
+                    video::OpenError::Video(
+                        VideoError::Unsupported(_) | VideoError::TooLarge { .. }
+                    )
+                );
+                return Some(QuickNote {
+                    rule: "pixel/video-stream-unreadable",
+                    message: format!(
+                        "the MPEG-2 video stream can't be read: {}",
+                        String::from(error)
+                    ),
+                    is_error,
+                });
+            }
+        };
+        let (held, incomplete) = (video.index.frame_count().into(), video.incomplete);
+        let frames_wrong = claim.number_of_frames.count != Some(held) || incomplete.is_some();
+        Some(QuickNote {
+            rule: "pixel/video-frame-count-mismatch",
+            message: claim.note(held, incomplete)?,
+            is_error: frames_wrong,
+        })
+    }
+    #[cfg(not(feature = "video-codec"))]
+    {
+        let _ = claim;
+        None
+    }
 }
 
 /// How many frames the object's stream holds, and what its container lost.

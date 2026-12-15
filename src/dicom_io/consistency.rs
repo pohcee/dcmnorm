@@ -498,16 +498,16 @@ fn check_pixel_structure(object: &DefaultDicomObject, findings: &mut Vec<Consist
             }
             // MPEG-2 only: H.264 and HEVC frames are counted by decoding them all with FFmpeg, which
             // is too slow for this check and may not be installed.
-            if let Some((note, frames_wrong)) = mpeg::quick_frame_count_note(object) {
+            if let Some(note) = mpeg::quick_frame_count_note(object) {
                 push(
                     findings,
-                    if frames_wrong {
+                    if note.is_error {
                         Severity::Error
                     } else {
                         Severity::Warning
                     },
-                    "pixel/video-frame-count-mismatch",
-                    note,
+                    note.rule,
+                    note.message,
                     vec![tags::NUMBER_OF_FRAMES, tags::PIXEL_DATA],
                 );
             }
