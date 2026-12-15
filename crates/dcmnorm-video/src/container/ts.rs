@@ -344,6 +344,12 @@ struct Pes {
     scrambled: bool,
     /// Packets whose header could not be read.
     bad_headers: u32,
+    /// The stream announced a gap since this packet began, so missing data is no loss.
+    announced_gap: bool,
+    /// Packets that ended before their length, or within their header.
+    cut_short: u32,
+    /// Data that belongs to no packet counts as one too: the video moved here from another PID.
+    moved: bool,
 }
 
 #[derive(Default, PartialEq)]
@@ -358,12 +364,12 @@ enum PesState {
 impl Pes {
     fn push(&mut self, pusi: bool, payload: &[u8], out: &mut Vec<u8>) {
         if pusi {
+            self.finish();
             self.state = PesState::Header;
-            self.head.clear();
-            self.remaining = None;
         }
         match self.state {
-            PesState::Idle | PesState::Skip => {}
+            PesState::Idle => self.cut_short += u32::from(std::mem::take(&mut self.moved)),
+            PesState::Skip => {}
             PesState::Data => self.emit(payload, out),
             PesState::Header => {
                 // The header can in principle run over several packets.
@@ -391,6 +397,21 @@ impl Pes {
                 self.emit(&head[need..], out);
             }
         }
+    }
+
+    /// Ends the current packet. One without a length (0) is over whenever the next one starts.
+    fn finish(&mut self) {
+        let unfinished = match self.state {
+            PesState::Idle | PesState::Skip => false,
+            PesState::Header => true,
+            PesState::Data => self.remaining.is_some_and(|left| left > 0),
+        };
+        self.cut_short += u32::from(unfinished && !self.announced_gap);
+        self.state = PesState::Idle;
+        self.head.clear();
+        self.remaining = None;
+        self.announced_gap = false;
+        self.moved = false;
     }
 
     fn emit(&mut self, chunk: &[u8], out: &mut Vec<u8>) {
@@ -440,6 +461,8 @@ pub(crate) fn extract(
             });
             if let Some(pid) = moved.filter(|&p| p != video_pid) {
                 video_pid = pid;
+                pes.finish();
+                pes.moved = true;
                 previous = None;
                 last_cc = None;
             }
@@ -457,6 +480,7 @@ pub(crate) fn extract(
         if pkt.scrambled {
             return Err(VideoError::Unsupported("scrambled transport stream".into()));
         }
+        pes.announced_gap |= pkt.discontinuity;
         if !pkt.has_payload {
             if pkt.discontinuity {
                 // The counter of the next payload packet follows this one's.
@@ -489,6 +513,12 @@ pub(crate) fn extract(
                 "scrambled transport stream (PES scrambling)".into(),
             ));
         }
+    }
+    pes.finish();
+    if pes.cut_short > 0 {
+        note_loss(&mut incomplete, || {
+            "a PES packet on the video PID is cut short".into()
+        });
     }
     if pes.bad_headers > 0 {
         note_loss(&mut incomplete, || {

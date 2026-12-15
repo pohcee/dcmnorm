@@ -41,6 +41,7 @@ fn walk(data: &[u8], mut f: impl FnMut(u8, &[u8], bool)) {
             }
             code => {
                 let Some(length) = be16(data, at + 4) else {
+                    f(code, &[], true);
                     return;
                 };
                 let body_start = at + 6;
@@ -225,11 +226,12 @@ pub(crate) fn extract(
     let mut chosen = None;
     let (mut others, mut unknown) = (Vec::new(), None);
     for (id, sniffer, scrambled) in &streams {
-        if *scrambled {
-            return Err(VideoError::Unsupported("scrambled program stream".into()));
-        }
         let kind = match map.iter().find(|m| m.0 == *id) {
             Some(&(_, t)) => codec_of_stream_type(t).map_or(Kind::UnknownType(t), Kind::Known),
+            // It may be the wanted one.
+            None if *scrambled => {
+                return Err(VideoError::Unsupported("scrambled program stream".into()));
+            }
             None => Kind::Known(sniffer.codec()),
         };
         match kind {
@@ -294,6 +296,10 @@ pub(crate) fn extract(
 
 /// Program stream map: (stream_id, stream_type) pairs of its elementary streams.
 fn read_stream_map(body: &[u8], map: &mut Vec<(u8, u8)>) {
+    // One that is not in force yet (current_next_indicator) says nothing about this data.
+    if body.first().is_none_or(|b| b & 0x80 == 0) {
+        return;
+    }
     let Some(info) = be16(body, 2) else { return };
     let Some(len_at) = 4usize.checked_add(info as usize) else {
         return;

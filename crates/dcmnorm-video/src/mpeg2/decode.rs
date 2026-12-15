@@ -15,10 +15,11 @@ use super::vlc::{
     coded_block_pattern, coefficient, dc_difference, first_coefficient, macroblock,
     macroblock_address_increment, macroblock_type, CoefficientTable, Syntax, TABLE_ONE, TABLE_ZERO,
 };
-use super::{check_repeat, HeadersInForce, Info, MatrixSource};
+use super::{check_repeat, color_of, HeadersInForce, Info, MatrixSource};
 use crate::bits::BitReader;
 use crate::{
-    AccessUnit, ChromaFormat, Frame, FrameStatus, Plane, Samples, Segment, VideoError, VideoIndex,
+    AccessUnit, ChromaFormat, ColorInfo, Frame, FrameStatus, Plane, Samples, Segment, VideoError,
+    VideoIndex,
 };
 
 /// The scan orders of 7.3: the place in a block (row by row) of each coefficient as it is sent.
@@ -115,6 +116,7 @@ pub(super) fn check_units(stream: &[u8], index: &VideoIndex) -> Vec<Checked> {
 /// A picture with all its slices decoded.
 struct Decoded {
     display_index: u32,
+    color: ColorInfo,
     /// `None` when none of it can be read; it counts as black.
     planes: Option<Planes>,
     damage: Damage,
@@ -165,13 +167,14 @@ impl<'a> SegmentDecoder<'a> {
             }
             let unit = self.units.next().ok_or_else(wrong_index)?;
             let picture = self.decode_unit(&unit)?;
-            if unit.headless {
-                self.unknown = Some(picture);
-            } else if unit.reference {
+            if unit.reference && !unit.headless {
                 self.references.swap(0, 1);
                 self.references[1] = Some(picture);
             } else if unit.display_index == next {
                 return Ok(picture.frame(self.index));
+            } else if unit.headless && unit.display_index > next {
+                // Only one can wait: the next picture that has to wait shows this one first.
+                self.unknown = Some(picture);
             }
         }
     }
@@ -182,6 +185,7 @@ impl<'a> SegmentDecoder<'a> {
             .and_then(|end| self.stream.get(unit.offset..end))
             .ok_or_else(wrong_index)?;
 
+        let color = color_of(&self.index.headers, unit);
         let (mb_width, mb_height) = size_in_macroblocks(self.index);
         let unreadable = if unit.headless {
             Some("its picture header is lost or cannot be read")
@@ -194,6 +198,7 @@ impl<'a> SegmentDecoder<'a> {
         if let Some(reason) = unreadable {
             return Ok(Decoded {
                 display_index: unit.display_index,
+                color,
                 planes: None,
                 damage: Damage {
                     reason: Some(reason.into()),
@@ -293,6 +298,7 @@ impl<'a> SegmentDecoder<'a> {
         }
         Ok(Decoded {
             display_index: unit.display_index,
+            color,
             planes: picture.planes,
             damage,
             uses_earlier,
@@ -475,7 +481,7 @@ impl Decoded {
             height,
             bit_depth: 8,
             chroma: ChromaFormat::Yuv420,
-            color: index.color,
+            color: self.color,
             planes: planes.collect(),
             status: damage.map_or(FrameStatus::Good, FrameStatus::Damaged),
         }
@@ -707,10 +713,10 @@ impl<'a> Slice<'a> {
             Ok(())
         };
         // The first increment counts from just before the row.
-        let mut next = 0;
+        let mut next = 0usize;
         loop {
             let step = macroblock_address_increment(&mut self.r)?;
-            let column = (next + step - 1).min(picture.mb_width);
+            let column = next.saturating_add(step - 1).min(picture.mb_width);
             if column == picture.mb_width {
                 return Err("it runs past the end of its row");
             }

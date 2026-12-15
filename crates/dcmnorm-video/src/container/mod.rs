@@ -33,7 +33,8 @@ pub fn detect(data: &[u8]) -> Container {
     if data.starts_with(&[0, 0, 1, 0xB3]) {
         return Container::Bare;
     }
-    if data.starts_with(&[0, 0, 1, 0xBA]) {
+    // Packs, or video PES packets on their own (MPEG-PES). No bare stream starts with those codes.
+    if let Some([0, 0, 1, 0xBA | 0xE0..=0xEF]) = data.get(..4) {
         return Container::MpegPs;
     }
     if mp4::looks_like_mp4(data) {

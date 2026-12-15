@@ -585,6 +585,16 @@ fn the_display_extension_sets_the_matrix() {
         assert_eq!(ix.color.matrix, matrix, "matrix_coefficients {code}");
         assert!(!ix.color.full_range);
     }
+    // One that is cut short says nothing, not even that there is no colour description.
+    let cut = code(0xB5, &[0x20]);
+    let parts = [
+        seq(64, 48),
+        seq_ext(1, 1),
+        cut,
+        display_ext(1),
+        pic(0, 1, 3),
+    ];
+    assert_eq!(idx(&build(&parts)).unwrap().color.matrix, Matrix::Bt709);
     assert_eq!(
         idx(&build(&[header(), pic(0, 1, 3)])).unwrap().color.matrix,
         Matrix::Bt601
@@ -640,7 +650,7 @@ fn an_unreadable_first_extension_is_not_mpeg1() {
     // chroma_format 0 is forbidden: the extension is there but unreadable.
     let bad = seq_ext(0, 1);
     let s = build(&[seq(64, 48), bad.clone(), pic(0, 1, 3)]);
-    assert!(!matches!(idx(&s), Err(VideoError::Unsupported(m)) if m.contains("MPEG-1")),);
+    assert!(matches!(idx(&s), Err(VideoError::NotVideo(_))));
     // A later good header makes the stream indexable.
     let s = build(&[seq(64, 48), bad, header(), pic(0, 1, 3)]);
     let ix = idx(&s).unwrap();

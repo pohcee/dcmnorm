@@ -165,7 +165,11 @@ pub(crate) fn parse_display_ext(payload: &[u8]) -> Option<ColorInfo> {
             _ => Matrix::Bt601,
         };
     }
-    Some(color)
+    // The display size, with a marker bit in the middle: a shorter extension is a damaged one.
+    r.skip(14)?;
+    let marker = r.flag()?;
+    r.skip(14)?;
+    marker.then_some(color)
 }
 
 /// The frame rate for a code and the extension's multiplier, reduced.

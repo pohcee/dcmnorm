@@ -3,13 +3,13 @@ mod common;
 use sha2::{Digest, Sha256};
 
 use common::{
-    all_frames, assert_damaged, assert_good_means_good, clip, cut, find_codes, first_slice,
-    index_of, insert, intra_matrix_ext, is_damaged, manifest, one, one_sequence_header,
-    read_marker, run, unit_bytes, with_sequence_matrix,
+    all_frames, assert_damaged, assert_good_means_good, clip, code, cut, find_codes, first_slice,
+    index_of, insert, intra_matrix_ext, is_damaged, manifest, one, one_sequence_header, pack,
+    read_marker, run, unit_bytes, with_sequence_matrix, without_repeated_sequence_headers,
 };
 use dcmnorm_video::container::elementary_stream;
 use dcmnorm_video::{
-    decode_frames, decode_segment, index, AccessUnit, Frame, FrameStatus, Limits, Rational,
+    decode_frames, decode_segment, index, AccessUnit, Frame, FrameStatus, Limits, Matrix, Rational,
     Samples, VideoCodec, VideoError, VideoIndex,
 };
 
@@ -459,8 +459,13 @@ fn bit_flips_up_to_a_picture_header_are_reported_or_harmless() {
         assert_eq!(ix.frame_count(), 24, "{what}");
         let frames = all_frames(&flipped);
         for (n, (frame, plain)) in frames.iter().zip(&plain).enumerate() {
-            let reported = n == 5 && is_damaged(frame);
-            assert!(reported || frame.planes == plain.planes, "{what}: {n}");
+            let same = match n {
+                5 => is_damaged(frame) || frame.planes == plain.planes,
+                // What is left of a broken start code belongs to the picture before.
+                4 => frame.planes == plain.planes,
+                _ => frame == plain,
+            };
+            assert!(same, "{what}: {n}");
         }
         let silent = frames.iter().all(|f| !is_damaged(f));
         unnoticed += usize::from(in_picture && silent);
@@ -833,4 +838,84 @@ fn temporal_references_that_say_nothing_are_no_evidence_of_loss() {
         }
         assert_frames(&format!("{name} zero"), &zero, &plain, 0..36, &[]);
     }
+}
+
+#[test]
+fn two_pictures_of_unknown_type_in_a_row_both_come_out() {
+    // I0 P3 B1 B2 P6 ..: the types of P3 and of one of its B pictures cannot be read. P3 has to wait
+    // while the other one is shown.
+    let data = clip("mpeg2/ipb_closed.m2v").data;
+    let plain = all_frames(&data);
+    let ix = index_of(&data);
+    for b in [2, 3] {
+        let mut stream = data.clone();
+        for unit in [1, b] {
+            stream[ix.units[unit].offset + 5] &= !0x38;
+        }
+        let changed = index_of(&stream);
+        assert_eq!(changed.units[1].display_index, ix.units[1].display_index);
+        assert_eq!(changed.units[b].display_index, ix.units[b].display_index);
+        let lost: Vec<u32> = ix.units[1..10].iter().map(|u| u.display_index).collect();
+        assert_damaged(&format!("unit {b}"), &stream, &plain, |n| {
+            lost.contains(&(n as u32))
+        });
+    }
+}
+
+/// `intra` with a sequence display extension that names `matrix` behind every sequence header.
+fn with_colour(matrix: u64) -> Vec<u8> {
+    let data = clip("mpeg2/intra.m2v").data;
+    let fields = [
+        (2, 4),
+        (5, 3),
+        (1, 1),
+        (1, 8),
+        (1, 8),
+        (matrix, 8),
+        (352, 14),
+        (1, 1),
+        (288, 14),
+    ];
+    let extension = code(0xB5, &pack(&fields));
+    let mut out = Vec::new();
+    let mut from = 0;
+    for group in find_codes(&data, 0xB8) {
+        out.extend_from_slice(&data[from..group]);
+        out.extend_from_slice(&extension);
+        from = group;
+    }
+    out.extend_from_slice(&data[from..]);
+    out
+}
+
+#[test]
+fn each_sequence_has_its_own_colour_matrix() {
+    let matrices = |stream: &[u8]| -> Vec<Matrix> {
+        let ix = index_of(stream);
+        let frames = all_frames(stream);
+        for n in [0, 5, 23, 24, 30, 47] {
+            assert!(one(stream, &ix, n) == frames[n as usize], "frame {n} alone");
+        }
+        assert_eq!(ix.color, frames[0].color);
+        frames.iter().map(|f| f.color.matrix).collect()
+    };
+    let end = [0, 0, 1, 0xB7];
+    let unnamed = clip("mpeg2/intra.m2v").data;
+    assert!(!find_codes(&unnamed, 0xB3).is_empty());
+    let (a, b) = (Matrix::Bt601, Matrix::Bt709);
+    for (first, second, expected) in [
+        (with_colour(5), with_colour(1), (a, b)),
+        (with_colour(1), with_colour(5), (b, a)),
+        (unnamed.clone(), with_colour(1), (a, b)),
+        // Behind the end of a sequence nothing is left of what it said.
+        (with_colour(1), unnamed.clone(), (b, a)),
+        (with_colour(1), with_colour(1), (b, b)),
+    ] {
+        let joined = [&first[..], &end, &second].concat();
+        let expected = [vec![expected.0; 24], vec![expected.1; 24]].concat();
+        assert_eq!(matrices(&joined), expected);
+    }
+    // A repeated header of one sequence need not say it again.
+    let once = without_repeated_sequence_headers(&with_colour(1));
+    assert!(all_frames(&once).iter().all(|f| f.color.matrix == b));
 }

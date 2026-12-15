@@ -925,8 +925,10 @@ fn hostile_program_tables_cost_little() {
     for _ in 0..100_000 {
         ts.out.extend(&pmt);
     }
+    ts.pes(0x101, 0xE0, &bare_clip()[..3000], 1000);
     let started = std::time::Instant::now();
-    let _ = mpeg2(&ts.out);
+    // It comes out, so all the tables were gone through.
+    assert_eq!(mpeg2(&ts.out).unwrap(), &bare_clip()[..3000]);
     assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
 }
 
@@ -1355,4 +1357,191 @@ fn a_burst_that_swallows_a_pat_and_resumes_at_a_pes_start_is_a_loss() {
         .collect();
     let t = track(&damaged, VideoCodec::Mpeg2).unwrap();
     assert!(t.incomplete.unwrap().contains("lost packets"));
+}
+
+/// The video packets of `ts` that `keep` takes by their number, and all others.
+fn keep_video(ts: &[u8], keep: impl Fn(usize) -> bool) -> Vec<u8> {
+    let mut number = 0;
+    let mut out = Vec::new();
+    for p in packets_of(ts) {
+        if pid_of(&p) == 0x101 {
+            number += 1;
+            if !keep(number - 1) {
+                continue;
+            }
+        }
+        out.extend(p);
+    }
+    out
+}
+
+#[test]
+fn a_pes_packet_that_is_shorter_than_it_says_is_a_loss() {
+    let bare = bare_clip();
+    // Two PES packets of 44 transport packets, the first with a length.
+    let ts = video_ts(&[], |ts| ts.pes(0x101, 0xE0, &bare[..16_000], 8000));
+    assert_eq!(track(&ts.out, VideoCodec::Mpeg2).unwrap().incomplete, None);
+    // 16 lost packets bring the counter back to where it was.
+    let burst = keep_video(&ts.out, |n| !(10..26).contains(&n));
+    let t = track(&burst, VideoCodec::Mpeg2).unwrap();
+    assert!(t.incomplete.unwrap().contains("PES packet"));
+    // The file ends inside one.
+    let cut = keep_video(&ts.out, |n| n < 40);
+    let t = track(&cut, VideoCodec::Mpeg2).unwrap();
+    assert!(t.incomplete.unwrap().contains("PES packet"));
+    assert!(t.stream.len() > 7000);
+}
+
+#[test]
+fn data_of_a_new_video_pid_does_not_continue_the_old_pes_packet() {
+    let bare = bare_clip();
+    let mut ts = TsWriter::new(false);
+    ts.pat(&[(1, 0x100)]);
+    ts.pmt(0x100, 1, &[(0x02, 0x101, 0)]);
+    ts.pes(0x101, 0xE0, &bare[..2000], 1000); // the second one has no length
+    ts.pmt(0x100, 1, &[(0x02, 0x111, 0)]);
+    let mut other = TsWriter::new(false);
+    other.pes(0x111, 0xE0, &bare[5000..7000], 1000);
+    // Without its first packet, the new stream begins inside a PES packet.
+    ts.out.extend(&other.out[188..]);
+    let t = track(&ts.out, VideoCodec::Mpeg2).unwrap();
+    assert_eq!(&*t.stream, [&bare[..2000], &bare[6000..7000]].concat());
+    assert!(t.incomplete.is_some());
+}
+
+/// PS3.5 8.2.5 allows packetized elementary streams on their own (MPEG-PES).
+#[test]
+fn pes_packets_without_a_container_are_unwrapped() {
+    let bare = bare_clip();
+    // The sequence header lies across the first packets.
+    let mut pes: Vec<u8> = bare[..50]
+        .chunks(3)
+        .flat_map(|part| ps_pes(0xE0, part, true))
+        .collect();
+    pes.extend(ps_pes(0xE0, &bare[50..], false));
+    assert_eq!(mpeg2(&pes).unwrap(), bare);
+}
+
+/// A program stream map with one entry per stream: (stream_type, stream_id).
+fn ps_map(current: bool, streams: &[(u8, u8)]) -> Vec<u8> {
+    let entries = streams.len() as u8 * 4;
+    let mut map = vec![0, 0, 1, 0xBC, 0, 10 + entries];
+    map.extend([if current { 0xE1 } else { 0x61 }, 0xFF, 0, 0, 0, entries]);
+    for &(kind, id) in streams {
+        map.extend([kind, id, 0, 0]);
+    }
+    map.extend([0; 4]); // the CRC, which nothing checks
+    map
+}
+
+#[test]
+fn a_scrambled_stream_of_another_codec_does_not_hide_the_clear_one() {
+    let bare = bare_clip();
+    let mut scrambled = ps_pes(0xE0, &[0x77; 500], true);
+    scrambled[6] |= 0x10;
+    for kind in [0x1B, 0x10] {
+        let map = ps_map(true, &[(kind, 0xE0), (0x02, 0xE1)]);
+        let clear = ps_pes(0xE1, &bare[..4000], true);
+        let ps = [ps_pack(0), map, scrambled.clone(), clear].concat();
+        assert_eq!(mpeg2(&ps).unwrap(), &bare[..4000]);
+        match stream(&ps, VideoCodec::H264) {
+            Err(VideoError::Unsupported(t)) if kind == 0x1B => assert!(t.contains("scrambled")),
+            Err(VideoError::NotVideo(_)) if kind == 0x10 => {}
+            r => panic!("{kind:#x}: {r:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_program_stream_map_that_does_not_apply_yet_is_ignored() {
+    let bare = bare_clip();
+    let next = ps_map(false, &[(0x1B, 0xE0)]);
+    let now = ps_map(true, &[(0x02, 0xE0)]);
+    let video = ps_pes(0xE0, &bare[..4000], true);
+    for maps in [vec![next.clone(), now], vec![next]] {
+        let ps = [ps_pack(0), maps.concat(), video.clone()].concat();
+        assert_eq!(mpeg2(&ps).unwrap(), &bare[..4000]);
+    }
+}
+
+#[test]
+fn a_program_stream_that_ends_in_a_packet_length_is_incomplete() {
+    let bare = bare_clip();
+    let ps = ps_of_chunks(&[&bare[..5000]]);
+    for rest in [&[0, 0, 1, 0xE0][..], &[0, 0, 1, 0xE0, 4]] {
+        let cut = [&ps[..], rest].concat();
+        let t = track(&cut, VideoCodec::Mpeg2).unwrap();
+        assert_eq!(&*t.stream, &bare[..5000]);
+        assert!(t.incomplete.is_some(), "{rest:?}");
+    }
+}
+
+#[test]
+fn mp4_descriptors_stay_inside_their_parent() {
+    // The decoder configuration ends after its 13 bytes, and a sibling looks like its child.
+    let mut whole = esds(0x61, &SEQ);
+    assert_eq!(whole[17..19], [0x04, 22]);
+    whole[18] = 13;
+    let entry = visual_entry(b"mp4v", whole);
+    let mp4 = Mp4::new(vec![entry], vec![(1, vec![PIC.to_vec()])]);
+    assert_eq!(mpeg2(&mp4.build()).unwrap(), PIC);
+}
+
+#[test]
+fn mp4_sample_descriptions_beyond_their_count_do_not_exist() {
+    let entry = visual_entry(b"mp4v", esds(0x61, &SEQ));
+    let two = Mp4::new(
+        vec![entry.clone(), entry.clone()],
+        vec![(2, vec![PIC.to_vec()])],
+    );
+    let mut data = two.build();
+    assert!(mpeg2(&data).is_ok());
+    let count = data.windows(4).position(|w| w == b"stsd").unwrap() + 8;
+    assert_eq!(data[count..count + 4], [0, 0, 0, 2]);
+    data[count + 3] = 1;
+    assert!(matches!(mpeg2(&data), Err(VideoError::Damaged { .. })));
+
+    // More than anybody has: an error rather than the first few.
+    let many = Mp4::new(vec![entry; 257], vec![(1, vec![PIC.to_vec()])]);
+    assert!(matches!(
+        mpeg2(&many.build()),
+        Err(VideoError::Unsupported(_))
+    ));
+}
+
+#[test]
+fn an_encrypted_mp4_track_does_not_hide_a_clear_one() {
+    let clear = Mp4::new(
+        vec![visual_entry(b"mp4v", esds(0x61, &SEQ))],
+        vec![(1, vec![PIC.to_vec()])],
+    )
+    .build();
+    let encrypted = Mp4::new(
+        vec![visual_entry(b"encv", Vec::new())],
+        vec![(1, vec![PIC.to_vec()])],
+    )
+    .build();
+    match mpeg2(&encrypted) {
+        Err(VideoError::Unsupported(t)) => assert!(t.contains("encrypted"), "{t}"),
+        r => panic!("{r:?}"),
+    }
+    // The movie box comes last. Its tracks, the encrypted one first.
+    let movie = |data: &[u8]| data.windows(4).position(|w| w == b"moov").unwrap() + 4;
+    let tracks = [&encrypted[movie(&encrypted)..], &clear[movie(&clear)..]].concat();
+    let both = [&clear[..movie(&clear) - 8], &bx(b"moov", &tracks)].concat();
+    assert_eq!(mpeg2(&both).unwrap(), [&SEQ[..], &PIC].concat());
+}
+
+#[test]
+fn an_mp4_handler_type_is_not_read_from_the_next_box() {
+    let mp4 = Mp4::new(
+        vec![visual_entry(b"mp4v", esds(0x61, &SEQ))],
+        vec![(1, vec![PIC.to_vec()])],
+    );
+    let mut data = mp4.build();
+    // The same bytes as an empty handler box and another one whose body starts with "vide".
+    let at = data.windows(4).position(|w| w == b"hdlr").unwrap() - 4;
+    data[at + 3] = 8;
+    data[at + 8..at + 16].copy_from_slice(&[0, 0, 0, 25, b'f', b'r', b'e', b'e']);
+    assert!(matches!(mpeg2(&data), Err(VideoError::NotVideo(_))));
 }

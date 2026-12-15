@@ -246,7 +246,7 @@ fn scale(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize, ch: usize) -> V
     let axis = |d: usize, s: usize| -> Vec<(usize, i32)> {
         (0..d)
             .map(|i| {
-                let pos = (((2 * i + 1) * s) as i64 - d as i64) * 65536 / (2 * d as i64);
+                let pos = ((2 * i as i64 + 1) * s as i64 - d as i64) * 65536 / (2 * d as i64);
                 let pos = pos.max(0);
                 let i0 = ((pos >> 16) as usize).min(s - 1);
                 (i0, ((pos & 0xffff) >> 8) as i32)

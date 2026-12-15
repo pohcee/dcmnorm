@@ -165,7 +165,8 @@ pub fn decode_segment(
 /// passed on by then. A caller with no use for damaged frames should end it at the first one,
 /// because a small hostile file can hold thousands of huge, empty pictures.
 ///
-/// Memory stays bounded however long the video or its segments are.
+/// The memory for decoded pictures stays bounded however long the video or its segments are. Next to
+/// them there is only a small list entry for each picture of the segments in work.
 pub fn decode_frames(
     stream: &[u8],
     index: &VideoIndex,
@@ -257,7 +258,8 @@ fn batch_len(
         return 1;
     }
     // Three planes of 4:2:0.
-    let frame_bytes = u64::from(index.width) * u64::from(index.height) * 3 / 2;
+    let [width, height] = [index.width, index.height].map(u64::from);
+    let frame_bytes = width * height + 2 * width.div_ceil(2) * height.div_ceil(2);
     let mut held = 0u64;
     let fitting = index.segments[segments]
         .iter()
@@ -300,7 +302,8 @@ fn decode_batch(
     segments.map(decode).collect()
 }
 
-#[cfg(test)]
+// Not on wasm32, which has no Rayon and decodes one segment after another.
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 
@@ -342,6 +345,26 @@ mod tests {
             for (budget, batch) in [(0, 1), (frame, 1), (3 * frame, 3), (u64::MAX, 8)] {
                 assert_eq!(batch_len(&ix, 2..24, &(2..24), budget), batch);
                 assert!(run(budget) == streamed, "budget {budget}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_batch_counts_the_chroma_of_odd_sizes() {
+        let config = mpeg2::Mpeg2Config {
+            width: 3,
+            height: 3,
+            frame_rate: Rational { num: 25, den: 1 },
+            quantiser: 8,
+        };
+        let one = mpeg2::encode(&config, 1, &|_| from_grey8(&[99; 9], 3, 3)).unwrap();
+        let ix = index(&one.repeat(4), VideoCodec::Mpeg2, &Limits::default()).unwrap();
+        assert_eq!(ix.segments.len(), 4);
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(4);
+        pool.build().unwrap().install(|| {
+            // 9 samples of luma and twice 4 of chroma.
+            for (budget, batch) in [(33, 1), (34, 2), (50, 2), (51, 3)] {
+                assert_eq!(batch_len(&ix, 0..4, &(0..4), budget), batch, "{budget}");
             }
         });
     }

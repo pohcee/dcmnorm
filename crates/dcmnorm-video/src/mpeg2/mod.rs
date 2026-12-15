@@ -49,6 +49,16 @@ pub(crate) struct HeadersInForce {
     sequence_ext: Option<usize>,
     /// Of the intra matrix and the non-intra matrix.
     matrices: [MatrixSource; 2],
+    /// Joined recordings can differ in it.
+    color: ColorInfo,
+}
+
+/// The colour of the pictures in a unit, which the last header up to its end gives.
+fn color_of(headers: &[HeadersInForce], unit: &AccessUnit) -> ColorInfo {
+    let end = unit.offset.saturating_add(unit.len);
+    let i = headers.partition_point(|h| h.at < end);
+    let last = i.checked_sub(1).and_then(|i| headers.get(i));
+    last.map_or_else(ColorInfo::default, |h| h.color)
 }
 
 /// Where a quantiser matrix in force comes from.
@@ -226,7 +236,9 @@ fn check_repeat(info: &Info, seq: &Sequence, ext: Option<&SequenceExt>) -> Resul
 pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoError> {
     let mut codes = StartCodes::new(stream).peekable();
     let mut info: Option<Info> = None;
-    let mut color: Option<ColorInfo> = None;
+    // What the sequence says about its colour so far; the header that begins another starts afresh.
+    let mut color = ColorInfo::default();
+    let mut new_sequence = false;
     let mut pics: Vec<Pic> = Vec::new();
     // A sequence header waits for the start code after it, which must be its extension.
     let mut open_seq: Option<(usize, Sequence)> = None;
@@ -269,8 +281,12 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
                 } else {
                     MatrixSource::Sequence
                 };
+                if std::mem::take(&mut new_sequence) {
+                    color = ColorInfo::default();
+                }
                 headers.push(HeadersInForce {
                     at,
+                    color,
                     sequence: at,
                     sequence_ext: (is_ext && extension_id(body) == Some(1)).then_some(pos),
                     matrices: [source; 2],
@@ -335,8 +351,15 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
                 Some(1) if after == After::Other => {
                     change_matrices(&mut headers, pos, [true; 2], MatrixSource::Unknown)
                 }
-                Some(2) if color.is_none() && after == After::Sequence => {
-                    color = parse_display_ext(body)
+                Some(2) if after == After::Sequence => {
+                    if let (Some(named), Some(&last)) = (parse_display_ext(body), headers.last()) {
+                        color = named;
+                        headers.push(HeadersInForce {
+                            at: pos,
+                            color,
+                            ..last
+                        });
+                    }
                 }
                 // Also where none belongs: a whole one means that the header before it is lost.
                 Some(3) => {
@@ -438,6 +461,7 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
             SEQUENCE_END => {
                 sequence_end = Some(pos);
                 broken_link = true;
+                new_sequence = true;
             }
             _ => {}
         }
@@ -467,7 +491,7 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
         width: info.width,
         height: info.height,
         frame_rate: info.rate,
-        color: color.unwrap_or_default(),
+        color: color_of(&headers, &units[0]),
         interlaced: !info.progressive,
         units,
         segments,

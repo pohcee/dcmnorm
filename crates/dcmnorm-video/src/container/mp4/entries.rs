@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use super::{boxes, find};
-use crate::container::{be16, codec_name, damaged, START_CODE};
+use crate::container::{be16, be32, codec_name, damaged, START_CODE};
 use crate::{VideoCodec, VideoError};
 
 /// Parameter-set bytes plus how to turn the samples into a bare stream.
@@ -28,12 +28,14 @@ pub(super) fn read(
     stsd: &Range<usize>,
     codec: VideoCodec,
 ) -> Result<(Vec<Description>, Vec<String>), VideoError> {
-    const MAX_ENTRIES: usize = 256;
+    const MAX_ENTRIES: u32 = 256;
     // version/flags, entry count; the entries are boxes themselves.
     let entries_at = stsd.start + 8;
+    let count = be32(&data[stsd.clone()], 4)
+        .ok_or_else(|| damaged("MP4: sample descriptions cut short"))?;
     let mut found = Vec::new();
     let mut others = Vec::new();
-    for entry in boxes(data, entries_at..stsd.end, false).take(MAX_ENTRIES) {
+    for entry in boxes(data, entries_at..stsd.end, false).take(count.min(MAX_ENTRIES) as usize) {
         let entry = entry?;
         // A visual sample entry is 78 bytes of fixed fields, then child boxes.
         let children = entry.body.start + 78..entry.body.end;
@@ -88,6 +90,11 @@ pub(super) fn read(
             None => others.push(name),
         }
     }
+    if count > MAX_ENTRIES && !found.is_empty() {
+        return Err(VideoError::Unsupported(format!(
+            "an MP4 track with {count} sample descriptions"
+        )));
+    }
     if !others.is_empty() && !found.is_empty() {
         // One track whose samples switch codec cannot be one stream.
         return Err(VideoError::WrongCodec(
@@ -111,10 +118,10 @@ fn descriptor_size(esds: &[u8], i: &mut usize) -> Option<usize> {
         *i += 1;
         size = size << 7 | (b & 0x7F) as usize;
         if b & 0x80 == 0 {
-            break;
+            return Some(size);
         }
     }
-    Some(size)
+    None
 }
 
 /// Object type indication of an `esds` box (0x60-0x65 MPEG-2 video, 0x6A MPEG-1 video) and its
@@ -142,14 +149,15 @@ fn esds_info(esds: &[u8]) -> Option<(u8, Vec<u8>)> {
                 }
             }
             0x04 => {
-                let object = *esds.get(i)?;
+                let config = &esds[..i.checked_add(size)?.min(esds.len())];
+                let object = *config.get(i)?;
                 // Object type, stream type, buffer size, max and average bit rate: 13 bytes.
                 let mut j = i + 13;
                 let mut dsi = &[][..];
-                if esds.get(j) == Some(&0x05) {
+                if config.get(j) == Some(&0x05) {
                     j += 1;
-                    if let Some(n) = descriptor_size(esds, &mut j) {
-                        dsi = esds.get(j..j.checked_add(n)?).unwrap_or(&[]);
+                    if let Some(n) = descriptor_size(config, &mut j) {
+                        dsi = config.get(j..j.checked_add(n)?).unwrap_or(&[]);
                     }
                 }
                 return Some((object, dsi.to_vec()));

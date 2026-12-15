@@ -124,6 +124,7 @@ pub(crate) fn extract(
     let moov = moov.ok_or_else(|| VideoError::NotVideo("the MP4 has no movie box".into()))?;
 
     let mut other_video: Vec<String> = Vec::new();
+    let mut unsupported = None;
     for trak in boxes(data, moov.body.clone(), false) {
         let trak = trak?;
         if &trak.kind != b"trak" {
@@ -134,7 +135,7 @@ pub(crate) fn extract(
         };
         if let Some(hdlr) = find(data, &mdia.body, b"hdlr")? {
             // version/flags, pre_defined, then the handler type.
-            if data.get(hdlr.body.start + 8..hdlr.body.start + 12) != Some(b"vide") {
+            if data[hdlr.body].get(8..12) != Some(b"vide") {
                 continue;
             }
         }
@@ -147,7 +148,14 @@ pub(crate) fn extract(
         let Some(stsd) = find(data, &stbl.body, b"stsd")? else {
             continue;
         };
-        let (descriptions, others) = entries::read(data, &stsd.body, codec)?;
+        let (descriptions, others) = match entries::read(data, &stsd.body, codec) {
+            // Another track may be fine: an encrypted one can come with a clear one.
+            Err(e @ VideoError::Unsupported(_)) => {
+                unsupported.get_or_insert(e);
+                continue;
+            }
+            read => read?,
+        };
         for name in others {
             note_distinct(&mut other_video, name);
         }
@@ -157,6 +165,9 @@ pub(crate) fn extract(
         return tables::read_samples(data, &stbl.body, &descriptions);
     }
 
+    if let Some(e) = unsupported {
+        return Err(e);
+    }
     Err(VideoError::NotVideo(if other_video.is_empty() {
         "the MP4 has no video track".into()
     } else {

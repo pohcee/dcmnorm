@@ -250,12 +250,22 @@ impl Predictors {
             let shift = u32::from(half_height && t == 1);
             vector[t] = read_component(r, f_code[t], *predictor >> shift)?;
             *predictor = vector[t] << shift;
+            // The new predictor has the same limits, so field vectors have half the range.
+            if !range_of(f_code[t]).contains(predictor) {
+                return Err("a motion vector is out of range");
+            }
             if dual_prime {
                 correction[t] = dmvector(r)?;
             }
         }
         Ok((vector, correction))
     }
+}
+
+/// The half samples that vectors of an `f_code` from 1 to 9 can stand for (table 7-8).
+fn range_of(f_code: u32) -> std::ops::Range<i32> {
+    let half = 8 << f_code;
+    -half..half
 }
 
 fn read_component(r: &mut BitReader, f_code: u32, prediction: i32) -> Syntax<i32> {
@@ -272,16 +282,15 @@ fn read_component(r: &mut BitReader, f_code: u32, prediction: i32) -> Syntax<i32
             delta = -delta;
         }
     }
-    let high = (16 << r_size) - 1;
-    let low = -(16 << r_size);
+    let range = range_of(f_code);
     let mut vector = prediction + delta;
-    if vector < low {
+    if vector < range.start {
         vector += 32 << r_size;
     }
-    if vector > high {
+    if vector >= range.end {
         vector -= 32 << r_size;
     }
-    if !(low..=high).contains(&vector) {
+    if !range.contains(&vector) {
         return Err("a motion vector is out of range");
     }
     Ok(vector)
@@ -518,6 +527,23 @@ mod tests {
         assert_eq!(vector, [7, -3]);
         assert_eq!(predictors.0[1][0], [7, -6]);
         assert_eq!(predictors.get(0), [0, 0]);
+
+        // 7.6.3.1: the predictor must stay inside -16..=15 too, so the vector inside -8..=7.
+        for (before, bits, after) in [
+            (12, "1 010", Some(14)),
+            (14, "1 010", None),
+            (-14, "1 011", Some(-16)),
+            (-16, "1 011", None),
+        ] {
+            let mut predictors = Predictors::default();
+            predictors.0[0][0] = [0, before];
+            let data = Bits::default().put(bits).bytes();
+            let read = predictors.read(&mut BitReader::new(&data), [1, 1], (0, 0), true, false);
+            assert_eq!(read.is_ok(), after.is_some(), "{before}");
+            if let Some(after) = after {
+                assert_eq!(predictors.get(0), [0, after]);
+            }
+        }
     }
 
     #[test]
