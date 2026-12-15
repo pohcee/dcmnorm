@@ -11,12 +11,13 @@ crate-type = ["cdylib"]
 # than inherited through a plain path dependency, so the Windows build can swap ffmpeg-codec (an
 # FFmpeg source build, Linux and macOS) for ffmpeg-codec-linked (vcpkg's static FFmpeg).
 [features]
-default = ["ffmpeg-codec", "jpeg-ls-codec", "jpeg-xl-codec", "jpeg2000-openjpeg-encode"]
+default = ["ffmpeg-codec", "jpeg-ls-codec", "jpeg-xl-codec", "jpeg2000-openjpeg-encode", "video-codec"]
 ffmpeg-codec = ["dcmnorm/ffmpeg-codec"]
 ffmpeg-codec-linked = ["dcmnorm/ffmpeg-codec-linked"]
 jpeg-ls-codec = ["dcmnorm/jpeg-ls-codec"]
 jpeg-xl-codec = ["dcmnorm/jpeg-xl-codec"]
 jpeg2000-openjpeg-encode = ["dcmnorm/jpeg2000-openjpeg-encode"]
+video-codec = ["dcmnorm/video-codec"]
 
 [dependencies]
 dcmnorm = { path = "../..", default-features = false }

@@ -103,17 +103,14 @@ pub fn jpeg2000_engine_name_for(uid: &str) -> &'static str {
 }
 
 /// The engine for `uid`'s pixel data when it's a video transfer syntax (MPEG-2, MPEG-4 AVC/H.264,
-/// HEVC): `builtin` when FFmpeg is linked in, `ffmpeg` when the `ffmpeg` command does the work
-/// (the default build). `None` for any other transfer syntax.
+/// HEVC): `builtin` for our own codec (MPEG-2) and when FFmpeg is linked in, `ffmpeg` when the
+/// `ffmpeg` command does the work. `None` for any other transfer syntax.
 pub fn video_engine_name_for(uid: &str) -> Option<&'static str> {
     if !is_mpeg_transfer_syntax(uid) {
         return None;
     }
-    Some(if cfg!(feature = "ffmpeg-codec-linked") {
-        "builtin"
-    } else {
-        "ffmpeg"
-    })
+    let builtin = cfg!(feature = "ffmpeg-codec-linked") || mpeg::is_native_video(uid);
+    Some(if builtin { "builtin" } else { "ffmpeg" })
 }
 
 /// One-line summary of the JPEG 2000 codec setup, for diagnostics: classic backend, the OpenHTJ2K
@@ -521,11 +518,19 @@ pub(super) fn apply_jpeg2000_component_correction(
     }
 }
 
+/// MPEG-2, H.264 and HEVC, with the Fragmentable variants (`.1` at the end) that the first two have.
 pub(super) fn is_mpeg_transfer_syntax(uid: &str) -> bool {
     let normalized = normalize_transfer_syntax_uid(uid);
     matches!(
         normalized,
         "1.2.840.10008.1.2.4.100"
+            | "1.2.840.10008.1.2.4.100.1"
+            | "1.2.840.10008.1.2.4.101.1"
+            | "1.2.840.10008.1.2.4.102.1"
+            | "1.2.840.10008.1.2.4.103.1"
+            | "1.2.840.10008.1.2.4.104.1"
+            | "1.2.840.10008.1.2.4.105.1"
+            | "1.2.840.10008.1.2.4.106.1"
             | "1.2.840.10008.1.2.4.101"
             | "1.2.840.10008.1.2.4.102"
             | "1.2.840.10008.1.2.4.103"
@@ -551,10 +556,10 @@ pub(super) fn is_jpeg_xl_transfer_syntax(uid: &str) -> bool {
     )
 }
 
-/// Whether the `ffmpeg` command runs. Without FFmpeg linked in, the video transfer syntaxes
-/// (MPEG-2, H.264, HEVC) go through it (see `mpeg.rs`); checked once per process.
+/// Whether the `ffmpeg` command runs. Without FFmpeg linked in, the video transfer syntaxes that our
+/// own codec doesn't handle go through it (see `mpeg.rs`); checked once per process.
 #[cfg(not(target_arch = "wasm32"))]
-fn ffmpeg_available() -> bool {
+pub(super) fn ffmpeg_available() -> bool {
     static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *AVAILABLE.get_or_init(|| {
         Command::new("ffmpeg")
@@ -566,7 +571,7 @@ fn ffmpeg_available() -> bool {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn ffmpeg_available() -> bool {
+pub(super) fn ffmpeg_available() -> bool {
     false
 }
 
@@ -1156,14 +1161,41 @@ fn probe_transfer_syntax_from_uid(uid: &str) -> ProbeTransferSyntax {
     }
 }
 
+/// Native pixel data has a 32-bit length, which a minute of decoded HD video exceeds. The writer would
+/// cut the length down and leave a file that reads as something else.
+fn check_native_pixel_data(object: &DefaultDicomObject) -> Result<(), WriteError> {
+    match object.get(tags::PIXEL_DATA).map(|e| e.value()) {
+        Some(Value::Primitive(value)) => check_native_pixel_data_length(value.calculate_byte_len()),
+        _ => Ok(()),
+    }
+}
+
+pub(super) fn check_native_pixel_data_length(length: usize) -> Result<(), WriteError> {
+    if length as u64 <= 0xFFFF_FFFE {
+        return Ok(());
+    }
+    Err(WriteError::Io {
+        source: std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "the uncompressed pixel data has {length} bytes, and DICOM allows less than 4 GiB; \
+                 use a compressed transfer syntax"
+            ),
+        ),
+        context: "checking the size of the pixel data",
+    })
+}
+
 pub fn write_dicom_file<P>(object: &mut DefaultDicomObject, path: P) -> Result<(), WriteError>
 where
     P: AsRef<Path>,
 {
+    check_native_pixel_data(object)?;
     object.write_to_file(path).map(|_| ())
 }
 
 pub fn write_dicom_bytes(object: &mut DefaultDicomObject) -> Result<Vec<u8>, WriteError> {
+    check_native_pixel_data(object)?;
     let mut bytes = Vec::new();
     object.write_all(&mut bytes)?;
     Ok(bytes)
@@ -1198,7 +1230,6 @@ pub fn write_dataset_as_dicom_bytes(
 
 pub fn list_transfer_syntax_support() -> Vec<TransferSyntaxSupport> {
     let kakadu_enabled = kakadu_ffi_available_from_backend(&jpeg2000_backend());
-    let ffmpeg_enabled = ffmpeg_available();
     let mut syntaxes = TransferSyntaxRegistry
         .iter()
         .map(|ts| TransferSyntaxSupport {
@@ -1207,8 +1238,8 @@ pub fn list_transfer_syntax_support() -> Vec<TransferSyntaxSupport> {
             encapsulated_pixel_data: is_encapsulated_transfer_syntax(ts),
             can_read_dataset: can_read_dataset(ts),
             can_write_dataset: can_write_dataset(ts),
-            can_decode_pixel_data: can_decode_pixel_data(ts, kakadu_enabled, ffmpeg_enabled),
-            can_encode_pixel_data: can_encode_pixel_data(ts, kakadu_enabled, ffmpeg_enabled),
+            can_decode_pixel_data: can_decode_pixel_data(ts, kakadu_enabled),
+            can_encode_pixel_data: can_encode_pixel_data(ts, kakadu_enabled),
         })
         .collect::<Vec<_>>();
 
@@ -1229,11 +1260,7 @@ pub fn can_encode_transfer_syntax(uid: &str) -> bool {
     };
     can_write_dataset(ts)
         && (!is_encapsulated_transfer_syntax(ts)
-            || can_encode_pixel_data(
-                ts,
-                kakadu_ffi_available_from_backend(&jpeg2000_backend()),
-                ffmpeg_available(),
-            ))
+            || can_encode_pixel_data(ts, kakadu_ffi_available_from_backend(&jpeg2000_backend())))
 }
 
 pub fn transcode_dcmnorm_object(
@@ -1367,16 +1394,20 @@ fn can_write_dataset<D, R, W>(ts: &dcmnorm_encoding::TransferSyntax<D, R, W>) ->
     !matches!(ts.codec(), Codec::Dataset(None))
 }
 
+/// Whether what handles the video transfer syntax `uid` is there. Looks for the `ffmpeg` command only
+/// when that is what it needs.
+fn video_engine_works(uid: &str) -> bool {
+    mpeg::is_native_video(uid) || cfg!(feature = "ffmpeg-codec-linked") || ffmpeg_available()
+}
+
 fn can_decode_pixel_data<D, R, W>(
     ts: &dcmnorm_encoding::TransferSyntax<D, R, W>,
     kakadu_enabled: bool,
-    ffmpeg_enabled: bool,
 ) -> bool {
     let uid = ts.uid();
     matches!(ts.codec(), Codec::EncapsulatedPixelData(Some(_), _))
         || (kakadu_enabled && is_jpeg2000_transfer_syntax(uid))
-        || ((cfg!(feature = "ffmpeg-codec-linked") || ffmpeg_enabled)
-            && is_mpeg_transfer_syntax(uid))
+        || (is_mpeg_transfer_syntax(uid) && video_engine_works(uid))
         || (cfg!(feature = "jpeg-ls-codec") && is_jpeg_ls_transfer_syntax(uid))
         || (cfg!(feature = "jpeg-xl-codec") && is_jpeg_xl_transfer_syntax(uid))
 }
@@ -1384,7 +1415,6 @@ fn can_decode_pixel_data<D, R, W>(
 fn can_encode_pixel_data<D, R, W>(
     ts: &dcmnorm_encoding::TransferSyntax<D, R, W>,
     _kakadu_enabled: bool,
-    ffmpeg_enabled: bool,
 ) -> bool {
     let uid = ts.uid();
     if is_htj2k_transfer_syntax(uid) {
@@ -1398,9 +1428,7 @@ fn can_encode_pixel_data<D, R, W>(
     }
 
     matches!(ts.codec(), Codec::EncapsulatedPixelData(_, Some(_)))
-        || ((cfg!(feature = "ffmpeg-codec-linked") || ffmpeg_enabled)
-            && is_mpeg_transfer_syntax(uid)
-            && mpeg::can_encode_video(uid))
+        || (is_mpeg_transfer_syntax(uid) && mpeg::can_encode_video(uid) && video_engine_works(uid))
         || (cfg!(feature = "jpeg-ls-codec") && is_jpeg_ls_transfer_syntax(uid))
         || (cfg!(feature = "jpeg-xl-codec") && is_jpeg_xl_lossless_transfer_syntax(uid))
 }
@@ -1559,7 +1587,7 @@ pub(super) fn is_planar(object: &DefaultDicomObject, samples_per_pixel: u16) -> 
 }
 
 /// One frame of colour-by-plane samples (`R..R G..G B..B`) as interleaved pixels (`RGB RGB ..`).
-fn interleave_planar_frame(
+pub(super) fn interleave_planar_frame(
     frame: &[u8],
     pixels: usize,
     samples: usize,
@@ -1931,6 +1959,7 @@ fn decode_pixel_data(
     if is_mpeg_transfer_syntax(source_ts.uid()) {
         match mpeg::decode_mpeg_pixel_data(object) {
             Ok(decoded) => {
+                mpeg::set_decoded_attributes(object, decoded.len());
                 replace_with_native_pixel_data(object, decoded)?;
                 normalize_decoded_pixel_data_attributes(object, source_ts.uid(), jpeg2000_uses_mct);
                 object.meta_mut().set_transfer_syntax(
@@ -2223,6 +2252,7 @@ fn encode_pixel_data(
         match mpeg::encode_mpeg_pixel_data(object, target_ts.uid()) {
             Ok(fragments) => {
                 replace_with_encapsulated_frames(object, fragments);
+                mpeg::set_encoded_attributes(object, target_ts.uid());
                 return Ok(());
             }
             Err(error) => {

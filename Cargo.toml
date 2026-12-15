@@ -47,9 +47,13 @@ repository = "https://github.com/pohcee/dcmnorm"
 homepage = "https://github.com/pohcee/dcmnorm"
 
 [features]
-default = ["jpeg-ls-codec", "jpeg-xl-codec", "jpeg-xl-threads", "jpeg2000-openjpeg-encode"]
+default = ["jpeg-ls-codec", "jpeg-xl-codec", "jpeg-xl-threads", "jpeg2000-openjpeg-encode", "video-codec"]
 kakadu-ffi = []
-# The video transfer syntaxes (MPEG-2, MPEG-4 AVC/H.264, HEVC) need FFmpeg. By default nothing
+# Our own video codecs (crates/dcmnorm-video, pure Rust), so far MPEG-2. With this feature MPEG-2
+# never goes near FFmpeg, whatever the two FFmpeg features below say; without it MPEG-2 needs FFmpeg
+# like the rest.
+video-codec = ["dep:dcmnorm-video"]
+# The other video transfer syntaxes (MPEG-4 AVC/H.264, HEVC) need FFmpeg. By default nothing
 # FFmpeg-related is built: they go through the `ffmpeg` command on PATH and fail with an install
 # hint when it is missing (src/dicom_io/mpeg.rs), which keeps builds fast and lets the CLIs start
 # on machines without FFmpeg. The two features below link FFmpeg in instead, for in-process use
@@ -93,6 +97,7 @@ dcmnorm-object = { path = "crates/dcmnorm-object", version = "=0.30.1" }
 dcmnorm-transcode = { path = "crates/dcmnorm-transcode", version = "=0.30.1", default-features = false, features = ["native", "deflate", "jpeg2000"] }
 dcmnorm-jpeg2000 = { path = "crates/dcmnorm-jpeg2000", version = "=0.30.1" }
 dcmnorm-jpegls = { path = "crates/dcmnorm-jpegls", version = "=0.30.1", optional = true }
+dcmnorm-video = { path = "crates/dcmnorm-video", version = "=0.30.1", optional = true }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 # Scalar paths only: the SIMD ones round some samples differently from the wasm build, whose
 # textures must match the Node binding's byte for byte.

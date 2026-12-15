@@ -357,6 +357,7 @@ dependencies = [
  "dcmnorm-jpegls",
  "dcmnorm-object",
  "dcmnorm-transcode",
+ "dcmnorm-video",
  "ffmpeg-next",
  "flate2",
  "image",

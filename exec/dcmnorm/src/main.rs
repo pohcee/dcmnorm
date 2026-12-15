@@ -15,13 +15,13 @@ use dcmnorm::dicom_io::{
     read_dicom_json_with_options, redact_dicom_pixels_to_transfer_syntax, reformat_plane,
     reformat_plane_values, remove_attribute_path, render_all_dicom_frames, render_dicom_frame,
     render_wsi, render_wsi_files, rotate_basis, set_attribute, set_attribute_path,
-    transcode_dcmnorm_object_owned, transcode_dicom_file, write_dicom_file,
-    write_dicom_json_with_options, write_dicom_video, write_dicomdir, write_nifti, write_nrrd,
-    write_reformatted_dicom_slice, BoundingBox, BoxLength, ConsistencyReport,
-    DicomJsonBulkDataMode, DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions,
-    DicomJsonWriteOptions, DicomdirEntry, DicomdirOptions, FileIdInstance, FileIdLayout,
-    HistogramOptions, Interpolation, PackedTexture, PatientFolders, PlaneParams, Region,
-    RenderOutputFormat, RenderPipelineOptions, Severity, SlabProjection, SliceGeometry,
+    transcode_dcmnorm_object_owned, transcode_dicom_file, video_engine_name_for,
+    video_frame_count_note, write_dicom_file, write_dicom_json_with_options, write_dicom_video,
+    write_dicomdir, write_nifti, write_nrrd, write_reformatted_dicom_slice, BoundingBox, BoxLength,
+    ConsistencyReport, DicomJsonBulkDataMode, DicomJsonFormat, DicomJsonKeyStyle,
+    DicomJsonReadOptions, DicomJsonWriteOptions, DicomdirEntry, DicomdirOptions, FileIdInstance,
+    FileIdLayout, HistogramOptions, Interpolation, PackedTexture, PatientFolders, PlaneParams,
+    Region, RenderOutputFormat, RenderPipelineOptions, Severity, SlabProjection, SliceGeometry,
     TextureCompression, Volume, VolumeGeometry, WsiRenderOptions, WsiRenderOutput,
     JPEG2000_CODEC_ENV_FLAG, JPEG2000_DEBUG_ENV_FLAG,
 };
@@ -2514,7 +2514,7 @@ fn transfer_syntax_engine(entry: &dcmnorm::dicom_io::TransferSyntaxSupport) -> &
     }
 
     if entry.can_decode_pixel_data || entry.can_encode_pixel_data {
-        return dcmnorm::dicom_io::video_engine_name_for(&entry.uid).unwrap_or("builtin");
+        return video_engine_name_for(&entry.uid).unwrap_or("builtin");
     }
 
     "n/a"
@@ -2824,8 +2824,35 @@ fn run_dicom_to_dicom_streaming(
             target_transfer_syntax
         ),
     );
+    // Video is never streamed, and there may be something to say about its frames.
+    let source = file_transfer_syntax(input_path);
+    if source.is_some_and(|uid| uid != trimmed_uid(target_transfer_syntax) && is_video(&uid)) {
+        return run_dicom_to_dicom_with_object(cli, input_path, read_dicom_file(input_path)?);
+    }
     transcode_dicom_file(input_path, output_path, target_transfer_syntax)?;
     Ok(())
+}
+
+/// The transfer syntax in the header of a DICOM file, if it has one.
+fn file_transfer_syntax(path: &Path) -> Option<String> {
+    let prefix = read_file_prefix(path, INPUT_SNIFF_PREFIX_LEN).ok()?;
+    let meta = dcmnorm_object::FileMetaTable::read_from(prefix.as_slice()).ok()??;
+    Some(trimmed_uid(meta.transfer_syntax()).to_owned())
+}
+
+fn trimmed_uid(uid: &str) -> &str {
+    uid.trim_end_matches(['\0', ' '])
+}
+
+fn is_video(transfer_syntax: &str) -> bool {
+    video_engine_name_for(transfer_syntax).is_some()
+}
+
+/// Before the frames of `object` are used: says so if they are not those that the file promises.
+fn warn_about_video_frames(object: &dcmnorm_object::DefaultDicomObject) {
+    if let Some(note) = video_frame_count_note(object) {
+        eprintln!("warning: {note}");
+    }
 }
 
 fn run_dicom_to_dicom_with_object(
@@ -2870,6 +2897,7 @@ fn run_dicom_to_dicom_with_object(
                 target_transfer_syntax
             ),
         );
+        warn_about_video_frames(&object);
         let mut redacted = {
             let _redact_scope = perf::scope("cli.dicom_to_dicom.redact_pixels");
             redact_dicom_pixels_to_transfer_syntax(
@@ -2892,6 +2920,9 @@ fn run_dicom_to_dicom_with_object(
                 target_transfer_syntax
             ),
         );
+        if trimmed_uid(object.meta().transfer_syntax()) != trimmed_uid(target_transfer_syntax) {
+            warn_about_video_frames(&object);
+        }
         let mut transcoded = {
             let _transcode_scope = perf::scope("cli.dicom_to_dicom.transcode");
             transcode_dcmnorm_object_owned(object, target_transfer_syntax)?
@@ -2986,6 +3017,7 @@ fn run_dicom_to_render_with_object(
     );
     apply_attribute_overrides(cli, &mut object)?;
     let format = resolve_render_format(cli, output_path)?;
+    warn_about_video_frames(&object);
 
     // Texture export bypasses the whole windowed/overlay/redaction 2D-render pipeline below
     // (it wants raw, unwindowed physical values - see dicom_io::texture_export's module doc) -
@@ -5305,6 +5337,7 @@ fn run_histogram(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     })?;
 
     let object = read_dicom_file(input_path)?;
+    warn_about_video_frames(&object);
     let options = HistogramOptions {
         bin_count: cli.histogram_bins,
         min_value: cli.histogram_min,

@@ -52,6 +52,10 @@ mod test_support;
 mod tests;
 mod texture_export;
 mod types;
+#[cfg(feature = "video-codec")]
+mod video;
+#[cfg(all(test, feature = "video-codec", not(target_arch = "wasm32")))]
+mod video_tests;
 mod volume;
 #[cfg(not(target_arch = "wasm32"))]
 mod volume_export;
@@ -128,6 +132,7 @@ pub use json::{
     write_dicom_json_full, write_dicom_json_full_with_source, write_dicom_json_with_options,
     write_dicom_json_with_source,
 };
+pub use mpeg::video_frame_count_note;
 pub use region::{plane_params_for_region, Region};
 #[cfg(not(target_arch = "wasm32"))]
 pub use registration::{

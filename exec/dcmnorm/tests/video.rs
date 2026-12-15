@@ -1,0 +1,186 @@
+//! What the command says and does with video, run as the user runs it: with no FFmpeg that works,
+//! and with a decoy that leaves a trace when it is called.
+#![cfg(unix)]
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+struct Run {
+    dir: PathBuf,
+}
+
+impl Run {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("dcmnorm-video-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let decoy = dir.join("bin/ffmpeg");
+        let script = format!(
+            "#!/bin/sh\n: > '{}'\nexit 1\n",
+            dir.join("called").display()
+        );
+        std::fs::write(&decoy, script).unwrap();
+        std::fs::set_permissions(&decoy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Run { dir }
+    }
+
+    fn dcmnorm(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_dcmnorm"))
+            .args(args)
+            .env("PATH", self.dir.join("bin"))
+            .output()
+            .unwrap()
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.dir.join(name).to_str().unwrap().to_owned()
+    }
+
+    fn ffmpeg_was_called(&self) -> bool {
+        self.dir.join("called").exists()
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn clip(name: &str) -> String {
+    let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/files");
+    files.join(name).to_str().unwrap().to_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+const EXPLICIT: &str = "1.2.840.10008.1.2.1";
+const MAIN: &str = "1.2.840.10008.1.2.4.100";
+
+#[test]
+fn mpeg2_never_calls_ffmpeg() {
+    let run = Run::new("no-ffmpeg");
+    let (native, video) = (run.path("native.dcm"), run.path("video.dcm"));
+    let image = run.path("frame.png");
+    let source = clip("video/mpeg2/ipb_closed.dcm");
+    for args in [
+        vec![&*source, &native, "--transfer-syntax", EXPLICIT],
+        vec![&*native, &video, "--transfer-syntax", MAIN],
+        vec![&*video, &image, "--render-frame", "5"],
+    ] {
+        let output = run.dcmnorm(&args);
+        assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+        assert_eq!(stderr(&output), "", "{args:?}");
+    }
+    assert!(!run.ffmpeg_was_called());
+}
+
+#[test]
+fn a_wrong_frame_count_is_a_warning_wherever_frames_are_used() {
+    let run = Run::new("count");
+    let wrong = run.path("wrong.dcm");
+    let source = clip("video/mpeg2/ipb_closed.dcm");
+    let output = run.dcmnorm(&[&source, &wrong, "--set", "NumberOfFrames=999"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "", "nothing was decoded");
+
+    // Textures are grey only.
+    let (video, grey) = (run.path("video.dcm"), run.path("grey.dcm"));
+    for args in [
+        [&*clip("us2.dcm"), &video, "--transfer-syntax", MAIN],
+        [&*video, &grey, "--set", "NumberOfFrames=999"],
+    ] {
+        let output = run.dcmnorm(&args);
+        assert!(output.status.success(), "{}", stderr(&output));
+    }
+
+    let out = |name: &str| run.path(name);
+    let (converted, edited, frame, all, texture) = (
+        out("out.dcm"),
+        out("edited.dcm"),
+        out("one.png"),
+        out("all.png"),
+        out("one.gputex"),
+    );
+    for args in [
+        vec![&*wrong, &converted, "--transfer-syntax", EXPLICIT],
+        vec![
+            &*wrong,
+            &edited,
+            "--transfer-syntax",
+            EXPLICIT,
+            "--set",
+            "PatientID=X",
+        ],
+        vec![&*wrong, &frame, "--render-frame", "35"],
+        vec![&*wrong, &all, "--render-all-frames"],
+        vec![&*grey, &texture, "--output-type", "texture"],
+        vec![&*wrong, "--histogram"],
+    ] {
+        let output = run.dcmnorm(&args);
+        let text = stderr(&output);
+        assert!(output.status.success(), "{args:?}: {text}");
+        let warnings: Vec<&str> = text
+            .lines()
+            .filter(|l| l.starts_with("warning: "))
+            .collect();
+        assert_eq!(warnings.len(), 1, "{args:?}: {text}");
+        let held = if args[0] == grey { "227" } else { "36" };
+        assert!(
+            warnings[0].contains("999") && warnings[0].contains(held),
+            "{text}"
+        );
+    }
+
+    // A movie needs FFmpeg for H.264, which fails here, but the warning comes first.
+    let movie = run.path("out.mp4");
+    let text = stderr(&run.dcmnorm(&[&wrong, &movie]));
+    assert!(
+        text.contains("warning: ") && text.contains("999") && text.contains("36"),
+        "{text}"
+    );
+
+    // Copied as it is, the video is not decoded and nothing is corrected.
+    let copy = run.path("copy.dcm");
+    let output = run.dcmnorm(&[&wrong, &copy, "--transfer-syntax", MAIN]);
+    assert_eq!(stderr(&output), "");
+}
+
+#[test]
+fn a_damaged_video_is_not_converted() {
+    let run = Run::new("damaged");
+    let (native, image) = (run.path("native.dcm"), run.path("frame.png"));
+    let source = clip("video/mpeg2/truncated.dcm");
+    let output = run.dcmnorm(&[&source, &native, "--transfer-syntax", EXPLICIT]);
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("frame 20"),
+        "frames count from 0, like --render-frame: {}",
+        stderr(&output)
+    );
+    assert!(!Path::new(&native).exists());
+    let output = run.dcmnorm(&[&source, &image, "--render-frame", "19"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!run
+        .dcmnorm(&[&source, &image, "--render-frame", "20"])
+        .status
+        .success());
+}
+
+#[test]
+fn the_list_calls_mpeg2_builtin() {
+    let run = Run::new("list");
+    let output = run.dcmnorm(&["--list-transfer-syntaxes"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    let row = |uid: &str| -> Vec<&str> {
+        let line = text.lines().find(|l| l.split(' ').next() == Some(uid));
+        line.unwrap().split_whitespace().skip(3).take(3).collect()
+    };
+    assert_eq!(row(MAIN), ["yes", "yes", "builtin"]);
+    assert_eq!(row("1.2.840.10008.1.2.4.101"), ["yes", "yes", "builtin"]);
+    assert_eq!(row("1.2.840.10008.1.2.4.100.1"), ["yes", "no", "builtin"]);
+    assert_eq!(row("1.2.840.10008.1.2.4.101.1"), ["yes", "no", "builtin"]);
+    assert_eq!(row("1.2.840.10008.1.2.4.102"), ["no", "no", "n/a"]);
+}

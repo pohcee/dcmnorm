@@ -3932,6 +3932,11 @@ fn try_decode_single_frame_object(
         return try_decode_single_jpeg_ls_frame_object(object, frame_index, source_uid);
     }
 
+    #[cfg(feature = "video-codec")]
+    if super::mpeg::is_native_video(source_uid) {
+        return try_decode_single_video_frame_object(object, frame_index, source_uid);
+    }
+
     let source_ts = TransferSyntaxRegistry.get(source_uid).ok_or_else(|| {
         RenderError::Transcode(super::types::TranscodeError::UnknownTransferSyntax(
             source_uid.to_owned(),
@@ -4068,6 +4073,50 @@ fn try_decode_single_jpeg_ls_frame_object(
     };
 
     build_decoded_frame_object(object, decoded, source_uid, None).map(Some)
+}
+
+/// `try_decode_single_frame_object` for the video that our own codec reads: decodes only what the
+/// frame depends on. The frame numbers are the stream's, whatever NumberOfFrames says.
+#[cfg(feature = "video-codec")]
+fn try_decode_single_video_frame_object(
+    object: &DefaultDicomObject,
+    frame_index: usize,
+    source_uid: &str,
+) -> Result<Option<DefaultDicomObject>, RenderError> {
+    use super::{mpeg, video};
+
+    let encapsulated = object
+        .get(tags::PIXEL_DATA)
+        .is_some_and(|element| matches!(element.value(), Value::PixelSequence(_)));
+    if !encapsulated {
+        return Ok(None);
+    }
+
+    let _scope = perf::scope("render.decode_single_frame_only");
+    let failed = |message| {
+        let name = TransferSyntaxRegistry
+            .get(source_uid)
+            .map_or("MPEG-2", |ts| ts.name());
+        RenderError::Transcode(super::types::TranscodeError::DecodePixelData {
+            uid: source_uid.to_owned(),
+            name: name.to_owned(),
+            message,
+        })
+    };
+    let video = video::open(object).map_err(failed)?;
+    let number_of_frames = video.index.frame_count();
+    let frame = u32::try_from(frame_index)
+        .ok()
+        .filter(|&frame| frame < number_of_frames)
+        .ok_or(RenderError::InvalidFrameIndex {
+            requested: frame_index,
+            number_of_frames: number_of_frames as usize,
+        })?;
+    let decoded = video::decode_one(&video, frame).map_err(failed)?;
+
+    let mut attributes = clone_without_pixel_data(object);
+    mpeg::set_eight_bits(&mut attributes);
+    build_decoded_frame_object(&attributes, decoded, source_uid, None).map(Some)
 }
 
 /// Every element of `object` except PixelData and its offset tables, cloned - the metadata a

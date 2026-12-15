@@ -1,37 +1,293 @@
+//! Video pixel data: MPEG-2 goes to our own codec (`video.rs`), H.264 and HEVC to FFmpeg, which is
+//! either linked in or the `ffmpeg` command. Without the feature `video-codec` everything goes to
+//! FFmpeg.
+
+use dcmnorm_core::{DataElement, PrimitiveValue, VR};
 use dcmnorm_dictionary::tags;
 use dcmnorm_object::DefaultDicomObject;
 
-pub(crate) fn transfer_syntax_uid(object: &DefaultDicomObject) -> String {
-    object
-        .meta()
-        .transfer_syntax
-        .trim_end_matches(['\0', ' '])
-        .to_owned()
+use super::io::{is_mpeg_transfer_syntax, normalize_transfer_syntax_uid};
+#[cfg(feature = "video-codec")]
+use super::video;
+
+fn transfer_syntax_uid(object: &DefaultDicomObject) -> &str {
+    normalize_transfer_syntax_uid(object.meta().transfer_syntax())
 }
 
-/// Frames per second to encode at: `CineRate` (0018,0040) if present, else derived from
-/// `FrameTime` (0018,1063, milliseconds/frame), else a plain default. Real-world cine
-/// loops nearly always carry one of these; the default only matters for synthetic inputs.
-pub(crate) fn frames_per_second(object: &DefaultDicomObject) -> f64 {
-    if let Some(rate) = object
-        .get(tags::CINE_RATE)
-        .and_then(|e| e.to_str().ok())
-        .and_then(|s| s.trim().parse::<f64>().ok())
+/// `uid` without the `.1` of the Fragmentable variant of a video transfer syntax, which holds the
+/// same streams but lets them be split into several fragments.
+pub(crate) fn without_fragmentable(uid: &str) -> &str {
+    uid.strip_suffix(".1")
+        .filter(|base| is_mpeg_transfer_syntax(base))
+        .unwrap_or(uid)
+}
+
+/// Why `uid` is not written, if it is a fragmentable variant: those are only read.
+pub(crate) fn refuse_fragmentable(uid: &str) -> Option<String> {
+    let base = without_fragmentable(uid);
+    (base != uid).then(|| format!("dcmnorm reads {uid} but does not write it; use {base} instead"))
+}
+
+/// Whether our own codec handles `uid`, so that FFmpeg has nothing to do with it.
+pub(crate) fn is_native_video(uid: &str) -> bool {
+    #[cfg(feature = "video-codec")]
     {
-        if rate > 0.0 {
-            return rate;
+        video::video_codec_of(uid) == Some(dcmnorm_video::VideoCodec::Mpeg2)
+    }
+    #[cfg(not(feature = "video-codec"))]
+    {
+        let _ = uid;
+        false
+    }
+}
+
+/// Rows, Columns and SamplesPerPixel of a video.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Shape {
+    pub(crate) rows: u16,
+    pub(crate) columns: u16,
+    pub(crate) samples_per_pixel: u16,
+}
+
+impl Shape {
+    pub(crate) fn of(object: &DefaultDicomObject) -> Result<Self, String> {
+        let number = |tag| object.get(tag).and_then(|e| e.uint16().ok());
+        let rows = number(tags::ROWS).ok_or("missing Rows attribute")?;
+        let columns = number(tags::COLUMNS).ok_or("missing Columns attribute")?;
+        let samples_per_pixel = number(tags::SAMPLES_PER_PIXEL).unwrap_or(1);
+        if rows == 0 || columns == 0 {
+            return Err(format!(
+                "Rows ({rows}) and Columns ({columns}) must not be zero"
+            ));
+        }
+        if !matches!(samples_per_pixel, 1 | 3) {
+            return Err(format!(
+                "video has 1 or 3 samples per pixel, and SamplesPerPixel is {samples_per_pixel}"
+            ));
+        }
+        Ok(Shape {
+            rows,
+            columns,
+            samples_per_pixel,
+        })
+    }
+
+    fn frame_len(&self) -> u64 {
+        u64::from(self.rows) * u64::from(self.columns) * u64::from(self.samples_per_pixel)
+    }
+}
+
+/// The fragments that hold the video stream, without the Basic Offset Table.
+pub(crate) fn video_fragments(object: &DefaultDicomObject) -> Result<&[Vec<u8>], String> {
+    let fragments = object
+        .element(tags::PIXEL_DATA)
+        .map_err(|e| format!("missing PixelData: {e}"))?
+        .fragments()
+        .ok_or("expected encapsulated video pixel data")?;
+    if fragments.is_empty() {
+        return Err("no video data to decode".to_owned());
+    }
+    Ok(fragments)
+}
+
+/// The stream for FFmpeg, which reads it bare, and what the container around it lost.
+fn stream_for_ffmpeg(object: &DefaultDicomObject) -> Result<(Vec<u8>, Option<String>), String> {
+    #[cfg(feature = "video-codec")]
+    if let Some(codec) = video::video_codec_of(transfer_syntax_uid(object)) {
+        let (stream, incomplete) = video::stream_of(object, codec)?;
+        return Ok((stream.into_owned(), incomplete));
+    }
+    Ok((video_fragments(object)?.concat(), None))
+}
+
+/// All frames of the object's video, one after another, as 8-bit grey (SamplesPerPixel 1) or RGB
+/// scaled to Rows x Columns. How many there are is up to the stream, not to NumberOfFrames.
+pub fn decode_mpeg_pixel_data(object: &DefaultDicomObject) -> Result<Vec<u8>, String> {
+    #[cfg(feature = "video-codec")]
+    if is_native_video(transfer_syntax_uid(object)) {
+        return video::decode_all(&video::open(object)?).map(|(pixels, _)| pixels);
+    }
+    let shape = Shape::of(object)?;
+    let (stream, incomplete) = stream_for_ffmpeg(object)?;
+    #[cfg(feature = "video-codec")]
+    if let Some(reason) = &incomplete {
+        return Err(video::incomplete_error(reason));
+    }
+    let _ = incomplete;
+    mpeg_impl::decode_stream(transfer_syntax_uid(object), stream, shape)
+}
+
+/// The object's native frames as a video stream, in one fragment.
+pub fn encode_mpeg_pixel_data(
+    object: &DefaultDicomObject,
+    target_uid: &str,
+) -> Result<Vec<Vec<u8>>, String> {
+    let target_uid = normalize_transfer_syntax_uid(target_uid);
+    if let Some(reason) = refuse_fragmentable(target_uid) {
+        return Err(reason);
+    }
+    #[cfg(feature = "video-codec")]
+    if is_native_video(target_uid) {
+        return video::encode(object, target_uid).map(|stream| vec![stream]);
+    }
+    mpeg_impl::encode_mpeg_pixel_data(object, target_uid)
+}
+
+/// Whether `uid` is a video transfer syntax that is written here, if FFmpeg is there for those that
+/// need it.
+pub fn can_encode_video(uid: &str) -> bool {
+    let uid = normalize_transfer_syntax_uid(uid);
+    without_fragmentable(uid) == uid && (is_native_video(uid) || mpeg_impl::can_encode_video(uid))
+}
+
+/// Whether H.264 can be written here and now.
+#[cfg(feature = "video-codec")]
+pub(crate) fn can_write_h264() -> bool {
+    mpeg_impl::can_encode_video("1.2.840.10008.1.2.4.102")
+        && (cfg!(feature = "ffmpeg-codec-linked") || super::io::ffmpeg_available())
+}
+
+/// After encoding, the attributes that describe the pixels.
+pub(crate) fn set_encoded_attributes(object: &mut DefaultDicomObject, target_uid: &str) {
+    #[cfg(feature = "video-codec")]
+    if is_native_video(target_uid) {
+        video::set_encoded_attributes(object);
+    }
+    let _ = (object, target_uid);
+}
+
+/// After decoding to `length` bytes, the attributes that the video knows better: the bit depth, and
+/// NumberOfFrames where it does not say what the stream holds.
+pub(crate) fn set_decoded_attributes(object: &mut DefaultDicomObject, length: usize) {
+    set_eight_bits(object);
+    let Ok(shape) = Shape::of(object) else {
+        return;
+    };
+    let frames = length as u64 / shape.frame_len();
+    if DeclaredFrames::of(object).count != Some(frames) {
+        object.put(DataElement::new(
+            tags::NUMBER_OF_FRAMES,
+            VR::IS,
+            PrimitiveValue::from(frames.to_string()),
+        ));
+    }
+}
+
+/// Video has 8-bit samples here, encoded and decoded.
+pub(crate) fn set_eight_bits(object: &mut DefaultDicomObject) {
+    for (tag, value) in [
+        (tags::BITS_ALLOCATED, 8u16),
+        (tags::BITS_STORED, 8),
+        (tags::HIGH_BIT, 7),
+        (tags::PIXEL_REPRESENTATION, 0),
+    ] {
+        object.put(DataElement::new(tag, VR::US, PrimitiveValue::from(value)));
+    }
+}
+
+/// NumberOfFrames as the file has it.
+struct DeclaredFrames {
+    text: Option<String>,
+    /// `None` if it is no number. A file without the attribute means 1.
+    count: Option<u64>,
+}
+
+impl DeclaredFrames {
+    fn of(object: &DefaultDicomObject) -> Self {
+        let trim = |s: &str| -> String {
+            s.trim_matches(|c: char| c.is_whitespace() || c == '\0')
+                .to_owned()
+        };
+        let text = object
+            .get(tags::NUMBER_OF_FRAMES)
+            .map(|e| e.to_str().map_or_else(|_| String::new(), |s| trim(&s)));
+        let count = match &text {
+            Some(text) => text.split('\\').next().and_then(|n| trim(n).parse().ok()),
+            None => Some(1),
+        };
+        DeclaredFrames { text, count }
+    }
+}
+
+/// How many frames the object's stream holds, and what its container lost.
+fn count_frames(object: &DefaultDicomObject) -> Result<(u64, Option<String>), String> {
+    #[cfg(feature = "video-codec")]
+    if is_native_video(transfer_syntax_uid(object)) {
+        let video = video::open(object)?;
+        return Ok((video.index.frame_count().into(), video.incomplete));
+    }
+    // FFmpeg only counts by decoding; small frames at least take no memory.
+    let small = Shape {
+        rows: 64,
+        columns: 64,
+        samples_per_pixel: 1,
+    };
+    let (stream, incomplete) = stream_for_ffmpeg(object)?;
+    let decoded = mpeg_impl::decode_stream(transfer_syntax_uid(object), stream, small)?;
+    Ok((decoded.len() as u64 / small.frame_len(), incomplete))
+}
+
+/// What a user should know before relying on the frames of a video: that NumberOfFrames is not the
+/// number the stream holds (which is the one that counts when the video is converted or rendered),
+/// or that its container has lost a part. Some losses leave no other trace.
+///
+/// `None` if there is nothing to say, the object is no video, or its stream can't be read, which is
+/// an error elsewhere. H.264 and HEVC are decoded to count their frames.
+pub fn video_frame_count_note(object: &DefaultDicomObject) -> Option<String> {
+    if !is_mpeg_transfer_syntax(transfer_syntax_uid(object)) || video_fragments(object).is_err() {
+        return None;
+    }
+    let (held, incomplete) = count_frames(object).ok()?;
+    let declared = DeclaredFrames::of(object);
+    let mut note = Vec::new();
+    if declared.count != Some(held) {
+        let claim = match &declared.text {
+            Some(text) if declared.count.is_some() => format!("NumberOfFrames is {text}"),
+            Some(text) => format!("NumberOfFrames is \"{text}\""),
+            None => "there is no NumberOfFrames, which means 1 frame".to_owned(),
+        };
+        note.push(format!(
+            "{claim}, but the video stream holds {held} frames; {held} is used"
+        ));
+        if let Some(lost) = declared.count.and_then(|n| n.checked_sub(held)) {
+            note.push(format!(
+                "{lost} frames may be missing from the video, and then the frames after a gap have \
+                 lower numbers than they should"
+            ));
         }
     }
-    if let Some(frame_time_ms) = object
-        .get(tags::FRAME_TIME)
-        .and_then(|e| e.to_str().ok())
-        .and_then(|s| s.trim().parse::<f64>().ok())
-    {
-        if frame_time_ms > 0.0 {
-            return 1000.0 / frame_time_ms;
-        }
+    if let Some(reason) = incomplete {
+        note.push(format!(
+            "the video is incomplete ({reason}), so frames may be missing or wrongly numbered"
+        ));
     }
-    30.0
+    (!note.is_empty()).then(|| note.join(". "))
+}
+
+/// The frame rate that the file records, in frames a second: CineRate, else FrameTime, else the mean
+/// of FrameTimeVector (both in milliseconds a frame).
+pub(crate) fn recorded_frame_rate(object: &DefaultDicomObject) -> Option<f64> {
+    let positive = |tag| -> Vec<f64> {
+        let text = object.get(tag).and_then(|e| e.to_str().ok());
+        text.iter()
+            .flat_map(|text| text.split('\\'))
+            .filter_map(|value| value.trim().parse().ok())
+            .filter(|value: &f64| value.is_finite() && *value > 0.0)
+            .collect()
+    };
+    let first = |tag| positive(tag).first().copied();
+    first(tags::CINE_RATE)
+        .or_else(|| first(tags::FRAME_TIME).map(|ms| 1000.0 / ms))
+        .or_else(|| {
+            let times = positive(tags::FRAME_TIME_VECTOR);
+            (!times.is_empty()).then(|| 1000.0 * times.len() as f64 / times.iter().sum::<f64>())
+        })
+}
+
+/// Frames per second for FFmpeg to encode at. Real-world cine loops nearly always record one; the
+/// default only matters for synthetic inputs.
+fn frames_per_second(object: &DefaultDicomObject) -> f64 {
+    recorded_frame_rate(object).unwrap_or(30.0)
 }
 
 #[cfg(feature = "ffmpeg-codec-linked")]
@@ -39,7 +295,7 @@ pub mod mpeg_impl {
     use dcmnorm_dictionary::tags;
     use dcmnorm_object::DefaultDicomObject;
 
-    use super::{frames_per_second, transfer_syntax_uid};
+    use super::{frames_per_second, without_fragmentable, Shape};
     use ffmpeg::codec::{self, packet::Packet};
     use ffmpeg::format::Pixel;
     use ffmpeg::frame;
@@ -144,7 +400,7 @@ pub mod mpeg_impl {
     }
 
     fn codec_id_for_transfer_syntax(uid: &str) -> Option<codec::Id> {
-        match uid {
+        match without_fragmentable(uid) {
             "1.2.840.10008.1.2.4.100" | "1.2.840.10008.1.2.4.101" => Some(codec::Id::MPEG2VIDEO),
             "1.2.840.10008.1.2.4.102"
             | "1.2.840.10008.1.2.4.103"
@@ -166,48 +422,27 @@ pub mod mpeg_impl {
                 .is_some()
     }
 
-    /// Decode MPEG2/H.264/HEVC-encoded pixel data using FFmpeg's raw codec API (not a
-    /// container/demuxer - DICOM stores a bare elementary stream, not an MP4/MPEG-TS wrapper).
+    /// Decodes a bare MPEG-2, H.264 or HEVC stream using FFmpeg's raw codec API, with no demuxer:
+    /// the caller has taken the stream out of its container, if any.
     ///
-    /// PS3.5's video transfer syntaxes (as opposed to their "Fragmentable" siblings, which this
-    /// codebase doesn't register - see entries.rs) require the entire bitstream in a single
-    /// PixelData fragment; fragments are still concatenated defensively here in case a peer
-    /// split one anyway. The concatenated stream is then split into individual access units via
-    /// `split_into_access_units` before being handed to the decoder one packet at a time - see
-    /// that function's own doc comment for why a single "whole stream as one packet" send_packet
-    /// call isn't reliable for more than the first frame.
-    pub fn decode_mpeg_pixel_data(object: &DefaultDicomObject) -> Result<Vec<u8>, String> {
+    /// The stream is split into individual access units via `split_into_access_units` before being
+    /// handed to the decoder one packet at a time - see that function's own doc comment for why a
+    /// single "whole stream as one packet" send_packet call isn't reliable for more than the first
+    /// frame.
+    pub(super) fn decode_stream(
+        uid: &str,
+        bitstream: Vec<u8>,
+        shape: Shape,
+    ) -> Result<Vec<u8>, String> {
         ensure_ffmpeg_init()?;
 
-        let ts_uid = transfer_syntax_uid(object);
-        let codec_id = codec_id_for_transfer_syntax(&ts_uid)
-            .ok_or_else(|| format!("unsupported video transfer syntax: {ts_uid}"))?;
-
-        let fragments = object
-            .element(tags::PIXEL_DATA)
-            .map_err(|e| format!("missing PixelData: {e}"))?
-            .fragments()
-            .ok_or_else(|| "expected encapsulated video pixel data".to_owned())?;
-        if fragments.is_empty() {
-            return Err("no video data to decode".to_owned());
-        }
-        let mut bitstream = Vec::new();
-        for fragment in fragments {
-            bitstream.extend_from_slice(fragment);
-        }
-
-        let rows = object
-            .get(tags::ROWS)
-            .and_then(|e| e.uint16().ok())
-            .ok_or_else(|| "missing Rows attribute".to_owned())?;
-        let cols = object
-            .get(tags::COLUMNS)
-            .and_then(|e| e.uint16().ok())
-            .ok_or_else(|| "missing Columns attribute".to_owned())?;
-        let samples_per_pixel = object
-            .get(tags::SAMPLES_PER_PIXEL)
-            .and_then(|e| e.uint16().ok())
-            .unwrap_or(1);
+        let codec_id = codec_id_for_transfer_syntax(uid)
+            .ok_or_else(|| format!("unsupported video transfer syntax: {uid}"))?;
+        let Shape {
+            rows,
+            columns: cols,
+            samples_per_pixel,
+        } = shape;
         let dst_format = if samples_per_pixel == 1 {
             Pixel::GRAY8
         } else {
@@ -292,9 +527,7 @@ pub mod mpeg_impl {
     }
 
     /// Encode raw native pixel data to MPEG2/H.264/HEVC using FFmpeg's raw codec API, producing
-    /// a single fragment holding the entire bitstream - the encoded-side mirror of
-    /// `decode_mpeg_pixel_data`'s "one fragment, whole stream" convention (see its own doc
-    /// comment for why).
+    /// a single fragment holding the entire bitstream, as PS3.5 requires.
     pub fn encode_mpeg_pixel_data(
         object: &DefaultDicomObject,
         target_uid: &str,
@@ -468,9 +701,15 @@ pub mod mpeg_impl {
     use dcmnorm_dictionary::tags;
     use dcmnorm_object::DefaultDicomObject;
 
-    use super::{frames_per_second, transfer_syntax_uid};
+    use super::{frames_per_second, without_fragmentable, Shape};
 
     /// Shown whenever the `ffmpeg` command can't be started.
+    #[cfg(feature = "video-codec")]
+    pub const FFMPEG_NOT_FOUND: &str =
+        "MPEG-4 AVC/H.264 and HEVC transfer syntaxes need the `ffmpeg` command on PATH, \
+         and it was not found. Install FFmpeg (for example `apt install ffmpeg`, `brew install ffmpeg` \
+         or `winget install ffmpeg`) and try again.";
+    #[cfg(not(feature = "video-codec"))]
     pub const FFMPEG_NOT_FOUND: &str = "MPEG-2, MPEG-4 AVC/H.264 and HEVC transfer syntaxes need the `ffmpeg` command on PATH, \
          and it was not found. Install FFmpeg (for example `apt install ffmpeg`, `brew install ffmpeg` \
          or `winget install ffmpeg`) and try again.";
@@ -478,7 +717,7 @@ pub mod mpeg_impl {
     /// `ffmpeg -f` name of the raw elementary stream format for a video transfer syntax (the
     /// same name works as the demuxer and the muxer, except MPEG-2's demuxer is `mpegvideo`).
     fn raw_format(uid: &str, demux: bool) -> Option<&'static str> {
-        match uid {
+        match without_fragmentable(uid) {
             "1.2.840.10008.1.2.4.100" | "1.2.840.10008.1.2.4.101" => {
                 Some(if demux { "mpegvideo" } else { "mpeg2video" })
             }
@@ -569,36 +808,19 @@ pub mod mpeg_impl {
         }
     }
 
-    pub fn decode_mpeg_pixel_data(object: &DefaultDicomObject) -> Result<Vec<u8>, String> {
-        let ts_uid = transfer_syntax_uid(object);
-        let format = raw_format(&ts_uid, true)
-            .ok_or_else(|| format!("unsupported video transfer syntax: {ts_uid}"))?;
-
-        let fragments = object
-            .element(tags::PIXEL_DATA)
-            .map_err(|e| format!("missing PixelData: {e}"))?
-            .fragments()
-            .ok_or_else(|| "expected encapsulated video pixel data".to_owned())?;
-        if fragments.is_empty() {
-            return Err("no video data to decode".to_owned());
-        }
-        let mut bitstream = Vec::new();
-        for fragment in fragments {
-            bitstream.extend_from_slice(fragment);
-        }
-
-        let rows = object
-            .get(tags::ROWS)
-            .and_then(|e| e.uint16().ok())
-            .ok_or_else(|| "missing Rows attribute".to_owned())?;
-        let cols = object
-            .get(tags::COLUMNS)
-            .and_then(|e| e.uint16().ok())
-            .ok_or_else(|| "missing Columns attribute".to_owned())?;
-        let samples_per_pixel = object
-            .get(tags::SAMPLES_PER_PIXEL)
-            .and_then(|e| e.uint16().ok())
-            .unwrap_or(1);
+    /// Decodes a bare MPEG-2, H.264 or HEVC stream.
+    pub(super) fn decode_stream(
+        uid: &str,
+        bitstream: Vec<u8>,
+        shape: Shape,
+    ) -> Result<Vec<u8>, String> {
+        let format = raw_format(uid, true)
+            .ok_or_else(|| format!("unsupported video transfer syntax: {uid}"))?;
+        let Shape {
+            rows,
+            columns: cols,
+            samples_per_pixel,
+        } = shape;
 
         let args: Vec<String> = [
             "-f",
@@ -717,8 +939,6 @@ pub mod mpeg_impl {
     }
 }
 
-pub use mpeg_impl::{can_encode_video, decode_mpeg_pixel_data, encode_mpeg_pixel_data};
-
 #[cfg(test)]
 mod tests {
     use super::{decode_mpeg_pixel_data, encode_mpeg_pixel_data};
@@ -731,29 +951,21 @@ mod tests {
     const COLS: u16 = 256;
     const FRAME_LEN: usize = ROWS as usize * COLS as usize * 3;
 
-    /// FFmpeg linked in has no H.264/HEVC encoder (see `can_encode_video`); those round trips are
-    /// skipped there (with a note) rather than failed.
-    fn encoder_available(ts_uid: &str) -> bool {
-        let available = super::can_encode_video(ts_uid);
-        if !available {
-            eprintln!("skipping {ts_uid}: this build has no encoder for it");
-        }
-        available
-    }
-
-    /// The round trips need a video codec: FFmpeg linked in, or the `ffmpeg` command for the
-    /// default build. Without either they are skipped (with a note), not failed.
-    fn video_codec_available() -> bool {
-        if cfg!(feature = "ffmpeg-codec-linked") {
+    /// Whether this build and machine can write and read `ts_uid`. MPEG-2 needs nothing. H.264 and
+    /// HEVC need the `ffmpeg` command, as FFmpeg linked in has no encoder for them (see
+    /// `can_encode_video`); without it they are skipped (with a note), not failed.
+    fn round_trip_possible(ts_uid: &str) -> bool {
+        if super::is_native_video(ts_uid) {
             return true;
         }
-        let found = std::process::Command::new("ffmpeg")
-            .arg("-version")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
+        if !super::can_encode_video(ts_uid) {
+            eprintln!("skipping {ts_uid}: this build has no encoder for it");
+            return false;
+        }
+        let found =
+            cfg!(feature = "ffmpeg-codec-linked") || crate::dicom_io::io::ffmpeg_available();
         if !found {
-            eprintln!("skipping: no ffmpeg on PATH");
+            eprintln!("skipping {ts_uid}: no ffmpeg on PATH");
         }
         found
     }
@@ -859,7 +1071,7 @@ mod tests {
     /// catch, which is why this uses three.
     #[test]
     fn h264_multi_frame_round_trip_preserves_frame_content_and_order() {
-        if !video_codec_available() || !encoder_available("1.2.840.10008.1.2.4.102") {
+        if !round_trip_possible("1.2.840.10008.1.2.4.102") {
             return;
         }
         let frame0 = solid_band_frame(0, [0, 0, 0]);
@@ -899,16 +1111,13 @@ mod tests {
         );
     }
 
-    /// Same multi-frame round trip for MPEG2 and HEVC, through the same shared
-    /// `codec_id_for_transfer_syntax` dispatch H.264 uses above - HEVC in particular is worth
+    /// Same multi-frame round trip for MPEG2 (through our own codec, unless built without it) and
+    /// HEVC (through the same FFmpeg dispatch H.264 uses above) - HEVC in particular is worth
     /// covering separately since x265 (unlike this test's libx264 settings) does use B-frames by
     /// default, exercising the decoder's PTS-based frame reordering rather than just simple
     /// decode-order-equals-display-order sequences.
     #[test]
     fn mpeg2_and_hevc_multi_frame_round_trips_preserve_frame_order() {
-        if !video_codec_available() {
-            return;
-        }
         let frame0 = solid_band_frame(0, [0, 0, 0]);
         let frame1 = solid_band_frame(20, [255, 0, 0]);
         let frame2 = solid_band_frame(20, [0, 255, 0]);
@@ -919,7 +1128,7 @@ mod tests {
         let source = native_rgb_object(3, pixel_data);
 
         for ts_uid in ["1.2.840.10008.1.2.4.100", "1.2.840.10008.1.2.4.107"] {
-            if !encoder_available(ts_uid) {
+            if !round_trip_possible(ts_uid) {
                 continue;
             }
             let fragments = encode_mpeg_pixel_data(&source, ts_uid)
@@ -964,7 +1173,7 @@ mod tests {
         assert_eq!(result.unwrap_err(), super::mpeg_impl::FFMPEG_NOT_FOUND);
     }
 
-    /// MPEG-2 always encodes (FFmpeg's own mpeg2video encoder, or the ffmpeg command's).
+    /// MPEG-2 always encodes: with our own codec, or else with either kind of FFmpeg.
     #[test]
     fn mpeg2_is_always_encodable() {
         assert!(super::can_encode_video("1.2.840.10008.1.2.4.100"));

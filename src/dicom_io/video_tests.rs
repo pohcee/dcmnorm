@@ -1,0 +1,910 @@
+//! MPEG-2 DICOM through our own codec. Nothing here needs FFmpeg, so nothing is ever skipped.
+
+use std::path::PathBuf;
+
+use dcmnorm_core::value::PixelFragmentSequence;
+use dcmnorm_core::{DataElement, PrimitiveValue, Tag, VR};
+use dcmnorm_dictionary::tags;
+use dcmnorm_object::DefaultDicomObject;
+use dcmnorm_transcode::TransferSyntaxRegistry;
+use dcmnorm_video::{index, Limits, Rational, VideoCodec};
+
+use dcmnorm_encoding::transfer_syntax::TransferSyntaxIndex;
+
+use super::io::{
+    can_encode_transfer_syntax, is_mpeg_transfer_syntax, list_transfer_syntax_support,
+    read_dicom_file, transcode_dcmnorm_object, video_engine_name_for,
+};
+use super::mpeg;
+use super::render::{
+    render_all_dicom_frames, render_all_dicom_video_frames, render_dicom_frame, RenderOutputFormat,
+    RenderPipelineOptions,
+};
+use super::types::RenderError;
+use super::video::{self, check_label, counters};
+use super::video_frame_count_note;
+
+const EXPLICIT: &str = "1.2.840.10008.1.2.1";
+const MAIN: &str = "1.2.840.10008.1.2.4.100";
+const HIGH: &str = "1.2.840.10008.1.2.4.101";
+const H264: &str = "1.2.840.10008.1.2.4.102";
+const H264_42: &str = "1.2.840.10008.1.2.4.104";
+const HTJ2K: &str = "1.2.840.10008.1.2.4.201";
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("test/files")
+        .join(name)
+}
+
+fn read(name: &str) -> DefaultDicomObject {
+    read_dicom_file(fixture(name)).unwrap()
+}
+
+/// A clip of test/files/video by its name.
+fn clip(name: &str) -> DefaultDicomObject {
+    read(&format!("video/mpeg2/{name}.dcm"))
+}
+
+fn manifest() -> Vec<serde_json::Value> {
+    let text = std::fs::read_to_string(fixture("video/manifest.json")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+fn text(object: &DefaultDicomObject, tag: Tag) -> Option<String> {
+    let element = object.get(tag)?;
+    Some(element.to_str().unwrap().trim().to_owned())
+}
+
+fn number(object: &DefaultDicomObject, tag: Tag) -> Option<u16> {
+    object.get(tag).map(|e| e.uint16().unwrap())
+}
+
+fn pixels(object: &DefaultDicomObject) -> Vec<u8> {
+    let element = object.element(tags::PIXEL_DATA).unwrap();
+    element.to_bytes().unwrap().to_vec()
+}
+
+fn put_text(object: &mut DefaultDicomObject, tag: Tag, vr: VR, value: &str) {
+    object.put(DataElement::new(tag, vr, PrimitiveValue::from(value)));
+}
+
+fn put_number(object: &mut DefaultDicomObject, tag: Tag, value: u16) {
+    object.put(DataElement::new(tag, VR::US, PrimitiveValue::from(value)));
+}
+
+fn set_transfer_syntax(object: &mut DefaultDicomObject, uid: &str) {
+    let ts = TransferSyntaxRegistry.get(uid).unwrap();
+    object.meta_mut().set_transfer_syntax(ts);
+}
+
+fn fragments(object: &DefaultDicomObject) -> Vec<Vec<u8>> {
+    let element = object.element(tags::PIXEL_DATA).unwrap();
+    element.fragments().expect("encapsulated").to_vec()
+}
+
+fn set_fragments(object: &mut DefaultDicomObject, table: Vec<u32>, fragments: Vec<Vec<u8>>) {
+    object.put(DataElement::new(
+        tags::PIXEL_DATA,
+        VR::OB,
+        PixelFragmentSequence::new(table, fragments),
+    ));
+}
+
+fn to(object: &DefaultDicomObject, uid: &str) -> DefaultDicomObject {
+    transcode_dcmnorm_object(object, uid).unwrap_or_else(|e| panic!("to {uid}: {e}"))
+}
+
+fn refusal(object: &DefaultDicomObject, uid: &str) -> String {
+    let Err(error) = transcode_dcmnorm_object(object, uid) else {
+        panic!("{uid} should have been refused");
+    };
+    error.to_string()
+}
+
+/// Frame `frame` as stored, rendered on its own.
+fn raw_frame(object: &DefaultDicomObject, frame: usize) -> Result<Vec<u8>, RenderError> {
+    let options = RenderPipelineOptions {
+        frame_index: frame,
+        ..Default::default()
+    };
+    render_dicom_frame(object, RenderOutputFormat::Raw, &options).map(|f| f.bytes)
+}
+
+fn psnr(a: &[u8], b: &[u8]) -> f64 {
+    assert_eq!(a.len(), b.len());
+    let sum: f64 = a
+        .iter()
+        .zip(b)
+        .map(|(&a, &b)| (f64::from(a) - f64::from(b)).powi(2))
+        .sum();
+    10.0 * (255.0 * 255.0 * a.len() as f64 / sum).log10()
+}
+
+/// `frames` native frames with a gradient that moves, as grey or RGB.
+fn cine(columns: u16, rows: u16, samples: u16, frames: usize) -> DefaultDicomObject {
+    let mut object = read("us2.dcm");
+    for tag in [tags::FRAME_INCREMENT_POINTER, tags::PLANAR_CONFIGURATION] {
+        object.remove_element(tag);
+    }
+    put_number(&mut object, tags::ROWS, rows);
+    put_number(&mut object, tags::COLUMNS, columns);
+    put_number(&mut object, tags::SAMPLES_PER_PIXEL, samples);
+    put_text(
+        &mut object,
+        tags::NUMBER_OF_FRAMES,
+        VR::IS,
+        &frames.to_string(),
+    );
+    let photometric = if samples == 1 { "MONOCHROME2" } else { "RGB" };
+    put_text(
+        &mut object,
+        tags::PHOTOMETRIC_INTERPRETATION,
+        VR::CS,
+        photometric,
+    );
+    if samples == 3 {
+        put_number(&mut object, tags::PLANAR_CONFIGURATION, 0);
+    }
+    let mut data = Vec::new();
+    for n in 0..frames {
+        for y in 0..usize::from(rows) {
+            for x in 0..usize::from(columns) {
+                for c in 0..usize::from(samples) {
+                    data.push((((x + 2 * n) * (c + 1) + y) / 4 % 200 + 20) as u8);
+                }
+            }
+        }
+    }
+    put_pixels(&mut object, data);
+    object
+}
+
+fn put_pixels(object: &mut DefaultDicomObject, data: Vec<u8>) {
+    object.put(DataElement::new(
+        tags::PIXEL_DATA,
+        VR::OB,
+        PrimitiveValue::from(data),
+    ));
+}
+
+/// The rate that the stream of an encoded object signals.
+fn signalled_rate(object: &DefaultDicomObject) -> (u32, u32) {
+    let stream = fragments(object).concat();
+    let index = index(&stream, VideoCodec::Mpeg2, &Limits::default()).unwrap();
+    let rate = index.frame_rate.unwrap();
+    (rate.num, rate.den)
+}
+
+#[test]
+fn reads_every_mpeg2_clip() {
+    let mut read_clips = 0;
+    for entry in manifest() {
+        let damaged = !entry["damaged_frames"].as_array().unwrap().is_empty();
+        if entry["codec"] != "mpeg2" || damaged {
+            continue;
+        }
+        let name = entry["dicom"].as_str().unwrap();
+        let object = read(&format!("video/{name}"));
+        let native = to(&object, EXPLICIT);
+        let frames = entry["frames"].as_u64().unwrap();
+        let grey = entry["grey"].as_bool().unwrap();
+        let samples = if grey { 1 } else { 3 };
+        let size = entry["width"].as_u64().unwrap() * entry["height"].as_u64().unwrap();
+        assert_eq!(native.meta().transfer_syntax(), EXPLICIT, "{name}");
+        assert_eq!(
+            text(&native, tags::NUMBER_OF_FRAMES).unwrap(),
+            frames.to_string(),
+            "{name}"
+        );
+        // An odd number of bytes is padded when it is written, not here.
+        assert_eq!(
+            pixels(&native).len() as u64,
+            frames * size * samples,
+            "{name}"
+        );
+        let expected = if grey { "MONOCHROME2" } else { "RGB" };
+        assert_eq!(
+            text(&native, tags::PHOTOMETRIC_INTERPRETATION).unwrap(),
+            expected,
+            "{name}"
+        );
+        assert_eq!(
+            number(&native, tags::PLANAR_CONFIGURATION),
+            (!grey).then_some(0),
+            "{name}"
+        );
+        for (tag, value) in [
+            (tags::BITS_ALLOCATED, 8),
+            (tags::BITS_STORED, 8),
+            (tags::HIGH_BIT, 7),
+            (tags::PIXEL_REPRESENTATION, 0),
+        ] {
+            assert_eq!(number(&native, tag), Some(value), "{name} {tag}");
+        }
+        assert_eq!(video_frame_count_note(&object), None, "{name}");
+        read_clips += 1;
+    }
+    assert!(read_clips >= 15, "{read_clips} clips");
+}
+
+/// Every frame is the one its marker says, also when the container is another one.
+#[test]
+fn frames_come_in_order_and_one_frame_equals_the_same_frame_of_all() {
+    let native = to(&clip("ipb_closed"), EXPLICIT);
+    let frame_len = 352 * 288 * 3;
+    for (n, frame) in pixels(&native).chunks(frame_len).enumerate() {
+        let marker = (0..16).fold(0, |marker, bit| {
+            let middle = 8 * 352 + bit * 16 + 8;
+            marker | usize::from(frame[middle * 3] > 126) << bit
+        });
+        assert_eq!(marker, n);
+    }
+    for name in ["ipb_closed_ts", "ipb_closed_ps", "ipb_closed_mp4"] {
+        assert!(pixels(&to(&clip(name), EXPLICIT)) == pixels(&native));
+    }
+    for name in ["ipb_closed", "ipb_open", "grey", "interlaced_field"] {
+        let object = clip(name);
+        let native = to(&object, EXPLICIT);
+        let all = pixels(&native);
+        let frames: usize = text(&native, tags::NUMBER_OF_FRAMES)
+            .unwrap()
+            .parse()
+            .unwrap();
+        for (n, expected) in all.chunks(all.len() / frames).enumerate() {
+            assert!(
+                raw_frame(&object, n).unwrap() == expected,
+                "{name} frame {n}"
+            );
+        }
+    }
+}
+
+#[test]
+fn mpeg2_round_trip_us_and_us2() {
+    for (name, frames) in [("us.dcm", 1), ("us2.dcm", 227)] {
+        let source = read(name);
+        let back = to(&to(&source, MAIN), EXPLICIT);
+        for tag in [tags::ROWS, tags::COLUMNS, tags::SAMPLES_PER_PIXEL] {
+            assert_eq!(number(&back, tag), number(&source, tag), "{name} {tag}");
+        }
+        assert_eq!(
+            text(&back, tags::NUMBER_OF_FRAMES),
+            text(&source, tags::NUMBER_OF_FRAMES),
+            "{name}"
+        );
+        assert_eq!(
+            text(&back, tags::PHOTOMETRIC_INTERPRETATION),
+            text(&source, tags::PHOTOMETRIC_INTERPRETATION),
+            "{name}"
+        );
+        let (before, after) = (pixels(&source), pixels(&back));
+        let frame_len = before.len() / frames;
+        for n in 0..frames {
+            let range = n * frame_len..(n + 1) * frame_len;
+            let quality = psnr(&before[range.clone()], &after[range]);
+            assert!(quality >= 35.0, "{name} frame {n}: {quality:.2} dB");
+        }
+    }
+}
+
+#[test]
+fn encoded_attributes() {
+    for samples in [1, 3] {
+        for (uid, columns, rows) in [(MAIN, 320, 240), (HIGH, 1280, 720)] {
+            let encoded = to(&cine(columns, rows, samples, 3), uid);
+            let (photometric, planar) = if samples == 3 {
+                ("YBR_PARTIAL_420", Some(0))
+            } else {
+                ("MONOCHROME2", None)
+            };
+            assert_eq!(encoded.meta().transfer_syntax(), uid);
+            assert_eq!(
+                text(&encoded, tags::PHOTOMETRIC_INTERPRETATION).unwrap(),
+                photometric
+            );
+            assert_eq!(number(&encoded, tags::PLANAR_CONFIGURATION), planar);
+            assert_eq!(number(&encoded, tags::SAMPLES_PER_PIXEL), Some(samples));
+            assert_eq!(number(&encoded, tags::BITS_ALLOCATED), Some(8));
+            assert_eq!(number(&encoded, tags::BITS_STORED), Some(8));
+            assert_eq!(number(&encoded, tags::HIGH_BIT), Some(7));
+            assert_eq!(number(&encoded, tags::PIXEL_REPRESENTATION), Some(0));
+            let fragments = fragments(&encoded);
+            assert_eq!(fragments.len(), 1);
+            assert_eq!(fragments[0].len() % 2, 0);
+            // A table with an entry per frame would point into the middle of the stream.
+            let element = encoded.element(tags::PIXEL_DATA).unwrap();
+            assert!(element.offset_table().unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
+fn fragmentable_reads() {
+    let object = clip("ipb_closed");
+    let expected = pixels(&to(&object, EXPLICIT));
+    let stream = fragments(&object).concat();
+    let (first, rest) = stream.split_at(1000);
+    let (second, third) = rest.split_at(50_000);
+    let split = vec![first.to_vec(), second.to_vec(), third.to_vec()];
+
+    for uid in ["1.2.840.10008.1.2.4.100.1", "1.2.840.10008.1.2.4.101.1"] {
+        let mut object = object.clone();
+        set_transfer_syntax(&mut object, uid);
+        set_fragments(&mut object, Vec::new(), split.clone());
+        assert!(pixels(&to(&object, EXPLICIT)) == expected, "{uid}");
+        let frame = raw_frame(&object, 7).unwrap();
+        assert!(frame == expected[7 * frame.len()..8 * frame.len()], "{uid}");
+        assert_eq!(video_frame_count_note(&object), None);
+    }
+}
+
+#[test]
+fn offset_tables_and_padding_are_not_video() {
+    let object = clip("intra");
+    let expected = pixels(&to(&object, EXPLICIT));
+    let mut stream = fragments(&object).concat();
+    while stream.last() == Some(&0) {
+        stream.pop();
+    }
+    for padding in 0..4 {
+        let mut padded = stream.clone();
+        padded.resize(stream.len() + padding, 0);
+        for table in [vec![], vec![0], vec![0, 5000]] {
+            let mut object = object.clone();
+            set_fragments(&mut object, table, vec![padded.clone()]);
+            assert!(pixels(&to(&object, EXPLICIT)) == expected);
+        }
+    }
+    // The same through the parser, which is what tells the table from the fragments.
+    let mut padded = object.clone();
+    set_fragments(&mut padded, vec![0], vec![stream, vec![0, 0]]);
+    let bytes = super::io::write_dicom_bytes(&mut padded).unwrap();
+    let reread = super::io::read_dicom_bytes(bytes).unwrap();
+    assert!(pixels(&to(&reread, EXPLICIT)) == expected);
+}
+
+#[test]
+fn label_rules() {
+    let rate = |num, den| Rational { num, den };
+    for (uid, width, height, samples, fps, expected) in [
+        (MAIN, 720, 480, 3, 30.0, rate(30, 1)),
+        (MAIN, 720, 576, 3, 25.0, rate(25, 1)),
+        (MAIN, 720, 480, 1, 29.97, rate(30000, 1001)),
+        (MAIN, 720, 480, 3, 24.0, rate(24, 1)),
+        (MAIN, 640, 480, 3, 10.0, rate(24000, 1001)),
+        // Main Level has more than 480 lines at 25 frames a second only.
+        (MAIN, 720, 576, 3, 24.0, rate(25, 1)),
+        (MAIN, 512, 512, 1, 10.0, rate(25, 1)),
+        (MAIN, 512, 481, 1, 23.976, rate(25, 1)),
+        // FrameTime is often rounded: 33.3 ms and 33 ms both mean 30 a second.
+        (MAIN, 720, 480, 3, 1000.0 / 33.3, rate(30, 1)),
+        (MAIN, 720, 480, 3, 1000.0 / 33.0, rate(30, 1)),
+        // PS3.5 table 8-2 has no 24 and no 23.976.
+        (HIGH, 1920, 1080, 3, 25.0, rate(25, 1)),
+        (HIGH, 1920, 1080, 3, 10.0, rate(25, 1)),
+        (HIGH, 1920, 1080, 3, 24.0, rate(25, 1)),
+        (HIGH, 1920, 1080, 1, 23.976, rate(25, 1)),
+        (HIGH, 1920, 1080, 3, 29.97, rate(30000, 1001)),
+        (HIGH, 1920, 1080, 3, 30.0, rate(30, 1)),
+        (HIGH, 1280, 720, 3, 48.0, rate(50, 1)),
+        (HIGH, 1280, 720, 3, 59.94, rate(60000, 1001)),
+        (HIGH, 1280, 720, 3, 60.0, rate(60, 1)),
+        (HIGH, 1280, 720, 3, 1000.0 / 16.6, rate(60, 1)),
+    ] {
+        let what = format!("{uid} {width}x{height} at {fps}");
+        assert_eq!(
+            check_label(uid, width, height, samples, fps),
+            Ok(expected),
+            "{what}"
+        );
+    }
+
+    for (uid, width, height, samples, fps, named) in [
+        (MAIN, 720, 576, 3, 30.0, vec!["25", H264]),
+        (MAIN, 1024, 768, 3, 25.0, vec!["720x576", "1024x768", H264]),
+        (MAIN, 720, 480, 3, 60.0, vec!["30", "60", H264]),
+        // The other MPEG-2 syntax comes first: it needs no FFmpeg.
+        (MAIN, 1280, 720, 3, 50.0, vec!["1280x720", HIGH]),
+        (HIGH, 640, 480, 3, 30.0, vec!["1920x1080", "640x480", MAIN]),
+        (HIGH, 1024, 768, 3, 30.0, vec!["1280x720", H264]),
+        (HIGH, 1920, 1088, 3, 30.0, vec!["1920x1080", H264]),
+        // Above 60 in general, above 30 for 1080 lines.
+        (HIGH, 1280, 720, 3, 62.5, vec!["60", "62.5", H264]),
+        (HIGH, 1920, 1080, 3, 50.0, vec!["30", "50", H264_42]),
+        // Odd sizes, and what is beyond H.264's levels, have no video syntax to go to.
+        (MAIN, 1023, 767, 3, 25.0, vec!["1023x767", HTJ2K]),
+        (MAIN, 6000, 4000, 1, 25.0, vec!["6000x4000", HTJ2K]),
+        (MAIN, 720, 480, 4, 25.0, vec!["SamplesPerPixel", "4"]),
+        (MAIN, 0, 480, 3, 25.0, vec!["0x480"]),
+        (
+            "1.2.840.10008.1.2.4.100.1",
+            320,
+            240,
+            3,
+            25.0,
+            vec!["read", MAIN],
+        ),
+    ] {
+        let what = format!("{uid} {width}x{height} at {fps}");
+        let message = check_label(uid, width, height, samples, fps).expect_err(&what);
+        for name in named {
+            assert!(message.contains(name), "{what}: {name} in {message}");
+        }
+    }
+}
+
+/// `.102` helps only who can write it.
+#[test]
+fn a_refusal_is_no_dead_end_without_ffmpeg() {
+    let encoder = |available| video::label(MAIN, 1024, 768, 3, 25.0, available).unwrap_err();
+    let with = encoder(true);
+    assert!(with.contains(H264) && !with.contains(HTJ2K), "{with}");
+    let without = encoder(false);
+    assert!(
+        without.contains(H264) && without.contains(HTJ2K) && without.contains("FFmpeg"),
+        "{without}"
+    );
+    // Nothing about FFmpeg where it does not matter.
+    let other = video::label(MAIN, 1280, 720, 3, 25.0, false).unwrap_err();
+    assert!(!other.contains("FFmpeg"), "{other}");
+
+    let message = refusal(&cine(1024, 768, 1, 2), MAIN);
+    assert!(
+        message.contains("1024x768") && message.contains(H264),
+        "{message}"
+    );
+}
+
+#[test]
+fn ten_fps_keeps_its_timing() {
+    let mut source = cine(320, 240, 1, 12);
+    put_text(&mut source, tags::CINE_RATE, VR::IS, "10");
+    put_text(&mut source, tags::FRAME_TIME, VR::DS, "100");
+    let encoded = to(&source, MAIN);
+    let back = to(&encoded, EXPLICIT);
+    for object in [&encoded, &back] {
+        assert_eq!(text(object, tags::CINE_RATE).unwrap(), "10");
+        assert_eq!(text(object, tags::FRAME_TIME).unwrap(), "100");
+        assert_eq!(text(object, tags::NUMBER_OF_FRAMES).unwrap(), "12");
+    }
+    assert_eq!(signalled_rate(&encoded), (24000, 1001));
+    assert!(psnr(&pixels(&source), &pixels(&back)) >= 35.0);
+
+    let mut high = cine(1280, 720, 1, 2);
+    put_text(&mut high, tags::FRAME_TIME, VR::DS, "100");
+    assert_eq!(signalled_rate(&to(&high, HIGH)), (25, 1));
+}
+
+/// 60 a second is too fast for `.100`, also when only FrameTime or FrameTimeVector says so.
+#[test]
+fn the_recorded_rate_decides() {
+    for (tag, vr, value) in [
+        (tags::CINE_RATE, VR::IS, "60"),
+        (tags::FRAME_TIME, VR::DS, "16.67"),
+        (tags::FRAME_TIME_VECTOR, VR::DS, "0\\16.67\\16.66"),
+    ] {
+        let mut source = cine(320, 240, 1, 3);
+        put_text(&mut source, tag, vr, value);
+        let message = refusal(&source, MAIN);
+        assert!(message.contains("60"), "{message}");
+        assert!(message.contains(H264), "{message}");
+    }
+}
+
+#[test]
+fn no_usable_timing_means_25() {
+    for value in [None, Some("0"), Some("-5"), Some("junk"), Some("inf")] {
+        let mut source = cine(320, 240, 1, 3);
+        if let Some(value) = value {
+            put_text(&mut source, tags::CINE_RATE, VR::IS, value);
+            put_text(&mut source, tags::FRAME_TIME, VR::DS, value);
+        }
+        let encoded = to(&source, MAIN);
+        assert_eq!(signalled_rate(&encoded), (25, 1), "{value:?}");
+        // Nothing is made up.
+        assert_eq!(text(&encoded, tags::CINE_RATE).as_deref(), value);
+        assert_eq!(text(&encoded, tags::FRAME_TIME).as_deref(), value);
+    }
+    // One image has no rate, whatever the file says.
+    let mut still = cine(320, 240, 3, 1);
+    put_text(&mut still, tags::CINE_RATE, VR::IS, "60");
+    assert_eq!(signalled_rate(&to(&still, MAIN)), (25, 1));
+}
+
+#[test]
+fn stream_frame_count_wins() {
+    for (declared, held_back) in [("999", "963"), ("5", "5"), ("0", "0"), ("junk", "junk")] {
+        let mut object = clip("ipb_closed");
+        put_text(&mut object, tags::NUMBER_OF_FRAMES, VR::IS, declared);
+        let note = video_frame_count_note(&object).expect("a note");
+        assert!(note.contains(declared) && note.contains("36"), "{note}");
+        assert!(note.contains(held_back), "{note}");
+        assert_eq!(note.contains("missing"), declared == "999", "{note}");
+
+        let native = to(&object, EXPLICIT);
+        assert_eq!(text(&native, tags::NUMBER_OF_FRAMES).unwrap(), "36");
+        assert_eq!(pixels(&native).len(), 36 * 352 * 288 * 3);
+        let options = RenderPipelineOptions::default();
+        let all = render_all_dicom_frames(&object, RenderOutputFormat::Raw, &options).unwrap();
+        assert_eq!(all.len(), 36);
+        let movie = render_all_dicom_video_frames(&object, &options).unwrap();
+        assert_eq!(movie.len(), 36);
+        assert!(raw_frame(&object, 35).unwrap() == all[35].bytes);
+        assert!(matches!(
+            raw_frame(&object, 36),
+            Err(RenderError::InvalidFrameIndex {
+                requested: 36,
+                number_of_frames: 36
+            })
+        ));
+        // Also from one video syntax to the other.
+        let again = to(&object, "1.2.840.10008.1.2.1");
+        let encoded = to(&again, MAIN);
+        assert_eq!(text(&encoded, tags::NUMBER_OF_FRAMES).unwrap(), "36");
+        assert_eq!(video_frame_count_note(&encoded), None);
+    }
+
+    let mut object = clip("ipb_closed");
+    assert_eq!(video_frame_count_note(&object), None);
+    object.remove_element(tags::NUMBER_OF_FRAMES);
+    let note = video_frame_count_note(&object).expect("a note");
+    assert!(note.contains("no NumberOfFrames"), "{note}");
+    assert!(note.contains("36"), "{note}");
+    assert_eq!(
+        text(&to(&object, EXPLICIT), tags::NUMBER_OF_FRAMES).unwrap(),
+        "36"
+    );
+
+    // One frame and no attribute agree; images and native pixels have no stream.
+    let still = to(&read("us.dcm"), MAIN);
+    assert_eq!(text(&still, tags::NUMBER_OF_FRAMES), None);
+    assert_eq!(video_frame_count_note(&still), None);
+    assert_eq!(
+        text(&to(&still, EXPLICIT), tags::NUMBER_OF_FRAMES),
+        None,
+        "nothing to correct"
+    );
+    assert_eq!(video_frame_count_note(&read("us2.dcm")), None);
+}
+
+#[test]
+fn truncated_file() {
+    let object = clip("truncated");
+    assert_eq!(raw_frame(&object, 0).unwrap().len(), 352 * 288 * 3);
+    let message = refusal(&object, EXPLICIT);
+    assert!(message.contains("frame 20"), "{message}");
+    let options = RenderPipelineOptions::default();
+    for message in [
+        render_all_dicom_frames(&object, RenderOutputFormat::Raw, &options).map(|_| ()),
+        render_all_dicom_video_frames(&object, &options).map(|_| ()),
+        raw_frame(&object, 20).map(|_| ()),
+    ]
+    .map(|result| result.unwrap_err().to_string())
+    {
+        assert!(message.contains("frame 20"), "{message}");
+    }
+}
+
+/// Damage in the middle: the frames around it can be had, the whole cannot, and what comes after it
+/// is not even looked at.
+#[test]
+fn a_damaged_frame_ends_the_conversion_there() {
+    let object = clip("flipped");
+    counters::reset();
+    let message = refusal(&object, EXPLICIT);
+    assert!(message.contains("frame 11"), "{message}");
+    assert_eq!(counters::frames_kept(), 11);
+
+    let message = raw_frame(&object, 11).unwrap_err().to_string();
+    assert!(message.contains("frame 11"), "{message}");
+    let intact = clip("ipb_closed");
+    assert!(raw_frame(&object, 30).unwrap() == raw_frame(&intact, 30).unwrap());
+}
+
+/// A transport stream with one packet cut out.
+#[test]
+fn an_incomplete_track_gives_single_frames_only() {
+    let mut object = clip("ipb_closed_ts");
+    let mut stream = fragments(&object).concat();
+    // The last segment is hit, so the first stays whole.
+    let packet = stream.len() / 188 * 3 / 4 * 188;
+    stream.drain(packet..packet + 188);
+    if stream.len() % 2 == 1 {
+        stream.push(0);
+    }
+    set_fragments(&mut object, Vec::new(), vec![stream]);
+
+    counters::reset();
+    let message = refusal(&object, EXPLICIT);
+    assert!(message.contains("incomplete"), "{message}");
+    assert_eq!(counters::segments_decoded(), 0, "there is no use decoding");
+    let whole = clip("ipb_closed");
+    assert!(raw_frame(&object, 0).unwrap() == raw_frame(&whole, 0).unwrap());
+    // Frame numbers may be off from here on, so whoever renders one is told.
+    let note = video_frame_count_note(&object).expect("a note");
+    assert!(note.contains("incomplete"), "{note}");
+}
+
+#[test]
+fn one_frame_is_not_the_whole_video() {
+    let object = clip("ipb_closed");
+    for frame in [0, 17, 35] {
+        counters::reset();
+        raw_frame(&object, frame).unwrap();
+        assert_eq!(counters::segments_decoded(), 1, "frame {frame}");
+    }
+    counters::reset();
+    to(&object, EXPLICIT);
+    assert!(counters::segments_decoded() > 1);
+}
+
+/// What differs from the attributes is scaled to them, as FFmpeg was told to.
+#[test]
+fn frames_are_scaled_to_rows_and_columns() {
+    let mut object = clip("ipb_closed");
+    let original = raw_frame(&object, 3).unwrap();
+    put_number(&mut object, tags::ROWS, 144);
+    put_number(&mut object, tags::COLUMNS, 176);
+    let native = to(&object, EXPLICIT);
+    let all = pixels(&native);
+    let frame_len = 176 * 144 * 3;
+    assert_eq!(all.len(), 36 * frame_len);
+    let small = raw_frame(&object, 3).unwrap();
+    assert!(small == all[3 * frame_len..4 * frame_len]);
+    let halved: Vec<u8> = (0..144 * 176 * 3)
+        .map(|i| {
+            let (y, x, c) = (i / (176 * 3), i / 3 % 176, i % 3);
+            let at = |y: usize, x: usize| u32::from(original[(y * 352 + x) * 3 + c]);
+            let sum = at(2 * y, 2 * x)
+                + at(2 * y, 2 * x + 1)
+                + at(2 * y + 1, 2 * x)
+                + at(2 * y + 1, 2 * x + 1);
+            (sum / 4) as u8
+        })
+        .collect();
+    assert!(psnr(&small, &halved) > 25.0, "{}", psnr(&small, &halved));
+}
+
+/// Sizes that cannot be held are an error, not an abort.
+#[test]
+fn absurd_attributes_are_refused() {
+    let mut object = clip("long_gop");
+    put_number(&mut object, tags::ROWS, 65535);
+    put_number(&mut object, tags::COLUMNS, 65535);
+    counters::reset();
+    let message = refusal(&object, EXPLICIT);
+    assert!(message.contains("memory"), "{message}");
+    assert_eq!(counters::segments_decoded(), 0);
+
+    for (tag, value, named) in [
+        (tags::ROWS, 0, "Rows"),
+        (tags::SAMPLES_PER_PIXEL, 2, "SamplesPerPixel"),
+    ] {
+        let mut object = clip("ipb_closed");
+        put_number(&mut object, tag, value);
+        let message = refusal(&object, EXPLICIT);
+        assert!(message.contains(named), "{message}");
+        assert!(raw_frame(&object, 0).is_err());
+    }
+    let mut object = clip("ipb_closed");
+    object.remove_element(tags::COLUMNS);
+    assert!(refusal(&object, EXPLICIT).contains("Columns"));
+}
+
+/// Video decodes to 8 bits whatever the attributes claim.
+#[test]
+fn wrong_bit_depth_attributes_are_set_right() {
+    let mut object = clip("grey");
+    let expected = pixels(&to(&object, EXPLICIT));
+    put_number(&mut object, tags::BITS_ALLOCATED, 16);
+    put_number(&mut object, tags::BITS_STORED, 12);
+    put_number(&mut object, tags::HIGH_BIT, 11);
+    let native = to(&object, EXPLICIT);
+    assert_eq!(number(&native, tags::BITS_ALLOCATED), Some(8));
+    assert_eq!(number(&native, tags::BITS_STORED), Some(8));
+    assert_eq!(number(&native, tags::HIGH_BIT), Some(7));
+    assert!(pixels(&native) == expected);
+    assert!(raw_frame(&object, 2).unwrap() == expected[2 * 352 * 288..3 * 352 * 288]);
+}
+
+/// However the colour is stored, the video shows the same picture.
+#[test]
+fn every_native_colour_layout_is_understood() {
+    let interleaved = cine(320, 240, 3, 2);
+    let reference = pixels(&to(&to(&interleaved, MAIN), EXPLICIT));
+    let source = pixels(&interleaved);
+    let frame_len = 320 * 240 * 3;
+    let planar = |data: &[u8]| -> Vec<u8> {
+        data.chunks(frame_len)
+            .flat_map(|f| (0..3).flat_map(|c| f.iter().copied().skip(c).step_by(3)))
+            .collect()
+    };
+    let ybr: Vec<u8> = source
+        .chunks(3)
+        .flat_map(|p| {
+            let [r, g, b] = [p[0], p[1], p[2]].map(f64::from);
+            [
+                0.299 * r + 0.587 * g + 0.114 * b,
+                128.0 - 0.168736 * r - 0.331264 * g + 0.5 * b,
+                128.0 + 0.5 * r - 0.418688 * g - 0.081312 * b,
+            ]
+            .map(|v| v.round().clamp(0.0, 255.0) as u8)
+        })
+        .collect();
+    let ybr_422: Vec<u8> = ybr
+        .chunks(6)
+        .flat_map(|p| [p[0], p[3], p[1], p[2]])
+        .collect();
+
+    for (photometric, planar_configuration, data) in [
+        ("RGB", 1, planar(&source)),
+        ("YBR_FULL", 0, ybr.clone()),
+        ("YBR_FULL", 1, planar(&ybr)),
+        ("YBR_FULL_422", 0, ybr_422),
+    ] {
+        let mut object = interleaved.clone();
+        put_text(
+            &mut object,
+            tags::PHOTOMETRIC_INTERPRETATION,
+            VR::CS,
+            photometric,
+        );
+        put_number(
+            &mut object,
+            tags::PLANAR_CONFIGURATION,
+            planar_configuration,
+        );
+        put_pixels(&mut object, data);
+        let encoded = to(&object, MAIN);
+        assert_eq!(number(&encoded, tags::PLANAR_CONFIGURATION), Some(0));
+        let quality = psnr(&reference, &pixels(&to(&encoded, EXPLICIT)));
+        assert!(
+            quality > 38.0,
+            "{photometric} {planar_configuration}: {quality:.1} dB"
+        );
+    }
+}
+
+/// What video cannot say is refused, not turned into another picture.
+#[test]
+fn images_that_video_cannot_hold_are_refused() {
+    let grey = cine(320, 240, 1, 2);
+    for (tag, vr, value, named) in [
+        (
+            tags::PHOTOMETRIC_INTERPRETATION,
+            VR::CS,
+            "MONOCHROME1",
+            "MONOCHROME1",
+        ),
+        (
+            tags::PHOTOMETRIC_INTERPRETATION,
+            VR::CS,
+            "PALETTE COLOR",
+            "PALETTE COLOR",
+        ),
+    ] {
+        let mut object = grey.clone();
+        put_text(&mut object, tag, vr, value);
+        let message = refusal(&object, MAIN);
+        assert!(
+            message.contains(named) && message.contains(HTJ2K),
+            "{message}"
+        );
+    }
+    let mut signed = grey.clone();
+    put_number(&mut signed, tags::PIXEL_REPRESENTATION, 1);
+    assert!(refusal(&signed, MAIN).contains("signed"));
+
+    let message = refusal(&read("mr_small.dcm"), MAIN);
+    assert!(
+        message.contains("8-bit") && message.contains("16"),
+        "{message}"
+    );
+
+    let mut short = grey.clone();
+    put_text(&mut short, tags::NUMBER_OF_FRAMES, VR::IS, "3");
+    assert!(refusal(&short, MAIN).contains("too short"));
+}
+
+/// Bits above BitsStored are no part of the sample.
+#[test]
+fn bits_above_bits_stored_are_left_out() {
+    let mut object = cine(320, 240, 1, 1);
+    let clean: Vec<u8> = pixels(&object).iter().map(|v| v & 0x7F).collect();
+    put_number(&mut object, tags::BITS_STORED, 7);
+    put_number(&mut object, tags::HIGH_BIT, 6);
+    put_pixels(&mut object, clean.iter().map(|v| v | 0x80).collect());
+    let back = to(&to(&object, MAIN), EXPLICIT);
+    assert!(psnr(&clean, &pixels(&back)) > 35.0);
+}
+
+#[test]
+fn transfer_syntax_support_says_what_is_built_in() {
+    let support = list_transfer_syntax_support();
+    let entry = |uid: &str| support.iter().find(|e| e.uid == uid).unwrap();
+    for uid in [MAIN, HIGH] {
+        assert!(entry(uid).can_decode_pixel_data && entry(uid).can_encode_pixel_data);
+        assert!(can_encode_transfer_syntax(uid));
+        assert_eq!(video_engine_name_for(uid), Some("builtin"));
+    }
+    for base in 100..=106 {
+        let uid = format!("1.2.840.10008.1.2.4.{base}.1");
+        assert!(is_mpeg_transfer_syntax(&uid), "{uid}");
+        assert!(!entry(&uid).can_encode_pixel_data, "{uid}");
+        assert!(!can_encode_transfer_syntax(&uid), "{uid}");
+        assert!(!mpeg::can_encode_video(&uid), "{uid}");
+        let native = base < 102;
+        assert!(entry(&uid).can_decode_pixel_data || !native, "{uid}");
+        if native {
+            assert_eq!(video_engine_name_for(&uid), Some("builtin"));
+        }
+        let message = refusal(&cine(320, 240, 3, 1), &uid);
+        let without = format!("1.2.840.10008.1.2.4.{base}");
+        assert!(message.contains(&format!("{without} instead")), "{message}");
+    }
+    for uid in ["1.2.840.10008.1.2.4.107.1", "1.2.840.10008.1.2.4.1001"] {
+        assert!(!is_mpeg_transfer_syntax(uid));
+    }
+}
+
+/// Length fields have 32 bits, and a minute of HD video is larger than that when decoded.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn pixel_data_beyond_4_gib_is_not_written() {
+    let check = super::io::check_native_pixel_data_length;
+    assert!(check(0xFFFF_FFFE).is_ok());
+    let message = check(0xFFFF_FFFF).unwrap_err().to_string();
+    assert!(message.contains("4 GiB"), "{message}");
+}
+
+/// The number of histograms is the number of frames, so it must be the true one.
+#[test]
+fn histograms_cover_the_frames_that_are_there() {
+    for declared in ["5", "36", "999"] {
+        let mut object = clip("ipb_closed");
+        put_text(&mut object, tags::NUMBER_OF_FRAMES, VR::IS, declared);
+        let all = super::compute_instance_histograms(&object, &Default::default()).unwrap();
+        assert_eq!(all.last().unwrap().frame_index, 35, "{declared}");
+    }
+}
+
+/// Padding and a needless second value don't make NumberOfFrames wrong.
+#[test]
+fn number_of_frames_is_read_leniently() {
+    for declared in ["36\0", " 36 ", "36\\36"] {
+        let mut object = clip("ipb_closed");
+        put_text(&mut object, tags::NUMBER_OF_FRAMES, VR::IS, declared);
+        assert_eq!(video_frame_count_note(&object), None, "{declared:?}");
+    }
+}
+
+/// H.264 still goes through FFmpeg: out of its MP4, with the same checks of the frame count, and
+/// also when it is fragmentable.
+#[test]
+fn h264_in_mp4_is_read_by_ffmpeg() {
+    if !mpeg_engine_works() {
+        eprintln!("skipping: no ffmpeg on PATH");
+        return;
+    }
+    let object = read("video/h264/h264_small.dcm");
+    assert_eq!(video_frame_count_note(&object), None);
+    let expected = pixels(&to(&object, EXPLICIT));
+    assert_eq!(expected.len(), 5 * 64 * 64 * 3);
+
+    let mut wrong = object.clone();
+    set_transfer_syntax(&mut wrong, "1.2.840.10008.1.2.4.102.1");
+    put_text(&mut wrong, tags::NUMBER_OF_FRAMES, VR::IS, "9");
+    let whole = fragments(&wrong).concat();
+    let (first, second) = whole.split_at((whole.len() / 3) & !1);
+    set_fragments(&mut wrong, vec![], vec![first.to_vec(), second.to_vec()]);
+    let note = video_frame_count_note(&wrong).expect("a note");
+    assert!(note.contains('9') && note.contains("5 frames"), "{note}");
+    let native = to(&wrong, EXPLICIT);
+    assert_eq!(text(&native, tags::NUMBER_OF_FRAMES).unwrap(), "5");
+    assert_eq!(pixels(&native), expected);
+}
+
+fn mpeg_engine_works() -> bool {
+    cfg!(feature = "ffmpeg-codec-linked") || super::io::ffmpeg_available()
+}
