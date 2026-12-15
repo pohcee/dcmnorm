@@ -272,6 +272,36 @@ impl std::fmt::Display for DeclaredFrames {
     }
 }
 
+/// How many frames of `frame_len` bytes to encode from PixelData of `length` bytes. An error if it
+/// has fewer than NumberOfFrames says, or more, which would be lost without a word. What is no whole
+/// frame is padding.
+pub(crate) fn frames_to_encode(
+    object: &DefaultDicomObject,
+    frame_len: u64,
+    length: u64,
+) -> Result<u32, String> {
+    if frame_len == 0 {
+        return Err("the image has no pixels to encode".to_owned());
+    }
+    let declared = DeclaredFrames::of(object);
+    let wanted = declared.count.unwrap_or(1).max(1);
+    let held = length / frame_len;
+    if held < wanted {
+        return Err(format!(
+            "PixelData too short for {} of {frame_len} bytes: it has {length} bytes",
+            frames(wanted)
+        ));
+    }
+    if held > wanted {
+        return Err(format!(
+            "{declared}, but PixelData holds {}: the others would be lost. Set NumberOfFrames to \
+             {held} if that is right",
+            frames(held)
+        ));
+    }
+    u32::try_from(wanted).map_err(|_| format!("{} are too many for a video", frames(wanted)))
+}
+
 /// "1 frame", "2 frames".
 pub(crate) fn frames(count: u64) -> String {
     format!("{count} frame{}", if count == 1 { "" } else { "s" })
@@ -279,10 +309,14 @@ pub(crate) fn frames(count: u64) -> String {
 
 /// What a video file says about the number of its frames, to be compared with the frames that
 /// there are. Taken before a conversion, it finds in the result what the decoding has found out.
+///
+/// For the dcmnorm command only, and may change at any time.
+#[doc(hidden)]
 pub struct VideoFrameClaim {
     number_of_frames: DeclaredFrames,
     /// Attributes with one value or item for each frame, and how many they have.
     per_frame: Vec<(&'static str, u64)>,
+    by_ffmpeg: bool,
 }
 
 impl VideoFrameClaim {
@@ -308,6 +342,7 @@ impl VideoFrameClaim {
         Some(VideoFrameClaim {
             number_of_frames: DeclaredFrames::of(object),
             per_frame: per_frame.into_iter().filter(|(_, n)| *n > 0).collect(),
+            by_ffmpeg: !is_native_video(transfer_syntax_uid(object)),
         })
     }
 
@@ -343,6 +378,14 @@ impl VideoFrameClaim {
                 "the video is incomplete ({reason}), so frames may be missing, wrongly numbered or \
                  damaged"
             ));
+            // Our own decoder refuses a damaged frame.
+            if self.by_ffmpeg {
+                note.push(
+                    "FFmpeg fills in what is missing without saying where, so the frame that is \
+                     rendered may itself be wrong"
+                        .to_owned(),
+                );
+            }
         }
         (!note.is_empty()).then(|| note.join(". "))
     }
@@ -354,8 +397,7 @@ impl VideoFrameClaim {
 /// losses leave no other trace.
 ///
 /// `None` if there is nothing to say, the object is no video, or its stream can't be read, which is
-/// an error elsewhere. H.264 and HEVC are decoded to count their frames; [`VideoFrameClaim`] and
-/// [`prepare_video_for_rendering`] get by without that.
+/// an error elsewhere. H.264 and HEVC are decoded to count their frames.
 pub fn video_frame_count_note(object: &DefaultDicomObject) -> Option<String> {
     let claim = VideoFrameClaim::of(object)?;
     let (held, incomplete) = count_frames(object).ok()?;
@@ -385,6 +427,9 @@ fn count_frames(object: &DefaultDicomObject) -> Result<(u64, Option<String>), St
 /// FFmpeg decodes a whole video whichever frame is wanted, so H.264 and HEVC are decoded here, once
 /// for the frames and the note. Anything else comes back as it is. With `single_frame`, a video
 /// whose container has lost something is good enough, and the note says what.
+///
+/// For the dcmnorm command only, and may change at any time.
+#[doc(hidden)]
 pub fn prepare_video_for_rendering(
     mut object: DefaultDicomObject,
     single_frame: bool,
@@ -710,12 +755,6 @@ pub mod mpeg_impl {
                 "video encoding only supports 8-bit samples, got BitsAllocated={bits_allocated}"
             ));
         }
-        let number_of_frames = object
-            .get(tags::NUMBER_OF_FRAMES)
-            .and_then(|e| e.to_str().ok())
-            .and_then(|s| s.trim().parse::<usize>().ok())
-            .unwrap_or(1)
-            .max(1);
 
         let pixel_data = object
             .element(tags::PIXEL_DATA)
@@ -730,14 +769,8 @@ pub mod mpeg_impl {
             Pixel::RGB24
         };
         let frame_len = usize::from(rows) * usize::from(cols) * usize::from(samples_per_pixel);
-        let expected_len = frame_len * number_of_frames;
-        if pixel_data.len() < expected_len {
-            return Err(format!(
-                "PixelData too short for {number_of_frames} frame(s) of {rows}x{cols}x{samples_per_pixel}: \
-                 expected at least {expected_len} bytes, got {}",
-                pixel_data.len()
-            ));
-        }
+        let number_of_frames =
+            super::frames_to_encode(object, frame_len as u64, pixel_data.len() as u64)? as usize;
 
         let encoder_codec = ffmpeg::encoder::find(codec_id)
             .ok_or_else(|| format!("no {codec_id:?} encoder available in this FFmpeg build"))?;
@@ -1035,12 +1068,6 @@ pub mod mpeg_impl {
                 "video encoding only supports 8-bit samples, got BitsAllocated={bits_allocated}"
             ));
         }
-        let number_of_frames = object
-            .get(tags::NUMBER_OF_FRAMES)
-            .and_then(|e| e.to_str().ok())
-            .and_then(|s| s.trim().parse::<usize>().ok())
-            .unwrap_or(1)
-            .max(1);
 
         let mut pixel_data = object
             .element(tags::PIXEL_DATA)
@@ -1049,16 +1076,10 @@ pub mod mpeg_impl {
             .map_err(|e| format!("failed to access pixel data: {e}"))?
             .to_vec();
         let frame_len = usize::from(rows) * usize::from(cols) * usize::from(samples_per_pixel);
-        let expected_len = frame_len * number_of_frames;
-        if pixel_data.len() < expected_len {
-            return Err(format!(
-                "PixelData too short for {number_of_frames} frame(s) of {rows}x{cols}x{samples_per_pixel}: \
-                 expected at least {expected_len} bytes, got {}",
-                pixel_data.len()
-            ));
-        }
+        let number_of_frames =
+            super::frames_to_encode(object, frame_len as u64, pixel_data.len() as u64)? as usize;
         // Even-length padding beyond the last frame isn't a frame.
-        pixel_data.truncate(expected_len);
+        pixel_data.truncate(frame_len * number_of_frames);
 
         let fps = (frames_per_second(object).round() as i64).max(1);
         let args: Vec<String> = [
@@ -1306,6 +1327,68 @@ mod tests {
             assert!(
                 top_band_match_ratio(decoded_frames[2], [0, 255, 0]) > 0.85,
                 "{ts_uid}: frame 2 should be green"
+            );
+        }
+    }
+
+    fn with_number_of_frames(
+        mut object: DefaultDicomObject,
+        declared: Option<&str>,
+    ) -> DefaultDicomObject {
+        object.remove_element(tags::NUMBER_OF_FRAMES);
+        if let Some(text) = declared {
+            let value = PrimitiveValue::from(text);
+            object.put(DataElement::new(tags::NUMBER_OF_FRAMES, VR::IS, value));
+        }
+        object
+    }
+
+    #[test]
+    fn frames_to_encode_are_all_or_none() {
+        let count = |declared, length| {
+            let object = empty_object_with_transfer_syntax("1.2.840.10008.1.2.1");
+            super::frames_to_encode(&with_number_of_frames(object, declared), 100, length)
+        };
+        assert_eq!(count(Some("3"), 300), Ok(3));
+        assert_eq!(count(Some("3"), 399), Ok(3), "padding");
+        assert_eq!(count(None, 100), Ok(1));
+        assert_eq!(count(Some("0"), 101), Ok(1));
+        for (declared, length, named) in [
+            (Some("3"), 400, ["NumberOfFrames is 3", "4 frames"]),
+            (Some("0"), 200, ["NumberOfFrames is 0", "2 frames"]),
+            (Some("junk"), 200, ["junk", "2 frames"]),
+            (None, 200, ["no NumberOfFrames", "2 frames"]),
+            (Some("3"), 299, ["too short", "3 frames"]),
+            (Some("99999999999"), 300, ["too short", "99999999999"]),
+            (Some("18446744073709551615"), 300, ["too short", "frames"]),
+        ] {
+            let message = count(declared, length).unwrap_err();
+            for name in named {
+                assert!(message.contains(name), "{declared:?}: {message}");
+            }
+        }
+        let empty = empty_object_with_transfer_syntax("1.2.840.10008.1.2.1");
+        assert!(super::frames_to_encode(&empty, 0, 300).is_err());
+    }
+
+    /// Straight to the FFmpeg backend that this build has: the linked one encodes only MPEG-2,
+    /// which otherwise goes to our own codec.
+    #[test]
+    fn ffmpeg_does_not_drop_frames_either() {
+        let uid = if cfg!(feature = "ffmpeg-codec-linked") {
+            "1.2.840.10008.1.2.4.100"
+        } else {
+            "1.2.840.10008.1.2.4.102"
+        };
+        for declared in [Some("2"), Some("0"), Some("junk"), None] {
+            let source = native_rgb_object(3, vec![0u8; FRAME_LEN * 3]);
+            let source = with_number_of_frames(source, declared);
+            let message = super::mpeg_impl::encode_mpeg_pixel_data(&source, uid)
+                .map(|_| ())
+                .expect_err("should have been refused");
+            assert!(
+                message.contains("3 frames") && message.contains("NumberOfFrames"),
+                "{message}"
             );
         }
     }

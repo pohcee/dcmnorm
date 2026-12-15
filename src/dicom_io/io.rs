@@ -1236,6 +1236,13 @@ pub fn can_encode_transfer_syntax(uid: &str) -> bool {
             || can_encode_pixel_data(ts, kakadu_ffi_available_from_backend(&jpeg2000_backend())))
 }
 
+/// A copy of `object` in the given transfer syntax, its pixel data converted to match.
+///
+/// MPEG-2 video that takes 4 GiB or more uncompressed, such as a minute of HD, is refused for an
+/// uncompressed target, since no DICOM file can hold it: native PixelData has a 32-bit length. No
+/// public function returns such a video as one object. For pixels that only stay in memory, take
+/// them frame by frame: [`render_dicom_frame`](super::render_dicom_frame) with
+/// [`RenderOutputFormat::Raw`](super::RenderOutputFormat::Raw) gives the stored pixels of one frame.
 pub fn transcode_dcmnorm_object(
     object: &DefaultDicomObject,
     target_transfer_syntax_uid: &str,
@@ -1247,6 +1254,9 @@ pub fn transcode_dcmnorm_object(
 /// source afterwards skip a deep clone of it - for a native multi-frame object that clone is a
 /// full copy of PixelData (e.g. ~29MB for a 227-frame ultrasound cine), and when the source
 /// already has the target transfer syntax it's the only work there is to do.
+///
+/// Refuses the same MPEG-2 video of 4 GiB or more as [`transcode_dcmnorm_object`], which says what
+/// to use instead.
 pub fn transcode_dcmnorm_object_owned(
     object: DefaultDicomObject,
     target_transfer_syntax_uid: &str,

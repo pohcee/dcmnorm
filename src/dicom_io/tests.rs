@@ -3001,6 +3001,7 @@ fn store_scu_transcodes_into_fallback_context_when_peer_rejects_native_transfer_
 }
 
 /// Sends `file` to a peer that accepts only `transfer_syntax`: the data set it gets, and the log.
+#[cfg(feature = "video-codec")]
 fn store_to_peer_accepting(file: &Path, transfer_syntax: &str) -> (Vec<u8>, Vec<String>) {
     let object = read_dicom_file(file).unwrap();
     let sop_class_uid = object.meta().media_storage_sop_class_uid().to_owned();

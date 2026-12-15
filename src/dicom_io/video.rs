@@ -16,7 +16,7 @@ use dcmnorm_video::{
 };
 
 use super::io::{interleave_planar_frame, is_planar, normalize_transfer_syntax_uid};
-use super::mpeg::{self, DeclaredFrames, Shape};
+use super::mpeg::{self, Shape};
 
 const MAIN_LEVEL: &str = "1.2.840.10008.1.2.4.100";
 const HIGH_LEVEL: &str = "1.2.840.10008.1.2.4.101";
@@ -418,34 +418,14 @@ impl<'a> Source<'a> {
             Layout::Rgb { .. } | Layout::YbrFull { .. } => 3,
         };
         let frame_len = pixels_per_frame * samples;
-        let claim = DeclaredFrames::of(object);
-        let frames = claim.count.unwrap_or(1).max(1);
-        let expected = frame_len.checked_mul(frames);
         let mut pixels = object
             .element(tags::PIXEL_DATA)
             .map_err(|e| format!("missing PixelData: {e}"))?
             .to_bytes()
             .map_err(|e| format!("failed to access pixel data: {e}"))?;
-        let have = pixels.len();
-        let (true, Ok(frames), Ok(frame_len)) = (
-            expected.is_some_and(|expected| expected <= have as u64),
-            u32::try_from(frames),
-            usize::try_from(frame_len),
-        ) else {
-            return Err(format!(
-                "PixelData too short for {frames} frame(s) of {}x{}x{samples}: it has {have} bytes",
-                shape.rows, shape.columns
-            ));
-        };
-
-        let held = have / frame_len;
-        if held > frames as usize {
-            return Err(format!(
-                "{claim}, but PixelData holds {}: the others would be lost. Set NumberOfFrames to \
-                 {held} if that is right",
-                mpeg::frames(held as u64)
-            ));
-        }
+        let frames = mpeg::frames_to_encode(object, frame_len, pixels.len() as u64)?;
+        // No longer than PixelData, so it fits.
+        let frame_len = frame_len as usize;
 
         // Bits above BitsStored belong to something else, such as an overlay.
         if let Some(stored @ 1..=7) = number(tags::BITS_STORED) {

@@ -625,6 +625,8 @@ fn an_incomplete_track_gives_single_frames_only() {
     // Frame numbers may be off from here on, so whoever renders one is told.
     let note = video_frame_count_note(&object).expect("a note");
     assert!(note.contains("incomplete"), "{note}");
+    // A damaged frame is an error here, not a guess.
+    assert!(!note.contains("itself"), "{note}");
 }
 
 #[test]
@@ -1038,11 +1040,16 @@ fn h264_with_a_loss_gives_single_frames_only() {
             number_of_frames: 5
         })
     ));
+    let itself = "the frame that is rendered may itself be wrong";
     let note = video_frame_count_note(&object).expect("a note");
     assert!(note.contains("incomplete"), "{note}");
+    assert!(note.contains(itself), "{note}");
     // As the command does it, with one decoding.
     let (native, note) = super::prepare_video_for_rendering(object.clone(), true).unwrap();
-    assert!(note.unwrap().contains("incomplete"));
+    let note = note.unwrap();
+    assert!(note.contains("incomplete"), "{note}");
+    // FFmpeg's count may be right and the frame all wrong.
+    assert!(note.contains(itself), "{note}");
     assert!(raw_frame(&native, 4).unwrap() == raw_frame(&intact, 4).unwrap());
     assert!(super::prepare_video_for_rendering(object, false).is_err());
 }
