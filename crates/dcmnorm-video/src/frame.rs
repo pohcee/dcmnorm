@@ -108,9 +108,16 @@ pub struct Plane {
 ///   next keyframe may then be predicted from the wrong picture.
 /// - that the frame is one picture. A cut from inside one picture to the same place in the next
 ///   joins them to a frame that looks whole.
+/// - that the quantiser matrices are right. A quant matrix extension in front of one MPEG-2 picture
+///   holds for all pictures up to the next one or the next sequence header, so when it is lost
+///   unnoticed, all of those are `Good` with wrong samples. It goes unnoticed when a value in it
+///   changes to another legal one, when its start code is damaged behind user data (which may hold
+///   any bytes), and when it is cut out and no other such extension is left in the stream. While
+///   one is left, any damage or gap that is noticed makes the matrices unknown, and the frames that
+///   need them `Damaged`.
 ///
-/// The last two change the number of frames, so callers that know how many there should be must
-/// compare. What the container knows to be lost is in `Track::incomplete`.
+/// Missing and joined pictures change the number of frames, so callers that know how many there
+/// should be must compare. What the container knows to be lost is in `Track::incomplete`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FrameStatus {
     Good,

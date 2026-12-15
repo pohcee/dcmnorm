@@ -135,7 +135,8 @@ impl Frames<'_> {
 
 /// Finds where a reference picture is missing from the stream: the pictures around the gap show
 /// it, and without this the decoder would predict from the wrong one and not notice. For each unit,
-/// given by its first picture, the result is its `lost_references`.
+/// given by its first picture, the result is its `lost_references`, and whether pictures are
+/// missing right in front of it. An edit that says so (a broken link) is none of the latter.
 ///
 /// The index does this, not the decoder, because the decoder skips B pictures it does not need,
 /// and a frame must come out the same whether or not those were decoded.
@@ -144,7 +145,7 @@ pub(super) fn lost_references(
     overfull: &[bool],
     low_delay: bool,
     rates: [Option<Rational>; 2],
-) -> Vec<[bool; 2]> {
+) -> (Vec<[bool; 2]>, Vec<bool>) {
     let frames = Frames {
         pics: units,
         numbered: units.iter().any(|p| p.temporal_reference.unwrap_or(0) != 0),
@@ -158,6 +159,7 @@ pub(super) fn lost_references(
     let step = frames.step(&breaks);
 
     let mut result = Vec::with_capacity(units.len());
+    let mut missing = vec![false; units.len()];
     // Of the last two reference pictures, whether another one may be missing in their place.
     let mut lost = [false; 2];
     // Temporal references, when known: of the last reference picture, and of the first frame that
@@ -188,12 +190,14 @@ pub(super) fn lost_references(
                         cut = stops && step.is_some_and(|step| between < step);
                         if !cut {
                             lost = [true; 2];
+                            missing[n] = true;
                         }
                     }
                 }
                 // A GOP starts with an I picture, and nothing from before a break is of use.
                 if new_gop || breaks[n] {
                     lost = [true; 2];
+                    missing[n] |= !pic.broken_link;
                 }
             }
             Some(PictureType::B) => {
@@ -203,6 +207,7 @@ pub(super) fn lost_references(
                     let too_early = first_b.is_some_and(|b| distance(b, own) >= STEP_BACK);
                     if too_late || too_early {
                         lost = [true; 2];
+                        missing[n] = true;
                     }
                 }
             }
@@ -226,6 +231,12 @@ pub(super) fn lost_references(
                 // the right one if they start where that one stopped.
                 let gap = first_b.zip(frames.b_after(n)).is_some_and(|(a, b)| a != b);
                 lost = [lost[1] || breaks[n] || gap, false];
+                // With no B pictures behind it, a jump of the time code harms nothing: recordings
+                // also stop and go on.
+                let leads = units
+                    .get(n + 1)
+                    .is_some_and(|p| p.kind == Some(PictureType::B));
+                missing[n] |= gap || breaks[n] && leads && !pic.broken_link;
                 last = own;
             }
             Some(PictureType::P) => {
@@ -238,9 +249,12 @@ pub(super) fn lost_references(
         }
         if overfull[n] {
             lost = [true; 2];
+            if let Some(next) = missing.get_mut(n + 1) {
+                *next = true;
+            }
         }
     }
-    result
+    (result, missing)
 }
 
 #[cfg(test)]
@@ -283,7 +297,7 @@ mod tests {
     /// For each picture "x" if a reference it uses may be missing, else ".".
     fn marks(pics: &[Pic]) -> String {
         let units: Vec<&Pic> = pics.iter().collect();
-        let lost = lost_references(&units, &vec![false; units.len()], false, [RATE; 2]);
+        let (lost, _) = lost_references(&units, &vec![false; units.len()], false, [RATE; 2]);
         let mark = |(pic, &[earlier, later]): (&Pic, &[bool; 2])| match pic.kind {
             Some(PictureType::B) if earlier || later => 'x',
             Some(PictureType::P) if later => 'x',

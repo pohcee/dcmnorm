@@ -85,10 +85,27 @@ pub(crate) type Vector = [i32; 2];
 pub(crate) struct Source<'a> {
     /// `None` when there is no such picture; it counts as black.
     pub planes: Option<&'a Planes>,
+    /// The width and height of the pictures in luma samples, whole macroblocks.
+    pub size: [usize; 2],
     pub lines: Lines,
     /// Where the predicted luma samples would be without motion, `y` counted in `lines`.
     pub x: usize,
     pub y: usize,
+}
+
+impl Source<'_> {
+    /// Whether the luma samples for `part` moved by `vector` are all inside the picture. Where they
+    /// are, so are those of chroma.
+    pub(crate) fn covers(&self, part: Part, vector: Vector) -> bool {
+        let (_, _, rows) = part.rows(16);
+        let fits = |at: usize, vector: i32, len: usize, size: usize| {
+            let start = usize::try_from(at as i32 + (vector >> 1));
+            start.is_ok_and(|start| start + len + (vector & 1) as usize <= size)
+        };
+        let [width, height] = self.size;
+        fits(self.x, vector[0], 16, width)
+            && fits(self.y, vector[1], rows, height / self.lines.step())
+    }
 }
 
 /// The prediction of one macroblock, row by row.
@@ -105,23 +122,15 @@ impl Prediction {
         }
     }
 
-    /// Fills `part` from `source` moved by `vector`, or averages that with what is there. Returns
-    /// whether the vector stays inside the picture; outside, the nearest sample counts.
-    pub(crate) fn add(
-        &mut self,
-        source: &Source,
-        part: Part,
-        vector: Vector,
-        average: bool,
-    ) -> bool {
-        let inside = predict::<16>(source, 0, vector, part.rows(16), &mut self.luma, average);
+    /// Fills `part` from `source` moved by `vector`, or averages that with what is there.
+    /// Outside the picture the nearest sample counts.
+    pub(crate) fn add(&mut self, source: &Source, part: Part, vector: Vector, average: bool) {
+        predict::<16>(source, 0, vector, part.rows(16), &mut self.luma, average);
         // The standard's "/" here: halves are cut towards zero.
         let vector = vector.map(|v| v / 2);
         for (i, samples) in self.chroma.iter_mut().enumerate() {
-            // Where the luma block is inside, so is this one.
             predict::<8>(source, i + 1, vector, part.rows(8), samples, average);
         }
-        inside
     }
 }
 
@@ -133,29 +142,28 @@ fn predict<const W: usize>(
     (first, step, count): (usize, usize, usize),
     out: &mut [u8],
     average: bool,
-) -> bool {
+) {
     let mut put = |row: usize, line: [u8; W]| {
         let start = (first + row * step) * W;
         for (to, from) in out[start..start + W].iter_mut().zip(line) {
             *to = if average { mean(*to, from) } else { from };
         }
     };
-    let Some(planes) = source.planes else {
-        (0..count).for_each(|row| put(row, [BLACK[plane]; W]));
-        return true;
-    };
-
-    let samples = &planes.samples[plane][..];
-    let stride = planes.stride_of(plane);
-    let height = samples.len() / stride / source.lines.step();
-    // The whole-sample part, rounded down, and what is left of it: 0 or 1.
     let scale = 16 / W;
+    let stride = source.size[0] / scale;
+    let height = source.size[1] / scale / source.lines.step();
+    // The whole-sample part, rounded down, and what is left of it: 0 or 1.
     let x = (source.x / scale) as i32 + (vector[0] >> 1);
     let y = (source.y / scale) as i32 + (vector[1] >> 1);
     let (half_x, half_y) = ((vector[0] & 1) as usize, (vector[1] & 1) as usize);
     let fits =
         |at: i32, len: usize, size: usize| usize::try_from(at).is_ok_and(|at| at + len <= size);
     let inside = fits(x, W + half_x, stride) && fits(y, count + half_y, height);
+    let Some(planes) = source.planes else {
+        (0..count).for_each(|row| put(row, [BLACK[plane]; W]));
+        return;
+    };
+    let samples = &planes.samples[plane][..];
 
     let mut edge = [0u8; 17 * 17];
     let (block, pitch) = if inside {
@@ -186,7 +194,6 @@ fn predict<const W: usize>(
         };
         put(row, line);
     }
-    inside
 }
 
 /// The average, halves rounded up.
@@ -354,12 +361,14 @@ mod tests {
                 ] {
                     let source = Source {
                         planes: Some(&planes),
+                        size: [32, 32],
                         lines,
                         x: 16,
                         y,
                     };
                     let mut p = Prediction::new();
-                    let inside = p.add(&source, part, [vx, vy], false);
+                    p.add(&source, part, [vx, vy], false);
+                    let inside = source.covers(part, [vx, vy]);
                     let rows = part.rows(16).2 as i32;
                     let height = 32 / lines.step() as i32;
                     let top = 2 * y as i32 + vy;
@@ -385,6 +394,7 @@ mod tests {
         let planes = picture();
         let source = Source {
             planes: Some(&planes),
+            size: [32, 32],
             lines: Lines::All,
             x: 0,
             y: 0,

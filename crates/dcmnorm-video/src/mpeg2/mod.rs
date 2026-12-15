@@ -9,6 +9,7 @@ mod vlc;
 
 pub(crate) use decode::SegmentDecoder;
 
+use decode::damaged_units;
 use headers::{
     extension_id, frame_rate, is_matrix_ext_in_disguise, matrix_ext_has_rest, may_hide_matrix_ext,
     parse_display_ext, parse_group, parse_picture, parse_picture_coding, parse_quant_matrix_ext,
@@ -73,6 +74,36 @@ fn change_matrices(
         *matrix = source;
     }
     headers.push(now);
+}
+
+/// Makes the matrices unknown at every position in `gaps` (ascending), until a header sets them:
+/// what is missing there may have set others.
+fn forget_matrices(headers: &mut Vec<HeadersInForce>, gaps: &[usize]) {
+    let mut gaps = gaps.iter().copied().peekable();
+    let mut lost = [false; 2];
+    let mut result: Vec<HeadersInForce> = Vec::with_capacity(headers.len() + gaps.len());
+    for header in headers.drain(..).map(Some).chain([None]) {
+        while let Some(at) = gaps.next_if(|&at| header.is_none_or(|h| at <= h.at)) {
+            lost = [true; 2];
+            change_matrices(&mut result, at, lost, MatrixSource::Unknown);
+        }
+        let Some(mut header) = header else {
+            break;
+        };
+        for (matrix, lost) in header.matrices.iter_mut().zip(&mut lost) {
+            let set_here = match *matrix {
+                MatrixSource::Sequence => header.sequence == header.at,
+                MatrixSource::Extension(at) => at == header.at,
+                MatrixSource::Unknown => true,
+            };
+            *lost &= !set_here;
+            if *lost {
+                *matrix = MatrixSource::Unknown;
+            }
+        }
+        result.push(header);
+    }
+    *headers = result;
 }
 
 /// A coded picture, field or frame, before fields are paired.
@@ -194,6 +225,8 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
     // A sequence header waits for the start code after it, which must be its extension.
     let mut open_seq: Option<(usize, Sequence)> = None;
     let mut headers: Vec<HeadersInForce> = Vec::new();
+    // Whether pictures may change the matrices: one at least does.
+    let mut matrices_change = false;
     // A picture header read but not yet given its structure, which the next start code tells.
     let mut open_pic: Option<Pic> = None;
     // A picture whose header is lost or cannot be read; it counts once a slice follows.
@@ -259,7 +292,16 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
         } else {
             matches!(after, After::Picture | After::PictureCoding) && !is_slice(code)
         };
-        if in_picture && may_hide_matrix_ext(code, body) || is_matrix_ext_in_disguise(code, body) {
+        // An ordinary slice can read as a matrix extension. But that comes after a picture's headers
+        // and in front of its first slice, where no slice of another row belongs.
+        let next = codes.peek().map(|&(_, c)| c);
+        let no_slice = !is_slice(code)
+            || matches!(after, After::Picture | After::PictureCoding)
+                && code != FIRST_SLICE
+                && matches!(next, Some(FIRST_SLICE | EXTENSION | USER_DATA));
+        if in_picture && may_hide_matrix_ext(code, body)
+            || no_slice && is_matrix_ext_in_disguise(code, body)
+        {
             change_matrices(&mut headers, pos, [true; 2], MatrixSource::Unknown);
         }
 
@@ -292,7 +334,9 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
                 Some(3) => {
                     let (loaded, source) = match parse_quant_matrix_ext(body) {
                         Some(m) if !matrix_ext_has_rest(body) => {
-                            (m.map(|m| m.is_some()), MatrixSource::Extension(pos))
+                            let loaded = m.map(|m| m.is_some());
+                            matrices_change |= loaded != [false; 2];
+                            (loaded, MatrixSource::Extension(pos))
                         }
                         _ => ([true; 2], MatrixSource::Unknown),
                     };
@@ -406,9 +450,9 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
     }
 
     let stream_end = sequence_end.unwrap_or(stream.len());
-    let units = build_units(&pics, stream_end, &info)?;
+    let (units, missing) = build_units(&pics, stream_end, &info)?;
     let segments = plan(&units);
-    Ok(VideoIndex {
+    let mut index = VideoIndex {
         codec: VideoCodec::Mpeg2,
         width: info.width,
         height: info.height,
@@ -418,7 +462,20 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
         units,
         segments,
         headers,
-    })
+    };
+    if matrices_change {
+        // Any gap may have held a matrix for the pictures behind it. The index looks for them all,
+        // not the decoder, so that a frame does not depend on which others are decoded.
+        let damaged = damaged_units(stream, &index);
+        let behind = [false].iter().chain(&damaged);
+        let gaps = index.units.iter().zip(missing.iter().zip(behind));
+        let gaps: Vec<usize> = gaps
+            .filter(|(_, (&missing, &behind))| missing || behind)
+            .map(|(unit, _)| unit.offset)
+            .collect();
+        forget_matrices(&mut index.headers, &gaps);
+    }
+    Ok(index)
 }
 
 /// A picture without a readable header.
@@ -487,11 +544,12 @@ fn shown_before(pic: &Pic, last: Option<&Pic>) -> bool {
     }
 }
 
+/// The units, and whether pictures are missing in front of each.
 fn build_units(
     pics: &[Pic],
     stream_end: usize,
     info: &Info,
-) -> Result<Vec<AccessUnit>, VideoError> {
+) -> Result<(Vec<AccessUnit>, Vec<bool>), VideoError> {
     // The first picture of each unit, and whether any of the unit's pictures is overfull.
     let mut firsts: Vec<&Pic> = Vec::new();
     let mut overfull = Vec::new();
@@ -526,8 +584,8 @@ fn build_units(
     debug_assert_eq!(next + u32::from(held.is_some()), count);
 
     let rates = [info.base_rate, info.rate];
-    let lost = lost_references(&firsts, &overfull, info.low_delay, rates);
-    Ok(firsts
+    let (lost, missing) = lost_references(&firsts, &overfull, info.low_delay, rates);
+    let units = firsts
         .iter()
         .enumerate()
         .map(|(n, p)| {
@@ -542,5 +600,6 @@ fn build_units(
                 lost_references: lost[n],
             }
         })
-        .collect())
+        .collect();
+    Ok((units, missing))
 }

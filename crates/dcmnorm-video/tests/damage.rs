@@ -9,9 +9,10 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use common::{
-    all_frames, assert_damaged, assert_good_means_good, assert_index_holds, clip, code, find_codes,
-    first_slice, index_of, insert, intra_matrix_ext, is_damaged, manifest, one,
+    all_frames, assert_damaged, assert_good_means_good, assert_index_holds, clip, code, cut,
+    find_codes, first_slice, index_of, insert, intra_matrix_ext, is_damaged, manifest, one,
     one_sequence_header, pack, run, unit_bytes, with_sequence_matrix,
+    without_repeated_sequence_headers,
 };
 use dcmnorm_video::container::elementary_stream;
 use dcmnorm_video::{index, Frame, FrameStatus, Limits, VideoCodec};
@@ -203,23 +204,119 @@ fn a_damaged_flag_of_a_sequence_header_does_not_hide_its_matrix() {
     assert_damaged("flag lost", &stream, &plain, |_| true);
 }
 
+/// `plain` without frame `lost`.
+fn without(plain: &[Frame], lost: usize) -> Vec<Frame> {
+    let mut frames = plain.to_vec();
+    frames.remove(lost);
+    frames
+}
+
 #[test]
-fn a_matrix_outlives_the_header_of_its_picture() {
-    let data = one_sequence_header();
-    let stream = insert(&data, first_slice(&data, 4), &intra_matrix_ext(60));
+fn a_gap_makes_the_matrices_of_a_stream_that_changes_them_unknown() {
+    // Pictures 1, 4 and 12 load a matrix each, for all pictures up to the next of them.
+    let mut whole = one_sequence_header();
+    for (n, value) in [(12, 50), (4, 60), (1, 40)] {
+        whole = insert(&whole, first_slice(&whole, n), &intra_matrix_ext(value));
+    }
+    let plain = all_frames(&whole);
+    assert!(!plain.iter().any(is_damaged));
+    let picture = |n: usize| find_codes(&whole, 0)[n];
+    let slices = first_slice(&whole, 4);
+
+    // From inside picture 3 to inside the slices of picture 4, so that the two are one.
+    let stream = cut(&whole, picture(3) + 300..slices + 200);
+    assert_damaged("joined", &stream, &without(&plain, 4), |n| {
+        (3..11).contains(&n)
+    });
+    // Picture 4 keeps its headers, but not its matrix and its first slices.
+    let stream = cut(&whole, slices - 69..slices + 200);
+    assert_damaged("cut", &stream, &plain, |n| (4..12).contains(&n));
+    // It keeps its slices alone.
+    let stream = cut(&whole, picture(4)..slices);
+    assert_damaged("headless", &stream, &plain, |n| (4..12).contains(&n));
+    // A gap elsewhere may have held a matrix too.
+    let sixth = picture(6) + find_codes(&whole[picture(6)..], 6)[0];
+    let stream = cut(&whole, sixth..sixth + 200);
+    assert_damaged("another", &stream, &plain, |n| (6..12).contains(&n));
+}
+
+#[test]
+fn a_missing_picture_may_take_a_matrix_with_it() {
+    // Closed GOPs of 10 frames: I0 P3 B1 B2 P6 B4 B5 P9 B7 B8, under one sequence header.
+    let data = without_repeated_sequence_headers(&clip("mpeg2/ipb_closed.m2v").data);
+    let slices = |data: &[u8], unit: usize| {
+        let at = unit_bytes(&index_of(data), unit);
+        at.start + find_codes(&data[at], 1)[0]
+    };
+    // P3 and P6 load matrices, and so does the third GOP's I picture.
+    let mut whole = data.clone();
+    for (unit, value) in [(20, 30), (4, 50), (1, 40)] {
+        let at = slices(&whole, unit);
+        whole = insert(&whole, at, &both_matrices_ext(value, value));
+    }
+    assert!(!all_frames(&whole).iter().any(is_damaged));
+    // Without P6, B4 and B5, the reference of P9 is the wrong one, and that shows. The next GOP has
+    // the right one, but maybe the wrong matrix.
+    let lost = |data: &[u8]| {
+        let ix = index_of(data);
+        cut(data, unit_bytes(&ix, 4).start..unit_bytes(&ix, 7).start)
+    };
+    for (what, data, damaged) in [("matrices", &whole, 4..17), ("no matrices", &data, 4..7)] {
+        let mut plain = all_frames(data);
+        plain.drain(4..7);
+        assert_damaged(what, &lost(data), &plain, |n| damaged.contains(&n));
+    }
+}
+
+#[test]
+fn a_broken_link_is_no_gap() {
+    // An editor says so where it has cut, and what it writes is whole.
+    let data = without_repeated_sequence_headers(&clip("mpeg2/ipb_open.m2v").data);
+    let mut data = insert(&data, first_slice(&data, 0), &both_matrices_ext(40, 30));
+    let plain = all_frames(&data);
+    let ix = index_of(&data);
+    let shown = ix.units.iter().skip(1).find(|u| u.keyframe).unwrap();
+    let shown = shown.display_index as usize;
+    let gop = find_codes(&data, 0xB8)[1];
+    data[gop + 7] |= 0x20;
+    assert_damaged("broken link", &data, &plain, |n| {
+        (shown - 2..shown).contains(&n)
+    });
+}
+
+#[test]
+fn slices_that_read_as_a_matrix_extension_are_slices() {
+    // Quantiser code 7 starts with that extension's id and a load flag, and 17 grey macroblocks
+    // have its length.
+    let grey = [
+        (0b11, 2),
+        (0b10010, 5),
+        (0b10010, 5),
+        (0b10010, 5),
+        (0b10010, 5),
+        (0b0010, 4),
+        (0b0010, 4),
+    ];
+    let slice = pack(&[&[(7, 5), (0, 1)][..], &grey.repeat(17)].concat());
+    assert_eq!((slice.len(), slice[0] >> 3), (65, 7));
+    let mut stream = sequence(17 * 16, 64 * 16);
+    for number in 0..4 {
+        stream.extend(picture(number, 1));
+        for row in 1..=64 {
+            stream.extend(code(row, &slice));
+        }
+    }
     let plain = all_frames(&stream);
-    let picture = find_codes(&stream, 0)[4];
-    for (byte, value) in [(2, 0x41), (3, 0x20)] {
-        let mut stream = stream.clone();
-        stream[picture + byte] = value;
-        let what = format!("byte {byte} of the picture header");
-        let frames = all_frames(&stream);
-        // With its start code goes the place where the picture starts, so it joins the one before.
-        let gone = plain.len() - frames.len();
-        assert!(gone <= 1, "{what}");
-        assert!(frames[..3] == plain[..3], "{what}");
-        assert!(frames[4 - gone..5 - gone].iter().all(is_damaged), "{what}");
-        assert!(frames[5 - gone..] == plain[5..], "{what}");
+    assert_eq!(plain.len(), 4);
+    for frame in &plain {
+        assert_eq!(frame.status, FrameStatus::Good);
+    }
+    // Without its first slices a picture starts with such a one. Code 0x35 is one bit from the
+    // extension's.
+    for first in [2, 0x35] {
+        let rows = find_codes(&stream, 1)[1]..find_codes(&stream, first)[1];
+        let what = format!("from slice {first}");
+        assert_damaged(&what, &cut(&stream, rows), &plain, |n| n == 1);
     }
 }
 
@@ -388,6 +485,7 @@ fn a_small_file_of_huge_pictures_does_not_take_minutes() {
 const SEED: u64 = 0x6463_6D6E_6F72_6D07;
 const MUTATIONS: u32 = 5000;
 const LIMIT: Duration = Duration::from_secs(2);
+const TOTAL: Duration = Duration::from_secs(60);
 
 /// A small generator whose state depends on the seed and the mutation's number alone, so that one
 /// mutation can be repeated without those before it.
@@ -540,6 +638,8 @@ fn mutations_never_panic_or_hang() {
         start.elapsed()
     );
     if numbers.len() > 1 {
+        let total = start.elapsed();
+        assert!(cfg!(debug_assertions) || total < TOTAL, "{total:?}");
         // Otherwise most of them never reached the decoder, or did nothing to it.
         assert!(frames > 20 * MUTATIONS, "{frames}");
         assert!(

@@ -68,6 +68,34 @@ pub(crate) struct SegmentDecoder<'a> {
     frames: Range<u32>,
     /// The headers last used and the matrices in force under them.
     matrices: Option<(HeadersInForce, QuantMatrices)>,
+    /// False to read the pictures only for their damage.
+    pixels: bool,
+}
+
+/// Which units have damage in their own data, not counting what they are predicted from or the
+/// matrices. Reads every picture but makes none, which takes a fraction of the time.
+pub(super) fn damaged_units(stream: &[u8], index: &VideoIndex) -> Vec<bool> {
+    let check = |units: &[AccessUnit]| -> Vec<bool> {
+        let mut decoder = SegmentDecoder {
+            stream,
+            index,
+            units: Vec::new().into_iter(),
+            references: [None, None],
+            unknown: None,
+            frames: 0..0,
+            matrices: None,
+            pixels: false,
+        };
+        let damaged = |unit| !decoder.decode_unit(unit).is_ok_and(|p| !p.damage.own);
+        units.iter().map(damaged).collect()
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        index.units.par_chunks(8).flat_map_iter(check).collect()
+    }
+    #[cfg(target_arch = "wasm32")]
+    check(&index.units)
 }
 
 /// A picture with all its slices decoded.
@@ -108,6 +136,7 @@ impl<'a> SegmentDecoder<'a> {
             unknown: None,
             frames,
             matrices: None,
+            pixels: true,
         })
     }
 
@@ -150,11 +179,14 @@ impl<'a> SegmentDecoder<'a> {
             return Ok(Decoded {
                 display_index: unit.display_index,
                 planes: None,
-                damage: Damage(Some(reason.into())),
+                damage: Damage {
+                    reason: Some(reason.into()),
+                    own: true,
+                },
             });
         }
-        let mut picture = Picture::new(self.index);
-        let mut damage = Damage(None);
+        let mut picture = Picture::new(self.index, self.pixels);
+        let mut damage = Damage::default();
         // The picture whose slices come next, and the lines of the one before it in this unit.
         let mut coding: Option<PictureCoding> = None;
         let mut kind = PictureType::I;
@@ -216,12 +248,14 @@ impl<'a> SegmentDecoder<'a> {
                     let used = &picture.used;
                     for (used, known) in used.matrices.into_iter().zip(matrices.known) {
                         if used && !known {
-                            damage.note(|| "the header with its quantiser matrix is lost".into());
+                            damage.inherit("its quantiser matrix may be lost".into());
                         }
                     }
                     for (used, source) in used.references.into_iter().zip(&references.sources) {
-                        if let (true, Err(reason)) = (used, source.check()) {
-                            damage.note(|| reason);
+                        match source.check() {
+                            Err(reason) if used && source.keyframe => damage.note(|| reason),
+                            Err(reason) if used => damage.inherit(reason),
+                            _ => {}
                         }
                     }
                     if used.outside {
@@ -240,7 +274,7 @@ impl<'a> SegmentDecoder<'a> {
         }
         Ok(Decoded {
             display_index: unit.display_index,
-            planes: Some(picture.planes),
+            planes: picture.planes,
             damage,
         })
     }
@@ -378,11 +412,22 @@ fn needed_units(units: &[AccessUnit], frames: &Range<u32>) -> Vec<AccessUnit> {
 }
 
 /// The first thing found wrong with a picture.
-struct Damage(Option<String>);
+#[derive(Default)]
+struct Damage {
+    reason: Option<String>,
+    /// Whether anything is wrong with its own data.
+    own: bool,
+}
 
 impl Damage {
     fn note(&mut self, reason: impl FnOnce() -> String) {
-        self.0.get_or_insert_with(reason);
+        self.own = true;
+        self.reason.get_or_insert_with(reason);
+    }
+
+    /// For damage elsewhere that this picture depends on.
+    fn inherit(&mut self, reason: String) {
+        self.reason.get_or_insert(reason);
     }
 }
 
@@ -411,7 +456,7 @@ impl Decoded {
                 samples: Samples::U8(cropped),
             }
         });
-        let damage = self.damage.0.clone();
+        let damage = self.damage.reason.clone();
         Frame {
             width,
             height,
@@ -440,7 +485,7 @@ impl Reference<'_> {
             _ if self.keyframe => "the second field of a keyframe needs another frame",
             _ if self.lost => "a picture it is predicted from is missing from the stream",
             None => "it needs an earlier reference picture, and none comes before it",
-            Some(picture) if picture.damage.0.is_some() => {
+            Some(picture) if picture.damage.reason.is_some() => {
                 return Err(format!(
                     "it is predicted from frame {}, which is damaged",
                     picture.display_index
@@ -494,7 +539,8 @@ struct Picture {
     mb_height: usize,
     /// Slices carry more row bits after their start code: in pictures of over 2800 lines (6.2.4).
     slices_extended: bool,
-    planes: Planes,
+    /// `None` when only the damage is of interest.
+    planes: Option<Planes>,
     /// Which macroblocks have been decoded; with field pictures, those of the top field first.
     decoded: Vec<bool>,
     used: Used,
@@ -502,13 +548,13 @@ struct Picture {
 
 impl Picture {
     /// All black until macroblocks arrive.
-    fn new(index: &VideoIndex) -> Self {
+    fn new(index: &VideoIndex, pixels: bool) -> Self {
         let (mb_width, mb_height) = size_in_macroblocks(index);
         Picture {
             mb_width,
             mb_height,
             slices_extended: index.height > 2800,
-            planes: Planes::black(mb_width, mb_height),
+            planes: pixels.then(|| Planes::black(mb_width, mb_height)),
             decoded: vec![false; mb_width * mb_height],
             used: Used::default(),
         }
@@ -523,10 +569,13 @@ impl Picture {
         block: &[i32; 64],
         add: bool,
     ) {
-        let stride = self.planes.stride_of(plane);
+        let Some(planes) = &mut self.planes else {
+            return;
+        };
+        let stride = planes.stride_of(plane);
         for (r, samples) in block.chunks(8).enumerate() {
             let start = (y + r * step) * stride + x;
-            let row = &mut self.planes.samples[plane][start..start + 8];
+            let row = &mut planes.samples[plane][start..start + 8];
             for (to, &from) in row.iter_mut().zip(samples) {
                 let base = if add { i32::from(*to) } else { 0 };
                 *to = (base + from).clamp(0, 255) as u8;
@@ -536,13 +585,16 @@ impl Picture {
 
     /// Writes the prediction of the macroblock at (`column`, `row`) of `lines`.
     fn put_prediction(&mut self, lines: Lines, column: usize, row: usize, from: &Prediction) {
+        let Some(planes) = &mut self.planes else {
+            return;
+        };
         let [cb, cr] = &from.chroma;
         let blocks: [(&[u8], usize); 3] = [(&from.luma, 16), (cb, 8), (cr, 8)];
         for (plane, (samples, size)) in blocks.into_iter().enumerate() {
-            let stride = self.planes.stride_of(plane);
+            let stride = planes.stride_of(plane);
             for (r, samples) in samples.chunks_exact(size).enumerate() {
                 let start = lines.in_frame(row * size + r) * stride + column * size;
-                self.planes.samples[plane][start..start + size].copy_from_slice(samples);
+                planes.samples[plane][start..start + size].copy_from_slice(samples);
             }
         }
     }
@@ -772,6 +824,10 @@ impl<'a> Slice<'a> {
             } else {
                 self.other_block()?
             };
+            if picture.planes.is_none() {
+                continue;
+            }
+            let samples = transformed(samples);
             let (right, lower) = (block % 2, block / 2);
             let step = self.lines.step();
             let place = if plane > 0 {
@@ -868,7 +924,7 @@ impl<'a> Slice<'a> {
     ) {
         let own = self.references.own == Some(block.lines);
         let planes = if own {
-            Some(&picture.planes)
+            picture.planes.as_ref()
         } else {
             picture.used.references[block.direction] = true;
             let source = &self.references.sources[block.direction];
@@ -882,11 +938,15 @@ impl<'a> Slice<'a> {
         };
         let source = Source {
             planes,
+            size: [picture.mb_width * 16, picture.mb_height * 16],
             lines: block.lines,
             x: column * 16,
             y,
         };
-        let inside = prediction.add(&source, block.part, block.vector, block.average);
+        let inside = source.covers(block.part, block.vector);
+        if picture.planes.is_some() {
+            prediction.add(&source, block.part, block.vector, block.average);
+        }
         picture.used.outside |= !inside;
     }
 
@@ -919,7 +979,7 @@ impl<'a> Slice<'a> {
         Ok(())
     }
 
-    /// Reads, dequantises (7.2 to 7.4) and transforms one intra block of plane `plane`.
+    /// Reads and dequantises (7.2 to 7.4) one intra block of plane `plane`.
     fn intra_block(&mut self, plane: usize) -> Syntax<[i32; 64]> {
         let precision = self.coding.intra_dc_precision;
         let dc = self.dc[plane] + dc_difference(&mut self.r, plane == 0)?;
@@ -938,7 +998,7 @@ impl<'a> Slice<'a> {
             let value = level * weight * self.quantiser_scale / 16;
             block[i] = value.clamp(-2048, 2047);
         }
-        Ok(transformed(block))
+        Ok(block)
     }
 
     /// The same for a block that is added to a prediction.
@@ -953,7 +1013,7 @@ impl<'a> Slice<'a> {
             block[i] = value.clamp(-2048, 2047);
             next = coefficient(&mut self.r, &TABLE_ZERO)?;
         }
-        Ok(transformed(block))
+        Ok(block)
     }
 
     /// Skips `run` places of the scan and takes the one after them.

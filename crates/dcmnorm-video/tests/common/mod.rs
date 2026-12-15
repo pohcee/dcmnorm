@@ -114,15 +114,16 @@ pub fn find_codes(stream: &[u8], code: u8) -> Vec<usize> {
 
 /// `intra` with only its first sequence header (and that header's extensions) left.
 pub fn one_sequence_header() -> Vec<u8> {
-    let data = clip("mpeg2/intra.m2v").data;
+    without_repeated_sequence_headers(&clip("mpeg2/intra.m2v").data)
+}
+
+/// Every sequence header but the first goes, with its extensions up to the GOP header behind it.
+pub fn without_repeated_sequence_headers(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut from = 0;
-    for s in find_codes(&data, 0xB3).into_iter().skip(1) {
+    for s in find_codes(data, 0xB3).into_iter().skip(1) {
         out.extend_from_slice(&data[from..s]);
-        from = s + data[s..]
-            .windows(4)
-            .position(|w| w == [0, 0, 1, 0xB8])
-            .unwrap();
+        from = s + find_codes(&data[s..], 0xB8)[0];
     }
     out.extend_from_slice(&data[from..]);
     assert_eq!(find_codes(&out, 0xB3).len(), 1);
