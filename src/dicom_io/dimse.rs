@@ -39,7 +39,7 @@ use dcmnorm_object::{FileMetaTable, InMemDicomObject, OpenFileOptions, ReadPream
 use dcmnorm_transcode::TransferSyntaxRegistry;
 
 use super::io::{
-    can_encode_transfer_syntax, is_mpeg_transfer_syntax, read_dicom_file,
+    can_encode_transfer_syntax, check_fits_native, is_mpeg_transfer_syntax, read_dicom_file,
     transcode_dcmnorm_object_owned,
 };
 use super::json::write_dataset_as_dicom_json_with_options;
@@ -950,11 +950,9 @@ fn select_store_presentation_context<'a>(
         transfer_syntax(&pc.transfer_syntax).is_ok_and(|ts| !ts.is_encapsulated_pixel_data())
     };
     let eligible = || {
-        negotiated.iter().filter(|pc| {
-            pc.abstract_syntax == file.sop_class_uid
-                && !is_mpeg_transfer_syntax(&pc.transfer_syntax)
-                && can_encode_transfer_syntax(&pc.transfer_syntax)
-        })
+        negotiated
+            .iter()
+            .filter(|pc| is_transcode_context(file, pc))
     };
     let fallback = eligible().find(uncompressed).or_else(|| eligible().next());
     match fallback {
@@ -964,6 +962,29 @@ fn select_store_presentation_context<'a>(
             transfer_syntax_uid: file.transfer_syntax_uid.clone(),
         }),
     }
+}
+
+/// Whether `file` may be transcoded for this context.
+fn is_transcode_context(file: &StoreFile, pc: &PresentationContextNegotiated) -> bool {
+    pc.abstract_syntax == file.sop_class_uid
+        && !is_mpeg_transfer_syntax(&pc.transfer_syntax)
+        && can_encode_transfer_syntax(&pc.transfer_syntax)
+}
+
+/// The context to use instead of `target_ts` for a video that uncompressed is too long for DICOM's
+/// 32-bit length: any compressed one that the file may go to. `None` if there is no need or none.
+fn compressed_context_for_large_video<'a>(
+    object: &dcmnorm_object::DefaultDicomObject,
+    file: &StoreFile,
+    negotiated: &'a [PresentationContextNegotiated],
+    target_ts: &TransferSyntax,
+) -> Option<(&'a PresentationContextNegotiated, &'static TransferSyntax)> {
+    check_fits_native(object, target_ts.uid()).err()?;
+    negotiated
+        .iter()
+        .filter(|pc| is_transcode_context(file, pc))
+        .filter_map(|pc| Some((pc, transfer_syntax(&pc.transfer_syntax).ok()?)))
+        .find(|(_, ts)| ts.is_encapsulated_pixel_data())
 }
 
 fn check_send_limits(
@@ -1255,6 +1276,17 @@ fn send_and_receive_store(
         // allocating a full-dataset Vec<u8> copy.
         let object = read_dicom_file(&file.path)?;
         verify_store_object_matches_probed(&object, file)?;
+        let other = compressed_context_for_large_video(&object, file, negotiated, target_ts);
+        if let Some((_, ts)) = other {
+            log_event(logger, || {
+                format!(
+                    "{}: too long to send uncompressed, so the transfer syntax is {}",
+                    file.sop_instance_uid,
+                    ts.uid()
+                )
+            });
+        }
+        let (pc, target_ts) = other.unwrap_or((pc, target_ts));
         let claim = VideoFrameClaim::of(&object);
         let object = transcode_dcmnorm_object_owned(object, target_ts.uid())?;
         if let Some(note) = claim.and_then(|claim| claim.note_after(&object)) {
@@ -2085,15 +2117,18 @@ mod tests {
     const MPEG_2: &str = "1.2.840.10008.1.2.4.100";
     const H264: &str = "1.2.840.10008.1.2.4.102";
 
-    fn chosen(file: &str, accepted: &[&str]) -> Option<String> {
-        let file = StoreFile {
+    fn store_file(uid: &str) -> StoreFile {
+        StoreFile {
             path: PathBuf::new(),
             sop_class_uid: US_MULTI_FRAME.to_owned(),
             sop_instance_uid: "1.2.3".to_owned(),
-            transfer_syntax_uid: file.to_owned(),
+            transfer_syntax_uid: uid.to_owned(),
             raw_part10_passthrough_ok: true,
-        };
-        let negotiated: Vec<_> = accepted
+        }
+    }
+
+    fn contexts(accepted: &[&str]) -> Vec<PresentationContextNegotiated> {
+        accepted
             .iter()
             .enumerate()
             .map(|(n, uid)| PresentationContextNegotiated {
@@ -2102,8 +2137,12 @@ mod tests {
                 transfer_syntax: (*uid).to_owned(),
                 abstract_syntax: US_MULTI_FRAME.to_owned(),
             })
-            .collect();
-        let (pc, _) = select_store_presentation_context(&file, &negotiated).ok()?;
+            .collect()
+    }
+
+    fn chosen(file: &str, accepted: &[&str]) -> Option<String> {
+        let negotiated = contexts(accepted);
+        let (pc, _) = select_store_presentation_context(&store_file(file), &negotiated).ok()?;
         Some(pc.transfer_syntax.clone())
     }
 
@@ -2128,5 +2167,30 @@ mod tests {
         // A video goes as it is where it can.
         assert_eq!(chosen(MPEG_2, &[explicit, MPEG_2]).unwrap(), MPEG_2);
         assert_eq!(chosen(H264, &[explicit, H264]).unwrap(), H264);
+    }
+
+    /// Uncompressed goes first, but a long video has no room there, and one refusal would end the
+    /// association.
+    #[test]
+    fn a_video_beyond_4_gib_goes_to_a_compressed_context() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("test/files/video/mpeg2/ipb_closed.dcm");
+        let mut object = read_dicom_file(path).unwrap();
+        let (explicit, htj2k) = (uids::EXPLICIT_VR_LITTLE_ENDIAN, "1.2.840.10008.1.2.4.201");
+        let file = store_file(MPEG_2);
+        let other = |object: &_, accepted: &[&str]| {
+            let negotiated = contexts(accepted);
+            let (_, ts) = select_store_presentation_context(&file, &negotiated).unwrap();
+            assert_eq!(ts.uid(), explicit);
+            compressed_context_for_large_video(object, &file, &negotiated, ts)
+                .map(|(pc, ts)| (pc.transfer_syntax.clone(), ts.uid()))
+        };
+        let accepted = ["1.2.840.10008.1.2.4.101", explicit, htj2k];
+        assert_eq!(other(&object, &accepted), None);
+        for tag in [tags::ROWS, tags::COLUMNS] {
+            object.put(DataElement::new(tag, VR::US, dicom_value!(U16, [6400])));
+        }
+        assert_eq!(other(&object, &accepted), Some((htj2k.to_owned(), htj2k)));
+        assert_eq!(other(&object, &accepted[..2]), None);
     }
 }
