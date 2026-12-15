@@ -58,8 +58,8 @@ cargo build --workspace
 # whole workspace, release
 cargo build --workspace --release
 
-# the library without its default JPEG-LS / JPEG XL / MPEG-2 (video-codec) codecs; the CLIs always
-# turn them on, so this does not work for the whole workspace
+# the library without its default JPEG-LS / JPEG XL / JPEG 2000 encode / MPEG-2 (video-codec)
+# codecs; the CLIs always turn them on, so this does not work for the whole workspace
 cargo build -p dcmnorm --no-default-features
 
 # with FFmpeg linked in (built from source) instead of the `ffmpeg` command
