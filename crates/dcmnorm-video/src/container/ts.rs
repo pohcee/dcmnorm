@@ -419,16 +419,16 @@ pub(crate) fn extract(
     let mut pmt_reader = Sections::default();
     let mut previous: Option<(u8, &[u8])> = None;
     let mut last_cc: Option<u8> = None;
-    // The PAT's counter: a restart of it with the video's own jump means the file was joined
-    // from two transport streams, not that packets were lost.
-    let mut pat_cc: Option<u8> = None;
-    let mut pat_restarted = false;
+    // A jump of the video counter is a join of two files (not a loss) only if it lands on a PES
+    // start, a PAT with the counter of the file's first PAT came by since the last video packet,
+    // and the video counter is the one the file began with: the second file starts afresh.
+    let mut first_pat_cc: Option<u8> = None;
+    let mut first_video_cc: Option<u8> = None;
+    let mut fresh_pat = false;
     for pkt in packets(data, layout) {
         if pkt.pid == 0 && pkt.has_payload && !pkt.error {
-            if pat_cc.is_some_and(|c| pkt.cc != c && pkt.cc != (c + 1) & 15) {
-                pat_restarted = true;
-            }
-            pat_cc = Some(pkt.cc);
+            let first = *first_pat_cc.get_or_insert(pkt.cc);
+            fresh_pat |= pkt.cc == first;
         }
         // A later PMT of the same program may move the video to another PID: follow it.
         if pkt.pid == choice.pmt_pid && pkt.has_payload && !pkt.error {
@@ -472,7 +472,7 @@ pub(crate) fn extract(
         }
         previous = Some((pkt.cc, pkt.payload));
         if let Some(last) = last_cc {
-            let joined = pkt.pusi && pat_restarted;
+            let joined = pkt.pusi && fresh_pat && first_video_cc == Some(pkt.cc);
             if pkt.cc != (last + 1) & 15 && !pkt.discontinuity && !joined {
                 note_loss(&mut incomplete, || {
                     "the transport stream lost packets on the video PID".into()
@@ -480,7 +480,8 @@ pub(crate) fn extract(
             }
         }
         last_cc = Some(pkt.cc);
-        pat_restarted = false;
+        first_video_cc.get_or_insert(pkt.cc);
+        fresh_pat = false;
         pes.push(pkt.pusi, pkt.payload, &mut out);
         if pes.scrambled {
             return Err(VideoError::Unsupported(

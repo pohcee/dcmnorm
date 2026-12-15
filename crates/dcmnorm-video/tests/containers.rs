@@ -1311,3 +1311,48 @@ fn program_stream_cut_inside_a_packet_is_incomplete_but_padding_is_not() {
     assert!(t.incomplete.is_some());
     assert!(t.stream.len() < 9000 && t.stream.len() > 5000);
 }
+
+// ---- review fixes, round 3 -----------------------------------------------------------------
+
+#[test]
+fn join_with_the_same_pat_counter_on_both_sides_is_not_a_loss() {
+    let bare = bare_clip();
+    let a = video_ts(&bare[..3000], |_| {});
+    let b = video_ts(&bare[3000..6000], |_| {});
+    // Each file has one PAT, so the counter is 0 on both sides of the seam.
+    let joined = [a.out, b.out].concat();
+    let t = track(&joined, VideoCodec::Mpeg2).unwrap();
+    assert_eq!(&*t.stream, &bare[..6000]);
+    assert_eq!(t.incomplete, None);
+}
+
+#[test]
+fn a_burst_that_swallows_a_pat_and_resumes_at_a_pes_start_is_a_loss() {
+    let bare = bare_clip();
+    let mut ts = TsWriter::new(false);
+    ts.pat(&[(1, 0x100)]);
+    ts.pmt(0x100, 1, &[(0x02, 0x101, 0)]);
+    for i in 0..6 {
+        ts.pat(&[(1, 0x100)]); // PAT counters 1, 2, 3, ... after the first
+        ts.pes(0x101, 0xE0, &bare[i * 1000..(i + 1) * 1000], 1000);
+    }
+    let all = packets_of(&ts.out);
+    assert_eq!(track(&ts.out, VideoCodec::Mpeg2).unwrap().incomplete, None);
+    let pats: Vec<usize> = (0..all.len()).filter(|&i| pid_of(&all[i]) == 0).collect();
+    // The burst starts in the last video packet of one PES, takes the next PAT and the whole
+    // PES after it, and ends at the following PAT: that PAT's counter has jumped, and the video
+    // resumes at a PES start.
+    let (third, fourth) = (pats[3], pats[4]);
+    let first_lost = (0..third)
+        .rev()
+        .find(|&i| pid_of(&all[i]) == 0x101)
+        .unwrap();
+    let damaged: Vec<u8> = all
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| i < first_lost || i >= fourth)
+        .flat_map(|(_, p)| p.clone())
+        .collect();
+    let t = track(&damaged, VideoCodec::Mpeg2).unwrap();
+    assert!(t.incomplete.unwrap().contains("lost packets"));
+}
