@@ -62,7 +62,6 @@ const slideActive = (page) => page.evaluate(() => { const c = typeof viewportGri
 test("a slide opens fitted on the level its size calls for, requests the coarsest level first, then the base level after zooming in", async ({ page }) => {
   await openFolder(page, folder("slide"));
   await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
-  await expect(page.locator(".viewport-pane.active .hud-subtitle")).toHaveText("Slide · 3 levels");
   const expectedLevel = await fitLevel(page);
   expect(expectedLevel).toBeGreaterThan(0); // the default 1440x900 page fits 4096 px wide at < 1:1
   expect((await sv(page)).level).toBe(expectedLevel);
@@ -335,12 +334,119 @@ test("zooming from fit to 1:1 passes through the levels with growing magnificati
   expect(bars.size, `scale bar labels: ${[...bars]}`).toBeGreaterThan(1);
 });
 
-test("the image line of a slide opens the level menu", async ({ page }) => {
+test("the pane shows the level once: the overlay's level line, which opens the level menu", async ({ page }) => {
   await openFolder(page, folder("slide"));
   await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
-  await page.locator(".viewport-pane.active .hud-subtitle").click();
+  const pane = page.locator(".viewport-pane.active");
+  await expect(pane.locator(".slide-hud [data-hud-menu='slideLevel']")).toBeVisible();
+  await expect(pane.locator(".hud-title")).not.toBeEmpty();
+  await expect(pane.locator(".hud-subtitle")).toBeHidden();
+  await expect(pane.locator("[data-hud-menu='slideLevel']")).toHaveCount(1);
+  await pane.locator("[data-hud-menu='slideLevel']").click();
   await expect(page.getByRole("menuitemcheckbox", { name: "Level 3 (1/16)" })).toBeVisible();
   await expect(page.getByRole("menuitemcheckbox", { name: "Auto" })).toBeVisible();
+});
+
+for (const deviceScaleFactor of [1, 2]) {
+  test.describe(`device pixel ratio ${deviceScaleFactor}`, () => {
+    test.use({ deviceScaleFactor });
+
+    test("a slide has no percentage readout, and the zoom choices' marks follow its camera", async ({ page }) => {
+      await openFolder(page, folder("slide"));
+      await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+      const pane = page.locator(".viewport-pane.active");
+      const oneToOne = page.locator("#btn-zoom-native-100");
+      const ticks = () => page.evaluate(() => { const { fit, nativeMultiple, native } = ViewportContextMenu.readState({ grid: viewportGrid, controller: viewportGrid.activeController, ownerDoc: document }).zoom; return { fit, nativeMultiple, native }; });
+      await expect(pane.locator(".slide-scalebar")).toBeVisible();
+      await expect(pane.locator(".hud-zoom")).toBeHidden();
+      expect(await ticks()).toEqual({ fit: true, nativeMultiple: null, native: true });
+      await page.evaluate(() => viewportGrid.activeController.setZoomToNativeMultiple(1));
+      await expect(oneToOne).toHaveClass(/active/);
+      expect(await ticks()).toEqual({ fit: false, nativeMultiple: 1, native: true });
+      const box = await pane.locator(".viewport-area").boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.wheel(0, -300);
+      await expect(oneToOne).not.toHaveClass(/active/);
+      await expect(pane.locator(".hud-zoom")).toBeHidden();
+    });
+
+    test("choosing a level shows the slide at that level's own resolution, about the same centre", async ({ page }) => {
+      await openFolder(page, folder("slide"));
+      await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+      const line = page.locator(".viewport-pane.active .slide-hud [data-hud-menu='slideLevel']");
+      const pick = async (name) => { await line.click(); await page.getByRole("menuitemcheckbox", { name }).click(); };
+      const camera = () => page.evaluate(() => viewportGrid.activeController.slideViewport.camera);
+      const fit = (await camera()).scale;
+      await page.evaluate(() => viewportGrid.activeController.slideViewport.centerOn(1500, 1000));
+      await pick("Level 1 (1/1)");
+      await expect(line).toHaveText("Level 1/3 (1/1) · Pinned");
+      expect(await camera()).toMatchObject({ centerX: 1500, centerY: 1000, scale: 1 / deviceScaleFactor });
+      // Coarser than the fitted view needs: the whole slide, never a smaller one than fitted.
+      await pick("Level 3 (1/16)");
+      await expect(line).toHaveText("Level 3/3 (1/16) · Pinned");
+      expect(await camera()).toMatchObject({ centerX: 2048, centerY: 1536, scale: fit });
+      // Auto gives the choice of level back and leaves the view where it is.
+      await pick("Auto");
+      await expect(line).toHaveText(/ · Auto$/);
+      expect((await camera()).scale).toBe(fit);
+    });
+  });
+}
+
+test("the overlay's lines are clear of the pane's key image and reset buttons", async ({ page }) => {
+  await openFolder(page, folder("slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  await page.evaluate(() => viewportGrid.activeController.slideViewport.zoomTo(1)); // Reset shows on a changed view
+  const pane = page.locator(".viewport-pane.active");
+  await expect(pane.locator(".btn-reset-view")).toBeVisible();
+  await expect(pane.locator(".hud-key")).toBeVisible();
+  const lines = await pane.locator(".slide-hud-lines").boundingBox();
+  for (const sel of [".hud-key", ".btn-reset-view"]) {
+    const b = await pane.locator(sel).boundingBox();
+    const apart = b.x >= lines.x + lines.width || lines.x >= b.x + b.width || b.y >= lines.y + lines.height || lines.y >= b.y + b.height;
+    expect(apart, `${sel} ${JSON.stringify(b)} and the lines ${JSON.stringify(lines)}`).toBe(true);
+    await pane.locator(sel).click({ trial: true });
+  }
+});
+
+for (const width of [160, 240, 320]) {
+  test(`in a ${width} px wide pane the overlay's lines are whole and clear of the title and the buttons`, async ({ page }) => {
+    await openFolder(page, folder("slide"));
+    await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+    await page.locator(".viewport-pane.active .viewport-area").evaluate((el, w) => { el.style.width = `${w}px`; }, width);
+    await page.evaluate(() => { const s = viewportGrid.activeController.slideViewport; s.setPinnedLevel(2); s.zoomTo(1); });
+    const pane = page.locator(".viewport-pane.active");
+    const level = pane.locator(".slide-hud [data-hud-menu='slideLevel']");
+    await expect(level).toHaveText("Level 3/3 (1/16) · Pinned");
+    await expect(pane.locator(".btn-reset-view")).toBeVisible();
+    expect(await level.evaluate((el) => el.scrollWidth <= el.clientWidth), "the level line is not cut short").toBe(true);
+    for (const line of [".slide-mag", ".slide-objective", ".slide-hud-value[data-hud-menu='slideLevel']", ".slide-extras"]) {
+      const a = await pane.locator(line).boundingBox();
+      for (const sel of [".hud-title", ".hud-key", ".btn-reset-view"]) {
+        const b = await pane.locator(sel).boundingBox();
+        const apart = b.x >= a.x + a.width || a.x >= b.x + b.width || b.y >= a.y + a.height || a.y >= b.y + b.height;
+        expect(apart, `${line} ${JSON.stringify(a)} and ${sel} ${JSON.stringify(b)}`).toBe(true);
+      }
+    }
+  });
+}
+
+test("Fit and a coarse level show the whole of a slide turned on its side", async ({ page }) => {
+  await openFolder(page, folder("slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  const out = await page.evaluate(() => {
+    const s = viewportGrid.activeController.slideViewport;
+    const { width, height } = s._canvasCssSizeForTest();
+    const inside = () => [[0, 0], [4096, 0], [0, 3072], [4096, 3072]].every((p) => { const [x, y] = s.baseToScreen(p); return x >= -0.5 && y >= -0.5 && x <= width + 0.5 && y <= height + 0.5; });
+    s.rotate(90);
+    const turned = { fitted: s.isFitted, inside: inside() };
+    s.zoomTo("fit");
+    const fit = { fitted: s.isFitted, inside: inside() };
+    s.zoomTo(1);
+    s.showLevel(2);
+    return { turned, fit, level: { fitted: s.isFitted, inside: inside() } };
+  });
+  expect(out).toEqual({ turned: { fitted: false, inside: false }, fit: { fitted: true, inside: true }, level: { fitted: true, inside: true } });
 });
 
 test("the label is not requested until the LABEL button is pressed, and closing the pop-over drops the image", async ({ page }) => {
