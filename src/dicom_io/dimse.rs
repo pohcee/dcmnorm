@@ -835,11 +835,12 @@ fn probe_store_file(path: &Path) -> Result<StoreFile, DimseError> {
 /// as DICOM gets none, so fewer results than files means that there were some). Failure of the
 /// association (can't connect, no acceptable presentation context at all) is a hard `Err`; a
 /// per-file non-success Status is just data in the result, not a thrown error, since the caller
-/// is in a better position to decide which statuses are retryable/fatal. A file that could be probed
-/// (its beginning reads) and then turns out to be unreadable, say because it was cut off, ends the
-/// call with an `Err`, and the files after it are not sent - unless it is a video, see below. A video that fits no
-/// accepted context without losing pixels is not sent either, also when the receiver accepted nothing
-/// for its class, and nor is one that cannot be converted; its result has an `error`, and the other
+/// is in a better position to decide which statuses are retryable/fatal.
+///
+/// A file that could be probed and turns out to be unreadable only when it is its turn, say because
+/// it was cut off, ends the call with an `Err`, and the files after it are not sent. Not so a video:
+/// one that cannot be read or converted, or that fits no accepted context without losing pixels (also
+/// when the receiver accepted nothing for its class), gets a result with an `error`, and the other
 /// files are still sent.
 pub fn store_scu(
     destination: &str,
