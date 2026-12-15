@@ -3,20 +3,22 @@
 mod decode;
 mod headers;
 mod idct;
+mod lost;
 mod motion;
 mod vlc;
 
 pub(crate) use decode::SegmentDecoder;
 
 use headers::{
-    extension_id, frame_rate, parse_broken_link, parse_display_ext, parse_picture,
-    parse_picture_coding, parse_quant_matrix_ext, parse_sequence, parse_sequence_ext,
-    parse_temporal_reference, PictureType, Sequence, SequenceExt, StartCodes, EXTENSION,
-    FIRST_SLICE, GROUP, LAST_SLICE, PICTURE, SEQUENCE, SEQUENCE_END, USER_DATA,
+    extension_id, frame_rate, parse_display_ext, parse_group, parse_picture, parse_picture_coding,
+    parse_quant_matrix_ext, parse_sequence, parse_sequence_ext, parse_temporal_reference,
+    PictureType, Sequence, SequenceExt, StartCodes, TimeCode, EXTENSION, FIRST_SLICE, GROUP,
+    LAST_SLICE, PICTURE, SEQUENCE, SEQUENCE_END, USER_DATA,
 };
 
 use crate::segment::{plan, AccessUnit};
 use crate::{ColorInfo, Limits, Rational, VideoCodec, VideoError, VideoIndex};
+use lost::lost_references;
 
 /// What the first sequence header (and its extension) says about the stream.
 struct Info {
@@ -85,6 +87,10 @@ struct Pic {
     after_header: bool,
     /// What came before is not what it was made after: a GOP header says so, or the sequence ended.
     broken_link: bool,
+    /// That of the GOP header right before it.
+    time_code: Option<TimeCode>,
+    /// How many fields it is shown for beyond the two of a frame (repeat_first_field).
+    extra_fields: u32,
     /// Its slices go back up, so some are those of a picture that lost its header.
     overfull: bool,
 }
@@ -191,6 +197,7 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
     let mut pending: Option<usize> = None;
     let mut sequence_end: Option<usize> = None;
     let mut broken_link = false;
+    let mut time_code: Option<TimeCode> = None;
     // The row of the last slice since the last picture header.
     let mut last_row = 0;
     let mut after = After::Other;
@@ -221,6 +228,13 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
         if let Some(mut pic) = open_pic.take() {
             if let Some(coding) = is_ext.then(|| parse_picture_coding(body)).flatten() {
                 pic.structure = coding.structure;
+                let progressive = info.as_ref().is_some_and(|i| i.progressive);
+                pic.extra_fields = match (coding.repeat_first_field, progressive) {
+                    (false, _) => 0,
+                    (true, false) => 1,
+                    // Whole frames: shown twice or three times.
+                    (true, true) => 2 + 2 * u32::from(coding.top_field_first),
+                };
             }
             pics.push(pic);
         }
@@ -238,7 +252,9 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
                 pending.get_or_insert(pos);
                 headless = None;
                 gop = gop.wrapping_add(1);
-                broken_link |= parse_broken_link(body) == Some(true);
+                let group = parse_group(body);
+                broken_link |= group.is_some_and(|g| g.broken_link);
+                time_code = group.and_then(|g| g.time_code);
             }
             EXTENSION => match extension_id(body) {
                 // A sequence extension on its own: the header before it is lost.
@@ -306,6 +322,8 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
                         structure: 3,
                         after_header: pending.is_some(),
                         broken_link: std::mem::take(&mut broken_link),
+                        time_code: time_code.take(),
+                        extra_fields: 0,
                         overfull: false,
                     });
                     headless = None;
@@ -323,6 +341,7 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
                 let row = slice_row(code, body, info.as_ref().is_some_and(|i| i.height > 2800));
                 if let Some(pic) = headless.take() {
                     pics.push(pic);
+                    time_code = None;
                     pending = None;
                     sequence_end = None;
                 } else if let Some(start) = pending {
@@ -359,7 +378,7 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
     }
 
     let stream_end = sequence_end.unwrap_or(stream.len());
-    let units = build_units(&pics, stream_end, info.low_delay)?;
+    let units = build_units(&pics, stream_end, &info)?;
     let segments = plan(&units);
     Ok(VideoIndex {
         codec: VideoCodec::Mpeg2,
@@ -389,6 +408,8 @@ fn headless_pic(
         structure: 0,
         after_header,
         broken_link: false,
+        time_code: None,
+        extra_fields: 0,
         overfull: false,
     }
 }
@@ -437,7 +458,7 @@ fn shown_before(pic: &Pic, last: Option<&Pic>) -> bool {
 fn build_units(
     pics: &[Pic],
     stream_end: usize,
-    low_delay: bool,
+    info: &Info,
 ) -> Result<Vec<AccessUnit>, VideoError> {
     // The first picture of each unit, and whether any of the unit's pictures is overfull.
     let mut firsts: Vec<&Pic> = Vec::new();
@@ -472,7 +493,7 @@ fn build_units(
     }
     debug_assert_eq!(next + u32::from(held.is_some()), count);
 
-    let lost = lost_references(&firsts, &overfull, low_delay);
+    let lost = lost_references(&firsts, &overfull, info.low_delay, info.rate);
     Ok(firsts
         .iter()
         .enumerate()
@@ -489,91 +510,4 @@ fn build_units(
             }
         })
         .collect())
-}
-
-/// How many frames `to` is shown after `from`, by their temporal references (10 bits, so they
-/// wrap). `STEP_BACK` or more means before it.
-fn distance(from: u32, to: u32) -> u32 {
-    to.wrapping_sub(from) & 1023
-}
-const STEP_BACK: u32 = 512;
-
-/// Finds where a reference picture is missing from the stream: the pictures around the gap show
-/// it, and without this the decoder would predict from the wrong one and not notice. For each unit,
-/// given by its first picture, the result is its `lost_references`.
-///
-/// The index does this, not the decoder, because the decoder skips B pictures it does not need,
-/// and a frame must come out the same whether or not those were decoded.
-fn lost_references(units: &[&Pic], overfull: &[bool], low_delay: bool) -> Vec<[bool; 2]> {
-    // The temporal reference of a B picture right behind unit `n`.
-    let b_after = |n: usize| {
-        let next = units.get(n + 1)?;
-        next.temporal_reference
-            .filter(|_| next.kind == Some(PictureType::B))
-    };
-    let mut result = Vec::with_capacity(units.len());
-    // Of the last two reference pictures, whether another one may be missing in their place.
-    let mut lost = [false; 2];
-    // Temporal references, when known: of the last reference picture, and of the first frame that
-    // shows after the one before it.
-    let mut last: Option<u32> = None;
-    let mut first_b: Option<u32> = None;
-    for (n, pic) in units.iter().enumerate() {
-        let own = pic.temporal_reference;
-        let new_gop = pic.gop != n.checked_sub(1).map_or(0, |before| units[before].gop);
-        let after_last = last.map(|last| (last + 1) & 1023);
-        match pic.kind {
-            // It may have been a reference picture or not.
-            None => lost = [true; 2],
-            Some(PictureType::I) => {}
-            Some(PictureType::P) => {
-                if let (Some(first), Some(own)) = (after_last, own) {
-                    // The frames shown between the last reference and this one must be the B
-                    // pictures that follow. Only a low_delay stream may leave numbers out.
-                    let between = distance(first, own);
-                    let next_unknown = units.get(n + 1).is_some_and(|p| p.kind.is_none());
-                    let follow = b_after(n) == Some(first) || next_unknown || low_delay;
-                    if between >= STEP_BACK || between > 0 && !follow {
-                        lost = [true; 2];
-                    }
-                }
-                // A GOP starts with an I picture, and nothing from before a break is of use.
-                if new_gop || pic.broken_link {
-                    lost = [true; 2];
-                }
-            }
-            Some(PictureType::B) => {
-                if let Some(own) = own {
-                    // It shows between the last two reference pictures.
-                    let too_late = last.is_some_and(|last| distance(last, own) < STEP_BACK);
-                    let too_early = first_b.is_some_and(|b| distance(b, own) >= STEP_BACK);
-                    if too_late || too_early {
-                        lost = [true; 2];
-                    }
-                }
-            }
-        }
-        result.push(lost);
-        match pic.kind {
-            None => (last, first_b) = (None, None),
-            Some(PictureType::I) => {
-                first_b = if new_gop { Some(0) } else { after_last };
-                // B pictures right behind it also need the reference picture before it, which is
-                // the right one if they start where that one stopped.
-                let gap = first_b.zip(b_after(n)).is_some_and(|(a, b)| a != b);
-                lost = [lost[1] || pic.broken_link || gap, false];
-                last = own;
-            }
-            Some(PictureType::P) => {
-                first_b = after_last;
-                lost = [lost[1], false];
-                last = own;
-            }
-            Some(PictureType::B) => {}
-        }
-        if overfull[n] {
-            lost = [true; 2];
-        }
-    }
-    result
 }

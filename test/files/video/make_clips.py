@@ -80,13 +80,17 @@ CLIPS = [
     # random modes, vectors and matrices, to reach every macroblock type and prediction
     dict(name="interlaced_field_modes", scene="endoscopy", size=(96, 64), frames=20, interlaced=True,
          markers=False, plan=FIELD_PLAN, writer=dict(scale=6, wild=True, matrices=True)),
+    # 599 P pictures, each predicted from the one before
+    dict(name="long_gop", scene="fade", size=(48, 32), frames=600, gop=1000, b_frames=0, closed=True,
+         markers=False, quality=16),
 ]
 # Real clips, cut and encoded once by the command in SOURCES.md; only wrapped here.
 REAL = [
     dict(name="real_us_phantom", size=(640, 308), frames=60, fps=(30, 1), gop=12),
 ]
 DEFAULTS = dict(codec="mpeg2", container="bare", size=(352, 288), frames=36, fps=(25, 1),
-                interlaced=False, grey=False, markers=True, ts=MPEG2_MPML, level=8, quality=5)
+                interlaced=False, grey=False, markers=True, ts=MPEG2_MPML, level=8, quality=5,
+                b_frames=2)
 EXT = {"bare": {"mpeg2": "m2v", "h264": "h264"}, "ts": "ts", "ps": "mpg", "mp4": "mp4"}
 FFMPEG_CONTAINER = {"ts": "mpegts", "ps": "mpeg", "mp4": "mp4"}
 
@@ -200,7 +204,22 @@ class Chart:
         return planes(y, half(u), half(v))
 
 
-SCENES = {"ultrasound": Ultrasound, "endoscopy": Endoscopy, "chart": Chart}
+class Fade:
+    """Blotches that slowly turn into others where they are. Every block is coded again in every
+    frame, without motion, so a decoder's rounding errors add up as nowhere else."""
+
+    def __init__(self, w, h, seed):
+        rng = np.random.default_rng(seed)
+        self.tex = [smooth(rng, (h, w), 4) for _ in range(3)]
+
+    def __call__(self, t):
+        a, b, c = self.tex
+        x, y = math.cos(0.03 * t), math.sin(0.041 * t)
+        return planes(120 + 45 * (a * x + b * y), half(128 + 22 * (b * x + c * y)),
+                      half(128 + 22 * (c * x - a * y)))
+
+
+SCENES = {"ultrasound": Ultrasound, "endoscopy": Endoscopy, "chart": Chart, "fade": Fade}
 
 
 def add_marker(y, u, v, number):
@@ -254,7 +273,7 @@ def encode(spec, frames, out):
         flags = "+bitexact" + ("+cgop" if spec.get("closed") else "")
         flags += "+ildct+ilme" if spec["interlaced"] else ""
         codec = ["-c:v", "mpeg2video", "-qscale:v", str(spec["quality"]), "-g", str(spec["gop"]),
-                 "-bf", "0" if spec["gop"] == 1 else "2", "-sc_threshold", "1000000000", "-flags:v", flags,
+                 "-bf", "0" if spec["gop"] == 1 else str(spec["b_frames"]), "-sc_threshold", "1000000000", "-flags:v", flags,
                  "-profile:v", "4", "-level:v", str(spec["level"]), "-pix_fmt", "yuv420p"]
         if spec["interlaced"]:
             codec += ["-top", "1", "-alternate_scan", "1"]

@@ -232,12 +232,60 @@ pub(crate) fn parse_picture(payload: &[u8]) -> Option<PictureHeader> {
     })
 }
 
-/// The broken_link flag of a GOP header: an edit removed what came before, so the B pictures right
-/// after the first I picture have lost their earlier reference.
-pub(crate) fn parse_broken_link(payload: &[u8]) -> Option<bool> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GroupHeader {
+    /// Of the first frame shown after this header, unless the fields cannot be a time.
+    pub time_code: Option<TimeCode>,
+    /// An edit removed what came before, so the B pictures right after the first I picture have
+    /// lost their earlier reference.
+    pub broken_link: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TimeCode {
+    pub drop_frame: bool,
+    pub hours: u32,
+    pub minutes: u32,
+    pub seconds: u32,
+    pub pictures: u32,
+}
+
+impl TimeCode {
+    /// Counts the frames up to it at `rate` frames a second.
+    pub(crate) fn frames(self, rate: u32) -> Option<u32> {
+        let minutes = self.hours * 60 + self.minutes;
+        // Every minute but each tenth skips the numbers 0 and 1.
+        let dropped = if self.drop_frame {
+            2 * (minutes - minutes / 10)
+        } else {
+            0
+        };
+        (self.pictures < rate)
+            .then(|| ((minutes * 60 + self.seconds) * rate + self.pictures).saturating_sub(dropped))
+    }
+}
+
+pub(crate) fn parse_group(payload: &[u8]) -> Option<GroupHeader> {
     let mut r = BitReader::new(payload);
-    r.skip(25 + 1)?;
-    r.flag()
+    let drop_frame = r.flag()?;
+    let hours = r.read(5)?;
+    let minutes = r.read(6)?;
+    let marker = r.flag()?;
+    let seconds = r.read(6)?;
+    let pictures = r.read(6)?;
+    let time_code = TimeCode {
+        drop_frame,
+        hours,
+        minutes,
+        seconds,
+        pictures,
+    };
+    let valid = marker && hours < 24 && minutes < 60 && seconds < 60;
+    r.skip(1)?; // closed_gop
+    Some(GroupHeader {
+        time_code: valid.then_some(time_code),
+        broken_link: r.flag()?,
+    })
 }
 
 /// The matrices a quant matrix extension loads. `None` is an extension that cannot be read.
@@ -267,6 +315,7 @@ pub(crate) struct PictureCoding {
     /// Intra blocks use table B.15 in place of B.14.
     pub intra_vlc_format: bool,
     pub alternate_scan: bool,
+    pub repeat_first_field: bool,
 }
 
 pub(crate) fn parse_picture_coding(payload: &[u8]) -> Option<PictureCoding> {
@@ -280,7 +329,7 @@ pub(crate) fn parse_picture_coding(payload: &[u8]) -> Option<PictureCoding> {
     }
     let intra_dc_precision = r.read(2)?;
     let structure = r.read(2)?;
-    let coding = PictureCoding {
+    let mut coding = PictureCoding {
         f_code,
         intra_dc_precision,
         structure,
@@ -290,9 +339,11 @@ pub(crate) fn parse_picture_coding(payload: &[u8]) -> Option<PictureCoding> {
         non_linear_quantiser: r.flag()?,
         intra_vlc_format: r.flag()?,
         alternate_scan: r.flag()?,
+        repeat_first_field: false,
     };
+    coding.repeat_first_field = r.flag()?;
     // The rest of the extension must be there for the header to count as read.
-    r.skip(4)?;
+    r.skip(3)?;
     (structure != 0).then_some(coding)
 }
 
@@ -310,5 +361,23 @@ mod tests {
     #[test]
     fn a_start_code_with_no_code_byte_is_not_one() {
         assert_eq!(StartCodes::new(&[0, 0, 1]).count(), 0);
+    }
+
+    #[test]
+    fn drop_frame_time_codes_skip_two_numbers_a_minute() {
+        let frames = |minutes, seconds, pictures| {
+            let code = TimeCode {
+                drop_frame: true,
+                hours: 1,
+                minutes,
+                seconds,
+                pictures,
+            };
+            code.frames(30).unwrap()
+        };
+        // An hour of 29.97 frames a second.
+        assert_eq!(frames(0, 0, 0), 107_892);
+        assert_eq!(frames(1, 0, 2), frames(0, 59, 29) + 1);
+        assert_eq!(frames(10, 0, 0), frames(9, 59, 29) + 1);
     }
 }

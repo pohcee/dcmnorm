@@ -10,10 +10,11 @@ Needs Docker and cargo, nothing else: FFmpeg runs in the image that makes the cl
 (test/files/video/Dockerfile) and only there. Ordinary tests need neither, they compare with the
 hashes written here: one SHA-256 per frame, over its planes one after another.
 
-The bar is 50 dB PSNR on every plane of every frame. Standards leave the inverse DCT's rounding
-open, so two right decoders differ by 1 here and there; anything worse is a bug in ours. A clip
-whose frame count or size differs fails too. Clips with damaged frames are left out, because
-FFmpeg hides damage and we report it.
+The bar is 50 dB PSNR on every plane of every frame. The standards define the inverse DCT exactly
+but let a decoder round it, and over a long run of P pictures such errors add up. So FFmpeg uses its
+floating-point transform here (`-idct faani`), the closest to the definition: its integer ones
+drift, also away from each other. A clip whose frame count or size differs fails too. Clips with
+damaged frames are left out, because FFmpeg hides damage and we report it.
 """
 
 import argparse
@@ -67,7 +68,7 @@ def decode(decoder: Path, entry: dict, folder: Path) -> tuple[bytes, bytes]:
     run([
         "docker", "run", "--rm", "--network", "none", "-u", f"{os.getuid()}:{os.getgid()}",
         "-v", f"{CLIPS}:/clips:ro", "-v", f"{folder}:/out", IMAGE,
-        "ffmpeg", "-v", "error", "-nostdin", "-y", "-i", f"/clips/{entry['file']}",
+        "ffmpeg", "-v", "error", "-nostdin", "-y", "-idct", "faani", "-i", f"/clips/{entry['file']}",
         "-f", "rawvideo", "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", f"/out/{theirs.name}",
     ])
     return ours.read_bytes(), theirs.read_bytes()

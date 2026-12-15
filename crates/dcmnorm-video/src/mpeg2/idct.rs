@@ -2,24 +2,26 @@
 //! IEEE 1180 that ISO/IEC 13818-2 Annex A asks for.
 
 /// Fraction bits of the constants below.
-const CONST_BITS: u32 = 14;
-/// Fraction bits kept between the two passes. With more, the second pass could overflow: one pass
-/// grows a value at most 2.65 times, so -2048 gives 2048 * 2.65 * 2.65 * 2^(14 + 3) < 2^31.
-const PASS_BITS: u32 = 3;
+const CONST_BITS: u32 = 24;
+/// Fraction bits kept between the two passes. IEEE 1180 is content with 3, but then rounding errors
+/// add up over hundreds of P pictures. One pass grows a value at most 2.65 times, so -2048 gives at
+/// most 2048 * 2.65 * 2^16 < 2^29 in between and 2048 * 2.65 * 2.65 * 2^(24 + 16) < 2^54 in the end.
+const PASS_BITS: u32 = 16;
 
 // cos(k * pi / 16) / 2, in CONST_BITS fraction bits.
-const C1: i32 = 8035;
-const C2: i32 = 7568;
-const C3: i32 = 6811;
-const C4: i32 = 5793;
-const C5: i32 = 4551;
-const C6: i32 = 3135;
-const C7: i32 = 1598;
+const C1: i64 = 8_227_423;
+const C2: i64 = 7_750_063;
+const C3: i64 = 6_974_873;
+const C4: i64 = 5_931_642;
+const C5: i64 = 4_660_461;
+const C6: i64 = 3_210_181;
+const C7: i64 = 1_636_536;
 
 /// One 8-point transform, split into its even and odd coefficients. The result has CONST_BITS more
 /// fraction bits than the input.
 #[inline(always)]
-fn transform(x: [i32; 8]) -> [i32; 8] {
+fn transform(x: [i32; 8]) -> [i64; 8] {
+    let x = x.map(i64::from);
     let sum = C4 * (x[0] + x[4]);
     let diff = C4 * (x[0] - x[4]);
     let outer = C2 * x[2] + C6 * x[6];
@@ -50,14 +52,14 @@ pub(crate) fn idct(block: &mut [i32; 64]) {
     for r in 0..8 {
         let row = transform(std::array::from_fn(|c| block[r * 8 + c]));
         for (c, v) in row.into_iter().enumerate() {
-            block[r * 8 + c] = (v + (1 << (ROW_SHIFT - 1))) >> ROW_SHIFT;
+            block[r * 8 + c] = ((v + (1 << (ROW_SHIFT - 1))) >> ROW_SHIFT) as i32;
         }
     }
     for c in 0..8 {
         let column = transform(std::array::from_fn(|r| block[r * 8 + c]));
         for (r, v) in column.into_iter().enumerate() {
             let sample = (v + (1 << (COLUMN_SHIFT - 1))) >> COLUMN_SHIFT;
-            block[r * 8 + c] = sample.clamp(-256, 255);
+            block[r * 8 + c] = sample.clamp(-256, 255) as i32;
         }
     }
 }
@@ -135,8 +137,9 @@ mod tests {
                     assert!(mean(sum[i]).abs() <= 0.015, "{name}: mean error at {i}");
                 }
                 let overall = |v: &[i64; 64]| mean(v.iter().sum()) / 64.0;
-                assert!(overall(&squares) <= 0.02, "{name}: {}", overall(&squares));
-                assert!(overall(&sum).abs() <= 0.0015, "{name}: {}", overall(&sum));
+                // The standard allows 0.02 and 0.0015, but that adds up over hundreds of P pictures.
+                assert!(overall(&squares) <= 2e-5, "{name}: {}", overall(&squares));
+                assert!(overall(&sum).abs() <= 2e-5, "{name}: {}", overall(&sum));
             }
         }
         let mut zero = [0; 64];
@@ -161,9 +164,7 @@ mod tests {
                     });
                     let reference = exact(&block, false, (-256.0, 255.0));
                     idct(&mut block);
-                    // Looser than above: rounded constants show at this scale, overflow far more.
-                    let close = |(a, b): (&i32, &i32)| (a - b).abs() <= 2;
-                    assert!(block.iter().zip(&reference).all(close), "{block:?}");
+                    assert_eq!(block, reference);
                 }
             }
         }

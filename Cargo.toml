@@ -175,6 +175,11 @@ opt-level = 3
 inherits = "wasm-release"
 opt-level = 3
 
+# Debug tests decode whole video clips, which takes 20 times as long unoptimised. Overflow checks and
+# debug assertions stay on.
+[profile.dev.package.dcmnorm-video]
+opt-level = 2
+
 [dev-dependencies]
 openjph-core = "0.1.0"
 

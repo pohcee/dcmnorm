@@ -7,8 +7,8 @@ use sha2::{Digest, Sha256};
 use common::{clip, manifest, read_marker};
 use dcmnorm_video::container::elementary_stream;
 use dcmnorm_video::{
-    decode_frames, decode_segment, index, Frame, FrameStatus, Limits, Samples, VideoCodec,
-    VideoError, VideoIndex,
+    decode_frames, decode_segment, index, AccessUnit, Frame, FrameStatus, Limits, Samples,
+    VideoCodec, VideoError, VideoIndex,
 };
 
 fn index_of(stream: &[u8]) -> VideoIndex {
@@ -799,4 +799,138 @@ fn each_matrix_is_known_or_unknown_by_itself() {
     // The intra extension alone leaves the non-intra matrix known.
     let stream = insert(&data, slices(2), &intra_only);
     assert!(all_frames(&stream).iter().all(|f| !is_damaged(f)));
+}
+
+// ---- trims, joins and bare numbering ---------------------------------------------------------
+
+/// Checks that `stream` decodes to the frames `expected` of `plain`, but that those at `damaged`
+/// say so.
+fn assert_frames(
+    what: &str,
+    stream: &[u8],
+    plain: &[Frame],
+    expected: impl IntoIterator<Item = usize>,
+    damaged: &[usize],
+) {
+    let expected: Vec<Frame> = expected.into_iter().map(|n| plain[n].clone()).collect();
+    assert_damaged(what, stream, &expected, |n| damaged.contains(&n));
+}
+
+/// Where each GOP starts (its sequence header, if it has one) and the end of the last one.
+fn gop_starts(ix: &VideoIndex) -> Vec<usize> {
+    let keys = ix.units.iter().filter(|u| u.keyframe).map(|u| u.offset);
+    let last = ix.units.last().unwrap();
+    keys.chain([last.offset + last.len]).collect()
+}
+
+#[test]
+fn a_trim_may_end_on_a_p_picture_without_its_b_pictures() {
+    // I0 P3 B1 B2 P6 B4 B5 P9 B7 B8 in both clips.
+    let closed = clip("mpeg2/ipb_closed.m2v").data;
+    let plain = all_frames(&closed);
+    let ix = index_of(&closed);
+    let trimmed = &closed[..ix.units[5].offset];
+    let kept = [0, 1, 2, 3, 6];
+    assert_frames("trimmed", trimmed, &plain, kept, &[]);
+    let joined = [trimmed, &closed].concat();
+    let frames = kept.into_iter().chain(0..36);
+    assert_frames("joined", &joined, &plain, frames, &[]);
+
+    // The same ending with P6, B4 and B5 lost in front of P9.
+    let lost = cut(
+        &closed[..ix.units[8].offset],
+        ix.units[4].offset..ix.units[7].offset,
+    );
+    assert_frames("lost", &lost, &plain, [0, 1, 2, 3, 9], &[4]);
+
+    // Joined to an open GOP, whose first B pictures want a picture of the other recording.
+    let open = clip("mpeg2/ipb_open.m2v").data;
+    let plain = all_frames(&open);
+    let ix = index_of(&open);
+    let joined = [&open[..ix.units[5].offset], &open[gop_starts(&ix)[1]..]].concat();
+    let frames = kept.into_iter().chain(10..36);
+    assert_frames("open", &joined, &plain, frames, &[5, 6]);
+}
+
+/// Writes other time codes into the GOP headers: the 25 bits after the start code.
+fn with_time_codes(data: &[u8], code: impl Fn(u32) -> u32) -> Vec<u8> {
+    let mut data = data.to_vec();
+    for (n, at) in (0..).zip(find_codes(&data, 0xB8)) {
+        let old = u32::from_be_bytes(data[at + 4..at + 8].try_into().unwrap());
+        let new = code(n) << 7 | old & 0x7F;
+        data[at + 4..at + 8].copy_from_slice(&new.to_be_bytes());
+    }
+    data
+}
+
+#[test]
+fn a_jump_of_the_time_code_damages_the_leading_b_pictures() {
+    let data = clip("mpeg2/ipb_open.m2v").data;
+    let plain = all_frames(&data);
+    let ix = index_of(&data);
+    let starts = gop_starts(&ix);
+    assert_eq!(starts.len(), 5);
+    // The frames of a GOP, and how many of them show before its keyframe.
+    let gop = |n: usize| {
+        let inside = |u: &&AccessUnit| (starts[n]..starts[n + 1]).contains(&u.offset);
+        let units: Vec<usize> = ix
+            .units
+            .iter()
+            .filter(inside)
+            .map(|u| u.display_index as usize)
+            .collect();
+        let first = *units.iter().min().unwrap();
+        (first..first + units.len(), units[0] - first)
+    };
+    for n in [1, 2] {
+        let (gap, _) = gop(n);
+        let leading = gop(n + 1).1;
+        assert!(leading > 0);
+        let damaged: Vec<usize> = (gap.start..gap.start + leading).collect();
+        let stream = cut(&data, starts[n]..starts[n + 1]);
+        let frames = (0..36).filter(|f| !gap.contains(f));
+        assert_frames(&format!("GOP {n}"), &stream, &plain, frames, &damaged);
+    }
+    // Joined to another recording that starts with an open GOP: the time codes step back.
+    let joined = [&data[..], &data[starts[1]..]].concat();
+    let frames = (0..36).chain(gop(1).0.start..36);
+    assert_frames("joined", &joined, &plain, frames, &[36, 37]);
+}
+
+#[test]
+fn time_codes_that_do_not_count_frames_are_ignored() {
+    let data = clip("mpeg2/ipb_open.m2v").data;
+    let plain = all_frames(&data);
+    let marker = 1 << 12;
+    let codes: [(&str, &dyn Fn(u32) -> u32); 4] = [
+        ("all zero", &|_| marker),
+        ("no marker bit", &|_| 0),
+        ("one second per GOP", &|n| marker | n << 6),
+        ("picture 63", &|n| marker | n << 6 | 63),
+    ];
+    for (what, code) in codes {
+        let stream = with_time_codes(&data, code);
+        assert_frames(what, &stream, &plain, 0..36, &[]);
+    }
+}
+
+#[test]
+fn temporal_references_that_say_nothing_are_no_evidence_of_loss() {
+    for name in ["mpeg2/ipb_open.m2v", "mpeg2/ipb_closed.m2v"] {
+        let data = clip(name).data;
+        let plain = all_frames(&data);
+        // Without GOP headers, so that numbers start again at I pictures for no visible reason.
+        let mut bare = data.clone();
+        for at in find_codes(&data, 0xB8).into_iter().rev() {
+            bare.drain(at..at + 8);
+        }
+        assert_frames(&format!("{name} bare"), &bare, &plain, 0..36, &[]);
+
+        let mut zero = data.clone();
+        for at in find_codes(&data, 0) {
+            zero[at + 4] = 0;
+            zero[at + 5] &= 0x3F;
+        }
+        assert_frames(&format!("{name} zero"), &zero, &plain, 0..36, &[]);
+    }
 }
