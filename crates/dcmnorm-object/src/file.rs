@@ -100,6 +100,7 @@ impl DefaultDicomObject {
     /// Write this object as a full Part 10 file (preamble + "DICM" magic + meta group + data
     /// set) to `path`.
     pub fn write_to_file(&self, path: impl AsRef<Path>) -> Result<(), WriteError> {
+        self.object.check_value_lengths()?;
         let file = File::create(path.as_ref()).map_err(|source| WriteError::Io {
             source,
             context: "creating file",
@@ -110,6 +111,7 @@ impl DefaultDicomObject {
     /// Write this object as a full Part 10 stream (preamble + "DICM" magic + meta group + data
     /// set) to any [`Write`] sink.
     pub fn write_all(&self, mut to: impl Write) -> Result<(), WriteError> {
+        self.object.check_value_lengths()?;
         self.meta.write_to(&mut to)?;
         let ts = TransferSyntaxRegistry
             .get(crate::meta::io_util::trim_uid(&self.meta.transfer_syntax))

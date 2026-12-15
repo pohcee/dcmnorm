@@ -294,6 +294,7 @@ impl InMemDicomObject {
         to: W,
         ts: &TransferSyntax,
     ) -> Result<(), WriteError> {
+        self.check_value_lengths()?;
         let to: Box<dyn Write + 'w> = match ts.codec() {
             Codec::Dataset(Some(adapter)) => adapter.adapt_writer(Box::new(to)),
             _ => Box::new(to),
@@ -302,6 +303,29 @@ impl InMemDicomObject {
             DataSetWriter::with_ts(to, ts).map_err(|source| WriteError::Dataset { source })?;
         for element in &self.elements {
             write_element_tokens(&mut writer, element)?;
+        }
+        Ok(())
+    }
+
+    /// Whether every value is short enough to be written. Writing fails at one that isn't; this
+    /// tells before anything has been created or sent.
+    pub fn check_value_lengths(&self) -> Result<(), WriteError> {
+        for element in &self.elements {
+            match element.value() {
+                Value::Primitive(value) => {
+                    value_length(element.tag(), value.calculate_byte_len())?;
+                }
+                Value::Sequence(sequence) => {
+                    for item in sequence.items() {
+                        item.check_value_lengths()?;
+                    }
+                }
+                Value::PixelSequence(pixels) => {
+                    for fragment in pixels.fragments() {
+                        value_length(element.tag(), fragment.len())?;
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -1220,7 +1244,7 @@ pub(crate) fn write_element_tokens<W: Write>(
                 element.tag(),
                 element.vr(),
                 dcmnorm_core::header::Length::defined({
-                    let len = pv.calculate_byte_len() as u32;
+                    let len = value_length(element.tag(), pv.calculate_byte_len())?;
                     len + (len % 2)
                 }),
             );
@@ -1276,7 +1300,10 @@ pub(crate) fn write_element_tokens<W: Write>(
             for fragment in pix.fragments() {
                 writer
                     .write(DataToken::ItemStart {
-                        len: dcmnorm_core::header::Length::defined(fragment.len() as u32),
+                        len: dcmnorm_core::header::Length::defined(value_length(
+                            element.tag(),
+                            fragment.len(),
+                        )?),
                     })
                     .map_err(|source| WriteError::Dataset { source })?;
                 writer
@@ -1294,11 +1321,103 @@ pub(crate) fn write_element_tokens<W: Write>(
     Ok(())
 }
 
+/// The largest length that an element or fragment can have: 32 bits, even, and 0xFFFF_FFFF is taken
+/// for "undefined".
+const MAX_VALUE_LENGTH: u64 = 0xFFFF_FFFE;
+
+#[cfg(test)]
+thread_local! {
+    /// Lowered by the test of the check, which would need 4 GiB otherwise.
+    static VALUE_LENGTH_LIMIT: std::cell::Cell<u64> = const { std::cell::Cell::new(MAX_VALUE_LENGTH) };
+}
+
+/// `bytes` as the length of a value of `tag`, or an error if it has none. Cut down to 32 bits it
+/// would make a file that reads as something else.
+fn value_length(tag: Tag, bytes: usize) -> Result<u32, WriteError> {
+    #[cfg(not(test))]
+    let limit = MAX_VALUE_LENGTH;
+    #[cfg(test)]
+    let limit = VALUE_LENGTH_LIMIT.get();
+
+    if bytes as u64 + (bytes as u64 % 2) <= limit {
+        return Ok(bytes as u32);
+    }
+    Err(WriteError::Io {
+        source: std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "{tag} has {bytes} bytes in one piece, and DICOM allows less than 4 GiB; for \
+                 uncompressed pixel data, use a compressed transfer syntax"
+            ),
+        ),
+        context: "checking the length of a value",
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use dcmnorm_encoding::transfer_syntax::TransferSyntaxIndex;
     use dcmnorm_transcode::TransferSyntaxRegistry;
+
+    /// Nothing may write a length that is cut to 32 bits. The limit is lowered here, so that no test
+    /// needs 4 GiB.
+    #[test]
+    fn values_that_no_length_can_describe_are_not_written() {
+        use dcmnorm_core::value::{DataSetSequence, PixelFragmentSequence};
+        const PIXEL_DATA: Tag = Tag(0x7FE0, 0x0010);
+        const SEQUENCE: Tag = Tag(0x0088, 0x0200);
+        let ts = TransferSyntaxRegistry
+            .get(dcmnorm_dictionary::uids::EXPLICIT_VR_LITTLE_ENDIAN)
+            .unwrap();
+        let native = |len: usize| {
+            InMemDicomObject::from_element_iter([DataElement::new(
+                PIXEL_DATA,
+                VR::OB,
+                PrimitiveValue::from(vec![1u8; len]),
+            )])
+        };
+        let nested = InMemDicomObject::from_element_iter([DataElement::new(
+            SEQUENCE,
+            VR::SQ,
+            DataSetSequence::from(vec![native(1001)]),
+        )]);
+        let fragment = InMemDicomObject::from_element_iter([DataElement::new(
+            PIXEL_DATA,
+            VR::OB,
+            PixelFragmentSequence::new(Vec::new(), vec![vec![1u8; 1001]]),
+        )]);
+
+        VALUE_LENGTH_LIMIT.set(1000);
+        native(1000)
+            .write_dataset_with_ts(Vec::new(), ts)
+            .expect("within the limit");
+        // An odd length is padded, so 999 is the last odd one.
+        for object in [native(1001), native(1002), nested, fragment] {
+            let mut out = Vec::new();
+            let message = object
+                .write_dataset_with_ts(&mut out, ts)
+                .unwrap_err()
+                .to_string();
+            assert!(message.contains("4 GiB"), "{message}");
+            assert!(out.is_empty(), "nothing is written");
+
+            let meta = crate::FileMetaTableBuilder::new()
+                .transfer_syntax(ts.uid())
+                .media_storage_sop_class_uid("1.2")
+                .media_storage_sop_instance_uid("1.2.3");
+            let file = object.with_meta(meta).unwrap();
+            assert!(file.write_all(&mut out).is_err() && out.is_empty());
+            let path = std::env::temp_dir().join(format!(
+                "dcmnorm-too-long-{}-{:?}.dcm",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            assert!(file.write_to_file(&path).is_err());
+            assert!(!path.exists(), "no empty file is left behind");
+        }
+        VALUE_LENGTH_LIMIT.set(MAX_VALUE_LENGTH);
+    }
 
     /// Documents the actual, precise boundary of a real, currently-live constraint (not a bug
     /// to fix here - see below): the default character set codec used when no

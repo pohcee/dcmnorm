@@ -16,7 +16,7 @@ use dcmnorm_video::{
 };
 
 use super::io::{interleave_planar_frame, is_planar, normalize_transfer_syntax_uid};
-use super::mpeg::{self, Shape};
+use super::mpeg::{self, DeclaredFrames, Shape};
 
 const MAIN_LEVEL: &str = "1.2.840.10008.1.2.4.100";
 const HIGH_LEVEL: &str = "1.2.840.10008.1.2.4.101";
@@ -96,13 +96,6 @@ pub(crate) fn open(object: &DefaultDicomObject) -> Result<DicomVideo<'_>, String
     })
 }
 
-pub(crate) fn incomplete_error(reason: &str) -> String {
-    format!(
-        "the video is incomplete ({reason}), so frames may be missing; only single frames can be \
-         taken from it"
-    )
-}
-
 impl DicomVideo<'_> {
     fn frame_len(&self) -> u64 {
         u64::from(self.rows) * u64::from(self.columns) * u64::from(self.samples_per_pixel)
@@ -141,11 +134,26 @@ impl DicomVideo<'_> {
     }
 }
 
+/// Whether all frames together are short enough for the 32-bit length of native pixel data.
+pub(crate) fn check_fits_native(video: &DicomVideo) -> Result<(), String> {
+    let bytes = u128::from(video.index.frame_count()) * u128::from(video.frame_len());
+    if bytes <= 0xFFFF_FFFE {
+        return Ok(());
+    }
+    Err(format!(
+        "its {} of {}x{} take {bytes} bytes uncompressed, and DICOM allows less than 4 GiB; use a \
+         compressed transfer syntax, such as {LOSSLESS}",
+        mpeg::frames(video.index.frame_count().into()),
+        video.columns,
+        video.rows
+    ))
+}
+
 /// All frames one after another, and how many there are. A damaged frame or a container that lost
 /// something is an error, and ends the decoding: what is taken out as a whole must be whole.
 pub(crate) fn decode_all(video: &DicomVideo) -> Result<(Vec<u8>, u32), String> {
     if let Some(reason) = &video.incomplete {
-        return Err(incomplete_error(reason));
+        return Err(mpeg::incomplete_error(reason));
     }
     let frames = video.index.frame_count();
     let mut pixels = video.room_for(frames)?;
@@ -410,8 +418,9 @@ impl<'a> Source<'a> {
             Layout::Rgb { .. } | Layout::YbrFull { .. } => 3,
         };
         let frame_len = pixels_per_frame * samples;
-        let frames = super::io::number_of_frames(object);
-        let expected = frame_len.checked_mul(frames as u64);
+        let claim = DeclaredFrames::of(object);
+        let frames = claim.count.unwrap_or(1).max(1);
+        let expected = frame_len.checked_mul(frames);
         let mut pixels = object
             .element(tags::PIXEL_DATA)
             .map_err(|e| format!("missing PixelData: {e}"))?
@@ -428,6 +437,15 @@ impl<'a> Source<'a> {
                 shape.rows, shape.columns
             ));
         };
+
+        let held = have / frame_len;
+        if held > frames as usize {
+            return Err(format!(
+                "{claim}, but PixelData holds {}: the others would be lost. Set NumberOfFrames to \
+                 {held} if that is right",
+                mpeg::frames(held as u64)
+            ));
+        }
 
         // Bits above BitsStored belong to something else, such as an overlay.
         if let Some(stored @ 1..=7) = number(tags::BITS_STORED) {

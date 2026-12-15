@@ -184,3 +184,62 @@ fn the_list_calls_mpeg2_builtin() {
     assert_eq!(row("1.2.840.10008.1.2.4.101.1"), ["yes", "no", "builtin"]);
     assert_eq!(row("1.2.840.10008.1.2.4.102"), ["no", "no", "n/a"]);
 }
+
+/// H.264 is decoded by FFmpeg, which takes its time: once is enough for the frames and for the
+/// warning about their number.
+#[test]
+fn h264_is_decoded_once() {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let real = std::env::split_paths(&path)
+        .map(|dir| dir.join("ffmpeg"))
+        .find(|file| file.is_file());
+    let Some(real) = real else {
+        eprintln!("skipping: no ffmpeg on PATH");
+        return;
+    };
+    let run = Run::new("once");
+    let decodes = run.path("decodes");
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *'-i pipe:0'*'rawvideo'*) echo >> '{decodes}';; esac\nexec '{}' \"$@\"\n",
+        real.display()
+    );
+    std::fs::write(run.path("bin/ffmpeg"), script).unwrap();
+
+    let wrong = run.path("wrong.dcm");
+    let source = clip("video/h264/h264_small.dcm");
+    let output = run.dcmnorm(&[&source, &wrong, "--set", "NumberOfFrames=9"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+
+    let out = |name: &str| run.path(name);
+    let (converted, redacted, frame, all, movie) = (
+        out("out.dcm"),
+        out("redacted.dcm"),
+        out("one.png"),
+        out("all.png"),
+        out("out.mp4"),
+    );
+    for args in [
+        vec![&*wrong, &converted, "--transfer-syntax", EXPLICIT],
+        vec![
+            &*wrong,
+            &redacted,
+            "--transfer-syntax",
+            EXPLICIT,
+            "--redact-box",
+            "0,0,8,8",
+        ],
+        vec![&*wrong, &frame, "--render-frame", "4"],
+        vec![&*wrong, &all, "--render-all-frames"],
+        vec![&*wrong, &movie],
+        vec![&*wrong, "--histogram"],
+    ] {
+        let _ = std::fs::remove_file(&decodes);
+        let output = run.dcmnorm(&args);
+        let text = stderr(&output);
+        assert!(output.status.success(), "{args:?}: {text}");
+        assert_eq!(text.matches("warning: ").count(), 1, "{args:?}: {text}");
+        assert!(text.contains("is 9") && text.contains("5 frames"), "{text}");
+        let count = std::fs::read_to_string(&decodes).unwrap().lines().count();
+        assert_eq!(count, 1, "{args:?}");
+    }
+}

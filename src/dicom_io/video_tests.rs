@@ -29,6 +29,7 @@ const MAIN: &str = "1.2.840.10008.1.2.4.100";
 const HIGH: &str = "1.2.840.10008.1.2.4.101";
 const H264: &str = "1.2.840.10008.1.2.4.102";
 const H264_42: &str = "1.2.840.10008.1.2.4.104";
+const JPEG: &str = "1.2.840.10008.1.2.4.50";
 const HTJ2K: &str = "1.2.840.10008.1.2.4.201";
 
 fn fixture(name: &str) -> PathBuf {
@@ -673,7 +674,7 @@ fn absurd_attributes_are_refused() {
     put_number(&mut object, tags::ROWS, 65535);
     put_number(&mut object, tags::COLUMNS, 65535);
     counters::reset();
-    let message = refusal(&object, EXPLICIT);
+    let message = refusal(&object, HTJ2K);
     assert!(message.contains("memory"), "{message}");
     assert_eq!(counters::segments_decoded(), 0);
 
@@ -848,14 +849,24 @@ fn transfer_syntax_support_says_what_is_built_in() {
     }
 }
 
-/// Length fields have 32 bits, and a minute of HD video is larger than that when decoded.
-#[cfg(target_pointer_width = "64")]
+/// The size is known before the first frame is decoded, and then so is that no file can hold it.
 #[test]
-fn pixel_data_beyond_4_gib_is_not_written() {
-    let check = super::io::check_native_pixel_data_length;
-    assert!(check(0xFFFF_FFFE).is_ok());
-    let message = check(0xFFFF_FFFF).unwrap_err().to_string();
+fn a_conversion_to_native_beyond_4_gib_is_refused_first() {
+    let mut object = clip("ipb_closed");
+    put_number(&mut object, tags::ROWS, 6400);
+    put_number(&mut object, tags::COLUMNS, 6400);
+    counters::reset();
+    let message = refusal(&object, EXPLICIT);
     assert!(message.contains("4 GiB"), "{message}");
+    assert_eq!(counters::segments_decoded(), 0);
+    let boxes: [super::BoundingBox; 0] = [];
+    let redacted =
+        super::redact_dicom_pixels_to_transfer_syntax(&object, EXPLICIT, &boxes, [0, 0, 0]);
+    let message = redacted.map(|_| ()).unwrap_err().to_string();
+    assert!(message.contains("4 GiB"), "{message}");
+    assert_eq!(counters::segments_decoded(), 0);
+    // One frame is small enough.
+    assert_eq!(raw_frame(&object, 0).unwrap().len(), 6400 * 6400 * 3);
 }
 
 /// The number of histograms is the number of frames, so it must be the true one.
@@ -869,14 +880,171 @@ fn histograms_cover_the_frames_that_are_there() {
     }
 }
 
-/// Padding and a needless second value don't make NumberOfFrames wrong.
+/// What comes after the decoding reads NumberOfFrames more strictly, so it gets the plain number.
 #[test]
-fn number_of_frames_is_read_leniently() {
+fn number_of_frames_is_written_plainly() {
     for declared in ["36\0", " 36 ", "36\\36"] {
         let mut object = clip("ipb_closed");
         put_text(&mut object, tags::NUMBER_OF_FRAMES, VR::IS, declared);
-        assert_eq!(video_frame_count_note(&object), None, "{declared:?}");
+        // Padding is nothing to talk about.
+        let note = video_frame_count_note(&object);
+        assert_eq!(note.is_some(), declared.contains('\\'), "{note:?}");
+        for uid in [EXPLICIT, HTJ2K, JPEG, MAIN] {
+            // MAIN is what it already is, so that goes by way of native.
+            let source = if uid == MAIN {
+                to(&object, EXPLICIT)
+            } else {
+                object.clone()
+            };
+            let converted = to(&source, uid);
+            let count = converted.element(tags::NUMBER_OF_FRAMES).unwrap();
+            assert_eq!(count.to_str().unwrap(), "36", "{declared:?} to {uid}");
+            if uid == HTJ2K || uid == JPEG {
+                assert_eq!(fragments(&converted).len(), 36, "{declared:?} to {uid}");
+            }
+        }
     }
+}
+
+/// Native pixel data with more frames than NumberOfFrames says would lose them without a word.
+#[test]
+fn frames_beyond_number_of_frames_are_not_dropped() {
+    let source = cine(320, 240, 1, 4);
+    for declared in [Some("3"), Some("0"), Some("junk"), None] {
+        let mut object = source.clone();
+        match declared {
+            Some(text) => put_text(&mut object, tags::NUMBER_OF_FRAMES, VR::IS, text),
+            None => {
+                object.remove_element(tags::NUMBER_OF_FRAMES);
+            }
+        }
+        let message = refusal(&object, MAIN);
+        assert!(
+            message.contains("4 frames") && message.contains("NumberOfFrames"),
+            "{message}"
+        );
+        assert!(message.contains(declared.unwrap_or("no ")), "{message}");
+    }
+
+    // What is no whole frame is padding.
+    let mut padded = source.clone();
+    let mut data = pixels(&source);
+    data.resize(5 * 320 * 240 - 2, 0);
+    put_pixels(&mut padded, data);
+    assert_eq!(video_frame_count_note(&to(&padded, MAIN)), None);
+    assert_eq!(
+        text(&to(&padded, MAIN), tags::NUMBER_OF_FRAMES).unwrap(),
+        "4"
+    );
+}
+
+#[test]
+fn the_note_names_per_frame_attributes_that_do_not_match() {
+    let with = |frames: &str, times: usize, groups: usize| {
+        let mut object = clip("ipb_closed");
+        put_text(&mut object, tags::NUMBER_OF_FRAMES, VR::IS, frames);
+        let times = vec!["40"; times].join("\\");
+        put_text(&mut object, tags::FRAME_TIME_VECTOR, VR::DS, &times);
+        let items = vec![dcmnorm_object::InMemDicomObject::new_empty(); groups];
+        object.put(DataElement::new(
+            tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE,
+            VR::SQ,
+            dcmnorm_core::value::DataSetSequence::from(items),
+        ));
+        object
+    };
+    assert_eq!(video_frame_count_note(&with("36", 36, 36)), None);
+
+    let wrong = with("50", 50, 49);
+    let note = video_frame_count_note(&wrong).expect("a note");
+    for part in [
+        "NumberOfFrames is 50",
+        "FrameTimeVector still describes 50 frames",
+        "PerFrameFunctionalGroupsSequence still describes 49 frames",
+    ] {
+        assert!(note.contains(part), "{part} in {note}");
+    }
+    // They are only named: nobody knows which frames are gone.
+    let native = to(&wrong, EXPLICIT);
+    let times = text(&native, tags::FRAME_TIME_VECTOR).unwrap();
+    assert_eq!(times.split('\\').count(), 50);
+    let groups = native.element(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE);
+    assert_eq!(groups.unwrap().items().unwrap().len(), 49);
+
+    // Also when NumberOfFrames itself is right.
+    let note = video_frame_count_note(&with("36", 1, 36)).expect("a note");
+    assert!(
+        note.contains("FrameTimeVector still describes 1 frame"),
+        "{note}"
+    );
+    assert!(!note.contains("1 frames") && !note.contains("NumberOfFrames"));
+    assert!(!note.contains("PerFrame"), "{note}");
+}
+
+#[test]
+fn one_frame_is_singular() {
+    let mut object = clip("ipb_closed");
+    put_text(&mut object, tags::NUMBER_OF_FRAMES, VR::IS, "37");
+    let note = video_frame_count_note(&object).expect("a note");
+    assert!(note.contains("1 frame may be missing"), "{note}");
+}
+
+/// The H.264 clip in a program stream whose last video packet claims more than there is.
+fn h264_that_lost_its_end() -> DefaultDicomObject {
+    let mut object = read("video/h264/h264_small.dcm");
+    let mp4 = fragments(&object).concat();
+    let track = dcmnorm_video::container::elementary_stream(&mp4, VideoCodec::H264).unwrap();
+    let mut stream = vec![0, 0, 1, 0xBA, 0x44, 0, 4, 0, 4, 1, 0, 0, 3, 0xF8];
+    let mut chunks = track.stream.chunks(60_000).peekable();
+    while let Some(chunk) = chunks.next() {
+        let missing = if chunks.peek().is_none() { 100 } else { 0 };
+        let length = (3 + chunk.len() + missing) as u16;
+        stream.extend([0, 0, 1, 0xE0]);
+        stream.extend(length.to_be_bytes());
+        stream.extend([0x80, 0, 0]);
+        stream.extend(chunk);
+    }
+    set_fragments(&mut object, vec![], vec![stream]);
+    object
+}
+
+/// As with MPEG-2: one frame can be had despite the loss, the whole cannot.
+#[test]
+fn h264_with_a_loss_gives_single_frames_only() {
+    let object = h264_that_lost_its_end();
+    let message = refusal(&object, EXPLICIT);
+    assert!(message.contains("incomplete"), "{message}");
+    let options = RenderPipelineOptions::default();
+    for result in [
+        render_all_dicom_frames(&object, RenderOutputFormat::Raw, &options),
+        render_all_dicom_video_frames(&object, &options),
+    ] {
+        let message = result.map(|_| ()).unwrap_err().to_string();
+        assert!(message.contains("incomplete"), "{message}");
+    }
+
+    if !mpeg_engine_works() {
+        eprintln!("skipping the rest: no ffmpeg on PATH");
+        return;
+    }
+    let intact = read("video/h264/h264_small.dcm");
+    for frame in [0, 4] {
+        assert!(raw_frame(&object, frame).unwrap() == raw_frame(&intact, frame).unwrap());
+    }
+    assert!(matches!(
+        raw_frame(&object, 5),
+        Err(RenderError::InvalidFrameIndex {
+            requested: 5,
+            number_of_frames: 5
+        })
+    ));
+    let note = video_frame_count_note(&object).expect("a note");
+    assert!(note.contains("incomplete"), "{note}");
+    // As the command does it, with one decoding.
+    let (native, note) = super::prepare_video_for_rendering(object.clone(), true).unwrap();
+    assert!(note.unwrap().contains("incomplete"));
+    assert!(raw_frame(&native, 4).unwrap() == raw_frame(&intact, 4).unwrap());
+    assert!(super::prepare_video_for_rendering(object, false).is_err());
 }
 
 /// H.264 still goes through FFmpeg: out of its MP4, with the same checks of the frame count, and

@@ -4,9 +4,14 @@
 
 use dcmnorm_core::{DataElement, PrimitiveValue, VR};
 use dcmnorm_dictionary::tags;
+use dcmnorm_encoding::transfer_syntax::TransferSyntaxIndex;
 use dcmnorm_object::DefaultDicomObject;
+use dcmnorm_transcode::TransferSyntaxRegistry;
 
-use super::io::{is_mpeg_transfer_syntax, normalize_transfer_syntax_uid};
+use super::io::{
+    is_mpeg_transfer_syntax, normalize_transfer_syntax_uid, replace_with_decoded_video,
+};
+use super::types::TranscodeError;
 #[cfg(feature = "video-codec")]
 use super::video;
 
@@ -109,12 +114,56 @@ pub fn decode_mpeg_pixel_data(object: &DefaultDicomObject) -> Result<Vec<u8>, St
     }
     let shape = Shape::of(object)?;
     let (stream, incomplete) = stream_for_ffmpeg(object)?;
-    #[cfg(feature = "video-codec")]
     if let Some(reason) = &incomplete {
-        return Err(video::incomplete_error(reason));
+        return Err(incomplete_error(reason));
     }
-    let _ = incomplete;
     mpeg_impl::decode_stream(transfer_syntax_uid(object), stream, shape)
+}
+
+/// What was taken whole would look whole, so this is for all uses but that of a single frame.
+pub(crate) fn incomplete_error(reason: &str) -> String {
+    format!(
+        "the video is incomplete ({reason}), so frames may be missing; only single frames can be \
+         taken from it"
+    )
+}
+
+/// Every frame that FFmpeg finds, also if the container has lost something, and what that is.
+fn decode_despite_loss(object: &DefaultDicomObject) -> Result<(Vec<u8>, Option<String>), String> {
+    let shape = Shape::of(object)?;
+    let (stream, incomplete) = stream_for_ffmpeg(object)?;
+    let decoded = mpeg_impl::decode_stream(transfer_syntax_uid(object), stream, shape)?;
+    Ok((decoded, incomplete))
+}
+
+/// Frame `frame` of the video, counted from 0, `None` if there is none, and how many there are.
+/// Other frames may be damaged or missing. FFmpeg has no index, so it decodes them all.
+pub(crate) fn decode_video_frame(
+    object: &DefaultDicomObject,
+    frame: usize,
+) -> Result<(Option<Vec<u8>>, usize), String> {
+    #[cfg(feature = "video-codec")]
+    if is_native_video(transfer_syntax_uid(object)) {
+        let video = video::open(object)?;
+        let count = video.index.frame_count();
+        let number = u32::try_from(frame).ok().filter(|&number| number < count);
+        let decoded = number.map(|number| video::decode_one(&video, number));
+        return Ok((decoded.transpose()?, count as usize));
+    }
+    let frame_len = Shape::of(object)?.frame_len() as usize;
+    let (decoded, _) = decode_despite_loss(object)?;
+    let found = decoded.chunks_exact(frame_len).nth(frame);
+    Ok((found.map(<[u8]>::to_vec), decoded.len() / frame_len))
+}
+
+/// Whether the video, decoded, fits into a file. Says nothing where only decoding would tell.
+pub(crate) fn check_fits_native(object: &DefaultDicomObject) -> Result<(), String> {
+    #[cfg(feature = "video-codec")]
+    if is_native_video(transfer_syntax_uid(object)) && video_fragments(object).is_ok() {
+        return video::check_fits_native(&video::open(object)?);
+    }
+    let _ = object;
+    Ok(())
 }
 
 /// The object's native frames as a video stream, in one fragment.
@@ -163,12 +212,18 @@ pub(crate) fn set_decoded_attributes(object: &mut DefaultDicomObject, length: us
     let Ok(shape) = Shape::of(object) else {
         return;
     };
-    let frames = length as u64 / shape.frame_len();
-    if DeclaredFrames::of(object).count != Some(frames) {
+    let frames = (length as u64 / shape.frame_len()).to_string();
+    // Plainly written, since not everything that reads it is as lenient as `DeclaredFrames`.
+    let written = object.get(tags::NUMBER_OF_FRAMES).map(|e| e.to_str());
+    let right = match written {
+        Some(text) => text.is_ok_and(|text| text == frames),
+        None => frames == "1",
+    };
+    if !right {
         object.put(DataElement::new(
             tags::NUMBER_OF_FRAMES,
             VR::IS,
-            PrimitiveValue::from(frames.to_string()),
+            PrimitiveValue::from(frames),
         ));
     }
 }
@@ -186,27 +241,125 @@ pub(crate) fn set_eight_bits(object: &mut DefaultDicomObject) {
 }
 
 /// NumberOfFrames as the file has it.
-struct DeclaredFrames {
+pub(crate) struct DeclaredFrames {
     text: Option<String>,
-    /// `None` if it is no number. A file without the attribute means 1.
-    count: Option<u64>,
+    /// `None` if it is not one number. A file without the attribute means 1.
+    pub(crate) count: Option<u64>,
 }
 
 impl DeclaredFrames {
-    fn of(object: &DefaultDicomObject) -> Self {
-        let trim = |s: &str| -> String {
-            s.trim_matches(|c: char| c.is_whitespace() || c == '\0')
+    pub(crate) fn of(object: &DefaultDicomObject) -> Self {
+        let text = object.get(tags::NUMBER_OF_FRAMES).map(|e| {
+            let text = e.to_str().unwrap_or_default();
+            text.trim_matches(|c: char| c.is_whitespace() || c == '\0')
                 .to_owned()
-        };
-        let text = object
-            .get(tags::NUMBER_OF_FRAMES)
-            .map(|e| e.to_str().map_or_else(|_| String::new(), |s| trim(&s)));
+        });
         let count = match &text {
-            Some(text) => text.split('\\').next().and_then(|n| trim(n).parse().ok()),
+            Some(text) => text.parse().ok(),
             None => Some(1),
         };
         DeclaredFrames { text, count }
     }
+}
+
+impl std::fmt::Display for DeclaredFrames {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.text {
+            Some(text) if self.count.is_some() => write!(f, "NumberOfFrames is {text}"),
+            Some(text) => write!(f, "NumberOfFrames is \"{text}\""),
+            None => write!(f, "there is no NumberOfFrames, which means 1 frame"),
+        }
+    }
+}
+
+/// "1 frame", "2 frames".
+pub(crate) fn frames(count: u64) -> String {
+    format!("{count} frame{}", if count == 1 { "" } else { "s" })
+}
+
+/// What a video file says about the number of its frames, to be compared with the frames that
+/// there are. Taken before a conversion, it finds in the result what the decoding has found out.
+pub struct VideoFrameClaim {
+    number_of_frames: DeclaredFrames,
+    /// Attributes with one value or item for each frame, and how many they have.
+    per_frame: Vec<(&'static str, u64)>,
+}
+
+impl VideoFrameClaim {
+    /// `None` if the object holds no video.
+    pub fn of(object: &DefaultDicomObject) -> Option<Self> {
+        if !is_mpeg_transfer_syntax(transfer_syntax_uid(object)) || video_fragments(object).is_err()
+        {
+            return None;
+        }
+        let times = object
+            .get(tags::FRAME_TIME_VECTOR)
+            .and_then(|e| e.to_str().ok())
+            .filter(|text| !text.trim().is_empty())
+            .map_or(0, |text| text.split('\\').count());
+        let groups = object
+            .get(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)
+            .and_then(|e| e.items())
+            .map_or(0, <[_]>::len);
+        let per_frame = [
+            ("FrameTimeVector", times as u64),
+            ("PerFrameFunctionalGroupsSequence", groups as u64),
+        ];
+        Some(VideoFrameClaim {
+            number_of_frames: DeclaredFrames::of(object),
+            per_frame: per_frame.into_iter().filter(|(_, n)| *n > 0).collect(),
+        })
+    }
+
+    /// The note (see [`video_frame_count_note`]) after a conversion to `converted`, which has the
+    /// true NumberOfFrames. This spares counting the frames on their own.
+    pub fn note_after(&self, converted: &DefaultDicomObject) -> Option<String> {
+        self.note(DeclaredFrames::of(converted).count?, None)
+    }
+
+    fn note(&self, held: u64, incomplete: Option<String>) -> Option<String> {
+        let mut note = Vec::new();
+        let declared = self.number_of_frames.count;
+        if declared != Some(held) {
+            note.push(format!(
+                "{}, but the video stream holds {}; {held} is used",
+                self.number_of_frames,
+                frames(held)
+            ));
+            if let Some(lost) = declared.and_then(|n| n.checked_sub(held)) {
+                note.push(format!(
+                    "{} may be missing from the video, and then the frames after a gap have lower \
+                     numbers than they should",
+                    frames(lost)
+                ));
+            }
+        }
+        // Nobody knows which frames are gone, so these can't be corrected.
+        for (name, count) in self.per_frame.iter().filter(|(_, count)| *count != held) {
+            note.push(format!("{name} still describes {}", frames(*count)));
+        }
+        if let Some(reason) = incomplete {
+            note.push(format!(
+                "the video is incomplete ({reason}), so frames may be missing, wrongly numbered or \
+                 damaged"
+            ));
+        }
+        (!note.is_empty()).then(|| note.join(". "))
+    }
+}
+
+/// What a user should know before relying on the frames of a video: that NumberOfFrames is not the
+/// number the stream holds (which is the one that counts when the video is converted or rendered),
+/// that per-frame attributes are for another number, or that the container has lost a part. Some
+/// losses leave no other trace.
+///
+/// `None` if there is nothing to say, the object is no video, or its stream can't be read, which is
+/// an error elsewhere. H.264 and HEVC are decoded to count their frames; [`VideoFrameClaim`] and
+/// [`prepare_video_for_rendering`] get by without that.
+pub fn video_frame_count_note(object: &DefaultDicomObject) -> Option<String> {
+    let claim = VideoFrameClaim::of(object)?;
+    let (held, incomplete) = count_frames(object).ok()?;
+    claim.note(held, incomplete)
 }
 
 /// How many frames the object's stream holds, and what its container lost.
@@ -227,41 +380,40 @@ fn count_frames(object: &DefaultDicomObject) -> Result<(u64, Option<String>), St
     Ok((decoded.len() as u64 / small.frame_len(), incomplete))
 }
 
-/// What a user should know before relying on the frames of a video: that NumberOfFrames is not the
-/// number the stream holds (which is the one that counts when the video is converted or rendered),
-/// or that its container has lost a part. Some losses leave no other trace.
+/// An object to render from, and the note on its video ([`video_frame_count_note`]).
 ///
-/// `None` if there is nothing to say, the object is no video, or its stream can't be read, which is
-/// an error elsewhere. H.264 and HEVC are decoded to count their frames.
-pub fn video_frame_count_note(object: &DefaultDicomObject) -> Option<String> {
-    if !is_mpeg_transfer_syntax(transfer_syntax_uid(object)) || video_fragments(object).is_err() {
-        return None;
-    }
-    let (held, incomplete) = count_frames(object).ok()?;
-    let declared = DeclaredFrames::of(object);
-    let mut note = Vec::new();
-    if declared.count != Some(held) {
-        let claim = match &declared.text {
-            Some(text) if declared.count.is_some() => format!("NumberOfFrames is {text}"),
-            Some(text) => format!("NumberOfFrames is \"{text}\""),
-            None => "there is no NumberOfFrames, which means 1 frame".to_owned(),
-        };
-        note.push(format!(
-            "{claim}, but the video stream holds {held} frames; {held} is used"
-        ));
-        if let Some(lost) = declared.count.and_then(|n| n.checked_sub(held)) {
-            note.push(format!(
-                "{lost} frames may be missing from the video, and then the frames after a gap have \
-                 lower numbers than they should"
-            ));
+/// FFmpeg decodes a whole video whichever frame is wanted, so H.264 and HEVC are decoded here, once
+/// for the frames and the note. Anything else comes back as it is. With `single_frame`, a video
+/// whose container has lost something is good enough, and the note says what.
+pub fn prepare_video_for_rendering(
+    mut object: DefaultDicomObject,
+    single_frame: bool,
+) -> Result<(DefaultDicomObject, Option<String>), TranscodeError> {
+    let uid = transfer_syntax_uid(&object).to_owned();
+    let claim = match VideoFrameClaim::of(&object) {
+        Some(claim) if !is_native_video(&uid) => claim,
+        _ => {
+            let note = video_frame_count_note(&object);
+            return Ok((object, note));
         }
-    }
-    if let Some(reason) = incomplete {
-        note.push(format!(
-            "the video is incomplete ({reason}), so frames may be missing or wrongly numbered"
-        ));
-    }
-    (!note.is_empty()).then(|| note.join(". "))
+    };
+    let decoded = if single_frame {
+        decode_despite_loss(&object)
+    } else {
+        decode_mpeg_pixel_data(&object).map(|decoded| (decoded, None))
+    };
+    let (decoded, incomplete) = decoded.map_err(|message| TranscodeError::DecodePixelData {
+        name: TransferSyntaxRegistry
+            .get(&uid)
+            .map_or("video", |ts| ts.name())
+            .to_owned(),
+        uid: uid.clone(),
+        message,
+    })?;
+    replace_with_decoded_video(&mut object, decoded, &uid)?;
+    let held = DeclaredFrames::of(&object).count;
+    let note = held.and_then(|held| claim.note(held, incomplete));
+    Ok((object, note))
 }
 
 /// The frame rate that the file records, in frames a second: CineRate, else FrameTime, else the mean

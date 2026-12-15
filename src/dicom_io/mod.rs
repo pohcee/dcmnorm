@@ -132,7 +132,7 @@ pub use json::{
     write_dicom_json_full, write_dicom_json_full_with_source, write_dicom_json_with_options,
     write_dicom_json_with_source,
 };
-pub use mpeg::video_frame_count_note;
+pub use mpeg::{prepare_video_for_rendering, video_frame_count_note, VideoFrameClaim};
 pub use region::{plane_params_for_region, Region};
 #[cfg(not(target_arch = "wasm32"))]
 pub use registration::{

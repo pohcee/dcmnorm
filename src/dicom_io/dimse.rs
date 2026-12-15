@@ -38,8 +38,12 @@ use dcmnorm_encoding::{TransferSyntax, TransferSyntaxIndex};
 use dcmnorm_object::{FileMetaTable, InMemDicomObject, OpenFileOptions, ReadPreamble};
 use dcmnorm_transcode::TransferSyntaxRegistry;
 
-use super::io::{can_encode_transfer_syntax, read_dicom_file, transcode_dcmnorm_object_owned};
+use super::io::{
+    can_encode_transfer_syntax, is_mpeg_transfer_syntax, read_dicom_file,
+    transcode_dcmnorm_object_owned,
+};
 use super::json::write_dataset_as_dicom_json_with_options;
+use super::mpeg::VideoFrameClaim;
 use super::streaming_transcode::prepare_streaming_dataset_for_dimse;
 use super::types::{
     DicomJsonError, DicomJsonFormat, DicomJsonKeyStyle, DicomJsonWriteOptions, ReadError,
@@ -929,6 +933,8 @@ pub fn store_scu(
 /// build can actually encode into is eligible - this is what keeps a peer's acceptance of another
 /// file's decode-only native context (e.g. JPEG 2000) from being reused here as a transcode
 /// target it can't reach; see [`store_scu`]'s doc comment for the failure this avoids.
+/// Uncompressed contexts go first, as nothing is lost or refused there. Another file's video
+/// context is never eligible: video is lossy and takes few images.
 fn select_store_presentation_context<'a>(
     file: &StoreFile,
     negotiated: &'a [PresentationContextNegotiated],
@@ -940,10 +946,17 @@ fn select_store_presentation_context<'a>(
         return Ok((pc, transfer_syntax(&pc.transfer_syntax)?));
     }
 
-    let fallback = negotiated
-        .iter()
-        .filter(|pc| pc.abstract_syntax == file.sop_class_uid)
-        .find(|pc| can_encode_transfer_syntax(&pc.transfer_syntax));
+    let uncompressed = |pc: &&PresentationContextNegotiated| {
+        transfer_syntax(&pc.transfer_syntax).is_ok_and(|ts| !ts.is_encapsulated_pixel_data())
+    };
+    let eligible = || {
+        negotiated.iter().filter(|pc| {
+            pc.abstract_syntax == file.sop_class_uid
+                && !is_mpeg_transfer_syntax(&pc.transfer_syntax)
+                && can_encode_transfer_syntax(&pc.transfer_syntax)
+        })
+    };
+    let fallback = eligible().find(uncompressed).or_else(|| eligible().next());
     match fallback {
         Some(pc) => Ok((pc, transfer_syntax(&pc.transfer_syntax)?)),
         None => Err(DimseError::NoAcceptablePresentationContext {
@@ -1242,7 +1255,15 @@ fn send_and_receive_store(
         // allocating a full-dataset Vec<u8> copy.
         let object = read_dicom_file(&file.path)?;
         verify_store_object_matches_probed(&object, file)?;
+        let claim = VideoFrameClaim::of(&object);
         let object = transcode_dcmnorm_object_owned(object, target_ts.uid())?;
+        if let Some(note) = claim.and_then(|claim| claim.note_after(&object)) {
+            log_event(logger, || {
+                format!("warning: {}: {note}", file.sop_instance_uid)
+            });
+        }
+        // Before the request goes out, rather than in the middle of the data set.
+        object.check_value_lengths()?;
         check_send_limits(deadline, cancel)?;
         send_command(assoc, pc.id, &command)?;
         let mut writer = assoc.send_pdata(pc.id);
@@ -2051,5 +2072,61 @@ pub fn move_scu(
 
         release_and_log(assoc, logger, || "association released".to_owned());
         return Ok(result);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dcmnorm_dimse::pdu::PresentationContextResultReason;
+
+    const US_MULTI_FRAME: &str = "1.2.840.10008.5.1.4.1.1.3.1";
+    const JPEG_2000: &str = "1.2.840.10008.1.2.4.90";
+    const MPEG_2: &str = "1.2.840.10008.1.2.4.100";
+    const H264: &str = "1.2.840.10008.1.2.4.102";
+
+    fn chosen(file: &str, accepted: &[&str]) -> Option<String> {
+        let file = StoreFile {
+            path: PathBuf::new(),
+            sop_class_uid: US_MULTI_FRAME.to_owned(),
+            sop_instance_uid: "1.2.3".to_owned(),
+            transfer_syntax_uid: file.to_owned(),
+            raw_part10_passthrough_ok: true,
+        };
+        let negotiated: Vec<_> = accepted
+            .iter()
+            .enumerate()
+            .map(|(n, uid)| PresentationContextNegotiated {
+                id: 2 * n as u8 + 1,
+                reason: PresentationContextResultReason::Acceptance,
+                transfer_syntax: (*uid).to_owned(),
+                abstract_syntax: US_MULTI_FRAME.to_owned(),
+            })
+            .collect();
+        let (pc, _) = select_store_presentation_context(&file, &negotiated).ok()?;
+        Some(pc.transfer_syntax.clone())
+    }
+
+    /// Another file's video context is no place for an image: it would become lossy, or be refused
+    /// and take the association with it.
+    #[test]
+    fn a_file_is_never_turned_into_video() {
+        let (explicit, implicit) = (
+            uids::EXPLICIT_VR_LITTLE_ENDIAN,
+            uids::IMPLICIT_VR_LITTLE_ENDIAN,
+        );
+        for file in [JPEG_2000, H264] {
+            for video in [MPEG_2, "1.2.840.10008.1.2.4.101"] {
+                assert_eq!(chosen(file, &[video, implicit]).unwrap(), implicit);
+                assert_eq!(chosen(file, &[video]), None);
+            }
+        }
+        // Uncompressed goes before what is only encodable.
+        let jpeg = "1.2.840.10008.1.2.4.50";
+        assert_eq!(chosen(MPEG_2, &[jpeg, explicit]).unwrap(), explicit);
+        assert_eq!(chosen(JPEG_2000, &[MPEG_2, jpeg]).unwrap(), jpeg);
+        // A video goes as it is where it can.
+        assert_eq!(chosen(MPEG_2, &[explicit, MPEG_2]).unwrap(), MPEG_2);
+        assert_eq!(chosen(H264, &[explicit, H264]).unwrap(), H264);
     }
 }

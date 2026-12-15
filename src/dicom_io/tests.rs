@@ -3000,6 +3000,109 @@ fn store_scu_transcodes_into_fallback_context_when_peer_rejects_native_transfer_
     scp_handle.join().unwrap();
 }
 
+/// Sends `file` to a peer that accepts only `transfer_syntax`: the data set it gets, and the log.
+fn store_to_peer_accepting(file: &Path, transfer_syntax: &str) -> (Vec<u8>, Vec<String>) {
+    let object = read_dicom_file(file).unwrap();
+    let sop_class_uid = object.meta().media_storage_sop_class_uid().to_owned();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let scp = dcmnorm_dimse::association::server::ServerAssociationOptions::new()
+        .ae_title("MOCK-SCP")
+        .with_abstract_syntax(sop_class_uid.trim_end_matches(['\0', ' ']).to_owned())
+        .with_transfer_syntax(transfer_syntax.to_owned());
+    let peer = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut association = scp.establish(stream).unwrap();
+        let (pc_id, request, data_set) = dimse_recv_command_with_data(&mut association);
+        let response = InMemDicomObject::command_from_element_iter([
+            DataElement::new(tags::COMMAND_FIELD, VR::US, dicom_value!(U16, [0x8001])),
+            DataElement::new(
+                tags::MESSAGE_ID_BEING_RESPONDED_TO,
+                VR::US,
+                dicom_value!(U16, [dimse_message_id(&request)]),
+            ),
+            DataElement::new(
+                tags::COMMAND_DATA_SET_TYPE,
+                VR::US,
+                dicom_value!(U16, [0x0101]),
+            ),
+            DataElement::new(tags::STATUS, VR::US, dicom_value!(U16, [0x0000])),
+        ]);
+        dimse_send_command(&mut association, pc_id, &response);
+        association.receive().unwrap();
+        association
+            .send(&dcmnorm_dimse::pdu::Pdu::ReleaseRP)
+            .unwrap();
+        data_set
+    });
+    let logger = std::sync::Arc::new(MockLogger {
+        lines: std::sync::Mutex::new(Vec::new()),
+    });
+    struct Shared(std::sync::Arc<MockLogger>);
+    impl DimseLogger for Shared {
+        fn log(&self, message: String) {
+            self.0.log(message);
+        }
+    }
+    let results = store_scu(
+        &addr.to_string(),
+        &[file.to_owned()],
+        StoreScuOptions {
+            calling_ae_title: "TEST-SCU".to_owned(),
+            called_ae_title: Some("MOCK-SCP".to_owned()),
+            max_pdu_length: 16384,
+            never_transcode: false,
+            timeout: None,
+            on_log: Some(Box::new(Shared(logger.clone()))),
+            cancel: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(results[0].status, 0);
+    let data_set = peer.join().unwrap();
+    let lines = logger.lines.lock().unwrap().clone();
+    (data_set, lines)
+}
+
+/// A video goes out as it is where the peer takes it. Where it has to be decoded, the log says
+/// that it has another number of frames than it claims.
+#[cfg(feature = "video-codec")]
+#[test]
+fn store_scu_sends_videos_and_reports_their_frame_count() {
+    use dcmnorm_encoding::TransferSyntaxIndex;
+
+    let mut object = read_dicom_file(fixture_path("video/mpeg2/ipb_closed.dcm")).unwrap();
+    object.put(DataElement::new(
+        tags::NUMBER_OF_FRAMES,
+        VR::IS,
+        PrimitiveValue::from("999"),
+    ));
+    let path = std::env::temp_dir().join(format!("dcmnorm-store-video-{}.dcm", std::process::id()));
+    write_dicom_file(&mut object, &path).unwrap();
+    let received = |uid: &str| {
+        let (data_set, log) = store_to_peer_accepting(&path, uid);
+        let ts = dcmnorm_transcode::TransferSyntaxRegistry.get(uid).unwrap();
+        let data_set = InMemDicomObject::read_dataset_with_ts(data_set.as_slice(), ts).unwrap();
+        let warnings: Vec<String> = log.into_iter().filter(|l| l.contains("warning")).collect();
+        (data_set, warnings)
+    };
+
+    let (sent, warnings) = received("1.2.840.10008.1.2.4.100");
+    let video = |object: &InMemDicomObject| {
+        let element = object.element(tags::PIXEL_DATA).unwrap();
+        element.fragments().unwrap().to_vec()
+    };
+    assert!(video(&sent) == video(&object));
+    assert_eq!(warnings, Vec::<String>::new());
+
+    let (sent, warnings) = received(uids::EXPLICIT_VR_LITTLE_ENDIAN);
+    let frames = sent.element(tags::NUMBER_OF_FRAMES).unwrap();
+    assert_eq!(frames.to_str().unwrap().trim(), "36");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("999") && warnings[0].contains("36 frames"));
+    fs::remove_file(&path).unwrap();
+}
+
 #[test]
 fn find_scu_collects_pending_matches_until_success_status() {
     let abstract_syntax = uids::STUDY_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_FIND;

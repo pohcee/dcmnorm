@@ -1161,41 +1161,14 @@ fn probe_transfer_syntax_from_uid(uid: &str) -> ProbeTransferSyntax {
     }
 }
 
-/// Native pixel data has a 32-bit length, which a minute of decoded HD video exceeds. The writer would
-/// cut the length down and leave a file that reads as something else.
-fn check_native_pixel_data(object: &DefaultDicomObject) -> Result<(), WriteError> {
-    match object.get(tags::PIXEL_DATA).map(|e| e.value()) {
-        Some(Value::Primitive(value)) => check_native_pixel_data_length(value.calculate_byte_len()),
-        _ => Ok(()),
-    }
-}
-
-pub(super) fn check_native_pixel_data_length(length: usize) -> Result<(), WriteError> {
-    if length as u64 <= 0xFFFF_FFFE {
-        return Ok(());
-    }
-    Err(WriteError::Io {
-        source: std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!(
-                "the uncompressed pixel data has {length} bytes, and DICOM allows less than 4 GiB; \
-                 use a compressed transfer syntax"
-            ),
-        ),
-        context: "checking the size of the pixel data",
-    })
-}
-
 pub fn write_dicom_file<P>(object: &mut DefaultDicomObject, path: P) -> Result<(), WriteError>
 where
     P: AsRef<Path>,
 {
-    check_native_pixel_data(object)?;
     object.write_to_file(path).map(|_| ())
 }
 
 pub fn write_dicom_bytes(object: &mut DefaultDicomObject) -> Result<Vec<u8>, WriteError> {
-    check_native_pixel_data(object)?;
     let mut bytes = Vec::new();
     object.write_all(&mut bytes)?;
     Ok(bytes)
@@ -1282,6 +1255,43 @@ pub fn transcode_dcmnorm_object_owned(
     let source_uid = normalize_transfer_syntax_uid(object.meta().transfer_syntax());
     let target_uid = normalize_transfer_syntax_uid(target_transfer_syntax_uid);
 
+    if source_uid == target_uid {
+        return Ok(object);
+    }
+    check_fits_native(&object, target_uid)?;
+    transcode_in_memory(object, target_uid)
+}
+
+/// Refuses to decode a video for a file that could not hold it: native pixel data has a 32-bit
+/// length, which a minute of HD video exceeds. Only for video whose index tells the size.
+pub(super) fn check_fits_native(
+    object: &DefaultDicomObject,
+    target_transfer_syntax_uid: &str,
+) -> Result<(), TranscodeError> {
+    let source_uid = normalize_transfer_syntax_uid(object.meta().transfer_syntax());
+    let native = TransferSyntaxRegistry
+        .get(normalize_transfer_syntax_uid(target_transfer_syntax_uid))
+        .is_some_and(|ts| !is_encapsulated_transfer_syntax(ts));
+    if !native {
+        return Ok(());
+    }
+    mpeg::check_fits_native(object).map_err(|message| TranscodeError::DecodePixelData {
+        uid: source_uid.to_owned(),
+        name: TransferSyntaxRegistry
+            .get(source_uid)
+            .map_or("video", |ts| ts.name())
+            .to_owned(),
+        message,
+    })
+}
+
+/// [`transcode_dcmnorm_object_owned`] for pixels that stay in memory, where 4 GiB is no limit.
+pub(super) fn transcode_in_memory(
+    object: DefaultDicomObject,
+    target_transfer_syntax_uid: &str,
+) -> Result<DefaultDicomObject, TranscodeError> {
+    let source_uid = normalize_transfer_syntax_uid(object.meta().transfer_syntax());
+    let target_uid = normalize_transfer_syntax_uid(target_transfer_syntax_uid);
     if source_uid == target_uid {
         return Ok(object);
     }
@@ -1860,6 +1870,23 @@ fn pixel_data_representation(object: &DefaultDicomObject) -> PixelDataRepresenta
     }
 }
 
+/// Puts the frames of a decoded video in its place, with the attributes that follow from them.
+pub(super) fn replace_with_decoded_video(
+    object: &mut DefaultDicomObject,
+    decoded: Vec<u8>,
+    source_uid: &str,
+) -> Result<(), TranscodeError> {
+    mpeg::set_decoded_attributes(object, decoded.len());
+    replace_with_native_pixel_data(object, decoded)?;
+    normalize_decoded_pixel_data_attributes(object, source_uid, None);
+    object.meta_mut().set_transfer_syntax(
+        TransferSyntaxRegistry
+            .get(uids::EXPLICIT_VR_LITTLE_ENDIAN)
+            .expect("explicit VR little endian transfer syntax must exist"),
+    );
+    Ok(())
+}
+
 fn decode_pixel_data(
     object: &mut DefaultDicomObject,
     source_ts: &dcmnorm_encoding::TransferSyntax,
@@ -1958,17 +1985,7 @@ fn decode_pixel_data(
     // Try MPEG decoding
     if is_mpeg_transfer_syntax(source_ts.uid()) {
         match mpeg::decode_mpeg_pixel_data(object) {
-            Ok(decoded) => {
-                mpeg::set_decoded_attributes(object, decoded.len());
-                replace_with_native_pixel_data(object, decoded)?;
-                normalize_decoded_pixel_data_attributes(object, source_ts.uid(), jpeg2000_uses_mct);
-                object.meta_mut().set_transfer_syntax(
-                    TransferSyntaxRegistry
-                        .get(uids::EXPLICIT_VR_LITTLE_ENDIAN)
-                        .expect("explicit VR little endian transfer syntax must exist"),
-                );
-                return Ok(());
-            }
+            Ok(decoded) => return replace_with_decoded_video(object, decoded, source_ts.uid()),
             Err(error) => {
                 return Err(TranscodeError::DecodePixelData {
                     uid: source_ts.uid().to_owned(),

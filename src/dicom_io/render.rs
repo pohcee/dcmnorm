@@ -16,11 +16,12 @@ use moxcms::{ColorProfile, Layout, ParsingOptions, RenderingIntent, TransformOpt
 use rayon::prelude::*;
 
 use super::io::{
-    apply_jpeg2000_component_correction, apply_jpeg2000_precision_correction,
+    apply_jpeg2000_component_correction, apply_jpeg2000_precision_correction, check_fits_native,
     encapsulated_frame_fragment_range, is_htj2k_transfer_syntax, is_jpeg2000_transfer_syntax,
-    is_jpeg_ls_transfer_syntax, jpeg2000_component_mismatch, jpeg2000_frame_uses_mct,
-    jpeg2000_precision_mismatch, kakadu_ffi_enabled, normalize_transfer_syntax_uid,
-    transcode_dcmnorm_object, JPEG2000_DEBUG_ENV_FLAG,
+    is_jpeg_ls_transfer_syntax, is_mpeg_transfer_syntax, jpeg2000_component_mismatch,
+    jpeg2000_frame_uses_mct, jpeg2000_precision_mismatch, kakadu_ffi_enabled,
+    normalize_transfer_syntax_uid, transcode_dcmnorm_object, transcode_in_memory,
+    JPEG2000_DEBUG_ENV_FLAG,
 };
 use super::region::{crop_raw_output, crop_rendered_frame};
 use super::types::RenderError;
@@ -611,7 +612,8 @@ pub fn render_dicom_to_recompressed_object(
     target_transfer_syntax_uid: &str,
     options: &RenderPipelineOptions,
 ) -> Result<DefaultDicomObject, RenderError> {
-    let mut working = transcode_dcmnorm_object(object, uids::EXPLICIT_VR_LITTLE_ENDIAN)?;
+    check_fits_native(object, target_transfer_syntax_uid)?;
+    let mut working = transcode_in_memory(object.clone(), uids::EXPLICIT_VR_LITTLE_ENDIAN)?;
     let metadata = read_render_metadata(&working)?;
     let rendered_frames = render_all_frames(&working, &metadata, options)?;
 
@@ -687,7 +689,8 @@ pub fn redact_dicom_pixels_to_transfer_syntax(
     boxes: &[BoundingBox],
     color: [u8; 3],
 ) -> Result<DefaultDicomObject, RenderError> {
-    let mut working = transcode_dcmnorm_object(object, uids::EXPLICIT_VR_LITTLE_ENDIAN)?;
+    check_fits_native(object, target_transfer_syntax_uid)?;
+    let mut working = transcode_in_memory(object.clone(), uids::EXPLICIT_VR_LITTLE_ENDIAN)?;
     let metadata = read_render_metadata(&working)?;
 
     if metadata.bits_allocated != 1 && metadata.bits_allocated != 8 && metadata.bits_allocated != 16
@@ -3898,7 +3901,7 @@ pub(crate) fn ensure_native_render_object<'a>(
 
     // Once parsed, native pixel data is already decoded into host-order values whatever the
     // source transfer syntax was (Implicit VR LE, Explicit VR BE, deflated, ...), and
-    // `transcode_dcmnorm_object` to Explicit VR LE would only deep-clone it and relabel the meta
+    // `transcode_in_memory` to Explicit VR LE would only deep-clone it and relabel the meta
     // - nothing downstream reads the label. Borrow instead of copying all of PixelData (and, for
     // a `read_dicom_file_for_frame` object, faulting in every lazily-zeroed frame).
     if has_native_pixel_data {
@@ -3906,7 +3909,7 @@ pub(crate) fn ensure_native_render_object<'a>(
     }
 
     let _scope = perf::scope("render.transcode_to_explicit_vr_le");
-    let transcoded = transcode_dcmnorm_object(object, uids::EXPLICIT_VR_LITTLE_ENDIAN)?;
+    let transcoded = transcode_in_memory(object.clone(), uids::EXPLICIT_VR_LITTLE_ENDIAN)?;
     Ok(Cow::Owned(transcoded))
 }
 
@@ -3932,8 +3935,7 @@ fn try_decode_single_frame_object(
         return try_decode_single_jpeg_ls_frame_object(object, frame_index, source_uid);
     }
 
-    #[cfg(feature = "video-codec")]
-    if super::mpeg::is_native_video(source_uid) {
+    if is_mpeg_transfer_syntax(source_uid) {
         return try_decode_single_video_frame_object(object, frame_index, source_uid);
     }
 
@@ -4075,15 +4077,14 @@ fn try_decode_single_jpeg_ls_frame_object(
     build_decoded_frame_object(object, decoded, source_uid, None).map(Some)
 }
 
-/// `try_decode_single_frame_object` for the video that our own codec reads: decodes only what the
-/// frame depends on. The frame numbers are the stream's, whatever NumberOfFrames says.
-#[cfg(feature = "video-codec")]
+/// `try_decode_single_frame_object` for video. The frame numbers are the stream's, whatever
+/// NumberOfFrames says.
 fn try_decode_single_video_frame_object(
     object: &DefaultDicomObject,
     frame_index: usize,
     source_uid: &str,
 ) -> Result<Option<DefaultDicomObject>, RenderError> {
-    use super::{mpeg, video};
+    use super::mpeg;
 
     let encapsulated = object
         .get(tags::PIXEL_DATA)
@@ -4093,26 +4094,21 @@ fn try_decode_single_video_frame_object(
     }
 
     let _scope = perf::scope("render.decode_single_frame_only");
-    let failed = |message| {
-        let name = TransferSyntaxRegistry
-            .get(source_uid)
-            .map_or("MPEG-2", |ts| ts.name());
-        RenderError::Transcode(super::types::TranscodeError::DecodePixelData {
-            uid: source_uid.to_owned(),
-            name: name.to_owned(),
-            message,
-        })
-    };
-    let video = video::open(object).map_err(failed)?;
-    let number_of_frames = video.index.frame_count();
-    let frame = u32::try_from(frame_index)
-        .ok()
-        .filter(|&frame| frame < number_of_frames)
-        .ok_or(RenderError::InvalidFrameIndex {
-            requested: frame_index,
-            number_of_frames: number_of_frames as usize,
+    let (frame, number_of_frames) =
+        mpeg::decode_video_frame(object, frame_index).map_err(|message| {
+            let name = TransferSyntaxRegistry
+                .get(source_uid)
+                .map_or("video", |ts| ts.name());
+            RenderError::Transcode(super::types::TranscodeError::DecodePixelData {
+                uid: source_uid.to_owned(),
+                name: name.to_owned(),
+                message,
+            })
         })?;
-    let decoded = video::decode_one(&video, frame).map_err(failed)?;
+    let decoded = frame.ok_or(RenderError::InvalidFrameIndex {
+        requested: frame_index,
+        number_of_frames,
+    })?;
 
     let mut attributes = clone_without_pixel_data(object);
     mpeg::set_eight_bits(&mut attributes);
