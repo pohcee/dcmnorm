@@ -351,7 +351,8 @@ fn run_storescu(args: StorescuArgs) -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or(status_description(result.status))
         );
     }
-    println!("{} instance(s) sent, {} failed", results.len(), failures);
+    let sent = results.iter().filter(|r| r.error.is_none()).count();
+    println!("{sent} instance(s) sent, {failures} failed");
 
     if failures > 0 {
         return Err(other_error(format!(
