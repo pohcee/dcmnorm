@@ -390,7 +390,7 @@ event - association open/close, each request/response, release/abort). `destinat
   genuinely closed (real acknowledgement, not fire-and-forget) - both idempotent.
 - `store_scu(destination, files: list[str], calling_ae_title=None, called_ae_title=None, max_pdu_length=None, never_transcode: bool=None, timeout_ms=None, on_log=None) -> list[StoreScuResult]`
   - sends each of `files` via C-STORE, blocking until every file has been sent. Returns one
-  `StoreScuResult` (`{sop_instance_uid, status}`) per file that could be read and sent - a
+  `StoreScuResult` (`{sop_instance_uid, status, error}`) per file that could be read and sent - a
   non-zero status is just data in the result (the peer rejected that instance), not a raised
   error. `never_transcode=True` means only each file's own transfer syntax is proposed.
 - `start_store_scu(...) -> StoreScuHandle` - same shape as `start_echo_scu`, for `store_scu`.

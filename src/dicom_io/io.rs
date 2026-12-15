@@ -1463,6 +1463,17 @@ fn can_encode_pixel_data<D, R, W>(
         || (cfg!(feature = "jpeg-xl-codec") && is_jpeg_xl_lossless_transfer_syntax(uid))
 }
 
+/// Whether encoding into this encapsulated transfer syntax keeps every pixel value here. That goes
+/// for `.203` too, see [`encode_htj2k_pixel_data`].
+pub(super) fn encodes_without_loss(uid: &str) -> bool {
+    is_htj2k_encode_transfer_syntax(uid)
+        || is_jpeg_xl_lossless_transfer_syntax(uid)
+        || matches!(
+            normalize_transfer_syntax_uid(uid),
+            "1.2.840.10008.1.2.4.80" | "1.2.840.10008.1.2.4.90"
+        )
+}
+
 /// JPEG XL Lossless, the JPEG XL syntax dcmnorm encodes (`.111` JPEG Recompression needs a source
 /// JPEG and `.112` is the lossy-capable one).
 pub(super) fn is_jpeg_xl_lossless_transfer_syntax(uid: &str) -> bool {
@@ -2412,11 +2423,7 @@ fn replace_with_native_pixel_data(
     Ok(())
 }
 
-/// Encapsulates encoder output, one fragment per frame when there is one per frame. The Basic
-/// Offset Table is complete or empty, never partial (PS3.5 A.4): with a fragment per frame it
-/// has every frame's offset (pohcee/dcmnorm#31: a 2-frame HTJ2K encode used to write just `[0]`),
-/// otherwise (a video stream split into fragments) it is empty. Odd-length fragments get the
-/// trailing NULL byte that A.4 requires.
+/// Odd-length fragments get the trailing NULL byte that PS3.5 A.4 requires.
 fn padded_to_even(mut fragments: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
     for fragment in &mut fragments {
         if fragment.len() % 2 == 1 {
@@ -2426,6 +2433,10 @@ fn padded_to_even(mut fragments: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
     fragments
 }
 
+/// Encapsulates encoder output, one fragment per frame when there is one per frame. The Basic
+/// Offset Table is complete or empty, never partial (PS3.5 A.4): with a fragment per frame it
+/// has every frame's offset (pohcee/dcmnorm#31: a 2-frame HTJ2K encode used to write just `[0]`),
+/// otherwise (fragments that are not one per frame) it is empty.
 fn replace_with_encapsulated_frames(object: &mut DefaultDicomObject, fragments: Vec<Vec<u8>>) {
     let fragments = padded_to_even(fragments);
     let frames = number_of_frames(object);

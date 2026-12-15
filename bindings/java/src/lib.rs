@@ -1000,7 +1000,7 @@ struct StoreScuOptionsIn {
 }
 
 /// Sends each of `files_json` (a JSON array of paths) via C-STORE to `destination`
-/// ("host:port"). Returns a JSON array of `{"sopInstanceUid", "status"}` objects, one per file
+/// ("host:port"). Returns a JSON array of `{"sopInstanceUid", "status", "error"}` objects, one per file
 /// that could be read and sent - a non-zero status is just data in the result (the peer rejected
 /// that instance), not a raised error; this only raises if the association itself could not be
 /// established, or none of the files could be read as DICOM at all.
@@ -1058,7 +1058,7 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeStoreScu<'local>(
 
         let values: Vec<serde_json::Value> = results
             .into_iter()
-            .map(|result| serde_json::json!({"sopInstanceUid": result.sop_instance_uid, "status": result.status}))
+            .map(|result| serde_json::json!({"sopInstanceUid": result.sop_instance_uid, "status": result.status, "error": result.error}))
             .collect();
         serde_json::to_string(&values)
             .map_err(|error| ApiError::invalid_argument(error.to_string()))

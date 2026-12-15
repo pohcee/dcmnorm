@@ -413,7 +413,7 @@ association open/close, each request/response, release/abort). `destination` is 
   the association itself couldn't be established.
 - `Dcmnorm.storeScu(destination, List<String> files[, StoreScuOptions]) -> List<StoreScuResult>`
   - sends each file via C-STORE, blocking until every file has been sent. Returns one
-  `StoreScuResult` (`sopInstanceUid`, `status`) per file that could be read and sent - a non-zero
+  `StoreScuResult` (`sopInstanceUid`, `status`, `error`) per file that could be read and sent - a non-zero
   status is just data in the result (the peer rejected that instance), not a raised error.
   `neverTranscode(true)` means only each file's own transfer syntax is proposed.
 - `Dcmnorm.findScu(destination, Map<String,String> query[, FindScuOptions]) -> List<String>` -

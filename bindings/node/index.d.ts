@@ -1378,6 +1378,8 @@ export interface StoreScuOptions {
 export interface StoreScuResult {
   sopInstanceUid: string
   status: number
+  /** Why the file was not sent at all (`status` is 0x0110 then), although the others were. */
+  error?: string
 }
 
 /** The tag of a standard keyword or tag expression, or null. */

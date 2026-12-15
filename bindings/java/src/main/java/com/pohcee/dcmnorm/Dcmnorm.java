@@ -469,7 +469,10 @@ public final class Dcmnorm {
         List<StoreScuResult> results = new ArrayList<>(entries.size());
         for (Object entry : entries) {
             Map<String, Object> map = Json.asMap(entry);
-            results.add(new StoreScuResult(Json.asString(map.get("sopInstanceUid")), Json.asInt(map.get("status"))));
+            results.add(new StoreScuResult(
+                Json.asString(map.get("sopInstanceUid")),
+                Json.asInt(map.get("status")),
+                Json.asString(map.get("error"))));
         }
         return results;
     }

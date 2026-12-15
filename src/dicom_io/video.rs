@@ -178,17 +178,21 @@ impl DicomVideo<'_> {
 
 /// Whether all frames together are short enough for the 32-bit length of native pixel data.
 pub(crate) fn check_fits_native(video: &DicomVideo) -> Result<(), String> {
-    let bytes = u128::from(video.index.frame_count()) * u128::from(video.frame_len());
-    if bytes <= 0xFFFF_FFFE {
-        return Ok(());
+    match too_long_for_native(video) {
+        Some(reason) => Err(format!(
+            "{reason}; use a compressed transfer syntax, such as {LOSSLESS}"
+        )),
+        None => Ok(()),
     }
-    Err(format!(
-        "its {} of {}x{} take {bytes} bytes uncompressed, and DICOM allows less than 4 GiB; use a \
-         compressed transfer syntax, such as {LOSSLESS}",
-        mpeg::frames(video.index.frame_count().into()),
-        video.columns,
-        video.rows
-    ))
+}
+
+pub(crate) fn too_long_for_native(video: &DicomVideo) -> Option<String> {
+    let shape = Shape {
+        rows: video.rows,
+        columns: video.columns,
+        samples_per_pixel: video.samples_per_pixel,
+    };
+    mpeg::too_long_for_native(video.index.frame_count().into(), &shape)
 }
 
 /// All frames one after another, and how many there are. A damaged frame or a container that lost

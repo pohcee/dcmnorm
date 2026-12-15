@@ -1102,6 +1102,8 @@ pub struct StoreScuOptions {
 pub struct StoreScuResult {
     pub sop_instance_uid: String,
     pub status: u32,
+    /// Why the file was not sent at all (`status` is 0x0110 then), although the others were.
+    pub error: Option<String>,
 }
 
 pub struct StoreScuTask {
@@ -1143,6 +1145,7 @@ impl Task for StoreScuTask {
                 .map(|result| StoreScuResult {
                     sop_instance_uid: result.sop_instance_uid,
                     status: result.status as u32,
+                    error: result.error,
                 })
                 .collect())
         })
@@ -1257,6 +1260,7 @@ pub fn start_store_scu(
                 .map(|result| StoreScuResult {
                     sop_instance_uid: result.sop_instance_uid,
                     status: result.status as u32,
+                    error: result.error,
                 })
                 .collect()
         })

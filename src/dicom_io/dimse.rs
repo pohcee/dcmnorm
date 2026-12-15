@@ -39,11 +39,11 @@ use dcmnorm_object::{FileMetaTable, InMemDicomObject, OpenFileOptions, ReadPream
 use dcmnorm_transcode::TransferSyntaxRegistry;
 
 use super::io::{
-    can_encode_transfer_syntax, check_fits_native, is_mpeg_transfer_syntax, read_dicom_file,
+    can_encode_transfer_syntax, encodes_without_loss, is_mpeg_transfer_syntax, read_dicom_file,
     transcode_dcmnorm_object_owned,
 };
 use super::json::write_dataset_as_dicom_json_with_options;
-use super::mpeg::VideoFrameClaim;
+use super::mpeg::{too_long_before_decoding, VideoFrameClaim};
 use super::streaming_transcode::prepare_streaming_dataset_for_dimse;
 use super::types::{
     DicomJsonError, DicomJsonFormat, DicomJsonKeyStyle, DicomJsonWriteOptions, ReadError,
@@ -737,7 +737,10 @@ pub struct StoreScuOptions {
 #[derive(Clone, Debug)]
 pub struct StoreScuResult {
     pub sop_instance_uid: String,
+    /// The peer's C-STORE-RSP Status, or 0x0110 (processing failure) if `error` is set.
     pub status: u16,
+    /// Why the file was not sent at all, although the association went on with the others.
+    pub error: Option<String>,
 }
 
 struct StoreFile {
@@ -831,7 +834,8 @@ fn probe_store_file(path: &Path) -> Result<StoreFile, DimseError> {
 /// Returns one [`StoreScuResult`] per file that could be probed and sent; only association-level
 /// failure (can't connect, no acceptable presentation context at all) is a hard `Err` - a
 /// per-file non-success Status is just data in the result, not a thrown error, since the caller
-/// is in a better position to decide which statuses are retryable/fatal.
+/// is in a better position to decide which statuses are retryable/fatal. A video that fits no
+/// accepted context without losing pixels is not sent either, and its result has an `error`.
 pub fn store_scu(
     destination: &str,
     files: &[PathBuf],
@@ -904,10 +908,19 @@ pub fn store_scu(
             cancel,
             logger,
         ) {
-            Ok(status) => results.push(StoreScuResult {
+            Ok(Outcome::Status(status)) => results.push(StoreScuResult {
                 sop_instance_uid: file.sop_instance_uid.clone(),
                 status,
+                error: None,
             }),
+            Ok(Outcome::NotSent(error)) => {
+                log_event(logger, || format!("{}: {error}", file.sop_instance_uid));
+                results.push(StoreScuResult {
+                    sop_instance_uid: file.sop_instance_uid.clone(),
+                    status: NOT_SENT,
+                    error: Some(error),
+                });
+            }
             Err(error) => {
                 log_event(logger, || {
                     format!(
@@ -922,7 +935,8 @@ pub fn store_scu(
     }
 
     release_and_log(assoc, logger, || {
-        format!("association released ({} instance(s) sent)", results.len())
+        let sent = results.iter().filter(|r| r.error.is_none()).count();
+        format!("association released ({sent} instance(s) sent)")
     });
     Ok(results)
 }
@@ -933,8 +947,8 @@ pub fn store_scu(
 /// build can actually encode into is eligible - this is what keeps a peer's acceptance of another
 /// file's decode-only native context (e.g. JPEG 2000) from being reused here as a transcode
 /// target it can't reach; see [`store_scu`]'s doc comment for the failure this avoids.
-/// Uncompressed contexts go first, as nothing is lost or refused there. Another file's video
-/// context is never eligible: video is lossy and takes few images.
+/// Uncompressed contexts go first, then lossless ones. Another file's video context is never
+/// eligible: video is lossy and takes few images. A lossy context is none for a video either.
 fn select_store_presentation_context<'a>(
     file: &StoreFile,
     negotiated: &'a [PresentationContextNegotiated],
@@ -946,15 +960,15 @@ fn select_store_presentation_context<'a>(
         return Ok((pc, transfer_syntax(&pc.transfer_syntax)?));
     }
 
-    let uncompressed = |pc: &&PresentationContextNegotiated| {
-        transfer_syntax(&pc.transfer_syntax).is_ok_and(|ts| !ts.is_encapsulated_pixel_data())
-    };
     let eligible = || {
         negotiated
             .iter()
             .filter(|pc| is_transcode_context(file, pc))
     };
-    let fallback = eligible().find(uncompressed).or_else(|| eligible().next());
+    let fallback = eligible()
+        .find(|pc| is_uncompressed(pc))
+        .or_else(|| eligible().find(|pc| keeps_pixels(pc)))
+        .or_else(|| eligible().next());
     match fallback {
         Some(pc) => Ok((pc, transfer_syntax(&pc.transfer_syntax)?)),
         None => Err(DimseError::NoAcceptablePresentationContext {
@@ -964,27 +978,68 @@ fn select_store_presentation_context<'a>(
     }
 }
 
-/// Whether `file` may be transcoded for this context.
+/// Whether `file` may be transcoded for this context. A video has lost enough: what it is
+/// transcoded to has the pixels that it decodes to, because the copy keeps its SOP Instance UID.
 fn is_transcode_context(file: &StoreFile, pc: &PresentationContextNegotiated) -> bool {
+    can_encode_image(file, pc)
+        && (!is_mpeg_transfer_syntax(&file.transfer_syntax_uid) || keeps_pixels(pc))
+}
+
+fn can_encode_image(file: &StoreFile, pc: &PresentationContextNegotiated) -> bool {
     pc.abstract_syntax == file.sop_class_uid
         && !is_mpeg_transfer_syntax(&pc.transfer_syntax)
         && can_encode_transfer_syntax(&pc.transfer_syntax)
 }
 
-/// The context to use instead of `target_ts` for a video that uncompressed is too long for DICOM's
-/// 32-bit length: any compressed one that the file may go to. `None` if there is no need or none.
-fn compressed_context_for_large_video<'a>(
+fn keeps_pixels(pc: &PresentationContextNegotiated) -> bool {
+    is_uncompressed(pc) || encodes_without_loss(&pc.transfer_syntax)
+}
+
+fn is_uncompressed(pc: &PresentationContextNegotiated) -> bool {
+    transfer_syntax(&pc.transfer_syntax).is_ok_and(|ts| !ts.is_encapsulated_pixel_data())
+}
+
+/// What a file that could not be sent is reported with, next to its `error`.
+const NOT_SENT: u16 = 0x0110;
+
+/// What became of one file.
+enum Outcome {
+    /// The peer's answer.
+    Status(u16),
+    /// Nothing went out, for this reason; the association is as it was.
+    NotSent(String),
+}
+
+/// No context is left for a video, for `reason`.
+fn no_context_for_video(file: &StoreFile, reason: &str) -> Outcome {
+    Outcome::NotSent(format!(
+        "the video was not sent: {reason}, and the receiver accepted no lossless compressed \
+         transfer syntax for it. It would have to accept the video as it is ({}); or convert the \
+         file to a lossless transfer syntax that it accepts, such as 1.2.840.10008.1.2.4.201 \
+         (lossless HTJ2K)",
+        file.transfer_syntax_uid
+    ))
+}
+
+/// The lossless compressed context for a video that is too long to go out uncompressed (DICOM's
+/// length has 32 bits). `None` if it need not change, or if it only may be too long and there is
+/// no such context; the outcome for the file if it cannot be sent.
+fn context_for_long_video<'a>(
     object: &dcmnorm_object::DefaultDicomObject,
     file: &StoreFile,
     negotiated: &'a [PresentationContextNegotiated],
-    target_ts: &TransferSyntax,
-) -> Option<(&'a PresentationContextNegotiated, &'static TransferSyntax)> {
-    check_fits_native(object, target_ts.uid()).err()?;
-    negotiated
+) -> Result<Option<(&'a PresentationContextNegotiated, &'static TransferSyntax)>, Outcome> {
+    let Some(too_long) = too_long_before_decoding(object) else {
+        return Ok(None);
+    };
+    let lossless = negotiated
         .iter()
-        .filter(|pc| is_transcode_context(file, pc))
-        .filter_map(|pc| Some((pc, transfer_syntax(&pc.transfer_syntax).ok()?)))
-        .find(|(_, ts)| ts.is_encapsulated_pixel_data())
+        .filter(|pc| is_transcode_context(file, pc) && !is_uncompressed(pc))
+        .find_map(|pc| Some((pc, transfer_syntax(&pc.transfer_syntax).ok()?)));
+    if lossless.is_none() && too_long.certain {
+        return Err(no_context_for_video(file, &too_long.reason));
+    }
+    Ok(lossless)
 }
 
 fn check_send_limits(
@@ -1080,10 +1135,21 @@ fn send_and_receive_store(
     deadline: Option<Instant>,
     cancel: Option<&CancelSignal>,
     logger: Option<&dyn DimseLogger>,
-) -> Result<u16, DimseError> {
+) -> Result<Outcome, DimseError> {
     use std::io::{Read, Seek, SeekFrom};
 
-    let (pc, target_ts) = select_store_presentation_context(file, negotiated)?;
+    let (pc, target_ts) = match select_store_presentation_context(file, negotiated) {
+        Err(DimseError::NoAcceptablePresentationContext { .. })
+            if is_mpeg_transfer_syntax(&file.transfer_syntax_uid)
+                && negotiated.iter().any(|pc| can_encode_image(file, pc)) =>
+        {
+            return Ok(no_context_for_video(
+                file,
+                "another lossy step would change its pixels",
+            ));
+        }
+        selected => selected?,
+    };
 
     let command = InMemDicomObject::command_from_element_iter([
         DataElement::new(
@@ -1174,7 +1240,7 @@ fn send_and_receive_store(
             log_event(logger, || {
                 format!("received C-STORE-RSP #{message_id}: status=0x{status:04X}")
             });
-            return Ok(status);
+            return Ok(Outcome::Status(status));
         };
         verify_store_object_matches_probed(&validated_obj, file)?;
 
@@ -1276,7 +1342,14 @@ fn send_and_receive_store(
         // allocating a full-dataset Vec<u8> copy.
         let object = read_dicom_file(&file.path)?;
         verify_store_object_matches_probed(&object, file)?;
-        let other = compressed_context_for_large_video(&object, file, negotiated, target_ts);
+        let other = if target_ts.is_encapsulated_pixel_data() {
+            None
+        } else {
+            match context_for_long_video(&object, file, negotiated) {
+                Ok(other) => other,
+                Err(not_sent) => return Ok(not_sent),
+            }
+        };
         if let Some((_, ts)) = other {
             log_event(logger, || {
                 format!(
@@ -1295,7 +1368,13 @@ fn send_and_receive_store(
             });
         }
         // Before the request goes out, rather than in the middle of the data set.
-        object.check_value_lengths()?;
+        if let Err(error) = object.check_value_lengths() {
+            // H.264 and HEVC may turn out to be longer than they say.
+            if is_mpeg_transfer_syntax(&file.transfer_syntax_uid) {
+                return Ok(no_context_for_video(file, &error.to_string()));
+            }
+            return Err(error.into());
+        }
         check_send_limits(deadline, cancel)?;
         send_command(assoc, pc.id, &command)?;
         let mut writer = assoc.send_pdata(pc.id);
@@ -1314,7 +1393,7 @@ fn send_and_receive_store(
     log_event(logger, || {
         format!("received C-STORE-RSP #{message_id}: status=0x{status:04X}")
     });
-    Ok(status)
+    Ok(Outcome::Status(status))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2116,6 +2195,7 @@ mod tests {
     const JPEG_2000: &str = "1.2.840.10008.1.2.4.90";
     const MPEG_2: &str = "1.2.840.10008.1.2.4.100";
     const H264: &str = "1.2.840.10008.1.2.4.102";
+    const HTJ2K: &str = "1.2.840.10008.1.2.4.201";
 
     fn store_file(uid: &str) -> StoreFile {
         StoreFile {
@@ -2160,8 +2240,18 @@ mod tests {
                 assert_eq!(chosen(file, &[video]), None);
             }
         }
-        // Uncompressed goes before what is only encodable.
+        // Uncompressed goes before what is only encodable, and what keeps the pixels before JPEG.
         let jpeg = "1.2.840.10008.1.2.4.50";
+        assert_eq!(chosen(JPEG_2000, &[jpeg, HTJ2K]).unwrap(), HTJ2K);
+        assert_eq!(
+            chosen(JPEG_2000, &[jpeg, HTJ2K, explicit]).unwrap(),
+            explicit
+        );
+        // A video never loses any more on its way.
+        for video in [MPEG_2, H264, "1.2.840.10008.1.2.4.107"] {
+            assert_eq!(chosen(video, &[jpeg, HTJ2K]).unwrap(), HTJ2K);
+            assert_eq!(chosen(video, &[jpeg]), None);
+        }
         assert_eq!(chosen(MPEG_2, &[jpeg, explicit]).unwrap(), explicit);
         assert_eq!(chosen(JPEG_2000, &[MPEG_2, jpeg]).unwrap(), jpeg);
         // A video goes as it is where it can.
@@ -2169,28 +2259,42 @@ mod tests {
         assert_eq!(chosen(H264, &[explicit, H264]).unwrap(), H264);
     }
 
-    /// Uncompressed goes first, but a long video has no room there, and one refusal would end the
-    /// association.
+    /// The number of H.264 and HEVC frames is only what the file claims, so that can choose a better
+    /// context but not refuse. What cannot be read is no long video.
+    #[cfg(feature = "video-codec")]
     #[test]
-    fn a_video_beyond_4_gib_goes_to_a_compressed_context() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("test/files/video/mpeg2/ipb_closed.dcm");
-        let mut object = read_dicom_file(path).unwrap();
-        let (explicit, htj2k) = (uids::EXPLICIT_VR_LITTLE_ENDIAN, "1.2.840.10008.1.2.4.201");
-        let file = store_file(MPEG_2);
-        let other = |object: &_, accepted: &[&str]| {
-            let negotiated = contexts(accepted);
-            let (_, ts) = select_store_presentation_context(&file, &negotiated).unwrap();
-            assert_eq!(ts.uid(), explicit);
-            compressed_context_for_large_video(object, &file, &negotiated, ts)
-                .map(|(pc, ts)| (pc.transfer_syntax.clone(), ts.uid()))
+    fn a_claimed_length_never_refuses_a_video() {
+        let read = |name: &str| {
+            let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("test/files/video");
+            read_dicom_file(files.join(name)).unwrap()
         };
-        let accepted = ["1.2.840.10008.1.2.4.101", explicit, htj2k];
-        assert_eq!(other(&object, &accepted), None);
-        for tag in [tags::ROWS, tags::COLUMNS] {
-            object.put(DataElement::new(tag, VR::US, dicom_value!(U16, [6400])));
-        }
-        assert_eq!(other(&object, &accepted), Some((htj2k.to_owned(), htj2k)));
-        assert_eq!(other(&object, &accepted[..2]), None);
+        let explicit = uids::EXPLICIT_VR_LITTLE_ENDIAN;
+        let instead = |object: &_, file: &str, accepted: &[&str]| {
+            let negotiated = contexts(accepted);
+            match context_for_long_video(object, &store_file(file), &negotiated) {
+                Ok(context) => context.map(|(_, ts)| ts.uid()),
+                Err(_) => panic!("refused"),
+            }
+        };
+        let both = [explicit, HTJ2K];
+        let mut h264 = read("h264/h264_small.dcm");
+        assert_eq!(instead(&h264, H264, &both), None);
+        h264.put_str(tags::NUMBER_OF_FRAMES, VR::IS, "99999999");
+        assert_eq!(instead(&h264, H264, &both), Some(HTJ2K));
+        assert_eq!(instead(&h264, H264, &both[..1]), None);
+
+        let mut broken = read("mpeg2/ipb_closed.dcm");
+        broken.put_str(tags::NUMBER_OF_FRAMES, VR::IS, "99999999");
+        assert_eq!(
+            instead(&broken, MPEG_2, &both),
+            None,
+            "the stream knows better"
+        );
+        broken.put(DataElement::new(
+            tags::PIXEL_DATA,
+            VR::OB,
+            dcmnorm_core::value::PixelFragmentSequence::new(Vec::<u32>::new(), vec![vec![7u8; 64]]),
+        ));
+        assert_eq!(instead(&broken, MPEG_2, &both), None);
     }
 }

@@ -917,6 +917,8 @@ fn start_echo_scu(
 struct StoreScuResult {
     sop_instance_uid: String,
     status: u16,
+    /// Why the file was not sent at all (`status` is 0x0110 then), although the others were.
+    error: Option<String>,
 }
 
 #[pyclass]
@@ -955,6 +957,7 @@ fn map_store_results(results: Vec<::dcmnorm::dicom_io::StoreScuResult>) -> Vec<S
         .map(|result| StoreScuResult {
             sop_instance_uid: result.sop_instance_uid,
             status: result.status,
+            error: result.error,
         })
         .collect()
 }

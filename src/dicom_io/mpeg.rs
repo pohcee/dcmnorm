@@ -163,6 +163,65 @@ pub(crate) fn allows_fragments(uid: &str) -> bool {
         || matches!(uid, "1.2.840.10008.1.2.4.107" | "1.2.840.10008.1.2.4.108")
 }
 
+/// A video that is too long for native pixel data.
+pub(crate) struct TooLong {
+    pub(crate) reason: String,
+    /// False if only NumberOfFrames says so, which may be wrong: that of H.264 and HEVC.
+    pub(crate) certain: bool,
+}
+
+/// What is known before decoding about a video that is too long for native pixel data. `None` also
+/// if it cannot be read, which its decoding will tell.
+pub(crate) fn too_long_before_decoding(object: &DefaultDicomObject) -> Option<TooLong> {
+    let uid = transfer_syntax_uid(object);
+    if !is_mpeg_transfer_syntax(uid) {
+        return None;
+    }
+    #[cfg(feature = "video-codec")]
+    if is_native_video(uid) {
+        let reason = video::too_long_for_native(&video::open(object).ok()?)?;
+        return Some(TooLong {
+            reason,
+            certain: true,
+        });
+    }
+    let reason = too_long_for_native(DeclaredFrames::of(object).count?, &Shape::of(object).ok()?)?;
+    Some(TooLong {
+        reason,
+        certain: false,
+    })
+}
+
+/// The longest native pixel data that DICOM's 32-bit length can describe.
+#[cfg(not(test))]
+fn longest_native() -> u64 {
+    0xFFFF_FFFE
+}
+
+#[cfg(test)]
+fn longest_native() -> u64 {
+    LONGEST_NATIVE.get()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Lowered by tests of what happens beyond it, which would need 4 GiB otherwise.
+    pub(crate) static LONGEST_NATIVE: std::cell::Cell<u64> = const { std::cell::Cell::new(0xFFFF_FFFE) };
+}
+
+/// Why this many frames of `shape` are too long for native pixel data, if they are.
+pub(crate) fn too_long_for_native(frames: u64, shape: &Shape) -> Option<String> {
+    let bytes = u128::from(frames) * u128::from(shape.frame_len());
+    (bytes > u128::from(longest_native())).then(|| {
+        format!(
+            "its {} of {}x{} take {bytes} bytes uncompressed, and DICOM allows less than 4 GiB",
+            self::frames(frames),
+            shape.columns,
+            shape.rows
+        )
+    })
+}
+
 /// Whether the video, decoded, fits into a file. Says nothing where only decoding would tell.
 pub(crate) fn check_fits_native(object: &DefaultDicomObject) -> Result<(), String> {
     #[cfg(feature = "video-codec")]
