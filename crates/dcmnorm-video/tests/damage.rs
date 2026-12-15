@@ -284,6 +284,114 @@ fn a_broken_link_is_no_gap() {
     });
 }
 
+/// Eight closed GOPs I2 B0 B1 P5 B3 B4 of 64x320 with the given time codes, under one sequence
+/// header and one matrix extension. As closed GOPs must, they use no picture of another GOP: all
+/// B pictures are predicted from the picture after them, or `leading`, those right behind an
+/// I picture, from the one before.
+fn closed_gops(time_codes: [u64; 8], leading: &[(u64, u32)]) -> Vec<u8> {
+    let start = [(5, 5), (0, 1)];
+    let grey = [
+        (0b11, 2),
+        (0b10010, 5),
+        (0b10010, 5),
+        (0b10010, 5),
+        (0b10010, 5),
+        (0b0010, 4),
+        (0b0010, 4),
+    ];
+    let intra = [&start[..], &grey.repeat(4)].concat();
+    // Four macroblocks: the first and the last are sent, with a type and a zero vector.
+    let moved = |kind: &[(u64, u32)]| {
+        [
+            &start[..],
+            &[(1, 1)],
+            kind,
+            &[(3, 2), (0b010, 3)],
+            kind,
+            &[(3, 2)],
+        ]
+        .concat()
+    };
+    let forward = moved(&[(0b001, 3)]);
+    let backward = moved(&[(0b010, 3)]);
+    let leading = moved(leading);
+    let mut stream = sequence(64, 320);
+    for (n, time) in time_codes.into_iter().enumerate() {
+        let time = [(0, 1 + 5 + 6), (1, 1), (time / 25, 6), (time % 25, 6)];
+        stream.extend(code(0xB8, &pack(&[&time[..], &[(1, 1), (0, 6)]].concat())));
+        for (number, kind, row) in [
+            (2, 1, &intra),
+            (0, 3, &leading),
+            (1, 3, &leading),
+            (5, 2, &forward),
+            (3, 3, &backward),
+            (4, 3, &backward),
+        ] {
+            stream.extend(picture(number, kind));
+            if n == 0 && kind == 1 {
+                stream.extend(intra_matrix_ext(40));
+            }
+            for slice in 1..=20 {
+                stream.extend(code(slice, &pack(row)));
+            }
+        }
+    }
+    stream
+}
+
+const ONLY_BACKWARD: [(u64, u32); 1] = [(0b010, 3)];
+const ONLY_FORWARD: [(u64, u32); 1] = [(0b0010, 4)];
+const STEADY: [u64; 8] = [0, 6, 12, 18, 24, 30, 36, 42];
+const PAUSED: [u64; 8] = [0, 6, 12, 18, 1000, 1006, 1012, 1018];
+
+#[test]
+fn a_pause_before_a_closed_gop_is_no_gap() {
+    let plain = all_frames(&closed_gops(STEADY, &ONLY_BACKWARD));
+    assert_eq!(plain.len(), 48);
+    assert!(!plain.iter().any(is_damaged));
+    let paused = closed_gops(PAUSED, &ONLY_BACKWARD);
+    assert_damaged("paused", &paused, &plain, |_| false);
+
+    // The flag for a closed GOP, behind the 25 bits of the time code. Without it the B pictures
+    // may miss something, so the matrix may be lost.
+    let gop = find_codes(&paused, 0xB8)[4];
+    let opened = flip_bit(&paused, (gop + 4) * 8 + 25);
+    assert_damaged("flag lost", &opened, &plain, |n| n >= 24);
+}
+
+#[test]
+fn a_closed_gop_that_needs_the_one_before_is_not_believed() {
+    // So a damaged flag does not hide a loss in front of an open GOP. The first two frames have
+    // nothing before them.
+    let plain = all_frames(&closed_gops(STEADY, &ONLY_FORWARD));
+    let paused = closed_gops(PAUSED, &ONLY_FORWARD);
+    assert_damaged("flag set", &paused, &plain, |n| !(2..24).contains(&n));
+}
+
+#[test]
+fn a_lost_gop_before_an_open_one_may_take_a_matrix_with_it() {
+    let data = clip("mpeg2/ipb_open.m2v").data;
+    let once = without_repeated_sequence_headers(&data);
+    let with_matrix = insert(&once, first_slice(&once, 0), &both_matrices_ext(40, 30));
+    for (what, data, all_behind) in [("no matrix", &once, false), ("matrix", &with_matrix, true)] {
+        let mut plain = all_frames(data);
+        let starts = find_codes(data, 0xB8);
+        let whole = index_of(data).units;
+        let keys: Vec<usize> = whole
+            .iter()
+            .filter(|u| u.keyframe)
+            .map(|u| u.display_index as usize)
+            .collect();
+        // Its leading B pictures too.
+        plain.drain(keys[1] - 2..keys[2] - 2);
+        let first = keys[1] - 2;
+        let stream = cut(data, starts[1]..starts[2]);
+        assert_damaged(what, &stream, &plain, |n| {
+            n >= first && (all_behind || n < first + 2)
+        });
+    }
+}
+
 #[test]
 fn slices_that_read_as_a_matrix_extension_are_slices() {
     // Quantiser code 7 starts with that extension's id and a load flag, and 17 grey macroblocks
@@ -405,12 +513,11 @@ fn sequence(width: u64, height: u64) -> Vec<u8> {
     [header, code(0xB5, &pack(&[ext, ext_rest].concat()))].concat()
 }
 
-/// The headers of an I (1) or P (2) picture, with frame prediction and f_code 1 throughout.
+/// The headers of an I (1), P (2) or B (3) picture, with frame prediction and f_code 1 throughout.
 fn picture(number: u64, kind: u64) -> Vec<u8> {
     let mut header = vec![(number % 1024, 10), (kind, 3), (0xFFFF, 16)];
-    if kind == 2 {
-        header.push((0b0111, 4));
-    }
+    // Nothing in front of P and B pictures but the fixed bits of MPEG-1 vectors.
+    header.extend([(0b0111, 4)].repeat(kind as usize - 1));
     header.push((0, 1));
     let coding = [
         (8, 4),

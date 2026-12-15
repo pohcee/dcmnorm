@@ -9,7 +9,7 @@ mod vlc;
 
 pub(crate) use decode::SegmentDecoder;
 
-use decode::damaged_units;
+use decode::check_units;
 use headers::{
     extension_id, frame_rate, is_matrix_ext_in_disguise, matrix_ext_has_rest, may_hide_matrix_ext,
     parse_display_ext, parse_group, parse_picture, parse_picture_coding, parse_quant_matrix_ext,
@@ -20,7 +20,7 @@ use headers::{
 
 use crate::segment::{plan, AccessUnit};
 use crate::{ColorInfo, Limits, Rational, VideoCodec, VideoError, VideoIndex};
-use lost::lost_references;
+use lost::{lost_references, Missing};
 
 /// What the first sequence header (and its extension) says about the stream.
 struct Info {
@@ -121,6 +121,8 @@ struct Pic {
     after_header: bool,
     /// What came before is not what it was made after: a GOP header says so, or the sequence ended.
     broken_link: bool,
+    /// The GOP header right before it says that the GOP is closed.
+    closed_gop: bool,
     /// That of the GOP header right before it.
     time_code: Option<TimeCode>,
     /// How many fields it is shown for beyond the two of a frame (repeat_first_field).
@@ -236,6 +238,7 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
     let mut pending: Option<usize> = None;
     let mut sequence_end: Option<usize> = None;
     let mut broken_link = false;
+    let mut closed_gop = false;
     let mut time_code: Option<TimeCode> = None;
     // The row of the last slice since the last picture header.
     let mut last_row = 0;
@@ -320,6 +323,7 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
                 gop = gop.wrapping_add(1);
                 let group = parse_group(body);
                 broken_link |= group.is_some_and(|g| g.broken_link);
+                closed_gop = group.is_some_and(|g| g.closed);
                 time_code = group.and_then(|g| g.time_code);
             }
             EXTENSION => match extension_id(body) {
@@ -394,6 +398,7 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
                         structure: 3,
                         after_header: pending.is_some(),
                         broken_link: std::mem::take(&mut broken_link),
+                        closed_gop: std::mem::take(&mut closed_gop),
                         time_code: time_code.take(),
                         extra_fields: 0,
                         overfull: false,
@@ -413,6 +418,7 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
                 let row = slice_row(code, body, info.as_ref().is_some_and(|i| i.height > 2800));
                 if let Some(pic) = headless.take() {
                     pics.push(pic);
+                    closed_gop = false;
                     time_code = None;
                     pending = None;
                     sequence_end = None;
@@ -466,12 +472,23 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
     if matrices_change {
         // Any gap may have held a matrix for the pictures behind it. The index looks for them all,
         // not the decoder, so that a frame does not depend on which others are decoded.
-        let damaged = damaged_units(stream, &index);
-        let behind = [false].iter().chain(&damaged);
-        let gaps = index.units.iter().zip(missing.iter().zip(behind));
-        let gaps: Vec<usize> = gaps
-            .filter(|(_, (&missing, &behind))| missing || behind)
-            .map(|(unit, _)| unit.offset)
+        let checked = check_units(stream, &index);
+        let is_gap = |n: usize| {
+            let leading = || {
+                let behind = index.units.iter().zip(&checked).skip(n + 1);
+                behind.take_while(|(unit, _)| !unit.reference)
+            };
+            n > 0 && checked[n - 1].damaged
+                || match missing[n] {
+                    Missing::No => false,
+                    Missing::Yes => true,
+                    Missing::UnlessClosed => leading().any(|(_, b)| b.uses_earlier),
+                }
+        };
+        let units = index.units.iter().enumerate();
+        let gaps: Vec<usize> = units
+            .filter(|&(n, _)| is_gap(n))
+            .map(|(_, unit)| unit.offset)
             .collect();
         forget_matrices(&mut index.headers, &gaps);
     }
@@ -493,6 +510,7 @@ fn headless_pic(
         structure: 0,
         after_header,
         broken_link: false,
+        closed_gop: false,
         time_code: None,
         extra_fields: 0,
         overfull: false,
@@ -549,7 +567,7 @@ fn build_units(
     pics: &[Pic],
     stream_end: usize,
     info: &Info,
-) -> Result<(Vec<AccessUnit>, Vec<bool>), VideoError> {
+) -> Result<(Vec<AccessUnit>, Vec<Missing>), VideoError> {
     // The first picture of each unit, and whether any of the unit's pictures is overfull.
     let mut firsts: Vec<&Pic> = Vec::new();
     let mut overfull = Vec::new();

@@ -236,6 +236,8 @@ pub(crate) fn parse_picture(payload: &[u8]) -> Option<PictureHeader> {
 pub(crate) struct GroupHeader {
     /// Of the first frame shown after this header, unless the fields cannot be a time.
     pub time_code: Option<TimeCode>,
+    /// The B pictures right after the first I picture use only that one, nothing from before.
+    pub closed: bool,
     /// An edit removed what came before, so the B pictures right after the first I picture have
     /// lost their earlier reference.
     pub broken_link: bool,
@@ -281,9 +283,9 @@ pub(crate) fn parse_group(payload: &[u8]) -> Option<GroupHeader> {
         pictures,
     };
     let valid = marker && hours < 24 && minutes < 60 && seconds < 60;
-    r.skip(1)?; // closed_gop
     Some(GroupHeader {
         time_code: valid.then_some(time_code),
+        closed: r.flag()?,
         broken_link: r.flag()?,
     })
 }

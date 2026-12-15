@@ -114,7 +114,8 @@ pub struct Plane {
 ///   changes to another legal one, when its start code is damaged behind user data (which may hold
 ///   any bytes), and when it is cut out and no other such extension is left in the stream. While
 ///   one is left, any damage or gap that is noticed makes the matrices unknown, and the frames that
-///   need them `Damaged`.
+///   need them `Damaged`. A jump of the time code in front of a closed group of pictures does not:
+///   a recording that was paused looks the same as one with whole groups cut out.
 ///
 /// Missing and joined pictures change the number of frames, so callers that know how many there
 /// should be must compare. What the container knows to be lost is in `Track::incomplete`.

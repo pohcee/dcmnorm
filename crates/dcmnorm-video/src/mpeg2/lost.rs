@@ -133,6 +133,17 @@ impl Frames<'_> {
     }
 }
 
+/// Whether pictures are missing from the stream right in front of one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Missing {
+    No,
+    Yes,
+    /// The time code jumps in front of a GOP that says it is closed. If it is, this harms nothing.
+    /// If its first B pictures use the picture before it all the same, that flag is damaged, and
+    /// this counts as `Yes`.
+    UnlessClosed,
+}
+
 /// Finds where a reference picture is missing from the stream: the pictures around the gap show
 /// it, and without this the decoder would predict from the wrong one and not notice. For each unit,
 /// given by its first picture, the result is its `lost_references`, and whether pictures are
@@ -145,7 +156,7 @@ pub(super) fn lost_references(
     overfull: &[bool],
     low_delay: bool,
     rates: [Option<Rational>; 2],
-) -> (Vec<[bool; 2]>, Vec<bool>) {
+) -> (Vec<[bool; 2]>, Vec<Missing>) {
     let frames = Frames {
         pics: units,
         numbered: units.iter().any(|p| p.temporal_reference.unwrap_or(0) != 0),
@@ -159,7 +170,7 @@ pub(super) fn lost_references(
     let step = frames.step(&breaks);
 
     let mut result = Vec::with_capacity(units.len());
-    let mut missing = vec![false; units.len()];
+    let mut missing = vec![Missing::No; units.len()];
     // Of the last two reference pictures, whether another one may be missing in their place.
     let mut lost = [false; 2];
     // Temporal references, when known: of the last reference picture, and of the first frame that
@@ -190,14 +201,16 @@ pub(super) fn lost_references(
                         cut = stops && step.is_some_and(|step| between < step);
                         if !cut {
                             lost = [true; 2];
-                            missing[n] = true;
+                            missing[n] = Missing::Yes;
                         }
                     }
                 }
                 // A GOP starts with an I picture, and nothing from before a break is of use.
                 if new_gop || breaks[n] {
                     lost = [true; 2];
-                    missing[n] |= !pic.broken_link;
+                    if !pic.broken_link {
+                        missing[n] = Missing::Yes;
+                    }
                 }
             }
             Some(PictureType::B) => {
@@ -207,7 +220,7 @@ pub(super) fn lost_references(
                     let too_early = first_b.is_some_and(|b| distance(b, own) >= STEP_BACK);
                     if too_late || too_early {
                         lost = [true; 2];
-                        missing[n] = true;
+                        missing[n] = Missing::Yes;
                     }
                 }
             }
@@ -231,12 +244,20 @@ pub(super) fn lost_references(
                 // the right one if they start where that one stopped.
                 let gap = first_b.zip(frames.b_after(n)).is_some_and(|(a, b)| a != b);
                 lost = [lost[1] || breaks[n] || gap, false];
-                // With no B pictures behind it, a jump of the time code harms nothing: recordings
-                // also stop and go on.
+                // Recordings also stop and go on, so a jump of the time code alone harms nothing
+                // unless B pictures behind it need the picture before it.
                 let leads = units
                     .get(n + 1)
                     .is_some_and(|p| p.kind == Some(PictureType::B));
-                missing[n] |= gap || breaks[n] && leads && !pic.broken_link;
+                if gap {
+                    missing[n] = Missing::Yes;
+                } else if missing[n] == Missing::No && breaks[n] && leads && !pic.broken_link {
+                    missing[n] = if pic.closed_gop {
+                        Missing::UnlessClosed
+                    } else {
+                        Missing::Yes
+                    };
+                }
                 last = own;
             }
             Some(PictureType::P) => {
@@ -250,7 +271,7 @@ pub(super) fn lost_references(
         if overfull[n] {
             lost = [true; 2];
             if let Some(next) = missing.get_mut(n + 1) {
-                *next = true;
+                *next = Missing::Yes;
             }
         }
     }

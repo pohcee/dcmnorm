@@ -72,10 +72,18 @@ pub(crate) struct SegmentDecoder<'a> {
     pixels: bool,
 }
 
-/// Which units have damage in their own data, not counting what they are predicted from or the
-/// matrices. Reads every picture but makes none, which takes a fraction of the time.
-pub(super) fn damaged_units(stream: &[u8], index: &VideoIndex) -> Vec<bool> {
-    let check = |units: &[AccessUnit]| -> Vec<bool> {
+/// What reading a unit shows without making its picture.
+#[derive(Clone, Copy)]
+pub(super) struct Checked {
+    /// It has damage in its own data, not counting what it is predicted from or the matrices.
+    pub damaged: bool,
+    /// Some of it is predicted from the earlier of its two reference pictures.
+    pub uses_earlier: bool,
+}
+
+/// Reads every unit but makes no pictures, which takes a fraction of the time.
+pub(super) fn check_units(stream: &[u8], index: &VideoIndex) -> Vec<Checked> {
+    let check = |units: &[AccessUnit]| -> Vec<Checked> {
         let mut decoder = SegmentDecoder {
             stream,
             index,
@@ -86,8 +94,14 @@ pub(super) fn damaged_units(stream: &[u8], index: &VideoIndex) -> Vec<bool> {
             matrices: None,
             pixels: false,
         };
-        let damaged = |unit| !decoder.decode_unit(unit).is_ok_and(|p| !p.damage.own);
-        units.iter().map(damaged).collect()
+        let check = |unit| {
+            let picture = decoder.decode_unit(unit);
+            Checked {
+                damaged: !picture.as_ref().is_ok_and(|p| !p.damage.own),
+                uses_earlier: picture.is_ok_and(|p| p.uses_earlier),
+            }
+        };
+        units.iter().map(check).collect()
     };
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -104,6 +118,8 @@ struct Decoded {
     /// `None` when none of it can be read; it counts as black.
     planes: Option<Planes>,
     damage: Damage,
+    /// Some of it is predicted from the earlier of its two reference pictures.
+    uses_earlier: bool,
 }
 
 /// The intra and the non-intra matrix in force, row by row.
@@ -183,10 +199,12 @@ impl<'a> SegmentDecoder<'a> {
                     reason: Some(reason.into()),
                     own: true,
                 },
+                uses_earlier: false,
             });
         }
         let mut picture = Picture::new(self.index, self.pixels);
         let mut damage = Damage::default();
+        let mut uses_earlier = false;
         // The picture whose slices come next, and the lines of the one before it in this unit.
         let mut coding: Option<PictureCoding> = None;
         let mut kind = PictureType::I;
@@ -246,6 +264,7 @@ impl<'a> SegmentDecoder<'a> {
                         damage.note(|| format!("slice {code}: {reason}"));
                     }
                     let used = &picture.used;
+                    uses_earlier |= used.references[0];
                     for (used, known) in used.matrices.into_iter().zip(matrices.known) {
                         if used && !known {
                             damage.inherit("its quantiser matrix may be lost".into());
@@ -276,6 +295,7 @@ impl<'a> SegmentDecoder<'a> {
             display_index: unit.display_index,
             planes: picture.planes,
             damage,
+            uses_earlier,
         })
     }
 
