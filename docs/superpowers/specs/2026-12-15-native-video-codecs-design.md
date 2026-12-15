@@ -156,7 +156,7 @@ whatever H.264 level the video needs. `--list-transfer-syntaxes` and `can_encode
 report exactly this table. When the source frame rate isn't one MPEG-2 can signal, the stream
 carries the nearest allowed rate and the DICOM timing attributes keep the real one (call).
 
-**Grey images to H.264 (call, owner to confirm).** The standard allows only three-sample colour
+**Grey images to H.264 (owner's decision).** The standard allows only three-sample colour
 there. Grey frames are converted, so the result looks the same but is no longer grey data that can
 be windowed. `.100` keeps grey as grey.
 
@@ -256,7 +256,11 @@ If a fork or encoder misses its bar, stop and bring it to the owner with the mea
 - **Upstream fixes.** Fixes to the forked crates have to be carried over by hand.
 - **Codec patents.** H.264 and HEVC have patent pools. Today the bindings ship FFmpeg's decoders,
   while the CLI uses the user's own FFmpeg. After this, every package ships H.264 and HEVC
-  decoders and an H.264 encoder. That is a licensing question for the owner, not a technical one.
+  decoders and an H.264 encoder. An open-source licence doesn't grant these patent rights. MPEG-2's
+  patents have expired nearly everywhere. H.264 and HEVC are separate build features
+  (`video-h264`, `video-hevc`, both under `video-codec`), so either can be left out of a published
+  package without code changes (call). Whether published packages include HEVC is the owner's
+  decision, needed before the release that contains stage 4.
 - **Publishing.** `dcmnorm-video` needs the one-time crates.io setup in `packaging/README.md`
   before the release that includes it.
 
