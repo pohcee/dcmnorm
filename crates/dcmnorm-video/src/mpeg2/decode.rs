@@ -5,7 +5,7 @@ use std::ops::Range;
 use super::headers::{
     parse_picture, parse_picture_coding, parse_quant_matrix_ext, parse_sequence,
     parse_sequence_ext, Matrix64, PictureCoding, PictureType, StartCodes, EXTENSION, FIRST_SLICE,
-    LAST_SLICE, PICTURE, SEQUENCE,
+    GROUP, LAST_SLICE, PICTURE, SEQUENCE,
 };
 use super::idct::idct;
 use super::vlc::{
@@ -145,6 +145,8 @@ impl<'a> SegmentDecoder<'a> {
                         }
                     }
                 }
+                // The next picture begins here, so slices after it are not this one's.
+                SEQUENCE | GROUP => coding = None,
                 FIRST_SLICE..=LAST_SLICE => {
                     let Some(coding) = &coding else {
                         damage.note(|| "slices without a picture header".into());

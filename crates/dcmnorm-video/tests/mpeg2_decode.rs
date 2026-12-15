@@ -484,6 +484,46 @@ fn a_lost_picture_header_costs_only_its_frame() {
     }
 }
 
+/// `intra` cut down to its first row of macroblocks: 352x16, one slice per picture.
+fn one_slice_pictures() -> Vec<u8> {
+    let data = clip("mpeg2/intra.m2v").data;
+    let mut out = Vec::new();
+    for n in 0..24 {
+        let start = out.len();
+        out.extend_from_slice(&data[find_codes(&data, 0xB3)[n]..find_codes(&data, 2)[n]]);
+        assert_eq!(out[start + 4..start + 7], [0x16, 0x01, 0x20]);
+        out[start + 5..start + 7].copy_from_slice(&[0x00, 0x10]);
+    }
+    out
+}
+
+#[test]
+fn a_slice_behind_the_next_header_does_not_fill_a_hole_in_the_picture_before() {
+    let whole = clip("mpeg2/intra.m2v").data;
+    for (data, last_slice) in [(whole, 18), (one_slice_pictures(), 1)] {
+        let plain = all_frames(&data);
+        assert!(plain.iter().all(|f| !is_damaged(f)));
+        // Picture 22 without its last slice, then of picture 23 only the headers in front of it
+        // and its last slice.
+        let slices = find_codes(&data, last_slice);
+        let next_headers = find_codes(&data, 0xB3)[23];
+        let next_picture = find_codes(&data, 0)[23];
+        let spliced = [
+            &data[..slices[22]],
+            &data[next_headers..next_picture],
+            &data[slices[23]..],
+        ]
+        .concat();
+        let frames = all_frames(&spliced);
+        assert_eq!(frames.len(), 23);
+        assert!(frames[..22] == plain[..22]);
+        let FrameStatus::Damaged(reason) = &frames[22].status else {
+            panic!("slice {last_slice}: two pictures spliced into a good one");
+        };
+        assert!(reason.contains("without a picture header"), "{reason}");
+    }
+}
+
 #[test]
 fn bit_flips_up_to_a_picture_header_are_reported_or_harmless() {
     let data = clip("mpeg2/intra.m2v").data;
