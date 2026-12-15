@@ -46,6 +46,10 @@ dcmtalk storescu somepacs.example.com:11112 test/files/dx.dcm
 dcmtalk storescu somepacs.example.com:11112 test/files/ --max-pdu 65536
 ```
 
+A video is never compressed again with loss. One that is too long to send uncompressed (over 4 GiB)
+goes out losslessly compressed if the receiver accepts that; otherwise it is reported as failed with
+the reason, and the other files are still sent.
+
 ### C-FIND: query studies
 
 Query keys are DICOM keywords as `KEY=VALUE` (match) or bare `KEY` (return key, universal

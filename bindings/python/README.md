@@ -392,7 +392,10 @@ event - association open/close, each request/response, release/abort). `destinat
   - sends each of `files` via C-STORE, blocking until every file has been sent. Returns one
   `StoreScuResult` (`{sop_instance_uid, status, error}`) per file that could be read and sent - a
   non-zero status is just data in the result (the peer rejected that instance), not a raised
-  error. `never_transcode=True` means only each file's own transfer syntax is proposed.
+  error. `error` says why a file was not sent at all (status 0x0110), and is `None` otherwise: a
+  video is never compressed again with loss, so one that the receiver takes in no suitable form
+  fails, and the other files still go out. `never_transcode=True` means only each file's own
+  transfer syntax is proposed.
 - `start_store_scu(...) -> StoreScuHandle` - same shape as `start_echo_scu`, for `store_scu`.
 - `find_scu(destination, query: dict[str,str], calling_ae_title=None, called_ae_title=None, max_pdu_length=None, timeout_ms=None, on_log=None, information_model=None, identifier_json=None) -> list[str]`
   - performs a C-FIND (Study Root Query/Retrieve), blocking until it completes. `query` values: an
