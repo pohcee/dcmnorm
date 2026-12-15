@@ -53,10 +53,19 @@ pub(crate) struct HeadersInForce {
     color: ColorInfo,
 }
 
-/// The colour of the pictures in a unit, which the last header up to its end gives.
-fn color_of(headers: &[HeadersInForce], unit: &AccessUnit) -> ColorInfo {
+/// The colour of the pictures in a unit: that of the headers in force where its first picture
+/// header is. Headers behind the last picture are in the unit but belong to what comes after.
+fn color_of(headers: &[HeadersInForce], stream: &[u8], unit: &AccessUnit) -> ColorInfo {
     let end = unit.offset.saturating_add(unit.len);
-    let i = headers.partition_point(|h| h.at < end);
+    let unit_bytes = stream
+        .get(unit.offset..end.min(stream.len()))
+        .unwrap_or(&[]);
+    let picture = StartCodes::new(unit_bytes)
+        .find(|&(_, code)| code == PICTURE)
+        .map(|(at, _)| unit.offset + at);
+    // A unit with no readable picture header is not decoded; its colour is the old guess.
+    let before = picture.unwrap_or(end);
+    let i = headers.partition_point(|h| h.at < before);
     let last = i.checked_sub(1).and_then(|i| headers.get(i));
     last.map_or_else(ColorInfo::default, |h| h.color)
 }
@@ -491,7 +500,7 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
         width: info.width,
         height: info.height,
         frame_rate: info.rate,
-        color: color_of(&headers, &units[0]),
+        color: color_of(&headers, stream, &units[0]),
         interlaced: !info.progressive,
         units,
         segments,

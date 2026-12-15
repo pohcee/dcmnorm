@@ -185,7 +185,7 @@ impl<'a> SegmentDecoder<'a> {
             .and_then(|end| self.stream.get(unit.offset..end))
             .ok_or_else(wrong_index)?;
 
-        let color = color_of(&self.index.headers, unit);
+        let color = color_of(&self.index.headers, self.stream, unit);
         let (mb_width, mb_height) = size_in_macroblocks(self.index);
         let unreadable = if unit.headless {
             Some("its picture header is lost or cannot be read")

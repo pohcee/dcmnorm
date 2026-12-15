@@ -919,3 +919,22 @@ fn each_sequence_has_its_own_colour_matrix() {
     let once = without_repeated_sequence_headers(&with_colour(1));
     assert!(all_frames(&once).iter().all(|f| f.color.matrix == b));
 }
+
+/// Headers behind the last picture belong to nothing yet: the colour of the picture is the one in
+/// force where it begins.
+#[test]
+fn a_trailing_sequence_header_does_not_recolour_the_last_picture() {
+    let bt709 = with_colour(1);
+    let other = with_colour(5);
+    // A sequence header with its extensions, of the other colour.
+    let header = &other[find_codes(&other, 0xB3)[0]..find_codes(&other, 0xB8)[0]];
+    for trailing in [header.to_vec(), [header, &[0, 0, 1, 0xB7][..]].concat()] {
+        let stream = [&bt709[..], &trailing].concat();
+        let ix = index_of(&stream);
+        let frames = all_frames(&stream);
+        assert!(frames.iter().all(|f| f.color.matrix == Matrix::Bt709));
+        assert_eq!(ix.color.matrix, Matrix::Bt709);
+        let last = ix.frame_count() - 1;
+        assert!(one(&stream, &ix, last) == frames[last as usize]);
+    }
+}
