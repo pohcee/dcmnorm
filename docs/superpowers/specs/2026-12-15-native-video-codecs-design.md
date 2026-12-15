@@ -1,6 +1,6 @@
 # Native video codecs: replacing FFmpeg
 
-Status: draft, awaiting approval. "(call)" marks a decision made while writing this down, not one
+Status: approved 2026-12-15. "(call)" marks a decision made while writing this down, not one
 the project owner stated.
 
 ## Intent
