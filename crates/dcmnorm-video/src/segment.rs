@@ -23,6 +23,9 @@ pub struct AccessUnit {
     pub keyframe: bool,
     /// Later pictures may predict from it.
     pub reference: bool,
+    /// Its header is lost or unreadable, so nobody knows its type: it is no keyframe, it may be a
+    /// reference, and it decodes to a damaged frame.
+    pub(crate) headless: bool,
 }
 
 /// A run of units that decodes without the units before it.
@@ -104,6 +107,7 @@ mod tests {
                 display_index,
                 keyframe,
                 reference: keyframe,
+                headless: false,
             })
             .collect()
     }

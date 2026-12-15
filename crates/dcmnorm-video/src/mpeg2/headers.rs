@@ -5,6 +5,9 @@ use crate::bits::BitReader;
 use crate::{ColorInfo, Matrix, Rational};
 
 pub(crate) const PICTURE: u8 = 0x00;
+/// Start codes of slices; the code says which macroblock row the slice is in.
+pub(crate) const FIRST_SLICE: u8 = 0x01;
+pub(crate) const LAST_SLICE: u8 = 0xAF;
 pub(crate) const SEQUENCE: u8 = 0xB3;
 pub(crate) const EXTENSION: u8 = 0xB5;
 pub(crate) const USER_DATA: u8 = 0xB2;
@@ -63,7 +66,8 @@ fn read_matrix(r: &mut BitReader) -> Option<Matrix64> {
     for v in &mut matrix {
         *v = r.read(8)? as u8;
     }
-    Some(matrix)
+    // A zero is forbidden, so one means damage.
+    (!matrix.contains(&0)).then_some(matrix)
 }
 
 /// `payload` is what follows the start code.
@@ -194,6 +198,11 @@ pub(crate) struct PictureHeader {
     /// 10 bits; the two fields of a frame carry the same value.
     pub temporal_reference: u32,
     pub kind: PictureType,
+}
+
+/// The temporal reference alone, for a picture header that cannot be read as a whole.
+pub(crate) fn parse_temporal_reference(payload: &[u8]) -> Option<u32> {
+    BitReader::new(payload).read(10)
 }
 
 pub(crate) fn parse_picture(payload: &[u8]) -> Option<PictureHeader> {

@@ -284,14 +284,11 @@ fn a_matrix_extension_lasts_until_the_next_sequence_header() {
     }
 }
 
-#[test]
-fn the_latest_sequence_header_is_in_force() {
-    let data = clip("mpeg2/intra.m2v").data;
-    let plain = all_frames(&data);
-    // Give the fourth sequence header an intra matrix: its flag is the second lowest bit of
-    // byte 7, and the matrix follows with the last bit of that byte as its first.
-    let at = find_codes(&data, 0xB3)[3];
-    let matrix: Vec<u8> = [8].into_iter().chain([60; 63]).collect();
+/// Gives sequence header `n` an intra matrix: 8, then `value` everywhere else.
+fn with_sequence_matrix(data: &[u8], n: usize, value: u8) -> Vec<u8> {
+    // The flag is the second lowest bit of byte 11. The matrix starts with that byte's last bit.
+    let at = find_codes(data, 0xB3)[n];
+    let matrix: Vec<u8> = [8].into_iter().chain([value; 63]).collect();
     let mut header = data[at..at + 12].to_vec();
     assert_eq!(header[11] & 3, 0);
     header[11] |= 2 | matrix[0] >> 7;
@@ -299,12 +296,105 @@ fn the_latest_sequence_header_is_in_force() {
         let next = matrix.get(i + 1).map_or(0, |m| m >> 7);
         header.push(matrix[i] << 1 | next);
     }
-    let changed = [&data[..at], &header, &data[at + 12..]].concat();
+    [&data[..at], &header, &data[at + 12..]].concat()
+}
+
+#[test]
+fn the_latest_sequence_header_is_in_force() {
+    let data = clip("mpeg2/intra.m2v").data;
+    let plain = all_frames(&data);
+    let changed = with_sequence_matrix(&data, 3, 60);
     let ix = index_of(&changed);
     for n in 0..24 {
-        let same = one(&changed, &ix, n) == plain[n as usize];
-        assert_eq!(same, n != 3, "frame {n}");
+        let frame = one(&changed, &ix, n);
+        assert_eq!(frame.status, FrameStatus::Good);
+        assert_eq!(frame == plain[n as usize], n != 3, "frame {n}");
     }
+}
+
+fn is_damaged(frame: &Frame) -> bool {
+    matches!(frame.status, FrameStatus::Damaged(_))
+}
+
+/// Checks that the frames for which `damaged` holds say so, and that all others are right.
+fn assert_damaged(what: &str, stream: &[u8], plain: &[Frame], damaged: impl Fn(usize) -> bool) {
+    let ix = index_of(stream);
+    let frames = all_frames(stream);
+    assert_eq!(frames.len(), plain.len(), "{what}");
+    for (n, frame) in frames.iter().enumerate() {
+        assert_eq!(is_damaged(frame), damaged(n), "{what}: {n}");
+        assert!(damaged(n) || *frame == plain[n], "{what}: frame {n}");
+        assert!(one(stream, &ix, n as u32) == *frame, "{what}: {n} alone");
+    }
+}
+
+#[test]
+fn an_unreadable_sequence_header_leaves_the_matrix_unknown() {
+    let data = clip("mpeg2/intra.m2v").data;
+    let plain = all_frames(&data);
+    let good = with_sequence_matrix(&data, 3, 60);
+    let at = find_codes(&good, 0xB3)[3];
+    let ext = at + 12 + 64;
+    assert_eq!(good[ext..ext + 4], [0, 0, 1, 0xB5]);
+
+    let mut marker_lost = good.clone();
+    marker_lost[at + 10] &= !0x20;
+    let mut extension_unreadable = good.clone();
+    extension_unreadable[ext + 5] &= !0x06;
+    let mut start_code_lost = good.clone();
+    start_code_lost[at + 2] = 0x41;
+    let zero_entry = with_sequence_matrix(&data, 3, 0);
+    for (what, stream) in [
+        ("marker bit lost", marker_lost),
+        ("extension unreadable", extension_unreadable),
+        ("zero entry", zero_entry),
+    ] {
+        // The next picture has a readable sequence header again.
+        assert_damaged(what, &stream, &plain, |n| n == 3);
+    }
+    // Without its start code the header is also junk at the end of the slice before it.
+    assert_damaged("start code lost", &start_code_lost, &plain, |n| {
+        n == 2 || n == 3
+    });
+}
+
+#[test]
+fn an_unreadable_matrix_extension_leaves_the_matrix_unknown() {
+    let original = clip("mpeg2/intra.m2v").data;
+    let once = one_sequence_header();
+    let plain = all_frames(&original);
+    let whole = intra_matrix_ext(60);
+    for (what, ext) in [
+        ("cut short", &whole[..50]),
+        ("zero entry", &intra_matrix_ext(0)[..]),
+    ] {
+        let stream = insert(&original, first_slice(&original, 4), ext);
+        assert_damaged(what, &stream, &plain, |n| n == 4);
+        // No later sequence header: the matrix stays unknown to the end,
+        let stream = insert(&once, first_slice(&once, 4), ext);
+        assert_damaged(what, &stream, &plain, |n| n >= 4);
+        // or until another extension loads one.
+        let again = insert(&stream, first_slice(&stream, 9), &whole);
+        for (n, frame) in all_frames(&again).iter().enumerate() {
+            assert_eq!(is_damaged(frame), (4..9).contains(&n), "{what}: {n}");
+        }
+    }
+}
+
+#[test]
+fn the_decoder_does_not_search_for_the_end_of_a_sequence_header() {
+    // A search for every matrix extension would be quadratic with much padding after the header.
+    let once = one_sequence_header();
+    let ext = find_codes(&once, 0xB5)[0];
+    let mut stream = insert(&once, ext, &[0; 100]);
+    let ix = index_of(&stream);
+    // Only a search would run into this extension, which changes the chroma format.
+    let mut other = once[ext..ext + 10].to_vec();
+    other[5] ^= 0x06;
+    stream[ext + 20..ext + 30].copy_from_slice(&other);
+    let (frames, result) = run(&stream, &ix, 0..24);
+    result.unwrap();
+    assert!(frames.into_iter().map(|(_, f)| f).eq(all_frames(&once)));
 }
 
 #[test]
@@ -372,6 +462,68 @@ fn a_cut_stream_marks_its_last_frame() {
             assert_eq!(matches!(f.status, FrameStatus::Damaged(_)), n == 6, "{cut}");
         }
     }
+}
+
+#[test]
+fn a_lost_picture_header_costs_only_its_frame() {
+    let data = clip("mpeg2/intra.m2v").data;
+    let plain = all_frames(&data);
+    let picture = find_codes(&data, 0)[5];
+    let mut start_code_lost = data.clone();
+    start_code_lost[picture + 2] = 0x41;
+    let mut taken_for_a_slice = data.clone();
+    taken_for_a_slice[picture + 3] = 0x20;
+    let mut type_unreadable = data.clone();
+    type_unreadable[picture + 5] &= !0x38;
+    for (what, stream) in [
+        ("start code lost", start_code_lost),
+        ("taken for a slice", taken_for_a_slice),
+        ("type unreadable", type_unreadable),
+    ] {
+        assert_damaged(what, &stream, &plain, |n| n == 5);
+    }
+}
+
+#[test]
+fn bit_flips_up_to_a_picture_header_are_reported_or_harmless() {
+    let data = clip("mpeg2/intra.m2v").data;
+    let plain = all_frames(&data);
+    // Picture 5's sequence header, its extension, the GOP header and the picture header.
+    let start = find_codes(&data, 0xB3)[5];
+    let picture = find_codes(&data, 0)[5];
+    let extension = picture + 8;
+    assert_eq!(data[extension..extension + 4], [0, 0, 1, 0xB5]);
+    let mut unnoticed = 0;
+    for bit in start * 8..extension * 8 {
+        let mut flipped = data.clone();
+        flipped[bit / 8] ^= 0x80 >> (bit % 8);
+        let in_picture = bit >= picture * 8;
+        let what = format!("byte {}, bit {}", bit / 8 - start, bit % 8);
+        let ix = match index(&flipped, VideoCodec::Mpeg2, &Limits::default()) {
+            Ok(ix) => ix,
+            Err(e) => {
+                // Another size or format in the sequence header.
+                assert!(!in_picture && matches!(e, VideoError::Unsupported(_)));
+                continue;
+            }
+        };
+        assert_eq!(ix.frame_count(), 24, "{what}");
+        let (frames, result) = run(&flipped, &ix, 0..24);
+        if result.is_err() {
+            // The flip made it a B picture, which Task 6 decodes.
+            assert!(in_picture && matches!(result, Err(VideoError::Unsupported(_))));
+        } else {
+            assert_eq!(frames.len(), 24, "{what}");
+        }
+        for ((n, frame), plain) in frames.iter().zip(&plain) {
+            let reported = *n == 5 && is_damaged(frame);
+            assert!(reported || frame.planes == plain.planes, "{what}: {n}");
+        }
+        let silent = result.is_ok() && frames.iter().all(|(_, f)| !is_damaged(f));
+        unnoticed += usize::from(in_picture && silent);
+    }
+    // temporal_reference (10 bits), vbv_delay (16), and the 3 after them that say nothing here.
+    assert_eq!(unnoticed, 29);
 }
 
 #[test]

@@ -4,23 +4,19 @@ use std::ops::Range;
 
 use super::headers::{
     parse_picture, parse_picture_coding, parse_quant_matrix_ext, parse_sequence,
-    parse_sequence_ext, Matrix64, PictureCoding, PictureType, StartCodes, EXTENSION, PICTURE,
-    SEQUENCE,
+    parse_sequence_ext, Matrix64, PictureCoding, PictureType, StartCodes, EXTENSION, FIRST_SLICE,
+    LAST_SLICE, PICTURE, SEQUENCE,
 };
 use super::idct::idct;
 use super::vlc::{
     coefficient, dc_difference, macroblock_address_increment, motion_code, CoefficientTable,
     Syntax, TABLE_ONE, TABLE_ZERO,
 };
-use super::{check_repeat, HeadersInForce, Info};
+use super::{check_repeat, HeadersInForce, Info, IntraMatrix};
 use crate::bits::BitReader;
 use crate::{
     AccessUnit, ChromaFormat, Frame, FrameStatus, Plane, Samples, Segment, VideoError, VideoIndex,
 };
-
-/// Start codes of slices; the code says which macroblock row the slice is in.
-const FIRST_SLICE: u8 = 0x01;
-const LAST_SLICE: u8 = 0xAF;
 
 /// The scan orders of 7.3: the place in a block (row by row) of each coefficient as it is sent.
 const ZIGZAG: [u8; 64] = [
@@ -62,7 +58,7 @@ pub(crate) struct SegmentDecoder<'a> {
     early: Vec<(u32, Frame)>,
     /// Frames still to hand out.
     frames: Range<u32>,
-    /// The headers last used and the intra matrix they give, row by row.
+    /// The headers last used and the intra matrix of `intra_matrix`.
     matrix: Option<(HeadersInForce, [u8; 64])>,
 }
 
@@ -111,23 +107,24 @@ impl<'a> SegmentDecoder<'a> {
 
         let mut picture = Picture::new(self.index);
         let mut damage = Damage(None);
+        if unit.headless {
+            damage.note(|| "its picture header is lost or cannot be read".into());
+            return Ok(picture.into_frame(self.index, damage));
+        }
         let mut coding: Option<PictureCoding> = None;
-        let mut pictures = 0;
         let mut codes = StartCodes::new(bytes).peekable();
         while let Some((pos, code)) = codes.next() {
             let end = codes.peek().map_or(bytes.len(), |&(p, _)| p);
             let body = bytes.get(pos + 4..end).unwrap_or(&[]);
             match code {
                 PICTURE => {
-                    pictures += 1;
-                    // The index starts a unit at every picture it can read, so a second one here
-                    // is unreadable, and the slices after it are not this picture's.
                     coding = None;
                     match parse_picture(body).map(|h| h.kind) {
-                        Some(PictureType::I) if pictures == 1 => {}
+                        Some(PictureType::I) => {}
                         Some(PictureType::P) => return Err(unsupported("P pictures")),
                         Some(PictureType::B) => return Err(unsupported("B pictures")),
-                        _ => {
+                        // A picture without slices: the index does not list it.
+                        None => {
                             damage.note(|| "a picture header cannot be read".into());
                             continue;
                         }
@@ -149,12 +146,17 @@ impl<'a> SegmentDecoder<'a> {
                     }
                 }
                 FIRST_SLICE..=LAST_SLICE => {
-                    if let Some(coding) = &coding {
-                        let matrix = self.intra_matrix(unit.offset + pos)?;
-                        let slice = Slice::new(body, coding, &matrix);
-                        if let Err(reason) = slice.decode(code, &mut picture) {
-                            damage.note(|| format!("slice {code}: {reason}"));
-                        }
+                    let Some(coding) = &coding else {
+                        damage.note(|| "slices without a picture header".into());
+                        continue;
+                    };
+                    let (known, matrix) = self.intra_matrix(unit.offset + pos)?;
+                    if !known {
+                        damage.note(|| "the header with its quantiser matrix is lost".into());
+                    }
+                    let slice = Slice::new(body, coding, &matrix);
+                    if let Err(reason) = slice.decode(code, &mut picture) {
+                        damage.note(|| format!("slice {code}: {reason}"));
                     }
                 }
                 _ => {}
@@ -168,19 +170,21 @@ impl<'a> SegmentDecoder<'a> {
         Ok(picture.into_frame(self.index, damage))
     }
 
-    /// The intra matrix in force for a slice at `at`, row by row.
-    fn intra_matrix(&mut self, at: usize) -> Result<[u8; 64], VideoError> {
+    /// The intra matrix in force for a slice at `at`, row by row, and whether it is known to be
+    /// that; if not, it is the one of the last readable sequence header.
+    fn intra_matrix(&mut self, at: usize) -> Result<(bool, [u8; 64]), VideoError> {
         let headers = &self.index.headers;
         let i = headers.partition_point(|h| h.at < at);
         let now = i.checked_sub(1).map(|i| headers[i]);
         let now = now.ok_or_else(wrong_index)?;
+        let known = now.intra_matrix != IntraMatrix::Unknown;
         if let Some((headers, matrix)) = &self.matrix {
             if *headers == now {
-                return Ok(*matrix);
+                return Ok((known, *matrix));
             }
         }
-        let mut sent = self.sequence_matrix(now.sequence)?;
-        if let Some(at) = now.intra_matrix {
+        let mut sent = self.sequence_matrix(&now)?;
+        if let IntraMatrix::Extension(at) = now.intra_matrix {
             let body = body_at(self.stream, at, EXTENSION)?;
             sent = parse_quant_matrix_ext(body).ok_or_else(wrong_index)?;
         }
@@ -192,16 +196,19 @@ impl<'a> SegmentDecoder<'a> {
             matrix
         });
         self.matrix = Some((now, matrix));
-        Ok(matrix)
+        Ok((known, matrix))
     }
 
-    /// The matrix of the sequence header at `at`, which must describe the indexed pictures.
-    fn sequence_matrix(&self, at: usize) -> Result<Option<Matrix64>, VideoError> {
-        let body = body_at(self.stream, at, SEQUENCE)?;
+    /// The matrix of the sequence header in force, which must describe the indexed pictures.
+    fn sequence_matrix(&self, now: &HeadersInForce) -> Result<Option<Matrix64>, VideoError> {
+        let body = body_at(self.stream, now.sequence, SEQUENCE)?;
         let seq = parse_sequence(body).ok_or_else(wrong_index)?;
-        let ext = match StartCodes::new(body).next() {
-            Some((pos, EXTENSION)) => parse_sequence_ext(&body[pos + 4..]),
-            _ => None,
+        let ext = match now.sequence_ext {
+            Some(at) => {
+                let body = body_at(self.stream, at, EXTENSION)?;
+                Some(parse_sequence_ext(body).ok_or_else(wrong_index)?)
+            }
+            None => None,
         };
         let expected = Info {
             width: self.index.width,
@@ -255,8 +262,13 @@ fn needed_units(units: &[AccessUnit], frames: &Range<u32>) -> Vec<AccessUnit> {
     let mut needed = Vec::new();
     for unit in units.iter().rev() {
         let used = unit.reference && references > 0;
-        references -= u32::from(used);
+        // A headless unit may not be a reference at all, so it does not take another one's place.
+        references -= u32::from(used && !unit.headless);
         if used || frames.contains(&unit.display_index) {
+            if unit.headless {
+                needed.push(*unit);
+                continue;
+            }
             references = references.max(match (unit.keyframe, unit.reference) {
                 (true, _) => 0,
                 (false, true) => 1,
@@ -831,8 +843,23 @@ mod tests {
 
     #[test]
     fn only_units_that_the_wanted_frames_need_are_decoded() {
+        let needed_of = |kinds: &[(u32, char)], frames: Range<u32>| -> Vec<u32> {
+            let units: Vec<AccessUnit> = kinds
+                .iter()
+                .map(|&(display_index, kind)| AccessUnit {
+                    offset: 0,
+                    len: 0,
+                    display_index,
+                    keyframe: kind == 'I',
+                    reference: kind != 'B',
+                    headless: kind == '?',
+                })
+                .collect();
+            let units = needed_units(&units, &frames);
+            units.iter().map(|u| u.display_index).collect()
+        };
         // Decode order I2 B0 B1 P5 B3 B4 I8 B6 B7, shown as numbered; an open GOP at each end.
-        let kinds = [
+        let mut kinds = [
             (2, 'I'),
             (0, 'B'),
             (1, 'B'),
@@ -843,20 +870,7 @@ mod tests {
             (6, 'B'),
             (7, 'B'),
         ];
-        let units: Vec<AccessUnit> = kinds
-            .iter()
-            .map(|&(display_index, kind)| AccessUnit {
-                offset: 0,
-                len: 0,
-                display_index,
-                keyframe: kind == 'I',
-                reference: kind != 'B',
-            })
-            .collect();
-        let needed = |frames: Range<u32>| -> Vec<u32> {
-            let units = needed_units(&units, &frames);
-            units.iter().map(|u| u.display_index).collect()
-        };
+        let needed = |frames| needed_of(&kinds, frames);
         assert_eq!(needed(2..3), [2]);
         assert_eq!(needed(8..9), [8]);
         assert_eq!(needed(5..6), [2, 5]);
@@ -864,5 +878,9 @@ mod tests {
         assert_eq!(needed(6..7), [2, 5, 8, 6]);
         assert_eq!(needed(5..9), [2, 5, 8, 6, 7]);
         assert_eq!(needed(3..3), [] as [u32; 0]);
+        // A picture without a header needs nothing, and others may or may not need it.
+        kinds[4].1 = '?';
+        assert_eq!(needed_of(&kinds, 3..4), [3]);
+        assert_eq!(needed_of(&kinds, 4..5), [2, 5, 3, 4]);
     }
 }

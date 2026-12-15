@@ -742,3 +742,160 @@ fn a_change_of_progressive_sequence_is_refused() {
         e => panic!("{e}"),
     }
 }
+
+// ---- pictures without a readable header ---------------------------------------------------
+
+/// `picture` without its picture header: the coding extension and the slice are left.
+fn headless(picture: &[u8]) -> Vec<u8> {
+    picture[8..].to_vec()
+}
+
+/// A picture of a forbidden type, which makes its header unreadable.
+fn unreadable(tr: u64, structure: u64) -> Vec<u8> {
+    pic(tr, 0, structure)
+}
+
+fn display(ix: &VideoIndex) -> Vec<u32> {
+    let mut sorted: Vec<u32> = ix.units.iter().map(|u| u.display_index).collect();
+    let order = sorted.clone();
+    sorted.sort_unstable();
+    assert!(sorted.into_iter().eq(0..ix.frame_count()));
+    order
+}
+
+#[test]
+fn a_picture_with_an_unreadable_header_keeps_its_unit_and_its_place() {
+    // Decode I0 P3 B1 B2 | I2 B0 B1 P5 B3 B4, each picture lost in turn.
+    let kinds = [
+        (0, 1),
+        (3, 2),
+        (1, 3),
+        (2, 3),
+        (2, 1),
+        (0, 3),
+        (1, 3),
+        (5, 2),
+        (3, 3),
+        (4, 3),
+    ];
+    let order = [0, 3, 1, 2, 6, 4, 5, 9, 7, 8];
+    for lost in 0..kinds.len() {
+        let mut parts = vec![header(), gop(1)];
+        for (n, &(tr, ty)) in kinds.iter().enumerate() {
+            if n == 4 {
+                parts.push(gop(0));
+            }
+            parts.push(if n == lost {
+                unreadable(tr, 3)
+            } else {
+                pic(tr, ty, 3)
+            });
+        }
+        let ix = idx(&build(&parts)).unwrap();
+        assert_units(&ix, &parts, &[3, 1, 1, 1, 2, 1, 1, 1, 1, 1]);
+        assert_eq!(display(&ix), order, "picture {lost} lost");
+        assert!(!ix.units[lost].keyframe);
+        assert!(ix.units[lost].reference);
+        assert_frames_cover(&ix);
+    }
+}
+
+#[test]
+fn place_of_an_unreadable_picture_when_temporal_references_wrap() {
+    // One long GOP: the B pictures before P0 (that is 1024) have 1022 and 1023.
+    let parts = [
+        header(),
+        gop(1),
+        pic(1021, 1, 3),
+        pic(0, 2, 3),
+        unreadable(1022, 3),
+        pic(1023, 3, 3),
+        unreadable(3, 3),
+        pic(1, 3, 3),
+    ];
+    let ix = idx(&build(&parts)).unwrap();
+    assert_eq!(display(&ix), [0, 3, 1, 2, 5, 4]);
+}
+
+#[test]
+fn slices_behind_a_gop_or_sequence_header_are_a_picture() {
+    for lead in [gop(1), header()] {
+        let parts = [
+            header(),
+            pic(0, 1, 3),
+            lead,
+            headless(&pic(0, 1, 3)),
+            pic(1, 2, 3),
+        ];
+        let ix = idx(&build(&parts)).unwrap();
+        assert_units(&ix, &parts, &[2, 2, 1]);
+        assert_eq!(display(&ix), [0, 1, 2]);
+        assert!(!ix.units[1].keyframe && ix.units[1].reference);
+    }
+}
+
+#[test]
+fn headers_without_slices_are_not_a_picture() {
+    let cut = code(0, &[0]);
+    let no_type = code(0, &pack(&[(1, 10), (0, 3), (0xFFFF, 16)]));
+    for tail in [cut, no_type, gop(1), [header(), gop(1)].concat()] {
+        // At the end of a cut file, and in front of a whole picture.
+        let parts = [header(), pic(0, 1, 3), tail.clone()];
+        let ix = idx(&build(&parts)).unwrap();
+        assert_units(&ix, &parts, &[3]);
+        let parts = [header(), pic(0, 1, 3), gop(1), tail, pic(0, 1, 3)];
+        let ix = idx(&build(&parts)).unwrap();
+        assert_units(&ix, &parts, &[2, 3]);
+    }
+    // A readable picture header counts by itself.
+    let readable = code(0, &pack(&[(1, 10), (1, 3), (0xFFFF, 16)]));
+    let parts = [header(), pic(0, 1, 3), readable];
+    assert_units(&idx(&build(&parts)).unwrap(), &parts, &[2, 1]);
+}
+
+#[test]
+fn a_field_without_a_readable_header_still_pairs() {
+    let (top, bottom) = (pic(1, 1, 1), pic(1, 2, 2));
+    // Its start code taken for a slice's: the extension comes after that slice.
+    let mut as_slice = top.clone();
+    as_slice[3] = 0x20;
+    for (first, second) in [
+        (unreadable(1, 1), bottom.clone()),
+        (headless(&top), bottom.clone()),
+        (as_slice, bottom),
+        (top, unreadable(1, 2)),
+    ] {
+        let parts = [
+            header(),
+            pic(0, 1, 1),
+            pic(0, 2, 2),
+            gop(1),
+            first,
+            second,
+            pic(2, 2, 1),
+            pic(2, 2, 2),
+        ];
+        let ix = idx(&build(&parts)).unwrap();
+        assert_units(&ix, &parts, &[3, 3, 2]);
+    }
+}
+
+#[test]
+fn one_stray_slice_in_front_of_a_picture_is_not_a_picture() {
+    // A damaged start code of a GOP header or an extension can read as a slice's.
+    let stray = code(0x35, &[0x14, 0x8A, 0, 1]);
+    let parts = [header(), pic(0, 1, 3), gop(1), stray.clone(), pic(0, 1, 3)];
+    let ix = idx(&build(&parts)).unwrap();
+    assert_units(&ix, &parts, &[2, 3]);
+    // Two are a picture, even if its coding extension is lost with its header.
+    let parts = [
+        header(),
+        pic(0, 1, 3),
+        gop(1),
+        stray.clone(),
+        stray,
+        pic(1, 2, 3),
+    ];
+    let ix = idx(&build(&parts)).unwrap();
+    assert_units(&ix, &parts, &[2, 3, 1]);
+}
