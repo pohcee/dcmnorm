@@ -1508,6 +1508,11 @@ fn window_of(n: usize) -> (f64, f64) {
 #[test]
 fn a_single_frame_has_its_own_window() {
     const JPEG_LS: &str = "1.2.840.10008.1.2.4.80";
+    // JPEG-LS is only in builds that have its codec.
+    let mut targets = vec![MAIN, HTJ2K];
+    if cfg!(feature = "jpeg-ls-codec") {
+        targets.push(JPEG_LS);
+    }
     // The items for each frame, the shared one, and which of these each of the 4 frames takes.
     for (per_frame, shared, expected) in [
         (4, None, [0, 1, 2, 3]),
@@ -1515,7 +1520,7 @@ fn a_single_frame_has_its_own_window() {
         (2, Some(3), [0, 1, 3, 3]),
     ] {
         let native = with_grouped_windows(cine(320, 240, 1, 4), per_frame, shared);
-        for uid in [MAIN, JPEG_LS, HTJ2K] {
+        for &uid in &targets {
             let object = to(&native, uid);
             let decoded = to(&object, EXPLICIT);
             for (frame_index, group) in expected.into_iter().enumerate() {
@@ -1545,18 +1550,20 @@ fn a_single_frame_has_its_own_window() {
         }
     }
     // With fewer items than frames and nothing shared, the others have no window.
-    let object = to(
-        &with_grouped_windows(cine(320, 240, 1, 4), 2, None),
-        JPEG_LS,
-    );
-    let options = RenderPipelineOptions {
-        frame_index: 3,
-        ..Default::default()
-    };
-    let mut bare = object.clone();
-    bare.remove_element(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE);
-    let render = |object| render_dicom_frame_pixels(object, &options).unwrap().bytes;
-    assert!(render(&object) == render(&bare));
+    if cfg!(feature = "jpeg-ls-codec") {
+        let object = to(
+            &with_grouped_windows(cine(320, 240, 1, 4), 2, None),
+            JPEG_LS,
+        );
+        let options = RenderPipelineOptions {
+            frame_index: 3,
+            ..Default::default()
+        };
+        let mut bare = object.clone();
+        bare.remove_element(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE);
+        let render = |object| render_dicom_frame_pixels(object, &options).unwrap().bytes;
+        assert!(render(&object) == render(&bare));
+    }
 }
 
 /// Rows and Columns are the file's claim, and a small stream must not make a huge image of them.
