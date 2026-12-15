@@ -962,12 +962,14 @@ fn map_store_results(results: Vec<::dcmnorm::dicom_io::StoreScuResult>) -> Vec<S
         .collect()
 }
 
-/// Sends each of `files` via C-STORE to `destination` ("host:port"). Returns one
-/// `StoreScuResult` per file that could be read and sent - a non-zero status is just data in the
-/// result (the peer rejected that instance), not a raised error; this only raises if the
-/// association itself could not be established, or none of `files` could be read as DICOM at
-/// all. A file that cannot be read as DICOM gets no result at all, so fewer results than
-/// files means some were unreadable. `on_log`, if given, is called (synchronously) with a debug
+/// Sends each of `files` via C-STORE to `destination` ("host:port"). Returns one `StoreScuResult`
+/// per file that could be read and sent - a non-zero status is just data in the result (the peer
+/// rejected that instance), not a raised error; this raises if the association itself fails, or
+/// none of `files` could be read as DICOM at all. A file whose beginning does not read as DICOM
+/// is left out and gets no result, so fewer results than files means there were some. A file that
+/// turns out to be unreadable only later (cut off, say) raises an error, and the files after it
+/// are not sent; only a video then gets a result with an `error`, and the others still go out.
+/// `on_log`, if given, is called (synchronously) with a debug
 /// line for each notable DIMSE event.
 #[pyfunction]
 #[pyo3(signature = (destination, files, calling_ae_title=None, called_ae_title=None, max_pdu_length=None, never_transcode=None, timeout_ms=None, on_log=None))]

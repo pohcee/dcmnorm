@@ -53,6 +53,11 @@ holds Explicit and Implicit VR Little Endian only, which cannot carry it. Otherw
 reported as failed with the reason, and the other files are still sent. The same goes for a video
 that the receiver takes in no form that keeps its pixels.
 
+A file whose beginning does not read as DICOM is left out. Any other file than a video that turns out
+to be unreadable only when it is its turn (cut off, say) ends the operation with an error, and the
+files after it are not sent. The release at the end gets what is left of `--timeout`; if it comes too
+late, the connection is closed and the results of the files still count.
+
 ### C-FIND: query studies
 
 Query keys are DICOM keywords as `KEY=VALUE` (match) or bare `KEY` (return key, universal

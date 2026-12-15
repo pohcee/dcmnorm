@@ -3218,7 +3218,7 @@ fn store_scu_never_sends_a_video_with_loss() {
 }
 
 /// A video that no accepted context fits stays behind with its own error, whether the receiver took
-/// another video syntax or nothing for the class, and the files after it are still sent.
+/// another video syntax for its SOP class or nothing at all, and the other files are still sent.
 #[cfg(feature = "video-codec")]
 #[test]
 fn store_scu_leaves_a_video_without_context_behind() {
@@ -3239,6 +3239,32 @@ fn store_scu_leaves_a_video_without_context_behind() {
     let error = failed.error.as_ref().expect("an error");
     assert!(error.contains("1.2.840.10008.1.2.4.100"), "{error}");
     assert_eq!((sent.status, &sent.error), (0, &None));
+
+    // The receiver takes only the SOP class of the first file.
+    let image = fixture_path("mr_small.dcm");
+    let video = fixture_path("video/mpeg2/ipb_closed.dcm");
+    let class = |path: &PathBuf| {
+        let object = read_dicom_file(path).unwrap();
+        let class = object.meta().media_storage_sop_class_uid().to_owned();
+        class.trim_end_matches(['\0', ' ']).to_owned()
+    };
+    assert_ne!(class(&image), class(&video));
+    let explicit = uids::EXPLICIT_VR_LITTLE_ENDIAN;
+    let stored = store_to_peer(
+        &[image.clone(), video, image],
+        &[explicit, "1.2.840.10008.1.2.4.100"],
+        2,
+    );
+    assert_eq!(stored.received.len(), 2);
+    let [before, failed, after] = &stored.results[..] else {
+        panic!("{:?}", stored.results);
+    };
+    for sent in [before, after] {
+        assert_eq!((sent.status, &sent.error), (0, &None));
+    }
+    assert_eq!(failed.status, 0x0110);
+    let error = failed.error.as_ref().expect("an error");
+    assert!(error.contains("the receiver accepted none"), "{error}");
 }
 
 /// The same video with another transfer syntax in its file meta: what a neighbour of that syntax
@@ -3313,6 +3339,10 @@ fn store_scu_tells_the_truth_about_a_video_that_stays_behind() {
 fn store_scu_leaves_every_video_that_cannot_be_sent_behind() {
     use dcmnorm_core::value::{DataSetSequence, PixelFragmentSequence};
     const MPEG_2: &str = "1.2.840.10008.1.2.4.100";
+    const DAMAGED: &[&str] = &["converting it to", "damaged video data at frame 17"];
+    const CUT: &[&str] = &["cannot be got ready", "unexpected end"];
+    const CUT_AS_IT_IS: &[&str] = &["cannot be got ready", "validating", "cut.dcm"];
+    const ICON: &[&str] = &["cannot be got ready", "IconImageSequence"];
     let explicit = uids::EXPLICIT_VR_LITTLE_ENDIAN;
     let dir = std::env::temp_dir().join(format!("dcmnorm-store-bad-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
@@ -3357,19 +3387,29 @@ fn store_scu_leaves_every_video_that_cannot_be_sent_behind() {
     let icon_path = dir.join("icon.dcm");
     write_dicom_file(&mut object, &icon_path).unwrap();
 
-    for (name, bad, accepted) in [
-        ("damaged", &damaged_path, vec![explicit]),
-        ("cut", &cut_path, vec![explicit]),
+    // Each with what its error has to say, or nothing where the file goes out. One that is only
+    // damaged inside goes out as it is when the peer takes its syntax: that is the peer's to judge.
+    for (name, bad, accepted, causes) in [
+        ("damaged", &damaged_path, vec![explicit], DAMAGED),
+        ("cut", &cut_path, vec![explicit], CUT),
         // Its own syntax accepted: the check before the bytes go out.
-        ("cut, as it is", &cut_path, vec![MPEG_2, explicit]),
-        ("damaged, as it is", &damaged_path, vec![MPEG_2, explicit]),
-        ("icon", &icon_path, vec![explicit]),
-        ("icon, as it is", &icon_path, vec![MPEG_2, explicit]),
+        (
+            "cut, as it is",
+            &cut_path,
+            vec![MPEG_2, explicit],
+            CUT_AS_IT_IS,
+        ),
+        (
+            "damaged, as it is",
+            &damaged_path,
+            vec![MPEG_2, explicit],
+            &[],
+        ),
+        ("icon", &icon_path, vec![explicit], ICON),
+        ("icon, as it is", &icon_path, vec![MPEG_2, explicit], &[]),
     ] {
         let files = [good.clone(), bad.clone(), good.clone()];
-        // A file that is only damaged inside goes out as it is when the peer takes its syntax:
-        // that is the peer's to judge.
-        let as_it_is = name == "damaged, as it is" || name == "icon, as it is";
+        let as_it_is = causes.is_empty();
         let arriving = if as_it_is { 3 } else { 2 };
         let stored = store_to_peer(&files, &accepted, arriving);
         assert_eq!(stored.received.len(), arriving, "{name}");
@@ -3383,7 +3423,11 @@ fn store_scu_leaves_every_video_that_cannot_be_sent_behind() {
             continue;
         }
         assert_eq!(behind.status, 0x0110, "{name}");
-        assert!(behind.error.is_some(), "{name}");
+        let error = behind.error.as_ref().unwrap();
+        for cause in causes {
+            assert!(error.contains(cause), "{name}: {cause} in {error}");
+        }
+        assert!(stored.log.iter().any(|line| line.contains(error)), "{name}");
     }
     fs::remove_dir_all(&dir).unwrap();
 }
@@ -3448,14 +3492,23 @@ fn a_limit_reached_while_a_video_is_got_ready_ends_the_call() {
         .to_owned();
 
     /// Acts when the conversion of the video begins, after the last check before it.
-    struct AtFirstAnswer(Box<dyn Fn() + Send + Sync>, std::sync::Once);
-    impl DimseLogger for AtFirstAnswer {
+    struct AtConversion(Box<dyn Fn() + Send + Sync>);
+    impl DimseLogger for AtConversion {
         fn log(&self, message: String) {
             if message.contains("too long to send uncompressed") {
-                self.1.call_once(|| (self.0)());
+                (self.0)();
             }
         }
     }
+    let reached = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = || reached.load(std::sync::atomic::Ordering::SeqCst);
+    let at_conversion = |act: Box<dyn Fn() + Send + Sync>| {
+        let reached = reached.clone();
+        Box::new(AtConversion(Box::new(move || {
+            reached.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            act();
+        })))
+    };
 
     // Cancelled.
     let (handle, addr) = peer(sop_class.clone());
@@ -3470,10 +3523,9 @@ fn a_limit_reached_while_a_video_is_got_ready_ends_the_call() {
             max_pdu_length: 16384,
             never_transcode: false,
             timeout: None,
-            on_log: Some(Box::new(AtFirstAnswer(
-                Box::new(move || setter.request(CancelMode::Release)),
-                std::sync::Once::new(),
-            ))),
+            on_log: Some(at_conversion(Box::new(move || {
+                setter.request(CancelMode::Release)
+            }))),
             cancel: Some(cancel),
         },
     );
@@ -3481,6 +3533,7 @@ fn a_limit_reached_while_a_video_is_got_ready_ends_the_call() {
         matches!(result, Err(DimseError::Cancelled(_))),
         "{result:?}"
     );
+    assert_eq!(count(), 1, "the limit was reached in the conversion");
     handle.join().unwrap();
 
     // Out of time.
@@ -3493,19 +3546,164 @@ fn a_limit_reached_while_a_video_is_got_ready_ends_the_call() {
             called_ae_title: Some("MOCK-SCP".to_owned()),
             max_pdu_length: 16384,
             never_transcode: false,
-            timeout: Some(std::time::Duration::from_millis(800)),
-            on_log: Some(Box::new(AtFirstAnswer(
-                Box::new(|| std::thread::sleep(std::time::Duration::from_millis(1000))),
-                std::sync::Once::new(),
-            ))),
+            // Passes when the test says so, not while the machine is busy with something else.
+            timeout: Some(std::time::Duration::from_secs(3600)),
+            on_log: Some(at_conversion(Box::new(|| {
+                super::dimse::DEADLINE_PASSED.set(true);
+            }))),
             cancel: None,
         },
     );
+    super::dimse::DEADLINE_PASSED.set(false);
     assert!(
         matches!(result, Err(DimseError::AbsoluteTimeout)),
         "{result:?}"
     );
+    assert_eq!(count(), 2, "the limit was reached in the conversion");
     handle.join().unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Sends `files` to a peer that takes Explicit VR Little Endian only, answers the first `answers` of
+/// them, and leaves the release without an answer for `silence`.
+fn store_to_silent_peer(
+    files: &[PathBuf],
+    answers: usize,
+    silence: std::time::Duration,
+    timeout: std::time::Duration,
+    on_log: Box<dyn DimseLogger>,
+    cancel: Option<std::sync::Arc<CancelSignal>>,
+) -> Result<Vec<super::StoreScuResult>, DimseError> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut association = dcmnorm_dimse::association::server::ServerAssociationOptions::new()
+            .ae_title("MOCK-SCP")
+            .promiscuous(true)
+            .with_transfer_syntax(uids::EXPLICIT_VR_LITTLE_ENDIAN)
+            .establish(stream)
+            .unwrap();
+        for _ in 0..answers {
+            let (pc_id, request, _) = dimse_recv_command_with_data(&mut association);
+            let response = InMemDicomObject::command_from_element_iter([
+                DataElement::new(tags::COMMAND_FIELD, VR::US, dicom_value!(U16, [0x8001])),
+                DataElement::new(
+                    tags::MESSAGE_ID_BEING_RESPONDED_TO,
+                    VR::US,
+                    dicom_value!(U16, [dimse_message_id(&request)]),
+                ),
+                DataElement::new(
+                    tags::COMMAND_DATA_SET_TYPE,
+                    VR::US,
+                    dicom_value!(U16, [0x0101]),
+                ),
+                DataElement::new(tags::STATUS, VR::US, dicom_value!(U16, [0x0000])),
+            ]);
+            dimse_send_command(&mut association, pc_id, &response);
+        }
+        let _ = association.receive();
+        std::thread::sleep(silence);
+        let _ = association.send(&dcmnorm_dimse::pdu::Pdu::ReleaseRP);
+    });
+    store_scu(
+        &addr.to_string(),
+        files,
+        StoreScuOptions {
+            calling_ae_title: "TEST-SCU".to_owned(),
+            called_ae_title: Some("MOCK-SCP".to_owned()),
+            max_pdu_length: 16384,
+            never_transcode: false,
+            timeout: Some(timeout),
+            on_log: Some(on_log),
+            cancel,
+        },
+    )
+}
+
+/// Runs `act` on every line of the log that has `marker`.
+struct OnLog<F>(&'static str, F);
+impl<F: Fn() + Send + Sync> DimseLogger for OnLog<F> {
+    fn log(&self, message: String) {
+        if message.contains(self.0) {
+            (self.1)();
+        }
+    }
+}
+
+/// The release has only what is left of the time of the call, also when nothing was read before it,
+/// and what the receiver has answered is kept when the release comes too late.
+#[cfg(feature = "video-codec")]
+#[test]
+fn a_late_release_neither_holds_up_a_store_nor_loses_its_results() {
+    use std::time::{Duration, Instant};
+    let image = fixture_path("mr_small.dcm");
+    // Too long to be sent uncompressed: it stays behind without a word to the peer.
+    let video = fixture_path("video/mpeg2/ipb_closed.dcm");
+    super::mpeg::LONGEST_NATIVE.set(100_000);
+    for (files, answers, statuses) in [
+        (vec![image.clone()], 1, vec![0]),
+        (vec![image, video.clone()], 1, vec![0, 0x0110]),
+        (vec![video], 0, vec![0x0110]),
+    ] {
+        let timeout = Duration::from_secs(2);
+        let begin = Instant::now();
+        // Most of the time is gone when the last file has its result.
+        let marker = if statuses.ends_with(&[0x0110]) {
+            "the video was not sent"
+        } else {
+            "received C-STORE-RSP"
+        };
+        let late = OnLog(marker, || std::thread::sleep(Duration::from_millis(1700)));
+        let silence = Duration::from_secs(6);
+        let results = store_to_silent_peer(&files, answers, silence, timeout, Box::new(late), None)
+            .expect("the results");
+        let took = begin.elapsed();
+        assert!(
+            took < Duration::from_millis(2900),
+            "{statuses:?} took {took:?}"
+        );
+        let got: Vec<u16> = results.iter().map(|r| r.status).collect();
+        assert_eq!(got, statuses);
+    }
+    super::mpeg::LONGEST_NATIVE.set(0xFFFF_FFFE);
+}
+
+/// When a limit is reached between two files, the next one is not even opened.
+#[test]
+fn no_file_is_read_after_a_limit() {
+    let dir = std::env::temp_dir().join(format!("dcmnorm-store-stop-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let first = fixture_path("mr_small.dcm");
+    for late in [false, true] {
+        let second = dir.join("second.dcm");
+        fs::copy(&first, &second).unwrap();
+        let cancel = CancelSignal::new();
+        let (setter, gone) = (cancel.clone(), second.clone());
+        // Reading the second file would fail with an error of its own.
+        let after_first = OnLog("received C-STORE-RSP", move || {
+            fs::remove_file(&gone).unwrap();
+            if late {
+                super::dimse::DEADLINE_PASSED.set(true);
+            } else {
+                setter.request(CancelMode::Abort);
+            }
+        });
+        let result = store_to_silent_peer(
+            &[first.clone(), second],
+            1,
+            std::time::Duration::ZERO,
+            std::time::Duration::from_secs(3600),
+            Box::new(after_first),
+            Some(cancel),
+        );
+        super::dimse::DEADLINE_PASSED.set(false);
+        match result {
+            Err(DimseError::AbsoluteTimeout) if late => {}
+            Err(DimseError::Cancelled(_)) if !late => {}
+            other => panic!("{other:?}"),
+        }
+    }
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -3531,11 +3729,11 @@ fn store_scu_leaves_a_video_that_cannot_be_decoded_behind() {
     };
     assert_eq!((sent.status, &sent.error), (0, &None));
     assert_eq!(failed.status, 0x0110);
-    assert!(failed.error.is_some());
-    assert!(stored
-        .log
-        .iter()
-        .any(|line| line.contains(failed.error.as_ref().unwrap())));
+    let error = failed.error.as_ref().unwrap();
+    for cause in ["converting it to", "damaged video data at frame 17"] {
+        assert!(error.contains(cause), "{cause} in {error}");
+    }
+    assert!(stored.log.iter().any(|line| line.contains(error)));
     fs::remove_dir_all(&dir).unwrap();
 }
 

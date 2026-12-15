@@ -999,12 +999,14 @@ struct StoreScuOptionsIn {
     timeout_ms: Option<u32>,
 }
 
-/// Sends each of `files_json` (a JSON array of paths) via C-STORE to `destination`
-/// ("host:port"). Returns a JSON array of `{"sopInstanceUid", "status", "error"}` objects, one per file
-/// that could be read and sent - a non-zero status is just data in the result (the peer rejected
-/// that instance), not a raised error; this only raises if the association itself could not be
-/// established, or none of the files could be read as DICOM at all. A file that cannot be read as
-/// DICOM gets no result at all, so fewer results than files means some were unreadable.
+/// Sends each of `files_json` (a JSON array of paths) via C-STORE to `destination` ("host:port").
+/// Returns a JSON array of `{"sopInstanceUid", "status", "error"}` objects, one per file that
+/// could be read and sent - a non-zero status is just data in the result (the peer rejected that
+/// instance), not a raised error; this raises if the association itself fails, or none of the
+/// files could be read as DICOM at all. A file whose beginning does not read as DICOM is left out
+/// and gets no result, so fewer results than files means there were some. A file that turns out
+/// to be unreadable only later (cut off, say) raises an error, and the files after it are not
+/// sent; only a video then gets a result with an `error`, and the others still go out.
 #[no_mangle]
 pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeStoreScu<'local>(
     mut env: JNIEnv<'local>,

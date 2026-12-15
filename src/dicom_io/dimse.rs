@@ -831,11 +831,13 @@ fn probe_store_file(path: &Path) -> Result<StoreFile, DimseError> {
 /// openjpeg/kakadu/jpeg-ls/ffmpeg) can transcode a strictly wider set of source transfer syntaxes
 /// than the storescu CLI's uncompressed-only fallback did.
 ///
-/// Returns one [`StoreScuResult`] per file that could be probed and sent (a file that cannot be read
-/// as DICOM gets none, so fewer results than files means some were unreadable); only association-level
-/// failure (can't connect, no acceptable presentation context at all) is a hard `Err` - a
+/// Returns one [`StoreScuResult`] per file that could be probed (a file whose beginning does not read
+/// as DICOM gets none, so fewer results than files means that there were some). Failure of the
+/// association (can't connect, no acceptable presentation context at all) is a hard `Err`; a
 /// per-file non-success Status is just data in the result, not a thrown error, since the caller
-/// is in a better position to decide which statuses are retryable/fatal. A video that fits no
+/// is in a better position to decide which statuses are retryable/fatal. A file that could be probed
+/// (its beginning reads) and then turns out to be unreadable, say because it was cut off, ends the
+/// call with an `Err`, and the files after it are not sent - unless it is a video, see below. A video that fits no
 /// accepted context without losing pixels is not sent either, also when the receiver accepted nothing
 /// for its class, and nor is one that cannot be converted; its result has an `error`, and the other
 /// files are still sent.
@@ -938,7 +940,10 @@ pub fn store_scu(
         }
     }
 
-    release_and_log(assoc, logger, || {
+    // Every file has its result by now. A release that is late or fails does not take them away, as
+    // in `echo_scu` and `move_scu` (see `release_and_log`): the caller would send everything again.
+    // It only may not hold up the call beyond its deadline.
+    let _ = release_within_deadline(assoc, deadline, logger, || {
         let sent = results.iter().filter(|r| r.error.is_none()).count();
         format!("association released ({sent} instance(s) sent)")
     });
@@ -1096,7 +1101,11 @@ fn check_send_limits(
     cancel: Option<&CancelSignal>,
 ) -> Result<(), DimseError> {
     if let Some(deadline) = deadline {
-        if Instant::now() >= deadline {
+        #[cfg(not(test))]
+        let passed = false;
+        #[cfg(test)]
+        let passed = DEADLINE_PASSED.get();
+        if passed || Instant::now() >= deadline {
             return Err(DimseError::AbsoluteTimeout);
         }
     }
@@ -1106,6 +1115,12 @@ fn check_send_limits(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Lets a test say when the deadline of a send passes, however slow the machine is.
+    pub(super) static DEADLINE_PASSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Wraps a `Write` sink (such as `PDataWriter`) to check `deadline` and `cancel` between chunks
@@ -1254,6 +1269,8 @@ fn prepare_store<'a>(
 ) -> Result<Prepared<'a>, Unready> {
     use std::io::{Seek, SeekFrom};
 
+    // Nothing more is read once the call is over.
+    check_send_limits(deadline, cancel)?;
     let behind = |why| Unready::Behind(no_context_for_video(file, why, never_transcode));
     let (pc, ts) = match select_store_presentation_context(file, negotiated) {
         Err(DimseError::NoAcceptablePresentationContext { .. })
@@ -1833,14 +1850,15 @@ fn run_find(
     Ok(matches)
 }
 
-/// Releases a C-FIND association within what is left of the query's absolute `deadline`: the
-/// A-RELEASE-RQ write and the A-RELEASE-RP read each get the remaining time as their socket
+/// Releases the association of a C-FIND or C-STORE within what is left of the call's absolute
+/// `deadline`: the A-RELEASE-RQ write and the A-RELEASE-RP read each get the remaining time as their socket
 /// timeout, so a peer that never answers the release can't hold the call past its deadline. With
 /// no deadline this is `release_and_log`. A peer that acknowledges in time, or that closes or
-/// misbehaves before the deadline, leaves the query's result as it was (logged, as
+/// misbehaves before the deadline, leaves the operation's result as it was (logged, as
 /// `release_and_log` does). A release still unacknowledged when the deadline passes is
-/// `AbsoluteTimeout`, the same result as a query that ran out of time before its final response,
-/// since the caller asked for the whole exchange to finish by then.
+/// `AbsoluteTimeout`, which a query returns, as one that ran out of time before its final response,
+/// since the caller asked for the whole exchange to finish by then. `store_scu` keeps its results:
+/// they say what the peer has stored.
 fn release_within_deadline(
     assoc: ClientAssociation<TcpStream>,
     deadline: Option<Instant>,
