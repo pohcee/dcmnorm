@@ -1503,7 +1503,7 @@ export interface TranslationEstimate {
  * H.264 and HEVC are decoded in full to count their frames with FFmpeg, so this can
  * take time for them; MPEG-2 is counted without decoding.
  */
-export declare function videoFrameCountNote(filePath: string): Promise<unknown>
+export declare function videoFrameCountNote(filePath: string): Promise<string | null>
 
 export interface VolumeRenderOptions {
   /** 'composite' (default, color DVR through a transfer function), 'mip', 'minip' or 'average'. */

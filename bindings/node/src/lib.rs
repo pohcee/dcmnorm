@@ -503,7 +503,7 @@ impl Task for VideoFrameCountNoteTask {
 ///
 /// H.264 and HEVC are decoded in full to count their frames with FFmpeg, so this can
 /// take time for them; MPEG-2 is counted without decoding.
-#[napi]
+#[napi(ts_return_type = "Promise<string | null>")]
 pub fn video_frame_count_note(file_path: String) -> AsyncTask<VideoFrameCountNoteTask> {
     AsyncTask::new(VideoFrameCountNoteTask {
         file_path: PathBuf::from(file_path),

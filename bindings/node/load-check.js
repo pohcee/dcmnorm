@@ -18,7 +18,7 @@ const EXPLICIT_VR_LE = "1.2.840.10008.1.2.1";
 // (the addon is already loaded here, so this is only about the commands it starts).
 const withoutFfmpeg = (process.env.PATH || "")
   .split(path.delimiter)
-  .filter((dir) => !dir || !["ffmpeg", "ffmpeg.exe"].some((name) => fs.existsSync(path.join(dir, name))));
+  .filter((dir) => !["ffmpeg", "ffmpeg.exe"].some((name) => fs.existsSync(path.join(dir, name))));
 process.env.PATH = withoutFfmpeg.join(path.delimiter);
 
 (async () => {
