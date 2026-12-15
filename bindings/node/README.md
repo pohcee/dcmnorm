@@ -126,6 +126,8 @@ const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO,
 - `editTags(filePath, options?: { outputPath?, set?: Record<string,string>, remove?: string[], removePrivateTags?: boolean }): Promise<void>`
   — set/remove attributes; writes back in place unless `outputPath` is given.
 - `transcode(filePath, outputPath, transferSyntaxUid): Promise<void>`.
+  Converting a video corrects NumberOfFrames to the frames that are there, without a warning, so
+  compare its value before and after if you need to know about missing frames.
 - `checkDicom(filePath): Promise<boolean>`.
 - `writeDicomdir(entries: { fileId: string[], json?: string, format?: 'flat'|'standard', path?: string, transferSyntaxUid?: string }[], outputPath, options?: { fileSetId?, sopInstanceUid?, creationDate? }): Promise<{ records, recordTypes: { recordType, count }[], synthesized: { recordType, entity, attribute, value, source? }[], warnings: string[] }>`
   — writes a DICOMDIR (Media Storage Directory, Explicit VR Little Endian) for a File-set, the

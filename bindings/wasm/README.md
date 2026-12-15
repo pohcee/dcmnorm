@@ -103,7 +103,9 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
 - `readJson(bytes: Uint8Array, options?: ReadJsonOptions): string`
 - `writeJson(json: string, options?: WriteJsonOptions): Uint8Array`
 - `editTags(bytes: Uint8Array, options?: EditTagsOptions): Uint8Array`
-- `transcode(bytes: Uint8Array, transferSyntaxUid: string): Uint8Array`
+- `transcode(bytes: Uint8Array, transferSyntaxUid: string): Uint8Array` —
+  converting a video corrects NumberOfFrames to the frames that are there, without a warning, so
+  compare its value before and after if you need to know about missing frames.
 - `renderFrame(bytes: Uint8Array, options?: RenderFrameOptions): RenderedFrame` — `options.region: {x, y, width, height}` renders only that rectangle of the frame (source pixels), applied before `outputWidth`/`outputHeight`/`scaleMaxSize`, bounding boxes and padding (so `{ region, scaleMaxSize: 512 }` scales the ROI to fit 512px). A region partly outside the image is clamped to it; an empty or fully outside one throws.
 - `describeWsi(files: Uint8Array[]): WsiLevel[]` — the pyramid formed by one or more VL Whole Slide Microscopy instances of the same series (one buffer per level), base level first: total pixel matrix and tile size, `TILED_FULL`/`TILED_SPARSE`, focal planes, optical paths, downsample, ...
 - `renderWsi(files: Uint8Array[], options?: RenderWsiOptions): RenderedWsi` — stitches the slide's tiles into one JPEG/PNG/raw image. `region` is in base level pixels (default: the whole slide); the level is chosen as the coarsest one that still has the requested `outputWidth`/`outputHeight`/`scaleMaxSize` resolution (or forced with `level`), and only tiles intersecting the region are decoded. Missing `TILED_SPARSE` tiles are filled with `backgroundColor` (default white); `focalPlane`/`opticalPath` select the plane; outputs over `maxOutputPixels` (default 100 megapixels) throw. The result adds `level`, `region`, `levelRegion` and `tilesDecoded` to the usual `RenderedFrame` fields.

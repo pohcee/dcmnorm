@@ -150,6 +150,8 @@ than crashing the JVM - every entry point runs the actual dcmnorm call through R
 - `Dcmnorm.editTags(filePath[, EditTagsOptions])` - set/remove attributes; writes back in place
   unless `EditTagsOptions.outputPath` is given.
 - `Dcmnorm.transcode(filePath, outputPath, transferSyntaxUid)`.
+  Converting a video corrects NumberOfFrames to the frames that are there, without a warning, so
+  compare its value before and after if you need to know about missing frames.
 - `Dcmnorm.checkDicom(filePath) -> boolean`.
 - `Dcmnorm.writeDicomdir(List<DicomdirEntry> entries, outputPath[, WriteDicomdirOptions]) -> WriteDicomdirResult`
   - writes a DICOMDIR (Media Storage Directory, Explicit VR Little Endian) for a File-set, the

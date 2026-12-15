@@ -114,6 +114,8 @@ unless it's caught at the FFI boundary.
 - `edit_tags(file_path, output_path=None, set: dict[str,str]=None, remove: list[str]=None, remove_private_tags: bool=None) -> None`
   - set/remove attributes; writes back in place unless `output_path` is given.
 - `transcode(file_path, output_path, transfer_syntax_uid) -> None`.
+  Converting a video corrects NumberOfFrames to the frames that are there, without a warning, so
+  compare its value before and after if you need to know about missing frames.
 - `check_dicom(file_path) -> bool`.
 - `write_dicomdir(entries: list[DicomdirEntry | dict], output_path, file_set_id=None, sop_instance_uid=None) -> WriteDicomdirResult`
   - writes a DICOMDIR (Media Storage Directory, Explicit VR Little Endian) for a File-set, the

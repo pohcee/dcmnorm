@@ -82,7 +82,8 @@ const DEFAULT_PRIORITY = Object.freeze({
   "studies.wsiTile": "texture",
 });
 
-// MPEG-2, MPEG-4 AVC/H.264 and HEVC/H.265: dcmnorm decodes them with ffmpeg, which the browser has not.
+// Video that this source does not offer. MPEG-4 AVC/H.264 and HEVC/H.265 need ffmpeg, which the browser has not. The
+// wasm module decodes MPEG-2 (.100, .101) by itself, but the viewer does not offer that yet.
 export const VIDEO_TRANSFER_SYNTAXES = Object.freeze(
   new Set([
     "1.2.840.10008.1.2.4.100", "1.2.840.10008.1.2.4.100.1", "1.2.840.10008.1.2.4.101", "1.2.840.10008.1.2.4.101.1",

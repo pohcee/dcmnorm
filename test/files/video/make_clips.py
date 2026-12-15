@@ -5,10 +5,10 @@ are committed. Run through Docker (FFmpeg lives only in the image, and is a test
 
     test/files/video/make.sh
 
-Everything is table-driven (CLIPS below): stage 2 and 4 add H.264 and HEVC rows. Frames come
-from numpy with fixed seeds and are encoded by FFmpeg with one thread and `-bitexact`, so the
-same image gives the same bytes. Rows with a `plan` hold what FFmpeg cannot encode (field pictures,
-16x8 motion compensation, dual prime); mpeg2_writer.py codes those.
+Everything is table-driven (CLIPS below), one row for each clip. Frames come from numpy with fixed
+seeds and are encoded by FFmpeg with one thread and `-bitexact`, so the same image gives the same
+bytes. Rows with a `plan` hold what FFmpeg cannot encode (field pictures, 16x8 motion compensation,
+dual prime); mpeg2_writer.py codes those.
 
 Every synthetic frame carries its number in the top 16 rows: 16 blocks of 16x16 luma pixels from
 the left, block b white (235) if bit b of the frame number is set, else black (16). Chroma is

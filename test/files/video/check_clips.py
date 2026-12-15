@@ -1,11 +1,11 @@
-"""Checks the committed video test clips against manifest.json and the rules in the plan.
+"""Checks the committed video test clips against manifest.json and the rules below.
 
     test/files/video/make.sh check       (pydicom is in the image)
     python3 test/files/video/check_clips.py   (if pydicom 2.4+ is installed)
 
 Fails unless every manifest file exists, every DICOM opens with matching Rows, Columns,
 NumberOfFrames and TransferSyntaxUID, PixelData is one fragment holding the stream, every `real`
-clip is credited in SOURCES.md, and the directory is at most 15 MB.
+clip is credited in SOURCES.md, the clips take at most 4 MB and the directory at most 15 MB.
 """
 
 import json
@@ -15,7 +15,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 LIMIT = 15 * 1024 * 1024
-STAGE_1_LIMIT = 4 * 1024 * 1024
+CLIPS_LIMIT = 4 * 1024 * 1024
 FIELDS = [
     "file", "codec", "container", "transfer_syntax", "dicom", "width", "height", "frames", "fps",
     "interlaced", "grey", "markers", "damaged_frames", "kind", "decoded_sha256",
@@ -99,8 +99,8 @@ def main():
     if total > LIMIT:
         fail(f"directory is {total} bytes, over 15 MB")
     clips = sum(p.stat().st_size for p in HERE.rglob("*") if p.is_file() and p.parent != HERE)
-    if clips > STAGE_1_LIMIT:
-        fail(f"stage 1 clips are {clips} bytes, over 4 MB")
+    if clips > CLIPS_LIMIT:
+        fail(f"the clips are {clips} bytes, over 4 MB")
 
     for message in errors:
         print("FAIL:", message)
