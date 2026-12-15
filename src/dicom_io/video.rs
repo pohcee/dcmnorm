@@ -246,8 +246,9 @@ pub(crate) fn decode_one(video: &DicomVideo, frame: u32) -> Result<Vec<u8>, Stri
 /// The rate to signal in a stream with this label, or why the video must not have the label and
 /// what to use instead.
 ///
-/// Rates are compared as whole numbers, because they mostly come from a FrameTime in rounded
-/// milliseconds: 33 is meant as 30 frames a second.
+/// `fps` is the rate that the file records, or the default one. For Main Level it is rounded to a
+/// whole number, because it mostly comes from a FrameTime in rounded milliseconds: 33 is meant as
+/// 30 frames a second. High Level judges the attributes as they are written, see `Written`.
 pub(crate) fn check_label(
     uid: &str,
     width: u32,
@@ -267,7 +268,20 @@ pub(crate) fn label(
     fps: f64,
     h264: bool,
 ) -> Result<Rational, String> {
-    rate_for(uid, width, height, samples, fps).map_err(|broken| {
+    label_written(uid, width, height, samples, fps, &[], h264)
+}
+
+/// `label` for a file whose rates are known as written.
+pub(crate) fn label_written(
+    uid: &str,
+    width: u32,
+    height: u32,
+    samples: u16,
+    fps: f64,
+    written: &[Written],
+    h264: bool,
+) -> Result<Rational, String> {
+    rate_for(uid, width, height, samples, fps, written).map_err(|broken| {
         if let Some(reason) = mpeg::refuse_fragmentable(uid) {
             return reason;
         }
@@ -276,7 +290,7 @@ pub(crate) fn label(
         }
         let other = [MAIN_LEVEL, HIGH_LEVEL]
             .into_iter()
-            .find(|other| rate_for(other, width, height, samples, fps).is_ok());
+            .find(|other| rate_for(other, width, height, samples, fps, written).is_ok());
         let advice = match (other, h264_for(width, height, fps)) {
             (Some(other), _) => format!("Use {other} instead."),
             // H.264 keeps the rate, and lossless HTJ2K keeps the pixels too.
@@ -318,6 +332,7 @@ fn rate_for(
     height: u32,
     samples: u16,
     fps: f64,
+    written: &[Written],
 ) -> Result<Rational, String> {
     let whole = |num| Rational { num, den: 1 };
     let shown = (fps * 10.0).round() / 10.0;
@@ -371,27 +386,273 @@ fn rate_for(
                     ))
                 }
             };
-            // The rate is recorded as CineRate or FrameTime, which are rounded: 30 for 29.97, 33 or
-            // 33.33 ms for 30. A recorded rate is taken to be a rate of the table when its frame
-            // time is within half a millisecond of the table's, the most that rounding to whole
-            // milliseconds can move it. That passes 33 ms and 17 ms, and refuses 24 fps (41.67 ms,
-            // 1.7 ms from 25) and 10 fps. The table's rates differ by more than this, but for 30
-            // and 29.97, or 60 and 59.94, which cannot be told apart: the nearer one is signalled.
-            let millis = |r: &Rational| 1000.0 * f64::from(r.den) / f64::from(r.num);
-            let off = |r: &Rational| (millis(r) - 1000.0 / fps).abs();
-            let nearest = rates
-                .iter()
-                .filter(|r| off(r) <= 0.5)
-                .min_by(|a, b| off(a).total_cmp(&off(b)));
-            nearest.copied().ok_or_else(|| {
-                format!(
-                    "{NAME} allows {named} frames a second for {width}x{height} ({RATE_RULE}, \
-                     PS3.5 8.2.6), not {shown}"
-                )
-            })
+            // A file without a rate is at the default one, which it writes as a CineRate.
+            let default = [Written::CineRate(fps.to_string())];
+            let written = if written.is_empty() {
+                &default[..]
+            } else {
+                written
+            };
+            // Every rate that the file records must fit the one that the stream signals.
+            let mut candidates = rates.to_vec();
+            let mut first: Option<&Written> = None;
+            for w in written {
+                let fitting: Vec<Rational> = rates
+                    .iter()
+                    .copied()
+                    .filter(|r| w.fits(*r) == Some(true))
+                    .collect();
+                if fitting.is_empty() {
+                    return Err(format!(
+                        "{NAME} allows {named} frames a second for {width}x{height} ({RATE_RULE}, \
+                         PS3.5 8.2.6), but {} ({} frames a second){}",
+                        w.describe(),
+                        (w.approx_fps() * 10.0).round() / 10.0,
+                        // Nor can it agree with the others.
+                        written
+                            .iter()
+                            .filter(|other| *other != w)
+                            .map(|other| format!(", so it disagrees with {}", other.describe()))
+                            .collect::<String>()
+                    ));
+                }
+                candidates.retain(|r| fitting.contains(r));
+                match first {
+                    None => first = Some(w),
+                    Some(earlier) if candidates.is_empty() => {
+                        return Err(format!(
+                            "{NAME} cannot signal one frame rate for {width}x{height} that \
+                             agrees with both {} and {} ({RATE_RULE}, PS3.5 8.2.6)",
+                            earlier.describe(),
+                            w.describe()
+                        ));
+                    }
+                    Some(_) => {}
+                }
+            }
+            // Of several that fit (30 and 29.97 for a 33 ms, say) the one nearest to the first.
+            let target = written.first().map_or(fps, Written::approx_fps);
+            let nearest = candidates.iter().min_by(|a, b| {
+                let distance = |r: &&Rational| (f64::from(r.num) / f64::from(r.den) - target).abs();
+                distance(a).total_cmp(&distance(b))
+            });
+            Ok(*nearest.expect("a rate fits"))
         }
         _ => Err(format!("{uid} is not an MPEG-2 transfer syntax")),
     }
+}
+
+/// A frame rate as the file writes it. How far the text is rounded or cut off is known from its
+/// last digit, and decides which rates of PS3.5 table 8-2 it may mean.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Written {
+    /// Frames a second.
+    CineRate(String),
+    /// Milliseconds a frame.
+    FrameTime(String),
+    /// Milliseconds a frame for each frame: judged by its mean.
+    FrameTimeVector(Vec<String>),
+}
+
+/// A number of the form m * 10^s, with m written out; one unit of its last digit is 10^s.
+#[derive(Clone, Copy)]
+struct Decimal {
+    m: i128,
+    s: i32,
+}
+
+/// A fraction with a positive denominator. Every operation is checked: what overflows is no fit.
+#[derive(Clone, Copy)]
+struct Frac {
+    n: i128,
+    d: i128,
+}
+
+impl Frac {
+    fn power_of_ten(s: i32) -> Option<Frac> {
+        let p = 10i128.checked_pow(s.unsigned_abs())?;
+        Some(if s >= 0 {
+            Frac { n: p, d: 1 }
+        } else {
+            Frac { n: 1, d: p }
+        })
+    }
+
+    fn of(x: Decimal) -> Option<Frac> {
+        let p = Frac::power_of_ten(x.s)?;
+        Some(Frac {
+            n: x.m.checked_mul(p.n)?,
+            d: p.d,
+        })
+    }
+
+    fn plus(self, o: Frac) -> Option<Frac> {
+        Some(Frac {
+            n: self
+                .n
+                .checked_mul(o.d)?
+                .checked_add(o.n.checked_mul(self.d)?)?,
+            d: self.d.checked_mul(o.d)?,
+        })
+    }
+
+    fn times(self, k: i128) -> Option<Frac> {
+        Some(Frac {
+            n: self.n.checked_mul(k)?,
+            d: self.d,
+        })
+    }
+
+    fn less(self, o: Frac) -> Option<bool> {
+        Some(self.n.checked_mul(o.d)? < o.n.checked_mul(self.d)?)
+    }
+
+    fn float(self) -> f64 {
+        self.n as f64 / self.d as f64
+    }
+}
+
+/// `text` as written: digits with an optional point and exponent. At most 15 digits.
+fn decimal(text: &str) -> Option<Decimal> {
+    let text = text.trim();
+    let text = text.strip_prefix('+').unwrap_or(text);
+    let (number, exponent) = match text.split_once(['e', 'E']) {
+        Some((number, exponent)) => (number, exponent.parse::<i32>().ok()?),
+        None => (text, 0),
+    };
+    let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+    let digits = format!("{whole}{fraction}");
+    if digits.is_empty()
+        || digits.len() > 15
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+        || exponent.unsigned_abs() > 30
+    {
+        return None;
+    }
+    let fraction = i32::try_from(fraction.len()).ok()?;
+    Some(Decimal {
+        m: digits.parse().ok()?,
+        s: exponent - fraction,
+    })
+}
+
+impl Written {
+    /// The attribute and what it says, for a message.
+    fn describe(&self) -> String {
+        match self {
+            Written::CineRate(text) => format!("CineRate is {text}"),
+            Written::FrameTime(text) => format!("FrameTime is {text}"),
+            Written::FrameTimeVector(texts) => {
+                format!(
+                    "FrameTimeVector is {} (judged by its mean)",
+                    texts.join("\\")
+                )
+            }
+        }
+    }
+
+    /// The value and one unit of its last digit; for a vector the mean and the coarsest unit.
+    fn value(&self) -> Option<(Frac, Frac)> {
+        match self {
+            Written::CineRate(text) | Written::FrameTime(text) => {
+                let x = decimal(text)?;
+                Some((Frac::of(x)?, Frac::power_of_ten(x.s)?))
+            }
+            Written::FrameTimeVector(texts) => {
+                let all: Vec<Decimal> = texts.iter().map(|t| decimal(t)).collect::<Option<_>>()?;
+                let finest = all.iter().map(|x| x.s).min()?;
+                let coarsest = all.iter().map(|x| x.s).max()?;
+                let mut sum = 0i128;
+                for x in &all {
+                    let scaled =
+                        x.m.checked_mul(10i128.checked_pow((x.s - finest).unsigned_abs())?)?;
+                    sum = sum.checked_add(scaled)?;
+                }
+                let mean = Frac::of(Decimal { m: sum, s: finest })?;
+                let mean = Frac {
+                    n: mean.n,
+                    d: mean.d.checked_mul(i128::try_from(all.len()).ok()?)?,
+                };
+                Some((mean, Frac::power_of_ten(coarsest)?))
+            }
+        }
+    }
+
+    /// The rate in frames a second, for choosing between rates that fit.
+    fn approx_fps(&self) -> f64 {
+        match (self, self.value()) {
+            (Written::CineRate(_), Some((v, _))) => v.float(),
+            (_, Some((v, _))) if v.float() > 0.0 => 1000.0 / v.float(),
+            _ => 0.0,
+        }
+    }
+
+    /// Whether the file may have meant `rate`. A CineRate is a table rate rounded to the digits
+    /// that are written (30 for 29.97): v - u/2 <= rate < v + u/2. A FrameTime is rounded or cut
+    /// off at its last digit (33 or 33.3 for 30; 16 or 17 for 60): v - u/2 <= t < v + u, for t the
+    /// frame time of the rate. Nothing else fits, so that 49 and 51 are not 50. `None` if the
+    /// numbers are too large to compare, which fits nothing.
+    fn fits(&self, rate: Rational) -> Option<bool> {
+        let (v, u) = self.value()?;
+        let twice_v = v.times(2)?;
+        let below = twice_v.plus(u.times(-1)?)?;
+        match self {
+            Written::CineRate(_) => {
+                let above = twice_v.plus(u)?;
+                let r = Frac {
+                    n: i128::from(rate.num),
+                    d: i128::from(rate.den),
+                }
+                .times(2)?;
+                Some(!r.less(below)? && r.less(above)?)
+            }
+            _ => {
+                let above = twice_v.plus(u.times(2)?)?;
+                let t = Frac {
+                    n: 1000 * i128::from(rate.den),
+                    d: i128::from(rate.num),
+                }
+                .times(2)?;
+                Some(!t.less(below)? && t.less(above)?)
+            }
+        }
+    }
+}
+
+/// The rates that the file records, as written, each usable one of CineRate, FrameTime and
+/// FrameTimeVector. What `mpeg::recorded_frame_rate` takes the first of.
+fn written_rates(object: &DefaultDicomObject) -> Vec<Written> {
+    let usable = |tag| -> Vec<String> {
+        let text = object.get(tag).and_then(|e| e.to_str().ok());
+        text.iter()
+            .flat_map(|text| text.split('\\'))
+            .map(str::trim)
+            .filter(|value| {
+                value
+                    .parse::<f64>()
+                    .is_ok_and(|number| number.is_finite() && number > 0.0)
+            })
+            .map(str::to_owned)
+            .collect()
+    };
+    let mut rates = Vec::new();
+    rates.extend(
+        usable(tags::CINE_RATE)
+            .into_iter()
+            .next()
+            .map(Written::CineRate),
+    );
+    rates.extend(
+        usable(tags::FRAME_TIME)
+            .into_iter()
+            .next()
+            .map(Written::FrameTime),
+    );
+    let vector = usable(tags::FRAME_TIME_VECTOR);
+    if !vector.is_empty() {
+        rates.push(Written::FrameTimeVector(vector));
+    }
+    rates
 }
 
 /// The H.264 transfer syntax whose level allows this video (ITU-T H.264 table A-1), if we can write
@@ -577,11 +838,20 @@ pub(crate) fn encode(object: &DefaultDicomObject, uid: &str) -> Result<Vec<u8>, 
     // names the nearest rate.
     let recorded = mpeg::recorded_frame_rate(object).filter(|_| source.frames > 1);
     let fps = recorded.unwrap_or(25.0);
+    // Only High Level compares the attributes themselves with the stream.
+    let written = if recorded.is_some() && uid == HIGH_LEVEL {
+        written_rates(object)
+    } else {
+        Vec::new()
+    };
     let (width, height) = (u32::from(shape.columns), u32::from(shape.rows));
     let samples = shape.samples_per_pixel;
-    let frame_rate = check_label(uid, width, height, samples, fps)
+    let frame_rate = label_written(uid, width, height, samples, fps, &written, true)
         // Only a refusal needs to know about FFmpeg.
-        .or_else(|_| label(uid, width, height, samples, fps, mpeg::can_write_h264()))?;
+        .or_else(|_| {
+            let h264 = mpeg::can_write_h264();
+            label_written(uid, width, height, samples, fps, &written, h264)
+        })?;
     let config = Mpeg2Config {
         width,
         height,

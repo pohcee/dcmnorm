@@ -381,21 +381,12 @@ fn label_rules() {
         // FrameTime is often rounded: 33.3 ms and 33 ms both mean 30 a second.
         (MAIN, 720, 480, 3, 1000.0 / 33.3, rate(30, 1)),
         (MAIN, 720, 480, 3, 1000.0 / 33.0, rate(30, 1)),
-        // PS3.5 table 8-2: the rates of the table, as they are rounded in the attributes.
+        // High Level goes by the attributes as written: see `high_level_judges_the_written_rates`.
         (HIGH, 1920, 1080, 3, 25.0, rate(25, 1)),
-        (HIGH, 1920, 1080, 3, 29.97, rate(30000, 1001)),
         (HIGH, 1920, 1080, 3, 30.0, rate(30, 1)),
-        (HIGH, 1920, 1080, 1, 1000.0 / 33.367, rate(30000, 1001)),
-        (HIGH, 1920, 1080, 3, 1000.0 / 33.33, rate(30, 1)),
-        (HIGH, 1920, 1080, 3, 1000.0 / 33.0, rate(30, 1)),
-        (HIGH, 1920, 1080, 3, 1000.0 / 40.0, rate(25, 1)),
         (HIGH, 1280, 720, 3, 50.0, rate(50, 1)),
         (HIGH, 1280, 720, 3, 59.94, rate(60000, 1001)),
         (HIGH, 1280, 720, 3, 60.0, rate(60, 1)),
-        (HIGH, 1280, 720, 3, 1000.0 / 16.6, rate(60, 1)),
-        (HIGH, 1280, 720, 3, 1000.0 / 16.67, rate(60, 1)),
-        (HIGH, 1280, 720, 3, 1000.0 / 17.0, rate(60000, 1001)),
-        (HIGH, 1280, 720, 3, 1000.0 / 20.0, rate(50, 1)),
     ] {
         let what = format!("{uid} {width}x{height} at {fps}");
         assert_eq!(
@@ -443,7 +434,6 @@ fn label_rules() {
             48.0,
             vec!["8.2.6", "48", "50", H264, HTJ2K],
         ),
-        (HIGH, 1280, 720, 3, 1000.0 / 41.67, vec!["24", HTJ2K]),
         (HIGH, 1280, 720, 3, 1000.0 / 16.0, vec!["62.5", HTJ2K]),
         (HIGH, 1280, 720, 3, 35.0, vec!["35", HTJ2K]),
         // Odd sizes, and what is beyond H.264's levels, have no video syntax to go to.
@@ -516,35 +506,166 @@ fn ten_fps_keeps_its_timing() {
 }
 
 /// What the attributes of a file may say for High Level, rounded as they usually are.
+/// High Level takes a rate of table 8-2 as the file wrote it: a CineRate that is a table rate
+/// rounded to its digits, a FrameTime (or the mean of a FrameTimeVector) that is the frame time of
+/// one rounded or cut off at its last digit.
 #[test]
-fn high_level_takes_the_rounded_rates_of_its_table() {
-    for (tag, vr, value, signalled) in [
-        (tags::CINE_RATE, VR::IS, "30", (30, 1)),
-        (tags::CINE_RATE, VR::IS, "60", (60, 1)),
-        (tags::CINE_RATE, VR::IS, "29.97", (30000, 1001)),
-        (tags::FRAME_TIME, VR::DS, "33.33", (30, 1)),
-        (tags::FRAME_TIME, VR::DS, "33", (30, 1)),
-        (tags::FRAME_TIME, VR::DS, "40", (25, 1)),
-        (tags::FRAME_TIME, VR::DS, "16.67", (60, 1)),
+fn high_level_judges_the_written_rates() {
+    use super::video::{label_written, Written};
+    let rate = |num, den| Rational { num, den };
+    let cine = |text: &str| Written::CineRate(text.to_owned());
+    let time = |text: &str| Written::FrameTime(text.to_owned());
+    let vector =
+        |texts: &[&str]| Written::FrameTimeVector(texts.iter().map(|t| t.to_string()).collect());
+    let at = |width, height, written: &[Written]| {
+        label_written(HIGH, width, height, 3, 25.0, written, true)
+    };
+    let hd = |written: &[Written]| at(1280, 720, written);
+    for (written, expected) in [
+        (vec![cine("25")], rate(25, 1)),
+        (vec![cine("30")], rate(30, 1)),
+        (vec![cine("29.97")], rate(30000, 1001)),
+        (vec![cine("50")], rate(50, 1)),
+        (vec![cine("60")], rate(60, 1)),
+        (vec![cine("59.94")], rate(60000, 1001)),
+        (vec![time("40")], rate(25, 1)),
+        (vec![time("40.0")], rate(25, 1)),
+        (vec![time("4.0E1")], rate(25, 1)),
+        (vec![time("33")], rate(30, 1)),
+        (vec![time("33.3")], rate(30, 1)),
+        (vec![time("33.33")], rate(30, 1)),
+        (vec![time("33.37")], rate(30000, 1001)),
+        (vec![time("33.367")], rate(30000, 1001)),
+        (vec![time("20")], rate(50, 1)),
+        // Rounded or cut off.
+        (vec![time("17")], rate(60000, 1001)),
+        (vec![time("16")], rate(60, 1)),
+        (vec![time("16.6")], rate(60, 1)),
+        (vec![time("16.67")], rate(60, 1)),
+        (vec![time("16.68")], rate(60000, 1001)),
+        // The mean of the vector, at the digits of its coarsest value.
+        (vec![vector(&["16.67", "16.66"])], rate(60, 1)),
+        (vec![vector(&["40", "40.0"])], rate(25, 1)),
+        // All of them, and the one rate they share.
+        (vec![cine("30"), time("33.37")], rate(30000, 1001)),
+        (vec![cine("30"), time("33.33")], rate(30, 1)),
+        (
+            vec![cine("60"), time("16.67"), vector(&["16.7", "16.6"])],
+            rate(60, 1),
+        ),
     ] {
+        assert_eq!(hd(&written), Ok(expected), "{written:?}");
+    }
+    for written in [
+        // Not rounded or cut off from a rate of the table.
+        vec![cine("49")],
+        vec![cine("51")],
+        vec![cine("59")],
+        vec![cine("61")],
+        vec![cine("24")],
+        vec![cine("10")],
+        vec![time("20.4")],
+        vec![time("16.39")],
+        vec![time("33.8")],
+        vec![time("19")],
+        vec![time("21")],
+        vec![time("39")],
+        vec![time("41")],
+        vec![time("41.67")],
+        vec![vector(&["100", "100"])],
+        // They disagree.
+        vec![cine("30"), time("100")],
+        vec![cine("25"), time("33.33")],
+        vec![time("33.37"), cine("25")],
+        vec![cine("30"), time("33.33"), vector(&["33.37"])],
+        // 1080 lines have no 50 and 60.
+        vec![cine("60")],
+        vec![time("20")],
+    ] {
+        let wide = written == vec![cine("60")] || written == vec![time("20")];
+        let result = if wide {
+            at(1920, 1080, &written)
+        } else {
+            hd(&written)
+        };
+        let message = result.expect_err(&format!("{written:?}"));
+        assert!(
+            message.contains("8.2.6") && message.contains(HTJ2K),
+            "{message}"
+        );
+    }
+    // The refusal names the attribute, its value and the other one.
+    let message = hd(&[cine("30"), time("100")]).unwrap_err();
+    assert!(
+        message.contains("CineRate is 30") && message.contains("FrameTime is 100"),
+        "{message}"
+    );
+    let message = hd(&[time("20.4")]).unwrap_err();
+    assert!(message.contains("FrameTime is 20.4"), "{message}");
+}
+
+/// What comes of the attributes of a file, all of them: `.101` signals the one rate that every one
+/// of them fits, and the attributes are left as they were.
+#[test]
+fn high_level_checks_every_recorded_rate() {
+    let attributes = |pairs: &[(&str, &str)]| {
         let mut source = cine(1280, 720, 1, 2);
-        put_text(&mut source, tag, vr, value);
+        for (name, value) in pairs {
+            let (tag, vr) = match *name {
+                "CineRate" => (tags::CINE_RATE, VR::IS),
+                "FrameTime" => (tags::FRAME_TIME, VR::DS),
+                _ => (tags::FRAME_TIME_VECTOR, VR::DS),
+            };
+            put_text(&mut source, tag, vr, value);
+        }
+        source
+    };
+    for (pairs, signalled) in [
+        (vec![("CineRate", "30")], (30, 1)),
+        (vec![("FrameTime", "33.33")], (30, 1)),
+        (vec![("CineRate", "30"), ("FrameTime", "33.33")], (30, 1)),
+        (
+            vec![("CineRate", "30"), ("FrameTime", "33.37")],
+            (30000, 1001),
+        ),
+        (
+            vec![("CineRate", "60"), ("FrameTimeVector", "0\\16.7\\16.6")],
+            (60, 1),
+        ),
+    ] {
+        let source = attributes(&pairs);
         let encoded = to(&source, HIGH);
-        assert_eq!(signalled_rate(&encoded), signalled, "{value}");
-        // The attributes keep what they said.
-        assert_eq!(text(&encoded, tag).as_deref(), Some(value));
+        assert_eq!(signalled_rate(&encoded), signalled, "{pairs:?}");
+        for (name, value) in &pairs {
+            let tag = match *name {
+                "CineRate" => tags::CINE_RATE,
+                "FrameTime" => tags::FRAME_TIME,
+                _ => tags::FRAME_TIME_VECTOR,
+            };
+            assert_eq!(text(&encoded, tag).as_deref(), Some(*value));
+        }
     }
-    for (tag, vr, value) in [
-        (tags::CINE_RATE, VR::IS, "24"),
-        (tags::CINE_RATE, VR::IS, "10"),
-        (tags::FRAME_TIME, VR::DS, "41.67"),
-        (tags::FRAME_TIME_VECTOR, VR::DS, "0\\100"),
+    for pairs in [
+        vec![("CineRate", "30"), ("FrameTime", "100")],
+        vec![("CineRate", "25"), ("FrameTime", "33.33")],
+        vec![("CineRate", "24")],
+        vec![("FrameTime", "20.4")],
+        vec![("FrameTime", "33.3"), ("FrameTimeVector", "0\\40\\40")],
     ] {
-        let mut source = cine(1280, 720, 1, 2);
-        put_text(&mut source, tag, vr, value);
-        let message = refusal(&source, HIGH);
-        assert!(message.contains("8.2.6"), "{value}: {message}");
+        let message = refusal(&attributes(&pairs), HIGH);
+        assert!(message.contains("8.2.6"), "{pairs:?}: {message}");
+        for (name, _) in &pairs {
+            assert!(
+                message.contains(name) || pairs.len() == 1,
+                "{pairs:?}: {message}"
+            );
+        }
     }
+    // Main Level keeps its order: the first recorded rate, and the rest is not looked at.
+    let mut main = cine(320, 240, 1, 2);
+    put_text(&mut main, tags::CINE_RATE, VR::IS, "25");
+    put_text(&mut main, tags::FRAME_TIME, VR::DS, "100");
+    assert_eq!(signalled_rate(&to(&main, MAIN)), (25, 1));
 }
 
 /// Without a recorded rate nothing disagrees with the 25 in the stream, so High Level takes the
