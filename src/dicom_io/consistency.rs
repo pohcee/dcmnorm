@@ -2,8 +2,8 @@
 //! metadata is internally consistent - as opposed to `probe_dicom_file_for_sop_class_uid`
 //! (`--check-dicom`), which only checks that the bytes parse as DICOM at all. Every rule here
 //! reads already-parsed header/dataset values (and, for encapsulated pixel data, peeks the first
-//! few bytes of the first fragment) - none of them run an actual pixel codec, so this stays cheap
-//! enough for a full-archive batch scan.
+//! few bytes of the first fragment, or looks for the picture headers of an MPEG-2 stream) - none of
+//! them run an actual pixel codec, so this stays cheap enough for a full-archive batch scan.
 //!
 //! The relationships checked mirror ones this crate already enforces reactively, deep inside
 //! `render`/`io`/`jpeg_ls`/`jpeg_xl`/`mpeg`/the transcode adapters, as differently-shaped errors
@@ -16,7 +16,10 @@ use dcmnorm_core::Tag;
 use dcmnorm_dictionary::{tags, uids};
 use dcmnorm_object::DefaultDicomObject;
 
-use super::io::{is_jpeg2000_transfer_syntax, normalize_transfer_syntax_uid};
+use super::io::{
+    is_jpeg2000_transfer_syntax, is_mpeg_transfer_syntax, normalize_transfer_syntax_uid,
+};
+use super::mpeg;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Severity {
@@ -477,7 +480,10 @@ fn check_pixel_structure(object: &DefaultDicomObject, findings: &mut Vec<Consist
 
     match pixel_data.value().fragments() {
         Some(fragments) => {
-            if fragments.len() < number_of_frames {
+            // A video is one stream, as a rule in one fragment, however many frames it has.
+            let is_video = is_mpeg_transfer_syntax(object.meta().transfer_syntax());
+            let needed = if is_video { 1 } else { number_of_frames };
+            if fragments.len() < needed {
                 push(
                     findings,
                     Severity::Error,
@@ -487,6 +493,21 @@ fn check_pixel_structure(object: &DefaultDicomObject, findings: &mut Vec<Consist
                          {} encoded fragment(s) - there is no way to hold that many frames",
                         fragments.len()
                     ),
+                    vec![tags::NUMBER_OF_FRAMES, tags::PIXEL_DATA],
+                );
+            }
+            // MPEG-2 only: H.264 and HEVC frames are counted by decoding them all with FFmpeg, which
+            // is too slow for this check and may not be installed.
+            if let Some((note, frames_wrong)) = mpeg::quick_frame_count_note(object) {
+                push(
+                    findings,
+                    if frames_wrong {
+                        Severity::Error
+                    } else {
+                        Severity::Warning
+                    },
+                    "pixel/video-frame-count-mismatch",
+                    note,
                     vec![tags::NUMBER_OF_FRAMES, tags::PIXEL_DATA],
                 );
             }

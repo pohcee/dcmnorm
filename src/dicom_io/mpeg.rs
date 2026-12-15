@@ -196,17 +196,81 @@ pub(crate) fn can_write_h264() -> bool {
         && (cfg!(feature = "ffmpeg-codec-linked") || super::io::ffmpeg_available())
 }
 
-/// After encoding, the attributes that describe the pixels.
-pub(crate) fn set_encoded_attributes(object: &mut DefaultDicomObject, target_uid: &str) {
+/// The length of the native frames, without padding.
+pub(crate) fn native_length(object: &DefaultDicomObject) -> u64 {
+    let held = object
+        .get(tags::PIXEL_DATA)
+        .and_then(|e| e.value().primitive())
+        .map_or(0, |value| value.calculate_byte_len() as u64);
+    let frames = DeclaredFrames::of(object).count.unwrap_or(1).max(1);
+    // YBR_FULL_422 has less than this, everything else exactly as much.
+    let most = Shape::of(object).map_or(held, |s| s.frame_len().saturating_mul(frames));
+    held.min(most)
+}
+
+/// After encoding `native` bytes of frames to `encoded` bytes of video, the attributes that describe
+/// the pixels.
+pub(crate) fn set_encoded_attributes(
+    object: &mut DefaultDicomObject,
+    target_uid: &str,
+    native: u64,
+    encoded: u64,
+) {
     #[cfg(feature = "video-codec")]
     if is_native_video(target_uid) {
         video::set_encoded_attributes(object);
     }
-    let _ = (object, target_uid);
+    mark_as_lossy(object, target_uid, native as f64 / encoded.max(1) as f64);
+}
+
+/// Says that the pixels have been through a lossy codec (PS3.3 C.7.6.1.1.5), at which ratio and by
+/// which method, after any such steps before.
+fn mark_as_lossy(object: &mut DefaultDicomObject, uid: &str, ratio: f64) {
+    let method = match without_fragmentable(uid) {
+        "1.2.840.10008.1.2.4.100" | "1.2.840.10008.1.2.4.101" => "ISO_13818_2",
+        "1.2.840.10008.1.2.4.107" | "1.2.840.10008.1.2.4.108" => "ISO_23008_2",
+        _ => "ISO_14496_10",
+    };
+    let earlier = |tag| -> Vec<String> {
+        let text = object.get(tag).and_then(|e| e.to_str().ok());
+        text.map(|text| text.trim_matches([' ', '\0']).to_owned())
+            .filter(|text| !text.is_empty())
+            .map_or(Vec::new(), |text| {
+                text.split('\\').map(str::to_owned).collect()
+            })
+    };
+    let mut ratios = earlier(tags::LOSSY_IMAGE_COMPRESSION_RATIO);
+    let mut methods = earlier(tags::LOSSY_IMAGE_COMPRESSION_METHOD);
+    // Value n of one belongs to value n of the other, and files often have only one of the two (our
+    // JPEG encoder writes no method). Empty values stand for what they do not say.
+    let steps = ratios.len().max(methods.len());
+    ratios.resize(steps, String::new());
+    methods.resize(steps, String::new());
+    ratios.push(format!("{ratio:.6}"));
+    methods.push(method.to_owned());
+
+    object.put(DataElement::new(
+        tags::LOSSY_IMAGE_COMPRESSION,
+        VR::CS,
+        PrimitiveValue::from("01"),
+    ));
+    for (tag, vr, values) in [
+        (tags::LOSSY_IMAGE_COMPRESSION_RATIO, VR::DS, ratios),
+        (tags::LOSSY_IMAGE_COMPRESSION_METHOD, VR::CS, methods),
+    ] {
+        object.put(DataElement::new(
+            tag,
+            vr,
+            PrimitiveValue::Strs(values.into()),
+        ));
+    }
 }
 
 /// After decoding to `length` bytes, the attributes that the video knows better: the bit depth, and
 /// NumberOfFrames where it does not say what the stream holds.
+///
+/// LossyImageCompression and what goes with it stay as they are. A video that came without them
+/// does not get them: its ratio is not known, and absent attributes say no more than the video did.
 pub(crate) fn set_decoded_attributes(object: &mut DefaultDicomObject, length: usize) {
     set_eight_bits(object);
     let Ok(shape) = Shape::of(object) else {
@@ -402,6 +466,19 @@ pub fn video_frame_count_note(object: &DefaultDicomObject) -> Option<String> {
     let claim = VideoFrameClaim::of(object)?;
     let (held, incomplete) = count_frames(object).ok()?;
     claim.note(held, incomplete)
+}
+
+/// The note for `--check-dicom-logic`, and whether it is about the frames themselves and not only
+/// about attributes for each of them. For video that is counted without decoding it or calling
+/// FFmpeg: MPEG-2.
+pub(super) fn quick_frame_count_note(object: &DefaultDicomObject) -> Option<(String, bool)> {
+    if !is_native_video(transfer_syntax_uid(object)) {
+        return None;
+    }
+    let claim = VideoFrameClaim::of(object)?;
+    let (held, incomplete) = count_frames(object).ok()?;
+    let frames_wrong = claim.number_of_frames.count != Some(held) || incomplete.is_some();
+    Some((claim.note(held, incomplete)?, frames_wrong))
 }
 
 /// How many frames the object's stream holds, and what its container lost.

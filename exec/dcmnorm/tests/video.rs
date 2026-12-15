@@ -59,6 +59,34 @@ fn stderr(output: &Output) -> String {
 const EXPLICIT: &str = "1.2.840.10008.1.2.1";
 const MAIN: &str = "1.2.840.10008.1.2.4.100";
 
+/// A whole video in one fragment is what PS3.5 asks for. The check needs no FFmpeg, not even for
+/// the video that it cannot count without.
+#[test]
+fn the_logic_check_takes_healthy_video_and_never_calls_ffmpeg() {
+    let run = Run::new("logic");
+    let video = run.path("video.dcm");
+    let made = run.dcmnorm(&[&clip("us2.dcm"), &video, "--transfer-syntax", MAIN]);
+    assert!(made.status.success(), "{}", stderr(&made));
+    let healthy = clip("video/mpeg2/ipb_closed.dcm");
+    for file in [&video, &healthy, &clip("video/h264/h264_small.dcm")] {
+        let output = run.dcmnorm(&["--check-dicom-logic", file]);
+        let said = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "{said}");
+    }
+
+    let wrong = run.path("wrong.dcm");
+    let set = run.dcmnorm(&[&healthy, &wrong, "--set", "NumberOfFrames=50"]);
+    assert!(set.status.success(), "{}", stderr(&set));
+    let output = run.dcmnorm(&["--check-dicom-logic", "--verbose", &wrong]);
+    assert_eq!(output.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        said.contains("[error] pixel/video-frame-count-mismatch: NumberOfFrames is 50"),
+        "{said}"
+    );
+    assert!(!run.ffmpeg_was_called());
+}
+
 #[test]
 fn mpeg2_never_calls_ffmpeg() {
     let run = Run::new("no-ffmpeg");

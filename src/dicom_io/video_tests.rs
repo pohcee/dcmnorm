@@ -1080,6 +1080,209 @@ fn h264_in_mp4_is_read_by_ffmpeg() {
     assert_eq!(pixels(&native), expected);
 }
 
+/// What `--check-dicom-logic` says of the pixels: each finding's rule and whether it is an error.
+fn logic(object: &DefaultDicomObject) -> Vec<(&'static str, bool)> {
+    let report = super::check_dicom_logic(object);
+    let finding = |f: &super::ConsistencyFinding| (f.rule_id, f.severity == super::Severity::Error);
+    let findings = report.findings.iter().map(finding);
+    findings
+        .filter(|(rule, _)| rule.starts_with("pixel/"))
+        .collect()
+}
+
+/// PS3.5 puts a whole video into one fragment, so fewer fragments than frames are no fault.
+#[test]
+fn a_healthy_video_passes_the_logic_check() {
+    let mut checked = 0;
+    for entry in manifest() {
+        if !entry["damaged_frames"].as_array().unwrap().is_empty() {
+            continue;
+        }
+        let name = format!("video/{}", entry["dicom"].as_str().unwrap());
+        let mut object = read(&name);
+        assert_eq!(logic(&object), [], "{name}");
+        // The same in the fragmentable syntax, in two fragments.
+        let uid = format!("{}.1", object.meta().transfer_syntax());
+        set_transfer_syntax(&mut object, &uid);
+        let whole = fragments(&object).concat();
+        let (first, second) = whole.split_at((whole.len() / 2) & !1);
+        set_fragments(&mut object, vec![], vec![first.to_vec(), second.to_vec()]);
+        assert_eq!(logic(&object), [], "{name} as {uid}");
+        checked += 1;
+    }
+    assert!(checked >= 12, "{checked} clips");
+    for samples in [1, 3] {
+        assert_eq!(logic(&to(&cine(320, 240, samples, 7), MAIN)), []);
+    }
+}
+
+#[test]
+fn the_logic_check_finds_a_wrong_frame_count() {
+    const COUNT: &str = "pixel/video-frame-count-mismatch";
+    for declared in ["999", "5", "junk"] {
+        let mut object = clip("ipb_closed");
+        put_text(&mut object, tags::NUMBER_OF_FRAMES, VR::IS, declared);
+        assert_eq!(logic(&object), [(COUNT, true)], "{declared}");
+        let report = super::check_dicom_logic(&object);
+        let note = video_frame_count_note(&object).unwrap();
+        assert_eq!(report.findings[0].message, note);
+    }
+
+    // The count is right, only the times are for another one: every frame is still there.
+    let mut object = clip("ipb_closed");
+    put_text(&mut object, tags::FRAME_TIME_VECTOR, VR::DS, "40\\40");
+    assert_eq!(logic(&object), [(COUNT, false)]);
+
+    // No video at all.
+    let mut empty = clip("ipb_closed");
+    set_fragments(&mut empty, vec![], vec![]);
+    let too_few = "pixel/encapsulated-fragment-count-too-low";
+    assert_eq!(logic(&empty), [(too_few, true)]);
+}
+
+fn lossy(object: &DefaultDicomObject) -> [Option<String>; 3] {
+    [
+        tags::LOSSY_IMAGE_COMPRESSION,
+        tags::LOSSY_IMAGE_COMPRESSION_RATIO,
+        tags::LOSSY_IMAGE_COMPRESSION_METHOD,
+    ]
+    .map(|tag| text(object, tag))
+}
+
+fn some(values: [&str; 3]) -> [Option<String>; 3] {
+    values.map(|v| Some(v.to_owned()))
+}
+
+/// Native size by encoded size, as the JPEG encoder writes it.
+fn ratio(native: &DefaultDicomObject, encoded: &DefaultDicomObject) -> f64 {
+    pixels(native).len() as f64 / fragments(encoded).concat().len() as f64
+}
+
+#[test]
+fn encoded_video_is_marked_as_lossy() {
+    for samples in [1, 3] {
+        for (uid, columns, rows) in [(MAIN, 320, 240), (HIGH, 1280, 720)] {
+            let native = cine(columns, rows, samples, 3);
+            let encoded = to(&native, uid);
+            let [flag, written, method] = lossy(&encoded);
+            assert_eq!(flag.as_deref(), Some("01"));
+            assert_eq!(method.as_deref(), Some("ISO_13818_2"));
+            let written: f64 = written.unwrap().parse().unwrap();
+            let expected = ratio(&native, &encoded);
+            assert!((written / expected - 1.0).abs() < 0.001, "{written}");
+            // What was lost stays lost.
+            assert_eq!(lossy(&to(&encoded, EXPLICIT)), lossy(&encoded));
+            assert_eq!(logic(&encoded), []);
+        }
+    }
+}
+
+#[test]
+fn earlier_lossy_steps_are_kept_in_step() {
+    let marked = |flag: &str, ratios: &str, methods: &str| {
+        let mut object = cine(320, 240, 1, 3);
+        for (tag, vr, value) in [
+            (tags::LOSSY_IMAGE_COMPRESSION, VR::CS, flag),
+            (tags::LOSSY_IMAGE_COMPRESSION_RATIO, VR::DS, ratios),
+            (tags::LOSSY_IMAGE_COMPRESSION_METHOD, VR::CS, methods),
+        ] {
+            put_text(&mut object, tag, vr, value);
+        }
+        // Through a file, so that the values are what a reader makes of them.
+        let mut encoded = to(&object, MAIN);
+        let bytes = super::write_dicom_bytes(&mut encoded).unwrap();
+        let encoded = super::read_dicom_bytes(bytes).unwrap();
+        let own = format!("{:.6}", ratio(&object, &encoded));
+        let [flag, ratios, methods] = lossy(&encoded).map(Option::unwrap);
+        assert_eq!(flag, "01");
+        let before = ratios.rsplit_once('\\').map_or("", |(before, last)| {
+            let last: f64 = last.parse().unwrap();
+            assert!((last / own.parse::<f64>().unwrap() - 1.0).abs() < 0.001);
+            before
+        });
+        (before.to_owned(), methods)
+    };
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    assert_eq!(
+        marked("01", "12.5\\3", "ISO_10918_1\\ISO_15444_1"),
+        pair("12.5\\3", "ISO_10918_1\\ISO_15444_1\\ISO_13818_2")
+    );
+    // The JPEG encoder writes no method. An empty value keeps ours at its own ratio.
+    assert_eq!(marked("01", "12.5", ""), pair("12.5", "\\ISO_13818_2"));
+    assert_eq!(
+        marked("01", "", "ISO_10918_1"),
+        pair("", "ISO_10918_1\\ISO_13818_2")
+    );
+    assert_eq!(marked("00", "", ""), pair("", "ISO_13818_2"));
+}
+
+/// A video that nobody marked as lossy decodes as it is: no ratio is known, and the attribute's
+/// absence means no more than that the file does not say.
+#[test]
+fn decoding_neither_adds_nor_removes_lossy_marks() {
+    let mut unmarked = clip("ipb_closed");
+    for tag in [
+        tags::LOSSY_IMAGE_COMPRESSION,
+        tags::LOSSY_IMAGE_COMPRESSION_RATIO,
+        tags::LOSSY_IMAGE_COMPRESSION_METHOD,
+    ] {
+        unmarked.remove_element(tag);
+    }
+    assert_eq!(lossy(&to(&unmarked, EXPLICIT)), [None, None, None]);
+
+    let marks = ["01", "12.5\\30", "ISO_10918_1\\ISO_13818_2"];
+    let mut object = unmarked;
+    put_text(&mut object, tags::LOSSY_IMAGE_COMPRESSION, VR::CS, marks[0]);
+    put_text(
+        &mut object,
+        tags::LOSSY_IMAGE_COMPRESSION_RATIO,
+        VR::DS,
+        marks[1],
+    );
+    put_text(
+        &mut object,
+        tags::LOSSY_IMAGE_COMPRESSION_METHOD,
+        VR::CS,
+        marks[2],
+    );
+    assert_eq!(lossy(&to(&object, EXPLICIT)), some(marks));
+    assert_eq!(lossy(&to(&object, HTJ2K)), some(marks));
+}
+
+/// Encoding through FFmpeg marks the video too.
+#[test]
+fn h264_and_hevc_are_marked_as_lossy() {
+    for (uid, name) in [
+        (H264, "ISO_14496_10"),
+        ("1.2.840.10008.1.2.4.107", "ISO_23008_2"),
+    ] {
+        if !can_encode_transfer_syntax(uid) {
+            eprintln!("skipping {uid}: no encoder here");
+            continue;
+        }
+        let native = cine(320, 240, 3, 3);
+        let encoded = to(&native, uid);
+        let [flag, written, method] = lossy(&encoded);
+        assert_eq!(flag.as_deref(), Some("01"));
+        assert_eq!(method.as_deref(), Some(name));
+        let written: f64 = written.unwrap().parse().unwrap();
+        assert!((written / ratio(&native, &encoded) - 1.0).abs() < 0.001);
+        assert_eq!(lossy(&to(&encoded, EXPLICIT)), lossy(&encoded));
+        assert_eq!(logic(&encoded), []);
+    }
+}
+
+/// A target that is only read is refused before the video is decoded for it.
+#[test]
+fn a_fragmentable_target_is_refused_at_once() {
+    for uid in ["1.2.840.10008.1.2.4.100.1", "1.2.840.10008.1.2.4.102.1"] {
+        counters::reset();
+        let message = refusal(&clip("ipb_closed"), uid);
+        assert!(message.contains("does not write it"), "{message}");
+        assert_eq!(counters::segments_decoded(), 0, "{uid}");
+    }
+}
+
 fn mpeg_engine_works() -> bool {
     cfg!(feature = "ffmpeg-codec-linked") || super::io::ffmpeg_available()
 }

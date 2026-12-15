@@ -311,6 +311,11 @@ labeled JPEG 2000 whose fragment doesn't start with a JPEG 2000 marker), malform
 mismatched UIDs, and (checked but non-fatal by default) suspect geometry/window/CT-rescale
 metadata. No pixel codec ever runs, so it stays cheap enough for a full-archive batch scan.
 
+For MPEG-2 video it also compares `NumberOfFrames` with the pictures in the stream (an error), and
+the length of `FrameTimeVector` and `PerFrameFunctionalGroupsSequence` (a warning). It doesn't do
+this for H.264 and HEVC, whose frames can only be counted by decoding them with FFmpeg, and it
+doesn't look for damaged frames.
+
 ```bash
 dcmnorm --check-dicom-logic --verbose test/files/dx.dcm
 ```
@@ -1151,6 +1156,10 @@ output is identical on every platform and for any number of threads.
 - NumberOfFrames that disagrees with the stream: the stream's count wins, the attribute is
   corrected, and `dcmnorm` prints a `warning:` line on stderr with both numbers (and names
   FrameTimeVector or PerFrameFunctionalGroupsSequence when they describe another number).
+- An encoded video is marked as lossy, H.264 and HEVC included: `LossyImageCompression` is `01`, and
+  the ratio and method (`ISO_13818_2`, `ISO_14496_10` or `ISO_23008_2`) are added after those of
+  earlier steps. Decoding leaves the three attributes alone, so a video that came without them
+  decodes to a file without them.
 - A damaged frame is never hidden. Converting a file stops at the first damaged frame and names it;
   rendering a frame that is intact still works, also when a later frame is damaged (a truncated
   upload still renders frame 0).

@@ -1324,6 +1324,16 @@ pub(super) fn transcode_in_memory(
     }
 
     let pixel_representation = pixel_data_representation(&object);
+    // A long video need not be decoded first for this.
+    if let Some(message) = mpeg::refuse_fragmentable(target_uid)
+        .filter(|_| !matches!(pixel_representation, PixelDataRepresentation::Absent))
+    {
+        return Err(TranscodeError::EncodePixelData {
+            uid: target_uid.to_owned(),
+            name: target_ts.name().to_owned(),
+            message,
+        });
+    }
     let mut transcoded = object;
 
     match pixel_representation {
@@ -2278,8 +2288,10 @@ fn encode_pixel_data(
     if is_mpeg_transfer_syntax(target_ts.uid()) {
         match mpeg::encode_mpeg_pixel_data(object, target_ts.uid()) {
             Ok(fragments) => {
+                let native = mpeg::native_length(object);
+                let encoded = fragments.iter().map(|f| f.len() as u64).sum();
                 replace_with_encapsulated_frames(object, fragments);
-                mpeg::set_encoded_attributes(object, target_ts.uid());
+                mpeg::set_encoded_attributes(object, target_ts.uid(), native, encoded);
                 return Ok(());
             }
             Err(error) => {
