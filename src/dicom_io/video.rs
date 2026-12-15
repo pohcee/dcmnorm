@@ -249,6 +249,7 @@ pub(crate) fn decode_one(video: &DicomVideo, frame: u32) -> Result<Vec<u8>, Stri
 /// `fps` is the rate that the file records, or the default one. For Main Level it is rounded to a
 /// whole number, because it mostly comes from a FrameTime in rounded milliseconds: 33 is meant as
 /// 30 frames a second. High Level judges the attributes as they are written, see `Written`.
+#[cfg(test)]
 pub(crate) fn check_label(
     uid: &str,
     width: u32,
@@ -260,6 +261,7 @@ pub(crate) fn check_label(
 }
 
 /// `check_label` for a caller that knows whether H.264 can be written here.
+#[cfg(test)]
 pub(crate) fn label(
     uid: &str,
     width: u32,
