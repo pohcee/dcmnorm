@@ -329,8 +329,9 @@ fn bare_stream_is_borrowed_and_detected_bare() {
     assert_eq!(detect(&clip(H264_MP4).data), Container::Mp4);
 }
 
-/// A box of 442 bytes starts 00 00 01 BA, one of 480 to 495 starts 00 00 01 E0..EF: those are the
-/// start codes of packs and video PES packets. The box types and the next box tell them apart.
+/// A box of 435 bytes starts 00 00 01 B3, one of 442 00 00 01 BA, one of 480 to 495 00 00 01
+/// E0..EF: those are the start codes of sequence headers, packs and video PES packets. The box types
+/// and the next box tell them apart.
 #[test]
 fn an_mp4_whose_first_box_looks_like_a_start_code_is_an_mp4() {
     let boxed = |size: usize, kind: &[u8; 4]| {
@@ -339,11 +340,31 @@ fn an_mp4_whose_first_box_looks_like_a_start_code_is_an_mp4() {
         b.resize(size, 0);
         b
     };
-    for size in [442, 480, 487, 495] {
+    // The size in the 64 bits after the type.
+    let mut large = boxed(40, b"sidx");
+    large[..4].copy_from_slice(&1u32.to_be_bytes());
+    large[8..16].copy_from_slice(&40u64.to_be_bytes());
+    let mut to_the_end = boxed(40, b"uuid");
+    to_the_end[..4].fill(0);
+    let cut = boxed(4000, b"mdat")[..100].to_vec();
+    for size in [435, 442, 480, 487, 495] {
         for kind in [b"free", b"moov", b"mdat", b"ftyp", b"wide"] {
-            let mut mp4 = boxed(size, kind);
-            mp4.extend(boxed(16, b"mdat"));
-            assert_eq!(detect(&mp4), Container::Mp4, "{size} {kind:?}");
+            for next in [
+                boxed(16, b"mdat"),
+                // Boxes that are skipped, and so may have any type.
+                [boxed(60, b"uuid"), boxed(16, b"moov")].concat(),
+                [boxed(8, b"abcd"), boxed(16, b"moov")].concat(),
+                large.clone(),
+                to_the_end.clone(),
+                // A file that was cut off in its data.
+                cut.clone(),
+                // DICOM's pad byte.
+                vec![0],
+            ] {
+                let mp4 = [boxed(size, kind), next.clone()].concat();
+                let after = next.get(..8);
+                assert_eq!(detect(&mp4), Container::Mp4, "{size} {kind:?} {after:?}");
+            }
             // Nothing after it, as in a file that is only that box.
             assert_eq!(
                 detect(&boxed(size, kind)),
@@ -354,12 +375,20 @@ fn an_mp4_whose_first_box_looks_like_a_start_code_is_an_mp4() {
     }
     // Packs and PES packets that happen to have a box type in bytes 4 to 8 are still program
     // streams: no box follows where the size says.
-    for start in [[0, 0, 1, 0xBA], [0, 0, 1, 0xE0], [0, 0, 1, 0xEF]] {
+    for (code, expected) in [
+        (0xB3, Container::Bare),
+        (0xBA, Container::MpegPs),
+        (0xE0, Container::MpegPs),
+        (0xEF, Container::MpegPs),
+    ] {
         for kind in [b"free", b"moov", b"mdat"] {
-            let mut data = start.to_vec();
-            data.extend_from_slice(kind);
-            data.resize(600, 0x55);
-            assert_eq!(detect(&data), Container::MpegPs, "{start:?} {kind:?}");
+            // Text (a box that would be too long), zeros (no type), bytes that are no text.
+            for filler in [0x55, 0, 0xFF] {
+                let mut data = vec![0, 0, 1, code];
+                data.extend_from_slice(kind);
+                data.resize(600, filler);
+                assert_eq!(detect(&data), expected, "{code:x} {kind:?} {filler:x}");
+            }
         }
     }
     // The ordinary ones.

@@ -107,16 +107,24 @@ pub(crate) fn looks_like_mp4(data: &[u8]) -> bool {
     ) && (size <= 1 || size >= 8)
 }
 
-/// A first box of a known type that ends at the end of the data, or where another box of a known
-/// type begins.
+/// A first box of a known type that ends where the data end, or where another box begins.
+/// `extract` skips top-level boxes that it does not know (`uuid`, `sidx`, `meta` and others), so the
+/// second one may have any type: an unknown one has to lie within the data, which video does not do
+/// by chance.
 pub(crate) fn first_box_is_framed(data: &[u8]) -> bool {
     if !looks_like_mp4(data) {
         return false;
     }
-    let Some(size) = be32(data, 0).map(|size| size as usize) else {
+    let Some(rest) = be32(data, 0).and_then(|size| data.get(size as usize..)) else {
         return false;
     };
-    size == data.len() || looks_like_mp4(data.get(size..).unwrap_or_default())
+    // Too little for a box is ignored, as `Boxes` does: the pad byte of DICOM.
+    if rest.len() < 8 || looks_like_mp4(rest) {
+        return true;
+    }
+    let is_type = rest[4..8].iter().all(|b| (0x20..0x7F).contains(b));
+    // Not as `top`, which clamps a box that is too long.
+    is_type && matches!(boxes(rest, 0..rest.len(), false).next(), Some(Ok(_)))
 }
 
 pub(crate) fn extract(

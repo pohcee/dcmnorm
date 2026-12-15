@@ -29,17 +29,16 @@ pub(crate) const START_CODE: [u8; 4] = [0, 0, 0, 1];
 /// Decide from the content what `data` is. Unknown content is `Bare`: the codec's own index step
 /// rejects anything that is not video. Only a bounded prefix is looked at.
 pub fn detect(data: &[u8]) -> Container {
-    // A bare MPEG-2 stream starts 00 00 01 B3 and is left alone.
-    if data.starts_with(&[0, 0, 1, 0xB3]) {
-        return Container::Bare;
-    }
-    // Packs, or video PES packets on their own (MPEG-PES). No bare stream starts with those codes.
-    // An MP4 whose first box is 442 or 480 to 495 bytes long starts with them too, as its size:
-    // it is one only where a box of a known type is framed by that size, which a pack or packet
-    // does not do by chance.
-    if let Some([0, 0, 1, 0xBA | 0xE0..=0xEF]) = data.get(..4) {
+    // A bare MPEG-2 stream starts 00 00 01 B3 and is left alone. Packs, or video PES packets on
+    // their own (MPEG-PES), start with codes that no bare stream starts with.
+    // An MP4 whose first box is 435, 442 or 480 to 495 bytes long starts with them too, as its
+    // size: it is one only where a box of a known type is framed by that size, which a header,
+    // pack or packet does not do by chance.
+    if let Some([0, 0, 1, code @ (0xB3 | 0xBA | 0xE0..=0xEF)]) = data.get(..4) {
         return if mp4::first_box_is_framed(data) {
             Container::Mp4
+        } else if *code == 0xB3 {
+            Container::Bare
         } else {
             Container::MpegPs
         };
