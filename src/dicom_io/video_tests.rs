@@ -1216,6 +1216,31 @@ fn earlier_lossy_steps_are_kept_in_step() {
     assert_eq!(marked("00", "", ""), pair("", "ISO_13818_2"));
 }
 
+/// A reader that does not know a VR hands the value over as UN bytes.
+#[test]
+fn earlier_lossy_steps_stored_as_un_are_kept() {
+    let mut object = cine(320, 240, 1, 3);
+    put_text(&mut object, tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "01");
+    for (tag, bytes) in [
+        (tags::LOSSY_IMAGE_COMPRESSION_RATIO, &b"12.5\\3 "[..]),
+        (
+            tags::LOSSY_IMAGE_COMPRESSION_METHOD,
+            &b"ISO_10918_1\\ISO_15444_1 "[..],
+        ),
+    ] {
+        object.put(DataElement::new(
+            tag,
+            VR::UN,
+            PrimitiveValue::U8(bytes.to_vec().into()),
+        ));
+    }
+    let encoded = to(&object, MAIN);
+    let [_, ratios, methods] = lossy(&encoded).map(Option::unwrap);
+    assert!(ratios.starts_with("12.5\\3\\"), "{ratios}");
+    assert_eq!(ratios.matches('\\').count(), 2, "{ratios}");
+    assert_eq!(methods, "ISO_10918_1\\ISO_15444_1\\ISO_13818_2");
+}
+
 /// A video that nobody marked as lossy decodes as it is: no ratio is known, and the attribute's
 /// absence means no more than that the file does not say.
 #[test]

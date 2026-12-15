@@ -232,7 +232,13 @@ fn mark_as_lossy(object: &mut DefaultDicomObject, uid: &str, ratio: f64) {
         _ => "ISO_14496_10",
     };
     let earlier = |tag| -> Vec<String> {
-        let text = object.get(tag).and_then(|e| e.to_str().ok());
+        // A value held as UN (a reader that did not know the VR) is bytes of the same text.
+        let text = object.get(tag).and_then(|e| match e.value().primitive() {
+            Some(PrimitiveValue::U8(bytes)) => {
+                Some(String::from_utf8_lossy(bytes).into_owned().into())
+            }
+            _ => e.to_str().ok(),
+        });
         text.map(|text| text.trim_matches([' ', '\0']).to_owned())
             .filter(|text| !text.is_empty())
             .map_or(Vec::new(), |text| {
