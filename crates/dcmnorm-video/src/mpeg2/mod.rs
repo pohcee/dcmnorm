@@ -28,6 +28,8 @@ struct Info {
     progressive: bool,
     low_delay: bool,
     rate: Option<Rational>,
+    /// The frame rate before the sequence extension scales it.
+    base_rate: Option<Rational>,
 }
 
 /// Which headers are in force for the slices after `at`, until the next entry. A picture's headers
@@ -147,6 +149,7 @@ fn finish_sequence(
         progressive: ext.progressive,
         low_delay: ext.low_delay,
         rate: frame_rate(seq.frame_rate_code, ext.rate_n, ext.rate_d),
+        base_rate: frame_rate(seq.frame_rate_code, 0, 0),
     });
     Ok(true)
 }
@@ -493,7 +496,8 @@ fn build_units(
     }
     debug_assert_eq!(next + u32::from(held.is_some()), count);
 
-    let lost = lost_references(&firsts, &overfull, info.low_delay, info.rate);
+    let rates = [info.base_rate, info.rate];
+    let lost = lost_references(&firsts, &overfull, info.low_delay, rates);
     Ok(firsts
         .iter()
         .enumerate()

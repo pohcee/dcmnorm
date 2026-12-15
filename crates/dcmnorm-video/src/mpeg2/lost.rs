@@ -68,8 +68,23 @@ impl Frames<'_> {
 
     /// Finds the frames before which the time code of their GOP header jumps: it moves by another
     /// count than that of the frames in between, though it agrees in at least half of the stream.
-    /// Where it seldom agrees, it counts something else or nothing.
-    fn jumps(&self, rate: Option<Rational>) -> Vec<usize> {
+    /// Where it seldom agrees, it counts something else or nothing. Encoders count in either of
+    /// `rates`, so the one that more of the stream agrees with holds. Fewer jumps would not tell:
+    /// a wrong rate also has codes that it cannot read and that show no jump.
+    fn jumps(&self, rates: [Option<Rational>; 2]) -> Vec<usize> {
+        let counted = rates.map(|rate| self.jumps_at(rate));
+        let best = counted
+            .into_iter()
+            .max_by_key(|(agree, jumps)| (*agree, jumps.len()));
+        let (agree, jumps) = best.unwrap_or_default();
+        if agree == 0 || agree < jumps.len() {
+            return Vec::new();
+        }
+        jumps
+    }
+
+    /// How many time codes agree with the frame count at `rate`, and the frames where one does not.
+    fn jumps_at(&self, rate: Option<Rational>) -> (usize, Vec<usize>) {
         // Time codes count whole frames: 30 a second at 29.97.
         let rate = rate.map_or(0, |r| (r.num + r.den / 2).checked_div(r.den).unwrap_or(0));
         let starts: Vec<usize> = (0..self.pics.len()).filter(|&n| self.new_gop(n)).collect();
@@ -114,10 +129,7 @@ impl Frames<'_> {
                 jumps.push(pair[1]);
             }
         }
-        if agree < jumps.len() || agree == 0 {
-            jumps.clear();
-        }
-        jumps
+        (agree, jumps)
     }
 }
 
@@ -131,7 +143,7 @@ pub(super) fn lost_references(
     units: &[&Pic],
     overfull: &[bool],
     low_delay: bool,
-    rate: Option<Rational>,
+    rates: [Option<Rational>; 2],
 ) -> Vec<[bool; 2]> {
     let frames = Frames {
         pics: units,
@@ -140,7 +152,7 @@ pub(super) fn lost_references(
     };
     // Where a recording stops and something else begins.
     let mut breaks: Vec<bool> = units.iter().map(|p| p.broken_link).collect();
-    for n in frames.jumps(rate) {
+    for n in frames.jumps(rates) {
         breaks[n] = true;
     }
     let step = frames.step(&breaks);
@@ -271,7 +283,7 @@ mod tests {
     /// For each picture "x" if a reference it uses may be missing, else ".".
     fn marks(pics: &[Pic]) -> String {
         let units: Vec<&Pic> = pics.iter().collect();
-        let lost = lost_references(&units, &vec![false; units.len()], false, RATE);
+        let lost = lost_references(&units, &vec![false; units.len()], false, [RATE; 2]);
         let mark = |(pic, &[earlier, later]): (&Pic, &[bool; 2])| match pic.kind {
             Some(PictureType::B) if earlier || later => 'x',
             Some(PictureType::P) if later => 'x',

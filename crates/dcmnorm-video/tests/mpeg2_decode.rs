@@ -7,8 +7,8 @@ use sha2::{Digest, Sha256};
 use common::{clip, manifest, read_marker};
 use dcmnorm_video::container::elementary_stream;
 use dcmnorm_video::{
-    decode_frames, decode_segment, index, AccessUnit, Frame, FrameStatus, Limits, Samples,
-    VideoCodec, VideoError, VideoIndex,
+    decode_frames, decode_segment, index, AccessUnit, Frame, FrameStatus, Limits, Rational,
+    Samples, VideoCodec, VideoError, VideoIndex,
 };
 
 fn index_of(stream: &[u8]) -> VideoIndex {
@@ -895,6 +895,48 @@ fn a_jump_of_the_time_code_damages_the_leading_b_pictures() {
     let joined = [&data[..], &data[starts[1]..]].concat();
     let frames = (0..36).chain(gop(1).0.start..36);
     assert_frames("joined", &joined, &plain, frames, &[36, 37]);
+}
+
+#[test]
+fn time_codes_may_count_in_the_base_frame_rate_or_the_real_one() {
+    let data = clip("mpeg2/ipb_open.m2v").data;
+    let starts = gop_starts(&index_of(&data));
+    let gop = &data[starts[1]..starts[2]];
+    // A GOP of 10 frames, then open ones of 12. Read at 15, codes in 25 look like jumps in the
+    // long stream, and in the short one they hide a real jump.
+    for (gops, (n, d, fps)) in [10, 20]
+        .into_iter()
+        .flat_map(|gops| [(gops, (2, 4, 15)), (gops, (3, 4, 20))])
+    {
+        let mut long = [&data[..starts[1]], &gop.repeat(gops)].concat();
+        // 25 frames a second times (n + 1) / (d + 1): the last byte of the sequence extension.
+        for at in find_codes(&long, 0xB5) {
+            if long[at + 4] >> 4 == 1 {
+                long[at + 9] = long[at + 9] & 0x80 | n << 5 | d;
+            }
+        }
+        assert_eq!(
+            index_of(&long).frame_rate,
+            Some(Rational { num: fps, den: 1 })
+        );
+        for rate in [25, fps] {
+            let stream = with_time_codes(&long, |gop| {
+                let frame = if gop == 0 { 0 } else { 12 * gop - 2 };
+                ((frame / rate) << 6) | (1 << 12) | (frame % rate)
+            });
+            let what = format!("{gops} GOPs, {fps} frames a second, time codes in {rate}");
+            let good = all_frames(&stream).iter().all(|f| !is_damaged(f));
+            assert!(good, "{what}: no loss");
+            // Without one of the GOPs.
+            let starts = gop_starts(&index_of(&stream));
+            for n in 1..gops {
+                let frames = all_frames(&cut(&stream, starts[n]..starts[n + 1]));
+                let damaged = (0..frames.len()).filter(|&f| is_damaged(&frames[f]));
+                let first = 12 * n - 2;
+                assert!(damaged.eq([first, first + 1]), "{what}: GOP {n}");
+            }
+        }
+    }
 }
 
 #[test]

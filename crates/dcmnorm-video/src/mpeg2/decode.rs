@@ -296,6 +296,7 @@ impl<'a> SegmentDecoder<'a> {
             progressive: !self.index.interlaced,
             low_delay: false,
             rate: None,
+            base_rate: None,
         };
         check_repeat(&expected, &seq, ext.as_ref())?;
         Ok(seq.matrices)
