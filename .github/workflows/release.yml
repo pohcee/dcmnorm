@@ -90,6 +90,10 @@ jobs:
         # The plugin/skill pins and every binding package version (npm, PyPI, Maven).
         run: python3 scripts/check-versions.py
 
+      - name: Check the plugin's text
+        # The Claude plugin directory refuses a version with install steps, commands or web addresses.
+        run: python3 scripts/check-plugin-text.py
+
   packages:
     name: Package metadata
     # Cheap checks of what the binding packages would publish, on every pull request, so their

@@ -5,24 +5,16 @@ description: Read, inspect, edit, anonymize, convert, transcode, and render DICO
 
 # dcmnorm — DICOM read / edit / write / render CLI
 
-`dcmnorm` is a CLI that converts between DICOM and JSON, edits DICOM elements, transcodes transfer syntaxes, validates files, and renders pixel data to PNG/JPEG/raw/MPEG4. Make sure it's installed first (see [Setup](#setup)); run `dcmnorm --help` for the full option list.
+`dcmnorm` is a CLI that converts between DICOM and JSON, edits DICOM elements, transcodes transfer syntaxes, validates files, and renders pixel data to PNG/JPEG/raw/MPEG4. Check that it's available first (see [Setup](#setup)); run `dcmnorm --help` for the full option list.
 
 ## Setup
 
 This skill is written for **dcmnorm 0.30.0**. Before the first `dcmnorm` or `dcmtalk` command in a session, run `dcmnorm --version` (it prints e.g. `dcmnorm 0.7.2-<build id>`).
 
 - **Found, version 0.30.0 or newer:** go ahead.
-- **Not found, or older:** tell the user you're installing the dcmnorm command-line tools (native binaries from PyPI, nothing runs in Python), then install the pinned version with the first of these that's available:
-  ```bash
-  uv tool install --force dcmnorm==0.30.0
-  pipx install --force dcmnorm==0.30.0
-  python3 -m pip install dcmnorm==0.30.0
-  ```
-  If pip refuses with `externally-managed-environment`: on the user's own machine, install uv or pipx instead; in a disposable sandbox, add `--user --break-system-packages`.
-  This installs both `dcmnorm` and `dcmtalk`. Run `dcmnorm --version` again; if the command still isn't found, the installer's scripts directory isn't on `PATH` (uv/pipx print it; for pip it's `python3 -m site --user-base` plus `/bin`), so call the binary by its full path.
-- **Install not possible** (no network, no Python, a sandbox that blocks package downloads): say so plainly and point the user at the other install options at https://github.com/pohcee/dcmnorm#install (release archives, `.deb`, Docker). Don't substitute another DICOM tool without asking.
+- **Not found, or older:** stop and tell the user this skill needs the dcmnorm command-line tools (`dcmnorm` and `dcmtalk`, version 0.30.0 or newer), and that the dcmnorm project's README lists the ways to get them (a Python package of prebuilt binaries, release archives, a Debian package and a container image). Don't install anything yourself, and don't substitute another DICOM tool without asking. If the user says the tools are installed but the command isn't found, ask for the full path to the `dcmnorm` binary and use that.
 
-Only the video transfer syntaxes (MPEG-2, MPEG-4 AVC/H.264, HEVC) and `.mp4`/`.mov` output also need the `ffmpeg` command. Check `ffmpeg -version` when a task needs one of those; if it's missing, dcmnorm fails with an install hint, so pass that on (`apt install ffmpeg`, `brew install ffmpeg`, `winget install ffmpeg`). `dcmnorm --list-transfer-syntaxes` shows what the installed build can decode and encode.
+Only the video transfer syntaxes (MPEG-2, MPEG-4 AVC/H.264, HEVC) and `.mp4`/`.mov` output also need the `ffmpeg` command. Check `ffmpeg -version` when a task needs one of those; if it's missing, dcmnorm fails with a message saying so: tell the user that task needs ffmpeg. `dcmnorm --list-transfer-syntaxes` shows what the installed build can decode and encode.
 
 For talking to a DICOM network peer (PACS, modality, another node) instead of local files, use the companion `dcmtalk` CLI — see [Network operations with `dcmtalk`](#network-operations-with-dcmtalk) below.
 
@@ -50,7 +42,7 @@ When extensions are missing or misleading, override detection with `--input-type
 
 ## Patient data
 
-dcmnorm is a file and network toolkit, not a medical device: don't present its output as a basis for diagnosis or treatment. DICOM files usually carry protected health information (names, IDs, birth dates, accession numbers). Prefer synthetic or de-identified files, keep files on the user's machine, and don't repeat patient identifiers back in the conversation unless the user asks for them. De-identification with `--set` removes only what the edits name, so check the result (for example `dcmnorm out.dcm | grep -i -E 'name|id|birth'`) before anyone shares it. `dcmtalk` sends data to whatever DICOM node the user names, so confirm the destination before C-STORE or C-MOVE.
+dcmnorm is a file and network toolkit, not a medical device: don't present its output as a basis for diagnosis or treatment. DICOM files usually carry protected health information (names, IDs, birth dates, accession numbers). Prefer synthetic or de-identified files, keep files on the user's machine, and don't repeat patient identifiers back in the conversation unless the user asks for them. De-identification with `--set` removes only what the edits name, so check the result (print it with `dcmnorm out.dcm` and look for names, IDs and birth dates) before anyone shares it. `dcmtalk` sends data to whatever DICOM node the user names, so confirm the destination before C-STORE or C-MOVE.
 
 ## Reading / inspecting DICOM
 
@@ -81,11 +73,7 @@ JSON shape options (defaults: `--format flat --keys name`):
 dcmnorm --check-dicom file.dcm
 ```
 
-Batch mode — pipe paths via `-I` / `--stdin-paths`; only valid DICOM paths are printed (great for finding DICOM files without relying on extensions):
-
-```bash
-find /data -type f | dcmnorm -I --check-dicom
-```
+Batch mode — `-I` / `--stdin-paths` reads one path per line from standard input and prints only the valid DICOM paths (great for finding DICOM files without relying on extensions): give it a list of every file under a directory and it prints the DICOM ones.
 
 `-I` also works for batch conversion/edit operations on many files.
 
@@ -96,8 +84,7 @@ once you try to decompress/render/route it:
 
 ```bash
 dcmnorm --check-dicom-logic --verbose file.dcm     # OK/WARN/FAIL + per-finding detail
-dcmnorm --check-dicom-logic --output-type json file.dcm   # structured report
-find /data -type f | dcmnorm -I --check-dicom-logic        # batch, NDJSON with --output-type json
+dcmnorm --check-dicom-logic --output-type json file.dcm   # structured report (with -I: NDJSON, one line per file)
 ```
 
 Errors (will plausibly break downstream decompress/render/routing) fail the exit code by default;
@@ -176,7 +163,7 @@ Windowing and sizing:
 dcmnorm --window-center 40 --window-width 400 ct.dcm soft-tissue.png
 dcmnorm --scale-max-size 512 file.dcm thumb.png            # longer side = 512, aspect preserved
 dcmnorm --output-width 256 file.dcm out.png                # height auto from aspect ratio
-dcmnorm --pad --pad-color '#000000' file.dcm square.png    # pad to square canvas
+dcmnorm --pad --pad-color 0,0,0 file.dcm square.png    # pad to square canvas
 ```
 
 `--region X,Y,W,H` renders only that rectangle (source pixels), cropped before scaling/padding; it
@@ -206,7 +193,7 @@ Burn redaction boxes over the pixels (e.g. to mask burned-in PHI). Coordinates a
 
 ```bash
 dcmnorm --redact-box 10,10,200,40 --redact-box -110,-60,100,50 \
-        --redact-color '#000000' us.dcm redacted.png
+        --redact-color 0,0,0 us.dcm redacted.png
 ```
 
 ## Multiplanar Reformation (MPR)
@@ -297,31 +284,31 @@ Records are PATIENT > STUDY > SERIES > IMAGE (SR DOCUMENT, KEY OBJECT DOC, PRESE
 
 ## Network operations with `dcmtalk`
 
-`dcmtalk` is a CLI for DICOM network (DIMSE) operations — the same ground as dcmtk's `echoscu`/`storescu`/`findscu`/`movescu`/`storescp`. It's installed together with `dcmnorm` (see [Setup](#setup)); run `dcmtalk --help` or `dcmtalk <subcommand> --help` for the full option list. Every subcommand takes a peer address as `HOST:PORT` and accepts `-v`/`--verbose` to log association negotiation, presentation contexts, and each DIMSE command/response to stderr — reach for `--verbose` first whenever a connection to a real PACS behaves unexpectedly.
+`dcmtalk` is a CLI for DICOM network (DIMSE) operations — the same ground as dcmtk's `echoscu`/`storescu`/`findscu`/`movescu`/`storescp`. It comes with `dcmnorm` (see [Setup](#setup)); run `dcmtalk --help` or `dcmtalk <subcommand> --help` for the full option list. Every subcommand takes a peer address as `HOST:PORT` and accepts `-v`/`--verbose` to log association negotiation, presentation contexts, and each DIMSE command/response to stderr — reach for `--verbose` first whenever a connection to a real PACS behaves unexpectedly.
 
 Check connectivity to a peer (C-ECHO):
 
 ```bash
-dcmtalk echoscu pacs.example.com:11112
+dcmtalk echoscu pacs:11112
 ```
 
 Send DICOM file(s) or a whole directory (recursive) to a peer (C-STORE):
 
 ```bash
-dcmtalk storescu pacs.example.com:11112 study.dcm
-dcmtalk storescu pacs.example.com:11112 ./study_dir/
+dcmtalk storescu pacs:11112 study.dcm
+dcmtalk storescu pacs:11112 ./study_dir/
 ```
 
 Query a peer's studies (C-FIND) — keys are DICOM keywords, `KEY=VALUE` to match or bare `KEY` as a return key; matches print as one DICOM JSON line per study:
 
 ```bash
-dcmtalk findscu pacs.example.com:11112 -k PatientID=12345 -k StudyDate
+dcmtalk findscu pacs:11112 -k PatientID=12345 -k StudyDate
 ```
 
 Ask a peer to push a study to another AE title it already knows (C-MOVE):
 
 ```bash
-dcmtalk movescu pacs.example.com:11112 MY_STORE_AE 1.2.840.113619.2.55.3.604688119.971.1600000000.123
+dcmtalk movescu pacs:11112 MY_STORE_AE 1.2.840.113619.2.55.3.604688119.971.1600000000.123
 ```
 
 Retrieve one series (`--level SERIES --series-uid <UID>`) or specific instances (`--level IMAGE --series-uid <UID> --sop-uid <UID> [--sop-uid <UID> ...]`) of that study instead of the whole thing.

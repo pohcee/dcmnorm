@@ -44,8 +44,9 @@ curl -fLO "$URL/dcmnorm-v$VERSION-linux-$ARCH.deb" &&
 ### Agent plugin (Claude, Gemini CLI, Antigravity)
 
 The [`plugin/`](../plugin/) directory is one plugin with the dcmnorm skill, with a manifest for each of
-Claude, Gemini CLI and Google Antigravity: the agent uses the CLIs for DICOM tasks and installs them
-from PyPI on first use.
+Claude, Gemini CLI and Google Antigravity: the agent uses the CLIs for DICOM tasks. Install the CLIs
+first (any of the ways on this page); if they're missing or older than the skill's version, the agent
+says so rather than installing them.
 
 ```bash
 # Claude Code
