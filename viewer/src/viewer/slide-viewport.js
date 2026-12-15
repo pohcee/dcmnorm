@@ -189,12 +189,12 @@
     }
     /** Whether the slide is drawn inverted (the tile layer's shader inverts; on a colour slide too). */
     get invert() { return this._invert; }
-    /** Whether the whole slide is fitted to the pane and centred (whatever its rotation and flips): what zoomTo("fit") gives. */
+    /** Whether the whole slide is fitted to the pane and centred (as it is turned and flipped): what zoomTo("fit") gives. */
     get isFitted() {
       if (!this._active || !this._slide || !this._camera) return true;
       const c = this._camera;
       const size = this._cssSize();
-      const fit = model().fitCamera(this._slide, size.width, size.height);
+      const fit = model().fitCamera(this._slide, size.width, size.height, this._camera.rotation);
       const halfPx = 0.5 / (c.scale > 0 ? c.scale : 1); // half a CSS pixel, in base pixels
       return Math.abs(c.scale - fit.scale) <= fit.scale * 0.005
         && Math.abs(c.centerX - fit.centerX) <= halfPx && Math.abs(c.centerY - fit.centerY) <= halfPx;
@@ -379,7 +379,7 @@
 
     _clampScale(scale) {
       const size = this._cssSize();
-      const fit = model().fitCamera(this._slide, size.width, size.height).scale;
+      const fit = model().fitCamera(this._slide, size.width, size.height, this._camera.rotation).scale;
       return Math.min(MAX_SCALE, Math.max(fit * MIN_FIT_FRACTION, scale));
     }
 
@@ -414,7 +414,7 @@
       this._pinned = level ? Number(index) : null;
       if (!level) return this._viewChanged();
       const size = this._cssSize();
-      const fit = model().fitCamera(this._slide, size.width, size.height).scale;
+      const fit = model().fitCamera(this._slide, size.width, size.height, this._camera.rotation).scale;
       const scale = this.nativeScale / level.scaleX;
       this.zoomTo(scale > fit ? scale : "fit");
     }
@@ -442,7 +442,7 @@
       if (!this._active) return;
       const size = this._cssSize();
       if (target === "fit") {
-        const fit = model().fitCamera(this._slide, size.width, size.height);
+        const fit = model().fitCamera(this._slide, size.width, size.height, this._camera.rotation);
         this._setCamera({ ...this._camera, centerX: fit.centerX, centerY: fit.centerY, scale: fit.scale });
       } else {
         const scale = target === "1:1" ? this.nativeScale : Number(target);

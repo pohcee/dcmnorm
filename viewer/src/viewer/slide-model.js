@@ -341,11 +341,14 @@
 
   // ---- camera ----------------------------------------------------------------------------------------------------
 
-  /** The camera that fits the whole base level; a neutral camera (scale 1, centre 0,0) for a slide with no levels. */
-  function fitCamera(slide, canvasW, canvasH) {
+  /** The camera that fits the whole base level, turned by `rotation` (radians), into the canvas; a neutral camera (scale 1,
+   * centre 0,0) for a slide with no levels. */
+  function fitCamera(slide, canvasW, canvasH, rotation = 0) {
     const base = slide.base;
     if (!base) return { centerX: 0, centerY: 0, scale: 1, rotation: 0, flipH: false, flipV: false };
-    return { centerX: base.columns / 2, centerY: base.rows / 2, scale: Math.min(canvasW / base.columns, canvasH / base.rows), rotation: 0, flipH: false, flipV: false };
+    const turned = (a, b) => (rotation ? a * Math.abs(Math.cos(rotation)) + b * Math.abs(Math.sin(rotation)) : a);
+    const scale = Math.min(canvasW / turned(base.columns, base.rows), canvasH / turned(base.rows, base.columns));
+    return { centerX: base.columns / 2, centerY: base.rows / 2, scale, rotation, flipH: false, flipV: false };
   }
 
   function baseToScreen(camera, [x, y], w, h) {

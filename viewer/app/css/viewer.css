@@ -2908,6 +2908,7 @@ body.station-viewer .surface-bar {
   position: absolute;
   inset: 0;
   z-index: 6;
+  container-type: inline-size;
   pointer-events: none;
   font-size: 11px;
   line-height: 1.35;
@@ -2926,6 +2927,14 @@ body.station-viewer .surface-bar {
   align-items: flex-end;
   /* The other side of the pane is the title's (.viewport-hud-top-left, 42%). */
   max-width: calc(58% - 50px);
+}
+/* A narrow pane has no room for them between the title and the buttons: under both, over the pane's whole width. */
+@container (max-width: 380px) {
+  .slide-hud-lines {
+    top: 62px;
+    right: 6px;
+    max-width: calc(100% - 12px);
+  }
 }
 .slide-hud-mag-row { white-space: nowrap; }
 .slide-hud-mag-row .slide-mag { font-weight: 600; }

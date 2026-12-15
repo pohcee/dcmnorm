@@ -409,6 +409,46 @@ test("the overlay's lines are clear of the pane's key image and reset buttons", 
   }
 });
 
+for (const width of [160, 240, 320]) {
+  test(`in a ${width} px wide pane the overlay's lines are whole and clear of the title and the buttons`, async ({ page }) => {
+    await openFolder(page, folder("slide"));
+    await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+    await page.locator(".viewport-pane.active .viewport-area").evaluate((el, w) => { el.style.width = `${w}px`; }, width);
+    await page.evaluate(() => { const s = viewportGrid.activeController.slideViewport; s.setPinnedLevel(2); s.zoomTo(1); });
+    const pane = page.locator(".viewport-pane.active");
+    const level = pane.locator(".slide-hud [data-hud-menu='slideLevel']");
+    await expect(level).toHaveText("Level 3/3 (1/16) · Pinned");
+    await expect(pane.locator(".btn-reset-view")).toBeVisible();
+    expect(await level.evaluate((el) => el.scrollWidth <= el.clientWidth), "the level line is not cut short").toBe(true);
+    for (const line of [".slide-mag", ".slide-objective", ".slide-hud-value[data-hud-menu='slideLevel']", ".slide-extras"]) {
+      const a = await pane.locator(line).boundingBox();
+      for (const sel of [".hud-title", ".hud-key", ".btn-reset-view"]) {
+        const b = await pane.locator(sel).boundingBox();
+        const apart = b.x >= a.x + a.width || a.x >= b.x + b.width || b.y >= a.y + a.height || a.y >= b.y + b.height;
+        expect(apart, `${line} ${JSON.stringify(a)} and ${sel} ${JSON.stringify(b)}`).toBe(true);
+      }
+    }
+  });
+}
+
+test("Fit and a coarse level show the whole of a slide turned on its side", async ({ page }) => {
+  await openFolder(page, folder("slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  const out = await page.evaluate(() => {
+    const s = viewportGrid.activeController.slideViewport;
+    const { width, height } = s._canvasCssSizeForTest();
+    const inside = () => [[0, 0], [4096, 0], [0, 3072], [4096, 3072]].every((p) => { const [x, y] = s.baseToScreen(p); return x >= -0.5 && y >= -0.5 && x <= width + 0.5 && y <= height + 0.5; });
+    s.rotate(90);
+    const turned = { fitted: s.isFitted, inside: inside() };
+    s.zoomTo("fit");
+    const fit = { fitted: s.isFitted, inside: inside() };
+    s.zoomTo(1);
+    s.showLevel(2);
+    return { turned, fit, level: { fitted: s.isFitted, inside: inside() } };
+  });
+  expect(out).toEqual({ turned: { fitted: false, inside: false }, fit: { fitted: true, inside: true }, level: { fitted: true, inside: true } });
+});
+
 test("the label is not requested until the LABEL button is pressed, and closing the pop-over drops the image", async ({ page }) => {
   await openFolder(page, folder("slide"));
   await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
