@@ -245,12 +245,14 @@ fn the_list_calls_mpeg2_builtin() {
     assert_eq!(row("1.2.840.10008.1.2.4.101"), ["yes", "yes", "builtin"]);
     assert_eq!(row("1.2.840.10008.1.2.4.100.1"), ["yes", "no", "builtin"]);
     assert_eq!(row("1.2.840.10008.1.2.4.101.1"), ["yes", "no", "builtin"]);
-    let h264 = if ffmpeg_is_linked() {
-        ["yes", "yes", "builtin"]
+    let h264 = row("1.2.840.10008.1.2.4.102");
+    if ffmpeg_is_linked() {
+        // Our own build of FFmpeg has no H.264 encoder, a system one may have.
+        let encode = dcmnorm::dicom_io::can_encode_transfer_syntax("1.2.840.10008.1.2.4.102");
+        assert_eq!(h264, ["yes", if encode { "yes" } else { "no" }, "builtin"]);
     } else {
-        ["no", "no", "n/a"]
-    };
-    assert_eq!(row("1.2.840.10008.1.2.4.102"), h264);
+        assert_eq!(h264, ["no", "no", "n/a"]);
+    }
 }
 
 /// H.264 is decoded by FFmpeg, which takes its time: once is enough for the frames and for the

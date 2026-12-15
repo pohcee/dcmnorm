@@ -1366,10 +1366,15 @@ fn the_logic_check_reports_a_stream_that_cannot_be_read() {
     assert_eq!(logic(&clip("ipb_closed")), []);
 }
 
-/// `object` with a window of its own for every frame, and no other.
-fn with_window_per_frame(mut object: DefaultDicomObject, frames: usize) -> DefaultDicomObject {
-    let sequence = |tag, item: InMemDicomObject| {
-        DataElement::new(tag, VR::SQ, DataSetSequence::from(vec![item]))
+/// `object` with windows in functional groups only: window n of `window_of` for each of the first
+/// `per_frame` frames, and that of number `shared` for all others, if any.
+fn with_grouped_windows(
+    mut object: DefaultDicomObject,
+    per_frame: usize,
+    shared: Option<usize>,
+) -> DefaultDicomObject {
+    let sequence = |tag, items: Vec<InMemDicomObject>| {
+        DataElement::new(tag, VR::SQ, DataSetSequence::from(items))
     };
     let ds = |tag, value: String| DataElement::new(tag, VR::DS, PrimitiveValue::from(value));
     for tag in [
@@ -1380,51 +1385,93 @@ fn with_window_per_frame(mut object: DefaultDicomObject, frames: usize) -> Defau
     ] {
         object.remove_element(tag);
     }
-    let groups: Vec<InMemDicomObject> = (0..frames)
-        .map(|n| {
-            let window = InMemDicomObject::from_element_iter([
-                ds(tags::WINDOW_CENTER, (60 + 40 * n).to_string()),
-                ds(tags::WINDOW_WIDTH, (30 + 50 * n).to_string()),
-            ]);
-            let rescale = InMemDicomObject::from_element_iter([
-                ds(tags::RESCALE_INTERCEPT, (10 * n).to_string()),
-                ds(tags::RESCALE_SLOPE, "1".to_owned()),
-            ]);
-            InMemDicomObject::from_element_iter([
-                sequence(tags::FRAME_VOILUT_SEQUENCE, window),
-                sequence(tags::PIXEL_VALUE_TRANSFORMATION_SEQUENCE, rescale),
-            ])
-        })
-        .collect();
-    object.put(DataElement::new(
-        tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(groups),
-    ));
+    let group = |n: usize| {
+        let (center, width) = window_of(n);
+        let window = InMemDicomObject::from_element_iter([
+            ds(tags::WINDOW_CENTER, center.to_string()),
+            ds(tags::WINDOW_WIDTH, width.to_string()),
+        ]);
+        let rescale = InMemDicomObject::from_element_iter([
+            ds(tags::RESCALE_INTERCEPT, (10 * n).to_string()),
+            ds(tags::RESCALE_SLOPE, "1".to_owned()),
+        ]);
+        InMemDicomObject::from_element_iter([
+            sequence(tags::FRAME_VOILUT_SEQUENCE, vec![window]),
+            sequence(tags::PIXEL_VALUE_TRANSFORMATION_SEQUENCE, vec![rescale]),
+        ])
+    };
+    if per_frame > 0 {
+        object.put(sequence(
+            tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE,
+            (0..per_frame).map(group).collect(),
+        ));
+    }
+    if let Some(n) = shared {
+        object.put(sequence(
+            tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE,
+            vec![group(n)],
+        ));
+    }
     object
+}
+
+fn window_of(n: usize) -> (f64, f64) {
+    (60.0 + 40.0 * n as f64, 30.0 + 50.0 * n as f64)
 }
 
 /// A frame decoded on its own is still frame n of the file, whose window and rescale it takes.
 #[test]
 fn a_single_frame_has_its_own_window() {
     const JPEG_LS: &str = "1.2.840.10008.1.2.4.80";
-    let native = with_window_per_frame(cine(320, 240, 1, 4), 4);
-    for uid in [MAIN, JPEG_LS, HTJ2K] {
-        let object = to(&native, uid);
-        let decoded = to(&object, EXPLICIT);
-        let mut seen = Vec::new();
-        for frame_index in 0..4 {
-            let options = RenderPipelineOptions {
-                frame_index,
-                ..Default::default()
-            };
-            let render = |object| render_dicom_frame_pixels(object, &options).unwrap().bytes;
-            let one = render(&object);
-            assert!(one == render(&decoded), "{uid}: frame {frame_index}");
-            assert!(!seen.contains(&one), "the windows make a difference");
-            seen.push(one);
+    // The items for each frame, the shared one, and which of these each of the 4 frames takes.
+    for (per_frame, shared, expected) in [
+        (4, None, [0, 1, 2, 3]),
+        (0, Some(2), [2, 2, 2, 2]),
+        (2, Some(3), [0, 1, 3, 3]),
+    ] {
+        let native = with_grouped_windows(cine(320, 240, 1, 4), per_frame, shared);
+        for uid in [MAIN, JPEG_LS, HTJ2K] {
+            let object = to(&native, uid);
+            let decoded = to(&object, EXPLICIT);
+            for (frame_index, group) in expected.into_iter().enumerate() {
+                let options = RenderPipelineOptions {
+                    frame_index,
+                    ..Default::default()
+                };
+                // The same pixels without the groups, their values taken into the window.
+                let mut bare = decoded.clone();
+                bare.remove_element(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE);
+                bare.remove_element(tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE);
+                let (center, width) = window_of(group);
+                let explicit = RenderPipelineOptions {
+                    window_center: Some(center - 10.0 * group as f64),
+                    window_width: Some(width),
+                    ..options.clone()
+                };
+                let render = |object, options| {
+                    let frame = render_dicom_frame_pixels(object, options);
+                    frame.unwrap().bytes
+                };
+                let one = render(&object, &options);
+                let what = format!("{uid}: frame {frame_index} of {per_frame} {shared:?}");
+                assert!(one == render(&decoded, &options), "{what}");
+                assert!(one == render(&bare, &explicit), "{what}");
+            }
         }
     }
+    // With fewer items than frames and nothing shared, the others have no window.
+    let object = to(
+        &with_grouped_windows(cine(320, 240, 1, 4), 2, None),
+        JPEG_LS,
+    );
+    let options = RenderPipelineOptions {
+        frame_index: 3,
+        ..Default::default()
+    };
+    let mut bare = object.clone();
+    bare.remove_element(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE);
+    let render = |object| render_dicom_frame_pixels(object, &options).unwrap().bytes;
+    assert!(render(&object) == render(&bare));
 }
 
 /// Rows and Columns are the file's claim, and a small stream must not make a huge image of them.
@@ -1495,7 +1542,6 @@ fn the_logic_check_finds_a_video_in_pieces() {
     assert_eq!(logic(&object), [("pixel/video-fragmented", true)]);
     set_transfer_syntax(&mut object, "1.2.840.10008.1.2.4.100.1");
     assert_eq!(logic(&object), []);
-}
 
     // PS3.5 8.2.10 and 8.2.11 allow several fragments for HEVC, in the one syntax that it has.
     let mut object = read("video/h264/h264_small.dcm");
@@ -1507,3 +1553,4 @@ fn the_logic_check_finds_a_video_in_pieces() {
         let reported = logic(&object).contains(&("pixel/video-fragmented", true));
         assert_eq!(reported, last < 107, "{last}");
     }
+}
