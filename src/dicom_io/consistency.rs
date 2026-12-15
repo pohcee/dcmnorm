@@ -496,6 +496,20 @@ fn check_pixel_structure(object: &DefaultDicomObject, findings: &mut Vec<Consist
                     vec![tags::NUMBER_OF_FRAMES, tags::PIXEL_DATA],
                 );
             }
+            let uid = normalize_transfer_syntax_uid(object.meta().transfer_syntax());
+            if is_video && fragments.len() > 1 && mpeg::without_fragmentable(uid) == uid {
+                push(
+                    findings,
+                    Severity::Error,
+                    "pixel/video-fragmented",
+                    format!(
+                        "PixelData has {} fragments, but TransferSyntaxUID {uid} requires the whole \
+                         video in one; only the fragmentable video transfer syntaxes ({uid}.1) allow more",
+                        fragments.len()
+                    ),
+                    vec![tags::TRANSFER_SYNTAX_UID, tags::PIXEL_DATA],
+                );
+            }
             // MPEG-2 only: H.264 and HEVC frames are counted by decoding them all with FFmpeg, which
             // is too slow for this check and may not be installed.
             if let Some(note) = mpeg::quick_frame_count_note(object) {

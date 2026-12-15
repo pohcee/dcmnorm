@@ -1426,3 +1426,73 @@ fn a_single_frame_has_its_own_window() {
         }
     }
 }
+
+/// Rows and Columns are the file's claim, and a small stream must not make a huge image of them.
+#[test]
+fn rows_and_columns_have_the_limits_of_the_stream() {
+    for (rows, columns, fits) in [(8192, 16, true), (16, 8193, false), (8193, 16, false)] {
+        let mut object = clip("intra");
+        put_number(&mut object, tags::ROWS, rows);
+        put_number(&mut object, tags::COLUMNS, columns);
+        assert_eq!(raw_frame(&object, 0).is_ok(), fits, "{columns}x{rows}");
+        let rules: Vec<_> = logic(&object).into_iter().map(|(rule, _)| rule).collect();
+        let reported = rules.contains(&"pixel/video-stream-unreadable");
+        assert_eq!(reported, !fits, "{rules:?}");
+    }
+}
+
+/// PS3.5 8.2.5 and 8.2.6: the Basic Offset Table is empty, with one frame too.
+#[test]
+fn a_video_of_one_frame_has_no_offsets() {
+    let encoded = to(&cine(320, 240, 1, 1), MAIN);
+    let element = encoded.element(tags::PIXEL_DATA).unwrap();
+    assert_eq!(element.fragments().unwrap().len(), 1);
+    assert!(element.offset_table().unwrap().is_empty());
+}
+
+/// What counts as one frame when it is encoded must be one for every reader.
+#[test]
+fn an_unreadable_number_of_frames_is_replaced() {
+    for declared in ["0", "junk"] {
+        let mut source = cine(320, 240, 1, 1);
+        put_text(&mut source, tags::NUMBER_OF_FRAMES, VR::IS, declared);
+        let encoded = to(&source, MAIN);
+        assert_eq!(text(&encoded, tags::NUMBER_OF_FRAMES).unwrap(), "1");
+        assert_eq!(video_frame_count_note(&encoded), None);
+    }
+    let mut source = cine(320, 240, 1, 1);
+    source.remove_element(tags::NUMBER_OF_FRAMES);
+    assert_eq!(text(&to(&source, MAIN), tags::NUMBER_OF_FRAMES), None);
+}
+
+/// PS3.5 8.2.6: High Level has square pixels, and PixelAspectRatio is absent.
+#[test]
+fn high_level_video_has_square_pixels() {
+    let source = |columns, rows, ratio| {
+        let mut source = cine(columns, rows, 1, 1);
+        put_text(&mut source, tags::PIXEL_ASPECT_RATIO, VR::IS, ratio);
+        source
+    };
+    let encoded = to(&source(1280, 720, "2\\2"), HIGH);
+    assert_eq!(text(&encoded, tags::PIXEL_ASPECT_RATIO), None);
+    let message = refusal(&source(1280, 720, "4\\3"), HIGH);
+    assert!(
+        message.contains("PixelAspectRatio") && message.contains(HTJ2K),
+        "{message}"
+    );
+    // Main Level may have others.
+    let encoded = to(&source(320, 240, "4\\3"), MAIN);
+    assert_eq!(text(&encoded, tags::PIXEL_ASPECT_RATIO).unwrap(), "4\\3");
+}
+
+/// Only the fragmentable syntaxes allow a video in pieces, though it is read either way.
+#[test]
+fn the_logic_check_finds_a_video_in_pieces() {
+    let mut object = clip("ipb_closed");
+    let whole = fragments(&object).concat();
+    let (first, second) = whole.split_at(1000);
+    set_fragments(&mut object, vec![], vec![first.to_vec(), second.to_vec()]);
+    assert_eq!(logic(&object), [("pixel/video-fragmented", true)]);
+    set_transfer_syntax(&mut object, "1.2.840.10008.1.2.4.100.1");
+    assert_eq!(logic(&object), []);
+}

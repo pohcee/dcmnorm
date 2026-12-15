@@ -114,8 +114,17 @@ pub(crate) fn open_typed(object: &DefaultDicomObject) -> Result<DicomVideo<'_>, 
     let codec =
         video_codec_of(uid).ok_or_else(|| format!("unsupported video transfer syntax: {uid}"))?;
     let shape = Shape::of(object)?;
+    // Frames are scaled to Rows and Columns, which a small file can set to anything.
+    let limits = Limits::default();
+    if u32::from(shape.columns) > limits.max_width || u32::from(shape.rows) > limits.max_height {
+        return Err(VideoError::InvalidInput(format!(
+            "Columns x Rows is {}x{}, and video frames take memory for up to {}x{} here",
+            shape.columns, shape.rows, limits.max_width, limits.max_height
+        ))
+        .into());
+    }
     let (stream, incomplete) = stream_of(object, codec)?;
-    let index = index(&stream, codec, &Limits::default())?;
+    let index = index(&stream, codec, &limits)?;
     if index.frame_count() == 0 {
         return Err(VideoError::NotVideo("the video stream holds no frames".into()).into());
     }
@@ -539,6 +548,9 @@ impl<'a> Source<'a> {
 /// The native frames of `object` as one MPEG-2 stream that may be labelled `uid`.
 pub(crate) fn encode(object: &DefaultDicomObject, uid: &str) -> Result<Vec<u8>, String> {
     let shape = Shape::of(object)?;
+    if uid == HIGH_LEVEL {
+        refuse_oblong_pixels(object)?;
+    }
     let source = Source::of(object, &shape)?;
     // A file without timing is taken to be at 25 frames a second, the one rate that every size may
     // have. The stream only names a rate: the DICOM attributes keep saying what is true.
@@ -559,8 +571,30 @@ pub(crate) fn encode(object: &DefaultDicomObject, uid: &str) -> Result<Vec<u8>, 
         .map_err(|e| format!("{e}; use {LOSSLESS}"))
 }
 
+/// High Level has square pixels only (PS3.5 8.2.6).
+fn refuse_oblong_pixels(object: &DefaultDicomObject) -> Result<(), String> {
+    let text = object
+        .get(tags::PIXEL_ASPECT_RATIO)
+        .and_then(|e| e.to_str().ok())
+        .unwrap_or_default();
+    let ratio: Vec<u32> = text
+        .split('\\')
+        .filter_map(|value| value.trim().parse().ok())
+        .collect();
+    match ratio[..] {
+        [down, across] if down != across => Err(format!(
+            "{HIGH_LEVEL} (MPEG-2 Main Profile at High Level) allows square pixels only, and \
+             PixelAspectRatio is {down}\\{across}; use {LOSSLESS}"
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// What an encoded object says about its pixels (PS3.5 8.2.5 and 8.2.6).
-pub(crate) fn set_encoded_attributes(object: &mut DefaultDicomObject) {
+pub(crate) fn set_encoded_attributes(object: &mut DefaultDicomObject, uid: &str) {
+    if normalize_transfer_syntax_uid(uid) == HIGH_LEVEL {
+        object.remove_element(tags::PIXEL_ASPECT_RATIO);
+    }
     let colour = object
         .get(tags::SAMPLES_PER_PIXEL)
         .and_then(|e| e.uint16().ok())

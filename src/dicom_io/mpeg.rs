@@ -218,7 +218,16 @@ pub(crate) fn set_encoded_attributes(
 ) {
     #[cfg(feature = "video-codec")]
     if is_native_video(target_uid) {
-        video::set_encoded_attributes(object);
+        video::set_encoded_attributes(object, target_uid);
+    }
+    // What `frames_to_encode` takes to mean one frame, not everything that reads it does.
+    let declared = DeclaredFrames::of(object);
+    if declared.text.is_some() && matches!(declared.count, None | Some(0)) {
+        object.put(DataElement::new(
+            tags::NUMBER_OF_FRAMES,
+            VR::IS,
+            PrimitiveValue::from("1"),
+        ));
     }
     mark_as_lossy(object, target_uid, native as f64 / encoded.max(1) as f64);
 }

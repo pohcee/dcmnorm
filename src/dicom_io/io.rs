@@ -2290,7 +2290,10 @@ fn encode_pixel_data(
             Ok(fragments) => {
                 let native = mpeg::native_length(object);
                 let encoded = fragments.iter().map(|f| f.len() as u64).sum();
-                replace_with_encapsulated_frames(object, fragments);
+                // One stream for all frames, so the Basic Offset Table is empty (PS3.5 8.2.5), even
+                // if there is only one frame.
+                let fragments = padded_to_even(fragments);
+                replace_with_encapsulated_pixel_data(object, Vec::new(), fragments);
                 mpeg::set_encoded_attributes(object, target_ts.uid(), native, encoded);
                 return Ok(());
             }
@@ -2414,12 +2417,17 @@ fn replace_with_native_pixel_data(
 /// has every frame's offset (pohcee/dcmnorm#31: a 2-frame HTJ2K encode used to write just `[0]`),
 /// otherwise (a video stream split into fragments) it is empty. Odd-length fragments get the
 /// trailing NULL byte that A.4 requires.
-fn replace_with_encapsulated_frames(object: &mut DefaultDicomObject, mut fragments: Vec<Vec<u8>>) {
+fn padded_to_even(mut fragments: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
     for fragment in &mut fragments {
         if fragment.len() % 2 == 1 {
             fragment.push(0);
         }
     }
+    fragments
+}
+
+fn replace_with_encapsulated_frames(object: &mut DefaultDicomObject, fragments: Vec<Vec<u8>>) {
+    let fragments = padded_to_even(fragments);
     let frames = number_of_frames(object);
     let offset_table = basic_offset_table(&fragments, frames);
     replace_with_encapsulated_pixel_data(object, offset_table, fragments);

@@ -2836,8 +2836,8 @@ fn run_dicom_to_dicom_streaming(
 
 /// The transfer syntax in the header of a DICOM file, if it has one.
 fn file_transfer_syntax(path: &Path) -> Option<String> {
-    let prefix = read_file_prefix(path, INPUT_SNIFF_PREFIX_LEN).ok()?;
-    let meta = dcmnorm_object::FileMetaTable::read_from(prefix.as_slice()).ok()??;
+    let file = io::BufReader::new(fs::File::open(path).ok()?);
+    let meta = dcmnorm_object::FileMetaTable::read_from(file).ok()??;
     Some(trimmed_uid(meta.transfer_syntax()).to_owned())
 }
 

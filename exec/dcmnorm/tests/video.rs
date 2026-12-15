@@ -52,6 +52,11 @@ fn clip(name: &str) -> String {
     files.join(name).to_str().unwrap().to_owned()
 }
 
+/// Then nothing calls the `ffmpeg` command.
+fn ffmpeg_is_linked() -> bool {
+    dcmnorm::dicom_io::video_engine_name_for("1.2.840.10008.1.2.4.102") == Some("builtin")
+}
+
 fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
@@ -176,6 +181,36 @@ fn a_wrong_frame_count_is_a_warning_wherever_frames_are_used() {
     assert_eq!(stderr(&output), "");
 }
 
+/// The file's header may be longer than what is read to tell DICOM from JSON.
+#[test]
+fn a_long_header_does_not_hide_the_video() {
+    let run = Run::new("header");
+    let (long, native) = (run.path("long.dcm"), run.path("native.dcm"));
+    let object = dcmnorm::dicom_io::read_dicom_file(clip("video/mpeg2/ipb_closed.dcm")).unwrap();
+    let old = object.meta().clone();
+    let meta = dcmnorm_object::FileMetaTableBuilder::new()
+        .media_storage_sop_class_uid(old.media_storage_sop_class_uid())
+        .media_storage_sop_instance_uid(old.media_storage_sop_instance_uid())
+        .private_information_creator_uid("1.2.3")
+        .private_information(vec![7; 70_000])
+        .transfer_syntax(old.transfer_syntax());
+    let mut object = object.into_inner();
+    object.put_str(
+        dcmnorm_dictionary::tags::NUMBER_OF_FRAMES,
+        dcmnorm_core::VR::IS,
+        "999",
+    );
+    object
+        .with_meta(meta)
+        .unwrap()
+        .write_to_file(&long)
+        .unwrap();
+    let output = run.dcmnorm(&[&long, &native, "--transfer-syntax", EXPLICIT]);
+    let text = stderr(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("warning: ") && text.contains("999"), "{text}");
+}
+
 #[test]
 fn a_damaged_video_is_not_converted() {
     let run = Run::new("damaged");
@@ -210,7 +245,12 @@ fn the_list_calls_mpeg2_builtin() {
     assert_eq!(row("1.2.840.10008.1.2.4.101"), ["yes", "yes", "builtin"]);
     assert_eq!(row("1.2.840.10008.1.2.4.100.1"), ["yes", "no", "builtin"]);
     assert_eq!(row("1.2.840.10008.1.2.4.101.1"), ["yes", "no", "builtin"]);
-    assert_eq!(row("1.2.840.10008.1.2.4.102"), ["no", "no", "n/a"]);
+    let h264 = if ffmpeg_is_linked() {
+        ["yes", "yes", "builtin"]
+    } else {
+        ["no", "no", "n/a"]
+    };
+    assert_eq!(row("1.2.840.10008.1.2.4.102"), h264);
 }
 
 /// H.264 is decoded by FFmpeg, which takes its time: once is enough for the frames and for the
@@ -267,7 +307,9 @@ fn h264_is_decoded_once() {
         assert!(output.status.success(), "{args:?}: {text}");
         assert_eq!(text.matches("warning: ").count(), 1, "{args:?}: {text}");
         assert!(text.contains("is 9") && text.contains("5 frames"), "{text}");
-        let count = std::fs::read_to_string(&decodes).unwrap().lines().count();
-        assert_eq!(count, 1, "{args:?}");
+        if !ffmpeg_is_linked() {
+            let count = std::fs::read_to_string(&decodes).unwrap().lines().count();
+            assert_eq!(count, 1, "{args:?}");
+        }
     }
 }
