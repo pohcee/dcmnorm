@@ -2,10 +2,10 @@
 
 use std::path::PathBuf;
 
-use dcmnorm_core::value::PixelFragmentSequence;
+use dcmnorm_core::value::{DataSetSequence, PixelFragmentSequence};
 use dcmnorm_core::{DataElement, PrimitiveValue, Tag, VR};
 use dcmnorm_dictionary::tags;
-use dcmnorm_object::DefaultDicomObject;
+use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
 use dcmnorm_transcode::TransferSyntaxRegistry;
 use dcmnorm_video::{index, Limits, Rational, VideoCodec};
 
@@ -17,8 +17,8 @@ use super::io::{
 };
 use super::mpeg;
 use super::render::{
-    render_all_dicom_frames, render_all_dicom_video_frames, render_dicom_frame, RenderOutputFormat,
-    RenderPipelineOptions,
+    render_all_dicom_frames, render_all_dicom_video_frames, render_dicom_frame,
+    render_dicom_frame_pixels, RenderOutputFormat, RenderPipelineOptions,
 };
 use super::types::RenderError;
 use super::video::{self, check_label, counters};
@@ -1364,4 +1364,65 @@ fn the_logic_check_reports_a_stream_that_cannot_be_read() {
 
     // What is healthy stays silent.
     assert_eq!(logic(&clip("ipb_closed")), []);
+}
+
+/// `object` with a window of its own for every frame, and no other.
+fn with_window_per_frame(mut object: DefaultDicomObject, frames: usize) -> DefaultDicomObject {
+    let sequence = |tag, item: InMemDicomObject| {
+        DataElement::new(tag, VR::SQ, DataSetSequence::from(vec![item]))
+    };
+    let ds = |tag, value: String| DataElement::new(tag, VR::DS, PrimitiveValue::from(value));
+    for tag in [
+        tags::WINDOW_CENTER,
+        tags::WINDOW_WIDTH,
+        tags::RESCALE_SLOPE,
+        tags::RESCALE_INTERCEPT,
+    ] {
+        object.remove_element(tag);
+    }
+    let groups: Vec<InMemDicomObject> = (0..frames)
+        .map(|n| {
+            let window = InMemDicomObject::from_element_iter([
+                ds(tags::WINDOW_CENTER, (60 + 40 * n).to_string()),
+                ds(tags::WINDOW_WIDTH, (30 + 50 * n).to_string()),
+            ]);
+            let rescale = InMemDicomObject::from_element_iter([
+                ds(tags::RESCALE_INTERCEPT, (10 * n).to_string()),
+                ds(tags::RESCALE_SLOPE, "1".to_owned()),
+            ]);
+            InMemDicomObject::from_element_iter([
+                sequence(tags::FRAME_VOILUT_SEQUENCE, window),
+                sequence(tags::PIXEL_VALUE_TRANSFORMATION_SEQUENCE, rescale),
+            ])
+        })
+        .collect();
+    object.put(DataElement::new(
+        tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE,
+        VR::SQ,
+        DataSetSequence::from(groups),
+    ));
+    object
+}
+
+/// A frame decoded on its own is still frame n of the file, whose window and rescale it takes.
+#[test]
+fn a_single_frame_has_its_own_window() {
+    const JPEG_LS: &str = "1.2.840.10008.1.2.4.80";
+    let native = with_window_per_frame(cine(320, 240, 1, 4), 4);
+    for uid in [MAIN, JPEG_LS, HTJ2K] {
+        let object = to(&native, uid);
+        let decoded = to(&object, EXPLICIT);
+        let mut seen = Vec::new();
+        for frame_index in 0..4 {
+            let options = RenderPipelineOptions {
+                frame_index,
+                ..Default::default()
+            };
+            let render = |object| render_dicom_frame_pixels(object, &options).unwrap().bytes;
+            let one = render(&object);
+            assert!(one == render(&decoded), "{uid}: frame {frame_index}");
+            assert!(!seen.contains(&one), "the windows make a difference");
+            seen.push(one);
+        }
+    }
 }
