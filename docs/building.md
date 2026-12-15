@@ -31,11 +31,14 @@ The default build (the library and both CLIs) uses pure-Rust codecs (including J
 color management via `moxcms`), so only Rust and a standard linker toolchain are needed (`build-essential`
 on Debian/Ubuntu).
 
-FFmpeg is not built or linked by default; see [Video transfer syntaxes](cli.md#video-transfer-syntaxes).
+MPEG-2 video is built in (the `dcmnorm-video` crate, default feature `video-codec`, pure Rust).
+FFmpeg is not built or linked by default; only H.264 and HEVC need it, see
+[Video transfer syntaxes](cli.md#video-transfer-syntaxes).
 The native bindings (`bindings/node`, `bindings/python`, `bindings/java`) and any build with
 `--features ffmpeg-codec` compile FFmpeg from source and link it in, which also needs `clang`,
 `libclang-dev`, `nasm`, `pkg-config`, and `git`, and takes much longer. The WebAssembly binding
-(`bindings/wasm`) excludes FFmpeg and builds cleanly to `wasm32-unknown-unknown` with pure Rust.
+(`bindings/wasm`) excludes FFmpeg and builds cleanly to `wasm32-unknown-unknown` with pure Rust;
+it includes the MPEG-2 codec, so MPEG-2 video works there too (H.264 and HEVC do not yet).
 
 Example install command:
 
@@ -55,7 +58,7 @@ cargo build --workspace
 # whole workspace, release
 cargo build --workspace --release
 
-# without the default JPEG-LS / JPEG XL / JPEG 2000 encode codec features
+# without the default JPEG-LS / JPEG XL / JPEG 2000 encode / MPEG-2 (video-codec) codec features
 cargo build --workspace --no-default-features
 
 # with FFmpeg linked in (built from source) instead of the `ffmpeg` command

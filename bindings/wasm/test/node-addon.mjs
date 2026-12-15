@@ -24,7 +24,7 @@ export function loadNodeAddon({ optional = false } = {}) {
     throw new Error(
       `Node addon not found (tried ${candidates.join(", ")}): build it with ` +
         "cargo build --release -p dcmnorm-node --no-default-features " +
-        "--features jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode, or set DCMNORM_NODE_ADDON",
+        "--features jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode,video-codec, or set DCMNORM_NODE_ADDON",
     );
   }
   const module = { exports: {} };

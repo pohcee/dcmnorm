@@ -24,8 +24,8 @@ const json = await dcmnorm.readJson("image.dcm");
 ```
 
 Prebuilt for Linux x64 and arm64 (glibc 2.31+: Ubuntu 20.04+, Debian 11+), macOS arm64 (11+) and
-x64 (10.15+), and Windows x64, with every codec linked in (FFmpeg included, so the video transfer
-syntaxes need no `ffmpeg` command). npm installs only your platform's addon; see Packaging below.
+x64 (10.15+), and Windows x64, with every codec linked in (MPEG-2 video is built in; FFmpeg is linked
+in for H.264 and HEVC, so no video transfer syntax needs an `ffmpeg` command). npm installs only your platform's addon; see Packaging below.
 Node.js 18 or newer.
 
 ## Build
@@ -518,7 +518,7 @@ fails to build fails the release, there is no fallback to a smaller feature set)
   package, set `VCPKG_ROOT` and `VCPKGRS_TRIPLET=x64-windows-static-md`, then
 
   ```sh
-  npx napi build --platform --release --target x86_64-pc-windows-msvc --no-default-features --features "ffmpeg-codec-linked,jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode"
+  npx napi build --platform --release --target x86_64-pc-windows-msvc --no-default-features --features "ffmpeg-codec-linked,jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode,video-codec"
   ```
 
 Every Linux and macOS build compiles FFmpeg through `packaging/portable-cc`, which drops the

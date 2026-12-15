@@ -539,12 +539,12 @@ fallback to a smaller one; nothing native is committed):
   `packaging/macos-link.py` as the linker and `packaging/portable-cc` on `PATH`, staged by
   `stage-native.py`.
 - **Windows**: `cargo build -p dcmnorm-java --no-default-features --features
-  ffmpeg-codec-linked,jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode` against vcpkg's static
+  ffmpeg-codec-linked,jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode,video-codec` against vcpkg's static
   FFmpeg (`.github/actions/ffmpeg-vcpkg`); fails if the DLL imports an FFmpeg DLL.
 
 `check-natives.sh <classifier> [<dcmtalk>]` then packages the API jar and that classifier's natives
-jar and runs, with nothing on `java.library.path`, `NativeLoaderTest`, `LoadCheck` (a parse and an
-MPEG-2 round trip from the jar's library) and, on Linux, the full `Smoke` test against `dcmtalk`.
+jar and runs, with nothing on `java.library.path`, `NativeLoaderTest`, `LoadCheck` (a parse, an
+MPEG-2 round trip and an H.264 decode from the jar's library; the decode proves FFmpeg is linked in) and, on Linux, the full `Smoke` test against `dcmtalk`.
 Locally, for Linux x86_64 (Docker, a JDK 11+ and Maven; `Smoke` also needs the `ffmpeg` command):
 
 ```sh

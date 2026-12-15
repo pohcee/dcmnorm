@@ -78,7 +78,7 @@ docker run --rm -v "$SCRIPT_DIR/../..":/repo -w /repo/bindings/node \
 
     # Run the smoke test here, inside the container the addon was just built in, rather than on
     # the host. FFmpeg is statically linked, so the only runtime requirement is glibc/libstdc++;
-    # load-check.js also round-trips a file through MPEG-2, which fails without FFmpeg linked in.
+    # load-check.js also decodes an H.264 file, which fails without FFmpeg linked in.
     node test/smoke.js
     node test/registration.js
     node test/frames.js

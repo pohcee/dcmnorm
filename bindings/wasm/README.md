@@ -22,7 +22,8 @@ The WASM build enables every pure-Rust codec in `dcmnorm`:
 | JPEG 2000 & HTJ2K (`1.2.840.10008.1.2.4.90`, `.91`, `.92`, `.93`, `.201`, `.202`, `.203`) | Yes | Yes (`.90`, `.91`, `.201`, `.203`) | pure-Rust `j2k` (`dcmnorm-jpeg2000`) |
 | JPEG-XL (`1.2.840.10008.1.2.4.110` encode/decode; `.111`, `.112` decode) | Yes | Lossless | `jxl-oxide` / `zune-jpegxl` |
 | ICC Color Profiles (`(0028,2000)`) | Yes | — | pure-Rust `moxcms` |
-| MPEG2 / H.264 / HEVC (FFmpeg) | No | No | Excluded from WASM |
+| MPEG-2 video (`1.2.840.10008.1.2.4.100`, `.101`) | Yes | Yes | `dcmnorm-video` (pure Rust, built in) |
+| H.264 / HEVC (FFmpeg) | No | No | Excluded from WASM for now (they still need FFmpeg) |
 
 Call `listTransferSyntaxes()` at runtime to inspect the exact capability matrix of the loaded module.
 

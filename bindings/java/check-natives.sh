@@ -7,7 +7,7 @@
 # <classifier> is the platform, e.g. linux-x86_64; its library must already be staged in
 # natives/target/natives/<classifier>/native/<classifier>/ (packaging/build-binding-linux.sh on
 # Linux, the release workflow on macOS and Windows). Runs NativeLoaderTest (the extraction cache),
-# LoadCheck (parse + an MPEG-2 round trip, which needs FFmpeg linked in) and, given a dcmtalk
+# LoadCheck (parse, an MPEG-2 round trip, and an H.264 decode, which needs FFmpeg linked in) and, given a dcmtalk
 # binary, the full Smoke test (which also needs the `ffmpeg` command for renderMovie). Needs a
 # JDK 11+ and Maven. Works under Git Bash on Windows.
 set -euo pipefail

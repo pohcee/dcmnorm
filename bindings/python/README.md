@@ -21,8 +21,8 @@ print(dcmnorm.read_json("image.dcm"))
 The `dcmnorm` package on PyPI is both this binding and the `dcmnorm`/`dcmtalk` command-line tools:
 one wheel per platform (Linux x86_64 and aarch64 with glibc 2.28+, macOS arm64 11+ and x86_64
 10.15+, Windows x64) holds the `import dcmnorm` extension module for CPython 3.9+ (stable ABI) and
-both CLIs, which installers put on `PATH`. FFmpeg is linked into the module, so the video transfer
-syntaxes need no `ffmpeg` command in process. See Packaging below.
+both CLIs, which installers put on `PATH`. MPEG-2 video is built into the module and FFmpeg is linked in for
+H.264 and HEVC, so no video transfer syntax needs an `ffmpeg` command in process. See Packaging below.
 
 ## Build
 
@@ -509,12 +509,12 @@ fallback to a smaller one):
   with `packaging/macos-link.py` as the linker and `packaging/portable-cc` on `PATH`; fails if the
   module links an FFmpeg dylib.
 - **Windows**: `maturin build` with `--no-default-features --features
-  pyo3/extension-module,ffmpeg-codec-linked,jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode`
+  pyo3/extension-module,ffmpeg-codec-linked,jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode,video-codec`
   against vcpkg's static FFmpeg (`.github/actions/ffmpeg-vcpkg`); fails if the `.pyd` imports an
   FFmpeg DLL.
 
 Every wheel then goes through `packaging/smoke_test.py` in a fresh venv: both CLIs on `PATH` and
-working, `import dcmnorm`, a parse and an in-process MPEG-2 round trip. The local equivalent, for
+working, `import dcmnorm`, a parse, an in-process MPEG-2 round trip and an H.264 decode (which proves FFmpeg is linked in). The local equivalent, for
 Linux x86_64:
 
 ```sh

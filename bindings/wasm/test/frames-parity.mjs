@@ -4,9 +4,9 @@
 // Java bindings and the CLI are checked against.
 //
 // Needs the built wasm package (../pkg, ./build.sh) and a Node addon built with the same codec
-// features as the wasm build (no FFmpeg):
+// features as the wasm build (no FFmpeg, with the built-in video codecs):
 //   cargo build --release -p dcmnorm-node --no-default-features \
-//     --features jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode
+//     --features jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode,video-codec
 // The addon is DCMNORM_NODE_ADDON if set, else that build's output under target/release.
 //
 // DCMNORM_UPDATE_FRAMES_EXPECTED=1 rewrites test/frames/expected.json from the wasm results

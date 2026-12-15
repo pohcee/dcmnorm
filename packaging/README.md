@@ -32,8 +32,8 @@ transfer syntaxes"). Release builds are stripped (`CARGO_PROFILE_RELEASE_STRIP=s
 ## Binding builds
 
 Each binding is built for the same five platforms, with FFmpeg linked in statically and the same
-codec set everywhere (the crates' default features; on Windows `ffmpeg-codec-linked` with vcpkg's
-static FFmpeg in place of the FFmpeg source build). A codec that fails to build fails the release.
+codec set everywhere (the crates' default features, MPEG-2 (`video-codec`) among them; on Windows
+`ffmpeg-codec-linked` with vcpkg's static FFmpeg in place of the FFmpeg source build). A codec that fails to build fails the release.
 
 | Platform | Node (`build-node`) | Python (`build-python`) | Java (`build-java`) |
 |---|---|---|---|
@@ -118,7 +118,7 @@ x86_64 build.
 
 | Crate | What it is |
 |---|---|
-| `dcmnorm` | the library (default features: pure-Rust JPEG-LS, JPEG XL, JPEG 2000/HTJ2K via `j2k`, ICC via `moxcms`; `ffmpeg-codec` / `ffmpeg-codec-linked` link FFmpeg in) |
+| `dcmnorm` | the library (default features: pure-Rust JPEG-LS, JPEG XL, JPEG 2000/HTJ2K via `j2k`, MPEG-2 via `dcmnorm-video`, ICC via `moxcms`; `ffmpeg-codec` / `ffmpeg-codec-linked` link FFmpeg in) |
 | `dcmnorm-cli` | the `dcmnorm` binary: `cargo install dcmnorm-cli` |
 | `dcmtalk` | the `dcmtalk` binary: `cargo install dcmtalk` |
 | `dcmnorm-core`, `-dictionary`, `-encoding`, `-parser`, `-object`, `-transcode`, `-jpeg`, `-jpeg2000`, `-jpegls`, `-video`, `-dimse` | the crates `dcmnorm` is built from (the dicom-rs, jpeg-decoder and pure_jpegls forks keep their MIT OR Apache-2.0 licence and authors) |

@@ -250,8 +250,8 @@ differs by build, so check it rather than assume. Transcoding failures are typed
 [Errors](#errors)): an unknown or unsupported target or source is an
 `UnsupportedTransferSyntaxException`, a pixel data codec failure a `DecodeException` /
 `EncodeException`, each naming the source and target UIDs. Multi-frame objects are transcoded
-frame by frame; JPEG, JPEG-LS, JPEG 2000 (and HTJ2K), RLE, JPEG XL, deflate and the MPEG/HEVC
-video syntaxes go through the same call.
+frame by frame; JPEG, JPEG-LS, JPEG 2000 (and HTJ2K), RLE, JPEG XL, deflate and the MPEG-2 (built in) and H.264/HEVC
+(FFmpeg) video syntaxes go through the same call.
 
 A write can transcode too: `Dcmnorm.write(ds, out, WriteOptions.transferSyntax(uid))`.
 

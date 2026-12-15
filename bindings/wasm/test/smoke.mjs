@@ -43,7 +43,7 @@ async function main() {
 
   assert.ok(typeof version() === "string" && version().length > 0, "version() should return non-empty string");
 
-  // 1. Transfer syntax support check: verify pure-Rust codecs are active and FFmpeg is off.
+  // 1. Transfer syntax support check: verify pure-Rust codecs (MPEG-2 video included) are active and FFmpeg is off.
   const syntaxes = listTransferSyntaxes();
   assert.ok(Array.isArray(syntaxes) && syntaxes.length > 0, "listTransferSyntaxes should return a non-empty array");
   const byUid = new Map(syntaxes.map((ts) => [ts.uid, ts]));
@@ -71,8 +71,24 @@ async function main() {
   // Pure-Rust JPEG-XL (decode + lossless encode)
   assert.strictEqual(byUid.get("1.2.840.10008.1.2.4.110")?.canDecodePixelData, true);
   assert.strictEqual(byUid.get("1.2.840.10008.1.2.4.110")?.canEncodePixelData, true);
-  // Bulky native FFmpeg video codecs must NOT be enabled in WASM
-  assert.strictEqual(byUid.get("1.2.840.10008.1.2.4.102")?.canDecodePixelData, false);
+  // MPEG-2 video is built in (the dcmnorm-video crate), so it decodes and encodes here too
+  for (const uid of ["1.2.840.10008.1.2.4.100", "1.2.840.10008.1.2.4.101"]) {
+    assert.strictEqual(byUid.get(uid)?.canDecodePixelData, true, `${uid} decode`);
+    assert.strictEqual(byUid.get(uid)?.canEncodePixelData, true, `${uid} encode`);
+  }
+  // H.264 and HEVC still need FFmpeg, which is not in WASM
+  for (const uid of [
+    "1.2.840.10008.1.2.4.102",
+    "1.2.840.10008.1.2.4.103",
+    "1.2.840.10008.1.2.4.104",
+    "1.2.840.10008.1.2.4.105",
+    "1.2.840.10008.1.2.4.106",
+    "1.2.840.10008.1.2.4.107",
+    "1.2.840.10008.1.2.4.108",
+  ]) {
+    assert.strictEqual(byUid.get(uid)?.canDecodePixelData, false, `${uid} decode`);
+    assert.strictEqual(byUid.get(uid)?.canEncodePixelData, false, `${uid} encode`);
+  }
 
   // 2. checkDicom
   const usBytes = readFixture("us.dcm");

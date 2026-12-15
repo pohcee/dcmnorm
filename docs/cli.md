@@ -1113,8 +1113,9 @@ is available without extra native imaging libraries:
 - native uncompressed syntaxes
 - deflated dataset syntaxes
 - encapsulated uncompressed pixel data
-- MPEG-2, MPEG-4 AVC/H.264 and HEVC decode/encode through the `ffmpeg` command on `PATH` (see
+- MPEG-2 (`.100`/`.101`) decode/encode, built in (no FFmpeg; see
   [Video transfer syntaxes](#video-transfer-syntaxes))
+- MPEG-4 AVC/H.264 and HEVC decode/encode through the `ffmpeg` command on `PATH` (same section)
 - JPEG baseline decode/encode
 - JPEG extended and JPEG lossless decode-only
 - JPEG-LS lossless and near-lossless decode/encode (`dcmnorm-jpegls`, pure Rust)
@@ -1129,24 +1130,53 @@ Transfer syntaxes which the current build cannot encode or decode are reported e
 
 ### Video transfer syntaxes
 
-MPEG-2 (`.100`/`.101`), MPEG-4 AVC/H.264 (`.102`-`.106`) and HEVC/H.265 (`.107`/`.108`) pixel
-data is decoded and encoded by the `ffmpeg` command on `PATH`: the elementary stream is piped
-through it, so nothing FFmpeg-related is compiled into `dcmnorm` or `dcmtalk`. Install FFmpeg to
-use them (`apt install ffmpeg`, `brew install ffmpeg`, `winget install ffmpeg`).
-`--list-transfer-syntaxes` shows `ffmpeg` as their engine when it is found and `no` when it is
-not, and a transcode that needs it fails with an error saying how to install it. Every other
-transfer syntax works without FFmpeg.
+**MPEG-2** (`.100` Main Profile at Main Level, `.101` Main Profile at High Level) is built into
+`dcmnorm` on every platform: the command line, the Node, Python and Java bindings and WebAssembly.
+It reads and writes MPEG-2 with its own code and needs no FFmpeg. `--list-transfer-syntaxes` shows
+`builtin` as its engine. Every frame is decoded to 8-bit RGB, or grey when SamplesPerPixel is 1;
+output is identical on every platform and for any number of threads.
 
-Encoding uses the installed FFmpeg's default encoder for each format: `mpeg2video` for MPEG-2,
-and libx264 / libx265 for H.264 / HEVC, which most packaged FFmpeg builds include. `.mp4`/`.mov`
-movie output also uses the `ffmpeg` command (with libx264), see [Render frames](#render-frames).
+- Decoding takes frames of up to 8192x8192. A stream that uses a tool that is not supported
+  (MPEG-1, 4:2:2 or 4:4:4 chroma, scalable video, a change of size or chroma within the stream) is
+  refused with a message naming it.
+- Encoding follows PS3.5 8.2.5 and 8.2.6. `.100` takes images of up to 720x480 at up to 30 frames a
+  second, or up to 720x576 at 25. `.101` takes exactly 1280x720 (up to 60 frames a second) or
+  1920x1080 (up to 30). The rate is `CineRate`, else `FrameTime`, else the mean of `FrameTimeVector`
+  (30 when none is recorded), compared as whole numbers (a `FrameTime` of 33 ms means 30 fps).
+  Video outside these limits is refused with a message that names a transfer syntax that does
+  allow it (the other MPEG-2 syntax, else an H.264 one, which needs FFmpeg), or `.201` (lossless
+  HTJ2K) when no video syntax does. Only 8-bit MONOCHROME2, RGB and YBR_FULL data is encoded. The fragmentable
+  variants (`.100.1`, `.101.1`) are read but not written.
+- NumberOfFrames that disagrees with the stream: the stream's count wins, the attribute is
+  corrected, and `dcmnorm` prints a `warning:` line on stderr with both numbers (and names
+  FrameTimeVector or PerFrameFunctionalGroupsSequence when they describe another number).
+- A damaged frame is never hidden. Converting a file stops at the first damaged frame and names it;
+  rendering a frame that is intact still works, also when a later frame is damaged (a truncated
+  upload still renders frame 0).
+- The files are larger and better than those of earlier releases, which used FFmpeg's quantiser
+  defaults: `us2.dcm` converted to MPEG-2 was 266 KB and is 2.8 MB, and its worst frame was 28.3 dB
+  (PSNR) and is 37.9 dB.
+
+**MPEG-4 AVC/H.264** (`.102`-`.106`) and **HEVC/H.265** (`.107`/`.108`) still need FFmpeg, and are
+not available in WebAssembly yet. They are decoded and encoded by the `ffmpeg` command on `PATH`:
+the elementary stream is piped through it, so nothing FFmpeg-related is compiled into `dcmnorm` or
+`dcmtalk`. Install FFmpeg to use them (`apt install ffmpeg`, `brew install ffmpeg`,
+`winget install ffmpeg`). `--list-transfer-syntaxes` shows `ffmpeg` as their engine when it is
+found and `no` when it is not, and a transcode that needs it fails with an error saying how to
+install it. Every other transfer syntax works without FFmpeg. When an H.264 stream is taken out of an
+MP4 file, the container's rotation and edit lists are ignored.
+
+H.264 and HEVC encoding uses libx264 / libx265, which most packaged FFmpeg builds include.
+`.mp4`/`.mov` movie output also uses the `ffmpeg` command (with libx264), see
+[Render frames](#render-frames).
 
 To link FFmpeg in instead (in-process, no `ffmpeg` command needed at run time), build with
 `--features dcmnorm/ffmpeg-codec`, which compiles FFmpeg from source, or
 `--features dcmnorm/ffmpeg-codec-linked` against an FFmpeg the build machine provides. The
-bindings do this; `--list-transfer-syntaxes` then shows `builtin`. The linked FFmpeg has only
-FFmpeg's own codecs, so it decodes all of these but encodes only MPEG-2 (H.264 and HEVC encoding
-need libx264 / libx265, which the `ffmpeg` command usually has).
+bindings do this (the WebAssembly build does not); `--list-transfer-syntaxes` then shows
+`builtin` for H.264 and HEVC decoding too. The linked FFmpeg has only FFmpeg's own codecs, so it
+decodes H.264 and HEVC but cannot encode them (that needs libx264 / libx265, which the `ffmpeg`
+command usually has).
 
 ### JPEG 2000 codec selection
 
