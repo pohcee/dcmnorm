@@ -536,6 +536,21 @@ fn high_level_judges_the_written_rates() {
         (vec![time("33.33")], rate(30, 1)),
         (vec![time("33.37")], rate(30000, 1001)),
         (vec![time("33.367")], rate(30000, 1001)),
+        // As devices write them: padded with zeros, or with more digits than mean anything.
+        (vec![time("33.330000")], rate(30, 1)),
+        (vec![time("33.333332")], rate(30, 1)),
+        (vec![time("33.366700")], rate(30000, 1001)),
+        (vec![time("33.0")], rate(30, 1)),
+        (vec![time("33.33333333333333")], rate(30, 1)),
+        (vec![time("33.333333333333336")], rate(30, 1)),
+        (vec![time("40.000")], rate(25, 1)),
+        (vec![time("16.670000")], rate(60, 1)),
+        (vec![cine("30.000")], rate(30, 1)),
+        (vec![cine("29.970000")], rate(30000, 1001)),
+        (
+            vec![vector(&["33.333333333333336", "33.33333333333333"])],
+            rate(30, 1),
+        ),
         (vec![time("20")], rate(50, 1)),
         // Rounded or cut off.
         (vec![time("17")], rate(60000, 1001)),
@@ -572,6 +587,13 @@ fn high_level_judges_the_written_rates() {
         vec![time("39")],
         vec![time("41")],
         vec![time("41.67")],
+        vec![time("21.0")],
+        vec![time("20.40")],
+        vec![time("19.000")],
+        vec![time("33.800000")],
+        vec![time("41.670000")],
+        vec![cine("49.0")],
+        vec![cine("61.000")],
         vec![vector(&["100", "100"])],
         // They disagree.
         vec![cine("30"), time("100")],
@@ -602,6 +624,66 @@ fn high_level_judges_the_written_rates() {
     );
     let message = hd(&[time("20.4")]).unwrap_err();
     assert!(message.contains("FrameTime is 20.4"), "{message}");
+}
+
+/// A refusal says "disagrees" only of attributes that really conflict: no single rate fits both.
+#[test]
+fn a_refusal_names_the_disagreement_that_there_is() {
+    use super::video::{label_written, Written};
+    let cine = |text: &str| Written::CineRate(text.to_owned());
+    let time = |text: &str| Written::FrameTime(text.to_owned());
+    let vector =
+        |texts: &[&str]| Written::FrameTimeVector(texts.iter().map(|t| t.to_string()).collect());
+    let refused =
+        |written: &[Written]| label_written(HIGH, 1280, 720, 3, 25.0, written, true).unwrap_err();
+    // Both are 24 a second: the rate is not in the table, and that is all.
+    let message = refused(&[cine("24"), time("41.67")]);
+    assert!(!message.contains("disagree"), "{message}");
+    assert!(message.contains("CineRate is 24"), "{message}");
+    // Frame time and vector conflict; the CineRate agrees with each.
+    let message = refused(&[cine("30"), time("33.33"), vector(&["33.37", "33.37"])]);
+    assert!(message.contains("FrameTime is 33.33"), "{message}");
+    assert!(message.contains("FrameTimeVector"), "{message}");
+    assert!(message.contains("disagree"), "{message}");
+    assert!(!message.contains("CineRate is 30"), "{message}");
+    // No table rate for one, and a real conflict with the other.
+    let message = refused(&[cine("30"), time("100")]);
+    assert!(
+        message.contains("FrameTime is 100") && message.contains("disagrees with CineRate is 30")
+    );
+    // A long vector is cut short.
+    let long: Vec<String> = (0..40).map(|n| format!("100.{n}")).collect();
+    let long: Vec<&str> = long.iter().map(String::as_str).collect();
+    let message = refused(&[vector(&long)]);
+    assert!(
+        message.contains("40 values") && message.len() < 500,
+        "{message}"
+    );
+}
+
+/// A refused `.100` is told to use `.101` where the attributes fit it, as before: High Level takes
+/// the rate as the attributes write it, so does the advice.
+#[test]
+fn a_refusal_of_main_level_advises_high_level_by_the_attributes() {
+    let attributes = |pairs: &[(&dyn Fn() -> (dcmnorm_core::Tag, VR), &str)]| {
+        let mut source = cine(1280, 720, 1, 2);
+        for (tag, value) in pairs {
+            let (tag, vr) = tag();
+            put_text(&mut source, tag, vr, value);
+        }
+        source
+    };
+    let frame_time = || (tags::FRAME_TIME, VR::DS);
+    let cine_rate = || (tags::CINE_RATE, VR::IS);
+    for value in ["33.33", "16.67"] {
+        let message = refusal(&attributes(&[(&frame_time, value)]), MAIN);
+        assert!(message.contains(HIGH), "{value}: {message}");
+    }
+    let message = refusal(
+        &attributes(&[(&cine_rate, "30"), (&frame_time, "100")]),
+        MAIN,
+    );
+    assert!(!message.contains(HIGH), "{message}");
 }
 
 /// What comes of the attributes of a file, all of them: `.101` signals the one rate that every one

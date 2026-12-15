@@ -158,7 +158,8 @@ report exactly this table. When the source frame rate isn't one MPEG-2 can signa
 the nearest allowed rate and the DICOM timing attributes keep the real one (call). `.101` refuses
 it (owner's decision): PS3.5 8.2.6 says Cine Rate and Frame Time shall be consistent with table 8-2.
 A recorded rate passes when it is a table rate as it is written: a CineRate rounded to its
-digits, a FrameTime (or the mean of a FrameTimeVector) rounded or cut off at its last digit.
+digits, a FrameTime (or the mean of a FrameTimeVector) rounded or cut off at its last digit that
+is not 0 (never finer than 0.0001 ms; digits after the ninth are cut off).
 All recorded rates must fit the one rate that is signalled; a file with no recorded rate is
 signalled at 25.
 

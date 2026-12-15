@@ -1159,7 +1159,9 @@ output is identical on every platform and for any number of threads.
   59 and 61 are not 50 and 60). A `FrameTime` is the frame time of a table rate rounded or cut off
   at its last digit: 33, 33.3 and 33.33 ms are 30 fps, 17 and 16 ms are 60, and 33.8, 20.4, 19, 21
   and 41.67 (24 fps) are refused. `FrameTimeVector` is judged by its mean, at the digits of its
-  coarsest value. Every one of the three that is recorded must fit the one rate that the stream
+  coarsest value. A value is read to its last digit after the decimal point that is not 0 (33.330000
+  is as 33.33, 33.0 as 33, 40 is 40), never finer than 0.0001, and digits after the ninth are cut
+  off. Every one of the three that is recorded must fit the one rate that the stream
   signals: `CineRate` 30 with `FrameTime` 33.37 is 29.97, but `CineRate` 30 with `FrameTime` 100 is
   refused, naming both. `.100` still writes the nearest rate it can into the stream, from the
   first recorded one only, and keeps the recorded values in the attributes.

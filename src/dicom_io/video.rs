@@ -396,41 +396,56 @@ fn rate_for(
                 written
             };
             // Every rate that the file records must fit the one that the stream signals.
-            let mut candidates = rates.to_vec();
-            let mut first: Option<&Written> = None;
-            for w in written {
-                let fitting: Vec<Rational> = rates
+            let fitting: Vec<Vec<Rational>> = written
+                .iter()
+                .map(|w| {
+                    let fits = |r: &&Rational| w.fits(**r) == Some(true);
+                    rates.iter().filter(fits).copied().collect()
+                })
+                .collect();
+            // One that is no rate of the table is refused alone; it disagrees with another only
+            // where no rate at all fits both.
+            if let Some(at) = fitting.iter().position(Vec::is_empty) {
+                let w = &written[at];
+                let conflicts: String = written
                     .iter()
-                    .copied()
-                    .filter(|r| w.fits(*r) == Some(true))
+                    .filter(|other| *other != w && !w.overlaps(other))
+                    .map(|other| format!(", and it disagrees with {}", other.describe()))
                     .collect();
-                if fitting.is_empty() {
-                    return Err(format!(
-                        "{NAME} allows {named} frames a second for {width}x{height} ({RATE_RULE}, \
-                         PS3.5 8.2.6), but {} ({} frames a second){}",
-                        w.describe(),
-                        (w.approx_fps() * 10.0).round() / 10.0,
-                        // Nor can it agree with the others.
+                return Err(format!(
+                    "{NAME} allows {named} frames a second for {width}x{height} ({RATE_RULE}, \
+                     PS3.5 8.2.6), but {} ({} frames a second) is none of them{conflicts}",
+                    w.describe(),
+                    (w.approx_fps() * 10.0).round() / 10.0,
+                ));
+            }
+            let mut candidates = rates.to_vec();
+            for fits in &fitting {
+                candidates.retain(|r| fits.contains(r));
+            }
+            if candidates.is_empty() {
+                let pair = (0..written.len())
+                    .flat_map(|i| (i + 1..written.len()).map(move |j| (i, j)))
+                    .find(|&(i, j)| !written[i].overlaps(&written[j]));
+                let conflict = match pair {
+                    Some((i, j)) => format!(
+                        "{} and {} disagree: no frame rate fits both",
+                        written[i].describe(),
+                        written[j].describe()
+                    ),
+                    None => format!(
+                        "no rate of the table fits all of {}",
                         written
                             .iter()
-                            .filter(|other| *other != w)
-                            .map(|other| format!(", so it disagrees with {}", other.describe()))
-                            .collect::<String>()
-                    ));
-                }
-                candidates.retain(|r| fitting.contains(r));
-                match first {
-                    None => first = Some(w),
-                    Some(earlier) if candidates.is_empty() => {
-                        return Err(format!(
-                            "{NAME} cannot signal one frame rate for {width}x{height} that \
-                             agrees with both {} and {} ({RATE_RULE}, PS3.5 8.2.6)",
-                            earlier.describe(),
-                            w.describe()
-                        ));
-                    }
-                    Some(_) => {}
-                }
+                            .map(Written::describe)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                };
+                return Err(format!(
+                    "{NAME} cannot signal one frame rate for {width}x{height} that agrees with \
+                     the attributes ({RATE_RULE}, PS3.5 8.2.6): {conflict}"
+                ));
             }
             // Of several that fit (30 and 29.97 for a 33 ms, say) the one nearest to the first.
             let target = written.first().map_or(fps, Written::approx_fps);
@@ -456,11 +471,13 @@ pub(crate) enum Written {
     FrameTimeVector(Vec<String>),
 }
 
-/// A number of the form m * 10^s, with m written out; one unit of its last digit is 10^s.
+/// A number of the form m * 10^s, with m written out, and the size of one unit of its last
+/// digit: 10^unit.
 #[derive(Clone, Copy)]
 struct Decimal {
     m: i128,
     s: i32,
+    unit: i32,
 }
 
 /// A fraction with a positive denominator. Every operation is checked: what overflows is no fit.
@@ -480,10 +497,11 @@ impl Frac {
         })
     }
 
-    fn of(x: Decimal) -> Option<Frac> {
-        let p = Frac::power_of_ten(x.s)?;
+    /// m * 10^s.
+    fn of(m: i128, s: i32) -> Option<Frac> {
+        let p = Frac::power_of_ten(s)?;
         Some(Frac {
-            n: x.m.checked_mul(p.n)?,
+            n: m.checked_mul(p.n)?,
             d: p.d,
         })
     }
@@ -514,7 +532,9 @@ impl Frac {
     }
 }
 
-/// `text` as written: digits with an optional point and exponent. At most 15 digits.
+/// `text` as written: digits with an optional point and exponent. Devices pad and overshoot, so
+/// the unit is that of the last digit after the point that is not 0 (33.330000 is as 33.33, 33.0
+/// as 33, 40 is 40), never less than 0.0001, and digits after the ninth are cut off.
 fn decimal(text: &str) -> Option<Decimal> {
     let text = text.trim();
     let text = text.strip_prefix('+').unwrap_or(text);
@@ -523,6 +543,7 @@ fn decimal(text: &str) -> Option<Decimal> {
         None => (text, 0),
     };
     let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+    let fraction = fraction.get(..9).unwrap_or(fraction);
     let digits = format!("{whole}{fraction}");
     if digits.is_empty()
         || digits.len() > 15
@@ -531,10 +552,12 @@ fn decimal(text: &str) -> Option<Decimal> {
     {
         return None;
     }
-    let fraction = i32::try_from(fraction.len()).ok()?;
+    let written = i32::try_from(fraction.trim_end_matches('0').len()).ok()?;
+    let cut = i32::try_from(fraction.len()).ok()?;
     Some(Decimal {
         m: digits.parse().ok()?,
-        s: exponent - fraction,
+        s: exponent - cut,
+        unit: (exponent - written).clamp(-4, 0),
     })
 }
 
@@ -545,12 +568,52 @@ impl Written {
             Written::CineRate(text) => format!("CineRate is {text}"),
             Written::FrameTime(text) => format!("FrameTime is {text}"),
             Written::FrameTimeVector(texts) => {
+                const SHOWN: usize = 3;
+                let first = texts.iter().take(SHOWN).cloned().collect::<Vec<_>>();
+                let more = if texts.len() > SHOWN { "\\..." } else { "" };
                 format!(
-                    "FrameTimeVector is {} (judged by its mean)",
-                    texts.join("\\")
+                    "FrameTimeVector ({} values, judged by their mean) is {}{more}",
+                    texts.len(),
+                    first.join("\\")
                 )
             }
         }
+    }
+
+    /// The frame times that the written value may stand for, twice over, in milliseconds: from
+    /// `lo` up to `hi`, which is unbounded where `None`. Judged as a range, not against a table.
+    fn span(&self) -> Option<(Frac, Option<Frac>)> {
+        let (v, u) = self.value()?;
+        let (twice_v, below) = (v.times(2)?, v.times(2)?.plus(u.times(-1)?)?);
+        match self {
+            Written::CineRate(_) => {
+                // Rates from below to above, as frame times: 4000 / rate.
+                let above = twice_v.plus(u)?;
+                let lo = Frac {
+                    n: 4000i128.checked_mul(above.d)?,
+                    d: above.n,
+                };
+                let hi = (below.n > 0).then(|| Frac {
+                    n: 4000 * below.d,
+                    d: below.n,
+                });
+                (above.n > 0).then_some((lo, hi))
+            }
+            _ => Some((below, Some(twice_v.plus(u.times(2)?)?))),
+        }
+    }
+
+    /// Whether one rate may fit both: the ranges that they stand for share more than a point. Too
+    /// large or unreadable values are not said to differ.
+    fn overlaps(&self, other: &Written) -> bool {
+        let (Some((lo, hi)), Some((other_lo, other_hi))) = (self.span(), other.span()) else {
+            return true;
+        };
+        let before = |lo: Frac, hi: Option<Frac>| match hi {
+            None => Some(true),
+            Some(hi) => lo.less(hi),
+        };
+        before(lo, other_hi) == Some(true) && before(other_lo, hi) == Some(true)
     }
 
     /// The value and one unit of its last digit; for a vector the mean and the coarsest unit.
@@ -558,19 +621,19 @@ impl Written {
         match self {
             Written::CineRate(text) | Written::FrameTime(text) => {
                 let x = decimal(text)?;
-                Some((Frac::of(x)?, Frac::power_of_ten(x.s)?))
+                Some((Frac::of(x.m, x.s)?, Frac::power_of_ten(x.unit)?))
             }
             Written::FrameTimeVector(texts) => {
                 let all: Vec<Decimal> = texts.iter().map(|t| decimal(t)).collect::<Option<_>>()?;
                 let finest = all.iter().map(|x| x.s).min()?;
-                let coarsest = all.iter().map(|x| x.s).max()?;
+                let coarsest = all.iter().map(|x| x.unit).max()?;
                 let mut sum = 0i128;
                 for x in &all {
                     let scaled =
                         x.m.checked_mul(10i128.checked_pow((x.s - finest).unsigned_abs())?)?;
                     sum = sum.checked_add(scaled)?;
                 }
-                let mean = Frac::of(Decimal { m: sum, s: finest })?;
+                let mean = Frac::of(sum, finest)?;
                 let mean = Frac {
                     n: mean.n,
                     d: mean.d.checked_mul(i128::try_from(all.len()).ok()?)?,
@@ -840,8 +903,8 @@ pub(crate) fn encode(object: &DefaultDicomObject, uid: &str) -> Result<Vec<u8>, 
     // names the nearest rate.
     let recorded = mpeg::recorded_frame_rate(object).filter(|_| source.frames > 1);
     let fps = recorded.unwrap_or(25.0);
-    // Only High Level compares the attributes themselves with the stream.
-    let written = if recorded.is_some() && uid == HIGH_LEVEL {
+    // Main Level still signals the nearest rate, but a refusal is advised by what High Level takes.
+    let written = if recorded.is_some() {
         written_rates(object)
     } else {
         Vec::new()
