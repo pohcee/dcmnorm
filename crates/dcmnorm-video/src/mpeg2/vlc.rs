@@ -1,6 +1,7 @@
-//! The variable-length codes of ISO/IEC 13818-2 Annex B that intra pictures use. The tables are
-//! written as the standard prints them and turned into lookup tables at compile time.
+//! The variable-length codes of ISO/IEC 13818-2 Annex B, without those of the scalable profiles
+//! and of chroma formats other than 4:2:0. The tables are written as the standard prints them and turned into lookup tables at compile time.
 
+use super::headers::PictureType;
 use crate::bits::BitReader;
 
 /// The outcome of reading slice data; the error says what is wrong with it.
@@ -113,6 +114,115 @@ const ADDRESS_INCREMENT: [Code; 34] = [
     ("0000 0011 000", 33),
     ("0000 0001 000", MACROBLOCK_ESCAPE),
 ];
+
+/// The properties a macroblock type stands for, as flags.
+pub(crate) mod macroblock {
+    pub(crate) const QUANT: u16 = 1;
+    pub(crate) const FORWARD: u16 = 2;
+    pub(crate) const BACKWARD: u16 = 4;
+    pub(crate) const PATTERN: u16 = 8;
+    pub(crate) const INTRA: u16 = 16;
+}
+use macroblock::{BACKWARD, FORWARD, INTRA, PATTERN, QUANT};
+
+/// Table B.2.
+const MACROBLOCK_TYPE_I: [Code; 2] = [("1", INTRA), ("01", QUANT | INTRA)];
+
+/// Table B.3.
+const MACROBLOCK_TYPE_P: [Code; 7] = [
+    ("1", FORWARD | PATTERN),
+    ("01", PATTERN),
+    ("001", FORWARD),
+    ("0001 1", INTRA),
+    ("0001 0", QUANT | FORWARD | PATTERN),
+    ("0000 1", QUANT | PATTERN),
+    ("0000 01", QUANT | INTRA),
+];
+
+/// Table B.4.
+const MACROBLOCK_TYPE_B: [Code; 11] = [
+    ("10", FORWARD | BACKWARD),
+    ("11", FORWARD | BACKWARD | PATTERN),
+    ("010", BACKWARD),
+    ("011", BACKWARD | PATTERN),
+    ("0010", FORWARD),
+    ("0011", FORWARD | PATTERN),
+    ("0001 1", INTRA),
+    ("0001 0", QUANT | FORWARD | BACKWARD | PATTERN),
+    ("0000 11", QUANT | FORWARD | PATTERN),
+    ("0000 10", QUANT | BACKWARD | PATTERN),
+    ("0000 01", QUANT | INTRA),
+];
+
+/// Table B.9 without the code for 0, which 4:2:0 may not use.
+const CODED_BLOCK_PATTERN: [Code; 63] = [
+    ("111", 60),
+    ("1101", 4),
+    ("1100", 8),
+    ("1011", 16),
+    ("1010", 32),
+    ("1001 1", 12),
+    ("1001 0", 48),
+    ("1000 1", 20),
+    ("1000 0", 40),
+    ("0111 1", 28),
+    ("0111 0", 44),
+    ("0110 1", 52),
+    ("0110 0", 56),
+    ("0101 1", 1),
+    ("0101 0", 61),
+    ("0100 1", 2),
+    ("0100 0", 62),
+    ("0011 11", 24),
+    ("0011 10", 36),
+    ("0011 01", 3),
+    ("0011 00", 63),
+    ("0010 111", 5),
+    ("0010 110", 9),
+    ("0010 101", 17),
+    ("0010 100", 33),
+    ("0010 011", 6),
+    ("0010 010", 10),
+    ("0010 001", 18),
+    ("0010 000", 34),
+    ("0001 1111", 7),
+    ("0001 1110", 11),
+    ("0001 1101", 19),
+    ("0001 1100", 35),
+    ("0001 1011", 13),
+    ("0001 1010", 49),
+    ("0001 1001", 21),
+    ("0001 1000", 41),
+    ("0001 0111", 14),
+    ("0001 0110", 50),
+    ("0001 0101", 22),
+    ("0001 0100", 42),
+    ("0001 0011", 15),
+    ("0001 0010", 51),
+    ("0001 0001", 23),
+    ("0001 0000", 43),
+    ("0000 1111", 25),
+    ("0000 1110", 37),
+    ("0000 1101", 26),
+    ("0000 1100", 38),
+    ("0000 1011", 29),
+    ("0000 1010", 45),
+    ("0000 1001", 53),
+    ("0000 1000", 57),
+    ("0000 0111", 30),
+    ("0000 0110", 46),
+    ("0000 0101", 54),
+    ("0000 0100", 58),
+    ("0000 0011 1", 31),
+    ("0000 0011 0", 47),
+    ("0000 0010 1", 55),
+    ("0000 0010 0", 59),
+    ("0000 0001 1", 27),
+    ("0000 0001 0", 39),
+];
+
+/// Table B.11, as the value plus one.
+const DMVECTOR: [Code; 3] = [("11", 0), ("0", 1), ("10", 2)];
 
 /// Table B.10, magnitudes only: a sign bit follows every code but 0's.
 const MOTION_CODE: [Code; 17] = [
@@ -374,6 +484,11 @@ const fn coefficient_table(own: &[Code]) -> CoefficientTable {
 }
 
 static ADDRESS_INCREMENT_TABLE: [Entry; 1 << 11] = table(&ADDRESS_INCREMENT);
+static MACROBLOCK_TYPE_I_TABLE: [Entry; 1 << 2] = table(&MACROBLOCK_TYPE_I);
+static MACROBLOCK_TYPE_P_TABLE: [Entry; 1 << 6] = table(&MACROBLOCK_TYPE_P);
+static MACROBLOCK_TYPE_B_TABLE: [Entry; 1 << 6] = table(&MACROBLOCK_TYPE_B);
+static CODED_BLOCK_PATTERN_TABLE: [Entry; 1 << 9] = table(&CODED_BLOCK_PATTERN);
+static DMVECTOR_TABLE: [Entry; 1 << 2] = table(&DMVECTOR);
 static MOTION_CODE_TABLE: [Entry; 1 << 10] = table(&MOTION_CODE);
 static DC_LUMINANCE_TABLE: [Entry; 1 << 9] = table(&DC_SIZE_LUMINANCE);
 static DC_CHROMINANCE_TABLE: [Entry; 1 << 10] = table(&DC_SIZE_CHROMINANCE);
@@ -392,6 +507,27 @@ pub(crate) fn macroblock_address_increment(r: &mut BitReader) -> Syntax<usize> {
             n => return Ok(total.saturating_add(n.into())),
         }
     }
+}
+
+/// The flags (see `macroblock`) of the next macroblock's type.
+pub(crate) fn macroblock_type(r: &mut BitReader, picture: PictureType) -> Syntax<u16> {
+    let code = match picture {
+        PictureType::I => lookup(r, &MACROBLOCK_TYPE_I_TABLE),
+        PictureType::P => lookup(r, &MACROBLOCK_TYPE_P_TABLE),
+        PictureType::B => lookup(r, &MACROBLOCK_TYPE_B_TABLE),
+    };
+    code.ok_or("invalid macroblock type")
+}
+
+/// Which of the six blocks are sent; the first one is the highest of six bits.
+pub(crate) fn coded_block_pattern(r: &mut BitReader) -> Syntax<u16> {
+    lookup(r, &CODED_BLOCK_PATTERN_TABLE).ok_or("invalid coded block pattern")
+}
+
+/// Table B.11: a dual prime vector's correction, -1 to 1.
+pub(crate) fn dmvector(r: &mut BitReader) -> Syntax<i32> {
+    let code = lookup(r, &DMVECTOR_TABLE).ok_or("invalid dual prime vector")?;
+    Ok(i32::from(code) - 1)
 }
 
 /// Table B.10 with its sign.
@@ -422,6 +558,21 @@ pub(crate) fn dc_difference(r: &mut BitReader, luma: bool) -> Syntax<i32> {
     } else {
         value
     })
+}
+
+/// The first run and level of a block that is not intra. Such a block is never empty, so the code
+/// that would end it stands for run 0, level 1 instead.
+pub(crate) fn first_coefficient(
+    r: &mut BitReader,
+    table: &CoefficientTable,
+) -> Syntax<Option<(usize, i32)>> {
+    match r.peek(2) {
+        bits @ 2.. => {
+            r.skip(2).ok_or("invalid DCT coefficient code")?;
+            Ok(Some((0, if bits == 3 { -1 } else { 1 })))
+        }
+        _ => coefficient(r, table),
+    }
 }
 
 /// The next run of zeros and the level after it, or `None` at the end of the block.
@@ -520,6 +671,13 @@ pub(crate) mod tests {
                 "0000 0010",
             ],
         );
+        check("B.2", &MACROBLOCK_TYPE_I, &["00"]);
+        check("B.3", &MACROBLOCK_TYPE_P, &["0000 00"]);
+        check("B.4", &MACROBLOCK_TYPE_B, &["0000 00"]);
+        // The first of these stands for no block at all in the other chroma formats.
+        let unused = ["0000 0000 1", "0000 0000 0"];
+        check("B.9", &CODED_BLOCK_PATTERN, &unused);
+        check("B.11", &DMVECTOR, &[]);
         check("B.10", &MOTION_CODE, &["0000 000", "0000 0010"]);
         check("B.12", &DC_SIZE_LUMINANCE, &[]);
         check("B.13", &DC_SIZE_CHROMINANCE, &[]);
@@ -551,6 +709,25 @@ pub(crate) mod tests {
         };
         assert_eq!(values(&ADDRESS_INCREMENT), (0..=33).collect());
         assert_eq!(values(&MOTION_CODE), (0..=16).collect());
+        assert_eq!(values(&CODED_BLOCK_PATTERN), (1..=63).collect());
+        assert_eq!(values(&DMVECTOR), (0..=2).collect());
+        let intra = [INTRA, QUANT | INTRA];
+        assert_eq!(values(&MACROBLOCK_TYPE_I), intra.into());
+        // Every combination but a change of scale without blocks to use it on, and in P pictures
+        // the one that a skipped macroblock stands for.
+        let with_blocks = |motion: &[u16]| {
+            let coded = motion
+                .iter()
+                .flat_map(|m| [m | PATTERN, m | PATTERN | QUANT]);
+            coded.chain(intra).collect::<BTreeSet<u16>>()
+        };
+        let mut p = with_blocks(&[0, FORWARD]);
+        p.insert(FORWARD);
+        assert_eq!(values(&MACROBLOCK_TYPE_P), p);
+        let motion = [FORWARD, BACKWARD, FORWARD | BACKWARD];
+        let mut b = with_blocks(&motion);
+        b.extend(motion);
+        assert_eq!(values(&MACROBLOCK_TYPE_B), b);
         assert_eq!(values(&DC_SIZE_LUMINANCE), (0..=11).collect());
         assert_eq!(values(&DC_SIZE_CHROMINANCE), (0..=11).collect());
 
@@ -606,6 +783,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_block_that_is_not_intra_starts_with_its_own_code_for_one() {
+        for (bits, expected) in [
+            ("10 10", (0, 1)),
+            ("11 10", (0, -1)),
+            ("011 0 10", (1, 1)),
+            ("0100 1 10", (0, -2)),
+        ] {
+            let data = Bits::default().put(bits).bytes();
+            let mut r = BitReader::new(&data);
+            assert_eq!(first_coefficient(&mut r, &TABLE_ZERO), Ok(Some(expected)));
+            assert_eq!(coefficient(&mut r, &TABLE_ZERO), Ok(None));
+        }
+        let mut nothing = BitReader::new(&[]);
+        assert!(first_coefficient(&mut nothing, &TABLE_ZERO).is_err());
+    }
+
+    #[test]
     fn other_codes_are_read_back() {
         for (code, value) in ADDRESS_INCREMENT {
             let data = Bits::default()
@@ -620,6 +814,26 @@ pub(crate) mod tests {
             };
             let read = macroblock_address_increment(&mut BitReader::new(&data));
             assert_eq!(read, Ok(expected));
+        }
+        for (code, value) in CODED_BLOCK_PATTERN {
+            let data = Bits::default().put(code).put("1").bytes();
+            let read = coded_block_pattern(&mut BitReader::new(&data));
+            assert_eq!(read, Ok(value));
+        }
+        for (codes, kind) in [
+            (&MACROBLOCK_TYPE_I[..], PictureType::I),
+            (&MACROBLOCK_TYPE_P, PictureType::P),
+            (&MACROBLOCK_TYPE_B, PictureType::B),
+        ] {
+            for &(code, value) in codes {
+                let data = Bits::default().put(code).put("1").bytes();
+                let read = macroblock_type(&mut BitReader::new(&data), kind);
+                assert_eq!(read, Ok(value));
+            }
+        }
+        for (code, value) in [("11", -1), ("0", 0), ("10", 1)] {
+            let data = Bits::default().put(code).put("1").bytes();
+            assert_eq!(dmvector(&mut BitReader::new(&data)), Ok(value));
         }
         for (code, value) in MOTION_CODE.into_iter().skip(1) {
             let data = Bits::default().put(code).put("1").bytes();

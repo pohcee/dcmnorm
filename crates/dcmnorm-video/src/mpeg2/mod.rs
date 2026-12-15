@@ -3,15 +3,16 @@
 mod decode;
 mod headers;
 mod idct;
+mod motion;
 mod vlc;
 
 pub(crate) use decode::SegmentDecoder;
 
 use headers::{
-    extension_id, frame_rate, parse_display_ext, parse_picture, parse_picture_coding,
-    parse_quant_matrix_ext, parse_sequence, parse_sequence_ext, parse_temporal_reference,
-    PictureType, Sequence, SequenceExt, StartCodes, EXTENSION, FIRST_SLICE, GROUP, LAST_SLICE,
-    PICTURE, SEQUENCE, SEQUENCE_END, USER_DATA,
+    extension_id, frame_rate, parse_broken_link, parse_display_ext, parse_picture,
+    parse_picture_coding, parse_quant_matrix_ext, parse_sequence, parse_sequence_ext,
+    parse_temporal_reference, PictureType, Sequence, SequenceExt, StartCodes, EXTENSION,
+    FIRST_SLICE, GROUP, LAST_SLICE, PICTURE, SEQUENCE, SEQUENCE_END, USER_DATA,
 };
 
 use crate::segment::{plan, AccessUnit};
@@ -23,6 +24,7 @@ struct Info {
     height: u32,
     chroma: u32,
     progressive: bool,
+    low_delay: bool,
     rate: Option<Rational>,
 }
 
@@ -35,12 +37,13 @@ pub(crate) struct HeadersInForce {
     /// Position of the latest readable sequence header, and of its extension if it has one.
     sequence: usize,
     sequence_ext: Option<usize>,
-    intra_matrix: IntraMatrix,
+    /// Of the intra matrix and the non-intra matrix.
+    matrices: [MatrixSource; 2],
 }
 
-/// Where the intra matrix in force comes from.
+/// Where a quantiser matrix in force comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IntraMatrix {
+pub(crate) enum MatrixSource {
     /// The sequence header: its own matrix, or the default one.
     Sequence,
     /// The quant matrix extension at this position.
@@ -49,15 +52,22 @@ pub(crate) enum IntraMatrix {
     Unknown,
 }
 
-/// Notes that from `at` on the intra matrix is another one, under the same sequence header.
-fn change_matrix(headers: &mut Vec<HeadersInForce>, at: usize, intra_matrix: IntraMatrix) {
-    if let Some(&last) = headers.last() {
-        headers.push(HeadersInForce {
-            at,
-            intra_matrix,
-            ..last
-        });
+/// Notes that from `at` on the matrices marked in `which` come from `source`, under the same
+/// sequence header.
+fn change_matrices(
+    headers: &mut Vec<HeadersInForce>,
+    at: usize,
+    which: [bool; 2],
+    source: MatrixSource,
+) {
+    let Some(&last) = headers.last() else {
+        return;
+    };
+    let mut now = HeadersInForce { at, ..last };
+    for (matrix, _) in now.matrices.iter_mut().zip(which).filter(|(_, w)| *w) {
+        *matrix = source;
     }
+    headers.push(now);
 }
 
 /// A coded picture, field or frame, before fields are paired.
@@ -73,6 +83,10 @@ struct Pic {
     structure: u32,
     /// A sequence or GOP header came right before: a new frame starts here.
     after_header: bool,
+    /// What came before is not what it was made after: a GOP header says so, or the sequence ended.
+    broken_link: bool,
+    /// Its slices go back up, so some are those of a picture that lost its header.
+    overfull: bool,
 }
 
 /// What followed a sequence header.
@@ -125,6 +139,7 @@ fn finish_sequence(
         height,
         chroma: ext.chroma,
         progressive: ext.progressive,
+        low_delay: ext.low_delay,
         rate: frame_rate(seq.frame_rate_code, ext.rate_n, ext.rate_d),
     });
     Ok(true)
@@ -175,6 +190,9 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
     // Start of the sequence or GOP header that begins the next picture's unit.
     let mut pending: Option<usize> = None;
     let mut sequence_end: Option<usize> = None;
+    let mut broken_link = false;
+    // The row of the last slice since the last picture header.
+    let mut last_row = 0;
     let mut after = After::Other;
 
     while let Some((pos, code)) = codes.next() {
@@ -194,10 +212,10 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
                     at,
                     sequence: at,
                     sequence_ext: (is_ext && extension_id(body) == Some(1)).then_some(pos),
-                    intra_matrix: IntraMatrix::Sequence,
+                    matrices: [MatrixSource::Sequence; 2],
                 });
             } else {
-                change_matrix(&mut headers, at, IntraMatrix::Unknown);
+                change_matrices(&mut headers, at, [true; 2], MatrixSource::Unknown);
             }
         }
         if let Some(mut pic) = open_pic.take() {
@@ -213,27 +231,30 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
                 headless = None;
                 open_seq = parse_sequence(body).map(|seq| (pos, seq));
                 if open_seq.is_none() {
-                    change_matrix(&mut headers, pos, IntraMatrix::Unknown);
+                    change_matrices(&mut headers, pos, [true; 2], MatrixSource::Unknown);
                 }
             }
             GROUP => {
                 pending.get_or_insert(pos);
                 headless = None;
                 gop = gop.wrapping_add(1);
+                broken_link |= parse_broken_link(body) == Some(true);
             }
             EXTENSION => match extension_id(body) {
                 // A sequence extension on its own: the header before it is lost.
                 Some(1) if after == After::Other => {
-                    change_matrix(&mut headers, pos, IntraMatrix::Unknown)
+                    change_matrices(&mut headers, pos, [true; 2], MatrixSource::Unknown)
                 }
                 Some(2) if color.is_none() && after == After::Sequence => {
                     color = parse_display_ext(body)
                 }
-                Some(3) if after == After::Picture => match parse_quant_matrix_ext(body) {
-                    Some(Some(_)) => change_matrix(&mut headers, pos, IntraMatrix::Extension(pos)),
-                    Some(None) => {}
-                    None => change_matrix(&mut headers, pos, IntraMatrix::Unknown),
-                },
+                Some(3) if after == After::Picture => {
+                    let (loaded, source) = match parse_quant_matrix_ext(body) {
+                        Some(m) => (m.map(|m| m.is_some()), MatrixSource::Extension(pos)),
+                        None => ([true; 2], MatrixSource::Unknown),
+                    };
+                    change_matrices(&mut headers, pos, loaded, source);
+                }
                 // A headless picture can still tell which field it is, so that fields pair up.
                 Some(8) => {
                     if let Some(coding) = parse_picture_coding(body) {
@@ -270,7 +291,13 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
                     ));
                 }
                 let start = pending.unwrap_or(pos);
-                if let Some(h) = parse_picture(body) {
+                last_row = 0;
+                // The first picture behind a GOP header is never a B picture, so there the type
+                // must be damaged.
+                let after_gop = pics.last().is_some_and(|p| p.gop != gop);
+                let header =
+                    parse_picture(body).filter(|h| !(after_gop && h.kind == PictureType::B));
+                if let Some(h) = header {
                     open_pic = Some(Pic {
                         start,
                         kind: Some(h.kind),
@@ -278,6 +305,8 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
                         gop,
                         structure: 3,
                         after_header: pending.is_some(),
+                        broken_link: std::mem::take(&mut broken_link),
+                        overfull: false,
                     });
                     headless = None;
                     pending = None;
@@ -291,6 +320,7 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
             }
             // Slices that no readable picture header announced.
             FIRST_SLICE..=LAST_SLICE if info.is_some() => {
+                let row = slice_row(code, body, info.as_ref().is_some_and(|i| i.height > 2800));
                 if let Some(pic) = headless.take() {
                     pics.push(pic);
                     pending = None;
@@ -299,9 +329,15 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
                     // Behind a sequence or GOP header. One slice alone can be a damaged start
                     // code of some header, so it takes another one, or a coding extension.
                     headless = Some(headless_pic(start, None, gop, true));
+                } else if let Some(pic) = pics.last_mut() {
+                    pic.overfull |= row < last_row;
                 }
+                last_row = row;
             }
-            SEQUENCE_END => sequence_end = Some(pos),
+            SEQUENCE_END => {
+                sequence_end = Some(pos);
+                broken_link = true;
+            }
             _ => {}
         }
         // User data and extensions keep the context; any other code (a slice, GOP) ends it.
@@ -322,7 +358,8 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
         return Err(VideoError::NotVideo("the stream holds no pictures".into()));
     }
 
-    let units = build_units(&pics, sequence_end.unwrap_or(stream.len()))?;
+    let stream_end = sequence_end.unwrap_or(stream.len());
+    let units = build_units(&pics, stream_end, info.low_delay)?;
     let segments = plan(&units);
     Ok(VideoIndex {
         codec: VideoCodec::Mpeg2,
@@ -351,7 +388,15 @@ fn headless_pic(
         gop,
         structure: 0,
         after_header,
+        broken_link: false,
+        overfull: false,
     }
+}
+
+/// The macroblock row of a slice, from its start code and, in `tall` pictures, its first bits.
+fn slice_row(code: u8, body: &[u8], tall: bool) -> u32 {
+    let more = body.first().filter(|_| tall).map_or(0, |b| b >> 5);
+    (u32::from(more) << 7) + u32::from(code) - 1
 }
 
 /// Two fields are one unit when they are neighbours of opposite parity, with the same
@@ -389,17 +434,20 @@ fn shown_before(pic: &Pic, last: Option<&Pic>) -> bool {
     }
 }
 
-fn build_units(pics: &[Pic], stream_end: usize) -> Result<Vec<AccessUnit>, VideoError> {
-    // (first picture, kind) of each unit.
+fn build_units(
+    pics: &[Pic],
+    stream_end: usize,
+    low_delay: bool,
+) -> Result<Vec<AccessUnit>, VideoError> {
+    // The first picture of each unit, and whether any of the unit's pictures is overfull.
     let mut firsts: Vec<&Pic> = Vec::new();
+    let mut overfull = Vec::new();
     let mut i = 0;
     while i < pics.len() {
+        let paired = i + 1 < pics.len() && pairs(&pics[i], &pics[i + 1]);
         firsts.push(&pics[i]);
-        i += if i + 1 < pics.len() && pairs(&pics[i], &pics[i + 1]) {
-            2
-        } else {
-            1
-        };
+        overfull.push(pics[i].overfull || paired && pics[i + 1].overfull);
+        i += if paired { 2 } else { 1 };
     }
     let count = u32::try_from(firsts.len())
         .map_err(|_| VideoError::Unsupported("more than 2^32 pictures".into()))?;
@@ -424,6 +472,7 @@ fn build_units(pics: &[Pic], stream_end: usize) -> Result<Vec<AccessUnit>, Video
     }
     debug_assert_eq!(next + u32::from(held.is_some()), count);
 
+    let lost = lost_references(&firsts, &overfull, low_delay);
     Ok(firsts
         .iter()
         .enumerate()
@@ -436,7 +485,95 @@ fn build_units(pics: &[Pic], stream_end: usize) -> Result<Vec<AccessUnit>, Video
                 keyframe: p.kind == Some(PictureType::I),
                 reference: p.kind != Some(PictureType::B),
                 headless: p.kind.is_none(),
+                lost_references: lost[n],
             }
         })
         .collect())
+}
+
+/// How many frames `to` is shown after `from`, by their temporal references (10 bits, so they
+/// wrap). `STEP_BACK` or more means before it.
+fn distance(from: u32, to: u32) -> u32 {
+    to.wrapping_sub(from) & 1023
+}
+const STEP_BACK: u32 = 512;
+
+/// Finds where a reference picture is missing from the stream: the pictures around the gap show
+/// it, and without this the decoder would predict from the wrong one and not notice. For each unit,
+/// given by its first picture, the result is its `lost_references`.
+///
+/// The index does this, not the decoder, because the decoder skips B pictures it does not need,
+/// and a frame must come out the same whether or not those were decoded.
+fn lost_references(units: &[&Pic], overfull: &[bool], low_delay: bool) -> Vec<[bool; 2]> {
+    // The temporal reference of a B picture right behind unit `n`.
+    let b_after = |n: usize| {
+        let next = units.get(n + 1)?;
+        next.temporal_reference
+            .filter(|_| next.kind == Some(PictureType::B))
+    };
+    let mut result = Vec::with_capacity(units.len());
+    // Of the last two reference pictures, whether another one may be missing in their place.
+    let mut lost = [false; 2];
+    // Temporal references, when known: of the last reference picture, and of the first frame that
+    // shows after the one before it.
+    let mut last: Option<u32> = None;
+    let mut first_b: Option<u32> = None;
+    for (n, pic) in units.iter().enumerate() {
+        let own = pic.temporal_reference;
+        let new_gop = pic.gop != n.checked_sub(1).map_or(0, |before| units[before].gop);
+        let after_last = last.map(|last| (last + 1) & 1023);
+        match pic.kind {
+            // It may have been a reference picture or not.
+            None => lost = [true; 2],
+            Some(PictureType::I) => {}
+            Some(PictureType::P) => {
+                if let (Some(first), Some(own)) = (after_last, own) {
+                    // The frames shown between the last reference and this one must be the B
+                    // pictures that follow. Only a low_delay stream may leave numbers out.
+                    let between = distance(first, own);
+                    let next_unknown = units.get(n + 1).is_some_and(|p| p.kind.is_none());
+                    let follow = b_after(n) == Some(first) || next_unknown || low_delay;
+                    if between >= STEP_BACK || between > 0 && !follow {
+                        lost = [true; 2];
+                    }
+                }
+                // A GOP starts with an I picture, and nothing from before a break is of use.
+                if new_gop || pic.broken_link {
+                    lost = [true; 2];
+                }
+            }
+            Some(PictureType::B) => {
+                if let Some(own) = own {
+                    // It shows between the last two reference pictures.
+                    let too_late = last.is_some_and(|last| distance(last, own) < STEP_BACK);
+                    let too_early = first_b.is_some_and(|b| distance(b, own) >= STEP_BACK);
+                    if too_late || too_early {
+                        lost = [true; 2];
+                    }
+                }
+            }
+        }
+        result.push(lost);
+        match pic.kind {
+            None => (last, first_b) = (None, None),
+            Some(PictureType::I) => {
+                first_b = if new_gop { Some(0) } else { after_last };
+                // B pictures right behind it also need the reference picture before it, which is
+                // the right one if they start where that one stopped.
+                let gap = first_b.zip(b_after(n)).is_some_and(|(a, b)| a != b);
+                lost = [lost[1] || pic.broken_link || gap, false];
+                last = own;
+            }
+            Some(PictureType::P) => {
+                first_b = after_last;
+                lost = [lost[1], false];
+                last = own;
+            }
+            Some(PictureType::B) => {}
+        }
+        if overfull[n] {
+            lost = [true; 2];
+        }
+    }
+    result
 }

@@ -7,13 +7,14 @@ are committed. Run through Docker (FFmpeg lives only in the image, and is a test
 
 Everything is table-driven (CLIPS below): stage 2 and 4 add H.264 and HEVC rows. Frames come
 from numpy with fixed seeds and are encoded by FFmpeg with one thread and `-bitexact`, so the
-same image gives the same bytes.
+same image gives the same bytes. Rows with a `plan` hold what FFmpeg cannot encode (field pictures,
+16x8 motion compensation, dual prime); mpeg2_writer.py codes those.
 
 Every synthetic frame carries its number in the top 16 rows: 16 blocks of 16x16 luma pixels from
 the left, block b white (235) if bit b of the frame number is set, else black (16). Chroma is
 neutral there, and rows are identical in both fields of interlaced clips. The script decodes every
 clip with FFmpeg and reads the markers back, so a clip whose markers do not survive lossy
-encoding is never written. Clips narrower than 256 pixels only have width // 16 blocks.
+encoding is never written (a row with `markers=False` has none). Clips narrower than 256 pixels only have width // 16 blocks.
 
 Real clips (`real` in the table) are made once by hand, see SOURCES.md, and only wrapped here.
 """
@@ -30,6 +31,8 @@ import numpy as np
 from pydicom.dataset import FileDataset, FileMetaDataset
 from pydicom.encaps import encapsulate
 
+import mpeg2_writer
+
 HERE = Path(__file__).resolve().parent
 
 MPEG2_MPML = "1.2.840.10008.1.2.4.100"
@@ -38,6 +41,19 @@ H264_HP41 = "1.2.840.10008.1.2.4.102"
 VIDEO_PHOTOGRAPHIC = "1.2.840.10008.5.1.4.1.1.77.1.4.1"
 
 FFMPEG = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-threads", "1", "-fflags", "+bitexact"]
+
+# What the interlaced_field clips code, in coded order: see mpeg2_writer.write. "IP" is an I field
+# and the P field predicted from it; "tb" and "bt" are field pictures, top or bottom field first.
+FIELD_PLAN = [
+    ("gop", True),
+    (0, "IP", "tb"), (1, "P", "tb", "dual"), (2, "P", "bt", "dual"), (3, "P", "frame", "dual"),
+    (6, "P", "tb"), (4, "B", "tb"), (5, "B", "bt"), (8, "P", "bt"), (7, "B", "frame"),
+    ("gop", False),
+    (11, "IP", "bt"), (9, "B", "bt"), (10, "B", "tb"), (12, "P", "tb", "dual"),
+    ("gop", True),  # closed, yet it starts with B pictures: they use backward prediction only
+    (15, "I", "tb"), (13, "B", "tb", "backward"), (14, "B", "frame", "backward"),
+    (16, "P", "frame", "dual"), (19, "P", "bt"), (17, "B", "frame"), (18, "B", "bt"),
+]
 
 # name, codec, container, transfer syntax, size, frames, scene, options. `stream` (below) names
 # the clip a container, truncated or flipped copy is made from.
@@ -58,13 +74,19 @@ CLIPS = [
     dict(name="flipped", copy_of="ipb_closed", flip=3),
     dict(name="h264_small", codec="h264", scene="endoscopy", size=(64, 64), frames=5,
          container="mp4", ts=H264_HP41),
+    # new rows go at the end: a row's place is its seed
+    dict(name="interlaced_field", scene="endoscopy", frames=20, interlaced=True, plan=FIELD_PLAN,
+         writer=dict(scale=10, fine_rows=16)),  # the marker rows are coded finely
+    # random modes, vectors and matrices, to reach every macroblock type and prediction
+    dict(name="interlaced_field_modes", scene="endoscopy", size=(96, 64), frames=20, interlaced=True,
+         markers=False, plan=FIELD_PLAN, writer=dict(scale=6, wild=True, matrices=True)),
 ]
 # Real clips, cut and encoded once by the command in SOURCES.md; only wrapped here.
 REAL = [
     dict(name="real_us_phantom", size=(640, 308), frames=60, fps=(30, 1), gop=12),
 ]
 DEFAULTS = dict(codec="mpeg2", container="bare", size=(352, 288), frames=36, fps=(25, 1),
-                interlaced=False, grey=False, ts=MPEG2_MPML, level=8, quality=5)
+                interlaced=False, grey=False, markers=True, ts=MPEG2_MPML, level=8, quality=5)
 EXT = {"bare": {"mpeg2": "m2v", "h264": "h264"}, "ts": "ts", "ps": "mpg", "mp4": "mp4"}
 FFMPEG_CONTAINER = {"ts": "mpegts", "ps": "mpeg", "mp4": "mp4"}
 
@@ -203,7 +225,8 @@ def make_frames(spec, seed):
             y, u, v = (x.copy() for x in scene(n))
         if spec["grey"]:
             u[:], v[:] = 128, 128
-        add_marker(y, u, v, n)
+        if spec["markers"]:
+            add_marker(y, u, v, n)
         frames.append(y.tobytes() + u.tobytes() + v.tobytes())
     return frames
 
@@ -237,6 +260,27 @@ def encode(spec, frames, out):
             codec += ["-top", "1", "-alternate_scan", "1"]
         container = ["-f", "mpeg2video"]
     ffmpeg(common + codec + container + [str(out)], b"".join(frames))
+
+
+def split_planes(frame, w, h):
+    """The (Y, Cb, Cr) arrays of a yuv420p frame."""
+    cw, ch = (w + 1) // 2, (h + 1) // 2
+    y, u, v = np.split(np.frombuffer(frame, "u1"), [w * h, w * h + cw * ch])
+    return y.reshape(h, w), u.reshape(ch, cw), v.reshape(ch, cw)
+
+
+def write_fields(spec, frames, seed):
+    """The clip coded by mpeg2_writer, once FFmpeg has decoded it to the pictures the writer meant."""
+    w, h = spec["size"]
+    data, meant = mpeg2_writer.write([split_planes(f, w, h) for f in frames], spec["plan"], w, h, seed,
+                                     **spec["writer"])
+    decoded, _ = decode(data, w, h, "yuv420p")  # exits if FFmpeg complains
+    assert len(decoded) == len(meant), len(decoded)
+    worst = max(int(np.abs(a.astype(int) - b).max())
+                for got, want in zip(decoded, meant) for a, b in zip(split_planes(got, w, h), want))
+    print(f"  FFmpeg differs from the writer's pictures by at most {worst}")
+    assert worst <= 4, "FFmpeg decodes other pictures than the writer meant"  # IDCT rounding only
+    return data
 
 
 def remux(src, container, out, fps):
@@ -429,6 +473,8 @@ def verify(spec, stream, damaged=None):
     for i, f in enumerate(frames):
         if i in damaged:
             numbers.append(None)
+        elif not spec["markers"]:
+            numbers.append(i)
         else:
             try:
                 numbers.append(read_marker(f, w))
@@ -441,6 +487,17 @@ def main():
     sizes = {}
     manifest = []
     streams = {}  # name -> (spec, bytes)
+    # the hashes of scripts/video-reference.py stay with a clip for as long as its bytes do
+    before = {}
+    if (HERE / "manifest.json").exists():
+        for entry in json.loads((HERE / "manifest.json").read_text()):
+            if (HERE / entry["file"]).is_file():
+                before[entry["file"]] = ((HERE / entry["file"]).read_bytes(), entry["decoded_sha256"])
+
+    def hashes(out, data):
+        old, kept = before.get(str(out.relative_to(HERE)), (None, None))
+        return kept if old == data else None
+
     for index, row in enumerate(CLIPS):
         spec = dict(DEFAULTS, **{k: v for k, v in row.items() if k != "copy_of"})
         base = streams[row["copy_of"]][0] if "copy_of" in row else None
@@ -457,9 +514,12 @@ def main():
 
         if base is None:
             frames = make_frames(spec, 1000 + index)
-            encode(spec, frames, out)
+            if "plan" in spec:
+                out.write_bytes(write_fields(spec, frames, 1000 + index))
+            else:
+                encode(spec, frames, out)
             data = out.read_bytes()
-            if spec["codec"] == "mpeg2":
+            if spec["codec"] == "mpeg2" and "plan" not in spec:
                 flags = gop_flags(data)
                 if spec.get("gop", 1) > 1:
                     # the first GOP is always closed
@@ -507,8 +567,8 @@ def main():
             file=str(out.relative_to(HERE)), codec=spec["codec"], container=container,
             transfer_syntax=spec["ts"], dicom=str(dcm.relative_to(HERE)),
             width=spec["size"][0], height=spec["size"][1], frames=frame_count,
-            fps=list(spec["fps"]), interlaced=spec["interlaced"], grey=spec["grey"], markers=True,
-            damaged_frames=damaged, kind="synthetic", decoded_sha256=None))
+            fps=list(spec["fps"]), interlaced=spec["interlaced"], grey=spec["grey"], markers=spec["markers"],
+            damaged_frames=damaged, kind="synthetic", decoded_sha256=hashes(out, data)))
         print(f"  {out.name}: {len(data)} bytes")
 
     for row in REAL:
@@ -524,7 +584,7 @@ def main():
             transfer_syntax=spec["ts"], dicom=str(dcm.relative_to(HERE)),
             width=spec["size"][0], height=spec["size"][1], frames=spec["frames"],
             fps=list(spec["fps"]), interlaced=False, grey=False, markers=False,
-            damaged_frames=[], kind="real", decoded_sha256=None))
+            damaged_frames=[], kind="real", decoded_sha256=hashes(out, data)))
         print(f"{out.name}: {len(data)} bytes")
 
     manifest_path = HERE / "manifest.json"

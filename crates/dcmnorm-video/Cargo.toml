@@ -23,3 +23,4 @@ rayon = "1.10"
 
 [dev-dependencies]
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
+sha2 = "0.10"

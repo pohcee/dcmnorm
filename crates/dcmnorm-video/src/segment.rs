@@ -26,6 +26,9 @@ pub struct AccessUnit {
     /// Its header is lost or unreadable, so nobody knows its type: it is no keyframe, it may be a
     /// reference, and it decodes to a damaged frame.
     pub(crate) headless: bool,
+    /// Whether the earlier and the later of the two last reference pictures before it may not be
+    /// the ones it was made from, because the stream shows that a picture is missing.
+    pub(crate) lost_references: [bool; 2],
 }
 
 /// A run of units that decodes without the units before it.
@@ -108,6 +111,7 @@ mod tests {
                 keyframe,
                 reference: keyframe,
                 headless: false,
+                lost_references: [false; 2],
             })
             .collect()
     }

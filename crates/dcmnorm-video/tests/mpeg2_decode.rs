@@ -2,7 +2,10 @@ mod common;
 
 use std::ops::Range;
 
-use common::{clip, read_marker};
+use sha2::{Digest, Sha256};
+
+use common::{clip, manifest, read_marker};
+use dcmnorm_video::container::elementary_stream;
 use dcmnorm_video::{
     decode_frames, decode_segment, index, Frame, FrameStatus, Limits, Samples, VideoCodec,
     VideoError, VideoIndex,
@@ -40,11 +43,6 @@ fn all_frames(stream: &[u8]) -> Vec<Frame> {
         .collect()
 }
 
-fn keyframes(ix: &VideoIndex) -> Vec<u32> {
-    let keys = ix.units.iter().filter(|u| u.keyframe);
-    keys.map(|u| u.display_index).collect()
-}
-
 fn one(stream: &[u8], ix: &VideoIndex, frame: u32) -> Frame {
     let segment = ix.segment_of(frame).unwrap();
     let mut frames = decode_segment(stream, ix, segment, frame..frame + 1).unwrap();
@@ -68,30 +66,85 @@ fn find_codes(stream: &[u8], code: u8) -> Vec<usize> {
         .collect()
 }
 
-#[test]
-fn intra_frames_have_their_markers() {
-    let c = clip("mpeg2/intra.m2v");
-    let frames = all_frames(&c.data);
-    assert_eq!(frames.len() as u64, c.entry["frames"].as_u64().unwrap());
-    for (n, f) in frames.iter().enumerate() {
-        assert_eq!(f.status, FrameStatus::Good, "frame {n}");
-        assert_eq!(read_marker(f) as usize, n);
-    }
+/// The bare MPEG-2 stream of every clip that is not damaged, with its manifest entry.
+fn good_clips() -> Vec<(serde_json::Value, Vec<u8>)> {
+    let all = manifest().into_iter();
+    let good =
+        all.filter(|e| e["codec"] == "mpeg2" && e["damaged_frames"] == serde_json::json!([]));
+    good.map(|entry| {
+        let data = clip(entry["file"].as_str().unwrap()).data;
+        let track = elementary_stream(&data, VideoCodec::Mpeg2).unwrap();
+        (entry, track.stream.into_owned())
+    })
+    .collect()
+}
 
-    // The other clips have P and B pictures between their keyframes, which Task 6 decodes.
-    for name in [
-        "mpeg2/grey.m2v",
-        "mpeg2/ipb_open.m2v",
-        "mpeg2/interlaced_frame.m2v",
-        "mpeg2/odd_size.m2v",
-        "mpeg2/hd.m2v",
-    ] {
-        let c = clip(name);
-        let ix = index_of(&c.data);
-        for n in keyframes(&ix) {
-            let f = one(&c.data, &ix, n);
+#[test]
+fn every_frame_once_in_order() {
+    let mut marked = 0;
+    for (entry, stream) in good_clips() {
+        let frames = all_frames(&stream);
+        let name = &entry["file"];
+        assert_eq!(frames.len() as u64, entry["frames"].as_u64().unwrap());
+        for (n, f) in frames.iter().enumerate() {
             assert_eq!(f.status, FrameStatus::Good, "{name} frame {n}");
-            assert_eq!(u32::from(read_marker(&f)), n, "{name}");
+            if entry["markers"] == true {
+                assert_eq!(usize::from(read_marker(f)), n, "{name}");
+                marked += 1;
+            }
+        }
+    }
+    assert!(marked > 300, "{marked}");
+}
+
+#[test]
+fn single_frames_match_full_decode() {
+    for (entry, stream) in good_clips() {
+        let ix = index_of(&stream);
+        for (n, f) in all_frames(&stream).iter().enumerate() {
+            let alone = one(&stream, &ix, n as u32);
+            assert!(alone == *f, "{} frame {n}", entry["file"]);
+        }
+    }
+}
+
+#[test]
+fn thread_count_does_not_change_output() {
+    for (entry, stream) in good_clips() {
+        let ix = index_of(&stream);
+        let with = |threads| {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build();
+            pool.unwrap()
+                .install(|| run(&stream, &ix, 0..ix.frame_count()))
+        };
+        let single = with(1);
+        assert_eq!(single.0.len(), ix.units.len());
+        assert!(with(8) == single, "{}", entry["file"]);
+    }
+}
+
+/// SHA-256 over a frame's planes, one after another, as scripts/video-reference.py takes it.
+fn hash(frame: &Frame) -> String {
+    let mut sha = Sha256::new();
+    for plane in 0..frame.planes.len() {
+        sha.update(bytes(frame, plane));
+    }
+    let digest = sha.finalize();
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[test]
+fn frames_match_golden_hashes() {
+    // scripts/video-reference.py writes the hashes once a clip agrees with FFmpeg's output.
+    for (entry, stream) in good_clips() {
+        let name = &entry["file"];
+        let Some(expected) = entry["decoded_sha256"].as_array() else {
+            panic!("{name} has no hashes: run scripts/video-reference.py --update");
+        };
+        let frames = all_frames(&stream);
+        assert_eq!(frames.len(), expected.len(), "{name}");
+        for (n, (frame, expected)) in frames.iter().zip(expected).enumerate() {
+            assert!(hash(frame) == *expected, "{name} frame {n}");
         }
     }
 }
@@ -112,9 +165,12 @@ fn planes_are_cropped_to_the_display_size() {
 #[test]
 fn a_grey_clip_has_neutral_chroma() {
     let c = clip("mpeg2/grey.m2v");
-    let f = one(&c.data, &index_of(&c.data), 0);
-    assert!(bytes(&f, 1).iter().chain(bytes(&f, 2)).all(|&v| v == 128));
-    assert!(bytes(&f, 0).iter().any(|&v| v != bytes(&f, 0)[0]));
+    let frames = all_frames(&c.data);
+    assert_eq!(frames.len(), 36);
+    for f in &frames {
+        assert!(bytes(f, 1).iter().chain(bytes(f, 2)).all(|&v| v == 128));
+        assert!(bytes(f, 0).iter().any(|&v| v != bytes(f, 0)[0]));
+    }
 }
 
 #[test]
@@ -132,32 +188,14 @@ fn part_of_a_range_gives_the_same_frames() {
 }
 
 #[test]
-fn pictures_that_need_prediction_are_refused_by_name() {
-    let c = clip("mpeg2/ipb_closed.m2v");
-    let ix = index_of(&c.data);
-    // The keyframe comes out first, however the segments are run.
-    let (out, result) = run(&c.data, &ix, 0..ix.frame_count());
-    assert_eq!(out.iter().map(|(n, _)| *n).collect::<Vec<_>>(), [0]);
-    let Err(VideoError::Unsupported(what)) = result else {
-        panic!("{result:?}");
-    };
-    assert!(what.contains("P picture"), "{what}");
-}
-
-#[test]
-fn field_pictures_are_refused_by_name() {
+fn a_field_picture_in_a_progressive_sequence_is_damage() {
     let mut data = clip("mpeg2/intra.m2v").data;
-    // Make the first picture a top field: the low two bits of the extension's third byte.
-    let picture = find_codes(&data, 0)[0];
-    let ext = picture + 8;
+    let plain = all_frames(&data);
+    // Make picture 3 a top field: the low two bits of the extension's third byte.
+    let ext = find_codes(&data, 0)[3] + 8;
     assert_eq!(data[ext..ext + 4], [0, 0, 1, 0xB5]);
     data[ext + 6] = data[ext + 6] & !3 | 1;
-    let (out, result) = run(&data, &index_of(&data), 0..1);
-    assert!(out.is_empty());
-    let Err(VideoError::Unsupported(what)) = result else {
-        panic!("{result:?}");
-    };
-    assert!(what.contains("field picture"), "{what}");
+    assert_damaged("top field", &data, &plain, |n| n == 3);
 }
 
 #[test]
@@ -193,21 +231,6 @@ fn an_error_from_the_sink_stops_decoding() {
     });
     assert_eq!(result, Err(VideoError::InvalidInput("enough".into())));
     assert_eq!(calls, [0, 1, 2, 3]);
-}
-
-#[test]
-fn any_number_of_threads_gives_the_same_frames() {
-    let c = clip("mpeg2/intra.m2v");
-    let ix = index_of(&c.data);
-    let with = |threads| {
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build();
-        pool.unwrap().install(|| run(&c.data, &ix, 0..24))
-    };
-    let single = with(1);
-    assert_eq!(single.0.len(), 24);
-    for threads in [2, 3, 8] {
-        assert!(with(threads) == single, "{threads} threads");
-    }
 }
 
 // ---- headers that reach past their own segment ------------------------------------------------
@@ -548,18 +571,12 @@ fn bit_flips_up_to_a_picture_header_are_reported_or_harmless() {
             }
         };
         assert_eq!(ix.frame_count(), 24, "{what}");
-        let (frames, result) = run(&flipped, &ix, 0..24);
-        if result.is_err() {
-            // The flip made it a B picture, which Task 6 decodes.
-            assert!(in_picture && matches!(result, Err(VideoError::Unsupported(_))));
-        } else {
-            assert_eq!(frames.len(), 24, "{what}");
-        }
-        for ((n, frame), plain) in frames.iter().zip(&plain) {
-            let reported = *n == 5 && is_damaged(frame);
+        let frames = all_frames(&flipped);
+        for (n, (frame, plain)) in frames.iter().zip(&plain).enumerate() {
+            let reported = n == 5 && is_damaged(frame);
             assert!(reported || frame.planes == plain.planes, "{what}: {n}");
         }
-        let silent = result.is_ok() && frames.iter().all(|(_, f)| !is_damaged(f));
+        let silent = frames.iter().all(|f| !is_damaged(f));
         unnoticed += usize::from(in_picture && silent);
     }
     // temporal_reference (10 bits), vbv_delay (16), and the 3 after them that say nothing here.
@@ -576,7 +593,11 @@ fn random_damage_never_panics() {
         (seed % below as u64) as usize
     };
     let mut damaged = 0;
-    for name in ["mpeg2/intra.m2v", "mpeg2/interlaced_frame.m2v"] {
+    for name in [
+        "mpeg2/intra.m2v",
+        "mpeg2/interlaced_frame.m2v",
+        "mpeg2/interlaced_field.m2v",
+    ] {
         let clean = clip(name).data;
         for round in 0..60 {
             let mut data = clean[..40_000].to_vec();
@@ -590,14 +611,192 @@ fn random_damage_never_panics() {
             let Ok(ix) = index(&data, VideoCodec::Mpeg2, &Limits::default()) else {
                 continue;
             };
-            for n in keyframes(&ix) {
-                let segment = ix.segment_of(n).unwrap();
-                if let Ok(frames) = decode_segment(&data, &ix, segment, n..n + 1) {
-                    assert_eq!(frames.len(), 1);
-                    damaged += usize::from(frames[0].status != FrameStatus::Good);
+            let (frames, _) = run(&data, &ix, 0..ix.frame_count());
+            damaged += frames.iter().filter(|(_, f)| is_damaged(f)).count();
+        }
+    }
+    assert!(damaged > 100, "{damaged}");
+}
+
+// ---- lost and damaged references -------------------------------------------------------------
+
+fn cut(stream: &[u8], range: Range<usize>) -> Vec<u8> {
+    [&stream[..range.start], &stream[range.end..]].concat()
+}
+
+/// Where the bytes of unit `n` (in decode order) are.
+fn unit_bytes(ix: &VideoIndex, n: usize) -> Range<usize> {
+    ix.units[n].offset..ix.units[n].offset + ix.units[n].len
+}
+
+/// Checks that every frame that claims to be good has the pixels of a frame of `plain`, in order,
+/// and that frames come out the same when decoded alone (some of them, or this takes minutes).
+/// Returns which are damaged.
+fn assert_good_means_good(what: &str, stream: &[u8], plain: &[Frame]) -> Vec<bool> {
+    let ix = index_of(stream);
+    let frames = all_frames(stream);
+    let mut from = 0;
+    for (n, frame) in frames.iter().enumerate() {
+        if !is_damaged(frame) {
+            let found = plain[from..].iter().position(|p| p.planes == frame.planes);
+            from += 1 + found.unwrap_or_else(|| panic!("{what}: frame {n} is wrong but good"));
+        }
+        if n % 8 == stream.len() % 8 {
+            assert!(one(stream, &ix, n as u32) == *frame, "{what}: {n} alone");
+        }
+    }
+    frames.iter().map(is_damaged).collect()
+}
+
+#[test]
+fn damage_spreads_through_the_frames_predicted_from_it() {
+    // Closed GOPs of 10 frames: I0 P3 B1 B2 P6 B4 B5 P9 B7 B8.
+    let data = clip("mpeg2/ipb_closed.m2v").data;
+    let plain = all_frames(&data);
+    let ix = index_of(&data);
+    let order: Vec<u32> = ix.units[..11].iter().map(|u| u.display_index).collect();
+    assert_eq!(order, [0, 3, 1, 2, 6, 4, 5, 9, 7, 8, 10]);
+    for (unit, damaged) in [(0, 0..10), (1, 1..10), (2, 1..2), (4, 4..10), (7, 7..10)] {
+        // Without the sixth slice.
+        let at = unit_bytes(&ix, unit);
+        let codes = |code| {
+            let found = find_codes(&data[at.clone()], code);
+            at.start + found[0]
+        };
+        let stream = cut(&data, codes(6)..codes(7));
+        assert_damaged(&format!("unit {unit}"), &stream, &plain, |n| {
+            damaged.contains(&n)
+        });
+    }
+}
+
+#[test]
+fn an_open_gop_without_the_one_before_it_has_no_earlier_reference() {
+    let data = clip("mpeg2/ipb_open.m2v").data;
+    let plain = all_frames(&data);
+    let ix = index_of(&data);
+    let second = ix.units.iter().skip(1).position(|u| u.keyframe).unwrap() + 1;
+    let key = ix.units[second];
+    let stream = &data[key.offset..];
+    assert!(stream.starts_with(&[0, 0, 1, 0xB3]));
+    let frames = all_frames(stream);
+    // The leading B pictures show before the keyframe.
+    let first = plain.len() - frames.len();
+    let leading = key.display_index as usize - first;
+    assert_eq!(leading, 2);
+    for (n, frame) in frames.iter().enumerate() {
+        if n < leading {
+            let FrameStatus::Damaged(reason) = &frame.status else {
+                panic!("frame {n} has no earlier reference");
+            };
+            assert!(reason.contains("earlier reference picture"), "{reason}");
+        } else {
+            assert!(*frame == plain[first + n], "frame {n}");
+        }
+    }
+}
+
+#[test]
+fn a_broken_link_damages_the_leading_b_pictures() {
+    let mut data = clip("mpeg2/ipb_open.m2v").data;
+    let plain = all_frames(&data);
+    let ix = index_of(&data);
+    let key = ix.units.iter().skip(1).find(|u| u.keyframe).unwrap();
+    let shown = key.display_index as usize;
+    // The flag after closed_gop: bit 26 after the start code.
+    let gop = find_codes(&data, 0xB8)[1];
+    assert_eq!(data[gop + 7] & 0x60, 0);
+    data[gop + 7] |= 0x20;
+    assert_damaged("broken link", &data, &plain, |n| {
+        (shown - 2..shown).contains(&n)
+    });
+}
+
+#[test]
+fn a_lost_picture_never_leaves_a_wrong_frame_good() {
+    for name in [
+        "mpeg2/ipb_closed.m2v",
+        "mpeg2/ipb_open.m2v",
+        "mpeg2/interlaced_field.m2v",
+    ] {
+        let data = clip(name).data;
+        let plain = all_frames(&data);
+        let ix = index_of(&data);
+        for unit in 1..ix.units.len() {
+            let at = unit_bytes(&ix, unit);
+            let what = format!("{name} without unit {unit}");
+            assert_good_means_good(&what, &cut(&data, at), &plain);
+        }
+    }
+}
+
+#[test]
+fn a_picture_that_loses_its_start_code_joins_the_one_before_and_is_damage() {
+    for name in ["mpeg2/ipb_closed.m2v", "mpeg2/ipb_open.m2v"] {
+        let data = clip(name).data;
+        let plain = all_frames(&data);
+        let ix = index_of(&data);
+        for (unit, pair) in ix.units.windows(2).enumerate() {
+            // Inside a GOP: a P or B picture with no header in front of it.
+            let at = pair[1].offset;
+            if data[at + 3] != 0 {
+                continue;
+            }
+            for (byte, value) in [(2, 0x41), (3, 0x20)] {
+                let mut stream = data.clone();
+                stream[at + byte] = value;
+                let what = format!("{name}: start code of unit {} lost", unit + 1);
+                let damaged = assert_good_means_good(&what, &stream, &plain);
+                assert_eq!(damaged.len(), plain.len() - 1, "{what}");
+                assert!(damaged.contains(&true), "{what}");
+                // The next GOP is clean again, but for what leans on this one.
+                let next = ix.units[unit + 2..].iter().position(|u| u.keyframe);
+                if let Some(next) = next {
+                    let shown = ix.units[unit + 2 + next].display_index as usize - 1;
+                    assert!(!damaged[shown..].contains(&true), "{what}");
                 }
             }
         }
     }
-    assert!(damaged > 100, "{damaged}");
+}
+
+#[test]
+fn a_picture_of_unknown_type_may_have_been_a_reference() {
+    let data = clip("mpeg2/ipb_closed.m2v").data;
+    let plain = all_frames(&data);
+    let ix = index_of(&data);
+    for unit in 1..10 {
+        let mut stream = data.clone();
+        stream[ix.units[unit].offset + 5] &= !0x38;
+        // Itself, and what is decoded after it up to the next keyframe.
+        let lost: Vec<u32> = ix.units[unit..10].iter().map(|u| u.display_index).collect();
+        assert_damaged(&format!("unit {unit}"), &stream, &plain, |n| {
+            lost.contains(&(n as u32))
+        });
+    }
+}
+
+#[test]
+fn each_matrix_is_known_or_unknown_by_itself() {
+    let data = clip("mpeg2/ipb_closed.m2v").data;
+    let plain = all_frames(&data);
+    let ix = index_of(&data);
+    let slices = |unit: usize| {
+        let at = ix.units[unit].offset;
+        at + find_codes(&data[at..], 1)[0]
+    };
+    // An extension that cannot be read in P3, then one in P6 that loads the default intra matrix.
+    let p6 = slices(4);
+    let intra_only = intra_matrix_ext(16);
+    let unreadable = intra_matrix_ext(0);
+    let stream = insert(&insert(&data, p6, &intra_only), slices(1), &unreadable);
+    let frames = all_frames(&stream);
+    for (n, frame) in frames.iter().enumerate() {
+        // From P3 to the next sequence header the non-intra matrix is anyone's guess.
+        assert_eq!(is_damaged(frame), (1..10).contains(&n), "frame {n}");
+        assert!((1..10).contains(&n) || *frame == plain[n]);
+    }
+    // The intra extension alone leaves the non-intra matrix known.
+    let stream = insert(&data, slices(2), &intra_only);
+    assert!(all_frames(&stream).iter().all(|f| !is_damaged(f)));
 }

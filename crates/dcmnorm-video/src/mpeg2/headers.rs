@@ -54,12 +54,25 @@ pub(crate) struct Sequence {
     pub width: u32,
     pub height: u32,
     pub frame_rate_code: u32,
-    /// Without one the default intra matrix applies, not an earlier one.
-    pub intra_matrix: Option<Matrix64>,
+    /// The intra and the non-intra matrix. Without one its default applies, not an earlier one.
+    pub matrices: Matrices,
 }
 
 /// A quantiser matrix in the order it is sent, which is always the zigzag scan.
 pub(crate) type Matrix64 = [u8; 64];
+
+/// The matrices a header loads: first for intra blocks, then for the others.
+pub(crate) type Matrices = [Option<Matrix64>; 2];
+
+fn read_matrices(r: &mut BitReader) -> Option<Matrices> {
+    let mut matrices = [None; 2];
+    for m in &mut matrices {
+        if r.flag()? {
+            *m = Some(read_matrix(r)?);
+        }
+    }
+    Some(matrices)
+}
 
 fn read_matrix(r: &mut BitReader) -> Option<Matrix64> {
     let mut matrix = [0; 64];
@@ -83,18 +96,12 @@ pub(crate) fn parse_sequence(payload: &[u8]) -> Option<Sequence> {
         return None;
     }
     r.skip(10 + 1)?;
-    // A quantiser matrix follows when its flag is set: first intra, then non-intra.
-    let mut matrices = [None; 2];
-    for m in &mut matrices {
-        if r.flag()? {
-            *m = Some(read_matrix(&mut r)?);
-        }
-    }
+    let matrices = read_matrices(&mut r)?;
     (width != 0 && height != 0 && aspect != 0 && frame_rate_code != 0).then_some(Sequence {
         width,
         height,
         frame_rate_code,
-        intra_matrix: matrices[0],
+        matrices,
     })
 }
 
@@ -110,6 +117,8 @@ pub(crate) struct SequenceExt {
     pub chroma: u32,
     pub width_ext: u32,
     pub height_ext: u32,
+    /// The stream has no B pictures, and its temporal references may leave numbers out.
+    pub low_delay: bool,
     pub rate_n: u32,
     pub rate_d: u32,
 }
@@ -124,7 +133,8 @@ pub(crate) fn parse_sequence_ext(payload: &[u8]) -> Option<SequenceExt> {
     let chroma = r.read(2)?;
     let width_ext = r.read(2)?;
     let height_ext = r.read(2)?;
-    r.skip(12 + 1 + 8 + 1)?;
+    r.skip(12 + 1 + 8)?;
+    let low_delay = r.flag()?;
     let rate_n = r.read(2)?;
     let rate_d = r.read(5)?;
     (chroma != 0).then_some(SequenceExt {
@@ -132,6 +142,7 @@ pub(crate) fn parse_sequence_ext(payload: &[u8]) -> Option<SequenceExt> {
         chroma,
         width_ext,
         height_ext,
+        low_delay,
         rate_n,
         rate_d,
     })
@@ -221,20 +232,22 @@ pub(crate) fn parse_picture(payload: &[u8]) -> Option<PictureHeader> {
     })
 }
 
-/// The intra matrix a quant matrix extension loads, if any. The outer `None` is an extension that
-/// cannot be read. 4:2:0 has no matrices of its own for chroma, so those are not looked at.
-pub(crate) fn parse_quant_matrix_ext(payload: &[u8]) -> Option<Option<Matrix64>> {
+/// The broken_link flag of a GOP header: an edit removed what came before, so the B pictures right
+/// after the first I picture have lost their earlier reference.
+pub(crate) fn parse_broken_link(payload: &[u8]) -> Option<bool> {
+    let mut r = BitReader::new(payload);
+    r.skip(25 + 1)?;
+    r.flag()
+}
+
+/// The matrices a quant matrix extension loads. `None` is an extension that cannot be read.
+/// 4:2:0 has no matrices of its own for chroma, so those are not looked at.
+pub(crate) fn parse_quant_matrix_ext(payload: &[u8]) -> Option<Matrices> {
     let mut r = BitReader::new(payload);
     if r.read(4)? != 3 {
         return None;
     }
-    let mut matrices = [None; 2];
-    for m in &mut matrices {
-        if r.flag()? {
-            *m = Some(read_matrix(&mut r)?);
-        }
-    }
-    Some(matrices[0])
+    read_matrices(&mut r)
 }
 
 /// The picture coding extension: how this picture's slices are to be read.
@@ -246,6 +259,8 @@ pub(crate) struct PictureCoding {
     pub intra_dc_precision: u32,
     /// 1 = top field, 2 = bottom field, 3 = frame.
     pub structure: u32,
+    pub top_field_first: bool,
+    /// All prediction and DCT in a frame picture is frame-based, and macroblocks do not say so.
     pub frame_pred_frame_dct: bool,
     pub concealment_motion_vectors: bool,
     pub non_linear_quantiser: bool,
@@ -265,11 +280,11 @@ pub(crate) fn parse_picture_coding(payload: &[u8]) -> Option<PictureCoding> {
     }
     let intra_dc_precision = r.read(2)?;
     let structure = r.read(2)?;
-    let _top_field_first = r.flag()?;
     let coding = PictureCoding {
         f_code,
         intra_dc_precision,
         structure,
+        top_field_first: r.flag()?,
         frame_pred_frame_dct: r.flag()?,
         concealment_motion_vectors: r.flag()?,
         non_linear_quantiser: r.flag()?,

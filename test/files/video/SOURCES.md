@@ -1,7 +1,7 @@
 # Sources of the video test clips
 
 Synthetic clips are made by `make_clips.py` (see `make.sh`): numpy patterns, encoded by FFmpeg in
-the Docker image, then wrapped as DICOM. They contain no patient data and carry no licence
+the Docker image (two clips by our own writer, see the end), then wrapped as DICOM. They contain no patient data and carry no licence
 restriction.
 
 ## Real clips
@@ -27,8 +27,19 @@ restriction.
   The untouched download (SHA-1 4d2ea944ed4d6797ca0e3baad1524d6c02c823ed) is not committed.
 - The `.dcm` wrapper is synthetic (SYNTHETIC^VIDEO); the clip is not clinical data.
 
-### Interlaced field pictures
+## Interlaced field pictures
 
-No `interlaced_field` clip yet: FFmpeg cannot write field pictures, and no freely licensed real
-or conformance source was found in this task. Task 6 builds one with a test-only writer from
-`interlaced_frame` content and records that here.
+`mpeg2/interlaced_field.m2v` and `mpeg2/interlaced_field_modes.m2v` (and their `.dcm`) are synthetic
+too, but not encoded by FFmpeg, which cannot write field pictures, 16x8 motion compensation or
+dual prime; no freely licensed real or conformance stream was found. `mpeg2_writer.py`, a small
+test-only encoder written from ISO/IEC 13818-2, codes the `endoscopy` pattern by the table
+`FIELD_PLAN` in `make_clips.py`:
+
+- `interlaced_field`: 352x288, 20 frames in three GOPs (closed, open, and closed with leading B
+  pictures), with frame pictures, field pictures of both orders, I and P fields sharing a frame, P
+  and B fields. The writer picks each macroblock's cheapest prediction. Frame markers as usual.
+- `interlaced_field_modes`: the same plan at 96x64, with random macroblock modes, vectors and
+  quantiser matrices, to reach every kind of prediction. No frame markers.
+
+The writer knows which pictures it meant; `make_clips.py` writes a clip only if FFmpeg decodes it
+without complaint to those pictures (within IDCT rounding).

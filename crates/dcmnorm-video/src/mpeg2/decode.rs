@@ -1,18 +1,19 @@
-//! Decodes pictures. So far only intra frame pictures; the others are refused by name.
+//! Decodes the pictures of a segment: I, P and B, as frames or as pairs of fields.
 
 use std::ops::Range;
 
 use super::headers::{
     parse_picture, parse_picture_coding, parse_quant_matrix_ext, parse_sequence,
-    parse_sequence_ext, Matrix64, PictureCoding, PictureType, StartCodes, EXTENSION, FIRST_SLICE,
+    parse_sequence_ext, Matrices, PictureCoding, PictureType, StartCodes, EXTENSION, FIRST_SLICE,
     GROUP, LAST_SLICE, PICTURE, SEQUENCE,
 };
 use super::idct::idct;
+use super::motion::{opposite_parity, Lines, Part, Planes, Prediction, Predictors, Source, Vector};
 use super::vlc::{
-    coefficient, dc_difference, macroblock_address_increment, motion_code, CoefficientTable,
-    Syntax, TABLE_ONE, TABLE_ZERO,
+    coded_block_pattern, coefficient, dc_difference, first_coefficient, macroblock,
+    macroblock_address_increment, macroblock_type, CoefficientTable, Syntax, TABLE_ONE, TABLE_ZERO,
 };
-use super::{check_repeat, HeadersInForce, Info, IntraMatrix};
+use super::{check_repeat, HeadersInForce, Info, MatrixSource};
 use crate::bits::BitReader;
 use crate::{
     AccessUnit, ChromaFormat, Frame, FrameStatus, Plane, Samples, Segment, VideoError, VideoIndex,
@@ -30,7 +31,7 @@ const ALTERNATE: [u8; 64] = [
     61, 22, 30, 7, 15, 23, 31, 38, 46, 54, 62, 39, 47, 55, 63,
 ];
 
-/// The intra matrix of 6.3.11 when none is sent, row by row.
+/// The intra matrix of 6.3.11 when none is sent, row by row. The non-intra one is 16 throughout.
 const DEFAULT_INTRA_MATRIX: [u8; 64] = [
     8, 16, 19, 22, 26, 27, 29, 34, //
     16, 16, 22, 24, 27, 29, 34, 37, //
@@ -48,18 +49,39 @@ const NON_LINEAR_SCALE: [u8; 32] = [
     72, 80, 88, 96, 104, 112,
 ];
 
-/// Decodes the wanted frames of one segment, one picture at a time, in display order.
+/// Decodes the wanted frames of one segment, one picture at a time, in display order. It holds the
+/// last two reference pictures and the one being decoded, however long the segment is.
 pub(crate) struct SegmentDecoder<'a> {
     stream: &'a [u8],
     index: &'a VideoIndex,
     /// The units still to decode, in decode order.
     units: std::vec::IntoIter<AccessUnit>,
-    /// Frames decoded before their turn to be shown.
-    early: Vec<(u32, Frame)>,
+    /// The last two reference pictures, the earlier one first. A reference picture is shown after
+    /// the B pictures decoded behind it, so it also waits here for its turn.
+    references: [Option<Decoded>; 2],
+    /// A picture of unknown type that waits for its turn. It may have been a reference, but nobody
+    /// is predicted from it.
+    unknown: Option<Decoded>,
     /// Frames still to hand out.
     frames: Range<u32>,
-    /// The headers last used and the intra matrix of `intra_matrix`.
-    matrix: Option<(HeadersInForce, [u8; 64])>,
+    /// The headers last used and the matrices in force under them.
+    matrices: Option<(HeadersInForce, QuantMatrices)>,
+}
+
+/// A picture with all its slices decoded.
+struct Decoded {
+    display_index: u32,
+    planes: Planes,
+    damage: Damage,
+}
+
+/// The intra and the non-intra matrix in force, row by row.
+#[derive(Clone, Copy)]
+struct QuantMatrices {
+    values: [[u8; 64]; 2],
+    /// Whether each is known to be in force; if not, it is that of the last readable sequence
+    /// header.
+    known: [bool; 2],
 }
 
 impl<'a> SegmentDecoder<'a> {
@@ -79,27 +101,34 @@ impl<'a> SegmentDecoder<'a> {
             stream,
             index,
             units: needed_units(units, &frames).into_iter(),
-            early: Vec::new(),
+            references: [None, None],
+            unknown: None,
             frames,
-            matrix: None,
+            matrices: None,
         })
     }
 
     fn next_frame(&mut self) -> Result<Frame, VideoError> {
+        let next = self.frames.start;
         loop {
-            let next = self.frames.start;
-            if let Some(i) = self.early.iter().position(|(n, _)| *n == next) {
-                return Ok(self.early.swap_remove(i).1);
+            let mut held = self.references.iter().flatten().chain(&self.unknown);
+            if let Some(picture) = held.find(|p| p.display_index == next) {
+                return Ok(picture.frame(self.index));
             }
             let unit = self.units.next().ok_or_else(wrong_index)?;
-            let frame = self.decode_unit(&unit)?;
-            if self.frames.contains(&unit.display_index) {
-                self.early.push((unit.display_index, frame));
+            let picture = self.decode_unit(&unit)?;
+            if unit.headless {
+                self.unknown = Some(picture);
+            } else if unit.reference {
+                self.references.swap(0, 1);
+                self.references[1] = Some(picture);
+            } else if unit.display_index == next {
+                return Ok(picture.frame(self.index));
             }
         }
     }
 
-    fn decode_unit(&mut self, unit: &AccessUnit) -> Result<Frame, VideoError> {
+    fn decode_unit(&mut self, unit: &AccessUnit) -> Result<Decoded, VideoError> {
         let end = unit.offset.checked_add(unit.len);
         let bytes = end
             .and_then(|end| self.stream.get(unit.offset..end))
@@ -109,41 +138,51 @@ impl<'a> SegmentDecoder<'a> {
         let mut damage = Damage(None);
         if unit.headless {
             damage.note(|| "its picture header is lost or cannot be read".into());
-            return Ok(picture.into_frame(self.index, damage));
+            return Ok(picture.finish(unit, damage));
         }
+        // The picture whose slices come next, and the lines of the one before it in this unit.
         let mut coding: Option<PictureCoding> = None;
+        let mut kind = PictureType::I;
+        let mut lines = Lines::All;
+        let mut before: Option<Lines> = None;
         let mut codes = StartCodes::new(bytes).peekable();
         while let Some((pos, code)) = codes.next() {
             let end = codes.peek().map_or(bytes.len(), |&(p, _)| p);
             let body = bytes.get(pos + 4..end).unwrap_or(&[]);
             match code {
                 PICTURE => {
-                    coding = None;
-                    match parse_picture(body).map(|h| h.kind) {
-                        Some(PictureType::I) => {}
-                        Some(PictureType::P) => return Err(unsupported("P pictures")),
-                        Some(PictureType::B) => return Err(unsupported("B pictures")),
+                    before = coding.take().map(|_| lines).or(before);
+                    let Some(header) = parse_picture(body) else {
                         // A picture without slices: the index does not list it.
-                        None => {
-                            damage.note(|| "a picture header cannot be read".into());
-                            continue;
-                        }
-                    }
+                        damage.note(|| "a picture header cannot be read".into());
+                        continue;
+                    };
+                    kind = header.kind;
                     // Its extension must come next, or there is no telling how to read it.
                     let ext = codes.next_if(|&(_, c)| c == EXTENSION);
                     coding = ext.and_then(|(pos, _)| {
                         let end = codes.peek().map_or(bytes.len(), |&(p, _)| p);
                         parse_picture_coding(bytes.get(pos + 4..end)?)
                     });
-                    match &coding {
-                        Some(c) if c.structure != 3 => {
-                            return Err(unsupported("field pictures"));
+                    let Some(read) = &coding else {
+                        damage.note(|| "the picture coding extension cannot be read".into());
+                        continue;
+                    };
+                    lines = match read.structure {
+                        1 => Lines::Field(0),
+                        2 => Lines::Field(1),
+                        _ => Lines::All,
+                    };
+                    let wrong = match (before, lines) {
+                        (_, Lines::Field(_)) if !self.index.interlaced => {
+                            "a field picture in a progressive sequence"
                         }
-                        Some(_) => {}
-                        None => {
-                            damage.note(|| "the picture coding extension cannot be read".into())
-                        }
-                    }
+                        (None, _) => continue,
+                        (Some(Lines::Field(a)), Lines::Field(b)) if a != b => continue,
+                        _ => "two pictures in one frame that are not its two fields",
+                    };
+                    damage.note(|| wrong.into());
+                    coding = None;
                 }
                 // The next picture begins here, so slices after it are not this one's.
                 SEQUENCE | GROUP => coding = None,
@@ -152,13 +191,28 @@ impl<'a> SegmentDecoder<'a> {
                         damage.note(|| "slices without a picture header".into());
                         continue;
                     };
-                    let (known, matrix) = self.intra_matrix(unit.offset + pos)?;
-                    if !known {
-                        damage.note(|| "the header with its quantiser matrix is lost".into());
-                    }
-                    let slice = Slice::new(body, coding, &matrix);
+                    let matrices = self.matrices_at(unit.offset + pos)?;
+                    let references = self.references_of(unit, kind, before);
+                    let slice = Slice::new(body, coding, kind, lines, &matrices, &references);
+                    picture.used = Used::default();
                     if let Err(reason) = slice.decode(code, &mut picture) {
                         damage.note(|| format!("slice {code}: {reason}"));
+                    }
+                    let used = &picture.used;
+                    for (used, known) in used.matrices.into_iter().zip(matrices.known) {
+                        if used && !known {
+                            damage.note(|| "the header with its quantiser matrix is lost".into());
+                        }
+                    }
+                    for (used, source) in used.references.into_iter().zip(&references.sources) {
+                        if let (true, Err(reason)) = (used, source.check()) {
+                            damage.note(|| reason);
+                        }
+                    }
+                    if used.outside {
+                        damage.note(|| {
+                            format!("slice {code}: a motion vector points outside the picture")
+                        });
                     }
                 }
                 _ => {}
@@ -169,40 +223,63 @@ impl<'a> SegmentDecoder<'a> {
             let all = picture.decoded.len();
             damage.note(|| format!("{missing} of {all} macroblocks are missing"));
         }
-        Ok(picture.into_frame(self.index, damage))
+        Ok(picture.finish(unit, damage))
     }
 
-    /// The intra matrix in force for a slice at `at`, row by row, and whether it is known to be
-    /// that; if not, it is the one of the last readable sequence header.
-    fn intra_matrix(&mut self, at: usize) -> Result<(bool, [u8; 64]), VideoError> {
+    /// What a picture of `kind` in `unit` is predicted from (7.6.2). `before` is the field of the
+    /// same frame that was decoded first, if any.
+    fn references_of(
+        &self,
+        unit: &AccessUnit,
+        kind: PictureType,
+        before: Option<Lines>,
+    ) -> References<'_> {
+        let source = |nth: usize| Reference {
+            picture: self.references[nth].as_ref().filter(|_| !unit.keyframe),
+            lost: unit.lost_references[nth],
+            keyframe: unit.keyframe,
+        };
+        References {
+            // P pictures have the last reference picture only, B pictures one on either side.
+            sources: [source(usize::from(kind != PictureType::B)), source(1)],
+            own: before.filter(|_| kind == PictureType::P),
+        }
+    }
+
+    /// The matrices in force for a slice at `at`.
+    fn matrices_at(&mut self, at: usize) -> Result<QuantMatrices, VideoError> {
         let headers = &self.index.headers;
         let i = headers.partition_point(|h| h.at < at);
         let now = i.checked_sub(1).map(|i| headers[i]);
         let now = now.ok_or_else(wrong_index)?;
-        let known = now.intra_matrix != IntraMatrix::Unknown;
-        if let Some((headers, matrix)) = &self.matrix {
+        if let Some((headers, matrices)) = &self.matrices {
             if *headers == now {
-                return Ok((known, *matrix));
+                return Ok(*matrices);
             }
         }
-        let mut sent = self.sequence_matrix(&now)?;
-        if let IntraMatrix::Extension(at) = now.intra_matrix {
-            let body = body_at(self.stream, at, EXTENSION)?;
-            sent = parse_quant_matrix_ext(body).ok_or_else(wrong_index)?;
-        }
-        let matrix = sent.map_or(DEFAULT_INTRA_MATRIX, |sent| {
-            let mut matrix = [0; 64];
-            for (value, place) in sent.into_iter().zip(ZIGZAG) {
-                matrix[usize::from(place)] = value;
+        let sent = self.sequence_matrices(&now)?;
+        let mut matrices = QuantMatrices {
+            values: [DEFAULT_INTRA_MATRIX, [16; 64]],
+            known: now.matrices.map(|m| m != MatrixSource::Unknown),
+        };
+        for (i, values) in matrices.values.iter_mut().enumerate() {
+            let sent = match now.matrices[i] {
+                MatrixSource::Extension(at) => {
+                    let body = body_at(self.stream, at, EXTENSION)?;
+                    parse_quant_matrix_ext(body).ok_or_else(wrong_index)?[i]
+                }
+                _ => sent[i],
+            };
+            for (value, place) in sent.iter().flatten().zip(ZIGZAG) {
+                values[usize::from(place)] = *value;
             }
-            matrix
-        });
-        self.matrix = Some((now, matrix));
-        Ok((known, matrix))
+        }
+        self.matrices = Some((now, matrices));
+        Ok(matrices)
     }
 
-    /// The matrix of the sequence header in force, which must describe the indexed pictures.
-    fn sequence_matrix(&self, now: &HeadersInForce) -> Result<Option<Matrix64>, VideoError> {
+    /// The matrices of the sequence header in force, which must describe the indexed pictures.
+    fn sequence_matrices(&self, now: &HeadersInForce) -> Result<Matrices, VideoError> {
         let body = body_at(self.stream, now.sequence, SEQUENCE)?;
         let seq = parse_sequence(body).ok_or_else(wrong_index)?;
         let ext = match now.sequence_ext {
@@ -217,10 +294,11 @@ impl<'a> SegmentDecoder<'a> {
             height: self.index.height,
             chroma: 1,
             progressive: !self.index.interlaced,
+            low_delay: false,
             rate: None,
         };
         check_repeat(&expected, &seq, ext.as_ref())?;
-        Ok(seq.intra_matrix)
+        Ok(seq.matrices)
     }
 }
 
@@ -239,10 +317,6 @@ impl Iterator for SegmentDecoder<'_> {
         };
         Some(result)
     }
-}
-
-fn unsupported(what: &str) -> VideoError {
-    VideoError::Unsupported(format!("decoding MPEG-2 {what}"))
 }
 
 fn wrong_index() -> VideoError {
@@ -292,16 +366,94 @@ impl Damage {
     }
 }
 
-/// A picture being decoded: 4:2:0 planes that hold whole macroblocks.
+impl Decoded {
+    /// Crops the planes to the display size.
+    fn frame(&self, index: &VideoIndex) -> Frame {
+        let (width, height) = (index.width as usize, index.height as usize);
+        let half = (width.div_ceil(2), height.div_ceil(2));
+        let sizes = [(width, height), half, half];
+        let planes = sizes.into_iter().enumerate().map(|(plane, size)| {
+            let (width, height) = size;
+            let rows = self.planes.samples[plane].chunks_exact(self.planes.stride_of(plane));
+            let mut cropped = Vec::with_capacity(width * height);
+            for row in rows.take(height) {
+                cropped.extend_from_slice(&row[..width]);
+            }
+            Plane {
+                width,
+                height,
+                samples: Samples::U8(cropped),
+            }
+        });
+        let damage = self.damage.0.clone();
+        Frame {
+            width,
+            height,
+            bit_depth: 8,
+            chroma: ChromaFormat::Yuv420,
+            color: index.color,
+            planes: planes.collect(),
+            status: damage.map_or(FrameStatus::Good, FrameStatus::Damaged),
+        }
+    }
+}
+
+/// A picture that others are predicted from.
+struct Reference<'a> {
+    picture: Option<&'a Decoded>,
+    /// Another picture may be missing in its place.
+    lost: bool,
+    /// The predicted field belongs to a keyframe, which may use no other frame (7.6.3.5).
+    keyframe: bool,
+}
+
+impl Reference<'_> {
+    /// Says what is wrong with a frame that is predicted from it.
+    fn check(&self) -> Result<(), String> {
+        let reason = match self.picture {
+            _ if self.keyframe => "the second field of a keyframe needs another frame",
+            _ if self.lost => "a picture it is predicted from is missing from the stream",
+            None => "it needs an earlier reference picture, and none comes before it",
+            Some(picture) if picture.damage.0.is_some() => {
+                return Err(format!(
+                    "it is predicted from frame {}, which is damaged",
+                    picture.display_index
+                ))
+            }
+            Some(_) => return Ok(()),
+        };
+        Err(reason.into())
+    }
+}
+
+struct References<'a> {
+    /// For forward and for backward prediction.
+    sources: [Reference<'a>; 2],
+    /// The first field of the frame being decoded, when its second is predicted from it.
+    own: Option<Lines>,
+}
+
+/// What the slices decoded so far relied on.
+#[derive(Default)]
+struct Used {
+    /// The intra matrix and the non-intra one.
+    matrices: [bool; 2],
+    /// The forward and the backward reference.
+    references: [bool; 2],
+    /// Samples outside a reference picture, which the standard forbids (7.6.3.8).
+    outside: bool,
+}
+
+/// A picture being decoded.
 struct Picture {
     mb_width: usize,
     mb_height: usize,
     /// Slices carry more row bits after their start code: in pictures of over 2800 lines (6.2.4).
     slices_extended: bool,
-    /// Y, Cb, Cr; a luma row is `mb_width * 16` samples and a chroma row half of that.
-    planes: [Vec<u8>; 3],
-    /// Which macroblocks have been decoded.
+    planes: Planes,
+    /// Which macroblocks have been decoded; with field pictures, those of the top field first.
     decoded: Vec<bool>,
+    used: Used,
 }
 
 impl Picture {
@@ -314,94 +466,121 @@ impl Picture {
         } else {
             index.height.div_ceil(16) as usize
         };
-        let macroblocks = mb_width * mb_height;
         Picture {
             mb_width,
             mb_height,
             slices_extended: index.height > 2800,
-            planes: [
-                vec![16; macroblocks * 256],
-                vec![128; macroblocks * 64],
-                vec![128; macroblocks * 64],
-            ],
-            decoded: vec![false; macroblocks],
+            planes: Planes::black(mb_width, mb_height),
+            decoded: vec![false; mb_width * mb_height],
+            used: Used::default(),
         }
     }
 
-    /// Writes an intra block with its top left sample at (`x`, `y`), on every `step`th row.
-    fn put(&mut self, plane: usize, x: usize, y: usize, step: usize, block: &[i32; 64]) {
-        let stride = self.mb_width * if plane == 0 { 16 } else { 8 };
+    fn finish(self, unit: &AccessUnit, damage: Damage) -> Decoded {
+        Decoded {
+            display_index: unit.display_index,
+            planes: self.planes,
+            damage,
+        }
+    }
+
+    /// Writes an intra block, or adds a residual one to the prediction that is there, with its top
+    /// left sample at (`x`, `y`) and on every `step`th row of the frame.
+    fn put(
+        &mut self,
+        plane: usize,
+        (x, y, step): (usize, usize, usize),
+        block: &[i32; 64],
+        add: bool,
+    ) {
+        let stride = self.planes.stride_of(plane);
         for (r, samples) in block.chunks(8).enumerate() {
             let start = (y + r * step) * stride + x;
-            let row = &mut self.planes[plane][start..start + 8];
+            let row = &mut self.planes.samples[plane][start..start + 8];
             for (to, &from) in row.iter_mut().zip(samples) {
-                *to = from.clamp(0, 255) as u8;
+                let base = if add { i32::from(*to) } else { 0 };
+                *to = (base + from).clamp(0, 255) as u8;
             }
         }
     }
 
-    /// Crops the planes to the display size.
-    fn into_frame(self, index: &VideoIndex, damage: Damage) -> Frame {
-        let (width, height) = (index.width as usize, index.height as usize);
-        let half = (width.div_ceil(2), height.div_ceil(2));
-        let sizes = [(width, height), half, half];
-        let strides = [self.mb_width * 16, self.mb_width * 8, self.mb_width * 8];
-        let planes = self.planes.into_iter().zip(sizes).zip(strides);
-        let planes = planes.map(|((samples, (width, height)), stride)| {
-            let mut cropped = Vec::with_capacity(width * height);
-            for row in samples.chunks_exact(stride).take(height) {
-                cropped.extend_from_slice(&row[..width]);
+    /// Writes the prediction of the macroblock at (`column`, `row`) of `lines`.
+    fn put_prediction(&mut self, lines: Lines, column: usize, row: usize, from: &Prediction) {
+        let [cb, cr] = &from.chroma;
+        let blocks: [(&[u8], usize); 3] = [(&from.luma, 16), (cb, 8), (cr, 8)];
+        for (plane, (samples, size)) in blocks.into_iter().enumerate() {
+            let stride = self.planes.stride_of(plane);
+            for (r, samples) in samples.chunks_exact(size).enumerate() {
+                let start = lines.in_frame(row * size + r) * stride + column * size;
+                self.planes.samples[plane][start..start + size].copy_from_slice(samples);
             }
-            Plane {
-                width,
-                height,
-                samples: Samples::U8(cropped),
-            }
-        });
-        Frame {
-            width,
-            height,
-            bit_depth: 8,
-            chroma: ChromaFormat::Yuv420,
-            color: index.color,
-            planes: planes.collect(),
-            status: damage.0.map_or(FrameStatus::Good, FrameStatus::Damaged),
         }
     }
 }
 
 const CUT: &str = "the data ends too early";
 
-/// Reads one slice of an intra frame picture.
+/// How a macroblock is predicted (tables 6-17 and 6-18).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Motion {
+    Frame,
+    /// Field prediction: one vector in a field picture, one per field in a frame picture.
+    Field,
+    /// 16x8 motion compensation.
+    Halves,
+    DualPrime,
+}
+
+/// Reads one slice.
 struct Slice<'a> {
     r: BitReader<'a>,
     coding: &'a PictureCoding,
-    matrix: &'a [u8; 64],
+    kind: PictureType,
+    /// Those of the frame that this picture is.
+    lines: Lines,
+    matrices: &'a QuantMatrices,
+    references: &'a References<'a>,
     scan: &'static [u8; 64],
-    table: &'static CoefficientTable,
+    intra_table: &'static CoefficientTable,
     quantiser_scale: i32,
     /// The DC predictors of Y, Cb and Cr.
     dc: [i32; 3],
+    vectors: Predictors,
+    /// The directions of the last macroblock, which a skipped one in a B picture repeats; none
+    /// after an intra macroblock.
+    directions: [bool; 2],
 }
 
 impl<'a> Slice<'a> {
-    fn new(body: &'a [u8], coding: &'a PictureCoding, matrix: &'a [u8; 64]) -> Self {
+    fn new(
+        body: &'a [u8],
+        coding: &'a PictureCoding,
+        kind: PictureType,
+        lines: Lines,
+        matrices: &'a QuantMatrices,
+        references: &'a References<'a>,
+    ) -> Self {
         Slice {
             r: BitReader::new(body),
             coding,
-            matrix,
+            kind,
+            lines,
+            matrices,
+            references,
             scan: if coding.alternate_scan {
                 &ALTERNATE
             } else {
                 &ZIGZAG
             },
-            table: if coding.intra_vlc_format {
+            intra_table: if coding.intra_vlc_format {
                 &TABLE_ONE
             } else {
                 &TABLE_ZERO
             },
             quantiser_scale: 0,
-            dc: [1 << (7 + coding.intra_dc_precision); 3],
+            dc: first_dc(coding),
+            vectors: Predictors::default(),
+            directions: [false; 2],
         }
     }
 
@@ -411,33 +590,47 @@ impl<'a> Slice<'a> {
         if picture.slices_extended {
             row += (self.bits(3)? as usize) << 7;
         }
-        if row >= picture.mb_height {
+        let rows = picture.mb_height / self.lines.step();
+        if row >= rows {
             return Err("it lies below the picture");
         }
+        // Where this row's macroblocks are in `picture.decoded`.
+        let first = match self.lines {
+            Lines::Field(1) => rows + row,
+            _ => row,
+        } * picture.mb_width;
         self.quantiser_scale()?;
         // intra_slice_flag and its byte, then extra_bit_slice with a byte after every 1.
         while self.flag()? {
             self.bits(8)?;
         }
 
+        let claim = |picture: &mut Picture, column: usize| {
+            if std::mem::replace(&mut picture.decoded[first + column], true) {
+                return Err("a macroblock is sent twice");
+            }
+            Ok(())
+        };
         // The first increment counts from just before the row.
         let mut next = 0;
         loop {
             let step = macroblock_address_increment(&mut self.r)?;
-            if next > 0 && step != 1 {
-                return Err("an intra picture skips macroblocks");
-            }
-            next += step;
-            let column = next - 1;
-            if column >= picture.mb_width {
+            let column = (next + step - 1).min(picture.mb_width);
+            if column == picture.mb_width {
                 return Err("it runs past the end of its row");
             }
-            let at = row * picture.mb_width + column;
-            if picture.decoded[at] {
-                return Err("a macroblock is sent twice");
+            if next > 0 {
+                for column in next..column {
+                    claim(picture, column)?;
+                    self.skipped(picture, column, row)?;
+                }
             }
-            self.macroblock(picture, column, row)?;
-            picture.decoded[at] = true;
+            claim(picture, column)?;
+            if let Err(reason) = self.macroblock(picture, column, row) {
+                picture.decoded[first + column] = false;
+                return Err(reason);
+            }
+            next = column + 1;
             // Enough zeros for a start code end the slice; past the end of the data all is zero.
             if self.r.peek(23) == 0 {
                 return Ok(());
@@ -445,38 +638,226 @@ impl<'a> Slice<'a> {
         }
     }
 
-    fn macroblock(&mut self, picture: &mut Picture, column: usize, row: usize) -> Syntax<()> {
-        // Table B.2: 1 is intra, 01 is intra with a new quantiser scale.
-        let new_scale = !self.flag()?;
-        if new_scale && !self.flag()? {
-            return Err("invalid macroblock type");
+    /// A macroblock that is not sent is its prediction (7.6.6).
+    fn skipped(&mut self, picture: &mut Picture, column: usize, row: usize) -> Syntax<()> {
+        self.dc = first_dc(self.coding);
+        match self.kind {
+            PictureType::I => return Err("an intra picture skips macroblocks"),
+            PictureType::P => {
+                self.vectors = Predictors::default();
+                self.directions = [true, false];
+            }
+            PictureType::B if self.directions == [false; 2] => {
+                return Err("a macroblock is skipped after an intra one");
+            }
+            PictureType::B => {}
         }
-        let field_dct = !self.coding.frame_pred_frame_dct && self.flag()?;
-        if new_scale {
+        let mut prediction = Prediction::new();
+        self.predict_unsent(picture, &mut prediction, column, row);
+        picture.put_prediction(self.lines, column, row, &prediction);
+        Ok(())
+    }
+
+    /// Predicts a macroblock without vectors of its own from the predictors as they stand.
+    fn predict_unsent(
+        &self,
+        picture: &mut Picture,
+        prediction: &mut Prediction,
+        column: usize,
+        row: usize,
+    ) {
+        for direction in [0, 1].into_iter().filter(|&d| self.directions[d]) {
+            let block = Block {
+                direction,
+                lines: self.lines,
+                part: Part::Whole,
+                vector: self.vectors.get(direction),
+                average: direction == 1 && self.directions[0],
+            };
+            self.predict(picture, prediction, (column, row), block);
+        }
+    }
+
+    fn macroblock(&mut self, picture: &mut Picture, column: usize, row: usize) -> Syntax<()> {
+        let kind = macroblock_type(&mut self.r, self.kind)?;
+        let has = |flag: u16| kind & flag != 0;
+        let intra = has(macroblock::INTRA);
+        let directions = [has(macroblock::FORWARD), has(macroblock::BACKWARD)];
+        let frame_picture = self.lines == Lines::All;
+        // Whether macroblocks of this picture choose between frame and field.
+        let choice = frame_picture && !self.coding.frame_pred_frame_dct;
+
+        let motion = if directions != [false; 2] && (choice || !frame_picture) {
+            match (self.bits(2)?, frame_picture) {
+                (1, _) => Motion::Field,
+                (2, true) => Motion::Frame,
+                (2, false) => Motion::Halves,
+                (3, _) => Motion::DualPrime,
+                _ => return Err("invalid motion type"),
+            }
+        } else {
+            Motion::Frame
+        };
+        let field_dct = choice && (intra || has(macroblock::PATTERN)) && self.flag()?;
+        if has(macroblock::QUANT) {
             self.quantiser_scale()?;
         }
-        if self.coding.concealment_motion_vectors {
-            self.skip_motion_vector()?;
-            if !self.flag()? {
-                return Err("a marker bit is missing");
-            }
-        }
 
-        for block in 0..4 {
-            let samples = self.intra_block(0)?;
-            let x = column * 16 + block % 2 * 8;
-            let lower = block / 2;
-            if field_dct {
-                picture.put(0, x, row * 16 + lower, 2, &samples);
+        let mut pattern = 0;
+        if intra {
+            if self.coding.concealment_motion_vectors {
+                self.skip_concealment_vector()?;
             } else {
-                picture.put(0, x, row * 16 + lower * 8, 1, &samples);
+                self.vectors = Predictors::default();
             }
+            pattern = 63;
+            picture.used.matrices[0] = true;
+        } else {
+            self.dc = first_dc(self.coding);
+            let mut prediction = Prediction::new();
+            if directions == [false; 2] {
+                // Only in a P picture: no motion (7.6.3.5).
+                self.vectors = Predictors::default();
+                self.directions = [true, false];
+                self.predict_unsent(picture, &mut prediction, column, row);
+            } else {
+                for direction in [0, 1].into_iter().filter(|&d| directions[d]) {
+                    let average = direction == 1 && directions[0];
+                    let at = (column, row);
+                    self.motion(picture, &mut prediction, at, direction, motion, average)?;
+                }
+            }
+            if has(macroblock::PATTERN) {
+                pattern = coded_block_pattern(&mut self.r)?;
+                picture.used.matrices[1] = true;
+            }
+            picture.put_prediction(self.lines, column, row, &prediction);
         }
-        for plane in [1, 2] {
-            let samples = self.intra_block(plane)?;
-            picture.put(plane, column * 8, row * 8, 1, &samples);
+        self.directions = directions;
+
+        for block in (0..6).filter(|block| pattern >> (5 - block) & 1 != 0) {
+            let plane = [0, 0, 0, 0, 1, 2][block];
+            let samples = if intra {
+                self.intra_block(plane)?
+            } else {
+                self.other_block()?
+            };
+            let (right, lower) = (block % 2, block / 2);
+            let step = self.lines.step();
+            let place = if plane > 0 {
+                (column * 8, self.lines.in_frame(row * 8), step)
+            } else if field_dct {
+                (column * 16 + right * 8, row * 16 + lower, 2)
+            } else {
+                let y = self.lines.in_frame(row * 16 + lower * 8);
+                (column * 16 + right * 8, y, step)
+            };
+            picture.put(plane, place, &samples, !intra);
         }
         Ok(())
+    }
+
+    /// Reads a macroblock's vectors for one direction and predicts from them (7.6.5).
+    fn motion(
+        &mut self,
+        picture: &mut Picture,
+        prediction: &mut Prediction,
+        at: (usize, usize),
+        direction: usize,
+        motion: Motion,
+        average: bool,
+    ) -> Syntax<()> {
+        let f_code = self.coding.f_code[direction];
+        let frame_picture = self.lines == Lines::All;
+        let half_height = frame_picture && motion != Motion::Frame;
+        let dual_prime = motion == Motion::DualPrime;
+        if dual_prime && self.kind != PictureType::P {
+            return Err("dual prime prediction in a B picture");
+        }
+        let parts: &[Part] = match motion {
+            Motion::Halves => &[Part::Half(0), Part::Half(1)],
+            Motion::Field if frame_picture => &[Part::Field(0), Part::Field(1)],
+            _ => &[Part::Whole],
+        };
+        for (nth, &part) in parts.iter().enumerate() {
+            let lines = match motion {
+                Motion::Frame => Lines::All,
+                // Found below, for either parity.
+                Motion::DualPrime => Lines::All,
+                _ => Lines::Field(self.flag()?.into()),
+            };
+            let (vector, correction) = self.vectors.read(
+                &mut self.r,
+                f_code,
+                (nth, direction),
+                half_height,
+                dual_prime,
+            )?;
+            let mut predict = |lines, part, vector, average| {
+                let block = Block {
+                    direction,
+                    lines,
+                    part,
+                    vector,
+                    average,
+                };
+                self.predict(picture, prediction, at, block);
+            };
+            if !dual_prime {
+                predict(lines, part, vector, average);
+                continue;
+            }
+            // Each field from the one of its own parity and, averaged in, from the other one.
+            let fields: &[(usize, Part)] = match self.lines {
+                Lines::All => &[(0, Part::Field(0)), (1, Part::Field(1))],
+                Lines::Field(0) => &[(0, Part::Whole)],
+                Lines::Field(_) => &[(1, Part::Whole)],
+            };
+            for &(parity, part) in fields {
+                // Table 7-11: in a frame, the later field is three fields from the other parity.
+                let later = frame_picture && (parity == 1) == self.coding.top_field_first;
+                let distance = if later { 3 } else { 1 };
+                let other = opposite_parity(vector, correction, distance, parity);
+                predict(Lines::Field(parity), part, vector, false);
+                predict(Lines::Field(1 - parity), part, other, true);
+            }
+        }
+        if parts.len() == 1 {
+            self.vectors.copy_first(direction);
+        }
+        Ok(())
+    }
+
+    /// Predicts part of the macroblock at `(column, row)`.
+    fn predict(
+        &self,
+        picture: &mut Picture,
+        prediction: &mut Prediction,
+        (column, row): (usize, usize),
+        block: Block,
+    ) {
+        let own = self.references.own == Some(block.lines);
+        let planes = if own {
+            Some(&picture.planes)
+        } else {
+            picture.used.references[block.direction] = true;
+            let source = &self.references.sources[block.direction];
+            source.picture.map(|p| &p.planes)
+        };
+        let y = match block.part {
+            Part::Whole => row * 16,
+            // A macroblock of the frame is eight lines of each field.
+            Part::Field(_) => row * 8,
+            Part::Half(half) => row * 16 + half * 8,
+        };
+        let source = Source {
+            planes,
+            lines: block.lines,
+            x: column * 16,
+            y,
+        };
+        let inside = prediction.add(&source, block.part, block.vector, block.average);
+        picture.used.outside |= !inside;
     }
 
     fn quantiser_scale(&mut self) -> Syntax<()> {
@@ -492,20 +873,23 @@ impl<'a> Slice<'a> {
         Ok(())
     }
 
-    /// A concealment vector only helps to patch lost neighbours, so its value is not used.
-    fn skip_motion_vector(&mut self) -> Syntax<()> {
-        for f_code in self.coding.f_code[0] {
-            if !(1..=9).contains(&f_code) {
-                return Err("invalid motion vector range");
-            }
-            if motion_code(&mut self.r)? != 0 {
-                self.bits(f_code - 1)?;
-            }
+    /// A concealment vector only helps to patch lost neighbours, so nothing is predicted from it.
+    /// Vectors after it still count from it.
+    fn skip_concealment_vector(&mut self) -> Syntax<()> {
+        if self.lines != Lines::All {
+            self.flag()?;
+        }
+        let f_code = self.coding.f_code[0];
+        self.vectors
+            .read(&mut self.r, f_code, (0, 0), false, false)?;
+        self.vectors.copy_first(0);
+        if !self.flag()? {
+            return Err("a marker bit is missing");
         }
         Ok(())
     }
 
-    /// Reads, dequantises (7.2 to 7.4) and transforms one block of plane `plane`.
+    /// Reads, dequantises (7.2 to 7.4) and transforms one intra block of plane `plane`.
     fn intra_block(&mut self, plane: usize) -> Syntax<[i32; 64]> {
         let precision = self.coding.intra_dc_precision;
         let dc = self.dc[plane] + dc_difference(&mut self.r, plane == 0)?;
@@ -516,26 +900,38 @@ impl<'a> Slice<'a> {
 
         let mut block = [0i32; 64];
         block[0] = dc << (3 - precision);
-        let mut sum = block[0];
-        let mut n = 0;
-        while let Some((run, level)) = coefficient(&mut self.r, self.table)? {
-            n += run + 1;
-            let place = *self
-                .scan
-                .get(n)
-                .ok_or("a block has too many coefficients")?;
-            let place = usize::from(place);
+        let mut place = 1;
+        while let Some((run, level)) = coefficient(&mut self.r, self.intra_table)? {
+            let i = self.place(&mut place, run)?;
             // The standard's 2 * level * matrix * scale / 32, which rounds towards zero.
-            let value = level * i32::from(self.matrix[place]) * self.quantiser_scale / 16;
-            block[place] = value.clamp(-2048, 2047);
-            sum += block[place];
+            let weight = i32::from(self.matrices.values[0][i]);
+            let value = level * weight * self.quantiser_scale / 16;
+            block[i] = value.clamp(-2048, 2047);
         }
-        // Mismatch control: an even sum flips the lowest bit of the last coefficient.
-        if sum & 1 == 0 {
-            block[63] ^= 1;
+        Ok(transformed(block))
+    }
+
+    /// The same for a block that is added to a prediction.
+    fn other_block(&mut self) -> Syntax<[i32; 64]> {
+        let mut block = [0i32; 64];
+        let mut place = 0;
+        let mut next = first_coefficient(&mut self.r, &TABLE_ZERO)?;
+        while let Some((run, level)) = next {
+            let i = self.place(&mut place, run)?;
+            let weight = i32::from(self.matrices.values[1][i]);
+            let value = (2 * level + level.signum()) * weight * self.quantiser_scale / 32;
+            block[i] = value.clamp(-2048, 2047);
+            next = coefficient(&mut self.r, &TABLE_ZERO)?;
         }
-        idct(&mut block);
-        Ok(block)
+        Ok(transformed(block))
+    }
+
+    /// Skips `run` places of the scan and takes the one after them.
+    fn place(&self, next: &mut usize, run: usize) -> Syntax<usize> {
+        let at = *next + run;
+        *next = at + 1;
+        let place = self.scan.get(at);
+        Ok((*place.ok_or("a block has too many coefficients")?).into())
     }
 
     fn bits(&mut self, n: u32) -> Syntax<u32> {
@@ -547,13 +943,40 @@ impl<'a> Slice<'a> {
     }
 }
 
+/// One vector's worth of prediction.
+struct Block {
+    /// Forward (0) or backward (1).
+    direction: usize,
+    /// The lines of the reference to predict from.
+    lines: Lines,
+    part: Part,
+    vector: Vector,
+    /// Average it with what the macroblock has so far.
+    average: bool,
+}
+
+/// What the DC predictors are reset to (7.2.1).
+fn first_dc(coding: &PictureCoding) -> [i32; 3] {
+    [1 << (7 + coding.intra_dc_precision); 3]
+}
+
+/// Mismatch control (7.4.4), then the transform.
+fn transformed(mut block: [i32; 64]) -> [i32; 64] {
+    // An even sum flips the lowest bit of the last coefficient.
+    if block.iter().sum::<i32>() & 1 == 0 {
+        block[63] ^= 1;
+    }
+    idct(&mut block);
+    block
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::vlc::tests::Bits;
     use super::*;
     use crate::{decode_segment, index, Limits, VideoCodec};
 
-    /// A one-picture intra stream, written bit by bit.
+    /// A stream of one intra picture and maybe a P picture, written bit by bit.
     struct Stream {
         height: u32,
         progressive: bool,
@@ -562,6 +985,9 @@ mod tests {
         flags: &'static str,
         /// A start code and what follows it, per slice.
         slices: Vec<(u8, Bits)>,
+        low_delay: bool,
+        /// The P picture's temporal reference and only slice.
+        second: Option<(u32, Bits)>,
     }
 
     impl Default for Stream {
@@ -572,12 +998,14 @@ mod tests {
                 dc_precision: 0,
                 flags: "10000",
                 slices: Vec::new(),
+                low_delay: false,
+                second: None,
             }
         }
     }
 
     impl Stream {
-        /// Decodes the picture, which is one macroblock wide.
+        /// Decodes the last picture, which is one macroblock wide.
         fn decode(&self) -> Frame {
             let mut sequence = Bits::default();
             sequence.number(16, 12).number(self.height & 0xFFF, 12);
@@ -587,11 +1015,16 @@ mod tests {
             sequence_ext.put("0001 00000000");
             sequence_ext.number(self.progressive.into(), 1).put("01 00");
             sequence_ext.number(self.height >> 12, 2).number(0, 12);
-            sequence_ext.put("1").number(0, 16);
+            sequence_ext.put("1").number(0, 8);
+            sequence_ext.number(self.low_delay.into(), 1).number(0, 7);
             let mut picture = Bits::default();
             picture.number(0, 10).put("001").number(0xFFFF, 16).put("0");
+            let mut second = Bits::default();
+            let number = self.second.as_ref().map_or(0, |s| s.0);
+            second.number(number, 10).put("010").number(0xFFFF, 16);
+            second.put("0 111 0");
             let mut coding = Bits::default();
-            // Horizontal f_code 3 and vertical f_code 1, for concealment vectors.
+            // Horizontal f_code 3 and vertical f_code 1.
             coding.put("1000 0011 0001 1111 1111");
             coding
                 .number(self.dc_precision, 2)
@@ -607,13 +1040,17 @@ mod tests {
                 (EXTENSION, &coding),
             ];
             let slices = self.slices.iter().map(|(code, bits)| (*code, bits));
-            for (code, bits) in headers.into_iter().chain(slices) {
+            let second = self.second.iter().flat_map(|(_, slice)| {
+                let headers = [(PICTURE, &second), (EXTENSION, &coding)];
+                headers.into_iter().chain([(1, slice)])
+            });
+            for (code, bits) in headers.into_iter().chain(slices).chain(second) {
                 stream.extend_from_slice(&[0, 0, 1, code]);
                 stream.extend_from_slice(&bits.bytes());
             }
             let ix = index(&stream, VideoCodec::Mpeg2, &Limits::default()).unwrap();
-            let mut frames = decode_segment(&stream, &ix, 0, 0..1).unwrap();
-            frames.remove(0)
+            let mut frames = decode_segment(&stream, &ix, 0, 0..ix.frame_count()).unwrap();
+            frames.pop().unwrap()
         }
     }
 
@@ -741,6 +1178,47 @@ mod tests {
         assert!(samples(&frame, 0).iter().all(|&v| v == 128));
     }
 
+    /// What becomes of a P picture whose one macroblock is all motion, in a picture of its size.
+    fn moved(vector: &str, number: u32, low_delay: bool) -> FrameStatus {
+        let grey = [SAME_LUMA, SAME_LUMA, SAME_LUMA, SAME_LUMA];
+        let intra = slice(&[&[PLAIN], &grey[..], &[SAME_CHROMA, SAME_CHROMA]].concat());
+        let frame = Stream {
+            slices: vec![(1, intra)],
+            low_delay,
+            // Slice header, address 1, type "motion, not coded".
+            second: Some((number, slice(&["00001 0 1 001", vector]))),
+            ..Stream::default()
+        }
+        .decode();
+        assert!(samples(&frame, 0).iter().all(|&v| v == 128));
+        frame.status
+    }
+
+    #[test]
+    fn a_vector_that_leaves_the_picture_is_damage() {
+        assert_eq!(moved("1 1", 1, false), FrameStatus::Good);
+        // Half a sample to the right, left, down and up, and as far as f_code 3 goes.
+        for vector in [
+            "01 0 00 1",
+            "01 1 00 1",
+            "1 01 0",
+            "1 01 1",
+            "0000 0011 000 11 1",
+        ] {
+            let FrameStatus::Damaged(reason) = moved(vector, 1, false) else {
+                panic!("{vector} is good");
+            };
+            assert!(reason.contains("points outside"), "{vector}: {reason}");
+        }
+    }
+
+    #[test]
+    fn numbers_may_be_left_out_only_with_low_delay() {
+        // Two numbers without a picture: lost ones, unless the encoder may skip pictures.
+        assert_eq!(moved("1 1", 3, true), FrameStatus::Good);
+        assert!(matches!(moved("1 1", 3, false), FrameStatus::Damaged(_)));
+    }
+
     #[test]
     fn dequantises_with_either_scale_scan_and_table() {
         // Level 5 after no zeros: the second coefficient of the scan. Scale code 9.
@@ -855,6 +1333,7 @@ mod tests {
                     keyframe: kind == 'I',
                     reference: kind != 'B',
                     headless: kind == '?',
+                    lost_references: [false; 2],
                 })
                 .collect();
             let units = needed_units(&units, &frames);
