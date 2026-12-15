@@ -50,3 +50,10 @@ test("NOTICE lists every vendored package and its licence files; the package shi
   for (const f of ["LICENSE", "NOTICE"]) assert.ok(pkg.files.includes(f), `package.json files has ${f}`);
   assert.ok(!notice.includes("../LICENSE"), "NOTICE points inside the package");
 });
+
+test("the page shows the package's version", () => {
+  const html = fs.readFileSync(path.join(__dirname, "..", "app", "index.html"), "utf8");
+  const shown = /<span class="dv-brand-version"[^>]*>v([^<]+)<\/span>/.exec(html);
+  assert.ok(shown, "the top bar has a version");
+  assert.equal(shown[1], require("../package.json").version);
+});
