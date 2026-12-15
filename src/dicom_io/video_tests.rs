@@ -1849,3 +1849,28 @@ fn the_logic_check_finds_a_video_in_pieces() {
         assert_eq!(reported, last < 107, "{last}");
     }
 }
+
+/// (7FE0,0003) is the length of the whole encapsulated stream, not that of the last frame: the
+/// fragments as written, less the padding of the last.
+#[test]
+fn the_total_length_of_a_stream_is_that_of_all_frames() {
+    for uid in ["1.2.840.10008.1.2.8.1", "1.2.840.10008.1.2.1.98"] {
+        for frames in [1, 3] {
+            let encoded = to(&cine(32, 16, 1, frames), uid);
+            let held = fragments(&encoded);
+            assert_eq!(held.len(), frames, "{uid}");
+            let all: u64 = held.iter().map(|f| f.len() as u64).sum();
+            let total = encoded
+                .get(Tag(0x7FE0, 0x0003))
+                .and_then(|e| e.to_int::<u64>().ok())
+                .unwrap_or_else(|| panic!("{uid}: no total length"));
+            assert!(
+                total == all || total + 1 == all,
+                "{uid} {frames}: {total} of {all}"
+            );
+            if frames > 1 {
+                assert!(total > held[0].len() as u64, "{uid}: {total}");
+            }
+        }
+    }
+}

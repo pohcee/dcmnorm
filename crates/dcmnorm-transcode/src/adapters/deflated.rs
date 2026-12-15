@@ -120,12 +120,15 @@ impl PixelDataWriter for DeflatedImageFrameAdapter {
             .finish()
             .whatever_context("failed to finish deflated data encoding")?;
 
-        if dst.len() % 2 == 1 {
+        let padded = dst.len() % 2 == 1;
+        if padded {
             // add null byte to maintain even length
             dst.push(0);
         }
 
-        let fragment_len = dst.len() - len_before;
+        // Without the padding, which is not part of the stream (the total of all frames is made
+        // up by the caller).
+        let fragment_len = dst.len() - len_before - usize::from(padded);
 
         // provide attribute changes
         Ok(vec![

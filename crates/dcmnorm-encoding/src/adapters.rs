@@ -12,7 +12,11 @@
 //! [`PixelDataReader`] and [`PixelDataWriter`]
 //! to be able to decode and encode imaging data, respectively.
 
-use dcmnorm_core::{ops::AttributeOp, value::C};
+use dcmnorm_core::{
+    ops::{AttributeAction, AttributeOp},
+    value::{PrimitiveValue, C},
+    Tag,
+};
 use snafu::Snafu;
 use std::borrow::Cow;
 
@@ -321,9 +325,26 @@ pub trait PixelDataWriter {
         let mut frame_offset = 0;
         let mut basic_offset = true;
         let prev_offset_table_len = offset_table.len();
+        // (7FE0,0003) is the length of the whole stream: the fragments as they are written, except
+        // the padding of the last, which the adapter leaves out of what it reports for its frame.
+        let total_length = Tag(0x7FE0, 0x0003);
+        let mut total = 0u64;
+        let mut reported = false;
         for frame in 0..frames {
             let mut frame_data = Vec::new();
             out = self.encode_frame(src, frame, options.clone(), &mut frame_data)?;
+            let own = out.iter().find_map(|op| match &op.action {
+                AttributeAction::Set(value) if op.selector == total_length.into() => {
+                    value.to_int::<u64>().ok()
+                }
+                _ => None,
+            });
+            reported |= own.is_some();
+            let written = frame_data.len() as u64;
+            total += match own {
+                Some(own) if frame + 1 == frames => own,
+                _ => written,
+            };
             if basic_offset {
                 // push frame offset to basic offset table
                 offset_table.push(frame_offset);
@@ -352,6 +373,13 @@ pub trait PixelDataWriter {
                 }
             }
             dst.push(frame_data);
+        }
+        if reported {
+            out.retain(|op| op.selector != total_length.into());
+            out.push(AttributeOp::new(
+                total_length,
+                AttributeAction::Set(PrimitiveValue::from(total)),
+            ));
         }
         Ok(out)
     }

@@ -88,8 +88,6 @@ impl PixelDataWriter for UncompressedAdapter {
             .fragment(0)
             .context(encode_error::MissingAttributeSnafu { name: "Pixel Data" })?;
 
-        let len_before = pixeldata_uncompressed.len();
-
         let frame_data = pixeldata_uncompressed
             .get(frame_size * frame as usize..frame_size * (frame as usize + 1))
             .whatever_context("Frame index out of bounds")?;
@@ -102,7 +100,7 @@ impl PixelDataWriter for UncompressedAdapter {
             // Encapsulated Pixel Data Value Total Length
             AttributeOp::new(
                 Tag(0x7FE0, 0x0003),
-                AttributeAction::Set(PrimitiveValue::from(len_before as u64)),
+                AttributeAction::Set(PrimitiveValue::from(frame_data.len() as u64)),
             ),
         ])
     }
