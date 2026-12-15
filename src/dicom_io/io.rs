@@ -1465,6 +1465,7 @@ fn can_encode_pixel_data<D, R, W>(
 
 /// Whether encoding into this encapsulated transfer syntax keeps every pixel value here. That goes
 /// for `.203` too, see [`encode_htj2k_pixel_data`].
+#[cfg(not(target_arch = "wasm32"))] // Only for sending (`dimse`).
 pub(super) fn encodes_without_loss(uid: &str) -> bool {
     is_htj2k_encode_transfer_syntax(uid)
         || is_jpeg_xl_lossless_transfer_syntax(uid)

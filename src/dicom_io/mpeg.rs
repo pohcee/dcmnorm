@@ -164,6 +164,7 @@ pub(crate) fn allows_fragments(uid: &str) -> bool {
 }
 
 /// A video that is too long for native pixel data.
+#[cfg(not(target_arch = "wasm32"))] // Only for sending (`dimse`).
 pub(crate) struct TooLong {
     pub(crate) reason: String,
     /// False if only NumberOfFrames says so, which may be wrong: that of H.264 and HEVC.
@@ -172,6 +173,7 @@ pub(crate) struct TooLong {
 
 /// What is known before decoding about a video that is too long for native pixel data. `None` also
 /// if it cannot be read, which its decoding will tell.
+#[cfg(not(target_arch = "wasm32"))] // Only for sending (`dimse`).
 pub(crate) fn too_long_before_decoding(object: &DefaultDicomObject) -> Option<TooLong> {
     let uid = transfer_syntax_uid(object);
     if !is_mpeg_transfer_syntax(uid) {
