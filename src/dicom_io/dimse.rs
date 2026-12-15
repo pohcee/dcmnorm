@@ -837,7 +837,8 @@ fn probe_store_file(path: &Path) -> Result<StoreFile, DimseError> {
 /// per-file non-success Status is just data in the result, not a thrown error, since the caller
 /// is in a better position to decide which statuses are retryable/fatal. A video that fits no
 /// accepted context without losing pixels is not sent either, also when the receiver accepted nothing
-/// for its class, and its result has an `error`; the other files are still sent.
+/// for its class, and nor is one that cannot be converted; its result has an `error`, and the other
+/// files are still sent.
 pub fn store_scu(
     destination: &str,
     files: &[PathBuf],
