@@ -906,6 +906,7 @@ pub fn store_scu(
             file,
             &negotiated,
             message_id,
+            options.never_transcode,
             deadline,
             cancel,
             logger,
@@ -1012,13 +1013,40 @@ enum Outcome {
     NotSent(String),
 }
 
-/// No context is left for a video, for `reason`.
-fn no_context_for_video(file: &StoreFile, reason: &str) -> Outcome {
+/// Why a video stays behind.
+enum Stays<'a> {
+    /// None of the contexts that the receiver accepted is one that this build can send it in
+    /// without loss.
+    NoContext,
+    /// Too long for DICOM uncompressed, and there is no compressed one either.
+    TooLong(&'a str),
+    /// What was made of it cannot be sent.
+    Unsendable(&'a str),
+}
+
+/// The outcome of a video that stays behind. Says only what is true whatever else the receiver
+/// accepted for other files: a syntax that dcmnorm cannot write is as good as none.
+fn no_context_for_video(file: &StoreFile, why: Stays<'_>, never_transcode: bool) -> Outcome {
+    let offered = if never_transcode {
+        " (only its own transfer syntax was offered, because of never-transcode)"
+    } else {
+        ""
+    };
+    let why = match why {
+        Stays::NoContext => format!(
+            "none of the transfer syntaxes that were offered and accepted is one that dcmnorm \
+             can send it in without loss{offered}"
+        ),
+        Stays::TooLong(reason) => format!(
+            "{reason}, and none of the transfer syntaxes that were offered and accepted is a \
+             compressed one that dcmnorm can send it in without loss{offered}"
+        ),
+        Stays::Unsendable(reason) => reason.to_owned(),
+    };
     Outcome::NotSent(format!(
-        "the video was not sent: {reason}, and the receiver accepted no lossless compressed \
-         transfer syntax for it. It would have to accept the video as it is ({}); or convert the \
-         file to a lossless transfer syntax that it accepts, such as 1.2.840.10008.1.2.4.201 \
-         (lossless HTJ2K)",
+        "the video was not sent: {why}. It would have to accept the video as it is ({}); or \
+         convert the file to a lossless transfer syntax that it accepts, such as \
+         1.2.840.10008.1.2.4.201 (lossless HTJ2K)",
         file.transfer_syntax_uid
     ))
 }
@@ -1030,6 +1058,7 @@ fn context_for_long_video<'a>(
     object: &dcmnorm_object::DefaultDicomObject,
     file: &StoreFile,
     negotiated: &'a [PresentationContextNegotiated],
+    never_transcode: bool,
 ) -> Result<Option<(&'a PresentationContextNegotiated, &'static TransferSyntax)>, Outcome> {
     let Some(too_long) = too_long_before_decoding(object) else {
         return Ok(None);
@@ -1039,7 +1068,11 @@ fn context_for_long_video<'a>(
         .filter(|pc| is_transcode_context(file, pc) && !is_uncompressed(pc))
         .find_map(|pc| Some((pc, transfer_syntax(&pc.transfer_syntax).ok()?)));
     if lossless.is_none() && too_long.certain {
-        return Err(no_context_for_video(file, &too_long.reason));
+        return Err(no_context_for_video(
+            file,
+            Stays::TooLong(&too_long.reason),
+            never_transcode,
+        ));
     }
     Ok(lossless)
 }
@@ -1134,6 +1167,7 @@ fn send_and_receive_store(
     file: &StoreFile,
     negotiated: &[PresentationContextNegotiated],
     message_id: u16,
+    never_transcode: bool,
     deadline: Option<Instant>,
     cancel: Option<&CancelSignal>,
     logger: Option<&dyn DimseLogger>,
@@ -1145,12 +1179,11 @@ fn send_and_receive_store(
             if is_mpeg_transfer_syntax(&file.transfer_syntax_uid) =>
         {
             // Only this file stays behind: the others may have contexts.
-            let reason = if negotiated.iter().any(|pc| can_encode_image(file, pc)) {
-                "another lossy step would change its pixels"
-            } else {
-                "the receiver accepted none of the transfer syntaxes that keep its pixels"
-            };
-            return Ok(no_context_for_video(file, reason));
+            return Ok(no_context_for_video(
+                file,
+                Stays::NoContext,
+                never_transcode,
+            ));
         }
         selected => selected?,
     };
@@ -1349,7 +1382,7 @@ fn send_and_receive_store(
         let other = if target_ts.is_encapsulated_pixel_data() {
             None
         } else {
-            match context_for_long_video(&object, file, negotiated) {
+            match context_for_long_video(&object, file, negotiated, never_transcode) {
                 Ok(other) => other,
                 Err(not_sent) => return Ok(not_sent),
             }
@@ -1365,7 +1398,18 @@ fn send_and_receive_store(
         }
         let (pc, target_ts) = other.unwrap_or((pc, target_ts));
         let claim = VideoFrameClaim::of(&object);
-        let object = transcode_dcmnorm_object_owned(object, target_ts.uid())?;
+        let is_video = is_mpeg_transfer_syntax(&file.transfer_syntax_uid);
+        let object = match transcode_dcmnorm_object_owned(object, target_ts.uid()) {
+            Ok(object) => object,
+            // Damage, or no FFmpeg for H.264: this video stays behind, the others still go.
+            Err(error) if is_video => {
+                let reason = format!("it cannot be converted to {}: {error}", target_ts.uid());
+                let outcome =
+                    no_context_for_video(file, Stays::Unsendable(&reason), never_transcode);
+                return Ok(outcome);
+            }
+            Err(error) => return Err(error.into()),
+        };
         if let Some(note) = claim.and_then(|claim| claim.note_after(&object)) {
             log_event(logger, || {
                 format!("warning: {}: {note}", file.sop_instance_uid)
@@ -1375,7 +1419,11 @@ fn send_and_receive_store(
         if let Err(error) = object.check_value_lengths() {
             // H.264 and HEVC may turn out to be longer than they say.
             if is_mpeg_transfer_syntax(&file.transfer_syntax_uid) {
-                return Ok(no_context_for_video(file, &error.to_string()));
+                return Ok(no_context_for_video(
+                    file,
+                    Stays::Unsendable(&error.to_string()),
+                    never_transcode,
+                ));
             }
             return Err(error.into());
         }
@@ -2275,7 +2323,7 @@ mod tests {
         let explicit = uids::EXPLICIT_VR_LITTLE_ENDIAN;
         let instead = |object: &_, file: &str, accepted: &[&str]| {
             let negotiated = contexts(accepted);
-            match context_for_long_video(object, &store_file(file), &negotiated) {
+            match context_for_long_video(object, &store_file(file), &negotiated, false) {
                 Ok(context) => context.map(|(_, ts)| ts.uid()),
                 Err(_) => panic!("refused"),
             }

@@ -3013,6 +3013,17 @@ struct Stored {
 /// `arriving` of them.
 #[cfg(feature = "video-codec")]
 fn store_to_peer(files: &[PathBuf], transfer_syntaxes: &[&str], arriving: usize) -> Stored {
+    store_to_peer_with(files, transfer_syntaxes, arriving, false)
+}
+
+/// `store_to_peer`, with `never_transcode` as asked.
+#[cfg(feature = "video-codec")]
+fn store_to_peer_with(
+    files: &[PathBuf],
+    transfer_syntaxes: &[&str],
+    arriving: usize,
+    never_transcode: bool,
+) -> Stored {
     let object = read_dicom_file(&files[0]).unwrap();
     let sop_class_uid = object.meta().media_storage_sop_class_uid().to_owned();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3070,7 +3081,7 @@ fn store_to_peer(files: &[PathBuf], transfer_syntaxes: &[&str], arriving: usize)
             calling_ae_title: "TEST-SCU".to_owned(),
             called_ae_title: Some("MOCK-SCP".to_owned()),
             max_pdu_length: 16384,
-            never_transcode: false,
+            never_transcode,
             timeout: None,
             on_log: Some(Box::new(Shared(logger.clone()))),
             cancel: None,
@@ -3228,6 +3239,101 @@ fn store_scu_leaves_a_video_without_context_behind() {
     let error = failed.error.as_ref().expect("an error");
     assert!(error.contains("1.2.840.10008.1.2.4.100"), "{error}");
     assert_eq!((sent.status, &sent.error), (0, &None));
+}
+
+/// The same video with another transfer syntax in its file meta: what a neighbour of that syntax
+/// makes the peer accept. Its data are not read by the mock peer.
+#[cfg(feature = "video-codec")]
+fn neighbour(dir: &Path, name: &str, uid: &str) -> PathBuf {
+    use dcmnorm_encoding::TransferSyntaxIndex;
+    let mut object = read_dicom_file(fixture_path("video/mpeg2/ipb_closed.dcm")).unwrap();
+    let ts = dcmnorm_transcode::TransferSyntaxRegistry.get(uid).unwrap();
+    object.meta_mut().set_transfer_syntax(ts);
+    let path = dir.join(name);
+    write_dicom_file(&mut object, &path).unwrap();
+    path
+}
+
+/// What the error of a video that stays behind says is true, whatever the neighbours of its SOP
+/// class made the receiver accept; and a lossless syntax that this build writes is a context.
+#[cfg(feature = "video-codec")]
+#[test]
+fn store_scu_tells_the_truth_about_a_video_that_stays_behind() {
+    const RLE: &str = "1.2.840.10008.1.2.5";
+    const JPEG_LOSSLESS: &str = "1.2.840.10008.1.2.4.70";
+    const DEFLATED_FRAMES: &str = "1.2.840.10008.1.2.8.1";
+    const ENCAPSULATED_NATIVE: &str = "1.2.840.10008.1.2.1.98";
+    let dir = std::env::temp_dir().join(format!("dcmnorm-store-why-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let video = fixture_path("video/mpeg2/ipb_closed.dcm");
+
+    // Neighbours of syntaxes that this build cannot write: the video has nowhere to go.
+    for uid in [RLE, JPEG_LOSSLESS] {
+        let other = neighbour(&dir, "other.dcm", uid);
+        for never_transcode in [false, true] {
+            let files = [video.clone(), other.clone()];
+            let stored = store_to_peer_with(&files, &[uid], 1, never_transcode);
+            assert_eq!(stored.received.len(), 1, "{uid}");
+            let [failed, sent] = &stored.results[..] else {
+                panic!("{:?}", stored.results);
+            };
+            assert_eq!((sent.status, &sent.error), (0, &None), "{uid}");
+            assert_eq!(failed.status, 0x0110, "{uid}");
+            let error = failed.error.as_ref().unwrap();
+            assert!(error.contains("offered and accepted"), "{error}");
+            for false_claim in ["lossy step", "accepted no lossless", "4 GiB"] {
+                assert!(!error.contains(false_claim), "{uid}: {error}");
+            }
+            assert_eq!(
+                error.contains("never-transcode"),
+                never_transcode,
+                "{error}"
+            );
+        }
+    }
+    // Lossless ones that it does write take it.
+    for uid in [DEFLATED_FRAMES, ENCAPSULATED_NATIVE] {
+        let other = neighbour(&dir, "other.dcm", uid);
+        let stored = store_to_peer(&[video.clone(), other], &[uid], 2);
+        let sent: Vec<&str> = stored
+            .received
+            .iter()
+            .map(|(uid, _)| uid.as_str())
+            .collect();
+        assert_eq!(sent, [uid, uid]);
+        assert!(stored.results.iter().all(|r| r.error.is_none()), "{uid}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A video that cannot be turned into what the peer takes stays behind with the cause; the files
+/// after it still go out.
+#[cfg(feature = "video-codec")]
+#[test]
+fn store_scu_leaves_a_video_that_cannot_be_decoded_behind() {
+    let explicit = uids::EXPLICIT_VR_LITTLE_ENDIAN;
+    let dir = std::env::temp_dir().join(format!("dcmnorm-store-broken-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let good = fixture_path("video/mpeg2/ipb_closed.dcm");
+    // The same file with its pixel data destroyed in the middle: the header still reads.
+    let mut bytes = fs::read(&good).unwrap();
+    let (from, to) = (bytes.len() / 2, bytes.len() * 3 / 4);
+    bytes[from..to].fill(0x55);
+    let broken = dir.join("broken.dcm");
+    fs::write(&broken, bytes).unwrap();
+    let stored = store_to_peer(&[broken, good], &[explicit], 1);
+    assert_eq!(stored.received.len(), 1);
+    let [failed, sent] = &stored.results[..] else {
+        panic!("{:?}", stored.results);
+    };
+    assert_eq!((sent.status, &sent.error), (0, &None));
+    assert_eq!(failed.status, 0x0110);
+    assert!(failed.error.is_some());
+    assert!(stored
+        .log
+        .iter()
+        .any(|line| line.contains(failed.error.as_ref().unwrap())));
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
