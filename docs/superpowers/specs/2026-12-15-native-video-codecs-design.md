@@ -34,7 +34,8 @@ files, and writing `.mp4`/`.mov` movies. Replace it with Rust code we own, so th
    target, including wasm32, whether the stream is bare or in MPEG-TS, MPEG-PS or MP4.
 2. Encode MPEG-2 and H.264 DICOM, and H.264 in MP4/MOV, on every target.
 3. The same input gives the same bytes on every platform.
-4. The viewer opens and plays video instances and can save movies, locally.
+4. The viewer opens and plays video instances and saves movies, locally: any multi-frame image at a
+   chosen frame rate, or a volume rendering turning about an axis. The owner asked for both exports.
 5. Use the fact that the whole video is at hand (in the browser or on disk): index it up front and
    work on its parts in parallel. The owner asked for this.
 6. FFmpeg is gone from features, dependencies, build scripts, workflows, images, packages, docs.
@@ -169,6 +170,10 @@ Encoded DICOM gets the attributes the standard requires for video (PhotometricIn
 - `mpeg.rs` keeps its public functions and calls the new crate. Both FFmpeg backends go.
 - A new function renders frames to movie bytes in memory, streaming frames through the encoder.
   `write_dicom_video`, the turntable movie and every `renderMovie` use it. Temp files go.
+- The function is built on a movie writer that takes one RGB frame at a time, so callers that draw
+  their own frames (the CLI turntable, the viewer's volume rendering) use the same encoder.
+- `--vr-turntable` gains a choice of axis: screen-vertical, as today and by default, or
+  screen-horizontal (call). The default framing fits the volume at every angle for either axis.
 - Rendering one frame decodes only what that frame needs, and keeps only that frame. Converting a whole video still holds it in memory, as today.
 - The Fragmentable variants (`.100.1` to `.106.1`) become readable: the joining code exists, but these
   UIDs must be added to `is_mpeg_transfer_syntax` and its callers (call). They are not written.
@@ -181,7 +186,11 @@ Encoded DICOM gets the attributes the standard requires for video (PhotometricIn
 
 Node, Python and Java keep their signatures. WebAssembly gains `DicomInstance.renderMovie(options)`
 returning `{ mimeType, data }` like Node's, plus the two operations the viewer needs: index a
-video, and decode a segment (or one frame) to RGBA8 or grey.
+video, and decode a segment (or one frame) to RGBA8 or grey. It also gets the movie writer, for
+frames the viewer draws itself.
+
+Every binding has a function that returns the note the CLI prints when a video's NumberOfFrames is
+not the number of frames it holds, or nothing (owner's decision).
 
 ### Viewer
 
@@ -194,7 +203,16 @@ video, and decode a segment (or one frame) to RGBA8 or grey.
   where that helps, so length doesn't decide memory use.
 - If decoding can't keep up, playback drops displayed frames rather than slowing down or stalling
   the page.
-- The local source gains the `movie` capability, so Save Movie works.
+- The local source gains the `movie` capability, so Save Movie works without a server, for every
+  multi-frame image and not only for videos.
+- Save Movie asks for the frame rate. It starts at the file's own rate, or the viewer's current
+  cine rate if the file has none (call).
+- In a 3D viewport Save Movie exports a full turn of the volume, starting from the current view with
+  the current preset, window, crop and zoom. It asks for the axis (screen-vertical or
+  screen-horizontal), the seconds for one turn and the frame rate (call). The frames come from the
+  viewer's own renderer, so the movie looks like the screen. They may therefore differ slightly
+  between graphics cards; goal 3 covers the encoding of given frames.
+- An export shows progress, can be cancelled, and leaves the viewport as it was.
 - If video adds more than 25% to the gzipped wasm, it goes into a second module loaded when a video
   is first opened (call).
 
@@ -225,6 +243,7 @@ redistribution terms aren't clear.
 | Encoders | Our decoder reproduces the encoder's reconstruction exactly. FFmpeg does too for H.264; for MPEG-2, whose IDCT isn't exact by definition, within 50 dB PSNR or better |
 | H.264 size | At most 2x x264's default at equal PSNR, on ultrasound-like and endoscopy-like clips |
 | Movies | FFmpeg, Chrome and Firefox play the MP4 and MOV |
+| Viewer exports | A multi-frame saved at a chosen rate has every frame, in order, at that rate. A volume turn has the asked number of frames, ends one step before its start so that it loops, and turns about the chosen axis |
 | Containers | Every clip decodes to the same frames bare, in MPEG-TS, MPEG-PS and MP4 where valid |
 | Robustness | Truncated and mutated input gives errors or frames marked damaged, never a panic, a hang or an unmarked bad frame that FFmpeg would flag |
 | Same bytes everywhere | The wasm parity job covers video decode and encode; one thread and many give the same output |
@@ -237,9 +256,11 @@ its bar, with no switch back; formats not yet replaced keep using FFmpeg until t
 
 1. Crate, test set, colour, container readers, MPEG-2 decode and encode.
 2. H.264 decode.
-3. H.264 encode, MP4/MOV writing, all movie paths, `renderMovie` in every binding.
+3. H.264 encode, the MP4/MOV movie writer, all movie paths, the turntable's axis, `renderMovie` in
+   every binding.
 4. HEVC decode.
-5. WebAssembly video operations and the viewer.
+5. WebAssembly video operations and the viewer: playback, and Save Movie for multi-frame images and
+   volume turns.
 6. Remove FFmpeg once every bar above passes on the committed test set: HEVC encoding,
    dependencies, `build.rs` links, vcpkg action, `portable-cc` and `macos-link.py` if nothing else needs them, release jobs and their "links FFmpeg" checks, Dockerfiles, the
    packages' `ffmpeg` dependency, install scripts, docs, READMEs. The plugin and skill text changes
