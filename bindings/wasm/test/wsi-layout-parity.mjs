@@ -2,7 +2,7 @@
 // when its addon is built. DCMNORM_UPDATE_WSI_LAYOUT_EXPECTED=1 rewrites the snapshot from the wasm result.
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { basename, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import init, * as wasm from "../pkg/dcmnorm_wasm.js";
 import { loadNodeAddon } from "./node-addon.mjs";
@@ -28,7 +28,7 @@ const actual = CASES.map((c) => {
   return { name: c.name, files: c.files, layout };
 });
 assert.ok(wholeFiles.length > 0, "the small layout_* fixtures are passed whole");
-for (const path of wholeFiles) assert.match(path, /\/layout_[^/]*_small\.dcm$/, "only the small layout_* fixtures are passed whole");
+for (const path of wholeFiles) assert.match(basename(path), /^layout_.*_small\.dcm$/, "only the small layout_* fixtures are passed whole");
 const expectedPath = join(root, "test/wsi_layout/expected.json");
 if (process.env.DCMNORM_UPDATE_WSI_LAYOUT_EXPECTED === "1") {
   writeFileSync(expectedPath, JSON.stringify({ comment: "describeWsiLayout of each case (compare parsed JSON, not text; cases in bindings/wasm/test/wsi-layout-cases.mjs); regenerate with DCMNORM_UPDATE_WSI_LAYOUT_EXPECTED=1 node bindings/wasm/test/wsi-layout-parity.mjs", cases: actual }, null, 2) + "\n");
