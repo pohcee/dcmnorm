@@ -116,7 +116,7 @@ unless it's caught at the FFI boundary.
 - `transcode(file_path, output_path, transfer_syntax_uid) -> None`.
   Converting a video corrects NumberOfFrames to the frames that are there, without a warning;
   ask `video_frame_count_note` about the file first if you need to know about missing frames.
-- `video_frame_count_note(file_path) -> str | None` — what to know before relying on the frames of
+- `video_frame_count_note(file_path) -> str | None` - what to know before relying on the frames of
   a video: that NumberOfFrames is not the number the video stream holds (the one that counts when
   converting or rendering), that per-frame attributes are for another number, or that the video is
   incomplete. `None` if there is nothing to say, the file is no video, or its stream can't be

@@ -560,6 +560,10 @@ async function main() {
     assert.strictEqual(typeof note, "string", "a wrong NumberOfFrames should give a note");
     assert.ok(note.includes("999") && note.includes(String(held)), `the note should name both counts: ${note}`);
     assert.strictEqual(new DicomInstance(wrong).videoFrameCountNote(), note);
+    // H.264 can't be counted here: nothing, and no throw.
+    const h264 = readFixture("video/h264/h264_small.dcm");
+    assert.strictEqual(videoFrameCountNote(h264), undefined, "H.264 gives undefined in wasm, not an error");
+    assert.strictEqual(new DicomInstance(h264).videoFrameCountNote(), undefined);
     assert.throws(() => videoFrameCountNote(notDicom), /preamble/, "bytes that can't be read as DICOM throw");
   }
 

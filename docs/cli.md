@@ -315,8 +315,9 @@ For MPEG-2 video it also compares `NumberOfFrames` with the pictures in the stre
 the length of `FrameTimeVector` and `PerFrameFunctionalGroupsSequence` (a warning). It doesn't do
 this for H.264 and HEVC, whose frames can only be counted by decoding them with FFmpeg, and it
 doesn't look for damaged frames. An MPEG-2 stream that can't be read at all (not MPEG-2, or
-damaged beyond indexing) is reported as `pixel/video-stream-unreadable` (an error); one that is
-valid but uses something dcmnorm does not read, such as 4:2:2 chroma, is a warning.
+damaged beyond indexing) is reported as `pixel/video-stream-unreadable` (an error, also for MPEG-1 or another codec's
+stream); valid MPEG-2 that uses something dcmnorm does not read, such as 4:2:2 chroma, is a
+warning.
 
 ```bash
 dcmnorm --check-dicom-logic --verbose test/files/dx.dcm

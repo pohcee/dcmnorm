@@ -125,6 +125,14 @@ public final class Smoke {
         String note = Dcmnorm.videoFrameCountNote(wrongCount.toString());
         check(note != null, "a wrong NumberOfFrames should give a note");
         check(note.contains("999") && note.contains(String.valueOf(held)), "the note should name both counts: " + note);
+        // H.264 is counted by decoding it with FFmpeg, which this library links.
+        String h264 = fixtures.resolve("video/h264/h264_small.dcm").toString();
+        check(Dcmnorm.videoFrameCountNote(h264) == null, "a healthy H.264 video has no note");
+        Object h264Held = Json.asMap(Json.parse(Dcmnorm.readTags(h264, List.of("NumberOfFrames")))).get("00280008");
+        Path h264Wrong = tempDir.resolve("h264_wrong_count.dcm");
+        Dcmnorm.editTags(h264, new EditTagsOptions().outputPath(h264Wrong.toString()).set(Map.of("NumberOfFrames", "999")));
+        String h264Note = Dcmnorm.videoFrameCountNote(h264Wrong.toString());
+        check(h264Note != null && h264Note.contains("999") && h264Note.contains(String.valueOf(h264Held)), "H.264 note: " + h264Note);
         try {
             Dcmnorm.videoFrameCountNote(tempDir.resolve("missing.dcm").toString());
             throw new AssertionError("videoFrameCountNote should raise for an unreadable file");
