@@ -835,7 +835,8 @@ fn probe_store_file(path: &Path) -> Result<StoreFile, DimseError> {
 /// failure (can't connect, no acceptable presentation context at all) is a hard `Err` - a
 /// per-file non-success Status is just data in the result, not a thrown error, since the caller
 /// is in a better position to decide which statuses are retryable/fatal. A video that fits no
-/// accepted context without losing pixels is not sent either, and its result has an `error`.
+/// accepted context without losing pixels is not sent either, also when the receiver accepted nothing
+/// for its class, and its result has an `error`; the other files are still sent.
 pub fn store_scu(
     destination: &str,
     files: &[PathBuf],
@@ -1140,13 +1141,15 @@ fn send_and_receive_store(
 
     let (pc, target_ts) = match select_store_presentation_context(file, negotiated) {
         Err(DimseError::NoAcceptablePresentationContext { .. })
-            if is_mpeg_transfer_syntax(&file.transfer_syntax_uid)
-                && negotiated.iter().any(|pc| can_encode_image(file, pc)) =>
+            if is_mpeg_transfer_syntax(&file.transfer_syntax_uid) =>
         {
-            return Ok(no_context_for_video(
-                file,
-                "another lossy step would change its pixels",
-            ));
+            // Only this file stays behind: the others may have contexts.
+            let reason = if negotiated.iter().any(|pc| can_encode_image(file, pc)) {
+                "another lossy step would change its pixels"
+            } else {
+                "the receiver accepted none of the transfer syntaxes that keep its pixels"
+            };
+            return Ok(no_context_for_video(file, reason));
         }
         selected => selected?,
     };

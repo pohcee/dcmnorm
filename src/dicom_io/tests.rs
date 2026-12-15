@@ -3206,6 +3206,26 @@ fn store_scu_never_sends_a_video_with_loss() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A video that no accepted context fits stays behind with its own error, whether the receiver took
+/// another video syntax or nothing for the class, and the files after it are still sent.
+#[cfg(feature = "video-codec")]
+#[test]
+fn store_scu_leaves_a_video_without_context_behind() {
+    const H264: &str = "1.2.840.10008.1.2.4.102";
+    let first = fixture_path("video/mpeg2/ipb_closed.dcm");
+    let second = fixture_path("video/h264/h264_small.dcm");
+    let stored = store_to_peer(&[first, second], &[H264], 1);
+    let received: Vec<&str> = stored.received.iter().map(|(uid, _)| uid.as_str()).collect();
+    assert_eq!(received, [H264]);
+    let [failed, sent] = &stored.results[..] else {
+        panic!("{:?}", stored.results);
+    };
+    assert_eq!(failed.status, 0x0110);
+    let error = failed.error.as_ref().expect("an error");
+    assert!(error.contains("1.2.840.10008.1.2.4.100"), "{error}");
+    assert_eq!((sent.status, &sent.error), (0, &None));
+}
+
 #[test]
 fn find_scu_collects_pending_matches_until_success_status() {
     let abstract_syntax = uids::STUDY_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_FIND;
