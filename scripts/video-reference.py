@@ -46,7 +46,7 @@ ENCODED = ["mpeg2"]
 # What FFmpeg can find wrong with a stream; one thread, or it warns about pictures of few slices.
 CHECKS = ["-v", "warning", "-xerror", "-threads", "1", "-err_detect", "crccheck+buffer+explode+careful+compliant"]
 # These two take the sequence end code, which the standard demands, for rubbish after the last slice.
-# They do so with FFmpeg's own streams too.
+# FFmpeg does not write one. Its own streams pass as they are and fail once the code is appended.
 CHECKS_BEFORE_END = [*CHECKS[:-1], CHECKS[-1] + "+bitstream+aggressive"]
 SEQUENCE_END = bytes([0, 0, 1, 0xB7])
 # Squared differences of 8-bit samples; a negative difference counts from the end.

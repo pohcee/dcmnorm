@@ -68,7 +68,7 @@ pub fn nearest_frame_rate(fps: f64, max: Rational) -> Rational {
 }
 
 /// What a level of Main Profile allows (tables 8-11 to 8-14). The first edition of the standard gave
-/// the two higher levels 1152 lines, which its amendments cut to 1088.
+/// High Level 1152 lines, which its amendments cut to 1088.
 struct Level {
     name: &'static str,
     /// level_identification.
@@ -87,9 +87,10 @@ struct Level {
 
 const MAIN_LEVEL: u32 = 0b1000;
 
-/// From the lowest up. Low Level is left out: everything it allows fits Main Level too, and that is
-/// the one that DICOM's transfer syntax asks for.
-const LEVELS: [Level; 3] = [
+/// The lower one first. Low Level and High-1440 Level are left out although they would fit some
+/// videos: DICOM has one transfer syntax for Main Profile at Main Level and one for Main Profile at
+/// High Level, and none for the other two (PS3.5).
+const LEVELS: [Level; 2] = [
     Level {
         name: "Main Level",
         code: MAIN_LEVEL,
@@ -99,16 +100,6 @@ const LEVELS: [Level; 3] = [
         samples: 10_368_000,
         bit_rate: 15_000_000,
         buffer: 112,
-    },
-    Level {
-        name: "High-1440 Level",
-        code: 0b0110,
-        width: 1440,
-        height: 1088,
-        rate: 60,
-        samples: 47_001_600,
-        bit_rate: 60_000_000,
-        buffer: 448,
     },
     Level {
         name: "High Level",
@@ -138,8 +129,8 @@ const COARSEST: u8 = 31;
 /// How many bytes of frames may be held by GOPs that are encoded side by side.
 const PARALLEL_BYTES: usize = 512 << 20;
 
-/// Encodes `frames` frames to a bare MPEG-2 stream, Main Profile at the lowest level from Main Level
-/// up that allows the size and the frame rate.
+/// Encodes `frames` frames to a bare MPEG-2 stream, Main Profile at Main Level if that allows the
+/// size and the frame rate, otherwise at High Level.
 ///
 /// `frame(i)` may be called from several threads and in any order, but once for each frame at most.
 /// It gives 8-bit `Yuv420` or `Grey` frames of the configured size in BT.601 limited range, as
@@ -348,11 +339,12 @@ impl Encoder {
             }
         }
         Err(VideoError::Unsupported(format!(
-            "frames {start} to {} need more than the {} Mbit/s of MPEG-2 Main Profile at {}, even at \
-             the coarsest quantiser",
+            "frames {start} to {} need more than the {} Mbit/s of MPEG-2 Main Profile at {} with \
+             every quantiser from {} to {COARSEST}",
             end - 1,
             self.level.bit_rate / 1_000_000,
-            self.level.name
+            self.level.name,
+            self.config.quantiser
         )))
     }
 
@@ -474,8 +466,11 @@ impl Encoder {
         start_code(&mut w, SEQUENCE);
         w.put(width & 0xFFF, 12);
         w.put(height & 0xFFF, 12);
-        // Square samples.
-        w.put(1, 4);
+        // DICOM wants high definition marked as a 16:9 display (PS3.5 8.2.6). Samples stay square,
+        // because the display extension below gives the display the size of the picture. Every
+        // other size says that samples are square.
+        let wide = matches!((width, height), (1280, 720) | (1920, 1080));
+        w.put(if wide { 3 } else { 1 }, 4);
         w.put(self.rate_code, 4);
         w.put(bit_rate & 0x3_FFFF, 18);
         w.put(1, 1);

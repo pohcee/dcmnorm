@@ -190,7 +190,9 @@ fn gops(stream: &[u8], config: &Mpeg2Config) -> Vec<Gop> {
         let data = &stream[start..end];
         let mut f = Fields(data, 32);
         let (width, height) = (f.next(12), f.next(12));
-        assert_eq!(f.next(4), 1, "square samples");
+        // 16:9 for the two sizes of DICOM's high definition syntax, otherwise square samples.
+        let wide = matches!((config.width, config.height), (1280, 720) | (1920, 1080));
+        assert_eq!(f.next(4), if wide { 3 } else { 1 }, "aspect ratio");
         assert_eq!(f.next(4), rate_code);
         let low_rate = f.next(18);
         assert_eq!(f.next(1), 1);
@@ -498,23 +500,22 @@ fn rates() {
 #[test]
 fn levels_follow_from_size_and_rate() {
     const MAIN: u32 = 8;
-    const HIGH_1440: u32 = 6;
     const HIGH: u32 = 4;
     for (width, height, frame_rate, level) in [
-        // Not Low Level: DICOM asks for Main Level.
+        // Never Low Level or High-1440: DICOM names only Main Level and High Level.
         (16, 16, PAL, MAIN),
         (720, 576, PAL, MAIN),
         (720, 480, rate(30, 1), MAIN),
         (720, 480, rate(24, 1), MAIN),
         // More than 480 lines only at 25 frames a second.
-        (720, 576, rate(24, 1), HIGH_1440),
-        (16, 481, rate(30, 1), HIGH_1440),
+        (720, 576, rate(24, 1), HIGH),
+        (16, 481, rate(30, 1), HIGH),
         // Too many samples a second, too many lines, too many samples a line, too many frames.
-        (720, 576, rate(30000, 1001), HIGH_1440),
-        (16, 577, PAL, HIGH_1440),
-        (721, 16, PAL, HIGH_1440),
-        (16, 16, rate(50, 1), HIGH_1440),
-        (1280, 720, rate(50, 1), HIGH_1440),
+        (720, 576, rate(30000, 1001), HIGH),
+        (16, 577, PAL, HIGH),
+        (721, 16, PAL, HIGH),
+        (16, 16, rate(50, 1), HIGH),
+        (1280, 720, rate(50, 1), HIGH),
         (1280, 720, rate(60, 1), HIGH),
         (1441, 16, PAL, HIGH),
         (1920, 1080, rate(30, 1), HIGH),
@@ -526,10 +527,26 @@ fn levels_follow_from_size_and_rate() {
         assert_eq!(gop.level, level, "{width}x{height} at {frame_rate:?}");
         let (bit_rate, buffer) = match level {
             MAIN => (15_000_000, 1_835_008),
-            HIGH_1440 => (60_000_000, 7_340_032),
             _ => (80_000_000, 9_781_248),
         };
         assert_eq!((gop.bit_rate, gop.buffer), (bit_rate, buffer));
+    }
+}
+
+#[test]
+fn only_the_two_hd_sizes_are_16_to_9() {
+    for (width, height, aspect) in [
+        (1280, 720, 3),
+        (1920, 1080, 3),
+        (1920, 1088, 1),
+        (1280, 721, 1),
+        // Also 16:9, but not a size that DICOM asks it for.
+        (640, 360, 1),
+        (720, 576, 1),
+    ] {
+        let grey = from_grey8(&vec![90; width * height], width, height).unwrap();
+        let stream = encoded(&config(width, height, PAL), &[grey]).unwrap();
+        assert_eq!(stream[7] >> 4, aspect, "{width}x{height}");
     }
 }
 
@@ -714,6 +731,43 @@ fn noise_stays_within_the_bit_rate() {
     assert_eq!(again(used - 1), used);
     assert_eq!(again(used), used);
     assert_eq!(again(used + 1), used + 1);
+}
+
+#[test]
+fn a_finer_quantiser_can_fit_where_the_coarsest_does_not() {
+    // A checkerboard in every plane that inverts with every frame.
+    let board = |n: u32| {
+        let plane = |width: usize, height: usize| {
+            let at = |i: usize| ((i % width + i / width + n as usize) % 2 * 255) as u8;
+            (0..width * height).map(at).collect::<Vec<u8>>()
+        };
+        Ok(yuv(
+            720,
+            576,
+            [plane(720, 576), plane(360, 288), plane(360, 288)],
+        ))
+    };
+    let at = |quantiser| {
+        let config = Mpeg2Config {
+            quantiser,
+            ..config(720, 576, PAL)
+        };
+        encode(&config, 5, &board)
+    };
+    assert!(at(3).is_ok());
+    // So the error may not say that nothing fits, only what was tried.
+    let Err(VideoError::Unsupported(what)) = at(31) else {
+        panic!("it fits");
+    };
+    println!("{what}");
+    assert!(
+        what.contains("15 Mbit/s") && what.contains("Main Level"),
+        "{what}"
+    );
+    assert!(
+        what.contains("from 31 to 31") && !what.contains("coarsest"),
+        "{what}"
+    );
 }
 
 #[test]
