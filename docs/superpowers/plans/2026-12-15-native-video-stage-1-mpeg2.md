@@ -156,7 +156,10 @@ pub enum Container { Bare, MpegTs, MpegPs, Mp4 }
 pub fn detect(data: &[u8]) -> Container;
 /// The first video track of `codec` as a bare stream (H.264 and HEVC as Annex B, with their
 /// parameter sets in front). Borrowed when the input is already bare.
-pub fn elementary_stream(data: &[u8], codec: VideoCodec) -> Result<Cow<'_, [u8]>, VideoError>;
+pub fn elementary_stream(data: &[u8], codec: VideoCodec) -> Result<Track<'_>, VideoError>;
+/// `incomplete` says what the container lost (a cut MP4, missing transport packets). The frames that
+/// are there still decode; converting the whole video must fail with this reason.
+pub struct Track<'a> { pub stream: Cow<'a, [u8]>, pub incomplete: Option<String> }
 ```
 
 - [ ] **Step 1:** Write tests:
@@ -304,9 +307,9 @@ pub fn mpeg2::encode(config: &Mpeg2Config, frames: u32,
 ```rust
 // video.rs, pub(crate) unless marked
 fn video_codec_of(uid: &str) -> Option<VideoCodec>;               // includes the .1 fragmentable UIDs
-struct DicomVideo<'a> { stream: Cow<'a, [u8]>, index: VideoIndex, rows: u16, columns: u16, samples_per_pixel: u16 }
+struct DicomVideo<'a> { stream: Cow<'a, [u8]>, index: VideoIndex, incomplete: Option<String>, rows: u16, columns: u16, samples_per_pixel: u16 }
 fn open(object: &DefaultDicomObject) -> Result<DicomVideo<'_>, String>;
-fn decode_all(video: &DicomVideo) -> Result<(Vec<u8>, u32), String>;   // pixels, frame count; Err on a damaged frame
+fn decode_all(video: &DicomVideo) -> Result<(Vec<u8>, u32), String>;   // pixels, frame count; Err on a damaged frame or an incomplete track
 fn decode_one(video: &DicomVideo, frame: u32) -> Result<Vec<u8>, String>;
 fn check_label(uid: &str, width: u32, height: u32, samples: u16, fps: f64) -> Result<Rational, String>;
 pub fn video_frame_count_note(object: &DefaultDicomObject) -> Option<String>;   // exported from dicom_io
