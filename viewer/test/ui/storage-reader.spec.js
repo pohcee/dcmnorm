@@ -447,6 +447,33 @@ test("a prior that can't be opened keeps its pane, with the reason, until it can
   await near(page, 40, 1);
 });
 
+for (const refusal of ["DV_ACCESS_DENIED", "DV_STUDY_NOT_FOUND"]) {
+  test(`a prior that the host refuses with ${refusal}: its pane says so, and it isn't asked for again`, async ({ page }) => {
+    await storagePage(page);
+    await whole(page);
+    await withPrior(page, undefined);
+    await page.evaluate(async (code) => {
+      const { prior } = window.__s;
+      prior.opens = 0;
+      prior.study.before = async (call) => {
+        if (call !== "open") return;
+        prior.opens += 1;
+        throw Object.assign(new Error("the host's words"), { code });
+      };
+      const { load } = await import(window.__host.module);
+      await load(document.getElementById("viewer"));
+      window.DV.HangingController.PRIOR_RETRY_MS = 50;
+    }, refusal);
+    await open(page);
+    await near(page, 40);
+    await expect(pane(page, 1)).toContainText("The prior study can't be shown: the host's words");
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => window.__s.prior.opens)).toBe(1);
+    await expect(page.locator("#viewer")).not.toContainText("Trying again");
+    await expect(page.locator("#viewer")).not.toContainText("No prior study to compare");
+  });
+}
+
 test("a prior without images says so, and takes its pane when one comes", async ({ page }) => {
   await storagePage(page);
   await whole(page);

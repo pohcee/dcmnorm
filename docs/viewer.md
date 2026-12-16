@@ -315,13 +315,14 @@ What a reader sees while a study is arriving:
   Panes that the hanging protocol left empty are filled when their series comes.
 
 The prior studies are those that `related()` names, whenever it answers. A call that failed is made again, and so is
-opening a prior that failed: until then the pane that waits for the prior says what failed, never that there is none. A
-prior that has nothing stored yet, or no images, keeps its pane and says so until its first series comes. The host decides
-who is the same patient: only the open study and what `related()` named for it are shown. Where a prior's Patient ID, its
-issuer, the birth date or the name isn't the open study's, the prior's own stand in its pane (also where it is overlaid),
-in the list of studies and in the documents window, with what differs. A name that differs only in case, spaces or carets
-at its end is the same, and a detail that one of the two studies doesn't say isn't called different. In a pane too low for
-every line this one comes first, a row for the patient and a row for what differs, and is whole in its tooltip.
+opening a prior that failed (not one that the host refuses): until then the pane that waits for the prior says what
+failed, never that there is none. A prior that has nothing stored yet, or no images, keeps its pane and says so until
+its first series comes. The host decides who is the same patient: only the open study and what `related()` named for it
+are shown. Where a prior's Patient ID, its issuer, the birth date or the name isn't the open study's, the prior's own
+stand in its pane (also where it is overlaid), in the list of studies and in the documents window, with what differs. A
+name that differs only in case, spaces or carets at its end is the same, and a detail that one of the two studies
+doesn't say isn't called different. In a pane too low for every line this one comes first, a row for the patient and a
+row for what differs, and is whole in its tooltip.
 
 What the viewer doesn't take from a host:
 - `open()` that hasn't answered in 30 seconds: `opened` is rejected with a code; for a prior its pane says so and it is
@@ -334,7 +335,15 @@ What the viewer doesn't take from a host:
   keeps no other away. That one's image is failed and is asked for again.
 
 When a study is `revoked`, the one opened or a prior, the session ends: in the event itself the element is emptied, the
-workers are ended (with them every open file) and the textures dropped; then `closed` is told, with the reason.
+workers are ended (with them every open file) and the textures dropped; then `closed` is told, with the reason. The viewer
+itself says nothing of it, so what a reader is told after `storage-cleared` (nobody was denied anything) is the host's to
+say. If the study is opened again, `open()` decides:
+
+- `DV_ACCESS_DENIED` or `DV_STUDY_NOT_FOUND`: `opened` is rejected with it and the page has the host's message and nothing
+  of the study. A prior's pane says "The prior study can't be shown: ..." with the host's message. Neither is asked for
+  again by itself.
+- `changes()` that throws one of the two ends the session as `revoked` with the reason `access` does: the event may have
+  been lost.
 
 `demand()` gets what the panes are waiting for: the images in view, the series of the panes, the series panel's pictures
 and the next series. Prepared assets (`prepared`) are not asked for yet.

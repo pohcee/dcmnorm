@@ -33,7 +33,7 @@
 //
 // Loaded as a module script; registers globalThis.DVStorageStudySource, which DVStudySource.create("storage", opts) uses.
 
-import { CODEC_UNSUPPORTED, DATA_DAMAGED, DATA_PENDING, STORAGE_FAILED, STUDY_NOT_FOUND, UNSUPPORTED, WORKERS_UNAVAILABLE } from "../../errors.js";
+import { ACCESS_DENIED, CODEC_UNSUPPORTED, DATA_DAMAGED, DATA_PENDING, STORAGE_FAILED, STUDY_NOT_FOUND, UNSUPPORTED, WORKERS_UNAVAILABLE } from "../../errors.js";
 import { bySopFile, coded, frameCountOf } from "../decode/frame-jobs.js";
 import { isVideo } from "../decode/video-source.js";
 import { WasmStudySource } from "../decode/wasm-source.js";
@@ -85,6 +85,9 @@ const allHere = ({ kind, size, parts }) => kind !== "parts" || !Array.isArray(pa
 
 // Whether the host refuses the study with `error`, rather than failing to answer.
 const refuses = (error) => !!error && typeof error.code === "string" && error.code.startsWith("DV_") && error.code !== STORAGE_FAILED;
+
+// Whether it says that the study may not be shown (any more): open() throws these, and asking again doesn't help.
+const takenBack = (error) => !!error && (error.code === ACCESS_DENIED || error.code === STUDY_NOT_FOUND);
 
 // What a removed instance, or one that never came, says of itself; who and what study it is of is said by others (_stand).
 const OWN_KEYS = ["Modality", "SeriesNumber", "SOPInstanceUID", "SOPClassUID", "TransferSyntaxUID", "InstanceNumber", "AcquisitionNumber", "NumberOfFrames", "Rows", "Columns", "SamplesPerPixel", "PhotometricInterpretation", "BitsAllocated", "BitsStored", "HighBit", "PixelRepresentation", "ImageType", "ImagePositionPatient", "ImageOrientationPatient", "SliceLocation", "PixelSpacing", "FrameOfReferenceUID"];
@@ -262,7 +265,10 @@ class StudyLink {
       } while (!this.closed && (this._again || (this.hinted > this.catalog.revision && this.catalog.revision > since)));
     };
     this._syncing = run()
-      .catch(() => {}) // asked again by the next poll
+      .catch((error) => {
+        // The event "revoked" may have been lost. Any other failure: asked again by the next poll.
+        if (takenBack(error) && !this.closed) this.source._revoke(this, "access");
+      })
       .then(() => {
         this._syncing = null;
         this._plan();

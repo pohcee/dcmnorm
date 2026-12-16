@@ -474,6 +474,48 @@ test("revoked while images are decoded: it is told, then all is gone and no file
   await storage.disk.clear();
 });
 
+for (const [reason, refusal] of [["access", "DV_ACCESS_DENIED"], ["signed-out", "DV_ACCESS_DENIED"], ["access", "DV_STUDY_NOT_FOUND"]]) {
+  test(`revoked (${reason}), then open refuses with ${refusal}: nothing comes back, and it is asked once`, async () => {
+    const { storage, study, studyUid, objects } = K.listedStudy();
+    for (const object of objects) await study.arrive(object.sop);
+    const source = openSource(storage, studyUid);
+    await source.ready;
+    study.revoke(reason);
+    const calls = { ...study.calls };
+    study.before = async (call) => {
+      if (call === "open") throw Object.assign(new Error("the host's words"), { code: refusal });
+    };
+    const again = openSource(storage, studyUid);
+    await assert.rejects(again.ready, (error) => error.code === refusal && error.message === "the host's words");
+    await assert.rejects(K.metadata(source, studyUid), code("LOCAL_SOURCE_CLOSED"));
+    await assert.rejects(K.metadata(again, studyUid));
+    assert.deepEqual(again.studies(), []);
+    await K.tick(200);
+    assert.equal(study.calls.open, calls.open + 1);
+    assert.equal(study.calls.changes, calls.changes);
+    assert.equal(storage.opened.size, 0);
+  });
+}
+
+for (const refusal of ["DV_ACCESS_DENIED", "DV_STUDY_NOT_FOUND"]) {
+  test(`changes() refuses the study with ${refusal} (the event "revoked" was lost): it ends as with the event`, async () => {
+    const { storage, study, studyUid, objects } = K.listedStudy();
+    for (const object of objects) await study.arrive(object.sop);
+    const source = openSource(storage, studyUid);
+    await source.ready;
+    study.before = async (call) => {
+      if (call === "changes") throw Object.assign(new Error("not any more"), { code: refusal });
+    };
+    await K.until(() => source.closed);
+    assert.deepEqual(source.news.at(-1), { revoked: { studyUid, reason: "access" } });
+    const { changes } = study.calls;
+    await K.tick(200);
+    assert.equal(study.calls.changes, changes);
+    assert.equal(storage.opened.size, 0);
+    assert.equal(storage.disk.openHandles(), 0);
+  });
+}
+
 test("what the viewer waits for goes to its study's handle, once for as long as it is the same", async () => {
   const { storage, study, studyUid, stack } = K.listedStudy();
   const source = openSource(storage, studyUid);

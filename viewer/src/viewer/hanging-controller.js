@@ -24,6 +24,9 @@
  * Global (classic script, after hanging-protocol.js, surface-manager.js and viewport-grid.js).
  */
 (function (DV, $) {
+// What a host's open() throws of a study that may not be shown.
+const PRIOR_REFUSED = new Set(["DV_ACCESS_DENIED", "DV_STUDY_NOT_FOUND"]);
+
 class HangingController {
   static RESERVED_MESSAGE = "Looking for prior...";
   static PRIOR_TO_COME = "The prior study has not arrived yet";
@@ -391,6 +394,10 @@ class HangingController {
       }
     } catch (error) {
       console.warn("[hanging] prior study failed to load", error && error.message ? error.message : error);
+      if (named && !this._closed && PRIOR_REFUSED.has(error && error.code)) {
+        this._sayReserved(`The prior study can't be shown: ${error.message || "it may not be opened"}`);
+        return; // _priorLoading stays set: the host's last word, it isn't asked for again
+      }
       if (named && !this._closed) {
         this._sayReserved(`The prior study could not be opened: ${(error && error.message) || "it failed"}. Trying again.`);
         this._priorRetry = setTimeout(() => {
