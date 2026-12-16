@@ -397,7 +397,9 @@ The host places windows and remembers the station. The viewer decides what is in
    shows them; for files their Patient ID, its issuer and the birth date are compared.
 2. A surface blanks itself within 1 s when the owner is gone or shows another study.
 3. Changing the study blanks all surfaces **before** the next study's first image is drawn in any window.
-4. Every window shows which patient it is: name, ID and date of birth, whatever the host's settings.
+4. Every window that the viewer opens shows which patient it is: name, ID and date of birth, whatever the host's settings. The
+   owner's own page always shows the name; a host whose `patientBar` (§9) leaves out the ID or the date of birth shows them
+   itself, beside the viewer.
 5. Closing the owner closes the surfaces.
 6. A surface has one owner. When another viewer takes it, nothing of the earlier one is left in it, and that one stops
    drawing there at once.
@@ -452,7 +454,7 @@ interface ViewerConfig {
   shortcuts?: Record<CommandId, string | null>;               // null removes one
   windowPresets?: Record<Modality, { name: string; center: number; width: number }[]>;
   panels?:    { hide?: PanelId[]; open?: PanelId[] };
-  patientBar?: PatientField[];                                // which, in this order; the patient's name can't be left out
+  patientBar?: PatientField[];                                // which, in this order; always the name (§7 rule 4)
   overlay?:   { corner: "tl" | "tr" | "bl" | "br"; fields: OverlayField[] }[];
   dateFormat?: "YYYYMMDD" | "YYYY-MM-DD" | "MM/DD/YYYY";
   theme?:     Record<ThemeToken, string>;                     // published tokens (colours, font), not selectors
