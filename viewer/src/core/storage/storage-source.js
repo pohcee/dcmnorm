@@ -27,6 +27,7 @@
 //   studyState(studyUid)       storage-index.js studyState(), or null for a study that isn't open
 //   instanceState(studyUid, sop)   storage-index.js stateOf(), and `headed`: its row is made of its current header, not only
 //                              of what the storage says (what a report says is in its header alone)
+//   changing(studyUid, sops)   whether the host's latest word on these instances is yet to be applied, and when
 //   contentVersion(studyUid, seriesUid, sop?)  a text that changes when what was decoded from the instance is no longer its
 //                              content ("" until then; without studyUid: in whichever study it is); without sop: from the series, or when its list of instances changes
 //   arrived(studyUid, sop, frameIndex?)        whether a request for that frame (without one: the whole object) needs no waiting
@@ -381,16 +382,27 @@ class StudyLink {
   _tell() {
     const news = this._news;
     if (!news.any || this.closed) return;
-    const send = () => {
-      const { any, urgent, ...told } = this._news;
-      this._news = this._noNews();
-      this._toldAt = Date.now();
-      this._stopTimer("news");
-      this.source._emit("studychanged", { studyUid: this.studyUid, ...told });
-    };
     const wait = this._toldAt + this.source.timing.gather - Date.now();
-    if (news.urgent || wait <= 0) send();
-    else this._timer("news", wait, send);
+    if (news.urgent || wait <= 0) this._send();
+    else this._timer("news", wait, () => this._send());
+  }
+
+  _send() {
+    const { any, urgent, ...told } = this._news;
+    this._news = this._noNews();
+    this._toldAt = Date.now();
+    this._stopTimer("news");
+    this.source._emit("studychanged", { studyUid: this.studyUid, ...told });
+  }
+
+  changing(sops) {
+    if (this.closed) return null;
+    const isStale = (entry) => !!entry && (entry.headerStale || (!!entry.dicom && (entry.laying || entry.reading)));
+    if (sops.some((sop) => isStale(this.catalog.entries.get(String(sop))))) return { done: this.next({}), isKnown: true };
+    if (this._syncing) return { done: this._syncing, isKnown: false };
+    if (!this._news.any) return null;
+    this._send();
+    return { done: Promise.resolve(), isKnown: true };
   }
 
   // ---- what to do next --------------------------------------------------------------------------------------------------
@@ -1708,6 +1720,15 @@ export class StorageStudySource extends WasmStudySource {
     const link = this._openLink(studyUid);
     const entry = link && link.catalog.entries.get(String(sop || ""));
     return entry ? { ...link.catalog.stateOf(entry), headed: !!entry.record && !entry.record.standIn } : null;
+  }
+
+  /**
+   * For what must not be given away with an older word of the host on the instances `sops`: null when the latest one that was
+   * told of is applied, else {done: a Promise of the next step towards it, isKnown: whether there is another word}.
+   */
+  changing(studyUid, sops) {
+    const link = this._openLink(studyUid);
+    return link ? link.changing([...sops]) : null;
   }
 
   /** Whether a header of the study is here: what it says of the patient is known then. */

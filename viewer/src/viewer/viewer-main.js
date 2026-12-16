@@ -703,8 +703,7 @@ if (DV.studyViews) {
       const dialog = DV.byId("movie-save-modal");
       const pane = grid.activeController;
       if (!dialog || !pane || !pane.selectedSeries) return;
-      const shown = pane.mprController.active ? pane.selectedSeries.instances || [] : [pane.getSelectedImageInstance()];
-      if (!shown.some((image) => image && sops.has(image.sopInstanceUID))) return;
+      if (!DV.shownInstances(pane).some(({ instance }) => sops.has(instance.sopInstanceUID))) return;
       dialog.querySelector(".movie-save-preview").hidden = true;
       DVMovieSave.close();
       $(dialog).modal("hide");

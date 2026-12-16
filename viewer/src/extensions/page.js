@@ -10,7 +10,7 @@ import { viewerConfig } from "../config/apply.js";
 import { keyOfEvent } from "../config/schema.js";
 import { createRegistry } from "./registry.js";
 import { clearCorners, cut, make, setBadges, setCorners } from "./texts.js";
-import { createView, picturesOutdated, placeIn } from "./view.js";
+import { createView, placeIn } from "./view.js";
 
 const DV = (globalThis.DV = globalThis.DV || {});
 
@@ -389,7 +389,6 @@ const api = {
    * is asked for again.
    */
   studyReplaced(studyUid, sops) {
-    picturesOutdated(sops);
     const mine = session;
     if (!mine || !mine.started) return;
     safely(() => {

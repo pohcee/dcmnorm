@@ -351,6 +351,7 @@
     const name = fileName(controller, what);
     const here = !serverMakes(controller, what);
     const opener = document.activeElement;
+    const watched = DV.watchPicture(controller);
     const $m = $(DIALOG);
     const abort = new AbortController();
     let running = false;
@@ -416,6 +417,7 @@
     document.addEventListener("keydown", onKey, true);
     closeOpen = () => {
       abort.abort();
+      watched.end();
       document.removeEventListener("keydown", onKey, true);
       closeOpen = null;
     };
@@ -464,9 +466,10 @@
           say($summary.text());
           bytes = await serverMovie(controller, held, rate, abort.signal);
         }
+        const why = abort.signal.aborted ? "" : await watched.outdated();
         if (abort.signal.aborted) return;
-        download(bytes, name);
-        DV.setStatusText("Movie saved"); // eslint-disable-line no-undef
+        if (!why) download(bytes, name);
+        DV.setStatusText(why ? `Not saved: ${why}` : "Movie saved"); // eslint-disable-line no-undef
         $m.modal("hide");
       } catch (error) {
         if (abort.signal.aborted) return;

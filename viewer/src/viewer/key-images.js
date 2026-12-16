@@ -249,18 +249,22 @@
   function thumbFromPane(c, key) {
     if (typeof c.captureSnapshot !== "function") return;
     const mine = ctx;
+    const watched = DV.watchPicture(c);
     Promise.resolve(c.captureSnapshot({ maxDim: 112 }))
-      .then((shot) => {
+      .then(async (shot) => {
         if (!shot || !shot.blob) return;
-        const reader = new FileReader();
-        reader.onload = () => {
-          if (ctx !== mine) return; // closed meanwhile
-          ctx.thumbs.set(key, reader.result);
-          renderStrip();
-        };
-        reader.readAsDataURL(shot.blob);
+        const url = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(shot.blob);
+        });
+        if ((await watched.outdated()) || ctx !== mine) return; // or closed meanwhile
+        ctx.thumbs.set(key, url);
+        renderStrip();
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(watched.end);
   }
 
   // The save hook (src/viewer/hooks.js): a no-op until a sink is wired.

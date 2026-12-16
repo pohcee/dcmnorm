@@ -56,6 +56,11 @@ class StudyArrival {
     this._states = new Map(); // study uid -> its state, until the next change
     this._waiting = new Map(); // study uid -> {reload, sops} to apply
     this._running = new Set();
+    this._applied = new Map(); // study uid -> the end of the latest run
+    DV.studyViews.rereading = this._rereading = (uid, sops) => {
+      if (this._running.has(uid)) return { done: this._applied.get(uid), isKnown: true };
+      return typeof source.changing === "function" ? source.changing(uid, sops) : null;
+    };
     this._positions = new Map(); // pane -> {series, at, direction} of the last look
     source.on("studychanged", (event) => this._changed(event));
     this._onDetails = (event) => {
@@ -95,7 +100,9 @@ class StudyArrival {
     waiting.reload = waiting.reload || layout || summary || replaced.size > 0 || reread.size > 0;
     for (const set of [replaced, reread, arrived, failed]) for (const sop of set) waiting.sops.add(sop);
     this._waiting.set(studyUid, waiting);
-    this._apply(studyUid);
+    const isNew = !this._running.has(studyUid);
+    const applied = this._apply(studyUid);
+    if (isNew) this._applied.set(studyUid, applied);
   }
 
   async _apply(studyUid) {
@@ -266,6 +273,7 @@ class StudyArrival {
 
   close() {
     this.closed = true;
+    if (DV.studyViews.rereading === this._rereading) DV.studyViews.rereading = () => null;
     this._positions.clear();
     $("#arrival-status").off("click keydown", this._onDetails);
     this._states.clear();

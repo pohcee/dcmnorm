@@ -2031,11 +2031,25 @@
     };
   }
 
+  function setLastFailed(c, next) {
+    const { picture } = c.lastFailed || {};
+    if (picture && !(next && next.picture === picture)) picture.end();
+    c.lastFailed = next;
+  }
+
+  // Whether the picture is not to be stored any more; said, with the reason. True when the viewer closed meanwhile.
+  async function isOutdated(c, picture) {
+    const why = await unlessClosed(c, picture.outdated());
+    if (ctx !== c) return true;
+    if (why) setStatus(c, `Not saved: ${why}`);
+    return !!why;
+  }
+
   // After a store: the error, the download fallback and what "Download instead" re-runs.
-  function noteFailures(c, encoded, failed, supersedes, handlers) {
+  function noteFailures(c, encoded, failed, supersedes, handlers, picture = null) {
     const failedSops = new Set(failed.map((f) => f.sopInstanceUid));
     const again = encoded.filter((o) => failedSops.has(o.sopInstanceUid));
-    c.lastFailed = again.length ? { objects: again, supersedes, handlers } : null;
+    setLastFailed(c, again.length ? { objects: again, supersedes, handlers, picture } : null);
     c.downloadFallback = again.length > 0 && !!c.sink && c.sink.kind === "directory";
     if (failed.length) c.lastError = { kind: failed[0].kind || "unknown", error: failed[0].error };
   }
@@ -2294,7 +2308,8 @@
     return c.running;
   }
 
-  async function storeObjects(objects, { supersedes } = {}) {
+  // picture: watchPicture()'s, of the picture that is stored: asked right before the sink gets it.
+  async function storeObjects(objects, { supersedes, picture = null } = {}) {
     const c = ctx;
     if (!c) return { stored: [], failed: [] };
     const list = Array.from(objects || []);
@@ -2313,6 +2328,10 @@
     if (stopped(c)) return { stored: [], failed: switchedOff(list) };
     const { encoded, failed } = encodeAll(list);
     const sup = Array.isArray(supersedes) ? supersedes.slice() : supersedesOf(encoded);
+    if (picture) {
+      if (await isOutdated(c, picture)) return { stored: [], failed: [] };
+      if (stopped(c)) return { stored: [], failed: switchedOff(list) };
+    }
     const res = encoded.length ? await storeThrough(c.sink, encoded, sup) : { stored: [], failed: [] };
     failed.push(...res.failed);
     if (ctx !== c) return { stored: res.stored, failed };
@@ -2322,7 +2341,7 @@
     const note = storedObjects.length ? await joinStudy(c, storedObjects) : "";
     if (ctx !== c) return { stored: res.stored, failed };
     c.lastError = null;
-    noteFailures(c, encoded, failed, sup, []);
+    noteFailures(c, encoded, failed, sup, [], picture);
     setStatus(c, describe(c, { stored: res.stored, failed, skipped: [] }, verbOf(c.sink)) + note);
     return { stored: res.stored, failed };
   }
@@ -2341,19 +2360,21 @@
     askPermission(c);
     c.saving = true;
     notify();
+    const picture = DV.watchPicture(controller);
     try {
-      return await saveImageNow(c, controller);
+      return await saveImageNow(c, controller, picture);
     } catch (error) {
       c.lastError = { kind: "sc", error };
       setStatus(c, `Not saved: ${msg(error)}`);
       return emptyResult();
     } finally {
+      if (!c.lastFailed || c.lastFailed.picture !== picture) picture.end(); // "Download instead" asks it again
       settle(c);
       if (ctx === c) notify();
     }
   }
 
-  async function saveImageNow(c, controller) {
+  async function saveImageNow(c, controller, picture) {
     // The picture of now: the pane may be at another image once the name is given and the study is there. With another
     // study or series in it by then (maybe since this one may not be shown any more) nothing is saved.
     const series = () => (typeof controller.shownContent === "function" ? controller.shownContent().series : "");
@@ -2391,12 +2412,12 @@
     const metadata = currentMetadata();
     if (ctx !== c) return emptyResult();
     if (!metadata) throw new Error("the study is not loaded yet");
-    if (moved()) return emptyResult();
+    if ((await isOutdated(c, picture)) || moved()) return emptyResult();
     const built = objectsApi().buildSecondaryCapture({
       facts: factsOf(metadata), metadata, rgb: shot.rgb, width: shot.width, height: shot.height, source: shot.ref || undefined,
       by: who.name, user: who.key, now: new Date(),
     });
-    const res = await storeObjects([built], { supersedes: [] });
+    const res = await storeObjects([built], { supersedes: [], picture });
     if (res.stored.length) await finishDraft(c); // a download is kept in the draft: the files are not in the study folder yet
     return { stored: res.stored, failed: res.failed, skipped: [] };
   }
@@ -2478,7 +2499,15 @@
     if (!c || !c.lastFailed || !Download) return { stored: [], failed: [] };
     if (stopped(c)) return { stored: [], failed: switchedOff(c.lastFailed.objects) };
     let { objects, supersedes } = c.lastFailed;
-    const { handlers } = c.lastFailed;
+    const { handlers, picture } = c.lastFailed;
+    if (picture && (await isOutdated(c, picture))) {
+      if (ctx === c) {
+        setLastFailed(c, null);
+        c.downloadFallback = false;
+        notify();
+      }
+      return { stored: [], failed: [] };
+    }
     // A download stores all it is given in one call: the deferred groups the refused save never built go in it too, built
     // from what is downloaded (as a save to a download sink does).
     const ok = new Set(objects.map((o) => o.sopInstanceUid));
@@ -2511,13 +2540,10 @@
     const note = storedObjects.length ? await joinStudy(c, storedObjects) : "";
     if (ctx !== c) return res;
     c.lastError = null;
-    c.lastFailed = null;
+    const again = new Set(res.failed.map((f) => f.sopInstanceUid));
+    setLastFailed(c, again.size ? { objects: objects.filter((o) => again.has(o.sopInstanceUid)), supersedes, handlers, picture } : null);
     c.downloadFallback = false;
-    if (res.failed.length) {
-      const again = new Set(res.failed.map((f) => f.sopInstanceUid));
-      c.lastFailed = { objects: objects.filter((o) => again.has(o.sopInstanceUid)), supersedes, handlers };
-      c.lastError = { kind: res.failed[0].kind || "unknown", error: res.failed[0].error };
-    }
+    if (again.size) c.lastError = { kind: res.failed[0].kind || "unknown", error: res.failed[0].error };
     setStatus(c, describe(c, { stored: res.stored, failed: res.failed, skipped: [] }, "Downloaded") + note);
     await finishDraft(c);
     return res;
@@ -2807,6 +2833,7 @@
     }
     if (c.ui) c.ui.off();
     ctx = null;
+    setLastFailed(c, null);
     c.sayClosed();
     for (const wake of c.idleWaiters.splice(0)) wake(); // a name change waiting on a save gives up
     parts.clear();

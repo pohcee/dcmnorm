@@ -1244,6 +1244,11 @@ re-opens it as editable work.
 | The Report tab | Comprehensive SR (TID 2000) | 9902 "Report" |
 | "Also save a PDF" | Encapsulated PDF of the report | 9906 "Report PDF" |
 
+A picture that is saved (Save as DICOM, Save Image, Save Movie) is of the images as they are when it is stored. Over a host's
+storage one of them can be replaced, withdrawn or corrected while you give your name or the picture is made, or before
+"Download instead". Nothing is stored or downloaded then, and the status line says "Not saved" and why; save it again from
+what the pane shows now.
+
 **Where the files go.**
 - **DirectorySink** (Chromium, a folder opened through the folder picker or dropped as a folder): each object is written to
   `<opened folder>/dcmnorm-viewer/<SeriesInstanceUID>/<SOPInstanceUID>.dcm`. The browser asks for write permission when

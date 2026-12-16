@@ -35,8 +35,14 @@
       views.set(view.name, view);
     },
     list: () => [...views.values()],
+    /**
+     * (studyUid, sops) -> {done: Promise, isKnown} while the study's metadata doesn't have the host's latest word on these
+     * instances, else null (StudyArrival sets it; isKnown: there is another word, it isn't only being asked for).
+     */
+    rereading: () => null,
     /** what: "replaced" | "reread". One that throws keeps none of the others from being told. */
     tell(what, change) {
+      if (what === "replaced" && DV.picturesReplaced) DV.picturesReplaced(change.sops); // pictures that are on their way
       for (const view of views.values()) {
         if (!view[what]) continue;
         try {

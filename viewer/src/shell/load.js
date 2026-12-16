@@ -22,6 +22,7 @@ const SCRIPTS = [
   "../viewer/private-tags.js",
   "../viewer/study-source.js",
   "../viewer/study-views.js",
+  "../viewer/shown-picture.js",
   "../viewer/session-source.js",
   "../viewer/gpu-volume-renderer.js",
   "../viewer/tile-layer.js",

@@ -3826,9 +3826,15 @@ class ViewportController {
     button.prop("disabled", true);
     const name = (this.selectedSeries && this.selectedSeries.seriesDescription) || "viewer-image";
     const asked = this.shownContent();
+    const watched = DV.watchPicture(this);
     try {
       const blob = await this.composeViewportImageBlob();
+      const why = await watched.outdated();
       if (this.destroyed || switchedOff()) return;
+      if (why) {
+        this.setStatusText(`Not saved: ${why}`);
+        return;
+      }
       const now = this.shownContent();
       if (now.series !== asked.series || (!blob && now.image !== asked.image)) {
         this.setStatusText("Not saved: the pane shows something else now");
@@ -3845,6 +3851,7 @@ class ViewportController {
       console.error(error);
       this.setStatusText(error.message || "Image export failed");
     } finally {
+      watched.end();
       button.prop("disabled", false);
     }
   }
