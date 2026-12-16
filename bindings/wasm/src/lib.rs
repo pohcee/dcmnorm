@@ -31,8 +31,8 @@ use dcmnorm::dicom_io::{
     WsiLevelInfo, WsiRenderOptions, WsiRenderOutput, DEFAULT_WSI_MAX_OUTPUT_PIXELS,
 };
 use dcmnorm_core::Tag;
-use dcmnorm_dictionary::tags;
 use dcmnorm_core::{DataElement, PrimitiveValue, VR};
+use dcmnorm_dictionary::tags;
 use dcmnorm_object::DefaultDicomObject;
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use serde::{Deserialize, Serialize};

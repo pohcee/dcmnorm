@@ -316,7 +316,10 @@ fn slices_that_drift_out_of_any_grid_are_refused() {
             plan.positions[1] = [0.0, 0.0, 1.0];
             plan.positions[1][axis] = drift;
             let refused = finished_volume_size(&plan, None).unwrap_err().to_string();
-            assert!(refused.contains("too far for one tilted"), "{drift}: {refused}");
+            assert!(
+                refused.contains("too far for one tilted"),
+                "{drift}: {refused}"
+            );
         }
     }
 }
