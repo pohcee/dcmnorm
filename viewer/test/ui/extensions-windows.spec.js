@@ -60,8 +60,16 @@ test.describe("text in a pane on another screen", () => {
       await twoPanes(page, two);
       await otherDetails(page, `SYNTHETIC^${"ZULU ".repeat(10)}END`);
       await expect(two.locator(".hud-patient:visible")).toContainText("SYN-Z");
-      await page.waitForTimeout(300);
-      const before = await own(two);
+      // The panes follow the window's new size a moment later (the zoom they show changes with it), on a busy machine
+      // well after 300 ms: what they show counts once it has stood still for a second.
+      let before = null;
+      let since = 0;
+      await expect.poll(async () => {
+        const now = await own(two);
+        if (JSON.stringify(now) !== JSON.stringify(before)) since = Date.now();
+        before = now;
+        return Date.now() - since;
+      }, { intervals: [50] }).toBeGreaterThan(1000);
       expect(before.filter((mark) => mark.what.includes("hud-patient"))).toHaveLength(1);
       await page.evaluate(() => (window.__said = true));
       await expect.poll(async () => (await hosts(two)).length).toBeGreaterThanOrEqual(size.height > 500 ? 8 : 3);
