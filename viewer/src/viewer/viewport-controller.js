@@ -3574,6 +3574,13 @@ class ViewportController {
     return Number(this.selectedFrameIndex) === Number(frameIndex);
   }
 
+  // Whether a lossy 2D picture for this image, read or rendered while the code waited, is no longer to be shown: the
+  // selection moved on, or the pane went into MPR or 3D (a late picture would hide that view's canvas). Every landing
+  // of a 2D picture after a wait asks it; leaving MPR draws the pane's current slice again (deactivate).
+  _lateLossyPictureUnwanted(selected, frameIndex) {
+    return !!(this.mprController && this.mprController.active) || !this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, frameIndex);
+  }
+
   // Same series+instance check as isCurrentImageSelection, but ignoring frame index - for
   // staleness checks where ANY frame within the still-selected instance benefits from the same
   // already-fetched asset (the frame-stack tier's "instance"/cine kind). Requiring the EXACT
@@ -4045,6 +4052,7 @@ class ViewportController {
 
     if (canUseMemoryCache && this.studyStore.seriesImageCache[cacheKey]) {
       const cached = this.studyStore.seriesImageCache[cacheKey];
+      if (this._lateLossyPictureUnwanted(selected, requestFrameIndex)) return;
       // An entry the prefetch (or an earlier paint) read from OPFS is a browser-cache image, like the OPFS path below.
       this.setViewerImageSource(cached.imageSrc, cached.mimeType, { sourceTransferSyntaxUid, passthrough: cached.passthrough, paintSource: cached.origin === "opfs" ? "opfs" : "memory" });
       this.applyPresentationStateVisualsForCurrentImage(selected);
@@ -4081,10 +4089,7 @@ class ViewportController {
           selectedOverlayIndex: cachedFrame.selectedOverlayIndex,
           passthrough: cachedFrame.passthrough,
         };
-        // Or the pane went into MPR or 3D while this read: a late picture would hide that view's canvas.
-        if (this.mprController.active || !this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) {
-          return;
-        }
+        if (this._lateLossyPictureUnwanted(selected, requestFrameIndex)) return;
         this.setViewerImageSource(imageSrc, cachedFrame.mimeType, { sourceTransferSyntaxUid, passthrough: cachedFrame.passthrough, paintSource: "opfs" });
         this.applyPresentationStateVisualsForCurrentImage(selected);
         this.currentWindowCenter = cachedFrame.windowCenter;
@@ -4158,16 +4163,13 @@ class ViewportController {
     }
     const imageSrc = URL.createObjectURL(new Blob([response.dataBytes], { type: response.mimeType }));
 
-    this.currentWindowCenter = response.windowCenter || null;
-    this.currentWindowWidth = response.windowWidth || null;
-
     if (canUseMemoryCache) {
       this.studyStore.markInstanceFrameCached(selected, requestFrameIndex);
       this.studyStore.seriesImageCache[cacheKey] = {
         imageSrc: imageSrc,
         mimeType: response.mimeType,
-        windowCenter: this.currentWindowCenter,
-        windowWidth: this.currentWindowWidth,
+        windowCenter: response.windowCenter || null,
+        windowWidth: response.windowWidth || null,
         overlays: response.overlays,
         selectedOverlayIndex: response.selectedOverlayIndex,
         passthrough: response.passthrough,
@@ -4185,11 +4187,12 @@ class ViewportController {
       ).catch((error) => console.warn("[viewer] OPFS frame cache write failed", error));
     }
 
-    // Or the pane went into MPR or 3D while the render was on its way: a late picture would hide that view's canvas.
-    if (this.mprController.active || !this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) {
-      return;
-    }
+    if (this._lateLossyPictureUnwanted(selected, requestFrameIndex)) return;
 
+    // The window of the picture shown, set only once it is: a late answer must not leave MPR's next window drag
+    // starting from these 2D values.
+    this.currentWindowCenter = response.windowCenter || null;
+    this.currentWindowWidth = response.windowWidth || null;
     this.setViewerImageSource(imageSrc, response.mimeType, { sourceTransferSyntaxUid, passthrough: response.passthrough, paintSource: "server" });
     this.applyPresentationStateVisualsForCurrentImage(selected);
     this.updateOverlayToolbar(response.overlays, response.selectedOverlayIndex);
@@ -5025,7 +5028,10 @@ class ViewportController {
       // The same frame in another pane of this window: taken as it is, no read, decode or upload. If the wait for that
       // pane's upload outlasts the selection, the slot is left as it was.
       const adopted = await renderer.adoptSharedTexture("frame", cacheKey, { isWanted: () => !stale() });
-      if (adopted) this._gpuFrameTextureKey = frameKey;
+      // The renderer's own frame identity decides: another load of this pane may have put its frame in the slot between
+      // the renderer setting it for this one and this code resuming.
+      const holds = (meta) => renderer.frameMeta === meta;
+      if (adopted) this._gpuFrameTextureKey = holds(adopted) ? frameKey : null;
       const cached = adopted ? null : await this._getCachedGpuFrameTexture(cacheKey, selected, requestFrameIndex);
       if (stale()) {
         return false;
@@ -5039,7 +5045,7 @@ class ViewportController {
           textureKey: cacheKey,
           onDecoded: (samples, effectiveIntercept) => this._cacheDecodedGpuFrameTexture(cacheKey, cached.meta, samples, effectiveIntercept),
         });
-        this._gpuFrameTextureKey = frameKey;
+        this._gpuFrameTextureKey = holds(frameMeta) ? frameKey : null;
       } else {
         if (cacheOnly) return false;
         // Deduped against StudyStore's own background lossless-prefetch queue possibly
@@ -5058,7 +5064,7 @@ class ViewportController {
           textureKey: cacheKey,
           onDecoded: (samples, effectiveIntercept) => this._cacheDecodedGpuFrameTexture(cacheKey, fullResponse.texture, samples, effectiveIntercept),
         });
-        this._gpuFrameTextureKey = frameKey;
+        this._gpuFrameTextureKey = holds(frameMeta) ? frameKey : null;
       }
       // uploadFrameTexture itself is async (gzip decompress + GPU upload) - one more check after
       // it resolves, same as every other async step above, so a selection that moved on DURING
@@ -5066,6 +5072,8 @@ class ViewportController {
       if (stale()) {
         return false;
       }
+      // Another load of this pane took the slot meanwhile: it draws its own frame, this one must not draw that one's.
+      if (!holds(frameMeta)) return false;
       // markInstanceFrameLosslessCached (not markInstanceLosslessCached directly) - this tier
       // fetches one frame at a time, so for a multiframe instance reached via the per-frame
       // fallback (see _performGpuUpgrade's "instance" branch, on a GPU_VOLUME_TOO_LARGE stack

@@ -69,7 +69,7 @@ function fakeRoot() {
 
 // A ViewportController over `source` (study-store.js and viewport-controller.js, and mpr-controller.js with `mpr`), the
 // GPU draw stubbed: drawing an image's texture fetches it from the source (studies.imageTexture) as the GPU tier does.
-async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuses = [], vr = false }) {
+async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuses = [], vr = false, opfs = null }) {
   const store = new ss.StudyStore(source, { headless: true });
   const entry = await store.getOrLoadStudy(STUDY_A1);
   const seriesIndex = entry.seriesList.findIndex((s) => String(s.seriesNumber) === String(seriesNumber));
@@ -90,7 +90,7 @@ async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuse
     classifyDisplayQuality: (q) => q,
     isLossyTransferSyntax: () => false,
     setStatusText: (text) => statuses.push(text),
-    opfsCache: { get: async () => null, set: async () => {} },
+    opfsCache: opfs || { get: async () => null, set: async () => {} },
     ...(vr ? { GpuVolumeRenderer: class { drawVolume() {} }, vrDefaultPreset: () => null, vrStepMm: () => 1, vrPresetMinipFloor: () => 0, VR_REFERENCE_STEP_MM: 1 } : {}),
     ...(mpr ? {} : { MprController: { isSeriesEligible: () => false } }),
   });
@@ -285,7 +285,8 @@ test("a 2D slice of a volume is drawn in the volume's window, whichever texture 
     pane._gpuFrameTextureKey = null;
     return pane._renderCurrentSeriesImageViaGpu({ selected, requestFrameIndex: 0, finishRenderUi() {} });
   };
-  renderer.uploadFrameTextureAuto = async () => ({ width: 64, height: 64, lossless: true, defaultWindowCenter: 500, defaultWindowWidth: 1000 });
+  // As the real renderer: the upload leaves its meta as the slot's.
+  renderer.uploadFrameTextureAuto = async () => (renderer.frameMeta = { width: 64, height: 64, lossless: true, defaultWindowCenter: 500, defaultWindowWidth: 1000 });
   await ownLands();
   assert.deepEqual(renderer.draws.splice(0), [["frame", 500, 1000]]);
   await volumeLands();
@@ -367,7 +368,8 @@ test("remote-capable source drives gated paths", async (t) => {
     inner.close();
   });
 
-  await t.test("a lossy picture that arrives after the pane went into MPR or 3D is not shown; after leaving MPR the right slice is", async () => {
+  // A pane over a source whose lossy render is held; `shown` collects what the pane paints, `drawn` the images asked for.
+  async function heldPane({ opfs = null } = {}) {
     const inner = await openWasm();
     const remote = new FakeRemoteSource(inner);
     const renders = [];
@@ -382,21 +384,66 @@ test("remote-capable source drives gated paths", async (t) => {
       late.requestId = pending.requestId;
       return late;
     };
-    const { pane } = await loadPane(remote, { seriesNumber: 1, gpu: false });
+    const { pane, store } = await loadPane(remote, { seriesNumber: 1, gpu: false, mpr: true, opfs });
     const shown = [];
     pane.setViewerImageSource = (src) => shown.push(src);
+    const unhold = () => { release(); held = Promise.resolve(); };
+    const settleHold = () => { held = Promise.resolve(); };
+    return { inner, pane, store, shown, renders, unhold, settleHold };
+  }
+  const waitFor = async (ok) => { for (let i = 0; i < 100 && !ok(); i += 1) await tick(); };
+
+  await t.test("a late studies.render answer after the pane went into MPR or 3D shows nothing and leaves the window alone; leaving MPR draws the slice then current", async () => {
+    const { inner, pane, shown, renders, unhold } = await heldPane();
     const first = pane._renderCurrentSeriesImage();
-    for (let i = 0; i < 50 && renders.length < 1; i += 1) await tick();
+    await waitFor(() => renders.length > 0);
     pane.mprController.active = true; // the pane went into MPR or 3D while the render was on its way
-    release();
+    pane.currentWindowCenter = 12345;
+    pane.currentWindowWidth = 54321;
+    unhold();
     await first;
     assert.deepEqual(shown, [], "the late picture stays off the MPR canvas");
-    // back out of MPR: the slice the pane shows is drawn
-    pane.mprController.active = false;
-    held = Promise.resolve();
-    await pane._renderCurrentSeriesImage();
+    assert.deepEqual([pane.currentWindowCenter, pane.currentWindowWidth], [12345, 54321], "MPR's window is not overwritten by the 2D one");
+    // The reader leaves MPR, having moved the slice meanwhile: deactivate() draws the current one.
+    delete pane.isCurrentImageSelection;
+    pane.selectedSeriesImageIndex = 2;
+    const sop = pane.getSelectedImageInstance().sopInstanceUID;
+    pane.mprController.deactivate();
+    await waitFor(() => shown.length > 0);
     assert.equal(shown.length, 1);
-    assert.equal(renders.at(-1), pane.getSelectedImageInstance().sopInstanceUID);
+    assert.equal(renders.at(-1), sop, "the slice that is current now");
+    inner.close();
+  });
+
+  await t.test("the memory-cache landing paints nothing while MPR or 3D is active", async () => {
+    const { inner, pane, shown, renders, settleHold } = await heldPane();
+    settleHold();
+    await pane._renderCurrentSeriesImage(); // fills the memory cache
+    assert.equal(shown.length, 1);
+    pane.mprController.active = true;
+    await pane._renderCurrentSeriesImage();
+    assert.equal(shown.length, 1, "the cached picture stays off the MPR canvas");
+    assert.equal(renders.length, 1);
+    pane.mprController.active = false;
+    await pane._renderCurrentSeriesImage();
+    assert.equal(shown.length, 2);
+    inner.close();
+  });
+
+  await t.test("the OPFS landing paints nothing while MPR or 3D is active", async () => {
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const opfs = {
+      get: async () => { await gate; return { dataBytes: new Uint8Array([1, 2, 3]), mimeType: "image/jpeg", windowCenter: 1, windowWidth: 2, overlays: [], selectedOverlayIndex: 0 }; },
+      set: async () => {},
+    };
+    const { inner, pane, shown } = await heldPane({ opfs });
+    const render = pane._renderCurrentSeriesImage();
+    await tick();
+    pane.mprController.active = true;
+    release();
+    await render;
+    assert.deepEqual(shown, []);
     inner.close();
   });
 

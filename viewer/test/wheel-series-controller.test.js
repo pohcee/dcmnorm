@@ -78,7 +78,7 @@ test("a 2D slice that loaded while the pane went into MPR or 3D is not drawn ove
   const renderer = {
     frameMeta: null,
     adoptSharedTexture: async () => null,
-    uploadFrameTextureAuto: async () => ({ lossless: true }),
+    uploadFrameTextureAuto: async () => (renderer.frameMeta = { lossless: true }),
     resize() { drawn.push("resize"); },
     drawFrame() { drawn.push("drawFrame"); },
   };
@@ -108,11 +108,11 @@ test("a 2D slice that loaded while the pane went into MPR or 3D is not drawn ove
   const args = { selected, requestFrameIndex: 0, finishRenderUi() {}, sourceTransferSyntaxUid: null };
   // MPR became active while the upload ran
   const late = make();
-  renderer.uploadFrameTextureAuto = async () => { late.mprController.active = true; return { lossless: true }; };
+  renderer.uploadFrameTextureAuto = async () => { late.mprController.active = true; return (renderer.frameMeta = { lossless: true }); };
   assert.equal(await late._renderCurrentSeriesImageViaGpu(args), false);
   assert.deepEqual(drawn, []);
   // and the plain case still draws
-  renderer.uploadFrameTextureAuto = async () => ({ lossless: true });
+  renderer.uploadFrameTextureAuto = async () => (renderer.frameMeta = { lossless: true });
   assert.equal(await make()._renderCurrentSeriesImageViaGpu(args), true);
   assert.deepEqual(drawn, ["resize", "drawFrame"]);
 });
@@ -128,12 +128,12 @@ function slotRenderer() {
       if (r.hold) await r.hold;
       if (isWanted && !isWanted()) return null;
       r.slot = key;
-      return { lossless: true };
+      return (r.frameMeta = { lossless: true, key });
     },
     async uploadFrameTextureAuto(meta) {
       r.slot = meta.key;
       if (r.failUpload) throw new Error("upload failed");
-      return { lossless: true };
+      return (r.frameMeta = { lossless: true, key: meta.key });
     },
     resize() {},
     drawFrame() { r.drawn.push(r.slot); },
@@ -202,4 +202,27 @@ test("an upload that replaces the slot and then ends late or fails never leaves 
     await pane._renderCurrentSeriesImageViaGpu(frameArgs("a"));
     assert.equal(renderer.drawn[renderer.drawn.length - 1], "a");
   }
+});
+
+test("two loads of one pane whose uploads finish in one task: the one that lost the slot draws nothing and never names its frame", async () => {
+  const VC = load();
+  const renderer = slotRenderer();
+  renderer.adoptSharedTexture = async () => null;
+  let open;
+  const gate = new Promise((resolve) => { open = resolve; });
+  renderer.uploadFrameTextureAuto = async (meta) => {
+    await gate;
+    renderer.slot = meta.key;
+    return (renderer.frameMeta = { lossless: true, key: meta.key });
+  };
+  const pane = slotPane(VC, renderer, { sop: "a" });
+  pane.isCurrentImageSelection = () => true; // both are current when they resume (a stepped back and forth)
+  const loadA = pane._renderCurrentSeriesImageViaGpu(frameArgs("x"));
+  const loadB = pane._renderCurrentSeriesImageViaGpu(frameArgs("y"));
+  await new Promise((resolve) => setImmediate(resolve));
+  open();
+  const results = await Promise.all([loadA, loadB]);
+  assert.deepEqual(results, [false, true]);
+  assert.deepEqual(renderer.drawn, ["y"], "only the frame the slot holds is drawn");
+  assert.equal(pane._gpuFrameTextureKey, "y:0");
 });
