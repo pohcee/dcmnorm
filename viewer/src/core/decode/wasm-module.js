@@ -10,44 +10,78 @@ import { loadTwice, silentError, watchSilence } from "../waiting.js";
 export const DCMNORM_WASM_MODULE = "../../../app/vendor/dcmnorm-wasm/dcmnorm_wasm.js";
 const WHAT = "dcmnorm-wasm";
 
-const files = new Map(); // address of the glue -> {module, listeners: null once it's here}, loaded or on its way
+// A load that has been silent for this long isn't joined any more: who asks then begins another. Whoever waits keeps
+// it, up to its limit. A line that moves brings something many times a second; what a needless second load costs is a
+// download, and what joining a dead one costs is the rest of a minute and a failure.
+const STALE_MS = 5000;
+
+// address of the glue -> the load to join, or the module that's here: {module, heardAt (Infinity once the whole file is
+// here), waiting: a Set of {onProgress}, null once the module is here or has failed, abort}
+const files = new Map();
 
 /** The address of a dcmnorm-wasm's glue script: `url`, or the viewer's own. Its module is the file beside it. */
 export const glueUrl = (url) => new URL(url || DCMNORM_WASM_MODULE, import.meta.url).href;
 
 /**
  * The compiled dcmnorm-wasm (a WebAssembly.Module) of the glue at `url`. onProgress(bytes): so many have arrived.
+ * signal: whoever gave it doesn't wait any more; when nobody does, the load ends and is forgotten.
  * Rejects when it can't be loaded; `isForbidden` on the error: this page's content security policy doesn't let it.
  */
-export function wasmFile(url = glueUrl(), onProgress = null) {
+export function wasmFile(url = glueUrl(), { onProgress = null, signal = null } = {}) {
   let file = files.get(url);
-  if (!file) {
-    file = { module: null, listeners: new Set() };
-    files.set(url, file);
-    file.module = fetchModule(new URL("dcmnorm_wasm_bg.wasm", url).href, file.listeners);
-    const done = () => {
-      file.listeners = null;
-    };
-    file.module.then(done, () => files.delete(url));
-  }
-  if (onProgress && file.listeners) file.listeners.add(onProgress);
-  return file.module;
+  if (!file || (file.waiting && Date.now() - file.heardAt >= STALE_MS)) file = begin(url);
+  const { module, waiting } = file;
+  if (!waiting) return module;
+  const one = { onProgress };
+  waiting.add(one);
+  const leave = () => {
+    if (!waiting.delete(one) || waiting.size || !file.waiting) return;
+    forget(url, file);
+    file.abort.abort(new Error(`nobody waits for ${WHAT} any more`));
+  };
+  if (signal) signal.addEventListener("abort", leave, { once: true });
+  return module;
 }
 
-async function fetchModule(url, listeners) {
-  const abort = new AbortController();
+const forget = (url, file) => files.get(url) === file && files.delete(url);
+
+function begin(url) {
+  const file = { module: null, heardAt: Date.now(), waiting: new Set(), abort: new AbortController() };
+  files.set(url, file);
+  file.module = fetchModule(new URL("dcmnorm_wasm_bg.wasm", url).href, file);
+  const end = () => {
+    file.waiting = null;
+  };
+  file.module.then(end, () => {
+    end();
+    forget(url, file);
+  });
+  return file;
+}
+
+async function fetchModule(url, file) {
+  const { abort } = file;
   const watch = watchSilence({ onSilent: () => abort.abort(silentError(WHAT)) });
+  const heard = () => {
+    watch.heard();
+    file.heardAt = Date.now();
+  };
   const policy = watchPolicy(url);
   try {
     const response = await fetch(url, { signal: abort.signal, credentials: "same-origin" });
     if (!response.ok) throw new Error(`${WHAT} could not be loaded (${response.status})`);
-    watch.heard();
+    heard();
     const counted = count(response.clone(), (bytes) => {
-      watch.heard();
-      for (const listener of listeners) listener(bytes);
+      heard();
+      const listeners = new Set([...(file.waiting || [])].map((one) => one.onProgress));
+      for (const onProgress of listeners) if (onProgress) onProgress(bytes);
     });
     // What is left when all of it is here is work, not waiting.
-    counted.then(watch.stop, () => {});
+    const isHere = () => {
+      watch.stop();
+      file.heardAt = Infinity;
+    };
+    counted.then(isHere, () => {});
     return await compile(response);
   } catch (error) {
     if (abort.signal.aborted) throw abort.signal.reason;

@@ -4,14 +4,15 @@
 // so this file holds no rendering rule. A frame's pixels come from FrameDecoder or the browser's JPEG decoder (raw stored
 // values / RGBA8, frame-texture.js builds their TextureMeta), else from dcmnorm's texture export over that one frame.
 //
-// Protocol (decode-pool.js): {op: "init", wasmModuleUrl?, wasmModule? (compiled; else the worker loads it) | error
+// Protocol (decode-pool.js): {op: "loading"}, where the init takes time: until it comes the worker says that it is there
+// (no answer). {op: "init", wasmModuleUrl?, wasmModule? (compiled; else the worker loads it) | error
 // ({message, isSilent?}: why the page has none)} once (no answer; a failure fails every job, the pool's "hello" first),
-// and {id, op, ...} -> {id, ok, result | error: {code, message, needBytes?}}. Between them {alive: true | "reading"}:
-// the worker is there, and before a read that may block it, that it's at one. A file is {id, readable, size, frames},
-// `readable` a WorkerReadable (spec section 5.1, src/core/providers/worker-readable.js). A job that needs bytes of a
-// file that is still arriving fails with DV_DATA_PENDING and needBytes, one whose storage fails with DV_STORAGE_FAILED.
-// In the header op that is the item's result, not the job's: {id, path, kind: "pending", needBytes} or {id, path, kind:
-// "unreadable", reason: "storage"}.
+// and {id, op, ...} -> {id, ok, result | error: {code, message, needBytes?}}. Between them {alive: true | "reading",
+// bytes?}: the worker is there (with so many bytes of the wasm file, which it loads itself), and before a read that may
+// block it, that it's at one. A file is {id, readable, size, frames}, `readable` a WorkerReadable (spec section 5.1,
+// src/core/providers/worker-readable.js). A job that needs bytes of a file that is still arriving fails with
+// DV_DATA_PENDING and needBytes, one whose storage fails with DV_STORAGE_FAILED. In the header op that is the item's
+// result, not the job's: {id, path, kind: "pending", needBytes} or {id, path, kind: "unreadable", reason: "storage"}.
 //   header        {items: [{id, path, readable, size, lastModified, cachedIndex?, dicom? (the host's header, DICOM JSON,
 //                 merged into the file's)}], window?, useOffsetTables? (true),
 //                 ignoreCache?, wholeReadMaxBytes? (maxInMemoryBytes: its alias; wholeReadMaxBytes wins)}
@@ -525,15 +526,16 @@ export function serveWorker(createHandler) {
   const init = new Promise((resolve) => {
     take = resolve;
   });
-  // The page is loading dcmnorm-wasm, and has a limit for that.
-  const waiting = setInterval(isAlive, ALIVE_MS);
+  // Since the page has said that it is loading dcmnorm-wasm, for which it has a limit. Without that word, or an init,
+  // this worker is silent.
+  let waiting = null;
   const ready = init.then(async (msg) => {
     clearInterval(waiting);
     if (msg.error) throw Object.assign(new Error(msg.error.message), msg.error);
     const url = glueUrl(msg.wasmModuleUrl);
     const [wasm, module] = await Promise.all([
       import(new URL(msg.wasmModuleUrl || DCMNORM_WASM_MODULE, import.meta.url).href),
-      msg.wasmModule || wasmFile(url, isAlive),
+      msg.wasmModule || wasmFile(url, { onProgress: (bytes) => post({ alive: true, bytes }) }),
     ]);
     wasm.initSync({ module });
     return createHandler({ wasm, syncSource: toSyncSource, readWhole: readAll });
@@ -550,6 +552,10 @@ export function serveWorker(createHandler) {
   });
   self.addEventListener("message", async (event) => {
     const msg = event.data || {};
+    if (msg.op === "loading") {
+      waiting = waiting || setInterval(isAlive, ALIVE_MS);
+      return undefined;
+    }
     if (msg.op === "init") return take(msg);
     if (msg.op === "dispose") return ready.then((handler) => handler.dispose(), () => {});
     try {

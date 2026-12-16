@@ -294,7 +294,10 @@ export class WasmStudySource {
     }
     // dcmnorm-wasm on its way to the workers, and {isDone} once one of them has it.
     let isLoading = false;
+    let most = 0; // workers that load it themselves are not equally far
     const onWasmProgress = (bytes) => {
+      if (bytes <= most) return;
+      most = bytes;
       isLoading = true;
       this._emit("progress", { phase: "load", bytes });
     };

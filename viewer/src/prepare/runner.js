@@ -6,8 +6,7 @@
 //   any item: the jobs wait for the other lanes, and fail with DV_WORKERS_UNAVAILABLE when there are none. No other is
 //   started while one works; the next task that comes, or the next job when no lane is left, tries again.
 // - A lane whose worker fails at a job, or says nothing for `stuckMs` while it isn't reading, is ended with that job
-// and
-//   its item (LOCAL_WORKER_FAILED), and another one takes its place.
+//   and its item (LOCAL_WORKER_FAILED), and another one takes its place.
 // - A job whose task is over may end by itself. After ABANDONED_MS its worker is ended: it may hold files open.
 //
 // A task is one item's jobs. No more tasks are let in than `maxMemoryBytes` has room for by their own estimates; one is

@@ -3,18 +3,35 @@
 import { glueUrl, wasmFile } from "./wasm-module.js";
 
 /**
- * Gives a worker that was just started its first message (decode-worker.js serveWorker): the module, once the page has
- * it. A page whose policy lets only workers load or compile it leaves that to them.
+ * Gives a worker that was just started what it needs (decode-worker.js serveWorker): the module, once the page has it,
+ * and until then the word that it is on its way. The worker's terminate() ends its waiting. A page whose policy lets
+ * only workers load or compile it leaves that to them; they say how far they are.
  */
 export function initialised(worker, { wasmModuleUrl, wasmModule, onWasmProgress } = {}) {
   const init = { op: "init", ...(wasmModuleUrl ? { wasmModuleUrl } : {}) };
   const give = (more) => worker.postMessage({ ...init, ...more });
-  if (wasmModule) give({ wasmModule });
-  else
-    wasmFile(glueUrl(wasmModuleUrl), onWasmProgress).then(
-      (module) => give({ wasmModule: module }),
-      ({ message, isSilent, isForbidden }) => give(isForbidden ? {} : { error: { message, isSilent } }),
-    );
+  if (wasmModule) {
+    give({ wasmModule });
+    return worker;
+  }
+  const waiting = new AbortController();
+  const terminate = worker.terminate.bind(worker);
+  worker.terminate = () => {
+    waiting.abort();
+    terminate();
+  };
+  worker.postMessage({ op: "loading" });
+  wasmFile(glueUrl(wasmModuleUrl), { onProgress: onWasmProgress, signal: waiting.signal }).then(
+    (module) => give({ wasmModule: module }),
+    ({ message, isSilent, isForbidden }) => {
+      if (!isForbidden) return give({ error: { message, isSilent } });
+      if (onWasmProgress)
+        worker.addEventListener("message", ({ data }) => {
+          if (data && data.alive && data.bytes) onWasmProgress(data.bytes);
+        });
+      return give({});
+    },
+  );
   return worker;
 }
 

@@ -272,23 +272,30 @@ export function createDecodePool({ workers, createWorker, start = {}, limitOf = 
     return pick;
   }
 
+  // Those bound to a worker that isn't there are anyone's: the affinity only saves work.
+  function takeJob(slot) {
+    const lists = [shared, slot.queue, ...slots.filter((s) => s.state !== "ready").map((s) => s.queue)];
+    const job = best(lists.map(best).filter(Boolean));
+    const list = lists.find((jobs) => jobs.includes(job));
+    if (job) list.splice(list.indexOf(job), 1);
+    return job;
+  }
+
   function dispatch() {
     if (terminated) return;
     for (const slot of slots) {
-      if (slot.current || slot.state !== "ready") continue;
-      // Those bound to a worker that isn't there are anyone's: the affinity only saves work.
-      const lists = [shared, slot.queue, ...slots.filter((s) => s.state !== "ready").map((s) => s.queue)];
-      const job = best(lists.map(best).filter(Boolean));
-      if (!job) continue;
-      const list = lists.find((jobs) => jobs.includes(job));
-      list.splice(list.indexOf(job), 1);
-      slot.current = job;
-      try {
-        slot.worker.postMessage({ id: job.id, op: job.op, ...job.msg }, job.transfer || []);
-        watch(slot, limitOf(job.op), (why) => broke(slot, why));
-      } catch (error) {
-        slot.current = null;
-        settle(job, false, { code: "LOCAL_WORKER_FAILED", message: error.message });
+      while (slot.state === "ready" && !slot.current) {
+        const job = takeJob(slot);
+        if (!job) break;
+        slot.current = job;
+        try {
+          slot.worker.postMessage({ id: job.id, op: job.op, ...job.msg }, job.transfer || []);
+          watch(slot, limitOf(job.op), (why) => broke(slot, why));
+        } catch (error) {
+          // The job's fault: the worker has not got it, and takes the next.
+          slot.current = null;
+          settle(job, false, { code: "LOCAL_WORKER_FAILED", message: error.message });
+        }
       }
     }
   }

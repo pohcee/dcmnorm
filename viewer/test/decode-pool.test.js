@@ -254,3 +254,22 @@ test("closed while its workers start: the jobs say so, and no worker or timer is
   }
   assert.equal(Pool.liveWorkers(), before);
 });
+
+test("a job that can't be posted fails alone: the one behind it is done", async (t) => {
+  const { pool, made } = poolOf(t, 1, () => "good");
+  await pool.run("a");
+  const { postMessage } = made[0];
+  made[0].postMessage = (message) => {
+    if (message.op === "odd") throw new Error("could not be cloned");
+    postMessage(message);
+  };
+  const before = pool.run("b");
+  const odd = assert.rejects(pool.run("odd"), { code: "LOCAL_WORKER_FAILED", message: "could not be cloned" });
+  const after = pool.run("c");
+  let last = null;
+  after.then((value) => (last = value));
+  assert.equal(await before, "b");
+  await odd;
+  await turns();
+  assert.equal(last, "c");
+});

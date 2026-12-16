@@ -136,7 +136,7 @@ const CLASSIC_EDITS = [
   ["src/core/decode/wasm-module.js", "new URL(url || DCMNORM_WASM_MODULE, import.meta.url).href", `"dcmnorm-wasm"`],
   [
     "src/core/decode/wasm-module.js",
-    `fetchModule(new URL("dcmnorm_wasm_bg.wasm", url).href, file.listeners)`,
+    `fetchModule(new URL("dcmnorm_wasm_bg.wasm", url).href, file)`,
     "compiledWasm()",
     "compiledWasm",
   ],
