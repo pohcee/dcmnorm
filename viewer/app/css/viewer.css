@@ -661,19 +661,27 @@ body.embedded-viewer nav.navbar {
   min-width: 0;
 }
 
-/* Only the name gives way, down to its first characters (ToolbarOverflow.NAME_CHARS); then an ID that is longer than
-   what the name leaves of a whole row. */
+/* Only the name gives way, down to its first characters (ToolbarOverflow.NAME_CHARS); below that in a viewer that is
+   narrower than those. */
 .patient-info-meta > .meta-item {
   flex: 0 0 auto;
 }
 
 .patient-info-bar .patient-info-meta > .meta-item[data-meta="name"] {
-  flex: 0 1000 auto;
-  min-width: var(--tb-name-min, 0);
+  flex: 0 1 auto;
+  min-width: min(var(--tb-name-min, 0px), 100%);
 }
 
-.patient-info-bar[data-tb-id-gives] > .patient-info-meta > [data-meta="id"] {
-  flex: 0 1 auto;
+/* An ID that is too long beside the name has a line of its own, under the other fields, and is cut only there. */
+.patient-info-bar[data-tb-id-line] > .patient-info-meta {
+  position: relative;
+  padding-bottom: 24px;
+}
+
+.patient-info-bar[data-tb-id-line] > .patient-info-meta > [data-meta="id"] {
+  position: absolute;
+  bottom: 0;
+  left: 0;
 }
 
 .patient-info-bar [data-meta="name"] .meta-value {
@@ -710,13 +718,20 @@ body.embedded-viewer nav.navbar {
   top: 100%;
   right: var(--tb-more-right, 0px);
   width: 290px;
-  height: calc(var(--tb-more-rows, 1) * 44px + 10px);
+  height: var(--tb-more-height, 46px);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
   z-index: 22;
   background: var(--navbar-bg);
   border: 1px solid var(--border-color);
   border-top: none;
   border-radius: 0 0 6px 6px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+/* What gives the panel its scrollbar: as high as all the entries, which are drawn over the panel and not in it. */
+#toolbar-more-panel > div {
+  height: var(--tb-more-full, 0px);
 }
 
 .patient-info-bar:not([data-tb-more-open]) [data-tb-over],
@@ -727,17 +742,30 @@ body.embedded-viewer nav.navbar {
 .patient-info-bar[data-tb-more-open] [data-tb-over] {
   position: absolute;
   z-index: 23;
-  right: calc(var(--tb-more-right, 0px) + 8px);
-  width: 274px;
+  top: calc(100% + var(--tb-at, 0px) - var(--tb-more-scroll, 0px));
+  right: calc(var(--tb-more-right, 0px) + var(--tb-more-bar, 0px) + 8px);
+  width: calc(274px - var(--tb-more-bar, 0px));
   margin: 0;
   display: flex !important;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  /* What is scrolled out of the panel isn't seen and can't be pressed (4px: room for the focus ring). */
+  clip-path: inset(
+    max(-4px, var(--tb-more-scroll, 0px) - var(--tb-at, 0px)) -4px
+    max(-4px, var(--tb-at, 0px) + 100% - var(--tb-more-scroll, 0px) - var(--tb-more-height, 0px)) -4px
+  );
+}
+
+/* A finger scrolls it with ToolbarOverflow's own handler. */
+.patient-info-bar[data-tb-more-scrolls] [data-tb-over] {
+  touch-action: none;
 }
 
 /* A dropdown opened in the menu lies over the rows below it. */
 .patient-info-bar[data-tb-more-open] [data-tb-over].open {
   z-index: 24;
+  clip-path: none;
 }
 
 /* In the menu a control says what it is. */
@@ -759,6 +787,15 @@ body.embedded-viewer nav.navbar {
 
 .patient-info-bar [data-tb-over] > .dropdown-menu {
   top: 100%;
+  max-height: var(--tb-sub-height, none);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: auto;
+}
+
+.patient-info-bar [data-tb-over][data-tb-up] > .dropdown-menu {
+  top: auto;
+  bottom: 100%;
 }
 
 #btn-nav-group[data-tb-over] > .btn {
@@ -1576,6 +1613,17 @@ body.embedded-viewer nav.navbar {
 [data-dv-overlay] .viewport-hud-top-right > *,
 [data-dv-overlay] .viewport-hud-bottom-right > * {
   margin-left: auto;
+}
+
+/* dir="auto" text (a description, a name): at the side of the box that its neighbours are at, whichever way it is
+   written; its "..." is at its own end. */
+.viewport-hud .hud-field,
+.viewport-hud .hud-title,
+.study-panel-desc,
+.thumb-item .thumb-title,
+.fm-series,
+.kis-label {
+  text-align: match-parent;
 }
 
 .viewport-hud .hud-field {

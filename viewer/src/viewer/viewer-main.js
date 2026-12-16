@@ -153,10 +153,11 @@ function renderStudyMeta(metadata) {
   // The name's title is everything: the name may truncate and the other fields leave the row when space is short
   // (ToolbarOverflow); the name and the ID always show.
   const all = rows.map(([, label, value]) => `${label}: ${value}`).join("\n");
+  // dir: what is cut is the end of a value as it is written, and it changes nothing of the order beside it.
   const html = rows.map(([key, label, value]) => {
     const safeValue = DV.escapeHtml(value);
     const title = key === "name" ? DV.escapeHtml(all) : safeValue;
-    return `<div class='meta-item' data-meta='${key}'><span class='meta-label'>${label}:</span><span class='meta-value' title='${title}'>${safeValue}</span></div>`;
+    return `<div class='meta-item' data-meta='${key}'><span class='meta-label'>${label}:</span><span class='meta-value' dir='auto' title='${title}'>${safeValue}</span></div>`;
   }).join("");
   $("#patient-info-meta").html(html);
 }

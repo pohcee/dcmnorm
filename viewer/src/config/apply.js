@@ -301,6 +301,7 @@ function paintOverlay(pane, metadata) {
       if (!el) {
         el = pane.ownerDocument.createElement("div");
         el.className = "hud-field";
+        el.dir = "auto";
         el.dataset.field = field;
       }
       const text = metadata ? String(TEXTS[field](metadata) || "") : "";

@@ -68,25 +68,25 @@
 .kis-menu button { display: block; width: 100%; text-align: left; background: none; border: 0; color: #eee; padding: 5px 12px; font-size: 12px; }
 .kis-menu button:hover, .kis-menu button:focus { background: #3a3a3a; outline: none; }
 
-/* One rule per row (ToolbarOverflow.ITEMS, each ROW_HEIGHT high): the toolbar's copy on another screen takes over the
-   style attributes, and a position there is each window's own. */
-#patient-info-bar[data-tb-more-open] [data-tb-slot="0"] { top: calc(100% + 8px); }
-#patient-info-bar[data-tb-more-open] [data-tb-slot="1"] { top: calc(100% + 52px); }
-#patient-info-bar[data-tb-more-open] [data-tb-slot="2"] { top: calc(100% + 96px); }
-#patient-info-bar[data-tb-more-open] [data-tb-slot="3"] { top: calc(100% + 140px); }
-#patient-info-bar[data-tb-more-open] [data-tb-slot="4"] { top: calc(100% + 184px); }
-#patient-info-bar[data-tb-more-open] [data-tb-slot="5"] { top: calc(100% + 228px); }
-#patient-info-bar[data-tb-more-open] [data-tb-slot="6"] { top: calc(100% + 272px); }
-#patient-info-bar[data-tb-more-open] [data-tb-slot="7"] { top: calc(100% + 316px); }
-#patient-info-bar[data-tb-more-open] [data-tb-slot="8"] { top: calc(100% + 360px); }
-#patient-info-bar[data-tb-more-open] [data-tb-slot="9"] { top: calc(100% + 404px); }
-#patient-info-bar[data-tb-more-open] [data-tb-slot="10"] { top: calc(100% + 448px); }
-#patient-info-bar[data-tb-more-open] [data-tb-slot="11"] { top: calc(100% + 492px); }
-#patient-info-bar[data-tb-more-open] [data-tb-slot="12"] { top: calc(100% + 536px); }
-#patient-info-bar[data-tb-more-open] [data-tb-slot="13"] { top: calc(100% + 580px); }
-#patient-info-bar[data-tb-more-open] [data-tb-slot="14"] { top: calc(100% + 624px); }
-#patient-info-bar[data-tb-more-open] [data-tb-slot="15"] { top: calc(100% + 668px); }
-#patient-info-bar[data-tb-more-open] [data-tb-slot="16"] { top: calc(100% + 712px); }
-#patient-info-bar[data-tb-more-open] [data-tb-slot="17"] { top: calc(100% + 756px); }
-#patient-info-bar[data-tb-more-open] [data-tb-slot="18"] { top: calc(100% + 800px); }
-#patient-info-bar[data-tb-more-open] [data-tb-slot="19"] { top: calc(100% + 844px); }
+/* One rule per entry (ToolbarOverflow.ITEMS); ToolbarOverflow measures where each begins. The toolbar's copy on another
+   screen takes over the style attributes, and a position there is each window's own. */
+#patient-info-bar [data-tb-slot="0"] { --tb-at: var(--tb-at-0); }
+#patient-info-bar [data-tb-slot="1"] { --tb-at: var(--tb-at-1); }
+#patient-info-bar [data-tb-slot="2"] { --tb-at: var(--tb-at-2); }
+#patient-info-bar [data-tb-slot="3"] { --tb-at: var(--tb-at-3); }
+#patient-info-bar [data-tb-slot="4"] { --tb-at: var(--tb-at-4); }
+#patient-info-bar [data-tb-slot="5"] { --tb-at: var(--tb-at-5); }
+#patient-info-bar [data-tb-slot="6"] { --tb-at: var(--tb-at-6); }
+#patient-info-bar [data-tb-slot="7"] { --tb-at: var(--tb-at-7); }
+#patient-info-bar [data-tb-slot="8"] { --tb-at: var(--tb-at-8); }
+#patient-info-bar [data-tb-slot="9"] { --tb-at: var(--tb-at-9); }
+#patient-info-bar [data-tb-slot="10"] { --tb-at: var(--tb-at-10); }
+#patient-info-bar [data-tb-slot="11"] { --tb-at: var(--tb-at-11); }
+#patient-info-bar [data-tb-slot="12"] { --tb-at: var(--tb-at-12); }
+#patient-info-bar [data-tb-slot="13"] { --tb-at: var(--tb-at-13); }
+#patient-info-bar [data-tb-slot="14"] { --tb-at: var(--tb-at-14); }
+#patient-info-bar [data-tb-slot="15"] { --tb-at: var(--tb-at-15); }
+#patient-info-bar [data-tb-slot="16"] { --tb-at: var(--tb-at-16); }
+#patient-info-bar [data-tb-slot="17"] { --tb-at: var(--tb-at-17); }
+#patient-info-bar [data-tb-slot="18"] { --tb-at: var(--tb-at-18); }
+#patient-info-bar [data-tb-slot="19"] { --tb-at: var(--tb-at-19); }

@@ -270,7 +270,7 @@
               </button>${ins}${del}</li>`;
           })
           .join("");
-        return `<div class="fm-group"><div class="fm-series" title="${esc(g.heading)}">${esc(g.heading)}</div><ul class="fm-list">${rows}</ul></div>`;
+        return `<div class="fm-group"><div class="fm-series" dir="auto" title="${esc(g.heading)}">${esc(g.heading)}</div><ul class="fm-list">${rows}</ul></div>`;
       })
       .join("");
   }
