@@ -723,19 +723,27 @@ body {
   min-width: 0;
 }
 
-/* Only the name gives way, down to its first characters (ToolbarOverflow.NAME_CHARS); then an ID that is longer than
-   what the name leaves of a whole row. */
+/* Only the name gives way, down to its first characters (ToolbarOverflow.NAME_CHARS); below that in a viewer that is
+   narrower than those. */
 .patient-info-meta > .meta-item {
   flex: 0 0 auto;
 }
 
 .patient-info-bar .patient-info-meta > .meta-item[data-meta="name"] {
-  flex: 0 1000 auto;
-  min-width: var(--tb-name-min, 0);
+  flex: 0 1 auto;
+  min-width: min(var(--tb-name-min, 0px), 100%);
 }
 
-.patient-info-bar[data-tb-id-gives] > .patient-info-meta > [data-meta="id"] {
-  flex: 0 1 auto;
+/* An ID that is too long beside the name has a line of its own, under the other fields, and is cut only there. */
+.patient-info-bar[data-tb-id-line] > .patient-info-meta {
+  position: relative;
+  padding-bottom: 24px;
+}
+
+.patient-info-bar[data-tb-id-line] > .patient-info-meta > [data-meta="id"] {
+  position: absolute;
+  bottom: 0;
+  left: 0;
 }
 
 .patient-info-bar [data-meta="name"] .meta-value {
@@ -778,13 +786,20 @@ body {
   top: 100%;
   right: var(--tb-more-right, 0px);
   width: 290px;
-  height: calc(var(--tb-more-rows, 1) * 44px + 10px);
+  height: var(--tb-more-height, 46px);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
   z-index: 22;
   background: var(--navbar-bg);
   border: 1px solid var(--border-color);
   border-top: none;
   border-radius: 0 0 6px 6px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+/* What gives the panel its scrollbar: as high as all the entries, which are drawn over the panel and not in it. */
+#toolbar-more-panel > div {
+  height: var(--tb-more-full, 0px);
 }
 
 .patient-info-bar:not([data-tb-more-open]) [data-tb-over],
@@ -795,17 +810,30 @@ body {
 .patient-info-bar[data-tb-more-open] [data-tb-over] {
   position: absolute;
   z-index: 23;
-  right: calc(var(--tb-more-right, 0px) + 8px);
-  width: 274px;
+  top: calc(100% + var(--tb-at, 0px) - var(--tb-more-scroll, 0px));
+  right: calc(var(--tb-more-right, 0px) + var(--tb-more-bar, 0px) + 8px);
+  width: calc(274px - var(--tb-more-bar, 0px));
   margin: 0;
   display: flex !important;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  /* What is scrolled out of the panel isn't seen and can't be pressed (4px: room for the focus ring). */
+  clip-path: inset(
+    max(-4px, var(--tb-more-scroll, 0px) - var(--tb-at, 0px)) -4px
+    max(-4px, var(--tb-at, 0px) + 100% - var(--tb-more-scroll, 0px) - var(--tb-more-height, 0px)) -4px
+  );
+}
+
+/* A finger scrolls it with ToolbarOverflow's own handler. */
+.patient-info-bar[data-tb-more-scrolls] [data-tb-over] {
+  touch-action: none;
 }
 
 /* A dropdown opened in the menu lies over the rows below it. */
 .patient-info-bar[data-tb-more-open] [data-tb-over].open {
   z-index: 24;
+  clip-path: none;
 }
 
 /* In the menu a control says what it is. */
@@ -827,6 +855,15 @@ body {
 
 .patient-info-bar [data-tb-over] > .dropdown-menu {
   top: 100%;
+  max-height: var(--tb-sub-height, none);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: auto;
+}
+
+.patient-info-bar [data-tb-over][data-tb-up] > .dropdown-menu {
+  top: auto;
+  bottom: 100%;
 }
 
 #btn-nav-group[data-tb-over] > .btn {
@@ -839,17 +876,11 @@ body {
   border: none;
 }
 
-/* A host's buttons, each on a row of its own. They are the last in the menu and the panel ends with their first row: the
-   others bring the panel's look along. */
+/* A host's buttons, each on a row of its own: one entry of the menu, as high as it needs (ToolbarOverflow measures it). */
 .patient-info-bar[data-tb-more-open] #extension-tools[data-tb-over] {
-  flex-direction: column;
+  flex-flow: column nowrap;
   align-items: stretch;
   gap: 8px;
-  padding-bottom: 9px;
-  background: var(--navbar-bg);
-  border-radius: 0 0 6px 6px;
-  box-shadow: 0 0 0 8px var(--navbar-bg), 0 8px 24px 8px rgba(0, 0, 0, 0.45);
-  clip-path: inset(0 -40px -40px -40px);
 }
 
 #extension-tools[data-tb-over] .btn-group {
@@ -1628,15 +1659,6 @@ body {
   background: var(--border-color, #30363d);
 }
 
-/* A narrow pane wraps its placeholder message rather than running it into the next pane. */
-.viewport-grid-1x3 .viewer-placeholder,
-.viewport-grid-1x4 .viewer-placeholder,
-.viewport-grid-2x4 .viewer-placeholder,
-.viewport-grid-3x3 .viewer-placeholder {
-  width: 100%;
-  white-space: normal;
-}
-
 .viewport-pane {
   position: relative;
   display: flex;
@@ -1751,6 +1773,17 @@ body {
 [data-dv-overlay] .viewport-hud-top-right > *,
 [data-dv-overlay] .viewport-hud-bottom-right > * {
   margin-left: auto;
+}
+
+/* dir="auto" text (a description, a name): at the side of the box that its neighbours are at, whichever way it is
+   written; its "..." is at its own end. */
+.viewport-hud .hud-field,
+.viewport-hud .hud-title,
+.study-panel-desc,
+.thumb-item .thumb-title,
+.fm-series,
+.kis-label {
+  text-align: match-parent;
 }
 
 .viewport-hud .hud-field {
@@ -2584,16 +2617,20 @@ body {
   vector-effect: non-scaling-stroke;
 }
 
+/* It wraps: what it says may be why a study isn't shown. In a pane that is too low for it, its end is cut. */
 .viewer-placeholder {
   position: absolute;
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
+  width: 100%;
+  max-height: 100%;
+  overflow: hidden;
   color: var(--text-muted);
   font-size: 16px;
   text-align: center;
   padding: 20px;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 /* Shown only for the span of MprController.activate()'s own initial reformat request - the
@@ -2951,14 +2988,14 @@ body.surface-page {
   flex-direction: column;
 }
 
-/* On the bar's colour: text that can't be seen on that is refused (config.theme, src/config/apply.js). */
+/* On the bar's colour: text that can't be seen on that is refused (config.theme, src/config/apply.js). Always whole: it
+   wraps. */
 .surface-patient {
   background: var(--navbar-bg);
   padding: 4px 10px;
   font-weight: 600;
-  white-space: pre;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .surface-patient[hidden] {

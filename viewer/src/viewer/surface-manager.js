@@ -23,6 +23,11 @@
  *    proven to be the same patient is not shown: the pane says why, and the list of studies too.
  *  - A window has one owner. Another viewer that takes it (a second tab of the host's) gets new elements there, and
  *    calls lease.lost() of this one, which then has nothing in it any more (_lost).
+ *  - A window whose page doesn't come is "failed" after PAGE_MS. The page tries its stylesheet twice itself; its script
+ *    is asked for again by loading the page again: once by itself when it was refused, and when the window is opened
+ *    again. Only the surface page that isn't running is loaded again, which nobody can have anything in, and never over
+ *    a navigation of the host's (_adopt). One that comes later, or that the reader reloads, is taken (_check), if this
+ *    page was the last to open the window: otherwise it may be meant for another viewer.
  *  - Whatever was waited for may come too late: _wants asks, for each opening of a window, whether it still counts.
  *  - close() leaves the windows open and blank, for the host's next viewer to take over; closeAll() closes them.
  *  - The bar at the top of the viewer names the screens that don't show, with "Open screens" (blocked windows open in a
@@ -44,6 +49,80 @@ function within(promise, ms, late) {
 }
 
 const reason = (error) => (error && error.message ? error.message : error);
+
+// The surface page's script: the module itself, or the package's entry point for it.
+const SURFACE_SCRIPTS = ((script) => {
+  if (!script || !script.src) return [];
+  return ["../surface/index.js", "../../surface.js"].map((path) => new URL(path, script.src).href);
+})(typeof document === "undefined" ? null : document.currentScript);
+
+// Whether this is the surface page (index.html beside src/surface/index.js, or a page of the host's own with that
+// script), which isn't there for an owner: its script or its styles have not come.
+function isSurfaceNotRunning(w) {
+  const scripts = [...w.document.querySelectorAll('script[type="module"][src]')];
+  return !w.DVSurface && scripts.some((script) => SURFACE_SCRIPTS.includes(script.src.split(/[?#]/)[0]));
+}
+
+function documentOf(w) {
+  try {
+    return w.document;
+  } catch {
+    return null; // of another origin
+  }
+}
+
+// Whether the surface page is there, for one viewer or the other.
+function surfaceOf(w) {
+  try {
+    return w.DVSurface || null;
+  } catch {
+    return null; // of another origin
+  }
+}
+
+// Whether this page was the last to open the window: opening it by its name says so anew, and a reload keeps it.
+function isOpener(w) {
+  try {
+    return w.opener === window;
+  } catch {
+    return false;
+  }
+}
+
+// Whether the page that is in the window now is being left, for another one or for itself: `left` from then on.
+function watchLeaving(w) {
+  const watch = { left: false, off() {} };
+  const onLeave = () => {
+    watch.left = true;
+  };
+  try {
+    w.addEventListener("beforeunload", onLeave);
+    watch.off = () => {
+      try {
+        w.removeEventListener("beforeunload", onLeave);
+      } catch {
+        // another page
+      }
+    };
+  } catch {
+    // of another origin
+  }
+  return watch;
+}
+
+// window -> the document in it that the surface page didn't come in. Emptied with the session: it holds on to both.
+const stuck = new Map();
+
+// They are watched while the host is asked for a window: it may send one of them to an address as it gives it.
+// -> window -> { doc, leaving }
+function watchStuck() {
+  const watched = new Map();
+  for (const [w, doc] of stuck) {
+    if (w.closed || documentOf(w) !== doc) stuck.delete(w);
+    else watched.set(w, { doc, leaving: watchLeaving(w) });
+  }
+  return watched;
+}
 
 // window -> the token of the session of this page that has it, or is opening it.
 const holders = new WeakMap();
@@ -85,6 +164,12 @@ class LeftWindows {
 class SurfaceManager {
   static SURFACE_PREFIX = "surface-";
   static PAGE_MS = 10000; // for a window's page to load
+  // From the load event of a window, by which its script has run or failed, until that is asked for again; and how long
+  // a navigation of the host's may take to begin.
+  static SCRIPT_MS = 500;
+  // The same for a page that was there before the host was asked: the host may have sent the window elsewhere as it
+  // gave it, and that page goes only when the other one answers.
+  static OLD_MS = 5000;
   static BLANK_MS = 1000; // for a window to show that it is blank
   static OPEN_MS = 2000; // for the host to open the windows, before the study is drawn without them
   static POLL_MS = 250;
@@ -163,10 +248,12 @@ class SurfaceManager {
     this.onChecked = onChecked || (() => {});
     this.primary = DVHostStation.MAIN;
     // { screen, id (the grid's), section, state, window, handle, doc, lease, mirror, filled, hungLayout, attempt,
-    //   flight, loading }
+    //   flight, loading, late, lateDoc, isOpener }
     // state: "opening" | "ready" | "blocked" | "failed" | "closed" | "taken"
     // attempt: counts its openings; what comes back for an earlier one isn't wanted any more (_wants). flight: the
-    // promise of the one under way, until the window is there and blank; loading: its page is waited for.
+    //   promise of the one under way, until the window is there and blank; loading: its page is waited for. late:
+    //   "failed" because the page didn't come in time; it still may. lateDoc: the document that was then taken, which
+    //   is done once. isOpener: whether this page was the last to open the window when the host gave it.
     this.surfaces = [];
     this.entry = null;
     this.hanging = null;
@@ -285,6 +372,9 @@ class SurfaceManager {
       attempt: 0,
       flight: null,
       loading: false,
+      late: false,
+      lateDoc: null,
+      isOpener: false,
     };
   }
 
@@ -315,8 +405,14 @@ class SurfaceManager {
 
   async _openOnce(surface, wanted) {
     surface.state = "opening";
+    surface.late = false;
+    const asked = performance.timeOrigin + performance.now();
+    const watched = watchStuck();
     const { window: w, state } = await this.station.open(surface.screen.id);
+    const known = watched.get(w) || null;
+    watched.forEach((one) => one !== known && one.leaving.off());
     if (!wanted()) {
+      if (known) known.leaving.off();
       this._unwanted(surface, w);
       return;
     }
@@ -326,15 +422,17 @@ class SurfaceManager {
       return;
     }
     surface.window = w;
+    surface.isOpener = isOpener(w);
     holders.set(w, this._token);
     // What is in the window now goes first. Its page may be another one a moment later (the host loads it again):
     // _adopt waits for a page in any case, and _check takes a new one over.
     const blank = this._takeOver(surface);
     if (!blank) {
       surface.loading = true;
-      this._adopt(surface, wanted);
+      this._adopt(surface, wanted, { asked, known });
       return;
     }
+    if (known) known.leaving.off();
     const isBlank = await within(blank.then(() => true), SurfaceManager.BLANK_MS, false);
     if (!wanted()) return;
     if (isBlank) {
@@ -375,26 +473,124 @@ class SurfaceManager {
     }
   }
 
-  // Waits for the window's page, PAGE_MS at most.
-  async _adopt(surface, wanted) {
-    const until = Date.now() + SurfaceManager.PAGE_MS;
-    while (wanted()) {
-      if (this._gone(surface.window)) surface.state = "closed";
-      else if (this._takeOver(surface)) {
-        surface.loading = false;
-        this._ready(surface);
-        return;
-      } else if (Date.now() > until) {
-        surface.state = "failed";
-        console.warn("[screens] the window of screen", surface.screen.id, "has not loaded the surface page");
-      }
-      if (surface.state !== "opening") {
-        surface.loading = false;
-        this._sectionsLate();
-        return;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 50));
+  // The surface page in that window is loaded again if it still isn't running. That also ends a request that nothing
+  // comes for. Another page, and one that a viewer can have, stays.
+  _loadAgain(w) {
+    try {
+      if (isSurfaceNotRunning(w)) w.location.reload();
+    } catch {
+      // of another origin
     }
+  }
+
+  // Whether the surface page is in that window, loaded but for its script, which was refused.
+  _isWithoutScript(w) {
+    try {
+      const { document: doc } = w;
+      if (doc.readyState !== "complete" || doc.querySelector(".surface-page")) return false;
+      return isSurfaceNotRunning(w);
+    } catch {
+      return false;
+    }
+  }
+
+  // Waits for the window's page, PAGE_MS at most. known: { doc, leaving } of a window the page didn't come in before,
+  // as it was when the host was asked (`asked`, ms since 1970). That document, and once one without its script, is
+  // loaded again after SCRIPT_MS (OLD_MS for an older one), unless the window is being sent to a page by then: the
+  // host's navigation wins.
+  async _adopt(surface, wanted, { asked = 0, known = null } = {}) {
+    const w = surface.window;
+    const until = Date.now() + SurfaceManager.PAGE_MS;
+    // The page in the window that is to be loaded again.
+    const { SCRIPT_MS, OLD_MS } = SurfaceManager;
+    let broken = known && { ...known, isKnown: true, since: Date.now(), pause: SCRIPT_MS, isDone: false };
+    let again = false; // by itself
+    try {
+      while (wanted()) {
+        if (this._gone(w)) surface.state = "closed";
+        else if (this._isTakenMeanwhile(surface)) {
+          this._yield(surface);
+          return;
+        } else if (this._takeOver(surface)) {
+          stuck.delete(w);
+          surface.loading = false;
+          this._ready(surface);
+          return;
+        } else if (Date.now() > until) {
+          surface.state = "failed";
+          surface.late = true;
+          stuck.set(w, documentOf(w));
+          console.warn("[screens] the window of screen", surface.screen.id, "has not loaded the surface page");
+        } else {
+          if (broken && broken.doc !== documentOf(w)) {
+            broken.leaving.off();
+            broken = null;
+          }
+          if (!broken && !again && this._isWithoutScript(w)) {
+            const pause = w.performance.timeOrigin < asked ? OLD_MS : SCRIPT_MS;
+            broken = { doc: documentOf(w), leaving: watchLeaving(w), since: Date.now(), pause, isDone: false };
+            stuck.set(w, broken.doc);
+          }
+          const isDue = broken && !broken.isDone && Date.now() - broken.since >= broken.pause;
+          if (isDue && !broken.leaving.left) {
+            broken.isDone = true;
+            again = again || !broken.isKnown;
+            this._loadAgain(w);
+          }
+        }
+        if (surface.state !== "opening") {
+          surface.loading = false;
+          this._sectionsLate();
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    } finally {
+      if (broken) broken.leaving.off();
+    }
+  }
+
+  // The page in a window that was given up is there after all: its script took long, or the reader has reloaded it.
+  // Nobody asked for it: only a window that no other page has opened since, and each document once.
+  _isThereLate(surface) {
+    const { window: w } = surface;
+    if (surface.state !== "failed" || !surface.late || this._yielded || this._gone(w) || !isOpener(w)) return false;
+    const page = surfaceOf(w);
+    return !!page && page.version === 1 && !page.owned && surface.lateDoc !== documentOf(w);
+  }
+
+  // Whether another viewer has the window that this one gave up.
+  _isOthers(surface) {
+    if (surface.state !== "failed" || this._gone(surface.window)) return false;
+    const page = surfaceOf(surface.window);
+    return !!page && page.owned;
+  }
+
+  // The same while its page is waited for: another page has opened it since, and has it.
+  _isTakenMeanwhile(surface) {
+    const page = surfaceOf(surface.window);
+    return !!page && page.owned && surface.isOpener && !isOpener(surface.window);
+  }
+
+  _yield(surface) {
+    this._forgetWindow(surface);
+    surface.loading = false;
+    surface.state = "taken";
+    this._yielded = true;
+    if (surface.section) this._sectionsLate();
+    else this._changed();
+  }
+
+  // The same as when "Open screen" is clicked, but that the host isn't asked: the window is there.
+  _takeLate(surface) {
+    const attempt = ++surface.attempt;
+    surface.state = "opening";
+    surface.late = false;
+    surface.lateDoc = documentOf(surface.window);
+    surface.loading = true;
+    this._changed();
+    if (!surface.section) this._relay(); // the study was not hung on it
+    this._adopt(surface, () => this._wants(surface, attempt));
   }
 
   // Another viewer has the window now, and calls this as it takes it, before it shows anything: whatever this page has
@@ -428,7 +624,7 @@ class SurfaceManager {
 
   _forgetWindow(surface) {
     if (surface.window && holders.get(surface.window) === this._token) holders.delete(surface.window);
-    surface.window = null;
+    surface.window = surface.lateDoc = null;
   }
 
   // Unless it is another viewer's by now.
@@ -608,6 +804,8 @@ class SurfaceManager {
     }
     if (out) return;
     for (const surface of this.surfaces) {
+      if (this._isOthers(surface)) this._yield(surface);
+      else if (this._isThereLate(surface)) this._takeLate(surface);
       if (surface.state !== "ready") continue;
       if (this._gone(surface.window) || !surface.handle.live) {
         const state = this._gone(surface.window) ? "closed" : "taken";
@@ -795,6 +993,7 @@ class SurfaceManager {
       this._forgetWindow(surface);
     }
     this.surfaces = [];
+    stuck.clear();
     this.grid.studyGuard = null;
     this.entry = this.hanging = null;
     if (this._bar) this._bar.remove();

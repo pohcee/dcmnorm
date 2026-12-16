@@ -53,6 +53,9 @@ function handler(req, res) {
     res.writeHead(204).end();
     return;
   }
+  // A browser with the cookie hold=<name> asks for that file and never gets an answer.
+  const hold = /(?:^|; )hold=([^;]+)/.exec(req.headers.cookie || "");
+  if (hold && path.basename(rel) === hold[1]) return;
   let file = path.join(APP, rel);
   if (file !== APP && !file.startsWith(APP + path.sep)) {
     res.writeHead(403).end();
