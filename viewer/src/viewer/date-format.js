@@ -2,12 +2,15 @@
  * DVDateFormat - how the viewer writes a DICOM date (DA, YYYYMMDD) wherever it shows one: the patient bar, the series
  * list, a prior's label, the documents window and the study picker all go through format().
  *
- *   set("YYYYMMDD" | "YYYY-MM-DD" | "MM/DD/YYYY") -> boolean   the format; an unknown one is named on the console and ignored
- *   get()                                                       the format now (default "YYYY-MM-DD")
- *   format(da) -> string                                         a whole, real calendar date written in the format; anything
- *                                                                else (a year only, "2026.12.01", month 13, text) is returned as
- *                                                                stored; a missing value is ""
- *   onChange(fn) -> off                                          fn(format) after the format changed
+ *   set("YYYYMMDD" | "YYYY-MM-DD" | "MM/DD/YYYY") -> boolean
+ *       the format; an unknown one is named on the console and ignored
+ *   get()
+ *       the format now (default "YYYY-MM-DD")
+ *   format(da) -> string
+ *       a whole, real calendar date written in the format; anything else (a year only, "2026.12.01", month 13, a
+ *       day the month doesn't have, text) is returned as stored; a missing value is ""
+ *   onChange(fn) -> off
+ *       fn(format) after the format changed
  *
  * Classic script (UMD: module.exports in node).
  */
@@ -49,7 +52,8 @@
     // A real day of that month (leap years included).
     const probe = new Date(Date.UTC(2000, month - 1, day));
     probe.setUTCFullYear(Number(m[1]));
-    if (month < 1 || month > 12 || day < 1 || probe.getUTCMonth() !== month - 1 || probe.getUTCDate() !== day) return stored;
+    const real = month >= 1 && month <= 12 && probe.getUTCMonth() === month - 1 && probe.getUTCDate() === day;
+    if (!real || day < 1) return stored;
     if (current === "YYYYMMDD") return stored;
     if (current === "MM/DD/YYYY") return `${m[2]}/${m[3]}/${m[1]}`;
     return `${m[1]}-${m[2]}-${m[3]}`;

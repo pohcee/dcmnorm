@@ -34,8 +34,8 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function (root) {
   "use strict";
   const DV = (globalThis.DV = globalThis.DV || {});
-  // The element of this viewer's own markup (a host page may hold others of the same id); the popup's elements are made with
-  // the popup's own document, never found by id.
+  // The element of this viewer's own markup (a host page may hold others of the same id); the popup's elements are
+  // made with the popup's own document, never found by id.
   const byId = (id, doc) => (DV.byId ? DV.byId(id, doc) : doc.getElementById(id));
 
   const SC_CLASS_PREFIX = "1.2.840.10008.5.1.4.1.1.7";
@@ -56,7 +56,9 @@
     if (!entry || !entry.metadata) return out;
     const raw = new Map();
     for (const series of entry.metadata.series || []) {
-      for (const inst of series.instances || []) if (inst && inst.SOPInstanceUID) raw.set(inst.SOPInstanceUID, { series, inst });
+      for (const inst of series.instances || []) {
+        if (inst && inst.SOPInstanceUID) raw.set(inst.SOPInstanceUID, { series, inst });
+      }
     }
     const seen = new Set();
     for (const part of entry.seriesList || []) {
@@ -65,7 +67,8 @@
         if (!kind || !inst.sopInstanceUID || seen.has(inst.sopInstanceUID)) continue;
         seen.add(inst.sopInstanceUID);
         const found = raw.get(inst.sopInstanceUID) || {};
-        const title = text(found.inst && found.inst.DocumentTitle) || text(part.seriesDescription) || (kind === "pdf" ? "PDF" : "Image");
+        const title = text(found.inst && found.inst.DocumentTitle) || text(part.seriesDescription)
+          || (kind === "pdf" ? "PDF" : "Image");
         out.push({
           key: inst.sopInstanceUID,
           kind,
@@ -102,7 +105,8 @@
 
   const STYLE = [
     "body { margin: 0; font: 14px/1.4 sans-serif; background: #fff; color: #222; }",
-    "header { padding: 10px 16px; border-bottom: 1px solid #ccc; position: sticky; top: 0; background: #f4f4f4; z-index: 1; }",
+    "header { padding: 10px 16px; border-bottom: 1px solid #ccc; position: sticky; top: 0; background: #f4f4f4;"
+      + " z-index: 1; }",
     "header h1 { font-size: 16px; margin: 0; }",
     "header p { margin: 2px 0 0; color: #555; }",
     "nav { padding: 6px 16px; border-bottom: 1px solid #ddd; }",
@@ -131,6 +135,8 @@
       const entry = c && c.studyEntry && c.studyEntry.metadata ? c.studyEntry : null;
       return entry || (grid.currentStudyUid ? studyStore.getEntry(grid.currentStudyUid) : null) || null;
     }
+
+    const keyOf = (list) => list.map((d) => d.key).join("|");
 
     function currentEntry() {
       return grid.currentStudyUid ? studyStore.getEntry(grid.currentStudyUid) : null;
@@ -205,7 +211,9 @@
       let view = null;
       try {
         const response = await source.wsRequest("studies.pdf", {
-          studyInstanceUID: item.studyInstanceUID, seriesInstanceUID: item.seriesInstanceUID, sopInstanceUID: item.sopInstanceUID,
+          studyInstanceUID: item.studyInstanceUID,
+          seriesInstanceUID: item.seriesInstanceUID,
+          sopInstanceUID: item.sopInstanceUID,
         });
         if (my !== token) return;
         const bytes = response && response.dataBytes;
@@ -213,7 +221,6 @@
         view = new root.DVPdfDocument.PdfView({ container: box, doc, win: popup });
         cleanups.push(() => view.close());
         await view.open(bytes);
-        if (my !== token) view.close();
       } catch (error) {
         if (my !== token) return;
         box.setAttribute("class", "doc-pdf doc-pdf-failed");
@@ -224,7 +231,9 @@
     async function fillFrame(doc, box, item, frameIndex, my) {
       try {
         const response = await source.wsRequest("studies.render", {
-          studyInstanceUID: item.studyInstanceUID, seriesInstanceUID: item.seriesInstanceUID, sopInstanceUID: item.sopInstanceUID,
+          studyInstanceUID: item.studyInstanceUID,
+          seriesInstanceUID: item.seriesInstanceUID,
+          sopInstanceUID: item.sopInstanceUID,
           frameIndex, viewportWidth: 1600, viewportHeight: 1600, format: "jpeg",
         });
         if (my !== token) return;
@@ -232,7 +241,8 @@
         if (!(bytes instanceof Uint8Array) || bytes.length === 0) throw new Error("no data");
         const url = root.URL.createObjectURL(new root.Blob([bytes], { type: response.mimeType || "image/jpeg" }));
         cleanups.push(() => root.URL.revokeObjectURL(url));
-        box.appendChild(el(doc, "img", { src: url, alt: item.frames > 1 ? `${item.title}, frame ${frameIndex + 1}` : item.title }));
+        const alt = item.frames > 1 ? `${item.title}, frame ${frameIndex + 1}` : item.title;
+        box.appendChild(el(doc, "img", { src: url, alt }));
       } catch (error) {
         if (my !== token) return;
         box.setAttribute("class", "doc-frame doc-failed");
@@ -266,8 +276,8 @@
       boxes.forEach((frame) => observer.observe(frame));
     }
 
-    // The window's styles as a constructed stylesheet of the popup's own: no <style> element, so a host page whose policy
-    // forbids inline styles (the popup inherits it) still gets a styled window.
+    // The window's styles as a constructed stylesheet of the popup's own: no <style> element, so a host page whose
+    // policy forbids inline styles (the popup inherits it) still gets a styled window.
     function applyStyle(doc) {
       const Sheet = popup && popup.CSSStyleSheet;
       if (!Sheet || !("adoptedStyleSheets" in doc)) return;
@@ -293,7 +303,8 @@
       const body = doc.body;
       body.textContent = "";
       const patient = [text(md.PatientName).replace(/\^/g, " ").trim(), text(md.PatientID)].filter(Boolean).join(", ");
-      const study = [text(md.StudyDescription), root.DVDateFormat ? root.DVDateFormat.format(md.StudyDate) : text(md.StudyDate)].filter(Boolean).join(", ");
+      const date = root.DVDateFormat ? root.DVDateFormat.format(md.StudyDate) : text(md.StudyDate);
+      const study = [text(md.StudyDescription), date].filter(Boolean).join(", ");
       body.appendChild(el(doc, "header", null, [
         el(doc, "h1", { text: patient || "Patient" }),
         el(doc, "p", { text: study || "Study" }),
@@ -309,7 +320,7 @@
         ]));
         (item.kind === "pdf" ? fillPdf : fillImage)(doc, box, item, my);
       });
-      shown = { studyUid: entry.studyInstanceUID, current: grid.currentStudyUid, key: list.map((d) => d.key).join("|") };
+      shown = { studyUid: entry.studyInstanceUID, current: grid.currentStudyUid, key: keyOf(list) };
     }
 
     function open() {
@@ -360,18 +371,20 @@
       last = list;
       paintButton(list);
       if (!isOpen()) return;
-      const sameStudy = entry && shown && entry.studyInstanceUID === shown.studyUid && grid.currentStudyUid === shown.current;
+      const sameStudy = entry && shown && entry.studyInstanceUID === shown.studyUid
+        && grid.currentStudyUid === shown.current;
       if (!sameStudy || list.length === 0) {
         close();
         return;
       }
-      if (list.map((d) => d.key).join("|") !== shown.key) render(entry, list);
+      if (keyOf(list) !== shown.key) render(entry, list);
     }
 
     const onClick = () => open();
     const onMetadata = () => update();
     if (button && typeof button.addEventListener === "function") button.addEventListener("click", onClick);
-    if (events && typeof events.addEventListener === "function") events.addEventListener("dv:study-metadata-changed", onMetadata);
+    const METADATA = "dv:study-metadata-changed";
+    if (events && typeof events.addEventListener === "function") events.addEventListener(METADATA, onMetadata);
     const previousHook = grid.onStudyContext || null;
     grid.onStudyContext = update;
 
@@ -379,7 +392,7 @@
       destroyed = true;
       close();
       if (button && typeof button.removeEventListener === "function") button.removeEventListener("click", onClick);
-      if (events && typeof events.removeEventListener === "function") events.removeEventListener("dv:study-metadata-changed", onMetadata);
+      if (events && typeof events.removeEventListener === "function") events.removeEventListener(METADATA, onMetadata);
       if (grid.onStudyContext === update) grid.onStudyContext = previousHook;
     }
 
