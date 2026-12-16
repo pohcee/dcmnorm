@@ -240,11 +240,248 @@ test("a header of another patient than the summary's: failed; while the patient 
   await K.until(() => source.instanceState(studyUid, single.sop).state === "complete");
 });
 
+// Every place of the study, its series and its rows that names the patient.
+async function namesIn(source, studyUid) {
+  const metadata = await K.metadata(source, studyUid);
+  const all = [metadata, ...metadata.series, ...rowsOf(metadata)];
+  return [...new Set(all.map((o) => `${o.PatientName} ${o.PatientID}`))];
+}
+
+// The host gives other bytes under the content that it has told already, and no size; only what comes after is heard of.
+async function moveFrames(study, object, more = {}) {
+  const item = study.items.get(object.sop);
+  const { deliver } = study;
+  study.deliver = () => {};
+  study.withdraw(object.sop, 0);
+  item.object = { ...T.syntheticImage({ study: object.study, series: object.series, sop: object.sop, levels: object.levels, seriesNumber: 2, padding: 400, ...more }), size: undefined };
+  study.deliver = deliver;
+  await study.arrive(object.sop);
+  return item.object;
+}
+
+test("a part is taken back and others' bytes come, in one event: the patient stays the corrected one", async () => {
+  for (const summary of [false, true]) {
+    const made = T.syntheticStudy(1);
+    const object = { ...made.multiframe, size: undefined };
+    const storage = K.createFakeStorage();
+    const study = storage.study(made.studyUid);
+    study.list([object], { listing: "complete", summary: { studyInstanceUID: made.studyUid, modalities: ["CT"] } });
+    const name = { "00100010": "SYNTHETIC^BETA", "00100020": "SYN-91" };
+    if (summary) study.describe({ patientName: "SYNTHETIC^BETA", patientId: "SYN-91" });
+    study.header(object.sop, T.corrected(object.header, name));
+    await study.arrive(object.sop, prefixOf(object, 5));
+    const source = openSource(storage, made.studyUid, { timing: { poll: 1e6, idle: 1e6 } });
+    await source.ready;
+    assert.equal(K.middle(await K.image(source, object, 1)), object.levels[1]);
+    const moved = await moveFrames(study, object);
+    await K.until(() => source.studyState(made.studyUid).done);
+    await K.tick(60);
+    assert.deepEqual(await namesIn(source, made.studyUid), ["SYNTHETIC^BETA SYN-91"]);
+    assert.equal(K.middle(await K.image(source, moved, 7)), moved.levels[7]);
+    // Once it is whole, a part is taken back again: the header isn't kept, and asked for before the file is read.
+    study.before = async (call) => call === "headers" && K.tick(30);
+    const again = await moveFrames(study, moved, { padding: 900 });
+    study.describe({ studyDescription: "LATER" });
+    await K.until(() => source.studyState(made.studyUid).done);
+    for (let i = 0; i < 20; i += 1) {
+      assert.deepEqual(await namesIn(source, made.studyUid), ["SYNTHETIC^BETA SYN-91"]);
+      await K.tick(4);
+    }
+    assert.equal(again.levels.length, 8);
+    source.close();
+  }
+});
+
+test("a file that is read again is read with the host's header, not by itself", async () => {
+  const { storage, study, studyUid, objects, single } = K.listedStudy();
+  for (const object of objects) study.header(object.sop, T.corrected(object.header, { "00100010": "SYNTHETIC^BETA" }));
+  study.describe({ patientName: undefined });
+  for (const object of objects) await study.arrive(object.sop);
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  await K.until(() => source.studyState(studyUid).done);
+  const entry = source._openLink(studyUid).catalog.entries.get(single.sop);
+  const jobs = [];
+  const { _headerJob } = source;
+  source._headerJob = function (items, ...rest) {
+    jobs.push(...items.map((i) => [!!i.readable, !!i.dicom]));
+    return _headerJob.call(this, items, ...rest);
+  };
+  Object.assign(entry, { headerStale: true });
+  source._openLink(studyUid)._plan();
+  await K.until(() => source.studyState(studyUid).done);
+  assert.ok(jobs.length && jobs.every(([, dicom]) => dicom), JSON.stringify(jobs));
+  assert.deepEqual(await namesIn(source, studyUid), ["SYNTHETIC^BETA SYN-90"]);
+});
+
+test("a file without a host's header, of another patient than the summary's: failed, until summary or header say otherwise", async () => {
+  const { storage, study, studyUid, objects, single } = K.listedStudy(1, { header: false });
+  const other = T.syntheticImage({ study: studyUid, series: single.series, sop: single.sop, seriesNumber: 3, levels: [230], patient: { name: "OTHER^PERSON", id: "SYN-OTHER", birthDate: "19700101", sex: "O" } });
+  study.replace(other, { header: false });
+  for (const object of objects) await study.arrive(object.sop);
+  const source = openSource(storage, studyUid, { timing: { layout: 60 } });
+  await source.ready;
+  await K.until(() => source.studyState(studyUid).complete === objects.length - 1);
+  await K.until(() => source.instanceState(studyUid, single.sop).state === "failed");
+  const { error } = source.instanceState(studyUid, single.sop);
+  assert.match(error.message, /another patient ID/);
+  assert.equal(source.studyState(studyUid).done, false);
+  await assert.rejects(K.image(source, single), code("DV_STORAGE_FAILED"));
+  assert.ok(!JSON.stringify(await K.metadata(source, studyUid)).includes("OTHER^PERSON"));
+  const read = study.calls.readable;
+  await K.tick(300);
+  assert.equal(study.calls.readable, read, "the file isn't read again for it");
+  study.header(single.sop, single.header);
+  await K.until(() => source.studyState(studyUid).done);
+  assert.deepEqual(await namesIn(source, studyUid), ["SYNTHETIC^ALPHA SYN-90"]);
+  assert.equal(K.middle(await K.image(source, single)), 230);
+});
+
+test("the summary's patient ID is corrected after the headers were taken: they are waited for, and failed if they never follow", async () => {
+  for (const header of [true, false]) {
+    const { storage, study, studyUid, objects } = K.listedStudy(1, { header });
+    for (const object of objects) await study.arrive(object.sop);
+    const source = openSource(storage, studyUid);
+    await source.ready;
+    await K.until(() => source.studyState(studyUid).done);
+    source.news.length = 0;
+    const value = { "00100010": "SYNTHETIC^BETA", "00100020": "SYN-91" };
+    study.describe({ patientName: "SYNTHETIC^BETA", patientId: "SYN-91" });
+    await K.until(() => source.news.length);
+    assert.equal(source.studyState(studyUid).done, false, "not whole with the old patient's headers");
+    assert.deepEqual(await namesIn(source, studyUid), ["SYNTHETIC^BETA SYN-91"]);
+    assert.ok(source.news.every((n) => n.failed.size === 0));
+    correctAll(study, objects, value);
+    await K.until(() => source.studyState(studyUid).done);
+    assert.deepEqual(await namesIn(source, studyUid), ["SYNTHETIC^BETA SYN-91"]);
+    // And never: said, and cured by the summary.
+    study.describe({ patientId: "SYN-92" });
+    await K.until(() => source.studyState(studyUid).failed === objects.length);
+    assert.match(source.studyState(studyUid).failures[0].message, /another patient ID/);
+    study.describe({ patientId: "SYN-91" });
+    await K.until(() => source.studyState(studyUid).done);
+    assert.deepEqual(await namesIn(source, studyUid), ["SYNTHETIC^BETA SYN-91"]);
+    source.close();
+  }
+});
+
+test("a header that becomes ready after the file was read corrects the study too; one that says the same corrects nothing", async () => {
+  const { storage, study, studyUid, objects, single } = K.listedStudy(1, { header: false });
+  for (const object of objects) await study.arrive(object.sop);
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  await K.until(() => source.studyState(studyUid).done);
+  const line = async () => (await K.metadata(source, studyUid)).PatientName;
+  for (const object of objects.slice(1)) study.header(object.sop, T.corrected(object.header, { "00100010": "SYNTHETIC^BETA" }));
+  await K.until(async () => (await line()) === "SYNTHETIC^BETA", "the corrected name in the study's line");
+  study.describe({ patientName: "SYNTHETIC^GAMMA" });
+  await K.until(async () => (await line()) === "SYNTHETIC^GAMMA");
+  study.header(objects[0].sop, objects[0].header);
+  await K.until(() => source._openLink(studyUid).catalog.revision === study.revision && source.studyState(studyUid).done);
+  assert.equal(await line(), "SYNTHETIC^GAMMA");
+  assert.ok(single);
+});
+
+test("one header that the host can't give keeps no other away", async () => {
+  for (const bad of [[0], [0, 150, 240], [301]]) {
+    const studyUid = T.uid(9);
+    const objects = Array.from({ length: 302 }, (_, i) => T.syntheticImage({ study: studyUid, series: T.uid(9, 1), sop: T.uid(9, 1, i + 1), number: i + 1, levels: [1 + (i % 250)], rows: 10, cols: 10 }));
+    const storage = K.createFakeStorage();
+    const study = storage.study(studyUid);
+    study.list(objects, { listing: "complete", summary: K.summaryOf(studyUid, objects) });
+    const refused = new Set(bad.map((i) => objects[i].sop));
+    const { _item } = study;
+    let throws = 0;
+    study._item = function (sop) {
+      if (!refused.has(sop) || !new Error().stack.includes("headers")) return _item.call(this, sop);
+      throws += 1;
+      throw new Error("that one is broken");
+    };
+    const source = openSource(storage, studyUid, { timing: { layout: 20, poll: 60 } });
+    await source.ready;
+    await K.until(() => source._study(studyUid).instances.filter((r) => !r.standIn).length === objects.length - bad.length, `the other headers (${bad})`);
+    await K.until(() => source.studyState(studyUid).failed === bad.length, "the broken ones are said");
+    assert.ok(source.studyState(studyUid).failures.every((f) => refused.has(f.sop) && f.message === "that one is broken"));
+    const before = throws;
+    await K.tick(300);
+    assert.ok(throws - before <= 40 * bad.length, `${throws - before} calls in five polls`);
+    source.close();
+  }
+});
+
+test("a host that can give no header at all is asked a few times with each poll", async () => {
+  const studyUid = T.uid(9);
+  const objects = Array.from({ length: 250 }, (_, i) => T.syntheticImage({ study: studyUid, series: T.uid(9, 1), sop: T.uid(9, 1, i + 1), number: i + 1, levels: [9], rows: 10, cols: 10 }));
+  const storage = K.createFakeStorage();
+  const study = storage.study(studyUid);
+  study.list(objects, { listing: "complete", summary: K.summaryOf(studyUid, objects) });
+  let down = true;
+  study.before = async (call) => {
+    if (call === "headers" && down) throw new Error("no headers today");
+  };
+  const source = openSource(storage, studyUid, { timing: { layout: 20, poll: 50 } });
+  await source.ready;
+  await K.tick(500);
+  assert.ok(study.calls.headers < 80, `${study.calls.headers} calls in ten polls`);
+  down = false;
+  await K.until(() => source._study(studyUid).instances.filter((r) => !r.standIn).length === objects.length, "all of them", 2000);
+});
+
+test("thousands of images that failed cost no time that grows with their square", async () => {
+  const studyUid = T.uid(9);
+  const one = T.syntheticImage({ study: studyUid, series: T.uid(9, 1), sop: T.uid(9, 1, 1), levels: [9], rows: 10, cols: 10 });
+  const objects = Array.from({ length: 3000 }, (_, i) => ({ ...one, sop: T.uid(9, 1, i + 1) }));
+  const storage = K.createFakeStorage();
+  const study = storage.study(studyUid);
+  study.list(objects, { listing: "complete", header: false, summary: { studyInstanceUID: studyUid, modalities: ["CT"] } });
+  for (const { state } of study.items.values()) Object.assign(state, { bytes: "failed", error: { code: "DV_STORAGE_FAILED", message: "gone", retrying: false } });
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  const link = source._openLink(studyUid);
+  let best = Infinity;
+  for (let i = 0; i < 5; i += 1) {
+    source._forget(link);
+    const at = performance.now();
+    assert.equal(source._study(studyUid).instances.length, 3000);
+    best = Math.min(best, performance.now() - at);
+  }
+  assert.ok(best < 60, `${best} ms`);
+});
+
+test("a decoder that fails once isn't the image's damage; one that keeps stopping is said as that", async () => {
+  const { storage, study, studyUid, objects, single, multiframe } = K.listedStudy();
+  for (const object of objects) await study.arrive(object.sop);
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  await K.until(() => source.studyState(studyUid).done);
+  const { run } = source._pool;
+  let failures = 1;
+  const stop = (op) => (op === "frame" || op === "render") && failures > 0;
+  source._pool.run = function (op, ...rest) {
+    if (!stop(op)) return run.call(this, op, ...rest);
+    failures -= 1;
+    return Object.assign(Promise.reject(new Error("memory access out of bounds")), { jobId: -1 });
+  };
+  await K.tick(30);
+  source.news.length = 0;
+  assert.equal(K.middle(await K.image(source, single)), 230);
+  failures = 1;
+  await source.wsRequest("studies.render", { studyInstanceUID: studyUid, sopInstanceUID: single.sop, frameIndex: 0, viewportWidth: 64, viewportHeight: 64, format: "jpeg" });
+  assert.deepEqual([source.studyState(studyUid).done, source.news.length], [true, 0]);
+  failures = 2;
+  await assert.rejects(K.image(source, multiframe, 3));
+  const { state, error } = source.instanceState(studyUid, multiframe.sop);
+  assert.deepEqual([state, error.code], ["failed", "DV_WORKERS_UNAVAILABLE"]);
+  assert.doesNotMatch(error.message, /pixel data/);
+  assert.equal(K.middle(await K.image(source, multiframe, 3)), multiframe.levels[3]);
+  assert.equal(source.studyState(studyUid).done, true);
+});
+
 // ---- tried again ------------------------------------------------------------------------------------------------------------
 
 test("events without end hold back no retry, and make one call at a time", async () => {
   const { storage, study, studyUid, objects } = K.listedStudy();
-  let failures = 1;
+  let failures = 4; // as many as make it wait for the next poll
   let running = 0;
   let most = 0;
   study.before = async (call) => {

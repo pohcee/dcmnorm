@@ -73,7 +73,9 @@ test("a study whose list is empty opens, with what the summary says of it, and g
   const empty = await K.metadata(source, studyUid);
   assert.deepEqual([empty.series.length, empty.PatientName, empty.StudyDescription], [0, "SYNTHETIC^ALPHA", "SYNTHETIC STUDY 1"]);
   study.list([single]);
-  await K.until(() => source.news.some((n) => n.layout));
+  // Told when it is listed, and again when its header has been read.
+  await K.until(async () => sops(await K.metadata(source, studyUid)).length === 1);
+  assert.ok(source.news.some((n) => n.layout));
   assert.deepEqual(sops(await K.metadata(source, studyUid)), [single.sop]);
 });
 
@@ -336,7 +338,7 @@ test("a corrected header: the new values show, one that was removed is gone, and
   });
   assert.equal(metadata.PatientName, "SYNTHETIC^CORRECTED");
   assert.equal(metadata.series[0].instances[0].StudyDescription, undefined, "the file still has it, the host removed it");
-  assert.ok(source.news.some((n) => n.layout));
+  await K.until(() => source.news.some((n) => n.layout), "the news of it");
   assert.equal(source.contentVersion(studyUid, single.series, single.sop), version);
   assert.equal(K.middle(await K.image(source, single)), 230);
 });

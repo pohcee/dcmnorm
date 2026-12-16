@@ -1,12 +1,13 @@
 // What a host's storage says of one study (docs/viewer-host-contract.md 3.1, 3.2), as the viewer has applied it: the
 // snapshot, then changes. Pure: no I/O, no clock. storage-source.js fills it and asks it; nothing else writes to it.
 //
-// An entry per instance: {sop, state (the host's InstanceState), version, read ("none" | "partial" | "complete": how much of the
-// file the source has read its header and frame index from), damage, trouble and headerTrouble (its file, its header could not be
-// had), undecoded (its pixels don't decode), correctedAt (the revision of its header's last correction, 0: none), ...what the
-// source keeps of it}. `version` goes up
-// when what may have been decoded from the instance is no longer its content: every cache key made from one has the version
-// in it, so nothing decoded before can be taken for what is there now.
+// An entry per instance: {sop, state (the host's InstanceState), version, read ("none" | "partial" | "complete": how
+// much of the file the source has read its header and frame index from), damage, trouble and headerTrouble (its file,
+// its header could not be had), undecoded (its pixels don't decode), correctedAt (the revision of its header's last
+// correction, 0: none), lateHeader (the revision at which the host's first header came after its file was read without
+// one), strange (the header taken for it has another patient ID than the summary has now), ...what the source keeps of
+// it}. `version` goes up when what may have been decoded from the instance is no longer its content: every cache key
+// made from one has the version in it, so nothing decoded before can be taken for what is there now.
 //
 // The states a reader sees (stateOf, studyState) come from here alone, and err to one side: an instance is "complete" only when
 // the host says that all its bytes are there and the viewer has read its header out of them, and a study only when its
@@ -130,7 +131,7 @@ export class StudyCatalog {
   _instance(state, diff) {
     let entry = this.entries.get(state.sop);
     if (!entry) {
-      entry = { sop: state.sop, state, version: 0, dropped: null, record: null, read: "none", damage: null, trouble: null, headerTrouble: null, undecoded: null, correctedAt: 0 };
+      entry = { sop: state.sop, state, version: 0, dropped: null, record: null, read: "none", damage: null, trouble: null, headerTrouble: null, undecoded: null, correctedAt: 0, lateHeader: 0, strange: false };
       this.entries.set(state.sop, entry);
       this._touchSeries(state.series);
       diff.added.push(entry);
@@ -148,6 +149,7 @@ export class StudyCatalog {
     const left = prev.bytes === "removed";
     const other = text(prev.headerContent) !== text(state.headerContent);
     if (prev.header === "ready" && state.header === "ready" && other) entry.correctedAt = this.revision;
+    if (prev.header !== "ready" && state.header === "ready" && entry.read !== "none") entry.lateHeader = this.revision;
     // One that is back had only its place kept.
     if (prev.header !== state.header || other || (left && state.bytes !== "removed")) diff.header.push(entry);
     if (left !== (state.bytes === "removed")) this._touchSeries(state.series);
@@ -176,7 +178,7 @@ export class StudyCatalog {
     if (state.bytes === "complete" && damage) return { state: "failed", error: damage };
     if (trouble || headerTrouble) return { state: "failed", error: trouble || headerTrouble };
     // A corrected header that has yet to be taken over: what is shown of the patient may be the old one's.
-    const current = entry.read === "complete" && !entry.headerStale && !entry.reading;
+    const current = entry.read === "complete" && !entry.headerStale && !entry.reading && !entry.strange;
     return { state: state.bytes === "complete" && current ? "complete" : "arriving" };
   }
 

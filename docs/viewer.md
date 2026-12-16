@@ -320,8 +320,12 @@ at its end is the same.
 What the viewer doesn't take from a host:
 - `open()` that hasn't answered in 30 seconds: `opened` is rejected with a code; for a prior its pane says so and it is
   asked for again. Other calls that fail are made again, and one that stays silent holds up no other image.
-- A header or a file of another object or study, or of another patient than the summary's: the image is failed and says
-  why. While a correction is under way the newer summary is waited for.
+- A header or a file of another object or study, or of another patient ID than the summary's: the image is failed and says
+  why. A file is compared where the host gives no header for it. While a correction is under way (one of header and
+  summary has the new ID already) the other is waited for; meanwhile the study isn't whole, and nothing says the old
+  patient once the summary names the new one.
+- A `headers()` call that fails: the rest of its headers is asked for by smaller calls, so one that the host can't give
+  keeps no other away. That one's image is failed and is asked for again.
 
 When a study is `revoked`, the one opened or a prior, the session ends: in the event itself the element is emptied, the
 workers are ended (with them every open file) and the textures dropped; then `closed` is told, with the reason.
