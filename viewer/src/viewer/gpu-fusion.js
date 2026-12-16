@@ -84,8 +84,9 @@ uniform bool uOverlayClipBelow;
 out vec4 fragColor;
 
 float applyVoiWindow(float physicalValue, float center, float width, bool invert) {
-  float denominator = max(width - 1.0, 1.0);
-  float mapped = (physicalValue - (center - 0.5)) / denominator + 0.5;
+  float mapped = width < 0.0 // see gpuWindowWidth
+    ? (physicalValue - center) / -width + 0.5
+    : (physicalValue - (center - 0.5)) / max(width - 1.0, 1.0) + 0.5;
   mapped = clamp(mapped, 0.0, 1.0);
   return invert ? 1.0 - mapped : mapped;
 }
@@ -253,7 +254,7 @@ GpuVolumeRenderer.prototype._drawFusedPlane = function (params) {
   const windowCenter = params.windowCenter != null ? params.windowCenter : meta.defaultWindowCenter;
   const windowWidth = params.windowWidth != null ? params.windowWidth : meta.defaultWindowWidth;
   gl.uniform1f(u.uWindowCenter, windowCenter != null ? windowCenter : 0);
-  gl.uniform1f(u.uWindowWidth, windowWidth != null ? windowWidth : 1);
+  gl.uniform1f(u.uWindowWidth, gpuWindowWidth(windowWidth, meta.defaultWindowFromRange));
   gl.uniform1i(u.uInvert, meta.invert ? 1 : 0);
 
   const slabThicknessMm = params.slabThicknessMm > 0 ? params.slabThicknessMm : 0;

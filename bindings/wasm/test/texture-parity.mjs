@@ -176,6 +176,19 @@ function enhancedMultiFrame() {
   return generated("enhanced_mr", datasetWrite({ transferSyntaxUid: EXPLICIT_LE, dataset }));
 }
 
+/** 4 frames without a window: three with a larger range than the one before, and one of a single value. */
+function windowless(slope = "1") {
+  const [rows, columns, frames] = [4, 5, 4];
+  const samples = Array.from({ length: frames }, (_, frame) => Array.from({ length: rows * columns }, (_, i) => (frame < 3 ? i * 10 * (frame + 1) : 70))).flat();
+  const dataset = sortElements([
+    ...imageElements({ sopClass: "1.2.840.10008.5.1.4.1.1.4", sopInstance: "1.2.3.4.87.9", rows, columns, frames, signed: false }),
+    el(0x00281052, "DS", "0"),
+    el(0x00281053, "DS", slope),
+    el(0x7fe00010, "OW", u16Bytes(samples)),
+  ]);
+  return generated(`windowless_${slope}`, datasetWrite({ transferSyntaxUid: EXPLICIT_LE, dataset }));
+}
+
 /** 8-bit PALETTE COLOR with 16-bit LUTs of 256 entries. */
 function paletteColor() {
   const rows = 4;
@@ -267,6 +280,8 @@ async function main() {
     return generated("mr_htj2k_rpcl", transcode(source.bytes, "1.2.840.10008.1.2.4.203"));
   })();
   const enhanced = enhancedMultiFrame();
+  const noWindow = windowless();
+  const smallRange = windowless("0.001");
   const palette = paletteColor();
   const mono1 = monochrome1();
   const series = ctSeries();
@@ -376,6 +391,10 @@ async function main() {
     [series.map((file) => ({ file })), {}],
     [series.map((file) => ({ file })), { windowCenter: 50, windowWidth: 350 }],
     [[{ file: enhanced, frameIndices: [2, 0, 1] }], {}],
+    [[{ file: noWindow, frameIndices: [0, 1, 2] }], {}],
+    [[{ file: noWindow, frameIndices: [1, 2] }], {}],
+    [[{ file: noWindow, frameIndices: [3, 0] }], {}],
+    [[{ file: smallRange, frameIndices: [0, 1, 2, 3] }], {}],
     [[{ file: fixture("issues/mono12_3x4_2frames.dcm"), frameIndices: [1, 0] }, { file: fixture("issues/mono12_3x4_2frames.dcm") }], {}],
     [[{ file: fixture("mr.dcm") }, { file: fixture("mr_small.dcm") }], {}, ERROR], // mismatched sizes
   ];
@@ -391,6 +410,11 @@ async function main() {
       opts,
     );
     assert.deepStrictEqual(viaSources.payload, result.payload, `${label}: DatasetSource payload`);
+    // A layer has the window that its frame has alone, whichever frames are beside it.
+    const alone = wasmSources.flatMap((s) => (s.frameIndices ?? [0]).map((frameIndex) => exportFrameTexture(s.source, { frameIndex, compression: "none" })));
+    assert.deepStrictEqual(result.layerWindowCenters, alone.map((t) => t.defaultWindowCenter), `${label}: layer windows`);
+    assert.deepStrictEqual(result.layerWindowWidths, alone.map((t) => t.defaultWindowWidth), `${label}: layer windows`);
+    assert.deepStrictEqual(result.layerWindowFromRange, alone.map((t) => t.defaultWindowFromRange), `${label}: layer windows`);
   }
 
   const rgbStackCases = [

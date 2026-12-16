@@ -19,7 +19,7 @@ use dcmnorm_dictionary::tags;
 
 use super::io::read_dicom_bytes;
 use super::texture_export::{
-    pack_volume_texture, window_from_stats, ContentKind, PackedTexture, QuantizeRule, SampleStats,
+    pack_volume_texture, window_or_range, ContentKind, PackedTexture, QuantizeRule, SampleStats,
     TextureCompression, TextureExportError, TextureMeta,
 };
 use super::volume::{
@@ -274,7 +274,7 @@ pub fn pack_stored_layers(
         .enumerate()
         .for_each(encode);
     let (sample_format, rescale_slope, rescale_intercept, lossless) = rule.output();
-    let default_window = default_window.or_else(|| Some(window_from_stats(&stats)));
+    let (default_window, window_from_range) = window_or_range(default_window, &stats);
     let bytes = payload.len() as u64;
     let native_dims = (layers.width, layers.height, layers.depth);
     let meta = TextureMeta {
@@ -294,10 +294,12 @@ pub fn pack_stored_layers(
         row_dir: [1.0, 0.0, 0.0],
         col_dir: [0.0, 1.0, 0.0],
         normal_dir: [0.0, 0.0, 1.0],
-        default_window_center: default_window.map(|(center, _)| center),
-        default_window_width: default_window.map(|(_, width)| width),
+        default_window_center: Some(default_window.0),
+        default_window_width: Some(default_window.1),
+        default_window_from_range: window_from_range,
         invert: false,
         layer_default_windows: Vec::new(),
+        layer_window_from_range: Vec::new(),
         layer_invert: Vec::new(),
         native_dims,
         downsampled: false,

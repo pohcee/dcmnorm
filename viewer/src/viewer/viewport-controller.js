@@ -102,6 +102,12 @@ function vcColorPassthroughEligible(metadata) {
     && String((metadata && metadata.TransferSyntaxUID) || "").trim() === JPEG_BASELINE_TRANSFER_SYNTAX_UID;
 }
 
+// A window's center or width as text: whole, with decimals for a window narrower than 1 (an image of small values).
+function vcWindowNumber(value, width) {
+  if (!(width > 0 && width < 1)) return `${Math.round(value)}`;
+  return `${Number(Number(value).toFixed(Math.min(20, 2 - Math.floor(Math.log10(width)))))}`;
+}
+
 function vcGetWindowLevelPresets(instanceMetadata) {
   if (!instanceMetadata) return [];
   const centers = vcParseBackslashNumbers(instanceMetadata.WindowCenter);
@@ -110,6 +116,7 @@ function vcGetWindowLevelPresets(instanceMetadata) {
   const count = Math.min(centers.length, widths.length);
   const presets = [];
   for (let i = 0; i < count; i++) {
+    if (!(widths[i] > 0)) continue; // no window
     const label = (explanations[i] || "").trim();
     presets.push({
       center: centers[i],
@@ -1011,7 +1018,7 @@ class ViewportController {
 
     const hasWindowLevel = this.currentWindowCenter != null && this.currentWindowWidth != null;
     if (hasWindowLevel) {
-      this.$root.find(".hud-windowlevel").text(`WL ${Math.round(this.currentWindowCenter)} / WW ${Math.round(this.currentWindowWidth)}`);
+      this.$root.find(".hud-windowlevel").text(`WL ${vcWindowNumber(this.currentWindowCenter, this.currentWindowWidth)} / WW ${vcWindowNumber(this.currentWindowWidth, this.currentWindowWidth)}`);
     } else {
       this.$root.find(".hud-windowlevel").text("");
     }
@@ -2091,9 +2098,9 @@ class ViewportController {
       const bounds = this.getWindowLevelBounds();
       $("#viewer-window-range").attr("max", Math.ceil(bounds.widthMax)).val(this.currentWindowWidth);
       $("#viewer-level-range").attr({ min: Math.floor(bounds.centerMin), max: Math.ceil(bounds.centerMax) });
-      $("#viewer-window-value").text(`${Math.round(this.currentWindowWidth)}`);
+      $("#viewer-window-value").text(vcWindowNumber(this.currentWindowWidth, this.currentWindowWidth));
       $("#viewer-level-range").val(this.currentWindowCenter);
-      $("#viewer-level-value").text(`${Math.round(this.currentWindowCenter)}`);
+      $("#viewer-level-value").text(vcWindowNumber(this.currentWindowCenter, this.currentWindowWidth));
     } else {
       $("#viewer-window-range").val(100);
       $("#viewer-window-value").text("N/A");
@@ -3004,7 +3011,10 @@ class ViewportController {
     if (!this.studyEntry || !this.selectedSeries) return null;
     const mprActive = !!(this.mprController && this.mprController.active);
     const nativeInfo = this.getNativeZoomInfo();
-    const window = this.currentWindowCenter != null && this.currentWindowWidth != null
+    // Only a window that was given: the range of the shown frame (or of the volume) is not the window of the other frames
+    // or files that this view is kept with, and the picture gets it again without it. 3D keeps its transfer function's.
+    const given = this._isVolumeRendering() || (mprActive ? this.mprController.windowGiven : this.shownWindowIsGiven());
+    const window = given && this.currentWindowCenter != null && this.currentWindowWidth != null
       ? { center: Number(this.currentWindowCenter), width: Number(this.currentWindowWidth) }
       : null;
     const prActive = !mprActive && !!(this.activePresentationStatePlan && this.selectedSeries.isPresentationStateReference);
@@ -3283,12 +3293,7 @@ class ViewportController {
           if (target.mpr.origin) m.origin = target.mpr.origin;
           m.slabThicknessMm = target.mpr.slabMm;
           m.slabProjection = target.mpr.projection;
-          if (target.window) {
-            m.windowCenter = target.window.center;
-            m.windowWidth = target.window.width;
-            this.currentWindowCenter = target.window.center;
-            this.currentWindowWidth = target.window.width;
-          }
+          if (target.window) m._useWindow(target.window.center, target.window.width, true);
           m.spacingMm = m._computeFitSpacingMm(m.rowDir, m.colDir) || m.spacingMm;
           m._renderCube();
           this._updateOrientationHud();
@@ -3703,6 +3708,19 @@ class ViewportController {
     return null;
   }
 
+  // Whether the shown frame's window was given: by the reader or a presentation state (askedWindow), or by the file. If
+  // not, currentWindowCenter/Width is the range of that frame's values, which says nothing about another picture.
+  shownWindowIsGiven() {
+    const selected = this.getSelectedImageInstance();
+    if (!selected) return false;
+    if (this.askedWindow(selected)) return true;
+    const md = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
+    if (!md) return false;
+    const groups = [plgFgItem(md.PerFrameFunctionalGroupsSequence, this.selectedFrameIndex || 0), plgFgItem(md.SharedFunctionalGroupsSequence)];
+    return [md, ...groups.map((group) => group && plgFgItem(group.FrameVOILUTSequence))]
+      .some((item) => item && splitDicomMultiValue(item.WindowCenter).length > 0 && splitDicomMultiValue(item.WindowWidth)[0] > 0);
+  }
+
   async _renderCurrentSeriesImage(overrideWindowCenter, overrideWindowWidth) {
     if (!this.selectedSeries) return;
     // Measures this call's own start-to-paint time (cache hit or cold WS round trip alike),
@@ -3919,13 +3937,7 @@ class ViewportController {
     // W/L adjustment, even though the texture that redraw needs was already sitting right there.
     //
     // Deliberately inlined here (mirroring the volume/stack blocks above) rather than routed
-    // through _renderCurrentSeriesImageViaGpu: that function prefers this.currentWindowCenter/
-    // Width over its effectiveWindowCenter/Width parameters, which is correct for ITS caller (a
-    // settle-DELAYED background upgrade, where the closure's effectiveWindowCenter can be up to
-    // ~400ms stale and this.currentWindowCenter reflects whatever's landed more recently) but
-    // wrong here: this check runs SYNCHRONOUSLY, within the SAME renderCurrentSeriesImage call
-    // that just computed effectiveWindowCenter/Width fresh - at this point
-    // this.currentWindowCenter/Width still holds the PREVIOUS render's values, not this one's.
+    // through _renderCurrentSeriesImageViaGpu: nothing has to be fetched or waited for.
     if (gpuUpgradeEligible) {
       const frameKey = `${selected.sopInstanceUID}:${requestFrameIndex}`;
       const renderer = this.mprController.gpuRenderer;
@@ -4323,10 +4335,6 @@ class ViewportController {
         });
       }
     }
-    // This render's window, not the previous image's (_renderCurrentSeriesImageViaGpu prefers currentWindow*, which a
-    // lossy render would have set first): the one asked for, else the texture's default - as the resident paths draw.
-    this.currentWindowCenter = effectiveWindowCenter != null ? effectiveWindowCenter : null;
-    this.currentWindowWidth = effectiveWindowWidth != null ? effectiveWindowWidth : null;
     try {
       const drawn = await this._renderCurrentSeriesImageViaGpu({
         selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, finishRenderUi: () => {}, sourceTransferSyntaxUid,
@@ -4397,9 +4405,10 @@ class ViewportController {
         if (this.mprController.active) return;
         const currentSelected = this.getSelectedImageInstance();
         if (!currentSelected) return;
-        const windowCenter = this.currentWindowCenter != null ? this.currentWindowCenter : effectiveWindowCenter;
-        const windowWidth = this.currentWindowWidth != null ? this.currentWindowWidth : effectiveWindowWidth;
-        const applied = this.mprController.drawInstanceAsPlaneFromVolume(seriesInfo, currentSelected.sopInstanceUID, windowCenter, windowWidth);
+        // The window asked for, else the volume's, as every later slice is drawn: that of the last draw may be one image's
+        // own range.
+        const asked = this.askedWindow(currentSelected) || {};
+        const applied = this.mprController.drawInstanceAsPlaneFromVolume(seriesInfo, currentSelected.sopInstanceUID, asked.center, asked.width);
         if (!applied) return;
         this.showGpuCanvas();
         this.applyViewerImageState();
@@ -4907,8 +4916,11 @@ class ViewportController {
     if (layer == null) return false;
     stackMeta = renderer.stackMeta;
 
-    const windowCenter = this.currentWindowCenter != null ? this.currentWindowCenter : effectiveWindowCenter;
-    const windowWidth = this.currentWindowWidth != null ? this.currentWindowWidth : effectiveWindowWidth;
+    // The window asked for now, else the layer's own: that of the last draw may be another frame's.
+    const asked = this.askedWindow(currentSelected);
+    const layerDefaults = renderer.stackLayerDefaults(layer);
+    const windowCenter = asked ? asked.center : layerDefaults.windowCenter;
+    const windowWidth = asked ? asked.width : layerDefaults.windowWidth;
     renderer.resize();
     renderer.drawStackFrame({ layer, zoom: this._gpuFrameFitZoom(renderer, stackMeta), windowCenter, windowWidth });
     this.showGpuCanvas();
@@ -5051,18 +5063,24 @@ class ViewportController {
       this.studyStore.markInstanceFrameLosslessCached(selected, requestFrameIndex);
     }
 
-    // Uses whatever window/level is CURRENT at the moment this actually lands, not whatever was
-    // in effect when the upgrade was scheduled - same discipline every other tier's landing
-    // point uses (see _performGpuUpgrade's volume branch / _performFrameStackUpgrade). Every
-    // server-side landing point in renderCurrentSeriesImage already sets currentWindowCenter/
-    // Width before scheduling this, so it reflects the CURRENT effective W/L even when this
-    // itself is stale-scheduled data.
-    const windowCenter = this.currentWindowCenter != null ? this.currentWindowCenter
-      : (effectiveWindowCenter != null ? effectiveWindowCenter : frameMeta.defaultWindowCenter);
-    const windowWidth = this.currentWindowWidth != null ? this.currentWindowWidth
-      : (effectiveWindowWidth != null ? effectiveWindowWidth : frameMeta.defaultWindowWidth);
-    renderer.resize();
-    renderer.drawFrame({ zoom: this._gpuFrameFitZoom(renderer, frameMeta), windowCenter, windowWidth });
+    // The window asked for at the moment this actually lands, not when the upgrade was scheduled (the reader may have
+    // adjusted it), else the frame's own. Never that of the last draw: it may be another frame's.
+    const asked = this.askedWindow(selected);
+    let windowCenter = asked ? asked.center : frameMeta.defaultWindowCenter;
+    let windowWidth = asked ? asked.width : frameMeta.defaultWindowWidth;
+    let shownMeta = frameMeta;
+    // The series' volume landed meanwhile: the slice is drawn from it, in its window, as its neighbours are.
+    const seriesInfo = this._resolveGpuTierSeriesInfo(selected);
+    const fromVolume = this.mprController.isResidentVolumeFor(seriesInfo)
+      ? this.mprController.drawInstanceAsPlaneFromVolume(seriesInfo, selected.sopInstanceUID, asked && asked.center, asked && asked.width)
+      : null;
+    if (fromVolume) {
+      ({ windowCenter, windowWidth } = fromVolume);
+      shownMeta = fromVolume;
+    } else {
+      renderer.resize();
+      renderer.drawFrame({ zoom: this._gpuFrameFitZoom(renderer, frameMeta), windowCenter, windowWidth });
+    }
     // Draw first, reveal after - see ViewportController.getGpuCanvasElement's own doc for why
     // this order (not ensureGpuRenderer showing the canvas up front) is what avoids a visible
     // blip of stale/blank content on this swap.
@@ -5084,8 +5102,8 @@ class ViewportController {
     this.updateOverlayToolbar([], null);
     this.updateQualityHud(classifyDisplayQuality({
       mode: "client",
-      lossless: frameMeta.lossless,
-      downsampled: frameMeta.downsampled,
+      lossless: shownMeta.lossless,
+      downsampled: shownMeta.downsampled,
       sourceIsLossy: isLossyTransferSyntax(sourceTransferSyntaxUid),
       sourceTransferSyntaxUid,
     }));

@@ -383,7 +383,7 @@ pub use jpeg_ls_impl::{
     decode_jpeg_ls_pixel_data, encode_jpeg_ls_frame, encode_jpeg_ls_pixel_data,
 };
 
-#[cfg(test)]
+#[cfg(all(test, feature = "jpeg-ls-codec"))]
 mod tests {
     use super::{decode_jpeg_ls_pixel_data, encode_jpeg_ls_pixel_data};
     use crate::dicom_io::read_dicom_file;

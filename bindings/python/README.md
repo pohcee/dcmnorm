@@ -305,11 +305,15 @@ round-tripping to the server per interaction. Mirrors the CLI's `--output-type t
   frame_indices=None)` is a small class - construct one per source. The result's layer order is
   the flattened source order followed by each source's own `frame_indices` order - callers must
   supply sources in the exact order the client's own frame/instance index expects.
+  `layer_window_centers`/`layer_window_widths` are each frame's own window, as `export_frame_texture`
+  gives it: the file's, else that frame's range (so the brightness can vary between the frames of a
+  file without a window). `layer_window_from_range` says which are a range
+  (`default_window_from_range`: the default window): narrower than 1, such a window is `LINEAR_EXACT`.
 - `TextureExportResult`: `content_kind` (`"volume"|"image2d"|"framestack"`), `sample_format`
   (`"int16"|"uint16"`), `compression` (`"none"|"gzip"`), `lossless`, `width`, `height`, `depth`,
   `rescale_slope`, `rescale_intercept`, `row_spacing_mm`, `col_spacing_mm`, `slice_spacing_mm`,
   `origin` (3-element list), `row_dir`, `col_dir`, `normal_dir`, `default_window_center`,
-  `default_window_width`, `native_width`, `native_height`, `native_depth`, `downsampled`,
+  `default_window_width`, `default_window_from_range`, `native_width`, `native_height`, `native_depth`, `downsampled`,
   `payload_bytes_raw`, `payload_bytes_stored`, `data: bytes`. `texel * rescale_slope +
   rescale_intercept` recovers the physical value (e.g. HU). Geometry fields
   (`row_spacing_mm`/`origin`/`row_dir`/etc.) carry no meaning for `content_kind: "framestack"` -

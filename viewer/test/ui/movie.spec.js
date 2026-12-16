@@ -364,6 +364,7 @@ test.describe("Save Movie", () => {
   });
 
   test("3D: the pane's size changes while the movie is made, the movie's does not", async ({ page, context }) => {
+    test.setTimeout(120000); // two whole turns
     await withEncoder(context, { slowMs: 60 });
     await openVolume(page);
     const before = await paneState(page);
@@ -567,8 +568,27 @@ test.describe("Save Movie of frames that have a window and a rescale of their ow
     for (const [n, window] of windows) expect(furthest(movie.frames[n], ownPoints(n, window)), `frame ${n + 1}`).toBeLessThanOrEqual(2);
   });
 
-  test("a server that makes the movie is told a window only when the reader set one", async ({ page }, testInfo) => {
-    await openOwn(page, testInfo);
+  for (const [name, opts, off] of [["native", {}, 2], ["a video", { ts: MPEG2 }, 8], ["native with an overlay plane, rendered by the source", { extra: OVERLAY }, 2], ["a video with an overlay plane", { ts: MPEG2, extra: OVERLAY }, 8]]) {
+    test(`${name}, without a window: each frame in its own range of values, whichever is shown`, async ({ page, context }, testInfo) => {
+      test.setTimeout(60000);
+      await withEncoder(context);
+      await openOwn(page, testInfo, { ...opts, windows: false });
+      // Frame n holds whole numbers from 0 to 255 - 4n, and is to be shown from black to white.
+      const ramp = (n) => Array.from({ length: GRID.rows * GRID.columns * 3 }, (_, i) => (Math.round((at(OWN.cols, GRID.columns, Math.floor(i / 3) % GRID.columns) * (255 - 4 * n)) / (OWN.cols - 1)) * 255) / (255 - 4 * n));
+      for (const shown of [0, 35]) {
+        await page.evaluate(async (k) => { const c = viewportGrid.controllers[0]; c.selectedFrameIndex = k; await c.renderCurrentSeriesImage(); }, shown);
+        await openDialog(page);
+        const movie = await save(page);
+        expect(movie.count).toBe(OWN.frames);
+        movie.frames.forEach((frame, n) => expect(furthest(frame, ramp(n)), `frame ${n + 1}, saved at ${shown + 1}`).toBeLessThanOrEqual(off));
+      }
+    });
+  }
+
+  for (const windows of [true, false]) test(`a server that makes the movie is told a window only when the reader set one: frames ${windows ? "with" : "without"} a window`, async ({ page }, testInfo) => {
+    await openOwn(page, testInfo, { windows });
+    // The pane has drawn the shown frame in a window, the frame's own.
+    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].currentWindowWidth)).toBeGreaterThan(1);
     const asked = await page.evaluate(async () => {
       const c = viewportGrid.controllers[0];
       const seen = [];

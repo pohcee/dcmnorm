@@ -234,6 +234,9 @@ test("studies.imageTexture (CT): exactly dcmnorm-wasm's exportFrameTexture, wind
   assert.deepEqual(modalityOf(response), modalityOf(expected));
   assert.deepEqual([response.texture.rescaleSlope, response.texture.rescaleIntercept], [1, -1024]);
   assert.equal(response.texture.compression, "none");
+  // An invalid window in the tags is none: the texture's, the classic render's.
+  const VC = await import(path.join(__dirname, "../src/core/viewer-core/index.js"));
+  for (const WindowWidth of ["0", "-1"]) assert.deepEqual(VC.resolveDefaultWindowOptions({}, { WindowCenter: "40", WindowWidth }), {});
   // A window the request asks for.
   const asked = await source.wsRequest("studies.imageTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("1.2"), windowCenter: 10, windowWidth: 20 });
   assert.deepEqual([asked.texture.defaultWindowCenter, asked.texture.defaultWindowWidth], [10, 20]);

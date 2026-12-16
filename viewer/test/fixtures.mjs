@@ -639,14 +639,15 @@ export function colourClip(wasm, { frames = 30, rows = 96, cols = 128, ts = "1.2
  * A grey 8-bit multi-frame whose frames each have a window and a rescale of their own (patient SYN-A, study STUDY_CLIP): all
  * frames hold the same ramp of 0 to 255 from left to right; frame n has the window 60 + 3n / 80 and RescaleIntercept -n. So a
  * frame drawn with another frame's numbers has another brightness. Extra elements: `extra`. Written native, then
- * transcoded to `ts` (a video's too). {path, bytes, kind, sop, study, series, patient}.
+ * transcoded to `ts` (a video's too). `windows` false: no frame has a window, and frame n's ramp ends at 255 - 4n.
+ * {path, bytes, kind, sop, study, series, patient}.
  */
-export function perFrameWindows(wasm, { frames = 40, rows = 64, cols = 128, ts = "1.2.840.10008.1.2.1", extra = [] } = {}) {
+export function perFrameWindows(wasm, { frames = 40, rows = 64, cols = 128, ts = "1.2.840.10008.1.2.1", extra = [], windows = true } = {}) {
   const series = `${STUDY_CLIP}.2`;
   const sop = `${series}.1`;
-  const px = new Uint8Array(frames * rows * cols).map((_, i) => Math.round(((i % cols) * 255) / (cols - 1)));
+  const px = new Uint8Array(frames * rows * cols).map((_, i) => Math.round(((i % cols) * (windows ? 255 : 255 - 4 * Math.floor(i / (rows * cols)))) / (cols - 1)));
   const perFrame = Array.from({ length: frames }, (_, n) => [
-    el(0x00289132, "SQ", [[el(0x00281050, "DS", String(60 + 3 * n)), el(0x00281051, "DS", "80")]]),
+    ...(windows ? [el(0x00289132, "SQ", [[el(0x00281050, "DS", String(60 + 3 * n)), el(0x00281051, "DS", "80")]])] : []),
     el(0x00289145, "SQ", [[el(0x00281052, "DS", String(-n)), el(0x00281053, "DS", "1"), el(0x00281054, "LO", "US")]]),
   ]);
   const document = doc([
@@ -984,6 +985,42 @@ export function overlayCtStack(wasm, { count = 2 } = {}) {
     out.push({ name: `OVL/I${i}`, bytes: wasm.datasetWrite(document, {}), sop, kind: "dicom" });
   }
   return out;
+}
+
+/**
+ * A grey 16-bit multi-frame without a window (patient SYN-A, study STUDY_MIXED): `frames` frames of 32x32, black, with a
+ * 15x15 square of 500 in the middle and one pixel of 1000 + 200 * frame in the corner. So the square's brightness says
+ * which frames the automatic window was made from. -> {path, bytes, sop}
+ */
+// `blank`: the frames that hold one value; `tags`: elements added to the file's.
+export function untaggedLoop(wasm, { frames = 12, blank = [], photometric = "MONOCHROME2", tags = [] } = {}) {
+  const size = 32;
+  const px = new Uint16Array(frames * size * size);
+  for (let k = 0; k < frames; k += 1) {
+    if (blank.includes(k)) {
+      px.fill(700, k * size * size, (k + 1) * size * size);
+      continue;
+    }
+    px[k * size * size] = 1000 + 200 * k;
+    for (let r = 9; r < 24; r += 1) px.fill(500, (k * size + r) * size + 9, (k * size + r) * size + 24);
+  }
+  const series = `${STUDY_MIXED}.2`;
+  const sop = `${series}.1`;
+  const document = doc([
+    ...common({ ...ALPHA, study: STUDY_MIXED, series, sop, sopClass: "1.2.840.10008.5.1.4.1.1.4", modality: "MR", number: 1, seriesNumber: 1, date: "20261102", description: "MR SYNTHETIC" }),
+    el(0x00280002, "US", 1),
+    el(0x00280004, "CS", photometric),
+    el(0x00280008, "IS", String(frames)),
+    el(0x00280010, "US", size),
+    el(0x00280011, "US", size),
+    el(0x00280100, "US", 16),
+    el(0x00280101, "US", 12),
+    el(0x00280102, "US", 11),
+    el(0x00280103, "US", 0),
+    ...tags,
+    el(0x7fe00010, "OW", new Uint8Array(px.buffer)),
+  ]);
+  return { path: "LOOP/I1", bytes: wasm.datasetWrite(document, {}), sop };
 }
 
 /** `file`, an H.264 DICOM file with a bare stream, with another stream of `frames` square frames. */

@@ -74,7 +74,10 @@ function fsnDefaultOverlayWindow({ modality, suvFactor = null, meta = null, auto
   if (m === "PT" && suvFactor > 0) {
     return { low: FSN_DEFAULT_SUV_WINDOW.low / suvFactor, width: (FSN_DEFAULT_SUV_WINDOW.high - FSN_DEFAULT_SUV_WINDOW.low) / suvFactor };
   }
-  const dicom = meta && meta.defaultWindowWidth > 0 ? { center: meta.defaultWindowCenter, width: meta.defaultWindowWidth } : null;
+  let dicom = meta && meta.defaultWindowWidth > 0 ? { center: meta.defaultWindowCenter, width: meta.defaultWindowWidth } : null;
+  // The range of the values as a linear window (texture_export.rs window_from_stats): the overlay's is exact, from their
+  // minimum to their maximum.
+  if (dicom && meta.defaultWindowFromRange && dicom.width > 1) dicom = { center: dicom.center - 0.5, width: dicom.width - 1 };
   const source = dicom || (auto && auto.width > 0 ? auto : null);
   if (!source) return { low: 0, width: 1000 };
   if (m === "PT" || m === "NM") {

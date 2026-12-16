@@ -757,7 +757,13 @@ dcmnorm --mpr axial series_dir/*.dcm volume.gputex --texture-compression none
 A third texture kind, `ContentKind::FrameStack` (`"framestack"` in the sidecar), packs several
 independent original frames — a cine instance's own frames, or one file per instance in a
 non-MPR-eligible multi-image series — as one texture-array upload with no resampling and no
-physical geometry (`rowSpacing`/`origin`/etc. are meaningless for this kind). It has no CLI
+physical geometry (`rowSpacing`/`origin`/etc. are meaningless for this kind). The sidecar's
+`layerWindowCenters`/`layerWindowWidths` hold each frame's own window: the file's, else the range of
+that frame, as the CLI renders it, so the brightness can vary between the frames of a file without a
+window. `defaultWindowCenter`/`Width` is one window for the whole stack. `defaultWindowFromRange` and
+`layerWindowFromRange` (each layer's) say that a window is such a range, as neither the file nor the
+caller gave one. It is a DICOM linear window, except one narrower than 1, which is `LINEAR_EXACT`
+(PS3.3 C.11.2.1.3.2): the linear function has no window for a range below 1. This kind has no CLI
 invocation today; it's exposed only via each binding's own `exportFrameStackTexture`/
 `export_frame_stack_texture` — see [`bindings/node`](../bindings/node/)'s,
 [`bindings/python`](../bindings/python/)'s, or [`bindings/java`](../bindings/java/)'s own README.
@@ -1132,7 +1138,9 @@ right side; `horizontal` turns its front up, so a quarter turn shows the patient
 
 Unless `--output-width`/`--output-height`/`--vr-spacing` are given, every frame shares one default
 framing that fits the volume at every angle about that axis, so a long or wide volume is not clipped
-as it turns:
+as it turns. The grayscale modes without `--window-center`/`--window-width` also share one window, the
+range of the values of all frames, so that the brightness does not change during the turn (finding it
+takes a second pass, about twice the time):
 
 ```bash
 dcmnorm --vr composite --vr-turntable 72 --render-fps 24 series_dir/*.dcm spin.mp4

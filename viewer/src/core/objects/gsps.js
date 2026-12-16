@@ -156,6 +156,13 @@ function rescaleOf(image, modality) {
   return { slope, intercept, type: lo(image.rescaleType) || (modality === "CT" ? "HU" : "US") };
 }
 
+function windowOf(image) {
+  const w = isObj(image) && isObj(image.window) ? image.window : {};
+  const center = num(w.center);
+  const width = num(w.width);
+  return center !== null && width > 0 ? { center, width } : null;
+}
+
 /**
  * Why a measurement gets no GSPS, or null when it can have one: "mpr" | "sop_class_unknown" | "image_size_unknown" |
  * "colour_image" | "not_drawable".
@@ -211,11 +218,15 @@ export function buildMeasurementGsps({ facts, saveId, imageSeriesUid, seriesInst
   ds["00700084"] = pn(by) ? el("PN", pn(by)) : empty("PN"); // ContentCreatorName
   if (pn(by)) ds["00081070"] = el("PN", pn(by)); // OperatorsName
 
-  // Images (first-seen facts per SOP) and the frames each one is annotated on.
-  const images = new Map(); // sop -> {sopClass, image, frames: Set}
-  for (const i of measurements.length ? [] : emptyImages) images.set(i.sop, { sopClass: i.sopClass, image: i.image, frames: new Set() });
+  // Images (first-seen facts per SOP), the first window seen (the reader may have set it after the first measurement) and
+  // the frames each one is annotated on.
+  const images = new Map(); // sop -> {sopClass, image, window, frames: Set}
+  for (const i of measurements.length ? measurements : emptyImages) {
+    if (!images.has(i.sop)) images.set(i.sop, { sopClass: i.sopClass, image: i.image, window: null, frames: new Set() });
+    const seen = images.get(i.sop);
+    seen.window = seen.window || windowOf(i.image);
+  }
   for (const m of measurements) {
-    if (!images.has(m.sop)) images.set(m.sop, { sopClass: m.sopClass, image: m.image, frames: new Set() });
     if (Number.isInteger(m.frame) && m.frame >= 1) images.get(m.sop).frames.add(m.frame);
   }
   const imageRef = (sop, frames) => sopRefItem({ sopClass: images.get(sop).sopClass, sop, frames: frames || [] });
@@ -252,10 +263,9 @@ export function buildMeasurementGsps({ facts, saveId, imageSeriesUid, seriesInst
   }
   const byWindow = new Map();
   for (const [sop, i] of images) {
-    const w = isObj(i.image.window) ? i.image.window : null;
-    if (!w || num(w.center) === null || !(num(w.width) > 0)) continue;
-    const key = `${num(w.center)}/${num(w.width)}`;
-    if (!byWindow.has(key)) byWindow.set(key, { center: num(w.center), width: num(w.width), sops: [] });
+    if (!i.window) continue;
+    const key = `${i.window.center}/${i.window.width}`;
+    if (!byWindow.has(key)) byWindow.set(key, { ...i.window, sops: [] });
     byWindow.get(key).sops.push(sop);
   }
   if (byWindow.size) {

@@ -35,9 +35,11 @@ public final class TextureExportResult {
     private final double[] normalDir;
     private final Double defaultWindowCenter;
     private final Double defaultWindowWidth;
+    private final boolean defaultWindowFromRange;
     private final boolean invert;
     private final double[] layerWindowCenters;
     private final double[] layerWindowWidths;
+    private final boolean[] layerWindowFromRange;
     private final boolean[] layerInvert;
     private final int nativeWidth;
     private final int nativeHeight;
@@ -67,9 +69,11 @@ public final class TextureExportResult {
         this.normalDir = Json.asDoubleArray(meta.get("normalDir"));
         this.defaultWindowCenter = Json.asNullableDouble(meta.get("defaultWindowCenter"));
         this.defaultWindowWidth = Json.asNullableDouble(meta.get("defaultWindowWidth"));
+        this.defaultWindowFromRange = Json.asBoolean(meta.get("defaultWindowFromRange"));
         this.invert = Json.asBoolean(meta.get("invert"));
         this.layerWindowCenters = Json.asDoubleArray(meta.get("layerWindowCenters"));
         this.layerWindowWidths = Json.asDoubleArray(meta.get("layerWindowWidths"));
+        this.layerWindowFromRange = Json.asBooleanArray(meta.get("layerWindowFromRange"));
         this.layerInvert = Json.asBooleanArray(meta.get("layerInvert"));
 
         List<Object> nativeDims = Json.asList(meta.get("nativeDims"));
@@ -166,6 +170,13 @@ public final class TextureExportResult {
         return defaultWindowWidth;
     }
 
+    /** Whether the default window is the range of the values (neither the object nor the caller gave
+     * one). Such a window narrower than 1 is {@code LINEAR_EXACT}: black at center - width / 2, white
+     * at center + width / 2. */
+    public boolean isDefaultWindowFromRange() {
+        return defaultWindowFromRange;
+    }
+
     /** Whether the client shader should display {@code 1.0 - windowedIntensity} rather than
      * {@code windowedIntensity}. Always {@code false} for {@code contentKind: "volume"}. */
     public boolean isInvert() {
@@ -181,6 +192,11 @@ public final class TextureExportResult {
 
     public double[] getLayerWindowWidths() {
         return layerWindowWidths;
+    }
+
+    /** {@link #isDefaultWindowFromRange()} for each layer's window. */
+    public boolean[] getLayerWindowFromRange() {
+        return layerWindowFromRange;
     }
 
     public boolean[] getLayerInvert() {

@@ -40,6 +40,7 @@ function modalityValues(meta, bytes) {
 const VARIANTS = [
   ["with the fixture's WindowCenter/Width", { set: { WindowCenter: "1000", WindowWidth: "800" } }, { center: 1000, width: 800 }],
   ["without WindowCenter/Width (derived window)", { set: { RescaleSlope: "2", RescaleIntercept: "-100" }, remove: ["WindowCenter", "WindowWidth"] }, null],
+  ["with an invalid window (WindowWidth 0)", { set: { WindowWidth: "0" } }, null],
 ];
 
 for (const [name, edit, voi] of VARIANTS) {
@@ -50,8 +51,8 @@ for (const [name, edit, voi] of VARIANTS) {
     const legacy = W.toTextureResponse(wasm.exportFrameTexture(bytes, { frameIndex: 1, compression: "none" }));
     assert.deepEqual(Object.keys(meta).sort(), Object.keys(legacy.texture).sort());
     for (const key of ["contentKind", "width", "height", "depth", "invert", "compression", "lossless", "defaultWindowCenter", "defaultWindowWidth",
-      "rowSpacingMm", "colSpacingMm", "sliceSpacingMm", "origin", "rowDir", "colDir", "normalDir", "layerWindowCenters", "layerWindowWidths",
-      "layerInvert", "nativeWidth", "nativeHeight", "nativeDepth", "downsampled"]) {
+      "defaultWindowFromRange", "rowSpacingMm", "colSpacingMm", "sliceSpacingMm", "origin", "rowDir", "colDir", "normalDir", "layerWindowCenters", "layerWindowWidths",
+      "layerWindowFromRange", "layerInvert", "nativeWidth", "nativeHeight", "nativeDepth", "downsampled"]) {
       assert.deepEqual(meta[key], legacy.texture[key], key);
     }
     assert.equal(meta.compression, "none");
@@ -66,7 +67,8 @@ for (const [name, edit, voi] of VARIANTS) {
       assert.equal(meta.defaultWindowWidth, voi.width);
     } else {
       assert.ok(Number.isNaN(index.values.windowCenter[1]));
-      assert.equal(index.values.slope[1], 2);
+      assert.equal(index.values.slope[1], Number(edit.set.RescaleSlope ?? 1));
+      assert.equal(meta.defaultWindowFromRange, true);
     }
     // The same modality values as the legacy texture.
     assert.deepEqual(modalityValues(meta, result.dataBytes), modalityValues(legacy.texture, legacy.dataBytes));
@@ -86,11 +88,11 @@ test("image2dMeta: a frame's values as scalars, and colour", () => {
   assert.equal(meta.rescaleIntercept, 10);
   assert.equal(meta.invert, true);
   // modality values 7.5 and 20: window_from_stats
-  assert.equal(meta.defaultWindowCenter, 13.75);
-  assert.equal(meta.defaultWindowWidth, 12.5);
-  // A flat frame still gets a width of 1.
+  assert.equal(meta.defaultWindowCenter, 14.25);
+  assert.equal(meta.defaultWindowWidth, 13.5);
+  // A flat frame still gets a width of 1, above its value: black, as the renderer draws it.
   const flat = T.image2dMeta({ ...result, dataBytes: new Uint8Array(4) }, { values: null, frameIndex: 0 });
-  assert.equal(flat.defaultWindowCenter, 0);
+  assert.equal(flat.defaultWindowCenter, 1);
   assert.equal(flat.defaultWindowWidth, 1);
   assert.equal(flat.rescaleSlope, 1);
   assert.equal(flat.rescaleIntercept, 0);
@@ -100,6 +102,35 @@ test("image2dMeta: a frame's values as scalars, and colour", () => {
   assert.equal("defaultWindowCenter" in colour, false);
   assert.equal(colour.invert, false);
   assert.equal(colour.payloadBytesRaw, 16);
+});
+
+test("a window of the file with a width of 0 or less, or with one half missing, is none", () => {
+  const result = { frameIndex: 0, width: 2, height: 1, sampleFormat: "uint16", dataBytes: new Uint8Array(new Uint16Array([0, 99]).buffer) };
+  for (const [windowCenter, windowWidth] of [[40, 0], [40, -5], [40, NaN], [NaN, 400]]) {
+    const values = { slope: 1, intercept: 0, windowCenter, windowWidth, invert: false };
+    const meta = T.image2dMeta(result, { values });
+    assert.deepEqual([meta.defaultWindowCenter, meta.defaultWindowWidth, meta.defaultWindowFromRange], [50, 100, true]);
+    assert.deepEqual(T.stackMeta([result], { values: [values], frameIndices: [0] }).layerWindowWidths, [100]);
+  }
+});
+
+test("a range below 1 keeps its own width, also under a window that was asked for", () => {
+  const result = { frameIndex: 0, width: 2, height: 1, sampleFormat: "uint16", dataBytes: new Uint8Array(new Uint16Array([0, 254]).buffer) };
+  const values = { slope: 0.001, intercept: 0, windowCenter: NaN, windowWidth: NaN, invert: false };
+  const meta = T.image2dMeta(result, { values });
+  assert.ok(Math.abs(meta.defaultWindowWidth - 0.254) < 1e-6);
+  assert.ok(Math.abs(meta.defaultWindowCenter - 0.127) < 1e-6);
+  // As the export's: the fixture with a slope that leaves a range below 1.
+  const bytes = wasm.editTags(mr, { set: { RescaleSlope: "0.0001", RescaleIntercept: "0" }, remove: ["WindowCenter", "WindowWidth"] });
+  const decoded = decodeFrame(bytes, 1);
+  const ours = T.image2dMeta(decoded.result, { values: decoded.index.values, frameIndex: 1 });
+  const { texture } = W.toTextureResponse(wasm.exportFrameTexture(bytes, { frameIndex: 1, compression: "none" }));
+  for (const key of ["defaultWindowCenter", "defaultWindowWidth", "defaultWindowFromRange"]) assert.equal(ours[key], texture[key], key);
+  assert.ok(ours.defaultWindowWidth < 1);
+  const window = { windowCenter: 0.1, windowWidth: 0.2 };
+  for (const asked of [T.image2dMeta(result, { values, window }), T.withAskedWindow(meta, window)]) {
+    assert.deepEqual([asked.defaultWindowCenter, asked.defaultWindowWidth, asked.defaultWindowFromRange], [0.1, 0.2, true]);
+  }
 });
 
 test("sharedRescale: one slope/intercept for every layer, or null", () => {
@@ -129,11 +160,17 @@ test("assembleStack: layers in order; stackMeta: per-layer windows and invert", 
   assert.equal(meta.payloadBytesRaw, stack.length);
   assert.equal(meta.invert, true);
   assert.deepEqual(meta.layerInvert, [true, true, true]);
-  // The first layer's own window speaks for the stack; a layer without one takes the span of every layer.
+  // The first layer's own window speaks for the stack; a layer without one takes its own span, as image2dMeta gives it.
   assert.equal(meta.defaultWindowCenter, 50);
   assert.equal(meta.defaultWindowWidth, 60);
-  assert.deepEqual(meta.layerWindowCenters, [50, 21.5, 21.5]);
-  assert.deepEqual(meta.layerWindowWidths, [60, 23, 23]);
+  assert.deepEqual(meta.layerWindowCenters, [50, 21.5, 32]);
+  assert.deepEqual(meta.layerWindowWidths, [60, 3, 4]);
+  assert.deepEqual(meta.layerWindowFromRange, [false, true, true]);
+  assert.equal(meta.defaultWindowFromRange, false);
+  results.forEach((result, i) => {
+    const alone = T.image2dMeta(result, { values, frameIndex: i + 1 });
+    assert.deepEqual([meta.layerWindowCenters[i], meta.layerWindowWidths[i], meta.layerWindowFromRange[i]], [alone.defaultWindowCenter, alone.defaultWindowWidth, alone.defaultWindowFromRange]);
+  });
   const asked = T.stackMeta(results, { values, frameIndices: [1, 2, 3], window: { windowCenter: 1, windowWidth: 2 } });
   assert.equal(asked.defaultWindowCenter, 1);
   assert.equal(asked.defaultWindowWidth, 2);

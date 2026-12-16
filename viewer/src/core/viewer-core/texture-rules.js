@@ -268,7 +268,7 @@ function resolveDefaultWindowOptions(payload, instanceMetadata) {
   if (autoLevel && instanceMetadata) {
     const metaWindowCenter = parseOptionalFiniteNumber(instanceMetadata.WindowCenter);
     const metaWindowWidth = parseOptionalFiniteNumber(instanceMetadata.WindowWidth);
-    if (metaWindowCenter != null && metaWindowWidth != null) {
+    if (metaWindowCenter != null && metaWindowWidth > 0) { // a width of 0 or less is no window
       return { windowCenter: metaWindowCenter, windowWidth: metaWindowWidth };
     }
   }
