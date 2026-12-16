@@ -311,10 +311,17 @@ What a reader sees while a study is arriving:
 
 The prior studies are those that `related()` names, whenever it answers. A call that failed is made again, and so is
 opening a prior that failed: until then the pane that waits for the prior says what failed, never that there is none. A
-prior that has nothing stored yet, or no images, keeps its pane and says so until its first series comes. The host decides who is the same patient: only the open study and
-what `related()` named for it are shown. Where a prior's Patient ID, its issuer, the birth date or the name isn't the open
-study's, the prior's own stand in its pane (also where it is overlaid), in the list of studies and in the documents window,
-with what differs. A name that differs only in case, spaces or carets at its end is the same.
+prior that has nothing stored yet, or no images, keeps its pane and says so until its first series comes. The host decides
+who is the same patient: only the open study and what `related()` named for it are shown. Where a prior's Patient ID, its
+issuer, the birth date or the name isn't the open study's, the prior's own stand in its pane (also where it is overlaid),
+in the list of studies and in the documents window, with what differs. A name that differs only in case, spaces or carets
+at its end is the same.
+
+What the viewer doesn't take from a host:
+- `open()` that hasn't answered in 30 seconds: `opened` is rejected with a code; for a prior its pane says so and it is
+  asked for again. Other calls that fail are made again, and one that stays silent holds up no other image.
+- A header or a file of another object or study, or of another patient than the summary's: the image is failed and says
+  why. While a correction is under way the newer summary is waited for.
 
 When a study is `revoked`, the one opened or a prior, the session ends: in the event itself the element is emptied, the
 workers are ended (with them every open file) and the textures dropped; then `closed` is told, with the reason.
