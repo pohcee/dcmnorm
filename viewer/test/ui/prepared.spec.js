@@ -153,6 +153,9 @@ test("assets that come while the study is open: what is shown stays, and what is
   }, moved[0].sop);
   await expect(page.locator("#viewer .hud-quality").first()).toHaveText(/lossless/i, { timeout: 30000 });
   await expect.poll(() => page.evaluate(() => globalThis.DV.viewportGrid.controllers[0].showsItsContent)).toBe(true);
+  // The whole first series has been decoded, from its files.
+  await expect.poll(async () => (await decodeJobs(page)).frame).toBeGreaterThanOrEqual(grey.objects.length);
+  await expect.poll(() => page.evaluate((uid) => globalThis.DV.studyStore.source.loadCounts(uid).source, study)).toBe(grey.objects.length);
   const seen = await page.evaluate(async (sop) => {
     const s = window.__s;
     const levels = new Set();
