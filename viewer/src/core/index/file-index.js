@@ -21,10 +21,10 @@ import { metaTransferSyntax, normPath, MEDIA_STORAGE_DIRECTORY } from "../import
 import { providerFor, memorySpool } from "../providers/index.js";
 import { readFailure } from "../providers/worker-readable.js";
 import { toCachedFrameIndex } from "./frame-index-cache.js";
-import { flatFromDicomJson, mergeHeader } from "./dicom-json.js";
+import { entryFacts, headerResult, withHostHeader } from "./header-result.js";
 import { VIDEO_TRANSFER_SYNTAXES } from "../decode/video-ops.js";
 
-export { memorySpool };
+export { memorySpool, headerResult, withHostHeader };
 
 // The bound on a whole-file read: what is still read whole (no File Meta, deflated, no Pixel Data) and is larger is
 // listed unreadable ("too_big"). A Part 10 file with Pixel Data is never read whole here, whatever its size: its header
@@ -63,8 +63,6 @@ function dicomdirResult(base, item, source, wasm) {
     return { ...base, kind: "dicomdir", listed: [] };
   }
 }
-
-const FACT_KEYS = ["study", "series", "sop", "sopClass", "modality", "patientId", "patientName", "issuer", "birthDate", "studyDate", "studyTime", "studyDescription", "frames", "ts"];
 
 // Whether the encapsulated value at `offset` ends with its Sequence Delimitation Item inside the file (not cut short): its
 // length without the delimiter, or -1. Only the header path for files indexFrames refused uses it.
@@ -198,17 +196,11 @@ function indexedHeader(item, env, source, size, base, opts) {
     ...base,
     kind: "dicom",
     size,
-    facts: pick(facts, FACT_KEYS),
+    facts: entryFacts(facts),
     metadata,
     frameIndex: from === "cache" ? index : toCachedFrameIndex(index, env.wasm.version()),
     frameIndexFrom: from,
   };
-}
-
-function pick(object, keys) {
-  const out = {};
-  for (const key of keys) out[key] = object[key];
-  return out;
 }
 
 /** The whole-read bound of a header/frame op's options: wholeReadMaxBytes, or its alias maxInMemoryBytes (default 1 GiB). */
@@ -307,7 +299,7 @@ export function readFileHeader(item, env, opts = {}) {
     throwReadFailure(error);
     return unreadable("unparseable");
   }
-  return { ...base, kind: "dicom", size, facts: pick(facts, FACT_KEYS), metadata, frameIndex: null, frameIndexFrom: null };
+  return { ...base, kind: "dicom", size, facts: entryFacts(facts), metadata, frameIndex: null, frameIndexFrom: null };
 }
 
 function counter() {
@@ -465,30 +457,4 @@ export function summarize(index) {
     warnings: index.warnings,
     dicomdir: index.dicomdir,
   };
-}
-
-/**
- * An index entry from a header without its file: the result readFileHeader gives for a file, from the flat metadata of a host's
- * DICOM JSON (flatFromDicomJson; mergeHeader once the file's is known) for item {id, path, size?}. The same `{kind: "dicom",
- * facts, metadata, frameIndex: null}` that indexFiles groups, or `{kind: "unreadable", reason: "missing_uids"}` when the
- * header lacks a study, series or instance UID. `transferSyntax` is the caller's (the host's storage knows it); without it
- * `facts.ts` is "" until the file says it: a header carries no File Meta.
- */
-export function headerResult(item, flat, transferSyntax) {
-  const base = { id: item.id, path: item.path };
-  const facts = D.factsFromMetadata(flat);
-  if (!facts.study || !facts.series || !facts.sop) return { ...base, kind: "unreadable", reason: "missing_uids" };
-  facts.ts = transferSyntax || (flat && typeof flat.TransferSyntaxUID === "string" ? facts.ts : "");
-  return { ...base, kind: "dicom", size: item.size, facts: pick(facts, FACT_KEYS), metadata: flat, frameIndex: null, frameIndexFrom: null };
-}
-
-/**
- * A readFileHeader result with the host's header (DICOM JSON) merged into it (mergeHeader: whose value it is decides);
- * one that isn't "dicom" is returned as it is.
- */
-export function withHostHeader(result, dicom, wasm) {
-  if (result.kind !== "dicom") return result;
-  const { flat, omittedKeys } = flatFromDicomJson(wasm, dicom);
-  const metadata = mergeHeader(wasm, flat, result.metadata, omittedKeys);
-  return { ...result, facts: pick(D.factsFromMetadata(metadata), FACT_KEYS), metadata };
 }

@@ -60,6 +60,7 @@ import { FileListProvider } from "../providers/index.js";
 import { indexFiles, summarize, studySummary, wholeReadLimit } from "../index/file-index.js";
 import { createFrameIndexCache, frameIndexKey, isCacheable, availableIndexedDB } from "../index/frame-index-cache.js";
 import { createDecodePool, liveWorkers } from "./decode-pool.js";
+import { moduleWorkerFactory } from "./module-worker.js";
 import { createTextureLru } from "./texture-lru.js";
 import { chooseRoute } from "./frame-route.js";
 import { assembleStack, frameValuesAt, stackMeta, withAskedWindow } from "./frame-texture.js";
@@ -228,14 +229,6 @@ function frameHistograms(result, frameIndex, values, opts) {
 const cancelledError = () => coded("CANCELLED", "Request cancelled by the client before it finished");
 
 const studyUidOf = (payload) => String(payload.studyInstanceUID || payload.studyUid || "").trim();
-
-function moduleWorkerFactory(opts) {
-  return () => {
-    const worker = new Worker(new URL("./decode-worker.js", import.meta.url), { type: "module" });
-    worker.postMessage({ op: "init", ...(opts.wasmModuleUrl ? { wasmModuleUrl: opts.wasmModuleUrl } : {}), ...(opts.wasmModule ? { wasmModule: opts.wasmModule } : {}) });
-    return worker;
-  };
-}
 
 export class WasmStudySource {
   static isInteractiveRequest(action, payload) {
