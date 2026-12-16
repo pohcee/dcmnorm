@@ -229,7 +229,7 @@ test.describe("config", () => {
     await expect($(page, ".viewer-card-series")).toBeHidden();
     expect(await images()).toBeGreaterThan(before + 100);
     // Too narrow for the two side by side, the images still have all that the sidebar leaves, down to the status bar,
-    // also under the reading station's bar.
+    // also under the bar about other screens.
     await page.setViewportSize({ width: 800, height: 900 });
     await page.evaluate(() => {
       const bar = document.createElement("div");
@@ -237,10 +237,13 @@ test.describe("config", () => {
       bar.textContent = "A screen is not showing";
       globalThis.DV.root.querySelector(".viewer-shell").prepend(bar);
     });
-    const card = await $(page, ".viewer-card-viewport").boundingBox();
-    const tools = await $(page, "#patient-info-bar").boundingBox();
-    expect(card.y).toBeCloseTo(tools.y + tools.height, 0);
-    expect(card.y + card.height).toBeCloseTo(870, 0);
+    // Both at once: the toolbar takes another row a frame after the window's change.
+    const { card, tools } = await page.evaluate(() => {
+      const box = (selector) => globalThis.DV.root.querySelector(selector).getBoundingClientRect().toJSON();
+      return { card: box(".viewer-card-viewport"), tools: box("#patient-info-bar") };
+    });
+    expect(card.top).toBeCloseTo(tools.bottom, 0);
+    expect(card.bottom).toBeCloseTo(870, 0);
   });
 
   test("patientBar: which fields, in which order, the name always", async ({ page }) => {
