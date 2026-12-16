@@ -454,14 +454,14 @@ class HangingController {
         // The host's last word: it isn't asked for again, and the next one is hung in its place.
         this._hostRefused.set(this.priorRow.studyInstanceUID, { row: this.priorRow, why: error.message || "it may not be opened" });
         const next = this._choosePrior();
-        if (!this._hostRefused.has(next.studyInstanceUID)) {
+        if (next && !this._hostRefused.has(next.studyInstanceUID)) {
           this.priorRow = next;
           this._sayReserved(HangingController.RESERVED_MESSAGE);
           this._priorLoading = false;
           this._loadPrior();
           return;
         }
-        this.priorRow = next;
+        this.priorRow = next || this.priorRow; // none: the open study was corrected meanwhile, and is older than they are
         this._reservedMessage = this._refusals().join("\n");
         this.grid.controllers.forEach((controller) => controller.isReserved && controller.showReserved(this._reservedMessage));
         return; // _priorLoading stays set: there is none to ask for

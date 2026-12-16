@@ -517,3 +517,34 @@ test("a prior whose name is the open study's says its Patient ID where the open 
   await expect(line).not.toContainText("NEW-11");
   await expect(line).not.toContainText("ID:");
 });
+
+test("a prior that the host refuses once the open study was corrected to be older: its pane says so", async ({ page, consoleErrors }) => {
+  consoleErrors.allow(/never/);
+  await ready(page);
+  await addPrior(page);
+  await addPrior(page, { n: 3, date: "20230105" });
+  await page.evaluate(() => {
+    const s = window.__s;
+    s.unhandled = [];
+    window.addEventListener("unhandledrejection", (event) => s.unhandled.push(String(event.reason)));
+    s.refuse = null;
+    s.priors[0].study.before = (call) =>
+      call === "open" ? new Promise((resolve, reject) => (s.refuse = () => reject(Object.assign(new Error("not for you"), { code: "DV_ACCESS_DENIED" })))) : undefined;
+  });
+  await page.evaluate(() => window.__s.begin());
+  const other = await surfacePage(page.context(), "2");
+  await compare(page);
+  await expect.poll(() => page.evaluate(() => !!window.__s.refuse)).toBe(true);
+  await page.evaluate(() => {
+    const s = window.__s;
+    const deliver = s.study.deliver;
+    s.study.deliver = () => {};
+    for (const o of s.made.objects) s.study.header(o.sop, { ...o.header, "00080020": { vr: "DA", Value: ["20200101"] } });
+    s.study.deliver = deliver;
+    s.study.describe({ studyDate: "20200101" });
+  });
+  await expect.poll(() => page.evaluate(() => window.DV.viewportGrid.controllers[0].studyEntry.metadata.StudyDate)).toBe("20200101");
+  await page.evaluate(() => window.__s.refuse());
+  await expect(otherPane(other)).toContainText(/The prior study of 2024\S* can't be shown: not for you/);
+  expect(await page.evaluate(() => window.__s.unhandled)).toEqual([]);
+});
