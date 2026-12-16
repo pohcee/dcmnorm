@@ -199,8 +199,10 @@ export async function mount(element, options = {}) {
     let ended = null; // the event, once it was told
     let close = null;
     let closing = null;
+    let why = null; // the first reason: what an extension does as it goes is no other
     const shut = (reason) => {
       if (!closing) {
+        why = why || reason;
         viewerExtensions.close(); // while everything it is about is still there
         if (closing) return closing; // an extension's own code closed the session meanwhile
         // What the viewer shows is gone when this returns, in every window, not a moment later: a storage may have
@@ -209,7 +211,7 @@ export async function mount(element, options = {}) {
         close = null;
         unmount();
         closing = closing.then(() => {
-          ended = { reason };
+          ended = { reason: why };
           for (const fn of [...listeners]) {
             try {
               fn(ended);
