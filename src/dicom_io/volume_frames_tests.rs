@@ -292,6 +292,35 @@ fn pack_stored_layers_matches_quantize() {
     assert!(packed.meta.lossless);
 }
 
+/// Positions so far apart in the slice plane that the grid's size doesn't fit a `usize`.
+#[test]
+fn slices_that_drift_out_of_any_grid_are_refused() {
+    let mut plan = VolumeFramePlan {
+        slices: vec![(0, 0), (1, 0)],
+        width: 4,
+        height: 4,
+        depth: 2,
+        row_spacing_mm: 1.0,
+        col_spacing_mm: 1.0,
+        slice_spacing_mm: 1.0,
+        origin: [0.0; 3],
+        row_dir: [1.0, 0.0, 0.0],
+        col_dir: [0.0, 1.0, 0.0],
+        normal_dir: [0.0, 0.0, 1.0],
+        needs_deshear: true,
+        irregular_spacing: false,
+        positions: vec![[0.0; 3], [0.0, 0.0, 1.0]],
+    };
+    for drift in [1e5, 1e10, 1e19, 1e300] {
+        for axis in [0, 1] {
+            plan.positions[1] = [0.0, 0.0, 1.0];
+            plan.positions[1][axis] = drift;
+            let refused = finished_volume_size(&plan, None).unwrap_err().to_string();
+            assert!(refused.contains("too far for one tilted"), "{drift}: {refused}");
+        }
+    }
+}
+
 #[test]
 fn finish_volume_matches_deshear_and_downsample() {
     let tilted = shuffled(&read_all(&write_synthetic_stack(

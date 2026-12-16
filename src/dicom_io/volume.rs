@@ -1330,9 +1330,10 @@ pub(crate) fn deshear_grid(
     // slice still lands on exact pixel centres) and ends past the largest one.
     let start_u = min_du.floor();
     let start_v = min_dv.floor();
-    let new_cols = old_cols + (max_du.ceil() - start_u) as usize;
-    let new_rows = old_rows + (max_dv.ceil() - start_v) as usize;
-    if (new_cols * new_rows) as f64 > MAX_DESHEAR_PLANE_GROWTH * (old_cols * old_rows) as f64
+    let new_cols = old_cols.saturating_add((max_du.ceil() - start_u) as usize);
+    let new_rows = old_rows.saturating_add((max_dv.ceil() - start_v) as usize);
+    let plane = |cols: usize, rows: usize| cols as f64 * rows as f64;
+    if plane(new_cols, new_rows) > MAX_DESHEAR_PLANE_GROWTH * plane(old_cols, old_rows)
         || new_cols > u16::MAX as usize
         || new_rows > u16::MAX as usize
     {
