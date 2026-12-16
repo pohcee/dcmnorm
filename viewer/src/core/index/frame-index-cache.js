@@ -35,8 +35,9 @@ const DEFAULT_MAX_ENTRIES = 5000;
 // Part of every key. Bump it whenever indexFrames' output changes meaning (a field added or read differently, spans
 // located differently, a file newly refused or newly indexed) without a dcmnorm-wasm version bump, as in dev builds:
 // the old records then miss instead of being trusted. 2: PixelFacts.byteSwapped (big-endian 8-bit OW), the scan's
-// absolute fragment ceiling, and offset-table starts checked for a frame marker.
-export const KEY_VERSION = 2;
+// absolute fragment ceiling, and offset-table starts checked for a frame marker. 3: the scan groups fragments by the
+// transfer syntax's own start marker only.
+export const KEY_VERSION = 3;
 const SALT_BYTES = 32;
 const SALT_KEY = "salt";
 // A hit refreshes its record's recency at most this often (not a write per hit).
