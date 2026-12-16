@@ -1583,15 +1583,6 @@ body {
   background: var(--border-color, #30363d);
 }
 
-/* A narrow pane wraps its placeholder message rather than running it into the next pane. */
-.viewport-grid-1x3 .viewer-placeholder,
-.viewport-grid-1x4 .viewer-placeholder,
-.viewport-grid-2x4 .viewer-placeholder,
-.viewport-grid-3x3 .viewer-placeholder {
-  width: 100%;
-  white-space: normal;
-}
-
 .viewport-pane {
   position: relative;
   display: flex;
@@ -2490,16 +2481,20 @@ body {
   vector-effect: non-scaling-stroke;
 }
 
+/* It wraps: what it says may be why a study isn't shown. In a pane that is too low for it, its end is cut. */
 .viewer-placeholder {
   position: absolute;
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
+  width: 100%;
+  max-height: 100%;
+  overflow: hidden;
   color: var(--text-muted);
   font-size: 16px;
   text-align: center;
   padding: 20px;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 /* Shown only for the span of MprController.activate()'s own initial reformat request - the

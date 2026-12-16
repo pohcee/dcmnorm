@@ -403,6 +403,20 @@ test.describe("what is left out for patient safety says so", () => {
     await page.evaluate(() => window.__host.session.layout.applyProtocol("builtin:compare"));
     await expect(two.locator(".viewer-placeholder", { hasText: said }).first()).toBeVisible();
     await expect(page.locator("#status-text")).not.toContainText("No prior study");
+    // All of it can be read, in a narrow window too.
+    for (const width of [1000, 400, 300]) {
+      await two.setViewportSize({ width, height: 500 });
+      const outside = () =>
+        two.locator(".viewer-placeholder", { hasText: said }).first().evaluate((el) => {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const text = range.getBoundingClientRect();
+          const pane = el.closest(".viewport-area").getBoundingClientRect();
+          const over = [pane.left - text.left, text.right - pane.right, pane.top - text.top, text.bottom - pane.bottom];
+          return Math.max(0, Math.round(Math.max(...over)));
+        });
+      await expect.poll(outside, `${width} px`).toBe(0);
+    }
     expect((await second(page)).map((p) => p.state)).toContain("failed");
 
     const panel = page.locator("#viewer .study-panel").nth(1);
