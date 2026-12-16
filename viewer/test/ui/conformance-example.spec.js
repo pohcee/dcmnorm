@@ -38,6 +38,10 @@ async function serve(dir) {
   return { origin: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((resolve) => server.close(resolve)) };
 }
 
+test.beforeEach(() => {
+  test.skip(!!process.env.DV_UITEST_SITE, "the package it runs is the same either way");
+});
+
 test("the documented example runs in a host's own test runner: what it can do passes, what it can't is skipped", async () => {
   test.setTimeout(240000);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dv-conformance-example-"));
