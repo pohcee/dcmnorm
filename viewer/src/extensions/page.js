@@ -19,6 +19,8 @@ const MAX_REASON = 1000;
 // What a control that has the focus does with a key is its own.
 const CONTROL_KEYS = /^(Shift\+)?(Enter|Space|Escape|Tab|Home|End|PageUp|PageDown|Arrow\w+)$/;
 const CONTROLS = "button, a[href], summary, input, select, textarea, audio, video, [role], [contenteditable]";
+const WHOLE = {}; // the passes of the registry's that aren't of one pane
+const MENU = {};
 const SIZE_STEP = 16; // px, an arrow key on a panel's grip
 const STEPS = {
   top: { ArrowUp: -1, ArrowDown: 1 },
@@ -240,10 +242,12 @@ function refresh() {
   if (!mine || !mine.started) return;
   const steps = [paintToolbar, paintPanels, paintBadges];
   const panes = DV.viewportGrid ? DV.viewportGrid.controllers : [];
-  for (const step of [...steps, ...panes.map((controller) => () => paintLines(controller))]) {
-    if (session !== mine) return; // an extension's code closed the viewer
-    safely(step);
-  }
+  mine.registry.pass(WHOLE, () => {
+    for (const step of [...steps, ...panes.map((controller) => () => paintLines(controller))]) {
+      if (session !== mine) return; // an extension's code closed the viewer
+      safely(step);
+    }
+  });
 }
 
 // Not at once: what asks for it may be in the middle of something.
@@ -392,7 +396,8 @@ const api = {
       if (same || !mine.started) return;
       clearCorners(areaOf(controller));
       // After the viewer's own code that is running, and before anything is drawn.
-      if (place) queueMicrotask(() => session === mine && safely(() => paintLines(controller)));
+      const lines = () => mine.registry.pass(controller, () => paintLines(controller));
+      if (place) queueMicrotask(() => session === mine && safely(lines));
     });
   },
 
@@ -415,7 +420,7 @@ const api = {
   menuItems() {
     if (!session || !session.started) return [];
     const { registry } = session;
-    return registry.list("menu").map(({ command }) => ({
+    const item = ({ command }) => ({
       type: "item",
       id: `ext:${command.key}`,
       label: command.title,
@@ -423,7 +428,8 @@ const api = {
       key: keyOf(command),
       disabled: !registry.enabled(command),
       action: { extension: command },
-    }));
+    });
+    return registry.pass(MENU, () => registry.list("menu").map(item));
   },
 
   run,

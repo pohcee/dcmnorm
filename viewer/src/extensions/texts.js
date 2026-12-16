@@ -11,7 +11,7 @@ const FRAME = 4; // px, above and below the lines together, with the gap to the 
 const SHARE = 0.42; // of the pane's width, as the viewer's own lines: the middle and the other side stay free
 const EDGE = 6;
 
-// What of the viewer's can be on a pane besides its corners. What isn't shown has no size.
+// What of the viewer's can be on a pane, its corners too. What isn't shown has no size.
 const MARKS = [
   ".viewport-hud",
   ".viewport-orientation-cube",
@@ -24,7 +24,7 @@ const MARKS = [
   ".viewer-video-note",
 ].join(", ");
 
-const panes = new WeakMap(); // .viewport-area -> { said, observer }
+const panes = new WeakMap(); // .viewport-area -> { said, observer, marks, close }
 
 /** `text` of at most `max` characters, the last one a "…" when there were more. Never half of one. */
 export function cut(text, max = MAX_TEXT) {
@@ -88,6 +88,14 @@ function room(area, corner, id, width) {
   return Math.max(0, Math.min(MAX_LINES, Math.floor(((down ? end - start : start - end) - FRAME) / LINE)));
 }
 
+// A mark that comes, goes or grows does so in its size, which the observer tells before the frame is drawn.
+function watchMarks(area) {
+  const { observer, marks } = panes.get(area);
+  const there = new Set(area.querySelectorAll(MARKS));
+  for (const mark of marks) if (!there.has(mark)) (observer.unobserve(mark), marks.delete(mark));
+  for (const mark of there) if (!marks.has(mark)) (observer.observe(mark), marks.add(mark));
+}
+
 function draw(area) {
   const { said } = panes.get(area);
   const doc = area.ownerDocument;
@@ -130,18 +138,27 @@ export function setCorners(area, said) {
   let pane = panes.get(area);
   if (!Object.values(said).some(({ badges = [], lines = [] }) => badges.length || lines.length)) {
     if (!pane) return;
-    pane.observer.disconnect();
+    pane.close();
     panes.delete(area);
     clearCorners(area);
     return;
   }
   if (!pane) {
-    // The viewer's own lines come and go, and panes change their size.
-    const observer = new area.ownerDocument.defaultView.ResizeObserver(() => panes.has(area) && draw(area));
-    pane = { said, observer };
+    const { ResizeObserver, MutationObserver } = area.ownerDocument.defaultView;
+    // The viewer's own lines and marks come and go, and panes change their size.
+    const observer = new ResizeObserver(() => panes.has(area) && draw(area));
+    // The colour bar and the numbers of the tiles are made when they are needed.
+    const made = new MutationObserver(() => {
+      if (!panes.has(area)) return;
+      watchMarks(area);
+      draw(area);
+    });
+    const close = () => [observer, made].forEach((one) => one.disconnect());
+    pane = { said, observer, marks: new Set(), close };
     panes.set(area, pane);
     observer.observe(area);
-    for (const name of Object.values(CORNER)) observer.observe(area.querySelector(`.viewport-hud-${name}`));
+    for (const parent of [area, area.querySelector(".tile-labels")]) made.observe(parent, { childList: true });
+    watchMarks(area);
   }
   pane.said = said;
   draw(area);

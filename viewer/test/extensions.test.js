@@ -396,6 +396,58 @@ test("a text or a when over its time three times running is switched off; once, 
   assert.match(log.failed[0].error, /60 ms.*50 ms.*3 times/);
 });
 
+test("the time is an extension's for a whole pass: a slow answer between quick ones counts, and so do several together", async () => {
+  let clock = 0;
+  const texts = (takes) => ({ session }) =>
+    takes.forEach((ms) => session.overlay.add({ corner: "tl", text: ({ pane }) => ((clock += pane === 1 ? ms : 1), "x") }));
+  const { reg, log } = await started(
+    [extension("host.one", texts([400, 0])), extension("host.sum", texts([20, 20, 20])), extension("host.good", texts([20, 20]))],
+    { now: () => clock },
+  );
+  const page = {};
+  const pass = (which, ...panes) =>
+    reg.pass(which, () => panes.forEach((n) => reg.list("overlay").forEach((item) => reg.text(item, { pane: n }))));
+  const quick = {};
+  for (let i = 0; i < 2; i++) {
+    pass(page, 0, 1, 2);
+    pass(quick, 0); // the other pane is scrolled in between
+  }
+  assert.deepEqual(log.failed, []);
+  pass(page, 0, 1, 2);
+  assert.deepEqual(log.failed.map((f) => f.id), ["host.one", "host.sum"]);
+  assert.match(log.failed[0].error, /^too slow: 404 ms.*50 ms.*3 times/);
+  assert.equal(log.failed[0].what, 'overlay "tl"');
+  for (let i = 0; i < 5; i++) pass(page, 0, 1, 2);
+  assert.equal(log.failed.length, 2);
+});
+
+test("one slow pass, or two and then one in time, is no reason; many slow answers in one pass are, at once", async () => {
+  let clock = 0;
+  let takes = 0;
+  const text = () => ((clock += takes), "x");
+  const { reg, log } = await started([extension("host.a", ({ session }) => session.badges.add({ target: "series", text }))], {
+    now: () => clock,
+  });
+  const page = {};
+  const pass = (...list) =>
+    reg.pass(page, () =>
+      list.forEach((ms) => {
+        takes = ms;
+        reg.list("badge").forEach((item) => reg.text(item, {}));
+      }),
+    );
+  pass(900, ...Array(60).fill(3)); // a cold start
+  pass(60);
+  pass(1, 1);
+  pass(60, 60);
+  pass(900);
+  pass(50);
+  assert.deepEqual(log.failed, []);
+  pass(150, 150, 150, 150);
+  assert.equal(log.failed.length, 1);
+  assert.equal(clock, 900 + 180 + 60 + 2 + 120 + 900 + 50 + 450);
+});
+
 test("what fails after its extension is off is named too, but not what the signal ended", async () => {
   const ends = [];
   const run = () => new Promise((resolve, reject) => ends.push(reject));

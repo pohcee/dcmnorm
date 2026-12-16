@@ -4,7 +4,7 @@
 // Every thing added is an item { kind, extension, ... } with the id of the extension that added it, so that all of an
 // extension's goes at once: when the session ends, and when the extension is switched off. It is switched off by any
 // failure of its code that the viewer sees: a throw or a rejected promise of anything the viewer called, a text that is
-// no text, no answer to `before` in time, a `text` or `when` that is slow three times running. From then on, and once
+// no text, no answer to `before` in time, a `text` or `when` that is slow again and again. From then on, and once
 // the registry is closed, it adds nothing, is told nothing, and what it had asked for isn't done.
 //
 //   createRegistry({ view, viewerKey, warn, onFail, onLate, onChange, onRemove, beforeMs, now }) -> registry
@@ -20,6 +20,8 @@
 //   registry.list(kind)             "command", "toolbar", "menu", "panel", "badge", "overlay", "before"; by `order`
 //   registry.call(item, what, fn)   runs a function of the item's extension -> { ok, value }
 //   registry.text(item, ref), enabled(command), run(command)
+//   registry.pass(which, fn)        the texts and `when`s that fn asks for are one pass, timed together; `which` is an
+//                                   object, the same one for the passes that ask for the same things
 //   registry.keys, registry.rebind()   key -> command; rebind when the viewer's own keys have changed
 //   registry.asks(moment), registry.ask(moment)   -> Promise<[{ extension, reason }]>, the objections
 //   registry.close()
@@ -27,7 +29,7 @@ import { CORNERS, readKey } from "../config/schema.js";
 
 /** How long an extension has for its answer to `before`. */
 export const BEFORE_MS = 5000;
-/** How long one `text` or `when` may take, and how often running it may take longer. */
+/** How long an extension's `text`s and `when`s may take in one pass, and how often running they may take longer. */
 export const SLOW_MS = 50;
 export const SLOW_TIMES = 3;
 export const SIDES = Object.freeze(["left", "right", "top"]);
@@ -76,7 +78,8 @@ export function createRegistry({
   let keys = new Map();
   let refused = new Set(); // shortcuts that were named already
   let closed = false;
-  const slow = new WeakMap(); // item -> how often running it was slow
+  const over = new WeakMap(); // which pass -> Map(owner -> how often running it took too long)
+  let passing = null; // Map(owner -> { took, worst, what, slow: Map(item -> answers over the time) }) while in a pass
 
   const isOn = (owner) => owners.includes(owner);
 
@@ -122,17 +125,49 @@ export function createRegistry({
     }
   }
 
-  // The same for what has to answer at once.
+  const tooSlow = (owner, what, took, where) =>
+    fail(owner, what, new Error(`too slow: ${Math.round(took)} ms${where}, over ${SLOW_MS} ms ${SLOW_TIMES} times running`));
+
+  // What has to answer at once is timed for an extension and a whole pass: many that are quick alone can be slow
+  // together, and one that is slow for one pane is, whatever it says of the others. One slow pass is no reason: a
+  // cold start.
+  function pass(which, fn) {
+    if (passing) return fn();
+    const mine = (passing = new Map());
+    try {
+      return fn();
+    } finally {
+      passing = null;
+      const before = over.get(which) || new Map();
+      const times = new Map([...mine].filter(([, { took }]) => took > SLOW_MS).map(([o]) => [o, (before.get(o) || 0) + 1]));
+      over.set(which, times);
+      for (const [owner, n] of times) {
+        const { took, what } = mine.get(owner);
+        if (n >= SLOW_TIMES && isOn(owner)) tooSlow(owner, what, took, " in one pass");
+      }
+    }
+  }
+
   function quick(item, what, fn) {
+    const { owner } = item;
+    if (!passing) {
+      const alone = pass(item, () => quick(item, what, fn));
+      return isOn(owner) ? alone : { ok: false, value: undefined };
+    }
     const from = now();
     const got = call(item, what, fn);
     const took = now() - from;
     if (!got.ok) return got;
-    const times = took > SLOW_MS ? (slow.get(item) || 0) + 1 : 0;
-    slow.set(item, times);
+    const all = passing.get(owner) || { took: 0, worst: -1, what, slow: new Map() };
+    passing.set(owner, all);
+    all.took += took;
+    if (took > all.worst) Object.assign(all, { worst: took, what });
+    if (took <= SLOW_MS) return got;
+    // In a list of a hundred series the end of the pass is far.
+    const times = (all.slow.get(item) || 0) + 1;
+    all.slow.set(item, times);
     if (times < SLOW_TIMES) return got;
-    const error = new Error(`too slow: ${Math.round(took)} ms, over ${SLOW_MS} ms ${SLOW_TIMES} times running`);
-    fail(item.owner, what, error);
+    tooSlow(owner, what, took, "");
     return { ok: false, value: undefined };
   }
 
@@ -330,6 +365,7 @@ export function createRegistry({
     },
     list,
     call,
+    pass,
     enabled,
     /** -> Promise, kept when the command is done or has failed. */
     run(command) {

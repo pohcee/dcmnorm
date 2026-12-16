@@ -343,7 +343,8 @@ export interface ExtensionContext {
 /**
  * What `add` and `register` take is the extension's until the session ends. They throw on what can't be used. Once the
  * session has ended, or the extension was switched off, nothing here does or gives anything any more.
- * `when` and every `text` have to answer within 50 ms; three times running over it is an error.
+ * Each time they are asked, every `text` and `when` of the extension together have 50 ms, for all panes and series; three
+ * times running over it is an error.
  */
 export interface ExtensionSession {
   readonly commands: { register(command: ExtensionCommand): void };

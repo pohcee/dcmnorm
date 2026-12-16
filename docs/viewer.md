@@ -526,7 +526,7 @@ and open `examples/extension/`.
 | | |
 | --- | --- |
 | `commands.register({ id, title, icon?, shortcut?, when?, run })` | A command of the extension's. `icon` is the name of a Glyphicon of Bootstrap 3 (`"pencil"`). While `when()` isn't true it is shown disabled and its key does nothing. |
-| `toolbar.add({ command, group, order? })` | A button for it, after the viewer's own; those of the same `group` are together. Where the toolbar is too narrow they go into "More tools". |
+| `toolbar.add({ command, group, order? })` | A button for it, after the viewer's own; those of the same `group` are together. A title without an icon is cut at 160 px, the whole is in its tooltip. Where there is no room beside the patient's details, all of the extensions' buttons go into "More tools". |
 | `paneMenu.add({ command, order? })` | An entry at the end of a pane's menu. |
 | `panels.add({ id, title, side, mount(el), unmount(), resizable? })` | A place at the `"left"`, `"right"` or `"top"` of the images, which get smaller by it. |
 | `badges.add({ target, text(ref) })` | A short text at a `"series"` (`{ study, series }`) or a `"study"` (`{ study }`) of the series list, or at a `"pane"`. `null`: none. |
@@ -543,7 +543,9 @@ taken away with the image it was about before the next one has its own. On a sli
 corners have the viewer's own parts in them: the lines are in the top left there.
 
 `text` and `when` are asked when something changes and once a second, so they have to answer at once, from what the
-extension knows already. One that takes more than 50 ms three times running switches the extension off.
+extension knows already. All of an extension's together, for all panes and series, have 50 ms each time they are asked:
+over it three times running the extension is switched off. So it is after three answers of one `text` or `when` that took
+more than 50 ms each while they are asked once.
 
 **A text has the room that is there.** In a corner that is four lines of all extensions together, and no more than 42% of
 the pane's width; fewer in a small pane, down to none, because the viewer's own lines and marks are neither moved nor

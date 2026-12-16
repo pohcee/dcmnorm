@@ -854,6 +854,35 @@ body.embedded-viewer nav.navbar {
   border: none;
 }
 
+/* A host's buttons, each on a row of its own. They are the last in the menu and the panel ends with their first row: the
+   others bring the panel's look along. */
+.patient-info-bar[data-tb-more-open] #extension-tools[data-tb-over] {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding-bottom: 9px;
+  background: var(--navbar-bg);
+  border-radius: 0 0 6px 6px;
+  box-shadow: 0 0 0 8px var(--navbar-bg), 0 8px 24px 8px rgba(0, 0, 0, 0.45);
+  clip-path: inset(0 -40px -40px -40px);
+}
+
+#extension-tools[data-tb-over] .btn-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#extension-tools[data-tb-over] .btn {
+  width: 100%;
+  margin: 0;
+  text-align: left;
+}
+
+#extension-tools[data-tb-over] .dv-ext-label {
+  max-width: 100%;
+}
+
 /* The whole tool group does not fit a menu row with its words. */
 #btn-tool-mode-group[data-tb-over] .btn-label {
   display: none;

@@ -588,6 +588,81 @@ test.describe("a host's text", () => {
     });
   }
 
+  // A mark of the viewer's that comes late has its place in the same frame, and gives it back when it goes.
+  for (const [name, corner, show, hide] of [
+    [
+      "a caption",
+      "bl",
+      (area) => Object.assign(area.querySelector(".viewer-kos-caption"), { innerHTML: "Seen here<br>and here" }).style.display = "block",
+      (area) => (area.querySelector(".viewer-kos-caption").style.display = "none"),
+    ],
+    [
+      "a video note",
+      "br",
+      (area) => Object.assign(area.querySelector(".viewer-video-note"), { textContent: "Frames are missing. ".repeat(6), hidden: false }),
+      (area) => (area.querySelector(".viewer-video-note").hidden = true),
+    ],
+    [
+      "a colour bar",
+      "tr",
+      (area) => {
+        const bar = area.appendChild(Object.assign(document.createElement("button"), { className: "fusion-colorbar" }));
+        bar.innerHTML = '<span>10</span><span class="fusion-colorbar-ramp"></span><span>0</span><span>SUVbw</span>';
+      },
+      (area) => area.querySelector(".fusion-colorbar").remove(),
+    ],
+    [
+      "the number of a tile",
+      "tr",
+      (area) => {
+        const layer = area.querySelector(".tile-labels");
+        layer.classList.remove("hidden");
+        const label = layer.appendChild(Object.assign(document.createElement("div"), { className: "tile-label", textContent: "7" }));
+        Object.assign(label.style, { left: "100%", top: "120px" });
+      },
+      (area) => area.querySelector(".tile-label").remove(),
+    ],
+  ]) {
+    // The colour bar is lower than a corner's usual lines.
+    const fields = ["studyDate", "patientName", "patientId", ...(corner === "tr" ? ["series", "image"] : [])];
+    test(`makes room at once for what comes late: ${name}`, async ({ page }) => {
+      await page.setViewportSize({ width: 1000, height: 460 });
+      await open(page, () => {
+        const text = () => "host\nhost\nhost\nhost";
+        window.__list = [
+          { id: "host.a", activate: ({ session: s }) => ["tl", "tr", "bl", "br"].forEach((c) => s.overlay.add({ corner: c, text })) },
+        ];
+      }, { config: { overlay: [{ corner: "tr", fields }] } });
+      const side = { tl: "top-left", tr: "top-right", bl: "bottom-left", br: "bottom-right" }[corner];
+      const box = area(page).locator(`.viewport-hud-${side} .dv-ext-corner`);
+      await expect(box).toBeVisible();
+      const seen = (source) =>
+        area(page).evaluate(
+          async (el, [run, where]) => {
+            if (run) new Function("area", `(${run})(area)`)(el);
+            // Two frames: what was placed in the one that shows the mark. The next pass may be a second away.
+            for (let i = 0; i < 2; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
+            const marks = [...el.querySelectorAll(".viewer-kos-caption, .viewer-video-note, .fusion-colorbar, .tile-label")];
+            const rect = (one) => one.getBoundingClientRect();
+            const own = el.querySelector(`.viewport-hud-${where} .dv-ext-corner`);
+            const met = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+            return {
+              marks: marks.filter((m) => rect(m).height).length,
+              covered: !!own && marks.some((m) => rect(m).height && met(rect(m), rect(own))),
+              lines: own ? own.querySelectorAll(".dv-ext-line").length : 0,
+            };
+          },
+          [source && String(source), side],
+        );
+      const before = await seen(null);
+      expect(before).toMatchObject({ marks: 0, covered: false });
+      const during = await seen(show);
+      expect(during).toMatchObject({ marks: 1, covered: false });
+      expect(during.lines).toBeLessThan(before.lines);
+      expect(await seen(hide)).toEqual(before);
+    });
+  }
+
   test("can't be taken for the viewer's, whatever the theme is", async ({ page }) => {
     const theme = { text: "#e6dcff", bar: "#2c1e4c", background: "#2c1e4c", card: "#2c1e4c" };
     await open(
@@ -620,6 +695,88 @@ test.describe("a host's text", () => {
     const badge = $(page, ".study-panel-meta-row .dv-ext-badge").first();
     await expect(badge).toHaveText(`${"\u{1F469}\u200D\u{1F52C}".repeat(199)}…`);
   });
+});
+
+test.describe("a host's buttons", () => {
+  const LONG_TITLE = "Send the images that were marked in this study to the report of the reader";
+  const NAMES = { short: "SYNTHETIC^ALPHA", long: `SYNTHETIC^${"LONGNAMED ".repeat(5)}PERSON` };
+  const buttons = (titles) => {
+    window.__list = [
+      {
+        id: "host.tools",
+        activate: ({ session: s }) =>
+          titles.forEach((title, i) => {
+            s.commands.register({ id: `c${i}`, title, run: () => window.__calls.push(i) });
+            s.toolbar.add({ command: `c${i}`, group: `g${i}` });
+          }),
+      },
+    ];
+  };
+  const openWith = (page, titles) => open(page, `(${buttons})(${JSON.stringify(titles)})`);
+  const patient = (page, name) =>
+    page.evaluate(
+      ([study, PatientName]) => {
+        Object.assign(globalThis.DV.studyStore.getEntry(study).metadata, { PatientName, PatientID: "SYN-A" });
+        window.__host.session.configure({ patientBar: null });
+      },
+      [FIRST, name],
+    );
+  const look = (page) =>
+    $(page, "#patient-info-bar").evaluate(async (bar) => {
+      for (let i = 0; i < 3; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
+      const value = bar.querySelector('[data-meta="name"] .meta-value');
+      const pen = document.createElement("canvas").getContext("2d");
+      pen.font = getComputedStyle(value).font;
+      const id = bar.querySelector('[data-meta="id"] .meta-value');
+      const row = bar.getBoundingClientRect();
+      const out = [...bar.querySelectorAll(".btn, .meta-item")].filter((el) => {
+        const { width, left, right } = el.getBoundingClientRect();
+        return width && (left < row.left || right > row.right + 0.5);
+      });
+      return {
+        width: value.clientWidth,
+        needs: Math.min(value.scrollWidth, pen.measureText(`${value.textContent.slice(0, 20)}…`).width),
+        idWhole: id.scrollWidth <= id.clientWidth,
+        out: out.length,
+        hostInMenu: bar.querySelector("#extension-tools").hasAttribute("data-tb-over"),
+      };
+    });
+
+  for (const [what, titles] of [
+    ["a text", ["Send to the report"]],
+    ["a long text", [LONG_TITLE]],
+    ["two short ones", ["Send", "Mark"]],
+    ["many", ["Send to the report", LONG_TITLE, "Mark", "Show to a colleague", "Open the last report"]],
+  ]) {
+    test(`leave the patient's name and ID readable, and are there at every width: ${what}`, async ({ page }) => {
+      await openWith(page, titles);
+      await expect($(page, "#extension-tools .btn")).toHaveCount(titles.length);
+      for (const [length, name] of Object.entries(NAMES)) {
+        await patient(page, name);
+        for (const width of [700, 1024, 1280, 1440, 1920]) {
+          await page.setViewportSize({ width, height: 900 });
+          const at = `${length} name, ${width} px`;
+          const bar = await look(page);
+          expect(bar.width, at).toBeGreaterThanOrEqual(Math.floor(bar.needs));
+          expect({ at, out: bar.out, idWhole: bar.idWhole }).toEqual({ at, out: 0, idWhole: true });
+          if (length === "long") continue;
+          // Each can be read and pressed, in the row or in "More tools".
+          await page.evaluate(() => (window.__calls.length = 0));
+          for (let i = 0; i < titles.length; i++) {
+            if (bar.hostInMenu) await $(page, "#btn-toolbar-more").click();
+            const button = tool(page, `host.tools/c${i}`);
+            await expect(button, at).toBeVisible();
+            const [box, whole] = [await button.boundingBox(), await $(page, "").first().boundingBox()];
+            expect(box.width, at).toBeGreaterThan(bar.hostInMenu ? 200 : 30);
+            expect(box.x, at).toBeGreaterThanOrEqual(whole.x);
+            expect(box.x + box.width, at).toBeLessThanOrEqual(whole.x + whole.width);
+            await button.click({ timeout: 2000 });
+            await expect.poll(() => calls(page)).toHaveLength(i + 1);
+          }
+        }
+      }
+    });
+  }
 });
 
 test.describe("a panel", () => {
@@ -849,6 +1006,46 @@ test.describe("an extension that fails", () => {
           return "slow";
         };
         ctx.session.overlay.add({ corner: "tr", text });
+      });
+    });
+    await badIsGone(page, "too slow");
+  });
+
+  test("by being slow for one of two panes, while the other is scrolled", async ({ page }) => {
+    await openPair(page, () => {
+      window.__list = window.__pair("host.bad", (ctx, add) => {
+        add();
+        const text = (at) => {
+          const until = performance.now() + (at.pane === 1 ? 200 : 0);
+          while (performance.now() < until);
+          return "slow";
+        };
+        ctx.session.overlay.add({ corner: "tr", text });
+      });
+    });
+    await expect(lines(page, "top-right").first()).toHaveText("slow");
+    await page.evaluate(async (study) => {
+      globalThis.DV.viewportGrid.setLayout("1x2");
+      await globalThis.DV.viewportGrid.activateSeriesInPane(1, study, 0);
+    }, FIRST);
+    await area(page).hover();
+    for (let i = 0; i < 60 && !(await status(page).isVisible()); i++) {
+      await page.mouse.wheel(0, i % 10 < 5 ? 100 : -100);
+      await page.waitForTimeout(100);
+    }
+    await badIsGone(page, "too slow");
+  });
+
+  test("by many texts that are slow only together", async ({ page }) => {
+    await openPair(page, () => {
+      window.__list = window.__pair("host.bad", (ctx, add) => {
+        add();
+        const text = () => {
+          const until = performance.now() + 30;
+          while (performance.now() < until);
+          return "slow";
+        };
+        for (const corner of ["tl", "tr", "br", "br"]) ctx.session.overlay.add({ corner, text });
       });
     });
     await badIsGone(page, "too slow");
