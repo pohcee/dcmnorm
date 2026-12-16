@@ -1343,3 +1343,69 @@ test("a study that is revoked: nothing prepared is shown, offered or kept any mo
   assert.deepEqual(study.demands.at(-1), []);
   assert.equal(storage.disk.openHandles(), 0);
 });
+
+// ---- without a decode worker ----
+
+const none = () => {
+  throw new Error("blocked");
+};
+// One that is made and never says a word.
+const silent = () => ({ postMessage() {}, addEventListener() {}, terminate() {} });
+
+for (const [what, createWorker] of [["can't be started", none], ["never come", silent]]) {
+  test(`everything prepared and the decode workers ${what}: the study opens, with its images, pictures and volume`, async () => {
+    const stored = await K.storedStudy(compressedStack());
+    const { storage, study, studyUid, objects } = stored;
+    study.prepared.add(...(await K.preparedOf(stored)));
+    const source = openSource(storage, studyUid, { createWorker });
+    await source.ready;
+    await K.until(() => source.studyState(studyUid).done, "the study");
+    for (const object of objects) assert.ok((await K.image(source, object)).dataBytes.length > 0);
+    const volume = await source.wsRequest("studies.mprVolumeTexture", { studyInstanceUID: studyUid, seriesInstanceUID: objects[0].series, targetMaxDim: 2048 });
+    assert.ok(volume.dataBytes.length > 0);
+    assert.equal(study.calls.readable, 0);
+  });
+}
+
+test("an index and nothing else, and no decode worker: the study opens, an image says what is missing, and is none the worse", async () => {
+  const stored = await K.storedStudy(compressedStack());
+  const { storage, study, studyUid, objects } = stored;
+  study.prepared.add(...(await K.preparedOf(stored)).filter((a) => a.key.kind === "index"));
+  let make = none;
+  const source = openSource(storage, studyUid, { createWorker: (...args) => make(...args) });
+  await source.ready;
+  await assert.rejects(K.image(source, objects[0]), { code: "DV_WORKERS_UNAVAILABLE" });
+  assert.notEqual(source.instanceState(studyUid, objects[0].sop).state, "failed");
+  make = K.inProcessWorker(); // the line is back
+  assert.equal((await K.until(() => K.image(source, objects[0]).catch(() => null))).texture.width, 16);
+});
+
+test("nothing prepared, or nothing here yet, and no decode worker: the opening says so", async () => {
+  const stored = await K.storedStudy(compressedStack());
+  await assert.rejects(openSource(stored.storage, stored.studyUid, { createWorker: none }).ready, { code: "DV_WORKERS_UNAVAILABLE" });
+  const coming = K.listedStudy();
+  await assert.rejects(openSource(coming.storage, coming.studyUid, { createWorker: none }).ready, { code: "DV_WORKERS_UNAVAILABLE" });
+});
+
+for (const [what, createWorker] of [["can't be started", none], ["never come", silent]]) {
+  test(`one series prepared, one not, and the decode workers ${what}: the first is there, the other is said to be missing`, async () => {
+    const stored = await K.storedStudy(compressedStack());
+    const { storage, study, studyUid, objects } = stored;
+    const assets = await K.preparedOf(stored);
+    const [first] = objects;
+    const other = `${first.series}.77`;
+    const second = { ...first, sop: `${first.sop}.77`, series: other, header: { ...first.header, "00080018": { vr: "UI", Value: [`${first.sop}.77`] }, "0020000E": { vr: "UI", Value: [other] } } };
+    study.list([second]);
+    await study.arrive(second.sop);
+    study.prepared.add(...assets);
+    const source = openSource(storage, studyUid, { createWorker, timing: { layout: 50 } });
+    await source.ready;
+    assert.ok((await K.image(source, first)).dataBytes.length > 0);
+    const state = () => source.instanceState(studyUid, second.sop);
+    assert.equal(state().state, "arriving");
+    if (createWorker === silent) return; // given up after a minute
+    const { state: now, error } = await K.until(() => state().error && state(), "what is missing");
+    assert.deepEqual([now, error.retrying], ["failed", true]);
+    assert.match(error.message, /^no decode worker could be started/);
+  });
+}

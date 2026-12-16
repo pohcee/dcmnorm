@@ -364,6 +364,8 @@ async function vcComputeTissueBox(source, columns, rows, alignEdge) {
 
 // What the documents a pane shows are called where one isn't there (_documentNotHere).
 const VC_DOCUMENT_NAMES = { pdf: "document", sr: "report", kos: "key object selection", pr: "presentation state", other: "object" };
+// What an image that needs a decode worker says when none can be started.
+const VC_NO_DECODER = "the viewer's own files are missing. Check the connection, then show the image again";
 // A pane lower than this has no room for every line of its HUD.
 const VC_LOW_PANE_PX = 220;
 const VC_SVG_NS = "http://www.w3.org/2000/svg";
@@ -912,7 +914,11 @@ class ViewportController {
       : images.length > 1 ? `Image ${this.selectedSeriesImageIndex + 1} of ${images.length}` : "This image";
     let state = this.source.instanceState(selected.studyInstanceUID, selected.sopInstanceUID);
     // All here as far as the source knows, and not drawn all the same.
-    if (error && !(state && state.error)) state = { state: "failed", error: { code: "DV_DATA_DAMAGED", message: "it can't be drawn", detail: error.message } };
+    if (error && !(state && state.error)) {
+      const isOurs = error.code === "DV_WORKERS_UNAVAILABLE"; // the viewer's decoder isn't there: nothing is wrong with the image
+      const told = isOurs ? { code: error.code, message: VC_NO_DECODER } : { code: "DV_DATA_DAMAGED", message: "it can't be drawn" };
+      state = { state: "failed", error: { ...told, detail: error.message } };
+    }
     this._sayNotHere(DV.missingText(which, state), state ? state.state : "arriving", state && state.error ? state.error.detail : "");
   }
 

@@ -336,3 +336,77 @@ test("on another screen: a corrected name is there at once, over the prepared im
     expect(text).not.toContain(family);
   }
 });
+
+// ---- without a decode worker ----
+
+const WORKERS = ["**/src/core/decode/decode-worker.js*", "**/src/core/decode/worker-start.js*"];
+
+// The grey stack in the storage with its assets but those that `without` names by kind and place in the series, opened when
+// the workers' scripts are refused ("refuse") or never come ("hang"). -> {asked: scripts asked for, lift()}.
+async function openWithoutWorkers(page, how, without = () => false) {
+  const { "a grey stack": grey } = await studies();
+  await store(page, grey.objects);
+  const places = await page.evaluate(async () => {
+    const s = window.__s;
+    s.assets = await s.prepare();
+    s.study.calls.readable = 0;
+    return s.assets.map(({ key }) => [key.kind, s.all.findIndex((o) => o.sop === key.uid)]);
+  });
+  const keep = places.map((of, i) => (without(...of) ? -1 : i)).filter((i) => i >= 0);
+  await page.evaluate((list) => window.__s.study.prepared.add(...list.map((i) => window.__s.assets[i])), keep);
+  const state = { asked: 0, isOver: false, lift: () => (state.isOver = true) };
+  for (const pattern of WORKERS) {
+    await page.context().route(pattern, (route) => {
+      state.asked += 1;
+      if (state.isOver) return route.continue();
+      return how === "refuse" ? route.abort("connectionreset") : undefined;
+    });
+  }
+  state.opened = await page.evaluate(async () => {
+    const s = window.__s;
+    return Promise.race([s.open().then(() => "opened", (error) => error.code || error.message), new Promise((resolve) => setTimeout(resolve, 8000, "waits"))]);
+  });
+  return state;
+}
+const shows = (page) => expect.poll(() => page.evaluate(() => [globalThis.DV.viewportGrid.controllers[0].showsItsContent, window.__s.level(0) !== null]), { timeout: 8000 }).toEqual([true, true]);
+const note = (page) => page.locator("#viewer .viewer-not-here").first();
+
+for (const how of ["refuse", "hang"]) {
+  test(`all prepared, the workers' script ${how === "refuse" ? "refused" : "never comes"}: the study opens, and its images and planes are drawn`, async ({ page, consoleErrors }) => {
+    consoleErrors.allow(/Failed to load resource/);
+    const workers = await openWithoutWorkers(page, how);
+    expect(workers.opened).toBe("opened");
+    await shows(page);
+    expect(workers.asked).toBeGreaterThan(0); // they start meanwhile
+    const { "a grey stack": grey } = await studies();
+    for (let i = 2; i <= grey.images; i += 1) {
+      await page.evaluate(() => window.__s.scroll());
+      await expect.poll(() => page.evaluate(() => globalThis.DV.viewportGrid.controllers[0].selectedSeriesImageIndex)).toBe(i - 1);
+      await shows(page);
+    }
+    await page.evaluate(() => globalThis.DV.viewportGrid.controllers[0].setMprView("coronal"));
+    await expect.poll(() => page.evaluate(() => {
+      const { view, state } = window.__s.session.layout.get().screens[0].panes[0];
+      return [view, state];
+    }), { timeout: 8000 }).toEqual(["coronal", "ready"]);
+    await expect(page.locator("#viewer")).not.toContainText("could not be loaded");
+    expect(await page.evaluate(() => window.__s.study.calls.readable)).toBe(0);
+  });
+}
+
+test("one image isn't prepared and the workers are refused: the study opens, that image says why, and is there once they can be had", async ({ page, consoleErrors }) => {
+  consoleErrors.allow(/Failed to load resource/);
+  const workers = await openWithoutWorkers(page, "refuse", (kind, at) => kind === "volume" || (kind === "frames" && at === 1));
+  expect(workers.opened).toBe("opened");
+  await shows(page);
+  await page.evaluate(() => window.__s.scroll());
+  await expect(note(page)).toHaveText(/^Image 2 of 10 could not be loaded: the viewer's own files are missing\. Check the connection/);
+  expect(await page.evaluate(() => window.__s.session.layout.get().screens[0].panes[0].state)).toBe("failed");
+  // The others are drawn as before, and this one when it is shown again.
+  await page.evaluate(() => window.__s.scroll());
+  await shows(page);
+  workers.lift();
+  await page.evaluate(() => globalThis.DV.viewportGrid.controllers[0].stepImageSelection(-1));
+  await shows(page);
+  expect(await page.evaluate(() => globalThis.DV.viewportGrid.controllers[0].selectedSeriesImageIndex)).toBe(1);
+});

@@ -801,7 +801,7 @@ A worker that never gets an `init` is silent, and is given up after a minute (`D
 | The storage's `open()` rejected | `opened` rejects with that error as it is, and the page says its message. |
 | The element is shown turned, skewed, mirrored or in perspective | `mount()` rejects with `code: "DV_UNSUPPORTED"`. |
 | A script or the styles of the viewer can't be loaded, or none of them arrives for a minute | `mount()` rejects with `code: "DV_LOAD_FAILED"`, and the element says so until the next `mount`. |
-| No decode worker can be started: its script, its modules or the wasm file can't be loaded, or nothing of them arrives for a minute. Or two workers in a row fail, or are silent, at the same step of opening | `opened` rejects with `code: "DV_WORKERS_UNAVAILABLE"`; `cause` says which. |
+| No decode worker can be started: its script, its modules or the wasm file can't be loaded, or nothing of them arrives for a minute. Or two workers in a row fail, or are silent, at the same step of opening. Not where prepared assets lay the study out | `opened` rejects with `code: "DV_WORKERS_UNAVAILABLE"`; `cause` says which. |
 | No study in the provider or source could be opened | `opened` rejects with `code: "DV_NO_STUDIES"`. |
 | The provider's `list()`/`readable()` threw, reading failed, the source's factory threw, or its `ready` rejected | `opened` rejects with `code: "DV_PROVIDER_FAILED"`; `cause` is the original error. |
 | `close()` before a study opened | `opened` rejects with an `AbortError`. |
@@ -815,6 +815,10 @@ for twice by then, half a second apart. Call `mount` again (after `close()`, if 
 failure, and the page needs no reload. While some of the decode workers start, the study opens with those. An `import()` of
 `src/index.js` itself that fails is the page's to catch and repeat. In one case the message asks for a reload: when the
 browser lets go of scripts that had arrived and can't get them again while they run.
+
+With a storage that has the prepared index of a series, the study opens without waiting for a decode worker, and what is
+prepared is drawn. The workers start meanwhile. An image that needs one when none can be started says so in its pane, and
+is asked for again when it is next shown.
 
 Only silence has a limit. A slow line that keeps delivering opens the study however long it takes, and the page says so
 meanwhile ("Loading the viewer...", with the megabytes of the wasm file). A read of the study's files has no limit either:

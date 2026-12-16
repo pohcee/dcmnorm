@@ -265,6 +265,11 @@ class StudyLink {
     });
   }
 
+  /** Whether an instance has its row: from its series' prepared index, or by a worker. */
+  get isLaidOut() {
+    return [...this.catalog.entries.values()].some((e) => !!e.record && !e.record.standIn && e.state.bytes !== "removed");
+  }
+
   // ---- the stored state --------------------------------------------------------------------------------------------------
 
   _heard(event) {
@@ -942,8 +947,10 @@ export class StorageStudySource extends WasmStudySource {
       document.addEventListener("visibilitychange", this._seen);
     }
     try {
-      // Nothing of the study is seen without a decode worker.
-      await Promise.all([this._link(this.studyUid), this._pool.started]);
+      const link = await this._link(this.studyUid);
+      // What prepared assets give is seen without a decode worker: they start meanwhile, and what needs one later says so when
+      // there is none. Where nothing is laid out yet, nothing can be seen without one.
+      if (!link.isLaidOut) await this._pool.started;
     } catch (error) {
       for (const { link } of this._links.values()) link.close();
       this._links.clear();

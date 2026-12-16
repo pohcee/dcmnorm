@@ -369,6 +369,8 @@ interface PreparedStore {
 - The viewer doesn't wait for a slow store: what isn't found and read within a second (a volume: each 16 MB of it) is made from
   the file, and nothing is asked of the store for some seconds.
 - An asset may come while the study is open. It is used for what isn't decoded yet; what is on the screen stays.
+- A study that a prepared `index` lays out opens and draws what is prepared without waiting for a decode worker. Workers start
+  meanwhile. When none can be started, opening doesn't fail: an image that needs one says so in its pane.
 - The viewer SHOULD `put` what it had to make itself for a study it opened unprepared. It offers one at a time, while it has
   nothing more urgent to do. `declined` changes nothing; a kind that is always declined is not offered for ever.
 
@@ -625,7 +627,7 @@ dcmnorm-viewer/testing    conformance kit
 | `DV_DATA_DAMAGED` | Complete, but can't be read as DICOM |
 | `DV_CODEC_UNSUPPORTED` | Readable, but no decoder for it; `detail` is the transfer syntax |
 | `DV_LOAD_FAILED` | A script, the styles or the decoder of the viewer could not be loaded: `mount` rejects, or the preparer's functions throw (5.1); may be retried |
-| `DV_WORKERS_UNAVAILABLE` | No decode worker could be started (opening; preparing, 5.1), or two failed at the same step of opening: not the host's storage's fault, may be retried |
+| `DV_WORKERS_UNAVAILABLE` | No decode worker could be started (opening, where the study has no prepared index; preparing, 5.1), or two failed at the same step of opening: not the host's storage's fault, may be retried |
 | `DV_PLAN_MISMATCH` | The files are not what their headers said when the item was planned (5.1): plan again |
 | `DV_ASSET_INVALID` | A prepared asset is cut short or damaged (5.1): drop it |
 

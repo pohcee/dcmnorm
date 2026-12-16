@@ -2041,7 +2041,7 @@ body {
   text-overflow: ellipsis;
 }
 
-/* What differs is the end of its row: that one wraps where the pane is too narrow for it. */
+/* What differs and what is not said are the ends of their rows: those wrap where the pane is too narrow for them. */
 .pane-low .viewport-hud .hud-patient > :is(.patient-differs, .patient-unsaid) {
   white-space: normal;
 }
