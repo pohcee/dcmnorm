@@ -52,10 +52,7 @@ export interface DicomJsonElement {
 
 // ---- 3. Storage -----------------------------------------------------------------------------------------------------
 
-/**
- * The host's studies. `contract` is the version it was written for, "1.0".
- * Not used yet: `mount` checks `contract` and refuses any storage of the right major with DV_UNSUPPORTED.
- */
+/** The host's studies (`mount`'s `storage`). `contract` is the version it was written for, "1.0". */
 export interface StudyStorage {
   contract: string;
   open(studyUid: string, opts?: { signal?: AbortSignal }): Promise<StudyHandle>;
@@ -64,8 +61,8 @@ export interface StudyStorage {
 }
 
 /**
- * An open study. `preparer.run` (dcmnorm-viewer/prepare) uses `readable`, `headers` and `snapshot` of it. The rest is
- * not used yet.
+ * An open study. `preparer.run` (dcmnorm-viewer/prepare) uses `readable`, `headers` and `snapshot` of it, the viewer all
+ * but `prepared`.
  */
 export interface StudyHandle {
   studyUid: string;
@@ -208,7 +205,7 @@ export interface PreparedAsset {
   bytes: ArrayBuffer;
 }
 
-/** Not used yet. `null` and "declined" are always legal answers. */
+/** Not used yet: the viewer asks for none. `null` and "declined" are always legal answers. */
 export interface PreparedStore {
   get(key: AssetKey, formats: string[]): Promise<{ format: string; meta: object; readable: WorkerReadable } | null>;
   put(asset: PreparedAsset): Promise<"stored" | "declined">;

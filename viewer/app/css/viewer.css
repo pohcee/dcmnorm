@@ -970,6 +970,38 @@ body.embedded-viewer nav.navbar {
   white-space: nowrap;
 }
 
+/* What of a study is missing or failed (study-arrival.js): on its header, on a series, on a pane and in the status bar. */
+.study-panel-arrival {
+  color: #ffb547;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.study-panel-arrival[data-failed="true"] {
+  color: #ff8f85;
+}
+
+.study-panel-arrival[hidden],
+.thumb-arrival[hidden],
+#arrival-status[hidden] {
+  display: none;
+}
+
+.thumb-arrival {
+  background: rgba(0, 0, 0, 0.75);
+  border-radius: 3px;
+  padding: 2px 4px;
+  font-size: 9px;
+  font-weight: 600;
+  color: #ffb547;
+  border: 1px solid rgba(255, 181, 71, 0.6);
+}
+
+.thumb-arrival[data-failed="true"] {
+  color: #ff8f85;
+  border-color: rgba(255, 143, 133, 0.7);
+}
+
 .study-panel-modality {
   flex-shrink: 0;
 }
@@ -1628,6 +1660,27 @@ body.embedded-viewer nav.navbar {
   color: #ffb547;
   font-weight: 600;
   letter-spacing: 0.02em;
+}
+
+/* The pane's study or series isn't all there. Readable in a corner that has no scrim too (an empty pane). */
+.viewport-hud .hud-arrival {
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 2px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.75);
+  color: #ffb547;
+  font-weight: 600;
+  pointer-events: auto;
+}
+
+.viewport-hud .hud-arrival[data-failed="true"] {
+  color: #ff8f85;
+}
+
+.viewport-hud .hud-arrival[hidden] {
+  display: none;
 }
 
 /* Registration state of the pane: how this frame is registered to the current study. A button inside the
@@ -2318,6 +2371,30 @@ body.embedded-viewer nav.navbar {
 }
 
 .viewer-video-note[hidden] {
+  display: none;
+}
+
+/* The selected image isn't here, or failed: said in the middle of an empty pane. */
+.viewer-not-here {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 48px 24px;
+  color: #c9d1d9;
+  font-size: 14px;
+  line-height: 1.5;
+  text-align: center;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.viewer-not-here[data-state="failed"] {
+  color: #ff8f85;
+}
+
+.viewer-not-here[hidden] {
   display: none;
 }
 

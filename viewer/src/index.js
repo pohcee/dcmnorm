@@ -1,14 +1,16 @@
 // The viewer for a host's page (docs/viewer.md "Embedding", docs/viewer-host-contract.md section 2):
 //
 //   import { mount } from ".../src/index.js";
-//   const session = await mount(element, { provider | source, studyUid, sink, plugins, branding, ... });
+//   const session = await mount(element, { storage | provider | source, studyUid, sink, plugins, branding, ... });
 //
 // mount(element, options) -> Promise<session>: builds the viewer inside `element`, as large as it is (it needs a
 // height), and starts it with DcmnormViewer.start (src/start.js: the options, and the session). It replaces what the
 // element holds. The page needs nothing else: the markup (shell/markup.js), the styles (shell/viewer.css), the scripts
 // (shell/load.js), the workers, the wasm module, the fonts and the images come from addresses relative to this module.
 //   session.contract  "1.0", the contract version (major.minor)
-//   session.opened    resolves with { studyUid } once the study is open
+//   session.opened    resolves with { studyUid } once the study is open (with a storage: once it is laid out)
+//   session.on(event, fn) -> off(). "closed": the session has ended and the element is empty; with { reason }: "closed"
+//                     (close() was called), or why the storage took the study back ("signed-out", "access", ...)
 //   session.close()   closes the viewer and leaves the element empty; then mount works again, there or elsewhere
 // One viewer at a time on a page: mount rejects while one is there.
 // An error the host can act on has a `code`: DV_CONTRACT_MISMATCH (options.storage is of another contract major;
@@ -42,7 +44,12 @@ function checkOptions(options) {
       `the storage is made for contract ${storage.contract}, this viewer for ${CONTRACT}`,
     );
   }
-  throw coded(UNSUPPORTED, "this version of the viewer can't open a study from a storage yet");
+  if (!options.studyUid) throw new TypeError("mount with a storage needs the studyUid to open");
+  if (typeof FileSystemFileHandle === "undefined") {
+    throw Object.assign(coded(UNSUPPORTED, "this browser can't read a storage's files (FileSystemFileHandle)"), {
+      detail: "FileSystemFileHandle",
+    });
+  }
 }
 
 // The viewer's element, hidden until its styles are there. Style attributes are set through the style object: a policy
@@ -140,18 +147,47 @@ export async function mount(element, options = {}) {
     if (DV.isTurned()) throw coded(UNSUPPORTED, TURNED);
     takePresses(root);
     unbind = bindPage();
-    const session = await DV.DcmnormViewer.start(options);
-    root.style.visibility = "";
-    let close = session.close;
+    const listeners = new Set();
+    let session = null;
+    let close = null;
     let closing = null;
-    session.contract = CONTRACT;
-    session.close = () => {
+    let ended = null; // the event, once it was told
+    const end = (reason) => {
       if (!closing) {
-        closing = close().finally(unmount);
+        // What the viewer shows is gone when this returns, not a moment later: a storage may have taken the study back.
+        closing = close();
         close = null;
+        unmount();
+        closing = closing.then(() => {
+          ended = { reason };
+          for (const fn of [...listeners]) {
+            try {
+              fn(ended);
+            } catch (error) {
+              console.error("[viewer] a listener of the session threw", error);
+            }
+          }
+          listeners.clear();
+        });
       }
       return closing;
     };
+    let revoked = null;
+    session = await DV.DcmnormViewer.start({
+      ...options,
+      onRevoked: (reason) => (close ? end(reason) : (revoked = reason)),
+    });
+    root.style.visibility = "";
+    close = session.close;
+    session.contract = CONTRACT;
+    session.close = () => end("closed");
+    session.on = (event, fn) => {
+      if (event !== "closed") return () => {};
+      if (ended) queueMicrotask(() => fn(ended));
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    };
+    if (revoked) end(revoked);
     return session;
   } catch (error) {
     unmount();

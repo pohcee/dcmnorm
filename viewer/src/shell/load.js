@@ -4,6 +4,7 @@
 import "../core/viewer-core/register.js"; // DVSeriesParts, which study-store.js needs
 import "../core/providers/index.js";
 import "../core/decode/wasm-source.js";
+import "../core/storage/storage-source.js";
 import "../core/objects/index.js";
 import "../core/sinks/index.js";
 import "../core/movie/movie-encoder.js";
@@ -28,6 +29,7 @@ const SCRIPTS = [
   "../viewer/pane-video.js",
   "../viewer/study-store.js",
   "../viewer/series-panel.js",
+  "../viewer/study-arrival.js",
   "../viewer/orientation-cube.js",
   "../viewer/transfer-functions.js",
   "../viewer/volume-view.js",

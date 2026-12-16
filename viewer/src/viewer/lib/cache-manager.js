@@ -64,6 +64,12 @@ class MemoryCacheManager {
     return hit.size;
   }
 
+  // The small pictures are kept by UID alone. A study from a host's storage can get other content under the same UIDs
+  // (study-store.js contentMark): nothing of it is kept here.
+  _byUidAlone() {
+    return typeof DV.contentHasVersions === "function" && DV.contentHasVersions();
+  }
+
   async get(studyUid, seriesUid, sopUid, frameIndex) {
     const value = this._read(this._key(studyUid, seriesUid, sopUid, frameIndex));
     return value ? { ...value, fromCache: true } : null;
@@ -71,7 +77,7 @@ class MemoryCacheManager {
 
   set(studyUid, seriesUid, sopUid, frameIndex, imageData) {
     const dataBytes = imageData && imageData.dataBytes instanceof Uint8Array ? imageData.dataBytes : null;
-    if (dataBytes && dataBytes.length) {
+    if (dataBytes && dataBytes.length && !this._byUidAlone()) {
       this._write(this._key(studyUid, seriesUid, sopUid, frameIndex), {
         dataBytes,
         mimeType: imageData.mimeType,

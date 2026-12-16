@@ -21,7 +21,7 @@
 //   studyState(studyUid)       storage-index.js studyState(), or null for a study that isn't open
 //   instanceState(studyUid, sop)
 //   contentVersion(studyUid, seriesUid, sop?)  a text that changes when what was decoded from the instance is no longer its
-//                              content ("" until then); without sop: from the series, or when its list of instances changes
+//                              content ("" until then; without studyUid: in whichever study it is); without sop: from the series, or when its list of instances changes
 //   arrived(studyUid, sop, frameIndex?)        whether a request for that frame (without one: the whole object) needs no waiting
 //   demand(items)              [{studyUid, sop | series, frames?, priority}] for the handles' demand() (section 4)
 //   on("studychanged", fn)     {studyUid, layout: boolean (studies.metadata has something new), summary, replaced: Set(sop: what
@@ -71,10 +71,10 @@ const sameSpans = (a, b) => {
   return true;
 };
 
-// `promise`, or a rejection once `ms` have gone by or `signal` aborts.
+// `promise`, or a rejection once `ms` (null: no limit) have gone by or `signal` aborts.
 function within(promise, ms, signal) {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(coded(STORAGE_FAILED, "the storage did not answer")), ms);
+    const timer = ms === null ? undefined : setTimeout(() => reject(coded(STORAGE_FAILED, "the storage did not answer")), ms);
     const stop = () => reject(closedError());
     signal.addEventListener("abort", stop, { once: true });
     const done = (settle) => (value) => {
@@ -104,6 +104,8 @@ class StudyLink {
     this._asking = false; // a headers() call is running
     this._askLater = false; // the last one failed: the next poll asks again
     this._reading = 0;
+    this.wanted = new Set(); // what the viewer's last demand() named first: read first
+    this.wantedSeries = new Set();
     this._news = this._noNews();
     this._toldAt = 0;
   }
@@ -221,7 +223,8 @@ class StudyLink {
       news.failed.add(entry.sop);
       news.urgent = true;
     }
-    if (diff.added.length || diff.moved.length || diff.removed.length || diff.listing) news.layout = true;
+    // One that failed before its header came gets a place in its series that says so (_stand).
+    if (diff.added.length || diff.moved.length || diff.removed.length || diff.listing || diff.failed.some((e) => !e.record)) news.layout = true;
     if (diff.replaced.length) news.urgent = true;
     if (diff.summary) news.summary = true;
     if (diff.failed.length || diff.removed.length) source._forget(this);
@@ -374,14 +377,15 @@ class StudyLink {
 
   _readFiles() {
     const most = Math.max(2, this.source.poolSize + 1);
-    const asked = new Set();
+    const asked = new Set(this.wanted);
     for (const { sops } of this.waiters) if (sops) for (const sop of sops) asked.add(sop);
     while (this._reading < most) {
       const ready = [...this.catalog.entries.values()].filter((e) => this._readable(e));
       if (!ready.length) break;
       const wanted = ready.filter((e) => asked.has(e.sop));
       const unseen = ready.filter((e) => !e.record);
-      const [batch, priority] = wanted.length ? [wanted, "interactive"] : unseen.length ? [unseen, "thumbnail"] : [ready, "prefetch"];
+      const shown = ready.filter((e) => this.wantedSeries.has(e.state.series));
+      const [batch, priority] = wanted.length ? [wanted, "interactive"] : shown.length ? [shown, "visible"] : unseen.length ? [unseen, "thumbnail"] : [ready, "prefetch"];
       this._readBatch(batch.slice(0, READ_BATCH), priority);
     }
     // One that can be looked at again a little later.
@@ -554,8 +558,9 @@ export class StorageStudySource extends WasmStudySource {
     return held && held.link.catalog.known ? held.link : null;
   }
 
+  // A host may have to look for them in an archive: however long it takes.
   async related(studyUid) {
-    const list = await within(this.storage.related(studyUid, { signal: this.signal }), this.timing.answer, this.signal);
+    const list = await within(this.storage.related(studyUid, { signal: this.signal }), null, this.signal);
     const out = (Array.isArray(list) ? list : []).filter((s) => s && typeof s.studyInstanceUID === "string" && s.studyInstanceUID && s.studyInstanceUID !== studyUid);
     for (const s of out) this._relatedTo.add(s.studyInstanceUID);
     return out;
@@ -894,7 +899,8 @@ export class StorageStudySource extends WasmStudySource {
   }
 
   contentVersion(studyUid, seriesUid, sop) {
-    const link = this._openLink(studyUid);
+    // A SOP Instance UID alone names its instance in any of the studies.
+    const link = studyUid ? this._openLink(studyUid) : [...this._links.values()].map((held) => held.link).find(({ catalog }) => catalog.entries.has(String(sop)));
     if (!link) return "";
     if (sop) {
       const entry = link.catalog.entries.get(String(sop));
@@ -921,6 +927,8 @@ export class StorageStudySource extends WasmStudySource {
       const said = JSON.stringify(list);
       if (said === (link.demanded || "[]")) continue;
       link.demanded = said;
+      link.wanted = new Set(list.filter((i) => i.sop && i.priority === "interactive").map((i) => i.sop));
+      link.wantedSeries = new Set(list.filter((i) => i.series && i.priority !== "next").map((i) => i.series));
       try {
         link.handle.demand(list);
       } catch (error) {

@@ -293,7 +293,7 @@ class MprController {
     }
     const activationToken = this._activationToken;
     this.buildingVolume = true;
-    controller.$root.find(".viewer-mpr-building").css("display", "flex");
+    this._showBuilding();
     // The stack frame (or the last plane) stays under the 3D camera's labels until the volume draws: hidden meanwhile.
     this._setAwaitingPlane(true);
     try {
@@ -1094,7 +1094,7 @@ class MprController {
     const storedVolumeFirst = gpuEligible && typeof controller.drawsStoredImageDirectly === "function" && controller.drawsStoredImageDirectly();
     if (renderModeOverride === true || storedVolumeFirst) {
       this.buildingVolume = true;
-      controller.$root.find(".viewer-mpr-building").css("display", "flex");
+      this._showBuilding();
       this._setAwaitingPlane(true);
       try {
         await this._loadGpuVolume(seriesInfo);
@@ -1120,7 +1120,7 @@ class MprController {
     }
 
     this.buildingVolume = true;
-    controller.$root.find(".viewer-mpr-building").css("display", "flex");
+    this._showBuilding();
     this._setAwaitingPlane(true);
     try {
       await this._requestReformat({ interpolation: "trilinear", settled: true });
@@ -1659,10 +1659,51 @@ class MprController {
   _handleGpuContextLost() {
     const controller = this.controller;
     this._residentVolumeSeriesUid = null;
+    this._volumeOutOfDate = false;
     this._forgetCoarseVolume();
     this.gpuMode = false;
     controller._gpuFrameTextureKey = null;
     controller._stackTextureKey = null;
+  }
+
+  // The pane's "Building" note; for a series that is still arriving, what is missing (nothing is built before it is whole).
+  _showBuilding() {
+    this.sayWhatIsMissing();
+    this.controller.$root.find(".viewer-mpr-building").css("display", "flex");
+  }
+
+  sayWhatIsMissing() {
+    const { studyEntry, selectedSeries, source, $root } = this.controller;
+    const study = studyEntry && source && typeof source.studyState === "function" ? source.studyState(studyEntry.studyInstanceUID) : null;
+    const series = study && selectedSeries ? study.series.get(selectedSeries.seriesInstanceUID) : null;
+    const label = $root.find(".viewer-mpr-building-label");
+    if (!label.length) return;
+    if (this._buildingText === undefined) this._buildingText = label.text();
+    label.text(!series || series.done ? this._buildingText : `Waiting for the series: ${series.complete} of ${series.total} images are here`);
+  }
+
+  // What _residentVolumeSeriesUid says of seriesInfo's volume: its series, and the version of its content where it has one
+  // (study-store.js contentMark).
+  _volumeId(seriesInfo) {
+    const uid = seriesInfo.seriesInstanceUID;
+    const entry = this.controller.studyEntry;
+    return typeof DV.contentMark === "function" && entry ? `${uid}${DV.contentMark(entry.studyInstanceUID, uid)}` : uid;
+  }
+
+  // Images joined the series whose volume this is, and none of those in it changed: MPR and 3D go on with it until the new
+  // one is here (reloadVolume); 2D doesn't, it would show an image between two others for the new one.
+  keepVolumeMeanwhile(seriesInfo) {
+    if (!this._residentVolumeSeriesUid || String(this._residentVolumeSeriesUid).split("@")[0] !== seriesInfo.seriesInstanceUID) return;
+    if (this._residentVolumeSeriesUid === this._volumeId(seriesInfo)) return;
+    this._volumeOutOfDate = true;
+    this._residentVolumeSeriesUid = this._volumeId(seriesInfo);
+  }
+
+  // The series' images are all here and the volume was made of fewer, or of others: it is made again.
+  reloadVolume() {
+    this._clearVolumeReloadBackoff();
+    this._handleGpuContextLost();
+    this._handleGpuContextRestored();
   }
 
   // Restored: upload again what the pane shows - from OPFS, where every texture it drew was cached.
@@ -1720,7 +1761,7 @@ class MprController {
     const series = this.controller.selectedSeries;
     const uid = series && series.seriesInstanceUID;
     if (!uid) return false;
-    return this._coarseVolume ? this._coarseSeriesUid === uid : this._residentVolumeSeriesUid === uid;
+    return this._coarseVolume ? this._coarseSeriesUid === uid : this._residentVolumeSeriesUid === this._volumeId(series);
   }
 
   // Nothing drawn: the selected series' volume is loaded (once at a time) and drawn when it lands.
@@ -1805,6 +1846,7 @@ class MprController {
 
     const renderer = this.ensureGpuRenderer();
     const cacheKey = this._gpuVolumeCacheKey(seriesInfo);
+    const volumeId = this._volumeId(seriesInfo);
     // `response.adopted`: the volume another pane of this window holds, already in this renderer.
     const volumeMeta = response.adopted || await renderer.uploadVolumeTexture(response.texture, response.dataBytes, {
       textureKey: cacheKey,
@@ -1817,7 +1859,8 @@ class MprController {
     // The full volume replaced a downsampled 3D first frame: planes, 2D and the probe may use it now.
     this._coarseVolume = false;
     this._coarseSeriesUid = null;
-    this._residentVolumeSeriesUid = seriesInfo.seriesInstanceUID;
+    this._residentVolumeSeriesUid = volumeId;
+    this._volumeOutOfDate = false;
     if (stillRelevant && !stillRelevant()) return null;
     renderer.resize();
     this.gpuMode = true;
@@ -1826,7 +1869,7 @@ class MprController {
     // plain 2D browsing can redraw locally instead of re-fetching a per-instance texture. Set
     // here regardless of which flow (MPR activation or plain-2D upgrade) triggered the upload -
     // either way, this pane's GPU renderer now genuinely holds this series' volume.
-    this._residentVolumeSeriesUid = seriesInfo.seriesInstanceUID;
+    this._residentVolumeSeriesUid = volumeId;
 
     // The volume's window, unless one was given (also one that the reader set on a server plane while this loaded).
     // Only in MPR and 3D: a plain 2D draw below resolves its own window.
@@ -1863,8 +1906,8 @@ class MprController {
   // ViewportController.renderCurrentSeriesImage before falling back to a per-instance texture
   // fetch or a server-side render.
   isResidentVolumeFor(seriesInfo) {
-    return !!(this.gpuRenderer && this.gpuRenderer.volumeMeta && seriesInfo &&
-      this._residentVolumeSeriesUid === seriesInfo.seriesInstanceUID);
+    return !!(this.gpuRenderer && this.gpuRenderer.volumeMeta && seriesInfo && (this.active || !this._volumeOutOfDate) &&
+      this._residentVolumeSeriesUid === this._volumeId(seriesInfo));
   }
 
   // Renders a single 2D instance's own native slice as a plane through the resident volume
@@ -2014,7 +2057,9 @@ class MprController {
   // longer wanted is discarded rather than uploaded into a stale/hidden/reused renderer.
   async _loadGpuVolume(seriesInfo, { isStillRelevant, draw, cacheOnly } = {}) {
     const activationToken = this._activationToken;
-    const stillRelevant = isStillRelevant || (() => activationToken === this._activationToken && this.active);
+    const volumeId = this._volumeId(seriesInfo);
+    const wanted = isStillRelevant || (() => activationToken === this._activationToken && this.active);
+    const stillRelevant = () => volumeId === this._volumeId(seriesInfo) && wanted();
     const cacheKey = this._gpuVolumeCacheKey(seriesInfo);
 
     // Another pane of this window has the volume (MPR quad, a mirrored layout): no OPFS read, no decode, no upload.

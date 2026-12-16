@@ -7,7 +7,8 @@
  * `controller.source` / `grid.source`.
  *
  * Kinds: a source is made by a factory registered for its kind. "wasm" is built in (DVStudySource.wasm,
- * src/core/decode/wasm-source.js: local files). A host registers its own, e.g. a remote source from its own repo, and
+ * src/core/decode/wasm-source.js: local files), and so is "storage" (src/core/storage/storage-source.js: a host's
+ * StudyStorage, what mount's `storage` option opens). A host registers its own, e.g. a remote source from its own repo, and
  * opens it with DcmnormViewer.start({ source: { kind, options } }) (src/start.js):
  *   DVStudySource.register(kind, factory)   factory(opts) -> a StudySource; a later register of the same kind replaces it
  *   DVStudySource.create(kind, opts)        -> factory(opts); throws for a kind nobody registered
@@ -24,7 +25,11 @@
  *   connect(opts), teardownForUnload, watchActivity(win), unwatchActivity(win), getAveragePingLatencyMs
  *   wsReady, requestCount, lastRequestId, stackSlabBytes, stackSlabMinBytes, bytesReceived, pingLatencySamplesMs
  *                                    (read-only, live)
- *   kind                             "wasm" (local files; capabilities metadata, render, imageTexture, imageStackTexture,
+ *   studyState(studyUid), instanceState(studyUid, sopUid), contentVersion(studyUid, seriesUid, sopUid?), arrived(studyUid,
+ *   sopUid, frameIndex?), demand(items), related(studyUid), on("studychanged" | "revoked", fn)
+ *                                    optional, together (the storage source has them): a study that is still arriving
+ *                                    (src/viewer/study-arrival.js)
+ *   kind                             "storage" (docs/viewer-host-contract.md section 2), "wasm" (local files; capabilities metadata, render, imageTexture, imageStackTexture,
  *                                    mprVolumeTexture, pdf, histogram, textureFirst, addObjects, wsi; also ready, selectPatient,
  *                                    studies, priors, close), or a registered kind such as "remote"
  *   addObjects(objects)              optional, gated on can("addObjects") (the WasmSource has it): StoredObjects (src/core/
@@ -100,8 +105,15 @@ function createWasmStudySource(opts) {
   return impl.createWasmSource(opts);
 }
 
-// kind -> factory(opts). "wasm" is built in; a host registers its own (e.g. "remote").
-const dvSourceFactories = new Map([["wasm", createWasmStudySource]]);
+// A source over a host's StudyStorage: opts.storage, opts.studyUid (src/core/storage/storage-source.js, loaded the same way).
+function createStorageStudySource(opts) {
+  const impl = globalThis.DVStorageStudySource;
+  if (!impl) throw new Error("a storage needs src/core/storage/storage-source.js (a module script) loaded first");
+  return impl.createStorageSource(opts);
+}
+
+// kind -> factory(opts). "wasm" and "storage" are built in; a host registers its own (e.g. "remote").
+const dvSourceFactories = new Map([["wasm", createWasmStudySource], ["storage", createStorageStudySource]]);
 
 function registerStudySource(kind, factory) {
   if (typeof kind !== "string" || !kind.trim()) throw new Error("DVStudySource.register needs a kind (a non-empty string)");

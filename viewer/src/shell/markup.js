@@ -550,6 +550,8 @@ export const MARKUP = `
               class="glyphicon glyphicon-link" aria-hidden="true"></span><span class="hud-link-text"></span></button>
           </div>
           <div class="hud-prior hidden"></div>
+          <!-- What of the study or the series has not arrived, or failed (src/viewer/study-arrival.js). -->
+          <div class="hud-arrival" role="status" hidden></div>
           <div class="hud-display-note hidden"></div>
           <!-- Registration of this pane's frame to the current study (registration-controller.js hudFor); a click opens its menu. -->
           <button type="button" class="hud-registration hidden" aria-label="Registration"></button>
@@ -608,6 +610,8 @@ export const MARKUP = `
         <div class="viewer-placeholder">Select an instance to render.</div>
         <div class="viewer-kos-caption" style="display:none;"></div>
         <div class="viewer-video-note" role="status" hidden></div>
+        <!-- The image that should be here and isn't (ViewportController._showNotHere). -->
+        <div class="viewer-not-here" role="status" hidden></div>
         <canvas class="viewport-orientation-cube" width="84" height="84"
           title="Patient orientation - drag to rotate the MPR plane" style="display:none;"></canvas>
         <div class="viewer-mpr-building" style="display:none;">
@@ -706,6 +710,7 @@ export const MARKUP = `
   <div class="viewer-statusbar">
     <div class="status-left">
       <span id="ws-status" class="label label-warning">disconnected</span>
+      <span id="arrival-status" class="label label-warning" role="status" hidden></span>
       <span id="unreadable-status" class="label label-danger" hidden></span>
       <span id="local-files-status" class="label label-warning" hidden></span>
     </div>

@@ -1338,7 +1338,35 @@ function getInstanceCacheLookupKey(studyInstanceUID, seriesInstanceUID, sopInsta
 // Window/Level gets its own slot per instance/frame (distinct from the "auto" slot).
 function getFrameCacheKey(sopInstanceUID, frameIndex, windowCenter, windowWidth) {
   const windowSuffix = windowCenter != null && windowWidth != null ? `:w${windowCenter}:${windowWidth}` : "";
-  return `${sopInstanceUID}:f${frameIndex}${windowSuffix}`;
+  return `${sopInstanceUID}${contentMark("", "", sopInstanceUID)}:f${frameIndex}${windowSuffix}`;
+}
+
+// A study from a host's storage changes while it is open: an object is replaced under its own UID, or a part of it was no
+// good. Every key of something decoded has the content's version in it (contentVersion of the source, study-source.js), so
+// what was made from the old bytes is never taken for the new, also when it lands late. "" where the source has no versions:
+// the keys of files are as they were.
+function contentHasVersions() {
+  return !!stackSlabSource && typeof stackSlabSource.contentVersion === "function";
+}
+
+function contentMark(studyInstanceUID, seriesInstanceUID, sopInstanceUID) {
+  if (!contentHasVersions()) return "";
+  const version = stackSlabSource.contentVersion(studyInstanceUID, seriesInstanceUID, sopInstanceUID);
+  return version ? `@${version}` : "";
+}
+
+// A series' frame stack is packed in the order of its list of images, so its key has that list in it too: an image that came
+// in between moves every later layer.
+function seriesListMark(seriesInfo) {
+  if (!contentHasVersions()) return "";
+  if (seriesInfo.listMarkOf !== seriesInfo.instances) {
+    let hash = 5381;
+    for (const { sopInstanceUID } of seriesInfo.instances || []) {
+      for (let i = 0; i < sopInstanceUID.length; i += 1) hash = (Math.imul(hash, 33) ^ sopInstanceUID.charCodeAt(i)) >>> 0;
+    }
+    Object.assign(seriesInfo, { listMarkOf: seriesInfo.instances, listMark: `.${(seriesInfo.instances || []).length}.${hash.toString(36)}` });
+  }
+  return seriesInfo.listMark;
 }
 
 // ---- GPU/lossless-texture OPFS cache keys - shared by every caller that fetches or caches a
@@ -1349,11 +1377,11 @@ function getFrameCacheKey(sopInstanceUID, frameIndex, windowCenter, windowWidth)
 // differently, one side's cache write would silently never be found by the other's read. ----
 
 function getGpuVolumeCacheKey(studyInstanceUID, seriesInstanceUID) {
-  return `${studyInstanceUID}/${seriesInstanceUID}/volume`;
+  return `${studyInstanceUID}/${seriesInstanceUID}/volume${contentMark(studyInstanceUID, seriesInstanceUID)}`;
 }
 
 function getGpuFrameCacheKey(studyInstanceUID, seriesInstanceUID, sopInstanceUID, frameIndex) {
-  return `${studyInstanceUID}/${seriesInstanceUID}/${sopInstanceUID}/${frameIndex}`;
+  return `${studyInstanceUID}/${seriesInstanceUID}/${sopInstanceUID}/${frameIndex}${contentMark(studyInstanceUID, seriesInstanceUID, sopInstanceUID)}`;
 }
 
 // Whether a lossless texture is in OPFS (its row only, no file read). A row whose file went missing counts:
@@ -1513,9 +1541,14 @@ function losslessTaskSeriesKey(task) {
 // (see splitIntoVirtualSeries) packs its own stack. Same string as before for an unsplit series.
 function getGpuStackCacheKey(kind, studyInstanceUID, seriesInstanceUID, sopInstanceUID) {
   if (kind === "instance") {
-    return `${studyInstanceUID}/${seriesInstanceUID}/${sopInstanceUID}/stack`;
+    return `${studyInstanceUID}/${seriesInstanceUID}/${sopInstanceUID}/stack${contentMark(studyInstanceUID, seriesInstanceUID, sopInstanceUID)}`;
   }
-  return `${studyInstanceUID}/${seriesInstanceUID}/stack`;
+  return `${studyInstanceUID}/${seriesInstanceUID}/stack${contentMark(studyInstanceUID, seriesInstanceUID)}`;
+}
+
+// The stack of all images of a seriesList entry.
+function getSeriesStackCacheKey(studyInstanceUID, seriesInfo) {
+  return `${getGpuStackCacheKey("series", studyInstanceUID, seriesInfo.id, null)}${seriesListMark(seriesInfo)}`;
 }
 
 // Once an instance's lossless GPU texture is cached, its lossy JPEG frame(s) (opfsCache,
@@ -1857,6 +1890,37 @@ class StudyStore {
     return entry ? findImageInstanceInStudy(entry, sopInstanceUID) : null;
   }
 
+  // ---- A study that is still arriving (a source with studyState, study-source.js; else everything is here) ----
+
+  // Whether the image (or that frame of it) can be drawn now.
+  imageArrived(instanceInfo, frameIndex) {
+    if (typeof this.source.arrived !== "function") return true;
+    return this.source.arrived(instanceInfo.studyInstanceUID, instanceInfo.sopInstanceUID, frameIndex);
+  }
+
+  // Whether all of the series is here, without a failure: nothing is made of a whole series before.
+  seriesArrived(studyInstanceUID, seriesInfo) {
+    if (typeof this.source.studyState !== "function") return true;
+    const state = this.source.studyState(studyInstanceUID);
+    const series = state && state.series.get(seriesInfo.seriesInstanceUID);
+    return !!(series && series.done);
+  }
+
+  // Images arrived (or may be decoded again): what is fetched ahead of time for their series and wasn't there is asked for.
+  enqueueArrived(studyInstanceUID, sops) {
+    const entry = this.getEntry(studyInstanceUID);
+    if (!entry || !entry.loaded || this.closed) return;
+    entry.seriesList.forEach((series, index) => {
+      if (!(series.instances || []).some((inst) => sops.has(inst.sopInstanceUID))) return;
+      if (typeof DV.hpIsForProcessing === "function" && DV.hpIsForProcessing(series)) return;
+      this.enqueueSeriesForPrefetch(entry, series, index);
+      this.enqueueSeriesForLosslessPrefetch(entry, series, index);
+    });
+    this.recomputeAllPriorities();
+    this.runQueue().catch((error) => console.warn("[study-store] prefetch queue failed", error && error.message ? error.message : error));
+    this.runLosslessQueue().catch((error) => console.warn("[study-store] lossless prefetch queue failed", error && error.message ? error.message : error));
+  }
+
   // Measurements and annotations drawn in this viewer (src/viewer/measurements.js), per image/frame or MPR plane,
   // for every open study, while the page is open; "Save annotations" (measurement-save.js) writes them into the
   // study as GSPS and loads them back. null without measurements.js.
@@ -1975,6 +2039,7 @@ class StudyStore {
       const slideUids = g ? [...g.levels, ...(g.members || []), g.label, g.overview].map((inst) => (inst ? inst.sopInstanceUID : "-")).join(",") : "";
       return `${(series.instances || []).map((inst) => inst.sopInstanceUID).join("|")}#${slideUids}`;
     };
+    const arriving = typeof this.source.studyState === "function";
     const unchanged = new Set();
     const fresh = [];
     const newList = buildSeriesList(response.metadata).map((series) => {
@@ -1985,6 +2050,8 @@ class StudyStore {
       }
       if (sig(old) === sig(series)) {
         unchanged.add(old.id);
+        // A header may have been corrected, or come from the file now: the labels and the geometry are the new ones.
+        if (arriving) Object.assign(old, series);
         return old;
       }
       delete old.slide; // a slide that stopped being one must not keep its group
@@ -2645,6 +2712,7 @@ class StudyStore {
     const drawnFromTexture = images.length > 0 && studySourceDrawsStoredImage(this.source) && typeof DV.resolveGpuRenderMode === "function" && DV.resolveGpuRenderMode();
     images.forEach((instanceInfo, imageIndex) => {
       if (win && (imageIndex < win.imageFrom || imageIndex > win.imageTo)) return;
+      if (!this.imageArrived(instanceInfo)) return;
       if (drawnFromTexture && this._instanceDrawnFromTexture(entry, instanceInfo)) return;
       const frameCount = getFrameCountForInstance(instanceInfo);
       const firstFrame = win ? Math.min(win.frameFrom, frameCount - 1) : 0;
@@ -2656,7 +2724,7 @@ class StudyStore {
 
     // PDFs are unaffected by window/level - always the "Auto" slot.
     const pdfs = getSeriesPdfInstances(seriesInfo);
-    pdfs.forEach((instanceInfo, pdfIndex) => this._pushPdfTask(entry, instanceInfo, seriesIndex, pdfIndex));
+    pdfs.forEach((instanceInfo, pdfIndex) => this.imageArrived(instanceInfo) && this._pushPdfTask(entry, instanceInfo, seriesIndex, pdfIndex));
   }
 
   // The pane's GPU rule for one instance (ViewportController gpuUpgradeEligible, less the per-pane overlay override): no
@@ -2827,6 +2895,8 @@ class StudyStore {
     if (typeof DV.resolveGpuRenderMode !== "function" || !DV.resolveGpuRenderMode()) return;
     const images = getSeriesImageInstances(seriesInfo);
     if (images.length === 0) return;
+    // A task that waits for bytes would hold its lane: asked for when the series is here (enqueueArrived).
+    if (!this.seriesArrived(entry.studyInstanceUID, seriesInfo)) return;
 
     // A local video is decoded for the pane that shows it, never ahead of that: it may be minutes long.
     if (images.some((image) => this._isLocalVideo(entry.studyInstanceUID, image.sopInstanceUID))) return;
@@ -2873,7 +2943,7 @@ class StudyStore {
         this._enqueuePerImageLosslessFallback(entry, seriesInfo, seriesIndex);
       } else {
         // Keyed by the entry's id, not its UID: each part of a split series is its own stack.
-        pushTask("stack-series", 0, { cacheKey: getGpuStackCacheKey("series", entry.studyInstanceUID, seriesInfo.id, null) });
+        pushTask("stack-series", 0, { cacheKey: getSeriesStackCacheKey(entry.studyInstanceUID, seriesInfo) });
       }
     }
   }
@@ -2894,7 +2964,7 @@ class StudyStore {
   // own lossless texture instead. Shared by the background queue and ViewportController.
   markSeriesStackUnavailable(entry, seriesInfo, seriesIndex) {
     if (!entry || !seriesInfo) return;
-    this.losslessUnavailableKeys.add(getGpuStackCacheKey("series", entry.studyInstanceUID, seriesInfo.id, null));
+    this.losslessUnavailableKeys.add(getSeriesStackCacheKey(entry.studyInstanceUID, seriesInfo));
     this.markStackUnsupported(seriesInfo);
     const index = seriesIndex != null && seriesIndex >= 0 ? seriesIndex : entry.seriesList.indexOf(seriesInfo);
     this._enqueuePerImageLosslessFallback(entry, seriesInfo, index);
@@ -3008,7 +3078,7 @@ class StudyStore {
     if (!raw || !frameStackExceedsLimit(raw.Rows, raw.Columns, images.length, isColor)) return false;
     // In slabs, no limit applies.
     if (planFrameStackSlabs(raw.Rows, raw.Columns, images.length, isColor)) return false;
-    this.losslessUnavailableKeys.add(getGpuStackCacheKey("series", entry.studyInstanceUID, seriesInfo.id, null));
+    this.losslessUnavailableKeys.add(getSeriesStackCacheKey(entry.studyInstanceUID, seriesInfo));
     this.markStackUnsupported(seriesInfo);
     return true;
   }
@@ -3052,7 +3122,7 @@ class StudyStore {
   _stackSlabBaseKey(entry, kind, instanceInfo, seriesInfo) {
     return kind === "instance"
       ? getGpuStackCacheKey("instance", entry.studyInstanceUID, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID)
-      : getGpuStackCacheKey("series", entry.studyInstanceUID, seriesInfo.id, null);
+      : getSeriesStackCacheKey(entry.studyInstanceUID, seriesInfo);
   }
 
   // studies.imageStackTexture for slab `range` of the stack: the whole stack's payload plus frameStart + frameCount.
@@ -3624,10 +3694,11 @@ class StudyStore {
       ref = resolveThumbnailReferenceForSeries(seriesInfo, entry);
     }
     if (!ref) return Promise.resolve(null);
+    if (!this.imageArrived(ref, ref.frameIndex || 0)) return Promise.resolve(null); // the panel asks again when it is here
 
     // Keyed by what it shows too: a series whose representative changes (a reload adding a slide's THUMBNAIL) asks for its
     // new picture, and an older one still in flight fills only its own, no longer asked-for, entry.
-    const cacheKey = `thumb|${seriesInfo.id}|${ref.sopInstanceUID}:${ref.frameIndex || 0}:${ref.windowCenter},${ref.windowWidth}`;
+    const cacheKey = `thumb|${seriesInfo.id}|${ref.sopInstanceUID}${contentMark("", "", ref.sopInstanceUID)}:${ref.frameIndex || 0}:${ref.windowCenter},${ref.windowWidth}`;
     const previousKey = this.thumbnailKeyBySeries.get(seriesInfo.id);
     if (previousKey && previousKey !== cacheKey) this.thumbnailCache.delete(previousKey);
     this.thumbnailKeyBySeries.set(seriesInfo.id, cacheKey);
@@ -3744,7 +3815,7 @@ class StudyStore {
     if (typeof DV.resolveGpuRenderMode === "function" && !DV.resolveGpuRenderMode()) return false;
     if (keys.has(getGpuFrameCacheKey(task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID, task.frameIndex))) return true;
     if (keys.has(getGpuStackCacheKey("instance", task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID))) return true;
-    return !!seriesInfo && (keys.has(getGpuStackCacheKey("series", task.studyInstanceUID, seriesInfo.id, null))
+    return !!seriesInfo && (keys.has(getSeriesStackCacheKey(task.studyInstanceUID, seriesInfo))
       || keys.has(getGpuVolumeCacheKey(task.studyInstanceUID, seriesInfo.seriesInstanceUID)));
   }
 
@@ -3971,7 +4042,7 @@ else Object.assign(DV, { instanceOrderValue, headerFrameRate, getFrameCountForIn
   findSeriesIndexForInstance, splitDicomMultiValue, collectSrImageReferences,
   getDisplayablePresentationStateInstances, resolvePresentationStateForSeries, escapeHtml, getFrameCacheKey,
   getGpuVolumeCacheKey, getGpuFrameCacheKey, SLAB_STACK_PERMANENT_CODES, decodeGpuStackTextureResponse,
-  getGpuStackCacheKey, purgeLossyFramesForInstance, purgeLossyFramesForSeries, findInstanceMetadataInStudy, StudyStore
+  getGpuStackCacheKey, getSeriesStackCacheKey, contentMark, contentHasVersions, purgeLossyFramesForInstance, purgeLossyFramesForSeries, findInstanceMetadataInStudy, StudyStore
   });
 // At a file's top level `this` is undefined only in an ES module (a bundler keeps to that too). That one leaves no DV.
 })(...(this === undefined ? [{}, undefined, true] : [(globalThis.DV = globalThis.DV || {}), globalThis.DV.$, false]));

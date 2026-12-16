@@ -16,13 +16,17 @@
  *    (SurfaceManager reads surfaceInput.screen(n): its layout and assignments). A matched assignment carries its pane's
  *    display rule, passed to the load (or applied to a pane already showing the series).
  *  - A prior from the related search goes on screen only as the same patient (SurfaceManager.isSamePatient), on the main
- *    grid too; the search matched on those keys, so this only refuses what should never be there.
+ *    grid too; the search matched on those keys, so this only refuses what should never be there. With
+ *    `relatedIsSamePatient` the host says who is the same patient (StudyStorage.related), and its answer counts.
+ *  - Of a source that says so (studyState) a study may have nothing to show yet: its panes stay reserved until the prior's
+ *    first series comes, and seriesArrived fills what the protocol left empty.
  *
  * Global (classic script, after hanging-protocol.js, surface-manager.js and viewport-grid.js).
  */
 (function (DV, $) {
 class HangingController {
   static RESERVED_MESSAGE = "Looking for prior...";
+  static PRIOR_TO_COME = "The prior study has not arrived yet";
   static COMPARE_ID = "builtin:compare";
   static MPR_QUAD_ID = "builtin:mpr-quad";
   static MPR_3D_ID = "builtin:mpr-3d";
@@ -40,7 +44,11 @@ class HangingController {
 
   // store: DVHangingProtocols.createStore(); getSurfaceManager() -> the page's SurfaceManager or null, which exists later
   // than this; setStatus(text): the status bar.
-  constructor({ grid, studyStore, store, setStatus, getSurfaceManager, $menu, onSave, onManage }) {
+  // arriving(studyUid): whether more of the study is to come.
+  constructor({ grid, studyStore, store, setStatus, getSurfaceManager, $menu, onSave, onManage, relatedIsSamePatient = false, arriving = () => false }) {
+    this.relatedIsSamePatient = relatedIsSamePatient;
+    this.arriving = arriving;
+    this._priorToCome = null; // the loaded prior that has no series yet
     this.grid = grid;
     this.studyStore = studyStore;
     this.store = store;
@@ -332,9 +340,15 @@ class HangingController {
   // related: the search's rows (only this study when it failed or found nothing). Never rejects.
   relatedSettled(related) {
     this.relatedState = "settled";
+    this._related = related;
     if (!this.entry || this._closed) return;
     this.priorRow = DV.selectPrior(this.summary, related);
     this._fillReserved();
+  }
+
+  // The study was hung again (it had nothing to show before): what is known of the related ones counts for that too.
+  relatedKnown() {
+    if (this._related) this.relatedSettled(this._related);
   }
 
   async _loadPrior() {
@@ -343,7 +357,13 @@ class HangingController {
     let prior = null;
     try {
       const entry = await this.studyStore.getOrLoadStudy(this.priorRow.studyInstanceUID);
-      const samePatient = DV.SurfaceManager.isSamePatient(this.entry.metadata, entry.metadata);
+      if (this._closed) return;
+      const samePatient = this.relatedIsSamePatient || DV.SurfaceManager.isSamePatient(this.entry.metadata, entry.metadata);
+      if (samePatient && entry.seriesList.length === 0 && this.arriving(entry.studyInstanceUID)) {
+        this._priorToCome = entry; // _priorLoading stays set: it still is
+        this._mainPanes().forEach((controller) => controller.isReserved && controller.showReserved(HangingController.PRIOR_TO_COME));
+        return;
+      }
       if (!samePatient) console.warn("[hanging] prior left out: not provably the same patient");
       if (samePatient && entry.seriesList.length > 0) {
         this.priorEntry = entry;
@@ -353,6 +373,10 @@ class HangingController {
       console.warn("[hanging] prior study failed to load", error && error.message ? error.message : error);
     }
     if (this._closed) return;
+    this._priorKnown(prior);
+  }
+
+  _priorKnown(prior) {
     this._priorLoading = false;
     this.priorStudy = prior;
     if (!prior) this.priorRow = null;
@@ -373,6 +397,31 @@ class HangingController {
     const surfaces = this.getSurfaceManager();
     if (surfaces) surfaces.hangingChanged({ reservedOnly: true });
     if (this.protocol.id === HangingController.COMPARE_ID && this.relatedState === "settled" && !this.priorRow) this.setStatus("No prior study to compare");
+  }
+
+  // A study changed (study-arrival.js): panes the protocol left empty get what it now has for them. A pane that shows
+  // something, or that the reader chose or emptied, stays; so does the layout.
+  seriesArrived(entry) {
+    if (!this.protocol || this._closed) return;
+    if (entry === this._priorToCome) {
+      if (entry.seriesList.length === 0 && this.arriving(entry.studyInstanceUID)) return;
+      this._priorToCome = null;
+      this.priorEntry = entry;
+      this._priorKnown(entry.seriesList.length ? { studyUid: entry.studyInstanceUID, seriesList: entry.seriesList } : null);
+      return;
+    }
+    if (entry !== this.entry && entry !== this.priorEntry) return;
+    this.summary = DV.studySummary(this.entry);
+    this._plan();
+    if (this.grid.layout !== this._mainLayout()) return;
+    const shown = (assignment) => this.grid.controllers.some((c) => c.studyEntry && c.studyEntry.studyInstanceUID === assignment.studyUid && c.seriesIndex === assignment.seriesIndex);
+    this._mainPanes().forEach((controller, i) => {
+      const assignment = this.mainPlan[i];
+      if (!assignment || !assignment.studyUid || controller.studyEntry || controller.isReserved || controller.userAssigned || (shown(assignment) && !assignment.view)) return;
+      this._apply(controller, assignment, this.generation).catch((error) => {
+        console.warn("[hanging] series failed to load in pane", i, error && error.message ? error.message : error);
+      });
+    });
   }
 
   // ---- reader actions ----

@@ -67,8 +67,10 @@ import { mount } from "./viewer/src/index.js";
 const session = await mount(document.querySelector("#viewer"), {
   provider,      // a StudyFileProvider: the host's files, opened without the pick screen
   // or
+  storage,       // a StudyStorage of the host contract: studies that may still be arriving (see below); needs studyUid
+  // or
   source,        // a StudySource instance, or { kind, options } for a kind registered with DVStudySource.register
-  studyUid,      // with a source: the study to open (default: the newest of source.studies())
+  studyUid,      // with a storage or a source: the study to open (a source's default: the newest of source.studies())
   sink,          // the write seam's StudySink (DcmnormViewer.sink()): an object is yours, null is none; left out, an opened provider gets DVSinks.defaultSinkFor(provider) (folder writes, else downloads) and a host source gets none
   // identity: the viewer keeps the name the user gives (asked once, in #dv-identity-modal) in localStorage under
   // "dv-identity-name". plugins.identity ({ current(): {name, id?} | null | Promise }) replaces it: the host's identity is used
@@ -78,7 +80,8 @@ const session = await mount(document.querySelector("#viewer"), {
   frameIndexCache,    // the built-in local source's frame-index cache: a FrameIndexCache, or false for none (default: IndexedDB)
   wholeReadMaxBytes,  // the largest file the built-in local source reads whole (default 1 GiB; see below)
 });
-await session.opened;   // { studyUid } once a study is open
+await session.opened;   // { studyUid } once a study is open (of a storage: once it is laid out, images may still be missing)
+session.on("closed", ({ reason }) => {});  // the element is empty: "closed" (by close()), or why the storage took the study back
 session.contract        // "1.0": the host contract (major.minor) this viewer implements
 await session.close();  // closes the viewer (decode workers ended, listeners removed) and leaves the element empty
 ```
@@ -133,6 +136,8 @@ To have that page wait for your `DcmnormViewer.start(options)`, set `data-dv-aut
 or `window.DV_AUTOSTART = false` before `page.js` runs.
 
 **What to open.** Pass at most one of these:
+- `storage`: the host's studies by the [host contract](viewer-host-contract.md), also while they are still arriving; see
+  [A study from the host's storage](#a-study-from-the-hosts-storage).
 - `provider`: built-in providers are `DVProviders.FileListProvider(files)`, `DirectoryProvider(handle)` and
   `ZipProvider(file)`, or `DVProviders.providerFor(...)`. A host can write its own, with `list()` and `readable(id)`;
   see `viewer/src/core/providers/`.
@@ -274,6 +279,35 @@ first PDF, `pdf.js` from beside it, with elements, and starts its workers from `
 
 On a web server use the modules: a browser loads only what it needs of them, and can stream the WebAssembly.
 
+### A study from the host's storage
+
+With `storage` the host keeps the files, in the browser's private file system, and says which are there. The viewer lays
+the study out from what the host knows of it (the headers are enough) and shows each image as it comes. The interface is
+section 3 of the [host contract](viewer-host-contract.md#3-storage), `StudyStorage` in the types. It needs Chromium 121 or
+later, for read-only access to files that are still in use. The viewer opens no connection for the study and keeps
+nothing of it: no frame indexes, and drafts only if the host's `sink` does.
+
+What a reader sees while a study is arriving:
+- Until the host has listed everything and everything is there, every pane says "Study incomplete" or "Series incomplete"
+  with the numbers, and so do the status bar and the series panel. Only a study that is whole says nothing.
+- An image that isn't there is named in its pane ("Image 3 of 40 has not arrived yet"); no other image is shown instead.
+  The frames of a multi-frame object are shown as soon as they are there. MPR, 3D and fusion wait for the whole series.
+- An image that failed is counted on its pane, series and study, with the host's message in the tooltip, until it comes.
+- An image that the host withdraws or replaces goes from the screen at once, with all that was made of it (volumes,
+  thumbnails, measured values), and is drawn again from its new bytes. A fused series has to be fused again.
+- A corrected header changes the patient's details wherever they are shown.
+- Images and series that are added take their places; the image on screen, its window, its zoom and the measurements stay.
+  Panes that the hanging protocol left empty are filled when their series comes.
+
+The prior studies are those that `related()` names, whenever it answers; a failed call is made again. One that has nothing
+stored yet keeps its pane until its first series comes. The host decides who is the same patient: the viewer doesn't check.
+
+When a study is `revoked`, the one opened or a prior, the session ends: in the event itself the element is emptied, the
+workers are ended (with them every open file) and the textures dropped; then `closed` is told, with the reason.
+
+`demand()` gets what the panes are waiting for: the images in view, the series of the panes, the series panel's pictures
+and the next series. Prepared assets (`prepared`) are not asked for yet.
+
 ### Frame indexes and large files
 
 The built-in local source reads only the bytes of the frames it shows, whatever the file's size. When a file is opened,
@@ -330,10 +364,12 @@ replace the whole-file `frameTexture`, `stackTexture` and `volumeTexture`), and 
 
 | What happens | How it is reported |
 | --- | --- |
-| No element of the page; both `provider` and `source`, a `source` of neither shape, or an unregistered kind | `mount()` rejects with a `TypeError`. |
+| No element of the page; more than one of `storage`, `provider` and `source`, a `source` of neither shape, or an unregistered kind | `mount()` rejects with a `TypeError`. |
 | `mount()` while a viewer is on the page | `mount()` rejects with an `Error` ("already started"). |
 | A `storage` made for another major version of the [host contract](viewer-host-contract.md) | `mount()` rejects with `code: "DV_CONTRACT_MISMATCH"`, before anything is drawn. |
-| Any other `storage`: this version can't open a study from one yet | `mount()` rejects with `code: "DV_UNSUPPORTED"`. |
+| A `storage` without a `studyUid` | `mount()` rejects with a `TypeError`. |
+| A `storage` in a browser that can't read its files | `mount()` rejects with `code: "DV_UNSUPPORTED"`, `detail` names what is missing; where that shows only when a file is read, the images fail with it. |
+| The storage's `open()` rejected | `opened` rejects with that error as it is, and the page says its message. |
 | The element is shown turned, skewed, mirrored or in perspective | `mount()` rejects with `code: "DV_UNSUPPORTED"`. |
 | No study in the provider or source could be opened | `opened` rejects with `code: "DV_NO_STUDIES"`. |
 | The provider's `list()`/`readable()` threw, reading failed, the source's factory threw, or its `ready` rejected | `opened` rejects with `code: "DV_PROVIDER_FAILED"`; `cause` is the original error. |

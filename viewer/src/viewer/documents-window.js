@@ -136,7 +136,13 @@
       return entry || (grid.currentStudyUid ? studyStore.getEntry(grid.currentStudyUid) : null) || null;
     }
 
-    const keyOf = (list) => list.map((d) => d.key).join("|");
+    // The documents, each with its content's version where it has one, and whose they are: both may change while the window
+    // is open.
+    const mark = (sop) => (root && root.DV && typeof root.DV.contentMark === "function" ? root.DV.contentMark("", "", sop) : "");
+    const keyOf = (entry, list) => {
+      const m = entry.metadata || {};
+      return [...list.map((d) => `${d.key}${mark(d.key)}`), windowTitle(m), text(m.PatientID)].join("|");
+    };
 
     function currentEntry() {
       return grid.currentStudyUid ? studyStore.getEntry(grid.currentStudyUid) : null;
@@ -320,7 +326,7 @@
         ]));
         (item.kind === "pdf" ? fillPdf : fillImage)(doc, box, item, my);
       });
-      shown = { studyUid: entry.studyInstanceUID, current: grid.currentStudyUid, key: keyOf(list) };
+      shown = { studyUid: entry.studyInstanceUID, current: grid.currentStudyUid, key: keyOf(entry, list) };
     }
 
     function open() {
@@ -377,7 +383,7 @@
         close();
         return;
       }
-      if (keyOf(list) !== shown.key) render(entry, list);
+      if (keyOf(entry, list) !== shown.key) render(entry, list);
     }
 
     const onClick = () => open();

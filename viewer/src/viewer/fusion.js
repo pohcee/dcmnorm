@@ -513,6 +513,15 @@ class PaneFusion {
     this._bar = null;
   }
 
+  // A study changed while it is open (study-arrival.js): an overlay made of what its series was is taken away.
+  onContentChanged(studyUid) {
+    const ov = this.overlay;
+    if (!ov || !ov.volumeKey || ov.studyEntry.studyInstanceUID !== studyUid) return;
+    if (DV.getGpuVolumeCacheKey(studyUid, ov.seriesInfo.seriesInstanceUID) === ov.volumeKey) return;
+    this.removeOverlay({ quiet: true });
+    this._toast("The fused series has changed: fuse it again");
+  }
+
   // The pane's series changed (thumbnail, drop, Shift+arrow, a reserved pane): the layers were for the old one.
   onBaseSeriesChanged() {
     if (this.active) this.stop({ redraw: false }); // the new series draws itself
@@ -660,6 +669,7 @@ class PaneFusion {
     const study = ov.studyEntry.studyInstanceUID;
     const series = ov.seriesInfo.seriesInstanceUID;
     const key = DV.getGpuVolumeCacheKey(study, series);
+    ov.volumeKey = key;
     const canvas = c.getGpuCanvasElement();
     // Only the window's shared context can hold a second renderer for this canvas: without it (it failed to start) a
     // second renderer would take the pane's own context, and disposing it would lose the pane's.

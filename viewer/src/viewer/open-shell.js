@@ -590,6 +590,8 @@
       function hostFailed(code, error, text) {
         if (!hosted || settled || closed) return;
         settled = true;
+        // A storage's errors are the host's own: it gets them as they are.
+        if (opts.keepsErrors && error) return reject(error);
         var failure = new Error(text || errorText(error), error ? { cause: error } : undefined);
         failure.code = code;
         reject(failure);

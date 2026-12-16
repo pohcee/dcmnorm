@@ -46,6 +46,8 @@ class SeriesPanel {
 
     // Set by viewer.html glue.
     this.onThumbnailClick = null; // ({studyUid, seriesIndex}) => void
+    // Set by StudyArrival (study-arrival.js): (studyUid) -> the StudySource's studyState, for a study that is still coming in.
+    this.arrivalOf = null;
   }
 
   render(currentStudyUid, relatedStudies) {
@@ -61,6 +63,73 @@ class SeriesPanel {
     this._shownStudyUids.forEach((uid) => this._expandPanel(uid));
 
     $("#study-count").text(String(relatedStudies.length));
+    this.refreshArrival();
+  }
+
+  // Studies that were found after render(): each gets its panel, in the order of `relatedStudies`; the panels that are there
+  // stay as the reader has them.
+  addStudies(relatedStudies) {
+    let next = null;
+    for (const summary of [...relatedStudies].reverse()) {
+      const uid = summary.studyInstanceUID;
+      const isNew = !this.panels.has(uid);
+      if (isNew) this._buildPanel(summary, false);
+      const { $panel } = this.panels.get(uid);
+      if (isNew && next) $panel.insertBefore(next);
+      next = $panel;
+      if (isNew && this._shownStudyUids.has(uid)) this._expandPanel(uid);
+    }
+    $("#study-count").text(String(this.panels.size));
+    this.refreshArrival();
+  }
+
+  // ---- a study that is still coming in (study-arrival.js) ----
+
+  // What isn't here, or failed: on each study's header and on each of its series. Nothing is rebuilt.
+  refreshArrival() {
+    if (!this.arrivalOf) return;
+    this.panels.forEach((record, studyUid) => {
+      const state = this.arrivalOf(studyUid);
+      // A study that isn't open has no state, and shows none of its images.
+      const study = state ? DV.arrivalText("Study", state) : null;
+      record.$panel.find(".study-panel-arrival").text(study ? study.text.replace("Study incomplete", "Incomplete") : "")
+        .attr("title", study ? study.title : "").attr("data-failed", study && study.failed ? "true" : null).prop("hidden", !study);
+      const entry = record.built ? this.studyStore.getEntry(studyUid) : null;
+      if (!state || !entry) return;
+      record.$body.find(".thumb-item").each((index, el) => {
+        const info = entry.seriesList[index];
+        const of = info && state.series.get(info.seriesInstanceUID);
+        const text = of && (of.complete < of.total || of.failed) ? DV.arrivalText("Series", of) : null;
+        $(el).find(".thumb-arrival").text(text ? `${of.complete} of ${of.total}${of.failed ? `, ${of.failed} failed` : ""}` : "")
+          .attr("title", text ? text.title : "").attr("data-failed", text && text.failed ? "true" : null).prop("hidden", !text);
+      });
+    });
+  }
+
+  // Objects that were replaced or withdrawn: a picture that may be one's goes now. refreshArrived asks for the new one.
+  contentReplaced(studyUid, replaced) {
+    const record = this.panels.get(studyUid);
+    const entry = record && record.built ? this.studyStore.getEntry(studyUid) : null;
+    if (!entry) return;
+    record.$body.find(".thumb-item").each((index, el) => {
+      const picture = entry.seriesList[index] && entry.seriesList[index].representative;
+      // A KOS or PR shows an image of another series.
+      if (!picture || (picture.kind === "image" && !replaced.has(picture.sopInstanceUID))) return;
+      el.dvPicture = (el.dvPicture || 0) + 1;
+      $(el).find(".series-thumb-media img").remove();
+    });
+  }
+
+  // Objects came: the pictures that may be made of them.
+  refreshArrived(studyUid, sops) {
+    const record = this.panels.get(studyUid);
+    const entry = record && record.built ? this.studyStore.getEntry(studyUid) : null;
+    if (!entry) return;
+    record.$body.find(".thumb-item").each((index, el) => {
+      const series = entry.seriesList[index];
+      const picture = series && series.representative;
+      if (picture && (picture.kind !== "image" || sops.has(picture.sopInstanceUID))) this._loadPicture(entry, series, el);
+    });
   }
 
   // A study's series list changed (StudyStore.reloadStudyMetadata): rebuilds that study's thumbnails only.
@@ -70,6 +139,15 @@ class SeriesPanel {
     if (!record || !record.built || !entry || !entry.loaded) return;
     this._buildThumbGrid(entry, record.$body.find(".thumb-grid"));
     this.setActiveThumbnails(this._lastActiveThumbnailList);
+    if (!this.arrivalOf) return;
+    // Its header line may have been corrected, or known only now.
+    const { StudyDescription, StudyDate } = entry.metadata;
+    const desc = StudyDescription || "(No description)";
+    record.$panel.find(".study-panel-desc").text(desc).attr("title", desc);
+    record.$panel.find(".study-panel-date").text(seriesPanelFormatStudyDate(StudyDate) || "Unknown date");
+    const modalities = [...new Set(entry.seriesList.map((series) => series.modality).filter(Boolean))];
+    if (modalities.length) record.$panel.find(".study-panel-modality").text(modalities.join(", "));
+    this.refreshArrival();
   }
 
   _buildPanel(summary, isCurrent) {
@@ -89,6 +167,7 @@ class SeriesPanel {
               <span class="study-panel-date">${DV.escapeHtml(dateLabel)}</span>
               <span class="study-panel-modality label label-default">${DV.escapeHtml(modalityLabel)}</span>
             </div>
+            <span class="study-panel-arrival" hidden></span>
           </a>
         </div>
         <div id="${bodyId}" class="panel-collapse collapse ${isCurrent ? "in" : ""}" role="tabpanel">
@@ -169,10 +248,13 @@ class SeriesPanel {
     // at that time would have found nothing (these .thumb-items didn't exist yet) and never
     // retried. Re-apply the last-known list now that they do.
     this.setActiveThumbnails(this._lastActiveThumbnailList);
+    this.refreshArrival();
   }
 
+  // Into an empty grid, or over what is there: an item that looks the same stays (a study that is still arriving is built
+  // again and again, and one may be under the pointer or being dragged).
   _buildThumbGrid(entry, $grid) {
-    $grid.empty();
+    $grid.children().slice(entry.seriesList.length).remove();
 
     entry.seriesList.forEach((seriesInfo, index) => {
       const descLabel = DV.getSeriesDisplayLabel(seriesInfo);
@@ -213,7 +295,7 @@ class SeriesPanel {
         ? `<div class='thumb-badge thumb-pr-icon' title='Presentation State'><i class='fas fa-adjust'></i></div>`
         : "";
 
-      const $item = $(
+      const html =
         `<div class='thumb-item' draggable='true' data-study-uid='${DV.escapeHtml(entry.studyInstanceUID)}' data-index='${index}'>
           <div class='series-thumb-media'>
             <div class='thumb-overlay'>
@@ -229,11 +311,18 @@ class SeriesPanel {
             </div>
             <div class='thumb-bottom-info'>
               <div class='thumb-instance-count'>${instanceCount}</div>
+              <div class='thumb-arrival' hidden></div>
             </div>
           </div>
           <strong class='thumb-title'>${DV.escapeHtml(descLabel)}</strong>
-        </div>`
-      );
+        </div>`;
+      const there = $grid.children()[index];
+      if (there && there.dvHtml === html && there.dvSeries === seriesInfo.id) {
+        this._loadPicture(entry, seriesInfo, there);
+        return;
+      }
+      const $item = $(html);
+      Object.assign($item[0], { dvHtml: html, dvSeries: seriesInfo.id });
 
       $item.on("click", () => {
         // viewRequestedAt seeds this study's Init timing if the click is what triggers its
@@ -254,25 +343,33 @@ class SeriesPanel {
       });
       $item.on("dragend", () => { spThumbnailDrag = null; });
 
-      $grid.append($item);
-
-      const mediaElem = $item.find(".series-thumb-media");
-      // No representative (a slide of only a LABEL): no thumbnail is requested, the placeholder stays.
-      if (seriesInfo.representative && (representativeKind === "image" || isKos || isPr)) {
-        this.studyStore.loadThumbnail(entry, seriesInfo)
-          .then((result) => {
-            if (result && result.imageSrc) {
-              mediaElem.find("img").remove();
-              $("<img alt='Series thumbnail' />").attr("src", result.imageSrc).prependTo(mediaElem);
-            } else {
-              this._setThumbIcon(mediaElem, representativeKind);
-            }
-          })
-          .catch(() => this._setThumbIcon(mediaElem, representativeKind));
-      } else {
-        this._setThumbIcon(mediaElem, representativeKind);
-      }
+      if (there) $(there).replaceWith($item);
+      else $grid.append($item);
+      this._loadPicture(entry, seriesInfo, $item[0]);
     });
+  }
+
+  // The item's picture, or the icon of what it is. Of two that were asked for, the later one counts.
+  _loadPicture(entry, seriesInfo, item) {
+    const kind = seriesInfo.representative ? seriesInfo.representative.kind : null;
+    const mediaElem = $(item).find(".series-thumb-media");
+    const asked = (item.dvPicture = (item.dvPicture || 0) + 1);
+    const show = (src) => {
+      if (item.dvPicture !== asked) return;
+      const $img = mediaElem.find("img");
+      if (src && $img.attr("src") === src) return;
+      $img.remove();
+      if (!src) {
+        this._setThumbIcon(mediaElem, kind);
+        return;
+      }
+      mediaElem.find("span.series-thumb-icon").remove();
+      $("<img alt='Series thumbnail' />").attr("src", src).prependTo(mediaElem);
+    };
+    // No representative (a slide of only a LABEL): no thumbnail is requested, the placeholder stays.
+    if (kind === "image" || kind === "kos" || kind === "pr") {
+      this.studyStore.loadThumbnail(entry, seriesInfo).then((result) => show(result && result.imageSrc), () => show(null));
+    } else show(null);
   }
 
   _setThumbIcon(mediaElem, kind) {

@@ -1409,9 +1409,10 @@
         if (!isRoi(r.type)) continue;
         if (source === null) source = (typeof c._resolveGpuProbeSource === "function" && c._resolveGpuProbeSource()) || false;
         const meta = source ? source.meta : null;
-        const sig = source && meta
+        const mark = typeof c.shownContentMark === "function" ? c.shownContentMark() : "";
+        const sig = mark + (source && meta
           ? `${source.kind}:${meta.width}x${meta.height}:${meta.lossless ? 1 : 0}${meta.downsampled ? 1 : 0}:${source.layer == null ? "" : source.layer}:${r.geom}`
-          : `none:${r.geom}`;
+          : `none:${r.geom}`);
         if (r.statsSig === sig) continue;
         let stats = null;
         try {

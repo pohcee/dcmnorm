@@ -34,9 +34,9 @@ export interface MountOptions {
   provider?: StudyFileProvider;
   /** The host's own source, or one of a kind registered with DVStudySource.register. */
   source?: StudySource | { kind: string; options?: unknown };
-  /** Not used yet: refused with DV_CONTRACT_MISMATCH (another contract major) or DV_UNSUPPORTED (any other). */
+  /** The host's studies, also while they are still arriving. Another contract major: DV_CONTRACT_MISMATCH. */
   storage?: StudyStorage;
-  /** With a source: the study to open (default: the newest of its `studies()`). */
+  /** The study to open. With a storage it is needed; a source's default is the newest of its `studies()`. */
   studyUid?: string;
   /** `null`: none. Left out: a provider gets a folder or download sink, a source none. */
   sink?: StudySink | null;
@@ -53,11 +53,16 @@ export interface ViewerSession {
   readonly contract: string;
   /** `false`: this browser can't run the viewer; the page says so. */
   readonly supported: boolean;
-  /** Once a study is open. Rejects when it can't be opened, or with an AbortError when the session is closed first. */
+  /** Once a study is open (of a storage: laid out, images may still be missing). Rejects when it can't be opened, or with an AbortError when the session is closed first. */
   readonly opened: Promise<{ studyUid: string }>;
   /** Closes the viewer and leaves the element empty. */
   close(): Promise<void>;
+  /** The session has ended and the element is empty. Returns what takes the listener off. */
+  on(event: "closed", listener: (event: { reason: ClosedReason }) => void): () => void;
 }
+
+/** "closed": by `close()`. Else why the storage took the study back (StudyEvent "revoked"). */
+export type ClosedReason = "closed" | "signed-out" | "access" | "storage-cleared";
 
 export interface Branding {
   name?: string;

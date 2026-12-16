@@ -2,8 +2,12 @@
 // mount(), which passes its options on. DV.DcmnormViewer is the viewer's own name for it. A classic script, loaded
 // after viewer-main.js; Node tests load it through the module.exports guard.
 //
-//   DcmnormViewer.start({ provider? | source?, studyUid?, sink?, plugins?, branding?, frameIndexCache?, wholeReadMaxBytes? })
+//   DcmnormViewer.start({ storage? | provider? | source?, studyUid?, sink?, plugins?, branding?, frameIndexCache?, wholeReadMaxBytes? })
 //       -> Promise<{ close(): Promise<void>, opened, supported }>
+//     storage   a host's StudyStorage (docs/viewer-host-contract.md section 3; mount has checked it) with the studyUid to
+//               open: a source of the kind "storage" over it. `opened` resolves once the study is laid out, and rejects
+//               with what the storage's open() rejected with. onRevoked(reason) is called when the storage takes the
+//               study back, for the caller to close the session at once.
 //     provider  a StudyFileProvider (spec section 5.1, src/core/providers/): opened at once, without the pick screen.
 //               Without a provider or a source the open screen is shown (pickers, drop, launch queue).
 //     source    a host's own StudySource (src/viewer/study-source.js), opened at once like a provider: an instance (it has
@@ -124,9 +128,28 @@
     return error;
   }
 
+  function storageSource(opts) {
+    var source = root.DVStudySource.create("storage", {
+      storage: opts.storage,
+      studyUid: opts.studyUid,
+      wholeReadMaxBytes: opts.wholeReadMaxBytes,
+    });
+    source.on("revoked", function (event) {
+      if (typeof opts.onRevoked === "function") opts.onRevoked(event.reason);
+    });
+    return source;
+  }
+
   function start(options) {
     var opts = options || {};
     if (current) return Promise.reject(new Error("DcmnormViewer is already started: close() the running session first"));
+    if (opts.storage) {
+      try {
+        opts = Object.assign({}, opts, { source: storageSource(opts) });
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    }
     if (opts.provider && opts.source) return Promise.reject(new TypeError("DcmnormViewer.start takes a provider or a source, not both"));
     if (opts.source) {
       var bad = sourceProblem(opts.source);
@@ -134,6 +157,7 @@
     }
     if (root.DVBranding && DV.root) root.DVBranding.applyBranding(DV.root, opts.branding);
 
+    var endOpening = null; // rejects `opened` of a storage that is still being laid out
     var shell = null;
     var teardown = null;
     var unwire = null;
@@ -144,6 +168,7 @@
       close: function () {
         if (!closed) {
           closed = true;
+          if (endOpening) endOpening(abortError());
           if (shell) shell.close();
           if (teardown) teardown();
           if (unwire) unwire();
@@ -181,6 +206,7 @@
       setStatus: setStatus,
       provider: opts.provider,
       source: opts.source,
+      keepsErrors: !!opts.storage,
       studyUid: opts.studyUid,
       frameIndexCache: opts.frameIndexCache,
       wholeReadMaxBytes: opts.wholeReadMaxBytes,
@@ -197,10 +223,16 @@
         current.sink = root.DVSinks.defaultSinkFor(got.provider, root);
       }
       teardown = DV.startViewer(got.source, got.studyUid);
-      return { studyUid: got.studyUid };
+      if (!opts.storage) return { studyUid: got.studyUid };
+      return new Promise(function (resolve, reject) {
+        endOpening = reject;
+        teardown.laidOut.then(function () { resolve({ studyUid: got.studyUid }); }, reject);
+      });
     });
     session.opened.catch(function (error) {
       if (error && error.name === "AbortError") return;
+      // Of a storage: the error is the host's own, and the page says it.
+      if (opts.storage) return;
       // A provider that could not be opened is the host's to handle (opened rejects); the page already says why.
       if (error && (error.code === "DV_NO_STUDIES" || error.code === "DV_PROVIDER_FAILED")) return;
       if (root.console) root.console.error("The viewer failed to start:", error);

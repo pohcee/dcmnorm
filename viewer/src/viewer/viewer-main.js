@@ -18,6 +18,7 @@ function viewerClientConfig(sink) {
   const kos = !!(sink && sink.capabilities && typeof sink.capabilities.has === "function" && sink.capabilities.has("kos"));
   return { ...VIEWER_CLIENT_CONFIG, Permissions: [...VIEWER_CLIENT_CONFIG.Permissions, ...(kos ? ["study.key_images"] : [])] };
 }
+const RELATED_RETRY_MS = 5000;
 // The study to open (set by whoever calls startViewer).
 let openStudyUid = "";
 
@@ -42,6 +43,8 @@ let viewportGrid = null;
 let surfaceManager = null;
 // What goes in which pane - see src/viewer/hanging-controller.js.
 let hangingController = null;
+// What a study that is still coming in changes and says - see src/viewer/study-arrival.js. Only with a source that tells.
+let studyArrival = null;
 let cacheProgressPinnedOpen = false;
 
 // owner: whoever wrote this status (any object), so it can take back only its own (clearStatusTextOf); any other write,
@@ -66,6 +69,22 @@ function onStudyMetadataChanged(event) {
   if (hangingController) hangingController.remapStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
   if (surfaceManager) surfaceManager.remapStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
   if (seriesPanel) seriesPanel.refreshStudy(event.detail.studyInstanceUID);
+}
+
+// A StudyArrival for the open session, or null. `decision`: the reading station's, for a study that had nothing to lay out.
+function watchArrival({ live, decision }) {
+  if (typeof studySource.studyState !== "function") return null;
+  const hanging = hangingController;
+  return new DV.StudyArrival({
+    source: studySource, studyStore, grid: viewportGrid, seriesPanel, hanging, studyUid: getStudyUid(),
+    onStudyChanged: (entry) => renderStudyMeta(entry.metadata),
+    onFirstSeries: (entry) => {
+      hanging.open({ entry, protocols: hanging.store.load(), decision }).then(({ initial }) => {
+        if (live()) hanging.relatedKnown();
+        return initial;
+      }).catch((error) => console.warn("[hanging] the study could not be hung", error && error.message ? error.message : error));
+    },
+  });
 }
 
 function onStudyUnreadable(event) {
@@ -167,7 +186,7 @@ function getViewportSize() {
 // Loads the open study into the panes its hanging protocol says (src/viewer/hanging-controller.js), then lists the
 // related studies (the source's other studies of the patient) in the series accordion; the relevant one fills the panes
 // reserved for a prior.
-async function loadCurrentStudyAndRelated({ live, say }) {
+async function loadCurrentStudyAndRelated({ live, say, laidOut }) {
   const studyUid = getStudyUid();
   if (!studyUid) {
     say("Ready");
@@ -194,9 +213,12 @@ async function loadCurrentStudyAndRelated({ live, say }) {
   // The hanging protocol's layout and panes, fitted to the reading station's sections when there is one.
   const decision = await stationDecision;
   if (!live()) return;
+  studyArrival = watchArrival({ live, decision });
   console.log("[viewer] hanging the study");
   const { initial: initialMainPromise } = await hangingController.open({ entry, protocols: protocolsPromise, decision });
   if (!live()) return;
+  if (studyArrival) studyArrival.refresh();
+  laidOut.resolve();
 
   studyStore.runQueue().catch((error) => {
     console.warn("[viewer] prefetch queue failed", error && error.message ? error.message : error);
@@ -232,16 +254,41 @@ async function loadCurrentStudyAndRelated({ live, say }) {
   let settleRelated = () => {};
   startSurfaces(entry, new Promise((resolve) => { settleRelated = resolve; }), decision);
 
-  const related = sourceRelatedStudies(studySource);
-  if (related.length > 0) {
-    relatedStudies = related;
-    seriesPanel.render(studyUid, relatedStudies);
-  }
-  settleRelated(relatedStudies);
-  // The panes reserved for a prior. Not awaited: a cold prior can take a while, and nothing below needs it.
-  hangingController.relatedSettled(relatedStudies);
+  const take = (related) => {
+    if (related.length > 0) {
+      relatedStudies = related;
+      if (typeof studySource.related === "function") seriesPanel.addStudies(relatedStudies);
+      else seriesPanel.render(studyUid, relatedStudies);
+    }
+    settleRelated(relatedStudies);
+    // The panes reserved for a prior. Not awaited: a cold prior can take a while, and nothing below needs it.
+    hangingController.relatedSettled(relatedStudies);
+  };
+  if (typeof studySource.related === "function") lookForRelated({ live, entry, take });
+  else take(sourceRelatedStudies(studySource));
 
   await initialMainPromise;
+}
+
+// The studies that a source has to look for (related(), a Promise): however late they come, and again when it failed. Panes
+// aren't kept waiting for a second answer.
+async function lookForRelated({ live, entry, take }) {
+  const source = studySource;
+  for (let wait = RELATED_RETRY_MS; live(); wait = Math.min(wait * 2, 60000)) {
+    try {
+      const found = await source.related(entry.studyInstanceUID);
+      if (!live()) return;
+      const own = { ...DV.studySummary(entry), accessionNumber: entry.metadata.AccessionNumber || "" };
+      const key = (s) => `${s.studyDate || ""}${s.studyTime || ""}`;
+      take([own, ...found].sort((a, b) => key(b).localeCompare(key(a))));
+      return;
+    } catch (error) {
+      if (!live()) return;
+      console.warn("[viewer] the related studies could not be looked up, trying again", error && error.message ? error.message : error);
+      if (wait === RELATED_RETRY_MS) take([]);
+    }
+    await new Promise((resolve) => setTimeout(resolve, wait));
+  }
 }
 
 // The open patient's studies the source holds (source.studies(), newest first: the WasmSource's), shaped as the series
@@ -383,24 +430,30 @@ function initStudyTools({ say }) {
   }
 }
 
-// The WasmSource: no connection; the status label says where the images come from.
-function showLocalSourceStatus() {
-  $("#ws-status").removeClass("label-success label-danger label-warning").addClass("label-default").text("Local files")
-    .attr("title", "Images are read from files on this computer. Nothing is uploaded.");
+// A source without a connection: the status label says where the images come from. A host's storage needs none: what
+// hasn't arrived is said where it is missing (study-arrival.js).
+function showLocalSourceStatus(storage) {
+  $("#ws-status").removeClass("label-success label-danger label-warning").addClass("label-default").text(storage ? "" : "Local files")
+    .attr("title", storage ? "" : "Images are read from files on this computer. Nothing is uploaded.").prop("hidden", !!storage);
 }
 
 // Builds the viewer over `source` (a StudySource: the WasmSource, or a host's) and opens `studyUid` (else the study
-// openStudyUid names). Returns teardown(): it closes the source (its decode pool) and removes the listeners this added.
+// openStudyUid names). Returns teardown(), whose `laidOut` is a promise: series and panes are on screen. It closes the source (its decode pool) and removes the listeners this added.
 // Everything it made goes: the panes and their GPU textures, the caches, the parts' listeners and timers.
 function startViewer(source, studyUid) {
   if (studyUid) openStudyUid = studyUid;
+  const laidOut = {};
+  laidOut.promise = new Promise((resolve, reject) => Object.assign(laidOut, { resolve, reject }));
+  laidOut.promise.catch(() => {}); // of no interest to a caller that doesn't wait for it
   const mine = {
+    laidOut,
     live: () => session === mine,
     say: (text, owner) => { if (mine.live()) setStatusText(text, owner); },
   };
   session = mine;
   const ofSession = DV.sessionSource(source);
   studySource = ofSession.source;
+  showLocalSourceStatus(studySource.kind === "storage");
   // A host-set clientConfig stays as it is; the default gets what the sink can store.
   const configOfHost = clientConfig !== VIEWER_CLIENT_CONFIG;
   if (!configOfHost) {
@@ -438,6 +491,11 @@ function startViewer(source, studyUid) {
     setStatus: mine.say,
     getSurfaceManager: () => (mine.live() ? surfaceManager : null),
     $menu: $("#protocol-select-menu"),
+    relatedIsSamePatient: typeof studySource.related === "function",
+    arriving: (uid) => {
+      const state = typeof source.studyState === "function" ? source.studyState(uid) : null;
+      return !!state && !state.done;
+    },
     onSave: () => DVHangingDialogs.openSave({
       store: hangingStore,
       controller: hangingController,
@@ -479,11 +537,13 @@ function startViewer(source, studyUid) {
       if (pageLeaving || !mine.live()) return;
       console.error("Initialization error:", error);
       mine.say(error.message || "Failed to initialize viewer");
+      laidOut.reject(error);
     }
   })();
 
   let tornDown = false;
-  return function teardown() {
+  return Object.assign(teardown, { laidOut: laidOut.promise });
+  function teardown() {
     if (tornDown) return;
     tornDown = true;
     // A load still running is leaving, not failing.
@@ -501,6 +561,7 @@ function startViewer(source, studyUid) {
       () => DV.KeyImages && DV.KeyImages.close(),
       () => window.DVMeasurementSave && DVMeasurementSave.close(),
       () => DV.ViewportContextMenu && DV.ViewportContextMenu.close(),
+      () => studyArrival && studyArrival.close(),
       () => surfaceManager && surfaceManager.close(),
       () => hangingController && hangingController.close(),
       () => DV.toolbarOverflow && DV.toolbarOverflow.destroy(),
@@ -520,9 +581,9 @@ function startViewer(source, studyUid) {
     }
     if (!configOfHost) clientConfig = VIEWER_CLIENT_CONFIG;
     openStudyUid = "";
-    studySource = studyStore = seriesPanel = viewportGrid = surfaceManager = hangingController = null;
+    studySource = studyStore = seriesPanel = viewportGrid = surfaceManager = hangingController = studyArrival = null;
     DV.toolbarOverflow = null;
-  };
+  }
 }
 
 if (typeof module !== "undefined" && module.exports) module.exports = { VIEWER_CLIENT_CONFIG, viewerClientConfig };
@@ -533,6 +594,7 @@ for (const [name, get] of Object.entries({
   studySource: () => studySource,
   studyStore: () => studyStore,
   viewportGrid: () => viewportGrid,
+  studyArrival: () => studyArrival,
 })) Object.defineProperty(DV, name, { get, enumerable: true, configurable: true });
 Object.defineProperty(DV, "clientConfig", {
   get: () => clientConfig,
