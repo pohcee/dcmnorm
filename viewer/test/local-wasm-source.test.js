@@ -736,11 +736,13 @@ test("frame op without a frame index: the no-span path, wholeRead and LOCAL_FILE
   assert.equal(rgb.sampleFormat, "rgb8");
 });
 
-test("frame op without a frame index: the file's reads are timed in readMs, not decodeMs", async () => {
+test("frame op without a frame index: the file's reads are timed in readMs, not decodeMs", async (t) => {
   const mr = files.find((f) => f.path === "DISC/DICOM/A1S2/I1").bytes;
   const env = F.memEnv(wasm);
   const SLOW_MS = 40;
-  const pause = new Int32Array(new SharedArrayBuffer(4));
+  // A clock that only the slow read moves: what is timed doesn't hang on how busy the machine is.
+  let clock = 1000;
+  t.mock.method(performance, "now", () => clock);
   let reads = 0;
   const handler = frameHandler({
     syncSource: (readable) => {
@@ -749,7 +751,7 @@ test("frame op without a frame index: the file's reads are timed in readMs, not 
         size: source.size,
         read: (offset, length) => {
           reads += 1;
-          if (reads === 1) Atomics.wait(pause, 0, 0, SLOW_MS); // a slow disk: the first read takes SLOW_MS
+          if (reads === 1) clock += SLOW_MS; // a slow disk: the first read takes SLOW_MS
           return source.read(offset, length);
         },
       };
@@ -758,9 +760,8 @@ test("frame op without a frame index: the file's reads are timed in readMs, not 
   const msg = { file: { id: "m", readable: { kind: "bytes", bytes: mr }, size: mr.length }, frameIndex: 1, span: null, pixel: null, values: null, output: "texture", icc: "apply", pixelDataOffset: -1 };
   const { result } = await handler.handle("frame", msg);
   assert.ok(reads > 0);
-  assert.ok(result.readMs >= SLOW_MS * 0.9, `readMs ${result.readMs}`);
   // The read time is not counted twice: decodeMs holds the export alone.
-  assert.ok(result.decodeMs < SLOW_MS * 0.9, `decodeMs ${result.decodeMs}`);
+  assert.deepEqual([result.readMs, result.decodeMs], [SLOW_MS, 0]);
 
   // The legacy route with a span: its header read (for singleFrameObject) is timed in readMs too.
   const lut = F.repoFile("modality_lut_sequence.dcm");
@@ -771,7 +772,7 @@ test("frame op without a frame index: the file's reads are timed in readMs, not 
       return {
         size: source.size,
         read: (offset, length) => {
-          if (offset === 0) Atomics.wait(pause, 0, 0, SLOW_MS); // the header read is the slow one
+          if (offset === 0) clock += SLOW_MS; // the header read is the slow one
           return source.read(offset, length);
         },
       };
@@ -779,8 +780,7 @@ test("frame op without a frame index: the file's reads are timed in readMs, not 
   });
   const legacy = (await legacyHandler.handle("frame", legacyMsg)).result;
   assert.equal(legacy.route, "legacy");
-  assert.ok(legacy.readMs >= SLOW_MS * 0.9, `legacy readMs ${legacy.readMs}`);
-  assert.ok(legacy.decodeMs < SLOW_MS * 0.9, `legacy decodeMs ${legacy.decodeMs}`);
+  assert.deepEqual([legacy.readMs, legacy.decodeMs], [SLOW_MS, 0]);
 });
 
 test("frame op: a bad span is FRAME_SPAN_INVALID; a codestream mismatch retries on the legacy route", async () => {
