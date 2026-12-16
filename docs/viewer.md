@@ -721,7 +721,7 @@ registration stays a proposal, check it on the images.
 
 For local files this runs in a worker of its own, which reads both series from the files, so scrolling and decoding go
 on. It works on both series at about 2 mm: 512 x 512 x 300 becomes 171 x 171 x 150, and a pair of those takes about
-140 MB and some seconds. Longer series are taken coarser, up to 8 mm, and refused beyond that.
+210 MB and some seconds. Longer series are taken coarser, up to 8 mm, and refused beyond that.
 The run ends when one of the two series leaves the screen, Link is turned off, the reader does something else with the
 pair or the study is closed, and the worker ends with the pair, or 30 seconds after its last run. A run that takes over 20
 seconds isn't used; it can end about a second later than that. Nothing is stored or sent.

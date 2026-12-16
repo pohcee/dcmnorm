@@ -66,27 +66,35 @@ export function unshaded(volume, map) {
   const middle = box.point(0.5, 0.5, box.length / 2);
   const a = Array.from({ length: 10 }, () => new Array(10).fill(0));
   const b = new Array(10).fill(0);
-  const body = [];
-  eachBlock(map, (i, ...p) => {
+  const termsAt = (x, y, z) => monomials([(x - middle[0]) / 100, (y - middle[1]) / 100, (z - middle[2]) / 100]);
+  eachBlock(map, (i, x, y, z) => {
     if (!map.body[i]) return;
-    const terms = monomials(p.map((v, axis) => (v - middle[axis]) / 100));
+    const terms = termsAt(x, y, z);
     const value = Math.log(map.means[i]);
     const weight = map.means[i] ** 2; // what is half air says little
     for (let m = 0; m < 10; m += 1) {
       b[m] += weight * terms[m] * value;
       for (let n = 0; n < 10; n += 1) a[m][n] += weight * terms[m] * terms[n];
     }
-    body.push(terms);
   });
   const fitted = solve(a, b);
   const shadeOf = (terms) => terms.reduce((total, v, m) => total + v * fitted[m], 0);
   const level = b[0] / Math.max(1, a[0][0]);
-  const mean = body.reduce((total, terms) => total + shadeOf(terms), 0) / Math.max(1, body.length);
-  const shading = Math.sqrt(body.reduce((total, terms) => total + (shadeOf(terms) - mean) ** 2, 0) / Math.max(1, body.length));
-  const at = (k, r, c) => monomials([0, 1, 2].map((axis) => (volume.positions[3 * k + axis] + r * volume.rowSpacingMm * volume.colDir[axis] + c * volume.colSpacingMm * volume.rowDir[axis] - middle[axis]) / 100));
-  const samples = new Float32Array(volume.samples.length);
+  let [count, sum, squares] = [0, 0, 0];
+  eachBlock(map, (i, x, y, z) => {
+    if (!map.body[i]) return;
+    const shade = shadeOf(termsAt(x, y, z)) - level;
+    count += 1;
+    sum += shade;
+    squares += shade * shade;
+  });
+  const shading = count ? Math.sqrt(Math.max(0, squares / count - (sum / count) ** 2)) : 0;
+  const { positions, rowDir, colDir, rowSpacingMm, colSpacingMm } = volume;
+  const at = (k, r, c) => termsAt(...[0, 1, 2].map((axis) => positions[3 * k + axis] + r * rowSpacingMm * colDir[axis] + c * colSpacingMm * rowDir[axis]));
+  const samples = new Int16Array(volume.samples.length);
   const last = Math.max(1, volume.width - 1);
-  let most = 0;
+  const limit = Math.log(4); // where there is no body it isn't known: never more than four times
+  const fit = Math.min(1, 32767 / 4 / volume.samples.reduce((most, v) => Math.max(most, Math.abs(v)), 1));
   for (let k = 0, i = 0; k < volume.depth; k += 1) {
     for (let r = 0; r < volume.height; r += 1) {
       // Along a row it is a quadratic of the column: three of them say it all.
@@ -95,14 +103,11 @@ export function unshaded(volume, map) {
       const slope = to - from - bend;
       for (let c = 0; c < volume.width; c += 1, i += 1) {
         const t = c / last;
-        // Where there is no body it isn't known: never more than four times.
-        samples[i] = volume.samples[i] * Math.exp(-Math.min(1.4, Math.max(-1.4, from + t * (slope + t * bend))));
-        most = Math.max(most, samples[i]);
+        samples[i] = volume.samples[i] * fit * Math.exp(-Math.min(limit, Math.max(-limit, from + t * (slope + t * bend))));
       }
     }
   }
-  const fit = Math.min(1, 32767 / Math.max(1, most));
-  return { volume: { ...volume, samples: Int16Array.from(samples, (v) => v * fit) }, shading };
+  return { volume: { ...volume, samples }, shading };
 }
 
 // How alike two lists of values are: their correlation for one modality, else how much of the one the other one tells (mutual
