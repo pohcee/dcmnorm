@@ -210,6 +210,33 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   Node binding returns the same index and decoded bytes, and `test/frames/expected.json` (kept by
   it) is what the Python and Java tests and the CLI's `--index-frames` are checked against. Errors carry a `code` (the
   table in `src/frames.rs`).
+  For a file that is still arriving, `indexFrames(source, { availableBytes })` indexes its first
+  `availableBytes` bytes and reads nothing past them; `source.size` is still the whole file's, so
+  pass `{ size, read }`. Until all of Pixel Data is there the result has `complete: false`, the
+  `spans` of the first frames found whole in the prefix, and `needBytes` (no smaller prefix gives
+  more). In a prefix that ends inside the header `pixel` and `spans` are null. A cut at the prefix
+  is never an error; damage inside it is the one the whole file gives.
+  **Spans are provisional until `complete` is true.** A later call may change or withdraw them: compare
+  its `spans` with the ones you have, and drop what you drew from a span that changed or went.
+  `unsupported` is final, in a prefix too: it wins, `needBytes` is never set with it, and no more
+  bytes give spans. A frame is listed only when nothing in the prefix speaks against it. An encapsulated
+  one needs the next frame's start (its item header and first 8 bytes) as well; from the first
+  fragment on that doesn't start a frame as the offset table says, or (without a table) doesn't start
+  one at all, nothing is listed before the end. So a file with several fragments per frame needs an
+  offset table to be shown while it arrives, and one whose codec has no start to check (Deflated
+  Image Frame Compression, video) waits for its end.
+  Following a growing file: hand the last result's `resume` back, `indexFrames(source, {
+  availableBytes, resume: last.resume })`, so that the fragments it covers aren't read again. It is
+  opaque, a `Uint32Array` that can be posted or stored. **It is valid only while the bytes that were
+  there stay the same**: drop it when the download starts again or the object is replaced, or the
+  spans can be wrong, also in a complete result. Only a sample of the fragments is checked; a misfit that
+  is noticed (another header or size, junk) is ignored.
+  A call reads the header, the Basic Offset Table and 16 bytes per encapsulated fragment (64 KiB
+  blocks where fragments are up to 16 KiB); with `resume` only the new fragments' and up to 32 old
+  ones'. The header and the table are read and parsed every time, so don't call for every chunk that
+  arrives: call once `needBytes` is there, at most a few times a second or every few tens of
+  megabytes. These reads are many and small: for a growing file let `read` use a sync access handle
+  (`createSyncAccessHandle`), not a `Blob` (18,004 of them took 43 ms against 7.9 s in Chromium).
 - Video, for a page that decodes in pieces: `indexVideo(source)` reads a file once and returns
   its frames, rate, segments, what is lost around the stream and which frames are unreadable.
   `new VideoSegmentDecoder(bytes, segment.index, index, firstFrame, frameCount)` then gives the
