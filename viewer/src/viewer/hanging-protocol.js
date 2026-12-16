@@ -50,7 +50,8 @@ const BODYPART_CODE_REGION = {
 
 const SPINE_LEVELS = ["cervical", "thoracic", "lumbar"];
 // A level by its full name; by a short one, in a text that has a full one, a vertebra or SPINE ("CERV/THOR SPINE"); by
-// letters, before SPINE ("C-SPINE", "T/L SPINE", "CTL SPINE") or joined to another level ("C/THORACIC"); by a vertebra.
+// letters, D being dorsal, before SPINE ("C-SPINE", "D/L SPINE") or joined to another level ("C/THORACIC"); by a
+// vertebra.
 const SPINE_FULL_NAMES = {
   CERVICAL: ["cervical"], THORACIC: ["thoracic"], DORSAL: ["thoracic"], LUMBAR: ["lumbar"], SACRUM: ["lumbar"],
   SACRAL: ["lumbar"], COCCYX: ["lumbar"], COCCYGEAL: ["lumbar"],
@@ -60,18 +61,18 @@ const SPINE_SHORT_NAMES = {
   DORSO: ["thoracic"], LUMB: ["lumbar"], LUMBO: ["lumbar"], SACRO: ["lumbar"],
 };
 const SPINE_LETTERS = {
-  C: ["cervical"], T: ["thoracic"], L: ["lumbar"], S: ["lumbar"], TL: ["thoracic", "lumbar"], LS: ["lumbar"],
-  TLS: ["thoracic", "lumbar"], CTL: SPINE_LEVELS, CTLS: SPINE_LEVELS,
+  C: ["cervical"], T: ["thoracic"], D: ["thoracic"], L: ["lumbar"], S: ["lumbar"], LS: ["lumbar"],
+  TL: ["thoracic", "lumbar"], TLS: ["thoracic", "lumbar"], DL: ["thoracic", "lumbar"], DLS: ["thoracic", "lumbar"],
+  CTL: SPINE_LEVELS, CTLS: SPINE_LEVELS, CDL: SPINE_LEVELS, CDLS: SPINE_LEVELS,
 };
 const SPINE_VERTEBRA = /^(C[1-8]|[TD]([1-9]|1[0-2])|L[1-6]|S[1-5])$/;
-const SPINE_VERTEBRA_LEVELS = { C: ["cervical"], T: ["thoracic"], D: ["thoracic"], L: ["lumbar"], S: ["lumbar"] };
 // A word that could be one of these written short or with a mistake ("THRC", "LUMBA", "THORASIC") makes the levels of
 // its study uncertain.
 const SPINE_MANGLED_NAMES = [
   "CERVICAL", "THORACIC", "DORSAL", "LUMBAR", "SACRAL", "SACRUM", "LUMBOSACRAL", "THORACOLUMBAR", "CERVICOTHORACIC",
 ];
-// Level names of two letters, too short to be told from other words unless they are joined to a level or to SPINE.
-const SPINE_TWO_LETTERS = new Set(["TH", "LU", "CX", "CV", "CE", "CS", "TS"]);
+// Level names too short to be told from other words unless they are joined to a level or to SPINE.
+const SPINE_JOINED_NAMES = new Set(["TH", "THX", "LU", "CX", "CV", "CE", "CS", "TS"]);
 // The words of study names that only look like a mangled level.
 const SPINE_ORDINARY_WORDS = new Set(`
   CAC CAL CCTA COR CORTICAL CTA CTAC CTC CTH CTR CVA CVC DORSUM DOS DSA FACIAL LABRAL LABRUM LAC LBS LOC LOCAL LOS LUL
@@ -80,6 +81,12 @@ const SPINE_ORDINARY_WORDS = new Set(`
 const SPINE_WHOLE = /\b(SCOLIOSIS|(WHOLE|ENTIRE|FULL|TOTAL)[ -]?(LENGTH )?SPINE)\b/;
 // The whole spine only in a description that names no level: "LUMBAR SPINE COMPLETE" is every view of the lumbar spine.
 const SPINE_WHOLE_IF_UNNAMED = /\b(COMPLETE[ -]*SPINE|SPINE[ -]*(COMPLETE|WHOLE|ENTIRE|FULL|TOTAL))\b/;
+// What else a vertebra's name can stand beside ("XR FINGERS D2-D5", "PICC LINE T4", "BODY COMPOSITION L3").
+const OTHER_BODY_PARTS = new RegExp("\\b(?:"
+  + "(?:FINGER|TOE|THUMB|DIGIT|LINE|PORT|TUBE|LEAD|STENT|HAND|KNEE|HIP|WRIST|ELBOW|ANKLE|SHOULDER|LEG|ARM)S?\\b"
+  + "|HALLUX|METACARP|METATARS|PHALAN|PICC|CATH|PACEMAKER|(?<!VERTEBRAL )BOD(?:Y|IES)\\b|WHOLEBODY|MUSCLE|SARCOPENIA"
+  + "|DEXA|DXA|AORT|ARTER|VEIN|VENOUS|ESOPHAG|TRACHE|AIRWAY|THIGH|CALF|HEEL|CALCAN|PATELL|TOOTH|TEETH|DENTAL|JAW|MANDIB"
+  + "|EYE|EARS?\\b|SKIN|NODE|URETER|COLON|STOMACH)");
 // In a description CT is the modality.
 const BODYPART_CODE_SPINE_LEVELS = { CTSPINE: ["cervical", "thoracic"] };
 
@@ -623,8 +630,13 @@ function hpStudyRegions(study) {
     if (region) regions.add(region);
     hpKeywordHits(REGION_KEYWORDS, part).forEach((r) => regions.add(r));
   }
-  // "L5-S1" and "SACROCOCCYGEAL" are the spine where nothing else says what the study is of.
-  if (!regions.size && hpSpineTexts(study).some((named) => named.isSpine)) regions.add("spine");
+  // "SACROCOCCYGEAL", "C/D SPINES" and "L5-S1" are the spine where nothing else says what the study is of.
+  if (!regions.size) {
+    const named = hpSpineTexts(study);
+    const isOther = [study.studyDescription, ...hpValues(study.bodyParts)]
+      .some((text) => OTHER_BODY_PARTS.test(hpNormText(text)));
+    if (named.some(({ isSpine, hasVertebra }) => isSpine || (hasVertebra && !isOther))) regions.add("spine");
+  }
   return regions;
 }
 
@@ -654,105 +666,108 @@ function hpCouldBeSpineLevel(word) {
     || (word.length >= 6 && hpEditDistance(word, name) <= 2));
 }
 
-// The spine levels one text names -> { levels, certain, isSpine }. certain: no word of it could be one more level
-// ("CERVICAL SPINE/THRC"); words that say nothing about levels are passed over. isSpine: a level says the text is about
-// the spine; DORSAL alone doesn't, a hand has a dorsal side too.
+// What a text is rid of before its levels are read, with "&" for AND and "~" for TO. C, T, D and L go where they mean
+// something other than a level, and stay where SPINE or another level makes them one.
+const HP_LETTER = `(?:${Object.keys(SPINE_LETTERS).filter((letters) => letters !== "C").join("|")})\\b`;
+const HP_NAME = `(?:${HP_SPINE_FULL}|COCC|${HP_SPINE_STEMS}|[CTDLS]\\d)`;
+const HP_LEVEL = `(?:${HP_LETTER}|${HP_NAME})`;
+const HP_LOOSE = "(?=[\\s,/&~]|$)"; // a sign with no word right after it
+const HP_VERTEBRA = "(?:[CDLS]\\d|T(?:[3-9]|1[0-2]))"; // T1 and T2 aside
+const HP_NOT_A_LEVEL = `(?!\\s*(?:SPINE|[/&~+-]|${HP_LETTER}))`;
+const HP_SPINE_CLEANING = [
+  [/[\u2010-\u2015]/, "-"],
+  [/\(([+-])\)/, "$1"], // "C(+)"
+  [/[()[\]]/, " "], // "(C+)"
+  [/\bAND\b/, "&"],
+  [/\b(?:TO|THRU|THROUGH)\b/, "~"],
+  [/\b(?:S\/P|C\/O)\b/, " "], // status post, complains of
+  [`\\b(C|${HP_LETTER.replace("\\b", "")})SPINES?(?![A-Z])`, "$1 SPINE "], // "LSPINE2V"
+  [/\b([CTDL])(?:SP|[ -]?SPI?N)(?![A-Z])/, "$1 SPINE "], // "CSP", "T-SPN"
+  [/SPINES\b/, "SPINE"],
+  [/(?<=\b(?:[CTDLS]\d{1,2})+)(?=[CTDLS]\d)/, "-"], // "L5S1"
+  [/\b([CTDLS])(\d{1,2}[/-])(?=\d{1,2}\b)/, "$1$2$1"], // "C5/6"
+  [/\b([234])[ -]D\b(?![-/&+])/, "$1D"], // "3 D"
+  [/\b[CT][ -](?:ARM|COLLAR|CELL|SCORE|TUBE)\b/, " "],
+  [`\\b\\d+\\s+T\\b${HP_NOT_A_LEVEL}`, " "], // tesla
+  [/\bL(?=\s+(?:KNEE|SHOULDER|HIP|ANKLE|FOOT|HAND|WRIST|ELBOW|ARM|LEG|RIBS?)\b)/, " "], // left
+  // "HEAD W/C SPINE", "C+ SPINE": contrast or a cervical spine, so left open (SPINE_JOINED_NAMES).
+  [/(?<=(?<!\/)\bWO?\/)C(?=\s+SPINE)|\bC\+(?=\s+SPINE)/, "CX"],
+  // Contrast: "W/C", but not "HEAD W/C-SPINE"; "WITH C"; "C+/-".
+  [/(?<!\/)\bWO?\/C\b(?!-SPINE)/, " "],
+  [`\\b(?:WO?|O|WITH|WITHOUT|NON|NO|IV)\\s+C\\b${HP_NOT_A_LEVEL}`, " "],
+  [/\bC\+\/-/, " "],
+  // "C- LUMBAR", "C+ LUMBAR": the sign is the C's. "C- AND T-SPINE" and "C-, T- AND L-SPINE" are two and three levels,
+  // unless a level stands before the C.
+  [`(?<=(?:SPINE|${HP_NAME}[A-Z0-9]*)\\s+)C-${HP_LOOSE}`, " "],
+  [`\\bC-${HP_LOOSE}(?!\\s*[/&~]\\s*${HP_LEVEL}|,\\s*${HP_LETTER}|\\s+${HP_LETTER}-[\\s,]|\\s*SPINE)`, " "],
+  [`\\bC\\+${HP_LOOSE}`, " "],
+  // "+C L SPINE"; "LUMBAR+C", but not "C+T SPINE", "LUMBAR + C T SPINE" or "LUMBAR+T+C"; "C +", but not "C + THORACIC".
+  [`(?<=^|\\s)(?<!(?:SPINE|${HP_NAME}[A-Z0-9]*|\\b${HP_LETTER})\\s*)[+-]C(?=\\s+${HP_LETTER})`, " "],
+  [`(?<![/&+~-]\\s*${HP_LETTER}\\s*)[+-]\\s*C\\b`
+    + `(?!\\s*-?SPINE|\\s*[/&+~-]?\\s*${HP_LETTER}|\\s*[+-]\\s*${HP_NAME})`, " "],
+  [`\\bC\\s*[+-]\\s*(?=[A-Z0-9]|$)(?!SPINE|C\\b|${HP_LEVEL})`, " "],
+].map(([pattern, text]) => [new RegExp(pattern, "g"), text]);
+// T1 and T2 in an MR are weightings unless they belong to a range: "T2-T10", "C7/T1", "T1-4", "CERVICAL TO T2".
+const HP_WEIGHTING = new RegExp(`(?<!${HP_VERTEBRA}\\d?\\s*[/&+~-]\\s*|(?:SPINE|${HP_NAME}[A-Z0-9]*)\\s*~\\s*)`
+  + "\\bT[12]\\b"
+  + `(?!\\s*[/&+~-]\\s*${HP_VERTEBRA}|\\s*~\\s*${HP_NAME}|\\s*-\\s*(?:SACRUM|COCCYX))`, "g");
+
+// The spine levels one text names -> { levels, certain, isSpine, hasVertebra }. certain: no word of it could be one
+// more level ("CERVICAL SPINE/THRC"); words that say nothing about levels are passed over. isSpine: a name or letters
+// say the text is about the spine; DORSAL alone and D2 don't, a hand has both.
 function hpTextSpineLevels(value, isMr) {
-  const text = hpSplitSpineNames(String(value || "").toUpperCase()).replace(/[\u2010-\u2015]/g, "-")
-    .replace(/\(([+-])\)/g, "$1").replace(/[()[\]]/g, " ") // "C(+)", "(C+)"
-    .replace(/SPINES\b/g, "SPINE").replace(/\b(CTLS?|TLS?|LS|[CTLS])SPINE\b/g, "$1 SPINE")
-    .replace(/\bS\/P\b|\bC\/O\b/g, " ") // status post, complains of
-    .replace(/\bAND\b/g, "&").replace(/\b(TO|THRU|THROUGH)\b/g, "~")
-    .replace(/\b([CTDLS]\d{1,2}){2,}\b/g, (run) => run.replace(/\d(?=[A-Z])/g, "$&-")); // "L5S1"
-  const words = [];
-  const gaps = []; // gaps[i]: what stands before word i; the last one follows the text
-  let end = 0;
-  for (const match of text.matchAll(/[A-Z0-9]+/g)) {
-    words.push(match[0]);
-    gaps.push(text.slice(end, match.index));
-    end = match.index + match[0].length;
-  }
-  gaps.push(text.slice(end));
-  const isJoined = (i) => /[/&+~-]/.test(gaps[i]);
-
-  // T1 and T2 in an MR are weightings unless they belong to a range: "T2-T10", "C7/T1", "T1-4", "CERVICAL TO T2".
-  const isFull = (i) => Object.hasOwn(SPINE_FULL_NAMES, words[i]);
-  const isWeighting = (i) => isMr && /^T[12]$/.test(words[i]);
-  const isOtherVertebra = (i) => SPINE_VERTEBRA.test(words[i]) && !isWeighting(i);
-  const isInRange = (i) => (isJoined(i) && isOtherVertebra(i - 1)) || (isJoined(i + 1) && isOtherVertebra(i + 1))
-    || (gaps[i + 1] === "-" && /^\d+$/.test(words[i + 1]) && Number(words[i + 1]) > 2)
-    || (gaps[i].includes("~") && (words[i - 1] === "SPINE" || isFull(i - 1)))
-    || (gaps[i + 1].includes("~") && isFull(i + 1));
-  const isVertebra = (i) => SPINE_VERTEBRA.test(words[i]) && ((!isWeighting(i) && words[i][0] !== "D") || isInRange(i));
-
-  const isShort = (i) => Object.hasOwn(SPINE_SHORT_NAMES, words[i]);
-  const isLetter = (i) => Object.hasOwn(SPINE_LETTERS, words[i]);
-  const hasSpineName = words.some((word, i) => word === "SPINE" || isFull(i) || isVertebra(i));
-  const isName = (i) => isFull(i) || isVertebra(i) || (hasSpineName && isShort(i));
-
-  // "+C", "-C", "C+", "W/C": contrast, unless the C is joined to a level after it ("C+T SPINE", "C + THORACIC", "C- AND
-  // T-SPINE") or stands before SPINE. In "C+ LUMBAR" the sign belongs to the C.
-  const isContrast = (i) => {
-    if (words[i] !== "C") return false;
-    const [before, after] = [gaps[i], gaps[i + 1]];
-    if (before === "/" && /^(W|WO|O)$/.test(words[i - 1])) return after !== "-" || words[i + 1] !== "SPINE";
-    if (words[i + 1] === "SPINE") return /^\+\s/.test(after);
-    if (!/[+-]/.test(before + after)) return false;
-    const isLevelNext = words[i + 1] !== "C" && (isLetter(i + 1) || isName(i + 1));
-    if (!isLevelNext) return true;
-    if (/^[+-][\s,/&~]/.test(after)) {
-      // "C-, T- AND L-SPINE"
-      const isHanging = after[0] === "-" && !isName(i - 1) && words[i - 1] !== "SPINE"
-        && (/[/&~]/.test(after) || (isLetter(i + 1) && (after.includes(",") || /^-[\s,]/.test(gaps[i + 2]))));
-      return !isHanging;
+  let text = HP_SPINE_CLEANING.reduce((rest, [pattern, by]) => rest.replace(pattern, by),
+    hpSplitSpineNames(String(value || "").toUpperCase()));
+  if (isMr) text = text.replace(HP_WEIGHTING, " ");
+  const tokens = [...text.matchAll(/([^A-Z0-9]*)([A-Z0-9]+)/g)].map(([, gap, word]) => ({
+    word,
+    isJoined: /[/&+~-]/.test(gap), // to the word before
+    isTo: gap.includes("~"),
+    isHyphen: gap.includes("-"),
+    isSpineWord: word === "SPINE",
+    isVertebra: SPINE_VERTEBRA.test(word),
+    isLetter: Object.hasOwn(SPINE_LETTERS, word),
+    levels: SPINE_FULL_NAMES[word] || (SPINE_VERTEBRA.test(word) ? SPINE_LETTERS[word[0]] : null),
+  }));
+  const hasSpineName = tokens.some((token) => token.isSpineWord || token.levels);
+  for (const token of hasSpineName ? tokens : []) token.levels = token.levels || SPINE_SHORT_NAMES[token.word];
+  // Letters before SPINE or a level, right to left ("C T L SPINE", "C/THORACIC"), then those joined to one before them
+  // ("THORACIC/L", "C-SPINE/T"; "LUMBAR SPINE - L" is a side).
+  for (let i = tokens.length - 2; i >= 0; i -= 1) {
+    const [token, next] = [tokens[i], tokens[i + 1]];
+    if (token.isLetter && (next.isSpineWord || (next.levels && (next.isLetter || next.isJoined)))) {
+      token.levels = SPINE_LETTERS[token.word];
     }
-    return isLetter(i + 1) ? !isJoined(i + 1) : !/[+-]/.test(after);
-  };
-
-  const isLevel = [];
-  for (let i = words.length - 1; i >= 0; i -= 1) {
-    isLevel[i] = isName(i) || (isLetter(i) && !isContrast(i)
-      && (words[i + 1] === "SPINE" || (!!isLevel[i + 1] && (isLetter(i + 1) || isJoined(i + 1)))));
   }
-  // A letter joined to a level before it: "THORACIC/L", "LUMBAR+T+C", "C-SPINE/T". An L before another region is a
-  // side.
-  const isSide = (i) => words[i] === "L"
-    && hpKeywordHits(REGION_KEYWORDS, words[i + 1]).some((region) => region !== "spine");
-  words.forEach((_, i) => {
-    if (isLevel[i] || !isLetter(i) || isSide(i)) return;
-    isLevel[i] = isContrast(i)
-      ? isLetter(i - 1) && isLevel[i - 1] && isJoined(i) && !/^[+-]/.test(gaps[i + 1])
-      : isJoined(i) && (!!isLevel[i - 1] || (words[i - 1] === "SPINE" && /[/&+~]/.test(gaps[i])));
+  tokens.forEach((token, i) => {
+    const before = tokens[i - 1];
+    if (!before || token.levels || !token.isLetter || !token.isJoined) return;
+    if (before.levels || (before.isSpineWord && !token.isHyphen)) token.levels = SPINE_LETTERS[token.word];
   });
 
-  const isLevelOrSpine = (i) => !!isLevel[i] || words[i] === "SPINE";
-  const couldBeLevel = (word, i) => {
-    if (isLevel[i]) return false;
-    if (isShort(i) || hpCouldBeSpineLevel(word)) return true;
-    if (SPINE_TWO_LETTERS.has(word)) {
-      return words[i + 1] === "SPINE" || (isJoined(i) && isLevelOrSpine(i - 1)) || (isJoined(i + 1) && isLevel[i + 1]);
+  const isLevelOrSpine = (token) => !!token && (token.isSpineWord || !!token.levels);
+  const couldBeLevel = ({ word, levels, isJoined }, i) => {
+    const [before, next] = [tokens[i - 1], tokens[i + 1]];
+    if (levels) return false;
+    if (/^[CTD]$/.test(word)) return isLevelOrSpine(before) || isLevelOrSpine(next); // "T LUMBAR SPINE"
+    if (SPINE_JOINED_NAMES.has(word)) {
+      return (isJoined && isLevelOrSpine(before)) || (isLevelOrSpine(next) && (next.isSpineWord || next.isJoined));
     }
-    if (word === "C" && words[i + 1] === "SPINE") return true; // "HEAD W/C SPINE", "C+ SPINE"
-    // "T LUMBAR SPINE", "CERVICAL T"; not "WITH C", "3 T", "C-ARM".
-    if ((word !== "C" && word !== "T") || isContrast(i) || !(isLevelOrSpine(i - 1) || isLevel[i + 1])) return false;
-    return !/^(W|WO|O|WITH|WITHOUT|NON|NO|IV|\d+)$/.test(words[i - 1])
-      && !/^(ARM|COLLAR|CELL|SCORE|TUBE)$/.test(words[i + 1]);
+    return Object.hasOwn(SPINE_SHORT_NAMES, word) || hpCouldBeSpineLevel(word);
   };
-  const levelsOf = (i) => (isVertebra(i) ? SPINE_VERTEBRA_LEVELS[words[i][0]]
-    : SPINE_FULL_NAMES[words[i]] || SPINE_SHORT_NAMES[words[i]] || SPINE_LETTERS[words[i]]);
-  const named = words.map((_, i) => (isLevel[i] ? levelsOf(i) : []));
-  const levels = named.flat();
-  // "C-SPINE TO L-SPINE" and "C2-S1" have the thoracic spine in them.
-  words.forEach((_, i) => {
-    let from = [];
-    if (isLevel[i] && gaps[i].includes("~")) from = named.slice(0, i).flat();
-    else if (gaps[i].includes("-") && isVertebra(i) && i > 0 && isVertebra(i - 1)) from = named[i - 1];
-    if (!from.length) return;
-    const ends = [...from, ...named[i]].map((level) => SPINE_LEVELS.indexOf(level));
-    levels.push(...SPINE_LEVELS.slice(Math.min(...ends), Math.max(...ends) + 1));
+  // "C-SPINE TO L-SPINE", "CERVICAL-LUMBAR" and "C2-S1" have the thoracic spine in them.
+  const isWhole = tokens.some(({ levels, isTo, isHyphen }, i) => {
+    if (!levels || !(isTo || isHyphen)) return false;
+    const before = tokens.slice(0, i).filter((token) => !token.isSpineWord).map((token) => token.levels || []);
+    const ends = [...levels, ...(isTo ? before : before.slice(-1)).flat()];
+    return ends.includes("cervical") && ends.includes("lumbar");
   });
-  const isSpine = words.some((word, i) => isLevel[i] && word !== "DORSAL");
-  return { levels, certain: !words.some(couldBeLevel), isSpine };
+  return {
+    levels: isWhole ? SPINE_LEVELS : tokens.flatMap((token) => token.levels || []),
+    certain: !tokens.some(couldBeLevel),
+    isSpine: tokens.some(({ levels, isVertebra, word }) => levels && !isVertebra && word !== "DORSAL"),
+    hasVertebra: tokens.some(({ isVertebra, word }) => isVertebra && word[0] !== "D"),
+  };
 }
 
 // What the description, first, and each Body Part Examined say about spine levels.

@@ -51,11 +51,15 @@ test("a name of one spine level refuses the other levels, and only them, as curr
 const LEVELS = ["cervical", "thoracic", "lumbar"];
 const FULL = { cervical: ["CERVICAL"], thoracic: ["THORACIC", "DORSAL"], lumbar: ["LUMBAR", "SACRAL"] };
 const SHORT = { cervical: ["CERV", "CERVICO"], thoracic: ["THOR", "DORSO"], lumbar: ["LUMB", "LUMBO"] };
-const LETTERS = { cervical: "C", thoracic: "T", lumbar: "L" };
-const VERTEBRAE = { cervical: ["C5-C6", "C2", "C5/6"], thoracic: ["T10", "T4-T8"], lumbar: ["L5-S1", "L4-5", "L2"] };
+const LETTERS = { cervical: ["C"], thoracic: ["T", "D"], lumbar: ["L"] };
+const VERTEBRAE = {
+  cervical: ["C5-C6", "C2", "C5/6"],
+  thoracic: ["T10", "T4-T8", "D8"],
+  lumbar: ["L5-S1", "L4-5", "L2"],
+};
 const SIGNS = [" ", "/", "-", " - ", "&", " & ", "+", " + ", ", ", " AND ", " TO "];
 const ADDED = [
-  ...["W/O CONTRAST", "W/WO", "+C", "-C +C", "C+", "C-", "(C+)", "W/C", "2 VIEWS", "PORTABLE", "L", "LT", "T2"],
+  ...["W/O CONTRAST", "W/WO", "+C", "-C +C", "C+", "C-", "(C+)", "W/C", "2 VIEWS", "PORTABLE", "L", "LT", "T2", "3 D"],
   ...["LIMITED", "VERTEBRAE", "NONCON", "POSTOPERATIVE", "METS"],
 ];
 
@@ -98,6 +102,12 @@ function randomName(pick, mangling) {
   const part = () => {
     const level = of(LEVELS);
     levels.push(level);
+    if (pick(6) === 0) {
+      // "D/L SPINE", "C-T SPINE"
+      const other = LEVELS[(LEVELS.indexOf(level) + 1) % 3];
+      levels.push(other);
+      return `${of(LETTERS[level])}${of([" ", "/", "-", "+", " & ", " AND "])}${of(LETTERS[other])} SPINE`;
+    }
     let name = `${of(FULL[level])}${of(["", " SPINE"])}`;
     if (mangling && pick(2) === 0) {
       const full = of(FULL[level]);
@@ -105,16 +115,24 @@ function randomName(pick, mangling) {
       if (wrong !== full) mangled.push(level);
       name = `${wrong}${of(["", " SPINE"])}`;
     } else if (pick(3) === 0) {
-      name = of([`${LETTERS[level]}${of([" ", "-"])}SPINE`, `${of(SHORT[level])} SPINE`, of(VERTEBRAE[level])]);
+      const letter = of(LETTERS[level]);
+      name = of([
+        `${letter}${of([" ", "-", ""])}SPINE`,
+        `${letter}${of(["SP", "SPN"])}`,
+        `${of(SHORT[level])} SPINE`,
+        of(VERTEBRAE[level]),
+      ]);
     }
     return pick(3) === 0 ? `${name} ${of(ADDED)}` : name;
   };
   let text = part();
   for (let more = pick(3); more > 0; more -= 1) {
     const sign = of(SIGNS);
+    // "CERVICAL TO LUMBAR" and "CERVICAL-LUMBAR" have the thoracic spine in them; "CERVICAL LT - LUMBAR" is a list.
+    const isRange = sign === " TO " || (sign.includes("-") && !ADDED.some((added) => text.endsWith(` ${added}`)));
+    const last = levels.length - 1;
     text += sign + part();
-    // "CERVICAL TO LUMBAR" has the thoracic spine in it.
-    if (sign === " TO " && levels.slice(-2).sort().join() === "cervical,lumbar") levels.push("thoracic");
+    if (isRange && [levels[last], levels[last + 1]].sort().join() === "cervical,lumbar") levels.push("thoracic");
   }
   return { text: `MR ${text}${of(["", " SPINE"])}`, levels, mangled };
 }
@@ -139,7 +157,7 @@ function compareRandomNames(seed, pairs, mangling) {
 test("random names without mistakes: a prior with a level in common is never refused, others are", () => {
   const { refused, wrong } = compareRandomNames(20260601, 40000, false);
   assert.deepEqual(wrong.slice(0, 20), []);
-  assert.ok(refused > 8000, `${refused} refused`);
+  assert.ok(refused > 5000, `${refused} refused`);
 });
 
 test("random names with mangled levels: a prior with a level in common is refused less than once in 200", (t) => {
