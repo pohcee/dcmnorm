@@ -351,7 +351,6 @@ test("pool: interactive jobs first, a multi-frame file's jobs on one worker", as
       const me = (n += 1);
       return Worker.createInProcessWorker({
         async handle(op, msg) {
-          if (op === "capabilities") return { result: {} };
           if (msg.tag === "block") await gate;
           order.push(msg.tag);
           workerOf.set(msg.tag, me);
@@ -852,7 +851,7 @@ function openLogged(entries, { workers = 1, env = {}, gate, ...opts } = {}) {
     const handler = Worker.createDecodeHandler({ ...F.memEnv(wasm), ...env });
     return Worker.createInProcessWorker({
       async handle(op, msg) {
-        if (op !== "capabilities") log.push({ op, msg }); // that one is the pool's own first message
+        log.push({ op, msg });
         if (gate && op === "frame") await gate();
         return handler.handle(op, msg);
       },
@@ -1266,7 +1265,6 @@ test("pool: a queued job's priority can be raised", async () => {
     createWorker: () =>
       Worker.createInProcessWorker({
         async handle(op, msg) {
-          if (op === "capabilities") return { result: {} };
           if (msg.tag === "block") await gate;
           order.push(msg.tag);
           return { result: msg.tag };

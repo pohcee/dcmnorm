@@ -5,14 +5,15 @@
 // - A worker is first asked whether it is there. One that isn't (its script or dcmnorm-wasm didn't load) is no fault of
 //   any item: the jobs wait for the other lanes, and fail with DV_WORKERS_UNAVAILABLE when there are none. No other is
 //   started while one works; the next task that comes, or the next job when no lane is left, tries again.
-// - A lane whose worker fails at a job, or is at one for longer than `stuckMs`, is ended with that job and its item
-//   (LOCAL_WORKER_FAILED), and another one takes its place.
+// - A lane whose worker fails at a job, or says nothing for `stuckMs` while it isn't reading, is ended with that job
+// and
+//   its item (LOCAL_WORKER_FAILED), and another one takes its place.
 // - A job whose task is over may end by itself. After ABANDONED_MS its worker is ended: it may hold files open.
 //
 // A task is one item's jobs. No more tasks are let in than `maxMemoryBytes` has room for by their own estimates; one is
 // always let in.
 
-import { createDecodePool } from "../core/decode/decode-pool.js";
+import { TRAP_RE, createDecodePool } from "../core/decode/decode-pool.js";
 import { coded } from "../core/decode/frame-jobs.js";
 
 export { WORKERS_UNAVAILABLE } from "../errors.js";
@@ -20,8 +21,6 @@ export { WORKERS_UNAVAILABLE } from "../errors.js";
 // The ops that leave a worker's memory as large as a volume (wasm memory never shrinks), or that are too long to be
 // left to finish when nobody wants them any more.
 const HEAVY_OPS = new Set(["volumeFinish", "stackPack"]);
-// What a wasm module that has trapped says: its memory can't be trusted after that.
-const TRAP_RE = /\bunreachable\b|out of (bounds|memory)|allocation failed/i;
 
 // How long a job that nobody waits for any more may go on.
 const ABANDONED_MS = 2000;
@@ -77,22 +76,28 @@ export function createRunner({ workers, maxMemoryBytes, createWorker, clock, stu
 
   function start(lane, job) {
     lane.job = job;
-    lane.timer = clock.setTimeout(() => {
-      const seconds = Math.round(stuckMs / 1000);
-      const why = `the worker was ended: it was at one job (${job.op}) for ${seconds} s`;
-      settle(lane, job, "reject", coded("LOCAL_WORKER_FAILED", why));
-    }, stuckMs);
     lane.pool.run(job.op, job.msg, { transfer: job.transfer }).then(
       (result) => settle(lane, job, "resolve", result),
       (error) => settle(lane, job, "reject", error)
     );
   }
 
-  // A new worker, once: whether another is tried is decided here, not by the pool.
+  // A new worker, once: whether another is tried is decided here, not by the pool, also when it breaks.
   function addLane() {
     const lane = { pool: null, isReady: false, job: null, timer: null };
     lanes.add(lane);
-    lane.pool = createDecodePool({ workers: 1, createWorker, start: { tries: 1, limitMs: stuckMs, clock } });
+    lane.pool = createDecodePool({
+      workers: 1,
+      createWorker,
+      start: { tries: 1, limitMs: stuckMs, clock },
+      limitOf: () => stuckMs,
+      onBroken() {
+        // With a job, the job's failure ends the lane (settle).
+        if (lane.job || !lanes.has(lane)) return;
+        endLane(lane);
+        pump();
+      },
+    });
     lane.pool.started.then(
       () => {
         if (!lanes.has(lane)) return;

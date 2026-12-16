@@ -14,6 +14,9 @@ export function useWasmModule(value) {
   give(value);
 }
 
+/** What loading the compiled module is elsewhere. */
+export const compiledWasm = () => compiled;
+
 /** What `await import(".../dcmnorm_wasm.js")` is elsewhere. */
 export async function importWasm() {
   const ready = await compiled;

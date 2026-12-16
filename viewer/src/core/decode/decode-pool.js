@@ -11,28 +11,44 @@
 //
 // Worker protocol: post {id, op, ...msg} -> {id, ok: true, result} | {id, ok: false, error: {code, message, needBytes?}}.
 //
-// A worker gets no job before it has answered that it is there: its first message asks what it can do, which needs no
-// file. A worker whose script, modules or dcmnorm-wasm don't load says nothing on its own, or only that, once: a job
-// sent to it would wait for ever. One that can't be started is ended and, after a short pause, started once more; the
-// others do the work meanwhile. When none is left the jobs that wait fail with DV_WORKERS_UNAVAILABLE, and the next job
-// starts them all again. A worker that breaks later is replaced in the same way, and only the job it was at fails.
+// A worker gets no job before it has answered that it is there: its first message is {id: 0, op: "hello"}, which its
+// message loop answers when it can take jobs (decode-worker.js serveWorker), so any script with such a loop will do. A
+// worker whose script, modules or dcmnorm-wasm don't load says nothing on its own, or only that, once: a job sent to it
+// would wait for ever. One that can't be started is ended and, after a short pause, started once more; the others do
+// the work meanwhile. When none is left the jobs that wait fail with DV_WORKERS_UNAVAILABLE, and the next job starts
+// them all again.
+//
+// A worker that is there may say {alive: true} at any time, and {alive: "reading"} before a read that can block it for
+// as long as a slow disk or share takes. One that says nothing for WORKER_START.limitMs, or at a job for limitOf(op), is ended;
+// a read is waited for as long as it takes. One that breaks, falls silent or traps is replaced, though not for ever
+// where it finishes nothing. The job it was at is given to another once; when that one fails too, so does the job, with
+// LOCAL_WORKER_FAILED. A trap is the job's own answer and isn't tried again.
 //
 // A worker is anything with postMessage, addEventListener("message" | "error") and terminate(): a module Worker in the
 // browser, decode-worker.js createInProcessWorker in the tests.
 
 import { WORKERS_UNAVAILABLE } from "../../errors.js";
+import { CLOCK, LIMIT_MS, PAUSE_MS, watchSilence } from "../waiting.js";
 
 // Every pool's live workers (liveWorkers()): a worker counts from its creation to its pool's terminate().
 const live = { workers: 0 };
 export const liveWorkers = () => live.workers;
 
 /** How a worker is started: `tries` in all, `pauseMs` apart; one that says nothing for `limitMs` is given up. */
-export const WORKER_START = Object.freeze({ tries: 2, pauseMs: 500, limitMs: 60 * 1000 });
+export const WORKER_START = Object.freeze({ tries: 2, pauseMs: PAUSE_MS, limitMs: LIMIT_MS });
 // With other workers at work, one that couldn't be started is tried again by a job this long after.
 const REVIVE_MS = 10 * 1000;
 // The id of the first message; jobs count from 1.
 const HELLO_ID = 0;
-const CLOCK = { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (id) => clearTimeout(id) };
+// What an opening waits for is done in moments between two reads. Decoding or finishing something very large is not,
+// and says nothing until it's done.
+const QUICK_OPS = new Set(["version", "capabilities", "header"]);
+const WORK_LIMIT_MS = 5 * 60 * 1000;
+const limitOfOp = (op) => (QUICK_OPS.has(op) ? LIMIT_MS : WORK_LIMIT_MS);
+// So often in a row a worker may break with no job done; then it waits for a new job (revive).
+const MAX_BREAKS = 3;
+/** What a wasm module that has trapped says: its memory can't be trusted after that. */
+export const TRAP_RE = /\bunreachable\b|out of (bounds|memory)|allocation failed/i;
 
 export const PRIORITY_RANK = Object.freeze({ interactive: 0, thumbnail: 1, texture: 2, prefetch: 3, background: 4 });
 
@@ -70,9 +86,10 @@ function toError(payload) {
  * raise(jobId, priority) -> boolean, pendingCount(), size, started, terminate()}. `createWorker(index)` makes one worker
  * (called `workers` times, up front, and for a worker that has to be replaced). `started`: a Promise, resolved by the first
  * worker that is there, rejected (DV_WORKERS_UNAVAILABLE) when there is none. start: WORKER_START's fields, and clock
- * ({setTimeout, clearTimeout}).
+ * ({setTimeout, clearTimeout}). limitOf(op): how long a worker may say nothing at a job, in ms. onBroken(): the owner
+ * sees to a worker that broke: it isn't replaced, and its job fails at once.
  */
-export function createDecodePool({ workers, createWorker, start = {} } = {}) {
+export function createDecodePool({ workers, createWorker, start = {}, limitOf = limitOfOp, onBroken = null } = {}) {
   const { tries, pauseMs, limitMs, clock } = { ...WORKER_START, clock: CLOCK, ...start };
   const count = Number(workers) > 0 ? Math.floor(Number(workers)) : defaultWorkerCount(typeof navigator !== "undefined" ? navigator.hardwareConcurrency : undefined);
   const shared = [];
@@ -89,13 +106,17 @@ export function createDecodePool({ workers, createWorker, start = {} } = {}) {
   started.catch(() => {}); // the jobs say it too
 
   // state: "starting" | "ready" | "out" (it couldn't be started; since `outAt`).
-  const newSlot = (index) => ({ index, worker: null, state: "out", outAt: 0, timer: null, queue: [], current: null });
+  // timer: of its next start; watch: of its silence (watchSilence); breaks: since it last finished a job.
+  const newSlot = (index) => ({
+    index, worker: null, state: "out", outAt: 0, timer: null, watch: null, breaks: 0, queue: [], current: null,
+  });
   const slots = Array.from({ length: count }, (_, index) => newSlot(index));
   for (const slot of slots) begin(slot, tries);
 
   function endWorker(slot) {
     clock.clearTimeout(slot.timer);
     slot.timer = null;
+    unwatch(slot);
     const { worker } = slot;
     slot.worker = null;
     if (!worker) return;
@@ -105,6 +126,16 @@ export function createDecodePool({ workers, createWorker, start = {} } = {}) {
     } catch {
       // gone
     }
+  }
+
+  function watch(slot, limitMs, onSilent) {
+    const why = `no answer for ${Math.round(limitMs / 1000)} s`;
+    slot.watch = watchSilence({ limitMs, clock, onSilent: () => onSilent(why) });
+  }
+
+  function unwatch(slot) {
+    if (slot.watch) slot.watch.stop();
+    slot.watch = null;
   }
 
   function begin(slot, left) {
@@ -121,28 +152,37 @@ export function createDecodePool({ workers, createWorker, start = {} } = {}) {
     const mine = () => slot.worker === worker;
     worker.addEventListener("message", ({ data }) => {
       if (!mine() || !data) return;
+      if (data.alive) {
+        if (slot.watch) slot.watch[data.alive === "reading" ? "pause" : "heard"]();
+        return;
+      }
       if (slot.state === "ready") finish(slot, data);
       else if (data.id !== HELLO_ID) return;
       else if (data.ok) isReady(slot);
-      else notStarted(slot, left, data.error && data.error.message);
+      else notStarted(slot, data.error && data.error.isSilent ? 1 : left, data.error && data.error.message);
     });
     worker.addEventListener("error", (event) => {
       if (!mine()) return;
       if (slot.state === "ready") broke(slot, event && event.message);
       else notStarted(slot, left, (event && event.message) || "its script could not be loaded");
     });
-    // A worker that is only slow is not tried again: another one would be as slow.
-    slot.timer = clock.setTimeout(() => notStarted(slot, 1, `no answer for ${Math.round(limitMs / 1000)} s`), limitMs);
+    // An answer that this page can't read: the job it was for would wait for ever.
+    worker.addEventListener("messageerror", () => {
+      if (!mine()) return;
+      if (slot.state === "ready") broke(slot, "its answer could not be read");
+      else notStarted(slot, left, "its answer could not be read");
+    });
+    // That took long already: it isn't tried again.
+    watch(slot, limitMs, (why) => notStarted(slot, 1, why));
     try {
-      worker.postMessage({ id: HELLO_ID, op: "capabilities" });
+      worker.postMessage({ id: HELLO_ID, op: "hello" });
     } catch (error) {
       notStarted(slot, left, error.message);
     }
   }
 
   function isReady(slot) {
-    clock.clearTimeout(slot.timer);
-    slot.timer = null;
+    unwatch(slot);
     slot.state = "ready";
     sayStarted();
     dispatch();
@@ -165,14 +205,36 @@ export function createDecodePool({ workers, createWorker, start = {} } = {}) {
     for (const job of waiting) settle(job, false, unavailable);
   }
 
-  // A worker that was at work says that it failed: it may be gone, and then it never answers again.
-  function broke(slot, why) {
+  // What was transferred to a worker went with it.
+  const canMove = (job) => !onBroken && !job.isMoved && !job.cancelled && !(job.transfer && job.transfer.length);
+
+  // A worker that was there says that it failed, or is silent: it may be gone, and then it never answers again.
+  function broke(slot, why = "") {
     const job = slot.current;
     slot.current = null;
+    if (job && canMove(job)) {
+      job.isMoved = true;
+      shared.push(job);
+    } else if (job) {
+      const message = `the decode worker failed at ${job.op}: ${why || "it gave no reason"}`;
+      settle(job, false, { code: "LOCAL_WORKER_FAILED", message });
+    }
+    replace(slot, why);
+  }
+
+  function replace(slot, why) {
     endWorker(slot);
-    slot.state = "starting";
-    slot.timer = clock.setTimeout(() => begin(slot, tries), pauseMs);
-    if (job) settle(job, false, { code: "LOCAL_WORKER_FAILED", message: why || "decode worker failed" });
+    slot.breaks += 1;
+    if (onBroken) {
+      slot.state = "out";
+      onBroken();
+      return;
+    }
+    if (slot.breaks >= MAX_BREAKS) notStarted(slot, 1, why);
+    else {
+      slot.state = "starting";
+      slot.timer = clock.setTimeout(() => begin(slot, tries), pauseMs);
+    }
     dispatch();
   }
 
@@ -195,8 +257,12 @@ export function createDecodePool({ workers, createWorker, start = {} } = {}) {
     const job = slot.current;
     if (!job || job.id !== data.id) return;
     slot.current = null;
+    unwatch(slot);
+    const hasTrapped = !data.ok && data.error && !data.error.code && TRAP_RE.test(data.error.message);
     settle(job, !!data.ok, data.ok ? data.result : data.error);
-    dispatch();
+    if (hasTrapped && !onBroken) return replace(slot, data.error.message);
+    slot.breaks = 0;
+    return dispatch();
   }
 
   const better = (a, b) => !b || a.rank < b.rank || (a.rank === b.rank && a.seq < b.seq);
@@ -219,6 +285,7 @@ export function createDecodePool({ workers, createWorker, start = {} } = {}) {
       slot.current = job;
       try {
         slot.worker.postMessage({ id: job.id, op: job.op, ...job.msg }, job.transfer || []);
+        watch(slot, limitOf(job.op), (why) => broke(slot, why));
       } catch (error) {
         slot.current = null;
         settle(job, false, { code: "LOCAL_WORKER_FAILED", message: error.message });

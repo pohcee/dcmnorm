@@ -292,8 +292,15 @@ export class WasmStudySource {
       if (opts.signal.aborted) this._abort.abort();
       else opts.signal.addEventListener("abort", () => this._abort.abort(), { once: true });
     }
-    const createWorker = opts.createWorker || moduleWorkerFactory(opts);
+    // dcmnorm-wasm on its way to the workers, and {isDone} once one of them has it.
+    let isLoading = false;
+    const onWasmProgress = (bytes) => {
+      isLoading = true;
+      this._emit("progress", { phase: "load", bytes });
+    };
+    const createWorker = opts.createWorker || moduleWorkerFactory({ ...opts, onWasmProgress });
     this._pool = createDecodePool({ workers: opts.workers, createWorker });
+    this._pool.started.then(() => isLoading && this._emit("progress", { phase: "load", isDone: true }), () => {});
     this._videos = new LocalVideos({ pool: this._pool, createWorker, blobOf: opts.blobOf, wireFile, stats: this.stats, limit: () => this.wholeReadMaxBytes });
     this.ready = this._build(opts);
     this.ready.then(
