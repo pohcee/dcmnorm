@@ -1063,3 +1063,182 @@ test("an image that is asked for while a stack or a volume is read comes before 
     source.close();
   }
 });
+
+// ---- taken back, replaced, removed, revoked ---------------------------------------------------------------------------------
+
+// An image of several frames whose decoded frames are worth storing, `frames` of them in one asset.
+async function clip({ levels, number = 1 }) {
+  const T = await import("../src/testing/synthetic.js");
+  const made = T.syntheticImage({ study: T.uid(900), series: T.uid(900, number), sop: T.uid(900, number, 1), number, seriesNumber: number, rows: 64, cols: 64, levels });
+  return K.wasm.transcode(made.bytes, HTJ2K);
+}
+
+// The store's puts wait until `open()`.
+function gateOf(prepared) {
+  let open;
+  const isOpen = new Promise((resolve) => (open = resolve));
+  prepared.before = (call) => (call === "put" ? isOpen : undefined);
+  return open;
+}
+
+const thumbOf = (source, { study, series, sop }) => source.wsRequest("studies.render", { studyInstanceUID: study, seriesInstanceUID: series, sopInstanceUID: sop, frameIndex: 0, viewportWidth: 220, viewportHeight: 120, format: "jpeg" });
+
+// Every `from` that the viewer holds of the open study: what it was given, and what it has made and not offered yet.
+function heldFrom(source, studyUid) {
+  const { prepared, _indexes: indexes } = source._links.get(studyUid).link;
+  const known = [...prepared._known.values()].filter((k) => k.asset).map((k) => k.asset.from);
+  const looks = [...indexes.values()].filter((look) => look.index).map((look) => JSON.parse(look.name));
+  const done = [...prepared._done.values()].map((text) => JSON.parse(text));
+  return [...known, ...looks, ...done, ...[...prepared._slabs.values(), ...prepared._queue].map((held) => held.from)].flat();
+}
+
+test("what was made of bytes that the host has taken back is never offered, also when its content is called the same again", async () => {
+  const stored = await K.storedStudy([await clip({ levels: [10, 20, 30, 40] })]);
+  const { storage, study, studyUid, objects: [object] } = stored;
+  study.prepared.takes = true;
+  const openGate = gateOf(study.prepared);
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  await K.until(() => study.prepared.offered.length === 1, "the first put, which waits");
+  // Half of the frames, and a picture: the one isn't whole yet, the other waits for its turn.
+  for (const k of [0, 1]) await K.image(source, object, k);
+  await thumbOf(source, object);
+  // The bytes were not the object's. The right ones come under the content that the host named before.
+  const right = K.objectOf(await clip({ levels: [50, 60, 70, 80] }));
+  study._item(object.sop).object = right;
+  study.withdraw(object.sop);
+  await K.until(() => source.instanceState(studyUid, object.sop).state === "arriving", "the withdrawal");
+  await study.arrive(object.sop);
+  await K.until(() => source.studyState(studyUid).done, "the right ones");
+  for (const k of [2, 3, 0, 1]) assert.equal(K.middle(await K.image(source, right, k)), [50, 60, 70, 80][k]);
+  await thumbOf(source, right);
+  study.prepared.offered.length = 0;
+  openGate();
+  await K.until(() => ["index", "frames", "thumb"].every((kind) => study.prepared.offered.some((a) => a.key.kind === kind)), "what is made of the right ones");
+  const expected = new Map((await K.preparedOf(stored)).map((a) => [a.key.kind, a]));
+  for (const given of study.prepared.offered) {
+    assert.deepEqual(given.from, expected.get(given.key.kind).from);
+    if (given.key.kind !== "index") F.assertBytesEqual(new Uint8Array(given.bytes), new Uint8Array(expected.get(given.key.kind).bytes), given.key.kind);
+  }
+});
+
+test("a volume that was being built when the host took its bytes back isn't offered, also when the content is called the same again", async () => {
+  const bytes = (slopes) => F.enhancedVolume(K.wasm, { frames: 10, rows: 24, cols: 20, ts: HTJ2K, tilt: 20, slopes }).bytes;
+  const stored = await K.storedStudy([bytes([1, 2])]);
+  const { storage, study, studyUid, objects: [object] } = stored;
+  study.prepared.takes = true;
+  let meanwhile = null;
+  const createWorker = () => {
+    const worker = K.inProcessWorker()();
+    const post = async (msg, transfer) => {
+      const first = msg.op === "volumeFinish" && meanwhile;
+      if (first) {
+        meanwhile = null;
+        await first();
+      }
+      worker.postMessage(msg, transfer);
+    };
+    return { postMessage: (msg, transfer) => void post(msg, transfer), addEventListener: (...args) => worker.addEventListener(...args), terminate: () => worker.terminate() };
+  };
+  const source = openSource(storage, studyUid, { createWorker });
+  await source.ready;
+  await K.until(() => source.studyState(studyUid).done, "the study");
+  let isDone = false;
+  meanwhile = async () => {
+    study._item(object.sop).object = { ...object, ...K.objectOf(bytes([2, 3])) };
+    study.withdraw(object.sop);
+    await K.until(() => source.instanceState(studyUid, object.sop).state === "arriving", "the withdrawal");
+    await study.arrive(object.sop);
+    await K.until(() => source.studyState(studyUid).done, "the right ones");
+    isDone = true;
+  };
+  const got = await source.wsRequest("studies.mprVolumeTexture", { studyInstanceUID: studyUid, seriesInstanceUID: object.series, targetMaxDim: 2048 });
+  assert.ok(isDone);
+  await K.until(() => study.prepared.offered.some((a) => a.key.kind === "volume"), "the volume");
+  const expected = (await K.preparedOf(stored)).find((a) => a.key.kind === "volume");
+  for (const given of study.prepared.offered.filter((a) => a.key.kind === "volume")) F.assertBytesEqual(new Uint8Array(given.bytes), new Uint8Array(expected.bytes), "the volume");
+  assert.equal(got.texture.depth, expected.meta.texture.depth);
+});
+
+test("an image that is replaced or removed: nothing that was prepared from it is kept, offered or asked of the host", async () => {
+  for (const what of ["replaced", "removed", "failed"]) {
+    const stored = await K.storedStudy(compressedStack());
+    const { storage, study, studyUid, objects } = stored;
+    study.prepared.add(...(await K.preparedOf(stored)).filter((a) => a.key.kind !== "thumb"));
+    const openGate = gateOf(study.prepared);
+    const source = openSource(storage, studyUid);
+    await source.ready;
+    await K.until(() => source.studyState(studyUid).done, "the study");
+    const [first, second] = objects;
+    for (const object of objects) await K.image(source, object);
+    await thumbOf(source, second); // is being put, for as long as the gate is closed
+    await thumbOf(source, first);
+    assert.ok(heldFrom(source, studyUid).some((f) => f.sop === first.sop), "something is held");
+    const images = objects.map(({ sop }) => ({ sop, frames: 1 }));
+    const view = () => ({ panes: [{ studyUid, series: first.series, images, shown: [{ image: 0, frame: 0 }] }], pictures: [{ studyUid, sop: first.sop, frame: 0, frames: 1 }] });
+    if (what === "replaced") study.replace({ ...first, ...K.objectOf(K.wasm.transcode(F.gridStack(K.wasm, { value: () => 77 })[0].bytes, HTJ2K)) });
+    else if (what === "removed") study.remove(first.sop);
+    else study.fail(first.sop, { retrying: false });
+    await K.until(() => source.instanceState(studyUid, first.sop).state !== "complete", what);
+    assert.deepEqual(heldFrom(source, studyUid).filter((f) => f.sop === first.sop), [], what);
+    const before = study.prepared.offered.length;
+    openGate();
+    source.demand(view);
+    await K.tick(150);
+    assert.deepEqual(study.prepared.offered.slice(before).filter((a) => a.from.some((f) => f.sop === first.sop)), [], what);
+    const named = study.demands.flat().filter((item) => item.sop === first.sop);
+    if (what === "replaced") assert.equal(named.length, 1, "the new one is what the pane waits for");
+    else {
+      assert.deepEqual(study.demands.flat(), [], `${what}: nothing is to come`);
+      await assert.rejects(K.image(source, first), { code: "DV_STORAGE_FAILED" });
+    }
+    // The others are still opened from what was prepared from them.
+    const { frames } = source.preparedStats;
+    assert.equal(K.middle(await K.image(source, second, 0, { targetMaxDim: 4096 })), K.middle(await K.image(source, second)));
+    assert.ok(source.preparedStats.frames >= frames);
+    source.close();
+  }
+});
+
+test("a study that is revoked: nothing prepared is shown, offered or kept any more, and nothing is asked for", async () => {
+  const stored = await K.storedStudy([await clip({ levels: [10, 20, 30, 40] }), await clip({ levels: [50, 60, 70, 80], number: 2 })]);
+  const { storage, study, studyUid, objects: [first, second] } = stored;
+  const assets = await K.preparedOf(stored);
+  study.prepared.add(...assets.filter((a) => a.key.kind === "frames" && a.key.uid === first.sop));
+  let answer;
+  const asked = new Promise((resolve) => {
+    study.prepared.before = (call, key) => {
+      if (call !== "get" || key.uid !== first.sop) return undefined;
+      resolve();
+      return new Promise((go) => (answer = go));
+    };
+  });
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  await K.until(() => source.studyState(studyUid).done, "the study");
+  for (const k of [0, 1, 2]) await K.image(source, second, k);
+  const third = K.objectOf(await clip({ levels: [1, 2], number: 3 }));
+  study.list([third]);
+  await K.until(() => source.instanceState(studyUid, third.sop), "one that is to come");
+  source.demand(() => ({ panes: [{ studyUid, series: third.series, images: [{ sop: third.sop, frames: 2 }], shown: [{ image: 0, frame: 0 }] }] }));
+  await K.until(() => study.demands.length, "the demand");
+  const { link } = source._links.get(studyUid);
+  const image = K.image(source, first).then(() => "shown", (error) => error.code);
+  const picture = thumbOf(source, second).catch(() => null);
+  await asked;
+  const offered = study.prepared.offered.length;
+  const gets = study.prepared.asked.length;
+  study.revoke();
+  answer();
+  assert.equal(await image, "LOCAL_SOURCE_CLOSED");
+  await picture;
+  await K.tick(60);
+  assert.deepEqual([study.prepared.offered.length, study.prepared.asked.length], [offered, gets]);
+  assert.deepEqual(study.demands.at(-1), []);
+  const { prepared } = link;
+  assert.deepEqual([prepared._known.size, prepared._slabs.size, prepared._queue.length, prepared._done.size, prepared._held, link._indexes.size, link.wanted.size, link.wantedSeries.size, link.awaited.size], [0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  source.demand(() => ({ panes: [{ studyUid, series: third.series, images: [{ sop: third.sop, frames: 2 }], shown: [{ image: 0, frame: 0 }] }] }));
+  await K.tick(120);
+  assert.deepEqual(study.demands.at(-1), []);
+  assert.equal(storage.disk.openHandles(), 0);
+});

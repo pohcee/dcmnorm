@@ -317,6 +317,7 @@ class StudyLink {
       news.replaced.add(entry.sop);
       news.layout = true;
     }
+    this._letGo(diff.replaced);
     for (const entry of diff.header) {
       Object.assign(entry, { dicom: null, heldDicom: null, heldFor: 0, dicomAsked: false, headerIn: false, headerStale: true, headerTrouble: null });
       if (entry.filePatient) Object.assign(entry, { filePatient: "", trouble: null });
@@ -340,6 +341,15 @@ class StudyLink {
     news.any = true;
     this._tell();
     this.wake();
+  }
+
+  // What was prepared from the entries, or of them with others, is not of what they are now. Nor is it what a pane waited for.
+  _letGo(entries) {
+    if (!entries.length) return;
+    const sops = new Set(entries.map((e) => e.sop));
+    this.prepared.letGo(sops);
+    for (const { state } of entries) this._indexes.delete(state.series);
+    for (const name of this.awaited) if (sops.has(name.split(":")[0])) this.awaited.delete(name);
   }
 
   wake() {
@@ -451,7 +461,7 @@ class StudyLink {
     const index = await this.prepared.index(series, () => fromOf(this.catalog.heldEntries(series), { header: true }));
     clearTimeout(timer);
     look.isHeld = false;
-    if (this.closed) return;
+    if (this.closed || this._indexes.get(series) !== look) return;
     if (index && this._seriesName(series) === name) {
       look.index = index;
       this.source._indexed(this, series, index);
@@ -863,7 +873,7 @@ class StudyLink {
     this.wake();
     this.waiters.clear();
     this.prepared.close();
-    this._indexes.clear();
+    for (const held of [this._indexes, this.wanted, this.wantedSeries, this.awaited]) held.clear();
     this.catalog = new StudyCatalog(this.studyUid);
     this._news = this._noNews();
   }
@@ -1202,7 +1212,8 @@ export class StorageStudySource extends WasmStudySource {
 
   // The index of a series that was read from its files, as encodeIndex takes it; null when it isn't what `name` says any more.
   async _makeIndex(link, series, name) {
-    const isNow = () => !this.closed && !link.closed && link._seriesName(series) === name && link.catalog.heldEntries(series).every((e) => link.isRow(e));
+    const stamp = link.catalog.seriesStamp(series);
+    const isNow = () => !this.closed && !link.closed && link.catalog.seriesStamp(series) === stamp && link._seriesName(series) === name && link.catalog.heldEntries(series).every((e) => link.isRow(e));
     if (!isNow()) return null;
     const entries = link.catalog.heldEntries(series);
     const quiet = { id: "index", priority: "background", jobs: [], cancelled: false };
@@ -1622,8 +1633,9 @@ export class StorageStudySource extends WasmStudySource {
       return { ...found, texture: isAsked ? { ...withAskedWindow(found.texture, window), defaultWindowFromRange: false } : found.texture };
     }
     const from = now();
+    const stamp = link.catalog.seriesStamp(seriesUid);
     const built = await super._buildVolume(entry, volume);
-    if (from && JSON.stringify(own) === JSON.stringify(window) && JSON.stringify(now()) === JSON.stringify(from)) link.prepared.offerVolume(seriesUid, stored.targetMaxDim, built, from);
+    if (from && link.catalog.seriesStamp(seriesUid) === stamp && JSON.stringify(own) === JSON.stringify(window) && JSON.stringify(now()) === JSON.stringify(from)) link.prepared.offerVolume(seriesUid, stored.targetMaxDim, built, from);
     return built;
   }
 

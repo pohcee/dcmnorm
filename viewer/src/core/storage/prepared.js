@@ -7,6 +7,8 @@
 // against its meta (assets.js); and what it shows against the instance's own header, a volume against its plan. `from`
 // again once its bytes have been read: the study may have changed meanwhile. What the viewer shows is of one version of an instance
 // (storage-source.js), so an asset used a moment before its instance is replaced goes with everything else that was drawn.
+// What is held of an instance that was replaced, taken back or removed goes as well (letGo): the host may call the next bytes
+// by the same content as the bad ones before.
 //
 // What isn't there is asked for again after `again` ms: the host may be making it. A store that doesn't give a frame or a
 // thumbnail, found and read, within `prepared` ms holds nothing up: the file is taken, and nothing is asked of the store
@@ -105,6 +107,7 @@ export class PreparedAssets {
     this._done = new Map(); // name -> the `from` that was put last, or was found in the store
     this._declined = new Map(); // kind -> how many in a row
     this._putting = false;
+    this._making = null; // the one of _queue whose turn it is
   }
 
   get canGet() {
@@ -166,6 +169,7 @@ export class PreparedAssets {
     }
     if (fits(asset)) return asset;
     if (asset && !asset.isBad) this.stats.refused += 1;
+    known.asset = null;
     return null;
   }
 
@@ -234,7 +238,8 @@ export class PreparedAssets {
   }
 
   /**
-   * The volume {texture, dataBytes} of `series`, or null. isFit(texture): whether it is the one that was planned. inTurn(read): runs each read of a piece when it may.
+   * The volume {texture, dataBytes} of `series`, or null. isFit(texture): whether it is the one that was planned. inTurn(read):
+   * runs each read of a piece when it may.
    */
   volume(series, { targetMaxDim, isFit }, inTurn, now) {
     return this._use(volumeKey(series, targetMaxDim), now, async (asset) => {
@@ -327,11 +332,12 @@ export class PreparedAssets {
     while (this._queue.length && !this.closed) {
       await new Promise((resolve) => setTimeout(resolve, this.isBusy() ? BUSY_MS : 0));
       if (this.closed) break;
-      if (this.isBusy()) continue;
-      const { key, from, bytes, make } = this._queue.shift();
+      if (this.isBusy() || !this._queue.length) continue; // it may have been let go meanwhile
+      const item = this._making = this._queue.shift();
+      const { key, from, bytes, make } = item;
       const declined = this._declined.get(key.kind) || 0;
       const made = declined < MOST_DECLINED ? await Promise.resolve().then(make).catch(() => null) : null;
-      if (made && !this.closed) {
+      if (made && !item.isLetGo && !this.closed) {
         this.stats.put += 1;
         const put = Promise.resolve().then(() => this.store.put({ key, format: FORMATS[key.kind], from, ...made })).catch(() => "declined");
         const isStored = (await orAfter(put, this.timing.answer, "declined")) === "stored";
@@ -339,9 +345,25 @@ export class PreparedAssets {
         if (isStored) this._known.delete(nameOf(key));
         this._declined.set(key.kind, isStored ? 0 : declined + 1);
       }
+      this._making = null;
       this._held = Math.max(0, this._held - bytes);
     }
     this._putting = false;
+  }
+
+  /**
+   * The instances `sops` (a Set) are not what they were, whatever the host calls their content from now on: what the store
+   * gave for them, and what was made of them and hasn't been offered yet, is let go.
+   */
+  letGo(sops) {
+    const isOf = (from) => from.some((f) => !!f && sops.has(f.sop));
+    for (const [name, { asset }] of this._known) if (asset && isOf(asset.from)) this._known.delete(name);
+    for (const [name, from] of this._done) if (isOf(JSON.parse(from))) this._done.delete(name);
+    for (const [name, { from }] of this._slabs) if (isOf(from)) this._dropSlab(name);
+    if (this._making && isOf(this._making.from)) this._making.isLetGo = true;
+    const gone = this._queue.filter(({ from }) => isOf(from));
+    this._held -= gone.reduce((n, { bytes }) => n + bytes, 0);
+    this._queue = this._queue.filter((item) => !gone.includes(item));
   }
 
   close() {
