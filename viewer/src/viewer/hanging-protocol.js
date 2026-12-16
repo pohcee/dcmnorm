@@ -501,8 +501,10 @@ function hpFoldScreens(screens, fold, panes) {
 //     reaches takes the last screen's layout, all extra panes.
 //   - Over maxPanes panes: prior panes go first, from the last section backwards, then current ones; a section keeps one
 //     pane and takes the smallest layout holding what is left.
+// currentOnMain: a protocol that nobody chose (it was picked by itself) also has a pane of the open study on section 0,
+// if it hangs only priors there: in a cell left empty, else in one pane more (with no layout or room for one, the last).
 // Pure: the protocol (a frozen built-in, say) is never changed.
-function fitToStation({ protocol, sectionCount, maxPanes = HP_MAX_TOTAL_PANES } = {}) {
+function fitToStation({ protocol, sectionCount, maxPanes = HP_MAX_TOTAL_PANES, currentOnMain = false } = {}) {
   const source = protocol || {};
   const sectionTotal = Math.max(1, Math.floor(Number(sectionCount)) || 1);
   const limit = Math.max(1, Math.floor(Number(maxPanes)) || HP_MAX_TOTAL_PANES);
@@ -568,6 +570,21 @@ function fitToStation({ protocol, sectionCount, maxPanes = HP_MAX_TOTAL_PANES } 
       }
       if (kept.length < before) sections[s] = hpSectionInOrder(kept, panes);
     }
+  }
+
+  if (currentOnMain && filled(sections[0]).every((index) => hpIsPriorPane(panes[index]))) {
+    const { cells } = sections[0];
+    const total = sections.reduce((sum, section) => sum + filled(section).length, 0);
+    const lastFilled = cells.findLastIndex((index) => index != null);
+    const added = extra();
+    const free = cells.indexOf(null);
+    const larger = hpSmallestLayout(cells.length + 1);
+    if (total >= limit) cells[Math.max(0, lastFilled)] = added;
+    else if (free >= 0) cells[free] = added;
+    else if (hpLayoutCells(larger) > cells.length) {
+      const rest = Array(hpLayoutCells(larger) - cells.length - 1).fill(null);
+      sections[0] = { layout: larger, cells: [...cells, added, ...rest] };
+    } else cells[cells.length - 1] = added;
   }
 
   const order = [];
@@ -1132,8 +1149,11 @@ function planHanging({ protocol, current, prior, paneCount, priorsLast = false, 
 // is fitToStation's answer, sections[i] the assignments of screen i's cells. The viewer (HangingController) and
 // planOpen (src/hanging/plan-open.js) both hang by this.
 // prior: planHanging's, or a function of the fitted protocol that gives it: whether a prior is needed depends on the fit.
-function planSections({ protocol, sectionCount = 1, maxPanes, current, prior, activeSeriesIndex = null }) {
-  const fit = fitToStation({ protocol, sectionCount, maxPanes });
+// currentOnMain: fitToStation's.
+function planSections({
+  protocol, sectionCount = 1, maxPanes, current, prior, activeSeriesIndex = null, currentOnMain = false,
+}) {
+  const fit = fitToStation({ protocol, sectionCount, maxPanes, currentOnMain });
   const plan = planHanging({
     protocol: fit.protocol,
     current,
@@ -1146,15 +1166,30 @@ function planSections({ protocol, sectionCount = 1, maxPanes, current, prior, ac
 
 const protocolHangsPrior = (protocol) => ((protocol && protocol.panes) || []).some(hpIsPriorPane);
 
-// Same patient by study metadata: PatientID and PatientBirthDate, both present and equal. Anything less is "not
-// provably the same patient" and is refused.
-function isSamePatient(a, b) {
-  const norm = (v) => String(Array.isArray(v) ? v[0] : v == null ? "" : v).trim();
-  const id = norm(a && a.PatientID);
-  const birthDate = norm(a && a.PatientBirthDate);
-  if (!id || !birthDate) return false;
-  return id === norm(b && b.PatientID) && birthDate === norm(b && b.PatientBirthDate);
+// Same patient by study metadata: PatientID and PatientBirthDate, both present and equal, and no other issuer of the
+// ID where both studies name one. Anything less is "not provably the same patient" and is refused. -> "" for the same
+// patient, else what speaks against it, for a person to read. Values that stand for "unknown" ("0", 19000101) are
+// compared as they are.
+function patientProblem(a, b) {
+  const text = (study, name) => {
+    const value = study && study[name];
+    return String(Array.isArray(value) ? value[0] : value == null ? "" : value).trim();
+  };
+  const both = (name) => [text(a, name), text(b, name)];
+  const [id, otherId] = both("PatientID");
+  if (!id || !otherId) return "no Patient ID to compare";
+  if (id !== otherId) return "another Patient ID";
+  const [birthDate, otherBirthDate] = both("PatientBirthDate");
+  if (!birthDate || !otherBirthDate) return "no birth date to compare";
+  if (birthDate !== otherBirthDate) return "another birth date";
+  const [issuer, otherIssuer] = both("IssuerOfPatientID");
+  return issuer && otherIssuer && issuer !== otherIssuer ? "another issuer of the Patient ID" : "";
 }
+
+const isSamePatient = (a, b) => patientProblem(a, b) === "";
+
+// What stands where a study would be that isn't shown because of `problem` (patientProblem).
+const refusedText = (problem) => `Not shown: this may be a different patient (${problem})`;
 
 // ---- buildProtocolFromPanes ----
 
@@ -1284,7 +1319,7 @@ const rules = {
   classifySeries, isForProcessing: hpIsForProcessing, hpPlaneFromOrientation, rankDiagnosticSeries, selectProtocol,
   protocolCandidates, studySummary, spineLevels, selectPrior, planHanging, buildProtocolFromPanes,
   protocolScreens, paneScreen, paneDisplay, fitToStation, sectionAssignments, planSections, protocolHangsPrior,
-  isSamePatient, BUILTIN_PROTOCOLS, hpStationPaneLimit, hpDirections, hpLayoutCells, HP_LAYOUT_SHAPES,
+  isSamePatient, patientProblem, refusedText, BUILTIN_PROTOCOLS, hpStationPaneLimit, hpDirections, hpLayoutCells, HP_LAYOUT_SHAPES,
   HP_DISPLAY_SIZES, HP_MAX_PANES, HP_MAX_TOTAL_PANES, HP_MAX_PANES_PER_PANE_CONTEXTS,
 };
 if (typeof module !== "undefined" && module.exports) module.exports = rules;
@@ -1292,6 +1327,6 @@ if (isModule) globalThis.DVHangingRules = rules;
 // What other files use.
 else Object.assign(DV, { BUILTIN_PROTOCOLS, hpStationPaneLimit, classifySeries, hpIsForProcessing, selectProtocol,
   protocolCandidates, studySummary, planSections, protocolHangsPrior, selectPrior, buildProtocolFromPanes, hpHangable,
-  isSamePatient, hpPlaneFromOrientation });
+  isSamePatient, patientProblem, refusedText, hpPlaneFromOrientation });
 // At a file's top level `this` is undefined only in an ES module (a bundler keeps to that too). That one leaves no DV.
 })(this === undefined ? {} : (globalThis.DV = globalThis.DV || {}), this === undefined);
