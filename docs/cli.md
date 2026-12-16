@@ -967,7 +967,9 @@ has no colors. It is never scaled, so boxes can't be combined with an output siz
 `YBR_FULL_422` images two pixels share their color, so raw and DICOM output cover such pairs as a
 whole. A `PALETTE COLOR` image gets a palette index, so the color of the box depends on the palette.
 Layouts that can't be painted are refused, and so are files with more frames declared than their pixel
-data holds. Nothing is written then.
+data holds. Nothing is written then. A video is an exception: if its file says another number of frames than
+the stream has, the stream's is used, with a warning. It is refused only if it says more frames than there
+are bytes.
 
 A DICOM file can hold the covered pixels a second time. With DICOM output, redaction also removes:
 
