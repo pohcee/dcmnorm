@@ -1658,6 +1658,31 @@ pub(super) fn interleave_planar_frame(
     out
 }
 
+/// The same for the native pixel data of an object, for encoders that know no other layout.
+fn interleave_native_frames(object: &mut DefaultDicomObject) -> Result<(), TranscodeError> {
+    let number = |tag| object.get(tag)?.uint16().ok();
+    let samples = number(tags::SAMPLES_PER_PIXEL).unwrap_or(1);
+    let bits = number(tags::BITS_ALLOCATED).unwrap_or(0);
+    let size = number(tags::ROWS).zip(number(tags::COLUMNS));
+    let (Some((rows, columns)), 8 | 16, true) = (size, bits, is_planar(object, samples)) else {
+        return Ok(());
+    };
+    let Some(Ok(data)) = object.get(tags::PIXEL_DATA).map(|e| e.to_bytes()) else {
+        return Ok(());
+    };
+    let pixels = usize::from(rows) * usize::from(columns);
+    let (samples, width) = (usize::from(samples), usize::from(bits / 8));
+    let frames = data.chunks_exact((pixels * samples * width).max(1));
+    let frames: Vec<u8> = frames
+        .flat_map(|frame| interleave_planar_frame(frame, pixels, samples, width))
+        .collect();
+    let vr = native_pixel_vr(bits);
+    let value = native_pixel_value_from_little_endian_bytes(frames, bits)?;
+    object.put(DataElement::new(tags::PIXEL_DATA, vr, value));
+    set_planar_configuration_interleaved(object);
+    Ok(())
+}
+
 /// After encoding to a JPEG 2000 family syntax, a colour image's pixel attributes describe
 /// interleaved samples: PlanarConfiguration is 0 (PS3.5 8.2.4 / 8.2.14).
 pub(super) fn set_planar_configuration_interleaved(object: &mut DefaultDicomObject) {
@@ -2377,6 +2402,10 @@ fn encode_pixel_data(
             reason,
         });
     };
+
+    if !holds_native_frames(target_ts.uid()) {
+        interleave_native_frames(object)?;
+    }
 
     let mut fragments = Vec::new();
     let mut offset_table = Vec::new();
