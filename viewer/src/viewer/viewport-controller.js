@@ -357,6 +357,10 @@ async function vcComputeTissueBox(source, columns, rows, alignEdge) {
   }
 }
 
+// What the documents a pane shows are called where one isn't there (_documentNotHere).
+const VC_DOCUMENT_NAMES = { pdf: "document", sr: "report", kos: "key object selection", pr: "presentation state", other: "object" };
+// A pane lower than this has no room for every line of its HUD.
+const VC_LOW_PANE_PX = 220;
 const VC_SVG_NS = "http://www.w3.org/2000/svg";
 
 // --- DICOM Structured Report (SR) pure rendering helpers ---
@@ -703,6 +707,8 @@ class ViewportController {
       // which is another resize.
       const rect = entries && entries[0] && entries[0].contentRect;
       if (rect && (rect.width === 0 || rect.height === 0)) return;
+      // No room for every line of the HUD: viewer.css .pane-low says which stay.
+      if (rect) this.$root.toggleClass("pane-low", rect.height < VC_LOW_PANE_PX);
       if (this._isPdfShown()) this._pdfView.relayout();
       this.scheduleViewportRender();
       this._renderMeasurements();
@@ -920,6 +926,12 @@ class ViewportController {
   // screen now. The study's metadata is read again after this, then arrivalChanged draws what there is.
   contentReplaced(replaced) {
     if (this.destroyed || !this.selectedSeries) return;
+    if (this._document && this._document.sops.some((sop) => replaced.has(sop))) {
+      this._blankDocument();
+      this._contentGone = true;
+      this._sayDocument();
+      return;
+    }
     const slide = this.selectedSeries.slide;
     const parts = slide ? [...slide.levels, ...(slide.members || []), slide.label, slide.overview].filter(Boolean) : [];
     const shows = [...(this.selectedSeries.instances || []), ...parts].some((inst) => replaced.has(inst.sopInstanceUID));
@@ -987,12 +999,25 @@ class ViewportController {
       // A slide, a grid, a report or a document whose object was replaced, corrected, or failed and came after all: opened
       // again.
       this._contentGone = false;
-      this._selectSeriesIndex(this.seriesIndex);
+      if (this._document ? this._document.removed : this.seriesIndex < 0) {
+        this._blankDocument();
+        if (this._document) this._sayDocument();
+        else this._sayNotHere("This series was removed from the study", "removed");
+        this._documentShown = this._documentKey();
+        this.paintToolbar();
+      } else this._selectSeriesIndex(this.seriesIndex, { document: this._document });
       return;
     }
     if (this.tileMode && this.tileMode.active) {
+      if (this.seriesIndex < 0) {
+        this._blankDocument();
+        this._sayNotHere("This series was removed from the study", "removed");
+        this.paintToolbar();
+        return;
+      }
       this.tileMode.arrivalChanged(changed);
-      this._renderMeasurements();
+      // Images may have gone: the position, the selected image and the toolbar are of those that are there.
+      this._renderTileMode();
       return;
     }
     const selected = this.getSelectedImageInstance();
@@ -1015,36 +1040,119 @@ class ViewportController {
     });
   }
 
-  // What a pane without an image shows of its series (a report is made of its header alone): "" for images.
-  _documentKey() {
-    // Not selectedSeries: a key object's pane has the images it names there.
-    const series = this.studyEntry && this.studyEntry.seriesList[this.seriesIndex];
-    if (!this.source || typeof this.source.studyState !== "function" || !series || DV.getSeriesImageInstances(series).length) return "";
-    return (series.instances || []).map(({ studyInstanceUID, seriesInstanceUID, sopInstanceUID }) => {
-      const state = this.source.instanceState(studyInstanceUID, sopInstanceUID);
-      return `${sopInstanceUID} ${state && state.state === "failed" ? "failed " : ""}${JSON.stringify(this.findInstanceMetadataBySop(seriesInstanceUID, sopInstanceUID) || null)}`;
-    }).join("\n");
+  // ---- The document (report, key object, presentation state, PDF, other object) that the pane shows ----
+  // `_document`: {kind, sops, series, which, removed}, kept only for a source whose studies change; null for images. What it
+  // says is on the screen only while its header is the host's current one (a PDF: while its file is here).
+
+  // The pane is to show `instances[index]`, or the objects `sops`, of `series`. -> whether it isn't here: the pane says so then.
+  _documentNotHere(kind, series, instances, index, sops = [instances[index].sopInstanceUID]) {
+    if (!this.source || typeof this.source.instanceState !== "function") return false;
+    const name = VC_DOCUMENT_NAMES[kind];
+    const which = instances.length > 1 ? `${name[0].toUpperCase()}${name.slice(1)} ${index + 1} of ${instances.length}` : `This ${name}`;
+    this._document = { kind, sops, series, which, removed: false };
+    if (this.waitsForImage) {
+      this._hideNotHere();
+      this._nothingShown(false);
+      this._drawnKey = "";
+    }
+    return this._sayDocument();
   }
 
-  // The study's series list was built anew: the same image stays selected, wherever it is now.
+  _documentHere(sop) {
+    const { studyInstanceUID } = this.studyEntry;
+    const state = this.source.instanceState(studyInstanceUID, sop);
+    if (!state || state.state === "failed" || state.state === "removed") return false;
+    return this._document.kind === "pdf" ? this.source.arrived(studyInstanceUID, sop, null) : state.headed !== false;
+  }
+
+  // -> whether the document isn't here. Nothing of it is in the pane then, and the pane says why. (Of several presentation
+  // states that are one to the reader, the ones that are here are shown.)
+  _sayDocument() {
+    const { sops, series, which } = this._document;
+    if (sops.some((sop) => this._documentHere(sop))) return false;
+    this._showNothingOfDocument();
+    this._setHud(DV.getSeriesDisplayLabel(series), "");
+    if (this.isActivePane) $("#viewer-tool-settings").removeClass("visible");
+    this.showMetadataOnlyToolbar();
+    const states = sops.map((sop) => this.source.instanceState(this.studyEntry.studyInstanceUID, sop));
+    const state = states.find((one) => one && one.state === "failed") || states[0];
+    this._sayNotHere(DV.missingText(which, state), state ? state.state : "arriving", state && state.error ? state.error.detail : "");
+    return true;
+  }
+
+  _showNothingOfDocument() {
+    // A key object's or presentation state's pane had the images it names.
+    this.selectedSeries = this._document.series;
+    this._blankPicture();
+    this._hidePdfDocument();
+    this.$root.find(".viewer-sr, .viewer-kos-caption").hide().empty();
+  }
+
+  // What the pane showed of its study is off the screen, the pane stays with it.
+  _blankDocument() {
+    this._clearActivePresentationStateInternal();
+    this.clearViewport({ resetImageCache: false });
+    if (this._document) this._showNothingOfDocument();
+    else this._blankPicture();
+  }
+
+  // Everything that what the pane shows of its document is made of: another one, and it is opened again. "" for images.
+  _documentKey() {
+    const doc = this._document;
+    if (!doc || !this.studyEntry) return "";
+    const { studyInstanceUID, seriesList } = this.studyEntry;
+    const { isKosReference, isPresentationStateReference, kosSlideOf } = this.selectedSeries || {};
+    // A key object or presentation state that names images that aren't listed yet.
+    const images = isKosReference || isPresentationStateReference || kosSlideOf || !["kos", "pr"].includes(doc.kind) ? 0 : seriesList.reduce((n, of) => n + DV.getSeriesImageInstances(of).length, 0);
+    const objects = doc.sops.map((sop) => {
+      const state = this.source.instanceState(studyInstanceUID, sop);
+      return [sop, this._documentHere(sop), state && state.state === "failed" ? state.error : null, this.findInstanceMetadataBySop(doc.series.seriesInstanceUID, sop) || null];
+    });
+    return JSON.stringify([doc.removed, images, (doc.series.instances || []).map((inst) => inst.sopInstanceUID), objects]);
+  }
+
+  // The study's series list was built anew: the document is where its object is now, or was removed from the study. The others of
+  // its series are a step away then.
+  _followDocument(list) {
+    const doc = this._document;
+    let index = list.findIndex((of) => (of.instances || []).some((inst) => doc.sops.includes(inst.sopInstanceUID)));
+    doc.removed = index < 0;
+    if (doc.removed) index = list.findIndex((of) => of.id === doc.series.id);
+    const shown = this.selectedSeries === doc.series;
+    this.seriesIndex = index;
+    if (index < 0) return;
+    doc.series = list[index];
+    if (shown) this.selectedSeries = doc.series;
+    const info = doc.removed ? null : this._containerInstanceKindAndList();
+    const at = info ? info.instances.findIndex((inst) => doc.sops.includes(inst.sopInstanceUID)) : -1;
+    if (at >= 0) this.activeContainerInstanceIndex = at;
+  }
+
+  // The study's series list was built anew: the same image or document stays selected, wherever it is now. -> whether
+  // seriesIndex was settled here (-1: what the pane shows is in no series any more).
   followShownImage() {
     const list = this.studyEntry ? this.studyEntry.seriesList : [];
+    if (this._document) {
+      this._followDocument(list);
+      return true;
+    }
     const sop = this.shownSopInstanceUID;
     const reference = this.selectedSeries && (this.selectedSeries.isKosReference || this.selectedSeries.isPresentationStateReference);
-    if (!this.selectedSeries || reference) return;
+    if (!this.selectedSeries || reference) return false;
     let index = list.indexOf(this.selectedSeries);
     if (index < 0 || (sop && !(this.selectedSeries.instances || []).some((inst) => inst.sopInstanceUID === sop))) {
       const holds = sop ? list.findIndex((s) => (s.instances || []).some((inst) => inst.sopInstanceUID === sop)) : -1;
       index = holds >= 0 ? holds : index >= 0 ? index : list.findIndex((s) => s.seriesInstanceUID === this.selectedSeries.seriesInstanceUID);
     }
-    if (index < 0) return;
     this.seriesIndex = index;
+    if (index < 0) return true;
     this.selectedSeries = list[index];
-    if (!sop) return;
+    if (!sop) return true;
     const at = DV.getSeriesImageInstances(this.selectedSeries).findIndex((inst) => inst.sopInstanceUID === sop);
     if (at >= 0) this.selectedSeriesImageIndex = at;
     // No other image takes its place by itself: the reader goes on from between its neighbours. (A grid closes up.)
     else if (!(this.tileMode && this.tileMode.active) && DV.getSeriesImageInstances(this.selectedSeries).length) this._shownWasRemoved = true;
+    return true;
   }
 
   // Points this pane at a (possibly different) study and shows one of its series. The
@@ -1089,6 +1197,8 @@ class ViewportController {
     this.activePresentationStateLabel = null;
     this._pendingDisplayRule = undefined;
     this._setDisplayRuleNow(null);
+    this._document = null;
+    this._documentShown = "";
     this.clearViewport({ resetImageCache: false });
     this.userAssigned = false;
     this._reservedMessage = String(message == null ? "" : message);
@@ -3492,8 +3602,7 @@ class ViewportController {
           const docIndex = info ? info.instances.findIndex((inst) => inst.sopInstanceUID === ref.sop) : -1;
           if (docIndex > 0 && info.kind !== "pr") {
             this.activeContainerInstanceIndex = docIndex;
-            const render = { pdf: () => this.renderFirstSeriesPdf(), sr: () => this.renderFirstSeriesSr(), kos: () => this.renderFirstSeriesKos() }[info.kind];
-            if (render) await render();
+            if (info.kind !== "other") await this._renderContainer(info.kind);
           }
         }
       }
@@ -5401,10 +5510,12 @@ class ViewportController {
       this._pdfView = new DVPdfDocument.PdfView({ container: box[0], doc: this.doc, win: this.win });
     }
     box.removeClass("viewer-pdf-failed").show();
+    const request = this._pdfRequest;
     try {
       await this._pdfView.open(bytes);
       if (this.onPainted) this.onPainted();
     } catch (error) {
+      if (this._pdfRequest !== request) return; // closed while it opened: the pane shows something else
       box.addClass("viewer-pdf-failed").text("This PDF can't be shown" + (error && error.message ? `: ${error.message}` : "."));
       throw error;
     }
@@ -5431,6 +5542,7 @@ class ViewportController {
     const pdfIndex = Math.min(Math.max(this.activeContainerInstanceIndex, 0), pdfInstances.length - 1);
     this.activeContainerInstanceIndex = pdfIndex;
     const selected = pdfInstances[pdfIndex];
+    if (this._documentNotHere("pdf", seriesInfo, pdfInstances, pdfIndex)) return;
     // Another render (an image, an SR, the next PDF) hides the PDF box and clears this: a late answer for this PDF
     // must not cover what the pane shows by then.
     const request = {};
@@ -5461,6 +5573,8 @@ class ViewportController {
         });
       } catch (error) {
         this.studyStore.markInstanceFrameFailed(selected, DV.StudyStore.PDF_CACHE_FRAME_INDEX);
+        // Not what the pane shows any more, or the pane says itself what became of it.
+        if (this._pdfRequest !== request || (this._document && this._sayDocument())) return;
         throw error;
       }
       if (!this.studyStore.closed && typeof DV.opfsCache !== 'undefined' && DV.opfsCache.set) {
@@ -5547,6 +5661,7 @@ class ViewportController {
     const srIndex = Math.min(Math.max(this.activeContainerInstanceIndex, 0), srInstances.length - 1);
     this.activeContainerInstanceIndex = srIndex;
     const selected = srInstances[srIndex];
+    if (this._documentNotHere("sr", seriesInfo, srInstances, srIndex)) return;
 
     this.stopMultiframePlayback();
     this.$root.find(".viewer-image").hide();
@@ -5711,6 +5826,7 @@ class ViewportController {
     const kosIndex = Math.min(Math.max(this.activeContainerInstanceIndex, 0), kosInstances.length - 1);
     this.activeContainerInstanceIndex = kosIndex;
     const selected = kosInstances[kosIndex];
+    if (this._documentNotHere("kos", kosSeriesInfo, kosInstances, kosIndex)) return;
     const instanceSuffix = kosInstances.length > 1 ? ` ${kosIndex + 1}/${kosInstances.length}` : "";
 
     const kosMetadata = DV.findInstanceMetadataInStudy(this.studyEntry.metadata, kosSeriesInfo.seriesInstanceUID, selected.sopInstanceUID);
@@ -5806,9 +5922,14 @@ class ViewportController {
   // (not selectedSeries.instances, which is still just the raw PR objects at this point) is the
   // authoritative source of which images the active presentation group (one PR, or several saved
   // together - their merged plan) actually references.
-  async renderFirstSeriesPr() {
+  // `sops`: the group's objects, where it was shown before (it can't be told from a header that isn't here).
+  async renderFirstSeriesPr(sops = null) {
     const prSeriesInfo = this._originalSeriesInfo();
     if (!prSeriesInfo) return;
+    const prInstances = DV.getSeriesPrInstances(prSeriesInfo);
+    const group = this.activePresentationStatePlan ? this.activePresentationStateSops : sops || prInstances.map((inst) => inst.sopInstanceUID);
+    const groups = this.activePresentationStatePlan ? DV.getDisplayablePresentationStateInstances(prSeriesInfo, this.studyEntry) : [null];
+    if (this._documentNotHere("pr", prSeriesInfo, groups, Math.max(0, this.activeContainerInstanceIndex), group)) return;
     if (!this.activePresentationStatePlan) {
       this.renderFirstSeriesMetadataOnly();
       return;
@@ -5866,6 +5987,7 @@ class ViewportController {
     }
     const otherIndex = Math.min(Math.max(this.activeContainerInstanceIndex, 0), otherInstances.length - 1);
     this.activeContainerInstanceIndex = otherIndex;
+    if (this._documentNotHere("other", seriesInfo, otherInstances, otherIndex)) return;
 
     this.stopMultiframePlayback();
     this.$root.find(".viewer-image").hide();
@@ -5994,16 +6116,19 @@ class ViewportController {
   // there had nowhere further back to skip to). Returns whether it actually moved.
   navigateContainerInstances(delta) {
     const info = this._containerInstanceKindAndList();
-    if (!info || info.instances.length <= 1) return false;
+    const removed = !!this._document && this._document.removed;
+    if (!info || (info.instances.length <= 1 && !removed)) return false;
+    // The document after a removed one has its index.
+    const at = this.activeContainerInstanceIndex - (removed && delta > 0 ? 1 : 0);
 
     if (info.kind === "pr") {
-      const newIndex = this.activeContainerInstanceIndex + delta;
+      const newIndex = at + delta;
       if (newIndex < 0 || newIndex >= info.instances.length) return false;
       if (!this._activatePresentationStateForSeriesIndex(this.seriesIndex, { displayableIndex: newIndex })) {
         return false;
       }
       this.stopMultiframePlayback();
-      this.renderFirstSeriesPr().catch((error) => {
+      this._renderContainer("pr").catch((error) => {
         console.error(error);
         this.setStatusText(error.message || "Presentation State load failed");
       });
@@ -6011,18 +6136,25 @@ class ViewportController {
       return true;
     }
 
-    const newIndex = this.activeContainerInstanceIndex + delta;
+    const newIndex = at + delta;
     if (newIndex < 0 || newIndex >= info.instances.length) return false;
     this.activeContainerInstanceIndex = newIndex;
     this.stopMultiframePlayback();
-    const render = { pdf: () => this.renderFirstSeriesPdf(), sr: () => this.renderFirstSeriesSr(), kos: () => this.renderFirstSeriesKos() }[info.kind]
-      || (() => this.renderFirstSeriesMetadataOnly());
-    Promise.resolve(render()).catch((error) => {
+    this._renderContainer(info.kind).catch((error) => {
       console.error(error);
       this.setStatusText(error.message || "Instance navigation failed");
     });
     this.paintToolbar();
     return true;
+  }
+
+  // Draws the active container instance of the kind (_containerInstanceKindAndList).
+  async _renderContainer(kind, sops = null) {
+    const drawn = { pdf: () => this.renderFirstSeriesPdf(), sr: () => this.renderFirstSeriesSr(), kos: () => this.renderFirstSeriesKos(), pr: () => this.renderFirstSeriesPr(sops) }[kind];
+    const done = drawn ? drawn() : this.renderFirstSeriesMetadataOnly();
+    // What it is made of now: what comes while it is drawn isn't in it.
+    this._documentShown = this._documentKey();
+    await done;
   }
 
   // Toolbar/shortcut "next/previous Instance": jumps directly to the next/previous instance,
@@ -6123,14 +6255,15 @@ class ViewportController {
   // SR/KOS image-reference jumps).
   // `atEnd`: the series opens on its last image and that image's last frame (the wheel going back across a series).
   // `byReader`: the reader chose it (claimForReader).
-  async _selectSeriesIndex(index, { atEnd = false, byReader = false } = {}) {
+  // `document`: the `_document` that is opened again, else the series' first.
+  async _selectSeriesIndex(index, { atEnd = false, byReader = false, document = null } = {}) {
     const seriesList = this.studyEntry ? this.studyEntry.seriesList : [];
     if (index < 0 || index >= seriesList.length) return Promise.resolve();
     // A pane of a window that just closed (its surface is removed on the next poll): nothing can show there.
     if (this._paneWindowGone()) return Promise.resolve();
     if (byReader) this.claimForReader();
 
-    if (this.selectedPresentationStateSopUid && this.activePresentationStateSeriesIndex !== index) {
+    if (document || (this.selectedPresentationStateSopUid && this.activePresentationStateSeriesIndex !== index)) {
       this._clearActivePresentationStateInternal();
     }
 
@@ -6148,7 +6281,12 @@ class ViewportController {
         this.selectedFrameIndex = DV.getFrameCountForInstance(images[images.length - 1]) - 1;
       }
     }
-    this.activeContainerInstanceIndex = 0;
+    const sops = document ? document.sops : null;
+    const containers = sops ? this._containerInstanceKindAndList() : null;
+    const again = containers ? containers.instances.findIndex((inst) => sops.includes(inst.sopInstanceUID)) : -1;
+    this.activeContainerInstanceIndex = Math.max(0, again);
+    this._document = null;
+    this._documentShown = "";
     this.applyDefaultFrameRateForSelection();
     // A hanging protocol's rule only for the series it was set for (setDisplayRule just before this load); any
     // other series change is the reader's and shows the series plain.
@@ -6182,19 +6320,19 @@ class ViewportController {
         this.setStatusText(error.message || "Render failed");
       });
     } else if (pdfCount > 0) {
-      renderPromise = this.renderFirstSeriesPdf().catch((error) => {
+      renderPromise = this._renderContainer("pdf").catch((error) => {
         if (this._loadAbandoned(error)) return; // its window closed, or the page is being left: nothing to report there
         console.error(error);
         this.setStatusText(error.message || "PDF load failed");
       });
     } else if (srCount > 0) {
-      renderPromise = Promise.resolve().then(() => this.renderFirstSeriesSr()).catch((error) => {
+      renderPromise = this._renderContainer("sr").catch((error) => {
         if (this._loadAbandoned(error)) return; // its window closed, or the page is being left: nothing to report there
         console.error(error);
         this.setStatusText(error.message || "Structured Report load failed");
       });
     } else if (kosCount > 0) {
-      renderPromise = this.renderFirstSeriesKos().catch((error) => {
+      renderPromise = this._renderContainer("kos").catch((error) => {
         if (this._loadAbandoned(error)) return; // its window closed, or the page is being left: nothing to report there
         console.error(error);
         this.setStatusText(error.message || "Key Object Selection load failed");
@@ -6206,10 +6344,11 @@ class ViewportController {
       // requiring some earlier call to have already set activePresentationStatePlan. The
       // top-of-function guard above already cleared any plan left over from a DIFFERENT series,
       // so a plan still present here is already known to belong to this one.
-      if (!this.activePresentationStatePlan) {
-        this._activatePresentationStateForSeriesIndex(index);
+      // One that is opened again and can't be told now: no other takes its place.
+      if (!this.activePresentationStatePlan && (!sops || again >= 0)) {
+        this._activatePresentationStateForSeriesIndex(index, { displayableIndex: Math.max(0, again) });
       }
-      renderPromise = this.renderFirstSeriesPr().catch((error) => {
+      renderPromise = this._renderContainer("pr", sops).catch((error) => {
         if (this._loadAbandoned(error)) return; // its window closed, or the page is being left: nothing to report there
         console.error(error);
         this.setStatusText(error.message || "Presentation State load failed");
@@ -6221,12 +6360,9 @@ class ViewportController {
       this.$root.find(".viewer-image").hide();
       this.$root.find(".viewer-placeholder").text("No slide image in this series").show();
     } else {
-      renderPromise = Promise.resolve().then(() => {
-        this.renderFirstSeriesMetadataOnly();
-      });
+      renderPromise = this._renderContainer("other");
     }
 
-    this._documentShown = this._documentKey();
     this.onSelectionChanged();
     this.paintToolbar();
     return renderPromise;
@@ -6565,6 +6701,7 @@ class ViewportController {
     this.activePresentationStatePlan = resolved.plan;
     this.activePresentationStateSeriesIndex = index;
     this.activePresentationStateLabel = resolved.label;
+    this.activePresentationStateSops = resolved.prMetadataList.map((pr) => String(pr.SOPInstanceUID || "").trim());
     this.activeContainerInstanceIndex = resolved.containerIndex;
     this.pendingPresentationStateCropApply = true;
     this.appliedPresentationStateCropKey = null;

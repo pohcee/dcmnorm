@@ -1,14 +1,16 @@
 // A host that loses, repeats, merges and delays events and fails calls while it lists, delivers, replaces, withdraws, corrects,
-// removes and fails objects at random, also between the state that it told and the file that it then gives, against a model of
-// what is stored: what the source answers and says is compared with the model all the while and, once the host has come to
-// rest, as a whole. Its store of prepared assets takes what the viewer makes and gives whatever it has, also what is out of
-// date, sooner or later; a second viewer then opens the study from it. The seed is in every message; DV_SEEDS=from-to runs others.
+// removes and fails objects at random, also between the state that it told and the file that it then gives, and moves the frames
+// of one under the same content, against a model of what is stored: what the source answers and says is compared with the model
+// all the while and, once the host has come to rest, as a whole. Its store of prepared assets takes what the viewer makes and
+// gives whatever it has, also what is out of date, sooner or later; a second viewer then opens the study from it. The seed is
+// in every message; DV_SEEDS=from-to runs others.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const [FROM, TO] = (process.env.DV_SEEDS || "1-10").split("-").map(Number);
 const STEPS = 45;
 const HTJ2K = "1.2.840.10008.1.2.4.201";
+const SIDE = 64; // of an image with several frames: large enough for a part of it to be read by itself
 let K;
 let T;
 let R;
@@ -28,13 +30,15 @@ class Model {
     this.patient = new Map(); // `${sop} h<n>` -> the patient's name in that header
     this.whole = new Map(); // revision -> whether the study was complete then
     this.number = new Map(); // `${sop} c<n>` -> its place in its series
-    this.hurt = new Set(); // sops that had a damaged part
+    this.hurt = new Set(); // sops that had a damaged part, or whose frames were moved
+    this.told = new Set(); // `${sop} c<n>` that the host called whole
   }
 
   note() {
     const { study } = this;
     for (const item of study.items.values()) {
       this.levels.set(`${item.state.sop} c${item.content}`, item.object.levels);
+      if (item.state.bytes === "complete") this.told.add(`${item.state.sop} c${item.content}`);
       this.number.set(`${item.state.sop} c${item.content}`, Number(item.object.header["00200013"].Value[0]));
       this.patient.set(`${item.state.sop} ${item.state.headerContent}`, item.given["00100010"].Value[0].Alphabetic);
     }
@@ -47,15 +51,35 @@ async function play(seed) {
   const random = R.seeded(seed);
   const studyUid = T.uid(700 + seed);
   let next = 0;
-  const fresh = (series, frames, sop) => {
+  // Every correction of the patient is a generation, in its name and in its ID: G<n>.
+  let generation = 0;
+  let patient = { name: "SYNTHETIC^G0", id: "SYN-90", birthDate: "19700101", sex: "O" };
+  const generationOf = (text) => Number((/G(\d+)/.exec(text) || [0, 0])[1]);
+  const fresh = (series, frames, sop, unsized) => {
     next += 1;
-    const object = T.syntheticImage({ study: studyUid, series: T.uid(700 + seed, series), sop: sop || T.uid(700 + seed, series, next), number: next, seriesNumber: series, rows: 12, cols: 12, levels: Array.from({ length: frames }, () => 1 + random.int(254)) });
-    // One whose decoded frames are worth storing, or one that isn't.
-    return random.chance(0.6) ? { ...object, ...K.objectOf(K.wasm.transcode(object.bytes, HTJ2K)) } : object;
+    // Some hosts don't know the size of an object before it is whole.
+    const isUnsized = unsized === undefined ? random.chance(0.5) : unsized;
+    const side = frames > 1 ? SIDE : 12;
+    const made = T.syntheticImage({ patient, study: studyUid, series: T.uid(700 + seed, series), sop: sop || T.uid(700 + seed, series, next), number: next, seriesNumber: series, rows: side, cols: side, levels: Array.from({ length: frames }, () => 1 + random.int(254)) });
+    // One whose decoded frames are worth storing, or one that isn't. Never one whose frames may be moved.
+    const packed = !(isUnsized && frames > 1) && random.chance(0.6) ? K.objectOf(K.wasm.transcode(made.bytes, HTJ2K)) : {};
+    return { ...made, ...packed, ...(isUnsized ? { size: undefined } : {}), padding: 0 };
+  };
+  // Other bytes of the same images, with their frames elsewhere, under the content that was told of: only of an object that was
+  // never called whole, the one case that the host needn't tell by its content.
+  const moveFrames = (item) => {
+    const { object } = item;
+    study.withdraw(object.sop, 0);
+    const padding = object.padding + 100 + random.int(300);
+    const own = (tag) => object.header[tag].Value[0];
+    const made = T.syntheticImage({ study: studyUid, series: object.series, sop: object.sop, number: Number(own("00200013")), seriesNumber: Number(own("00200011")), rows: SIDE, cols: SIDE, levels: object.levels, padding, patient: { ...patient, name: own("00100010").Alphabetic, id: own("00100020") } });
+    item.object = { ...made, size: undefined, padding };
+    model.hurt.add(object.sop);
   };
   const storage = K.createFakeStorage();
   const study = storage.study(studyUid);
   const model = new Model(study);
+  const idOf = new Map([[patient.id, 0]]); // the last generation that has the ID
   // Every change passes here, so the model knows each revision before the viewer can hear of it.
   study.deliver = (event, send) => {
     model.note();
@@ -75,7 +99,7 @@ async function play(seed) {
     const held = [...study.items.values()].filter((i) => i.state.bytes === "complete");
     if (held.length) withdraw(random.pick(held), random.next());
   };
-  const withdraw = (item, part) => study.withdraw(item.object.sop, Math.floor(part * (item.state.bytes === "complete" ? item.object.size : item.state.available || 0)));
+  const withdraw = (item, part) => study.withdraw(item.object.sop, Math.floor(part * (item.state.bytes === "complete" ? item.object.bytes.length : item.state.available || 0)));
   model.note();
   study.list([fresh(1, 1), fresh(1, 1), fresh(2, 4)], { header: random.chance(0.7), summary: { studyInstanceUID: studyUid, modalities: ["CT"] } });
   model.note();
@@ -91,7 +115,26 @@ async function play(seed) {
     const state = source.studyState(studyUid);
     if (state.done) check(model.whole.get(catalog().revision) === true, () => `complete at revision ${catalog().revision}, the stored study was not`);
   };
+  // Once a correction was read, the old name or ID never stands in its place again: in the study and its series once the summary
+  // has it, in a row once it has shown it.
+  const shownOf = new Map();
+  const neverTheOld = () => {
+    if (source.closed || !source._openLink(studyUid)) return;
+    const { metadata } = source._load(studyUid);
+    const { summary } = catalog();
+    // [generation of the name, the last generation that has the ID]; what isn't said isn't old.
+    const of = (name, id) => [name ? generationOf(name) : Infinity, id ? idOf.get(id) : Infinity];
+    const asNewAs = (shown, known) => shown.every((g, i) => g >= known[i] || known[i] === Infinity);
+    for (const o of [metadata, ...metadata.series]) check(asNewAs(of(o.PatientName, o.PatientID), of(summary.patientName, summary.patientId)), () => `${o.PatientName} ${o.PatientID} in the study or a series, the summary had ${summary.patientName} ${summary.patientId}`);
+    for (const row of metadata.series.flatMap((s) => s.instances)) {
+      if (catalog().entries.get(row.SOPInstanceUID).state.bytes === "removed") continue;
+      const before = shownOf.get(row.SOPInstanceUID);
+      if (before) check(asNewAs(of(row.PatientName, row.PatientID), of(before.PatientName, before.PatientID)), () => `${row.PatientName} ${row.PatientID} in the row of ${row.SOPInstanceUID}, which had ${before.PatientName} ${before.PatientID}`);
+      shownOf.set(row.SOPInstanceUID, row);
+    }
+  };
   source.on("studychanged", neverTooWhole);
+  source.on("studychanged", neverTheOld);
   await source.ready;
 
   const asked = [];
@@ -143,10 +186,11 @@ async function play(seed) {
   for (let step = 0; step < STEPS; step += 1) {
     const items = [...study.items.values()].filter((i) => i.state.bytes !== "removed");
     const item = random.pick(items);
-    const { sop, series, size, frames } = item.object;
+    const { sop, series, frames } = item.object;
+    const size = item.object.bytes.length;
     const here = item.state.bytes === "complete" ? size : item.state.available || 0;
     const what = random.next();
-    if (what < 0.4) {
+    if (what < 0.33) {
       const damaged = random.chance(0.15) && here < size;
       if (damaged) model.hurt.add(sop);
       const to = damaged ? here + random.int(size - here) : random.chance(0.5) ? size : here + random.int(size - here + 1);
@@ -157,18 +201,37 @@ async function play(seed) {
         await K.tick(random.int(20));
         study.withdraw(sop, here);
       }
-    } else if (what < 0.48) study.replace(fresh(Number(series.split(".").at(-1)), frames, sop));
-    else if (what < 0.54) study.withdraw(sop, random.int(here + 1));
-    else if (what < 0.6) study.fail(sop, { message: `broken ${step}` });
-    else if (what < 0.63 && items.length > 2) study.remove(sop);
-    else if (what < 0.67) study.header(sop, T.corrected(item.given, { "00100010": `SYNTHETIC^N${step}` }));
-    else if (what < 0.7) {
+    } else if (what < 0.39) study.replace(fresh(Number(series.split(".").at(-1)), frames, sop));
+    else if (what < 0.44) study.withdraw(sop, random.int(here + 1));
+    else if (what < 0.48) study.fail(sop, { message: `broken ${step}` });
+    else if (what < 0.51 && items.length > 2) study.remove(sop);
+    else if (what < 0.56) study.header(sop, T.corrected(item.given, { "00100010": `SYNTHETIC^G${generation}N${step}` }));
+    else if (what < 0.62) {
       // The patient is corrected, in every header and in the summary, in either order; the removed ones keep the old name.
-      const name = `SYNTHETIC^P${step}`;
+      generation += 1;
+      patient = { ...patient, name: `SYNTHETIC^G${generation}P${step}`, id: random.chance(0.5) ? `SYN-G${generation}` : patient.id };
+      idOf.set(patient.id, generation);
       const first = random.chance(0.5);
-      if (first) study.describe({ patientName: name });
-      for (const i of items) study.header(i.object.sop, T.corrected(i.given, { "00100010": name }));
-      if (!first) study.describe({ patientName: name });
+      const said = { patientName: patient.name, ...(random.chance(0.8) || study.summary.patientId ? { patientId: patient.id } : {}) };
+      if (first) study.describe(said);
+      for (const i of items) study.header(i.object.sop, T.corrected(i.given, { "00100010": patient.name, "00100020": patient.id }));
+      if (!first) study.describe(said);
+    } else if (what < 0.74) {
+      const movable = items.filter((i) => ["none", "partial"].includes(i.state.bytes) && i.state.size === undefined && i.object.frames > 1 && !model.told.has(`${i.object.sop} c${i.content}`));
+      if (!movable.length) study.list([fresh(2, 4, undefined, true)], { header: random.chance(0.8) });
+      else {
+        const moved = random.pick(movable);
+        // Some of its frames are here first, for long enough to be read.
+        const some = moved.object.bytes.length - 2 * SIDE * SIDE * (1 + random.int(moved.object.frames - 1));
+        if (!((moved.state.available || 0) >= some)) await study.arrive(moved.object.sop, some);
+        await K.tick(random.int(25));
+        // Often told of once, when the other bytes are there.
+        const { deliver } = study;
+        if (random.chance(0.7)) study.deliver = () => model.note();
+        moveFrames(moved);
+        study.deliver = deliver;
+        await study.arrive(moved.object.sop, random.chance(0.7) ? undefined : random.int(moved.object.bytes.length));
+      }
     }
     else if (what < 0.78) study.list([fresh(1 + random.int(3), random.chance(0.5) ? 1 : 3)], { header: random.chance(0.6) });
     else if (what < 0.82) study.listed(random.chance(0.7) ? "complete" : "partial");
@@ -176,6 +239,7 @@ async function play(seed) {
     else if (what < 0.91) askSeries();
     else ask();
     neverTooWhole();
+    neverTheOld();
     if (random.chance(0.6)) await K.tick(random.int(15));
   }
 
@@ -196,12 +260,13 @@ async function play(seed) {
   const metadata = await K.metadata(source, studyUid);
   // Nothing says a name that only a removed image had, or a header that was corrected.
   const names = new Set([study.summary.patientName, ...[...study.items.values()].filter((i) => i.state.bytes !== "removed").map((i) => i.given["00100010"].Value[0].Alphabetic)]);
+  neverTheOld();
   for (const name of JSON.stringify(metadata).match(/SYNTHETIC\^\w+/g) || []) assert.ok(names.has(name), say(`${name} is shown, the study has ${[...names]}`));
-  const shown = new Map(metadata.series.flatMap((s) => s.instances.map((i) => [i.SOPInstanceUID, { series: s.SeriesInstanceUID, patient: i.PatientName }])));
+  const shown = new Map(metadata.series.flatMap((s) => s.instances.map((i) => [i.SOPInstanceUID, { series: s.SeriesInstanceUID, patient: i.PatientName, id: i.PatientID }])));
   for (const item of study.items.values()) {
     const { sop, frames, levels } = item.object;
     if (item.state.bytes !== "complete") continue;
-    assert.deepEqual(shown.get(sop), { series: item.state.series, patient: item.given["00100010"].Value[0].Alphabetic }, say(`the row of ${sop}`));
+    assert.deepEqual(shown.get(sop), { series: item.state.series, patient: item.given["00100010"].Value[0].Alphabetic, id: item.given["00100020"].Value[0] }, say(`the row of ${sop}`));
     for (let k = 0; k < frames; k += 1) assert.equal(K.middle(await K.image(source, item.object, k)), levels[k], say(`${sop} frame ${k} at rest`));
   }
   const note = (of) => Object.entries(of.preparedStats).forEach(([kind, n]) => { used[kind] = (used[kind] || 0) + n; });

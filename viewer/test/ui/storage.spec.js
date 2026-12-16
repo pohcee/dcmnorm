@@ -546,6 +546,50 @@ test("a prior of which nothing is stored yet keeps its pane, and takes it when i
   await expect(label(page, 1)).toBeHidden();
 });
 
+// What the page says of the study once it was taken back and opened again, the host's answer being `refusal` (null: it opens).
+async function takenBack(page, reason, refusal) {
+  await storagePage(page);
+  return page.evaluate(async ({ reason, refusal }) => {
+    const s = window.__s;
+    await s.arrive(s.made.objects.map((o) => o.sop));
+    await s.open();
+    const viewer = document.getElementById("viewer");
+    s.study.revoke(reason);
+    const left = viewer.innerHTML;
+    for (const end = Date.now() + 2000; !s.closed && Date.now() < end; ) await new Promise((r) => setTimeout(r, 20));
+    const said = document.body.innerText;
+    // Fetched again, or refused in the host's words.
+    s.study.revoked = null;
+    let opens = 0;
+    s.study.before = async (call) => {
+      if (call !== "open") return;
+      opens += 1;
+      if (refusal) throw Object.assign(new Error("the host's words"), { code: refusal });
+    };
+    const closed = s.closed;
+    const error = await s.open().then(() => null, (e) => e.code);
+    await new Promise((r) => setTimeout(r, 1000));
+    return { left, said, closed, error, opens, text: viewer.innerText, images: window.DV.viewportGrid ? window.DV.viewportGrid.controllers.filter((c) => c.selectedSeries).length : 0 };
+  }, { reason, refusal });
+}
+
+for (const [reason, refusal] of [["access", "DV_ACCESS_DENIED"], ["signed-out", "DV_STUDY_NOT_FOUND"]]) {
+  test(`revoked (${reason}) and refused with ${refusal} when it is opened again: the host's words, nothing of the study`, async ({ page }) => {
+    const got = await takenBack(page, reason, refusal);
+    expect(got).toMatchObject({ left: "", closed: { reason }, error: refusal, opens: 1, images: 0 });
+    expect(got.text).toContain("the host's words");
+    expect(got.text).not.toContain("SYN");
+  });
+}
+
+test("revoked because the storage was cleared: nothing says that access was denied, and the study opens again", async ({ page }) => {
+  const got = await takenBack(page, "storage-cleared", null);
+  expect(got).toMatchObject({ left: "", closed: { reason: "storage-cleared" }, error: null, opens: 1 });
+  expect(got.images).toBeGreaterThan(0);
+  for (const text of [got.said, got.text]) expect(text).not.toMatch(/denied|access(?!ion)|allowed|refused|not be opened/i);
+  await near(page, 40);
+});
+
 for (const which of ["study", "prior"]) {
   test(`revoked (the ${which}), while images are decoded: the page is empty at once and the files can be deleted`, async ({ page }) => {
     await storagePage(page);

@@ -1067,7 +1067,16 @@ class ViewportGrid {
       const over = overlay && overlay.studyEntry !== controller.studyEntry ? lineOf(overlay.studyEntry) : "";
       const line = [shown, over && `Overlay: ${over}`].filter(Boolean).join("\n");
       const $line = controller.$root.find(".hud-patient");
-      if ($line.text() !== line) $line.text(line);
+      if ($line.text() !== line) {
+        // One element a line, so that a low pane can keep each to one row (viewer.css .pane-low).
+        const doc = $line[0].ownerDocument;
+        $line[0].replaceChildren(...line.split("\n").map((words, i) => {
+          const row = doc.createElement("span");
+          row.textContent = i ? `\n${words}` : words;
+          return row;
+        }));
+        $line.attr("title", line);
+      }
       $line.toggleClass("hidden", !line);
     });
   }
@@ -1079,10 +1088,8 @@ class ViewportGrid {
     if (!study || !current || !current.metadata) return "";
     let { metadata } = study;
     if (!metadata) {
-      // What the host's summary doesn't say isn't known to differ.
       const { patientId, patientBirthDate, patientName } = study.summary;
-      const open = current.metadata;
-      metadata = { PatientID: patientId ?? open.PatientID, PatientBirthDate: patientBirthDate ?? open.PatientBirthDate, PatientName: patientName ?? open.PatientName };
+      metadata = { PatientID: patientId, PatientBirthDate: patientBirthDate, PatientName: patientName };
     }
     const differs = DV.otherDetails(this.source, current, { studyInstanceUID: study.studyInstanceUID, metadata });
     if (!differs) return "";
@@ -1172,8 +1179,8 @@ class ViewportGrid {
     }
     this.controllers.forEach((controller) => {
       if (!controller.studyEntry || controller.studyEntry.studyInstanceUID !== studyUid) return;
-      if (this.source && typeof this.source.studyState === "function") controller.followShownImage();
-      if (controller.selectedSeries) {
+      const followed = !!this.source && typeof this.source.studyState === "function" && controller.followShownImage();
+      if (controller.selectedSeries && !followed) {
         const index = controller.studyEntry.seriesList.indexOf(controller.selectedSeries);
         if (index >= 0) controller.seriesIndex = index;
         else if (Array.isArray(seriesRemap) && seriesRemap[controller.seriesIndex] >= 0) controller.seriesIndex = seriesRemap[controller.seriesIndex]; // what a key object or presentation state refers to

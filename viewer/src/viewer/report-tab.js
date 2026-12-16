@@ -17,6 +17,7 @@
  * Global `DVReportTab` (classic script, after study-save.js; module.exports in node):
  *   init({studyUid, studyStore}) -> boolean   whether the tab is shown
  *   close()
+ *   redraw()                                  the list of measurements anew
  * Pure helpers (node tests): stateText({dirty, saved: {savedAt, by} | null}), clockTime(iso)
  */
 (function (root, factory) {
@@ -324,5 +325,13 @@
     ctx = null;
   }
 
-  return Object.assign(api, { init, close, isActive: () => !!ctx });
+  return Object.assign(api, {
+    init,
+    close,
+    // What the list says of the measurements is no longer what they are.
+    redraw() {
+      if (ctx) renderList();
+    },
+    isActive: () => !!ctx,
+  });
 });

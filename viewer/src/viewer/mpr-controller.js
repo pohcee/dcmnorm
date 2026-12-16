@@ -2228,6 +2228,18 @@ class MprController {
     controller.studyStore.markVolumeUnsupported(controller.studyEntry, seriesInfo, (controller.studyEntry.seriesList || []).indexOf(seriesInfo));
   }
 
+  // Why the volume did not load, for the status line. A source that keeps count of its images says in plain words which of
+  // them failed; what a decoder said is in the console.
+  _failureReason(seriesInfo, error) {
+    const { source, studyEntry } = this.controller;
+    if (!source || typeof source.studyState !== "function") return (error && error.message) || "";
+    if (!seriesInfo || !studyEntry) return "";
+    const study = source.studyState(studyEntry.studyInstanceUID);
+    const series = study && study.series.get(seriesInfo.seriesInstanceUID);
+    const failure = series && series.failures[0];
+    return failure ? DV.missingText(failure.number ? `image ${failure.number}` : "an image", { state: "failed", error: failure }) : "";
+  }
+
   // The volume (or the first plane) could not be had: the series is marked volume-unsupported when it was refused for
   // good, the pane goes back to the stack (its own labels, the stored frame), the toolbar stops offering MPR, and the
   // status line says why. A no-op for a stale activation.
@@ -2238,7 +2250,7 @@ class MprController {
     if (unsupported) this._markVolumeUnsupported(seriesInfo);
     this.deactivate();
     if (typeof this.controller.paintToolbar === "function") this.controller.paintToolbar();
-    const reason = (error && error.message) || "";
+    const reason = unsupported ? error.message : this._failureReason(seriesInfo, error);
     this.controller.setStatusText(unsupported
       ? `MPR is not available for this series: ${reason || "its volume cannot be built"}`
       : reformat

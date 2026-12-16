@@ -329,7 +329,7 @@ test("a file that can't be had after its index was used: the image says so, and 
     if (call === "readable" && failures-- > 0) throw Object.assign(new Error("not now"), { code: "DV_STORAGE_FAILED" });
   };
   await assert.rejects(K.image(source, objects[0]), { code: "DV_STORAGE_FAILED" });
-  assert.deepEqual(source.instanceState(studyUid, objects[0].sop), { state: "failed", error: { code: "DV_STORAGE_FAILED", message: "not now", retrying: true } });
+  assert.deepEqual(source.instanceState(studyUid, objects[0].sop), { state: "failed", headed: true, error: { code: "DV_STORAGE_FAILED", message: "not now", retrying: true } });
   const got = await K.until(() => K.image(source, objects[0]).catch(() => null));
   assert.equal(got.texture.width, 16);
   assert.equal(source.instanceState(studyUid, objects[0].sop).state, "complete");
@@ -531,7 +531,7 @@ test("an index is put only with rows that came from the headers that it names, h
   await K.until(() => study.prepared.offered.some((a) => a.key.kind === "index"), "the index");
   // As if a row were of another header than the one that the host names now.
   const { link } = source._links.get(studyUid);
-  link.catalog.entries.get(objects[0].sop).headerOf = "another";
+  link.catalog.entries.get(objects[0].sop).readWith = "another";
   link._offeredAt = -1;
   study.prepared.offered.length = 0;
   assert.equal(await source._makeIndex(link, objects[0].series, link._seriesName(objects[0].series)), null);

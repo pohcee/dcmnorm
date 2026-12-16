@@ -299,33 +299,52 @@ What a reader sees while a study is arriving:
   that was fused says what fusion waits for.
 - An image that failed is counted on its pane, series and study, with the host's message, until it comes. One whose bytes
   are all here and that doesn't decode is failed as well, until the host replaces it: "Image 2 of 40 could not be shown:
-  its pixel data can't be decoded". What the decoder said is in the tooltip and in the console.
+  its pixel data can't be decoded". What the decoder said is in the tooltip and in the console,
+  never in the status bar.
 - An image that the host withdraws or replaces goes from the screen at once, with all that was made of it (volumes,
   thumbnails, measured values, an open histogram, the dialog of Save Movie), and is drawn again from its new bytes. A fused
   series has to be fused again.
 - An image that the host removes leaves its series: counts, MPR and fusion are of the others. A pane that shows it says
   that it was removed, and goes on from between its neighbours.
+- A report, a key object selection, a presentation state or a PDF is shown only as what it is now: a report's words come
+  from its header, and where the host gives no header, or gives one that changed, the old words are gone in the event
+  itself and the pane says "This report has not arrived yet". If it fails or is removed the pane says that ("Report 2 of 3
+  was removed from the study"), and the series' other reports are a step away.
 - A corrected header changes the patient's details wherever they are shown, also in an open metadata dialog.
 - The documents window says the same of the study and of a document that isn't there.
 - Images and series that are added take their places; the image on screen, its window, its zoom and the measurements stay.
   Panes that the hanging protocol left empty are filled when their series comes.
 
 The prior studies are those that `related()` names, whenever it answers. A call that failed is made again, and so is
-opening a prior that failed: until then the pane that waits for the prior says what failed, never that there is none. A
-prior that has nothing stored yet, or no images, keeps its pane and says so until its first series comes. The host decides
-who is the same patient: only the open study and what `related()` named for it are shown. Where a prior's Patient ID, its
-issuer, the birth date or the name isn't the open study's, the prior's own stand in its pane (also where it is overlaid),
-in the list of studies and in the documents window, with what differs. A name that differs only in case, spaces or carets
-at its end is the same.
+opening a prior that failed (not one that the host refuses): until then the pane that waits for the prior says what
+failed, never that there is none. A prior that has nothing stored yet, or no images, keeps its pane and says so until
+its first series comes. The host decides who is the same patient: only the open study and what `related()` named for it
+are shown. Where a prior's Patient ID, its issuer, the birth date or the name isn't the open study's, the prior's own
+stand in its pane (also where it is overlaid), in the list of studies and in the documents window, with what differs. A
+name that differs only in case, spaces or carets at its end is the same, and a detail that one of the two studies
+doesn't say isn't called different. In a pane too low for every line this one comes first, a row for the patient and a
+row for what differs, and is whole in its tooltip.
 
 What the viewer doesn't take from a host:
 - `open()` that hasn't answered in 30 seconds: `opened` is rejected with a code; for a prior its pane says so and it is
   asked for again. Other calls that fail are made again, and one that stays silent holds up no other image.
-- A header or a file of another object or study, or of another patient than the summary's: the image is failed and says
-  why. While a correction is under way the newer summary is waited for.
+- A header or a file of another object or study, or of another patient ID than the summary's: the image is failed and says
+  why. A file is compared where the host gives no header for it. While a correction is under way (one of header and
+  summary has the new ID already) the other is waited for; meanwhile the study isn't whole, and nothing says the old
+  patient once the summary names the new one.
+- A `headers()` call that fails: the rest of its headers is asked for by smaller calls, so one that the host can't give
+  keeps no other away. That one's image is failed and is asked for again.
 
 When a study is `revoked`, the one opened or a prior, the session ends: in the event itself the element is emptied, the
-workers are ended (with them every open file) and the textures dropped; then `closed` is told, with the reason.
+workers are ended (with them every open file) and the textures dropped; then `closed` is told, with the reason. The viewer
+itself says nothing of it, so what a reader is told after `storage-cleared` (nobody was denied anything) is the host's to
+say. If the study is opened again, `open()` decides:
+
+- `DV_ACCESS_DENIED` or `DV_STUDY_NOT_FOUND`: `opened` is rejected with it and the page has the host's message and nothing
+  of the study. A prior's pane says "The prior study can't be shown: ..." with the host's message. Neither is asked for
+  again by itself.
+- `changes()` that throws one of the two ends the session as `revoked` with the reason `access` does: the event may have
+  been lost.
 
 `demand()` gets what the viewer is waiting for, as one list that replaces the one before: the images on the screens,
 then those the reader will scroll to (in the direction of the scrolling), then the rest of the shown series, the series

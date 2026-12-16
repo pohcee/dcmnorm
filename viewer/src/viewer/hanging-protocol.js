@@ -1191,17 +1191,17 @@ function studyRefusal(source, open, other) {
 }
 
 // Which details of `other`, which the source says is of the open study's patient, aren't the open study's, for a person to
-// read: "Patient ID, name"; "" for none. Where there are any, the study's own stand wherever it is shown. Names are compared without case, repeated spaces and empty
-// components at the end ("DOE^JANE^").
+// read: "Patient ID, name"; "" for none. Where there are any, the study's own stand wherever it is shown. One that either study
+// doesn't say (its headers may not be here yet) isn't known to differ. Names are compared without case, repeated spaces and
+// empty components at the end ("DOE^JANE^").
 function otherDetails(source, open, other) {
   if (!open || !other || open.studyInstanceUID === other.studyInstanceUID || !source || typeof source.samePatient !== "function") return "";
   const value = (study, name) => String([].concat((study.metadata || {})[name] ?? "")[0] ?? "").trim();
   const plain = (name) => name.toUpperCase().replace(/\s*([\^=])\s*/g, "$1").replace(/\s+/g, " ").replace(/\^+(?==|$)/g, "").replace(/=+$/, "");
   const both = (name, as = (text) => text) => [as(value(open, name)), as(value(other, name))];
-  const differ = ([one, two]) => one !== two;
-  const [issuer, otherIssuer] = both("IssuerOfPatientID");
+  const differ = ([one, two]) => !!one && !!two && one !== two;
   return [
-    differ(both("PatientID")) ? "Patient ID" : issuer && otherIssuer && issuer !== otherIssuer ? "issuer of the Patient ID" : "",
+    differ(both("PatientID")) ? "Patient ID" : differ(both("IssuerOfPatientID")) ? "issuer of the Patient ID" : "",
     differ(both("PatientBirthDate")) ? "birth date" : "",
     differ(both("PatientName", plain)) ? "name" : "",
   ].filter(Boolean).join(", ");
