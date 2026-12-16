@@ -16,7 +16,7 @@ const HEVC = "1.2.840.10008.1.2.4.107";
 const JPIP = "1.2.840.10008.1.2.4.94"; // its pixels are behind a URL: no decoder
 const DEFLATED = "1.2.840.10008.1.2.1.99";
 
-let F, P, W, WR, Worker, X, J, wasm, local;
+let F, P, W, WR, Worker, X, J, wasm, local, withFinishedSize;
 
 test.before(async () => {
   F = await import("./fixtures.mjs");
@@ -27,6 +27,7 @@ test.before(async () => {
   Worker = await import(path.join(CORE, "decode/decode-worker.js"));
   X = await import(path.join(CORE, "index/file-index.js"));
   J = await import(path.join(CORE, "index/dicom-json.js"));
+  ({ withFinishedSize } = await import("../src/core/decode/volume-size.js"));
   local = F.makeLocalFixtures(wasm);
 });
 
@@ -503,7 +504,7 @@ test("index: the header pass's answer with the host's header, the volume's plan,
     const isGrey = ({ metadata }) => Number(metadata.SamplesPerPixel) === 1 && Number(metadata.Rows) > 0;
     if (result.every(isGrey) && result.reduce((n, r) => n + r.facts.frames, 0) > 1) {
       try {
-        plan = wasm.planVolume(headers);
+        plan = withFinishedSize(wasm, wasm.planVolume(headers));
       } catch {
         // No volume.
       }

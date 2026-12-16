@@ -39,6 +39,16 @@ function bytesOf(bytes) {
   return new Uint8Array(bytes);
 }
 
+const areNumbers = (list, length) => Array.isArray(list) && list.length === length && list.every(Number.isFinite);
+const STORED_RANGE = { uint16: [0, 65535], int16: [-32768, 32767] };
+
+// A grey TextureMeta's own numbers: what its samples mean and how they are windowed.
+function needValues(texture) {
+  const { rescaleSlope, rescaleIntercept, defaultWindowCenter, defaultWindowWidth } = texture;
+  const numbers = [rescaleSlope, rescaleIntercept, defaultWindowCenter, defaultWindowWidth];
+  need(areNumbers(numbers, 4), "its values have no rescale or no window");
+}
+
 // The sample format and the size of `depth` images, against the bytes they take.
 function needImages({ sampleFormat, width, height }, depth, size) {
   need(Object.hasOwn(SAMPLE_BYTES, sampleFormat), "its sample format is unknown");
@@ -93,7 +103,9 @@ function restored(value, numbers) {
   if (Array.isArray(value.$f64)) {
     const [first, count] = value.$f64;
     need(isIndex(first) && isIndex(count) && first + count <= numbers.all.length, "it names numbers it hasn't got");
+    // Each number is named once: what names them again and again could make any amount out of a small index.
     numbers.used += count;
+    need(numbers.used <= numbers.all.length, "it names its numbers more than once");
     return numbers.all.slice(first, first + count);
   }
   for (const key of Object.keys(value)) value[key] = restored(value[key], numbers);
@@ -193,10 +205,21 @@ function placeOf(meta, frameIndex) {
   need(isIndex(at) && at < meta.count, `frame ${frameIndex} is not in this slab`);
   const each = (list, ok) => Array.isArray(list) && list.length === meta.count && ok(list[at]);
   if (!isColour(meta.sampleFormat)) {
-    need(each(meta.storedMin, Number.isFinite) && each(meta.storedMax, Number.isFinite), "it has no stored range");
+    const [least, most] = STORED_RANGE[meta.sampleFormat];
+    const isStored = (value) => Number.isInteger(value) && value >= least && value <= most;
+    need(each(meta.storedMin, isStored) && each(meta.storedMax, isStored), "it has no stored range");
+    need(meta.storedMin[at] <= meta.storedMax[at], "its stored range is none");
   }
   need(meta.textures === undefined || each(meta.textures, (t) => t === null || isObject(t)), "its textures are none");
+  if (meta.textures && meta.textures[at]) needTexture(meta, meta.textures[at]);
   return at;
+}
+
+// The texture that a frame's export gave is of the samples that the slab says it has.
+function needTexture(meta, texture) {
+  const isSame = ["width", "height", "sampleFormat"].every((key) => texture[key] === meta[key]);
+  need(isSame && texture.contentKind === "image2d" && texture.compression === "none", "a texture of it is of other samples");
+  if (!isColour(meta.sampleFormat)) needValues(texture);
 }
 
 /**
@@ -208,6 +231,15 @@ export function frameRange(meta, frameIndex, size) {
   const expected = meta.count * meta.stride;
   need(size === undefined || size === expected, `it has ${size} bytes, not ${expected}`);
   return [at * meta.stride, meta.stride];
+}
+
+// Whether a texture that a frame's export gave has the window that the frame has by its own header, where it has one.
+function hasWindowOf(texture, values, frameIndex) {
+  const { windowCenter, windowWidth, invert = false } = frameValuesAt(values, frameIndex) || {};
+  if (!Number.isFinite(windowCenter) || !(windowWidth > 0)) return true;
+  const isNear = (a, b) => Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(b));
+  const isWindow = isNear(texture.defaultWindowCenter, windowCenter) && isNear(texture.defaultWindowWidth, windowWidth);
+  return isWindow && !!texture.invert === invert;
 }
 
 /**
@@ -227,6 +259,7 @@ export function decodeFrame(meta, frameIndex, buffer, { values = null } = {}) {
     const { slope, intercept } = frameValuesAt(values, frameIndex) || {};
     const hasValues = typeof slope === "number" && typeof intercept === "number";
     need(own || hasValues, `frame ${frameIndex} came without values`);
+    need(!own || hasWindowOf(own, values, frameIndex), "its texture has another window than its header");
   }
   result.texture = own ? { ...own } : image2dMeta(result, { values, frameIndex });
   return result;
@@ -239,10 +272,23 @@ export function encodeVolume({ texture, dataBytes, dataParts }) {
   return { meta: { texture: JSON.parse(JSON.stringify(texture)) }, bytes: joined(dataParts || [dataBytes]) };
 }
 
+/**
+ * What can be said of a volume by its meta and by its length, before it is read: grey samples of a size that takes that
+ * many bytes, with values and a place. Whether it is the volume that was planned is the viewer's to say.
+ */
+export function checkVolume(meta, size) {
+  need(isObject(meta) && isObject(meta.texture) && meta.texture.contentKind === "volume", "its meta is no volume's");
+  const { texture } = meta;
+  need(!isColour(texture.sampleFormat) && texture.compression === "none", "it is no grey volume");
+  needImages(texture, texture.depth, size);
+  needValues(texture);
+  need(areNumbers([texture.rowSpacingMm, texture.colSpacingMm, texture.sliceSpacingMm], 3), "it has no spacing");
+  for (const key of ["origin", "rowDir", "colDir", "normalDir"]) need(areNumbers(texture[key], 3), `it has no ${key}`);
+}
+
 /** {texture, dataBytes}: what the viewer's volume request gives, with the file's own window. */
 export function decodeVolume(meta, buffer) {
   const dataBytes = bytesOf(buffer);
-  need(isObject(meta) && isObject(meta.texture) && meta.texture.contentKind === "volume", "its meta is no volume's");
-  needImages(meta.texture, meta.texture.depth, dataBytes.byteLength);
+  checkVolume(meta, dataBytes.byteLength);
   return { texture: { ...meta.texture }, dataBytes };
 }

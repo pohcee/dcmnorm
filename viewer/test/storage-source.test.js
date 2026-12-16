@@ -73,7 +73,8 @@ test("a study whose list is empty opens, with what the summary says of it, and g
   const empty = await K.metadata(source, studyUid);
   assert.deepEqual([empty.series.length, empty.PatientName, empty.StudyDescription], [0, "SYNTHETIC^ALPHA", "SYNTHETIC STUDY 1"]);
   study.list([single]);
-  await K.until(() => source.news.some((n) => n.layout));
+  await K.until(async () => sops(await K.metadata(source, studyUid)).length === 1);
+  assert.ok(source.news.some((n) => n.layout));
   assert.deepEqual(sops(await K.metadata(source, studyUid)), [single.sop]);
 });
 

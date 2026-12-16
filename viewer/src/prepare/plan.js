@@ -16,6 +16,7 @@ import { WSI_SOP_CLASS_UID, instanceOrderValue, seriesPictures, viewFields } fro
 import { bySopFile, coded, fitDimensionsToViewport, frameCountOf } from "../core/decode/frame-jobs.js";
 import { checkVolumeBytes, checkVolumeImages } from "../core/decode/volume-texture.js";
 import { canDecodeWith, transferSyntaxOf, valueOf } from "./can-decode.js";
+import { withFinishedSize } from "../core/decode/volume-size.js";
 import { MAX_FRAMES, THUMB_VIEWPORT, framesKey, indexKey, thumbBytes, thumbKey, volumeKey } from "./formats.js";
 import { DECODE_MS_PER_MB, frameSlabs, isVideo, storedVolume } from "./series-assets.js";
 
@@ -175,7 +176,7 @@ function volumePlanOf(wasm, images, maxBytes) {
   if (!images.every((image) => image.frames && hasSize(image.metadata))) return null;
   return attempt(() => {
     checkVolumeImages(images.map((i) => i.metadata), { isVideo, maxBytes });
-    return wasm.planVolume(images.map((image) => geometryHeader(wasm, image)));
+    return withFinishedSize(wasm, wasm.planVolume(images.map((image) => geometryHeader(wasm, image))));
   });
 }
 
@@ -263,18 +264,17 @@ export function createPlanner(wasm, { maxVolumeBytes }) {
     const { targetMaxDim } = stored;
     const voxels = plan.width * plan.height * plan.depth;
     checkVolumeBytes(voxels, 4, maxVolumeBytes);
-    const size = wasm.finishedVolumeSize(plan, targetMaxDim);
-    const bytes = size.width * size.height * size.depth * 2;
+    const [width, height, depth] = stored.size;
+    const bytes = width * height * depth * 2;
     const rateOf = (image) => DECODE_MS_PER_MB.get(image.metadata.TransferSyntaxUID) || READ_MS_PER_MB;
     const rate = images.reduce((most, image) => Math.max(most, rateOf(image)), 0);
-    const upright = plan.needsDeshear ? wasm.finishedVolumeSize(plan, undefined) : { width: 0, height: 0, depth: 0 };
-    const grid = upright.width * upright.height * upright.depth * DESHEAR_BYTES;
+    const grid = plan.needsDeshear ? stored.whole.reduce((n, side) => n * side) * DESHEAR_BYTES : 0;
     return [{
       produces: [{ key: volumeKey(series, targetMaxDim), bytes }],
       needs: all.map((i) => i.state.sop),
       savesMs: (rate + RESAMPLE_MS_PER_MB) * ((voxels * 2) / MIB),
       memoryBytes: voxels * FINISH_BYTES + grid + bytes,
-      size: { width: size.width, height: size.height, depth: size.depth },
+      size: { width, height, depth },
       from: contentOf(all),
     }];
   }

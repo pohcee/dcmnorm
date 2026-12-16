@@ -71,13 +71,23 @@ async function everything(source, studyUid, pictures, { volumes = null } = {}) {
   return out;
 }
 
+// A palette's colours come from the file as RGB and from the store as RGBA: the same colours.
+const AS_RGBA = new Set(["sampleFormat", "payloadBytesRaw", "payloadBytesStored"]);
+function asStored(response, like) {
+  if (!response.texture || response.texture.sampleFormat !== "rgb8" || like.texture.sampleFormat !== "rgba8") return response;
+  const dataBytes = new Uint8Array((response.dataBytes.length / 3) * 4).map((_, i) => (i % 4 === 3 ? 255 : response.dataBytes[Math.floor(i / 4) * 3 + (i % 4)]));
+  const same = Object.fromEntries([...AS_RGBA].map((key) => [key, like.texture[key]]));
+  return { ...response, dataBytes, texture: { ...response.texture, ...same } };
+}
+
 const PLACES = new Set(["renderMs", "volumeBuildMs", "fromCache", "generatedAt"]);
 const told = (response) => JSON.parse(JSON.stringify({ ...response, dataBytes: undefined }, (key, value) => (PLACES.has(key) ? undefined : value)));
 
 function assertSame(prepared, source) {
   assert.deepEqual(Object.keys(prepared), Object.keys(source));
-  for (const [name, response] of Object.entries(source)) {
+  for (const [name, given] of Object.entries(source)) {
     const other = prepared[name];
+    const response = asStored(given, other);
     if (response.dataBytes) F.assertBytesEqual(other.dataBytes, response.dataBytes, name);
     assert.deepEqual(told(other), told(response), name);
   }
@@ -612,4 +622,284 @@ test("an image that was removed: the volume of the others isn't the prepared one
   await K.until(() => source.studyState(studyUid).removed === 1, "the removal");
   const after = await source.wsRequest("studies.mprVolumeTexture", of);
   assert.equal(after.texture.depth, before.texture.depth - 1);
+});
+
+// `slices` synthetic images of one series: header(i) -> the elements that differ from syntheticImage's, samples(i) -> the
+// bytes of its Pixel Data.
+async function seriesOf(ts, { slices = 4, rows = 24, cols = 20, header = () => ({}), samples }) {
+  const S = await import("../src/testing/synthetic.js");
+  return Array.from({ length: slices }, (_, i) => {
+    const made = S.syntheticImage({ study: S.uid(70), series: S.uid(70, 1), sop: S.uid(70, 1, i + 1), number: i + 1, levels: [0], rows, cols });
+    const elements = { ...made.header, ...header(i), "7FE00010": { vr: "OW", bytes: samples(i, rows * cols) } };
+    return K.wasm.transcode(S.part10(Object.fromEntries(Object.entries(elements).filter(([, e]) => e))), ts);
+  });
+}
+const value = (vr, ...Value) => ({ vr, Value });
+const words = (n, of) => new Uint8Array(Uint16Array.from({ length: n }, (_, k) => of(k)).buffer);
+const grey = (top = 4096) => (i, n) => words(n, (k) => (k * 37 + i * 501) % top);
+const EIGHT = { "00280100": value("US", 8), "00280101": value("US", 8), "00280102": value("US", 7) };
+// The rows' direction stands 20 degrees off the plane that the slices are stacked in.
+const TILT = { "00200037": value("DS", "1", "0", "0", "0", "0.939693", "-0.34202") };
+const at = (z) => ({ "00200032": value("DS", "0", "0", String(z)) });
+
+const SERIES = {
+  MONOCHROME1: { header: () => ({ "00280004": value("CS", "MONOCHROME1") }), samples: grey() },
+  "8 bits": { header: () => EIGHT, samples: (i, n) => Uint8Array.from({ length: n }, (_, k) => (k * 3 + i * 50) % 256) },
+  "no window of its own, signed": { header: () => ({ "00281050": null, "00281051": null, "00280103": value("US", 1) }), samples: (i, n) => words(n, (k) => k * 99 - 20000 * i) },
+  "irregular spacing": { header: (i) => at(i * i + i), samples: grey() },
+  "a rescale of its own for each, tilted": { header: (i) => ({ ...TILT, ...at(2 * i), "00281053": value("DS", String(1 + i)), "00281052": value("DS", String(-10 * i)) }), samples: grey(900) },
+  "tilted, without a window": { header: (i) => ({ ...TILT, ...at(2 * i), "00281050": null, "00281051": null }), samples: grey() },
+  "Modality LUT": {
+    header: () => ({
+      "00281052": null, "00281053": null,
+      "00283000": value("SQ", { "00283002": value("US", 64, 0, 16), "00283004": value("LO", "US"), "00283006": { vr: "OW", bytes: words(64, (k) => 5000 - 3 * k * k) } }),
+    }),
+    samples: grey(64),
+  },
+  palette: {
+    header: () => ({
+      ...EIGHT, "00280004": value("CS", "PALETTE COLOR"), "00281050": null, "00281051": null, "00281052": null, "00281053": null,
+      ...Object.fromEntries([1, 2, 3].flatMap((c) => [[`0028110${c}`, value("US", 256, 0, 8)], [`0028120${c}`, { vr: "OW", bytes: Uint8Array.from({ length: 256 }, (_, k) => (k * c) % 256) }]])),
+    }),
+    samples: (i, n) => Uint8Array.from({ length: n }, (_, k) => (k + 9 * i) % 256),
+  },
+};
+
+// Prepared and not are the same, and nothing is decoded: -> how many assets were used.
+async function assertPreparedSame(files, name, { isStored = true } = {}) {
+  const stored = await K.storedStudy(files);
+  const { storage, study, studyUid } = stored;
+  const assets = await K.preparedOf(stored);
+  const { expected, pictures } = await expectedOf(stored, assets);
+  study.prepared.add(...assets);
+  const worker = counted();
+  const source = openSource(storage, studyUid, { createWorker: worker.createWorker });
+  const volumes = new Set(Object.keys(expected).filter((k) => k.startsWith("volume ")).map((k) => k.slice(7)));
+  assertSame(await everything(source, studyUid, pictures, { volumes }), expected);
+  const { refused, frames } = source.preparedStats;
+  assert.equal(refused, 0, name);
+  assert.equal(!worker.ops.frame, isStored, `${name}: ${JSON.stringify(worker.ops)}`);
+  assert.equal(frames > 0, isStored, name);
+  source.close();
+}
+
+test("prepared and not are the same for every kind of grey and for a palette", async () => {
+  for (const [name, series] of Object.entries(SERIES)) {
+    for (const ts of name === "palette" ? ["1.2.840.10008.1.2.4.80"] : [HTJ2K, J2K, "1.2.840.10008.1.2.4.80"]) {
+      await assertPreparedSame(await seriesOf(ts, series), `${name} ${ts}`);
+    }
+  }
+});
+
+test("prepared and not are the same for syntaxes that nothing here writes", async () => {
+  for (const name of ["sc_jpeg_lossless.dcm", "bad_sequence.dcm"]) await assertPreparedSame([F.repoFile(name)], name);
+  // Those whose frames are decoded as fast as they are read: their index and their picture alone are prepared.
+  for (const name of ["mr_rle.dcm", "jpeg_extended_12bit.dcm"]) await assertPreparedSame([F.repoFile(name)], name, { isStored: false });
+});
+
+test("the codestreams that the testing kit writes are what they say", async () => {
+  const S = await import("../src/testing/synthetic.js");
+  const object = S.syntheticImage({ study: S.uid(71), series: S.uid(71, 1), sop: S.uid(71, 1, 1), levels: [0, 1], rows: 9, cols: 7 });
+  const samples = words(2 * 9 * 7, (k) => (k * 40503 + 12345) & 0xffff); // every size of a difference
+  const bytes = S.part10({ ...object.header, "7FE00010": { vr: "OW", bytes: samples } });
+  for (const [ts, fragments] of [["1.2.840.10008.1.2.5", (px, { frameBytes }) => S.rleFragments(px, frameBytes)], ["1.2.840.10008.1.2.4.70", S.jpegLosslessFragments], ["1.2.840.10008.1.2.4.57", S.jpegLosslessFragments]]) {
+    const file = S.encapsulatedImage({ ...object, bytes }, ts, fragments).bytes;
+    const back = K.wasm.transcode(file, "1.2.840.10008.1.2.1");
+    F.assertBytesEqual(back.slice(back.length - samples.length), samples, ts);
+  }
+});
+
+test("a volume that is larger upright than its slices is prepared at the size that it has then, and used for that only", async () => {
+  // 2040 rows, tilted: 2040 and the rows that the last slice is shifted by.
+  const files = await seriesOf(HTJ2K, { slices: 4, rows: 2040, cols: 4, header: (i) => ({ ...TILT, ...at(8 * i) }), samples: grey() });
+  const stored = await K.storedStudy(files);
+  const { storage, study, studyUid, objects } = stored;
+  const assets = await K.preparedOf(stored);
+  const [volume] = assets.filter((a) => a.key.kind === "volume");
+  assert.equal(volume.key.params, "2048");
+  assert.equal(volume.meta.texture.height, 2048);
+  const ask = (source, targetMaxDim) => source.wsRequest("studies.mprVolumeTexture", { studyInstanceUID: studyUid, seriesInstanceUID: objects[0].series, targetMaxDim });
+  const plain = {};
+  for (const size of [1024, 2047, 2048, 2049, 4096]) plain[size] = await ask(openSource(storage, studyUid), size);
+  assert.ok(plain[4096].texture.height > 2048);
+  study.prepared.add(...assets);
+  for (const [size, expected] of Object.entries(plain)) {
+    const source = openSource(storage, studyUid);
+    const got = await ask(source, Number(size));
+    assertSame({ got }, { got: expected });
+    assert.equal(source.preparedStats.volume, size === "2048" ? 1 : 0, size);
+    source.close();
+  }
+  // And what a viewer puts is what the next one finds, whatever either of them asks for.
+  study.prepared.takes = true;
+  for (const first of [2047, 2048, 4096]) {
+    study.prepared.assets.clear();
+    study.prepared.offered.length = 0;
+    const source = openSource(storage, studyUid);
+    await ask(source, first);
+    await K.until(() => study.prepared.offered.some((a) => a.key.kind === "index") && !source._openLink(studyUid).prepared._putting, "what it puts");
+    source.close();
+    const put = study.prepared.offered.filter((a) => a.key.kind === "volume");
+    assert.deepEqual(put.map((a) => a.key), first === 2048 ? [volume.key] : [], String(first));
+    for (const [size, expected] of Object.entries(plain)) {
+      const next = openSource(storage, studyUid);
+      assertSame({ got: await ask(next, Number(size)) }, { got: expected });
+      next.close();
+    }
+  }
+});
+
+test("a small tilted volume: one that was asked for smaller than it is upright isn't the prepared one", async () => {
+  const files = await seriesOf(HTJ2K, { slices: 12, rows: 20, cols: 16, header: (i) => ({ ...TILT, ...at(2 * i) }), samples: grey() });
+  const stored = await K.storedStudy(files);
+  const { storage, study, studyUid, objects } = stored;
+  const assets = await K.preparedOf(stored);
+  const ask = (source) => source.wsRequest("studies.mprVolumeTexture", { studyInstanceUID: studyUid, seriesInstanceUID: objects[0].series, targetMaxDim: 20 });
+  const expected = await ask(openSource(storage, studyUid));
+  study.prepared.add(...assets);
+  assertSame({ got: await ask(openSource(storage, studyUid)) }, { got: expected });
+});
+
+test("an asset whose meta says something else than the headers and the plan isn't used", async () => {
+  const texture = (more) => (meta) => ({ ...meta, texture: { ...meta.texture, ...more(meta.texture) } });
+  const without = (key) => (t) => ({ [key]: undefined, at: t.at });
+  const VOLUME = {
+    "width and height exchanged": texture((t) => ({ width: t.height, height: t.width })),
+    "twice as wide, half as deep": texture((t) => ({ width: 2 * t.width, depth: t.depth / 2 })),
+    colour: texture((t) => ({ sampleFormat: "rgba8", depth: t.depth / 2 })),
+    compressed: texture(() => ({ compression: "zstd" })),
+    "no slope": texture(without("rescaleSlope")),
+    "a slope that is no number": texture(() => ({ rescaleSlope: "1" })),
+    "no origin": texture(without("origin")),
+    "another origin": texture((t) => ({ origin: t.origin.map((n) => n + 40) })),
+    "an origin along the stack": texture((t) => ({ origin: t.origin.map((n, i) => n + t.normalDir[i]) })),
+    "no directions": texture(without("rowDir")),
+    "another direction": texture((t) => ({ rowDir: t.colDir, colDir: t.rowDir })),
+    "the stack the other way": texture((t) => ({ normalDir: t.normalDir.map((n) => -n) })),
+    "another spacing": texture((t) => ({ sliceSpacingMm: 2 * t.sliceSpacingMm })),
+    "another pixel spacing": texture((t) => ({ rowSpacingMm: 1.1 * t.rowSpacingMm })),
+    "another window": texture((t) => ({ defaultWindowWidth: t.defaultWindowWidth + 100 })),
+    "no window": texture(without("defaultWindowCenter")),
+    inverted: texture(() => ({ invert: true })),
+  };
+  const own = (more) => (meta) => ({ ...meta, textures: [{ contentKind: "image2d", compression: "none", sampleFormat: meta.sampleFormat, width: meta.width, height: meta.height, depth: 1, rescaleSlope: 1, rescaleIntercept: 0, defaultWindowCenter: 128, defaultWindowWidth: 256, ...more }] });
+  const FRAMES = {
+    "signed for unsigned": (meta) => ({ ...meta, sampleFormat: "int16" }),
+    "a stored range beyond its format": (meta) => ({ ...meta, storedMax: [1e300] }),
+    "a stored range that is none": (meta) => ({ ...meta, storedMin: [9], storedMax: [3] }),
+    "a texture without anything": (meta) => ({ ...meta, textures: [{}] }),
+    "a texture of another size": own({ width: 3 }),
+    "a texture of another format": own({ sampleFormat: "int16" }),
+    "a texture without a slope": own({ rescaleSlope: null }),
+    "a texture without a window": own({ defaultWindowWidth: undefined }),
+    "a texture with another window than the header's": own({ defaultWindowWidth: 999 }),
+  };
+  for (const [kind, spoils, files] of [["volume", VOLUME, await seriesOf(HTJ2K, { slices: 6, header: (i) => ({ ...TILT, ...at(2 * i) }), samples: grey() })], ["frames", FRAMES, await seriesOf(HTJ2K, { samples: grey() })]]) {
+    const stored = await K.storedStudy(files);
+    const { storage, study, studyUid } = stored;
+    const assets = await K.preparedOf(stored);
+    const { expected, pictures } = await expectedOf(stored, assets);
+    for (const [name, spoil] of Object.entries(spoils)) {
+      study.prepared.assets.clear();
+      study.prepared.add(...assets.map((a) => (a.key.kind === kind ? { ...copyOf(a), meta: JSON.parse(JSON.stringify(spoil(a.meta))) } : a)));
+      const source = openSource(storage, studyUid);
+      assertSame(await everything(source, studyUid, pictures), expected);
+      assert.equal(source.preparedStats[kind], 0, `${kind}: ${name}`);
+      assert.ok(source.preparedStats.refused > 0, `${kind}: ${name}`);
+      source.close();
+    }
+  }
+});
+
+test("an index that names its numbers again and again is refused before it has taken any room", async () => {
+  const { decodeIndex, encodeIndex } = await import("../src/prepare/assets.js");
+  const spans = new Float64Array(1000);
+  const { meta, bytes } = encodeIndex({ series: "1.2", instances: [], slide: { one: spans } });
+  const text = new TextDecoder().decode(new Uint8Array(bytes, 0, meta.json));
+  const many = text.replace(/"one":(\{[^}]*\})/, (_, named) => `"one":[${Array(100000).fill(named).join(",")}]`);
+  const json = new TextEncoder().encode(many.padEnd(Math.ceil(many.length / 8) * 8));
+  const spoilt = new Uint8Array(json.length + 8000);
+  spoilt.set(json);
+  const heap = process.memoryUsage().arrayBuffers;
+  assert.throws(() => decodeIndex({ json: json.length, numbers: 1000, size: spoilt.length }, spoilt.buffer), { code: "DV_ASSET_INVALID" });
+  assert.ok(process.memoryUsage().arrayBuffers - heap < 50e6);
+});
+
+test("an asset whose bytes don't come holds one image up for a moment, and the next ones not at all", async () => {
+  for (const kind of ["frames", "volume", "thumb"]) {
+    const stored = await K.storedStudy(kind === "volume" ? tilted() : compressedStack());
+    const { storage, study, studyUid, objects } = stored;
+    study.prepared.add(...(await K.preparedOf(stored)));
+    const { get } = study.prepared.store;
+    let hung = 0;
+    study.prepared.store.get = async (key, formats) => {
+      const asset = await get(key, formats);
+      if (key.kind !== kind) return asset;
+      const { handle } = asset.readable;
+      let calls = 0;
+      const getFile = () => ((calls += 1) === 1 ? handle.getFile() : new Promise(() => { hung += 1; }));
+      return { ...asset, readable: { kind: "opfs", handle: { getFile } } };
+    };
+    const source = openSource(storage, studyUid, { timing: { prepared: 150, answer: 30000 } });
+    await source.ready;
+    const of = { studyInstanceUID: studyUid, seriesInstanceUID: objects[0].series };
+    const ask = {
+      frames: (o) => K.image(source, o),
+      volume: () => source.wsRequest("studies.mprVolumeTexture", { ...of, targetMaxDim: 2048 }),
+      thumb: (o) => source.wsRequest("studies.render", { ...of, sopInstanceUID: o.sop, frameIndex: 0, viewportWidth: 220, viewportHeight: 120, format: "jpeg" }),
+    }[kind];
+    const startedAt = Date.now();
+    assert.ok((await ask(objects[0])).dataBytes);
+    for (const object of objects.slice(1)) await ask(object);
+    assert.ok(Date.now() - startedAt < 1500, `${kind}: ${Date.now() - startedAt} ms`);
+    assert.equal(hung, 1, `${kind}: the store isn't asked again for a while`);
+    source.close();
+  }
+});
+
+test("an asset that doesn't say what it is made of isn't used, and the host is told once", async (t) => {
+  const stored = await K.storedStudy(compressedStack());
+  const { storage, study, studyUid, objects } = stored;
+  const assets = await K.preparedOf(stored);
+  study.prepared.careless = true;
+  study.prepared.add(...assets.map((a) => ({ ...a, from: undefined })));
+  const warned = [];
+  t.mock.method(console, "warn", (text) => warned.push(text));
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  for (const object of objects) await K.image(source, object);
+  assert.equal(warned.length, 1);
+  assert.match(warned[0], /without `from`/);
+  assert.ok(source.preparedStats.refused >= objects.length);
+});
+
+test("an image that is asked for while a stack or a volume is read comes before all that hasn't been begun", async () => {
+  for (const action of ["studies.imageStackTexture", "studies.mprVolumeTexture"]) {
+    const stored = await K.storedStudy(compressedStack({ slices: 40 }));
+    const { storage, study, studyUid, objects } = stored;
+    study.prepared.add(...(await K.preparedOf(stored)));
+    const source = openSource(storage, studyUid);
+    await source.ready;
+    const asked = [];
+    study.prepared.before = async (call, { kind, uid }) => {
+      if (call !== "get" || kind !== "frames") return;
+      asked.push(uid);
+      await K.tick(5);
+    };
+    const all = source.wsRequest(action, { studyInstanceUID: studyUid, seriesInstanceUID: objects[0].series, ...(action.includes("Stack") ? { sopInstanceUIDs: objects.map((o) => o.sop) } : { targetMaxDim: 2048 }) });
+    await K.until(() => asked.length > 3, "the first reads");
+    const before = asked.length;
+    assert.ok(before <= 12, `${before} at once`);
+    const last = objects.find((o) => !asked.includes(o.sop) && o === objects.at(-1)) || objects.at(-1);
+    let isHere = false;
+    const image = K.image(source, last).then(() => (isHere = true));
+    const atAnswer = image.then(() => asked.length);
+    await all;
+    assert.ok(isHere);
+    const place = asked.indexOf(last.sop);
+    assert.ok(place <= before + 6, `${action}: the image came as number ${place} after ${before}`);
+    assert.ok((await atAnswer) <= before + 12);
+    assert.equal(new Set(asked).size, asked.length, "each once");
+    source.close();
+  }
 });

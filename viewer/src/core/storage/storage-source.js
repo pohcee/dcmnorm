@@ -44,14 +44,14 @@ import { CODEC_UNSUPPORTED, DATA_DAMAGED, DATA_PENDING, STORAGE_FAILED, STUDY_NO
 import { coded, bySopFile, fitDimensionsToViewport, frameCountOf, renderOptions } from "../decode/frame-jobs.js";
 import { withAskedWindow } from "../decode/frame-texture.js";
 import { isVideo } from "../decode/video-source.js";
-import { needsResample } from "../decode/volume-texture.js";
 import { WasmStudySource } from "../decode/wasm-source.js";
 import { studySummary } from "../index/file-index.js";
 import viewerCore from "../viewer-core/index.js";
 import { THUMB_VIEWPORT } from "../../prepare/formats.js";
-import { frameSlabs, indexParts, storedVolume } from "../../prepare/series-assets.js";
+import { frameSlabs, indexParts, isVolumeOfPlan, storedVolume } from "../../prepare/series-assets.js";
 import { Demand } from "./demand.js";
 import { PreparedAssets, fromOf } from "./prepared.js";
+import { ReadTurns } from "./read-turns.js";
 import { StudyCatalog, damaged } from "./storage-index.js";
 
 const VC = viewerCore;
@@ -790,6 +790,7 @@ export class StorageStudySource extends WasmStudySource {
     this._kept = new Map(); // `${study}/${sop}` -> Set(LRU key)
     this._demand = new Demand({ here: { image: (...of) => this._isHere(...of), series: (...of) => this._isSeriesHere(...of) }, send: (uid, items) => this._sayDemand(uid, items) });
     this._reading = new Map(); // name -> a read of the store that runs (_shared)
+    this._turns = new ReadTurns(() => this._isImageAhead());
     this._index = { patients: [{ patientKey: PATIENT, studies: [] }], studies: new Map(), files: new Map(), unreadable: [], skipped: { byKind: {} }, warnings: [], dicomdir: null };
     this._patient = this._index.patients[0];
     if (!this.studyUid) throw coded(STUDY_NOT_FOUND, "no study to open was named (studyUid)");
@@ -1337,19 +1338,18 @@ export class StorageStudySource extends WasmStudySource {
     return owner && owner.entry.record === record && owner.entry.read === "complete" ? owner : null;
   }
 
-  // Resolves once the single images that were asked for with `entry`, which is for a series or a whole object, have been
-  // answered (or wait for their bytes): reading hundreds of frames at once would keep the one on the screen waiting.
-  _imagesFirst(entry) {
-    if (entry.action !== "studies.imageStackTexture" && entry.action !== "studies.mprVolumeTexture") return null;
-    const turn = async () => {
-      const end = Date.now() + this.timing.prepared;
-      const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-      await pause(0);
-      const images = [...this._pending.values()].filter((e) => e.action === "studies.imageTexture" && e.priority !== "prefetch");
-      while (images.some((e) => this._pending.has(e.id) && !e.wake) && Date.now() < end && !entry.cancelled) await pause(4);
-    };
-    entry.turn = entry.turn || turn();
-    return entry.turn;
+  // An image that a pane asked for and that has yet to be read from the store, or wasn't there.
+  _isImageAhead() {
+    return [...this._pending.values()].some((e) => e.action === "studies.imageTexture" && e.priority !== "prefetch" && !e.wake && !e.isRead);
+  }
+
+  // Runs a read of the store for `entry`: at once, or for a stack or a volume when its turn comes (read-turns.js).
+  _inTurn(entry, read) {
+    if (entry.action !== "studies.imageStackTexture" && entry.action !== "studies.mprVolumeTexture") return read();
+    return this._turns.take(() => {
+      if (entry.cancelled) throw cancelledError();
+      return read();
+    });
   }
 
   async _frame(entry, file, k, opts = {}) {
@@ -1360,17 +1360,18 @@ export class StorageStudySource extends WasmStudySource {
     const slab = whole && !isLimited ? frameSlabs(metadata, record.frames).find(({ first, count }) => k >= first && k < first + count) : null;
     const now = () => (this._wholeOf(record) ? fromOf([whole.entry]) : null);
     if (slab) {
-      await this._imagesFirst(entry);
-      if (entry.cancelled) throw cancelledError();
       const { prepared } = whole.link;
       const values = record.frameIndex && record.frameIndex.values;
-      const found = await this._shared(`${record.id}:${k}`, () => prepared.frame(record.sop, slab, k, { metadata, values }, now));
+      const read = () => this._shared(`${record.id}:${k}`, () => prepared.frame(record.sop, slab, k, { metadata, values }, now));
+      const found = prepared.canGet ? await this._inTurn(entry, read) : null;
+      entry.isRead = true;
       if (found) {
         this._count(entry, record, k, "prepared");
         this._decoded(file.id, k, null);
         return found;
       }
     }
+    entry.isRead = true;
     const from = slab && now();
     if (!record.readable) await this._openFile(record);
     if (entry.cancelled) throw cancelledError();
@@ -1441,13 +1442,15 @@ export class StorageStudySource extends WasmStudySource {
 
   async _buildVolume(entry, volume) {
     const { plan, records, window, targetMaxDim, seriesUid } = volume;
-    const stored = needsResample(plan, targetMaxDim) && storedVolume(plan);
-    const largest = Math.max(plan.width, plan.height, plan.depth);
-    const isSameSize = stored && (stored.targetMaxDim === undefined ? targetMaxDim == null || targetMaxDim >= largest : stored.targetMaxDim === targetMaxDim);
+    // The one that is stored, if it is as large as the one that is asked for.
+    const stored = storedVolume(plan);
+    const isSameSize = !!stored && (stored.targetMaxDim === undefined ? targetMaxDim == null || targetMaxDim >= Math.max(...stored.whole) : stored.targetMaxDim === targetMaxDim);
     const { link } = records[0].owner;
     const now = () => (isSameSize && link.catalog.listing === "complete" ? fromOf(link.catalog.heldEntries(seriesUid)) : null);
-    if (isSameSize) await this._imagesFirst(entry);
-    const found = await link.prepared.volume(seriesUid, stored && stored.targetMaxDim, now);
+    // Its window is the files' own: that is what the store's is made with.
+    const own = VC.resolveDefaultWindowOptions({}, this._seriesMetadata(link, seriesUid).instances[0]);
+    const isFit = (texture) => isVolumeOfPlan(texture, plan, stored, own);
+    const found = isSameSize ? await link.prepared.volume(seriesUid, { targetMaxDim: stored.targetMaxDim, isFit }, (read) => this._inTurn(entry, read), now) : null;
     if (entry.cancelled) throw cancelledError();
     if (found) {
       for (const { file, frame } of plan.slices) this._count(entry, records[file], frame, "prepared");
@@ -1456,8 +1459,6 @@ export class StorageStudySource extends WasmStudySource {
     }
     const from = now();
     const built = await super._buildVolume(entry, volume);
-    // With the files' own window only: that is what the store's is made with.
-    const own = VC.resolveDefaultWindowOptions({}, this._seriesMetadata(link, seriesUid).instances[0]);
     if (from && JSON.stringify(own) === JSON.stringify(window) && JSON.stringify(now()) === JSON.stringify(from)) link.prepared.offerVolume(seriesUid, stored.targetMaxDim, built, from);
     return built;
   }

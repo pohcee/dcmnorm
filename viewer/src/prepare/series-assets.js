@@ -5,7 +5,7 @@ import viewerCore from "../core/viewer-core/index.js";
 import { WSI_SOP_CLASS_UID } from "../core/viewer-core/series-parts.js";
 import { VIDEO_TRANSFER_SYNTAXES } from "../core/decode/video-ops.js";
 import { bySopFile, headerFiles } from "../core/decode/frame-jobs.js";
-import { checkVolumeImages, needsResample } from "../core/decode/volume-texture.js";
+import { checkVolumeImages } from "../core/decode/volume-texture.js";
 import { VOLUME_MAX_DIM, slabsOf } from "./formats.js";
 
 const VC = viewerCore;
@@ -35,12 +35,45 @@ export function frameSlabs(metadata, frames) {
 }
 
 /**
- * {targetMaxDim} of the volume that is stored for a series with this plan, or null: one that is its slices in order is
- * its frames.
+ * The volume that is stored for a series with this plan (withFinishedSize), or null: one that is its slices in order is its
+ * frames. {targetMaxDim (undefined: as large as it is), whole, size: [width, height, depth] of it as it is and as stored}.
  */
 export function storedVolume(plan) {
-  const targetMaxDim = Math.max(plan.width, plan.height, plan.depth) > VOLUME_MAX_DIM ? VOLUME_MAX_DIM : undefined;
-  return needsResample(plan, targetMaxDim) ? { targetMaxDim } : null;
+  const { whole, limited } = plan.finished || {};
+  if (![whole, limited].every((size) => Array.isArray(size) && size.length === 3 && size.every((n) => n > 0))) return null;
+  const isLarge = Math.max(...whole) > VOLUME_MAX_DIM;
+  return isLarge ? { targetMaxDim: VOLUME_MAX_DIM, whole, size: limited } : { targetMaxDim: undefined, whole, size: whole };
+}
+
+const isNear = (a, b) => Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(b));
+const areNear = (a, b) => a.every((value, i) => isNear(value, b[i]));
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+/**
+ * Whether a stored volume's TextureMeta is what `plan` gives at `stored` (storedVolume): its size, its place, its directions
+ * and its spacing. `window` ({windowCenter, windowWidth}): the files' own, where they have one.
+ */
+export function isVolumeOfPlan(texture, plan, stored, window) {
+  const { whole, size } = stored;
+  const { width, height, depth, rowDir, colDir, normalDir, origin } = texture;
+  if (!areNear([width, height, depth], size) || texture.invert) return false;
+  if (![[rowDir, plan.rowDir], [colDir, plan.colDir], [normalDir, plan.normalDir]].every(([a, b]) => areNear(a, b))) return false;
+  // The first and the last sample of each side stay where they are when there are fewer between them.
+  const scale = (i) => (whole[i] > 1 && size[i] > 1 ? (whole[i] - 1) / (size[i] - 1) : whole[i] / size[i]);
+  const spacing = [plan.colSpacingMm * scale(0), plan.rowSpacingMm * scale(1), plan.sliceSpacingMm * scale(2)];
+  if (!areNear([texture.colSpacingMm, texture.rowSpacingMm, texture.sliceSpacingMm], spacing)) return false;
+  const { windowCenter, windowWidth } = window || {};
+  if (windowCenter != null && windowWidth != null && !areNear([texture.defaultWindowCenter, texture.defaultWindowWidth], [windowCenter, windowWidth])) return false;
+  if (!plan.needsDeshear) return areNear(origin, plan.origin);
+  // A tilted one begins at the corner, in whole samples of its first slice, of the box around all its slices.
+  const isStart = [[plan.rowDir, plan.colSpacingMm], [plan.colDir, plan.rowSpacingMm]].every(([direction, mm]) => {
+    const along = (point) => dot(point, direction) - dot(plan.origin, direction);
+    let least = 0;
+    for (let i = 0; i < plan.positions.length; i += 3) least = Math.min(least, along(plan.positions.slice(i, i + 3)));
+    const start = least / mm;
+    return along(origin) / mm <= start + 1e-3 && along(origin) / mm > start - 1 - 1e-3;
+  });
+  return isStart && Math.abs(dot(origin, plan.normalDir) - dot(plan.origin, plan.normalDir)) <= 1e-3;
 }
 
 /**

@@ -21,6 +21,7 @@ const run = (page, options, fault) =>
           const brighter = (a) => ({ ...a, bytes: new Uint8Array(a.bytes).map((b, i) => (i % 2 ? b : b ^ 1)).buffer });
           host.prepare = (uid, assets) => prepare(uid, assets.map((a) => (a.key.kind === "frames" ? brighter(a) : a)));
         },
+        noPrepare: () => delete host.prepare,
         neverPrepared: () => (host.prepare = () => {}),
         carelessStore: () => (storage.study(testing.syntheticStudy(105).studyUid).prepared.careless = true),
         noChanges: () => (storage.open = async (...args) => Object.assign(await open(...args), { changes: async (since) => ({ revision: since }) })),
@@ -65,3 +66,10 @@ for (const [id, what, fault, error] of [
     expect(result).toMatchObject({ id, ok: false, error: expect.stringMatching(error) });
   });
 }
+
+test("a host that keeps no prepared assets: the cases about them are told as not checked", async ({ page }) => {
+  await hostPage(page);
+  const results = await run(page, { only: [4, 5, 7] }, "noPrepare");
+  expect(results.map(({ id, ok }) => [id, ok])).toEqual([[4, null], [5, null], [7, true]]);
+  for (const { skipped, title } of results.slice(0, 2)) expect(skipped).toBe(`the host has no prepare(). Not checked: ${title}`);
+});

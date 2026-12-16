@@ -61,7 +61,7 @@ class FakePrepared {
     const { storage } = this.study;
     if (!this._files.has(asset)) this._files.set(asset, storage.disk.write(`prepared-${(storage.files += 1)}`, new Uint8Array(bytes)));
     const handle = await this._files.get(asset);
-    return { format, from: clone(from), meta: clone(meta), readable: { kind: "opfs", handle } };
+    return { format, from: from && clone(from), meta: clone(meta), readable: { kind: "opfs", handle } };
   }
 
   async _put(asset) {

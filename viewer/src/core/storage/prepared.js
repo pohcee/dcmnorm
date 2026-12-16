@@ -4,17 +4,18 @@
 //
 // What is checked of an asset before it is used: its format; that its `from` names, as a whole, the instances it is asked
 // for with the content (an index: and the header) that they have now, every one of them with all its bytes there; its bytes
-// against its meta (assets.js); and what it shows against the instance's own header. The last two again once its bytes have
-// been read: the study may have changed meanwhile. What the viewer shows is of one version of an instance
+// against its meta (assets.js); and what it shows against the instance's own header, a volume against its plan. `from`
+// again once its bytes have been read: the study may have changed meanwhile. What the viewer shows is of one version of an instance
 // (storage-source.js), so an asset used a moment before its instance is replaced goes with everything else that was drawn.
 //
-// What isn't there is asked for again after `again` ms: the host may be making it. A store that doesn't answer within
-// `prepared` ms holds nothing up: it isn't asked for QUIET_MS.
+// What isn't there is asked for again after `again` ms: the host may be making it. A store that doesn't give a frame or a
+// thumbnail, found and read, within `prepared` ms holds nothing up: the file is taken, and nothing is asked of the store
+// for QUIET_MS. A volume is read in pieces, and each has that long.
 
 import viewerCore from "../viewer-core/index.js";
 import { readRange } from "../providers/worker-readable.js";
 import {
-  decodeFrame, decodeIndex, decodeThumb, decodeVolume, encodeFrames, encodeIndex, encodeThumb, encodeVolume, frameRange,
+  decodeFrame, decodeIndex, decodeThumb, decodeVolume, checkVolume, encodeFrames, encodeIndex, encodeThumb, encodeVolume, frameRange,
 } from "../../prepare/assets.js";
 import { FORMATS, framesKey, indexKey, thumbBytes, thumbKey, volumeKey } from "../../prepare/formats.js";
 
@@ -27,6 +28,9 @@ const MOST_OFFERED_BYTES = 256 * 1024 * 1024;
 // A store that declines this many of a kind one after the other is offered no more of them.
 const MOST_DECLINED = 8;
 const BUSY_MS = 100;
+const VOLUME_PIECE_BYTES = 16 * 1024 * 1024;
+// A timer that comes this late says that the page was busy, not that the store was slow: what came meanwhile is heard first.
+const LATE_TIMER_MS = 50;
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const nameOf = ({ kind, uid, params }) => [kind, uid, params === undefined ? "" : params].join("\n");
@@ -61,13 +65,28 @@ async function sizeOf(readable) {
   return readable.kind === "bytes" ? readable.bytes.byteLength : readable.size;
 }
 
+// Whether a slab's meta is of images as `metadata` has them.
+function isFrameOf({ sampleFormat, width, height, textures }, metadata) {
+  if ((sampleFormat === "rgba8") !== VC.isColorInstance(metadata) || width !== Number(metadata.Columns) || height !== Number(metadata.Rows)) return false;
+  // Stored values are as the header says they are; what an export made of them (`textures`) is its own.
+  const isExport = Array.isArray(textures) && textures.some(Boolean);
+  return sampleFormat === "rgba8" || isExport || (sampleFormat === "int16") === (Number(metadata.PixelRepresentation) === 1);
+}
+
 // `promise`'s value, or `otherwise` once `ms` have gone by.
 function orAfter(promise, ms, otherwise) {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => resolve(otherwise), ms);
+    let timer;
+    const wait = (left) => {
+      const due = performance.now() + left;
+      timer = setTimeout(() => (performance.now() - due > LATE_TIMER_MS ? wait(LATE_TIMER_MS) : resolve(otherwise)), left);
+    };
+    wait(Math.max(0, ms));
     promise.then(resolve, reject).finally(() => clearTimeout(timer));
   });
 }
+
+const tooSlow = () => Object.assign(new Error("the store didn't give the asset's bytes in time"), { isSlow: true });
 
 export class PreparedAssets {
   /** opts: store (a PreparedStore, or nothing), timing {prepared, again, answer}, isBusy() (nothing is put while it is). */
@@ -99,7 +118,10 @@ export class PreparedAssets {
     const answer = async () => {
       const given = await this.store.get(key, [FORMATS[key.kind]]);
       if (!isObject(given) || given.format !== FORMATS[key.kind] || !isObject(given.meta) || !isObject(given.readable)) return null;
-      if (!Array.isArray(given.from)) return null;
+      if (!Array.isArray(given.from)) {
+        this._unnamed();
+        return null;
+      }
       return { name, meta: given.meta, from: given.from, readable: given.readable, size: await sizeOf(given.readable) };
     };
     known.promise = Promise.resolve().then(answer).catch(() => null).then((asset) => {
@@ -112,21 +134,34 @@ export class PreparedAssets {
     return known;
   }
 
+  // An asset that doesn't say what it is made of can't be used, whatever it is: said once, for it only makes nothing quicker.
+  _unnamed() {
+    this.stats.refused += 1;
+    if (this._hasWarned) return;
+    this._hasWarned = true;
+    console.warn("[prepared] the store's get() gave an asset without `from`: it isn't used (docs/viewer-host-contract.md 5.1)");
+  }
+
+  _isQuiet() {
+    return Date.now() < this._quietUntil;
+  }
+
+  _quiet() {
+    this._quietUntil = Date.now() + QUIET_MS;
+  }
+
   // The store's asset for `key` if it is made of what now() (fromOf, as of when it is called) says, else null.
   async _find(key, now, limit) {
-    if (!this.canGet || !now()) return null;
+    if (!this.canGet || this._isQuiet() || !now()) return null;
     const name = nameOf(key);
     const fits = (asset) => !!asset && !asset.isBad && sameFrom(asset.from, now());
     let known = this._known.get(name);
     if (known && known.at !== null && !fits(known.asset) && Date.now() - known.at > this.timing.again) known = null;
-    if (!known) {
-      if (Date.now() < this._quietUntil) return null;
-      known = this._ask(key, name);
-    }
+    if (!known) known = this._ask(key, name);
     const late = {};
     const asset = known.at === null ? await orAfter(known.promise, limit, late) : known.asset;
     if (asset === late) {
-      this._quietUntil = Date.now() + QUIET_MS;
+      this._quiet();
       return null;
     }
     if (fits(asset)) return asset;
@@ -134,14 +169,21 @@ export class PreparedAssets {
     return null;
   }
 
-  // read(asset) -> what the asset gives, or null when there is none to use. One that turns out to be damaged isn't used again.
-  async _use(key, now, read, limit = this.timing.prepared) {
-    const asset = await this._find(key, now, limit);
+  // read(asset, left()) -> what the asset gives, or null when there is none to use; left(): the ms of `limit` that are left.
+  // inTurn(run): runs the asking when it may. One that turns out to be damaged isn't used again.
+  async _use(key, now, read, { limit = this.timing.prepared, inTurn = (run) => run() } = {}) {
+    const end = performance.now() + limit;
+    const asset = await inTurn(() => this._find(key, now, limit));
     if (!asset) return null;
     let out = null;
     try {
-      out = await read(asset);
-    } catch {
+      out = await read(asset, () => end - performance.now());
+    } catch (error) {
+      if (error.isSlow) {
+        this._quiet();
+        this._done.set(asset.name, JSON.stringify(asset.from)); // it has this one
+        return null;
+      }
       asset.isBad = true;
       this._done.delete(asset.name);
       this.stats.refused += 1;
@@ -153,26 +195,28 @@ export class PreparedAssets {
     return out;
   }
 
-  async _bytes({ readable, size }, offset = 0, length = size) {
-    const bytes = await orAfter(readRange(readable, offset, length), this.timing.answer, null);
+  async _bytes({ readable, size }, limit, offset = 0, length = size) {
+    const late = {};
+    const bytes = await orAfter(readRange(readable, offset, length), limit, late);
+    if (bytes === late) throw tooSlow();
     if (!bytes || bytes.byteLength !== length) throw new Error("the asset can't be read");
     return bytes;
   }
 
   /** The index of `series` (decodeIndex's), or null, however late. now(): the series' fromOf, with headers. */
   index(series, now) {
-    return this._use(indexKey(series), now, async (asset) => {
-      const index = decodeIndex(asset.meta, await this._bytes(asset));
+    return this._use(indexKey(series), now, async (asset, left) => {
+      const index = decodeIndex(asset.meta, await this._bytes(asset, left()));
       const sops = new Set(index.instances.map((i) => i.id));
       if (index.series !== series || sops.size !== asset.from.length || !asset.from.every((f) => sops.has(f.sop))) throw new Error("another series' index");
       return index;
-    }, this.timing.answer);
+    }, { limit: this.timing.answer });
   }
 
   /** The picture {mimeType, width, height, dataBytes} of `sop` that stands for `series`, or null. */
   thumb(series, sop, { width, height }, now) {
-    return this._use(thumbKey(series, sop), now, async (asset) => {
-      const thumb = decodeThumb(asset.meta, await this._bytes(asset));
+    return this._use(thumbKey(series, sop), now, async (asset, left) => {
+      const thumb = decodeThumb(asset.meta, await this._bytes(asset, left()));
       if (thumb.width !== width || thumb.height !== height) throw new Error("a picture of another size");
       return { ...thumb, dataBytes: thumb.dataBytes.slice() };
     });
@@ -180,19 +224,30 @@ export class PreparedAssets {
 
   /** Frame k (a FrameResult) out of `slab` ({first, count}) of `sop`, or null. `metadata`, `values`: the instance's. */
   frame(sop, slab, k, { metadata, values }, now) {
-    return this._use(framesKey(sop, slab.first, slab.count), now, async (asset) => {
+    return this._use(framesKey(sop, slab.first, slab.count), now, async (asset, left) => {
       const { meta, size } = asset;
-      const isColour = VC.isColorInstance(metadata);
-      const fits = meta.first === slab.first && meta.count === slab.count && (meta.sampleFormat === "rgba8") === isColour;
-      if (!fits || meta.width !== Number(metadata.Columns) || meta.height !== Number(metadata.Rows)) throw new Error("other frames");
-      const bytes = await this._bytes(asset, ...frameRange(meta, k, size));
+      if (meta.first !== slab.first || meta.count !== slab.count || !isFrameOf(meta, metadata)) throw new Error("other frames");
+      const bytes = await this._bytes(asset, left(), ...frameRange(meta, k, size));
       return decodeFrame(meta, k, bytes, { values });
     });
   }
 
-  /** The volume {texture, dataBytes} of `series`, or null. */
-  volume(series, targetMaxDim, now) {
-    return this._use(volumeKey(series, targetMaxDim), now, async (asset) => decodeVolume(asset.meta, await this._bytes(asset)));
+  /**
+   * The volume {texture, dataBytes} of `series`, or null. isFit(texture): whether it is the one that was planned. inTurn(read): runs each read of a piece when it may.
+   */
+  volume(series, { targetMaxDim, isFit }, inTurn, now) {
+    return this._use(volumeKey(series, targetMaxDim), now, async (asset) => {
+      const { meta, size } = asset;
+      checkVolume(meta, size);
+      if (!isFit(meta.texture)) throw new Error("another volume than the one planned");
+      const bytes = new Uint8Array(size);
+      for (let at = 0; at < size; at += VOLUME_PIECE_BYTES) {
+        const length = Math.min(VOLUME_PIECE_BYTES, size - at);
+        bytes.set(await inTurn(() => this._bytes(asset, this.timing.prepared, at, length)), at);
+        if (this.closed || !sameFrom(asset.from, now())) return null;
+      }
+      return decodeVolume(meta, bytes);
+    }, { inTurn });
   }
 
   // ---- offering ----------------------------------------------------------------------------------------------------------

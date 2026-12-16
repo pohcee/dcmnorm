@@ -264,6 +264,7 @@ interface AssetKey { kind: "index" | "thumb" | "frames" | "volume" | "video"; ui
                                     // frames: uid = SOP, params = "<first frame>+<count>"
                                     // thumb: uid = series, params = the SOP of the picture (one for each part it's listed as)
                                     // volume: uid = series, params = the largest side it was downsampled to, if it was
+                                    // (a tilted one is larger upright than its slices, and that size counts)
 interface PreparedAsset {
   key: AssetKey;
   format: string;                   // "<kind>/<n>"; changes whenever the layout or meaning does
@@ -340,8 +341,15 @@ interface PreparedStore {
 - The host returns an asset only if its format is in the list and its `from` is, as a whole, what the plan says now (5.1): every
   `content` and `headerContent` matches, and for an `index` or a `volume` the instances are all those of the series, no more and no
   fewer, not only each entry by itself. Other ones it drops.
+- An asset that was made while one of its instances changed is dropped, not kept for when the instance is what it was before:
+  `from` is what was known when it was planned, not what was read.
 - `get` gives `from` as the asset was made with. The viewer checks it again, with the format and the length of the bytes, against
-  what it shows at that moment; one that doesn't fit, or comes without `from`, is as if it weren't there.
+  what it shows at that moment, and `meta` against the headers and the volume it has planned itself; one that doesn't fit, or
+  comes without `from`, is as if it weren't there.
+- That the bytes are whole and undamaged is the host's promise, for assets as for files: the viewer sees that some are missing,
+  not that others stand in their place.
+- The viewer doesn't wait for a slow store: what isn't found and read within a second (a volume: each 16 MB of it) is made from
+  the file, and nothing is asked of the store for some seconds.
 - An asset may come while the study is open. It is used for what isn't decoded yet; what is on the screen stays.
 - The viewer SHOULD `put` what it had to make itself for a study it opened unprepared. It offers one at a time, while it has
   nothing more urgent to do. `declined` changes nothing; a kind that is always declined is not offered for ever.
@@ -590,7 +598,7 @@ dcmnorm-viewer/testing    conformance kit
 
 An in-memory `StudyStorage` that can be told to deliver late, out of order, partially, with lost and repeated events, with
 failures, and with a revision change in the middle; and a suite for a host's real storage. The viewer's CI runs the first, the
-host's CI runs both. At least:
+host's CI runs both. What a host doesn't have to have (a prepared store: 4 and 5) is told as not checked without it. At least:
 
 1. Layout from headers alone, then images in any order of arrival.
 2. Every event lost: the study still completes.

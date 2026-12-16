@@ -33,22 +33,37 @@ export interface ConformanceHost {
   arrive(object: TestObject, available?: number): unknown;
   /** The study is taken back. */
   revoke(studyUid: string, reason: "access"): unknown;
-  /** These are in the study's prepared store, as the host's own preparing would put them, whatever they are made of. */
-  prepare(studyUid: string, assets: PreparedAsset[]): unknown;
   /** Deletes the study's files, and its assets. Rejects while one of them is open. */
   clear(studyUid: string): unknown;
+
+  // What a host may do without. Without it its cases are skipped, and the result says what wasn't checked.
+
+  /** These are in the study's prepared store, as the host's own preparing would put them, whatever they are made of. */
+  prepare?(studyUid: string, assets: PreparedAsset[]): unknown;
 }
 
 export interface ConformanceResult {
   /** The case's number in the contract (section 11). */
   id: number;
   title: string;
-  ok: boolean;
+  /** `null`: the case was skipped, and nothing is known of what it checks. */
+  ok: boolean | null;
   /** What wasn't so. */
   error?: string;
+  /** Why the case was skipped, and what wasn't checked. */
+  skipped?: string;
 }
 
-export const CASES: readonly { readonly id: number; readonly title: string }[];
+export interface ConformanceCase {
+  readonly id: number;
+  readonly title: string;
+  /** Without one of these it is skipped: optional methods of `ConformanceHost`. */
+  readonly needs: readonly string[];
+  /** What nobody has looked at when it is skipped. */
+  readonly unchecked: string;
+}
+
+export const CASES: readonly ConformanceCase[];
 
 /** Runs the cases one after the other, in `element`, which is empty and has a height. A failed case doesn't reject. */
 export function runConformance(options: {
@@ -61,8 +76,8 @@ export function runConformance(options: {
   timeout?: number;
 }): Promise<ConformanceResult[]>;
 
-/** A host over the fake storage. */
-export function fakeHost(options?: { disk?: TestDisk }): ConformanceHost & { storage: FakeStorage };
+/** A host over the fake storage, with every optional method. */
+export function fakeHost(options?: { disk?: TestDisk }): Required<ConformanceHost> & { storage: FakeStorage };
 
 // ---- a storage to play the host with --------------------------------------------------------------------------------
 

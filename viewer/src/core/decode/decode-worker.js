@@ -23,6 +23,7 @@
 //                                                                         wholeReads? (each file's header bytes only;
 //                                                                         pixelDataOffset null: that file read whole,
 //                                                                         bounded by wholeReadMaxBytes)
+//                                                                         with `finished` (volume-size.js)
 //   wsiLayout     {files: [{id, readable, pixelDataOffset: number | null}], wholeReadMaxBytes?}
 //                                                                      -> WsiSlideLayoutJs (dcmnorm-wasm describeWsiLayout over the same
 //                                                                         header bytes as volumePlan), wholeRead?, wholeReads?
@@ -51,6 +52,7 @@ import { BROWSER_JPEG_TS, chooseRoute, codestreamOf } from "./frame-route.js";
 import { browserJpegAvailable, decodeJpegRgba } from "./browser-jpeg.js";
 import { image2dMeta, withStoredRange } from "./frame-texture.js";
 import { createVideoOps } from "./video-ops.js";
+import { withFinishedSize } from "./volume-size.js";
 import { DCMNORM_WASM_MODULE } from "./wasm-module.js";
 
 export { DCMNORM_WASM_MODULE };
@@ -351,7 +353,7 @@ export function createDecodeHandler(env) {
       const { headers, wholeReads } = await headersOf(msg, using);
       let plan;
       try {
-        plan = wasm.planVolume(headers);
+        plan = withFinishedSize(wasm, wasm.planVolume(headers));
       } catch (error) {
         throw volumeError(error);
       }

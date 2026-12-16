@@ -3,7 +3,7 @@
 //
 //   import { mount } from "dcmnorm-viewer";
 //   import { runConformance } from "dcmnorm-viewer/testing";
-//   const results = await runConformance({ mount, element, host });     // [{id, title, ok, error?}]
+//   const results = await runConformance({ mount, element, host });     // [{id, title, ok, error?, skipped?}]
 //
 // `host` is how the suite gets objects into the storage (ConformanceHost in the types; fakeHost() is one over the fake storage):
 //   storage                          the StudyStorage under test
@@ -11,9 +11,10 @@
 //                                    "complete" | "partial"}. Called again for a study: these objects are added
 //   arrive(object, available?)       its first `available` bytes (default: all) are there
 //   revoke(studyUid, reason)         the study is taken back ("access")
+//   clear(studyUid)                  deletes the study's files, and its assets; rejects while a file is open
+// and, where the host keeps prepared assets (without it their cases are skipped, and the results say so):
 //   prepare(studyUid, assets)        PreparedAssets are in the study's prepared store, as the host's own preparing would put
 //                                    them; called again: those with the same key take the place of the ones before
-//   clear(studyUid)                  deletes the study's files, and its assets; rejects while a file is open
 // All but `storage` may return a Promise. Objects are TestObjects (synthetic.js). Every case has a study of its own.
 //
 // The cases' ids are the numbers of the list in the contract; those that aren't here need what the viewer doesn't do yet.
@@ -22,27 +23,42 @@ import { createFakeStorage } from "./fake-storage.js";
 import { opfsDisk } from "./disks.js";
 import { viewerPage } from "./page.js";
 import { seeded } from "./random.js";
-import { corrected, summaryOf, syntheticImage, syntheticStudy, uid } from "./synthetic.js";
+import { corrected, encapsulatedImage, jpegLosslessFragments, rleFragments, summaryOf, syntheticImage, syntheticStudy, uid } from "./synthetic.js";
 
 const RELEASED_MS = 2000; // after close and revoked (contract 3.2)
-// What dcmnorm-wasm can write of the transfer syntaxes that the viewer reads, and whether their frames are stored prepared.
+// The transfer syntaxes of case 4, and whether their frames are stored prepared. `as`: the syntax that dcmnorm-wasm writes in
+// its place, whose codestream is given its name: the viewer decodes both alike, and what else the standard asks of it (the
+// order of its packets) isn't there. `fragments`: written here.
 const HTJ2K = "1.2.840.10008.1.2.4.201";
 const SYNTAXES = [
   ["1.2.840.10008.1.2.1", false], // Explicit VR Little Endian
   ["1.2.840.10008.1.2", false], // Implicit VR Little Endian
   ["1.2.840.10008.1.2.2", false], // Explicit VR Big Endian
   ["1.2.840.10008.1.2.1.99", false], // Deflated
+  ["1.2.840.10008.1.2.5", false, { fragments: (samples, { frameBytes }) => rleFragments(samples, frameBytes) }], // RLE
+  ["1.2.840.10008.1.2.4.57", true, { fragments: jpegLosslessFragments }], // JPEG Lossless
+  ["1.2.840.10008.1.2.4.70", true, { fragments: jpegLosslessFragments }], // JPEG Lossless, first-order prediction
   ["1.2.840.10008.1.2.4.80", true], // JPEG-LS
   ["1.2.840.10008.1.2.4.81", true], // JPEG-LS near-lossless
   ["1.2.840.10008.1.2.4.90", true], // JPEG 2000 lossless
   ["1.2.840.10008.1.2.4.91", true], // JPEG 2000
+  ["1.2.840.10008.1.2.4.92", true, { as: "1.2.840.10008.1.2.4.90" }], // JPEG 2000 multi-component lossless
   ["1.2.840.10008.1.2.4.110", true], // JPEG XL lossless
+  ["1.2.840.10008.1.2.4.112", true, { as: "1.2.840.10008.1.2.4.110" }], // JPEG XL
   [HTJ2K, true], // HTJ2K lossless
+  ["1.2.840.10008.1.2.4.202", true, { as: HTJ2K }], // HTJ2K lossless RPCL
   ["1.2.840.10008.1.2.4.203", true], // HTJ2K
 ];
 // `by`: 4 where the images are stored with a loss.
 const near = (level, want, by = 2) => level !== null && Math.abs(level - want) <= by;
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// The file with another transfer syntax, of as many letters, in its File Meta.
+function renamed(bytes, from, to) {
+  const at = new TextDecoder("latin1").decode(bytes.subarray(0, 1024)).indexOf(from);
+  bytes.set(new TextEncoder().encode(to), at);
+  return bytes;
+}
 
 function check(ok, what) {
   if (!ok) throw new Error(what);
@@ -120,15 +136,17 @@ class Kit {
     }
   }
 
-  // A study of one object of two frames for each [transfer syntax, levels], each in a series of its own: this case's.
+  // A study of one object of two frames for each [transfer syntax, levels, how (SYNTAXES)], each in a series of its own:
+  // this case's.
   async compressed(list) {
     const { loadWasmModule } = await import("../core/decode/wasm-module.js");
     const wasm = await loadWasmModule();
     const { studyUid } = this.made;
-    const objects = list.map(([transferSyntax, levels], i) => {
+    const objects = list.map(([transferSyntax, levels, { as = transferSyntax, fragments } = {}], i) => {
       const series = uid(...studyUid.split(".").slice(-1), i + 1);
       const object = syntheticImage({ study: studyUid, series, sop: `${series}.1`, seriesNumber: i + 1, levels });
-      const bytes = wasm.transcode(object.bytes, transferSyntax);
+      if (fragments) return encapsulatedImage(object, transferSyntax, fragments);
+      const bytes = renamed(wasm.transcode(object.bytes, as), as, transferSyntax);
       return { ...object, transferSyntax, bytes, size: bytes.length };
     });
     this.made = { studyUid, objects };
@@ -268,7 +286,7 @@ async function partialMultiframe(kit) {
 
 async function preparedAndNot(kit) {
   // Levels that no two frames share.
-  const objects = await kit.compressed(SYNTAXES.map(([syntax], i) => [syntax, [30 + 18 * i, 39 + 18 * i]]));
+  const objects = await kit.compressed(SYNTAXES.map(([syntax, , how], i) => [syntax, [30 + 13 * i, 36 + 13 * i], how]));
   await kit.list();
   await kit.arrive(objects);
   await kit.open({ prepared: null });
@@ -407,26 +425,42 @@ async function closedAndAgain(kit) {
   await kit.whole();
 }
 
-/** The cases, each {id (its number in the contract), title, run(kit)}. */
+/**
+ * The cases, each {id (its number in the contract), title, run(kit), needs, unchecked}. `needs`: the names of ConformanceHost's
+ * optional methods without which it is skipped; `unchecked`: what nobody has looked at then.
+ */
 export const CASES = Object.freeze([
   { id: 1, title: "layout from headers alone, then images in any order of arrival", run: headersAlone },
   { id: 2, title: "every event lost: the study still completes", run: eventsLost },
   { id: 3, title: "a multi-frame object shown while partial", run: partialMultiframe },
-  { id: 4, title: "prepared and unprepared opening draw identical pixels", run: preparedAndNot },
-  { id: 5, title: "an asset with an old format, content or headerContent is never used", run: staleAssets },
+  { id: 4, title: "prepared and unprepared opening draw identical pixels", needs: ["prepare"], run: preparedAndNot },
+  { id: 5, title: "an asset with an old format, content or headerContent is never used", needs: ["prepare"], run: staleAssets },
   { id: 6, title: "objects added while open: panes and measurements stay", run: objectsAdded },
   { id: 7, title: "revoked clears the viewer and releases every file", run: revoked },
   { id: 9, title: "after close() no file is open, and a second mount works", run: closedAndAgain },
-].map((c) => Object.freeze(c)));
+].map((c) => Object.freeze({ needs: [], unchecked: c.title, ...c })));
+
+// What a case can't be run without, in words, or "".
+function lacks({ needs, unchecked }, host) {
+  const missing = needs.filter((name) => typeof host[name] !== "function");
+  if (!missing.length) return "";
+  return `${missing.map((name) => `the host has no ${name}()`).join(" and ")}. Not checked: ${unchecked}`;
+}
 
 /**
- * Runs the cases one after the other -> [{id, title, ok, error?}]. Never rejects for a case that fails. `only`: ids. `timeout`:
- * ms for what has to happen without a limit of its own in the contract (default 20000; the viewer asks for changes every 5 s).
+ * Runs the cases one after the other -> [{id, title, ok, error?, skipped?}]. `ok` is null for a case that was skipped: nothing
+ * is known of it, and `skipped` says why and what. Never rejects for a case that fails. `only`: ids. `timeout`: ms for what has to happen without a limit of its own in the contract (default 20000; the viewer asks for changes every 5 s).
  */
 export async function runConformance({ mount, element, host, only = null, timeout = 20000 }) {
   const results = [];
-  for (const { id, title, run } of CASES) {
+  for (const one of CASES) {
+    const { id, title, run } = one;
     if (only && !only.includes(id)) continue;
+    const missing = lacks(one, host);
+    if (missing) {
+      results.push({ id, title, ok: null, skipped: missing });
+      continue;
+    }
     const kit = new Kit({ mount, element, host, timeout }, 100 + id);
     let error = null;
     try {

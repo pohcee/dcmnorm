@@ -870,31 +870,12 @@ async function openLoggedAlpha(opts) {
 }
 
 const MR = { studyInstanceUID: "1.2.826.0.1.3680043.10.1512.1", sopInstanceUID: A1("2.1") }; // F.STUDY_A1 (F loads in test.before)
-// The 3-frame MR as RLE Lossless (the wasm build has no RLE encoder): literal runs only, one segment per byte plane
-// (high bytes, then low), one fragment per frame.
-function rleMultiframe() {
+// The 3-frame MR as RLE Lossless (the wasm build has no RLE encoder).
+async function rleMultiframe() {
+  const { rleFragments } = await import("../src/testing/synthetic.js");
   const document = wasm.datasetRead(bytesOf(A1("2.1")));
   const raw = Uint8Array.from(document.dataset.find((e) => e.tag === 0x7fe00010).value);
-  const frameBytes = 24 * 20 * 2;
-  const literal = (plane) => {
-    const out = [];
-    for (let at = 0; at < plane.length; at += 128) {
-      const run = plane.subarray(at, Math.min(plane.length, at + 128));
-      out.push(run.length - 1, ...run);
-    }
-    if (out.length % 2) out.push(0x80); // pad: a no-op packet
-    return out;
-  };
-  const fragments = [0, 1, 2].map((k) => {
-    const frame = raw.subarray(k * frameBytes, (k + 1) * frameBytes);
-    const high = literal(frame.filter((_, i) => i % 2 === 1));
-    const low = literal(frame.filter((_, i) => i % 2 === 0));
-    const header = new Uint32Array(16);
-    header[0] = 2;
-    header[1] = 64;
-    header[2] = 64 + high.length;
-    return Uint8Array.from([...new Uint8Array(header.buffer), ...high, ...low]);
-  });
+  const fragments = rleFragments(raw, 24 * 20 * 2);
   const dataset = document.dataset.map((e) => (e.tag === 0x7fe00010 ? { tag: e.tag, vr: "OB", value: { offsetTable: [], fragments } } : e));
   return wasm.datasetWrite({ transferSyntaxUid: "1.2.840.10008.1.2.5", pixelDataElementOffset: null, fileMeta: [], dataset }, {});
 }
@@ -909,7 +890,7 @@ const TRANSCODES = [
 
 test("imageTexture equals the old export", async () => {
   for (const [name, ts] of TRANSCODES) {
-    const bytes = name === "RLE" ? rleMultiframe() : F.transcodedMultiframe(wasm, ts);
+    const bytes = name === "RLE" ? await rleMultiframe() : F.transcodedMultiframe(wasm, ts);
     const { source, log } = openLogged([{ path: "MR/I1", bytes }]);
     await source.ready;
     for (const k of [0, 1, 2]) {
