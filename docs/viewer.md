@@ -306,8 +306,16 @@ stored yet keeps its pane until its first series comes. The host decides who is 
 When a study is `revoked`, the one opened or a prior, the session ends: in the event itself the element is emptied, the
 workers are ended (with them every open file) and the textures dropped; then `closed` is told, with the reason.
 
-`demand()` gets what the panes are waiting for: the images in view, the series of the panes, the series panel's pictures
-and the next series. Prepared assets (`prepared`) are not asked for yet.
+`demand()` gets what the viewer is waiting for, as one list that replaces the one before: the images on the screens, then
+those the reader will scroll to (in the direction of the scrolling), then the rest of the shown series, the series panel's
+pictures and the series that are shown next. Only what isn't there yet is in it. It comes at most every 100 ms, not at all
+when nothing changed, and empty when the viewer closes.
+
+`prepared` is asked for what `dcmnorm-viewer/prepare` makes: the index of a series before its files are read, the pictures of
+the series panel, decoded frames and volumes. The pixels are the same with and without. Each asset is checked against the
+instances as they are now; one that is of an older version, cut short or of another format is not used, and the viewer makes
+that part itself. What it made itself it offers with `put`, when it has nothing else to do. A store that has nothing
+(`get` answers `null`, `put` answers `"declined"`) is always right.
 
 ### Testing a host's storage
 

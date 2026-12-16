@@ -1,11 +1,13 @@
 // A host that loses, repeats, merges and delays events while it lists, delivers, replaces, withdraws, corrects and fails objects at
 // random, against a model of what is stored: what the source answers and says is compared with the model all the while and,
-// once the host has come to rest, as a whole. The seed is in every message; DV_SEEDS=from-to runs others.
+// once the host has come to rest, as a whole. Its store of prepared assets takes what the viewer makes and gives whatever it
+// has, also what is out of date, sooner or later; a second viewer then opens the study from it. The seed is in every message; DV_SEEDS=from-to runs others.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const [FROM, TO] = (process.env.DV_SEEDS || "1-10").split("-").map(Number);
 const STEPS = 45;
+const HTJ2K = "1.2.840.10008.1.2.4.201";
 let K;
 let T;
 let R;
@@ -44,7 +46,9 @@ async function play(seed) {
   let next = 0;
   const fresh = (series, frames, sop) => {
     next += 1;
-    return T.syntheticImage({ study: studyUid, series: T.uid(700 + seed, series), sop: sop || T.uid(700 + seed, series, next), number: next, seriesNumber: series, rows: 12, cols: 12, levels: Array.from({ length: frames }, () => 1 + random.int(254)) });
+    const object = T.syntheticImage({ study: studyUid, series: T.uid(700 + seed, series), sop: sop || T.uid(700 + seed, series, next), number: next, seriesNumber: series, rows: 12, cols: 12, levels: Array.from({ length: frames }, () => 1 + random.int(254)) });
+    // One whose decoded frames are worth storing, or one that isn't.
+    return random.chance(0.6) ? { ...object, ...K.objectOf(K.wasm.transcode(object.bytes, HTJ2K)) } : object;
   };
   const storage = K.createFakeStorage();
   const study = storage.study(studyUid);
@@ -58,11 +62,12 @@ async function play(seed) {
     if (random.chance(0.2)) setTimeout(send, wait + random.int(30), event);
   };
   study.before = () => (random.chance(0.3) ? K.tick(random.int(6)) : undefined);
+  Object.assign(study.prepared, { takes: true, careless: true, before: () => (random.chance(0.4) ? K.tick(random.int(12)) : undefined) });
   model.note();
   study.list([fresh(1, 1), fresh(1, 1), fresh(2, 4)], { header: random.chance(0.7), summary: { studyInstanceUID: studyUid, modalities: ["CT"] } });
   model.note();
 
-  const source = K.openSource(storage, studyUid, { timing: { poll: 20, layout: 60 } });
+  const source = K.openSource(storage, studyUid, { timing: { poll: 20, layout: 60, again: 5, prepared: 8 } });
   open.add(source);
   const say = (text) => `seed ${seed}: ${text}`;
   const problems = [];
@@ -145,12 +150,32 @@ async function play(seed) {
     assert.deepEqual(shown.get(sop), { series: item.state.series, patient: item.given["00100010"].Value[0].Alphabetic }, say(`the row of ${sop}`));
     for (let k = 0; k < frames; k += 1) assert.equal(K.middle(await K.image(source, item.object, k)), levels[k], say(`${sop} frame ${k} at rest`));
   }
+  const note = (of) => Object.entries(of.preparedStats).forEach(([kind, n]) => { used[kind] = (used[kind] || 0) + n; });
+  note(source);
   source.close();
+
+  // Another viewer, from what is in the store now. Every third asset there is of something else.
+  [...study.prepared.assets.values()].filter((_, i) => i % 3 === 0).forEach((asset) => study.prepared.add({ ...asset, from: asset.from.map((f) => ({ ...f, content: "c99" })), bytes: new ArrayBuffer(asset.bytes.byteLength) }));
+  const second = K.openSource(storage, studyUid);
+  open.add(second);
+  await second.ready;
+  for (const item of study.items.values()) {
+    const { sop, frames, levels } = item.object;
+    if (item.state.bytes !== "complete") continue;
+    for (let k = 0; k < frames; k += 1) assert.equal(K.middle(await K.image(second, item.object, k)), levels[k], say(`${sop} frame ${k} opened again`));
+    const rows = (await K.metadata(second, studyUid)).series.flatMap((s) => s.instances);
+    assert.equal(rows.find((i) => i.SOPInstanceUID === sop).PatientName, item.given["00100010"].Value[0].Alphabetic, say(`the row of ${sop} opened again`));
+  }
+  note(second);
+  second.close();
   await K.tick(20);
   assert.equal(storage.disk.openHandles(), 0, say("no file is open"));
   assert.deepEqual(problems, []);
 }
 
+const used = {}; // of the prepared assets, over all seeds
+
 test("whatever is lost, repeated, merged or late: never a wrong picture, never complete too early, and right in the end", { timeout: 120000 }, async () => {
   for (let seed = FROM; seed <= TO; seed += 1) await play(seed);
+  if (TO - FROM >= 9) for (const kind of ["index", "frames", "refused"]) assert.ok(used[kind] > 0, `no ${kind} in any of them: ${JSON.stringify(used)}`);
 });

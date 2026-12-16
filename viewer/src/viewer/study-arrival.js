@@ -8,11 +8,10 @@
  *    measurements.
  *  - Every pane says when its study or its series isn't all there, or has an image that failed (.hud-arrival), and so do the
  *    status bar (#arrival-status) and the series panel. The wording comes from here only (arrivalText).
- *  - The source is told what the panes are waiting for (demand), at most every DEMAND_MS.
+ *  - The source is told what the panes show (demand): what of it isn't here is asked of the host.
  */
 (function (DV, $) {
 
-const DEMAND_MS = 100;
 const FAILURES_NAMED = 8;
 
 const images = (n) => `${n} image${n === 1 ? "" : "s"}`;
@@ -47,8 +46,7 @@ class StudyArrival {
     this._states = new Map(); // study uid -> its state, until the next change
     this._waiting = new Map(); // study uid -> {reload, sops} to apply
     this._running = new Set();
-    this._demandTimer = null;
-    this._demandedAt = -Infinity;
+    this._positions = new Map(); // pane -> {series, at, direction} of the last look
     source.on("studychanged", (event) => this._changed(event));
     seriesPanel.arrivalOf = (uid) => this.stateOf(uid);
     const previous = grid.onPanesChanged;
@@ -169,68 +167,59 @@ class StudyArrival {
   // ---- demand ----
 
   _demandSoon() {
-    if (this._demandTimer !== null || typeof this.source.demand !== "function") return;
-    this._demandTimer = setTimeout(() => {
-      this._demandTimer = null;
-      if (this.closed) return;
-      this._demandedAt = performance.now();
-      this.source.demand(this.wanted());
-    }, Math.max(0, this._demandedAt + DEMAND_MS - performance.now()));
+    if (!this.closed && typeof this.source.demand === "function") this.source.demand(() => this.shown());
   }
 
-  // The DemandItems (contract section 4), each with its study: the image of each pane, the active pane's first; the rest of
-  // the panes' series; the pictures of the series panel; the next series that no pane shows. Only what isn't here.
-  wanted() {
-    const items = [];
-    const said = new Set();
-    const add = (studyUid, key, item) => {
-      if (said.has(`${studyUid}/${key}`)) return;
-      said.add(`${studyUid}/${key}`);
-      items.push({ studyUid, ...item });
-    };
+  // What the panes show and what comes next, as the source takes it (src/core/storage/demand.js demandOf). The active pane is
+  // the first one; a pane's direction is the way its last image differs from the one before.
+  shown() {
     const { controllers, activeController } = this.grid;
     const panes = [activeController, ...controllers.filter((c) => c !== activeController)].filter((c) => c && !c.destroyed && c.studyEntry && c.selectedSeries);
-    const here = (uid, series) => {
-      const state = this.stateOf(uid);
-      const of = state && state.series.get(series.seriesInstanceUID);
-      return !of || of.complete >= of.total;
-    };
-    const addImage = (image, frameIndex, priority) => {
-      if (!image || this.studyStore.imageArrived(image, frameIndex)) return;
-      const frames = DV.getFrameCountForInstance(image) > 1 ? { frames: [frameIndex, 1] } : {};
-      add(image.studyInstanceUID, `${image.sopInstanceUID}:${frameIndex}`, { sop: image.sopInstanceUID, ...frames, priority });
-    };
-    const addSeries = (uid, series, priority) => {
-      if (series && !here(uid, series)) add(uid, series.seriesInstanceUID, { series: series.seriesInstanceUID, priority });
-    };
-    for (const pane of panes) {
-      const uid = pane.studyEntry.studyInstanceUID;
-      const image = pane.getSelectedImageInstance();
-      if (pane.mprController.active || pane.mprController.buildingVolume || !image) addSeries(uid, pane.selectedSeries, "interactive");
-      else addImage(image, pane.selectedFrameIndex || 0, "interactive");
-    }
-    for (const pane of panes) addSeries(pane.studyEntry.studyInstanceUID, pane.selectedSeries, "visible");
+    const pictures = [];
     for (const entry of this.studyStore.entries.values()) {
       if (!entry.loaded || !this.seriesPanel.isPanelExpanded(entry.studyInstanceUID)) continue;
-      for (const series of entry.seriesList) {
-        const picture = series.representative;
-        if (picture && picture.sopInstanceUID && this.source.instanceState(entry.studyInstanceUID, picture.sopInstanceUID)) {
-          addImage({ ...picture, studyInstanceUID: entry.studyInstanceUID }, picture.frameIndex || 0, "thumbnail");
-        }
+      for (const { representative: picture } of entry.seriesList) {
+        if (!picture || !picture.sopInstanceUID || !this.source.instanceState(entry.studyInstanceUID, picture.sopInstanceUID)) continue;
+        pictures.push({ studyUid: entry.studyInstanceUID, sop: picture.sopInstanceUID, frame: picture.frameIndex || 0, frames: DV.getFrameCountForInstance(picture) });
       }
     }
-    const lead = panes[0];
-    if (lead) {
-      const shown = new Set(panes.map((pane) => pane.selectedSeries.seriesInstanceUID));
-      const uid = lead.studyEntry.studyInstanceUID;
-      addSeries(uid, lead.studyEntry.seriesList.slice(lead.seriesIndex + 1).find((series) => !shown.has(series.seriesInstanceUID) && !here(uid, series)), "next");
-    }
-    return items;
+    return { panes: panes.map((pane) => this._shownIn(pane)), pictures, next: this._nextSeries(panes) };
+  }
+
+  _shownIn(pane) {
+    const { studyInstanceUID } = pane.studyEntry;
+    const series = pane.selectedSeries.seriesInstanceUID;
+    const images = DV.getSeriesImageInstances(pane.selectedSeries).map((image) => ({ sop: image.sopInstanceUID, frames: DV.getFrameCountForInstance(image) }));
+    const isVolume = pane.mprController.active || pane.mprController.buildingVolume || !pane.getSelectedImageInstance();
+    const at = { image: pane.selectedSeriesImageIndex, frame: pane.selectedFrameIndex || 0 };
+    const before = this._positions.get(pane);
+    const isSame = before && before.series === pane.selectedSeries;
+    const went = isSame ? Math.sign(at.image - before.at.image || at.frame - before.at.frame) : 0;
+    const direction = went || (isSame ? before.direction : 1);
+    this._positions.set(pane, { series: pane.selectedSeries, at, direction });
+    const tiles = !isVolume && pane.tileMode && pane.tileMode.active ? pane.tileMode.shownPositions() : [];
+    const shown = isVolume ? [] : tiles.length ? tiles : [at];
+    return { studyUid: studyInstanceUID, series, images, shown, direction };
+  }
+
+  // The next series of the active pane's study that no pane shows and that isn't all here.
+  _nextSeries(panes) {
+    const [lead] = panes;
+    if (!lead) return null;
+    const shown = new Set(panes.map((pane) => pane.selectedSeries.seriesInstanceUID));
+    const studyUid = lead.studyEntry.studyInstanceUID;
+    const state = this.stateOf(studyUid);
+    const isHere = ({ seriesInstanceUID }) => {
+      const of = state && state.series.get(seriesInstanceUID);
+      return !of || of.complete >= of.total;
+    };
+    const next = lead.studyEntry.seriesList.slice(lead.seriesIndex + 1).find((series) => !shown.has(series.seriesInstanceUID) && !isHere(series));
+    return next ? { studyUid, series: next.seriesInstanceUID } : null;
   }
 
   close() {
     this.closed = true;
-    clearTimeout(this._demandTimer);
+    this._positions.clear();
     this._states.clear();
     this._waiting.clear();
   }

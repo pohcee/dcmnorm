@@ -23,7 +23,7 @@ class Prepared implements PreparedStore {
     const asset = this.assets.get(JSON.stringify(key));
     if (!asset || !formats.includes(asset.format)) return null;
     const readable: WorkerReadable = { kind: "bytes", bytes: new Uint8Array(asset.bytes) };
-    return { format: asset.format, meta: asset.meta, readable };
+    return { format: asset.format, from: asset.from, meta: asset.meta, readable };
   }
   async put(asset: PreparedAsset) {
     this.assets.set(JSON.stringify(asset.key), asset);

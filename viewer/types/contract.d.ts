@@ -62,7 +62,7 @@ export interface StudyStorage {
 
 /**
  * An open study. `preparer.run` (dcmnorm-viewer/prepare) uses `readable`, `headers` and `snapshot` of it, the viewer all
- * but `prepared`.
+ * of it.
  */
 export interface StudyHandle {
   studyUid: string;
@@ -72,7 +72,7 @@ export interface StudyHandle {
   headers(sops: string[]): AsyncIterable<InstanceHeader>;
   readable(sop: string): Promise<WorkerReadable>;
   prepared: PreparedStore;
-  /** Replaces what was demanded before. */
+  /** Replaces what was demanded before. The list is empty when the viewer waits for nothing, and before close(). */
   demand(items: DemandItem[]): void;
   close(): void;
 }
@@ -205,9 +205,17 @@ export interface PreparedAsset {
   bytes: ArrayBuffer;
 }
 
-/** Not used yet: the viewer asks for none. `null` and "declined" are always legal answers. */
+/** An asset as the store gives it. `from` is the one that it was made with; without it the asset isn't used. */
+export interface StoredAsset {
+  format: string;
+  from: AssetSource[];
+  meta: object;
+  readable: WorkerReadable;
+}
+
+/** `null` and "declined" are always legal answers: the viewer shows the same pixels, only later. */
 export interface PreparedStore {
-  get(key: AssetKey, formats: string[]): Promise<{ format: string; meta: object; readable: WorkerReadable } | null>;
+  get(key: AssetKey, formats: string[]): Promise<StoredAsset | null>;
   put(asset: PreparedAsset): Promise<"stored" | "declined">;
 }
 

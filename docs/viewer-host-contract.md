@@ -230,7 +230,8 @@ interface DemandItem {
 - Order within a priority is order of need. `interactive` is what a person is looking at an empty pane for.
 - Call it when the first snapshot is laid out, when panes or layout change, and during scrolling at most every 100 ms.
 - It's a request, not a promise. The host answers by things arriving, or by `failed`.
-- Demand lasts as long as the handle. The host drops it on `close()` or when the page is gone.
+- Demand lasts as long as the handle. The viewer empties it before `close()`; the host drops it on `close()` and when the page is
+  gone.
 - The viewer MUST NOT demand the whole study "to be safe". The host already fetches the rest of an open study.
 
 ## 5. Preparing
@@ -328,7 +329,8 @@ between pages. `frames` MUST be readable one frame at a time, so showing one ima
 
 ```ts
 interface PreparedStore {
-  get(key: AssetKey, formats: string[]): Promise<{ format: string; meta: object; readable: WorkerReadable } | null>;
+  get(key: AssetKey, formats: string[]): Promise<{ format: string; from: AssetSource[]; meta: object;
+                                                   readable: WorkerReadable } | null>;
   put(asset: PreparedAsset): Promise<"stored" | "declined">;
 }
 ```
@@ -338,7 +340,11 @@ interface PreparedStore {
 - The host returns an asset only if its format is in the list and its `from` is, as a whole, what the plan says now (5.1): every
   `content` and `headerContent` matches, and for an `index` or a `volume` the instances are all those of the series, no more and no
   fewer, not only each entry by itself. Other ones it drops.
-- The viewer SHOULD `put` what it had to make itself for a study it opened unprepared.
+- `get` gives `from` as the asset was made with. The viewer checks it again, with the format and the length of the bytes, against
+  what it shows at that moment; one that doesn't fit, or comes without `from`, is as if it weren't there.
+- An asset may come while the study is open. It is used for what isn't decoded yet; what is on the screen stays.
+- The viewer SHOULD `put` what it had to make itself for a study it opened unprepared. It offers one at a time, while it has
+  nothing more urgent to do. `declined` changes nothing; a kind that is always declined is not offered for ever.
 
 ## 6. What will be needed, without a viewer
 

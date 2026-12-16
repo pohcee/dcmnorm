@@ -284,6 +284,15 @@
       return Number(this.win.devicePixelRatio) > 0 ? Number(this.win.devicePixelRatio) : 1;
     }
 
+    /** The images on the screen: [{image, frame}] (an index among the series' images, and a frame of it), in cell order. */
+    shownPositions() {
+      const { positions } = this;
+      const [rows, cols] = G().GRIDS[this._grid];
+      const first = this._firstOf(positions);
+      const shown = Array.from({ length: rows * cols }, (_, i) => positions.at(first + i)).filter(Boolean);
+      return shown.map(({ imageIndex, frameIndex }) => ({ image: imageIndex, frame: frameIndex }));
+    }
+
     // ---- drawing ----
 
     render() {

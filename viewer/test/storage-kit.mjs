@@ -35,6 +35,49 @@ export function listedStudy(n = 1, { listing = "complete", header = true, ...sha
   return { storage, study, ...made };
 }
 
+/** A Part 10 file as a TestObject: what a host stores, and the header it gives (no File Meta, no Pixel Data). */
+export function objectOf(bytes) {
+  const header = JSON.parse(wasm.readJson(bytes, { format: "standard", keyStyle: "hex" }));
+  for (const [tag, element] of Object.entries(header)) {
+    if (tag.startsWith("0002") || tag === "7FE00010") delete header[tag];
+    else if (element.BulkDataURI) header[tag] = { vr: element.vr };
+  }
+  const flat = JSON.parse(wasm.readJson(bytes));
+  return {
+    study: flat.StudyInstanceUID, series: flat.SeriesInstanceUID, sop: flat.SOPInstanceUID, sopClass: flat.SOPClassUID,
+    transferSyntax: flat.TransferSyntaxUID, frames: Number(flat.NumberOfFrames) || 1, size: bytes.length, header, bytes,
+  };
+}
+
+/** A storage that has all of `files`' study -> {storage, study, studyUid, objects}. */
+export async function storedStudy(files, { arrive = true } = {}) {
+  const objects = files.map(objectOf);
+  const studyUid = objects[0].study;
+  const storage = createFakeStorage();
+  const study = storage.study(studyUid);
+  study.list(objects, { listing: "complete", summary: summaryOf(studyUid, objects) });
+  if (arrive) for (const { sop } of objects) await study.arrive(sop);
+  return { storage, study, studyUid, objects };
+}
+
+/** Everything that the preparer plans for the study as it is now, made -> PreparedAsset[]. */
+export async function preparedOf({ storage, study, studyUid }, opts = {}) {
+  const { createPreparer } = await import("../src/prepare/index.js");
+  const preparer = createPreparer({ workers: 2, createWorker: inProcessWorker(), ...opts });
+  const handle = await storage.open(studyUid);
+  try {
+    const { instances, listing } = study.snapshot();
+    const headers = instances.map(({ sop }) => ({ sop, dicom: study._item(sop).given }));
+    const assets = [];
+    for (const item of preparer.plan(instances, headers, listing)) assets.push(...(await preparer.run(item, { handle })));
+    return assets;
+  } finally {
+    handle.close();
+    preparer.close();
+    study.calls = Object.fromEntries(Object.keys(study.calls).map((k) => [k, 0]));
+  }
+}
+
 /** The displayed level in the middle of a grey texture answer's layer. */
 export function middle({ texture, dataBytes }, layer = 0) {
   const width = texture.width;

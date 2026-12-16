@@ -16,6 +16,64 @@ const coded = (code, message) => Object.assign(new Error(message), { code });
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
 /**
+ * The prepared store (5.3) of one study. `assets` (by key) is what it has, each {key, format, from, meta, bytes}; put() adds
+ * to it when `takes` is set. It gives an asset that is made of what the study has now, unless it is `careless`: then it
+ * gives whatever is under the key. before(call, key) is awaited first and may throw, as FakeStudy's.
+ */
+class FakePrepared {
+  constructor(study) {
+    this.study = study;
+    this.assets = new Map();
+    this.takes = false;
+    this.careless = false;
+    this.before = async () => {};
+    this.asked = []; // the keys that get() was called with
+    this.offered = []; // what put() was called with
+    this._files = new Map(); // asset -> Promise of its file
+    this.store = { get: (key, formats) => this._get(key, formats), put: (asset) => this._put(asset) };
+  }
+
+  static nameOf({ kind, uid, params }) {
+    return JSON.stringify([kind, uid, params === undefined ? null : params]);
+  }
+
+  add(...assets) {
+    for (const asset of assets) this.assets.set(FakePrepared.nameOf(asset.key), asset);
+  }
+
+  _isCurrent({ key, from }) {
+    const states = this.study.states();
+    const named = new Map(from.map((f) => [f.sop, f]));
+    const ofSeries = key.kind === "index" || key.kind === "volume";
+    const now = states.filter((s) => (ofSeries ? s.series === key.uid && s.bytes !== "removed" && s.bytes !== "failed" : named.has(s.sop)));
+    return now.length === from.length && now.every((s) => {
+      const f = named.get(s.sop);
+      return f && f.content === s.content && (key.kind !== "index" || f.headerContent === s.headerContent);
+    });
+  }
+
+  async _get(key, formats) {
+    this.asked.push(clone(key));
+    await this.before("get", key);
+    const asset = this.assets.get(FakePrepared.nameOf(key));
+    if (!asset || (!this.careless && !(formats.includes(asset.format) && this._isCurrent(asset)))) return null;
+    const { format, from, meta, bytes } = asset;
+    const { storage } = this.study;
+    if (!this._files.has(asset)) this._files.set(asset, storage.disk.write(`prepared-${(storage.files += 1)}`, new Uint8Array(bytes)));
+    const handle = await this._files.get(asset);
+    return { format, from: clone(from), meta: clone(meta), readable: { kind: "opfs", handle } };
+  }
+
+  async _put(asset) {
+    this.offered.push(asset);
+    await this.before("put", asset.key);
+    if (!this.takes) return "declined";
+    this.add(asset);
+    return "stored";
+  }
+}
+
+/**
  * One study of the fake storage. Objects are TestObjects (synthetic.js), or anything with {series, sop, sopClass,
  * transferSyntax, frames, size, header, bytes}. Each change makes a new revision and an event.
  */
@@ -36,6 +94,8 @@ class FakeStudy {
     this.before = async () => {};
     this.calls = { open: 0, snapshot: 0, changes: 0, headers: 0, readable: 0 };
     this.demands = [];
+    /** The study's prepared assets (FakePrepared): none, and none is taken, unless the test says so. */
+    this.prepared = new FakePrepared(this);
   }
 
   _change(items, level = false) {
@@ -224,7 +284,7 @@ class FakeHandle {
     this._study = study;
     this._listeners = new Set();
     this.closed = false;
-    this.prepared = { get: async () => null, put: async () => "declined" };
+    this.prepared = study.prepared.store;
   }
 
   tell(event) {

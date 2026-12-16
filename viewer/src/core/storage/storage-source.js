@@ -13,6 +13,10 @@
 //   during which a version moved on is run again; what it decoded is dropped. Frames that came from a prefix count as another
 //   version once the object is whole: a part may have been withdrawn and replaced in between, with the events merged into one.
 // - Nothing is stored: no frame-index cache. A BulkDataURI in a header is never followed.
+// - Where the host has prepared assets (handle.prepared; prepared.js checks every one of them), they are used in place of
+//   reading and decoding: a series' index for its files' headers (the file is then asked for only when something has to be
+//   read from it), thumbnails, frames and volumes. They never hold anything up for longer than `prepared` ms, and nothing
+//   depends on one. What had to be made without is offered to the host's store.
 // - `revoked` closes the source at once: workers ended (their access handles with them), nothing of the study kept.
 //
 // Beyond WasmSource's surface:
@@ -23,7 +27,7 @@
 //   contentVersion(studyUid, seriesUid, sop?)  a text that changes when what was decoded from the instance is no longer its
 //                              content ("" until then; without studyUid: in whichever study it is); without sop: from the series, or when its list of instances changes
 //   arrived(studyUid, sop, frameIndex?)        whether a request for that frame (without one: the whole object) needs no waiting
-//   demand(items)              [{studyUid, sop | series, frames?, priority}] for the handles' demand() (section 4)
+//   demand(view)               what the panes show (demand.js), for the handles' demand() (section 4)
 //   on("studychanged", fn)     {studyUid, layout: boolean (studies.metadata has something new), summary, replaced: Set(sop: what
 //                              was drawn of it is wrong), reread: Set(sop), arrived: Set(sop), failed: Set(sop)}; merged over
 //                              `gather` ms, but for `replaced`, `failed` and removals, which are told at once
@@ -32,11 +36,20 @@
 // Loaded as a module script; registers globalThis.DVStorageStudySource, which DVStudySource.create("storage", opts) uses.
 
 import { DATA_PENDING, STORAGE_FAILED, STUDY_NOT_FOUND, UNSUPPORTED } from "../../errors.js";
-import { coded, frameCountOf } from "../decode/frame-jobs.js";
+import { coded, bySopFile, fitDimensionsToViewport, frameCountOf, renderOptions } from "../decode/frame-jobs.js";
+import { withAskedWindow } from "../decode/frame-texture.js";
 import { isVideo } from "../decode/video-source.js";
+import { needsResample } from "../decode/volume-texture.js";
 import { WasmStudySource } from "../decode/wasm-source.js";
 import { studySummary } from "../index/file-index.js";
+import viewerCore from "../viewer-core/index.js";
+import { THUMB_VIEWPORT } from "../../prepare/formats.js";
+import { frameSlabs, indexParts, storedVolume } from "../../prepare/series-assets.js";
+import { Demand } from "./demand.js";
+import { PreparedAssets, fromOf } from "./prepared.js";
 import { StudyCatalog, damaged } from "./storage-index.js";
+
+const VC = viewerCore;
 
 // No `render`: a pane draws the stored image or nothing. (studies.render still answers: the series list's small pictures and
 // the colour images that the browser draws itself come from it.)
@@ -49,6 +62,8 @@ const TIMING = Object.freeze({
   gather: 400, // between two "studychanged" that are not urgent
   reindex: 300, // between two looks at an object that is still arriving
   layout: 2000, // `ready` waits no longer than this for headers
+  prepared: 1000, // and nothing longer than this for the store of prepared assets
+  again: 2000, // an asset that wasn't there is asked for again after this
 });
 const HEADER_BATCH = 200; // headers asked of the host in one call
 const READ_BATCH = 16; // files read by one job
@@ -104,10 +119,13 @@ class StudyLink {
     this._asking = false; // a headers() call is running
     this._askLater = false; // the last one failed: the next poll asks again
     this._reading = 0;
-    this.wanted = new Set(); // what the viewer's last demand() named first: read first
+    this.wanted = new Map(); // sop -> its place in the viewer's last demand(): read in that order
     this.wantedSeries = new Set();
     this._news = this._noNews();
     this._toldAt = 0;
+    this.prepared = new PreparedAssets({ store: null, timing: source.timing });
+    this._indexes = new Map(); // series -> {name (what it is made of), isHeld, index, isOffered}
+    this._indexesAt = -1; // the revision of the last look at them
   }
 
   get closed() {
@@ -143,6 +161,7 @@ class StudyLink {
       if (signal.aborted) stop();
     });
     if (!this.handle) throw coded(STORAGE_FAILED, "the storage gave no study");
+    this.prepared = new PreparedAssets({ store: this.handle.prepared, timing: this.source.timing, isBusy: () => this.source.hasPendingInteractive() });
     // Listened to before the snapshot is asked for: nothing can change between the two unheard.
     this._unsubscribe = this.handle.subscribe((event) => this._heard(event));
     const snapshot = await this._ask(() => this.handle.snapshot());
@@ -277,12 +296,14 @@ class StudyLink {
 
   _plan() {
     if (this.closed || !this.catalog.known) return;
+    this._lookForIndexes();
     this._askHeaders();
     this._layHeaders();
     this._readFiles();
     this._stopTimer("poll");
     const { poll, idle } = this.source.timing;
     const open = this.hinted > this.catalog.revision || this.catalog.listing !== "complete" || [...this.catalog.entries.values()].some((e) => e.state.bytes !== "removed" && (e.read !== "complete" || e.trouble || e.state.bytes !== "complete"));
+    if (!open) this._offerIndexes();
     this._timer("poll", open ? poll : idle, () => {
       for (const entry of this.catalog.entries.values()) {
         entry.retry = true;
@@ -293,10 +314,77 @@ class StudyLink {
     });
   }
 
+  // ---- prepared indexes ----------------------------------------------------------------------------------------------------
+
+  // Asks the store for the index of every series that is all there and of which a file has yet to be read. Its headers and
+  // files are left alone meanwhile, for no longer than timing.prepared.
+  _lookForIndexes() {
+    const { catalog, prepared } = this;
+    if (!prepared.canGet || catalog.listing !== "complete" || this._indexesAt === catalog.revision) return;
+    this._indexesAt = catalog.revision;
+    for (const series of new Set([...catalog.entries.values()].map((e) => e.state.series))) {
+      const unread = catalog.heldEntries(series).some((e) => e.read !== "complete" || e.headerStale);
+      const name = unread ? this._seriesName(series) : null;
+      const known = this._indexes.get(series);
+      if (!name || (known && known.name === name)) continue;
+      this._lookForIndex(series, name);
+    }
+  }
+
+  // What an index of the series is made of now, as a text; null while it can have none.
+  _seriesName(series) {
+    const from = fromOf(this.catalog.heldEntries(series), { header: true });
+    return from && JSON.stringify(from);
+  }
+
+  async _lookForIndex(series, name) {
+    const look = { name, isHeld: true, index: null, isOffered: false };
+    this._indexes.set(series, look);
+    const release = () => {
+      look.isHeld = false;
+      this._plan();
+    };
+    const timer = setTimeout(release, this.source.timing.prepared);
+    const index = await this.prepared.index(series, () => fromOf(this.catalog.heldEntries(series), { header: true }));
+    clearTimeout(timer);
+    look.isHeld = false;
+    if (this.closed) return;
+    if (index && this._seriesName(series) === name) {
+      look.index = index;
+      this.source._indexed(this, series, index);
+    }
+    this._after();
+  }
+
+  _isHeld(entry) {
+    const look = this._indexes.get(entry.state.series);
+    return !!look && look.isHeld;
+  }
+
+  /** The prepared index of the series as it is now, or null. */
+  indexOf(series) {
+    const look = this._indexes.get(series);
+    return look && look.index && this._seriesName(series) === look.name ? look.index : null;
+  }
+
+  // Once the study is all there and read: the indexes that the store didn't have.
+  _offerIndexes() {
+    const { catalog } = this;
+    if (catalog.listing !== "complete" || this._offeredAt === catalog.revision) return;
+    this._offeredAt = catalog.revision;
+    for (const series of new Set([...catalog.entries.values()].map((e) => e.state.series))) {
+      const entries = catalog.heldEntries(series);
+      const from = fromOf(entries, { header: true });
+      const isRead = (e) => e.read === "complete" && e.record && e.header && !e.headerStale && !e.damage && !e.trouble;
+      if (!from || entries.every((e) => e.indexed) || !entries.every(isRead)) continue;
+      this.prepared.offerIndex(series, () => this.source._makeIndex(this, series, JSON.stringify(from)), from);
+    }
+  }
+
   // The host's headers that are ready and not here.
   async _askHeaders() {
     if (this._asking || this._askLater) return;
-    const entries = [...this.catalog.entries.values()].filter((e) => e.state.header === "ready" && !e.dicomAsked && e.state.bytes !== "removed").slice(0, HEADER_BATCH);
+    const entries = [...this.catalog.entries.values()].filter((e) => e.state.header === "ready" && !e.dicomAsked && (!e.indexed || e.headerStale) && e.state.bytes !== "removed" && !this._isHeld(e)).slice(0, HEADER_BATCH);
     if (!entries.length) return;
     this._asking = true;
     const asked = new Map(entries.map((e) => [e.sop, { entry: e, of: e.state.headerContent }]));
@@ -316,6 +404,8 @@ class StudyLink {
         asked.delete(value.sop);
         // Corrected while it was on its way: asked for again (dicomAsked is false then).
         if (ask.entry.state.headerContent !== ask.of) continue;
+        // Its series' index came first: that is this header, with the file's.
+        if (ask.entry.indexed && !ask.entry.headerStale) continue;
         Object.assign(ask.entry, { dicom: value.dicom, headerStale: true, headerMisses: 0, trouble: null });
         this._layHeaders(false);
       }
@@ -325,6 +415,7 @@ class StudyLink {
     if (this.closed) return;
     // One that is ready and doesn't come: told after a few times, and asked for with every poll.
     for (const { entry } of asked.values()) {
+      if (entry.indexed && !entry.headerStale) continue;
       entry.headerMisses = (entry.headerMisses || 0) + 1;
       if (entry.headerMisses > 2) this.source._troubled(this, entry, { code: STORAGE_FAILED, message: (failed && failed.message) || "its header could not be read", retrying: true });
     }
@@ -348,6 +439,7 @@ class StudyLink {
     looks.forEach(({ entry, version, dicom }, i) => {
       entry.laying = false;
       const result = results[i];
+      if (entry.indexed) return;
       if (entry.dicom !== dicom || entry.version !== version) entry.headerStale = true;
       else if (result.kind === "dicom") this.source._laid(this, entry, result.metadata);
       else {
@@ -361,7 +453,7 @@ class StudyLink {
   // Whether there are bytes of the entry that a look at the file would learn something from.
   _readable(entry) {
     const { state } = entry;
-    if (entry.reading || entry.laying || entry.damage || (entry.trouble && !entry.retry)) return false;
+    if (entry.reading || entry.laying || entry.damage || (entry.trouble && !entry.retry) || this._isHeld(entry)) return false;
     // A host's header that is on its way is waited for: the file's own could show what was corrected.
     if (state.header === "ready" && !entry.dicom) return false;
     if (entry.dicom && entry.headerStale && entry.read === "none") return false; // laid out first
@@ -377,12 +469,13 @@ class StudyLink {
 
   _readFiles() {
     const most = Math.max(2, this.source.poolSize + 1);
-    const asked = new Set(this.wanted);
-    for (const { sops } of this.waiters) if (sops) for (const sop of sops) asked.add(sop);
+    // What a request waits for, then what the demand names, in its order.
+    const asked = new Map(this.wanted);
+    for (const { sops } of this.waiters) if (sops) for (const sop of sops) asked.set(sop, -1);
     while (this._reading < most) {
       const ready = [...this.catalog.entries.values()].filter((e) => this._readable(e));
       if (!ready.length) break;
-      const wanted = ready.filter((e) => asked.has(e.sop));
+      const wanted = ready.filter((e) => asked.has(e.sop)).sort((a, b) => asked.get(a.sop) - asked.get(b.sop));
       const unseen = ready.filter((e) => !e.record);
       const shown = ready.filter((e) => this.wantedSeries.has(e.state.series));
       const [batch, priority] = wanted.length ? [wanted, "interactive"] : shown.length ? [shown, "visible"] : unseen.length ? [unseen, "thumbnail"] : [ready, "prefetch"];
@@ -495,6 +588,8 @@ class StudyLink {
     this.handle = null;
     this.wake();
     this.waiters.clear();
+    this.prepared.close();
+    this._indexes.clear();
     this.catalog = new StudyCatalog(this.studyUid);
     this._news = this._noNews();
   }
@@ -524,6 +619,8 @@ export class StorageStudySource extends WasmStudySource {
     this._links = new Map(); // study uid -> {link, opened: Promise}
     this._relatedTo = new Set(); // the studies that the host named
     this._kept = new Map(); // `${study}/${sop}` -> Set(LRU key)
+    this._demand = new Demand({ here: { image: (...of) => this._isHere(...of), series: (...of) => this._isSeriesHere(...of) }, send: (uid, items) => this._sayDemand(uid, items) });
+    this._reading = new Map(); // name -> a read of the store that runs (_shared)
     this._index = { patients: [{ patientKey: PATIENT, studies: [] }], studies: new Map(), files: new Map(), unreadable: [], skipped: { byKind: {} }, warnings: [], dicomdir: null };
     this._patient = this._index.patients[0];
     if (!this.studyUid) throw coded(STUDY_NOT_FOUND, "no study to open was named (studyUid)");
@@ -638,7 +735,7 @@ export class StorageStudySource extends WasmStudySource {
   // A record in the shape that frame-jobs.js and the index use. It is of one version of its instance.
   _newRecord(link, entry, metadata, more = {}) {
     if (entry.record) this._records.delete(entry.record.id);
-    entry.record = { id: `${link.studyUid}/${entry.sop}#${entry.version}`, path: entry.sop, readable: null, size: entry.state.size, sop: entry.sop, lastModified: undefined, frameIndex: null, ...more };
+    entry.record = { id: `${link.studyUid}/${entry.sop}#${entry.version}`, path: entry.sop, readable: null, size: entry.state.size, sop: entry.sop, lastModified: undefined, frameIndex: null, owner: { link, entry }, ...more };
     this._placeRecord(link, entry, metadata);
     this._records.set(entry.record.id, entry.record);
   }
@@ -655,7 +752,7 @@ export class StorageStudySource extends WasmStudySource {
 
   // What was decoded from the entry is not its content (any more): its record starts anew, without bytes.
   _dropRecord(link, entry) {
-    Object.assign(entry, { needBytes: 0, looked: undefined, resume: null, lookAgain: 0, drawn: false, headerStale: !!entry.dicom });
+    Object.assign(entry, { needBytes: 0, looked: undefined, resume: null, lookAgain: 0, drawn: false, headerStale: !!entry.dicom, indexed: false, header: null });
     this._dropTextures(link, entry.sop);
     if (entry.record) this._newRecord(link, entry, entry.record.metadata, { standIn: entry.record.standIn });
   }
@@ -707,7 +804,61 @@ export class StorageStudySource extends WasmStudySource {
     this._setMetadata(link, entry, result.metadata, () => this._newRecord(link, entry, result.metadata));
     Object.assign(entry.record, { readable, size: result.size, frameIndex: index || null });
     entry.read = whole ? "complete" : "partial";
+    entry.indexed = readable === null;
+    entry.header = whole ? result.metadata : null;
     news.arrived.add(entry.sop);
+  }
+
+  // The same out of the series' prepared index: the file isn't asked for until something is read from it (_openFile).
+  _indexed(link, series, index) {
+    const results = new Map(index.instances.map((result) => [result.id, result]));
+    for (const entry of link.catalog.heldEntries(series)) {
+      const result = results.get(entry.sop);
+      if (!result || result.kind !== "dicom" || result.facts.sop !== entry.sop || result.facts.study !== link.studyUid) continue;
+      if (entry.read === "complete" && !entry.headerStale) continue;
+      Object.assign(entry, { headerStale: false, retry: false, trouble: null, damage: null, needBytes: 0, resume: null, dicomAsked: false, headerMisses: 0 });
+      this._read(link, entry, null, result, true);
+    }
+  }
+
+  // The index of a series that was read from its files, as encodeIndex takes it; null when it isn't what `name` says any more.
+  async _makeIndex(link, series, name) {
+    const isNow = () => !this.closed && !link.closed && link._seriesName(series) === name;
+    if (!isNow()) return null;
+    const entries = link.catalog.heldEntries(series);
+    const quiet = { id: "index", priority: "background", jobs: [], cancelled: false };
+    await Promise.all(entries.map((entry) => this._openFile(entry.record)));
+    const records = entries.map(({ sop, header, record }) => ({ id: sop, metadata: header, size: record.size, readable: record.readable, frameIndex: record.frameIndex }));
+    const parts = await indexParts(series, records, {
+      maxVolumeBytes: this.maxVolumeBytes,
+      planVolume: (of) => super._planVolume(quiet, of),
+      describeSlide: async (message) => {
+        const { wholeRead, wholeReads, ...layout } = await this._job(quiet, "wsiLayout", { ...message, wholeReadMaxBytes: this.wholeReadMaxBytes });
+        return layout;
+      },
+    });
+    const instances = records.map(({ id, size, metadata, frameIndex }) => ({ sop: id, size, metadata, frameIndex }));
+    return isNow() ? { series, instances: instances.sort((a, b) => bySopFile(a.sop, b.sop)), ...parts } : null;
+  }
+
+  // A record out of a prepared index gets its file. It is the object that the index describes: what the host says after it
+  // gave the file is asked for, and another content is another record.
+  async _openFile(record) {
+    if (!record.owner || record.readable || !record.owner.entry.indexed) return;
+    const { link, entry } = record.owner;
+    const open = async () => {
+      let readable = null;
+      try {
+        readable = await link._ask(() => link.handle.readable(entry.sop));
+      } catch (error) {
+        throw link.closed ? closedError() : coded(STORAGE_FAILED, (error && error.message) || "its file could not be read");
+      }
+      if (!readable || typeof readable !== "object") throw coded(STORAGE_FAILED, "the storage gave nothing to read");
+      await link.sync();
+      record.readable = readable;
+    };
+    record.opening = record.opening || open().finally(() => { record.opening = null; });
+    await record.opening;
   }
 
   _isDamaged(link, entry, message) {
@@ -783,7 +934,7 @@ export class StorageStudySource extends WasmStudySource {
   // Whether the frames (null: all of the object) can be decoded from what has been read.
   _frames(entry, frames) {
     const { record, read } = entry;
-    if (!record || record.standIn || !record.readable) return false;
+    if (!record || record.standIn || !(record.readable || entry.indexed)) return false;
     if (read === "complete") return true;
     if (!frames || read !== "partial") return false;
     const spans = record.frameIndex && record.frameIndex.spans;
@@ -829,7 +980,7 @@ export class StorageStudySource extends WasmStudySource {
       // The parts are not what they were: the stored state says what is there now, and the files are looked at again.
       failures += 1;
       if (failures > 3) throw failure;
-      for (const { entry: e } of need.entries) if (e.read !== "none" && !e.reading) Object.assign(e, { read: "partial", drawn: true, needBytes: 0, lookAgain: 0, retry: true });
+      for (const { entry: e } of need.entries) if (e.read !== "none" && !e.reading) Object.assign(e, { read: "partial", indexed: false, drawn: true, needBytes: 0, lookAgain: 0, retry: true });
       await link.sync();
       if (code === DATA_PENDING || need.stamp() === stamp) await this._wait(link, entry, need, true);
     }
@@ -876,6 +1027,122 @@ export class StorageStudySource extends WasmStudySource {
     return super._texture(entry, own, produce);
   }
 
+  // ---- prepared assets in place of decoding -----------------------------------------------------------------------------
+
+  // {link, entry} of a record that is its instance's now, and all of it; else null.
+  _wholeOf(record) {
+    const { owner } = record;
+    return owner && owner.entry.record === record && owner.entry.read === "complete" ? owner : null;
+  }
+
+  async _frame(entry, file, k, opts = {}) {
+    const record = this._recordOf(file.id);
+    const whole = this._wholeOf(record);
+    const { metadata } = record;
+    const isLimited = opts.targetMaxDim != null && opts.targetMaxDim < Math.max(Number(metadata.Rows), Number(metadata.Columns));
+    const slab = whole && !isLimited ? frameSlabs(metadata, record.frames).find(({ first, count }) => k >= first && k < first + count) : null;
+    const now = () => (this._wholeOf(record) ? fromOf([whole.entry]) : null);
+    if (slab) {
+      const { prepared } = whole.link;
+      const values = record.frameIndex && record.frameIndex.values;
+      const found = await this._shared(`${record.id}:${k}`, () => prepared.frame(record.sop, slab, k, { metadata, values }, now));
+      if (found) return found;
+    }
+    const from = slab && now();
+    if (!record.readable) await this._openFile(record);
+    if (entry.cancelled) throw cancelledError();
+    const result = await super._frame(entry, file, k, opts);
+    if (from && JSON.stringify(now()) === JSON.stringify(from)) whole.link.prepared.offerFrame(record.sop, slab, k, result, from);
+    return result;
+  }
+
+  // One read of the store for all that ask for the same at a time.
+  _shared(name, read) {
+    if (!this._reading.has(name)) this._reading.set(name, read().finally(() => this._reading.delete(name)));
+    return this._reading.get(name);
+  }
+
+  async _renderFrame(entry, record, k, options) {
+    const whole = this._wholeOf(record);
+    const { metadata } = record;
+    const size = fitDimensionsToViewport(metadata.Columns, metadata.Rows, THUMB_VIEWPORT.width, THUMB_VIEWPORT.height);
+    const asked = renderOptions({ format: "jpeg", ...size, ...VC.resolveDefaultWindowOptions({}, metadata) });
+    const isThumb = whole && k === 0 && JSON.stringify(options) === JSON.stringify(asked);
+    const now = () => (this._wholeOf(record) ? fromOf([whole.entry]) : null);
+    if (isThumb) {
+      const found = await whole.link.prepared.thumb(record.series, record.sop, size, now);
+      if (found) return found;
+    }
+    const from = isThumb && now();
+    await this._openFile(record);
+    if (entry.cancelled) throw cancelledError();
+    const rendered = await super._renderFrame(entry, record, k, options);
+    if (from && JSON.stringify(now()) === JSON.stringify(from)) whole.link.prepared.offerThumb(record.series, record.sop, rendered, VC.isColorInstance(metadata), from);
+    return rendered;
+  }
+
+  // The index's plan when it is of these images, in this order.
+  async _planVolume(entry, records, seriesUid) {
+    const index = records[0].owner ? records[0].owner.link.indexOf(seriesUid) : null;
+    const planned = index && index.volumePlan;
+    if (planned && planned.sops.length === records.length && records.every((r, i) => r.sop === planned.sops[i])) return planned.plan;
+    await Promise.all(records.map((r) => this._openFile(r)));
+    if (entry.cancelled) throw cancelledError();
+    return super._planVolume(entry, records);
+  }
+
+  async _buildVolume(entry, volume) {
+    const { plan, records, window, targetMaxDim, seriesUid } = volume;
+    const stored = needsResample(plan, targetMaxDim) && storedVolume(plan);
+    const largest = Math.max(plan.width, plan.height, plan.depth);
+    const isSameSize = stored && (stored.targetMaxDim === undefined ? targetMaxDim == null || targetMaxDim >= largest : stored.targetMaxDim === targetMaxDim);
+    const { link } = records[0].owner;
+    const now = () => (isSameSize && link.catalog.listing === "complete" ? fromOf(link.catalog.heldEntries(seriesUid)) : null);
+    const found = await link.prepared.volume(seriesUid, stored && stored.targetMaxDim, now);
+    if (entry.cancelled) throw cancelledError();
+    if (found) {
+      const isAsked = window.windowCenter != null && window.windowWidth != null;
+      return { ...found, texture: isAsked ? { ...withAskedWindow(found.texture, window), defaultWindowFromRange: false } : found.texture };
+    }
+    const from = now();
+    const built = await super._buildVolume(entry, volume);
+    // With the files' own window only: that is what the store's is made with.
+    const own = VC.resolveDefaultWindowOptions({}, this._seriesMetadata(link, seriesUid).instances[0]);
+    if (from && JSON.stringify(own) === JSON.stringify(window) && JSON.stringify(now()) === JSON.stringify(from)) link.prepared.offerVolume(seriesUid, stored.targetMaxDim, built, from);
+    return built;
+  }
+
+  _seriesMetadata(link, seriesUid) {
+    return this._load(link.studyUid).metadata.series.find((s) => String(s.SeriesInstanceUID) === seriesUid) || { instances: [{}] };
+  }
+
+  async _describeSlide(entry, studyUid, seriesUid, job) {
+    const link = this._openLink(studyUid);
+    const index = link.indexOf(seriesUid);
+    const sops = this._seriesMetadata(link, seriesUid).instances.map((i) => String(i.SOPInstanceUID));
+    if (index && index.slide && JSON.stringify(index.slide.sopByInputIndex) === JSON.stringify(sops)) return index.slide;
+    await Promise.all(link.catalog.seriesEntries(seriesUid).map((e) => e.record && this._openFile(e.record)));
+    return super._describeSlide(entry, studyUid, seriesUid, job);
+  }
+
+  async _openVideo(instance, file) {
+    if (isVideo(instance.metadata)) await this._openFile(this._recordOf(file.id));
+    return super._openVideo(instance, file);
+  }
+
+  async _pdf(entry, payload) {
+    const held = this._openLink(studyOf(payload));
+    const asked = held && held.catalog.entries.get(sopOf(payload));
+    if (asked && asked.record) await this._openFile(asked.record);
+    return super._pdf(entry, payload);
+  }
+
+  /** What prepared assets were used for and offered, over the open studies: {index, thumb, frames, volume, refused, put, stored}. */
+  get preparedStats() {
+    const all = [...this._links.values()].map(({ link }) => link.prepared.stats);
+    return all.reduce((sum, stats) => Object.fromEntries(Object.entries(stats).map(([k, n]) => [k, n + (sum[k] || 0)])), {});
+  }
+
   // ---- what the viewer asks ------------------------------------------------------------------------------------------------
 
   studies() {
@@ -918,23 +1185,35 @@ export class StorageStudySource extends WasmStudySource {
     return this._frames(entry, frameIndex == null || video ? null : [Math.max(0, Number(frameIndex) || 0)]);
   }
 
-  demand(items) {
-    if (this.closed) return;
-    const of = new Map([...this._links].filter(([, held]) => held.link.handle).map(([uid]) => [uid, []]));
-    for (const { studyUid, ...item } of items) if (of.has(studyUid)) of.get(studyUid).push(item);
-    for (const [uid, list] of of) {
-      const { link } = this._links.get(uid);
-      const said = JSON.stringify(list);
-      if (said === (link.demanded || "[]")) continue;
-      link.demanded = said;
-      link.wanted = new Set(list.filter((i) => i.sop && i.priority === "interactive").map((i) => i.sop));
-      link.wantedSeries = new Set(list.filter((i) => i.series && i.priority !== "next").map((i) => i.series));
-      try {
-        link.handle.demand(list);
-      } catch (error) {
-        console.error("[storage-source] the storage's demand threw", error);
-      }
+  /** view() -> what the panes show (demand.js demandOf's): asked for when the host is told what is waited for. */
+  demand(view) {
+    if (!this.closed) this._demand.want(view);
+  }
+
+  // Whether what `sop` shows is here, or never comes.
+  _isHere(studyUid, sop, frame) {
+    const { state } = this.instanceState(studyUid, sop) || {};
+    return state === "removed" || this.arrived(studyUid, sop, frame);
+  }
+
+  _isSeriesHere(studyUid, series) {
+    const link = this._openLink(studyUid);
+    const entries = link ? link.catalog.seriesEntries(series) : [];
+    return entries.every((entry) => ["complete", "removed"].includes(link.catalog.stateOf(entry).state));
+  }
+
+  _sayDemand(studyUid, items) {
+    const { link } = this._links.get(studyUid) || {};
+    if (!link || !link.handle) return false;
+    const first = items.filter((i) => i.sop && (i.priority === "interactive" || i.priority === "visible")).map((i) => i.sop);
+    link.wanted = new Map(first.map((sop, i) => [sop, i]));
+    link.wantedSeries = new Set(items.filter((i) => i.series && i.priority !== "next").map((i) => i.series));
+    try {
+      link.handle.demand(items);
+    } catch (error) {
+      console.error("[storage-source] the storage's demand threw", error);
     }
+    return true;
   }
 
   /** Objects the viewer saved: the storage lists them as it does any other; this asks it to say so now. */
@@ -961,6 +1240,7 @@ export class StorageStudySource extends WasmStudySource {
 
   close() {
     if (this.closed) return;
+    this._demand.close();
     this.closed = true;
     super.close();
     if (this._seen) document.removeEventListener("visibilitychange", this._seen);

@@ -1,6 +1,6 @@
 // dcmnorm-viewer/testing: the conformance kit (docs/viewer.md "Testing a host's storage"). For tests, in a page.
 import type { mount } from "./index.js";
-import type { DicomJson, InstanceState, StudySnapshot, StudyStorage, StudySummary } from "./contract.js";
+import type { AssetKey, DicomJson, InstanceState, PreparedAsset, StudySnapshot, StudyStorage, StudySummary } from "./contract.js";
 
 /** An object of a study, as a storage gets it. */
 export interface TestObject {
@@ -125,6 +125,24 @@ export interface FakeStudy {
   calls: Record<"open" | "snapshot" | "changes" | "headers" | "readable", number>;
   /** What the viewer demanded, call by call. */
   demands: object[][];
+  /** Its prepared assets: none, and none is taken, unless the test says so. */
+  prepared: FakePrepared;
+}
+
+export interface FakePrepared {
+  add(...assets: PreparedAsset[]): void;
+  /** By key, as a text. */
+  assets: Map<string, PreparedAsset>;
+  /** put() keeps what it is offered. Default false: "declined". */
+  takes: boolean;
+  /** get() gives what it has, whatever its format and what it was made from. */
+  careless: boolean;
+  /** Awaited before each answer; may throw. */
+  before: (call: "get" | "put", key: AssetKey) => unknown;
+  /** What get() was asked for. */
+  asked: AssetKey[];
+  /** What put() was given. */
+  offered: PreparedAsset[];
 }
 
 export function createFakeStorage(options?: { disk?: TestDisk; contract?: string }): FakeStorage;

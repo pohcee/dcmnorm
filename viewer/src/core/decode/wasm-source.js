@@ -860,10 +860,7 @@ export class WasmStudySource {
     const options = renderOptions({ format, width, height, windowCenter, windowWidth });
     // The one frame as its own object (only the header and its span read); no frame index: the file read whole.
     const record = this._recordOf(file.id);
-    const rendered = video ? await this._renderVideoFrame(entry, record, frameIndex, options) : await this._withReindex(record, () => {
-      const index = record.frameIndex;
-      return { promise: this._job(entry, "render", renderMessage(record, frameIndex, options, this.wholeReadMaxBytes)), index };
-    });
+    const rendered = video ? await this._renderVideoFrame(entry, record, frameIndex, options) : await this._renderFrame(entry, record, frameIndex, options);
     return {
       mimeType: rendered.mimeType,
       dataBytes: rendered.dataBytes,
@@ -882,6 +879,14 @@ export class WasmStudySource {
       fromCache: false,
       renderMs: Date.now() - startedAt,
     };
+  }
+
+  // {mimeType, width, height, dataBytes} of one frame by the worker's `render`; `options`: renderOptions'.
+  _renderFrame(entry, record, k, options) {
+    return this._withReindex(record, () => {
+      const index = record.frameIndex;
+      return { promise: this._job(entry, "render", renderMessage(record, k, options, this.wholeReadMaxBytes)), index };
+    });
   }
 
   async _renderVideoFrame(entry, record, k, options) {
@@ -1104,16 +1109,25 @@ export class WasmStudySource {
     const out = await this._texture(entry, key, async () => {
       const startedAt = Date.now();
       const records = files.map((f) => this._recordOf(f.id));
-      const plan = await this._job(entry, "volumePlan", { files: headerFiles(records), wholeReadMaxBytes: this.wholeReadMaxBytes });
+      const plan = await this._planVolume(entry, records, seriesUid);
       checkVolumeBytes(plan.width * plan.height * plan.depth, 2, this.maxVolumeBytes);
-      const layers = plan.slices.map(({ file, frame }) => ({ file: files[file], record: records[file], frameIndex: frame }));
-      const order = layers.map((_, i) => i);
-      const results = await this._framesOf(entry, layers, order, "pixels");
-      const built = await volumeTexture(plan, layers, results, { window, targetMaxDim, maxBytes: this.maxVolumeBytes, job: (op, msg, opts) => this._job(entry, op, msg, opts) });
+      const built = await this._buildVolume(entry, { plan, files, records, window, targetMaxDim, seriesUid });
       return { ...built, volumeBuildMs: Date.now() - startedAt };
     });
     const { volumeBuildMs, ...texture } = out;
     return { studyInstanceUID: studyUid, seriesInstanceUID: seriesUid, ...texture, volumeBuilt: true, volumeBuildMs: volumeBuildMs || 0 };
+  }
+
+  // dcmnorm-wasm planVolume's plan of a series' image records.
+  _planVolume(entry, records) {
+    return this._job(entry, "volumePlan", { files: headerFiles(records), wholeReadMaxBytes: this.wholeReadMaxBytes });
+  }
+
+  // {texture, dataBytes | dataParts} of a planned volume.
+  async _buildVolume(entry, { plan, files, records, window, targetMaxDim }) {
+    const layers = plan.slices.map(({ file, frame }) => ({ file: files[file], record: records[file], frameIndex: frame }));
+    const results = await this._framesOf(entry, layers, layers.map((_, i) => i), "pixels");
+    return volumeTexture(plan, layers, results, { window, targetMaxDim, maxBytes: this.maxVolumeBytes, job: (op, msg, opts) => this._job(entry, op, msg, opts) });
   }
 
   // A slide series' layout (levels, tile layouts, LABEL/OVERVIEW, optical paths) from the compact headers of its instances

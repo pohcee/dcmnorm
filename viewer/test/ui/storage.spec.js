@@ -300,28 +300,46 @@ test("the storage is told what the panes wait for, and never asked for the whole
   await storagePage(page);
   await page.evaluate(() => window.__s.open());
   const last = () => page.evaluate(() => window.__s.study.demands.at(-1) || []);
-  const { stack, multiframe, single } = await page.evaluate(() => {
+  const { stack, multiframe, single, frames } = await page.evaluate(() => {
     const of = ({ sop, series }) => ({ sop, series });
     const { made } = window.__s;
-    return { stack: made.stack.map(of), multiframe: of(made.multiframe), single: of(made.single) };
+    return { stack: made.stack.map(of), multiframe: of(made.multiframe), single: of(made.single), frames: made.multiframe.frames };
   });
+  const rest = [{ series: stack[0].series, priority: "visible" }, { series: multiframe.series, priority: "visible" }];
   await expect.poll(last).toEqual([
     { sop: stack[0].sop, priority: "interactive" },
     { sop: multiframe.sop, frames: [0, 1], priority: "interactive" },
-    { series: stack[0].series, priority: "visible" },
-    { series: multiframe.series, priority: "visible" },
+    { sop: stack[1].sop, priority: "visible" },
+    { sop: multiframe.sop, frames: [1, frames - 1], priority: "visible" },
+    ...stack.slice(2).map(({ sop }) => ({ sop, priority: "visible" })),
+    ...rest,
     { sop: single.sop, priority: "thumbnail" },
     { series: single.series, priority: "next" },
   ]);
+  // On, and back: what comes next is what lies that way.
   await controller(page, (c) => c.stepImageSelection(1));
-  await expect.poll(async () => (await last())[0]).toEqual({ sop: stack[1].sop, priority: "interactive" });
+  await controller(page, (c) => c.stepImageSelection(1));
+  await expect.poll(async () => (await last()).slice(0, 3).map((i) => i.sop)).toEqual([stack[2].sop, multiframe.sop, stack[3].sop]);
+  await controller(page, (c) => c.stepImageSelection(-1));
+  await expect.poll(async () => (await last()).slice(0, 3).map((i) => i.sop)).toEqual([stack[1].sop, multiframe.sop, stack[0].sop]);
   await click(page, 2);
   await expect.poll(async () => (await last())[0]).toEqual({ sop: single.sop, priority: "interactive" });
   await click(page, 1);
   await controller(page, (c) => c.stepImageSelection(1));
   await expect.poll(async () => (await last())[0]).toEqual({ sop: multiframe.sop, frames: [1, 1], priority: "interactive" });
+  // In every one of them, what is on the screens comes before anything else.
+  const ranks = await page.evaluate(() => window.__s.study.demands.map((list) => list.map((i) => ["interactive", "visible", "thumbnail", "next"].indexOf(i.priority))));
+  for (const list of ranks) expect(list).toEqual([...list].sort((x, y) => x - y));
   await everything(page);
   await expect.poll(last).toEqual([]);
+});
+
+test("a viewer that is closed wants nothing more", async ({ page }) => {
+  await storagePage(page);
+  await page.evaluate(() => window.__s.open());
+  await expect.poll(() => page.evaluate(() => (window.__s.study.demands.at(-1) || []).length)).toBeGreaterThan(0);
+  await page.evaluate(() => window.__s.session.close());
+  expect(await page.evaluate(() => window.__s.study.demands.at(-1))).toEqual([]);
 });
 
 test("what was replaced is gone from pane and panel in the event itself", async ({ page }) => {

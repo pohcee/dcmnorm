@@ -201,6 +201,11 @@ export class StudyCatalog {
   seriesEntries(series) {
     return [...this.entries.values()].filter((e) => e.state.series === series);
   }
+
+  /** The entries of the series that are, or may yet be, there: what a prepared asset of the whole series is made of. */
+  heldEntries(series) {
+    return this.seriesEntries(series).filter((e) => e.state.bytes !== "removed" && e.state.bytes !== "failed");
+  }
 }
 
 /** The failure of a complete object that can't be read as DICOM, or is another one. */
