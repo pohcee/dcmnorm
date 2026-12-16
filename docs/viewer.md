@@ -545,7 +545,8 @@ corners have the viewer's own parts in them: the lines are in the top left there
 `text` and `when` are asked when something changes and once a second, so they have to answer at once, from what the
 extension knows already. All of an extension's together, for all panes and series, have 50 ms each time they are asked:
 over it three times running the extension is switched off. So it is after three answers of one `text` or `when` that took
-more than 50 ms each while they are asked once.
+more than 50 ms each while they are asked once, but not the first time the extension is asked. While they are asked once,
+`annotations.list()` and `keyImages.list()` give the same list again, the extension's own copy: sort or change a copy of it.
 
 **A text has the room that is there.** In a corner that is four lines of all extensions together, and no more than 42% of
 the pane's width; fewer in a small pane, down to none, because the viewer's own lines and marks are neither moved nor
