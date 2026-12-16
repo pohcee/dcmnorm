@@ -81,7 +81,7 @@ Downloads and installs dcmnorm and dcmtalk from GitHub releases.
 By default, downloads the platform tarball and copies the binaries into $INSTALL_DIR
 (no root needed). With --deb (Debian/Ubuntu, linux-x86_64 or linux-aarch64), downloads the .deb
 package instead and installs it system-wide via 'apt install', which also resolves
-runtime dependencies (ffmpeg, ca-certificates) automatically; this needs root
+runtime dependencies (ca-certificates) automatically; this needs root
 (sudo is used automatically if not already running as root).
 
 Arguments:
@@ -202,7 +202,7 @@ for BINARY_NAME in $BINARIES; do
 
     if [ "$INSTALL_METHOD" = "deb" ]; then
         # 'apt install ./file.deb' (rather than 'dpkg -i') resolves and installs the package's
-        # own runtime Depends: (ffmpeg, ca-certificates) automatically.
+        # own runtime Depends: (ca-certificates) automatically.
         if [ "$(id -u)" -eq 0 ]; then
             apt-get install -y "$TEMP_DIR/${BINARY_NAME}.${EXT}"
         else

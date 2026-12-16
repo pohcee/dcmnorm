@@ -12,12 +12,13 @@ use serde::{Deserialize, Serialize};
 
 use super::buffer::Coming;
 use super::decode::{
-    check_supported, find_start_code, has_mmco5, parse_nal_bytes, parse_pps, parse_slice_header,
-    parse_sps, recovery_points, remove_emulation_prevention, BitstreamReader, DecodedPicture, Dpb,
-    DpbState, Motion, NalUnit, NalUnitType, PictureMeta, PictureStructure, Pps, RecoveryPoint,
-    SliceHeader, SliceType, Sps,
+    check_supported, has_mmco5, parse_nal_bytes, parse_pps, parse_slice_header, parse_sps,
+    recovery_points, remove_emulation_prevention, BitstreamReader, DecodedPicture, Dpb, DpbState,
+    Motion, NalUnit, NalUnitType, PictureMeta, PictureStructure, Pps, RecoveryPoint, SliceHeader,
+    SliceType, Sps,
 };
 use super::video_error;
+use crate::nal::{find_unit, without_zeros};
 use crate::segment::{plan, AccessUnit};
 use crate::{ChromaFormat, ColorInfo, Headers, Limits, Matrix, Rational};
 use crate::{VideoCodec, VideoError, VideoIndex};
@@ -151,9 +152,7 @@ pub(super) struct NalAt<'a> {
 impl<'a> NalAt<'a> {
     /// The unit that starts at or behind `from`.
     pub(super) fn find(stream: &'a [u8], from: usize) -> Option<NalAt<'a>> {
-        let (start, at) = find_start_code(stream, from)?;
-        let end = find_start_code(stream, start).map_or(stream.len(), |(_, next)| next);
-        let bytes = without_zeros(&stream[start..end]);
+        let (start, at, bytes) = find_unit(stream, from)?;
         Some(NalAt {
             at,
             start_code: start - at,
@@ -201,11 +200,6 @@ impl<'a> NalAt<'a> {
     fn body(&self) -> &'a [u8] {
         self.bytes.get(1..).unwrap_or(&[])
     }
-}
-
-fn without_zeros(bytes: &[u8]) -> &[u8] {
-    let zeros = bytes.iter().rev().take_while(|&&b| b == 0).count();
-    &bytes[..bytes.len() - zeros]
 }
 
 /// Every NAL unit of a stream.

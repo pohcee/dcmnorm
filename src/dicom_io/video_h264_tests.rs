@@ -1,4 +1,4 @@
-//! H.264 DICOM through our own decoder: part of `video_tests`, and like it never in need of FFmpeg.
+//! H.264 DICOM through our own decoder: part of `video_tests`.
 
 use super::*;
 use crate::dicom_io::{index_video, VideoSegmentsError};
@@ -8,58 +8,9 @@ fn h264(name: &str) -> DefaultDicomObject {
     read(&format!("video/h264/{name}.dcm"))
 }
 
-/// The frame number in the blocks along the top of a clip's frame.
-fn marker(frame: &[u8], width: usize, samples: usize) -> usize {
-    (0..16.min(width / 16)).fold(0, |marker, bit| {
-        let middle = 8 * width + bit * 16 + 8;
-        marker | usize::from(frame[middle * samples] > 126) << bit
-    })
-}
-
-/// Every H.264 clip that is whole: the size, the attributes and each frame in its place. That covers
-/// 10 bits and 4:2:2, fields, all containers and 1088 coded lines for 1080.
 #[test]
 fn reads_every_h264_clip() {
-    let mut read_clips = 0;
-    for entry in manifest() {
-        let damaged = !entry["damaged_frames"].as_array().unwrap().is_empty();
-        if entry["codec"] != "h264" || damaged {
-            continue;
-        }
-        let name = entry["dicom"].as_str().unwrap();
-        let object = read(&format!("video/{name}"));
-        assert_eq!(video_frame_count_note(&object), None, "{name}");
-        let native = to(&object, EXPLICIT);
-        let size = |key: &str| entry[key].as_u64().unwrap() as usize;
-        let (width, height, frames) = (size("width"), size("height"), size("frames"));
-        let grey = entry["grey"].as_bool().unwrap();
-        let samples = if grey { 1 } else { 3 };
-        assert_eq!(
-            text(&native, tags::NUMBER_OF_FRAMES).unwrap(),
-            frames.to_string(),
-            "{name}"
-        );
-        let expected = if grey { "MONOCHROME2" } else { "RGB" };
-        assert_eq!(
-            text(&native, tags::PHOTOMETRIC_INTERPRETATION).unwrap(),
-            expected,
-            "{name}"
-        );
-        for (tag, value) in [
-            (tags::BITS_ALLOCATED, 8),
-            (tags::BITS_STORED, 8),
-            (tags::HIGH_BIT, 7),
-            (tags::PIXEL_REPRESENTATION, 0),
-        ] {
-            assert_eq!(number(&native, tag), Some(value), "{name} {tag}");
-        }
-        let all = pixels(&native);
-        assert_eq!(all.len(), width * height * samples * frames, "{name}");
-        for (n, frame) in all.chunks(all.len() / frames).enumerate() {
-            assert_eq!(marker(frame, width, samples), n, "{name}");
-        }
-        read_clips += 1;
-    }
+    let read_clips = reads_every_clip_of("h264");
     assert!(read_clips >= 15, "{read_clips} clips");
 }
 
@@ -161,9 +112,6 @@ fn the_h264_stream_knows_its_frame_count() {
                 number_of_frames: 36
             })
         ));
-        // As the command does it.
-        let (_, told) = crate::dicom_io::prepare_video_for_rendering(object, true).unwrap();
-        assert_eq!(told, Some(note));
     }
 }
 
@@ -235,7 +183,7 @@ fn the_logic_check_looks_into_h264() {
     assert!(message.contains("4:4:4"), "{message}");
 }
 
-/// FFmpeg reads these, and isn't asked: the message says so and what helps.
+/// The message says what it is and what helps.
 #[test]
 fn h264_that_is_not_read_comes_with_advice() {
     let mut object = h264("h264_cabac");
@@ -269,9 +217,15 @@ fn h264_that_is_not_read_comes_with_advice() {
             raw_frame(&object, 0).unwrap_err().to_string(),
             logic.findings[0].message.clone(),
         ] {
-            for part in [named, "with or without FFmpeg", "4:2:0", "another tool"] {
+            for part in [
+                named,
+                "dcmnorm can't read this video",
+                "4:2:0",
+                "another tool",
+            ] {
                 assert!(message.contains(part), "{part}: {message}");
             }
+            assert!(!message.contains("FFmpeg"), "{message}");
         }
     }
 }
@@ -317,8 +271,6 @@ fn one_view_of_stereo_is_not_stereo() {
         assert!(note.contains("one of its two views"), "{note}");
         assert!(!note.contains("NumberOfFrames is"), "{note}");
         assert_eq!(claim.note_after(&native), Some(note.clone()));
-        let (_, told) = crate::dicom_io::prepare_video_for_rendering(object, true).unwrap();
-        assert_eq!(told, Some(note));
     }
     let wrong = stereo("50");
     assert_eq!(logic(&wrong), [("pixel/video-frame-count-mismatch", true)]);

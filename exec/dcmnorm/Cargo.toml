@@ -25,7 +25,8 @@ name = "dcmnorm"
 extended-description = """\
 Converts between DICOM, transcoded DICOM, JSON, and rendered images/raw frames; edits DICOM \
 elements; validates files; and renders pixel data to PNG/JPEG/raw/MPEG4/GPU-texture."""
-depends = "$auto, ca-certificates, ffmpeg"
+depends = "$auto, ca-certificates"
+license-file = ["../../NOTICE", "0"]
 section = "utils"
 priority = "optional"
 
@@ -35,10 +36,10 @@ neg_cmp_op_on_partial_ord = "allow"
 
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }
-dcmnorm = { path = "../..", version = "=0.30.2" }
-dcmnorm-core = { path = "../../crates/dcmnorm-core", version = "=0.30.2" }
-dcmnorm-dictionary = { path = "../../crates/dcmnorm-dictionary", version = "=0.30.2" }
-dcmnorm-object = { path = "../../crates/dcmnorm-object", version = "=0.30.2" }
+dcmnorm = { path = "../..", version = "=0.31.0" }
+dcmnorm-core = { path = "../../crates/dcmnorm-core", version = "=0.31.0" }
+dcmnorm-dictionary = { path = "../../crates/dcmnorm-dictionary", version = "=0.31.0" }
+dcmnorm-object = { path = "../../crates/dcmnorm-object", version = "=0.31.0" }
 serde_json = "1.0"
 sha2 = "0.10"
 

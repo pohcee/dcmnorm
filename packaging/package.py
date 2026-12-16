@@ -89,7 +89,7 @@ def sha256_file(path: Path, out_dir: Path) -> None:
 
 def write_archive(path: Path, binary: Path, binary_name: str) -> None:
     members = [(binary_name, binary, 0o755), ("README.md", REPO_ROOT / "README.md", 0o644),
-               ("LICENSE", REPO_ROOT / "LICENSE", 0o644)]
+               ("LICENSE", REPO_ROOT / "LICENSE", 0o644), ("NOTICE", REPO_ROOT / "NOTICE", 0o644)]
     if path.suffix == ".zip":
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
             for name, source, mode in members:
@@ -146,7 +146,8 @@ def write_wheel(out_dir: Path, version: str, platform_tag: str, binaries: dict) 
     files = []  # (archive name, bytes, mode)
     for name, path in binaries.items():
         files.append((f"{data_scripts}/{name}", path.read_bytes(), 0o755))
-    files.append((f"{dist_info}/LICENSE", (REPO_ROOT / "LICENSE").read_bytes(), 0o644))
+    for name in ("LICENSE", "NOTICE"):
+        files.append((f"{dist_info}/{name}", (REPO_ROOT / name).read_bytes(), 0o644))
     files.append((f"{dist_info}/METADATA", wheel_metadata(version).encode("utf-8"), 0o644))
     wheel_file = "\n".join([
         "Wheel-Version: 1.0",

@@ -2,8 +2,6 @@ use std::ffi::OsStr;
 use std::io::Cursor;
 use std::io::Read;
 use std::path::Path;
-#[cfg(not(target_arch = "wasm32"))]
-use std::process::Command;
 use std::sync::OnceLock;
 
 use crate::perf;
@@ -108,14 +106,10 @@ pub fn jpeg2000_engine_name_for(uid: &str) -> &'static str {
 /// The engine that decodes `uid`'s pixel data if it is a video transfer syntax, `None` for any
 /// other.
 ///
-/// `builtin` is our own codec (MPEG-2, H.264) or an FFmpeg that is linked in, `ffmpeg` the command of
-/// that name (HEVC). Encoding MPEG-2 and H.264 takes our own codec whatever this says.
+/// Always `builtin`, our own codec. Whether a build has it is for [`list_transfer_syntax_support`] to
+/// say.
 pub fn video_engine_name_for(uid: &str) -> Option<&'static str> {
-    if !is_mpeg_transfer_syntax(uid) {
-        return None;
-    }
-    let builtin = cfg!(feature = "ffmpeg-codec-linked") || mpeg::decodes_natively(uid);
-    Some(if builtin { "builtin" } else { "ffmpeg" })
+    is_mpeg_transfer_syntax(uid).then_some("builtin")
 }
 
 /// One-line summary of the JPEG 2000 codec setup, for diagnostics: classic backend, the OpenHTJ2K
@@ -559,25 +553,6 @@ pub(super) fn is_jpeg_xl_transfer_syntax(uid: &str) -> bool {
         normalize_transfer_syntax_uid(uid),
         "1.2.840.10008.1.2.4.110" | "1.2.840.10008.1.2.4.111" | "1.2.840.10008.1.2.4.112"
     )
-}
-
-/// Whether the `ffmpeg` command runs. Without FFmpeg linked in, the video that our own codecs don't
-/// handle goes through it (see `mpeg.rs`); checked once per process.
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn ffmpeg_available() -> bool {
-    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *AVAILABLE.get_or_init(|| {
-        Command::new("ffmpeg")
-            .arg("-version")
-            .output()
-            .map(|output| output.status.success())
-            .unwrap_or(false)
-    })
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(super) fn ffmpeg_available() -> bool {
-    false
 }
 
 fn read_dicom_dataset_without_meta(bytes: &[u8]) -> Option<DefaultDicomObject> {
@@ -1431,11 +1406,6 @@ fn can_write_dataset<D, R, W>(ts: &dcmnorm_encoding::TransferSyntax<D, R, W>) ->
     !matches!(ts.codec(), Codec::Dataset(None))
 }
 
-/// Whether the FFmpeg that this build uses is there.
-fn ffmpeg_works() -> bool {
-    cfg!(feature = "ffmpeg-codec-linked") || ffmpeg_available()
-}
-
 fn can_decode_pixel_data<D, R, W>(
     ts: &dcmnorm_encoding::TransferSyntax<D, R, W>,
     kakadu_enabled: bool,
@@ -1443,7 +1413,7 @@ fn can_decode_pixel_data<D, R, W>(
     let uid = ts.uid();
     matches!(ts.codec(), Codec::EncapsulatedPixelData(Some(_), _))
         || (kakadu_enabled && is_jpeg2000_transfer_syntax(uid))
-        || (is_mpeg_transfer_syntax(uid) && (mpeg::decodes_natively(uid) || ffmpeg_works()))
+        || mpeg::can_decode_video(uid)
         || (cfg!(feature = "jpeg-ls-codec") && is_jpeg_ls_transfer_syntax(uid))
         || (cfg!(feature = "jpeg-xl-codec") && is_jpeg_xl_transfer_syntax(uid))
 }
@@ -1464,9 +1434,7 @@ fn can_encode_pixel_data<D, R, W>(
     }
 
     matches!(ts.codec(), Codec::EncapsulatedPixelData(_, Some(_)))
-        || (is_mpeg_transfer_syntax(uid)
-            && mpeg::can_encode_video(uid)
-            && (mpeg::encodes_natively(uid) || ffmpeg_works()))
+        || mpeg::can_encode_video(uid)
         || (cfg!(feature = "jpeg-ls-codec") && is_jpeg_ls_transfer_syntax(uid))
         || (cfg!(feature = "jpeg-xl-codec") && is_jpeg_xl_lossless_transfer_syntax(uid))
 }

@@ -38,9 +38,7 @@ pub(crate) use decoder::{
 };
 pub(crate) use dpb::{DecodedPicture, Dpb, DpbState, Flaws, Motion, PictureMeta, PictureStructure};
 pub(crate) use error::DecodeError;
-pub(crate) use nal::{
-    find_start_code, parse_nal_bytes, remove_emulation_prevention, NalUnit, NalUnitType,
-};
+pub(crate) use nal::{parse_nal_bytes, remove_emulation_prevention, NalUnit, NalUnitType};
 pub(crate) use pps::{parse_pps, Pps};
 pub(crate) use sei::{recovery_points, RecoveryPoint};
 pub(crate) use slice::{parse_slice_header, SliceHeader, SliceType};

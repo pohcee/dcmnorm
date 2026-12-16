@@ -564,8 +564,8 @@ A video is a DICOM file whose pixel data is one MPEG-2, H.264 or HEVC stream. Th
 workers, without the browser's own video player.
 
 - **Which videos open** is what the page's dcmnorm-wasm says it can decode (`listTransferSyntaxes`); the viewer has no
-  list of its own. That is MPEG-2 and H.264 today, not HEVC. For any other video the pane says that the viewer can't play
-  it, with the reason, such as 4:4:4 chroma, and for a stream that can't be read that the file is damaged; the rest of the
+  list of its own. That is MPEG-2, H.264 and HEVC. For a video that it can't decode the pane says that the viewer can't play
+  it, with the reason, such as 4:2:2 chroma in HEVC, and for a stream that can't be read that the file is damaged; the rest of the
   study is shown. What is refused is listed in [cli.md](cli.md#video-transfer-syntaxes).
 - **Opening.** The stream is indexed once, when the video is first shown: its frames, its segments (runs of frames that
   decode without any other, mostly a group of pictures), its frame rate and what is missing. The stream's own frame count is used, whatever

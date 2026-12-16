@@ -1,6 +1,6 @@
 # dcmnorm-wasm
 
-WebAssembly bindings for `dcmnorm`, built with [wasm-bindgen](https://rustwasm.github.io/wasm-bindgen/) for browsers, bundlers (Vite/Webpack/esbuild), and Node.js. Runs 100% in-memory on `Uint8Array` buffers using pure-Rust DICOM transfer syntax codecs and ICC color management (`moxcms`) — with **no** bulky native libraries (no FFmpeg, Kakadu, OpenJPEG C, or LittleCMS C).
+WebAssembly bindings for `dcmnorm`, built with [wasm-bindgen](https://rustwasm.github.io/wasm-bindgen/) for browsers, bundlers (Vite/Webpack/esbuild), and Node.js. Runs 100% in-memory on `Uint8Array` buffers using pure-Rust DICOM transfer syntax codecs and ICC color management (`moxcms`) — with **no** bulky native libraries (no Kakadu, OpenJPEG C, or LittleCMS C).
 
 - **Live interactive demo:** [https://pohcee.com/dcmnorm/](https://pohcee.com/dcmnorm/)
 - **Built on it:** the [dcmnorm Viewer](https://pohcee.com/dcmnorm/viewer/) for whole studies ([docs](../../docs/viewer.md))
@@ -24,7 +24,7 @@ The WASM build enables every pure-Rust codec in `dcmnorm`:
 | ICC Color Profiles (`(0028,2000)`) | Yes | — | pure-Rust `moxcms` |
 | MPEG-2 video (`1.2.840.10008.1.2.4.100`, `.101`) | Yes | Yes | `dcmnorm-video` (pure Rust, built in) |
 | MPEG-4 AVC/H.264 video (`1.2.840.10008.1.2.4.102`-`.106`) | Yes | `.102` and `.104` | `dcmnorm-video` (pure Rust, built in) |
-| HEVC/H.265 video (`1.2.840.10008.1.2.4.107`, `.108`) | No | No | Excluded from WASM for now (needs FFmpeg) |
+| HEVC/H.265 video (`1.2.840.10008.1.2.4.107`, `.108`) | Yes | No | `dcmnorm-video` (pure Rust, built in) |
 
 One frame of a video is decoded from the keyframe in front of it. A video with a single keyframe, at
 its start, therefore gets slower to render towards its end: the last frame takes as long as decoding
@@ -120,9 +120,7 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   counts when converting or rendering), that per-frame attributes are for another number, that only
   one view of a stereo video is read or each frame holds both, or that the video is incomplete.
   `undefined` if there is nothing to say, the data is no video, or its stream can't be read; bytes
-  that can't be read as DICOM throw. **Not for HEVC in WebAssembly:** it can't be counted here yet
-  (the native bindings decode it in full to count), so `undefined` for HEVC does not mean that the
-  video is healthy. Also a method of `DicomInstance` (below).
+  that can't be read as DICOM throw. Also a method of `DicomInstance` (below).
 - `videoConversionNote(bytes: Uint8Array, transferSyntaxUid: string): string | undefined` — what converting to that transfer syntax changes
   for good: H.264 (`.102`, `.104`) makes colour of grey video, with the file's window fixed in or, if
   it shows next to nothing, ignored, and an odd Rows or Columns grows by one. Also says if the SOP
@@ -142,7 +140,7 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   - `metadata(): InstanceMetadata` (detects Cine FPS / `FrameTimeVector`, WSI tile layout, and volumetric MPR eligibility)
   - `renderFrameRgba(options?: RenderFrameOptions): RenderedRgba` (8-bit RGBA pixels directly for `<canvas>` Cine playback and WSI tiling)
   - `renderFrame(options?: RenderFrameOptions): RenderedFrame`
-  - `videoFrameCountNote(): string | undefined` (as the function above; not for HEVC)
+  - `videoFrameCountNote(): string | undefined` (as the function above)
   - `videoConversionNote(transferSyntaxUid: string): string | undefined` (as the function above)
   - `renderMovie(options?: RenderMovieOptions): RenderedMovie` — every frame as an H.264 MP4,
     `{ mimeType: 'video/mp4', data: Uint8Array }`, as the Node binding's and byte for byte the same.
@@ -417,7 +415,7 @@ Uint8Array(n); handle.read(b, { at: o }); return b; }`) or, in Node, a file desc
 cd bindings/wasm
 npm run build        # host release build -> pkg/ (requires wasm32 target + matching wasm-bindgen-cli)
 npm run build:debug  # faster debug build -> pkg/
-npm run build:docker # reproducible release build inside node:22-slim + binaryen wasm-opt -Os
+npm run build:docker # reproducible release build inside node:22-slim + binaryen wasm-opt -O3 --converge
 npm test             # runs test/smoke.mjs against ../../test/files
 npm run test:parity  # texture export and DICOMDIR == the Node binding's (needs the Node addon, see the tests' headers)
 npm run demo         # serves repo root on http://localhost:8080

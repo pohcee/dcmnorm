@@ -85,6 +85,11 @@ impl VideoIndex {
                 let (joined, state) = state.cut(stream, &segment.units, &pictures);
                 (joined, Headers::H264(state))
             }
+            #[cfg(feature = "video-hevc")]
+            Headers::Hevc(state) => {
+                let (joined, state) = state.cut(stream, &pictures);
+                (joined, Headers::Hevc(state))
+            }
         };
         let units: Vec<AccessUnit> = units
             .iter()
@@ -167,6 +172,8 @@ impl Headers {
             Headers::Mpeg2(_) => None,
             #[cfg(feature = "video-h264")]
             Headers::H264(state) => Some(state.coded),
+            #[cfg(feature = "video-hevc")]
+            Headers::Hevc(state) => Some(state.coded),
         }
     }
 

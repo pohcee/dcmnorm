@@ -5,14 +5,12 @@ FROM debian:bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# dcmtk: apt package. openjdk: dcm4che runtime. build deps: match dcmnorm's own
-# bindings/node/build-in-docker.sh apt list (openjpeg-sys, lcms2-sys, and OpenHTJ2K compile
-# native code via cc), plus git + nasm because ffmpeg-next's "build" feature shallow-clones and
-# compiles FFmpeg from source to link it statically.
+# dcmtk: apt package. openjdk: dcm4che runtime. build-essential: the linker
+# for dcmnorm, whose codecs are all Rust.
 RUN apt-get update -qq && apt-get install -y -qq \
     dcmtk \
     openjdk-17-jre-headless \
-    curl unzip build-essential clang pkg-config libclang-dev git nasm \
+    curl unzip build-essential \
     hyperfine jq \
     > /dev/null && rm -rf /var/lib/apt/lists/*
 

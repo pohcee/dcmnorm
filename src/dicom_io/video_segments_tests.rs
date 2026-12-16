@@ -15,6 +15,12 @@ fn file(name: &str) -> Vec<u8> {
     std::fs::read(format!("{root}/test/files/video/{name}.dcm")).unwrap()
 }
 
+/// A build may leave a codec out.
+fn is_built_in(clip: &str) -> bool {
+    (cfg!(feature = "video-h264") || !clip.starts_with("h264"))
+        && (cfg!(feature = "video-hevc") || !clip.starts_with("hevc"))
+}
+
 fn index_of(data: &[u8]) -> VideoFileIndex {
     index_video(&mut Cursor::new(data)).unwrap()
 }
@@ -85,7 +91,18 @@ fn segments_decode_to_the_frames_of_the_file() {
     ];
     let mpeg2 = mpeg2.map(|clip| ("mpeg2", "MPEG-2", clip));
     let h264 = h264.map(|clip| ("h264", "H.264", clip));
-    for (folder, codec, clip) in mpeg2.into_iter().chain(h264) {
+    let hevc = [
+        "hevc_main",
+        "hevc_main10",
+        "hevc_open_gop",
+        "hevc_one_keyframe",
+        "hevc_slices",
+        "hevc_hd",
+        "hevc_small",
+    ];
+    let hevc = hevc.map(|clip| ("hevc", "HEVC", clip));
+    let clips = mpeg2.into_iter().chain(h264).chain(hevc);
+    for (folder, codec, clip) in clips.filter(|(folder, ..)| is_built_in(folder)) {
         let data = file(&format!("{folder}/{clip}"));
         let index = index_of(&data);
         assert_eq!(index.codec, codec);
@@ -130,7 +147,11 @@ fn a_damaged_frame_comes_with_its_reason_and_the_others_are_good() {
         ("mpeg2/truncated", vec![20]),
         ("h264/h264_flipped", vec![13]),
         ("h264/h264_truncated", vec![21]),
-    ] {
+        ("hevc/hevc_truncated", vec![21]),
+    ]
+    .into_iter()
+    .filter(|(clip, _)| is_built_in(clip))
+    {
         let data = file(clip);
         let object = read_dicom_bytes(&data).unwrap();
         let index = index_of(&data);
@@ -181,9 +202,6 @@ fn a_file_that_ends_early_shows_what_is_there() {
 #[test]
 fn what_cannot_be_decoded_is_named() {
     let error = |data: &[u8]| index_video(&mut Cursor::new(data)).unwrap_err();
-    let hevc = error(&file("hevc/hevc_small"));
-    assert!(matches!(hevc, VideoSegmentsError::Unsupported(_)), "{hevc}");
-    assert!(hevc.to_string().contains("HEVC"), "{hevc}");
     let no_dicom = error(b"nothing of the kind");
     assert!(matches!(no_dicom, VideoSegmentsError::Read(_)));
 
@@ -191,13 +209,21 @@ fn what_cannot_be_decoded_is_named() {
     let image = std::fs::read(format!("{root}/test/files/ct.dcm")).unwrap();
     assert!(matches!(error(&image), VideoSegmentsError::Unsupported(_)));
 
-    for (name, said) in [
-        ("444", "4:4:4"),
-        ("lossless", "lossless"),
-        ("420_9bit", "bit depth"),
-    ] {
-        let path = format!("{root}/test/files/video/h264/upstream/unsupported_{name}.h264");
-        let refused = error(&with_stream(std::fs::read(path).unwrap(), 64, 1));
+    for (like, name, said) in [
+        (H264, "h264/upstream/unsupported_444.h264", "4:4:4"),
+        (H264, "h264/upstream/unsupported_lossless.h264", "lossless"),
+        (H264, "h264/upstream/unsupported_420_9bit.h264", "bit depth"),
+        (
+            HEVC,
+            "hevc/upstream/unsupported_422_x265_64x64.h265",
+            "4:2:2",
+        ),
+    ]
+    .into_iter()
+    .filter(|(like, ..)| is_built_in(like))
+    {
+        let stream = std::fs::read(format!("{root}/test/files/video/{name}")).unwrap();
+        let refused = error(&with_stream(like, stream, 64, 1));
         assert!(matches!(refused, VideoSegmentsError::Unsupported(_)));
         assert!(refused.to_string().contains(said), "{refused}");
     }
@@ -268,12 +294,15 @@ fn broken_promise() -> Vec<u8> {
         &[0, 0, 0, 1, 0x01, 0x9E, 0x66, 0x74, 0x6F, 0xE0],
     ]
     .concat();
-    with_stream(stream, 16, 4)
+    with_stream(H264, stream, 16, 4)
 }
 
-/// An H.264 file of `frames` square frames.
-fn with_stream(stream: Vec<u8>, size: u16, frames: u16) -> Vec<u8> {
-    let mut object = read_dicom_bytes(file("h264/h264_open_gop")).unwrap();
+const H264: &str = "h264/h264_open_gop";
+const HEVC: &str = "hevc/hevc_main";
+
+/// A file like another, with `frames` square frames.
+fn with_stream(like: &str, stream: Vec<u8>, size: u16, frames: u16) -> Vec<u8> {
+    let mut object = read_dicom_bytes(file(like)).unwrap();
     for tag in [tags::ROWS, tags::COLUMNS] {
         object.put(DataElement::new(tag, VR::US, PrimitiveValue::from(size)));
     }
@@ -285,6 +314,7 @@ fn with_stream(stream: Vec<u8>, size: u16, frames: u16) -> Vec<u8> {
 }
 
 #[test]
+#[cfg_attr(not(feature = "video-h264"), ignore = "takes video-h264")]
 fn a_segment_may_need_the_ones_before_it() {
     let data = broken_promise();
     let index = index_of(&data);

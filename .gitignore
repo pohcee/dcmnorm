@@ -31,6 +31,7 @@ __pycache__/
 /bindings/node/node_modules/
 /bindings/node/package-lock.json
 /bindings/node/LICENSE
+/bindings/node/NOTICE
 /bindings/node/artifacts/
 /bindings/python/dist/
 /bindings/python/data/
@@ -38,8 +39,10 @@ __pycache__/
 /bindings/java/natives/target/
 /bindings/java/target/
 /bindings/python/LICENSE
+/bindings/python/NOTICE
 /bindings/wasm/pkg/
 /bindings/wasm/pkg-simd/
 /bindings/wasm/node_modules/
 /bindings/wasm/package-lock.json
 /bindings/wasm/LICENSE
+/bindings/wasm/NOTICE
