@@ -64,6 +64,7 @@ import { createFrameIndexCache, frameIndexKey, isCacheable, availableIndexedDB }
 import { createDecodePool, liveWorkers } from "./decode-pool.js";
 import { moduleWorkerFactory, registrationWorkerFactory } from "./module-worker.js";
 import { createRegistrar, registrationRequest, registrationSeries } from "./registration-jobs.js";
+import { checkSide } from "./registration-side.js";
 import { createTextureLru } from "./texture-lru.js";
 import { chooseRoute } from "./frame-route.js";
 import { assembleStack, frameValuesAt, stackMeta, withAskedWindow } from "./frame-texture.js";
@@ -1147,6 +1148,7 @@ export class WasmStudySource {
       if (entry.cancelled) throw cancelledError();
       // The files a series is made of name it for the worker: a study can gain images.
       const [a, b] = records.map((list) => registrationSeries(list, list.map((r) => r.id).join(" "), { isVideo }));
+      checkSide(a, b, { mode, sameSide, midline }); // before anything is read
       const used = new Map(records.flat().map((r) => [r.id, r.frameIndex]));
       const message = { fixed: a, moving: b, mode, initialMatrix, sameSide, midline, wholeReadMaxBytes: this.wholeReadMaxBytes };
       entry.registration = this._registrar.run(message, { priority });

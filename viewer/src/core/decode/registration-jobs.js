@@ -49,7 +49,7 @@ export function registrationRequest(payload) {
 
 /**
  * A series as the worker takes it, from its image instances' records: where its frames are and how they are stored, its
- * modality, and nothing else of its headers. `key` is the same for the same series. Throws SINGLE_IMAGE, and
+ * modality, whether its attenuation is corrected for, and nothing else of its headers. `key` is the same for the same series. Throws SINGLE_IMAGE, and
  * VOLUME_UNSUPPORTED for a series that can make no volume (colour, a video).
  */
 export function registrationSeries(records, key, { isVideo = () => false } = {}) {
@@ -61,7 +61,9 @@ export function registrationSeries(records, key, { isVideo = () => false } = {})
     const { PhotometricInterpretation, SamplesPerPixel } = images[i];
     return { ...wireFile(r), frameIndex: r.frameIndex, metadata: { PhotometricInterpretation, SamplesPerPixel } };
   });
-  return { key, modality: uid(images[0].Modality).toUpperCase(), files };
+  const attenuationCorrected = images.every(({ CorrectedImage, AttenuationCorrected }) => (
+    [].concat(CorrectedImage || []).join("\\").split("\\").includes("ATTN") || AttenuationCorrected === "YES"));
+  return { key, modality: uid(images[0].Modality).toUpperCase(), attenuationCorrected, files };
 }
 
 export function createRegistrar({ createWorker, idleMs = IDLE_MS, maxMs = MAX_MS }) {

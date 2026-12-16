@@ -162,6 +162,23 @@ test("what can't be registered is answered with a code, before a worker is start
   assert.equal(started.registration.length, 1);
 });
 
+test("two series of which nothing says the side aren't read: an MR's, and a PET's unless every image's attenuation is corrected for", async (t) => {
+  const small = (modality) => R.bodyVolume(modality, { ...CT, slices: 6 });
+  const corrected = (value) => ({ more: [{ tag: 0x00280051, vr: "CS", value }] });
+  const list = [files(1, small("CT")), files(2, small("MR")), files(3, small("PT")), files(4, small("PT"), corrected(["DECY", "ATTN", "SCAT"])), files(5, small("PT"), corrected(["DECY", "SCAT"]))];
+  const workers = [];
+  const { source, started } = await open(t, list, { registrationWorker: scripted(workers) });
+  for (const moving of [2, 3, 5]) await rejects(source.wsRequest("studies.register", ask("estimate", 1, moving)), "REGISTRATION_SIDE_UNKNOWN");
+  assert.equal(started.registration.length, 0);
+  for (const [i, job] of [["estimate", 1, 4], ["estimate", 1, 2, { sameSide: true }], ["estimate", 1, 2, { midline: true }], ["rigid", 1, 2]].entries()) {
+    const asked = source.wsRequest("studies.register", ask(...job));
+    await until(() => workers.length && workers[0].jobs.length > i, job.join());
+    workers[0].answer(undefined, i);
+    await asked;
+  }
+  assert.equal(workers[0].jobs[0].moving.attenuationCorrected, true);
+});
+
 test("a multi-frame object is a series like another: its frames are the slices", async (t) => {
   const volume = ct({}, move());
   const enhanced = R.bodyEnhancedFile(wasm, { volume, study: `${ORG}.2`, series: `${ORG}.2.1` });

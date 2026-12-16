@@ -2,7 +2,7 @@
 // head) as a CT, MR or PET would show it, seen through a known rigid transform. No real person, no real anatomy.
 //
 //   bodyVolume(modality, grid, transform?) -> {samples, width, height, depth, ...}: a RegistrationVolume
-//   kneeVolume(grid, {side, even, mixed, size, noisy, coil}, transform?) -> the same of one knee, as MR, about its own middle
+//   kneeVolume(grid, {side, even, mixed, size, noisy, coil, spot, modality}, transform?) -> the same of one knee about its own middle
 //   bodyFiles(wasm, {volume, patientId, study, series, date, ...}) -> [{path, bytes, sop}]: the same as DICOM, a file a slice
 //   transform(degrees, mm, centre?), errorMm(a, b, at)
 
@@ -105,7 +105,7 @@ export function bodyVolume(modality, grid, seen = IDENTITY) {
       }
     }
   }
-  return { samples, width: cols, height: rows, depth: slices, rowSpacingMm: rowSpacing, colSpacingMm: spacing, rowDir, colDir, positions, rescaleSlope: 1, rescaleIntercept: 0, modality };
+  return { samples, width: cols, height: rows, depth: slices, rowSpacingMm: rowSpacing, colSpacingMm: spacing, rowDir, colDir, positions, rescaleSlope: 1, rescaleIntercept: 0, modality, attenuationCorrected: modality === "PT" };
 }
 
 // One knee about its own middle, y to the back: the inner condyle and the inner half of the calf are the bigger ones, the fibula
@@ -130,21 +130,22 @@ function knee([px, y, z], side, even) {
 /**
  * even: the knee's halves are alike. mixed: the knee averaged with its mirror image, that much of it (0.5: alike). size: how many
  * times as large (1.7: about a hip). noisy: the noise's standard deviation over the soft tissue's value, in the air too, as a
- * magnitude image has it. coil: how much brighter it is 60 mm to the left, and darker to the right, whichever knee it is.
+ * magnitude image has it. coil: how much brighter it is 60 mm to the left, and darker to the right, whichever knee it is. spot: that much brighter at x = 60 mm, which falls off over 25 mm. modality: MR or CT.
  */
-export function kneeVolume(grid, { side, even = false, mixed = 0, size = 1, noisy = 0, coil = 0 }, seen = IDENTITY) {
+export function kneeVolume(grid, { side, even = false, mixed = 0, size = 1, noisy = 0, coil = 0, spot = 0, modality = "MR" }, seen = IDENTITY) {
   const clean = (p, at) => {
     const t = knee(p.map((v) => v / size), at, even);
-    return t.body * 350 + t.bone * 300 - t.muscle * 150;
+    return modality === "CT" ? t.body * 950 + t.bone * 900 + t.muscle * 110 : t.body * 350 + t.bone * 300 - t.muscle * 150;
   };
   const value = (p, i) => {
-    const shown = ((1 - mixed) * clean(p, side) + (mixed ? mixed * clean(p, -side) : 0)) * (1 + (coil * p[0]) / 60);
+    const shown = ((1 - mixed) * clean(p, side) + (mixed ? mixed * clean(p, -side) : 0)) * (1 + (coil * p[0]) / 60) * (1 + spot * Math.exp(-((p[0] - 60) ** 2 + p[1] ** 2 + p[2] ** 2) / (2 * 25 ** 2)));
+    if (modality === "CT") return shown - 1000 + 12 * noise(i);
     if (!noisy) return Math.max(0, shown + 10 * noise(i));
     // Three evenly spread numbers make about a normal one.
     const some = (from) => 350 * noisy * (noise(from) + noise(from + 1e8) + noise(from + 2e8));
     return Math.hypot(shown + some(i + 1), some(i + 3e8));
   };
-  return bodyVolume("MR", { ...grid, value }, seen);
+  return bodyVolume(modality, { ...grid, value }, seen);
 }
 
 /** The volume with its scanner's coordinates moved by `offset` mm: where the table's zero is says nothing of the patient. */

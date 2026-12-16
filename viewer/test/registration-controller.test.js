@@ -86,6 +86,7 @@ test("the automatic run's answer links the panes; a pair without one says not al
     [{ code: "REGISTRATION_TIMEOUT" }, "took too long"],
     [{ ...good, type: "translation", confidence: 0.2, stopReason: "time-limit" }, "took too long"],
     [{ code: "VOLUME_UNSUPPORTED" }, "automatic registration unavailable"],
+    [{ code: "REGISTRATION_SIDE_UNKNOWN" }, "the files don't say which side"],
   ]) {
     const b = rig();
     b.registration.update();
@@ -334,6 +335,22 @@ test("two series that state different sides are never registered, and the line s
   }
 });
 
+test("two series of which nothing says the side: the line says so, and that Rigid is the way", async () => {
+  const r = rig();
+  r.registration.update();
+  r.asked[0].reject(Object.assign(new Error("refused"), { code: "REGISTRATION_SIDE_UNKNOWN" }));
+  await tick();
+  assert.equal(r.hud(), "Not aligned · the files don't say which side · click to align");
+  assert.match(r.registration.hudFor(r.prior).title, /Rigid registration/);
+  assert.match(r.status.at(-1), /Rigid registration/);
+  // What the source says of one that isn't confident is in the title.
+  const q = rig();
+  q.registration.update();
+  q.asked[0].resolve({ ...good, confidence: 0.2, qualityNote: "left and right can't be told apart" });
+  await tick();
+  assert.match(q.registration.hudFor(q.prior).title, /no confident automatic match: left and right can't be told apart/);
+});
+
 test("the source hears that both series state the same side, and only then", async () => {
   for (const [fixed, moving, sameSide] of [["L", "L", true], ["L", undefined, undefined], [undefined, undefined, undefined], ["B", "B", undefined]]) {
     const r = rig();
@@ -461,7 +478,7 @@ test("an image beside the part that was checked is outside it, though its plane 
   assert.equal(at([225, 150, 20], turned), false);
 });
 
-test("a pair that states the other side is outside what was checked, also where the source doesn't say what that was", async () => {
+test("another series of the frame that states the other side is outside what was checked, also where the source doesn't say what that was", async () => {
   for (const answer of [checked, good]) {
     const r = rig();
     states(r.current, { Laterality: "L" });
@@ -470,7 +487,8 @@ test("a pair that states the other side is outside what was checked, also where 
     r.asked[0].resolve(answer);
     await tick();
     assert.doesNotMatch(r.hud(), /outside/);
-    states(r.prior, { Laterality: "R" });
+    r.prior.studyEntry.metadata.series.push({ SeriesInstanceUID: "2.25.2.8", instances: [{ Rows: 4, Laterality: "R" }] });
+    r.prior.descriptor = { ...r.prior.descriptor, seriesInstanceUID: "2.25.2.8" };
     r.registration.update();
     assert.match(r.hud(), /^Registered: auto.* · outside the part that was checked$/);
     assert.equal(r.asked.length, 1, "one registration for the two frames");
@@ -534,6 +552,13 @@ test("what two series' files say of the side they show", () => {
     ["other", series(L), series({}, "T1 SAG", "KNEE_RIGHT")],
     ["other", series({}, "R HIP"), series(L)],
     ["other", series({}, "RIGHT KNEE", "BOTH KNEES LEFT AND RIGHT"), series(L)],
+    ...["EAR", "TEMPORAL BONE", "TemporalBone", "INTERNAL AUDITORY CANAL", "IAC", "ORBIT", "EYE", "OPTIC NERVE", "TMJ", "TEMPOROMANDIBULAR JOINT", "JAW JOINT", "MASTOID", "PAROTID",
+      "BRACHIAL PLEXUS", "SACROILIAC JOINT", "SI JOINT", "SIJOINT", "ACROMIOCLAVICULAR JOINT", "ACJOINT", "STERNOCLAVICULAR JOINT", "AXILLA", "ACETABULUM", "PATELLA", "RADIUS", "ULNA", "SCAPHOID",
+      "METACARPUS", "METATARSUS", "TARSAL JOINT", "ACHILLES", "POPLITEAL FOSSA", "LLEG", "BUTTOCK", "GROIN"].flatMap((part) => [
+      ["other", series({ BodyPartExamined: "HEAD" }, `LEFT ${part}`), series({ BodyPartExamined: "HEAD" }, `AX T1 RT_${part}`)],
+      ["other", series({ BodyPartExamined: `LEFT ${part}` }), series(region(`Right ${part}`))],
+      [null, series({ BodyPartExamined: "HEAD" }, part), series({ BodyPartExamined: "HEAD" })],
+    ]),
     // They never permit, and one that says something else than the header takes away what the header permits.
     [null, series({}, "KNEE RIGHT"), series({}, "KNEE RIGHT")],
     [null, series(L, "KNEE RIGHT"), series(L)],
@@ -545,6 +570,9 @@ test("what two series' files say of the side they show", () => {
     [null, series({ BodyPartExamined: "HEAD" }), series([{ BodyPartExamined: "HEAD" }, {}])],
     [null, series({ BodyPartExamined: "HEAD" }), series({ BodyPartExamined: "HEAD", ...region("Knee") })],
     [null, series({ BodyPartExamined: "HEAD" }), series({ BodyPartExamined: "HEAD" }, "SAG PD KNEE")],
+    [null, series({ BodyPartExamined: "HEAD" }, "left hemisphere"), series({ BodyPartExamined: "HEAD" })],
+    ["midline", series({ BodyPartExamined: "L-SPINE" }, "AX T2 EARLY"), series({ BodyPartExamined: "LSPINE" }, "hearing loss")],
+    [null, series({ BodyPartExamined: "L-SPINE" }, "hip pain"), series({}, "R HIP")],
     [null, series([]), series([])],
   ]) {
     assert.equal(plgSideRelation(a, b), want, JSON.stringify([a, b]));
@@ -613,6 +641,11 @@ test("studies that aren't provably of one patient: nothing runs by itself, and t
     "one has none": [PATIENT, { PatientBirthDate: "19700101" }],
     "one ID, two birth dates": [PATIENT, { ...PATIENT, PatientBirthDate: "19800202" }],
     "no birth date": [{ PatientID: "SYN-R" }, { PatientID: "SYN-R" }],
+    // Equal in both, and no proof.
+    ...Object.fromEntries(["UNKNOWN", "unknown", "NONE", "N/A", "Anonymous", "UNKNOWN^UNKNOWN", "NOT AVAILABLE", "0", "000000", "0000-00", "XXXX", "-"]
+      .map((PatientID) => [`the ID ${PatientID}`, [{ ...PATIENT, PatientID }, { ...PATIENT, PatientID }]])),
+    ...Object.fromEntries(["19000101", "00010101", "18000101", "00000000", "11111111", "99991231", "1900", "UNKNOWN"]
+      .map((PatientBirthDate) => [`the birth date ${PatientBirthDate}`, [{ ...PATIENT, PatientBirthDate }, { ...PATIENT, PatientBirthDate }]])),
   };
   for (const [name, patients] of Object.entries(people)) {
     const open = () => {
@@ -664,4 +697,94 @@ test("studies that aren't provably of one patient: nothing runs by itself, and t
   one.registration.update();
   assert.equal(one.asked.length, 1);
   assert.doesNotMatch(one.hud(), /patient/);
+});
+
+test("the patient or the side is corrected while the automatic run is on, or afterwards: it and what it found go", async () => {
+  const L = { Laterality: "L" };
+  const corrections = {
+    "another birth date": [(r) => { r.prior.studyEntry.metadata.PatientBirthDate = "19800202"; }, "Not aligned · patient not confirmed · click to align"],
+    "no Patient ID any more": [(r) => { r.prior.studyEntry.metadata.PatientID = ""; r.prior.descriptor.patientId = null; }, "Not aligned · patient not confirmed · click to align"],
+    "another Patient ID": [(r) => { r.prior.studyEntry.metadata.PatientID = "SYN-X"; r.prior.descriptor.patientId = "SYN-X"; }, null],
+    "the other side": [(r) => states(r.prior, { Laterality: "R" }), "Not aligned · other side · click to align"],
+  };
+  for (const [name, [correct, line]] of Object.entries(corrections)) {
+    for (const when of ["during", "unseen until the answer", "after", "after, behind a rigid preview"]) {
+      const r = rig();
+      states(r.current, L);
+      states(r.prior, L);
+      r.registration.update();
+      const said = `${name}, ${when}`;
+      const during = when === "during" || when === "unseen until the answer";
+      if (!during) {
+        r.asked[0].resolve(good);
+        await tick();
+        assert.equal(r.edge().source, "auto", said);
+      }
+      if (when.endsWith("preview")) {
+        r.registration.perform("rigid", r.prior);
+        r.asked[1].resolve(good);
+        await tick();
+      }
+      correct(r);
+      if (when !== "unseen until the answer") r.registration.update();
+      if (when === "during") assert.deepEqual(r.cancelled, ["r1"], said);
+      if (during) r.asked[0].resolve(good);
+      await tick();
+      if (when.endsWith("preview")) {
+        assert.equal(r.edge().source, "rigid", said);
+        r.registration.perform("reject", r.prior);
+        r.registration.rejectRigid();
+        r.registration.update();
+        await tick();
+      }
+      await tick();
+      assert.notEqual((r.edge() || {}).source, "auto", said);
+      assert.equal(r.hud() || null, line, said);
+      assert.equal(r.asked.length, when.endsWith("preview") ? 2 : 1, said);
+    }
+    // What the reader accepted stays.
+    const k = rig();
+    states(k.current, L);
+    states(k.prior, L);
+    k.registration.update();
+    k.registration.perform("rigid", k.prior);
+    k.asked[1].resolve(good);
+    await tick();
+    k.registration.perform("accept", k.prior);
+    await tick();
+    correct(k);
+    k.registration.update();
+    assert.equal(k.edge().source, "rigid", name);
+    assert.match(k.hud(), /^Registered: rigid/, name);
+  }
+  // It no longer says the side: what was found because of it is asked for again.
+  const r = rig();
+  states(r.current, L);
+  states(r.prior, L);
+  r.registration.update();
+  r.asked[0].resolve(good);
+  await tick();
+  states(r.prior, {});
+  r.registration.update();
+  assert.deepEqual(r.asked.map(({ payload }) => payload.sameSide), [true, undefined]);
+  // One that says more than before changes nothing.
+  const m = rig();
+  states(m.current, L);
+  states(m.prior, {});
+  m.registration.update();
+  states(m.prior, L);
+  m.registration.update();
+  m.asked[0].resolve(good);
+  await tick();
+  assert.deepEqual([m.asked.length, m.edge().source], [1, "auto"]);
+});
+
+test("no sentence of a line's title ends with two full stops", async () => {
+  const r = rig();
+  r.prior.studyEntry.metadata.PatientBirthDate = "";
+  r.registration.update();
+  await tick();
+  const { title } = r.registration.hudFor(r.prior);
+  assert.match(title, /Re-sync here\. The two studies/);
+  assert.doesNotMatch(title, /\.\./);
 });

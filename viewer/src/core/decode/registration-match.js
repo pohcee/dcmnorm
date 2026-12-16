@@ -26,7 +26,7 @@
 
 import { coded } from "./frame-jobs.js";
 import { along, bodiesAgree, bodyMap, boxOf, comesFrom, dot, legsApart } from "./registration-body.js";
-import { compared, mirrored, otherSide, unshaded } from "./registration-side.js";
+import { checkSide, compared, imagesSettle, mirrored, otherSide } from "./registration-side.js";
 
 const ENGINE = "dcmnorm";
 const TIME_LIMIT_MS = 20000;
@@ -179,7 +179,7 @@ function checkSlab(volume) {
 // The runs that otherSide judges: from the result, and those with the moving series mirrored about the middle of the body that
 // dcmnorm matched, which is one leg of two. These begin as the result turns the series, as its mirror image does, that one some
 // way up and down, and where dcmnorm's own starts lead.
-function sides(onto, moving, { matrix, centerMm }, run) {
+function sides(moving, { matrix, centerMm }, run) {
   const from = comesFrom(matrix, centerMm);
   const other = mirrored(moving, from[0]);
   const turned = matrix.map((v, i) => ([1, 2, 4, 8].includes(i) ? -v : v));
@@ -188,7 +188,7 @@ function sides(onto, moving, { matrix, centerMm }, run) {
   });
   const aside = (mm) => turned.map((v, i) => (i % 4 === 3 && i < 12 ? v + mm[(i - 3) / 4] : v));
   const starts = [matrix, turned, ...MIRROR_STARTS_MM.map(aside), null];
-  return [run(matrix, { onto, other: moving }), starts.map((start) => run(start, { onto, other }))];
+  return [run(matrix), starts.map((start) => run(start, { other }))];
 }
 
 function rigid(wasm, fixed, moving, { initialMatrix, timeLimitMs = TIME_LIMIT_MS, modalities, sameSide = false, midline = false }) {
@@ -198,15 +198,15 @@ function rigid(wasm, fixed, moving, { initialMatrix, timeLimitMs = TIME_LIMIT_MS
   if (initialMatrix) options.initialMatrix = initialMatrix;
   const result = wasm.registerVolumes(fixed, moving, options);
   let timedOut = result.stopReason === "time-limit";
-  const run = (start, { swapped = false, onto = fixed, other = moving } = {}) => {
+  const run = (start, { swapped = false, other = moving } = {}) => {
     const left = end - performance.now();
     if (timedOut || left < 1) throw coded("REGISTRATION_TIMEOUT", "no time left");
     const from = { initialize: start ? "none" : "multi", metric: result.metric, levelsMm: PROBE_LEVELS_MM, ...limits, timeLimitMs: left };
     if (start) from.initialMatrix = swapped ? inverse(start) : start;
     const exchanged = { fixedModality: modalities.movingModality, movingModality: modalities.fixedModality };
     const register = () => (swapped
-      ? wasm.registerVolumes(other, onto, { ...from, ...exchanged })
-      : wasm.registerVolumes(onto, other, from));
+      ? wasm.registerVolumes(other, fixed, { ...from, ...exchanged })
+      : wasm.registerVolumes(fixed, other, from));
     const { value, error } = attempt(register);
     if (error && known(error).code !== "REGISTRATION_NO_OVERLAP") throw error;
     if (error) return null;
@@ -221,16 +221,13 @@ function rigid(wasm, fixed, moving, { initialMatrix, timeLimitMs = TIME_LIMIT_MS
     const [f, m] = [fixed, moving].map(bodyMap);
     const legs = legsApart(f, across[0]) || legsApart(m, across[1]);
     if (legs && bodiesAgree(f, m, result.matrix) < MIN_LEGS) return "one part fits, the one beside it doesn't";
-    const even = [unshaded(fixed, f), unshaded(moving, m)];
-    const [onto, itsOwn] = even.map(({ volume }) => volume);
-    const [itself, mirrors] = sides(onto, itsOwn, result, run);
-    const [against, shown] = [onto, itsOwn].map(bodyMap);
-    const reflected = mirrored(shown, comesFrom(result.matrix, result.centerMm)[0]);
+    const [itself, mirrors] = sides(moving, result, run);
+    const reflected = mirrored(m, comesFrom(result.matrix, result.centerMm)[0]);
     return otherSide(itself, mirrors, {
       settled: sameSide || midline,
-      shading: Math.max(...even.map(({ shading }) => shading)),
+      images: imagesSettle(fixed, moving),
       apartMm: (a, b) => apartMm(a, b, result.centerMm),
-      compare: (a, b) => compared(against, shown, reflected, a, b),
+      compare: (a, b) => compared(f, m, reflected, a, b),
     });
   };
   let verdict = judgeRigid(result, { sameModality, shared: shared ? shared.mm : 0 });
@@ -306,12 +303,14 @@ function estimate(wasm, fixed, moving, opts) {
  * (rigid), timeLimitMs? (20 s), sameSide? (the files of both series state the same side of the body),
  * midline? (they name a part in the midline)}. A rigid answer has sharedMm, the least anatomy that both show along their slices,
  * and checkedPart {from, to}, where that is (fixed patient mm). Throws
- * REGISTRATION_NO_OVERLAP (no body, or none in common), REGISTRATION_TOO_FEW_SLICES, and dcmnorm-wasm's own
+ * REGISTRATION_NO_OVERLAP (no body, or none in common), REGISTRATION_TOO_FEW_SLICES, REGISTRATION_SIDE_UNKNOWN (an estimate of
+ * two series of which nothing says that they show one side: registration-side.js), and dcmnorm-wasm's own
  * DV_REGISTRATION_* for the rest.
  */
 export function matchVolumes(wasm, fixed, moving, { mode, initialMatrix, timeLimitMs, sameSide, midline } = {}) {
   checkSlab(fixed);
   checkSlab(moving);
+  checkSide(fixed, moving, { mode, sameSide, midline });
   const modalities = { fixedModality: modalityOf(fixed), movingModality: modalityOf(moving) };
   try {
     if (mode === "rigid") return rigid(wasm, fixed, moving, { initialMatrix, timeLimitMs, modalities, sameSide, midline });

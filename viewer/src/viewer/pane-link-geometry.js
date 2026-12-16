@@ -451,8 +451,18 @@ function plgSideInText(value) {
 
 // Body parts in the midline, as BodyPartExamined and the anatomic region name them: the whole text has to be one.
 const PLG_MIDLINE = /^(head|brain|skull|neck|head ?(and )?neck|((cervical|thoracic|lumbar|sacral|lumbosacral|cervicothoracic|thoracolumbar|[ctls]|ct|tl|ls|cerv) ?)?spine|spinal column|vertebral column)$/i;
-// Body parts that come in twos, where a description names one.
-const PLG_PAIRED = /\b(breasts?|shoulders?|clavicles?|scapulae?|humerus|(upper|lower) ?(arm|leg|extremity|limb)s?|extremity|arms?|forearms?|elbows?|wrists?|hands?|fingers?|thumbs?|hips?|femurs?|femoral|thighs?|knees?|legs?|tibia|fibula|calf|calves|ankles?|feet|foot|heels?|calcaneus|toes?)\b/i;
+// Body parts that come in twos and are scanned one at a time, as a description, BodyPartExamined or the anatomic region (DICOM
+// PS3.16 CID 4031 and Annex L) name them. Not those that a scan of the whole trunk names, where both are in the field: lung,
+// kidney, adrenal, ureter, ovary, rib, carotid.
+const PLG_PAIRED = new RegExp(`\\b(${[
+  "breasts?", "axillae?", "shoulders?", "rotator cuffs?", "clavicles?", "scapulae?", "(acromio|sterno)clavicular( ?joints?)?", "[as]c ?joints?", "brachial plexus",
+  "humerus", "humeri", "((upper|lower) ?|[ul])(arm|leg|extremity|extremities|limb)s?", "extremity", "extremities", "limbs?", "arms?", "elbows?", "olecranon", "forearms?", "radius( ?ulna)?", "ulna",
+  "wrists?", "hands?", "carpus", "carpals?", "carpal tunnels?", "scaphoid", "metacarp(us|als?)", "fingers?", "thumbs?",
+  "si ?joints?", "sacro ?iliac( ?joints?)?", "ilium", "acetabul(um|a)", "hemipelvis", "buttocks?", "groins?", "hips?", "femurs?", "femora", "femoral", "thighs?", "knees?", "patellae?", "popliteal( fossae?)?",
+  "legs?", "tibiae?", "fibulae?", "calf", "calves", "achilles", "ankles?", "feet", "foot", "heels?", "calcane(us|i)", "talus", "tars(us|als?)", "metatars(us|als?)", "toes?",
+  "ears?", "temporal ?bones?", "petrous( ?bones?)?", "mastoids?( ?bones?)?", "(internal |external )?auditory ?canals?", "iacs?", "eyes?", "eyelids?", "orbits?", "orbital", "optic ?(canal|nerve)s?", "lacrimal",
+  "tmjs?", "tm ?joints?", "temporo ?mandibular( ?joints?)?", "jaw joints?", "zygoma", "parotids?", "submandibular( ?glands?)?",
+].join("|")})\\b`, "i");
 
 // What the headers of one image name: its functional groups' frames, the anatomic regions, the body part.
 function plgAnatomyOf(image) {
@@ -488,16 +498,19 @@ function plgStatedSide(images) {
 function plgSidesOf({ images, texts }) {
   const anatomy = images.map((image) => plgAnatomyOf(image).named);
   const described = texts.map((text) => plgText(text).replace(/[_^-]+/g, " "));
-  const paired = PLG_PAIRED.test([...described, ...anatomy.flat()].join(" "));
+  // A lone L in a header is a lumbar spine.
+  const headers = [...new Set(anatomy.flat())].join(" ").replace(/[_^-]+/g, " ").replace(/\b[lr]\b/gi, " ");
+  const all = [...described, headers].join(" ");
+  const paired = PLG_PAIRED.test(all);
   const says = (text) => [[/\b(left|lt|l)\b/i, "L"], [/\b(right|rt|r)\b/i, "R"]].filter(([word]) => word.test(text)).map(([, side]) => side);
   // The series' own description before the study's, which may name both.
-  const sides = paired ? described.map(says).find((found) => found.length) || [] : [];
+  const sides = paired ? [...described, headers].map(says).find((found) => found.length) || [] : [];
   const stated = plgStatedSide(images);
   const inMidline = (names) => names.length > 0 && names.every((name) => PLG_MIDLINE.test(name.replace(/[\s_-]+/g, " ")));
   return {
     stated,
     claims: [...new Set([...(stated ? [stated] : []), ...(sides.length === 1 ? sides : [])])],
-    midline: !paired && anatomy.length > 0 && anatomy.every(inMidline),
+    midline: !paired && !/\b(left|right)\b/i.test(all) && anatomy.length > 0 && anatomy.every(inMidline),
   };
 }
 
@@ -506,8 +519,8 @@ function plgSidesOf({ images, texts }) {
 //   "same"     the headers of both state the same one,
 //   "midline"  the headers of every image of both name a part in the midline (head, neck, spine), and nothing else,
 //   null       none of these.
-// Somebody typed a description: a side word in it can make "other" of a pair, and takes "same" or "midline" away where it
-// says something else. It never makes "same" or "midline".
+// Somebody typed a description: a side word in it can make "other" of a pair, and takes "same" away where it says something
+// else. "midline" goes with any "left" or "right", and with a part that comes in twos. It never makes "same" or "midline".
 function plgSideRelation(a, b) {
   if (a.claims.length && b.claims.length && !a.claims.some((side) => b.claims.includes(side))) return "other";
   if (a.stated && a.stated === b.stated && a.claims.length === 1 && b.claims.length === 1) return "same";

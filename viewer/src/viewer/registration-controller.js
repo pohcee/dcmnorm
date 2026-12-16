@@ -7,20 +7,20 @@
  *   1. a DICOM Spatial Registration object in one of the open studies (read from the study metadata);
  *   2. a stored registration for the frame pair (this.api: this page's memory, frCreateMemoryRegistrationStore, or a
  *      host's store, with who made it and how): a manual adjustment, an accepted rigid result, an explicit capture;
- *   3. the automatic estimate: render-server `studies.register` mode "estimate" (dcmnorm's translation
- *      estimate, CT/MR/PT and cross-modality: z from 1D profiles along the patient axis, x/y from body centroids), used
- *      when its confidence is at least FR_AUTO_MIN_CONFIDENCE;
- *      The server (for local files src/core/decode/registration-match.js) checks the estimate with a rigid
- *      registration from several starts and returns that instead (type "rigid", rotation included) when it is good, or
- *      fair and consistent: on public CT/PT/MR pairs with partial overlap or different FOV truncation the estimate
- *      alone was 150-200 mm wrong.
- *      It runs only when the two studies are provably of one patient (SurfaceManager.isSamePatient). Otherwise nothing runs
+ *   3. the automatic registration: the source's `studies.register` mode "estimate" (CT/MR/PT and cross-modality), used when its
+ *      confidence is at least FR_AUTO_MIN_CONFIDENCE. A quick estimate of the shift alone can be 150-200 mm wrong where the two
+ *      fields overlap in part, so whoever answers has to confirm it by a rigid registration and to keep one that isn't
+ *      confirmed under that limit: for local files src/core/decode/registration-match.js does, a host's own source has to do
+ *      the same (study-source.js `register`). Nothing here checks it again.
+ *      It runs only when the two studies are provably of one patient (_samePatient). Otherwise nothing runs
  *      by itself, and every line of the pair says "patient not confirmed", also after the reader's own Rigid or Adjust.
+ *      When the patient or the side is corrected while it runs or afterwards, so that it wouldn't have been asked for, the run
+ *      is cancelled and its edge dropped (_dropUnproven). What the reader accepted stays.
  *      Two series whose files state different sides of the body (plgSideRelation) are never sent: "Not aligned · other
  *      side". The edge is one for all the series of two frames, so it keeps which two series it was found on and the part
  *      that both show (quality.checked): the HUD says when a pane's image is outside that.
  *   4. capture on link: the two panes' current slice centres taken as the same anatomy - the fallback when the
- *      server finds no registration. It is UNCONFIRMED (quality.unconfirmed): often two unrelated levels (both panes on
+ *      source finds no registration. It is UNCONFIRMED (quality.unconfirmed): often two unrelated levels (both panes on
  *      image 1), so the HUD says "Not aligned · click to align", the status bar says how, it is never a rigid seed and
  *      never stored. Aligning it is Adjust (scrolling the prior alone to the current's anatomy, Enter), or Re-sync here
  *      when the panes already show the same anatomy.
@@ -39,7 +39,7 @@
  *               move it in plane (Left/Right along the rows, Shift+Up/Down along the columns, Shift = 5 mm); the other
  *               panes and lines follow live. Enter keeps (stored as manual), Esc puts back what was there.
  *   auto        Run the automatic estimate again (replaces an automatic or captured edge).
- *   rigid       Rigid 6-DOF registration (render-server mode "rigid", dcmnorm NCC same-modality / Mattes MI
+ *   rigid       Rigid 6-DOF registration (`studies.register` mode "rigid", dcmnorm NCC same-modality / Mattes MI
  *               cross-modality, from several starts: the current transform when it is a confirmed one, never an
  *               unconfirmed capture, plus dcmnorm's own). The result is shown as a preview with its quality; Enter or
  *               "Accept" keeps a good or fair one (stored as rigid), Esc or "Reject" puts back the previous transform.
@@ -78,10 +78,28 @@ const FR_FAILURE_NOTES = Object.freeze({
   REGISTRATION_TOO_FEW_SLICES: "too few slices",
   REGISTRATION_NO_OVERLAP: "no overlap found",
   REGISTRATION_TIMEOUT: "took too long",
+  REGISTRATION_SIDE_UNKNOWN: "the files don't say which side",
   DV_REGISTRATION_MEMORY: "series too large",
   OTHER_SIDE: "other side",
   PATIENT: "patient not confirmed",
 });
+
+// Those that the line itself says: the reader can do something about them.
+const FR_SAID_NOTES = Object.freeze(new Set([FR_FAILURE_NOTES.OTHER_SIDE, FR_FAILURE_NOTES.PATIENT, FR_FAILURE_NOTES.REGISTRATION_SIDE_UNKNOWN]));
+
+// What stands in a Patient ID for "nobody knows": two studies that share one needn't be one patient's.
+const FR_NO_ID = Object.freeze(new Set(["UNKNOWN", "UNKN", "UNK", "NOTKNOWN", "UNIDENTIFIED", "UNSPECIFIED", "UNDEFINED", "NONE", "NULL", "NIL", "NO", "NOT", "NA", "NOID",
+  "AVAILABLE", "APPLICABLE", "ANONYMOUS", "ANONYMIZED", "ANONYMISED", "ANONYM", "ANON", "DEIDENTIFIED", "DE", "IDENTIFIED", "PATIENT", "ID", "TEST"]));
+
+function frProvesPatient(metadata) {
+  const text = (value) => String(Array.isArray(value) ? value[0] : value == null ? "" : value).trim();
+  const words = text(metadata && metadata.PatientID).toUpperCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const repeated = (value) => /^(.)\1*$/su.test(value);
+  const birthDate = text(metadata && metadata.PatientBirthDate).replace(/[.-]/g, "");
+  // Nobody whose studies are read was born in 1900 or before; 19000101, 18000101 and 00010101 stand for "unknown".
+  return words.length > 0 && !FR_NO_ID.has(words.join("")) && !words.every((word) => FR_NO_ID.has(word)) && !repeated(words.join(""))
+    && /^\d{8}$/.test(birthDate) && !repeated(birthDate) && birthDate >= "19010101" && birthDate < "21000101";
+}
 
 // Where stored registrations are kept: this page's memory (a host's registrations API client is not part of
 // this viewer). It answers as that API did, so the reader's actions read the same: list, save (PUT: one record per frame
@@ -276,6 +294,7 @@ class PaneRegistration {
     // cancelled at the source (_drop), and an answer that comes all the same is ignored.
     this._rigidRun = null;
     this._autoRuns = new Map(); // pairKey -> the automatic run
+    this._autoAsked = new Map(); // pairKey -> what its last automatic registration was asked for: { movingKey, fixedKey, told, pair }
     this._asked = new Map(); // pairKey -> its last run, over or not, in the order asked: the source may hold the last one's volumes
     this._seriesSides = new WeakMap(); // a series' metadata -> what its files say of the side it shows
     this._regStudies = new Map(); // studyUid -> the metadata whose REG objects were read (a reload is read again)
@@ -285,6 +304,7 @@ class PaneRegistration {
     // A saved object joined a study: its REG objects are read again (a new own REG shows as the saved one). close() removes it.
     this._doc = typeof document !== "undefined" && typeof document.addEventListener === "function" ? document : null; // eslint-disable-line no-undef
     this._onMetadataChanged = () => {
+      this._seriesSides = new WeakMap(); // headers may have changed in place
       if (this.link.enabled && this.grid && typeof this.link.refreshOverlays === "function") this.link.refreshOverlays();
     };
     if (this._doc) this._doc.addEventListener("dv:study-metadata-changed", this._onMetadataChanged);
@@ -351,9 +371,13 @@ class PaneRegistration {
   // What the files of two panes' series say of the side of the body that they show (plgSideRelation). Asked at every scroll step:
   // a series is read once for as many instances as it has.
   _sides(...panes) {
-    return plgSideRelation(...panes.map(({ controller, descriptor }) => {
-      const study = (controller.studyEntry && controller.studyEntry.metadata) || {};
-      const series = (study.series || []).find((s) => plgText(s.SeriesInstanceUID) === descriptor.seriesInstanceUID) || {};
+    return this._sidesOf(...panes.map(({ controller, descriptor }) => ({ study: controller.studyEntry && controller.studyEntry.metadata, seriesUid: descriptor.seriesInstanceUID })));
+  }
+
+  _sidesOf(...shown) {
+    return plgSideRelation(...shown.map(({ study: metadata, seriesUid }) => {
+      const study = metadata || {};
+      const series = (study.series || []).find((s) => plgText(s.SeriesInstanceUID) === seriesUid) || {};
       const instances = series.instances || [];
       const known = this._seriesSides.get(series);
       if (known && known.count === instances.length) return known.sides;
@@ -363,15 +387,44 @@ class PaneRegistration {
     }));
   }
 
-  // Whether two panes show one study, or two that are provably of one patient.
+  // Whether two panes show one study, or two that are provably of one patient: the same Patient ID and birth date, and neither
+  // only stands for "unknown" (a prior may be shown beside the current study with such a one, where the reader sees whose it is).
   _samePatient(a, b) {
-    if (a.descriptor.studyInstanceUID === b.descriptor.studyInstanceUID) return true;
-    return SurfaceManager.isSamePatient(...[a, b].map(({ controller }) => controller.studyEntry && controller.studyEntry.metadata)); // eslint-disable-line no-undef
+    return this._onePatient(...[a, b].map(({ controller, descriptor }) => ({ studyUid: descriptor.studyInstanceUID, study: controller.studyEntry && controller.studyEntry.metadata })));
+  }
+
+  _onePatient(a, b) {
+    return a.studyUid === b.studyUid || (SurfaceManager.isSamePatient(a.study, b.study) && frProvesPatient(a.study)); // eslint-disable-line no-undef
   }
 
   // What is known of a pair of panes before anything is asked: when it changes, a pair that wasn't registered is asked again.
   _told(fixed, moving) {
     return `${this._sides(fixed, moving)} ${this._samePatient(fixed, moving)}`;
+  }
+
+  // The automatic runs and registrations of two series whose files now say less than when they were asked for (another patient,
+  // the other side, no longer one side) go: these two series, not others of the same frames that the panes show by now.
+  _dropUnproven(panes) {
+    const has = (study, seriesUid) => (study.series || []).some((series) => plgText(series.SeriesInstanceUID) === seriesUid);
+    const metadataOf = ({ studyUid, seriesUid }) => {
+      const store = this.grid.studyStore;
+      const entries = panes.filter(({ descriptor }) => descriptor && descriptor.studyInstanceUID === studyUid).map(({ controller }) => controller.studyEntry);
+      if (store && typeof store.getEntry === "function") entries.push(store.getEntry(studyUid));
+      const known = entries.map((entry) => entry && entry.metadata).filter(Boolean);
+      return known.find((study) => has(study, seriesUid)) || known[0];
+    };
+    [...this._autoAsked].forEach(([pairKey, { movingKey, fixedKey, sides, pair }]) => {
+      const shown = pair.map((one) => ({ ...one, study: metadataOf(one) }));
+      if (shown.some(({ study }) => !study)) return; // not loaded: nothing new is known
+      const now = this._sidesOf(...shown);
+      if (this._onePatient(...shown) && now !== "other" && (!sides || now === sides)) return;
+      this._dropAuto(pairKey);
+      const found = this.registry.getEdge(movingKey, fixedKey);
+      if (!found || found.edge.source !== "auto") return;
+      const status = this.status.get(pairKey);
+      if (status && status.state === "done") this.status.delete(pairKey);
+      this.registry.removeEdge(movingKey, fixedKey);
+    });
   }
 
   // Whether the grid's StudySource can do `capability` (study-source.js); none, or one without can, can.
@@ -466,6 +519,7 @@ class PaneRegistration {
     // A pane that left its plane (3D: no basis, no linking) or its series ends an adjustment there.
     if (this.adjusting && !this._volumetric(this._pane(this.adjusting.controller, panes))) this.cancelAdjust({ quiet: true });
     this._dropRuns(panes);
+    this._dropUnproven(panes);
     if (this.link.enabled) {
       this._readDicomRegistrations(panes);
       const storedReady = this._loadStored(panes);
@@ -597,12 +651,19 @@ class PaneRegistration {
         priority: "texture",
       });
     run.requestId = (asked && asked.requestId) || null;
+    this._autoAsked.delete(pairKey);
+    if (!refused) {
+      const pair = [fixed, moving].map(({ descriptor }) => ({ studyUid: descriptor.studyInstanceUID, seriesUid: descriptor.seriesInstanceUID }));
+      this._autoAsked.set(pairKey, { movingKey: moving.key, fixedKey: fixed.key, sides, pair });
+    }
     return Promise.resolve(asked).then((result) => {
       if (this._autoRuns.get(pairKey) !== run) return; // dropped
+      this._dropUnproven(this._panes());
+      if (this._autoRuns.get(pairKey) !== run) return void this.link.refreshOverlays(); // corrected, and nobody said so
       const confidence = Number(result && result.confidence);
       if (!result || !frIsMatrix(result.matrix) || !(confidence >= FR_AUTO_MIN_CONFIDENCE)) {
         const code = result && result.stopReason === "time-limit" ? "REGISTRATION_TIMEOUT" : "LOW_CONFIDENCE";
-        throw Object.assign(new Error("not confident"), { code, confidence });
+        throw Object.assign(new Error("not confident"), { code, confidence, why: code === "LOW_CONFIDENCE" && result && result.qualityNote });
       }
       const rigid = result.type === "rigid";
       this.registry.setEdge({
@@ -623,16 +684,19 @@ class PaneRegistration {
       if (this._autoRuns.get(pairKey) !== run) return; // dropped
       // Fallback: capture on link, UNCONFIRMED: the HUD and the status bar say how to align it.
       const note = FR_FAILURE_NOTES[error && error.code] || "automatic registration unavailable";
+      const why = error && typeof error.why === "string" ? error.why : null;
       const panes = this._panes();
       const m = this._pane(moving.controller, panes);
       const f = this._pane(fixed.controller, panes);
-      if (m && f && m.basis && f.basis && m.key === moving.key && f.key === fixed.key && this._capture(m, f, { note, force, unconfirmed: true })) {
-        const why = error && error.code === "OTHER_SIDE"
+      if (m && f && m.basis && f.basis && m.key === moving.key && f.key === fixed.key && this._capture(m, f, { note, why, force, unconfirmed: true })) {
+        const said = error && error.code === "OTHER_SIDE"
           ? "The prior and the current series state different sides of the body, so they are not registered"
           : error && error.code === "PATIENT"
             ? "The prior and the current study aren't provably of the same patient (Patient ID and birth date), so they are not registered automatically"
-            : "The prior could not be registered automatically";
-        this.setStatus(`${why}: it is linked at the positions the panes showed, which may not be the same anatomy. Click its "Not aligned" line > Align by scrolling: scroll the prior to the current's anatomy, then Enter.`);
+            : error && error.code === "REGISTRATION_SIDE_UNKNOWN"
+              ? "The files of the prior and the current series don't say which side of the body they show, and an MR can't tell by itself, so they are not registered automatically (Registration > Rigid registration does it on request: check the side)"
+              : "The prior could not be registered automatically";
+        this.setStatus(`${said}: it is linked at the positions the panes showed, which may not be the same anatomy. Click its "Not aligned" line > Align by scrolling: scroll the prior to the current's anatomy, then Enter.`);
       }
       this.status.set(pairKey, { state: "failed", kind: "auto", note, told });
     }).finally(() => {
@@ -643,9 +707,9 @@ class PaneRegistration {
   }
 
   // Slice centres (MPR: the plane's origin, already its centre) of two panes taken as the same anatomy.
-  _capture(moving, fixed, { note = null, force = false, persist = false, unconfirmed = false } = {}) {
+  _capture(moving, fixed, { note = null, why = null, force = false, persist = false, unconfirmed = false } = {}) {
     const t = mprSub(this._centre(fixed.basis), this._centre(moving.basis));
-    const quality = note || unconfirmed ? { ...(note ? { note } : {}), ...(unconfirmed ? { unconfirmed: true } : {}) } : null;
+    const quality = note || unconfirmed ? { ...(note ? { note } : {}), ...(why ? { why } : {}), ...(unconfirmed ? { unconfirmed: true } : {}) } : null;
     const edge = { moving: moving.key, fixed: fixed.key, matrix: frTranslation(t), source: "captured", type: "translation", quality };
     const set = this.registry.setEdge(edge, { force });
     if (set && persist) this._persist(moving.key, fixed.key);
@@ -1150,7 +1214,7 @@ class PaneRegistration {
     const { text, title, tone } = hud;
     return {
       text: text.includes(FR_FAILURE_NOTES.PATIENT) ? text : `${text} · ${FR_FAILURE_NOTES.PATIENT}`,
-      title: [title, "The two studies aren't provably of the same patient: Patient ID and birth date have to be there and equal in both"].filter(Boolean).join(". "),
+      title: [title, "The two studies aren't provably of the same patient: Patient ID and birth date have to be there and equal in both"].filter(Boolean).map((part) => part.replace(/\.$/, "")).join(". "),
       tone: tone === "edit" ? tone : "warn",
     };
   }
@@ -1188,18 +1252,20 @@ class PaneRegistration {
             ? `Rigid preview · poor, not recommended · Esc reject · ${described}${outside}`
             : `Rigid preview · ${this.preview.label} · Enter accept · Esc reject · ${described}${outside}`,
           title: [
-            `Rigid registration result, not kept yet: ${this.preview.label}${q.note ? ` (${q.note})` : ""}${q.consistent ? ", the same result from independent starts" : ""}`,
+            `Rigid registration result, not kept yet: ${this.preview.label}${q.note ? ` (${q.note})` : ""}${q.consistent ? ", confirmed from other starts" : ""}`,
             poor ? "Not recommended: Esc rejects it; Registration > Accept anyway keeps it; or align it by hand with Adjust registration" : "Match plane shows the same oblique plane to check it. Enter accepts (saved), Esc rejects",
           ].join(". "),
           tone: poor ? "warn" : "edit",
         };
       }
       if (frIsUnconfirmed(edge)) {
-        const otherSide = q.note === FR_FAILURE_NOTES.OTHER_SIDE;
-        const said = otherSide || q.note === FR_FAILURE_NOTES.PATIENT ? `${q.note} · ` : "";
+        const said = FR_SAID_NOTES.has(q.note) ? `${q.note} · ` : "";
+        const why = q.note === FR_FAILURE_NOTES.OTHER_SIDE ? "the two series state different sides of the body"
+          : q.note === FR_FAILURE_NOTES.REGISTRATION_SIDE_UNKNOWN ? `${q.note} of the body they show, and the images can't tell`
+            : `${q.note || "no confident match"}${q.why ? `: ${q.why}` : ""}`;
         return {
           text: `Not aligned · ${said}click to align${outside}`,
-          title: `Not registered automatically (${otherSide ? "the two series state different sides of the body" : q.note || "no confident match"}): linked at the positions the two panes showed, which may be different anatomy. Click here > Align by scrolling: scroll this pane until it shows the same anatomy as the current study, then Enter. If they already show the same anatomy: Re-sync here.`,
+          title: `Not registered automatically (${why}): linked at the positions the two panes showed, which may be different anatomy. Click here > Align by scrolling: scroll this pane until it shows the same anatomy as the current study, then Enter. If they already show the same anatomy: Re-sync here.${q.note === FR_FAILURE_NOTES.REGISTRATION_SIDE_UNKNOWN ? " Rigid registration there registers them all the same: check the side." : ""}`,
           tone: "warn",
         };
       }
@@ -1212,7 +1278,7 @@ class PaneRegistration {
       if (own) title.push("The registration you saved to the study (a DICOM REG object). Adjusting it, Re-sync or an accepted rigid result lets you save a new one in its place");
       else if (edge.source === "dicom-reg") title.push(`From the DICOM registration object ${edge.meta && edge.meta.label ? `"${edge.meta.label}" ` : ""}in the study${edge.meta && edge.meta.deformable ? " (deformable: only its rigid part is applied)" : ""}`);
       else if (edge.stored && edge.meta) title.push(`Stored ${edge.source} registration by ${edge.meta.updatedBy || edge.meta.createdBy || "a reader"}${edge.meta.updatedAt ? ` on ${String(edge.meta.updatedAt).slice(0, 10)}` : ""}`);
-      else if (edge.source === "auto" && q.method === "rigid") title.push(`Automatic rigid registration (${q.label || "fair"}${q.consistent ? ", the same result from independent starts" : ""}), not stored`);
+      else if (edge.source === "auto" && q.method === "rigid") title.push(`Automatic rigid registration (${q.label || "fair"}${q.consistent ? ", confirmed from other starts" : ""}), not stored`);
       else if (edge.source === "auto") title.push(`Automatic estimate${q.confidence != null ? `, confidence ${Number(q.confidence).toFixed(2)}` : ""}${q.profiles ? ` (${[].concat(q.profiles).join("/")})` : ""}, not stored`);
       else if (edge.source === "captured") title.push("Captured: these positions were taken as the same anatomy");
       const checks = found.edges.map((e) => e.quality && e.quality.checked).filter(Boolean);

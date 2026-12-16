@@ -7,7 +7,7 @@
 // Protocol: the decode worker's (decode-pool.js), with one op:
 //   register   {fixed, moving: RegistrationSeries, mode: "estimate" | "rigid", initialMatrix?, sameSide?, midline?,
 //              timeLimitMs?, wholeReadMaxBytes?}  -> registration-match.js matchVolumes
-// RegistrationSeries: {key (the same for the same series), modality, files: [{id, readable, size, frames, frameIndex,
+// RegistrationSeries: {key (the same for the same series), modality, attenuationCorrected, files: [{id, readable, size, frames, frameIndex,
 // metadata}]} (registration-jobs.js registrationSeries: nothing of the patient). It only runs its message loop in a
 // worker started as REGISTRATION_WORKER (module-worker.js registrationWorkerFactory).
 
@@ -37,7 +37,7 @@ export function createRegistrationHandler(env) {
 
   const job = async (op, msg) => (await runJob(decode, { op, ...msg })).result;
 
-  async function build({ modality, files }, wholeReadMaxBytes) {
+  async function build({ modality, attenuationCorrected, files }, wholeReadMaxBytes) {
     const plan = await job("volumePlan", { files: headerFiles(files), wholeReadMaxBytes });
     const builder = createVolumeBuilder(plan, reductionOf(plan), modality);
     for (const { file, frame } of plan.slices) {
@@ -53,7 +53,7 @@ export function createRegistrationHandler(env) {
       const [values] = layerValues([{ record, frameIndex: frame }], [result]);
       builder.add(samplesOf(result, plan), storedLayerOf(result, values));
     }
-    return builder.finish();
+    return { ...builder.finish(), attenuationCorrected };
   }
 
   async function volumeOf(series, wholeReadMaxBytes) {

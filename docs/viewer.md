@@ -666,8 +666,11 @@ With Link on, a CT, MR or PET series of another study (or frame of reference) of
 current study, and the panes then scroll by anatomy. The line in the pane says what they are linked by.
 
 This runs by itself only when both studies are provably of the same patient: Patient ID and birth date are there in both, and
-equal. Otherwise nothing runs by itself and the line says **patient not confirmed**. The reader can still start the rigid
-registration, or align by hand; the line keeps saying it. Studies with two different Patient IDs are never registered.
+equal, and neither only stands for "unknown" (UNKNOWN, NONE, N/A, ANONYMOUS, zeros or one repeated character; a birth date of
+1900 or before). Otherwise nothing runs by itself and the line says **patient not confirmed**. The reader can still start the rigid
+registration, or align by hand; the line keeps saying it. Studies with two different Patient IDs are never registered. When the
+patient or the side is corrected while a run is on, or after it, so that it wouldn't have been started, the run ends and the
+automatic registration goes. One that the reader accepted stays.
 
 - **Registered: auto**: dcmnorm found one rigid transform (shift and rotation), and runs that began 40 mm above and below
   it came back to it. Its tooltip names the two series it was found on and how many mm both of them cover.
@@ -677,6 +680,9 @@ registration, or align by hand; the line keeps saying it. Studies with two diffe
 - **Not aligned · other side**: both series state a side of the body, and not the same one (Laterality, Image Laterality,
   Frame Laterality, a side with the anatomic region or the body part, or with a limb or breast in the series' or the study's
   description). They are never registered, not by the menu either.
+- **Not aligned · the files don't say which side**: one of the two is an MR, or a PET without attenuation correction, and their
+  headers neither state one side nor a part in the midline (below). Rigid registration in the line's menu runs all the same;
+  its result is called poor, so check the side and take **Accept anyway**, or align by scrolling.
 - **Not aligned**: it didn't, or it isn't sure. The panes are then linked at the positions they showed, which may be
   other anatomy. Click the line to align by scrolling.
 - **Rigid registration (6-DOF)** in the line's menu runs it again from the present transform and shows a preview: Enter
@@ -700,24 +706,23 @@ How far apart the two scanners' tables were doesn't count.
 dcmnorm's quick estimate of the shift is never used alone, and the reader's own alignment is one more start, which confirms
 nothing. A series needs at least 5 slices and 25 mm.
 
-One knee looks much like the other, and the scanner's coordinates don't say which one it was. The viewer therefore registers
-the prior's mirror image too, from five starts, and whatever the series shows of the patient. The result is used only when the
+One knee looks much like the other, and the scanner's coordinates don't say which one it was. Two things can:
+
+- **The files**: the headers of both series state the same side, or name a part in the midline and nothing else (head, brain,
+  neck, spine). A body part that is missing, unknown or not the same kind says nothing, and a side in a description never allows
+  a registration: it can only refuse one.
+- **The images**, but only of a CT and of a PET whose attenuation is corrected for (Corrected Image has ATTN): there the
+  brightness says what is in the place, and not where in the scanner the place is. An MR is brighter near the coil, in the left
+  knee and in the right one alike, and that can look like a side. So an MR is never registered by itself without a word of the
+  files.
+
+Where the images are asked, the viewer registers the prior's mirror image too, from five starts. The result is used only when the
 mirror image fits clearly worse, at a best place that two of these runs found, both over all that each of them covers and in the
-part that both cover. What is brighter in an MR because the coil was nearer to it is evened out first, because both knees are
-scanned in the same coil. When one side is many times brighter than the other the images aren't believed about left and right.
-
-So what looks much the same on both sides stays "Not aligned": most heads, necks and spines, and knees, hips and shoulders whose
-halves are alike. The files can say what the images don't. When the headers of both series state the same side, or name a part in
-the midline and nothing else (head, brain, neck, spine), only a mirror image that fits clearly better refuses the result. A body
-part that is missing, unknown or not the same kind says nothing, and a side in a description never allows a registration: it
-can only refuse one. A side or a body part that is stated wrongly, or an orientation that is wrong in the header (a patient who
-lay the other way round than it says), can't be recognised. Where both series show two legs, both legs have to fit.
-
-This was measured on synthetic bodies. Of 1,447 pairs of a left and a right knee, hip, calf, shoulder or random limb (some of
-them 10 to 45 % mixed with their own mirror image, some with up to 16 % noise or a coil on one side), whose files stated no
-side, none was registered. The price: of 1,719 pairs that dcmnorm had right, with 40 mm or more in common, 427 were registered
-without a word in the files, and 900 when they stated the side or a part in the midline. Patients differ from synthetic bodies: a
-registration stays a proposal, check it on the images.
+part that both cover. So what looks much the same on both sides stays "Not aligned" without a word of the files: most heads,
+necks and spines, and knees, hips and shoulders whose halves are alike. Whatever the files say, a mirror image that fits clearly
+better refuses the result. A side or a body part that is stated wrongly, an orientation that is wrong in the header (a patient
+who lay the other way round than it says), and a cone-beam scan stored as a CT, which can be darker towards one side, aren't
+recognised. Where both series show two legs, both legs have to fit.
 
 For local files this runs in a worker of its own, which reads both series from the files, so scrolling and decoding go
 on. It works on both series at about 2 mm: 512 x 512 x 300 becomes 171 x 171 x 150, and a pair of those takes about
@@ -726,7 +731,10 @@ The run ends when one of the two series leaves the screen, Link is turned off, t
 pair or the study is closed, and the worker ends with the pair, or 30 seconds after its last run. A run that takes over 20
 seconds isn't used; it can end about a second later than that. Nothing is stored or sent.
 
-A source of a host answers `studies.register` itself when it has the `register` capability (`src/viewer/study-source.js`).
+A source of a host answers `studies.register` itself when it has the `register` capability (`src/viewer/study-source.js`). The
+viewer uses its answer to an automatic request from a `confidence` of 0.3 up, and doesn't check it again. So the host has to
+confirm its estimate by a rigid registration, keep the confidence of a bare estimate under 0.3, and refuse by itself what isn't
+settled between left and right (`REGISTRATION_SIDE_UNKNOWN`).
 A page that gives the local source its own `createWorker` gives `createRegistrationWorker` too, or it has no registration.
 
 ## Save Movie

@@ -104,7 +104,8 @@ for (const [fixed, moving] of [["CT", "CT"], ["MR", "MR"], ["PT", "PT"], ["CT", 
   test(`${fixed} and ${moving} of one body: the answer is a rigid transform with its quality`, () => {
     const truth = TRUTH();
     const pair = [body(fixed, GRID), body(moving, at(40), truth)];
-    const auto = M.matchVolumes(wasm, ...pair, { mode: "estimate" });
+    const files = { sameSide: fixed === "MR" || moving === "MR" };
+    const auto = M.matchVolumes(wasm, ...pair, { mode: "estimate", ...files });
     assert.equal(auto.type, "rigid");
     assert.ok(auto.confidence >= 0.5 && auto.confidence <= 1);
     assert.ok(["good", "fair"].includes(auto.qualityLabel));
@@ -112,7 +113,7 @@ for (const [fixed, moving] of [["CT", "CT"], ["MR", "MR"], ["PT", "PT"], ["CT", 
     assert.equal(auto.engine, "dcmnorm");
     assert.ok(Array.isArray(auto.profiles));
     assert.ok(R.errorMm(auto.matrix, truth) < 4, `${R.errorMm(auto.matrix, truth)} mm off`);
-    const rigid = M.matchVolumes(wasm, ...pair, { mode: "rigid" });
+    const rigid = M.matchVolumes(wasm, ...pair, { mode: "rigid", ...files });
     assert.deepEqual(rigid.matrix, auto.matrix);
     assert.ok(rigid.quality > 0.4 && rigid.metric && Number.isFinite(rigid.normalizedMetric));
     assert.equal(rigid.qualityNote, null);
@@ -127,17 +128,17 @@ test("rows and columns that aren't equally far apart", () => {
   assert.ok(R.errorMm(answer.matrix, truth) < 4, `${R.errorMm(answer.matrix, truth)} mm off`);
 });
 
-// Not aligned: no overlap, or an estimate under the viewer's limit and a poor rigid answer.
+// Not aligned: no overlap, or an estimate under the viewer's limit and a poor rigid answer, also when the files state one side.
 function notAligned(pair, name) {
   let auto = null;
   try {
-    auto = M.matchVolumes(wasm, ...pair, { mode: "estimate" });
+    auto = M.matchVolumes(wasm, ...pair, { mode: "estimate", sameSide: true });
   } catch (error) {
     assert.equal(error.code, "REGISTRATION_NO_OVERLAP", error.message);
     return;
   }
   assert.ok(auto.confidence < 0.3, `${name}: confidence ${auto.confidence}`);
-  assert.equal(M.matchVolumes(wasm, ...pair, { mode: "rigid" }).qualityLabel, "poor", name);
+  assert.equal(M.matchVolumes(wasm, ...pair, { mode: "rigid", sameSide: true }).qualityLabel, "poor", name);
 }
 
 test("anatomy that isn't in both: not aligned, whatever the modality", () => {
@@ -168,7 +169,7 @@ test("anatomy that isn't in both, in the same place of the scanner, thin slabs t
 test("the estimate alone is never believed: one that is sure of itself and wrong is not aligned", () => {
   // The chest against the abdomen, as PET: dcmnorm's estimate alone answers with a confidence over the viewer's limit.
   const answers = { estimateTranslation: () => ({ matrix: R.transform([0, 0, 0], [48, 48, 288]), translationMm: [48, 48, 288], confidence: 0.9, profiles: ["body"], overlapMm: 60 }) };
-  const slab = boxed({ more: { modality: "PT" } });
+  const slab = boxed({ more: { modality: "PT", attenuationCorrected: true } });
   const rigidFails = { ...answers, registerVolumes: () => { throw Object.assign(new Error("registration: no body"), { code: "DV_REGISTRATION_MEMORY" }); } };
   assert.ok(M.matchVolumes(rigidFails, slab, slab, { mode: "estimate" }).confidence < 0.3);
   const poor = { ...answers, registerVolumes: () => ({ matrix: R.IDENTITY, centerMm: [0, 0, 0], quality: 0.1, qualityLabel: "poor", starts: [], plausible: true }) };
@@ -290,7 +291,7 @@ test("a result that doesn't hold the other way round is poor", () => {
   const close = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 1e-9);
   const run = (over) => {
     const mock = answering({ multi: { matrix }, from: () => ({ matrix }), swapped: () => ({ matrix: back, ...over }) });
-    const answer = M.matchVolumes(mock, boxed(), boxed({ more: { modality: "PT" } }), { mode: "rigid" });
+    const answer = M.matchVolumes(mock, boxed(), boxed({ more: { modality: "PT", attenuationCorrected: true } }), { mode: "rigid" });
     return { answer, calls: mock.calls.filter((o) => o.volumes[0] === mock.calls[0].volumes[1]) };
   };
   const { answer, calls } = run({});
@@ -388,7 +389,7 @@ test("a result stands when the mirror image fits clearly worse at its best place
   const run = (normalizedMetric, mm = 0, bodyOverlapFraction = 0.8) => ({ normalizedMetric, bodyOverlapFraction, matrix: at(mm) });
   const apartMm = (a, b) => Math.abs(a[11] - b[11]);
   // In the part that both show, the fits differ as they do in all of it, unless told otherwise.
-  const judge = (mirrors, settled = false, { shading, ...common } = {}) => S.otherSide(run(0.9), mirrors, { settled, shading, apartMm, compare: (own, mirror) => ({ own: 0.9, mirror: mirrors.find((m) => m && m.matrix === mirror).normalizedMetric, share: 0.9, ...common }) });
+  const judge = (mirrors, settled = false, { images = true, ...common } = {}) => S.otherSide(run(0.9), mirrors, { settled, images, apartMm, compare: (own, mirror) => ({ own: 0.9, mirror: mirrors.find((m) => m && m.matrix === mirror).normalizedMetric, share: 0.9, ...common }) });
   const none = /can't be told apart/;
   assert.equal(judge([run(0.8), run(0.8, 3), null]), null);
   assert.match(judge([run(0.88), run(0.88)]), none, "not clearly");
@@ -403,9 +404,10 @@ test("a result stands when the mirror image fits clearly worse at its best place
   // It fits worse only because it covers another part, or they have next to nothing to be compared in.
   assert.match(judge([run(0.8), run(0.8)], false, { mirror: 0.88 }), none);
   assert.match(judge([run(0.8), run(0.8)], false, { share: 0.4 }), none);
-  // One side of both is many times brighter.
-  assert.match(judge([run(0.8), run(0.8)], false, { shading: 0.4 }), none);
-  assert.equal(judge([run(0.8), run(0.8)], true, { shading: 0.4 }), null);
+  // Images that can't say it, however much worse the mirror image fits. They can still say no.
+  for (const mirrors of [[run(0.5), run(0.5)], [null, null]]) assert.match(judge(mirrors, false, { images: false }), /the files don't say which side/);
+  assert.equal(judge([run(0.8), run(0.8)], true, { images: false }), null);
+  for (const settled of [true, false]) assert.match(judge([run(0.94), run(0.4)], settled, { images: false }), /other side fits better/);
   // The files say which side it is, or that it is in the midline: only images that say otherwise refuse it.
   for (const mirrors of [[null, null], [run(0.5), null], [run(0.92), run(0.92)]]) assert.equal(judge(mirrors, true), null);
   assert.match(judge([run(0.94), null], true), /other side fits better/);
@@ -435,46 +437,41 @@ for (const [name, joint, fov, spacing] of [
     const other = match(-1);
     assert.equal(other.nativeQualityLabel, "good");
     assert.equal(other.qualityLabel, "poor");
-    assert.match(other.qualityNote, /other side|can't be told apart/);
-    assert.match(match(1).qualityNote, /can't be told apart/);
+    assert.match(other.qualityNote, /other side fits better|the files don't say which side/);
+    assert.match(match(1).qualityNote, /the files don't say which side/);
     const said = match(1, { sameSide: true });
     assert.equal(said.qualityLabel, "good");
     assert.ok(R.errorMm(said.matrix, truth, [0, 0, 0]) < 3);
   });
 }
 
-// A coil beside the knee makes the one side bright, in both scans the same one: the mirror image is dark where it is bright.
-for (const [field, fov] of [["that fills its field", 120], ["with air around it", 160]]) {
-  test(`a knee ${field}, much the same on both sides and brighter to the one: not aligned to the other side`, () => {
-    const joint = { mixed: 0.4, coil: 0.25 };
-    const grid = { cols: fov / 2.5, rows: fov / 2.5, slices: 44, spacing: 2.5, step: 3, centre: [0, 0, 5] };
-    const truth = R.transform([4, 3, 5], [5, -4, 12]);
-    const other = M.matchVolumes(wasm, R.kneeVolume(grid, { side: 1, ...joint }), R.kneeVolume({ ...grid, centre: [3, 2, 12] }, { side: -1, ...joint }, truth), { mode: "rigid" });
-    assert.equal(other.nativeQualityLabel, "good");
-    assert.match(other.qualityNote, /other side|can't be told apart/);
-  });
-}
-
-test("a coil's shading is taken out of an MR series, and nothing out of another", () => {
-  const grid = { cols: 64, rows: 64, slices: 30, spacing: 2.5, step: 3, centre: [0, 0, 0] };
-  const ratio = (volume) => {
-    const map = B.bodyMap(volume);
-    const [left, right] = [[], []];
-    B.eachBlock(map, (i, x, y) => {
-      if (Math.abs(y) < 25 && Math.abs(Math.abs(x) - 40) < 4) (x > 0 ? left : right).push(map.means[i]);
-    });
-    const mean = (list) => list.reduce((a, b) => a + b, 0) / list.length;
-    return mean(left) / mean(right);
-  };
-  const shaded = R.kneeVolume(grid, { side: 1, even: true, coil: 0.25 });
-  const plain = ratio(R.kneeVolume(grid, { side: 1, even: true }));
-  assert.ok(ratio(shaded) / plain > 1.3, `${ratio(shaded) / plain}`);
-  const { volume: taken, shading } = S.unshaded(shaded, B.bodyMap(shaded));
-  assert.ok(shading > 0.1 && shading < 0.35, String(shading));
-  assert.ok(Math.abs(ratio(taken) / plain - 1) < 0.05, `${ratio(taken) / plain}`);
-  assert.deepEqual([taken.width, taken.samples.length, taken.samples.constructor], [64, shaded.samples.length, Int16Array]);
-  const ct = { ...shaded, modality: "CT" };
-  assert.deepEqual(S.unshaded(ct, B.bodyMap(ct)), { volume: ct, shading: 0 });
+// A coil beside the knee makes the one side bright, in both scans the same one: the mirror image is dark where it is bright, so it
+// fits clearly worse for the other knee too.
+test("an MR's images never settle left and right: not aligned without a word of the files, whatever fits", () => {
+  const joint = { mixed: 0.35, spot: 1 };
+  const grid = { cols: 64, rows: 64, slices: 44, spacing: 2.2, step: 2.5, centre: [0, 0, 0] };
+  const truth = R.transform([2, -2, 3], [5, -4, 6]);
+  const knee = (side, over, ...seen) => ({ ...R.kneeVolume(grid, { side, ...joint }, ...seen), ...over });
+  const pair = (side, over) => [knee(1, over), knee(side, over, truth)];
+  for (const side of [1, -1]) {
+    assert.throws(() => M.matchVolumes(wasm, ...pair(side), { mode: "estimate" }), { code: "REGISTRATION_SIDE_UNKNOWN" });
+    const asked = M.matchVolumes(wasm, ...pair(side), { mode: "rigid" });
+    assert.equal(asked.nativeQualityLabel, "good");
+    assert.deepEqual([asked.qualityLabel, asked.qualityNote], ["poor", "the files don't say which side"]);
+  }
+  assert.equal(M.matchVolumes(wasm, ...pair(1), { mode: "estimate", sameSide: true }).type, "rigid");
+  // Which images may: a CT's, and a PET's whose attenuation is corrected for, when both are.
+  const [ct, pet] = [{ modality: "CT" }, { modality: "PT", attenuationCorrected: true }];
+  const answers = { estimateTranslation: () => ({ matrix: R.IDENTITY, translationMm: [0, 0, 0], confidence: 0.9, overlapMm: 60 }) };
+  const type = (a, b, more) => M.matchVolumes({ ...answering({}), ...answers }, boxed({ more: a }), boxed({ more: b }), { mode: "estimate", ...more }).type;
+  for (const pairOf of [[ct, ct], [ct, pet], [pet, pet]]) assert.equal(type(...pairOf), "rigid");
+  for (const other of [{ modality: "MR" }, { modality: "PT" }, { modality: "PT", attenuationCorrected: false }, { modality: "NM", attenuationCorrected: true }, { modality: "XA" }, { modality: "US" }, { modality: "" }]) {
+    for (const pairOf of [[ct, other], [other, pet], [other, other]]) {
+      assert.throws(() => type(...pairOf), { code: "REGISTRATION_SIDE_UNKNOWN" }, JSON.stringify(pairOf));
+      assert.equal(type(...pairOf, { sameSide: true }), "rigid");
+      assert.equal(type(...pairOf, { midline: true }), "rigid");
+    }
+  }
 });
 
 // Both fits are measured on the same blocks: those that all three series show, under their own matrices.
@@ -501,7 +498,7 @@ test("the series and its mirror image are compared in the part that both show", 
 test("one knee against the same and against the other, each in the middle of the magnet", () => {
   const grid = { cols: 56, rows: 56, slices: 44, spacing: 2.5, step: 3, centre: [0, 0, 5] };
   const truth = R.transform([0, 5, -4], [5, -4, 12]);
-  const pair = (other, even = false) => [R.kneeVolume(grid, { side: 1, even }), R.kneeVolume({ ...grid, centre: [3, 2, 20] }, { side: other ? -1 : 1, even }, truth)];
+  const pair = (other, even = false) => [R.kneeVolume(grid, { side: 1, even, modality: "CT" }), R.kneeVolume({ ...grid, centre: [3, 2, 20] }, { side: other ? -1 : 1, even, modality: "CT" }, truth)];
   const match = (volumes, more = {}) => M.matchVolumes(wasm, ...volumes, { mode: "rigid", ...more });
   const same = match(pair(false));
   assert.notEqual(same.qualityLabel, "poor", same.qualityNote);
