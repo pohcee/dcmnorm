@@ -2368,7 +2368,7 @@ fn mono_sample_value(
     match bits_allocated {
         1 => {
             let byte = *bytes.get(index / 8)?;
-            let bit = 7 - (index % 8);
+            let bit = index % 8;
             Some(u16::from((byte >> bit) & 1))
         }
         8 => {
@@ -12290,4 +12290,97 @@ fn find_matches_json_accepts_a_zero_length_bulk_return_key() {
     assert_eq!(matches.len(), 1);
     let found = super::dataset_from_standard_json(&matches[0]).unwrap();
     assert!(found.get(Tag(0x0042, 0x0011)).is_some(), "{}", matches[0]);
+}
+
+/// How the samples of a colour image are laid out must not change what it shows once compressed.
+#[test]
+fn colour_in_every_layout_looks_the_same_in_every_transfer_syntax() {
+    const SIDE: usize = 32;
+    let rgb = |at: usize| {
+        let (x, y) = ((at % SIDE) as f64, (at / SIDE) as f64);
+        [40.0 + 5.0 * x, 60.0 + 4.0 * y, 200.0 - 2.0 * x - 2.0 * y]
+    };
+    let ybr = |at: usize| {
+        let [r, g, b] = rgb(at);
+        let y = 0.299 * r + 0.587 * g + 0.114 * b;
+        [y, 128.0 + (b - y) / 1.772, 128.0 + (r - y) / 1.402]
+    };
+    let options = RenderPipelineOptions::default();
+    let mut interleaved = std::collections::HashMap::new();
+    for (photometric, pixel) in [
+        ("RGB", &rgb as &dyn Fn(usize) -> [f64; 3]),
+        ("YBR_FULL", &ybr),
+    ] {
+        for planar in [0u16, 1] {
+            let data: Vec<u8> = (0..3 * SIDE * SIDE)
+                .map(|at| match planar {
+                    0 => pixel(at / 3)[at % 3],
+                    _ => pixel(at % (SIDE * SIDE))[at / (SIDE * SIDE)],
+                })
+                .map(|value| value.round() as u8)
+                .collect();
+            let number =
+                |tag, value: u16| DataElement::new(tag, VR::US, PrimitiveValue::from(value));
+            let object = InMemDicomObject::from_element_iter([
+                DataElement::new(
+                    tags::SOP_CLASS_UID,
+                    VR::UI,
+                    PrimitiveValue::from("1.2.840.10008.5.1.4.1.1.7.4"),
+                ),
+                DataElement::new(
+                    tags::SOP_INSTANCE_UID,
+                    VR::UI,
+                    PrimitiveValue::from("2.25.1"),
+                ),
+                DataElement::new(
+                    tags::PHOTOMETRIC_INTERPRETATION,
+                    VR::CS,
+                    PrimitiveValue::from(photometric),
+                ),
+                number(tags::SAMPLES_PER_PIXEL, 3),
+                number(tags::PLANAR_CONFIGURATION, planar),
+                number(tags::ROWS, SIDE as u16),
+                number(tags::COLUMNS, SIDE as u16),
+                number(tags::BITS_ALLOCATED, 8),
+                number(tags::BITS_STORED, 8),
+                number(tags::HIGH_BIT, 7),
+                number(tags::PIXEL_REPRESENTATION, 0),
+                DataElement::new(tags::PIXEL_DATA, VR::OB, PrimitiveValue::from(data)),
+            ]);
+            let bytes =
+                super::write_dataset_as_dicom_bytes(object, uids::EXPLICIT_VR_LITTLE_ENDIAN);
+            let object = super::read_dicom_bytes(bytes.unwrap()).unwrap();
+            for syntax in super::list_transfer_syntax_support() {
+                let encodes = syntax.encapsulated_pixel_data && syntax.can_encode_pixel_data;
+                // Our HEVC encoder is a command that need not be there.
+                if !encodes || syntax.uid.ends_with(".4.107") || syntax.uid.ends_with(".4.108") {
+                    continue;
+                }
+                let what = format!("{photometric}, planar {planar}, to {}", syntax.uid);
+                let encoded = match super::transcode_dcmnorm_object(&object, &syntax.uid) {
+                    Ok(encoded) => encoded,
+                    // Pictures of this size are too small for MPEG-2 High Level.
+                    Err(_) if syntax.uid.ends_with(".4.101") => continue,
+                    Err(error) => panic!("{what}: {error}"),
+                };
+                let seen = super::render_dicom_frame_pixels(&encoded, &options).unwrap();
+                let off = (0..3 * SIDE * SIDE)
+                    .map(|at| (f64::from(seen.bytes[at]) - rgb(at / 3)[at % 3]).abs())
+                    .sum::<f64>()
+                    / (3 * SIDE * SIDE) as f64;
+                // YBR_FULL in the others is read back as RGB, however it was laid out.
+                if photometric == "RGB" || syntax.uid.ends_with(".4.50") {
+                    assert!(off < 10.0, "{what}: {off}");
+                }
+                let first = interleaved.entry((photometric, syntax.uid.clone()));
+                // JPEG-LS takes planes one after the other, which loses other details.
+                let first = first.or_insert_with(|| seen.bytes.clone());
+                let far = first
+                    .iter()
+                    .zip(&seen.bytes)
+                    .any(|(a, b)| a.abs_diff(*b) > 8);
+                assert!(!far, "{what}: not as with interleaved samples");
+            }
+        }
+    }
 }

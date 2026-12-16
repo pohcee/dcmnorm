@@ -26,8 +26,8 @@ use dcmnorm_transcode::TransferSyntaxRegistry;
 
 use super::frame_index::PixelFacts;
 use super::io::{
-    is_htj2k_transfer_syntax, is_jpeg2000_transfer_syntax, is_jpeg_ls_transfer_syntax,
-    is_mpeg_transfer_syntax, normalize_transfer_syntax_uid,
+    holds_native_frames, is_htj2k_transfer_syntax, is_jpeg2000_transfer_syntax,
+    is_jpeg_ls_transfer_syntax, is_mpeg_transfer_syntax, normalize_transfer_syntax_uid,
 };
 use super::jpeg_ls;
 use super::render::{maybe_repair_zeroed_lower_half_chroma, ybr_rct_to_rgb, ybr_to_rgb};
@@ -203,6 +203,10 @@ pub fn frame_decoder_support(facts: &PixelFacts) -> Result<(), &'static str> {
             // J2K/HTJ2K that does use the MCT (the decoder would hand back RGB): an unusual
             // combination that only loses the fast path, not correctness.
             let uid = normalize_transfer_syntax_uid(&facts.transfer_syntax_uid);
+            // Decoded color is taken for interleaved RGB below, which these need not be.
+            if holds_native_frames(uid) {
+                return Err("photometric");
+            }
             let ybr_422_kept =
                 uid == dcmnorm_dictionary::uids::RLE_LOSSLESS || is_jpeg2000_transfer_syntax(uid);
             let supported = matches!(photometric, "RGB" | "YBR_FULL" | "YBR_RCT" | "YBR_ICT")

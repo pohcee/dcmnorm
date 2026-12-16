@@ -106,6 +106,8 @@ Edit in place with `--overwrite` (no OUTPUT argument):
 dcmnorm --overwrite --set PatientName=ANON file.dcm
 ```
 
+Values are read by VR: numbers for numeric elements (`--set Rows=512`), several separated by backslashes, and an empty value (`--set "Manufacturer="`) makes an empty element. `--set "RequestAttributesSequence[0].ScheduledProcedureStepID=A1"` reaches into a sequence that exists. Without the index it is set in every item, and a file with none gets only a warning. A value that does not fit its VR, or an indexed item that is not there, is an error and nothing is written; in a batch the other files still are.
+
 Editing flags combine freely with each other and with conversion/transcoding in one pass. A typical de-identification:
 
 ```bash
@@ -195,6 +197,8 @@ Burn redaction boxes over the pixels (e.g. to mask burned-in PHI). Coordinates a
 dcmnorm --redact-box 10,10,200,40 --redact-box -110,-60,100,50 \
         --redact-color 0,0,0 us.dcm redacted.png
 ```
+
+With a DICOM output the boxes are painted into every frame, and the embedded thumbnails (Icon Image Sequence) are removed, since they still show the covered pixels. Overlays are cleared inside the boxes. Other private elements and images in other sequences stay, as does identifying text in the header: look for them, and remove what should not be there. A warning on stderr names an overlay that could not be cleared, or an element that was removed as a whole. For a whole slide image, the boxes of a DICOM output are in pixels of the total pixel matrix; the slide's other files (other resolutions, label, overview) are not redacted with it, so handle each.
 
 ## Multiplanar Reformation (MPR)
 

@@ -86,6 +86,7 @@ use std::fmt;
 
 pub use dcmnorm_encoding::{TransferSyntax, TransferSyntaxIndex};
 pub mod entries;
+pub mod one_bit;
 
 pub(crate) mod alloc;
 

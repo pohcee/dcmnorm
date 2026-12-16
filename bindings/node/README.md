@@ -85,7 +85,9 @@ const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO,
   `setDouble`, `setTags`, `setBytes`, `setSequence`, `addSequenceItem`, `editSequenceItem`,
   `remove`, `removePrivateTags`, `build()`. `write(dataset, path | null, { transferSyntax,
   bulkDataSource })` / `toBuffer`: File Meta Information is created; references (PixelData) are
-  read natively from the source, not passed through JS.
+  read natively from the source, not passed through JS. Values are checked when written: text or a
+  `setDouble` number that is not one of the VR (a fraction for US, say) is an `InvalidArgument`
+  error. `setInt` is the exception: it cuts a fraction off (`setInt(tag, "US", 1.9)` writes 1).
 - `writeHeader(dataset, { zeroPreamble, bulkDataSource })`: only the header, as Part 10 bytes:
   the preamble (zeros; `zeroPreamble: false` leaves it out), `DICM`, File Meta Information
   (group length recomputed, Media Storage SOP Class/Instance UIDs from the data set) and every
@@ -125,7 +127,11 @@ const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO,
   `omitKeywordVm: true` drops the non-standard `Keyword` and `VM` members from
   `format: 'standard'` output, leaving only what PS3.18 Annex F defines.
 - `editTags(filePath, options?: { outputPath?, set?: Record<string,string>, remove?: string[], removePrivateTags?: boolean }): Promise<void>`
-  — set/remove attributes; writes back in place unless `outputPath` is given.
+  — set/remove attributes; writes back in place unless `outputPath` is given. A value is read by
+  the VR of its attribute (`"512"` for `Rows`, several separated by backslashes); one that does not
+  fit, or a nested path (`"Seq[0].Attribute"`) to an item that does not exist, is an error and nothing is
+  written. A path without an index (`"Seq.Attribute"`) sets every item; when there is none, nothing is
+  set for it and nothing reports that (the CLI warns).
 - `transcode(filePath, outputPath, transferSyntaxUid): Promise<void>`.
   Converting a video corrects NumberOfFrames to the frames that are there, without a warning;
   ask `videoFrameCountNote` about the file first if you need to know about missing frames.

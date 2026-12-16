@@ -140,6 +140,7 @@ async function main() {
   const streamed = await d.read(Readable.from([fs.readFileSync(fixture("mr_small.dcm"))]), { untilPixelData: true });
   // a stream source is collected into a Buffer, so its references still resolve
   assert.ok((await d.read(await d.toBuffer(streamed), { loadBulkData: true })).getBytes(Tag.PixelData).equals(raw));
+  await assert.rejects(d.toBuffer(full.toBuilder().setDouble(Tag.Rows, VR.US, 1.5).build()), (e) => e.kind === "InvalidArgument");
   await assert.rejects(d.toBuffer(full.toBuilder().setInt(Tag.Rows, VR.US, 70000).build()), (e) => e.kind === "InvalidArgument");
   assert.throws(() => full.toBuilder().set(Tag.TransferSyntaxUID, VR.UI, "1.2"));
 

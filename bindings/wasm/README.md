@@ -107,7 +107,11 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
 - `readTags(bytes: Uint8Array, tags: string[]): string`
 - `readJson(bytes: Uint8Array, options?: ReadJsonOptions): string`
 - `writeJson(json: string, options?: WriteJsonOptions): Uint8Array`
-- `editTags(bytes: Uint8Array, options?: EditTagsOptions): Uint8Array`
+- `editTags(bytes: Uint8Array, options?: EditTagsOptions): Uint8Array` — a `set` value is read by
+  the VR of its attribute (`"512"` for `Rows`, several separated by backslashes); one that does not
+  fit, or a nested path (`"Seq[0].Attribute"`) to an item that does not exist, is an error and nothing is
+  returned. A path without an index (`"Seq.Attribute"`) sets every item; when there is none, nothing is
+  set for it and nothing reports that (the CLI warns).
 - `transcode(bytes: Uint8Array, transferSyntaxUid: string): Uint8Array` —
   converting a video corrects NumberOfFrames to the frames that are there, without a warning;
   ask `videoFrameCountNote` about the file first if you need to know about missing frames.
@@ -141,7 +145,7 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   - `renderMovie(options?: RenderMovieOptions): RenderedMovie` — every frame as an H.264 MP4,
     `{ mimeType: 'video/mp4', data: Uint8Array }`, as the Node binding's and byte for byte the same.
     Options: `fps` (default 24), `region`, `outputWidth`, `outputHeight`, `windowCenter`,
-    `windowWidth`. It blocks until the movie is done, so call it in a worker.
+    `windowWidth`, `boundingBoxes`, `boundingBoxColor`. It blocks until the movie is done, so call it in a worker.
   - `renderWsi(options?: RenderWsiOptions): RenderedWsi` (stitch this one WSI instance, as `renderWsi` above)
   - `buildVolume(): MprVolume`
 - `buildVolumeFromFiles(files: Uint8Array[]): MprVolume` — builds a 3D MPR volume from a volumetric multi-frame file or a multi-file slice series:

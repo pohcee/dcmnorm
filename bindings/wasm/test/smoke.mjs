@@ -142,6 +142,10 @@ async function main() {
   assert.strictEqual(checkDicom(edited), true);
   const editedTags = JSON.parse(readTags(edited, ["PatientName"]));
   assert.strictEqual(editedTags["00100010"], "WASM^SMOKE");
+  const numbers = editTags(usBytes, { set: { SamplesPerPixel: "3" } });
+  assert.strictEqual(JSON.parse(readTags(numbers, ["SamplesPerPixel"]))["00280002"], 3);
+  assert.throws(() => editTags(usBytes, { set: { Rows: "abc" } }), /Rows \(0028,0010\).*"abc".*US/);
+  assert.throws(() => editTags(usBytes, { set: { "IconImageSequence[0].Rows": "1" } }), /IconImageSequence is not in/);
 
   // 7. transcode round-trips: Explicit VR LE, Deflated, JPEG Baseline, JPEG-LS, and JPEG-XL
   const transcodedLe = transcode(usBytes, "1.2.840.10008.1.2.1");
@@ -195,6 +199,43 @@ async function main() {
   const ctRaw = renderFrame(ctBytes, { format: "raw" });
   assert.strictEqual(ctRaw.mimeType, "application/octet-stream");
   assert.ok(ctRaw.data.length > 0);
+
+  // Raw output is redacted too: the top row is black, and the rest is as it was.
+  const box = { x: 0, y: 0, width: "100%", height: 1 };
+  const ctBoxed = renderFrame(ctBytes, { format: "raw", boundingBoxes: [box] });
+  const ctRow = ctRaw.width * 2;
+  const isBlack = (data) => new Set(new Uint16Array(data.slice(0, ctRow).buffer)).size === 1;
+  assert.ok(!isBlack(ctRaw.data) && isBlack(ctBoxed.data));
+  assert.deepStrictEqual(ctBoxed.data.slice(ctRow), ctRaw.data.slice(ctRow));
+  // Boxes lie on the whole slide, also for one of its tiles: the frame at column 64 and row 0.
+  const slideBytes = readFixture("wsi_synth/full_mono_2planes.dcm");
+  const slideBox = { boundingBoxes: [{ x: 70, y: 5, width: 10, height: 3 }], format: "raw" };
+  const slidePlain = renderWsi([slideBytes], { format: "raw" }).data;
+  const slideBoxed = renderWsi([slideBytes], slideBox).data;
+  const slideTiles = [0, 1].map((frameIndex) => renderFrame(slideBytes, { ...slideBox, frameIndex }).data);
+  for (let y = 0; y < 64; y++) {
+    for (let x = 0; x < 128; x++) {
+      const inside = x >= 70 && x < 80 && y >= 5 && y < 8;
+      const wanted = inside ? 0 : slidePlain[y * 300 + x];
+      assert.strictEqual(slideBoxed[y * 300 + x], wanted);
+      assert.strictEqual(slideTiles[x >> 6][y * 64 + (x % 64)], wanted);
+    }
+  }
+  // A movie takes the same boxes: what they cover makes no difference to it.
+  const ctNative = transcode(ctBytes, "1.2.840.10008.1.2.1");
+  const ctOther = ctNative.slice();
+  const ctStart = Buffer.from(ctNative).indexOf(Buffer.from(ctRaw.data.slice(0, ctRow)));
+  assert.ok(ctStart > 0);
+  ctOther.subarray(ctStart, ctStart + ctRow).fill(4);
+  const ctMovies = [{}, { boundingBoxes: [box] }].map((options) =>
+    [ctNative, ctOther].map((bytes) => {
+      const instance = new DicomInstance(bytes);
+      const movie = instance.renderMovie({ windowCenter: 40, windowWidth: 400, ...options });
+      instance.free();
+      return Buffer.from(movie.data);
+    }),
+  );
+  assert.ok(!ctMovies[0][0].equals(ctMovies[0][1]) && ctMovies[1][0].equals(ctMovies[1][1]));
 
   for (const j2kName of ["wsi.dcm", "wsi_ybr.dcm"]) {
     const j2kBytes = readFixture(j2kName);

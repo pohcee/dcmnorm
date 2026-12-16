@@ -269,6 +269,17 @@ def main():
         dcmnorm.edit_tags(FIXTURE, output_path=edited, set={"PatientName": "SMOKE^TEST"}, remove_private_tags=True)
         edited_tags = json.loads(dcmnorm.read_tags(edited, ["PatientName"]))
         check(edited_tags["00100010"] == "SMOKE^TEST", "edit_tags should have set PatientName")
+        dcmnorm.edit_tags(FIXTURE, output_path=edited, set={"SamplesPerPixel": "3"})
+        edited_tags = json.loads(dcmnorm.read_tags(edited, ["SamplesPerPixel"]))
+        check(edited_tags["00280002"] == 3, "edit_tags should write a US value as a number")
+        refused = os.path.join(tmp_dir, "refused.dcm")
+        for key, value, part in [("Rows", "abc", "Rows (0028,0010)"), ("IconImageSequence[0].Rows", "1", "IconImageSequence is not in")]:
+            try:
+                dcmnorm.edit_tags(FIXTURE, output_path=refused, set={key: value})
+                check(False, f"edit_tags should refuse {key}={value}")
+            except Exception as error:
+                check(part in str(error), f"edit_tags should say what is wrong with {key}={value}: {error}")
+        check(not os.path.exists(refused), "a refused edit should write nothing")
 
         check_dicomdir(tmp_dir)
         check_video_frame_count_note(tmp_dir)

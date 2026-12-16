@@ -33,6 +33,9 @@ mod movie;
 #[cfg(all(test, feature = "video-codec", not(target_arch = "wasm32")))]
 mod movie_tests;
 mod mpeg;
+mod redact;
+#[cfg(test)]
+mod redact_tests;
 mod region;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod region_tests;
@@ -237,5 +240,5 @@ pub mod dicom_edit;
 pub use dicom_edit::{
     parse_attribute_override, parse_tag_key, parse_tag_path, remove_attribute,
     remove_attribute_path, remove_private_tags_inplace, set_attribute, set_attribute_path,
-    DicomPathSegment,
+    set_attributes, set_attributes_from_map, DicomPathSegment, UnmatchedPath,
 };

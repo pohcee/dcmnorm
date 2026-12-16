@@ -39,11 +39,12 @@ use super::frame_decoder::{FrameDecodeMeta, SingleFramePixelDataObject};
 use super::io::{
     apply_jpeg2000_component_correction, apply_jpeg2000_precision_correction,
     codestream_component_count, codestream_precision, codestream_uses_mct, encode_htj2k_frame,
-    encode_jpeg2000_frame, is_classic_jpeg2000_encode_transfer_syntax,
+    encode_jpeg2000_frame, holds_native_frames, is_classic_jpeg2000_encode_transfer_syntax,
     is_encapsulated_transfer_syntax, is_htj2k_encode_transfer_syntax, is_htj2k_transfer_syntax,
     is_jpeg2000_transfer_syntax, is_jpeg_ls_transfer_syntax, is_jpeg_xl_lossless_transfer_syntax,
     is_jpeg_xl_transfer_syntax, is_mpeg_transfer_syntax, is_parallel_decode_transfer_syntax,
     is_planar, jpeg2000_codec_preference, jpeg2000_debug_log, kakadu_ffi_enabled, native_pixel_vr,
+    nested_encapsulated_pixel_data, nested_pixel_data_refusal,
     normalize_decoded_pixel_data_attributes, normalize_transfer_syntax_uid, number_of_frames,
     remove_encapsulation_sidecar_attributes, set_planar_configuration_interleaved,
     Jpeg2000CodecPreference,
@@ -117,11 +118,12 @@ pub(super) fn try_transcode_dicom_file_streaming(
     // Encapsulated nested PixelData (e.g. compressed IconImageSequence) shares the dataset's
     // transfer syntax per PS3.5 Annex A.4 and cannot stay compressed under a different codec or
     // native transfer syntax.
-    if source_uid != target_uid && has_nested_encapsulated_pixel_data(&object) {
+    let nested = nested_encapsulated_pixel_data(&object).filter(|_| source_uid != target_uid);
+    if let Some(holder) = nested {
         return Err(TranscodeError::EncodePixelData {
             uid: target_uid.to_owned(),
             name: target_ts.name().to_owned(),
-            message: "cannot transcode dataset containing encapsulated nested PixelData (e.g. IconImageSequence) to a different transfer syntax".to_owned(),
+            message: nested_pixel_data_refusal(holder),
         });
     }
 
@@ -216,6 +218,9 @@ pub(super) fn try_transcode_dicom_file_streaming(
             ..
         } => {
             if is_mpeg_transfer_syntax(&source_uid) || fragments.is_empty() {
+                return Ok(false);
+            }
+            if has_native_color_frames(&object, &source_uid) {
                 return Ok(false);
             }
             let Some(frame_ranges) =
@@ -742,6 +747,15 @@ enum TargetMode {
     ClassicJpeg2000 { lossless: bool },
     JpegLs { lossless: bool },
     JpegXlLossless,
+}
+
+/// Color frames that may be planar or subsampled after decoding. Streaming takes decoded frames
+/// for interleaved ones, so the in-memory path does these.
+fn has_native_color_frames(object: &DefaultDicomObject, source_uid: &str) -> bool {
+    let samples = object
+        .get(tags::SAMPLES_PER_PIXEL)
+        .and_then(|e| e.uint16().ok());
+    holds_native_frames(source_uid) && samples.unwrap_or(1) > 1
 }
 
 fn resolve_target_mode(target_ts: &TransferSyntax) -> Option<TargetMode> {
@@ -1321,36 +1335,6 @@ fn rebuild_passthrough_offset_table(
     Some(rebuilt)
 }
 
-pub(crate) fn has_nested_encapsulated_pixel_data(
-    object: &dcmnorm_object::InMemDicomObject,
-) -> bool {
-    for elem in object.iter() {
-        if let dcmnorm_core::value::Value::Sequence(seq) = elem.value() {
-            for item in seq.items() {
-                if item_has_encapsulated_pixel_data(item) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-fn item_has_encapsulated_pixel_data(item: &dcmnorm_object::InMemDicomObject) -> bool {
-    for elem in item.iter() {
-        match elem.value() {
-            dcmnorm_core::value::Value::PixelSequence(_) => return true,
-            dcmnorm_core::value::Value::Sequence(seq)
-                if seq.items().iter().any(item_has_encapsulated_pixel_data) =>
-            {
-                return true;
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
 fn stream_passthrough(
     object: &DefaultDicomObject,
     deferred_pixel_data: &DeferredPixelData,
@@ -1863,11 +1847,12 @@ pub(super) fn prepare_streaming_dataset_for_dimse(
         .get(&source_uid)
         .ok_or_else(|| TranscodeError::UnknownTransferSyntax(source_uid.clone()))?;
 
-    if source_uid != target_uid && has_nested_encapsulated_pixel_data(&object) {
+    let nested = nested_encapsulated_pixel_data(&object).filter(|_| source_uid != target_uid);
+    if let Some(holder) = nested {
         return Err(TranscodeError::EncodePixelData {
             uid: target_uid.to_owned(),
             name: target_ts.name().to_owned(),
-            message: "cannot transcode dataset containing encapsulated nested PixelData (e.g. IconImageSequence) to a different transfer syntax".to_owned(),
+            message: nested_pixel_data_refusal(holder),
         });
     }
 
@@ -1905,6 +1890,9 @@ pub(super) fn prepare_streaming_dataset_for_dimse(
         } => {
             let nr_frames = number_of_frames(&object);
             if is_mpeg_transfer_syntax(&source_uid) || fragments.is_empty() {
+                return Ok(None);
+            }
+            if has_native_color_frames(&object, &source_uid) {
                 return Ok(None);
             }
             let Some(frame_ranges) =
@@ -2342,7 +2330,7 @@ pub(super) fn receive_and_transcode_stream_to_file<R: Read>(
 
     let target_mode = (source_uid != target_uid
         && !matches!(target_ts.codec(), Codec::Dataset(_))
-        && !has_nested_encapsulated_pixel_data(&object))
+        && nested_encapsulated_pixel_data(&object).is_none())
     .then(|| resolve_target_mode(target_ts))
     .flatten()
     .filter(|&mode| !is_lossy_target_mode(mode));
@@ -2823,7 +2811,7 @@ fn resolve_wire_encapsulated_decoder(
     source_uid: &str,
     source_ts: &'static TransferSyntax,
 ) -> Option<EncapsulatedDecoder<'static>> {
-    if is_mpeg_transfer_syntax(source_uid) {
+    if is_mpeg_transfer_syntax(source_uid) || has_native_color_frames(object, source_uid) {
         return None;
     }
     if is_jpeg_ls_transfer_syntax(source_uid) {

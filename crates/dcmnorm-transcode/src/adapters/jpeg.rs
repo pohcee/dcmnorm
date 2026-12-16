@@ -301,6 +301,7 @@ impl PixelDataWriter for JpegAdapter {
 
         let color_type = match samples_per_pixel {
             1 => ColorType::Luma,
+            3 if src.photometric_interpretation() == Some("YBR_FULL") => ColorType::Ycbcr,
             3 => ColorType::Rgb,
             _ => {
                 whatever!("Unsupported samples per pixel: {}", samples_per_pixel);
