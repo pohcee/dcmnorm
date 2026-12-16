@@ -137,3 +137,21 @@ test("a copy is gone with the study that was taken back", async () => {
   assert.equal(source.closed, true);
   assert.equal(source.instanceState(studyUid, object.sop), null);
 });
+
+test("a saved object that the reader gave up leaves the study; one that the storage has stays", async () => {
+  const { source, study, studyUid, single } = await opened();
+  const [one, two] = [saved(studyUid, 1), saved(studyUid, 2, 100)];
+  await source.addObjects([stored(one), stored(two)]);
+  study.list([two]);
+  await K.until(() => !source.instanceState(studyUid, two.sop).local, "the listing");
+  source.dropObjects(studyUid, [one.sop, two.sop, single.sop, "1.2.3"]);
+  await K.until(() => source.instanceState(studyUid, one.sop) === null, "the removal");
+  const sops = sopsOf(await K.metadata(source, studyUid));
+  assert.deepEqual([one, two, single].map((o) => times(sops, o.sop)), [0, 1, 1]);
+  source.dropObjects("9.9.9", [two.sop]);
+  // Arrived after all, the storage says so: it is there again.
+  study.list([one]);
+  await study.arrive(one.sop);
+  await K.until(() => (source.instanceState(studyUid, one.sop) || {}).state === "complete", "its return");
+  assert.equal(times(sopsOf(await K.metadata(source, studyUid)), one.sop), 1);
+});

@@ -149,7 +149,7 @@ export class StudyCatalog {
     return { added: [entry], header: [], replaced: [], more: [], failed: [], removed: [], moved: [], listed: [], listing: false, summary: false, any: true };
   }
 
-  /** A local one that can't be read is no part of the study. */
+  /** A local one that can't be read, or that the reader gave up, is no part of the study. */
   dropLocal(entry) {
     this.entries.delete(entry.sop);
     this._touchSeries(entry.state.series);

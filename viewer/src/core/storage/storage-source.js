@@ -1436,6 +1436,24 @@ export class StorageStudySource extends WasmStudySource {
     return { added, skipped, failed };
   }
 
+  /** Saved objects that the reader gave up: out of the study, unless the storage has them. */
+  dropObjects(studyUid, sops) {
+    const link = this._openLink(studyUid);
+    if (!link) return;
+    const entries = [...new Set(sops || [])].map((sop) => link.catalog.entries.get(String(sop))).filter((entry) => entry && entry.local && !entry.listed);
+    if (!entries.length) return;
+    for (const entry of entries) {
+      link.catalog.dropLocal(entry);
+      this._dropTextures(link, entry.sop);
+      link._news.failed.add(entry.sop); // whatever is shown of it goes at once
+      link._news.replaced.add(entry.sop);
+    }
+    this._forget(link);
+    Object.assign(link._news, { any: true, layout: true, urgent: true });
+    link._tell();
+    link._plan();
+  }
+
   _revoke(link, reason) {
     if (this.closed) return;
     this._emit("revoked", { studyUid: link.studyUid, reason });

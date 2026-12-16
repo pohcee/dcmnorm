@@ -39,6 +39,8 @@
  *                                    reason: "present" | "other_study" | "duplicate"}] (a SOP already there, or an object of another patient or
  *                                    study); failed [{sopInstanceUid, reason}] (could not be indexed: broken or not DICOM). The caller then asks the
  *                                    StudyStore to reloadStudyMetadata(studyUid).
+ *   dropObjects(studyUid, sops)      optional (the storage source has it): objects of addObjects that the reader gave up leave the study,
+ *                                    but for those that the storage has
  *   isVideo(studyUid, sopUid), videoStatus(studyUid, sopUid)
  *                                    optional (the WasmSource has them, with studies.videoInfo): a video that the source decodes itself, and
  *                                    what its stream says (docs/viewer.md "Video")
