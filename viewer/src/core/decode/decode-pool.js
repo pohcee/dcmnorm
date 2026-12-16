@@ -8,7 +8,7 @@
 // A queued job's priority can be raised (raise): a request of higher priority that joins a job already queued (a shared
 // frame job) moves it up.
 //
-// Worker protocol: post {id, op, ...msg} -> {id, ok: true, result} | {id, ok: false, error: {code, message}}.
+// Worker protocol: post {id, op, ...msg} -> {id, ok: true, result} | {id, ok: false, error: {code, message, needBytes?}}.
 // A worker is anything with postMessage, addEventListener("message" | "error") and terminate(): a module Worker in the
 // browser, decode-worker.js createInProcessWorker in the tests.
 
@@ -53,6 +53,7 @@ function cancelledError() {
 function toError(payload) {
   const error = new Error((payload && payload.message) || "decode worker failed");
   if (payload && payload.code) error.code = payload.code;
+  if (payload && payload.needBytes !== undefined) error.needBytes = payload.needBytes;
   return error;
 }
 
