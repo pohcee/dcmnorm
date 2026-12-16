@@ -2195,7 +2195,11 @@ class StudyStore {
     entry.seriesList.forEach((seriesInfo, seriesIndex) => {
       const kept = keepIds && keepIds.has(seriesInfo.id) ? this.cacheStateBySeriesId.get(seriesInfo.id) : null;
       if (kept && kept.studyInstanceUID === entry.studyInstanceUID) {
-        kept.seriesIndex = seriesIndex;
+        // A header may have been corrected.
+        Object.assign(kept, {
+          seriesIndex, label: getSeriesDisplayLabel(seriesInfo), seriesNumber: seriesInfo.seriesNumber || seriesIndex + 1,
+          seriesModality: String(seriesInfo.modality || "N/A").trim() || "N/A",
+        });
         kept.instances.forEach((state) => { state.seriesIndex = seriesIndex; });
         seriesOrder.push(kept);
         return;

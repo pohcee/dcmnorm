@@ -199,12 +199,13 @@
     return `${tab}|${canInsert()}|${sel}|${list.map((r) => `${r.id}:${r.geom || 0}:${r.statsState || ""}:${r.text || ""}:${r.readOnly ? 1 : 0}`).join(",")}`;
   }
 
-  function render() {
+  // evenHidden: what was said there must not be found when the tab is opened either.
+  function render(evenHidden = false) {
     if (!ctx) return;
     const list = records();
     updateCount(list);
     const host = DV.byId("findings-measurements");
-    if (!host || tab !== "findings") return;
+    if (!host || (tab !== "findings" && evenHidden !== true)) return;
     ctx.sig = signature(list);
     const Ms = M();
     const icon = (type) => (Ms && typeof Ms.iconSvg === "function" ? Ms.iconSvg(type) : "");
@@ -392,7 +393,7 @@
     showTab,
     currentTab: () => tab,
     showMeasurements,
-    refresh: render, // at once: the values shown are no longer the records'
+    refresh: () => render(true), // at once: the values shown are no longer the records'
     isActive: () => !!ctx,
   });
 });

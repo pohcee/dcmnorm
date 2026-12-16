@@ -599,18 +599,34 @@ if (DV.studyViews) {
     replaced: ({ sops }) => DV.KeyImages && DV.KeyImages.contentReplaced(sops),
   });
   // The values that were sampled from the pixels: made anew when the image is shown. Where the reader drew stays.
+  const redrawMeasurements = (grid) => {
+    if (window.DVFindingsPanel) DVFindingsPanel.refresh();
+    if (window.DVReportTab) DVReportTab.redraw();
+    if (grid.activeController && !grid.activeController.destroyed) grid.activeController._renderMeasurements(); // #measure-list
+  };
   DV.studyViews.register({
     name: "the measurements' values",
-    shows: ["#findings-measurements"],
-    replaced: ({ studyStore, studyUid, sops }) => {
+    shows: ["#findings-measurements", "#dv-report-measurements", "#measure-list"],
+    reread: ({ grid, metadata }) => metadata && redrawMeasurements(grid), // the series they are of
+    replaced: ({ grid, studyStore, studyUid, sops }) => {
       const store = studyStore.getMeasurementStore();
       const entry = studyStore.getEntry(studyUid);
       const series = new Set(((entry && entry.seriesList) || []).filter((s) => (s.instances || []).some((i) => sops.has(i.sopInstanceUID))).map((s) => s.seriesInstanceUID));
       for (const record of store ? store.list({ studyUid }) : []) {
         if (record.space === "patient" ? series.has(record.seriesUid) : sops.has(record.sopUid)) store.update(record.id, { stats: null, statsSig: null, statsState: null }, { silent: true });
       }
-      if (window.DVFindingsPanel) DVFindingsPanel.refresh();
+      redrawMeasurements(grid);
     },
+  });
+  DV.studyViews.register({
+    name: "the progress of loading",
+    shows: ["#cache-progress-table"],
+    reread: ({ studyStore }) => studyStore.renderCacheProgressUi(),
+  });
+  DV.studyViews.register({
+    name: "the report window",
+    shows: ["window of surface-manager.js"],
+    reread: ({ entry, metadata }) => metadata && surfaceManager && surfaceManager.patientChanged(entry),
   });
   // Registered here: the dialog's own file knows nothing of studies that change. What it shows and would save is not the
   // image any more.

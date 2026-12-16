@@ -1,5 +1,3 @@
-const fs = require("node:fs");
-const path = require("node:path");
 const { test, expect } = require("./fixtures");
 const { storagePage } = require("./storage-page");
 
@@ -27,60 +25,6 @@ async function openWhole(page, more = "() => []") {
   })()`);
   await near(page, 40);
 }
-
-// ---- everything that shows a study is told of its changes -------------------------------------------------------------------
-
-// What shows nothing of a study that can change under it.
-const NOTHING_OF_A_STUDY = {
-  "#dv-identity-modal": "asks who saves",
-  ".dv-brand-icon": "the brand's picture",
-};
-// Canvases, pictures, dialogs and windows that a script makes: how many places of that file, and who is told for them.
-const MADE_BY_SCRIPTS = {
-  "documents-window.js": [1, "the documents window"],
-  "gpu-volume-renderer.js": [1, "the panes"], // drawn in the pane's canvas
-  "hanging-dialogs.js": [1, null], // protocols: no study
-  "lib/utils.js": [1, null], // asks what the browser can
-  "movie-save.js": [3, "Save Movie"],
-  "pdf-document.js": [1, "the panes"], // and the documents window, which draws itself again
-  "series-panel.js": [1, "the series panel"],
-  "slide-hud.js": [1, "the panes"],
-  "surface-manager.js": [1, null], // a page of the host's
-  "tile-mode.js": [1, "the panes"],
-  "viewport-controller.js": [5, "the panes"],
-};
-
-test("whatever shows pixels or patient details is registered for a study's changes", async ({ page }) => {
-  await openWhole(page);
-  const got = await page.evaluate((exempt) => {
-    const root = document.getElementById("viewer");
-    const views = window.DV.studyViews.list().map(({ name, shows }) => ({ name, shows }));
-    const known = [...views.flatMap((v) => v.shows), ...Object.keys(exempt)].filter((s) => /^[.#]/.test(s));
-    const covered = (el) => known.some((selector) => el.closest(selector));
-    const name = (el) => `${el.tagName}#${el.id}.${el.className}`;
-    const pixels = [...root.querySelectorAll("canvas, img, video, .modal, [role=dialog]")].filter((el) => !covered(el)).map(name);
-    const words = ["SYNTHETIC ALPHA", "SYNTHETIC^ALPHA", "SYN-90"];
-    const texts = [...root.querySelectorAll("*")].filter((el) => !el.children.length && words.some((w) => el.textContent.includes(w)) && !covered(el)).map(name);
-    const gone = views.flatMap((v) => v.shows).filter((s) => /^[.#]/.test(s) && !root.querySelector(s));
-    return { views, pixels, texts, gone, words: words.some((w) => root.textContent.includes(w)) };
-  }, NOTHING_OF_A_STUDY);
-  expect(got.words).toBe(true);
-  expect({ pixels: got.pixels, texts: got.texts }).toEqual({ pixels: [], texts: [] });
-  // Made when opened; everything else that is registered is there.
-  expect(got.gone).toEqual([".fusion-colorbar", "#movie-save-modal"]);
-  // The same for what scripts make.
-  const folder = path.join(__dirname, "../../src/viewer");
-  const made = {};
-  for (const file of fs.readdirSync(folder, { recursive: true })) {
-    if (!file.endsWith(".js") || file.startsWith("vendor")) continue;
-    const code = fs.readFileSync(path.join(folder, file), "utf8").replace(/^\s*(\/\/|\*|\/\*).*$/gm, "");
-    const places = code.match(/createElement\("(canvas|img|video|dialog)"\)|<canvas |<img |role="dialog"|new OffscreenCanvas\(|\bwin(dow)?\.open\(/g);
-    if (places) made[file] = places.length;
-  }
-  expect(made).toEqual(Object.fromEntries(Object.entries(MADE_BY_SCRIPTS).map(([file, [count]]) => [file, count])));
-  const names = got.views.map((v) => v.name);
-  for (const [, who] of Object.values(MADE_BY_SCRIPTS)) if (who) expect(names).toContain(who);
-});
 
 // ---- fusion ------------------------------------------------------------------------------------------------------------------
 

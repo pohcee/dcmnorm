@@ -41,7 +41,7 @@
  *    section gets the window `dv-report` (a host's report window page), opened
  *    (DVReadingStation.openReportWindow), re-adopted by name, blanked on pagehide, polled and closed with the
  *    secondary windows by the same rules. On adoption it gets the patient line and the owner study
- *    (setOwnerStudy), then shows; its own watchdog blanks it when this page shows another study. The editor is
+ *    (setOwnerStudy; called again with the same study when its patient's details were corrected), then shows; its own watchdog blanks it when this page shows another study. The editor is
  *    the page's (R1-07): reportWindow is the ready window's dvReportWindow (mountEditor(opts)) or null, and
  *    onReportWindow(api) is called each time it becomes ready (first open, re-adoption, a reload). No station or
  *    no report section: reportWindow stays null and nothing else changes. `reporting: false` never opens it.
@@ -842,6 +842,13 @@ class SurfaceManager {
       return null;
     }
     return report.api;
+  }
+
+  // The study's metadata was read again: the report window's patient line says what it says now.
+  patientChanged(entry) {
+    if (!this.currentEntry || !entry || entry.studyInstanceUID !== this.currentEntry.studyInstanceUID) return;
+    const api = this.reportWindow(); // one that is still opening takes the line from currentEntry
+    if (api) api.setOwnerStudy(entry.studyInstanceUID, SurfaceManager.patientOf(entry.metadata));
   }
 
   // reportWindow() as soon as it is ready; null when there is none (or it failed / was blocked / this page

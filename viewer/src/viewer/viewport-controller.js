@@ -5549,9 +5549,11 @@ class ViewportController {
       this._pdfView = new DVPdfDocument.PdfView({ container: box[0], doc: this.doc, win: this.win });
     }
     box.removeClass("viewer-pdf-failed").show();
+    const request = this._pdfRequest;
     try {
       await this._pdfView.open(bytes);
     } catch (error) {
+      if (this._pdfRequest !== request) return; // closed while it opened: the pane shows something else
       box.addClass("viewer-pdf-failed").text("This PDF can't be shown" + (error && error.message ? `: ${error.message}` : "."));
       throw error;
     }

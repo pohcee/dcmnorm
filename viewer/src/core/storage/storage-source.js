@@ -27,7 +27,7 @@
 //   arrived(studyUid, sop, frameIndex?)        whether a request for that frame (without one: the whole object) needs no waiting
 //   demand(items)              [{studyUid, sop | series, frames?, priority}] for the handles' demand() (section 4)
 //   on("studychanged", fn)     {studyUid, layout: boolean (studies.metadata has something new), summary, replaced: Set(sop: what
-//                              was drawn of it is wrong), reread: Set(sop), arrived: Set(sop), failed: Set(sop)}; merged over
+//                              is shown of it is wrong; also one that failed or was removed), reread: Set(sop), arrived: Set(sop), failed: Set(sop)}; merged over
 //                              `gather` ms, but for `replaced`, `failed` and removals, which are told at once
 //   on("revoked", fn)          {studyUid, reason}, before anything is dropped
 //
@@ -286,11 +286,11 @@ class StudyLink {
     for (const entry of diff.moved) if (entry.record) source._placeRecord(this, entry, entry.record.metadata);
     for (const entry of [...diff.failed, ...diff.removed]) {
       news.failed.add(entry.sop);
+      news.replaced.add(entry.sop); // whatever is shown of it goes at once: pictures, values, its header's words
       news.urgent = true;
     }
     // One that failed before its header came gets a place in its series that says so (_stand).
     if (diff.added.length || diff.moved.length || diff.removed.length || diff.listing || diff.failed.some((e) => !e.record)) news.layout = true;
-    for (const entry of diff.removed) news.replaced.add(entry.sop); // whatever was shown of it, its header's words too
     if (diff.replaced.length) news.urgent = true;
     if (diff.summary) {
       news.summary = true;
