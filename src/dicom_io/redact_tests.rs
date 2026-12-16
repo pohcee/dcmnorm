@@ -599,3 +599,74 @@ fn raw_output_of_an_unknown_layout_is_refused() {
         assert!(render_dicom_frame(&object, RenderOutputFormat::Raw, &plain).is_ok());
     }
 }
+
+fn holds(object: &mut DefaultDicomObject, mark: &[u8]) -> bool {
+    let file = write_dicom_bytes(object).unwrap();
+    file.windows(mark.len()).any(|bytes| bytes == mark)
+}
+
+#[test]
+fn former_pixel_data_goes_at_any_depth() {
+    let former = |mut inner: Vec<Element>| {
+        inner.push(text(tags::PATIENT_ID, VR::LO, "FORMER"));
+        inner.push(pixel_data());
+        sequence(
+            tags::ORIGINAL_ATTRIBUTES_SEQUENCE,
+            vec![sequence(tags::MODIFIED_ATTRIBUTES_SEQUENCE, inner)],
+        )
+    };
+    let object = image(vec![former(vec![former(vec![former(vec![])])])]);
+    assert_eq!(count(&object, tags::PIXEL_DATA), 4);
+    let redacted = redact(&object, &left_half());
+    assert_eq!(count(&redacted, tags::PIXEL_DATA), 1);
+    assert_eq!(count(&redacted, tags::PATIENT_ID), 3);
+}
+
+#[test]
+fn former_pixel_data_goes_from_nonconforming_values() {
+    let attribute =
+        |tag| DataElement::new(tags::SELECTOR_ATTRIBUTE, VR::AT, PrimitiveValue::from(tag));
+    let value = |data: &[u8]| {
+        bytes(
+            tags::NONCONFORMING_DATA_ELEMENT_VALUE,
+            VR::OB,
+            data.to_vec(),
+        )
+    };
+    let items = |items: Vec<Vec<Element>>| {
+        let items: Vec<_> = items
+            .into_iter()
+            .map(InMemDicomObject::from_element_iter)
+            .collect();
+        let nonconforming = DataElement::new(
+            tags::NONCONFORMING_MODIFIED_ATTRIBUTES_SEQUENCE,
+            VR::SQ,
+            DataSetSequence::from(items),
+        );
+        sequence(tags::ORIGINAL_ATTRIBUTES_SEQUENCE, vec![nonconforming])
+    };
+    let object = image(vec![items(vec![
+        vec![attribute(tags::PIXEL_DATA), value(b"MARK")],
+        vec![attribute(tags::ICON_IMAGE_SEQUENCE), value(b"MARK")],
+        vec![attribute(tags::PATIENT_ID), value(b"KEPT")],
+        vec![pixel_data()],
+    ])]);
+    let mut redacted = redact(&object, &left_half());
+    assert!(!holds(&mut redacted, b"MARK"));
+    assert!(holds(&mut redacted, b"KEPT"));
+    assert_eq!(count(&redacted, tags::PIXEL_DATA), 1);
+    // The values that go leave no item that names them without one.
+    assert_eq!(count(&redacted, tags::SELECTOR_ATTRIBUTE), 1);
+}
+
+#[test]
+fn trailing_padding_goes() {
+    let padding = || bytes(tags::DATA_SET_TRAILING_PADDING, VR::OB, b"MARK".to_vec());
+    let object = image(vec![padding()]);
+    assert!(redact(&object, &left_half())
+        .get(tags::DATA_SET_TRAILING_PADDING)
+        .is_none());
+    assert!(redact(&object, &[])
+        .get(tags::DATA_SET_TRAILING_PADDING)
+        .is_some());
+}

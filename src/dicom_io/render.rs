@@ -2,12 +2,11 @@ use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use crate::perf;
-use dcmnorm_core::header::Header;
 use dcmnorm_core::value::{PixelFragmentSequence, Value};
 use dcmnorm_core::{DataElement, PrimitiveValue, Tag, VR};
 use dcmnorm_dictionary::{tags, uids};
 use dcmnorm_encoding::transfer_syntax::{Codec, TransferSyntaxIndex};
-use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
+use dcmnorm_object::DefaultDicomObject;
 use dcmnorm_transcode::TransferSyntaxRegistry;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
@@ -24,6 +23,7 @@ use super::io::{
     kakadu_ffi_enabled, native_pixel_value_from_little_endian_bytes, normalize_transfer_syntax_uid,
     transcode_dcmnorm_object, transcode_in_memory, JPEG2000_DEBUG_ENV_FLAG,
 };
+use super::redact;
 use super::region::{crop_raw_output, crop_rendered_frame};
 use super::types::RenderError;
 
@@ -768,53 +768,12 @@ fn native_copy_to_paint(
     let mut working = object.clone();
     if !boxes.is_empty() {
         // Before the conversion, which refuses a compressed icon.
-        remove_icon_images(&mut working);
-        remove_other_pixel_data_of_the_image(&mut working);
+        redact::remove_copies_of_the_pixels(&mut working);
     }
     Ok(transcode_in_memory(
         working,
         uids::EXPLICIT_VR_LITTLE_ENDIAN,
     )?)
-}
-
-fn remove_icon_images(object: &mut InMemDicomObject) {
-    remove_all(object, tags::ICON_IMAGE_SEQUENCE);
-    for item in items_of_sequences(object, |_| true) {
-        remove_icon_images(item);
-    }
-}
-
-/// Pixel data that the standard defines to be of this image: the float forms share its Rows and
-/// Columns, and the Modified Attributes Sequence holds former values of its top-level attributes.
-fn remove_other_pixel_data_of_the_image(object: &mut InMemDicomObject) {
-    const FLOAT: [Tag; 2] = [tags::FLOAT_PIXEL_DATA, tags::DOUBLE_FLOAT_PIXEL_DATA];
-    for tag in FLOAT {
-        remove_all(object, tag);
-    }
-    for original in items_of_sequences(object, |tag| tag == tags::ORIGINAL_ATTRIBUTES_SEQUENCE) {
-        for former in items_of_sequences(original, |tag| tag == tags::MODIFIED_ATTRIBUTES_SEQUENCE)
-        {
-            for tag in [tags::PIXEL_DATA].into_iter().chain(FLOAT) {
-                remove_all(former, tag);
-            }
-        }
-    }
-}
-
-/// Also an element that a faulty file holds twice.
-fn remove_all(object: &mut InMemDicomObject, tag: Tag) {
-    while object.remove_element(tag) {}
-}
-
-fn items_of_sequences(
-    object: &mut InMemDicomObject,
-    wanted: impl Fn(Tag) -> bool,
-) -> impl Iterator<Item = &mut InMemDicomObject> {
-    object
-        .iter_mut()
-        .filter(move |element| wanted(element.tag()))
-        .filter_map(|element| element.items_mut())
-        .flatten()
 }
 
 fn render_all_frames(
