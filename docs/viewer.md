@@ -40,6 +40,10 @@ Tests:
 - `npm test`: the node tests.
 - `npm run test:ui`: the Playwright tests, in Chromium.
 - `DV_UITEST_SITE=dist/site npm run test:ui`: the Playwright tests against a built site.
+- `DV_CONFORMANCE=all npm run test:ui -- test/ui/conformance.spec.js`: the conformance suite over every right and every
+  faulty storage there is, each with every case (about 6 minutes). Without the variable a run has the right storages, each
+  with the cases that its habit can touch, and one fault for each case that looks at the viewer. No workflow sets it: run it
+  after a change to `src/testing` or to the storage source.
 
 ## Browser requirements
 
@@ -340,6 +344,22 @@ export const host = {
 };
 ```
 
+An `object` has `study`, `series` and `sop` (UIDs), `sopClass`, `transferSyntax`, `frames`, `size`, `header` (DICOM JSON, as
+your `headers()` gives it) and `bytes` (the whole Part 10 file). A method may return a promise, which is awaited.
+
+| Method | What has to have happened in the storage |
+| --- | --- |
+| `list(studyUid, objects, { summary, listing })` | The objects are known, with their headers and none of their bytes. Called again for the same study, it adds objects; `listing` is "partial" or "complete" from then on |
+| `arrive(object, available)` | The first `available` bytes are there, counted from the start of the file, not from the last call; without the number, all of them. If you don't announce parts, do so when all have come |
+| `revoke(studyUid, reason)` | The person may not see the study any more: every open handle is told `revoked`, and `open` refuses it |
+| `clear(studyUid)` | The study is gone, with every file that was ever its own. Rejects while one of them is open |
+| `replace(object)` | Another file came for the same object. `arrive(object)` follows |
+| `correct(studyUid, objects, { summary })` | The objects' headers and the summary were corrected. The files are the old ones |
+| `fail(object, error)` | The object can't be fetched. `arrive(object)` follows: a later attempt succeeded |
+| `withdraw(object, available)` | The bytes from `available` on were damaged and are gone. `arrive(object)` follows |
+| `remove(object)` | The object is no longer part of the study |
+| `relate(studyUid, summaries)` | These are the patient's other studies, which `related(studyUid)` names |
+
 A page of your own origin, where the private file system is:
 
 ```html
@@ -393,7 +413,9 @@ NOT CHECKED withdrawal: bytes that were taken back are no longer said to be ther
 ```
 
 **A skipped case is not a pass.** Its `ok` is `null`, and `skipped` says what nobody has looked at. If your storage can do
-what the missing method stands for (objects are sent again, names are corrected), write the method.
+what the missing method stands for (objects are sent again, names are corrected), write the method. The run is green all the
+same, so let your test also compare the ids that were skipped with the list that you know of: a method that gets lost
+later is noticed then.
 
 | Case | Needs | What it checks |
 | --- | --- | --- |
@@ -405,16 +427,24 @@ what the missing method stands for (objects are sent again, names are corrected)
 | `withdrawal` | the viewer, `withdraw` | Bytes that were taken back are no longer said to be there |
 | `failure` | the viewer, `fail` | An object that can't be fetched is `failed`, with a message, until it comes |
 | `removal` | the viewer, `remove` | A removed object stays in the list, as `removed` |
+| `revocation` | | Every open handle is told that a study was taken back, and `open` refuses it from then on |
+| `studies` | | Two studies that are open at once each give their own instances, headers and bytes |
+| `other-patient` | | `related()` doesn't name another patient's study. The viewer doesn't compare the patients: nobody else finds this |
 | `related`, `priors` | `priors`: `relate` | `related()` answers with an empty list where there is nothing, and names only what `open` opens, also a study of which nothing is stored yet |
 | `demand`, `close`, `unknown` | | `demand()` takes every list; `close()` ends the handle; a study that isn't there is refused with a code |
-| `clear` | | Your `clear()` deletes, and rejects while a file is open. 7 and 9 find a file that was left open only by that |
+| `clear` | | Your `clear()` deletes the study, replaced files too, and rejects while a file is open. 7 and 9 find a file that was left open only by that |
 
 - The cases that don't need the viewer also run without `mount` and `element`, in a test that has no page to show.
-- `note` of a case that passed: the viewer was told of a change by no event and found it when the page was looked at again.
-  The contract allows that an event is lost. One that never comes leaves the old state on the screen for up to a minute.
+- `note` of a case that passed is for you to read: something took more than a second, a part couldn't be checked, or no event
+  told the viewer of a change. The contract allows that an event is lost. One that never comes leaves the old state on the
+  screen for up to a minute.
+- What the contract leaves open never fails a case. A storage that announces only whole objects, or gives no headers before
+  the bytes, gets "not checked" where a case needs them. Nothing has a time limit but `timeout` (20 s) where the contract
+  only says that it may be late.
 - Not checked by any case: that nothing is evicted while its study is open, what happens when storage runs out, more than one
-  window, transfer syntaxes other than Explicit VR Little Endian, and studies of a real size. Cases 4 and 5 of the
-  contract's list need prepared assets, 8 a second window, 10 and 11 parts of the contract that the viewer doesn't have yet.
+  window, that a person gets access back, transfer syntaxes other than Explicit VR Little Endian, and studies of a real
+  size. Cases 4 and 5 of the contract's list need prepared assets, 8 a second window, 10 and 11 parts of the contract that
+  the viewer doesn't have yet.
 
 The rest of the entry point is for a host's other tests. `createFakeStorage` is a `StudyStorage` that keeps to the contract
 while a test makes its studies late, partial, damaged, failed or revoked, with events lost, repeated or delayed: for a host
