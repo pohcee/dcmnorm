@@ -18,8 +18,10 @@ export const DATA_PENDING = "DV_DATA_PENDING";
 export const DATA_DAMAGED = "DV_DATA_DAMAGED";
 /** No decoder for it; `detail` is the transfer syntax. */
 export const CODEC_UNSUPPORTED = "DV_CODEC_UNSUPPORTED";
-/** No decode worker could be started: not the item's fault, may be retried. */
+/** No decode worker could be started: not the fault of the study or item, may be retried. */
 export const WORKERS_UNAVAILABLE = "DV_WORKERS_UNAVAILABLE";
+/** A script or the styles of the viewer could not be loaded: the connection's fault, may be retried. */
+export const LOAD_FAILED = "DV_LOAD_FAILED";
 /** The files are not what their headers said when the item was planned: plan again. */
 export const PLAN_MISMATCH = "DV_PLAN_MISMATCH";
 /** A prepared asset is cut short or damaged: drop it. */
@@ -27,5 +29,5 @@ export const ASSET_INVALID = "DV_ASSET_INVALID";
 
 export const ERROR_CODES = Object.freeze([
   CONTRACT_MISMATCH, UNSUPPORTED, STUDY_NOT_FOUND, ACCESS_DENIED, STORAGE_FAILED, DATA_PENDING, DATA_DAMAGED,
-  CODEC_UNSUPPORTED, WORKERS_UNAVAILABLE, PLAN_MISMATCH, ASSET_INVALID,
+  CODEC_UNSUPPORTED, LOAD_FAILED, WORKERS_UNAVAILABLE, PLAN_MISMATCH, ASSET_INVALID,
 ]);

@@ -29,7 +29,7 @@ window.DcmnormViewer = {
   clearFrameIndexCache: () =>
     load(element).then(
       () => api().clearFrameIndexCache(),
-      () => {},
+      () => false,
     ),
 };
 for (const name of ["can", "plugins", "sink", "identity", "missingFeatures"]) {
@@ -37,5 +37,27 @@ for (const name of ["can", "plugins", "sink", "identity", "missingFeatures"]) {
 }
 
 const off = (el) => (el.getAttribute("data-dv-autostart") || "").toLowerCase() === "false";
-if (window.DV_AUTOSTART === false || off(document.documentElement) || off(document.body)) load(element);
-else start();
+const isOff = window.DV_AUTOSTART === false || off(document.documentElement) || off(document.body);
+
+// Not started by itself: the scripts are loaded ahead. Those that fail are loaded by start(), which says so. A file of
+// the viewer that could not be loaded: mount has said so in the element, the button is this page's. That this script
+// or one of its imports doesn't load is page-load.js's.
+function run() {
+  if (isOff) {
+    load(element).catch((error) => console.warn(error.message));
+    return;
+  }
+  start().catch((error) => {
+    if (error.code !== "DV_LOAD_FAILED") throw error;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "page-again";
+    button.textContent = "Try again";
+    button.addEventListener("click", () => {
+      button.disabled = true;
+      run();
+    });
+    element.append(button);
+  });
+}
+run();

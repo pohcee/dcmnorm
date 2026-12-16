@@ -1,3 +1,10 @@
 /* The page around the viewer (app/index.html): nothing but its element, as large as the window. */
 html, body, #viewer { height: 100%; margin: 0; }
 html, body { background: #0d1117; }
+
+/* What is there until page.js has run, shown only when that takes long; and what page-load.js
+   says when it can't run. */
+.page-slow, .page-failed { margin: 0; padding: 24px; font: 14px/1.5 sans-serif; color: #c9d1d9; }
+.page-slow { animation: page-slow 0s 8s both; }
+@keyframes page-slow { from { visibility: hidden; } to { visibility: visible; } }
+.page-again { margin: 0 24px; padding: 6px 14px; font: 14px/1.5 sans-serif; }

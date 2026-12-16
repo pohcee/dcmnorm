@@ -66,6 +66,7 @@ import { chooseRoute } from "./frame-route.js";
 import { assembleStack, frameValuesAt, stackMeta, withAskedWindow } from "./frame-texture.js";
 import { asRgba, bySopFile, coded, fitDimensionsToViewport, frameCountOf, frameMessage, headerFiles, layerValues, renderMessage, renderOptions, sharedStored, storedLayerOf, storedLayers, wireFile } from "./frame-jobs.js";
 import { DEFAULT_MAX_VOLUME_BYTES, checkVolumeBytes, checkVolumeImages, volumeTexture } from "./volume-texture.js";
+import { WORKERS_UNAVAILABLE } from "../../errors.js";
 import { readRange } from "../providers/worker-readable.js";
 import { LocalVideos, VIDEO_TRANSFER_SYNTAXES, isVideo } from "./video-source.js";
 
@@ -291,8 +292,18 @@ export class WasmStudySource {
       if (opts.signal.aborted) this._abort.abort();
       else opts.signal.addEventListener("abort", () => this._abort.abort(), { once: true });
     }
-    const createWorker = opts.createWorker || moduleWorkerFactory(opts);
+    // dcmnorm-wasm on its way to the workers, and {isDone} once one of them has it.
+    let isLoading = false;
+    let most = 0; // workers that load it themselves are not equally far
+    const onWasmProgress = (bytes) => {
+      if (bytes <= most) return;
+      most = bytes;
+      isLoading = true;
+      this._emit("progress", { phase: "load", bytes });
+    };
+    const createWorker = opts.createWorker || moduleWorkerFactory({ ...opts, onWasmProgress });
     this._pool = createDecodePool({ workers: opts.workers, createWorker });
+    this._pool.started.then(() => isLoading && this._emit("progress", { phase: "load", isDone: true }), () => {});
     this._videos = new LocalVideos({ pool: this._pool, createWorker, blobOf: opts.blobOf, wireFile, stats: this.stats, limit: () => this.wholeReadMaxBytes });
     this.ready = this._build(opts);
     this.ready.then(
@@ -321,8 +332,10 @@ export class WasmStudySource {
     let salt;
     try {
       [version, salt] = await Promise.all([this._wasmVersion, this._frameIndexCache.salt()]);
-    } catch {
+    } catch (error) {
       this._wasmVersion = null;
+      // The headers need the same workers.
+      if (error.code === WORKERS_UNAVAILABLE) throw error;
     }
     if (!version || !salt) return items.map(() => null);
     return Promise.all(items.map((item) => frameIndexKey(item, version, salt).catch(() => null)));

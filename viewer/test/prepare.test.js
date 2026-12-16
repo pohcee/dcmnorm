@@ -323,12 +323,12 @@ const blank = (rows, cols, value) => new Uint8Array(new Uint16Array(rows * cols)
 // what it is asked first, whether it is there.
 function scripted(answer, log = [], start = () => ({ videoSyntaxes: [] })) {
   return () => {
-    const listeners = { message: [], error: [] };
+    const listeners = { message: [], error: [], messageerror: [] };
     const worker = {
       ended: false,
       ops: [],
       postMessage(msg) {
-        const isStart = msg.op === "capabilities";
+        const isStart = msg.op === "hello";
         if (!isStart) worker.ops.push(msg.op);
         Promise.resolve(isStart ? start(worker) : answer(msg.op, msg, worker)).then((result) => {
           if (worker.ended || result === undefined) return;
@@ -339,6 +339,7 @@ function scripted(answer, log = [], start = () => ({ videoSyntaxes: [] })) {
       },
       addEventListener: (type, fn) => listeners[type].push(fn),
       terminate: () => (worker.ended = true),
+      breaks: (message) => listeners.error.forEach((fn) => fn({ message })),
     };
     log.push(worker);
     return worker;
@@ -797,8 +798,13 @@ function clockOf() {
     setTimeout: (fn, ms) => (timers.set((id += 1), { fn, at: now + ms }), id),
     clearTimeout: (timer) => timers.delete(timer),
     pass(ms) {
-      now += ms;
-      for (const [key, timer] of [...timers]) if (timer.at <= now && timers.delete(key)) timer.fn();
+      for (const end = now + ms; ; ) {
+        const due = [...timers].filter(([, timer]) => timer.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+        now = due ? due[1].at : end;
+        if (!due) return;
+        timers.delete(due[0]);
+        due[1].fn();
+      }
     },
     get waiting() {
       return timers.size;
@@ -1219,8 +1225,13 @@ function manualClock() {
     setTimeout: (fn, ms) => (timers.set((id += 1), { fn, at: now + ms }), id),
     clearTimeout: (key) => timers.delete(key),
     advance(ms) {
-      now += ms;
-      for (const [key, { fn, at }] of [...timers]) if (at <= now && timers.delete(key)) fn();
+      for (const end = now + ms; ; ) {
+        const due = [...timers].filter(([, timer]) => timer.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+        now = due ? due[1].at : end;
+        if (!due) return;
+        timers.delete(due[0]);
+        due[1].fn();
+      }
     },
   };
 }
@@ -1277,6 +1288,21 @@ test("one worker that doesn't start is no matter while another works; a death on
   const dies = (op, msg) => (op === "frame" && msg.frameIndex === 3 ? new Error("unreachable") : answer(op, msg));
   const other = preparerOf(t, { workers: 1, createWorker: scripted(dies) });
   await assert.rejects(other.run(item, { handle: study.handle }), { code: "LOCAL_WORKER_FAILED" });
+});
+
+test("a worker breaks while it has nothing to do, and no other starts: the one that is left does the next items", async (t) => {
+  const log = [];
+  const start = (worker) => (log.indexOf(worker) > 1 ? new Error("out of memory") : { videoSyntaxes: [] });
+  const preparer = preparerOf(t, { workers: 2, createWorker: scripted(framesAnswer(), log, start) });
+  const study = longInstance(44);
+  const items = byKind(planOf(preparer, study), "frames");
+  await runs(preparer, items[0], study);
+  assert.deepEqual(log.map((w) => w.ended), [false, false]);
+  log[0].breaks("out of memory");
+  // At once: whatever is to be tried for it is on its way.
+  await Promise.all(items.map((item) => runs(preparer, item, study)));
+  await runs(preparer, items[0], study);
+  assert.deepEqual(log.slice(0, 2).map((w) => w.ended), [true, false]);
 });
 
 test("an abandoned job that goes on for 2 s ends with its worker; one that ends by itself keeps it", async (t) => {
@@ -1460,7 +1486,7 @@ test("no DOM or WebGL global is touched, and none is left behind", () => {
     const glue = await import(path.join(wasmDir, "dcmnorm_wasm.js"));
     glue.initSync({ module: fs.readFileSync(path.join(wasmDir, "dcmnorm_wasm_bg.wasm")) });
     for (const name of Object.keys(globalThis)) {
-      if (/^(__)?dv/i.test(name) || globalThis.DVFrameIndexCache) delete globalThis[name];
+      if (/^(__)?dv/i.test(name)) delete globalThis[name];
     }
     const touched = [];
     for (const name of [

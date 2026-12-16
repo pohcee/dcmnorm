@@ -21,12 +21,14 @@
 // be used is named on the console and left out: it never keeps the study from opening.
 // One viewer at a time on a page: mount rejects while one is there.
 // An error the host can act on has a `code`: DV_CONTRACT_MISMATCH (options.storage is of another contract major;
-// nothing was drawn), DV_UNSUPPORTED.
+// nothing was drawn), DV_UNSUPPORTED, DV_LOAD_FAILED (a script or the styles could not be loaded, or none of
+// them came for a minute; the element says so, and mount may be called again). `opened` has its own (src/start.js).
 import { viewerConfig } from "./config/apply.js";
 import { viewerExtensions } from "./extensions/page.js";
-import { CONTRACT_MISMATCH, UNSUPPORTED } from "./errors.js";
+import { CONTRACT_MISMATCH, LOAD_FAILED, UNSUPPORTED } from "./errors.js";
 import { MARKUP } from "./shell/markup.js";
 import { loadScripts } from "./shell/load.js";
+import { loadAll, preload } from "./shell/loading.js";
 import { bindPage, discard } from "./shell/jquery-private.js";
 
 /** The contract version this viewer implements. */
@@ -34,6 +36,7 @@ export const CONTRACT = "1.0";
 const STYLES = new URL("./shell/viewer.css", import.meta.url).href;
 const DV = (globalThis.DV = globalThis.DV || {});
 
+const SLOW_MS = 2000;
 const TURNED = "The page shows the viewer turned, skewed or mirrored: a position on an image would be wrong.";
 
 let mounted = null; // the element in use, from the call of mount to the end of close
@@ -101,21 +104,45 @@ function takePresses(root) {
   );
 }
 
-function loadStyles(root) {
-  return new Promise((resolve, reject) => {
-    const link = document.createElement("link");
-    link.rel = "stylesheet";
-    link.onload = resolve;
-    link.onerror = () => reject(new Error("the viewer's styles could not be loaded"));
-    link.href = STYLES;
+async function loadStyles(root, signal) {
+  const opts = { signal, whatOf: () => "styles" };
+  const [address] = await preload([STYLES], "style", root, opts);
+  const make = (href) => {
+    const link = Object.assign(document.createElement("link"), { rel: "stylesheet", href });
     root.prepend(link);
-  });
+    return link;
+  };
+  await loadAll([address], make, opts);
+}
+
+// The root is hidden until the viewer starts. On a slow line that takes long enough to say what goes on.
+function sayLoading(root) {
+  const note = document.createElement("p");
+  note.setAttribute("role", "status");
+  note.style.cssText =
+    "visibility: visible; position: absolute; margin: 0; padding: 24px; font: 14px/1.5 sans-serif; color: #c9d1d9; " +
+    "background: #0d1117";
+  note.textContent = "Loading the viewer...";
+  const timer = setTimeout(() => root.append(note), SLOW_MS);
+  return () => {
+    clearTimeout(timer);
+    note.remove();
+  };
+}
+
+// What the person sees where the viewer could not be loaded. The next mount replaces it.
+function sayFailed(element, error) {
+  const text = document.createElement("p");
+  text.setAttribute("role", "alert");
+  text.style.cssText = "margin: 0; padding: 24px; font: 14px/1.5 sans-serif; color: #c9d1d9; background: #0d1117";
+  text.textContent = `The viewer could not be loaded: ${error.message}. Check the connection and open the study again.`;
+  element.replaceChildren(text);
 }
 
 /**
  * Loads the viewer's scripts and draws nothing, for a host that uses one of their DV* names before mount
  * (DVStudySource.register). mount does it by itself.
- * @param {Element} element where the <script> elements are while they load
+ * @param {Element} element an element of the page, where the <link> and <script> elements are while they load
  * @returns {Promise<void>}
  */
 export function load(element) {
@@ -145,7 +172,16 @@ export async function mount(element, options = {}) {
   };
   try {
     element.replaceChildren(root);
-    await Promise.all([loadStyles(root), loadScripts(root)]);
+    const isLoaded = sayLoading(root);
+    const loading = new AbortController();
+    try {
+      await Promise.all([loadStyles(root, loading.signal), loadScripts(root, loading.signal)]);
+    } catch (error) {
+      loading.abort(error); // the other of the two ends with it
+      throw error;
+    } finally {
+      isLoaded();
+    }
     DV.root = root;
     if (DV.isTurned()) throw coded(UNSUPPORTED, TURNED);
     takePresses(root);
@@ -194,6 +230,7 @@ export async function mount(element, options = {}) {
     return session;
   } catch (error) {
     unmount();
+    if (error.code === LOAD_FAILED) sayFailed(element, error);
     throw error;
   }
 }

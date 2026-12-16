@@ -134,6 +134,13 @@ const CLASSIC_EDITS = [
   // Its workers are classic ones.
   ["src/start.js", `else if (!moduleWorkers(win)) missing.push("module workers");`, ""],
   ["src/core/decode/wasm-module.js", "import(DCMNORM_WASM_MODULE)", "importWasm()", "importWasm"],
+  ["src/core/decode/wasm-module.js", "new URL(url || DCMNORM_WASM_MODULE, import.meta.url).href", `"dcmnorm-wasm"`],
+  [
+    "src/core/decode/wasm-module.js",
+    `fetchModule(new URL("dcmnorm_wasm_bg.wasm", url).href, file)`,
+    "compiledWasm()",
+    "compiledWasm",
+  ],
   [
     "src/core/decode/decode-worker.js",
     "import(new URL(msg.wasmModuleUrl || DCMNORM_WASM_MODULE, import.meta.url).href)",
@@ -148,7 +155,7 @@ const CLASSIC_EDITS = [
   ],
   [
     "src/core/decode/module-worker.js",
-    `new Worker(new URL("./decode-worker.js", import.meta.url), { type: "module" })`,
+    `new Worker(new URL("./worker-start.js", import.meta.url), { type: "module" })`,
     `startWorker("decode-worker")`,
     "startWorker",
   ],

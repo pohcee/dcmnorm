@@ -291,11 +291,14 @@ interface PreparedAsset {
 - **Patient, study and series attributes MUST NOT be stored in any asset but `index`**, and `index` MUST name `headerContent`. A
   corrected name must never be undone by an old asset.
 - `run` MAY be called for part of `produces`, to finish what an earlier run left.
-- `run` MUST be abandonable at any time, and a worker stuck for 60 s on one item is ended and the item failed
-  (`LOCAL_WORKER_FAILED`, also for a worker that died on it). An abandoned run rejects at once; a job of it that is still running
+- `run` MUST be abandonable at any time, and a worker that is silent for 60 s at one step of an item, while it isn't reading, is
+  ended and the item failed (`LOCAL_WORKER_FAILED`, also for a worker that died on it). The reads are the host's: one that never
+  ends is ended by abandoning the run. An abandoned run rejects at once; a job of it that is still running
   2 s later is ended with its worker, so no file stays open longer than that.
 - When no worker can be started (its script or the decoder doesn't load), `run` rejects with `DV_WORKERS_UNAVAILABLE`. That says
   nothing of the item: keep it, and try later. Each `run` tries to start workers again.
+- The import of the module doesn't fail when the decoder can't be loaded: `createPreparer` and `canDecode` throw `DV_LOAD_FAILED`
+  until `load()`, which tries again, has worked.
 - `run` rejects with `DV_UNSUPPORTED` where the browser can't read an `opfs` or `parts` readable (Chromium before 121).
 - Workers here and in the viewer page compete for the same cores. The host uses `setLimits` to make way while someone is reading.
 - `setLimits` ends nothing that has begun. With fewer `workers`, each one too many finishes the job it is at (a frame, a header, a
@@ -553,7 +556,7 @@ replaced or deleted by that application's own rules, the host leaves them out of
 
 ```
 dcmnorm-viewer            mount, types
-dcmnorm-viewer/prepare    headless: plan, prepare, canDecode (§5)
+dcmnorm-viewer/prepare    headless: plan, prepare, canDecode, load (§5)
 dcmnorm-viewer/hanging    headless: protocols and priors (§6, §9.2)
 dcmnorm-viewer/surface    the page for a second screen (§7)
 dcmnorm-viewer/testing    conformance kit
@@ -580,7 +583,8 @@ dcmnorm-viewer/testing    conformance kit
 | `DV_DATA_PENDING` | A read beyond `available`: wait, don't fail |
 | `DV_DATA_DAMAGED` | Complete, but can't be read as DICOM |
 | `DV_CODEC_UNSUPPORTED` | Readable, but no decoder for it; `detail` is the transfer syntax |
-| `DV_WORKERS_UNAVAILABLE` | No decode worker could be started (preparing, 5.1): not the item's fault, may be retried |
+| `DV_LOAD_FAILED` | A script, the styles or the decoder of the viewer could not be loaded: `mount` rejects, or the preparer's functions throw (5.1); may be retried |
+| `DV_WORKERS_UNAVAILABLE` | No decode worker could be started (opening; preparing, 5.1), or two failed at the same step of opening: not the host's storage's fault, may be retried |
 | `DV_PLAN_MISMATCH` | The files are not what their headers said when the item was planned (5.1): plan again |
 | `DV_ASSET_INVALID` | A prepared asset is cut short or damaged (5.1): drop it |
 

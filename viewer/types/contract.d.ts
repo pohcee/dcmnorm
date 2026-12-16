@@ -19,7 +19,9 @@ export type ErrorCode =
   | "DV_DATA_DAMAGED"
   /** Readable, but no decoder for it; `detail` is the transfer syntax. */
   | "DV_CODEC_UNSUPPORTED"
-  /** No decode worker could be started: not the item's fault, may be retried. */
+  /** A script or the styles of the viewer could not be loaded: `mount` rejects, may be retried. */
+  | "DV_LOAD_FAILED"
+  /** No decode worker could be started: not the fault of the study or item, may be retried. */
   | "DV_WORKERS_UNAVAILABLE"
   /** The files are not what their headers said when the item was planned: plan again. */
   | "DV_PLAN_MISMATCH"
