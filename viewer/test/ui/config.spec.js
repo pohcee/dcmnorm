@@ -1,3 +1,4 @@
+const path = require("node:path");
 const { test, expect } = require("./fixtures");
 const { hostPage, expectImage } = require("./host-page");
 
@@ -64,6 +65,40 @@ const view = (page) =>
     const c = globalThis.DV.viewportGrid.controllers[0];
     return { panX: c.viewerImageState.panX, zoom: c.viewerImageState.zoom, width: c.currentWindowWidth };
   });
+
+// The opened study's CT beside the one of the patient's other study, linked: a pair that can be registered.
+async function twoStudies(page) {
+  await expectImage(page);
+  await page.evaluate(async (first) => {
+    const { viewportGrid: grid, studyStore, studySource } = globalThis.DV;
+    const other = studySource.studies().find((s) => s.studyUid !== first).studyUid;
+    const ct = (e) => e.seriesList.findIndex((s) => s.modality === "CT");
+    grid.setLayout("1x2");
+    await grid.activateSeriesInPane(0, first, ct(studyStore.getEntry(first)));
+    await grid.activateSeriesInPane(1, other, ct(await studyStore.getOrLoadStudy(other)));
+    if (!grid.paneLink.enabled) grid.paneLink.setEnabled(true);
+  }, FIRST);
+  await expect(pane(page, 1).locator(".hud-quality")).toHaveText(/lossless/i);
+  // The sidebar scrolls to the active pane's series, and a scroll closes a menu.
+  await page.evaluate(() => globalThis.DV.viewportGrid.setActiveIndex(1));
+  const shown = $(page, ".thumb-item.active").last();
+  let last = -1;
+  await expect
+    .poll(async () => {
+      const before = last;
+      last = (await shown.boundingBox()).y;
+      return last === before;
+    })
+    .toBe(true);
+}
+// An entry of the second pane's Registration menu.
+async function registrationEntry(page, text) {
+  await page.keyboard.press("Escape");
+  await area(page, 1).click({ button: "right", position: { x: 200, y: 200 } });
+  await page.locator(".vp-ctx-menu").first().getByText("Registration", { exact: true }).hover();
+  await expect(page.locator(".vp-ctx-menu").getByText("Re-sync here")).toBeVisible();
+  return page.locator(".vp-ctx-menu").getByText(text);
+}
 
 test.describe("config", () => {
   test("tools.hide takes a tool from the toolbar, the pane's menu and the keyboard", async ({ page }) => {
@@ -335,7 +370,7 @@ test.describe("config", () => {
     // What was right of it is used.
     await expect($(page, "#btn-tool-pan")).toBeHidden();
     await expect($(page, "#btn-tool-zoom")).toBeVisible();
-    for (const wrong of [null, 5, "x", [], { tools: null }]) await configure(page, wrong);
+    for (const wrong of [null, 5, "x", [], { tools: 5 }]) await configure(page, wrong);
     await expect($(page, "#btn-tool-pan")).toBeHidden();
     const session = await page.evaluate(async () => {
       const { session: closing } = window.__host;
@@ -349,10 +384,10 @@ test.describe("config", () => {
 
 test.describe("config.allow", () => {
   // Counts what reaches the host's sink.
-  async function openWithSink(page, allow) {
+  async function openWithSink(page, allow, who = { name: "Reader" }) {
     await hostPage(page);
     await page.evaluate(
-      ([studyUid, given]) => {
+      ([studyUid, given, reader]) => {
         window.__calls = [];
         const call = (name, answer) => async () => {
           window.__calls.push(name);
@@ -368,10 +403,10 @@ test.describe("config.allow", () => {
           saveDraft: call("saveDraft"),
           loadDraft: call("loadDraft", null),
         };
-        const identity = { current: () => ({ name: "Reader" }) };
+        const identity = { current: () => reader };
         return window.__host.open({ studyUid, sink, stores: { identity }, config: { allow: given } });
       },
-      [FIRST, allow],
+      [FIRST, allow, who],
     );
     await expectImage(page);
     await openStack(page);
@@ -453,6 +488,335 @@ test.describe("config.allow", () => {
     await expect($(page, "#btn-save-movie")).toBeHidden();
     await expect($(page, "#btn-save-image")).toBeVisible();
   });
+
+  // ---- switched off while it is in use: at once, the reader reads why, and nothing of the work is lost ----
+
+  const status = (page) => $(page, "#status-text");
+  const stores = (page) => page.evaluate(() => window.__calls.filter((name) => name === "store").length);
+  // Files the viewer gives the browser to keep.
+  function downloads(page) {
+    const got = [];
+    page.on("download", (download) => got.push(download.suggestedFilename()));
+    return got;
+  }
+  const showMovie = async (page) => {
+    await page.evaluate((study) => {
+      const { seriesList } = globalThis.DV.studyStore.getEntry(study);
+      return globalThis.DV.viewportGrid.activateSeriesInPane(0, study, seriesList.findIndex((s) => s.modality === "MR"));
+    }, FIRST);
+    await expect($(page, "#btn-save-movie")).toBeVisible();
+  };
+
+  test("save, while the name is asked for: the dialog goes, nothing is stored, the work stays", async ({ page }) => {
+    await openWithSink(page, {}, null);
+    await page.keyboard.press("m");
+    await drag(page, "left", 60, 40);
+    await $(page, "#dv-btn-save").click();
+    await expect($(page, "#dv-identity-modal")).toBeVisible();
+    await configure(page, { allow: { save: false } });
+    await expect($(page, "#dv-identity-modal")).toBeHidden();
+    await expect(status(page)).toContainText("Not saved: saving was switched off");
+    expect(await stores(page)).toBe(0);
+    expect(await measured(page)).toBe(1);
+    await configure(page, { allow: { save: true } });
+    await expect($(page, "#dv-save-badge")).toHaveText("1");
+    await $(page, "#dv-btn-save").click();
+    await $(page, "#dv-identity-name").fill("Reader");
+    await $(page, "#dv-identity-save").click();
+    await expect.poll(() => stores(page)).toBe(1);
+  });
+
+  test("save, when the sink has the objects already: that save ends as any other", async ({ page }) => {
+    await openWithSink(page, {});
+    await page.evaluate(() => {
+      const sink = globalThis.DV.DcmnormViewer.sink();
+      const { store } = sink;
+      sink.store = (...given) => new Promise((resolve) => (window.__stored = resolve)).then(() => store(...given));
+    });
+    await page.keyboard.press("k");
+    await $(page, "#dv-btn-save").click();
+    await expect.poll(() => page.evaluate(() => !!window.__stored)).toBe(true);
+    await configure(page, { allow: { save: false } });
+    await page.evaluate(() => window.__stored());
+    await expect(status(page)).toContainText(/^Saved/);
+    expect(await page.evaluate(() => globalThis.DVStudySave.state().dirty.total || 0)).toBe(0);
+  });
+
+  test("save: what was downloaded already goes on saying so", async ({ page }) => {
+    await openWithSink(page, {});
+    await page.evaluate(() => (globalThis.DV.DcmnormViewer.sink().kind = "download"));
+    await page.keyboard.press("k");
+    await $(page, "#dv-btn-save").click();
+    await expect($(page, "#dv-save-note")).toBeVisible();
+    await configure(page, { allow: { save: false } });
+    await expect($(page, "#dv-save-note")).toBeVisible();
+  });
+
+  test("measure, while a text is typed: the text is kept", async ({ page }) => {
+    await openWithSink(page, {});
+    await page.keyboard.press("t");
+    await area(page).click({ position: { x: 200, y: 200 } });
+    await page.locator(".viewer-measure-text-input").fill("seen here");
+    await configure(page, { allow: { measure: false } });
+    await expect(page.locator(".viewer-measure-text-input")).toHaveCount(0);
+    expect(await measured(page)).toBe(1);
+    await expect(area(page).locator("svg.viewer-measurements")).toContainText("seen here");
+  });
+
+  test("exportImage, while the image is made: it isn't downloaded", async ({ page }) => {
+    await page.setViewportSize({ width: 2400, height: 900 });
+    await openWithSink(page, {});
+    const got = downloads(page);
+    await page.evaluate(() => {
+      const c = globalThis.DV.viewportGrid.activeController;
+      const make = c.composeViewportImageBlob.bind(c);
+      c.composeViewportImageBlob = () => new Promise((resolve) => (window.__make = resolve)).then(make);
+    });
+    await $(page, "#btn-save-image").click();
+    await configure(page, { allow: { exportImage: false } });
+    await page.evaluate(() => window.__make());
+    await expect(status(page)).toContainText("Not saved: saving images was switched off");
+    await page.waitForTimeout(500);
+    expect(got).toEqual([]);
+  });
+
+  for (const making of [false, true]) {
+    test(`exportMovie, ${making ? "while a movie is made" : "with its dialog open"}: both end`, async ({ page }) => {
+      await page.setViewportSize({ width: 2400, height: 900 });
+      await openWithSink(page, {});
+      await showMovie(page);
+      const got = downloads(page);
+      await $(page, "#btn-save-movie").click();
+      await expect(page.locator("#movie-save-modal")).toBeVisible();
+      await page.evaluate((save) => {
+        if (save) document.querySelector("#movie-save-modal .movie-save-ok").click();
+        window.__host.session.configure({ allow: { exportMovie: false } });
+      }, making);
+      await expect(page.locator("#movie-save-modal")).toHaveCount(0);
+      await expect(page.locator(".modal-backdrop")).toHaveCount(0);
+      await expect(status(page)).toContainText("Not saved: saving movies was switched off");
+      await page.waitForTimeout(1000);
+      expect(got).toEqual([]);
+      // The viewer takes the keyboard again.
+      await page.keyboard.press("p");
+      expect(await mode(page)).toBe("pan");
+    });
+  }
+
+  test("keyImages, with a key image's menu open: the menu goes, the key image stays", async ({ page }) => {
+    await openWithSink(page, {});
+    await page.keyboard.press("k");
+    await paneMenu(page);
+    await configure(page, { allow: { keyImages: false } });
+    await expect(page.locator(".vp-ctx-menu, .kis-menu")).toHaveCount(0);
+    expect(await page.evaluate(() => globalThis.DV.KeyImages.items().length)).toBe(1);
+  });
+
+  test("panels.hide documents, with their window open: it closes and the reader is told", async ({ page }) => {
+    await openWithSink(page, {});
+    const [popup] = await Promise.all([page.waitForEvent("popup"), $(page, "#btn-documents").click()]);
+    await expect(popup.locator("section").first()).toBeVisible();
+    await configure(page, { panels: { hide: ["documents"] } });
+    await expect.poll(() => popup.isClosed()).toBe(true);
+    await expect(status(page)).toContainText("documents window was closed");
+  });
+});
+
+test.describe("what a hidden tool leaves on the panes", () => {
+  // Two series of one frame of reference, the second fused over the first.
+  async function openFused(page, config) {
+    const F = await import(path.join(__dirname, "../fixtures.mjs"));
+    const files = F.tiltedPair(await F.loadWasm()).map((f) => [f.name, Buffer.from(f.bytes).toString("base64")]);
+    await hostPage(page);
+    await page.evaluate(
+      async ([given, c]) => {
+        const bytes = (text) => Uint8Array.from(atob(text), (x) => x.charCodeAt(0));
+        const { FileListProvider } = await import(window.__host.module.replace("index.js", "core/providers/index.js"));
+        const list = given.map(([name, text]) => new File([bytes(text)], name.split("/").pop()));
+        const provider = new FileListProvider(list, { paths: given.map(([name]) => name) });
+        return window.__host.open({ provider, config: c });
+      },
+      [files, config],
+    );
+    await expectPaneImage(page);
+    const displayed = () => page.evaluate(() => globalThis.DV.viewportGrid.activeController._currentDisplayMode);
+    await expect.poll(displayed, { timeout: 30000 }).toBe("client");
+    const started = await page.evaluate(() => {
+      const { viewportGrid: grid, PaneFusion } = globalThis.DV;
+      const c = grid.activeController;
+      const [{ refusal, studyEntry, seriesInfo }] = PaneFusion.candidates(grid, c);
+      return refusal || PaneFusion.for(c).startOverlay(studyEntry, seriesInfo);
+    });
+    expect(started).toBe(true);
+  }
+
+  test("fusion: its line stays, with what it warns of, and is no control", async ({ page }) => {
+    await openFused(page, { tools: { hide: ["fusion"] } });
+    const line = pane(page).locator(".hud-fusion");
+    const opacity = () => page.evaluate(() => globalThis.DV.PaneFusion.for(globalThis.DV.viewportGrid.controllers[0]).overlay.opacity);
+    const noMenu = async (target) => {
+      const box = await target.boundingBox();
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      await page.waitForTimeout(200);
+      await expect(page.locator(".vp-ctx-menu")).toHaveCount(0);
+    };
+    await expect(line).toBeVisible();
+    await expect(line).toContainText("Fused: CT");
+    await expect(line).not.toHaveAttribute("title", /Click|opacity, window|H hide/);
+    await expect(line).not.toHaveAttribute("aria-label", /menu/);
+    await noMenu(line);
+    const bar = pane(page).locator(".fusion-colorbar");
+    await expect(bar).toBeVisible();
+    await expect(bar).not.toHaveAttribute("title", /Click/);
+    await noMenu(bar);
+    const was = await opacity();
+    await line.hover();
+    await page.mouse.wheel(0, 100);
+    await page.waitForTimeout(200);
+    expect(await opacity()).toBe(was);
+    // What nobody has confirmed is said.
+    await page.evaluate(() => {
+      const fusion = globalThis.DV.PaneFusion.for(globalThis.DV.viewportGrid.controllers[0]);
+      fusion.overlay.transform = { ...fusion.overlay.transform, unconfirmed: true, unconfirmedKind: "capture" };
+      fusion._sync();
+    });
+    await expect(line).toContainText("not aligned");
+    await expect(line).toHaveAttribute("data-tone", "warn");
+    await configure(page, { tools: { hide: [] } });
+    await expect(line).toHaveAttribute("title", /Click/);
+    await line.click();
+    await expect(page.locator(".vp-ctx-menu").first()).toContainText("Remove fusion");
+  });
+
+  test("link and window: the chip and the value stay, without a menu; PRIOR and the registration too", async ({
+    page,
+  }) => {
+    await hostPage(page);
+    await page.evaluate((o) => window.__host.open(o), {
+      studyUid: FIRST,
+      config: { tools: { hide: ["link", "window", "zoom", "pan", "transform"] }, overlay: [] },
+    });
+    await twoStudies(page);
+    const second = pane(page, 1);
+    await expect(second.locator(".hud-prior")).toBeVisible();
+    await expect(second.locator(".hud-registration")).toBeVisible();
+    await expect(second.locator(".hud-link")).toBeVisible();
+    await second.locator(".hud-link").click({ force: true }); // it says itself that it is disabled
+    await page.waitForTimeout(200);
+    await expect(page.locator(".vp-ctx-menu")).toHaveCount(0);
+    await expect(second.locator(".hud-link")).not.toHaveAttribute("title", /click/);
+    await configure(page, { overlay: null });
+    for (const [value, text] of [
+      [".hud-windowlevel", /WL/],
+      [".hud-zoom", /%/],
+    ]) {
+      await expect(second.locator(value)).toHaveText(text);
+      await second.locator(value).click({ force: true });
+      await page.waitForTimeout(200);
+      await expect(page.locator(".vp-ctx-menu")).toHaveCount(0);
+    }
+    await configure(page, { tools: { hide: [] } });
+    await second.locator(".hud-link").click();
+    await expect(page.locator(".vp-ctx-menu").first()).toBeVisible();
+  });
+
+  test("an image with loss says so, also where the overlay leaves the quality out", async ({ page }) => {
+    await open(page, { config: { overlay: [] } });
+    const quality = pane(page).locator(".hud-quality");
+    await expect(quality).toBeHidden();
+    await quality.evaluate((el) => {
+      el.classList.replace("hud-quality-lossless", "hud-quality-lossy");
+      el.textContent = "LOSSY";
+    });
+    await expect(quality).toBeVisible();
+  });
+});
+
+test.describe("config, put back", () => {
+  test("null puts the viewer's own back while it runs", async ({ page }) => {
+    await hostPage(page);
+    await page.evaluate((studyUid) => window.__host.open({ studyUid }), FIRST);
+    await expectPaneImage(page);
+    await openStack(page);
+    const seen = () =>
+      page.evaluate(() => {
+        const root = document.querySelector("#viewer");
+        const of = (selector) => [...root.querySelectorAll(selector)];
+        return {
+          bar: of("#patient-info-meta .meta-value").map((el) => el.textContent),
+          corners: of(".viewport-hud").map((el) => `${el.className}: ${[...el.children].map((c) => c.className)}`),
+          hidden: of("[data-dv-off]").length,
+          text: getComputedStyle(root.querySelector(".navbar")).backgroundColor,
+          windows: globalThis.DV.viewerConfig.windowPresets("CT"),
+          titles: of("#patient-info-bar [title]").map((el) => el.title),
+          notice: root.querySelector("#local-topbar-notice").textContent,
+        };
+      });
+    const own = await seen();
+    await configure(page, {
+      patientBar: ["name"],
+      overlay: [{ corner: "bl", fields: ["series", "patientId"] }],
+      windowPresets: { CT: [{ name: "One", center: 1, width: 2 }] },
+      dateFormat: "MM/DD/YYYY",
+      theme: { bar: "rgb(1, 2, 3)" },
+      tools: { hide: ["zoom"] },
+      shortcuts: { "tool-pan": "J" },
+      allow: { save: false },
+      panels: { hide: ["findings"] },
+    });
+    expect(await seen()).not.toEqual(own);
+    await configure(page, {
+      patientBar: null,
+      overlay: null,
+      windowPresets: null,
+      dateFormat: null,
+      theme: { bar: null },
+      tools: { hide: null },
+      shortcuts: null,
+      allow: { save: null },
+      panels: null,
+    });
+    expect(await seen()).toEqual(own);
+    await page.keyboard.press("p");
+    expect(await mode(page)).toBe("pan");
+  });
+
+  test("theme: text that can't be seen is refused, and the name stays readable", async ({ page }) => {
+    const lines = warnings(page);
+    await open(page, { config: { theme: { text: "rgba(0, 0, 0, 0)", bar: "rgb(9, 9, 9)" } } });
+    const color = () =>
+      $(page, "#patient-info-meta .meta-value").first().evaluate((el) => getComputedStyle(el).color);
+    expect(await color()).not.toBe("rgba(0, 0, 0, 0)");
+    expect(lines.join("\n")).toContain("can't be seen");
+    await configure(page, { theme: { text: "#090909" } });
+    expect(await color()).not.toBe("rgb(9, 9, 9)");
+    await expect.poll(() => lines.join("\n")).toContain("theme.text");
+  });
+
+  test("a right drag that ends outside the pane doesn't take the next menu", async ({ page }) => {
+    await open(page, { config: { tools: { mouse: { right: "zoom" } } } });
+    // A system that asks for the menu at the release, which is not over the pane.
+    await page.evaluate(() =>
+      document.addEventListener("contextmenu", (event) => event.isTrusted && event.stopImmediatePropagation(), true),
+    );
+    const box = await area(page).boundingBox();
+    await page.mouse.move(box.x + 200, box.y + 200);
+    await page.mouse.down({ button: "right" });
+    await page.mouse.move(box.x + 200, box.y - 20, { steps: 4 });
+    await page.mouse.up({ button: "right" });
+    // The keyboard's menu key, which has no press of a button.
+    await area(page).dispatchEvent("contextmenu", { clientX: box.x + 200, clientY: box.y + 200, button: 0 });
+    await expect(page.locator(".vp-ctx-menu").first()).toBeVisible();
+  });
+});
+
+test("saveCurrentAs: no organisation's protocol without a store of the host's", async ({ page }) => {
+  await open(page);
+  const said = () =>
+    page.evaluate(() =>
+      window.__host.session.hanging.saveCurrentAs({ name: "A", scope: "org" }).then(() => "saved", (e) => e.message),
+    );
+  expect(await said()).toContain("protocol store");
 });
 
 test.describe("stores.protocols", () => {
@@ -595,6 +959,52 @@ test.describe("stores.protocols", () => {
     }
   });
 
+  test("allow.editOrgProtocols switched off with the Save dialog open: the choice goes, the reader is told", async ({
+    page,
+  }) => {
+    await openWithProtocols(page);
+    await choose(page, "Save current layout as my protocol");
+    await page.locator("#hp-save-name").fill("Mine after all");
+    await page.locator("#hp-save-scope").selectOption("org");
+    await configure(page, { allow: { editOrgProtocols: false } });
+    await expect(page.locator("#hp-save-scope")).toHaveCount(0);
+    await expect(page.locator(".hp-save-error")).toContainText("organisation's protocols can't be made");
+    await expect(page.locator("#hp-save-name")).toHaveValue("Mine after all");
+    expect(await calls(page)).toEqual([]);
+    await page.locator(".hp-save-ok").click();
+    await expect(page.locator("#hp-save-modal")).toHaveCount(0);
+    expect(await calls(page)).toMatchObject([["create", { name: "Mine after all", scope: "personal" }]]);
+  });
+
+  test("... with Manage open: the organisation's go, and a change begun isn't sent", async ({ page }) => {
+    await openWithProtocols(page);
+    await choose(page, "Manage my protocols");
+    const org = page.locator('[data-protocol-id="o1"].hp-manage-row');
+    await org.locator(".hp-manage-rename").click();
+    await org.locator(".hp-manage-name-input").fill("Another");
+    await configure(page, { allow: { editOrgProtocols: false } });
+    await expect(org).toHaveCount(0);
+    await expect(page.locator(".hp-manage-error")).toContainText("organisation's protocols can't be");
+    await expect(page.locator('[data-protocol-id="p1"].hp-manage-row')).toBeVisible();
+    expect(await calls(page)).toEqual([]);
+    await configure(page, { allow: { editOrgProtocols: true } });
+    await expect(org).toBeVisible();
+  });
+
+  test("saveCurrentAs refuses what it can't store as asked", async ({ page }) => {
+    await openWithProtocols(page, { allow: { editOrgProtocols: false } });
+    const save = (given) =>
+      page.evaluate((g) => window.__host.session.hanging.saveCurrentAs(g).then(() => "saved", (e) => e.message), given);
+    expect(await save({ name: "A", scope: "org" })).toContain("organisation's protocols can't be made");
+    expect(await save({ name: "A", scope: "everyone" })).toContain("scope");
+    expect(await save({ name: "A", match: { modalities: "CT" } })).toContain("match.modalities");
+    expect(await save({ name: "A", match: { words: ["x"] } })).toContain("match");
+    expect(await save({ name: "A", match: ["CT"] })).toContain("match");
+    expect(await calls(page)).toEqual([]);
+    expect(await save({ name: "A", match: { modalities: ["CT"] } })).toBe("saved");
+    expect(await calls(page)).toMatchObject([["create", { scope: "personal", match: { modalities: ["CT"] } }]]);
+  });
+
   for (const [change, said] of [
     ["rejects", "stores.protocols.list() failed: no server"],
     ["throws", "stores.protocols.list() failed: no server"],
@@ -687,35 +1097,8 @@ test.describe("the other stores", () => {
         stores: { registrations },
       });
     }, FIRST);
-    await expectImage(page);
-    await page.evaluate(async (first) => {
-      const { viewportGrid: grid, studyStore, studySource } = globalThis.DV;
-      const other = studySource.studies().find((s) => s.studyUid !== first).studyUid;
-      const ct = (e) => e.seriesList.findIndex((s) => s.modality === "CT");
-      grid.setLayout("1x2");
-      await grid.activateSeriesInPane(0, first, ct(studyStore.getEntry(first)));
-      await grid.activateSeriesInPane(1, other, ct(await studyStore.getOrLoadStudy(other)));
-      if (!grid.paneLink.enabled) grid.paneLink.setEnabled(true);
-    }, FIRST);
-    await expect(pane(page, 1).locator(".hud-quality")).toHaveText(/lossless/i);
-    // The sidebar scrolls to the active pane's series, and a scroll closes a menu.
-    await page.evaluate(() => globalThis.DV.viewportGrid.setActiveIndex(1));
-    const shown = $(page, ".thumb-item.active").last();
-    let last = -1;
-    await expect
-      .poll(async () => {
-        const before = last;
-        last = (await shown.boundingBox()).y;
-        return last === before;
-      })
-      .toBe(true);
-    const entry = async (text) => {
-      await page.keyboard.press("Escape");
-      await area(page, 1).click({ button: "right", position: { x: 200, y: 200 } });
-      await page.locator(".vp-ctx-menu").first().getByText("Registration", { exact: true }).hover();
-      await expect(page.locator(".vp-ctx-menu").getByText("Re-sync here")).toBeVisible();
-      return page.locator(".vp-ctx-menu").getByText(text);
-    };
+    await twoStudies(page);
+    const entry = (text) => registrationEntry(page, text);
     await expect(await entry("Save registration to study")).toHaveCount(0);
     await (await entry("Re-sync here")).click();
     await page.waitForTimeout(500);
@@ -724,6 +1107,45 @@ test.describe("the other stores", () => {
     await expect(await entry("Save registration to study")).toBeVisible();
     await (await entry("Re-sync here")).click();
     await expect.poll(() => page.evaluate(() => window.__calls.includes("put"))).toBe(true);
+  });
+
+  test("registrations: what the reader does in the pane's menu reaches the host's store", async ({ page }) => {
+    await hostPage(page);
+    await page.evaluate((studyUid) => {
+      window.__calls = [];
+      const note = (name) => async (given) => void window.__calls.push([name, given.id || given]);
+      const registrations = { list: async () => [], put: note("put"), remove: note("remove"), storeToStudy: note("store") };
+      return window.__host.open({ studyUid, stores: { registrations } });
+    }, FIRST);
+    await twoStudies(page);
+    const calls = () => page.evaluate(() => window.__calls.splice(0));
+    await (await registrationEntry(page, "Re-sync here")).click();
+    let id;
+    await expect.poll(async () => ([[, id] = []] = (await calls()).filter(([name]) => name === "put")) && !!id).toBe(true);
+    await (await registrationEntry(page, "Save registration to study")).click();
+    await expect($(page, "#status-text")).toContainText("Saving the registration to the study");
+    expect(await calls()).toEqual([["store", id]]);
+    await (await registrationEntry(page, "Reset registration")).click();
+    await expect.poll(calls).toContainEqual(["remove", id]);
+  });
+
+  test("registrations: the host's list is asked for when its store is switched on", async ({ page }) => {
+    await hostPage(page);
+    await page.evaluate((studyUid) => {
+      window.__lists = 0;
+      const none = async () => {};
+      const list = async () => {
+        window.__lists += 1;
+        return [];
+      };
+      const stores = { registrations: { list, put: none, remove: none } };
+      return window.__host.open({ studyUid, stores, config: { allow: { registrationStore: false } } });
+    }, FIRST);
+    await twoStudies(page);
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => window.__lists)).toBe(0);
+    await configure(page, { allow: { registrationStore: true } });
+    await expect.poll(() => page.evaluate(() => window.__lists)).toBe(1);
   });
 
   test("preferences: the reader's settings go to the host, not to the browser", async ({ page }) => {
@@ -765,6 +1187,47 @@ test.describe("the other stores", () => {
     await expect.poll(() => page.evaluate(() => window.__stored.length)).toBe(1);
     await expect($(page, "#dv-identity-modal")).toBeHidden();
     expect(await page.evaluate(() => globalThis.DV.DcmnormViewer.identity().current())).toMatchObject({ id: "r7" });
+  });
+
+  test("identity: a host that fails never puts a name of this browser on the work", async ({ page }) => {
+    await hostPage(page);
+    await page.evaluate((studyUid) => {
+      localStorage.setItem("dv-identity-name", "Earlier Person");
+      window.__names = [];
+      const sink = {
+        kind: "host",
+        capabilities: new Set(["kos"]),
+        store: async (objects) => {
+          window.__names.push(...objects.map((o) => JSON.stringify(o)));
+          return { stored: objects.map((o) => o.sopInstanceUid), failed: [] };
+        },
+      };
+      const current = async () => {
+        throw new Error("no server");
+      };
+      window.__options = { studyUid, sink, stores: { identity: { current } } };
+      return window.__host.open(window.__options);
+    }, FIRST);
+    await expectImage(page);
+    await openStack(page);
+    await page.keyboard.press("k");
+    await $(page, "#dv-btn-save").click();
+    await expect($(page, "#dv-identity-modal")).toBeVisible();
+    await expect($(page, "#dv-identity-note")).toContainText("did not say who you are");
+    await expect($(page, "#dv-identity-name")).toHaveValue("");
+    await $(page, "#dv-identity-name").fill("Ana");
+    await $(page, "#dv-identity-save").click();
+    await expect.poll(() => page.evaluate(() => window.__names.length)).toBe(1);
+    expect((await page.evaluate(() => window.__names)).join()).not.toContain("Earlier");
+    await expect($(page, "#dv-save-name")).toContainText("Ana");
+    expect(await page.evaluate(() => localStorage.getItem("dv-identity-name"))).toBe("Earlier Person");
+    // Asked again in the next session.
+    await page.evaluate(async () => {
+      await window.__host.session.close();
+      await window.__host.open(window.__options);
+    });
+    await expectImage(page);
+    expect(await page.evaluate(() => globalThis.DV.DcmnormViewer.identity().current())).toBe(null);
   });
 
   test("stores that fail or never answer: the images come, and an answer after close() changes nothing", async ({

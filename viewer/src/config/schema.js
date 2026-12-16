@@ -1,7 +1,9 @@
 // What a host's config may hold (docs/viewer-host-contract.md section 9.1) and what is wrong with one. No page is needed:
-//   readConfig(given, { supports }) -> { config, problems }   the part of `given` that can be used, and a line for each
-//                                      part that can't (an unknown name, a value of the wrong type), which is left out
+//   readConfig(given, { supports, visible }) -> { config, problems }   the part of `given` that can be used, and a line for
+//                                      each part that can't (an unknown name, a value of the wrong type), which is left out
 //   mergeConfig(config, partial)    -> config   both as readConfig gives them: a section's members one by one, a list whole
+// `null` for a key, or for a member of one, puts the viewer's own back. Two say something else with it: `notice: null` is
+// no notice, and `shortcuts["<command>"]: null` is a command without a key (`shortcuts: null` puts every key back).
 //   bindKeys(shortcuts)             -> { keys, commands, shortcuts, problems }   the keys of every command, and the
 //                                      command of every key; two commands never share one
 //   readKey(text), keyOfEvent(event) -> "Shift+ArrowUp", the one way a key is written; null for what is no key
@@ -266,7 +268,7 @@ function readMembers(value, known, where, say, read) {
       say(`${where}: "${name}" is not known`);
       continue;
     }
-    const got = read(name, held);
+    const got = held === null ? null : read(name, held);
     if (got !== undefined) out[name] = got;
   }
   return out;
@@ -323,7 +325,6 @@ const READERS = {
     }),
   shortcuts: (value, say) =>
     readMembers(value, COMMAND_IDS, "shortcuts", say, (id, text) => {
-      if (text === null) return null;
       const key = readKey(text);
       return key === null ? void say(`shortcuts["${id}"]: ${shown(text)} is no key`) : key;
     }),
@@ -351,14 +352,18 @@ const READERS = {
     if (DATE_FORMATS.includes(value)) return value;
     return void say(`dateFormat: ${shown(value)} is not one of ${DATE_FORMATS.join(", ")}`);
   },
-  theme: (value, say, { supports }) =>
+  theme: (value, say, { supports, visible }) =>
     readMembers(value, THEME_TOKENS, "theme", say, (token, text) => {
       const property = THEME[token][1];
-      if (typeof text === "string" && text.trim() !== "" && supports(property, text)) return text;
-      return void say(`theme.${token}: ${shown(text)} is no ${property === "color" ? "colour" : "font"}`);
+      if (typeof text !== "string" || text.trim() === "" || !supports(property, text))
+        return void say(`theme.${token}: ${shown(text)} is no ${property === "color" ? "colour" : "font"}`);
+      // The patient's name is written in it.
+      if ((token === "text" || token === "textMuted") && !visible(text))
+        return void say(`theme.${token}: ${shown(text)} can't be seen`);
+      return text;
     }),
   notice: (value, say) => {
-    if (value === null || typeof value === "string") return value;
+    if (typeof value === "string") return value;
     return void say(`notice: must be text or null, not ${shown(value)}`);
   },
   allow: (value, say) =>
@@ -369,7 +374,7 @@ const READERS = {
 };
 export const CONFIG_KEYS = frozen(Object.keys(READERS));
 
-export function readConfig(given, { supports = () => true } = {}) {
+export function readConfig(given, { supports = () => true, visible = () => true } = {}) {
   const problems = [];
   const say = (text) => void problems.push(`config.${text}`);
   if (given === undefined || given === null) return { config: {}, problems };
@@ -382,7 +387,7 @@ export function readConfig(given, { supports = () => true } = {}) {
     }
     try {
       const value = given[name];
-      const read = value === undefined ? undefined : READERS[name](value, say, { supports });
+      const read = value === undefined || value === null ? value : READERS[name](value, say, { supports, visible });
       if (read !== undefined) config[name] = read;
     } catch (error) {
       say(`${name}: can't be read (${error && error.message ? error.message : error})`);
@@ -392,11 +397,21 @@ export function readConfig(given, { supports = () => true } = {}) {
 }
 
 export function mergeConfig(config, partial) {
-  const merge = (had, given) => {
-    if (!isObject(had) || !isObject(given)) return given;
-    const out = { ...had };
-    for (const [name, value] of Object.entries(given)) out[name] = merge(had[name], value);
-    return out;
-  };
-  return merge(config, partial);
+  const out = { ...config };
+  for (const [key, given] of Object.entries(partial)) {
+    if (given === null && key !== "notice") delete out[key];
+    else out[key] = key === "shortcuts" ? { ...out[key], ...given } : merged(out[key], given);
+  }
+  return out;
+}
+
+// A section, or a member of one: a null in it takes out what there was.
+function merged(had, given) {
+  if (!isObject(given)) return given;
+  const out = isObject(had) ? { ...had } : {};
+  for (const [name, value] of Object.entries(given)) {
+    if (value === null) delete out[name];
+    else out[name] = merged(out[name], value);
+  }
+  return out;
 }

@@ -136,7 +136,6 @@ async function adapt(given, deps = {}) {
     allowed: () => true,
     sinkStoresRegistrations: () => false,
     onPreferences: () => said.push("loaded"),
-    localIdentity: { current: () => ({ name: "Local" }), set() {} },
     deadlines: { open: 20, answer: 30 },
     ...deps,
   });
@@ -174,14 +173,17 @@ test("protocols: a late list is told, one after close() is not", async () => {
 });
 
 test("protocols: a list that was asked for before a change doesn't undo it", async () => {
-  const answers = [[protocol("a")]];
+  const answers = [[], [protocol("a")]];
   const slow = deferred();
+  let held = false;
   const { plugins } = await adapt({
-    protocols: protocols({ list: () => (answers.length ? answers.pop() : slow.promise) }),
+    protocols: protocols({ list: () => (held ? slow.promise : answers.pop()) }),
   });
   const store = plugins.protocolStore;
   await store.load();
+  held = true;
   const again = store.refresh();
+  held = false;
   await store.remove("a");
   slow.resolve([protocol("a")]);
   await again;
@@ -191,12 +193,14 @@ test("protocols: a list that was asked for before a change doesn't undo it", asy
 test("protocols: a change has the whole protocol and its version; a refusal keeps what the dialog says", async () => {
   const calls = [];
   const stale = Object.assign(new Error("changed"), { status: 409, code: "stale" });
+  let held = protocol("a", { version: 4 });
   const { plugins } = await adapt({
     protocols: protocols({
-      list: async () => [protocol("a", { version: 4 })],
+      list: async () => [held],
       update: async (...call) => {
         calls.push(call);
         if (call[1].name === "no") throw stale;
+        held = { ...call[1], version: 5 };
       },
       remove: () => new Promise(() => {}),
     }),
@@ -283,7 +287,7 @@ test("registrations: not allowed, this page's memory is used and nothing is aske
   const store = plugins.registrationStore;
   assert.deepEqual([await store.list([]), await store.save({}), await store.remove("1")], ["memory", "memory", "memory"]);
   assert.equal(store.canStore, false);
-  assert.equal((await store.store("1", {})).status, 404);
+  assert.match((await store.store("1", {})).reason, /storing registrations was switched off/);
   assert.deepEqual(asked, []);
 });
 
@@ -303,14 +307,253 @@ test("preferences: what the reader chose meanwhile stands; only the viewer's own
   assert.deepEqual(said, ["loaded"]);
 });
 
-test("identity: the host's reader, else the name the reader gave", async () => {
+test("identity: the host's reader; without one only the name given in this session, and the reader is told", async () => {
   let who = { name: "Host Reader", id: "r7" };
-  const { plugins } = await adapt({ identity: { current: () => who } });
-  assert.deepEqual(await plugins.identity.current(), who);
-  assert.equal(plugins.identity.set, undefined);
+  const { plugins } = await adapt({
+    identity: {
+      current: () => {
+        if (who === "fails") throw new Error("no server");
+        return who === "never" ? new Promise(() => {}) : who;
+      },
+    },
+  });
+  const { identity } = plugins;
+  assert.deepEqual(await identity.current(), who);
+  assert.equal(identity.set, undefined);
+  assert.equal(identity.note(), "");
+  for (who of [null, "fails", "never", { name: " " }, "a name"]) {
+    assert.equal(await identity.current(), null, String(who));
+    assert.match(identity.note(), /did not say who you are/);
+  }
+  identity.set(" Ana ");
+  assert.deepEqual(await identity.current(), { name: "Ana" });
+  // Somebody else signed in with the host meanwhile: the name given before isn't theirs.
+  who = { name: "Bo" };
+  assert.deepEqual(await identity.current(), who);
   who = null;
-  assert.deepEqual(await plugins.identity.current(), { name: "Local" });
-  assert.equal(typeof plugins.identity.set, "function");
+  assert.equal(await identity.current(), null);
+});
+
+test("protocols: one saved while the first list is on its way doesn't cost the others", async () => {
+  const first = deferred();
+  const all = [protocol("o1", { scope: "org" })];
+  let asked = 0;
+  const { plugins } = await adapt({
+    protocols: protocols({
+      list: () => (asked++ ? Promise.resolve(all.slice()) : first.promise),
+      create: async (p) => {
+        const saved = { ...p, id: "new", version: 1 };
+        all.push(saved);
+        return saved;
+      },
+    }),
+  });
+  const store = plugins.protocolStore;
+  await store.load();
+  await store.save(protocol("", { name: "Mine" }));
+  first.resolve([protocol("o1", { scope: "org" })]);
+  await tick(5);
+  assert.deepEqual(store.list().map((p) => p.id).sort(), ["new", "o1"]);
+});
+
+test("protocols: a change the host neither confirms nor lists has failed", async () => {
+  let list = async () => [protocol("a")];
+  const { plugins } = await adapt({ protocols: protocols({ list: () => list(), create: async () => {} }) });
+  const store = plugins.protocolStore;
+  await store.load();
+  await assert.rejects(store.save(protocol("", { name: "Mine" })), /did not confirm/);
+  // One of the same name that was there before is not it.
+  await assert.rejects(store.save(protocol("", { name: "a" })), /did not confirm/);
+  list = async () => {
+    throw new Error("no server");
+  };
+  await assert.rejects(store.save(protocol("", { name: "Mine" })), /did not confirm/);
+  await assert.rejects(store.update("a", { name: "b" }), /did not confirm/);
+  list = async () => [protocol("a")];
+  await assert.rejects(store.update("a", { name: "b" }), /did not confirm/);
+});
+
+test("protocols: the organisation's can't be made or changed when the config says so", async () => {
+  const calls = [];
+  const note = (name) => async () => void calls.push(name);
+  let allowed = true;
+  const { plugins } = await adapt(
+    {
+      protocols: protocols({
+        list: async () => [protocol("o", { scope: "org" }), protocol("p")],
+        create: note("create"),
+        update: note("update"),
+        remove: note("remove"),
+        reorder: note("reorder"),
+      }),
+    },
+    { allowed: (name) => name !== "editOrgProtocols" || allowed },
+  );
+  const store = plugins.protocolStore;
+  await store.load();
+  allowed = false;
+  for (const run of [
+    () => store.save(protocol("", { scope: "org" })),
+    () => store.update("o", { name: "x" }),
+    () => store.update("p", { scope: "org" }),
+    () => store.remove("o"),
+    () => store.reorder("org", ["o"]),
+  ]) {
+    await assert.rejects(run(), { code: "switched_off" });
+  }
+  assert.deepEqual(calls, []);
+  await store.remove("p");
+  assert.deepEqual(calls, ["remove"]);
+});
+
+test("registrations: one made while the host's store was off is put there before it goes to the study", async () => {
+  const { frCreateMemoryRegistrationStore } = require("../src/viewer/registration-controller.js");
+  const calls = [];
+  let on = false;
+  let fails = false;
+  const { plugins } = await adapt(
+    {
+      registrations: {
+        list: async () => [],
+        put: async (record) => {
+          calls.push(["put", record]);
+          if (fails) throw new Error("no server");
+        },
+        remove: async (id) => void calls.push(["remove", id]),
+        storeToStudy: async (id) => void calls.push(["store", id]),
+      },
+    },
+    { allowed: () => on, memoryRegistrations: frCreateMemoryRegistrationStore },
+  );
+  const store = plugins.registrationStore;
+  const pair = (moving) => ({ fixed: { forUid: "1" }, moving: { forUid: moving }, matrix: [1] });
+  const { body: here } = await store.save(pair("2"));
+  const { body: other } = await store.save(pair("3"));
+  assert.deepEqual(calls, []);
+  on = true;
+  fails = true;
+  assert.equal((await store.store(here.id, {})).status, 500);
+  assert.deepEqual(calls.splice(0).map(([name]) => name), ["put"]);
+  fails = false;
+  const stored = await store.store(here.id, {});
+  assert.equal(stored.status, 200);
+  assert.deepEqual(stored.record, stored.body, "the caller learns the id the host knows");
+  const [[, put], [, id]] = calls.splice(0);
+  assert.notEqual(put.id, here.id);
+  assert.equal(id, put.id);
+  assert.equal(stored.body.id, put.id);
+  assert.equal("version" in put, false, "the page's own count says nothing to the host");
+  // Changed since: the host gets it without the page's version; reset: nothing of it is the host's.
+  await store.save({ ...pair("2"), version: 1 });
+  assert.equal(calls.splice(0)[0][1].id, put.id);
+  assert.equal((await store.remove(other.id)).status, 204);
+  assert.deepEqual(calls, []);
+});
+
+test("registrations: two pages never make up the same id", async () => {
+  const { frCreateMemoryRegistrationStore } = require("../src/viewer/registration-controller.js");
+  const record = { fixed: { studyUid: "1", forUid: "1" }, moving: { studyUid: "1", forUid: "2" } };
+  const [a, b] = await Promise.all([1, 2].map(() => frCreateMemoryRegistrationStore().save(record)));
+  assert.notEqual(a.body.id, b.body.id);
+});
+
+test("registrations: false is a refusal, for every change", async () => {
+  const no = async () => false;
+  const { plugins } = await adapt({
+    registrations: { list: async () => [{ id: "r1" }], put: no, remove: no, storeToStudy: no },
+  });
+  const store = plugins.registrationStore;
+  await store.list(["1"]);
+  assert.equal((await store.save({})).status, 500);
+  assert.equal((await store.remove("r1")).status, 500);
+  assert.equal((await store.store("r1", {})).status, 500);
+});
+
+test("registrations: switched off between the host's answer and the study: not stored, and the reason comes back", async () => {
+  const { frCreateMemoryRegistrationStore } = require("../src/viewer/registration-controller.js");
+  for (const key of ["registrationStore", "save"]) {
+    const off = new Set(["registrationStore"]);
+    const put = deferred();
+    const calls = [];
+    const { plugins } = await adapt(
+      {
+        registrations: {
+          list: async () => [],
+          put: () => put.promise,
+          remove: async () => {},
+          storeToStudy: async (id) => void calls.push(id),
+        },
+      },
+      { allowed: (name) => !off.has(name), memoryRegistrations: frCreateMemoryRegistrationStore },
+    );
+    const store = plugins.registrationStore;
+    const { body } = await store.save({ fixed: { forUid: "1" }, moving: { forUid: "2" } });
+    off.clear();
+    const done = store.store(body.id, {});
+    off.add(key);
+    put.resolve();
+    const { status, reason } = await done;
+    assert.equal(status, 0);
+    assert.match(reason, /switched off/);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test("null puts the viewer's own back, also inside a section", async () => {
+  const { readConfig, mergeConfig } = await schema();
+  const had = {
+    tools: { hide: ["zoom"], mouse: { left: "pan", wheel: "zoom" } },
+    shortcuts: { cancel: "Q" },
+    windowPresets: { CT: [], MR: [] },
+    patientBar: ["name"],
+    overlay: [],
+    dateFormat: "YYYYMMDD",
+    theme: { primary: "red", bar: "blue" },
+    notice: "a",
+    allow: { save: false, measure: false },
+  };
+  const given = {
+    tools: { mouse: { left: null } },
+    shortcuts: { "tool-pan": null },
+    windowPresets: { CT: null },
+    patientBar: null,
+    overlay: null,
+    dateFormat: null,
+    theme: { primary: null },
+    notice: null,
+    allow: { save: null },
+  };
+  const { config, problems } = readConfig(given);
+  assert.deepEqual(problems, []);
+  assert.deepEqual(mergeConfig(had, config), {
+    tools: { hide: ["zoom"], mouse: { wheel: "zoom" } },
+    shortcuts: { cancel: "Q", "tool-pan": null },
+    windowPresets: { MR: [] },
+    theme: { bar: "blue" },
+    notice: null,
+    allow: { measure: false },
+  });
+  const all = readConfig({ tools: null, shortcuts: null, theme: null, allow: null, panels: null });
+  assert.deepEqual(all.problems, []);
+  assert.deepEqual(Object.keys(mergeConfig(had, all.config)).sort(), [
+    "dateFormat",
+    "notice",
+    "overlay",
+    "patientBar",
+    "windowPresets",
+  ]);
+});
+
+test("theme: a text nobody can see is refused", async () => {
+  const { readConfig } = await schema();
+  const visible = (value) => value !== "transparent";
+  const { config, problems } = readConfig(
+    { theme: { text: "transparent", textMuted: "transparent", border: "transparent" } },
+    { visible },
+  );
+  assert.deepEqual(config.theme, { border: "transparent" });
+  assert.equal(problems.length, 2);
+  assert.match(problems[0], /theme\.text: "transparent" can't be seen/);
 });
 
 test("a store without its methods is named and not used", async () => {

@@ -8,10 +8,9 @@
 // deps: {
 //   warn(text), clean(list) -> list   DVHangingProtocols.cleanList
 //   builtinIds                        ids of the built-in protocols
-//   allowed(name)                     config.allow
+//   allowed(name)                     config.allow, asked again whenever something is about to go to the host
 //   memoryRegistrations()             a store for this page, in the host's one's place (frCreateMemoryRegistrationStore)
 //   sinkStoresRegistrations(), storeRegistration(record, instances)   the session's sink
-//   localIdentity                     DVIdentity.local(...): the name the reader gave, where the host knows nobody
 //   onPreferences()                   the preferences are there
 //   deadlines                         ms: { open, answer }
 // }
@@ -26,6 +25,7 @@ export const DEADLINES = Object.freeze({ open: 2000, answer: 10000 });
 
 const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 const why = (error) => (error && error.message ? error.message : String(error));
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const LATE = Symbol("late");
 
 // What run() gives, or LATE after `ms`.
@@ -53,12 +53,16 @@ function asFailure(error) {
   });
 }
 
+/** Why an organisation's protocol isn't touched: the host's config.allow.editOrgProtocols. */
+const ORG_OFF = "The organisation's protocols can't be made or changed here.";
+
 function protocolStore(host, deps, deadlines) {
   const { warn } = deps;
   const listeners = new Set();
   let list = [];
   let closed = false;
   let asked = 0; // the newest list asked for
+  let reading = 0; // how many are on their way
   const tell = () => {
     if (closed) return;
     for (const listener of [...listeners]) {
@@ -76,7 +80,13 @@ function protocolStore(host, deps, deadlines) {
   };
   const read = async () => {
     const mine = ++asked;
-    const given = await host.list();
+    reading++;
+    let given;
+    try {
+      given = await host.list();
+    } finally {
+      reading--;
+    }
     const clean = deps.clean(given);
     if (!clean) throw new Error("list() must give a list");
     const known = clean.filter((p) => !deps.builtinIds.includes(p.id));
@@ -93,6 +103,29 @@ function protocolStore(host, deps, deadlines) {
     }
     return list.slice();
   };
+  // After a change: a list asked for before it doesn't have it. What else that one has, a new one brings.
+  const changed = (next) => {
+    asked++;
+    take(next);
+    if (reading && !closed) read().catch((error) => closed || warn(`stores.protocols.list() failed: ${why(error)}`));
+  };
+  // The host gave nothing back for a change: its list says whether it was made. -> the protocol `find` gives of it.
+  const confirmed = async (name, find) => {
+    let got = LATE;
+    try {
+      got = await within(deadlines.answer, read);
+    } catch (error) {
+      if (!closed) warn(`stores.protocols.list() failed: ${why(error)}`);
+    }
+    const found = got === LATE ? null : got.find(find);
+    if (!found) throw failure({ message: `stores.protocols.${name}() did not confirm the change`, code: "unconfirmed" });
+    return found;
+  };
+  const guard = (...scopes) => {
+    if (scopes.includes("org") && !deps.allowed("editOrgProtocols"))
+      throw failure({ message: ORG_OFF, status: 403, code: "switched_off" });
+  };
+  const scopeOf = (id) => (list.find((p) => p.id === id) || {}).scope;
   const change = async (name, run) => {
     if (closed) throw failure({ message: "the viewer is closed", code: "closed" });
     let got;
@@ -112,39 +145,41 @@ function protocolStore(host, deps, deadlines) {
     refresh: ask,
     list: () => list.slice(),
     async save(protocol) {
+      guard(protocol.scope);
+      const before = new Set(list.map((p) => p.id));
       const saved = usable(await change("create", () => host.create(protocol)));
-      if (saved) {
-        asked++;
-        take([saved, ...list.filter((p) => p.id !== saved.id)]);
-        return saved;
+      if (!saved) {
+        const made = (p) => !before.has(p.id) && p.name === protocol.name && p.scope === protocol.scope;
+        return confirmed("create", made);
       }
-      // It gave nothing back: the list says what it is now.
-      await ask();
-      return list.find((p) => p.name === protocol.name && p.scope === protocol.scope) || protocol;
+      changed([saved, ...list.filter((p) => p.id !== saved.id)]);
+      return saved;
     },
     async update(id, { version, ...changes }) {
       const before = list.find((p) => p.id === id);
       if (!before) throw failure({ message: "Not found", status: 404 });
       const next = { ...before, ...changes };
+      guard(before.scope, next.scope);
       const saved = usable(await change("update", () => host.update(id, next, version ?? before.version)));
       if (!saved) {
-        await ask();
-        return list.find((p) => p.id === id) || next;
+        // Changed in some way, or it was as asked for already: a host may write a value its own way.
+        const made = (p) => p.id === id && (!same(p, before) || same({ ...p, ...changes }, p));
+        return confirmed("update", made);
       }
-      asked++;
-      take(list.map((p) => (p.id === id ? saved : p)));
+      changed(list.map((p) => (p.id === id ? saved : p)));
       return saved;
     },
     async remove(id) {
+      guard(scopeOf(id));
       await change("remove", () => host.remove(id));
-      asked++;
-      take(list.filter((p) => p.id !== id));
+      changed(list.filter((p) => p.id !== id));
     },
     async reorder(scope, ids) {
+      guard(scope);
       const given = await change("reorder", () => host.reorder(scope, ids));
       asked++;
       if (!Array.isArray(given)) return ask(); // an order of their own may have changed in them
-      take(deps.clean(given).filter((p) => !deps.builtinIds.includes(p.id)));
+      changed(deps.clean(given).filter((p) => !deps.builtinIds.includes(p.id)));
       return list.slice();
     },
     on(listener) {
@@ -163,7 +198,8 @@ const registrationId = () =>
 
 function registrationStore(host, deps, deadlines) {
   const { warn } = deps;
-  const known = new Map(); // id -> record
+  const known = new Map(); // id -> the host's record
+  const own = new Map(); // id -> a record made while the host's store was off: the host has never had it
   let closed = false;
   let memory = null;
   const off = () => {
@@ -171,19 +207,23 @@ function registrationStore(host, deps, deadlines) {
     memory = memory || deps.memoryRegistrations();
     return memory;
   };
-  // run()'s answer as { status, body }: body(answer) of a good one; 0 for none in time.
+  // run()'s answer as { status, body }: body(answer) of a good one, where `false` is none; 0 for none in time.
   const answer = async (name, run, body, ms = deadlines.answer) => {
     if (closed) return { status: 0, body: null };
     try {
       const got = await within(ms, run);
       if (closed) return { status: 0, body: null };
+      if (got === false) {
+        warn(`stores.registrations.${name}() refused`);
+        return { status: 500, body: null };
+      }
       if (got !== LATE) return body(got);
       warn(`stores.registrations.${name}() has not answered`);
       return { status: 0, body: null };
     } catch (error) {
       if (!closed) warn(`stores.registrations.${name}() failed: ${why(error)}`);
       const status = error && Number.isInteger(error.status) ? error.status : 500;
-      const other = error && isObject(error.registration) ? error.registration : null;
+      const other = error && isObject(error.registration) ? remember(error.registration) : null;
       return { status: other ? 409 : status, body: other ? { registration: other } : null };
     }
   };
@@ -191,14 +231,45 @@ function registrationStore(host, deps, deadlines) {
     if (record && record.id) known.set(record.id, record);
     return record;
   };
+  const ofPair = (record) => (r) =>
+    r.moving?.forUid === record.moving?.forUid && r.fixed?.forUid === record.fixed?.forUid;
+  const put = async (record) => {
+    const pair = [...known.values()].find(ofPair(record));
+    // The id and the version of a record of the page's own say nothing to the host.
+    const theirs = known.has(record.id);
+    const sent = { ...record, id: theirs ? record.id : pair ? pair.id : registrationId() };
+    if (!theirs) delete sent.version;
+    const res = await answer(
+      "put",
+      () => host.put(sent),
+      (got) => ({ status: 200, body: remember({ ...sent, ...(isObject(got) ? got : {}) }) }),
+    );
+    // The host has the pair now: what the page kept of it is done with.
+    if (res.status === 200) {
+      for (const [id] of [...own].filter(([, r]) => ofPair(record)(r))) {
+        own.delete(id);
+        memory.remove(id);
+      }
+    }
+    return res;
+  };
+  const NOT_STORED = "The registration was not saved to the study: ";
+  const switchedOff = () => {
+    const what = !deps.allowed("registrationStore") ? "storing registrations" : !deps.allowed("save") ? "saving" : "";
+    return what && { status: 0, body: null, reason: `${NOT_STORED}${what} was switched off.` };
+  };
   return {
     ofHost: true, // asked for what it has, whatever the study's source is
     // "Save registration to study" is offered: the host does it, or the session's sink.
     get canStore() {
-      return deps.allowed("registrationStore") && (typeof host.storeToStudy === "function" || this.throughSink);
+      return !switchedOff() && (typeof host.storeToStudy === "function" || this.throughSink);
     },
     get throughSink() {
       return typeof host.storeToStudy !== "function" && deps.sinkStoresRegistrations();
+    },
+    // Whether the host is asked; while it isn't, what is made stays on the page.
+    get listens() {
+      return deps.allowed("registrationStore");
     },
     list: (studyUids) =>
       (off() || {}).list?.(studyUids) ??
@@ -210,22 +281,20 @@ function registrationStore(host, deps, deadlines) {
           return { status: 200, body: { registrations: got.filter(isObject).map(remember) } };
         },
       ),
-    save(record) {
+    async save(record) {
       const instead = off();
-      if (instead) return instead.save(record);
-      const same = [...known.values()].find(
-        (r) => r.moving?.forUid === record.moving?.forUid && r.fixed?.forUid === record.fixed?.forUid,
-      );
-      const sent = { ...record, id: record.id || (same && same.id) || registrationId() };
-      return answer(
-        "put",
-        () => host.put(sent),
-        (got) => ({ status: 200, body: remember({ ...sent, ...(isObject(got) ? got : {}) }) }),
-      );
+      if (!instead) return put(record);
+      const res = await instead.save(record);
+      if (res.status === 200 && res.body) own.set(res.body.id, res.body);
+      return res;
     },
     remove(id) {
+      const here = own.get(id);
       const instead = off();
-      if (instead) return instead.remove(id);
+      if (here || instead) {
+        own.delete(id);
+        return (instead || memory).remove(id);
+      }
       return answer(
         "remove",
         () => host.remove(id),
@@ -235,15 +304,26 @@ function registrationStore(host, deps, deadlines) {
         },
       );
     },
-    store(id, instances) {
-      if (!this.canStore) return Promise.resolve({ status: 404, body: null });
-      const record = known.get(id) || { id };
-      const run = this.throughSink
-        ? () => deps.storeRegistration(record, instances)
-        : () => host.storeToStudy(id);
-      const done = (got) => ({ status: got === false ? 500 : 200, body: got === false ? null : record });
+    async store(id, instances) {
+      const refused = switchedOff();
+      if (refused) return refused;
+      if (!this.canStore) return { status: 404, body: null };
+      let record = known.get(id);
+      let moved = null; // the record the host has been given here, under another id than the caller knows
+      if (!record) {
+        // Made while the host's store was off: it gets it first, and that one is stored.
+        if (!own.has(id)) return { status: 404, body: null };
+        const given = await put(own.get(id));
+        if (given.status !== 200) return given;
+        record = moved = given.body;
+        const meanwhile = switchedOff();
+        if (meanwhile) return { ...meanwhile, record };
+      }
+      const run = this.throughSink ? () => deps.storeRegistration(record, instances) : () => host.storeToStudy(record.id);
       // A sink may ask the person first (a name, a folder): no deadline there.
-      return answer("storeToStudy", run, done, this.throughSink ? 2 ** 31 - 1 : deadlines.answer);
+      const ms = this.throughSink ? 2 ** 31 - 1 : deadlines.answer;
+      const res = await answer("storeToStudy", run, () => ({ status: 200, body: record }), ms);
+      return moved ? { ...res, record } : res;
     },
     close() {
       closed = true;
@@ -251,8 +331,13 @@ function registrationStore(host, deps, deadlines) {
   };
 }
 
+const NOBODY = "This page did not say who you are. The name is used until the viewer closes, and is not kept.";
+
+// The host's reader. Where it names nobody, or fails, the viewer asks: the name given then is this session's alone, and
+// one that this browser keeps from before is never read (it may be somebody else's).
 function identityOf(host, deps, deadlines) {
-  let knows = false; // the host named somebody: the reader's own name isn't asked for, nor changed
+  let knows = false; // the host named somebody: the name isn't asked for, nor changed
+  let given = null;
   return {
     async current() {
       let who = null;
@@ -263,10 +348,17 @@ function identityOf(host, deps, deadlines) {
       }
       if (who === LATE) deps.warn("stores.identity.current() has not answered");
       knows = isObject(who) && typeof who.name === "string" && who.name.trim() !== "";
-      return knows ? who : deps.localIdentity.current();
+      if (knows) given = null;
+      return knows ? who : given;
     },
+    /** What the dialog that asks for the name says besides. */
+    note: () => (knows ? "" : NOBODY),
     get set() {
-      return knows ? undefined : (name) => deps.localIdentity.set(name);
+      if (knows) return undefined;
+      return (name) => {
+        const text = String(name ?? "").trim();
+        given = text ? { name: text } : null;
+      };
     },
   };
 }

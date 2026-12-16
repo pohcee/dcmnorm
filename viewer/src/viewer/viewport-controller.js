@@ -1495,6 +1495,9 @@ class ViewportController {
   configChanged() {
     if (this.destroyed) return;
     const config = DV.viewerConfig;
+    // A text being typed is kept before its tool goes.
+    if (config.toolOff("measure-text") && this.measureOverlay && this.measureOverlay.textInput) this.measureOverlay._commitText();
+    if (this._fusion) this._fusion.configChanged();
     const left = config.defaultTool();
     // The left button's tool is the pane's when the host changes it; a tool that is hidden now is none.
     const lost = this.viewerToolMode === "browse" || config.modeOff(this.viewerToolMode);
@@ -3384,6 +3387,12 @@ class ViewportController {
   }
 
   async downloadCurrentImage() {
+    const switchedOff = () => {
+      if (!DV.viewerConfig || DV.viewerConfig.allowed("exportImage")) return false;
+      this.setStatusText("Not saved: saving images was switched off");
+      return true;
+    };
+    if (switchedOff()) return;
     // currentRenderedImageSrc is only ever set by the <img>-based (server-side) render path -
     // the GPU path (MPR and 2D texture) never touches it, so gating on it alone silently no-ops
     // Save Image whenever GPU mode is active. _getActiveViewportImageSource() checks both.
@@ -3392,7 +3401,7 @@ class ViewportController {
     button.prop("disabled", true);
     try {
       const blob = await this.composeViewportImageBlob();
-      if (!blob || this.destroyed) return;
+      if (!blob || this.destroyed || switchedOff()) return;
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = url;
@@ -6639,14 +6648,15 @@ class ViewportController {
       }
     });
 
-    $(this.win).on(`mouseup${ns}`, () => {
+    $(this.win).on(`mouseup${ns}`, (event) => {
       // A right press that was no drag opens the menu it was also for (deferMenu).
       const press = this._buttonPress;
       if (press) {
         press.released = true;
-        if (press.menu) {
+        // Released elsewhere, the menu isn't asked for here: the next one that is has nothing to do with this press.
+        if (press.menu || !viewportArea[0].contains(event.target)) {
           this._buttonPress = null;
-          if (!press.moved) press.menu();
+          if (press.menu && !press.moved) press.menu();
         }
       }
       // A crosshair drag's last move may still wait for its animation frame: place it now.

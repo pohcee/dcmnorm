@@ -26,8 +26,12 @@ const DV = (globalThis.DV = globalThis.DV || {});
 // Hidden: this attribute, not `hidden` or a display of its own, which the toolbar's code writes as the pane's content
 // changes (app/css/viewer.css).
 const OFF = "data-dv-off";
+// A pane's line that also says something, of a tool that is hidden: there as text, without its menu.
+const PLAIN = "data-dv-plain";
+// The quality while config.overlay leaves it out: hidden only as long as nothing is lost (app/css/viewer.css).
+const UNASKED = "data-dv-unasked";
 
-// What of the markup is a tool's. A pane's own elements are in PANE_PARTS.
+// What of the markup is a tool's. A pane's lines are in PANE_LINES.
 const TOOL_PARTS = {
   scroll: ["#btn-tool-scroll"],
   window: ["#btn-tool-window-group", "#windowlevel-tool-panel"],
@@ -51,7 +55,16 @@ const TOOL_PARTS = {
   layout: ["#btn-layout-select"],
   protocol: ["#btn-protocol-select"],
 };
-const PANE_PARTS = { link: ".hud-link", fusion: ".hud-fusion" };
+// A pane's lines that open the menu of these tools, and say what the pane is or warn of something: the link group, the
+// fused series and whether it is aligned, the window, the zoom. The others (a prior's date, the registration, the display
+// notes, the orientation) are no tool's.
+const PANE_LINES = {
+  ".hud-link": ["link"],
+  ".hud-fusion": ["fusion"],
+  ".fusion-colorbar": ["fusion"],
+  ".hud-windowlevel": ["window"],
+  ".hud-zoom": ["zoom", "pan", "transform"],
+};
 
 // The entries of the pane's menus (src/viewer/viewport-context-menu.js) by tool: a tool's own id is its entry's too.
 const ENTRIES = [
@@ -62,6 +75,7 @@ const ENTRIES = [
   [/^nav-cine$/, "cine"],
   [/^tiles-/, "tiles"],
   [/^(link-.*|wl-linked|zoom-linked)$/, "link"],
+  [/^fusion-/, "fusion"],
 ];
 
 // The element whose text or title names a key, and the command it is the key of.
@@ -91,10 +105,12 @@ let config = {};
 let binding = bindKeys();
 let stores = null;
 let dateFormat = null; // the format there was before the session
+let formatSet = false; // the config has set another since
 let listeners = new Set();
 let titles = new Map(); // element -> { title: the viewer's own, wrote: the one with the config's key }
 
 const warn = (text) => console.warn(`[viewer] ${text}`);
+const isObject = (value) => !!value && typeof value === "object";
 const why = (error) => (error && error.message ? error.message : error);
 
 const allowed = (name) => !(config.allow && config.allow[name] === false);
@@ -134,7 +150,7 @@ function paintHidden() {
   const none = left.length === 0 || (reportOnly && root.querySelector("#sidebar-tab-report").hidden);
   setOff(".viewer-card-series", none);
   root.querySelector(".viewer-shell").classList.toggle("no-sidebar", none);
-  setOff("#dv-save-group, #dv-save-note", !allowed("save"));
+  setOff("#dv-save-group", !allowed("save")); // what was downloaded and where it belongs (#dv-save-note) stays
   setOff("#key-images-strip", !allowed("keyImages"));
   if (DV.toolbarOverflow) DV.toolbarOverflow.layout();
 }
@@ -168,12 +184,50 @@ function paintKeys() {
   }
 }
 
-function paintTheme() {
+function paintTheme({ theme } = config) {
   for (const [token, [variable]] of Object.entries(THEME)) {
-    const value = config.theme && config.theme[token];
+    const value = theme && theme[token];
     if (value) root.style.setProperty(variable, value);
     else root.style.removeProperty(variable);
   }
+}
+
+// Text that can't be told from what it is on (the patient's name, above all): the colours at fault are left out of
+// `read`, with a line for each, so what there was before stands.
+const PIXEL_APART = 8; // of 255, in the channel that differs most
+function refuseUnseen(before, read) {
+  if (!isObject(read.theme)) return [];
+  const problems = [];
+  const context = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d");
+  const probe = root.appendChild(document.createElement("i"));
+  const pixel = (...tokens) => {
+    context.clearRect(0, 0, 1, 1);
+    for (const token of tokens) {
+      probe.style.color = `var(${THEME[token][0]})`;
+      context.fillStyle = getComputedStyle(probe).color;
+      context.fillRect(0, 0, 1, 1);
+    }
+    return context.getImageData(0, 0, 1, 1).data;
+  };
+  const unseen = (text, on) => {
+    const [a, b] = [pixel(on), pixel(on, text)];
+    return a.every((value, i) => Math.abs(value - b[i]) < PIXEL_APART);
+  };
+  const refuse = (token, reason) => {
+    problems.push(`config.theme.${token}: ${JSON.stringify(read.theme[token])} ${reason}`);
+    delete read.theme[token];
+    paintTheme(mergeConfig(before, read));
+  };
+  paintTheme(mergeConfig(before, read));
+  for (const text of ["text", "textMuted"]) {
+    for (const on of ["bar", "background", "card"]) {
+      if (!unseen(text, on)) continue;
+      if (Object.hasOwn(read.theme, text)) refuse(text, `can't be seen on ${on}`);
+      if (unseen(text, on) && Object.hasOwn(read.theme, on)) refuse(on, `hides ${text}`);
+    }
+  }
+  probe.remove();
+  return problems;
 }
 
 function paint() {
@@ -216,10 +270,11 @@ function paintOverlay(pane, metadata) {
     pane.removeAttribute("data-dv-overlay");
     for (const el of pane.querySelectorAll(".hud-field")) el.remove();
     for (const field of Object.keys(VALUES)) own(field).removeAttribute(OFF);
+    own("quality").removeAttribute(UNASKED);
     for (const id of Object.keys(CORNER)) corner(id).removeAttribute("data-dv-text");
     line.prepend(own("image"));
     corner("tl").prepend(own("series"), line);
-    corner("tr").prepend(own("quality"));
+    corner("tr").querySelector(".btn-reset-view").before(own("quality")); // after the key image star, if there is one
     corner("bl").prepend(own("window"));
     corner("br").prepend(own("zoom"));
     return;
@@ -251,7 +306,7 @@ function paintOverlay(pane, metadata) {
     // Moved only when they aren't there: a move takes the keyboard from a value that has it.
     if (els.some((el, i) => box.children[i] !== el)) box.prepend(...els);
   }
-  for (const field of Object.keys(VALUES)) own(field).toggleAttribute(OFF, !placed.has(field));
+  for (const field of Object.keys(VALUES)) own(field).toggleAttribute(field === "quality" ? UNASKED : OFF, !placed.has(field));
   for (const el of pane.querySelectorAll(".hud-field")) if (!placed.has(el.dataset.field)) el.remove();
 }
 
@@ -281,6 +336,7 @@ const api = {
     if (!root) return;
     try {
       const { config: read, problems } = readConfig(partial, { supports: (prop, value) => CSS.supports(prop, value) });
+      problems.push(...refuseUnseen(config, read));
       problems.forEach(warn);
       config = mergeConfig(config, read);
       binding = bindKeys(config.shortcuts);
@@ -289,7 +345,7 @@ const api = {
     } catch (error) {
       warn(`config can't be read: ${why(error)}`);
     }
-    api.repaint();
+    api.repaint(true);
   },
 
   /** Puts the config on the markup again: the study's parts have been made, or changed theirs. */
@@ -302,14 +358,17 @@ const api = {
     }
   },
 
-  /** The same, and the viewer's parts draw again what they show by it. */
-  repaint() {
+  /** The same, and the viewer's parts draw again what they show by it. `changed`: the config did, not a preference. */
+  repaint(changed = false) {
     if (!root) return;
-    if (config.dateFormat && globalThis.DVDateFormat) globalThis.DVDateFormat.set(config.dateFormat);
+    if (globalThis.DVDateFormat && (config.dateFormat || formatSet)) {
+      globalThis.DVDateFormat.set(config.dateFormat || dateFormat);
+      formatSet = !!config.dateFormat;
+    }
     api.paint();
     for (const listener of [...listeners]) {
       try {
-        listener();
+        listener(changed);
       } catch (error) {
         warn(`the config could not be applied: ${why(error)}`);
       }
@@ -320,6 +379,7 @@ const api = {
     if (stores) stores.close();
     if (dateFormat && globalThis.DVDateFormat) globalThis.DVDateFormat.set(dateFormat);
     root = stores = dateFormat = null;
+    formatSet = false;
     config = {};
     binding = bindKeys();
     listeners = new Set();
@@ -437,11 +497,24 @@ const api = {
   /** One pane's own elements; `metadata` is that of the study it shows. */
   paintPane(pane, metadata) {
     if (!root || !pane) return;
-    for (const [id, selector] of Object.entries(PANE_PARTS)) {
-      for (const el of pane.querySelectorAll(selector)) el.toggleAttribute(OFF, toolOff(id));
+    for (const [selector, tools] of Object.entries(PANE_LINES)) {
+      for (const el of pane.querySelectorAll(selector)) api.paintLine(el, tools.every(toolOff));
     }
     for (const el of pane.querySelectorAll(".hud-key")) el.toggleAttribute(OFF, !allowed("keyImages"));
     paintOverlay(pane, metadata);
+  },
+
+  /** A line of a pane that opens a menu: as text, or as a control again. */
+  paintLine(el, plain) {
+    if (el.hasAttribute(PLAIN) === plain) return;
+    el.toggleAttribute(PLAIN, plain);
+    el.tabIndex = plain ? -1 : 0;
+    if (plain) el.setAttribute("aria-disabled", "true");
+    else el.removeAttribute("aria-disabled");
+    // The window's and the zoom's titles say what their menu has; the others' are written for what they are.
+    if (!el.matches(".hud-value")) return;
+    if (plain) titles.set(el, { title: el.title });
+    el.title = plain ? "" : (titles.get(el) || {}).title || "";
   },
 };
 
@@ -457,7 +530,6 @@ function storeDeps() {
       return !!(sink && sink.capabilities && typeof sink.capabilities.has === "function" && sink.capabilities.has("reg"));
     },
     storeRegistration: (record, instances) => globalThis.DVStudySave.storeRegistration(record, instances),
-    localIdentity: globalThis.DVIdentity.local(() => api.storage()),
     onPreferences: () => api.repaint(),
   };
 }

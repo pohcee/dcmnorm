@@ -5,10 +5,11 @@
  * document).
  *
  * Global `DVHangingDialogs` (classic script); module.exports for the pure helpers (test/hanging-protocol-client.test.js):
- *   openSave({ store, controller, canOrg, setStatus }) | openManage({ store, canOrg?, id? })   canOrg: the
- *     organisation's protocols too, not only the reader's; id: the one to show
+ *   openSave({ store, controller, canOrg, setStatus }) | openManage({ store, canOrg?, id? })   canOrg(): the
+ *     organisation's protocols too, not only the reader's, asked whenever it matters; id: the one to show
+ *   configChanged()   what canOrg() says may have changed: the open dialog follows, and tells the reader
  *   saveAs({ store, controller, given }) -> Promise of the saved protocol: what is on screen, without a dialog; given is
- *     { name, scope?, auto?, match? }, as the dialog asks for them
+ *     { name, scope?, auto?, match? }, as the dialog asks for them; what can't be stored as given is an error
  *   splitWords(text), defaultName(study, layout)
  */
 (function (root, factory) {
@@ -50,6 +51,13 @@
     return protocol;
   };
 
+  const ORG_OFF = "The organisation's protocols can't be made or changed here any more.";
+  let open = null; // { $m, follow }: the dialog that is open, and what it does when the config has changed
+  const configChanged = () => {
+    if (open && !open.$m[0].isConnected) open = null; // its viewer is closed
+    if (open) open.follow();
+  };
+
   function modal(id, title, footer) {
     $(`#${id}`).remove();
     const $m = $(`<div class="modal fade" tabindex="-1" role="dialog" id="${id}"><div class="modal-dialog"><div class="modal-content">
@@ -57,7 +65,10 @@
       <div class="modal-body"></div><div class="modal-footer">${footer}</div></div></div></div>`);
     $m.find(".modal-title").text(title);
     $(DV.layerOf()).append($m);
-    $m.on("hidden.bs.modal", () => $m.remove());
+    $m.on("hidden.bs.modal", () => {
+      $m.remove();
+      if (open && open.$m === $m) open = null;
+    });
     $m.on("keydown", (event) => event.stopPropagation());
     return $m;
   }
@@ -89,13 +100,23 @@
     $body.append($("<div class='checkbox'></div>").append($("<label></label>")
       .append("<input type='checkbox' id='hp-save-auto' checked> ")
       .append(document.createTextNode("Apply automatically on open"))));
-    if (canOrg) {
-      $body.append($("<div class='form-group'></div>")
+    if (canOrg()) {
+      $body.append($("<div class='form-group hp-save-scope'></div>")
         .append("<label for='hp-save-scope'>Scope</label>")
         .append("<select id='hp-save-scope' class='form-control input-sm'><option value='personal'>Only me</option><option value='org'>Organization</option></select>"));
     }
     const $error = $("<div class='hp-save-error alert alert-danger' role='alert' hidden></div>");
     $body.append($error);
+    open = {
+      $m,
+      follow: () => {
+        const $scope = $body.find("#hp-save-scope");
+        if (canOrg() || !$scope.length) return;
+        const chosen = $scope.val() === "org";
+        $body.find(".hp-save-scope").remove();
+        if (chosen) $error.text(`${ORG_OFF} Save keeps this one for you only.`).prop("hidden", false);
+      },
+    };
 
     $m.find(".hp-save-ok").on("click", () => {
       const $ok = $m.find(".hp-save-ok").prop("disabled", true);
@@ -104,7 +125,7 @@
       $error.prop("hidden", true).text("");
       const protocol = protocolFrom(screen, {
         name: $body.find("#hp-save-name").val(),
-        scope: canOrg ? $body.find("#hp-save-scope").val() : "personal",
+        scope: $body.find("#hp-save-scope").val() || "personal",
         auto: $body.find("#hp-save-auto").prop("checked"),
         modalities: splitWords($body.find("#hp-save-modalities").val()),
         bodyParts: splitWords($body.find("#hp-save-bodyparts").val()),
@@ -129,9 +150,25 @@
   const oneScreenProposal = (screen) =>
     DV.buildProtocolFromPanes({ name: "x", study: screen.study, panes: screen.panes, layout: screen.layout, screens: screen.screens });
 
+  const MATCH = ["modalities", "bodyParts", "descriptions"];
+  function checkGiven({ scope, match }) {
+    if (scope !== undefined && scope !== "personal" && scope !== "org") {
+      throw new Error(`saveCurrentAs: scope ${JSON.stringify(scope)} is neither "personal" nor "org"`);
+    }
+    if (match === undefined || match === null) return;
+    if (typeof match !== "object" || Array.isArray(match)) throw new Error("saveCurrentAs: match must be an object of lists");
+    for (const [key, list] of Object.entries(match)) {
+      if (!MATCH.includes(key)) throw new Error(`saveCurrentAs: match.${key} is not known`);
+      if (list !== undefined && !(Array.isArray(list) && list.every((word) => typeof word === "string"))) {
+        throw new Error(`saveCurrentAs: match.${key} must be a list of texts`);
+      }
+    }
+  }
+
   async function saveAs({ store, controller, given }) {
     const name = String(given.name == null ? "" : given.name).trim();
     if (!name) throw new Error("saveCurrentAs needs a name");
+    checkGiven(given);
     const screen = controller.screenForSave();
     if (!screen.panes.length) throw new Error("there is no series on screen to save");
     const proposed = oneScreenProposal(screen).match;
@@ -146,7 +183,7 @@
     }));
   }
 
-  function openManage({ store, canOrg = false, id = null }) {
+  function openManage({ store, canOrg = () => false, id = null }) {
     const $m = modal("hp-manage-modal", "Manage my protocols", `<button type="button" class="btn btn-default" data-dismiss="modal">Close</button>`);
     const $body = $m.find(".modal-body");
     const $error = $("<div class='hp-manage-error alert alert-danger' role='alert' hidden></div>");
@@ -156,12 +193,29 @@
     $body.append($help, $error, $list);
     const fail = (error) => $error.text(DVHangingProtocols.errorMessage(error)).prop("hidden", false); // eslint-disable-line no-undef
 
+    let withOrg = canOrg();
+    open = {
+      $m,
+      follow: () => {
+        if (canOrg() === withOrg) return;
+        withOrg = !withOrg;
+        $error.prop("hidden", true);
+        if (withOrg) return draw();
+        // Only the organisation's go: a name being typed for one of the reader's stays.
+        const org = store.list().filter((p) => p && p.scope === "org").map((p) => p.id);
+        const $rows = $list.find(".hp-manage-row").filter((i, el) => org.includes(el.dataset.protocolId));
+        if (!$rows.length) return;
+        $list.find(".hp-manage-heading").first().remove();
+        $rows.remove();
+        fail(Object.assign(new Error(ORG_OFF), { code: "switched_off" }));
+      },
+    };
     const draw = () => {
       if (!$m[0].isConnected) return; // the dialog or the viewer has closed meanwhile
       // In the store's order: the order that breaks ties.
       const of = (scope) => store.list().filter((p) => p && p.scope === scope);
       const mine = of("personal");
-      const org = canOrg ? of("org") : [];
+      const org = withOrg ? of("org") : [];
       // One asked for by its id is shown although it can only be used.
       const other = org.length || !id ? [] : of("org").filter((p) => p.id === id);
       $list.empty();
@@ -262,5 +316,5 @@
     $m.modal("show");
   }
 
-  return { openSave, openManage, saveAs, splitWords, defaultName };
+  return { openSave, openManage, configChanged, saveAs, splitWords, defaultName };
 });

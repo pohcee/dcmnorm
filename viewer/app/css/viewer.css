@@ -28,7 +28,8 @@ body.embedded-viewer nav.navbar {
 }
 
 /* What the host's config hides (src/config/apply.js), whatever else says it shows. */
-[data-dv-off] {
+[data-dv-off],
+.hud-quality-lossless[data-dv-unasked] {
   display: none !important;
 }
 
@@ -1610,6 +1611,13 @@ body.embedded-viewer nav.navbar {
 .viewport-hud .hud-link:hover .hud-link-text,
 .viewport-hud .hud-link:focus-visible .hud-link-text {
   text-decoration: underline;
+}
+
+/* The line of a tool the host has hidden: what it says stays, as text. */
+.viewport-area [data-dv-plain],
+.viewport-area [data-dv-plain] * {
+  cursor: default;
+  text-decoration: none !important;
 }
 
 .viewport-hud .hud-nav-row {

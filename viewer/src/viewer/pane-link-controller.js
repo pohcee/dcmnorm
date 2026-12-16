@@ -212,12 +212,13 @@ class PaneLinkController {
   hudLinkFor(controller) {
     if (!this.enabled || this.grid.controllers.length < 2) return null;
     const group = this.groupOf(controller);
-    if (group == null) return { text: "Not linked", group: null, title: "This pane is not linked: it scrolls, windows and zooms on its own (click to link it, L cycles)" };
+    const how = (text) => (DV.viewerConfig && DV.viewerConfig.toolOff("link") ? "" : ` (${text}, L cycles)`);
+    if (group == null) return { text: "Not linked", group: null, title: `This pane is not linked: it scrolls, windows and zooms on its own${how("click to link it")}` };
     const peers = this._peers(controller).length;
     return {
       text: group,
       group,
-      title: `Link group ${group}: ${peers ? `linked with ${peers} other pane${peers === 1 ? "" : "s"}` : "no other pane in this group"} (click to choose, L cycles)`,
+      title: `Link group ${group}: ${peers ? `linked with ${peers} other pane${peers === 1 ? "" : "s"}` : "no other pane in this group"}${how("click to choose")}`,
     };
   }
 

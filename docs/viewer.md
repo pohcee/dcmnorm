@@ -353,10 +353,11 @@ config: {
 - **`patientBar`**: `name`, `id`, `sex`, `birthDate`, `accession`, in this order. The name is put first when it is left out.
 - **`overlay`** replaces the text of all four corners (`tl`, `tr`, `bl`, `br`): `series`, `image`, `quality`, `window`,
   `zoom` (a click on them still opens their menu), `patientName`, `patientId`, `patientBirthDate`, `studyDate`,
-  `studyDescription`, `accession`. A prior's date, the registration and the fusion note always stay.
+  `studyDescription`, `accession`. A prior's date, the registration, the link group and the fusion note always stay, and so
+  does the quality of an image that has lost something.
 - **`dateFormat`**: `YYYYMMDD`, `YYYY-MM-DD` (the default) or `MM/DD/YYYY`.
 - **`theme`**: the colours `primary`, `background`, `backgroundDeep`, `text`, `textMuted`, `border`, `card` and `bar`, and
-  `font`, each a CSS value.
+  `font`, each a CSS value. A `text` or `textMuted` that can't be seen on `bar`, `background` or `card` is refused.
 - **`notice`** is the line in the top bar, before that of `branding`; `null` is none.
 - **`allow`**, each true unless it is set to false. It hides the feature; it is no access control, which is the host's,
   behind its sink and stores.
@@ -367,7 +368,18 @@ config: {
   - `editOrgProtocols`: the organisation's hanging protocols can be used, not made or changed.
   - `exportImage`, `exportMovie`: no Save Image, no Save Movie.
 
-`configure` changes only what it names: an object member by member, a list as a whole. `undefined` changes nothing.
+**What a hidden tool leaves.** Hiding a tool never hides what a pane is, or a warning: the fusion line with its colour bar
+("Fused: PT", "not aligned"), the link group, the window and the zoom stay as text, without their menus.
+
+**Switched off while it is in use.** `allow.<name>: false` counts at once, also for a dialog that is open and for work under
+way, until something has been handed to the sink or the store: the name dialog, Save Movie, the organisation's part of the
+protocol dialogs and (with `panels.hide`) the documents window close, and the status line says what wasn't done. Nothing the
+reader made is thrown away: unsaved work stays on the page and can be saved when `save` is on again.
+
+`configure` changes only what it names: an object member by member, a list as a whole. `undefined` changes nothing, and
+`null` puts the viewer's own back, for a key (`overlay: null`) or for a member of one (`theme: { bar: null }`). Two differ:
+`notice: null` is no notice, and `shortcuts: { "<command>": null }` leaves the command without a key (`shortcuts: null` puts
+every key back).
 
 Nothing in a config keeps a study from opening. An unknown key or ID, or a value of the wrong type, is named on the console
 (`[viewer] config.tools.hide: "brush" is not known`) and left out; the rest is used. Every list of IDs is exported by
@@ -389,13 +401,17 @@ stores: {
 
 - **`protocols`**: the hanging protocols of the organisation (`scope: "org"`) and the reader (`"personal"`), beside the
   built-in ones, which the viewer always has. `create` and `update` answer with the stored protocol; without an answer the
-  list is read again. `update` gets the whole protocol and the version the reader changed. Reject with `status: 409` when
+  list is read again, and the change has failed when the list doesn't show it. `update` gets the whole protocol and the version the reader changed. Reject with `status: 409` when
   the stored one is newer. Without this store the reader's protocols are kept in the browser.
-- **`registrations`**: `put` gets a record with an `id`, the same one for the same pair of frames. "Save registration to
-  study" calls `storeToStudy(id)`; without that method it goes through the sink, if that takes `reg`, and else isn't offered.
+- **`registrations`**: `put` gets a record with an `id`, the same one for the same pair of frames, and random where it is
+  new. "Save registration to study" calls `storeToStudy(id)`; without that method it goes through the sink, if that takes
+  `reg`, and else isn't offered. A registration made while `allow.registrationStore` was false gets an `id` and goes to `put`
+  first. `put`, `remove` and `storeToStudy` can refuse by rejecting or with `false`.
 - **`preferences`**: the reader's own settings, `sidebarTab` and, without `identity`, `readerName`. `save` gets only what
   changed. Without this store they are in the browser's localStorage. Never patient data.
-- **`identity`**: who reads and saves. When it gives no name the viewer asks for one.
+- **`identity`**: who reads and saves. When it gives no name, fails or doesn't answer, the viewer asks for one, and says
+  that the page didn't give it. That name counts until the viewer closes. It isn't kept, and one that this browser or the
+  host's `preferences` have from before is never used.
 
 A store that rejects, throws or never answers doesn't hold the images up. The study opens without the host's protocols when
 `list` takes over 2 seconds; a later answer only fills the menu, what is on the screen stays. Every other call has 10 seconds
@@ -406,7 +422,9 @@ A store goes before the plugin of the same name.
 
 **From the host's own buttons.** `session.hanging.edit(id)` shows a protocol in "Manage my protocols" and returns whether
 there is one. `session.hanging.saveCurrentAs({ name, scope, auto, match })` stores what is on the screen and resolves with
-the protocol; only `name` is needed.
+the protocol; only `name` is needed. It rejects when there is nothing on the screen, when `scope` is neither `"personal"` nor
+`"org"`, when a member of `match` (`modalities`, `bodyParts`, `descriptions`) is no list of texts, and for `"org"` without
+`stores.protocols` or while `allow.editOrgProtocols` is false.
 
 ## Prior studies
 

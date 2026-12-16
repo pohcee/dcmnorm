@@ -392,12 +392,26 @@ function initStudyTools({ say }) {
 }
 
 // The host changed its config (session.configure), or its preferences came: what is on screen is drawn by it again.
-function followConfig(mine) {
+function followConfig(mine, changed) {
   if (!mine.live()) return;
   initStudyTools(mine); // a feature that wasn't allowed until now
   if (window.DVFindingsPanel) DVFindingsPanel.configChanged();
   if (DV.KeyImages) DV.KeyImages.refresh();
+  // What is open and no longer offered ends. A menu shows what there was.
+  if (changed) {
+    if (DV.ViewportContextMenu) DV.ViewportContextMenu.close();
+    $(".kis-menu").remove();
+  }
   if (window.DVStudySave) DVStudySave.refresh();
+  const movie = $("#movie-save-modal").data("bs.modal"); // not shown: it is closing, with the movie saved or given up
+  if (movie && movie.isShown && !DV.viewerConfig.allowed("exportMovie")) {
+    movie.hide(); // its own end: a movie being made goes with it
+    setStatusText("Not saved: saving movies was switched off");
+  }
+  DVHangingDialogs.configChanged();
+  DVDocumentsWindow.refresh();
+  viewportGrid.paneLink.registration.configChanged();
+  viewportGrid.paneLink.refreshOverlays();
   for (const controller of viewportGrid.controllers) controller.configChanged();
   viewportGrid.refreshStudyText();
   const entry = studyStore.getEntry(getStudyUid());
@@ -474,13 +488,13 @@ function startViewer(source, studyUid) {
     onSave: () => DVHangingDialogs.openSave({
       store: hangingStore,
       controller: hangingController,
-      canOrg: canOrg(),
+      canOrg,
       setStatus: mine.say,
     }),
-    onManage: (id) => DVHangingDialogs.openManage({ store: hangingStore, canOrg: canOrg(), id }),
+    onManage: (id) => DVHangingDialogs.openManage({ store: hangingStore, canOrg, id }),
   });
   const unfollow = [
-    DV.viewerConfig && DV.viewerConfig.onChange(() => followConfig(mine)),
+    DV.viewerConfig && DV.viewerConfig.onChange((changed) => followConfig(mine, changed)),
     DVDateFormat.onChange(() => followDateFormat(mine)),
   ];
   initStudyTools(mine);
@@ -578,6 +592,12 @@ function editProtocol(id) {
 async function saveProtocol(given) {
   if (!hangingController) throw new Error("no study is open");
   const controller = hangingController;
+  if (given.scope === "org" && !(DV.DcmnormViewer && DV.DcmnormViewer.plugins().protocolStore)) {
+    throw new Error("Only the host's protocol store keeps the organisation's protocols, and there is none.");
+  }
+  if (given.scope === "org" && DV.viewerConfig && !DV.viewerConfig.allowed("editOrgProtocols")) {
+    throw new Error("The organisation's protocols can't be made or changed here.");
+  }
   const saved = await DVHangingDialogs.saveAs({ store: controller.store, controller, given });
   if (!controller.closed) controller.markSaved(saved);
   return saved;

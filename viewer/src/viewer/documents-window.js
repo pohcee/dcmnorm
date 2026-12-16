@@ -397,7 +397,11 @@
     }
 
     function refresh() {
-      if (isOpen()) {
+      const config = root.DV && root.DV.viewerConfig;
+      if (isOpen() && config && config.panelOff("documents")) {
+        close();
+        say("The documents window was closed: documents were switched off");
+      } else if (isOpen()) {
         const { entry, list } = compute();
         if (entry && list.length) render(entry, list);
       }

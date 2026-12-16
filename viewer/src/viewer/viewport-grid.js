@@ -953,7 +953,8 @@ class ViewportGrid {
     const HUD_MENUS = ".hud-registration, [data-hud-menu]";
     viewportArea.on("click", HUD_MENUS, (event) => {
       event.stopPropagation();
-      if (typeof DV.ViewportContextMenu === "undefined") return;
+      // A line of a tool that the host's config hides is text (src/config/apply.js).
+      if (typeof DV.ViewportContextMenu === "undefined" || event.currentTarget.hasAttribute("data-dv-plain")) return;
       const paneIndex = this.controllers.indexOf(controller);
       if (paneIndex < 0) return;
       this.setActiveIndex(paneIndex);
