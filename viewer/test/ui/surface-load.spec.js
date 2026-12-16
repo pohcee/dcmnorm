@@ -11,6 +11,7 @@ const STYLES = "**/src/shell/viewer.css";
 
 const ADVICE = "Reload this window, or open the screen again from the bar at the top of the viewer, if there is one.";
 const PAGE_MS = 4000; // in place of the viewer's 10 s
+const OLD_MS = 2500; // and of its 5 s
 
 // Some wait for that limit more than once, on a machine that may be busy.
 test.setTimeout(90000);
@@ -20,11 +21,18 @@ test.beforeEach(({ consoleErrors }) => {
 
 async function stationPage(page, options) {
   await station.stationPage(page, options);
-  await page.evaluate(async (ms) => {
+  await page.evaluate(async (limits) => {
     const { load } = await import(window.__host.module);
     await load(document.body);
-    globalThis.DV.SurfaceManager.PAGE_MS = ms;
-  }, PAGE_MS);
+    Object.assign(globalThis.DV.SurfaceManager, limits);
+  }, { PAGE_MS, OLD_MS });
+}
+
+// A second page of the host, which `page` opened: both find the same windows by their names.
+async function secondTab(page) {
+  const [tab] = await Promise.all([page.waitForEvent("popup"), page.evaluate(() => window.open("", "tab-b") && 0)]);
+  await stationPage(tab, { screens: ["2"] });
+  return tab;
 }
 
 const bar = (page) => page.locator("#viewer .surface-bar");
@@ -150,29 +158,161 @@ test("a window with another page in it is neither loaded again nor closed", asyn
   expect(await isMarked(two)).toBe(true);
 });
 
-test("a window that failed and is another viewer's by now is taken over, not loaded again", async ({ page, context }) => {
+for (const [clock, isStopped] of [["", false], [", and the first one's clock is stopped", true]]) {
+  test(`a window that failed and is another viewer's by now is left to it${clock}`, async ({ page, context }) => {
+    await stationPage(page, { screens: ["2"] });
+    const broken = await fault(page, SCRIPT, "refuse");
+    await openOn(page, "A");
+    const two = await surfacePage(context, "2");
+    await failed(page);
+    broken.isOver = true;
+    if (isStopped) await page.evaluate(() => Array.from({ length: 5000 }, (_, i) => clearInterval(i)) && 0);
+    await two.reload();
+    const tab = await secondTab(page);
+    await openOn(tab, "B");
+    await showsPatient(two, "B");
+    await mark(two);
+    // Nobody asked for it: it stays the other one's.
+    await page.waitForTimeout(1000);
+    await showsPatient(two, "B");
+    await openScreen(page);
+    await showsImage(two);
+    expect(await isMarked(two)).toBe(true);
+    await expect(bar(tab)).toContainText("used by another viewer");
+  });
+}
+
+// The patients that the window of screen 2 has shown.
+const patientsOf = (seen) =>
+  [...new Set(seen().filter((e) => e.window === "2" && e.patient).map((e) => e.patient))];
+
+test("a viewer that gave a window up doesn't take it when another one lets it go", async ({ page, context }) => {
+  const seen = await record(context);
   await stationPage(page, { screens: ["2"] });
   const broken = await fault(page, SCRIPT, "refuse");
   await openOn(page, "A");
   const two = await surfacePage(context, "2");
   await failed(page);
+  const tab = await secondTab(page);
   broken.isOver = true;
-  // The first viewer doesn't look at its windows meanwhile: it would take this one back itself.
-  await page.evaluate(() => Array.from({ length: 5000 }, (_, i) => clearInterval(i)) && 0);
-  await two.reload();
-  const [tab] = await Promise.all([page.waitForEvent("popup"), page.evaluate(() => window.open("", "tab-b") && 0)]);
-  await stationPage(tab, { screens: ["2"] });
   await openOn(tab, "B");
   await showsPatient(two, "B");
-  await mark(two);
-  // Nobody asked for it: it stays the other one's.
-  await page.waitForTimeout(1000);
-  await showsPatient(two, "B");
+  await expect(bar(page)).toContainText("Screen 2 is used by another viewer.");
+  await tab.evaluate(() => window.__host.session.close());
+  await blank(two);
+  await page.waitForTimeout(1500);
+  await blank(two);
+  expect(patientsOf(seen)).toEqual(["B"]);
+  // It is there for the one who asks.
   await openScreen(page);
   await showsImage(two);
-  expect(await isMarked(two)).toBe(true);
-  await expect(bar(tab)).toContainText("used by another viewer");
 });
+
+test("two viewers gave a window up and it is reloaded: the last to open it has it", async ({ page, context }) => {
+  const seen = await record(context);
+  await stationPage(page, { screens: ["2"] });
+  const broken = await fault(page, SCRIPT, "refuse");
+  await openOn(page, "A");
+  const two = await surfacePage(context, "2");
+  await failed(page);
+  const tab = await secondTab(page);
+  await openOn(tab, "B");
+  await failed(tab);
+  broken.isOver = true;
+  await two.reload();
+  await showsPatient(two, "B");
+  await expect(bar(tab)).toHaveCount(0);
+  await expect(bar(page)).toContainText("Screen 2 is used by another viewer.");
+  expect(patientsOf(seen)).toEqual(["B"]);
+});
+
+test("two viewers wait for a window's page: the last to open it keeps it", async ({ page, context }) => {
+  await stationPage(page, { screens: ["2"] });
+  const broken = await fault(page, SCRIPT, "hang");
+  const patiently = (viewer) => viewer.evaluate(() => (globalThis.DV.SurfaceManager.PAGE_MS = 60000) && 0);
+  await patiently(page);
+  await openOn(page, "A");
+  const two = await surfacePage(context, "2");
+  const tab = await secondTab(page);
+  await patiently(tab);
+  await openOn(tab, "B");
+  await broken.letThrough();
+  await expect(bar(page)).toContainText("Screen 2 is used by another viewer.");
+  await showsPatient(two, "B");
+  await page.waitForTimeout(500);
+  await showsPatient(two, "B");
+  await expect(bar(tab)).toHaveCount(0);
+});
+
+test("a window that another page of the host's opened comes back with \"Open screen\" only", async ({
+  page,
+  context,
+}) => {
+  await stationPage(page, { screens: ["2"] });
+  const [other] = await Promise.all([
+    page.waitForEvent("popup"),
+    page.evaluate(() => (window.__opener = window.open("", "opener")) && 0),
+  ]);
+  await station.stationPage(other, { screens: [] });
+  await other.evaluate(() => {
+    window.openFor = (url, name) => {
+      const w = window.open("", name);
+      if (w.location.href === "about:blank") w.location.replace(url);
+      return w;
+    };
+  });
+  await page.evaluate((url) => {
+    window.__station.host.openSurface = async (id) => window.__opener.openFor(url, `screen-${id}`);
+  }, SURFACE());
+  const broken = await fault(page, SCRIPT, "refuse");
+  await openOn(page, "A");
+  const two = await surfacePage(context, "2");
+  await failed(page);
+  broken.isOver = true;
+  await two.reload();
+  await page.waitForTimeout(1500);
+  await blank(two);
+  await failed(page);
+  await openScreen(page);
+  await comesBack(two);
+});
+
+test("a window that was there before the viewer asked: a refused script comes by itself", async ({ page, context }) => {
+  await stationPage(page, { screens: ["2"] });
+  const refused = await fault(page, SCRIPT, "refuse", 1);
+  await page.evaluate((url) => window.open(url, "screen-2") && 0, SURFACE());
+  const two = await surfacePage(context, "2");
+  await two.waitForLoadState("load");
+  await page.waitForTimeout(500);
+  await openOn(page, "A");
+  await comesBack(two);
+  expect(refused.asked).toBe(2);
+  await expect(bar(page)).toHaveCount(0);
+});
+
+// What a page of another version, or one that fails, may be.
+for (const [what, api, tries] of [
+  ["of another version", "{ version: 2, owned: false, adopt() {} }", 1],
+  ["that can't be taken", '{ version: 1, owned: false, adopt() { throw new Error("no"); } }', 2],
+]) {
+  test(`a page ${what} is not tried for ever`, async ({ page }) => {
+    await stationPage(page, { screens: ["2"] });
+    await page.evaluate(() => {
+      globalThis.DV.SurfaceManager.PAGE_MS = 1000;
+    });
+    await page.context().route(SCRIPT, (route) =>
+      route.fulfill({ contentType: "text/javascript", body: `window.DVSurface = ${api};` }));
+    const given = [];
+    page.on("console", (message) => {
+      if (message.text().includes("has not loaded the surface page")) given.push(message.text());
+    });
+    await openOn(page, "A");
+    await failed(page);
+    await page.waitForTimeout(5000);
+    expect(given).toHaveLength(tries);
+    await failed(page);
+  });
+}
 
 test("the page alone, without its script, says what it is", async ({ page }) => {
   await page.context().route(SCRIPT, (route) => route.abort("connectionreset"));
