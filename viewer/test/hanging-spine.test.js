@@ -157,7 +157,7 @@ function compareRandomNames(seed, pairs, mangling) {
 test("random names without mistakes: a prior with a level in common is never refused, others are", () => {
   const { refused, wrong } = compareRandomNames(20260601, 40000, false);
   assert.deepEqual(wrong.slice(0, 20), []);
-  assert.ok(refused > 5000, `${refused} refused`);
+  assert.ok(refused > 6500, `${refused} refused`);
 });
 
 test("random names with mangled levels: a prior with a level in common is refused less than once in 200", (t) => {

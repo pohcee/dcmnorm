@@ -82,10 +82,12 @@ const SPINE_ORDINARY_WORDS = new Set(`
 const SPINE_WHOLE = /\b(SCOLIOSIS|(WHOLE|ENTIRE|FULL|TOTAL)[ -]?(LENGTH )?SPINE)\b/;
 // The whole spine only in a description that names no level: "LUMBAR SPINE COMPLETE" is every view of the lumbar spine.
 const SPINE_WHOLE_IF_UNNAMED = /\b(COMPLETE[ -]*SPINE|SPINE[ -]*(COMPLETE|WHOLE|ENTIRE|FULL|TOTAL))\b/;
-// What else a vertebra's name can stand beside ("XR FINGERS D2-D5", "PICC LINE T4", "BODY COMPOSITION L3").
+// What else a vertebra's name can stand beside ("XR FINGERS D2-D5", "PICC LINE T4", "BODY COMPOSITION L3"). PORT alone
+// is a portable film, and the body of a vertebra is the spine ("VERT BODY T10", "L3 BODY").
 const OTHER_BODY_PARTS = new RegExp("\\b(?:"
-  + "(?:FINGER|TOE|THUMB|DIGIT|LINE|PORT|TUBE|LEAD|STENT|HAND|KNEE|HIP|WRIST|ELBOW|ANKLE|SHOULDER|LEG|ARM)S?\\b"
-  + "|HALLUX|METACARP|METATARS|PHALAN|PICC|CATH|PACEMAKER|(?<!VERTEBRAL )BOD(?:Y|IES)\\b|WHOLEBODY|MUSCLE|SARCOPENIA"
+  + "(?:FINGER|TOE|THUMB|DIGIT|LINE|TUBE|LEAD|STENT|HAND|KNEE|HIP|WRIST|ELBOW|ANKLE|SHOULDER|LEG|ARM)S?\\b"
+  + "|HALLUX|METACARP|METATARS|PHALAN|PICC|CATH|PORT PLACEMENT|PACEMAKER|MUSCLE|SARCOPENIA"
+  + "|(?<!\\b(?:VERT[A-Z]*|[CTLS]\\d{1,2})[ -])BOD(?:Y|IES)\\b|BODY (?:COMP|FAT)|WHOLEBODY"
   + "|DEXA|DXA|AORT|ARTER|VEIN|VENOUS|ESOPHAG|TRACHE|AIRWAY|THIGH|CALF|HEEL|CALCAN|PATELL|TOOTH|TEETH|DENTAL|JAW|MANDIB"
   + "|EYE|EARS?\\b|SKIN|NODE|URETER|COLON|STOMACH)");
 // In a description CT is the modality.
@@ -682,6 +684,8 @@ const HP_SPINE_CLEANING = [
   [/\bAND\b/, "&"],
   [/\b(?:TO|THRU|THROUGH)\b/, "~"],
   [/\b(?:S\/P|C\/O)\b/, " "], // status post, complains of
+  // Due to, but not "D/T SPINE", "D/T L SPINE", "C/D/T SPINE" and "D/T/L SPINE".
+  [`(?<![/&+]\\s*)\\bD/T\\b(?!\\s*[/&+]|[\\s~-]*(?:${HP_LETTER}[\\s/&~+-]*)*SPINE)`, " "],
   [`\\b(C|${HP_LETTER.replace("\\b", "")})SPINES?(?![A-Z])`, "$1 SPINE "], // "LSPINE2V"
   [/\b([CTDL])(?:SP|[ -]?SPI?N)(?![A-Z])/, "$1 SPINE "], // "CSP", "T-SPN"
   [/SPINES\b/, "SPINE"],
