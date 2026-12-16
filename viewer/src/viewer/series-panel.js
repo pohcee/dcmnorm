@@ -61,6 +61,7 @@ class SeriesPanel {
     this._shownStudyUids.forEach((uid) => this._expandPanel(uid));
 
     $("#study-count").text(String(relatedStudies.length));
+    if (DV.viewerExtensions) DV.viewerExtensions.paint();
   }
 
   // The date format changed: the studies stay as they are, open or not.
@@ -280,6 +281,7 @@ class SeriesPanel {
         this._setThumbIcon(mediaElem, representativeKind);
       }
     });
+    if (DV.viewerExtensions) DV.viewerExtensions.paint();
   }
 
   _setThumbIcon(mediaElem, kind) {

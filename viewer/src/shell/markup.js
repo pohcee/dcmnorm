@@ -275,6 +275,8 @@ export const MARKUP = `
           </button>
           <ul class="dropdown-menu dropdown-menu-right" role="menu" id="protocol-select-menu"></ul>
         </div>
+        <!-- The commands of a host's extensions (src/extensions/page.js). -->
+        <div id="extension-tools"></div>
         <!-- More tools (src/viewer/toolbar-overflow.js): what does not fit on the row. data-tb-local: each window its
              own (ToolbarMirror does not sync it). -->
         <div class="btn-group" id="toolbar-more" data-tb-local hidden>
@@ -357,6 +359,11 @@ export const MARKUP = `
     </section>
 
     <section class="viewer-card viewer-card-viewport">
+      <!-- The panels of a host's extensions (src/extensions/page.js); the images have the rest. -->
+      <div class="dv-panels" data-side="top" hidden></div>
+      <div class="dv-panels" data-side="left" hidden></div>
+      <div class="dv-panels" data-side="right" hidden></div>
+      <div class="viewport-stage">
       <div class="viewer-tool-settings" id="viewer-tool-settings">
         <div class="viewer-tool-panel" id="zoom-tool-panel" style="flex-direction:column;align-items:stretch;gap:6px;">
           <!-- hidden on a slide: its camera is not the 2D zoom (Fit and 1x work on it). -->
@@ -533,6 +540,7 @@ export const MARKUP = `
         </div>
       </div>
       <div id="viewport-grid" class="viewport-grid"></div>
+      </div>
     </section>
   </div>
 
@@ -638,6 +646,22 @@ export const MARKUP = `
     </div>
   </div>
 
+  <!-- What a host's extensions have to say before the reader leaves (src/extensions/page.js). -->
+  <dialog id="extension-ask" tabindex="-1" aria-labelledby="extension-ask-title" aria-describedby="extension-ask-list">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h4 class="modal-title" id="extension-ask-title"></h4>
+      </div>
+      <div class="modal-body">
+        <ul id="extension-ask-list"></ul>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-default" id="extension-ask-go"></button>
+        <button type="button" class="btn btn-primary" id="extension-ask-stay">Stay</button>
+      </div>
+    </div>
+  </dialog>
+
   <div class="modal fade" id="instance-metadata-modal" tabindex="-1" role="dialog"
     aria-labelledby="instance-metadata-title">
     <div class="modal-dialog" role="document">
@@ -709,6 +733,7 @@ export const MARKUP = `
       <span id="ws-status" class="label label-warning">disconnected</span>
       <span id="unreadable-status" class="label label-danger" hidden></span>
       <span id="local-files-status" class="label label-warning" hidden></span>
+      <span id="extensions-status" class="label label-warning" role="status" hidden></span>
     </div>
     <div class="status-right">
       <span class="status-text" id="status-text" aria-live="polite"></span>

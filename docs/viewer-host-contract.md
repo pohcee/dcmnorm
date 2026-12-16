@@ -500,7 +500,11 @@ before("close" | "change-study", async () => boolean | string);   // false or a 
 - A panel gets an element. The viewer keeps the layout and resizes panes round it. Panels also work in a surface window when the
   station says so.
 - A host shortcut that clashes with another is refused when it's registered, naming both.
-- An extension that throws is switched off and reported. It can't take the images with it.
+- An extension that throws is switched off and reported. It can't take the images with it. A rejected promise counts, and so does no
+  answer to `before` within 5 seconds, and its `text`s and `when`s taking more
+  than 50 ms together, three times running.
+- `view.capture(place)` is a picture of that place, or null when the pane doesn't show it any more.
+- `session.close()` resolves with false when the reader stays; `session.close({ ask: false })` asks nobody.
 
 ## 10. Saving and persistent objects
 

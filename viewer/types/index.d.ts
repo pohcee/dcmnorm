@@ -7,6 +7,7 @@ import type {
   StudySink,
   StudyStorage,
   ViewerConfig,
+  ViewerExtension,
   ViewerStores,
   WorkerReadable,
 } from "./contract.js";
@@ -45,6 +46,7 @@ export interface MountOptions {
   plugins?: ViewerPlugins;
   config?: ViewerConfig;
   stores?: ViewerStores;
+  extensions?: ViewerExtension[];
   branding?: Branding;
   /** `false`: none. Default: one in IndexedDB. */
   frameIndexCache?: FrameIndexCache | false;
@@ -72,8 +74,11 @@ export interface ViewerSession {
       match?: Protocol["match"];
     }): Promise<Protocol>;
   };
-  /** Closes the viewer and leaves the element empty. */
-  close(): Promise<void>;
+  /**
+   * Closes the viewer and leaves the element empty. -> `false`: an extension objected and the reader stays; the viewer
+   * goes on. `ask: false` asks nobody (the reader signs out, the page is leaving).
+   */
+  close(options?: { ask?: boolean }): Promise<boolean>;
 }
 
 export interface Branding {

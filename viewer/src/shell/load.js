@@ -8,6 +8,7 @@ import "../core/objects/index.js";
 import "../core/sinks/index.js";
 import "../core/movie/movie-encoder.js";
 import "../config/apply.js"; // DV.viewerConfig, which the scripts ask
+import "../extensions/page.js"; // DV.viewerExtensions, the same
 import { $ } from "./jquery-private.js";
 
 const SCRIPTS = [

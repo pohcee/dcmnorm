@@ -15,6 +15,7 @@
  * Global `DVFindingsPanel` (classic script, after measurements.js, view-state.js and key-images.js):
  *   DVFindingsPanel.init({config, studyUid, grid, studyStore}) -> boolean
  *   DVFindingsPanel.showTab("series" | "findings" | "report") / currentTab / showMeasurements
+ *   DVFindingsPanel.open(id) -> Promise<boolean>: shows a measurement in the active pane
  *   DVFindingsPanel.enableTab("report"): the Report tab (src/viewer/report-tab.js) is there; until then "report" is not a tab
  *     (a remembered one reads as Series, the arrow keys skip it)
  * Pure helpers (node tests): imageLabel(record), seriesHeading(info), groupMeasurements(records, seriesInfo), findingsCount,
@@ -285,21 +286,22 @@
     });
   }
 
-  // Shows the measurement's image (the view it was drawn in) in the active pane, then selects it there.
-  async function openMeasurement(id) {
+  // Shows the measurement's image (the view it was drawn in) in the active pane, then selects it there. -> whether it
+  // is shown. `wanted`: asked while it loads, whether it is still to be.
+  async function openMeasurement(id, wanted = () => true) {
     const s = store();
     const r = s && s.get(id);
     const c = ctx.grid.activeController;
-    if (!r || !c) return;
+    if (!r || !c) return false;
     const mine = ctx;
     if (!c.studyEntry || c.studyEntry.studyInstanceUID !== r.studyUid) {
       const entry = await ctx.studyStore.getOrLoadStudy(r.studyUid);
-      if (ctx !== mine) return; // closed meanwhile
+      if (ctx !== mine || !wanted()) return false; // closed meanwhile
       const list = (entry && entry.seriesList) || [];
       let index = r.sopUid ? list.findIndex((x) => (x.instances || []).some((i) => i.sopInstanceUID === r.sopUid)) : -1;
       if (index < 0) index = list.findIndex((x) => x.seriesInstanceUID === r.seriesUid);
       await ctx.grid.activateSeriesInPane(ctx.grid.activeIndex, r.studyUid, Math.max(0, index));
-      if (ctx !== mine) return;
+      if (ctx !== mine || !wanted()) return false;
     }
     const ref = DVViewState.buildReference({ // eslint-disable-line no-undef
       studyUid: r.studyUid,
@@ -313,9 +315,10 @@
       view: r.view || undefined,
     });
     const shown = await c.applyViewState(ref, { byReader: true });
-    if (ctx !== mine) return;
+    if (ctx !== mine) return false;
     if (shown && c.measureOverlay) c.measureOverlay.select(id);
     scheduleRender();
+    return !!shown;
   }
 
   function deleteMeasurement(id) {
@@ -428,6 +431,7 @@
     showTab,
     currentTab: () => tab,
     showMeasurements,
+    open: openMeasurement,
     configChanged,
     isActive: () => !!ctx,
   });

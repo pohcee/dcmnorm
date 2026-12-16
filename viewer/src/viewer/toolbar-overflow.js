@@ -34,6 +34,7 @@ class ToolbarOverflow {
     // The muted "Notes" with no notes yet: its word leaves, the icon stays (title + aria-label say it all).
     { selector: "#study-notes-btn.study-notes-empty .meta-value", hide: true },
     { selector: "#btn-info-select" },
+    { selector: "#extension-tools" },
     { selector: "#btn-tool-crosshair-group" },
     { selector: "#btn-mpr-select" },
     { selector: "#btn-link-select" },
