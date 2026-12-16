@@ -46,6 +46,50 @@ test("a name of one spine level refuses the other levels, and only them, as curr
   assert.deepEqual(wrong, []);
 });
 
+// ---- D/T: the dorsal and thoracic spine, or "due to" ----
+
+// Every description of a study, D/T, a level and a reason. What is stated before D/T, a level or a body part, is the
+// study's: it is never lost, and no prior of another level is hung for it. (D/T alone before level letters, "D/T L
+// SPINE", is always the thoracic level.)
+test("what a description states beside D/T is never lost, and no unrelated level takes its place", () => {
+  const named = { "CERVICAL SPINE": "cervical", "C SPINE": "cervical", "C-SPINE": "cervical" };
+  Object.assign(named, { "THORACIC SPINE": "thoracic", "LUMBAR SPINE": "lumbar", "L-SPINE": "lumbar", LSPINE: "lumbar" });
+  const leads = { ...named, "": null, KNEE: null, CHEST: null, "2V": null, AP: null, LTD: null, "W/O": null };
+  const plain = (level) => `${level.toUpperCase()} SPINE`;
+  const reasons = ["", " PAIN", " STENOSIS", " INJURY", " FALL", " FX", " RADICULOPATHY", " W/O CONTRAST", ", PAIN"];
+  const joints = [" D/T ", ", D/T ", " D/T, ", ", D/T, ", " - D/T ", " D/T/", " D/T & "];
+  const wrong = [];
+  let count = 0;
+  for (const modality of ["MR ", "XR ", ""]) {
+    for (const [lead, stated] of Object.entries(leads)) {
+      for (const joint of joints) {
+        for (const [target, level] of [...Object.entries(named), ["LUMBAR", "lumbar"], ["", null]]) {
+          for (const reason of reasons) {
+            const text = `${modality}${lead}${joint}${target}${reason}`.trim();
+            const code = modality === "XR " ? "CR" : "MR";
+            const own = [stated, level].filter(Boolean);
+            const got = spineLevels(study("1.2.9", "20260601", text, code));
+            count += 1;
+            if (own.some((one) => !got.has(one))) wrong.push(`${text}: ${[...got]}`);
+            // Due to: no thoracic level of D/T's own.
+            const isDueTo = lead && joint === " D/T " && target && target !== "L-SPINE";
+            if (isDueTo && !own.includes("thoracic") && got.has("thoracic")) wrong.push(`${text}: ${[...got]}`);
+            const right = stated ? plain(stated) : ["KNEE", "CHEST"].includes(lead) ? lead : level && plain(level);
+            if (!right) continue;
+            for (const other of ["cervical", "lumbar"].filter((one) => !own.includes(one))) {
+              const priors = [study("1.2.1", "20250301", plain(other), code), study("1.2.2", "20250101", right, code)];
+              const prior = selectPrior(study("1.2.9", "20260601", text, code), priors);
+              if (!prior || prior.studyInstanceUID !== "1.2.2") wrong.push(`${text} <- ${plain(other)}`);
+            }
+          }
+        }
+      }
+    }
+  }
+  assert.ok(count > 10000, `${count} descriptions`);
+  assert.deepEqual(wrong.slice(0, 20), [], `${wrong.length} wrong`);
+});
+
 // ---- Names put together at random ----
 
 const LEVELS = ["cervical", "thoracic", "lumbar"];

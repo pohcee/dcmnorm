@@ -83,12 +83,13 @@ const SPINE_WHOLE = /\b(SCOLIOSIS|(WHOLE|ENTIRE|FULL|TOTAL)[ -]?(LENGTH )?SPINE)
 // The whole spine only in a description that names no level: "LUMBAR SPINE COMPLETE" is every view of the lumbar spine.
 const SPINE_WHOLE_IF_UNNAMED = /\b(COMPLETE[ -]*SPINE|SPINE[ -]*(COMPLETE|WHOLE|ENTIRE|FULL|TOTAL))\b/;
 // What else a vertebra's name can stand beside ("XR FINGERS D2-D5", "PICC LINE T4", "BODY COMPOSITION L3"). PORT alone
-// is a portable film, but an implanted port by what is done to it ("PORT CHECK T4"); the body of a vertebra is the
-// spine ("VERT BODY T10", "L3 BODY").
+// is a portable film, but an implanted port by what is done to it ("PORT CHECK T4"), not after a lumbar vertebra, where
+// no such port is ("L3 PORT CHECK ALIGNMENT"); the body of a vertebra is the spine ("VERT BODY T10", "L3 BODY").
 const OTHER_BODY_PARTS = new RegExp("\\b(?:"
   + "(?:FINGER|TOE|THUMB|DIGIT|LINE|TUBE|LEAD|STENT|HAND|KNEE|HIP|WRIST|ELBOW|ANKLE|SHOULDER|LEG|ARM)S?\\b"
   + "|HALLUX|METACARP|METATARS|PHALAN|PICC|CATH|PACEMAKER|MUSCLE|SARCOPENIA"
-  + "|PORTS?[ -](?:PLACE|PLCM|CHECK|INSERT|REMOV|INJECT)|POWER[ -]?PORT|PORT[AO]CATH"
+  + "|(?<!\\bL\\d(?:[-/][LS]?\\d)?[ -])PORTS?[ -](?:PLACE|PLCM|CHECK|INSERT|REMOV|INJECT|FLUSH|ACCESS|REVIS|TIP\\b)"
+  + "|POWER[ -]?PORTS?\\b|(?:MEDI|CHEMO|INFUSA)PORTS?\\b|PORT[AO]CATH"
   + "|(?<!\\b(?:VERT[A-Z]*|[CTLS]\\d{1,2})[ -])BOD(?:Y|IES)\\b|BODY (?:COMP|FAT)|WHOLEBODY"
   + "|DEXA|DXA|AORT|ARTER|VEIN|VENOUS|ESOPHAG|TRACHE|AIRWAY|THIGH|CALF|HEEL|CALCAN|PATELL|TOOTH|TEETH|DENTAL|JAW|MANDIB"
   + "|EYE|EARS?\\b|SKIN|NODE|URETER|COLON|STOMACH)");
@@ -679,12 +680,18 @@ const HP_LEVEL = `(?:${HP_LETTER}|${HP_NAME})`;
 const HP_LOOSE = "(?=[\\s,/&~]|$)"; // a sign with no word right after it
 const HP_VERTEBRA = "(?:[CDLS]\\d|T(?:[3-9]|1[0-2]))"; // T1 and T2 aside
 const HP_NOT_A_LEVEL = `(?!\\s*(?:SPINE|[/&~+-]|${HP_LETTER}))`;
-const HP_LETTERS_TO_SPINE = `[\\s~-]*(?:${HP_LETTER}[\\s/&~+-]*)*SPINE`;
-const HP_LEVEL_WORD = `(?:C\\b|${HP_LETTER}`
-  + `|(?:${HP_SPINE_FULL}|COCCYX|COCCYGEAL|(?:${HP_SPINE_STEMS}|SACR)O?)\\b)`;
-const HP_DT_BEFORE_NAME = `(?<![/&+]\\s*)\\bD/T\\b(?!${HP_LETTERS_TO_SPINE})`
-  + `(?=[\\s,~-]*(?:${HP_LEVEL_WORD}[\\s,/&~+-]*)*SPINE)`;
+// D/T is the dorsal and thoracic spine at the start of a description or right after the modality, when a level follows
+// ("XR D/T LUMBAR SPINE", "D/T, L SPINE"), and as one more level of a list ("C SPINE, D/T, L SPINE", "C SPINE, D/T
+// LUMBAR SPINE W/O CONTRAST", but not "C SPINE, D/T LUMBAR SPINE PAIN"). Elsewhere it is due to (HP_DUE_TO).
 const HP_MODALITY = "(?:MRI?|CT|XR|X-?RAY|CR|DX|DR|RF)";
+const HP_LEVEL_NAME = `(?:(?:${HP_SPINE_FULL}|COCCYX|COCCYGEAL|(?:${HP_SPINE_STEMS}|SACR)O?)\\b)`;
+const HP_LEVELS_TO_SPINE = `[\\s,~-]*(?:(?:C\\b|${HP_LETTER}|${HP_LEVEL_NAME})[\\s,/&~+-]*)*`
+  + `(?:C|${HP_LETTER.replace("\\b", "")})?(?:SPINES?|SPI?N\\b|SP\\b)`;
+const HP_DT_LEVEL = `(?<=^\\W*(?:${HP_MODALITY}\\W+)*)D/T\\b(?=${HP_LEVELS_TO_SPINE}|[\\s,~-]*${HP_LEVEL_NAME})`
+  + `|(?<=\\w\\s*,\\s*)D/T\\b(?=\\s*,${HP_LEVELS_TO_SPINE}|${HP_LEVELS_TO_SPINE}\\s*(?:$|[^A-Z\\s]|W|VIEW))`;
+// But not "D/T SPINE", "D/T L SPINE", "C/D/T SPINE" and "D/T/L SPINE".
+const HP_DUE_TO = `(?<![/&+]\\s*)\\bD/T\\b(?!\\s*[/&+]\\s*(?:C\\b|[CTDLS]{1,3}SP|SPINE|${HP_LEVEL})`
+  + `|[\\s~-]*(?:${HP_LETTER}[\\s/&~+-]*)*SPINE)`;
 const HP_SPINE_CLEANING = [
   [/[\u2010-\u2015]/, "-"],
   [/\(([+-])\)/, "$1"], // "C(+)"
@@ -692,15 +699,11 @@ const HP_SPINE_CLEANING = [
   [/\bAND\b/, "&"],
   [/\b(?:TO|THRU|THROUGH)\b/, "~"],
   [/\b(?:S\/P|C\/O)\b/, " "], // status post, complains of
+  [HP_DT_LEVEL, "THORACIC"],
+  [HP_DUE_TO, " "],
   [`\\b(C|${HP_LETTER.replace("\\b", "")})SPINES?(?![A-Z])`, "$1 SPINE "], // "LSPINE2V"
   [/\b([CTDL])(?:SP|[ -]?SPI?N)(?![A-Z])/, "$1 SPINE "], // "CSP", "T-SPN"
   [/SPINES\b/, "SPINE"],
-  // D/T with a comma or a level's name between it and SPINE: the thoracic level where the study's name starts with it
-  // ("XR D/T LUMBAR SPINE", "D/T, L SPINE"), else that or due to, so left open ("KNEE D/T LUMBAR SPINE PAIN").
-  [`(?<=^\\W*(?:${HP_MODALITY}\\W+)*)${HP_DT_BEFORE_NAME}`, "THORACIC"],
-  [HP_DT_BEFORE_NAME, "THRC"],
-  // Due to, but not "D/T SPINE", "D/T L SPINE", "C/D/T SPINE" and "D/T/L SPINE".
-  [`(?<![/&+]\\s*)\\bD/T\\b(?!\\s*[/&+]|${HP_LETTERS_TO_SPINE})`, " "],
   [/(?<=\b(?:[CTDLS]\d{1,2})+)(?=[CTDLS]\d)/, "-"], // "L5S1"
   [/\b([CTDLS])(\d{1,2}[/-])(?=\d{1,2}\b)/, "$1$2$1"], // "C5/6"
   [/\b([234])[ -]D\b(?![-/&+])/, "$1D"], // "3 D"
