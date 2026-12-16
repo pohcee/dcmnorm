@@ -224,7 +224,8 @@ session.windows.closeAll();  // closes them; after session.close(), those that n
    in the pane is there again. A `source` with `samePatient(openStudyUid, studyUid)` decides this instead of the headers
    (see "Host StudySource"), and so does what a `storage` names as related: then only the open study and those are shown,
    and a pane that shows one whose Patient ID, birth date or name is another than the open study's, or isn't there in the
-   open study, has that study's own in its top left corner, as has a pane with an overlay of one.
+   open study, has that study's own in its top left corner, as has a pane with an overlay of one. Where only that study
+   lacks one, the corner says which.
 2. A surface blanks itself within a second when its owner is gone, or has another study open than the surface shows. It
    looks five times a second, by itself; it doesn't depend on the owner telling it.
 3. All surfaces are blank before anything of the next study is drawn in any window. A window that can't show within a
@@ -497,12 +498,15 @@ with the host's words in the tooltip; with no other to hang, the pane says them 
 its first series comes. The host decides who is the same patient: only the open study and what `related()` named for it
 are shown. Where a prior's Patient ID, its issuer, the birth date or the name isn't the open study's, the prior's own
 stand in its pane (also where it is overlaid, and on another screen), in the list of studies and in the documents
-window, with what differs. A name that differs only in case, spaces or carets at its end is the same. A Patient ID, birth
-date or name that the prior has and the open study lacks differs too, once a header of the open study is here: nothing
-else on the screen would say it. One that the prior lacks isn't called different: the top of a window names the open
-study's patient, and a line that is there for another detail has only what the prior itself says. An issuer that only one
-of them has is no difference. In a pane too low for every line this one comes first, a row for the patient and a row for
-what differs (which wraps where the pane is narrow), and is whole in its tooltip.
+window, with what differs ("Not as in the open study: Patient ID, name"). A name that differs only in case, spaces or
+carets at its end is the same. A Patient ID, birth date or name that the prior has and the open study lacks stands there
+too, at once, as nothing else on the screen would say it: it is called different once a header of the open study is here,
+and before that (or where its headers can't be had) the prior's own details are there without those words. One that the
+prior lacks and the open study has is said in other words and in no warning colour, in the same places: "Not said in this
+study: birth date", once a header of the prior is here. It never has the open study's value, and is the only line where
+nothing else differs. An issuer that only one of them has is neither. In a pane too low for every line these come first, a
+row for the patient, one for what differs (which wraps where the pane is narrow) and one for what isn't said, and are
+whole in their tooltip.
 
 What the viewer doesn't take from a host:
 - `open()` that hasn't answered in 30 seconds: `opened` is rejected with a code; for a prior its pane says so and it is
@@ -1673,7 +1677,9 @@ images (`src/viewer/documents-window.js`). The button opens a window of its own:
 drives, so it also exists in a viewer of local files. N is the number of rows the window lists: one per PDF or SC image, in the series
 list's order, titled by the document's own title, else its series description.
 
-- Its title and name carry the patient and the study: `Documents - SYNTHETIC ALPHA - CT CHEST, 2026-11-01`.
+- Its title and name carry the patient and the study: `Documents - SYNTHETIC ALPHA - CT CHEST, 2026-11-01`. At its top are
+  the study's own patient and, where a source names the patient's studies, what of that isn't as in the open study and what
+  the study doesn't say ("Not as in the open study: ...", "Not said in this study: ...").
 - It follows the active pane's study. Another study in the active pane, another opened study, or a patient other than the opened
   study's closes it in the same turn, before the new study's first image is drawn. It shows nothing of another patient: the rule is
   that of the panes ("More than one screen", patient safety, rule 1).

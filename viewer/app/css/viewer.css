@@ -2042,8 +2042,19 @@ body {
 }
 
 /* What differs is the end of its row: that one wraps where the pane is too narrow for it. */
-.pane-low .viewport-hud .hud-patient > .hud-patient-differs {
+.pane-low .viewport-hud .hud-patient > .patient-differs {
   white-space: normal;
+}
+
+/* What the study doesn't say of its patient, and the open study does: to know, not a warning. */
+.study-panel-patient > .patient-unsaid {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.viewport-hud .hud-patient > .patient-unsaid {
+  color: #cfd8e6;
+  font-weight: 400;
 }
 
 /* The pane's study or series isn't all there. Readable in a corner that has no scrim too (an empty pane). */

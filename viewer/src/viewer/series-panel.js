@@ -101,8 +101,9 @@ class SeriesPanel {
         .attr("title", study ? study.title : "").attr("data-failed", study && study.failed ? "true" : null).prop("hidden", !study);
       // Whose it is, where it isn't plainly the open study's patient.
       const loaded = this.studyStore.getEntry(studyUid);
-      const patient = this.patientLineOf ? this.patientLineOf(loaded && loaded.metadata ? loaded : { studyInstanceUID: studyUid, summary: record.summary }) : "";
-      record.$panel.find(".study-panel-patient").text(patient).prop("hidden", !patient);
+      const patient = this.patientLinesOf ? this.patientLinesOf(loaded && loaded.metadata ? loaded : { studyInstanceUID: studyUid, summary: record.summary }) : [];
+      const $patient = record.$panel.find(".study-panel-patient").prop("hidden", !patient.length);
+      DV.ViewportGrid.paintPatient($patient[0], patient);
       const entry = record.built ? loaded : null;
       if (!state || !entry) return;
       record.$body.find(".thumb-item").each((index, el) => {

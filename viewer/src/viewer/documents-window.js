@@ -114,6 +114,7 @@
     ".doc-pdf { max-height: 85vh; overflow: auto; background: #eee; }",
     ".doc-pdf-failed, .doc-failed { color: #a00; padding: 8px; }",
     "img { max-width: 100%; height: auto; display: block; }",
+    "header .doc-patient-differs { color: #8a4b00; font-weight: 600; }",
     "header .doc-incomplete { color: #a00; font-weight: 600; white-space: pre-line; }",
     ".doc-frame { min-height: 160px; margin-bottom: 8px; }",
   ].join("\n");
@@ -141,8 +142,11 @@
     const keyOf = (entry, list) => {
       const m = entry.metadata || {};
       const here = list.map((d) => `${d.key}${mark(d.key)}${missing(d)}`);
-      return [...here, incomplete(entry), windowTitle(m), text(m.PatientID), text(m.PatientBirthDate)].join("|");
+      return [...here, incomplete(entry), windowTitle(m), text(m.PatientID), text(m.PatientBirthDate), ...detailsOf(entry).map((d) => d.text)].join("|");
     };
+
+    // What of the patient isn't as in the open study, a line each.
+    const detailsOf = (entry) => rules().detailLines(rules().otherDetails(source, currentEntry(), entry));
 
     // Only a source whose studies change while they are open says these; "" from any other.
     const stateOf = (item) => (typeof source.instanceState === "function"
@@ -329,6 +333,7 @@
       const waits = incomplete(entry);
       body.appendChild(el(doc, "header", null, [
         el(doc, "h1", { text: patient || "Patient" }),
+        ...detailsOf(entry).map((line) => el(doc, "p", { class: `doc-patient-${line.kind}`, text: line.text })),
         el(doc, "p", { text: study || "Study" }),
         ...(waits ? [el(doc, "p", { class: "doc-incomplete", role: "status", text: waits })] : []),
       ]));

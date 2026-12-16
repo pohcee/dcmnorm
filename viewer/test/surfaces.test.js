@@ -198,12 +198,15 @@ test("a source that knows which studies are the patient's: membership alone, wha
   const [answer] = await quiet(() => studyRefusal(throws, open, entry("2", open.metadata)));
   assert.equal(answer, refused);
 
-  // Its own details are shown where one of them is another; one that isn't there isn't known to be another.
-  const details = (metadata, from = source) => otherDetails(from, open, entry("2", metadata));
+  // Its own details are shown where one of them is another; one that isn't there is said to be that.
+  const details = (metadata, from = source) => {
+    const { differs, unsaid } = otherDetails(from, open, entry("2", metadata));
+    return [differs, unsaid && `not ${unsaid}`].filter(Boolean).join("; ");
+  };
   assert.equal(details({ ...open.metadata }), "");
   for (const [name, said] of [["PatientID", "Patient ID"], ["PatientBirthDate", "birth date"], ["PatientName", "name"]]) {
     assert.equal(details({ ...open.metadata, [name]: "X" }), said, name);
-    assert.equal(details({ ...open.metadata, [name]: "" }), "", name);
+    assert.equal(details({ ...open.metadata, [name]: "" }), `not ${said}`, name);
   }
   assert.equal(details(null), "");
   assert.equal(details(other, {}), "", "files: refused already");

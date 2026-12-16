@@ -1097,42 +1097,46 @@ class ViewportGrid {
     if (!DV.otherDetails) return;
     this.controllers.forEach((controller) => {
       const overlay = controller._fusion && controller._fusion.overlay;
-      const lineOf = (entry) => this.patientLineOf(entry && entry.metadata ? entry : null);
-      const shown = lineOf(controller.studyEntry);
-      const over = overlay && overlay.studyEntry !== controller.studyEntry ? lineOf(overlay.studyEntry) : "";
-      const line = [shown, over && `Overlay: ${over}`].filter(Boolean).join("\n");
+      const linesOf = (entry) => this.patientLinesOf(entry && entry.metadata ? entry : null);
+      const over = overlay && overlay.studyEntry !== controller.studyEntry ? linesOf(overlay.studyEntry) : [];
+      const lines = [...linesOf(controller.studyEntry), ...over.map((line, i) => (i ? line : { ...line, text: `Overlay: ${line.text}` }))];
       const $line = controller.$root.find(".hud-patient");
-      if ($line.text() !== line) {
-        // One element a line, so that a low pane can keep each to one row (viewer.css .pane-low).
-        const doc = $line[0].ownerDocument;
-        $line[0].replaceChildren(...line.split("\n").map((words, i) => {
-          const row = doc.createElement("span");
-          row.textContent = i ? `\n${words}` : words;
-          if (words.startsWith(ViewportGrid.DIFFERS)) row.className = "hud-patient-differs";
-          return row;
-        }));
-        $line.attr("title", line);
-      }
-      $line.toggleClass("hidden", !line);
+      const text = ViewportGrid.paintPatient($line[0], lines);
+      if (($line.attr("title") || "") !== text) $line.attr("title", text || null);
+      $line.toggleClass("hidden", !text);
     });
   }
 
-  static DIFFERS = "Not as in the open study: ";
+  // Writes patientLinesOf()'s lines, one element a line (a low pane keeps each to one row: viewer.css .pane-low). -> the text
+  static paintPatient(el, lines) {
+    const text = lines.map((line) => line.text).join("\n");
+    if (el.textContent !== text) {
+      el.replaceChildren(...lines.map((line, i) => {
+        const row = el.ownerDocument.createElement("span");
+        row.className = `patient-${line.kind}`;
+        row.textContent = i ? `\n${line.text}` : line.text;
+        return row;
+      }));
+    }
+    return text;
+  }
 
-  // study: a StudyEntry, or {studyInstanceUID, summary} for one that isn't loaded -> its own patient, and what differs from
-  // the open study's; "" where nothing does.
-  patientLineOf(study) {
+  // study: a StudyEntry, or {studyInstanceUID, summary} for one that isn't loaded -> [{kind, text}]: its own patient ("own")
+  // where the open study's details aren't all of them, then what differs ("differs") and what it doesn't say ("unsaid").
+  patientLinesOf(study) {
     const current = this.currentStudyUid ? this.studyStore.getEntry(this.currentStudyUid) : null;
-    if (!study || !current || !current.metadata) return "";
+    if (!study || !current) return [];
     let { metadata } = study;
     if (!metadata) {
       const { patientId, patientBirthDate, patientName } = study.summary;
       metadata = { PatientID: patientId, PatientBirthDate: patientBirthDate, PatientName: patientName };
     }
-    const differs = DV.otherDetails(this.source, current, { studyInstanceUID: study.studyInstanceUID, metadata });
-    if (!differs) return "";
-    const issuer = /issuer/.test(differs) ? `   Issuer: ${metadata.IssuerOfPatientID}` : "";
-    return `${DV.SurfaceManager.patientLine(metadata, (date) => DVDateFormat.format(date))}${issuer}\n${ViewportGrid.DIFFERS}${differs}`;
+    const details = DV.otherDetails(this.source, current, { studyInstanceUID: study.studyInstanceUID, metadata });
+    // A summary may say less than the study does.
+    if (!study.metadata) details.unsaid = "";
+    const issuer = /issuer/.test(details.differs) ? `   Issuer: ${metadata.IssuerOfPatientID}` : "";
+    const own = `${DV.SurfaceManager.patientLine(metadata, (date) => DVDateFormat.format(date))}${issuer}`;
+    return [...(details.differs || details.isNews ? [{ kind: "own", text: own }] : []), ...DV.detailLines(details)];
   }
 
   // "PRIOR 2024-03-05" for a study dated before the opened one's date; "2024-03-05" for one dated

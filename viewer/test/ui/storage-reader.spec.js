@@ -368,6 +368,28 @@ test("a prior whose name or ID is another says whose it is: in its pane in every
   await expect(button).toHaveText("Documents (2)");
   const [popup] = await Promise.all([page.waitForEvent("popup"), button.click()]);
   await expect(popup.locator("header")).toContainText("OTHER PERSON, ZZ-1");
+  const unlike = popup.locator("header .doc-patient-differs");
+  const unsaid = popup.locator("header .doc-patient-unsaid");
+  await expect(unlike).toHaveText("Not as in the open study: Patient ID, name");
+  await expect(unsaid).toHaveCount(0);
+  // Corrected: it has no birth date, and the open study's ID.
+  const correct = (has) =>
+    page.evaluate((isLike) => {
+      const { prior, made, summary } = window.__s;
+      const id = made.objects[0].header["00100020"];
+      const { deliver } = prior.study;
+      prior.study.deliver = () => {};
+      for (const o of prior.objects) prior.study.header(o.sop, isLike ? { ...o.header, "00100020": id, "00100030": { vr: "DA" } } : o.header);
+      prior.study.deliver = deliver;
+      prior.study.describe(isLike ? { patientId: summary.patientId, patientBirthDate: "" } : prior.summary);
+    }, has);
+  await correct(true);
+  await expect(unlike).toHaveText("Not as in the open study: name");
+  await expect(unsaid).toHaveText("Not said in this study: birth date");
+  const colour = (line) => line.evaluate((el) => getComputedStyle(el).color);
+  expect(await colour(unsaid)).not.toBe(await colour(unlike));
+  await correct(false);
+  await expect(unlike).toHaveText("Not as in the open study: Patient ID, name");
   await popup.close();
   for (const layout of ["1x1", "1x3", "3x3"]) {
     await page.evaluate(async (to) => {

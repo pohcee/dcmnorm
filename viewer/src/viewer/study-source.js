@@ -49,7 +49,7 @@
  *                                    shown, and while it is. Without it the headers are compared (hanging-protocol.js
  *                                    studyRefusal)
  *   headed(studyUid)                 optional, with samePatient -> boolean: whether a header of that study is here. Until it
- *                                    is, no detail that the open study lacks is called different. Without it they all are
+ *                                    is, nothing says that the study lacks a detail of the patient. Without it each has one
  *   capabilities / can(capability)   the frozen list of what the source can do; can of an unknown one is false
  *
  * Capabilities (DV_SOURCE_CAPABILITIES): metadata, render, imageTexture, imageStackTexture, mprVolumeTexture,

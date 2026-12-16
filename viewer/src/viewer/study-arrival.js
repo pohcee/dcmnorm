@@ -65,7 +65,7 @@ class StudyArrival {
     $("#arrival-status").on("click keydown", this._onDetails);
     seriesPanel.seriesTextOf = (uid, series) => this.seriesText(uid, series);
     seriesPanel.arrivalOf = (uid) => this.stateOf(uid);
-    seriesPanel.patientLineOf = (study) => grid.patientLineOf(study);
+    seriesPanel.patientLinesOf = (study) => grid.patientLinesOf(study);
     const previous = grid.onPanesChanged;
     grid.onPanesChanged = () => {
       if (previous) previous();

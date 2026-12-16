@@ -549,14 +549,90 @@ test("a prior says whose it is where the open study was corrected to say nothing
   await expect(page.locator("#viewer .viewport-pane .hud-patient").first()).toHaveText(own);
 });
 
-test("a prior whose name is the open study's says its Patient ID where the open study has none, and nothing of one that it lacks", async ({ page }) => {
+for (const [what, fail] of [["not here", false], ["failed for good", true]]) test(`a prior says whose it is while the open study's headers are ${what} and nothing else says whose that is`, async ({ page }) => {
+  await ready(page, { arrive: false });
+  await addPrior(page, { patient: { name: "THIRD^ONE", id: "ZZ-2", birthDate: "19550505", sex: "O" } });
+  await page.evaluate(async (isFailed) => {
+    const { study, made, summary, priors } = window.__s;
+    await priors[0].study.arriveTogether(priors[0].made.objects.map((o) => o.sop));
+    study.list(made.objects, { header: false, listing: "complete", summary: { ...summary, patientName: undefined, patientId: undefined, patientBirthDate: undefined } });
+    if (isFailed) for (const o of made.objects) study.fail(o.sop);
+  }, fail);
+  await page.evaluate(() => void window.__s.begin().catch(() => {}));
+  const other = await surfacePage(page.context(), "2");
+  const own = /^THIRD\^ONE\s+ID: ZZ-2\s+DOB: \S*1955\S*$/;
+  await expect(page.locator("#viewer .study-panel-patient:visible")).toHaveText(own);
+  // The reader shows it on the other screen.
+  await page.evaluate(async () => {
+    const grid = window.DV.viewportGrid;
+    const uid = window.__s.priors[0].made.studyUid;
+    await grid.studyStore.getOrLoadStudy(uid);
+    await grid.activateSeriesInPane(grid.controllers.findIndex((c) => c.surfaceId !== "main"), uid, 0);
+  });
+  const line = otherPane(other).locator(".hud-patient");
+  await near(page, 40);
+  await expect(line).toHaveText(own);
+  // The words of a difference need a header of the open study.
+  await correctOpen(page, { name: "", id: "", born: "" });
+  await expect(line).toHaveText(/Not as in the open study: Patient ID, birth date, name$/);
+});
+
+test("a prior that only lacks what the open study says has a quieter line that says so, on every screen, once a header of it is here", async ({ page }) => {
+  await ready(page);
+  await addPrior(page, { patient: { name: "SYNTHETIC^ALPHA", id: "SYN-90", birthDate: "", sex: "O" }, list: false });
+  await page.evaluate(() => {
+    const { made, study, summary } = window.__s.priors[0];
+    study.list(made.objects, { header: false, listing: "complete", summary: { ...summary, patientBirthDate: "" } });
+  });
+  await page.evaluate(() => window.__s.begin());
+  const other = await surfacePage(page.context(), "2");
+  await compare(page);
+  const line = otherPane(other).locator(".hud-patient");
+  const inList = page.locator("#viewer .study-panel-patient:visible");
+  await expect(page.locator("#viewer .study-panel")).toHaveCount(2);
+  await page.waitForTimeout(500);
+  await expect(line).toBeHidden();
+  await expect(inList).toHaveCount(0);
+  const header = (born) =>
+    page.evaluate((date) => {
+      const { made, study } = window.__s.priors[0];
+      const deliver = study.deliver;
+      study.deliver = () => {};
+      for (const o of made.objects) study.header(o.sop, { ...o.header, "00100030": date ? { vr: "DA", Value: [date] } : { vr: "DA" } });
+      study.deliver = deliver;
+      study.describe({ patientBirthDate: date });
+    }, born);
+  await header("");
+  await page.evaluate(() => window.__s.priors[0].study.arriveTogether(window.__s.priors[0].made.objects.map((o) => o.sop)));
+  await near(page, 40);
+  const said = "Not said in this study: birth date";
+  await expect(line).toHaveText(said);
+  await expect(inList).toHaveText(said);
+  await page.evaluate(() => window.DV.viewportGrid.activateSeriesInPane(0, window.__s.priors[0].made.studyUid, 0));
+  const here = page.locator("#viewer .viewport-pane .hud-patient").first();
+  await expect(here).toHaveText(said);
+  const colour = (where) => where.locator(".patient-unsaid").evaluate((el) => getComputedStyle(el).color);
+  const warning = "rgb(255, 181, 71)";
+  for (const where of [line, inList, here]) expect(await colour(where)).not.toBe(warning);
+  // One that is another too: both, each in its own words and colour.
+  await correctOpen(page, { name: "SYNTHETIC^ALPHA", id: "NEW-11", born: "19710203" });
+  for (const where of [line, inList, here]) {
+    await expect(where).toHaveText(/^SYNTHETIC\^ALPHA\s+ID: SYN-90\s+Not as in the open study: Patient ID\s+Not said in this study: birth date$/);
+    expect(await where.locator(".patient-differs").evaluate((el) => getComputedStyle(el).color)).toBe(warning);
+    expect(await colour(where)).not.toBe(warning);
+  }
+  await header("19710203");
+  await expect(line).toHaveText(/Not as in the open study: Patient ID$/);
+});
+
+test("a prior whose name is the open study's says its Patient ID where the open study has none, and that it has none itself", async ({ page }) => {
   const other = await priorOnTheOther(page);
   const line = otherPane(other).locator(".hud-patient");
   await expect(line).toBeHidden();
   const said = await page.evaluate(() => window.__s.priors[0].summary);
   await correctOpen(page, { name: said.patientName, id: "", born: said.patientBirthDate });
   await expect(line).toHaveText(new RegExp(`ID: ${said.patientId}\\s+DOB: \\S+\\s+Not as in the open study: Patient ID$`));
-  // The other way round: only what the prior itself says stands in its line.
+  // The other way round: never the open study's own.
   await correctOpen(page, { name: "OTHER^BETA", id: "NEW-11", born: "19710203" });
   await page.evaluate(() => {
     const { priors } = window.__s;
@@ -567,7 +643,7 @@ test("a prior whose name is the open study's says its Patient ID where the open 
     study.deliver = deliver;
     study.describe({ patientId: "" });
   });
-  await expect(line).toHaveText(/Not as in the open study: birth date, name$/);
+  await expect(line).toHaveText(/Not as in the open study: birth date, name\s+Not said in this study: Patient ID$/);
   await expect(line).not.toContainText("NEW-11");
   await expect(line).not.toContainText("ID:");
 });
