@@ -377,7 +377,7 @@ export function memEnv(wasm) {
 
 /**
  * The vendored dcmnorm-wasm directory (absolute): the one the decode worker loads, from its DCMNORM_WASM_MODULE, so a
- * bump names the version in decode-worker.js only.
+ * bump names the version in wasm-module.js only.
  *
  * DV_WASM_DIR overrides it with another wasm-bindgen --target web directory, e.g.
  * `DV_WASM_DIR=bindings/wasm/pkg-simd node --test test/wasm-frames.test.js`. A relative path is taken from the

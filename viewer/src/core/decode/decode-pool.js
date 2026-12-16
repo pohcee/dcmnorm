@@ -12,19 +12,9 @@
 // A worker is anything with postMessage, addEventListener("message" | "error") and terminate(): a module Worker in the
 // browser, decode-worker.js createInProcessWorker in the tests.
 
-// Every pool's live workers, for a debug check (window.__dvDecodePool.liveWorkers): a worker counts from its creation to
-// its pool's terminate(). A second open must not leave the first one's workers running.
+// Every pool's live workers (liveWorkers()): a worker counts from its creation to its pool's terminate().
 const live = { workers: 0 };
-if (typeof globalThis !== "undefined" && !globalThis.__dvDecodePool) {
-  Object.defineProperty(globalThis, "__dvDecodePool", {
-    configurable: true,
-    value: Object.freeze({
-      get liveWorkers() {
-        return live.workers;
-      },
-    }),
-  });
-}
+export const liveWorkers = () => live.workers;
 
 export const PRIORITY_RANK = Object.freeze({ interactive: 0, thumbnail: 1, texture: 2, prefetch: 3, background: 4 });
 

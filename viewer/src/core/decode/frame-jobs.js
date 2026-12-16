@@ -1,0 +1,150 @@
+// What the decode worker's jobs are asked with and what their results become, the same for the viewer's source
+// (wasm-source.js) and for the headless preparer (src/prepare/): what is prepared is decoded as the viewer decodes it.
+// Pure functions over instance records ({id, readable, size, frames, metadata, frameIndex}); nothing is registered.
+
+import { frameValuesAt } from "./frame-texture.js";
+
+/** An Error with a `code` (and what `more` adds). */
+export function coded(code, message, more) {
+  const error = new Error(message);
+  error.code = code;
+  return Object.assign(error, more);
+}
+
+export const frameCountOf = (metadata) => Math.max(1, Math.floor(Number(metadata && metadata.NumberOfFrames) || 1));
+
+/** render-server's row order, by SOP Instance UID: the study directory's `<sop>.dcm` files, sorted. */
+export function bySopFile(a, b) {
+  const [x, y] = [`${a}.dcm`, `${b}.dcm`];
+  if (x === y) return 0;
+  return x < y ? -1 : 1;
+}
+
+export function fitDimensionsToViewport(sourceWidth, sourceHeight, viewportWidth, viewportHeight) {
+  const sw = Math.max(1, Math.round(Number(sourceWidth) || 0));
+  const sh = Math.max(1, Math.round(Number(sourceHeight) || 0));
+  const vw = Math.max(64, Math.round(Number(viewportWidth) || 0));
+  const vh = Math.max(64, Math.round(Number(viewportHeight) || 0));
+  const scale = Math.min(vw / sw, vh / sh);
+  return { width: Math.max(64, Math.min(vw, Math.round(sw * scale))), height: Math.max(64, Math.min(vh, Math.round(sh * scale))) };
+}
+
+/** A file as a worker job carries it. */
+export const wireFile = (i) => ({ id: i.id, readable: i.readable, size: i.size, frames: i.frames });
+
+// Whether the header says colour (true), grey (false) or neither (null): the no-span path's `color` hint.
+function colorHint(metadata) {
+  const photometric = String((metadata && metadata.PhotometricInterpretation) || "").trim().toUpperCase();
+  if (photometric.startsWith("MONOCHROME")) return false;
+  if (photometric === "PALETTE COLOR" || photometric === "RGB" || photometric.startsWith("YBR") || Number(metadata && metadata.SamplesPerPixel) === 3) return true;
+  return null;
+}
+
+// The frame's span and pixel facts out of a frame index, or null (no index, or frames it couldn't locate).
+function spanOf(frameIndex, k) {
+  if (!frameIndex || !frameIndex.pixel || !frameIndex.spans || 2 * k + 1 >= frameIndex.spans.length) return null;
+  return [frameIndex.spans[2 * k], frameIndex.spans[2 * k + 1]];
+}
+
+const pixelDataOffsetOf = (index) => (index && Number.isFinite(index.pixelDataOffset) ? index.pixelDataOffset : -1);
+
+/** The `frame` op's message for frame k of an instance record. */
+export function frameMessage(record, k, { output, targetMaxDim, icc, wholeReadMaxBytes }) {
+  const index = record.frameIndex;
+  const span = spanOf(index, k);
+  const msg = {
+    file: wireFile(record),
+    frameIndex: k,
+    span,
+    pixel: span ? index.pixel : null,
+    values: span ? frameValuesAt(index.values, k) : null,
+    output,
+    icc,
+    pixelDataOffset: pixelDataOffsetOf(index),
+    wholeReadMaxBytes,
+  };
+  if (targetMaxDim != null) msg.targetMaxDim = targetMaxDim;
+  if (!span) {
+    const color = colorHint(record.metadata);
+    if (color != null) msg.color = color;
+  }
+  return msg;
+}
+
+/** The `render` op's message for frame k of an instance record; `options`: dcmnorm-wasm renderFrame's. */
+export function renderMessage(record, k, options, wholeReadMaxBytes) {
+  const index = record.frameIndex;
+  const span = spanOf(index, k);
+  return { file: wireFile(record), frameIndex: k, span, pixel: span ? index.pixel : null, pixelDataOffset: pixelDataOffsetOf(index), options, wholeReadMaxBytes };
+}
+
+/** The renderFrame options of a picture fitted to a viewport, with `window` when it has both numbers. */
+export function renderOptions({ format, width, height, windowCenter, windowWidth }) {
+  return { format, outputWidth: width, outputHeight: height, ...(windowCenter != null && windowWidth != null ? { windowCenter, windowWidth } : {}) };
+}
+
+/** The `files` of a volumePlan or wsiLayout job: each record's header bytes end at its Pixel Data (null: read whole). */
+export function headerFiles(records) {
+  return records.map((r) => {
+    const offset = r.frameIndex && Number(r.frameIndex.pixelDataOffset);
+    return { id: r.id, readable: r.readable, pixelDataOffset: offset > 0 ? offset : null };
+  });
+}
+
+/** A legacy colour result's RGB8 as RGBA8 (alpha 255), so a stack's colour layers share the frame op's format. */
+export function asRgba(result) {
+  if (result.sampleFormat !== "rgb8") return result;
+  const rgb = result.dataBytes;
+  const out = new Uint8Array((rgb.length / 3) * 4).fill(255);
+  for (let i = 0, p = 0; i < rgb.length; i += 3, p += 4) {
+    out[p] = rgb[i];
+    out[p + 1] = rgb[i + 1];
+    out[p + 2] = rgb[i + 2];
+  }
+  return { ...result, sampleFormat: "rgba8", dataBytes: out };
+}
+
+// ---- layers ({record, frameIndex}) of a stack or a volume ------------------------------------------------------------
+
+/**
+ * Each layer's values as the frame was decoded (a re-index may have replaced an index): one frame's numbers. A legacy
+ * layer with no frame values (no frame index) takes its export's default window and invert.
+ */
+export function layerValues(layers, results) {
+  return layers.map((l, i) => {
+    const own = frameValuesAt(l.record.frameIndex && l.record.frameIndex.values, l.frameIndex);
+    const texture = results[i] && results[i].route === "legacy" ? results[i].texture : null;
+    if (own || !texture) return own;
+    return { slope: texture.rescaleSlope, intercept: texture.rescaleIntercept, windowCenter: texture.defaultWindowCenter, windowWidth: texture.defaultWindowWidth, windowFromRange: texture.defaultWindowFromRange, invert: !!texture.invert };
+  });
+}
+
+/**
+ * A frame result's stored-layer description: {signed, slope, intercept}. A legacy result's samples are its export's, with
+ * the export's rescale; else the frame's own values (NaN: 1 / 0).
+ */
+export function storedLayerOf(result, values) {
+  const signed = result.sampleFormat === "int16";
+  if (result.route === "legacy" && result.texture) return { signed, slope: result.texture.rescaleSlope, intercept: result.texture.rescaleIntercept };
+  const v = values || {};
+  return { signed, slope: Number.isFinite(v.slope) ? v.slope : 1, intercept: Number.isFinite(v.intercept) ? v.intercept : 0 };
+}
+
+/** {slope, intercept} every layer shares with one sample format, or null. */
+export function sharedStored(layers) {
+  const [first] = layers;
+  return layers.every((l) => l.signed === first.signed && l.slope === first.slope && l.intercept === first.intercept) ? { slope: first.slope, intercept: first.intercept } : null;
+}
+
+/** StoredLayers (dcmnorm-wasm packStoredLayers / finishVolume) of `layers` ({signed, slope, intercept}) of width x height. */
+export function storedLayers(layers, width, height) {
+  const signed = layers.map((l) => l.signed);
+  return {
+    width,
+    height,
+    depth: layers.length,
+    signed: signed.every((x) => x === signed[0]) ? signed[0] : signed,
+    slopes: Float64Array.from(layers, (l) => l.slope),
+    intercepts: Float64Array.from(layers, (l) => l.intercept),
+  };
+}
