@@ -452,6 +452,111 @@ test("an index that is put has the headers that it says it has, also when one is
   }
 });
 
+// The stack of a patient whose name and ID were corrected: the host's headers and summary say so, the files have the old ones.
+const CORRECTED = { "00100010": { vr: "PN", Value: [{ Alphabetic: "SYNTHETIC^CORRECTED" }] }, "00100020": { vr: "LO", Value: ["SYN-CORRECTED"] } };
+async function correctedStudy(listing = "complete") {
+  const objects = compressedStack().map(K.objectOf).map((o) => ({ ...o, header: { ...o.header, ...CORRECTED } }));
+  const studyUid = objects[0].study;
+  const storage = K.createFakeStorage();
+  const study = storage.study(studyUid);
+  study.list(objects, { listing: "complete", summary: K.summaryOf(studyUid, objects) });
+  for (const { sop } of objects) await study.arrive(sop);
+  const index = (await K.preparedOf({ storage, study, studyUid })).find((a) => a.key.kind === "index");
+  study.prepared.add(index);
+  study.prepared.takes = true;
+  if (listing !== "complete") study.listed(listing);
+  return { storage, study, studyUid, objects };
+}
+// Workers that take `ms` for every look at a header: read(n) -> once the n-th look at files has begun.
+function slowHeaders(ms) {
+  let reads = 0;
+  const createWorker = () => {
+    const worker = K.inProcessWorker()();
+    const postMessage = (msg, transfer) => {
+      if (msg.op === "header" && msg.items && msg.items.some((i) => i.readable)) reads += 1;
+      setTimeout(() => worker.postMessage(msg, transfer), msg.op === "header" ? ms : 0);
+    };
+    return { postMessage, addEventListener: (...args) => worker.addEventListener(...args), terminate: () => worker.terminate() };
+  };
+  return { createWorker, reading: () => K.until(() => reads > 0, "a file that is being read") };
+}
+
+for (const [when, listing, wait, timing] of [
+  ["once the list is complete", "partial", 0, {}],
+  ["later than it is waited for", "complete", 120, { prepared: 50 }],
+  ["later than it is waited for, with the files nearly read", "complete", 150, { prepared: 50 }],
+]) {
+  test(`an index that comes while files are read (${when}): the old name and ID never come back, and none is put`, async () => {
+    const { decodeIndex } = await import("../src/prepare/assets.js");
+    const { storage, study, studyUid, objects } = await correctedStudy(listing);
+    const { createWorker, reading } = slowHeaders(60);
+    study.prepared.before = (call, key) => (call === "get" && key.kind === "index" ? K.tick(wait) : undefined);
+    const source = openSource(storage, studyUid, { createWorker, timing: { ...timing } });
+    await source.ready;
+    if (listing !== "complete") {
+      await reading();
+      study.listed("complete");
+    }
+    const shown = async (of) => {
+      const rows = (await K.metadata(of, studyUid)).series.flatMap((series) => series.instances);
+      return new Set(rows.map((row) => `${row.PatientName} ${row.PatientID}`));
+    };
+    const right = new Set(["SYNTHETIC^CORRECTED SYN-CORRECTED"]);
+    await K.until(async () => {
+      assert.deepEqual(await shown(source), right);
+      return source.studyState(studyUid).done;
+    }, "the study");
+    assert.deepEqual(await shown(source), right);
+    // A correction of one of them: what is put has every row as the header that it names says.
+    study.header(objects[3].sop, { ...objects[3].header, "00081030": { vr: "LO", Value: ["SYNTHETIC OTHER"] } });
+    await K.until(() => study.prepared.offered.some((a) => a.key.kind === "index"), "the index");
+    for (const { from, meta, bytes } of study.prepared.offered.filter((a) => a.key.kind === "index")) {
+      assert.equal(from.length, objects.length);
+      for (const { metadata } of decodeIndex(meta, bytes).instances) assert.deepEqual([metadata.PatientName, metadata.PatientID], ["SYNTHETIC^CORRECTED", "SYN-CORRECTED"]);
+    }
+    source.close();
+    const next = openSource(storage, studyUid);
+    await next.ready;
+    await K.until(() => next.studyState(studyUid).done, "the study, opened from it");
+    assert.deepEqual(await shown(next), right);
+  });
+}
+
+test("an index is put only with rows that came from the headers that it names, however they came to be there", async () => {
+  const { storage, study, studyUid, objects } = await correctedStudy();
+  study.prepared.assets.clear();
+  study.prepared.takes = false;
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  await K.until(() => study.prepared.offered.some((a) => a.key.kind === "index"), "the index");
+  // As if a row were of another header than the one that the host names now.
+  const { link } = source._links.get(studyUid);
+  link.catalog.entries.get(objects[0].sop).headerOf = "another";
+  link._offeredAt = -1;
+  study.prepared.offered.length = 0;
+  assert.equal(await source._makeIndex(link, objects[0].series, link._seriesName(objects[0].series)), null);
+  link._offerIndexes();
+  await K.tick(60);
+  assert.deepEqual(study.prepared.offered, []);
+});
+
+test("a correction that comes to an image opened from its index shows, also when its file can't be read any more", async () => {
+  const { storage, study, studyUid, objects } = await correctedStudy();
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  await K.until(() => source.studyState(studyUid).done, "the study");
+  study.before = (call) => {
+    if (call === "readable") throw new Error("not now");
+  };
+  study.header(objects[2].sop, { ...objects[2].header, "00081030": { vr: "LO", Value: ["SYNTHETIC OTHER"] } });
+  const row = async () => (await K.metadata(source, studyUid)).series.flatMap((series) => series.instances).find((i) => i.SOPInstanceUID === objects[2].sop);
+  await K.until(async () => (await row()).StudyDescription === "SYNTHETIC OTHER", "the correction");
+  study.before = async () => {};
+  await K.until(() => source.studyState(studyUid).done, "the file");
+  assert.equal((await row()).StudyDescription, "SYNTHETIC OTHER");
+  assert.equal((await row()).PatientName, "SYNTHETIC^CORRECTED");
+});
+
 test("declined, refused or never answered: a put is nobody's matter", async () => {
   const stored = await K.storedStudy(compressedStack());
   const { storage, study, studyUid } = stored;

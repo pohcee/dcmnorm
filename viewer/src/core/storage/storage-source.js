@@ -366,6 +366,7 @@ class StudyLink {
   _plan() {
     if (this.closed || !this.catalog.known) return;
     this._lookForIndexes();
+    for (const entry of this.catalog.entries.values()) if (this._toRead(entry)) this._hasHeader(entry);
     this._askHeaders();
     this._layHeaders();
     this._readFiles();
@@ -455,10 +456,14 @@ class StudyLink {
     for (const series of new Set([...catalog.entries.values()].map((e) => e.state.series))) {
       const entries = catalog.heldEntries(series);
       const from = fromOf(entries, { header: true });
-      const isRead = (e) => e.header && catalog.stateOf(e).state === "complete";
-      if (!from || entries.every((e) => e.indexed) || !entries.every(isRead)) continue;
+      if (!from || entries.every((e) => e.indexed) || !entries.every((e) => this.isRow(e))) continue;
       this.prepared.offerIndex(series, () => this.source._makeIndex(this, series, JSON.stringify(from)), from);
     }
+  }
+
+  /** Whether the entry's row is all that its file and the header that the host names now say: an index may have it. */
+  isRow(entry) {
+    return !!entry.header && entry.headerOf === entry.state.headerContent && this.catalog.stateOf(entry).state === "complete";
   }
 
   // The host's headers that are ready and not here.
@@ -530,7 +535,7 @@ class StudyLink {
       if (!correcting || entry.heldFor > HEADER_MISSES) this._headerTroubled(entry, "its header has another patient ID than the study");
       return;
     }
-    Object.assign(entry, { dicom, heldDicom: null, heldFor: 0, headerStale: true, headerMisses: 0, headerTrouble: null });
+    Object.assign(entry, { dicom, dicomOf: entry.state.headerContent, heldDicom: null, heldFor: 0, headerStale: true, headerMisses: 0, headerTrouble: null });
   }
 
   // Whether the header is taken over without the file: no file was read yet, or it can't be.
@@ -553,7 +558,7 @@ class StudyLink {
     looks.forEach(({ entry, version, dicom }, i) => {
       entry.laying = false;
       const result = results[i];
-      if (entry.indexed) return;
+      if (this._isOvertaken(entry, dicom)) return;
       if (entry.dicom !== dicom || entry.version !== version) entry.headerStale = true;
       else if (result.kind === "dicom") {
         entry.headerTrouble = null;
@@ -566,13 +571,30 @@ class StudyLink {
     this._after();
   }
 
-  // Whether there are bytes of the entry that a look at the file would learn something from.
+  // The rule of every look at a file: where the host has a header, the file is never read without it, nor is anything taken from
+  // one that was; by itself the file could say what was corrected. Asked when a file is chosen (_readable), when it is read
+  // (_readBatch) and of what came of it (_took, with the header it was read with). It goes by what the host says now and by
+  // what is held, however it came to be missing: one that isn't held (any more) is asked for again, and the file waits.
+  _hasHeader(entry, dicom = entry.dicom) {
+    if (entry.state.header !== "ready" || dicom) return true;
+    this.source._askHeaderAgain(entry);
+    return false;
+  }
+
+  // Whether the series' index came while something was read with `dicom`: the index has the same header, and the file's.
+  _isOvertaken(entry, dicom) {
+    return entry.indexed && entry.dicom !== dicom && !entry.headerStale;
+  }
+
+  // Whether the file can be read now; a host's header that is here is laid out first.
   _readable(entry) {
+    return this._toRead(entry) && this._hasHeader(entry) && !this._aheadOfFile(entry);
+  }
+
+  // Whether there are bytes of the entry that a look at the file would learn something from.
+  _toRead(entry) {
     const { state } = entry;
     if (entry.reading || entry.laying || entry.damage || (entry.trouble && !entry.retry) || this._isHeld(entry)) return false;
-    // A host's header that is on its way is waited for: the file's own could show what was corrected.
-    if (state.header === "ready" && !entry.dicom && !entry.headerIn) return false;
-    if (this._aheadOfFile(entry)) return false; // laid out first
     if (state.bytes === "complete") return entry.read !== "complete" || entry.headerStale || !!entry.trouble;
     if (state.bytes !== "partial") return false;
     return (this._more(entry) || (entry.headerStale && entry.read === "partial")) && Date.now() >= (entry.lookAgain || 0);
@@ -607,7 +629,8 @@ class StudyLink {
   // Asks the host for the entries' files and reads what it gives, what came together in one job: one that the host is slow
   // with holds up no other.
   _readBatch(entries, priority) {
-    const looks = entries.map((entry) => ({ entry, version: entry.version, dicom: entry.dicom, stale: !!entry.headerStale, whole: entry.state.bytes === "complete" }));
+    const looks = entries.filter((entry) => this._hasHeader(entry)).map((entry) => ({ entry, version: entry.version, dicom: entry.dicom, dicomOf: entry.dicom ? entry.dicomOf : undefined, stale: !!entry.headerStale, whole: entry.state.bytes === "complete" }));
+    if (!looks.length) return;
     for (const { entry } of looks) Object.assign(entry, { reading: true, headerStale: false, retry: false, looked: entry.state.available, lookAgain: Date.now() + this.source.timing.reindex });
     this._reading += 1;
     let asked = looks.length;
@@ -688,10 +711,10 @@ class StudyLink {
     }
   }
 
-  _took({ entry, version, dicom, stale, whole, readable, result, error }) {
+  _took({ entry, version, dicom, dicomOf, stale, whole, readable, result, error }) {
     // Another content now, or another header: looked at again.
-    if (entry.version !== version) return;
-    if (entry.dicom !== dicom) {
+    if (entry.version !== version || this._isOvertaken(entry, dicom)) return;
+    if (entry.dicom !== dicom || !this._hasHeader(entry, dicom)) {
       entry.headerStale = true;
       return;
     }
@@ -733,7 +756,7 @@ class StudyLink {
     entry.needBytes = result.needBytes || (all ? 0 : Infinity);
     entry.resume = all ? null : result.resume || null;
     if (!short) entry.trouble = null;
-    this.source._read(this, entry, readable, result, all);
+    this.source._read(this, entry, readable, result, all, dicomOf);
     if (short) troubled(missing);
   }
 
@@ -1010,8 +1033,9 @@ export class StorageStudySource extends WasmStudySource {
     if (shownMetadata(entry.record.metadata) !== before) news.any = news.layout = true;
   }
 
-  // The file's header and frame index (of what is there of it) have been read; `whole`: and that is all of it.
-  _read(link, entry, readable, result, whole) {
+  // The file's header and frame index (of what is there of it) have been read; `whole`: and that is all of it. headerOf: the
+  // `headerContent` of the host's header that it was read with, undefined without one.
+  _read(link, entry, readable, result, whole, headerOf) {
     const { catalog } = link;
     const news = link._news;
     const old = entry.record && !entry.record.standIn ? entry.record : null;
@@ -1034,7 +1058,7 @@ export class StorageStudySource extends WasmStudySource {
     const more = whole || entry.read === "none" || !old || !sameSpans(index, old.frameIndex);
     entry.read = whole ? "complete" : "partial";
     entry.indexed = readable === null;
-    entry.header = whole ? result.metadata : null;
+    Object.assign(entry, whole ? { header: result.metadata, headerOf } : { header: null, headerOf: undefined });
     if (whole && entry.dicom) Object.assign(entry, { dicom: null, headerIn: true });
     if (!more) return;
     news.any = true;
@@ -1054,14 +1078,13 @@ export class StorageStudySource extends WasmStudySource {
         headerStale: false, retry: false, trouble: null, damage: null, needBytes: 0, resume: null,
         dicom: null, dicomAsked: true, headerIn: true, heldDicom: null, heldFor: 0, headerMisses: 0, headerTrouble: null,
       });
-      this._read(link, entry, null, result, true);
+      this._read(link, entry, null, result, true, entry.state.headerContent); // the one that the index names (_lookForIndex)
     }
   }
 
   // The index of a series that was read from its files, as encodeIndex takes it; null when it isn't what `name` says any more.
   async _makeIndex(link, series, name) {
-    const isRead = (e) => e.header && link.catalog.stateOf(e).state === "complete";
-    const isNow = () => !this.closed && !link.closed && link._seriesName(series) === name && link.catalog.heldEntries(series).every(isRead);
+    const isNow = () => !this.closed && !link.closed && link._seriesName(series) === name && link.catalog.heldEntries(series).every((e) => link.isRow(e));
     if (!isNow()) return null;
     const entries = link.catalog.heldEntries(series);
     const quiet = { id: "index", priority: "background", jobs: [], cancelled: false };
