@@ -16,6 +16,12 @@ const { FakeRemoteSource, createFakeRemoteSource, REMOTE_CAPABILITIES } = requir
 const LOCAL = path.join(__dirname, "../src/core/decode");
 const STUDY_A1 = "1.2.826.0.1.3680043.10.1512.1";
 const tick = () => new Promise((resolve) => setImmediate(resolve));
+// Waits until `ok()`, by the clock: how many turns of the event loop a decode in the source takes depends on the machine.
+async function waitFor(ok, what = "the expected state", ms = 10000) {
+  for (const end = performance.now() + ms; !ok(); await tick()) {
+    if (performance.now() > end) assert.fail(`waited ${ms} ms for ${what}`);
+  }
+}
 let F, W, Worker, wasm, files;
 
 test.before(async () => {
@@ -162,7 +168,7 @@ async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuse
 
 // Waits for the fire-and-forget upgrade after the first render.
 async function settle(asked, until) {
-  for (let i = 0; i < 200 && !until(asked()); i += 1) await tick();
+  await waitFor(() => until(asked()), "the upgrade's request");
 }
 
 // The pane's series without a window in its files, the shown frame drawn in its own range (500/1000).
@@ -369,7 +375,7 @@ test("remote-capable source drives gated paths", async (t) => {
   });
 
   // A pane over a source whose lossy render is held; `shown` collects what the pane paints, `drawn` the images asked for.
-  async function heldPane({ opfs = null } = {}) {
+  async function heldPane({ opfs = null, gpu = false } = {}) {
     const inner = await openWasm();
     const remote = new FakeRemoteSource(inner);
     const renders = [];
@@ -384,19 +390,34 @@ test("remote-capable source drives gated paths", async (t) => {
       late.requestId = pending.requestId;
       return late;
     };
-    const { pane, store } = await loadPane(remote, { seriesNumber: 1, gpu: false, mpr: true, opfs });
+    const { pane, store } = await loadPane(remote, { seriesNumber: 1, gpu, mpr: true, opfs });
     const shown = [];
     pane.setViewerImageSource = (src) => shown.push(src);
     const unhold = () => { release(); held = Promise.resolve(); };
     const settleHold = () => { held = Promise.resolve(); };
     return { inner, pane, store, shown, renders, unhold, settleHold };
   }
-  const waitFor = async (ok) => { for (let i = 0; i < 100 && !ok(); i += 1) await tick(); };
+  // A browser cache with a picture for every frame, its reads held until release().
+  function heldOpfs() {
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const opfs = {
+      reads: 0,
+      release,
+      get: async () => {
+        opfs.reads += 1;
+        await gate;
+        return { dataBytes: new Uint8Array([1, 2, 3]), mimeType: "image/jpeg", windowCenter: 1, windowWidth: 2, overlays: [], selectedOverlayIndex: 0 };
+      },
+      set: async () => {},
+    };
+    return opfs;
+  }
 
   await t.test("a late studies.render answer after the pane went into MPR or 3D shows nothing and leaves the window alone; leaving MPR draws the slice then current", async () => {
     const { inner, pane, shown, renders, unhold } = await heldPane();
     const first = pane._renderCurrentSeriesImage();
-    await waitFor(() => renders.length > 0);
+    await waitFor(() => renders.length > 0, "the render request");
     pane.mprController.active = true; // the pane went into MPR or 3D while the render was on its way
     pane.currentWindowCenter = 12345;
     pane.currentWindowWidth = 54321;
@@ -409,7 +430,7 @@ test("remote-capable source drives gated paths", async (t) => {
     pane.selectedSeriesImageIndex = 2;
     const sop = pane.getSelectedImageInstance().sopInstanceUID;
     pane.mprController.deactivate();
-    await waitFor(() => shown.length > 0);
+    await waitFor(() => shown.length > 0, "the current slice's picture");
     assert.equal(shown.length, 1);
     assert.equal(renders.at(-1), sop, "the slice that is current now");
     inner.close();
@@ -431,20 +452,66 @@ test("remote-capable source drives gated paths", async (t) => {
   });
 
   await t.test("the OPFS landing paints nothing while MPR or 3D is active", async () => {
-    let release;
-    const gate = new Promise((resolve) => { release = resolve; });
-    const opfs = {
-      get: async () => { await gate; return { dataBytes: new Uint8Array([1, 2, 3]), mimeType: "image/jpeg", windowCenter: 1, windowWidth: 2, overlays: [], selectedOverlayIndex: 0 }; },
-      set: async () => {},
-    };
+    const opfs = heldOpfs();
     const { inner, pane, shown } = await heldPane({ opfs });
     const render = pane._renderCurrentSeriesImage();
-    await tick();
+    await waitFor(() => opfs.reads > 0, "the cache read");
     pane.mprController.active = true;
-    release();
+    opfs.release();
     await render;
     assert.deepEqual(shown, []);
     inner.close();
+  });
+
+  // The reader changes the slice (MPR off) while a lossy picture is on its way: `held()` says that it is, `release()`
+  // lets it land, and nothing of it may show - not the picture, not its window.
+  async function changeSliceWhileHeld({ inner, pane, shown }, held, release) {
+    delete pane.isCurrentImageSelection; // the real one
+    const finished = [];
+    pane.updateOverlayToolbar = () => finished.push("overlays");
+    const late = pane._renderCurrentSeriesImage();
+    await waitFor(held, "the held picture");
+    assert.equal(pane.mprController.active, false);
+    pane.selectedSeriesImageIndex = 2;
+    Object.assign(pane, { currentWindowCenter: 12345, currentWindowWidth: 54321 });
+    shown.length = 0;
+    release();
+    await late;
+    assert.deepEqual(shown, [], "the picture of the slice left behind is not shown");
+    assert.deepEqual(finished, []);
+    assert.deepEqual([pane.currentWindowCenter, pane.currentWindowWidth], [12345, 54321]);
+    inner.close();
+  }
+
+  await t.test("the slice changes while its studies.render answer is on its way: nothing of it shows", async () => {
+    const held = await heldPane();
+    await changeSliceWhileHeld(held, () => held.renders.length > 0, held.unhold);
+  });
+
+  await t.test("the slice changes while its picture is read from OPFS: nothing of it shows", async () => {
+    const opfs = heldOpfs();
+    await changeSliceWhileHeld(await heldPane({ opfs }), () => opfs.reads > 0, opfs.release);
+  });
+
+  await t.test("the slice changes before its picture in the memory cache is shown: nothing of it shows", async () => {
+    const held = await heldPane({ gpu: true });
+    const { pane } = held;
+    held.settleHold();
+    // The look for the image's texture in the browser's caches is what the memory cache waits for.
+    let looks = 0;
+    let release = null;
+    pane._performGpuUpgrade = async (...args) => {
+      if (args.at(-1).cacheOnly && release) { looks += 1; await release.gate; }
+      return false;
+    };
+    await pane._renderCurrentSeriesImage(); // fills the memory cache
+    assert.equal(held.shown.length, 1);
+    assert.equal(held.renders.length, 1);
+    release = {};
+    release.gate = new Promise((resolve) => { release.open = resolve; });
+    pane._freshSeriesSelection = true;
+    await changeSliceWhileHeld(held, () => looks > 0, () => release.open());
+    assert.equal(held.renders.length, 1, "it came from the memory cache");
   });
 
   await t.test("the same pane over the WasmSource (textureFirst): the texture only, no render", async () => {
@@ -519,7 +586,7 @@ test("remote-capable source drives gated paths", async (t) => {
     const statuses = [];
     const { pane } = await loadPane(remote, { seriesNumber: 6, mpr: true, statuses });
     const activating = pane.mprController.activate("coronal");
-    for (let i = 0; i < 50 && !fail; i += 1) await tick();
+    await waitFor(() => fail, "the first plane's request");
     assert.ok(pane.$root.hasClass("mpr-awaiting-plane"), "hidden while the first plane builds");
     for (const fn of ["clearPresentationStateAnnotations", "setCrosshairOverlay", "_hidePixelProbe", "_hidePdfDocument"]) pane[fn] = () => {};
     pane.clearViewport();
@@ -639,7 +706,7 @@ test("remote-capable source drives gated paths", async (t) => {
     pane.updateQualityHud = () => (hud += 1);
     m.active = true;
     const loading = m._loadGpuVolume(pane.selectedSeries);
-    for (let i = 0; i < 100 && !uploading; i += 1) await tick();
+    await waitFor(() => uploading, "the upload to start");
     assert.ok(uploading, "the upload started");
     for (const fn of ["clearPresentationStateAnnotations", "setCrosshairOverlay", "_hidePixelProbe", "_hidePdfDocument"]) pane[fn] = () => {};
     pane.clearViewport();
@@ -779,7 +846,7 @@ test("remote-capable source drives gated paths", async (t) => {
     pane.showGpuCanvas = () => {};
     m.active = true;
     const loadingOld = m._loadGpuVolume(oldSeries);
-    for (let i = 0; i < 100 && !uploading; i += 1) await tick();
+    await waitFor(() => uploading, "the upload to start");
     assert.ok(uploading);
     for (const fn of ["clearPresentationStateAnnotations", "setCrosshairOverlay", "_hidePixelProbe", "_hidePdfDocument"]) pane[fn] = () => {};
     pane.clearViewport();
@@ -858,7 +925,7 @@ test("remote-capable source drives gated paths", async (t) => {
     };
     m._requestReformat = async () => {};
     const activating = m.activate("coronal");
-    for (let i = 0; i < 100 && !looking; i += 1) await tick();
+    await waitFor(() => looking, "the cache look-up to start");
     assert.ok(looking);
     for (const fn of ["clearPresentationStateAnnotations", "setCrosshairOverlay", "_hidePixelProbe", "_hidePdfDocument"]) pane[fn] = () => {};
     pane.clearViewport();
