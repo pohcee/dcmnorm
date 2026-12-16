@@ -2185,7 +2185,6 @@
 
   const EARLY_MAX = 500;
   const ERROR_CHARS = 200;
-  const NEVER_ARRIVED = "it was on its way when the viewer was closed, and isn't in the study";
   const PART_OF_SET = (set) => (/^gsps:/.test(set) ? "measurements" : set === "kos" ? "keyImages" : set === "sr" || set === "pdf" ? "report" : null);
 
   const sentOf = (c, user, only) => [...c.out.values()].filter((item) => item.user === user && (!only || only.includes(item.part)));
@@ -2242,7 +2241,7 @@
         doneWith(c, sop);
         continue;
       }
-      if (known) Object.assign(known, { state: "queued", error: "", unseen: false });
+      if (known) Object.assign(known, { state: "queued", error: "", unseen: false, shown: false });
       else {
         const handler = handlers.find((h) => h.sops.includes(sop));
         const records = recordsJson(object);
@@ -2416,8 +2415,9 @@
     if (c.early.size) lookAtEarly(c);
   }
 
-  // What an earlier session sent and the draft kept: settled when the study has it (or a newer one that supersedes it). Else, once
-  // the study's list is complete, it is unsaved: shown from the draft's copy, and offered again.
+  // What an earlier session sent and the draft kept: settled when the study has it (or a newer one that supersedes it). Else it
+  // is still on its way, as far as anybody has said: once the study's list is complete it is shown from the draft's copy, and the
+  // next Save sends it again too, as a host may have lost it.
   function checkSent(c) {
     if (!c.checking) c.checking = checkSentNow(c).finally(() => { c.checking = null; });
     return c.checking;
@@ -2440,12 +2440,10 @@
     if (studyState && studyState.listing !== "complete") return;
     const missing = unseen.filter((item) => c.out.has(item.sop) && !item.shown);
     if (!missing.length) return;
-    for (const item of missing) Object.assign(item, { shown: true, state: "failed", error: item.state === "failed" && item.error ? item.error : NEVER_ARRIVED });
+    for (const item of missing) item.shown = true;
     const objects = missing.map((item) => item.object).filter(Boolean);
     if (objects.length) await joinStudy(c, objects);
-    if (ctx !== c) return;
-    if (c.started) failedNow(c);
-    else sentChanged(c);
+    if (ctx === c) sentChanged(c);
   }
 
   // Measurements whose object failed and whose bytes are gone are unsaved records again.
@@ -2679,7 +2677,7 @@
   async function runSave(c, only) {
     const selected = [...parts.values()].filter((p) => !only || only.includes(p.name));
     let toBuild = selected.filter((p) => changedOf(p).savable);
-    const again = () => failedSent(c, only).filter((item) => item.object);
+    const again = () => sentOf(c, c.me, only).filter((item) => item.object && (item.state === "failed" || item.shown));
     // Only another user's held work: refused (never stored as this user's).
     const heldOnly = () => {
       const held = heldText(selected);
@@ -3260,7 +3258,8 @@
         const failure = st.failures.length ? failedText(c) : "";
         const text = failure || (st.queued ? "Saving..." : st.downloaded ? DOWNLOADED_NOTE : "");
         note.textContent = text;
-        note.title = failure || (st.queued ? `${plural(st.queued, "object")} on the way to the server` : "");
+        const old = [...c.out.values()].some((item) => item.shown) ? ", some since the study was open before: Save sends those again" : "";
+        note.title = failure || (st.queued ? `${plural(st.queued, "object")} on the way to the server${old}` : "");
         note.classList.toggle("dv-save-failed", !!failure);
         setHidden(note, !text);
       }

@@ -843,6 +843,8 @@ test.describe("write path: what is on its way to the server", () => {
     expect(await page.evaluate(() => window.__s.session.close())).toBe(true); // nobody is asked: it is safe
     await page.evaluate(() => window.__s.begin());
     await expect(note(page)).toHaveText("Saving...");
+    await expect.poll(() => inStudy(page, sop)).toBe(1); // from the draft: the storage doesn't list it
+    await expect(note(page)).toHaveText("Saving...");
     await expect(badge(page)).toHaveText("");
     await say(page, sop, "stored");
     await expect(note(page)).toBeHidden();

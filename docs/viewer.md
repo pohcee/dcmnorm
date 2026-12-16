@@ -339,7 +339,7 @@ interface StudySink {
   once; the bar says "Saving..." until it is settled, and closing the viewer doesn't ask about it.
   - With `onStatus`, only what that says settles it in the session, so a storage may list an object before the server has it.
     Without it, the object is settled when the host's `storage` lists the same SOP Instance UID. A host with neither (a
-    `source` that doesn't say what its storage has) leaves the bar at "Saving..." until the study is opened again.
+    `source` that doesn't say what its storage has) leaves the bar at "Saving..." until the study is opened again and has it.
   - `"failed"`: the bar says "Not saved:" and the `error`, which the reader reads, and the object is unsaved work again. Save
     gives `store()` **the same object with the same SOP Instance UID**, so that it isn't there twice if it did arrive: a sink
     must take an object that it has had before. If the reader changed the work meanwhile, a new object goes instead, whose
@@ -347,6 +347,7 @@ interface StudySink {
   - A status may come before `store()` has answered, more than once, and for an object of an earlier session. `"stored"` is the
     last word on an object: a `"failed"` after it is ignored. One for an object of a study that
     isn't open changes nothing on the page; if it was closed in this session, its draft.
+  - Say again what failed while no viewer was open: the viewer can't know it otherwise, and goes on with "Saving...".
   - Until it is settled the draft has the object (see [Saving](#saving)), so `saveDraft` should be there too: with it, what
     failed while the viewer was closed is offered again the next time.
 - `capabilities` is a set, tested with `sink.capabilities.has("kos")`. A kind the sink lacks hides its UI: no `kos`, no
@@ -1259,8 +1260,8 @@ viewer tab still open reads and writes only that old key, so it can't replace or
 
 A draft also has what is on its way to the server: `outbox`, the objects themselves with what is known of them, and `clean`, the
 parts that are in it only as they were sent. They go when the objects are settled. When the study is opened again, an object
-that the study has is settled; one that it doesn't have is shown from the draft, and once the study's list is complete it is
-offered for saving again. If the draft is too large with them, the images, registrations and a host's own objects are left out
+that the study has is settled. One that it doesn't have is shown from the draft and is still "Saving..."; since the host may have
+lost it meanwhile, the next Save gives it to the sink again. One that failed is offered for saving again. If the draft is too large with them, the images, registrations and a host's own objects are left out
 first, then the others, whose measurements, key images and text are in the draft anyway; if one that was left out fails, the
 status line says to keep the viewer open until it is saved. A draft of a newer version of the viewer (`v` above 2) is neither read, replaced nor
 removed: the status line says so, and unsaved work lasts only for the page.

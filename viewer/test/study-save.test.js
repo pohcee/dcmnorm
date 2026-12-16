@@ -3967,7 +3967,7 @@ for (const [name, way] of Object.entries(WAYS)) {
     v.close();
   });
 
-  test(`queued when the viewer closes: ${name} - offered again when the study is opened without it, done with when it is listed`, async () => {
+  test(`queued when the viewer closes: ${name} - still on its way when the study is opened without it, Save sends it again; done with when it is listed`, async () => {
     const v = await withParts();
     await way.make(v);
     const objects = v.sink.calls.at(-1).objects;
@@ -3977,13 +3977,20 @@ for (const [name, way] of Object.entries(WAYS)) {
 
     const w = await withParts({ sink: queueSink({ draft: kept(draft) }) });
     const sops = objects.map((o) => o.sopInstanceUid);
-    assert.deepEqual(w.SS.state().dirty, way.dirty);
-    assert.equal(w.SS.state().queued, 0);
-    assert.match(w.status.at(-1), /^Not saved: /);
+    assert.deepEqual([w.SS.state().dirty, w.SS.state().queued], [CLEAN, sops.length], "the host has it: nothing says it failed");
+    assert.equal(w.SS.unsavedText(), "");
     assert.ok(sops.every((sop) => w.entry.metadata.series.some((s) => s.instances.some((i) => i.SOPInstanceUID === sop))), "shown meanwhile");
-    await w.SS.save();
+    await w.SS.save(); // the host may have lost it: the reader can send it again
     assert.deepEqual(lastUids(w), sops);
+    await w.SS.save();
+    assert.equal(w.sink.calls.length, 1, "once");
     w.close();
+
+    const y = await withParts({ sink: queueSink({ draft: kept(draft) }) });
+    for (const sop of sops) y.sink.tell(sop, "failed", "the server refused it");
+    assert.deepEqual([y.SS.state().dirty, y.SS.state().queued], [way.dirty, 0]);
+    assert.match(y.status.at(-1), /^Not saved: .*the server refused it/);
+    y.close();
 
     const x = await withParts({ sink: queueSink({ draft: kept(draft) }), preload: objects });
     assert.deepEqual([x.SS.state().dirty, x.SS.state().queued], [CLEAN, 0]);
