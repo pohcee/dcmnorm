@@ -4,9 +4,9 @@ const { test, expect } = require("./fixtures");
 const { hostPage } = require("./host-page");
 
 // The conformance suite (src/testing/conformance.js) with the viewer, and the suite itself: every right storage passes the cases
-// that its habit can touch, and each case that looks at the viewer is failed by the first fault made for it. The cases that ask
-// the storage alone are tried with all their faults in Node (conformance-kit.test.js). DV_CONFORMANCE=all: every right storage
-// and every fault over every case, a fault failing its own and no other (docs/viewer.md).
+// that its habit can touch, and every fault that the viewer is needed to find fails its case. The cases that ask the storage
+// alone are tried with all their faults in Node (conformance-kit.test.js). DV_CONFORMANCE=all: every right storage and every
+// fault over every case, a fault failing its own and no other (docs/viewer.md).
 
 const FILE = path.join(__dirname, "../storage-faults.mjs");
 const faults = import(FILE);
@@ -71,13 +71,13 @@ for (const name of faulty) {
     const { fails, error, contract, only, asks } = FAULTS[name];
     const shown = (ids) => CASES.filter(seen).some((c) => ids.includes(c.id));
     test.skip(only ? !shown(only) : !EVERYTHING && !shown(fails), "in Node: conformance-kit.test.js");
-    const first = Object.keys(FAULTS).find((other) => FAULTS[other].fails[0] === fails[0]);
-    test.skip(!EVERYTHING && name !== first, "with DV_CONFORMANCE=all");
     const alone = only || (EVERYTHING ? null : fails);
+    // What has to fail is waited for to the end: no longer than needed. In case 2 the viewer asks by itself, every 5 s.
+    const timeout = EVERYTHING || fails.includes(2) ? 8000 : 4000;
     test.setTimeout(150000);
     consoleErrors.allow(/storage|demand|related|prior/i); // what the viewer says of it
     const how = { fault: name };
-    const results = alone ? await run(page, { only: alone, timeout: 8000 }, how) : await all(page, { timeout: 8000 }, how, { asks });
+    const results = alone ? await run(page, { only: alone, timeout }, how) : await all(page, { timeout }, how, { asks });
     const wrong = failed(results);
     expect(wrong.map((r) => r.id), JSON.stringify(wrong, null, 1)).toEqual(fails);
     if (fails.length === 1) expect(wrong[0].error).toMatch(error);
