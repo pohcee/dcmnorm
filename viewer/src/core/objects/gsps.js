@@ -184,7 +184,7 @@ export function measurementGspsSkip(m) {
 /** What the private JSON keeps of a measurement (the viewer's record, minus derived values and the image facts). */
 export function storedRecord(m) {
   const out = { id: m.id, type: m.type, series: m.series, sop: m.sop, sopClass: m.sopClass, points: m.points };
-  for (const k of ["frame", "frameCount", "instanceNumber", "seriesNumber", "modality", "label", "text", "cal"]) {
+  for (const k of ["frame", "frameCount", "instanceNumber", "seriesNumber", "modality", "label", "text", "cal", "versionOf"]) {
     if (m[k] !== undefined && m[k] !== null && m[k] !== "") out[k] = m[k];
   }
   return out;

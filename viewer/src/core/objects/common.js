@@ -379,50 +379,56 @@ export function forgetScan(metadata) {
 
 /**
  * Every own object of the newest save of each set whose name starts with `setPrefix`: [{sop, series, set, instance,
- * marker, records}]. "Own": the marker's user equals `user` (lower-case). Newest: greatest marker savedAt, ties by the
- * greater InstanceNumber. One save can write several objects of a set (a series split into presentation groups): every
- * object with the newest one's savedAt and records saveId is returned (objects without a saveId are never grouped).
- * A set whose newest object is a tombstone has no entry; a superseded object is left out.
+ * marker, records}]. "Own": the marker's user equals `user` (lower-case). Newest: among those in force (ownInForce), the
+ * greatest marker savedAt, ties by the greater InstanceNumber. One save can write several objects of a set (a series split
+ * into presentation groups): every object with the newest one's savedAt and records saveId is returned (objects without a
+ * saveId are never grouped).
  * Answers are kept with the metadata's scan: the same call on unchanged metadata reads nothing again.
  */
 export function latestOwn(metadata, user, setPrefix) {
+  return remembered(metadata, `latest\n${setPrefix}`, user, (scan, me) => newestOf(inForceOf(scan, me, String(setPrefix))));
+}
+
+/**
+ * Every own object in force of the sets whose name starts with `setPrefix`, as latestOwn gives them, in metadata order. In force:
+ * no object of the same person names it as superseded, whatever the times say (a computer's clock may go back, and two differ), and
+ * it isn't a tombstone. Several saves of one set are in force together when they were made without knowing of each other.
+ */
+export function ownInForce(metadata, user, setPrefix) {
+  return remembered(metadata, `in force\n${setPrefix}`, user, (scan, me) => inForceOf(scan, me, String(setPrefix)));
+}
+
+function remembered(metadata, what, user, read) {
   const me = String(user || "").toLowerCase();
   const scan = scanOf(metadata);
-  const key = `${me}\n${setPrefix}`;
-  if (!scan.memo.has(key)) scan.memo.set(key, computeLatestOwn(scan, me, String(setPrefix)));
+  const key = `${me}\n${what}`;
+  if (!scan.memo.has(key)) scan.memo.set(key, read(scan, me));
   return scan.memo.get(key).slice();
 }
 
-function computeLatestOwn(scan, me, setPrefix) {
-  const bySet = new Map(); // set -> candidates
+function inForceOf(scan, me, setPrefix) {
+  const out = [];
   for (const { sop, series, instance, marker } of scan.marked) {
-    if (String(marker.user || "").toLowerCase() !== me) continue;
+    if (marker.empty || String(marker.user || "").toLowerCase() !== me) continue;
     const set = String(marker.set || "");
     if (!set.startsWith(setPrefix)) continue;
-    if (!bySet.has(set)) bySet.set(set, []);
-    bySet.get(set).push({ sop, series, set, instance, marker, records: recordsOf(instance) });
-  }
-  if (!bySet.size) return [];
-  if (!scan.hidden) scan.hidden = superseded(scan.metadata);
-  const hidden = scan.hidden;
-  const saveIdOf = (c) => (c.records && typeof c.records.saveId === "string" && c.records.saveId ? c.records.saveId : null);
-  const out = [];
-  for (const cands of bySet.values()) {
-    let best = null;
-    for (const c of cands) {
-      const a = String(c.marker.savedAt || "");
-      const b = best ? String(best.marker.savedAt || "") : "";
-      if (!best || a > b || (a === b && instanceNumberOf(c.instance) > instanceNumberOf(best.instance))) best = c;
-    }
-    if (best.marker.empty) continue;
-    const id = saveIdOf(best);
-    const at = String(best.marker.savedAt || "");
-    for (const c of cands) {
-      const same = c === best || (id !== null && saveIdOf(c) === id && String(c.marker.savedAt || "") === at);
-      if (same && !c.marker.empty && !hidden.has(c.sop)) out.push(c);
-    }
+    if (!scan.hidden) scan.hidden = superseded(scan.metadata);
+    if (!scan.hidden.has(sop)) out.push({ sop, series, set, instance, marker, records: recordsOf(instance) });
   }
   return out;
+}
+
+/** The save an object is of: objects with one of these were written together (its own when it names none). */
+const saveOf = (o) => (o.records && typeof o.records.saveId === "string" && o.records.saveId ? `${o.records.saveId}\n${String((o.marker && o.marker.savedAt) || "")}` : o.sop);
+
+function newestOf(list) {
+  const best = new Map(); // set -> its newest
+  const at = (o) => String(o.marker.savedAt || "");
+  for (const o of list) {
+    const b = best.get(o.set);
+    if (!b || at(o) > at(b) || (at(o) === at(b) && instanceNumberOf(o.instance) > instanceNumberOf(b.instance))) best.set(o.set, o);
+  }
+  return list.filter((o) => saveOf(o) === saveOf(best.get(o.set)));
 }
 
 /**
