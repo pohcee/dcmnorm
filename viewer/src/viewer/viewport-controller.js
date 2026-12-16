@@ -6363,7 +6363,8 @@ class ViewportController {
         this.zoomViewerImage(deltaY > 0 ? -0.05 : 0.05);
         return;
       }
-      if (this.stepImageSelection(deltaY > 0 ? 1 : -1)) {
+      // At the end of a projection series (or one image) the wheel goes on to the next series (wheel-series.js).
+      if (wsHandleWheel(this, deltaY > 0 ? 1 : -1)) {
         event.preventDefault();
       }
     });

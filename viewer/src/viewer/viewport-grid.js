@@ -339,6 +339,9 @@ class ViewportGrid {
     $("#link-zoompan-checkbox").on("change", (event) => {
       this.paneLink.setAspect("linkZoomPan", event.currentTarget.checked);
     });
+    $("#link-lines-checkbox").on("change", (event) => {
+      this.paneLink.setLinesFromEveryPane(event.currentTarget.checked);
+    });
     // Raw scanner coordinates across studies instead of the registration: an explicit, grid-wide choice.
     $("#link-scanner-checkbox").on("change", (event) => {
       if (this.paneLink.registration) this.paneLink.registration.setScannerCoordinates(event.currentTarget.checked);
