@@ -842,3 +842,88 @@ fn an_icon_goes_from_a_nonconforming_sequence() {
     )]);
     assert!(!holds(&mut redact(&object, &left_half()), b"MARK"));
 }
+
+/// An overlay of 5 rows and 7 columns whose first bit lies on the given row and column.
+fn overlay(group: u16, origin: [i16; 2], frames: usize, data: Vec<u8>) -> Vec<Element> {
+    let number = |element, value: u16| {
+        DataElement::new(Tag(group, element), VR::US, PrimitiveValue::from(value))
+    };
+    let origin = PrimitiveValue::I16(origin.to_vec().into());
+    vec![
+        number(0x0010, 5),
+        number(0x0011, 7),
+        text(Tag(group, 0x0015), VR::IS, &frames.to_string()),
+        text(Tag(group, 0x0040), VR::CS, "G"),
+        DataElement::new(Tag(group, 0x0050), VR::SS, origin),
+        number(0x0100, 1),
+        number(0x0102, 0),
+        bytes(Tag(group, 0x3000), VR::OW, data),
+    ]
+}
+
+#[test]
+fn an_overlay_loses_what_lies_in_the_box() {
+    let layout = layout("MONOCHROME2", 1, 0, 8);
+    let data = noise(layout.frame_bits() * FRAMES);
+    // 5 x 7 is not a whole number of bytes, so the second frame begins inside one.
+    let bits = noise(16 * 5);
+    for (group, origin) in [(0x6000, [2, 3]), (0x6002, [-1, 8]), (0x601E, [1, 1])] {
+        for frames in [1, 2] {
+            let length = (35 * frames as usize).div_ceil(16) * 2;
+            let extra = overlay(group, origin, frames, bits[..length].to_vec());
+            let redacted = redact(&layout.image(&data, extra), &[boxed(3, 1, 4, 3)]);
+            let element = redacted.element(Tag(group, 0x3000)).unwrap();
+            let after = element.to_bytes().unwrap();
+            assert_eq!(after.len(), length);
+            for index in 0..length * 8 {
+                let pixel = index % 35;
+                let row = pixel as i32 / 7 + i32::from(origin[0]) - 1;
+                let column = pixel as i32 % 7 + i32::from(origin[1]) - 1;
+                let covered =
+                    index < 35 * frames && (1..4).contains(&row) && (3..7).contains(&column);
+                let wanted = bit(&bits, index) && !covered;
+                assert_eq!(bit(&after, index), wanted, "{group:04X} {frames}: {index}");
+            }
+        }
+    }
+}
+
+/// Where the bits are is not known, so they stay, and the command says so.
+#[test]
+fn an_overlay_without_its_geometry_stays() {
+    for missing in [0x0010, 0x0011] {
+        let mut extra = overlay(0x6000, [1, 1], 1, vec![0xFF; 6]);
+        extra.retain(|element| element.tag().1 != missing);
+        let redacted = redact(&image(extra), &left_half());
+        let element = redacted.element(Tag(0x6000, 0x3000)).unwrap();
+        assert_eq!(element.to_bytes().unwrap(), [0xFF; 6].as_slice());
+    }
+}
+
+/// The bits of an embedded overlay are in the pixels, above those of the image.
+#[test]
+fn an_overlay_in_the_pixel_data_is_painted_with_it() {
+    let layout = layout("MONOCHROME2", 1, 0, 16);
+    let number = |tag, value: u16| DataElement::new(tag, VR::US, PrimitiveValue::from(value));
+    let mut extra = overlay(0x6000, [1, 1], 1, Vec::new());
+    extra.retain(|element| !matches!(element.tag().1, 0x0100 | 0x0102 | 0x3000));
+    extra.push(number(Tag(0x6000, 0x0100), 16));
+    extra.push(number(Tag(0x6000, 0x0102), 15));
+    extra.push(number(tags::BITS_STORED, 12));
+    extra.push(number(tags::HIGH_BIT, 11));
+    let object = layout.image(&[0xFF; PIXELS * 2 * FRAMES], extra);
+    let painted = pixels(&redact(&object, &[boxed(0, 0, 10, 6)]));
+    assert!(painted.iter().all(|byte| *byte == 0));
+}
+
+/// Some software starts every frame in a new byte, which shows in the length.
+#[test]
+fn an_overlay_with_gaps_between_its_frames_loses_the_right_bits() {
+    // 5 bytes for 35 bits, in each of 4 frames: 20 bytes instead of 18.
+    let extra = overlay(0x6000, [1, 1], 4, vec![0xFF; 20]);
+    let layout = layout("MONOCHROME2", 1, 0, 8);
+    let data = noise(layout.frame_bits() * FRAMES);
+    let redacted = redact(&layout.image(&data, extra), &[boxed(0, 0, 7, 5)]);
+    let element = redacted.element(Tag(0x6000, 0x3000)).unwrap();
+    assert_eq!(element.to_bytes().unwrap(), [0, 0, 0, 0, 0xF8].repeat(4));
+}

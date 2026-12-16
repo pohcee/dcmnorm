@@ -9,6 +9,7 @@ use dcmnorm_dictionary::tags;
 use dcmnorm_object::{InMemDicomObject, InMemElement};
 
 use super::common::keyword_for_tag;
+use super::render::{clamped_box, BoundingBox};
 
 const FLOAT_PIXELS: [Tag; 2] = [tags::FLOAT_PIXEL_DATA, tags::DOUBLE_FLOAT_PIXEL_DATA];
 
@@ -104,6 +105,111 @@ fn is_former_value_that_goes(item: &InMemDicomObject) -> bool {
 /// Also an element that a faulty file holds twice.
 fn remove_all(object: &mut InMemDicomObject, tag: Tag) {
     while object.remove_element(tag) {}
+}
+
+/// Clears the bits of every overlay that lie in a box on the image of `size` (columns, rows), in
+/// all frames. Overlays inside the pixel data need none of this: the paint covers their bits.
+pub(super) fn clear_overlays(
+    object: &mut InMemDicomObject,
+    boxes: &[BoundingBox],
+    size: (u16, u16),
+) {
+    // Standard overlays end at 601E, but the dictionary names repeat up to 60FF.
+    for group in (0x6000..=0x60FF).step_by(2) {
+        let data_tag = Tag(group, 0x3000);
+        let Some(element) = object.get(data_tag) else {
+            continue;
+        };
+        let cleared = element
+            .to_bytes()
+            .map_err(|_| "its data can't be read")
+            .and_then(|data| clear_overlay(object, group, data.into_owned(), boxes, size));
+        match cleared {
+            Ok(data) => {
+                let vr = element.vr();
+                // Words, so that they are swapped for a Big Endian file.
+                let value = if vr == VR::OW && data.len().is_multiple_of(2) {
+                    let words = data.chunks_exact(2);
+                    let words = words.map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
+                    PrimitiveValue::U16(words.collect())
+                } else {
+                    PrimitiveValue::from(data)
+                };
+                object.put(DataElement::new(data_tag, vr, value));
+            }
+            Err(reason) => eprintln!(
+                "warning: the overlay in group {group:04X} is written as it is, also where it lies \
+                 in a redaction box: {reason}"
+            ),
+        }
+    }
+}
+
+fn clear_overlay(
+    object: &InMemDicomObject,
+    group: u16,
+    mut data: Vec<u8>,
+    boxes: &[BoundingBox],
+    (width, height): (u16, u16),
+) -> Result<Vec<u8>, &'static str> {
+    let number = |element| object.get(Tag(group, element))?.uint16().ok();
+    let rows = number(0x0010).ok_or("it has no number of rows")?;
+    let columns = number(0x0011).ok_or("it has no number of columns")?;
+    let frames = match object.get(Tag(group, 0x0015)) {
+        Some(frames) => frames
+            .to_int::<u32>()
+            .map_err(|_| "its number of frames can't be read")?
+            .max(1) as usize,
+        None => 1,
+    };
+    // The row and column of the image that the first bit lies on, counted from 1.
+    let origin = match object.get(Tag(group, 0x0050)) {
+        Some(origin) => origin.to_multi_int::<i32>().ok(),
+        None => None,
+    };
+    let Some(&[first_row, first_column]) = origin.as_deref() else {
+        return Err("it has no origin");
+    };
+    let pixels = usize::from(rows) * usize::from(columns);
+    let stride = overlay_frame_bits(data.len(), pixels, frames);
+    if stride.saturating_mul(frames).div_ceil(8) > data.len() {
+        return Err("its data is too short");
+    }
+    for bbox in boxes {
+        let (x_start, x_end, y_start, y_end) =
+            clamped_box(bbox, u32::from(width), u32::from(height));
+        for row in 0..rows {
+            let y = i64::from(first_row) - 1 + i64::from(row);
+            for column in 0..columns {
+                let x = i64::from(first_column) - 1 + i64::from(column);
+                if (i64::from(y_start)..i64::from(y_end)).contains(&y)
+                    && (i64::from(x_start)..i64::from(x_end)).contains(&x)
+                {
+                    let pixel = usize::from(row) * usize::from(columns) + usize::from(column);
+                    for frame in 0..frames {
+                        let bit = frame * stride + pixel;
+                        data[bit / 8] &= !(1 << (bit % 8));
+                    }
+                }
+            }
+        }
+    }
+    Ok(data)
+}
+
+/// How many bits further the next frame of an overlay begins. Frames follow each other without a
+/// gap (PS3.5 8.1.2), but some software starts each in a new byte, and then there is more data.
+pub(super) fn overlay_frame_bits(data_length: usize, pixels: usize, frames: usize) -> usize {
+    let whole_bytes = pixels.next_multiple_of(8);
+    let packed = pixels.saturating_mul(frames).div_ceil(8);
+    if frames > 1
+        && data_length > packed.next_multiple_of(2)
+        && data_length >= (whole_bytes / 8).saturating_mul(frames)
+    {
+        whole_bytes
+    } else {
+        pixels
+    }
 }
 
 const ITEM: Tag = Tag(0xFFFE, 0xE000);

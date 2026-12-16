@@ -770,10 +770,12 @@ fn native_copy_to_paint(
         // Before the conversion, which refuses a compressed icon.
         redact::remove_copies_of_the_pixels(&mut working);
     }
-    Ok(transcode_in_memory(
-        working,
-        uids::EXPLICIT_VR_LITTLE_ENDIAN,
-    )?)
+    let mut working = transcode_in_memory(working, uids::EXPLICIT_VR_LITTLE_ENDIAN)?;
+    if !boxes.is_empty() {
+        let metadata = read_render_metadata(&working)?;
+        redact::clear_overlays(&mut working, boxes, (metadata.cols, metadata.rows));
+    }
+    Ok(working)
 }
 
 fn render_all_frames(
@@ -960,7 +962,7 @@ fn check_subsampling(
     Ok(())
 }
 
-fn clamped_box(bbox: &BoundingBox, width: u32, height: u32) -> (u32, u32, u32, u32) {
+pub(super) fn clamped_box(bbox: &BoundingBox, width: u32, height: u32) -> (u32, u32, u32, u32) {
     let x_start = resolve_axis_start(bbox.x, width);
     let box_width = resolve_axis_length(&bbox.width, width);
     let x_end = x_start.saturating_add(box_width).min(width);
