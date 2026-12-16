@@ -211,8 +211,8 @@ pub enum RenderError {
     Transcode(TranscodeError),
     #[cfg(feature = "render")]
     ImageEncoding(image::ImageError),
-    /// A render operation (PNG/JPEG encoding or image resizing) was requested in a build without
-    /// the optional `render` feature enabled.
+    /// A render operation (PNG/JPEG encoding, image resizing, or ICC color-profile conversion) was
+    /// requested in a build without the optional `render` feature enabled.
     FeatureDisabled(&'static str),
     Video(String),
     /// A region of interest that is empty, malformed, or entirely outside the image.

@@ -1590,9 +1590,9 @@ struct TileIcc {
 }
 
 impl TileIcc {
-    fn new(object: &DefaultDicomObject, options: &WsiRenderOptions) -> Self {
+    fn new(object: &DefaultDicomObject, options: &WsiRenderOptions) -> Result<Self, RenderError> {
         if !options.render.apply_icc_profile {
-            return Self { transform: None };
+            return Ok(Self { transform: None });
         }
         fn profile_of(owner: &InMemDicomObject) -> Option<std::borrow::Cow<'_, [u8]>> {
             owner
@@ -1604,9 +1604,11 @@ impl TileIcc {
             .get(options.optical_path_index)
             .and_then(profile_of)
             .or_else(|| profile_of(object));
-        Self {
-            transform: profile.and_then(|bytes| icc_profile_to_srgb_transform(&bytes)),
-        }
+        let transform = match profile {
+            Some(bytes) => icc_profile_to_srgb_transform(&bytes)?,
+            None => None,
+        };
+        Ok(Self { transform })
     }
 }
 
@@ -1869,7 +1871,11 @@ fn render_planned(
         }
     });
 
-    let icc = TileIcc::new(object, options);
+    let icc = if mono.is_some() {
+        TileIcc { transform: None }
+    } else {
+        TileIcc::new(object, options)?
+    };
     let decode = |&(frame_index, column, row): &(usize, i64, i64)| {
         decode_tile(object, frame_index, column, row, mono.as_ref(), &icc)
     };

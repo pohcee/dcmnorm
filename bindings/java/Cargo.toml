@@ -14,8 +14,7 @@ crate-type = ["cdylib"]
 # than inherited through a plain path dependency, so that a build can leave one out. The last two are
 # old names, kept so that builds that ask for them keep video.
 [features]
-default = ["render", "jpeg-ls-codec", "jpeg-xl-codec", "jpeg2000-openjpeg-encode", "video-codec", "video-h264", "video-hevc"]
-render = ["dcmnorm/render"]
+default = ["jpeg-ls-codec", "jpeg-xl-codec", "jpeg2000-openjpeg-encode", "video-codec", "video-h264", "video-hevc"]
 jpeg-ls-codec = ["dcmnorm/jpeg-ls-codec"]
 jpeg-xl-codec = ["dcmnorm/jpeg-xl-codec"]
 jpeg2000-openjpeg-encode = ["dcmnorm/jpeg2000-openjpeg-encode"]
@@ -26,7 +25,7 @@ ffmpeg-codec = ["dcmnorm/ffmpeg-codec"]
 ffmpeg-codec-linked = ["dcmnorm/ffmpeg-codec-linked"]
 
 [dependencies]
-dcmnorm = { path = "../..", default-features = false }
+dcmnorm = { path = "../..", default-features = false, features = ["render"] }
 dcmnorm-object = { path = "../../crates/dcmnorm-object" }
 # default-features = false: drops jni's own "invocation" feature (embedding/launching a JVM from
 # Rust), which this crate never does - it's always loaded INTO an already-running JVM via

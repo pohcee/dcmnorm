@@ -447,7 +447,12 @@ fn matches_legacy_rgb() {
             continue;
         }
         let object = read_dicom_bytes(&bytes).unwrap();
-        if decode_frame_texture_rgb_values(&object, 0).is_err() {
+        let legacy_ok = if facts.has_icc_profile {
+            decode_frame_rgb_values(&object, 0).is_ok()
+        } else {
+            decode_frame_texture_rgb_values(&object, 0).is_ok()
+        };
+        if !legacy_ok {
             // Today's path can't decode it either (a damaged fixture).
             continue;
         }
