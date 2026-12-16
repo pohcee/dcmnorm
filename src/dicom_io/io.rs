@@ -2549,11 +2549,24 @@ pub(super) fn native_pixel_vr(bits_allocated: u16) -> VR {
     }
 }
 
+/// Whether frames in this encapsulated transfer syntax are native ones, deflated or as they are.
+/// Decoding them changes nothing about their samples: neither the color space nor the planar
+/// configuration, which every other decoder here makes interleaved.
+pub(super) fn holds_native_frames(uid: &str) -> bool {
+    matches!(
+        normalize_transfer_syntax_uid(uid),
+        "1.2.840.10008.1.2.8.1" | "1.2.840.10008.1.2.1.98"
+    )
+}
+
 pub(super) fn normalize_decoded_pixel_data_attributes(
     object: &mut DefaultDicomObject,
     source_ts_uid: &str,
     jpeg2000_uses_mct: Option<bool>,
 ) {
+    if holds_native_frames(source_ts_uid) {
+        return;
+    }
     let samples_per_pixel = object
         .get(tags::SAMPLES_PER_PIXEL)
         .and_then(|element| element.uint16().ok())

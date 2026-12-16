@@ -14,6 +14,8 @@ use super::{
 
 const EXPLICIT: &str = uids::EXPLICIT_VR_LITTLE_ENDIAN;
 const BIG_ENDIAN: &str = "1.2.840.10008.1.2.2";
+const DEFLATED_FRAMES: &str = "1.2.840.10008.1.2.8.1";
+const ENCAPSULATED_UNCOMPRESSED: &str = "1.2.840.10008.1.2.1.98";
 const PRIVATE_SEQUENCE: Tag = Tag(0x0029, 0x1010);
 const OVERLAY_DATA: Tag = Tag(0x6000, 0x3000);
 
@@ -461,4 +463,45 @@ fn subsampled_is_what_the_pixel_data_is_not_what_it_says() {
     let native = says.image(&data, vec![]);
     let refused = redact_dicom_pixels_to_transfer_syntax(&native, EXPLICIT, &left_half(), [0; 3]);
     assert!(refused.is_err());
+}
+
+/// These two hold the native frames, so nothing about the samples changes on the way out: a box
+/// on a colour-by-plane image would miss if they were taken for interleaved ones.
+#[test]
+fn frames_stored_as_they_are_keep_their_layout() {
+    let dir = std::env::temp_dir().join(format!("dcmnorm-layout-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for layout in [
+        layout("RGB", 3, 1, 8),
+        layout("YBR_FULL", 3, 0, 8),
+        layout("YBR_FULL", 3, 1, 16),
+    ] {
+        let data = noise(layout.frame_bits() * FRAMES);
+        let object = layout.image(&data, vec![]);
+        for syntax in [DEFLATED_FRAMES, ENCAPSULATED_UNCOMPRESSED] {
+            let mut encoded = super::transcode_dcmnorm_object(&object, syntax).unwrap();
+            let (source, target) = (dir.join("source.dcm"), dir.join("target.dcm"));
+            super::write_dicom_file(&mut encoded, &source).unwrap();
+            super::transcode_dicom_file(&source, &target, EXPLICIT).unwrap();
+            for back in [
+                super::transcode_dcmnorm_object(&encoded, EXPLICIT).unwrap(),
+                super::read_dicom_file(&target).unwrap(),
+            ] {
+                assert_eq!(pixels(&back), data, "{} {syntax}", layout.photometric);
+                for tag in [tags::PLANAR_CONFIGURATION, tags::PHOTOMETRIC_INTERPRETATION] {
+                    let of = |object: &DefaultDicomObject| {
+                        let element = object.element(tag).unwrap();
+                        element.to_str().unwrap().trim().to_owned()
+                    };
+                    assert_eq!(of(&back), of(&object), "{syntax}");
+                }
+            }
+            let options = RenderPipelineOptions::default();
+            assert_eq!(
+                render_dicom_frame_pixels(&encoded, &options).unwrap().bytes,
+                render_dicom_frame_pixels(&object, &options).unwrap().bytes,
+            );
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

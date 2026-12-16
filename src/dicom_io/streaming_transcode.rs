@@ -39,7 +39,7 @@ use super::frame_decoder::{FrameDecodeMeta, SingleFramePixelDataObject};
 use super::io::{
     apply_jpeg2000_component_correction, apply_jpeg2000_precision_correction,
     codestream_component_count, codestream_precision, codestream_uses_mct, encode_htj2k_frame,
-    encode_jpeg2000_frame, is_classic_jpeg2000_encode_transfer_syntax,
+    encode_jpeg2000_frame, holds_native_frames, is_classic_jpeg2000_encode_transfer_syntax,
     is_encapsulated_transfer_syntax, is_htj2k_encode_transfer_syntax, is_htj2k_transfer_syntax,
     is_jpeg2000_transfer_syntax, is_jpeg_ls_transfer_syntax, is_jpeg_xl_lossless_transfer_syntax,
     is_jpeg_xl_transfer_syntax, is_mpeg_transfer_syntax, is_parallel_decode_transfer_syntax,
@@ -216,6 +216,9 @@ pub(super) fn try_transcode_dicom_file_streaming(
             ..
         } => {
             if is_mpeg_transfer_syntax(&source_uid) || fragments.is_empty() {
+                return Ok(false);
+            }
+            if has_native_color_frames(&object, &source_uid) {
                 return Ok(false);
             }
             let Some(frame_ranges) =
@@ -742,6 +745,15 @@ enum TargetMode {
     ClassicJpeg2000 { lossless: bool },
     JpegLs { lossless: bool },
     JpegXlLossless,
+}
+
+/// Color frames that may be planar or subsampled after decoding. Streaming takes decoded frames
+/// for interleaved ones, so the in-memory path does these.
+fn has_native_color_frames(object: &DefaultDicomObject, source_uid: &str) -> bool {
+    let samples = object
+        .get(tags::SAMPLES_PER_PIXEL)
+        .and_then(|e| e.uint16().ok());
+    holds_native_frames(source_uid) && samples.unwrap_or(1) > 1
 }
 
 fn resolve_target_mode(target_ts: &TransferSyntax) -> Option<TargetMode> {
@@ -1907,6 +1919,9 @@ pub(super) fn prepare_streaming_dataset_for_dimse(
             if is_mpeg_transfer_syntax(&source_uid) || fragments.is_empty() {
                 return Ok(None);
             }
+            if has_native_color_frames(&object, &source_uid) {
+                return Ok(None);
+            }
             let Some(frame_ranges) =
                 compute_frame_fragment_ranges(&object, &offset_table, &fragments, nr_frames)
             else {
@@ -2823,7 +2838,7 @@ fn resolve_wire_encapsulated_decoder(
     source_uid: &str,
     source_ts: &'static TransferSyntax,
 ) -> Option<EncapsulatedDecoder<'static>> {
-    if is_mpeg_transfer_syntax(source_uid) {
+    if is_mpeg_transfer_syntax(source_uid) || has_native_color_frames(object, source_uid) {
         return None;
     }
     if is_jpeg_ls_transfer_syntax(source_uid) {

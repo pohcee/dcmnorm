@@ -18,10 +18,10 @@ use rayon::prelude::*;
 
 use super::io::{
     apply_jpeg2000_component_correction, apply_jpeg2000_precision_correction, check_fits_native,
-    encapsulated_frame_fragment_range, is_htj2k_transfer_syntax, is_jpeg2000_transfer_syntax,
-    is_jpeg_ls_transfer_syntax, is_mpeg_transfer_syntax, jpeg2000_component_mismatch,
-    jpeg2000_frame_uses_mct, jpeg2000_precision_mismatch, kakadu_ffi_enabled,
-    native_pixel_value_from_little_endian_bytes, normalize_transfer_syntax_uid,
+    encapsulated_frame_fragment_range, holds_native_frames, is_htj2k_transfer_syntax,
+    is_jpeg2000_transfer_syntax, is_jpeg_ls_transfer_syntax, is_mpeg_transfer_syntax,
+    jpeg2000_component_mismatch, jpeg2000_frame_uses_mct, jpeg2000_precision_mismatch,
+    kakadu_ffi_enabled, native_pixel_value_from_little_endian_bytes, normalize_transfer_syntax_uid,
     transcode_dcmnorm_object, transcode_in_memory, JPEG2000_DEBUG_ENV_FLAG,
 };
 use super::region::{crop_raw_output, crop_rendered_frame};
@@ -4322,6 +4322,9 @@ fn normalize_decoded_render_attributes(
     source_ts_uid: &str,
     jpeg2000_uses_mct: Option<bool>,
 ) {
+    if holds_native_frames(source_ts_uid) {
+        return;
+    }
     let samples_per_pixel = object
         .get(tags::SAMPLES_PER_PIXEL)
         .and_then(|element| element.uint16().ok())
