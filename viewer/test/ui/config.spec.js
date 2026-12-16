@@ -229,7 +229,7 @@ test.describe("config", () => {
     await expect($(page, ".viewer-card-series")).toBeHidden();
     expect(await images()).toBeGreaterThan(before + 100);
     // Too narrow for the two side by side, the images still have all that the sidebar leaves, down to the status bar,
-    // also under the reading station's bar.
+    // also under the bar about other screens.
     await page.setViewportSize({ width: 800, height: 900 });
     await page.evaluate(() => {
       const bar = document.createElement("div");
@@ -237,10 +237,13 @@ test.describe("config", () => {
       bar.textContent = "A screen is not showing";
       globalThis.DV.root.querySelector(".viewer-shell").prepend(bar);
     });
-    const card = await $(page, ".viewer-card-viewport").boundingBox();
-    const tools = await $(page, "#patient-info-bar").boundingBox();
-    expect(card.y).toBeCloseTo(tools.y + tools.height, 0);
-    expect(card.y + card.height).toBeCloseTo(870, 0);
+    // Both at once: the toolbar takes another row a frame after the window's change.
+    const { card, tools } = await page.evaluate(() => {
+      const box = (selector) => globalThis.DV.root.querySelector(selector).getBoundingClientRect().toJSON();
+      return { card: box(".viewer-card-viewport"), tools: box("#patient-info-bar") };
+    });
+    expect(card.top).toBeCloseTo(tools.bottom, 0);
+    expect(card.bottom).toBeCloseTo(870, 0);
   });
 
   test("patientBar: which fields, in which order, the name always", async ({ page }) => {
@@ -1366,41 +1369,17 @@ test.describe("the other stores", () => {
     await expect(page.locator("#viewer > *")).toHaveCount(0);
   });
 
-  test("reporting follows the host: its own in the viewer's place, on the other screens too", async ({ page }) => {
+  test("a host's own reporting is in the place of the viewer's", async ({ page }) => {
     await hostPage(page);
-    const surfaces = await page.evaluate(async (studyUid) => {
-      const { load } = await import(window.__host.module);
-      await load(document.body);
-      const given = [];
-      const Real = globalThis.DV.SurfaceManager;
-      // A station's screens, as far as the viewer gives them something.
-      globalThis.DV.SurfaceManager = class {
-        static decide = async () => null;
-        constructor(options) {
-          given.push({ reporting: options.reporting, own: typeof options.onReportWindow === "function" });
-        }
-        start = async () => {};
-        close() {}
-        hangingChanged() {}
-        surfaces = new Map();
-      };
-      window.DVReadingStation = { PRIMARY_WINDOW: "none", isChromeless: () => false };
-      const onReportWindow = () => {};
-      for (const plugins of [{}, { reporting: { onReportWindow } }]) {
-        await window.__host.open({ studyUid, plugins });
-        const deadline = Date.now() + 10000;
-        const n = given.length;
-        while (given.length === n && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
-        given.at(-1).tab = !document.querySelector("#viewer #sidebar-tab-report").hidden;
-        await window.__host.session.close();
-      }
-      globalThis.DV.SurfaceManager = Real;
-      delete window.DVReadingStation;
-      return given;
-    }, FIRST);
-    expect(surfaces).toEqual([
-      { reporting: false, own: false, tab: true },
-      { reporting: true, own: true, tab: false },
-    ]);
+    for (const reporting of [undefined, {}]) {
+      await page.evaluate(
+        (given) => window.__host.open({ studyUid: given.studyUid, plugins: given.reporting && { reporting: given.reporting } }),
+        { studyUid: FIRST, reporting },
+      );
+      const tab = $(page, "#sidebar-tab-report");
+      if (reporting) await expect(tab).toBeHidden();
+      else await expect(tab).toBeVisible();
+      await page.evaluate(() => window.__host.session.close());
+    }
   });
 });

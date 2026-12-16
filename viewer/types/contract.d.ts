@@ -216,7 +216,7 @@ export interface PreparedStore {
 
 // ---- 7. Windows -----------------------------------------------------------------------------------------------------
 
-/** Not used yet: `mount` has no `station` option. */
+/** The host's screens, `mount`'s `station` (docs/viewer.md "More than one screen"). */
 export interface HostStation {
   screens(): Promise<StationScreen[]>;
   /** `null`: blocked. The viewer says so and goes on with fewer screens. */

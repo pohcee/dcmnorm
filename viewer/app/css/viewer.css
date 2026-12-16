@@ -13,21 +13,6 @@ body {
   outline: none;
 }
 
-/* Chrome-less viewer: a reading station's primary viewer window (DVReadingStation.isChromeless)
-   gets .embedded-viewer plus .station-viewer: its worklist, logout and org live in the main window,
-   so the portal navbar is hidden and the patient-info/tools bar is its top row (no banner;
-   the secondary screens mirror that row). Set by mount() (src/index.js) before first paint.
-   Only layout changes with these classes; the reading bar, report panel and
-   status bar stay. */
-body.embedded-viewer .viewer-shell {
-  height: calc(100% - 30px);
-  margin-top: 0;
-}
-
-body.embedded-viewer nav.navbar {
-  display: none;
-}
-
 /* What the host's config hides (src/config/apply.js), whatever else says it shows. */
 [data-dv-off],
 .hud-quality-lossless[data-dv-unasked] {
@@ -37,7 +22,7 @@ body.embedded-viewer nav.navbar {
 .viewer-shell {
   display: grid;
   grid-template-columns: 180px minmax(0, 1fr);
-  /* The reading station bar (.surface-bar, usually absent: no height), the patient details and tools, the cards. */
+  /* The bar about other screens (.surface-bar, usually absent: no height), the patient details and tools, the cards. */
   grid-template-rows: auto auto 1fr;
   gap: 0;
   height: calc(100% - 100px);
@@ -1691,6 +1676,15 @@ body.embedded-viewer nav.navbar {
   letter-spacing: 0.02em;
 }
 
+/* Whose study the pane shows, where the source counts it as the open patient's and its header says another ID, birth
+   date or name. Always whole: it wraps. */
+.viewport-hud .hud-patient {
+  color: #ffb547;
+  font-weight: 600;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* Registration state of the pane: how this frame is registered to the current study. A button inside the
    pointer-events:none HUD, so it opts back in; the tone colours it. */
 .viewport-hud .hud-registration {
@@ -2507,10 +2501,17 @@ a.sr-image-link {
   font-size: 11px;
 }
 
-/* Reading station bar (src/viewer/surface-manager.js): secondary screens that are not
-   showing (blocked pop-up, failed to load; a closed one closes the set) with "Open screens",
-   or a station that does not resolve in this window. Prominent: the first row of
-   .viewer-shell, above the patient details and the tools, so that it covers neither of them. */
+/* Why a study of the list has no pictures (SeriesPanel.recheck). */
+.study-panel-refused {
+  padding: 6px 8px;
+  border-left: 3px solid #f0ad4e;
+  color: var(--text-light);
+  font-size: 12px;
+}
+
+/* Other screens (src/viewer/surface-manager.js): those that don't show (a blocked window, one that did not load or was
+   closed), with "Open screens". Prominent: the first row of .viewer-shell, above the patient details and the tools, so
+   that it covers neither of them. */
 .surface-bar {
   grid-row: 1;
   grid-column: 1 / -1;
@@ -2545,6 +2546,58 @@ a.sr-image-link {
   flex: 1 1 100%;
   font-size: 12px;
   opacity: 0.9;
+}
+
+/* The page of another screen (src/surface/index.js), all of it: the toolbar's copy, the patient where that doesn't say
+   it, the panes with the tool panels over them; or the cover alone. */
+body.surface-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+}
+
+.surface-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* On the bar's colour: text that can't be seen on that is refused (config.theme, src/config/apply.js). */
+.surface-patient {
+  background: var(--navbar-bg);
+  padding: 4px 10px;
+  font-weight: 600;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.surface-patient[hidden] {
+  display: none;
+}
+
+.surface-area {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.surface-area > .viewport-grid {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.surface-cover {
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  font-size: 16px;
 }
 
 .viewer-statusbar {

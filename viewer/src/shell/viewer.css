@@ -2667,8 +2667,6 @@
 }
 /* app/css/viewer.css */
 .dv-viewer:not(#_) { position: relative; contain: strict; container: dv-viewer / size; height: 100%; background: var(--bg-darker); color: var(--text-light); font-family: var(--dv-font, "Helvetica Neue", Helvetica, Arial, sans-serif); outline: none; }
-.dv-viewer:not(#_).embedded-viewer .viewer-shell { height: calc(100% - 30px); margin-top: 0; }
-.dv-viewer:not(#_).embedded-viewer nav.navbar { display: none; }
 .dv-viewer:not(#_) [data-dv-off], .dv-viewer:not(#_) .hud-quality-lossless[data-dv-unasked] { display: none !important; }
 .dv-viewer:not(#_) .viewer-shell { display: grid; grid-template-columns: 180px minmax(0, 1fr); grid-template-rows: auto auto 1fr; gap: 0; height: calc(100% - 100px); margin-top: 70px; padding: 0; }
 .dv-viewer:not(#_) .viewer-turned { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 1036; max-width: 420px; padding: 10px 14px; border: 1px solid #f0ad4e; border-radius: 4px; background: #6b4510; color: #fff; font-size: 14px; }
@@ -2941,6 +2939,7 @@
 .dv-viewer:not(#_) .viewport-hud .hud-link[data-group="C"] { color: var(--link-group-C); }
 .dv-viewer:not(#_) .viewport-hud .hud-link[data-group="none"] { color: #8b949e; font-weight: 400; border-style: dashed; }
 .dv-viewer:not(#_) .viewport-hud .hud-prior { color: #ffb547; font-weight: 600; letter-spacing: 0.02em; }
+.dv-viewer:not(#_) .viewport-hud .hud-patient { color: #ffb547; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
 .dv-viewer:not(#_) .viewport-hud .hud-registration { pointer-events: auto; display: block; max-width: 100%; margin-top: 2px; padding: 0; border: none; background: none; color: #9fd7ff; font: inherit; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
 .dv-viewer:not(#_) .viewport-hud .hud-registration.hidden { display: none; }
 .dv-viewer:not(#_) .viewport-hud .hud-registration:hover, .dv-viewer:not(#_) .viewport-hud .hud-registration:focus-visible { text-decoration: underline; }
@@ -3061,11 +3060,19 @@
 .dv-viewer:not(#_) .sr-empty { color: var(--text-muted); font-style: italic; }
 .dv-viewer:not(#_) .mono { font-family: Menlo, Consolas, monospace; }
 .dv-viewer:not(#_) .wheel-hint { color: var(--text-muted); font-size: 11px; }
+.dv-viewer:not(#_) .study-panel-refused { padding: 6px 8px; border-left: 3px solid #f0ad4e; color: var(--text-light); font-size: 12px; }
 .dv-viewer:not(#_) .surface-bar { grid-row: 1; grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 12px; border-radius: 4px; border: 1px solid #f0ad4e; background: #6b4510; color: #fff; font-size: 14px; }
 .dv-viewer:not(#_) .surface-bar .glyphicon-warning-sign { color: #f0ad4e; }
 .dv-viewer:not(#_) .surface-bar-text { flex: 1 1 280px; }
 .dv-viewer:not(#_) .surface-bar .close { color: #fff; opacity: 0.8; text-shadow: none; margin-left: 4px; }
 .dv-viewer:not(#_) .surface-bar-help { flex: 1 1 100%; font-size: 12px; opacity: 0.9; }
+.dv-viewer:not(#_).surface-page { display: flex; flex-direction: column; height: 100%; padding: 0; overflow: hidden; }
+.dv-viewer:not(#_) .surface-content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.dv-viewer:not(#_) .surface-patient { background: var(--navbar-bg); padding: 4px 10px; font-weight: 600; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.dv-viewer:not(#_) .surface-patient[hidden] { display: none; }
+.dv-viewer:not(#_) .surface-area { position: relative; flex: 1; min-height: 0; display: flex; }
+.dv-viewer:not(#_) .surface-area > .viewport-grid { flex: 1; min-width: 0; min-height: 0; }
+.dv-viewer:not(#_) .surface-cover { flex: 1; align-items: center; justify-content: center; color: var(--text-muted); font-size: 16px; }
 .dv-viewer:not(#_) .viewer-statusbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1035; height: 30px; padding: 0 10px; background: var(--navbar-bg); border-top: 1px solid var(--border-color); color: var(--text-light); display: flex; align-items: center; gap: 10px; font-size: 12px; }
 .dv-viewer:not(#_) .viewer-statusbar .status-left, .dv-viewer:not(#_) .viewer-statusbar .status-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .dv-viewer:not(#_) .viewer-statusbar .status-left { flex: 0 0 auto; }

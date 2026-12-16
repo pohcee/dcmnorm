@@ -9,6 +9,7 @@
 // (shell/load.js), the workers, the wasm module, the fonts and the images come from addresses relative to this module.
 //   session.contract  "1.0", the contract version (major.minor)
 //   session.opened    resolves with { studyUid } once the study is open
+//   session.on(name, fn), session.layout, session.windows   src/start.js
 //   session.configure(partial)  changes options.config while the viewer runs: what `partial` names, the rest stays
 //   session.hanging   .edit(id) shows a hanging protocol in the viewer's dialog -> whether there is one;
 //                     .saveCurrentAs({ name, scope, auto, match }) -> Promise of the protocol saved of what is on screen
@@ -67,11 +68,6 @@ function build() {
     for (const template of parent.querySelectorAll("template")) apply(template.content);
   };
   apply(root);
-  // A reading station's primary window: the station's own window has the top bar (viewer.css .embedded-viewer).
-  const station = globalThis.DVReadingStation;
-  if (globalThis.DV_MODE !== undefined && globalThis.DV_MODE !== "local" && station && station.isChromeless(window)) {
-    root.classList.add("embedded-viewer", "station-viewer");
-  }
   return root;
 }
 

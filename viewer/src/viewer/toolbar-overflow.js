@@ -98,7 +98,7 @@ class ToolbarOverflow {
     this._mutations = new win.MutationObserver((records) => {
       if (records.some((record) => this._relevant(record))) this.layout();
     });
-    this._mutations.observe(root, { subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true, attributeFilter: ["style", "hidden"] });
+    this._mutations.observe(root, { subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true, attributeFilter: ["style", "hidden", "data-dv-off"] });
     if (this.doc.fonts && this.doc.fonts.ready) this.doc.fonts.ready.then(() => this.layout());
     win.addEventListener("load", (this._onLoad = () => this.layout()));
   }

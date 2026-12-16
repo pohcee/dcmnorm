@@ -6,14 +6,13 @@
  * own, so a viewer of local files has it as well. It
  *   - follows the active pane's study: another study in the active pane, another opened study, or a patient other than
  *     the opened study's closes it, in the same turn as the change, before the new study's first image is drawn;
- *   - lists nothing of another patient (same PatientID and PatientBirthDate as the opened study; names only when both
- *     have no ID);
+ *   - lists nothing of another study than the opened one that a pane couldn't show beside it either (hanging-protocol.js
+ *     studyRefusal: the same PatientID and PatientBirthDate, and no other issuer, or what the source says);
  *   - closes with the viewer (DVDocumentsWindow.close(), the page's pagehide) and releases what it drew;
  *   - when the browser blocks the popup, says so through setStatus and goes on.
  * The button is hidden while the study has no documents. N is the number of rows the window lists.
  *
  *   listDocuments(entry) -> [{ key, kind: "pdf" | "sc", title, studyInstanceUID, seriesInstanceUID, sopInstanceUID, frames }]
- *   samePatient(metadataA, metadataB) -> boolean
  *   windowTitle(metadata) -> "Documents - PATIENT - study description, date"
  *   windowName(studyUid) -> a window name (one window per study, re-used by a second click)
  *   create({ win, grid, studyStore, source, button, setStatus, events }) -> { update, open, close, destroy, isOpen, count, list }
@@ -83,12 +82,8 @@
     return out;
   }
 
-  function samePatient(a, b) {
-    if (!a || !b) return false;
-    const id = (m) => text(m.PatientID);
-    if (id(a) !== id(b) || text(a.PatientBirthDate) !== text(b.PatientBirthDate)) return false;
-    return id(a) !== "" || text(a.PatientName) === text(b.PatientName);
-  }
+  // hanging-protocol.js is loaded after this file.
+  const rules = () => (typeof DV.studyRefusal === "function" ? DV : require("./hanging-protocol.js"));
 
   function windowTitle(metadata) {
     const m = metadata || {};
@@ -146,7 +141,7 @@
       const entry = effectiveEntry();
       const current = currentEntry();
       if (!entry || !entry.metadata || !current || !current.metadata) return { entry: null, list: [] };
-      if (!samePatient(entry.metadata, current.metadata)) return { entry: null, list: [] };
+      if (rules().studyRefusal(source, current, entry)) return { entry: null, list: [] };
       return { entry, list: listDocuments(entry) };
     }
 
@@ -336,8 +331,10 @@
       const { entry, list } = compute();
       if (!entry || list.length === 0) return false;
       let p = null;
+      // The button's copy on another screen was clicked (toolbar-mirror.js): that window may open one, this may not.
+      const from = (root.DV && root.DV.clickedWindow) || win;
       try {
-        p = win.open("", windowName(entry.studyInstanceUID), "popup=yes,width=900,height=800");
+        p = from.open("", windowName(entry.studyInstanceUID), "popup=yes,width=900,height=800");
       } catch (error) {
         p = null;
       }
@@ -460,5 +457,5 @@
     if (page) page.refresh();
   }
 
-  return { refresh, listDocuments, samePatient, windowTitle, windowName, create, init, close: closePage, destroy: destroyPage };
+  return { refresh, listDocuments, windowTitle, windowName, create, init, close: closePage, destroy: destroyPage };
 });
