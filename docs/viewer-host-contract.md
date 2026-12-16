@@ -239,9 +239,12 @@ interface PrepareItem {
   produces: { key: AssetKey; bytes: number }[];               // everything run() will return, so the host knows what is done
   needs: string[];                  // SOPs whose bytes must be complete
   savesMs: number;                  // work it saves at open
+  from: PreparedAsset["from"];      // what its assets will name, as of the plan; run() uses it
 }
 interface AssetKey { kind: "index" | "thumb" | "frames" | "volume" | "video"; uid: string; params?: string }
                                     // frames: uid = SOP, params = "<first frame>+<count>"
+                                    // thumb: uid = series, params = the SOP of the picture (one for each part it's listed as)
+                                    // volume: uid = series, params = the largest side it was downsampled to, if it was
 interface PreparedAsset {
   key: AssetKey;
   format: string;                   // "<kind>/<n>"; changes whenever the layout or meaning does
@@ -253,6 +256,8 @@ interface PreparedAsset {
 
 - `plan` MUST leave out what isn't worth storing. Uncompressed frames are the main case: reading them from the source file is
   as fast as reading a copy.
+- `headers` are `{ sop, dicom }` as `handle.headers` gives them. `plan` leaves out what it can't judge yet: an instance without a
+  header, and the `index` of a series that lacks the header or `headerContent` of any instance. Plan again when there are more.
 - `bytes` and `savesMs` are what let the host choose within a budget. Within a factor of two is enough.
 - The viewer page and the preparer MUST run the same code, and opening from prepared assets MUST draw the same pixels as opening
   from source. The conformance kit checks it byte for byte.
@@ -267,12 +272,15 @@ interface PreparedAsset {
 | Kind | Holds | Used for |
 | --- | --- | --- |
 | `index` | Everything the viewer derives from headers for a series, and the frame index of each instance | Opening without parsing a file |
-| `thumb` | The series thumbnail | The series list |
+| `thumb` | The series thumbnail, as the JPEG the series list draws | The series list |
 | `frames` | Decoded stored samples (u16 / i16 / RGBA8) with fixed stride, in slabs, and their stored range | Upload to a texture with no decode |
 | `volume` | The finished volume when it isn't just the frames in order (tilted or downsampled) | MPR, 3D |
 | `video` | Sample table and codec parameters | Starting playback and seeking |
 
-These are sample buffers laid out for `texSubImage2D` / `texSubImage3D`. GPU textures themselves can't be stored or shared
+`video` isn't made yet, and `formats()` doesn't have it: the decoder's table is an opaque state of one wasm build, and its size
+isn't known before the file is read.
+
+`frames` and `volume` are sample buffers laid out for `texSubImage2D` / `texSubImage3D`. GPU textures themselves can't be stored or shared
 between pages. `frames` MUST be readable one frame at a time, so showing one image doesn't mean reading a whole series.
 
 ### 5.3 Prepared store
@@ -543,7 +551,8 @@ release that replaces a server-rendered viewer:
 | **Registering a prior to the current study** | Only writing the result (`writeSpatialRegistration`); the estimate and the rigid registration aren't in the wasm build | `estimateTranslation` and `registerVolumes` in wasm, run in a worker, with the same results as the native build |
 
 `DV_CODEC_UNSUPPORTED` must be knowable from the header, so the host can act before anyone opens the study:
-`canDecode(header): true | { code, detail }` in the headless library.
+`canDecode(header, transferSyntax?): true | { code, detail }` in the headless library. The transfer syntax is the
+`InstanceState`'s: a DICOM JSON header has no File Meta to say it.
 
 ## 13. Open points for dcmnorm
 

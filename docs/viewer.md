@@ -243,6 +243,59 @@ replace the whole-file `frameTexture`, `stackTexture` and `volumeTexture`), and 
 On a coded failure the page also shows the message, and the pickers stay hidden. The session stays current until
 `close()`.
 
+## Preparing without a viewer
+
+`viewer/src/prepare/index.js` does the work of opening a study before anyone opens it, in a page that
+shows nothing, and gives the results to the host to store. It uses the viewer's own decode workers and assembly, has no DOM
+or WebGL and sets no global. It is an ES module that loads dcmnorm-wasm as it is imported. The contract is
+[viewer-host-contract.md](viewer-host-contract.md) 5.1, 5.2 and 12.
+
+```js
+import { createPreparer, canDecode } from "./src/prepare/index.js";
+
+const preparer = createPreparer({ workers: 2, maxMemoryBytes: 512 * 1024 * 1024 });
+for (const item of preparer.plan(instances, headers)) {   // InstanceState[], and [{sop, dicom}], a Map or an object by SOP
+  const assets = await preparer.run(item, { handle, signal }); // [{key, format, from, meta, bytes}]
+}
+preparer.setLimits({ workers: 1 }); // at any time; 0 is a pause
+preparer.close();
+```
+
+| Option | Default | |
+| --- | --- | --- |
+| `workers` | the cores less two, at most 8 | Decode workers, started when there is work. |
+| `maxMemoryBytes` | 512 MiB | What the items that run may take together, by estimate. One item always runs. |
+| `maxVolumeBytes` | 1 GiB | A larger volume is not planned. |
+
+An item is `{produces: [{key, bytes}], needs, savesMs, from}`. `run` gives exactly `produces`, in that order; take entries out
+of `produces` to make only the rest of it. `bytes` is exact, but for an `index` whose headers are far larger than the host's
+JSON says (it is then as large as it has to be). The handle needs `readable(sop)`, `headers(sops)` for an index, and
+`snapshot()` for an item planned when an instance's `content` was not known. `priority` is a demand's (`"background"` by
+default). Plan again when more headers are there: an instance without one is left out, and an `index` needs the header and
+the `headerContent` of every instance of its series.
+
+| Kind | Key | Holds | Read with |
+| --- | --- | --- | --- |
+| `index/1` | series | each instance's flat metadata (the file's with the host's header merged in) and frame index, the volume plan, a slide's layout | `decodeIndex(meta, bytes)` |
+| `thumb/1` | series, `params`: the picture's SOP | the JPEG the series list draws. A series that is listed in several parts has one for each. | `decodeThumb(meta, bytes)` |
+| `frames/1` | SOP, `params`: `"<first frame>+<count>"` | decoded samples (uint16 or int16 stored values, RGBA8 for colour) of at most 16 MiB of frames, one after the other with a fixed stride | `frameRange(meta, k)` gives the [offset, length] of frame `k`; `decodeFrame(meta, k, thoseBytes, {values})` |
+| `volume/1` | series, `params`: `"2048"` if downsampled to that | the finished volume, where it isn't the frames in order: tilted, unevenly spaced, or larger than 2048 on a side | `decodeVolume(meta, bytes)` |
+
+`values` is the instance's `frameIndex.values` from its index. Patient, study and series attributes are in no asset but the
+index.
+
+Not planned, so these are still decoded from the file when a study opens: frames that decode about as fast as a copy is read
+(uncompressed, deflated, RLE, 8-bit and 12-bit JPEG), images with an overlay plane, colour JPEG baseline, the tiles of a whole
+slide image, and videos. `formats()` has no `video`.
+
+`run` rejects with `DV_DATA_PENDING` (bytes or a header that aren't there yet; `needBytes` where it is known),
+`DV_STORAGE_FAILED`, `DV_DATA_DAMAGED`, `LOCAL_WORKER_FAILED` (the worker crashed, or was at one job for 60 s; it is replaced),
+`LOCAL_SOURCE_CLOSED` (after `close()`), or the signal's reason.
+
+`canDecode(header, transferSyntax?)` says from the header alone whether an object can be shown: `true`, or
+`{code: "DV_CODEC_UNSUPPORTED", detail: <transfer syntax>}`. A DICOM JSON header has no File Meta as a rule, so pass the
+transfer syntax (an `InstanceState`'s); without one, it is `true`. An image with more than 16 bits allocated is refused too.
+
 ## Saving
 
 Everything the viewer saves is a standard DICOM object built in the browser. Any DICOM viewer shows it, and this viewer
@@ -642,7 +695,8 @@ out, not empty, and so is a malformed one: it is listed in `omitted` (the URI is
 0038 (but those that describe the image) and for a list of study, series, equipment, request and performed procedure
 attributes of groups 0008, 0018, 0020 and 0040 (an absent one was removed: the file's value is dropped, unless it was left
 out), and the file's for everything else (group 0028, transfer syntax, functional groups, geometry, Pixel Data).
-`headerResult` (`file-index.js`) makes the index entry from such a header before its file is there.
+`headerResult` (`src/core/index/header-result.js`) makes the index entry from such a header before its file is there. An item of
+the decode worker's `header` op takes one too (`dicom`): its answer then has the two merged.
 
 ## The window of an image that has none
 
