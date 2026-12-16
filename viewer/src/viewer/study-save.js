@@ -97,6 +97,7 @@
   else root.DVStudySave = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function (root) {
   "use strict";
+  const DV = (globalThis.DV = globalThis.DV || {});
 
   const DEBOUNCE_MS = 500;
   const LOAD_POLL_MS = 500;
@@ -138,7 +139,7 @@
   const measurementSave = () => dep("measurementSave", "DVMeasurementSave");
   const identityApi = () => dep("identityApi", "DVIdentity");
   const hooksApi = () => dep("hooks", "DVHooks");
-  const keyImagesApi = () => dep("keyImages", "KeyImages");
+  const keyImagesApi = () => (ctx && ctx.deps.keyImages) || DV.KeyImages || null;
   function downloadSinkClass() {
     if (ctx && ctx.deps.DownloadSink) return ctx.deps.DownloadSink;
     return root.DVSinks && root.DVSinks.DownloadSink ? root.DVSinks.DownloadSink : null;
@@ -160,7 +161,7 @@
   }
 
   function defaultSetStatus(text) {
-    if (typeof root.setStatusText === "function") root.setStatusText(text);
+    if (typeof DV.setStatusText === "function") DV.setStatusText(text);
   }
 
   // ---- the study ----
@@ -2507,7 +2508,7 @@
     return who;
   }
 
-  // ---- the Save button (app/index.html: #dv-save-group, #dv-btn-save with #dv-save-badge, the menu's #dv-save-name and
+  // ---- the Save button (src/shell/markup.js: #dv-save-group, #dv-btn-save with #dv-save-badge, the menu's #dv-save-name and
   // #dv-save-download, #dv-save-note) ----
 
   const DOWNLOADED_NOTE = "Downloaded \u2014 add the files to the study folder to keep them with it";
@@ -2535,7 +2536,7 @@
   }
 
   function bindUi(c, doc) {
-    const get = (id) => (doc && typeof doc.getElementById === "function" ? doc.getElementById(id) : null);
+    const get = (id) => (!doc || typeof doc.getElementById !== "function" ? null : DV.byId ? DV.byId(id, doc) : doc.getElementById(id));
     const group = get("dv-save-group");
     const button = get("dv-btn-save");
     if (!group || !button) return null;

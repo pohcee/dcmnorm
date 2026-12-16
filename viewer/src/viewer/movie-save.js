@@ -18,6 +18,8 @@
   else root.DVMovieSave = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function (root) {
   "use strict";
+  const DV = (globalThis.DV = globalThis.DV || {});
+  const $ = DV.$;
 
   const MIN_RATE = 0.1;
   const MAX_RATE = 120;
@@ -163,7 +165,7 @@
       return read(canvas);
     };
 
-    if (vcHasOverlayPlane(metadata) || vcColorPassthroughEligible(metadata) || typeof GpuVolumeRenderer === "undefined" || !resolveGpuRenderMode()) { // eslint-disable-line no-undef
+    if (DV.vcHasOverlayPlane(metadata) || DV.vcColorPassthroughEligible(metadata) || typeof DV.GpuVolumeRenderer === "undefined" || !DV.resolveGpuRenderMode()) { // eslint-disable-line no-undef
       const shown = overlay === -1 ? { showOverlays: false } : overlay != null ? { overlayIndex: overlay } : {};
       return {
         count,
@@ -180,7 +182,7 @@
     }
 
     const canvas = canvasOf(size.width, size.height);
-    const renderer = new GpuVolumeRenderer(canvas); // eslint-disable-line no-undef
+    const renderer = new DV.GpuVolumeRenderer(canvas); // eslint-disable-line no-undef
     const atOnce = Math.max(1, Math.min(BATCH_FRAMES, Math.floor(BATCH_BYTES / (size.width * size.height * 4))));
     const batches = new Map(); // first frame -> [texture promises]
     const batch = (first) => {
@@ -280,9 +282,7 @@
     const anchor = document.createElement("a");
     anchor.href = url;
     anchor.download = name;
-    document.body.appendChild(anchor);
     anchor.click();
-    anchor.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
 
@@ -332,7 +332,7 @@
     const what = kind(controller);
     if (!what || isOpen()) return null;
     if (!canSave(controller)) {
-      setStatusText("This video can't be saved as a movie: it has not been read, or it can't be played here."); // eslint-disable-line no-undef
+      DV.setStatusText("This video can't be saved as a movie: it has not been read, or it can't be played here."); // eslint-disable-line no-undef
       return null;
     }
     const turn = what === "turn";
@@ -340,7 +340,7 @@
     controller.stopMultiframePlayback();
     const view = turn ? controller.mprController.holdVolumeView() : null;
     if (turn && !view) {
-      setStatusText("The volume is still being made. Save Movie works once it is shown."); // eslint-disable-line no-undef
+      DV.setStatusText("The volume is still being made. Save Movie works once it is shown."); // eslint-disable-line no-undef
       return null;
     }
     const held = turn ? null : holdImage(controller);
@@ -455,7 +455,7 @@
         }
         if (abort.signal.aborted) return;
         download(bytes, name);
-        setStatusText("Movie saved"); // eslint-disable-line no-undef
+        DV.setStatusText("Movie saved"); // eslint-disable-line no-undef
         $m.modal("hide");
       } catch (error) {
         if (abort.signal.aborted) return;

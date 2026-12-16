@@ -25,7 +25,7 @@
  */
 (function (root, factory) {
   if (typeof module === "object" && module.exports) module.exports = factory(require("./measurements"), require("./study-store").supersededSopUids, require("./private-tags"));
-  else root.DVMeasurementSave = factory(root.DVMeasurements, root.supersededSopUids, root.DVPrivateTags);
+  else root.DVMeasurementSave = factory(root.DVMeasurements, root.DV.supersededSopUids, root.DVPrivateTags);
 })(typeof globalThis !== "undefined" ? globalThis : this, function (Measurements, supersededSopUids, PrivateTags) {
   "use strict";
 
@@ -532,6 +532,11 @@
     return true;
   }
 
+  // The viewer closes: the study store goes, and its measurement store with the listener above.
+  function close() {
+    ctx = null;
+  }
+
   return {
     CONTENT_LABEL,
     CONTENT_LABELS,
@@ -544,6 +549,7 @@
     planSeriesSave,
     sopIndex,
     init,
+    close,
     ownRecords: () => (ctx ? ownRecords() : []),
     studyRecords: () => (ctx ? studyRecords() : []),
     claimOwn,

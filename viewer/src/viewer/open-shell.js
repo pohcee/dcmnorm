@@ -60,7 +60,7 @@
   var REASONS = { truncated: "cut short", unparseable: "not readable as DICOM", too_big: "too large", missing_uids: "missing its UIDs" };
 
   function $id(id) {
-    return document.getElementById(id);
+    return DV.byId(id);
   }
 
   function plural(n, word) {
@@ -439,7 +439,7 @@
           hostFailed("DV_NO_STUDIES", null, none);
           return;
         }
-        document.body.classList.add("local-opened");
+        DV.root.classList.add("local-opened");
         show("local-start", false);
         show("local-btn-open", true);
         var summary = summaryText(ready);
@@ -755,6 +755,7 @@
         listeners.length = 0;
         closeSource(current);
         current = null;
+        api.source = api.patient = debugSource = null;
         if (!settled && rejectOpened) rejectOpened(abortError());
       },
     };

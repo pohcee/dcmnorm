@@ -34,9 +34,10 @@
  */
 (function (root, factory) {
   if (typeof module === "object" && module.exports) module.exports = factory(root);
-  else root.ViewportContextMenu = factory(root);
+  else root.DV.ViewportContextMenu = factory(root);
 })(typeof globalThis !== "undefined" ? globalThis : this, function (root) {
   "use strict";
+  const DV = (globalThis.DV = globalThis.DV || {});
 
   // Toolbar controls the menu reads (and, for click actions, acts through), by state key. `presence` is the element
   // whose visibility decides whether the item exists at all / is usable (a button's group when the group is what the
@@ -584,9 +585,12 @@
     return false;
   }
 
+  // The viewer's toolbar is looked up in its own part of the page.
+  const toolbarOf = (doc) => (DV.root && DV.root.ownerDocument === doc ? DV.root : doc);
+
   function readControl(doc, spec) {
-    const el = doc.querySelector(spec.selector);
-    const presence = spec.presence ? doc.querySelector(spec.presence) : el;
+    const el = toolbarOf(doc).querySelector(spec.selector);
+    const presence = spec.presence ? toolbarOf(doc).querySelector(spec.presence) : el;
     if (!el || !presence) return { shown: false, disabled: true, active: false };
     const li = el.parentElement && el.parentElement.tagName === "LI" ? el.parentElement : null;
     return {
@@ -633,10 +637,10 @@
 
   function readNavigation(controller) {
     if (!call(controller, "isImageSelectionActive")) return { stack: false };
-    const images = typeof root.getSeriesImageInstances === "function" ? root.getSeriesImageInstances(controller.selectedSeries) : [];
+    const images = typeof DV.getSeriesImageInstances === "function" ? DV.getSeriesImageInstances(controller.selectedSeries) : [];
     const frames = Number(call(controller, "getSelectedImageFrameCount")) || 1;
     const lastImage = images.length - 1;
-    const lastFrame = typeof root.getFrameCountForInstance === "function" && images[lastImage] ? root.getFrameCountForInstance(images[lastImage]) - 1 : 0;
+    const lastFrame = typeof DV.getFrameCountForInstance === "function" && images[lastImage] ? DV.getFrameCountForInstance(images[lastImage]) - 1 : 0;
     return {
       stack: images.length > 1 || frames > 1,
       atFirst: controller.selectedSeriesImageIndex === 0 && !(controller.selectedFrameIndex > 0),
@@ -670,8 +674,8 @@
     out.presetLabel = m.vrPreset ? m.vrPreset.label : null;
     out.composite = !!(m.vrPreset && m.vrPreset.mode === "composite");
     out.shading = !!m.vrShading;
-    out.side = typeof root.vrStandardViewOf === "function" ? root.vrStandardViewOf(m.rowDir, m.colDir) : null;
-    out.cropped = typeof root.vrIsFullCrop === "function" ? !root.vrIsFullCrop(m.vrCrop) : false;
+    out.side = typeof DV.vrStandardViewOf === "function" ? DV.vrStandardViewOf(m.rowDir, m.colDir) : null;
+    out.cropped = typeof DV.vrIsFullCrop === "function" ? !DV.vrIsFullCrop(m.vrCrop) : false;
     const follow = !!(m.vrClip && m.vrClip.follow);
     out.clip = { follow, flip: !!(m.vrClip && m.vrClip.flip), source: follow && !!call(m, "getVolumeClipSource") };
     return out;
@@ -709,10 +713,10 @@
     const M = root.DVMeasurements;
     const mode = typeof controller.viewerToolMode === "string" && controller.viewerToolMode.startsWith("measure-") ? controller.viewerToolMode.slice(8) : null;
     let keyImage = null;
-    if (typeof root.KeyImages !== "undefined" && root.KeyImages.isActive() && !tileMiss) {
-      if (tileCell >= 0 && typeof root.KeyImages.markState === "function") {
+    if (typeof DV.KeyImages !== "undefined" && DV.KeyImages.isActive() && !tileMiss) {
+      if (tileCell >= 0 && typeof DV.KeyImages.markState === "function") {
         // A tile right-clicked: that tile's image (the HUD star is the first tile's).
-        keyImage = root.KeyImages.markState(controller, { cell: tileCell });
+        keyImage = DV.KeyImages.markState(controller, { cell: tileCell });
       } else {
         // The pane's HUD star (key-images.js refreshStars) already says whether this image can be marked and is.
         const star = controller.$root && controller.$root.find(".hud-key")[0];
@@ -721,8 +725,8 @@
     }
     const surface = grid.surfaces && grid.surfaces.get(controller.surfaceId);
     const registration = grid.paneLink && grid.paneLink.registration ? grid.paneLink.registration.menuState(controller) : null;
-    const fusion = typeof root.PaneFusion !== "undefined" && controller.selectedSeries ? root.PaneFusion.menuState(grid, controller) : null;
-    const fusionLayer = typeof root.PaneFusion !== "undefined" && typeof root.PaneFusion.layerMenuState === "function" ? root.PaneFusion.layerMenuState(controller) : null;
+    const fusion = typeof DV.PaneFusion !== "undefined" && controller.selectedSeries ? DV.PaneFusion.menuState(grid, controller) : null;
+    const fusionLayer = typeof DV.PaneFusion !== "undefined" && typeof DV.PaneFusion.layerMenuState === "function" ? DV.PaneFusion.layerMenuState(controller) : null;
     // A slide is never in a link group: its menu offers no link-group choice (one would only set its next stack's group).
     const slidePane = typeof controller._slideOwnsPane === "function" ? controller._slideOwnsPane() : !!(controller.slideViewport && controller.slideViewport.active);
     const link = !slidePane && grid.paneLink && typeof grid.paneLink.linkState === "function" ? grid.paneLink.linkState(controller) : null;
@@ -740,7 +744,7 @@
       controls,
       // A tool the measure panel hides for the pane's kind (ViewportKinds.applyToolbarKind) is not offered here either.
       measureTools: M ? M.TOOL_NAMES.filter((name) => {
-        const button = doc.querySelector(`[data-measure-tool="${name}"]`);
+        const button = toolbarOf(doc).querySelector(`[data-measure-tool="${name}"]`);
         return !button || button.style.display !== "none"; // its own style: the panel itself is closed most of the time
       }).map((name) => ({ name, label: M.TOOLS[name].label, key: M.TOOLS[name].key })) : [],
       measureMode: mode,
@@ -774,14 +778,14 @@
     if (!controller || controller.destroyed || grid.activeController !== controller) return;
     if (action.click) {
       // The toolbar lives on the owner page, also for a menu opened on another screen.
-      root.$(action.click).trigger("click");
+      DV.$(action.click).trigger("click");
     } else if (action.measure) {
       // Like the measure panel's tool list: choose, never toggle off.
       if (controller.viewerToolMode !== `measure-${action.measure}`) controller.toggleMeasureTool(action.measure);
     } else if (action.run === "toggleVolumeRendering") {
       if (typeof controller.toggleVolumeRendering === "function") controller.toggleVolumeRendering().catch(() => {});
     } else if (action.run === "autoWindowLevel") {
-      if (controller.isImageSelectionActive()) controller.selectWindowLevelPreset(VC_WINDOW_LEVEL_AUTO_INDEX); // eslint-disable-line no-undef
+      if (controller.isImageSelectionActive()) controller.selectWindowLevelPreset(DV.VC_WINDOW_LEVEL_AUTO_INDEX); // eslint-disable-line no-undef
     } else if (action.tileGrid) {
       controller.setTileGrid(action.tileGrid);
     } else if (action.run === "slidePinLevel") {
@@ -799,22 +803,22 @@
       if (cell >= 0 && tileImage && tiles && tiles.active) {
         cell = cellShowing(tiles, tileImage, tileCell);
         if (cell < 0) {
-          if (typeof root.setStatusText === "function") root.setStatusText("The tile's image is no longer on screen: nothing was marked");
+          if (typeof DV.setStatusText === "function") DV.setStatusText("The tile's image is no longer on screen: nothing was marked");
           return;
         }
       }
-      if (typeof root.KeyImages !== "undefined") root.KeyImages.toggleActive({ cell });
+      if (typeof DV.KeyImages !== "undefined") DV.KeyImages.toggleActive({ cell });
     } else if (action.run === "maximize") {
       grid.toggleMaximize(controller);
     } else if (action.fusion) {
-      if (typeof root.PaneFusion !== "undefined") {
-        Promise.resolve(root.PaneFusion.perform(action.fusion, grid, controller)).catch((error) => console.error(error));
+      if (typeof DV.PaneFusion !== "undefined") {
+        Promise.resolve(DV.PaneFusion.perform(action.fusion, grid, controller)).catch((error) => console.error(error));
       }
     } else if (action.wlPreset != null) {
       controller.selectWindowLevelPreset(action.wlPreset);
     } else if (action.run === "invert") {
       // Through the toolbar's Invert checkbox, so it and the pane stay in step.
-      const box = root.$ ? root.$("#viewer-invert-toggle") : null;
+      const box = DV.$ ? DV.$("#viewer-invert-toggle") : null;
       if (box && box.length) box.prop("checked", !inverted(controller)).trigger("change");
       else controller.toggleViewerImageInvert();
     } else if (action.run === "fit") {
@@ -974,7 +978,7 @@
     closeSubmenusBelow(level);
     const sub = renderMenu(current.doc, item.items, { submenu: true });
     wireMenu(sub);
-    current.doc.body.appendChild(sub);
+    DV.layerOf(current.doc).appendChild(sub);
     current.subs.push({ menu: sub, parent: row });
     row.setAttribute("aria-expanded", "true");
     row.classList.add("vp-ctx-open");
@@ -1073,7 +1077,7 @@
     const doc = controller.doc || root.document;
     const win = controller.win || doc.defaultView || root;
     // The thumbnails' key-image menu (key-images.js) is the other custom menu: only one shows.
-    if (root.$) root.$(".kis-menu").remove();
+    if (DV.$) DV.$(".kis-menu").remove();
     // The pane menu on a tile (a right-click in tile mode) acts on that tile: its key image item marks the tile's image.
     const tiles = controller.tileMode;
     const tileCell = !only && tiles && tiles.active && typeof tiles.cellAtClient === "function" ? tiles.cellAtClient(clientX, clientY) : -1;
@@ -1087,7 +1091,7 @@
     const tileImage = tileCell >= 0 ? tiles.cellPosition(tileCell) : null;
     current = { doc, win, menu, subs: [], ctx: { grid, controller, tileCell, tileImage }, cleanup: [], opener };
     wireMenu(menu);
-    doc.body.appendChild(menu);
+    DV.layerOf(doc).appendChild(menu);
     const size = menu.getBoundingClientRect();
     const x = alignRight && Number.isFinite(anchorRight) ? anchorRight - size.width : clientX;
     const y = anchor === "above" ? clientY - size.height : clientY;

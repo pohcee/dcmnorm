@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { expectStudyClock, withTz } = require("./study-clock.js");
 
 globalThis.DVPrivateTags = require("../src/viewer/private-tags.js");
-globalThis.supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
+(globalThis.DV = globalThis.DV || {}).supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
 
 let C, E, P, wasm;
 test.before(async () => {

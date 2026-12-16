@@ -57,6 +57,7 @@
   else root.DVTileLayer = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
+  const DV = (globalThis.DV = globalThis.DV || {});
 
   const TILE_CACHE_BUDGET_BYTES = 256 * 1024 * 1024;
 
@@ -254,11 +255,11 @@ void main() {
 
   function buildPrograms(gl) {
     const build = (fs, names) => {
-      const program = gpuCompileProgram(gl, QUAD_VS, fs);
-      return { program, uniforms: gpuCollectUniformLocations(gl, program, names) };
+      const program = DV.gpuCompileProgram(gl, QUAD_VS, fs);
+      return { program, uniforms: DV.gpuCollectUniformLocations(gl, program, names) };
     };
     return {
-      gray: build(grayFs(VOI_WINDOW_GLSL), GRAY_UNIFORMS),
+      gray: build(grayFs(DV.VOI_WINDOW_GLSL), GRAY_UNIFORMS),
       color: build(COLOR_FS, COLOR_UNIFORMS),
       fill: build(FILL_FS, FILL_UNIFORMS),
     };
@@ -284,17 +285,17 @@ void main() {
       this.onContextLost = null;
       this.onContextRestored = null;
       this._textures = new Map(); // key -> { texture, kind: "gray" | "color", bytes, rescaleSlope, effectiveIntercept, invert, defaultWindowCenter, defaultWindowWidth }
-      this._shared = typeof GpuSharedContext !== "undefined" ? GpuSharedContext.forCanvas(canvas) : null;
+      this._shared = typeof DV.GpuSharedContext !== "undefined" ? DV.GpuSharedContext.forCanvas(canvas) : null;
       if (this._shared) {
         this.gl = this._shared.gl;
         this._shared.attach(this);
       } else {
         // The shared context is off (?gpuShared=0) or failed: this pane's canvas gets its own context.
-        const gl = typeof gpuCreateContext === "function" ? gpuCreateContext(canvas) : null;
+        const gl = typeof DV.gpuCreateContext === "function" ? DV.gpuCreateContext(canvas) : null;
         if (!gl) throw new Error("WebGL2 is not available for the tile layer");
         this.gl = gl;
         this._ownsContext = true;
-        gpuCountContext("perPane");
+        DV.gpuCountContext("perPane");
         // Like GpuVolumeRenderer's per-pane context: no webglcontextlost listener of its own, so onContextLost never
         // fires in this mode (parity with the volume renderer, not a regression).
       }
@@ -361,7 +362,7 @@ void main() {
     async uploadAsync(key, source) {
       const meta = source && source.texture;
       if (meta && meta.compression === "gzip" && source.dataBytes) {
-        const dataBytes = await gpuGunzipBytes(source.dataBytes);
+        const dataBytes = await DV.gpuGunzipBytes(source.dataBytes);
         return this.upload(key, { ...source, texture: { ...meta, compression: "none" }, dataBytes });
       }
       return this.upload(key, source);
@@ -380,8 +381,8 @@ void main() {
       }
       const bytes = data instanceof Uint8Array ? data : new Uint8Array(data.buffer || data, data.byteOffset || 0, data.byteLength);
       const { width, height } = meta;
-      if (gpuIsColorSampleFormat(meta.sampleFormat)) {
-        const color = gpuColorFormat(gl, meta.sampleFormat);
+      if (DV.gpuIsColorSampleFormat(meta.sampleFormat)) {
+        const color = DV.gpuColorFormat(gl, meta.sampleFormat);
         if (bytes.length !== width * height * color.bytes) throw new Error(`Tile texture byte count (${bytes.length}) does not match ${width}x${height} ${meta.sampleFormat}`);
         gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
         gl.texImage2D(gl.TEXTURE_2D, 0, color.internalFormat, width, height, 0, color.format, gl.UNSIGNED_BYTE, bytes);
@@ -391,7 +392,7 @@ void main() {
       const slope = meta.rescaleSlope != null && Number.isFinite(Number(meta.rescaleSlope)) ? Number(meta.rescaleSlope) : 1;
       const intercept = meta.rescaleIntercept != null && Number.isFinite(Number(meta.rescaleIntercept)) ? Number(meta.rescaleIntercept) : 0;
       // Never deferred and never in place: the caller's bytes stay as they are (this module's doc).
-      const { samples, effectiveIntercept } = gpuGraySamplesFromBytes({ ...meta, rescaleSlope: slope, rescaleIntercept: intercept }, bytes);
+      const { samples, effectiveIntercept } = DV.gpuGraySamplesFromBytes({ ...meta, rescaleSlope: slope, rescaleIntercept: intercept }, bytes);
       if (samples.length !== width * height) throw new Error(`Tile texture sample count (${samples.length}) does not match ${width}x${height}`);
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16UI, width, height, 0, gl.RED_INTEGER, gl.UNSIGNED_SHORT, samples);
@@ -461,7 +462,7 @@ void main() {
             gl.uniform1f(u.uRescaleSlope, entry.rescaleSlope);
             gl.uniform1f(u.uRescaleIntercept, entry.effectiveIntercept);
             gl.uniform1f(u.uWindowCenter, center != null ? center : 0);
-            gl.uniform1f(u.uWindowWidth, gpuWindowWidth(width, entry.defaultWindowFromRange));
+            gl.uniform1f(u.uWindowWidth, DV.gpuWindowWidth(width, entry.defaultWindowFromRange));
             gl.uniform1i(u.uInvert, !!invert !== entry.invert ? 1 : 0);
           } else {
             gl.uniform1i(u.uInvert, invert ? 1 : 0);
@@ -503,7 +504,7 @@ void main() {
         PROGRAMS.delete(this.gl);
         const lose = this.gl.getExtension("WEBGL_lose_context");
         if (lose) lose.loseContext();
-        if (this._ownsContext) GPU_CONTEXT_STATS.released++;
+        if (this._ownsContext) DV.GPU_CONTEXT_STATS.released++;
       }
       this.gl = null;
       this.disposed = true;

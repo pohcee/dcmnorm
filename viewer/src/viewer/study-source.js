@@ -62,6 +62,7 @@
  *
  * Plain global (classic script) like the other viewer modules; module.exports under node for tests.
  */
+(function (DV) {
 
 const DV_SOURCE_CAPABILITIES = Object.freeze([
   "metadata",
@@ -129,3 +130,7 @@ if (typeof window !== "undefined") window.DVStudySource = DVStudySource;
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { DVStudySource, DV_SOURCE_CAPABILITIES, DV_LOCAL_ONLY_CAPABILITIES, dvSourceCan };
 }
+
+// What other files use.
+Object.assign(DV, { dvSourceCan });
+})((globalThis.DV = globalThis.DV || {}));

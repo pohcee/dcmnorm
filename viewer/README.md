@@ -19,19 +19,41 @@ version in `../Cargo.toml`. The package version must also match the workspace ve
 
 ## Layout
 
-`app/index.html` is the page; it loads `../src/...`, so serve `viewer/` and open `app/index.html`. `src/core/` holds the
-DOM-free ES modules (read-seam providers, the index pass, the decode pool and worker, the import engine, viewer-core);
-`src/viewer/` the viewer UI (classic scripts); `src/start.js` `DcmnormViewer.start`. Vendored packages live in
-`app/vendor/`. `scripts/closure.mjs` (`collectAppFiles()`) lists every file the page loads.
+`src/index.js` is the package's entry: `mount(element, options)` builds the viewer in an element of any page. `app/index.html`
+is the viewer's own page, whose `page.js` calls it; it loads `../src/...`, so serve `viewer/` and open `app/index.html`.
+
+- `src/shell/`: what `mount` puts on the page. `markup.js` is all of the viewer's markup. `load.js` lists its classic scripts, in
+  order. `viewer.css`, its styles, and `jquery.js`, its private jQuery and Bootstrap, are made from their sources.
+- `src/core/`: the DOM-free ES modules (read-seam providers, the index pass, the decode pool and worker, the import engine,
+  viewer-core).
+- `src/viewer/`: the viewer UI, classic scripts; `src/start.js`: `DcmnormViewer.start`, which `mount` calls.
+- `app/css/`: the sources of the styles; `app/vendor/`: the vendored packages.
+
+`scripts/closure.mjs` (`collectAppFiles()`) lists every file the page loads.
+
+## Changing the UI
+
+- **Markup** goes in `src/shell/markup.js`. A dropdown or dialog uses `data-dv-toggle`, not `data-toggle`, so that a page's own
+  Bootstrap leaves it alone.
+- **Styles**: edit `app/css/*.css`, then `npm run build:css`, which confines every rule to the viewer's element in
+  `src/shell/viewer.css`. A test fails if that file is out of date; the same goes for `npm run build:jquery`.
+- **Scripts**: a new file goes in the list in `src/shell/load.js`. Files share names through the `DV` object
+  (`Object.assign(DV, {...})` at a file's end, `DV.name` elsewhere) and put nothing else but `DV*` names on `window`. `DV.$` is the viewer's
+  jQuery: it finds and builds only in the viewer's element (`DV.root`); `DV.byId(id)` is `getElementById` there.
+- HTML text written by a script has no `style=` attribute: a page's policy may refuse it. Use a class, or the element's
+  `style` object. In `markup.js` it is fine.
+- What is added to `document.body` or `document.head` is on the host's page: add it to `DV.root`. A listener on
+  `window` or `document` is removed when the viewer is closed.
 
 ## Starting the viewer
 
-The page starts `DcmnormViewer.start()` on its own (the open screen). A host page that wants to start it itself sets
-`data-dv-autostart="false"` on `<html>` or `<body>` (or `window.DV_AUTOSTART = false`) and calls
-`DcmnormViewer.start({ provider | source, sink, plugins, branding })`: with a provider (spec section 5.1, e.g.
-`new DVProviders.FileListProvider(files)`) or a host's own StudySource the study opens without the pick screen. The
-returned session's `close()` tears it down. The full host API, error codes and current limits are in
-[docs/viewer.md](../docs/viewer.md).
+```js
+import { mount } from "./viewer/src/index.js";
+const session = await mount(document.querySelector("#viewer"), { provider /* or source, sink, plugins, branding */ });
+```
+
+The returned session's `close()` takes the viewer off the page again. The host API, what the page needs, the error codes and
+the current limits are in [docs/viewer.md](../docs/viewer.md).
 
 See [bench/README.md](bench/README.md) for the benchmark harness (`npm run bench`).
 

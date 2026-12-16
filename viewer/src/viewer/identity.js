@@ -9,6 +9,7 @@
 // Plain global (classic script, after hooks.js); module.exports under node for tests.
 (function (root) {
   "use strict";
+  var DV = (globalThis.DV = globalThis.DV || {});
 
   var STORAGE_KEY = "dv-identity-name";
   var MAX_NAME = 64;
@@ -77,7 +78,7 @@
 
   // The modal is Bootstrap's when jQuery has it, else shown by style.
   function setShown(modal, shown) {
-    var $ = root && root.jQuery;
+    var $ = DV.$;
     if ($ && $.fn && typeof $.fn.modal === "function") {
       $(modal).modal(shown ? "show" : "hide");
       return;
@@ -87,7 +88,7 @@
 
   // Bootstrap's hidden.bs.modal (Esc, a backdrop click) on the shown modal; without jQuery, Escape on the modal itself.
   function onDismissed(modal, fn) {
-    var $ = root && root.jQuery;
+    var $ = DV.$;
     if ($ && $.fn && typeof $.fn.modal === "function") {
       $(modal).on("hidden.bs.modal", fn);
       return function () { $(modal).off("hidden.bs.modal", fn); };
@@ -101,7 +102,7 @@
   // resolves once it is hidden, so that late event is never taken for a dismissal of the next prompt (nor hides it).
   // Bootstrap hides the element first and then fades the backdrop: a backdrop still there is a hide still going on.
   function whenHidden(modal) {
-    var $ = root && root.jQuery;
+    var $ = DV.$;
     if (!$ || !$.fn || typeof $.fn.modal !== "function") return Promise.resolve();
     var data = $(modal).data("bs.modal");
     if (!data || data.isShown || (!$(modal).is(":visible") && !data.$backdrop)) return Promise.resolve();
@@ -118,10 +119,11 @@
   }
 
   function ask(doc, prefill) {
-    var modal = doc && doc.getElementById("dv-identity-modal");
-    var input = doc && doc.getElementById("dv-identity-name");
-    var save = doc && doc.getElementById("dv-identity-save");
-    var cancel = doc && doc.getElementById("dv-identity-cancel");
+    var find = function (id) { return doc && (DV.byId ? DV.byId(id, doc) : doc.getElementById(id)); };
+    var modal = find("dv-identity-modal");
+    var input = find("dv-identity-name");
+    var save = find("dv-identity-save");
+    var cancel = find("dv-identity-cancel");
     if (!modal || !input || !save || !cancel) return Promise.reject(new Error("the page has no #dv-identity-modal"));
     return whenHidden(modal).then(function () {
       return prompt(modal, input, save, cancel, prefill);
@@ -178,7 +180,7 @@
 
   var shared = null;
   function forSession() {
-    var viewer = root && root.DcmnormViewer;
+    var viewer = root && DV.DcmnormViewer;
     if (viewer && typeof viewer.identity === "function") {
       var plugged = viewer.identity();
       if (plugged) return plugged;

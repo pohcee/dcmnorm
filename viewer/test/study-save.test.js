@@ -7,7 +7,7 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 
 globalThis.DVPrivateTags = require("../src/viewer/private-tags.js");
-globalThis.supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
+(globalThis.DV = globalThis.DV || {}).supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
 const Measurements = require("../src/viewer/measurements.js");
 globalThis.DVMeasurements = Measurements;
 const Hooks = require("../src/viewer/hooks.js");
@@ -535,7 +535,7 @@ test("storeRegistration writes a REG through the sink; the next save of the pair
   assert.equal(second.seriesUid, first.seriesUid);
   const k = JSON.parse(wasm.readJson(second.bytes));
   assert.equal(k.RegistrationSequence[1].MatrixRegistrationSequence[0].RegistrationTypeCodeSequence[0].CodeValue, "125024", "rigid: image content-based");
-  assert.ok(globalThis.supersededSopUids(v.entry.metadata).has(first.sopInstanceUid));
+  assert.ok(globalThis.DV.supersededSopUids(v.entry.metadata).has(first.sopInstanceUid));
   // Another one-off save running (Save as DICOM image): refused, and the status line says so.
   let release;
   v.sink.gate = new Promise((r) => { release = r; });
@@ -561,13 +561,15 @@ test("Save registration to study from the pane controller: the REG lands in the 
   const { PaneRegistration } = require("../src/viewer/registration-controller.js");
   const v = await viewer();
   v.sink.capabilities.add("reg");
-  const globals = {
+  const shared = {
     ...FR,
     getSeriesImageInstances: (series) => series.instances,
     plgText: (x) => (Array.isArray(x) ? String(x[0]) : x == null ? "" : String(x)),
-    DVStudySave: v.SS,
-    window: { DcmnormViewer: { can: () => false, plugins: () => ({}), sink: () => v.sink } },
+    DcmnormViewer: { can: () => false, plugins: () => ({}), sink: () => v.sink },
   };
+  const sharedBefore = { ...globalThis.DV };
+  Object.assign(globalThis.DV, shared);
+  const globals = { DVStudySave: v.SS, window: {} };
   const saved = {};
   for (const [k, val] of Object.entries(globals)) {
     saved[k] = Object.prototype.hasOwnProperty.call(globalThis, k) ? globalThis[k] : undefined;
@@ -615,6 +617,8 @@ test("Save registration to study from the pane controller: the REG lands in the 
     const j = JSON.parse(wasm.readJson(reg.bytes));
     assert.deepEqual(j.RegistrationSequence[1].MatrixRegistrationSequence[0].MatrixSequence[0].FrameOfReferenceTransformationMatrix.split("\\").map(Number).slice(0, 4), [1, 0, 0, 4]);
   } finally {
+    for (const k of Object.keys(shared)) delete globalThis.DV[k];
+    Object.assign(globalThis.DV, sharedBefore);
     for (const [k, val] of Object.entries(saved)) {
       if (val === undefined) delete globalThis[k];
       else globalThis[k] = val;
@@ -733,7 +737,7 @@ test("a split series whose second group fails to store: the stored group never s
   assert.equal(out.stored.length, 1);
   const newA = v.sink.calls[1].objects.find((o) => !holdsB(o));
   assert.deepEqual(markerOfObj(newA).supersedes, [oldA], "not the failed group's old object");
-  const hidden = globalThis.supersededSopUids(v.entry.metadata);
+  const hidden = globalThis.DV.supersededSopUids(v.entry.metadata);
   assert.ok(hidden.has(oldA));
   assert.ok(!hidden.has(oldB), "the old object whose replacement failed stays current");
   assert.equal(v.record("b").gsps, null, "b is unsaved");
@@ -747,7 +751,7 @@ test("a split series whose second group fails to store: the stored group never s
   const supersededNow = third.flatMap((o) => markerOfObj(o).supersedes);
   assert.ok(supersededNow.includes(oldB), "the next save supersedes it");
   assert.ok(supersededNow.includes(newA.sopInstanceUid));
-  assert.ok(globalThis.supersededSopUids(v.entry.metadata).has(oldB));
+  assert.ok(globalThis.DV.supersededSopUids(v.entry.metadata).has(oldB));
   assert.equal(v.SS.state().dirty.measurements, 0);
   v.close();
 });
@@ -781,7 +785,7 @@ for (const failSecond of [true, false]) {
     const written = v.sink.calls.slice(1).flatMap((c) => c.objects);
     // Two groups now; when b's group (the first call) stores nothing, the deferred group is not stored either.
     assert.equal(written.length, failSecond ? 1 : 2);
-    const hidden = globalThis.supersededSopUids(v.entry.metadata);
+    const hidden = globalThis.DV.supersededSopUids(v.entry.metadata);
     if (failSecond) {
       assert.ok(!hidden.has(old.sopInstanceUid), "b's group failed: the old object holding b stays current");
       assert.ok(!written.some((o) => markerOfObj(o).supersedes.includes(old.sopInstanceUid)));
@@ -794,7 +798,7 @@ for (const failSecond of [true, false]) {
       await v.SS.save();
       const again = v.sink.calls.slice(before).flatMap((c) => c.objects);
       assert.ok(again.some((o) => markerOfObj(o).supersedes.includes(old.sopInstanceUid)), "the next save supersedes it");
-      assert.ok(globalThis.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid));
+      assert.ok(globalThis.DV.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid));
     } else {
       assert.ok(hidden.has(old.sopInstanceUid), "both groups stored: superseded");
     }
@@ -852,7 +856,7 @@ test("m1: a download where another group fails to encode leaves the spanning old
   const after = v.sink.calls.slice(calls);
   assert.equal(after.length, 1, "one store call: one download");
   assert.ok(!after.flatMap((c) => c.objects).some((o) => markerOfObj(o).supersedes.includes(old.sopInstanceUid)), "nothing supersedes the old object");
-  assert.ok(!globalThis.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid), "it stays current");
+  assert.ok(!globalThis.DV.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid), "it stays current");
   assert.equal(v.record("b").gsps, null, "b is unsaved");
   v.close();
 });
@@ -866,14 +870,14 @@ test("CR 4903411869: an old object a deferred group carried stays spanning: a se
   failB = true;
   v.add({ id: "c", sop: sop.mr, series: ser.mr }); // another series: stores, so the deferred group is built and stored
   await v.SS.save();
-  assert.ok(!globalThis.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid), "b failed: the old object stays");
+  assert.ok(!globalThis.DV.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid), "b failed: the old object stays");
   // Again with b failing: a's group must still not supersede the old object holding b.
   v.store.update("a", { points: [[2, 2], [6, 6]] });
   await v.SS.save();
-  assert.ok(!globalThis.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid), "still current while b fails");
+  assert.ok(!globalThis.DV.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid), "still current while b fails");
   failB = false;
   await v.SS.save();
-  assert.ok(globalThis.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid), "superseded once b stores");
+  assert.ok(globalThis.DV.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid), "superseded once b stores");
   assert.equal(v.SS.state().dirty.measurements, 0);
   v.close();
 });
@@ -902,7 +906,7 @@ test("I6: when the first store stores nothing, the deferred group is not stored 
   assert.equal(v.sink.calls.length - calls, 1, "no second store call");
   assert.equal(v.record("a").gsps, null);
   assert.equal(v.record("b").gsps, null);
-  assert.ok(!globalThis.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid));
+  assert.ok(!globalThis.DV.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid));
   v.close();
 });
 

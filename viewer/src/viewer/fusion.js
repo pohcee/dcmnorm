@@ -34,6 +34,7 @@
  *
  * Pure helpers (fsn*) are exported for node tests; PaneFusion needs the viewer's globals.
  */
+(function (DV) {
 const FSN_OVERLAY_MODALITIES = new Set(["PT", "NM", "MR", "CT"]);
 const FSN_MIN_OVERLAY_DIM = 32;
 const FSN_DEFAULT_OPACITY = { PT: 0.6, NM: 0.6, MR: 0.5, CT: 0.5 };
@@ -229,7 +230,7 @@ function fsnOverlayRefusal(seriesInfo, baseSeries, { geometry = null, baseGeomet
 // (test/fusion.test.js) they come from their own files.
 const FSN_SHARED_FILES = { hpPlaneFromOrientation: "./hanging-protocol.js", plgFrameGeometry: "./pane-link-geometry.js", plgFrameCount: "./pane-link-geometry.js" };
 function fsnShared(name) {
-  const fn = typeof globalThis !== "undefined" ? globalThis[name] : undefined;
+  const fn = globalThis.DV ? globalThis.DV[name] : undefined;
   if (typeof fn === "function") return fn;
   if (typeof module !== "undefined" && module.exports && typeof require === "function") return require(FSN_SHARED_FILES[name])[name];
   return null;
@@ -332,11 +333,11 @@ class PaneFusion {
   // `geometry: false` leaves out the base's drop rules.
   static unavailableReason(controller, { overlay = false, geometry = true } = {}) {
     if (!controller || !controller.selectedSeries) return "No series in this pane";
-    if (!(typeof resolveGpuRenderMode === "function" && resolveGpuRenderMode())) return "Fusion and colour maps need GPU rendering (WebGL2), which this browser or device does not offer";
+    if (!(typeof DV.resolveGpuRenderMode === "function" && DV.resolveGpuRenderMode())) return "Fusion and colour maps need GPU rendering (WebGL2), which this browser or device does not offer";
     const find = (series, sop) => controller.findInstanceMetadataBySop(series, sop);
-    if (!MprController.isMprAvailable(controller.selectedSeries, find)) return "Fusion and colour maps need a volume (a CT, MR or PET slice stack)";
+    if (!DV.MprController.isMprAvailable(controller.selectedSeries, find)) return "Fusion and colour maps need a volume (a CT, MR or PET slice stack)";
     if (controller.mprController && controller.mprController.isVolumeRendering && controller.mprController.isVolumeRendering()) return "Not in 3D: switch the pane to a plane or the stack";
-    if (overlay && !(typeof gpuSharedContextEnabled === "function" && gpuSharedContextEnabled())) return "Fusion needs the shared GPU context (?gpuShared=0 is set)";
+    if (overlay && !(typeof DV.gpuSharedContextEnabled === "function" && DV.gpuSharedContextEnabled())) return "Fusion needs the shared GPU context (?gpuShared=0 is set)";
     // The drop rules for the pane's own series: an overlay needs the base's geometry too (a colour map does not).
     if (overlay && geometry) {
       const reason = PaneFusion._baseGeometryReason(controller);
@@ -355,7 +356,7 @@ class PaneFusion {
   static overlayRefusal(controller, entry, seriesInfo) {
     const base = controller && controller.selectedSeries;
     const baseGeometry = base ? fsnCachedGeometry(base, (s, p) => controller.findInstanceMetadataBySop(s, p)) : null;
-    const geometry = seriesInfo && entry ? fsnCachedGeometry(seriesInfo, (s, p) => findInstanceMetadataInStudy(entry.metadata, s, p)) : null;
+    const geometry = seriesInfo && entry ? fsnCachedGeometry(seriesInfo, (s, p) => DV.findInstanceMetadataInStudy(entry.metadata, s, p)) : null;
     return fsnOverlayRefusal(seriesInfo, base, { geometry, baseGeometry });
   }
 
@@ -373,7 +374,7 @@ class PaneFusion {
     if (!seriesInfo) return null;
     const refusal = PaneFusion.overlayRefusal(controller, entry, seriesInfo);
     if (refusal) return refusal;
-    if (!MprController.isMprAvailable(seriesInfo, (s, p) => findInstanceMetadataInStudy(entry.metadata, s, p))) return "not a volume";
+    if (!DV.MprController.isMprAvailable(seriesInfo, (s, p) => DV.findInstanceMetadataInStudy(entry.metadata, s, p))) return "not a volume";
     return PaneFusion.for(controller)._transformFor(entry, seriesInfo) ? null : "not registered";
   }
 
@@ -391,13 +392,13 @@ class PaneFusion {
       entry.seriesList.forEach((seriesInfo, seriesIndex) => {
         // Not a volume / the pane's own series: not listed. One the drop rules refuse: listed, disabled, with why.
         if (fsnOverlayRefusal(seriesInfo, controller.selectedSeries)) return;
-        if (!MprController.isMprAvailable(seriesInfo, (s, p) => findInstanceMetadataInStudy(entry.metadata, s, p))) return;
+        if (!DV.MprController.isMprAvailable(seriesInfo, (s, p) => DV.findInstanceMetadataInStudy(entry.metadata, s, p))) return;
         const refusal = PaneFusion.overlayRefusal(controller, entry, seriesInfo);
         const transform = fusion._transformFor(entry, seriesInfo);
         const prior = entry !== controller.studyEntry ? fusion._studyDateLabel(entry) : "";
         out.push({
           studyEntry: entry, seriesIndex, seriesInfo, transform, refusal,
-          label: `${fsnModality(seriesInfo.modality)} · ${getSeriesDisplayLabel(seriesInfo)}${prior ? ` (${prior})` : ""}`,
+          label: `${fsnModality(seriesInfo.modality)} · ${DV.getSeriesDisplayLabel(seriesInfo)}${prior ? ` (${prior})` : ""}`,
         });
       });
     }
@@ -425,8 +426,8 @@ class PaneFusion {
   setBaseColormap(id) {
     // Fusion and colour maps are never tiled: tile mode goes off first.
     if (id && typeof this.controller.setTileGrid === "function") this.controller.setTileGrid("1x1");
-    this.baseColormap = id && cmFindColormap(id) ? id : null;
-    this._baseLut = this.baseColormap ? cmBuildLookupTable(this.baseColormap) : null;
+    this.baseColormap = id && DV.cmFindColormap(id) ? id : null;
+    this._baseLut = this.baseColormap ? DV.cmBuildLookupTable(this.baseColormap) : null;
     this._sync();
     this.redraw();
   }
@@ -436,27 +437,27 @@ class PaneFusion {
     const why = PaneFusion.unavailableReason(c, { overlay: true });
     if (why) return this._refuse(why);
     const refusal = PaneFusion.overlayRefusal(c, studyEntry, seriesInfo);
-    if (refusal) return this._refuse(`Cannot fuse ${getSeriesDisplayLabel(seriesInfo)}: ${refusal}`);
+    if (refusal) return this._refuse(`Cannot fuse ${DV.getSeriesDisplayLabel(seriesInfo)}: ${refusal}`);
     const transform = this._transformFor(studyEntry, seriesInfo);
     if (!transform) {
-      return this._refuse(`${getSeriesDisplayLabel(seriesInfo)} is in another frame of reference and not registered to this series. ` +
+      return this._refuse(`${DV.getSeriesDisplayLabel(seriesInfo)} is in another frame of reference and not registered to this series. ` +
         "Turn on Link with both series on screen to register it (pane menu > Registration), then fuse.");
     }
     if (typeof c.setTileGrid === "function") c.setTileGrid("1x1"); // fusion is never tiled
     this.removeOverlay({ quiet: true });
     // Unconfirmed: the overlay loads but stays hidden until the reader aligns the pair; say how now.
     const unconfirmed = fsnUnconfirmedMessage(transform);
-    if (unconfirmed) this._refuse(`${getSeriesDisplayLabel(seriesInfo)}: ${unconfirmed}`);
+    if (unconfirmed) this._refuse(`${DV.getSeriesDisplayLabel(seriesInfo)}: ${unconfirmed}`);
     this._watchRegistry();
     const modality = fsnModality(seriesInfo.modality);
     const metadata = this._firstMetadata(studyEntry, seriesInfo);
-    const suv = modality === "PT" ? suvBodyWeightFactor(metadata) : { factor: null, reason: "not PET" };
-    const colormap = cmDefaultColormap(modality);
+    const suv = modality === "PT" ? DV.suvBodyWeightFactor(metadata) : { factor: null, reason: "not PET" };
+    const colormap = DV.cmDefaultColormap(modality);
     this.overlay = {
-      studyEntry, seriesInfo, modality, label: getSeriesDisplayLabel(seriesInfo),
+      studyEntry, seriesInfo, modality, label: DV.getSeriesDisplayLabel(seriesInfo),
       units: String((metadata && metadata.Units) || ""), suv,
-      colormap, lut: cmBuildLookupTable(colormap), opacity: FSN_DEFAULT_OPACITY[modality] || 0.5,
-      transparentBelow: cmTransparentBelowDefault(modality), window: null,
+      colormap, lut: DV.cmBuildLookupTable(colormap), opacity: FSN_DEFAULT_OPACITY[modality] || 0.5,
+      transparentBelow: DV.cmTransparentBelowDefault(modality), window: null,
       transform, renderer: null, state: "loading", message: "", downsampled: false, hidden: false,
     };
     // Said by the toast above already: the status bar / toast for a message is once per change (_announce).
@@ -518,9 +519,9 @@ class PaneFusion {
   }
 
   setOverlayColormap(id) {
-    if (!this.overlay || !cmFindColormap(id)) return;
+    if (!this.overlay || !DV.cmFindColormap(id)) return;
     this.overlay.colormap = id;
-    this.overlay.lut = cmBuildLookupTable(id);
+    this.overlay.lut = DV.cmBuildLookupTable(id);
     this._sync();
     this.redraw();
   }
@@ -645,7 +646,7 @@ class PaneFusion {
     const c = this.controller;
     const mpr = c.mprController;
     if (mpr.active || mpr.isResidentVolumeFor(c.selectedSeries) || typeof c._performVolumeUpgrade !== "function") return;
-    if (!MprController.isSeriesEligible(c.selectedSeries)) return;
+    if (!DV.MprController.isSeriesEligible(c.selectedSeries)) return;
     try {
       await c._performVolumeUpgrade(c.selectedSeries, c.currentWindowCenter, c.currentWindowWidth, false);
     } catch (error) {
@@ -655,15 +656,15 @@ class PaneFusion {
 
   async _loadOverlayVolume(ov, token) {
     const c = this.controller;
-    const caps = probeGpuTextureCapabilities();
+    const caps = DV.probeGpuTextureCapabilities();
     const study = ov.studyEntry.studyInstanceUID;
     const series = ov.seriesInfo.seriesInstanceUID;
-    const key = getGpuVolumeCacheKey(study, series);
+    const key = DV.getGpuVolumeCacheKey(study, series);
     const canvas = c.getGpuCanvasElement();
     // Only the window's shared context can hold a second renderer for this canvas: without it (it failed to start) a
     // second renderer would take the pane's own context, and disposing it would lose the pane's.
-    if (!(typeof GpuSharedContext !== "undefined" && GpuSharedContext.forCanvas(canvas))) throw new Error("fusion needs the shared GPU context");
-    const renderer = new GpuVolumeRenderer(canvas);
+    if (!(typeof DV.GpuSharedContext !== "undefined" && DV.GpuSharedContext.forCanvas(canvas))) throw new Error("fusion needs the shared GPU context");
+    const renderer = new DV.GpuVolumeRenderer(canvas);
     ov.renderer = renderer;
     renderer.onContextLost = () => {
       if (this.overlay !== ov) return;
@@ -683,7 +684,7 @@ class PaneFusion {
       const baseBytes = baseMeta ? fsnVolumeBytes([baseMeta.width, baseMeta.height, baseMeta.depth]) : this._estimateBytes(c.studyEntry, c.selectedSeries);
       const target = fsnOverlayTargetMaxDim({
         baseBytes, overlayDims: this._estimateDims(ov.studyEntry, ov.seriesInfo),
-        budgetBytes: typeof gpuMaxStackBytes === "function" ? gpuMaxStackBytes() : 768 * 1024 * 1024, maxDim: caps.max3DTextureSize || 2048,
+        budgetBytes: typeof DV.gpuMaxStackBytes === "function" ? DV.gpuMaxStackBytes() : 768 * 1024 * 1024, maxDim: caps.max3DTextureSize || 2048,
       });
       if (target === 0) throw new Error("the two volumes do not fit this workstation's GPU memory");
       const fetch = (targetMaxDim) => c.source.wsRequest("studies.mprVolumeTexture", {
@@ -693,7 +694,7 @@ class PaneFusion {
       });
       const downsampled = target != null && target < (caps.max3DTextureSize || 2048);
       if (!downsampled) {
-        const cached = typeof opfsVolumeCache !== "undefined" && opfsVolumeCache.getEntry ? await opfsVolumeCache.getEntry(key).catch(() => null) : null;
+        const cached = typeof DV.opfsVolumeCache !== "undefined" && DV.opfsVolumeCache.getEntry ? await DV.opfsVolumeCache.getEntry(key).catch(() => null) : null;
         if (stale()) return null;
         const response = cached
           ? { texture: cached.meta, dataBytes: cached.dataBytes }
@@ -729,7 +730,7 @@ class PaneFusion {
 
   _estimateDims(entry, seriesInfo) {
     const md = this._firstMetadata(entry, seriesInfo) || {};
-    const count = getSeriesImageInstances(seriesInfo).length;
+    const count = DV.getSeriesImageInstances(seriesInfo).length;
     const frames = count === 1 ? Number(md.NumberOfFrames) || 1 : count;
     return [Number(md.Columns) || 0, Number(md.Rows) || 0, frames];
   }
@@ -739,25 +740,25 @@ class PaneFusion {
   }
 
   _firstMetadata(entry, seriesInfo) {
-    const image = getSeriesImageInstances(seriesInfo)[0];
-    return image ? findInstanceMetadataInStudy(entry.metadata, image.seriesInstanceUID, image.sopInstanceUID) : null;
+    const image = DV.getSeriesImageInstances(seriesInfo)[0];
+    return image ? DV.findInstanceMetadataInStudy(entry.metadata, image.seriesInstanceUID, image.sopInstanceUID) : null;
   }
 
   // registration's fusionTransform for this pane and an overlay series (which need not be on screen): a stand-in
   // controller with just what plgPaneLinkDescriptor reads. Without registration (Link never loaded) only one frame.
   _transformFor(entry, seriesInfo) {
     const c = this.controller;
-    const image = getSeriesImageInstances(seriesInfo)[0];
+    const image = DV.getSeriesImageInstances(seriesInfo)[0];
     if (!image || !c.selectedSeries) return null;
     const stand = {
       selectedSeries: seriesInfo, studyEntry: entry,
       getSelectedImageInstance: () => image,
-      findInstanceMetadataBySop: (s, p) => findInstanceMetadataInStudy(entry.metadata, s, p),
+      findInstanceMetadataBySop: (s, p) => DV.findInstanceMetadataInStudy(entry.metadata, s, p),
     };
     const registration = c.paneLink && c.paneLink.registration;
     if (registration && typeof registration.fusionTransform === "function") return registration.fusionTransform(c, stand);
-    const relation = plgPanesComparable(plgPaneLinkDescriptor(stand), plgPaneLinkDescriptor(c), null);
-    return relation.mode === "position" && relation.matrix ? { matrix: relation.matrix, inverse: frInvert(relation.matrix), reason: relation.reason, sources: [], provisional: false, unconfirmed: false, unconfirmedKind: null } : null;
+    const relation = DV.plgPanesComparable(DV.plgPaneLinkDescriptor(stand), DV.plgPaneLinkDescriptor(c), null);
+    return relation.mode === "position" && relation.matrix ? { matrix: relation.matrix, inverse: DV.frInvert(relation.matrix), reason: relation.reason, sources: [], provisional: false, unconfirmed: false, unconfirmedKind: null } : null;
   }
 
   // The registration can change under an overlay (the reader aligns an unconfirmed pair, accepts a rigid preview,
@@ -787,7 +788,7 @@ class PaneFusion {
   }
 
   _refuse(message) {
-    if (typeof setStatusText === "function") setStatusText(message);
+    if (typeof DV.setStatusText === "function") DV.setStatusText(message);
     this._toast(message);
     return false;
   }
@@ -798,10 +799,10 @@ class PaneFusion {
   probeSuffix(clientX, clientY) {
     const ov = this.overlay;
     if (!ov || ov.hidden || ov.state !== "ready" || !ov.renderer || !ov.renderer.volumeMeta || !ov.transform || ov.transform.unconfirmed) return "";
-    const point = plgScreenPointToPatient(this.controller, clientX, clientY);
+    const point = DV.plgScreenPointToPatient(this.controller, clientX, clientY);
     if (!point) return "";
     const meta = ov.renderer.volumeMeta;
-    const voxel = pxpVoxelFromPatientPoint(meta, frApplyPoint(ov.transform.inverse, point));
+    const voxel = DV.pxpVoxelFromPatientPoint(meta, DV.frApplyPoint(ov.transform.inverse, point));
     const raw = ov.renderer.readVolumeValue(Math.round(voxel.x), Math.round(voxel.y), Math.round(voxel.z));
     if (raw == null) return "";
     const text = fsnFormatValue(raw * meta.rescaleSlope + meta.effectiveIntercept, { modality: ov.modality, suvFactor: ov.suv.factor, units: ov.units });
@@ -840,8 +841,8 @@ class PaneFusion {
     if (!fusion || !fusion.active) return null;
     const ov = fusion.overlay;
     const current = ov ? ov.colormap : fusion.baseColormap;
-    const maps = CM_COLORMAPS.map((map) => ({ id: `cmap:${map.id}`, label: map.label, checkable: true, checked: map.id === current }));
-    const mapLabel = (cmFindColormap(current) || {}).label || current;
+    const maps = DV.CM_COLORMAPS.map((map) => ({ id: `cmap:${map.id}`, label: map.label, checkable: true, checked: map.id === current }));
+    const mapLabel = (DV.cmFindColormap(current) || {}).label || current;
     if (!ov) {
       return { items: [
         { id: "colourmap", label: `Colour map: ${mapLabel}`, items: maps },
@@ -931,7 +932,7 @@ class PaneFusion {
     let refused = null;
     const hide = () => { depth = 0; refused = null; zone.classList.remove("visible", "over", "refused"); };
     const show = () => {
-      const drag = typeof currentThumbnailDrag === "function" ? currentThumbnailDrag() : null;
+      const drag = typeof DV.currentThumbnailDrag === "function" ? DV.currentThumbnailDrag() : null;
       refused = PaneFusion.dropRefusal(grid, controller, drag);
       zone.classList.toggle("refused", !!refused);
       zone.textContent = refused ? `Can't fuse: ${refused}` : "Drop here to fuse over this series";
@@ -974,7 +975,7 @@ class PaneFusion {
         return null;
       }).catch((error) => {
         console.error(error);
-        if (typeof setStatusText === "function") setStatusText(error.message || "Failed to fuse");
+        if (typeof DV.setStatusText === "function") DV.setStatusText(error.message || "Failed to fuse");
       });
     });
   }
@@ -1047,7 +1048,7 @@ class PaneFusion {
     if (center == null || !(width > 0)) return null;
     const md = c.getSelectedInstanceMetadata ? c.getSelectedInstanceMetadata() : null;
     const modality = c.selectedSeries && c.selectedSeries.modality;
-    const suv = fsnModality(modality) === "PT" ? suvBodyWeightFactor(md) : { factor: null };
+    const suv = fsnModality(modality) === "PT" ? DV.suvBodyWeightFactor(md) : { factor: null };
     return {
       low: center - width / 2, high: center + width / 2,
       scale: fsnDisplayScale({ modality, suvFactor: suv.factor, units: md && md.Units }),
@@ -1076,7 +1077,7 @@ class PaneFusion {
       return fsnHudLine({
         threeD,
         overlay: {
-          modality: ov.modality, label: ov.label, colormapLabel: (cmFindColormap(ov.colormap) || {}).label || ov.colormap,
+          modality: ov.modality, label: ov.label, colormapLabel: (DV.cmFindColormap(ov.colormap) || {}).label || ov.colormap,
           opacity: ov.opacity, hidden: ov.hidden, state: ov.state, transform: ov.transform,
           windowText: s ? this._windowText(s.low, s.high, s.scale) : "", adjustOverlay: this.adjust === "overlay",
           baseModality: fsnModality(c.selectedSeries && c.selectedSeries.modality),
@@ -1085,7 +1086,7 @@ class PaneFusion {
       });
     }
     const s = this._baseScale();
-    return fsnHudLine({ threeD, base: { colormapLabel: (cmFindColormap(this.baseColormap) || {}).label || this.baseColormap, windowText: s ? this._windowText(s.low, s.high, s.scale) : "" } });
+    return fsnHudLine({ threeD, base: { colormapLabel: (DV.cmFindColormap(this.baseColormap) || {}).label || this.baseColormap, windowText: s ? this._windowText(s.low, s.high, s.scale) : "" } });
   }
 
   // A message the old panel's status showed goes to the status bar once per change; a lost registration also toasts.
@@ -1095,7 +1096,7 @@ class PaneFusion {
     if (text === this._announced) return;
     this._announced = text;
     if (!text) return;
-    if (typeof setStatusText === "function") setStatusText(text);
+    if (typeof DV.setStatusText === "function") DV.setStatusText(text);
     if (ov.message === "Registration lost: overlay hidden") this._toast(text);
   }
 
@@ -1163,7 +1164,7 @@ class PaneFusion {
     if (key === this._lastBar) return;
     this._lastBar = key;
     bar.classList.toggle("dim", dim);
-    bar.querySelector(".fusion-colorbar-ramp").style.background = cmCssGradient(colormap);
+    bar.querySelector(".fusion-colorbar-ramp").style.background = DV.cmCssGradient(colormap);
     bar.querySelector(".fusion-colorbar-high").textContent = fsnScaleLabel(s.high, s.scale);
     bar.querySelector(".fusion-colorbar-low").textContent = fsnScaleLabel(s.low, s.scale);
     bar.querySelector(".fusion-colorbar-unit").textContent = s.scale.unit;
@@ -1174,7 +1175,7 @@ class PaneFusion {
 }
 
 // viewport-context-menu.js (a UMD module) looks it up on the window: a class declaration is not a window property.
-if (typeof window !== "undefined") window.PaneFusion = PaneFusion;
+if (typeof window !== "undefined") DV.PaneFusion = PaneFusion;
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
@@ -1183,3 +1184,7 @@ if (typeof module !== "undefined" && module.exports) {
     fsnOverlayRefusal, fsnSeriesGeometry, fsnCachedGeometry, fsnPlaneRefusal, fsnSpacingRefusal, PaneFusion,
   };
 }
+
+// What other files use.
+Object.assign(DV, { PaneFusion });
+})((globalThis.DV = globalThis.DV || {}));

@@ -10,6 +10,7 @@
 // require()-able from node tests.
 (function (root) {
   "use strict";
+  var DV = (globalThis.DV = globalThis.DV || {});
 
   var ENTITIES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "`": "&#96;" };
 
@@ -25,7 +26,7 @@
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (root) {
     root.DVHtml = api;
-    root.escapeHtml = escapeHtml;
-    root.escapeAttr = escapeHtml;
+    DV.escapeHtml = escapeHtml;
+    DV.escapeAttr = escapeHtml;
   }
 })(typeof window !== "undefined" ? window : typeof globalThis !== "undefined" ? globalThis : this);

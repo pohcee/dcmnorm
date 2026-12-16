@@ -61,6 +61,7 @@
  *
  * Plain global (classic script) like pane-link-controller.js; module.exports under node for tests.
  */
+(function (DV, $) {
 
 const FR_AUTO_MIN_CONFIDENCE = 0.3;
 const FR_SOURCE_LABELS = Object.freeze({ "dicom-reg": "DICOM REG", manual: "manual", rigid: "rigid", captured: "captured", auto: "auto" });
@@ -133,7 +134,7 @@ function frStudySaveStatusSeq() {
 
 // The session's sink when it can store a REG object (DcmnormViewer.sink()), or null.
 function frRegSink() {
-  const viewer = typeof window !== "undefined" ? window.DcmnormViewer : undefined; // eslint-disable-line no-undef
+  const viewer = typeof window !== "undefined" ? DV.DcmnormViewer : undefined; // eslint-disable-line no-undef
   const sink = viewer && typeof viewer.sink === "function" ? viewer.sink() : null;
   return sink && sink.capabilities && typeof sink.capabilities.has === "function" && sink.capabilities.has("reg") ? sink : null;
 }
@@ -158,7 +159,7 @@ function frMarkerUser(instance) {
 
 // The SOPs a later object of their owner replaced (study-store.js), or none.
 function frSupersededSops(metadata) {
-  const fn = typeof globalThis !== "undefined" ? globalThis.supersededSopUids : null;
+  const fn = typeof globalThis !== "undefined" ? DV.supersededSopUids : null;
   try {
     return typeof fn === "function" ? fn(metadata) : new Set();
   } catch (error) {
@@ -174,15 +175,15 @@ function frFormatMm(v) {
 // point - M^-1 point. For a translation that is its translation; for a rigid transform it is the shift at that level,
 // not the matrix's translation column (which, with a rotation about a distant centre, means nothing to a reader).
 function frShiftAt(matrix, point) {
-  const inverse = frInvert(matrix);
-  if (!inverse || !point) return frTranslationOf(matrix);
-  const q = frApplyPoint(inverse, point);
+  const inverse = DV.frInvert(matrix);
+  if (!inverse || !point) return DV.frTranslationOf(matrix);
+  const q = DV.frApplyPoint(inverse, point);
   return [point[0] - q[0], point[1] - q[1], point[2] - q[2]];
 }
 
 // "Δ +1.0, -2.0, +22.4 mm" plus " · 3.3°" when there is a rotation.
 function frDescribeTransform(matrix, point) {
-  const angle = frRotationAngleDeg(matrix);
+  const angle = DV.frRotationAngleDeg(matrix);
   return `Δ ${frShiftAt(matrix, point).map(frFormatMm).join(", ")} mm${angle > 0.05 ? ` · ${angle.toFixed(1)}°` : ""}`;
 }
 
@@ -198,7 +199,7 @@ function frRigidLabel(result) {
 
 // The host's registrationStore plugin (src/start.js), or null.
 function frHostRegistrationStore() {
-  const viewer = typeof window !== "undefined" ? window.DcmnormViewer : undefined; // eslint-disable-line no-undef
+  const viewer = typeof window !== "undefined" ? DV.DcmnormViewer : undefined; // eslint-disable-line no-undef
   if (!viewer || typeof viewer.can !== "function" || !viewer.can("registrationStore")) return null;
   return viewer.plugins().registrationStore || null;
 }
@@ -220,7 +221,7 @@ class PaneRegistration {
     this.canStoreToStudy = !!(api || plugin || sinkStore);
     this._sinkStore = !!sinkStore;
     this._request = request || null;
-    this.setStatus = setStatus || ((text) => { if (typeof setStatusText === "function") setStatusText(text); }); // eslint-disable-line no-undef
+    this.setStatus = setStatus || ((text) => { if (typeof DV.setStatusText === "function") DV.setStatusText(text); }); // eslint-disable-line no-undef
     this.status = new Map(); // pairKey -> { state: "pending" | "done" | "failed" | "resetting", kind, note }
     this.records = new Map(); // pairKey -> the stored record (its id and version, for the next PUT)
     this.frames = new Map(); // frame key -> { studyUid, seriesUid, forUid, patientId, modality }
@@ -267,8 +268,8 @@ class PaneRegistration {
 
   _panes() {
     return this.grid.controllers.map((controller) => {
-      const descriptor = plgPaneLinkDescriptor(controller);
-      const key = frFrameKey(descriptor);
+      const descriptor = DV.plgPaneLinkDescriptor(controller);
+      const key = DV.frFrameKey(descriptor);
       if (descriptor && key) {
         this.frames.set(key, {
           studyUid: descriptor.studyInstanceUID,
@@ -278,7 +279,7 @@ class PaneRegistration {
           modality: descriptor.modality,
         });
       }
-      return { controller, descriptor, key, basis: descriptor ? plgResolvePaneBasis(controller) : null };
+      return { controller, descriptor, key, basis: descriptor ? DV.plgResolvePaneBasis(controller) : null };
     });
   }
 
@@ -287,7 +288,7 @@ class PaneRegistration {
   }
 
   _volumetric(p) {
-    return !!(p && p.descriptor && p.basis && FR_REGISTRABLE_MODALITIES.has(p.descriptor.modality) && !p.descriptor.isScout && !p.descriptor.isBreast);
+    return !!(p && p.descriptor && p.basis && DV.FR_REGISTRABLE_MODALITIES.has(p.descriptor.modality) && !p.descriptor.isScout && !p.descriptor.isBreast);
   }
 
   // The current study's pane every other frame registers to. Its frame of reference (the reference frame) is that of
@@ -308,7 +309,7 @@ class PaneRegistration {
     const list = panes.filter((p) => p.key === key && this._volumetric(p));
     if (!list.length) return null;
     if (!other || !other.basis) return list[0];
-    return list.reduce((best, p) => (Math.abs(mprDot(p.basis.normal, other.basis.normal)) > Math.abs(mprDot(best.basis.normal, other.basis.normal)) ? p : best));
+    return list.reduce((best, p) => (Math.abs(DV.mprDot(p.basis.normal, other.basis.normal)) > Math.abs(DV.mprDot(best.basis.normal, other.basis.normal)) ? p : best));
   }
 
   // The pair a pane takes part in: { moving (this pane), fixed (the reading pane of the pair), pairKey } or null.
@@ -316,9 +317,9 @@ class PaneRegistration {
     const p = this._pane(controller, panes);
     const reading = this._readingPane(panes);
     if (!p || !reading || !this._volumetric(p) || p.key === reading.key) return null;
-    if (!frRegistrable(reading.descriptor, p.descriptor)) return null;
+    if (!DV.frRegistrable(reading.descriptor, p.descriptor)) return null;
     const fixed = this._bestPaneOfFrame(panes, reading.key, p) || reading;
-    return { moving: p, fixed, pairKey: frPairKey(p.key, reading.key) };
+    return { moving: p, fixed, pairKey: DV.frPairKey(p.key, reading.key) };
   }
 
   // ---- Keeping the graph filled (PaneLinkController.refreshOverlays -> update) ----
@@ -337,8 +338,8 @@ class PaneRegistration {
       const reading = this._readingPane(panes);
       if (reading && storedReady && !this.registry.useScannerCoordinates && this._sourceCan("register")) {
         panes.forEach((p) => {
-          if (!this._volumetric(p) || p.key === reading.key || !frRegistrable(reading.descriptor, p.descriptor)) return;
-          const pairKey = frPairKey(p.key, reading.key);
+          if (!this._volumetric(p) || p.key === reading.key || !DV.frRegistrable(reading.descriptor, p.descriptor)) return;
+          const pairKey = DV.frPairKey(p.key, reading.key);
           if (this.status.has(pairKey) || this.registry.transform(p.key, reading.key)) return;
           this._autoRegister(this._bestPaneOfFrame(panes, reading.key, p) || reading, p);
         });
@@ -363,12 +364,12 @@ class PaneRegistration {
       const hidden = frSupersededSops(entry.metadata);
       const me = frCurrentUser();
       (entry.metadata.series || []).forEach((series) => (series.instances || []).forEach((instance) => {
-        const reg = frParseSpatialRegistration(instance);
+        const reg = DV.frParseSpatialRegistration(instance);
         if (!reg || (reg.sopInstanceUid && (hidden.has(reg.sopInstanceUid) || this._regSeen.has(reg.sopInstanceUid)))) return;
         const user = frMarkerUser(instance);
         const own = !!(me && user === me);
         // Held back while the reader's edit of its pair is unsaved: read again once that is saved or gone.
-        if (own && reg.edges.some((edge) => this._edited.has(frPairKey(edge.moving, edge.fixed)))) return;
+        if (own && reg.edges.some((edge) => this._edited.has(DV.frPairKey(edge.moving, edge.fixed)))) return;
         if (reg.sopInstanceUid) this._regSeen.add(reg.sopInstanceUid);
         reg.edges.forEach((edge) => {
           this.registry.setEdge({
@@ -376,7 +377,7 @@ class PaneRegistration {
             fixed: edge.fixed,
             matrix: edge.matrix,
             source: "dicom-reg",
-            type: edge.matrixType === "RIGID" ? (frRotationAngleDeg(edge.matrix) > 1e-6 ? "rigid" : "translation") : edge.matrixType.toLowerCase(),
+            type: edge.matrixType === "RIGID" ? (DV.frRotationAngleDeg(edge.matrix) > 1e-6 ? "rigid" : "translation") : edge.matrixType.toLowerCase(),
             stored: true,
             meta: { studyUid, sopInstanceUid: reg.sopInstanceUid, seriesUid: reg.seriesInstanceUid, label: reg.contentLabel, deformable: reg.deformable, user },
           });
@@ -410,8 +411,8 @@ class PaneRegistration {
   }
 
   _adoptRecord(record, { force = false } = {}) {
-    if (!record || !record.fixed || !record.moving || !frIsMatrix(record.matrix)) return false;
-    this.records.set(frPairKey(record.moving.forUid, record.fixed.forUid), record);
+    if (!record || !record.fixed || !record.moving || !DV.frIsMatrix(record.matrix)) return false;
+    this.records.set(DV.frPairKey(record.moving.forUid, record.fixed.forUid), record);
     return this.registry.setEdge({
       moving: record.moving.forUid,
       fixed: record.fixed.forUid,
@@ -425,12 +426,12 @@ class PaneRegistration {
   }
 
   _autoRegister(fixed, moving, { force = false } = {}) {
-    const pairKey = frPairKey(moving.key, fixed.key);
+    const pairKey = DV.frPairKey(moving.key, fixed.key);
     this.status.set(pairKey, { state: "pending", kind: "auto" });
     this._renderAll();
     // Slices: image instances, or the frames of an enhanced multi-frame object.
-    const images = (p) => getSeriesImageInstances(p.controller.selectedSeries || { instances: [] })
-      .reduce((sum, instance) => sum + (typeof getFrameCountForInstance === "function" ? getFrameCountForInstance(instance) : 1), 0);
+    const images = (p) => DV.getSeriesImageInstances(p.controller.selectedSeries || { instances: [] })
+      .reduce((sum, instance) => sum + (typeof DV.getFrameCountForInstance === "function" ? DV.getFrameCountForInstance(instance) : 1), 0);
     const single = images(moving) < 2 || images(fixed) < 2;
     const run = single
       ? Promise.reject(Object.assign(new Error("single image"), { code: "SINGLE_IMAGE" }))
@@ -443,7 +444,7 @@ class PaneRegistration {
       });
     return Promise.resolve(run).then((result) => {
       const confidence = Number(result && result.confidence);
-      if (!result || !frIsMatrix(result.matrix) || !(confidence >= FR_AUTO_MIN_CONFIDENCE)) {
+      if (!result || !DV.frIsMatrix(result.matrix) || !(confidence >= FR_AUTO_MIN_CONFIDENCE)) {
         throw Object.assign(new Error("not confident"), { code: "LOW_CONFIDENCE", confidence });
       }
       const rigid = result.type === "rigid";
@@ -478,9 +479,9 @@ class PaneRegistration {
 
   // Slice centres (MPR: the plane's origin, already its centre) of two panes taken as the same anatomy.
   _capture(moving, fixed, { note = null, force = false, persist = false, unconfirmed = false } = {}) {
-    const t = mprSub(this._centre(fixed.basis), this._centre(moving.basis));
+    const t = DV.mprSub(this._centre(fixed.basis), this._centre(moving.basis));
     const quality = note || unconfirmed ? { ...(note ? { note } : {}), ...(unconfirmed ? { unconfirmed: true } : {}) } : null;
-    const edge = { moving: moving.key, fixed: fixed.key, matrix: frTranslation(t), source: "captured", type: "translation", quality };
+    const edge = { moving: moving.key, fixed: fixed.key, matrix: DV.frTranslation(t), source: "captured", type: "translation", quality };
     const set = this.registry.setEdge(edge, { force });
     if (set && persist) this._persist(moving.key, fixed.key);
     return set;
@@ -488,7 +489,7 @@ class PaneRegistration {
 
   // A pane's slice centre (MPR: the plane's origin, already its centre), patient mm.
   _centre(basis) {
-    return basis.mode === "mpr" ? basis.origin : plgPatientPointFromPixel(basis, basis.width / 2, basis.height / 2);
+    return basis.mode === "mpr" ? basis.origin : DV.plgPatientPointFromPixel(basis, basis.width / 2, basis.height / 2);
   }
 
   // PUT the pair's current edge (moving -> fixed as it is in the registry); the stored record replaces it.
@@ -498,17 +499,17 @@ class PaneRegistration {
     const f = this.frames.get(fixedKey);
     if (!found || !m || !f) return Promise.resolve(null);
     const { edge, matrix } = found;
-    const previous = this.records.get(frPairKey(movingKey, fixedKey)) || null;
+    const previous = this.records.get(DV.frPairKey(movingKey, fixedKey)) || null;
     const body = {
       fixed: { studyUid: f.studyUid, seriesUid: f.seriesUid || null, forUid: fixedKey },
       moving: { studyUid: m.studyUid, seriesUid: m.seriesUid || null, forUid: movingKey },
       matrix: matrix.map((v) => Math.round(v * 1e6) / 1e6),
-      type: frRotationAngleDeg(matrix) > 1e-3 ? "rigid" : "translation",
+      type: DV.frRotationAngleDeg(matrix) > 1e-3 ? "rigid" : "translation",
       source: edge.source === "dicom-reg" ? "manual" : edge.source,
       ...(edge.quality ? { quality: frCleanQuality(edge.quality) } : {}),
       ...(previous && previous.version ? { version: previous.version } : {}),
     };
-    if (body.type === "translation") body.matrix = frTranslation(frTranslationOf(body.matrix));
+    if (body.type === "translation") body.matrix = DV.frTranslation(DV.frTranslationOf(body.matrix));
     return this.api.save(body).then((res) => {
       if (res.status === 200 && res.body) {
         this._adoptRecord(res.body, { force: true });
@@ -533,7 +534,7 @@ class PaneRegistration {
 
   // The reader changed the pair: its own saved REG no longer stands for it (Save is on again; a re-read keeps the edit).
   _markEdited(movingKey, fixedKey) {
-    if (movingKey && fixedKey) this._edited.add(frPairKey(movingKey, fixedKey));
+    if (movingKey && fixedKey) this._edited.add(DV.frPairKey(movingKey, fixedKey));
   }
 
   // ---- Reader actions ----
@@ -563,7 +564,7 @@ class PaneRegistration {
       items.push({ id: "accept", label: poor ? "Accept anyway (not recommended)" : "Accept rigid result (Enter)", disabled: false });
       items.push({ id: "reject", label: "Reject rigid result (Esc)", disabled: false });
     }
-    items.push({ id: "match-plane", label: "Match plane (MPR)", disabled: !pair || !found || !(typeof MprController === "undefined" || MprController.isMprAvailable(controller.selectedSeries, (series, sop) => controller.findInstanceMetadataBySop(series, sop))) });
+    items.push({ id: "match-plane", label: "Match plane (MPR)", disabled: !pair || !found || !(typeof DV.MprController === "undefined" || DV.MprController.isMprAvailable(controller.selectedSeries, (series, sop) => controller.findInstanceMetadataBySop(series, sop))) });
     const own = this._isOwn(edge);
     const storing = !!(pair && this._storing.has(pair.pairKey));
     items.push({ id: "reset", label: "Reset registration", disabled: !edge || (edge.source === "dicom-reg" && !own) });
@@ -666,10 +667,10 @@ class PaneRegistration {
     const ref = this._bestPaneOfFrame(panes, this.adjusting.fixedKey, p);
     if (!p || !p.basis || !ref || !ref.basis) return true;
     this._adjustMatrix((matrix) => {
-      const centre = p.basis.mode === "mpr" ? p.basis.origin : plgPatientPointFromPixel(p.basis, p.basis.width / 2, p.basis.height / 2);
-      const mapped = frApplyPoint(matrix, centre);
-      const delta = mprDot(mprSub(ref.basis.origin, mapped), ref.basis.normal);
-      return frMultiply(frTranslation(mprScale(ref.basis.normal, delta)), matrix);
+      const centre = p.basis.mode === "mpr" ? p.basis.origin : DV.plgPatientPointFromPixel(p.basis, p.basis.width / 2, p.basis.height / 2);
+      const mapped = DV.frApplyPoint(matrix, centre);
+      const delta = DV.mprDot(DV.mprSub(ref.basis.origin, mapped), ref.basis.normal);
+      return DV.frMultiply(DV.frTranslation(DV.mprScale(ref.basis.normal, delta)), matrix);
     });
     return true;
   }
@@ -679,7 +680,7 @@ class PaneRegistration {
     const p = this._pane(this.adjusting.controller);
     if (!p || !p.basis) return;
     const axis = direction === "row" ? p.basis.rowDir : p.basis.colDir;
-    this._adjustMatrix((matrix) => frMultiply(frTranslation(mprScale(frApplyDirection(matrix, axis), mm)), matrix));
+    this._adjustMatrix((matrix) => DV.frMultiply(DV.frTranslation(DV.mprScale(DV.frApplyDirection(matrix, axis), mm)), matrix));
   }
 
   commitAdjust() {
@@ -761,7 +762,7 @@ class PaneRegistration {
     })).then((result) => {
       if (this._rigidRun !== run) return; // superseded: the reader started something else meanwhile
       this._rigidRun = null;
-      if (!result || !frIsMatrix(result.matrix)) throw new Error("no result");
+      if (!result || !DV.frIsMatrix(result.matrix)) throw new Error("no result");
       const now = this.registry.getEdge(pair.moving.key, readingKey);
       const before = now ? { ...now.edge } : null;
       const label = frRigidLabel(result);
@@ -823,14 +824,14 @@ class PaneRegistration {
     const panes = this._panes();
     const pair = this._pairFor(controller, panes);
     if (!pair) return false;
-    const relation = plgPanesComparable(pair.fixed.descriptor, pair.moving.descriptor, this.registry);
+    const relation = DV.plgPanesComparable(pair.fixed.descriptor, pair.moving.descriptor, this.registry);
     if (relation.mode !== "position" || !pair.fixed.basis) return false;
     const b = pair.fixed.basis;
-    const centre = b.mode === "mpr" ? b.origin : plgPatientPointFromPixel(b, b.width / 2, b.height / 2);
+    const centre = b.mode === "mpr" ? b.origin : DV.plgPatientPointFromPixel(b, b.width / 2, b.height / 2);
     const plane = {
-      origin: frApplyPoint(relation.matrix, centre),
-      rowDir: frApplyDirection(relation.matrix, b.rowDir),
-      colDir: frApplyDirection(relation.matrix, b.colDir),
+      origin: DV.frApplyPoint(relation.matrix, centre),
+      rowDir: DV.frApplyDirection(relation.matrix, b.rowDir),
+      colDir: DV.frApplyDirection(relation.matrix, b.colDir),
     };
     if (!(controller.mprController && controller.mprController.active)) {
       if (typeof controller.activateMpr !== "function") return false;
@@ -876,12 +877,12 @@ class PaneRegistration {
   }
 
   async _storeToStudy(pair, panes, readingKey, found) {
-    const known = this.records.get(frPairKey(pair.moving.key, readingKey));
+    const known = this.records.get(DV.frPairKey(pair.moving.key, readingKey));
     const record = found.edge.stored && known ? known : await this._persist(pair.moving.key, readingKey);
     if (!record || !record.id) return null;
-    const instances = (p) => getSeriesImageInstances(p.controller.selectedSeries || { instances: [] }).map((image) => {
+    const instances = (p) => DV.getSeriesImageInstances(p.controller.selectedSeries || { instances: [] }).map((image) => {
       const md = p.controller.findInstanceMetadataBySop(image.seriesInstanceUID, image.sopInstanceUID) || {};
-      return { sopClassUid: plgText(md.SOPClassUID), sopInstanceUid: image.sopInstanceUID };
+      return { sopClassUid: DV.plgText(md.SOPClassUID), sopInstanceUid: image.sopInstanceUID };
     }).filter((i) => i.sopClassUid && i.sopInstanceUid);
     const fixedPane = this._bestPaneOfFrame(panes, readingKey, pair.moving) || pair.fixed;
     const seq = frStudySaveStatusSeq();
@@ -926,16 +927,16 @@ class PaneRegistration {
   // aligned", `unconfirmedKind: "capture"`) or a rigid result still in preview (`"preview"`). Fusion draws nothing over
   // it. A reader's adjustment in progress (manual, provisional) is not: the overlay follows it while they align.
   fusionTransform(baseController, overlayController) {
-    const base = plgPaneLinkDescriptor(baseController);
-    const overlay = plgPaneLinkDescriptor(overlayController);
-    const relation = plgPanesComparable(overlay, base, this.registry);
+    const base = DV.plgPaneLinkDescriptor(baseController);
+    const overlay = DV.plgPaneLinkDescriptor(overlayController);
+    const relation = DV.plgPanesComparable(overlay, base, this.registry);
     if (relation.mode !== "position" || !relation.matrix) return null;
     const edges = relation.edges || [];
     const capture = edges.some(frIsUnconfirmed);
     const preview = edges.some((edge) => edge.provisional && edge.source === "rigid");
     return {
       matrix: relation.matrix,
-      inverse: frInvert(relation.matrix),
+      inverse: DV.frInvert(relation.matrix),
       reason: relation.reason,
       sources: edges.map((edge) => edge.source),
       provisional: edges.some((edge) => edge.provisional),
@@ -964,7 +965,7 @@ class PaneRegistration {
       return { text: `Adjust · Enter keep · Esc cancel · scroll to the same anatomy · ${described}`, title: "Scroll this pane (only this one moves) until it shows the same anatomy as the current study; the arrow keys move it sideways, Shift+Up/Down up and down (Shift+Left/Right: 5 mm). Enter keeps it (saved), Esc puts back what was there.", tone: "edit" };
     }
     const found = this.registry.transform(p.key, reading.key);
-    const status = this.status.get(frPairKey(p.key, reading.key));
+    const status = this.status.get(DV.frPairKey(p.key, reading.key));
     if (status && status.state === "pending") return { text: status.kind === "rigid" ? "Registering (rigid)…" : "Registering…", title: "Registering this series to the current study", tone: "info" };
     if (found) {
       const edge = found.edges[0];
@@ -1007,7 +1008,7 @@ class PaneRegistration {
       if (edge.provisional) title.push("Enter accepts, Esc rejects");
       return { text: parts.join(" · ") + outside, title: title.join(". "), tone: edge.provisional ? "edit" : edge.source === "auto" || edge.source === "captured" ? "info" : "ok" };
     }
-    if (frRegistrable(reading.descriptor, p.descriptor)) return { text: `Not registered${outside}`, title: "This series is in another frame of reference and is not registered: linked by stack position", tone: "warn" };
+    if (DV.frRegistrable(reading.descriptor, p.descriptor)) return { text: `Not registered${outside}`, title: "This series is in another frame of reference and is not registered: linked by stack position", tone: "warn" };
     return outside ? { text: outside.slice(3), title: "", tone: "warn" } : null;
   }
 
@@ -1041,3 +1042,7 @@ function frCleanQuality(quality) {
 if (typeof module === "object" && module.exports) {
   module.exports = { PaneRegistration, frCreateMemoryRegistrationStore, frCleanQuality, frShiftAt, frDescribeTransform, FR_AUTO_MIN_CONFIDENCE };
 }
+
+// What other files use.
+Object.assign(DV, { PaneRegistration });
+})((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

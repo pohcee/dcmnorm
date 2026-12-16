@@ -77,27 +77,29 @@ async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuse
   const context = vm.createContext({
     DVPrivateTags: require("../src/viewer/private-tags.js"),
     DVViewState: require("../src/viewer/view-state.js"),
-    plgFgItem: require("../src/viewer/pane-link-geometry.js").plgFgItem,
-    $: fakeRoot().find,
     console, setTimeout, clearTimeout, setImmediate, performance, Blob, Uint8Array, Float32Array,
     URL: { createObjectURL: () => "blob:frame", revokeObjectURL() {} },
-    resolveGpuRenderMode: () => gpu,
-    getGpuRenderModeOverride: () => null,
-    probeGpuTextureCapabilities: () => ({ webgl2: true, maxTextureSize: 16384, max3DTextureSize: 2048, eligible: true }),
-    vcColorPassthroughEligible: () => false,
-    vcGetWindowLevelPresets: () => [],
-    VC_WINDOW_LEVEL_AUTO_INDEX: -2,
-    classifyDisplayQuality: (q) => q,
-    isLossyTransferSyntax: () => false,
-    setStatusText: (text) => statuses.push(text),
-    opfsCache: { get: async () => null, set: async () => {} },
-    ...(vr ? { GpuVolumeRenderer: class { drawVolume() {} }, vrDefaultPreset: () => null, vrStepMm: () => 1, vrPresetMinipFloor: () => 0, VR_REFERENCE_STEP_MM: 1 } : {}),
-    ...(mpr ? {} : { MprController: { isSeriesEligible: () => false } }),
+    DV: {
+      plgFgItem: require("../src/viewer/pane-link-geometry.js").plgFgItem,
+      $: fakeRoot().find,
+      resolveGpuRenderMode: () => gpu,
+      getGpuRenderModeOverride: () => null,
+      probeGpuTextureCapabilities: () => ({ webgl2: true, maxTextureSize: 16384, max3DTextureSize: 2048, eligible: true }),
+      vcColorPassthroughEligible: () => false,
+      vcGetWindowLevelPresets: () => [],
+      VC_WINDOW_LEVEL_AUTO_INDEX: -2,
+      classifyDisplayQuality: (q) => q,
+      isLossyTransferSyntax: () => false,
+      setStatusText: (text) => statuses.push(text),
+      opfsCache: { get: async () => null, set: async () => {} },
+      ...(vr ? { GpuVolumeRenderer: class { drawVolume() {} }, vrDefaultPreset: () => null, vrStepMm: () => 1, vrPresetMinipFloor: () => 0, VR_REFERENCE_STEP_MM: 1 } : {}),
+      ...(mpr ? {} : { MprController: { isSeriesEligible: () => false } }),
+    },
   });
   context.window = context;
   const scripts = ["../src/viewer/study-store.js", ...(mpr ? ["../src/viewer/mpr-controller.js"] : []), "../src/viewer/viewport-controller.js"];
   for (const file of scripts) vm.runInContext(fs.readFileSync(path.join(__dirname, file), "utf8"), context, { filename: file });
-  const VC = vm.runInContext("ViewportController", context);
+  const VC = context.DV.ViewportController;
   const series = entry.seriesList[seriesIndex];
   const pane = Object.create(VC.prototype);
   const fetchTexture = async (selected, frameIndex) => {
@@ -152,7 +154,7 @@ async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuse
     updateQualityHud() {}, paintToolbar() {},
   });
   if (mpr) {
-    const MprController = vm.runInContext("MprController", context);
+    const MprController = context.DV.MprController;
     pane.mprController = new MprController(pane);
   } else {
     pane.mprController = { isResidentVolumeFor: () => false, gpuRenderer: null };
@@ -953,8 +955,7 @@ function startContext({ shellResult, sinks, blockedStorage = false }) {
     URL: { createObjectURL: () => "blob:x", revokeObjectURL() {} },
     Worker: class { constructor(url, o) { void o.type; } terminate() {} },
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-    setStatusText() {},
-    startViewer: () => () => {},
+    DV: { setStatusText() {}, wirePage: () => () => {}, startViewer: () => () => {} },
     DVLocalShell: { open: () => ({ opened: Promise.resolve(shellResult), close() {} }) },
     DVSinks: sinks,
     DVIdentity: require("../src/viewer/identity.js"),
@@ -982,53 +983,53 @@ const hostSource = { wsRequest() {}, studies: () => [] };
 
 test("default sink: an opened provider with a directory handle gives the directory sink", async () => {
   const ctx = startContext({ shellResult: { source: {}, studyUid: "1.2", provider: { directoryHandle: {} } }, sinks: sinkStubs });
-  const session = await ctx.DcmnormViewer.start({});
+  const session = await ctx.DV.DcmnormViewer.start({});
   await session.opened;
-  assert.equal(ctx.DcmnormViewer.sink().kind, "directory");
-  assert.ok(ctx.DcmnormViewer.identity() && typeof ctx.DcmnormViewer.identity().current === "function");
+  assert.equal(ctx.DV.DcmnormViewer.sink().kind, "directory");
+  assert.ok(ctx.DV.DcmnormViewer.identity() && typeof ctx.DV.DcmnormViewer.identity().current === "function");
   await session.close();
 });
 
 test("default sink: sink null is none, a host sink is returned as is", async () => {
   const shellResult = { source: {}, studyUid: "1.2", provider: { directoryHandle: {} } };
   let ctx = startContext({ shellResult, sinks: sinkStubs });
-  let session = await ctx.DcmnormViewer.start({ sink: null });
+  let session = await ctx.DV.DcmnormViewer.start({ sink: null });
   await session.opened;
-  assert.equal(ctx.DcmnormViewer.sink(), null);
+  assert.equal(ctx.DV.DcmnormViewer.sink(), null);
   await session.close();
 
   ctx = startContext({ shellResult, sinks: sinkStubs });
   const mine = { kind: "mine" };
-  session = await ctx.DcmnormViewer.start({ sink: mine });
+  session = await ctx.DV.DcmnormViewer.start({ sink: mine });
   await session.opened;
-  assert.equal(ctx.DcmnormViewer.sink(), mine);
+  assert.equal(ctx.DV.DcmnormViewer.sink(), mine);
   await session.close();
 });
 
 test("a host source without a sink has none", async () => {
   const ctx = startContext({ shellResult: { source: hostSource, studyUid: "1.2", provider: null }, sinks: sinkStubs });
-  const session = await ctx.DcmnormViewer.start({ source: hostSource });
+  const session = await ctx.DV.DcmnormViewer.start({ source: hostSource });
   await session.opened;
-  assert.equal(ctx.DcmnormViewer.sink(), null);
+  assert.equal(ctx.DV.DcmnormViewer.sink(), null);
   await session.close();
 });
 
 test("identity(): the host's plugin when given", async () => {
   const ctx = startContext({ shellResult: { source: {}, studyUid: "1.2", provider: null }, sinks: sinkStubs });
   const mine = { current: () => ({ name: "H" }) };
-  const session = await ctx.DcmnormViewer.start({ plugins: { identity: mine } });
-  assert.equal(ctx.DcmnormViewer.identity(), mine);
+  const session = await ctx.DV.DcmnormViewer.start({ plugins: { identity: mine } });
+  assert.equal(ctx.DV.DcmnormViewer.identity(), mine);
   await session.close();
 });
 
 test("blocked localStorage: start() still opens the study; the local identity just has no stored name", async () => {
   const ctx = startContext({ shellResult: { source: {}, studyUid: "1.2", provider: { directoryHandle: {} } }, sinks: sinkStubs, blockedStorage: true });
   assert.throws(() => vm.runInContext("window.localStorage", ctx), /insecure/);
-  const session = await ctx.DcmnormViewer.start({});
+  const session = await ctx.DV.DcmnormViewer.start({});
   assert.equal((await session.opened).studyUid, "1.2");
-  const identity = ctx.DcmnormViewer.identity();
+  const identity = ctx.DV.DcmnormViewer.identity();
   assert.equal(identity.current(), null);
   assert.doesNotThrow(() => identity.set("Ana"));
-  assert.equal(ctx.DcmnormViewer.sink().kind, "directory");
+  assert.equal(ctx.DV.DcmnormViewer.sink().kind, "directory");
   await session.close();
 });

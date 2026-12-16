@@ -11,6 +11,7 @@
  *
  * A protocol holds rules, never UIDs, dates or patient data, so it is safe to cache and works on any study.
  */
+(function (DV) {
 
 // ---- Modality families and prior-matching helpers, shared with the server-side prior prefetch. ----
 
@@ -988,3 +989,9 @@ if (typeof module !== "undefined" && module.exports) {
     hpStationPaneLimit, HP_MAX_TOTAL_PANES, HP_MAX_PANES_PER_PANE_CONTEXTS,
   };
 }
+
+// What other files use.
+Object.assign(DV, { BUILTIN_PROTOCOLS, hpStationPaneLimit, classifySeries, hpIsForProcessing, selectProtocol,
+  protocolCandidates, studySummary, fitToStation, sectionAssignments, selectPrior, planHanging, buildProtocolFromPanes
+  });
+})((globalThis.DV = globalThis.DV || {}));

@@ -2,6 +2,7 @@
 // escapeHtml / escapeAttr). Only what the viewer calls: the query
 // parameters, the GPU-path decision and display-quality helpers, and the permission check. A host's session, API,
 // render-server, portal-state and form helpers are not part of this viewer.
+(function (DV) {
 
 // The page's query parameters (?coldstart, ?render=client|server, ...): name -> decoded value (undefined for a bare name).
 function getUrlParameters() {
@@ -241,7 +242,7 @@ var LEGACY_NON_ADMIN_PERMISSIONS = [
 
 // `cfg` defaults to the page's global `clientConfig` (pages that keep it in a local pass it).
 function hasPerm(perm, cfg) {
-  var c = cfg !== undefined ? cfg : typeof window !== "undefined" ? window.clientConfig : undefined;
+  var c = cfg !== undefined ? cfg : typeof window !== "undefined" ? DV.clientConfig : undefined;
   if (!c || typeof perm !== "string") return false;
   if (Array.isArray(c.Permissions)) return c.Permissions.indexOf(perm) >= 0;
   if (c.Admin) return true;
@@ -252,3 +253,8 @@ function hasPerm(perm, cfg) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { hasPerm: hasPerm, getUrlParameters: getUrlParameters, classifyDisplayQuality: classifyDisplayQuality, isLossyTransferSyntax: isLossyTransferSyntax };
 }
+
+// What other files use.
+Object.assign(DV, { getUrlParameters, probeGpuTextureCapabilities, getGpuRenderModeOverride, resolveGpuRenderMode,
+  isLossyTransferSyntax, JPEG_BASELINE_TRANSFER_SYNTAX_UID, classifyDisplayQuality, hasPerm });
+})((globalThis.DV = globalThis.DV || {}));

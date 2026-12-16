@@ -51,7 +51,7 @@ test("no absolute URLs", async () => {
     const html = fs.readFileSync(path.join(out, "index.html"), "utf8").replace(/<!--[\s\S]*?-->/g, "");
     const refs = [...html.matchAll(/\s(?:src|href)="([^"]+)"/g)].map((m) => m[1])// Links to the project's own pages (GitHub, the dcmnorm site) are navigation, not resources the page loads.
       .filter((r) => !r.includes("github.com/pohcee") && !r.startsWith("https://pohcee.com/dcmnorm/"));
-    assert.ok(refs.length > 10);
+    assert.ok(refs.includes(`app-${hash}/app/page.js`), "the page loads its script from the build's folder");
     for (const r of refs) {
       assert.ok(!r.startsWith("/") && !r.startsWith("http"), `absolute ref ${r}`);
       if (r !== "./" && !r.startsWith("#") && r !== "manifest.webmanifest") assert.ok(r.startsWith(`app-${hash}/`), `${r} is under app-${hash}/`);

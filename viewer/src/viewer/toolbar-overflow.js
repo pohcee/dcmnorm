@@ -16,6 +16,7 @@
  * A control that is hidden anyway (style display: none per active pane, a reading action not offered) has no width,
  * is not marked, takes no slot, and an empty menu means no More button. Showing it again is a mutation: another pass.
  */
+(function (DV) {
 class ToolbarOverflow {
   // Lowest priority first. hide: only leaves the row (its value stays in a title) instead of going in the menu.
   // core: the tools a reader uses on every image; the name truncates before these leave.
@@ -79,7 +80,6 @@ class ToolbarOverflow {
     this._destroyed = false;
     if (!this.more || !this.moreButton || !this.panel) return;
 
-    this._ensureSlotStyle();
     this.root.removeAttribute("data-tb-more-open");
     this._onMoreClick = () => this.setOpen(!this.isOpen());
     this._onDocumentClick = (event) => this._closeAfterClick(event);
@@ -157,19 +157,6 @@ class ToolbarOverflow {
     if (!inMenu || !ToolbarOverflow.keepsMenuOpen(target)) this.setOpen(false);
   }
 
-  // One rule per slot, once per document: the mirrored style attribute cannot carry a per-window position.
-  _ensureSlotStyle() {
-    if (this.doc.getElementById("toolbar-overflow-slots")) return;
-    const style = this.doc.createElement("style");
-    style.id = "toolbar-overflow-slots";
-    let css = "";
-    for (let slot = 0; slot < ToolbarOverflow.MAX_SLOTS; slot++) {
-      css += `#patient-info-bar[data-tb-more-open] [data-tb-slot="${slot}"]{top:calc(100% + ${8 + slot * ToolbarOverflow.ROW_HEIGHT}px)}\n`;
-    }
-    style.textContent = css;
-    this.doc.head.appendChild(style);
-  }
-
   // What the row needs: with the patient details on their own row (wrap), everything but them.
   _rowWidth(tools, wrap) {
     const items = [wrap ? null : this.root.querySelector("#patient-info-meta"), tools];
@@ -229,7 +216,7 @@ class ToolbarOverflow {
     if (!slots.length) {
       if (this.isOpen()) this.setOpen(false);
     } else {
-      const html = this.doc.documentElement;
+      const html = root.closest(".dv-viewer") || this.doc.documentElement;
       const bar = root.getBoundingClientRect();
       const right = Math.max(0, bar.right - this.more.getBoundingClientRect().right);
       html.style.setProperty("--tb-more-right", `${Math.round(Math.min(right, Math.max(0, bar.width - ToolbarOverflow.PANEL_WIDTH)))}px`);
@@ -240,3 +227,7 @@ class ToolbarOverflow {
 }
 
 if (typeof module !== "undefined" && module.exports) module.exports = { ToolbarOverflow };
+
+// What other files use.
+Object.assign(DV, { ToolbarOverflow });
+})((globalThis.DV = globalThis.DV || {}));

@@ -47,6 +47,8 @@
   else root.DVMeasurements = factory(root.DVViewState, root);
 })(typeof globalThis !== "undefined" ? globalThis : this, function (ViewState, root) {
   "use strict";
+  const DV = (globalThis.DV = globalThis.DV || {});
+  const $ = DV.$;
 
   // ---- tools --------------------------------------------------------------------------------------------------------
 
@@ -995,7 +997,7 @@
   // ---- the per-pane overlay (browser only) --------------------------------------------------------------------------
 
   let overlaySeq = 0; // unique clip-path ids per overlay (tile mode)
-  const globalFn = (name) => (root && typeof root[name] === "function" ? root[name] : null);
+  const globalFn = (name) => (typeof DV[name] === "function" ? DV[name] : null);
 
   class MeasurementOverlay {
     constructor(controller) {
@@ -1149,7 +1151,7 @@
         sopUid: inst.sopInstanceUID,
         sopClass: inst.sopClassUID,
         frameIndex,
-        frameCount: typeof getFrameCountForInstance === "function" ? getFrameCountForInstance(inst) : 1, // eslint-disable-line no-undef
+        frameCount: typeof DV.getFrameCountForInstance === "function" ? DV.getFrameCountForInstance(inst) : 1, // eslint-disable-line no-undef
         instanceNumber: inst.InstanceNumber,
         seriesNumber: home ? home.seriesNumber : c.selectedSeries.seriesNumber,
         modality: String(inst.modality || md.Modality || "").trim().toUpperCase(),
@@ -1169,7 +1171,7 @@
       const position = tiles.cellPosition(index);
       const r = tiles.cellRects()[index];
       if (!position || !r) return null;
-      const inst = getSeriesImageInstances(c.selectedSeries)[position.imageIndex]; // eslint-disable-line no-undef
+      const inst = DV.getSeriesImageInstances(c.selectedSeries)[position.imageIndex]; // eslint-disable-line no-undef
       if (!inst) return null;
       const view = { areaWidth: r.w, areaHeight: r.h, zoom: st.zoom, panX: st.panX, panY: st.panY, rotation: st.rotation, flipH: st.flipH, flipV: st.flipV };
       const ctx = this._imageContext(inst, position.frameIndex || 0, view, rect);

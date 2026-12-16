@@ -20,6 +20,7 @@
  *
  * Global (classic script, after hanging-protocol.js, surface-manager.js and viewport-grid.js).
  */
+(function (DV, $) {
 class HangingController {
   static RESERVED_MESSAGE = "Looking for prior...";
   static COMPARE_ID = "builtin:compare";
@@ -80,13 +81,20 @@ class HangingController {
         const $item = $(event.currentTarget);
         this._onMenuItem($item.attr("data-action"), $item.attr("data-protocol-id"));
       });
-      this.store.on(() => this.renderMenu());
+      this._offStore = this.store.on(() => this.renderMenu());
       this.renderMenu();
     }
   }
 
+  // The viewer closes: a host's protocol store outlives it.
+  close() {
+    this.generation++;
+    if (typeof this._offStore === "function") this._offStore();
+    this._offStore = null;
+  }
+
   _mainPanes() {
-    return this.grid.surfaceControllers(ViewportGrid.MAIN_SURFACE);
+    return this.grid.surfaceControllers(DV.ViewportGrid.MAIN_SURFACE);
   }
 
   // ---- open ----
@@ -97,7 +105,7 @@ class HangingController {
   async open({ entry, protocols, decision }) {
     const generation = ++this.generation;
     this.entry = entry;
-    this.summary = studySummary(entry);
+    this.summary = DV.studySummary(entry);
     this.station = this._stationFrom(decision && decision.resolved);
     this._calibrateMain();
     if (entry.seriesList.length === 0) {
@@ -110,7 +118,7 @@ class HangingController {
     }
     const list = await protocols;
     if (generation !== this.generation) return { initial: Promise.resolve() };
-    return { initial: this._hang(selectProtocol(this.summary, list), generation) };
+    return { initial: this._hang(DV.selectProtocol(this.summary, list), generation) };
   }
 
   _stationFrom(resolved) {
@@ -122,7 +130,7 @@ class HangingController {
   // True size on this window (docs/hanging-screens.md 7.4): the primary section's calibration, none without a station.
   _calibrateMain() {
     if (typeof this.grid.setSurfaceCalibration === "function") {
-      this.grid.setSurfaceCalibration(ViewportGrid.MAIN_SURFACE, this.station ? this.station.calibration[0] : null);
+      this.grid.setSurfaceCalibration(DV.ViewportGrid.MAIN_SURFACE, this.station ? this.station.calibration[0] : null);
     }
   }
 
@@ -140,16 +148,16 @@ class HangingController {
   // An empty cell is { empty: true }. The fit never depends on the prior, so a re-plan once it is known keeps every layout.
   _plan() {
     // One WebGL context per window allows every screen full; one per pane keeps the old 14.
-    const sharedContexts = typeof gpuPaneContextsShared === "function" ? gpuPaneContextsShared() : true;
-    const fit = fitToStation({ protocol: this.protocol, sectionCount: this.station ? this.station.sections : 1, maxPanes: hpStationPaneLimit(sharedContexts) });
-    const assignments = planHanging({
+    const sharedContexts = typeof DV.gpuPaneContextsShared === "function" ? DV.gpuPaneContextsShared() : true;
+    const fit = DV.fitToStation({ protocol: this.protocol, sectionCount: this.station ? this.station.sections : 1, maxPanes: DV.hpStationPaneLimit(sharedContexts) });
+    const assignments = DV.planHanging({
       protocol: fit.protocol,
       current: { studyUid: this.entry.studyInstanceUID, seriesList: this.entry.seriesList },
       prior: this._priorForPlan(fit.protocol),
       paneCount: fit.protocol.panes.length,
       activeSeriesIndex: this.activeSeriesIndex,
     });
-    const sections = sectionAssignments(fit, assignments);
+    const sections = DV.sectionAssignments(fit, assignments);
     this.fit = fit;
     this.mainPlan = sections[0] || [];
     this.secondaryPlans = this.station ? fit.sections.slice(1).map((section, i) => ({ layout: section.layout, assignments: sections[i + 1] })) : [];
@@ -158,7 +166,7 @@ class HangingController {
   // The main grid's layout by the fit; one the grid does not know (a protocol saved by a newer page) is 1x1.
   _mainLayout() {
     const layout = this.fit && this.fit.sections[0] ? this.fit.sections[0].layout : "1x1";
-    return ViewportGrid.PANE_COUNT_BY_LAYOUT[layout] ? layout : "1x1";
+    return DV.ViewportGrid.PANE_COUNT_BY_LAYOUT[layout] ? layout : "1x1";
   }
 
   // A study's series list was rebuilt (StudyStore.reloadStudyMetadata): every positional holder follows its series by the
@@ -192,10 +200,10 @@ class HangingController {
 
   // The newest plan's assignment for a pane on any window, or null.
   _latestAssignment(controller) {
-    const surfaceId = controller.surfaceId || ViewportGrid.MAIN_SURFACE;
+    const surfaceId = controller.surfaceId || DV.ViewportGrid.MAIN_SURFACE;
     const index = this.grid.surfaceControllers(surfaceId).indexOf(controller);
-    if (surfaceId === ViewportGrid.MAIN_SURFACE) return this.mainPlan[index] || null;
-    const planned = this.secondaryPlans[Number(String(surfaceId).slice(SurfaceManager.SURFACE_PREFIX.length)) - 1];
+    if (surfaceId === DV.ViewportGrid.MAIN_SURFACE) return this.mainPlan[index] || null;
+    const planned = this.secondaryPlans[Number(String(surfaceId).slice(DV.SurfaceManager.SURFACE_PREFIX.length)) - 1];
     return (planned && planned.assignments[index]) || null;
   }
 
@@ -305,10 +313,10 @@ class HangingController {
       controller.exitMpr();
     }
     // `fuse`: the protocol's overlay on this pane's series, once it shows (never over a reader's own choice).
-    if (assignment.fuse && typeof PaneFusion !== "undefined" && generation === this.generation && !controller.destroyed
+    if (assignment.fuse && typeof DV.PaneFusion !== "undefined" && generation === this.generation && !controller.destroyed
       && !controller.userAssigned && controller.studyEntry && controller.studyEntry.studyInstanceUID === assignment.studyUid) {
       const overlay = controller.studyEntry.seriesList[assignment.fuse.seriesIndex];
-      const fusion = PaneFusion.for(controller);
+      const fusion = DV.PaneFusion.for(controller);
       if (overlay && !(fusion.overlay && fusion.overlay.seriesInfo === overlay)) await fusion.startOverlay(controller.studyEntry, overlay);
     }
   }
@@ -319,7 +327,7 @@ class HangingController {
   relatedSettled(related) {
     this.relatedState = "settled";
     if (!this.entry) return;
-    this.priorRow = selectPrior(this.summary, related);
+    this.priorRow = DV.selectPrior(this.summary, related);
     this._fillReserved();
   }
 
@@ -329,7 +337,7 @@ class HangingController {
     let prior = null;
     try {
       const entry = await this.studyStore.getOrLoadStudy(this.priorRow.studyInstanceUID);
-      const samePatient = SurfaceManager.isSamePatient(this.entry.metadata, entry.metadata);
+      const samePatient = DV.SurfaceManager.isSamePatient(this.entry.metadata, entry.metadata);
       if (!samePatient) console.warn("[hanging] prior left out: not provably the same patient");
       if (samePatient && entry.seriesList.length > 0) {
         this.priorEntry = entry;
@@ -380,34 +388,34 @@ class HangingController {
     }
     const active = this.grid.activeController;
     const showsCurrent = !!active && active.studyEntry === this.entry && active.seriesIndex >= 0;
-    this.pick(BUILTIN_PROTOCOLS.find((p) => p.id === HangingController.COMPARE_ID), { activeSeriesIndex: showsCurrent ? active.seriesIndex : null });
+    this.pick(DV.BUILTIN_PROTOCOLS.find((p) => p.id === HangingController.COMPARE_ID), { activeSeriesIndex: showsCurrent ? active.seriesIndex : null });
   }
 
   mprQuad() {
-    const eligible = !!this.entry && this.entry.seriesList.some((series) => series.parallelStack && classifySeries(series).diagnostic && MprController.isSeriesEligible(series));
+    const eligible = !!this.entry && this.entry.seriesList.some((series) => series.parallelStack && DV.classifySeries(series).diagnostic && DV.MprController.isSeriesEligible(series));
     if (!eligible) {
       this.setStatus("No series in this study can be shown in MPR");
       return;
     }
-    this.pick(BUILTIN_PROTOCOLS.find((p) => p.id === HangingController.MPR_QUAD_ID));
+    this.pick(DV.BUILTIN_PROTOCOLS.find((p) => p.id === HangingController.MPR_QUAD_ID));
   }
 
   // MPR + 3D: MPR quad with a 3D pane in place of the source stack; needs the GPU tier.
   mpr3d() {
-    const eligible = !!this.entry && this.entry.seriesList.some((series) => series.parallelStack && classifySeries(series).diagnostic && MprController.isSeriesEligible(series));
+    const eligible = !!this.entry && this.entry.seriesList.some((series) => series.parallelStack && DV.classifySeries(series).diagnostic && DV.MprController.isSeriesEligible(series));
     if (!eligible) {
       this.setStatus("No series in this study can be shown in MPR");
       return;
     }
-    if (!MprController.isVolumeRenderingAvailable()) {
+    if (!DV.MprController.isVolumeRenderingAvailable()) {
       this.setStatus("3D needs GPU rendering (WebGL2), which this browser or device does not offer");
       return;
     }
-    this.pick(BUILTIN_PROTOCOLS.find((p) => p.id === HangingController.MPR_3D_ID));
+    this.pick(DV.BUILTIN_PROTOCOLS.find((p) => p.id === HangingController.MPR_3D_ID));
   }
 
   resetToDefault() {
-    if (this.summary) this.pick(selectProtocol(this.summary, this.store.list()));
+    if (this.summary) this.pick(DV.selectProtocol(this.summary, this.store.list()));
   }
 
   // The station resolved only now ("Allow window management", or SurfaceManager decided it after the open): the protocol
@@ -441,7 +449,7 @@ class HangingController {
 
   _onMenuItem(action, protocolId) {
     if (action === "protocol") {
-      const found = this.store.list().concat(BUILTIN_PROTOCOLS).find((p) => p.id === protocolId);
+      const found = this.store.list().concat(DV.BUILTIN_PROTOCOLS).find((p) => p.id === protocolId);
       if (found) this.pick(found);
     } else if (action === "compare") this.compareToPrior();
     else if (action === "mpr") this.mprQuad();
@@ -453,7 +461,7 @@ class HangingController {
 
   renderMenu() {
     if (!this.$menu) return;
-    const { matching, others } = protocolCandidates(this.summary || {}, this.store.list());
+    const { matching, others } = DV.protocolCandidates(this.summary || {}, this.store.list());
     const activeId = this.protocol ? this.protocol.id : null;
     const items = [];
     const header = (text) => items.push($("<li class='dropdown-header'></li>").text(text));
@@ -474,7 +482,7 @@ class HangingController {
     divider();
     item("Compare to prior", "compare", null, activeId === HangingController.COMPARE_ID);
     item("MPR quad", "mpr", null, activeId === HangingController.MPR_QUAD_ID);
-    if (typeof MprController !== "undefined" && MprController.isVolumeRenderingAvailable()) item("MPR + 3D", "mpr3d", null, activeId === HangingController.MPR_3D_ID);
+    if (typeof DV.MprController !== "undefined" && DV.MprController.isVolumeRenderingAvailable()) item("MPR + 3D", "mpr3d", null, activeId === HangingController.MPR_3D_ID);
     divider();
     item("Save current layout as my protocol...", "save");
     item("Reset to default", "reset");
@@ -486,7 +494,7 @@ class HangingController {
 
   // The windows, main first: [{ id, layout, controllers }]; a secondary once it is ready and has panes.
   _windowsForSave() {
-    const windows = [{ id: ViewportGrid.MAIN_SURFACE, layout: this.grid.layout, controllers: this._mainPanes() }];
+    const windows = [{ id: DV.ViewportGrid.MAIN_SURFACE, layout: this.grid.layout, controllers: this._mainPanes() }];
     const surfaces = this.getSurfaceManager();
     const list = surfaces && surfaces.surfaces ? Array.from(surfaces.surfaces.values()).sort((a, b) => a.n - b.n) : [];
     list.forEach((surface) => {
@@ -526,7 +534,7 @@ class HangingController {
           pane.view = "3d";
           const state = controller.mprController.getVolumeState();
           if (state && state.preset) pane.preset = state.preset;
-          const side = typeof vrStandardViewOf === "function" ? vrStandardViewOf(controller.mprController.rowDir, controller.mprController.colDir) : null;
+          const side = typeof DV.vrStandardViewOf === "function" ? DV.vrStandardViewOf(controller.mprController.rowDir, controller.mprController.colDir) : null;
           if (side) pane.camera = side;
         }
         if (!isCurrent) {
@@ -558,3 +566,7 @@ class HangingController {
 }
 
 if (typeof module !== "undefined" && module.exports) module.exports = { HangingController };
+
+// What other files use.
+Object.assign(DV, { HangingController });
+})((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

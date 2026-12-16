@@ -1,0 +1,2 @@
+/* The page around the viewer (app/index.html): nothing but the element it fills. */
+html, body { margin: 0; background: #0d1117; }
