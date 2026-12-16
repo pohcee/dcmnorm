@@ -32,6 +32,7 @@ use dcmnorm::dicom_io::{
 };
 use dcmnorm_core::Tag;
 use dcmnorm_dictionary::tags;
+use dcmnorm_core::{DataElement, PrimitiveValue, VR};
 use dcmnorm_object::DefaultDicomObject;
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use serde::{Deserialize, Serialize};
@@ -1773,9 +1774,23 @@ pub fn describe_wsi_files(files: Array) -> Result<JsWsiLevelList, JsError> {
 /// and its optical paths. Each entry of `headers` is a `Uint8Array` holding a whole file or just
 /// its bytes before Pixel Data (`FrameIndex.header`). The result is plain objects and arrays
 /// (maps are not `Map`s), so `JSON.stringify` of it is the shared `test/wsi_layout` shape.
+/// `series_instance_uid` is the series the headers are all of, where a correction isn't in the
+/// files yet; without it each header's own counts, and they have to agree.
 #[wasm_bindgen(js_name = describeWsiLayout)]
-pub fn describe_wsi_layout_js(headers: Array) -> Result<JsWsiSlideLayout, JsError> {
-    let objects = parse_wsi_files(&headers)?;
+pub fn describe_wsi_layout_js(
+    headers: Array,
+    #[wasm_bindgen(js_name = seriesInstanceUid)] series_instance_uid: Option<String>,
+) -> Result<JsWsiSlideLayout, JsError> {
+    let mut objects = parse_wsi_files(&headers)?;
+    if let Some(uid) = series_instance_uid {
+        for object in &mut objects {
+            object.put(DataElement::new(
+                dcmnorm_dictionary::tags::SERIES_INSTANCE_UID,
+                VR::UI,
+                PrimitiveValue::from(uid.as_str()),
+            ));
+        }
+    }
     let refs: Vec<&DefaultDicomObject> = objects.iter().collect();
     let layout = describe_wsi_layout(&refs).map_err(to_js_err)?;
     let value = wsi_layout_json(&layout)
