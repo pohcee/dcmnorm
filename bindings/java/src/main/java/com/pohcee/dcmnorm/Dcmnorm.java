@@ -107,7 +107,9 @@ public final class Dcmnorm {
     /**
      * Sets/removes DICOM attributes, optionally stripping private tags. Mirrors {@code dcmnorm
      * --set KEY=VALUE --remove KEY --remove-private-tags}. Writes back to {@code filePath} in
-     * place unless {@link EditTagsOptions#outputPath} is given.
+     * place unless {@link EditTagsOptions#outputPath} is given. A value is read by the VR of its
+     * attribute ({@code "512"} for Rows); one that does not fit, or a nested path
+     * ({@code "Seq[0].Attribute"}) that does not exist, is an error and nothing is written.
      */
     public static void editTags(String filePath, EditTagsOptions options) throws DcmnormException {
         nativeEditTags(filePath, options.toJson());

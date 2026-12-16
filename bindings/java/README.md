@@ -148,7 +148,10 @@ than crashing the JVM - every entry point runs the actual dcmnorm call through R
   `WriteJsonOptions.bulkDataSourcePath` resolves `BulkDataURI` references against that file's
   bytes.
 - `Dcmnorm.editTags(filePath[, EditTagsOptions])` - set/remove attributes; writes back in place
-  unless `EditTagsOptions.outputPath` is given.
+  unless `EditTagsOptions.outputPath` is given. A value is read by
+  the VR of its attribute (`"512"` for `Rows`, several separated by backslashes); one that does not
+  fit, or a nested path (`"Seq[0].Attribute"`) that does not exist, is an error and nothing is
+  written.
 - `Dcmnorm.transcode(filePath, outputPath, transferSyntaxUid)`.
   Converting a video corrects NumberOfFrames to the frames that are there, without a warning;
   ask `videoFrameCountNote` about the file first if you need to know about missing frames.

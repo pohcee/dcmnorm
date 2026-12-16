@@ -124,7 +124,10 @@ const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO,
   `omitKeywordVm: true` drops the non-standard `Keyword` and `VM` members from
   `format: 'standard'` output, leaving only what PS3.18 Annex F defines.
 - `editTags(filePath, options?: { outputPath?, set?: Record<string,string>, remove?: string[], removePrivateTags?: boolean }): Promise<void>`
-  — set/remove attributes; writes back in place unless `outputPath` is given.
+  — set/remove attributes; writes back in place unless `outputPath` is given. A value is read by
+  the VR of its attribute (`"512"` for `Rows`, several separated by backslashes); one that does not
+  fit, or a nested path (`"Seq[0].Attribute"`) that does not exist, is an error and nothing is
+  written.
 - `transcode(filePath, outputPath, transferSyntaxUid): Promise<void>`.
   Converting a video corrects NumberOfFrames to the frames that are there, without a warning;
   ask `videoFrameCountNote` about the file first if you need to know about missing frames.

@@ -10,22 +10,21 @@ use dcmnorm::dicom_io::{
     display_frame_rate, generate_uid, is_whole_slide_file, is_whole_slide_object,
     jpeg2000_codec_summary, jpeg2000_engine_name_for, kakadu_ffi_enabled,
     list_transfer_syntax_support, pack_dicom_frame_texture, pack_volume_texture,
-    parse_attribute_override, parse_filter_requests, plane_params_for_region,
-    prepare_video_for_rendering, probe_dicom_file_for_sop_class_uid,
-    read_dcmnorm_object_for_filter, read_dicom_bytes, read_dicom_file,
-    read_dicom_file_deferring_bulk_data, read_dicom_file_for_frame, read_dicom_json_with_options,
-    redact_dicom_pixels_to_transfer_syntax, reformat_plane, reformat_plane_values,
-    remove_attribute_path, render_all_dicom_frames, render_dicom_frame, render_wsi,
-    render_wsi_files, rotate_basis, set_attribute, set_attribute_path,
-    transcode_dcmnorm_object_owned, transcode_dicom_file, video_engine_name_for, write_dicom_file,
-    write_dicom_json_with_options, write_dicom_video, write_dicomdir, write_nifti, write_nrrd,
-    write_reformatted_dicom_slice, BoundingBox, BoxLength, ConsistencyReport,
-    DicomJsonBulkDataMode, DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions,
-    DicomJsonWriteOptions, DicomdirEntry, DicomdirOptions, FileIdInstance, FileIdLayout,
-    HistogramOptions, Interpolation, PackedTexture, PatientFolders, PlaneParams, Region,
-    RenderOutputFormat, RenderPipelineOptions, Severity, SlabProjection, SliceGeometry,
-    TextureCompression, VideoFrameClaim, Volume, VolumeGeometry, WsiRenderOptions, WsiRenderOutput,
-    JPEG2000_CODEC_ENV_FLAG, JPEG2000_DEBUG_ENV_FLAG,
+    parse_filter_requests, parse_tag_path, plane_params_for_region, prepare_video_for_rendering,
+    probe_dicom_file_for_sop_class_uid, read_dcmnorm_object_for_filter, read_dicom_bytes,
+    read_dicom_file, read_dicom_file_deferring_bulk_data, read_dicom_file_for_frame,
+    read_dicom_json_with_options, redact_dicom_pixels_to_transfer_syntax, reformat_plane,
+    reformat_plane_values, remove_attribute_path, render_all_dicom_frames, render_dicom_frame,
+    render_wsi, render_wsi_files, rotate_basis, set_attributes, transcode_dcmnorm_object_owned,
+    transcode_dicom_file, video_engine_name_for, write_dicom_file, write_dicom_json_with_options,
+    write_dicom_video, write_dicomdir, write_nifti, write_nrrd, write_reformatted_dicom_slice,
+    BoundingBox, BoxLength, ConsistencyReport, DicomJsonBulkDataMode, DicomJsonFormat,
+    DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions, DicomPathSegment,
+    DicomdirEntry, DicomdirOptions, FileIdInstance, FileIdLayout, HistogramOptions, Interpolation,
+    PackedTexture, PatientFolders, PlaneParams, Region, RenderOutputFormat, RenderPipelineOptions,
+    Severity, SlabProjection, SliceGeometry, TextureCompression, VideoFrameClaim, Volume,
+    VolumeGeometry, WsiRenderOptions, WsiRenderOutput, JPEG2000_CODEC_ENV_FLAG,
+    JPEG2000_DEBUG_ENV_FLAG,
 };
 // Volume rendering (--vr), kept in its own import list.
 use dcmnorm::dicom_io::{
@@ -4608,29 +4607,24 @@ fn apply_attribute_overrides(
     cli: &Cli,
     object: &mut dcmnorm_object::DefaultDicomObject,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    set_attributes(object, &cli.set)?;
     for assignment in &cli.set {
-        if let Some((raw_k, raw_v)) = assignment.split_once('=') {
-            if raw_k.contains('.') || raw_k.contains('[') {
-                set_attribute_path(object, raw_k.trim(), None, raw_v.to_string())?;
-                verbose_log(cli, format!("Set {} to {}", raw_k.trim(), raw_v));
-                continue;
-            }
-        }
-        let (tag, vr, value) = parse_attribute_override(assignment)?;
-        set_attribute(object, tag, vr, value)?;
-        verbose_log(
-            cli,
-            format!(
-                "Set {} ({:04X},{:04X}) to {}",
-                keyword_for_tag(tag),
-                tag.group(),
-                tag.element(),
-                assignment
-                    .split_once('=')
-                    .map(|(_, rhs)| rhs)
-                    .unwrap_or_default()
+        let Some((key, value)) = assignment.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        match parse_tag_path(key)?.as_slice() {
+            [DicomPathSegment::Leaf(tag)] => verbose_log(
+                cli,
+                format!(
+                    "Set {} ({:04X},{:04X}) to {value}",
+                    keyword_for_tag(*tag),
+                    tag.group(),
+                    tag.element(),
+                ),
             ),
-        );
+            _ => verbose_log(cli, format!("Set {key} to {value}")),
+        }
     }
 
     for key in &cli.remove {
@@ -5602,17 +5596,19 @@ fn looks_like_dicom(input_bytes: &[u8]) -> bool {
 mod tests {
     use super::{
         apply_filter_to_object, build_volume, canonical_view_basis, depth_steps,
-        detect_output_kind, frame_output_path, infer_direction, parse_attribute_override,
-        parse_depth_spec, parse_filter_requests, parse_redact_box, resolve_depths,
-        resolve_mpr_output_kind, resolve_render_format, run_check_dicom_logic,
-        run_dicom_to_json_with_object, run_dicom_to_render_with_object, run_mpr,
-        validate_check_dicom_logic_flags, Cli, DepthSpec, Direction, FileKind, MprOutputKind,
-        OutputType, RenderFormat, TextureCompressionArg, VolumeFormat,
+        detect_output_kind, frame_output_path, infer_direction, parse_depth_spec,
+        parse_filter_requests, parse_redact_box, resolve_depths, resolve_mpr_output_kind,
+        resolve_render_format, run_check_dicom_logic, run_dicom_to_json_with_object,
+        run_dicom_to_render_with_object, run_mpr, validate_check_dicom_logic_flags, Cli, DepthSpec,
+        Direction, FileKind, MprOutputKind, OutputType, RenderFormat, TextureCompressionArg,
+        VolumeFormat,
     };
     use super::{parse_crop_box, run_vr, validate_vr_flags, vr_options_from_cli};
     use super::{register_output_is_json, validate_register_flags, RegisterMetric};
     use clap::{CommandFactory, FromArgMatches, Parser};
-    use dcmnorm::dicom_io::{next_tag, read_dicom_file, write_dicom_file};
+    use dcmnorm::dicom_io::{
+        next_tag, parse_attribute_override, read_dicom_file, write_dicom_file,
+    };
     use dcmnorm_core::{DataElement, PrimitiveValue, Tag, VR};
     use dcmnorm_dictionary::tags;
     use std::fs;

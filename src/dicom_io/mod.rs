@@ -214,5 +214,5 @@ pub mod dicom_edit;
 pub use dicom_edit::{
     parse_attribute_override, parse_tag_key, parse_tag_path, remove_attribute,
     remove_attribute_path, remove_private_tags_inplace, set_attribute, set_attribute_path,
-    DicomPathSegment,
+    set_attributes, set_attributes_from_map, DicomPathSegment,
 };

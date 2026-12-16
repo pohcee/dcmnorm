@@ -101,6 +101,21 @@ public final class Smoke {
             .set(Map.of("PatientName", "SMOKE^TEST")).removePrivateTags(true));
         Map<String, Object> editedTags = Json.asMap(Json.parse(Dcmnorm.readTags(edited.toString(), List.of("PatientName"))));
         check("SMOKE^TEST".equals(editedTags.get("00100010")), "editTags should have set PatientName");
+        Dcmnorm.editTags(fixture, new EditTagsOptions().outputPath(edited.toString()).set(Map.of("SamplesPerPixel", "3")));
+        editedTags = Json.asMap(Json.parse(Dcmnorm.readTags(edited.toString(), List.of("SamplesPerPixel"))));
+        check(((Number) editedTags.get("00280002")).intValue() == 3, "editTags should write a US value as a number");
+        Path refused = tempDir.resolve("refused.dcm");
+        for (String[] edit : new String[][] {
+            {"Rows", "abc", "Rows (0028,0010)"}, {"IconImageSequence[0].Rows", "1", "IconImageSequence is not in"}}) {
+            String message = null;
+            try {
+                Dcmnorm.editTags(fixture, new EditTagsOptions().outputPath(refused.toString()).set(Map.of(edit[0], edit[1])));
+            } catch (DcmnormException error) {
+                message = error.getMessage();
+            }
+            check(message != null && message.contains(edit[2]), "editTags should say what is wrong with " + edit[0] + ": " + message);
+        }
+        check(!Files.exists(refused), "a refused edit should write nothing");
 
         Path transcoded = tempDir.resolve("transcoded.dcm");
         Dcmnorm.transcode(fixture, transcoded.toString(), "1.2.840.10008.1.2.1");

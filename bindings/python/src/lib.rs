@@ -18,13 +18,12 @@ use ::dcmnorm::dicom_io::{
     find_scu_dataset as dcm_find_scu_dataset, move_scu as dcm_move_scu,
     pack_dicom_frame_stack_texture as dcm_pack_dicom_frame_stack_texture,
     pack_dicom_frame_texture as dcm_pack_dicom_frame_texture,
-    pack_volume_texture as dcm_pack_volume_texture, parse_attribute_override,
-    parse_filter_requests, parse_tag_key, probe_dicom_file_for_sop_class_uid,
-    read_dcmnorm_object_for_filter, read_dicom_file, read_dicom_json_with_options,
-    reformat_plane as dcm_reformat_plane, remove_attribute, remove_private_tags_inplace,
-    render_dicom_frame as dcm_render_dicom_frame, set_attribute, start_scp as dcm_start_scp,
-    store_scu as dcm_store_scu, transcode_dicom_file,
-    video_frame_count_note as dcm_video_frame_count_note, write_dicom_file,
+    pack_volume_texture as dcm_pack_volume_texture, parse_filter_requests, parse_tag_key,
+    probe_dicom_file_for_sop_class_uid, read_dcmnorm_object_for_filter, read_dicom_file,
+    read_dicom_json_with_options, reformat_plane as dcm_reformat_plane, remove_attribute,
+    remove_private_tags_inplace, render_dicom_frame as dcm_render_dicom_frame,
+    set_attributes_from_map, start_scp as dcm_start_scp, store_scu as dcm_store_scu,
+    transcode_dicom_file, video_frame_count_note as dcm_video_frame_count_note, write_dicom_file,
     write_dicom_json_with_options, write_dicom_video as dcm_write_dicom_video,
     write_dicomdir as dcm_write_dicomdir, CancelMode as DcmCancelMode, CancelSignal,
     DicomJsonBulkDataMode, DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions,
@@ -384,11 +383,7 @@ fn edit_tags(
         guarded(|| {
             let mut object = read_dicom_file(&PathBuf::from(&file_path)).map_err(to_py_err)?;
 
-            for (key, value) in &sets {
-                let assignment = format!("{key}={value}");
-                let (tag, vr, value) = parse_attribute_override(&assignment).map_err(to_py_err)?;
-                set_attribute(&mut object, tag, vr, value).map_err(to_py_err)?;
-            }
+            set_attributes_from_map(&mut object, &sets).map_err(to_py_err)?;
 
             for key in &removes {
                 let tag = parse_tag_key(key).map_err(to_py_err)?;

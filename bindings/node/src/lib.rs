@@ -24,14 +24,13 @@ use dcmnorm::dicom_io::{
     pack_dicom_frame_texture as dcm_pack_dicom_frame_texture,
     pack_dicom_rgb_frame_stack_texture as dcm_pack_dicom_rgb_frame_stack_texture,
     pack_dicom_rgb_frame_texture as dcm_pack_dicom_rgb_frame_texture,
-    pack_volume_texture as dcm_pack_volume_texture, parse_attribute_override,
-    parse_filter_requests, parse_tag_key, plane_params_for_region as dcm_plane_params_for_region,
-    probe_dicom_file_for_sop_class_uid, read_dcmnorm_object_for_filter, read_dicom_file,
-    read_dicom_file_for_frame, read_dicom_json_with_options,
-    read_spatial_registration as dcm_read_spatial_registration,
+    pack_volume_texture as dcm_pack_volume_texture, parse_filter_requests, parse_tag_key,
+    plane_params_for_region as dcm_plane_params_for_region, probe_dicom_file_for_sop_class_uid,
+    read_dcmnorm_object_for_filter, read_dicom_file, read_dicom_file_for_frame,
+    read_dicom_json_with_options, read_spatial_registration as dcm_read_spatial_registration,
     reformat_plane as dcm_reformat_plane, register_rigid as dcm_register_rigid, remove_attribute,
     remove_private_tags_inplace, render_dicom_frame as dcm_render_dicom_frame,
-    render_wsi_files as dcm_render_wsi_files, set_attribute, start_scp as dcm_start_scp,
+    render_wsi_files as dcm_render_wsi_files, set_attributes_from_map, start_scp as dcm_start_scp,
     store_scu as dcm_store_scu, transcode_dicom_file,
     try_extract_passthrough_jpeg_frame as dcm_try_extract_passthrough_jpeg_frame,
     video_frame_count_note as dcm_video_frame_count_note,
@@ -367,12 +366,7 @@ impl Task for EditTagsTask {
         guarded(|| {
             let mut object = read_dicom_file(&self.file_path).map_err(to_napi_err)?;
 
-            for (key, value) in &self.sets {
-                let assignment = format!("{key}={value}");
-                let (tag, vr, value) =
-                    parse_attribute_override(&assignment).map_err(to_napi_err)?;
-                set_attribute(&mut object, tag, vr, value).map_err(to_napi_err)?;
-            }
+            set_attributes_from_map(&mut object, &self.sets).map_err(to_napi_err)?;
 
             for key in &self.removes {
                 let tag = parse_tag_key(key).map_err(to_napi_err)?;
