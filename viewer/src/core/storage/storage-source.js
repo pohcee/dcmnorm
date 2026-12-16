@@ -20,7 +20,8 @@
 //   related(studyUid)          -> Promise<StudySummary[]>: the only other studies that can be opened (by asking for them)
 //   samePatient(openStudyUid, studyUid)  whether the host named that study for the open one (src/viewer/study-source.js)
 //   studyState(studyUid)       storage-index.js studyState(), or null for a study that isn't open
-//   instanceState(studyUid, sop)
+//   instanceState(studyUid, sop)   storage-index.js stateOf(), and `headed`: its row is made of its current header, not only
+//                              of what the storage says (what a report says is in its header alone)
 //   contentVersion(studyUid, seriesUid, sop?)  a text that changes when what was decoded from the instance is no longer its
 //                              content ("" until then; without studyUid: in whichever study it is); without sop: from the series, or when its list of instances changes
 //   arrived(studyUid, sop, frameIndex?)        whether a request for that frame (without one: the whole object) needs no waiting
@@ -289,6 +290,7 @@ class StudyLink {
     }
     // One that failed before its header came gets a place in its series that says so (_stand).
     if (diff.added.length || diff.moved.length || diff.removed.length || diff.listing || diff.failed.some((e) => !e.record)) news.layout = true;
+    for (const entry of diff.removed) news.replaced.add(entry.sop); // whatever was shown of it, its header's words too
     if (diff.replaced.length) news.urgent = true;
     if (diff.summary) {
       news.summary = true;
@@ -1312,7 +1314,7 @@ export class StorageStudySource extends WasmStudySource {
   instanceState(studyUid, sop) {
     const link = this._openLink(studyUid);
     const entry = link && link.catalog.entries.get(String(sop || ""));
-    return entry ? link.catalog.stateOf(entry) : null;
+    return entry ? { ...link.catalog.stateOf(entry), headed: !!entry.record && !entry.record.standIn } : null;
   }
 
   contentVersion(studyUid, seriesUid, sop) {

@@ -1169,8 +1169,8 @@ class ViewportGrid {
     }
     this.controllers.forEach((controller) => {
       if (!controller.studyEntry || controller.studyEntry.studyInstanceUID !== studyUid) return;
-      if (this.source && typeof this.source.studyState === "function") controller.followShownImage();
-      if (controller.selectedSeries) {
+      const followed = !!this.source && typeof this.source.studyState === "function" && controller.followShownImage();
+      if (controller.selectedSeries && !followed) {
         const index = controller.studyEntry.seriesList.indexOf(controller.selectedSeries);
         if (index >= 0) controller.seriesIndex = index;
         else if (Array.isArray(seriesRemap) && seriesRemap[controller.seriesIndex] >= 0) controller.seriesIndex = seriesRemap[controller.seriesIndex]; // what a key object or presentation state refers to

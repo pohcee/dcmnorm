@@ -304,6 +304,10 @@ What a reader sees while a study is arriving:
   series has to be fused again.
 - An image that the host removes leaves its series: counts, MPR and fusion are of the others. A pane that shows it says
   that it was removed, and goes on from between its neighbours.
+- A report, a key object selection, a presentation state or a PDF is shown only as what it is now: a report's words come
+  from its header, and where the host gives no header, or gives one that changed, the old words are gone in the event
+  itself and the pane says "This report has not arrived yet". If it fails or is removed the pane says that ("Report 2 of 3
+  was removed from the study"), and the series' other reports are a step away.
 - A corrected header changes the patient's details wherever they are shown, also in an open metadata dialog.
 - The documents window says the same of the study and of a document that isn't there.
 - Images and series that are added take their places; the image on screen, its window, its zoom and the measurements stay.

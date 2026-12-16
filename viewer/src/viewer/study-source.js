@@ -28,7 +28,8 @@
  *   studyState(studyUid), instanceState(studyUid, sopUid), contentVersion(studyUid, seriesUid, sopUid?), arrived(studyUid,
  *   sopUid, frameIndex?), demand(items), related(studyUid), on("studychanged" | "revoked", fn)
  *                                    optional, together (the storage source has them): a study that is still arriving
- *                                    (src/viewer/study-arrival.js)
+ *                                    (src/viewer/study-arrival.js). instanceState: {state, error?,
+ *                                    headed}; headed false: what its metadata says isn't its current header
  *   kind                             "storage" (docs/viewer-host-contract.md section 2), "wasm" (local files; capabilities metadata, render, imageTexture, imageStackTexture,
  *                                    mprVolumeTexture, pdf, histogram, textureFirst, addObjects, wsi; also ready, selectPatient,
  *                                    studies, priors, close), or a registered kind such as "remote"
