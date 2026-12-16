@@ -227,8 +227,11 @@ again under the new name. After a download the bar says to add the files to the 
 
 **Other calls.**
 - `DcmnormViewer.session` is the running session, or `null`.
-- `DcmnormViewer.clearFrameIndexCache()` forgets every stored frame index. It is not immediate while a study is open:
-  that session may still write a few entries under the old salt, which is harmless, since no later key can reach them.
+- `DcmnormViewer.clearFrameIndexCache()` forgets every stored frame index. It gives `true` when they are gone, and `false`
+  when they may still be there: the browser refused its storage, or did not answer within 5 s. It never rejects, so a
+  host that clears at sign-out has to look at the value, and to call it again after a `false`. While a study is open it
+  is not immediate: that session may still write a few entries under the old salt, which is harmless, since no later key
+  can reach them.
 
 ### The package
 
@@ -286,7 +289,8 @@ lastModified]` with a per-browser salt; only complete indexes of files with a `l
 viewer saves during the session are indexed but never cached. A host passes its own cache
 (`createFrameIndexCache({backend})` from `src/core/index/frame-index-cache.js`, with `memoryBackend()` or
 `idbBackend({dbName, store})`), or `false` for none. `DcmnormViewer.clearFrameIndexCache()` empties the default store and
-the running session's cache. The header itself is parsed again on every open.
+the running session's cache (`false`: one of them could not be emptied; a host's own `clear()` may say nothing).
+The header itself is parsed again on every open.
 
 **`wholeReadMaxBytes`.** Some files have to be read whole, because their frames can't be located in place:
 - files with no File Meta, deflated files, and files with no Pixel Data (header and render reads);
@@ -318,6 +322,14 @@ bytes before Pixel Data) is read again when the slide layout is needed. `src/dic
 **A host that bundles the decode worker** (`src/core/decode/decode-worker.js`) into its own build must rebuild that
 bundle against this version: the worker protocol changed (the `frame`, `volumePlan`, `stackPack` and `volumeFinish` ops
 replace the whole-file `frameTexture`, `stackTexture` and `volumeTexture`), and so did the dcmnorm-wasm exports it calls.
+The worker takes no job before it was given its decoder and has answered the pool:
+- the host's `createWorker` posts `{op: "init"}` to the worker it has made, with `wasmModule` (a compiled
+  `WebAssembly.Module`) or `wasmModuleUrl` (the address of `dcmnorm_wasm.js`, for the worker to load it). Where that takes a
+  while, it posts `{op: "loading"}` first;
+- the pool posts `{id: 0, op: "hello"}`, and the worker answers `{id: 0, ok: true}` once it has its decoder. Its own message
+  loop does that. A worker with another loop has to answer it too.
+
+A worker that never gets an `init` is silent, and is given up after a minute (`DV_WORKERS_UNAVAILABLE`).
 
 **Interfaces added in phase 3**, beyond the spec's (additive; nothing was renamed or removed):
 - `planVolume(...)` results carry `irregularSpacing` (the slices are unevenly spaced: `finishVolume` resamples them);
@@ -354,8 +366,9 @@ browser lets go of scripts that had arrived and can't get them again while they 
 Only silence has a limit. A slow line that keeps delivering opens the study however long it takes, and the page says so
 meanwhile ("Loading the viewer...", with the megabytes of the wasm file). A read of the study's files has no limit either:
 a provider whose `readable()` or stream never ends is the host's to end. The page loads and compiles the wasm file once and
-gives it to its workers. Where its policy has no `connect-src` or `wasm-unsafe-eval` for that, each worker loads it, under
-the policy of its own script.
+gives it to its workers. When the last viewer that waits for the file is closed, the load ends; one that opens while it
+has brought nothing for 5 s begins its own. Where the page's policy has no `connect-src` or `wasm-unsafe-eval` for that,
+each worker loads it, under the policy of its own script, and the page shows the megabytes of the one that is furthest.
 
 ## Prior studies
 

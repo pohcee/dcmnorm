@@ -311,6 +311,108 @@ test("load() and a mount at the same time: one loading", async ({ page }) => {
   expect(suv.asked).toBeLessThanOrEqual(2);
 });
 
+// The wasm file comes only by piece(), a quarter each, until lift(), for the requests after it. asked and ended: how many
+// requests there were, and how many of them were given up.
+async function stalledWasm(page) {
+  const state = { asked: 0, ended: 0, isOver: false, name: `line-${Date.now()}-${Math.random()}` };
+  page.context().on("requestfailed", (request) => /_bg\.wasm/.test(request.url()) && (state.ended += 1));
+  await page.context().route(WASM, (route) => {
+    state.asked += 1;
+    if (state.isOver) return route.continue();
+    return route.continue({ url: `${route.request().url()}?pieces=${state.name}` });
+  });
+  state.piece = () => fetch(`${process.env.DV_UITEST_WEB}/pieces/${state.name}`);
+  state.lift = () => {
+    state.isOver = true;
+  };
+  return state;
+}
+
+for (const after of [0, 250, 800, 6000]) {
+  test(`the wasm file stands still, the viewer is closed after ${after} ms, the line is back: the next mount opens`, async ({
+    page,
+  }) => {
+    await hostPage(page);
+    const wasm = await stalledWasm(page);
+    const closed = page.evaluate(async (ms) => {
+      const session = await window.__host.mount();
+      const opened = session.opened.catch((error) => error.name);
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      await session.close();
+      return opened;
+    }, after);
+    if (after) {
+      await expect.poll(() => wasm.asked).toBe(1);
+      await wasm.piece();
+    }
+    expect(await closed).toBe("AbortError");
+    if (after) await expect.poll(() => wasm.ended, "nobody downloads the rest").toBe(1);
+    wasm.lift();
+    const start = Date.now();
+    expect(await mounting(page)).toBe("opened");
+    expect(Date.now() - start).toBeLessThan(10000);
+    await expectImage(page);
+  });
+}
+
+test("two wait for the wasm file and one is closed: the other opens, with the same download", async ({ page }) => {
+  await hostPage(page);
+  const wasm = await stalledWasm(page);
+  const other = page.evaluate(async () => {
+    const { load } = await import(window.__host.module);
+    await load(document.body);
+    const source = () => window.__host.provider().then((provider) => window.DVStudySource.wasm({ provider }));
+    const [closed, kept] = [await source(), await source()];
+    closed.ready.catch(() => {});
+    window.__close = () => closed.close();
+    return kept.ready.then((ready) => ready.patients.length);
+  });
+  await expect.poll(() => wasm.asked).toBe(1);
+  await page.waitForFunction(() => window.__close);
+  await wasm.piece();
+  await page.evaluate(() => window.__close());
+  for (let n = 0; n < 3; n += 1) await wasm.piece();
+  expect(await other).toBe(1);
+  expect([wasm.asked, wasm.ended]).toEqual([1, 0]);
+});
+
+test("a save waits for a wasm file that is silent: a mount some seconds later is not bound to it", async ({ page }) => {
+  await hostPage(page);
+  const wasm = await stalledWasm(page);
+  await page.evaluate(async () => {
+    await import("/src/core/objects/index.js");
+    window.DVObjects.initObjects().catch(() => {});
+  });
+  await expect.poll(() => wasm.asked).toBe(1);
+  await page.waitForTimeout(5500);
+  wasm.lift();
+  expect(await mounting(page)).toBe("opened");
+  expect(wasm.asked).toBe(2);
+});
+
+test("a host's worker that gets no init: opened says so after a minute", async ({ page }) => {
+  await page.clock.install();
+  await hostPage(page);
+  const result = page.evaluate(async () => {
+    const { load } = await import(window.__host.module);
+    await load(document.body);
+    const provider = await window.__host.provider();
+    const createWorker = () => {
+      window.__made = true;
+      return new Worker("/src/core/decode/decode-worker.js", { type: "module" });
+    };
+    return window.DVStudySource.wasm({ provider, createWorker }).ready.catch((error) => [error.code, error.message]);
+  });
+  await page.waitForFunction(() => window.__made);
+  // Longer than the 5 s after which a worker that waits for its decoder says that it is there.
+  for (let n = 0; n < 2; n += 1) {
+    await page.waitForTimeout(5500);
+    await page.clock.runFor(MINUTE / 2);
+  }
+  const ended = await Promise.race([result, new Promise((resolve) => setTimeout(resolve, 2000, "waits"))]);
+  expect(ended).toEqual(["DV_WORKERS_UNAVAILABLE", expect.stringContaining("no answer for 60 s")]);
+});
+
 // The workers' files have the policy they are served with, not the page's.
 test("a page whose policy allows no wasm and no requests: the workers load it themselves", async ({
   page,
@@ -318,7 +420,15 @@ test("a page whose policy allows no wasm and no requests: the workers load it th
 }) => {
   consoleErrors.allow(/Content Security Policy/);
   await hostPage(page, { csp: CSP.replace(" 'wasm-unsafe-eval'", "").replace("connect-src 'self'; ", "") });
-  expect(await mounting(page)).toBe("opened");
+  // Each of them says how far it is.
+  const wasm = await stalledWasm(page);
+  const result = mounting(page);
+  await expect.poll(() => wasm.asked).toBeGreaterThan(1);
+  await page.waitForTimeout(1500);
+  await wasm.piece();
+  await expect(page.locator("#viewer")).toContainText("Loading the viewer... 2.3 MB");
+  for (let n = 0; n < 3; n += 1) await wasm.piece();
+  expect(await result).toBe("opened");
   await expectImage(page);
 });
 
