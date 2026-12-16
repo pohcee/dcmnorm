@@ -360,13 +360,19 @@ async function headersAlone(kit) {
   await kit.open();
   const held = kit.viewers();
   const none = async () => !(await held.snapshot()).instances.some((i) => i.header === "ready");
-  await kit.until(() => page.series().length === 3, "", EVENT_MS).catch(async () => {
-    if (!(await none())) await kit.until(() => page.series().length === 3, "three series are laid out from their headers");
+  // A header that is said to be ready and doesn't come is told as a failure after some 10 s, and its series is laid out from
+  // the state alone: that isn't from its header.
+  const failed = () => /failed/.test(page.studyMissing());
+  const laidOut = () => page.series().length === 3 && !failed();
+  const what = "three series are laid out from their headers";
+  await kit.until(laidOut, "", EVENT_MS).catch(async () => {
+    if (!(await none())) await kit.until(laidOut, what);
   });
   const headers = page.series().length === 3;
   check(page.patient().includes("SYNTHETIC"), "the patient is named before an image has come");
   check(page.level() === null, "no image is shown before one has come");
   await kit.until(() => page.missing() && page.studyMissing() && (page.note() || !headers), "pane and status bar say that the study is incomplete");
+  check(!failed(), what);
   // Any order: a seed, so that a failure can be run again.
   const random = seeded(1);
   const order = [...made.objects];
