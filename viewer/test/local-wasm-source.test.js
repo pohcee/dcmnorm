@@ -741,10 +741,19 @@ test("frame op without a frame index: the file's reads are timed in readMs, not 
   const env = F.memEnv(wasm);
   const SLOW_MS = 40;
   const pause = new Int32Array(new SharedArrayBuffer(4));
+  // The least of a few: on a busy machine any one of them may have waited for a processor. A time that has the read in it never
+  // has less than the read took.
+  const quickest = async (run) => {
+    const results = [];
+    for (let i = 0; i < 8 && !results.some((r) => r.decodeMs < SLOW_MS * 0.9); i += 1) results.push((await run()).result);
+    assert.ok(results.every((r) => r.readMs >= SLOW_MS * 0.9), `readMs ${results.map((r) => r.readMs)}`);
+    return results.sort((a, b) => a.decodeMs - b.decodeMs)[0];
+  };
   let reads = 0;
-  const handler = frameHandler({
+  const handler = () => frameHandler({
     syncSource: (readable) => {
       const source = env.syncSource(readable);
+      reads = 0;
       return {
         size: source.size,
         read: (offset, length) => {
@@ -756,9 +765,8 @@ test("frame op without a frame index: the file's reads are timed in readMs, not 
     },
   });
   const msg = { file: { id: "m", readable: { kind: "bytes", bytes: mr }, size: mr.length }, frameIndex: 1, span: null, pixel: null, values: null, output: "texture", icc: "apply", pixelDataOffset: -1 };
-  const { result } = await handler.handle("frame", msg);
+  const result = await quickest(() => handler().handle("frame", msg));
   assert.ok(reads > 0);
-  assert.ok(result.readMs >= SLOW_MS * 0.9, `readMs ${result.readMs}`);
   // The read time is not counted twice: decodeMs holds the export alone.
   assert.ok(result.decodeMs < SLOW_MS * 0.9, `decodeMs ${result.decodeMs}`);
 
@@ -777,9 +785,8 @@ test("frame op without a frame index: the file's reads are timed in readMs, not 
       };
     },
   });
-  const legacy = (await legacyHandler.handle("frame", legacyMsg)).result;
+  const legacy = await quickest(() => legacyHandler.handle("frame", legacyMsg));
   assert.equal(legacy.route, "legacy");
-  assert.ok(legacy.readMs >= SLOW_MS * 0.9, `legacy readMs ${legacy.readMs}`);
   assert.ok(legacy.decodeMs < SLOW_MS * 0.9, `legacy decodeMs ${legacy.decodeMs}`);
 });
 
