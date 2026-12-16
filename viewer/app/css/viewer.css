@@ -1,6 +1,7 @@
 /* The viewer's element (src/index.js), as large as the page's element it is in, and nothing of the viewer is outside
    it: `contain` makes it what `position: fixed` refers to, and clips. Its size is what vh, vw and the width conditions
-   of these sheets are about (scripts/build-css.mjs). The padding is the top bar's and the status bar's. */
+   of these sheets are about (scripts/build-css.mjs): without a padding, which those would leave out. The room of the
+   top bar and the status bar is .viewer-shell's. */
 body {
   position: relative;
   contain: strict;
@@ -8,8 +9,6 @@ body {
   height: 100%;
   background: var(--bg-darker);
   color: var(--text-light);
-  padding-top: 70px;
-  padding-bottom: 30px;
 }
 
 /* Chrome-less viewer: a reading station's primary viewer window (DVReadingStation.isChromeless)
@@ -18,8 +17,9 @@ body {
    the secondary screens mirror that row). Set by mount() (src/index.js) before first paint.
    Only layout changes with these classes; the reading bar, report panel and
    status bar stay. */
-body.embedded-viewer {
-  padding-top: 0;
+body.embedded-viewer .viewer-shell {
+  height: calc(100% - 30px);
+  margin-top: 0;
 }
 
 body.embedded-viewer nav.navbar {
@@ -31,7 +31,8 @@ body.embedded-viewer nav.navbar {
   grid-template-columns: 180px minmax(0, 1fr);
   grid-template-rows: auto 1fr;
   gap: 0;
-  height: 100%;
+  height: calc(100% - 100px);
+  margin-top: 70px; /* the top bar's; 30 px below are the status bar's */
   padding: 0;
 }
 
