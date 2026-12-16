@@ -379,10 +379,16 @@ fn vectors_close(a: Vec3, b: Vec3, tolerance: f64) -> bool {
     norm3(sub3(a, b)) <= tolerance
 }
 
+/// A multi-valued DS without the empty values after its last one.
+fn without_trailing_empty(text: &str) -> &str {
+    text.trim_end_matches(|c: char| c == '\\' || c.is_whitespace())
+}
+
 /// The numbers of a multi-valued DS, or `None` when one of them isn't a finite number: leaving
-/// that one out would shift the others into its place.
+/// that one out would shift the others into its place. Empty values at the end shift nothing.
 fn parse_numbers(text: &str) -> Option<Vec<f64>> {
-    text.split('\\')
+    without_trailing_empty(text)
+        .split('\\')
         .map(|part| part.trim().parse::<f64>().ok().filter(|v| v.is_finite()))
         .collect()
 }
@@ -404,9 +410,11 @@ fn read_multi_f64(
 
 /// Whether `object` has `tag` with a value, readable or not.
 fn has_value(object: &dcmnorm_object::InMemDicomObject, tag: Tag) -> bool {
-    object
-        .get(tag)
-        .is_some_and(|element| !element.to_str().is_ok_and(|text| text.trim().is_empty()))
+    object.get(tag).is_some_and(|element| {
+        !element
+            .to_str()
+            .is_ok_and(|text| without_trailing_empty(&text).is_empty())
+    })
 }
 
 /// `PixelSpacing`'s `(row, column)` spacing, of finite numbers: two above 0.

@@ -624,3 +624,46 @@ fn a_value_that_cannot_be_read_is_not_skipped() {
         }
     }
 }
+
+/// A backslash too many at the end is no value: nothing is shifted and nothing is missing.
+#[test]
+fn empty_values_after_the_last_are_dropped() {
+    let position = tags::IMAGE_POSITION_PATIENT;
+    let orientation = tags::IMAGE_ORIENTATION_PATIENT;
+    let spacing = tags::PIXEL_SPACING;
+    let offsets = tags::GRID_FRAME_OFFSET_VECTOR;
+    let between = tags::SPACING_BETWEEN_SLICES;
+    let whole = classic_multi_frame(&[(position, "1\\2\\3"), (between, "3")]);
+    let expected: Vec<Vec3> = (0..4)
+        .map(|k| [1.0, 2.0, 3.0 + 3.0 * f64::from(k)])
+        .collect();
+    assert_eq!(whole, Ok(expected));
+    for same in [
+        &[(position, "1\\2\\3\\"), (between, "3")][..],
+        &[(position, "1\\2\\3\\ \\"), (between, "3\\")],
+        &[(position, "1\\2\\3"), (offsets, "0\\3\\6\\9\\")],
+        &[(position, "1\\2\\3"), (offsets, "\\\\\\"), (between, "3")],
+        &[(position, "1\\2\\3"), (spacing, "1\\1\\"), (between, "3")],
+        &[
+            (position, "1\\2\\3"),
+            (orientation, "1\\0\\0\\0\\1\\0\\"),
+            (between, "3"),
+        ],
+    ] {
+        assert_eq!(classic_multi_frame(same), whole, "{same:?}");
+    }
+    for (attribute, damaged) in [
+        ("ImagePositionPatient", (position, "\\1\\2\\3")),
+        ("ImagePositionPatient", (position, "1\\\\2\\3")),
+        ("ImagePositionPatient", (position, "1\\2\\")),
+        ("ImagePositionPatient", (position, "\\\\")),
+        ("PixelSpacing", (spacing, "\\1\\1")),
+        ("PixelSpacing", (spacing, "1\\")),
+        ("GridFrameOffsetVector", (offsets, "0\\3\\6\\")),
+        ("GridFrameOffsetVector", (offsets, "\\3\\6\\9")),
+    ] {
+        let error = classic_multi_frame(&[damaged, (between, "3")]).unwrap_err();
+        let expected = format!("missing or unparseable {attribute} ");
+        assert!(error.starts_with(&expected), "{damaged:?}: {error}");
+    }
+}
