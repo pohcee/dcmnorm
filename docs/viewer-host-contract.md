@@ -548,12 +548,19 @@ onStatus?(listener: (s: { sopInstanceUid: string; state: "stored" | "failed"; er
   to save it again), and settles on `onStatus`. Without this a lost connection means lost or doubtful work.
 - Saved and queued objects appear in the study at once through `addObjects`. When storage later reports the same SOP Instance UID,
   it replaces the local one and isn't shown twice.
-- Closing with something unsaved asks first. Closing with something queued doesn't have to.
+- A queued object that failed is unsaved again, with the reason. The viewer gives `store()` the same object again, with the same
+  SOP Instance UID, so `store()` takes one that it has had before.
+- A status may come before `store()` has answered, more than once, or for an object of an earlier session. `stored` is the last word.
+  With `onStatus`, storage may list an object that isn't at the server yet. Without it, storage listing the object settles it.
+- Closing with something unsaved asks first. Closing with something queued doesn't have to. After `revoked` nobody is asked (§3).
 
 ### 10.2 Drafts
 
 `saveDraft` / `loadDraft` as today: work not yet saved, per user and study. The host treats a draft as opaque, so its format has a
-version, and a newer viewer can read an older one.
+version, and a newer viewer can read an older one. An older viewer leaves a newer draft alone.
+
+Until a queued object is settled the draft has it too. After `revoked` the unsaved work is in the draft, whose last write can come
+just after the event; the host decides whether drafts outlive it.
 
 ### 10.3 Private data
 

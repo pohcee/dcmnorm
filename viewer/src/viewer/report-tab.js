@@ -37,9 +37,11 @@
   }
 
   // `held`: the display name of another user whose unsaved report the fields hold (DVStudySave state().held.report).
-  function stateText({ dirty, saved, held } = {}) {
+  // `queued`: the report is on its way to the server; `failed`: why it didn't get there.
+  function stateText({ dirty, saved, held, queued, failed } = {}) {
     if (held) return `${held}'s unsaved report: held, not yours`;
-    if (dirty) return "Unsaved changes";
+    if (dirty) return failed ? `Not saved: ${failed}` : "Unsaved changes";
+    if (queued) return "Saving...";
     if (!saved) return "";
     const at = clockTime(saved.savedAt);
     const by = String(saved.by || "").trim();
@@ -182,7 +184,10 @@
       saved = null;
     }
     const held = st.held && st.held.report ? String(st.held.report) : "";
-    if (c.els.state) c.els.state.textContent = stateText({ dirty: !!st.dirty.report, saved, held });
+    if (c.els.state) c.els.state.textContent = stateText({
+      dirty: !!st.dirty.report, saved, held, queued: (st.queuedParts || []).includes("report"),
+      failed: ((st.failures || []).find((f) => f.part === "report") || {}).error,
+    });
     showDiscard(c, held);
     // Another user's held report is read-only: nothing typed here could be lost or credited to them.
     if (!!c.held !== !!held) {

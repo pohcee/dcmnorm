@@ -28,5 +28,8 @@ test("the Report tab's state line: unsaved changes, else when and by whom it was
   assert.equal(R.stateText({ dirty: false, saved: { savedAt: "nope", by: "" } }), "Saved");
   // Another user's held report: never labelled as this user's saved one.
   assert.equal(R.stateText({ dirty: false, saved: { savedAt: at, by: "Bo" }, held: "Ana Lee" }), "Ana Lee's unsaved report: held, not yours");
+  assert.equal(R.stateText({ dirty: false, queued: true, saved: { savedAt: at, by: "Ana" } }), "Saving...", "on its way to the server");
+  assert.equal(R.stateText({ dirty: true, queued: true, saved: null }), "Unsaved changes", "typed since");
+  assert.equal(R.stateText({ dirty: true, failed: "the disk is full", saved: null }), "Not saved: the disk is full");
   assert.equal(R.init({}), false, "no page under node");
 });

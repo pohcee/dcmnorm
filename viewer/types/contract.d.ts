@@ -526,7 +526,10 @@ export interface StoredObject {
 export interface StoreResult {
   stored: string[];
   failed: { sopInstanceUid: string; error: string }[];
-  /** Safe on this computer, not at the server yet. Not used yet: name those in `stored`. */
+  /**
+   * Safe on this computer, not at the server yet: it counts as saved, the viewer shows "Saving...", and it settles by
+   * `onStatus`, or without that when storage lists the object. After "failed" the viewer gives the same object again.
+   */
   queued?: string[];
 }
 
@@ -542,7 +545,10 @@ export interface StudySink {
   /** `null` removes it. */
   saveDraft?(studyUid: string, draft: unknown | null): Promise<void>;
   loadDraft?(studyUid: string): Promise<unknown | null>;
-  /** Not used yet. */
+  /**
+   * What became of queued objects. May come before store() has answered, more than once, or for an object of an earlier
+   * session; "stored" is the last word. -> a function that ends it.
+   */
   onStatus?(
     listener: (status: { sopInstanceUid: string; state: "stored" | "failed"; error?: string }) => void,
   ): () => void;

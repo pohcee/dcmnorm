@@ -280,6 +280,13 @@ test("status copy by sink kind", async () => {
       assert.match(status[status.length - 1], re);
     });
   }
+  // One that the sink queued isn't at the server yet.
+  await withPage({ sink: sinkOf("host"), storeRegistration: async () => true, state: () => ({ status: "", statusSeq: 0, queued: 1 }) }, async () => {
+    const { registration, registry, moving, status } = rig();
+    registry.setEdge({ moving: MOVING_FOR, fixed: FIXED_FOR, matrix: FR.frTranslation([3, 0, 0]), source: "manual" });
+    await registration.saveToStudy(moving.controller);
+    assert.match(status[status.length - 1], /^Saving the registration/);
+  });
   // A failed store through the sink keeps the save controller's own message, set during this store (it names the failure).
   const page = { status: "Saved 1 object", statusSeq: 4 };
   const failing = async () => {

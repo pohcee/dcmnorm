@@ -8,13 +8,17 @@
  * node):
  *   init({studyUid, studyStore, grid, source, sink, identity?, setStatus?, deps?}) -> boolean   false without a sink
  *   ready() -> Promise       the draft restored and the first hydration started (tests wait for it)
- *   state() -> {dirty: {measurements: number, keyImages: boolean, report: boolean}, unsavable, saving,
- *               lastError: {kind, error} | null, downloadFallback, downloaded, status, statusSeq}
+ *   state() -> {dirty: {measurements: number, keyImages: boolean, report: boolean, objects?: number}, unsavable, saving,
+ *               queued, queuedParts, failures, lastError: {kind, error} | null, downloadFallback, downloaded, status, statusSeq}
+ *     queued: how many objects are on their way to the server (safe on this computer: not in `dirty`); queuedParts: the part
+ *     names of the current user's. failures: [{sopInstanceUid, kind, part, error}], what of theirs failed after it was sent,
+ *     counted in `dirty` again; objects: those of them that are no part's (images, registrations, a host's objects).
  *     statusSeq: counts the status lines set, over the page's life (a caller tells whether a call of its own set one).
  *     dirty.measurements: the savable-unsaved changes plus the records that can't be saved (the badge number).
  *     downloaded: objects were downloaded (a DownloadSink, or Download instead), so they are not in the study's folder:
  *     the draft is kept, flagged `downloaded: true`, and cleared once a later session finds them part of the study.
- *   save({only?: [part names]}) -> Promise<{stored, failed, skipped, cancelled?}>   never rejects
+ *   save({only?: [part names]}) -> Promise<{stored, queued?, failed, skipped, cancelled?}>   never rejects
+ *     queued: as stored for the parts and the study; settled later (see "on its way to the server" below).
  *     A call while a save runs shares it, then runs once more only if a part still has savable dirt (records that can't
  *     be saved never make it run again). The order: DVIdentity.ensure (a cancelled name prompt stores nothing and leaves
  *     the draft as it is: {cancelled: true}) -> DVObjects.initObjects() once -> each selected part's build -> encode ->
@@ -44,6 +48,7 @@
  *   changeName() -> Promise<{name, key} | null>   the name modal again (the Save menu's Change...); the previous user's records go
  *     read-only, the new user's become editable; null when cancelled or the identity can't be set. A name confirmed while a
  *     save runs (one started through the API while the modal was open) takes effect when that save is done.
+ *   unsavedText({onlyLost?}) -> string   what closing would leave unsaved, for the question before it ("": nothing)
  *   register(part) | part(name) | changed() (a part's own change: rewrite the draft, redraw the badge) | flushDraft() | close()
  *   reportPart(view) -> the "report" part over the Report tab (src/viewer/report-tab.js registers it): one Comprehensive SR
  *     (DVObjects.buildReportSr) per save, superseding the user's previous report SR (marker set "sr") and naming it as the
@@ -55,17 +60,20 @@
  *     {stored: [sop], failed: [{sopInstanceUid, error}]})}, draft() -> unknown, restore(draft), skipped?() -> [{id, reason}]}
  *     ctx = {facts, metadata, user, by, now, saveId}; user is the identity key (the marker's user, and the GSPS records' `by`),
  *     by the display name (the report record's `by`, shown as "Saved ... by <name>").
- *     optional: hydrate(metadata, {first}) (the study's metadata is loaded or changed; first: the first load) and onUser(key,
+ *     optional: sent(item) (an object of an earlier session that is on its way is the last one stored), onSent() (what is on its
+ *     way changed), build's `kept` ({sop: what sent() needs of that object}), hydrate(metadata, {first}) (the study's metadata
+ *     is loaded or changed; first: the first load) and onUser(key,
  *     previous) (the user became known or changed).
  *     On a name change the previous user's unsaved work (measurements, key image list, report) goes to their own draft
  *     entry and leaves the session; the new user's stored work, and their own draft entry, come in.
  *     This file registers "measurements" and, when key images are active, "keyImages"; the Report tab registers reportPart.
  *
  * Drafts: DVHooks onMeasurementsChanged / onKeyImagesChanged and changed() debounce 500 ms into sink.saveDraft(studyUid,
- * {v: 2, users: {"<user key>": {parts: {name: part.draft()}, changedAt, downloaded?}}}): one draft per study with each
+ * {v: 2, users: {"<user key>": {parts: {name: part.draft()}, changedAt, downloaded?, outbox?, clean?}}}): one draft per study with each
  * user's work under their own key ("" for work made before any name was known), the current user's entry holding every
  * part that has dirt (none: their entry is removed; no entry left: saveDraft(uid, null)). A DV_DRAFT_TOO_LARGE or
  * DV_DRAFT_QUOTA rejection is put on the status line and in lastError (kind "draft"); the work stays in memory.
+ * A draft of a newer version of the viewer (v > 2) is neither read nor written over.
  * Unsaved work is never copied across users and never overwritten. At init the "" entry (and a v1 draft {v: 1, user?,
  * parts} without a user) is restored; once the user is known (at init, or named later) that work is theirs: it moves into
  * their entry, the "" entry goes, and their own entry is merged in (measurements per record id: an unsaved edit beats a
@@ -344,6 +352,7 @@
       c.downloadedHere = false;
     }
     c.me = key;
+    for (const item of c.out.values()) if (item.user === "") item.user = key; // sent before any name was known
     // Parts held without a copy that come back with their owner: their fields are the owner's newest work, never put
     // under an older copy from her draft (adoptEntry below).
     const liveBack = new Set();
@@ -382,7 +391,9 @@
     const entries = (await readDraftEntries(c)) || dict();
     if (ctx !== c || c.me !== key) return {};
     c.untouched.delete(key);
+    const sent = takeOutbox(c, entries[key], key);
     if (!entries[key]) {
+      adoptSent(c);
       // The work made before the name moves now (the "" entry goes), not only at the next change.
       if (c.draftKey === "" && canDraft(c)) await writeDraft(c);
       return {};
@@ -390,11 +401,16 @@
     // Written back at once when there is something to merge or move ("" goes); else it stays as stored until a change.
     const write = !!draftSnapshot(c).entry || c.draftKey === "";
     const brought = adoptEntry(c, entries[key], key, liveBack);
+    adoptSent(c);
+    if (c.started) reviewSent(c);
     if (write && canDraft(c)) await writeDraft(c);
     if (ctx !== c) return {};
     const said = broughtText(brought);
     const over = kiOverNow();
-    if (said || over) setStatus(c, [said && `Your earlier unsaved work was brought in: ${said}`, over].filter(Boolean).join("; "));
+    const text = [said && `Your earlier unsaved work was brought in: ${said}`, over].filter(Boolean).join("; ");
+    // What was being saved may be in the study meanwhile: said once that is known (start).
+    if (text && sent && !c.started) c.sayOnceLoaded = text;
+    else if (text) setStatus(c, text);
     if (brought.reportKept) setStatus(c, "An earlier unsaved report version was kept in your draft; the newer one is on the page");
     return { brought: said ? brought : null };
   }
@@ -715,10 +731,18 @@
     return !!(d.savable || d.error);
   };
 
-  // A part's unsaved work of the current user: a part held for another user has none (see heldOf).
-  function dirtyOf(p) {
+  // A part's changes since its last save: what a save builds. Of the current user: a part held for another user has none (see
+  // heldOf).
+  function changedOf(p) {
     if (heldOf(p)) return { savable: 0, unsavable: 0 }; // ends only with its user back, Discard held work or their draft
     return rawDirty(p);
+  }
+
+  // A part's unsaved work: its changes, and what was sent and failed later (a save sends that again).
+  function dirtyOf(p) {
+    const d = changedOf(p);
+    if (!ctx || !ctx.out.size || heldOf(p)) return d;
+    return { ...d, savable: d.savable + failedSent(ctx, [p.name]).reduce((n, item) => n + failedCount(item), 0) };
   }
 
   function skippedOf(p) {
@@ -791,6 +815,10 @@
       // Which records each old object holds: a series split into presentation groups supersedes per group (gsps.js).
       for (const [series, entry] of Object.entries(p.plan)) {
         entry.supersedesIds = Object.fromEntries(storedOwn.filter((o) => o.series === series).map((o) => [o.sop, o.ids]));
+        // What an object on its way replaced, with the records of that one.
+        entry.supersedesSops = withHidden(entry.supersedesSops, (hidden, by) => {
+          entry.supersedesIds[hidden] = entry.supersedesIds[by] || [];
+        });
       }
       return p;
     }
@@ -887,6 +915,19 @@
           ...(left && left.size && leftIds && leftIds.size ? { carryIds: Object.fromEntries(leftIds) } : {}),
         };
       },
+      // An object of an earlier session that is on its way: this session's last save of its series.
+      sent(item) {
+        const series = String(item.marker.set || "").replace(/^gsps:/, "");
+        if (!session.has(item.user)) session.set(item.user, new Map());
+        const mine = session.get(item.user);
+        const savedAt = String(item.marker.savedAt || "");
+        const last = mine.get(series);
+        if (last && last.savedAt > savedAt) return;
+        const latest = last && last.savedAt === savedAt ? last.latest.filter((o) => o.sop !== item.sop) : [];
+        if (!item.marker.empty) latest.push({ sop: item.sop, set: item.marker.set, records: item.records });
+        mine.set(series, { savedAt, latest });
+        ctx.knownSops.add(item.sop);
+      },
       restore(d) {
         if (!isObj(d)) return;
         const MS = measurementSave();
@@ -966,6 +1007,7 @@
       const keys = keysOf(resolve(metadata, items).groups);
       const base = baseline(metadata, user);
       if (!keys.size) return !!base && !base.empty;
+      if (base && mustBuildAgain(base.sop)) return true;
       return !base || base.empty || !same(keys, base.keys) || titleOf(KI.title()) !== base.title;
     }
 
@@ -1037,7 +1079,7 @@
         // This session's last KOS is superseded too, whether or not the study's metadata lists it (a host source without
         // addObjects): else each save would leave another current KOS.
         const last = stored && stored.sop ? stored : null;
-        const supersedes = [...new Set([...own.map((o) => o.sop), ...(last ? [last.sop] : [])])];
+        const supersedes = withHidden([...own.map((o) => o.sop), ...(last ? [last.sop] : [])]);
         const title = KI.title();
         const common = { facts: c.facts, metadata: c.metadata, title, by: c.by, user: c.user, supersedes, now: c.now };
         const tombstoned = [...own.map((o) => ({ sop: o.sop, sopClass: KOS_CLASS })), ...(last && !last.empty && last.series && !own.some((o) => o.sop === last.sop) ? [{ sop: last.sop, sopClass: KOS_CLASS, series: last.series }] : [])];
@@ -1051,6 +1093,7 @@
         return {
           objects: [built],
           skipped,
+          kept: { [built.sopInstanceUid]: { keys: [...keys], title: titleOf(title) } },
           onStored(result) {
             if (!result.stored.includes(built.sopInstanceUid)) return;
             knownSop = built.sopInstanceUid;
@@ -1059,6 +1102,12 @@
             KI.setStored(Object.fromEntries(tickKeys.map((k) => [k, built.sopInstanceUid])));
           },
         };
+      },
+      // As measurements: the KOS of an earlier session that is on its way is the last one stored.
+      sent(item) {
+        const savedAt = String(item.marker.savedAt || "");
+        if (!item.kept || !Array.isArray(item.kept.keys) || (stored && stored.savedAt >= savedAt)) return;
+        stored = { sop: item.sop, series: item.series, savedAt, keys: new Set(item.kept.keys), title: item.kept.title, empty: !!item.marker.empty };
       },
       draft() {
         const KI = keyImagesApi();
@@ -1170,14 +1219,14 @@
     function pdfStale(metadata, user, base) {
       if (!base || !wantsPdf()) return false;
       const pdf = pdfSource(metadata, user);
-      return !pdf || pdf.sr !== base.sop;
+      return !pdf || pdf.sr !== base.sop || mustBuildAgain(pdf.sop);
     }
 
     // The report as a PDF, encapsulated: supersedes the user's previous report PDF(s).
     function buildPdf(c, f, measurements, source) {
       const O = objectsApi();
       const prior = pdfSource(c.metadata, c.user);
-      const supersedes = [...new Set([...ownPdfs(c.metadata, c.user).map((o) => o.sop), ...(prior ? [prior.sop] : [])])];
+      const supersedes = withHidden([...ownPdfs(c.metadata, c.user).map((o) => o.sop), ...(prior ? [prior.sop] : [])]);
       const B = root.DVBranding;
       const branding = B && typeof B.current === "function" ? B.current() : undefined;
       const pdf = O.renderReportPdf({
@@ -1235,7 +1284,7 @@
       dirty() {
         const metadata = currentMetadata();
         const base = baseline(metadata, ctx.me);
-        return { savable: differs(fields(), base) || pdfStale(metadata, ctx.me, base) ? 1 : 0 };
+        return { savable: differs(fields(), base) || (base && mustBuildAgain(base.sop)) || pdfStale(metadata, ctx.me, base) ? 1 : 0 };
       },
       // The saved state the tab shows: {savedAt, by} of the user's newest report, or null.
       stored() {
@@ -1248,7 +1297,7 @@
         const base = baseline(c.metadata, c.user);
         const SR_CLASS = "1.2.840.10008.5.1.4.1.1.88.33";
         // Only the PDF is missing: one of the stored report, nothing else.
-        if (!differs(f, base) && pdfStale(c.metadata, c.user, base)) {
+        if (!differs(f, base) && !(base && mustBuildAgain(base.sop)) && pdfStale(c.metadata, c.user, base)) {
           const measurements = view.measurements(base.record.measurementIds, c.metadata) || [];
           let pdfOnly;
           try {
@@ -1268,7 +1317,7 @@
         }
         // Unticked: the user's current PDF is of an older report, so the SR hides it.
         const stalePdfs = wantsPdf() ? [] : [...ownPdfs(c.metadata, c.user).map((o) => o.sop), ...(storedPdf ? [storedPdf.sop] : [])];
-        const supersedes = [...new Set([...ownReports(c.metadata, c.user).map((o) => o.sop), ...(base ? [base.sop] : []), ...stalePdfs])];
+        const supersedes = withHidden([...ownReports(c.metadata, c.user).map((o) => o.sop), ...(base ? [base.sop] : []), ...stalePdfs]);
         const requested = view.measurements(f.measurementIds, c.metadata) || [];
         const built = O.buildReportSr({
           facts: c.facts, metadata: c.metadata, report: { findings: f.findings, impression: f.impression },
@@ -1314,6 +1363,17 @@
           },
         };
       },
+      // As measurements: the report, or its PDF, of an earlier session that is on its way.
+      sent(item) {
+        const savedAt = String(item.marker.savedAt || "");
+        if (item.marker.set === "pdf") {
+          if (!storedPdf || storedPdf.savedAt < savedAt) storedPdf = { sop: item.sop, sr: item.records && typeof item.records.sr === "string" ? item.records.sr : null, savedAt };
+          return;
+        }
+        const record = recordOf(item.records);
+        if (record && (!stored || stored.savedAt < savedAt)) stored = { sop: item.sop, series: item.series, savedAt, record };
+      },
+      onSent: refresh,
       draft() {
         const f = fields();
         noteEdit(); // a change the tab did not report through changed()
@@ -1440,6 +1500,11 @@
     }
     if (clearing) return;
     c.lastError = { kind: "draft", error };
+    if (code === "DV_DRAFT_NEWER") {
+      if (!c.newerShown) setStatus(c, "A newer version of the viewer kept unsaved work of this study: it is left as it is, and unsaved work isn't kept as a draft here; save it to the study");
+      c.newerShown = true;
+      return;
+    }
     if (code === "DV_DRAFT_TOO_LARGE") setStatus(c, "Unsaved work is too large to keep as a draft; save it to the study");
     else if (code === "DV_DRAFT_QUOTA") setStatus(c, "Browser storage is full; unsaved work is not kept as a draft; save it to the study");
     else setStatus(c, `Unsaved work could not be kept as a draft (${msg(error)}); save it to the study`);
@@ -1452,9 +1517,13 @@
   // A dictionary of user key -> entry without inherited keys: a user named "__proto__" is an entry like any other.
   const dict = () => Object.create(null);
 
+  const DRAFT_VERSION = 2;
+
   function draftEntries(raw) {
     const out = dict();
     if (!isObj(raw)) return out;
+    // Work that a newer version of the viewer kept, in a form of its own: left as it is (readDraftEntries).
+    if (raw.v > DRAFT_VERSION) throw Object.assign(new Error("a newer version of the viewer wrote it"), { code: "DV_DRAFT_NEWER" });
     if (raw.v === 1 && isObj(raw.parts)) {
       out[typeof raw.user === "string" ? raw.user.toLowerCase() : ""] = { parts: raw.parts, ...(raw.downloaded ? { downloaded: true } : {}) };
     } else if (raw.v === 2 && isObj(raw.users)) {
@@ -1481,6 +1550,7 @@
       return draftEntries(await c.sink.loadDraft(c.studyUid));
     } catch (error) {
       c.lastDraftReadError = error;
+      if (error && error.code === "DV_DRAFT_NEWER") c.newerDraft = true;
       return null;
     }
   }
@@ -1491,6 +1561,7 @@
   function draftSnapshot(c) {
     const out = {};
     const stale = [];
+    const clean = [];
     let any = false;
     for (const p of parts.values()) {
       if (heldOf(p)) {
@@ -1507,17 +1578,21 @@
         stale.push(p.name);
         continue;
       }
-      if (!d.savable && !d.unsavable && !c.downloaded) continue;
+      // Nothing unsaved, and something of it on its way to the server: kept until that is there (`clean`).
+      const waiting = sentOf(c, c.me, [p.name]).length > 0;
+      if (!d.savable && !d.unsavable && !c.downloaded && !waiting) continue;
       try {
         out[p.name] = p.draft();
         any = true;
+        const own = changedOf(p);
+        if (waiting && !own.savable && !own.unsavable) clean.push(p.name);
       } catch (error) {
         stale.push(p.name);
         if (root.console) root.console.warn(`[save] the ${p.name} draft could not be made:`, error);
       }
     }
     const kept = Array.isArray(c.previousReport) && c.previousReport.length ? { previousReport: c.previousReport } : {};
-    const entry = any || c.downloaded || kept.previousReport ? { parts: out, changedAt: c.changedAt || 0, ...kept, ...(c.downloaded ? { downloaded: true } : {}) } : null;
+    const entry = any || c.downloaded || kept.previousReport ? { parts: out, changedAt: c.changedAt || 0, ...kept, ...(clean.length ? { clean } : {}), ...(c.downloaded ? { downloaded: true } : {}) } : null;
     return { key: c.me || "", entry, stale };
   }
 
@@ -1722,10 +1797,16 @@
     const entries = await readDraftEntries(c);
     if (!entries) {
       // The stored draft could not be read: writing would replace every other user's entry. The work stays in memory.
-      const error = Object.assign(new Error(`the stored draft could not be read (${msg(c.lastDraftReadError)})`), { code: "DV_DRAFT_READ" });
+      const error = c.newerDraft ? c.lastDraftReadError : Object.assign(new Error(`the stored draft could not be read (${msg(c.lastDraftReadError)})`), { code: "DV_DRAFT_READ" });
       c.lastDraftError = error;
       if (!quiet) draftProblem(c, error, !snap.entry);
       return false;
+    }
+    const outboxes = new Map(Object.entries(entries).map(([user, e]) => [user, Array.isArray(e.outbox) ? e.outbox.filter(isObj) : []]));
+    if (c.entriesUnread && ctx !== c) {
+      // Closed before the stored draft could be read: merged into, never replaced.
+      c.entriesUnread = false;
+      for (const k of Object.keys(entries)) c.untouched.add(k);
     }
     if (c.entriesUnread) {
       // The first read that works since the one at open failed. The current user's own entry is brought into the
@@ -1734,7 +1815,10 @@
       c.entriesUnread = false;
       for (const k of Object.keys(entries)) if (k !== "" && k !== c.me) c.untouched.add(k);
       if (c.me && entries[c.me] && !c.restoring) {
+        takeOutbox(c, entries[c.me], c.me);
         const brought = adoptEntry(c, entries[c.me], c.me);
+        adoptSent(c);
+        reviewSent(c);
         const said = broughtText(brought);
         const over = kiOverNow();
         if (said || over) setStatus(c, [said && `Your earlier unsaved work was brought in: ${said}`, over].filter(Boolean).join("; "));
@@ -1772,13 +1856,14 @@
       delete merged._merge;
       entries[owner] = merged;
     }
-    if (!offered()) {
+    putOutboxes(c, entries, outboxes);
+    if (ctx === c && !offered()) {
       // Switched off while the stored draft was read: the work stays in memory, and is written when it is on again.
       c.lastDraftError = new Error(SWITCHED_OFF);
       return false;
     }
     try {
-      await c.sink.saveDraft(c.studyUid, Object.keys(entries).length ? { v: 2, users: entries } : null);
+      await saveEntries(c, entries);
       // Only once written: a failed write leaves the unnamed entry to be moved (and removed) by the next one.
       c.draftKey = snap.key;
       // The base is this tab's own content: a stale part's carried-over copy may hold another tab's work, so that part
@@ -1811,6 +1896,7 @@
     if (code === "DV_DRAFT_TOO_LARGE") return "it is too large";
     if (code === "DV_DRAFTS_UNAVAILABLE") return /UID/.test(msg(error)) ? "this study's UID makes no draft key" : "browser storage is blocked";
     if (code === "DV_DRAFT_READ") return "the stored draft could not be read";
+    if (code === "DV_DRAFT_NEWER") return "a newer version of the viewer keeps this study's draft";
     return msg(error);
   }
 
@@ -1885,8 +1971,9 @@
       keepOwn,
       // The records this hydrate added are in: the user may have become known meanwhile, so theirs are claimed now.
       onDone() {
-        if (ctx !== c || !c.me || typeof MS.claimOwn !== "function") return;
-        for (const sop of MS.claimOwn(c.me)) c.knownSops.add(sop);
+        if (ctx !== c) return;
+        if (c.me && typeof MS.claimOwn === "function") for (const sop of MS.claimOwn(c.me)) c.knownSops.add(sop);
+        reviewSent(c);
         notify();
       },
     });
@@ -1918,6 +2005,7 @@
     c.entriesUnread = !read;
     const entries = read || dict();
     if (ctx !== c) return;
+    if (c.newerDraft) draftProblem(c, c.lastDraftReadError, false);
     const me = await currentUserKey(c);
     if (ctx !== c) return;
     // The work made before any name was known ("", and a v1 draft without a user) is restored; then the current user's
@@ -1926,6 +2014,7 @@
     c.draftKey = entries[""] ? "" : null;
     if (entries[""]) {
       c.ownBase.set("", JSON.parse(JSON.stringify(entries[""])));
+      takeOutbox(c, entries[""], me);
       c.draft = { ...entries[""], user: me };
       c.changedAt = entryTime(entries[""]);
       c.previousReport = Array.isArray(entries[""].previousReport) ? entries[""].previousReport : [];
@@ -1940,8 +2029,17 @@
     await becomeUser(c, me);
     const metadata = await whenLoaded(c);
     if (ctx !== c || !metadata) return;
+    // Before the stored work is read: what an earlier session sent is in the study from here on.
+    if (!c.me) adoptSent(c);
+    await checkSent(c);
+    if (ctx !== c) return;
     c.started = true;
     await hydrate(c, true);
+    if (ctx !== c) return;
+    if (failedSent(c).length) sayFailed(c);
+    else if (c.sayOnceLoaded && (hasSavable(null) || kiOverNow())) setStatus(c, c.sayOnceLoaded);
+    c.sayOnceLoaded = "";
+    reviewSent(c);
   }
 
   // ---- storing ----
@@ -1972,9 +2070,10 @@
     return note;
   }
 
-  function describe(c, { stored, failed, skipped }, verb) {
+  function describe(c, { stored, queued = [], failed, skipped }, verb) {
     const out = [];
     if (stored.length) out.push(`${verb} ${plural(stored.length, "object")}`);
+    if (queued.length) out.push(`Saving ${plural(queued.length, "object")}...`);
     const byPart = new Map();
     for (const s of skipped) {
       const name = s.part || "measurements";
@@ -2015,20 +2114,34 @@
     return out;
   }
 
-  // sink.store, which never rejects; a sink that does anyway fails every object.
+  // sink.store, which never rejects; a sink that does anyway fails every object. -> {stored, queued, failed, kept: stored and
+  // queued}: only what was given, each in one of them. A status that came before the answer counts: "stored" is the last word.
   // sameSave: a later call of the same save (the sink reuses the permission answer the first call had).
-  async function storeThrough(sink, objects, supersedes, extra) {
+  async function storeThrough(c, sink, objects, supersedes, extra) {
+    const given = new Map(objects.map((o) => [o.sopInstanceUid, o.kind]));
+    for (const sop of given.keys()) {
+      c.sending.add(sop);
+      c.early.delete(sop);
+    }
     let res;
     try {
       res = await sink.store(objects, { supersedes, ...(extra || {}) });
     } catch (error) {
       res = { stored: [], failed: objects.map((o) => ({ sopInstanceUid: o.sopInstanceUid, error: msg(error) })) };
     }
-    const kinds = new Map(objects.map((o) => [o.sopInstanceUid, o.kind]));
-    return {
-      stored: Array.isArray(res && res.stored) ? res.stored.slice() : [],
-      failed: (Array.isArray(res && res.failed) ? res.failed : []).map((f) => ({ sopInstanceUid: f.sopInstanceUid, error: String(f.error || "error"), kind: kinds.get(f.sopInstanceUid) })),
-    };
+    for (const sop of given.keys()) c.sending.delete(sop);
+    const listed = (list) => (Array.isArray(list) ? list : []).filter((sop) => given.has(sop));
+    const arrived = (sop) => (c.early.get(sop) || {}).state === "stored";
+    const refused = (Array.isArray(res && res.failed) ? res.failed : []).filter((f) => f && !arrived(f.sopInstanceUid));
+    const failed = refused.map((f) => ({ sopInstanceUid: f.sopInstanceUid, error: String(f.error || "error"), kind: given.get(f.sopInstanceUid) }));
+    const not = new Set(failed.map((f) => f.sopInstanceUid));
+    const queued = listed(res && res.queued).filter((sop) => !not.has(sop) && !arrived(sop));
+    for (const sop of queued) not.add(sop);
+    const stored = [...new Set([...listed(res && res.stored), ...[...given.keys()].filter(arrived)])].filter((sop) => !not.has(sop));
+    for (const sop of stored) c.early.delete(sop);
+    // One that the sink named nowhere isn't taken for kept.
+    for (const sop of given.keys()) if (!not.has(sop) && !stored.includes(sop)) failed.push({ sopInstanceUid: sop, error: "the sink didn't say what became of it", kind: given.get(sop) });
+    return { stored, queued, failed, kept: [...stored, ...queued] };
   }
 
   // After a store: the error, the download fallback and what "Download instead" re-runs.
@@ -2054,6 +2167,509 @@
     }
   }
 
+  // ---- on its way to the server ----
+  //
+  // What a sink queued (safe on this computer, not at the server yet) counts as saved, and is kept here until it is known to
+  // have arrived: c.out, SOP Instance UID -> item
+  //   {sop, study, series, kind, part (its save part; null: an image, a registration, a host's object), user (whose it is),
+  //    state: "queued" | "failed", error, supersedes, marker, records, ids (the measurements in it), kept (what its part wants
+  //    back), object (the StoredObject; null for one of an earlier session whose bytes are gone), unseen (of an earlier session,
+  //    not known to have arrived), shown (an unseen one that the study doesn't have, shown from the draft's copy)}
+  // It settles by sink.onStatus, by the storage listing the object itself (a sink without onStatus, and an unseen one; a host
+  // with onStatus may list an object before its server has it, and can still say "failed"), or when
+  // a newer object of the user's that supersedes it was stored or queued. One that fails is unsaved work again: Save sends the
+  // same object, with the same SOP Instance UID, so that nothing is there twice if it did arrive. Where a change made since has
+  // to be saved anyway, the new object stands for it: its marker also names what the failed one was to replace (withHidden).
+  // The user's changes since are in the parts, and nothing here touches them. The draft has the items per user (`outbox`),
+  // with the parts as they were sent (`clean`: those without a change of their own).
+
+  const EARLY_MAX = 500;
+  const ERROR_CHARS = 200;
+  const NEVER_ARRIVED = "it was on its way when the viewer was closed, and isn't in the study";
+  const PART_OF_SET = (set) => (/^gsps:/.test(set) ? "measurements" : set === "kos" ? "keyImages" : set === "sr" || set === "pdf" ? "report" : null);
+
+  const sentOf = (c, user, only) => [...c.out.values()].filter((item) => item.user === user && (!only || only.includes(item.part)));
+  // What of the current user's failed after it was sent (of the parts `only`; none: all, the one-off objects too).
+  const failedSent = (c, only) => sentOf(c, c.me, only).filter((item) => item.state === "failed");
+  // One whose bytes are gone: its part builds it again from what the study has.
+  const mustBuildAgain = (sop) => {
+    const item = ctx && ctx.out.get(sop);
+    return !!item && item.state === "failed" && !item.object;
+  };
+
+  // How many unsaved changes a failed one is: its measurements that are as they were sent (an edited one is a change already).
+  function failedCount(item) {
+    if (!item.object) return 0; // its part says so itself
+    if (item.part !== "measurements" || !item.ids.length) return 1;
+    const own = new Map(measurementSave().ownRecords().map((r) => [String(r.id), r]));
+    return item.ids.filter((id) => own.has(id) && own.get(id).gsps === item.sop).length;
+  }
+
+  // `sops`, and what the ones among them that aren't at the server yet were to supersede: if those never arrive, the object that
+  // is built now still replaces it. each(hidden, by)
+  function withHidden(sops, each) {
+    const out = [...new Set(sops)];
+    if (!ctx || !ctx.out.size) return out;
+    for (const sop of out) {
+      for (const hidden of (ctx.out.get(sop) || { supersedes: [] }).supersedes) {
+        if (out.includes(hidden)) continue;
+        out.push(hidden);
+        if (each) each(hidden, sop);
+      }
+    }
+    return out;
+  }
+
+  // After a store: what was queued is on its way, what was stored is done, and so is what either of them supersedes. -> how many
+  // of the queued ones failed before store() had answered
+  function noteSent(c, objects, res, handlers, supersedes) {
+    const queued = new Set(res.queued);
+    const stored = new Set(res.stored);
+    let late = 0;
+    const errors = new Map(res.failed.map((f) => [f.sopInstanceUid, f.error]));
+    for (const object of objects) {
+      const sop = object.sopInstanceUid;
+      const known = c.out.get(sop);
+      if (errors.has(sop)) {
+        if (known) Object.assign(known, { state: "failed", error: errors.get(sop) });
+        continue;
+      }
+      if (!queued.has(sop) && !stored.has(sop)) continue;
+      const marker = known ? known.marker : markerJson(object) || {};
+      const hidden = known ? known.supersedes : Array.isArray(marker.supersedes) ? marker.supersedes : supersedes || [];
+      for (const old of hidden) doneWith(c, old);
+      if (stored.has(sop)) {
+        doneWith(c, sop);
+        continue;
+      }
+      if (known) Object.assign(known, { state: "queued", error: "", unseen: false });
+      else {
+        const handler = handlers.find((h) => h.sops.includes(sop));
+        const records = recordsJson(object);
+        c.out.set(sop, {
+          sop, study: object.studyUid || c.studyUid, series: object.seriesUid, kind: object.kind, part: handler ? handler.name : null,
+          user: marker.user ? String(marker.user).toLowerCase() : c.me, state: "queued", error: "", supersedes: hidden.slice(), marker, records, ids: recordIds(object),
+          kept: (handler && handler.kept && handler.kept[sop]) || null, object, unseen: false,
+        });
+      }
+    }
+    // What was said of them before store() had answered.
+    for (const sop of queued) {
+      const said = c.early.get(sop);
+      c.early.delete(sop);
+      if (!said) continue;
+      Object.assign(c.out.get(sop), { state: "failed", error: said.error });
+      late += 1;
+    }
+    sentChanged(c);
+    return late;
+  }
+
+  function doneWith(c, sop) {
+    c.out.delete(sop);
+    c.early.delete(sop);
+    c.settled.add(sop);
+  }
+
+  function sentChanged(c) {
+    for (const p of parts.values()) {
+      if (typeof p.onSent !== "function") continue;
+      try {
+        p.onSent();
+      } catch (error) {
+        if (root.console) root.console.warn(`[save] the ${p.name} part could not show what is on its way:`, error);
+      }
+    }
+    if (ctx === c) notify();
+  }
+
+  // "the study of 2024-03-05" while no pane shows this study, else "".
+  function elsewhere(c) {
+    const shown = ((c.grid && c.grid.controllers) || []).map((p) => p && p.studyEntry && p.studyEntry.studyInstanceUID).filter(Boolean);
+    if (!shown.length || shown.includes(c.studyUid)) return "";
+    const date = String((currentMetadata() || {}).StudyDate || "");
+    if (!date) return "the study opened first";
+    return `the study of ${root.DVDateFormat ? root.DVDateFormat.format(date) : date}`;
+  }
+
+  const reasonsOf = (items) => [...new Set(items.map((item) => item.error || "error"))].join(", ");
+
+  // What failed after it was sent, for the bar: the current user's.
+  function failedText(c) {
+    const failed = failedSent(c);
+    return failed.length ? `Not saved: ${reasonsOf(failed)}` : "";
+  }
+
+  function sayFailed(c) {
+    const where = elsewhere(c);
+    const said = [];
+    const mine = failedSent(c);
+    if (mine.length) {
+      const unkept = c.outboxCut && mine.some((item) => !item.part) ? "; too large for the draft, so keep the viewer open until it is saved" : "";
+      said.push(`Not saved${where ? ` (${where})` : ""}: ${plural(mine.length, "object")} could not be stored (${reasonsOf(mine)}); use Save to send ${mine.length === 1 ? "it" : "them"} again${unkept}`);
+    }
+    const others = new Map();
+    for (const item of c.out.values()) if (item.state === "failed" && item.user !== c.me) others.set(item.user, [...(others.get(item.user) || []), item]);
+    for (const [user, items] of others) {
+      said.push(`Not saved${where ? ` (${where})` : ""}: ${plural(items.length, "object")} of ${nameOf(c, user) || "another user"} could not be stored (${reasonsOf(items)}): kept for ${nameOf(c, user) || "them"}`);
+    }
+    if (said.length) setStatus(c, said.join("; "));
+  }
+
+  function listenToStatus(c) {
+    if (typeof c.sink.onStatus !== "function") return;
+    try {
+      const off = c.sink.onStatus((said) => {
+        try {
+          if (ctx === c) onStatus(c, said);
+          else if (c.offStatus) onStatusClosed(c, said);
+        } catch (error) {
+          if (root.console) root.console.error("[save] a status of the sink could not be taken:", error);
+        }
+      });
+      c.offStatus = () => {
+        c.offStatus = null;
+        if (typeof off === "function") off();
+      };
+    } catch (error) {
+      if (root.console) root.console.warn("[save] the sink's onStatus threw:", error);
+    }
+  }
+
+  // -> {sop, state, error} of what a host said, or null.
+  function statusOf(said) {
+    const sop = said && typeof said.sopInstanceUid === "string" ? said.sopInstanceUid : "";
+    if (!sop || (said.state !== "stored" && said.state !== "failed")) return null;
+    return { sop, state: said.state, error: said.state === "failed" ? String(said.error || "it could not be stored").slice(0, ERROR_CHARS) : "" };
+  }
+
+  // {sopInstanceUid, state: "stored" | "failed", error?}: it may come before store() has answered, twice, out of order, or for an
+  // object of an earlier session or another study.
+  function onStatus(c, given) {
+    const said = statusOf(given);
+    if (!said || c.settled.has(said.sop)) return;
+    const item = c.sending.has(said.sop) ? null : c.out.get(said.sop);
+    if (!item) {
+      if ((c.early.get(said.sop) || {}).state !== "stored") c.early.set(said.sop, said);
+      if (c.early.size > EARLY_MAX) c.early.delete(c.early.keys().next().value);
+      if (c.started) lookAtEarly(c);
+      return;
+    }
+    if (said.state === "stored") arrived(c, [item]);
+    else if (item.state !== "failed" || item.error !== said.error) {
+      Object.assign(item, { state: "failed", error: said.error });
+      failedNow(c);
+    }
+  }
+
+  // At the server: the draft lets go of them, and the status line says so once nothing is on its way or failed.
+  function arrived(c, items) {
+    for (const item of items) doneWith(c, item.sop);
+    c.told += items.length;
+    if (!c.out.size && !c.saving) {
+      setStatus(c, `Saved ${plural(c.told, "object")}`);
+      c.told = 0;
+    } else if ([...c.out.values()].every((item) => item.state === "failed")) sayFailed(c);
+    sentChanged(c);
+    writeDraft(c);
+  }
+
+  function failedNow(c) {
+    sayFailed(c);
+    sentChanged(c);
+    const cut = c.outboxCut;
+    writeDraft(c).then(() => ctx === c && c.outboxCut !== cut && sayFailed(c));
+  }
+
+  // Whether the storage has the object itself: not only the viewer's own copy of it.
+  function atStorage(c, item) {
+    const src = c.source;
+    if (src && typeof src.instanceState === "function") {
+      const state = src.instanceState(item.study || c.studyUid, item.sop);
+      return !!state && !state.local && state.state !== "removed" && state.state !== "failed";
+    }
+    // A source that takes the viewer's objects lists those too, so its list says nothing of this session's.
+    if (!item.unseen && src && typeof src.can === "function" && src.can("addObjects")) return false;
+    return inStudy(item.sop);
+  }
+
+  const inStudy = (sop) => instanceOf(sop) !== null;
+
+  function instanceOf(sop) {
+    for (const series of (currentMetadata() || {}).series || []) for (const inst of series.instances || []) if (inst && inst.SOPInstanceUID === sop) return inst;
+    return null;
+  }
+
+  // The study, or what the storage says of it, changed: what has arrived is settled.
+  function reviewSent(c) {
+    if (ctx !== c) return;
+    if (c.out.size) {
+      const there = [...c.out.values()].filter((item) => item.object && !item.unseen && !c.offStatus && !c.sending.has(item.sop) && atStorage(c, item));
+      if (there.length) arrived(c, there);
+      if ([...c.out.values()].some((item) => item.unseen)) {
+        checkSent(c).catch((error) => {
+          if (root.console) root.console.warn("[save] what an earlier session sent could not be looked at:", error);
+        });
+      }
+      buildRecordsAgain(c);
+    }
+    if (c.early.size) lookAtEarly(c);
+  }
+
+  // What an earlier session sent and the draft kept: settled when the study has it (or a newer one that supersedes it). Else, once
+  // the study's list is complete, it is unsaved: shown from the draft's copy, and offered again.
+  function checkSent(c) {
+    if (!c.checking) c.checking = checkSentNow(c).finally(() => { c.checking = null; });
+    return c.checking;
+  }
+
+  async function checkSentNow(c) {
+    const unseen = [...c.out.values()].filter((item) => item.unseen && item.user === c.me);
+    if (!unseen.length || !currentMetadata()) return;
+    const hidden = DV.supersededSopUids ? DV.supersededSopUids(currentMetadata()) : new Set();
+    // One shown from the draft's copy is in the study's list by that: only a source that says what is the storage's own settles it.
+    const tells = !!c.source && typeof c.source.instanceState === "function";
+    const there = unseen.filter((item) => hidden.has(item.sop) || ((tells || !item.shown) && atStorage(c, item)));
+    if (there.length) {
+      for (const item of there) doneWith(c, item.sop);
+      sentChanged(c);
+      if (c.started && !c.out.size) setStatus(c, "Your earlier work is saved");
+      if (canDraft(c)) writeDraft(c);
+    }
+    const studyState = c.source && typeof c.source.studyState === "function" ? c.source.studyState(c.studyUid) : null;
+    if (studyState && studyState.listing !== "complete") return;
+    const missing = unseen.filter((item) => c.out.has(item.sop) && !item.shown);
+    if (!missing.length) return;
+    for (const item of missing) Object.assign(item, { shown: true, state: "failed", error: item.state === "failed" && item.error ? item.error : NEVER_ARRIVED });
+    const objects = missing.map((item) => item.object).filter(Boolean);
+    if (objects.length) await joinStudy(c, objects);
+    if (ctx !== c) return;
+    if (c.started) failedNow(c);
+    else sentChanged(c);
+  }
+
+  // Measurements whose object failed and whose bytes are gone are unsaved records again.
+  function buildRecordsAgain(c) {
+    const gone = new Set(sentOf(c, c.me, ["measurements"]).filter((item) => mustBuildAgain(item.sop)).map((item) => item.sop));
+    if (!gone.size) return;
+    const MS = measurementSave();
+    const own = MS.ownRecords();
+    if (own.some((r) => gone.has(r.gsps))) MS.applyStored(Object.fromEntries(own.map((r) => [r.id, gone.has(r.gsps) ? null : r.gsps || null])));
+  }
+
+  // Statuses for objects this session didn't send: of an earlier one, when the study has them. The user's own current work is
+  // unsaved again; of any other the reader is told. One that is in no study here is another study's: nothing is said of it.
+  function lookAtEarly(c) {
+    if (c.saving && c.sending.size) return;
+    let changed = false;
+    for (const [sop, said] of [...c.early]) {
+      if (c.sending.has(sop)) continue;
+      const inst = instanceOf(sop);
+      if (!inst) continue;
+      c.early.delete(sop);
+      if (said.state === "stored") {
+        c.settled.add(sop);
+        continue;
+      }
+      const marker = objectsApi().markerOf(inst);
+      const set = String((marker && marker.set) || "");
+      const part = marker ? PART_OF_SET(set) : null;
+      const user = String((marker && marker.user) || "").toLowerCase();
+      if (part && !objectsApi().latestOwn(currentMetadata(), user, set).some((o) => o.sop === sop)) continue; // replaced since
+      if (!part || marker.empty) {
+        setStatus(c, `Not saved: an object saved earlier could not be stored (${said.error})`);
+        continue;
+      }
+      const supersedes = Array.isArray(marker.supersedes) ? marker.supersedes.slice() : [];
+      c.out.set(sop, { sop, study: c.studyUid, series: "", kind: set.split(":")[0], part, user, state: "failed", error: said.error, supersedes, marker, records: null, ids: [], kept: null, object: null, unseen: false });
+      changed = true;
+    }
+    if (!changed) return;
+    buildRecordsAgain(c);
+    failedNow(c);
+  }
+
+  // ---- what is on its way, in the draft ----
+
+  function base64(bytes) {
+    let out = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(out);
+  }
+  const bytesOf = (text) => Uint8Array.from(atob(text), (ch) => ch.charCodeAt(0));
+
+  function itemDraft(item) {
+    const { sop, study, series, kind, part, state, error, supersedes, marker, records, ids, kept: own, object } = item;
+    if (object && !item.text) item.text = base64(object.bytes);
+    return { sop, study, series, kind, part, state, error, supersedes, marker, records, ids, kept: own, ...(object ? { bytes: item.text, path: object.suggestedPath } : {}) };
+  }
+
+  // The items of a stored entry, into this session. -> how many there are of that user
+  function takeOutbox(c, entry, user) {
+    for (const given of (entry && Array.isArray(entry.outbox) ? entry.outbox : []).filter(isObj)) {
+      const sop = String(given.sop || "");
+      if (!sop || c.out.has(sop) || c.settled.has(sop)) continue;
+      const list = (v) => (Array.isArray(v) ? v.map(String) : []);
+      let object = null;
+      try {
+        if (typeof given.bytes === "string") object = { kind: given.kind, sopInstanceUid: sop, studyUid: given.study, seriesUid: given.series, bytes: bytesOf(given.bytes), suggestedPath: String(given.path || "") };
+      } catch (error) {
+        object = null;
+      }
+      c.out.set(sop, {
+        sop, study: given.study || c.studyUid, series: given.series, kind: given.kind, part: given.part || null, user, state: given.state === "failed" ? "failed" : "queued",
+        error: String(given.error || ""), supersedes: list(given.supersedes), marker: isObj(given.marker) ? given.marker : {}, records: given.records || null, ids: list(given.ids),
+        kept: given.kept || null, object, text: object ? given.bytes : undefined, unseen: !!object,
+      });
+      const said = c.early.get(sop);
+      c.early.delete(sop);
+      if (said && said.state === "stored") doneWith(c, sop);
+      else if (said) Object.assign(c.out.get(sop), { state: "failed", error: said.error });
+    }
+    return sentOf(c, user).length;
+  }
+
+  // The parts count what the current user sent in an earlier session as stored last, whether or not the study lists it.
+  function adoptSent(c) {
+    for (const item of sentOf(c, c.me)) {
+      if (!item.object) continue;
+      if (/^reg:/.test(String(item.marker.set))) c.regStored.set(`${c.me}\n${item.marker.set}`, item.sop);
+      const p = item.part && parts.get(item.part);
+      if (!p || typeof p.sent !== "function" || heldOf(p)) continue;
+      try {
+        p.sent(item);
+      } catch (error) {
+        if (root.console) root.console.warn(`[save] the ${p.name} part could not take what is on its way:`, error);
+      }
+    }
+  }
+
+  // A stored entry without what is there only for items that are gone; null when nothing is left.
+  function pruned(entry) {
+    const items = Array.isArray(entry.outbox) ? entry.outbox : [];
+    const left = { ...entry, parts: { ...entry.parts } };
+    if (Array.isArray(entry.clean)) {
+      left.clean = entry.clean.filter((name) => items.some((item) => item.part === name));
+      for (const name of entry.clean) if (!left.clean.includes(name)) delete left.parts[name];
+      if (!left.clean.length) delete left.clean;
+    }
+    if (!items.length) delete left.outbox;
+    return items.length || Object.keys(left.parts).length || left.previousReport || left.downloaded ? left : null;
+  }
+
+  // Every user's items into the entries about to be written: this session's, and what another tab's are in `stored`.
+  function putOutboxes(c, entries, stored) {
+    if (c.draftKey === "" && c.me && stored.has("")) {
+      stored.set(c.me, [...stored.get(""), ...(stored.get(c.me) || [])]);
+      stored.delete("");
+    }
+    for (const user of new Set([...stored.keys(), ...[...c.out.values()].map((item) => item.user)])) {
+      const own = sentOf(c, user);
+      const have = new Set(own.map((item) => item.sop));
+      const items = [...(stored.get(user) || []).filter((item) => !have.has(item.sop) && !c.settled.has(item.sop)), ...own.map(itemDraft)];
+      if (!items.length && !entries[user]) continue;
+      const entry = pruned({ ...(entries[user] || { parts: {}, changedAt: Date.now() }), outbox: items });
+      if (entry) entries[user] = entry;
+      else delete entries[user];
+    }
+  }
+
+  // The entries written. Without room for everything on its way, the images, registrations and a host's objects are left out, then
+  // all of it: the work itself is in the parts, so only what has no part is lost with the page (c.outboxCut).
+  async function saveEntries(c, entries) {
+    const put = (list) => c.sink.saveDraft(c.studyUid, Object.keys(list).length ? { v: DRAFT_VERSION, users: list } : null);
+    const full = (error) => !!error && (error.code === "DV_DRAFT_TOO_LARGE" || error.code === "DV_DRAFT_QUOTA");
+    let cut = false;
+    let last = null;
+    for (const keeps of [() => true, (item) => !!item.part, () => false]) {
+      const list = dict();
+      let less = false;
+      for (const [user, entry] of Object.entries(entries)) {
+        const items = (entry.outbox || []).filter(keeps);
+        less = less || items.length < (entry.outbox || []).length;
+        list[user] = items.length === (entry.outbox || []).length ? entry : { ...entry, outbox: items };
+        if (!items.length && entry.outbox) {
+          delete list[user].outbox;
+          delete list[user].clean;
+        }
+      }
+      if (last && !less) continue;
+      try {
+        await put(list);
+        c.outboxCut = cut || less;
+        return;
+      } catch (error) {
+        if (!full(error)) throw error;
+        last = error;
+        cut = true;
+      }
+    }
+    throw last;
+  }
+
+  // ---- after the study was closed ----
+
+  // While something of it is on its way, what the sink says goes to the items in the stored draft. It changes only a draft that is
+  // there: one that the host has deleted isn't made again.
+  function listenClosed(c) {
+    if (!c.offStatus) return;
+    if (!c.out.size || typeof c.sink.saveDraft !== "function" || typeof c.sink.loadDraft !== "function") c.offStatus();
+  }
+
+  function onStatusClosed(c, given) {
+    const said = statusOf(given);
+    if (!said || !c.out.has(said.sop)) return;
+    if (said.state === "stored") {
+      doneWith(c, said.sop);
+      if (!c.out.size) c.offStatus();
+    } else Object.assign(c.out.get(said.sop), { state: "failed", error: said.error });
+    const write = async () => {
+      const raw = await c.sink.loadDraft(c.studyUid);
+      if (!isObj(raw) || raw.v !== DRAFT_VERSION || !isObj(raw.users)) return;
+      const users = dict();
+      let changed = false;
+      for (const [user, entry] of Object.entries(raw.users)) {
+        const items = isObj(entry) && Array.isArray(entry.outbox) ? entry.outbox : [];
+        if (!items.some((item) => isObj(item) && item.sop === said.sop)) {
+          users[user] = entry;
+          continue;
+        }
+        changed = true;
+        const next = said.state === "stored" ? items.filter((item) => item.sop !== said.sop) : items.map((item) => (item.sop === said.sop ? { ...item, state: "failed", error: said.error } : item));
+        const left = pruned({ ...entry, outbox: next });
+        if (left) users[user] = left;
+      }
+      if (changed) await c.sink.saveDraft(c.studyUid, Object.keys(users).length ? { ...raw, users } : null);
+    };
+    const locks = draftLocks(c);
+    c.draftChain = c.draftChain.then(() => (locks ? locks.request(`dv-draft-v2:${c.studyUid}`, { mode: "exclusive" }, write) : write())).catch((error) => {
+      if (root.console) root.console.warn("[save] the closed study's draft could not be updated:", error);
+    });
+  }
+
+  // ---- closing ----
+
+  const totalOf = (dirty) => dirty.measurements + (dirty.keyImages ? 1 : 0) + (dirty.report ? 1 : 0) + (dirty.objects || 0);
+
+  // What closing the viewer would leave unsaved, for the question before it; "" when there is nothing: what is queued is safe. With
+  // `onlyLost`: "" too when all of it is kept as a draft.
+  function unsavedText({ onlyLost = false } = {}) {
+    const c = ctx;
+    if (!c || !c.everOffered) return "";
+    const st = state();
+    const n = totalOf(st.dirty);
+    const lost = !canDraft(c) || c.newerDraft || c.unavailableShown || !!(c.lastError && c.lastError.kind === "draft") || (c.outboxCut && !!st.dirty.objects);
+    const said = [];
+    if (c.saving) said.push("Your work is being saved.");
+    else if (n && (lost || !onlyLost)) {
+      const it = n === 1 ? "it" : "them";
+      said.push(`${plural(n, "change")} ${n === 1 ? "isn't" : "aren't"} saved. ${lost ? `Closing loses ${it}: no draft can be kept.` : `A draft keeps ${it} for the next time the study is opened.`}`);
+    }
+    const held = heldText([...parts.values()]);
+    if (held) said.push(`${held}.`);
+    return said.join(" ");
+  }
+
   async function finishDraft(c) {
     if (ctx !== c || !canDraft(c)) return; // closed meanwhile: the closed study's draft stays
     // What is left (downloaded objects are not in the study's folder: flagged until they are), or the user's entry cleared.
@@ -2062,7 +2678,8 @@
 
   async function runSave(c, only) {
     const selected = [...parts.values()].filter((p) => !only || only.includes(p.name));
-    let toBuild = selected.filter((p) => dirtyOf(p).savable);
+    let toBuild = selected.filter((p) => changedOf(p).savable);
+    const again = () => failedSent(c, only).filter((item) => item.object);
     // Only another user's held work: refused (never stored as this user's).
     const heldOnly = () => {
       const held = heldText(selected);
@@ -2071,7 +2688,7 @@
       return emptyResult({ cancelled: true });
     };
     // Held work goes on to the identity: the user may be its owner again.
-    if (!toBuild.length && !heldText(selected)) {
+    if (!toBuild.length && !heldText(selected) && !again().length) {
       const result = emptyResult({ skipped: selected.flatMap((p) => (dirtyOf(p).unsavable ? skippedOf(p) : [])) });
       setStatus(c, describe(c, result, verbOf(c.sink)));
       await finishDraft(c);
@@ -2102,8 +2719,8 @@
       return emptyResult({ cancelled: true });
     }
     // The user may have changed (the host's identity): what is theirs to save, again.
-    toBuild = selected.filter((p) => dirtyOf(p).savable);
-    if (!toBuild.length) {
+    toBuild = selected.filter((p) => changedOf(p).savable);
+    if (!toBuild.length && !again().length) {
       const refused = heldOnly();
       if (refused) return refused;
       setStatus(c, describe(c, emptyResult(), verbOf(c.sink)));
@@ -2152,7 +2769,7 @@
       const enc = encodeAll(b.objects);
       encoded.push(...enc.encoded);
       failed.push(...enc.failed);
-      handlers.push({ name: p.name, onStored: b.onStored, more: b.more, sops: (b.objects || []).map((o) => o.sopInstanceUid) });
+      handlers.push({ name: p.name, onStored: b.onStored, more: b.more, kept: b.kept, sops: (b.objects || []).map((o) => o.sopInstanceUid) });
     }
 
     // A sink that stores all or nothing (a download) gets everything in one call: the deferred groups are built from what
@@ -2176,18 +2793,23 @@
       }
     }
     let supersedes = supersedesOf(encoded);
-    const res = encoded.length ? await storeThrough(c.sink, encoded, supersedes) : { stored: [], failed: [] };
+    // What failed after it was sent goes again as it is, unless an object of this save stands for it (and what it replaced).
+    const resent = again().filter((item) => !supersedes.includes(item.sop));
+    encoded = [...resent.map((item) => item.object), ...encoded];
+    supersedes = [...new Set([...supersedes, ...resent.flatMap((item) => item.supersedes)])];
+    const res = encoded.length ? await storeThrough(c, c.sink, encoded, supersedes) : { stored: [], queued: [], failed: [], kept: [] };
     // A second call for what a part builds from the first one's result (handler.more: measurement-save's deferred groups),
     // only when the first stored something: else there is nothing for it to wait on (a refused permission, a full disk)
     // and its records stay unsaved, as the others.
     const moreEncoded = [];
     // Nothing stored: the deferred groups wait, built only if Download instead takes this save (see downloadInstead).
-    if (!res.stored.length && !oneStore) for (const h of handlers) if (typeof h.more === "function") h.morePending = true;
-    for (const h of res.stored.length && !oneStore ? handlers : []) {
+    const first = res.kept.some((sop) => handlers.some((h) => h.sops.includes(sop)));
+    if (!first && !oneStore) for (const h of handlers) if (typeof h.more === "function") h.morePending = true;
+    for (const h of first && !oneStore ? handlers : []) {
       if (typeof h.more !== "function") continue;
       let objs = [];
       try {
-        objs = h.more(new Set(res.stored)) || [];
+        objs = h.more(new Set(res.kept)) || [];
       } catch (error) {
         buildError = buildError || { kind: h.name, error };
         continue;
@@ -2202,33 +2824,36 @@
       encoded = [...encoded, ...moreEncoded];
     } else if (moreEncoded.length && ctx === c) {
       const moreSupersedes = supersedesOf(moreEncoded);
-      const res2 = await storeThrough(c.sink, moreEncoded, moreSupersedes, { sameSave: true });
-      res.stored.push(...res2.stored);
-      res.failed.push(...res2.failed);
+      const res2 = await storeThrough(c, c.sink, moreEncoded, moreSupersedes, { sameSave: true });
+      for (const name of ["stored", "queued", "failed", "kept"]) res[name].push(...res2[name]);
       encoded = [...encoded, ...moreEncoded]; // a new list: the sink may hold the first call's
       supersedes = [...new Set([...supersedes, ...moreSupersedes])];
     }
     failed.push(...res.failed);
-    if (ctx !== c) return { stored: res.stored, failed, skipped }; // closed meanwhile: nothing more to tell
+    const queued = res.queued.length ? { queued: res.queued } : {};
+    if (ctx !== c) return { stored: res.stored, ...queued, failed, skipped }; // closed meanwhile: nothing more to tell
     if (res.stored.length && c.sink.kind === "download") c.downloaded = c.downloadedHere = true;
-    tellParts(handlers, res.stored, failed);
-    const storedSet = new Set(res.stored);
+    tellParts(handlers, res.kept, failed);
+    const late = noteSent(c, encoded, res, handlers);
+    const storedSet = new Set(res.kept);
     const storedObjects = encoded.filter((o) => storedSet.has(o.sopInstanceUid));
     const note = storedObjects.length ? await joinStudy(c, storedObjects) : "";
-    if (ctx !== c) return { stored: res.stored, failed, skipped };
+    if (ctx !== c) return { stored: res.stored, ...queued, failed, skipped };
 
     c.lastError = null;
     noteFailures(c, encoded, failed, supersedes, handlers);
     if (!failed.length && buildError) c.lastError = buildError;
-    const result = { stored: res.stored, failed, skipped };
+    const result = { stored: res.stored, ...queued, failed, skipped };
     let text = describe(c, result, verbOf(c.sink)) + note;
     if (buildError) text += `; ${buildError.kind} could not be built (${msg(buildError.error)})`;
     setStatus(c, text);
+    if (late) sayFailed(c);
     await finishDraft(c);
     return result;
   }
 
   function hasSavable(only) {
+    if (ctx && !only && failedSent(ctx).some((item) => item.object)) return true;
     for (const p of parts.values()) if ((!only || only.includes(p.name)) && dirtyOf(p).savable) return true;
     return false;
   }
@@ -2313,18 +2938,22 @@
     if (stopped(c)) return { stored: [], failed: switchedOff(list) };
     const { encoded, failed } = encodeAll(list);
     const sup = Array.isArray(supersedes) ? supersedes.slice() : supersedesOf(encoded);
-    const res = encoded.length ? await storeThrough(c.sink, encoded, sup) : { stored: [], failed: [] };
+    const res = encoded.length ? await storeThrough(c, c.sink, encoded, sup) : { stored: [], queued: [], failed: [], kept: [] };
     failed.push(...res.failed);
-    if (ctx !== c) return { stored: res.stored, failed };
+    const queued = res.queued.length ? { queued: res.queued } : {};
+    if (ctx !== c) return { stored: res.stored, ...queued, failed };
     if (res.stored.length && c.sink.kind === "download") c.downloaded = c.downloadedHere = true;
-    const storedSet = new Set(res.stored);
+    const late = noteSent(c, encoded, res, [], sup);
+    const storedSet = new Set(res.kept);
     const storedObjects = encoded.filter((o) => storedSet.has(o.sopInstanceUid));
     const note = storedObjects.length ? await joinStudy(c, storedObjects) : "";
-    if (ctx !== c) return { stored: res.stored, failed };
+    if (ctx !== c) return { stored: res.stored, ...queued, failed };
     c.lastError = null;
     noteFailures(c, encoded, failed, sup, []);
-    setStatus(c, describe(c, { stored: res.stored, failed, skipped: [] }, verbOf(c.sink)) + note);
-    return { stored: res.stored, failed };
+    setStatus(c, describe(c, { stored: res.stored, ...queued, failed, skipped: [] }, verbOf(c.sink)) + note);
+    if (late) sayFailed(c);
+    if (res.queued.length) await writeDraft(c); // the objects themselves are kept until they are at the server
+    return { stored: res.stored, ...queued, failed };
   }
 
   // The shown image of `controller` saved as a Secondary Capture: its rendered pixels (controller.captureRgb) through
@@ -2387,7 +3016,7 @@
     });
     const res = await storeObjects([built], { supersedes: [] });
     if (res.stored.length) await finishDraft(c); // a download is kept in the draft: the files are not in the study folder yet
-    return { stored: res.stored, failed: res.failed, skipped: [] };
+    return { stored: res.stored, ...(res.queued ? { queued: res.queued } : {}), failed: res.failed, skipped: [] };
   }
 
   // A frame pair's registration saved as a REG. A save that runs is waited for; another one-off save running refuses it.
@@ -2444,15 +3073,16 @@
     const set = O.regSetOf(record.moving && record.moving.forUid, record.fixed && record.fixed.forUid);
     // The user's REG of the pair in the study, and the one this session stored (a host source without addObjects never lists it).
     const regs = c.regStored.get(`${who.key}\n${set}`);
-    const supersedes = [...new Set([...O.latestOwn(metadata, who.key, set).filter((o) => o.set === set).map((o) => o.sop), ...(regs ? [regs] : [])])];
+    const supersedes = withHidden([...O.latestOwn(metadata, who.key, set).filter((o) => o.set === set).map((o) => o.sop), ...(regs ? [regs] : [])]);
     const built = O.buildRegistration({
       facts: factsOf(metadata), metadata, record, fixedInstances: fixedInstances || [], movingInstances: movingInstances || [],
       by: who.name, user: who.key, supersedes, now: new Date(),
     });
     const res = await storeObjects([built], { supersedes });
-    if (res.stored.includes(built.sopInstanceUid)) c.regStored.set(`${who.key}\n${set}`, built.sopInstanceUid);
+    const kept = [...res.stored, ...(res.queued || [])].includes(built.sopInstanceUid);
+    if (kept) c.regStored.set(`${who.key}\n${set}`, built.sopInstanceUid);
     if (res.stored.length) await finishDraft(c); // a download is kept in the draft: the files are not in the study folder yet
-    return res.stored.includes(built.sopInstanceUid);
+    return kept;
   }
 
   function can(capability) {
@@ -2491,7 +3121,7 @@
       supersedes = [...new Set([...supersedes, ...supersedesOf(more)])];
     }
     const sink = new Download({ doc: root.document });
-    const res = await storeThrough(sink, objects, supersedes);
+    const res = await storeThrough(c, sink, objects, supersedes);
     if (ctx !== c) return res;
     if (res.stored.length) c.downloaded = c.downloadedHere = true;
     tellParts(handlers, res.stored, res.failed);
@@ -2601,7 +3231,7 @@
     function refresh() {
       if (ctx !== c) return;
       const st = state();
-      const total = st.dirty.measurements + (st.dirty.keyImages ? 1 : 0) + (st.dirty.report ? 1 : 0);
+      const total = totalOf(st.dirty);
       // Another user's held work is not this user's to save: told apart from the count ("held"), and in the title.
       const heldBy = [...new Set(Object.values(st.held || {}))];
       const heldNote = heldBy.length ? `; ${heldBy.join(", ")}'s unsaved work is held on the page, not yours` : "";
@@ -2626,8 +3256,13 @@
       button.title = (st.saving ? "Saving..." : total ? `Save ${plural(total, "change")} to the study` : "Save your work to the study") + heldNote;
       setHidden(downloadItem, !st.downloadFallback);
       if (note) {
-        note.textContent = st.downloaded ? DOWNLOADED_NOTE : "";
-        setHidden(note, !st.downloaded);
+        // What failed after it was sent stays said until it is saved; what is on its way, until it is at the server.
+        const failure = st.failures.length ? failedText(c) : "";
+        const text = failure || (st.queued ? "Saving..." : st.downloaded ? DOWNLOADED_NOTE : "");
+        note.textContent = text;
+        note.title = failure || (st.queued ? `${plural(st.queued, "object")} on the way to the server` : "");
+        note.classList.toggle("dv-save-failed", !!failure);
+        setHidden(note, !text);
       }
       group.hidden = false;
       const mine = (token += 1);
@@ -2702,6 +3337,17 @@
       ownRemoved: new Map(),
       draftChain: Promise.resolve(),
       draftTimer: null,
+      out: new Map(), // what was sent and isn't at the server yet (see "on its way to the server")
+      settled: new Set(), // the SOPs of it that are done with
+      sending: new Set(), // the SOPs a store() that runs was given
+      early: new Map(), // sop -> {state, error}: a status for an object this session doesn't know (yet)
+      told: 0, // objects that came to the server since the status line last said so
+      checking: null,
+      outboxCut: false, // the draft had no room for all of it
+      offStatus: null,
+      newerDraft: false, // the stored draft is a newer viewer's
+      newerShown: false,
+      sayOnceLoaded: "",
       restoring: false,
       started: false,
       running: null,
@@ -2721,6 +3367,7 @@
       offs: [],
       ui: null,
       offered: offered(), // whether saving was offered when the config was last looked at
+      everOffered: offered(),
       closed: null, // a promise that close() resolves
       sayClosed: null,
     };
@@ -2751,6 +3398,14 @@
       ctx.offs.push(() => doc.removeEventListener("dv:study-metadata-changed", onChanged));
     }
     const c = ctx;
+    listenToStatus(c);
+    if (source && typeof source.on === "function") {
+      try {
+        source.on("studychanged", () => ctx === c && c.started && reviewSent(c));
+      } catch (error) {
+        /* a source without it: the study's metadata says it (hydrate) */
+      }
+    }
     ctx.ui = bindUi(c, doc);
     notify();
     ctx.ready = start(c).catch((error) => {
@@ -2769,9 +3424,16 @@
       else dirty[p.name] = !!(d.savable || d.unsavable);
     }
     const c = ctx;
+    const failures = c ? failedSent(c) : [];
+    const objects = failures.filter((item) => !item.part).length;
+    if (objects) dirty.objects = objects;
+    const waiting = c ? [...c.out.values()].filter((item) => item.state === "queued") : [];
     return {
       dirty,
       unsavable,
+      queued: waiting.length,
+      queuedParts: [...new Set(waiting.filter((item) => item.part && item.user === c.me).map((item) => item.part))],
+      failures: failures.map(({ sop, kind, part, error }) => ({ sopInstanceUid: sop, kind, part, error })),
       saving: !!(c && c.saving),
       lastError: c ? c.lastError : null,
       downloadFallback: !!(c && c.downloadFallback),
@@ -2786,7 +3448,13 @@
   function close() {
     const c = ctx;
     if (!c) return;
-    if (c.draftTimer) cancel(c.draftTimer);
+    // What changed in the last moment is written too: the work as it is now, after this returns.
+    if (c.draftTimer) {
+      cancel(c.draftTimer);
+      c.draftTimer = null;
+      if (canDraft(c) && !c.restoring) queueDraft(c, draftSnapshot(c));
+    }
+    listenClosed(c);
     for (const off of c.offs) {
       try {
         off();
@@ -2829,6 +3497,7 @@
       notify();
     },
     reportPart,
+    unsavedText,
     discardHeld,
     flushDraft: () => writeDraft(),
     close,
@@ -2837,6 +3506,7 @@
       if (!ctx) return;
       const was = ctx.offered;
       ctx.offered = offered();
+      ctx.everOffered = ctx.everOffered || ctx.offered;
       if (ctx.offered && !was) scheduleDraft();
       // A save that waits for the name ends (and says so).
       if ((!ctx.offered && was) || (ctx.namingRegistration && !allowed(REGISTRATIONS))) {

@@ -3281,7 +3281,8 @@
 .dv-viewer:not(#_) .local-topbar .dv-save-group[hidden], .dv-viewer:not(#_) .local-topbar .dv-save-note[hidden], .dv-viewer:not(#_) .local-topbar .dv-save-group .dropdown-menu [hidden] { display: none !important; }
 .dv-viewer:not(#_) .local-topbar .dv-save-group .badge { margin-left: 2px; background-color: #f0ad4e; color: #222; }
 .dv-viewer:not(#_) .local-topbar .dv-save-group .badge:empty { display: none; }
-.dv-viewer:not(#_) .local-topbar .dv-save-note { max-width: 340px; font-size: 12px; line-height: 1.25; color: var(--text-muted); }
+.dv-viewer:not(#_) .local-topbar .dv-save-note { max-width: 340px; font-size: 12px; line-height: 1.25; color: var(--text-muted); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.dv-viewer:not(#_) .local-topbar .dv-save-note.dv-save-failed { color: #ff7b72; }
 .dv-viewer:not(#_) .local-topbar .dv-save-group .dropdown-menu a[aria-disabled="true"] { cursor: default; color: var(--text-muted); }
 /* app/css/panels.css */
 .dv-viewer:not(#_) .findings-section + .findings-section { border-top: 1px solid var(--border-color, #333); }

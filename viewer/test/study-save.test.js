@@ -142,7 +142,7 @@ async function viewer(opts = {}) {
     }
   }
   const objects = opts.objects || DVObjects;
-  const v = { MS, SS, source, store, studyStore, entry, sink, status, downloads, doc, read };
+  const v = { MS, SS, source, store, studyStore, grid, entry, sink, status, downloads, doc, read };
   v.ok = SS.init({
     studyUid: F.STUDY_A1,
     studyStore,
@@ -3846,4 +3846,426 @@ test("CR 4905878453: a key image one tab removed stays removed when another tab 
   assert.deepEqual(items(), [sop.ct2], "ct1 stays removed");
   a.close();
   b.close();
+});
+
+// ---- queued: safe on this computer, not at the server yet (docs/viewer-host-contract.md 10.1) -----------------------
+
+/**
+ * fakeSink whose store() queues what `sink.queues(obj)` says (default: all), with onStatus when `status`; sink.tell(sop, state,
+ * error) is the host's status. sink.before(objects): runs before store() answers.
+ */
+function queueSink({ status = true, ...opts } = {}) {
+  const sink = fakeSink(opts);
+  for (const kind of ["reg", "sr", "pdf"]) sink.capabilities.add(kind);
+  sink.queues = () => true;
+  sink.listeners = new Set();
+  sink.store = async (objects, o) => {
+    sink.calls.push({ objects, opts: o });
+    if (sink.before) await sink.before(objects);
+    const out = { stored: [], queued: [], failed: [] };
+    for (const obj of objects) {
+      const error = opts.fail ? opts.fail(obj) : null;
+      if (error) out.failed.push({ sopInstanceUid: obj.sopInstanceUid, error });
+      else out[sink.queues(obj) ? "queued" : "stored"].push(obj.sopInstanceUid);
+    }
+    return out;
+  };
+  if (status) {
+    sink.onStatus = (fn) => {
+      sink.listeners.add(fn);
+      return () => sink.listeners.delete(fn);
+    };
+    sink.tell = (sop, state, error) => [...sink.listeners].forEach((fn) => fn({ sopInstanceUid: sop, state, ...(error ? { error } : {}) }));
+  }
+  return sink;
+}
+const uidsOf = (call) => call.objects.map((o) => o.sopInstanceUid);
+const lastUids = (v) => uidsOf(v.sink.calls.at(-1));
+const CLEAN = { measurements: 0, keyImages: false, report: false };
+// The draft as another session reads it.
+const kept = (draft) => (draft ? JSON.parse(JSON.stringify(draft)) : null);
+
+test("queued: counts as saved, is shown as \"Saving...\", and settles on the status", async () => {
+  const sink = queueSink();
+  const v = await viewer({ sink });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  const out = await v.SS.save();
+  const [sop] = lastUids(v);
+  assert.deepEqual([out.stored, out.queued, out.failed], [[], [sop], []]);
+  assert.deepEqual(v.SS.state().dirty, CLEAN);
+  assert.equal(v.SS.state().queued, 1);
+  assert.equal(v.record("a").gsps, sop);
+  assert.equal(v.status.at(-1), "Saving 1 object...");
+  assert.ok(v.entry.metadata.series.some((s) => s.instances.some((i) => i.SOPInstanceUID === sop)), "in the study at once");
+  await v.SS.save();
+  assert.equal(sink.calls.length, 1, "not offered again");
+  assert.ok(sink.draft, "kept until it is at the server");
+  sink.tell(sop, "stored");
+  assert.equal(v.SS.state().queued, 0);
+  assert.equal(v.status.at(-1), "Saved 1 object");
+  await v.SS.flushDraft();
+  assert.equal(sink.draft, null);
+  sink.tell(sop, "stored"); // twice, and an older one after it
+  sink.tell(sop, "failed", "too late");
+  assert.deepEqual([v.SS.state().dirty, v.status.at(-1)], [CLEAN, "Saved 1 object"]);
+  v.close();
+  assert.equal(sink.listeners.size, 0);
+});
+
+// Every way to the sink: what makes the work, and which dirty it shows as when it fails later.
+const WAYS = {
+  "measurements": { make: (v) => (v.add({ id: "a", sop: SOP().ct1, series: SER().ct }), v.SS.save()), dirty: { ...CLEAN, measurements: 1 } },
+  "key images": { make: (v) => (v.ki.setItems([kiRef(SOP().ct1, SER().ct)]), v.SS.save()), dirty: { ...CLEAN, keyImages: true } },
+  "a report and its PDF": { make: (v) => (Object.assign(v.view, { findings: "Two nodules.", pdf: true }), v.SS.save({ only: ["report"] })), dirty: { ...CLEAN, report: true }, n: 2 },
+  "a saved image": { make: (v) => v.SS.saveImage({ captureRgb: async () => shot() }), dirty: { ...CLEAN, objects: 1 } },
+  "a registration": { make: (v) => v.SS.storeRegistration(regRecord(5), regInstances()), dirty: { ...CLEAN, objects: 1 } },
+  "a host's object": {
+    make: async (v) => {
+      const md = await v.read();
+      const built = DVObjects.buildSecondaryCapture({ facts: DVObjects.studyFacts({ StudyInstanceUID: F.STUDY_A1, ...md.series[0], ...md.series[0].instances[0] }), metadata: md, ...shot(), by: "Ana", user: "ana", now: new Date() });
+      return v.SS.storeObjects([built]);
+    },
+    dirty: { ...CLEAN, objects: 1 },
+  },
+};
+
+async function withParts(opts = {}) {
+  const ki = fakeKeyImages();
+  const v = await viewer({ sink: queueSink(), keyImages: ki, ...opts });
+  const view = fakeReportView(v);
+  view.pdf = false;
+  view.wantsPdf = () => view.pdf;
+  view.setPdf = (on) => (view.pdf = on);
+  v.SS.register(v.SS.reportPart(view));
+  return Object.assign(v, { ki, view });
+}
+
+for (const [name, way] of Object.entries(WAYS)) {
+  test(`queued, then failed: ${name} - unsaved again with the reason, in the draft, and Save sends the same objects`, async () => {
+    const v = await withParts();
+    const { sink } = v;
+    await way.make(v);
+    const sops = lastUids(v);
+    assert.equal(sops.length, way.n || 1);
+    assert.equal(v.SS.state().queued, sops.length);
+    assert.deepEqual(v.SS.state().dirty, CLEAN);
+    for (const sop of sops) sink.tell(sop, "failed", "the server refused it");
+    const st = v.SS.state();
+    assert.deepEqual([st.queued, st.dirty], [0, way.dirty]);
+    assert.match(v.status.at(-1), /^Not saved: .*the server refused it/);
+    assert.deepEqual(st.failures.map((f) => f.error), sops.map(() => "the server refused it"));
+    await v.SS.flushDraft();
+    assert.equal(entryOf(sink.draft).outbox.length, sops.length, "in the draft");
+    const calls = sink.calls.length;
+    const again = await v.SS.save();
+    assert.equal(sink.calls.length, calls + 1);
+    assert.deepEqual(lastUids(v), sops, "the same objects, not others beside them");
+    assert.deepEqual([again.queued, v.SS.state().dirty], [sops, CLEAN]);
+    for (const sop of sops) sink.tell(sop, "stored");
+    await v.SS.flushDraft();
+    assert.deepEqual([sink.draft, v.SS.state().queued], [null, 0]);
+    v.close();
+  });
+
+  test(`queued when the viewer closes: ${name} - offered again when the study is opened without it, done with when it is listed`, async () => {
+    const v = await withParts();
+    await way.make(v);
+    const objects = v.sink.calls.at(-1).objects;
+    await v.SS.flushDraft();
+    const draft = kept(v.sink.draft);
+    v.close();
+
+    const w = await withParts({ sink: queueSink({ draft: kept(draft) }) });
+    const sops = objects.map((o) => o.sopInstanceUid);
+    assert.deepEqual(w.SS.state().dirty, way.dirty);
+    assert.equal(w.SS.state().queued, 0);
+    assert.match(w.status.at(-1), /^Not saved: /);
+    assert.ok(sops.every((sop) => w.entry.metadata.series.some((s) => s.instances.some((i) => i.SOPInstanceUID === sop))), "shown meanwhile");
+    await w.SS.save();
+    assert.deepEqual(lastUids(w), sops);
+    w.close();
+
+    const x = await withParts({ sink: queueSink({ draft: kept(draft) }), preload: objects });
+    assert.deepEqual([x.SS.state().dirty, x.SS.state().queued], [CLEAN, 0]);
+    await x.SS.flushDraft();
+    assert.equal(x.sink.draft, null);
+    x.close();
+  });
+}
+
+test("a status that comes before store() has answered counts, the last word being stored", async () => {
+  const v = await viewer({ sink: queueSink() });
+  const { sink } = v;
+  sink.before = (objects) => objects.forEach((o) => sink.tell(o.sopInstanceUid, "stored"));
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  const out = await v.SS.save();
+  assert.deepEqual([out.stored, out.queued, v.SS.state().queued], [lastUids(v), undefined, 0]);
+  sink.before = (objects) => objects.forEach((o) => sink.tell(o.sopInstanceUid, "failed", "no room"));
+  v.add({ id: "b", sop: SOP().mr, series: SER().mr });
+  await v.SS.save();
+  assert.deepEqual([v.SS.state().queued, v.SS.state().dirty.measurements], [0, 1]);
+  assert.match(v.status.at(-1), /^Not saved: .*no room/);
+  sink.tell(lastUids(v)[0], "stored"); // it got there after all
+  assert.deepEqual(v.SS.state().dirty, CLEAN);
+  v.close();
+});
+
+test("a measurement changed after it was queued: what storage reports is the older one, and the next save replaces it", async () => {
+  const v = await viewer({ sink: queueSink() });
+  const { sink } = v;
+  sink.queues = () => false;
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  await v.SS.save();
+  const [first] = lastUids(v);
+  sink.queues = () => true;
+  v.store.update("a", { points: [[2, 2], [8, 8]] });
+  await v.SS.save();
+  const [queued] = lastUids(v);
+  v.store.update("a", { points: [[3, 3], [7, 7]] });
+  await v.studyStore.reloadStudyMetadata(); // the storage lists the queued one now
+  await tick(20);
+  assert.deepEqual(v.record("a").points, [[3, 3], [7, 7]], "the reader's change stays");
+  assert.equal(v.SS.state().dirty.measurements, 1);
+  sink.tell(queued, "failed", "lost");
+  assert.deepEqual(v.record("a").points, [[3, 3], [7, 7]]);
+  assert.equal(v.SS.state().dirty.measurements, 1, "one change, not two");
+  await v.SS.save();
+  assert.equal(sink.calls.at(-1).objects.length, 1, "the failed one has been replaced");
+  assert.deepEqual(markerOfObj(sink.calls.at(-1).objects[0]).supersedes.sort(), [first, queued].sort(), "and so is what it replaced itself");
+  assert.deepEqual(v.SS.state().dirty, CLEAN);
+  sink.tell(queued, "failed", "again");
+  assert.deepEqual(v.SS.state().dirty, CLEAN);
+  v.close();
+});
+
+test("a deletion that was queued and failed is sent again; deferred groups are queued in their own call", async () => {
+  const v = await viewer({ sink: queueSink() });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  await v.SS.save();
+  v.sink.tell(lastUids(v)[0], "stored");
+  v.store.remove("a");
+  await v.SS.save();
+  const [tomb] = lastUids(v);
+  assert.deepEqual(v.SS.state().dirty, CLEAN);
+  v.sink.tell(tomb, "failed", "no");
+  assert.deepEqual(v.SS.state().dirty, { ...CLEAN, measurements: 1 });
+  await v.SS.save();
+  assert.deepEqual(lastUids(v), [tomb]);
+  assert.deepEqual(v.sink.calls.at(-1).opts.supersedes.length, 1);
+  v.close();
+
+  const { v: w, calls } = await spanningSetup();
+  const queue = queueSink();
+  w.sink.store = async (objects, o) => (w.sink.calls.push({ objects, opts: o }), { stored: [], queued: objects.map((x) => x.sopInstanceUid), failed: [] });
+  assert.ok(queue);
+  await w.SS.save();
+  assert.equal(w.sink.calls.length, calls + 2, "the deferred group follows what was queued");
+  assert.deepEqual([w.SS.state().queued, w.SS.state().dirty.measurements], [2, 0]);
+  w.close();
+});
+
+test("only the part that is saved is sent again, and a report edited after it was queued replaces the queued one", async () => {
+  const v = await withParts();
+  const { sink, view } = v;
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  view.findings = "One.";
+  await v.SS.save();
+  const sops = lastUids(v);
+  for (const sop of sops) sink.tell(sop, "failed", "no");
+  view.findings = "Two.";
+  await v.SS.save({ only: ["report"] });
+  const [sr] = sink.calls.at(-1).objects;
+  assert.equal(sink.calls.at(-1).objects.length, 1);
+  assert.deepEqual(markerOfObj(sr).supersedes, [sink.calls[0].objects.find((o) => o.kind === "sr").sopInstanceUid]);
+  assert.deepEqual(v.SS.state().dirty, { ...CLEAN, measurements: 1 });
+  assert.equal(view.findings, "Two.");
+  v.close();
+});
+
+test("a host without onStatus: queued until the storage reports the object itself", async () => {
+  const v = await viewer({ sink: queueSink({ status: false }) });
+  let listed = false;
+  v.source.instanceState = () => ({ state: "complete", ...(listed ? {} : { local: true }) });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  await v.SS.save();
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.equal(v.SS.state().queued, 1, "the viewer's own copy says nothing of the server");
+  listed = true;
+  v.source._emit("studychanged", { studyUid: F.STUDY_A1, layout: false });
+  assert.equal(v.SS.state().queued, 0);
+  assert.equal(v.status.at(-1), "Saved 1 object");
+  v.close();
+});
+
+test("a status for an object of no open study changes nothing; one for an earlier session's own object makes it unsaved again", async () => {
+  const first = await withParts();
+  first.sink.queues = () => false;
+  first.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  first.ki.setItems([kiRef(SOP().ct1, SER().ct)]);
+  await first.SS.save();
+  const objects = first.sink.calls[0].objects;
+  first.close();
+
+  const v = await withParts({ preload: objects });
+  const said = v.status.length;
+  v.sink.tell("2.25.999999", "failed", "another study's");
+  await tick(20);
+  assert.equal(v.status.length, said);
+  assert.deepEqual(v.SS.state().dirty, CLEAN);
+  for (const o of objects) v.sink.tell(o.sopInstanceUid, "failed", "never arrived");
+  await tick(20);
+  assert.deepEqual(v.SS.state().dirty, { ...CLEAN, measurements: 1, keyImages: true });
+  assert.match(v.status.at(-1), /never arrived/);
+  await v.SS.save();
+  const again = v.sink.calls.at(-1).objects;
+  assert.deepEqual(again.map((o) => markerOfObj(o).supersedes[0]).sort(), objects.map((o) => o.sopInstanceUid).sort());
+  assert.deepEqual(v.SS.state().dirty, CLEAN);
+  v.close();
+});
+
+test("a queued object of the user before stays theirs: its failure goes to their draft, and is offered when they are back", async () => {
+  let who = "Ana";
+  const v = await withParts({ identity: { current: () => ({ name: who }), set: async (n) => (who = n) } });
+  const { sink, ki } = v;
+  ki.setItems([kiRef(SOP().ct1, SER().ct)]);
+  await v.SS.save();
+  const [kos] = lastUids(v);
+  who = "Bo";
+  await v.studyStore.reloadStudyMetadata();
+  await tick(40);
+  assert.equal(v.SS.user(), "bo");
+  sink.tell(kos, "failed", "no");
+  assert.deepEqual(v.SS.state().dirty, CLEAN, "not Bo's work");
+  assert.match(v.status.at(-1), /Ana.*no/);
+  await v.SS.save();
+  assert.equal(sink.calls.length, 1, "nothing of Ana's is sent by Bo");
+  await v.SS.flushDraft();
+  assert.equal(entryOf(sink.draft, "ana").outbox[0].sop, kos);
+  assert.equal(entryOf(sink.draft, "bo"), null);
+  who = "Ana";
+  await v.studyStore.reloadStudyMetadata();
+  await tick(40);
+  assert.deepEqual(v.SS.state().dirty, { ...CLEAN, keyImages: true });
+  await v.SS.save();
+  assert.deepEqual(lastUids(v), [kos]);
+  v.close();
+});
+
+test("statuses after the study was closed are kept in its draft", async () => {
+  const v = await viewer({ sink: queueSink() });
+  const { sink } = v;
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  v.add({ id: "m", sop: SOP().mr, series: SER().mr });
+  await v.SS.save();
+  await v.SS.flushDraft();
+  const [one, two] = lastUids(v);
+  v.close();
+  sink.tell(one, "stored");
+  sink.tell(two, "failed", "full");
+  await tick(30);
+  assert.deepEqual(entryOf(sink.draft).outbox.map((o) => [o.sop, o.state, o.error]), [[two, "failed", "full"]]);
+  sink.tell(two, "stored");
+  await tick(30);
+  assert.equal(sink.draft, null);
+  assert.equal(sink.listeners.size, 0, "nothing left to listen for");
+});
+
+test("work made right before the viewer closes is in the draft", async () => {
+  const v = await viewer({ sink: queueSink() });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  v.close();
+  await tick(30);
+  assert.deepEqual(entryOf(v.sink.draft).parts.measurements.records.map((r) => r.id), ["a"]);
+});
+
+test("a draft without room for the queued objects keeps the work itself", async () => {
+  const sink = queueSink({
+    saveDraft: async (uid, d) => {
+      if (d && JSON.stringify(d).length > 2500) throw Object.assign(new Error("too large"), { code: "DV_DRAFT_TOO_LARGE" });
+    },
+  });
+  const v = await viewer({ sink });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  await v.SS.save();
+  await v.SS.flushDraft();
+  assert.deepEqual(entryOf(sink.draft).parts.measurements.records.map((r) => r.id), ["a"]);
+  const w = await viewer({ sink: queueSink({ draft: kept(sink.draft) }) });
+  assert.equal(w.SS.state().dirty.measurements, 1, "not in the study: unsaved");
+  v.close();
+  w.close();
+});
+
+test("a draft from a newer viewer is left alone: not read, not written over, not cleared, and the reader is told", async () => {
+  const draft = { v: 3, users: { ana: { parts: { measurements: { records: [{ id: "z" }] } } } } };
+  const v = await viewer({ sink: queueSink({ draft }) });
+  assert.match(v.status.at(-1), /newer version/);
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  await v.SS.flushDraft();
+  assert.match(v.status.at(-1), /newer version/);
+  v.sink.queues = () => false;
+  await v.SS.save();
+  assert.deepEqual([v.sink.draft, v.sink.drafts], [draft, []]);
+  assert.equal(v.status.at(-1), "Saved 1 object");
+  v.close();
+});
+
+test("another application's measurements are nobody's unsaved work, and no save supersedes them", async () => {
+  const first = await viewer();
+  first.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  await first.SS.save();
+  const ours = first.sink.calls[0].objects[0];
+  first.close();
+  // The same kind of object under another private creator and label, as another application would write it.
+  const { "00990020": creator, "00992010": records, "00992011": marker, ...dataset } = ours.dataset;
+  assert.ok(creator && records && marker);
+  const foreign = DVObjects.encodeObject({
+    kind: "gsps", sopInstanceUid: "2.25.4711", seriesInstanceUid: "2.25.4712",
+    dataset: { ...dataset, "00080018": { vr: "UI", Value: ["2.25.4711"] }, "0020000E": { vr: "UI", Value: ["2.25.4712"] }, "00700080": { vr: "CS", Value: ["MEASUREMENTS"] }, "00990020": { vr: "LO", Value: ["SYNTHETIC OTHER"] }, "00992010": records },
+  });
+  const v = await viewer({ preload: [foreign] });
+  await tick(20);
+  assert.equal(v.store.list({ studyUid: F.STUDY_A1 }).length, 0, "graphics of a presentation state, no measurement of the reader's");
+  assert.deepEqual(v.SS.state().dirty, CLEAN);
+  v.add({ id: "b", sop: SOP().ct1, series: SER().ct });
+  await v.SS.save();
+  assert.deepEqual(markerOfObj(v.sink.calls[0].objects[0]).supersedes, []);
+  assert.ok(!globalThis.DV.supersededSopUids(v.entry.metadata).has("2.25.4711"));
+  v.close();
+});
+
+test("what closing would lose: unsaved work is named, queued work isn't", async () => {
+  const v = await withParts();
+  assert.equal(v.SS.unsavedText(), "");
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  assert.match(v.SS.unsavedText(), /^1 change isn't saved/);
+  v.view.findings = "One.";
+  assert.match(v.SS.unsavedText(), /^2 changes aren't saved.*draft/);
+  await v.SS.save();
+  assert.equal(v.SS.unsavedText(), "");
+  v.sink.tell(lastUids(v)[0], "failed", "no");
+  assert.match(v.SS.unsavedText(), /^1 change isn't saved/);
+  let open;
+  v.sink.before = () => new Promise((r) => (open = r));
+  const saving = v.SS.save();
+  await tick(20);
+  assert.match(v.SS.unsavedText(), /being saved/);
+  open();
+  await saving;
+  v.close();
+  const plain = await viewer({ sink: { kind: "host", capabilities: new Set(["gsps"]), store: async () => ({ stored: [], failed: [] }) } });
+  plain.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  assert.match(plain.SS.unsavedText(), /^1 change isn't saved. Closing loses it/);
+  plain.close();
+});
+
+test("a status for this study says which study when no pane shows it", async () => {
+  const v = await viewer({ sink: queueSink() });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  await v.SS.save();
+  v.entry.metadata.StudyDate = "20240305";
+  v.grid.controllers.push({ studyEntry: { studyInstanceUID: "1.2.3" } });
+  v.sink.tell(lastUids(v)[0], "failed", "no");
+  assert.match(v.status.at(-1), /study of .*2024/);
+  v.close();
 });

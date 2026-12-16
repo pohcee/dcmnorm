@@ -123,6 +123,12 @@ function frStudySave() {
   return (typeof globalThis !== "undefined" && globalThis.DVStudySave) || null;
 }
 
+// Whether something of the study is on its way to the server, queued by the session's sink: the registration just stored.
+function frStudySaveQueued() {
+  const save = frStudySave();
+  return !!(save && typeof save.state === "function" && save.state().queued);
+}
+
 // How many status lines the save controller has set (state().statusSeq), 0 when it has none.
 function frStudySaveStatusSeq() {
   const save = frStudySave();
@@ -967,6 +973,7 @@ class PaneRegistration {
     const kind = sink && sink.kind;
     if (kind === "directory") return "Registration saved to the study's folder as a DICOM REG object.";
     if (kind === "download") return "Registration downloaded as a DICOM REG object: add it to the study folder to keep it with the study.";
+    if (frStudySaveQueued()) return "Saving the registration to the study as a DICOM REG object...";
     return "Registration saved to the study as a DICOM REG object.";
   }
 

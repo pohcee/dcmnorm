@@ -94,7 +94,7 @@ session.contract        // "1.0": the host contract (major.minor) this viewer im
 session.on("layout-changed", (state) => {});   // -> a function that takes the listener off (see "Layout")
 session.layout, session.windows                // see "Layout" and "More than one screen"
 session.configure({ dateFormat: "MM/DD/YYYY" });   // changes the config while the viewer runs
-await session.close();  // closes the viewer (decode workers ended, listeners removed) and leaves the element empty; -> true, or false when an extension objected and the reader stays (close({ ask: false }) asks nobody)
+await session.close();  // closes the viewer (decode workers ended, listeners removed) and leaves the element empty; -> true, or false when work isn't saved or an extension objected and the reader stays (close({ ask: false }) asks nobody)
 ```
 
 `mount` builds the markup and loads the styles, the scripts, the workers, the wasm module, the fonts and the images, all
@@ -326,14 +326,29 @@ interface StudySink {
   kind: string;             // "directory" | "download" | the host's own
   capabilities: ReadonlySet<StoredObject["kind"] | "draft">;
   store(objects: StoredObject[], opts?: { supersedes?: string[]; signal?: AbortSignal; sameSave?: boolean })
-    : Promise<{ stored: string[]; failed: { sopInstanceUid: string; error: string }[] }>;
+    : Promise<{ stored: string[]; queued?: string[]; failed: { sopInstanceUid: string; error: string }[] }>;
+  onStatus?(listener: (s: { sopInstanceUid: string; state: "stored" | "failed"; error?: string }) => void): () => void;
   saveDraft?(studyUid: string, draft: unknown | null): Promise<void>;   // null removes it
   loadDraft?(studyUid: string): Promise<unknown | null>;
 }
 ```
 
-- `store()` never rejects. Each object is either in `stored` (its SOP Instance UID) or in `failed`, with a reason the
-  status line shows.
+- `store()` never rejects. Each object is in `stored` (its SOP Instance UID), in `queued`, or in `failed`, with a reason the
+  status line shows. One that is in none of them counts as failed.
+- `queued`: safe on this computer, not at the server yet. Any kind of object can be. It counts as saved and is in the study at
+  once; the bar says "Saving..." until it is settled, and closing the viewer doesn't ask about it.
+  - With `onStatus`, only what that says settles it in the session, so a storage may list an object before the server has it.
+    Without it, the object is settled when the host's `storage` lists the same SOP Instance UID. A host with neither (a
+    `source` that doesn't say what its storage has) leaves the bar at "Saving..." until the study is opened again.
+  - `"failed"`: the bar says "Not saved:" and the `error`, which the reader reads, and the object is unsaved work again. Save
+    gives `store()` **the same object with the same SOP Instance UID**, so that it isn't there twice if it did arrive: a sink
+    must take an object that it has had before. If the reader changed the work meanwhile, a new object goes instead, whose
+    marker supersedes the failed one and what that was to supersede.
+  - A status may come before `store()` has answered, more than once, and for an object of an earlier session. `"stored"` is the
+    last word on an object: a `"failed"` after it is ignored. One for an object of a study that
+    isn't open changes nothing on the page; if it was closed in this session, its draft.
+  - Until it is settled the draft has the object (see [Saving](#saving)), so `saveDraft` should be there too: with it, what
+    failed while the viewer was closed is offered again the next time.
 - `capabilities` is a set, tested with `sink.capabilities.has("kos")`. A kind the sink lacks hides its UI: no `kos`, no
   key images; no `sc`, no Save as DICOM; no `reg`, no "Save registration to study" (unless the host has a
   `registrationStore`); no `sr`, no Report tab; no `pdf`, no "Also save a PDF".
@@ -379,7 +394,9 @@ shows who is saving ("Saving as Ana · Change…", asked in the name dialog; no 
 without `set()`) and, after a refused save to a folder, "Download instead". While a save runs, the button and the menu's
 items are `aria-disabled`. Changing the name makes the previous user's saved records read-only, so they are never saved
 again under the new name. After a download the bar says to add the files to the study folder. With `sink: null`, or a host
-`source` without a `sink`, the button is not shown.
+`source` without a `sink`, the button is not shown. Beside it the bar says "Saving..." while something is on its way to the
+server, and "Not saved:" with the reason when it didn't get there. The bar is on the viewer's own page: the windows on other
+screens have neither the button nor this.
 
 **Other calls.**
 - `DcmnormViewer.session` is the running session, or `null`.
@@ -494,7 +511,10 @@ What the viewer doesn't take from a host:
 
 When a study is `revoked`, the one opened or a prior, the session ends: in the event itself the element is emptied, the
 windows on other screens are blank, the workers are ended (with them every open file) and the textures dropped; then
-`closed` is told, with the reason. No extension is asked whether the reader may leave. The viewer itself says nothing of
+`closed` is told, with the reason. Nobody is asked whether the reader may leave, no extension and not the reader. What wasn't
+saved is in the draft: the last change of it may reach the sink's `saveDraft` just after `closed`, and nothing else of the
+study is written. Whether drafts outlive a study that was taken back is the host's to decide; one that is deleted stays
+deleted, as a later `onStatus` only changes a draft that is there. The viewer itself says nothing of
 it, so what a reader is told after `storage-cleared` (nobody was denied anything) is the host's to say. If the study is opened again, `open()` decides:
 
 - `DV_ACCESS_DENIED` or `DV_STUDY_NOT_FOUND`: `opened` is rejected with it and the page has the host's message and nothing
@@ -987,7 +1007,9 @@ browser's copy, cut, paste and select all. When
 the list is empty. `view.open` shows only studies that are in the series list: for any other, another patient's above
 all, it answers false.
 
-**Closing.** `session.close()` asks the extensions first and resolves with false when the reader stays. "Open..." asks only
+**Closing.** `session.close()` asks the extensions first, and the reader when work isn't saved or an extension objects; it
+resolves with false when the reader stays. The question says how many changes aren't saved and whether a draft keeps them; what
+is on its way to the server is safe, and isn't asked about. "Open..." asks about unsaved work only when no draft can keep it, and only
 what is there for `"change-study"`: an extension with something to lose needs both. The question is above every other
 dialog, the page's too, and while it stands only it can be used on that page. `session.close({ ask: false })` asks nobody, and takes a
 question that stands away: for signing out. Neither is anybody asked when the browser closes the page; for that the page
@@ -1235,10 +1257,19 @@ user it names (or, naming nobody, of whoever opens the study next), and moves to
 already has a per-user draft, the two are merged as above. An older
 viewer tab still open reads and writes only that old key, so it can't replace or remove the per-user drafts.
 
+A draft also has what is on its way to the server: `outbox`, the objects themselves with what is known of them, and `clean`, the
+parts that are in it only as they were sent. They go when the objects are settled. When the study is opened again, an object
+that the study has is settled; one that it doesn't have is shown from the draft, and once the study's list is complete it is
+offered for saving again. If the draft is too large with them, the images, registrations and a host's own objects are left out
+first, then the others, whose measurements, key images and text are in the draft anyway; if one that was left out fails, the
+status line says to keep the viewer open until it is saved. A draft of a newer version of the viewer (`v` above 2) is neither read, replaced nor
+removed: the status line says so, and unsaved work lasts only for the page.
+
 **Who saved it.** Each object carries the user's name (see Identity above) in the private block that DICOM keeps for the
 writer: creator `DCMNORM VIEWER` at `(0099,0020)`, so the records are at `(0099,2010)` and the supersede marker at
 `(0099,2011)`, both UT JSON. Readers find the block through the creator, never by slot. Measurements of other users are
-shown read-only. Changing the name in the Save menu makes the previous user's records read-only, so they are never saved
+shown read-only. What another application wrote (a presentation state without that creator) is drawn as graphics, read-only: it is
+never unsaved work, and nothing saved here supersedes it. Changing the name in the Save menu makes the previous user's records read-only, so they are never saved
 again under the new name; a name confirmed while a save runs takes effect when that save is done.
 
 **Supersession. Nothing is ever deleted.** A new save of the same kind (and, for measurements, the same image series)
