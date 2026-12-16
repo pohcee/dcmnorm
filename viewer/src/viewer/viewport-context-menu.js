@@ -932,6 +932,13 @@
     return menu;
   }
 
+  // The focus on a row scrolls the menu to it, and nothing else: the browser would scroll the host's page too, with the
+  // pane in it, and that closes the menu.
+  function focusRow(row) {
+    row.focus({ preventScroll: true });
+    DV.reveal(row);
+  }
+
   // How deep `menu` is: 0 the menu itself, n the n-th open submenu, -1 not open.
   function menuLevel(menu) {
     if (!current) return -1;
@@ -952,7 +959,7 @@
       sub.parent.classList.remove("vp-ctx-open");
       parent = sub.parent;
     }
-    if (focusParent && parent) parent.focus();
+    if (focusParent && parent) focusRow(parent);
   }
 
   function openSubmenu(row, { focusFirst = false } = {}) {
@@ -963,7 +970,7 @@
     if (level < 0) return;
     const open = current.subs[level];
     if (open && open.parent === row) {
-      if (focusFirst) { const first = enabledItems(open.menu)[0]; if (first) first.focus(); }
+      if (focusFirst) { const first = enabledItems(open.menu)[0]; if (first) focusRow(first); }
       return;
     }
     closeSubmenusBelow(level);
@@ -978,7 +985,7 @@
     const w = sub.getBoundingClientRect().width;
     const x = r.right + w + 4 > DV.seenBox(current.doc).right ? r.left - w : r.right;
     DV.placeAt(sub, x, r.top - 3);
-    if (focusFirst) { const first = enabledItems(sub)[0]; if (first) first.focus(); }
+    if (focusFirst) { const first = enabledItems(sub)[0]; if (first) focusRow(first); }
   }
 
   function activate(row) {
@@ -996,7 +1003,7 @@
     if (!list.length) return;
     const at = list.indexOf(menu.ownerDocument.activeElement);
     const next = at < 0 ? (delta > 0 ? 0 : list.length - 1) : (at + delta + list.length) % list.length;
-    list[next].focus();
+    focusRow(list[next]);
   }
 
   function wireMenu(menu) {
@@ -1014,7 +1021,7 @@
     menu.addEventListener("mouseover", (event) => {
       const row = event.target.closest(".vp-ctx-item");
       if (!row || !current) return;
-      if (row.getAttribute("aria-disabled") !== "true") row.focus();
+      if (row.getAttribute("aria-disabled") !== "true") focusRow(row);
       // A submenu row opens its submenu; any other row closes what this menu's rows opened.
       if (row._vpItem && row._vpItem.type === "submenu") openSubmenu(row);
       else closeSubmenusBelow(Math.max(0, menuLevel(menu)));
@@ -1028,7 +1035,7 @@
       else if (event.key === "ArrowUp") moveFocus(menu, -1);
       else if (event.key === "Home" || event.key === "End") {
         const list = enabledItems(menu);
-        if (list.length) list[event.key === "Home" ? 0 : list.length - 1].focus();
+        if (list.length) focusRow(list[event.key === "Home" ? 0 : list.length - 1]);
       }
       else if (event.key === "ArrowRight") { if (row && row._vpItem && row._vpItem.type === "submenu") openSubmenu(row, { focusFirst: true }); }
       else if (event.key === "ArrowLeft") { if (isSub) closeSubmenusBelow(menuLevel(menu) - 1, { focusParent: true }); }
@@ -1038,7 +1045,7 @@
           // A menu opened from a HUD value gives the keyboard back to it.
           const opener = current && current.opener;
           close();
-          if (opener && opener.isConnected && typeof opener.focus === "function") opener.focus();
+          if (opener && opener.isConnected && typeof opener.focus === "function") opener.focus({ preventScroll: true });
         }
       }
       else if (event.key === "Enter" || event.key === " ") { if (row) activate(row); }
@@ -1097,19 +1104,25 @@
     listen(doc, "mousedown", (event) => { if (!inside(event.target)) close(); }, true);
     listen(doc, "wheel", (event) => { if (!inside(event.target)) close(); }, { capture: true, passive: true });
     // Only what the pane is in: that takes the pane from under the pointer. Not the sidebar, which glides to the series of
-    // a pane that the right click has just made active. The way up goes out of a web component the viewer is in.
+    // a pane that the right click has just made active. Nor a scroll from just before the click, whose event comes a frame
+    // later: the pane is where it was when the menu opened. The way up goes out of a web component the viewer is in.
     const pane = controller.$root && controller.$root[0];
+    const place = () => {
+      const { left, top } = pane.getBoundingClientRect();
+      return `${left} ${top}`;
+    };
+    const opened = pane && place();
     const isIn = (el) => {
       let node = pane;
       while (node && node !== el) node = node.parentNode || node.host;
       return !!node;
     };
-    listen(doc, "scroll", (event) => { if (!pane || isIn(event.target)) close(); }, true);
+    listen(doc, "scroll", (event) => { if (!pane || (isIn(event.target) && place() !== opened)) close(); }, true);
     listen(win, "resize", () => close());
     listen(win, "blur", () => close());
 
     const first = enabledItems(menu)[0];
-    if (first) first.focus();
+    if (first) focusRow(first);
     return true;
   }
 

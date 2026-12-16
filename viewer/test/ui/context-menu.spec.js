@@ -70,6 +70,22 @@ test("a scroll of the page, or of an element around the viewer, closes the menu;
         "#around { height: 370px; overflow: auto; } #viewer { height: 360px; }",
     },
   });
+  // What was scrolled just before the click, whose event comes a frame after it, has moved nothing since.
+  await page.evaluate(() => {
+    document.querySelector("#around").scrollTop = 30;
+    const area = document.querySelector("#viewer .viewport-pane .viewport-area");
+    const { left, top } = area.getBoundingClientRect();
+    const at = { clientX: left + 60, clientY: top + 60, button: 2, bubbles: true, cancelable: true };
+    area.dispatchEvent(new MouseEvent("contextmenu", at));
+  });
+  await expect.poll(() => page.evaluate(() => window.__scrolled.length)).toBeGreaterThan(0);
+  await expect(menu(page)).toBeVisible();
+  // Nor does the menu scroll the page to show the entry that has the focus.
+  for (const key of ["End", "Home"]) await page.keyboard.press(key);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect(await page.evaluate(() => document.querySelector("#around").scrollTop)).toBe(30);
+  await expect(menu(page)).toBeVisible();
+  await page.keyboard.press("Escape");
   const scroll = (selector) =>
     page.evaluate((s) => {
       const el = s ? document.querySelector(s) : document.scrollingElement;
@@ -77,13 +93,7 @@ test("a scroll of the page, or of an element around the viewer, closes the menu;
       return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     }, selector);
   for (const [selector, stays] of [["#own", true], ["#around", false], ["", false]]) {
-    // Nothing is scrolled for the click itself: that would close the menu too.
-    await page.evaluate(() => {
-      for (const el of [document.querySelector("#around"), document.scrollingElement]) el.scrollTop = 0;
-      return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    });
-    const box = await page.locator("#viewer .viewport-pane").first().locator(".viewport-area").boundingBox();
-    await page.mouse.click(box.x + 60, box.y + 60, { button: "right" });
+    await rightClick(page, 0); // scrolls the pane into view first, where it isn't
     await expect(menu(page)).toBeVisible();
     await page.evaluate(() => window.__scrolled.splice(0));
     await scroll(selector);
