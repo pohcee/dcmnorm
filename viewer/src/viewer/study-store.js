@@ -873,6 +873,7 @@ function buildSeriesList(metadata) {
           frameTimeVector: inst.FrameTimeVector,
           recommendedDisplayFrameRateInFloat: inst.RecommendedDisplayFrameRateInFloat,
           imageType: inst.ImageType,
+          conversionType: inst.ConversionType,
           totalPixelMatrixColumns: inst.TotalPixelMatrixColumns,
           totalPixelMatrixRows: inst.TotalPixelMatrixRows,
           columns: inst.Columns,

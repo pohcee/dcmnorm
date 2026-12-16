@@ -434,14 +434,21 @@ document that is the only instance of its series.
 ## Wheel across series, reference lines, 3D redraw
 
 - **Wheel.** At the last image of a projection X-ray series (CR, DX, MG, IO, PX, RG) or of a series of one image, the
-  wheel goes on to the next series that has images; at the first image it goes back to the previous series' last image.
-  CT, MR and other stacks stop at their ends. Reports, key-image views, presentation states, documents and scanned
-  paperwork (SR, KO, PR, DOC, OT, SC) are passed over, and so are slides. One series per flick: the pane ignores the wheel
-  while the series loads and for 350 ms after. A Scroll drag is unchanged. `src/viewer/wheel-series.js`.
+  wheel goes on to the next series that has images; at the first image it goes back to the previous series, opened on
+  its last image (and last frame). CT, MR and other stacks stop at their ends, and so does a series of multi-frame
+  images (tomosynthesis, multi-frame PX or RG), also while cine plays. Passed over: reports (SR), key-image views,
+  presentation states, slides, modality DOC, and Secondary Capture objects of Conversion Type SD (scanned documents)
+  whatever the modality; saved images and reformats (SC, OT) are landed on. One series per flick: after a crossing the
+  pane ignores the wheel while the series loads and until 350 ms have passed since it loaded and 150 ms since the last
+  wheel event (a touchpad's momentum goes on for a second or more; a change of direction does not end the wait).
+  Choosing a series by any other means ends the wait at once, and a load that does not settle in 5 s no longer holds
+  the wheel. An event with no vertical movement (a horizontal swipe, Shift+wheel) does nothing. A Scroll drag is
+  unchanged. `src/viewer/wheel-series.js`.
 - **Reference lines.** Linked panes draw only the reference line of the pane last scrolled, or last clicked with the
-  crosshair, and that pane draws none; until there is one, every pane's line shows. "Lines from every pane" in the Link
-  panel (off) draws every pane's line in every other. Panes of parallel planes draw nothing of each other (no ring);
-  crossing planes keep their line and the crosshair keeps its marker.
+  crosshair, and that pane draws none. Until a pane is scrolled or clicked, and again when that pane leaves the link, the
+  source is the active pane. "Lines from every pane" in the Link panel (off) draws every pane's line in every other.
+  Panes of parallel planes draw nothing of each other (no ring); crossing planes keep their line and the crosshair
+  keeps its marker.
 - **3D.** When a finer volume arrives while the pane shows MPR or 3D, that view is drawn again at once; the upload
   resizes, and so clears, the canvas of a pane that shrank meanwhile.
 

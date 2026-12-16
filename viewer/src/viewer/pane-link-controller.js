@@ -54,7 +54,7 @@ class PaneLinkController {
     // in, and that pane's plgPaneLinkDescriptor at the time (what decides who shares it).
     this.crosshairs = [];
     // Reference lines: only those of `lineSource`, the pane last scrolled or last clicked with the crosshair (null
-    // until there is one: every pane's line shows), unless `linesFromEveryPane` (the Link panel's choice). Panes of
+    // until there is one, and again when it leaves the link: the active pane's), unless `linesFromEveryPane` (the Link panel's choice). Panes of
     // parallel planes draw nothing of each other.
     this.lineSource = null;
     this.linesFromEveryPane = false;
@@ -395,7 +395,7 @@ class PaneLinkController {
   // selections change (layout change, series switch, a pane becoming active) so overlays never
   // show a stale plane. Panes of parallel planes draw nothing of each other (no ring); the lines of crossing
   // planes and the crosshair's marker stay, the lines only from the pane last scrolled or clicked unless
-  // linesFromEveryPane. Each pane's color tag (setPaneLinkColor)
+  // linesFromEveryPane (before the first scroll or click, those of the active pane). Each pane's color tag (setPaneLinkColor)
   // says which pane a line or marker in that color belongs to.
   refreshOverlays() {
     this._refreshing = true;
@@ -414,6 +414,10 @@ class PaneLinkController {
     // (asynchronous: its result changes the registry, which refreshes again), the panes' HUD state.
     if (this.registration) this.registration.update();
     if (this.lineSource && (!controllers.includes(this.lineSource) || !this.isPaneLinked(this.lineSource))) this.lineSource = null;
+    // The pane whose lines show: the one last scrolled or clicked, else the active pane (also once the source left the
+    // link); with neither linked, every pane's.
+    const active = this.grid.activeController;
+    const lineSource = this.lineSource || (active && this.isPaneLinked(active) ? active : null);
     const showing = this.enabled && this.linkCrosshair;
     // A pane out of the link draws no lines and is drawn in no other pane.
     const panes = controllers.map((controller) => {
@@ -450,7 +454,7 @@ class PaneLinkController {
       const items = [];
       panes.forEach((source) => {
         if (source === target || !source.basis) return;
-        if (!this.linesFromEveryPane && this.lineSource && source.controller !== this.lineSource) return;
+        if (!this.linesFromEveryPane && lineSource && source.controller !== lineSource) return;
         const relation = this._relation(source.descriptor, target.descriptor);
         if (relation.mode !== "position") return;
         // The source's plane in the target's frame, then the usual intersection.

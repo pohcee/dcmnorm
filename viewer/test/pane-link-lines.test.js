@@ -40,10 +40,10 @@ function pane(index, plane) {
 }
 const from = (target) => Array.from(target.items).filter((i) => i.type === "line").map((i) => i.colorIndex);
 
-function grid(planes) {
+function grid(planes, active = 0) {
   const PLC = load();
   const panes = planes.map((plane, i) => pane(i, plane));
-  const links = new PLC({ controllers: panes });
+  const links = new PLC({ controllers: panes, get activeController() { return panes[active]; } });
   links.enabled = true;
   return { links, panes };
 }
@@ -58,6 +58,17 @@ test("linked panes draw only the line of the pane last scrolled, and that pane d
   assert.deepEqual(from(panes[0]), [2]);
   assert.deepEqual(from(panes[1]), [2]);
   assert.deepEqual(from(panes[2]), []);
+});
+
+test("before any scroll or click the active pane is the source, until another pane is scrolled or clicked", () => {
+  const { links, panes } = grid(["axial", "coronal", "sagittal"], 1);
+  links.refreshOverlays();
+  assert.deepEqual(from(panes[0]), [1]);
+  assert.deepEqual(from(panes[2]), [1]);
+  assert.deepEqual(from(panes[1]), []);
+  links.handlePaneInteraction(panes[2], "scroll", {});
+  assert.deepEqual(from(panes[0]), [2]);
+  assert.deepEqual(from(panes[1]), [2]);
 });
 
 test("the pane last clicked with the crosshair is the one whose line shows", () => {
@@ -94,9 +105,12 @@ test("panes of parallel planes draw nothing of each other, with or without a cro
   assert.ok(panes[1].items.some((i) => i.type === "crosshair"), "the crosshair keeps its marker");
 });
 
-test("the pane that drives the lines is forgotten when it leaves the link", () => {
-  const { links, panes } = grid(["axial", "coronal"]);
+test("when the source leaves the link the active pane is the source again", () => {
+  const { links, panes } = grid(["axial", "coronal", "sagittal"], 2);
   links.handlePaneInteraction(panes[0], "scroll", {});
+  assert.deepEqual(from(panes[1]), [0]);
   links.setPaneGroup(panes[0], null);
   assert.equal(links.lineSource, null);
+  assert.deepEqual(from(panes[1]), [2]);
+  assert.deepEqual(from(panes[0]), []);
 });

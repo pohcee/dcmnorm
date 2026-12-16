@@ -5008,6 +5008,9 @@ class ViewportController {
   // doc on why the return value exists (renderCurrentSeriesImage's own early cache-only attempt,
   // renderCurrentSeriesImage's cache-only early-render block (the `gpuUpgradeEligible && this._freshSeriesSelection` check), uses it to decide whether to fall through to the lossy path).
   async _renderCurrentSeriesImageViaGpu({ selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, finishRenderUi, sourceTransferSyntaxUid, cacheOnly }) {
+    // The selection moved on, or the pane went into MPR or 3D while this loaded: the renderer is theirs now, and a 2D
+    // slice drawn here would land over their view.
+    const stale = () => this.mprController.active || !this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex);
     const renderer = this.mprController.ensureGpuRenderer();
     const frameKey = `${selected.sopInstanceUID}:${requestFrameIndex}`;
     let frameMeta = renderer.frameMeta;
@@ -5017,7 +5020,7 @@ class ViewportController {
       // The same frame in another pane of this window: taken as it is, no read, decode or upload.
       const adopted = await renderer.adoptSharedTexture("frame", cacheKey);
       const cached = adopted ? null : await this._getCachedGpuFrameTexture(cacheKey, selected, requestFrameIndex);
-      if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) {
+      if (stale()) {
         return false;
       }
 
@@ -5040,7 +5043,7 @@ class ViewportController {
           () => this._fetchGpuFrameTexture(selected, requestFrameIndex),
           (response) => this._cacheGpuFrameTexture(cacheKey, response),
         );
-        if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) {
+        if (stale()) {
           return false;
         }
         frameMeta = await renderer.uploadFrameTextureAuto(fullResponse.texture, fullResponse.dataBytes, {
@@ -5052,7 +5055,7 @@ class ViewportController {
       // uploadFrameTexture itself is async (gzip decompress + GPU upload) - one more check after
       // it resolves, same as every other async step above, so a selection that moved on DURING
       // the upload doesn't get this (now stale) frame drawn into it.
-      if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) {
+      if (stale()) {
         return false;
       }
       // markInstanceFrameLosslessCached (not markInstanceLosslessCached directly) - this tier
@@ -5063,6 +5066,7 @@ class ViewportController {
       this.studyStore.markInstanceFrameLosslessCached(selected, requestFrameIndex);
     }
 
+    if (stale()) return false;
     // The window asked for at the moment this actually lands, not when the upgrade was scheduled (the reader may have
     // adjusted it), else the frame's own. Never that of the last draw: it may be another frame's.
     const asked = this.askedWindow(selected);
@@ -5769,8 +5773,8 @@ class ViewportController {
 
   // Toolbar/shortcut "next/previous Series": switches this pane to the next/previous series in
   // the current study's seriesList order (the same order the series panel accordion shows) - a
-  // deliberate, explicit action, unlike scroll/Instance stepping, so it never fires as a side
-  // effect of scrolling or stepping past the end of a series' own content.
+  // deliberate, explicit action. Scroll/Instance stepping never does it; only the wheel at the end of a projection
+  // series or a one-image series goes on to another series (wheel-series.js, through _selectSeriesIndex).
   navigateSeries(delta) {
     if (!this.studyEntry || this.seriesIndex < 0) return;
     const newIndex = this.seriesIndex + delta;
@@ -5783,9 +5787,9 @@ class ViewportController {
 
   // Single-step frame/referenced-image/container-instance navigation, shared by wheel scroll and
   // click-drag scroll (see _wireEvents) so both gestures move through exactly the same sequence
-  // one step at a time. direction is +1 (forward/down) or -1 (backward/up). Deliberately does
-  // NOT cross a series boundary - see navigateSeries's own doc for why that stays a separate,
-  // explicit action. Returns whether the step was actually handled, so callers can decide
+  // one step at a time. direction is +1 (forward/down) or -1 (backward/up). Does NOT cross a
+  // series boundary itself: the wheel handler does that, for the series wheel-series.js allows, after this returns
+  // false; navigateSeries is the explicit action. Returns whether the step was actually handled, so callers can decide
   // whether to preventDefault/consume the gesture.
   // First or last image of the series (the frames of a single multi-frame image), from the HUD image menu and
   // Home/End. Links like a scroll. -> whether it moved.
@@ -5845,7 +5849,8 @@ class ViewportController {
   // Internal series-selection dispatch (by index into this.studyEntry.seriesList). Used both by
   // the public loadStudySeries() and by internal navigation (Presentation State activation,
   // SR/KOS image-reference jumps).
-  async _selectSeriesIndex(index) {
+  // `atEnd`: the series opens on its last image and that image's last frame (the wheel going back across a series).
+  async _selectSeriesIndex(index, { atEnd = false } = {}) {
     const seriesList = this.studyEntry ? this.studyEntry.seriesList : [];
     if (index < 0 || index >= seriesList.length) return Promise.resolve();
     // A pane of a window that just closed (its surface is removed on the next poll): nothing can show there.
@@ -5862,6 +5867,13 @@ class ViewportController {
     this.selectedSeries = seriesList[index];
     this.selectedSeriesImageIndex = 0;
     this.selectedFrameIndex = 0;
+    if (atEnd) {
+      const images = getSeriesImageInstances(this.selectedSeries);
+      if (images.length) {
+        this.selectedSeriesImageIndex = images.length - 1;
+        this.selectedFrameIndex = getFrameCountForInstance(images[images.length - 1]) - 1;
+      }
+    }
     this.activeContainerInstanceIndex = 0;
     this.applyDefaultFrameRateForSelection();
     // A hanging protocol's rule only for the series it was set for (setDisplayRule just before this load); any
@@ -6363,6 +6375,7 @@ class ViewportController {
         this.zoomViewerImage(deltaY > 0 ? -0.05 : 0.05);
         return;
       }
+      if (!deltaY) return; // a horizontal swipe or Shift+wheel: no vertical movement, no step
       // At the end of a projection series (or one image) the wheel goes on to the next series (wheel-series.js).
       if (wsHandleWheel(this, deltaY > 0 ? 1 : -1)) {
         event.preventDefault();
