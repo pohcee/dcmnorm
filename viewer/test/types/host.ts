@@ -93,7 +93,7 @@ export async function show(element: Element, storage: StudyStorage, files: File[
   try {
     const session = await mount(element, { storage, studyUid: "1.2.3", sink, branding: { name: "A host" } });
     const off = session.on("closed", ({ reason }) => reason === "signed-out" && element.remove());
-    session.on("layout-ready", ({ study, ms, prepared = 0, source = 0 }) => console.log(study, ms.toFixed(), prepared, source));
+    session.on("layout-ready", ({ study, ms, priors, prepared = 0, source = 0 }) => console.log(study, ms.toFixed(), priors.join(), prepared, source));
     session.on("study-incomplete", ({ failed }) => failed.forEach((sop) => console.warn(sop)));
     // @ts-expect-error there is no such event
     session.on("layout-redy", () => {});

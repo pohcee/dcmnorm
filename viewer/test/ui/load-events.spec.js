@@ -60,6 +60,26 @@ test("a study that arrives: each stage is told once it is so, with UIDs, counts 
   expect(late).toEqual(ready);
 });
 
+test("a prior that is hung after the layout: the layout is ready with it, and says so", async ({ page, consoleErrors }) => {
+  consoleErrors.allow(/a host.s mistake/);
+  await storagePage(page);
+  const prior = await page.evaluate(async () => {
+    const s = window.__s;
+    const made = s.synthetic.syntheticStudy(2, { date: "20240305" });
+    const study = s.storage.study(made.studyUid);
+    const summary = s.synthetic.summaryOf(made.studyUid, made.objects);
+    study.list(made.objects, { listing: "complete", summary });
+    s.storage.relate(s.made.studyUid, [summary]);
+    await study.arriveTogether(made.objects.map((o) => o.sop));
+    await s.study.arriveTogether(s.made.objects.map((o) => o.sop));
+    return made.studyUid;
+  });
+  await listen(page);
+  await expect.poll(async () => (await told(page, "layout-ready")).length, { timeout: 15000 }).toBe(1);
+  expect((await told(page, "layout-ready"))[0][1].priors).toEqual([prior]);
+  expect(Object.keys((await told(page, "study-laid-out"))[0][1])).not.toContain("priors");
+});
+
 test("a failure, another image, other bytes: told as they are", async ({ page, consoleErrors }) => {
   consoleErrors.allow(/a host.s mistake/);
   await storagePage(page);
@@ -99,11 +119,22 @@ test("files that are opened without a storage: the same events, without the coun
   await page.evaluate(async (wanted) => {
     const host = window.__host;
     window.__told = [];
-    await host.mount();
-    for (const name of wanted) host.session.on(name, (detail) => window.__told.push([name, detail]));
+    // Files that take their time: the study is asked for when it is known which one.
+    const provider = await host.provider();
+    const own = provider.list.bind(provider);
+    provider.list = async function* list(...args) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      window.__told.push(["files", {}, performance.now()]);
+      yield* own(...args);
+    };
+    await host.mount({ provider });
+    for (const name of wanted) host.session.on(name, (detail) => window.__told.push([name, detail, performance.now()]));
     await host.session.opened;
   }, NAMES);
   await expect.poll(() => names(page), { timeout: 30000 }).toEqual(expect.arrayContaining(["study-opening", "study-laid-out", "study-complete", "first-image", "layout-ready"]));
+  const [[, first, at]] = await told(page, "first-image");
+  const [[, , listed]] = await told(page, "files");
+  expect(first.ms).toBeLessThanOrEqual(Math.ceil(at - listed));
   for (const [, detail] of await told(page)) expect(Object.keys(detail)).not.toContain("prepared");
   await page.evaluate(() => window.__host.session.close());
 });

@@ -81,12 +81,11 @@ export interface LoadEvent extends LoadCounts {
 
 export interface LoadEventMap {
   "study-opening": LoadEvent;
-  /** `priors`: the studies that have a pane by then. */
-  "study-laid-out": LoadEvent & { priors: string[] };
-  /** Presented on the screen. `ms`: since the study was asked for. */
+  "study-laid-out": LoadEvent;
+  /** Presented on the screen. `ms`: since "study-opening". */
   "first-image": LoadEvent & { ms: number };
-  /** Every visible pane, in all windows. */
-  "layout-ready": LoadEvent & { ms: number };
+  /** Every visible pane, in all windows. `priors`: the other studies that have a pane by then. */
+  "layout-ready": LoadEvent & { ms: number; priors: string[] };
   "study-complete": LoadEvent & { instances: number };
   /** `failed`: SOP Instance UIDs. */
   "study-incomplete": LoadEvent & { failed: string[] };

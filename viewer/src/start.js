@@ -160,6 +160,8 @@
     var events = new DV.SessionEvents();
     var askedAt = typeof opts.askedAt === "number" ? opts.askedAt : root.performance.now();
     var tellOpening = function (studyUid) {
+      // Without a storage the study is known only now: what `ms` counts from is never before the event.
+      if (!opts.storage) askedAt = root.performance.now();
       var none = opts.storage ? { prepared: 0, source: 0, waited: 0 } : {};
       events.emit("study-opening", Object.assign({ study: studyUid }, none), { keep: true });
     };

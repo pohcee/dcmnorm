@@ -55,7 +55,7 @@ test("a study is laid out, its first image and then its layout are on the screen
   assert.deepEqual(names(), [], "nothing before the layout");
   load.laidOut(3);
   await settled();
-  assert.deepEqual(told, [["study-laid-out", { study: UID, priors: [], prepared: 2, source: 1, waited: 1 }]]);
+  assert.deepEqual(told, [["study-laid-out", { study: UID, prepared: 2, source: 1, waited: 1 }]]);
   await win.frame();
   assert.equal(names().length, 1, "drawn, and not presented yet");
   await win.frame();
@@ -81,7 +81,7 @@ test("a pane that shows something else by the time its frame is presented isn't 
   const win = fakeWindow();
   const a = pane(win, { showsItsContent: true });
   const prior = pane(win, { studyEntry: null, selectedSeries: null, isReserved: true, reservedMessage: "Looking for prior..." });
-  const { names, grid, load } = setUp({ panes: [a, prior] });
+  const { told, names, grid, load } = setUp({ panes: [a, prior] });
   load.laidOut(1);
   await win.frame();
   a.showsItsContent = false;
@@ -101,6 +101,7 @@ test("a pane that shows something else by the time its frame is presented isn't 
   grid.onPanePainted();
   for (let i = 0; i < 4; i += 1) await win.frame();
   assert.deepEqual(names(), ["study-laid-out", "first-image", "layout-ready"]);
+  assert.deepEqual(told.at(-1)[1].priors, ["9.9"]);
 });
 
 test("a window that goes while its frame is waited for doesn't keep the rest from being ready", async () => {
@@ -190,6 +191,14 @@ test("who listens late hears what has been, in order, and not a change that is o
   events.on("study-changed", (detail) => got.push(detail));
   await settled();
   assert.deepEqual(got, [{ study: "2", instances: 1 }, { study: "1", instances: 2 }]);
+  // Added together, whatever the order: as it happened.
+  const order = [];
+  events.emit("first-image", { study: "1", ms: 1 }, { keep: true });
+  events.emit("layout-ready", { study: "1", ms: 2 }, { keep: true });
+  for (const name of ["layout-ready", "first-image", "study-complete"]) events.on(name, (detail) => order.push(`${name} ${detail.study}`));
+  events.emit("first-image", { study: "3", ms: 3 });
+  await settled();
+  assert.deepEqual(order, ["study-complete 2", "study-complete 1", "first-image 1", "layout-ready 1", "first-image 3"]);
   events.on("no-such", () => {});
   assert.equal(warned.mock.callCount(), 1);
   assert.throws(() => events.on("study-complete", null), TypeError);

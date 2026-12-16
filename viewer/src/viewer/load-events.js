@@ -18,7 +18,7 @@ const presented = (win) => new Promise((resolve) => {
 });
 
 class LoadEvents {
-  // askedAt: performance.now() when the study was asked for.
+  // askedAt: performance.now() when "study-opening" was told.
   constructor({ events, source, grid, studyUid, askedAt }) {
     Object.assign(this, { events, source, grid, studyUid, askedAt });
     this.closed = false;
@@ -44,13 +44,14 @@ class LoadEvents {
     this.events.emit(name, { study, ...detail, ...counts }, { keep });
   }
 
-  /** The panes are there, each with its series. instances: of the study, for a source that doesn't say what has come. */
+  /**
+   * The panes are there, each with its series; those for a prior have yet to get one. instances: of the study, for a source
+   * that doesn't say what has come.
+   */
   laidOut(instances) {
     if (this.closed || this._isLaidOut) return;
     this._isLaidOut = true;
-    const shown = this.grid.controllers.map((c) => c.studyEntry && c.studyEntry.studyInstanceUID);
-    const priors = [...new Set(shown)].filter((uid) => uid && uid !== this.studyUid);
-    this._tell("study-laid-out", this.studyUid, { priors });
+    this._tell("study-laid-out", this.studyUid);
     if (typeof this.source.studyState === "function") this._state(this.studyUid);
     else this._tell("study-complete", this.studyUid, { instances });
     this._lookAtPanes();
@@ -99,11 +100,17 @@ class LoadEvents {
       const now = this._panes();
       if (now.length === panes.length && now.every((c) => panes.includes(c) && isShown(c))) {
         this._isReadyTold = true;
-        this._tell("layout-ready", this.studyUid, { ms: this._elapsed() });
+        this._tell("layout-ready", this.studyUid, { ms: this._elapsed(), priors: this._priors() });
       }
     }
     this._look = null;
     if (look.isStale) this._lookAtPanes();
+  }
+
+  // The other studies that have a pane.
+  _priors() {
+    const studies = this.grid.controllers.map((c) => !c.destroyed && c.studyEntry && c.studyEntry.studyInstanceUID);
+    return [...new Set(studies)].filter((uid) => uid && uid !== this.studyUid);
   }
 
   _elapsed() {

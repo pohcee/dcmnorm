@@ -349,16 +349,17 @@ offers with `put`, when it has nothing else to do. A store that has nothing (`ge
 | `name` | When | With `study` and |
 | --- | --- | --- |
 | `study-opening` | A study was asked for | |
-| `study-laid-out` | The series and the panes are there, images may not be | `priors`: the UIDs of the priors that have a pane |
-| `first-image` | The first pane shows its image | `ms` since the study was asked for |
-| `layout-ready` | Every visible pane shows its image, in all windows | `ms` |
+| `study-laid-out` | The series and the panes are there, images may not be, nor the priors | |
+| `first-image` | The first pane shows its image | `ms` since `study-opening` |
+| `layout-ready` | Every visible pane shows its image, in all windows | `ms` likewise; `priors`: the UIDs of the other studies that have a pane |
 | `study-complete` | Every object can be read, none failed | `instances` |
 | `study-incomplete` | Loading ended with failures that are not tried again | `failed`: their SOP Instance UIDs |
 | `study-changed` | Objects joined a study whose list was complete, or were replaced | `added`, `replaced`: how many |
 
-`first-image` and `layout-ready` come once, after the frame with the image was presented. A pane without a series doesn't
-count; with one that waits for a prior or can't show its image the layout isn't ready. `study-complete` and
-`study-incomplete` are also told of priors, and again when a study changed.
+`first-image` and `layout-ready` come once, after the frame with the image was presented. The image is the stored one; a
+source of the host's own that gives a rendered picture first (`render`) is told for that picture. A pane without a
+series doesn't count; with one that waits for a prior or can't show its image the layout isn't ready. `study-complete`
+and `study-incomplete` are also told of priors, and again when a study changed.
 
 With a storage each event also has `prepared`, `source` and `waited`: how many frames came from prepared assets and from
 their files so far, and how many of them had to be waited for. With prefetching at work `waited` stays 0, and with
@@ -367,7 +368,8 @@ everything prepared `source` does.
 There are only UIDs, counts and times in an event. A listener is called by itself, later than what it tells of: what it
 throws goes to the console, and nothing in the viewer waits for it. Listeners may be added after the event: `mount`
 resolves when the study has been asked for already, so a new listener first hears the last event of its name for each
-study, if that is still so (not `study-changed`).
+study, if that is still so (not `study-changed`). Listeners that are added together hear those in the order in which
+they happened.
 
 ### Testing a host's storage
 

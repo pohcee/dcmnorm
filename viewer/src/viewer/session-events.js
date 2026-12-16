@@ -4,7 +4,8 @@
  *   emit(name, detail, { keep })
  *       each listener is called with a copy of its own, in a task of its own and in order: what it does, throws or takes
  *       long for is no part of what the viewer was doing. keep: the last one of each study is what a listener that comes
- *       later hears first (mount() resolves after the study was asked for)
+ *       later hears first (mount() resolves after the study was asked for); several that are added together hear what is
+ *       kept in the order in which it happened
  *   forget(name, study)    a kept one is so no more
  *   close()                nothing is heard any more
  * Events carry UIDs, counts and times only, never names, IDs or descriptions.
@@ -15,8 +16,9 @@ class SessionEvents {
 
   constructor() {
     this._listeners = new Map(); // name -> Set({fn})
-    this._kept = new Map(); // name -> Map(study uid -> detail)
-    this._queue = []; // {own, set, name, detail}
+    this._kept = new Map(); // name -> Map(study uid -> {at, detail})
+    this._queue = []; // {own, set, name, detail, at}, by `at`
+    this._at = 0; // how many events there have been
     this._timer = null;
     this._closed = false;
   }
@@ -29,7 +31,7 @@ class SessionEvents {
     const set = this._listeners.get(name);
     const own = { fn };
     set.add(own);
-    for (const detail of (this._kept.get(name) || new Map()).values()) this._send({ own, set, name, detail });
+    for (const { at, detail } of (this._kept.get(name) || new Map()).values()) this._send({ own, set, name, detail, at });
     return () => {
       set.delete(own);
     };
@@ -37,13 +39,14 @@ class SessionEvents {
 
   emit(name, detail, { keep = false } = {}) {
     if (this._closed) return;
+    const at = (this._at += 1);
     if (keep) {
       if (!this._kept.has(name)) this._kept.set(name, new Map());
       this._kept.get(name).delete(detail.study); // the latest one last
-      this._kept.get(name).set(detail.study, detail);
+      this._kept.get(name).set(detail.study, { at, detail });
     }
     const set = this._listeners.get(name) || new Set();
-    for (const own of set) this._send({ own, set, name, detail });
+    for (const own of set) this._send({ own, set, name, detail, at });
   }
 
   forget(name, study) {
@@ -51,7 +54,9 @@ class SessionEvents {
   }
 
   _send(call) {
-    this._queue.push(call);
+    let end = this._queue.length;
+    while (end > 0 && this._queue[end - 1].at > call.at) end -= 1;
+    this._queue.splice(end, 0, call);
     if (this._timer === null) this._timer = setTimeout(() => this._next(), 0);
   }
 

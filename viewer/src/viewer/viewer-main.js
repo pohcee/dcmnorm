@@ -444,7 +444,7 @@ function showLocalSourceStatus(storage) {
 // Builds the viewer over `source` (a StudySource: the WasmSource, or a host's) and opens `studyUid` (else the study
 // openStudyUid names). Returns teardown(), whose `laidOut` is a promise: series and panes are on screen. It closes the source (its decode pool) and removes the listeners this added.
 // Everything it made goes: the panes and their GPU textures, the caches, the parts' listeners and timers.
-// events: the session's SessionEvents, with askedAt: performance.now() when the study was asked for.
+// events: the session's SessionEvents, with askedAt: performance.now() when "study-opening" was told.
 function startViewer(source, studyUid, { events = null, askedAt = 0 } = {}) {
   if (studyUid) openStudyUid = studyUid;
   const laidOut = {};
