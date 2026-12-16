@@ -9,14 +9,13 @@ Both kinds of wheel: checks that the installer put both binaries on the venv's P
 executables, that they report the wheel's version, and that dcmnorm converts a test file to JSON
 and renders it to PNG. The abi3 wheel also holds the extension module: `import dcmnorm` must work
 and report the wheel's version, read the test file, round-trip a file through MPEG-2 in process
-(built in, no FFmpeg needed) and decode a small HEVC file with no `ffmpeg` command on PATH
-(which fails unless FFmpeg is linked into the module). With --same-cli-as, the wheel's
-CLI binaries must be byte-identical to those in the given (CLI-only) wheel.
+and decode a small H.264 and a small HEVC file: a build can lack any of the three. With
+--same-cli-as, the wheel's CLI binaries must be byte-identical to those in the given (CLI-only)
+wheel.
 """
 
 import argparse
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -37,24 +36,10 @@ def run(*args: str) -> str:
         raise
 
 
-def path_without_ffmpeg() -> str:
-    """PATH without the directories that hold an `ffmpeg` command.
-
-    The library falls back to that command when FFmpeg is not linked in, which would let the
-    HEVC check pass. Only those directories are removed: on Windows an empty PATH can also hide
-    DLLs that a process needs.
-    """
-    keep = [
-        d for d in os.environ.get("PATH", "").split(os.pathsep)
-        if not any(os.path.exists(os.path.join(d, name)) for name in ("ffmpeg", "ffmpeg.exe"))
-    ]
-    return os.pathsep.join(keep)
-
-
 MODULE_CHECK = """
 import json, os, sys, tempfile
 import dcmnorm
-version, fixture, hevc = sys.argv[1], sys.argv[2], sys.argv[3]
+version, fixture, h264, hevc = sys.argv[1:]
 assert dcmnorm.__file__, "no extension module"
 dataset = json.loads(dcmnorm.read_json(fixture))
 assert isinstance(dataset, dict) and dataset, "read_json returned nothing"
@@ -64,18 +49,16 @@ with tempfile.TemporaryDirectory() as tmp:
     dcmnorm.transcode(fixture, mpeg, mpeg2)
     dcmnorm.transcode(mpeg, back, explicit_le)
     assert json.loads(dcmnorm.read_json(back))["TransferSyntaxUID"] == explicit_le, "MPEG-2 round trip"
-    # HEVC is decoded by the linked FFmpeg (this process has no `ffmpeg` command in reach, see
-    # path_without_ffmpeg), so this is what proves FFmpeg is linked in.
-    hevc_back = os.path.join(tmp, "hevc-back.dcm")
-    dcmnorm.transcode(hevc, hevc_back, explicit_le)
-    decoded = json.loads(dcmnorm.read_json(hevc_back))
-    assert decoded["TransferSyntaxUID"] == explicit_le, "HEVC decode"
-    assert str(decoded["NumberOfFrames"]) == "5", "HEVC decode: frame count"
+    for video in (h264, hevc):
+        dcmnorm.transcode(video, back, explicit_le)
+        decoded = json.loads(dcmnorm.read_json(back))
+        assert decoded["TransferSyntaxUID"] == explicit_le, video
+        assert str(decoded["NumberOfFrames"]) == "5", video + ": frame count"
 print("import dcmnorm ok:", dcmnorm.__file__)
 """
 
 US_FILE = REPO_ROOT / "test" / "files" / "us.dcm"
-HEVC_FILE = REPO_ROOT / "test" / "files" / "video" / "hevc" / "hevc_small.dcm"
+VIDEO_FILES = [REPO_ROOT / "test" / "files" / "video" / c / f"{c}_small.dcm" for c in ("h264", "hevc")]
 
 
 def cli_binaries(wheel: Path) -> dict:
@@ -95,6 +78,11 @@ def main() -> None:
     wheel = args.wheel.resolve()
     version = wheel.name.split("-")[1]
     has_module = wheel.name.split("-")[3] == "abi3"
+
+    with zipfile.ZipFile(wheel) as archive:
+        shipped = {name.split("/")[-1] for name in archive.namelist() if ".dist-info/" in name}
+    if not {"LICENSE", "NOTICE"} <= shipped:
+        sys.exit(f"{wheel.name}: LICENSE or NOTICE is missing")
 
     if args.same_cli_as:
         ours, theirs = cli_binaries(wheel), cli_binaries(args.same_cli_as)
@@ -127,11 +115,9 @@ def main() -> None:
             sys.exit("dcmnorm did not write a PNG")
 
         if has_module:
-            command = [str(bin_dir / f"python{exe}"), "-c", MODULE_CHECK, version, str(US_FILE), str(HEVC_FILE)]
+            command = [str(bin_dir / f"python{exe}"), "-c", MODULE_CHECK, version, *map(str, [US_FILE, *VIDEO_FILES])]
             print("+", " ".join(command), flush=True)
-            done = subprocess.run(
-                command, capture_output=True, text=True, env={**os.environ, "PATH": path_without_ffmpeg()}
-            )
+            done = subprocess.run(command, capture_output=True, text=True)
             if done.returncode:
                 sys.exit(f"module check failed ({done.returncode}):\n{done.stdout}{done.stderr}")
             print(done.stdout.strip())

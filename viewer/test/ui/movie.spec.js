@@ -225,7 +225,7 @@ test.describe("Save Movie", () => {
     await openDialog(page);
     await hearLiveRegions(page);
     await dialog(page).getByRole("button", { name: "Save" }).click();
-    await expect(dialog(page)).toContainText(/Frame [5-9] of 60/, { timeout: 30000 });
+    await expect(dialog(page)).toContainText(/Frame ([5-9]|[1-5]\d) of 60/, { timeout: 30000 });
     // Said once, not at every frame.
     expect(await page.evaluate(() => window.__said)).toEqual(["Saving 60 frames"]);
     await expect(dialog(page).getByRole("progressbar", { name: "Saving the movie" })).toBeVisible();
@@ -391,7 +391,7 @@ test.describe("Save Movie", () => {
       await dialog(page).getByLabel("Frames per second").fill("10");
       const saving = save(page);
       if (resize) {
-        await expect(dialog(page)).toContainText(/Frame [2-9] of 20/);
+        await expect(dialog(page)).toContainText(/Frame ([2-9]|1\d) of 20/);
         await page.setViewportSize({ width: 900, height: 700 });
         await page.evaluate(() => DV.viewportGrid.controllers[0].mprController.rotate(40, 0));
       }

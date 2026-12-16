@@ -493,7 +493,7 @@ InstitutionName=Browser Demo</textarea>
       <div class="toolbar">
         <div>
           <h2>Supported Transfer Syntaxes</h2>
-          <p class="muted">Populated live from <code>listTransferSyntaxes()</code> in this WASM binary (no FFmpeg or Kakadu).</p>
+          <p class="muted">Populated live from <code>listTransferSyntaxes()</code> in this WASM binary (no Kakadu).</p>
         </div>
         <div class="form-row-inline compact">
           <input id="codec-search" type="search" placeholder="Filter by UID or name…" />
@@ -535,7 +535,7 @@ InstitutionName=Browser Demo</textarea>
         <code>wasm-bindgen --target web</code>, bundling pure-Rust transfer syntax codecs (Uncompressed,
         Deflated, JPEG Baseline/Extended/Lossless, JPEG-LS (<code>dcmnorm-jpegls</code>), RLE Lossless, JPEG 2000 / HTJ2K via <code>j2k</code>,
         JPEG-XL via <code>jxl-oxide</code>/<code>zune-jpegxl</code>), pure-Rust ICC color profile transforms
-        (<code>moxcms</code>), and 3D Multiplanar Reformation (MPR) without FFmpeg or other bulky native libraries.
+        (<code>moxcms</code>), and 3D Multiplanar Reformation (MPR), without any bulky native libraries.
       </p>
 
       <h3>Install from npm</h3>

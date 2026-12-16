@@ -18,7 +18,7 @@ binding (see [bindings/python](../bindings/python/)).
 ### Debian / Ubuntu (`.deb`)
 
 On Ubuntu 22.04+ or Debian 12+ (x86_64 or aarch64), install the latest release's packages with `apt`, which also pulls in
-their runtime dependencies (`ffmpeg`, `ca-certificates`). `dcmnorm` and `dcmtalk` are separate packages; install
+their runtime dependencies (`ca-certificates`). `dcmnorm` and `dcmtalk` are separate packages; install
 both, or just the one you need:
 
 ```bash
@@ -70,15 +70,14 @@ where skill indexers look. The `claude-plugin` branch holds just `plugin/` and i
 attaches it as `<platform>.dcmnorm.tar.gz`, which is what Gemini CLI installs. The install scripts
 below also put the skill into Claude Code, Gemini CLI and Codex CLI.
 
-### HEVC needs `ffmpeg`
+### Video needs nothing else
 
-MPEG-2 and MPEG-4 AVC/H.264 video and `.mp4`/`.mov` output are built in. HEVC pixel data uses the
-`ffmpeg` command; install FFmpeg for it (see
-[Video transfer syntaxes](cli.md#video-transfer-syntaxes)). Everything else works without it.
+MPEG-2, MPEG-4 AVC/H.264 and HEVC video and `.mp4`/`.mov` output are built in (HEVC is only read, see
+[Video transfer syntaxes](cli.md#video-transfer-syntaxes)).
 
 ### From source with Cargo
 
-From crates.io (needs a C/C++ toolchain; the binaries are named `dcmnorm` and `dcmtalk`):
+From crates.io (needs a linker, such as the one of `build-essential`; the binaries are named `dcmnorm` and `dcmtalk`):
 
 ```bash
 cargo install dcmnorm-cli dcmtalk
@@ -153,7 +152,7 @@ overrides as above.
 
 On Debian/Ubuntu (`linux-x86_64` or `linux-aarch64`), pass `--deb` to install the downloaded `.deb` packages via
 `apt install` instead of copying binaries into `INSTALL_DIR` — this resolves runtime dependencies
-(`ffmpeg`, `ca-certificates`) automatically and needs root (the script `sudo`s automatically if not
+(`ca-certificates`) automatically and needs root (the script `sudo`s automatically if not
 already running as root):
 
 ```bash
@@ -165,9 +164,8 @@ already running as root):
 
 This repository includes a multi-stage Dockerfile that builds `dcmnorm` and `dcmtalk` in a
 toolchain stage and copies only the release binaries into a slim runtime stage. The final
-runtime image installs `ca-certificates`, `ffmpeg` (for HEVC),
-and `libstdc++6`; build-only dependencies (`build-essential`, `pkg-config`) stay in the
-builder stage.
+runtime image installs `ca-certificates` and `libstdc++6`; build-only dependencies
+(`build-essential`) stay in the builder stage.
 
 Kakadu is not included in the image — see [JPEG 2000 codec selection](cli.md#jpeg-2000-codec-selection)
 if you need Kakadu support and are willing to provide the headers/libraries yourself.

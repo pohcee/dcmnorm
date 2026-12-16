@@ -51,6 +51,7 @@ async function loadPane({ kind = "textureFirst", mprEligible = true, overlay = f
   const timers = [];
   const context = vm.createContext({
     DVPrivateTags: require("../src/viewer/private-tags.js"),
+    DVSeriesParts: require("../src/core/viewer-core/series-parts.js"),
     console, setTimeout, clearTimeout, setImmediate, performance, Blob, Uint8Array,
     URL: { createObjectURL: () => "blob:frame", revokeObjectURL() {} },
     DV: {

@@ -1,6 +1,7 @@
 // Loads the viewer's scripts, once per page: SCRIPTS in this order (classic scripts, which share the globalThis.DV
 // object and their own DV* names), from addresses relative to this module, and the ES modules they use (they register
 // DV* names too).
+import "../core/viewer-core/register.js"; // DVSeriesParts, which study-store.js needs
 import "../core/providers/index.js";
 import "../core/decode/wasm-source.js";
 import "../core/objects/index.js";

@@ -3,7 +3,6 @@ target/
 .gitignore
 Dockerfile
 README.md
-LICENSE
 scripts/
 test/
 memories/

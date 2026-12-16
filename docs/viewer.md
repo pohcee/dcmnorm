@@ -289,6 +289,76 @@ replace the whole-file `frameTexture`, `stackTexture` and `volumeTexture`), and 
 On a coded failure the page also shows the message, and the pickers stay hidden. The session stays current until
 `close()`.
 
+## Preparing without a viewer
+
+`viewer/src/prepare/index.js` does the work of opening a study before anyone opens it, in a page that
+shows nothing, and gives the results to the host to store. It uses the viewer's own decode workers and assembly, has no DOM
+or WebGL and sets no global. It is an ES module that loads dcmnorm-wasm as it is imported. The contract is
+[viewer-host-contract.md](viewer-host-contract.md) 5.1, 5.2 and 12.
+
+```js
+import { createPreparer, canDecode } from "./src/prepare/index.js";
+
+const preparer = createPreparer({ workers: 2, maxMemoryBytes: 512 * 1024 * 1024 });
+const { listing, instances } = await handle.snapshot();
+// headers: [{sop, dicom}], a Map or an object by SOP
+for (const item of preparer.plan(instances, headers, listing)) {
+  const assets = await preparer.run(item, { handle, signal }); // [{key, format, from, meta, bytes}]
+}
+preparer.setLimits({ workers: 1 }); // at any time; 0 is a pause
+preparer.close();
+```
+
+| Option | Default | |
+| --- | --- | --- |
+| `workers` | the cores less two, at most 8 | Decode workers, started when there is work. |
+| `maxMemoryBytes` | 512 MiB | What the items that run may take together, by estimate. One item always runs. |
+| `maxVolumeBytes` | 1 GiB | A larger volume is not planned. |
+
+An item is `{produces: [{key, bytes}], needs, savesMs, memoryBytes?, size?, from}`. `run` gives exactly `produces`, in
+that order; take entries out of `produces` to make only the rest of it. `bytes` is exact, but for an `index` whose headers are far
+larger than the host's JSON says (it is then as large as it has to be). The handle needs `readable(sop)`, `headers(sops)` for an index, and
+`snapshot()` for an item planned when an instance's `content` was not known. `priority` is a demand's (`"background"` by
+default). Plan again when more headers are there: an instance without one is left out, and an `index` needs the header and
+the `headerContent` of every instance of its series. An `index` and a `volume` are planned only when `listing` is
+`"complete"`, the study's own word for it; without that argument they are not.
+
+An instance that is `failed` or `removed` is left out of the plan and of every `from`. When it arrives later, the same keys are planned with another `from`: a
+stored asset stands for an item only when the two are the same as a whole. The series of an instance is its
+`InstanceState`'s, also when the files name another one. An instance whose header can't be true (more frames than its file
+can hold, no possible size) has no frames planned, and the rest of the study is planned as ever. A file too large to be
+read whole is an unreadable instance in its series' index.
+
+| Kind | Key | Holds | Read with |
+| --- | --- | --- | --- |
+| `index/1` | series | each instance's flat metadata (the file's with the host's header merged in) and frame index, the volume plan, a slide's layout | `decodeIndex(meta, bytes)` |
+| `thumb/1` | series, `params`: the picture's SOP | the JPEG the series list draws. A series that is listed in several parts has one for each. | `decodeThumb(meta, bytes)` |
+| `frames/1` | SOP, `params`: `"<first frame>+<count>"` | decoded samples (uint16 or int16 stored values, RGBA8 for colour) of at most 16 MiB of frames, one after the other with a fixed stride | `frameRange(meta, k)` gives the [offset, length] of frame `k`; `decodeFrame(meta, k, thoseBytes, {values})` |
+| `volume/1` | series, `params`: `"2048"` if downsampled to that | the finished volume, where it isn't the frames in order: tilted, unevenly spaced, or larger than 2048 on a side | `decodeVolume(meta, bytes)` |
+
+`values` is the instance's `frameIndex.values` from its index; a grey frame can't be read without them. Each of these
+functions checks the asset against its `meta` and throws `DV_ASSET_INVALID` for one that is cut short or damaged.
+`frameRange(meta, k, size)` also checks the size of the whole stored asset, before any of it is read. Patient, study and
+series attributes are in no asset but the index.
+
+Not planned, so these are still decoded from the file when a study opens: frames that decode about as fast as a copy is read
+(uncompressed, deflated, RLE, 8-bit and 12-bit JPEG), images with an overlay plane, colour JPEG baseline, the tiles of a whole
+slide image, and videos. `formats()` has no `video`.
+
+`run` rejects with `DV_DATA_PENDING` (bytes or a header that aren't there yet; `needBytes` where it is known),
+`DV_STORAGE_FAILED`, `DV_DATA_DAMAGED`, `DV_PLAN_MISMATCH` (the files are not what their headers said: plan again),
+`LOCAL_FILE_TOO_LARGE`, `LOCAL_WORKER_FAILED` (the worker crashed on the item, or was at one job for 60 s; the next item
+gets another), `DV_WORKERS_UNAVAILABLE` (no worker could be started, which says nothing of the item; the next `run` tries
+again; exported as `WORKERS_UNAVAILABLE`), `LOCAL_SOURCE_CLOSED` (after `close()`), or the signal's reason.
+
+Idle workers stay for the next item. `setLimits({ workers: 0 })` ends them at once, and a busy one after its job; `close()`
+ends all. An abandoned run rejects at once, and a job of it that goes on for 2 s more is ended with its worker, so the
+study's files are let go by then.
+
+`canDecode(header, transferSyntax?)` says from the header alone whether an object can be shown: `true`, or
+`{code: "DV_CODEC_UNSUPPORTED", detail: <transfer syntax>}`. A DICOM JSON header has no File Meta as a rule, so pass the
+transfer syntax (an `InstanceState`'s); without one, it is `true`. An image with more than 16 bits allocated is refused too.
+
 ## Saving
 
 Everything the viewer saves is a standard DICOM object built in the browser. Any DICOM viewer shows it, and this viewer
@@ -610,8 +680,8 @@ A video is a DICOM file whose pixel data is one MPEG-2, H.264 or HEVC stream. Th
 workers, without the browser's own video player.
 
 - **Which videos open** is what the page's dcmnorm-wasm says it can decode (`listTransferSyntaxes`); the viewer has no
-  list of its own. That is MPEG-2 and H.264 today, not HEVC. For any other video the pane says that the viewer can't play
-  it, with the reason, such as 4:4:4 chroma, and for a stream that can't be read that the file is damaged; the rest of the
+  list of its own. That is MPEG-2, H.264 and HEVC. For a video that it can't decode the pane says that the viewer can't play
+  it, with the reason, such as 4:2:2 chroma in HEVC, and for a stream that can't be read that the file is damaged; the rest of the
   study is shown. What is refused is listed in [cli.md](cli.md#video-transfer-syntaxes).
 - **Opening.** The stream is indexed once, when the video is first shown: its frames, its segments (runs of frames that
   decode without any other, mostly a group of pictures), its frame rate and what is missing. The stream's own frame count is used, whatever
@@ -676,6 +746,18 @@ ignored.
 - `mprReformat`;
 - `movie` (see [Save Movie](#save-movie)).
 
+**Headers as DICOM JSON:** an instance's header may come as standard DICOM JSON (PS3.18 F.2, no Pixel Data) instead of
+being parsed from its file (`src/core/index/dicom-json.js`). `flatFromDicomJson(dcmnorm, dicom)` converts it with
+dcmnorm-wasm's own `writeJson` / `readJson`, so it gives the flat metadata the file header pass gives (text is read as
+UTF-8, as DICOM JSON is). An element given as `{vr}` alone on a binary VR or on LUT data, or with a `BulkDataURI`, was left
+out, not empty, and so is a malformed one: it is listed in `omitted` (the URI is never fetched) and read from the file.
+`mergeHeader(dcmnorm, host, file, omittedKeys)` takes the host's value for the attributes of groups 0010, 0012, 0032 and
+0038 (but those that describe the image) and for a list of study, series, equipment, request and performed procedure
+attributes of groups 0008, 0018, 0020 and 0040 (an absent one was removed: the file's value is dropped, unless it was left
+out), and the file's for everything else (group 0028, transfer syntax, functional groups, geometry, Pixel Data).
+`headerResult` (`src/core/index/header-result.js`) makes the index entry from such a header before its file is there. An item of
+the decode worker's `header` op takes one too (`dicom`): its answer then has the two merged.
+
 ## The window of an image that has none
 
 A grey image without a window in its file (or with an invalid one: a `WindowWidth` of 0 or less), and without one set by the
@@ -728,4 +810,16 @@ Such a range is not a window that anybody set: a saved measurement or view of th
   (default 1 GiB). Past it they are listed unreadable. Every other file is read frame by frame, whatever its size.
 - **Host readables.**
   - A `{kind: "bytes"}` readable is copied into every decode job, so it suits small files only.
-  - `{kind: "opfs"}` needs Chromium 121 or later (read-only sync access handles).
+  - `{kind: "opfs"}` and `{kind: "parts"}` need Chromium 121 or later (read-only sync access handles). The workers hold
+    the handles only while a job runs. Instances are read one at a time, with up to four files kept open for the next ones.
+    A header scan, a whole read and a video's indexing open all files of their instance at once; a frame opens only those
+    it is in. So make parts large (megabytes): an instance cut into hundreds of files costs as many handles in each scan.
+  - `{kind: "parts", size, parts: [{at, handle, offset, length}]}` is one file over parts of OPFS files: bytes
+    `[at, at + length)` of it are at `offset` in the file behind `handle`. Several instances may share an OPFS file. The
+    parts are in order, from 0 on, without holes; others are refused with `DV_STORAGE_FAILED`.
+  - Parts may end before `size` while a file is still arriving. A request that needs more rejects with
+    `code: "DV_DATA_PENDING"` and `needBytes`, how much of the file it needs from its start. A file whose header can't be
+    read for that reason is listed in `unreadable` with the reason `pending`. The viewer does not look again by itself yet.
+  - A stored file that can't be opened or read, or holds less than its part says, fails the requests of its instance with
+    `code: "DV_STORAGE_FAILED"`. When the study opens, that instance is listed in `unreadable` with the reason `storage`,
+    and the others open.

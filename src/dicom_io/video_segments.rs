@@ -161,10 +161,8 @@ pub fn index_video<R: Read + Seek + ?Sized>(
     let codec = video::video_codec_of(uid).ok_or_else(|| {
         VideoSegmentsError::Unsupported(format!("{uid} is not a video transfer syntax"))
     })?;
-    if !mpeg::decodes_natively(uid) {
-        let name = codec_name(codec);
-        let text = format!("{name} video ({uid}) cannot be decoded here");
-        return Err(VideoSegmentsError::Unsupported(text));
+    if let Some(reason) = mpeg::missing_decoder(uid) {
+        return Err(VideoSegmentsError::Unsupported(reason));
     }
     let (rows, columns) = (facts.rows, facts.columns);
     let shape = FrameShape {

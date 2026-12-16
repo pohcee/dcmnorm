@@ -28,7 +28,8 @@ frames are those shown, cropped. The MPEG-2 hashes come from scripts/video-refer
 Which frames of a damaged H.264 clip are damaged is worked out from the clean stream by
 h264_structure.py: the picture that was cut, changed or lost, and every picture whose reference
 lists hold it or any other damaged one. FFmpeg's own output is only a check on that (see
-`damaged_h264`), because FFmpeg hides damage.
+`damaged_copy`), because FFmpeg hides damage. All of this holds for the HEVC clips too, with
+hevc_structure.py.
 """
 
 import hashlib
@@ -44,6 +45,7 @@ from pydicom.dataset import FileDataset, FileMetaDataset
 from pydicom.encaps import encapsulate
 
 import h264_structure
+import hevc_structure
 import mpeg2_writer
 
 HERE = Path(__file__).resolve().parent
@@ -52,6 +54,7 @@ MPEG2_MPML = "1.2.840.10008.1.2.4.100"
 MPEG2_MPHL = "1.2.840.10008.1.2.4.101"
 H264_HP41 = "1.2.840.10008.1.2.4.102"
 HEVC_MAIN = "1.2.840.10008.1.2.4.107"
+HEVC_MAIN10 = "1.2.840.10008.1.2.4.108"
 VIDEO_PHOTOGRAPHIC = "1.2.840.10008.5.1.4.1.1.77.1.4.1"
 
 FFMPEG = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-threads", "1", "-fflags", "+bitexact"]
@@ -72,6 +75,13 @@ FIELD_PLAN = [
 # H.264 rows (all but the first, h264_small, which predates this) share these
 def h264(**row):
     return {"codec": "h264", "ts": H264_HP41, "scene": "endoscopy", "crf": 28, **row}
+
+
+# HEVC rows (all but the first, hevc_small)
+def hevc(**row):
+    x265 = {"open-gop": 0, "scenecut": 0, "b-adapt": 0, **row.pop("x265", {})}
+    return {"codec": "hevc", "ts": HEVC_MAIN, "scene": "endoscopy", "crf": 28, "g": 12, "profile": "main",
+            "x265": x265, **row}
 
 
 # name, codec, container, transfer syntax, size, frames, scene, options. `copy_of` (below) names
@@ -145,6 +155,23 @@ CLIPS = [
     # HEVC, only to prove that FFmpeg is linked into the test binaries
     dict(name="hevc_small", codec="hevc", scene="endoscopy", size=(64, 64), frames=5,
          container="mp4", ts=HEVC_MAIN),
+    # HEVC, for the native decoder. `x265` are extra x265 options, `expect` as for H.264 (check_hevc).
+    hevc(name="hevc_main", bf=3, expect=dict(profile=1, b_reference=True, idr=3)),
+    hevc(name="hevc_main10", bf=3, profile="main10", ts=HEVC_MAIN10, bit_depth=10, enc_fmt="yuv420p10le",
+         vf="scale=flags=bitexact+accurate_rnd,format=yuv420p10le", expect=dict(profile=2, bit_depth=10)),
+    # one IDR, later CRA pictures that the B pictures in front of them (RASL) reach back across
+    hevc(name="hevc_open_gop", bf=3, x265={"open-gop": 1}, expect=dict(idr=1, cra=2, leading=True)),
+    hevc(name="hevc_one_keyframe", g=1000, expect=dict(idr=1, cra=0, other_i=0, any_b=True)),
+    # x265 writes slices only with a substream for each row of blocks (WPP), and that needs a pool
+    hevc(name="hevc_slices", x265=dict(slices=4, ctu=32, wpp=1, pools=1), expect=dict(slices=4, any_b=True)),
+    # x265 codes 1080 lines as they are unless its smallest blocks are 16x16
+    hevc(name="hevc_hd", scene="chart", size=(1920, 1080), frames=10, g=5, x265={"min-cu-size": 16},
+         expect=dict(coded_height=1088, cropped=True)),
+    hevc(name="hevc_full_range_709", scene="chart", full_range=True,
+         x265=dict(range="full", colorprim="bt709", transfer="bt709", colormatrix="bt709"),
+         expect=dict(full_range=1, colour=(1, 1, 1))),
+    dict(name="hevc_truncated", copy_of="hevc_main", truncate=0.6),
+    dict(name="hevc_lost_reference", copy_of="hevc_main", lose_reference=True),
 ]
 # Real clips, cut and encoded once by the command in SOURCES.md; only wrapped here.
 REAL = [
@@ -153,8 +180,10 @@ REAL = [
 DEFAULTS = dict(codec="mpeg2", container="bare", size=(352, 288), frames=36, fps=(25, 1),
                 interlaced=False, grey=False, markers=True, ts=MPEG2_MPML, level=8, quality=5,
                 b_frames=2, bit_depth=8, chroma="420", enc_fmt="yuv420p", vf=None, profile="high",
-                crf=16, g=5, bf=2, x264={}, expect={}, full_range=False)
-EXT = {"bare": {"mpeg2": "m2v", "h264": "h264"}, "ts": "ts", "ps": "mpg", "mp4": "mp4"}
+                crf=16, g=5, bf=2, x264={}, x265=None, expect={}, full_range=False)
+EXT = {"bare": {"mpeg2": "m2v", "h264": "h264", "hevc": "hevc"}, "ts": "ts", "ps": "mpg", "mp4": "mp4"}
+# Codecs that FFmpeg decodes exactly, and what reads the structure of their streams.
+STRUCTURES = {"h264": h264_structure, "hevc": hevc_structure}
 FFMPEG_CONTAINER = {"ts": "mpegts", "ps": "mpeg", "mp4": "mp4"}
 
 
@@ -327,7 +356,9 @@ def make_frames(spec, seed):
 
 def ffmpeg(args, data=None, allow_errors=False):
     p = subprocess.run(FFMPEG + args, input=data, capture_output=True)
-    if not allow_errors and (p.returncode or p.stderr):
+    # x265 can't tie the thread of its pool to a processor in a container. It does not need to.
+    said = [line for line in p.stderr.splitlines() if line and b"unable to set thread affinity" not in line]
+    if not allow_errors and (p.returncode or said):
         sys.exit(f"ffmpeg {' '.join(args)}\n{p.stderr.decode()}")
     return p
 
@@ -347,6 +378,16 @@ def encode(spec, frames, out):
         if spec["full_range"]:  # tells FFmpeg the input already is full range: it only flags, not rescales
             common = common[:-2] + ["-color_range", "pc"] + common[-2:]
         container = ["-f", {"mp4": "mp4", "ts": "mpegts", "bare": "h264"}[spec["container"]]]
+    elif spec["codec"] == "hevc" and spec["x265"] is not None:
+        x265 = {"frame-threads": 1, "pools": "none", "wpp": 0, "info": 0, "log-level": "error", **spec["x265"]}
+        codec = ["-c:v", "libx265", "-profile:v", spec["profile"], "-preset", "medium", "-crf", str(spec["crf"]),
+                 "-g", str(spec["g"]), "-bf", str(spec["bf"]), "-flags:v", "+bitexact",
+                 "-x265-params", ":".join(f"{k}={v}" for k, v in x265.items()), "-pix_fmt", spec["enc_fmt"]]
+        if spec["vf"]:
+            codec = ["-vf", spec["vf"]] + codec
+        if spec["full_range"]:
+            common = common[:-2] + ["-color_range", "pc"] + common[-2:]
+        container = ["-f", "hevc"]
     elif spec["codec"] == "hevc":
         codec = ["-c:v", "libx265", "-preset", "medium", "-crf", "20", "-g", "5", "-bf", "2",
                  "-x265-params", "frame-threads=1:pools=none:no-wpp=1:no-info=1:log-level=error",
@@ -394,7 +435,7 @@ def frame_size(w, h, pix_fmt):
     """Bytes of one decoded frame in rawvideo."""
     cw, ch = (w + 1) // 2, (h + 1) // 2
     return {"gray": w * h, "yuv420p": w * h + 2 * cw * ch, "yuvj420p": w * h + 2 * cw * ch,
-            "yuv422p10le": 2 * (w * h + 2 * cw * h)}[pix_fmt]
+            "yuv420p10le": 2 * (w * h + 2 * cw * ch), "yuv422p10le": 2 * (w * h + 2 * cw * h)}[pix_fmt]
 
 
 def decode(data, w, h, pix_fmt="gray", allow_errors=False):
@@ -414,6 +455,8 @@ def native_format(spec):
         return "gray"
     if spec["chroma"] == "422":
         return "yuv422p10le"
+    if spec["bit_depth"] == 10:
+        return "yuv420p10le"
     return "yuvj420p" if spec["full_range"] else "yuv420p"
 
 
@@ -560,16 +603,37 @@ def check_h264(spec, data):
     return pics
 
 
-def damaged_h264(spec, base, row, rng):
+def check_hevc(spec, data):
+    """check_h264 for HEVC."""
+    pics = hevc_structure.analyse(data)
+    _, spses, _ = hevc_structure.parse(data)
+    sps = next(iter(spses.values()))
+    found = dict(
+        profile=sps["profile"], bit_depth=sps["bit_depth"], idr=sum(p.idr for p in pics),
+        cra=sum(p.type == hevc_structure.CRA for p in pics),
+        other_i=sum(p.kind == "I" and p.type < 16 for p in pics),
+        any_b=any(p.kind == "B" for p in pics), b_reference=any(p.kind == "B" and p.ref for p in pics),
+        leading=any(p.type in hevc_structure.RASL for p in pics),
+        slices=min(len(p.slices) for p in pics) if len({len(p.slices) for p in pics}) == 1 else None,
+        coded_height=sps["coded_size"][1], cropped=any(sps["crop"]), full_range=sps["full_range"],
+        colour=sps["colour"])
+    for key, value in spec["expect"].items():
+        assert found[key] == value, f"{spec['name']}: {key} is {found[key]}, expected {value}"
+    kinds = "".join(p.kind.lower() if not p.ref else p.kind for p in sorted(pics, key=lambda p: p.display))
+    print(f"  {len(pics)} pictures, {found['idr']} IDR, {found['cra']} CRA, display order {kinds}")
+
+
+def damaged_copy(spec, base, row, rng):
     """(stream, pictures present, damaged output positions, decoded_sha256) of a damaged copy of a
-    clean H.264 clip.
+    clean H.264 or HEVC clip.
 
     The pictures hurt directly (cut, changed or lost) are known from how the copy is made; every
-    picture whose reference lists hold a damaged one is damaged too, by h264_structure. FFmpeg then
+    picture whose reference lists hold a damaged one is damaged too, by the codec's structure module. FFmpeg then
     decodes the copy, as a check only: it must give exactly the clean frames wherever we say a frame
     is sound. Frames we call damaged that FFmpeg gets right are listed, for the report."""
+    structure = STRUCTURES[spec["codec"]]
     clean = base["data"]
-    pics = h264_structure.analyse(clean)
+    pics = structure.analyse(clean)
     width, height = spec["size"]
     fmt = native_format(spec)
     clean_frames, _ = decode(clean, width, height, fmt)
@@ -581,7 +645,7 @@ def damaged_h264(spec, base, row, rng):
 
     if "truncate" in row:
         data = clean[: int(len(clean) * row["truncate"])]
-        got, _, _ = h264_structure.parse(data)
+        got, _, _ = structure.parse(data)
         present = list(range(len(got)))
         last = got[-1]
         cut_nal = last.slices[-1][0]
@@ -592,7 +656,7 @@ def damaged_h264(spec, base, row, rng):
         print(f"  cut at byte {len(data)}, inside picture {len(got) - 1} of {len(pics)}")
     elif "flip" in row:
         count = row["flip"]
-        clean_codes = h264_structure.nal_units(clean)
+        clean_codes = structure.nal_units(clean)
         for attempt in range(200):
             pic = plain_b[attempt % len(plain_b)]
             if len(pic.slices) != 1:
@@ -604,7 +668,7 @@ def damaged_h264(spec, base, row, rng):
             for q in positions:
                 bad[q] ^= int(rng.integers(1, 256))
             bad = bytes(bad)
-            if [(n.begin, n.type) for n in h264_structure.nal_units(bad)] != [(n.begin, n.type) for n in clean_codes]:
+            if [(n.begin, n.type) for n in structure.nal_units(bad)] != [(n.begin, n.type) for n in clean_codes]:
                 continue
             frames, err = decode(bad, width, height, fmt, allow_errors=True)
             if not err or len(frames) != len(clean_frames):
@@ -701,6 +765,8 @@ def wrap(spec, stream, frames, path):
         ds.PlanarConfiguration = 0
     ds.BitsAllocated = ds.BitsStored = 8
     ds.HighBit = 7
+    if spec["ts"] == HEVC_MAIN10:  # PS3.5 8.2.11
+        ds.BitsAllocated, ds.BitsStored, ds.HighBit = 16, 10, 9
     ds.PixelRepresentation = 0
     ds.LossyImageCompression = "01"
     ds.LossyImageCompressionMethod = {"mpeg2": "ISO_13818_2", "h264": "ISO_14496_10",
@@ -761,7 +827,7 @@ def main():
         out = folder / f"{spec['name']}.{ext}"
         damaged = []
         frame_count = spec["frames"]
-        sha = None  # H.264: FFmpeg's hashes, below
+        sha = None  # H.264 and HEVC: FFmpeg's hashes, below
         print(spec["name"])
 
         if base is None:
@@ -782,9 +848,9 @@ def main():
                         assert any(p["type"] == 3 and p["gop"] == 1 and p["tr"] == 0 for p in pics)
             decoded, numbers = verify(spec, data)
             assert numbers == list(range(spec["frames"])), numbers
-            if spec["codec"] == "h264":
+            if spec["codec"] in STRUCTURES:
                 if spec["expect"]:
-                    check_h264(spec, data)
+                    {"h264": check_h264, "hevc": check_hevc}[spec["codec"]](spec, data)
                 sha = frame_hashes(data, spec)
                 assert len(sha) == spec["frames"]
                 if spec["full_range"]:  # frame 1 has marker block 0 white (235): not rescaled to 255
@@ -811,8 +877,8 @@ def main():
                 if spec["codec"] == "h264":
                     sha = frame_hashes(data, spec)
                     assert sha == frame_hashes(source, spec), f"{spec['name']} decodes differently from {base['name']}"
-            elif spec["codec"] == "h264":
-                data, frame_count, damaged, sha = damaged_h264(spec, base, row, np.random.default_rng(7))
+            elif spec["codec"] in STRUCTURES:
+                data, frame_count, damaged, sha = damaged_copy(spec, base, row, np.random.default_rng(7))
                 out.write_bytes(data)
             elif "truncate" in row:
                 data, frame_count, damaged, present = truncate(source, row["truncate"])
@@ -843,7 +909,7 @@ def main():
             fps=list(spec["fps"]), interlaced=spec["interlaced"], grey=spec["grey"],
             bit_depth=spec["bit_depth"], chroma=spec["chroma"], markers=spec["markers"],
             damaged_frames=damaged, kind="synthetic",
-            decoded_sha256=sha if spec["codec"] == "h264" else hashes(out, data)))
+            decoded_sha256=sha if spec["codec"] in STRUCTURES else hashes(out, data)))
         print(f"  {out.name}: {len(data)} bytes")
 
     for row in REAL:

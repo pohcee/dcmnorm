@@ -633,8 +633,8 @@ fn try_mutation(clips: &[(VideoCodec, Vec<u8>)], number: u32) -> (u32, u32) {
     };
     let (frames, result) = run(&track.stream, &ix, 0..ix.frame_count());
     match codec {
-        // Its references are not just the last two.
-        VideoCodec::H264 => assert_units_hold(&ix, track.stream.len()),
+        // Their references are not just the last two.
+        VideoCodec::H264 | VideoCodec::Hevc => assert_units_hold(&ix, track.stream.len()),
         _ => assert_index_holds(&ix, track.stream.len()),
     }
     result.unwrap();

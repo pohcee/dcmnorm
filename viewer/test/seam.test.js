@@ -76,6 +76,7 @@ async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuse
   assert.ok(seriesIndex >= 0, `series ${seriesNumber}`);
   const context = vm.createContext({
     DVPrivateTags: require("../src/viewer/private-tags.js"),
+    DVSeriesParts: require("../src/core/viewer-core/series-parts.js"),
     DVViewState: require("../src/viewer/view-state.js"),
     console, setTimeout, clearTimeout, setImmediate, performance, Blob, Uint8Array, Float32Array,
     URL: { createObjectURL: () => "blob:frame", revokeObjectURL() {} },

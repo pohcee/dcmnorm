@@ -31,7 +31,7 @@ if (version !== workspace) fail(`built wasm version ${version} != workspace vers
 rmSync(dest, { recursive: true, force: true });
 mkdirSync(dest, { recursive: true });
 for (const f of files) copyFileSync(join(pkg, f), join(dest, f));
-copyFileSync(existsSync(join(pkg, "LICENSE")) ? join(pkg, "LICENSE") : join(repo, "LICENSE"), join(dest, "LICENSE"));
+for (const f of ["LICENSE", "NOTICE"]) copyFileSync(existsSync(join(pkg, f)) ? join(pkg, f) : join(repo, f), join(dest, f));
 // The viewer package is commonjs; mark the vendored ES module glue as such for Node.
 writeFileSync(join(dest, "package.json"), JSON.stringify({ type: "module" }) + "\n");
 writeFileSync(join(dest, "VERSION"), version + "\n");

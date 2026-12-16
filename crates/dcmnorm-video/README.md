@@ -1,15 +1,15 @@
 # dcmnorm-video
 
 Pure-Rust, `#![forbid(unsafe_code)]` video for `dcmnorm`: the same code reads and writes it on the
-command line, in the language bindings and in WebAssembly, with no FFmpeg. The crate knows nothing
-about DICOM.
+command line, in the language bindings and in WebAssembly. The crate knows nothing about DICOM.
 
 It holds:
 
 - an MPEG-2 decoder (Main Profile, 4:2:0) and encoder.
-- an H.264 decoder (see below; Cargo feature `video-h264`, on by default). HEVC is refused so far.
+- an H.264 decoder (see below; Cargo feature `video-h264`, on by default).
 - an H.264 encoder (High profile, 8-bit 4:2:0, constant quality), behind the same feature, and
   `movie::MovieWriter`, which makes an MP4 or QuickTime file of frames that the caller draws.
+- an HEVC decoder (see below; Cargo feature `video-hevc`, on by default).
 - readers that take an MPEG-2, H.264 or HEVC stream out of an MPEG transport stream, a program
   stream or an MP4 file.
 - the conversion between decoded YCbCr frames and 8-bit RGB or grey.
@@ -65,8 +65,9 @@ field pictures and MBAFF. It refuses, as unsupported, 4:4:4, other bit depths, l
 bypass, SP and SI slices and slice groups. Arbitrary slice order and data partitioning aren't
 handled either; `index` recognises and refuses them. Of an MVC stream it decodes the base view.
 
-Taken: the parsers of NAL units, parameter sets, SEI and slice headers, entropy decoding,
-prediction, residuals, deblocking and the picture buffer, with the unit tests that need no files.
+Taken: the parsers of NAL units, parameter sets, SEI and slice headers, CAVLC, prediction,
+residuals, deblocking and the picture buffer, but for the parts named below, with the unit tests
+that need no files.
 
 Written again here from the text of ITU-T H.264: the arithmetic decoder of CABAC and the parsing of
 its syntax elements, and parts of the neighbour derivation, motion vector prediction, weighted
@@ -128,6 +129,65 @@ Changed:
 
 What it decodes of an undamaged stream is unchanged. `scripts/video-conformance.py` in the repository compares it with the
 reference output of the JVT conformance streams, byte for byte.
+
+## The HEVC decoder
+
+`src/hevc/decode` is the core of [rust_h265](https://github.com/roticv/rust_h265) 0.4.1 by roticv
+(commit f582ce89d110491b159a093c82a27400a0ce08e0), MIT OR Apache-2.0. Its licence texts are in
+`LICENSE-rust_h265-MIT` and `LICENSE-rust_h265-APACHE`. Our thanks here too: the design of the
+decoder and many of its parts are that work.
+
+Written again here from the text of ITU-T H.265: CABAC and the syntax elements, the coding tree,
+scaling lists, residuals and inverse transforms, the derivation of QP, motion vectors and intra
+modes, angular and DC prediction, picture order counts and reference picture sets, the boundary
+strengths, deblocking and sample adaptive offset.
+
+It decodes 4:2:0 and 4:4:4 at 8 to 12 bits: Main, Main 10, Main Still Picture, and the range
+extensions' tools. It refuses, as unsupported, monochrome, 4:2:2, separate colour planes, more than
+12 bits and screen content coding. Of a stream with several layers it decodes the base layer.
+
+Taken: the parsers of NAL units and parameter sets and most of the slice headers', the interpolation
+of inter prediction, planar prediction, the picture buffer and the output order of C.5.2, with their
+unit tests that need no encoded pictures. Upstream has no SIMD of its own; it leaves that to the
+compiler, and so do we.
+
+Left out:
+
+- threads (wavefront, frame and filter threads) with all `unsafe` code and the locks between
+  pictures in progress: a finished picture is a plain `Arc` of its planes and motion.
+- the hvcC parser (our container readers make Annex B) and the parser of video parameter sets, of
+  which we read the clock tick only.
+
+Changed:
+
+- `Frame` is called `Picture`, and the modules are private to this crate.
+- the loop filters run over the whole picture once it is decoded.
+- damage shows. A picture says when slices of it are missing or damaged, or when it is predicted
+  from a picture that is missing or damaged; upstream shows grey there without a word. Reading past
+  the end of a header or of slice data is an error, as are data that is left when a slice or a
+  substream ends, vectors and coefficients out of range, slices that contradict each other, and a
+  dependent slice segment without the one before it.
+- a picture that is no reference any more can't become one again, and an end of the stream ends the
+  sequence, too.
+- the caller's `Limits` hold instead of upstream's fixed ones.
+- `src/hevc/segment.rs` drives it picture by picture through the index, which says what belongs to a
+  picture and where it is shown. Every frame is decoded from the start of its own segment, also when
+  the whole stream is. So what a frame looks like, and whether it is damaged, doesn't depend on what
+  else is asked for. `VideoIndex::cut` takes a segment out with its parameter sets, and never needs
+  more than that.
+- what goes from one picture to the next is in a module of its own, `sequence.rs`, which the index
+  uses, too. The usability information of a sequence parameter set is read, not skipped.
+- motion vectors further apart than 16 bits can say count as far apart when the deblocking filter
+  compares them. Upstream's difference wraps around.
+
+What it decodes of a sound stream is otherwise unchanged. `index` also refuses fields coded as
+pictures, and luma and chroma of different bit depths: the decoder has no trouble with them, but a
+`Frame` can't say so. `scripts/video-conformance-hevc.py` in the repository
+compares it with the checksums of the JCT-VC conformance streams.
+
+Leading pictures (RASL) of a keyframe that starts the stream, or a spliced part of it, are predicted
+from pictures that aren't there. As the standard says, and as FFmpeg does, they are not shown, and
+`index` doesn't count them: a file whose number of frames includes them has more than the index.
 
 ## Writing movies
 

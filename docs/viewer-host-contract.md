@@ -168,9 +168,11 @@ internally; the host does no conversion.
 
 - An element given as `{vr}` alone, or with a `BulkDataURI`, was **left out, not empty** (binary values over about 1 KB: palette
   and other LUTs, overlays, ICC profiles). The viewer reads it from the file when it needs it. It MUST NOT fetch the URI.
-- **When header and file disagree**, the header wins for patient, study and series attributes, because a correction may not have
-  reached the file yet. The file wins for everything that describes pixels: group 0028, transfer syntax, functional groups,
-  geometry. The host MUST NOT alter those in a header.
+- **When header and file disagree**, the header wins for patient, visit, study, request, series, equipment and clinical
+  trial attributes, because a correction may not have reached the file yet. The file wins for everything that describes
+  pixels: group 0028, transfer syntax, functional groups, geometry. The host MUST NOT alter those in a header.
+- A header is complete but for the elements it marks as left out: a patient, visit, study, request, series, equipment or
+  clinical trial attribute that is absent from it has been removed, and the viewer MUST NOT show the file's value for it.
 - If the host has no header for an instance, `header` stays `none` until the bytes are there; the viewer then parses the file
   itself, as today.
 
@@ -229,7 +231,7 @@ A separate entry point (`dcmnorm-viewer/prepare`), with no DOM, WebGL or global 
 const preparer = createPreparer({ workers?: number, maxMemoryBytes?: number });
 
 preparer.formats();                                           // { index: "index/1", thumb: "thumb/1", ... }
-preparer.plan(instances, headers): PrepareItem[];             // what is worth preparing, with estimates
+preparer.plan(instances, headers, listing?): PrepareItem[];   // what is worth preparing, with estimates
 preparer.run(item, { handle, priority, signal }): Promise<PreparedAsset[]>;
 preparer.setLimits({ workers, maxMemoryBytes });              // may be called while working
 preparer.close();
@@ -238,9 +240,14 @@ interface PrepareItem {
   produces: { key: AssetKey; bytes: number }[];               // everything run() will return, so the host knows what is done
   needs: string[];                  // SOPs whose bytes must be complete
   savesMs: number;                  // work it saves at open
+  memoryBytes?: number;             // what making it takes, when that isn't a small multiple of what it produces
+  size?: { width: number; height: number; depth: number };           // a volume's, which run() checks
+  from: PreparedAsset["from"];      // what its assets will name, as of the plan; run() uses it
 }
 interface AssetKey { kind: "index" | "thumb" | "frames" | "volume" | "video"; uid: string; params?: string }
                                     // frames: uid = SOP, params = "<first frame>+<count>"
+                                    // thumb: uid = series, params = the SOP of the picture (one for each part it's listed as)
+                                    // volume: uid = series, params = the largest side it was downsampled to, if it was
 interface PreparedAsset {
   key: AssetKey;
   format: string;                   // "<kind>/<n>"; changes whenever the layout or meaning does
@@ -252,26 +259,53 @@ interface PreparedAsset {
 
 - `plan` MUST leave out what isn't worth storing. Uncompressed frames are the main case: reading them from the source file is
   as fast as reading a copy.
+- `headers` are `{ sop, dicom }` as `handle.headers` gives them. `plan` leaves out what it can't judge yet: an instance without a
+  header, and the `index` of a series that lacks the header or `headerContent` of any instance. Plan again when there are more.
+- `listing` is the study's (`StudySnapshot.listing`). An `index` and a `volume` are of a whole series, so they are planned from a
+  `"complete"` listing only; left out, it counts as not complete. `thumb` and `frames` are planned from a partial one too.
+- A `failed` or `removed` instance is left out of the plan, and out of `from`. When it arrives later, the plan has the same keys
+  again with a longer `from`: the asset made without it no longer stands (next point), and is made again.
+- **An asset stands for an item only when its `from` equals the item's `from` as a whole**: the same instances, no more and no
+  fewer, each with the same `content` (and `headerContent`). Entry by entry isn't enough: every entry of an asset of half a series
+  still matches.
+- `run` gives exactly what was planned, or fails: files that turn out to be other than their headers said reject with
+  `DV_PLAN_MISMATCH` (another size, other bytes; an `index` may be larger than planned). The series is the host's, whatever the
+  files say.
+- The functions that read an asset check it against its `meta` and throw `DV_ASSET_INVALID` for one that is cut short or damaged.
+  The viewer then does without it, as if there were none.
 - `bytes` and `savesMs` are what let the host choose within a budget. Within a factor of two is enough.
 - The viewer page and the preparer MUST run the same code, and opening from prepared assets MUST draw the same pixels as opening
   from source. The conformance kit checks it byte for byte.
 - **Patient, study and series attributes MUST NOT be stored in any asset but `index`**, and `index` MUST name `headerContent`. A
   corrected name must never be undone by an old asset.
 - `run` MAY be called for part of `produces`, to finish what an earlier run left.
-- `run` MUST be abandonable at any time, and a worker stuck for 60 s on one item is ended and the item failed.
+- `run` MUST be abandonable at any time, and a worker stuck for 60 s on one item is ended and the item failed
+  (`LOCAL_WORKER_FAILED`, also for a worker that died on it). An abandoned run rejects at once; a job of it that is still running
+  2 s later is ended with its worker, so no file stays open longer than that.
+- When no worker can be started (its script or the decoder doesn't load), `run` rejects with `DV_WORKERS_UNAVAILABLE`. That says
+  nothing of the item: keep it, and try later. Each `run` tries to start workers again.
 - Workers here and in the viewer page compete for the same cores. The host uses `setLimits` to make way while someone is reading.
+- `setLimits` ends nothing that has begun. With fewer `workers`, each one too many finishes the job it is at (a frame, a header, a
+  volume's last step) and then ends; the items that run go on with the rest, so they may still finish first, and wait at
+  `workers: 0` until there are some again. With less `maxMemoryBytes`, the items that run stay and no other starts until there is
+  room. To stop an item at once, abandon it by its `signal`.
+- Workers stay when there is nothing to do, so that the next item finds them warm. `setLimits({ workers: 0 })` ends the idle ones
+  at once and the others after their job, and `close()` ends all; with more `workers` again, new ones start when there is work.
 
 ### 5.2 Kinds
 
 | Kind | Holds | Used for |
 | --- | --- | --- |
 | `index` | Everything the viewer derives from headers for a series, and the frame index of each instance | Opening without parsing a file |
-| `thumb` | The series thumbnail | The series list |
+| `thumb` | The series thumbnail, as the JPEG the series list draws | The series list |
 | `frames` | Decoded stored samples (u16 / i16 / RGBA8) with fixed stride, in slabs, and their stored range | Upload to a texture with no decode |
 | `volume` | The finished volume when it isn't just the frames in order (tilted or downsampled) | MPR, 3D |
 | `video` | Sample table and codec parameters | Starting playback and seeking |
 
-These are sample buffers laid out for `texSubImage2D` / `texSubImage3D`. GPU textures themselves can't be stored or shared
+`video` isn't made yet, and `formats()` doesn't have it: the decoder's table is an opaque state of one wasm build, and its size
+isn't known before the file is read.
+
+`frames` and `volume` are sample buffers laid out for `texSubImage2D` / `texSubImage3D`. GPU textures themselves can't be stored or shared
 between pages. `frames` MUST be readable one frame at a time, so showing one image doesn't mean reading a whole series.
 
 ### 5.3 Prepared store
@@ -285,7 +319,9 @@ interface PreparedStore {
 
 - `null` is always a legal answer and `declined` is never an error: the viewer MUST be fully correct with an empty prepared store,
   only slower.
-- The host returns an asset only if its format is in the list and every `content` and `headerContent` in `from` still matches. Other ones it drops.
+- The host returns an asset only if its format is in the list and its `from` is, as a whole, what the plan says now (5.1): every
+  `content` and `headerContent` matches, and for an `index` or a `volume` the instances are all those of the series, no more and no
+  fewer, not only each entry by itself. Other ones it drops.
 - The viewer SHOULD `put` what it had to make itself for a study it opened unprepared.
 
 ## 6. What will be needed, without a viewer
@@ -507,6 +543,9 @@ dcmnorm-viewer/testing    conformance kit
 | `DV_DATA_PENDING` | A read beyond `available`: wait, don't fail |
 | `DV_DATA_DAMAGED` | Complete, but can't be read as DICOM |
 | `DV_CODEC_UNSUPPORTED` | Readable, but no decoder for it; `detail` is the transfer syntax |
+| `DV_WORKERS_UNAVAILABLE` | No decode worker could be started (preparing, 5.1): not the item's fault, may be retried |
+| `DV_PLAN_MISMATCH` | The files are not what their headers said when the item was planned (5.1): plan again |
+| `DV_ASSET_INVALID` | A prepared asset is cut short or damaged (5.1): drop it |
 
 ### Conformance kit
 
@@ -535,14 +574,15 @@ release that replaces a server-rendered viewer:
 | --- | --- | --- |
 | Native, RLE, JPEG (8/12-bit, lossless), JPEG-LS, JPEG 2000, HTJ2K, JPEG XL | Works | Keep |
 | JPEG 2000 speed | 576 ms per 8 MP 16-bit frame, 8 times HTJ2K | The SIMD build shipped; a target agreed after measuring |
-| MPEG-2, H.264 | Merged (PR #116), not released | Released, and tried on real GPUs and real device files |
-| HEVC | In PR #119, open | Merged and released; otherwise `DV_CODEC_UNSUPPORTED` |
+| MPEG-2, H.264 | Works, released | Tried on real GPUs and real device files |
+| HEVC | Works, released; what is refused is found when the stream is read ([cli.md](cli.md#video-transfer-syntaxes)) | Keep |
 | Deflated transfer syntax | Works, read whole | Keep; it can't be shown while partial |
 | Encapsulated PDF, structured reports | Works | Keep |
-| **Registering a prior to the current study** | Only writing the result (`writeSpatialRegistration`); the estimate and the rigid registration aren't in the wasm build | `estimateTranslation` and `registerVolumes` in wasm, run in a worker, with the same results as the native build |
+| **Registering a prior to the current study** | In the wasm build: `estimateTranslation` and `registerVolumes`, with the same results as the native build, and `writeSpatialRegistration` for the result | Keep; run it in a worker of its own |
 
 `DV_CODEC_UNSUPPORTED` must be knowable from the header, so the host can act before anyone opens the study:
-`canDecode(header): true | { code, detail }` in the headless library.
+`canDecode(header, transferSyntax?): true | { code, detail }` in the headless library. The transfer syntax is the
+`InstanceState`'s: a DICOM JSON header has no File Meta to say it.
 
 ## 13. Open points for dcmnorm
 

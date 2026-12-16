@@ -14,8 +14,8 @@ hashes written here: one SHA-256 per frame, over its planes one after another.
 The bar is 50 dB PSNR on every plane of every frame. The standards define the inverse DCT exactly
 but let a decoder round it, and over a long run of P pictures such errors add up. So FFmpeg uses its
 floating-point transform here (`-idct faani`), the closest to the definition: its integer ones
-drift, also away from each other. H.264 leaves nothing to round, so there every sample must be the
-same. A clip whose frame count or size differs fails too. Clips with damaged frames are left out,
+drift, also away from each other. H.264 and HEVC leave nothing to round, so there every sample
+must be the same. A clip whose frame count or size differs fails too. Clips with damaged frames are left out,
 because FFmpeg hides damage and we report it.
 
 Then our encoder gets the frames of every clip, and some made here: of odd sizes, at the finest and the
@@ -41,9 +41,9 @@ MANIFEST = CLIPS / "manifest.json"
 IMAGE = "dcmnorm-video-clips"  # as in test/files/video/make.sh
 BAR = 50.0
 # The codecs our decoder handles so far.
-CODECS = ["mpeg2", "h264"]
+CODECS = ["mpeg2", "h264", "hevc"]
 # Those that have one right result.
-EXACT = ["h264"]
+EXACT = ["h264", "hevc"]
 # Those that we also encode.
 ENCODED = ["mpeg2"]
 # What FFmpeg can find wrong with a stream; one thread, or it warns about pictures of few slices.

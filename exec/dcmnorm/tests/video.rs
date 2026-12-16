@@ -1,5 +1,5 @@
-//! What the command says and does with video, run as the user runs it: with no FFmpeg that works,
-//! and with a decoy that leaves a trace when it is called.
+//! What the command says and does with video, run as the user runs it: with nothing on PATH but a decoy
+//! of the `ffmpeg` command, which it used to need, that leaves a trace when it is called.
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -54,11 +54,6 @@ fn clip(name: &str) -> String {
     files.join(name).to_str().unwrap().to_owned()
 }
 
-/// Then nothing calls the `ffmpeg` command.
-fn ffmpeg_is_linked() -> bool {
-    dcmnorm::dicom_io::video_engine_name_for("1.2.840.10008.1.2.4.107") == Some("builtin")
-}
-
 fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
@@ -67,8 +62,7 @@ const EXPLICIT: &str = "1.2.840.10008.1.2.1";
 const MAIN: &str = "1.2.840.10008.1.2.4.100";
 const HEVC: &str = "1.2.840.10008.1.2.4.107";
 
-/// A whole video in one fragment is what PS3.5 asks for. The check needs no FFmpeg, not even for
-/// the video that it cannot count without.
+/// A whole video in one fragment is what PS3.5 asks for.
 #[test]
 fn the_logic_check_takes_healthy_video_and_never_calls_ffmpeg() {
     let run = Run::new("logic");
@@ -86,7 +80,7 @@ fn the_logic_check_takes_healthy_video_and_never_calls_ffmpeg() {
         assert!(output.status.success(), "{said}");
     }
 
-    for source in [&healthy, &h264] {
+    for source in [&healthy, &h264, &hevc] {
         let wrong = run.path("wrong.dcm");
         let set = run.dcmnorm(&[source, &wrong, "--set", "NumberOfFrames=50"]);
         assert!(set.status.success(), "{}", stderr(&set));
@@ -218,7 +212,7 @@ fn a_wrong_frame_count_is_a_warning_wherever_frames_are_used() {
         );
     }
 
-    // So does a movie, which needs no FFmpeg.
+    // So does a movie.
     let movie = run.path("out.mp4");
     let output = run.dcmnorm(&[&wrong, &movie]);
     let text = stderr(&output);
@@ -312,41 +306,44 @@ fn the_list_says_what_is_builtin() {
         let uid = format!("1.2.840.10008.1.2.4.{last}");
         assert_eq!(row(&uid), ["yes", encode, "builtin"]);
     }
-    let hevc = row(HEVC);
-    if ffmpeg_is_linked() {
-        // Our own build of FFmpeg has no HEVC encoder, a system one may have.
-        let encode = dcmnorm::dicom_io::can_encode_transfer_syntax(HEVC);
-        assert_eq!(hevc, ["yes", if encode { "yes" } else { "no" }, "builtin"]);
-    } else {
-        assert_eq!(hevc, ["no", "no", "n/a"]);
+    // HEVC is only read.
+    for uid in [HEVC, "1.2.840.10008.1.2.4.108"] {
+        assert_eq!(row(uid), ["yes", "no", "builtin"]);
     }
+    assert!(!text.contains("ffmpeg"), "{text}");
+    assert!(!run.ffmpeg_was_called(), "not even to ask for its version");
 }
 
-/// HEVC is decoded by FFmpeg, which takes its time: once is enough for the frames and for the warning
-/// about their number.
+/// A volume turned into a movie, and a QuickTime one of a video.
 #[test]
-fn hevc_is_decoded_once() {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let real = std::env::split_paths(&path)
-        .map(|dir| dir.join("ffmpeg"))
-        .find(|file| file.is_file());
-    let Some(real) = real else {
-        eprintln!("skipping: no ffmpeg on PATH");
-        return;
-    };
-    let run = Run::new("once");
-    let decodes = run.path("decodes");
-    let script = format!(
-        "#!/bin/sh\ncase \"$*\" in *'-i pipe:0'*'rawvideo'*) echo >> '{decodes}';; esac\nexec '{}' \"$@\"\n",
-        real.display()
-    );
-    std::fs::write(run.path("bin/ffmpeg"), script).unwrap();
-
-    let wrong = run.path("wrong.dcm");
+fn movies_never_call_ffmpeg() {
+    let run = Run::new("movies");
+    let (turntable, quicktime) = (run.path("turn.mp4"), run.path("video.mov"));
     let source = clip("video/hevc/hevc_small.dcm");
-    let output = run.dcmnorm(&[&source, &wrong, "--set", "NumberOfFrames=9"]);
+    let output = run.dcmnorm(&[&source, &quicktime]);
     assert!(output.status.success(), "{}", stderr(&output));
+    let movie = std::fs::read(&quicktime).unwrap();
+    assert_eq!(&movie[4..12], b"ftypqt  ");
 
+    let slices = [1, 2, 3].map(|z| run.path(&format!("{z}.dcm")));
+    for (z, slice) in slices.iter().enumerate() {
+        let position = format!("ImagePositionPatient=0\\0\\{z}");
+        let output = run.dcmnorm(&[&clip("mr_small.dcm"), slice, "--set", &position]);
+        assert!(output.status.success(), "{}", stderr(&output));
+    }
+    let [a, b, c] = &slices;
+    let args = [a, b, c, &turntable, "--vr", "mip", "--vr-turntable", "3"];
+    let output = run.dcmnorm(&args);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(&std::fs::read(&turntable).unwrap()[4..8], b"ftyp");
+    assert!(!run.ffmpeg_was_called());
+}
+
+/// The same for HEVC in MP4 and with 10 bits. Nothing writes it, and the refusal says what to use.
+#[test]
+fn reading_hevc_never_calls_ffmpeg() {
+    let run = Run::new("hevc");
+    let wrong = run.path("wrong.dcm");
     let out = |name: &str| run.path(name);
     let (converted, redacted, frame, all, movie) = (
         out("out.dcm"),
@@ -355,32 +352,76 @@ fn hevc_is_decoded_once() {
         out("all.png"),
         out("out.mp4"),
     );
-    for args in [
-        vec![&*wrong, &converted, "--transfer-syntax", EXPLICIT],
-        vec![
-            &*wrong,
-            &redacted,
-            "--transfer-syntax",
-            EXPLICIT,
-            "--redact-box",
-            "0,0,8,8",
-        ],
-        vec![&*wrong, &frame, "--render-frame", "4"],
-        vec![&*wrong, &all, "--render-all-frames"],
-        vec![&*wrong, &movie],
-        vec![&*wrong, "--histogram"],
-    ] {
-        let _ = std::fs::remove_file(&decodes);
-        let output = run.dcmnorm(&args);
-        let text = stderr(&output);
-        assert!(output.status.success(), "{args:?}: {text}");
-        assert_eq!(text.matches("warning: ").count(), 1, "{args:?}: {text}");
-        assert!(text.contains("is 9") && text.contains("5 frames"), "{text}");
-        if !ffmpeg_is_linked() {
-            let count = std::fs::read_to_string(&decodes).unwrap().lines().count();
-            assert_eq!(count, 1, "{args:?}");
+    for (name, held) in [("hevc_small", "5 frames"), ("hevc_main10", "36 frames")] {
+        let source = clip(&format!("video/hevc/{name}.dcm"));
+        let output = run.dcmnorm(&[&source, &wrong, "--set", "NumberOfFrames=99"]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        for args in [
+            vec![&*wrong, &converted, "--transfer-syntax", EXPLICIT],
+            vec![
+                &*wrong,
+                &redacted,
+                "--transfer-syntax",
+                EXPLICIT,
+                "--redact-box",
+                "0,0,8,8",
+            ],
+            vec![&*wrong, &frame, "--render-frame", "4"],
+            vec![&*wrong, &all, "--render-all-frames"],
+            vec![&*wrong, &movie],
+            vec![&*wrong, "--histogram"],
+        ] {
+            let output = run.dcmnorm(&args);
+            let text = stderr(&output);
+            assert!(output.status.success(), "{args:?}: {text}");
+            assert_eq!(text.matches("warning: ").count(), 1, "{args:?}: {text}");
+            assert!(text.contains("is 99") && text.contains(held), "{text}");
         }
     }
+
+    let output = run.dcmnorm(&[&converted, &redacted, "--transfer-syntax", HEVC]);
+    let text = stderr(&output);
+    assert!(!output.status.success());
+    for part in ["HEVC", "does not write", "H.264", "HTJ2K"] {
+        assert!(text.contains(part), "{text}");
+    }
+
+    // A redaction encodes again, in the file's own syntax if no other is named.
+    let small = clip("video/hevc/hevc_small.dcm");
+    for more in [&[][..], &["--transfer-syntax", HEVC], &["--overwrite"]] {
+        let copy = run.path("copy.dcm");
+        std::fs::copy(&small, &copy).unwrap();
+        let untouched = run.path("untouched.dcm");
+        let redact = ["--redact-box", "0,0,8,8"];
+        let files: &[&str] = match more {
+            ["--overwrite"] => &[&copy],
+            _ => &[&copy, &untouched],
+        };
+        let output = run.dcmnorm(&[files, &redact, more].concat());
+        let text = stderr(&output);
+        assert!(!output.status.success(), "{more:?}");
+        for part in [
+            "does not write",
+            "1.2.840.10008.1.2.4.104",
+            "1.2.840.10008.1.2.4.201",
+            "--transfer-syntax",
+        ] {
+            assert!(text.contains(part), "{more:?}: {text}");
+        }
+        assert!(!std::path::Path::new(&untouched).exists());
+        assert_eq!(
+            std::fs::read(&copy).unwrap(),
+            std::fs::read(&small).unwrap()
+        );
+    }
+
+    let damaged = clip("video/hevc/hevc_truncated.dcm");
+    let output = run.dcmnorm(&[&damaged, &converted, "--transfer-syntax", EXPLICIT]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("frame 21"), "{}", stderr(&output));
+    let output = run.dcmnorm(&[&damaged, &frame, "--render-frame", "20"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!run.ffmpeg_was_called());
 }
 
 /// Redaction encodes the video again, also when its transfer syntax stays. An H.264 file that says it

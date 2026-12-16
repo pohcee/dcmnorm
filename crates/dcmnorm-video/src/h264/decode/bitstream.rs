@@ -49,6 +49,9 @@ impl BitstreamReader {
     }
 
     /// Read `n` bits (up to 32) as a u32.
+    // Not inlined, like the three below: they have many callers, and the WebAssembly module is 5 KB
+    // smaller (gzipped) at the same speed.
+    #[inline(never)]
     pub fn read_bits(&mut self, n: u8) -> Result<u32, &'static str> {
         let mut val: u32 = 0;
         for _ in 0..n {
@@ -86,6 +89,7 @@ impl BitstreamReader {
     }
 
     /// Read an unsigned Exp-Golomb coded value (ue(v)).
+    #[inline(never)]
     pub fn read_ue(&mut self) -> Result<u32, &'static str> {
         let mut leading_zeros: u32 = 0;
         while self.read_bit()? == 0 {
@@ -104,6 +108,7 @@ impl BitstreamReader {
     /// Read a truncated Exp-Golomb coded value (te(v)).
     /// When max == 1, reads a single bit: bit=0 → value=1, bit=1 → value=0.
     /// When max > 1, reads a standard ue(v).
+    #[inline(never)]
     pub fn read_te(&mut self, max: u32) -> Result<u32, &'static str> {
         if max > 1 {
             match self.read_ue()? {
@@ -117,6 +122,7 @@ impl BitstreamReader {
     }
 
     /// Read a signed Exp-Golomb coded value (se(v)).
+    #[inline(never)]
     pub fn read_se(&mut self) -> Result<i32, &'static str> {
         let code = self.read_ue()?;
         let val = code.div_ceil(2) as i32;

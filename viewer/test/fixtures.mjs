@@ -409,7 +409,7 @@ export function memEnv(wasm) {
 
 /**
  * The vendored dcmnorm-wasm directory (absolute): the one the decode worker loads, from its DCMNORM_WASM_MODULE, so a
- * bump names the version in decode-worker.js only.
+ * bump names the version in wasm-module.js only.
  *
  * DV_WASM_DIR overrides it with another wasm-bindgen --target web directory, e.g.
  * `DV_WASM_DIR=bindings/wasm/pkg-simd node --test test/wasm-frames.test.js`. A relative path is taken from the
@@ -1055,7 +1055,7 @@ export function untaggedLoop(wasm, { frames = 12, blank = [], photometric = "MON
   return { path: "LOOP/I1", bytes: wasm.datasetWrite(document, {}), sop };
 }
 
-/** `file`, an H.264 DICOM file with a bare stream, with another stream of `frames` square frames. */
+/** `file`, an H.264 or HEVC DICOM file with a bare stream, with another stream of `frames` square frames. */
 export function h264File(file, stream, size, frames) {
   const bytes = Buffer.from(file);
   const at = bytes.lastIndexOf(Buffer.from([0xe0, 0x7f, 0x10, 0x00, 0x4f, 0x42, 0, 0, 0xff, 0xff, 0xff, 0xff]));

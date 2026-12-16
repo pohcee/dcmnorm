@@ -11,11 +11,10 @@
 #          (+ .sha256), the layout of the com.pohcee:dcmnorm-natives jar (bindings/java/README.md);
 #          <classifier> is linux-x86_64 or linux-aarch_64 (the os-maven-plugin names)
 #
-# FFmpeg is built from source and linked in statically (the ffmpeg-codec feature, which needs git
-# and nasm), with the codec set every binding uses: the crates' default features. There is no
-# fallback to a build without FFmpeg. Docker must run the image for <arch> natively (GitHub's
-# ubuntu-24.04 runner for x86_64, ubuntu-24.04-arm for aarch64). The result is checked: no glibc
-# symbol newer than 2.28 and no shared library outside the manylinux policy.
+# Every binding has the same codecs: the crates' default features. Docker must run the image for
+# <arch> natively (GitHub's ubuntu-24.04 runner for x86_64, ubuntu-24.04-arm for aarch64). The
+# result is checked: no glibc symbol newer than 2.28 and no shared library outside the manylinux
+# policy.
 #
 # The Node binding builds in node:22-bullseye-slim instead (bindings/node/build-in-docker.sh): napi
 # needs Node itself in the container, and its glibc floor (2.31) predates this script.
@@ -34,8 +33,8 @@ case "$ARCH" in
 esac
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# One target dir for both bindings: they build dcmnorm with the same features, so the FFmpeg
-# source build (the slow part) is shared. Never the host's target/release: cargo does not track
+# One target dir for both bindings: they build dcmnorm with the same features, so they share it.
+# Never the host's target/release: cargo does not track
 # the system glibc, and objects built against a newer one must not be relinked here.
 TARGET_DIR="target/manylinux_2_28-${ARCH}-bindings"
 IMAGE="quay.io/pypa/manylinux_2_28_${ARCH}"
@@ -70,16 +69,10 @@ docker run --rm \
     }
     trap hand_back EXIT
 
-    # nasm: FFmpeg x86 assembly (its ./configure fails without it on x86_64); clang-devel:
-    # libclang for bindgen (ffmpeg-sys-next). git (FFmpeg source clone) and the gcc toolset
-    # come with the image.
-    dnf install -y -q nasm clang-devel > /dev/null
+    # The linker (gcc toolset) comes with the image.
     curl --proto "=https" --tlsv1.2 -sSf --retry 5 https://sh.rustup.rs \
       | sh -s -- -y -q --profile minimal
     . "$HOME/.cargo/env"
-    # Compilers that drop -march=native: ffmpeg-sys-next would otherwise tune FFmpeg for the CPU
-    # of this build machine (packaging/portable-cc/cc-filter).
-    export PATH="/repo/packaging/portable-cc:$PATH"
 
     check_policy() {
       local path="$1" newest extra
@@ -92,7 +85,7 @@ docker run --rm \
       extra=$(objdump -p "$path" | awk "/NEEDED/ {print \$2}" \
         | grep -v -E "^(libc|libm|libdl|libpthread|librt|libgcc_s|libstdc\+\+|ld-linux[-a-z0-9_]*)\.so" || true)
       if [ -n "$extra" ]; then
-        echo "$path links libraries outside the manylinux policy (FFmpeg must be static): $extra" >&2
+        echo "$path links libraries outside the manylinux policy: $extra" >&2
         exit 1
       fi
     }
@@ -122,6 +115,8 @@ docker run --rm \
       # The sidecar hash keys NativeLoader s extraction cache (a JVM start reads 64 bytes instead
       # of hashing the library).
       (cd "$out" && sha256sum libdcmnorm_java.so > libdcmnorm_java.so.sha256)
+      meta="bindings/java/natives/target/natives/$classifier/META-INF"
+      mkdir -p "$meta" && cp LICENSE NOTICE "$meta/"
       echo "built $out/libdcmnorm_java.so"
     fi
   '

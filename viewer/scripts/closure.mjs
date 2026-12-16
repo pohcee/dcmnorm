@@ -7,7 +7,7 @@
 // What is an app file:
 //   - every local <script src> / <link href> of the page (resolved from the page), the manifest's icons;
 //   - in a JS file: the relative specifiers of import / export ... from / import("..."), new URL("...", import.meta.url),
-//     and any other "./..." or "../..." string literal naming an existing file (decode-worker.js's DCMNORM_WASM_MODULE);
+//     and any other "./..." or "../..." string literal naming an existing file (wasm-module.js's DCMNORM_WASM_MODULE);
 //   - in a CSS file: url(...) and @import (a vendored package's own sheets name font formats it ships without);
 //   - a vendored package (app/vendor/<pkg>/) is copied whole once any file of it is reached;
 //     pdf-document.js reaches app/vendor/pdfjs-<ver>/ (its PDFJS_VERSION, a computed URL).

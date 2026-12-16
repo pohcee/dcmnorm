@@ -535,6 +535,8 @@ fn no_output_of_a_video_depends_on_covered_pixels() {
         "h264/h264_mbaff.dcm",
         "h264/h264_full_range_709.dcm",
         "h264/h264_small.dcm",
+        "hevc/hevc_main.dcm",
+        "hevc/hevc_main10.dcm",
         "mpeg2/ipb_closed.dcm",
     ] {
         let video = clips.join(clip);
@@ -609,7 +611,13 @@ fn no_output_of_a_video_depends_on_covered_pixels() {
         let all = ["--render-all-frames"];
         let raw = dir.path("output.raw");
         let wanted = run(&[&BOXES[..], &all].concat(), &video, &raw).unwrap();
-        let encoded = run(&BOXES, &video, &dir.path("encoded.dcm")).unwrap();
+        // HEVC is not written, so a redaction has to name another transfer syntax.
+        let target: &[&str] = match clip.starts_with("hevc") {
+            true => &["--transfer-syntax", "1.2.840.10008.1.2.4.104"],
+            false => &[],
+        };
+        let args = [&BOXES[..], target].concat();
+        let encoded = run(&args, &video, &dir.path("encoded.dcm")).unwrap();
         std::fs::write(&changed, encoded).unwrap();
         let mut found = run(&all, &changed, &raw).unwrap();
         // H.264 has color only, so grey comes back as three equal samples.
@@ -624,6 +632,43 @@ fn no_output_of_a_video_depends_on_covered_pixels() {
             .sum();
         let average = off as f64 / wanted.len() as f64;
         assert!(average < 6.0, "{clip}: {average}");
+    }
+}
+
+/// What can't be decoded can't be painted, so no file may hold it. The other frames can be had.
+#[test]
+fn a_video_with_damaged_frames_is_redacted_where_it_can_be_read() {
+    let dir = Dir::new("damaged");
+    let video = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../test/files/video/hevc/hevc_lost_reference.dcm");
+    let (columns, rows) = (352, 288);
+    let covered = covered(0, 0, columns, rows);
+    let raw = dir.path("output.raw");
+    for frame in ["16", "17", "22", "23"] {
+        let args = ["--render-frame", frame];
+        let plain = run(&args, &video, &raw);
+        let boxed = run(&[&BOXES[..], &args].concat(), &video, &raw);
+        assert_eq!(plain.is_some(), ["16", "23"].contains(&frame), "{frame}");
+        let wanted = plain.map(|mut pixels| {
+            for (column, row) in &covered {
+                let at = (row * columns + column) * 3;
+                pixels[at..at + 3].fill(0);
+            }
+            pixels
+        });
+        assert!(boxed == wanted, "{frame}");
+    }
+    for (name, args) in [
+        ("output.dcm", &["--transfer-syntax", EXPLICIT][..]),
+        (
+            "output.dcm",
+            &["--transfer-syntax", "1.2.840.10008.1.2.4.104"],
+        ),
+        ("output.raw", &["--render-all-frames"]),
+        ("output.mp4", &[]),
+    ] {
+        let args = [&BOXES[..], args].concat();
+        assert!(run(&args, &video, &dir.path(name)).is_none(), "{args:?}");
     }
 }
 
