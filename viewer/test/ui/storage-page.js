@@ -10,6 +10,7 @@
 //   .report(n, text) .keyObject(n, text, images) .presentation(n, level, images) .pdf(n, text)
 //                                     document n of series 11 to 14: a structured report, a key object selection, a presentation
 //                                     state whose window shows its images at `level`, an encapsulated PDF
+const { test } = require("./fixtures");
 const { hostPage } = require("./host-page");
 
 const base = () => process.env.DV_UITEST_BASE;
@@ -85,6 +86,7 @@ async function setUp({ root, list }) {
 
 /** Opens the host's page with the storage set up. `list`: the study is listed, headers there and no bytes. */
 async function storagePage(page, { list = true, ...host } = {}) {
+  test.skip(!!process.env.DV_UITEST_SITE, "src/testing is not a part of a built site");
   await hostPage(page, host);
   await page.evaluate(setUp, { root: base(), list });
 }

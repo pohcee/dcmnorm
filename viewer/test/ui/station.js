@@ -13,7 +13,7 @@
 //                                       -> () => [{ t, window: "host" | "<screen>", patient: "A" | "B" | "AB" | "", image }]
 //                                       in the order of t, one entry for each change. `image`: a pane shows one
 //   shownIn(page)                       the same, now: { patient, image, covered, text }
-const { expect } = require("./fixtures");
+const { test, expect } = require("./fixtures");
 const { hostPage, expectImage, CSP } = require("./host-page");
 
 const SURFACE = () => `${process.env.DV_UITEST_BASE}/src/surface/index.html`;
@@ -93,6 +93,7 @@ function stationScript({ screens, url }) {
 const routed = new WeakSet();
 
 async function stationPage(page, options) {
+  test.skip(!!process.env.DV_UITEST_SITE, "src/surface is not a part of a built site");
   await hostPage(page);
   await addStation(page, options);
 }

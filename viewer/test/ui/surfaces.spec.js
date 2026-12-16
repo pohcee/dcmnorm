@@ -591,6 +591,7 @@ test("a station that can't say its screens, and one that isn't one", async ({ pa
 });
 
 test("the surface page alone shows nothing and asks for nothing", async ({ page }) => {
+  test.skip(!!process.env.DV_UITEST_SITE, "src/surface is not a part of a built site");
   const asked = [];
   page.on("request", (r) => asked.push(new URL(r.url()).pathname.replace(process.env.DV_UITEST_BASE, "")));
   await page.goto(`${process.env.DV_UITEST_WEB}${SURFACE()}`);

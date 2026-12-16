@@ -269,13 +269,13 @@ test("the writer of objects: its wasm file refused, the next call has it", async
   await hostPage(page);
   const refused = await fault(page, WASM, "refuse");
   const start = () =>
-    page.evaluate(async () => {
-      await import("/src/core/objects/index.js");
+    page.evaluate(async (base) => {
+      await import(`${base}/src/core/objects/index.js`);
       return window.DVObjects.initObjects().then(
         () => "ready",
         (error) => error.code,
       );
-    });
+    }, process.env.DV_UITEST_BASE);
   expect(await start()).toBe("DV_LOAD_FAILED");
   refused.lift();
   expect(await start()).toBe("ready");
@@ -284,6 +284,7 @@ test("the writer of objects: its wasm file refused, the next call has it", async
 test("prepare.js imported while the wasm file is refused: it says so when asked, and load() tries again", async ({
   page,
 }) => {
+  test.skip(!!process.env.DV_UITEST_SITE, "src/prepare is not a part of a built site");
   await hostPage(page);
   const refused = await fault(page, WASM, "refuse");
   const prepare = (run) =>
@@ -379,10 +380,10 @@ test("two wait for the wasm file and one is closed: the other opens, with the sa
 test("a save waits for a wasm file that is silent: a mount some seconds later is not bound to it", async ({ page }) => {
   await hostPage(page);
   const wasm = await stalledWasm(page);
-  await page.evaluate(async () => {
-    await import("/src/core/objects/index.js");
+  await page.evaluate(async (base) => {
+    await import(`${base}/src/core/objects/index.js`);
     window.DVObjects.initObjects().catch(() => {});
-  });
+  }, process.env.DV_UITEST_BASE);
   await expect.poll(() => wasm.asked).toBe(1);
   await page.waitForTimeout(5500);
   wasm.lift();
@@ -393,16 +394,16 @@ test("a save waits for a wasm file that is silent: a mount some seconds later is
 test("a host's worker that gets no init: opened says so after a minute", async ({ page }) => {
   await page.clock.install();
   await hostPage(page);
-  const result = page.evaluate(async () => {
+  const result = page.evaluate(async (base) => {
     const { load } = await import(window.__host.module);
     await load(document.body);
     const provider = await window.__host.provider();
     const createWorker = () => {
       window.__made = true;
-      return new Worker("/src/core/decode/decode-worker.js", { type: "module" });
+      return new Worker(`${base}/src/core/decode/decode-worker.js`, { type: "module" });
     };
     return window.DVStudySource.wasm({ provider, createWorker }).ready.catch((error) => [error.code, error.message]);
-  });
+  }, process.env.DV_UITEST_BASE);
   await page.waitForFunction(() => window.__made);
   // Longer than the 5 s after which a worker that waits for its decoder says that it is there.
   for (let n = 0; n < 2; n += 1) {

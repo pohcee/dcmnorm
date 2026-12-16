@@ -5,10 +5,6 @@ const { addStation, surfacePage, shownIn } = require("./station");
 // A study from a host's storage (docs/viewer-host-contract.md section 3) with a window on another screen (section 7) and
 // a host's panel (section 9.3): what the storage says reaches all of them, and a study that is taken back is in none.
 
-test.beforeEach(() => {
-  test.skip(!!process.env.DV_UITEST_SITE, "src/testing is not a part of a built site");
-});
-
 // Within 2 levels of `want`, in the host's page ("main") or the other window.
 const near = (page, want, where = "other", n = 0) =>
   expect

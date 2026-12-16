@@ -40,6 +40,7 @@ const inWorker = (page) =>
   }, process.env.DV_UITEST_WEB);
 
 test("the headless hanging module answers its vectors in a worker, without a DOM", async ({ page }) => {
+  test.skip(!!process.env.DV_UITEST_SITE, "src/hanging is not a part of a built site");
   await page.goto(`${process.env.DV_UITEST_WEB}/src/hanging/vectors.json`);
   const result = await inWorker(page);
   expect(result.exports).toEqual(["describe", "planOpen", "selectPrior", "selectProtocol", "validate"]);
@@ -60,6 +61,7 @@ test("the viewer's own page gets no global of the headless module", async ({ pag
 test("the headless module on a page with an open viewer: both work, the viewer keeps its own names", async ({
   page,
 }) => {
+  test.skip(!!process.env.DV_UITEST_SITE, "src/hanging is not a part of a built site");
   await hostPage(page);
   await page.evaluate(() => window.__host.open());
   await expectImage(page);

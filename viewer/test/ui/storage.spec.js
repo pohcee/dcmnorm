@@ -4,10 +4,6 @@ const { storagePage } = require("./storage-page");
 // A study opened from a host's storage (docs/viewer-host-contract.md section 3). The host is src/testing/fake-storage.js
 // over the page's private file system; every image of its study is one flat grey level, so the pixels say which one is shown.
 
-test.beforeEach(() => {
-  test.skip(!!process.env.DV_UITEST_SITE, "src/testing is not a part of a built site");
-});
-
 const level = (page, pane = 0) => page.evaluate((n) => window.__s.level(n), pane);
 const near = (page, want, pane = 0) =>
   expect
