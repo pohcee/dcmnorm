@@ -902,6 +902,34 @@ every file in the output stack; `SOPInstanceUID`/`StudyInstanceUID` (when not co
 source) use the UUID-derived DICOM UID scheme (PS3.5 Annex B, `2.25.<uuid>`), needing no
 registered organization root.
 
+#### Redaction
+
+`--redact-box` paints a filled box over the pixels, in a rendered image or, with DICOM output, in
+every frame of the file. Repeat it for more boxes; `--redact-color` sets the color (default black):
+
+```bash
+dcmnorm --redact-box 0,0,100%,40 us.dcm redacted.dcm
+```
+
+A DICOM file can hold the covered pixels a second time. With DICOM output, redaction also removes:
+
+- every Icon Image Sequence (`0088,0200`), the embedded thumbnail, at the top level and in the items
+  of sequences, private ones included
+- Float and Double Float Pixel Data (`7FE0,0008`/`0009`) next to the Pixel Data
+- former pixel data of the image in the Original Attributes Sequence (`0400,0561`)
+
+It leaves what need not show the same image, so check for these when you de-identify:
+
+- private elements and other images inside sequences. `--remove-private-tags` removes the private
+  elements at the top level, with all they hold, but not those inside the items of standard sequences
+- sequences stored with an unknown value representation (`UN`) and a defined length, as private ones
+  in Implicit VR files are: they are not read as sequences, so an icon inside is not found
+- overlay planes (`60xx`), which viewers may draw over the box. `--remove 60003000` removes the
+  bitmap of the first one
+- other elements with identifying text (the header), and other files, such as a `DICOMDIR` with icons
+
+Files written without `--redact-box` keep all of this.
+
 #### Overlay planes
 
 DICOM overlay planes (group `60xx`, up to 16 per instance: `6000,eeee` .. `601E,eeee`) are
