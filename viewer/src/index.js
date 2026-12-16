@@ -12,9 +12,11 @@
 //   session.close()   closes the viewer and leaves the element empty; then mount works again, there or elsewhere
 // One viewer at a time on a page: mount rejects while one is there.
 // An error the host can act on has a `code`: DV_CONTRACT_MISMATCH (options.storage is of another contract major;
-// nothing was drawn), DV_UNSUPPORTED.
+// nothing was drawn), DV_UNSUPPORTED, DV_LOAD_FAILED (a script or the styles could not be loaded, or did not arrive
+// within a minute; the element says so, and mount may be called again). `opened` has its own (src/start.js).
 import { MARKUP } from "./shell/markup.js";
 import { loadScripts } from "./shell/load.js";
+import { LOAD_FAILED, loadAll } from "./shell/loading.js";
 import { bindPage, discard } from "./shell/jquery-private.js";
 
 /** The contract version this viewer implements. */
@@ -66,14 +68,22 @@ function build() {
 }
 
 function loadStyles(root) {
-  return new Promise((resolve, reject) => {
+  return loadAll([STYLES], (href) => {
     const link = document.createElement("link");
     link.rel = "stylesheet";
-    link.onload = resolve;
-    link.onerror = () => reject(new Error("the viewer's styles could not be loaded"));
-    link.href = STYLES;
+    link.href = href;
     root.prepend(link);
+    return { what: "styles", element: link };
   });
+}
+
+// What the person sees where the viewer could not be loaded. The next mount replaces it.
+function sayFailed(element, error) {
+  const text = document.createElement("p");
+  text.setAttribute("role", "alert");
+  text.style.cssText = "margin: 0; padding: 24px; font: 14px/1.5 sans-serif; color: #c9d1d9; background: #0d1117";
+  text.textContent = `The viewer could not be loaded: ${error.message}. Check the connection and try again.`;
+  element.replaceChildren(text);
 }
 
 /**
@@ -125,6 +135,7 @@ export async function mount(element, options = {}) {
     return session;
   } catch (error) {
     unmount();
+    if (error.code === LOAD_FAILED) sayFailed(element, error);
     throw error;
   }
 }

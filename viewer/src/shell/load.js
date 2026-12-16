@@ -8,6 +8,7 @@ import "../core/objects/index.js";
 import "../core/sinks/index.js";
 import "../core/movie/movie-encoder.js";
 import { $ } from "./jquery-private.js";
+import { loadAll } from "./loading.js";
 
 const SCRIPTS = [
   "../viewer/lib/page.js",
@@ -72,34 +73,34 @@ const SCRIPTS = [
 ];
 
 let loading = null;
+let ran = 0; // how many of SCRIPTS have run, each after all before it
 
-/** @returns {Promise<void>} once every script has run; `host` is the element the <script> elements are in meanwhile. */
+function addScript(host, url, isAlone) {
+  const script = document.createElement("script");
+  script.async = isAlone; // else in order
+  script.src = url;
+  host.appendChild(script);
+  return { what: /[^/]+\.js/.exec(url)[0], element: script };
+}
+
+/**
+ * @returns {Promise<void>} once every script has run; `host` is the element the <script> elements are in meanwhile.
+ * Rejects (DV_LOAD_FAILED, loading.js) when one can't be loaded; the next call goes on from there.
+ */
 export function loadScripts(host) {
   if (loading) return loading;
   // The local viewer unless the page says otherwise: no server, no session, memory only.
   if (globalThis.DV_MODE === undefined) globalThis.DV_MODE = "local";
   globalThis.DV.$ = $;
-  const elements = [];
-  loading = Promise.all(
-    SCRIPTS.map(
-      (path) =>
-        new Promise((resolve, reject) => {
-          const script = document.createElement("script");
-          script.async = false; // in order
-          script.onload = resolve;
-          script.onerror = () => reject(new Error(`the viewer's ${path} could not be loaded`));
-          script.src = new URL(path, import.meta.url).href;
-          elements.push(script);
-          host.appendChild(script);
-        }),
-    ),
-  ).then(
-    () => elements.forEach((script) => script.remove()),
-    (error) => {
-      elements.forEach((script) => script.remove());
-      loading = null; // the next mount tries again
-      throw error;
+  const urls = SCRIPTS.map((path) => new URL(path, import.meta.url).href);
+  loading = loadAll(urls.slice(ran), (url, isAlone) => addScript(host, url, isAlone), {
+    onLoaded: (count, made) => {
+      ran += count;
+      for (const { element } of made) element.remove();
     },
-  );
+  });
+  loading.catch(() => {
+    loading = null;
+  });
   return loading;
 }
