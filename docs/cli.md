@@ -1555,12 +1555,20 @@ Before 0.18 this was `dcmnorm register FIXED MOVING [--reg PATH]` with the optio
   much.
 - `--register-multi` tries several starts, the translation estimate, the body-mask centroids and the
   scanner coordinates (plus the initial matrix and extra `starts` in the bindings), each through
-  the coarse levels, refines the best plausible one, and reports `consistent` (it was reached
-  from clearly elsewhere: a start that began 40 mm or more away converged to within 3 mm of it or,
-  when none did, it was found again from 25 mm off in x and in y and 45 mm in z) and every start
-  under `starts`. The working images are built
-  once for all of them, so it costs about 1.5 times one start. It recovers from seeds 120-180 mm
-  off in S-I, 60 mm off in-plane or upside down, where a single start ends in a wrong minimum.
+  the coarse levels, refines the best plausible one, and reports `consistent` and every start
+  under `starts`. The working images are built once for all of them, so it costs about twice as much
+  as one start, and up to about 4 times as much when `consistent` takes the extra starts below. It
+  recovers from seeds 120-180 mm off in S-I, 60 mm off in-plane or upside down, where a single start
+  ends in a wrong minimum.
+- `consistent` is true when a start that began 40 mm or more from the best one converged to within
+  3 mm of it. When none did, and no start ended elsewhere with a metric within a fifth of the best
+  one's, a result that isn't `poor` is started again from a little way off along x, y and z, as far
+  as what the two bodies have in common allows (12 to 25 mm, up to 45 mm along z), and has to be
+  found again each time. False doesn't mean wrong: scans with less than about 60 mm in common are
+  too short for that test, so they are only confirmed by a start from far off, and thin slabs and
+  small parts often fail it when right. It is also false when the time limit ended the test, while
+  `stopReason` says how the result itself ended, so it can depend on the machine's speed. True is no
+  proof: two scans with no anatomy in common can pass, above all two PET scans.
 - The result is deterministic: the same inputs give the same matrix bit for bit, whatever the
   thread count. `--register-time-limit-ms` (default 30000) returns the best result so far when it runs out.
 - `--register-translation-only` runs just the fast estimate, which also seeds the rigid registration.

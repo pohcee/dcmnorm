@@ -1583,9 +1583,9 @@ const SITES: [Site; 6] = [
         steps: &[2.0, 3.0],
     },
     Site {
-        name: "0.35 torso, 70 mm",
+        name: "0.35 torso, 65 mm",
         size: 0.35,
-        heights: [70.0, 70.0],
+        heights: [65.0, 65.0],
         steps: &[1.5, 2.0, 3.0],
     },
 ];
@@ -1816,6 +1816,98 @@ fn starts_near_each_other_do_not_make_a_result_consistent() {
     assert_eq!(result.consistent, Some(true));
 }
 
+#[test]
+fn a_contradicted_result_is_not_consistent() {
+    // Nothing in common. The best result is mostly found again from a little way off, but another
+    // start ended elsewhere, about as well matched.
+    for (seed, pairing) in [
+        (95010, PAIRINGS[2]),
+        (95002, PAIRINGS[2]),
+        (95004, PAIRINGS[2]),
+        (96003, PAIRINGS[2]),
+        (95015, PAIRINGS[1]),
+    ] {
+        let pair = drawn_pair(seed, pairing, None, false);
+        let result = register_from_several(&pair);
+        assert!(result.starts[1..].iter().any(|s| !s.agrees));
+        assert_eq!(result.consistent, Some(false), "{}", pair.name);
+    }
+}
+
+#[test]
+fn small_parts_are_confirmed_and_slabs_too_thin_for_it_are_not() {
+    let scan = |size, height, seed, shared| {
+        let site = Site {
+            name: "part",
+            size,
+            heights: [height; 2],
+            steps: &[4.0],
+        };
+        register_from_several(&site.pair(seed, PAIRINGS[0], shared).unwrap())
+    };
+    // 90 mm of something half the size of a torso: the starts are all near each other, and 45 mm
+    // along z would leave next to nothing in common.
+    let confirmed = (0..4)
+        .filter(|&seed| scan(0.5, 90.0, 300 + seed, true).consistent == Some(true))
+        .count();
+    assert!(confirmed >= 3, "{confirmed} of 4");
+    // Nothing in common.
+    for seed in 300..304 {
+        let result = scan(0.5, 90.0, seed, false);
+        assert!(result.consistent == Some(false) || result.quality_label == "poor");
+    }
+    // 35 mm in common: no distance is both a departure and leaves an overlap.
+    let thin = scan(1.0, 36.0, 310, true);
+    assert_eq!(thin.quality_label, "good");
+    assert_eq!(thin.consistent, Some(false));
+}
+
+/// Multi-start results over drawn pairs, counted.
+#[derive(Default)]
+struct StartsTally {
+    pairs: usize,
+    right: usize,
+    confirmed: usize,
+    wrong_consistent: usize,
+    wrong_confirmed: usize,
+    ms: f64,
+}
+
+impl StartsTally {
+    fn add(&mut self, pair: &DrawnPair) {
+        let result = register_from_several(pair);
+        let error = pair.error(&result.matrix);
+        let off = error.iter().map(|e| e * e).sum::<f64>().sqrt();
+        let consistent = result.consistent == Some(true);
+        let accepted = consistent && result.quality_label != "poor";
+        self.pairs += 1;
+        self.ms += result.timing_ms;
+        self.right += usize::from(off <= 5.0);
+        self.confirmed += usize::from(off <= 5.0 && accepted);
+        if off > 15.0 && consistent {
+            self.wrong_consistent += 1;
+            self.wrong_confirmed += usize::from(accepted);
+            eprintln!(
+                "  wrong by {off:.0} mm, {} {:.2}, rotation {:.0}: {}",
+                result.quality_label, result.quality, result.rotation_angle_deg, pair.name
+            );
+        }
+    }
+
+    fn print(&self, what: &str, shared: bool) {
+        eprintln!(
+            "{what}, {}: {} pairs, {} of {} right ones confirmed, wrong ones: {} consistent, {} confirmed, {:.0} ms each",
+            if shared { "in common" } else { "nothing in common" },
+            self.pairs,
+            self.confirmed,
+            self.right,
+            self.wrong_consistent,
+            self.wrong_confirmed,
+            self.ms / self.pairs as f64
+        );
+    }
+}
+
 /// Multi-start results over drawn pairs: how many are confirmed (`consistent`, not "poor"), right
 /// and wrong. `cargo test --release -p dcmnorm --lib multi_start_table -- --ignored --nocapture`
 #[test]
@@ -1823,31 +1915,22 @@ fn starts_near_each_other_do_not_make_a_result_consistent() {
 fn multi_start_table() {
     for shared in [true, false] {
         for pairing in PAIRINGS {
-            let (mut right, mut confirmed, mut wrong, mut ms) = (0, 0, 0, 0.0);
-            for seed in 6000..6030 {
-                let pair = drawn_pair(seed, pairing, None, shared);
-                let result = register_from_several(&pair);
-                let error = pair.error(&result.matrix);
-                let off = error.iter().map(|e| e * e).sum::<f64>().sqrt();
-                let accepted = result.consistent == Some(true) && result.quality_label != "poor";
-                right += usize::from(off <= 5.0);
-                confirmed += usize::from(off <= 5.0 && accepted);
-                ms += result.timing_ms;
-                if off > 15.0 && accepted {
-                    wrong += 1;
-                    eprintln!(
-                        "  wrong by {off:.0} mm, {} {:.2}, rotation {:.0}: {}",
-                        result.quality_label, result.quality, result.rotation_angle_deg, pair.name
-                    );
+            let mut tally = StartsTally::default();
+            for seed in 98000..98020 {
+                tally.add(&drawn_pair(seed, pairing, None, shared));
+            }
+            let what = format!("{}-{}", pairing[0].code(), pairing[1].code());
+            tally.print(&what, shared);
+        }
+        for site in &SITES {
+            let mut tally = StartsTally::default();
+            for (p, pairing) in (0..).zip(PAIRINGS) {
+                for seed in 0..6 {
+                    let pair = site.pair(60000 + 100 * p + seed, pairing, shared);
+                    tally.add(&pair.expect("the phantom is high enough"));
                 }
             }
-            eprintln!(
-                "{}-{} {}: {confirmed} of {right} right ones confirmed, {wrong} wrong ones confirmed, {:.0} ms each",
-                pairing[0].code(),
-                pairing[1].code(),
-                if shared { "in common" } else { "nothing in common" },
-                ms / 30.0
-            );
+            tally.print(site.name, shared);
         }
     }
 }

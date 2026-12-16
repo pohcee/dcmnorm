@@ -271,10 +271,18 @@ pub struct RegistrationResult {
     pub rotation_angle_deg: f64,
     /// False when `rotation_angle_deg` is above `max_rotation_deg`.
     pub plausible: bool,
-    /// Multi-start only: whether the same transform (within `AGREE_MM` over the fixed body) was
-    /// reached from clearly elsewhere: by a start at least 40 mm from the best one, or from 25 mm
-    /// off in x and in y and 45 mm in z. Starts near each other that agree don't count. `None` for
-    /// a single start.
+    /// Multi-start only (`None` for a single start): whether the same transform (within `AGREE_MM`
+    /// over the fixed body) was reached from clearly elsewhere, by a start at least 40 mm from the
+    /// best one. Starts near each other that agree don't count. Without such a start, and unless
+    /// any ended elsewhere with a metric within a fifth of the best or the quality is "poor", the
+    /// result is started again from a little way off along x, y and z, and has to be found again,
+    /// within 2 mm, each time: off by a fifth of the least the bodies have in common along an axis,
+    /// 12 to 25 mm along x and y and 12 to 45 mm along z.
+    ///
+    /// False is not "wrong": scans with less than about 60 mm in common along any axis are too
+    /// short for that test, and thin slabs and small parts often fail it when right. It is also
+    /// false when the time limit stopped the test, though `stop_reason` is that of the result. And
+    /// true is no proof: two scans with no anatomy in common can pass, above all two PET scans.
     pub consistent: Option<bool>,
     /// Multi-start only: every start's result, in the order they were tried.
     pub starts: Vec<StartResult>,
@@ -1820,9 +1828,24 @@ const DUPLICATE_START_MM: f64 = 2.0;
 /// Two starts that meet say something about where they meet only if they began this far apart (mm,
 /// same measure): closer ones slide into the same minimum, right or wrong.
 const APART_START_MM: f64 = 40.0;
-/// With no such start, the result is started again this far off (patient mm), one after the other,
-/// and has to be found again from each.
-const RETURN_FROM_MM: [Vec3; 3] = [[25.0, 0.0, 0.0], [0.0, 25.0, 0.0], [0.0, 0.0, 45.0]];
+/// Without such a start, one that ended elsewhere contradicts the result, however near it began,
+/// unless it scores clearly worse: its normalized metric lower by more than this share of the best
+/// one's. On the synthetic pairs this was set on, that held back 7 in 10 of the wrong results no
+/// far start confirmed and 1 in 5 of the right ones.
+const CLEARLY_WORSE: f64 = 0.2;
+/// With no such start to confirm or contradict it, the result is started again a little way off
+/// along x, y and z, one after the other, and has to be found again from each: off by this share of
+/// what the two bodies have in common along the axis where that is least (a thin slab doesn't come
+/// back from farther along any axis)...
+const RETURN_SHARE: f64 = 0.2;
+/// ...and by this much at most, mm.
+const RETURN_AT_MOST_MM: Vec3 = [25.0, 25.0, 45.0];
+/// It has to be at least this many times the distance at which two results count as the same (so 12
+/// mm by default), or coming back says nothing.
+const RETURN_AT_LEAST: f64 = 3.0;
+/// And it has to come back to within this share of that distance (2 mm by default): right results
+/// that come back nearly always do to within 1.5 mm, wrong ones often end a few mm off.
+const RETURN_WITHIN: f64 = 0.5;
 
 /// The metric's correlation restricted to where BOTH bodies are: fixed samples whose mapped point
 /// falls inside the moving body mask. `(normalized, share of the fixed samples in the moving
@@ -1900,8 +1923,10 @@ fn quality_label(quality: f64) -> &'static str {
 /// body-mask centroids and identity, less any within 2 mm of an earlier one. Each runs the
 /// coarse levels; the plausible one (rotation within `max_rotation_deg`) with the best metric is
 /// refined at the finest level and returned, `starts` listing them all. `consistent` says whether
-/// a start that began at least 40 mm from the best one converged to within `AGREE_MM` of it or,
-/// when none did, whether the result is found again from 25 mm off in x and in y and 45 mm in z.
+/// a start that began at least 40 mm from the best one converged to within `AGREE_MM` of it. When
+/// none did, and no start ended elsewhere with a metric within a fifth of the best, it says whether a
+/// result that isn't "poor" is found again from a little way off along x, y and z
+/// (`RegistrationResult::consistent`).
 /// The working images are built once and shared, so extra starts cost only optimizer time.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn register_rigid(
@@ -2432,6 +2457,7 @@ impl RigidContext<'_> {
             .map(|b| distance(b, &began[best]) >= APART_START_MM)
             .collect();
         let mut consistent = agrees.iter().zip(&apart).any(|(&a, &b)| a && b);
+        let best_normalized = runs[best].1.metric.normalized;
         // Refine the best at the finest level (from where its coarse run ended).
         let (best_name, best_run) = runs.swap_remove(best);
         let (mut agrees, mut apart) = (agrees, apart);
@@ -2480,31 +2506,17 @@ impl RigidContext<'_> {
                 }
             }
         }
-        // Nothing from far off confirms it: see whether it is found again from a little way off.
-        if !consistent && final_run.stop_reason != StopReason::TimeLimit {
-            consistent = true;
-            for offset in RETURN_FROM_MM {
-                match self.budget.check() {
-                    Ok(()) => {}
-                    Err(Stop::Cancelled) => return Err(RegistrationError::Cancelled),
-                    Err(Stop::TimeLimit) => {
-                        consistent = false;
-                        break;
-                    }
-                }
-                let start = mat_mul(
-                    &translation_matrix(offset),
-                    &mat_inverse(&best_coarse).expect("rigid"),
-                );
-                let returned = match self.optimize(kind, &start, 0..coarse_end) {
-                    Ok(run) => distance(&run.fixed_to_moving, &best_coarse) <= agree_mm,
-                    Err(RegistrationError::Cancelled) => return Err(RegistrationError::Cancelled),
-                    Err(_) => false,
-                };
-                if !returned {
-                    consistent = false;
-                    break;
-                }
+        // No start from far off confirms it. If none contradicts it either and the two match there,
+        // see whether it is found again from a little way off.
+        let best_metric = best_normalized * (1.0 - CLEARLY_WORSE);
+        let contradicted =
+            (0..runs.len()).any(|i| !agrees[i] && runs[i].1.metric.normalized >= best_metric);
+        if !consistent && !contradicted && final_run.stop_reason != StopReason::TimeLimit {
+            let (_, _, quality) = self.assess(kind, &final_run.fixed_to_moving, true)?;
+            let rotation = rotation_angle_deg(&final_run.fixed_to_moving);
+            if rotation <= max_rotation && quality_label(quality) != "poor" {
+                consistent =
+                    self.found_again(kind, &best_coarse, coarse_end, agree_mm, &distance)?;
             }
         }
         let refined_index = refined_other.as_ref().map(|(i, _)| *i);
@@ -2540,6 +2552,75 @@ impl RigidContext<'_> {
             Some((best_name, consistent)),
             start_results,
         )
+    }
+
+    /// Whether the coarse levels end at `result` (fixed -> moving) again when started a little way
+    /// off it along each axis. False when the bodies have too little in common for a distance that
+    /// is both a departure and leaves them an overlap, and when the time runs out.
+    fn found_again(
+        &mut self,
+        kind: MetricKind,
+        result: &Mat4,
+        coarse_end: usize,
+        agree_mm: f64,
+        distance: &dyn Fn(&Mat4, &Mat4) -> f64,
+    ) -> Result<bool, RegistrationError> {
+        let moving_to_fixed = mat_inverse(result).expect("rigid");
+        let common = self.common_extent(&moving_to_fixed)?;
+        let least = common.iter().copied().fold(f64::INFINITY, f64::min);
+        for axis in 0..3 {
+            let off = (RETURN_SHARE * least).min(RETURN_AT_MOST_MM[axis]);
+            if off < RETURN_AT_LEAST * agree_mm {
+                return Ok(false);
+            }
+            match self.budget.check() {
+                Ok(()) => {}
+                Err(Stop::Cancelled) => return Err(RegistrationError::Cancelled),
+                Err(Stop::TimeLimit) => return Ok(false),
+            }
+            let mut shift = [0.0; 3];
+            shift[axis] = off;
+            let start = mat_mul(&translation_matrix(shift), &moving_to_fixed);
+            match self.optimize(kind, &start, 0..coarse_end) {
+                Ok(run) if distance(&run.fixed_to_moving, result) <= RETURN_WITHIN * agree_mm => {}
+                Err(RegistrationError::Cancelled) => return Err(RegistrationError::Cancelled),
+                _ => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
+
+    /// How much the boxes around the two bodies have in common along the patient's x, y and z, mm
+    /// (negative: the gap between them).
+    fn common_extent(&mut self, moving_to_fixed: &Mat4) -> Result<Vec3, RegistrationError> {
+        fn around(points: impl Iterator<Item = Vec3>) -> [Vec3; 2] {
+            points.fold(
+                [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]],
+                |[lo, hi], p| {
+                    [
+                        [0, 1, 2].map(|a| lo[a].min(p[a])),
+                        [0, 1, 2].map(|a| hi[a].max(p[a])),
+                    ]
+                },
+            )
+        }
+        let level = self.level(0)?;
+        let fixed = around(level.samples.points.iter().map(|p| p.map(f64::from)));
+        let image = &level.moving.image;
+        let [nx, ny, _] = image.dims;
+        let body = level
+            .moving
+            .body
+            .iter()
+            .enumerate()
+            .filter(|(_, &b)| b != 0);
+        let moving = around(body.map(|(i, _)| {
+            transform_point(
+                moving_to_fixed,
+                image.world(i % nx, i / nx % ny, i / nx / ny),
+            )
+        }));
+        Ok([0, 1, 2].map(|a| fixed[1][a].min(moving[1][a]) - fixed[0][a].max(moving[0][a])))
     }
 
     fn finish(
