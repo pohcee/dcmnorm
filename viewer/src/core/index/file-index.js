@@ -19,6 +19,7 @@ import * as D from "../import/dicom.js";
 import * as S from "../import/sources.js";
 import { metaTransferSyntax, normPath, MEDIA_STORAGE_DIRECTORY } from "../import/scan.js";
 import { providerFor, memorySpool } from "../providers/index.js";
+import { pendingRead } from "../providers/worker-readable.js";
 import { toCachedFrameIndex } from "./frame-index-cache.js";
 import { VIDEO_TRANSFER_SYNTAXES } from "../decode/video-ops.js";
 
@@ -37,6 +38,12 @@ const SMALL_PIXEL_DATA_BYTES = 1024;
 const TRUNCATED_RE = /truncated|could not read \d+ value bytes|unexpected end|end of (file|stream)/i;
 const BIG_ENDIAN_TS = "1.2.840.10008.1.2.2";
 
+// What a file that is still arriving lacks is not a fault of the file: such an error is thrown on as DV_DATA_PENDING.
+function throwPending(error) {
+  const pending = pendingRead(error);
+  if (pending) throw pending;
+}
+
 const toBytes = (value) => (value instanceof Uint8Array ? value : new Uint8Array(value));
 
 /** The patient a study belongs to: PatientID + PatientName + IssuerOfPatientID (all three, as read). */
@@ -48,7 +55,8 @@ function dicomdirResult(base, item, source, wasm) {
   const dir = item.path.includes("/") ? item.path.slice(0, item.path.lastIndexOf("/") + 1) : "";
   try {
     return { ...base, kind: "dicomdir", listed: D.dicomdirFiles(source, wasm).map((p) => normPath(dir + p)) };
-  } catch {
+  } catch (error) {
+    throwPending(error);
     // An unreadable DICOMDIR is just not used: every file is read anyway.
     return { ...base, kind: "dicomdir", listed: [] };
   }
@@ -149,6 +157,7 @@ function indexedHeader(item, env, source, size, base, opts) {
       if (opts.window != null) options.window = opts.window;
       index = env.wasm.indexFrames(source, options);
     } catch (error) {
+      throwPending(error);
       if (error && error.code === "DV_FRAME_ARGUMENT") throw error;
       if (error && error.code === "DV_FRAMES_IO") return unreadable("unreadable");
       return null;
@@ -176,7 +185,8 @@ function indexedHeader(item, env, source, size, base, opts) {
       metadata = headerMetadata || JSON.parse(env.wasm.readJson(index.header));
       metadata.PixelData = { BulkDataURI: `?offset=${pixelRef.offset}&length=${pixelRef.length}` };
     }
-  } catch {
+  } catch (error) {
+    throwPending(error);
     return unreadable("unparseable");
   }
   const facts = D.factsFromMetadata(metadata);
@@ -219,6 +229,7 @@ export function wholeReadLimit(opts = {}) {
  * env: {wasm (loaded dcmnorm-wasm), syncSource(readable) -> {size, read(offset, length)}, readWhole(readable) -> Uint8Array}.
  * opts: {wholeReadMaxBytes (maxInMemoryBytes: its alias; default WHOLE_READ_MAX_BYTES), window?, useOffsetTables? (true)}.
  * Only a file with no File Meta, a deflated one or one without Pixel Data is read whole (bounded by wholeReadMaxBytes).
+ * Throws DV_DATA_PENDING (worker-readable.js) when it needs bytes of a file that is still arriving.
  */
 export function readFileHeader(item, env, opts = {}) {
   const wholeReadMaxBytes = wholeReadLimit(opts);
@@ -232,7 +243,8 @@ export function readFileHeader(item, env, opts = {}) {
     source = env.syncSource(readable);
     size = source.size;
     head = toBytes(source.read(0, Math.min(META_PEEK_BYTES, size)));
-  } catch {
+  } catch (error) {
+    throwPending(error);
     return unreadable("unreadable");
   }
   if (S.isDicomdirName(path)) return dicomdirResult(base, item, source, env.wasm);
@@ -251,6 +263,7 @@ export function readFileHeader(item, env, opts = {}) {
   try {
     doc = D.readHeader(source, env.wasm);
   } catch (error) {
+    throwPending(error);
     if (sniffed !== "part10") return { ...base, kind: "skipped", skip: S.kindOf(path) };
     return unreadable(TRUNCATED_RE.test(String((error && error.message) || error)) ? "truncated" : "unparseable");
   }
@@ -287,7 +300,8 @@ export function readFileHeader(item, env, opts = {}) {
       const inline = metadata.PixelData && metadata.PixelData.InlineBinary;
       if (typeof inline === "string" && inline.length > MAX_INLINE_PIXEL_DATA_CHARS) delete metadata.PixelData;
     }
-  } catch {
+  } catch (error) {
+    throwPending(error);
     return unreadable("unparseable");
   }
   return { ...base, kind: "dicom", size, facts: pick(facts, FACT_KEYS), metadata, frameIndex: null, frameIndexFrom: null };
@@ -314,7 +328,7 @@ function counter() {
  *   progress(event)
  * Returns {patients: [{patientKey, name, id, issuer, birthDate, studies: [studyUid]}], studies: Map(studyUid -> {studyUid,
  * patientKey, facts, modalities, instances: [{id, path, readable, size, sop, series, frames, ts, metadata, frameIndex, lastModified}]}), files:
- * Map(id -> readable), unreadable: [{path, reason}], skipped: {byKind}, warnings: [{code, count}], dicomdir: null |
+ * Map(id -> readable), unreadable: [{path, reason (readFileHeader's, or "pending": still arriving)}], skipped: {byKind}, warnings: [{code, count}], dicomdir: null |
  * {listed, missing, unlisted}}.
  */
 export async function indexFiles(input, opts = {}) {
@@ -364,6 +378,10 @@ export async function indexFiles(input, opts = {}) {
     }
     if (r.kind === "skipped") {
       skipped.add(r.skip);
+      continue;
+    }
+    if (r.kind === "pending") {
+      unreadable.push({ path: r.path, reason: "pending" });
       continue;
     }
     if (r.kind === "unreadable") {

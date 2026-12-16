@@ -57,7 +57,7 @@
     archive: ["archive inside an archive", "archives inside archives"],
     other: ["other file", "other files"],
   };
-  var REASONS = { truncated: "cut short", unparseable: "not readable as DICOM", too_big: "too large", missing_uids: "missing its UIDs" };
+  var REASONS = { truncated: "cut short", unparseable: "not readable as DICOM", too_big: "too large", missing_uids: "missing its UIDs", pending: "still arriving" };
 
   function $id(id) {
     return document.getElementById(id);

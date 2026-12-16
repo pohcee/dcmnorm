@@ -685,4 +685,11 @@ Such a range is not a window that anybody set: a saved measurement or view of th
   (default 1 GiB). Past it they are listed unreadable. Every other file is read frame by frame, whatever its size.
 - **Host readables.**
   - A `{kind: "bytes"}` readable is copied into every decode job, so it suits small files only.
-  - `{kind: "opfs"}` needs Chromium 121 or later (read-only sync access handles).
+  - `{kind: "opfs"}` and `{kind: "parts"}` need Chromium 121 or later (read-only sync access handles). The workers hold
+    the handles only while a job runs: an instance's files while it is read, and up to four more.
+  - `{kind: "parts", size, parts: [{at, handle, offset, length}]}` is one file over parts of OPFS files: bytes
+    `[at, at + length)` of it are at `offset` in the file behind `handle`. Several instances may share an OPFS file. The
+    parts are in order, from 0 on, without holes; others are refused with `DV_STORAGE_FAILED`.
+  - Parts may end before `size` while a file is still arriving. A request that needs more rejects with
+    `code: "DV_DATA_PENDING"` and `needBytes`, how much of the file it needs from its start. A file whose header can't be
+    read for that reason is listed in `unreadable` with the reason `pending`. The viewer does not look again by itself yet.
