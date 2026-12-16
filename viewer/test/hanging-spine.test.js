@@ -72,7 +72,10 @@ test("what a description states beside D/T is never lost, and no unrelated level
             count += 1;
             if (own.some((one) => !got.has(one))) wrong.push(`${text}: ${[...got]}`);
             // Due to: no thoracic level of D/T's own.
-            const isDueTo = lead && joint === " D/T " && target && target !== "L-SPINE";
+            const isList = stated && stated !== level; // "C SPINE, D/T LUMBAR SPINE"
+            const isDueTo = target && target !== "L-SPINE" && (lead
+              ? joint === " D/T " || (joint === ", D/T " && !isList)
+              : target === "LUMBAR" && joint === " D/T ");
             if (isDueTo && !own.includes("thoracic") && got.has("thoracic")) wrong.push(`${text}: ${[...got]}`);
             const right = stated ? plain(stated) : ["KNEE", "CHEST"].includes(lead) ? lead : level && plain(level);
             if (!right) continue;
