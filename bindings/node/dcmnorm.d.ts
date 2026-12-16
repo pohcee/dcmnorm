@@ -115,6 +115,7 @@ export declare class DicomDataset implements Iterable<DicomElement> {
 export declare class DicomDatasetBuilder {
   set(tag: number, vr: VR, ...values: Array<string | number>): this;
   set(tag: number, values: Array<string | number>): this;
+  /** Cuts the fraction off each value (1.9 is written as 1); `setDouble` and `set` refuse one. */
   setInt(tag: number, vr: VR, ...values: number[]): this;
   setDouble(tag: number, vr: VR, ...values: number[]): this;
   setTags(tag: number, ...tags: number[]): this;

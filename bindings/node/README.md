@@ -85,7 +85,9 @@ const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO,
   `setDouble`, `setTags`, `setBytes`, `setSequence`, `addSequenceItem`, `editSequenceItem`,
   `remove`, `removePrivateTags`, `build()`. `write(dataset, path | null, { transferSyntax,
   bulkDataSource })` / `toBuffer`: File Meta Information is created; references (PixelData) are
-  read natively from the source, not passed through JS.
+  read natively from the source, not passed through JS. Values are checked when written: text or a
+  `setDouble` number that is not one of the VR (a fraction for US, say) is an `InvalidArgument`
+  error. `setInt` is the exception: it cuts a fraction off (`setInt(tag, "US", 1.9)` writes 1).
 - `writeHeader(dataset, { zeroPreamble, bulkDataSource })`: only the header, as Part 10 bytes:
   the preamble (zeros; `zeroPreamble: false` leaves it out), `DICM`, File Meta Information
   (group length recomputed, Media Storage SOP Class/Instance UIDs from the data set) and every
