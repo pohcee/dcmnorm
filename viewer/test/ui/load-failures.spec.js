@@ -1,5 +1,5 @@
 const { test, expect } = require("./fixtures");
-const { hostPage, expectImage } = require("./host-page");
+const { hostPage, expectImage, CSP } = require("./host-page");
 const { openFiles, repoFile } = require("./write-helpers");
 
 // No opening waits for ever: a file of the viewer's own code that is refused or never comes (a change of network breaks
@@ -32,7 +32,11 @@ async function fault(page, pattern, how, count = Infinity) {
 // What mount and opened give, and what the page says.
 const mounting = (page) =>
   page.evaluate(async () => {
-    const say = (error) => ({ code: error.code, text: document.getElementById("viewer").innerText });
+    const say = (error) => ({
+      code: error.code,
+      cause: error.cause && error.cause.message,
+      text: document.getElementById("viewer").innerText,
+    });
     let session;
     try {
       session = await window.__host.mount();
@@ -73,8 +77,7 @@ for (const [what, pattern] of [
     const refused = await fault(page, pattern, "refuse");
     const { opened } = await mounting(page);
     expect(opened.code).toBe("DV_WORKERS_UNAVAILABLE");
-    expect(opened.text).toContain("no decode worker could be started");
-    expect(opened.text).toContain("try again");
+    expect(opened.text).toContain("The viewer's own files could not be loaded. Check the connection");
     refused.lift();
     await closeAndOpen(page);
   });
@@ -88,7 +91,7 @@ for (const [what, pattern] of [
     await page.clock.runFor(MINUTE);
     const { opened } = await result;
     expect(opened.code).toBe("DV_WORKERS_UNAVAILABLE");
-    expect(opened.text).toContain("no answer for 60 s");
+    expect(opened.cause).toMatch(/no answer for 60 s|did not arrive in 60 s/);
     silent.lift();
     await page.clock.resume();
     await closeAndOpen(page);
@@ -163,6 +166,162 @@ test("a frame-index cache whose storage never answers: the study opens without i
   await expectImage(page);
 });
 
+test("a wasm file that takes minutes but keeps arriving: the page says how far it is, and opens", async ({ page }) => {
+  test.setTimeout(90000);
+  await page.clock.install();
+  await hostPage(page);
+  let asked = 0;
+  const line = `line-${Date.now()}-${Math.random()}`;
+  await page.context().route(WASM, (route) => {
+    asked += 1;
+    return route.continue({ url: `${route.request().url()}?pieces=${line}` });
+  });
+  let ended = null;
+  const result = mounting(page).then((value) => (ended = value));
+  await expect.poll(() => asked, { timeout: 20000 }).toBeGreaterThan(0);
+  await page.waitForTimeout(500);
+  // It speaks of it once it takes longer than a moment.
+  for (const text of ["Reading the files...", "Loading the viewer... 4.6 MB", "Loading the viewer... 6.9 MB"]) {
+    await fetch(`${process.env.DV_UITEST_WEB}/pieces/${line}`);
+    // The workers' clock is not the page's: they have the time to say that they are there.
+    await page.waitForTimeout(5500);
+    await page.clock.runFor(45 * 1000);
+    expect(ended).toBe(null);
+    await expect(page.locator("#viewer")).toContainText(text);
+  }
+  await fetch(`${process.env.DV_UITEST_WEB}/pieces/${line}`);
+  await page.clock.resume();
+  expect(await result).toBe("opened");
+  await expectImage(page);
+  expect(asked, "one download for the page and its workers").toBe(1);
+});
+
+test("a line that is gone for a moment: every file refused, and the next mount opens at once", async ({ page }) => {
+  await hostPage(page);
+  // Not the entry itself: a module that was refused is the browser's to remember, and the host's to ask for again.
+  await page.evaluate(() => import(window.__host.module));
+  const refused = await fault(page, /\/src\/|\/app\/vendor\//, "refuse");
+  const { mount } = await mounting(page);
+  expect(mount.code).toBe("DV_LOAD_FAILED");
+  expect(refused.asked).toBeGreaterThan(50);
+  refused.lift();
+  const start = Date.now();
+  await closeAndOpen(page);
+  expect(Date.now() - start).toBeLessThan(15000);
+});
+
+for (const how of ["comes", "breaks"]) {
+  test(`mount: suv.js is given up, the next mount opens, and then the old request ${how}: nothing runs again`, async ({
+    page,
+  }) => {
+    await page.clock.install();
+    await hostPage(page);
+    const held = [];
+    await page.context().route("**/src/viewer/suv.js*", (route) => (held.length ? route.continue() : held.push(route)));
+    const result = mounting(page);
+    await expect.poll(() => held.length, { timeout: 20000 }).toBe(1);
+    await page.waitForTimeout(1000);
+    await page.clock.runFor(MINUTE);
+    expect((await result).mount.code).toBe("DV_LOAD_FAILED");
+    await page.clock.resume();
+    await closeAndOpen(page);
+    const names = () => Object.keys(window).filter((name) => name.startsWith("DV"));
+    await page.evaluate(`window.__was = new Map((${names})().map((name) => [name, window[name]]))`);
+    await (how === "comes" ? held[0].continue() : held[0].abort("connectionreset")).catch(() => {});
+    await page.waitForTimeout(1000);
+    const replaced = await page.evaluate(() => [...window.__was].filter(([n, v]) => window[n] !== v).map(([n]) => n));
+    expect(replaced).toEqual([]);
+    await expectImage(page);
+    await page.evaluate(() => window.__host.session.close());
+    await closeAndOpen(page);
+  });
+}
+
+test("a worker that is there and then never answers: opened says so", async ({ page }) => {
+  test.setTimeout(60000);
+  const stub = `self.onmessage = ({ data }) => {
+    if (data.op === "header") fetch("/asked-for-headers");
+    else if (data.id !== undefined) self.postMessage({ id: data.id, ok: true, result: { videoSyntaxes: [] } });
+  };`;
+  await page.clock.install();
+  await hostPage(page);
+  let jobs = 0;
+  await page.context().route("**/asked-for-headers", (route) => ((jobs += 1), route.fulfill({ status: 204 })));
+  for (const script of ["worker-start.js", "decode-worker.js"])
+    await page.context().route(`**/src/core/decode/${script}`, (route) =>
+      route.fulfill({ contentType: "text/javascript", body: stub }),
+    );
+  let ended = null;
+  const result = mounting(page).then((value) => (ended = value));
+  await expect.poll(() => jobs, { timeout: 20000 }).toBeGreaterThan(0);
+  // Each job is tried on one more worker.
+  for (let n = 0; n < 8 && !ended; n += 1) {
+    await page.clock.runFor(MINUTE);
+    await page.waitForTimeout(500);
+  }
+  expect(ended, "it ended").not.toBe(null);
+  const { opened } = await result;
+  expect(opened.code).toBe("DV_WORKERS_UNAVAILABLE");
+  expect(opened.text).toContain("The viewer stopped while it read the files");
+});
+
+test("the writer of objects: its wasm file refused, the next call has it", async ({ page }) => {
+  await hostPage(page);
+  const refused = await fault(page, WASM, "refuse");
+  const start = () =>
+    page.evaluate(async () => {
+      await import("/src/core/objects/index.js");
+      return window.DVObjects.initObjects().then(
+        () => "ready",
+        (error) => error.code,
+      );
+    });
+  expect(await start()).toBe("DV_LOAD_FAILED");
+  refused.lift();
+  expect(await start()).toBe("ready");
+});
+
+test("prepare.js imported while the wasm file is refused: it says so when asked, and load() tries again", async ({
+  page,
+}) => {
+  await hostPage(page);
+  const refused = await fault(page, WASM, "refuse");
+  const prepare = (run) =>
+    page.evaluate(`import("/src/prepare/index.js").then(${run}).catch((error) => error.code || String(error))`);
+  expect(await prepare((P) => P.createPreparer({ workers: 1 }))).toBe("DV_LOAD_FAILED");
+  expect(await prepare((P) => P.load())).toBe("DV_LOAD_FAILED");
+  refused.lift();
+  const formats = (P) => P.load().then(() => Object.keys(P.createPreparer({ workers: 1 }).formats()));
+  expect(await prepare(formats)).toEqual(["index", "thumb", "frames", "volume"]);
+});
+
+test("load() and a mount at the same time: one loading", async ({ page }) => {
+  await hostPage(page, { body: '<div id="viewer"></div><div id="other"></div>' });
+  const suv = await fault(page, "**/src/viewer/suv.js*", "hang", 0);
+  const loaded = page.evaluate(async () => {
+    const { load } = await import(window.__host.module);
+    const other = document.getElementById("other");
+    const loading = load(other);
+    const mounted = window.__host.open();
+    other.remove(); // the other's element goes while its files are on their way
+    await Promise.all([loading, mounted]);
+  });
+  await loaded;
+  await expectImage(page);
+  expect(suv.asked).toBeLessThanOrEqual(2);
+});
+
+// The workers' files have the policy they are served with, not the page's.
+test("a page whose policy allows no wasm and no requests: the workers load it themselves", async ({
+  page,
+  consoleErrors,
+}) => {
+  consoleErrors.allow(/Content Security Policy/);
+  await hostPage(page, { csp: CSP.replace(" 'wasm-unsafe-eval'", "").replace("connect-src 'self'; ", "") });
+  expect(await mounting(page)).toBe("opened");
+  await expectImage(page);
+});
+
 test.describe("the viewer's own page", () => {
   for (const [what, pattern] of [
     ["script", "**/app/page.js"],
@@ -199,7 +358,7 @@ test.describe("the viewer's own page", () => {
   });
 
   test("a script refused: it says so, and Try again opens the start screen", async ({ page }) => {
-    await fault(page, "**/src/viewer/suv.js", "refuse", 2);
+    await fault(page, "**/src/viewer/suv.js*", "refuse", 2);
     await page.goto(OWN_PAGE());
     await expect(page.locator("#viewer [role=alert]")).toContainText("suv.js could not be loaded");
     await page.getByRole("button", { name: "Try again" }).click();
@@ -219,7 +378,7 @@ test.describe("the viewer's own page", () => {
     await page.goto(OWN_PAGE());
     await expect(page.locator("#local-btn-files")).toBeVisible();
     await openFiles(page, [repoFile("mr_rle.dcm")]);
-    await expect(page.locator("#local-start-message")).toContainText("no decode worker could be started");
+    await expect(page.locator("#local-start-message")).toContainText("The viewer's own files could not be loaded");
     await expect(page.locator("#local-btn-files")).toBeVisible();
     refused.lift();
     await openFiles(page, [repoFile("mr_rle.dcm")]);

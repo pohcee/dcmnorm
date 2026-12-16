@@ -25,12 +25,32 @@ const TYPES = {
   ".map": "application/json",
 };
 
+// `?pieces=<name>`: the file comes in quarters, one for each GET /pieces/<name>.
+const lines = {};
+function sendPiece(line) {
+  line.quarters += 1;
+  for (const { res, body } of line.open) {
+    const at = (n) => Math.ceil((body.length * n) / 4);
+    res.write(body.subarray(at(line.quarters - 1), at(line.quarters)));
+    if (line.quarters === 4) res.end();
+  }
+}
+
 function handler(req, res) {
   let rel;
+  let pieces;
   try {
-    rel = decodeURIComponent(new URL(req.url, "http://x").pathname);
+    const url = new URL(req.url, "http://x");
+    rel = decodeURIComponent(url.pathname);
+    pieces = url.searchParams.get("pieces");
   } catch {
     res.writeHead(400).end();
+    return;
+  }
+  if (rel.startsWith("/pieces/")) {
+    const line = lines[rel.slice("/pieces/".length)];
+    if (line) sendPiece(line);
+    res.writeHead(204).end();
     return;
   }
   let file = path.join(APP, rel);
@@ -45,6 +65,13 @@ function handler(req, res) {
       return;
     }
     res.writeHead(200, { "content-type": TYPES[path.extname(file).toLowerCase()] || "application/octet-stream", "cache-control": "no-store" });
+    if (pieces) {
+      const line = (lines[pieces] = lines[pieces] || { quarters: 0, open: [] });
+      res.write(body.subarray(0, Math.ceil((body.length * line.quarters) / 4)));
+      if (line.quarters >= 4) res.end();
+      line.open.push({ res, body });
+      return;
+    }
     res.end(body);
   });
 }

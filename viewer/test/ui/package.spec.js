@@ -262,6 +262,38 @@ test("the build without ES modules: a page opened from disk opens a study and re
   expect(asked).toEqual(["index.html", ...files.map((file) => `viewer/${file}`)].map((file) => `${at}/${file}`));
 });
 
+test("the build without ES modules: its wasm script refused once opens; refused again, mount says so and the next one works", async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(90000);
+  const at = makeDisc();
+  let left = 1;
+  await context.route("**/viewer/dcmnorm-wasm.js*", (route) =>
+    (left -= 1) >= 0 ? route.abort("connectionreset") : route.continue(),
+  );
+  await page.goto(`${at}/index.html`);
+  const open = async (patient) => {
+    await page.evaluate(() => {
+      window.viewerApi = window.DcmnormViewer;
+    });
+    return openStudy(page, patient).catch((error) => error.message);
+  };
+  const { A } = await studyFiles();
+  expect(await open(A)).toEqual({ studyUid: STUDY, contract: "1.0" });
+
+  left = 2;
+  await page.reload();
+  expect(await open(A)).toContain("the viewer's dcmnorm-wasm.js could not be loaded");
+  expect(left).toBe(0);
+  const rest = await page.evaluate(() => {
+    const element = document.getElementById("viewer");
+    return [element.childElementCount, document.querySelectorAll('script[src*="dcmnorm-wasm"]').length];
+  });
+  expect(rest, "nothing of it is left").toEqual([0, 0]);
+  expect(await open(A)).toEqual({ studyUid: STUDY, contract: "1.0" });
+});
+
 test("the build without ES modules: one PDF after the other, and several at once", async ({ page, context }) => {
   test.setTimeout(150000);
   await page.addInitScript(() => {
