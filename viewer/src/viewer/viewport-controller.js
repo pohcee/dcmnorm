@@ -359,6 +359,8 @@ async function vcComputeTissueBox(source, columns, rows, alignEdge) {
 
 // What the documents a pane shows are called where one isn't there (_documentNotHere).
 const VC_DOCUMENT_NAMES = { pdf: "document", sr: "report", kos: "key object selection", pr: "presentation state", other: "object" };
+// A pane lower than this has no room for every line of its HUD.
+const VC_LOW_PANE_PX = 130;
 const VC_SVG_NS = "http://www.w3.org/2000/svg";
 
 // --- DICOM Structured Report (SR) pure rendering helpers ---
@@ -715,6 +717,8 @@ class ViewportController {
       // which is another resize.
       const rect = entries && entries[0] && entries[0].contentRect;
       if (rect && (rect.width === 0 || rect.height === 0)) return;
+      // No room for every line of the HUD: viewer.css .pane-low says which stay.
+      if (rect) this.$root.toggleClass("pane-low", rect.height < VC_LOW_PANE_PX);
       if (this._isPdfShown()) this._pdfView.relayout();
       this.scheduleViewportRender();
       this._renderMeasurements();
@@ -978,8 +982,15 @@ class ViewportController {
       return;
     }
     if (this.tileMode && this.tileMode.active) {
+      if (this.seriesIndex < 0) {
+        this._blankDocument();
+        this._sayNotHere("This series was removed from the study", "removed");
+        this.paintToolbar();
+        return;
+      }
       this.tileMode.arrivalChanged(changed);
-      this._renderMeasurements();
+      // Images may have gone: the position, the selected image and the toolbar are of those that are there.
+      this._renderTileMode();
       return;
     }
     const selected = this.getSelectedImageInstance();

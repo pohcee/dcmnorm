@@ -2943,6 +2943,9 @@
 .dv-viewer:not(#_) .viewport-hud .hud-link[data-group="none"] { color: #8b949e; font-weight: 400; border-style: dashed; }
 .dv-viewer:not(#_) .viewport-hud .hud-prior { color: #ffb547; font-weight: 600; letter-spacing: 0.02em; }
 .dv-viewer:not(#_) .viewport-hud .hud-patient { color: #ffb547; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dv-viewer:not(#_) .pane-low .viewport-hud-top-left:has(> .hud-patient:not(.hidden)) { display: flex; flex-direction: column; }
+.dv-viewer:not(#_) .pane-low .viewport-hud .hud-patient { order: -1; pointer-events: auto; }
+.dv-viewer:not(#_) .pane-low .viewport-hud .hud-patient > span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dv-viewer:not(#_) .viewport-hud .hud-arrival { width: fit-content; max-width: 100%; margin-top: 2px; padding: 1px 5px; border-radius: 3px; background: rgba(0, 0, 0, 0.75); color: #ffb547; font-weight: 600; pointer-events: auto; }
 .dv-viewer:not(#_) .viewport-hud .hud-arrival[data-failed="true"] { color: #ff8f85; }
 .dv-viewer:not(#_) .viewport-hud .hud-arrival[hidden] { display: none; }

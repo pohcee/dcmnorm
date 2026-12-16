@@ -298,7 +298,8 @@ What a reader sees while a study is arriving:
   that was fused says what fusion waits for.
 - An image that failed is counted on its pane, series and study, with the host's message, until it comes. One whose bytes
   are all here and that doesn't decode is failed as well, until the host replaces it: "Image 2 of 40 could not be shown:
-  its pixel data can't be decoded". What the decoder said is in the tooltip and in the console.
+  its pixel data can't be decoded". What the decoder said is in the tooltip and in the console,
+  never in the status bar.
 - An image that the host withdraws or replaces goes from the screen at once, with all that was made of it (volumes,
   thumbnails, measured values, an open histogram, the dialog of Save Movie), and is drawn again from its new bytes. A fused
   series has to be fused again.
@@ -319,7 +320,8 @@ prior that has nothing stored yet, or no images, keeps its pane and says so unti
 who is the same patient: only the open study and what `related()` named for it are shown. Where a prior's Patient ID, its
 issuer, the birth date or the name isn't the open study's, the prior's own stand in its pane (also where it is overlaid),
 in the list of studies and in the documents window, with what differs. A name that differs only in case, spaces or carets
-at its end is the same.
+at its end is the same, and a detail that one of the two studies doesn't say isn't called different. In a pane too low for
+every line this one comes first, a row for the patient and a row for what differs, and is whole in its tooltip.
 
 What the viewer doesn't take from a host:
 - `open()` that hasn't answered in 30 seconds: `opened` is rejected with a code; for a prior its pane says so and it is

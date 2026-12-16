@@ -1717,6 +1717,25 @@ body.embedded-viewer nav.navbar {
   overflow-wrap: anywhere;
 }
 
+/* A low pane (viewport-controller.js VC_LOW_PANE_PX): whose study it is comes first, one row a line; the whole of it is
+   in its title. */
+.pane-low .viewport-hud-top-left:has(> .hud-patient:not(.hidden)) {
+  display: flex;
+  flex-direction: column;
+}
+
+.pane-low .viewport-hud .hud-patient {
+  order: -1;
+  pointer-events: auto;
+}
+
+.pane-low .viewport-hud .hud-patient > span {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 /* The pane's study or series isn't all there. Readable in a corner that has no scrim too (an empty pane). */
 .viewport-hud .hud-arrival {
   width: fit-content;

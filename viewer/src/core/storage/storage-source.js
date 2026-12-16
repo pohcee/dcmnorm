@@ -764,7 +764,7 @@ export class StorageStudySource extends WasmStudySource {
     this.signal = this._abort.signal;
     this.poolSize = this._pool.size;
     this._links = new Map(); // study uid -> {link, opened: Promise}
-    this._relatedTo = new Set(); // the studies that the host named for the open one
+    this._relatedTo = new Map(); // the studies that the host named for the open one: uid -> StudySummary
     this._kept = new Map(); // `${study}/${sop}` -> Set(LRU key)
     this._index = { patients: [{ patientKey: PATIENT, studies: [] }], studies: new Map(), files: new Map(), unreadable: [], skipped: { byKind: {} }, warnings: [], dicomdir: null };
     this._patient = this._index.patients[0];
@@ -805,7 +805,7 @@ export class StorageStudySource extends WasmStudySource {
     const list = await within(this.storage.related(studyUid, { signal: this.signal }), null, this.signal);
     const out = (Array.isArray(list) ? list : []).filter((s) => s && typeof s.studyInstanceUID === "string" && s.studyInstanceUID && s.studyInstanceUID !== studyUid);
     // Only what it names for the open study is that patient's, as of its last answer.
-    if (studyUid === this.studyUid) this._relatedTo = new Set(out.map((s) => s.studyInstanceUID));
+    if (studyUid === this.studyUid) this._relatedTo = new Map(out.map((s) => [s.studyInstanceUID, s]));
     return out;
   }
 
@@ -889,12 +889,12 @@ export class StorageStudySource extends WasmStudySource {
   }
 
   // Who and what the study is, as metadata: what the host's summary has, unless a header was corrected after it; else what the
-  // header of an instance that isn't removed has.
+  // header of an instance that isn't removed has. Until a prior's first header is here, what related() said of it fills in.
   _named(link) {
     const { summary, summaryAt, entries } = link.catalog;
     const told = this._summaryMetadata(summary);
     const speaker = this._speaker([...entries.values()].filter((e) => !e.strange));
-    if (!speaker) return told;
+    if (!speaker) return { ...this._summaryMetadata(this._relatedTo.get(link.studyUid) || {}), ...told };
     const own = speaker.record.names;
     return speaker.namesAt > summaryAt ? own : { ...own, ...told };
   }

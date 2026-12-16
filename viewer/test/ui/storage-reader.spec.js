@@ -514,6 +514,29 @@ test("tiles stay as they are when an image of their series is replaced: only its
   expect(await place(page)).toEqual(was);
 });
 
+test("tiles of a series that images are removed from: the position says what is there, and the selection is one of them", async ({ page }) => {
+  await openWhole(page);
+  await tiled(page);
+  const hud = pane(page).locator(".viewport-hud-top-left");
+  const selected = () => page.evaluate(() => {
+    const c = window.DV.viewportGrid.controllers[0];
+    const image = c.getSelectedImageInstance();
+    return [c.selectedSeriesImageIndex, image && image.sopInstanceUID.split(".").pop()];
+  });
+  const remove = (...numbers) => page.evaluate((list) => list.forEach((n) => window.__s.study.remove(window.__s.made.stack[n - 1].sop)), numbers);
+  await page.evaluate(() => window.DV.viewportGrid.controllers[0].tileMode.setFirst(1));
+  await expect(hud).toContainText("Images 2–5 / 5");
+  await remove(1);
+  await expect(hud).toContainText("Images 1–4 / 4");
+  expect(await selected()).toEqual([0, "2"]);
+  await remove(2, 3, 4);
+  await expect(hud).toContainText(/Images? 1 \/ 1|Images 1–1 \/ 1/);
+  expect(await selected()).toEqual([0, "5"]);
+  await remove(5);
+  await expect(note(page)).toHaveText("This series was removed from the study");
+  await expect(hud).not.toContainText("Images");
+});
+
 test("a tile of an image that doesn't decode says so, and shows the one that replaces it", async ({ page }) => {
   await storagePage(page);
   await page.evaluate(async () => {
@@ -532,6 +555,25 @@ test("a tile of an image that doesn't decode says so, and shows the one that rep
   });
   await expect(tile(page, 2)).toHaveText("3");
   await expect.poll(() => tileLevel(page, 2)).toBe(56);
+});
+
+test("MPR of a series with an image that doesn't decode: the status bar says which image, not what the decoder said", async ({ page }) => {
+  await storagePage(page);
+  await page.evaluate(async () => {
+    const s = window.__s;
+    s.study.replace(s.undecodable(s.made.stack[3]));
+    await s.arrive(s.made.objects.map((o) => o.sop));
+    await s.open();
+  });
+  await near(page, 40);
+  await page.evaluate(() => window.DV.viewportGrid.controllers[0].setMprView("coronal"));
+  const status = page.locator("#viewer #status-text");
+  await expect(status).toHaveText(/^MPR could not load this series' volume(: image 4 could not be shown: its pixel data can't be decoded)?$/);
+  // Once the image was asked for by itself, the series says it too.
+  await page.evaluate(() => window.DV.viewportGrid.controllers[0].navigateSeriesImages(3));
+  await expect(note(page)).toContainText("Image 4 of 5 could not be shown");
+  await page.evaluate(() => window.DV.viewportGrid.controllers[0].setMprView("coronal"));
+  await expect(status).toHaveText("MPR could not load this series' volume: image 4 could not be shown: its pixel data can't be decoded");
 });
 
 // ---- what is said of it --------------------------------------------------------------------------------------------------------------
@@ -562,6 +604,43 @@ test("which images failed, and why, is read by keyboard too, and the counts are 
   await expect(button).toBeHidden();
   await expect(details).toBeHidden();
   await expect(page.locator("#viewer .hud-arrival[role=status]")).toHaveCount(0);
+});
+
+test("in the smallest panes the other patient's name is seen, and that it isn't the open study's", async ({ page }) => {
+  await page.setViewportSize({ width: 700, height: 560 });
+  await storagePage(page);
+  await whole(page);
+  await withPrior(page, { name: "OTHERPERSON^WITH A^VERY LONG^NAME^OF^MANY PARTS", id: "ZZ-123456789-LONG", birthDate: "19550505", sex: "O" });
+  await open(page);
+  await page.evaluate(async () => {
+    const grid = window.DV.viewportGrid;
+    grid.setLayout("3x3");
+    const entry = await grid.studyStore.getOrLoadStudy(window.__s.prior.made.studyUid);
+    await grid.controllers[4].loadStudySeries(entry, 0);
+  });
+  await expect(whose(page, 4)).toContainText("Not as in the open study");
+  // What of each line is inside the pane, with nothing over it.
+  const seen = await page.evaluate(() => {
+    const el = window.__s.pane(4).querySelector(".hud-patient");
+    const pane = window.__s.pane(4).getBoundingClientRect();
+    return [["name", "OTHERPERSON"], ["differs", "Not as in the open study"]].filter(([, words]) => {
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+        const at = node.data.indexOf(words);
+        if (at < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + words.length);
+        return [...range.getClientRects()].every((r) => {
+          const box = el.getBoundingClientRect();
+          return r.top >= pane.top && r.bottom <= pane.bottom - 14 && r.left >= pane.left && r.right <= pane.right + 1 && r.bottom <= box.bottom + 1;
+        });
+      }
+      return false;
+    }).map(([what]) => what);
+  });
+  expect(seen).toEqual(["name", "differs"]);
+  await expect(whose(page, 4)).toHaveAttribute("title", /VERY LONG.*ZZ-123456789-LONG[^]*Patient ID, birth date, name/);
 });
 
 test("in a low pane what is missing is over the window values", async ({ page }) => {
