@@ -4082,6 +4082,23 @@ test("only the part that is saved is sent again, and a report edited after it wa
   v.close();
 });
 
+test("a PDF alone of a report that is stored: queued, failed and sent again", async () => {
+  const v = await withParts();
+  v.sink.queues = () => false;
+  Object.assign(v.view, { findings: "Two nodules.", pdf: false });
+  await v.SS.save({ only: ["report"] });
+  assert.equal(v.SS.state().dirty.report, false);
+  v.sink.queues = () => true;
+  v.view.pdf = true;
+  await v.SS.save({ only: ["report"] });
+  const [pdf] = lastUids(v);
+  assert.deepEqual([v.SS.state().queued, v.SS.state().dirty.report], [1, false]);
+  v.sink.tell(pdf, "failed", "no");
+  assert.deepEqual([v.SS.state().queued, v.SS.state().dirty.report], [0, true]);
+  await v.SS.save();
+  assert.deepEqual(lastUids(v), [pdf]);
+});
+
 test("a host without onStatus: queued until the storage reports the object itself", async () => {
   const v = await viewer({ sink: queueSink({ status: false }) });
   let listed = false;
