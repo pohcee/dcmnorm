@@ -223,6 +223,8 @@ pub(crate) struct JsRandomAccess {
     size: u64,
     /// Where reads end: `size`, or less when the rest isn't there yet.
     readable: u64,
+    /// Smaller reads fetch this much and keep it ([`CHUNK`]).
+    read_ahead: usize,
     position: u64,
     cache: Vec<u8>,
     cache_start: u64,
@@ -289,7 +291,7 @@ impl Read for JsRandomAccess {
         let remaining = self.readable - self.position;
         let cache_end = self.cache_start + self.cache.len() as u64;
         if self.position < self.cache_start || self.position >= cache_end {
-            if buffer.len() >= CHUNK {
+            if buffer.len() >= self.read_ahead {
                 // a large read (a bulk value): straight into `buffer`, not cached, at most
                 // MAX_READ per call so the source's own temporary stays bounded
                 let wanted = (buffer.len() as u64).min(remaining).min(MAX_READ as u64) as usize;
@@ -297,7 +299,7 @@ impl Read for JsRandomAccess {
                 self.position += count as u64;
                 return Ok(count);
             }
-            let wanted = (CHUNK as u64).min(remaining) as usize;
+            let wanted = (self.read_ahead as u64).min(remaining) as usize;
             let mut cache = std::mem::take(&mut self.cache);
             cache.resize(wanted, 0);
             let count = self.fetch_into(self.position, &mut cache)?;
@@ -375,6 +377,7 @@ impl SourceInput {
             read,
             size: size as u64,
             readable: size as u64,
+            read_ahead: CHUNK,
             position: 0,
             cache: Vec::new(),
             cache_start: 0,
@@ -382,11 +385,12 @@ impl SourceInput {
         }))
     }
 
-    /// Never asks a random-access source for a byte at or past `available` (its read-ahead
-    /// included); its size stays the whole file's.
+    /// Never asks a random-access source for a byte at or past `available`, nor for more than is
+    /// read (no read-ahead); its size stays the whole file's.
     pub(crate) fn limit_reads(&mut self, available: u64) {
         if let Self::Random(reader) = self {
             reader.readable = reader.size.min(available);
+            reader.read_ahead = 0;
         }
     }
 

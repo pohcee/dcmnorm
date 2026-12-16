@@ -106,10 +106,14 @@ function check(name, bytes, options = {}) {
   const spans = pairs(whole.spans);
   const tried = lengths(bytes, whole);
   assert.ok(tried.length >= 40, name);
-  let previous = 0;
+  let previous = 0, resume;
   for (const available of tried) {
     const at = `${name}: ${available} of ${bytes.length} bytes`;
     const index = indexFrames(arriving(bytes, available), { ...options, availableBytes: available });
+    // Going on from the result before, as posted or stored, gives the same.
+    assert.deepEqual(indexFrames(arriving(bytes, available), { ...options, availableBytes: available, resume }), index, at);
+    if (index.resume) resume = structuredClone(index.resume);
+    assert.ok(!(index.resume && index.complete), at);
     assert.equal(index.unsupported, null, at);
     if (index.complete) {
       assert.deepEqual(index, whole, at);
@@ -176,6 +180,31 @@ for (const availableBytes of [bytes.length, bytes.length + 1, undefined]) {
 assert.equal(pairs(indexFrames(bytes, { availableBytes: pairs(whole.spans)[2][0] + 16 }).spans).length, 2);
 for (const availableBytes of [-1, 1.5, NaN, Infinity, "10"]) {
   assert.throws(() => indexFrames(bytes, { availableBytes }), { code: "DV_FRAME_ARGUMENT" });
+}
+
+// A resume that isn't one, or is another file's, is ignored.
+const cut = { availableBytes: bytes.length - 1 };
+const plain = indexFrames(bytes, cut);
+const other = indexFrames(encapsulated(5, 1, "bot"), { availableBytes: 3000 }).resume;
+assert.ok(plain.resume instanceof Uint32Array && other instanceof Uint32Array);
+for (const resume of [null, 1, "junk", {}, [1, 2, 3], new Uint8Array(9), new Uint32Array(0), new Uint32Array(40).fill(7), other]) {
+  assert.deepEqual(indexFrames(bytes, { ...cut, resume }), plain);
+}
+assert.deepEqual(indexFrames(bytes, { resume: plain.resume }), whole);
+
+// Following a growing file reads each item header once, not the file again and again.
+{
+  const file = encapsulated(400, 3, "bot");
+  let read = 0, resume;
+  for (let step = 1; step <= 100; step++) {
+    const source = arriving(file, Math.floor((file.length * step) / 100));
+    const index = indexFrames(
+      { size: source.size, read: (offset, length) => { read += length; return source.read(offset, length); } },
+      { availableBytes: Math.floor((file.length * step) / 100), resume },
+    );
+    resume = index.resume;
+  }
+  assert.ok(read < 100 * 16 * 1024, `${read} bytes read of a file of ${file.length}`);
 }
 
 // Damage inside the prefix is the whole file's error; a source that fails to read is still that.
