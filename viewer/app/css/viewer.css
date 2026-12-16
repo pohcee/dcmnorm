@@ -12,20 +12,6 @@ body {
   padding-bottom: 30px;
 }
 
-/* Chrome-less viewer: a reading station's primary viewer window (DVReadingStation.isChromeless)
-   gets .embedded-viewer plus .station-viewer: its worklist, logout and org live in the main window,
-   so the portal navbar is hidden and the patient-info/tools bar is its top row (no banner;
-   the secondary screens mirror that row). Set by mount() (src/index.js) before first paint.
-   Only layout changes with these classes; the reading bar, report panel and
-   status bar stay. */
-body.embedded-viewer {
-  padding-top: 0;
-}
-
-body.embedded-viewer nav.navbar {
-  display: none;
-}
-
 .viewer-shell {
   display: grid;
   grid-template-columns: 180px minmax(0, 1fr);
@@ -2428,10 +2414,8 @@ a.sr-image-link {
   font-size: 11px;
 }
 
-/* Reading station bar (src/viewer/surface-manager.js): secondary screens that are not
-   showing (blocked pop-up, failed to load; a closed one closes the set) with "Open screens",
-   or a station that does not resolve in this window. Prominent, just below the navbar, over the
-   top of the viewer. */
+/* Other screens (src/viewer/surface-manager.js): those that don't show (a blocked window, one that did not load or was
+   closed), with "Open screens". Prominent, just below the navbar, over the top of the viewer. */
 .surface-bar {
   position: fixed;
   top: 56px;
@@ -2468,15 +2452,60 @@ a.sr-image-link {
   margin-left: 4px;
 }
 
-/* No navbar in a station window: just below the patient-info/tools row. */
-body.station-viewer .surface-bar {
-  top: 42px;
-}
-
 .surface-bar-help {
   flex: 1 1 100%;
   font-size: 12px;
   opacity: 0.9;
+}
+
+/* The page of another screen (src/surface/index.js), all of it: the toolbar's copy, the patient where that doesn't say
+   it, the panes with the tool panels over them; or the cover alone. */
+body.surface-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+}
+
+.surface-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.surface-patient {
+  padding: 4px 10px;
+  font-weight: 600;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.surface-patient[hidden] {
+  display: none;
+}
+
+.surface-area {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.surface-area > .viewport-grid {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.surface-cover {
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  font-size: 16px;
 }
 
 .viewer-statusbar {

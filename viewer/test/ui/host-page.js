@@ -146,4 +146,4 @@ async function expectImage(page) {
   await expect(quality).toHaveText(/lossless/i, { timeout: 30000 });
 }
 
-module.exports = { hostPage, expectImage };
+module.exports = { hostPage, expectImage, CSP };

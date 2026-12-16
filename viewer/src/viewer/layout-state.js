@@ -1,0 +1,279 @@
+/**
+ * LayoutState - what is on the screens, as data: session.layout and "layout-changed" (docs/viewer-host-contract.md
+ * section 8, docs/viewer.md "Layout"). One per session, over its grid, its hanging and its windows.
+ *
+ *   get() -> { screens: [{ screenId, rows, cols, panes: PaneState[] }], active: { screenId, pane }, protocol? }
+ *       the page's own window first, then every other window that shows the study. No screens before it is laid out
+ *   set(state) -> Promise<state as applied>
+ *       lays out the screens that are named and there, pane by pane; the others stay as they are. The panes are the
+ *       reader's then, and no protocol is in force. Resolves once every pane has its series, its pixels may come later
+ *   applyProtocol(id) -> Promise<state as applied>    as the Protocol menu does
+ *   A PaneState: { study?, series?, sop?, frame? (from 0, of a file with several), view, state }
+ *       view   "stack", "tiles", "slide", "document", "axial", "coronal", "sagittal", "oblique" or "3d"
+ *       state  "empty", "waiting" (for a prior, or the first picture), "ready" (a picture is shown) or "failed"
+ *
+ * Pure helpers are static (gridFor, paneState) for node tests (test/layout.test.js).
+ */
+(function (DV) {
+const NOTIFY_MS = 100;
+const PLANES = ["axial", "coronal", "sagittal", "3d"];
+
+function abortError() {
+  return Object.assign(new Error("the viewer was closed"), { name: "AbortError" });
+}
+
+const shapeOf = (layout) => {
+  const [rows, cols] = String(layout || "1x1").split("x").map(Number);
+  return { rows, cols };
+};
+
+class LayoutState {
+  // The smallest of `layouts` ("RxC") with at least these rows and columns; the largest there is when none has.
+  static gridFor(rows, cols, layouts) {
+    const size = (name) => {
+      const s = shapeOf(name);
+      return s.rows * s.cols;
+    };
+    const sorted = [...layouts].sort((a, b) => size(a) - size(b));
+    const fits = sorted.find((name) => shapeOf(name).rows >= rows && shapeOf(name).cols >= cols);
+    return fits || sorted[sorted.length - 1];
+  }
+
+  // A pane (ViewportController) as a PaneState.
+  static paneState(c) {
+    if (!c.studyEntry || !c.selectedSeries) {
+      const waiting = c.isReserved && c.reservedMessage;
+      return { view: "stack", state: waiting ? "waiting" : c.loadFailed ? "failed" : "empty" };
+    }
+    const mpr = c.mprController && c.mprController.active;
+    const view = mpr ? c.mprController.currentView : DV.ViewportKinds.viewportKindOf(c);
+    const inst = view === "slide" ? c.slideBaseInstance() : c.getSelectedImageInstance() || c.shownDocument();
+    const out = {
+      study: c.studyEntry.studyInstanceUID,
+      series: (inst && inst.seriesInstanceUID) || c.selectedSeries.seriesInstanceUID,
+      view,
+      state: c.loadFailed ? "failed" : c.pictureShown ? "ready" : "waiting",
+    };
+    // A plane or a volume is of the whole series.
+    if (inst && inst.sopInstanceUID && !mpr) out.sop = inst.sopInstanceUID;
+    if (out.sop && view !== "slide" && DV.getFrameCountForInstance(inst) > 1) out.frame = c.selectedFrameIndex;
+    return out;
+  }
+
+  // surfaces: the session's SurfaceManager; onChange(state): after a change, at most one per NOTIFY_MS.
+  constructor({ grid, hanging, surfaces, studyStore, onChange }) {
+    this.grid = grid;
+    this.hanging = hanging;
+    this.surfaces = surfaces;
+    this.studyStore = studyStore;
+    this.onChange = onChange || (() => {});
+    this._open = false;
+    this._closed = false;
+    this._timer = null;
+    this._last = "";
+    this._waiting = new Set();
+    this._opened = new Promise((resolve, reject) => {
+      this._settle = { resolve, reject };
+    });
+    this._opened.catch(() => {}); // nobody may ask
+  }
+
+  // The study is laid out.
+  open() {
+    this._open = true;
+    this._settle.resolve();
+    this.changed();
+  }
+
+  // It could not be opened.
+  fail(error) {
+    this._settle.reject(error);
+  }
+
+  close() {
+    this._closed = true;
+    clearTimeout(this._timer);
+    this._settle.reject(abortError());
+    for (const check of [...this._waiting]) check();
+    this.grid = this.hanging = this.surfaces = this.studyStore = null;
+  }
+
+  // Something of the layout may be another now.
+  changed() {
+    if (this._closed || !this._open) return;
+    for (const check of [...this._waiting]) check();
+    if (this._timer) return;
+    this._timer = setTimeout(() => {
+      this._timer = null;
+      const state = this.get();
+      const text = JSON.stringify(state);
+      if (text === this._last) return;
+      this._last = text;
+      this.onChange(state);
+    }, NOTIFY_MS);
+  }
+
+  // The windows that show the study: [{ screenId, id (the grid's) }].
+  _windows() {
+    const main = { screenId: this.surfaces.primary.id, id: DV.ViewportGrid.MAIN_SURFACE };
+    return [main, ...this.surfaces.surfaces.filter((s) => s.filled).map((s) => ({ screenId: s.screen.id, id: s.id }))];
+  }
+
+  get() {
+    if (this._closed || !this._open) {
+      return { screens: [], active: { screenId: this._closed ? "main" : this.surfaces.primary.id, pane: 0 } };
+    }
+    const active = this.grid.activeController;
+    const out = { screens: [], active: null };
+    for (const { screenId, id } of this._windows()) {
+      const panes = this.grid.surfaceControllers(id);
+      const shape = shapeOf(this.grid.surfaces.get(id).layout);
+      out.screens.push({ screenId, ...shape, panes: panes.map(LayoutState.paneState) });
+      if (panes.includes(active)) out.active = { screenId, pane: panes.indexOf(active) };
+    }
+    if (!out.active) out.active = { screenId: out.screens[0].screenId, pane: 0 };
+    const { protocol } = this.hanging;
+    if (protocol) out.protocol = { id: String(protocol.id), name: String(protocol.name || "") };
+    return out;
+  }
+
+  async _ready() {
+    if (this._closed) throw abortError();
+    await this._opened;
+    if (this._closed) throw abortError();
+  }
+
+  // Once holds() is true, looked at after every change, or `work` has ended.
+  async _until(holds, work) {
+    let check = null;
+    const held = new Promise((resolve) => {
+      check = () => {
+        if (this._closed || holds()) resolve();
+      };
+    });
+    this._waiting.add(check);
+    check();
+    await Promise.race([held, Promise.resolve(work).catch(() => {})]);
+    this._waiting.delete(check);
+    if (this._closed) throw abortError();
+  }
+
+  async set(state) {
+    if (!state || !Array.isArray(state.screens)) throw new TypeError("layout.set needs a LayoutState");
+    await this._ready();
+    const windows = this._windows();
+    const at = (screenId) => windows.find((w) => w.screenId === String(screenId));
+    this.hanging.release();
+    const work = [];
+    const selected = [];
+    for (const screen of state.screens) {
+      const win = at(screen && screen.screenId);
+      if (!win) continue;
+      const layouts = Object.keys(DV.ViewportGrid.PANE_COUNT_BY_LAYOUT);
+      const layout = LayoutState.gridFor(Number(screen.rows) || 1, Number(screen.cols) || 1, layouts);
+      if (this.grid.surfaces.get(win.id).layout !== layout) {
+        if (win.id === DV.ViewportGrid.MAIN_SURFACE) this.grid.setLayout(layout, { autoFill: false });
+        else this.grid.setSurfaceLayout(win.id, layout, { autoFill: false });
+      }
+      const panes = Array.isArray(screen.panes) ? screen.panes : [];
+      // The pane's number among those asked for: a grid with more columns has others in between.
+      this.grid.surfaceControllers(win.id).forEach((controller, i) => {
+        const wanted = LayoutState.paneAt(i, shapeOf(layout).cols, screen, panes);
+        const pane = { done: false };
+        selected.push(pane);
+        work.push(
+          this._setPane(controller, wanted, () => {
+            pane.done = true;
+            this.changed();
+          }).finally(() => {
+            pane.done = true;
+            this.changed();
+          }),
+        );
+      });
+    }
+    const active = state.active && at(state.active.screenId);
+    const controller = active && this.grid.surfaceControllers(active.id)[Number(state.active.pane) || 0];
+    if (controller) this.grid.setActiveIndex(this.grid.controllers.indexOf(controller));
+    await this._until(() => selected.every((pane) => pane.done), Promise.allSettled(work));
+    return this.get();
+  }
+
+  // What was asked for in cell `i` of a grid with `cols` columns, by a screen of screen.cols.
+  static paneAt(i, cols, screen, panes) {
+    const askedCols = Math.max(1, Number(screen.cols) || 1);
+    const row = Math.floor(i / cols);
+    const col = i % cols;
+    return (col < askedCols && panes[row * askedCols + col]) || null;
+  }
+
+  // Never rejects: a pane that can't show what was asked says so itself. onSelected(): its series is set.
+  async _setPane(controller, wanted, onSelected) {
+    if (!wanted || !wanted.series) {
+      if (controller.studyEntry || controller.isReserved) {
+        controller.showReserved("");
+        controller.clearReserved();
+      }
+      controller.userAssigned = true;
+      return;
+    }
+    try {
+      const entry = await this.studyStore.getOrLoadStudy(String(wanted.study || this.hanging.entry.studyInstanceUID));
+      if (this._closed || controller.destroyed) return;
+      const list = entry.seriesList;
+      const index = DV.findSeriesIndexForInstance(list, String(wanted.series), wanted.sop ? String(wanted.sop) : null);
+      if (index < 0) throw new Error("This series is not in the study");
+      const mpr = controller.mprController;
+      const plane = PLANES.includes(wanted.view) ? wanted.view : null;
+      if (mpr.active && !plane) controller.exitMpr();
+      if (!(controller.studyEntry === entry && controller.seriesIndex === index)) {
+        const pane = this.grid.controllers.indexOf(controller);
+        const loading = this.grid.activateSeriesInPane(pane, entry.studyInstanceUID, index);
+        const there = () => controller.studyEntry === entry && controller.seriesIndex === index;
+        await this._until(() => controller.destroyed || there(), loading);
+        onSelected();
+        await loading;
+      } else controller.userAssigned = true;
+      onSelected();
+      if (this._closed || controller.destroyed || controller.seriesIndex !== index) return;
+      if (plane) await controller.setMprView(plane);
+      else if (wanted.sop) await this._showInstance(controller, wanted);
+    } catch (error) {
+      if (this._closed || controller.destroyed || error.name === "AbortError") return;
+      console.warn("[layout] a pane could not show what was asked:", error.message);
+      if (!controller.studyEntry) controller.showLoadFailure(error.message);
+    }
+  }
+
+  async _showInstance(controller, { series, sop, frame }) {
+    const shown = LayoutState.paneState(controller);
+    if (shown.sop === sop && (shown.frame || 0) === (Number(frame) || 0)) return;
+    // Its frames count from 1.
+    const study = controller.studyEntry.studyInstanceUID;
+    await controller.applyViewState({ study, series, sop, frame: (Number(frame) || 0) + 1 });
+  }
+
+  async applyProtocol(id) {
+    await this._ready();
+    const { hanging } = this;
+    const protocol = hanging.store.list().concat(DV.BUILTIN_PROTOCOLS).find((p) => p && p.id === id);
+    if (!protocol) throw new RangeError(`there is no hanging protocol "${id}"`);
+    hanging.pick(protocol);
+    const placed = (controller) => {
+      const planned = hanging.assignmentOf(controller);
+      if (!planned || controller.userAssigned) return true;
+      if (planned.pending) return controller.isReserved;
+      if (planned.empty) return !controller.studyEntry;
+      const entry = controller.studyEntry;
+      return !!entry && entry.studyInstanceUID === planned.studyUid && controller.seriesIndex === planned.seriesIndex;
+    };
+    await this._until(() => this.grid.controllers.every(placed), hanging.hung);
+    return this.get();
+  }
+}
+
+if (typeof module !== "undefined" && module.exports) module.exports = { LayoutState };
+
+// What other files use.
+Object.assign(DV, { LayoutState });
+})((globalThis.DV = globalThis.DV || {}));

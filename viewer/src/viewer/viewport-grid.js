@@ -51,11 +51,16 @@ class ViewportGrid {
     // StudyInstanceUID of the study this viewer was opened for; a pane showing any other study
     // (a prior) says so in its HUD (_updatePriorLabels). Set by viewer.html via setCurrentStudy.
     this.currentStudyUid = null;
-    // Optional (studyEntry) => boolean veto for what may go on a NON-main surface pane - the
-    // patient-safety check SurfaceManager installs (a surface only ever shows the current patient).
-    this.surfaceStudyGuard = null;
+    // (studyEntry) => boolean: whether that study may go on screen. The patient-safety check SurfaceManager installs when
+    // there is more than one window (every window shows the same patient). Without it the main grid takes any study, and
+    // another window's panes none.
+    this.studyGuard = null;
     // Optional hook called after any pane/selection change (layout, active pane, series switch).
     this.onPanesChanged = null;
+    // The same for session.layout (layout-state.js), which also hears of every picture and message of a pane.
+    this.onLayoutChanged = null;
+    // The reader chose a layout for the main grid in the Layout menu; it is laid out by now.
+    this.onLayoutChosen = null;
     // "studyUid|seriesIndex" of the active pane's series the last time _updateThumbnailHighlights
     // ran - lets it tell "the active pane's SERIES actually changed" (worth scrolling the series
     // panel to reveal) apart from "the active pane just stepped to a different frame/instance
@@ -415,6 +420,7 @@ class ViewportGrid {
     $("#layout-select-menu a").on("click", (event) => {
       event.preventDefault();
       this.setLayout($(event.currentTarget).attr("data-layout"));
+      if (this.onLayoutChosen) this.onLayoutChosen();
     });
 
     // #viewer-tool-settings and #link-tool-panel float over the viewport/card row now (toolbar
@@ -882,6 +888,8 @@ class ViewportGrid {
       paneLink: this.paneLink,
     });
     controller.surfaceId = surface.id;
+    controller.onPainted = () => this.onLayoutChanged && this.onLayoutChanged();
+    controller.checkStudy = (entry) => this.checkStudy(controller, entry);
     controller.displayTissueBoxes = this._tissueBoxes;
     controller.getScreenCalibration = () => this.surfaceCalibration(controller.surfaceId);
     controller.onDisplayChanged = () => this._scheduleDisplayRefresh();
@@ -1021,6 +1029,7 @@ class ViewportGrid {
     this._scheduleDisplayRefresh();
     this.onActiveControllerChanged(this.activeController);
     if (this.onPanesChanged) this.onPanesChanged();
+    if (this.onLayoutChanged) this.onLayoutChanged();
   }
 
   setCurrentStudy(studyUid) {
@@ -1078,6 +1087,7 @@ class ViewportGrid {
     });
     this.onActiveControllerChanged(this.activeController);
     if (this.onPanesChanged) this.onPanesChanged();
+    if (this.onLayoutChanged) this.onLayoutChanged();
   }
 
   // A study in several panes: the active pane's selection leads its queue, else the first pane's; the others'
@@ -1207,11 +1217,7 @@ class ViewportGrid {
         entry = await this.studyStore.getOrLoadStudy(studyUid, loadTriggeredAt);
       }
       if (controller.destroyed || (byProtocol && (controller.userAssigned || (options.isStale && options.isStale())))) return;
-      // Patient safety: a secondary-screen pane only ever shows the current patient. Fails
-      // closed: without a guard installed nothing goes on a secondary screen.
-      if (controller.surfaceId && controller.surfaceId !== ViewportGrid.MAIN_SURFACE && !(this.surfaceStudyGuard && this.surfaceStudyGuard(entry))) {
-        throw new Error("Not shown on the secondary screen: a different patient");
-      }
+      this.checkStudy(controller, entry);
       if (options && options.prefetch === "series") this.studyStore.enqueueSingleSeriesPrefetch(entry, seriesIndex);
       else this.studyStore.initializeStudyPrefetchQueue(entry);
       // The pane's display rule is for this series only; without one (the reader's choice) none.
@@ -1226,10 +1232,17 @@ class ViewportGrid {
     }
   }
 
+  // Patient safety: throws when `entry` may not go in this pane (studyGuard). Every load of a pane asks
+  // (ViewportController.loadStudySeries), and so does an overlay (PaneFusion).
+  checkStudy(controller, entry) {
+    const main = (controller.surfaceId || ViewportGrid.MAIN_SURFACE) === ViewportGrid.MAIN_SURFACE;
+    if (this.studyGuard ? !this.studyGuard(entry) : !main) throw new Error("Not shown: this may be a different patient");
+  }
+
   // ---- Display rules across panes (docs/hanging-screens.md section 7) ----
 
   // A screen's true-size calibration: millimetres per CSS pixel of surface `surfaceId` (ViewportGrid.MAIN_SURFACE for
-  // this window), from the reading station's "Calibrate size"; null forgets it (96 dpi is assumed, "uncalibrated").
+  // this window), from the host's station (mmPerPx); null forgets it (96 dpi is assumed, "uncalibrated").
   setSurfaceCalibration(surfaceId, mmPerPx) {
     const id = surfaceId || ViewportGrid.MAIN_SURFACE;
     const value = Number(mmPerPx) > 0 ? Number(mmPerPx) : null;

@@ -369,8 +369,9 @@ It MUST be the same code the viewer runs when it opens, and be deterministic. It
 ## 7. Windows
 
 One viewer page is the **owner**: it holds the session, storage handles, decode workers and toolbar, and draws into panes in
-other windows (**surfaces**), one per extra screen. Surfaces never touch storage. That's the model of the surface code the viewer
-already has. Needed: ship the surface page, and replace the implicit `window.DVReadingStation` with a defined interface.
+other windows (**surfaces**), one per extra screen. Surfaces never touch storage. The surface
+page comes with the viewer (`src/surface/index.html`); the host's side is `HostStation`, the `station` option of `mount`. How to
+use it, and what the rules below can't promise, is in `docs/viewer.md` "More than one screen".
 
 ```ts
 interface HostStation {
@@ -424,7 +425,7 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
 | `study-complete` | Every instance is readable, none failed | `study`, `instances` |
 | `study-incomplete` | Loading ended with failures | `study`, `failed[]` |
 | `study-changed` | Objects were added or replaced while open | `study`, `added`, `replaced` |
-| `layout-changed` | Layout, pane contents or active pane changed | `LayoutState` |
+| `layout-changed` | Layout, pane contents or active pane changed | `LayoutState` (as in `docs/viewer.md` "Layout") |
 | `closed` | The session ended | `reason` |
 
 - `first-image` and `layout-ready` mean drawn, after the frame was presented, not merely decoded.

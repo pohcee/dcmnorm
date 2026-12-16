@@ -829,6 +829,7 @@ class ViewportController {
   // StudyEntry itself is owned by StudyStore and shared with the series accordion / other
   // panes - nothing here re-fetches or rebuilds series data.
   async loadStudySeries(studyEntry, seriesIndex) {
+    if (this.checkStudy) this.checkStudy(studyEntry);
     this.clearReserved();
     this._clearLoadFailure();
     this.studyEntry = studyEntry;
@@ -895,6 +896,29 @@ class ViewportController {
     if (this._loadFailureStatus != null) this.setStatusText(this._loadFailureStatus, this._loadFailureToken);
   }
 
+  // Whether the pane shows its series: a picture, a plane or a document, and not the message that one is to come.
+  get pictureShown() {
+    const $placeholder = this.$root.find(".viewer-placeholder");
+    if (this.$root.hasClass("mpr-awaiting-plane")) return false;
+    if ($placeholder[0].style.display === "none") return true;
+    // Nothing of such a series can be drawn: the message is what there is to see.
+    const shown = $placeholder.text() !== this._defaultPlaceholderText && this._containerInstanceKindAndList();
+    return !!shown && shown.kind === "other";
+  }
+
+  // Whether it says that its series, or what that refers to, can't be shown.
+  get loadFailed() {
+    if (this._loadFailureShown) return true;
+    const $placeholder = this.$root.find(".viewer-placeholder");
+    return !this.isReserved && $placeholder[0].style.display !== "none" && $placeholder.text() !== this._defaultPlaceholderText && !this.pictureShown;
+  }
+
+  // The instance of the document shown (a PDF, an SR, a KOS), or null.
+  shownDocument() {
+    const info = this._containerInstanceKindAndList();
+    return (info && info.instances[this.activeContainerInstanceIndex]) || null;
+  }
+
   get isReserved() {
     return this._reservedMessage != null;
   }
@@ -953,6 +977,7 @@ class ViewportController {
   // paintSource ("server" | "memory" | "opfs"; GPU paints leave it unset) is only for viewer
   // metrics - where the image just painted came from.
   updateQualityHud(status, { paintSource } = {}) {
+    if (this.onPainted) this.onPainted();
     this._reportPaintToMetrics(status, paintSource);
     const el = this.$root.find(".hud-quality");
     const nextMode = status ? status.mode : null;
@@ -2100,7 +2125,7 @@ class ViewportController {
         ? "True size needs an image with a pixel spacing"
         : this._screenMmPerCssPx()
           ? "Display at true size (1 mm of the image = 1 mm on this screen)"
-          : "Display at true size - this screen is not calibrated (96 dpi assumed; Reading station setup > Calibrate size)");
+          : "Display at true size - this screen is not calibrated (96 dpi assumed)");
 
     if (this.currentWindowCenter != null && this.currentWindowWidth != null) {
       const bounds = this.getWindowLevelBounds();

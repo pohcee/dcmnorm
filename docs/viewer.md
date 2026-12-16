@@ -68,6 +68,7 @@ const session = await mount(document.querySelector("#viewer"), {
   // or
   source,        // a StudySource instance, or { kind, options } for a kind registered with DVStudySource.register
   studyUid,      // with a source: the study to open (default: the newest of source.studies())
+  station,       // a HostStation: the other screens, and a window for each (see "More than one screen")
   sink,          // the write seam's StudySink (DcmnormViewer.sink()): an object is yours, null is none; left out, an opened provider gets DVSinks.defaultSinkFor(provider) (folder writes, else downloads) and a host source gets none
   // identity: the viewer keeps the name the user gives (asked once, in #dv-identity-modal) in localStorage under
   // "dv-identity-name". plugins.identity ({ current(): {name, id?} | null | Promise }) replaces it: the host's identity is used
@@ -79,6 +80,8 @@ const session = await mount(document.querySelector("#viewer"), {
 });
 await session.opened;   // { studyUid } once a study is open
 session.contract        // "1.0": the host contract (major.minor) this viewer implements
+session.on("layout-changed", (state) => {});   // -> a function that takes the listener off (see "Layout")
+session.layout, session.windows                // see "Layout" and "More than one screen"
 await session.close();  // closes the viewer (decode workers ended, listeners removed) and leaves the element empty
 ```
 
@@ -113,6 +116,113 @@ and the fonts of a PDF that is shown.
 on the same element or another, works. From the call of `close()` on, nothing of the closed session is drawn, in the
 page or in the next session, also when the source answers late: its requests are left without an answer, and the
 source's events are not heard any more.
+
+### More than one screen
+
+One page is the viewer's, the owner. It draws into windows that the host opens on other screens, the surfaces: the study
+is hung over all of them, each has the toolbar (whose Layout menu is for that screen), and shortcuts work in each. The
+host gives `mount` a `station`:
+
+```js
+const station = {
+  // Every screen that has a part in it. role "primary": the one this page is on; "viewer": gets a surface. Any other
+  // role is the host's own window. mmPerPx (millimetres per CSS pixel) is for true size; left out, 96 dpi is assumed.
+  screens: async () => [
+    { id: "left", role: "primary", bounds, mmPerPx: 0.23 },
+    { id: "right", role: "viewer", bounds, mmPerPx: 0.23 },
+  ],
+  // The window of that screen, or null when the browser blocked it.
+  openSurface: async (screenId) => {
+    const win = window.open("", `viewer-${screenId}`, "popup,left=1920,top=0,width=1920,height=1080");
+    if (win && win.location.href === "about:blank") win.location.replace("/viewer/src/surface/index.html");
+    return win;
+  },
+  focus() {},                          // brings the set to the front; called once after the windows were opened
+  onScreensChanged: (fn) => () => {},  // calls fn when screens came or went
+};
+await mount(element, { provider, station });
+session.windows.list();      // [{ screenId, state: "open" | "blank" | "closed" }], the "viewer" screens
+session.windows.closeAll();  // closes them, also after session.close()
+```
+
+- **The page in the windows** is `viewer/src/surface/index.html`, from the same origin as the viewer's page. It needs
+  `script-src 'self'`, `style-src 'self'`, `font-src 'self'` and `img-src 'self' blob: data:`, loads
+  `../shell/viewer.css` beside it, and asks for nothing else. A page of the host's own will do too, if all it has is
+  `<script type="module" src=".../src/surface/index.js">`: everything in its body is replaced. Open it without
+  `noopener`, and give neither page a Cross-Origin-Opener-Policy that parts them: the viewer reaches into the window.
+- **The next study.** `session.close()` leaves the windows open and blank. The next `mount`, on the same page or on the
+  page loaded again, takes them over when `openSurface` returns them, which is what opening by name does (above); so no
+  window is opened anew, and nothing can be blocked.
+- **Screens that don't show.** Without a window (blocked, failed, closed by the reader) the study is on the others, and
+  a bar in the viewer says which screen is missing, with a button that opens it. A window that the reader closes doesn't
+  lay the others out again until the next hanging. `screens()` and `openSurface()` are waited for 2 s each; what comes
+  later is used when it comes.
+- **The open study stays on the page's own window.** When the screens change, a window closes or the Layout menu is
+  used, at least one pane of that window shows the study that was opened. A pane that the reader filled stays: if there
+  is no other, the window gets one pane more than was asked for.
+
+**Patient safety.** The viewer keeps to these, whatever the host does:
+
+1. Every window shows one patient: the open study, and studies with the same Patient ID and birth date. Both must be
+   there in both studies, or the other study is refused; with surfaces, also in the page's own window. This is checked
+   whenever a study goes in a pane or over one, and four times a second for what is on screen.
+2. A surface blanks itself within a second when its owner is gone, or has another study open than the surface shows. It
+   looks five times a second, by itself; it doesn't depend on the owner telling it.
+3. All surfaces are blank before anything of the next study is drawn in any window. A window that can't show within a
+   second that it is blank is closed.
+4. Every window says who the patient is: name, ID and date of birth, in the toolbar, or in a line of their own where the
+   toolbar has no room for the whole name. No image is there before that is.
+5. When the owner is closed, the surfaces close.
+
+**What these can't promise.** The surfaces and the owner are one program: windows of one origin that opened each other run
+in one process, on one thread.
+
+- While that thread is busy or hangs, nothing runs in any of them: a surface keeps its last picture for as long as it
+  lasts, longer than a second if need be, also when the owner's window is gone. Nothing new can be drawn meanwhile
+  either, so no second patient can come beside the first. If the process crashes, all of them go.
+- A browser may slow down or freeze a window that can't be seen (hidden, minimised). The rules then hold when it is seen
+  again: it covers itself before it is frozen, if the browser says so first (the `freeze` event), and looks at its owner
+  before it uncovers. A browser that freezes a window without saying so, and shows it again, shows its last picture
+  until the first check has run. No page can prevent that.
+- A picture that the operating system keeps of a window (a preview in the task bar, a remote session that stands still)
+  is out of the page's reach.
+- When the host takes longer than 3 s to give back windows that are open already, the next study is drawn without
+  waiting for them: rule 2 has blanked them by then, unless the window was frozen.
+
+### Layout
+
+```js
+session.layout.get();               // a LayoutState
+await session.layout.set(state);    // lays out, and resolves with what was applied
+await session.layout.applyProtocol("builtin:mpr-quad");   // a hanging protocol by its id, as the Protocol menu does
+const off = session.on("layout-changed", (state) => {});
+
+// LayoutState
+{
+  screens: [{ screenId: "left", rows: 1, cols: 2, panes: [
+    { study, series, sop, frame, view: "stack", state: "ready" },
+    { view: "stack", state: "empty" },
+  ] }],
+  active: { screenId: "left", pane: 0 },
+  protocol: { id, name },           // the hanging protocol in force, if one is
+}
+```
+
+- `screens` has the page's own window first, whose `screenId` is the primary screen's ("main" without a `station`), then
+  each surface that shows the study. It is empty until the study is laid out, and after `close()`. Panes go row by row.
+- `view` is `"stack"`, `"tiles"`, `"slide"`, `"document"`, `"axial"`, `"coronal"`, `"sagittal"`, `"oblique"` or `"3d"`.
+  `frame` is there for a file with several frames, and counts from 0. A plane or a volume has no `sop`.
+- `state` is `"empty"`, `"waiting"` (nothing to see yet, or a pane kept for a prior), `"ready"` (a picture is shown, of
+  whatever quality) or `"failed"`. `"partial"` is not given yet.
+- `set(state)` lays out the screens it names and leaves the others. It ends the protocol, and the panes count as the
+  reader's choice. Layouts are 1x1, 1x2, 1x3, 1x4, 2x2, 2x4 and 3x3 (rows x columns): anything else gets the smallest
+  that holds it, or 3x3. `view` can ask for a stack, `"axial"`, `"coronal"`, `"sagittal"` and `"3d"`. Without a `study`
+  a series is of the open one. A pane that can't show what was asked (a series that isn't there, another patient's
+  study) is `"failed"`. `set` resolves when every pane has its series; the pictures come after it.
+- `set` and `applyProtocol` wait for a study that is being opened, and reject with an `AbortError` once the session is
+  closed. `applyProtocol` rejects for an id that there isn't.
+- `layout-changed` comes after the layout, what a pane shows (scrolling too) or the active pane has changed, at most ten
+  times a second, and never twice with the same state. It carries UIDs and the protocol's name, nothing of the patient.
 
 **Names before the first mount.** `DVStudySource.register`, `DVProviders`, `DVHooks` and the other `DV*` names below are
 there once the scripts are loaded. `mount` loads them; to use one earlier, `await load(element)` first (`load` is
@@ -881,9 +991,10 @@ Such a range is not a window that anybody set: a saved measurement or view of th
   doesn't apply the LUT, `dcmnorm` does.
 - **Windows below 1.** A window that the reader sets by dragging is the DICOM linear one, which has no widths below 1. An
   image of very small values (a rescale slope of 0.001) opens in its own range, but can't be adjusted finely by a drag.
-- **Multi-window.** The local viewer has no multi-window reading station. A host that adds secondary screens gets the
-  same viewport-kind toolbar and context menu there as in the main window (see
-  [Tools by viewport kind](#tools-by-viewport-kind)).
+- **Multi-window.** The viewer's own page has one window; more need a host
+  (see [More than one screen](#more-than-one-screen)). Dialogs (metadata, saving, the histogram) and the status line are
+  in the page's own window, also for a pane on another screen. `session.layout` doesn't set oblique planes, tiles or
+  zoom and window.
 - **Thumbnails.** When a series' thumbnail is replaced while the page is open (a reload adds a THUMBNAIL level, a
   key image's picture changes), the earlier picture's object URL is not revoked: an image on the page may still show
   it. Each is one small JPEG, held until the page closes.

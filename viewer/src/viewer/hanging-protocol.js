@@ -805,7 +805,8 @@ function spineLevels(study) {
 const hpIntersects = (a, b) => [...a].some((value) => b.has(value));
 
 // The prior to hang next to `current`, or null. Rows: { studyInstanceUID, studyDate, studyTime, studyDescription,
-// modalities, accessionNumber } (optionally bodyParts). The date filter and order are SurfaceManager.pickPriors'.
+// modalities, accessionNumber } (optionally bodyParts). A prior is dated on or before the
+// current study (one without a date is none); the most recent comes first.
 // An unknown modality family on either side is no match: a knee hung beside a chest misleads.
 // Two studies that share only the spine have to share a level of it when both name theirs and no word could be one
 // more (a lumbar spine says nothing about a cervical one). With a level known for the current study, a spine prior

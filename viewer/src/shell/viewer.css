@@ -2667,8 +2667,6 @@
 }
 /* app/css/viewer.css */
 .dv-viewer:not(#_) { position: relative; contain: strict; container: dv-viewer / size; height: 100%; background: var(--bg-darker); color: var(--text-light); padding-top: 70px; padding-bottom: 30px; }
-.dv-viewer:not(#_).embedded-viewer { padding-top: 0; }
-.dv-viewer:not(#_).embedded-viewer nav.navbar { display: none; }
 .dv-viewer:not(#_) .viewer-shell { display: grid; grid-template-columns: 180px minmax(0, 1fr); grid-template-rows: auto 1fr; gap: 0; height: 100%; padding: 0; }
 .dv-viewer:not(#_) .viewer-card { background: var(--card-bg); overflow: hidden; display: flex; flex-direction: column; min-height: 0; height: 100%; }
 .dv-viewer:not(#_) .viewer-card-series { grid-row: 2; grid-column: 1; }
@@ -3054,8 +3052,14 @@
 .dv-viewer:not(#_) .surface-bar .glyphicon-warning-sign { color: #f0ad4e; }
 .dv-viewer:not(#_) .surface-bar-text { flex: 1 1 280px; }
 .dv-viewer:not(#_) .surface-bar .close { color: #fff; opacity: 0.8; text-shadow: none; margin-left: 4px; }
-.dv-viewer:not(#_).station-viewer .surface-bar { top: 42px; }
 .dv-viewer:not(#_) .surface-bar-help { flex: 1 1 100%; font-size: 12px; opacity: 0.9; }
+.dv-viewer:not(#_).surface-page { display: flex; flex-direction: column; height: 100%; padding: 0; overflow: hidden; }
+.dv-viewer:not(#_) .surface-content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.dv-viewer:not(#_) .surface-patient { padding: 4px 10px; font-weight: 600; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.dv-viewer:not(#_) .surface-patient[hidden] { display: none; }
+.dv-viewer:not(#_) .surface-area { position: relative; flex: 1; min-height: 0; display: flex; }
+.dv-viewer:not(#_) .surface-area > .viewport-grid { flex: 1; min-width: 0; min-height: 0; }
+.dv-viewer:not(#_) .surface-cover { flex: 1; align-items: center; justify-content: center; color: var(--text-muted); font-size: 16px; }
 .dv-viewer:not(#_) .viewer-statusbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1035; height: 30px; padding: 0 10px; background: var(--navbar-bg); border-top: 1px solid var(--border-color); color: var(--text-light); display: flex; align-items: center; gap: 10px; font-size: 12px; }
 .dv-viewer:not(#_) .viewer-statusbar .status-left, .dv-viewer:not(#_) .viewer-statusbar .status-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .dv-viewer:not(#_) .viewer-statusbar .status-left { flex: 0 0 auto; }

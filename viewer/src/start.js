@@ -2,8 +2,9 @@
 // mount(), which passes its options on. DV.DcmnormViewer is the viewer's own name for it. A classic script, loaded
 // after viewer-main.js; Node tests load it through the module.exports guard.
 //
-//   DcmnormViewer.start({ provider? | source?, studyUid?, sink?, plugins?, branding?, frameIndexCache?, wholeReadMaxBytes? })
-//       -> Promise<{ close(): Promise<void>, opened, supported }>
+//   DcmnormViewer.start({ provider? | source?, studyUid?, station?, sink?, plugins?, branding?, frameIndexCache?,
+//                         wholeReadMaxBytes? })
+//       -> Promise<{ close(): Promise<void>, opened, supported, on, layout, windows }>
 //     provider  a StudyFileProvider (spec section 5.1, src/core/providers/): opened at once, without the pick screen.
 //               Without a provider or a source the open screen is shown (pickers, drop, launch queue).
 //     source    a host's own StudySource (src/viewer/study-source.js), opened at once like a provider: an instance (it has
@@ -13,6 +14,9 @@
 //               chooser, else the study opened is `studyUid`. provider and source together, a source that is neither
 //               shape, or an unregistered kind reject start() with a TypeError.
 //     studyUid  with a source: the study to open (default: the newest of source.studies(), if it has that method).
+//     station   the host's HostStation (docs/viewer-host-contract.md section 7): the screens, and a window for each, with
+//               the page src/surface/index.html in it. The study is hung over all of them (src/viewer/surface-manager.js).
+//               One without screens() and openSurface() rejects start() with a TypeError.
 //     sink      the write seam's StudySink (spec section 5.3), DcmnormViewer.sink(): an object is the host's own, null is
 //               none. Left out: with an opened provider (the pickers or a host provider) DVSinks.defaultSinkFor(provider) (a
 //               DirectorySink over the opened folder when the browser can write files, else a DownloadSink), chosen once
@@ -38,6 +42,12 @@
 //   again: `opened` waits for a pick that opens.
 //   `supported` is false when this browser can't run the viewer (no WebGL 2, module workers or WebAssembly: feature
 //   detection, never a UA check), in which case the start screen says so and nothing is started.
+//   on(name, fn) -> off: session events (src/viewer/session-events.js): "layout-changed" with layout.get().
+//   layout: { get(), set(state), applyProtocol(id) } (src/viewer/layout-state.js). set and applyProtocol wait for a study
+//   that is being opened, and reject with an AbortError once the session is closed.
+//   windows: { list() -> [{ screenId, state: "open" | "blank" | "closed" }], closeAll() }, for the screens of `station`
+//   other than this page's. close() leaves the windows open and blank for the next session; closeAll() closes them, also
+//   after close().
 //   One session at a time: start() while one runs rejects; close() it first.
 //   DcmnormViewer.clearFrameIndexCache() -> Promise<void>: forgets every stored frame index (the IndexedDB cache, and
 //   the running session's own frameIndexCache).
@@ -132,21 +142,60 @@
       var bad = sourceProblem(opts.source);
       if (bad) return Promise.reject(new TypeError("DcmnormViewer.start: " + bad));
     }
+    if (opts.station) {
+      var wrong = root.DVHostStation.problem(opts.station);
+      if (wrong) return Promise.reject(new TypeError("DcmnormViewer.start: " + wrong));
+    }
     if (root.DVBranding && DV.root) root.DVBranding.applyBranding(DV.root, opts.branding);
 
     var shell = null;
     var teardown = null;
     var unwire = null;
     var closed = false;
+    var events = new DV.SessionEvents();
+    var left = []; // the windows on other screens, after close()
+    var begun = null; // settles with `teardown` once the viewer runs; rejected when it doesn't come to that
+    var ofViewer = function (use) {
+      if (closed || !begun) return Promise.reject(abortError());
+      return begun.then(function () {
+        if (closed) throw abortError();
+        return use(teardown.layout);
+      });
+    };
     var session = {
       supported: true,
       opened: null,
+      on: function (name, fn) {
+        return events.on(name, fn);
+      },
+      layout: Object.freeze({
+        get: function () {
+          return teardown ? teardown.layout.get() : { screens: [], active: { screenId: "main", pane: 0 } };
+        },
+        set: function (state) {
+          return ofViewer(function (layout) { return layout.set(state); });
+        },
+        applyProtocol: function (id) {
+          return ofViewer(function (layout) { return layout.applyProtocol(id); });
+        },
+      }),
+      windows: Object.freeze({
+        list: function () {
+          return teardown ? teardown.surfaces.list() : [];
+        },
+        closeAll: function () {
+          if (teardown) teardown.surfaces.closeAll();
+          left.forEach(function (win) { win.close(); });
+          left = [];
+        },
+      }),
       close: function () {
         if (!closed) {
           closed = true;
           if (shell) shell.close();
-          if (teardown) teardown();
+          if (teardown) left = teardown();
           if (unwire) unwire();
+          events.close();
           shell = teardown = unwire = null;
           if (current && current.session === session) current = null;
         }
@@ -196,9 +245,10 @@
       if (opts.sink === undefined && got.provider && root.DVSinks && current && current.session === session) {
         current.sink = root.DVSinks.defaultSinkFor(got.provider, root);
       }
-      teardown = DV.startViewer(got.source, got.studyUid);
+      teardown = DV.startViewer(got.source, got.studyUid, { station: opts.station || null, events: events });
       return { studyUid: got.studyUid };
     });
+    begun = session.opened;
     session.opened.catch(function (error) {
       if (error && error.name === "AbortError") return;
       // A provider that could not be opened is the host's to handle (opened rejects); the page already says why.

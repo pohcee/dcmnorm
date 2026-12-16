@@ -9,6 +9,7 @@
 // (shell/load.js), the workers, the wasm module, the fonts and the images come from addresses relative to this module.
 //   session.contract  "1.0", the contract version (major.minor)
 //   session.opened    resolves with { studyUid } once the study is open
+//   session.on(name, fn), session.layout, session.windows   src/start.js
 //   session.close()   closes the viewer and leaves the element empty; then mount works again, there or elsewhere
 // One viewer at a time on a page: mount rejects while one is there.
 // An error the host can act on has a `code`: DV_CONTRACT_MISMATCH (options.storage is of another contract major;
@@ -57,11 +58,6 @@ function build() {
     for (const template of parent.querySelectorAll("template")) apply(template.content);
   };
   apply(root);
-  // A reading station's primary window: the station's own window has the top bar (viewer.css .embedded-viewer).
-  const station = globalThis.DVReadingStation;
-  if (globalThis.DV_MODE !== undefined && globalThis.DV_MODE !== "local" && station && station.isChromeless(window)) {
-    root.classList.add("embedded-viewer", "station-viewer");
-  }
   return root;
 }
 
