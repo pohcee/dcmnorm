@@ -1585,15 +1585,27 @@ fn junk_resume_is_ignored() {
     }
 }
 
-/// Counts the bytes asked for.
+/// Counts the reads and the bytes asked for.
 struct Metered<'a> {
     inner: Cursor<&'a [u8]>,
     bytes: u64,
+    reads: usize,
+}
+
+impl<'a> Metered<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            inner: Cursor::new(bytes),
+            bytes: 0,
+            reads: 0,
+        }
+    }
 }
 
 impl Read for Metered<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         self.bytes += buf.len() as u64;
+        self.reads += 1;
         self.inner.read(buf)
     }
 }
@@ -1607,28 +1619,25 @@ impl Seek for Metered<'_> {
 /// Following a growing file with the last result in hand reads each item header about once.
 #[test]
 fn resumed_prefixes_do_not_read_the_file_again() {
-    let frames: Vec<Vec<Vec<u8>>> = (0..1000)
-        .map(|_| vec![fragment(true, 3000, 1), fragment(false, 3000, 2)])
+    let frames: Vec<Vec<Vec<u8>>> = (0..200)
+        .map(|_| vec![fragment(true, 20_000, 1), fragment(false, 20_000, 2)])
         .collect();
-    let one: Vec<Vec<Vec<u8>>> = (0..1000).map(|_| vec![fragment(true, 6000, 1)]).collect();
+    let one: Vec<Vec<Vec<u8>>> = (0..200).map(|_| vec![fragment(true, 40_000, 1)]).collect();
     for (name, bytes, listed) in [
         (
             "BOT",
             encapsulated_part10(&frames, BotMode::Correct, false),
-            989,
+            196,
         ),
         (
             "no table",
             encapsulated_part10(&one, BotMode::Empty, false),
-            989,
+            196,
         ),
     ] {
         let (mut resume, mut total, mut first) = (None, 0, 0);
         for step in 1..=100 {
-            let mut source = Metered {
-                inner: Cursor::new(&bytes),
-                bytes: 0,
-            };
+            let mut source = Metered::new(&bytes);
             let options = IndexFramesOptions {
                 available: Some((bytes.len() * step / 100) as u64),
                 resume: resume.take(),
@@ -1649,8 +1658,43 @@ fn resumed_prefixes_do_not_read_the_file_again() {
         assert!(first < 8192 + 6000, "{name}: {first} bytes");
         // Per call: the header, the table, the sample. Once: 16 bytes per fragment.
         let per_call = first + 16 * super::frame_index::RESUME_SAMPLES as u64 + 5000;
-        let bound = 100 * per_call + 16 * 2100;
+        let bound = 100 * per_call + 16 * 450;
         assert!(total < bound, "{name}: {total} bytes, bound {bound}");
-        assert!(total < bytes.len() as u64 / 2, "{name}: {total} bytes");
+        assert!(total < bytes.len() as u64 / 5, "{name}: {total} bytes");
     }
+}
+
+/// Small fragments and the header are read in blocks, not one by one: few reads, and over a
+/// growing file not more bytes than about the file's.
+#[test]
+fn prefixes_read_small_fragments_and_headers_in_blocks() {
+    let frames: Vec<Vec<Vec<u8>>> = (0..2000).map(|_| vec![fragment(true, 3000, 1)]).collect();
+    let bytes = encapsulated_part10(&frames, BotMode::Empty, false);
+    let (mut resume, mut total, mut reads) = (None, 0, 0);
+    for step in 1..=20 {
+        let mut source = Metered::new(&bytes);
+        let options = IndexFramesOptions {
+            available: Some((bytes.len() * step / 20) as u64),
+            resume,
+            ..IndexFramesOptions::default()
+        };
+        resume = index_frames(&mut source, &options).unwrap().resume;
+        total += source.bytes;
+        reads += source.reads;
+    }
+    assert!(total < bytes.len() as u64 * 3 / 2, "{total} bytes");
+    assert!(reads < 20 * 50 + bytes.len() / 50_000, "{reads} reads");
+
+    // About 1 MB of header.
+    let frames: Vec<Vec<Vec<u8>>> = (0..60_000).map(|_| vec![fragment(true, 10, 1)]).collect();
+    let bytes = encapsulated_part10(&frames, BotMode::Empty, true);
+    let available = index_default(&bytes).value_offset;
+    assert!(available > 960_000);
+    let mut source = Metered::new(&bytes);
+    let options = IndexFramesOptions {
+        available: Some(available),
+        ..IndexFramesOptions::default()
+    };
+    assert!(index_frames(&mut source, &options).unwrap().pixel.is_some());
+    assert!(source.reads < 40, "{} reads", source.reads);
 }

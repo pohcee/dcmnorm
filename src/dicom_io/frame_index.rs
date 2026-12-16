@@ -41,8 +41,10 @@ pub struct IndexFramesOptions {
     /// the source is whole.
     pub available: Option<u64>,
     /// [`FrameIndex::resume`] of an earlier index of the same file: the fragments it walked
-    /// aren't read again. It changes what is read, never the result; one that doesn't fit the
-    /// file (or is junk) is ignored.
+    /// aren't read again. Valid only while the bytes that were there then stay the same: drop it
+    /// when the download starts again or the object is replaced, or the spans can be wrong, also
+    /// in a complete index. Only a sample of the fragments is checked; a misfit that is noticed
+    /// (another header or size, junk) is ignored.
     pub resume: Option<Vec<u32>>,
 }
 
@@ -134,7 +136,7 @@ pub struct FrameIndex {
     /// Never set together with `unsupported`, which is final: more bytes don't give spans.
     pub need_bytes: Option<u64>,
     /// With `need_bytes`, once fragments were walked: what they are, for
-    /// [`IndexFramesOptions::resume`] of the next index of the same file. Opaque.
+    /// [`IndexFramesOptions::resume`] of the next index of the same, unchanged file. Opaque.
     pub resume: Option<Vec<u32>>,
     /// The source bytes `[0, pixel_data_offset)`; empty without Pixel Data.
     pub header: Vec<u8>,
@@ -145,8 +147,12 @@ const SEQUENCE_DELIMITER: Tag = Tag(0xFFFE, 0xE0DD);
 /// The refill after a fragment longer than the window: its successor's header is all we need.
 const SMALL_REFILL: usize = 64 * 1024;
 
-/// The refill of a narrow walk after a fragment a quarter as long or less: several headers at once.
-const NARROW_REFILL: usize = 4096;
+/// A narrow walk reads a [`SMALL_REFILL`] block after a fragment up to this long (several headers
+/// at once), else each header alone.
+const NARROW_BLOCKS: usize = SMALL_REFILL / 4;
+
+/// The first read of the header in [`Preambled::buffered`].
+const FIRST_BLOCK: usize = 8 * 1024;
 
 const PREAMBLE_LEN: u64 = 128;
 
@@ -157,6 +163,8 @@ struct Preambled<'a, R: ?Sized> {
     lead: u64,
     end: u64,
     pos: u64,
+    /// The most one read takes.
+    block: usize,
 }
 
 impl<'a, R: Read + Seek + ?Sized> Preambled<'a, R> {
@@ -166,7 +174,18 @@ impl<'a, R: Read + Seek + ?Sized> Preambled<'a, R> {
             lead,
             end,
             pos: 0,
+            block: usize::MAX,
         }
+    }
+
+    /// For a source without read-ahead that is asked again and again: the first block is small,
+    /// as most headers are, and each is twice the last, up to [`SMALL_REFILL`].
+    fn buffered(mut self, growing: bool) -> BufReader<Self> {
+        if !growing {
+            return BufReader::new(self);
+        }
+        self.block = FIRST_BLOCK;
+        BufReader::with_capacity(SMALL_REFILL, self)
     }
 }
 
@@ -179,8 +198,11 @@ impl<R: Read + Seek + ?Sized> Read for Preambled<'_, R> {
             return Ok(n);
         }
         let there = (self.lead.saturating_add(self.end)).saturating_sub(self.pos);
-        let len = there.min(buf.len() as u64) as usize;
+        let len = there.min(buf.len().min(self.block) as u64) as usize;
         let n = self.inner.read(&mut buf[..len])?;
+        if self.block < SMALL_REFILL {
+            self.block *= 2;
+        }
         self.pos += n as u64;
         Ok(n)
     }
@@ -323,8 +345,8 @@ fn io_error(source: std::io::Error, context: &'static str) -> ReadError {
 /// `fragments` counts those found so far, and `method` is `None` while the Basic Offset Table
 /// isn't all there.
 ///
-/// Such an index reads the header, the Basic Offset Table and 16 bytes per fragment (4 KiB
-/// together where fragments are up to 1 KiB). With [`IndexFramesOptions::resume`] it reads only
+/// Such an index reads the header, the Basic Offset Table and 16 bytes per fragment (64 KiB
+/// blocks where fragments are up to 16 KiB). With [`IndexFramesOptions::resume`] it reads only
 /// the new fragments', and those of at most [`RESUME_SAMPLES`] old ones to check them.
 pub fn index_frames<R: Read + Seek + ?Sized>(
     source: &mut R,
@@ -372,7 +394,8 @@ pub fn index_frames<R: Read + Seek + ?Sized>(
         .read_preamble(ReadPreamble::Always)
         .from_reader_deferring(
             Watched {
-                inner: BufReader::new(Preambled::new(&mut *source, lead, there)),
+                inner: Preambled::new(&mut *source, lead, there)
+                    .buffered(options.available.is_some()),
                 progress: &progress,
             },
             None,
@@ -1268,8 +1291,8 @@ fn known_fragments<R: Read + Seek + ?Sized>(
 
 /// Windowed reads over an encapsulated value: a refill reads `window` bytes at the position
 /// asked for, or [`SMALL_REFILL`] bytes right after a fragment longer than the window was
-/// skipped. With `extent.narrow`, only what was asked for, or [`NARROW_REFILL`] bytes after a
-/// small fragment. Never reads past `extent.there`.
+/// skipped. With `extent.narrow`, only what was asked for, or such a block after a small
+/// fragment ([`NARROW_BLOCKS`]). Never reads past `extent.there`.
 struct Walker<'a, R: ?Sized> {
     source: &'a mut R,
     extent: Extent,
@@ -1380,8 +1403,8 @@ impl<'a, R: Read + Seek + ?Sized> Walker<'a, R> {
             }
             let length = length as usize;
             refill = if extent.narrow {
-                if length <= NARROW_REFILL / 4 {
-                    NARROW_REFILL
+                if length <= NARROW_BLOCKS {
+                    SMALL_REFILL
                 } else {
                     0
                 }

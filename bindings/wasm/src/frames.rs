@@ -77,7 +77,7 @@ export interface FrameIndex {
   needBytes?: number;
   /**
    * With needBytes, once encapsulated fragments were seen: what was learnt about them (about 4 bytes each). Opaque, and
-   * structured-cloneable. Hand it back as options.resume of the next call on the same file.
+   * structured-cloneable. Hand it back as options.resume of the next call on the same, unchanged file.
    */
   resume?: Uint32Array;
   method: 'native' | 'eot' | 'bot' | 'scan' | null;
@@ -134,12 +134,18 @@ export interface IndexFramesOptions {
   /**
    * Only bytes [0, availableBytes) are there yet: nothing beyond is read, and frames that aren't whole in them are left
    * out (see FrameIndex.needBytes). The source's size is the whole file's. Its size or more: as without the option.
+   *
+   * One call reads and parses the header, and reads the Basic Offset Table and 16 bytes per encapsulated fragment there
+   * (64 KiB blocks where fragments are up to 16 KiB); with resume only the new fragments' and up to 32 old ones'. So
+   * don't call for every chunk that arrives: once needBytes is there, at most a few times a second or every few tens of
+   * megabytes. The reads are many and small: read from a sync access handle, not a Blob.
    */
   availableBytes?: number;
   /**
    * The resume field of an earlier result for the same file, at any shorter or longer prefix: the fragments it covers
-   * aren't read again, but for a sample that checks it. It changes what is read, never the result. One that doesn't fit
-   * the file, or anything else, is ignored.
+   * aren't read again. Valid only while the bytes that were there then stay the same. Drop it when the download starts
+   * again or the object is replaced: the spans can be wrong otherwise, also in a complete result. Only a sample of the
+   * fragments is checked; a misfit that is noticed (another header or size, junk) is ignored.
    */
   resume?: Uint32Array;
 }

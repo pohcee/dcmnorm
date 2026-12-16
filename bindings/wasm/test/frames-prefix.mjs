@@ -192,7 +192,7 @@ for (const resume of [null, 1, "junk", {}, [1, 2, 3], new Uint8Array(9), new Uin
 }
 assert.deepEqual(indexFrames(bytes, { resume: plain.resume }), whole);
 
-// Following a growing file reads each item header once, not the file again and again.
+// Following a growing file reads it about once at most (small fragments, in blocks), not again and again.
 {
   const file = encapsulated(400, 3, "bot");
   let read = 0, resume;
@@ -204,7 +204,7 @@ assert.deepEqual(indexFrames(bytes, { resume: plain.resume }), whole);
     );
     resume = index.resume;
   }
-  assert.ok(read < 100 * 16 * 1024, `${read} bytes read of a file of ${file.length}`);
+  assert.ok(read < 1.3 * file.length, `${read} bytes read of a file of ${file.length}`);
 }
 
 // Damage inside the prefix is the whole file's error; a source that fails to read is still that.
