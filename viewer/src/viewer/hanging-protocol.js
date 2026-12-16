@@ -1211,15 +1211,16 @@ function studyRefusal(source, open, other) {
   return same ? "" : refusedText("not among this patient's studies");
 }
 
-// What of `other`, which the source says is of the open study's patient, isn't as in the open study: {differs, unsaid, isNews},
-// the first two for a person to read ("Patient ID, name"; "" for none). Where `differs` or `isNews` is there, the study's own
-// details stand wherever it is shown: the window, which names the open study's patient, says nothing of them.
+// What of `other`, which the source says is of the open study's patient, isn't as in the open study: {differs, unsaid,
+// isNews}, the first two for a person to read ("Patient ID, name"; "" for none). Where `differs` or `isNews` is there,
+// the study's own details stand wherever it is shown: the window, which names the open study's patient, says nothing of
+// them.
 //   differs  other details, or ones that the open study doesn't have
 //   unsaid   ones that the open study has and `other` doesn't
 //   isNews   `other` has one that the open study has not said yet
-// That a study doesn't have a detail is known once a header of it is here (source.headed; a source without that has them
-// all). An issuer that only one of them has is neither. Names are compared without case, repeated spaces and empty components
-// at the end ("DOE^JANE^").
+// That a study doesn't have a detail is known once a header of it is here (source.headed; a source without that has
+// them all). An issuer that only one of them has is neither. Names are compared without case, repeated spaces and empty
+// components at the end ("DOE^JANE^").
 function otherDetails(source, open, other) {
   const out = { differs: "", unsaid: "", isNews: false };
   if (!open || !other || open.studyInstanceUID === other.studyInstanceUID || !source || typeof source.samePatient !== "function") return out;

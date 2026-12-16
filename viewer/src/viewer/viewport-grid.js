@@ -1107,7 +1107,8 @@ class ViewportGrid {
     });
   }
 
-  // Writes patientLinesOf()'s lines, one element a line (a low pane keeps each to one row: viewer.css .pane-low). -> the text
+  // Writes patientLinesOf()'s lines, one element a line (a low pane keeps each to one row: viewer.css .pane-low). ->
+  // the text
   static paintPatient(el, lines) {
     const text = lines.map((line) => line.text).join("\n");
     if (el.textContent !== text) {
@@ -1121,8 +1122,9 @@ class ViewportGrid {
     return text;
   }
 
-  // study: a StudyEntry, or {studyInstanceUID, summary} for one that isn't loaded -> [{kind, text}]: its own patient ("own")
-  // where the open study's details aren't all of them, then what differs ("differs") and what it doesn't say ("unsaid").
+  // study: a StudyEntry, or {studyInstanceUID, summary} for one that isn't loaded -> [{kind, text}]: its own patient
+  // ("own") where the open study's details aren't all of them, then what differs ("differs") and what it doesn't say
+  // ("unsaid").
   patientLinesOf(study) {
     const current = this.currentStudyUid ? this.studyStore.getEntry(this.currentStudyUid) : null;
     if (!study || !current) return [];

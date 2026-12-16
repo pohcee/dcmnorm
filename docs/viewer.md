@@ -500,13 +500,13 @@ are shown. Where a prior's Patient ID, its issuer, the birth date or the name is
 stand in its pane (also where it is overlaid, and on another screen), in the list of studies and in the documents
 window, with what differs ("Not as in the open study: Patient ID, name"). A name that differs only in case, spaces or
 carets at its end is the same. A Patient ID, birth date or name that the prior has and the open study lacks stands there
-too, at once, as nothing else on the screen would say it: it is called different once a header of the open study is here,
-and before that (or where its headers can't be had) the prior's own details are there without those words. One that the
-prior lacks and the open study has is said in other words and in no warning colour, in the same places: "Not said in this
-study: birth date", once a header of the prior is here. It never has the open study's value, and is the only line where
-nothing else differs. An issuer that only one of them has is neither. In a pane too low for every line these come first, a
-row for the patient, one for what differs (which wraps where the pane is narrow) and one for what isn't said, and are
-whole in their tooltip.
+too, at once, as nothing else on the screen would say it: it is called different once a header of the open study is
+here, and before that (or where its headers can't be had) the prior's own details are there without those words. One
+that the prior lacks and the open study has is said in other words and in no warning colour, in the same places: "Not
+said in this study: birth date", once a header of the prior is here. It never has the open study's value, and is the
+only line where nothing else differs. An issuer that only one of them has is neither. In a pane too low for every line
+these come first, a row for the patient, one for what differs (which wraps where the pane is narrow) and one for what
+isn't said, and are whole in their tooltip.
 
 What the viewer doesn't take from a host:
 - `open()` that hasn't answered in 30 seconds: `opened` is rejected with a code; for a prior its pane says so and it is
@@ -1678,9 +1678,9 @@ images (`src/viewer/documents-window.js`). The button opens a window of its own:
 drives, so it also exists in a viewer of local files. N is the number of rows the window lists: one per PDF or SC image, in the series
 list's order, titled by the document's own title, else its series description.
 
-- Its title and name carry the patient and the study: `Documents - SYNTHETIC ALPHA - CT CHEST, 2026-11-01`. At its top are
-  the study's own patient and, where a source names the patient's studies, what of that isn't as in the open study and what
-  the study doesn't say ("Not as in the open study: ...", "Not said in this study: ...").
+- Its title and name carry the patient and the study: `Documents - SYNTHETIC ALPHA - CT CHEST, 2026-11-01`. At its top
+  are the study's own patient and, where a source names the patient's studies, what of that isn't as in the open study
+  and what the study doesn't say ("Not as in the open study: ...", "Not said in this study: ...").
 - It follows the active pane's study. Another study in the active pane, another opened study, or a patient other than the opened
   study's closes it in the same turn, before the new study's first image is drawn. It shows nothing of another patient: the rule is
   that of the panes ("More than one screen", patient safety, rule 1).
