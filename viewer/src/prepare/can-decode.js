@@ -2,6 +2,7 @@
 // list of transfer syntaxes, so it changes with the build and not here.
 
 import { VIDEO_TRANSFER_SYNTAXES } from "../core/decode/video-ops.js";
+import { CODEC_UNSUPPORTED } from "../errors.js";
 
 const TRANSFER_SYNTAX = "00020010";
 const AVAILABLE_TRANSFER_SYNTAX = "00083002";
@@ -35,7 +36,7 @@ export function canDecodeWith(wasm) {
   return function canDecode(header, transferSyntax) {
     const ts = transferSyntaxOf(header, transferSyntax);
     if (!ts) return true;
-    const refused = { code: "DV_CODEC_UNSUPPORTED", detail: ts };
+    const refused = { code: CODEC_UNSUPPORTED, detail: ts };
     const syntax = known.get(ts);
     if (!syntax || !syntax.canReadDataset) return refused;
     if (!(Number(valueOf(header, ROWS)) > 0 && Number(valueOf(header, COLUMNS)) > 0)) return true;

@@ -17,7 +17,8 @@ It shows:
 It is **not for diagnostic use**.
 
 The code is in [`viewer/`](../viewer). Each release publishes it to the project's GitHub Pages site under `/viewer/`, as
-an installable app.
+an installable app, and as the npm package `dcmnorm-viewer` for a page of your own (see
+[The package](#the-package)).
 
 ## Run it locally
 
@@ -84,7 +85,7 @@ await session.close();  // closes the viewer (decode workers ended, listeners re
 
 `mount` builds the markup and loads the styles, the scripts, the workers, the wasm module, the fonts and the images, all
 from addresses relative to `src/index.js`. No bundler is needed: serve `viewer/src/` and `viewer/app/` side by side, as
-they are here.
+they are here, or the folder of [the package](#the-package), where that module is `index.js`.
 
 **What the page needs.**
 - A size for the element, its height above all: the viewer is as large as it, and without a height nothing is seen. The
@@ -229,6 +230,50 @@ again under the new name. After a download the bar says to add the files to the 
 - `DcmnormViewer.clearFrameIndexCache()` forgets every stored frame index. It is not immediate while a study is open:
   that session may still write a few entries under the old salt, which is harmless, since no later key can reach them.
 
+### The package
+
+`dcmnorm-viewer` on npm, or `npm run build:package` in `viewer/` (into `viewer/dist/package/`), is the viewer ready to
+serve: copy the folder to your own origin, under any path. It has no dependencies, and nothing in it asks for a file
+outside it. Keep it out of a bundle: a bundler moves the modules away from the files they ask for, so import `index.js`
+and `prepare.js` from where the folder is served, by an import map or as `external` (`hanging.js` can be bundled). It has
+the version of dcmnorm and dcmnorm-wasm; pin one exact version, since anything that its types don't
+name may change in any release.
+
+| Entry point | File | |
+| --- | --- | --- |
+| `dcmnorm-viewer` | `index.js` | `mount`, `load`, `CONTRACT` (this section) |
+| `dcmnorm-viewer/prepare` | `prepare.js` | [Preparing without a viewer](#preparing-without-a-viewer) |
+| `dcmnorm-viewer/hanging` | `hanging.js` | [What to fetch first, without a viewer](#what-to-fetch-first-without-a-viewer); `dcmnorm-viewer/hanging/vectors.json` are its test vectors |
+| none | `classic/dcmnorm-viewer.js` | the viewer for a page opened from disk, below |
+
+The types (`*.d.ts`) are those of the entry points, and of what a host writes by the
+[host contract](viewer-host-contract.md): `StudyStorage`, `PreparedStore`, `HostStation` and the others. What this
+version of the viewer doesn't use yet is marked so. The codes of `ErrorCode` are in `src/errors.js`.
+
+`LICENSE`, `NOTICE` and `licenses/` have the licence of everything in the package, the crates and the Rust standard
+library compiled into the WebAssembly included: keep them with the copy you serve.
+
+**A page opened from disk** (`file://`) can't load ES modules, start a worker from a file or `fetch`. For such a page
+`classic/` is the same viewer as plain scripts. Copy that folder and load its one script:
+
+```html
+<div id="viewer"></div>
+<script src="classic/dcmnorm-viewer.js"></script>
+<script>
+  DcmnormViewer.mount(document.querySelector("#viewer"), { /* as above */ });
+</script>
+```
+
+`window.DcmnormViewer` has what `index.js` exports. The script loads `dcmnorm-viewer.css`, `dcmnorm-wasm.js` and, for the
+first PDF, `pdf.js` from beside it, with elements, and starts its workers from `blob:` addresses. What differs:
+- It needs `DecompressionStream` with `"deflate-raw"`, and no module workers.
+- A policy needs `blob:` in `worker-src` and `data:` in `font-src` and `img-src`, as above.
+- pdf.js has none of its own files there: a PDF that doesn't embed its fonts is drawn with the computer's, and a JPEG
+  2000 or JBIG2 picture in a PDF may be missing.
+- `prepare` and `hanging` are not in it.
+
+On a web server use the modules: a browser loads only what it needs of them, and can stream the WebAssembly.
+
 ### Frame indexes and large files
 
 The built-in local source reads only the bytes of the frames it shows, whatever the file's size. When a file is opened,
@@ -314,12 +359,14 @@ wins over it.
 
 ## What to fetch first, without a viewer
 
-`viewer/src/hanging/index.js` is an ES module with the viewer's hanging protocols and prior selection and nothing else:
+`dcmnorm-viewer/hanging` (`viewer/src/hanging/index.js`) is an ES module with the viewer's hanging protocols and prior selection and nothing else:
 no DOM, no WebGL, no request. Load it in a page, a worker or Node to fetch a study before it is opened. It runs the
-viewer's own rules, so what it answers is what the viewer does when it opens the study.
+viewer's own rules, so what it answers is what the viewer does when it opens the study. In a page or a worker it leaves
+four names on `globalThis`, by which its own parts find each other: `DVPrivateTags`, `DVStudyStoreApi`, `DVHangingRules`
+and `DVSeriesParts`. A viewer on the same page is not affected.
 
 ```js
-import { planOpen, selectPrior, selectProtocol, validate, describe } from "./src/hanging/index.js";
+import { planOpen, selectPrior, selectProtocol, validate, describe } from "dcmnorm-viewer/hanging";
 
 const { priors, order, priorOrder } = planOpen({
   current: { summary, headers },           // headers: DICOM JSON (PS3.18 F.2)
@@ -367,13 +414,13 @@ of one spine level (`spineNames`), for a host that checks code of its own agains
 
 ## Preparing without a viewer
 
-`viewer/src/prepare/index.js` does the work of opening a study before anyone opens it, in a page that
+`dcmnorm-viewer/prepare` (`viewer/src/prepare/index.js`) does the work of opening a study before anyone opens it, in a page that
 shows nothing, and gives the results to the host to store. It uses the viewer's own decode workers and assembly, has no DOM
 or WebGL and sets no global. It is an ES module that loads dcmnorm-wasm as it is imported. The contract is
 [viewer-host-contract.md](viewer-host-contract.md) 5.1, 5.2 and 12.
 
 ```js
-import { createPreparer, canDecode } from "./src/prepare/index.js";
+import { createPreparer, canDecode } from "dcmnorm-viewer/prepare";
 
 const preparer = createPreparer({ workers: 2, maxMemoryBytes: 512 * 1024 * 1024 });
 const { listing, instances } = await handle.snapshot();

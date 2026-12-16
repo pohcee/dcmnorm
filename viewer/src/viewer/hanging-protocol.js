@@ -1276,5 +1276,5 @@ if (isModule) globalThis.DVHangingRules = rules;
 else Object.assign(DV, { BUILTIN_PROTOCOLS, hpStationPaneLimit, classifySeries, hpIsForProcessing, selectProtocol,
   protocolCandidates, studySummary, planSections, protocolHangsPrior, selectPrior, buildProtocolFromPanes, hpHangable,
   isSamePatient, hpPlaneFromOrientation });
-// At a file's top level `this` is undefined only in an ES module (a bundler keeps to that too).
-})((globalThis.DV = globalThis.DV || {}), this === undefined);
+// At a file's top level `this` is undefined only in an ES module (a bundler keeps to that too). That one leaves no DV.
+})(this === undefined ? {} : (globalThis.DV = globalThis.DV || {}), this === undefined);

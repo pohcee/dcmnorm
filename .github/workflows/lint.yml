@@ -118,6 +118,10 @@ jobs:
         run: |
           npm ci
           npm run sync-wasm
+      - name: Licences of the crates in the wasm build
+        # A crate that is new or changed in Cargo.lock: npm run build:licenses writes them again.
+        working-directory: viewer
+        run: npm run build:licenses -- --check
       - name: Unit tests
         working-directory: viewer
         run: npm test

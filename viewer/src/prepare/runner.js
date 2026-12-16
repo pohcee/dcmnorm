@@ -14,6 +14,9 @@
 
 import { createDecodePool } from "../core/decode/decode-pool.js";
 import { coded } from "../core/decode/frame-jobs.js";
+import { WORKERS_UNAVAILABLE } from "../errors.js";
+
+export { WORKERS_UNAVAILABLE };
 
 // The ops that leave a worker's memory as large as a volume (wasm memory never shrinks), or that are too long to be
 // left to finish when nobody wants them any more.
@@ -23,9 +26,6 @@ const TRAP_RE = /\bunreachable\b|out of (bounds|memory)|allocation failed/i;
 
 // How long a job that nobody waits for any more may go on.
 const ABANDONED_MS = 2000;
-
-/** The code of a task that no worker could be started for. */
-export const WORKERS_UNAVAILABLE = "DV_WORKERS_UNAVAILABLE";
 
 const closedError = () => coded("LOCAL_SOURCE_CLOSED", "the preparer is closed");
 

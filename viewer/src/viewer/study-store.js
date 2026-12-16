@@ -3973,5 +3973,5 @@ else Object.assign(DV, { instanceOrderValue, headerFrameRate, getFrameCountForIn
   getGpuVolumeCacheKey, getGpuFrameCacheKey, SLAB_STACK_PERMANENT_CODES, decodeGpuStackTextureResponse,
   getGpuStackCacheKey, purgeLossyFramesForInstance, purgeLossyFramesForSeries, findInstanceMetadataInStudy, StudyStore
   });
-// At a file's top level `this` is undefined only in an ES module (a bundler keeps to that too).
-})((globalThis.DV = globalThis.DV || {}), globalThis.DV.$, this === undefined);
+// At a file's top level `this` is undefined only in an ES module (a bundler keeps to that too). That one leaves no DV.
+})(...(this === undefined ? [{}, undefined, true] : [(globalThis.DV = globalThis.DV || {}), globalThis.DV.$, false]));

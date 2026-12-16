@@ -30,9 +30,9 @@ test("vendored wasm binary reports the VERSION it was stamped with", async () =>
   assert.equal(glue.version(), fs.readFileSync(path.join(dir, "VERSION"), "utf8").trim());
 });
 
-// Every vendored package is declared in NOTICE with the licence file it ships, and the npm package carries the
-// viewer's own LICENSE (the repo's, copied) and NOTICE.
-test("NOTICE lists every vendored package and its licence files; the package ships LICENSE", () => {
+// Every vendored package is declared in NOTICE with the licence file it ships. What the npm package carries of them is
+// test/package-build.test.js's.
+test("NOTICE lists every vendored package and its licence files; LICENSE is the repository's", () => {
   const notice = fs.readFileSync(path.join(root, "NOTICE"), "utf8");
   const vendor = path.join(root, "app/vendor");
   for (const pkg of fs.readdirSync(vendor)) {
@@ -46,8 +46,6 @@ test("NOTICE lists every vendored package and its licence files; the package shi
     }
   }
   assert.equal(fs.readFileSync(path.join(root, "LICENSE"), "utf8"), fs.readFileSync(path.join(root, "..", "LICENSE"), "utf8"));
-  const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
-  for (const f of ["LICENSE", "NOTICE"]) assert.ok(pkg.files.includes(f), `package.json files has ${f}`);
   assert.ok(!notice.includes("../LICENSE"), "NOTICE points inside the package");
 });
 

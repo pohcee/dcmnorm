@@ -13,6 +13,7 @@
 // One viewer at a time on a page: mount rejects while one is there.
 // An error the host can act on has a `code`: DV_CONTRACT_MISMATCH (options.storage is of another contract major;
 // nothing was drawn), DV_UNSUPPORTED.
+import { CONTRACT_MISMATCH, UNSUPPORTED } from "./errors.js";
 import { MARKUP } from "./shell/markup.js";
 import { loadScripts } from "./shell/load.js";
 import { bindPage, discard } from "./shell/jquery-private.js";
@@ -37,11 +38,11 @@ function checkOptions(options) {
   const [, major] = /^(\d+)\.\d+$/.exec(storage.contract) || [];
   if (major !== CONTRACT.split(".")[0]) {
     throw coded(
-      "DV_CONTRACT_MISMATCH",
+      CONTRACT_MISMATCH,
       `the storage is made for contract ${storage.contract}, this viewer for ${CONTRACT}`,
     );
   }
-  throw coded("DV_UNSUPPORTED", "this version of the viewer can't open a study from a storage yet");
+  throw coded(UNSUPPORTED, "this version of the viewer can't open a study from a storage yet");
 }
 
 // The viewer's element, hidden until its styles are there. Style attributes are set through the style object: a policy
