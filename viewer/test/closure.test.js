@@ -13,7 +13,9 @@ test("page closure is complete", async () => {
   for (const f of files) assert.ok(fs.statSync(path.join(ROOT, f)).isFile(), `${f} exists under viewer/`);
   assert.ok(files.every((f) => f.startsWith("app/") || f.startsWith("src/")), "the page loads only from app/ and src/");
   assert.ok(files.includes("app/vendor/dcmnorm-wasm/dcmnorm_wasm.js"), "the wasm module is in the closure");
-  for (const f of ["src/index.js", "src/shell/load.js", "src/shell/viewer.css", "src/viewer/viewer-main.js"]) assert.ok(files.includes(f), `${f} is in the closure`);
+  for (const f of ["src/index.js", "src/shell/load.js", "src/shell/viewer.css", "src/viewer/viewer-main.js"]) {
+    assert.ok(files.includes(f), `${f} is in the closure`);
+  }
   assert.ok(files.includes("src/core/decode/decode-worker.js"), "the decode worker is in the closure");
   assert.ok(files.includes("app/vendor/pdfjs-5.7.284/pdf.min.js"), "pdf.js is in the closure");
   assert.deepEqual(collectAppFiles(), files, "the defaults are viewer/ and app/index.html");

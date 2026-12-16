@@ -9,48 +9,52 @@ const { hostPage, expectImage } = require("./host-page");
 const CSS = fs.readFileSync(path.join(__dirname, "host-rules.css"), "utf8");
 
 // What differs between the sheet on and off: ["selector: property on -> off"], the first 40.
-const differences = (page) => page.evaluate(async () => {
-  const link = document.querySelector("link[href='rules.css']");
-  const elements = [...document.querySelectorAll("#viewer *")].filter((el) => !/^(LINK|SCRIPT|TEMPLATE|OPTION)$/.test(el.nodeName));
-  const settled = async (on) => {
-    link.disabled = !on;
-    await new Promise((resolve) => setTimeout(resolve, 600)); // a transition the change of styles started
-  };
-  const look = () => elements.map((el) => {
-    const out = {};
-    for (const pseudo of ["", "::before", "::after"]) {
-      const style = getComputedStyle(el, pseudo || null);
-      if (pseudo && style.content === "none") {
-        out[`${pseudo} content`] = "none";
-        continue;
+const differences = (page) =>
+  page.evaluate(async () => {
+    const link = document.querySelector("link[href='rules.css']");
+    const elements = [...document.querySelectorAll("#viewer *")].filter(
+      (el) => !/^(LINK|SCRIPT|TEMPLATE|OPTION)$/.test(el.nodeName),
+    );
+    const settled = async (on) => {
+      link.disabled = !on;
+      await new Promise((resolve) => setTimeout(resolve, 600)); // a transition the change of styles started
+    };
+    const look = () =>
+      elements.map((el) => {
+        const out = {};
+        for (const pseudo of ["", "::before", "::after"]) {
+          const style = getComputedStyle(el, pseudo || null);
+          if (pseudo && style.content === "none") {
+            out[`${pseudo} content`] = "none";
+            continue;
+          }
+          for (const name of style) if (!name.startsWith("--")) out[`${pseudo} ${name}`] = style.getPropertyValue(name);
+        }
+        const { x, y, width, height } = el.getBoundingClientRect();
+        out.rect = [x, y, width, height].map((v) => Math.round(v * 10) / 10).join(" ");
+        return out;
+      });
+    await settled(true);
+    const on = look();
+    await settled(false);
+    const off = look();
+    await settled(true);
+    const found = [];
+    elements.forEach((el, i) => {
+      const name = `${el.nodeName.toLowerCase()}${el.id ? `#${el.id}` : ""}${el.getAttribute("class") ? `.${el.getAttribute("class").trim().split(/\s+/).join(".")}` : ""}`;
+      for (const key of new Set([...Object.keys(on[i]), ...Object.keys(off[i])])) {
+        if (on[i][key] !== off[i][key]) found.push(`${name}${key}: ${on[i][key]} -> ${off[i][key]}`);
       }
-      for (const name of style) if (!name.startsWith("--")) out[`${pseudo} ${name}`] = style.getPropertyValue(name);
-    }
-    const { x, y, width, height } = el.getBoundingClientRect();
-    out.rect = [x, y, width, height].map((v) => Math.round(v * 10) / 10).join(" ");
-    return out;
+    });
+    return { compared: elements.length, found: found.slice(0, 40) };
   });
-  await settled(true);
-  const on = look();
-  await settled(false);
-  const off = look();
-  await settled(true);
-  const found = [];
-  elements.forEach((el, i) => {
-    const name = `${el.nodeName.toLowerCase()}${el.id ? `#${el.id}` : ""}${el.getAttribute("class") ? `.${el.getAttribute("class").trim().split(/\s+/).join(".")}` : ""}`;
-    for (const key of new Set([...Object.keys(on[i]), ...Object.keys(off[i])])) {
-      if (on[i][key] !== off[i][key]) found.push(`${name}${key}: ${on[i][key]} -> ${off[i][key]}`);
-    }
-  });
-  return { compared: elements.length, found: found.slice(0, 40) };
-});
 
 test("a host's component library changes nothing in the viewer", async ({ page }) => {
   test.setTimeout(90000);
   await hostPage(page, {
-    head: '<link rel="stylesheet" href="rules.css">',
+    head: '<link rel="stylesheet" href="layout.css"><link rel="stylesheet" href="rules.css">',
     body: '<main id="content"><div id="viewer"></div></main>',
-    assets: { "rules.css": `${CSS}\n#content { height: 100%; }` },
+    assets: { "layout.css": "#content { height: 100%; }", "rules.css": CSS },
   });
   await page.evaluate(() => window.__host.open());
   await expectImage(page);
@@ -61,9 +65,21 @@ test("a host's component library changes nothing in the viewer", async ({ page }
     const c = DV.viewportGrid.controllers[0];
     const inst = c.getSelectedImageInstance();
     DV.studyStore.getMeasurementStore().add({
-      type: "length", studyUid: inst.studyInstanceUID, seriesUid: inst.seriesInstanceUID, sopUid: inst.sopInstanceUID, space: "image",
-      points: [[4, 4], [20, 20]], frameIndex: 0, frameCount: 1, modality: "CT", text: "",
-      cal: { calibrated: true, colMm: 0.5, rowMm: 0.5, source: "PixelSpacing" }, gsps: null,
+      type: "length",
+      studyUid: inst.studyInstanceUID,
+      seriesUid: inst.seriesInstanceUID,
+      sopUid: inst.sopInstanceUID,
+      space: "image",
+      points: [
+        [4, 4],
+        [20, 20],
+      ],
+      frameIndex: 0,
+      frameCount: 1,
+      modality: "CT",
+      text: "",
+      cal: { calibrated: true, colMm: 0.5, rowMm: 0.5, source: "PixelSpacing" },
+      gsps: null,
     });
   });
   await expect(page.locator("#viewer svg.viewer-measurements text").first()).toBeVisible();
@@ -73,11 +89,16 @@ test("a host's component library changes nothing in the viewer", async ({ page }
 
   // The two columns of menus, and a dialog.
   await page.locator("#viewer #btn-tool-measure").click();
-  await page.locator("#viewer .viewport-pane").first().click({ button: "right", position: { x: 200, y: 200 } });
+  await page
+    .locator("#viewer .viewport-pane")
+    .first()
+    .click({ button: "right", position: { x: 200, y: 200 } });
   await expect(page.locator("#viewer .vp-ctx-menu").first()).toBeVisible();
   expect((await differences(page)).found).toEqual([]);
   await page.keyboard.press("Escape");
-  await page.evaluate(() => globalThis.DVHangingDialogs.openManage({ store: globalThis.DVHangingProtocols.createStore() }));
+  await page.evaluate(() =>
+    globalThis.DVHangingDialogs.openManage({ store: globalThis.DVHangingProtocols.createStore() }),
+  );
   await expect(page.locator("#viewer .modal.in")).toBeVisible();
   expect((await differences(page)).found).toEqual([]);
 });

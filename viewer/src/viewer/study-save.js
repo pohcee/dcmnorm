@@ -1928,8 +1928,8 @@
 
   // ---- storing ----
 
-  // Adds what was stored to the open study and re-reads its metadata. -> a note for the status line, or "". Once the study
-  // is closed its source answers no more (session-source.js): the save ends then, not waiting for it.
+  // Adds what was stored to the open study and re-reads its metadata. -> a note for the status line, or "". Once the
+  // study is closed its source answers no more (session-source.js): the save ends then, not waiting for it.
   async function joinStudy(c, stored) {
     let note = "";
     const src = c.source;
@@ -2520,8 +2520,8 @@
     return who;
   }
 
-  // ---- the Save button (src/shell/markup.js: #dv-save-group, #dv-btn-save with #dv-save-badge, the menu's #dv-save-name and
-  // #dv-save-download, #dv-save-note) ----
+  // ---- the Save button (src/shell/markup.js: #dv-save-group, #dv-btn-save with #dv-save-badge, the menu's
+  // #dv-save-name and #dv-save-download, #dv-save-note) ----
 
   const DOWNLOADED_NOTE = "Downloaded \u2014 add the files to the study folder to keep them with it";
 

@@ -1,6 +1,6 @@
-// DcmnormViewer: starts the viewer over the markup and scripts mount() (src/index.js) put on the page; a host calls mount(),
-// which passes its options on. DV.DcmnormViewer is the viewer's own name for it. A classic script, loaded after
-// viewer-main.js; Node tests load it through the module.exports guard.
+// DcmnormViewer: starts the viewer over the markup and scripts mount() (src/index.js) put on the page; a host calls
+// mount(), which passes its options on. DV.DcmnormViewer is the viewer's own name for it. A classic script, loaded
+// after viewer-main.js; Node tests load it through the module.exports guard.
 //
 //   DcmnormViewer.start({ provider? | source?, studyUid?, sink?, plugins?, branding?, frameIndexCache?, wholeReadMaxBytes? })
 //       -> Promise<{ close(): Promise<void>, opened, supported }>

@@ -339,7 +339,7 @@ test.describe("Save Movie", () => {
     }
   });
 
-  test("Save pressed while the dialog is still coming in: Cancel has the focus, also once the dialog is all there", async ({ page, context }) => {
+  test("Save pressed while the dialog is still coming in: Cancel has the focus and keeps it", async ({ page, context }) => {
     await withEncoder(context, { slowMs: 60 });
     await openClip(page, "grey");
     await page.evaluate(() => {

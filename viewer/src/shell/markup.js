@@ -1,8 +1,8 @@
 // The viewer's markup: the top bar, the open screen, the toolbar, the panes' template, the dialogs and the status bar.
-// mount() (src/index.js) puts it in its element, for every page that shows the viewer, app/index.html included. Adding a
-// part: write its HTML here. `style="..."` is fine here (mount applies it through the style object, so a policy without
-// 'unsafe-inline' takes it) but not in HTML made by a script; no <script> and no <style>. Bootstrap's menus and folds take
-// data-dv-toggle for data-toggle (scripts/build-jquery.mjs).
+// mount() (src/index.js) puts it in its element, for every page that shows the viewer, app/index.html included. Adding
+// a part: write its HTML here. `style="..."` is fine here (mount applies it through the style object, so a policy
+// without 'unsafe-inline' takes it) but not in HTML made by a script; no <script> and no <style>. Bootstrap's menus and
+// folds take data-dv-toggle for data-toggle (scripts/build-jquery.mjs).
 const LOGO = new URL("../../app/img/dcmnorm-icon.png", import.meta.url).href;
 
 export const MARKUP = `

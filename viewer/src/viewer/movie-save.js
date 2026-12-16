@@ -405,8 +405,8 @@
       summarize();
       say($summary.text());
     });
-    // Keys stay in the dialog, wherever in the viewer the focus is: the viewer's shortcuts are on the document. Bootstrap closes the
-    // dialog on Escape from its own handler, when the focus is in it.
+    // Keys stay in the dialog, wherever in the viewer the focus is: the viewer's shortcuts are on the document.
+    // Bootstrap closes the dialog on Escape from its own handler, when the focus is in it.
     $m.on("keydown", (event) => event.stopPropagation());
     const onKey = (event) => {
       if ($m[0].contains(event.target) || !DV.eventElement(event)) return;
@@ -426,7 +426,8 @@
       $m.remove();
       if (controller.destroyed) return;
       // On a narrow toolbar the button is in the More menu, which has closed.
-      const back = [opener, ...["btn-save-movie", "btn-toolbar-more"].map((id) => DV.byId(id))].find((el) => el && el !== document.body && el.isConnected && el.getClientRects().length);
+      const back = [opener, DV.byId("btn-save-movie"), DV.byId("btn-toolbar-more")]
+        .find((el) => el && el !== document.body && el.isConnected && el.getClientRects().length);
       if (back) back.focus();
       if (played && held && controller.getSelectedImageInstance() === held.selected) controller.startMultiframePlayback();
     });

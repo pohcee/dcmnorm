@@ -407,8 +407,8 @@
     var hosted = !!(opts.provider || opts.source);
     var busy = false;
     var current = null;
-    // After close() nothing here writes to the page any more: what still answers then (a picker, the files) finds another
-    // session's screen, or none.
+    // After close() nothing here writes to the page any more: what still answers then (a picker, the files) finds
+    // another session's screen, or none.
     var closed = false;
     function setStatus(text) {
       if (!closed && typeof opts.setStatus === "function") opts.setStatus(text);
@@ -698,8 +698,8 @@
         var files = Array.prototype.slice.call((dt && dt.files) || []);
         if (files.length) begin({ files: files });
       });
-      // What is dropped elsewhere on the viewer, and a file dropped where the page has nothing, must not navigate away. The
-      // page's own elements keep their drops.
+      // What is dropped elsewhere on the viewer, and a file dropped where the page has nothing, must not navigate away.
+      // The page's own elements keep their drops.
       var keep = function (event) {
         var el = DV.eventElement(event);
         var types = (event.dataTransfer && event.dataTransfer.types) || [];

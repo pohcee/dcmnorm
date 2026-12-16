@@ -407,7 +407,7 @@ function startViewer(source, studyUid) {
   // A host-set clientConfig stays as it is; the default gets what the sink can store.
   const configOfHost = clientConfig !== VIEWER_CLIENT_CONFIG;
   if (!configOfHost) {
-    clientConfig = viewerClientConfig(DV.DcmnormViewer && typeof DV.DcmnormViewer.sink === "function" ? DV.DcmnormViewer.sink() : null);
+    clientConfig = viewerClientConfig(DV.DcmnormViewer ? DV.DcmnormViewer.sink() : null);
   }
   studySource.on("status", (value) => setWsStatus(value));
   studySource.on("ping", () => updateWsStatusTooltip("connected"));
@@ -535,5 +535,10 @@ for (const [name, get] of Object.entries({
   studyStore: () => studyStore,
   viewportGrid: () => viewportGrid,
 })) Object.defineProperty(DV, name, { get, enumerable: true, configurable: true });
-Object.defineProperty(DV, "clientConfig", { get: () => clientConfig, set: (config) => { clientConfig = config; }, enumerable: true, configurable: true });
+Object.defineProperty(DV, "clientConfig", {
+  get: () => clientConfig,
+  set: (config) => { clientConfig = config; },
+  enumerable: true,
+  configurable: true,
+});
 })((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

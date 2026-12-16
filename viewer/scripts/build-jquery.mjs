@@ -1,15 +1,15 @@
-// Writes src/shell/jquery.js: the vendored jQuery and Bootstrap as one ES module, so that the viewer has its own and the
-// page's `$`, `jQuery` and their plugins are neither read nor written.
+// Writes src/shell/jquery.js: the vendored jQuery and Bootstrap as one ES module, so that the viewer has its own and
+// the page's `$`, `jQuery` and their plugins are neither read nor written.
 //
 //   node scripts/build-jquery.mjs            write it (npm run build:jquery), after a change of a file in SOURCES
-//   node scripts/build-jquery.mjs --check    exit 1 when it is not what the sources give (test/shell.test.js checks too)
+//   node scripts/build-jquery.mjs --check    exit 1 when it is not what the sources give (as test/shell.test.js)
 //
-// jQuery sees a CommonJS `module`, so it makes no global; Bootstrap takes the `jQuery` of the function it is in. EDITS are
-// the changes to their text. Sizzle's feature tests put an element into <html> for a moment each time the selector engine
-// changes documents; the tests give the same answers on the element alone. And jQuery's stores of what it knows about
-// elements are reachable, for jquery-private.js to empty them when the viewer closes, and the property it leaves on
-// window and document has a DV name. Bootstrap acts on data-dv-toggle, not data-toggle: the page's Bootstrap listens on the
-// document for data-toggle, and would act on the viewer's menus a second time.
+// jQuery sees a CommonJS `module`, so it makes no global; Bootstrap takes the `jQuery` of the function it is in. EDITS
+// are the changes to their text. Sizzle's feature tests put an element into <html> for a moment each time the selector
+// engine changes documents; the tests give the same answers on the element alone. And jQuery's stores of what it knows
+// about elements are reachable, for jquery-private.js to empty them when the viewer closes, and the property it leaves
+// on window and document has a DV name. Bootstrap acts on data-dv-toggle, not data-toggle: the page's Bootstrap listens
+// on the document for data-toggle, and would act on the viewer's menus a second time.
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,7 +25,11 @@ const EDITS = [
 ];
 
 export function buildJquery(root = ROOT) {
-  let [jquery, bootstrap] = SOURCES.map((file) => readFileSync(join(root, file), "utf8").replace(/\n\/\/# sourceMappingURL=.*/, "").trim());
+  let [jquery, bootstrap] = SOURCES.map((file) =>
+    readFileSync(join(root, file), "utf8")
+      .replace(/\n\/\/# sourceMappingURL=.*/, "")
+      .trim(),
+  );
   for (const [from, to] of EDITS) {
     if (jquery.split(from).length !== 2) throw new Error(`build-jquery: ${SOURCES[0]} has no single "${from}"`);
     jquery = jquery.replace(from, () => to);

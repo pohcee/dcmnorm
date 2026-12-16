@@ -4,41 +4,49 @@
 // dropped with its promise.
 //   sessionSource(source) -> { source, release() }
 (function (DV) {
+  function sessionSource(target) {
+    let live = true;
+    const methods = new Map(); // the source's function -> the one given out
+    const whileLive =
+      (fn) =>
+      (...args) =>
+        live ? fn(...args) : undefined;
 
-function sessionSource(target) {
-  let live = true;
-  const methods = new Map(); // the source's function -> the one given out
-  const whileLive = (fn) => (...args) => (live ? fn(...args) : undefined);
+    function answer(value) {
+      if (!value || typeof value.then !== "function") return value;
+      const waiting = new Promise((resolve, reject) => value.then(whileLive(resolve), whileLive(reject)));
+      return Object.assign(waiting, value); // requestId
+    }
 
-  function answer(value) {
-    if (!value || typeof value.then !== "function") return value;
-    const waiting = new Promise((resolve, reject) => value.then(whileLive(resolve), whileLive(reject)));
-    return Object.assign(waiting, value); // requestId
+    function methodOf(name, fn) {
+      if (methods.has(fn)) return methods.get(fn);
+      const listens = name === "on" || name === "onRequestComplete";
+      const method = (...args) =>
+        answer(fn.apply(target, listens ? args.map((a) => (typeof a === "function" ? whileLive(a) : a)) : args));
+      methods.set(fn, method);
+      return method;
+    }
+
+    const source = new Proxy(target, {
+      get(_, name) {
+        const value = target[name];
+        return typeof value === "function" && name !== "constructor" ? methodOf(name, value) : value;
+      },
+      set(_, name, value) {
+        target[name] = value;
+        return true;
+      },
+    });
+    return {
+      source,
+      release: () => {
+        live = false;
+      },
+    };
   }
 
-  function methodOf(name, fn) {
-    if (methods.has(fn)) return methods.get(fn);
-    const listens = name === "on" || name === "onRequestComplete";
-    const method = (...args) => answer(fn.apply(target, listens ? args.map((a) => (typeof a === "function" ? whileLive(a) : a)) : args));
-    methods.set(fn, method);
-    return method;
-  }
+  if (typeof module !== "undefined" && module.exports) module.exports = { sessionSource };
 
-  const source = new Proxy(target, {
-    get(_, name) {
-      const value = target[name];
-      return typeof value === "function" && name !== "constructor" ? methodOf(name, value) : value;
-    },
-    set(_, name, value) {
-      target[name] = value;
-      return true;
-    },
-  });
-  return { source, release: () => { live = false; } };
-}
-
-if (typeof module !== "undefined" && module.exports) module.exports = { sessionSource };
-
-// What other files use.
-Object.assign(DV, { sessionSource });
+  // What other files use.
+  Object.assign(DV, { sessionSource });
 })((globalThis.DV = globalThis.DV || {}));

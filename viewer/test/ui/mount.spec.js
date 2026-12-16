@@ -22,7 +22,11 @@ test.describe("mount", () => {
     // The module's exports, and what it refuses.
     const refused = await page.evaluate(async () => {
       const { mount } = await import(window.__host.module);
-      const say = (promise) => promise.then(() => "mounted", (e) => [e.name, e.code || "", e.message].join("|"));
+      const say = (promise) =>
+        promise.then(
+          () => "mounted",
+          (e) => [e.name, e.code || "", e.message].join("|"),
+        );
       const other = document.body.appendChild(document.createElement("div"));
       const out = [await say(mount(null, {})), await say(mount(other, {}))];
       out.push(other.childNodes.length);
@@ -55,9 +59,15 @@ test.describe("mount", () => {
       const { mount } = await import(window.__host.module);
       const element = document.getElementById("viewer");
       let drawn = 0;
-      const seen = new MutationObserver((records) => { drawn += records.length; });
+      const seen = new MutationObserver((records) => {
+        drawn += records.length;
+      });
       seen.observe(element, { childList: true, attributes: true, subtree: true });
-      const say = (storage) => mount(element, { storage, studyUid: "1.2" }).then(() => "mounted", (e) => e.code);
+      const say = (storage) =>
+        mount(element, { storage, studyUid: "1.2" }).then(
+          () => "mounted",
+          (e) => e.code,
+        );
       const codes = [await say({ contract: "2.0" }), await say({ contract: "0.9" }), await say({})];
       drawn += seen.takeRecords().length;
       return { codes, drawn };
@@ -67,8 +77,12 @@ test.describe("mount", () => {
 
   test("a page with its own jQuery, Bootstrap, $ and styles: neither side changes the other", async ({ page }) => {
     const vendor = path.join(__dirname, "../../app/vendor");
-    const jquery = fs.readFileSync(path.join(vendor, "jquery-2.1.3/jquery.min.js"), "utf8").replaceAll('"2.1.3"', '"1.99.0"');
-    const bootstrap = fs.readFileSync(path.join(vendor, "bootstrap-3.3.6/js/bootstrap.min.js"), "utf8").replaceAll('"3.3.6"', '"3.99.0"');
+    const jquery = fs
+      .readFileSync(path.join(vendor, "jquery-2.1.3/jquery.min.js"), "utf8")
+      .replaceAll('"2.1.3"', '"1.99.0"');
+    const bootstrap = fs
+      .readFileSync(path.join(vendor, "bootstrap-3.3.6/js/bootstrap.min.js"), "utf8")
+      .replaceAll('"3.3.6"', '"3.99.0"');
     const css = `
       button { background: rgb(200, 0, 0); color: rgb(0, 255, 255); font: italic 31px serif; border: 7px dotted rgb(0, 9, 0); padding: 23px; text-transform: uppercase; float: right; }
       table { border: 5px solid rgb(1, 2, 3); border-collapse: separate; margin: 41px; }
@@ -88,33 +102,68 @@ test.describe("mount", () => {
     await hostPage(page, {
       head: '<link rel="stylesheet" href="host.css"><script src="jquery.js"></script><script src="bootstrap.js"></script><script src="host.js"></script>',
       body: own,
-      assets: { "host.css": css, "jquery.js": jquery, "bootstrap.js": bootstrap, "host.js": "window.hostJQuery = window.$; window.DVD = 'mine'; window.getStudyUid = 'mine'; window.clientConfig = 'mine';" },
+      assets: {
+        "host.css": css,
+        "jquery.js": jquery,
+        "bootstrap.js": bootstrap,
+        "host.js":
+          "window.hostJQuery = window.$; window.DVD = 'mine'; window.getStudyUid = 'mine'; window.clientConfig = 'mine';",
+      },
     });
     const look = () =>
       page.evaluate(() => {
         const out = {};
-        for (const id of ["own-button", "own-toggle", "own-table", "own-cell", "own-modal", "own-menu", "status-text"]) {
+        for (const id of [
+          "own-button",
+          "own-toggle",
+          "own-table",
+          "own-cell",
+          "own-modal",
+          "own-menu",
+          "status-text",
+        ]) {
           const style = getComputedStyle(document.getElementById(id));
           out[id] = Object.fromEntries(Array.from(style, (name) => [name, style.getPropertyValue(name)]));
           // What follows from the page's height or the place on it, not from a rule.
-          for (const name of Object.keys(out[id])) if (/origin|inset|^(top|bottom|left|right|width|height|inline-size|block-size)$/.test(name)) delete out[id][name];
+          for (const name of Object.keys(out[id]))
+            if (/origin|inset|^(top|bottom|left|right|width|height|inline-size|block-size)$/.test(name))
+              delete out[id][name];
         }
-        for (const el of [document.documentElement, document.body]) out[el.tagName] = [el.className, el.getAttribute("style"), getComputedStyle(el).font, getComputedStyle(el).color, getComputedStyle(el).backgroundColor];
+        for (const el of [document.documentElement, document.body])
+          out[el.tagName] = [
+            el.className,
+            el.getAttribute("style"),
+            getComputedStyle(el).font,
+            getComputedStyle(el).color,
+            getComputedStyle(el).backgroundColor,
+          ];
         return out;
       });
-    const listeners = () => page.evaluate(() => {
-      const of = (target) => Object.fromEntries(Object.entries(window.$._data(target, "events") || {}).map(([type, list]) => [type, list.length]));
-      return [of(document), of(window)];
-    });
+    const listeners = () =>
+      page.evaluate(() => {
+        const of = (target) =>
+          Object.fromEntries(
+            Object.entries(window.$._data(target, "events") || {}).map(([type, list]) => [type, list.length]),
+          );
+        return [of(document), of(window)];
+      });
     const before = await look();
     const boundBefore = await listeners();
     await page.evaluate(() => window.__host.open());
     await expectImage(page);
     expect(await look()).toEqual(before);
     expect(await listeners()).toEqual(boundBefore);
-    expect(await page.evaluate(() => [window.$ === window.hostJQuery, window.jQuery === window.hostJQuery, window.$.fn.jquery, window.$.fn.modal.Constructor.VERSION, window.DVD, window.getStudyUid, window.clientConfig])).toEqual([
-      true, true, "1.99.0", "3.99.0", "mine", "mine", "mine",
-    ]);
+    expect(
+      await page.evaluate(() => [
+        window.$ === window.hostJQuery,
+        window.jQuery === window.hostJQuery,
+        window.$.fn.jquery,
+        window.$.fn.modal.Constructor.VERSION,
+        window.DVD,
+        window.getStudyUid,
+        window.clientConfig,
+      ]),
+    ).toEqual([true, true, "1.99.0", "3.99.0", "mine", "mine", "mine"]);
     await expect(page.locator("body > #status-text")).toHaveText("the page's own status");
 
     // The page's own widgets: one click opens its menu (a second handler would close it again), its dialog is its own.
@@ -122,19 +171,39 @@ test.describe("mount", () => {
     expect(await page.evaluate(() => document.getElementById("own-dropdown").className)).toBe("dropdown open");
     await page.evaluate(() => document.body.click());
     await page.evaluate(() => window.$("#own-modal").modal("show"));
-    expect(await page.evaluate(() => [document.body.className, document.querySelectorAll("body > .modal-backdrop").length])).toEqual(["modal-open", 1]);
+    expect(
+      await page.evaluate(() => [document.body.className, document.querySelectorAll("body > .modal-backdrop").length]),
+    ).toEqual(["modal-open", 1]);
     await page.evaluate(() => window.$("#own-modal").modal("hide"));
     await expect(page.locator(".modal-backdrop")).toHaveCount(0);
 
     // The viewer's: its menus and dialogs work, and look as they do on a page with no styles.
-    const drawn = () => page.evaluate(() => {
-      const of = (selector) => {
-        const el = document.querySelector(`#viewer ${selector}`);
-        const style = getComputedStyle(el);
-        return Object.fromEntries(Array.from(style).filter((name) => !name.startsWith("--")).map((name) => [name, style.getPropertyValue(name)]));
-      };
-      return Object.fromEntries(["#btn-tool-scroll", "#patient-info-meta .meta-value", "#instance-metadata-modal .modal-content", "#instance-metadata-title", "#ws-status", ".thumb-item", "#local-btn-open", "#dv-identity-name", "#histogram-bin-select", ".viewport-pane"].map((s) => [s, of(s)]));
-    });
+    const drawn = () =>
+      page.evaluate(() => {
+        const of = (selector) => {
+          const el = document.querySelector(`#viewer ${selector}`);
+          const style = getComputedStyle(el);
+          return Object.fromEntries(
+            Array.from(style)
+              .filter((name) => !name.startsWith("--"))
+              .map((name) => [name, style.getPropertyValue(name)]),
+          );
+        };
+        return Object.fromEntries(
+          [
+            "#btn-tool-scroll",
+            "#patient-info-meta .meta-value",
+            "#instance-metadata-modal .modal-content",
+            "#instance-metadata-title",
+            "#ws-status",
+            ".thumb-item",
+            "#local-btn-open",
+            "#dv-identity-name",
+            "#histogram-bin-select",
+            ".viewport-pane",
+          ].map((s) => [s, of(s)]),
+        );
+      });
     await page.evaluate(() => document.querySelector("#own-modal").remove());
     const styled = await drawn();
     await page.evaluate(() => {
@@ -149,7 +218,9 @@ test.describe("mount", () => {
     await expect(page.locator("#viewer #dv-save-menu")).toBeHidden();
   });
 
-  test("nothing is added outside the element, dialogs and menus included; the globals it adds are DV*", async ({ page }) => {
+  test("nothing is added outside the element, dialogs and menus included; the globals it adds are DV*", async ({
+    page,
+  }) => {
     await hostPage(page);
     await page.evaluate(() => {
       window.__before = Object.getOwnPropertyNames(window);
@@ -160,7 +231,8 @@ test.describe("mount", () => {
           // Of the viewer, or already taken out of it (taking something out of the page itself is a record of its own).
           if (viewer.contains(r.target) || !r.target.isConnected) continue;
           if (r.type === "attributes") window.__outside.push(`${r.target.nodeName} ${r.attributeName}`);
-          for (const node of [...r.addedNodes, ...r.removedNodes]) window.__outside.push(`${r.target.nodeName} > ${node.nodeName}`);
+          for (const node of [...r.addedNodes, ...r.removedNodes])
+            window.__outside.push(`${r.target.nodeName} > ${node.nodeName}`);
         }
       };
       window.__watch = new MutationObserver(window.__seen);
@@ -180,26 +252,38 @@ test.describe("mount", () => {
     await page.locator("#btn-copy-instance-metadata").click();
     await page.locator("#instance-metadata-modal .modal-footer [data-dismiss=modal]").click();
     await expect(page.locator(".modal-backdrop")).toHaveCount(0);
-    await page.evaluate(() => globalThis.DVHangingDialogs.openManage({ store: globalThis.DVHangingProtocols.createStore() }));
+    await page.evaluate(() =>
+      globalThis.DVHangingDialogs.openManage({ store: globalThis.DVHangingProtocols.createStore() }),
+    );
     await page.locator("#viewer .modal.in .close").click();
     await expect(page.locator(".modal-backdrop")).toHaveCount(0);
     const download = page.waitForEvent("download");
     await page.evaluate(() => globalThis.DV.viewportGrid.controllers[0].downloadCurrentImage());
     await download;
-    await page.locator("#viewer .thumb-item", { has: page.locator(".thumb-title", { hasText: /^Series 5$/ }) }).first().click(); // a PDF
+    await page
+      .locator("#viewer .thumb-item", { has: page.locator(".thumb-title", { hasText: /^Series 5$/ }) })
+      .first()
+      .click(); // a PDF
     await expect(page.locator("#viewer .viewer-pdf-page canvas").first()).toBeVisible({ timeout: 30000 });
 
     const got = await page.evaluate(async () => {
       await window.__host.session.close();
       window.__seen(window.__watch.takeRecords());
       const known = new Set(window.__before);
-      return { outside: window.__outside, globals: Object.getOwnPropertyNames(window).filter((k) => !known.has(k) && !/^__(before|outside|seen|watch)$/.test(k)) };
+      return {
+        outside: window.__outside,
+        globals: Object.getOwnPropertyNames(window).filter(
+          (k) => !known.has(k) && !/^__(before|outside|seen|watch)$/.test(k),
+        ),
+      };
     });
     expect(got.outside).toEqual([]);
     expect(got.globals.filter((name) => !/^(DV|__dv)/.test(name))).toEqual([]);
   });
 
-  test("20 times mount, open, close: workers, WebGL contexts, listeners and nodes as after the first", async ({ page }) => {
+  test("20 times mount, open, close: workers, WebGL contexts, listeners and nodes as after the first", async ({
+    page,
+  }) => {
     test.setTimeout(240000);
     await page.addInitScript(() => {
       const contexts = [];
@@ -236,7 +320,11 @@ test.describe("mount", () => {
       };
     };
     const cleanNodes = await nodes();
-    const clean = { document: await listenersOn("document"), window: await listenersOn("window"), elements: await page.evaluate(() => document.querySelectorAll("*").length) };
+    const clean = {
+      document: await listenersOn("document"),
+      window: await listenersOn("window"),
+      elements: await page.evaluate(() => document.querySelectorAll("*").length),
+    };
     const cycle = async () => {
       await page.evaluate(() => window.__host.open());
       await expectImage(page);

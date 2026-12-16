@@ -38,15 +38,26 @@ for (const stage of STAGES) {
     await closeWhile(page, stage);
     await page.evaluate(() => {
       window.__records = [];
-      window.__seen = new MutationObserver((records) => window.__records.push(...records.map((r) => r.target.id || r.target.nodeName)));
+      window.__seen = new MutationObserver((records) =>
+        window.__records.push(...records.map((r) => r.target.id || r.target.nodeName)),
+      );
       window.__seen.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
     });
     await answer(page, stage);
     expect(await page.evaluate(() => window.__records)).toEqual([]);
-    expect(await page.evaluate(() => [globalThis.DV.root, globalThis.DV.viewportGrid, globalThis.DV.studyStore, globalThis.DV.getStudyUid()])).toEqual([null, null, null, ""]);
+    expect(
+      await page.evaluate(() => [
+        globalThis.DV.root,
+        globalThis.DV.viewportGrid,
+        globalThis.DV.studyStore,
+        globalThis.DV.getStudyUid(),
+      ]),
+    ).toEqual([null, null, null, ""]);
   });
 
-  test(`closed before the ${stage} answer, another patient opened: nothing of the first is in the second`, async ({ page }) => {
+  test(`closed before the ${stage} answer, another patient opened: nothing of the first is in the second`, async ({
+    page,
+  }) => {
     await hostPage(page, { body: OWN });
     await closeWhile(page, stage);
     await page.evaluate(() => {
@@ -54,25 +65,34 @@ for (const stage of STAGES) {
       window.__first = [];
       const note = () => {
         const html = document.getElementById("viewer").innerHTML;
-        if (/ALPHA|SYN-A|10\.1512\.[12]\b/.test(html)) window.__first.push(html.match(/.{60}(ALPHA|SYN-A|10\.1512\.[12]\b)/)[0]);
+        if (/ALPHA|SYN-A|10\.1512\.[12]\b/.test(html))
+          window.__first.push(html.match(/.{60}(ALPHA|SYN-A|10\.1512\.[12]\b)/)[0]);
       };
-      new MutationObserver(note).observe(document.getElementById("viewer"), { subtree: true, childList: true, attributes: true, characterData: true });
+      new MutationObserver(note).observe(document.getElementById("viewer"), {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        characterData: true,
+      });
       return window.__host.open({ patient: "B" });
     });
     await expectImage(page);
     const meta = page.locator("#viewer #patient-info-meta");
     await expect(meta).toContainText("BRAVO");
-    const shown = () => page.evaluate(() => {
-      const { viewportGrid, studyStore } = globalThis.DV;
-      return {
-        bar: document.querySelector("#viewer #patient-info-bar").innerText,
-        status: document.querySelector("#viewer #status-text").textContent,
-        series: document.querySelector("#viewer #studies-accordion").innerText,
-        panes: viewportGrid.controllers.map((c) => [c.studyEntry, c.getSelectedImageInstance()].map((x) => x && (x.sopInstanceUID || x.studyInstanceUID))),
-        studies: [...studyStore.entries.keys()],
-        uid: globalThis.DV.getStudyUid(),
-      };
-    });
+    const shown = () =>
+      page.evaluate(() => {
+        const { viewportGrid, studyStore } = globalThis.DV;
+        return {
+          bar: document.querySelector("#viewer #patient-info-bar").innerText,
+          status: document.querySelector("#viewer #status-text").textContent,
+          series: document.querySelector("#viewer #studies-accordion").innerText,
+          panes: viewportGrid.controllers.map((c) =>
+            [c.studyEntry, c.getSelectedImageInstance()].map((x) => x && (x.sopInstanceUID || x.studyInstanceUID)),
+          ),
+          studies: [...studyStore.entries.keys()],
+          uid: globalThis.DV.getStudyUid(),
+        };
+      });
     await page.waitForTimeout(500);
     const before = await shown();
     await answer(page, stage);
@@ -88,7 +108,13 @@ test("the open screen of a closed session says nothing in the next one", async (
     const host = window.__host;
     let fail;
     // A source that says late that it can't be opened.
-    const source = { wsRequest: () => new Promise(() => {}), on() {}, ready: new Promise((resolve, reject) => { fail = reject; }) };
+    const source = {
+      wsRequest: () => new Promise(() => {}),
+      on() {},
+      ready: new Promise((resolve, reject) => {
+        fail = reject;
+      }),
+    };
     host.opening = (await host.mount({ source })).opened.catch((error) => error.name);
     await host.session.close();
     await host.open({ patient: "B" });
@@ -104,11 +130,20 @@ test("closed with the Save Movie dialog open: the page gets its keys again", asy
   await hostPage(page);
   await page.evaluate(() => window.__host.open());
   await expectImage(page);
-  await page.locator("#viewer .thumb-item", { has: page.locator(".thumb-title", { hasText: /^Series 2$/ }) }).first().click();
-  await expect.poll(() => page.evaluate(() => {
-    const { DV, DVMovieSave } = globalThis;
-    return DV.viewportGrid.controllers[0].isImageSelectionActive() && DVMovieSave.canSave(DV.viewportGrid.controllers[0]);
-  })).toBe(true);
+  await page
+    .locator("#viewer .thumb-item", { has: page.locator(".thumb-title", { hasText: /^Series 2$/ }) })
+    .first()
+    .click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const { DV, DVMovieSave } = globalThis;
+        return (
+          DV.viewportGrid.controllers[0].isImageSelectionActive() && DVMovieSave.canSave(DV.viewportGrid.controllers[0])
+        );
+      }),
+    )
+    .toBe(true);
   await page.evaluate(async () => {
     globalThis.DVMovieSave.open(globalThis.DV.viewportGrid.controllers[0]);
     await window.__host.session.close();

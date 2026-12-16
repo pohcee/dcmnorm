@@ -7,7 +7,7 @@
  * Shown only when saving is on (DVStudySave), the sink can store an SR (capability "sr") and the host gave no `reporting`
  * plugin (DcmnormViewer.can("reporting"): the host's own reporting replaces it).
  *
- * The page's elements (src/shell/markup.js): #sidebar-tab-report (hidden until init shows it), #sidebar-pane-report with
+ * The elements (src/shell/markup.js): #sidebar-tab-report (hidden until init shows it), #sidebar-pane-report with
  * #dv-report-findings, #dv-report-impression (textareas), #dv-report-measurements (a checkbox per measurement of the study
  * drawn on an image; the user's own are ticked until a report or the user chooses), #dv-report-pdf ("Also save a PDF": the same save adds
  * the report as an Encapsulated PDF; its label is hidden when the sink can't store one), #dv-report-save

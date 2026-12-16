@@ -6,13 +6,22 @@ class Source {
   #calls = 0;
   listeners = [];
   static isInteractiveRequest = () => true;
-  get wsReady() { return this.#calls >= 0; }
+  get wsReady() {
+    return this.#calls >= 0;
+  }
   wsRequest(action) {
     this.#calls += 1;
-    return Object.assign(Promise.resolve().then(() => (action === "bad" ? Promise.reject(new Error("no")) : action)), { requestId: this.#calls });
+    return Object.assign(
+      Promise.resolve().then(() => (action === "bad" ? Promise.reject(new Error("no")) : action)),
+      { requestId: this.#calls },
+    );
   }
-  can(name) { return name === "wsi"; }
-  on(event, fn) { this.listeners.push(fn); }
+  can(name) {
+    return name === "wsi";
+  }
+  on(event, fn) {
+    this.listeners.push(fn);
+  }
 }
 const soon = () => new Promise((resolve) => setTimeout(resolve, 5));
 
@@ -40,7 +49,11 @@ test("after release nothing of it arrives", async () => {
   const own = new Source();
   const { source, release } = sessionSource(own);
   const came = [];
-  for (const action of ["studies.render", "bad"]) source.wsRequest(action).then(() => came.push(action), () => came.push(action));
+  for (const action of ["studies.render", "bad"])
+    source.wsRequest(action).then(
+      () => came.push(action),
+      () => came.push(action),
+    );
   source.on("status", (value) => came.push(value));
   release();
   source.wsRequest("later").then(() => came.push("later"));

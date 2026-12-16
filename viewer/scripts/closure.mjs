@@ -1,5 +1,6 @@
 // The closure of the viewer page: every file the page loads, found by reading the page, its manifest, and (recursively)
-// the JS and CSS it names. The viewer itself is src/index.js and what that names (its scripts: src/shell/load.js). A missing file the page or a module names throws.
+// the JS and CSS it names. The viewer itself is src/index.js and what that names (its scripts: src/shell/load.js). A
+// missing file the page or a module names throws.
 //
 //   collectAppFiles(root = "viewer", page = "app/index.html") -> sorted root-relative paths
 //

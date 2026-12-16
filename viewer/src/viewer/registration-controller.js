@@ -245,8 +245,8 @@ class PaneRegistration {
     return this.link.grid;
   }
 
-  // The grid is going away (PaneLinkController.destroy): the document listener goes with it, and what is still asked for
-  // says nothing more.
+  // The grid is going away (PaneLinkController.destroy): the document listener goes with it, and what is still asked
+  // for says nothing more.
   close() {
     this._closed = true;
     this.setStatus = () => {};
