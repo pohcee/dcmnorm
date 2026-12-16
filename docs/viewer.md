@@ -642,7 +642,9 @@ from frame to frame**, also while it plays. A frame looks the same however it wa
 one: it then applies to every frame. A window in the file applies as it is.
 
 MPR and 3D have one window for the whole volume. It is the reader's or the file's, else the range of all slices. Planes that
-the host's server draws before the volume is in the browser keep the window that was on screen until then.
+the host's server draws have the window that was on screen when MPR was opened: until the volume is in the browser, or for
+good where the browser can't hold it (no GPU volume). For an enhanced multi-frame that is the range of the frame that was
+shown. Window/Level (drag, a preset or its key 1 to 9) changes it for all planes.
 
 Such a range is not a window that anybody set: a saved measurement or view of the image doesn't hold it.
 
