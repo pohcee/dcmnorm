@@ -162,8 +162,8 @@ function renderStudyMeta(metadata) {
   const fields = DV.viewerConfig ? DV.viewerConfig.patientFields() : Object.keys(PATIENT_ROWS);
   const rows = fields.map((field) => PATIENT_ROWS[field](metadata)).filter(([, , value]) => value);
 
-  // The name's title is everything: sex and accession leave the row when space is short (ToolbarOverflow),
-  // the name may truncate; name, ID and DOB always show.
+  // The name's title is everything: the name may truncate and the other fields leave the row when space is short
+  // (ToolbarOverflow); the name and the ID always show.
   const all = rows.map(([, label, value]) => `${label}: ${value}`).join("\n");
   const html = rows.map(([key, label, value]) => {
     const safeValue = DV.escapeHtml(value);

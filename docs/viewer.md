@@ -77,6 +77,7 @@ const session = await mount(document.querySelector("#viewer"), {
   plugins,       // { protocolStore?, registrationStore?, reporting?, identity? }
   config,        // what the viewer shows and how it behaves (see "Configuration" below)
   stores,        // where the host keeps protocols, registrations, preferences, and who reads (see "Stores" below)
+  extensions,    // what the host adds to the viewer: [{ id, activate(ctx) }] (see "Extensions" below)
   branding,      // { name?, logoUrl?, helpUrl?, homeUrl?, notice? }
   frameIndexCache,    // the built-in local source's frame-index cache: a FrameIndexCache, or false for none (default: IndexedDB)
   wholeReadMaxBytes,  // the largest file the built-in local source reads whole (default 1 GiB; see below)
@@ -86,7 +87,7 @@ session.contract        // "1.0": the host contract (major.minor) this viewer im
 session.on("layout-changed", (state) => {});   // -> a function that takes the listener off (see "Layout")
 session.layout, session.windows                // see "Layout" and "More than one screen"
 session.configure({ dateFormat: "MM/DD/YYYY" });   // changes the config while the viewer runs
-await session.close();  // closes the viewer (decode workers ended, listeners removed) and leaves the element empty
+await session.close();  // closes the viewer (decode workers ended, listeners removed) and leaves the element empty; -> true, or false when an extension objected and the reader stays (close({ ask: false }) asks nobody)
 ```
 
 `mount` builds the markup and loads the styles, the scripts, the workers, the wasm module, the fonts and the images, all
@@ -104,8 +105,9 @@ they are here, or the folder of [the package](#the-package), where that module i
 **The size.** The viewer follows its element, also when only that changes size, and lays itself out for its width (under
 900 px the series are above the images). Its bars, panels, menus and dialogs, and what dims the rest behind a dialog,
 stay inside. Over the edge go only what the browser draws itself: the list of a `<select>`, tooltips, and the file and
-folder pickers. A reading room wants all of the screen; below about 1000 x 600 the toolbar folds into its "More tools"
-menu.
+folder pickers. A reading room wants all of the screen. Tools that don't fit beside the patient's details go into the "More
+tools" menu; the patient's name (at least its first 20 characters, the rest is in its tooltip) and ID stay at every width
+from 700 px.
 
 The page may draw the element larger or smaller, with CSS `zoom` or `transform: scale()` on it or on an element around
 it: pointing, measuring, menus and drags stay right, and "True size" is that of the screen. Images are drawn at the
@@ -568,6 +570,8 @@ config: {
   list there is; the reader's own choice is neither asked for nor overwritten. `documents` can be hidden, not opened: it is
   a window of its own, which a browser only opens on a click.
 - **`patientBar`**: `name`, `id`, `sex`, `birthDate`, `accession`, in this order. The name is put first when it is left out.
+  The tools make room for these fields. Where the bar is too narrow for that the fields have a row of their own, and when that
+  is too short too, `accession`, `sex` and `birthDate` leave it, in this order; the name's tooltip has them all.
 - **`overlay`** replaces the text of all four corners (`tl`, `tr`, `bl`, `br`): `series`, `image`, `quality`, `window`,
   `zoom` (a click on them still opens their menu), `patientName`, `patientId`, `patientBirthDate`, `studyDate`,
   `studyDescription`, `accession`. A prior's date, the registration, the link group and the fusion note always stay, and so
@@ -655,6 +659,122 @@ there is one. `session.hanging.saveCurrentAs({ name, scope, auto, match })` stor
 the protocol; only `name` is needed. It rejects when there is nothing on the screen, when `scope` is neither `"personal"` nor
 `"org"`, when a member of `match` (`modalities`, `bodyParts`, `descriptions`) is no list of texts, and for `"org"` without
 `stores.protocols` or while `allow.editOrgProtocols` is false.
+
+## Extensions
+
+`mount(element, { extensions })` adds a host's own commands, panels, badges and lines to the viewer. An extension is
+`{ id, activate(ctx) }`; `activate` is called once the study is open.
+
+```js
+const seen = {
+  id: "host.seen",
+  activate({ session, signal }) {
+    const images = new Set();
+    session.commands.register({
+      id: "mark",
+      title: "Mark as seen",
+      icon: "eye-open",
+      shortcut: "N",
+      when: () => !!session.view.state()?.sop,
+      run: () => images.add(session.view.state().sop),
+    });
+    session.toolbar.add({ command: "mark", group: "seen" });
+    session.paneMenu.add({ command: "mark" });
+    session.overlay.add({ corner: "bl", text: (pane) => (images.has(pane.sop) ? "Seen" : null) });
+    session.before("close", () => (images.size ? true : "No image was marked as seen."));
+    signal.addEventListener("abort", () => images.clear());
+  },
+};
+const session = await mount(element, { provider, extensions: [seen] });
+```
+
+`viewer/examples/extension/` is a whole one, notes about images, which uses everything below. To try it, serve `viewer/`
+and open `examples/extension/`.
+
+**What `ctx.session` has.** Nothing else of the viewer is handed out, and everything given is a copy.
+
+| | |
+| --- | --- |
+| `commands.register({ id, title, icon?, shortcut?, when?, run })` | A command of the extension's. `icon` is the name of a Glyphicon of Bootstrap 3 (`"pencil"`). While `when()` isn't true it is shown disabled and its key does nothing. `run({ window })` gets the window it was asked in. |
+| `toolbar.add({ command, group, order? })` | A button for it, after the viewer's own; those of the same `group` are together. A title without an icon is cut at 160 px, the whole is in its tooltip. Where there is no room beside the patient's details, all of the extensions' buttons go into "More tools". |
+| `paneMenu.add({ command, order? })` | An entry at the end of a pane's menu. |
+| `panels.add({ id, title, side, mount(el), unmount(), resizable? })` | A place at the `"left"`, `"right"` or `"top"` of the images, which get smaller by it. |
+| `badges.add({ target, text(ref) })` | A short text at a `"series"` (`{ study, series }`) or a `"study"` (`{ study }`) of the series list, or at a `"pane"`. `null`: none. |
+| `overlay.add({ corner, text(pane) })` | Text in a corner of every pane (`"tl"`, `"tr"`, `"bl"`, `"br"`), past the viewer's own there; `\n` starts another line. |
+| `view.state()` | What the active pane shows: `{ pane, study, series, sop, frame, window, layout }`. |
+| `view.open(reference)` | Shows it again in the active pane: any of `study`, `series`, `sop`, `frame`, `window`, or a `measurement` by its id. Resolves with whether it is shown. |
+| `view.capture(pane?)` | What a pane shows, as a PNG `Blob`, without the text in its corners: the active one, the one with that number, or a place as `view.state()` or `text` gave it. `null` without an image, and when the pane doesn't show that image any more. |
+| `annotations.list()`, `keyImages.list()` | The measurements and the key images of the opened study. |
+| `before("close" \| "change-study", answer)` | Asked before the viewer closes, and before "Open..." leaves the study. `answer()` gives true, or `false` or a reason (or a promise of it): then the reader is asked, and can stay. |
+
+A pane is `{ pane, study, series, sop, frame }`: its number, and what is in it. `frame` counts from 1 and is null for an
+image that has one. `sop` is null where there is no one image: a plane, a volume, a grid of tiles. A line or a badge is
+taken away with the image it was about before the next one has its own. On a slide, and in the top right of a plane, the
+corners have the viewer's own parts in them: the lines are in the top left there.
+
+`text` and `when` are asked when something changes and once a second, so they have to answer at once, from what the
+extension knows already. All of an extension's together, for all panes and series, have 50 ms each time they are asked:
+over it three times running the extension is switched off. So it is after three answers of one `text` or `when` that took
+more than 50 ms each while they are asked once, but not the first time the extension is asked. While they are asked once,
+`annotations.list()` and `keyImages.list()` give the same list again, the extension's own copy: sort or change a copy of it.
+
+**A text has the room that is there.** In a corner that is four lines of all extensions together, and no more than 42% of
+the pane's width; fewer in a small pane, down to none, because the viewer's own lines and marks are neither moved nor
+covered. A line has at most 200 characters. What is left out ends in "…", and the whole of it is the text's title. Host
+text has a look of its own, which no theme changes, so that it isn't taken for a value of the viewer.
+
+**A panel's element** is in a shadow root. Neither the viewer's styles nor the page's reach it and its own don't get out:
+put them on the root (`el.getRootNode().adoptedStyleSheets = [sheet]`), or a `<link>` in the element. The colours and the
+font are those around it until the panel says otherwise. Keys typed in a field of it are no shortcuts, and a control of it
+that has the focus keeps Enter, Space, the arrows and the like, whatever commands have them.
+
+A panel is clipped: nothing in it is drawn outside, however it is placed. A menu has to fit in, or scroll. For something
+larger `ctx.session` has nothing. What the browser has works: a `<dialog>` in the panel, opened with `showModal()`, and an
+element with `popover` are drawn above the page. Open one only when the reader asked for it, as it lies over the images.
+
+**On other screens** ([More than one screen](#more-than-one-screen)) lines and badges are in the panes there too, by the
+same rules, and a pane's number counts on from window to window. Each window's toolbar has the extensions' buttons, with its
+own "More tools", and makes room for the patient's details first. One that is pressed there acts on a pane of that window:
+it makes one the active pane, if none of them is, as the viewer's own tools do. Whether it is shown disabled is, in every
+window, what `when()` says now. What it leads to:
+
+- A window that `run` opens: use `run({ window })` and `window.open(...)`, before anything is waited for. A browser lets
+  only the window that was clicked open another, and blocks it from any other.
+- Panels, the badges of studies and series, and "Switched off: ..." are on the viewer's own page only.
+- The question before closing is on the viewer's own page too, whichever window it was asked from. While it stands the
+  shortcuts do nothing in any window; the images on the other screens can be used with the mouse.
+
+A window that shows nothing any more (the viewer was closed, another one took the window) has none of their text left.
+
+**Shortcuts** are written as in `config.shortcuts`. One that the viewer has, by itself or by the config, or that another
+extension has, is left out with a line on the console that names both; the command stays, without a key. So are the
+browser's copy, cut, paste and select all. When
+`session.configure` changes the viewer's keys this is looked at again.
+
+**What the config forbids stays forbidden**: without `allow.exportImage` `capture` gives null, without `allow.keyImages`
+the list is empty. `view.open` shows only studies that are in the series list: for any other, another patient's above
+all, it answers false.
+
+**Closing.** `session.close()` asks the extensions first and resolves with false when the reader stays. "Open..." asks only
+what is there for `"change-study"`: an extension with something to lose needs both. The question is above every other
+dialog, the page's too, and while it stands only it can be used on that page. `session.close({ ask: false })` asks nobody, and takes a
+question that stands away: for signing out. Neither is anybody asked when the browser closes the page; for that the page
+has `beforeunload`. Before anything else of the viewer goes, `unmount()` is called for each panel and
+`ctx.signal` is aborted. What an extension has running of its own (timers, requests, listeners on the page) it ends then.
+
+**When one fails.** An error in any function of an extension that the viewer calls, also in a promise it gives back,
+switches that extension off: everything it added goes, its signal is aborted, and what it still calls does nothing. So
+does an answer to `before` that takes longer than 5 seconds. The reader sees "Switched off: host.seen" in the status bar,
+the console has the error. The images, the viewer's tools and the other extensions go on, and the viewer closes without
+it.
+
+That is meant for mistakes, not for what can go wrong in good order. A request that fails in `run` is an error like any
+other: uncaught, it takes the extension with it, and what the reader had typed in its panel. Catch it and say it in the
+panel, as the example does. What an extension's own timers or listeners throw is the page's: the viewer doesn't see it.
+
+An extension runs in the page, with the page's rights. This keeps its errors away from the images; it doesn't confine
+code the host doesn't trust. The element of a panel, for one, is in the viewer's own document, and from it an extension
+can get anywhere in it. What isn't in `ctx.session` is no promise, and can be another thing in the next version.
 
 ## Prior studies
 

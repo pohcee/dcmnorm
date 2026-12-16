@@ -13,14 +13,18 @@
 //   session.configure(partial)  changes options.config while the viewer runs: what `partial` names, the rest stays
 //   session.hanging   .edit(id) shows a hanging protocol in the viewer's dialog -> whether there is one;
 //                     .saveCurrentAs({ name, scope, auto, match }) -> Promise of the protocol saved of what is on screen
-//   session.close()   closes the viewer and leaves the element empty; then mount works again, there or elsewhere
+//   session.close()   closes the viewer and leaves the element empty; then mount works again, there or elsewhere.
+//                     -> Promise of true, or of false when an extension objected and the reader stays;
+//                     close({ ask: false }) asks nobody
 // options.config (src/config/schema.js) is the host's settings, options.stores (src/config/stores.js) where it keeps
-// things. What of them can't be used is named on the console and left out: it never keeps the study from opening.
+// things, options.extensions ([{ id, activate(ctx) }], src/extensions/) what it adds to the viewer. What of them can't
+// be used is named on the console and left out: it never keeps the study from opening.
 // One viewer at a time on a page: mount rejects while one is there.
 // An error the host can act on has a `code`: DV_CONTRACT_MISMATCH (options.storage is of another contract major;
 // nothing was drawn), DV_UNSUPPORTED, DV_LOAD_FAILED (a script or the styles could not be loaded, or none of
 // them came for a minute; the element says so, and mount may be called again). `opened` has its own (src/start.js).
 import { viewerConfig } from "./config/apply.js";
+import { viewerExtensions } from "./extensions/page.js";
 import { CONTRACT_MISMATCH, LOAD_FAILED, UNSUPPORTED } from "./errors.js";
 import { MARKUP } from "./shell/markup.js";
 import { loadScripts } from "./shell/load.js";
@@ -147,7 +151,7 @@ export function load(element) {
 
 /**
  * @param {Element} element the element the viewer fills; what it holds is replaced
- * @param {object} [options] DcmnormViewer.start's options (src/start.js), config and stores
+ * @param {object} [options] DcmnormViewer.start's options (src/start.js), config, stores and extensions
  * @returns {Promise<object>} the session
  */
 export async function mount(element, options = {}) {
@@ -160,6 +164,7 @@ export async function mount(element, options = {}) {
   let unbind = null;
   // Lets go of everything: a host may keep the closed session.
   const unmount = () => {
+    viewerExtensions.close();
     viewerConfig.close();
     if (unbind) unbind();
     discard(root);
@@ -182,11 +187,21 @@ export async function mount(element, options = {}) {
     takePresses(root);
     unbind = bindPage();
     const plugins = viewerConfig.open(root, options);
+    viewerExtensions.open(options.extensions);
     const session = await DV.DcmnormViewer.start({ ...options, plugins: { ...options.plugins, ...plugins } });
     root.style.visibility = "";
     let close = session.close;
     let closing = null;
     session.contract = CONTRACT;
+    session.opened = session.opened.then((opened) => {
+      try {
+        if (!closing) viewerExtensions.start();
+      } catch (error) {
+        console.error("[viewer] the extensions could not be started:", error); // the study is open all the same
+      }
+      return opened;
+    });
+    session.opened.catch(() => {}); // start() has said it
     session.configure = (partial) => {
       if (!closing) viewerConfig.configure(partial);
     };
@@ -197,12 +212,20 @@ export async function mount(element, options = {}) {
         return DV.saveProtocol(given || {});
       },
     };
-    session.close = () => {
+    const shut = () => {
       if (!closing) {
-        closing = close().finally(unmount);
+        viewerExtensions.close(); // while everything it is about is still there
+        closing = close()
+          .finally(unmount)
+          .then(() => true);
         close = null;
       }
       return closing;
+    };
+    session.close = async (given) => {
+      const ask = !closing && !(given && given.ask === false) && viewerExtensions.asks("close");
+      if (ask && !(await viewerExtensions.before("close"))) return closing || false;
+      return shut();
     };
     return session;
   } catch (error) {

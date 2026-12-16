@@ -24,6 +24,9 @@ const shownControls = (page) => page.evaluate(() => DV.ViewportKinds.TOOLBAR_CON
   return !!toggle && toggle.checkVisibility({ visibilityProperty: true });
 }));
 
+// Wide enough for every control beside the patient's details: none is in More tools (patient-bar.spec.js has that).
+test.use({ viewport: { width: 1920, height: 900 } });
+
 for (const kind of ["stack", "tiles", "mpr", "3d", "document", "slide"]) {
   test(`toolbar for a ${kind} viewport shows exactly its kind's tools`, async ({ page }) => {
     test.setTimeout(120000);
