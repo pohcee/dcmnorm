@@ -7,9 +7,7 @@
 // The module is ready when its import is: dcmnorm-wasm is loaded on the page too, where plan() and canDecode() ask it.
 
 import viewerCore from "../core/viewer-core/index.js";
-import { WSI_SOP_CLASS_UID } from "../core/viewer-core/series-parts.js";
 import { defaultWorkerCount } from "../core/decode/decode-pool.js";
-import { VIDEO_TRANSFER_SYNTAXES } from "../core/decode/video-ops.js";
 import {
   bySopFile, coded, fitDimensionsToViewport, frameMessage, headerFiles, renderMessage, renderOptions,
 } from "../core/decode/frame-jobs.js";
@@ -22,6 +20,7 @@ import { canDecodeWith } from "./can-decode.js";
 import { FORMATS, THUMB_VIEWPORT, slabOf } from "./formats.js";
 import { createPlanner } from "./plan.js";
 import { createRunner } from "./runner.js";
+import { indexParts, isVideo, seriesOf } from "./series-assets.js";
 
 export * from "./formats.js";
 export { WORKERS_UNAVAILABLE } from "./runner.js";
@@ -45,7 +44,6 @@ const KEPT_HEADERS = 1000;
 // The priorities of a demand (docs/viewer-host-contract.md 4), first to last.
 const PRIORITIES = ["interactive", "visible", "thumbnail", "next", "background"];
 
-const isVideo = (metadata) => VIDEO_TRANSFER_SYNTAXES.has(metadata && metadata.TransferSyntaxUID);
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const damaged = (sop, why) => coded(DATA_DAMAGED, `${sop} can't be read: ${why}`);
 const mismatch = (why) => coded(PLAN_MISMATCH, `the files are not what their headers said: ${why}`);
@@ -219,18 +217,6 @@ export function createPreparer(opts = {}) {
     return [{ key, ...encodeThumb(rendered, bytes) }];
   }
 
-  // The series `uid` as the viewer's source has it: buildStudyMetadata over its rows, its images in that order. The
-  // series is the host's: the files of one whose UID was corrected may still name another, or several.
-  function seriesOf(records, uid) {
-    const sorted = [...records].sort((a, b) => bySopFile(a.id, b.id));
-    const rows = sorted.map((r) => ({ filePath: r.id, metadata: { ...r.metadata, SeriesInstanceUID: uid } }));
-    const [series] = VC.buildStudyMetadata("", rows).series;
-    const byId = new Map(records.map((r) => [r.id, r]));
-    const recordOfRow = (metadata) => byId.get(metadata.filePath);
-    const images = series.instances.filter((metadata) => VC.isRenderableImageInstance({ metadata }));
-    return { series, images, records: images.map(recordOfRow), members: series.instances.map(recordOfRow) };
-  }
-
   const planJob = (task, records) =>
     task.job("volumePlan", { files: headerFiles(records), wholeReadMaxBytes: WHOLE_READ_MAX_BYTES }).catch((error) => {
       throw decodeFailure(records[0].id, error);
@@ -283,39 +269,17 @@ export function createPreparer(opts = {}) {
     return headers;
   }
 
-  // What dcmnorm refuses for good is an answer: the series makes no volume, or isn't a slide it can describe.
-  const unlessRefused = (promise) =>
-    promise.catch((error) => {
-      if (error && /^(VOLUME_UNSUPPORTED|WSI_LAYOUT_INVALID)$/.test(error.code || "")) return null;
-      throw error;
-    });
-
   async function makeIndex(task, handle, { produces: [{ key, bytes }] }, from) {
     const headers = (await mergedHeaders(task, handle, from)).sort((a, b) => bySopFile(a.id, b.id));
     const readable = headers.filter((h) => h.kind === "dicom");
     const instances = headers.map(({ id, kind, reason, size, metadata, frameIndex }) =>
       kind === "dicom" ? { sop: id, size, metadata, frameIndex } : { sop: id, unreadable: reason || kind });
-    const none = { images: [], records: [], members: [] };
-    const { images, records, members } = readable.length ? seriesOf(readable, key.uid) : none;
-    let volumePlan = null;
-    let makesVolume = true;
-    try {
-      checkVolumeImages(images, { isVideo, maxBytes: maxVolumeBytes });
-    } catch {
-      makesVolume = false;
-    }
-    if (makesVolume) {
-      const planned = await unlessRefused(planJob(task, records));
-      if (planned) volumePlan = { sops: records.map((r) => r.id), plan: planned };
-    }
-    let slide = null;
-    if (images.length && images.every((m) => m.SOPClassUID === WSI_SOP_CLASS_UID)) {
-      const files = headerFiles(members);
-      const message = { files, seriesInstanceUid: key.uid, wholeReadMaxBytes: WHOLE_READ_MAX_BYTES };
-      const layout = await unlessRefused(task.job("wsiLayout", message));
-      if (layout) slide = { layout, sopByInputIndex: members.map((h) => h.id) };
-    }
-    return [{ key, ...encodeIndex({ series: key.uid, instances, volumePlan, slide }, bytes) }];
+    const parts = await indexParts(key.uid, readable, {
+      maxVolumeBytes,
+      planVolume: (records) => planJob(task, records),
+      describeSlide: (message) => task.job("wsiLayout", { ...message, wholeReadMaxBytes: WHOLE_READ_MAX_BYTES }),
+    });
+    return [{ key, ...encodeIndex({ series: key.uid, instances, ...parts }, bytes) }];
   }
 
   const MAKERS = { index: makeIndex, thumb: makeThumb, frames: makeFrames, volume: makeVolume };

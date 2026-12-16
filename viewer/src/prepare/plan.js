@@ -13,27 +13,15 @@
 
 import viewerCore from "../core/viewer-core/index.js";
 import { WSI_SOP_CLASS_UID, instanceOrderValue, seriesPictures, viewFields } from "../core/viewer-core/series-parts.js";
-import { VIDEO_TRANSFER_SYNTAXES } from "../core/decode/video-ops.js";
 import { bySopFile, coded, fitDimensionsToViewport, frameCountOf } from "../core/decode/frame-jobs.js";
-import { checkVolumeBytes, checkVolumeImages, needsResample } from "../core/decode/volume-texture.js";
+import { checkVolumeBytes, checkVolumeImages } from "../core/decode/volume-texture.js";
 import { canDecodeWith, transferSyntaxOf, valueOf } from "./can-decode.js";
-import {
-  MAX_FRAMES, THUMB_VIEWPORT, VOLUME_MAX_DIM, framesKey, indexKey, slabsOf, thumbBytes, thumbKey, volumeKey,
-} from "./formats.js";
+import { MAX_FRAMES, THUMB_VIEWPORT, framesKey, indexKey, thumbBytes, thumbKey, volumeKey } from "./formats.js";
+import { DECODE_MS_PER_MB, frameSlabs, isVideo, storedVolume } from "./series-assets.js";
 
 const VC = viewerCore;
 const MIB = 1024 * 1024;
 
-// Milliseconds dcmnorm-wasm takes to decode a MiB of samples, measured on one desktop core (CT, MR and DX sized 16-bit
-// frames; 8-bit ones are within a factor of two). Reading a stored copy takes about 1: what isn't in this list decodes
-// in under 3, so storing it would save nothing anyone waits for.
-const DECODE_MS_PER_MB = new Map([
-  ...[90, 91, 92, 93].map((n) => [n, 30]), // JPEG 2000
-  ...[201, 202, 203].map((n) => [n, 6]), // HTJ2K
-  ...[80, 81].map((n) => [n, 8]), // JPEG-LS
-  ...[57, 70].map((n) => [n, 6]), // JPEG lossless
-  ...[110, 111, 112].map((n) => [n, 30]), // JPEG XL
-].map(([n, ms]) => [`1.2.840.10008.1.2.4.${n}`, ms]));
 const READ_MS_PER_MB = 1;
 // The transfer syntaxes whose frames are in the file as they are: implicit, explicit, big endian, encapsulated.
 const NATIVE = new Set(["", ".1", ".2", ".1.98"].map((end) => `1.2.840.10008.1.2${end}`));
@@ -134,7 +122,6 @@ export function headersBySop(headers) {
 }
 
 const isImage = (image) => VC.isRenderableImageInstance(image) && !image.metadata.EncapsulatedDocument;
-const isVideo = (metadata) => VIDEO_TRANSFER_SYNTAXES.has(metadata.TransferSyntaxUID);
 const isSlideImage = (image) => image.state.sopClass === WSI_SOP_CLASS_UID;
 
 /** `from` of what is made of these instances' pixels and image attributes: their files, whatever the header says. */
@@ -239,12 +226,9 @@ export function createPlanner(wasm, { maxVolumeBytes }) {
   function framesItems(image) {
     const { state, metadata } = image;
     const rate = DECODE_MS_PER_MB.get(metadata.TransferSyntaxUID);
-    if (!rate || isSlideImage(image)) return [];
-    if (VC.hasOverlayPlane(metadata) || VC.isColorPassthroughEligible(metadata)) return [];
-    const frameBytes = Number(metadata.Rows) * Number(metadata.Columns) * (VC.isColorInstance(metadata) ? 4 : 2);
-    const slabs = slabsOf(image.frames, frameBytes).map(([first, count]) => ({
+    const slabs = frameSlabs(metadata, image.frames).map(({ first, count, bytes }) => ({
       key: framesKey(state.sop, first, count),
-      bytes: count * frameBytes,
+      bytes,
     }));
     const items = [];
     for (let i = 0; i < slabs.length; i += SLABS_PER_ITEM) {
@@ -274,8 +258,9 @@ export function createPlanner(wasm, { maxVolumeBytes }) {
   // Only a volume that isn't its slices in order: one that is, is its frames.
   function volumeItems(series, all, images, plan) {
     if (!plan) return [];
-    const targetMaxDim = Math.max(plan.width, plan.height, plan.depth) > VOLUME_MAX_DIM ? VOLUME_MAX_DIM : undefined;
-    if (!needsResample(plan, targetMaxDim)) return [];
+    const stored = storedVolume(plan);
+    if (!stored) return [];
+    const { targetMaxDim } = stored;
     const voxels = plan.width * plan.height * plan.depth;
     checkVolumeBytes(voxels, 4, maxVolumeBytes);
     const size = wasm.finishedVolumeSize(plan, targetMaxDim);
