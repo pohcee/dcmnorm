@@ -8,6 +8,7 @@
 // PHI: values are only ever returned to the caller. Errors carry codes and dcmnorm's message, never a value.
 
 import * as wasm from "../../../app/vendor/dcmnorm-wasm/dcmnorm_wasm.js";
+import { loadWasmModule } from "../decode/wasm-module.js";
 import { cleanDicom } from "./clean-dicom.js";
 
 export const IMPLICIT_LE = "1.2.840.10008.1.2";
@@ -61,10 +62,14 @@ export class EngineError extends Error {
 }
 
 let ready = null;
-/** Loads the wasm module once. `module` (tests): bytes or a WebAssembly.Module for initSync. */
+/**
+ * Loads the wasm module once; one that can't be loaded (DV_LOAD_FAILED) is loaded again by the next call. `module`
+ * (tests): bytes or a WebAssembly.Module for initSync.
+ */
 export function initDicom(module) {
   if (!ready) {
-    ready = module ? Promise.resolve(wasm.initSync({ module })) : wasm.default();
+    ready = module ? Promise.resolve(wasm.initSync({ module })) : loadWasmModule();
+    ready.catch(() => (ready = null));
   }
   return ready;
 }
