@@ -163,23 +163,38 @@ test("a frame-index cache whose storage never answers: the study opens without i
 });
 
 test.describe("the viewer's own page", () => {
-  test("a module refused: it says so, and Try again opens the start screen", async ({ page }) => {
-    const refused = await fault(page, "**/src/core/objects/gsps.js", "refuse");
-    await page.goto(OWN_PAGE());
-    await expect(page.locator("#viewer [role=alert]")).toContainText("The viewer could not be loaded");
-    expect(refused.asked).toBeGreaterThan(1);
-    refused.lift();
-    await page.getByRole("button", { name: "Try again" }).click();
-    await expect(page.locator("#local-btn-files")).toBeVisible();
-  });
+  for (const [what, pattern] of [
+    ["script", "**/app/page.js"],
+    ["module", "**/src/core/objects/gsps.js"],
+  ]) {
+    test(`its ${what} refused once: the start screen opens`, async ({ page }) => {
+      const refused = await fault(page, pattern, "refuse", 1);
+      await page.goto(OWN_PAGE());
+      await expect(page.locator("#local-btn-files")).toBeVisible();
+      expect(refused.asked).toBeGreaterThan(1);
+    });
 
-  test("a module that never comes, a script refused: it says so", async ({ page }) => {
+    test(`its ${what} refused: it says so, and Try again opens the start screen`, async ({ page }) => {
+      const refused = await fault(page, pattern, "refuse");
+      await page.goto(OWN_PAGE());
+      await expect(page.locator("#viewer [role=alert]")).toContainText("The viewer could not be loaded");
+      expect(refused.asked).toBeGreaterThan(1);
+      refused.lift();
+      await page.getByRole("button", { name: "Try again" }).click();
+      await expect(page.locator("#local-btn-files")).toBeVisible();
+    });
+  }
+
+  test("a module that never comes: it says so, and Try again opens the start screen", async ({ page }) => {
     await page.clock.install();
     const silent = await fault(page, "**/src/core/objects/gsps.js", "hang");
     await page.goto(OWN_PAGE(), { waitUntil: "commit" });
     await expect.poll(() => silent.asked).toBeGreaterThan(0);
     await page.clock.runFor(MINUTE);
     await expect(page.locator("#viewer [role=alert]")).toContainText("did not arrive in 60 s");
+    silent.lift();
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect(page.locator("#local-btn-files")).toBeVisible();
   });
 
   test("a script refused: it says so, and Try again opens the start screen", async ({ page }) => {
@@ -190,8 +205,8 @@ test.describe("the viewer's own page", () => {
     await expect(page.locator("#local-btn-files")).toBeVisible();
   });
 
-  test("the page's own script never comes: the page says that it takes long", async ({ page }) => {
-    await fault(page, "**/app/page.js", "refuse");
+  test("none of the page's scripts comes: the page says that it takes long", async ({ page }) => {
+    await fault(page, "**/app/page*.js", "refuse");
     await page.goto(OWN_PAGE());
     const slow = page.locator("#viewer .page-slow");
     await expect(slow).toBeHidden();
