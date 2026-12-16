@@ -517,7 +517,7 @@ if (typeof module !== "undefined" && module.exports) {
 
 // What other files use.
 Object.assign(DV, { plgFgItem, plgFrameGeometry, plgFrameCount, plgTransformBasis, plgResolvePaneBasis,
-  plgPatientPointFromPixel, plgSyncOverlayViewBox, plgScreenPointToPixel, plgScreenPointToPatient,
+  plgPatientPointFromPixel, plgPixelFromPatientPoint, plgSyncOverlayViewBox, plgScreenPointToPixel, plgScreenPointToPatient,
   plgComputeRecenterPan, plgNearestInstanceByPosition, plgComputeReferenceGeometryForTarget, plgText,
   plgPaneLinkDescriptor, plgPanesComparable, plgProjectPointOntoPlane, plgCrosshairMarkerForTarget });
 })((globalThis.DV = globalThis.DV || {}));

@@ -992,6 +992,6 @@ if (typeof module !== "undefined" && module.exports) {
 
 // What other files use.
 Object.assign(DV, { BUILTIN_PROTOCOLS, hpStationPaneLimit, classifySeries, hpIsForProcessing, selectProtocol,
-  protocolCandidates, studySummary, fitToStation, sectionAssignments, selectPrior, planHanging, buildProtocolFromPanes
-  });
+  protocolCandidates, studySummary, fitToStation, sectionAssignments, selectPrior, planHanging, buildProtocolFromPanes,
+  hpPlaneFromOrientation });
 })((globalThis.DV = globalThis.DV || {}));
