@@ -1001,6 +1001,7 @@ class MprController {
     this.spacingMm = this._computeFitSpacingMm(this.rowDir, this.colDir) || this.nativeSpacingMm;
 
     this.active = true;
+    if (DV.studyArrival) DV.studyArrival.viewChanged();
     controller.stopMultiframePlayback();
     controller.setViewerToolMode("mpr-rotate");
     // MPR is a different visualization from whatever 2D pan/zoom/rotation/flip the user had set
@@ -1156,6 +1157,7 @@ class MprController {
     if (!this.active && !this.buildingVolume) return;
     this.active = false;
     this.buildingVolume = false;
+    if (DV.studyArrival) DV.studyArrival.viewChanged();
     this.gpuMode = false;
     this._activationToken += 1;
     this._forgetCoarseVolume();
@@ -1193,6 +1195,7 @@ class MprController {
     this.active = false;
     this._shownPlane = null;
     this.buildingVolume = false;
+    if (DV.studyArrival) DV.studyArrival.viewChanged();
     this.gpuMode = false;
     // Invalidates a progressive-loading background full-res fetch still in flight (see
     // _loadGpuVolume) - it must not upload into this pane's texture once MPR is no longer active.

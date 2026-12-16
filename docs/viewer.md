@@ -327,17 +327,20 @@ What the viewer doesn't take from a host:
 When a study is `revoked`, the one opened or a prior, the session ends: in the event itself the element is emptied, the
 workers are ended (with them every open file) and the textures dropped; then `closed` is told, with the reason.
 
-`demand()` gets what the viewer is waiting for, as one list that replaces the one before: the images on the screens, then
-those the reader will scroll to (in the direction of the scrolling), then the rest of the shown series, the series panel's
-pictures and the series that are shown next. Only what isn't there yet is in it. It comes at most every 100 ms, not at all
-when nothing changed, and empty when the viewer closes.
+`demand()` gets what the viewer is waiting for, as one list that replaces the one before: the images on the screens,
+then those the reader will scroll to (in the direction of the scrolling), then the rest of the shown series, the series
+panel's pictures and the series that are shown next. A pane that shows a plane, 3D or a slide needs its whole series,
+one that fuses two series needs both. Only what the host has yet to bring is in it: no object whose bytes are
+`complete`, and none that failed for good. It comes at most every 100 ms, not at all when nothing changed, and empty
+when the viewer closes.
 
-`prepared` is asked for what `dcmnorm-viewer/prepare` makes: the index of a series before its files are read, the pictures of
-the series panel, decoded frames and volumes. The pixels are the same with and without. Each asset is checked against the
-instances as they are now; one that is of an older version, cut short, of another format or of another size, place or kind
-of samples than the headers say is not used, and the viewer makes that part itself. The same goes for one that isn't found
-and read within a second; the store is then left alone for five. What it made itself it offers with `put`, when it has nothing else to do. A store that has nothing
-(`get` answers `null`, `put` answers `"declined"`) is always right.
+`prepared` is asked for what `dcmnorm-viewer/prepare` makes: the index of a series before its files are read, the
+pictures of the series panel, decoded frames and volumes. The pixels are the same with and without. Each asset is
+checked against the instances as they are now; one that is of an older version, cut short, of another format or of
+another size, place or kind of samples than the headers say is not used, and the viewer makes that part itself. The same
+goes for one that isn't found and read within a second; the store is then left alone for five. What it made itself it
+offers with `put`, when it has nothing else to do. A store that has nothing (`get` answers `null`, `put` answers
+`"declined"`) is always right.
 
 ### Events
 
@@ -378,20 +381,20 @@ const results = await runConformance({ mount, element, host });   // [{ id, titl
 ```
 
 `host` is how the suite gets its synthetic studies into your storage: `storage`, `list`, `arrive`, `revoke` and `clear`,
-and `prepare` if you keep prepared assets (`ConformanceHost` in `testing.d.ts`). Without `prepare` the cases 4 and 5 are not
-run: their `ok` is `null`, and `skipped` says what wasn't checked. The suite mounts the viewer over it and looks at the page as a reader does: which
-image is shown, what is said to be missing, which files are still open. `id` is the case's number in the list of the
-[host contract](viewer-host-contract.md#conformance-kit): 1 to 7 and 9 are there. 8 needs a second window, 10 and 11
-parts of the contract that the viewer doesn't have yet. A case that waits for the viewer to ask without an event takes
-about 10 s.
+and `prepare` if you keep prepared assets (`ConformanceHost` in `testing.d.ts`). Without `prepare` the cases 4 and 5 are
+not run: their `ok` is `null`, and `skipped` says what wasn't checked. The suite mounts the viewer over it and looks at
+the page as a reader does: which image is shown, what is said to be missing, which files are still open. `id` is the
+case's number in the list of the [host contract](viewer-host-contract.md#conformance-kit): 1 to 7 and 9 are there. 8
+needs a second window, 10 and 11 parts of the contract that the viewer doesn't have yet. A case that waits for the
+viewer to ask without an event takes about 10 s.
 
 For 4 and 5 the suite prepares its studies itself, with `dcmnorm-viewer/prepare` over your storage, and hands the assets
-to `prepare`. 4 opens one image in each transfer syntax that dcmnorm-wasm or the suite can write (uncompressed, deflated,
-RLE, JPEG lossless, JPEG-LS, JPEG 2000, JPEG XL, HTJ2K; 8 and 12 bit JPEG are missing). Those that only differ from another
-in what they promise of the codestream (`.92`, `.112`, `.202`) are that other's codestream under their UID: the viewer
-decodes them alike, and the files are no examples of valid ones. The case opens them with your prepared store and without it, and compares what is on the screen. 5 checks that
-your store doesn't give an asset with another format, `content` or `headerContent`, and that the viewer doesn't use one
-from a store that does.
+to `prepare`. 4 opens one image in each transfer syntax that dcmnorm-wasm or the suite can write (uncompressed,
+deflated, RLE, JPEG lossless, JPEG-LS, JPEG 2000, JPEG XL, HTJ2K; 8 and 12 bit JPEG are missing). Those that only differ
+from another in what they promise of the codestream (`.92`, `.112`, `.202`) are that other's codestream under their UID:
+the viewer decodes them alike, and the files are no examples of valid ones. The case opens them with your prepared store
+and without it, and compares what is on the screen. 5 checks that your store doesn't give an asset with another format,
+`content` or `headerContent`, and that the viewer doesn't use one from a store that does.
 
 `createFakeStorage` is a `StudyStorage` that keeps to the contract while a test makes its studies late, partial, damaged,
 failed or revoked, with events lost, repeated or delayed: for a host that tests its own page around the viewer.

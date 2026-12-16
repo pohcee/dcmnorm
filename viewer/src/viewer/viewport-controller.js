@@ -4041,7 +4041,7 @@ class ViewportController {
 
     const shownKey = this._frameKey(selected, requestFrameIndex);
     this.shownSopInstanceUID = selected.sopInstanceUID;
-    if (DV.studyArrival) DV.studyArrival.imageSelected();
+    if (DV.studyArrival) DV.studyArrival.viewChanged();
 
     const finishRenderUi = ({ drawn = true } = {}) => {
       const seriesLabel = DV.getSeriesDisplayLabel(this.selectedSeries);
@@ -6440,7 +6440,7 @@ class ViewportController {
     const selected = this.getSelectedImageInstance();
     if (!selected) return;
     this.shownSopInstanceUID = selected.sopInstanceUID;
-    if (DV.studyArrival) DV.studyArrival.imageSelected();
+    if (DV.studyArrival) DV.studyArrival.viewChanged();
     this._refreshWindowLevelPresets(selected);
     if (this.studyEntry && this.isActivePane) {
       this.studyStore.slidePrefetchWindow(this.studyEntry.studyInstanceUID, this.seriesIndex, this.selectedSeriesImageIndex, this.selectedFrameIndex);

@@ -2,13 +2,14 @@
 // but for one timer. Each list replaces the one before it, and what is said first is needed first:
 //
 //   interactive   what is on the screens: the image of each pane (every cell of a tiled one), or the whole series of one that
-//                 shows a volume; the active pane's first
+//                 shows a volume or a slide, and both series of one that fuses two; the active pane's first
 //   visible       what the reader comes to next when he goes on scrolling, pane by pane in turn, and then the rest of the
 //                 series that are shown
 //   thumbnail     the pictures of the series list
 //   next          the series that is likely shown next
 //
-// Only what isn't here, nothing twice, and never the rest of the study: the host fetches that by itself.
+// Only what isn't here, nothing twice, and never the rest of the study: the host fetches that by itself. What the host has all
+// of and the viewer has yet to read is left out of what the host is told; it is the order of the viewer's own reads.
 
 const EVERY_MS = 100;
 const AHEAD = 12; // images the way the reader went last,
@@ -45,7 +46,7 @@ const before = (a, b) => a.image < b.image || (a.image === b.image && a.frame < 
  * view -> DemandItems, each with its `studyUid`:
  *   panes     [{studyUid, series, images: [{sop, frames}] (in the order they are scrolled through), shown: [{image, frame}]
  *             (what is on the screen, in that order; none: the whole series is needed), direction? (-1 | 1: the way the reader
- *             went last)}], the active one first
+ *             went last), fused? ([{studyUid, series}]: needed whole, beside what is shown)}], the active one first
  *   pictures  [{studyUid, sop, frame, frames}]
  *   next      {studyUid, series} | null
  * here: {image(studyUid, sop, frame) -> boolean, series(studyUid, series) -> boolean}.
@@ -67,6 +68,7 @@ export function demandOf({ panes, pictures = [], next = null }, here) {
     const { studyUid, images, shown } = pane;
     if (!shown.length) addSeries(pane, "interactive");
     else itemsOf(studyUid, images, shown.filter(({ image, frame }) => !here.image(studyUid, images[image].sop, frame)), "interactive").forEach(add);
+    for (const series of pane.fused || []) addSeries(series, "interactive");
   }
 
   const coming = panes.filter(({ shown, studyUid, series }) => shown.length && !here.series(studyUid, series)).map(({ studyUid, images, shown, direction = 1 }) => {
@@ -86,11 +88,12 @@ export function demandOf({ panes, pictures = [], next = null }, here) {
 
 /**
  * Says it: at most every EVERY_MS, to each study what is its own, and nothing that was said last. opts: here (above),
- * send(studyUid, items) -> whether the study could be told.
+ * order(studyUid, items) -> the items that the host is to bring (each time; null: there is no such study to be told),
+ * send(studyUid, items): these, when they are others than the last ones.
  */
 export class Demand {
-  constructor({ here, send }) {
-    Object.assign(this, { here, send });
+  constructor({ here, order = (studyUid, items) => items, send }) {
+    Object.assign(this, { here, order, send });
     this._said = new Map(); // study uid -> the last list, as a text
     this._timer = null;
     this._at = -Infinity;
@@ -118,10 +121,12 @@ export class Demand {
       if (!of.has(studyUid)) of.set(studyUid, []);
       of.get(studyUid).push(item);
     }
-    for (const [studyUid, list] of of) {
+    for (const [studyUid, all] of of) {
+      const list = this.order(studyUid, all);
+      if (!list) continue;
       const text = JSON.stringify(list);
-      if (text === (this._said.get(studyUid) || "[]")) continue;
-      if (this.send(studyUid, list)) this._said.set(studyUid, text);
+      if (text !== (this._said.get(studyUid) || "[]")) this.send(studyUid, list);
+      this._said.set(studyUid, text);
     }
   }
 

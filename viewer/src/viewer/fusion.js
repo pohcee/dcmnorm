@@ -478,6 +478,7 @@ class PaneFusion {
     };
     // Said by the toast above already: the status bar / toast for a message is once per change (_announce).
     this._announced = unconfirmed;
+    if (DV.studyArrival) DV.studyArrival.viewChanged();
     this.adjust = "overlay";
     this._sync();
     const token = ++this._loadToken;
@@ -502,6 +503,7 @@ class PaneFusion {
     this._loadToken++;
     const ov = this.overlay;
     this.overlay = null;
+    if (ov && DV.studyArrival) DV.studyArrival.viewChanged();
     this._unwatchRegistry();
     if (ov && ov.renderer) {
       try { ov.renderer.dispose(); } catch (_) { /* gone with its context */ }

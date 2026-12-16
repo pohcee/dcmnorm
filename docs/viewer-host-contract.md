@@ -230,6 +230,8 @@ interface DemandItem {
 - Order within a priority is order of need. `interactive` is what a person is looking at an empty pane for.
 - Call it when the first snapshot is laid out, when panes or layout change, and during scrolling at most every 100 ms.
 - It's a request, not a promise. The host answers by things arriving, or by `failed`.
+- It names only what the host has yet to bring: no object whose bytes are `complete`, none that was removed or is damaged, and none
+  that failed and isn't `retrying`. So the list is empty once the host can do no more for it.
 - Demand lasts as long as the handle. The viewer empties it before `close()`; the host drops it on `close()` and when the page is
   gone.
 - The viewer MUST NOT demand the whole study "to be safe". The host already fetches the rest of an open study.

@@ -490,6 +490,53 @@ test("what the viewer waits for goes to its study's handle, once for as long as 
   assert.deepEqual(study.demands, [list, []], "nothing is wanted once the viewer is closed");
 });
 
+test("what the host has all of, and what never comes, is not asked of it", async () => {
+  const { storage, study, studyUid, stack } = K.listedStudy();
+  for (const { sop } of stack) await study.arrive(sop);
+  const images = stack.map(({ sop }) => ({ sop, frames: 1 }));
+  const at = (image) => () => ({ panes: [{ studyUid, series: stack[0].series, images, shown: [{ image, frame: 0 }] }], next: { studyUid, series: stack[0].series } });
+  const source = openSource(storage, studyUid);
+  // Before its files were read: they are the viewer's to read, first what is shown.
+  source.demand(at(1));
+  await K.until(() => source.studyState(studyUid).series.get(stack[0].series).complete === stack.length, "the series");
+  source.demand(at(1));
+  await K.image(source, stack[1]);
+  await K.tick(120);
+  assert.deepEqual(study.demands, []);
+  assert.deepEqual(source.loadCounts(studyUid), { prepared: 0, source: 1, waited: 0 });
+  // Damaged, though whole; failed for good; failed, and tried again.
+  study.replace({ ...stack[0], content: "other", bytes: stack[0].bytes.slice(0, 200), size: 200 });
+  await study.arrive(stack[0].sop, 200);
+  await K.until(() => source.instanceState(studyUid, stack[0].sop).state === "failed", "the damage");
+  study.fail(stack[1].sop, { retrying: false });
+  study.fail(stack[2].sop, { retrying: true });
+  await K.until(() => source.instanceState(studyUid, stack[2].sop).state === "failed", "the failures");
+  const before = study.demands.length;
+  source.demand(at(0));
+  await K.tick(120);
+  const said = study.demands.slice(before).at(-1);
+  assert.deepEqual(said, [{ sop: stack[2].sop, priority: "visible" }, { series: stack[0].series, priority: "visible" }]);
+  study.fail(stack[2].sop, { retrying: false });
+  await K.until(() => !source.instanceState(studyUid, stack[2].sop).error.retrying, "the last failure");
+  source.demand(at(0));
+  await K.tick(120);
+  assert.deepEqual(study.demands.at(-1), []);
+  source.close();
+});
+
+test("a frame that was shown out of a part of its object is the same frame once the object is whole", async () => {
+  const { storage, study, studyUid, multiframe } = K.listedStudy();
+  await study.arrive(multiframe.sop, prefixOf(multiframe, 3) + 100);
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  for (let k = 0; k < 3; k += 1) await K.image(source, multiframe, k);
+  await study.arrive(multiframe.sop);
+  await K.until(() => source.instanceState(studyUid, multiframe.sop).state === "complete", "the rest");
+  for (let k = 0; k < multiframe.frames; k += 1) await K.image(source, multiframe, k);
+  assert.deepEqual(source.loadCounts(studyUid), { prepared: 0, source: multiframe.frames, waited: 0 });
+  source.close();
+});
+
 test("what joined the study after its list was complete, and what was exchanged, is told", async () => {
   const { storage, study, studyUid, stack, single } = K.listedStudy(1, { listing: "partial" });
   const source = openSource(storage, studyUid);

@@ -497,14 +497,20 @@ test("what is shown is counted once: from an asset, from its file, and what had 
   assert.deepEqual(source.loadCounts(studyUid), { prepared: 0, source: 0, waited: 0 });
   await K.image(source, first);
   assert.deepEqual(source.loadCounts(studyUid), { prepared: 1, source: 0, waited: 0 });
-  await Promise.all([K.image(source, second), K.image(source, second), K.image(source, third)]);
+  await Promise.all([K.image(source, second), K.image(source, second)]);
   await source.wsRequest("studies.histogram", { studyInstanceUID: studyUid, sopInstanceUID: second.sop, frameIndex: 0 });
-  assert.deepEqual(source.loadCounts(studyUid), { prepared: 1, source: 2, waited: 0 }, "an image that is asked for again is the same image");
+  assert.deepEqual(source.loadCounts(studyUid), { prepared: 1, source: 1, waited: 0 }, "an image that is asked for again is the same image");
   const waiting = K.image(source, late);
   assert.ok(await K.waits(waiting));
   await study.arrive(late.sop);
   await waiting;
-  assert.deepEqual(source.loadCounts(studyUid), { prepared: 1, source: 3, waited: 1 });
+  assert.deepEqual(source.loadCounts(studyUid), { prepared: 1, source: 2, waited: 1 });
+  // One that was shown, is withdrawn and comes again as it was is no other image.
+  study.withdraw(second.sop);
+  await K.until(() => source.instanceState(studyUid, second.sop).state !== "complete", "the withdrawal");
+  await study.arrive(second.sop);
+  await K.image(source, second);
+  assert.deepEqual(source.loadCounts(studyUid), { prepared: 1, source: 2, waited: 1 });
   // One that a pane is to show, and that isn't asked for while it isn't here.
   study.withdraw(third.sop);
   await K.until(() => source.instanceState(studyUid, third.sop).state !== "complete", "the withdrawal");
@@ -512,13 +518,13 @@ test("what is shown is counted once: from an asset, from its file, and what had 
   await K.until(() => study.demands.some((items) => items.some((i) => i.priority === "interactive")), "the demand");
   await study.arrive(third.sop);
   await K.image(source, third);
-  assert.deepEqual(source.loadCounts(studyUid), { prepared: 1, source: 4, waited: 2 });
+  assert.deepEqual(source.loadCounts(studyUid), { prepared: 1, source: 3, waited: 2 });
   // Other bytes: another image.
   study.replace({ ...second, size: third.size, bytes: second.bytes });
   await study.arrive(second.sop);
   await K.until(() => source.studyState(studyUid).done, "the new one");
   await K.image(source, second);
-  assert.deepEqual(source.loadCounts(studyUid), { prepared: 1, source: 5, waited: 2 });
+  assert.deepEqual(source.loadCounts(studyUid), { prepared: 1, source: 4, waited: 2 });
   assert.deepEqual(source.loadCounts("9.9.9"), { prepared: 0, source: 0, waited: 0 });
 });
 

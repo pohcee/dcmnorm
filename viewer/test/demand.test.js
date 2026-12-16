@@ -52,6 +52,13 @@ test("frames of one object are one item; a volume needs its series; tiles are al
   ]);
 });
 
+test("a pane that fuses two series needs both whole, right after its image", () => {
+  const fused = [{ studyUid: STUDY, series: "B" }, { studyUid: "9.9", series: "P" }];
+  const items = D.demandOf({ panes: [pane("B", 3, 0, { fused }), pane("A", 1, 0)] }, none);
+  assert.deepEqual(names(items), ["interactive B.0", "interactive B", "interactive P", "interactive A.0", "visible B.1", "visible B.2", "visible A"]);
+  assert.equal(items[2].studyUid, "9.9");
+});
+
 test("a demand replaces the one before, comes at most every 100 ms, not when it is the same, and is empty in the end", async () => {
   const sent = [];
   const demand = new D.Demand({ here: none, send: (uid, items) => sent.push({ at: performance.now(), uid, items: names(items) }) });
@@ -84,7 +91,7 @@ test("a demand replaces the one before, comes at most every 100 ms, not when it 
 test("a study that can't be told yet is told the next time", async () => {
   const sent = [];
   let isOpen = false;
-  const demand = new D.Demand({ here: none, send: (uid) => isOpen && sent.push(uid) > 0 });
+  const demand = new D.Demand({ here: none, order: (uid, items) => (isOpen ? items : null), send: (uid) => sent.push(uid) });
   const view = () => ({ panes: [pane("B", 2, 0)] });
   demand.want(view);
   await new Promise((resolve) => setTimeout(resolve, 20));
@@ -92,4 +99,23 @@ test("a study that can't be told yet is told the next time", async () => {
   demand.want(view);
   await new Promise((resolve) => setTimeout(resolve, 120));
   assert.deepEqual(sent, [STUDY]);
+});
+
+test("the host is told what it is to bring, when that is another list; what is waited for is said each time", async () => {
+  const sent = [];
+  const ordered = [];
+  const order = (uid, items) => {
+    ordered.push(items.length);
+    return items.filter((i) => i.priority === "interactive");
+  };
+  const demand = new D.Demand({ here: none, order, send: (uid, items) => sent.push(names(items)) });
+  for (const [images, position] of [[3, 0], [5, 0], [5, 1]]) {
+    demand.want(() => ({ panes: [pane("B", images, position)] }));
+    await new Promise((resolve) => setTimeout(resolve, 120));
+  }
+  assert.equal(ordered.length, 3);
+  assert.ok(ordered.every((n) => n > 1));
+  assert.equal(sent.length, 2, "the second is the same for the host");
+  demand.close();
+  assert.deepEqual(sent.at(-1), names([]));
 });

@@ -146,8 +146,8 @@ class StudyArrival {
     this._demandSoon();
   }
 
-  // A pane went to another image: what it waits for is another one.
-  imageSelected() {
+  // A pane went to another image, to or from a volume, or has got another overlay: what it waits for is something else.
+  viewChanged() {
     if (!this.closed) this._demandSoon();
   }
 
@@ -206,11 +206,14 @@ class StudyArrival {
     if (!this.closed && typeof this.source.demand === "function") this.source.demand(() => this.shown());
   }
 
-  // What the panes show and what comes next, as the source takes it (src/core/storage/demand.js demandOf). The active pane is
-  // the first one; a pane's direction is the way its last image differs from the one before.
+  // What the panes on the screen show and what comes next, as the source takes it (src/core/storage/demand.js demandOf). The
+  // active pane is the first one; a pane's direction is the way its last image differs from the one before.
   shown() {
     const { controllers, activeController } = this.grid;
-    const panes = [activeController, ...controllers.filter((c) => c !== activeController)].filter((c) => c && !c.destroyed && c.studyEntry && c.selectedSeries);
+    const all = [activeController, ...controllers.filter((c) => c !== activeController)].filter((c) => c && !c.destroyed && c.studyEntry && c.selectedSeries);
+    // Not the ones behind a maximized pane; all of them while the viewer itself is hidden.
+    const seen = all.filter((c) => c.isOnScreen);
+    const panes = seen.length ? seen : all;
     const pictures = [];
     for (const entry of this.studyStore.entries.values()) {
       if (!entry.loaded || !this.seriesPanel.isPanelExpanded(entry.studyInstanceUID)) continue;
@@ -226,23 +229,27 @@ class StudyArrival {
     const { studyInstanceUID } = pane.studyEntry;
     const series = pane.selectedSeries.seriesInstanceUID;
     const images = DV.getSeriesImageInstances(pane.selectedSeries).map((image) => ({ sop: image.sopInstanceUID, frames: DV.getFrameCountForInstance(image) }));
-    const isVolume = pane.mprController.active || pane.mprController.buildingVolume || !pane.getSelectedImageInstance();
+    // A volume, and a slide (its levels and what is in view are known from all of its files), need the whole series.
+    const isWhole = pane.mprController.active || pane.mprController.buildingVolume || pane._slideOwnsPane() || !pane.getSelectedImageInstance();
     const at = { image: pane.selectedSeriesImageIndex, frame: pane.selectedFrameIndex || 0 };
     const before = this._positions.get(pane);
     const isSame = before && before.series === pane.selectedSeries;
     const went = isSame ? Math.sign(at.image - before.at.image || at.frame - before.at.frame) : 0;
     const direction = went || (isSame ? before.direction : 1);
     this._positions.set(pane, { series: pane.selectedSeries, at, direction });
-    const tiles = !isVolume && pane.tileMode && pane.tileMode.active ? pane.tileMode.shownPositions() : [];
-    const shown = isVolume ? [] : tiles.length ? tiles : [at];
-    return { studyUid: studyInstanceUID, series, images, shown, direction };
+    const tiles = !isWhole && pane.tileMode && pane.tileMode.active ? pane.tileMode.shownPositions() : [];
+    const shown = isWhole ? [] : tiles.length ? tiles : [at];
+    // Nothing is fused over single images: both series, whole.
+    const overlay = pane._fusion && pane._fusion.overlay;
+    const fused = overlay ? [{ studyUid: studyInstanceUID, series }, { studyUid: overlay.studyEntry.studyInstanceUID, series: overlay.seriesInfo.seriesInstanceUID }] : [];
+    return { studyUid: studyInstanceUID, series, images, shown, direction, fused };
   }
 
   // The next series of the active pane's study that no pane shows and that isn't all here.
   _nextSeries(panes) {
     const [lead] = panes;
     if (!lead) return null;
-    const shown = new Set(panes.map((pane) => pane.selectedSeries.seriesInstanceUID));
+    const shown = new Set(panes.flatMap((pane) => [pane.selectedSeries, ...(pane._fusion && pane._fusion.overlay ? [pane._fusion.overlay.seriesInfo] : [])]).map((series) => series.seriesInstanceUID));
     const studyUid = lead.studyEntry.studyInstanceUID;
     const state = this.stateOf(studyUid);
     const isHere = ({ seriesInstanceUID }) => {

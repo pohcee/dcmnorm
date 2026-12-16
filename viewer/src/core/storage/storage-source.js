@@ -100,6 +100,9 @@ function valueOf(dicom, tag) {
 // Whether the readable has all the bytes of its object. One of another kind than "parts" always does.
 const allHere = ({ kind, size, parts }) => kind !== "parts" || !Array.isArray(parts) || parts.reduce((n, part) => n + part.length, 0) >= size;
 
+// Whether nothing more comes of an object in this state (storage-index.js stateOf): it is here, was removed, or failed for good.
+const isOver = ({ state, error }) => state === "complete" || state === "removed" || (state === "failed" && !(error && error.retrying));
+
 // Whether the host refuses the study with `error`, rather than failing to answer.
 const refuses = (error) => !!error && typeof error.code === "string" && error.code.startsWith("DV_") && error.code !== STORAGE_FAILED;
 
@@ -165,7 +168,7 @@ class StudyLink {
     this._news = this._noNews();
     this._toldAt = 0;
     this.prepared = new PreparedAssets({ store: null, timing: source.timing });
-    this._indexes = new Map(); // series -> {name (what it is made of), isHeld, index, isOffered}
+    this._indexes = new Map(); // series -> {name (what it is made of), isHeld, index}
     this._indexesAt = -1; // the revision of the last look at them
     this.counts = { prepared: 0, source: 0, waited: 0 };
     this.awaited = new Set(); // "sop" or "sop:frame": was to be on the screen, and wasn't here
@@ -413,7 +416,7 @@ class StudyLink {
   }
 
   async _lookForIndex(series, name) {
-    const look = { name, isHeld: true, index: null, isOffered: false };
+    const look = { name, isHeld: true, index: null };
     this._indexes.set(series, look);
     const release = () => {
       look.isHeld = false;
@@ -788,7 +791,11 @@ export class StorageStudySource extends WasmStudySource {
     this._links = new Map(); // study uid -> {link, opened: Promise}
     this._relatedTo = new Set(); // the studies that the host named for the open one
     this._kept = new Map(); // `${study}/${sop}` -> Set(LRU key)
-    this._demand = new Demand({ here: { image: (...of) => this._isHere(...of), series: (...of) => this._isSeriesHere(...of) }, send: (uid, items) => this._sayDemand(uid, items) });
+    this._demand = new Demand({
+      here: { image: (...of) => this._isHere(...of), series: (...of) => this._isSeriesHere(...of) },
+      order: (uid, items) => this._order(uid, items),
+      send: (uid, items) => this._sayDemand(uid, items),
+    });
     this._reading = new Map(); // name -> a read of the store that runs (_shared)
     this._turns = new ReadTurns(() => this._isImageAhead());
     this._index = { patients: [{ patientKey: PATIENT, studies: [] }], studies: new Map(), files: new Map(), unreadable: [], skipped: { byKind: {} }, warnings: [], dicomdir: null };
@@ -1387,15 +1394,15 @@ export class StorageStudySource extends WasmStudySource {
     return new Set(entries.flatMap(({ entry, frames }) => (frames || [null]).filter((k) => isLate(entry, k)).map((k) => (k === null ? entry.sop : `${entry.sop}:${k}`))));
   }
 
-  // A frame is ready to show. `entry`: the request that it came for.
+  // A frame is ready to show. `entry`: the request that it came for. Each once for each content, however often it is read.
   _count(entry, record, k, from) {
     if (!record.owner || isVideo(record.metadata)) return;
-    record.counted = record.counted || new Set();
-    if (record.counted.has(k)) return;
-    record.counted.add(k);
-    const { counts } = record.owner.link;
+    const { entry: of, link } = record.owner;
+    if (!of.counted || of.counted.content !== of.content) of.counted = { content: of.content, frames: new Set() };
+    if (of.counted.frames.has(k)) return;
+    of.counted.frames.add(k);
+    const { counts, awaited } = link;
     counts[from] += 1;
-    const { awaited } = record.owner.link;
     if ([record.sop, `${record.sop}:${k}`].some((name) => awaited.has(name) || (entry.late && entry.late.has(name)))) counts.waited += 1;
   }
 
@@ -1540,33 +1547,40 @@ export class StorageStudySource extends WasmStudySource {
 
   // Whether what `sop` shows is here, or never comes.
   _isHere(studyUid, sop, frame) {
-    const { state } = this.instanceState(studyUid, sop) || {};
-    return state === "removed" || this.arrived(studyUid, sop, frame);
+    const state = this.instanceState(studyUid, sop);
+    return (!!state && isOver(state)) || this.arrived(studyUid, sop, frame);
   }
 
   _isSeriesHere(studyUid, series) {
     const link = this._openLink(studyUid);
     const entries = link ? link.catalog.seriesEntries(series) : [];
-    return entries.every((entry) => ["complete", "removed"].includes(link.catalog.stateOf(entry).state));
+    return entries.every((entry) => isOver(link.catalog.stateOf(entry)));
+  }
+
+  // What the panes wait for of a study is the order in which its files are read -> that of it which the host is to bring:
+  // an object that is whole there needs no more of it. null: the study isn't open.
+  _order(studyUid, items) {
+    const { link } = this._links.get(studyUid) || {};
+    if (!link || !link.handle) return null;
+    const { catalog } = link;
+    const first = items.filter((i) => i.sop && (i.priority === "interactive" || i.priority === "visible")).map((i) => i.sop);
+    link.wanted = new Map(first.map((sop, i) => [sop, i]));
+    link.wantedSeries = new Set(items.filter((i) => i.series && i.priority !== "next").map((i) => i.series));
+    const isToCome = (entry) => entry.state.bytes !== "complete" && !isOver(catalog.stateOf(entry));
+    const toCome = items.filter(({ sop, series }) => (sop ? !catalog.entries.has(sop) || isToCome(catalog.entries.get(sop)) : catalog.seriesEntries(series).some(isToCome)));
+    for (const { sop, frames: [at, count] = [], priority } of toCome) {
+      const entry = priority === "interactive" && sop ? catalog.entries.get(sop) : null;
+      if (entry) for (const name of this._late({ entries: [{ entry, frames: at === undefined ? null : Array.from({ length: count }, (_, i) => at + i) }] })) link.awaited.add(name);
+    }
+    return toCome;
   }
 
   _sayDemand(studyUid, items) {
-    const { link } = this._links.get(studyUid) || {};
-    if (!link || !link.handle) return false;
-    const first = items.filter((i) => i.sop && (i.priority === "interactive" || i.priority === "visible")).map((i) => i.sop);
-    link.wanted = new Map(first.map((sop, i) => [sop, i]));
-    for (const { sop, frames: [at, count] = [], priority } of items) {
-      if (!sop || priority !== "interactive") continue;
-      if (at === undefined) link.awaited.add(sop);
-      else for (let k = at; k < at + count; k += 1) link.awaited.add(`${sop}:${k}`);
-    }
-    link.wantedSeries = new Set(items.filter((i) => i.series && i.priority !== "next").map((i) => i.series));
     try {
-      link.handle.demand(items);
+      this._links.get(studyUid).link.handle.demand(items);
     } catch (error) {
       console.error("[storage-source] the storage's demand threw", error);
     }
-    return true;
   }
 
   /** Objects the viewer saved: the storage lists them as it does any other; this asks it to say so now. */
