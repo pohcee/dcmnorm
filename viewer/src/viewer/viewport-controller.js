@@ -834,6 +834,13 @@ class ViewportController {
     };
   }
 
+  // CSS px of the pane per px of that size, which is fitted into it: under 1 in a pane under 256 px.
+  getViewScale() {
+    const view = this.getViewportSize();
+    const pane = this._paneCssSize();
+    return pane ? Math.min(pane.width / view.width, pane.height / view.height) : 1;
+  }
+
   // Points this pane at a (possibly different) study and shows one of its series. The
   // StudyEntry itself is owned by StudyStore and shared with the series accordion / other
   // panes - nothing here re-fetches or rebuilds series data.
@@ -1029,8 +1036,8 @@ class ViewportController {
 
   // Window/Level and zoom-factor readouts (bottom-left/bottom-right corners).
   _updateHudReadouts(nativeInfo) {
-    // 3D: the zoom is the camera's, so the readout always comes from it.
-    if (nativeInfo == null && this._isVolumeRendering()) nativeInfo = this.getNativeZoomInfo();
+    // MPR and 3D: the zoom is the drawn plane's or the camera's, so the readout always comes from it.
+    if (nativeInfo == null && this.mprController && this.mprController.active) nativeInfo = this.getNativeZoomInfo();
     // None on a slide: its overlay's magnification and scale bar say it, and the 2D zoom is not its camera's.
     const hasZoom = this.isImageSelectionActive() && !this._slideOwnsPane();
     if (hasZoom) {
@@ -1990,21 +1997,19 @@ class ViewportController {
     // conveys nothing once the reformat itself already fits the viewport by default. See
     // MprController.getNativeResolutionEquivalent, which derives the equivalent pixel count for
     // the CURRENT view's own physical extent (exactly the acquisition's Rows/Columns for axial;
-    // the analogous figure for coronal/sagittal/oblique).
+    // the analogous figure for coronal/sagittal/oblique). The scale is the draw's own: spacingMm per px of the
+    // view, and the view fitted into the pane.
     if (this.mprController && this.mprController.active) {
       const nativeInfo = this.mprController.getNativeResolutionEquivalent();
-      const box = this.getViewportSize();
-      if (!nativeInfo || !(box.width > 0) || !(box.height > 0)) return null;
-      const fitScale = Math.min(box.width / nativeInfo.nativeColumns, box.height / nativeInfo.nativeRows);
-      if (!(fitScale > 0)) return null;
-      return { nativeColumns: nativeInfo.nativeColumns, nativeRows: nativeInfo.nativeRows, fitScale };
+      const fitScale = (this.getViewScale() * this.mprController.nativeSpacingMm) / this.mprController.spacingMm;
+      return nativeInfo && fitScale > 0 ? { ...nativeInfo, fitScale } : null;
     }
 
     const instanceMetadata = this.getSelectedInstanceMetadata();
     const nativeColumns = instanceMetadata ? Number(instanceMetadata.Columns) : NaN;
     const nativeRows = instanceMetadata ? Number(instanceMetadata.Rows) : NaN;
     if (!(nativeColumns > 0) || !(nativeRows > 0)) return null;
-    const box = this.getViewportSize();
+    const box = this._paneCssSize() || this.getViewportSize();
     if (!(box.width > 0) || !(box.height > 0)) return null;
     const fitScale = Math.min(box.width / nativeColumns, box.height / nativeRows);
     if (!(fitScale > 0)) return null;
@@ -3938,7 +3943,7 @@ class ViewportController {
         const windowCenter = effectiveWindowCenter != null ? effectiveWindowCenter : layerDefaults.windowCenter;
         const windowWidth = effectiveWindowWidth != null ? effectiveWindowWidth : layerDefaults.windowWidth;
         renderer.resize();
-        renderer.drawStackFrame({ layer: stackLayer, zoom: this._gpuFrameFitZoom(renderer, stackMeta), windowCenter, windowWidth });
+        renderer.drawStackFrame({ layer: stackLayer, zoom: this._gpuFrameFitZoom(renderer, stackMeta), centred: true, windowCenter, windowWidth });
         this.showGpuCanvas();
         this.applyViewerImageState();
         this.applyPresentationStateVisualsForCurrentImage(selected);
@@ -3981,7 +3986,7 @@ class ViewportController {
         const windowCenter = effectiveWindowCenter != null ? effectiveWindowCenter : frameMeta.defaultWindowCenter;
         const windowWidth = effectiveWindowWidth != null ? effectiveWindowWidth : frameMeta.defaultWindowWidth;
         renderer.resize();
-        renderer.drawFrame({ zoom: this._gpuFrameFitZoom(renderer, frameMeta), windowCenter, windowWidth });
+        renderer.drawFrame({ zoom: this._gpuFrameFitZoom(renderer, frameMeta), centred: true, windowCenter, windowWidth });
         this.showGpuCanvas();
         this.applyViewerImageState();
         this.applyPresentationStateVisualsForCurrentImage(selected);
@@ -4960,7 +4965,7 @@ class ViewportController {
     const windowCenter = asked ? asked.center : layerDefaults.windowCenter;
     const windowWidth = asked ? asked.width : layerDefaults.windowWidth;
     renderer.resize();
-    renderer.drawStackFrame({ layer, zoom: this._gpuFrameFitZoom(renderer, stackMeta), windowCenter, windowWidth });
+    renderer.drawStackFrame({ layer, zoom: this._gpuFrameFitZoom(renderer, stackMeta), centred: true, windowCenter, windowWidth });
     this.showGpuCanvas();
     this.applyViewerImageState();
     this.applyPresentationStateVisualsForCurrentImage(currentSelected);
@@ -5136,7 +5141,7 @@ class ViewportController {
       shownMeta = fromVolume;
     } else {
       renderer.resize();
-      renderer.drawFrame({ zoom: this._gpuFrameFitZoom(renderer, frameMeta), windowCenter, windowWidth });
+      renderer.drawFrame({ zoom: this._gpuFrameFitZoom(renderer, frameMeta), centred: true, windowCenter, windowWidth });
     }
     // Draw first, reveal after - see ViewportController.getGpuCanvasElement's own doc for why
     // this order (not ensureGpuRenderer showing the canvas up front) is what avoids a visible

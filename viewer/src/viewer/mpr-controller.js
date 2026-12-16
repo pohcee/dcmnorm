@@ -83,11 +83,11 @@ function mprCanonicalBasis(view, nativeRowDir, nativeColDir) {
   return { rowDir: [1, 0, 0], colDir: [0, 1, 0] };
 }
 
-// World-space (mm) offset from a slice's ImagePositionPatient (the CORNER at pixel row=0,col=0)
-// to the physical center of its row/col extent - PixelSpacing is DICOM's own [row spacing,
+// World-space (mm) offset from a slice's ImagePositionPatient (the centre of its first pixel,
+// row=0,col=0) to the physical center of its row/col extent - PixelSpacing is DICOM's own [row spacing,
 // column spacing] order (row spacing = step along colDir, column spacing = step along rowDir).
-// Returns null if Rows/Columns/PixelSpacing aren't present/parseable, in which case the caller
-// falls back to the (less accurate, corner-anchored) midpoint alone.
+// Returns null if Rows/Columns/PixelSpacing aren't present/parseable: checkGeometry then takes the
+// first pixel's centre for the slice's, drawInstanceAsPlaneFromVolume draws nothing.
 function computeInPlaneCenterOffset(metadata, rowDir, colDir) {
   if (!metadata) return null;
   const spacing = DV.splitDicomMultiValue(metadata.PixelSpacing);
@@ -626,10 +626,11 @@ class MprController {
     this._scheduleSettle();
   }
 
-  // Camera pan: the volume follows the pointer by (deltaX, deltaY) pane pixels.
+  // Camera pan: the volume follows the pointer by (deltaX, deltaY) CSS px of the pane.
   panVolume(deltaX, deltaY) {
     if (!this.isVolumeRendering() || this.buildingVolume) return;
-    const shift = mprAdd(mprScale(this.rowDir, -deltaX * this.spacingMm), mprScale(this.colDir, -deltaY * this.spacingMm));
+    const mmPerPx = this.spacingMm / this.controller.getViewScale();
+    const shift = mprAdd(mprScale(this.rowDir, -deltaX * mmPerPx), mprScale(this.colDir, -deltaY * mmPerPx));
     this.origin = mprAdd(this.origin, shift);
     this._redrawOrRequest({ interpolation: "nearest" });
     this._scheduleSettle();
@@ -673,11 +674,14 @@ class MprController {
     const preset = this.vrPreset;
     const windowCenter = this.windowCenter != null ? this.windowCenter : renderer.volumeMeta.defaultWindowCenter;
     const windowWidth = this.windowWidth != null ? this.windowWidth : renderer.volumeMeta.defaultWindowWidth;
+    const view = this.controller.getViewportSize();
     return {
       origin: this.origin,
       rowDir: this.rowDir,
       colDir: this.colDir,
       spacingMm: this.spacingMm,
+      viewWidth: view.width,
+      viewHeight: view.height,
       mode: preset.mode,
       lookupTable: this._vrLookupTable,
       lookupKey: preset.id,
@@ -787,8 +791,8 @@ class MprController {
     let referenceIop = null;
     let ippFirst = null;
     let ippLast = null;
-    // Offset from a slice's ImagePositionPatient (the world position of pixel row=0,col=0 - a
-    // CORNER, not the slice's center) to the actual physical middle of its row/col extent.
+    // Offset from a slice's ImagePositionPatient (the centre of pixel row=0,col=0,
+    // not of the slice) to the actual physical middle of its row/col extent.
     // Computed once, from the first image's own Rows/Columns/PixelSpacing.
     let inPlaneCenterOffset = null;
     let halfColExtent = null;
@@ -830,7 +834,7 @@ class MprController {
     }
 
     if (!referenceIop) return null;
-    // Two different default origins, both shifted from a slice's own CORNER to the true in-plane
+    // Two different default origins, both shifted from a slice's first pixel to the true in-plane
     // center (without that shift, this point - and therefore every rotation, which pivots around
     // it, see rotate() - sits near one edge of the volume instead of its middle, causing the
     // visible anatomy to swing off to one side as the plane tilts instead of rotating in place
@@ -843,10 +847,10 @@ class MprController {
     //    directions run along the native slice axis) - using the first slice there, instead of
     //    the true middle, would center their vertical framing on one end of the scan range
     //    rather than the patient, leaving roughly half the frame outside the scanned volume.
-    const firstSliceCorner = ippFirst || [0, 0, 0];
-    const centerCorner = ippFirst && ippLast ? mprScale(mprAdd(ippFirst, ippLast), 0.5) : firstSliceCorner;
-    const axialOriginHint = inPlaneCenterOffset ? mprAdd(firstSliceCorner, inPlaneCenterOffset) : firstSliceCorner;
-    const centerOriginHint = inPlaneCenterOffset ? mprAdd(centerCorner, inPlaneCenterOffset) : centerCorner;
+    const firstSlicePixel = ippFirst || [0, 0, 0]; // first pixels' centres: the first slice's, and midway to the last's
+    const centerPixel = ippFirst && ippLast ? mprScale(mprAdd(ippFirst, ippLast), 0.5) : firstSlicePixel;
+    const axialOriginHint = inPlaneCenterOffset ? mprAdd(firstSlicePixel, inPlaneCenterOffset) : firstSlicePixel;
+    const centerOriginHint = inPlaneCenterOffset ? mprAdd(centerPixel, inPlaneCenterOffset) : centerPixel;
 
     let extentHalfVectors = null;
     if (halfColExtent && halfRowExtent && ippFirst && ippLast) {
@@ -1291,7 +1295,7 @@ class MprController {
     // one won't for the other.
     this.spacingMm = this._computeFitSpacingMm(this.rowDir, this.colDir) || this.spacingMm;
     this._renderCube();
-    this.controller._updateOrientationHud();
+    this.controller.updateViewerToolControls();
     this.controller._updateMprDepthHud();
     this._redrawOrRequest({ interpolation: "trilinear", settled: true });
     if (wasVolume) this.controller.paintToolbar();
@@ -1322,9 +1326,11 @@ class MprController {
         this.gpuRenderer.resize();
         this._drawGpuVolume("full");
       }
+      this.controller.updateViewerToolControls();
       return;
     }
     this.spacingMm = this._computeFitSpacingMm(this.rowDir, this.colDir) || this.spacingMm;
+    this.controller.updateViewerToolControls();
     if (this.gpuMode && this.gpuRenderer) this.gpuRenderer.resize();
     this._redrawOrRequest({ interpolation: "trilinear", settled: true });
   }
@@ -1488,7 +1494,7 @@ class MprController {
     this.currentView = "oblique";
     this.spacingMm = this._computeFitSpacingMm(this.rowDir, this.colDir) || this.spacingMm;
     this._renderCube();
-    this.controller._updateOrientationHud();
+    this.controller.updateViewerToolControls();
     this.controller._updateMprDepthHud();
     this._redrawOrRequest({ interpolation: "trilinear", settled: true });
     return true;
@@ -1700,11 +1706,14 @@ class MprController {
       this._drawGpuVolume("full");
       return;
     }
+    const view = this.controller.getViewportSize();
     this.gpuRenderer.drawPlane({
       origin: this.origin,
       rowDir: this.rowDir,
       colDir: this.colDir,
       spacingMm: this.spacingMm,
+      viewWidth: view.width,
+      viewHeight: view.height,
       windowCenter: this.windowCenter,
       windowWidth: this.windowWidth,
       slabThicknessMm: this.slabThicknessMm,
@@ -1883,32 +1892,20 @@ class MprController {
     if (!geometry) return null;
     const metadata = this.controller.findInstanceMetadataBySop(seriesInfo.seriesInstanceUID, sopInstanceUID);
     const ipp = metadata ? DV.splitDicomMultiValue(metadata.ImagePositionPatient) : [];
-    if (ipp.length < 3) return null;
     const inPlaneCenterOffset = computeInPlaneCenterOffset(metadata, geometry.rowDir, geometry.colDir);
-    const origin = inPlaneCenterOffset ? mprAdd(ipp, inPlaneCenterOffset) : ipp;
-
-    // Same "fit the volume's own physical extent to the viewport" math as _computeFitSpacingMm,
-    // but stateless (geometry.extentHalfVectors comes from a fresh checkGeometry() call here, not
-    // this.extentHalfVectors, which is only ever populated by activate()).
-    const viewport = this.controller.getViewportSize();
-    let spacingMm = null;
-    if (geometry.extentHalfVectors && viewport.width > 0 && viewport.height > 0) {
-      const projectedExtentMm = (direction) =>
-        geometry.extentHalfVectors.reduce((sum, half) => sum + Math.abs(mprDot(half, direction)), 0) * 2;
-      const widthMm = projectedExtentMm(geometry.rowDir);
-      const heightMm = projectedExtentMm(geometry.colDir);
-      if (widthMm > 0 && heightMm > 0) {
-        spacingMm = Math.max(widthMm / viewport.width, heightMm / viewport.height);
-      }
-    }
-    if (!spacingMm) spacingMm = this._estimateSpacingMm(seriesInfo);
+    if (ipp.length < 3 || !inPlaneCenterOffset) return null;
+    const origin = mprAdd(ipp, inPlaneCenterOffset);
+    // The image's own pixels, fitted into the pane as its other pictures are (its texture, its rendered image): the
+    // overlays, the measurements and the probe all take the pane for those Columns x Rows square pixels.
+    const [rowSpacingMm, spacingMm] = DV.splitDicomMultiValue(metadata.PixelSpacing).map(Number);
 
     const resolvedWindowCenter = windowCenter != null ? windowCenter : renderer.volumeMeta.defaultWindowCenter;
     const resolvedWindowWidth = windowWidth != null ? windowWidth : renderer.volumeMeta.defaultWindowWidth;
 
     renderer.resize();
     renderer.drawPlane({
-      origin, rowDir: geometry.rowDir, colDir: geometry.colDir, spacingMm,
+      origin, rowDir: geometry.rowDir, colDir: geometry.colDir, spacingMm, rowSpacingMm,
+      viewWidth: Number(metadata.Columns), viewHeight: Number(metadata.Rows),
       windowCenter: resolvedWindowCenter, windowWidth: resolvedWindowWidth,
       slabThicknessMm: 0, slabProjection: "mip",
       fusion: this._fusionParams(),

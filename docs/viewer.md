@@ -806,11 +806,12 @@ pane's menu and in its image line's menu offers 1×1 (off), 1×2, 2×2, 3×3 and
   changes (once a W/L drag stops; the tile keeps its last render meanwhile).
 - Tiles are full-resolution textures. A 4×4 grid of very large images (full-field mammograms) can hold more than the
   256 MiB tile cache on screen: the tiles on screen are never evicted.
-- A presentation state's crop and annotations, and non-square pixel aspect ratios, are not applied per tile.
+- A presentation state's crop and annotations are not applied per tile.
+- An image's pixels are square on screen in 2D, in a tile as in 1×1 and whatever the image is drawn from (its own
+  texture, the series' volume or the source's render), also when its Pixel Spacing says otherwise. MPR and 3D have the
+  patient's proportions.
 - Tile mode is not offered on a slide, in MPR or 3D, or with fusion; turning any of those on turns it off. Choosing
   another series turns it off too.
-- Tiles are drawn by the slide viewport's tile layer, which samples texel-centred; the 1×1 view's frame shader does
-  not, so a tile can sit half a source pixel off the same image in 1×1.
 - Overlays: each tile shows its image's overlays as the source draws them (a graphic overlay plane is burned into that
   image's render). Hiding an overlay, or choosing which to show, is a 1×1 setting.
 - Measurements belong to the tile they are drawn on and are saved as in 1×1. ROI statistics are read in 1×1 only: a
