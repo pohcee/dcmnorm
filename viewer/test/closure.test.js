@@ -78,7 +78,7 @@ test("write path modules are in the page closure", async () => {
   const want = [
     ...["index", "common", "encode", "gsps", "kos", "sc", "reg", "sr", "pdf", "pdf-writer"].map((n) => `src/core/objects/${n}.js`),
     ...["index", "path", "directory", "download", "zip-writer", "drafts"].map((n) => `src/core/sinks/${n}.js`),
-    ...["identity", "study-outbox", "study-save", "report-tab"].map((n) => `src/viewer/${n}.js`),
+    ...["identity", "record-versions", "study-outbox", "study-save", "report-tab"].map((n) => `src/viewer/${n}.js`),
   ];
   assert.deepEqual(want.filter((f) => !closure.has(f)), [], "missing from the page closure");
   assert.ok(DELETED.includes("report-panel.js"), "report-panel.js stays deleted");

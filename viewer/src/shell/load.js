@@ -54,6 +54,7 @@ const SCRIPTS = [
   "../viewer/display-geometry.js",
   "../viewer/hooks.js",
   "../viewer/identity.js",
+  "../viewer/record-versions.js",
   "../viewer/measurement-save.js",
   "../viewer/pdf-document.js",
   "../viewer/date-format.js",
