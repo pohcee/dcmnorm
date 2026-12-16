@@ -13,6 +13,8 @@
   else root.DVHangingDialogs = factory();
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
+  const DV = (globalThis.DV = globalThis.DV || {});
+  const $ = DV.$;
 
   // "ct, Mr ,, " -> ["ct", "Mr"], once each.
   function splitWords(text) {
@@ -31,7 +33,7 @@
 
   // eslint-disable-next-line no-undef -- buildProtocolFromPanes is hanging-protocol.js's plain global
   const protocolFrom = (screen, form) => {
-    const protocol = buildProtocolFromPanes({
+    const protocol = DV.buildProtocolFromPanes({
       name: form.name,
       study: screen.study,
       panes: screen.panes,
@@ -52,7 +54,7 @@
       <div class="modal-header"><button type="button" class="close" data-dismiss="modal" aria-label="Close">&times;</button><h4 class="modal-title"></h4></div>
       <div class="modal-body"></div><div class="modal-footer">${footer}</div></div></div></div>`);
     $m.find(".modal-title").text(title);
-    $("body").append($m);
+    $(DV.layerOf()).append($m);
     $m.on("hidden.bs.modal", () => $m.remove());
     $m.on("keydown", (event) => event.stopPropagation());
     return $m;
@@ -69,7 +71,7 @@
       if (setStatus) setStatus("No series on screen to save");
       return;
     }
-    const proposed = buildProtocolFromPanes({ name: "x", study: screen.study, panes: screen.panes, layout: screen.layout, screens: screen.screens }); // eslint-disable-line no-undef
+    const proposed = DV.buildProtocolFromPanes({ name: "x", study: screen.study, panes: screen.panes, layout: screen.layout, screens: screen.screens }); // eslint-disable-line no-undef
     // Every window with panes is one screen of the protocol (docs/hanging-screens.md section 9).
     const screens = screen.screens || null;
     const $m = modal("hp-save-modal", "Save current layout as my protocol",

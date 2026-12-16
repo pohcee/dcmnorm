@@ -1,6 +1,4 @@
-// The viewer page's bootstrap and wiring (an external script, so
-// the page runs under a CSP without 'unsafe-inline'). A plain classic script: its top-level functions and `let`s are the
-// page globals they were inline.
+// The viewer's bootstrap and wiring, over the markup mount() (src/index.js) put in place.
 //
 // One entry point: startViewer(source, studyUid) -> teardown(). DcmnormViewer.start (src/start.js) opens the user's files
 // (or a host's provider) through the open shell (src/viewer/open-shell.js) into a WasmSource and calls it with the
@@ -10,8 +8,9 @@
 // The client config is VIEWER_CLIENT_CONFIG (view only, plus key images when the session's sink can store a KOS) unless the
 // host sets its own; the priors are the source's other studies of the open patient (source.studies()); the caches are
 // memory only (src/viewer/lib/cache-manager.js). What a source cannot do is off by its capabilities.
+(function (DV, $) {
 
-// The client config: view only (no write action needs a server here). A host may set clientConfig before startViewer.
+// The client config: view only (no write action needs a server here). A host may set DV.clientConfig before startViewer.
 const VIEWER_CLIENT_CONFIG = Object.freeze({ Permissions: Object.freeze(["study.view"]), Local: true });
 let clientConfig = VIEWER_CLIENT_CONFIG;
 // The config the viewer runs with when the host set none: view only, plus key images when the session's sink can store a KOS.
@@ -30,9 +29,12 @@ let openStudyUid = "";
 // sink (DcmnormViewer.sink(), study-save.js); none hides every save action.
 let studySource = null;
 function studySourceCan(capability) {
-  if (window.DcmnormViewer && window.DcmnormViewer.PLUGINS.includes(capability)) return window.DcmnormViewer.can(capability);
+  if (DV.DcmnormViewer && DV.DcmnormViewer.PLUGINS.includes(capability)) return DV.DcmnormViewer.can(capability);
   return !studySource || studySource.can(capability);
 }
+// The session that runs: startViewer makes one, its teardown ends it. What waits for an answer asks live() afterwards
+// before it writes to the page or to the variables here: both may be the next session's by then, or nobody's.
+let session = null; // { live(), say(text, owner) }
 let studyStore = null;
 let seriesPanel = null;
 let viewportGrid = null;
@@ -58,15 +60,15 @@ function clearStatusTextOf(owner) {
 // are left out, so a missing image is never mistaken for a complete study.
 const unreadableByStudy = new Map();
 // A saved object joined a study (StudyStore.reloadStudyMetadata): that study's thumbnails only.
-document.addEventListener("dv:study-metadata-changed", (event) => {
+function onStudyMetadataChanged(event) {
   if (!event.detail) return;
   if (viewportGrid) viewportGrid.reindexStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
   if (hangingController) hangingController.remapStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
   if (surfaceManager) surfaceManager.remapStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
   if (seriesPanel) seriesPanel.refreshStudy(event.detail.studyInstanceUID);
-});
+}
 
-document.addEventListener("sb:study-unreadable", (event) => {
+function onStudyUnreadable(event) {
   const { studyInstanceUID, unreadable } = event.detail || {};
   if (!studyInstanceUID || !Array.isArray(unreadable)) return;
   unreadableByStudy.set(studyInstanceUID, unreadable.length);
@@ -79,7 +81,7 @@ document.addEventListener("sb:study-unreadable", (event) => {
     `${total} instance${total === 1 ? "" : "s"} in ${studies === 1 ? "this study" : `${studies} open studies`} could not be read and ${total === 1 ? "is" : "are"} not shown. Everything else opened normally.`,
   );
   node.prop("hidden", total === 0);
-});
+}
 
 // The source's connection state (a remote source's "status" events; the WasmSource has none: showLocalSourceStatus).
 function setWsStatus(value) {
@@ -121,7 +123,7 @@ function getStudyUid() {
 }
 
 function getCacheOptions() {
-  const params = getUrlParameters();
+  const params = DV.getUrlParameters();
   return {
     disableCache: params.hasOwnProperty("nocache"),
     purgeCache: params.hasOwnProperty("purgecache"),
@@ -150,8 +152,8 @@ function renderStudyMeta(metadata) {
   // the name may truncate; name, ID and DOB always show.
   const all = rows.map(([, label, value]) => `${label}: ${value}`).join("\n");
   const html = rows.map(([key, label, value]) => {
-    const safeValue = escapeHtml(value);
-    const title = key === "name" ? escapeHtml(all) : safeValue;
+    const safeValue = DV.escapeHtml(value);
+    const title = key === "name" ? DV.escapeHtml(all) : safeValue;
     return `<div class='meta-item' data-meta='${key}'><span class='meta-label'>${label}:</span><span class='meta-value' title='${title}'>${safeValue}</span></div>`;
   }).join("");
   $("#patient-info-meta").html(html);
@@ -168,10 +170,10 @@ function getViewportSize() {
 // Loads the open study into the panes its hanging protocol says (src/viewer/hanging-controller.js), then lists the
 // related studies (the source's other studies of the patient) in the series accordion; the relevant one fills the panes
 // reserved for a prior.
-async function loadCurrentStudyAndRelated() {
+async function loadCurrentStudyAndRelated({ live, say }) {
   const studyUid = getStudyUid();
   if (!studyUid) {
-    setStatusText("Ready");
+    say("Ready");
     return;
   }
 
@@ -184,8 +186,9 @@ async function loadCurrentStudyAndRelated() {
   const protocolsPromise = hangingController.store.load();
   console.time("[viewer] metadata fetch");
   // `coldstart` (benchmark runs): measure this open cold.
-  const entry = await studyStore.getOrLoadStudy(studyUid, pageNavigationStart, { coldStart: "coldstart" in getUrlParameters() });
+  const entry = await studyStore.getOrLoadStudy(studyUid, pageNavigationStart, { coldStart: "coldstart" in DV.getUrlParameters() });
   console.timeEnd("[viewer] metadata fetch");
+  if (!live()) return;
 
   renderStudyMeta(entry.metadata);
   viewportGrid.setCurrentStudy(entry.studyInstanceUID);
@@ -193,8 +196,10 @@ async function loadCurrentStudyAndRelated() {
 
   // The hanging protocol's layout and panes, fitted to the reading station's sections when there is one.
   const decision = await stationDecision;
+  if (!live()) return;
   console.log("[viewer] hanging the study");
   const { initial: initialMainPromise } = await hangingController.open({ entry, protocols: protocolsPromise, decision });
+  if (!live()) return;
 
   studyStore.runQueue().catch((error) => {
     console.warn("[viewer] prefetch queue failed", error && error.message ? error.message : error);
@@ -218,7 +223,7 @@ async function loadCurrentStudyAndRelated() {
   seriesPanel.onThumbnailClick = ({ studyUid: clickedStudyUid, seriesIndex, viewRequestedAt }) => {
     viewportGrid.activateSeriesInPane(viewportGrid.activeIndex, clickedStudyUid, seriesIndex, viewRequestedAt).catch((error) => {
       console.error(error);
-      setStatusText(error.message || "Failed to load series");
+      say(error.message || "Failed to load series");
     });
   };
 
@@ -262,32 +267,33 @@ function sourceRelatedStudies(source) {
 // window, or null (no station, not the primary window, or it took longer than 2 s).
 function viewerStationDecision() {
   const station = window.DVReadingStation;
-  if (typeof SurfaceManager === "undefined" || !station || window.name !== station.PRIMARY_WINDOW) return Promise.resolve(null);
+  if (typeof DV.SurfaceManager === "undefined" || !station || window.name !== station.PRIMARY_WINDOW) return Promise.resolve(null);
   return Promise.race([
-    SurfaceManager.decide(station, window).catch(() => null),
+    DV.SurfaceManager.decide(station, window).catch(() => null),
     new Promise((resolve) => setTimeout(() => resolve(null), 2000)),
   ]);
 }
 
 // Panes on the reading station's secondary screens (src/viewer/surface-manager.js): only with a station host.
 function startSurfaces(entry, related, decision) {
-  if (typeof SurfaceManager === "undefined" || !window.DVReadingStation) return;
+  if (typeof DV.SurfaceManager === "undefined" || !window.DVReadingStation) return;
+  const hanging = hangingController;
   try {
-    surfaceManager = new SurfaceManager({
+    const manager = surfaceManager = new DV.SurfaceManager({
       grid: viewportGrid,
       studyStore,
       source: studySource,
       // The station resolved only after the open: the protocol is fitted to its sections now.
-      onResolved: (resolved) => hangingController.stationResolved(resolved),
+      onResolved: (resolved) => hanging.stationResolved(resolved),
       // A secondary window the user closed closes the set.
       onStationClose: () => {
-        surfaceManager.closeAll();
+        manager.closeAll();
         window.close();
       },
       reporting: false,
       onReportWindow: null,
     });
-    surfaceManager.start({ entry, related, decision, hanging: hangingController.surfaceInput }).catch((error) => {
+    manager.start({ entry, related, decision, hanging: hanging.surfaceInput }).catch((error) => {
       console.warn("[viewer] secondary screens failed", error && error.message ? error.message : error);
     });
   } catch (error) {
@@ -295,8 +301,12 @@ function startSurfaces(entry, related, decision) {
   }
 }
 
-$(document).ready(function () {
-  $(window).on("beforeunload", function () {
+// Wires what is there from the start, before a study is open (DcmnormViewer.start, src/start.js). Returns what takes it
+// back, for the session's end: the page goes on, so no listener of the viewer stays on its document or window.
+function wirePage() {
+  document.addEventListener("dv:study-metadata-changed", onStudyMetadataChanged);
+  document.addEventListener("sb:study-unreadable", onStudyUnreadable);
+  $(window).on("beforeunload.dvViewer", function () {
     if (studySource) studySource.teardownForUnload();
   });
 
@@ -307,7 +317,7 @@ $(document).ready(function () {
     $("#cache-progress-shell").toggleClass("open", cacheProgressPinnedOpen);
   });
 
-  $(document).on("click", function () {
+  $(document).on("click.dvViewer", function () {
     if (!cacheProgressPinnedOpen) return;
     cacheProgressPinnedOpen = false;
     $("#cache-progress-shell").removeClass("open");
@@ -318,15 +328,22 @@ $(document).ready(function () {
   });
 
   showLocalSourceStatus();
-  // The open screen and the viewer are started by DcmnormViewer.start (src/start.js), on its own unless the page says
-  // otherwise.
-});
+  return function unwirePage() {
+    document.removeEventListener("dv:study-metadata-changed", onStudyMetadataChanged);
+    document.removeEventListener("sb:study-unreadable", onStudyUnreadable);
+    $(window).off(".dvViewer");
+    $(document).off(".dvViewer");
+    cacheProgressPinnedOpen = false;
+    statusTextOwner = null;
+    unreadableByStudy.clear();
+  };
+}
 
 // What needs the open study and the client config: key images, findings and the measurement save hook.
-function initStudyTools() {
+function initStudyTools({ say }) {
   // Key images: star on the pane HUD, K, thumbnail right-click, filmstrip; only with study.key_images.
   try {
-    if (window.KeyImages && clientConfig) KeyImages.init({ config: clientConfig, studyUid: getStudyUid(), grid: viewportGrid, studyStore });
+    if (DV.KeyImages && clientConfig) DV.KeyImages.init({ config: clientConfig, studyUid: getStudyUid(), grid: viewportGrid, studyStore });
   } catch (error) {
     console.error("Error initializing key images:", error);
   }
@@ -345,7 +362,7 @@ function initStudyTools() {
   // Saving to the study (src/viewer/study-save.js): measurements as GSPS through the session's sink, drafts meanwhile.
   // After the parts above; only with a sink (DcmnormViewer.sink(): none hides every save action).
   try {
-    const sink = window.DcmnormViewer && typeof DcmnormViewer.sink === "function" ? DcmnormViewer.sink() : null;
+    const sink = DV.DcmnormViewer && typeof DV.DcmnormViewer.sink === "function" ? DV.DcmnormViewer.sink() : null;
     if (window.DVStudySave && sink) {
       DVStudySave.init({
         studyUid: getStudyUid(),
@@ -354,7 +371,7 @@ function initStudyTools() {
         source: studySource,
         sink,
         identity: window.DVIdentity ? DVIdentity.forSession() : null,
-        setStatus: setStatusText,
+        setStatus: say,
       });
     }
   } catch (error) {
@@ -377,13 +394,20 @@ function showLocalSourceStatus() {
 
 // Builds the viewer over `source` (a StudySource: the WasmSource, or a host's) and opens `studyUid` (else the study
 // openStudyUid names). Returns teardown(): it closes the source (its decode pool) and removes the listeners this added.
-// The page is not reusable for another study after it (DcmnormViewer's Open... reloads).
+// Everything it made goes: the panes and their GPU textures, the caches, the parts' listeners and timers.
 function startViewer(source, studyUid) {
   if (studyUid) openStudyUid = studyUid;
-  studySource = source;
+  const mine = {
+    live: () => session === mine,
+    say: (text, owner) => { if (mine.live()) setStatusText(text, owner); },
+  };
+  session = mine;
+  const ofSession = DV.sessionSource(source);
+  studySource = ofSession.source;
   // A host-set clientConfig stays as it is; the default gets what the sink can store.
-  if (clientConfig === VIEWER_CLIENT_CONFIG) {
-    clientConfig = viewerClientConfig(window.DcmnormViewer && typeof DcmnormViewer.sink === "function" ? DcmnormViewer.sink() : null);
+  const configOfHost = clientConfig !== VIEWER_CLIENT_CONFIG;
+  if (!configOfHost) {
+    clientConfig = viewerClientConfig(DV.DcmnormViewer ? DV.DcmnormViewer.sink() : null);
   }
   studySource.on("status", (value) => setWsStatus(value));
   studySource.on("ping", () => updateWsStatusTooltip("connected"));
@@ -395,32 +419,37 @@ function startViewer(source, studyUid) {
       console.warn("[viewer] lossless prefetch queue resume failed", error && error.message ? error.message : error);
     });
   });
-  studyStore = new StudyStore(studySource);
-  seriesPanel = new SeriesPanel(studyStore, "#studies-accordion");
+  studyStore = new DV.StudyStore(studySource);
+  seriesPanel = new DV.SeriesPanel(studyStore, "#studies-accordion");
   // The toolbar row: what does not fit goes into More tools.
-  window.toolbarOverflow = new ToolbarOverflow({ root: document.getElementById("patient-info-bar"), win: window });
+  DV.toolbarOverflow = new DV.ToolbarOverflow({ root: DV.byId("patient-info-bar"), win: window });
 
-  viewportGrid = new ViewportGrid({
+  viewportGrid = new DV.ViewportGrid({
     container: "#viewport-grid",
-    template: document.getElementById("viewport-pane-template"),
+    template: DV.byId("viewport-pane-template"),
     studyStore,
     source: studySource,
     seriesPanel,
   });
   // Built-in protocols + the user's own: the host's protocolStore plugin, else localStorage.
-  const plugins = window.DcmnormViewer ? window.DcmnormViewer.plugins() : {};
+  const plugins = DV.DcmnormViewer ? DV.DcmnormViewer.plugins() : {};
   const hangingStore = plugins.protocolStore || DVHangingProtocols.createStore();
-  hangingController = new HangingController({
+  hangingController = new DV.HangingController({
     grid: viewportGrid,
     studyStore,
     store: hangingStore,
-    setStatus: setStatusText,
-    getSurfaceManager: () => surfaceManager,
+    setStatus: mine.say,
+    getSurfaceManager: () => (mine.live() ? surfaceManager : null),
     $menu: $("#protocol-select-menu"),
-    onSave: () => DVHangingDialogs.openSave({ store: hangingStore, controller: hangingController, canOrg: hasPerm("viewer.protocols_org", clientConfig), setStatus: setStatusText }),
+    onSave: () => DVHangingDialogs.openSave({
+      store: hangingStore,
+      controller: hangingController,
+      canOrg: DV.hasPerm("viewer.protocols_org", clientConfig),
+      setStatus: mine.say,
+    }),
     onManage: () => DVHangingDialogs.openManage({ store: hangingStore }),
   });
-  initStudyTools();
+  initStudyTools(mine);
 
   let pageLeaving = false;
   // Both: the beforeunload handler above tears the source down, before pagehide fires.
@@ -432,25 +461,26 @@ function startViewer(source, studyUid) {
       const cacheOpts = getCacheOptions();
       console.time("[viewer] total init");
       if (cacheOpts.disableCache) {
-        opfsCache.disableCache();
-        opfsVolumeCache.disableCache();
-        opfsThumbnailCache.disableCache();
+        DV.opfsCache.disableCache();
+        DV.opfsVolumeCache.disableCache();
+        DV.opfsThumbnailCache.disableCache();
       }
       // The caches and the source's connection don't depend on each other - run them together. A few tries
       // before the open fails: one dropped handshake is not a failed load.
       await Promise.all([
-        opfsCache.init(cacheOpts.purgeCache),
-        opfsVolumeCache.init(cacheOpts.purgeCache),
-        opfsThumbnailCache.init(cacheOpts.purgeCache),
+        DV.opfsCache.init(cacheOpts.purgeCache),
+        DV.opfsVolumeCache.init(cacheOpts.purgeCache),
+        DV.opfsThumbnailCache.init(cacheOpts.purgeCache),
         studySource.connect({ attempts: 3 }),
       ]);
-      await loadCurrentStudyAndRelated();
+      if (!mine.live()) return;
+      await loadCurrentStudyAndRelated(mine);
       console.timeEnd("[viewer] total init");
     } catch (error) {
       // The window closing or navigating mid-load: leaving, not a failed load.
-      if (pageLeaving) return;
+      if (pageLeaving || !mine.live()) return;
       console.error("Initialization error:", error);
-      setStatusText(error.message || "Failed to initialize viewer");
+      mine.say(error.message || "Failed to initialize viewer");
     }
   })();
 
@@ -460,17 +490,55 @@ function startViewer(source, studyUid) {
     tornDown = true;
     // A load still running is leaving, not failing.
     pageLeaving = true;
+    session = null;
+    ofSession.release();
     window.removeEventListener("beforeunload", onLeaving, { capture: true });
     window.removeEventListener("pagehide", onLeaving);
-    if (window.DVReportTab) DVReportTab.close();
-    if (window.DVStudySave) DVStudySave.close();
-    if (source && typeof source.close === "function") source.close();
-    try {
-      if (viewportGrid) viewportGrid.destroy();
-    } catch (error) {
-      console.warn("[viewer] the panes did not tear down cleanly", error && error.message ? error.message : error);
+    const closing = [
+      () => window.DVMovieSave && DVMovieSave.close(),
+      () => window.DVReportTab && DVReportTab.close(),
+      () => window.DVStudySave && DVStudySave.close(),
+      () => window.DVFindingsPanel && DVFindingsPanel.close(),
+      () => DV.KeyImages && DV.KeyImages.close(),
+      () => window.DVMeasurementSave && DVMeasurementSave.close(),
+      () => DV.ViewportContextMenu && DV.ViewportContextMenu.close(),
+      () => surfaceManager && surfaceManager.close(),
+      () => hangingController && hangingController.close(),
+      () => DV.toolbarOverflow && DV.toolbarOverflow.destroy(),
+      () => source && typeof source.close === "function" && source.close(),
+      () => viewportGrid && viewportGrid.destroy(),
+      () => studyStore && studyStore.close(),
+      () => DV.closeHistogram(),
+      () => DV.GpuSharedContext.release(document),
+      ...[DV.opfsCache, DV.opfsVolumeCache, DV.opfsThumbnailCache].map((cache) => () => cache.clear()),
+    ];
+    for (const close of closing) {
+      try {
+        close();
+      } catch (error) {
+        console.warn("[viewer] a part did not close cleanly", error && error.message ? error.message : error);
+      }
     }
+    if (!configOfHost) clientConfig = VIEWER_CLIENT_CONFIG;
+    openStudyUid = "";
+    studySource = studyStore = seriesPanel = viewportGrid = surfaceManager = hangingController = null;
+    DV.toolbarOverflow = null;
   };
 }
 
 if (typeof module !== "undefined" && module.exports) module.exports = { VIEWER_CLIENT_CONFIG, viewerClientConfig };
+
+// What other files use.
+Object.assign(DV, { setStatusText, clearStatusTextOf, getStudyUid, getViewportSize, wirePage, startViewer });
+for (const [name, get] of Object.entries({
+  studySource: () => studySource,
+  studyStore: () => studyStore,
+  viewportGrid: () => viewportGrid,
+})) Object.defineProperty(DV, name, { get, enumerable: true, configurable: true });
+Object.defineProperty(DV, "clientConfig", {
+  get: () => clientConfig,
+  set: (config) => { clientConfig = config; },
+  enumerable: true,
+  configurable: true,
+});
+})((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

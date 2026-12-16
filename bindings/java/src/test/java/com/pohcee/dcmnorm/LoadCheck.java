@@ -13,10 +13,9 @@ import java.nio.file.Path;
  *   com.pohcee.dcmnorm.LoadCheck ../../test/files
  * </pre>
  *
- * Parses a DICOM fixture, round-trips it through MPEG-2 (built in, no FFmpeg needed) and back to
- * Explicit VR Little Endian, then decodes a small HEVC file. HEVC is decoded by the linked
- * FFmpeg, or else by an {@code ffmpeg} command on PATH, so check-natives.sh starts this class
- * with that command out of reach; only then does the decode prove FFmpeg is linked in.
+ * Parses a DICOM fixture, round-trips it through MPEG-2 and back to Explicit VR Little Endian, then
+ * decodes a small H.264 and a small HEVC file: each video codec is a feature, and a library built
+ * without one would load all the same.
  */
 public final class LoadCheck {
     private static final String MPEG2_MP_ML = "1.2.840.10008.1.2.4.100";
@@ -39,16 +38,17 @@ public final class LoadCheck {
         if (!Dcmnorm.readJson(back).contains("\"" + EXPLICIT_VR_LE + "\"")) {
             throw new AssertionError("MPEG-2 round trip did not come back as Explicit VR Little Endian");
         }
-        String hevc = Path.of(args[0]).resolve("video").resolve("hevc").resolve("hevc_small.dcm").toString();
-        String hevcBack = dir.resolve("hevc-back.dcm").toString();
-        Dcmnorm.transcode(hevc, hevcBack, EXPLICIT_VR_LE);
-        String json = Dcmnorm.readJson(hevcBack);
-        if (!json.contains("\"" + EXPLICIT_VR_LE + "\"")) {
-            throw new AssertionError("HEVC did not decode to Explicit VR Little Endian");
+        for (String codec : new String[] {"h264", "hevc"}) {
+            String video = Path.of(args[0]).resolve("video").resolve(codec).resolve(codec + "_small.dcm").toString();
+            Dcmnorm.transcode(video, back, EXPLICIT_VR_LE);
+            String json = Dcmnorm.readJson(back);
+            if (!json.contains("\"" + EXPLICIT_VR_LE + "\"")) {
+                throw new AssertionError(codec + " did not decode to Explicit VR Little Endian");
+            }
+            if (!json.matches("(?s).*\"NumberOfFrames\"\\s*:\\s*\"?5\"?\\s*[,}].*")) {
+                throw new AssertionError(video + " should decode to its 5 frames: " + json);
+            }
         }
-        if (!json.matches("(?s).*\"NumberOfFrames\"\\s*:\\s*\"?5\"?\\s*[,}].*")) {
-            throw new AssertionError("hevc_small should decode to its 5 frames: " + json);
-        }
-        System.out.println("ok: parse + MPEG-2 round trip (built in) + HEVC decode (linked FFmpeg)");
+        System.out.println("ok: parse + MPEG-2 round trip + H.264 and HEVC decode");
     }
 }

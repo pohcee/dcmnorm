@@ -102,7 +102,7 @@ export class LocalVideos {
     const ts = transferSyntaxOf(record.metadata);
     const what = `SOP instance ${record.sop} is video (${ts})`;
     const { videoSyntaxes } = await this.capabilities();
-    if (!videoSyntaxes.has(ts)) throw coded("LOCAL_UNSUPPORTED_VIDEO", `${what}, which the local viewer can't decode`, /\.10[78]$/.test(ts) ? "HEVC needs a program outside the browser" : undefined);
+    if (!videoSyntaxes.has(ts)) throw coded("LOCAL_UNSUPPORTED_VIDEO", `${what}, which the local viewer can't decode`);
     if (record.size > this._limit()) throw coded("LOCAL_FILE_TOO_LARGE", `${what} of ${record.size} bytes, too large to open here (limit ${this._limit()} bytes)`);
     let found;
     try {

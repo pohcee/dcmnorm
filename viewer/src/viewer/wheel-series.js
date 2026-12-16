@@ -10,9 +10,10 @@
  * (the series panel, a drop, a hanging) ends the wait at once, and a load that does not settle in WS_LOAD_TIMEOUT_MS no
  * longer holds the wheel. A Scroll drag is unchanged (it never calls this).
  *
- * Plain globals (classic script, loaded before viewport-controller.js, which calls wsHandleWheel from its wheel
- * listener); module.exports under node for tests. State is per pane, kept here, not on the controller.
+ * Classic script, loaded before viewport-controller.js, which calls DV.wsHandleWheel from its wheel listener;
+ * module.exports under node for tests. State is per pane, kept here, not on the controller.
  */
+(function (DV) {
 const WS_PROJECTION_MODALITIES = new Set(["CR", "DX", "MG", "IO", "PX", "RG"]);
 // Never a place to land: reports, key-image and presentation objects, scanned paperwork and documents.
 const WS_SKIPPED_MODALITIES = new Set(["SR", "KO", "PR", "DOC"]);
@@ -119,8 +120,10 @@ function wsHandleWheel(controller, direction) {
   state.count = controller._seriesSelectionCount;
   Promise.resolve(pending)
     .catch((error) => {
+      // The pane went away, with its session maybe: the status line is the next one's.
+      if (controller.destroyed) return;
       console.error(error);
-      if (typeof setStatusText === "function") setStatusText((error && error.message) || "Series navigation failed");
+      controller.setStatusText((error && error.message) || "Series navigation failed");
     })
     .finally(() => {
       if (state.token !== token) return;
@@ -133,3 +136,7 @@ function wsHandleWheel(controller, direction) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { WS_LOCKOUT_MS, WS_QUIET_MS, WS_LOAD_TIMEOUT_MS, wsClock, wsIsPaperwork, wsIsLanding, wsMayLeave, wsTargetIndex, wsHandleWheel };
 }
+
+// What other files use.
+Object.assign(DV, { wsTargetIndex, wsHandleWheel });
+})((globalThis.DV = globalThis.DV || {}));

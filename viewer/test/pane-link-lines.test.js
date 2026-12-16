@@ -8,23 +8,25 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 function load() {
-  const src = fs.readFileSync(path.join(__dirname, "../src/viewer/pane-link-controller.js"), "utf8") + "\n;this.PaneLinkController = PaneLinkController;";
+  const src = fs.readFileSync(path.join(__dirname, "../src/viewer/pane-link-controller.js"), "utf8");
   const ctx = {
     console,
-    FrameRegistry: class { onChange() {} },
-    plgResolvePaneBasis: (c) => c.basis,
-    plgPaneLinkDescriptor: (c) => ({ plane: c.basis && c.basis.plane }),
-    plgPanesComparable: () => ({ mode: "position", matrix: null }),
-    plgTransformBasis: (basis) => basis,
-    plgComputeReferenceGeometryForTarget: (source, target) => (source.plane === target.plane ? { type: "point" } : { type: "line" }),
-    plgCrosshairMarkerForTarget: (point) => ({ type: "crosshair", point }),
-    plgProjectPointOntoPlane: (basis, point) => point,
-    plgPatientPointFromPixel: () => [0, 0, 0],
-    frApplyPoint: (m, p) => p,
-    frInvert: (m) => m,
+    DV: {
+      FrameRegistry: class { onChange() {} },
+      plgResolvePaneBasis: (c) => c.basis,
+      plgPaneLinkDescriptor: (c) => ({ plane: c.basis && c.basis.plane }),
+      plgPanesComparable: () => ({ mode: "position", matrix: null }),
+      plgTransformBasis: (basis) => basis,
+      plgComputeReferenceGeometryForTarget: (source, target) => (source.plane === target.plane ? { type: "point" } : { type: "line" }),
+      plgCrosshairMarkerForTarget: (point) => ({ type: "crosshair", point }),
+      plgProjectPointOntoPlane: (basis, point) => point,
+      plgPatientPointFromPixel: () => [0, 0, 0],
+      frApplyPoint: (m, p) => p,
+      frInvert: (m) => m,
+    },
   };
   vm.runInNewContext(src, ctx, { filename: "pane-link-controller.js" });
-  return ctx.PaneLinkController;
+  return ctx.DV.PaneLinkController;
 }
 
 function pane(index, plane) {

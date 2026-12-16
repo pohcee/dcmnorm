@@ -7,7 +7,7 @@ const { expectStudyClock, withTz } = require("./study-clock.js");
 const path = require("node:path");
 
 globalThis.DVPrivateTags = require("../src/viewer/private-tags.js");
-globalThis.supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
+(globalThis.DV = globalThis.DV || {}).supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
 
 const LOCAL = path.join(__dirname, "../src/core/decode");
 let wasm, F, W, Worker, C, E, S, files;
@@ -193,7 +193,7 @@ test("a second SR names its predecessor and hides the first", async () => {
   assert.equal(one(items(ps.ReferencedSOPSequence)[0].ReferencedSOPClassUID), C.SOP_CLASS.COMPREHENSIVE_SR);
   assert.deepEqual(C.markerOf(j).supersedes, [first.sopInstanceUid]);
   await store(s, [second]);
-  assert.ok(globalThis.supersededSopUids(s.md).has(first.sopInstanceUid));
+  assert.ok(globalThis.DV.supersededSopUids(s.md).has(first.sopInstanceUid));
   const own = C.latestOwn(s.md, "ana", "sr");
   assert.deepEqual(own.map((o) => o.sop), [second.sopInstanceUid]);
   assert.equal(own[0].records.findings, "One nodule.");

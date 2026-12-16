@@ -212,3 +212,16 @@ test("a series of multi-frame images is a stack: it stops at its ends, also in a
   assert.equal(ws.wsMayLeave(frames), false);
   assert.equal(ws.wsMayLeave(tomo), false);
 });
+
+test("a series that fails to open says so on the status line, but not once its pane is gone", async (t) => {
+  t.mock.method(console, "error", () => {});
+  for (const destroyed of [false, true]) {
+    const said = [];
+    const c = pane([series("CR", 1), series("CR", 1)], 0);
+    c.setStatusText = (text) => said.push(text);
+    c.load = Promise.resolve().then(() => { c.destroyed = destroyed; throw new Error("no such file"); });
+    ws.wsHandleWheel(c, 1);
+    await settle();
+    assert.deepEqual(said, destroyed ? [] : ["no such file"]);
+  }
+});

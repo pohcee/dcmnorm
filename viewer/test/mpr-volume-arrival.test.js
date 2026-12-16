@@ -10,12 +10,14 @@ function loadMpr() {
   const file = "../src/viewer/mpr-controller.js";
   const context = vm.createContext({
     console, setTimeout, clearTimeout, performance, window: {},
-    purgeLossyFramesForSeries() {},
-    classifyDisplayQuality: () => ({}),
-    setStatusText() {},
+    DV: {
+      purgeLossyFramesForSeries() {},
+      classifyDisplayQuality: () => ({}),
+      setStatusText() {},
+    },
   });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, file), "utf8") + "\n;this.MprController = MprController;", context, { filename: file });
-  return context.MprController;
+  vm.runInContext(fs.readFileSync(path.join(__dirname, file), "utf8"), context, { filename: file });
+  return context.DV.MprController;
 }
 
 // A renderer whose canvas is lit by a draw and cleared by a resize to another size (what a shrunk pane does).

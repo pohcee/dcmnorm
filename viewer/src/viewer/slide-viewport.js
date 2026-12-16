@@ -71,6 +71,7 @@
   else root.DVSlideViewport = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
+  const DV = (globalThis.DV = globalThis.DV || {});
 
   const MAX_IN_FLIGHT_TILES = 8;
   // At most this many tiles of one level are listed, requested or drawn for a view (a 4K screen at 1:1 shows about 150
@@ -684,7 +685,7 @@
       if (!this._errorReported) {
         this._errorReported = true;
         this._errorStatus = `A slide tile could not be shown (it is outlined and tried again when the view changes): ${message}`;
-        if (typeof globalThis.setStatusText === "function") globalThis.setStatusText(this._errorStatus, this);
+        if (typeof DV.setStatusText === "function") DV.setStatusText(this._errorStatus, this);
       }
       this.render();
     }
@@ -694,7 +695,7 @@
     _tileRecovered(key) {
       if (!this._errors.delete(key) || this._errors.size || !this._errorReported) return;
       this._errorReported = false;
-      if (typeof globalThis.clearStatusTextOf === "function") globalThis.clearStatusTextOf(this);
+      if (typeof DV.clearStatusTextOf === "function") DV.clearStatusTextOf(this);
       this._errorStatus = null;
     }
 

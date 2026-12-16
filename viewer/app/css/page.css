@@ -1,0 +1,3 @@
+/* The page around the viewer (app/index.html): nothing but its element, as large as the window. */
+html, body, #viewer { height: 100%; margin: 0; }
+html, body { background: #0d1117; }

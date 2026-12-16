@@ -15,6 +15,7 @@
  *    date with RadiopharmaceuticalStartTime (0018,1072) (an injection "after" the scan on that date is the day before).
  * No Philips/GE private scale factors, no SUVlbm/SUVbsa.
  */
+(function (DV) {
 function suvFirst(value) {
   if (Array.isArray(value)) return value.length ? suvFirst(value[0]) : null;
   if (value == null) return null;
@@ -114,3 +115,7 @@ function suvBodyWeightFactor(metadata) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { suvBodyWeightFactor, suvParseDateTime, suvParseDt, suvNumber };
 }
+
+// What other files use.
+Object.assign(DV, { suvBodyWeightFactor });
+})((globalThis.DV = globalThis.DV || {}));

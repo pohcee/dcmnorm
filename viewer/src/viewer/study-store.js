@@ -14,6 +14,7 @@
  * setStudyVisibility()/setStudySelection() then reprioritizeQueue() whenever
  * what's being looked at changes.
  */
+(function (DV, $) {
 
 // ---- Pure DICOM/series classification helpers (shared with the rest of the viewer) ----
 
@@ -52,24 +53,24 @@ function classifyInstanceKind(instance) {
   return "other";
 }
 
+// The rule of what a series' images are listed as, which the headless preparer uses too
+// (src/core/viewer-core/series-parts.js): the global that register.js leaves in the page; under node the module.
+let _seriesParts = null;
+function seriesParts() {
+  if (_seriesParts) return _seriesParts;
+  // eslint-disable-next-line no-undef
+  if (typeof DVSeriesParts !== "undefined") _seriesParts = DVSeriesParts;
+  else if (typeof require === "function") _seriesParts = require("../core/viewer-core/series-parts.js");
+  else throw new Error("the viewer needs src/core/viewer-core/register.js (a module script) loaded first");
+  return _seriesParts;
+}
+
 function instanceOrderValue(instance, fallback) {
-  const numeric = Number(instance.InstanceNumber);
-  if (Number.isFinite(numeric)) return numeric;
-  return fallback;
+  return seriesParts().instanceOrderValue(instance, fallback);
 }
 
 function parseDicomNumeric(value) {
-  if (Array.isArray(value)) {
-    if (value.length === 0) return null;
-    return parseDicomNumeric(value[0]);
-  }
-  if (value != null && typeof value === "object") {
-    if (Object.prototype.hasOwnProperty.call(value, "Value")) {
-      return parseDicomNumeric(value.Value);
-    }
-  }
-  const numeric = Number(value);
-  return Number.isFinite(numeric) ? numeric : null;
+  return seriesParts().parseDicomNumeric(value);
 }
 
 // The frames per second that an instance's header gives, or null: what it recommends, else what it records, as dcmnorm's
@@ -88,59 +89,19 @@ function headerFrameRate({ recommendedDisplayFrameRateInFloat, recommendedDispla
 }
 
 function getFrameCountForInstance(instanceInfo) {
-  const count = Math.floor(parseDicomNumeric(instanceInfo && instanceInfo.numberOfFrames));
-  if (!Number.isFinite(count) || count <= 1) return 1;
-  return count;
+  return seriesParts().getFrameCountForInstance(instanceInfo);
 }
 
 const WSI_SOP_CLASS_UID = "1.2.840.10008.5.1.4.1.1.77.1.6";
 
-// Value 3 of a record's ImageType ("A\\B\\C" string or array): VOLUME, THUMBNAIL, LABEL, OVERVIEW, or "".
+// Value 3 of a record's ImageType: VOLUME, THUMBNAIL, LABEL, OVERVIEW, or "".
 function wsiImageTypeValue3(instance) {
-  const raw = instance ? instance.imageType : null;
-  const parts = Array.isArray(raw) ? raw : String(raw == null ? "" : raw).split("\\");
-  return String(parts[2] == null ? "" : parts[2]).trim().toUpperCase();
+  return seriesParts().wsiImageTypeValue3(instance);
 }
 
-// The slide an all-WSI series is, or null (no image, or any image that is not a whole slide image: a
-// mixed series stays a normal series). Levels are everything but LABEL and OVERVIEW, base first (largest
-// total pixel matrix columns, then rows; stable, so of two same-size instances the first given wins),
-// same-size duplicates dropped - the same order and tie-breaks as the core's pyramid_from. The per-axis
-// aspect filter is not here (slide-model). The thumbnail is the THUMBNAIL level, else the smallest level: never the
-// label, and never the OVERVIEW (a macro image of the whole glass, which often shows the label and so the patient's name;
-// it stays behind its button like the label). A series of only a LABEL and an OVERVIEW has none. Known limit: when it is
-// a multi-tile level, the thumbnail is its first tile.
+// The slide an all-WSI series is, or null (series-parts.js groupSlideSeries, over its images).
 function groupSlideSeries(instances) {
-  const images = (instances || []).filter((inst) => inst.kind === "image");
-  if (images.length === 0 || !images.every((inst) => inst.sopClassUID === WSI_SOP_CLASS_UID)) return null;
-  const size = (inst) => {
-    const cols = parseDicomNumeric(inst.totalPixelMatrixColumns);
-    const rows = parseDicomNumeric(inst.totalPixelMatrixRows);
-    return [cols != null ? cols : (parseDicomNumeric(inst.columns) || 0), rows != null ? rows : (parseDicomNumeric(inst.rows) || 0)];
-  };
-  let label = null;
-  let overview = null;
-  const candidates = [];
-  for (const inst of images) {
-    const type = wsiImageTypeValue3(inst);
-    if (type === "LABEL") { if (!label) label = inst; } else if (type === "OVERVIEW") { if (!overview) overview = inst; } else candidates.push(inst);
-  }
-  const sorted = candidates
-    .map((inst, order) => ({ inst, size: size(inst), order }))
-    .sort((a, b) => (b.size[0] - a.size[0]) || (b.size[1] - a.size[1]) || (a.order - b.order));
-  const levels = [];
-  let previous = null;
-  for (const entry of sorted) {
-    if (previous && previous[0] === entry.size[0] && previous[1] === entry.size[1]) continue;
-    previous = entry.size;
-    levels.push(entry.inst);
-  }
-  // A lone THUMBNAIL series makes the thumbnail its own base level. The THUMBNAIL is chosen before same-size
-  // levels are dropped, so one the size of a level is still the thumbnail.
-  const thumbnailLevel = sorted.map((entry) => entry.inst).filter((inst) => wsiImageTypeValue3(inst) === "THUMBNAIL").pop() || null;
-  const thumbnail = thumbnailLevel || (levels.length ? levels[levels.length - 1] : null);
-  // Every instance of the slide, a dropped same-size one included: a reference to any of them is to this slide.
-  return { levels, label, overview, thumbnail, members: images };
+  return seriesParts().groupSlideSeries((instances || []).filter((inst) => inst.kind === "image"));
 }
 
 // True when `sop` is any instance of the series entry's slide: a level (or a same-size instance left out of
@@ -271,7 +232,7 @@ function gpuMaxStackBytes() {
     // Storage blocked: no override.
   }
   if (bytes == null) {
-    const caps = typeof probeGpuTextureCapabilities === "function" ? probeGpuTextureCapabilities() : null;
+    const caps = typeof DV.probeGpuTextureCapabilities === "function" ? DV.probeGpuTextureCapabilities() : null;
     bytes = classifyGpuRenderer(caps && caps.renderer) === "discrete" ? FRAME_STACK_CEILING_BYTES : FRAME_STACK_DEFAULT_BYTES;
   }
   gpuMaxStackBytesCache = Math.min(bytes, FRAME_STACK_CEILING_BYTES);
@@ -313,7 +274,7 @@ function frameStackExceedsLimit(rows, columns, frameCount, isColor) {
 // to per-frame textures, like a GPU_VOLUME_TOO_LARGE answer would send it.
 function instanceFrameStackExceedsLimit(raw, frameCount) {
   if (!raw) return false;
-  const isColor = typeof vcIsColorImage === "function" ? !!vcIsColorImage(raw) : false;
+  const isColor = typeof DV.vcIsColorImage === "function" ? !!DV.vcIsColorImage(raw) : false;
   return frameStackExceedsLimit(raw.Rows, raw.Columns, frameCount, isColor);
 }
 
@@ -385,9 +346,9 @@ function isFrameStackEligible(rawInstances, imageInstances) {
     const key = `${Number(raw.Rows) || 0}x${Number(raw.Columns) || 0}`;
     if (dims == null) dims = key;
     else if (key !== dims) return false;
-    if (typeof vcHasOverlayPlane === "function" && vcHasOverlayPlane(raw)) return false;
-    if (typeof vcColorPassthroughEligible === "function" && vcColorPassthroughEligible(raw)) return false;
-    const isColor = typeof vcIsColorImage === "function" ? !!vcIsColorImage(raw) : false;
+    if (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(raw)) return false;
+    if (typeof DV.vcColorPassthroughEligible === "function" && DV.vcColorPassthroughEligible(raw)) return false;
+    const isColor = typeof DV.vcIsColorImage === "function" ? !!DV.vcIsColorImage(raw) : false;
     if (color == null) color = isColor;
     else if (isColor !== color) return false;
   }
@@ -455,31 +416,19 @@ function splitIntoVirtualSeries(instances) {
   const list = instances || [];
   const images = list.filter((inst) => inst.kind === "image");
   const pdfs = list.filter((inst) => inst.kind === "pdf");
-  const multiframes = images.filter((inst) => getFrameCountForInstance(inst) > 1);
+  // What of the images is apart, by the multiframe rule and the view rule (series-parts.js splitImages).
+  const { multiframes, views: viewGroups, splitViews } = seriesParts().splitImages(images);
   const keyObjects = list.filter((inst) => inst.kind === "kos" && !inst.rejectionNote);
   const presentationStates = list.filter((inst) => inst.kind === "pr");
   const prGroups = groupPresentationStateRecords(presentationStates);
   const splitPdfs = pdfs.length > 0 && list.length >= 2;
-  // The images of a whole slide series are one slide (groupSlideSeries): its tiled instances are not clips.
-  const isSlide = groupSlideSeries(list) !== null;
-  const splitMultiframes = !isSlide && multiframes.length > 0 && images.length >= 2;
+  const splitMultiframes = multiframes.length > 0;
   const splitKos = keyObjects.length >= 2;
   const splitPr = prGroups.length >= 2;
-  const splitViews = !isSlide && new Set(images.map(getImageViewLabel).filter(Boolean)).size >= 2;
   if (!splitPdfs && !splitMultiframes && !splitKos && !splitPr && !splitViews) return [{ instances: list, kind: null, label: null }];
 
-  // The view rule takes what the multiframe rule left, grouped by view (Map keeps first appearance).
-  const viewGroups = new Map();
-  if (splitViews) {
-    images.forEach((inst) => {
-      const label = getImageViewLabel(inst);
-      if (!label || (splitMultiframes && multiframes.includes(inst))) return;
-      if (!viewGroups.has(label)) viewGroups.set(label, []);
-      viewGroups.get(label).push(inst);
-    });
-  }
   const separated = new Set([
-    ...(splitPdfs ? pdfs : []), ...(splitMultiframes ? multiframes : []), ...[...viewGroups.values()].flat(),
+    ...(splitPdfs ? pdfs : []), ...multiframes, ...[...viewGroups.values()].flat(),
     ...(splitKos ? keyObjects : []), ...(splitPr ? presentationStates : []),
   ]);
   const remainder = list.filter((inst) => !separated.has(inst));
@@ -518,7 +467,7 @@ function splitIntoVirtualSeries(instances) {
 // "R CC", "L MLO", "R" or "CC" for an image record (its own laterality/viewPosition, which
 // buildSeriesList copies onto image records), "" with neither.
 function getImageViewLabel(inst) {
-  return [inst.laterality, inst.viewPosition].map((v) => dicomText(v).toUpperCase()).filter(Boolean).join(" ");
+  return seriesParts().getImageViewLabel(inst);
 }
 
 // Displayable PR records grouped by prGroup.key, in order of each group's first instance. A
@@ -649,13 +598,7 @@ function supersededSopUids(metadata) {
 const KOS_REJECTION_NOTE_CODES = new Set(["113001", "113037", "113038", "113039"]);
 
 function dicomText(value) {
-  if (Array.isArray(value)) return value.length > 0 ? dicomText(value[0]) : "";
-  if (value != null && typeof value === "object") {
-    if (Object.prototype.hasOwnProperty.call(value, "Alphabetic")) return dicomText(value.Alphabetic);
-    if (Object.prototype.hasOwnProperty.call(value, "Value")) return dicomText(value.Value);
-    return "";
-  }
-  return value == null ? "" : String(value).trim();
+  return seriesParts().dicomText(value);
 }
 
 function getKosDocumentTitle(kosMetadata) {
@@ -717,9 +660,7 @@ function formatDicomTimeShort(value) {
 function describeSplitFieldsForRecord(kind, inst, seriesLabelByUid) {
   if (kind === "image") {
     // The instance's own values only: series-level ones are one representative file's (see buildSeriesEntry).
-    const laterality = dicomText(inst.ImageLaterality) || dicomText(inst.Laterality);
-    const viewPosition = dicomText(inst.ViewPosition);
-    return { laterality: laterality || null, viewPosition: viewPosition || null };
+    return seriesParts().viewFields(inst);
   }
   if (kind === "kos") {
     return { kosTitle: getKosDocumentTitle(inst).meaning, rejectionNote: isKosRejectionNote(inst) };
@@ -1418,10 +1359,10 @@ function getGpuFrameCacheKey(studyInstanceUID, seriesInstanceUID, sopInstanceUID
 // Whether a lossless texture is in OPFS (its row only, no file read). A row whose file went missing counts:
 // the pane that reads it finds out, drops the row and fetches it again.
 async function losslessTextureCached(cacheKey) {
-  if (typeof opfsVolumeCache === "undefined") return false;
+  if (typeof DV.opfsVolumeCache === "undefined") return false;
   try {
-    if (typeof opfsVolumeCache.hasEntry === "function") return await opfsVolumeCache.hasEntry(cacheKey);
-    if (typeof opfsVolumeCache.getEntry === "function") return !!(await opfsVolumeCache.getEntry(cacheKey));
+    if (typeof DV.opfsVolumeCache.hasEntry === "function") return await DV.opfsVolumeCache.hasEntry(cacheKey);
+    if (typeof DV.opfsVolumeCache.getEntry === "function") return !!(await DV.opfsVolumeCache.getEntry(cacheKey));
   } catch (error) {
     // Treated as not cached: fetched again.
   }
@@ -1436,14 +1377,14 @@ const SLAB_STACK_PERMANENT_CODES = new Set(["GPU_VOLUME_TOO_LARGE", "STACK_SLAB_
 // A cached texture read whole -> {meta, dataBytes}, or null (not cached, unreadable). A slab is
 // tens of MB, read in one go.
 async function readCachedGpuTexture(cacheKey) {
-  if (typeof opfsVolumeCache === "undefined") return null;
+  if (typeof DV.opfsVolumeCache === "undefined") return null;
   try {
-    if (typeof opfsVolumeCache.getEntryFile === "function") {
-      const entry = await opfsVolumeCache.getEntryFile(cacheKey);
+    if (typeof DV.opfsVolumeCache.getEntryFile === "function") {
+      const entry = await DV.opfsVolumeCache.getEntryFile(cacheKey);
       if (!entry) return null;
       return { meta: entry.meta, dataBytes: new Uint8Array(await entry.file.arrayBuffer()) };
     }
-    if (typeof opfsVolumeCache.getEntry === "function") return (await opfsVolumeCache.getEntry(cacheKey)) || null;
+    if (typeof DV.opfsVolumeCache.getEntry === "function") return (await DV.opfsVolumeCache.getEntry(cacheKey)) || null;
   } catch (error) {
     // Unreadable: fetched again.
   }
@@ -1587,8 +1528,8 @@ function getGpuStackCacheKey(kind, studyInstanceUID, seriesInstanceUID, sopInsta
 // texture (see cache-manager.js's own eviction doc), the lossy copy is simply gone too - the next
 // display of this instance falls back to a fresh server render, same as any other cache miss.
 function purgeLossyFrame(instanceInfo, frameIndex) {
-  if (typeof opfsCache === "undefined" || !opfsCache.deleteFrame) return;
-  opfsCache.deleteFrame(instanceInfo.studyInstanceUID, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID, frameIndex);
+  if (typeof DV.opfsCache === "undefined" || !DV.opfsCache.deleteFrame) return;
+  DV.opfsCache.deleteFrame(instanceInfo.studyInstanceUID, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID, frameIndex);
 }
 
 function purgeLossyFramesForInstance(instanceInfo) {
@@ -1913,8 +1854,8 @@ class StudyStore {
     // The lossless textures already in the browser cache for this study, read once while the metadata loads, so the
     // lossy prefetch can skip their images without a lookup per task. null until read.
     entry.cachedTextureKeys = null;
-    if (typeof opfsVolumeCache !== "undefined" && typeof opfsVolumeCache.listKeys === "function") {
-      opfsVolumeCache.listKeys(studyInstanceUID).then((keys) => { entry.cachedTextureKeys = keys; }).catch(() => {});
+    if (typeof DV.opfsVolumeCache !== "undefined" && typeof DV.opfsVolumeCache.listKeys === "function") {
+      DV.opfsVolumeCache.listKeys(studyInstanceUID).then((keys) => { entry.cachedTextureKeys = keys; }).catch(() => {});
     }
 
     const metadataRequestedAt = performance.now();
@@ -2028,7 +1969,7 @@ class StudyStore {
     this._registerStudyForCacheProgress(entry, unchanged);
     if (!this.headless) {
       newList.forEach((series, index) => {
-        if (!fresh.includes(series) || (typeof hpIsForProcessing === "function" && hpIsForProcessing(series))) return;
+        if (!fresh.includes(series) || (typeof DV.hpIsForProcessing === "function" && DV.hpIsForProcessing(series))) return;
         this.enqueueSeriesForPrefetch(entry, series, index);
         this.enqueueSeriesForLosslessPrefetch(entry, series, index);
       });
@@ -2104,7 +2045,7 @@ class StudyStore {
       // <script>, but this only executes in response to a WS request completing, well after every
       // script has run) - same load-order assumption mpr-controller.js's own doc comment already
       // documents for its reverse reference into viewport-controller.js's globals.
-      const mprEligible = typeof MprController !== "undefined" && MprController.isSeriesEligible(seriesInfo);
+      const mprEligible = typeof DV.MprController !== "undefined" && DV.MprController.isSeriesEligible(seriesInfo);
       const seriesEntry = {
         seriesIndex,
         studyInstanceUID: entry.studyInstanceUID,
@@ -2133,7 +2074,7 @@ class StudyStore {
         instances: [],
       };
 
-      const forProcessing = typeof hpIsForProcessing === "function" && hpIsForProcessing(seriesInfo);
+      const forProcessing = typeof DV.hpIsForProcessing === "function" && DV.hpIsForProcessing(seriesInfo);
       (seriesInfo.instances || []).forEach((instanceInfo, instanceIndex) => {
         const totalFrames = instanceInfo.kind === "image"
           ? Math.max(1, getFrameCountForInstance(instanceInfo))
@@ -2145,8 +2086,8 @@ class StudyStore {
         if (instanceInfo.kind === "image") {
           const instanceMetadata = findInstanceMetadataInStudy(entry.metadata, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID);
           losslessExempt =
-            (typeof vcHasOverlayPlane === "function" && vcHasOverlayPlane(instanceMetadata)) ||
-            (typeof vcColorPassthroughEligible === "function" && vcColorPassthroughEligible(instanceMetadata));
+            (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(instanceMetadata)) ||
+            (typeof DV.vcColorPassthroughEligible === "function" && DV.vcColorPassthroughEligible(instanceMetadata));
         }
         const state = {
           key: instanceKey, seriesIndex, instanceIndex, kind: instanceInfo.kind,
@@ -2481,7 +2422,7 @@ class StudyStore {
     const widthPct = (ms) => totalMs > 0 ? `${Math.max(0, (ms / totalMs) * 100)}%` : "0%";
 
     const segmentsHtml = parts
-      .map((part) => `<div class='cache-progress-timing-segment ${part.cls}' style='width:${widthPct(part.ms)}' title='${escapeHtml(part.title)} · ${part.ms}ms'></div>`)
+      .map((part) => `<div class='cache-progress-timing-segment ${part.cls}' data-width='${widthPct(part.ms)}' title='${escapeHtml(part.title)} · ${part.ms}ms'></div>`)
       .join("");
     const legendHtml = parts
       .map((part) => `<span class='leg-${part.cls.slice(4)}'>${part.label} ${part.ms}ms${part.suffix || ""}</span>`)
@@ -2566,6 +2507,7 @@ class StudyStore {
     }).join("");
 
     host.html(groupsHtml || "<div class='cache-progress-summary'>No series loaded yet.</div>");
+    host.find("[data-width]").each((i, el) => { el.style.width = el.getAttribute("data-width"); });
   }
 
   // ---- Cross-study priority queue + shared worker pool ----
@@ -2620,8 +2562,8 @@ class StudyStore {
   // multiframe instance's own stack), so lossy JPEGs only need to cover the user's surroundings
   // until it lands. Non-GPU clients render everything server-side: full prefetch.
   _isLosslessCovered(seriesInfo) {
-    if (typeof resolveGpuRenderMode !== "function" || !resolveGpuRenderMode()) return false;
-    if (typeof MprController !== "undefined" && MprController.isSeriesEligible(seriesInfo)) return true;
+    if (typeof DV.resolveGpuRenderMode !== "function" || !DV.resolveGpuRenderMode()) return false;
+    if (typeof DV.MprController !== "undefined" && DV.MprController.isSeriesEligible(seriesInfo)) return true;
     const images = getSeriesImageInstances(seriesInfo);
     if (images.length > 1) return seriesInfo.stackEligible !== false;
     return images.length === 1 && getFrameCountForInstance(images[0]) > 1;
@@ -2677,7 +2619,7 @@ class StudyStore {
     // Lossless-covered series: only a window around the current position.
     const win = images.length > 0 && this._isLosslessCovered(seriesInfo) ? this._prefetchWindow(entry, seriesInfo, seriesIndex, images) : null;
     // A source holding the files: an image the pane draws from its texture is never rendered lossy ahead of time.
-    const drawnFromTexture = images.length > 0 && studySourceDrawsStoredImage(this.source) && typeof resolveGpuRenderMode === "function" && resolveGpuRenderMode();
+    const drawnFromTexture = images.length > 0 && studySourceDrawsStoredImage(this.source) && typeof DV.resolveGpuRenderMode === "function" && DV.resolveGpuRenderMode();
     images.forEach((instanceInfo, imageIndex) => {
       if (win && (imageIndex < win.imageFrom || imageIndex > win.imageTo)) return;
       if (drawnFromTexture && this._instanceDrawnFromTexture(entry, instanceInfo)) return;
@@ -2698,8 +2640,8 @@ class StudyStore {
   // overlay plane, not a colour JPEG passthrough. Everything else is drawn from its texture on a GPU client.
   _instanceDrawnFromTexture(entry, instanceInfo) {
     const metadata = findInstanceMetadataInStudy(entry.metadata, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID);
-    if (typeof vcHasOverlayPlane === "function" && vcHasOverlayPlane(metadata)) return false;
-    if (typeof vcColorPassthroughEligible === "function" && vcColorPassthroughEligible(metadata)) return false;
+    if (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(metadata)) return false;
+    if (typeof DV.vcColorPassthroughEligible === "function" && DV.vcColorPassthroughEligible(metadata)) return false;
     return true;
   }
 
@@ -2744,7 +2686,7 @@ class StudyStore {
     entry.seriesList.forEach((seriesInfo, seriesIndex) => {
       // FOR PROCESSING series (raw mammo projections, ~30% of a 2D/3D study) are not read: nothing is fetched for them
       // ahead of time; a pane that opens one still loads it on demand.
-      if (typeof hpIsForProcessing === "function" && hpIsForProcessing(seriesInfo)) return;
+      if (typeof DV.hpIsForProcessing === "function" && DV.hpIsForProcessing(seriesInfo)) return;
       this.enqueueSeriesForPrefetch(entry, seriesInfo, seriesIndex);
       this.enqueueSeriesForLosslessPrefetch(entry, seriesInfo, seriesIndex);
     });
@@ -2859,7 +2801,7 @@ class StudyStore {
   }
 
   enqueueSeriesForLosslessPrefetch(entry, seriesInfo, seriesIndex) {
-    if (typeof resolveGpuRenderMode !== "function" || !resolveGpuRenderMode()) return;
+    if (typeof DV.resolveGpuRenderMode !== "function" || !DV.resolveGpuRenderMode()) return;
     const images = getSeriesImageInstances(seriesInfo);
     if (images.length === 0) return;
 
@@ -2868,7 +2810,7 @@ class StudyStore {
 
     const pushTask = (type, imageIndex, extra) => this._pushLosslessTask(entry, seriesInfo, seriesIndex, type, imageIndex, extra);
 
-    if (typeof MprController !== "undefined" && MprController.isSeriesEligible(seriesInfo)) {
+    if (typeof DV.MprController !== "undefined" && DV.MprController.isSeriesEligible(seriesInfo)) {
       pushTask("volume", 0, { cacheKey: getGpuVolumeCacheKey(entry.studyInstanceUID, seriesInfo.seriesInstanceUID) });
       return;
     }
@@ -2876,8 +2818,8 @@ class StudyStore {
     images.forEach((instanceInfo, imageIndex) => {
       const metadata = findInstanceMetadataInStudy(entry.metadata, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID);
       if (
-        (typeof vcHasOverlayPlane === "function" && vcHasOverlayPlane(metadata)) ||
-        (typeof vcColorPassthroughEligible === "function" && vcColorPassthroughEligible(metadata))
+        (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(metadata)) ||
+        (typeof DV.vcColorPassthroughEligible === "function" && DV.vcColorPassthroughEligible(metadata))
       ) {
         return;
       }
@@ -2981,8 +2923,8 @@ class StudyStore {
       if (getFrameCountForInstance(instanceInfo) > 1) return;
       const metadata = findInstanceMetadataInStudy(entry.metadata, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID);
       if (
-        (typeof vcHasOverlayPlane === "function" && vcHasOverlayPlane(metadata)) ||
-        (typeof vcColorPassthroughEligible === "function" && vcColorPassthroughEligible(metadata))
+        (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(metadata)) ||
+        (typeof DV.vcColorPassthroughEligible === "function" && DV.vcColorPassthroughEligible(metadata))
       ) {
         return;
       }
@@ -3039,7 +2981,7 @@ class StudyStore {
     const images = getSeriesImageInstances(seriesInfo);
     if (images.length < 2) return false;
     const raw = findInstanceMetadataInStudy(entry.metadata, images[0].seriesInstanceUID, images[0].sopInstanceUID);
-    const isColor = typeof vcIsColorImage === "function" ? !!vcIsColorImage(raw) : false;
+    const isColor = typeof DV.vcIsColorImage === "function" ? !!DV.vcIsColorImage(raw) : false;
     if (!raw || !frameStackExceedsLimit(raw.Rows, raw.Columns, images.length, isColor)) return false;
     // In slabs, no limit applies.
     if (planFrameStackSlabs(raw.Rows, raw.Columns, images.length, isColor)) return false;
@@ -3071,7 +3013,7 @@ class StudyStore {
       if (frameCount <= 1) return null;
       const raw = findInstanceMetadataInStudy(entry.metadata, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID);
       if (!raw) return null;
-      const isColor = typeof vcIsColorImage === "function" ? !!vcIsColorImage(raw) : false;
+      const isColor = typeof DV.vcIsColorImage === "function" ? !!DV.vcIsColorImage(raw) : false;
       return planFrameStackSlabs(raw.Rows, raw.Columns, frameCount, isColor);
     }
     if (!seriesInfo || seriesInfo.stackEligible === false) return null;
@@ -3079,7 +3021,7 @@ class StudyStore {
     if (images.length < 2) return null;
     const raw = findInstanceMetadataInStudy(entry.metadata, images[0].seriesInstanceUID, images[0].sopInstanceUID);
     if (!raw) return null;
-    const isColor = typeof vcIsColorImage === "function" ? !!vcIsColorImage(raw) : false;
+    const isColor = typeof DV.vcIsColorImage === "function" ? !!DV.vcIsColorImage(raw) : false;
     return planFrameStackSlabs(raw.Rows, raw.Columns, images.length, isColor);
   }
 
@@ -3205,8 +3147,8 @@ class StudyStore {
   // for why a separate, uncoordinated write here would reopen the exact race that method exists
   // to close).
   _writeGpuTextureToOpfs(cacheKey, response) {
-    if (typeof opfsVolumeCache === "undefined" || !opfsVolumeCache.setEntry) return Promise.resolve();
-    return opfsVolumeCache.setEntry(cacheKey, response.dataBytes, response.texture);
+    if (typeof DV.opfsVolumeCache === "undefined" || !DV.opfsVolumeCache.setEntry) return Promise.resolve();
+    return DV.opfsVolumeCache.setEntry(cacheKey, response.dataBytes, response.texture);
   }
 
   // Marks the SERIES-LEVEL volume cell (not every instance individually - see stackState's own
@@ -3221,7 +3163,7 @@ class StudyStore {
       purgeLossyFramesForSeries(task.seriesInfo);
       return;
     }
-    const gpuCaps = probeGpuTextureCapabilities();
+    const gpuCaps = DV.probeGpuTextureCapabilities();
     const payload = {
       studyInstanceUID: task.studyEntry.studyInstanceUID,
       seriesInstanceUID: task.seriesInfo.seriesInstanceUID,
@@ -3497,7 +3439,7 @@ class StudyStore {
     const candidate = (index) => {
       const seriesInfo = entry.seriesList[index];
       if (!seriesInfo || onScreen.has(`${entry.studyInstanceUID}|${index}`)) return false;
-      if (typeof hpIsForProcessing === "function" && hpIsForProcessing(seriesInfo)) return false;
+      if (typeof DV.hpIsForProcessing === "function" && DV.hpIsForProcessing(seriesInfo)) return false;
       return getSeriesImageInstances(seriesInfo).length > 0;
     };
     for (let index = selected + 1; index < entry.seriesList.length; index++) {
@@ -3708,8 +3650,8 @@ class StudyStore {
     this.setThumbnailInFlight(seriesInfo, true);
     try {
       let cachedThumb = null;
-      if (!windowed && typeof opfsThumbnailCache !== "undefined" && opfsThumbnailCache.get) {
-        cachedThumb = await opfsThumbnailCache.get(ref.studyInstanceUID, ref.seriesInstanceUID, ref.sopInstanceUID, StudyStore.THUMBNAIL_CACHE_FRAME_INDEX);
+      if (!windowed && typeof DV.opfsThumbnailCache !== "undefined" && DV.opfsThumbnailCache.get) {
+        cachedThumb = await DV.opfsThumbnailCache.get(ref.studyInstanceUID, ref.seriesInstanceUID, ref.sopInstanceUID, StudyStore.THUMBNAIL_CACHE_FRAME_INDEX);
       }
       let result = null;
       if (cachedThumb && cachedThumb.dataBytes) {
@@ -3741,8 +3683,8 @@ class StudyStore {
             result = { imageSrc: URL.createObjectURL(blob), mimeType: response.mimeType };
           }
           this.markThumbnailCached(seriesInfo);
-          if (!windowed && typeof opfsThumbnailCache !== "undefined" && opfsThumbnailCache.set) {
-            await opfsThumbnailCache.set(ref.studyInstanceUID, ref.seriesInstanceUID, ref.sopInstanceUID, StudyStore.THUMBNAIL_CACHE_FRAME_INDEX, response);
+          if (!windowed && typeof DV.opfsThumbnailCache !== "undefined" && DV.opfsThumbnailCache.set) {
+            await DV.opfsThumbnailCache.set(ref.studyInstanceUID, ref.seriesInstanceUID, ref.sopInstanceUID, StudyStore.THUMBNAIL_CACHE_FRAME_INDEX, response);
           }
         } else {
           this.markThumbnailFailed(seriesInfo);
@@ -3761,7 +3703,7 @@ class StudyStore {
     const instanceInfo = { studyInstanceUID: task.studyInstanceUID, seriesInstanceUID: task.seriesInstanceUID, sopInstanceUID: task.sopInstanceUID, kind: "pdf" };
     this.setInstanceFrameInFlight(instanceInfo, StudyStore.PDF_CACHE_FRAME_INDEX, true);
 
-    const cachedPdf = await opfsCache.get(task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID, StudyStore.PDF_CACHE_FRAME_INDEX);
+    const cachedPdf = await DV.opfsCache.get(task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID, StudyStore.PDF_CACHE_FRAME_INDEX);
     if (cachedPdf && cachedPdf.dataBytes instanceof Uint8Array && cachedPdf.dataBytes.length > 0) {
       this.markInstanceFrameCached(instanceInfo, StudyStore.PDF_CACHE_FRAME_INDEX);
       return;
@@ -3777,7 +3719,7 @@ class StudyStore {
       this.markInstanceFrameFailed(instanceInfo, StudyStore.PDF_CACHE_FRAME_INDEX);
       throw error;
     }
-    await opfsCache.set(task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID, StudyStore.PDF_CACHE_FRAME_INDEX, response);
+    await DV.opfsCache.set(task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID, StudyStore.PDF_CACHE_FRAME_INDEX, response);
     this.markInstanceFrameCached(instanceInfo, StudyStore.PDF_CACHE_FRAME_INDEX);
   }
 
@@ -3786,7 +3728,7 @@ class StudyStore {
   _losslessCachedForImage(task, seriesInfo) {
     const keys = task.studyEntry && task.studyEntry.cachedTextureKeys;
     if (!keys || keys.size === 0) return false;
-    if (typeof resolveGpuRenderMode === "function" && !resolveGpuRenderMode()) return false;
+    if (typeof DV.resolveGpuRenderMode === "function" && !DV.resolveGpuRenderMode()) return false;
     if (keys.has(getGpuFrameCacheKey(task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID, task.frameIndex))) return true;
     if (keys.has(getGpuStackCacheKey("instance", task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID))) return true;
     return !!seriesInfo && (keys.has(getGpuStackCacheKey("series", task.studyInstanceUID, seriesInfo.id, null))
@@ -3825,11 +3767,11 @@ class StudyStore {
 
     const viewport = this.viewportSizeFn
       ? this.viewportSizeFn()
-      : ((typeof getViewportSize === "function") ? getViewportSize() : { width: 512, height: 512 });
+      : ((typeof DV.getViewportSize === "function") ? DV.getViewportSize() : { width: 512, height: 512 });
     const hasWindowLevel = task.windowCenter != null && task.windowWidth != null;
 
     if (!hasWindowLevel) {
-      const cachedFrame = await opfsCache.get(task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID, task.frameIndex);
+      const cachedFrame = await DV.opfsCache.get(task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID, task.frameIndex);
       if (cachedFrame) {
         if (!(cachedFrame.dataBytes instanceof Uint8Array) || cachedFrame.dataBytes.length === 0) {
           this.markInstanceFrameFailed(instanceInfo, task.frameIndex);
@@ -3880,10 +3822,24 @@ class StudyStore {
       };
     }
     if (!hasWindowLevel) {
-      await opfsCache.set(task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID, task.frameIndex, response);
+      await DV.opfsCache.set(task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID, task.frameIndex, response);
     }
     this.markInstanceFrameCached(instanceInfo, task.frameIndex);
     this.setInstanceFrameTiming(instanceInfo, response.renderMs, waitMs);
+  }
+
+  // The viewer closes: nothing more is prefetched, and the pictures' object URLs go (nothing on the page shows them).
+  close() {
+    this.headless = true;
+    this.queue.length = 0;
+    this.losslessQueue.length = 0;
+    for (const picture of [...this.thumbnailCache.values(), ...Object.values(this.seriesImageCache)]) {
+      if (picture && typeof picture.imageSrc === "string" && picture.imageSrc.startsWith("blob:")) URL.revokeObjectURL(picture.imageSrc);
+    }
+    this.thumbnailCache.clear();
+    this.seriesImageCache = {};
+    this.entries.clear();
+    if (stackSlabSource === this.source) stackSlabSource = null;
   }
 
   _dequeueTask() {
@@ -3991,3 +3947,15 @@ if (typeof module !== "undefined" && module.exports) {
     splitDicomMultiValue, studySourceDrawsStoredImage, headerFrameRate,
   };
 }
+
+// What other files use.
+Object.assign(DV, { instanceOrderValue, headerFrameRate, getFrameCountForInstance, slideOwnsSop,
+  findSlideSeriesForSop, getSeriesImageInstances, getSeriesPdfInstances, getSeriesSrInstances, getSeriesKosInstances,
+  getSeriesOtherInstances, getSeriesPrInstances, STACK_UNSUPPORTED_CODES, studySourceDrawsStoredImage,
+  gpuMaxStackBytes, lowerGpuMaxStackBytes, stackSlabRange, supersededSopUids, getSeriesDisplayLabel,
+  findSeriesIndexForInstance, splitDicomMultiValue, collectSrImageReferences,
+  getDisplayablePresentationStateInstances, resolvePresentationStateForSeries, escapeHtml, getFrameCacheKey,
+  getGpuVolumeCacheKey, getGpuFrameCacheKey, SLAB_STACK_PERMANENT_CODES, decodeGpuStackTextureResponse,
+  getGpuStackCacheKey, purgeLossyFramesForInstance, purgeLossyFramesForSeries, findInstanceMetadataInStudy, StudyStore
+  });
+})((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

@@ -24,10 +24,13 @@ function link() {
 
 function withViewer(plugins, fn) {
   const before = global.window;
-  global.window = { DcmnormViewer: { can: (name) => !!plugins[name], plugins: () => ({ ...plugins }) } };
+  const viewerBefore = globalThis.DV.DcmnormViewer;
+  global.window = {};
+  globalThis.DV.DcmnormViewer = { can: (name) => !!plugins[name], plugins: () => ({ ...plugins }) };
   try {
     return fn();
   } finally {
+    globalThis.DV.DcmnormViewer = viewerBefore;
     if (before === undefined) delete global.window;
     else global.window = before;
   }
@@ -60,7 +63,7 @@ test("an api passed to PaneRegistration offers it", () => {
 
 const FR = require("../src/viewer/frame-registry.js");
 globalThis.DVPrivateTags = require("../src/viewer/private-tags.js");
-globalThis.supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
+(globalThis.DV = globalThis.DV || {}).supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
 
 const CT = "1.2.840.10008.5.1.4.1.1.2";
 const STUDY = "2.25.3001";
@@ -72,12 +75,17 @@ const PAIR = FR.frPairKey(MOVING_FOR, FIXED_FOR);
 // `who.user` is the save controller's current user (change it to switch names).
 async function withPage({ sink, user = "ana", storeRegistration, state, who = { user } } = {}, fn) {
   const saved = {};
-  const globals = {
+  const shared = {
     ...FR,
     getSeriesImageInstances: (series) => series.instances,
     plgText: (v) => (Array.isArray(v) ? String(v[0]) : v == null ? "" : String(v)),
+    DcmnormViewer: { can: () => false, plugins: () => ({}), sink: () => sink },
+  };
+  const sharedBefore = { ...globalThis.DV };
+  Object.assign(globalThis.DV, shared);
+  const globals = {
     DVStudySave: { storeRegistration, user: () => who.user, state: state || (() => ({ status: "", statusSeq: 0 })) },
-    window: { DcmnormViewer: { can: () => false, plugins: () => ({}), sink: () => sink } },
+    window: {},
   };
   for (const [k, v] of Object.entries(globals)) {
     saved[k] = Object.prototype.hasOwnProperty.call(globalThis, k) ? globalThis[k] : undefined;
@@ -86,6 +94,8 @@ async function withPage({ sink, user = "ana", storeRegistration, state, who = { 
   try {
     return await fn();
   } finally {
+    for (const k of Object.keys(shared)) delete globalThis.DV[k];
+    Object.assign(globalThis.DV, sharedBefore);
     for (const [k, v] of Object.entries(saved)) {
       if (v === undefined) delete globalThis[k];
       else globalThis[k] = v;

@@ -509,8 +509,6 @@ fn check_pixel_structure(object: &DefaultDicomObject, findings: &mut Vec<Consist
                     vec![tags::TRANSFER_SYNTAX_UID, tags::PIXEL_DATA],
                 );
             }
-            // Not HEVC: its frames are counted by decoding them all with FFmpeg, which is too slow for
-            // this check and may not be installed.
             if let Some(note) = mpeg::quick_frame_count_note(object) {
                 push(
                     findings,

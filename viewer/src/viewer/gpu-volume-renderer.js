@@ -39,6 +39,7 @@
  * bound to the pane's canvas (the code paths below with no `_shared`), as does a shared context that
  * fails to start.
  */
+(function (DV) {
 class GpuVolumeRenderer {
   static MAX_SLAB_SAMPLES = 128;
   // Main-thread time a chunked stack upload may take per animation frame; at least one
@@ -2119,10 +2120,10 @@ function gpuGraySamplesFromBytes(meta, bytes, { deferRebias = false, ownsBytes =
 // What each kind of texture slot is drawn with (a replaced texture forgets that draw, see redrawLast).
 const GPU_DRAW_METHOD_BY_KIND = Object.freeze({ volume: "drawPlane", frame: "drawFrame", stack: "drawStackFrame" });
 
-// Debug counters, `window.dvGpuContextStats`: contexts this module created (shared = one per window, perPane = the
+// Debug counters, `DV.dvGpuContextStats`: contexts this module created (shared = one per window, perPane = the
 // kill switch's), per-pane contexts released, shared-context losses/restores, copies into pane canvases.
 const GPU_CONTEXT_STATS = { created: 0, shared: 0, perPane: 0, released: 0, lost: 0, restored: 0, presents: 0 };
-if (typeof window !== "undefined") window.dvGpuContextStats = GPU_CONTEXT_STATS;
+if (typeof window !== "undefined") DV.dvGpuContextStats = GPU_CONTEXT_STATS;
 
 function gpuCountContext(kind) {
   GPU_CONTEXT_STATS.created++;
@@ -2393,6 +2394,17 @@ class GpuSharedContext {
     return (GPU_SHARED_CONTEXTS && doc && GPU_SHARED_CONTEXTS.get(doc)) || null;
   }
 
+  // The viewer closes: the document's context goes now rather than when it is collected (browsers cap how many live).
+  static release(doc) {
+    const shared = GPU_SHARED_CONTEXTS && GPU_SHARED_CONTEXTS.get(doc);
+    if (!shared) return;
+    GPU_SHARED_CONTEXTS.delete(doc);
+    shared.lost = true; // expected: nothing to announce or restore
+    const lose = shared.gl.getExtension("WEBGL_lose_context");
+    if (lose) lose.loseContext();
+    GPU_CONTEXT_STATS.released++;
+  }
+
   constructor(doc) {
     this.document = doc;
     this.canvas = doc.createElement("canvas");
@@ -2464,8 +2476,8 @@ class GpuSharedContext {
 
   // Handled once for every pane of the window: preventDefault lets the browser restore the context.
   _handleLost(event) {
-    if (event && typeof event.preventDefault === "function") event.preventDefault();
     if (this.lost) return;
+    if (event && typeof event.preventDefault === "function") event.preventDefault();
     this.lost = true;
     this.epoch++;
     GPU_CONTEXT_STATS.lost++;
@@ -3697,3 +3709,11 @@ if (typeof module !== "undefined" && module.exports) {
     _resetGpuSharedSwitchForTests: () => { gpuSharedSwitchMemo = null; },
   };
 }
+
+// What other files use.
+Object.assign(DV, { GpuVolumeRenderer, gpuRebiasedLayerRescale, gpuGunzipBytes, gpuGraySamplesFromBytes,
+  GPU_CONTEXT_STATS, gpuCountContext, gpuCreateContext, gpuCompileProgram, gpuCollectUniformLocations,
+  gpuSharedContextEnabled, gpuPaneContextsShared, GpuSharedContext, gpuIsColorSampleFormat, gpuColorFormat,
+  gpuStackTextureRangeReadable, normalize3, SLAB_PROJECTION_CODES, FULLSCREEN_TRIANGLE_VS, VOI_WINDOW_GLSL,
+  gpuWindowWidth });
+})((globalThis.DV = globalThis.DV || {}));

@@ -1,3 +1,7 @@
+// In a test build napi registers nothing, so every export looks unused. There are no Rust tests here
+// (test/ is JavaScript), but `--all-targets` in scripts/lint.sh builds one.
+#![cfg_attr(test, allow(dead_code))]
+
 use std::collections::HashMap;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -74,8 +78,8 @@ mod dataset;
 mod frames;
 
 /// Read `path` to render (or texture-export) frame `frame_index` and nothing else: for a native
-/// multi-frame file, only that frame's bytes are read (see dcmnorm's `read_dicom_file_for_frame`)
-/// - e.g. ~130KB of a 29MB, 227-frame ultrasound cine instead of all of it. Anything that
+/// multi-frame file, only that frame's bytes are read (see dcmnorm's `read_dicom_file_for_frame`),
+/// e.g. ~130KB of a 29MB, 227-frame ultrasound cine instead of all of it. Anything that
 /// shortcut doesn't cover (compressed, deflated, out-of-range frame, malformed, ...) falls back
 /// to a normal full read, which also produces the usual error for a bad file.
 fn read_dicom_file_for_single_frame(
@@ -501,8 +505,7 @@ impl Task for VideoFrameCountNoteTask {
 /// or `null` if there is nothing to say, the file is no video, or its video stream can't be read.
 /// An unreadable file rejects.
 ///
-/// HEVC is decoded in full to count its frames with FFmpeg, so this can take time for it; MPEG-2
-/// and H.264 are counted without decoding.
+/// The frames are counted without decoding them.
 #[napi(ts_return_type = "Promise<string | null>")]
 pub fn video_frame_count_note(file_path: String) -> AsyncTask<VideoFrameCountNoteTask> {
     AsyncTask::new(VideoFrameCountNoteTask {
@@ -4114,6 +4117,7 @@ pub fn export_frame_stack_texture_rgb(
 
 type JsonCallback = ThreadsafeFunction<String, PromiseRaw<'static, String>>;
 type TwoStringCallback = ThreadsafeFunction<(String, String), PromiseRaw<'static, String>>;
+type SettlementSender = futures::channel::oneshot::Sender<std::result::Result<String, String>>;
 
 /// Bridges a `call_with_return_value` invocation's settlement (success, synchronous throw, or
 /// asynchronous Promise rejection) into a single `oneshot` send - shared by both
@@ -4121,11 +4125,7 @@ type TwoStringCallback = ThreadsafeFunction<(String, String), PromiseRaw<'static
 /// ThreadsafeFunction's argument type.
 fn bridge_promise_result(
     promise_result: Result<PromiseRaw<String>>,
-    tx: std::sync::Arc<
-        std::sync::Mutex<
-            Option<futures::channel::oneshot::Sender<std::result::Result<String, String>>>,
-        >,
-    >,
+    tx: std::sync::Arc<std::sync::Mutex<Option<SettlementSender>>>,
 ) {
     match promise_result {
         Ok(promise) => {

@@ -46,7 +46,7 @@ test("GpuTileLayer draws colour, windowed gray and fill quads into the pane's ti
     const again = sample();
     const bytesUntouched = Array.from(gray).every((b, i) => b === grayBefore[i]);
     layer.dispose();
-    return { drawn, grayBytes, first, inverted, again, bytesUntouched, shared: !!GpuSharedContext.existingFor(canvas) };
+    return { drawn, grayBytes, first, inverted, again, bytesUntouched, shared: !!DV.GpuSharedContext.existingFor(canvas) };
   });
   expect(out.drawn).toBe(true);
   expect(out.shared).toBe(true);

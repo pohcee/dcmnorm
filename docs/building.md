@@ -31,23 +31,18 @@ The default build (the library and both CLIs) uses pure-Rust codecs (including J
 color management via `moxcms`), so only Rust and a standard linker toolchain are needed (`build-essential`
 on Debian/Ubuntu).
 
-MPEG-2 and H.264 video and MP4 movies are built in (the `dcmnorm-video` crate, pure Rust, default
-features `video-codec` and `video-h264`; without `video-h264` FFmpeg reads H.264).
-FFmpeg is not built or linked by default; only HEVC needs it, see
-[Video transfer syntaxes](cli.md#video-transfer-syntaxes).
-The native bindings (`bindings/node`, `bindings/python`, `bindings/java`) and any build with
-`--features ffmpeg-codec` compile FFmpeg from source and link it in, which also needs `clang`,
-`libclang-dev`, `nasm`, `pkg-config`, and `git`, and takes much longer. The WebAssembly binding
-(`bindings/wasm`) excludes FFmpeg and builds cleanly to `wasm32-unknown-unknown` with pure Rust;
-it includes `dcmnorm-video`, so MPEG-2 and H.264 video and movies work there too (HEVC does not yet).
+MPEG-2, H.264 and HEVC video and MP4 movies are built in (the `dcmnorm-video` crate, pure Rust, default
+features `video-codec`, `video-h264` and `video-hevc`; a build without one of them refuses what it covers
+and names it), see [Video transfer syntaxes](cli.md#video-transfer-syntaxes). The native bindings
+(`bindings/node`, `bindings/python`, `bindings/java`) have the same codecs and need no other tools than
+those of their own language. The WebAssembly binding (`bindings/wasm`) has the same video codecs too and
+builds to `wasm32-unknown-unknown`.
 
 Example install command:
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y build-essential pkg-config
-# only for the native bindings or --features ffmpeg-codec:
-sudo apt-get install -y clang libclang-dev nasm git
+sudo apt-get install -y build-essential
 ```
 
 ### Building the workspace
@@ -60,13 +55,10 @@ cargo build --workspace
 cargo build --workspace --release
 
 # the library without its default JPEG-LS / JPEG XL / JPEG 2000 encode codecs and without
-# video-codec and video-h264 (MPEG-2, H.264, .mp4/.mov movies); the CLIs always turn them on, so this
-# does not work for the whole workspace. It does for the native bindings (dcmnorm-node,
+# video-codec, video-h264 and video-hevc (MPEG-2, H.264, HEVC, .mp4/.mov movies); the CLIs always turn
+# them on, so this does not work for the whole workspace. It does for the native bindings (dcmnorm-node,
 # dcmnorm-python and dcmnorm-java), which then have no renderMovie
 cargo build -p dcmnorm --no-default-features
-
-# with FFmpeg linked in (built from source) instead of the `ffmpeg` command
-cargo build -p dcmnorm-cli --release --features dcmnorm/ffmpeg-codec
 ```
 
 Release binaries are written to `target/release/`.

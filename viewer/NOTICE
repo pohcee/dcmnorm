@@ -3,11 +3,13 @@ Copyright Jason Klotzer
 Licensed under the Apache License, Version 2.0. See LICENSE (in this package).
 
 This package ships the following third-party components, unmodified, under app/vendor/. Each one's licence text is
-the file(s) named below, shipped beside it.
+the file(s) named below, shipped beside it. Two files are made from them, with the changes their first lines name:
+src/shell/jquery.js (jQuery and Bootstrap's JS, by scripts/build-jquery.mjs) and src/shell/viewer.css (Bootstrap's and
+Font Awesome's CSS, by scripts/build-css.mjs).
 
 dcmnorm-wasm, the same version as this package (https://github.com/pohcee/dcmnorm)
   Path:    app/vendor/dcmnorm-wasm/
-  Licence: Apache-2.0 -- app/vendor/dcmnorm-wasm/LICENSE
+  Licence: Apache-2.0 -- app/vendor/dcmnorm-wasm/LICENSE; its decoders' copyright is in app/vendor/dcmnorm-wasm/NOTICE
   A build of bindings/wasm/pkg/ from the same repository, copied in by `npm run sync-wasm`.
 
 jQuery 2.1.3 (https://jquery.com/)

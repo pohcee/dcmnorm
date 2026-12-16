@@ -276,6 +276,38 @@ export function makeViewerFixtures(wasm, { patient } = {}) {
   return patient ? out.filter((f) => !f.patient || f.patient === patient || (f.kind !== "dicom" && f.kind !== "truncated")) : out;
 }
 
+export const STUDY_TILTED = "1.2.826.0.1.3680043.10.1512.32";
+
+/**
+ * Two 12-slice 64x64 CT phantoms (study STUDY_TILTED, series 1 and 2, patient SYN-A) in one frame of reference, whose
+ * slices are tilted +20 and -20 degrees about the patient's x axis: each is named axial (within 30 degrees of it), and
+ * their planes are 40 degrees apart.
+ */
+export function tiltedPair(wasm) {
+  const out = [];
+  for (const [n, degrees] of [[1, 20], [2, -20]]) {
+    const t = (degrees * Math.PI) / 180;
+    const series = `${STUDY_TILTED}.${n}`;
+    for (let i = 1; i <= 12; i += 1) {
+      const sop = `${series}.${i}`;
+      const document = ct({
+        ...ALPHA, study: STUDY_TILTED, series, sop, number: i, seriesNumber: n, size: 64, date: "20261206",
+        description: "TILTED SYNTHETIC", pixels: (r, c) => phantomPixels(r, c, i),
+      });
+      const own = {
+        // The slices are 2.5 mm apart along their normal, (0, sin, cos), and centred on the same point.
+        0x00200032: [-80, -80 * Math.cos(t) + (i - 6.5) * 2.5 * Math.sin(t), 80 * Math.sin(t) + (i - 6.5) * 2.5 * Math.cos(t)],
+        0x00200037: [1, 0, 0, 0, Math.cos(t), -Math.sin(t)],
+      };
+      for (const element of document.dataset) if (own[element.tag]) element.value = own[element.tag].map((v) => v.toFixed(4));
+      document.dataset.push(el(0x00200052, "UI", `${STUDY_TILTED}.9`));
+      document.dataset.sort((a, b) => a.tag - b.tag);
+      out.push({ name: `TILTED/S${n}I${String(i).padStart(2, "0")}`, bytes: wasm.datasetWrite(document, {}), sop, series, kind: "dicom" });
+    }
+  }
+  return out;
+}
+
 /**
  * A patient disc's DICOM part, laid out as a disc writer lays it out (docs/patient-disc.md D6): patient SYN-A's DICOM files of
  * makeViewerFixtures (both studies: CTs, MR, US, the MPEG-2 video as received, the PDF, the CT phantom) at
@@ -377,7 +409,7 @@ export function memEnv(wasm) {
 
 /**
  * The vendored dcmnorm-wasm directory (absolute): the one the decode worker loads, from its DCMNORM_WASM_MODULE, so a
- * bump names the version in decode-worker.js only.
+ * bump names the version in wasm-module.js only.
  *
  * DV_WASM_DIR overrides it with another wasm-bindgen --target web directory, e.g.
  * `DV_WASM_DIR=bindings/wasm/pkg-simd node --test test/wasm-frames.test.js`. A relative path is taken from the
@@ -1023,7 +1055,7 @@ export function untaggedLoop(wasm, { frames = 12, blank = [], photometric = "MON
   return { path: "LOOP/I1", bytes: wasm.datasetWrite(document, {}), sop };
 }
 
-/** `file`, an H.264 DICOM file with a bare stream, with another stream of `frames` square frames. */
+/** `file`, an H.264 or HEVC DICOM file with a bare stream, with another stream of `frames` square frames. */
 export function h264File(file, stream, size, frames) {
   const bytes = Buffer.from(file);
   const at = bytes.lastIndexOf(Buffer.from([0xe0, 0x7f, 0x10, 0x00, 0x4f, 0x42, 0, 0, 0xff, 0xff, 0xff, 0xff]));

@@ -39,6 +39,7 @@
  * through that pane's own `_applyingLinkedUpdate` reentrancy guard (_guardApply below) so applying
  * a linked update never itself re-broadcasts.
  */
+(function (DV) {
 const PLC_LINK_GROUPS = Object.freeze(["A", "B", "C"]);
 const PLC_PANE_ASPECTS = Object.freeze(["linkWindowLevel", "linkZoomPan"]);
 
@@ -63,8 +64,8 @@ class PaneLinkController {
     // Per pane: its link group (absent = "A"; null = not linked) and the aspects it opted out of.
     this.paneGroups = new WeakMap();
     this.paneAspectsOff = new WeakMap();
-    this.registry = new FrameRegistry();
-    this.registration = typeof PaneRegistration !== "undefined" ? new PaneRegistration(this) : null;
+    this.registry = new DV.FrameRegistry();
+    this.registration = typeof DV.PaneRegistration !== "undefined" ? new DV.PaneRegistration(this) : null;
     this.registry.onChange(() => {
       if (!this._refreshing) this.refreshOverlays();
     });
@@ -158,7 +159,7 @@ class PaneLinkController {
     const planes = {};
     this.paneGroups = new WeakMap();
     this.grid.controllers.forEach((controller) => {
-      const plane = plcPlaneOf(plgResolvePaneBasis(controller));
+      const plane = plcPlaneOf(DV.plgResolvePaneBasis(controller));
       if (!plane) return this.paneGroups.set(controller, PLC_LINK_GROUPS[0]);
       if (!planes[plane]) planes[plane] = PLC_LINK_GROUPS[Math.min(Object.keys(planes).length, PLC_LINK_GROUPS.length - 1)];
       this.paneGroups.set(controller, planes[plane]);
@@ -228,12 +229,12 @@ class PaneLinkController {
   }
 
   _comparable(a, b) {
-    return plgPanesComparable(a, b, this.registry).mode;
+    return DV.plgPanesComparable(a, b, this.registry).mode;
   }
 
   // plgPanesComparable with the frame graph: { mode, reason, matrix (a's frame -> b's) }.
   _relation(a, b) {
-    return plgPanesComparable(a, b, this.registry);
+    return DV.plgPanesComparable(a, b, this.registry);
   }
 
   _guardApply(controller, fn) {
@@ -275,7 +276,7 @@ class PaneLinkController {
   // The group's entry is replaced: any point of the same link group whose pane is comparable with this one
   // (or was this one) belongs to the same linked group.
   _placeCrosshair(sourceController, point) {
-    const descriptor = plgPaneLinkDescriptor(sourceController);
+    const descriptor = DV.plgPaneLinkDescriptor(sourceController);
     if (!descriptor) return;
     const group = this.groupOf(sourceController);
     this.crosshairs = this.crosshairs.filter((entry) => entry.source !== sourceController
@@ -287,8 +288,8 @@ class PaneLinkController {
   // depth onto the pane's new slice/plane. -> that entry (or null when the pane has none).
   _followScroll(sourceController) {
     if (!this.linkCrosshair || this.crosshairs.length === 0) return null;
-    const descriptor = plgPaneLinkDescriptor(sourceController);
-    const basis = plgResolvePaneBasis(sourceController);
+    const descriptor = DV.plgPaneLinkDescriptor(sourceController);
+    const basis = DV.plgResolvePaneBasis(sourceController);
     if (!descriptor || !basis) return null;
     const group = this.groupOf(sourceController);
     const entry = this.crosshairs.find((e) => e.source === sourceController)
@@ -297,10 +298,10 @@ class PaneLinkController {
     // The point lives in the frame of the pane it was placed in: into this pane's frame, onto its
     // plane, and back. The marker keeps the color of the pane it was placed in.
     const toHere = entry.source === sourceController ? null : this._relation(entry.descriptor, descriptor);
-    const here = toHere && toHere.matrix ? frApplyPoint(toHere.matrix, entry.point) : entry.point;
-    const projected = plgProjectPointOntoPlane(basis, here);
-    const back = toHere && toHere.matrix ? frInvert(toHere.matrix) : null;
-    entry.point = back ? frApplyPoint(back, projected) : projected;
+    const here = toHere && toHere.matrix ? DV.frApplyPoint(toHere.matrix, entry.point) : entry.point;
+    const projected = DV.plgProjectPointOntoPlane(basis, here);
+    const back = toHere && toHere.matrix ? DV.frInvert(toHere.matrix) : null;
+    entry.point = back ? DV.frApplyPoint(back, projected) : projected;
     // The point to sync the others to, in THIS pane's frame (what _broadcastPosition takes).
     return { ...entry, point: projected };
   }
@@ -328,21 +329,21 @@ class PaneLinkController {
   // "slice" has no depth. A crosshair click on it still places the point.
   // Each position target gets the point in ITS frame: the relation's matrix.
   _broadcastPosition(sourceController, others, explicitPoint, { scroll = false } = {}) {
-    const sourceBasis = plgResolvePaneBasis(sourceController);
-    const sourceDescriptor = plgPaneLinkDescriptor(sourceController);
+    const sourceBasis = DV.plgResolvePaneBasis(sourceController);
+    const sourceDescriptor = DV.plgPaneLinkDescriptor(sourceController);
     if (scroll && sourceDescriptor && sourceDescriptor.isScout) return;
     const point = sourceBasis
       ? explicitPoint
         || (sourceBasis.mode === "mpr"
           ? sourceBasis.origin
-          : plgPatientPointFromPixel(sourceBasis, sourceBasis.width / 2, sourceBasis.height / 2))
+          : DV.plgPatientPointFromPixel(sourceBasis, sourceBasis.width / 2, sourceBasis.height / 2))
       : null;
     let fraction;
     others.forEach((target) => {
-      const relation = this._relation(sourceDescriptor, plgPaneLinkDescriptor(target));
+      const relation = this._relation(sourceDescriptor, DV.plgPaneLinkDescriptor(target));
       const mode = relation.mode;
       if (mode === "position" && point) {
-        const targetPoint = relation.matrix ? frApplyPoint(relation.matrix, point) : point;
+        const targetPoint = relation.matrix ? DV.frApplyPoint(relation.matrix, point) : point;
         this._guardApply(target, () => target.applyLinkedScrollPosition(targetPoint));
         return;
       }
@@ -376,14 +377,14 @@ class PaneLinkController {
     const areaRect = sourceController.$root.find(".viewport-area")[0].getBoundingClientRect();
     const centerX = areaRect.left + areaRect.width / 2;
     const centerY = areaRect.top + areaRect.height / 2;
-    const point = plgScreenPointToPatient(sourceController, centerX, centerY);
+    const point = DV.plgScreenPointToPatient(sourceController, centerX, centerY);
     const zoom = sourceController.viewerImageState.zoom;
     const pxPerMm = typeof sourceController.displayPhysicalScale === "function" ? sourceController.displayPhysicalScale() : null;
-    const sourceDescriptor = plgPaneLinkDescriptor(sourceController);
+    const sourceDescriptor = DV.plgPaneLinkDescriptor(sourceController);
     others.forEach((target) => {
-      const relation = point ? this._relation(sourceDescriptor, plgPaneLinkDescriptor(target)) : null;
+      const relation = point ? this._relation(sourceDescriptor, DV.plgPaneLinkDescriptor(target)) : null;
       const shared = relation && relation.mode === "position";
-      const targetPoint = shared && relation.matrix ? frApplyPoint(relation.matrix, point) : point;
+      const targetPoint = shared && relation.matrix ? DV.frApplyPoint(relation.matrix, point) : point;
       this._guardApply(target, () => target.applyLinkedZoomPan(zoom, shared ? targetPoint : null, { pxPerMm }));
     });
   }
@@ -425,8 +426,8 @@ class PaneLinkController {
       return {
         controller,
         group: this.groupOf(controller),
-        basis: linked ? plgResolvePaneBasis(controller) : null,
-        descriptor: linked ? plgPaneLinkDescriptor(controller) : null,
+        basis: linked ? DV.plgResolvePaneBasis(controller) : null,
+        descriptor: linked ? DV.plgPaneLinkDescriptor(controller) : null,
       };
     });
     panes.forEach((target) => {
@@ -449,7 +450,7 @@ class PaneLinkController {
         // The crosshair point is its group's; reference lines below are drawn across groups.
         if (entry.group !== target.group) return;
         const relation = this._relation(entry.descriptor, target.descriptor);
-        if (relation.mode === "position") crosshairs.push({ entry, point: relation.matrix ? frApplyPoint(relation.matrix, entry.point) : entry.point });
+        if (relation.mode === "position") crosshairs.push({ entry, point: relation.matrix ? DV.frApplyPoint(relation.matrix, entry.point) : entry.point });
       });
       const items = [];
       panes.forEach((source) => {
@@ -458,13 +459,13 @@ class PaneLinkController {
         const relation = this._relation(source.descriptor, target.descriptor);
         if (relation.mode !== "position") return;
         // The source's plane in the target's frame, then the usual intersection.
-        const geometry = plgComputeReferenceGeometryForTarget(plgTransformBasis(source.basis, relation.matrix), target.basis);
+        const geometry = DV.plgComputeReferenceGeometryForTarget(DV.plgTransformBasis(source.basis, relation.matrix), target.basis);
         // Parallel planes: no ring of one in the other (the crosshair's marker below is what they share).
         if (!geometry || geometry.type === "point") return;
         items.push({ ...geometry, colorIndex: source.controller.index });
       });
       crosshairs.forEach(({ entry, point }) => {
-        const marker = plgCrosshairMarkerForTarget(point, target.basis);
+        const marker = DV.plgCrosshairMarkerForTarget(point, target.basis);
         if (marker) items.push({ ...marker, colorIndex: entry.source.index });
       });
       target.controller.setCrosshairOverlay(items, target.basis);
@@ -481,3 +482,7 @@ function plcPlaneOf(basis) {
   const axis = n.indexOf(Math.max(...n));
   return ["sagittal", "coronal", "axial"][axis];
 }
+
+// What other files use.
+Object.assign(DV, { PaneLinkController });
+})((globalThis.DV = globalThis.DV || {}));

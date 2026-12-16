@@ -212,12 +212,13 @@ fn no_video_is_an_error() {
 #[test]
 fn what_this_build_cannot_index_is_unsupported() {
     let (stream, _) = stream_of("mpeg2/ipb_closed.m2v");
-    let refused = [
-        VideoCodec::Hevc,
+    let refused: &[VideoCodec] = &[
         #[cfg(not(feature = "video-h264"))]
         VideoCodec::H264,
+        #[cfg(not(feature = "video-hevc"))]
+        VideoCodec::Hevc,
     ];
-    for codec in refused {
+    for &codec in refused {
         assert!(matches!(
             index(&stream, codec, &Limits::default()),
             Err(VideoError::Unsupported(_))

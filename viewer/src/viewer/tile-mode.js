@@ -52,6 +52,7 @@
   else root.DVTileMode = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
+  const DV = (globalThis.DV = globalThis.DV || {});
 
   const GAP_PX = 2;
   const GAP_COLOUR = [40, 40, 40];
@@ -537,7 +538,7 @@
           // The cell the status bar names as failed is shown now: that status goes, if it is still the one written.
           if (this._statusCell != null && this._statusCell === item.cell) {
             this._statusCell = null;
-            if (typeof globalThis.clearStatusTextOf === "function") globalThis.clearStatusTextOf(this);
+            if (typeof DV.clearStatusTextOf === "function") DV.clearStatusTextOf(this);
           }
           settle();
           this.render();
@@ -558,7 +559,7 @@
       this._errors.set(item.cell, message);
       console.warn(`[tile-mode] ${item.what} could not be shown`, error);
       this._statusCell = item.cell; // the cell whose failure the status bar names (owned by this tile mode)
-      if (typeof globalThis.setStatusText === "function") globalThis.setStatusText(`${item.what} could not be shown: ${message}`, this);
+      if (typeof DV.setStatusText === "function") DV.setStatusText(`${item.what} could not be shown: ${message}`, this);
       this.render();
     }
 

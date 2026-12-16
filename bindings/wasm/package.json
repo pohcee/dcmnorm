@@ -1,6 +1,6 @@
 {
   "name": "dcmnorm-wasm",
-  "version": "0.30.2",
+  "version": "0.31.0",
   "description": "WebAssembly bindings for dcmnorm: pure-Rust DICOM parsing, editing, transcoding, and rendering in the browser and Node.js",
   "license": "Apache-2.0",
   "author": "Jason Klotzer",
@@ -36,7 +36,8 @@
   "files": [
     "pkg/",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "NOTICE"
   ],
   "engines": {
     "node": ">= 18"
@@ -48,7 +49,7 @@
     "build": "./build.sh",
     "build:debug": "./build.sh --debug",
     "build:docker": "./build-in-docker.sh",
-    "test": "node test/smoke.mjs",
+    "test": "node test/smoke.mjs && node test/registration.mjs",
     "test:parity": "node test/texture-parity.mjs && node test/dicomdir-parity.mjs",
     "demo": "python3 -m http.server 8080 --directory ../.."
   }

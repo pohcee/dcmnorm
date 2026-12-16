@@ -269,6 +269,10 @@ test("planVolume / packStoredLayers / finishVolume equal exportVolumeTexture and
   assert.deepEqual(withoutPayload(finished), withoutPayload(volume));
   F.assertBytesEqual(Buffer.from(finished.payload), Buffer.from(volume.payload), "bytes differ");
   const small = wasm.finishVolume(samples, plan, layers, { targetMaxDim: 8, windowCenter: 10, windowWidth: 100 });
+  for (const [texture, targetMaxDim] of [[finished], [small, 8]]) {
+    const { width, height, depth } = texture;
+    assert.deepEqual(wasm.finishedVolumeSize(plan, targetMaxDim), { width, height, depth }, "the size is known without the samples");
+  }
   const smallExport = wasm.exportVolumeTexture([e.bytes], { compression: "none", targetMaxDim: 8, windowCenter: 10, windowWidth: 100 });
   assert.deepEqual(withoutPayload(small), withoutPayload(smallExport));
   F.assertBytesEqual(Buffer.from(small.payload), Buffer.from(smallExport.payload), "bytes differ");

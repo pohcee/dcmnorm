@@ -44,18 +44,56 @@
 //!
 //! Deterministic: sample selection is a fixed hash, every parallel reduction is summed in a fixed
 //! chunk order, and nothing depends on the thread count. Bounded: the working images are capped
-//! by `max_memory_bytes` (a level coarsens rather than exceeding it) and the metric uses at most
-//! `max_samples` fixed points. Interruptible: every metric evaluation checks the time limit and
-//! the cancel flag.
+//! by `max_memory_bytes` (a level coarsens rather than exceeding it, to 16 mm at most; a cap that
+//! needs more is refused) and the metric uses at most `max_samples` fixed points. Interruptible:
+//! every metric evaluation checks the time limit and the cancel flag.
+//!
+//! On wasm32 the same code runs on one thread (`serial` below), and as there is no clock there the
+//! caller brings one: `register_rigid_monitored` with its own `RegistrationMonitor`.
 
+use std::cell::Cell;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
 
-use rayon::prelude::*;
+#[cfg(not(target_arch = "wasm32"))]
+use rayon::{join, prelude::*};
+#[cfg(target_arch = "wasm32")]
+use serial::{join, *};
 
 use super::volume::Volume;
+
+/// The few rayon calls used here, on the calling thread: wasm32 has no threads (and no rayon).
+/// Every parallel reduction is summed in chunk order, so the results don't differ.
+#[cfg(target_arch = "wasm32")]
+mod serial {
+    pub trait ParallelSlice<T> {
+        fn par_iter(&self) -> std::slice::Iter<'_, T>;
+        fn par_chunks(&self, size: usize) -> std::slice::Chunks<'_, T>;
+        fn par_chunks_mut(&mut self, size: usize) -> std::slice::ChunksMut<'_, T>;
+    }
+
+    impl<T> ParallelSlice<T> for [T] {
+        fn par_iter(&self) -> std::slice::Iter<'_, T> {
+            self.iter()
+        }
+
+        fn par_chunks(&self, size: usize) -> std::slice::Chunks<'_, T> {
+            self.chunks(size)
+        }
+
+        fn par_chunks_mut(&mut self, size: usize) -> std::slice::ChunksMut<'_, T> {
+            self.chunks_mut(size)
+        }
+    }
+
+    pub fn join<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
+        (a(), b())
+    }
+}
 
 /// Row-major 4x4 matrix.
 pub type Mat4 = [f64; 16];
@@ -135,7 +173,8 @@ pub struct RegistrationOptions {
     pub roi: Option<(Vec3, Vec3)>,
     pub histogram_bins: usize,
     pub max_samples: usize,
-    /// Cap on the working images' memory; a level that would exceed it is coarsened.
+    /// Cap on the working images' memory; a level that would exceed it is coarsened, to 16 mm at
+    /// most (then [`RegistrationError::MemoryCap`]).
     pub max_memory_bytes: u64,
     /// Extra starting moving -> fixed transforms. Non-empty means a multi-start registration.
     pub starts: Vec<Mat4>,
@@ -299,6 +338,7 @@ pub struct TranslationEstimate {
     pub overlap_mm: f64,
     /// The profiles that were correlated ("body", "lung", "bone", "intensity").
     pub profiles: Vec<&'static str>,
+    /// 0 on wasm32, which has no clock: the caller times the call.
     pub timing_ms: f64,
     /// Weighted share (0..1) of the profile channels whose own best z shift is within 10 mm of
     /// the answer (1 with a single channel).
@@ -314,6 +354,8 @@ pub enum RegistrationError {
     EmptyMask(&'static str),
     NoOverlap,
     InvalidOption(String),
+    /// `max_memory_bytes` would coarsen a level past where it can register.
+    MemoryCap,
     Cancelled,
 }
 
@@ -329,6 +371,10 @@ impl fmt::Display for RegistrationError {
                 "registration: fixed and moving volumes do not overlap"
             ),
             Self::InvalidOption(message) => write!(formatter, "registration: {message}"),
+            Self::MemoryCap => write!(
+                formatter,
+                "registration: maxMemoryBytes is too small for these volumes"
+            ),
             Self::Cancelled => write!(formatter, "registration cancelled"),
         }
     }
@@ -568,8 +614,90 @@ fn work_grid(volume: &Volume, spacing: f64) -> ([usize; 2], [usize; 3], f64) {
 
 fn work_image_bytes(volume: &Volume, spacing: f64) -> u64 {
     let (_, [nx, ny, nz], _) = work_grid(volume, spacing);
+    let plane = nx as u64 * ny as u64;
     // Final grid (f32 data, u8 masks x3, normalized copy) plus the in-plane-binned slices.
-    (nx * ny * nz) as u64 * 11 + (nx * ny * volume.num_slices as usize) as u64 * 4
+    plane * nz as u64 * 11 + plane * u64::from(volume.num_slices) * 4
+}
+
+/// An upper bound on the memory [`register_rigid_monitored`] with `options`, or
+/// [`estimate_translation`] when there are none, takes on top of the two volumes. From their
+/// geometry alone (`Volume::samples` is not read), for a caller whose allocations must not fail.
+/// `RegistrationOptions::max_memory_bytes` only coarsens levels here: what a pair needs is counted,
+/// not what it may use.
+pub fn registration_memory_bytes(
+    fixed: &Volume,
+    moving: &Volume,
+    options: Option<&RegistrationOptions>,
+) -> u64 {
+    let grid = |volume: &Volume, spacing: f64| {
+        let (_, [nx, ny, nz], _) = work_grid(volume, spacing);
+        let plane = nx as u64 * ny as u64;
+        (plane * nz as u64, plane * u64::from(volume.num_slices) * 4)
+    };
+    // While one working image is made: its data and normalized copy, up to five byte masks, the
+    // component labels, the flood fill's stack (at most every voxel once, grown by doubling).
+    let image = |volume: &Volume, spacing: f64| {
+        let (voxels, binned) = grid(volume, spacing);
+        voxels.saturating_mul(32).saturating_add(binned)
+    };
+    let pair = |spacing: f64| image(fixed, spacing).saturating_add(image(moving, spacing));
+    // The estimate keeps each volume's body voxels, its maps over the patient's x/y cells and its
+    // per-millimetre profiles.
+    let estimate = [fixed, moving]
+        .iter()
+        .map(|volume| {
+            let (voxels, _) = grid(volume, PROFILE_GRID_MM);
+            let [x, y, z] = extent_mm(volume);
+            let cells = (x / XY_CELL_MM + 5.0) * (y / XY_CELL_MM + 5.0);
+            voxels
+                .saturating_mul(std::mem::size_of::<EstimateVoxel>() as u64)
+                .saturating_add((cells * 80.0 + (z / PROFILE_BIN_MM + 100.0) * 256.0) as u64)
+        })
+        .fold(pair(PROFILE_GRID_MM), u64::saturating_add);
+    let Some(options) = options else {
+        return estimate;
+    };
+    let mut kept = 0u64;
+    let mut peak = estimate;
+    let mut most_samples = 0u64;
+    let mut centroid_spacing = 4.0f64;
+    // Spacings that aren't positive numbers are refused before anything is built.
+    let levels = options.levels_mm.iter();
+    for &level in levels.filter(|s| s.is_finite() && **s > 0.0) {
+        // A level the cap leaves no room for is refused before anything is built, too.
+        let Some(spacing) = fit_spacing(fixed, moving, level, options.max_memory_bytes) else {
+            continue;
+        };
+        // Drawn at random: there can be a few more than `max_samples`.
+        let samples = grid(fixed, spacing)
+            .0
+            .min((options.max_samples as u64).saturating_mul(2));
+        most_samples = most_samples.max(samples);
+        // A level keeps its moving image with two masks, and 16 bytes a sample grown by doubling.
+        kept = kept
+            .saturating_add(grid(moving, spacing).0.saturating_mul(6))
+            .saturating_add(samples.saturating_mul(48));
+        peak = peak.max(pair(spacing));
+        centroid_spacing = spacing.max(4.0);
+    }
+    // One evaluation: the samples inside both bodies, and a histogram per chunk.
+    let bins = options.histogram_bins.clamp(8, 256) as u64;
+    let evaluation = most_samples
+        .saturating_mul(48)
+        .saturating_add((most_samples / REDUCTION_CHUNK as u64 + 2) * (bins * bins * 8 + 64));
+    kept.saturating_add(evaluation)
+        .saturating_add(peak.max(pair(centroid_spacing)))
+}
+
+/// The size of the box along the patient's axes that holds `volume`, mm.
+fn extent_mm(volume: &Volume) -> Vec3 {
+    let sizes = [
+        f64::from(volume.cols) * volume.col_spacing_mm,
+        f64::from(volume.rows) * volume.row_spacing_mm,
+        volume.slice_zs[volume.slice_zs.len() - 1] - volume.slice_zs[0],
+    ];
+    let axes = [volume.row_vector, volume.col_vector, volume.slice_normal];
+    [0, 1, 2].map(|a| (0..3).map(|i| (axes[i][a] * sizes[i]).abs()).sum())
 }
 
 fn build_work_image(volume: &Volume, spacing: f64) -> WorkImage {
@@ -1275,27 +1403,86 @@ enum Stop {
     Cancelled,
 }
 
-struct Budget {
-    deadline: Option<Instant>,
-    cancel: Option<Arc<AtomicBool>>,
+/// How far a registration is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RegistrationProgress {
+    /// The pyramid level being optimized, from 1; 0 while the starting transform is looked for.
+    /// Several starts (and a second metric) each begin at 1 again.
+    pub level: usize,
+    pub levels: usize,
+    /// That level's working-grid spacing, mm (0 at level 0).
+    pub spacing_mm: f64,
+    /// Metric evaluations so far, over every level and start.
+    pub evaluations: u32,
 }
 
-impl Budget {
-    fn check(&self) -> Result<(), Stop> {
-        if self
+/// The caller's side of a running registration: its clock, and whether to go on.
+pub trait RegistrationMonitor {
+    /// Time since the registration began: `time_limit` and `timing_ms` go by it.
+    fn elapsed(&self) -> Duration;
+
+    /// Called before each level and each metric evaluation. `false` stops the registration with
+    /// `RegistrationError::Cancelled`.
+    fn proceed(&self, _progress: &RegistrationProgress) -> bool {
+        true
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct WallClock(Instant);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl RegistrationMonitor for WallClock {
+    fn elapsed(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
+
+struct Budget<'a> {
+    time_limit: Option<Duration>,
+    cancel: Option<Arc<AtomicBool>>,
+    monitor: &'a dyn RegistrationMonitor,
+    progress: Cell<RegistrationProgress>,
+}
+
+impl Budget<'_> {
+    fn check_cancelled(&self) -> Result<(), Stop> {
+        let flagged = self
             .cancel
             .as_ref()
-            .is_some_and(|flag| flag.load(Ordering::Relaxed))
-        {
+            .is_some_and(|flag| flag.load(Ordering::Relaxed));
+        if flagged || !self.monitor.proceed(&self.progress.get()) {
             return Err(Stop::Cancelled);
         }
+        Ok(())
+    }
+
+    fn check(&self) -> Result<(), Stop> {
+        self.check_cancelled()?;
         if self
-            .deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
+            .time_limit
+            .is_some_and(|limit| self.monitor.elapsed() >= limit)
         {
             return Err(Stop::TimeLimit);
         }
         Ok(())
+    }
+
+    /// Level `index` of `levels` is about to be prepared and optimized.
+    fn enter_level(&self, index: usize, levels: usize, spacing_mm: f64) -> Result<(), Stop> {
+        self.progress.set(RegistrationProgress {
+            level: index + 1,
+            levels,
+            spacing_mm,
+            ..self.progress.get()
+        });
+        self.check_cancelled()
+    }
+
+    fn count_evaluation(&self) {
+        let mut progress = self.progress.get();
+        progress.evaluations += 1;
+        self.progress.set(progress);
     }
 }
 
@@ -1310,7 +1497,7 @@ struct LevelObjective<'a> {
     start: Mat4,
     center: Vec3,
     radius: f64,
-    budget: &'a Budget,
+    budget: &'a Budget<'a>,
     evaluations: u32,
     best: ([f64; 6], f64),
 }
@@ -1336,6 +1523,7 @@ impl LevelObjective<'_> {
 
     fn cost(&mut self, q: &[f64; 6]) -> Result<f64, Stop> {
         self.budget.check()?;
+        self.budget.count_evaluation();
         self.evaluations += 1;
         let cost = self.metric(q).cost;
         if cost < self.best.1 {
@@ -1596,16 +1784,22 @@ fn validate_options(options: &RegistrationOptions) -> Result<(), RegistrationErr
     Ok(())
 }
 
-/// Coarsens `spacing` until both working images fit in `budget` bytes.
-fn fit_spacing(fixed: &Volume, moving: &Volume, spacing: f64, budget: u64) -> f64 {
+/// A memory cap coarsens no level past this, mm: the body is then a few voxels wide, and an answer
+/// centimetres off can still look like a good match.
+const COARSEST_FIT_MM: f64 = 16.0;
+
+/// Coarsens `spacing` until both working images fit in `budget` bytes; `None` when they don't by
+/// [`COARSEST_FIT_MM`].
+fn fit_spacing(fixed: &Volume, moving: &Volume, spacing: f64, budget: u64) -> Option<f64> {
     let mut s = spacing;
-    for _ in 0..16 {
-        if work_image_bytes(fixed, s) + work_image_bytes(moving, s) <= budget {
-            break;
+    while work_image_bytes(fixed, s).saturating_add(work_image_bytes(moving, s)) > budget {
+        if s >= COARSEST_FIT_MM {
+            return None;
         }
-        s *= 1.25;
+        // A spacing too small to grow by a factor starts at a micrometre.
+        s = (s * 1.25).clamp(1e-3, COARSEST_FIT_MM);
     }
-    s
+    Some(s)
 }
 
 /// Two multi-start results agree when they move the corners of the fixed body's central box
@@ -1692,10 +1886,21 @@ fn quality_label(quality: f64) -> &'static str {
 /// refined at the finest level and returned, `consistent` saying whether another start converged
 /// to within `AGREE_MM` of it and `starts` listing them all. The working images are built once
 /// and shared, so extra starts cost only optimizer time.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn register_rigid(
     fixed: &Volume,
     moving: &Volume,
     options: &RegistrationOptions,
+) -> Result<RegistrationResult, RegistrationError> {
+    register_rigid_monitored(fixed, moving, options, &WallClock(Instant::now()))
+}
+
+/// `register_rigid` with the caller's clock and progress callback.
+pub fn register_rigid_monitored(
+    fixed: &Volume,
+    moving: &Volume,
+    options: &RegistrationOptions,
+    monitor: &dyn RegistrationMonitor,
 ) -> Result<RegistrationResult, RegistrationError> {
     validate_options(options)?;
     let fixed_class = parse_modality(&options.fixed_modality, fixed);
@@ -1710,16 +1915,24 @@ pub fn register_rigid(
         }
         MetricChoice::Auto => MetricKind::MattesMi,
     };
-    let started = Instant::now();
     let budget = Budget {
-        deadline: options.time_limit.map(|limit| started + limit),
+        time_limit: options.time_limit,
         cancel: options.cancel.clone(),
+        monitor,
+        progress: Cell::new(RegistrationProgress {
+            levels: options.levels_mm.len(),
+            ..Default::default()
+        }),
     };
+    if budget.check_cancelled().is_err() {
+        return Err(RegistrationError::Cancelled);
+    }
     let spacings: Vec<f64> = options
         .levels_mm
         .iter()
         .map(|&s| fit_spacing(fixed, moving, s, options.max_memory_bytes))
-        .collect();
+        .collect::<Option<_>>()
+        .ok_or(RegistrationError::MemoryCap)?;
     let mut levels: Vec<Option<Level>> = (0..spacings.len()).map(|_| None).collect();
     let mut context = RigidContext {
         fixed,
@@ -1730,7 +1943,6 @@ pub fn register_rigid(
         spacings,
         levels: &mut levels,
         budget: &budget,
-        started,
     };
     let first = context.run(kind)?;
     // MR-MR is often two different weightings (T1 vs T2), which NCC cannot align: if NCC stays
@@ -1741,10 +1953,10 @@ pub fn register_rigid(
         && first.normalized_metric < 0.5
         && first.stop_reason != StopReason::TimeLimit
     {
-        if let Ok(second) = context.run(MetricKind::MattesMi) {
-            if second.quality > first.quality {
-                return Ok(second);
-            }
+        match context.run(MetricKind::MattesMi) {
+            Ok(second) if second.quality > first.quality => return Ok(second),
+            Err(RegistrationError::Cancelled) => return Err(RegistrationError::Cancelled),
+            _ => {}
         }
     }
     Ok(first)
@@ -1804,8 +2016,7 @@ struct RigidContext<'a> {
     moving_class: ModalityClass,
     spacings: Vec<f64>,
     levels: &'a mut Vec<Option<Level>>,
-    budget: &'a Budget,
-    started: Instant,
+    budget: &'a Budget<'a>,
 }
 
 impl RigidContext<'_> {
@@ -1893,6 +2104,12 @@ impl RigidContext<'_> {
         let max_iterations = self.options.max_iterations;
         let budget = self.budget;
         for index in range {
+            if budget
+                .enter_level(index, self.spacings.len(), self.spacings[index])
+                .is_err()
+            {
+                return Err(RegistrationError::Cancelled);
+            }
             let level = self.level(index)?;
             let mut objective = LevelObjective {
                 kind,
@@ -2150,8 +2367,12 @@ impl RigidContext<'_> {
                 continue;
             }
             tried.push(start_inverse);
-            if !runs.is_empty() && self.budget.check().is_err() {
-                break;
+            if !runs.is_empty() {
+                match self.budget.check() {
+                    Ok(()) => {}
+                    Err(Stop::Cancelled) => return Err(RegistrationError::Cancelled),
+                    Err(Stop::TimeLimit) => break,
+                }
             }
             match self.optimize(kind, &start, 0..coarse_end) {
                 Ok(run) => {
@@ -2221,12 +2442,16 @@ impl RigidContext<'_> {
                 });
             if let Some(i) = candidate {
                 let start = mat_inverse(&runs[i].1.fixed_to_moving).expect("rigid");
-                if let Ok(run) = self.optimize(kind, &start, coarse_end..finest + 1) {
-                    if distance(&run.fixed_to_moving, &final_run.fixed_to_moving) <= AGREE_MM {
-                        consistent = true;
-                        agrees[i] = true;
+                match self.optimize(kind, &start, coarse_end..finest + 1) {
+                    Ok(run) => {
+                        if distance(&run.fixed_to_moving, &final_run.fixed_to_moving) <= AGREE_MM {
+                            consistent = true;
+                            agrees[i] = true;
+                        }
+                        refined_other = Some((i, run));
                     }
-                    refined_other = Some((i, run));
+                    Err(RegistrationError::Cancelled) => return Err(RegistrationError::Cancelled),
+                    Err(_) => {}
                 }
             }
         }
@@ -2318,7 +2543,7 @@ impl RigidContext<'_> {
             initialization,
             converged: run.converged && run.stop_reason == StopReason::Converged,
             stop_reason: run.stop_reason,
-            timing_ms: self.started.elapsed().as_secs_f64() * 1000.0,
+            timing_ms: self.budget.monitor.elapsed().as_secs_f64() * 1000.0,
             working_bytes: self.working_bytes(),
             body_metric: masked,
             body_overlap_fraction: share,
@@ -2460,7 +2685,8 @@ fn estimate_volume(
     let bins = ((hi[2] + extent - z0) / PROFILE_BIN_MM).ceil() as usize + 1;
     // Coverage of each bin by the grid, for `valid`.
     let mut coverage = vec![0.0f64; bins];
-    let mut voxels = Vec::new();
+    // Sized once: growing by doubling would hold up to three times as much.
+    let mut voxels = Vec::with_capacity(body.iter().filter(|&&m| m != 0).count());
     let (cx0, cy0) = (cell_of(lo[0]) - 1, cell_of(lo[1]) - 1);
     let (cnx, cny) = (
         (cell_of(hi[0]) - cx0 + 2) as usize,
@@ -2954,6 +3180,7 @@ pub fn estimate_translation(
             "minOverlapFraction must be in (0, 1]".into(),
         ));
     }
+    #[cfg(not(target_arch = "wasm32"))]
     let started = Instant::now();
     let fixed_class = parse_modality(&options.fixed_modality, fixed);
     let moving_class = parse_modality(&options.moving_modality, moving);
@@ -2962,7 +3189,7 @@ pub fn estimate_translation(
         ct: same && fixed_class == ModalityClass::Ct,
         intensity: same && fixed_class != ModalityClass::Ct,
     };
-    let (f, m) = rayon::join(
+    let (f, m) = join(
         || estimate_volume(fixed, fixed_class, channels.intensity, channels.ct),
         || estimate_volume(moving, moving_class, channels.intensity, channels.ct),
     );
@@ -3120,7 +3347,10 @@ pub fn estimate_translation(
         second_peak_correlation: second,
         overlap_mm: scores[best].overlap_bins as f64 * PROFILE_BIN_MM,
         profiles: names,
+        #[cfg(not(target_arch = "wasm32"))]
         timing_ms: started.elapsed().as_secs_f64() * 1000.0,
+        #[cfg(target_arch = "wasm32")]
+        timing_ms: 0.0,
         channel_agreement: agreement,
         xy_correlation: xy_score,
         min_overlap_mm,

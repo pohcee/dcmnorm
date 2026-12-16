@@ -108,17 +108,15 @@ struct PyReader<'py> {
 impl Read for PyReader<'_> {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
         let wanted = out.len().min(64 * 1024);
-        let chunk = self.file.call_method1("read", (wanted,)).map_err(|error| {
-            std::io::Error::new(std::io::ErrorKind::Other, format!("read() failed: {error}"))
-        })?;
+        let chunk = self
+            .file
+            .call_method1("read", (wanted,))
+            .map_err(|error| std::io::Error::other(format!("read() failed: {error}")))?;
         if chunk.is_none() {
             return Ok(0);
         }
         let bytes: PyBackedBytes = chunk.extract().map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::Other,
-                "read() must return bytes (open the file in binary mode)",
-            )
+            std::io::Error::other("read() must return bytes (open the file in binary mode)")
         })?;
         let n = bytes.len().min(out.len());
         out[..n].copy_from_slice(&bytes[..n]);

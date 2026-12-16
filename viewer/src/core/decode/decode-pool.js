@@ -8,23 +8,13 @@
 // A queued job's priority can be raised (raise): a request of higher priority that joins a job already queued (a shared
 // frame job) moves it up.
 //
-// Worker protocol: post {id, op, ...msg} -> {id, ok: true, result} | {id, ok: false, error: {code, message}}.
+// Worker protocol: post {id, op, ...msg} -> {id, ok: true, result} | {id, ok: false, error: {code, message, needBytes?}}.
 // A worker is anything with postMessage, addEventListener("message" | "error") and terminate(): a module Worker in the
 // browser, decode-worker.js createInProcessWorker in the tests.
 
-// Every pool's live workers, for a debug check (window.__dvDecodePool.liveWorkers): a worker counts from its creation to
-// its pool's terminate(). A second open must not leave the first one's workers running.
+// Every pool's live workers (liveWorkers()): a worker counts from its creation to its pool's terminate().
 const live = { workers: 0 };
-if (typeof globalThis !== "undefined" && !globalThis.__dvDecodePool) {
-  Object.defineProperty(globalThis, "__dvDecodePool", {
-    configurable: true,
-    value: Object.freeze({
-      get liveWorkers() {
-        return live.workers;
-      },
-    }),
-  });
-}
+export const liveWorkers = () => live.workers;
 
 export const PRIORITY_RANK = Object.freeze({ interactive: 0, thumbnail: 1, texture: 2, prefetch: 3, background: 4 });
 
@@ -53,6 +43,7 @@ function cancelledError() {
 function toError(payload) {
   const error = new Error((payload && payload.message) || "decode worker failed");
   if (payload && payload.code) error.code = payload.code;
+  if (payload && payload.needBytes !== undefined) error.needBytes = payload.needBytes;
   return error;
 }
 

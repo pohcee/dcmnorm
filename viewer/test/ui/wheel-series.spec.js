@@ -2,7 +2,7 @@ const { test, expect } = require("./fixtures");
 const { openA1Series } = require("./write-helpers");
 // The wheel across series (src/viewer/wheel-series.js) on the synthetic study A1: Series 3 is one RGB image.
 const where = (page) => page.evaluate(() => {
-  const c = viewportGrid.activeController;
+  const c = DV.viewportGrid.activeController;
   return { index: c.seriesIndex, series: c.selectedSeries.seriesNumber, image: c.selectedSeriesImageIndex, frame: c.selectedFrameIndex };
 });
 const aim = async (page) => {
@@ -14,8 +14,8 @@ test("the wheel at the only image of a series goes to the next series with image
   await openA1Series(page, 3);
   const start = await where(page);
   const target = await page.evaluate(() => {
-    const c = viewportGrid.activeController;
-    return wsTargetIndex(c.studyEntry.seriesList, c.seriesIndex, 1);
+    const c = DV.viewportGrid.activeController;
+    return DV.wsTargetIndex(c.studyEntry.seriesList, c.seriesIndex, 1);
   });
   expect(target).toBeGreaterThan(start.index);
   await aim(page);
@@ -29,10 +29,10 @@ test("the wheel at the only image of a series goes to the next series with image
 test("the wheel back from a one-image series opens the previous series with images on its last image and frame", async ({ page }) => {
   await openA1Series(page, 3);
   const expected = await page.evaluate(() => {
-    const c = viewportGrid.activeController;
-    const i = wsTargetIndex(c.studyEntry.seriesList, c.seriesIndex, -1);
+    const c = DV.viewportGrid.activeController;
+    const i = DV.wsTargetIndex(c.studyEntry.seriesList, c.seriesIndex, -1);
     const images = c.studyEntry.seriesList[i].instances.filter((inst) => inst.kind === "image");
-    return { index: i, number: String(c.studyEntry.seriesList[i].seriesNumber), image: images.length - 1, frame: getFrameCountForInstance(images[images.length - 1]) - 1 };
+    return { index: i, number: String(c.studyEntry.seriesList[i].seriesNumber), image: images.length - 1, frame: DV.getFrameCountForInstance(images[images.length - 1]) - 1 };
   });
   expect(expected.number).toBe("2"); // the multi-frame MR: Series 1 (CT) is before it, Series 3 here
   await aim(page);
@@ -63,15 +63,15 @@ test("the Link panel's Lines from every pane checkbox sets the link controller's
   const box = page.locator("#link-lines-checkbox");
   await expect(box).not.toBeChecked();
   await box.check();
-  expect(await page.evaluate(() => viewportGrid.paneLink.linesFromEveryPane)).toBe(true);
+  expect(await page.evaluate(() => DV.viewportGrid.paneLink.linesFromEveryPane)).toBe(true);
   await box.uncheck();
-  expect(await page.evaluate(() => viewportGrid.paneLink.linesFromEveryPane)).toBe(false);
+  expect(await page.evaluate(() => DV.viewportGrid.paneLink.linesFromEveryPane)).toBe(false);
 });
 
 test("a horizontal swipe does not zoom in the Zoom tool either", async ({ page }) => {
   await openA1Series(page, 3);
-  await page.evaluate(() => viewportGrid.activeController.setViewerToolMode("zoom"));
-  const zoom = () => page.evaluate(() => viewportGrid.activeController.viewerImageState.zoom);
+  await page.evaluate(() => DV.viewportGrid.activeController.setViewerToolMode("zoom"));
+  const zoom = () => page.evaluate(() => DV.viewportGrid.activeController.viewerImageState.zoom);
   const before = await zoom();
   await aim(page);
   await page.mouse.wheel(120, 0);
