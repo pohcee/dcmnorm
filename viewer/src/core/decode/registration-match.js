@@ -20,11 +20,13 @@
 // The limits come from synthetic pairs (any two of CT, MR and PT, other regions, thin slabs, partial overlaps, the scanners'
 // zeros anywhere), and were then checked on 3,000 others: dcmnorm's own label let through 159 results over 15 mm wrong.
 // These rules took 525 of the 3,000, all of them within 6 mm in the anatomy that both series show. Far outside it a small
-// rotation adds up: 3 were over 5 mm wrong at the middle of the fixed series, the worst 13 mm. Of 1,000 pairs of a left and a
-// right limb they took none. The price: of the results that were right and had 40 mm in common, about half are refused.
+// rotation adds up: 3 were over 5 mm wrong at the middle of the fixed series, the worst 13 mm. The price: of the results that
+// were right and had 40 mm in common, about half are refused, and since then more by the question of left and right
+// (registration-side.js; docs/viewer.md "Registering a prior" has the numbers).
 
 import { coded } from "./frame-jobs.js";
-import { bodyLevel, legsApart, mirrored, otherSide } from "./registration-side.js";
+import { along, bodiesAgree, bodyMap, boxOf, comesFrom, dot, legsApart } from "./registration-body.js";
+import { compared, mirrored, otherSide, unshaded } from "./registration-side.js";
 
 const ENGINE = "dcmnorm";
 const TIME_LIMIT_MS = 20000;
@@ -46,6 +48,7 @@ const MIN_NCC = 0.75;
 const RETURN_MM = [40, -40];
 const SWAPPED_MM = [20, -20];
 const FURTHER_MM = [80, -80, 120, -120];
+const MIRROR_STARTS_MM = [[0, 0, 20], [0, 0, -20]];
 const PROBE_LEVELS_MM = [8, 4];
 const RETURNED_MM = 3;
 // A run, dcmnorm's own starts too, that ends this far from the result found another place. The result is refused when that
@@ -56,8 +59,6 @@ const RIVAL_SHARE = 0.1;
 // How much of two legs has to lie on the other series' two legs: twice what is body in both, of what is in the one and in the
 // other. With one of them 15 mm off it is 0.92 at most, where both are right 0.95 or more, rarely less.
 const MIN_LEGS = 0.94;
-const LEGS_STEP_MM = 5;
-const TABLE_MM = 10;
 // Under the viewer's limit for an automatic registration (registration-controller.js FR_AUTO_MIN_CONFIDENCE).
 const UNCONFIRMED = 0.25;
 
@@ -65,12 +66,6 @@ const round = (value, digits) => Math.round(value * 10 ** digits) / 10 ** digits
 const modalityOf = (volume) => (volume.modality === "NM" ? "PT" : volume.modality);
 const row = (m, i, p) => m[i * 4] * p[0] + m[i * 4 + 1] * p[1] + m[i * 4 + 2] * p[2] + m[i * 4 + 3];
 const apply = (m, p) => [0, 1, 2].map((i) => row(m, i, p));
-
-// The point a rigid transform brings to `p`.
-function comesFrom(m, p) {
-  const d = [0, 1, 2].map((i) => p[i] - m[i * 4 + 3]);
-  return [0, 1, 2].map((i) => m[i] * d[0] + m[4 + i] * d[1] + m[8 + i] * d[2]);
-}
 
 /** The rigid transform that undoes `m`. */
 function inverse(m) {
@@ -124,39 +119,6 @@ function contradiction(result, run) {
   return FURTHER_MM.some((mm) => rival(run(above(mm)))) ? "another place fits as well" : null;
 }
 
-const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const along = (p, d, t) => [p[0] + t * d[0], p[1] + t * d[1], p[2] + t * d[2]];
-
-// The space that a volume's voxels fill: its stack direction, whether a patient point is in it, and the sample there.
-function boxOf({ rowDir, colDir, positions, width, height, depth, colSpacingMm, rowSpacingMm }) {
-  const [r, c] = [Array.from(rowDir), Array.from(colDir)];
-  const normal = [0, 1, 2].map((i) => r[(i + 1) % 3] * c[(i + 2) % 3] - r[(i + 2) % 3] * c[(i + 1) % 3]);
-  const slices = Array.from({ length: depth }, (_, k) => ({ k, at: Array.from(positions.slice(3 * k, 3 * k + 3)) }));
-  slices.sort((a, b) => dot(a.at, normal) - dot(b.at, normal));
-  const [first, last] = [slices[0].at, slices[depth - 1].at];
-  const length = dot(last, normal) - dot(first, normal);
-  const half = length / Math.max(1, depth - 1) / 2;
-  // Where the stack's slices begin at height `t` of it: straight above the first one, or aside when it is tilted.
-  const originAt = (t) => [0, 1, 2].map((i) => first[i] + (last[i] - first[i]) * (length > 0 ? t / length : 0));
-  const voxel = (p) => {
-    const t = dot(p, normal) - dot(first, normal);
-    if (t < -half || t > length + half) return null;
-    const d = originAt(t).map((v, i) => p[i] - v);
-    const [x, y] = [dot(d, r) / colSpacingMm, dot(d, c) / rowSpacingMm];
-    if (!(x >= -0.5 && x <= width - 0.5 && y >= -0.5 && y <= height - 0.5)) return null;
-    const slice = slices[Math.min(depth - 1, Math.max(0, half > 0 ? Math.round(t / half / 2) : 0))];
-    const [col, line] = [Math.min(width - 1, Math.round(Math.max(0, x))), Math.min(height - 1, Math.round(Math.max(0, y)))];
-    return { k: slice.k, at: (slice.k * height + line) * width + col };
-  };
-  return {
-    normal,
-    length,
-    point: (x, y, t) => along(along(originAt(t), r, x * (width - 1) * colSpacingMm), c, y * (height - 1) * rowSpacingMm),
-    has: (p) => voxel(p) !== null,
-    voxel,
-  };
-}
-
 /**
  * What both volumes show of the patient when `matrix` (moving -> fixed) is right, or null: {mm, from, to}. mm is how far the
  * space they share goes along the one stack and along the other, through its middle, the smaller of the two; from and to are
@@ -194,38 +156,6 @@ export function sharedPart(fixed, moving, matrix) {
   };
 }
 
-// dcmnorm matches the largest part of the body, which is one leg of two: a small rotation about it, or a little along it, is all
-// the same to it, and the other leg is then beside its place. How much of the one body lies on the other under `matrix`. A place
-// is in the body when it is in front of it and behind it too: a CT's table is thin.
-function bodiesAgree(fixed, moving, matrix) {
-  const [f, m] = [boxOf(fixed), boxOf(moving)];
-  const bodyOf = (volume, box) => {
-    const level = bodyLevel(volume);
-    return (p) => [0, -TABLE_MM, TABLE_MM].every((mm) => {
-      const there = box.voxel([p[0], p[1] + mm, p[2]]);
-      return there !== null && volume.samples[there.at] > level(there.k);
-    });
-  };
-  const [inFixed, inMoving] = [bodyOf(fixed, f), bodyOf(moving, m)];
-  const steps = (mm) => Math.max(1, Math.ceil(mm / LEGS_STEP_MM));
-  const [nx, ny, nz] = [steps(fixed.width * fixed.colSpacingMm), steps(fixed.height * fixed.rowSpacingMm), steps(f.length)];
-  let bodies = 0;
-  let common = 0;
-  for (let k = 0; k <= nz; k += 1) {
-    for (let y = 0; y <= ny; y += 1) {
-      for (let x = 0; x <= nx; x += 1) {
-        const p = f.point(x / nx, y / ny, (k / nz) * f.length);
-        const there = comesFrom(matrix, p);
-        if (!m.has(there)) continue;
-        const [a, b] = [inFixed(p), inMoving(there)];
-        bodies += a + b;
-        common += a && b;
-      }
-    }
-  }
-  return bodies ? (2 * common) / bodies : 0;
-}
-
 // dcmnorm's error with the code the viewer knows for it.
 function known(error) {
   const none = error && (error.code === "DV_REGISTRATION_NO_OVERLAP" || error.code === "DV_REGISTRATION_EMPTY");
@@ -246,33 +176,37 @@ function checkSlab(volume) {
   throw coded("REGISTRATION_TOO_FEW_SLICES", `a series with too few slices to register (${slab})`);
 }
 
-// The runs otherSide asks for: from the result, and with the moving series mirrored about the point that the result brings to
-// its middle, as the result turns it and as its mirror image does.
-function sides(moving, { matrix, centerMm }, run) {
+// The runs that otherSide judges: from the result, and those with the moving series mirrored about the middle of the body that
+// dcmnorm matched, which is one leg of two. These begin as the result turns the series, as its mirror image does, that one some
+// way up and down, and where dcmnorm's own starts lead.
+function sides(onto, moving, { matrix, centerMm }, run) {
   const from = comesFrom(matrix, centerMm);
   const other = mirrored(moving, from[0]);
   const turned = matrix.map((v, i) => ([1, 2, 4, 8].includes(i) ? -v : v));
   apply(turned, from).forEach((v, i) => {
     turned[4 * i + 3] += centerMm[i] - v;
   });
-  return [run(matrix), run(matrix, { other }), run(turned, { other })];
+  const aside = (mm) => turned.map((v, i) => (i % 4 === 3 && i < 12 ? v + mm[(i - 3) / 4] : v));
+  const starts = [matrix, turned, ...MIRROR_STARTS_MM.map(aside), null];
+  return [run(matrix, { onto, other: moving }), starts.map((start) => run(start, { onto, other }))];
 }
 
-function rigid(wasm, fixed, moving, { initialMatrix, timeLimitMs = TIME_LIMIT_MS, modalities, sameSide = false }) {
+function rigid(wasm, fixed, moving, { initialMatrix, timeLimitMs = TIME_LIMIT_MS, modalities, sameSide = false, midline = false }) {
   const end = performance.now() + timeLimitMs;
   const limits = { maxRotationDeg: MAX_ROTATION_DEG, maxMemoryBytes: MAX_MEMORY_BYTES, ...modalities };
   const options = { initialize: "multi", timeLimitMs, ...limits };
   if (initialMatrix) options.initialMatrix = initialMatrix;
   const result = wasm.registerVolumes(fixed, moving, options);
   let timedOut = result.stopReason === "time-limit";
-  const run = (start, { swapped = false, other = moving } = {}) => {
+  const run = (start, { swapped = false, onto = fixed, other = moving } = {}) => {
     const left = end - performance.now();
     if (timedOut || left < 1) throw coded("REGISTRATION_TIMEOUT", "no time left");
-    const from = { initialize: "none", metric: result.metric, levelsMm: PROBE_LEVELS_MM, ...limits, timeLimitMs: left };
+    const from = { initialize: start ? "none" : "multi", metric: result.metric, levelsMm: PROBE_LEVELS_MM, ...limits, timeLimitMs: left };
+    if (start) from.initialMatrix = swapped ? inverse(start) : start;
     const exchanged = { fixedModality: modalities.movingModality, movingModality: modalities.fixedModality };
     const register = () => (swapped
-      ? wasm.registerVolumes(other, fixed, { ...from, ...exchanged, initialMatrix: inverse(start) })
-      : wasm.registerVolumes(fixed, other, { ...from, initialMatrix: start }));
+      ? wasm.registerVolumes(other, onto, { ...from, ...exchanged })
+      : wasm.registerVolumes(onto, other, from));
     const { value, error } = attempt(register);
     if (error && known(error).code !== "REGISTRATION_NO_OVERLAP") throw error;
     if (error) return null;
@@ -284,9 +218,20 @@ function rigid(wasm, fixed, moving, { initialMatrix, timeLimitMs = TIME_LIMIT_MS
   const wrongLimb = () => {
     // From x to x in the one's mm and in the other's.
     const across = [shared, sharedPart(moving, fixed, inverse(result.matrix))].map((part) => part && [part.from[0], part.to[0]]);
-    const legs = legsApart(fixed, across[0]) || legsApart(moving, across[1]);
-    if (legs && bodiesAgree(fixed, moving, result.matrix) < MIN_LEGS) return "one leg fits, the other doesn't";
-    return otherSide(fixed, moving, () => sides(moving, result, run), { stated: sameSide, shared: across });
+    const [f, m] = [fixed, moving].map(bodyMap);
+    const legs = legsApart(f, across[0]) || legsApart(m, across[1]);
+    if (legs && bodiesAgree(f, m, result.matrix) < MIN_LEGS) return "one part fits, the one beside it doesn't";
+    const even = [unshaded(fixed, f), unshaded(moving, m)];
+    const [onto, itsOwn] = even.map(({ volume }) => volume);
+    const [itself, mirrors] = sides(onto, itsOwn, result, run);
+    const [against, shown] = [onto, itsOwn].map(bodyMap);
+    const reflected = mirrored(shown, comesFrom(result.matrix, result.centerMm)[0]);
+    return otherSide(itself, mirrors, {
+      settled: sameSide || midline,
+      shading: Math.max(...even.map(({ shading }) => shading)),
+      apartMm: (a, b) => apartMm(a, b, result.centerMm),
+      compare: (a, b) => compared(against, shown, reflected, a, b),
+    });
   };
   let verdict = judgeRigid(result, { sameModality, shared: shared ? shared.mm : 0 });
   if (verdict.qualityLabel !== "poor") {
@@ -358,18 +303,19 @@ function estimate(wasm, fixed, moving, opts) {
 
 /**
  * Registers two RegistrationVolumes (registration-volume.js). opts: {mode: "estimate" | "rigid", initialMatrix?
- * (rigid), timeLimitMs? (20 s), sameSide? (both series state the same side of the body)}. A rigid answer has sharedMm, the
- * least anatomy that both show along their slices, and checkedPart {from, to}, where that is (fixed patient mm). Throws
+ * (rigid), timeLimitMs? (20 s), sameSide? (the files of both series state the same side of the body),
+ * midline? (they name a part in the midline)}. A rigid answer has sharedMm, the least anatomy that both show along their slices,
+ * and checkedPart {from, to}, where that is (fixed patient mm). Throws
  * REGISTRATION_NO_OVERLAP (no body, or none in common), REGISTRATION_TOO_FEW_SLICES, and dcmnorm-wasm's own
  * DV_REGISTRATION_* for the rest.
  */
-export function matchVolumes(wasm, fixed, moving, { mode, initialMatrix, timeLimitMs, sameSide } = {}) {
+export function matchVolumes(wasm, fixed, moving, { mode, initialMatrix, timeLimitMs, sameSide, midline } = {}) {
   checkSlab(fixed);
   checkSlab(moving);
   const modalities = { fixedModality: modalityOf(fixed), movingModality: modalityOf(moving) };
   try {
-    if (mode === "rigid") return rigid(wasm, fixed, moving, { initialMatrix, timeLimitMs, modalities, sameSide });
-    return estimate(wasm, fixed, moving, { timeLimitMs, modalities, sameSide });
+    if (mode === "rigid") return rigid(wasm, fixed, moving, { initialMatrix, timeLimitMs, modalities, sameSide, midline });
+    return estimate(wasm, fixed, moving, { timeLimitMs, modalities, sameSide, midline });
   } catch (error) {
     throw known(error);
   }

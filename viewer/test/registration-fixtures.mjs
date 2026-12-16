@@ -2,7 +2,7 @@
 // head) as a CT, MR or PET would show it, seen through a known rigid transform. No real person, no real anatomy.
 //
 //   bodyVolume(modality, grid, transform?) -> {samples, width, height, depth, ...}: a RegistrationVolume
-//   kneeVolume(grid, {side, even}, transform?) -> the same of one knee, as MR, about its own middle
+//   kneeVolume(grid, {side, even, mixed, size, noisy, coil}, transform?) -> the same of one knee, as MR, about its own middle
 //   bodyFiles(wasm, {volume, patientId, study, series, date, ...}) -> [{path, bytes, sop}]: the same as DICOM, a file a slice
 //   transform(degrees, mm, centre?), errorMm(a, b, at)
 
@@ -127,10 +127,22 @@ function knee([px, y, z], side, even) {
   };
 }
 
-export function kneeVolume(grid, { side, even = false }, seen = IDENTITY) {
+/**
+ * even: the knee's halves are alike. mixed: the knee averaged with its mirror image, that much of it (0.5: alike). size: how many
+ * times as large (1.7: about a hip). noisy: the noise's standard deviation over the soft tissue's value, in the air too, as a
+ * magnitude image has it. coil: how much brighter it is 60 mm to the left, and darker to the right, whichever knee it is.
+ */
+export function kneeVolume(grid, { side, even = false, mixed = 0, size = 1, noisy = 0, coil = 0 }, seen = IDENTITY) {
+  const clean = (p, at) => {
+    const t = knee(p.map((v) => v / size), at, even);
+    return t.body * 350 + t.bone * 300 - t.muscle * 150;
+  };
   const value = (p, i) => {
-    const t = knee(p, side, even);
-    return Math.max(0, t.body * 350 + t.bone * 300 - t.muscle * 150 + 10 * noise(i));
+    const shown = ((1 - mixed) * clean(p, side) + (mixed ? mixed * clean(p, -side) : 0)) * (1 + (coil * p[0]) / 60);
+    if (!noisy) return Math.max(0, shown + 10 * noise(i));
+    // Three evenly spread numbers make about a normal one.
+    const some = (from) => 350 * noisy * (noise(from) + noise(from + 1e8) + noise(from + 2e8));
+    return Math.hypot(shown + some(i + 1), some(i + 3e8));
   };
   return bodyVolume("MR", { ...grid, value }, seen);
 }

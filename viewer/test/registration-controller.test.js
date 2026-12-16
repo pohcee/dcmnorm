@@ -5,7 +5,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const FR = require("../src/viewer/frame-registry.js");
 const { PaneRegistration } = require("../src/viewer/registration-controller.js");
-const { plgStatedSide, plgText } = require("../src/viewer/pane-link-geometry.js");
+const { plgSideRelation, plgSidesOf, plgStatedSide, plgText } = require("../src/viewer/pane-link-geometry.js");
+const { SurfaceManager } = require("../src/viewer/surface-manager.js");
 
 Object.assign(globalThis, FR, {
   FR_REGISTRABLE_MODALITIES: new Set(["CT", "MR", "PT"]),
@@ -15,12 +16,16 @@ Object.assign(globalThis, FR, {
   mprDot: (a, b) => a.reduce((sum, v, i) => sum + v * b[i], 0),
   plgPaneLinkDescriptor: (controller) => controller.descriptor,
   plgResolvePaneBasis: (controller) => controller.basis,
-  plgStatedSide,
+  plgSideRelation,
+  plgSidesOf,
   plgText,
+  plgPatientPointFromPixel: (basis, px, py) => basis.origin.map((v, i) => v + px * basis.mmPerPxCol * basis.rowDir[i] + py * basis.mmPerPxRow * basis.colDir[i]),
+  SurfaceManager,
   getSeriesDisplayLabel: (series) => series.seriesDescription,
 });
 
 const CURRENT = "2.25.1";
+const PATIENT = { PatientID: "SYN-R", PatientBirthDate: "19700101" };
 const MOVED = [1, 0, 0, 5, 0, 1, 0, -3, 0, 0, 1, 20, 0, 0, 0, 1];
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -28,7 +33,8 @@ function pane(study, frame) {
   return {
     selectedSeries: { instances: [{}, {}, {}], seriesDescription: `Series of ${study}` },
     descriptor: { studyInstanceUID: study, seriesInstanceUID: `${study}.${frame}`, frameOfReferenceUID: `${study}.${frame}.9`, patientId: "SYN-R", modality: "CT" },
-    basis: { mode: "mpr", origin: [0, 0, 0], normal: [0, 0, 1], rowDir: [1, 0, 0], colDir: [0, 1, 0] },
+    studyEntry: { metadata: { ...PATIENT, series: [] } },
+    basis: { mode: "mpr", origin: [0, 0, 0], normal: [0, 0, 1], rowDir: [1, 0, 0], colDir: [0, 1, 0], width: 300, height: 200, mmPerPxCol: 1, mmPerPxRow: 1 },
   };
 }
 
@@ -276,7 +282,7 @@ test("the source may let a pair's volumes go when the pair leaves the screen or 
 
 const states = (p, ...headers) => {
   const instances = headers.map((header) => ({ Rows: 4, ...header }));
-  p.studyEntry = { metadata: { series: [{ SeriesInstanceUID: "2.25.8", instances: [{ Rows: 4, Laterality: "B" }] }, { SeriesInstanceUID: p.descriptor.seriesInstanceUID, instances }] } };
+  p.studyEntry = { metadata: { ...PATIENT, series: [{ SeriesInstanceUID: "2.25.8", instances: [{ Rows: 4, Laterality: "B" }] }, { SeriesInstanceUID: p.descriptor.seriesInstanceUID, instances }] } };
 };
 
 test("the side that a series' headers state", () => {
@@ -343,6 +349,7 @@ test("the source hears that both series state the same side, and only then", asy
 
 // ---- the part that was checked ----
 
+const AXIAL = { normal: [0, 0, 1], rowDir: [1, 0, 0], colDir: [0, 1, 0] };
 const checked = { ...good, sharedMm: 62, checkedPart: { from: [-150, -100, 0], to: [150, 100, 62] } };
 
 test("the line names what the registration was found on, and says when the pane is outside that", async () => {
@@ -350,17 +357,18 @@ test("the line names what the registration was found on, and says when the pane 
   r.registration.update();
   r.asked[0].resolve(checked);
   await tick();
-  const at = (z, normal = [0, 0, 1]) => {
-    r.prior.basis = { ...r.prior.basis, origin: [0, 0, z], normal };
+  const at = (z, turned = {}) => {
+    r.prior.basis = { ...r.prior.basis, origin: [0, 0, z], ...turned };
     return r.registration.hudFor(r.prior);
   };
   // MOVED brings the prior's z to 20 mm more.
   assert.doesNotMatch(at(20).text, /outside/);
-  assert.match(at(20).title, new RegExp(`Series of ${CURRENT}.*Series of 2\\.25\\.2.*62 mm`));
+  assert.match(at(20).title, new RegExp(`Series of ${CURRENT}.*Series of 2\\.25\\.2: both cover the same 62 mm`));
   assert.match(at(50).text, / · outside the part that was checked$/);
   assert.equal(at(50).tone, "warn");
   assert.match(at(-30).text, / · outside the part that was checked$/);
-  assert.doesNotMatch(at(50, [1, 0, 0]).text, /outside/, "a sagittal plane through it");
+  assert.doesNotMatch(at(50, { normal: [1, 0, 0], rowDir: [0, 1, 0], colDir: [0, 0, -1] }).text, /outside/, "a sagittal plane through it");
+  r.prior.basis = { ...r.prior.basis, ...AXIAL };
   r.prior._linkOutOfRange = true;
   assert.match(at(50).text, /mm · good · outside this series$/);
   r.prior._linkOutOfRange = false;
@@ -429,4 +437,231 @@ test("two priors: the source lets go when the one asked last leaves, and when th
   r.registration.update();
   r.registration.update();
   assert.deepEqual(r.released, [2, 2]);
+});
+
+test("an image beside the part that was checked is outside it, though its plane runs through", async () => {
+  const r = rig();
+  r.registration.update();
+  r.asked[0].resolve(checked);
+  await tick();
+  const at = (origin, over = {}) => {
+    r.prior.basis = { ...r.prior.basis, ...AXIAL, thicknessMm: 3, origin, ...over };
+    return /outside the part that was checked/.test(r.hud());
+  };
+  assert.equal(at([0, 0, 20]), false);
+  assert.equal(at([400, 0, 20]), true, "beside it");
+  assert.equal(at([280, 0, 20]), false, "a corner of it");
+  // An image of the files begins at its first pixel, not at its middle.
+  assert.equal(at([160, 0, 20], { mode: "2d" }), true);
+  assert.equal(at([-160, 0, 20], { mode: "2d" }), false);
+  // Turned by 45 degrees, its corner passes by the box's corner.
+  const d = Math.SQRT1_2;
+  const turned = { mode: "mpr", rowDir: [d, d, 0], colDir: [-d, d, 0], width: 200 };
+  assert.equal(at([270, 225, 20], turned), true);
+  assert.equal(at([225, 150, 20], turned), false);
+});
+
+test("a pair that states the other side is outside what was checked, also where the source doesn't say what that was", async () => {
+  for (const answer of [checked, good]) {
+    const r = rig();
+    states(r.current, { Laterality: "L" });
+    states(r.prior, { Laterality: "L" });
+    r.registration.update();
+    r.asked[0].resolve(answer);
+    await tick();
+    assert.doesNotMatch(r.hud(), /outside/);
+    states(r.prior, { Laterality: "R" });
+    r.registration.update();
+    assert.match(r.hud(), /^Registered: auto.* · outside the part that was checked$/);
+    assert.equal(r.asked.length, 1, "one registration for the two frames");
+  }
+});
+
+test("over two edges the line says what each was checked on, and when the image is outside either", async () => {
+  const r = rig();
+  r.registration.update();
+  r.asked[0].resolve({ code: "none" });
+  await tick();
+  const [prior, current] = [r.prior, r.current].map((p) => FR.frFrameKey(p.descriptor));
+  r.link.registry.removeEdge(prior, current);
+  const shift = (z) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, z, 0, 0, 0, 1];
+  const box = (from, to, name) => ({ checked: { mm: to - from, from: [-150, -100, from], to: [150, 100, to], series: [name, `${name} too`] } });
+  r.link.registry.setEdge({ moving: prior, fixed: "2.25.77", matrix: shift(100), source: "auto", quality: box(100, 200, "one") });
+  r.link.registry.setEdge({ moving: current, fixed: "2.25.77", matrix: shift(1000), source: "auto", quality: box(150, 400, "two") });
+  const at = (z) => {
+    r.prior.basis = { ...r.prior.basis, origin: [0, 0, z] };
+    return r.registration.hudFor(r.prior);
+  };
+  assert.doesNotMatch(at(80).text, /outside/);
+  assert.match(at(20).text, /outside the part that was checked$/, "the second");
+  assert.match(at(200).text, /outside the part that was checked$/, "the first");
+  assert.match(at(80).title, /Checked on one and one too: .*100 mm.*Checked on two and two too: .*250 mm/);
+});
+
+test("the two series that a registration was checked on are those it was asked for", async () => {
+  const r = rig();
+  const elsewhere = { ...r.prior.selectedSeries, seriesDescription: "Abdomen" };
+  const chest = r.prior.selectedSeries;
+  const title = () => r.registration.hudFor(r.prior).title;
+  r.registration.update();
+  r.prior.selectedSeries = elsewhere;
+  r.asked[0].resolve(checked);
+  await tick();
+  assert.match(title(), /Checked on .* and Series of 2\.25\.2:/);
+  r.prior.selectedSeries = chest;
+  r.registration.perform("rigid", r.prior);
+  r.prior.selectedSeries = elsewhere;
+  r.asked[1].resolve(checked);
+  await tick();
+  r.registration.perform("accept", r.prior);
+  await tick();
+  assert.match(title(), /Checked on .* and Series of 2\.25\.2:/);
+});
+
+// ---- what the files say ----
+
+test("what two series' files say of the side they show", () => {
+  const series = (header, description = "", study = "") => plgSidesOf({ images: [].concat(header), texts: [description, study] });
+  const region = (CodeMeaning) => ({ AnatomicRegionSequence: [{ CodeMeaning }] });
+  const [L, R] = [{ Laterality: "L" }, { Laterality: "R" }];
+  for (const [want, a, b] of [
+    ["same", series(L), series(L)],
+    ["other", series(L), series(R)],
+    [null, series(L), series({})],
+    // Descriptions refuse.
+    ["other", series({}, "SAG PD KNEE RIGHT"), series({}, "Knee left")],
+    ["other", series({ BodyPartExamined: "KNEE" }, "SAG PD RT"), series({}, "T1 LT", "MRI KNEE")],
+    ["other", series(L), series({}, "T1 SAG", "KNEE_RIGHT")],
+    ["other", series({}, "R HIP"), series(L)],
+    ["other", series({}, "RIGHT KNEE", "BOTH KNEES LEFT AND RIGHT"), series(L)],
+    // They never permit, and one that says something else than the header takes away what the header permits.
+    [null, series({}, "KNEE RIGHT"), series({}, "KNEE RIGHT")],
+    [null, series(L, "KNEE RIGHT"), series(L)],
+    [null, series({}, "KNEES LEFT AND RIGHT"), series(R)],
+    [null, series({}, "LEFT LUNG"), series({}, "RIGHT LUNG")],
+    ...["HEAD", "BRAIN", "NECK", "SPINE", "CSPINE", "L-SPINE", "Cervical spine", "head and neck"].map((part) => ["midline", series({ BodyPartExamined: part }), series(region("Head"))]),
+    // Missing, unknown, paired or another part of the trunk isn't in the midline.
+    ...[undefined, "", "CHEST", "ABDOMEN", "KNEE", "HIP", "SHOULDER", "BREAST", "EXTREMITY", "NECK OF FEMUR", "PART 7"].map((part) => [null, series({ BodyPartExamined: "HEAD" }), series({ BodyPartExamined: part })]),
+    [null, series({ BodyPartExamined: "HEAD" }), series([{ BodyPartExamined: "HEAD" }, {}])],
+    [null, series({ BodyPartExamined: "HEAD" }), series({ BodyPartExamined: "HEAD", ...region("Knee") })],
+    [null, series({ BodyPartExamined: "HEAD" }), series({ BodyPartExamined: "HEAD" }, "SAG PD KNEE")],
+    [null, series([]), series([])],
+  ]) {
+    assert.equal(plgSideRelation(a, b), want, JSON.stringify([a, b]));
+    assert.equal(plgSideRelation(b, a), want, JSON.stringify([b, a]));
+  }
+});
+
+test("the source hears that both series show a part in the midline", async () => {
+  const r = rig();
+  states(r.current, { BodyPartExamined: "HEAD" });
+  states(r.prior, { BodyPartExamined: "BRAIN" });
+  r.registration.update();
+  r.asked[0].resolve(good);
+  await tick();
+  r.registration.perform("rigid", r.prior);
+  assert.deepEqual(r.asked.map(({ payload }) => [payload.midline, payload.sameSide]), [[true, undefined], [true, undefined]]);
+});
+
+test("a pair refused for its sides is asked for when the panes show series of one side", async () => {
+  const r = rig();
+  states(r.current, { Laterality: "L" });
+  states(r.prior, { Laterality: "R" });
+  r.registration.update();
+  await tick();
+  assert.match(r.hud(), /other side/);
+  r.registration.update();
+  assert.equal(r.asked.length, 0);
+  states(r.prior, { Laterality: "L" });
+  r.registration.update();
+  assert.equal(r.asked.length, 1);
+  assert.match(r.hud(), /^Registering/);
+  r.asked[0].resolve({ ...good, confidence: 0 });
+  await tick();
+  r.registration.update();
+  assert.equal(r.asked.length, 1, "refused: not again for the same pair");
+  // What the reader aligned stays.
+  r.registration.perform("capture", r.prior);
+  states(r.prior, { Laterality: "R" });
+  r.registration.update();
+  assert.equal(r.edge().source, "captured");
+  assert.doesNotMatch(r.hud(), /Not aligned/);
+});
+
+test("both knees of the prior on screen: the one of the same side is asked for, once", async () => {
+  const r = rig();
+  const right = { ...pane("2.25.2", 1), selectedSeries: { ...r.prior.selectedSeries, seriesDescription: "Right" } };
+  right.descriptor.seriesInstanceUID = "2.25.2.8";
+  r.grid.controllers.splice(1, 0, right);
+  states(r.current, { Laterality: "L" });
+  states(right, { Laterality: "R" });
+  states(r.prior, { Laterality: "L" });
+  r.registration.update();
+  assert.deepEqual(r.asked.map(({ payload }) => payload.moving.seriesInstanceUID), [r.prior.descriptor.seriesInstanceUID]);
+  r.asked[0].resolve({ ...good, confidence: 0 });
+  await tick();
+  r.registration.update();
+  r.registration.update();
+  assert.equal(r.asked.length, 1);
+});
+
+// ---- whose studies these are ----
+
+test("studies that aren't provably of one patient: nothing runs by itself, and the line keeps saying so", async () => {
+  const people = {
+    "neither has an ID": [{ PatientBirthDate: "19700101" }, { PatientBirthDate: "19700101" }],
+    "one has none": [PATIENT, { PatientBirthDate: "19700101" }],
+    "one ID, two birth dates": [PATIENT, { ...PATIENT, PatientBirthDate: "19800202" }],
+    "no birth date": [{ PatientID: "SYN-R" }, { PatientID: "SYN-R" }],
+  };
+  for (const [name, patients] of Object.entries(people)) {
+    const open = () => {
+      const r = rig();
+      [r.current, r.prior].forEach((p, i) => {
+        p.studyEntry = { metadata: { ...patients[i], series: [] } };
+        p.descriptor.patientId = patients[i].PatientID || null;
+      });
+      r.registration.update();
+      return r;
+    };
+    const r = open();
+    await tick();
+    assert.equal(r.asked.length, 0, name);
+    assert.equal(r.hud(), "Not aligned · patient not confirmed · click to align", name);
+    assert.match(r.status.at(-1), /same patient/);
+    r.registration.update();
+    const item = r.registration.menuState(r.prior).items.find(({ id }) => id === "auto");
+    assert.equal(item.disabled, true, name);
+    // The reader's own run.
+    r.registration.perform("rigid", r.prior);
+    assert.equal(r.asked.length, 1, name);
+    assert.match(r.hud(), /^Registering \(rigid\).* · patient not confirmed$/);
+    r.asked[0].resolve(good);
+    await tick();
+    assert.match(r.hud(), /^Rigid preview · good.* · patient not confirmed$/);
+    r.registration.perform("accept", r.prior);
+    await tick();
+    assert.match(r.hud(), /^Registered: rigid.* · patient not confirmed$/);
+    r.registration.perform("auto", r.prior);
+    await tick();
+    assert.equal(r.asked.length, 1, name);
+    assert.equal(r.edge().source, "rigid", "what the reader accepted stays");
+
+    const q = open();
+    await tick();
+    q.registration.perform("adjust", q.prior);
+    assert.match(q.hud(), /^Adjust.* · patient not confirmed$/);
+    q.registration.nudge("row", 5);
+    q.registration.commitAdjust();
+    await tick();
+    assert.match(q.hud(), /^Registered: manual.* · patient not confirmed$/);
+    assert.equal(q.registration.hudFor(q.prior).tone, "warn");
+  }
+  // Two frames of reference in one study are one patient's.
+  const one = rig();
+  one.prior.descriptor.studyInstanceUID = CURRENT;
+  for (const p of [one.current, one.prior]) p.studyEntry = { metadata: { series: [] } };
+  one.registration.update();
+  assert.equal(one.asked.length, 1);
+  assert.doesNotMatch(one.hud(), /patient/);
 });

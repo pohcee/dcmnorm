@@ -20,7 +20,7 @@ const uid = (value) => String(value || "").trim();
 
 /**
  * The request as the sources use it: {fixed, moving: {studyInstanceUID, seriesInstanceUID}, mode, initialMatrix?,
- * sameSide, priority}. Throws for one that can't be answered. A rigid run is what a reader waits for: "interactive".
+ * sameSide, midline, priority}. Throws for one that can't be answered. A rigid run is what a reader waits for: "interactive".
  */
 export function registrationRequest(payload) {
   const side = (name) => {
@@ -42,6 +42,7 @@ export function registrationRequest(payload) {
     request.initialMatrix = matrix;
   }
   request.sameSide = payload.sameSide === true;
+  request.midline = payload.midline === true;
   request.priority = request.mode === "rigid" ? "interactive" : payload.priority;
   return request;
 }

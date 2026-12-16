@@ -5,8 +5,8 @@
 // (registration-jobs.js), and its memory goes.
 //
 // Protocol: the decode worker's (decode-pool.js), with one op:
-//   register   {fixed, moving: RegistrationSeries, mode: "estimate" | "rigid", initialMatrix?, sameSide?, timeLimitMs?,
-//              wholeReadMaxBytes?}  -> registration-match.js matchVolumes
+//   register   {fixed, moving: RegistrationSeries, mode: "estimate" | "rigid", initialMatrix?, sameSide?, midline?,
+//              timeLimitMs?, wholeReadMaxBytes?}  -> registration-match.js matchVolumes
 // RegistrationSeries: {key (the same for the same series), modality, files: [{id, readable, size, frames, frameIndex,
 // metadata}]} (registration-jobs.js registrationSeries: nothing of the patient). It only runs its message loop in a
 // worker started as REGISTRATION_WORKER (module-worker.js registrationWorkerFactory).

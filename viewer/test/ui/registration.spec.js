@@ -11,14 +11,14 @@ const GRID = { cols: 128, rows: 104, slices: 110, spacing: 3, step: 2.5, centre:
 const registrationWorkers = (page) => page.workers().filter((w) => w.url().endsWith("/registration-worker.js")).length;
 
 // The current study (2) and one prior (1) of one patient, in two panes side by side; -> the transform that aligns them.
-async function openPair(page, testInfo, { prior = {}, table = [0, 0, 0], degrees = [0, 0, 4], moved = [9, -7, 22], idleMs = null, sides = {} } = {}) {
+async function openPair(page, testInfo, { prior = {}, table = [0, 0, 0], degrees = [0, 0, 4], moved = [9, -7, 22], idleMs = null, sides = {}, more = {} } = {}) {
   const F = await import("../fixtures.mjs");
   const R = await import("../registration-fixtures.mjs");
   const wasm = await F.loadWasm();
   const truth = R.transform(degrees, moved);
   const dir = testInfo.outputPath("studies");
   const write = (n, volume) => {
-    for (const f of R.bodyFiles(wasm, { volume, study: `${ORG}.${n}`, series: `${ORG}.${n}.1`, date: `2026110${n}`, seriesNumber: n, more: sides[n] ? [{ tag: 0x00200060, vr: "CS", value: sides[n] }] : [] })) {
+    for (const f of R.bodyFiles(wasm, { volume, study: `${ORG}.${n}`, series: `${ORG}.${n}.1`, date: `2026110${n}`, seriesNumber: n, more: more[n] || (sides[n] ? [{ tag: 0x00200060, vr: "CS", value: sides[n] }] : []) })) {
       const out = path.join(dir, String(n), f.path.replaceAll("/", "_"));
       fs.mkdirSync(path.dirname(out), { recursive: true });
       fs.writeFileSync(out, f.bytes);
@@ -38,6 +38,8 @@ async function openPair(page, testInfo, { prior = {}, table = [0, 0, 0], degrees
   await page.evaluate(() => { viewportGrid.setLinkEnabled(false); viewportGrid.setLayout("1x2"); viewportGrid.setActiveIndex(0); });
   for (const [i, n] of [[0, 2], [1, 1]]) {
     await page.evaluate((index) => viewportGrid.setActiveIndex(index), i);
+    // A study that isn't provably of the same patient begins folded.
+    if (i === 1 && more[n]) await page.getByRole("tab", { name: `2026110${n}` }).click();
     await expect(thumb(n)).toBeVisible({ timeout: 30000 });
     await thumb(n).click();
     const pane = page.locator(".viewport-pane").nth(i);
@@ -91,7 +93,7 @@ test("a prior is aligned while the reader scrolls on; the rigid run is the reade
   expect(during.pictures).toBeGreaterThan(5);
 
   await expect(line(page)).toHaveText(/^Registered: auto/, { timeout: 60000 });
-  await expect(line(page)).toHaveAttribute("title", /Checked on Body CT and Body CT: \d+ mm of the same anatomy in both/);
+  await expect(line(page)).toHaveAttribute("title", /Checked on Body CT and Body CT: both cover the same \d+ mm/);
   const auto = await edge(page);
   expect(auto.type).toBe("rigid");
   expect(R.errorMm(auto.matrix, truth)).toBeLessThan(3);
@@ -128,6 +130,19 @@ test("series that state different sides of the body aren't registered, by themse
   await page.evaluate(() => viewportGrid.paneLink.registration.perform("rigid", viewportGrid.controllers[1]));
   await expect(line(page)).toHaveText("Not aligned · other side · click to align");
   expect(registrationWorkers(page)).toBe(0);
+});
+
+test("studies whose patient isn't confirmed: nothing runs until the reader starts it, and the line keeps saying so", async ({ page }, testInfo) => {
+  test.setTimeout(120000);
+  const { truth, R } = await openPair(page, testInfo, { more: { 1: [{ tag: 0x00100030, vr: "DA", value: "19700102" }] } });
+  await link(page);
+  await expect(line(page)).toHaveText("Not aligned · patient not confirmed · click to align");
+  expect(registrationWorkers(page)).toBe(0);
+  await page.evaluate(() => viewportGrid.paneLink.registration.perform("rigid", viewportGrid.controllers[1]));
+  await expect(line(page)).toHaveText(/^Rigid preview · good · Enter accept.* · patient not confirmed$/, { timeout: 60000 });
+  await page.keyboard.press("Enter");
+  await expect(line(page)).toHaveText(/^Registered: rigid.* · patient not confirmed$/);
+  expect(R.errorMm((await edge(page)).matrix, truth)).toBeLessThan(3);
 });
 
 test("linking off, or the study closed, ends a run at once with its worker", async ({ page }, testInfo) => {

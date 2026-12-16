@@ -665,12 +665,18 @@ Error codes: `LOCAL_UNSUPPORTED_VIDEO` (with `reason` where there is one to give
 With Link on, a CT, MR or PET series of another study (or frame of reference) of the same patient is registered to the
 current study, and the panes then scroll by anatomy. The line in the pane says what they are linked by.
 
+This runs by itself only when both studies are provably of the same patient: Patient ID and birth date are there in both, and
+equal. Otherwise nothing runs by itself and the line says **patient not confirmed**. The reader can still start the rigid
+registration, or align by hand; the line keeps saying it. Studies with two different Patient IDs are never registered.
+
 - **Registered: auto**: dcmnorm found one rigid transform (shift and rotation), and runs that began 40 mm above and below
-  it came back to it. Its tooltip names the two series it was found on and how many mm of the same anatomy they show.
-- **outside the part that was checked**: the transform is for all the series of the two frames of reference, but this plane
-  doesn't pass through the part that those two have in common. A small rotation adds up there: compare the images.
+  it came back to it. Its tooltip names the two series it was found on and how many mm both of them cover.
+- **outside the part that was checked**: the transform is for all the series of the two frames of reference, but this image
+  has nothing of the part that those two have in common, or its series states the other side of the body. A small rotation adds
+  up there: compare the images.
 - **Not aligned · other side**: both series state a side of the body, and not the same one (Laterality, Image Laterality,
-  Frame Laterality, or a side with the anatomic region or the body part). They are never registered, not by the menu either.
+  Frame Laterality, a side with the anatomic region or the body part, or with a limb or breast in the series' or the study's
+  description). They are never registered, not by the menu either.
 - **Not aligned**: it didn't, or it isn't sure. The panes are then linked at the positions they showed, which may be
   other anatomy. Click the line to align by scrolling.
 - **Rigid registration (6-DOF)** in the line's menu runs it again from the present transform and shows a preview: Enter
@@ -695,18 +701,23 @@ dcmnorm's quick estimate of the shift is never used alone, and the reader's own 
 nothing. A series needs at least 5 slices and 25 mm.
 
 One knee looks much like the other, and the scanner's coordinates don't say which one it was. The viewer therefore registers
-the prior's mirror image too. For a limb, or a part with air on one side only, the result is used only when the mirror image
-fits clearly worse; for a head, a spine or a hip in a small field when it doesn't fit clearly better. Which of these a series
-shows is told by the images, not by its description. It can't tell apart two knees that look alike both ways, when their files
-don't state a side: they stay "Not aligned". When both files state the same side, this refuses only a mirror image that fits clearly
-better. A side that is stated wrongly, or an orientation that is wrong in the header (a patient who lay the other way round
-than it says), can't be recognised. Where both series show two legs, both legs have to fit.
+the prior's mirror image too, from five starts, and whatever the series shows of the patient. The result is used only when the
+mirror image fits clearly worse, at a best place that two of these runs found, both over all that each of them covers and in the
+part that both cover. What is brighter in an MR because the coil was nearer to it is evened out first, because both knees are
+scanned in the same coil. When one side is many times brighter than the other the images aren't believed about left and right.
 
-On 3,000 synthetic pairs of CT, MR and PT series, a third of them with nothing in common, 525 were registered: all within
-6 mm in the anatomy that both series show, up to 13 mm off at the middle of a current series that lies mostly outside it. Of
-1,000 pairs of a left and a right knee, hip, calf or shoulder whose files stated no side, none was registered. The price: of
-the pairs that dcmnorm had right, with 40 mm or more in common, about half stay "Not aligned", and most knees do whose two
-halves are alike. Patients differ from synthetic bodies: a registration stays a proposal, check it on the images.
+So what looks much the same on both sides stays "Not aligned": most heads, necks and spines, and knees, hips and shoulders whose
+halves are alike. The files can say what the images don't. When the headers of both series state the same side, or name a part in
+the midline and nothing else (head, brain, neck, spine), only a mirror image that fits clearly better refuses the result. A body
+part that is missing, unknown or not the same kind says nothing, and a side in a description never allows a registration: it
+can only refuse one. A side or a body part that is stated wrongly, or an orientation that is wrong in the header (a patient who
+lay the other way round than it says), can't be recognised. Where both series show two legs, both legs have to fit.
+
+This was measured on synthetic bodies. Of 1,447 pairs of a left and a right knee, hip, calf, shoulder or random limb (some of
+them 10 to 45 % mixed with their own mirror image, some with up to 16 % noise or a coil on one side), whose files stated no
+side, none was registered. The price: of 1,719 pairs that dcmnorm had right, with 40 mm or more in common, 427 were registered
+without a word in the files, and 900 when they stated the side or a part in the midline. Patients differ from synthetic bodies: a
+registration stays a proposal, check it on the images.
 
 For local files this runs in a worker of its own, which reads both series from the files, so scrolling and decoding go
 on. It works on both series at about 2 mm: 512 x 512 x 300 becomes 171 x 171 x 150, and a pair of those takes about

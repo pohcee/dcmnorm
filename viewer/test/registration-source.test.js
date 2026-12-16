@@ -185,12 +185,12 @@ test("the worker is told geometry, modality and where the files are: no patient 
   assert.deepEqual(words.filter((w) => /SYN|1\.2\.826|Patient|UID|2026|1970/i.test(w) && w !== "transferSyntaxUid"), []);
   assert.equal(msg.fixed.modality, "CT");
   assert.equal(msg.fixed.files.length, CT.slices);
-  assert.equal(msg.sameSide, false);
+  assert.deepEqual([msg.sameSide, msg.midline], [false, false]);
   log[0].answer();
   await answer;
-  const stated = source.wsRequest("studies.register", ask("rigid", 1, 2, { sameSide: true }));
+  const stated = source.wsRequest("studies.register", ask("rigid", 1, 2, { sameSide: true, midline: true }));
   await until(() => log[0].jobs.length === 2, "the next one too");
-  assert.equal(log[0].jobs[1].sameSide, true);
+  assert.deepEqual([log[0].jobs[1].sameSide, log[0].jobs[1].midline], [true, true]);
   log[0].answer(undefined, 1);
   await stated;
 });
