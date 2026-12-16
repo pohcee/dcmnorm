@@ -6762,7 +6762,7 @@ class ViewportController {
     this._renderMeasurements();
   }
 
-  // The quality badge of the tiles; none while none of them has a picture.
+  // The quality badge of the tiles; none while none of them has an image.
   _updateTileQuality() {
     const tiles = this.tileMode;
     const selected = this.getSelectedImageInstance();

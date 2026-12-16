@@ -8,7 +8,8 @@
  *                    selectedFrameIndex (the FIRST tile's image), viewerImageState (zoom, pan, rotation, flips, invert:
  *                    one view for every cell), source, win, and the hooks _showTilePosition(position) (select it as the
  *                    first tile and redraw), _tileMissing(what, instance, frameIndex) -> { text, failed } or null (why the
- *                    frame isn't here), _tileSource(instance) -> { render, windowed }, _onTileModeDrawn({ firstWindow, isEmpty })
+ *                    frame isn't here), _tileSource(instance) -> { render, windowed }, _onTileModeDrawn({ firstWindow,
+ *                    isEmpty: no cell has an image, or will soon })
  *       area         the pane's .viewport-area (size; its .tile-labels layer holds the cells' number labels)
  *       canvas       the pane's .viewer-tile-canvas: shown by removing Bootstrap's .hidden, never CSS-filtered (the tile
  *                    layer windows and inverts in its shader)
@@ -444,7 +445,11 @@
         background: GAP_COLOUR,
       });
       this._syncLabels(labels);
-      if (typeof c._onTileModeDrawn === "function") c._onTileModeDrawn({ firstWindow, isEmpty: !drawn.length });
+      if (typeof c._onTileModeDrawn === "function") {
+        // Cells whose images are on their way to the screen aren't empty: a page turned would take the badge away and back.
+        const isEmpty = labels.length > 0 && labels.every(({ error, missing }) => !!(error || missing));
+        c._onTileModeDrawn({ firstWindow, isEmpty });
+      }
     }
 
     // The image fitted in its cell (contain), then the pane's view: zoom, rotation and flips about the image centre, pan in
