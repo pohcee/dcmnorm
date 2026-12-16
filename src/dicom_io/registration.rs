@@ -272,9 +272,10 @@ pub struct RegistrationResult {
     /// False when `rotation_angle_deg` is above `max_rotation_deg`.
     pub plausible: bool,
     /// Multi-start only (`None` for a single start): whether the same transform (within `AGREE_MM`
-    /// over the fixed body) was reached from clearly elsewhere, by a start at least 40 mm from the
-    /// best one. Starts near each other that agree don't count. Without such a start, and unless
-    /// any ended elsewhere with a metric within a fifth of the best or the quality is "poor", the
+    /// over the fixed body) was reached by a start at least 40 mm from the best one, or else from a
+    /// little way off. Starts near each other that agree aren't enough. False when other starts ran
+    /// and none of them agrees. When only near ones do, or no other start gave a result, and unless
+    /// one ended elsewhere with a metric within a fifth of the best or the quality is "poor", the
     /// result is started again from a little way off along x, y and z, and has to be found again,
     /// within 2 mm, each time: off by a fifth of the least the bodies have in common along an axis,
     /// 12 to 25 mm along x and y and 12 to 45 mm along z.
@@ -1829,12 +1830,12 @@ const DUPLICATE_START_MM: f64 = 2.0;
 /// Two starts that meet say something about where they meet only if they began this far apart (mm,
 /// same measure): closer ones slide into the same minimum, right or wrong.
 const APART_START_MM: f64 = 40.0;
-/// Without such a start, one that ended elsewhere contradicts the result, however near it began,
-/// unless it scores clearly worse: its normalized metric lower by more than this share of the best
-/// one's. On the synthetic pairs this was set on, that held back 7 in 10 of the wrong results no
-/// far start confirmed and 1 in 5 of the right ones.
+/// When other starts ran and none of them agrees, the result isn't consistent, however much worse
+/// they score: even a wrong match can beat other wrong ones by far. When only near ones agree, a
+/// start that ended elsewhere still contradicts them unless it scores clearly worse, its normalized
+/// metric lower by more than this share of the best one's.
 const CLEARLY_WORSE: f64 = 0.2;
-/// With no such start to confirm or contradict it, the result is started again a little way off
+/// With no start to confirm or contradict it, the result is started again a little way off
 /// along x, y and z, one after the other, and has to be found again from each: off by this share of
 /// what the two bodies have in common along the axis where that is least (a thin slab doesn't come
 /// back from farther along any axis)...
@@ -1923,12 +1924,11 @@ fn quality_label(quality: f64) -> &'static str {
 /// `initial_matrix` and `starts` given, the translation estimate (whatever its confidence), the
 /// body-mask centroids and identity, less any within 2 mm of an earlier one. Each runs the
 /// coarse levels; the plausible one (rotation within `max_rotation_deg`) with the best metric is
-/// refined at the finest level and returned, `starts` listing them all. `consistent` says whether
-/// a start that began at least 40 mm from the best one converged to within `AGREE_MM` of it. When
-/// none did, and no start ended elsewhere with a metric within a fifth of the best, it says whether a
-/// result that isn't "poor" is found again from a little way off along x, y and z
-/// (`RegistrationResult::consistent`).
-/// The working images are built once and shared, so extra starts cost only optimizer time.
+/// refined at the finest level and returned, `starts` listing them all. `consistent` is true when a
+/// start that began at least 40 mm from the best one converged to within `AGREE_MM` of it, and
+/// false when other starts ran and none of them agrees. Otherwise it says whether the result is
+/// found again from a little way off along x, y and z (`RegistrationResult::consistent`). The
+/// working images are built once and shared, so extra starts cost only optimizer time.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn register_rigid(
     fixed: &Volume,
@@ -2510,8 +2510,8 @@ impl RigidContext<'_> {
         // No start from far off confirms it. If none contradicts it either and the two match there,
         // see whether it is found again from a little way off.
         let best_metric = best_normalized * (1.0 - CLEARLY_WORSE);
-        let contradicted =
-            (0..runs.len()).any(|i| !agrees[i] && runs[i].1.metric.normalized >= best_metric);
+        let contradicted = (!runs.is_empty() && !agrees.contains(&true))
+            || (0..runs.len()).any(|i| !agrees[i] && runs[i].1.metric.normalized >= best_metric);
         if !consistent && !contradicted && final_run.stop_reason != StopReason::TimeLimit {
             let (_, _, quality) = self.assess(kind, &final_run.fixed_to_moving, true)?;
             let rotation = rotation_angle_deg(&final_run.fixed_to_moving);

@@ -1457,6 +1457,97 @@ fn scanned_pair(
     }
 }
 
+/// Two scans of a patient with their own proportions, the phantom stretched by 0.85 to 1.18 along
+/// each axis: with 60 % or more of the lower one in common, or with nothing in common. `None` when
+/// the phantom isn't high enough for that.
+fn stretched_pair(
+    seed: u64,
+    pairing: [Modality; 2],
+    size: f64,
+    heights: [f64; 2],
+    shared: bool,
+) -> Option<DrawnPair> {
+    let mut draw = Draw(seed.wrapping_mul(0x5851_F42D) ^ 0x1234_5678_9ABC);
+    let stretch = [0, 1, 2].map(|_| size * draw.between(0.85, 1.18));
+    let ends = PHANTOM_Z.map(|z| z * stretch[2]);
+    let [a, b] = if draw.unit() < 0.5 {
+        heights
+    } else {
+        [heights[1], heights[0]]
+    };
+    let ranges = if shared {
+        if a.max(b) > ends[1] - ends[0] {
+            return None;
+        }
+        let least = 0.6 * a.min(b);
+        let start = draw.between(ends[0], ends[1] - a);
+        let other = draw.between(
+            (start + least - b).max(ends[0]),
+            (start + a - least).min(ends[1] - b),
+        );
+        [[start, start + a], [other, other + b]]
+    } else {
+        let room = ends[1] - ends[0] - a - b - 10.0;
+        if room < 0.0 {
+            return None;
+        }
+        let low = ends[0] + draw.between(0.0, room);
+        let high = draw.between(low + a + 10.0, ends[1] - b);
+        if draw.unit() < 0.5 {
+            [[low, low + a], [high, high + b]]
+        } else {
+            let high = draw.between(low + b + 10.0, ends[1] - a);
+            [[high, high + a], [low, low + b]]
+        }
+    };
+    let centred = draw.unit() < 0.5;
+    let places = [0.0, 5.0].map(|degrees| {
+        let range = ranges[usize::from(degrees > 0.0)];
+        drawn_place(&mut draw, range, centred, degrees)
+    });
+    let [fixed, moving] = [0, 1].map(|i| {
+        let spacing = (draw.between(0.7, 4.6) * size.max(0.6)).max(1.3);
+        let step = draw.pick(&[1.5, 2.5, 3.5, 4.5, 6.0]);
+        let [low, high] = ranges[i];
+        let middle = [
+            draw.between(-10.0, 10.0) * size,
+            draw.between(-10.0, 10.0) * size,
+            (low + high) / 2.0,
+        ];
+        let n = (size * draw.between(360.0, 500.0) / spacing) as u32;
+        let geometry = axial(
+            n,
+            n,
+            ((high - low) / step) as u32 + 1,
+            spacing,
+            step,
+            transform_point(&mat_inverse(&places[i]).unwrap(), middle),
+        );
+        let mut to_phantom = places[i];
+        for row in 0..3 {
+            for column in 0..4 {
+                to_phantom[row * 4 + column] /= stretch[row];
+            }
+        }
+        synthetic_volume(pairing[i], &geometry, &to_phantom, seed * 2 + i as u64)
+    });
+    let from = ranges[0][0].max(ranges[1][0]);
+    let to = ranges[0][1].min(ranges[1][1]);
+    let from_place = mat_inverse(&places[1]).unwrap();
+    Some(DrawnPair {
+        name: format!(
+            "{}->{} stretched {size} seed {seed}, {:.0} mm in common",
+            pairing[1].code(),
+            pairing[0].code(),
+            to - from
+        ),
+        fixed,
+        moving,
+        truth: mat_mul(&mat_inverse(&places[0]).unwrap(), &places[1]),
+        middle: transform_point(&from_place, [0.0, 0.0, (from + to) / 2.0]),
+    })
+}
+
 /// The estimate over drawn pairs, counted.
 #[derive(Default)]
 struct EstimateTally {
@@ -1550,7 +1641,7 @@ fn estimate_accuracy_table() {
     }
 }
 
-/// Parts and slabs for `multi_start_table`: none of them was looked at when the limits were set.
+/// Parts and slabs for `multi_start_table`: none of these seeds was used to set the limits.
 const SITES: [Site; 6] = [
     Site {
         name: "torso, 35 mm",
@@ -1835,6 +1926,18 @@ fn a_contradicted_result_is_not_consistent() {
 }
 
 #[test]
+fn a_result_no_other_start_agrees_with_is_not_consistent() {
+    // Nothing in common. The other starts ended elsewhere and score about half as well, but the
+    // best one is wrong too: 227 mm off, "good", and found again from a little way off.
+    let pair = stretched_pair(432002, PAIRINGS[2], 1.0, [200.0, 170.0], false).unwrap();
+    let result = register_from_several(&pair);
+    assert_eq!(result.quality_label, "good");
+    assert!(result.starts.len() > 1);
+    assert!(result.starts[1..].iter().all(|s| !s.agrees));
+    assert_eq!(result.consistent, Some(false));
+}
+
+#[test]
 fn small_parts_are_confirmed_and_slabs_too_thin_for_it_are_not() {
     let scan = |size, height, seed, shared| {
         let site = Site {
@@ -1861,6 +1964,15 @@ fn small_parts_are_confirmed_and_slabs_too_thin_for_it_are_not() {
     assert_eq!(thin.quality_label, "good");
     assert_eq!(thin.consistent, Some(false));
 }
+
+/// Sizes and heights of `stretched_pair` for `multi_start_table`.
+const STRETCHED: [(f64, [f64; 2]); 5] = [
+    (1.0, [190.0, 160.0]),
+    (1.0, [150.0, 150.0]),
+    (1.0, [105.0, 105.0]),
+    (0.6, [120.0, 100.0]),
+    (0.4, [85.0, 70.0]),
+];
 
 /// Multi-start results over drawn pairs, counted.
 #[derive(Default)]
@@ -1916,7 +2028,7 @@ fn multi_start_table() {
     for shared in [true, false] {
         for pairing in PAIRINGS {
             let mut tally = StartsTally::default();
-            for seed in 98000..98020 {
+            for seed in 720000..720020 {
                 tally.add(&drawn_pair(seed, pairing, None, shared));
             }
             let what = format!("{}-{}", pairing[0].code(), pairing[1].code());
@@ -1926,11 +2038,23 @@ fn multi_start_table() {
             let mut tally = StartsTally::default();
             for (p, pairing) in (0..).zip(PAIRINGS) {
                 for seed in 0..6 {
-                    let pair = site.pair(60000 + 100 * p + seed, pairing, shared);
+                    let pair = site.pair(730000 + 100 * p + seed, pairing, shared);
                     tally.add(&pair.expect("the phantom is high enough"));
                 }
             }
             tally.print(site.name, shared);
+        }
+        for (size, heights) in STRETCHED {
+            let mut tally = StartsTally::default();
+            for (p, pairing) in (0..).zip(PAIRINGS) {
+                for seed in 0..10 {
+                    let seed = 740000 + 100 * p + seed;
+                    if let Some(pair) = stretched_pair(seed, pairing, size, heights, shared) {
+                        tally.add(&pair);
+                    }
+                }
+            }
+            tally.print(&format!("stretched {size}, {heights:?} mm"), shared);
         }
     }
 }

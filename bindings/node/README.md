@@ -344,13 +344,14 @@ in [the CLI docs](../../docs/cli.md#register-two-volumes).
       metric where both bodies are, so FOV truncation and cropping don't count against it) and
       `bodyOverlapFraction`, lowered when the result isn't a local optimum
     - `rotationAngleDeg`, `plausible`
-    - multi-start: `consistent` (absent for one start): a start that began 40 mm or more from the
-      best one converged within 3 mm of it or, when none did and none contradicts it, a result that
-      isn't "poor" was found again from a little way off along x, y and z. False doesn't mean wrong:
-      scans with less than about 60 mm in common are too short for that test, thin slabs and small
-      parts often fail it, and it is false when the time limit ended the test (`stopReason` is the
-      result's own). True is no proof: two scans with no anatomy in common can pass, above all
-      two PET scans
+    - multi-start: `consistent` (absent for one start): true when a start that began 40 mm or more
+      from the best one converged within 3 mm of it, false when other starts ran and none of them
+      agrees. When only nearer ones agree, or no other start gave a result, and none contradicts it,
+      a result that isn't "poor" has to be found again from a little way off (12 to 25 mm, up to 45
+      mm in z) along x, y and z. False doesn't mean wrong: scans with less than about 60 mm in
+      common are too short for that test, thin slabs and small parts often fail it, and it is false
+      when the time limit ended the test (`stopReason` is the result's own). True is no proof: two
+      scans with no anatomy in common can pass, above all two PET scans
     - `starts[]`: `start` (`'matrix'` | `'translation'` | `'centroid'` | `'none'` | `'start-<n>'`),
       `matrix`, `normalizedMetric`, `quality`, `qualityLabel`, `rotationAngleDeg`, `plausible`,
       `agrees`, `refined`

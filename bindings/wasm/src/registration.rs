@@ -142,9 +142,11 @@ export interface RegistrationResult {
   timingMs: number; workingBytes: number; bodyMetric: number; bodyOverlapFraction: number;
   rotationAngleDeg: number; plausible: boolean;
   /**
-   * Several starts only: reached from clearly elsewhere, not only by starts that began close
-   * together. Often false for short scans and small parts even when right, and false when the time
-   * limit ended the test. No proof: two scans with no anatomy in common can pass, above all PET.
+   * Several starts only: reached by a start from 40 mm away or more, or, when only nearer ones
+   * agree or no other gave a result, found again from just 12 to 25 mm off (up to 45 mm in z).
+   * False when other starts ran and none of them agrees. Often false for short scans and small
+   * parts even when right, and false when the time limit ended the test. No proof: two scans with
+   * no anatomy in common can pass, above all PET.
    */
   consistent?: boolean;
   starts: RegistrationStart[];

@@ -1560,11 +1560,13 @@ Before 0.18 this was `dcmnorm register FIXED MOVING [--reg PATH]` with the optio
   as one start, and up to about 4 times as much when `consistent` takes the extra starts below. It
   recovers from seeds 120-180 mm off in S-I, 60 mm off in-plane or upside down, where a single start
   ends in a wrong minimum.
-- `consistent` is true when a start that began 40 mm or more from the best one converged to within
-  3 mm of it. When none did, and no start ended elsewhere with a metric within a fifth of the best
-  one's, a result that isn't `poor` is started again from a little way off along x, y and z, as far
-  as what the two bodies have in common allows (12 to 25 mm, up to 45 mm along z), and has to be
-  found again each time. False doesn't mean wrong: scans with less than about 60 mm in common are
+- `consistent` is true when a start that began 40 mm or more from the best one converged to within 3
+  mm of it, and false when other starts ran and none of them agrees with it, however much worse they
+  score. When only starts nearer than that agree, or no other start gave a result, and no start
+  ended elsewhere with a metric within a fifth of the best one's, a result that isn't `poor` is
+  started again from a little way off along x, y and z, as far as what the two bodies have in common
+  allows (12 to 25 mm, up to 45 mm along z), and has to be found again each time. So true can also
+  mean no more than that. False doesn't mean wrong: scans with less than about 60 mm in common are
   too short for that test, so they are only confirmed by a start from far off, and thin slabs and
   small parts often fail it when right. It is also false when the time limit ended the test, while
   `stopReason` says how the result itself ended, so it can depend on the machine's speed. True is no
