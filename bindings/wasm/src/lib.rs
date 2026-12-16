@@ -636,6 +636,18 @@ struct BoundingBoxInput {
     height: BoxLengthInput,
 }
 
+fn bounding_boxes(boxes: Vec<BoundingBoxInput>) -> Result<Vec<BoundingBox>, JsError> {
+    let parsed = boxes.into_iter().map(|b| {
+        Ok(BoundingBox {
+            x: b.x,
+            y: b.y,
+            width: b.width.into_box_length()?,
+            height: b.height.into_box_length()?,
+        })
+    });
+    parsed.collect()
+}
+
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RegionInput {
@@ -718,16 +730,7 @@ impl RenderFrameOptionsInput {
             pipeline_options.bounding_box_color = color;
         }
         if let Some(boxes) = self.bounding_boxes {
-            let mut parsed_boxes = Vec::with_capacity(boxes.len());
-            for b in boxes {
-                parsed_boxes.push(BoundingBox {
-                    x: b.x,
-                    y: b.y,
-                    width: b.width.into_box_length()?,
-                    height: b.height.into_box_length()?,
-                });
-            }
-            pipeline_options.bounding_boxes = parsed_boxes;
+            pipeline_options.bounding_boxes = bounding_boxes(boxes)?;
         }
         Ok((format, pipeline_options))
     }

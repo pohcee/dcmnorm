@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use dcmnorm::dicom_io::write_dataset_as_dicom_file;
+use dcmnorm::dicom_io::{read_dicom_file, write_dataset_as_dicom_file, write_dicom_file};
 use dcmnorm_core::value::DataSetSequence;
 use dcmnorm_core::{DataElement, PrimitiveValue, Tag, VR};
 use dcmnorm_dictionary::tags;
@@ -42,12 +42,14 @@ const LOSSLESS: [&str; 10] = [
     "1.2.840.10008.1.2.4.201",
     "1.2.840.10008.1.2.8.1",
 ];
-const LOSSY: [&str; 6] = [
+const LOSSY: [&str; 8] = [
     "1.2.840.10008.1.2.4.50",
     "1.2.840.10008.1.2.4.81",
     "1.2.840.10008.1.2.4.91",
     "1.2.840.10008.1.2.4.100",
     "1.2.840.10008.1.2.4.101",
+    "1.2.840.10008.1.2.4.102",
+    "1.2.840.10008.1.2.4.104",
     "1.2.840.10008.1.2.4.203",
 ];
 
@@ -61,9 +63,10 @@ struct Layout {
     pairs: bool,
 }
 
-const LAYOUTS: [Layout; 9] = [
+const LAYOUTS: [Layout; 10] = [
     layout("one bit", "MONOCHROME2", 1, 1),
     layout("8 bits", "MONOCHROME2", 8, 1),
+    layout("8 bits with a window", "MONOCHROME2", 8, 1),
     layout("16 bits", "MONOCHROME1", 16, 1),
     layout("palette", "PALETTE COLOR", 8, 1),
     layout("RGB", "RGB", 8, 3),
@@ -225,6 +228,11 @@ fn source(layout: &Layout, covered: &BTreeSet<(usize, usize)>, other: bool) -> I
             tags::PLANAR_CONFIGURATION,
             usize::from(layout.planar),
         ));
+    }
+    if layout.name.ends_with("window") {
+        // H.264 takes the pixels as the window shows them.
+        object.put(text(tags::WINDOW_CENTER, VR::DS, "90"));
+        object.put(text(tags::WINDOW_WIDTH, VR::DS, "120"));
     }
     if layout.photometric == "PALETTE COLOR" {
         for (tags, seed) in [
@@ -456,7 +464,8 @@ fn no_dicom_output_depends_on_covered_pixels() {
     }
     // What has no encoder for these pixels is refused, with boxes or without.
     let refuses = |layout: &Layout, syntax: &str| {
-        let video = syntax.ends_with(".4.100") || syntax.ends_with(".4.101");
+        let video = [".4.100", ".4.101", ".4.102", ".4.104"];
+        let video = video.iter().any(|end| syntax.ends_with(end));
         let native = syntax.matches('.').count() < 7 || syntax.ends_with(".1.99");
         match layout.name {
             // Our frames are too small for high level.
@@ -484,7 +493,6 @@ fn no_rendered_output_depends_on_covered_pixels() {
     let dir = Dir::new("rendered");
     let region = REGION.map(|number| number.to_string()).join(",");
     let region = ["--region", &region];
-    let with_ffmpeg = Command::new("ffmpeg").arg("-version").output().is_ok();
     for layout in &LAYOUTS {
         for (part, at) in [(&[][..], [0, 0, COLUMNS, ROWS]), (&region[..], REGION)] {
             let covered = covered(at[0], at[1], at[2], at[3]);
@@ -496,10 +504,8 @@ fn no_rendered_output_depends_on_covered_pixels() {
                 ("output.raw", &["--render-frame", "1"]),
                 ("output.raw", &["--render-all-frames"]),
                 ("output.mp4", &[]),
+                ("output.mov", &["--render-fps", "10"]),
             ] {
-                if name == "output.mp4" && !with_ffmpeg {
-                    continue;
-                }
                 let what = format!("{} {part:?} {args:?} to {name}", layout.name);
                 let args = [part, args].concat();
                 // What has no whole bytes for each pixel is not cropped in raw output.
@@ -514,5 +520,109 @@ fn no_rendered_output_depends_on_covered_pixels() {
                 assert!(found.is_some(), "{what}: refused");
             }
         }
+    }
+}
+
+/// Video can't be changed in the covered pixels only, as every picture is made from others. So a
+/// video is compared with its decoded frames in which the covered pixels are changed.
+#[test]
+fn no_output_of_a_video_depends_on_covered_pixels() {
+    let dir = Dir::new("video");
+    let clips = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/files/video");
+    for clip in [
+        "h264/h264_cabac.dcm",
+        "h264/h264_grey.dcm",
+        "h264/h264_mbaff.dcm",
+        "h264/h264_full_range_709.dcm",
+        "h264/h264_small.dcm",
+        "mpeg2/ipb_closed.dcm",
+    ] {
+        let video = clips.join(clip);
+        let native = dir.path("native.dcm");
+        let said = dcmnorm(&["--transfer-syntax", EXPLICIT], &[&video, &native]);
+        assert!(said.status.success(), "{clip}: {said:?}");
+        let mut object = read_dicom_file(&native).unwrap();
+        let number = |tag| usize::from(object.element(tag).unwrap().uint16().unwrap());
+        let (columns, rows) = (number(tags::COLUMNS), number(tags::ROWS));
+        let samples = number(tags::SAMPLES_PER_PIXEL);
+        let data = object.element(tags::PIXEL_DATA).unwrap();
+        let mut data = data.to_bytes().unwrap().into_owned();
+        let covered = covered(0, 0, columns, rows);
+        for frame in data.chunks_exact_mut(columns * rows * samples) {
+            for (column, row) in &covered {
+                let at = (row * columns + column) * samples;
+                for value in &mut frame[at..at + samples] {
+                    *value = !*value;
+                }
+            }
+        }
+        object.put(DataElement::new(
+            tags::PIXEL_DATA,
+            VR::OB,
+            PrimitiveValue::from(data),
+        ));
+        let changed = dir.path("changed.dcm");
+        write_dicom_file(&mut object, &changed).unwrap();
+
+        // A window, as the range of the pixels must not decide anything.
+        let window = ["--window-center", "128", "--window-width", "256"];
+        for (name, args) in [
+            ("output.dcm", &["--transfer-syntax", EXPLICIT][..]),
+            (
+                "output.dcm",
+                &["--transfer-syntax", "1.2.840.10008.1.2.4.80"],
+            ),
+            (
+                "output.dcm",
+                &["--transfer-syntax", "1.2.840.10008.1.2.4.100"],
+            ),
+            (
+                "output.dcm",
+                &["--transfer-syntax", "1.2.840.10008.1.2.4.102"],
+            ),
+            (
+                "output.dcm",
+                &["--transfer-syntax", "1.2.840.10008.1.2.4.104"],
+            ),
+            ("output.raw", &["--render-frame", "1"]),
+            ("output.raw", &["--render-all-frames"]),
+            (
+                "output.png",
+                &[&["--render-frame", "1"][..], &window].concat(),
+            ),
+            ("output.jpg", &window),
+            ("output.mp4", &window),
+            ("output.mov", &window),
+        ] {
+            let what = format!("{clip} {args:?} to {name}");
+            let sources = [video.clone(), changed.clone()];
+            let output = dir.path(name);
+            if name == "output.raw" {
+                assert_sources_differ(&what, args, &sources, &output);
+            }
+            let args = [&BOXES[..], args].concat();
+            let found = same_for_both(&what, &args, &sources, &output);
+            assert!(found.is_some(), "{what}: refused");
+        }
+
+        // The rest of the picture is still there after encoding it again.
+        let all = ["--render-all-frames"];
+        let raw = dir.path("output.raw");
+        let wanted = run(&[&BOXES[..], &all].concat(), &video, &raw).unwrap();
+        let encoded = run(&BOXES, &video, &dir.path("encoded.dcm")).unwrap();
+        std::fs::write(&changed, encoded).unwrap();
+        let mut found = run(&all, &changed, &raw).unwrap();
+        // H.264 has color only, so grey comes back as three equal samples.
+        if found.len() == 3 * wanted.len() {
+            found = found.into_iter().step_by(3).collect();
+        }
+        assert_eq!(found.len(), wanted.len(), "{clip}");
+        let off: u64 = found
+            .iter()
+            .zip(&wanted)
+            .map(|(found, wanted)| u64::from(found.abs_diff(*wanted)))
+            .sum();
+        let average = off as f64 / wanted.len() as f64;
+        assert!(average < 6.0, "{clip}: {average}");
     }
 }

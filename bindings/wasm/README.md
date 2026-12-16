@@ -143,7 +143,7 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   - `renderMovie(options?: RenderMovieOptions): RenderedMovie` — every frame as an H.264 MP4,
     `{ mimeType: 'video/mp4', data: Uint8Array }`, as the Node binding's and byte for byte the same.
     Options: `fps` (default 24), `region`, `outputWidth`, `outputHeight`, `windowCenter`,
-    `windowWidth`. It blocks until the movie is done, so call it in a worker.
+    `windowWidth`, `boundingBoxes`, `boundingBoxColor`. It blocks until the movie is done, so call it in a worker.
   - `renderWsi(options?: RenderWsiOptions): RenderedWsi` (stitch this one WSI instance, as `renderWsi` above)
   - `buildVolume(): MprVolume`
 - `buildVolumeFromFiles(files: Uint8Array[]): MprVolume` — builds a 3D MPR volume from a volumetric multi-frame file or a multi-file slice series:

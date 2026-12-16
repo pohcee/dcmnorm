@@ -7,7 +7,9 @@ use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::Clamped;
 
-use crate::{parse_optional, to_js_err, DicomInstance, RegionInput};
+use crate::{
+    bounding_boxes, parse_optional, to_js_err, BoundingBoxInput, DicomInstance, RegionInput,
+};
 
 #[wasm_bindgen(typescript_custom_section)]
 const MOVIE_TS_TYPES: &'static str = r#"
@@ -21,6 +23,9 @@ export interface RenderMovieOptions {
   fps?: number;
   /** Render only this rectangle of every frame (source pixels), before scaling. */
   region?: RegionOption;
+  /** Filled boxes over every frame, as in RenderFrameOptions. */
+  boundingBoxes?: BoundingBoxOption[];
+  boundingBoxColor?: [number, number, number];
 }
 
 export interface RenderedMovie {
@@ -51,6 +56,8 @@ struct RenderMovieOptionsInput {
     window_width: Option<f64>,
     fps: Option<f64>,
     region: Option<RegionInput>,
+    bounding_boxes: Option<Vec<BoundingBoxInput>>,
+    bounding_box_color: Option<[u8; 3]>,
 }
 
 fn rendered_movie(format: MovieFormat, file: &[u8]) -> Result<JsRenderedMovie, JsError> {
@@ -82,6 +89,8 @@ impl DicomInstance {
             output_width: options.output_width,
             output_height: options.output_height,
             region: options.region.map(Into::into),
+            bounding_boxes: bounding_boxes(options.bounding_boxes.unwrap_or_default())?,
+            bounding_box_color: options.bounding_box_color.unwrap_or_default(),
             ..Default::default()
         };
         let fps = options.fps.unwrap_or(24.0);

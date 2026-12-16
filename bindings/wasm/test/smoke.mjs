@@ -203,6 +203,21 @@ async function main() {
   const isBlack = (data) => new Set(new Uint16Array(data.slice(0, ctRow).buffer)).size === 1;
   assert.ok(!isBlack(ctRaw.data) && isBlack(ctBoxed.data));
   assert.deepStrictEqual(ctBoxed.data.slice(ctRow), ctRaw.data.slice(ctRow));
+  // A movie takes the same boxes: what they cover makes no difference to it.
+  const ctNative = transcode(ctBytes, "1.2.840.10008.1.2.1");
+  const ctOther = ctNative.slice();
+  const ctStart = Buffer.from(ctNative).indexOf(Buffer.from(ctRaw.data.slice(0, ctRow)));
+  assert.ok(ctStart > 0);
+  ctOther.subarray(ctStart, ctStart + ctRow).fill(4);
+  const ctMovies = [{}, { boundingBoxes: [box] }].map((options) =>
+    [ctNative, ctOther].map((bytes) => {
+      const instance = new DicomInstance(bytes);
+      const movie = instance.renderMovie({ windowCenter: 40, windowWidth: 400, ...options });
+      instance.free();
+      return Buffer.from(movie.data);
+    }),
+  );
+  assert.ok(!ctMovies[0][0].equals(ctMovies[0][1]) && ctMovies[1][0].equals(ctMovies[1][1]));
 
   for (const j2kName of ["wsi.dcm", "wsi_ybr.dcm"]) {
     const j2kBytes = readFixture(j2kName);
