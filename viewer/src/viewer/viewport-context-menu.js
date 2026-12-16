@@ -12,8 +12,8 @@
  *
  * buildItems(state) is pure (the item model from a plain state object; test/viewport-context-menu.test.js). open
  * reads that state from the toolbar and renders the menu in the pane's own document (a secondary screen's window
- * too): one menu at a time, closed by Escape, an outside press, a wheel/scroll, a resize, the window losing focus or
- * the grid's panes changing (ViewportGrid._afterPanesChanged).
+ * too): one menu at a time, closed by Escape, an outside press, a wheel, a scroll of what the pane is in, a resize, the
+ * window losing focus or the grid's panes changing (ViewportGrid._afterPanesChanged).
  *
  * The pane's HUD values open parts of it on their own (open({ only })): the registration line its Registration
  * menu, the image line its navigation menu (scroll tool, first/last, cine, Tiles, link group), the link chip the link menu,
@@ -1101,7 +1101,10 @@
     const inside = (target) => !!(target && target.closest && target.closest(".vp-ctx-menu"));
     listen(doc, "mousedown", (event) => { if (!inside(event.target)) close(); }, true);
     listen(doc, "wheel", (event) => { if (!inside(event.target)) close(); }, { capture: true, passive: true });
-    listen(doc, "scroll", (event) => { if (!inside(event.target)) close(); }, true);
+    // Only what the pane is in: the menu stays where it is while the pane goes. The sidebar glides to the series of a
+    // pane that the right click has just made active.
+    const pane = controller.$root && controller.$root[0];
+    listen(doc, "scroll", (event) => { if (!pane || event.target.contains(pane)) close(); }, true);
     listen(win, "resize", () => close());
     listen(win, "blur", () => close());
 

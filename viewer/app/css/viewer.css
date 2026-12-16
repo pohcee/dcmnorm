@@ -723,8 +723,9 @@ body.embedded-viewer nav.navbar {
   flex: 0 0 auto;
 }
 
-.patient-info-bar[data-tb-measure] > .patient-info-meta > [data-meta="name"] {
+.patient-info-bar[data-tb-measure] > .patient-info-meta > .meta-item[data-meta="name"] {
   flex: 0 0 auto;
+  min-width: 0;
 }
 
 /* Patient identity (left) - see renderStudyMeta for why per-study fields aren't shown here anymore. */
@@ -737,14 +738,19 @@ body.embedded-viewer nav.navbar {
   min-width: 0;
 }
 
-/* Only the name gives way, before the core tools leave (ToolbarOverflow.NAME_MIN); ID and DOB never do. */
+/* Only the name gives way, down to its first characters (ToolbarOverflow.NAME_CHARS); then an ID that is longer than
+   what the name leaves of a whole row. */
 .patient-info-meta > .meta-item {
   flex: 0 0 auto;
 }
 
-.patient-info-meta > [data-meta="name"] {
+.patient-info-bar .patient-info-meta > .meta-item[data-meta="name"] {
+  flex: 0 1000 auto;
+  min-width: var(--tb-name-min, 0);
+}
+
+.patient-info-bar[data-tb-id-gives] > .patient-info-meta > [data-meta="id"] {
   flex: 0 1 auto;
-  min-width: 120px;
 }
 
 .patient-info-bar [data-meta="name"] .meta-value {

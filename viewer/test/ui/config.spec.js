@@ -79,23 +79,7 @@ async function twoStudies(page) {
     if (!grid.paneLink.enabled) grid.paneLink.setEnabled(true);
   }, FIRST);
   await expect(pane(page, 1).locator(".hud-quality")).toHaveText(/lossless/i);
-  // The sidebar glides to the active pane's series, a moment after the pane is active, and a scroll closes a menu.
-  await page.evaluate(
-    () =>
-      new Promise((resolve) => {
-        let quiet;
-        const wait = () => {
-          clearTimeout(quiet);
-          quiet = setTimeout(() => {
-            document.removeEventListener("scroll", wait, true);
-            resolve();
-          }, 400);
-        };
-        document.addEventListener("scroll", wait, true);
-        globalThis.DV.viewportGrid.setActiveIndex(1);
-        wait();
-      }),
-  );
+  await page.evaluate(() => globalThis.DV.viewportGrid.setActiveIndex(1));
 }
 // An entry of the second pane's Registration menu.
 async function registrationEntry(page, text) {
