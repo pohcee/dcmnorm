@@ -8,7 +8,8 @@ import "../core/objects/index.js";
 import "../core/sinks/index.js";
 import "../core/movie/movie-encoder.js";
 import { $ } from "./jquery-private.js";
-import { loadAll } from "./loading.js";
+import { watchSilence } from "../core/waiting.js";
+import { loadFailed, nameOf, preload } from "./loading.js";
 
 const SCRIPTS = [
   "../viewer/lib/page.js",
@@ -75,35 +76,106 @@ const SCRIPTS = [
   "../start.js",
 ];
 
+// The loading under way, or done: {promise, hosts, host, holder, move, isRunning}. hosts: the element of each who
+// waits. holder: what is on the page meanwhile is in it, in `host`, one of them. move: an AbortController, ends the
+// requests.
 let loading = null;
+let mustReload = null; // the Error of scripts that are on the page and can still run
 let ran = 0; // how many of SCRIPTS have run, each after all before it
 
-function addScript(host, url, isAlone) {
-  const script = document.createElement("script");
-  script.async = isAlone; // else in order
-  script.src = url;
-  host.appendChild(script);
-  return { what: /[^/]+\.js/.exec(url)[0], element: script };
+// A script whose element is on the page runs whenever it comes, also when nobody waits for it any more, over a viewer
+// that is open by then; taken off the page it runs all the same. So the files are loaded first, which can be ended, and
+// only when all of them are there do they run. `script-src` covers both.
+async function loadAndRun(mine) {
+  const urls = SCRIPTS.slice(ran).map((path) => new URL(path, import.meta.url).href);
+  let addresses = null;
+  while (!addresses) {
+    const { signal } = mine.move;
+    mine.host.append(mine.holder);
+    try {
+      addresses = await preload(urls, "script", mine.holder, { signal });
+    } catch (error) {
+      // Off the page with its host, and there is another.
+      if (!signal.aborted || !mine.hosts.size) throw error;
+    }
+  }
+  mine.isRunning = true;
+  await run(addresses, mine.holder);
+}
+
+// They are there, and run one after the other.
+function run(addresses, holder) {
+  const first = ran;
+  return new Promise((resolve, reject) => {
+    // The browser let go of one and asks for it again, and nothing comes: it and those after it can still run.
+    const onSilent = () => {
+      mustReload = loadFailed("the viewer's scripts stopped half way: the page has to be reloaded");
+      reject(mustReload);
+    };
+    const watch = watchSilence({ onSilent });
+    let bad = null;
+    addresses.forEach((src, i) => {
+      const answered = (isLoaded) => () => {
+        watch.heard();
+        if (!isLoaded) bad = bad || loadFailed(`the viewer's ${nameOf(src)} could not be loaded`);
+        else if (!bad) ran = first + i + 1;
+        if (i < addresses.length - 1) return;
+        watch.stop();
+        if (bad) reject(bad);
+        else resolve();
+      };
+      const script = document.createElement("script");
+      script.async = false; // in order
+      holder.append(Object.assign(script, { src, onload: answered(true), onerror: answered(false) }));
+    });
+  });
+}
+
+// One who waits has gone, or its element has.
+function moveOn(mine) {
+  if (mine.isRunning || (mine.hosts.has(mine.host) && mine.holder.isConnected)) return;
+  const [next] = [...mine.hosts].reverse();
+  if (next) mine.host = next;
+  else if (loading === mine) loading = null;
+  const { move } = mine;
+  mine.move = new AbortController();
+  move.abort();
 }
 
 /**
- * @returns {Promise<void>} once every script has run; `host` is the element the <script> elements are in meanwhile.
- * Rejects (DV_LOAD_FAILED, loading.js) when one can't be loaded; the next call goes on from there.
+ * Loads the viewer's scripts, once. host: an element for what is on the page meanwhile. signal: whoever gave it doesn't
+ * wait any more; when nobody does, the loading ends.
+ * @returns {Promise<void>} once every script has run. Rejects (DV_LOAD_FAILED, loading.js) when one can't be loaded;
+ * the next call tries again.
  */
-export function loadScripts(host) {
-  if (loading) return loading;
-  // The local viewer unless the page says otherwise: no server, no session, memory only.
-  if (globalThis.DV_MODE === undefined) globalThis.DV_MODE = "local";
-  globalThis.DV.$ = $;
-  const urls = SCRIPTS.map((path) => new URL(path, import.meta.url).href);
-  loading = loadAll(urls.slice(ran), (url, isAlone) => addScript(host, url, isAlone), {
-    onLoaded: (count, made) => {
-      ran += count;
-      for (const { element } of made) element.remove();
-    },
-  });
-  loading.catch(() => {
-    loading = null;
-  });
-  return loading;
+export function loadScripts(host, signal = null) {
+  if (mustReload) return Promise.reject(mustReload);
+  if (loading && loading.isRunning) return loading.promise;
+  if (loading) {
+    loading.hosts.add(host);
+    moveOn(loading);
+  } else {
+    // The local viewer unless the page says otherwise: no server, no session, memory only.
+    if (globalThis.DV_MODE === undefined) globalThis.DV_MODE = "local";
+    globalThis.DV.$ = $;
+    const holder = document.createElement("div");
+    const mine = { hosts: new Set([host]), host, holder, move: new AbortController(), isRunning: false };
+    loading = mine;
+    const end = () => {
+      holder.remove();
+      mine.hosts.clear();
+      mine.host = mine.holder = null; // `loading` stays
+    };
+    mine.promise = loadAndRun(mine).finally(end);
+    mine.promise.catch(() => {
+      if (loading === mine) loading = null;
+    });
+  }
+  const mine = loading;
+  const leave = () => {
+    mine.hosts.delete(host);
+    moveOn(mine);
+  };
+  if (signal) signal.addEventListener("abort", leave, { once: true });
+  return mine.promise;
 }

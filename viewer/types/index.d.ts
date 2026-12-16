@@ -24,7 +24,7 @@ export function mount(element: Element, options?: MountOptions): Promise<ViewerS
 
 /**
  * Loads the viewer's scripts and draws nothing, for a host that uses one of the DV* globals below before `mount`.
- * `element` is where the script elements are while they load.
+ * `element`, of the page, is where the link and script elements are while they load.
  */
 export function load(element: Element): Promise<void>;
 
