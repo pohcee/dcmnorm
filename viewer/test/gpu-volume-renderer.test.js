@@ -164,6 +164,6 @@ test("a plane fills the canvas as an image of its size would, whatever the canva
   assert.deepEqual(gpuPlaneSpacing({ width: 900, height: 200 }, picture), [0.5, 0.5]);
   // Pixels that are twice as high as wide stay square on the canvas, as the image's other pictures are.
   assert.deepEqual(gpuPlaneSpacing({ width: 200, height: 100 }, { ...picture, rowSpacingMm: 4 }), [1, 2]);
-  // Without a size, the canvas's pixels are the picture's.
-  assert.deepEqual(gpuPlaneSpacing({ width: 200, height: 100 }, { spacingMm: 2 }), [2, 2]);
+  // Without a size nothing is drawn: the canvas's own pixels are not a place in the pane.
+  assert.throws(() => gpuPlaneSpacing({ width: 200, height: 100 }, { spacingMm: 2 }), /view/);
 });

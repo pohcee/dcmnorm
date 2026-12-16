@@ -83,11 +83,11 @@ function mprCanonicalBasis(view, nativeRowDir, nativeColDir) {
   return { rowDir: [1, 0, 0], colDir: [0, 1, 0] };
 }
 
-// World-space (mm) offset from a slice's ImagePositionPatient (the CORNER at pixel row=0,col=0)
-// to the physical center of its row/col extent - PixelSpacing is DICOM's own [row spacing,
+// World-space (mm) offset from a slice's ImagePositionPatient (the centre of its first pixel,
+// row=0,col=0) to the physical center of its row/col extent - PixelSpacing is DICOM's own [row spacing,
 // column spacing] order (row spacing = step along colDir, column spacing = step along rowDir).
-// Returns null if Rows/Columns/PixelSpacing aren't present/parseable, in which case the caller
-// falls back to the (less accurate, corner-anchored) midpoint alone.
+// Returns null if Rows/Columns/PixelSpacing aren't present/parseable: checkGeometry then takes the
+// first pixel's centre for the slice's, drawInstanceAsPlaneFromVolume draws nothing.
 function computeInPlaneCenterOffset(metadata, rowDir, colDir) {
   if (!metadata) return null;
   const spacing = DV.splitDicomMultiValue(metadata.PixelSpacing);
@@ -790,8 +790,8 @@ class MprController {
     let referenceIop = null;
     let ippFirst = null;
     let ippLast = null;
-    // Offset from a slice's ImagePositionPatient (the world position of pixel row=0,col=0 - a
-    // CORNER, not the slice's center) to the actual physical middle of its row/col extent.
+    // Offset from a slice's ImagePositionPatient (the centre of pixel row=0,col=0,
+    // not of the slice) to the actual physical middle of its row/col extent.
     // Computed once, from the first image's own Rows/Columns/PixelSpacing.
     let inPlaneCenterOffset = null;
     let halfColExtent = null;
@@ -833,7 +833,7 @@ class MprController {
     }
 
     if (!referenceIop) return null;
-    // Two different default origins, both shifted from a slice's own CORNER to the true in-plane
+    // Two different default origins, both shifted from a slice's first pixel to the true in-plane
     // center (without that shift, this point - and therefore every rotation, which pivots around
     // it, see rotate() - sits near one edge of the volume instead of its middle, causing the
     // visible anatomy to swing off to one side as the plane tilts instead of rotating in place
@@ -846,10 +846,10 @@ class MprController {
     //    directions run along the native slice axis) - using the first slice there, instead of
     //    the true middle, would center their vertical framing on one end of the scan range
     //    rather than the patient, leaving roughly half the frame outside the scanned volume.
-    const firstSliceCorner = ippFirst || [0, 0, 0];
-    const centerCorner = ippFirst && ippLast ? mprScale(mprAdd(ippFirst, ippLast), 0.5) : firstSliceCorner;
-    const axialOriginHint = inPlaneCenterOffset ? mprAdd(firstSliceCorner, inPlaneCenterOffset) : firstSliceCorner;
-    const centerOriginHint = inPlaneCenterOffset ? mprAdd(centerCorner, inPlaneCenterOffset) : centerCorner;
+    const firstSlicePixel = ippFirst || [0, 0, 0]; // first pixels' centres: the first slice's, and midway to the last's
+    const centerPixel = ippFirst && ippLast ? mprScale(mprAdd(ippFirst, ippLast), 0.5) : firstSlicePixel;
+    const axialOriginHint = inPlaneCenterOffset ? mprAdd(firstSlicePixel, inPlaneCenterOffset) : firstSlicePixel;
+    const centerOriginHint = inPlaneCenterOffset ? mprAdd(centerPixel, inPlaneCenterOffset) : centerPixel;
 
     let extentHalfVectors = null;
     if (halfColExtent && halfRowExtent && ippFirst && ippLast) {

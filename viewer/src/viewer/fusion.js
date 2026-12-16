@@ -802,8 +802,8 @@ class PaneFusion {
     const point = DV.plgScreenPointToPatient(this.controller, clientX, clientY);
     if (!point) return "";
     const meta = ov.renderer.volumeMeta;
-    const voxel = DV.pxpVoxelFromPatientPoint(meta, DV.frApplyPoint(ov.transform.inverse, point));
-    const raw = ov.renderer.readVolumeValue(Math.round(voxel.x), Math.round(voxel.y), Math.round(voxel.z));
+    const voxel = DV.pxpVoxelAt(meta, DV.frApplyPoint(ov.transform.inverse, point));
+    const raw = voxel && ov.renderer.readVolumeValue(voxel.x, voxel.y, voxel.z);
     if (raw == null) return "";
     const text = fsnFormatValue(raw * meta.rescaleSlope + meta.effectiveIntercept, { modality: ov.modality, suvFactor: ov.suv.factor, units: ov.units });
     return text ? ` · ${ov.modality} ${text}` : "";

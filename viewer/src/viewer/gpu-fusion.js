@@ -111,8 +111,9 @@ vec3 overlayTexel(vec3 baseWorld) {
     dot(delta, uOverlaySliceNormal) / max(uOverlaySpacingMm.z, 1e-6));
 }
 
-// Base: a 1-voxel margin like the plain plane shader. Overlay: half a voxel, so a PET's edge is not smeared outward.
-bool inside(vec3 p, ivec3 dims, float margin) {
+// Each layer ends where its own outermost voxels do, as the plain plane shader's.
+bool inside(vec3 p, ivec3 dims) {
+  const float margin = ${DV.GPU_VOLUME_EDGE};
   return p.x >= -margin && p.x <= float(dims.x - 1) + margin
       && p.y >= -margin && p.y <= float(dims.y - 1) + margin
       && p.z >= -margin && p.z <= float(dims.z - 1) + margin;
@@ -144,13 +145,13 @@ void main() {
     if (i >= samples) break;
     vec3 p = world + planeNormal * (-halfSpanMm + uSlabStepMm * float(i));
     vec3 bt = baseTexel(p);
-    if (inside(bt, uVolumeDims, 1.0)) {
+    if (inside(bt, uVolumeDims)) {
       float v = sampleBase(bt);
       bMin = min(bMin, v); bMax = max(bMax, v); bSum += v; bCount += 1;
     }
     if (uOverlayOn) {
       vec3 ot = overlayTexel(p);
-      if (inside(ot, uOverlayDims, 0.5)) {
+      if (inside(ot, uOverlayDims)) {
         float v = texture(uOverlay, (ot + 0.5) / vec3(uOverlayDims)).r;
         oMin = min(oMin, v); oMax = max(oMax, v); oSum += v; oCount += 1;
       }

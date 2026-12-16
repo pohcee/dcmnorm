@@ -1131,7 +1131,7 @@ class GpuVolumeRenderer {
    *           interpolation = "trilinear" }
    * The plane is a picture of viewWidth x viewHeight pixels, each spacingMm wide and rowSpacingMm high, its middle at
    * `origin`, fitted into the canvas (gpuPlaneSpacing): what the pane's overlays take it for, whatever the canvas's
-   * size in device pixels. Without a view size, the canvas's own pixels are that picture.
+   * size in device pixels.
    * interpolation "nearest" samples the nearest voxel (texelFetch); anything else is the R16F
    * texture's hardware trilinear filter. mpr-controller.js's GPU mode draws trilinear
    * always: it has no settle pass that would replace a nearest-sampled drag frame.
@@ -3112,9 +3112,14 @@ function gpuWindowWidth(width, fromRange) {
 // The mm a canvas pixel covers, [along rowDir, along colDir], for a picture of viewWidth x viewHeight pixels of
 // spacingMm x rowSpacingMm fitted into the canvas as `object-fit: contain` fits an image (drawPlane, drawVolume).
 function gpuPlaneSpacing(canvas, { spacingMm, rowSpacingMm, viewWidth, viewHeight }) {
-  const fit = viewWidth > 0 && viewHeight > 0 ? Math.min(canvas.width / viewWidth, canvas.height / viewHeight) : 1;
+  if (!(viewWidth > 0 && viewHeight > 0)) throw new Error("a plane or a volume is drawn for a view: viewWidth and viewHeight are missing");
+  const fit = Math.min(canvas.width / viewWidth, canvas.height / viewHeight);
   return [spacingMm / fit, (rowSpacingMm > 0 ? rowSpacingMm : spacingMm) / fit];
 }
+
+// How far a volume reaches from its outermost voxels' centres, in voxels: half of one, as an image's pixels do, and a
+// little more for rounding, so that a plane on that very edge is drawn whole.
+const GPU_VOLUME_EDGE = 0.501;
 
 const VOLUME_UNIFORM_NAMES = [
   "uVolume", "uVolumeDims", "uValueScale", "uNearest", "uCanvasSize",
@@ -3184,7 +3189,7 @@ vec3 worldToTexel(vec3 world) {
   return vec3(colF, rowF, sliceF);
 }
 
-// Same 1-voxel margin as sample_volume_at_world_point's own in_plane_bounds check. Without this,
+// The volume ends where its outermost voxels do (GPU_VOLUME_EDGE; the probe's pxpVoxelAt). Without this,
 // a reformatted plane that extends beyond the volume's physical extent (routine for an
 // oblique/coronal/sagittal cut through anatomy that doesn't fill the whole scan FOV) fell through
 // to the texture's clamp-to-edge, which repeats the boundary slice's own values outward instead of
@@ -3194,7 +3199,7 @@ vec3 worldToTexel(vec3 world) {
 // reduction, impractical per-fragment - plain black is a reasonable approximation for a
 // real-time shader (CT/MR background is already near-black under almost any real window).
 bool inTexelBounds(vec3 texelPos) {
-  float margin = 1.0;
+  const float margin = ${GPU_VOLUME_EDGE};
   return texelPos.x >= -margin && texelPos.x <= float(uVolumeDims.x - 1) + margin
       && texelPos.y >= -margin && texelPos.y <= float(uVolumeDims.y - 1) + margin
       && texelPos.z >= -margin && texelPos.z <= float(uVolumeDims.z - 1) + margin;
@@ -3725,7 +3730,7 @@ if (typeof module !== "undefined" && module.exports) {
     gpuFloatToHalfBits, gpuHalfBitsToFloat, gpuHalfSortKey, gpuHalfSortKeyToBits, gpuConvertSamplesToHalf,
     gpuRebiasedLayerRescale, gpuVolumeConversionPlan, gpuAutoWindowFromHistogram, gpuGraySamplesFromBytes, gpuGunzipBytes, gpuFrameId, gpuPixelChecksum,
     GpuSlabLayerReader, gpuIsSlabSource, gpuConvertGraySlab, gpuConvertRgbSlab, gpuColorFormat, gpuIsColorSampleFormat,
-    GpuTextureRegistry, GpuSharedContext, gpuParseSharedSwitch, gpuScaledSize, gpuWindowWidth, gpuPlaneSpacing, VOLUME_RENDER_FS, VOLUME_RENDER_MODE_CODES, gpuSharedContextEnabled, gpuPaneContextsShared, GPU_CONTEXT_STATS,
+    GpuTextureRegistry, GpuSharedContext, gpuParseSharedSwitch, gpuScaledSize, gpuWindowWidth, gpuPlaneSpacing, GPU_VOLUME_EDGE, VOLUME_RENDER_FS, VOLUME_RENDER_MODE_CODES, gpuSharedContextEnabled, gpuPaneContextsShared, GPU_CONTEXT_STATS,
     _resetGpuSharedSwitchForTests: () => { gpuSharedSwitchMemo = null; },
   };
 }
@@ -3735,5 +3740,5 @@ Object.assign(DV, { GpuVolumeRenderer, gpuRebiasedLayerRescale, gpuGunzipBytes, 
   GPU_CONTEXT_STATS, gpuCountContext, gpuCreateContext, gpuCompileProgram, gpuCollectUniformLocations,
   gpuSharedContextEnabled, gpuPaneContextsShared, GpuSharedContext, gpuIsColorSampleFormat, gpuColorFormat,
   gpuStackTextureRangeReadable, normalize3, SLAB_PROJECTION_CODES, FULLSCREEN_TRIANGLE_VS, VOI_WINDOW_GLSL,
-  gpuWindowWidth, gpuPlaneSpacing });
+  gpuWindowWidth, gpuPlaneSpacing, GPU_VOLUME_EDGE });
 })((globalThis.DV = globalThis.DV || {}));

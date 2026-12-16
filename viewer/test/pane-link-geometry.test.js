@@ -9,7 +9,7 @@ const vm = require("node:vm");
 
 function load() {
   const context = vm.createContext({ console, performance, window: {}, DV: {} });
-  for (const name of ["frame-registry.js", "mpr-controller.js", "pane-link-geometry.js", "pixel-probe.js"]) {
+  for (const name of ["frame-registry.js", "gpu-volume-renderer.js", "mpr-controller.js", "pane-link-geometry.js", "pixel-probe.js"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/viewer", name), "utf8"), context, { filename: name });
   }
   return context.DV;
@@ -57,6 +57,15 @@ test("a point in an image's pixel is in the volume's voxel of the same column, r
     const voxel = DV.pxpVoxelFromPatientPoint(meta, DV.plgPatientPointFromPixel(image({ origin: [10, 20, 15] }), px, py));
     assert.deepEqual([voxel.x, voxel.y, voxel.z].map(Math.round), [7, 4, 5]);
   }
+});
+
+test("a point on the volume's very edge is in its outermost voxel, one beyond it in none", () => {
+  const meta = { width: 16, height: 12, depth: 10, origin: [0, 0, 0], rowDir: [1, 0, 0], colDir: [0, 1, 0], normalDir: [0, 0, 1], colSpacingMm: 2, rowSpacingMm: 4, sliceSpacingMm: 3 };
+  const at = (...point) => { const v = DV.pxpVoxelAt(meta, point); return v && [v.x, v.y, v.z]; };
+  assert.deepEqual(at(-1, -2, -1.5), [0, 0, 0]);
+  assert.deepEqual(at(31, 46, 28.5), [15, 11, 9]);
+  assert.deepEqual(at(13, 18.1, 4.4), [7, 5, 1]);
+  for (const out of [[-1.1, 0, 0], [31.1, 0, 0], [0, -2.1, 0], [0, 46.1, 0], [0, 0, -1.6], [0, 0, 28.6]]) assert.equal(at(...out), null);
 });
 
 test("a crossing plane's reference line runs through the centres of the pixels that it cuts", () => {
