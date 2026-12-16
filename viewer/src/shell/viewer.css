@@ -1,5 +1,5 @@
 /* Made by scripts/build-css.mjs from the sheets named below: change those, then run `npm run build:css`. */
-.dv-viewer:not(#_) { all: initial; display: block; visibility: inherit; direction: ltr; unicode-bidi: isolate; }
+.dv-viewer:not(#_) { all: initial; display: block; visibility: inherit; direction: ltr; unicode-bidi: isolate; scrollbar-color: #8b8b8b #fcfcfc; }
 .dv-viewer:not(#_) :where(:not(svg, svg *)) { all: revert; }
 .dv-viewer:not(#_) :where(svg, svg *) { all: revert-layer; }
 .dv-viewer:not(#_) :where(svg) { display: inline; vertical-align: baseline; margin: 0; max-width: none; }
