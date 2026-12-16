@@ -373,3 +373,90 @@ test("a host that refuses a prior: what the older one shows in its place is aske
     });
   await expect.poll(older, { timeout: 15000 }).toEqual({ isShown: true, isAsked: true, refused: 0 });
 });
+
+// ---- what the layout says of a pane is what the reader sees of it ----
+
+// session.layout's state of every pane, the page's own first; __s.told is each that "layout-changed" told, once listen() ran.
+const listen = (page) =>
+  page.evaluate(() => {
+    const s = window.__s;
+    s.states = (layout) => layout.screens.flatMap((screen) => screen.panes.map((pane) => pane.state));
+    s.told = [];
+    s.session.on("layout-changed", (layout) => s.told.push(s.states(layout)));
+  });
+const states = (page, want) =>
+  expect
+    .poll(() => page.evaluate(() => ({ now: window.__s.states(window.__s.session.layout.get()), told: window.__s.told.at(-1) })), { timeout: 15000 })
+    .toEqual({ now: want, told: want });
+
+test("the layout says ready of a pane only while its image is there to see", async ({ page }) => {
+  await ready(page, { arrive: false });
+  await page.evaluate(() => window.__s.begin());
+  await surfacePage(page.context(), "2");
+  await listen(page);
+  const stack = (i, fn) => page.evaluate(`(async () => { const s = window.__s; const one = s.made.stack[${i}]; await (${fn})(s, one); })()`);
+  await page.evaluate(() => window.__s.arrive([window.__s.made.stack[0].sop, window.__s.made.multiframe.sop]));
+  await states(page, ["ready", "ready"]);
+  await page.evaluate(() => window.__s.main.scroll(0));
+  await states(page, ["waiting", "ready"]);
+  await page.evaluate(() => window.__s.main.scroll(0, -1));
+  await states(page, ["ready", "ready"]);
+  await stack(0, "(s, one) => s.study.withdraw(one.sop)");
+  await states(page, ["waiting", "ready"]);
+  await stack(0, "(s, one) => s.arrive(one.sop)");
+  await states(page, ["ready", "ready"]);
+  await page.evaluate(() => {
+    const { study, made } = window.__s;
+    study.withdraw(made.multiframe.sop);
+    study.fail(made.multiframe.sop, { message: "the archive refused it" });
+  });
+  await states(page, ["ready", "failed"]);
+  await page.evaluate(() => window.__s.arrive(window.__s.made.multiframe.sop));
+  await states(page, ["ready", "ready"]);
+  await stack(0, "(s, one) => s.study.remove(one.sop)");
+  await states(page, ["waiting", "ready"]);
+  // Nothing is asked for again because of what the layout says.
+  const asked = () => page.evaluate(() => [window.__s.study.demands.length, window.__s.told.length]);
+  await page.waitForTimeout(500);
+  const before = await asked();
+  await page.waitForTimeout(500);
+  expect(await asked()).toEqual(before);
+});
+
+test("the layout says ready of a plane and of tiles only while they are there to see", async ({ page }) => {
+  await ready(page);
+  const other = await both(page);
+  await listen(page);
+  const withdraw = (from, to) => page.evaluate(([a, b]) => window.__s.made.stack.slice(a, b).forEach((o) => window.__s.study.withdraw(o.sop)), [from, to]);
+  const arrive = () => page.evaluate(() => window.__s.arrive(window.__s.made.stack.map((o) => o.sop)));
+  const tiles = otherPane(other);
+  const marks = async () => [await tiles.locator(".hud-quality").isVisible(), await tiles.locator(".hud-orientation-top").isVisible()];
+  await page.evaluate(() => {
+    const { controllers } = window.DV.viewportGrid;
+    controllers.find((c) => c.surfaceId !== "main").setTileGrid("2x2");
+    return controllers[0].setMprView("axial");
+  });
+  await states(page, ["ready", "ready"]);
+  expect(await marks()).toEqual([true, true]);
+  // One tile of the page is empty.
+  await withdraw(1, 2);
+  await states(page, ["waiting", "waiting"]);
+  expect(await marks()).toEqual([true, true]);
+  await page.evaluate(() => window.__s.study.fail(window.__s.made.stack[1].sop, { message: "the archive refused it" }));
+  await states(page, ["failed", "failed"]);
+  await arrive();
+  await states(page, ["ready", "ready"]);
+  // All of them: nothing that is said of an image stays.
+  await withdraw(0, 5);
+  await states(page, ["waiting", "waiting"]);
+  expect(await marks()).toEqual([false, false]);
+  await arrive();
+  await states(page, ["ready", "ready"]);
+  expect(await marks()).toEqual([true, true]);
+  await withdraw(0, 5);
+  await states(page, ["waiting", "waiting"]);
+  await page.evaluate(() => window.DV.viewportGrid.controllers.find((c) => c.surfaceId !== "main").setTileGrid("1x1"));
+  await arrive();
+  await near(page, 40);
+  expect(await marks()).toEqual([true, true]);
+});

@@ -8,7 +8,7 @@
  *                    selectedFrameIndex (the FIRST tile's image), viewerImageState (zoom, pan, rotation, flips, invert:
  *                    one view for every cell), source, win, and the hooks _showTilePosition(position) (select it as the
  *                    first tile and redraw), _tileMissing(what, instance, frameIndex) -> { text, failed } or null (why the
- *                    frame isn't here), _tileSource(instance) -> { render, windowed }, _onTileModeDrawn({ firstWindow })
+ *                    frame isn't here), _tileSource(instance) -> { render, windowed }, _onTileModeDrawn({ firstWindow, isEmpty })
  *       area         the pane's .viewport-area (size; its .tile-labels layer holds the cells' number labels)
  *       canvas       the pane's .viewer-tile-canvas: shown by removing Bootstrap's .hidden, never CSS-filtered (the tile
  *                    layer windows and inverts in its shader)
@@ -431,6 +431,8 @@
       // the cell comes back at a new window): the map never outgrows the cache.
       for (const [key, cacheKey] of [...this._rendered]) if (!visible.has(key) && !this.cache.has(cacheKey)) this._rendered.delete(key);
       this.isDrawn = !wanted.size && !this._errors.size;
+      this.isFull = drawn.length === labels.length;
+      this.hasFailed = labels.some(({ error, missing }) => !!error || (!!missing && missing.failed));
       this._updateRequests(wanted);
       pinFor(this.cache, this, drawn);
       const w = this.window;
@@ -442,7 +444,7 @@
         background: GAP_COLOUR,
       });
       this._syncLabels(labels);
-      if (typeof c._onTileModeDrawn === "function") c._onTileModeDrawn({ firstWindow });
+      if (typeof c._onTileModeDrawn === "function") c._onTileModeDrawn({ firstWindow, isEmpty: !drawn.length });
     }
 
     // The image fitted in its cell (contain), then the pane's view: zoom, rotation and flips about the image centre, pan in

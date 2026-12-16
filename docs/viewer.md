@@ -275,8 +275,10 @@ const off = session.on("layout-changed", (state) => {});
   each surface that shows the study. It is empty until the study is laid out, and after `close()`. Panes go row by row.
 - `view` is `"stack"`, `"tiles"`, `"slide"`, `"document"`, `"axial"`, `"coronal"`, `"sagittal"`, `"oblique"` or `"3d"`.
   `frame` is there for a file with several frames, and counts from 0. A plane or a volume has no `sop`.
-- `state` is `"empty"`, `"waiting"` (nothing to see yet, or a pane kept for a prior), `"ready"` (a picture is shown, of
-  whatever quality) or `"failed"`. `"partial"` is not given yet.
+- `state` is `"empty"`, `"waiting"` (nothing to see yet, also of an image that was withdrawn or removed, or a pane kept for
+  a prior), `"ready"` (a picture is shown, of whatever quality) or `"failed"` (the pane says what can't be shown). Of
+  tiles it is of the whole page: `"failed"` with one that failed, else `"waiting"` with one that isn't here. `"partial"`
+  is not given yet.
 - `set(state)` lays out the screens it names and leaves the others. It ends the protocol, and the panes count as the
   reader's choice. Layouts are 1x1, 1x2, 1x3, 1x4, 2x2, 2x4 and 3x3 (rows x columns): anything else gets the smallest
   that holds it, or 3x3. `view` can ask for a stack, `"axial"`, `"coronal"`, `"sagittal"` and `"3d"`. Without a `study`

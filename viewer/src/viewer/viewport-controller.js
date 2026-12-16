@@ -883,11 +883,14 @@ class ViewportController {
   }
 
   // What is drawn over the image (measurements, orientation letters, reference lines) is hidden with it. `_drawnKey`: which
-  // image and frame the pane shows (_frameKey), "" for none and for a plane.
+  // image and frame the pane shows (_frameKey), "" for none, for a plane and for tiles.
   _nothingShown(nothing) {
-    const selected = nothing || (this.mprController && this.mprController.active) ? null : this.getSelectedImageInstance();
+    const isOther = (mode) => !!mode && mode.active;
+    const selected = nothing || isOther(this.mprController) || isOther(this.tileMode) ? null : this.getSelectedImageInstance();
     this._drawnKey = selected ? this._frameKey(selected, this.selectedFrameIndex) : "";
+    if (this.$root.hasClass("nothing-shown") === nothing) return;
     this.$root.toggleClass("nothing-shown", nothing);
+    if (this.onPainted) this.onPainted(); // another state (pictureShown)
   }
 
   // Which of the series' images is shown. Set, the pane is there; the image that was removed under the reader (below) has none.
@@ -917,6 +920,7 @@ class ViewportController {
   _sayNotHere(text, state, detail = "") {
     this.waitsForImage = true;
     this.$root.find(".viewer-not-here").text(text).attr({ "data-state": state, title: detail || "" }).prop("hidden", false);
+    if (this.onPainted) this.onPainted(); // perhaps another state (loadFailed)
   }
 
   _hideNotHere() {
@@ -1272,8 +1276,11 @@ class ViewportController {
     this._clearLoadFailure();
   }
 
-  // Whether the pane shows its series: a picture, a plane or a document, and not the message that one is to come.
+  // Whether the pane shows its series: a picture, a plane or a document (in tile mode every image of the page), and not a
+  // message that one is to come, or nothing while that is drawn.
   get pictureShown() {
+    if (this.waitsForImage || this.$root.hasClass("nothing-shown")) return false;
+    if (this.tileMode && this.tileMode.active && !this.tileMode.isFull) return false;
     const $placeholder = this.$root.find(".viewer-placeholder");
     if (this.$root.hasClass("mpr-awaiting-plane")) return false;
     if ($placeholder[0].style.display === "none") return true;
@@ -1282,9 +1289,11 @@ class ViewportController {
     return !!shown && shown.kind === "other";
   }
 
-  // Whether it says that its series, or what that refers to, can't be shown.
+  // Whether it says that its series, what that refers to, or the image (in tile mode one of the page) can't be shown.
   get loadFailed() {
     if (this._loadFailureShown) return true;
+    if (this.waitsForImage) return this.$root.find(".viewer-not-here").attr("data-state") === "failed";
+    if (this.tileMode && this.tileMode.active && this.tileMode.hasFailed) return true;
     const $placeholder = this.$root.find(".viewer-placeholder");
     return !this.isReserved && $placeholder[0].style.display !== "none" && $placeholder.text() !== this._defaultPlaceholderText && !this.pictureShown;
   }
@@ -6696,8 +6705,12 @@ class ViewportController {
   }
 
   // ... and after a draw, the window shown (the reader's, else the first cell's own) is the HUD's and a W/L drag's start.
-  _onTileModeDrawn({ firstWindow }) {
+  _onTileModeDrawn({ firstWindow, isEmpty }) {
     if (this.onPainted) this.onPainted();
+    if (this.$root.hasClass("nothing-shown") !== isEmpty) {
+      this._nothingShown(isEmpty);
+      this._updateTileQuality();
+    }
     const w = (this.tileMode && this.tileMode.window) || firstWindow;
     const center = w ? w.center : null;
     const width = w ? w.width : null;
@@ -6742,6 +6755,22 @@ class ViewportController {
     const range = DVTileGrid.rangeLabel(first, positions.length, DVTileGrid.GRIDS[tiles.grid], frames ? "Frames" : "Images");
     const kind = this.getSeriesSubtitleKindLabel() || `Series ${this.selectedSeries.seriesNumber || this.seriesIndex + 1}`;
     this._setHud(DV.getSeriesDisplayLabel(this.selectedSeries), `${kind} · ${range}`);
+    this._updateTileQuality();
+    this._updateOrientationHud();
+    this.updateNavToolbar();
+    // Each cell's measurements, on the images the cells show now.
+    this._renderMeasurements();
+  }
+
+  // The quality badge of the tiles; none while none of them has a picture.
+  _updateTileQuality() {
+    const tiles = this.tileMode;
+    const selected = this.getSelectedImageInstance();
+    if (!selected || this.$root.hasClass("nothing-shown")) {
+      this.updateQualityHud(null);
+      return;
+    }
+    const images = DV.getSeriesImageInstances(this.selectedSeries);
     const metadata = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
     const transferSyntax = metadata && metadata.TransferSyntaxUID;
     // A cell drawn from the source's windowed JPEG render (an overlay plane, a colour passthrough, no GPU) is 8-bit, as
@@ -6756,10 +6785,6 @@ class ViewportController {
       mode: rendered ? "server" : "client", lossless: true, downsampled: false, sourceIsLossy: DV.isLossyTransferSyntax(transferSyntax), sourceTransferSyntaxUid: transferSyntax,
     });
     this.updateQualityHud({ ...quality, mode: "client" });
-    this._updateOrientationHud();
-    this.updateNavToolbar();
-    // Each cell's measurements, on the images the cells show now.
-    this._renderMeasurements();
   }
 
   // A double-click on tile `cellIndex`: back to 1x1 at that cell's image or frame; linked panes follow it as a scroll.

@@ -10,7 +10,8 @@
  *   applyProtocol(id) -> Promise<state as applied>    as the Protocol menu does
  *   A PaneState: { study?, series?, sop?, frame? (from 0, of a file with several), view, state }
  *       view   "stack", "tiles", "slide", "document", "axial", "coronal", "sagittal", "oblique" or "3d"
- *       state  "empty", "waiting" (for a prior, or the first picture), "ready" (a picture is shown) or "failed"
+ *       state  "empty", "waiting" (for a prior, or an image that isn't here), "ready" (a picture is shown; of "tiles" all of
+ *              them) or "failed"
  *
  * Pure helpers are static (gridFor, paneState) for node tests (test/layout.test.js).
  */
