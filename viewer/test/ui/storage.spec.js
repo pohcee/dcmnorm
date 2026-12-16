@@ -450,10 +450,20 @@ async function takenBack(page, reason, refusal) {
     const left = viewer.innerHTML;
     for (const end = Date.now() + 2000; !s.closed && Date.now() < end; ) await new Promise((r) => setTimeout(r, 20));
     const said = document.body.innerText;
-    // Fetched again, or refused in the host's words.
-    s.study.revoked = null;
+    // Refused in the host's words, or cleared and fetched again.
+    let study = s.study;
+    if (!refusal) {
+      for (const end = Date.now() + 2000; ; await new Promise((r) => setTimeout(r, 50))) {
+        const failed = await s.storage.clear(s.made.studyUid).then(() => null, (e) => e);
+        if (!failed) break;
+        if (Date.now() > end) throw failed;
+      }
+      study = s.storage.study(s.made.studyUid);
+      study.list(s.made.objects, { listing: "complete", summary: s.summary });
+      await study.arriveTogether(s.made.objects.map((o) => o.sop));
+    }
     let opens = 0;
-    s.study.before = async (call) => {
+    study.before = async (call) => {
       if (call !== "open") return;
       opens += 1;
       if (refusal) throw Object.assign(new Error("the host's words"), { code: refusal });

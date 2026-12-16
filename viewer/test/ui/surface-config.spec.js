@@ -111,8 +111,15 @@ test("a hidden tool makes room in a window's toolbar, and gives it back", async 
   const surface = await two(page, context);
   await surface.setViewportSize({ width: 1000, height: 800 });
   const folded = () => surface.locator("#patient-info-bar [data-tb-over]").count();
-  await expect.poll(folded).toBeGreaterThan(0);
-  const before = await folded();
+  // The toolbar folds a step a frame after its window's size changed: what it ends with is counted.
+  let before = -1;
+  await expect
+    .poll(async () => {
+      const was = before;
+      before = await folded();
+      return before > 0 && before === was;
+    }, { intervals: [250] })
+    .toBe(true);
   const hide = ["window", "zoom", "pan", "scroll", "measure", "mpr", "link", "transform", "overlay", "navigate", "crosshair"];
   await configure(page, { tools: { hide }, allow: { exportImage: false, exportMovie: false } });
   await expect.poll(folded).toBe(0);
