@@ -93,9 +93,11 @@ from addresses relative to `src/index.js`. No bundler is needed: serve `viewer/s
   `connect-src 'self'`. Neither `unsafe-inline` nor `unsafe-eval` is needed, for scripts or for styles.
 
 **What the page keeps.** Everything the viewer draws, its dialogs and menus included, is inside the element, and its styles
-apply only there. Its jQuery and Bootstrap are its own: the page's `$`, `jQuery` and Bootstrap are neither used nor
-changed. On `window` it adds only names that start with `DV` (and `__dv`, for debugging). The page's title and icon are the page's. While a study is open the viewer
-listens to the page's keyboard. Two things a browser keeps per document, not per element: the names of the viewer's fonts
+apply only there. The page's own rules for elements, svg, pseudo-elements and class names such as `.btn` change nothing in
+the viewer; one with `!important`, or with more than one `#id` in its selector, can. Its jQuery and Bootstrap are its own:
+the page's `$`, `jQuery` and Bootstrap are neither used nor changed. On `window` it adds only names that start with `DV`
+(and `__dv`, for debugging). The page's title and icon are the page's. While a study is open the viewer listens to the
+page's keyboard. Two things a browser keeps per document, not per element: the names of the viewer's fonts
 (all start with "DV "), and the fonts of a PDF that is shown.
 
 **One at a time.** A page has one viewer: `mount` rejects while one is there. After `session.close()` a second `mount`, on the

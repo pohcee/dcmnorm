@@ -5,13 +5,13 @@
 //   node scripts/build-css.mjs --check    exit 1 when it is not what the sources give (test/shell.test.js checks too)
 //
 // What it does to a rule:
-//   - the selector gets `.dv-viewer.dv-viewer` in front; html, body and :root are that element itself. Twice the class: a
-//     host page's own rule for `button` or `.modal` then loses to the viewer's, whichever sheet comes later;
+//   - the selector gets SCOPE in front; html, body and :root are that element itself. SCOPE counts as an id: a host's own
+//     rule for `button`, `.modal` or `.btn-group > .btn:not(:last-child)` then loses to the viewer's, whichever comes later;
 //   - @keyframes and @font-face names, which are the whole page's, get a "dv-" / "DV " prefix, wherever they're used too;
 //   - rem becomes px (10 px, Bootstrap's root size): the root element is the host's;
 //   - data-toggle is data-dv-toggle, as in the viewer's own Bootstrap (scripts/build-jquery.mjs);
 //   - @-ms-viewport, which is about the page, goes; comments go, but for licences (/*!).
-// RESET comes first: what a host's rules for plain elements would leave on the viewer's is undone.
+// RESET comes first: what a host's rules for plain elements, their pseudo-elements and svg would leave is undone.
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,13 +27,18 @@ export const SOURCES = [
   "app/css/local.css",
   "app/css/panels.css",
 ];
-export const SCOPE = ".dv-viewer.dv-viewer";
+export const SCOPE = ".dv-viewer:not(#_)";
 const ROOT_FONT_PX = 10;
 
-// HTML elements only: `all` would also undo an SVG's presentation attributes.
-const RESET = `${SCOPE} { all: initial; display: block; visibility: inherit; }
-${SCOPE} :where(a, article, aside, b, button, canvas, code, dd, details, div, dl, dt, em, fieldset, footer, form, h1, h2, h3, h4, h5, h6, header, i, img, input, kbd, label, legend, li, main, nav, ol, optgroup, option, p, pre, progress, section, select, small, span, strong, summary, sub, sup, table, tbody, td, textarea, tfoot, th, thead, tr, u, ul, video) { all: revert; }
-`;
+// `all: revert` would also undo an svg's presentation attributes, `revert-layer` leaves them; what a host says of svg in
+// a cascade layer stays with it, so the usual ones are named.
+const RESET = `${SCOPE} { all: initial; display: block; visibility: inherit; direction: ltr; unicode-bidi: isolate; }
+${SCOPE} :where(:not(svg, svg *)) { all: revert; }
+${SCOPE} :where(svg, svg *) { all: revert-layer; }
+${SCOPE} :where(svg) { display: inline; vertical-align: baseline; margin: 0; max-width: none; }
+${["::before", "::after"].map((name) => `${SCOPE}${name}, ${SCOPE} *${name}`).join(", ")} { all: revert; }
+${["::placeholder", "::marker", "::selection", "::file-selector-button"]
+    .map((name) => `${SCOPE} *${name} { all: revert; }\n`).join("")}`;
 
 // [{ prelude, body, rules? }]: body is a declaration block's text, rules a nested list (@media, @supports, @container).
 function parse(css) {
