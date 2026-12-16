@@ -379,6 +379,7 @@ fn vectors_close(a: Vec3, b: Vec3, tolerance: f64) -> bool {
     norm3(sub3(a, b)) <= tolerance
 }
 
+/// An attribute's numbers. A DS that spells NaN or infinity makes the attribute missing.
 fn read_multi_f64(
     object: &DefaultDicomObject,
     tag: Tag,
@@ -394,10 +395,22 @@ fn read_multi_f64(
         .split('\\')
         .filter_map(|part| part.trim().parse::<f64>().ok())
         .collect();
-    if values.is_empty() {
+    if values.is_empty() || !all_finite(&values) {
         return Err(VolumeError::MissingGeometry(attribute));
     }
     Ok(values)
+}
+
+fn all_finite(values: &[f64]) -> bool {
+    values.iter().all(|v| v.is_finite())
+}
+
+/// `PixelSpacing`'s `(row, column)` spacing: two numbers above 0.
+fn checked_spacing(values: &[f64]) -> Result<(f64, f64), VolumeError> {
+    match *values {
+        [row, col, ..] if row > 0.0 && col > 0.0 && all_finite(&[row, col]) => Ok((row, col)),
+        _ => Err(VolumeError::MissingGeometry("PixelSpacing")),
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -431,11 +444,11 @@ fn read_position(object: &DefaultDicomObject) -> Result<Vec3, VolumeError> {
 /// left implicit.
 #[cfg(not(target_arch = "wasm32"))]
 fn read_pixel_spacing(object: &DefaultDicomObject) -> Result<(f64, f64), VolumeError> {
-    let values = read_multi_f64(object, tags::PIXEL_SPACING, "PixelSpacing")?;
-    if values.len() < 2 {
-        return Err(VolumeError::MissingGeometry("PixelSpacing"));
-    }
-    Ok((values[0], values[1]))
+    checked_spacing(&read_multi_f64(
+        object,
+        tags::PIXEL_SPACING,
+        "PixelSpacing",
+    )?)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -811,10 +824,21 @@ pub(crate) fn frame_geometry(
         Some(values) => values,
         None => read_multi_f64(object, tags::PIXEL_SPACING, "PixelSpacing")?,
     };
-    if spacing.len() < 2 {
-        return Err(VolumeError::MissingGeometry("PixelSpacing"));
+    let (row_spacing_mm, col_spacing_mm) = checked_spacing(&spacing)?;
+    // The functional groups' values haven't been through `read_multi_f64`.
+    if !all_finite(&row_vector) || !all_finite(&col_vector) {
+        return Err(VolumeError::MissingGeometry("ImageOrientationPatient"));
     }
-    Ok((row_vector, col_vector, position, spacing[0], spacing[1]))
+    if !all_finite(&position) {
+        return Err(VolumeError::MissingGeometry("ImagePositionPatient"));
+    }
+    Ok((
+        row_vector,
+        col_vector,
+        position,
+        row_spacing_mm,
+        col_spacing_mm,
+    ))
 }
 
 pub(crate) struct FrameSource {

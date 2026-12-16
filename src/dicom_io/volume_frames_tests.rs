@@ -17,7 +17,7 @@ use super::texture_export::{
     pack_frame_stack_texture, pack_volume_texture, ContentKind, DecodedFrame, PackedTexture,
     TextureCompression,
 };
-use super::volume::build_volume_from_bytes;
+use super::volume::{build_volume, build_volume_from_bytes};
 use super::volume_frames::{
     finish_volume, pack_stored_layers, plan_volume_from_geometry, plan_volume_from_headers_bytes,
     SliceStackGeometry, StoredLayers, VolumeFramePlan,
@@ -449,4 +449,53 @@ fn plan_errors_keep_their_messages() {
         none.starts_with("no files given to build a volume"),
         "{none}"
     );
+}
+
+/// A DS can spell NaN or infinity, and a spacing can be 0: refused by every way to a volume,
+/// from classic slices and from an Enhanced object's functional groups.
+#[test]
+fn geometry_that_is_no_number_or_no_spacing_is_refused() {
+    let with = |change: fn(&mut SyntheticStack)| {
+        let mut damaged = stack(24, 20, 4, 0.0);
+        change(&mut damaged);
+        damaged
+    };
+    for (attribute, damaged) in [
+        (
+            "ImagePositionPatient",
+            with(|s| s.positions[1][2] = f64::NAN),
+        ),
+        (
+            "ImagePositionPatient",
+            with(|s| s.positions[3][0] = f64::INFINITY),
+        ),
+        (
+            "ImageOrientationPatient",
+            with(|s| s.row_vector = [f64::NAN, 0.0, 0.0]),
+        ),
+        ("PixelSpacing", with(|s| s.pixel_spacing = [f64::NAN, 1.0])),
+        (
+            "PixelSpacing",
+            with(|s| s.pixel_spacing = [1.0, f64::INFINITY]),
+        ),
+        ("PixelSpacing", with(|s| s.pixel_spacing = [0.0, 1.0])),
+        ("PixelSpacing", with(|s| s.pixel_spacing = [1.0, -1.0])),
+    ] {
+        let expected = format!("missing or unparseable {attribute} ");
+        let paths = write_synthetic_stack(&damaged, phantom);
+        let from_files = build_volume(&paths).unwrap_err().to_string();
+        assert!(from_files.starts_with(&expected), "files: {from_files}");
+        for files in [
+            read_all(&paths),
+            read_all(&[write_synthetic_enhanced(&damaged, &[0, 1, 2, 3], phantom)]),
+        ] {
+            let refs: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+            let built = build_volume_from_bytes(&refs).unwrap_err().to_string();
+            assert!(built.starts_with(&expected), "bytes: {built}");
+            let planned = plan_volume_from_headers_bytes(&refs)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(planned, built);
+        }
+    }
 }
