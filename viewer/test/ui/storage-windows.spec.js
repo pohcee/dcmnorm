@@ -582,3 +582,19 @@ for (const [what, change, isGiven] of [
     expect(got).toBe(isGiven ? "a picture" : null);
   });
 }
+
+test("a study that is taken back is out of sight on every screen before any code of the host runs", async ({ page }) => {
+  await ready(page);
+  const other = await both(page);
+  expect(await shownIn(other)).toMatchObject({ covered: false, image: true });
+  const seen = await page.evaluate(() => {
+    const s = window.__s;
+    const look = () => [s.main.level(0), s.other.level(0), /ALPHA|SYN-90|SYNTHETIC/.test(s.text())];
+    const before = look();
+    return new Promise((resolve) => {
+      s.onUnmount = () => resolve({ before, then: look() });
+      s.study.revoke("access");
+    });
+  });
+  expect(seen).toEqual({ before: [expect.any(Number), expect.any(Number), true], then: [null, null, false] });
+});

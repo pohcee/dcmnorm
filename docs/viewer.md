@@ -515,8 +515,9 @@ What the viewer doesn't take from a host:
 
 When a study is `revoked`, the one opened or a prior, the session ends: in the event itself the element is emptied, the
 windows on other screens are blank, the workers are ended (with them every open file) and the textures dropped; then
-`closed` is told, with the reason. No extension is asked whether the reader may leave. The viewer itself says nothing of
-it, so what a reader is told after `storage-cleared` (nobody was denied anything) is the host's to say. If the study is opened again, `open()` decides:
+`closed` is told, with the reason. Nothing of the study can be seen any more when a panel's `unmount()` is called. No
+extension is asked whether the reader may leave. The viewer itself says nothing of it, so what a reader is told after
+`storage-cleared` (nobody was denied anything) is the host's to say. If the study is opened again, `open()` decides:
 
 - `DV_ACCESS_DENIED` or `DV_STUDY_NOT_FOUND`: `opened` is rejected with it and the page has the host's message and nothing
   of the study. A prior's pane says "The prior study can't be shown: ..." with the host's message. Neither is asked for

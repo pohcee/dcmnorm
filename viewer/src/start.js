@@ -159,9 +159,18 @@
   }
 
   function start(options) {
-    var opts = options || {};
+    var opts = Object.assign({}, options);
     if (current) return Promise.reject(new Error("DcmnormViewer is already started: close() the running session first"));
     if (opts.storage) {
+      if (typeof opts.onRevoked === "function") {
+        var told = opts.onRevoked;
+        // Nothing of the study can be seen any more, on any screen, before code of the host runs (an extension's unmount).
+        opts.onRevoked = function (reason) {
+          if (DV.root) DV.root.style.display = "none";
+          if (teardown) teardown.surfaces.blank();
+          told(reason);
+        };
+      }
       try {
         opts = Object.assign({}, opts, { source: storageSource(opts) });
       } catch (error) {

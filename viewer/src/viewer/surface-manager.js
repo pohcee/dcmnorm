@@ -980,6 +980,17 @@ class SurfaceManager {
     }
   }
 
+  // Every window shows nothing of the study from now on; close() follows. Never throws.
+  blank() {
+    for (const { handle, screen } of this.surfaces) {
+      try {
+        if (handle) handle.blank("Waiting for the viewer...");
+      } catch (error) {
+        console.warn("[screens] screen", screen.id, "could not be blanked:", reason(error));
+      }
+    }
+  }
+
   // The viewer closes; -> its LeftWindows: they stay open, blank, until somebody calls close() of it. The windows go
   // blank first: what is called after that is the host's, and may throw.
   close() {
