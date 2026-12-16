@@ -16,7 +16,8 @@
 const WS_PROJECTION_MODALITIES = new Set(["CR", "DX", "MG", "IO", "PX", "RG"]);
 // Never a place to land: reports, key-image and presentation objects, scanned paperwork and documents.
 const WS_SKIPPED_MODALITIES = new Set(["SR", "KO", "PR", "DOC"]);
-const WS_SC_SOP_CLASS_PREFIX = "1.2.840.10008.5.1.4.1.1.7";
+// Secondary Capture Image Storage and its sub-classes (7.1, 7.2, ...), not 77.* (VL, slide, ...).
+const WS_SC_SOP_CLASS = "1.2.840.10008.5.1.4.1.1.7";
 const WS_LOCKOUT_MS = 350;
 const WS_QUIET_MS = 150;
 const WS_LOAD_TIMEOUT_MS = 5000;
@@ -35,12 +36,14 @@ function wsModality(series) {
 const wsText = (value) => String(Array.isArray(value) ? value[0] : value && typeof value === "object" && "Value" in value ? wsText(value.Value) : value == null ? "" : value).trim().toUpperCase();
 const wsFrames = (instance) => Math.max(1, Math.floor(Number(Array.isArray(instance.numberOfFrames) ? instance.numberOfFrames[0] : instance.numberOfFrames)) || 1);
 
+const wsIsSecondaryCapture = (uid) => { const text = String(uid || "").trim(); return text === WS_SC_SOP_CLASS || text.startsWith(`${WS_SC_SOP_CLASS}.`); };
+
 // A scanned page or document: modality DOC, or images that are all Secondary Capture of Conversion Type SD (scanned
 // document), whatever the modality says.
 function wsIsPaperwork(series) {
   if (wsModality(series) === "DOC") return true;
   const images = wsImages(series);
-  return images.length > 0 && images.every((inst) => String(inst.sopClassUID || "").startsWith(WS_SC_SOP_CLASS_PREFIX) && wsText(inst.conversionType) === "SD");
+  return images.length > 0 && images.every((inst) => wsIsSecondaryCapture(inst.sopClassUID) && wsText(inst.conversionType) === "SD");
 }
 
 // Whether the wheel may land on this series.

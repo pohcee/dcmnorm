@@ -67,3 +67,16 @@ test("the Link panel's Lines from every pane checkbox sets the link controller's
   await box.uncheck();
   expect(await page.evaluate(() => viewportGrid.paneLink.linesFromEveryPane)).toBe(false);
 });
+
+test("a horizontal swipe does not zoom in the Zoom tool either", async ({ page }) => {
+  await openA1Series(page, 3);
+  await page.evaluate(() => viewportGrid.activeController.setViewerToolMode("zoom"));
+  const zoom = () => page.evaluate(() => viewportGrid.activeController.viewerImageState.zoom);
+  const before = await zoom();
+  await aim(page);
+  await page.mouse.wheel(120, 0);
+  await page.waitForTimeout(400);
+  expect(await zoom()).toBe(before);
+  await page.mouse.wheel(0, -120);
+  await expect.poll(zoom).toBeGreaterThan(before);
+});

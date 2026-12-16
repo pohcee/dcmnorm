@@ -6353,6 +6353,7 @@ class ViewportController {
       // Over a PDF the wheel scrolls its pages (the box's own scrolling); ←/→ and the steppers go to the next PDF.
       if (event.target && event.target.closest && event.target.closest(".viewer-pdf")) return;
       const deltaY = event.originalEvent && event.originalEvent.deltaY ? event.originalEvent.deltaY : 0;
+      if (!deltaY) return; // a horizontal swipe or Shift+wheel: no vertical movement, nothing steps, rotates or zooms
       if (this.mprController.active) {
         // MPR claims wheel for its own depth-scroll only while "Rotate" (the default sub-mode)
         // is selected - Zoom falls through to the same zoomViewerImage() 2D already uses (it
@@ -6383,7 +6384,6 @@ class ViewportController {
         this.zoomViewerImage(deltaY > 0 ? -0.05 : 0.05);
         return;
       }
-      if (!deltaY) return; // a horizontal swipe or Shift+wheel: no vertical movement, no step
       // At the end of a projection series (or one image) the wheel goes on to the next series (wheel-series.js).
       if (wsHandleWheel(this, deltaY > 0 ? 1 : -1)) {
         event.preventDefault();

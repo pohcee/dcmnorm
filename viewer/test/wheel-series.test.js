@@ -199,6 +199,8 @@ test("paperwork: DOC, and Secondary Capture of Conversion Type SD whatever the m
   assert.equal(ws.wsIsLanding(sc("SC", "WSD")), true, "a saved image");
   assert.equal(ws.wsIsLanding(sc("OT", "")), true);
   assert.equal(ws.wsIsLanding(sc("OT", "SD", "1.2.840.10008.5.1.4.1.1.2")), true, "SD on another class is not paperwork");
+  assert.equal(ws.wsIsLanding(sc("OT", "SD", "1.2.840.10008.5.1.4.1.1.77.1.4")), true, "77.* is not Secondary Capture");
+  assert.equal(ws.wsIsLanding(sc("OT", "SD", "1.2.840.10008.5.1.4.1.1.70")), true, "nor is 70");
   assert.equal(ws.wsIsLanding({ modality: "CT", instances: [{ kind: "image", sopClassUID: "1.2.840.10008.5.1.4.1.1.2" }] }), true);
 });
 

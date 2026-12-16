@@ -442,7 +442,7 @@ document that is the only instance of its series.
   pane ignores the wheel while the series loads and until 350 ms have passed since it loaded and 150 ms since the last
   wheel event (a touchpad's momentum goes on for a second or more; a change of direction does not end the wait).
   Choosing a series by any other means ends the wait at once, and a load that does not settle in 5 s no longer holds
-  the wheel. An event with no vertical movement (a horizontal swipe, Shift+wheel) does nothing. A Scroll drag is
+  the wheel. An event with no vertical movement (a horizontal swipe, Shift+wheel) does nothing, in any tool (Zoom, MPR and 3D too). A Scroll drag is
   unchanged. `src/viewer/wheel-series.js`.
 - **Reference lines.** Linked panes draw only the reference line of the pane last scrolled, or last clicked with the
   crosshair, and that pane draws none. Until a pane is scrolled or clicked, and again when that pane leaves the link, the
