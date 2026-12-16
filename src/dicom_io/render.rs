@@ -21,8 +21,8 @@ use super::io::{
     encapsulated_frame_fragment_range, is_htj2k_transfer_syntax, is_jpeg2000_transfer_syntax,
     is_jpeg_ls_transfer_syntax, is_mpeg_transfer_syntax, jpeg2000_component_mismatch,
     jpeg2000_frame_uses_mct, jpeg2000_precision_mismatch, kakadu_ffi_enabled,
-    normalize_transfer_syntax_uid, transcode_dcmnorm_object, transcode_in_memory,
-    JPEG2000_DEBUG_ENV_FLAG,
+    native_pixel_value_from_little_endian_bytes, normalize_transfer_syntax_uid,
+    transcode_dcmnorm_object, transcode_in_memory, JPEG2000_DEBUG_ENV_FLAG,
 };
 use super::region::{crop_raw_output, crop_rendered_frame};
 use super::types::RenderError;
@@ -724,11 +724,15 @@ pub fn redact_dicom_pixels_to_transfer_syntax(
         ));
     }
 
-    let frame_len = frame_length_bytes(&metadata)?;
+    if !boxes.is_empty() {
+        check_subsampling(&working, &metadata)?;
+    }
+    let (_, frame_len) = frame_layout(&metadata)?;
     let mut redacted_pixel_data = Vec::with_capacity(frame_len * metadata.number_of_frames);
     for frame_index in 0..metadata.number_of_frames {
         let mut frame_bytes = get_frame_bytes(&working, &metadata, frame_index)?;
-        apply_bounding_boxes_to_raw_frame(&mut frame_bytes, &metadata, boxes, color)?;
+        let size = (metadata.cols, metadata.rows);
+        paint_boxes_on_stored_frame(&mut frame_bytes, size, &metadata, boxes, color)?;
         redacted_pixel_data.extend_from_slice(&frame_bytes);
     }
 
@@ -740,7 +744,7 @@ pub fn redact_dicom_pixels_to_transfer_syntax(
     working.put(DataElement::new(
         tags::PIXEL_DATA,
         pixel_vr,
-        PrimitiveValue::from(redacted_pixel_data),
+        native_pixel_value_from_little_endian_bytes(redacted_pixel_data, metadata.bits_allocated)?,
     ));
 
     let recompressed = transcode_dcmnorm_object(&working, target_transfer_syntax_uid)?;
@@ -838,20 +842,12 @@ fn render_all_frames(
     results.into_iter().collect()
 }
 
-fn frame_length_bytes(metadata: &RenderMetadata) -> Result<usize, RenderError> {
-    let samples_per_frame = usize::from(metadata.rows)
-        * usize::from(metadata.cols)
-        * usize::from(metadata.samples_per_pixel);
-    match metadata.bits_allocated {
-        1 => Ok(samples_per_frame.div_ceil(8)),
-        8 => Ok(samples_per_frame),
-        16 => Ok(samples_per_frame * 2),
-        other => Err(RenderError::UnsupportedBitsAllocated(other)),
-    }
-}
-
-fn apply_bounding_boxes_to_raw_frame(
-    frame_bytes: &mut [u8],
+/// Paints `boxes` over the stored samples of one native frame of `width` by `height` pixels.
+///
+/// A layout it does not know is an error, never a frame that only looks redacted.
+fn paint_boxes_on_stored_frame(
+    frame: &mut [u8],
+    (width, height): (u16, u16),
     metadata: &RenderMetadata,
     boxes: &[BoundingBox],
     color: [u8; 3],
@@ -860,108 +856,142 @@ fn apply_bounding_boxes_to_raw_frame(
         return Ok(());
     }
 
-    let width = u32::from(metadata.cols);
-    let height = u32::from(metadata.rows);
-    let pixel_count = usize::from(metadata.rows) * usize::from(metadata.cols);
-
-    match (metadata.samples_per_pixel, metadata.bits_allocated) {
-        (1, 1) => {
-            let threshold = rgb_to_luma(color) >= 128;
-            for bbox in boxes {
-                let (x_start, x_end, y_start, y_end) = clamped_box(bbox, width, height);
-                for y in y_start..y_end {
-                    for x in x_start..x_end {
-                        let pixel_index = (y * width + x) as usize;
-                        set_bit_sample(frame_bytes, pixel_index, threshold);
-                    }
-                }
-            }
-        }
-        (1, 8) => {
-            let value = scale_u8_to_bits_stored(rgb_to_luma(color), metadata.bits_stored) as u8;
-            for bbox in boxes {
-                let (x_start, x_end, y_start, y_end) = clamped_box(bbox, width, height);
-                for y in y_start..y_end {
-                    for x in x_start..x_end {
-                        let pixel_index = (y * width + x) as usize;
-                        frame_bytes[pixel_index] = value;
-                    }
-                }
-            }
-        }
-        (1, 16) => {
-            let value = scale_u8_to_bits_stored(rgb_to_luma(color), metadata.bits_stored);
-            for bbox in boxes {
-                let (x_start, x_end, y_start, y_end) = clamped_box(bbox, width, height);
-                for y in y_start..y_end {
-                    for x in x_start..x_end {
-                        let pixel_index = (y * width + x) as usize;
-                        let byte_index = pixel_index * 2;
-                        let bytes = value.to_le_bytes();
-                        frame_bytes[byte_index] = bytes[0];
-                        frame_bytes[byte_index + 1] = bytes[1];
-                    }
-                }
-            }
-        }
-        (3, 8) => {
-            let r = scale_u8_to_bits_stored(color[0], metadata.bits_stored) as u8;
-            let g = scale_u8_to_bits_stored(color[1], metadata.bits_stored) as u8;
-            let b = scale_u8_to_bits_stored(color[2], metadata.bits_stored) as u8;
-            for bbox in boxes {
-                let (x_start, x_end, y_start, y_end) = clamped_box(bbox, width, height);
-                for y in y_start..y_end {
-                    for x in x_start..x_end {
-                        let pixel_index = (y * width + x) as usize;
-                        if metadata.planar_configuration == 0 {
-                            let base = pixel_index * 3;
-                            frame_bytes[base] = r;
-                            frame_bytes[base + 1] = g;
-                            frame_bytes[base + 2] = b;
-                        } else {
-                            frame_bytes[pixel_index] = r;
-                            frame_bytes[pixel_index + pixel_count] = g;
-                            frame_bytes[pixel_index + 2 * pixel_count] = b;
-                        }
-                    }
-                }
-            }
-        }
-        (3, 16) => {
-            let r = scale_u8_to_bits_stored(color[0], metadata.bits_stored).to_le_bytes();
-            let g = scale_u8_to_bits_stored(color[1], metadata.bits_stored).to_le_bytes();
-            let b = scale_u8_to_bits_stored(color[2], metadata.bits_stored).to_le_bytes();
-            for bbox in boxes {
-                let (x_start, x_end, y_start, y_end) = clamped_box(bbox, width, height);
-                for y in y_start..y_end {
-                    for x in x_start..x_end {
-                        let pixel_index = (y * width + x) as usize;
-                        if metadata.planar_configuration == 0 {
-                            let base = pixel_index * 6;
-                            frame_bytes[base] = r[0];
-                            frame_bytes[base + 1] = r[1];
-                            frame_bytes[base + 2] = g[0];
-                            frame_bytes[base + 3] = g[1];
-                            frame_bytes[base + 4] = b[0];
-                            frame_bytes[base + 5] = b[1];
-                        } else {
-                            let r_base = pixel_index * 2;
-                            let g_base = (pixel_index + pixel_count) * 2;
-                            let b_base = (pixel_index + 2 * pixel_count) * 2;
-                            frame_bytes[r_base] = r[0];
-                            frame_bytes[r_base + 1] = r[1];
-                            frame_bytes[g_base] = g[0];
-                            frame_bytes[g_base + 1] = g[1];
-                            frame_bytes[b_base] = b[0];
-                            frame_bytes[b_base + 1] = b[1];
-                        }
-                    }
-                }
-            }
-        }
-        (samples, _) => return Err(RenderError::UnsupportedSamplesPerPixel(samples)),
+    let samples = usize::from(metadata.samples_per_pixel);
+    let pixels = usize::from(width) * usize::from(height);
+    let photometric = metadata.photometric_interpretation.as_str();
+    let subsampled = photometric == "YBR_FULL_422";
+    if photometric.ends_with("_420")
+        || photometric.ends_with("_422")
+            && (!subsampled || samples != 3 || metadata.bits_allocated != 8)
+    {
+        return Err(RenderError::UnsupportedPhotometricInterpretation(
+            photometric.to_owned(),
+        ));
+    }
+    if samples > 1 && metadata.planar_configuration > 1 {
+        return Err(RenderError::UnsupportedPlanarConfiguration(
+            metadata.planar_configuration,
+        ));
+    }
+    if metadata.bits_allocated == 1 && samples != 1 {
+        return Err(RenderError::UnsupportedSamplesPerPixel(
+            metadata.samples_per_pixel,
+        ));
+    }
+    let expected = match metadata.bits_allocated {
+        1 => pixels.div_ceil(8),
+        8 if subsampled => pixels * 2,
+        8 => pixels * samples,
+        16 => pixels * samples * 2,
+        other => return Err(RenderError::UnsupportedBitsAllocated(other)),
+    };
+    if frame.len() < expected {
+        return Err(RenderError::InvalidPixelDataLength {
+            expected,
+            actual: frame.len(),
+        });
     }
 
+    let values = stored_box_color(metadata, color);
+    let planar = samples > 1 && metadata.planar_configuration == 1;
+    for bbox in boxes {
+        let (x_start, x_end, y_start, y_end) =
+            clamped_box(bbox, u32::from(width), u32::from(height));
+        for y in y_start..y_end {
+            for x in x_start..x_end {
+                let pixel = y as usize * usize::from(width) + x as usize;
+                if metadata.bits_allocated == 1 {
+                    set_bit_sample(frame, pixel, rgb_to_luma(color) >= 128);
+                } else if subsampled {
+                    // Two pixels share their Cb and Cr, so both are painted.
+                    let pair = pixel / 2;
+                    let at = if planar {
+                        let (cb, cr) = (pixels + pair, pixels + pixels / 2 + pair);
+                        [pair * 2, pair * 2 + 1, cb, cr]
+                    } else {
+                        [pair * 4, pair * 4 + 1, pair * 4 + 2, pair * 4 + 3]
+                    };
+                    for (at, value) in at.into_iter().zip([0, 0, 1, 2]) {
+                        if let Some(sample) = frame.get_mut(at) {
+                            *sample = values[value] as u8;
+                        }
+                    }
+                } else {
+                    for (sample, value) in values.iter().enumerate() {
+                        let at = if planar {
+                            sample * pixels + pixel
+                        } else {
+                            pixel * samples + sample
+                        };
+                        if metadata.bits_allocated == 8 {
+                            frame[at] = *value as u8;
+                        } else {
+                            frame[at * 2..at * 2 + 2].copy_from_slice(&value.to_le_bytes());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// The value of each sample of a pixel in the color of a box.
+fn stored_box_color(metadata: &RenderMetadata, color: [u8; 3]) -> Vec<u16> {
+    let samples = if metadata.samples_per_pixel == 3 {
+        match metadata.photometric_interpretation.as_str() {
+            "YBR_FULL" | "YBR_FULL_422" | "YBR_ICT" => rgb_to_ybr(color),
+            "YBR_RCT" => rgb_to_ybr_rct(color),
+            _ => color,
+        }
+        .to_vec()
+    } else {
+        vec![rgb_to_luma(color); usize::from(metadata.samples_per_pixel)]
+    };
+    samples
+        .into_iter()
+        .map(|value| scale_u8_to_bits_stored(value, metadata.bits_stored))
+        .collect()
+}
+
+/// The inverse of [`ybr_to_rgb`].
+fn rgb_to_ybr(color: [u8; 3]) -> [u8; 3] {
+    let [r, g, b] = color.map(f64::from);
+    [
+        0.299 * r + 0.587 * g + 0.114 * b,
+        128.0 - 0.1687 * r - 0.3313 * g + 0.5 * b,
+        128.0 + 0.5 * r - 0.4187 * g - 0.0813 * b,
+    ]
+    .map(|value| value.round().clamp(0.0, 255.0) as u8)
+}
+
+/// The inverse of [`ybr_rct_to_rgb`], as far as 8 bits hold it.
+fn rgb_to_ybr_rct(color: [u8; 3]) -> [u8; 3] {
+    let [r, g, b] = color.map(i32::from);
+    [(r + 2 * g + b) >> 2, b - g + 128, r - g + 128].map(|value| value.clamp(0, 255) as u8)
+}
+
+/// Refuses to paint pixel data that calls itself YBR_FULL_422 but is longer than that: some
+/// software leaves the name when it writes every sample, and the box would miss.
+fn check_subsampling(
+    object: &DefaultDicomObject,
+    metadata: &RenderMetadata,
+) -> Result<(), RenderError> {
+    if metadata.photometric_interpretation != "YBR_FULL_422" {
+        return Ok(());
+    }
+    let expected = frame_layout(metadata)?
+        .1
+        .saturating_mul(metadata.number_of_frames);
+    let actual = object
+        .element(tags::PIXEL_DATA)
+        .ok()
+        .and_then(|element| element.to_bytes().ok().map(|bytes| bytes.len()))
+        .unwrap_or(0);
+    if actual > expected.next_multiple_of(2) {
+        return Err(RenderError::InvalidPixelDataLength { expected, actual });
+    }
     Ok(())
 }
 
@@ -4318,7 +4348,8 @@ fn normalize_decoded_render_attributes(
             || (is_jpeg2000_transfer_syntax(source_ts_uid) && jpeg2000_uses_mct == Some(false));
         let is_ybr = current_photometric.starts_with("YBR_");
         let target_photometric = if preserves_ybr_on_decode && is_ybr {
-            current_photometric
+            // The decoder gives every sample of every pixel.
+            current_photometric.replace("YBR_FULL_422", "YBR_FULL")
         } else {
             "RGB".to_owned()
         };

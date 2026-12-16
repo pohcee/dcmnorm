@@ -1,17 +1,19 @@
 //! Redaction must not leave another copy of the pixels it covers.
 
 use dcmnorm_core::header::Header;
-use dcmnorm_core::value::DataSetSequence;
+use dcmnorm_core::value::{DataSetSequence, PixelFragmentSequence};
 use dcmnorm_core::{DataElement, PrimitiveValue, Tag, VR};
 use dcmnorm_dictionary::{tags, uids};
 use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
 
 use super::{
-    read_dicom_bytes, redact_dicom_pixels_to_transfer_syntax, render_dicom_to_recompressed_object,
-    write_dataset_as_dicom_bytes, BoundingBox, BoxLength, RenderPipelineOptions,
+    read_dicom_bytes, redact_dicom_pixels_to_transfer_syntax, render_dicom_frame_pixels,
+    render_dicom_to_recompressed_object, write_dataset_as_dicom_bytes, write_dicom_bytes,
+    BoundingBox, BoxLength, RenderPipelineOptions,
 };
 
 const EXPLICIT: &str = uids::EXPLICIT_VR_LITTLE_ENDIAN;
+const BIG_ENDIAN: &str = "1.2.840.10008.1.2.2";
 const PRIVATE_SEQUENCE: Tag = Tag(0x0029, 0x1010);
 const OVERLAY_DATA: Tag = Tag(0x6000, 0x3000);
 
@@ -172,5 +174,291 @@ fn an_image_of_float_pixel_data_alone_is_refused() {
     object.remove_element(tags::PIXEL_DATA);
     let refused =
         redact_dicom_pixels_to_transfer_syntax(&object, EXPLICIT, &left_half(), [0, 0, 0]);
+    assert!(refused.is_err());
+}
+
+/// How the samples of a 10 by 6 image of two frames lie in its native pixel data.
+struct Layout {
+    photometric: &'static str,
+    samples: u16,
+    planar: u16,
+    bits: u16,
+}
+
+const ROWS: usize = 6;
+const COLUMNS: usize = 10;
+const PIXELS: usize = ROWS * COLUMNS;
+const FRAMES: usize = 2;
+
+impl Layout {
+    fn frame_bits(&self) -> usize {
+        let samples = match self.photometric {
+            "YBR_FULL_422" => 2,
+            _ => usize::from(self.samples),
+        };
+        PIXELS * samples * usize::from(self.bits)
+    }
+
+    /// The first bit of every sample that tells something about a pixel of the first frame.
+    fn samples_of(&self, pixel: usize) -> Vec<usize> {
+        let bits = usize::from(self.bits);
+        let samples = usize::from(self.samples);
+        let at = match (self.photometric, self.planar) {
+            // Y1 Y2 Cb Cr for two pixels
+            ("YBR_FULL_422", 0) => {
+                let pair = pixel / 2 * 4;
+                vec![pair + pixel % 2, pair + 2, pair + 3]
+            }
+            ("YBR_FULL_422", _) => {
+                let pair = pixel / 2;
+                vec![pixel, PIXELS + pair, PIXELS * 3 / 2 + pair]
+            }
+            (_, 0) => (0..samples).map(|s| pixel * samples + s).collect(),
+            _ => (0..samples).map(|s| pixel + s * PIXELS).collect(),
+        };
+        at.into_iter().map(|sample| sample * bits).collect()
+    }
+
+    /// For every bit of the pixel data whether it belongs to a pixel for which `covered` holds.
+    fn mask(&self, covered: impl Fn(usize, usize) -> bool) -> Vec<bool> {
+        let frame = self.frame_bits();
+        let mut mask = vec![false; frame * FRAMES];
+        for pixel in (0..PIXELS).filter(|pixel| covered(pixel % COLUMNS, pixel / COLUMNS)) {
+            for start in self.samples_of(pixel) {
+                for bit in start..start + usize::from(self.bits) {
+                    for number in 0..FRAMES {
+                        mask[number * frame + bit] = true;
+                    }
+                }
+            }
+        }
+        mask
+    }
+
+    fn image(&self, data: &[u8], extra: Vec<Element>) -> DefaultDicomObject {
+        let number = |tag, value: u16| DataElement::new(tag, VR::US, PrimitiveValue::from(value));
+        let mut data = data.to_vec();
+        data.resize(data.len().next_multiple_of(2), 0);
+        let vr = if self.bits > 8 { VR::OW } else { VR::OB };
+        let mut elements = vec![
+            number(tags::SAMPLES_PER_PIXEL, self.samples),
+            text(tags::PHOTOMETRIC_INTERPRETATION, VR::CS, self.photometric),
+            text(tags::NUMBER_OF_FRAMES, VR::IS, "2"),
+            number(tags::ROWS, ROWS as u16),
+            number(tags::COLUMNS, COLUMNS as u16),
+            number(tags::BITS_ALLOCATED, self.bits),
+            number(tags::BITS_STORED, self.bits),
+            number(tags::HIGH_BIT, self.bits - 1),
+            bytes(tags::PIXEL_DATA, vr, data),
+        ];
+        if self.samples > 1 {
+            elements.push(number(tags::PLANAR_CONFIGURATION, self.planar));
+        }
+        elements.extend(extra);
+        image(elements)
+    }
+}
+
+/// The bit that PS3.5 8.1.1 numbers `index`: the first one is the least significant.
+fn bit(bytes: &[u8], index: usize) -> bool {
+    bytes[index / 8] >> (index % 8) & 1 == 1
+}
+
+fn noise(bits: usize) -> Vec<u8> {
+    (0..bits.div_ceil(8))
+        .map(|at| (at.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect()
+}
+
+/// `data` with every bit changed that the mask names.
+fn changed(data: &[u8], mask: &[bool]) -> Vec<u8> {
+    let mut data = data.to_vec();
+    for index in (0..mask.len()).filter(|index| mask[*index]) {
+        data[index / 8] ^= 1 << (index % 8);
+    }
+    data
+}
+
+fn boxed(x: i32, y: i32, width: u32, height: u32) -> BoundingBox {
+    let (width, height) = (BoxLength::Pixels(width), BoxLength::Pixels(height));
+    BoundingBox {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+/// Redacts the image and one that differs from it in every covered bit: that has to make no
+/// difference. What isn't covered stays.
+fn assert_painted(layout: &Layout, bounds: BoundingBox, covered: impl Fn(usize, usize) -> bool) {
+    let name = format!(
+        "{} {} bits, planar {}, {bounds:?}",
+        layout.photometric, layout.bits, layout.planar
+    );
+    let mask = layout.mask(covered);
+    assert!(mask.contains(&true) && mask.contains(&false), "{name}");
+    let data = noise(mask.len());
+    let boxes = [bounds];
+    let painted = pixels(&redact(&layout.image(&data, vec![]), &boxes));
+    let other = layout.image(&changed(&data, &mask), vec![]);
+    assert_eq!(painted, pixels(&redact(&other, &boxes)), "{name}");
+    for (index, covered) in mask.iter().enumerate() {
+        if !covered {
+            assert_eq!(
+                bit(&painted, index),
+                bit(&data, index),
+                "{name}: bit {index}"
+            );
+        }
+    }
+}
+
+const fn layout(photometric: &'static str, samples: u16, planar: u16, bits: u16) -> Layout {
+    Layout {
+        photometric,
+        samples,
+        planar,
+        bits,
+    }
+}
+
+#[test]
+fn a_box_covers_the_same_pixels_in_every_layout() {
+    for layout in [
+        layout("MONOCHROME2", 1, 0, 8),
+        layout("MONOCHROME2", 1, 0, 16),
+        layout("PALETTE COLOR", 1, 0, 8),
+        layout("PALETTE COLOR", 1, 0, 16),
+        layout("RGB", 3, 0, 8),
+        layout("RGB", 3, 1, 8),
+        layout("RGB", 3, 0, 16),
+        layout("RGB", 3, 1, 16),
+        layout("YBR_FULL", 3, 0, 8),
+        layout("YBR_FULL", 3, 1, 8),
+        layout("YBR_FULL_422", 3, 0, 8),
+        layout("YBR_FULL_422", 3, 1, 8),
+    ] {
+        let pairs = layout.photometric == "YBR_FULL_422";
+        assert_painted(&layout, boxed(0, 2, 10, 3), |_, y| (2..5).contains(&y));
+        // Two pixels of a pair share their color, so the box takes both or none.
+        let columns = if pairs { 2..8 } else { 3..7 };
+        assert_painted(&layout, boxed(3, 1, 4, 3), |x, y| {
+            columns.contains(&x) && (1..4).contains(&y)
+        });
+        assert_painted(&layout, boxed(-2, -1, 2, 1), |x, y| x >= 8 && y == 5);
+    }
+}
+
+/// Black and white as the file has them, not as three numbers that mean RGB.
+#[test]
+fn a_box_has_its_color_in_ybr_images_too() {
+    for photometric in ["YBR_FULL", "YBR_FULL_422"] {
+        let layout = layout(photometric, 3, 0, 8);
+        let object = layout.image(&noise(layout.frame_bits() * FRAMES), vec![]);
+        for (color, wanted) in [
+            ([0; 3], [0; 3]),
+            ([255; 3], [255; 3]),
+            ([200, 30, 30], [200, 30, 30]),
+        ] {
+            let boxes = [boxed(0, 0, 10, 6)];
+            let redacted =
+                redact_dicom_pixels_to_transfer_syntax(&object, EXPLICIT, &boxes, color).unwrap();
+            let seen = render_dicom_frame_pixels(&redacted, &Default::default()).unwrap();
+            for (seen, wanted) in seen.bytes.iter().zip(wanted.iter().cycle()) {
+                assert!(
+                    seen.abs_diff(*wanted) <= 2,
+                    "{photometric}: {seen} for {wanted}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_big_endian_file_is_redacted_as_any_other() {
+    for layout in [layout("MONOCHROME2", 1, 0, 16), layout("RGB", 3, 0, 16)] {
+        let object = layout.image(&noise(layout.frame_bits() * FRAMES), vec![]);
+        let boxes = [boxed(3, 1, 4, 3)];
+        let expected = pixels(&redact(&object, &boxes));
+        let mut big =
+            redact_dicom_pixels_to_transfer_syntax(&object, BIG_ENDIAN, &boxes, [0; 3]).unwrap();
+        let big = read_dicom_bytes(write_dicom_bytes(&mut big).unwrap()).unwrap();
+        assert_eq!(pixels(&big), expected);
+        let mut source = super::transcode_dcmnorm_object(&object, BIG_ENDIAN).unwrap();
+        let source = read_dicom_bytes(write_dicom_bytes(&mut source).unwrap()).unwrap();
+        assert_eq!(pixels(&redact(&source, &boxes)), expected);
+    }
+}
+
+/// Nothing is written of pixels that would not be painted.
+#[test]
+fn a_layout_that_is_not_painted_is_refused() {
+    for layout in [
+        layout("MONOCHROME2", 1, 0, 32),
+        layout("MONOCHROME2", 1, 0, 64),
+        layout("CMYK", 4, 0, 8),
+        layout("RGB", 3, 2, 8),
+        layout("RGB", 3, 0, 1),
+        layout("YBR_FULL_422", 3, 0, 16),
+        layout("YBR_PARTIAL_422", 3, 0, 8),
+        layout("YBR_PARTIAL_420", 3, 0, 8),
+    ] {
+        let object = layout.image(&noise(layout.frame_bits() * FRAMES), vec![]);
+        let refused =
+            redact_dicom_pixels_to_transfer_syntax(&object, EXPLICIT, &left_half(), [0; 3]);
+        assert!(refused.is_err(), "{} {}", layout.photometric, layout.bits);
+    }
+}
+
+/// RLE holds every sample of every pixel, also where the file says YBR_FULL_422.
+#[test]
+fn subsampled_is_what_the_pixel_data_is_not_what_it_says() {
+    let full = layout("YBR_FULL", 3, 1, 8);
+    let data = noise(full.frame_bits() * FRAMES);
+    let frames = data.chunks(PIXELS * 3).map(|frame| {
+        let segments = frame.chunks(PIXELS).map(|plane| {
+            let mut segment = vec![PIXELS as u8 - 1];
+            segment.extend_from_slice(plane);
+            segment.push(0);
+            segment
+        });
+        let length = PIXELS as u32 + 2;
+        let mut header = vec![3, 64, 64 + length, 64 + 2 * length];
+        header.resize(16, 0);
+        let header = header.iter().flat_map(|word: &u32| word.to_le_bytes());
+        header.chain(segments.flatten()).collect()
+    });
+    let says = layout("YBR_FULL_422", 3, 0, 8);
+    let mut object = says.image(&[], vec![]);
+    object.put(DataElement::new(
+        tags::PIXEL_DATA,
+        VR::OB,
+        PixelFragmentSequence::new(Vec::new(), frames.collect::<Vec<Vec<u8>>>()),
+    ));
+    object.meta_mut().transfer_syntax = uids::RLE_LOSSLESS.to_owned();
+    let redacted = redact(&object, &[boxed(3, 1, 4, 3)]);
+    assert_eq!(
+        redacted
+            .element(tags::PHOTOMETRIC_INTERPRETATION)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "YBR_FULL"
+    );
+    let painted = pixels(&redacted);
+    for (index, painted) in painted.iter().enumerate() {
+        let (frame, rest) = (index / (PIXELS * 3), index % (PIXELS * 3));
+        let (pixel, sample) = (rest / 3, rest % 3);
+        let covered = (3..7).contains(&(pixel % COLUMNS)) && (1..4).contains(&(pixel / COLUMNS));
+        let wanted = match covered {
+            true => [0, 128, 128][sample],
+            false => data[frame * PIXELS * 3 + sample * PIXELS + pixel],
+        };
+        assert_eq!(*painted, wanted, "{index}");
+    }
+    // An uncompressed file that says so too can't be painted: which of both is wrong?
+    let native = says.image(&data, vec![]);
+    let refused = redact_dicom_pixels_to_transfer_syntax(&native, EXPLICIT, &left_half(), [0; 3]);
     assert!(refused.is_err());
 }

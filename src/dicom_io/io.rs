@@ -2497,7 +2497,7 @@ pub(super) fn remove_encapsulation_sidecar_attributes(object: &mut DefaultDicomO
     object.remove_element(Tag(0x7FE0, 0x0003));
 }
 
-fn native_pixel_value_from_little_endian_bytes(
+pub(super) fn native_pixel_value_from_little_endian_bytes(
     bytes: Vec<u8>,
     bits_allocated: u16,
 ) -> Result<PrimitiveValue, TranscodeError> {
@@ -2574,7 +2574,8 @@ pub(super) fn normalize_decoded_pixel_data_attributes(
             || (is_jpeg2000_transfer_syntax(source_ts_uid) && jpeg2000_uses_mct == Some(false));
         let is_ybr = current_photometric.starts_with("YBR_");
         let target_photometric = if preserves_ybr_on_decode && is_ybr {
-            current_photometric
+            // The decoder gives every sample of every pixel.
+            current_photometric.replace("YBR_FULL_422", "YBR_FULL")
         } else {
             "RGB".to_owned()
         };
