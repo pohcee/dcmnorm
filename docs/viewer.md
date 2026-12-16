@@ -393,7 +393,7 @@ the console and not used.
 ```ts
 stores: {
   protocols?:     { list(): Promise<Protocol[]>; create(p); update(id, p, version); remove(id); reorder(scope, ids) },
-  registrations?: { list(studyUids: string[]); put(r); remove(id); storeToStudy?(id) },
+  registrations?: { list(studyUids: string[]); put(r); remove(id, version); storeToStudy?(id) },
   preferences?:   { load(): Promise<object>; save(partial): Promise<void> },
   identity?:      { current(): { name: string; id?: string } | null },
 }
@@ -405,8 +405,16 @@ stores: {
   the stored one is newer. Without this store the reader's protocols are kept in the browser.
 - **`registrations`**: `put` gets a record with an `id`, the same one for the same pair of frames, and random where it is
   new. "Save registration to study" calls `storeToStudy(id)`; without that method it goes through the sink, if that takes
-  `reg`, and else isn't offered. A registration made while `allow.registrationStore` was false gets an `id` and goes to `put`
-  first. `put`, `remove` and `storeToStudy` can refuse by rejecting or with `false`.
+  `reg`, and else isn't offered. `put`, `remove` and `storeToStudy` can refuse by rejecting or with `false`.
+  **Versions:** `put` and `remove` get the `version` of the record the reader saw. A host that keeps versions answers `put`
+  with the stored record, and rejects with `{ status: 409, registration }`, the stored one, when that is newer: it is shown,
+  and the next change carries its version. A `put` without a `version` is a new record: when there is one of that `id` or that
+  pair already, reject it the same way. (A host that gives no versions never gets one.)
+  **Made while `allow.registrationStore` was false:** such a registration stays on the page, and its version with it. Once the
+  store is allowed, the reader's next change of it, or "Save registration to study", asks `list` again and then sends it to
+  `put` as a new record. When the host has one of the pair, nothing is sent: the host's is shown, and the reader is told that
+  theirs was not saved. Resetting it removes the host's of that pair too. While the store isn't allowed, the host is asked
+  nothing, so a reset then only counts on the page.
 - **`preferences`**: the reader's own settings, `sidebarTab` and, without `identity`, `readerName`. `save` gets only what
   changed. Without this store they are in the browser's localStorage. Never patient data.
 - **`identity`**: who reads and saves. When it gives no name, fails or doesn't answer, the viewer asks for one, and says

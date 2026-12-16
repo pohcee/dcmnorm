@@ -79,17 +79,23 @@ async function twoStudies(page) {
     if (!grid.paneLink.enabled) grid.paneLink.setEnabled(true);
   }, FIRST);
   await expect(pane(page, 1).locator(".hud-quality")).toHaveText(/lossless/i);
-  // The sidebar scrolls to the active pane's series, and a scroll closes a menu.
-  await page.evaluate(() => globalThis.DV.viewportGrid.setActiveIndex(1));
-  const shown = $(page, ".thumb-item.active").last();
-  let last = -1;
-  await expect
-    .poll(async () => {
-      const before = last;
-      last = (await shown.boundingBox()).y;
-      return last === before;
-    })
-    .toBe(true);
+  // The sidebar glides to the active pane's series, a moment after the pane is active, and a scroll closes a menu.
+  await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        let quiet;
+        const wait = () => {
+          clearTimeout(quiet);
+          quiet = setTimeout(() => {
+            document.removeEventListener("scroll", wait, true);
+            resolve();
+          }, 400);
+        };
+        document.addEventListener("scroll", wait, true);
+        globalThis.DV.viewportGrid.setActiveIndex(1);
+        wait();
+      }),
+  );
 }
 // An entry of the second pane's Registration menu.
 async function registrationEntry(page, text) {
@@ -1144,6 +1150,53 @@ test.describe("the other stores", () => {
     expect(await calls()).toEqual([["store", id]]);
     await (await registrationEntry(page, "Reset registration")).click();
     await expect.poll(calls).toContainEqual(["remove", id]);
+  });
+
+  test("registrations: one made while switched off is not written over the host's: theirs is shown", async ({ page }) => {
+    await hostPage(page);
+    await page.evaluate((studyUid) => {
+      const db = (window.__db = new Map());
+      window.__calls = [];
+      const check = ({ id, version }) => {
+        const held = db.get(id);
+        if (held && held.version !== version) throw { status: 409, registration: held };
+      };
+      const registrations = {
+        list: async () => [...db.values()],
+        put: async (record) => {
+          window.__calls.push(["put", record.id, record.version]);
+          check(record);
+          const saved = { ...record, version: (record.version || 0) + 1 };
+          db.set(record.id, saved);
+          return saved;
+        },
+        remove: async (id, version) => {
+          window.__calls.push(["remove", id, version]);
+          check({ id, version });
+          db.delete(id);
+        },
+      };
+      return window.__host.open({ studyUid, stores: { registrations } });
+    }, FIRST);
+    await twoStudies(page);
+    const calls = () => page.evaluate(() => window.__calls.splice(0));
+    const resync = async () => (await registrationEntry(page, "Re-sync here")).click();
+    await resync();
+    let id;
+    await expect.poll(async () => ([[, id] = []] = await calls()) && !!id).toBe(true);
+    await resync();
+    await expect.poll(calls).toEqual([["put", id, 1]]);
+    await configure(page, { allow: { registrationStore: false } });
+    await resync();
+    await configure(page, { allow: { registrationStore: true } });
+    await resync();
+    await expect($(page, "#status-text")).toContainText("Another registration of these series is stored already");
+    expect(await calls()).toEqual([]);
+    await resync();
+    await expect.poll(calls).toEqual([["put", id, 2]]);
+    await (await registrationEntry(page, "Reset registration")).click();
+    await expect.poll(calls).toContainEqual(["remove", id, 3]);
+    expect(await page.evaluate(() => window.__db.size)).toBe(0);
   });
 
   test("registrations: the host's list is asked for when its store is switched on", async ({ page }) => {
