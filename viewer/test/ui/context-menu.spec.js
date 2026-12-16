@@ -70,14 +70,18 @@ test("a scroll of the page, or of an element around the viewer, closes the menu;
         "#around { height: 370px; overflow: auto; } #viewer { height: 360px; }",
     },
   });
-  const scroll = (selector) =>
-    page.evaluate((s) => {
+  const scroll = (selector, by = 5) =>
+    page.evaluate(([s, px]) => {
       const el = s ? document.querySelector(s) : document.scrollingElement;
-      el.scrollTop += 5;
+      el.scrollTop += px;
       return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    }, selector);
+    }, [selector, by]);
   for (const [selector, stays] of [["#own", true], ["#around", false], ["", false]]) {
-    await rightClick(page, 0);
+    // click() scrolls the pane to where it presses, and that scroll's event can come after the menu is open.
+    await page.evaluate(() => document.getElementById("viewer").scrollIntoView({ block: "nearest" }));
+    await scroll(selector, 0);
+    const box = await page.locator("#viewer .viewport-pane").first().boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + 100, { button: "right" });
     await expect(menu(page)).toBeVisible();
     await page.evaluate(() => window.__scrolled.splice(0));
     await scroll(selector);
