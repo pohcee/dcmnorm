@@ -177,6 +177,11 @@ interface StudyChanges {
 - After `revoked` every open handle of that study has been told. With the reason `access` or `signed-out`, `open` then refuses
   the study until the person may see it again: with `DV_ACCESS_DENIED`, or with `DV_STUDY_NOT_FOUND` where the host has deleted
   it. A host that gives access back does so by allowing `open` again, not through the old handle.
+- `changes` MAY throw three codes. `DV_ACCESS_DENIED` and `DV_STUDY_NOT_FOUND` are the host's last word: the viewer ends the
+  session at once, as on `revoked` with the reason `access`, whichever study of the session they are about (the open one or a
+  prior). Everything that may pass MUST be `DV_STORAGE_FAILED`; the viewer keeps what it shows and asks again.
+- A host that cleared its storage MUST send `revoked` with the reason `storage-cleared`. If that event was lost, all that the
+  viewer learns is that `changes` refuses the study, and it can't tell its reader more than `access`.
 
 ### 3.3 Headers
 
