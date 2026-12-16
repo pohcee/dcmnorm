@@ -4081,7 +4081,8 @@ class ViewportController {
           selectedOverlayIndex: cachedFrame.selectedOverlayIndex,
           passthrough: cachedFrame.passthrough,
         };
-        if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) {
+        // Or the pane went into MPR or 3D while this read: a late picture would hide that view's canvas.
+        if (this.mprController.active || !this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) {
           return;
         }
         this.setViewerImageSource(imageSrc, cachedFrame.mimeType, { sourceTransferSyntaxUid, passthrough: cachedFrame.passthrough, paintSource: "opfs" });
@@ -4184,7 +4185,8 @@ class ViewportController {
       ).catch((error) => console.warn("[viewer] OPFS frame cache write failed", error));
     }
 
-    if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) {
+    // Or the pane went into MPR or 3D while the render was on its way: a late picture would hide that view's canvas.
+    if (this.mprController.active || !this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) {
       return;
     }
 
@@ -5017,8 +5019,13 @@ class ViewportController {
 
     if (this._gpuFrameTextureKey !== frameKey) {
       const cacheKey = this._gpuFrameCacheKey(selected, requestFrameIndex);
-      // The same frame in another pane of this window: taken as it is, no read, decode or upload.
-      const adopted = await renderer.adoptSharedTexture("frame", cacheKey);
+      // _gpuFrameTextureKey names the frame the renderer's frame slot holds and must never disagree with it, on any
+      // return: it is set as soon as the slot holds this frame (before any check of the selection) and cleared before
+      // a call that can replace the slot and then fail or return late.
+      // The same frame in another pane of this window: taken as it is, no read, decode or upload. If the wait for that
+      // pane's upload outlasts the selection, the slot is left as it was.
+      const adopted = await renderer.adoptSharedTexture("frame", cacheKey, { isWanted: () => !stale() });
+      if (adopted) this._gpuFrameTextureKey = frameKey;
       const cached = adopted ? null : await this._getCachedGpuFrameTexture(cacheKey, selected, requestFrameIndex);
       if (stale()) {
         return false;
@@ -5026,8 +5033,8 @@ class ViewportController {
 
       if (adopted) {
         frameMeta = adopted;
-        this._gpuFrameTextureKey = frameKey;
       } else if (cached) {
+        this._gpuFrameTextureKey = null;
         frameMeta = await renderer.uploadFrameTextureAuto(cached.meta, cached.dataBytes, {
           textureKey: cacheKey,
           onDecoded: (samples, effectiveIntercept) => this._cacheDecodedGpuFrameTexture(cacheKey, cached.meta, samples, effectiveIntercept),
@@ -5046,6 +5053,7 @@ class ViewportController {
         if (stale()) {
           return false;
         }
+        this._gpuFrameTextureKey = null;
         frameMeta = await renderer.uploadFrameTextureAuto(fullResponse.texture, fullResponse.dataBytes, {
           textureKey: cacheKey,
           onDecoded: (samples, effectiveIntercept) => this._cacheDecodedGpuFrameTexture(cacheKey, fullResponse.texture, samples, effectiveIntercept),

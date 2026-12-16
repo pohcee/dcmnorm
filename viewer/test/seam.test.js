@@ -367,6 +367,39 @@ test("remote-capable source drives gated paths", async (t) => {
     inner.close();
   });
 
+  await t.test("a lossy picture that arrives after the pane went into MPR or 3D is not shown; after leaving MPR the right slice is", async () => {
+    const inner = await openWasm();
+    const remote = new FakeRemoteSource(inner);
+    const renders = [];
+    let release;
+    let held = new Promise((resolve) => { release = resolve; });
+    const request = remote.wsRequest.bind(remote);
+    remote.wsRequest = (action, payload, opts) => {
+      if (action !== "studies.render") return request(action, payload, opts);
+      renders.push(payload.sopInstanceUID);
+      const pending = request(action, payload, opts);
+      const late = held.then(() => pending);
+      late.requestId = pending.requestId;
+      return late;
+    };
+    const { pane } = await loadPane(remote, { seriesNumber: 1, gpu: false });
+    const shown = [];
+    pane.setViewerImageSource = (src) => shown.push(src);
+    const first = pane._renderCurrentSeriesImage();
+    for (let i = 0; i < 50 && renders.length < 1; i += 1) await tick();
+    pane.mprController.active = true; // the pane went into MPR or 3D while the render was on its way
+    release();
+    await first;
+    assert.deepEqual(shown, [], "the late picture stays off the MPR canvas");
+    // back out of MPR: the slice the pane shows is drawn
+    pane.mprController.active = false;
+    held = Promise.resolve();
+    await pane._renderCurrentSeriesImage();
+    assert.equal(shown.length, 1);
+    assert.equal(renders.at(-1), pane.getSelectedImageInstance().sopInstanceUID);
+    inner.close();
+  });
+
   await t.test("the same pane over the WasmSource (textureFirst): the texture only, no render", async () => {
     const inner = await openWasm();
     const asked = recorded(inner);

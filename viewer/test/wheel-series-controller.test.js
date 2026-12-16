@@ -116,3 +116,90 @@ test("a 2D slice that loaded while the pane went into MPR or 3D is not drawn ove
   assert.equal(await make()._renderCurrentSeriesImageViaGpu(args), true);
   assert.deepEqual(drawn, ["resize", "drawFrame"]);
 });
+
+// A frame slot that holds one frame at a time, as the renderer's does; adoptSharedTexture waits on `hold`.
+function slotRenderer() {
+  const r = {
+    slot: "a",
+    frameMeta: { lossless: true },
+    hold: null,
+    drawn: [],
+    async adoptSharedTexture(kind, key, { isWanted } = {}) {
+      if (r.hold) await r.hold;
+      if (isWanted && !isWanted()) return null;
+      r.slot = key;
+      return { lossless: true };
+    },
+    async uploadFrameTextureAuto(meta) {
+      r.slot = meta.key;
+      if (r.failUpload) throw new Error("upload failed");
+      return { lossless: true };
+    },
+    resize() {},
+    drawFrame() { r.drawn.push(r.slot); },
+  };
+  return r;
+}
+
+function slotPane(VC, renderer, state) {
+  const pane = Object.create(VC.prototype);
+  Object.assign(pane, {
+    mprController: { active: false, ensureGpuRenderer: () => renderer, isResidentVolumeFor: () => false },
+    selectedFrameIndex: 0,
+    _gpuFrameTextureKey: "a:0",
+    getSelectedImageInstance: () => ({ seriesInstanceUID: "s", sopInstanceUID: state.sop }),
+    _gpuFrameCacheKey: (selected) => selected.sopInstanceUID,
+    _getCachedGpuFrameTexture: async (key) => ({ meta: { key }, dataBytes: new Uint8Array(0) }),
+    _cacheDecodedGpuFrameTexture() {},
+    studyStore: { markInstanceFrameLosslessCached() {} },
+    askedWindow: () => null,
+    _resolveGpuTierSeriesInfo: () => null,
+    _gpuFrameFitZoom: () => 1,
+    showGpuCanvas: () => true,
+    applyViewerImageState() {},
+    applyPresentationStateVisualsForCurrentImage() {},
+    updateOverlayToolbar() {},
+    updateQualityHud() {},
+  });
+  return pane;
+}
+const frameArgs = (sop) => ({ selected: { seriesInstanceUID: "s", sopInstanceUID: sop }, requestFrameIndex: 0, finishRenderUi() {}, sourceTransferSyntaxUid: null });
+
+test("a held shared upload that the reader steps back from leaves the frame slot and its key agreeing: a window change draws the right frame", async () => {
+  const VC = load();
+  const renderer = slotRenderer();
+  const state = { sop: "b" };
+  const pane = slotPane(VC, renderer, state);
+  let release;
+  renderer.hold = new Promise((resolve) => { release = resolve; });
+  const late = pane._renderCurrentSeriesImageViaGpu(frameArgs("b")); // waits for the other pane's upload of b
+  state.sop = "a"; // the reader steps back meanwhile
+  release();
+  assert.equal(await late, false);
+  renderer.hold = null;
+  // the window changes on a (the redraw asks for frame a again)
+  assert.equal(await pane._renderCurrentSeriesImageViaGpu(frameArgs("a")), true);
+  assert.deepEqual(renderer.drawn, ["a"], "a's own pixels");
+});
+
+test("an upload that replaces the slot and then ends late or fails never leaves the old frame's key on another frame's texture", async () => {
+  const VC = load();
+  for (const failUpload of [false, true]) {
+    const renderer = slotRenderer();
+    renderer.failUpload = failUpload;
+    const state = { sop: "b" };
+    const pane = slotPane(VC, renderer, state);
+    const original = renderer.uploadFrameTextureAuto;
+    renderer.uploadFrameTextureAuto = async (meta, ...rest) => {
+      try { return await original(meta, ...rest); } finally { state.sop = "a"; }
+    };
+    renderer.adoptSharedTexture = async () => null;
+    await pane._renderCurrentSeriesImageViaGpu(frameArgs("b")).catch(() => {});
+    const key = pane._gpuFrameTextureKey;
+    assert.ok(key === null || key === `${renderer.slot}:0`, `key ${key} with slot ${renderer.slot} (fail ${failUpload})`);
+    renderer.uploadFrameTextureAuto = original;
+    renderer.failUpload = false;
+    await pane._renderCurrentSeriesImageViaGpu(frameArgs("a"));
+    assert.equal(renderer.drawn[renderer.drawn.length - 1], "a");
+  }
+});
