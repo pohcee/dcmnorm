@@ -1,0 +1,338 @@
+"use strict";
+// A host's extensions without a page (src/extensions/registry.js): what each one adds is its own, a shortcut belongs to
+// one command, and one that fails in any way is switched off with all it added. What they do on the page is
+// test/ui/extensions.spec.js.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+
+const registry = () => import("../src/extensions/registry.js");
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+// A registry over `extensions`, started; viewerKeys: { key: the viewer's command }.
+async function started(extensions, { viewerKeys = {}, view = {}, beforeMs } = {}) {
+  const { createRegistry } = await registry();
+  const log = { warned: [], failed: [], removed: [], changes: 0 };
+  const reg = createRegistry({
+    view: { state: () => ({}), open: async () => true, capture: async () => null, annotations: () => [], keyImages: () => [], ...view },
+    viewerKey: (key) => viewerKeys[key] || null,
+    warn: (text) => log.warned.push(text),
+    onFail: (id, what, error) => log.failed.push({ id, what, error: error.message }),
+    onChange: () => log.changes++,
+    onRemove: (item) => log.removed.push(`${item.kind} ${item.extension}`),
+    beforeMs,
+  });
+  reg.start(extensions);
+  return { reg, log };
+}
+const extension = (id, activate) => ({ id, activate });
+const command = (more = {}) => ({ id: "go", title: "Go", run() {}, ...more });
+
+test("everything an extension adds carries its owner, in the order asked for", async () => {
+  const { reg, log } = await started([
+    extension("host.a", ({ session }) => {
+      session.commands.register(command({ icon: "send", shortcut: "n" }));
+      session.toolbar.add({ command: "go", group: "notes", order: 2 });
+      session.paneMenu.add({ command: "go" });
+      session.panels.add({ id: "p", title: "P", side: "left", mount() {}, unmount() {} });
+      session.badges.add({ target: "series", text: () => "1" });
+      session.overlay.add({ corner: "tl", text: () => "x" });
+      session.before("close", async () => true);
+    }),
+    extension("host.b", ({ session }) => {
+      session.commands.register(command());
+      session.toolbar.add({ command: "go", group: "notes", order: 1 });
+    }),
+  ]);
+  for (const kind of ["command", "toolbar", "menu", "panel", "badge", "overlay", "before"])
+    assert.equal(reg.list(kind)[0].extension, kind === "toolbar" ? "host.b" : "host.a", kind);
+  assert.deepEqual(reg.list("command").map((c) => c.key), ["host.a/go", "host.b/go"]);
+  assert.equal(reg.list("toolbar")[1].command, reg.list("command")[0]);
+  assert.deepEqual([...reg.keys.keys()], ["N"]);
+  assert.deepEqual(log.warned, []);
+  assert.deepEqual(log.failed, []);
+});
+
+test("ctx.session has what the contract names and nothing else, and can't be changed", async () => {
+  let ctx;
+  await started([extension("host.a", (given) => (ctx = given))]);
+  assert.deepEqual(Object.keys(ctx).sort(), ["session", "signal"]);
+  const names = ["annotations", "badges", "before", "commands", "keyImages", "overlay", "paneMenu", "panels", "toolbar", "view"];
+  assert.deepEqual(Object.keys(ctx.session).sort(), names);
+  assert.deepEqual(Object.keys(ctx.session.view).sort(), ["capture", "open", "state"]);
+  for (const part of [ctx, ctx.session, ...Object.values(ctx.session)]) assert.ok(Object.isFrozen(part));
+});
+
+test("what an extension is told is a copy: changing it changes nothing here", async () => {
+  const held = { state: { study: "1", window: { center: 1, width: 2 } }, list: [{ id: "m" }] };
+  let session;
+  const view = { state: () => held.state, annotations: () => held.list, keyImages: () => held.list };
+  await started([extension("host.a", (ctx) => ({ session } = ctx) && undefined)], { view });
+  session.view.state().window.center = 9;
+  session.annotations.list()[0].id = "other";
+  session.keyImages.list().length = 0;
+  assert.deepEqual(held, { state: { study: "1", window: { center: 1, width: 2 } }, list: [{ id: "m" }] });
+});
+
+test("a shortcut that clashes is refused, with both named; the command stays", async () => {
+  const { reg, log } = await started(
+    [
+      extension("host.a", ({ session }) => {
+        session.commands.register(command({ id: "one", shortcut: "Ctrl+J" }));
+        session.commands.register(command({ id: "two", shortcut: "ctrl+j" }));
+        session.commands.register(command({ id: "three", shortcut: "K" }));
+        session.commands.register(command({ id: "four", shortcut: "nokey" }));
+      }),
+      extension("host.b", ({ session }) => session.commands.register(command({ shortcut: "Ctrl+J" }))),
+    ],
+    { viewerKeys: { K: "key-image" } },
+  );
+  assert.deepEqual([...reg.keys].map(([key, c]) => [key, c.key]), [["Ctrl+J", "host.a/one"]]);
+  assert.equal(reg.list("command").length, 5);
+  assert.deepEqual(log.failed, []);
+  assert.equal(log.warned.length, 4);
+  const said = (text, ...names) => names.forEach((name) => assert.ok(text.includes(name), `${name} in: ${text}`));
+  said(log.warned[0], "Ctrl+J", "host.a/one", "host.a/two");
+  said(log.warned[1], "K", "key-image", "host.a/three");
+  said(log.warned[2], "nokey", "host.a/four");
+  said(log.warned[3], "Ctrl+J", "host.a/one", "host.b/go");
+});
+
+test("a key the viewer's config takes later is the config's, and comes back when it is free", async () => {
+  const viewerKeys = {};
+  const { reg, log } = await started(
+    [extension("host.a", ({ session }) => session.commands.register(command({ shortcut: "N" })))],
+    { viewerKeys },
+  );
+  assert.equal(reg.keys.size, 1);
+  viewerKeys.N = "tool-zoom";
+  reg.rebind();
+  reg.rebind();
+  assert.equal(reg.keys.size, 0);
+  assert.equal(log.warned.length, 1);
+  assert.match(log.warned[0], /host\.a\/go.*N .*tool-zoom/);
+  delete viewerKeys.N;
+  reg.rebind();
+  assert.equal(reg.keys.get("N").key, "host.a/go");
+});
+
+test("one that throws in activate is switched off with all it had added; the others go on", async () => {
+  let signal;
+  const { reg, log } = await started([
+    extension("host.bad", ({ session, signal: s }) => {
+      signal = s;
+      session.commands.register(command({ shortcut: "N" }));
+      session.panels.add({ id: "p", title: "P", side: "top", mount() {}, unmount() {} });
+      throw new Error("no");
+    }),
+    extension("host.good", ({ session }) => session.commands.register(command({ shortcut: "N" }))),
+  ]);
+  assert.deepEqual(log.failed, [{ id: "host.bad", what: "activate", error: "no" }]);
+  assert.deepEqual(log.removed, ["command host.bad", "panel host.bad"]);
+  assert.deepEqual(reg.list("command").map((c) => c.extension), ["host.good"]);
+  assert.equal(reg.keys.get("N").extension, "host.good");
+  assert.equal(signal.aborted, true);
+});
+
+test("every way to fail counts: a throw, a rejection, a rejection much later, a text that is none", async () => {
+  const ways = {
+    "a command throws": [(s) => s.commands.register(command({ run() { throw new Error("x"); } })), (r) => r.run(r.list("command")[0])],
+    "a command rejects": [(s) => s.commands.register(command({ run: async () => { await tick(); throw new Error("x"); } })), (r) => r.run(r.list("command")[0])],
+    "when throws": [(s) => s.commands.register(command({ when() { throw new Error("x"); } })), (r) => assert.equal(r.enabled(r.list("command")[0]), false)],
+    "a badge throws": [(s) => s.badges.add({ target: "series", text() { throw new Error("x"); } }), (r) => assert.equal(r.text(r.list("badge")[0], {}), "")],
+    "a badge gives a number": [(s) => s.badges.add({ target: "series", text: () => 5 }), (r) => assert.equal(r.text(r.list("badge")[0], {}), "")],
+    "an overlay rejects": [(s) => s.overlay.add({ corner: "tl", text: async () => { throw new Error("x"); } }), (r) => assert.equal(r.text(r.list("overlay")[0], {}), "")],
+    "a thenable throws": [(s) => s.commands.register(command({ run: () => ({ then() { throw new Error("x"); } }) })), (r) => r.run(r.list("command")[0])],
+    "nothing to throw": [(s) => s.commands.register(command({ run() { throw undefined; } })), (r) => r.run(r.list("command")[0])],
+  };
+  for (const [name, [add, use]] of Object.entries(ways)) {
+    const { createRegistry } = await registry();
+    const failed = [];
+    const reg = createRegistry({ view: {}, warn() {}, onFail: (id, what) => failed.push(`${id}: ${what}`) });
+    reg.start([extension("host.a", ({ session }) => add(session))]);
+    use(reg);
+    await tick();
+    await tick();
+    assert.equal(failed.length, 1, name);
+    for (const kind of ["command", "badge", "overlay"]) assert.equal(reg.list(kind).length, 0, name);
+  }
+});
+
+test("an activate that rejects is switched off as one that throws", async () => {
+  const { reg, log } = await started([
+    extension("host.a", async ({ session }) => {
+      session.commands.register(command());
+      await tick();
+      throw new Error("late");
+    }),
+  ]);
+  assert.equal(reg.list("command").length, 1);
+  await tick();
+  await tick();
+  assert.deepEqual(log.failed, [{ id: "host.a", what: "activate", error: "late" }]);
+  assert.equal(reg.list("command").length, 0);
+});
+
+test("switched off in the middle of something, an extension adds and learns nothing more", async () => {
+  let session;
+  let opened = 0;
+  let answer;
+  const view = {
+    state: () => ({ study: "1" }),
+    open: async () => ++opened > 0,
+    capture: () => new Promise((resolve) => (answer = resolve)),
+    annotations: () => [{ id: "m" }],
+    keyImages: () => [{ sop: "1" }],
+  };
+  const { reg, log } = await started(
+    [
+      extension("host.a", (ctx) => {
+        session = ctx.session;
+        session.commands.register(command({ run() { throw new Error("x"); } }));
+      }),
+    ],
+    { view },
+  );
+  const capture = session.view.capture(0);
+  reg.run(reg.list("command")[0]);
+  answer("a picture");
+  assert.equal(await capture, null);
+  session.commands.register(command({ id: "again" }));
+  session.panels.add({ id: "p", title: "P", side: "left", mount() {}, unmount() {} });
+  session.before("close", () => false);
+  assert.equal(reg.list("command").length + reg.list("panel").length, 0);
+  assert.equal(reg.asks("close"), false);
+  assert.equal(session.view.state(), null);
+  assert.equal(await session.view.open({ series: "1" }), false);
+  assert.equal(opened, 0);
+  assert.deepEqual(session.annotations.list(), []);
+  assert.deepEqual(session.keyImages.list(), []);
+  assert.equal(log.failed.length, 1);
+});
+
+test("its functions are called on what it gave, and see nothing of the viewer's", async () => {
+  const seen = [];
+  const see = (self) => void seen.push(self.mine);
+  const { reg } = await started([
+    extension("host.a", ({ session }) => {
+      session.commands.register({ ...command(), mine: 1, when() { see(this); return true; }, run() { see(this); } });
+      session.badges.add({ target: "pane", mine: 2, text(ref) { see(this); ref.study = "other"; return "x"; } });
+    }),
+  ]);
+  reg.run(reg.list("command")[0]);
+  const ref = { study: "1" };
+  assert.equal(reg.text(reg.list("badge")[0], ref), "x");
+  assert.deepEqual([seen, ref], [[1, 1, 2], { study: "1" }]);
+});
+
+test("a command runs only while `when` says so", async () => {
+  let on = false;
+  let runs = 0;
+  const { reg } = await started([
+    extension("host.a", ({ session }) => session.commands.register(command({ when: () => on, run: () => void runs++ }))),
+  ]);
+  const [go] = reg.list("command");
+  reg.run(go);
+  assert.deepEqual([reg.enabled(go), runs], [false, 0]);
+  on = true;
+  reg.run(go);
+  assert.deepEqual([reg.enabled(go), runs], [true, 1]);
+});
+
+test("a mistake in what is added is the extension's error, with its name", async () => {
+  const mistakes = {
+    "no run": (s) => s.commands.register({ id: "go", title: "Go" }),
+    "no title": (s) => s.commands.register({ id: "go", run() {} }),
+    "the same id twice": (s) => [1, 2].forEach(() => s.commands.register(command())),
+    "a command it has not": (s) => s.toolbar.add({ command: "nope", group: "a" }),
+    "another corner": (s) => s.overlay.add({ corner: "middle", text: () => "" }),
+    "another side": (s) => s.panels.add({ id: "p", title: "P", side: "bottom", mount() {}, unmount() {} }),
+    "a panel without unmount": (s) => s.panels.add({ id: "p", title: "P", side: "left", mount() {} }),
+    "another target": (s) => s.badges.add({ target: "image", text: () => "" }),
+    "another moment": (s) => s.before("save", () => true),
+    "markup for an icon": (s) => s.commands.register(command({ icon: '"><b>' })),
+  };
+  for (const [name, add] of Object.entries(mistakes)) {
+    const { reg, log } = await started([extension("host.a", ({ session }) => add(session))]);
+    assert.equal(log.failed.length, 1, name);
+    assert.equal(reg.list("command").length, 0, name);
+  }
+});
+
+test("what is no extension, or has another's id, is named and left out", async () => {
+  const thrower = { get id() { throw new Error("boom"); } };
+  const { reg, log } = await started([
+    null, { id: "", activate() {} }, { id: "host.x" }, thrower,
+    extension("host.a", ({ session }) => session.commands.register(command())),
+    extension("host.a", ({ session }) => session.commands.register(command({ id: "other" }))),
+  ]);
+  assert.equal(log.warned.length, 5);
+  assert.match(log.warned[4], /host\.a/);
+  assert.deepEqual(reg.list("command").map((c) => c.key), ["host.a/go"]);
+  assert.equal((await started({ id: "host.a" })).log.warned.length, 1);
+  assert.equal((await started(undefined)).log.warned.length, 0);
+});
+
+test("before: false or a reason is an objection, with whose it is; anything else lets it go on", async () => {
+  const says = (id, answer, kind = "close") => extension(id, ({ session }) => session.before(kind, answer));
+  const { reg, log } = await started([
+    says("a", async () => "Notes are not sent"), says("b", () => false), says("c", async () => true), says("d", () => {}),
+    says("e", () => "the other moment", "change-study"),
+  ]);
+  assert.equal(reg.asks("close"), true);
+  assert.deepEqual(await reg.ask("close"), [{ extension: "a", reason: "Notes are not sent" }, { extension: "b", reason: "" }]);
+  assert.deepEqual(await reg.ask("change-study"), [{ extension: "e", reason: "the other moment" }]);
+  assert.deepEqual(log.failed, []);
+});
+
+test("before: one that throws, rejects or never answers is switched off and holds nothing up", async () => {
+  const says = (id, answer) => extension(id, ({ session }) => session.before("close", answer));
+  const { reg, log } = await started(
+    [
+      says("throws", () => { throw new Error("x"); }), says("rejects", async () => { throw new Error("x"); }),
+      says("silent", () => new Promise(() => {})), says("fine", () => "a reason"),
+    ],
+    { beforeMs: 20 },
+  );
+  assert.deepEqual(await reg.ask("close"), [{ extension: "fine", reason: "a reason" }]);
+  assert.deepEqual(log.failed.map((f) => f.id).sort(), ["rejects", "silent", "throws"]);
+  assert.match(log.failed.find((f) => f.id === "silent").error, /no answer/);
+});
+
+test("before: switched off or closed while its answer is awaited, it objects to nothing", async () => {
+  const { reg } = await started(
+    [
+      extension("host.a", ({ session }) => {
+        session.before("close", () => new Promise(() => {}));
+        session.commands.register(command({ run() { throw new Error("x"); } }));
+      }),
+    ],
+    { beforeMs: 60000 },
+  );
+  const asked = reg.ask("close");
+  reg.run(reg.list("command")[0]);
+  assert.deepEqual(await asked, []);
+});
+
+test("close: all of it is gone, the signals end, and a failure afterwards is nobody's", async () => {
+  let signal;
+  let reject;
+  let session;
+  const { reg, log } = await started([
+    extension("host.a", (ctx) => {
+      ({ signal, session } = ctx);
+      session.commands.register(command({ shortcut: "N", run: () => new Promise((_, no) => (reject = no)) }));
+      session.panels.add({ id: "p", title: "P", side: "right", mount() {}, unmount() {} });
+    }),
+  ]);
+  reg.run(reg.list("command")[0]);
+  reg.close();
+  reg.close();
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(log.removed, ["command host.a", "panel host.a"]);
+  assert.deepEqual([reg.list("command").length, reg.list("panel").length, reg.keys.size], [0, 0, 0]);
+  reject(new Error("late"));
+  await tick();
+  session.commands.register(command());
+  assert.equal(reg.list("command").length, 0);
+  assert.deepEqual(log.failed, []);
+});
