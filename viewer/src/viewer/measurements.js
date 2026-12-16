@@ -562,6 +562,14 @@
   // Records for every study open in this viewer, in creation order. Listeners get (event, record):
   // "add" | "update" | "remove". The working set (measurement-save.js and its save hook) keeps this user's; other users'
   // come back from the study's stored GSPS, read-only.
+  /** "one of 2 versions" for a record of which `records` have another version (record.versionOf), else "". */
+  function versionNote(record, records) {
+    const of = (r) => r.versionOf || r.id;
+    if (!record.versionOf && !records.some((r) => r.versionOf === record.id)) return "";
+    const n = records.filter((r) => of(r) === of(record)).length;
+    return n > 1 ? `one of ${n} versions` : "";
+  }
+
   class MeasurementStore {
     constructor() {
       this.records = new Map();
@@ -738,7 +746,8 @@
    * -> groups [{id, type, selected, aria, polys: [{pts, closed, fill}], ticks: [[a, b]], heads: [[tip, l, r]],
    *             label: {x, y, anchor, lines} | null, handles: [[x, y]]}]
    */
-  function buildDisplayList(entries, { project, areaWidth = Infinity, areaHeight = Infinity, selectedId = null } = {}) {
+  // noteOf(record): a line more for its label, or "".
+  function buildDisplayList(entries, { project, areaWidth = Infinity, areaHeight = Infinity, selectedId = null, noteOf = null } = {}) {
     return entries.map(({ record, imgPts }) => {
       const polys = shapePolylines(record.type, imgPts).map((poly) => ({ ...poly, pts: poly.pts.map(project) }));
       const ticks = [];
@@ -765,6 +774,8 @@
         }
       }
       const desc = describe(record);
+      const note = noteOf ? noteOf(record) : "";
+      if (note) Object.assign(desc, { lines: [...desc.lines, note], aria: `${desc.aria}, ${note}` });
       const screenPts = polys.reduce((acc, poly) => acc.concat(poly.pts), []);
       let label = null;
       if (record.type === "text" && imgPts.length) {
@@ -1306,9 +1317,15 @@
         return { record, imgPts: record.points.map(ctx.toImage) };
       });
       if (this.pending) entries.push({ record: this.pending.record, imgPts: this.pending.record.points.map(ctx.toImage) });
-      this.groups = buildDisplayList(entries, { project: ctx.projection.toScreen, areaWidth: ctx.rect.width, areaHeight: ctx.rect.height, selectedId: this.selectedId });
+      this.groups = buildDisplayList(entries, { project: ctx.projection.toScreen, areaWidth: ctx.rect.width, areaHeight: ctx.rect.height, selectedId: this.selectedId, noteOf: this._versionNotes() });
       drawGroupsSvg(this.svg, this.groups);
       this._paintPanel(ctx, records);
+    }
+
+    // Of a measurement with several versions (record.versionOf), each says so on its label.
+    _versionNotes() {
+      const all = this.store() ? this.store().list() : [];
+      return all.some((r) => r.versionOf) ? (r) => versionNote(r, all) : null;
     }
 
     // Tile mode: each cell's records (and the drawing or drag on its image) in the cell's own <g>, clipped to the cell.
@@ -1373,7 +1390,7 @@
         const q = ctx.projection.toScreen(p);
         return [q[0] - x, q[1] - y];
       };
-      return offsetGroups(buildDisplayList(entries, { project, areaWidth: w, areaHeight: h, selectedId }), x, y);
+      return offsetGroups(buildDisplayList(entries, { project, areaWidth: w, areaHeight: h, selectedId, noteOf: this._versionNotes() }), x, y);
     }
 
     // Snapshot / Save Image: the committed measurements of what the pane shows, no handles or half-drawn shapes.
@@ -1396,7 +1413,7 @@
       if (!ctx) return;
       const entries = this.visibleRecords(ctx).map((record) => ({ record, imgPts: record.points.map(ctx.toImage) }));
       if (!entries.length) return;
-      drawGroupsCanvas(ctx2d, buildDisplayList(entries, { project: ctx.projection.toScreen, areaWidth: ctx.rect.width, areaHeight: ctx.rect.height }));
+      drawGroupsCanvas(ctx2d, buildDisplayList(entries, { project: ctx.projection.toScreen, areaWidth: ctx.rect.width, areaHeight: ctx.rect.height, noteOf: this._versionNotes() }));
     }
 
     // ---- ROI statistics from the resident GPU texture ----
@@ -1564,8 +1581,10 @@
         li.textContent = ctx.mode === "mpr" ? "No measurements on this plane." : ctx.mode === "slide" ? "No measurements on this slide." : "No measurements on this image.";
         list.appendChild(li);
       }
+      const all = this.store() ? this.store().list() : records;
       for (const r of records) {
         const d = describe(r);
+        const note = [r.readOnly && r.owner ? r.owner : "", versionNote(r, all)].filter(Boolean).join(", ");
         const li = listDoc.createElement("li");
         li.className = `measure-list-row${r.id === this.selectedId ? " selected" : ""}`;
         const pick = listDoc.createElement("button");
@@ -1577,7 +1596,7 @@
         const text = listDoc.createElement("span");
         text.className = "measure-list-text";
         const detail = d.lines.join(" · ");
-        text.textContent = `${detail ? `${TOOLS[r.type].label}: ${detail}` : TOOLS[r.type].label}${r.readOnly && r.owner ? ` (${r.owner})` : ""}`;
+        text.textContent = `${detail ? `${TOOLS[r.type].label}: ${detail}` : TOOLS[r.type].label}${note ? ` (${note})` : ""}`;
         pick.appendChild(text);
         li.appendChild(pick);
         if (r.readOnly) {
@@ -1969,6 +1988,7 @@
     toReference,
     newMeasurementId,
     MeasurementStore,
+    versionNote,
     makeProjection,
     shapePolylines,
     handlePoints,

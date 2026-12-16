@@ -261,7 +261,8 @@
             const d = Ms ? Ms.describe(r) : { short: "" };
             const text = d.short || label(r.type);
             const where = imageLabel(r);
-            const owner = r.readOnly && r.owner ? ` <span class="fm-owner">(${esc(r.owner)})</span>` : "";
+            const note = [r.readOnly && r.owner ? r.owner : "", Ms && Ms.versionNote ? Ms.versionNote(r, list) : ""].filter(Boolean).join(", ");
+            const owner = note ? ` <span class="fm-owner">(${esc(note)})</span>` : "";
             const del = r.readOnly || !canMeasure() ? "" : `<button type="button" class="fm-act fm-del" data-fm-delete="${esc(r.id)}" aria-label="Delete ${esc(label(r.type))} ${esc(text)}" title="Delete">&times;</button>`;
             const ins = insert && Ms && Ms.isMeasurable(r.type)
               ? `<button type="button" class="fm-act fm-insert" data-fm-insert="${esc(r.id)}" aria-label="Insert ${esc(text)} into the report" title="Insert into report"><span class="glyphicon glyphicon-share-alt" aria-hidden="true"></span></button>`

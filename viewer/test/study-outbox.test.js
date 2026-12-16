@@ -51,6 +51,13 @@ test("which of two states is the newer one is told by the sending and by who sai
   const entries = {};
   Outbox.mergeOutboxes(entries, new Map([["ana", [Outbox.toDraft(item("a", { n: 2 }))]]]), own, none);
   assert.deepEqual([entries.ana.outbox[0].state, entries.ana.outbox[0].n], ["failed", 2]);
+  // Sent again here, now: later than any sending that the draft has, once; a later one of another tab's then counts.
+  const again = items(item("a", { state: "failed", error: "full", again: true, n: 2, sent: 2, raise: true }));
+  const theirs = (n) => new Map([["ana", [Outbox.toDraft(item("a", { state: "failed", error: "full", n }))]]]);
+  Outbox.mergeOutboxes({}, theirs(3), again, none);
+  assert.deepEqual([again.get("a").n, again.get("a").sent, again.get("a").again], [4, 4, true]);
+  Outbox.mergeOutboxes({}, theirs(5), again, none);
+  assert.deepEqual([again.get("a").n, again.get("a").sent, again.get("a").again], [5, 4, false]);
   // An answer to an older sending takes nothing back; the host's word does.
   const draftOf = (more) => draft([Outbox.toDraft(item("a", more))]);
   const said = (w) => new Map([["a", w]]);
@@ -87,4 +94,16 @@ test("one known to be stored is forgotten after a while", () => {
   const entry = { parts: { measurements: part }, changedAt: 1, clean: ["measurements"], outbox: [{ ...Outbox.toDraft(item("a")), state: "stored", at: 1000 }] };
   assert.equal(Outbox.unexpired(entry, 2000), entry);
   assert.equal(Outbox.unexpired(entry, 2000 + Outbox.LISTED_MS), null);
+});
+
+test("what is remembered of deletions keeps an entry, and goes after a while", () => {
+  const gone = { measurements: { m: { rev: { x: 1 }, at: 1000 }, n: { rev: { x: 1 }, at: 5000 } } };
+  const entry = { parts: {}, changedAt: 1, gone };
+  assert.deepEqual(Outbox.pruned(entry), entry);
+  assert.deepEqual(Outbox.unexpired(entry, 2000), entry);
+  assert.deepEqual(Outbox.unexpired(entry, 2000 + Outbox.LISTED_MS), { parts: {}, changedAt: 1, gone: { measurements: { n: gone.measurements.n } } });
+  assert.equal(Outbox.unexpired(entry, 6000 + Outbox.LISTED_MS), null);
+  assert.deepEqual(Outbox.unexpired({ ...entry, parts: { measurements: part } }, 6000 + Outbox.LISTED_MS), { parts: { measurements: part }, changedAt: 1 });
+  const cut = Outbox.cutOutboxes({ ana: { ...entry, outbox: [{ sop: "a", part: null }] } }, none);
+  assert.deepEqual(JSON.parse(JSON.stringify(cut.entries)), { ana: entry });
 });

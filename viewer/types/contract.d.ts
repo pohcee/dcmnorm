@@ -543,7 +543,7 @@ export interface StudySink {
     objects: StoredObject[],
     opts?: { supersedes?: string[]; signal?: AbortSignal; sameSave?: boolean },
   ): Promise<StoreResult>;
-  /** `null` removes it. */
+  /** `null` removes it. A draft is opaque: one that is there isn't a sign of unsaved work (it may only remember deletions). */
   saveDraft?(studyUid: string, draft: unknown | null): Promise<void>;
   loadDraft?(studyUid: string): Promise<unknown | null>;
   /**

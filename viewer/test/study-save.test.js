@@ -3775,13 +3775,16 @@ test("CR 4905878453: a measurement one tab removed stays removed when another ta
   a.SS.changed();
   await a.SS.flushDraft();
   assert.deepEqual(ids(), ["y"], "a's next write keeps x removed");
-  // A real edit of x in b is b's work: kept.
-  b.store.update ? b.store.update("x", { text: "edited" }) : (b.record("x").text = "edited");
-  b.SS.changed();
+  assert.equal(b.record("x"), null, "and b lets go of it: no save of b's brings it back");
+  assert.match(b.status.at(-1), /another window/);
+  // A real edit in b of what a removes is b's work: kept.
+  a.store.remove("y");
+  b.store.update("y", { text: "edited" });
+  await a.SS.flushDraft();
   await b.SS.flushDraft();
   a.SS.changed();
   await a.SS.flushDraft();
-  assert.deepEqual(ids(), ["x", "y"], "an edited x from b is kept (nothing lost)");
+  assert.deepEqual(ids(), ["y"], "an edited y from b is kept (nothing lost)");
   a.close();
   b.close();
 });
@@ -5131,5 +5134,659 @@ test("a draft store that answers late at opening: the draft comes in then", asyn
   assert.deepEqual(outboxOf(sink.draft), [[sops[0], "failed"]]);
   await v.SS.save();
   assert.deepEqual(lastUids(v), sops);
+  v.close();
+});
+
+// ---- one person's work from two places, and order without the clock -------------------------------------------------
+
+// Runs fn with this computer's clock `ms` off, for `new Date()` too (an object's savedAt).
+async function clockAt(ms, fn) {
+  const Real = globalThis.Date;
+  globalThis.Date = class extends Real {
+    constructor(...args) {
+      if (args.length) super(...args);
+      else super(Real.now() + ms);
+    }
+    static now() {
+      return Real.now() + ms;
+    }
+  };
+  try {
+    return await fn();
+  } finally {
+    globalThis.Date = Real;
+  }
+}
+const HOUR = 3600e3;
+
+// A computer of its own: the study with the objects `has`, `work` done there and saved. -> what it stored
+async function savedOn(has, work, { ms = 0, only, who = "Ana" } = {}) {
+  return clockAt(ms, async () => {
+    const v = await withParts({ preload: has, identity: { current: () => ({ name: who }) } });
+    v.sink.queues = () => false;
+    await tick(20);
+    await work(v);
+    await v.SS.save(only ? { only } : {});
+    const made = v.sink.calls.flatMap((call) => call.objects);
+    v.close();
+    await tick(2);
+    return made;
+  });
+}
+const openWith = async (preload, opts = {}) => {
+  const v = await withParts({ preload, ...opts });
+  if (v.sink.queues) v.sink.queues = () => false;
+  await tick(20);
+  return v;
+};
+const asBo = { identity: { current: () => ({ name: "Bo" }) } };
+const sopsOf = (objects) => objects.map((o) => o.sopInstanceUid);
+const shownIds = (v) => v.store.list({ studyUid: F.STUDY_A1 }).map((r) => r.id).sort();
+const pointsShown = (v) => v.store.list({ studyUid: F.STUDY_A1 }).map((r) => JSON.stringify(r.points)).sort();
+const pts = (...list) => list.map((p) => JSON.stringify(p)).sort();
+const TOGETHER = /Measurements of (two|three|four) saves are shown together/;
+const measure = (id, sop = "ct1", points) => (v) => v.add({ id, sop: SOP()[sop], series: SER().ct, ...(points ? { points } : {}) });
+const P1 = [[2, 2], [8, 8]];
+const P2 = [[3, 3], [7, 7]];
+
+for (const ms of [0, -HOUR, HOUR]) {
+  test(`two computers that didn't know of each other (clock ${ms / 1000} s off): both marks, to the person and to others, said once, one save makes one of them`, async () => {
+    const one = await savedOn([], measure("a"));
+    const two = await savedOn([], measure("b", "ct2"), { ms });
+    for (const both of [[...one, ...two], [...two, ...one]]) {
+      const v = await openWith(both);
+      assert.deepEqual(shownIds(v), ["a", "b"]);
+      assert.ok(v.store.list({ studyUid: F.STUDY_A1 }).every((r) => !r.readOnly));
+      assert.equal(v.status.filter((t) => TOGETHER.test(t)).length, 1, v.status.join(" | "));
+      assert.match(v.status.at(-1), /Measurements of two saves are shown together/);
+      assert.equal(v.SS.state().dirty.measurements, 1);
+      assert.equal(v.sink.calls.length, 0, "opening saves nothing");
+      await v.studyStore.reloadStudyMetadata();
+      await tick(20);
+      assert.equal(v.status.filter((t) => TOGETHER.test(t)).length, 1, "once");
+      await v.SS.save();
+      const made = v.sink.calls[0].objects;
+      assert.equal(made.length, 1);
+      assert.deepEqual(recordsOfObj(made[0]).measurements.map((m) => m.id).sort(), ["a", "b"]);
+      assert.deepEqual(markerOfObj(made[0]).supersedes.slice().sort(), sopsOf(both).sort());
+      assert.deepEqual(v.SS.state().dirty, CLEAN);
+      v.close();
+
+      const again = await openWith([...both, ...made]);
+      assert.deepEqual([shownIds(again), again.SS.state().dirty], [["a", "b"], CLEAN]);
+      assert.ok(!again.status.some((t) => TOGETHER.test(t)));
+      again.close();
+      const bo = await openWith(both, asBo);
+      assert.deepEqual([shownIds(bo), bo.SS.state().dirty], [["a", "b"], CLEAN]);
+      assert.ok(bo.store.list({ studyUid: F.STUDY_A1 }).every((r) => r.readOnly && r.owner === "ana"));
+      assert.ok(!bo.status.some((t) => TOGETHER.test(t)), "not Bo's to save");
+      bo.close();
+    }
+  });
+}
+
+test("three saves in force: all marks shown, and one save supersedes all three", async () => {
+  const sets = [];
+  for (const [id, sop, ms] of [["a", "ct1", HOUR], ["b", "ct2", -HOUR], ["c", "ct1", 0]]) sets.push(...await savedOn([], measure(id, sop, id === "c" ? P1 : undefined), { ms }));
+  const v = await openWith(sets);
+  assert.deepEqual(shownIds(v), ["a", "b", "c"]);
+  assert.match(v.status.at(-1), /Measurements of three saves are shown together/);
+  await v.SS.save();
+  const [made] = v.sink.calls[0].objects;
+  assert.deepEqual(markerOfObj(made).supersedes.slice().sort(), sopsOf(sets).sort());
+  assert.deepEqual([shownIds(v), v.SS.state().dirty], [["a", "b", "c"], CLEAN]);
+  v.close();
+});
+
+test("a save that arrives while the study is open is shown beside what is there, and said", async () => {
+  const one = await savedOn([], measure("a"), { ms: HOUR });
+  const two = await savedOn([], measure("b", "ct2"));
+  const v = await openWith(one);
+  assert.deepEqual(v.SS.state().dirty, CLEAN);
+  await v.source.addObjects(two);
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.deepEqual([shownIds(v), v.SS.state().dirty.measurements], [["a", "b"], 1]);
+  assert.match(v.status.at(-1), TOGETHER);
+  v.close();
+});
+
+// Each kind of object, changed and deleted: what(v) -> what is shown of it.
+const KINDS = {
+  measurements: {
+    make: measure("a", "ct1", P1), change: (v) => v.store.update("a", { points: P2 }), remove: (v) => v.store.remove("a"),
+    what: (v) => pointsShown(v), first: () => pts(P1), then: () => pts(P2), none: [],
+  },
+  "key images": {
+    make: (v) => v.ki.setItems([kiRef(SOP().ct1, SER().ct)]), change: (v) => v.ki.setItems([kiRef(SOP().mr, SER().mr)]), remove: (v) => v.ki.setItems([]),
+    what: (v) => kiSops(v.ki.items()), first: () => [SOP().ct1], then: () => [SOP().mr], none: [],
+  },
+  "a report": {
+    make: (v) => Object.assign(v.view, { findings: "One.", pdf: true }), change: (v) => Object.assign(v.view, { findings: "Two.", pdf: true }), remove: (v) => Object.assign(v.view, { findings: "", pdf: true }),
+    what: (v) => v.view.findings, first: () => "One.", then: () => "Two.", none: "",
+  },
+};
+for (const [name, kind] of Object.entries(KINDS)) {
+  for (const [how, shown] of [["change", (k) => k.then()], ["remove", (k) => k.none]]) {
+    test(`the clock went back between two saves: ${name}, ${how} - the later save counts, and nothing is unsaved`, async () => {
+      const one = await savedOn([], kind.make);
+      assert.ok(one.length);
+      const two = await savedOn(one, kind[how], { ms: -HOUR });
+      assert.ok(two.length, "saved");
+      for (const both of [[...one, ...two], [...two, ...one]]) {
+        const v = await openWith(both);
+        assert.deepEqual([kind.what(v), v.SS.state().dirty], [shown(kind), CLEAN]);
+        await v.SS.save();
+        assert.equal(v.sink.calls.length, 0);
+        // And from there a third one, its clock further back.
+        await clockAt(-2 * HOUR, async () => {
+          kind.make(v);
+          await v.SS.save();
+        });
+        const three = v.sink.calls.flatMap((call) => call.objects);
+        assert.ok(three.length);
+        v.close();
+        const w = await openWith([...both, ...three]);
+        assert.deepEqual([kind.what(w), w.SS.state().dirty], [kind.first(), CLEAN]);
+        w.close();
+      }
+      if (name === "measurements") {
+        const bo = await openWith([...one, ...two], asBo);
+        assert.deepEqual(kind.what(bo), shown(kind));
+        bo.close();
+      }
+    });
+
+    test(`the clock went back during a session: ${name}, ${how} - the study's source lists nothing that was stored`, async () => {
+      const one = await savedOn([], kind.make);
+      const v = await openWith(one);
+      v.source.addObjects = async () => ({ added: [], skipped: [], failed: [] });
+      await clockAt(-HOUR, async () => {
+        kind[how](v);
+        await v.SS.save();
+      });
+      await v.studyStore.reloadStudyMetadata();
+      await tick(20);
+      assert.deepEqual([kind.what(v), v.SS.state().dirty], [shown(kind), CLEAN]);
+      v.close();
+    });
+  }
+}
+
+test("the clock went back between two registrations of a pair: the later one is in force, and the third names it", async () => {
+  const save = (has, dx, ms) => clockAt(ms, async () => {
+    const v = await openWith(has);
+    assert.ok(await v.SS.storeRegistration(regRecord(dx), regInstances()));
+    const made = v.sink.calls.flatMap((call) => call.objects);
+    v.close();
+    return made;
+  });
+  const one = await save([], 5, 0);
+  const two = await save(one, 6, -HOUR);
+  const set = markerOfObj(two[0]).set;
+  const v = await openWith([...one, ...two]);
+  assert.deepEqual(DVObjects.latestOwn(v.entry.metadata, "ana", set).map((o) => o.sop), sopsOf(two));
+  v.close();
+  const three = await save([...one, ...two], 7, -2 * HOUR);
+  assert.ok(markerOfObj(three[0]).supersedes.includes(two[0].sopInstanceUid));
+});
+
+test("several of one kind in force: the newest is shown, the reader is told once, and the next save supersedes all", async () => {
+  for (const [name, what, change] of [
+    ["key images", /key images/, (v) => v.ki.setItems([kiRef(SOP().ct2, SER().ct)])],
+    ["a report", /report/, (v) => Object.assign(v.view, { findings: "Both." })],
+  ]) {
+    const kind = KINDS[name];
+    const one = await savedOn([], kind.make);
+    const two = await savedOn([], kind.change, { ms: HOUR });
+    const v = await openWith([...two, ...one]);
+    assert.deepEqual(kind.what(v), kind.then(), name);
+    const told = () => v.status.filter((t) => /two/i.test(t) && what.test(t) && /newest/.test(t)).length;
+    assert.equal(told(), 1, v.status.join(" | "));
+    await v.studyStore.reloadStudyMetadata();
+    await tick(20);
+    assert.equal(told(), 1);
+    change(v);
+    await v.SS.save();
+    const named = v.sink.calls[0].objects.flatMap((o) => markerOfObj(o).supersedes);
+    for (const sop of sopsOf([...one, ...two])) assert.ok(named.includes(sop), name);
+    assert.deepEqual(v.SS.state().dirty, CLEAN);
+    v.close();
+  }
+  const reg = async (dx, ms) => clockAt(ms, async () => {
+    const v = await openWith([]);
+    await v.SS.storeRegistration(regRecord(dx), regInstances());
+    v.close();
+    return v.sink.calls[0].objects;
+  });
+  const both = [...await reg(5, HOUR), ...await reg(6, 0)];
+  const v = await openWith(both);
+  assert.equal(v.status.filter((t) => /registration/.test(t) && /newest/.test(t)).length, 1, v.status.join(" | "));
+  await v.SS.storeRegistration(regRecord(7), regInstances());
+  assert.deepEqual(markerOfObj(v.sink.calls[0].objects[0]).supersedes.slice().sort(), sopsOf(both).sort());
+  v.close();
+});
+
+// Two computers that both started from {a, b}: each save supersedes that one only.
+async function fromOneStart(left, right, { ms = 0 } = {}) {
+  const start = await savedOn([], (v) => (measure("a", "ct1", P1)(v), measure("b", "ct2")(v)));
+  const one = await savedOn(start, left);
+  const two = await savedOn(start, right, { ms });
+  return { start, one, two, all: [...start, ...one, ...two] };
+}
+
+test("the same measurement in two saves, unchanged: shown once", async () => {
+  const { all, one, two } = await fromOneStart(measure("c"), measure("d", "ct2"));
+  for (const opts of [{}, asBo]) {
+    const v = await openWith(all, opts);
+    assert.deepEqual(shownIds(v), ["a", "b", "c", "d"]);
+    if (!opts.identity) {
+      await v.SS.save();
+      const [made] = v.sink.calls[0].objects;
+      assert.deepEqual(markerOfObj(made).supersedes.slice().sort(), sopsOf([...one, ...two]).sort());
+      assert.equal(recordsOfObj(made).measurements.length, 4);
+    }
+    v.close();
+  }
+});
+
+for (const ms of [-HOUR, HOUR]) {
+  test(`the same measurement in two saves, changed in one (clock ${ms / 1000} s off): two versions, marked; the reader keeps one or both`, async () => {
+    const { all } = await fromOneStart((v) => v.store.update("a", { points: P2 }), measure("c", "ct1", [[4, 4], [6, 6]]), { ms });
+    const versions = (v) => v.store.list({ studyUid: F.STUDY_A1 }).filter((r) => r.id === "a" || r.versionOf === "a");
+    const notes = (v) => versions(v).map((r) => Measurements.versionNote(r, v.store.list({ studyUid: F.STUDY_A1 })));
+    const points = (v) => versions(v).map((r) => JSON.stringify(r.points)).sort();
+    for (const opts of [{}, asBo]) {
+      for (const objects of [all, all.slice().reverse()]) {
+        const v = await openWith(objects, opts);
+        assert.deepEqual(points(v), pts(P1, P2));
+        assert.deepEqual(notes(v), ["one of 2 versions", "one of 2 versions"]);
+        assert.equal(v.store.list({ studyUid: F.STUDY_A1 }).length, 4);
+        await v.studyStore.reloadStudyMetadata();
+        await tick(20);
+        assert.equal(v.store.list({ studyUid: F.STUDY_A1 }).length, 4, "read again, nothing is doubled");
+        v.close();
+      }
+    }
+    // Both kept: one object has both, and they stay marked.
+    const v = await openWith(all);
+    await v.SS.save();
+    const kept = v.sink.calls[0].objects;
+    assert.equal(kept.length, 1);
+    assert.equal(recordsOfObj(kept[0]).measurements.length, 4);
+    assert.deepEqual(v.SS.state().dirty, CLEAN);
+    v.close();
+    const w = await openWith([...all, ...kept]);
+    assert.deepEqual([points(w), notes(w), w.SS.state().dirty], [pts(P1, P2), ["one of 2 versions", "one of 2 versions"], CLEAN]);
+    // One deleted: the other is a measurement like any.
+    const old = versions(w).find((r) => JSON.stringify(r.points) === JSON.stringify(P1));
+    w.store.remove(old.id);
+    await w.SS.save();
+    const last = w.sink.calls[0].objects;
+    assert.deepEqual([points(w), notes(w)], [pts(P2), [""]]);
+    w.close();
+    const x = await openWith([...all, ...kept, ...last]);
+    assert.deepEqual([points(x), x.SS.state().dirty], [pts(P2), CLEAN]);
+    x.close();
+  });
+}
+
+test("an unsaved change here and another one saved elsewhere meanwhile: both are shown; what wasn't changed there stays as it is here", async () => {
+  const start = await savedOn([], (v) => (measure("a", "ct1", P1)(v), measure("b", "ct2")(v)));
+  const v = await openWith(start);
+  v.store.update("a", { points: P2 });
+  v.store.update("b", { points: P2 });
+  const there = await savedOn(start, (w) => w.store.update("a", { points: [[5, 5], [6, 6]] }));
+  await v.source.addObjects(there);
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.deepEqual(pointsShown(v), pts(P2, P2, [[5, 5], [6, 6]]));
+  assert.deepEqual(v.record("a").points, P2);
+  await v.SS.save();
+  assert.equal(recordsOfObj(v.sink.calls[0].objects[0]).measurements.length, 3);
+  assert.deepEqual(v.SS.state().dirty, CLEAN);
+  v.close();
+});
+
+test("a deletion hides what it names, and not the marks of a save that it doesn't know", async () => {
+  for (const ms of [-HOUR, HOUR]) {
+    const one = await savedOn([], (v) => (KINDS.measurements.make(v), KINDS["key images"].make(v)));
+    const gone = await savedOn(one, (v) => (KINDS.measurements.remove(v), KINDS["key images"].remove(v)), { ms });
+    const other = await savedOn([], (v) => (measure("z", "ct2")(v), KINDS["key images"].change(v)));
+    const v = await openWith([...one, ...other, ...gone]);
+    assert.deepEqual([shownIds(v), kiSops(v.ki.items())], [["z"], [SOP().mr]]);
+    assert.deepEqual(v.SS.state().dirty, CLEAN);
+    v.close();
+    const bo = await openWith([...one, ...other, ...gone], asBo);
+    assert.deepEqual(shownIds(bo), ["z"]);
+    bo.close();
+  }
+});
+
+test("a save split into presentation groups is one save; two of them beside each other are two", async () => {
+  const patch = (md) => {
+    for (const s of md.series) for (const i of s.instances) if (i.SOPInstanceUID === SOP().ct2) i.RescaleIntercept = -1000;
+    return md;
+  };
+  const split = async (ids, ms) => clockAt(ms, async () => {
+    const v = await withParts({ patch });
+    v.sink.queues = () => false;
+    ids.forEach((id, i) => measure(id, i ? "ct2" : "ct1")(v));
+    await v.SS.save();
+    v.close();
+    return v.sink.calls.flatMap((call) => call.objects);
+  });
+  const one = await split(["a", "b"], 0);
+  assert.equal(one.length, 2);
+  const v = await openWith(one, { patch });
+  assert.deepEqual([shownIds(v), v.SS.state().dirty], [["a", "b"], CLEAN]);
+  assert.ok(!v.status.some((t) => TOGETHER.test(t)));
+  v.close();
+  const two = await split(["c", "d"], -HOUR);
+  const w = await openWith([...one, ...two], { patch });
+  assert.deepEqual(shownIds(w), ["a", "b", "c", "d"]);
+  assert.match(w.status.at(-1), /Measurements of two saves/);
+  await w.SS.save();
+  const named = w.sink.calls.flatMap((call) => call.objects).flatMap((o) => markerOfObj(o).supersedes);
+  assert.deepEqual([...new Set(named)].sort(), sopsOf([...one, ...two]).sort());
+  assert.deepEqual(w.SS.state().dirty, CLEAN);
+  w.close();
+});
+
+test("another reader who has the study open: what is replaced goes from the view when the new object comes in", async () => {
+  const one = await savedOn([], (v) => (measure("a", "ct1", P1)(v), measure("b", "ct2")(v)));
+  const two = await savedOn(one, (v) => (v.store.update("a", { points: P2 }), v.store.remove("b")));
+  const bo = await openWith(one, asBo);
+  measure("c", "ct2", [[4, 4], [6, 6]])(bo);
+  await bo.source.addObjects(two);
+  await bo.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.deepEqual(pointsShown(bo), pts(P2, [[4, 4], [6, 6]]));
+  assert.ok(bo.record("a").readOnly && !bo.record("c").readOnly);
+  bo.close();
+});
+
+// ---- two viewers on one draft ----
+
+// Two viewers of Ana's with one draft that has `work`, unsaved; the second one's clock an hour behind.
+async function onOneDraft(work) {
+  const { shared, sinkFor } = sharedDrafts();
+  const sink = () => {
+    const { loadDraft, saveDraft } = sinkFor();
+    return Object.assign(queueSink(), { loadDraft, saveDraft });
+  };
+  const first = await withParts({ sink: sink(), locks: null });
+  work(first);
+  first.SS.changed();
+  await first.SS.flushDraft();
+  first.close();
+  await tick(20);
+  const a = await withParts({ sink: sink(), locks: null });
+  const b = await clockAt(-HOUR, () => withParts({ sink: sink(), locks: null }));
+  const write = async (...list) => {
+    for (const v of list) {
+      await clockAt(v === b ? -HOUR : 0, async () => {
+        v.SS.changed();
+        await v.SS.flushDraft();
+      });
+    }
+  };
+  const part = (name) => ((entryOf(shared.draft) || {}).parts || {})[name] || {};
+  return { shared, sink, a, b, write, part, marks: () => (part("measurements").records || []).map((r) => JSON.stringify(r.points)).sort(), close: () => (a.close(), b.close()) };
+}
+
+test("two viewers on one draft: a change by the one whose clock is behind isn't lost to the other's older copy", async () => {
+  const d = await onOneDraft((v) => (measure("a", "ct1", P1)(v), Object.assign(v.view, { findings: "One." })));
+  d.b.store.update("a", { points: P2 });
+  d.b.view.findings = "Two.";
+  await d.write(d.b, d.a, d.b, d.a);
+  assert.deepEqual(d.marks(), pts(P2));
+  assert.equal(d.part("report").findings, "Two.");
+  d.close();
+  const v = await withParts({ sink: d.sink(), locks: null });
+  assert.deepEqual([pointsShown(v), v.view.findings], [pts(P2), "Two."]);
+  v.close();
+});
+
+test("two viewers on one draft: a viewer whose copy is as it was shows the other's change, and saves that", async () => {
+  const d = await onOneDraft(measure("a", "ct1", P1));
+  d.b.store.update("a", { points: P2 });
+  await d.write(d.b, d.a);
+  assert.deepEqual(pointsShown(d.a), pts(P2));
+  assert.match(d.a.status.at(-1), /another window.*1 changed/);
+  await d.a.SS.save();
+  assert.deepEqual(recordsOfObj(d.a.sink.calls[0].objects[0]).measurements.map((m) => m.points), [P2]);
+  d.close();
+});
+
+test("two viewers on one draft both change a measurement: both versions are kept, however often they write", async () => {
+  const d = await onOneDraft((v) => (measure("a", "ct1", P1)(v), measure("b", "ct2")(v)));
+  d.a.store.update("a", { points: P2 });
+  d.b.store.update("a", { points: [[5, 5], [6, 6]] });
+  const b = JSON.stringify([[1, 1], [9, 9]]);
+  for (const order of [[d.a, d.b], [d.b, d.a], [d.a, d.a, d.b]]) {
+    await d.write(...order);
+    assert.deepEqual(d.marks(), [...pts(P2, [[5, 5], [6, 6]]), b].sort());
+  }
+  // One of them goes on changing its own.
+  d.b.store.update("a", { points: [[5, 5], [7, 7]] });
+  await d.write(d.b, d.a, d.b);
+  assert.deepEqual(d.marks(), [...pts(P2, [[5, 5], [7, 7]]), b].sort());
+  d.close();
+  const v = await withParts({ sink: d.sink(), locks: null });
+  assert.equal(v.store.list({ studyUid: F.STUDY_A1 }).length, 3);
+  assert.equal(v.store.list({ studyUid: F.STUDY_A1 }).filter((r) => Measurements.versionNote(r, v.store.list({ studyUid: F.STUDY_A1 }))).length, 2, "marked");
+  v.close();
+});
+
+test("two versions from a draft, both saved: a change or a deletion of one leaves the other, in the draft and after reopening", async () => {
+  const d = await onOneDraft(measure("a", "ct1", P1));
+  d.a.store.update("a", { points: P2 });
+  d.b.store.update("a", { points: [[5, 5], [6, 6]] });
+  await d.write(d.a, d.b, d.a);
+  await tick(40);
+  d.close();
+  const v = await withParts({ sink: d.sink(), locks: null });
+  v.sink.queues = () => false;
+  await v.SS.save();
+  const saved = v.sink.calls[0].objects;
+  assert.deepEqual(recordsOfObj(saved[0]).measurements.map((m) => JSON.stringify(m.points)).sort(), pts(P2, [[5, 5], [6, 6]]));
+  v.close();
+  for (const how of ["change", "remove"]) {
+    for (const at of [0, 1]) {
+      const { shared, sinkFor } = sharedDrafts();
+      const w = await withParts({ sink: sinkFor(), locks: null, preload: saved });
+      const [one, other] = at ? w.MS.ownRecords().reverse() : w.MS.ownRecords();
+      const left = JSON.stringify(other.points);
+      if (how === "change") w.store.update(one.id, { points: P1 });
+      else w.store.remove(one.id);
+      measure("z", "ct2")(w);
+      for (let i = 0; i < 2; i += 1) {
+        w.SS.changed();
+        await w.SS.flushDraft();
+      }
+      w.close();
+      await tick(20);
+      const x = await withParts({ sink: sinkFor(), locks: null, preload: saved });
+      await tick(20);
+      const want = [left, JSON.stringify([[1, 1], [9, 9]]), ...(how === "change" ? pts(P1) : [])].sort();
+      assert.deepEqual(pointsShown(x), want, `${how} ${at}`);
+      await x.SS.flushDraft();
+      assert.deepEqual(shared.draft.users.ana.parts.measurements.records.map((r) => JSON.stringify(r.points)).sort(), want);
+      x.close();
+    }
+  }
+});
+
+test("two versions in a draft, not saved: one viewer's change or deletion of either leaves the other", async () => {
+  for (const how of ["change", "remove", "remove and undo"]) {
+    for (const at of [0, 1]) {
+      const d = await onOneDraft(measure("a", "ct1", P1));
+      d.a.store.update("a", { points: P2 });
+      d.b.store.update("a", { points: [[5, 5], [6, 6]] });
+      await d.write(d.a, d.b, d.a, d.b);
+      await tick(40);
+      d.close();
+      const [x, y] = [await withParts({ sink: d.sink(), locks: null }), await withParts({ sink: d.sink(), locks: null })];
+      const list = x.MS.ownRecords();
+      assert.equal(list.length, 2);
+      const [one, other] = at ? list.reverse() : list;
+      const left = JSON.stringify(other.points);
+      const was = { ...one };
+      if (how === "change") x.store.update(one.id, { points: P1 });
+      else x.store.remove(one.id);
+      await d.write(x, y, x);
+      await tick(40);
+      if (how === "remove and undo") {
+        x.store.add(was);
+        await d.write(x, y, x);
+        await tick(40);
+      }
+      const want = [left, ...(how === "change" ? pts(P1) : how === "remove" ? [] : [JSON.stringify(was.points)])].sort();
+      // (What another window adds is in the draft, and shown there when it is opened again.)
+      for (const v of how === "remove and undo" ? [x] : [x, y]) assert.deepEqual(pointsShown(v), want, `${how} ${at}`);
+      assert.deepEqual(d.marks(), want, `${how} ${at}, the draft`);
+      x.close();
+      y.close();
+    }
+  }
+});
+
+test("two viewers on one draft, one changes what the other deletes: the change stays, whoever writes last", async () => {
+  for (const order of [["a", "b"], ["b", "a"]]) {
+    const d = await onOneDraft((v) => (measure("a", "ct1", P1)(v), measure("b", "ct2")(v)));
+    d.a.store.remove("a");
+    d.b.store.update("a", { points: P2 });
+    const all = order.map((x) => d[x]);
+    await d.write(...all, ...all, ...all);
+    assert.deepEqual((d.part("measurements").records || []).map((r) => [r.id, r.points]).filter(([id]) => id === "a"), [["a", P2]]);
+    d.close();
+  }
+});
+
+test("two viewers on one draft: what one deletes doesn't come back, the only work there is too; made again it stays", async () => {
+  const d = await onOneDraft((v) => (measure("a", "ct1", P1)(v), v.ki.setItems([kiRef(SOP().ct1, SER().ct)])));
+  d.b.store.remove("a");
+  d.b.ki.setItems([]);
+  assert.deepEqual(d.b.SS.state().dirty, CLEAN);
+  await d.write(d.b, d.a, d.b, d.a);
+  assert.deepEqual([d.marks(), d.part("keyImages").items || []], [[], []]);
+  // The other viewer lets go of it too, so that no save of its brings it back.
+  assert.deepEqual([shownIds(d.a), d.a.ki.items(), d.a.SS.state().dirty], [[], [], CLEAN]);
+  await d.a.SS.save();
+  assert.equal(d.a.sink.calls.length, 0);
+  // What is left of it in the draft is no work: nothing is said, and nothing asked.
+  const v = await withParts({ sink: d.sink(), locks: null });
+  assert.deepEqual([shownIds(v), v.SS.state().dirty, v.SS.unsavedText(), v.status], [[], CLEAN, "", []]);
+  measure("a", "ct1", P2)(v);
+  v.ki.setItems([kiRef(SOP().ct1, SER().ct)]);
+  v.SS.changed();
+  await v.SS.flushDraft();
+  await d.write(d.a, d.b);
+  assert.deepEqual([d.marks(), kiSops(d.part("keyImages").items || [])], [pts(P2), [SOP().ct1]]);
+  v.close();
+  d.close();
+});
+
+test("what is left of deletions goes from the draft after seven days", async () => {
+  const d = await onOneDraft(measure("a", "ct1", P1));
+  d.b.store.remove("a");
+  await d.write(d.b);
+  await tick(40); // the other viewer has seen it too
+  d.close();
+  assert.ok(d.shared.draft, "kept for a viewer that still has the measurement");
+  await clockAt(8 * 24 * HOUR, async () => {
+    const v = await withParts({ sink: d.sink(), locks: null });
+    await tick(40);
+    assert.equal(d.shared.draft, null);
+    v.close();
+  });
+});
+
+test("a draft without counters loads as before, and what is changed then beats it whatever the clock says", async () => {
+  const d = await onOneDraft((v) => (measure("a", "ct1", P1)(v), measure("b", "ct2")(v), v.ki.setItems([kiRef(SOP().ct1, SER().ct)]), Object.assign(v.view, { findings: "One." })));
+  d.close();
+  const strip = (v) => {
+    if (Array.isArray(v)) return v.map(strip);
+    if (!v || typeof v !== "object") return v;
+    return Object.fromEntries(Object.entries(v).filter(([k]) => !["rev", "gone"].includes(k)).map(([k, x]) => [k, strip(x)]));
+  };
+  const old = strip(JSON.parse(JSON.stringify(d.shared.draft)));
+  d.shared.draft = JSON.parse(JSON.stringify(old));
+  const a = await withParts({ sink: d.sink(), locks: null });
+  const b = await withParts({ sink: d.sink(), locks: null });
+  assert.deepEqual([shownIds(b), kiSops(b.ki.items()), b.view.findings], [["a", "b"], [SOP().ct1], "One."]);
+  b.store.remove("b");
+  await clockAt(-HOUR, async () => {
+    b.store.update("a", { points: P2 });
+    b.view.findings = "Two.";
+    b.SS.changed();
+    await b.SS.flushDraft();
+  });
+  a.SS.changed();
+  await a.SS.flushDraft();
+  const parts = entryOf(d.shared.draft).parts;
+  assert.deepEqual([parts.measurements.records.map((r) => [r.id, r.points]), parts.report.findings], [[["a", P2]], "Two."]);
+  a.close();
+  b.close();
+});
+
+// ---- what a second tab and a slow store say ----
+
+test("a second tab opened while work is refused later: its \"Saving...\" ends when the draft says so", async () => {
+  const { shared, sinkFor } = sharedDrafts();
+  const sink = () => {
+    const { loadDraft, saveDraft } = sinkFor();
+    return Object.assign(queueSink(), { loadDraft, saveDraft });
+  };
+  const { sink: first, open } = waitingSink();
+  Object.assign(first, sinkFor(), { store: first.store });
+  const a = await withParts({ sink: Object.assign(sink(), { before: first.before }), locks: null });
+  const making = WAYS["a saved image"].make(a);
+  await until(() => a.sink.calls.length, "store()");
+  const b = await withParts({ sink: sink(), locks: null });
+  open();
+  await making;
+  await until(() => b.SS.state().queued === 1, "queued");
+  a.sink.tell(lastUids(a)[0], "failed", "full");
+  // Nobody touches the second tab.
+  await until(() => b.SS.state().dirty.objects === 1, "the failure");
+  assert.match(b.status.at(-1), /^Not saved: .*full/);
+  assert.ok(shared.draft);
+  a.close();
+  b.close();
+});
+
+test("sent again here, where another tab's later sendings aren't known: one Save is enough", async () => {
+  const { shared, a, on, open } = await twoComputers(0);
+  await WAYS["a saved image"].make(a);
+  const [sop] = lastUids(a);
+  a.sink.tell(sop, "failed", "full");
+  await a.SS.flushDraft();
+  const b = await open();
+  for (let i = 0; i < 2; i += 1) {
+    await b.SS.save();
+    b.sink.tell(sop, "failed", "full");
+    await b.SS.flushDraft();
+  }
+  await on(a, () => a.SS.save());
+  await a.SS.flushDraft();
+  assert.deepEqual([a.SS.state().dirty, a.SS.state().queued, itemOf(shared.draft, sop).state], [CLEAN, 1, "queued"]);
+  a.close();
+  b.close();
+});
+
+test("\"no copy is kept\" goes from the status line once a slow draft store has answered", async () => {
+  const sink = queueSink();
+  const { saveDraft } = sink;
+  const v = await withParts({ sink, draftWaitMs: 20 });
+  let answer;
+  const gate = new Promise((r) => (answer = r));
+  sink.saveDraft = async (...args) => (await gate, saveDraft(...args));
+  await WAYS["a saved image"].make(v);
+  assert.match(v.status.at(-1), /^Saving 1 object.*no copy is kept/);
+  answer();
+  await until(() => !/no copy/.test(v.SS.state().status), "the line to be renewed");
+  assert.equal(v.status.at(-1), "Saving 1 object...");
   v.close();
 });

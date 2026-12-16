@@ -11,13 +11,15 @@
  *   n: which sending of the object this is (1, 2, ...; a draft without it: 1). With the state it says which of two copies of an item
  *     is the newer one (beats), as clocks go back, and differ between computers
  *   again: "failed", and given to store() again, which has not answered
+ *   sent: the last sending of this session's (n, when it was given to store()); raise: it has just been given to store() again, and the
+ *     draft may know of later sendings than this session does (mergeOutboxes)
  *   news: what the host said of it that no draft has yet (an object; null: nothing). It is of the newest sending there is
  *   listedAt: since when the storage lists a queued one of an earlier session (ms; 0: it doesn't)
  *   unsure: "failed" only because the viewer was gone before store() had answered
  *   unseen: of an earlier session, not known to have arrived; shown: an unseen one that the study doesn't have, shown from the
  *     draft's copy
  * In the draft ({v: 2, users: {<user>: entry}}) an entry has its user's items as `outbox` and, as `clean`,
- * the names of the parts that are in it only as they were sent.
+ * the names of the parts that are in it only as they were sent. Its `gone` says what was deleted (record-versions.js).
  *
  * Global `DVStudyOutbox` (classic script, before study-save.js; module.exports in node):
  *   partOfSet(set) | statusOf(said) | beats(a, b) | withHidden(items, sops, each) | toDraft(item) | fromDraft(given, user, study)
@@ -25,10 +27,10 @@
  *   | unexpired(entry, now)
  */
 (function (root, factory) {
-  const api = factory();
+  const api = factory(typeof module === "object" && module.exports ? require("./record-versions.js") : root.DVRecordVersions);
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.DVStudyOutbox = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (Versions) {
   "use strict";
 
   const ERROR_CHARS = 200;
@@ -131,11 +133,22 @@
       if (!left.clean.length) delete left.clean;
     }
     if (!items.length) delete left.outbox;
-    return items.length || Object.keys(left.parts).length || left.previousReport || left.downloaded ? left : null;
+    return items.length || Object.keys(left.parts).length || left.previousReport || left.downloaded || hasGone(left) ? left : null;
   }
+  const hasGone = (entry) => isObj(entry.gone) && Object.values(entry.gone).some((list) => isObj(list) && Object.keys(list).length > 0);
 
-  /** A stored entry without what has been at the server for long; null when nothing is left. */
-  function unexpired(entry, now) {
+  /** A stored entry without what has been at the server, or deleted, for long; null when nothing is left. */
+  function unexpired(given, now) {
+    let entry = given;
+    if (isObj(given.gone)) {
+      const gone = Object.fromEntries(Object.entries(given.gone).map(([name, list]) => [name, Versions.fresh(list, now)]).filter(([, list]) => Object.keys(list).length));
+      entry = { ...given, gone };
+      if (!Object.keys(gone).length) {
+        delete entry.gone;
+        entry = pruned(entry);
+        if (!entry) return null;
+      }
+    }
     const items = Array.isArray(entry.outbox) ? entry.outbox : [];
     const left = items.filter((item) => !isObj(item) || item.state !== "stored" || now - stamp(item.at) <= LISTED_MS);
     return left.length === items.length ? entry : pruned({ ...entry, outbox: left });
@@ -154,7 +167,11 @@
       const own = all.filter((item) => item.user === user);
       for (const item of own) {
         const other = others.find((o) => o.sop === item.sop);
+        const raise = !!item.raise;
+        item.raise = false;
         if (!other) continue;
+        // It is being sent again, now: later than any sending that the draft knows of.
+        if (raise && other.state !== "stored") item.n = item.sent = Math.max(sendingOf(item), sendingOf(other) + (sendingOf(other) >= sendingOf(item) ? 1 : 0));
         if (!item.object && typeof other.bytes === "string" && item.state !== "stored") fill(item, other);
         if (!STATES.includes(other.state)) continue;
         if (item.news && other.state !== "stored") item.n = Math.max(sendingOf(item), sendingOf(other));
@@ -205,7 +222,7 @@
       // A part that isn't known any more to be on its way is unsaved work.
       if (Array.isArray(left.clean)) left.clean = left.clean.filter((name) => items.some((item) => item.part === name));
       if (left.clean && !left.clean.length) delete left.clean;
-      if (items.length || Object.keys(left.parts).length || left.previousReport || left.downloaded) list[user] = left;
+      if (items.length || Object.keys(left.parts).length || left.previousReport || left.downloaded || hasGone(left)) list[user] = left;
     }
     return { entries: list, less };
   }

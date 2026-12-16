@@ -161,7 +161,8 @@
         const id = String(r.id);
         const text = (M && M.describe(r).short) || (M && M.TOOLS[r.type] ? M.TOOLS[r.type].label : r.type);
         const where = FP && typeof FP.imageLabel === "function" ? FP.imageLabel(r) : "";
-        const owner = r.readOnly && r.owner ? ` (${r.owner})` : "";
+        const note = [r.readOnly && r.owner ? r.owner : "", M && M.versionNote ? M.versionNote(r, list) : ""].filter(Boolean).join(", ");
+        const owner = note ? ` (${note})` : "";
         return `<label class="report-tab-measurement"><input type="checkbox" data-report-measurement="${esc(id)}"${ticked.has(id) ? " checked" : ""}${ctx.held ? " disabled" : ""}>`
           + `<span class="report-tab-mtext">${esc(text)}${esc(owner)}</span><span class="report-tab-mwhere">${esc(where)}</span></label>`;
       })

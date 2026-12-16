@@ -104,6 +104,65 @@ test.describe("write path: Save", () => {
     await expect(prThumbs(page)).toHaveCount(1);
   });
 
+  test("saves from two computers that didn't know of each other are shown together, and one save makes one of them", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    const takeAway = (file) => page.evaluate(async ([folder, at]) => {
+      let dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(folder);
+      const names = at.split("/");
+      for (const name of names.slice(0, -1)) dir = await dir.getDirectoryHandle(name);
+      const bytes = [...new Uint8Array(await (await (await dir.getFileHandle(names.at(-1))).getFile()).arrayBuffer())];
+      await dir.removeEntry(names.at(-1));
+      return bytes;
+    }, [FOLDER, file]);
+    const putBack = (file, bytes) => page.evaluate(async ([folder, at, list]) => {
+      let dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(folder);
+      const names = at.split("/");
+      for (const name of names.slice(0, -1)) dir = await dir.getDirectoryHandle(name, { create: true });
+      const out = await (await dir.getFileHandle(names.at(-1), { create: true })).createWritable();
+      await out.write(new Uint8Array(list));
+      await out.close();
+    }, [FOLDER, file, bytes]);
+    const shown = () => page.evaluate(() => DV.studyStore.getMeasurementStore().list({}).map((r) => [r.id, !!r.readOnly]).sort()); // eslint-disable-line no-undef
+
+    // The one computer saves; the other one opens the study without that.
+    await startOnOpfs(page, FOLDER);
+    const one = await addLength(page);
+    await saveButton(page).click();
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    const [first] = await opfsFiles(page, FOLDER);
+    await page.evaluate(() => window.__session.close());
+    const bytes = await takeAway(first);
+    await reload(page);
+    await startOnOpfs(page, FOLDER);
+    const two = await addLength(page, { points: [[6, 6], [30, 30]] });
+    expect(await shown()).toEqual([[two.id, false]]);
+    await saveButton(page).click();
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await page.evaluate(() => window.__session.close());
+    await putBack(first, bytes);
+
+    await reload(page);
+    await startOnOpfs(page, FOLDER);
+    const both = [[one.id, false], [two.id, false]].sort();
+    await expect(page.locator("#status-text")).toContainText("Measurements of two saves are shown together");
+    await expect.poll(shown).toEqual(both);
+    await expect(badge(page)).toHaveText("1");
+    expect(await opfsFiles(page, FOLDER)).toHaveLength(2); // opening saves nothing
+    await saveButton(page).click();
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await expect(badge(page)).toHaveText("");
+    expect(await opfsFiles(page, FOLDER)).toHaveLength(3);
+
+    await reload(page);
+    await startOnOpfs(page, FOLDER);
+    await expect.poll(shown).toEqual(both);
+    await expect(prThumbs(page)).toHaveCount(1);
+    await expect(badge(page)).toHaveText("");
+    await expect(page.locator("#status-text")).not.toContainText("shown together");
+    await openFindings(page);
+    await expect(page.locator("#findings-measurements .fm-row")).toHaveCount(2);
+  });
+
   test("the draft survives a reload", async ({ page, consoleErrors }) => {
     await open(page, consoleErrors);
     await startOnOpfs(page, FOLDER);

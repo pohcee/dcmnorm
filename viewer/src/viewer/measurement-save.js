@@ -9,24 +9,26 @@
  *     at it, measurement.gsps); an edit clears it and the record is unsaved again.
  *   - Stored measurements of the study: measurement presentation states the viewer's metadata lists (ContentLabel
  *     DV_MEASURE; the record JSON is the creator's private element
- *     (0099,xx10), found through src/viewer/private-tags.js), the newest per user and image series, superseded ones left out
- *     (study-store.js supersededSopUids). Another user's are shown read-only (record.readOnly, record.owner); the user's own
+ *     (0099,xx10), found through src/viewer/private-tags.js): all of a person's for a series that no object of theirs replaces
+ *     (study-store.js supersededSopUids), together, as two computers may have saved without knowing of each other. One measurement
+ *     that is in two of them with different contents is there as two versions (record.versionOf). Another user's are shown read-only (record.readOnly, record.owner); the user's own
  *     come from the working set, so a delete is not brought back; own objects the working set does not know (saved before there
  *     were working sets) are adopted once. The PR thumbnail itself shows the graphics through the regular presentation state
  *     renderer; in that view the overlay hides the records it already shows.
  *
  * Global `DVMeasurementSave` (classic script, after measurements.js; utils.js hasPerm in the browser):
  *   DVMeasurementSave.init({studyUid, grid, studyStore}) | ownRecords | studyRecords | claimOwn(me) | releaseOwn(old) | workspaceRecords
- *   | applyRecords(list) | applyStored({id: sop}) | replaceOwn(Map id -> record | null) | hydrate({me, knownSops, keepOwn, onAdopt})
+ *   | applyRecords(list) | applyStored({id: sop}) | replaceOwn(Map id -> record | null) | takeRemoved() |
+ *   storedRecords(metadata, me, knows) | hydrate({me, knownSops, keepOwn, onAdopt})
  * The save itself is src/viewer/study-save.js (DVStudySave): it plans with planSeriesSave, builds the GSPS, stores them
  * through the sink and calls applyStored / hydrate.
  * Pure helpers (node tests, test/objects-gsps.test.js, test/study-save.test.js): imageFacts, toRequestMeasurement,
- * toWorkspaceRecord, recordFromWorkspace, recordsFromMetadata, storedOwnFrom, planSeriesSave, sopIndex.
+ * toWorkspaceRecord, recordFromWorkspace, recordsFromMetadata, storedOwnFrom, planSeriesSave, sopIndex, contentOf.
  */
 (function (root, factory) {
-  if (typeof module === "object" && module.exports) module.exports = factory(require("./measurements"), require("./study-store").supersededSopUids, require("./private-tags"));
-  else root.DVMeasurementSave = factory(root.DVMeasurements, root.DV.supersededSopUids, root.DVPrivateTags);
-})(typeof globalThis !== "undefined" ? globalThis : this, function (Measurements, supersededSopUids, PrivateTags) {
+  if (typeof module === "object" && module.exports) module.exports = factory(require("./measurements"), require("./study-store").supersededSopUids, require("./private-tags"), require("./record-versions"));
+  else root.DVMeasurementSave = factory(root.DVMeasurements, root.DV.supersededSopUids, root.DVPrivateTags, root.DVRecordVersions);
+})(typeof globalThis !== "undefined" ? globalThis : this, function (Measurements, supersededSopUids, PrivateTags, Versions) {
   "use strict";
 
   const CONTENT_LABEL = "DV_MEASURE";
@@ -127,6 +129,7 @@
       if (label) out.label = label.slice(0, 128);
     }
     if (record.text) out.text = String(record.text).slice(0, 256);
+    if (record.versionOf) out.versionOf = record.versionOf;
     const cal = record.cal;
     if (cal && cal.colMm > 0 && cal.rowMm > 0) {
       out.cal = { calibrated: !!cal.calibrated, colMm: cal.colMm, rowMm: cal.rowMm };
@@ -146,7 +149,7 @@
   function toWorkspaceRecord(record, md) {
     if (!record || record.space === "slide") return null;
     if (record.space === "patient") {
-      const out = { id: record.id, type: record.type, space: "patient", points: (record.points || []).map((p) => [p[0], p[1], p[2]]), plane: record.plane || undefined };
+      const out = { ...(record.versionOf ? { versionOf: record.versionOf } : {}), id: record.id, type: record.type, space: "patient", points: (record.points || []).map((p) => [p[0], p[1], p[2]]), plane: record.plane || undefined };
       if (record.seriesUid) out.series = record.seriesUid;
       if (record.text) out.text = String(record.text).slice(0, 256);
       const ser = int(record.seriesNumber);
@@ -191,6 +194,7 @@
       gsps: gsps || null,
     };
     if (m.createdAt) record.createdAt = m.createdAt;
+    if (typeof m.versionOf === "string" && m.versionOf) record.versionOf = m.versionOf;
     record.cal = isObj(m.cal) && m.cal.colMm > 0 && m.cal.rowMm > 0
       ? { calibrated: !!m.cal.calibrated, colMm: m.cal.colMm, rowMm: m.cal.rowMm, source: m.cal.source || "saved", ...(m.cal.detector ? { detector: true } : {}) }
       : Measurements.resolveCalibration(metadataFor ? metadataFor(m.sop) : null, { frameIndex, points: record.points });
@@ -215,8 +219,12 @@
       view: m.view || null,
       ...blankDerived(),
       ...(m.createdAt ? { createdAt: m.createdAt } : {}),
+      ...(typeof m.versionOf === "string" && m.versionOf ? { versionOf: m.versionOf } : {}),
     };
   }
+
+  // What makes two records the same measurement drawn the same way.
+  const contentOf = (r) => JSON.stringify([r.type, r.points, r.text || "", r.sopUid, r.seriesUid, r.frameIndex || 0, r.cal, r.space]);
 
   function parseStored(inst) {
     if (!isObj(inst) || !CONTENT_LABELS.includes(firstString(inst.ContentLabel))) return null;
@@ -230,42 +238,88 @@
     }
   }
 
-  /**
-   * The study metadata ({series: [{instances: [...]}]}) -> store records from the newest save of each user on each image series
-   * (superseded objects left out). record.owner is the user who saved it. metadataFor(sop) gives an image's metadata
-   * (calibration when the record did not keep it).
-   */
-  function recordsFromMetadata(metadata, studyUid, { metadataFor } = {}) {
+  // The marker of one of the viewer's objects ({user, set, supersedes, ...}), or null.
+  function markerOf(inst) {
+    try {
+      const marker = JSON.parse(PrivateTags.privateText(inst, PrivateTags.ELEMENT_MARKER) || "null");
+      return isObj(marker) ? marker : null;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  // The stored measurement objects of the study: [{sop, owner, savedAt, hidden (an object of the same person replaced it), json}].
+  function storedObjects(metadata) {
     const hidden = supersededSopUids ? supersededSopUids(metadata) : new Set();
-    const saves = []; // {key, saveId, savedAt, sop, owner, json, order}
-    let order = 0;
+    const out = [];
     for (const series of (metadata && metadata.series) || []) {
       for (const inst of series.instances || []) {
         const json = parseStored(inst);
         const sop = firstString(inst && inst.SOPInstanceUID);
-        if (!json || hidden.has(sop)) continue;
-        const owner = String(json.by || "").toLowerCase();
-        saves.push({ key: `${owner}|${json.series}`, saveId: json.saveId, savedAt: String(json.savedAt || ""), sop, owner, json, order: order++ });
-      }
-    }
-    const latest = new Map(); // owner|series -> {saveId, savedAt, order}
-    for (const s of saves) {
-      const cur = latest.get(s.key);
-      if (!cur || s.savedAt > cur.savedAt || (s.savedAt === cur.savedAt && s.order > cur.order)) latest.set(s.key, s);
-    }
-    const out = [];
-    const seen = new Set();
-    for (const s of saves) {
-      const win = latest.get(s.key);
-      if (!win || win.saveId !== s.saveId) continue;
-      for (const m of s.json.measurements) {
-        if (!isObj(m) || seen.has(m.id) || !Measurements || !Measurements.TOOLS[m.type] || !Array.isArray(m.points)) continue;
-        seen.add(m.id);
-        out.push({ ...imageRecord(m, studyUid, { gsps: s.sop, metadataFor }), owner: s.owner });
+        if (json) out.push({ sop, owner: String(json.by || "").toLowerCase(), savedAt: String(json.savedAt || ""), hidden: hidden.has(sop), json });
       }
     }
     return out;
   }
+
+  const drawable = (m) => isObj(m) && !!Measurements && !!Measurements.TOOLS[m.type] && Array.isArray(m.points);
+
+  // Every measurement of the objects that nothing of the same person's replaces, as [{record, sops: the objects it is in}]. One id in
+  // several of them with the same content is one; with other contents, each is there: one has the id, the others an id made of it
+  // and their object (Versions.versionId), and `versionOf`. Which one has the id: what the viewer has shown keeps its own (has(id) ->
+  // the record there, knows(sop)), then the newest.
+  function storedVersions(metadata, studyUid, { metadataFor, has = () => null, knows = () => false, me = "" } = {}) {
+    const byOwner = new Map(); // owner -> Map(id -> [{record, sops, savedAt}])
+    for (const o of storedObjects(metadata)) {
+      if (o.hidden) continue;
+      if (!byOwner.has(o.owner)) byOwner.set(o.owner, new Map());
+      const ids = byOwner.get(o.owner);
+      for (const m of o.json.measurements) {
+        if (!drawable(m)) continue;
+        const record = { ...imageRecord(m, studyUid, { gsps: o.sop, metadataFor }), owner: o.owner };
+        if (!ids.has(m.id)) ids.set(m.id, []);
+        const same = ids.get(m.id).find((v) => contentOf(v.record) === contentOf(record));
+        if (!same) ids.get(m.id).push({ record, sops: [o.sop], savedAt: o.savedAt });
+        else {
+          same.sops.push(o.sop);
+          if (o.savedAt > same.savedAt) same.savedAt = o.savedAt;
+        }
+      }
+    }
+    const out = [];
+    const used = new Map(); // id -> the content that has it
+    for (const owner of [...byOwner.keys()].sort((a, b) => (b === me) - (a === me))) {
+      for (const [id, list] of byOwner.get(owner)) {
+        const there = has(id);
+        const rank = (v) => {
+          if (there && v.sops.includes(there.gsps)) return 3;
+          if (v.sops.some((sop) => has(Versions.versionId(id, sop)))) return 0;
+          return v.sops.some(knows) ? 2 : 1;
+        };
+        const order = list.slice().sort((a, b) => rank(b) - rank(a) || (b.savedAt > a.savedAt ? 1 : b.savedAt < a.savedAt ? -1 : 0));
+        for (const v of order) {
+          if (there && v.sops.includes(there.gsps)) v.record.gsps = there.gsps;
+          const taken = v !== order[0] || (used.has(id) && used.get(id) !== contentOf(v.record));
+          if (!taken && used.has(id)) continue; // another person's, and the same
+          if (taken) {
+            const sop = v.sops.find((x) => has(Versions.versionId(id, x))) || v.sops.slice().sort()[0];
+            v.record = { ...v.record, id: Versions.versionId(id, sop), gsps: sop };
+            if (v !== order[0]) v.record.versionOf = v.record.versionOf || id;
+          }
+          used.set(v.record.id, contentOf(v.record));
+          out.push(v);
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The study metadata ({series: [{instances: [...]}]}) -> store records of every save in force: all objects of a person that no
+   * object of theirs supersedes. record.owner is the user who saved it. One measurement with two contents is there twice, with
+   * record.versionOf on the second. metadataFor(sop) gives an image's metadata (calibration when the record did not keep it).
+   */
+  const recordsFromMetadata = (metadata, studyUid, opts) => storedVersions(metadata, studyUid, opts).map((v) => v.record);
 
   // The GSPS skip rule (src/core/objects/gsps.js measurementGspsSkip, an ES module: DVObjects in the page).
   function gspsSkipFn(given) {
@@ -276,10 +330,9 @@
   }
 
   /**
-   * The user's own stored measurement GSPS (DVObjects.latestOwn(metadata, user, "gsps:"): every object of the newest save of
-   * each image series) -> planSeriesSave's storedOwn: [{sop, series, ids, images}]. series: the image series; ids: the
-   * record ids it keeps; images: the images its records are on (exactly what it references), as EmptyImage {sop, sopClass,
-   * image} with image = imageFacts of metadataFor(sop): what a tombstone over it references.
+   * The user's own stored measurement GSPS (DVObjects.ownInForce(metadata, user, "gsps:")) -> planSeriesSave's storedOwn:
+   * [{sop, save, series, ids, images}]. save: the save it was written in; series: the image series; ids: the record ids it
+   * keeps; images: the images its records are on (exactly what it references), as EmptyImage {sop, sopClass, image} with image = imageFacts of metadataFor(sop): what a tombstone over it references.
    */
   function storedOwnFrom(latest, { metadataFor } = {}) {
     const out = [];
@@ -295,7 +348,7 @@
         seen.add(m.sop);
         images.push({ sop: m.sop, sopClass: m.sopClass, image: imageFacts(metadataFor ? metadataFor(m.sop) : null, null) });
       }
-      out.push({ sop: o.sop, series, ids: list.map((m) => String(m.id)), images });
+      out.push({ sop: o.sop, save: typeof rec.saveId === "string" && rec.saveId ? rec.saveId : o.sop, series, ids: list.map((m) => String(m.id)), images });
     }
     return out;
   }
@@ -303,12 +356,12 @@
   /**
    * What a save of the user's own measurements writes: one SeriesPlan entry (gsps.js planMeasurementGsps) per image series
    * that differs from what is stored.
-   *   own: store records (ownRecords()); storedOwn: storedOwnFrom(latestOwn(...)).
+   *   own: store records (ownRecords()); storedOwn: storedOwnFrom(ownInForce(...)).
    *   opts: {metadataFor(sop)} (the image's metadata, for imageFacts; else a restored record's imageFacts), {skip} (the
    *   measurementGspsSkip rule; default DVObjects').
    * Series S is in `plan` when one of its GSPS-able records is unsaved (gsps null), or when the ids of S's stored GSPS differ
-   * from its GSPS-able ids now (a delete). Its entry: every GSPS-able record of S, the stored SOPs of S to supersede, and
-   * their images (a tombstone's, when none is left). A record that can't have a GSPS (MPR, colour, unknown size ...) goes to
+   * from its GSPS-able ids now (a delete), or when S is stored in objects of several saves: one is to replace them all. Its
+   * entry: every GSPS-able record of S, the stored SOPs of S to supersede, and their images (a tombstone's, when none is left). A record that can't have a GSPS (MPR, colour, unknown size ...) goes to
    * `unsavable` and never into `plan`. pending: the savable changes (unsaved records plus deleted ids; at least 1 per entry).
    * -> {plan, unsavable: [{id, reason}], pending}
    */
@@ -335,8 +388,9 @@
     const stored = new Map(); // series -> {sops, ids, images}
     for (const o of storedOwn || []) {
       if (!o || !o.series) continue;
-      if (!stored.has(o.series)) stored.set(o.series, { sops: [], ids: new Set(), images: [], imageSops: new Set() });
+      if (!stored.has(o.series)) stored.set(o.series, { sops: [], saves: new Set(), ids: new Set(), images: [], imageSops: new Set() });
       const st = stored.get(o.series);
+      if (o.save) st.saves.add(o.save);
       if (o.sop && !st.sops.includes(o.sop)) st.sops.push(o.sop);
       for (const id of o.ids || []) st.ids.add(String(id));
       for (const i of o.images || []) {
@@ -349,9 +403,9 @@
     let pending = 0;
     for (const series of new Set([...current.keys(), ...stored.keys()])) {
       const c = current.get(series) || { measurements: [], ids: new Set(), unsaved: 0 };
-      const st = stored.get(series) || { sops: [], ids: new Set(), images: [] };
+      const st = stored.get(series) || { sops: [], saves: new Set(), ids: new Set(), images: [] };
       const removed = [...st.ids].filter((id) => !c.ids.has(id)).length;
-      const same = removed === 0 && c.ids.size === st.ids.size;
+      const same = removed === 0 && c.ids.size === st.ids.size && st.saves.size < 2;
       if (!c.unsaved && same) continue;
       if (!c.measurements.length && !st.sops.length) continue;
       plan[series] = { measurements: c.measurements, supersedesSops: st.sops.slice(), emptyImages: st.images.slice() };
@@ -462,6 +516,13 @@
     repaint();
   }
 
+  // What the user deleted since it was last asked: Map id -> {was: the object it was stored in, or null}.
+  function takeRemoved() {
+    const out = (ctx && ctx.removed) || new Map();
+    if (ctx) ctx.removed = new Map();
+    return out;
+  }
+
   // Own records as the study has them now: Map id -> what is other in it (recordsFromMetadata's), or null: it goes. No change event.
   function replaceOwn(changes) {
     const s = store();
@@ -488,6 +549,41 @@
     repaint();
   }
 
+  // storedVersions of the open study, the records that are on the page keeping their ids. knows(sop): shown before.
+  function storedRecords(metadata, me, knows, index = sopIndex(metadata)) {
+    const s = store();
+    return storedVersions(metadata, ctx.studyUid, { me, knows, has: (id) => (s ? s.get(id) : null), metadataFor: (sop) => index.get(sop) || null });
+  }
+
+  // What the working set was made from says of each measurement: id -> Set of contents. That is `me`'s objects that it knows, but
+  // for those that another one it knows replaced.
+  function knownContents(metadata, me, known, index) {
+    const own = storedObjects(metadata).filter((o) => o.owner === me && known.has(o.sop));
+    const older = new Set();
+    for (const sop of known) {
+      const marker = index.has(sop) ? markerOf(index.get(sop)) : null;
+      for (const old of marker && Array.isArray(marker.supersedes) ? marker.supersedes : []) older.add(old);
+    }
+    const out = new Map();
+    for (const o of own) {
+      if (older.has(o.sop)) continue;
+      for (const m of o.json.measurements) {
+        if (!drawable(m)) continue;
+        if (!out.has(m.id)) out.set(m.id, new Set());
+        out.get(m.id).add(contentOf(imageRecord(m, ctx.studyUid, { metadataFor: (sop) => index.get(sop) || null })));
+      }
+    }
+    return out;
+  }
+
+  // Other people's measurements of objects that have been replaced since they were shown leave the view; the new object's come in.
+  function dropReplaced(s, metadata) {
+    const hidden = new Set(storedObjects(metadata).filter((o) => o.hidden).map((o) => o.sop));
+    const gone = studyRecords().filter((r) => r.readOnly && r.gsps && hidden.has(r.gsps));
+    for (const r of gone) s.remove(r.id, { silent: true });
+    return gone.length;
+  }
+
   // The stored measurements of this study once the viewer's own load of it is done. opts: me (lowercase user), knownSops (what
   // the working set knows), keepOwn (this user has a working set), onAdopt([{series, sop, ids}]), onDone() (the records are in the store).
   function hydrate(opts = {}, tries = 0) {
@@ -504,15 +600,31 @@
         if (ctx !== mine || !s) return; // closed meanwhile
         const metadata = (loaded && loaded.metadata) || entry.metadata;
         const index = sopIndex(metadata);
-        const records = recordsFromMetadata(metadata, ctx.studyUid, { metadataFor: (sop) => index.get(sop) || null });
         const me = String(opts.me || "").toLowerCase();
         const known = new Set(opts.knownSops || []);
+        let added = dropReplaced(s, metadata);
+        const found = storedRecords(metadata, me, (sop) => known.has(sop), index);
         const adopt = new Map(); // sop -> {series, sop, ids}
-        let added = 0;
-        for (const r of records) {
-          if (s.get(r.id)) continue;
+        let seen = null;
+        for (const { record, sops } of found) {
+          let r = record;
           const own = !!me && r.owner === me;
-          if (own && known.has(r.gsps)) continue; // the working set decides: it may have been deleted
+          if (own && sops.some((sop) => known.has(sop))) continue; // the working set decides: it may have been deleted
+          const have = s.get(r.id);
+          if (own && !(have && have.gsps)) {
+            // Changed or deleted here, and saved elsewhere as it was before: what was done here counts.
+            seen = seen || knownContents(metadata, me, known, index);
+            const had = seen.get(r.id);
+            if (had && had.has(contentOf(r))) continue;
+          }
+          if (have) {
+            // The reader's own has been changed, or comes from an object that isn't in the study: both.
+            if (!own || have.readOnly || sops.includes(have.gsps) || contentOf(have) === contentOf(r)) continue;
+            r = { ...r, id: Versions.versionId(r.id, r.gsps), versionOf: r.versionOf || r.id };
+            if (s.get(r.id)) continue;
+          }
+          const root = r.versionOf ? s.get(r.versionOf) : null;
+          if (own && root && contentOf(root) === contentOf(r)) continue;
           if (own && opts.keepOwn) {
             if (!adopt.has(r.gsps)) adopt.set(r.gsps, { series: r.seriesUid, sop: r.gsps, ids: [] });
             adopt.get(r.gsps).ids.push(r.id);
@@ -531,13 +643,18 @@
 
   function init({ studyUid, grid, studyStore } = {}) {
     if (ctx || !studyUid || !studyStore || !Measurements) return !!ctx;
-    ctx = { studyUid, grid, studyStore, restoring: false };
+    ctx = { studyUid, grid, studyStore, restoring: false, removed: new Map() };
     const s = store();
     if (s) {
       s.on((event, record) => {
         if (!ctx || ctx.restoring || !record || record.readOnly || record.space === "slide" || record.studyUid !== ctx.studyUid) return;
-        // An edit makes a stored record unsaved again (its GSPS no longer shows it as it is).
-        if (event === "update" && record.gsps) record.gsps = null;
+        // An edit makes a stored record unsaved again (its GSPS no longer shows it as it is); `was`: what it was made from.
+        if (event === "update" && record.gsps) {
+          record.was = record.gsps;
+          record.gsps = null;
+        }
+        if (event === "remove") ctx.removed.set(record.id, { was: record.gsps || record.was || null });
+        else ctx.removed.delete(record.id);
         // The save hook (src/viewer/hooks.js): study-save.js keeps the draft from it.
         if (typeof DVHooks !== "undefined" && typeof DVHooks.call === "function") DVHooks.call("onMeasurementsChanged", workspaceRecords()); // eslint-disable-line no-undef
       });
@@ -571,6 +688,9 @@
     applyRecords,
     applyStored,
     replaceOwn,
+    takeRemoved,
+    storedRecords: (metadata, me, knows) => (ctx ? storedRecords(metadata, String(me || "").toLowerCase(), knows) : []),
+    contentOf,
     hydrate,
     isActive: () => !!ctx,
   };
