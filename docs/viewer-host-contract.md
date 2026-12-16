@@ -167,9 +167,11 @@ internally; the host does no conversion.
 
 - An element given as `{vr}` alone, or with a `BulkDataURI`, was **left out, not empty** (binary values over about 1 KB: palette
   and other LUTs, overlays, ICC profiles). The viewer reads it from the file when it needs it. It MUST NOT fetch the URI.
-- **When header and file disagree**, the header wins for patient, study and series attributes, because a correction may not have
-  reached the file yet. The file wins for everything that describes pixels: group 0028, transfer syntax, functional groups,
-  geometry. The host MUST NOT alter those in a header.
+- **When header and file disagree**, the header wins for patient, visit, study, request, series, equipment and clinical
+  trial attributes, because a correction may not have reached the file yet. The file wins for everything that describes
+  pixels: group 0028, transfer syntax, functional groups, geometry. The host MUST NOT alter those in a header.
+- A header is complete but for the elements it marks as left out: a patient, visit, study, request, series, equipment or
+  clinical trial attribute that is absent from it has been removed, and the viewer MUST NOT show the file's value for it.
 - If the host has no header for an instance, `header` stays `none` until the bytes are there; the viewer then parses the file
   itself, as today.
 

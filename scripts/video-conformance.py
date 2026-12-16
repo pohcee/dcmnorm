@@ -44,6 +44,7 @@ import tempfile
 import time
 import urllib.request
 import zipfile
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -60,6 +61,7 @@ TIME_LIMIT = 300
 # More than any of the files. An archive with a larger one isn't unpacked.
 LARGEST = 2 << 30
 CHUNK = 1 << 20
+Check = Callable[[dict, Path, Path, bool], str]
 
 
 class Failed(Exception):
@@ -244,9 +246,10 @@ def build(jobs: int, example: str) -> Path:
     return Path(next(path for path in built if path))
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("directory", type=Path, help="where the streams are or go; needs 5 GB")
+def main(about: str = __doc__, example: str = "h264_planes", check: Check = check, space: str = "5 GB") -> None:
+    """What differs for HEVC comes from video-conformance-hevc.py, as do LIST and SITE."""
+    parser = argparse.ArgumentParser(description=about.splitlines()[0])
+    parser.add_argument("directory", type=Path, help=f"where the streams are or go; needs {space}")
     parser.add_argument("--only", default="", metavar="TEXT", help="only the files with TEXT in the name")
     parser.add_argument("--jobs", type=int, default=4, help="how many streams at once (default: 4)")
     parser.add_argument("--ffmpeg", action="store_true", help="check the sums of FFmpeg's output, with Docker")
@@ -260,7 +263,7 @@ def main() -> None:
     if not entries:
         sys.exit("no such streams")
     folder.mkdir(parents=True, exist_ok=True)
-    program = build(args.jobs, "h264_damage" if args.damage else "h264_planes")
+    program = build(args.jobs, "h264_damage" if args.damage else example)
     if args.ffmpeg:
         clips = REPO_ROOT / "test/files/video"
         subprocess.run(["docker", "build", "-q", "-t", IMAGE, clips], check=True, stdout=subprocess.DEVNULL)
@@ -285,7 +288,7 @@ def main() -> None:
     counts: dict[str, dict[str, int]] = {}
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         for entry, said in zip(entries, pool.map(result, entries)):
-            print(f"{entry['file']:50}{said}", flush=True)
+            print(f"{entry['file']:49} {said}", flush=True)
             suite = counts.setdefault(entry["file"].split("/")[0], dict.fromkeys(("passed", "FAILED", "refused"), 0))
             suite[next(kind for kind in suite if said.startswith(kind))] += 1
 

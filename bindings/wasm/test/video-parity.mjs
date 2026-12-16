@@ -1,16 +1,14 @@
-// Video parity: renderFrame of an MPEG-2 or H.264 DICOM file returns the same bytes from the wasm
+// Video parity: renderFrame of an MPEG-2, H.264 or HEVC DICOM file returns the same bytes from the wasm
 // build and from the Node addon, for the first, middle and last frame of every clip in
 // test/files/video/manifest.json. The damaged clips are included: a good frame gives identical
 // bytes, and a damaged frame gives an error in both builds, with the same text.
 //
-// Needs the built wasm package (../pkg, ./build.sh) and a Node addon built with `video-codec`
-// and `video-h264` and without the FFmpeg features, as the wasm-parity job does:
-//   cargo build --release -p dcmnorm-node --no-default-features \
-//     --features jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode,video-codec,video-h264
+// Needs the built wasm package (../pkg, ./build.sh) and a Node addon:
+//   cargo build --release -p dcmnorm-node
 // The addon is DCMNORM_NODE_ADDON if set, else that build's output under target/release.
 //
-// What this proves: the built-in decoders give the same pixels on wasm32 and on the host. Which
-// pixels are right is checked against FFmpeg by scripts/video-reference.py (the video-reference
+// What this proves: the decoders give the same pixels on wasm32 and on the host. Which
+// pixels are right is checked by scripts/video-reference.py (the video-reference
 // job) and in Rust by the crate's tests.
 
 import assert from "node:assert";
@@ -44,9 +42,9 @@ async function render(build, file, bytes, frameIndex) {
 }
 
 const manifest = JSON.parse(fs.readFileSync(path.join(videoDir, "manifest.json"), "utf8"));
-const clips = manifest.filter((clip) => ["mpeg2", "h264"].includes(clip.codec) && clip.dicom);
+const clips = manifest.filter((clip) => ["mpeg2", "h264", "hevc"].includes(clip.codec) && clip.dicom);
 const count = (codec) => clips.filter((clip) => clip.codec === codec).length;
-assert.ok(count("mpeg2") > 0 && count("h264") > 0, "no MPEG-2 or no H.264 clips in the manifest");
+assert.ok(["mpeg2", "h264", "hevc"].every((codec) => count(codec) > 0), "a codec without clips in the manifest");
 
 let good = 0;
 let damaged = 0;
@@ -77,5 +75,5 @@ for (const clip of clips) {
 }
 
 console.log(
-  `video parity: ${count("mpeg2")} MPEG-2 and ${count("h264")} H.264 clips, ${good} frames identical, ${damaged} damaged frames fail alike, wasm == Node`,
+  `video parity: ${count("mpeg2")} MPEG-2, ${count("h264")} H.264 and ${count("hevc")} HEVC clips, ${good} frames identical, ${damaged} damaged frames fail alike, wasm == Node`,
 );

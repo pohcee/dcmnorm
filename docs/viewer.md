@@ -564,8 +564,8 @@ A video is a DICOM file whose pixel data is one MPEG-2, H.264 or HEVC stream. Th
 workers, without the browser's own video player.
 
 - **Which videos open** is what the page's dcmnorm-wasm says it can decode (`listTransferSyntaxes`); the viewer has no
-  list of its own. That is MPEG-2 and H.264 today, not HEVC. For any other video the pane says that the viewer can't play
-  it, with the reason, such as 4:4:4 chroma, and for a stream that can't be read that the file is damaged; the rest of the
+  list of its own. That is MPEG-2, H.264 and HEVC. For a video that it can't decode the pane says that the viewer can't play
+  it, with the reason, such as 4:2:2 chroma in HEVC, and for a stream that can't be read that the file is damaged; the rest of the
   study is shown. What is refused is listed in [cli.md](cli.md#video-transfer-syntaxes).
 - **Opening.** The stream is indexed once, when the video is first shown: its frames, its segments (runs of frames that
   decode without any other, mostly a group of pictures), its frame rate and what is missing. The stream's own frame count is used, whatever
@@ -633,6 +633,17 @@ ignored.
 - `mprReformat`;
 - `movie` (see [Save Movie](#save-movie)).
 
+**Headers as DICOM JSON:** an instance's header may come as standard DICOM JSON (PS3.18 F.2, no Pixel Data) instead of
+being parsed from its file (`src/core/index/dicom-json.js`). `flatFromDicomJson(dcmnorm, dicom)` converts it with
+dcmnorm-wasm's own `writeJson` / `readJson`, so it gives the flat metadata the file header pass gives (text is read as
+UTF-8, as DICOM JSON is). An element given as `{vr}` alone on a binary VR or on LUT data, or with a `BulkDataURI`, was left
+out, not empty, and so is a malformed one: it is listed in `omitted` (the URI is never fetched) and read from the file.
+`mergeHeader(dcmnorm, host, file, omittedKeys)` takes the host's value for the attributes of groups 0010, 0012, 0032 and
+0038 (but those that describe the image) and for a list of study, series, equipment, request and performed procedure
+attributes of groups 0008, 0018, 0020 and 0040 (an absent one was removed: the file's value is dropped, unless it was left
+out), and the file's for everything else (group 0028, transfer syntax, functional groups, geometry, Pixel Data).
+`headerResult` (`file-index.js`) makes the index entry from such a header before its file is there.
+
 ## The window of an image that has none
 
 A grey image without a window in its file (or with an invalid one: a `WindowWidth` of 0 or less), and without one set by the
@@ -685,4 +696,16 @@ Such a range is not a window that anybody set: a saved measurement or view of th
   (default 1 GiB). Past it they are listed unreadable. Every other file is read frame by frame, whatever its size.
 - **Host readables.**
   - A `{kind: "bytes"}` readable is copied into every decode job, so it suits small files only.
-  - `{kind: "opfs"}` needs Chromium 121 or later (read-only sync access handles).
+  - `{kind: "opfs"}` and `{kind: "parts"}` need Chromium 121 or later (read-only sync access handles). The workers hold
+    the handles only while a job runs. Instances are read one at a time, with up to four files kept open for the next ones.
+    A header scan, a whole read and a video's indexing open all files of their instance at once; a frame opens only those
+    it is in. So make parts large (megabytes): an instance cut into hundreds of files costs as many handles in each scan.
+  - `{kind: "parts", size, parts: [{at, handle, offset, length}]}` is one file over parts of OPFS files: bytes
+    `[at, at + length)` of it are at `offset` in the file behind `handle`. Several instances may share an OPFS file. The
+    parts are in order, from 0 on, without holes; others are refused with `DV_STORAGE_FAILED`.
+  - Parts may end before `size` while a file is still arriving. A request that needs more rejects with
+    `code: "DV_DATA_PENDING"` and `needBytes`, how much of the file it needs from its start. A file whose header can't be
+    read for that reason is listed in `unreadable` with the reason `pending`. The viewer does not look again by itself yet.
+  - A stored file that can't be opened or read, or holds less than its part says, fails the requests of its instance with
+    `code: "DV_STORAGE_FAILED"`. When the study opens, that instance is listed in `unreadable` with the reason `storage`,
+    and the others open.

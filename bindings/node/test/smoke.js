@@ -425,7 +425,6 @@ const tagsJson = await binding.readTags(fixture, ["StudyInstanceUID", "SOPInstan
   const note = await binding.videoFrameCountNote(wrongCount);
   assert.strictEqual(typeof note, "string", "a wrong NumberOfFrames should give a note");
   assert.ok(note.includes("999") && note.includes(String(held)), `the note should name both counts: ${note}`);
-  // H.264 is counted without decoding; HEVC by decoding it with FFmpeg, which this addon links.
   for (const codec of ["h264", "hevc"]) {
     const small = path.join(__dirname, "..", "..", "..", "test", "files", "video", codec, `${codec}_small.dcm`);
     assert.strictEqual(await binding.videoFrameCountNote(small), null, `a healthy ${codec} video has no note`);

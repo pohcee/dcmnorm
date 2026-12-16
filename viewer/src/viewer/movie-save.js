@@ -114,8 +114,8 @@
 
   function damageOf(controller, selected, frameIndex) {
     if (!controller._isLocalVideo(selected)) return null;
-    const damaged = videoStatus(controller, selected).damagedFrames.find((f) => f.frameIndex === frameIndex);
-    return damaged ? `Frame ${frameIndex + 1} is damaged (${damaged.reason}), so no movie was saved.` : null;
+    const reason = root.DVPaneVideo.damageOf(videoStatus(controller, selected), frameIndex);
+    return reason === null ? null : `Frame ${frameIndex + 1} is damaged (${reason}), so no movie was saved.`;
   }
 
   // What the pane shows now, for the movie: later changes to the pane don't reach it.
