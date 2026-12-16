@@ -125,7 +125,10 @@ test("a press in the viewer takes the focus from an element around it, and scrol
   expect(await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle)).toBe("none");
   await page.keyboard.press("Tab");
   expect(
-    await page.evaluate(() => document.activeElement !== globalThis.DV.root && globalThis.DV.root.contains(document.activeElement)),
+    await page.evaluate(() => {
+      const { root } = globalThis.DV;
+      return document.activeElement !== root && root.contains(document.activeElement);
+    }),
   ).toBe(true);
   // A field of the viewer keeps the focus that a press gives it.
   await page.evaluate(() => document.querySelector("main").focus());

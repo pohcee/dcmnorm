@@ -22,6 +22,8 @@ export const CONTRACT = "1.0";
 const STYLES = new URL("./shell/viewer.css", import.meta.url).href;
 const DV = (globalThis.DV = globalThis.DV || {});
 
+const TURNED = "The page shows the viewer turned, skewed or mirrored: a position on an image would be wrong.";
+
 let mounted = null; // the element in use, from the call of mount to the end of close
 
 function coded(code, message) {
@@ -70,11 +72,21 @@ function build() {
 function takePresses(root) {
   root.addEventListener(
     "mousedown",
-    () => {
-      // The keys after it are the viewer's: a pane keeps the browser from moving the focus, which can be on a control of
-      // the page or on an element of it around the viewer. With the focus nowhere they are the viewer's already.
+    (event) => {
+      // The keys after it are the viewer's: a pane keeps the browser from moving the focus, which can be on a control
+      // of the page or on an element of it around the viewer. With the focus nowhere they are the viewer's already.
       const focused = root.getRootNode().activeElement || document.activeElement;
       if (focused && focused !== document.body && !root.contains(focused)) root.focus({ preventScroll: true });
+      // A page can turn the viewer after it is mounted: a measurement would be drawn elsewhere than it is made.
+      const told = root.querySelector(".viewer-turned");
+      if (told) told.remove();
+      if (event.button !== 0 || !event.target.closest(".viewport-area") || !DV.isTurned()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const note = root.appendChild(document.createElement("div"));
+      note.className = "viewer-turned";
+      note.setAttribute("role", "alert");
+      note.textContent = TURNED;
     },
     true,
   );
@@ -124,6 +136,7 @@ export async function mount(element, options = {}) {
     element.replaceChildren(root);
     await Promise.all([loadStyles(root), loadScripts(root)]);
     DV.root = root;
+    if (DV.isTurned()) throw coded("DV_UNSUPPORTED", TURNED);
     takePresses(root);
     unbind = bindPage();
     const session = await DV.DcmnormViewer.start(options);

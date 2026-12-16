@@ -37,6 +37,22 @@ body.embedded-viewer nav.navbar {
   padding: 0;
 }
 
+/* The page turned the viewer (src/index.js): a press on an image does nothing. */
+.viewer-turned {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 1036;
+  max-width: 420px;
+  padding: 10px 14px;
+  border: 1px solid #f0ad4e;
+  border-radius: 4px;
+  background: #6b4510;
+  color: #fff;
+  font-size: 14px;
+}
+
 .viewer-card {
   background: var(--card-bg);
   overflow: hidden;
