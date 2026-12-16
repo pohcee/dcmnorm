@@ -157,8 +157,8 @@ than crashing the JVM - every entry point runs the actual dcmnorm call through R
   converting or rendering), that per-frame attributes are for another number, that only one view of
   a stereo video is read or each frame holds both, or that the video is incomplete. `null` if there
   is nothing to say, the file is no video, or its stream can't be read; an unreadable file throws
-  `DcmnormException`. HEVC is decoded in full to count its frames, so it can take time for it;
-  MPEG-2 and H.264 are counted without decoding.
+  `DcmnormException`. The frames are counted without
+  decoding them.
 - `Dcmnorm.videoConversionNote(filePath, transferSyntaxUid) -> String` - what converting to that transfer syntax changes
   for good: H.264 (`.102`, `.104`) makes colour of grey video, with the file's window fixed in or, if
   it shows next to nothing, ignored, and an odd Rows or Columns grows by one. Also says if the SOP
@@ -533,7 +533,7 @@ same reactor). The Cargo crate (`dcmnorm-java`, this directory) and the library 
 + `x86_64`/`aarch_64`, the os-maven-plugin names) and finds the library on the classpath at `/native/<classifier>/<library>`.
 It is extracted once per build to a per-user cache, `~/.cache/dcmnorm/<sha256>/<library>`
 (`$XDG_CACHE_HOME`, `~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows), keyed by the
-`.sha256` sidecar so a JVM start reads 64 bytes instead of hashing the ~30 MB library, and every
+`.sha256` sidecar so a JVM start reads 64 bytes instead of hashing the ~20 MB library, and every
 later JVM loads that copy. The copy is written to a temporary name and atomically renamed, so
 concurrent JVMs never load a partial file; if the cache isn't writable, the library goes to a temp
 file. Then, for local development, a plain `System.loadLibrary("dcmnorm_java")` lookup on
@@ -548,25 +548,20 @@ path (see `build.sh`).
 `Dcmnorm.init()` loads the library up front, so a service pays the load cost at startup instead of
 on its first request.
 
-How each library is built (FFmpeg linked in statically with the same codec set everywhere, no
-fallback to a smaller one; nothing native is committed):
+How each library is built (the codecs are the same everywhere; nothing native is committed):
 
 - **Linux**: `build-in-docker.sh` (`packaging/build-binding-linux.sh java`) builds in
   `quay.io/pypa/manylinux_2_28_<arch>` (glibc 2.28) on a runner of the same architecture, fails if
-  the library needs a newer glibc or links anything outside the manylinux policy (FFmpeg
-  included), and stages it in `natives/target/natives/<classifier>/`.
-- **macOS**: `cargo build -p dcmnorm-java` on `macos-15` / `macos-15-intel` with
-  `packaging/macos-link.py` as the linker and `packaging/portable-cc` on `PATH`, staged by
+  the library needs a newer glibc or links anything outside the manylinux policy,
+  and stages it in `natives/target/natives/<classifier>/`.
+- **macOS** (`macos-15` / `macos-15-intel`, deployment targets 11.0 / 10.15) and **Windows**
+  (`windows-latest`, MSVC): `cargo build --release --locked -p dcmnorm-java`, staged by
   `stage-native.py`.
-- **Windows**: `cargo build -p dcmnorm-java --no-default-features --features
-  ffmpeg-codec-linked,jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode,video-codec,video-h264` against vcpkg's static
-  FFmpeg (`.github/actions/ffmpeg-vcpkg`); fails if the DLL imports an FFmpeg DLL.
 
 `check-natives.sh <classifier> [<dcmtalk>]` then packages the API jar and that classifier's natives
 jar and runs, with nothing on `java.library.path`, `NativeLoaderTest`, `LoadCheck` (a parse, an
-MPEG-2 round trip and an HEVC decode from the jar's library, run with the directories that hold
-an `ffmpeg` command taken off `PATH`, so the decode proves FFmpeg is linked in) and, on Linux, the
-full `Smoke` test against `dcmtalk`.
+MPEG-2 round trip and the decoding of H.264 and HEVC with the jar's library) and, on Linux, the full
+`Smoke` test against `dcmtalk`.
 Locally, for Linux x86_64 (Docker, a JDK 11+ and Maven):
 
 ```sh

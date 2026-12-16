@@ -1519,8 +1519,7 @@ export declare function videoConversionNote(filePath: string, transferSyntaxUid:
  * or `null` if there is nothing to say, the file is no video, or its video stream can't be read.
  * An unreadable file rejects.
  *
- * HEVC is decoded in full to count its frames with FFmpeg, so this can take time for it; MPEG-2
- * and H.264 are counted without decoding.
+ * The frames are counted without decoding them.
  */
 export declare function videoFrameCountNote(filePath: string): Promise<string | null>
 

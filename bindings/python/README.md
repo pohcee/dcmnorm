@@ -21,9 +21,9 @@ print(dcmnorm.read_json("image.dcm"))
 The `dcmnorm` package on PyPI is both this binding and the `dcmnorm`/`dcmtalk` command-line tools:
 one wheel per platform (Linux x86_64 and aarch64 with glibc 2.28+, macOS arm64 11+ and x86_64
 10.15+, Windows x64) holds the `import dcmnorm` extension module for CPython 3.9+ (stable ABI) and
-both CLIs, which installers put on `PATH`. MPEG-2 and H.264 video and MP4 movies are
-built into the module and FFmpeg is linked in to read HEVC, so nothing needs an `ffmpeg` command. The
-module can't write HEVC. See Packaging below.
+both CLIs, which installers put on `PATH`. Every codec is built in, MPEG-2, H.264 and
+HEVC video and MP4 movies included (HEVC is only read), and nothing else has to be installed. See
+Packaging below.
 
 ## Build
 
@@ -122,8 +122,8 @@ unless it's caught at the FFI boundary.
   converting or rendering), that per-frame attributes are for another number, that only one view of
   a stereo video is read or each frame holds both, or that the video is incomplete. `None` if there
   is nothing to say, the file is no video, or its stream can't be read; an unreadable file raises
-  `DcmnormError`. HEVC is decoded in full to count its frames, so it can take time for it; MPEG-2
-  and H.264 are counted without decoding.
+  `DcmnormError`. The frames are counted without
+  decoding them.
 - `video_conversion_note(file_path, transfer_syntax_uid) -> str | None` - what converting to that transfer syntax changes
   for good: H.264 (`.102`, `.104`) makes colour of grey video, with the file's window fixed in or, if
   it shows next to nothing, ignored, and an odd Rows or Columns grows by one. Also says if the SOP
@@ -514,30 +514,23 @@ the same files, byte for byte: the release builds them once (the CLI matrix, `pa
 on Linux), and `packaging/stage_cli.py` copies them out of the CLI-only wheel into `data/scripts/`
 (`[tool.maturin] data = "data"`) before maturin builds this one; `packaging/smoke_test.py
 --same-cli-as` checks it. `data/`, `dist/` and the copied `LICENSE` are build outputs
-(`.gitignore`); no wheel is committed. No sdist is published: building from source needs Rust,
-libclang, git and nasm and compiles FFmpeg.
+(`.gitignore`); no wheel is committed. No sdist is published: building from source needs Rust.
 
 Built with `abi3-py39` (PyO3's stable ABI): one extension per platform works unmodified on every
 CPython >= 3.9.
 
-How each wheel is built (FFmpeg linked in statically with the same codec set everywhere, no
-fallback to a smaller one):
+How each wheel is built (the codecs are the same everywhere):
 
 - **Linux**: `build-in-docker.sh` (`packaging/build-binding-linux.sh python`) builds in
   `quay.io/pypa/manylinux_2_28_<arch>` on a runner of the same architecture with
   `maturin build --compatibility manylinux_2_28`, and fails if the module needs a glibc newer than
-  2.28 or links anything outside the manylinux policy (FFmpeg included).
-- **macOS**: `maturin build` on `macos-15` / `macos-15-intel` (deployment targets 11.0 / 10.15),
-  with `packaging/macos-link.py` as the linker and `packaging/portable-cc` on `PATH`; fails if the
-  module links an FFmpeg dylib.
-- **Windows**: `maturin build` with `--no-default-features --features
-  pyo3/extension-module,ffmpeg-codec-linked,jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode,video-codec,video-h264`
-  against vcpkg's static FFmpeg (`.github/actions/ffmpeg-vcpkg`); fails if the `.pyd` imports an
-  FFmpeg DLL.
+  2.28 or links anything outside the manylinux policy.
+- **macOS** (`macos-15` / `macos-15-intel`, deployment targets 11.0 / 10.15) and **Windows**
+  (`windows-latest`, MSVC): `maturin build --release --locked`.
 
 Every wheel then goes through `packaging/smoke_test.py` in a fresh venv: both CLIs on `PATH` and
-working, `import dcmnorm`, a parse, an in-process MPEG-2 round trip and an HEVC decode with no `ffmpeg` command on `PATH` (which proves FFmpeg is linked in). The local equivalent, for
-Linux x86_64:
+working, `import dcmnorm`, a parse, an in-process MPEG-2 round trip and the decoding of H.264 and HEVC.
+The local equivalent, for Linux x86_64:
 
 ```sh
 packaging/build-linux.sh

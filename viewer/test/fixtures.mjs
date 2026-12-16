@@ -986,7 +986,7 @@ export function overlayCtStack(wasm, { count = 2 } = {}) {
   return out;
 }
 
-/** `file`, an H.264 DICOM file with a bare stream, with another stream of `frames` square frames. */
+/** `file`, an H.264 or HEVC DICOM file with a bare stream, with another stream of `frames` square frames. */
 export function h264File(file, stream, size, frames) {
   const bytes = Buffer.from(file);
   const at = bytes.lastIndexOf(Buffer.from([0xe0, 0x7f, 0x10, 0x00, 0x4f, 0x42, 0, 0, 0xff, 0xff, 0xff, 0xff]));

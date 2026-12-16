@@ -28,7 +28,8 @@
     "dicom-constants.js",
     "dicom-constants.d.ts",
     "index.js",
-    "index.d.ts"
+    "index.d.ts",
+    "NOTICE"
   ],
   "napi": {
     "binaryName": "dcmnorm-node",

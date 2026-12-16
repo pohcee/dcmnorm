@@ -46,7 +46,7 @@ async function main() {
 
   assert.ok(typeof version() === "string" && version().length > 0, "version() should return non-empty string");
 
-  // 1. Transfer syntax support check: verify pure-Rust codecs (MPEG-2 video included) are active and FFmpeg is off.
+  // 1. Transfer syntax support check: verify that the codecs, video included, are there.
   const syntaxes = listTransferSyntaxes();
   assert.ok(Array.isArray(syntaxes) && syntaxes.length > 0, "listTransferSyntaxes should return a non-empty array");
   const byUid = new Map(syntaxes.map((ts) => [ts.uid, ts]));
@@ -79,15 +79,15 @@ async function main() {
     assert.strictEqual(byUid.get(uid)?.canDecodePixelData, true, `${uid} decode`);
     assert.strictEqual(byUid.get(uid)?.canEncodePixelData, true, `${uid} encode`);
   }
-  // H.264 is built in too, but .103, .105 and .106 are only read. HEVC needs FFmpeg, which is not in WASM
+  // H.264 and HEVC are built in too, but .103, .105, .106 and HEVC are only read
   for (const [uid, decodes, encodes] of [
     ["1.2.840.10008.1.2.4.102", true, true],
     ["1.2.840.10008.1.2.4.103", true, false],
     ["1.2.840.10008.1.2.4.104", true, true],
     ["1.2.840.10008.1.2.4.105", true, false],
     ["1.2.840.10008.1.2.4.106", true, false],
-    ["1.2.840.10008.1.2.4.107", false, false],
-    ["1.2.840.10008.1.2.4.108", false, false],
+    ["1.2.840.10008.1.2.4.107", true, false],
+    ["1.2.840.10008.1.2.4.108", true, false],
   ]) {
     assert.strictEqual(byUid.get(uid)?.canDecodePixelData, decodes, `${uid} decode`);
     assert.strictEqual(byUid.get(uid)?.canEncodePixelData, encodes, `${uid} encode`);
@@ -548,11 +548,11 @@ async function main() {
     assert.strictEqual(fromUs["0020000D"].Value[0], usJson["0020000D"].Value[0]);
   }
 
-  // videoFrameCountNote (HEVC can't be counted in wasm): nothing for a healthy video or a file that
+  // videoFrameCountNote: nothing for a healthy video or a file that
   // is no video, the numbers for a wrong NumberOfFrames (made by editing it).
   assert.strictEqual(videoFrameCountNote(usBytes), undefined, "a file that is no video has no note");
   assert.strictEqual(videoFrameCountNote(ctBytes), undefined);
-  for (const file of ["video/mpeg2/ipb_closed.dcm", "video/h264/h264_small.dcm"]) {
+  for (const file of ["video/mpeg2/ipb_closed.dcm", "video/h264/h264_small.dcm", "video/hevc/hevc_small.dcm"]) {
     const clip = readFixture(file);
     assert.strictEqual(videoFrameCountNote(clip), undefined, "a healthy video has no note");
     assert.strictEqual(new DicomInstance(clip).videoFrameCountNote(), undefined);
@@ -563,13 +563,7 @@ async function main() {
     assert.ok(note.includes("999") && note.includes(String(held)), `the note should name both counts: ${note}`);
     assert.strictEqual(new DicomInstance(wrong).videoFrameCountNote(), note);
   }
-  {
-    // HEVC can't be counted here: nothing for a wrong count, and no throw.
-    const wrong = editTags(readFixture("video/hevc/hevc_small.dcm"), { set: { NumberOfFrames: "999" } });
-    assert.strictEqual(videoFrameCountNote(wrong), undefined, "HEVC gives undefined in wasm, not an error");
-    assert.strictEqual(new DicomInstance(wrong).videoFrameCountNote(), undefined);
-    assert.throws(() => videoFrameCountNote(notDicom), /preamble/, "bytes that can't be read as DICOM throw");
-  }
+  assert.throws(() => videoFrameCountNote(notDicom), /preamble/, "bytes that can't be read as DICOM throw");
 
   // indexVideo and VideoSegmentDecoder: one read of the file, then segments from their bytes alone.
   {
@@ -578,16 +572,16 @@ async function main() {
       for (let i = 0; i < spans.length; i += 2) parts.push(from.subarray(spans[i], spans[i] + spans[i + 1]));
       return new Uint8Array(Buffer.concat(parts));
     };
-    for (const name of ["ipb_open", "grey", "ipb_closed_ts", "flipped", "h264_open_gop", "h264_grey", "h264_open_gop_mp4", "h264_flipped"]) {
-      const h264 = name.startsWith("h264");
-      const clip = readFixture(`video/${h264 ? "h264" : "mpeg2"}/${name}.dcm`);
+    for (const name of ["ipb_open", "grey", "ipb_closed_ts", "flipped", "h264_open_gop", "h264_grey", "h264_open_gop_mp4", "h264_flipped", "hevc_open_gop", "hevc_main10"]) {
+      const [folder, codec] = name.startsWith("h264") ? ["h264", "H.264"] : name.startsWith("hevc") ? ["hevc", "HEVC"] : ["mpeg2", "MPEG-2"];
+      const clip = readFixture(`video/${folder}/${name}.dcm`);
       const reads = [];
       const source = { size: clip.length, read: (at, length) => (reads.push(length), clip.slice(at, at + length)) };
       // As it would reach another worker.
       const index = structuredClone(indexVideo(source));
       assert.deepStrictEqual(
         [index.codec, index.frames, index.declaredFrames, index.frameRate, index.incomplete],
-        [h264 ? "H.264" : "MPEG-2", 36, 36, 25, null],
+        [codec, 36, 36, 25, null],
       );
       assert.strictEqual(index.stream !== null, /_(ts|mp4)$/.test(name));
       assert.ok(reads.reduce((sum, n) => sum + n) < 2.5 * clip.length, "the file is read about once");
@@ -630,7 +624,7 @@ async function main() {
       assert.strictEqual(code(() => new VideoSegmentDecoder(bytes, 5, index, 35, 1)), "DV_VIDEO_ARGUMENT");
       // With the segments before it, as after DV_VIDEO_NEEDS_EARLIER.
       assert.ok(index.segments.every((segment, n) => segment.earlier <= n));
-      if (h264) {
+      if (folder === "h264") {
         const all = new Uint8Array(Buffer.concat(index.segments.map((segment) => segmentBytes(index.stream ?? clip, segment.spans))));
         const joined = new VideoSegmentDecoder(all, index.segments.map((segment) => segment.index), index, 35, 1);
         const alone = new VideoSegmentDecoder(bytes, last.index, index, 35, 1);

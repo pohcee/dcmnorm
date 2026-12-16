@@ -312,10 +312,9 @@ labeled JPEG 2000 whose fragment doesn't start with a JPEG 2000 marker), malform
 mismatched UIDs, and (checked but non-fatal by default) suspect geometry/window/CT-rescale
 metadata. No pixel codec ever runs, so it stays cheap enough for a full-archive batch scan.
 
-For MPEG-2 and H.264 video it also compares `NumberOfFrames` with the pictures in the stream (an error), and
-the length of `FrameTimeVector` and `PerFrameFunctionalGroupsSequence` (a warning). It doesn't do
-this for HEVC, whose frames can only be counted by decoding them with FFmpeg, and it
-doesn't look for damaged frames. A stream that can't be read at all (not the codec its transfer
+For video it also compares `NumberOfFrames` with the pictures in the stream (an error), and the
+length of `FrameTimeVector` and `PerFrameFunctionalGroupsSequence` (a warning). It doesn't decode
+them, so it doesn't look for damaged frames. A stream that can't be read at all (not the codec its transfer
 syntax names, or damaged beyond indexing) is reported as `pixel/video-stream-unreadable` (an error);
 a valid one that uses something dcmnorm does not read, such as MPEG-2 with 4:2:2 chroma or H.264
 with 4:4:4, is a warning. A video in more than one fragment is an error (`pixel/video-fragmented`) unless its
@@ -951,8 +950,7 @@ rendering: `test/files/overlay.dcm` (one overlay, distinct `OverlayData`), `test
 overlay_multi.dcm` (two overlays, distinct `OverlayData`), and `test/files/overlay_embedded.dcm`
 (one overlay, legacy embedded-in-`PixelData` encoding).
 
-Use `--verbose` to print render/conversion diagnostics — without it, external tool output
-such as `ffmpeg` is suppressed unless an error occurs. For stage-by-stage performance timing,
+Use `--verbose` to print render/conversion diagnostics. For stage-by-stage performance timing,
 set `DCMNORM_PERF=1` (or `true`/`yes`/`on`):
 
 ```bash
@@ -1138,10 +1136,10 @@ is available without extra native imaging libraries:
 - native uncompressed syntaxes
 - deflated dataset syntaxes
 - encapsulated uncompressed pixel data
-- MPEG-2 (`.100`/`.101`) decode/encode, built in (no FFmpeg; see
+- MPEG-2 (`.100`/`.101`) decode/encode, built in (see
   [Video transfer syntaxes](#video-transfer-syntaxes))
 - MPEG-4 AVC/H.264 decode (`.102`-`.106`) and encode (`.102`, `.104`), built in (same section)
-- HEVC decode/encode through the `ffmpeg` command on `PATH` (same section)
+- HEVC/H.265 decode (`.107`, `.108`), built in (same section); it is not encoded
 - JPEG baseline decode/encode
 - JPEG extended and JPEG lossless decode-only
 - JPEG-LS lossless and near-lossless decode/encode (`dcmnorm-jpegls`, pure Rust)
@@ -1158,7 +1156,7 @@ Transfer syntaxes which the current build cannot encode or decode are reported e
 
 **MPEG-2** (`.100` Main Profile at Main Level, `.101` Main Profile at High Level) is built into
 `dcmnorm` on every platform: the command line, the Node, Python and Java bindings and WebAssembly.
-It reads and writes MPEG-2 with its own code and needs no FFmpeg. `--list-transfer-syntaxes` shows
+It reads and writes MPEG-2 with its own code. `--list-transfer-syntaxes` shows
 `builtin` as its engine. Every frame is decoded to 8-bit RGB, or grey when SamplesPerPixel is 1;
 output is identical on every platform and for any number of threads.
 
@@ -1196,17 +1194,16 @@ output is identical on every platform and for any number of threads.
 - NumberOfFrames that disagrees with the stream: the stream's count wins, the attribute is
   corrected, and `dcmnorm` prints a `warning:` line on stderr with both numbers (and names
   FrameTimeVector or PerFrameFunctionalGroupsSequence when they describe another number).
-- An encoded video is marked as lossy, H.264 and HEVC included: `LossyImageCompression` is `01`, and
-  the ratio and method (`ISO_13818_2`, `ISO_14496_10` or `ISO_23008_2`) are added after those of
+- An encoded video is marked as lossy, H.264 included: `LossyImageCompression` is `01`, and the
+  ratio and method (`ISO_13818_2` or `ISO_14496_10`) are added after those of
   earlier steps. Decoding leaves the three attributes alone, so a video that came without them
   decodes to a file without them.
 - A frame that is known to be damaged is never passed off as good. Damage that still reads as valid
   video can't be noticed. Converting a file stops at the first damaged frame and names it;
   rendering a frame that is intact still works, also when a later frame is damaged (a truncated
   upload still renders frame 0).
-- The files are larger and better than those of earlier releases, which used FFmpeg's quantiser
-  defaults: `us2.dcm` converted to MPEG-2 was 266 KB and is 2.8 MB, and its worst frame was 28.3 dB
-  (PSNR) and is 37.9 dB.
+- The files are larger and better than those of earlier releases: `us2.dcm` converted to
+  MPEG-2 was 266 KB and is 2.8 MB, and its worst frame was 28.3 dB (PSNR) and is 37.9 dB.
 
 **Writing MPEG-4 AVC/H.264** is done by `dcmnorm` itself, on every platform, WebAssembly included, with
 identical output for any number of threads:
@@ -1269,8 +1266,7 @@ it too. One frame is rendered by decoding only the part of the video it depends 
 - Refused with a message naming it: 4:4:4 chroma, other bit depths (also one for luma and another
   for chroma), lossless transform bypass, SP and SI slices, slice groups, arbitrary slice order,
   data partitioning, and a change of frame size, bit depth or chroma format within a stream.
-  Earlier releases read some of these with FFmpeg. That is no longer tried, so that a file reads the
-  same on every machine; convert such a video to 8-bit 4:2:0 H.264 with another tool first.
+  Earlier releases read some of these. Convert such a video to 8-bit 4:2:0 H.264 with another tool first.
 - Of stereo video (`.106`) it reads the base view, which is one eye's picture, and a note says so.
   Converted, it is no longer stereo: StereoPairsPresent becomes `NO` and NumberOfFrames the number
   of frames of that view. The logic check takes a `.106` file's NumberOfFrames as right if it is the
@@ -1281,33 +1277,49 @@ it too. One frame is rendered by decoding only the part of the video it depends 
   frames take turns. It stays `YES` if the stream says that they do. If the stream says that its
   pictures are 2D, the note says that there is only one view.
 
-A colour video, MPEG-2 or H.264, is converted with the matrix its stream names: BT.601 (also when it
+A colour video, MPEG-2, H.264 or HEVC, is converted with the matrix its stream names: BT.601 (also when it
 names none, or has a reserved value there), BT.709, FCC, SMPTE 240M or BT.2020. Others, such as
 YCgCo, are refused by name and not shown in wrong colours.
+
+The colour samples of 4:2:0 and 4:2:2 video are taken as placed at the left of the pixels they belong to, and
+for 4:2:0 halfway between the two rows. That is the default of H.264 and HEVC. If a stream signals another
+placement (`chroma_sample_loc_type`), that is not honoured and no note says so: its colours are then off by half
+a pixel in one direction or both.
 
 Uncompressed, a video is limited to 4 GiB by DICOM, about 690 frames of 1920x1080 in colour. A longer
 one can be converted to a compressed transfer syntax such as `.201`, if the machine has the memory
 for all frames at once (6.2 MB for each of those), or split first with another tool. Rendering single
 frames has no such limit.
 
-**HEVC/H.265** (`.107`/`.108`) still needs FFmpeg, and is not available in WebAssembly yet. The
-`ffmpeg` command on `PATH` reads and writes it: the stream is piped through it, so nothing
-FFmpeg-related is compiled into `dcmnorm` or `dcmtalk`. Install FFmpeg for it (`apt install ffmpeg`,
-`brew install ffmpeg`, `winget install ffmpeg`). `--list-transfer-syntaxes` names the engine that decodes: `builtin` for
-MPEG-2 and H.264, and for HEVC `ffmpeg` when it is found and `n/a` when it is not. A transcode that
-needs it fails with an error saying how to install it. Every other transfer syntax works without
-FFmpeg. When a video stream is taken out of an MP4 file, the container's rotation and edit lists are
-ignored.
+**Reading HEVC/H.265** (`.107`, and `.108` for 10 bits) is built in as well. What is said above of frames,
+counts, damage and matrices holds for it too, and one frame is rendered by decoding only the part of the
+video it depends on.
 
-HEVC encoding uses libx265, which most packaged FFmpeg builds include. `.mp4`/`.mov` movie output
-needs no FFmpeg, see [Render frames](#render-frames).
+- It reads progressive video with 8 to 12 bits and 4:2:0 or 4:4:4 chroma, in frames of up to 8192x8192. Every
+  frame comes out as 8 bits a sample, and `BitsAllocated`, `BitsStored` and `HighBit` say so.
+- Refused with a message naming it: 4:2:2 and grey-only streams, more than 12 bits, luma and chroma
+  of different bit depths, fields coded as pictures, screen content coding, and a change of frame
+  size, bit depth, chroma format or colours within a stream.
+- A video that was cut out of a longer recording can begin with pictures that need what came before. No
+  decoder can show them, so they are no frames. If NumberOfFrames is higher by just as many, it may count
+  them, or as many frames are missing. The note about the number of frames says both, and the logic check
+  gives a warning, or an error if the end of the stream can't be read.
+- The number of frames is compared with the file in any case, because a last picture with a damaged
+  header can be gone without another sign. If the numbers differ and the end of the stream can't be read,
+  the note says that, too.
 
-To link FFmpeg in instead (in-process, no `ffmpeg` command needed at run time), build with
-`--features dcmnorm/ffmpeg-codec`, which compiles FFmpeg from source, or
-`--features dcmnorm/ffmpeg-codec-linked` against an FFmpeg the build machine provides. The
-bindings do this (the WebAssembly build does not); `--list-transfer-syntaxes` then shows
-`builtin` for HEVC decoding too. The linked FFmpeg has only FFmpeg's own codecs, so it
-decodes HEVC but cannot encode it (that needs libx265, which the `ffmpeg` command usually has).
+**HEVC is not written.** A conversion to `.107` or `.108` fails with a message that names `.104` (H.264) and
+`.201` (lossless HTJ2K) instead. Earlier releases wrote it. A file that is HEVC already
+can be copied, edited and sent as it is. `--redact-box` encodes the pixels again, so for such a file it needs
+`--transfer-syntax` with one of those.
+
+When a video stream is taken out of an MP4 file, the container's rotation and edit lists are ignored.
+
+`--list-transfer-syntaxes` names `builtin` as the engine for every video transfer syntax. A library built
+without one of the Cargo features `video-codec` (MPEG-2, writing H.264, movies), `video-h264` (reading
+H.264) and `video-hevc` (reading HEVC) refuses what that feature covers, with a message that names it.
+Up to 0.30 H.264, HEVC and movies needed FFmpeg. `ffmpeg-codec` and `ffmpeg-codec-linked` now only turn on
+these three features.
 
 ### JPEG 2000 codec selection
 

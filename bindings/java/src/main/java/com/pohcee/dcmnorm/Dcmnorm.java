@@ -372,8 +372,7 @@ public final class Dcmnorm {
      * or rendered), that per-frame attributes describe another number, that only one view of a
      * stereo video is read or each frame holds both, or that the video is incomplete.
      *
-     * <p>HEVC is decoded in full to count its frames with FFmpeg, so this can take time for it;
-     * MPEG-2 and H.264 are counted without decoding.
+     * <p>The frames are counted without decoding them.
      *
      * @return the text, or {@code null} if there is nothing to say, the file is no video, or its
      *     video stream can't be read

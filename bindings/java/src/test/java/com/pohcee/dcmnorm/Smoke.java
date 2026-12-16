@@ -141,7 +141,6 @@ public final class Smoke {
         String note = Dcmnorm.videoFrameCountNote(wrongCount.toString());
         check(note != null, "a wrong NumberOfFrames should give a note");
         check(note.contains("999") && note.contains(String.valueOf(held)), "the note should name both counts: " + note);
-        // H.264 is counted without decoding; HEVC by decoding it with FFmpeg, which this library links.
         for (String codec : List.of("h264", "hevc")) {
             String small = fixtures.resolve("video/" + codec + "/" + codec + "_small.dcm").toString();
             check(Dcmnorm.videoFrameCountNote(small) == null, "a healthy " + codec + " video has no note");

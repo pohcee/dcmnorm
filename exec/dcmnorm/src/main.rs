@@ -12,20 +12,19 @@ use dcmnorm::dicom_io::{
     jpeg2000_codec_summary, jpeg2000_engine_name_for, kakadu_ffi_enabled,
     list_transfer_syntax_support, pack_dicom_frame_texture, pack_volume_texture,
     parse_attribute_override, parse_filter_requests, plane_params_for_region,
-    prepare_video_for_rendering, probe_dicom_file_for_sop_class_uid,
-    read_dcmnorm_object_for_filter, read_dicom_bytes, read_dicom_file,
-    read_dicom_file_deferring_bulk_data, read_dicom_file_for_frame, read_dicom_json_with_options,
-    redact_dicom_pixels_to_transfer_syntax, reformat_plane, reformat_plane_values,
-    remove_attribute_path, render_all_dicom_frames, render_dicom_frame, render_wsi,
-    render_wsi_files, rotate_basis, set_attribute, set_attribute_path,
-    transcode_dcmnorm_object_owned, transcode_dicom_file, video_conversion_note,
-    video_engine_name_for, video_redaction_note, write_dicom_file, write_dicom_json_with_options,
-    write_dicom_video, write_dicomdir, write_movie_file, write_nifti, write_nrrd,
-    write_reformatted_dicom_slice, BoundingBox, BoxLength, ConsistencyReport,
-    DicomJsonBulkDataMode, DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions,
-    DicomJsonWriteOptions, DicomdirEntry, DicomdirOptions, FileIdInstance, FileIdLayout,
-    HistogramOptions, Interpolation, PackedTexture, PatientFolders, PlaneParams, Region,
-    RenderOutputFormat, RenderPipelineOptions, Severity, SlabProjection, SliceGeometry,
+    probe_dicom_file_for_sop_class_uid, read_dcmnorm_object_for_filter, read_dicom_bytes,
+    read_dicom_file, read_dicom_file_deferring_bulk_data, read_dicom_file_for_frame,
+    read_dicom_json_with_options, redact_dicom_pixels_to_transfer_syntax, reformat_plane,
+    reformat_plane_values, refuse_read_only, remove_attribute_path, render_all_dicom_frames,
+    render_dicom_frame, render_wsi, render_wsi_files, rotate_basis, set_attribute,
+    set_attribute_path, transcode_dcmnorm_object_owned, transcode_dicom_file,
+    video_conversion_note, video_engine_name_for, video_frame_count_note, video_redaction_note,
+    write_dicom_file, write_dicom_json_with_options, write_dicom_video, write_dicomdir,
+    write_movie_file, write_nifti, write_nrrd, write_reformatted_dicom_slice, BoundingBox,
+    BoxLength, ConsistencyReport, DicomJsonBulkDataMode, DicomJsonFormat, DicomJsonKeyStyle,
+    DicomJsonReadOptions, DicomJsonWriteOptions, DicomdirEntry, DicomdirOptions, FileIdInstance,
+    FileIdLayout, HistogramOptions, Interpolation, PackedTexture, PatientFolders, PlaneParams,
+    Region, RenderOutputFormat, RenderPipelineOptions, Severity, SlabProjection, SliceGeometry,
     TextureCompression, VideoFrameClaim, Volume, VolumeGeometry, WsiRenderOptions, WsiRenderOutput,
     JPEG2000_CODEC_ENV_FLAG, JPEG2000_DEBUG_ENV_FLAG,
 };
@@ -1759,7 +1758,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     {
         return run_register_command(std::env::args_os().skip(1));
     }
-    // Hashing the running binary means reading all of it (~34MB with FFmpeg statically linked),
+    // Hashing the running binary means reading all of it (tens of MB),
     // which used to cost ~30ms on every invocation - only pay that when the version is actually
     // being printed.
     let version_requested = std::env::args_os()
@@ -3050,9 +3049,7 @@ fn run_dicom_to_render_with_object(
     );
     apply_attribute_overrides(cli, &mut object)?;
     let format = resolve_render_format(cli, output_path)?;
-    let single_frame = !cli.render_all_frames && format != RenderFormat::Mpeg4;
-    let (object, note) = prepare_video_for_rendering(object, single_frame)?;
-    print_video_note(note);
+    print_video_note(video_frame_count_note(&object));
 
     // Texture export bypasses the whole windowed/overlay/redaction 2D-render pipeline below
     // (it wants raw, unwindowed physical values - see dicom_io::texture_export's module doc) -
@@ -5321,8 +5318,7 @@ fn run_histogram(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     })?;
 
     let object = read_dicom_file(input_path)?;
-    let (object, note) = prepare_video_for_rendering(object, cli.histogram_frame.is_some())?;
-    print_video_note(note);
+    print_video_note(video_frame_count_note(&object));
     let options = HistogramOptions {
         bin_count: cli.histogram_bins,
         min_value: cli.histogram_min,
@@ -5401,6 +5397,12 @@ fn validate_non_dicom_to_dicom_render_flags(cli: &Cli) -> Result<(), Box<dyn std
 }
 
 fn ensure_supported_redaction_target_transfer_syntax(uid: &str) -> Result<(), io::Error> {
+    if let Some(reason) = refuse_read_only(uid) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("{reason}. A redaction encodes the pixels again: name their new transfer syntax with --transfer-syntax"),
+        ));
+    }
     let support = list_transfer_syntax_support();
     let Some(entry) = support.iter().find(|entry| entry.uid == uid) else {
         return Err(io::Error::new(

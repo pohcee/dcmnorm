@@ -47,26 +47,17 @@ repository = "https://github.com/pohcee/dcmnorm"
 homepage = "https://github.com/pohcee/dcmnorm"
 
 [features]
-default = ["jpeg-ls-codec", "jpeg-xl-codec", "jpeg-xl-threads", "jpeg2000-openjpeg-encode", "video-codec", "video-h264"]
+default = ["jpeg-ls-codec", "jpeg-xl-codec", "jpeg-xl-threads", "jpeg2000-openjpeg-encode", "video-codec", "video-h264", "video-hevc"]
 kakadu-ffi = []
-# Our own video codecs (crates/dcmnorm-video, pure Rust). With video-codec MPEG-2, writing H.264 and
-# .mp4/.mov movies never go near FFmpeg, whatever the two FFmpeg features below say. With video-h264
-# reading H.264 doesn't either; that is a feature of its own so that a build can leave it to FFmpeg.
-# Without video-codec there are no movies, and FFmpeg does what it can of the rest.
+# Our own video codecs (crates/dcmnorm-video, pure Rust). video-codec reads and writes MPEG-2, and
+# writes H.264 and .mp4/.mov movies. video-h264 reads H.264, and video-hevc reads HEVC, which nothing
+# writes. A build without one of these refuses that video by name: nothing else reads it.
 video-codec = ["dep:dcmnorm-video", "dcmnorm-video/video-h264"]
 video-h264 = ["video-codec"]
-# HEVC needs FFmpeg. By default nothing FFmpeg-related is built: HEVC goes through the `ffmpeg`
-# command on PATH and fails with an install hint when it is missing (src/dicom_io/mpeg.rs), which
-# keeps builds fast and lets the CLIs start on machines without FFmpeg. The two features below link FFmpeg in instead, for in-process use
-# with no runtime dependency (the bindings enable ffmpeg-codec):
-# ffmpeg-codec builds FFmpeg from source and links it statically (Linux, see the dependency
-# comment below). ffmpeg-codec-linked is the same codec support without the source build: it
-# links an FFmpeg the build machine provides (FFMPEG_DIR, pkg-config, or vcpkg on MSVC). The
-# Windows addon uses it with vcpkg's static x64-windows-static-md FFmpeg, because the source
-# build needs a POSIX ./configure + make toolchain that MSVC targets don't have. Code checks
-# ffmpeg-codec-linked, which both enable.
-ffmpeg-codec = ["ffmpeg-codec-linked", "ffmpeg-next/build"]
-ffmpeg-codec-linked = ["dep:ffmpeg-next", "ffmpeg-next/static"]
+video-hevc = ["video-codec", "dcmnorm-video/video-hevc"]
+# Old names, from when FFmpeg was used: kept so that builds that ask for them keep video.
+ffmpeg-codec = ["video-codec", "video-h264", "video-hevc"]
+ffmpeg-codec-linked = ["ffmpeg-codec"]
 jpeg-ls-codec = ["dep:dcmnorm-jpegls"]
 jpeg-xl-codec = ["dep:jxl-oxide", "dep:zune-jpegxl", "dep:zune-core"]
 jpeg-xl-threads = ["zune-jpegxl?/threads"]
@@ -106,20 +97,6 @@ moxcms = { version = "0.9.3", default-features = false, features = ["lut"] }
 # float_roundtrip: parse JSON numbers to the exact f64 they were written from (FD values
 # round-trip through DICOM JSON bit for bit; the default parser can be off by one ulp).
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
-# The ffmpeg-codec feature adds ffmpeg-next's "build" feature, which compiles FFmpeg from source
-# (via ffmpeg-sys-next's build.rs: shallow git clone +
-# ./configure + make) and statically links it, instead of dynamically linking whatever FFmpeg
-# happens to be installed on the build machine. Without this, the resulting binary's exact
-# required SONAMEs (e.g. libavutil.so.57) depend on which distro/version built it, and only
-# match a *different* machine (a dev host, or a production container) by coincidence - see the
-# incident this fixed: a bookworm-container-built dcmnorm-node addon dynamically linking
-# libavutil.so.57 dlopen-failed both on an Ubuntu dev host (libavutil.so.58) and would have in
-# production too, since Docker.tmpl's final image never installed matching runtime libs either.
-# Static linking makes the compiled artifact fully portable - host, CI, or production all just
-# work - at the cost of a slower first build (FFmpeg itself compiles from source) and requiring
-# `git` and `nasm` on whatever machine runs `cargo build` with this feature on (see
-# bindings/node/build-in-docker.sh for the container-side install).
-ffmpeg-next = { version = "8.1", optional = true, default-features = false, features = ["codec", "format", "software-resampling", "software-scaling"] }
 jxl-oxide = { version = "0.10", optional = true }
 # Lossless JPEG XL encoding (JPEG XL Lossless, 1.2.840.10008.1.2.4.110): a pure-Rust modular encoder,
 # so the feature adds no C/C++ toolchain requirement (#3). jxl-oxide above decodes.

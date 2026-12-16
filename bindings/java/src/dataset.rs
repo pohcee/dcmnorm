@@ -149,7 +149,7 @@ impl Read for JavaInputStream {
         if out.is_empty() {
             return Ok(0);
         }
-        let io_error = |message: String| std::io::Error::new(std::io::ErrorKind::Other, message);
+        let io_error = |message: String| std::io::Error::other(message);
         let mut env = self
             .vm
             .get_env()
@@ -214,7 +214,7 @@ impl Write for JavaOutputStream {
         if data.is_empty() {
             return Ok(0);
         }
-        let io_error = |message: String| std::io::Error::new(std::io::ErrorKind::Other, message);
+        let io_error = |message: String| std::io::Error::other(message);
         let mut env = self
             .vm
             .get_env()
@@ -249,15 +249,15 @@ impl Write for JavaOutputStream {
         let mut env = self
             .vm
             .get_env()
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error.to_string()))?;
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
         if env
             .call_method(self.stream.as_obj(), "flush", "()V", &[])
             .is_err()
         {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Other,
-                format!("OutputStream.flush failed: {}", take_exception(&mut env)),
-            ));
+            return Err(std::io::Error::other(format!(
+                "OutputStream.flush failed: {}",
+                take_exception(&mut env)
+            )));
         }
         Ok(())
     }

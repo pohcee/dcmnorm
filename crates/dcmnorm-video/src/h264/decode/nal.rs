@@ -1,6 +1,6 @@
 //! H.264 NAL unit framing (Annex B).
 //!
-//! [`find_start_code`] and [`parse_nal_bytes`] split a start-code delimited stream into [`NalUnit`]
+//! `find_start_code` and [`parse_nal_bytes`] split a start-code delimited stream into [`NalUnit`]
 //! values.
 
 use std::borrow::Cow;
@@ -86,24 +86,6 @@ pub(crate) fn parse_nal_bytes(nal_data: &[u8]) -> Option<NalUnit<'_>> {
         nal_unit_type,
         rbsp,
     })
-}
-
-/// Find the next start code starting from `offset`.
-/// Returns (position after start code, position of start code beginning).
-pub(crate) fn find_start_code(data: &[u8], offset: usize) -> Option<(usize, usize)> {
-    let mut i = offset;
-    while i.saturating_add(2) < data.len() {
-        if data[i] == 0 && data[i + 1] == 0 {
-            if data[i + 2] == 1 {
-                return Some((i + 3, i));
-            }
-            if i + 3 < data.len() && data[i + 2] == 0 && data[i + 3] == 1 {
-                return Some((i + 4, i));
-            }
-        }
-        i += 1;
-    }
-    None
 }
 
 /// Remove emulation prevention bytes (0x03 in 00 00 03 sequences).

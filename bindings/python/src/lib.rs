@@ -362,7 +362,7 @@ fn write_json(
             )
             .map_err(to_py_err)?;
 
-            write_dicom_file(&mut object, &PathBuf::from(output_path)).map_err(to_py_err)
+            write_dicom_file(&mut object, PathBuf::from(output_path)).map_err(to_py_err)
         })
     })
 }
@@ -387,7 +387,7 @@ fn edit_tags(
 
     py.allow_threads(|| {
         guarded(|| {
-            let mut object = read_dicom_file(&PathBuf::from(&file_path)).map_err(to_py_err)?;
+            let mut object = read_dicom_file(PathBuf::from(&file_path)).map_err(to_py_err)?;
 
             for (key, value) in &sets {
                 let assignment = format!("{key}={value}");
@@ -404,7 +404,7 @@ fn edit_tags(
                 remove_private_tags_inplace(&mut object);
             }
 
-            write_dicom_file(&mut object, &PathBuf::from(&output_path)).map_err(to_py_err)
+            write_dicom_file(&mut object, PathBuf::from(&output_path)).map_err(to_py_err)
         })
     })
 }
@@ -421,8 +421,8 @@ fn transcode(
     py.allow_threads(|| {
         guarded(|| {
             transcode_dicom_file(
-                &PathBuf::from(file_path),
-                &PathBuf::from(output_path),
+                PathBuf::from(file_path),
+                PathBuf::from(output_path),
                 &transfer_syntax_uid,
             )
             .map_err(to_py_err)
@@ -435,7 +435,7 @@ fn transcode(
 fn check_dicom(py: Python<'_>, file_path: String) -> bool {
     py.allow_threads(|| {
         panic::catch_unwind(AssertUnwindSafe(|| {
-            probe_dicom_file_for_sop_class_uid(&PathBuf::from(file_path))
+            probe_dicom_file_for_sop_class_uid(PathBuf::from(file_path))
         }))
         .ok()
         .and_then(|result| result.ok())
@@ -450,13 +450,12 @@ fn check_dicom(py: Python<'_>, file_path: String) -> bool {
 /// `None` if there is nothing to say, the file is no video, or its video stream can't be read. An
 /// unreadable file raises `DcmnormError`.
 ///
-/// HEVC is decoded in full to count its frames with FFmpeg, so this can take time for it; MPEG-2
-/// and H.264 are counted without decoding.
+/// The frames are counted without decoding them.
 #[pyfunction]
 fn video_frame_count_note(py: Python<'_>, file_path: String) -> PyResult<Option<String>> {
     py.allow_threads(|| {
         guarded(|| {
-            let object = read_dicom_file(&PathBuf::from(file_path)).map_err(to_py_err)?;
+            let object = read_dicom_file(PathBuf::from(file_path)).map_err(to_py_err)?;
             Ok(dcm_video_frame_count_note(&object))
         })
     })
@@ -478,7 +477,7 @@ fn video_conversion_note(
 ) -> PyResult<Option<String>> {
     py.allow_threads(|| {
         guarded(|| {
-            let object = read_dicom_file(&PathBuf::from(file_path)).map_err(to_py_err)?;
+            let object = read_dicom_file(PathBuf::from(file_path)).map_err(to_py_err)?;
             Ok(dcm_video_conversion_note(&object, &transfer_syntax_uid))
         })
     })
@@ -1491,7 +1490,7 @@ fn render_frame(
 
     let rendered = py.allow_threads(|| {
         guarded(|| {
-            let object = read_dicom_file(&PathBuf::from(&file_path)).map_err(to_py_err)?;
+            let object = read_dicom_file(PathBuf::from(&file_path)).map_err(to_py_err)?;
             let pipeline_options = DcmRenderPipelineOptions {
                 frame_index: frame_index.unwrap_or(0) as usize,
                 window_center,
@@ -1552,7 +1551,7 @@ fn render_movie(
     let region = parse_region(region)?;
     let bytes = py.allow_threads(|| {
         guarded(|| {
-            let object = read_dicom_file(&PathBuf::from(&file_path)).map_err(to_py_err)?;
+            let object = read_dicom_file(PathBuf::from(&file_path)).map_err(to_py_err)?;
             let pipeline_options = DcmRenderPipelineOptions {
                 window_center,
                 window_width,
@@ -2311,7 +2310,7 @@ fn export_frame_texture(
 
     let packed = py.allow_threads(|| {
         guarded(|| {
-            let object = read_dicom_file(&PathBuf::from(&file_path)).map_err(to_py_err)?;
+            let object = read_dicom_file(PathBuf::from(&file_path)).map_err(to_py_err)?;
             dcm_pack_dicom_frame_texture(
                 &object,
                 frame_index.unwrap_or(0) as usize,

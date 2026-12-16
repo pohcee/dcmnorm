@@ -215,7 +215,6 @@ def check_video_frame_count_note(tmp_dir):
     note = dcmnorm.video_frame_count_note(wrong)
     check(isinstance(note, str), "a wrong NumberOfFrames should give a note")
     check("999" in note and str(held) in note, f"the note should name both counts: {note}")
-    # H.264 is counted without decoding; HEVC by decoding it with FFmpeg, which this extension links.
     for codec in ("h264", "hevc"):
         small = os.path.join(FIXTURES, "video", codec, f"{codec}_small.dcm")
         check(dcmnorm.video_frame_count_note(small) is None, f"a healthy {codec} video has no note")
