@@ -108,9 +108,10 @@ export class StudyCatalog {
     return this._apply(revision, changes);
   }
 
-  // {added, header, replaced, more, completed, failed, removed, moved: [entry], listing, summary: boolean, any: boolean}
+  // {added, header, replaced, more, completed, failed, removed, moved: [entry], listed: [entry] (saved objects that the host lists
+  // now), listing, summary: boolean, any: boolean}
   _apply(revision, { instances, listing, summary }) {
-    const diff = { added: [], header: [], replaced: [], more: [], failed: [], removed: [], moved: [], listing: false, summary: false };
+    const diff = { added: [], header: [], replaced: [], more: [], failed: [], removed: [], moved: [], listed: [], listing: false, summary: false };
     this.revision = revision;
     for (const given of Array.isArray(instances) ? instances : []) if (given && given.sop) this._instance(normalized(given), diff);
     if ((listing === "complete" || listing === "partial") && listing !== this.listing) {
@@ -145,7 +146,7 @@ export class StudyCatalog {
     const was = this.entries.get(given.sop);
     const state = normalized({ ...given, bytes: "complete", size: bytes.length });
     const entry = this._add(state, { local: bytes, listed: false, version: was ? was.version + 1 : 0 });
-    return { added: [entry], header: [], replaced: [], more: [], failed: [], removed: [], moved: [], listing: false, summary: false, any: true };
+    return { added: [entry], header: [], replaced: [], more: [], failed: [], removed: [], moved: [], listed: [], listing: false, summary: false, any: true };
   }
 
   /** A local one that can't be read is no part of the study. */
@@ -172,7 +173,12 @@ export class StudyCatalog {
 
   _instance(state, diff) {
     let entry = this.entries.get(state.sop);
-    if (entry && entry.local && this._aboutLocal(entry, state)) return;
+    if (entry && entry.local) {
+      const { listed } = entry;
+      const done = this._aboutLocal(entry, state);
+      if (entry.listed && !listed) diff.listed.push(entry);
+      if (done) return;
+    }
     if (!entry) {
       entry = this._add(state);
       diff.added.push(entry);

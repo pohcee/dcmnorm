@@ -69,6 +69,17 @@ test("the storage's own takes the local copy's place: never twice, never gone me
   assert.ok(!seen.some((event) => event.replaced.has(object.sop) || event.failed.has(object.sop)), "nothing of it was taken off the screen");
 });
 
+test("the storage listing a saved object is a change, also when nothing of it looks different", async () => {
+  const { StudyCatalog } = await import("../src/core/storage/storage-index.js");
+  const object = { sop: "1.2.3", series: "1.2", sopClass: "1", transferSyntax: "1.2.840.10008.1.2.1" };
+  const catalog = new StudyCatalog("1");
+  catalog.applySnapshot({ revision: 1, listing: "complete", instances: [] });
+  catalog.addLocal({ ...object, bytes: new Uint8Array(8) });
+  const diff = catalog.applyChanges({ revision: 2, instances: [{ ...object, bytes: "pending" }] });
+  assert.deepEqual([diff.any, diff.listed.map((entry) => entry.sop)], [true, ["1.2.3"]]);
+  assert.equal(catalog.applyChanges({ revision: 3, instances: [{ ...object, bytes: "pending" }] }).any, false);
+});
+
 test("a full snapshot without the saved object keeps it; one that had listed it, or a removal, takes it away", async () => {
   const { source, study, studyUid, single } = await opened();
   const [one, two] = [saved(studyUid, 1), saved(studyUid, 2, 100)];
