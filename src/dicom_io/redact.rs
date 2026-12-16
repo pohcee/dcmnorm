@@ -1,6 +1,7 @@
 //! What has to leave a file along with the pixels that a redaction covers.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
 use dcmnorm_core::dictionary::{DataDictionary, DataDictionaryEntry, VirtualVr};
 use dcmnorm_core::header::Header;
@@ -409,19 +410,78 @@ fn tag_bytes(tag: Tag) -> [[u8; 4]; 2] {
 
 /// Whether the bytes of a value that can't be read have the tag of an icon image with an item
 /// after it, in any encoding. The tag alone is in many other data by chance. Where former values
-/// of the image are kept, the tag of the pixel data is enough.
+/// of the image are kept, in all of the value or in a sequence inside it, the tag of pixel data is
+/// enough.
 fn seems_to_hold_copies(value: &[u8], tag: Tag) -> bool {
-    let (icons, items) = (tag_bytes(tags::ICON_IMAGE_SEQUENCE), tag_bytes(ITEM));
-    let former = (tag == tags::ORIGINAL_ATTRIBUTES_SEQUENCE || holds_former_values(tag))
-        .then_some(tag_bytes(tags::PIXEL_DATA));
+    let former = |tag| tag == tags::ORIGINAL_ATTRIBUTES_SEQUENCE || holds_former_values(tag);
+    if former(tag) && names_pixel_data(value) {
+        return true;
+    }
+    let icons = tag_bytes(tags::ICON_IMAGE_SEQUENCE);
+    let formers = [
+        tags::ORIGINAL_ATTRIBUTES_SEQUENCE,
+        tags::MODIFIED_ATTRIBUTES_SEQUENCE,
+        tags::NONCONFORMING_MODIFIED_ATTRIBUTES_SEQUENCE,
+    ]
+    .map(tag_bytes);
+    // Sequences of former values lie inside each other: none is searched twice.
+    let mut searched = 0;
     value.windows(4).enumerate().any(|(at, bytes)| {
-        let icon = icons.iter().zip(&items).any(|(icon, item)| {
-            // After the length, or after the VR and the length.
-            let item_at = |from: usize| value.get(at + from..at + from + 4) == Some(item);
-            bytes == icon && (item_at(8) || item_at(12))
-        });
-        icon || former.is_some_and(|tags| tags.iter().any(|tag| bytes == tag))
+        [false, true].into_iter().any(|big| {
+            let order = usize::from(big);
+            if bytes == icons[order] {
+                return sequence_at(value, at, big).is_some();
+            }
+            if at < searched || !formers.iter().any(|tag| bytes == tag[order]) {
+                return false;
+            }
+            let Some(range) = sequence_at(value, at, big) else {
+                return false;
+            };
+            searched = range.end;
+            names_pixel_data(&value[range])
+        })
     })
+}
+
+fn names_pixel_data(value: &[u8]) -> bool {
+    let [float, double] = FLOAT_PIXELS;
+    let names = [tags::PIXEL_DATA, float, double].map(tag_bytes);
+    let mut bytes = value.windows(4);
+    bytes.any(|bytes| names.as_flattened().iter().any(|name| bytes == name))
+}
+
+/// Where the items of the sequence lie whose tag is at `at`, or `None` if no item comes after it.
+fn sequence_at(value: &[u8], at: usize, big: bool) -> Option<Range<usize>> {
+    let order = usize::from(big);
+    let (item, end) = (tag_bytes(ITEM)[order], tag_bytes(SEQUENCE_END)[order]);
+    // After the length, or after the VR and the length.
+    let start = [at + 8, at + 12]
+        .into_iter()
+        .find(|start| value.get(*start..start + 4) == Some(&item))?;
+    let length: [u8; 4] = value[start - 4..start].try_into().ok()?;
+    let length = match big {
+        true => u32::from_be_bytes(length),
+        false => u32::from_le_bytes(length),
+    };
+    if length != UNDEFINED {
+        let end = start.saturating_add(length as usize).min(value.len());
+        return Some(start..end);
+    }
+    // Every sequence of undefined length inside it has a delimiter too.
+    let mut open = 1;
+    for (at, bytes) in value[start..].windows(8).enumerate() {
+        let (first, last) = bytes.split_at(4);
+        if first == UNDEFINED.to_le_bytes() && (last == item || last == end) {
+            open += 1;
+        } else if first == end && last == [0; 4] {
+            open -= 1;
+            if open == 0 {
+                return Some(start..start + at);
+            }
+        }
+    }
+    Some(start..value.len())
 }
 
 /// The items of the sequence `holder` up to its end: the end of `input`, or a delimiter if it is `open`.

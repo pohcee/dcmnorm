@@ -1099,6 +1099,85 @@ fn former_pixel_data_goes_from_nonconforming_values_of_unknown_vr() {
     assert_eq!(found, Some(sequence(&kept)));
 }
 
+/// An element in Explicit VR, in Little or Big Endian, with the undefined length if it is `open`.
+fn explicit(big: bool, open: bool, tag: Tag, vr: &str, value: &[u8]) -> Vec<u8> {
+    let number = |number: u16| match big {
+        true => number.to_be_bytes(),
+        false => number.to_le_bytes(),
+    };
+    let long = |number: u32| match big {
+        true => number.to_be_bytes(),
+        false => number.to_le_bytes(),
+    };
+    let name = |tag: Tag| [number(tag.0), number(tag.1)].concat();
+    let length = long(if open { UNDEFINED } else { value.len() as u32 });
+    let mut out = name(tag);
+    if !vr.is_empty() {
+        out.extend_from_slice(vr.as_bytes());
+        out.extend([0, 0]);
+    }
+    out.extend(length);
+    out.extend_from_slice(value);
+    if open {
+        out.extend(name(if vr.is_empty() {
+            ITEM_END
+        } else {
+            SEQUENCE_END
+        }));
+        out.extend([0; 4]);
+    }
+    out
+}
+
+/// Nothing is read from such a value but what it seems to hold.
+#[test]
+fn former_pixel_data_in_explicit_vr_goes_with_the_unknown_value_around_it() {
+    let holders = [
+        PRIVATE_SEQUENCE,
+        tags::REFERENCED_STUDY_SEQUENCE,
+        Tag(0x0008, 0xEEEE),
+    ];
+    for (big, open) in [(false, false), (false, true), (true, false), (true, true)] {
+        let element = |tag, vr, value: &[u8]| explicit(big, open, tag, vr, value);
+        let data = |tag| explicit(big, false, tag, "OB", b"MARK");
+        let sequence = |tag, item: &[u8]| element(tag, "SQ", &element(ITEM, "", item));
+        for tag in holders {
+            for pixels in [tags::PIXEL_DATA, tags::FLOAT_PIXEL_DATA] {
+                let modified = sequence(tags::MODIFIED_ATTRIBUTES_SEQUENCE, &data(pixels));
+                let original = sequence(tags::ORIGINAL_ATTRIBUTES_SEQUENCE, &modified);
+                let nonconforming = sequence(
+                    tags::NONCONFORMING_MODIFIED_ATTRIBUTES_SEQUENCE,
+                    &explicit(
+                        big,
+                        false,
+                        tags::SELECTOR_ATTRIBUTE,
+                        "AT",
+                        &explicit(big, false, pixels, "", b"MARK")[..4],
+                    ),
+                );
+                for former in [modified, original, nonconforming] {
+                    let value = element(ITEM, "", &former);
+                    assert_eq!(in_unknown(tag, value.clone()), None, "{big} {open} {tag}");
+                    let inside = implicit(ITEM, &implicit(tag, &value));
+                    let cleaned = in_unknown(PRIVATE_SEQUENCE, inside);
+                    assert_eq!(cleaned, Some(implicit(ITEM, &[])), "{big} {open} {tag}");
+                }
+            }
+            // Another image with former values that are no pixels: both stay.
+            let nested = sequence(tags::REFERENCED_STUDY_SEQUENCE, &[]);
+            let modified = sequence(tags::MODIFIED_ATTRIBUTES_SEQUENCE, &nested);
+            let original = sequence(tags::ORIGINAL_ATTRIBUTES_SEQUENCE, &modified);
+            let item = [original, data(tags::PIXEL_DATA)].concat();
+            let value = element(ITEM, "", &item);
+            assert_eq!(
+                in_unknown(tag, value.clone()),
+                Some(value),
+                "{big} {open} {tag}"
+            );
+        }
+    }
+}
+
 /// 80 bits hold two frames of 35 one after the other, and also with each in bytes of its own.
 #[test]
 fn an_overlay_that_can_be_read_in_two_ways_is_cleared_in_both() {
