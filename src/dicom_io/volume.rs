@@ -379,7 +379,15 @@ fn vectors_close(a: Vec3, b: Vec3, tolerance: f64) -> bool {
     norm3(sub3(a, b)) <= tolerance
 }
 
-/// An attribute's numbers. A DS that spells NaN or infinity makes the attribute missing.
+/// The numbers of a multi-valued DS, or `None` when one of them isn't a finite number: leaving
+/// that one out would shift the others into its place.
+fn parse_numbers(text: &str) -> Option<Vec<f64>> {
+    text.split('\\')
+        .map(|part| part.trim().parse::<f64>().ok().filter(|v| v.is_finite()))
+        .collect()
+}
+
+/// An attribute's numbers; with one that can't be read the attribute counts as missing.
 fn read_multi_f64(
     object: &DefaultDicomObject,
     tag: Tag,
@@ -391,31 +399,20 @@ fn read_multi_f64(
     let text = element
         .to_str()
         .map_err(|_| VolumeError::MissingGeometry(attribute))?;
-    let values: Vec<f64> = text
-        .split('\\')
-        .filter_map(|part| part.trim().parse::<f64>().ok())
-        .collect();
-    if values.is_empty() || !all_finite(&values) {
-        return Err(VolumeError::MissingGeometry(attribute));
-    }
-    Ok(values)
+    parse_numbers(&text).ok_or(VolumeError::MissingGeometry(attribute))
 }
 
 /// Whether `object` has `tag` with a value, readable or not.
-fn has_value(object: &DefaultDicomObject, tag: Tag) -> bool {
+fn has_value(object: &dcmnorm_object::InMemDicomObject, tag: Tag) -> bool {
     object
         .get(tag)
         .is_some_and(|element| !element.to_str().is_ok_and(|text| text.trim().is_empty()))
 }
 
-fn all_finite(values: &[f64]) -> bool {
-    values.iter().all(|v| v.is_finite())
-}
-
-/// `PixelSpacing`'s `(row, column)` spacing: two numbers above 0.
+/// `PixelSpacing`'s `(row, column)` spacing, of finite numbers: two above 0.
 fn checked_spacing(values: &[f64]) -> Result<(f64, f64), VolumeError> {
     match *values {
-        [row, col, ..] if row > 0.0 && col > 0.0 && all_finite(&[row, col]) => Ok((row, col)),
+        [row, col, ..] if row > 0.0 && col > 0.0 => Ok((row, col)),
         _ => Err(VolumeError::MissingGeometry("PixelSpacing")),
     }
 }
@@ -746,13 +743,19 @@ fn functional_group_item(
         .or_else(|| lookup(tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE, 0))
 }
 
-fn multi_f64_in(item: &dcmnorm_object::InMemDicomObject, tag: Tag) -> Option<Vec<f64>> {
-    let text = item.get(tag)?.to_str().ok()?;
-    let values: Vec<f64> = text
-        .split('\\')
-        .filter_map(|part| part.trim().parse::<f64>().ok())
-        .collect();
-    (!values.is_empty()).then_some(values)
+/// `read_multi_f64` in a functional group's item: `None` when it has no value there.
+fn multi_f64_in(
+    item: &dcmnorm_object::InMemDicomObject,
+    tag: Tag,
+    attribute: &'static str,
+) -> Result<Option<Vec<f64>>, VolumeError> {
+    if !has_value(item, tag) {
+        return Ok(None);
+    }
+    item.get(tag)
+        .and_then(|element| parse_numbers(&element.to_str().ok()?))
+        .map(Some)
+        .ok_or(VolumeError::MissingGeometry(attribute))
 }
 
 /// Geometry of one frame: the Plane Position / Plane Orientation / Pixel Measures functional
@@ -762,14 +765,15 @@ pub(crate) fn frame_geometry(
     object: &DefaultDicomObject,
     frame_index: usize,
 ) -> Result<(Vec3, Vec3, Vec3, f64, f64), VolumeError> {
-    let from_group = |sequence: Tag, tag: Tag| {
+    let from_group = |sequence: Tag, tag: Tag, attribute: &'static str| {
         functional_group_item(object, frame_index, sequence)
-            .and_then(|item| multi_f64_in(item, tag))
+            .map_or(Ok(None), |item| multi_f64_in(item, tag, attribute))
     };
     let orientation = match from_group(
         tags::PLANE_ORIENTATION_SEQUENCE,
         tags::IMAGE_ORIENTATION_PATIENT,
-    ) {
+        "ImageOrientationPatient",
+    )? {
         Some(values) => values,
         None => read_multi_f64(
             object,
@@ -783,7 +787,11 @@ pub(crate) fn frame_geometry(
     let row_vector = normalize3([orientation[0], orientation[1], orientation[2]]);
     let col_vector = normalize3([orientation[3], orientation[4], orientation[5]]);
 
-    let position = match from_group(tags::PLANE_POSITION_SEQUENCE, tags::IMAGE_POSITION_PATIENT) {
+    let position = match from_group(
+        tags::PLANE_POSITION_SEQUENCE,
+        tags::IMAGE_POSITION_PATIENT,
+        "ImagePositionPatient",
+    )? {
         Some(values) => {
             if values.len() < 3 {
                 return Err(VolumeError::MissingGeometry("ImagePositionPatient"));
@@ -825,18 +833,15 @@ pub(crate) fn frame_geometry(
             }
         }
     };
-    let spacing = match from_group(tags::PIXEL_MEASURES_SEQUENCE, tags::PIXEL_SPACING) {
+    let spacing = match from_group(
+        tags::PIXEL_MEASURES_SEQUENCE,
+        tags::PIXEL_SPACING,
+        "PixelSpacing",
+    )? {
         Some(values) => values,
         None => read_multi_f64(object, tags::PIXEL_SPACING, "PixelSpacing")?,
     };
     let (row_spacing_mm, col_spacing_mm) = checked_spacing(&spacing)?;
-    // The functional groups' values haven't been through `read_multi_f64`.
-    if !all_finite(&row_vector) || !all_finite(&col_vector) {
-        return Err(VolumeError::MissingGeometry("ImageOrientationPatient"));
-    }
-    if !all_finite(&position) {
-        return Err(VolumeError::MissingGeometry("ImagePositionPatient"));
-    }
     Ok((
         row_vector,
         col_vector,

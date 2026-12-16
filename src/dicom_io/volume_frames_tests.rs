@@ -572,3 +572,55 @@ fn frame_offsets_that_cannot_be_used_are_refused() {
         );
     }
 }
+
+/// `x\1\2\3` is not 1, 2, 3: a value that can't be read must not shift the others into its place.
+#[test]
+fn a_value_that_cannot_be_read_is_not_skipped() {
+    let mut whole = stack(8, 8, 4, 15.0);
+    whole.pixel_spacing = [1.25, 1.5];
+    let text = |values: &[f64]| {
+        let values: Vec<String> = values.iter().map(|v| format!("{v:.6}")).collect();
+        values.join("\\")
+    };
+    let orientation = [whole.row_vector, whole.col_vector].concat();
+    for (attribute, value) in [
+        ("ImagePositionPatient", text(&whole.positions[1])),
+        ("ImageOrientationPatient", text(&orientation)),
+        ("PixelSpacing", text(&whole.pixel_spacing)),
+    ] {
+        let expected = format!("missing or unparseable {attribute} ");
+        // As long as it was, so that the files stay well-formed; only one slice or frame.
+        for damaged in [
+            format!("x\\{}", &value[..value.len() - 2]),
+            format!("\\{}", &value[..value.len() - 1]),
+        ] {
+            let paths = write_synthetic_stack(&whole, phantom);
+            let enhanced = write_synthetic_enhanced(&whole, &[0, 1, 2, 3], phantom);
+            let mut damage = |path: &PathBuf| {
+                let mut bytes = std::fs::read(path).unwrap();
+                let at = bytes
+                    .windows(value.len())
+                    .position(|window| window == value.as_bytes())?;
+                bytes[at..at + value.len()].copy_from_slice(damaged.as_bytes());
+                std::fs::write(path, bytes).unwrap();
+                Some(())
+            };
+            paths.iter().find_map(&mut damage).unwrap();
+            damage(&enhanced).unwrap();
+            for files in [paths, vec![enhanced]] {
+                let from_files = build_volume(&files).err().map(|error| error.to_string());
+                let bytes = read_all(&files);
+                let refs: Vec<&[u8]> = bytes.iter().map(Vec::as_slice).collect();
+                let planned = plan_volume_from_headers_bytes(&refs)
+                    .err()
+                    .map(|error| error.to_string());
+                for error in [from_files, planned] {
+                    assert!(
+                        error.as_ref().is_some_and(|e| e.starts_with(&expected)),
+                        "{damaged}: {error:?}"
+                    );
+                }
+            }
+        }
+    }
+}
