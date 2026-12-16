@@ -209,7 +209,11 @@ pub enum RenderError {
         available: usize,
     },
     Transcode(TranscodeError),
+    #[cfg(feature = "render")]
     ImageEncoding(image::ImageError),
+    /// A render operation (PNG/JPEG encoding or image resizing) was requested in a build without
+    /// the optional `render` feature enabled.
+    FeatureDisabled(&'static str),
     Video(String),
     /// A region of interest that is empty, malformed, or entirely outside the image.
     InvalidRegion(String),
@@ -255,7 +259,9 @@ impl fmt::Display for RenderError {
                 "overlay index {requested} is out of range; {available} overlay(s) available"
             ),
             Self::Transcode(error) => write!(formatter, "failed to transcode DICOM data for rendering: {error}"),
+            #[cfg(feature = "render")]
             Self::ImageEncoding(error) => write!(formatter, "failed to encode rendered image: {error}"),
+            Self::FeatureDisabled(message) => write!(formatter, "{message}"),
             Self::Video(message) => write!(formatter, "failed to render video: {message}"),
             Self::InvalidRegion(message) => write!(formatter, "invalid region: {message}"),
             Self::WholeSlide(message) => write!(formatter, "whole slide image: {message}"),
@@ -267,6 +273,7 @@ impl Error for RenderError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Transcode(error) => Some(error),
+            #[cfg(feature = "render")]
             Self::ImageEncoding(error) => Some(error),
             Self::MissingImageAttribute(_)
             | Self::UnsupportedBitsAllocated(_)
@@ -277,6 +284,7 @@ impl Error for RenderError {
             | Self::InvalidPixelDataLength { .. }
             | Self::InvalidWindow(_)
             | Self::InvalidOverlayIndex { .. }
+            | Self::FeatureDisabled(_)
             | Self::Video(_)
             | Self::InvalidRegion(_)
             | Self::WholeSlide(_) => None,
@@ -290,6 +298,7 @@ impl From<TranscodeError> for RenderError {
     }
 }
 
+#[cfg(feature = "render")]
 impl From<image::ImageError> for RenderError {
     fn from(value: image::ImageError) -> Self {
         Self::ImageEncoding(value)

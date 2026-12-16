@@ -461,6 +461,7 @@ fn minip_and_average_match_closed_forms() {
     );
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn composite_with_a_sphere_only_transfer_function_shows_its_color() {
     let volume = Grid::axial(48, 48, 48, [1.0, 1.0, 1.0]).build("CT", ball([0.0, 0.0, 0.0], 8.0));
