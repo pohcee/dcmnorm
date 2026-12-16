@@ -184,6 +184,19 @@ session.windows.closeAll();  // closes them; after session.close(), those that n
   patient's details. `screens()` and `openSurface()` are waited for 2 s each; what comes later is used when it comes, and
   of several answers the one to the latest question. For support the console has one line of it, with counts and no
   names: `[screens] 2 other screens: 1 in use, 1 blocked by the browser`.
+- **A window that could not be loaded.** When its script or its stylesheet is refused, it is asked for once more; that
+  takes 5 s for a window that was there before the viewer asked for it. What hasn't come after 10 s is given up: the
+  bar says "did not load", and the window says what it is and what to do, without the patient. Reloading the window
+  brings it back, and so does "Open screen": when `openSurface` returns the same window as it was, the viewer loads
+  the page in it again. A page that comes after the 10 s is used too. This return without "Open screen" is only for a
+  window that the viewer's own page was the last to open (its `opener`): one that another viewer has opened since is
+  that one's, and one that the host opens from another page, or whose `opener` it clears, comes back with "Open
+  screen" alone. When another viewer uses the window, the bar says so. A window that `openSurface` sends to an
+  address, the same or another, is left to that, if that page answers within the 5 s when the window was there
+  already. Only the surface page is ever loaded again, and only while its script or its styles are missing: not a
+  window with another page in it, nor one that another viewer uses. A page of the host's own in the windows is known
+  by its script, `src/surface/index.js` or the package's `surface.js` from the same place as the viewer's. It is empty
+  until that runs; it can have such a text in its body.
 - **The host's own code may throw.** When a viewer closes, the windows are blank before any function of the host is
   called (what `onScreensChanged` gave, `close()` of a source), and one that throws keeps nothing else from closing. An
   element that is taken out of the page without `session.close()` blanks the windows too; still, call it.
