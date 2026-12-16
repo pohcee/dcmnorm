@@ -164,9 +164,10 @@
     if (opts.storage) {
       if (typeof opts.onRevoked === "function") {
         var told = opts.onRevoked;
-        // Nothing of the study can be seen any more, on any screen, before code of the host runs (an extension's unmount).
+        // Nothing of the study can be seen any more, in any window, before code of the host runs (an extension's unmount).
         opts.onRevoked = function (reason) {
           if (DV.root) DV.root.style.display = "none";
+          if (root.DVDocumentsWindow) root.DVDocumentsWindow.close();
           if (teardown) teardown.surfaces.blank();
           told(reason);
         };

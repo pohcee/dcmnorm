@@ -69,6 +69,22 @@ function harness({ studies, active, current, blocked = false, samePatient }) {
   return { api, grid, entries, opened, popups, status, button, requests, setActive: (uid) => { grid.activeController = { studyEntry: entries.get(uid) }; grid.onStudyContext(); }, setCurrent: (uid) => { grid.currentStudyUid = uid; grid.onStudyContext(); } };
 }
 
+test("a window that closes is empty at once, also one that the browser closes later, and one with another page in it closes", () => {
+  const h = harness({ studies: [twoDocsStudy()], active: "1.1", current: "1.1" });
+  h.api.open();
+  const [p] = h.popups;
+  assert.match(p.document.title, /ALPHA/);
+  p.close = () => {};
+  h.api.close();
+  assert.equal(p.document.title, "");
+  assert.deepEqual(collect(p.document.body).length, 1);
+  h.api.open();
+  const other = h.popups[1];
+  Object.defineProperty(other, "document", { get: () => { throw new Error("another origin"); } });
+  h.api.close();
+  assert.equal(other.closed, true);
+});
+
 test("PDF and Secondary Capture both list, in series order, with their titles", () => {
   const list = DVDocumentsWindow.listDocuments(twoDocsStudy());
   assert.deepEqual(list.map((d) => [d.kind, d.title, d.sopInstanceUID]), [["pdf", "Report", "1.1.5.1"], ["sc", "Scan", "1.1.7.1"]]);

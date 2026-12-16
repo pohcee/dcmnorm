@@ -728,3 +728,61 @@ test("a study that is taken back is out of sight on every screen before any code
   });
   expect(seen).toEqual({ before: [expect.any(Number), expect.any(Number), true], then: [null, null, false] });
 });
+
+// The four ways to a study that is taken back, with its documents in a window of their own.
+const takenBack = {
+  "the storage's event": () => window.__s.study.revoke("access"),
+  "the answer of changes()": () => {
+    const { study } = window.__s;
+    study.deliver = () => {};
+    study.before = async (call) => {
+      if (call === "changes") throw Object.assign(new Error("not yours"), { code: "DV_ACCESS_DENIED" });
+    };
+    document.dispatchEvent(new Event("visibilitychange"));
+  },
+  "a prior, whose documents they are": () => window.__s.priors[0].study.revoke("access"),
+  "while it is asked whether to close": () => window.__s.study.revoke("storage-cleared"),
+};
+for (const [way, revoke] of Object.entries(takenBack)) test(`the documents window shows nothing any more before any code of the host runs: ${way}`, async ({ page }) => {
+  await ready(page);
+  const isPrior = /prior/.test(way);
+  if (isPrior) await addPrior(page, { patient: { name: "THIRD^ONE", id: "ZZ-2", birthDate: "19550505", sex: "O" } });
+  await page.evaluate(async (withPrior) => {
+    const s = window.__s;
+    if (withPrior) await s.priors[0].study.arriveTogether(s.priors[0].made.objects.map((o) => o.sop));
+    await s.begin();
+    const { open } = window;
+    window.open = (...args) => (s.documents = open.apply(window, args));
+  }, isPrior);
+  await surfacePage(page.context(), "2");
+  await near(page, 40, "main");
+  if (isPrior) {
+    await page.evaluate(async () => {
+      const grid = window.DV.viewportGrid;
+      const uid = window.__s.priors[0].made.studyUid;
+      await grid.activateSeriesInPane(0, uid, 0);
+    });
+    await expect(page.locator("#viewer .viewport-pane .hud-patient").first()).toContainText("THIRD^ONE");
+  }
+  const [popup] = await Promise.all([page.waitForEvent("popup"), page.locator("#viewer #btn-documents").click()]);
+  await expect(popup.locator("img").first()).toBeAttached();
+  await page.evaluate(() => {
+    const s = window.__s;
+    const { documents } = s;
+    s.look = () => {
+      const { title, body } = documents.document;
+      return { said: /ALPHA|THIRD|SYN|ZZ-2|19[56]\d/.test(`${title} ${body.textContent}`), images: body.querySelectorAll("img, canvas").length };
+    };
+    s.before = s.look();
+    s.onUnmount = () => (s.then = s.look());
+  });
+  expect(await page.evaluate(() => window.__s.before)).toEqual({ said: true, images: expect.any(Number) });
+  if (/asked/.test(way)) {
+    await page.evaluate(() => void window.__s.session.close());
+    await expect(page.locator("#viewer #extension-ask")).toContainText("The notes aren't saved.");
+  }
+  const gone = popup.waitForEvent("close");
+  await page.evaluate(revoke);
+  await expect.poll(() => page.evaluate(() => window.__s.then)).toEqual({ said: false, images: 0 });
+  await gone;
+});

@@ -206,6 +206,13 @@
       popupOff = null;
       release();
       if (p && !p.closed) {
+        // The browser closes it a moment later: it is empty from now on.
+        try {
+          p.document.title = "";
+          p.document.body.textContent = "";
+        } catch (error) {
+          /* another page is in it */
+        }
         try {
           p.close();
         } catch (error) {
