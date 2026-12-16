@@ -7,6 +7,8 @@
 //   storage.opened                                      the handles open now
 //   storage.disk                                        disks.js
 //   storage.relate(uid, summaries)                      what related(uid) answers
+//   storage.clear(uid)                                  the study and its files are deleted, and related() doesn't name it any more;
+//                                                       rejects while one of them is open
 
 import { memoryDisk } from "./disks.js";
 
@@ -59,7 +61,7 @@ class FakePrepared {
     if (!asset || (!this.careless && !(formats.includes(asset.format) && this._isCurrent(asset)))) return null;
     const { format, from, meta, bytes } = asset;
     const { storage } = this.study;
-    if (!this._files.has(asset)) this._files.set(asset, storage.disk.write(`prepared-${(storage.files += 1)}`, new Uint8Array(bytes)));
+    if (!this._files.has(asset)) this._files.set(asset, this.study._write(`prepared-${(storage.files += 1)}`, new Uint8Array(bytes)));
     const handle = await this._files.get(asset);
     return { format, from: from && clone(from), meta: clone(meta), readable: { kind: "opfs", handle } };
   }
@@ -96,6 +98,12 @@ class FakeStudy {
     this.demands = [];
     /** The study's prepared assets (FakePrepared): none, and none is taken, unless the test says so. */
     this.prepared = new FakePrepared(this);
+    this.written = new Set(); // the names of its files on the disk
+  }
+
+  _write(name, bytes) {
+    this.written.add(name);
+    return this.storage.disk.write(name, bytes);
   }
 
   _change(items, level = false) {
@@ -166,7 +174,7 @@ class FakeStudy {
       held.set(bytes.subarray(at, end), before);
       if (damaged) for (let i = before; i < held.length; i += 1) held[i] ^= 0x55;
       const name = `${sop}-${(this.storage.files += 1)}`;
-      const handle = await this.storage.disk.write(name, held);
+      const handle = await this._write(name, held);
       if (this._item(sop) !== item) return; // replaced meanwhile
       item.parts.push({ at, handle, offset: before, length: end - at, name });
     }
@@ -192,7 +200,7 @@ class FakeStudy {
       return at - object.bytes.length;
     });
     const name = `pack-${(this.storage.files += 1)}`;
-    const handle = await this.storage.disk.write(name, pack);
+    const handle = await this._write(name, pack);
     items.forEach((item, i) => {
       const { length } = item.object.bytes;
       item.parts = [{ at: 0, handle, offset: offsets[i], length, name }];
@@ -332,7 +340,7 @@ class FakeHandle {
 
 export function createFakeStorage({ disk = memoryDisk(), contract = CONTRACT } = {}) {
   const studies = new Map();
-  const related = new Map();
+  const related = new Map(); // studyUid -> {summaries, cleared: the studies that were deleted since}
   const storage = {
     contract,
     disk,
@@ -343,7 +351,18 @@ export function createFakeStorage({ disk = memoryDisk(), contract = CONTRACT } =
       return studies.get(studyUid);
     },
     relate(studyUid, summaries) {
-      related.set(studyUid, summaries);
+      related.set(studyUid, { summaries, cleared: new Set() });
+    },
+    async clear(studyUid) {
+      const study = studies.get(studyUid);
+      let failed = null;
+      for (const name of study ? [...study.written] : []) {
+        await disk.remove(name).then(() => study.written.delete(name), (error) => (failed = error));
+      }
+      if (failed) throw failed;
+      studies.delete(studyUid);
+      related.delete(studyUid);
+      for (const { cleared } of related.values()) cleared.add(studyUid);
     },
     async open(studyUid, { signal } = {}) {
       const study = studies.get(studyUid);
@@ -357,7 +376,8 @@ export function createFakeStorage({ disk = memoryDisk(), contract = CONTRACT } =
       return handle;
     },
     async related(studyUid) {
-      return clone((await related.get(studyUid)) || []);
+      const { summaries, cleared } = related.get(studyUid) || { summaries: [], cleared: new Set() };
+      return clone((await summaries).filter((s) => !cleared.has(s.studyInstanceUID)));
     },
   };
   return storage;

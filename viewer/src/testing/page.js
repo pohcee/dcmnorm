@@ -22,6 +22,12 @@ export function viewerPage(element) {
     return ctx.getImageData(0, 0, ...to);
   };
   const sizeOf = (shown) => [shown.naturalWidth || shown.width, shown.naturalHeight || shown.height];
+  // A mouse event at a place of the pane's image area ([0..1, 0..1]).
+  const press = (type, n, [x, y]) => {
+    const area = pane(n).querySelector(".viewport-area");
+    const box = area.getBoundingClientRect();
+    area.dispatchEvent(new MouseEvent(type, { clientX: box.x + box.width * x, clientY: box.y + box.height * y, button: 0, buttons: type === "mouseup" ? 0 : 1, bubbles: true, cancelable: true, view: window }));
+  };
   return {
     pane,
     /** How many panes there are. */
@@ -52,6 +58,15 @@ export function viewerPage(element) {
     patient: () => textOf(element.querySelector("#patient-info-meta")),
     /** The measurements that are drawn in pane n. */
     measurements: (n = 0) => [...((pane(n) && pane(n).querySelectorAll(".measure")) || [])].map((el) => el.getAttribute("data-id")),
+    /** Draws a length in pane n as a reader does: the tool, then a drag from one place to another ([0..1, 0..1] of the pane). */
+    measure(from, to, n = 0) {
+      const tool = element.querySelector('[data-measure-tool="length"]');
+      tool.click();
+      press("mousedown", n, from);
+      press("mousemove", n, to);
+      press("mouseup", n, to);
+      if (tool.getAttribute("aria-pressed") === "true") tool.click(); // the wheel and the next press are the pane's again
+    },
     /** Opens the n-th series of the panel in the active pane. */
     open: (n) => element.querySelectorAll(".thumb-item .series-thumb-media")[n].click(),
     /** Turns the wheel over pane n by one notch: the next image (or the one before it). */
